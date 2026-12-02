@@ -2506,11 +2506,54 @@ document.getElementById('btn-copy-nod').addEventListener('click', () => {
 // ==========================================
 // TunLink v5.0 — Web Password Auth, Trusted Devices, /1 /2 /3 Slots & Mobile Web App
 // ==========================================
-function showWebLoginGate(errMsg = '') {
+let loginNeedsSetup = false;
+
+function applyLoginGateMode(needsSetup) {
+  loginNeedsSetup = Boolean(needsSetup);
+  const setupBanner = document.getElementById('login-setup-banner');
+  const pwLabel = document.getElementById('login-pw-label');
+  const pwInput = document.getElementById('login-password');
+  const confirmWrap = document.getElementById('login-confirm-wrap');
+  const confirmInput = document.getElementById('login-password-confirm');
+  const deviceWrap = document.getElementById('login-device-wrap');
+  const submitBtn = document.getElementById('btn-web-login');
+
+  if (loginNeedsSetup) {
+    setupBanner?.classList.remove('hidden');
+    if (pwLabel) pwLabel.textContent = 'Tạo mật khẩu truy cập (tối thiểu 6 ký tự)';
+    if (pwInput) {
+      pwInput.placeholder = 'Nhập mật khẩu bạn muốn tạo...';
+      pwInput.autocomplete = 'new-password';
+    }
+    confirmWrap?.classList.remove('hidden');
+    if (confirmInput) confirmInput.required = true;
+    deviceWrap?.classList.remove('hidden');
+    if (submitBtn) submitBtn.textContent = '✨ Tạo mật khẩu & Lưu tên máy';
+  } else {
+    setupBanner?.classList.add('hidden');
+    if (pwLabel) pwLabel.textContent = 'Mật khẩu truy cập';
+    if (pwInput) {
+      pwInput.placeholder = 'Nhập mật khẩu để vào TunLink...';
+      pwInput.autocomplete = 'current-password';
+    }
+    confirmWrap?.classList.add('hidden');
+    if (confirmInput) {
+      confirmInput.required = false;
+      confirmInput.value = '';
+    }
+    deviceWrap?.classList.add('hidden');
+    if (submitBtn) submitBtn.textContent = '🔓 Đăng nhập';
+  }
+}
+
+function showWebLoginGate(errMsg = '', needsSetup = null) {
   clearInterval(meshPollTimer);
   meshPollTimer = null;
   document.getElementById('web-shell')?.classList.add('hidden');
   document.getElementById('web-login-gate')?.classList.remove('hidden');
+  if (needsSetup !== null) {
+    applyLoginGateMode(needsSetup);
+  }
   const errEl = document.getElementById('login-error');
   if (errEl) {
     if (errMsg) {
@@ -2566,7 +2609,7 @@ async function bootWebPortal() {
     if (subEl) subEl.textContent = `${window.location.host} • Máy chủ: ${sess.nodeName || 'TunLink'}`;
 
     if (!sess.authenticated) {
-      showWebLoginGate();
+      showWebLoginGate('', Boolean(sess.needsPasswordSetup));
       return;
     }
     showWebShell(sess);
@@ -2703,21 +2746,15 @@ function renderWebPortalV5() {
   if (!wa) return;
 
   const defBanner = document.getElementById('default-pw-banner');
-  const defHintWrap = document.getElementById('default-pw-hint-wrap');
-  const defHintCode = document.getElementById('default-pw-hint-code');
-  const secInitBox = document.getElementById('sec-initial-pw-box');
-  const secInitCode = document.getElementById('sec-initial-pw-code');
+  const oldPwWrap = document.getElementById('old-web-pw-wrap');
+  const oldPwInp = document.getElementById('input-old-web-pw');
+  const changePwBtn = document.getElementById('btn-change-web-pw');
+  const needsSetup = Boolean(wa.needsPasswordSetup);
 
-  if (defBanner) defBanner.classList.toggle('hidden', !wa.isDefaultPassword);
-  if (wa.isDefaultPassword && wa.initialPasswordHint) {
-    if (defHintWrap) defHintWrap.classList.remove('hidden');
-    if (defHintCode) defHintCode.textContent = wa.initialPasswordHint;
-    if (secInitBox) secInitBox.classList.remove('hidden');
-    if (secInitCode) secInitCode.textContent = wa.initialPasswordHint;
-  } else {
-    if (defHintWrap) defHintWrap.classList.add('hidden');
-    if (secInitBox) secInitBox.classList.add('hidden');
-  }
+  if (defBanner) defBanner.classList.toggle('hidden', !needsSetup);
+  if (oldPwWrap) oldPwWrap.classList.toggle('hidden', needsSetup);
+  if (oldPwInp) oldPwInp.required = !needsSetup;
+  if (changePwBtn) changePwBtn.textContent = needsSetup ? '✨ Tạo mật khẩu Website' : '🔐 Đổi mật khẩu';
 
   const fp = JSON.stringify({
     devices: wa.devices,
@@ -2795,28 +2832,58 @@ document.getElementById('btn-toggle-login-pw')?.addEventListener('click', () => 
 document.getElementById('web-login-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const password = document.getElementById('login-password').value;
-  const deviceName = document.getElementById('login-device-name').value.trim();
+  const confirmPassword = document.getElementById('login-password-confirm')?.value || '';
+  const deviceName = document.getElementById('login-device-name')?.value.trim() || '';
   const remember = document.getElementById('login-remember').checked;
   const errEl = document.getElementById('login-error');
   const btn = document.getElementById('btn-web-login');
 
   errEl.classList.add('hidden');
+  if (loginNeedsSetup) {
+    if (password.length < 6) {
+      errEl.textContent = 'Mật khẩu mới phải có tối thiểu 6 ký tự.';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    if (password !== confirmPassword) {
+      errEl.textContent = 'Mật khẩu nhập lại không khớp!';
+      errEl.classList.remove('hidden');
+      return;
+    }
+  }
+
   btn.disabled = true;
   try {
-    const res = await fetch('/api/auth/login', {
+    const endpoint = loginNeedsSetup ? '/api/auth/setup' : '/api/auth/login';
+    const payload = loginNeedsSetup
+      ? { password, confirmPassword, deviceName, remember }
+      : { password, remember };
+
+    const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password, deviceName, remember })
+      body: JSON.stringify(payload)
     });
     const data = await res.json();
     if (!res.ok) {
+      if (data.code === 'SETUP_REQUIRED') {
+        applyLoginGateMode(true);
+      }
       errEl.textContent = data.error || 'Mật khẩu không đúng!';
       errEl.classList.remove('hidden');
       return;
     }
     document.getElementById('login-password').value = '';
+    if (document.getElementById('login-password-confirm')) {
+      document.getElementById('login-password-confirm').value = '';
+    }
+    loginNeedsSetup = false;
     showWebShell({ authenticated: true, isLocal: false, authMethod: 'device' });
-    showToast(`✅ Đã đăng nhập (${data.device?.name || 'Thiết bị mới'})!`);
+    showToast(
+      data.setupCompleted
+        ? `✨ Đã tạo mật khẩu & lưu thiết bị "${data.device?.name || 'Thiết bị này'}"!`
+        : `✅ Đã đăng nhập (${data.device?.name || 'Thiết bị mới'})!`
+    );
   } catch (err) {
     errEl.textContent = `Lỗi kết nối: ${err.message}`;
     errEl.classList.remove('hidden');
@@ -2828,7 +2895,7 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
 document.getElementById('btn-web-logout')?.addEventListener('click', async () => {
   if (!confirm('Đăng xuất và xóa ghi nhớ thiết bị hiện tại khỏi TunLink?')) return;
   await fetch('/api/auth/logout', { method: 'POST' });
-  showWebLoginGate('Đã đăng xuất thiết bị này.');
+  showWebLoginGate('Đã đăng xuất thiết bị này.', false);
 });
 
 // Trusted Devices Actions

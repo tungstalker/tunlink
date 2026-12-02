@@ -111,48 +111,81 @@ export class WebAuthManager {
   ensureWebAuthInitialized() {
     const cfg = this.getConfig();
     if (cfg.webAuth?.salt && cfg.webAuth?.hash) {
-      // Load existing initial hint ONLY if user hasn't changed initial password yet
-      if (cfg.webAuth.isDefault && fs.existsSync(INITIAL_PASS_HINT_PATH)) {
-        try {
-          this.initialPasswordGenerated = fs.readFileSync(INITIAL_PASS_HINT_PATH, 'utf8').trim();
-        } catch {}
-      }
       return;
     }
 
-    const initialPass = process.env.TUNLINK_WEB_PASSWORD || generateInitialWebPassword();
-    const { salt, hash } = hashPasswordScrypt(initialPass);
-    cfg.webAuth = {
-      salt,
-      hash,
-      isDefault: !process.env.TUNLINK_WEB_PASSWORD,
-      updatedAt: new Date().toISOString()
-    };
-    this.saveConfig(cfg);
-    this.initialPasswordGenerated = initialPass;
-    if (cfg.webAuth.isDefault) {
-      try {
-        ensureDataDir();
-        fs.writeFileSync(INITIAL_PASS_HINT_PATH, initialPass, 'utf8');
-      } catch {}
+    // Only auto-set password when explicitly supplied via environment variable (headless/CI).
+    // Otherwise start in First-Time Setup mode so the owner creates their own password on first visit!
+    if (process.env.TUNLINK_WEB_PASSWORD && process.env.TUNLINK_WEB_PASSWORD.length >= 6) {
+      const { salt, hash } = hashPasswordScrypt(process.env.TUNLINK_WEB_PASSWORD);
+      cfg.webAuth = {
+        salt,
+        hash,
+        initialized: true,
+        isDefault: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      };
+      this.saveConfig(cfg);
+      return;
+    }
+
+    if (!cfg.webAuth || typeof cfg.webAuth !== 'object') {
+      cfg.webAuth = { salt: '', hash: '', initialized: false, isDefault: false, updatedAt: null };
+      this.saveConfig(cfg);
     }
   }
 
-  getInitialPasswordHint() {
+  needsPasswordSetup() {
     const cfg = this.getConfig();
-    if (!cfg.webAuth?.isDefault) return null;
-    return this.initialPasswordGenerated || null;
+    return !(cfg.webAuth?.salt && cfg.webAuth?.hash);
+  }
+
+  getInitialPasswordHint() {
+    return null;
+  }
+
+  setupInitialPassword({ password, confirmPassword }) {
+    if (!this.needsPasswordSetup()) {
+      return { ok: false, status: 403, error: 'Mật khẩu đã được tạo trước đó rồi! Vui lòng đăng nhập.' };
+    }
+    const clean = String(password || '');
+    if (clean.length < 6) {
+      return { ok: false, status: 400, error: 'Mật khẩu mới phải có tối thiểu 6 ký tự.' };
+    }
+    if (typeof confirmPassword === 'string' && confirmPassword !== clean) {
+      return { ok: false, status: 400, error: 'Mật khẩu nhập lại không khớp!' };
+    }
+    const cfg = this.getConfig();
+    const { salt, hash } = hashPasswordScrypt(clean);
+    const now = new Date().toISOString();
+    cfg.webAuth = {
+      salt,
+      hash,
+      initialized: true,
+      isDefault: false,
+      createdAt: now,
+      updatedAt: now
+    };
+    this.saveConfig(cfg);
+    try {
+      if (fs.existsSync(INITIAL_PASS_HINT_PATH)) fs.unlinkSync(INITIAL_PASS_HINT_PATH);
+    } catch {}
+    return { ok: true, createdAt: now };
   }
 
   verifyWebPassword(password) {
+    if (this.needsPasswordSetup()) return false;
     const cfg = this.getConfig();
     return verifyPasswordScrypt(String(password || ''), cfg.webAuth);
   }
 
   changePassword({ oldPassword, newPassword, revokeOthers = false, keepDeviceId = null }) {
     const cfg = this.getConfig();
-    if (!verifyPasswordScrypt(String(oldPassword || ''), cfg.webAuth)) {
-      return { ok: false, status: 401, error: 'Mật khẩu hiện tại không đúng!' };
+    if (!this.needsPasswordSetup()) {
+      if (!verifyPasswordScrypt(String(oldPassword || ''), cfg.webAuth)) {
+        return { ok: false, status: 401, error: 'Mật khẩu hiện tại không đúng!' };
+      }
     }
     const cleanNew = String(newPassword || '');
     if (cleanNew.length < 6) {
@@ -162,7 +195,9 @@ export class WebAuthManager {
     cfg.webAuth = {
       salt,
       hash,
+      initialized: true,
       isDefault: false,
+      createdAt: cfg.webAuth?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
     this.saveConfig(cfg);

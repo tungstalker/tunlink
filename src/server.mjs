@@ -986,6 +986,7 @@ async function handleRequest(req, res) {
       const { slotToNode } = syncNodeSlots(config, saveConfig);
       return sendJson(res, 200, {
         authenticated: ctx.ok,
+        needsPasswordSetup: webAuth.needsPasswordSetup(),
         isLocal: ctx.isLocal,
         authMethod: ctx.authMethod,
         currentDeviceId: ctx.deviceId,
@@ -993,12 +994,45 @@ async function handleRequest(req, res) {
         nodeName: config.nodeName,
         publicUrl: tunnel.getActivePublicUrl(),
         version: APP_VERSION,
-        isDefaultPassword: Boolean(config.webAuth?.isDefault),
+        isDefaultPassword: false,
         slotCount: Object.keys(slotToNode).length
       });
     }
 
+    if (req.method === 'POST' && pathname === '/api/auth/setup') {
+      const rate = pairing.checkRateLimit(clientIp);
+      if (!rate.allowed) {
+        return sendJson(res, 429, { error: `Thử quá nhiều lần. Vui lòng chờ ${rate.retrySec} giây.` });
+      }
+      const body = await readJsonBody(req);
+      const setupRes = webAuth.setupInitialPassword({
+        password: body.password,
+        confirmPassword: body.confirmPassword
+      });
+      if (!setupRes.ok) {
+        return sendJson(res, setupRes.status || 400, { error: setupRes.error });
+      }
+      pairing.clearFailures(clientIp);
+      const { cookieHeader, device } = webAuth.createTrustedDevice(req, {
+        deviceName: body.deviceName || '',
+        remember: body.remember !== false,
+        clientIp
+      });
+      return sendJson(
+        res,
+        200,
+        { ok: true, authenticated: true, setupCompleted: true, device, nodeName: config.nodeName },
+        { 'Set-Cookie': cookieHeader }
+      );
+    }
+
     if (req.method === 'POST' && pathname === '/api/auth/login') {
+      if (webAuth.needsPasswordSetup()) {
+        return sendJson(res, 400, {
+          error: 'Lần đầu truy cập: hãy tạo mật khẩu và lưu tên thiết bị trước.',
+          code: 'SETUP_REQUIRED'
+        });
+      }
       const rate = pairing.checkRateLimit(clientIp);
       if (!rate.allowed) {
         return sendJson(res, 429, { error: `Nhập sai mật khẩu quá nhiều lần. Vui lòng thử lại sau ${rate.retrySec} giây.` });
@@ -1366,10 +1400,11 @@ async function handleRequest(req, res) {
           webAuth: {
             isLocal: webCtx.isLocal,
             authMethod: webCtx.authMethod,
+            needsPasswordSetup: webAuth.needsPasswordSetup(),
             currentDeviceId: webCtx.deviceId,
             currentDeviceName: webCtx.device?.name || (webCtx.isLocal ? 'Máy chủ cục bộ (localhost)' : ''),
-            isDefaultPassword: Boolean(config.webAuth?.isDefault),
-            initialPasswordHint: webCtx.isLocal ? webAuth.getInitialPasswordHint() : null,
+            isDefaultPassword: false,
+            initialPasswordHint: null,
             devices: webAuth.listDevices(webCtx.deviceId)
           },
           mobileChat: {

@@ -25,18 +25,26 @@
       </div>
 
       <div id="login-slot-badge" class="login-slot-badge hidden"></div>
+      <div id="login-setup-banner" class="login-slot-badge hidden">
+        ✨ <strong>Thiết lập lần đầu:</strong> Tạo mật khẩu truy cập và lưu tên máy/thiết bị này. Từ lần sau đăng nhập chỉ cần nhập mật khẩu!
+      </div>
 
       <form id="web-login-form" class="login-form">
         <label>
-          <span>Mật khẩu truy cập</span>
+          <span id="login-pw-label">Mật khẩu truy cập</span>
           <div class="pass-input-wrap">
             <input id="login-password" type="password" placeholder="Nhập mật khẩu truy cập TunLink..." autocomplete="current-password" required />
             <button type="button" id="btn-toggle-login-pw" class="btn-eye" title="Hiện/Ẩn mật khẩu">👁️</button>
           </div>
         </label>
 
-        <label>
-          <span>Tên thiết bị này <span class="muted">(tuỳ chọn — để dễ quản lý & xóa sau này)</span></span>
+        <label id="login-confirm-wrap" class="hidden">
+          <span>Nhập lại mật khẩu</span>
+          <input id="login-password-confirm" type="password" placeholder="Nhập lại mật khẩu vừa tạo..." autocomplete="new-password" minlength="6" />
+        </label>
+
+        <label id="login-device-wrap" class="hidden">
+          <span>Tên máy / thiết bị này <span class="muted">(lưu vào danh sách tin cậy)</span></span>
           <input id="login-device-name" type="text" placeholder="VD: iPhone cá nhân, Laptop công ty..." maxlength="60" />
         </label>
 
@@ -48,7 +56,7 @@
         <div id="login-error" class="login-error hidden"></div>
 
         <button type="submit" id="btn-web-login" class="btn btn-primary btn-login-submit">
-          🔓 Đăng nhập vào TunLink
+          🔓 Đăng nhập
         </button>
       </form>
 
@@ -93,13 +101,13 @@
     </header>
 
     <div class="app">
-      <!-- Default Password Warning Banner (shown until changed) -->
+      <!-- Unset Password Warning Banner (shown on localhost until password created) -->
       <section id="default-pw-banner" class="pending-card outgoing hidden mb-14">
         <div class="pending-info">
-          <strong>⚠️ Bạn đang dùng mật khẩu Web khởi tạo mặc định</strong>
-          <span class="muted">Hãy vào mục <strong>🔐 Bảo mật & Thiết bị</strong> để đổi sang mật khẩu riêng của bạn. <span id="default-pw-hint-wrap" class="hidden">Mật khẩu khởi tạo: <code id="default-pw-hint-code"></code></span></span>
+          <strong>⚠️ Chưa tạo mật khẩu bảo vệ Website</strong>
+          <span class="muted">Hãy vào mục <strong>🔐 Bảo mật & Thiết bị</strong> (hoặc mở domain lần đầu trên điện thoại) để tạo mật khẩu truy cập.</span>
         </div>
-        <button type="button" class="btn btn-primary btn-xs" onclick="switchWorkspaceTab('tab-security')">🔐 Đổi mật khẩu ngay</button>
+        <button type="button" class="btn btn-primary btn-xs" onclick="switchWorkspaceTab('tab-security')">✨ Tạo mật khẩu ngay</button>
       </section>
 
       <!-- Focused Machine Banner when browsing /1, /2, /3 -->
@@ -563,7 +571,7 @@
               </div>
               <form id="change-web-password-form" class="task-form mt-12">
                 <div class="form-row">
-                  <label>
+                  <label id="old-web-pw-wrap">
                     <span>Mật khẩu hiện tại *</span>
                     <input id="input-old-web-pw" type="password" placeholder="Nhập lại mật khẩu cũ..." autocomplete="current-password" required />
                   </label>
