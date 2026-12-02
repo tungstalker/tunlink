@@ -1,0 +1,530 @@
+use crate::platform::{emit_log, platform_call};
+use crate::proto::{
+    derive_shared_secret, http_to_ws_url, parse_join_uri, random_hex, KnownPeerMac, TrustedHub,
+};
+use crate::router::{build_profile_json, handle_api_request};
+use crate::state::AppState;
+use axum::body::{Body, Bytes};
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::response::Response;
+use axum::routing::any;
+use axum::Router;
+use base64::Engine;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::UdpSocket;
+use tokio::sync::mpsc;
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message;
+
+async fn axum_fallback_handler(
+    State(state): State<Arc<AppState>>,
+    method: Method,
+    uri: Uri,
+    req_headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let mut headers = HashMap::new();
+    for (k, v) in req_headers.iter() {
+        if let Ok(s) = v.to_str() {
+            headers.insert(k.as_str().to_lowercase(), s.to_string());
+        }
+    }
+    let full_path = uri
+        .path_and_query()
+        .map(|pq| pq.as_str().to_string())
+        .unwrap_or_else(|| "/".to_string());
+
+    let api_resp = handle_api_request(
+        state,
+        method.as_str(),
+        &full_path,
+        headers,
+        body.to_vec(),
+        false,
+    )
+    .await;
+
+    let mut builder = Response::builder()
+        .status(StatusCode::from_u16(api_resp.status).unwrap_or(StatusCode::OK))
+        .header("Access-Control-Allow-Origin", "*");
+
+    for (k, v) in api_resp.headers {
+        if let (Ok(hn), Ok(hv)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(&v),
+        ) {
+            builder = builder.header(hn, hv);
+        }
+    }
+
+    builder
+        .body(Body::from(api_resp.body))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+pub async fn run_local_http_server(state: Arc<AppState>) {
+    let port = state.config.read().unwrap().http_port;
+    let app = Router::new()
+        .fallback(any(axum_fallback_handler))
+        .with_state(state.clone());
+
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    match tokio::net::TcpListener::bind(addr).await {
+        Ok(listener) => {
+            let msg = format!("LAN HTTP server đang lắng nghe cổng {}", port);
+            state.push_log(msg.clone());
+            emit_log("info", &msg);
+            if let Err(e) = axum::serve(listener, app).await {
+                emit_log("error", &format!("HTTP server stopped: {}", e));
+            }
+        }
+        Err(e) => {
+            let msg = format!("Không mở được cổng LAN {}: {}", port, e);
+            state.push_log(msg.clone());
+            emit_log("warn", &msg);
+        }
+    }
+}
+
+pub async fn run_udp_discovery_beacon(state: Arc<AppState>) {
+    let discovery_port = state.config.read().unwrap().discovery_port;
+    let Ok(sock) = UdpSocket::bind("0.0.0.0:0").await else {
+        emit_log("warn", "UDP beacon socket bind failed");
+        return;
+    };
+    let _ = sock.set_broadcast(true);
+
+    loop {
+        let cfg = state.config.read().unwrap().clone();
+        let dev = tokio::task::spawn_blocking(|| platform_call("device_info", &json!({})))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_else(|| json!({}));
+        let lan_ip = dev
+            .get("lanIp")
+            .and_then(|v| v.as_str())
+            .unwrap_or("0.0.0.0");
+
+        let pkt = json!({
+            "type": "TUNLINK_HELLO_V2",
+            "nodeId": cfg.node_id,
+            "nodeName": cfg.node_name,
+            "platform": "android",
+            "arch": std::env::consts::ARCH,
+            "lanIp": lan_ip,
+            "httpPort": cfg.http_port,
+            "publicUrl": ""
+        });
+
+        if let Ok(bytes) = serde_json::to_vec(&pkt) {
+            let target = format!("255.255.255.255:{}", discovery_port);
+            let _ = sock.send_to(&bytes, &target).await;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
+pub async fn run_tunnel_supervisor(state: Arc<AppState>) {
+    let mut active_workers: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
+
+    loop {
+        let hubs: Vec<TrustedHub> = {
+            let cfg = state.config.read().unwrap();
+            cfg.hubs.values().cloned().collect()
+        };
+
+        let wanted: HashMap<String, TrustedHub> = hubs
+            .into_iter()
+            .map(|h| (h.hub_node_id.clone(), h))
+            .collect();
+
+        // Stop workers for removed hubs
+        let to_remove: Vec<String> = active_workers
+            .keys()
+            .filter(|id| !wanted.contains_key(*id))
+            .cloned()
+            .collect();
+        for id in to_remove {
+            if let Some(h) = active_workers.remove(&id) {
+                h.abort();
+            }
+        }
+
+        // Start worker for any new hub
+        for (hub_id, _hub) in wanted {
+            let needs_spawn = match active_workers.get(&hub_id) {
+                None => true,
+                Some(h) => h.is_finished(),
+            };
+            if needs_spawn {
+                let st = state.clone();
+                let hid = hub_id.clone();
+                let handle = tokio::spawn(async move {
+                    run_single_hub_tunnel(st, hid).await;
+                });
+                active_workers.insert(hub_id, handle);
+            }
+        }
+
+        tokio::select! {
+            _ = state.tunnel_wakeup.notified() => {},
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {},
+        }
+    }
+}
+
+async fn run_single_hub_tunnel(state: Arc<AppState>, hub_node_id: String) {
+    let mut backoff_sec = 2u64;
+
+    loop {
+        let hub_opt = {
+            let cfg = state.config.read().unwrap();
+            cfg.hubs.get(&hub_node_id).cloned()
+        };
+        let Some(hub) = hub_opt else {
+            return;
+        };
+
+        let self_node_id = state.config.read().unwrap().node_id.clone();
+        let ws_path = if hub.ws_path.is_empty() {
+            "/api/agent/ws".to_string()
+        } else {
+            hub.ws_path.clone()
+        };
+
+        let mut ws_candidates = Vec::new();
+        for base in [&hub.lan_url, &hub.ts_url, &hub.pub_url] {
+            if let Some(ws_url) = http_to_ws_url(base, &ws_path) {
+                if !ws_candidates.contains(&ws_url) {
+                    ws_candidates.push(ws_url);
+                }
+            }
+        }
+
+        let mut connected_once = false;
+        let mut last_err = String::from("Không có địa chỉ Hub hợp lệ");
+
+        for ws_url in ws_candidates {
+            let mut req = match ws_url.as_str().into_client_request() {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = e.to_string();
+                    continue;
+                }
+            };
+            if let Ok(v) = HeaderValue::from_str(&self_node_id) {
+                req.headers_mut().insert("X-TunLink-Node", v);
+            }
+            if let Ok(v) = HeaderValue::from_str(&format!("Bearer {}", hub.shared_secret)) {
+                req.headers_mut().insert("Authorization", v);
+            }
+
+            let conn_res = tokio::time::timeout(Duration::from_secs(7), connect_async(req)).await;
+            let ws_stream = match conn_res {
+                Ok(Ok((stream, _))) => stream,
+                Ok(Err(e)) => {
+                    last_err = format!("{} ({})", e, ws_url);
+                    continue;
+                }
+                Err(_) => {
+                    last_err = format!("Timeout kết nối {}", ws_url);
+                    continue;
+                }
+            };
+
+            connected_once = true;
+            backoff_sec = 2;
+            state.set_hub_status(&hub.hub_node_id, &hub.hub_node_name, true, &ws_url, "");
+            let ok_msg = format!("🟢 Đã kết nối Hub {} qua {}", hub.hub_node_name, ws_url);
+            state.push_log(ok_msg.clone());
+            emit_log("info", &ok_msg);
+
+            let (mut ws_write, mut ws_read) = ws_stream.split();
+            let (tx, mut rx) = mpsc::channel::<Message>(64);
+
+            // Writer task
+            let writer_handle = tokio::spawn(async move {
+                while let Some(msg) = rx.recv().await {
+                    if ws_write.send(msg).await.is_err() {
+                        break;
+                    }
+                }
+            });
+
+            // Profile pusher task (immediate + every 15s)
+            let tx_prof = tx.clone();
+            let st_prof = state.clone();
+            let prof_handle = tokio::spawn(async move {
+                loop {
+                    let st_c = st_prof.clone();
+                    let prof = tokio::task::spawn_blocking(move || build_profile_json(&st_c))
+                        .await
+                        .unwrap_or_else(|_| json!({}));
+                    let payload = json!({ "type": "profile", "profile": prof }).to_string();
+                    if tx_prof.send(Message::Text(payload.into())).await.is_err() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                }
+            });
+
+            // Read incoming requests from Hub
+            while let Some(msg_res) = ws_read.next().await {
+                match msg_res {
+                    Ok(Message::Text(txt)) => {
+                        if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                            let mtype = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                            if mtype == "hello" {
+                                let hub_mac = v.get("hubMacAddress").and_then(|s| s.as_str()).unwrap_or("");
+                                let hub_bcast = v.get("hubBroadcastIp").and_then(|s| s.as_str()).unwrap_or("");
+                                let hub_macs: Vec<String> = v
+                                    .get("hubMacAddresses")
+                                    .and_then(|a| a.as_array())
+                                    .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                                    .unwrap_or_default();
+                                let peers: Vec<KnownPeerMac> = v
+                                    .get("knownPeers")
+                                    .and_then(|p| serde_json::from_value(p.clone()).ok())
+                                    .unwrap_or_default();
+                                if !hub_mac.is_empty() || !peers.is_empty() {
+                                    state.update_hub_mac_and_peers(&hub.hub_node_id, hub_mac, &hub_macs, hub_bcast, peers);
+                                    if !hub_mac.is_empty() {
+                                        state.push_log(format!("💾 Đã tự lưu MAC máy {} ({})", hub.hub_node_name, hub_mac));
+                                    }
+                                }
+                            } else if mtype == "req" {
+                                let req_id = v.get("id").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                                let method = v.get("method").and_then(|s| s.as_str()).unwrap_or("GET").to_string();
+                                let path = v.get("path").and_then(|s| s.as_str()).unwrap_or("/").to_string();
+                                let mut hdrs = HashMap::new();
+                                if let Some(obj) = v.get("headers").and_then(|h| h.as_object()) {
+                                    for (k, val) in obj {
+                                        if let Some(s) = val.as_str() {
+                                            hdrs.insert(k.to_lowercase(), s.to_string());
+                                        }
+                                    }
+                                }
+                                // Stamp Hub's nodeId so handlers know who called
+                                hdrs.entry("x-tunlink-node".to_string())
+                                    .or_insert_with(|| hub.hub_node_id.clone());
+
+                                let body_bytes = v
+                                    .get("bodyBase64")
+                                    .and_then(|s| s.as_str())
+                                    .filter(|s| !s.is_empty())
+                                    .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
+                                    .unwrap_or_default();
+
+                                let st_req = state.clone();
+                                let tx_req = tx.clone();
+                                tokio::spawn(async move {
+                                    let resp = handle_api_request(
+                                        st_req,
+                                        &method,
+                                        &path,
+                                        hdrs,
+                                        body_bytes,
+                                        true,
+                                    )
+                                    .await;
+                                    let resp_b64 = base64::engine::general_purpose::STANDARD.encode(&resp.body);
+                                    let out = json!({
+                                        "type": "res",
+                                        "id": req_id,
+                                        "status": resp.status,
+                                        "headers": resp.headers,
+                                        "bodyBase64": resp_b64
+                                    })
+                                    .to_string();
+                                    let _ = tx_req.send(Message::Text(out.into())).await;
+                                });
+                            }
+                        }
+                    }
+                    Ok(Message::Ping(p)) => {
+                        let _ = tx.send(Message::Pong(p)).await;
+                    }
+                    Ok(Message::Close(_)) => break,
+                    Err(e) => {
+                        last_err = e.to_string();
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+
+            prof_handle.abort();
+            writer_handle.abort();
+            state.set_hub_status(&hub.hub_node_id, &hub.hub_node_name, false, "", &last_err);
+            state.push_log(format!("🟡 Mất kết nối Hub {} — đang tự nối lại...", hub.hub_node_name));
+            break;
+        }
+
+        if !connected_once {
+            state.set_hub_status(&hub.hub_node_id, &hub.hub_node_name, false, "", &last_err);
+        }
+
+        tokio::select! {
+            _ = state.tunnel_wakeup.notified() => { backoff_sec = 2; }
+            _ = tokio::time::sleep(Duration::from_secs(backoff_sec)) => {
+                backoff_sec = (backoff_sec * 2).min(12);
+            }
+        }
+    }
+}
+
+/// 1-Touch QR / Deep-Link Invite Redemption in native Rust!
+pub async fn join_by_uri(state: Arc<AppState>, raw_uri: &str) -> Result<Value, String> {
+    let parsed = parse_join_uri(raw_uri)?;
+    let candidates = parsed.candidate_urls();
+    if candidates.is_empty() {
+        return Err("Không tìm thấy địa chỉ máy chủ TunLink nào trong mã QR.".to_string());
+    }
+
+    let cfg = state.config.read().unwrap().clone();
+    let dev = tokio::task::spawn_blocking(|| platform_call("device_info", &json!({})))
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or_else(|| json!({}));
+    let lan_ip = dev.get("lanIp").and_then(|v| v.as_str()).unwrap_or("");
+    let half_secret_a = random_hex(32);
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|e| format!("HTTP client error: {}", e))?;
+
+    let mut errors = Vec::new();
+    for base in candidates {
+        let url = format!("{}/api/pair/invite-redeem", base);
+        emit_log("info", &format!("Redeeming invite at {}", url));
+        let body = json!({
+            "token": parsed.token,
+            "nodeId": cfg.node_id,
+            "nodeName": cfg.node_name,
+            "platform": "android",
+            "deviceType": dev.get("deviceType").and_then(|v| v.as_str()).unwrap_or("mobile"),
+            "arch": std::env::consts::ARCH,
+            "lanIp": lan_ip,
+            "httpPort": cfg.http_port,
+            "halfSecretA": half_secret_a,
+            "capabilities": ["android-ui", "screen-stream", "files", "clipboard", "shell", "notifications"]
+        });
+
+        match client.post(&url).json(&body).send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                let data: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+                if !status.is_success() {
+                    let err_msg = data
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Mã mời không hợp lệ")
+                        .to_string();
+                    if status.as_u16() == 401 || status.as_u16() == 400 {
+                        return Err(err_msg);
+                    }
+                    errors.push(format!("{}: {}", base, err_msg));
+                    continue;
+                }
+
+                let hub_id = data
+                    .get("hubNodeId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&parsed.hub_node_id)
+                    .to_string();
+                let hub_name = data
+                    .get("hubNodeName")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&parsed.hub_name)
+                    .to_string();
+                let half_b = data
+                    .get("halfSecretB")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "Hub thiếu halfSecretB.".to_string())?;
+                let ws_path = data
+                    .get("wsPath")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("/api/agent/ws")
+                    .to_string();
+
+                let shared_secret =
+                    derive_shared_secret(&half_secret_a, half_b, &cfg.node_id, &hub_id);
+
+                let lan_url = data
+                    .get("hubLanUrl")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&parsed.lan_url)
+                    .to_string();
+                let pub_url = data
+                    .get("hubPublicUrl")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&parsed.pub_url)
+                    .to_string();
+
+                let hub_mac = data.get("hubMacAddress").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let hub_bcast = data.get("hubBroadcastIp").and_then(|v| v.as_str()).unwrap_or("255.255.255.255").to_string();
+                let mut hub_macs: Vec<String> = data
+                    .get("hubMacAddresses")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default();
+                if !hub_mac.is_empty() && !hub_macs.contains(&hub_mac) {
+                    hub_macs.insert(0, hub_mac.clone());
+                }
+                let known_peers: Vec<KnownPeerMac> = data
+                    .get("knownPeers")
+                    .and_then(|p| serde_json::from_value(p.clone()).ok())
+                    .unwrap_or_default();
+
+                let hub_record = TrustedHub {
+                    hub_node_id: hub_id.clone(),
+                    hub_node_name: hub_name.clone(),
+                    lan_url,
+                    ts_url: parsed.ts_url.clone(),
+                    pub_url,
+                    shared_secret,
+                    ws_path,
+                    mac_address: hub_mac.clone(),
+                    mac_addresses: hub_macs.clone(),
+                    broadcast_ip: hub_bcast.clone(),
+                    paired_at: chrono::Utc::now().to_rfc3339(),
+                };
+                state.add_hub(hub_record);
+                if !known_peers.is_empty() {
+                    state.update_hub_mac_and_peers(&hub_id, &hub_mac, &hub_macs, &hub_bcast, known_peers);
+                }
+                let ok_msg = format!("🎉 Đã ghép đôi thành công với Hub {}!", hub_name);
+                state.push_log(ok_msg.clone());
+                emit_log("info", &ok_msg);
+
+                return Ok(json!({
+                    "ok": true,
+                    "hubNodeId": hub_id,
+                    "hubNodeName": hub_name,
+                    "connectedVia": base,
+                    "message": ok_msg
+                }));
+            }
+            Err(e) => {
+                errors.push(format!("{}: {}", base, e));
+            }
+        }
+    }
+
+    Err(format!(
+        "Không kết nối được tới máy chủ TunLink ({}). Kiểm tra Wi-Fi/mạng.",
+        errors.join(" | ")
+    ))
+}

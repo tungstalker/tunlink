@@ -1,0 +1,545 @@
+package com.tunlink.agent
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import org.json.JSONObject
+import java.util.concurrent.Executors
+
+class MainActivity : AppCompatActivity() {
+
+    private val bgExecutor = Executors.newSingleThreadExecutor()
+    private val uiHandler = Handler(Looper.getMainLooper())
+
+    private lateinit var tvStatusHeader: TextView
+    private lateinit var tvNodeMeta: TextView
+    private lateinit var hubsContainer: LinearLayout
+    private lateinit var permsContainer: LinearLayout
+    private lateinit var tvLogConsole: TextView
+
+    private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
+        val contents = result.contents
+        if (!contents.isNullOrBlank()) {
+            joinWithUri(contents)
+        }
+    }
+
+    private val projectionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val svcIntent = Intent(this, AgentForegroundService::class.java).apply {
+                action = AgentForegroundService.ACTION_START_PROJECTION
+                putExtra(AgentForegroundService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(AgentForegroundService.EXTRA_RESULT_DATA, result.data)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(svcIntent)
+            } else {
+                startService(svcIntent)
+            }
+            toast("✅ Đã bật truyền hình & điều khiển màn hình!")
+            uiHandler.postDelayed({ refreshDashboard() }, 500)
+        } else {
+            toast("⚠️ Chưa cấp quyền quay màn hình.")
+        }
+    }
+
+    private val refreshTick = object : Runnable {
+        override fun run() {
+            refreshDashboard()
+            uiHandler.postDelayed(this, 2500)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        RustBridge.ensureStarted(this)
+        AgentForegroundService.start(this)
+        buildUi()
+        handleDeepLinkIntent(intent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        uiHandler.removeCallbacks(refreshTick)
+        refreshTick.run()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        uiHandler.removeCallbacks(refreshTick)
+    }
+
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "tunlink" && data.host == "join") {
+            joinWithUri(data.toString())
+        }
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun cardBg(colorHex: String = "#111C33", strokeHex: String = "#1E293B"): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(Color.parseColor(colorHex))
+            cornerRadius = dp(14).toFloat()
+            setStroke(dp(1), Color.parseColor(strokeHex))
+        }
+    }
+
+    private fun btnStyle(bgHex: String, textColor: Int = Color.WHITE): Button {
+        return Button(this).apply {
+            isAllCaps = false
+            setTextColor(textColor)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor(bgHex))
+                cornerRadius = dp(10).toFloat()
+            }
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }
+    }
+
+    private fun buildUi() {
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#0B1120"))
+            isFillViewport = true
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(20), dp(16), dp(24))
+        }
+
+        // Header Card
+        val headerCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg("#111C33", "#38BDF8")
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        val tvTitle = TextView(this).apply {
+            text = "🦀 TunLink Mobile Agent (Rust)"
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#F8FAFC"))
+        }
+        tvStatusHeader = TextView(this).apply {
+            text = "Đang khởi động lõi Rust..."
+            textSize = 13f
+            setTextColor(Color.parseColor("#38BDF8"))
+            setPadding(0, dp(4), 0, 0)
+        }
+        tvNodeMeta = TextView(this).apply {
+            text = ""
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, dp(4), 0, 0)
+        }
+        headerCard.addView(tvTitle)
+        headerCard.addView(tvStatusHeader)
+        headerCard.addView(tvNodeMeta)
+        root.addView(headerCard, lpMarginBottom(14))
+
+        // Quick Join Card (QR & Link)
+        val joinCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg()
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        joinCard.addView(sectionTitle("🔗 Kết nối vào nền tảng TunLink"))
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        val btnScanQr = btnStyle("#0284C7").apply {
+            text = "📷 Quét mã QR"
+            setOnClickListener { startQrScan() }
+        }
+        val btnPasteLink = btnStyle("#334155").apply {
+            text = "🔗 Dán Link kết nối"
+            setOnClickListener { showPasteLinkDialog() }
+        }
+        btnRow.addView(btnScanQr, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+        btnRow.addView(btnPasteLink, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        joinCard.addView(btnRow)
+
+        hubsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        joinCard.addView(hubsContainer)
+        root.addView(joinCard, lpMarginBottom(14))
+
+        // Full-Control Permissions Checklist Card
+        val permCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg()
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        permCard.addView(sectionTitle("🛡️ Cấp Full Quyền Điều Khiển & Xem Màn Hình"))
+        val permHint = TextView(this).apply {
+            text = "Bật các mục bên dưới để AI & PC TunLink có toàn quyền xem màn hình, chạm/vuốt, đọc thông báo và chạy ngầm 24/7:"
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        permCard.addView(permHint)
+        permsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        permCard.addView(permsContainer)
+        root.addView(permCard, lpMarginBottom(14))
+
+        // Live Rust Activity Logs Card
+        val logCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg("#0A0F1D", "#1E293B")
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        logCard.addView(sectionTitle("📜 Nhật ký Rust Agent trực tiếp"))
+        tvLogConsole = TextView(this).apply {
+            text = "Chờ kết nối..."
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(0, dp(8), 0, 0)
+        }
+        logCard.addView(tvLogConsole)
+        root.addView(logCard)
+
+        scroll.addView(root)
+        setContentView(scroll)
+    }
+
+    private fun sectionTitle(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 15f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(Color.parseColor("#F1F5F9"))
+    }
+
+    private fun lpMarginBottom(dpBottom: Int): LinearLayout.LayoutParams {
+        return LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(dpBottom) }
+    }
+
+    private fun startQrScan() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 102)
+            toast("Hãy cấp quyền Camera rồi bấm Quét mã QR lại nhé!")
+            return
+        }
+        val opts = ScanOptions().apply {
+            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            setPrompt("Đưa camera vào mã QR trên Dashboard TunLink")
+            setBeepEnabled(true)
+            setOrientationLocked(false)
+        }
+        qrLauncher.launch(opts)
+    }
+
+    private fun showPasteLinkDialog() {
+        val input = EditText(this).apply {
+            hint = "tunlink://join?v=1&hub=..."
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 3
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Dán Link kết nối TunLink")
+            .setView(input)
+            .setPositiveButton("Kết nối ngay") { _, _ ->
+                val uri = input.text.toString().trim()
+                if (uri.isNotEmpty()) joinWithUri(uri)
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
+    }
+
+    private fun joinWithUri(uri: String) {
+        toast("⏳ Đang ghép đôi với TunLink Hub...")
+        bgExecutor.execute {
+            RustBridge.ensureStarted(this)
+            val raw = RustBridge.nativeJoinInvite(uri)
+            val res = try { JSONObject(raw) } catch (_: Throwable) { JSONObject().put("ok", false).put("error", raw) }
+            uiHandler.post {
+                if (res.optBoolean("ok", false)) {
+                    toast(res.optString("message", "✅ Kết nối thành công!"))
+                } else {
+                    toast("❌ " + res.optString("error", "Kết nối thất bại"))
+                }
+                refreshDashboard()
+            }
+        }
+    }
+
+    private fun refreshDashboard() {
+        val statusRaw = try { RustBridge.nativeGetStatusJson() } catch (_: Throwable) { "{}" }
+        val st = try { JSONObject(statusRaw) } catch (_: Throwable) { JSONObject() }
+        val nodeId = st.optString("nodeId", "...")
+        val nodeName = st.optString("nodeName", Build.MODEL)
+        val lanIp = RustBridge.getPrimaryLanIp()
+        val hubs = st.optJSONArray("hubs")
+        var connectedCount = 0
+        if (hubs != null) {
+            for (i in 0 until hubs.length()) {
+                if (hubs.optJSONObject(i)?.optBoolean("connected", false) == true) connectedCount++
+            }
+        }
+
+        tvStatusHeader.text = if (connectedCount > 0) {
+            "🟢 ĐANG ONLINE — Đã nối $connectedCount Hub TunLink"
+        } else if ((hubs?.length() ?: 0) > 0) {
+            "🟡 Đang thử kết nối lại Hub..."
+        } else {
+            "⚪ Chưa ghép Hub — Quét mã QR hoặc dán Link bên dưới"
+        }
+        tvStatusHeader.setTextColor(
+            Color.parseColor(if (connectedCount > 0) "#22C55E" else if ((hubs?.length() ?: 0) > 0) "#FACC15" else "#94A3B8")
+        )
+        tvNodeMeta.text = "Tên: $nodeName • ID: $nodeId\nLAN IP: http://$lanIp:48788 • Android ${Build.VERSION.RELEASE} (${Build.SUPPORTED_ABIS.firstOrNull() ?: ""})"
+
+        // Render paired Hubs (with 1-tap Wake-on-LAN using auto-saved MAC!)
+        hubsContainer.removeAllViews()
+        if (hubs != null && hubs.length() > 0) {
+            for (i in 0 until hubs.length()) {
+                val h = hubs.optJSONObject(i) ?: continue
+                val hid = h.optString("hubNodeId")
+                val hname = h.optString("hubNodeName", hid)
+                val conn = h.optBoolean("connected", false)
+                val activeUrl = h.optString("activeUrl", "")
+                val err = h.optString("lastError", "")
+                val mac = h.optString("macAddress", "")
+
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = cardBg("#0F172A", if (conn) "#22C55E" else "#334155")
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                }
+                val tv = TextView(this).apply {
+                    val badge = if (conn) "🟢" else "🟡"
+                    val detail = if (conn) activeUrl else err.ifBlank { h.optString("lanUrl") }
+                    val macLine = if (mac.isNotBlank()) "\nMAC đã lưu: $mac" else ""
+                    text = "$badge $hname\n$detail$macLine"
+                    textSize = 12f
+                    setTextColor(Color.parseColor("#E2E8F0"))
+                }
+                val btnGroup = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                if (mac.isNotBlank()) {
+                    val btnWake = btnStyle("#D97706").apply {
+                        text = "⚡ Bật"
+                        textSize = 12f
+                        setPadding(dp(10), dp(6), dp(10), dp(6))
+                        setOnClickListener { wakeTargetById(hid, hname) }
+                    }
+                    btnGroup.addView(btnWake, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+                }
+                val btnUnpair = btnStyle("#991B1B").apply {
+                    text = "Gỡ"
+                    textSize = 12f
+                    setPadding(dp(10), dp(6), dp(10), dp(6))
+                    setOnClickListener {
+                        RustBridge.nativeUnpairHub(hid)
+                        refreshDashboard()
+                    }
+                }
+                btnGroup.addView(btnUnpair)
+                row.addView(tv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+                row.addView(btnGroup)
+                hubsContainer.addView(row, lpMarginBottom(8))
+            }
+        }
+
+        // Also show other LAN PCs whose MACs were auto-synced from Hub for 1-tap Wake-on-LAN!
+        val knownPeers = st.optJSONArray("knownPeers")
+        if (knownPeers != null && knownPeers.length() > 0) {
+            for (i in 0 until knownPeers.length()) {
+                val p = knownPeers.optJSONObject(i) ?: continue
+                val pid = p.optString("nodeId")
+                val pname = p.optString("nodeName", pid)
+                val pmac = p.optString("macAddress", "")
+                if (pmac.isBlank()) continue
+
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = cardBg("#0F172A", "#475569")
+                    setPadding(dp(12), dp(9), dp(12), dp(9))
+                }
+                val tv = TextView(this).apply {
+                    text = "🖥️ $pname\nMAC đã lưu: $pmac"
+                    textSize = 12f
+                    setTextColor(Color.parseColor("#CBD5E1"))
+                }
+                val btnWake = btnStyle("#D97706").apply {
+                    text = "⚡ Bật máy"
+                    textSize = 12f
+                    setPadding(dp(10), dp(6), dp(10), dp(6))
+                    setOnClickListener { wakeTargetById(pid, pname) }
+                }
+                row.addView(tv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+                row.addView(btnWake)
+                hubsContainer.addView(row, lpMarginBottom(8))
+            }
+        }
+
+        // Render Permissions Checklist
+        renderPermissions()
+
+        // Render Logs
+        val logsArr = st.optJSONArray("logs")
+        if (logsArr != null && logsArr.length() > 0) {
+            val sb = StringBuilder()
+            val start = (logsArr.length() - 12).coerceAtLeast(0)
+            for (i in start until logsArr.length()) {
+                sb.append(logsArr.optString(i)).append('\n')
+            }
+            tvLogConsole.text = sb.toString().trim()
+        }
+    }
+
+    private fun renderPermissions() {
+        permsContainer.removeAllViews()
+
+        val accOn = TunLinkAccessibilityService.isRunning()
+        val scrOn = ScreenCaptureManager.isMediaProjectionActive
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val battOn = pm.isIgnoringBatteryOptimizations(packageName)
+        val overlayOn = Settings.canDrawOverlays(this)
+        val notifOn = NotificationBridgeService.isConnected
+        val filesOn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+
+        addPermRow("♿ Quyền Trợ năng (Điều khiển & Đọc UI)", accOn) {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            toast("Bật 'TunLink AI Remote Control' trong Dịch vụ đã cài đặt!")
+        }
+        addPermRow("📺 Quyền Xem & Quay màn hình Realtime", scrOn) {
+            val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            projectionLauncher.launch(mgr.createScreenCaptureIntent())
+        }
+        addPermRow("🔋 Chạy nền 24/7 (Bỏ tối ưu pin)", battOn) {
+            try {
+                val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+                startActivity(i)
+            } catch (_: Throwable) {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+        }
+        addPermRow("🪟 Vẽ đè ứng dụng (Mở app từ nền)", overlayOn) {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        }
+        addPermRow("🔔 Đọc thông báo & OTP (Notification)", notifOn) {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+        addPermRow("📁 Toàn quyền quản lý tệp (Storage)", filesOn) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try {
+                    startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
+                } catch (_: Throwable) {
+                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            } else {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                    103
+                )
+            }
+        }
+    }
+
+    private fun addPermRow(label: String, granted: Boolean, onGrantClick: () -> Unit) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = cardBg("#0F172A", if (granted) "#166534" else "#334155")
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+        }
+        val tv = TextView(this).apply {
+            text = (if (granted) "✅ " else "⚠️ ") + label
+            textSize = 13f
+            setTextColor(Color.parseColor(if (granted) "#86EFAC" else "#FDE68A"))
+        }
+        val btn = btnStyle(if (granted) "#166534" else "#2563EB").apply {
+            text = if (granted) "Đã bật" else "Cấp quyền"
+            textSize = 12f
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setOnClickListener { onGrantClick() }
+        }
+        row.addView(tv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+        row.addView(btn)
+        permsContainer.addView(row, lpMarginBottom(8))
+    }
+
+    private fun wakeTargetById(targetNodeId: String, targetName: String) {
+        toast("⚡ Đang gửi Wake-on-LAN tới $targetName...")
+        bgExecutor.execute {
+            val raw = RustBridge.nativeWakeTarget(targetNodeId)
+            val res = try { JSONObject(raw) } catch (_: Throwable) { JSONObject().put("ok", false).put("error", raw) }
+            uiHandler.post {
+                if (res.optBoolean("ok", false)) {
+                    val mac = res.optString("mac", "")
+                    toast("⚡ Đã gửi Magic Packet bật $targetName [$mac]!")
+                } else {
+                    toast("❌ " + res.optString("error", "Không gửi được WoL"))
+                }
+                refreshDashboard()
+            }
+        }
+    }
+
+    private fun toast(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+}

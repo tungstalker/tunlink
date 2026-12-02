@@ -1,15 +1,48 @@
-# Local machine secrets, trusted peer tokens, web auth, devices, inbox & task history
+# =========================================================
+# TunLink — STRICT SECURITY & ACCOUNT DATA EXCLUSIONS
+# NEVER commit local accounts, passwords, peer secrets, tokens, or history!
+# =========================================================
 data/
 **/data/
 tunlink.config.json
+tunlink.mobile.json
 trusted.devices.json
+pairing.pending.json
 initial-web-password.txt
+*.history.json
+chat.messages.json
+swarm.jobs.json
+aibus.messages.json
+*.bak
+*.corrupt*
+
+# Keys, certificates, env & cloudflared credentials
 *.pem
 *.key
 *.secret
+*.p12
+*.pfx
+*.jks
+*.keystore
+google-services.json
 .env
 .env.*
 .cloudflared/
+*credentials*.json
+
+# Mobile Rust & Android build caches / local machine paths / heavy binaries
+mobile/rust/target/
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/local.properties
+mobile/android/app/src/main/jniLibs/
+mobile/dist/
+*.apk
+*.aab
+*.so
+
+# Dependencies & OS noise
 node_modules/
 .DS_Store
 Thumbs.db

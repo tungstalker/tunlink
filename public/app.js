@@ -184,6 +184,26 @@ function renderAll() {
     if (chk && document.activeElement !== chk) {
       chk.checked = Boolean(upd.autoUpdate);
     }
+  }
+  const ap = meshData.autoPush;
+  if (ap) {
+    const chkAp = document.getElementById('chk-autopush');
+    if (chkAp && document.activeElement !== chkAp) {
+      chkAp.checked = Boolean(ap.enabled);
+    }
+    const apStatus = document.getElementById('autopush-status');
+    if (apStatus) {
+      const targetTag = ap.publishName ? ` (${ap.publishName})` : '';
+      if (ap.status === 'pushing') apStatus.textContent = `⏳ Đang copy sạch sang${targetTag} & đẩy GitHub...`;
+      else if (ap.status === 'pending') apStatus.textContent = `🕒 Phát hiện sửa code — chuẩn bị đồng bộ${targetTag}...`;
+      else if (ap.status === 'blocked-secret') apStatus.textContent = `🛡️ ${ap.lastError || 'Đã chặn dữ liệu nhạy cảm!'}`;
+      else if (ap.status === 'needs-auth') apStatus.textContent = `🔐 ${ap.lastError || 'Cần chạy Setup-GitHub-Login.bat 1 lần'}`;
+      else if (ap.status === 'error' || ap.status === 'disabled') apStatus.textContent = `⚠️ ${ap.lastError || 'Lỗi push'}`;
+      else if (ap.lastCommit) apStatus.textContent = `✅ Đã đồng bộ${targetTag} (${ap.lastCommit})`;
+      else apStatus.textContent = ap.enabled ? `🛡️ Auto-Push${targetTag}: Bật` : `Auto-Push${targetTag}: Tắt`;
+    }
+  }
+  if (upd) {
     const pill = document.getElementById('update-pill');
     if (pill) {
       const commitTag = upd.currentCommit ? ` (${upd.currentCommit})` : '';
@@ -296,14 +316,14 @@ function renderAll() {
         ? `
           <div class="node-actions">
             <button type="button" class="btn btn-primary btn-xs" onclick="openRemoteDesktop('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🖥️ Remote</button>
-            <button type="button" class="btn btn-accent btn-xs" onclick="openRdpModal('${escapeHtml(n.nodeId)}')">⚡ RDP</button>
-            <button type="button" class="btn btn-secondary btn-xs" onclick="launchRustDeskPeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🦀 RustDesk</button>
+            ${n.platform !== 'android' ? `<button type="button" class="btn btn-accent btn-xs" onclick="openRdpModal('${escapeHtml(n.nodeId)}')">⚡ RDP</button>` : ''}
+            ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="launchRustDeskPeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🦀 RustDesk</button>` : ''}
             <button type="button" class="btn btn-secondary btn-xs" onclick="openExplorerFor('${escapeHtml(n.nodeId)}')">🗂️ File</button>
-            <button type="button" class="btn btn-secondary btn-xs" onclick="openTerminalFor('${escapeHtml(n.nodeId)}')">💻 Term</button>
-            <button type="button" class="btn btn-ghost btn-xs" onclick="focusControlNode('${escapeHtml(n.nodeId)}')">🎮</button>
-            <button type="button" class="btn btn-ghost btn-xs" onclick="editPeerRemote('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(n.remoteUrl || '')}')">🌐</button>
-            <button type="button" class="btn btn-warn-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', false)">🔓</button>
-            <button type="button" class="btn btn-danger-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', true)">🚫</button>
+            ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="openTerminalFor('${escapeHtml(n.nodeId)}')">💻 Term</button>` : ''}
+            <button type="button" class="btn btn-ghost btn-xs" onclick="focusControlNode('${escapeHtml(n.nodeId)}')" title="Điều khiển">🎮</button>
+            ${n.platform !== 'android' ? `<button type="button" class="btn btn-ghost btn-xs" onclick="editPeerRemote('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(n.remoteUrl || '')}')" title="Domain">🌐</button>` : ''}
+            <button type="button" class="btn btn-warn-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', false)" title="Gỡ liên kết">🔓</button>
+            <button type="button" class="btn btn-danger-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', true)" title="Xóa & Ẩn">🚫</button>
           </div>`
         : `
           <div class="node-actions">
@@ -470,11 +490,41 @@ function renderAll() {
   wolRelay.innerHTML = onlinePeers
     .map(
       (n) =>
-        `<option value="${escapeHtml(n.nodeId)}">${n.isSelf ? `Gửi trực tiếp từ máy này (${escapeHtml(n.nodeName)})` : `Gửi qua máy trung gian: ${escapeHtml(n.nodeName)}`}</option>`
+        `<option value="${escapeHtml(n.nodeId)}">${n.isSelf ? `Gửi trực tiếp từ máy này (${escapeHtml(n.nodeName)})` : `Gửi qua máy trung gian: ${escapeHtml(n.nodeName)}${n.platform === 'android' ? ' 📱' : ''}`}</option>`
     )
     .join('');
   if (prevRelay && onlinePeers.some((n) => n.nodeId === prevRelay)) {
     wolRelay.value = prevRelay;
+  }
+
+  // Render 1-Click Wake-on-LAN list for all machines with auto-saved MACs (zero typing!)
+  const wolSavedList = document.getElementById('wol-saved-list');
+  if (wolSavedList) {
+    const wolTargets = nodes.filter((n) => n.platform !== 'android');
+    if (wolTargets.length === 0) {
+      wolSavedList.innerHTML = '<div class="muted small-text">Chưa có máy tính nào được liên kết.</div>';
+    } else {
+      wolSavedList.innerHTML = wolTargets
+        .map((n) => {
+          const mac = n.macAddress || (Array.isArray(n.macAddresses) ? n.macAddresses[0] : '') || '';
+          const statusBadge = n.online ? '<span class="pill pill-ok">Online</span>' : '<span class="pill pill-off">Đang tắt</span>';
+          const macBadge = mac
+            ? `MAC đã lưu: <code>${escapeHtml(mac)}</code>`
+            : '<span class="muted">Chưa nhận MAC (bật máy online 1 lần để tự lưu)</span>';
+          return `
+            <div class="file-item">
+              <div>
+                <strong>${escapeHtml(n.nodeName)}${n.isSelf ? ' (Máy này)' : ''}</strong> ${statusBadge}
+                <div class="proj-path">${macBadge}</div>
+              </div>
+              <div class="btn-group">
+                <button type="button" class="btn btn-accent btn-xs" onclick="wakePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(mac)}')">⚡ Bật máy</button>
+                ${!n.isSelf ? `<button type="button" class="btn btn-ghost btn-xs" onclick="editPeerMac('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(mac)}')" title="Sửa MAC thủ công">🖧</button>` : ''}
+              </div>
+            </div>`;
+        })
+        .join('');
+    }
   }
 
   // Dropdowns for Task Dispatch
@@ -921,6 +971,43 @@ document.getElementById('chk-autoupdate').addEventListener('change', async (e) =
   }
 });
 
+document.getElementById('chk-autopush')?.addEventListener('change', async (e) => {
+  const autoPush = e.target.checked;
+  const res = await fetch('/api/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ autoPush })
+  });
+  if (res.ok) {
+    showToast(autoPush ? '🚀 Đã bật tự động Push lên GitHub (chặn dữ liệu tài khoản & bảo mật).' : '⏸️ Đã tắt tự động Push GitHub.');
+    fetchMesh();
+  }
+});
+
+document.getElementById('btn-autopush-now')?.addEventListener('click', async () => {
+  const btn = document.getElementById('btn-autopush-now');
+  btn.disabled = true;
+  try {
+    showToast('🛡️ Đang quét bảo mật & đẩy code lên GitHub...');
+    const res = await fetch('/api/autopush/now', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(`❌ ${data.error || 'Push thất bại'}`);
+    } else {
+      showToast(data.message || '✅ Đã đồng bộ GitHub!');
+    }
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 document.getElementById('btn-copy-pass').addEventListener('click', () => {
   if (!meshData?.pairPassword) return;
   navigator.clipboard.writeText(meshData.pairPassword);
@@ -1146,26 +1233,46 @@ document.getElementById('peer-form').addEventListener('submit', async (e) => {
 // Wake-on-LAN, System Control & Remote Desktop
 // ==========================================
 window.wakePeer = async function (nodeId, nodeName, macAddress) {
-  let mac = macAddress;
-  if (!mac) {
-    mac = prompt(`Máy "${nodeName}" chưa có địa chỉ MAC. Nhập MAC để bật máy (vd: AA:BB:CC:DD:EE:FF):`);
-    if (!mac || !mac.trim()) return;
-    await fetch('/api/peers/update-mac', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nodeId, macAddress: mac.trim() })
-    });
-  }
+  const matched = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  let mac = macAddress || matched?.macAddress || (Array.isArray(matched?.macAddresses) ? matched.macAddresses[0] : '') || '';
   const relayNodeId = document.getElementById('wol-relay-node')?.value || '';
+
+  // Try sending immediately using server's auto-saved MAC first — zero prompt!
   const res = await fetch('/api/mesh/wol', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ targetNodeId: nodeId, macAddress: mac, relayNodeId })
   });
   const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  const via = data.relayedBy ? ` (qua máy ${data.relayedBy})` : '';
-  showToast(`⚡ Đã gửi gói Wake-on-LAN tới ${nodeName} [${data.mac}]${via}! Đợi máy khởi động...`);
+  if (res.ok) {
+    const via = data.relayedBy ? ` (qua máy ${data.relayedBy})` : '';
+    showToast(data.message || `⚡ Đã gửi gói Wake-on-LAN tới ${nodeName} [${data.mac}]${via}! Đợi máy khởi động...`);
+    return;
+  }
+
+  // Fallback prompt ONLY if the machine truly never reported any MAC yet
+  if (!mac && res.status === 400 && matched?.platform !== 'android') {
+    const entered = prompt(`Máy "${nodeName}" chưa từng báo MAC khi online. Nhập MAC 1 lần để lưu vĩnh viễn (vd: AA:BB:CC:DD:EE:FF):`);
+    if (!entered || !entered.trim()) return;
+    await fetch('/api/peers/update-mac', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId, macAddress: entered.trim() })
+    });
+    const retryRes = await fetch('/api/mesh/wol', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId, macAddress: entered.trim(), relayNodeId })
+    });
+    const retryData = await retryRes.json();
+    if (!retryRes.ok) return showToast(`❌ ${retryData.error}`);
+    const via = retryData.relayedBy ? ` (qua máy ${retryData.relayedBy})` : '';
+    showToast(`⚡ Đã lưu MAC & gửi gói Wake-on-LAN tới ${nodeName} [${retryData.mac}]${via}!`);
+    fetchMesh();
+    return;
+  }
+
+  showToast(`❌ ${data.error || 'Không gửi được gói Wake-on-LAN.'}`);
 };
 
 window.editPeerMac = async function (nodeId, nodeName, currentMac) {
@@ -1204,7 +1311,8 @@ window.openTerminalFor = function (nodeId) {
 };
 
 function switchWorkspaceTab(tabId) {
-  document.querySelectorAll('.tab-btn').forEach((b) => {
+  if (!tabId) return;
+  document.querySelectorAll('.tab-btn[data-tab]').forEach((b) => {
     b.classList.toggle('active', b.dataset.tab === tabId);
   });
   document.querySelectorAll('.tab-pane').forEach((p) => {
@@ -1225,7 +1333,7 @@ function switchWorkspaceTab(tabId) {
 }
 window.switchWorkspaceTab = switchWorkspaceTab;
 
-document.querySelectorAll('.tab-btn').forEach((btn) => {
+document.querySelectorAll('.tab-btn[data-tab]').forEach((btn) => {
   btn.addEventListener('click', () => switchWorkspaceTab(btn.dataset.tab));
 });
 
@@ -3209,14 +3317,17 @@ window.addEventListener('popstate', () => {
   selectMachineSlot(parsed.slot, false);
 });
 
-// Mobile Agent QR / Link Invite Modal
+// Mobile Agent Download, QR Connect & Guide Modal
 let currentMobileJoinUri = '';
+let currentMobileApkUrl = '';
+
 async function generateMobileQrInvite() {
   const svgBox = document.getElementById('mobile-qr-svg');
+  const apkQrBox = document.getElementById('mobile-apk-qr-svg');
+  const apkLinksEl = document.getElementById('mobile-apk-links');
+  const apkDlBtn = document.getElementById('mobile-apk-dl-btn');
   const uriEl = document.getElementById('mobile-qr-uri');
   const metaEl = document.getElementById('mobile-qr-meta');
-  const apkBox = document.getElementById('mobile-apk-box');
-  const apkLink = document.getElementById('mobile-apk-link');
   const multiUse = Boolean(document.getElementById('chk-mobile-qr-multi')?.checked);
   if (svgBox) svgBox.innerHTML = 'Đang tạo mã QR...';
   try {
@@ -3228,32 +3339,52 @@ async function generateMobileQrInvite() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Không tạo được mã mời.');
     currentMobileJoinUri = data.joinUri || '';
+    const bestApkUrl = data.apkPublicUrl || data.apkLanUrl || `${window.location.origin}/tunlink-agent.apk`;
+    currentMobileApkUrl = bestApkUrl;
+
     if (uriEl) uriEl.value = currentMobileJoinUri;
     if (svgBox && window.TunLinkQR) {
-      svgBox.innerHTML = window.TunLinkQR.toSvg(currentMobileJoinUri, 220);
+      svgBox.innerHTML = window.TunLinkQR.toSvg(currentMobileJoinUri, 155);
+    }
+    if (apkQrBox && window.TunLinkQR) {
+      apkQrBox.innerHTML = data.apkAvailable
+        ? window.TunLinkQR.toSvg(bestApkUrl, 138)
+        : '<span style="color:#b45309;text-align:center;padding:8px;">Chưa build file APK</span>';
+    }
+    if (apkDlBtn) {
+      apkDlBtn.href = bestApkUrl;
+    }
+    if (apkLinksEl) {
+      if (data.apkAvailable) {
+        const parts = [];
+        if (data.apkPublicUrl) {
+          parts.push(`🌐 Internet/4G: <a href="${escapeHtml(data.apkPublicUrl)}" target="_blank">${escapeHtml(data.apkPublicUrl)}</a>`);
+        }
+        if (data.apkLanUrl) {
+          parts.push(`🏠 Wi-Fi LAN: <a href="${escapeHtml(data.apkLanUrl)}" target="_blank">${escapeHtml(data.apkLanUrl)}</a>`);
+        }
+        apkLinksEl.innerHTML = parts.join('<br/>');
+      } else {
+        apkLinksEl.innerHTML = '<span style="color:#f59e0b">Chưa tìm thấy <code>mobile/dist/tunlink-agent.apk</code>. Chạy <code>mobile/Build-APK.ps1</code> để đóng gói.</span>';
+      }
     }
     if (metaEl) {
       const exp = new Date(data.invite.expiresAt).toLocaleTimeString('vi-VN');
       metaEl.textContent = `Hết hạn lúc ${exp} • ${multiUse ? 'Tối đa 25 máy' : 'Dùng 1 lần'} • LAN: ${data.lanBase}${data.pubBase ? ` • Domain: ${data.pubBase}` : ''}`;
-    }
-    if (apkBox && apkLink) {
-      if (data.apkAvailable) {
-        apkBox.classList.remove('hidden');
-        apkLink.href = data.apkLanUrl || '/tunlink-agent.apk';
-        apkLink.textContent = data.apkLanUrl || '/tunlink-agent.apk';
-      } else {
-        apkBox.classList.add('hidden');
-      }
     }
   } catch (err) {
     if (svgBox) svgBox.innerHTML = `<span style="color:#dc2626">${escapeHtml(err.message)}</span>`;
   }
 }
 
-document.getElementById('btn-open-mobile-qr')?.addEventListener('click', () => {
+function openMobileAppModal() {
   document.getElementById('mobile-qr-modal')?.classList.remove('hidden');
   generateMobileQrInvite();
-});
+}
+
+document.getElementById('btn-menu-mobile-app')?.addEventListener('click', openMobileAppModal);
+document.getElementById('btn-sidebar-mobile-app')?.addEventListener('click', openMobileAppModal);
+document.getElementById('btn-open-mobile-qr')?.addEventListener('click', openMobileAppModal);
 document.getElementById('btn-mobile-qr-close')?.addEventListener('click', () => {
   document.getElementById('mobile-qr-modal')?.classList.add('hidden');
 });
@@ -3263,6 +3394,11 @@ document.getElementById('btn-mobile-qr-copy')?.addEventListener('click', () => {
   if (!currentMobileJoinUri) return;
   navigator.clipboard.writeText(currentMobileJoinUri);
   showToast('📋 Đã copy Link kết nối TunLink Mobile!');
+});
+document.getElementById('btn-mobile-apk-copy')?.addEventListener('click', () => {
+  if (!currentMobileApkUrl) return;
+  navigator.clipboard.writeText(currentMobileApkUrl);
+  showToast(`📋 Đã copy link tải APK: ${currentMobileApkUrl}`);
 });
 
 bootWebPortal();

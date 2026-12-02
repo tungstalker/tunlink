@@ -75,3 +75,28 @@ export async function sendWakeOnLan(macAddress, broadcastIp = '') {
     bursts: 3
   };
 }
+
+export async function sendWakeOnLanMany(macList, broadcastIp = '') {
+  const uniqueMacs = Array.from(
+    new Set(
+      (Array.isArray(macList) ? macList : [macList])
+        .map((m) => normalizeMac(m))
+        .filter(Boolean)
+    )
+  );
+  if (uniqueMacs.length === 0) {
+    throw new Error('Không có địa chỉ MAC hợp lệ để gửi Wake-on-LAN.');
+  }
+  const results = [];
+  for (const mac of uniqueMacs) {
+    results.push(await sendWakeOnLan(mac, broadcastIp));
+  }
+  return {
+    ok: true,
+    mac: uniqueMacs[0],
+    macs: uniqueMacs,
+    targets: results[0]?.targets || ['255.255.255.255'],
+    ports: results[0]?.ports || [9, 7],
+    bursts: 3
+  };
+}

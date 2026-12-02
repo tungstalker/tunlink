@@ -98,6 +98,7 @@
         <div class="top-actions">
           <span id="update-pill" class="pill pill-idle desktop-only">Auto-Update: Bật</span>
           <a href="/chat" class="btn btn-primary btn-sm">💬 Chat AI</a>
+          <button type="button" id="btn-menu-mobile-app" class="btn btn-secondary btn-sm" title="Tải App Di động & Hướng dẫn sử dụng">📱 <span class="desktop-only">Tải App Mobile</span></button>
           <button id="btn-sync-now" class="btn btn-ghost btn-sm" title="Quét LAN & đồng bộ">📡 <span class="desktop-only">Quét</span></button>
           <button id="btn-check-update" class="btn btn-ghost btn-sm desktop-only">🔄 Cập nhật</button>
           <button id="btn-copy-nod" class="btn btn-accent btn-sm desktop-only">📋 AI Bus</button>
@@ -148,23 +149,24 @@
       </section>
 
       <main class="main-grid" id="main-grid">
-        <!-- Left Sticky Navigation Sidebar on Wide PC Screens (>= 1080px) -->
+        <!-- Left Sticky Navigation Sidebar -->
         <aside class="left-sidebar" id="left-sidebar">
-          <div class="sidebar-section-label desktop-wide-only">TÍNH NĂNG CHÍNH</div>
+          <div class="sidebar-section-label">TÍNH NĂNG CHÍNH</div>
           <nav class="workspace-tabs" id="workspace-tabs">
-            <button type="button" class="tab-btn active" data-tab="tab-control"><span class="nav-ic">🎮</span><span>Điều khiển & Remote</span></button>
-            <button type="button" class="tab-btn" data-tab="tab-ai"><span class="nav-ic">🧠</span><span>AI Swarm & Model</span></button>
+            <a href="/chat" class="tab-btn tab-btn-chat" title="Mở giao diện Chat AI toàn màn hình"><span class="nav-ic">💬</span><span>Chat AI</span></a>
+            <button type="button" class="tab-btn active" data-tab="tab-control"><span class="nav-ic">🎮</span><span>Điều khiển &amp; Remote</span></button>
+            <button type="button" class="tab-btn" data-tab="tab-ai"><span class="nav-ic">🧠</span><span>AI Swarm &amp; Model</span></button>
             <button type="button" class="tab-btn" data-tab="tab-explorer"><span class="nav-ic">🗂️</span><span>Duyệt File</span></button>
             <button type="button" class="tab-btn" data-tab="tab-terminal"><span class="nav-ic">💻</span><span>Terminal</span></button>
-            <button type="button" class="tab-btn" data-tab="tab-bridge"><span class="nav-ic">📦</span><span>Ghi chú & Gửi File</span></button>
-            <button type="button" class="tab-btn" data-tab="tab-security"><span class="nav-ic">🔐</span><span>Bảo mật & Thiết bị</span></button>
+            <button type="button" class="tab-btn" data-tab="tab-bridge"><span class="nav-ic">📦</span><span>Ghi chú &amp; Gửi File</span></button>
+            <button type="button" class="tab-btn" data-tab="tab-security"><span class="nav-ic">🔐</span><span>Bảo mật &amp; Thiết bị</span></button>
+            <button type="button" class="tab-btn tab-btn-mobile" id="btn-sidebar-mobile-app"><span class="nav-ic">📱</span><span>Tải App Mobile</span></button>
           </nav>
 
           <div class="sidebar-divider desktop-wide-only"></div>
           <div class="sidebar-section-label desktop-wide-only">TRUY CẬP NHANH</div>
           <div class="sidebar-quick desktop-wide-only">
-            <a href="/chat" class="sidebar-link-btn"><span class="nav-ic">💬</span><span>Chat AI toàn màn hình</span></a>
-            <button type="button" class="sidebar-link-btn" onclick="document.getElementById('btn-sync-now')?.click()"><span class="nav-ic">📡</span><span>Quét LAN & Đồng bộ</span></button>
+            <button type="button" class="sidebar-link-btn" onclick="document.getElementById('btn-sync-now')?.click()"><span class="nav-ic">📡</span><span>Quét LAN &amp; Đồng bộ</span></button>
             <button type="button" class="sidebar-link-btn" onclick="document.getElementById('btn-check-update')?.click()"><span class="nav-ic">🔄</span><span>Cập nhật từ GitHub</span></button>
             <button type="button" class="sidebar-link-btn" onclick="document.getElementById('btn-copy-nod')?.click()"><span class="nav-ic">📋</span><span>Copy AI Bus</span></button>
           </div>
@@ -234,13 +236,22 @@
                 </div>
               </details>
 
-              <details class="mt-8">
-                <summary class="muted clickable">⚡ Wake-on-LAN thủ công / Bật máy xuyên Internet qua Relay</summary>
-                <form id="wol-manual-form" class="mini-form">
-                  <input id="wol-mac-input" type="text" placeholder="Địa chỉ MAC máy cần bật (vd: AA:BB:CC:DD:EE:FF)" required />
-                  <select id="wol-relay-node"></select>
-                  <button type="submit" class="btn btn-accent btn-xs">⚡ Gửi gói Magic Packet (Wake-on-LAN)</button>
-                </form>
+              <details class="mt-8" open>
+                <summary class="muted clickable">⚡ Bật máy từ xa 1-chạm (Wake-on-LAN — Tự lưu MAC)</summary>
+                <div class="mt-8">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                    <span class="muted small-text">Trạm phát gói WoL:</span>
+                    <select id="wol-relay-node" style="max-width:280px;"></select>
+                  </div>
+                  <div id="wol-saved-list" class="files-list"></div>
+                </div>
+                <details class="mt-8">
+                  <summary class="muted clickable small-text">⚙️ Gửi Wake-on-LAN thủ công cho máy ngoài chưa cài TunLink</summary>
+                  <form id="wol-manual-form" class="mini-form mt-8">
+                    <input id="wol-mac-input" type="text" placeholder="Địa chỉ MAC máy ngoài (vd: AA:BB:CC:DD:EE:FF)" required />
+                    <button type="submit" class="btn btn-accent btn-xs">⚡ Gửi gói Magic Packet</button>
+                  </form>
+                </details>
               </details>
             </section>
 
@@ -775,6 +786,14 @@
                 <input type="checkbox" id="chk-autoupdate" checked />
                 <span>Tự động cập nhật khi GitHub có bản mới (mỗi 10 phút)</span>
               </label>
+              <label class="checkbox-inline mt-8">
+                <input type="checkbox" id="chk-autopush" />
+                <span>🚀 Tự động copy file sạch sang <code>TunLink-GitHub</code> &amp; Push lên GitHub (chặn tuyệt đối data/tài khoản/bảo mật)</span>
+              </label>
+              <div class="btn-group mt-8" style="align-items:center;">
+                <button type="button" id="btn-autopush-now" class="btn btn-accent btn-xs">⬆️ Push GitHub ngay</button>
+                <span id="autopush-status" class="muted small-text" style="margin:0;"></span>
+              </div>
               <form id="custom-pass-form" class="mini-form">
                 <input id="input-custom-pass" type="text" placeholder="Mã ghép đôi tự chọn (≥ 4 ký tự)..." />
                 <button type="submit" class="btn btn-ghost btn-xs">Lưu mã ghép đôi</button>
@@ -950,38 +969,71 @@
     </div>
   </div>
 
-  <!-- 1-Touch Mobile Agent QR / Deep-Link Invite Modal -->
+  <!-- 1-Touch Mobile Agent Download, QR Connect & User Guide Modal -->
   <div id="mobile-qr-modal" class="editor-modal hidden">
-    <div class="rdp-dialog" style="max-width:560px;">
+    <div class="rdp-dialog mobile-app-dialog">
       <div class="editor-head">
-        <div>
-          <strong>📱 Thêm Điện thoại / Máy tính bảng Android (Rust Agent)</strong>
-          <div class="proj-path">Quét mã QR hoặc dán link trong app TunLink Mobile để tham gia ngay — hoạt động cả LAN &amp; 4G</div>
+        <div style="min-width:0;">
+          <strong>📱 TunLink Mobile Agent (Android • Rust) — Tải App, QR &amp; Hướng dẫn</strong>
+          <div class="proj-path">Biến điện thoại &amp; máy tính bảng Android cũ (7.0+) thành AI Agent chạy 24/7, xem màn hình &amp; bật PC 1-chạm</div>
         </div>
         <button type="button" id="btn-mobile-qr-close" class="btn btn-danger-xs">✖ Đóng</button>
       </div>
-      <div style="padding:14px;display:flex;flex-direction:column;gap:12px;">
-        <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:center;">
-          <div id="mobile-qr-svg" style="background:#fff;padding:10px;border-radius:12px;min-width:220px;min-height:220px;display:flex;align-items:center;justify-content:center;color:#0f172a;">
-            Đang tạo mã QR...
-          </div>
-          <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:8px;">
-            <label class="checkbox-inline">
-              <input type="checkbox" id="chk-mobile-qr-multi" checked />
-              <span>Cho phép nhiều máy quét cùng lúc (Batch)</span>
-            </label>
-            <div class="btn-group">
-              <button type="button" id="btn-mobile-qr-regen" class="btn btn-primary btn-xs">🔄 Tạo mã QR mới</button>
-              <button type="button" id="btn-mobile-qr-copy" class="btn btn-secondary btn-xs">📋 Copy Link kết nối</button>
+      <div class="mobile-app-modal-body">
+        <div class="mobile-app-steps-grid">
+          <!-- Step 1: Download APK -->
+          <div class="mobile-step-card step-dl">
+            <div class="mobile-step-head">
+              <strong>1. Tải &amp; Cài đặt App (<code>tunlink-agent.apk</code>)</strong>
+              <div class="btn-group">
+                <a id="mobile-apk-dl-btn" href="/tunlink-agent.apk" download="tunlink-agent.apk" class="btn btn-primary btn-xs">⬇️ Tải APK</a>
+                <button type="button" id="btn-mobile-apk-copy" class="btn btn-secondary btn-xs">📋 Copy Link</button>
+              </div>
             </div>
-            <div id="mobile-qr-meta" class="muted small-text"></div>
-            <div id="mobile-apk-box" class="hidden" style="margin-top:6px;padding:8px;border:1px dashed rgba(148,163,184,0.35);border-radius:8px;">
-              <div class="small-text"><strong>📦 Tải app TunLink Mobile (.apk):</strong></div>
-              <a id="mobile-apk-link" href="/tunlink-agent.apk" target="_blank" class="small-text" style="word-break:break-all;">/tunlink-agent.apk</a>
+            <div class="mobile-qr-row">
+              <div id="mobile-apk-qr-svg" class="qr-frame qr-frame-sm">QR tải APK...</div>
+              <div class="mobile-qr-info small-text">
+                <div>📷 <strong>Quét QR bằng camera điện thoại</strong> hoặc mở link dưới bằng Chrome để tải (~9 MB, hỗ trợ 32-bit &amp; 64-bit):</div>
+                <div id="mobile-apk-links" class="mobile-links-list"></div>
+                <div class="muted">Nếu Android hỏi <em>"Ứng dụng không xác định"</em> → chọn <strong>Cho phép cài đặt</strong>. (iOS dùng <a href="/chat">💬 Chat AI Web</a>.)</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Step 2: 1-Touch QR / Link Pair -->
+          <div class="mobile-step-card step-pair">
+            <div class="mobile-step-head">
+              <strong>2. Quét QR hoặc dán Link trong App để kết nối</strong>
+              <div class="btn-group">
+                <button type="button" id="btn-mobile-qr-regen" class="btn btn-primary btn-xs">🔄 Đổi QR</button>
+                <button type="button" id="btn-mobile-qr-copy" class="btn btn-secondary btn-xs">📋 Copy Link</button>
+              </div>
+            </div>
+            <div class="mobile-qr-row">
+              <div id="mobile-qr-svg" class="qr-frame">Đang tạo QR...</div>
+              <div class="mobile-qr-info">
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="chk-mobile-qr-multi" checked />
+                  <span>Cho phép nhiều máy quét (Batch 25 máy)</span>
+                </label>
+                <div id="mobile-qr-meta" class="muted small-text"></div>
+                <textarea id="mobile-qr-uri" readonly rows="3" class="qr-uri-box"></textarea>
+              </div>
             </div>
           </div>
         </div>
-        <textarea id="mobile-qr-uri" readonly rows="3" style="width:100%;font-family:monospace;font-size:12px;padding:8px;border-radius:8px;background:rgba(15,23,42,0.7);color:#e2e8f0;border:1px solid rgba(148,163,184,0.25);"></textarea>
+
+        <!-- Step 3: Complete User Guide -->
+        <div class="mobile-step-card step-guide">
+          <strong>3. Hướng dẫn cấp quyền &amp; sử dụng nhanh</strong>
+          <ol class="small-text mobile-guide-list">
+            <li>Mở app <strong>TunLink Agent</strong> → bấm <strong>📷 Quét mã QR</strong> (mã ở Bước 2) hoặc <strong>🔗 Dán Link kết nối</strong>. Tự nối qua Wi-Fi LAN hoặc xuyên 4G/Internet.</li>
+            <li>Bật các quyền trong <strong>🛡️ Cấp Full Quyền</strong>: <strong>♿ Trợ năng</strong> (điều khiển chạm/vuốt/đọc UI), <strong>📺 Quay màn hình</strong>, <strong>🔋 Bỏ tối ưu pin 24/7</strong>, <strong>🪟 Vẽ đè</strong>, <strong>🔔 Thông báo/OTP</strong>, <strong>📁 Toàn quyền tệp</strong>. <span class="muted">(Android 13+: vào Cài đặt → Ứng dụng → TunLink Agent → dấu 3 chấm → "Cho phép cài đặt bị hạn chế" để bật Trợ năng.)</span></li>
+            <li><strong>Xem &amp; Điều khiển màn hình Android:</strong> Chọn điện thoại <strong>🟢 Online</strong> trên Dashboard → bấm <strong>🖥️ Remote</strong> (click để chạm, kéo để vuốt, chuột phải để Back, gõ tiếng Việt, dùng thanh <code>◀ Back / ⬤ Home / ▢ Apps / 💡 Wake</code>).</li>
+            <li><strong>Bật PC 1-chạm (tự lưu MAC):</strong> App tự lưu sẵn MAC của PC khi kết nối — khi PC tắt, bấm thẳng nút <strong>⚡ Bật</strong> trên điện thoại hoặc Dashboard.</li>
+            <li><strong>Giao việc AI:</strong> Dùng tab <strong>🧠 AI Swarm</strong> hoặc API <code>/api/mesh/mobile/state</code> &amp; <code>/api/mesh/mobile/act</code> để AI tự thao tác trên điện thoại.</li>
+          </ol>
+        </div>
       </div>
     </div>
   </div>

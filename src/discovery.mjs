@@ -53,9 +53,39 @@ export class MeshDiscovery {
           httpPort: port,
           endpointUrl: lanUrl,
           publicUrl: packet.publicUrl || '',
+          macAddress: packet.macAddress || '',
+          macAddresses: Array.isArray(packet.macAddresses) ? packet.macAddresses : (packet.macAddress ? [packet.macAddress] : []),
+          broadcastIp: packet.broadcastIp || '',
           lastSeen: Date.now(),
           source: 'lan-auto'
         });
+
+        // Also backfill saved MAC for already-trusted peers whenever their LAN beacon arrives!
+        const trustedPeer = currentCfg.trustedPeers?.[packet.nodeId];
+        if (trustedPeer && packet.macAddress) {
+          let dirty = false;
+          if (!trustedPeer.macAddress) {
+            trustedPeer.macAddress = packet.macAddress;
+            dirty = true;
+          }
+          if (packet.broadcastIp && !trustedPeer.broadcastIp) {
+            trustedPeer.broadcastIp = packet.broadcastIp;
+            dirty = true;
+          }
+          const mergedMacs = Array.from(new Set([
+            ...(Array.isArray(trustedPeer.macAddresses) ? trustedPeer.macAddresses : []),
+            ...(trustedPeer.macAddress ? [trustedPeer.macAddress] : []),
+            ...(Array.isArray(packet.macAddresses) ? packet.macAddresses : []),
+            packet.macAddress
+          ].filter(Boolean)));
+          if (mergedMacs.length > (trustedPeer.macAddresses?.length || 0)) {
+            trustedPeer.macAddresses = mergedMacs;
+            dirty = true;
+          }
+          if (dirty && typeof this.onConfigChanged === 'function') {
+            this.onConfigChanged();
+          }
+        }
       } catch {
         // Ignore malformed packets
       }
@@ -228,6 +258,16 @@ export class MeshDiscovery {
             peer.macAddress = prof.macAddress;
             configDirty = true;
           }
+          const incomingMacs = Array.from(new Set([
+            ...(Array.isArray(peer.macAddresses) ? peer.macAddresses : []),
+            ...(peer.macAddress ? [peer.macAddress] : []),
+            ...(Array.isArray(prof.macAddresses) ? prof.macAddresses : []),
+            ...(prof.macAddress ? [prof.macAddress] : [])
+          ].filter(Boolean)));
+          if (incomingMacs.length > (peer.macAddresses?.length || 0)) {
+            peer.macAddresses = incomingMacs;
+            configDirty = true;
+          }
           if (prof.broadcastIp && peer.broadcastIp !== prof.broadcastIp) {
             peer.broadcastIp = prof.broadcastIp;
             configDirty = true;
@@ -244,6 +284,7 @@ export class MeshDiscovery {
           this.trustedProfiles.set(peerId, {
             ...prof,
             macAddress: peer.macAddress || prof.macAddress || '',
+            macAddresses: peer.macAddresses || prof.macAddresses || (peer.macAddress ? [peer.macAddress] : []),
             broadcastIp: peer.broadcastIp || prof.broadcastIp || '',
             tailscaleIp: peer.tailscaleIp || prof.tailscale?.selfIp || '',
             rustdeskId: peer.rustdeskId || prof.rustdesk?.id || '',
@@ -311,6 +352,7 @@ export class MeshDiscovery {
           lanIp: peer.lanIp || '',
           httpPort: peer.httpPort || 48788,
           macAddress: peer.macAddress || prev?.macAddress || '',
+          macAddresses: peer.macAddresses || prev?.macAddresses || (peer.macAddress ? [peer.macAddress] : []),
           broadcastIp: peer.broadcastIp || prev?.broadcastIp || '',
           lanUrl: peer.lanUrl || '',
           remoteUrl: peer.remoteUrl || '',
@@ -441,6 +483,7 @@ export class MeshDiscovery {
           lanIp: peer.lanIp || '',
           httpPort: peer.httpPort || 48788,
           macAddress: peer.macAddress || '',
+          macAddresses: peer.macAddresses || (peer.macAddress ? [peer.macAddress] : []),
           broadcastIp: peer.broadcastIp || '',
           lanUrl: peer.lanUrl || '',
           remoteUrl: peer.remoteUrl || '',

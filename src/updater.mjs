@@ -20,7 +20,7 @@ export async function findGitBinary() {
       'C:\\Program Files (x86)\\Git\\cmd\\git.exe',
       path.join(localApp, 'Programs', 'Git', 'cmd', 'git.exe')
     );
-    // Also detect portable git inside %LOCALAPPDATA%\hermes\tools\git-*\cmd\git.exe
+    // Also detect portable git inside %LOCALAPPDATA%\hermes\tools\git-*\cmd\git.exe or GitHub Desktop
     const hermesTools = path.join(localApp, 'hermes', 'tools');
     if (fs.existsSync(hermesTools)) {
       try {
@@ -29,9 +29,17 @@ export async function findGitBinary() {
             candidates.push(path.join(hermesTools, entry, 'cmd', 'git.exe'));
           }
         }
-      } catch {
-        // ignore
-      }
+      } catch {}
+    }
+    const ghDesktop = path.join(localApp, 'GitHubDesktop');
+    if (fs.existsSync(ghDesktop)) {
+      try {
+        for (const entry of fs.readdirSync(ghDesktop)) {
+          if (entry.toLowerCase().startsWith('app-')) {
+            candidates.push(path.join(ghDesktop, entry, 'resources', 'app', 'git', 'cmd', 'git.exe'));
+          }
+        }
+      } catch {}
     }
   }
 

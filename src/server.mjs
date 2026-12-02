@@ -17,7 +17,7 @@ import {
   normalizeEndpointUrl,
   isPrivateLanUrl
 } from './config.mjs';
-import { getSystemProfile, getPrimaryLanIp } from './system.mjs';
+import { getSystemProfile, getPrimaryLanIp, getPhysicalMacInfo } from './system.mjs';
 import { MeshDiscovery } from './discovery.mjs';
 import {
   PairingManager,
@@ -50,8 +50,9 @@ import {
 import { runTerminalCommand } from './terminal.mjs';
 import { BridgeManager } from './bridge.mjs';
 import { AutoUpdater } from './updater.mjs';
+import { AutoPushManager } from './auto-push.mjs';
 import { TunnelManager } from './tunnel.mjs';
-import { sendWakeOnLan, normalizeMac } from './wol.mjs';
+import { sendWakeOnLan, sendWakeOnLanMany, normalizeMac } from './wol.mjs';
 import {
   getLiveTelemetry,
   getTopProcesses,
@@ -111,6 +112,36 @@ const MIME_TYPES = {
 };
 
 let config = loadConfig();
+// Auto-detect and permanently save this machine's physical NIC MAC address(es) on startup/install!
+function syncSelfMacToConfig() {
+  const info = getPhysicalMacInfo();
+  let dirty = false;
+  if (info.macAddress && config.selfMacAddress !== info.macAddress) {
+    config.selfMacAddress = info.macAddress;
+    dirty = true;
+  }
+  if (info.broadcastIp && info.broadcastIp !== '255.255.255.255' && config.selfBroadcastIp !== info.broadcastIp) {
+    config.selfBroadcastIp = info.broadcastIp;
+    dirty = true;
+  }
+  const merged = Array.from(new Set([
+    ...(info.macAddresses || []),
+    ...(Array.isArray(config.selfMacAddresses) ? config.selfMacAddresses : []),
+    ...(config.selfMacAddress ? [config.selfMacAddress] : [])
+  ].filter(Boolean)));
+  if (merged.length > 0 && JSON.stringify(merged) !== JSON.stringify(config.selfMacAddresses || [])) {
+    config.selfMacAddresses = merged;
+    dirty = true;
+  }
+  if (dirty) saveConfig(config);
+  return {
+    macAddress: config.selfMacAddress || info.macAddress || '',
+    macAddresses: config.selfMacAddresses || info.macAddresses || [],
+    broadcastIp: config.selfBroadcastIp || info.broadcastIp || '255.255.255.255'
+  };
+}
+syncSelfMacToConfig();
+
 let history = loadHistory();
 let filesLog = loadFilesLog();
 const busyState = { busy: false, currentTask: null };
@@ -118,6 +149,7 @@ const pairing = new PairingManager();
 const tunnel = new TunnelManager(() => config);
 
 function getLocalBeacon() {
+  const macInfo = syncSelfMacToConfig();
   return {
     nodeId: config.nodeId,
     nodeName: config.nodeName,
@@ -125,7 +157,10 @@ function getLocalBeacon() {
     arch: os.arch(),
     lanIp: getPrimaryLanIp(),
     httpPort: config.httpPort,
-    publicUrl: tunnel.getActivePublicUrl()
+    publicUrl: tunnel.getActivePublicUrl(),
+    macAddress: macInfo.macAddress,
+    macAddresses: macInfo.macAddresses,
+    broadcastIp: macInfo.broadcastIp
   };
 }
 
@@ -142,6 +177,7 @@ async function getLocalProfile() {
 
 const agentTunnel = new AgentTunnelManager({
   getConfig: () => config,
+  getLocalMacInfo: () => syncSelfMacToConfig(),
   onPeerUpdated: (nodeId, profile) => {
     const peer = config.trustedPeers?.[nodeId];
     if (peer) {
@@ -157,6 +193,10 @@ const agentTunnel = new AgentTunnelManager({
       if (profile.lanIp && peer.lanIp !== profile.lanIp) {
         peer.lanIp = profile.lanIp;
         peer.lanUrl = `http://${profile.lanIp}:${profile.httpPort || peer.httpPort || 48788}`;
+        dirty = true;
+      }
+      if (profile.macAddress && peer.macAddress !== profile.macAddress) {
+        peer.macAddress = profile.macAddress;
         dirty = true;
       }
       if (dirty) saveConfig(config);
@@ -226,12 +266,18 @@ function isMobileOrLocalAuthorized(req) {
   return verifySecret(sig, expected);
 }
 
+const autoPush = new AutoPushManager({
+  getConfig: () => config,
+  isBusy: () => busyState.busy
+});
+
 const updater = new AutoUpdater({
   getConfig: () => config,
   isBusy: () => busyState.busy,
   onBeforeRestart: async () => {
     discovery.stop();
     agentTunnel.stop();
+    autoPush.stop();
     updater.stop();
     bridge.stop();
     tunnel.stop();
@@ -640,7 +686,10 @@ async function handleRequest(req, res) {
         platform: b.platform,
         arch: b.arch,
         httpPort: b.httpPort,
-        publicUrl: b.publicUrl
+        publicUrl: b.publicUrl,
+        macAddress: b.macAddress,
+        macAddresses: b.macAddresses,
+        broadcastIp: b.broadcastIp
       });
     }
 
@@ -950,6 +999,17 @@ async function handleRequest(req, res) {
 
       const hubLanUrl = `http://${getPrimaryLanIp()}:${config.httpPort}`;
       const hubPublicUrl = tunnel.getActivePublicUrl();
+      const hubMacInfo = syncSelfMacToConfig();
+      const knownPeers = Object.values(config.trustedPeers || {})
+        .filter((p) => p.nodeId !== nodeId && p.macAddress)
+        .map((p) => ({
+          nodeId: p.nodeId,
+          nodeName: p.nodeName || p.nodeId,
+          platform: p.platform || 'unknown',
+          macAddress: p.macAddress || '',
+          macAddresses: Array.isArray(p.macAddresses) ? p.macAddresses : (p.macAddress ? [p.macAddress] : []),
+          broadcastIp: p.broadcastIp || '255.255.255.255'
+        }));
       return sendJson(res, 200, {
         ok: true,
         paired: true,
@@ -958,13 +1018,17 @@ async function handleRequest(req, res) {
         hubPlatform: os.platform(),
         hubLanUrl,
         hubPublicUrl,
+        hubMacAddress: hubMacInfo.macAddress,
+        hubMacAddresses: hubMacInfo.macAddresses,
+        hubBroadcastIp: hubMacInfo.broadcastIp,
+        knownPeers,
         halfSecretB,
         wsPath: '/api/agent/ws'
       });
     }
 
     // Serve built TunLink Mobile Android APK directly over LAN/WAN for easy QR sideloading!
-    if (req.method === 'GET' && (pathname === '/api/mobile/apk' || pathname === '/tunlink-agent.apk')) {
+    if ((req.method === 'GET' || req.method === 'HEAD') && (pathname === '/api/mobile/apk' || pathname === '/tunlink-agent.apk')) {
       if (!fs.existsSync(MOBILE_APK_PATH)) {
         return sendJson(res, 404, { error: 'Chưa có file tunlink-agent.apk. Hãy build bản Android trước.' });
       }
@@ -975,6 +1039,7 @@ async function handleRequest(req, res) {
         'Content-Disposition': 'attachment; filename="tunlink-agent.apk"',
         'Cache-Control': 'no-store'
       });
+      if (req.method === 'HEAD') return res.end();
       return fs.createReadStream(MOBILE_APK_PATH).pipe(res);
     }
 
@@ -1348,6 +1413,8 @@ async function handleRequest(req, res) {
       '/api/peers/update-remote',
       '/api/peers/update-mac',
       '/api/update/check',
+      '/api/autopush/now',
+      '/api/autopush/status',
       '/api/remote/config',
       '/api/remote/quick-tunnel',
       '/api/remote/test',
@@ -1458,6 +1525,7 @@ async function handleRequest(req, res) {
           filesHistory: filesLog.slice(0, 40),
           history: history.slice(0, 30),
           updater: updater.getState(),
+          autoPush: autoPush.getState(),
           remote: tunnel.getState(),
           bridge: bridge.getState(),
           webAuth: {
@@ -1609,6 +1677,19 @@ async function handleRequest(req, res) {
           trigger: 'manual'
         });
         return sendJson(res, 200, result);
+      }
+
+      // Safe Auto-Push to GitHub (2-layer secret guard blocks account/password/data leaks!)
+      if (req.method === 'GET' && pathname === '/api/autopush/status') {
+        return sendJson(res, 200, autoPush.getState());
+      }
+      if (req.method === 'POST' && pathname === '/api/autopush/now') {
+        const body = await readJsonBody(req);
+        const result = await autoPush.pushNow({
+          trigger: 'manual',
+          customMessage: body.message || ''
+        });
+        return sendJson(res, result.ok ? 200 : (result.blocked ? 400 : 500), result);
       }
 
       // Regenerate or set custom pairing password
@@ -1941,40 +2022,64 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, macAddress: peer.macAddress });
       }
 
-      // Wake-on-LAN (direct from this machine OR relayed via another online peer on target LAN!)
+      // Wake-on-LAN (1-click using auto-saved MACs! Supports multi-NIC MACs + LAN/Android Relay!)
       if (req.method === 'POST' && pathname === '/api/mesh/wol') {
         const body = await readJsonBody(req);
-        let mac = body.macAddress || '';
+        let macs = [];
+        if (Array.isArray(body.macAddresses)) macs.push(...body.macAddresses);
+        if (body.macAddress) macs.push(body.macAddress);
         let broadcastIp = body.broadcastIp || '';
-        let targetName = mac;
+        let targetName = body.macAddress || body.targetNodeId || '';
 
         if (body.targetNodeId) {
-          const peer = config.trustedPeers?.[body.targetNodeId];
-          if (peer) {
-            mac = mac || peer.macAddress || '';
-            broadcastIp = broadcastIp || peer.broadcastIp || '';
-            targetName = peer.nodeName || body.targetNodeId;
+          if (body.targetNodeId === config.nodeId) {
+            const selfMac = syncSelfMacToConfig();
+            macs.push(...selfMac.macAddresses, selfMac.macAddress);
+            broadcastIp = broadcastIp || selfMac.broadcastIp;
+            targetName = config.nodeName;
+          } else {
+            const peer = config.trustedPeers?.[body.targetNodeId];
+            if (peer) {
+              if (peer.platform === 'android') {
+                const resolvedMob = findLinkedTarget(body.targetNodeId, null);
+                if (resolvedMob?.node?.online) {
+                  await peerFetch(resolvedMob, '/api/control/exec', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: 'wake' })
+                  });
+                  return sendJson(res, 200, { ok: true, mac: 'SCREEN-WAKE', targetName: peer.nodeName, message: `Đã đánh thức màn hình ${peer.nodeName}!` });
+                }
+                return sendJson(res, 400, { error: `Thiết bị Android "${peer.nodeName}" không dùng Wake-on-LAN phần cứng khi tắt nguồn hoàn toàn.` });
+              }
+              if (Array.isArray(peer.macAddresses)) macs.push(...peer.macAddresses);
+              if (peer.macAddress) macs.push(peer.macAddress);
+              broadcastIp = broadcastIp || peer.broadcastIp || '';
+              targetName = peer.nodeName || body.targetNodeId;
+            }
           }
         }
-        if (!mac) {
-          return sendJson(res, 400, { error: `Máy "${targetName}" chưa có địa chỉ MAC để đánh thức. Hãy bấm gán MAC hoặc đợi máy online 1 lần để tự nhận.` });
+
+        const uniqueMacs = Array.from(new Set(macs.map((m) => normalizeMac(m)).filter(Boolean)));
+        if (uniqueMacs.length === 0) {
+          return sendJson(res, 400, { error: `Máy "${targetName}" chưa có địa chỉ MAC đã lưu. Hãy bật máy đó online 1 lần (hoặc bấm 🖧 MAC để gán thủ công).` });
         }
 
         if (body.relayNodeId && body.relayNodeId !== config.nodeId) {
           const relay = findLinkedTarget(body.relayNodeId, null);
-          if (!relay || relay.isSelf || !relay.node?.online || !relay.baseUrl) {
+          if (!relay || relay.isSelf || !relay.node?.online) {
             return sendJson(res, 503, { error: 'Máy trung gian (Relay) đang offline.' });
           }
-          const remoteRes = await fetch(`${relay.baseUrl}/api/wol/relay`, {
+          const remoteRes = await peerFetch(relay, '/api/wol/relay', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(relay.peer) },
-            body: JSON.stringify({ macAddress: mac, broadcastIp })
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ macAddress: uniqueMacs[0], macAddresses: uniqueMacs, broadcastIp })
           });
           const data = await remoteRes.json();
           return sendJson(res, remoteRes.status, { ...data, relayedBy: relay.node.nodeName, targetName });
         }
 
-        const wolRes = await sendWakeOnLan(mac, broadcastIp);
+        const wolRes = await sendWakeOnLanMany(uniqueMacs, broadcastIp);
         return sendJson(res, 200, { ...wolRes, targetName });
       }
 
@@ -2710,9 +2815,17 @@ async function handleRequest(req, res) {
         if (body.autoUpdateIntervalMin && Number(body.autoUpdateIntervalMin) >= 1) {
           config.autoUpdateIntervalMin = Math.min(1440, Math.round(Number(body.autoUpdateIntervalMin)));
         }
+        if (typeof body.autoPush === 'boolean') config.autoPush = body.autoPush;
+        if (typeof body.autoPushRepoDir === 'string') config.autoPushRepoDir = body.autoPushRepoDir.trim();
+        if (body.autoPushDebounceSec && Number(body.autoPushDebounceSec) >= 5) {
+          config.autoPushDebounceSec = Math.min(600, Math.round(Number(body.autoPushDebounceSec)));
+        }
         saveConfig(config);
         discovery.broadcastOnce();
         updater.scheduleLoop();
+        if (typeof body.autoPush === 'boolean') {
+          autoPush.start();
+        }
         return sendJson(res, 200, {
           ok: true,
           config: {
@@ -2720,7 +2833,9 @@ async function handleRequest(req, res) {
             defaultModel: config.defaultModel,
             inboxDir: config.inboxDir,
             autoUpdate: config.autoUpdate,
-            autoUpdateIntervalMin: config.autoUpdateIntervalMin
+            autoUpdateIntervalMin: config.autoUpdateIntervalMin,
+            autoPush: config.autoPush,
+            autoPushDebounceSec: config.autoPushDebounceSec
           }
         });
       }
@@ -3156,7 +3271,10 @@ async function handleRequest(req, res) {
       // Wake-on-LAN Relay (allows waking a sleeping LAN machine via an online peer)
       if (req.method === 'POST' && pathname === '/api/wol/relay') {
         const body = await readJsonBody(req);
-        const wolRes = await sendWakeOnLan(body.macAddress, body.broadcastIp);
+        const list = Array.isArray(body.macAddresses) && body.macAddresses.length > 0
+          ? body.macAddresses
+          : [body.macAddress];
+        const wolRes = await sendWakeOnLanMany(list, body.broadcastIp);
         return sendJson(res, 200, wolRes);
       }
 
@@ -3420,6 +3538,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   if (process.env.TUNLINK_DISABLE_AUTOUPDATE !== '1') {
     updater.start();
   }
+  autoPush.start();
   const profile = await getLocalProfile();
   const { slotToNode } = syncNodeSlots(config, saveConfig);
   const linkedCount = Object.keys(config.trustedPeers || {}).length;

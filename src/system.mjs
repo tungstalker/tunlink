@@ -42,33 +42,74 @@ export function getLanAddresses() {
     for (const addr of addrs) {
       if (addr.family === 'IPv4' && !addr.internal) {
         const lower = name.toLowerCase();
+        const isTailscaleIp = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(addr.address);
+        const isApipa = addr.address.startsWith('169.254.');
         const isVirtual =
+          isTailscaleIp ||
+          isApipa ||
           lower.includes('vethernet') ||
           lower.includes('wsl') ||
           lower.includes('docker') ||
           lower.includes('vmware') ||
           lower.includes('virtualbox') ||
-          (lower.includes('tailscale') === false && addr.address.startsWith('172.'));
-        const mac = addr.mac && addr.mac !== '00:00:00:00:00:00' ? addr.mac.toUpperCase() : '';
+          lower.includes('tailscale') ||
+          lower.includes('zerotier') ||
+          lower.includes('wireguard') ||
+          lower.includes('openvpn') ||
+          lower.includes('hamachi') ||
+          lower.includes('parsec') ||
+          lower.includes('bluetooth') ||
+          lower.includes('rndis') ||
+          lower.includes('loopback') ||
+          /^(tun|tap|utun|wg|br-|veth|virbr|cni|flannel)\d*/.test(lower) ||
+          addr.address.startsWith('172.');
+        const isWired =
+          !isVirtual &&
+          (lower.includes('ethernet') ||
+            lower.includes('local area') ||
+            /^(eth|enp|eno|ens|em)\d/.test(lower));
+        const rawMac = addr.mac ? addr.mac.toUpperCase() : '';
+        const mac =
+          rawMac && rawMac !== '00:00:00:00:00:00' && rawMac !== '02:00:00:00:00:00'
+            ? rawMac
+            : '';
         ips.push({
           name,
           address: addr.address,
           netmask: addr.netmask || '255.255.255.0',
           broadcast: computeBroadcastIp(addr.address, addr.netmask || '255.255.255.0'),
           mac,
-          isVirtual
+          isVirtual,
+          isWired
         });
       }
     }
   }
-  ips.sort((a, b) => Number(a.isVirtual) - Number(b.isVirtual));
+  // Sort priority: physical wired Ethernet -> physical Wi-Fi -> virtual adapters
+  ips.sort((a, b) => {
+    if (a.isVirtual !== b.isVirtual) return Number(a.isVirtual) - Number(b.isVirtual);
+    if (a.isWired !== b.isWired) return Number(b.isWired) - Number(a.isWired);
+    return 0;
+  });
   return ips;
 }
 
 export function getPrimaryLanInfo() {
   const ips = getLanAddresses();
   if (ips.length > 0) return ips[0];
-  return { name: '', address: '127.0.0.1', netmask: '255.255.255.0', broadcast: '255.255.255.255', mac: '', isVirtual: false };
+  return { name: '', address: '127.0.0.1', netmask: '255.255.255.0', broadcast: '255.255.255.255', mac: '', isVirtual: false, isWired: false };
+}
+
+export function getPhysicalMacInfo() {
+  const ips = getLanAddresses();
+  const physical = ips.filter((i) => !i.isVirtual && i.mac);
+  const allMacs = Array.from(new Set(physical.map((i) => i.mac)));
+  const primary = physical[0] || ips.find((i) => i.mac) || getPrimaryLanInfo();
+  return {
+    macAddress: primary.mac || allMacs[0] || '',
+    broadcastIp: primary.broadcast || '255.255.255.255',
+    macAddresses: allMacs
+  };
 }
 
 export function getPrimaryLanIp() {
@@ -189,8 +230,13 @@ export async function getSystemProfile(config, busyState) {
       dnsName: tailscale.dnsName || ''
     },
     lanIp: primaryLan.address,
-    macAddress: primaryLan.mac,
-    broadcastIp: primaryLan.broadcast,
+    macAddress: primaryLan.mac || config.selfMacAddress || '',
+    macAddresses: Array.from(new Set([
+      ...(getPhysicalMacInfo().macAddresses || []),
+      ...(Array.isArray(config.selfMacAddresses) ? config.selfMacAddresses : []),
+      ...(config.selfMacAddress ? [config.selfMacAddress] : [])
+    ].filter(Boolean))),
+    broadcastIp: primaryLan.broadcast || config.selfBroadcastIp || '255.255.255.255',
     allIps: getLanAddresses().map((i) => i.address),
     httpPort: config.httpPort,
     uptimeSec: Math.round(os.uptime()),

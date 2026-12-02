@@ -165,8 +165,9 @@ class WsFrameParser {
 }
 
 export class AgentTunnelManager {
-  constructor({ getConfig, onPeerUpdated }) {
+  constructor({ getConfig, getLocalMacInfo, onPeerUpdated }) {
     this.getConfig = getConfig;
+    this.getLocalMacInfo = getLocalMacInfo;
     this.onPeerUpdated = onPeerUpdated;
     this.sessions = new Map(); // nodeId -> session
     this.pingTimer = setInterval(() => this.heartbeatTick(), 20000);
@@ -316,11 +317,26 @@ export class AgentTunnelManager {
       socket.on('close', () => this.cleanupSession(nodeId, sess));
       socket.on('error', () => this.cleanupSession(nodeId, sess));
 
-      // Greet agent and request immediate profile push
+      // Greet agent with Hub's saved MAC info + LAN peer MAC directory so phone can 1-tap Wake-on-LAN!
+      const macInfo = typeof this.getLocalMacInfo === 'function' ? this.getLocalMacInfo() : {};
+      const peerDirectory = Object.values(cfg.trustedPeers || {})
+        .filter((p) => p.nodeId !== nodeId && p.macAddress)
+        .map((p) => ({
+          nodeId: p.nodeId,
+          nodeName: p.nodeName || p.nodeId,
+          platform: p.platform || 'unknown',
+          macAddress: p.macAddress || '',
+          macAddresses: Array.isArray(p.macAddresses) ? p.macAddresses : (p.macAddress ? [p.macAddress] : []),
+          broadcastIp: p.broadcastIp || '255.255.255.255'
+        }));
       sendWsText(socket, {
         type: 'hello',
         hubNodeId: cfg.nodeId,
         hubName: cfg.nodeName,
+        hubMacAddress: macInfo.macAddress || cfg.selfMacAddress || '',
+        hubMacAddresses: macInfo.macAddresses || cfg.selfMacAddresses || [],
+        hubBroadcastIp: macInfo.broadcastIp || cfg.selfBroadcastIp || '255.255.255.255',
+        knownPeers: peerDirectory,
         serverTime: new Date().toISOString()
       });
     } catch {

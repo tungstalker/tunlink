@@ -119,6 +119,9 @@ export function loadConfig() {
       if (!parsed.inboxDir) { parsed.inboxDir = defaultInbox; changed = true; }
       if (typeof parsed.autoUpdate !== 'boolean') { parsed.autoUpdate = true; changed = true; }
       if (!parsed.autoUpdateIntervalMin) { parsed.autoUpdateIntervalMin = 10; changed = true; }
+      if (typeof parsed.autoPush !== 'boolean') { parsed.autoPush = false; changed = true; }
+      if (!parsed.autoPushDebounceSec) { parsed.autoPushDebounceSec = 25; changed = true; }
+      if (typeof parsed.autoPushRepoDir !== 'string') { parsed.autoPushRepoDir = ''; changed = true; }
       if (typeof parsed.clipboardSync !== 'boolean') { parsed.clipboardSync = false; changed = true; }
       if (!parsed.rdpCredentials || typeof parsed.rdpCredentials !== 'object') {
         parsed.rdpCredentials = { username: os.userInfo().username || '', password: '', port: os.platform() === 'darwin' ? 5900 : 3389 };
@@ -183,6 +186,9 @@ export function loadConfig() {
     inboxDir: defaultInbox,
     autoUpdate: true,
     autoUpdateIntervalMin: 10,
+    autoPush: false,
+    autoPushDebounceSec: 25,
+    autoPushRepoDir: '',
     clipboardSync: false,
     rdpCredentials: { username: os.userInfo().username || '', password: '', port: os.platform() === 'darwin' ? 5900 : 3389 },
     rustdesk: { id: '', password: '' },
