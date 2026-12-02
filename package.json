@@ -1,6 +1,6 @@
 {
   "name": "tunlink",
-  "version": "3.0.1",
+  "version": "3.1.0",
   "description": "TunLink v3 — Unified Multi-PC Cockpit: Remote Desktop, Full File Explorer, Stateful Terminal, Auto Clipboard Sync, Wake-on-LAN & Local AI Mesh",
   "type": "module",
   "main": "src/launcher.mjs",

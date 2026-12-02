@@ -1,4 +1,5 @@
 import os from 'node:os';
+import net from 'node:net';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -6,6 +7,19 @@ const execFileAsync = promisify(execFile);
 
 let cachedGpu = null;
 let cachedAgy = null;
+
+function checkLocalPortOpen(port, timeoutMs = 400) {
+  return new Promise((resolve) => {
+    const sock = net.createConnection({ host: '127.0.0.1', port });
+    const done = (ok) => {
+      sock.destroy();
+      resolve(ok);
+    };
+    sock.setTimeout(timeoutMs, () => done(false));
+    sock.once('connect', () => done(true));
+    sock.once('error', () => done(false));
+  });
+}
 
 function computeBroadcastIp(ip, netmask) {
   try {
@@ -120,10 +134,11 @@ export async function detectOllama(ollamaUrl) {
 }
 
 export async function getSystemProfile(config, busyState) {
-  const [gpu, agy, ollama] = await Promise.all([
+  const [gpu, agy, ollama, rdpAvailable] = await Promise.all([
     detectGpu(),
     detectAgyCli(),
-    detectOllama(config.ollamaUrl)
+    detectOllama(config.ollamaUrl),
+    checkLocalPortOpen(3389, 350)
   ]);
 
   const totalMemGb = Math.round((os.totalmem() / 1024 / 1024 / 1024) * 10) / 10;
@@ -136,6 +151,8 @@ export async function getSystemProfile(config, busyState) {
     nodeName: config.nodeName,
     platform: os.platform(),
     arch: os.arch(),
+    sessionType: process.platform === 'linux' ? (process.env.XDG_SESSION_TYPE || (process.env.WAYLAND_DISPLAY ? 'wayland' : 'x11')) : 'windows',
+    rdp: { available: rdpAvailable, port: 3389 },
     lanIp: primaryLan.address,
     macAddress: primaryLan.mac,
     broadcastIp: primaryLan.broadcast,

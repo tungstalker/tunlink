@@ -270,6 +270,28 @@ export async function setClipboardText(text) {
   return { ok: true, length: str.length };
 }
 
+export async function openRdpClient(host, port = 3389) {
+  const cleanHost = String(host || '').trim().replace(/[^a-zA-Z0-9._:-]/g, '');
+  const cleanPort = Number(port) || 3389;
+  if (!cleanHost) throw new Error('Thiếu địa chỉ IP/Host của máy đích để mở RDP.');
+
+  if (process.platform === 'win32') {
+    spawn('mstsc.exe', [`/v:${cleanHost}:${cleanPort}`], { detached: true, stdio: 'ignore' }).unref();
+    return { ok: true, client: 'mstsc.exe', target: `${cleanHost}:${cleanPort}` };
+  }
+  const env = linuxGuiEnv();
+  const cmd = `if command -v remmina >/dev/null 2>&1; then nohup remmina -c "rdp://${cleanHost}:${cleanPort}" >/dev/null 2>&1 & elif command -v xfreerdp >/dev/null 2>&1; then nohup xfreerdp /v:${cleanHost}:${cleanPort} /dynamic-resolution >/dev/null 2>&1 & else echo "__NO_RDP_CLIENT__" >&2; exit 127; fi`;
+  try {
+    await execFileAsync('sh', ['-c', cmd], { env, timeout: 4000 });
+    return { ok: true, client: 'linux-rdp', target: `${cleanHost}:${cleanPort}` };
+  } catch (err) {
+    if (String(err.stderr || '').includes('__NO_RDP_CLIENT__')) {
+      throw new Error('Ubuntu chưa cài ứng dụng RDP client. Cài nhanh: sudo apt install -y remmina');
+    }
+    throw err;
+  }
+}
+
 export async function openUrlOnMachine(rawUrl) {
   const clean = String(rawUrl || '').trim();
   if (!/^https?:\/\//i.test(clean)) {
@@ -454,11 +476,34 @@ async function linuxScreenSize() {
   return { width: 1920, height: 1080 };
 }
 
-async function linuxCaptureScreen(quality = 60) {
-  const tmpFile = path.join(os.tmpdir(), `tunlink-scr-${crypto.randomBytes(4).toString('hex')}.jpg`);
+function isGnomeWaylandSession(env) {
+  const isWayland = Boolean(env.WAYLAND_DISPLAY) || String(env.XDG_SESSION_TYPE || '').toLowerCase() === 'wayland';
+  if (!isWayland) return false;
+  const desktop = String(env.XDG_CURRENT_DESKTOP || env.DESKTOP_SESSION || '').toLowerCase();
+  if (desktop.includes('gnome') || desktop.includes('ubuntu')) return true;
+  const runtimeDir = env.XDG_RUNTIME_DIR || '';
+  if (runtimeDir && fs.existsSync(path.join(runtimeDir, 'gnome-shell'))) return true;
+  return false;
+}
+
+async function linuxCaptureScreen(quality = 60, maxWidth = 1280) {
   const env = linuxGuiEnv();
+  const gnomeWayland = isGnomeWaylandSession(env);
+
+  // On Ubuntu GNOME Wayland, scrot only sees XWayland (returns solid black!) and GNOME blocks DBus Screenshot.
+  // Give a crystal-clear actionable message pointing to built-in 60 FPS RDP or switching to Ubuntu on Xorg (X11).
+  if (gnomeWayland) {
+    throw new Error(
+      'Máy Ubuntu đang chạy chế độ GNOME Wayland (Wayland chặn chụp màn hình & điều khiển chuột của scrot/xdotool). ' +
+      'Cách 1 (Khuyên dùng — Mượt 60 FPS ngay lập tức): Bấm nút "⚡ Mở RDP 60 FPS" ở thanh trên. ' +
+      'Cách 2 (Muốn điều khiển trực tiếp trong trình duyệt TunLink): Đăng xuất Ubuntu → chọn biểu tượng bánh răng góc dưới → chọn "Ubuntu on Xorg (X11)" rồi đăng nhập lại.'
+    );
+  }
+
+  const tmpFile = path.join(os.tmpdir(), `tunlink-scr-${crypto.randomBytes(4).toString('hex')}.jpg`);
   try {
     const q = Math.max(20, Math.min(95, Number(quality) || 60));
+    const mw = Math.max(640, Math.min(1920, Number(maxWidth) || 1280));
     const cmd = [
       `if command -v scrot >/dev/null 2>&1; then scrot -o -q ${q} "${tmpFile}";`,
       `elif command -v grim >/dev/null 2>&1; then grim -t jpeg -q ${q} "${tmpFile}";`,
@@ -467,6 +512,23 @@ async function linuxCaptureScreen(quality = 60) {
       `else echo "__NO_SCREEN_TOOL__" >&2; exit 127; fi`
     ].join(' ');
     await execFileAsync('sh', ['-c', cmd], { env, timeout: 6000 });
+
+    // Resize smoothly with Pillow if wider than maxWidth (great for dual-monitor 3840x1080!)
+    try {
+      await execFileAsync(
+        'python3',
+        [
+          '-c',
+          `from PIL import Image; im=Image.open("${tmpFile}"); w,h=im.size; ` +
+          `im=im.resize((${mw}, max(1, int(h*${mw}/w))), Image.BILINEAR) if w>${mw} else im; ` +
+          `im.convert("RGB").save("${tmpFile}", "JPEG", quality=${q})`
+        ],
+        { timeout: 4000 }
+      );
+    } catch {
+      // keep raw captured file if python3/PIL unavailable
+    }
+
     const buf = fs.readFileSync(tmpFile);
     const { width, height } = await linuxScreenSize();
     return { buffer: buf, width, height };
@@ -482,6 +544,9 @@ async function linuxCaptureScreen(quality = 60) {
 
 async function linuxRemoteInput(payload) {
   const env = linuxGuiEnv();
+  if (isGnomeWaylandSession(env)) {
+    throw new Error('Ubuntu đang dùng GNOME Wayland (chặn xdotool). Hãy bấm "⚡ Mở RDP 60 FPS" hoặc chuyển sang phiên "Ubuntu on Xorg (X11)".');
+  }
   const { width, height } = await linuxScreenSize();
   const cmd = payload.cmd;
 
@@ -557,7 +622,7 @@ export async function captureScreenJpeg({ quality = 60, maxWidth = 1280 } = {}) 
       height: res.height
     };
   }
-  return linuxCaptureScreen(q);
+  return linuxCaptureScreen(q, mw);
 }
 
 export async function sendRemoteInput(payload) {

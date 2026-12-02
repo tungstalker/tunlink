@@ -59,12 +59,13 @@ import {
   getClipboardText,
   setClipboardText,
   openUrlOnMachine,
+  openRdpClient,
   captureScreenJpeg,
   sendRemoteInput,
   stopRemoteWorkers
 } from './control.mjs';
 
-const APP_VERSION = '3.0.1';
+const APP_VERSION = '3.1.0';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -754,6 +755,7 @@ async function handleRequest(req, res) {
       '/api/mesh/control',
       '/api/mesh/remote/screen',
       '/api/mesh/remote/input',
+      '/api/mesh/remote/rdp',
       '/api/mesh/sync',
       '/api/mesh/fs/list',
       '/api/mesh/fs/read',
@@ -1384,6 +1386,20 @@ async function handleRequest(req, res) {
           body: JSON.stringify(body)
         });
         return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      // Launch native 60 FPS RDP client (mstsc.exe on Windows, remmina/xfreerdp on Linux)
+      if (req.method === 'POST' && pathname === '/api/mesh/remote/rdp') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId, null);
+        if (!resolved || resolved.isSelf) {
+          return sendJson(res, 400, { error: 'Hãy chọn một máy đã liên kết khác để mở RDP.' });
+        }
+        const host = resolved.node?.lanIp || resolved.peer?.lanIp || '';
+        const port = resolved.node?.rdp?.port || 3389;
+        if (!host) return sendJson(res, 400, { error: 'Máy đích chưa có địa chỉ IP LAN cho RDP.' });
+        const result = await openRdpClient(host, port);
+        return sendJson(res, 200, { ...result, nodeName: resolved.node?.nodeName || resolved.peer?.nodeName });
       }
 
       // === FULL REMOTE FILE EXPLORER (Local or Any Linked Peer) ===

@@ -278,9 +278,10 @@ function renderAll() {
         ? `
           <div class="node-actions">
             <button type="button" class="btn btn-primary btn-xs" onclick="openRemoteDesktop('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🖥️ Remote</button>
+            ${n.rdp?.available ? `<button type="button" class="btn btn-accent btn-xs" onclick="launchNativeRdp('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">⚡ RDP 60fps</button>` : ''}
             <button type="button" class="btn btn-secondary btn-xs" onclick="openExplorerFor('${escapeHtml(n.nodeId)}')">🗂️ File</button>
             <button type="button" class="btn btn-secondary btn-xs" onclick="openTerminalFor('${escapeHtml(n.nodeId)}')">💻 Term</button>
-            <button type="button" class="btn btn-ghost btn-xs" onclick="focusControlNode('${escapeHtml(n.nodeId)}')">🎮 Điều khiển</button>
+            <button type="button" class="btn btn-ghost btn-xs" onclick="focusControlNode('${escapeHtml(n.nodeId)}')">🎮</button>
             <button type="button" class="btn btn-ghost btn-xs" onclick="editPeerRemote('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(n.remoteUrl || '')}')">🌐</button>
             <button type="button" class="btn btn-warn-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', false)">🔓</button>
             <button type="button" class="btn btn-danger-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', true)">🚫</button>
@@ -1824,6 +1825,29 @@ document.getElementById('btn-remote-full').addEventListener('click', () => {
   if (!document.fullscreenElement) modal.requestFullscreen?.().catch(() => {});
   else document.exitFullscreen?.().catch(() => {});
 });
+window.launchNativeRdp = async function (nodeId, nodeName) {
+  const res = await fetch('/api/mesh/remote/rdp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId: nodeId })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(`⚡ Đã mở Remote Desktop 60 FPS (${data.client}) tới ${nodeName || data.nodeName} (${data.target})!`);
+};
+
+document.getElementById('btn-remote-rdp').addEventListener('click', () => {
+  if (!remoteState.nodeId) return;
+  launchNativeRdp(remoteState.nodeId, remoteState.nodeName);
+});
+
+document.getElementById('btn-open-rdp').addEventListener('click', () => {
+  const nodeId = document.getElementById('ctrl-target-node').value;
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  if (!node || node.isSelf) return showToast('Hãy chọn một máy đã liên kết khác để mở RDP.');
+  launchNativeRdp(node.nodeId, node.nodeName);
+});
+
 document.getElementById('btn-remote-clip-send').addEventListener('click', () => pushClipboardToTarget(remoteState.nodeId));
 document.getElementById('btn-remote-clip-get').addEventListener('click', () => pullClipboardFromTarget(remoteState.nodeId));
 document.getElementById('btn-remote-snap').addEventListener('click', () => {
