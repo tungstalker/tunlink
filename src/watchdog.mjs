@@ -335,9 +335,9 @@ export class MeshWatchdog {
     const hungThresholdMs = (this.settings.maxTaskHungMin || 15) * 60 * 1000;
     const taskAgeMs = busy.busy && busy.startedAt ? Date.now() - new Date(busy.startedAt).getTime() : 0;
     const hungTask = Boolean(busy.busy && taskAgeMs > hungThresholdMs);
-    const tunnelSt = this.getTunnelStatus ? this.getTunnelStatus() : { running: false };
+    const tunnelSt = this.getTunnelStatus ? this.getTunnelStatus() : { status: 'idle' };
     const expectTunnel = cfg.tunnelMode && cfg.tunnelMode !== 'manual';
-    const tunnelOk = !expectTunnel || Boolean(tunnelSt.running);
+    const tunnelOk = !expectTunnel || tunnelSt.status === 'running' || tunnelSt.status === 'starting';
 
     const issues = [];
     if (this.eventLoopLagMs > 3000) issues.push(`Event-loop chậm ${this.eventLoopLagMs}ms`);
@@ -395,9 +395,9 @@ export class MeshWatchdog {
     }
 
     // 2. Check Cloudflare Tunnel liveness
-    const tunnelSt = this.getTunnelStatus ? this.getTunnelStatus() : { running: false };
+    const tunnelSt = this.getTunnelStatus ? this.getTunnelStatus() : { status: 'idle' };
     const expectTunnel = cfg.tunnelMode && cfg.tunnelMode !== 'manual';
-    const tunnelOk = !expectTunnel || Boolean(tunnelSt.running);
+    const tunnelOk = !expectTunnel || tunnelSt.status === 'running' || tunnelSt.status === 'starting';
 
     // 3. Check hung tasks
     const busy = this.getBusyState ? this.getBusyState() : { busy: false };
