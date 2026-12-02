@@ -161,7 +161,7 @@
             <button type="button" class="tab-btn" data-tab="tab-explorer"><span class="nav-ic">🗂️</span><span>Duyệt File</span></button>
             <button type="button" class="tab-btn" data-tab="tab-terminal"><span class="nav-ic">💻</span><span>Terminal</span></button>
             <button type="button" class="tab-btn" data-tab="tab-bridge"><span class="nav-ic">📦</span><span>Ghi chú &amp; Gửi File</span></button>
-            <button type="button" class="tab-btn" data-tab="tab-security"><span class="nav-ic">🔐</span><span>Bảo mật &amp; Thiết bị</span></button>
+            <button type="button" class="tab-btn" data-tab="tab-security"><span class="nav-ic">⚙️</span><span>Cài đặt &amp; Bảo mật</span></button>
             <button type="button" class="tab-btn tab-btn-mobile" id="btn-sidebar-mobile-app"><span class="nav-ic">📱</span><span>Tải App Mobile</span></button>
           </nav>
 
@@ -714,10 +714,65 @@
               </p>
               <div id="slots-manager-list" class="files-list mt-12"></div>
             </section>
+
+            <!-- Memory & Log Cleanup + Auto-Retention (7 / 14 / 30 days) -->
+            <section class="card mt-12" id="storage-settings-card">
+              <div class="card-head">
+                <h2>🧹 Quản lý Bộ nhớ &amp; Tự làm sạch Lịch sử / Log</h2>
+                <span id="storage-size-pill" class="pill pill-blue">Đang tính...</span>
+              </div>
+              <p class="muted small-text">
+                Xóa nhanh Log công việc AI và lịch sử cũ để giải phóng dung lượng bộ nhớ, hoặc bật chế độ tự động chỉ giữ lại dữ liệu trong <strong>7, 14 hoặc 30 ngày</strong> gần nhất.
+              </p>
+
+              <div id="storage-breakdown" class="storage-breakdown mt-12">
+                <span class="muted small-text">Đang tải thống kê dung lượng...</span>
+              </div>
+
+              <div class="btn-group mt-12" style="flex-wrap:wrap;">
+                <button type="button" id="btn-quick-clear-worklog" class="btn btn-secondary btn-xs">🗑️ Xóa nhanh Log công việc AI</button>
+                <button type="button" id="btn-quick-clear-all-memory" class="btn btn-danger-xs" style="padding:7px 12px;">🧹 Xóa toàn bộ Log &amp; Lịch sử (Giải phóng bộ nhớ)</button>
+              </div>
+
+              <hr class="soft-hr" />
+
+              <form id="retention-settings-form" class="task-form">
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="chk-retention-enabled" />
+                  <span><strong>♻️ Tự động làm sạch bộ nhớ định kỳ</strong> — tự xóa Log công việc, lịch sử chat, tác vụ &amp; ghi chú cũ hơn số ngày đã chọn</span>
+                </label>
+
+                <div class="retention-days-row mt-8">
+                  <span class="small-text muted">Chỉ giữ lại lịch sử gần nhất:</span>
+                  <div class="retention-pills" id="retention-days-pills">
+                    <label class="retention-pill">
+                      <input type="radio" name="retention-days" value="7" />
+                      <span>7 ngày</span>
+                    </label>
+                    <label class="retention-pill">
+                      <input type="radio" name="retention-days" value="14" checked />
+                      <span>14 ngày</span>
+                    </label>
+                    <label class="retention-pill">
+                      <input type="radio" name="retention-days" value="30" />
+                      <span>30 ngày</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="form-footer mt-8">
+                  <span id="retention-last-cleanup" class="muted small-text">Chưa dọn dẹp tự động</span>
+                  <div class="btn-group">
+                    <button type="button" id="btn-retention-run-now" class="btn btn-secondary btn-xs">⚡ Dọn ngay theo mức này</button>
+                    <button type="submit" class="btn btn-primary btn-xs">💾 Lưu cài đặt tự dọn</button>
+                  </div>
+                </div>
+              </form>
+            </section>
           </div>
 
           <!-- ==================== TAB: EXTERNAL API POOL & CLI ACCOUNT ROTATION ==================== -->
-          <div class="tab-panel" id="tab-aipool">
+          <div id="tab-aipool" class="tab-pane hidden">
             <section class="card">
               <div class="card-head">
                 <h2>☁️ Kho API Bên Ngoài (Dùng chung cho cả mạng • Không tốn RAM/GPU)</h2>
@@ -884,7 +939,7 @@
           </div>
 
           <!-- ==================== TAB: MESH WATCHDOG & AUTO-HEALING ==================== -->
-          <div class="tab-panel" id="tab-watchdog">
+          <div id="tab-watchdog" class="tab-pane hidden">
             <section class="card">
               <div class="card-head">
                 <h2>🐕 Chế độ Watchdog Liên Máy (Tự kiểm tra &amp; Sửa lỗi cho nhau)</h2>
