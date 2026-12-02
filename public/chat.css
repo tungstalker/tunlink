@@ -327,3 +327,85 @@ html, body {
   z-index: 100;
   max-width: 92vw;
 }
+
+/* Compact Live AI Matrix Strip inside /chat */
+.chat-matrix-drawer {
+  background: rgba(11, 18, 34, 0.96);
+  border-bottom: 1px solid rgba(59, 130, 246, 0.3);
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chat-matrix-drawer.hidden { display: none; }
+.chat-matrix-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.chat-matrix-nodes {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+.cm-node {
+  flex: 0 0 auto;
+  min-width: 195px;
+  max-width: 245px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  font-size: 0.76rem;
+}
+.cm-node.running {
+  border-color: rgba(59, 130, 246, 0.8);
+  box-shadow: 0 0 12px rgba(59, 130, 246, 0.25);
+}
+.cm-node-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+}
+.cm-model {
+  color: #93c5fd;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+.cm-act {
+  color: #e2e8f0;
+  font-size: 0.73rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 3px;
+}
+.chat-matrix-flows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 92px;
+  overflow-y: auto;
+}
+.cm-flow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: rgba(30, 41, 59, 0.7);
+  font-size: 0.74rem;
+}
+.cm-flow.running {
+  background: rgba(30, 58, 138, 0.35);
+  border: 1px solid rgba(59, 130, 246, 0.45);
+}
