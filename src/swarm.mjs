@@ -744,44 +744,79 @@ export class SwarmOrchestrator {
 
     const rosterSummary = roster
       .map((r) => {
+        if (r.deviceType === 'mobile' || r.platform === 'android') {
+          return `- [📱 ANDROID] nodeId="${r.nodeId}" name="${r.nodeName}" OS=android capabilities=[${(r.capabilities || []).join(',')}] | engine="android-agent" (mở app, bấm UI, vuốt, nhập chữ, mở web, đọc thông báo trên điện thoại)`;
+        }
         const modelsStr = r.models.length > 0 ? `Ollama models=[${r.models.join(', ')}] (active=${r.activeModel})` : 'Ollama=off';
         const clisStr = r.clis.length > 0 ? `CLIs=[${r.clis.join(', ')}]` : 'CLIs=none';
-        return `- nodeId="${r.nodeId}" name="${r.nodeName}" OS=${r.platform} role=${r.aiRole} GPU="${r.gpu}" (${r.vramGb}GB VRAM, ${r.ramGb}GB RAM) | ${modelsStr} | ${clisStr}`;
+        const extraEng = ['computer-control'];
+        if (r.engines.includes('external-api')) extraEng.push('external-api');
+        if (r.engines.includes('auto-rotate')) extraEng.push('auto-rotate');
+        return `- [💻 PC] nodeId="${r.nodeId}" name="${r.nodeName}" OS=${r.platform} role=${r.aiRole} GPU="${r.gpu}" (${r.vramGb}GB VRAM, ${r.ramGb}GB RAM) | ${modelsStr} | ${clisStr} | engines=[${extraEng.join(', ')}]`;
       })
       .join('\n');
 
+    const ecoState = this.ecosystem ? await this.ecosystem.getPublicState().catch(() => null) : null;
+    const ecoLines = [];
+    if (ecoState) {
+      for (const b of ecoState.builtins || []) {
+        if (b.installed || b.running || b.gatewayOnline) {
+          ecoLines.push(`- engine="ecosystem:${b.id}" (${b.name}: ${b.running ? 'đang chạy' : 'đã cài'}, ${b.description})`);
+        }
+      }
+      for (const c of ecoState.customAgents || []) {
+        if (c.enabled !== false) {
+          ecoLines.push(`- engine="ecosystem:${c.id}" (${c.name} [${c.mode}])`);
+        }
+      }
+    }
+    const cloudHint = this.cloudHub ? this.cloudHub.getSummaryForAiPrompt() : '';
+
     const plannerSystem = [
-      'Bạn là AI Điều phối trưởng (Lead Orchestrator) của mạng lưới đa máy TunLink Swarm.',
-      'Nhiệm vụ của bạn: đọc yêu cầu của người dùng, xem danh sách các máy AI đang online, và quyết định:',
-      '- Nếu yêu cầu chỉ là câu hỏi trò chuyện thông thường, trả về JSON: {"mode":"answer_only","directReply":"câu trả lời tiếng Việt chi tiết"}',
-      '- Nếu yêu cầu là làm việc/lập trình/phân tích nhiều phần/sửa dự án, hãy CHIA VIỆC hợp lý cho các máy AI phù hợp nhất trong danh sách (tận dụng các máy có GPU/Ollama hoặc CLI như agy, claude, opencode, codex, gemini), trả về DUY NHẤT 1 JSON hợp lệ:',
+      'Bạn là AI Điều phối trưởng TỰ ĐỘNG (Autonomous Lead Orchestrator) của hệ sinh thái TunLink (PC + Điện thoại Android + Trình duyệt + Cloud + Agents).',
+      'Nhiệm vụ: đọc yêu cầu người dùng và tự quyết định chiến lược TỐI ƯU NHẤT (dùng Local AI, External API, Xoay vòng API/CLI, Phần mềm/Agent, Điều khiển máy tính/Trình duyệt, Điện thoại Android, hay Cloud):',
+      '',
+      'Quy tắc chọn engine thông minh:',
+      '1. Câu hỏi trò chuyện đơn giản không cần thao tác thiết bị → trả về JSON: {"mode":"answer_only","directReply":"câu trả lời tiếng Việt chi tiết"}',
+      '2. Tác vụ nhanh, riêng tư, miễn phí → dùng engine="local-ai" trên máy có GPU/Ollama.',
+      '3. Tác vụ suy luận sâu / code lớn / nhiều bước → dùng engine="external-api" (nếu có) hoặc engine="auto-rotate" (xoay vòng CLI/API để tiết kiệm token & tránh hết hạn mức).',
+      '4. Mở web, tìm kiếm trên trình duyệt, mở phần mềm PC, bấm chuột/gõ phím, chụp màn hình, xem cấu hình/tiến trình, chỉnh âm lượng/clipboard → dùng engine="computer-control" kèm mảng "actions" cụ thể (open_url, browser_search, fetch_web, launch_app, click, type, key, clipboard_get, clipboard_set, telemetry, processes, screenshot, power, shell).',
+      '5. Bất kỳ việc nào cần làm trên ĐIỆN THOẠI ANDROID (mở app, đọc thông báo, vuốt/bấm màn hình, mở link trên ĐT, dùng môi trường Android) → dùng engine="android-agent" và chọn nodeId của máy [📱 ANDROID] đang online.',
+      '6. Việc chuyên biệt cho phần mềm/Agent ngoài (NOD, Unsloth, OpenClaw, Hermes hoặc Agent tùy chỉnh) → dùng engine="ecosystem:<id>".',
+      '7. Backup thiết bị lên Google Drive/OneDrive hoặc thao tác Cloud/GitHub → dùng engine="cloud-action".',
+      '',
+      'Khi cần thực thi/chia việc, trả về DUY NHẤT 1 JSON hợp lệ:',
       '{',
       '  "mode": "delegate",',
-      '  "planSummary": "Tóm tắt ngắn gọn kế hoạch chia việc bằng tiếng Việt",',
+      '  "planSummary": "Tóm tắt ngắn gọn kế hoạch & lý do chọn công cụ bằng tiếng Việt",',
       '  "subtasks": [',
       '    {',
       '      "id": "sub-1",',
       '      "title": "Tên việc con ngắn gọn",',
-      '      "targetNodeId": "đúng nodeId trong danh sách",',
-      '      "engine": "local-ai hoặc tên CLI có sẵn trên máy đó (agy/claude/opencode/codex/gemini/shell)",',
-      '      "model": "tên model Ollama của máy đó nếu engine=local-ai",',
-      '      "readFiles": ["các file hiện có cần đọc làm ngữ cảnh"],',
-      '      "targetFiles": ["các file cần tạo hoặc cập nhật"],',
-      '      "instruction": "Hướng dẫn chi tiết, cụ thể để AI worker thực hiện độc lập"',
+      '      "targetNodeId": "đúng nodeId trong danh sách (PC hoặc Android)",',
+      '      "engine": "local-ai | external-api | auto-rotate | computer-control | android-agent | cloud-action | ecosystem:<id> | agy | claude | codex | gemini | opencode | openclaw | hermes | shell",',
+      '      "model": "tên model Ollama nếu engine=local-ai",',
+      '      "actions": [{"action":"open_url","url":"https://..."}],',
+      '      "readFiles": [],',
+      '      "targetFiles": [],',
+      '      "instruction": "Hướng dẫn chi tiết, cụ thể để thực thi"',
       '    }',
       '  ],',
-      '  "verifyCommand": "lệnh test/build ngắn chạy trên máy host sau khi ghép code (hoặc để rỗng)"',
+      '  "verifyCommand": ""',
       '}',
-      'Lưu ý: Chỉ chọn targetNodeId và engine/model THẬT SỰ CÓ SẴN trong danh sách bên dưới. Trả về DUY NHẤT JSON.'
+      'Lưu ý: Chỉ chọn nodeId & engine có sẵn. Nếu không cần actions có thể bỏ qua trường actions. Trả về DUY NHẤT JSON.'
     ].join('\n');
 
     const plannerUser = [
       `Yêu cầu của người dùng:\n${job.instruction}`,
-      `\nDanh sách các máy & AI đang online trong mạng TunLink:\n${rosterSummary}`,
+      `\nChiến lược gợi ý tự động: ${job.routingReason || 'Tự động chọn'} (worker gợi ý: ${job.recommendedWorkerEngine || 'local-ai'})`,
+      `\nDanh sách máy tính & điện thoại Android đang online:\n${rosterSummary}`,
+      ecoLines.length > 0 ? `\nPhần mềm AI & Agents liên kết sẵn:\n${ecoLines.join('\n')}` : '',
+      cloudHint ? `\n${cloudHint}` : '',
       job.projectName
         ? `\nDự án đích đang host tại: ${job.projectName} (hostNodeId=${job.hostNodeId}, projectId=${job.projectId})\nCấu trúc file dự án:\n${projectTree.slice(0, 120).join('\n')}`
-        : '\n(Không gắn dự án cụ thể — chia việc phân tích/tư vấn/viết nội dung hoặc chạy lệnh.)'
-    ].join('\n');
+        : '\n(Không gắn dự án code cố định — tự do chọn AI, Trình duyệt, Điều khiển PC, Điện thoại Android, Agents hoặc Cloud theo nhu cầu!)'
+    ].filter(Boolean).join('\n');
 
     const planFlow = this.matrix?.beginFlow({
       fromNodeId: job.leadAi.nodeId,
@@ -825,17 +860,43 @@ export class SwarmOrchestrator {
       return;
     }
 
-    // Normalize & validate planned subtasks against live roster
+    // Normalize & validate planned subtasks against live roster (preserving ALL autonomous engines!)
+    const androidNodes = roster.filter((r) => r.deviceType === 'mobile' || r.platform === 'android');
+    const desktopNodes = roster.filter((r) => r.deviceType !== 'mobile' && r.platform !== 'android');
+    const selfNode = desktopNodes.find((r) => r.isSelf) || desktopNodes[0] || roster[0];
+
     job.planSummary = plan.planSummary || `Đã chia thành ${plan.subtasks.length} công việc con.`;
     job.subtasks = plan.subtasks.slice(0, 8).map((s, idx) => {
-      const targetNode = roster.find((r) => r.nodeId === s.targetNodeId) || roster.find((r) => r.nodeId === job.leadAi.nodeId) || roster[0];
-      let eng = s.engine || 'local-ai';
-      if (eng === 'local-ai' && !targetNode.ollamaAvailable) {
-        eng = targetNode.clis[0] || 'shell';
-      } else if (eng !== 'local-ai' && eng !== 'shell' && !targetNode.clis.includes(eng)) {
-        eng = targetNode.ollamaAvailable ? 'local-ai' : (targetNode.clis[0] || 'shell');
+      let eng = String(s.engine || job.recommendedWorkerEngine || 'local-ai').trim();
+      let targetNode = roster.find((r) => r.nodeId === s.targetNodeId) || selfNode || roster[0];
+
+      if (eng === 'android-agent') {
+        if (targetNode.deviceType !== 'mobile' && targetNode.platform !== 'android' && androidNodes.length > 0) {
+          targetNode = androidNodes[0];
+        }
+      } else if (eng === 'computer-control' || eng === 'browser-control' || eng === 'cloud-action' || eng.startsWith('ecosystem:')) {
+        if (targetNode.deviceType === 'mobile' || targetNode.platform === 'android') {
+          targetNode = selfNode || targetNode;
+        }
+      } else if (eng === 'external-api' || eng === 'auto-rotate' || eng === 'shell') {
+        if (targetNode.deviceType === 'mobile' && eng !== 'shell') {
+          targetNode = selfNode || targetNode;
+        }
+      } else if (eng === 'local-ai') {
+        if (!targetNode.ollamaAvailable) {
+          const fallbackLocal = desktopNodes.find((r) => r.ollamaAvailable);
+          if (fallbackLocal) targetNode = fallbackLocal;
+          else eng = targetNode.engines.includes('external-api') ? 'external-api' : (targetNode.clis[0] || 'shell');
+        }
+      } else if (!targetNode.clis.includes(eng)) {
+        const cliHolder = desktopNodes.find((r) => r.clis.includes(eng));
+        if (cliHolder) targetNode = cliHolder;
+        else eng = targetNode.ollamaAvailable ? 'local-ai' : (targetNode.engines.includes('external-api') ? 'external-api' : (targetNode.clis[0] || 'shell'));
       }
-      const mod = eng === 'local-ai' ? (s.model && targetNode.models.includes(s.model) ? s.model : targetNode.activeModel || targetNode.models[0] || '') : eng;
+
+      const mod = eng === 'local-ai'
+        ? (s.model && targetNode.models.includes(s.model) ? s.model : targetNode.activeModel || targetNode.models[0] || '')
+        : (s.model || eng);
 
       return {
         id: s.id || `sub-${idx + 1}`,
@@ -844,6 +905,7 @@ export class SwarmOrchestrator {
         targetNodeName: targetNode.nodeName,
         engine: eng,
         model: mod,
+        actions: Array.isArray(s.actions) ? s.actions : null,
         readFiles: Array.isArray(s.readFiles) ? s.readFiles : [],
         targetFiles: Array.isArray(s.targetFiles) ? s.targetFiles : [],
         instruction: s.instruction || job.instruction,
@@ -914,7 +976,9 @@ export class SwarmOrchestrator {
             instruction: sub.instruction,
             projectTree,
             filesContext,
-            targetFiles: sub.targetFiles
+            targetFiles: sub.targetFiles,
+            actions: sub.actions || null,
+            leadAi: job.leadAi
           });
 
           sub.output = workerRes.output || '(Hoàn tất)';
