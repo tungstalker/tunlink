@@ -63,6 +63,61 @@ export const API_PROVIDER_PRESETS = {
 };
 
 export const SUPPORTED_CLI_ENGINES = ['gemini', 'claude', 'codex', 'agy', 'opencode'];
+export const ACCOUNT_PLATFORMS = ['gemini', 'claude', 'codex', 'agy', 'opencode', 'otherFree'];
+
+const TIER_DEFAULT_DAILY_TOKENS = {
+  free: 50000,
+  pro: 400000,
+  ultra: 1500000,
+  enterprise: 3000000
+};
+
+const TIER_RANK = { free: 1, pro: 2, ultra: 3, enterprise: 4 };
+
+function todayIsoDate() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function normalizeAccountPlatforms(acc) {
+  const eng = String(acc?.engine || 'all').toLowerCase();
+  const base = {};
+  for (const p of ACCOUNT_PLATFORMS) {
+    if (acc?.platforms && typeof acc.platforms[p] === 'boolean') {
+      base[p] = acc.platforms[p];
+    } else if (eng === 'all') {
+      base[p] = true;
+    } else {
+      base[p] = p === eng;
+    }
+  }
+  return base;
+}
+
+function normalizeQuota(acc) {
+  const tier = acc?.planTier && acc.planTier !== 'auto'
+    ? acc.planTier
+    : (acc?.detectedTier || 'free');
+  const today = todayIsoDate();
+  const q = acc?.quota && typeof acc.quota === 'object' ? { ...acc.quota } : {};
+  if (q.lastResetDate !== today) {
+    q.usedTokensToday = 0;
+    q.lastResetDate = today;
+  }
+  const dailyLimitTokens = Math.max(1000, Number(q.dailyLimitTokens) || TIER_DEFAULT_DAILY_TOKENS[tier] || 50000);
+  const usedTokensToday = Math.max(0, Number(q.usedTokensToday) || 0);
+  const inCooldown = Boolean(acc?.stats?.cooldownUntil && new Date(acc.stats.cooldownUntil).getTime() > Date.now());
+  const computedPct = inCooldown
+    ? 0
+    : Math.max(0, Math.min(100, Math.round(((dailyLimitTokens - usedTokensToday) / dailyLimitTokens) * 100)));
+  return {
+    dailyLimitTokens,
+    usedTokensToday,
+    remainingPct: typeof q.overrideRemainingPct === 'number' ? Math.max(0, Math.min(100, q.overrideRemainingPct)) : computedPct,
+    lastResetDate: today,
+    lastCheckedAt: q.lastCheckedAt || null,
+    probeDetail: q.probeDetail || ''
+  };
+}
 
 // Patterns indicating token/rate/quota exhaustion (triggers automatic cooldown & rotation!)
 const RATE_LIMIT_RE = /(429|rate[ _-]?limit|too many requests|quota[ _-]?exceeded|usage[ _-]?limit|credit balance|insufficient[ _-]?quota|limit reached|overloaded|exhausted|billing|try again in|token limit|out of credits|exceeded your current quota)/i;
@@ -252,51 +307,73 @@ export function assessCliAccountRisk(acc, allAccounts = [], rotation = {}) {
     if (rank[next] > rank[level]) level = next;
   };
 
-  const engine = String(acc.engine || '').toLowerCase();
+  const engine = String(acc.engine || 'all').toLowerCase();
+  const platforms = normalizeAccountPlatforms(acc);
   const hasApiKey = Boolean(acc.apiKeyEnc ? decryptSecret(acc.apiKeyEnc) : acc.apiKey);
   const isOAuthSub = !hasApiKey;
+  const geminiEnabledOnThis = Boolean(platforms.gemini);
 
-  const sameEngineEnabled = allAccounts.filter((a) => {
-    if (a.id === acc.id) return acc.enabled !== false;
-    if (a.enabled === false) return false;
-    return String(a.engine || '').toLowerCase() === engine;
+  // Count how many OTHER enabled accounts ALSO have Gemini active simultaneously!
+  const geminiActiveCount = allAccounts.filter((a) => {
+    const enabled = a.id === acc.id ? acc.enabled !== false : a.enabled !== false;
+    if (!enabled) return false;
+    const p = normalizeAccountPlatforms(a);
+    return Boolean(p.gemini);
   }).length;
 
-  // Rotating multiple consumer OAuth/subscription CLI accounts of the SAME vendor is the #1 cause of account BAN!
-  if (sameEngineEnabled >= 2 && isOAuthSub) {
+  // Count active accounts sharing the exact same strict vendor (claude/codex/agy)
+  const strictOverlaps = [];
+  for (const strictEng of ['gemini', 'claude', 'codex', 'agy']) {
+    if (!platforms[strictEng]) continue;
+    const cnt = allAccounts.filter((a) => {
+      const enabled = a.id === acc.id ? acc.enabled !== false : a.enabled !== false;
+      if (!enabled) return false;
+      return Boolean(normalizeAccountPlatforms(a)[strictEng]);
+    }).length;
+    if (cnt >= 2) strictOverlaps.push({ engine: strictEng, count: cnt });
+  }
+
+  const sameEngineEnabled = strictOverlaps.reduce((mx, x) => Math.max(mx, x.count), 1);
+
+  if (geminiEnabledOnThis && geminiActiveCount >= 2) {
     elevate('high');
-    reasons.push(`Đang có ${sameEngineEnabled} tài khoản đăng nhập OAuth cùng phần mềm "${engine.toUpperCase()}" — xoay vòng nhiều tài khoản gói cá nhân/miễn phí của cùng 1 hãng trên 1 máy có NGUY CƠ RẤT CAO bị hãng phát hiện & BAN vĩnh viễn!`);
-  } else if (sameEngineEnabled >= 2 && hasApiKey) {
-    elevate(['gemini', 'claude', 'codex'].includes(engine) ? 'high' : 'medium');
-    reasons.push(`Đang có ${sameEngineEnabled} tài khoản API Key cùng CLI "${engine.toUpperCase()}" — xoay vòng nhiều key cùng hãng dễ bị nghi lách hạn mức.`);
+    reasons.push(`Đang có ${geminiActiveCount} tài khoản Gmail cùng bật xoay vòng Gemini đồng thời — dễ bị Google quét & BAN! Nên tắt xoay vòng Gemini trên tài khoản phụ này và chỉ giữ cho các nền tảng AI miễn phí khác (hoặc dùng nút "🔀 Bật độc quyền" để tắt TK kia khi chuyển sang TK này).`);
+  } else if (strictOverlaps.length > 0 && isOAuthSub) {
+    elevate('high');
+    const overlapStr = strictOverlaps.map((o) => `${o.engine.toUpperCase()} (${o.count} TK)`).join(', ');
+    reasons.push(`Đang có nhiều tài khoản cùng bật xoay vòng trên ${overlapStr} — nên chỉ bật 1 tài khoản/hãng tại một thời điểm (tự tắt TK cũ trước khi bật TK mới).`);
+  } else if (!geminiEnabledOnThis && (platforms.otherFree || platforms.opencode || platforms.claude || platforms.codex)) {
+    reasons.push(`Đã tắt xoay vòng Gemini trên Gmail này — an toàn để dùng Gmail đăng nhập các nền tảng AI Free giới hạn token khác mà không gây trùng lặp Gemini!`);
   } else if (isOAuthSub && ['claude', 'codex', 'agy'].includes(engine)) {
     elevate('medium');
-    reasons.push(`Tài khoản OAuth "${engine.toUpperCase()}" dùng 1 tài khoản duy nhất là bình thường, nhưng KHÔNG nên thêm tài khoản thứ 2 cùng hãng để xoay vòng tự động.`);
+    reasons.push(`Tài khoản OAuth "${engine.toUpperCase()}" dùng 1 tài khoản hoạt động tại 1 thời điểm là an toàn; khi hết quota hãy tắt TK này rồi mới bật TK khác.`);
   } else {
-    reasons.push(`1 tài khoản riêng cho CLI "${engine.toUpperCase()}" — an toàn khi xoay vòng chéo sang các phần mềm CLI hãng khác (Gemini ↔ Claude ↔ Codex ↔ OpenCode).`);
+    reasons.push(`Tài khoản đang hoạt động an toàn (1 tài khoản/hãng tại 1 thời điểm — hỗ trợ tự động tắt/mở chuyển đổi theo nhu cầu & Quota còn lại).`);
   }
 
   const meta = {
     low: {
       badge: '🟢 An toàn',
       title: 'Rủi ro thấp — An toàn sử dụng',
-      recommendation: 'An toàn để xoay vòng chéo với các phần mềm CLI của hãng khác.'
+      recommendation: 'Có thể dùng thoải mái cho các nền tảng đã bật hoặc xoay vòng chéo sang hãng khác.'
     },
     medium: {
       badge: '🟡 Lưu ý',
       title: 'Rủi ro trung bình — Dùng có kiểm soát',
-      recommendation: 'Giữ tối đa 1 tài khoản cho hãng này; để tiết kiệm token hãy xoay vòng sang các CLI hãng khác hoặc External API.'
+      recommendation: 'Giữ tối đa 1 tài khoản bật đồng thời cho mỗi hãng; khi hết quota hãy dùng chế độ tắt TK cũ → mở TK mới.'
     },
     high: {
       badge: '🔴 Nguy cơ BAN',
-      title: 'CẢNH BÁO NGUY CƠ BAN CAO — Xoay vòng nhiều tài khoản cùng hãng!',
-      recommendation: 'Khuyến nghị bấm "⏸️ Tạm ngưng" hoặc "🗑️ Xoá" tài khoản trùng hãng này để bảo vệ tài khoản chính khỏi bị khóa!'
+      title: 'CẢNH BÁO TRÙNG HÃNG — Nên tắt xoay vòng Gemini hoặc dùng chế độ Bật độc quyền!',
+      recommendation: 'Hệ thống khuyến nghị tắt xoay vòng Gemini trên tài khoản này (vẫn giữ các nền tảng AI Free khác) hoặc bật chế độ tự động tắt TK cũ → mở TK mới theo Quota.'
     }
   }[level];
 
   return {
     level,
     sameEngineCount: sameEngineEnabled,
+    geminiOverlap: geminiEnabledOnThis && geminiActiveCount >= 2,
+    strictOverlaps,
     ...meta,
     reasons
   };
