@@ -39,6 +39,7 @@ function defaultWatchdogConfig() {
     autoHealSelf: true,
     autoHealPeers: true,
     autoWolOfflinePeers: false,
+    autoUpdateMobile: true,
     maxTaskHungMin: 15,
     watchedApps: []
   };
@@ -149,6 +150,10 @@ export class MeshWatchdog {
     getConfig,
     getLinkedNodes,
     peerAuthHeaders,
+    peerFetch = null,
+    resolveTarget = null,
+    getMobileApkMeta = null,
+    notifyChannel = null,
     getBusyState,
     clearHungBusyState,
     getTunnelStatus,
@@ -159,6 +164,10 @@ export class MeshWatchdog {
     this.getConfig = getConfig;
     this.getLinkedNodes = getLinkedNodes;
     this.peerAuthHeaders = peerAuthHeaders;
+    this.peerFetch = peerFetch;
+    this.resolveTarget = resolveTarget;
+    this.getMobileApkMeta = getMobileApkMeta;
+    this.notifyChannel = notifyChannel;
     this.getBusyState = getBusyState;
     this.clearHungBusyState = clearHungBusyState;
     this.getTunnelStatus = getTunnelStatus;
@@ -627,12 +636,99 @@ export class MeshWatchdog {
         prev.deviceType = node.deviceType || (node.platform === 'android' ? 'mobile' : 'desktop');
         prev.lastCheckedAt = new Date().toISOString();
 
-        // Android Reverse-WS mobile agents are checked via tunnel status rather than direct HTTP
+        // Android Reverse-WS mobile agents: check connectivity, fallback LAN probe & auto OTA update if outdated!
         if (node.viaTunnel || node.platform === 'android') {
-          prev.status = node.online ? 'healthy' : 'offline';
-          prev.failures = node.online ? 0 : (prev.failures + 1);
-          prev.issues = node.online ? [] : ['Mất kết nối WebSocket từ điện thoại'];
-          if (node.online) prev.lastSeenAt = new Date().toISOString();
+          let isOnline = Boolean(node.online);
+          const issues = [];
+
+          // If WS tunnel appears offline, try a direct LAN/Remote HTTP probe before declaring disconnected
+          if (!isOnline) {
+            const probeUrls = [...new Set([peerCfg.lanUrl, peerCfg.remoteUrl].filter(Boolean))];
+            for (const u of probeUrls) {
+              try {
+                const r = await fetch(`${u}/api/profile`, { headers: this.peerAuthHeaders(peerCfg), signal: AbortSignal.timeout(3500) });
+                if (r.ok) {
+                  isOnline = true;
+                  break;
+                }
+              } catch {}
+            }
+          }
+
+          if (isOnline) {
+            prev.status = 'healthy';
+            prev.failures = 0;
+            prev.lastSeenAt = new Date().toISOString();
+
+            // Periodically inspect Android APK version & auto-trigger OTA update when outdated!
+            const lastVerCheckMs = prev.lastMobileVerCheckAt ? Date.parse(prev.lastMobileVerCheckAt) : 0;
+            const shouldCheckVer = trigger === 'manual' || (Date.now() - lastVerCheckMs > 10 * 60 * 1000);
+            if (shouldCheckVer && this.peerFetch && this.resolveTarget) {
+              const resolved = this.resolveTarget(node.nodeId, null);
+              if (resolved) {
+                try {
+                  const stRes = await this.peerFetch(resolved, '/api/control/exec', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: 'update_status' })
+                  });
+                  if (stRes.ok) {
+                    const st = await stRes.json().catch(() => ({}));
+                    prev.lastMobileVerCheckAt = new Date().toISOString();
+                    prev.mobileVersionCode = Number(st.currentVersionCode || 0);
+                    prev.mobileVersionName = String(st.currentVersionName || '');
+                    prev.mobileUpdateState = String(st.state || 'idle');
+
+                    const hubMeta = this.getMobileApkMeta ? this.getMobileApkMeta() : null;
+                    const hubCode = Number(hubMeta?.versionCode || 0);
+                    const isOutdated = hubCode > 0 && prev.mobileVersionCode > 0 && prev.mobileVersionCode < hubCode;
+                    if (isOutdated) {
+                      issues.push(`Phiên bản Android cũ (v${prev.mobileVersionName || prev.mobileVersionCode} < v${hubMeta.versionName || hubCode})`);
+                      prev.status = 'degraded';
+                      if (this.settings.autoUpdateMobile !== false && prev.mobileUpdateState !== 'downloading') {
+                        await this.peerFetch(resolved, '/api/control/exec', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ action: 'check_update' })
+                        }).catch(() => {});
+                        prev.lastHealedAt = new Date().toISOString();
+                        prev.lastHealAction = `Gửi lệnh cập nhật APK v${hubMeta.versionName || hubCode}`;
+                        this.logIncident({
+                          severity: 'healed',
+                          sourceNode: cfg.nodeName,
+                          targetNode: node.nodeName,
+                          issue: `Điện thoại Android đang chạy bản cũ (${prev.mobileVersionName || prev.mobileVersionCode})`,
+                          action: `Tự kích hoạt OTA cập nhật lên v${hubMeta.versionName || hubCode} trên điện thoại`,
+                          healed: true
+                        });
+                      }
+                    }
+                  }
+                } catch {}
+              }
+            }
+            prev.issues = issues;
+          } else {
+            prev.status = 'offline';
+            prev.failures = (prev.failures || 0) + 1;
+            prev.issues = ['Mất kết nối WebSocket & LAN từ điện thoại Android'];
+            if (prev.failures === (this.settings.peerFailureThreshold || 3)) {
+              this.logIncident({
+                severity: 'warn',
+                sourceNode: cfg.nodeName,
+                targetNode: node.nodeName,
+                issue: `Điện thoại Android "${node.nodeName}" bị mất kết nối (${prev.failures} lần quét liên tiếp)`,
+                action: 'Đã thử ping LAN/Remote & gửi cảnh báo để mở lại TunLink Mobile trên máy',
+                healed: false
+              });
+              if (this.notifyChannel) {
+                this.notifyChannel({
+                  title: `📱 Điện thoại ${node.nodeName} mất kết nối TunLink`,
+                  message: `Watchdog phát hiện "${node.nodeName}" offline ${prev.failures} lần liên tiếp. Hãy kiểm tra mạng hoặc mở lại app TunLink Agent trên điện thoại.`
+                }).catch(() => {});
+              }
+            }
+          }
           this.peerStatus[node.nodeId] = prev;
           continue;
         }
