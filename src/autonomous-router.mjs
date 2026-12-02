@@ -1,0 +1,526 @@
+import os from 'node:os';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import {
+  openUrlOnMachine,
+  sendRemoteInput,
+  executePowerAction,
+  getClipboardText,
+  setClipboardText,
+  getLiveTelemetry,
+  getTopProcesses,
+  captureScreenJpeg
+} from './control.mjs';
+import { runShell, extractJsonObject } from './executor.mjs';
+
+const execFileAsync = promisify(execFile);
+
+// =========================================================
+// 1. Smart Compute Brain Selector: Local AI vs External API vs Auto-Rotate vs Agent
+// =========================================================
+export function analyzePromptIntent(instruction = '') {
+  const text = String(instruction || '').trim();
+  const lower = text.toLowerCase();
+
+  const wantsAndroid = /(điện thoại|android|mobile|phone|trên máy điện thoại|mở app trên đt|zalo trên đt|thông báo điện thoại|pin điện thoại|chụp màn hình đt|vuốt màn hình)/i.test(lower);
+  const wantsBrowser = /(trình duyệt|browser|mở web|mở trang|mở link|https?:\/\/|tìm trên google|tìm kiếm trên mạng|youtube|facebook|shopee|tiktok|tra cứu web|lên web|mở chrome|mở edge)/i.test(lower);
+  const wantsDesktopControl = /(điều khiển máy|mở phần mềm|mở ứng dụng|chụp màn hình|bấm chuột|click|gõ phím|tắt tiếng|tăng âm|giảm âm|khóa màn hình|clipboard|khởi động|mở nod|mở unsloth|mở rustdesk|mở vscode|mở notepad|mở máy tính)/i.test(lower);
+  const wantsCloudBackup = /(google drive|gg drive|onedrive|backup thiết bị|sao lưu thiết bị|khôi phục backup|github issue|github gist|tạo gist|đọc gmail|gửi gmail)/i.test(lower);
+  const wantsCodeOrDeepWork = /(viết code|lập trình|sửa lỗi|fix bug|refactor|kiến trúc|phân tích sâu|triển khai|tạo tính năng|review code|tối ưu hiệu năng|thiết kế hệ thống|tài liệu chi tiết|dịch thuật dài)/i.test(lower);
+  const wantsLocalPrivacy = /(nội bộ|local ai|ollama|không gửi lên mạng|riêng tư|offline|mật khẩu|nhạy cảm)/i.test(lower);
+  const wantsApiOrRotate = /(dùng api|external api|xoay vòng|rotate|tiết kiệm token|claude|gemini|gpt|openai|deepseek|openrouter|groq)/i.test(lower);
+
+  let explicitEcosystem = '';
+  if (/\bopenclaw\b/i.test(lower)) explicitEcosystem = 'openclaw';
+  else if (/\bhermes\b/i.test(lower)) explicitEcosystem = 'hermes';
+  else if (/\bunsloth\b/i.test(lower)) explicitEcosystem = 'unsloth';
+  else if (/\bnod\b/i.test(lower) && !/\bnode\b/i.test(lower)) explicitEcosystem = 'nod';
+
+  const isLongOrComplex = text.length > 260 || wantsCodeOrDeepWork || /(nhiều bước|tự chia việc|phân bổ|song song|kế hoạch)/i.test(lower);
+
+  return {
+    wantsAndroid,
+    wantsBrowser,
+    wantsDesktopControl,
+    wantsCloudBackup,
+    wantsCodeOrDeepWork,
+    wantsLocalPrivacy,
+    wantsApiOrRotate,
+    explicitEcosystem,
+    isLongOrComplex
+  };
+}
+
+export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = null, preferredLead = null }) {
+  const intent = analyzePromptIntent(instruction);
+  const poolState = aiPool ? aiPool.getPublicState() : null;
+  const activeApis = (poolState?.apiProviders || []).filter((p) => p.enabled && !p.inCooldown && p.hasKey);
+  const activeCliAccounts = (poolState?.cliAccounts || []).filter((a) => a.enabled && !a.inCooldown);
+  const desktopNodes = roster.filter((r) => r.deviceType !== 'mobile' && r.platform !== 'android');
+  const ollamaNodes = desktopNodes
+    .filter((r) => r.ollamaAvailable && (r.models?.length || 0) > 0)
+    .sort((a, b) => (b.vramGb || 0) - (a.vramGb || 0));
+  const cliNodes = desktopNodes.filter((r) => (r.clis?.length || 0) > 0);
+  const selfNode = desktopNodes.find((r) => r.isSelf) || desktopNodes[0] || roster[0];
+
+  // Respect explicit user choice if they pinned a specific non-auto lead
+  if (preferredLead?.nodeId && preferredLead.nodeId !== '__auto__' && preferredLead.engine && preferredLead.engine !== 'auto-smart') {
+    const matched = roster.find((r) => r.nodeId === preferredLead.nodeId);
+    if (matched) {
+      return {
+        intent,
+        leadAi: {
+          nodeId: matched.nodeId,
+          nodeName: matched.nodeName,
+          engine: preferredLead.engine,
+          model: preferredLead.model || matched.activeModel || matched.models?.[0] || ''
+        },
+        reason: `Dùng AI điều phối đã chọn (${matched.nodeName} • ${preferredLead.engine})`,
+        recommendedWorkerEngine: preferredLead.engine
+      };
+    }
+  }
+
+  const bestLocal = ollamaNodes[0] || null;
+  const localStrong = Boolean(bestLocal && ((bestLocal.vramGb || 0) >= 8 || (bestLocal.ramGb || 0) >= 16));
+
+  // Case 1: Strict local privacy requested -> ALWAYS Local AI if available
+  if (intent.wantsLocalPrivacy && bestLocal) {
+    return {
+      intent,
+      leadAi: {
+        nodeId: bestLocal.nodeId,
+        nodeName: bestLocal.nodeName,
+        engine: 'local-ai',
+        model: bestLocal.activeModel || bestLocal.models[0]
+      },
+      reason: `Ưu tiên Local AI (${bestLocal.nodeName} • ${bestLocal.activeModel || bestLocal.models[0]}) để bảo mật cục bộ`,
+      recommendedWorkerEngine: 'local-ai'
+    };
+  }
+
+  // Case 2: Explicit API/Rotate request OR Heavy reasoning/coding when APIs or multiple CLIs exist
+  if ((intent.wantsApiOrRotate || intent.isLongOrComplex) && (activeApis.length > 0 || activeCliAccounts.length >= 2 || cliNodes.length > 0)) {
+    // Prefer External API Pool for fast JSON planning if available, and auto-rotate for heavy CLI execution
+    if (activeApis.length > 0 && selfNode) {
+      return {
+        intent,
+        leadAi: {
+          nodeId: selfNode.nodeId,
+          nodeName: selfNode.nodeName,
+          engine: 'external-api',
+          model: activeApis[0].model || activeApis[0].name
+        },
+        reason: activeApis.length >= 2
+          ? `Tác vụ phức tạp → Dùng & xoay vòng ${activeApis.length} External API (${activeApis[0].name})`
+          : `Tác vụ phức tạp → Dùng External API (${activeApis[0].name} • ${activeApis[0].model})`,
+        recommendedWorkerEngine: activeCliAccounts.length > 0 || cliNodes.length > 0 ? 'auto-rotate' : 'external-api'
+      };
+    }
+    if (cliNodes.length > 0) {
+      const n = cliNodes[0];
+      return {
+        intent,
+        leadAi: {
+          nodeId: n.nodeId,
+          nodeName: n.nodeName,
+          engine: 'auto-rotate',
+          model: 'Auto-Rotate CLI'
+        },
+        reason: `Tự xoay vòng CLI (${n.clis.join('/')}) để tiết kiệm token & tránh giới hạn`,
+        recommendedWorkerEngine: 'auto-rotate'
+      };
+    }
+  }
+
+  // Case 3: Local GPU Ollama available -> default fast, zero-cost Local AI!
+  if (bestLocal) {
+    return {
+      intent,
+      leadAi: {
+        nodeId: bestLocal.nodeId,
+        nodeName: bestLocal.nodeName,
+        engine: 'local-ai',
+        model: bestLocal.activeModel || bestLocal.models[0]
+      },
+      reason: localStrong
+        ? `Dùng Local AI miễn phí & nhanh trên ${bestLocal.nodeName} (${bestLocal.activeModel || bestLocal.models[0]})`
+        : `Dùng Local AI trên ${bestLocal.nodeName} (${bestLocal.activeModel || bestLocal.models[0]})${activeApis.length > 0 ? ' — sẵn sàng chuyển External API khi cần' : ''}`,
+      recommendedWorkerEngine: activeApis.length > 0 && intent.isLongOrComplex ? 'external-api' : 'local-ai'
+    };
+  }
+
+  // Case 4: No Local Ollama -> fallback to External API Pool -> Auto-Rotate CLI
+  if (activeApis.length > 0 && selfNode) {
+    return {
+      intent,
+      leadAi: {
+        nodeId: selfNode.nodeId,
+        nodeName: selfNode.nodeName,
+        engine: 'external-api',
+        model: activeApis[0].model || activeApis[0].name
+      },
+      reason: `Chưa bật Ollama cục bộ → Tự chuyển sang External API (${activeApis[0].name})`,
+      recommendedWorkerEngine: 'external-api'
+    };
+  }
+
+  if (cliNodes.length > 0) {
+    const n = cliNodes[0];
+    return {
+      intent,
+      leadAi: {
+        nodeId: n.nodeId,
+        nodeName: n.nodeName,
+        engine: 'auto-rotate',
+        model: n.clis[0]
+      },
+      reason: `Dùng xoay vòng CLI (${n.clis.join(', ')}) trên ${n.nodeName}`,
+      recommendedWorkerEngine: 'auto-rotate'
+    };
+  }
+
+  return {
+    intent,
+    leadAi: selfNode
+      ? { nodeId: selfNode.nodeId, nodeName: selfNode.nodeName, engine: 'local-ai', model: '' }
+      : null,
+    reason: 'Không tìm thấy Local AI hay External API khả dụng',
+    recommendedWorkerEngine: 'local-ai'
+  };
+}
+
+// =========================================================
+// 2. Computer & Browser Action Executor (Local PC or Remote Peer!)
+// =========================================================
+function launchDesktopAppLocal(appQuery = '') {
+  const q = String(appQuery || '').trim();
+  if (!q) throw new Error('Thiếu tên ứng dụng cần mở.');
+  const lower = q.toLowerCase();
+
+  if (process.platform === 'win32') {
+    const winPresets = {
+      chrome: 'chrome',
+      edge: 'msedge',
+      firefox: 'firefox',
+      notepad: 'notepad',
+      calc: 'calc',
+      calculator: 'calc',
+      explorer: 'explorer',
+      cmd: 'cmd',
+      powershell: 'powershell',
+      vscode: 'code',
+      code: 'code',
+      paint: 'mspaint',
+      taskmgr: 'taskmgr',
+      settings: 'ms-settings:',
+      rustdesk: 'C:\\Program Files\\RustDesk\\rustdesk.exe',
+      unsloth: 'D:\\Unsloth\\unsloth-studio.exe',
+      nod: `${process.env.LOCALAPPDATA || ''}\\Programs\\nod\\nod.exe`
+    };
+    const target = winPresets[lower] || q;
+    spawn('cmd.exe', ['/c', 'start', '', target], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    return { ok: true, launched: target };
+  }
+
+  if (process.platform === 'darwin') {
+    spawn('open', ['-a', q], { detached: true, stdio: 'ignore' }).unref();
+    return { ok: true, launched: q };
+  }
+
+  spawn('sh', ['-lc', `nohup ${q} >/dev/null 2>&1 &`], { detached: true, stdio: 'ignore' }).unref();
+  return { ok: true, launched: q };
+}
+
+async function fetchWebSummary(rawUrl) {
+  const url = String(rawUrl || '').trim();
+  if (!/^https?:\/\//i.test(url)) throw new Error('URL phải bắt đầu bằng http:// hoặc https://');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) TunLink-Agent/5.1' }
+    });
+    const html = await res.text();
+    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const title = titleMatch ? titleMatch[1].replace(/\s+/g, ' ').trim() : url;
+    const text = html
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 2500);
+    return { ok: true, url, status: res.status, title, text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function executeLocalComputerAction(actionSpec = {}, { ecosystem = null } = {}) {
+  const act = String(actionSpec.action || actionSpec.type || '').toLowerCase();
+
+  if (act === 'open_url') {
+    const url = String(actionSpec.url || '').trim();
+    const res = await openUrlOnMachine(url);
+    return { ok: true, output: `🌐 Đã mở trình duyệt tới: ${res.url}` };
+  }
+
+  if (act === 'browser_search' || act === 'web_search') {
+    const query = String(actionSpec.query || actionSpec.text || '').trim();
+    if (!query) throw new Error('Thiếu từ khóa tìm kiếm.');
+    const engine = String(actionSpec.searchEngine || 'google').toLowerCase();
+    const url =
+      engine === 'youtube'
+        ? `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`
+        : engine === 'github'
+        ? `https://github.com/search?q=${encodeURIComponent(query)}`
+        : `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+    await openUrlOnMachine(url);
+    return { ok: true, output: `🔎 Đã mở trình duyệt tìm "${query}" tại ${url}` };
+  }
+
+  if (act === 'fetch_web') {
+    const data = await fetchWebSummary(actionSpec.url);
+    return { ok: true, output: `🌐 **${data.title}** (${data.url})\n${data.text}` };
+  }
+
+  if (act === 'launch_app') {
+    const app = String(actionSpec.app || actionSpec.name || actionSpec.query || '').trim();
+    if (ecosystem && ['nod', 'unsloth', 'openclaw', 'hermes'].includes(app.toLowerCase())) {
+      const out = await ecosystem.launchApp(app.toLowerCase());
+      return { ok: true, output: `🚀 ${out.message}` };
+    }
+    const res = launchDesktopAppLocal(app);
+    return { ok: true, output: `🚀 Đã mở ứng dụng: ${res.launched}` };
+  }
+
+  if (act === 'desktop_input' || act === 'click' || act === 'type' || act === 'key' || act === 'scroll') {
+    const payload =
+      act === 'click'
+        ? { type: 'click', x: Number(actionSpec.x ?? 0.5), y: Number(actionSpec.y ?? 0.5), button: actionSpec.button || 'left' }
+        : act === 'type'
+        ? { type: 'text', text: String(actionSpec.text || '') }
+        : act === 'key'
+        ? { type: 'key', key: String(actionSpec.key || 'enter') }
+        : act === 'scroll'
+        ? { type: 'scroll', delta: Number(actionSpec.delta ?? -3) }
+        : actionSpec.input || actionSpec;
+    await sendRemoteInput(payload);
+    return { ok: true, output: `🖱️ Đã gửi thao tác máy tính (${payload.type || act})` };
+  }
+
+  if (act === 'clipboard_get') {
+    const text = await getClipboardText();
+    return { ok: true, output: `📋 Nội dung Clipboard:\n${text || '(Trống)'}` };
+  }
+
+  if (act === 'clipboard_set') {
+    await setClipboardText(String(actionSpec.text || ''));
+    return { ok: true, output: `📋 Đã ghi vào Clipboard (${String(actionSpec.text || '').length} ký tự).` };
+  }
+
+  if (act === 'telemetry' || act === 'system_info') {
+    const t = await getLiveTelemetry();
+    return {
+      ok: true,
+      output: `📊 ${t.hostname} (${t.platform}): CPU ${t.cpuPercent}% (${t.cpuCores} cores), RAM ${t.ramUsedGb}/${t.ramTotalGb} GB (${t.ramPercent}%)${t.gpu ? `, GPU ${t.gpu.name} ${t.gpu.utilPercent}% (${t.gpu.vramUsedGb}/${t.gpu.vramTotalGb} GB, ${t.gpu.tempC}°C)` : ''}`
+    };
+  }
+
+  if (act === 'processes') {
+    const list = await getTopProcesses(10);
+    return {
+      ok: true,
+      output: `📊 Top 10 tiến trình:\n${list.map((p) => `- ${p.name} (PID ${p.pid}): ${p.memMb} MB`).join('\n')}`
+    };
+  }
+
+  if (act === 'screenshot') {
+    const img = await captureScreenJpeg(60);
+    return { ok: true, output: `📸 Đã chụp màn hình (${img.width}x${img.height}, ${(img.buffer.length / 1024).toFixed(1)} KB).` };
+  }
+
+  if (act === 'power') {
+    const powerAct = String(actionSpec.powerAction || actionSpec.cmd || '').toLowerCase();
+    const out = await executePowerAction(powerAct);
+    return { ok: true, output: `⚡ ${out.message || `Đã thực hiện ${powerAct}`}` };
+  }
+
+  if (act === 'shell') {
+    const cmd = String(actionSpec.command || actionSpec.cmd || '').trim();
+    if (!cmd) throw new Error('Thiếu lệnh shell.');
+    const r = await runShell(cmd, actionSpec.cwd || os.homedir(), 45000);
+    return {
+      ok: r.exitCode === 0,
+      output: [r.stdout, r.stderr].filter(Boolean).join('\n').slice(0, 2000) || `(exit ${r.exitCode})`
+    };
+  }
+
+  throw new Error(`Thao tác máy tính/trình duyệt không hỗ trợ: ${act}`);
+}
+
+export async function runComputerControlSequence({ actions = [], instruction = '', callAiBrain = null, ecosystem = null }) {
+  let steps = Array.isArray(actions) ? actions : [];
+
+  // If planner gave a natural-language instruction without explicit actions[], ask AI Brain to convert to concrete PC/browser steps!
+  if (steps.length === 0 && instruction && callAiBrain) {
+    const prompt = [
+      'Chuyển yêu cầu điều khiển máy tính / trình duyệt sau thành JSON mảng `actions` (tối đa 5 bước):',
+      'Các loại action hợp lệ:',
+      '- {"action":"open_url","url":"https://..."}',
+      '- {"action":"browser_search","query":"từ khóa","searchEngine":"google|youtube|github"}',
+      '- {"action":"fetch_web","url":"https://..."}',
+      '- {"action":"launch_app","app":"chrome|edge|notepad|vscode|nod|unsloth|rustdesk|..."}',
+      '- {"action":"click","x":0.5,"y":0.5} (tọa độ chuẩn hóa 0..1)',
+      '- {"action":"type","text":"nội dung cần gõ"}',
+      '- {"action":"key","key":"enter|escape|tab|ctrl+l|ctrl+t|..."}',
+      '- {"action":"clipboard_get"} hoặc {"action":"clipboard_set","text":"..."}',
+      '- {"action":"telemetry"} hoặc {"action":"processes"} hoặc {"action":"screenshot"}',
+      '- {"action":"power","powerAction":"volume_up|volume_down|volume_mute|lock"}',
+      '- {"action":"shell","command":"lệnh powershell/bash ngắn an toàn"}',
+      'Trả về DUY NHẤT JSON dạng {"actions":[...]}',
+      `Yêu cầu: ${instruction}`
+    ].join('\n');
+    const resp = await callAiBrain(prompt);
+    const parsed = extractJsonObject(resp.reply || '');
+    if (Array.isArray(parsed?.actions)) steps = parsed.actions;
+  }
+
+  // Heuristic fallback for obvious URL / search / launch commands even if small local model returns plain text
+  if (steps.length === 0 && instruction) {
+    const urlMatch = instruction.match(/https?:\/\/\S+/i);
+    if (urlMatch) {
+      steps = [{ action: 'open_url', url: urlMatch[0].replace(/[),.;]+$/, '') }];
+    } else if (/youtube/i.test(instruction)) {
+      const q = instruction.replace(/.*youtube\s*/i, '').trim() || instruction;
+      steps = [{ action: 'browser_search', query: q, searchEngine: 'youtube' }];
+    } else if (/(tìm|search|google)/i.test(instruction)) {
+      const q = instruction.replace(/^(hãy\s+)?(lên\s+mạng\s+|mở\s+trình\s+duyệt\s+)?(tìm(\s+kiếm)?|google|search)\s*/i, '').trim() || instruction;
+      steps = [{ action: 'browser_search', query: q, searchEngine: 'google' }];
+    } else if (/mở\s+(nod|unsloth|chrome|edge|notepad|vscode|rustdesk|calc)/i.test(instruction)) {
+      const m = instruction.match(/mở\s+(nod|unsloth|chrome|edge|notepad|vscode|rustdesk|calc)/i);
+      steps = [{ action: 'launch_app', app: m[1] }];
+    }
+  }
+
+  if (steps.length === 0) {
+    throw new Error('Không phân tích được thao tác máy tính/trình duyệt cụ thể từ yêu cầu.');
+  }
+
+  const logs = [];
+  for (const step of steps.slice(0, 6)) {
+    const r = await executeLocalComputerAction(step, { ecosystem });
+    logs.push(r.output);
+    await new Promise((res) => setTimeout(res, 350));
+  }
+  return { ok: true, output: logs.join('\n') };
+}
+
+// =========================================================
+// 3. Autonomous Hub-Driven Android Mobile Agent Loop (Works with ANY AI Brain!)
+// =========================================================
+export async function runAndroidAutonomousTask({
+  resolved,
+  peerFetch,
+  instruction = '',
+  actions = null,
+  callAiBrain = null,
+  maxSteps = 6
+}) {
+  if (!resolved || !peerFetch) throw new Error('Không tìm thấy thiết bị Android đích.');
+  const phoneName = resolved.node?.nodeName || 'Android';
+
+  // Direct structured actions fast-path
+  if (Array.isArray(actions) && actions.length > 0) {
+    const res = await peerFetch(resolved, '/api/mobile/act', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ actions })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Android trả lỗi HTTP ${res.status}`);
+    return { ok: true, output: `📱 Đã thực thi ${actions.length} thao tác trên ${phoneName}: ${JSON.stringify(data).slice(0, 500)}` };
+  }
+
+  const lower = String(instruction || '').toLowerCase();
+
+  // Fast-path queries (Notifications / Apps list / Direct URL)
+  if (/(thông báo|notification|tin nhắn mới trên đt)/i.test(lower) && !/(trả lời|gửi|mở|bấm)/i.test(lower)) {
+    const r = await peerFetch(resolved, '/api/mobile/notifications');
+    const data = await r.json().catch(() => ({}));
+    const list = data.notifications || data.items || [];
+    if (list.length === 0) return { ok: true, output: `📱 ${phoneName}: Hiện không có thông báo nào.` };
+    const lines = list.slice(0, 12).map((n) => `- **${n.app || n.packageName || 'App'}**: ${n.title || ''} — ${n.text || ''}`);
+    return { ok: true, output: `📱 **Thông báo gần đây trên ${phoneName}:**\n${lines.join('\n')}` };
+  }
+
+  if (/(danh sách app|ứng dụng đã cài|có app gì)/i.test(lower)) {
+    const r = await peerFetch(resolved, '/api/mobile/apps');
+    const data = await r.json().catch(() => ({}));
+    const apps = data.apps || [];
+    const lines = apps.slice(0, 30).map((a) => `- ${a.label || a.name} (\`${a.packageName || a.pkg}\`)`);
+    return { ok: true, output: `📱 **Ứng dụng trên ${phoneName} (${apps.length} app):**\n${lines.join('\n')}` };
+  }
+
+  // Multi-step Observe -> Think -> Act loop driven by TunLink's Smart AI Brain!
+  const history = [];
+  for (let step = 1; step <= maxSteps; step++) {
+    const stRes = await peerFetch(resolved, '/api/mobile/state?screenshot=0');
+    if (!stRes.ok) {
+      throw new Error(`Không đọc được trạng thái UI của ${phoneName} (HTTP ${stRes.status}). Hãy đảm bảo đã bật TunLink Accessibility Service trên điện thoại.`);
+    }
+    const uiState = await stRes.json().catch(() => ({}));
+    const compactTree = JSON.stringify(uiState).slice(0, 5000);
+
+    if (!callAiBrain) {
+      return { ok: true, output: `📱 Trạng thái hiện tại của ${phoneName}:\n${compactTree.slice(0, 1200)}` };
+    }
+
+    const stepPrompt = [
+      `Bạn đang điều khiển điện thoại Android "${phoneName}" (bước ${step}/${maxSteps}).`,
+      `Mục tiêu của người dùng: ${instruction}`,
+      history.length > 0 ? `Các bước đã làm:\n${history.join('\n')}` : '',
+      `Cây UI hiện tại trên màn hình Android:\n${compactTree}`,
+      '',
+      'Hãy trả về DUY NHẤT 1 JSON lệnh tiếp theo:',
+      '- Mở app: {"action":"open_app","query":"tên app hoặc package"}',
+      '- Mở link web: {"action":"open_url","url":"https://..."}',
+      '- Bấm phần tử theo id trên cây UI: {"action":"tap_id","id":5}',
+      '- Bấm tọa độ chuẩn hóa 0..1: {"action":"tap_xy","nx":0.5,"ny":0.5}',
+      '- Nhập chữ vào ô (kèm id nếu có): {"action":"input_text","id":3,"text":"nội dung"}',
+      '- Vuốt màn hình: {"action":"swipe","nx1":0.5,"ny1":0.8,"nx2":0.5,"ny2":0.2,"durationMs":350}',
+      '- Phím hệ thống: {"action":"press_key","key":"home|back|recents|notifications|enter"}',
+      '- Hoàn tất nhiệm vụ: {"action":"done","summary":"Tóm tắt kết quả bằng tiếng Việt"}'
+    ].filter(Boolean).join('\n');
+
+    const aiResp = await callAiBrain(stepPrompt);
+    const cmd = extractJsonObject(aiResp.reply || '');
+    if (!cmd || !cmd.action) {
+      return { ok: true, output: `📱 ${phoneName} — AI dừng ở bước ${step}: ${(aiResp.reply || '').slice(0, 500)}` };
+    }
+
+    const actName = String(cmd.action).toLowerCase();
+    if (actName === 'done') {
+      return {
+        ok: true,
+        output: `📱 **${phoneName}** (hoàn tất sau ${step} bước): ${cmd.summary || 'Đã xong!'}\n${history.length ? `Các bước: ${history.join(' → ')}` : ''}`
+      };
+    }
+
+    const actRes = await peerFetch(resolved, '/api/mobile/act', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cmd)
+    });
+    const actData = await actRes.json().catch(() => ({}));
+    history.push(`B${step}: ${actName}(${cmd.query || cmd.url || cmd.text || cmd.key || cmd.id || ''}) -> ${actRes.ok ? 'OK' : (actData.error || actRes.status)}`);
+    await new Promise((r) => setTimeout(r, 900));
+  }
+
+  return {
+    ok: true,
+    output: `📱 Đã thực hiện ${maxSteps} bước trên ${phoneName}:\n${history.join('\n')}`
+  };
+}
