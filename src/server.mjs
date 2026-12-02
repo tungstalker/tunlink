@@ -174,7 +174,8 @@ async function getLocalProfile() {
     ...base,
     lanUrl: `http://${base.lanIp}:${base.httpPort}`,
     publicUrl,
-    remoteUrl: publicUrl
+    remoteUrl: publicUrl,
+    aiPoolSummary: aiPool.getMeshSummary()
   };
 }
 
@@ -227,11 +228,54 @@ const bridge = new BridgeManager({
   peerAuthHeaders
 });
 
+// Call External API locally first; if none configured locally, seamlessly proxy via any online Trusted Peer sharing API!
+async function callMeshExternalApi({ messages = [], prompt = '', model = '', providerId = '', targetNodeId = '' } = {}) {
+  const localState = aiPool.getPublicState();
+  const tryRemotePeer = async (peerNode) => {
+    const peerCfg = config.trustedPeers?.[peerNode.nodeId];
+    const baseUrl = getPeerBaseUrl(peerNode, peerCfg);
+    if (!peerCfg || !baseUrl) throw new Error('Không tìm thấy địa chỉ máy chia sẻ API.');
+    const res = await fetch(`${baseUrl}/api/ai-pool/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(peerCfg) },
+      body: JSON.stringify({ messages, prompt, model, providerId }),
+      signal: AbortSignal.timeout(95000)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Lỗi gọi External API từ ${peerNode.nodeName}`);
+    return { ...data, servedByNodeId: peerNode.nodeId, servedByNodeName: peerNode.nodeName };
+  };
+
+  if (targetNodeId && targetNodeId !== config.nodeId) {
+    const nodes = await getLinkedNodes();
+    const target = nodes.find((n) => n.nodeId === targetNodeId && n.online && (n.aiPoolSummary?.sharedApiCount || 0) > 0);
+    if (target) return tryRemotePeer(target);
+  }
+
+  if (localState.activeApiCount > 0) {
+    const res = await aiPool.callExternalApi({ messages, prompt, model, providerId, meshRequest: false });
+    return { ...res, servedByNodeId: config.nodeId, servedByNodeName: config.nodeName };
+  }
+
+  // Fallback to any online trusted peer sharing External API (saves local RAM/GPU!)
+  const nodes = await getLinkedNodes();
+  const sharers = nodes.filter((n) => !n.isSelf && n.online && (n.aiPoolSummary?.sharedApiCount || 0) > 0);
+  for (const peerNode of sharers) {
+    try {
+      return await tryRemotePeer(peerNode);
+    } catch {}
+  }
+
+  throw new Error('Chưa có External API nào trong mạng. Hãy thêm API Key ở tab "🔑 API & Xoay vòng AI"!');
+}
+
 const swarm = new SwarmOrchestrator({
   getConfig: () => config,
   getLinkedNodes: () => getLinkedNodes(),
   resolveTarget: (nodeId, projectId) => findLinkedTarget(nodeId, projectId),
-  peerAuthHeaders
+  peerAuthHeaders,
+  aiPool,
+  callMeshExternalApi
 });
 
 const webAuth = new WebAuthManager({
@@ -274,6 +318,39 @@ const autoPush = new AutoPushManager({
   isBusy: () => busyState.busy
 });
 
+const watchdog = new MeshWatchdog({
+  getConfig: () => config,
+  getLinkedNodes: () => discovery.getTrustedNodes().map((p) => ({ ...p, isSelf: false })),
+  peerAuthHeaders,
+  getBusyState: () => busyState,
+  clearHungBusyState: () => {
+    busyState.busy = false;
+    busyState.currentTask = null;
+    busyState.startedAt = null;
+  },
+  getTunnelStatus: () => tunnel.getState(),
+  restartTunnel: async () => {
+    tunnel.stop();
+    await new Promise((r) => setTimeout(r, 600));
+    await tunnel.init().catch(() => {});
+    return { ok: true, message: 'Đã khởi động lại Cloudflare Tunnel.' };
+  },
+  restartTunLink: () => {
+    // Exit 75 triggers instant clean restart by launcher.mjs supervisor!
+    process.exit(75);
+  },
+  onIncident: (entry) => {
+    if (entry.severity === 'critical' || entry.healed) {
+      swarm.postBusMessage({
+        from: `Watchdog (${entry.sourceNode})`,
+        to: entry.targetNode,
+        channel: 'watchdog',
+        content: `[${entry.healed ? 'ĐÃ TỰ SỬA' : 'CẢNH BÁO'}] ${entry.issue} → ${entry.action}${entry.detail ? ` (${entry.detail})` : ''}`
+      });
+    }
+  }
+});
+
 const updater = new AutoUpdater({
   getConfig: () => config,
   isBusy: () => busyState.busy,
@@ -281,6 +358,7 @@ const updater = new AutoUpdater({
     discovery.stop();
     agentTunnel.stop();
     autoPush.stop();
+    watchdog.stop();
     updater.stop();
     bridge.stop();
     tunnel.stop();
@@ -1418,6 +1496,17 @@ async function handleRequest(req, res) {
       '/api/update/check',
       '/api/autopush/now',
       '/api/autopush/status',
+      '/api/ai-pool',
+      '/api/ai-pool/providers',
+      '/api/ai-pool/accounts',
+      '/api/ai-pool/rotation',
+      '/api/ai-pool/reset-cooldown',
+      '/api/ai-pool/chat',
+      '/api/watchdog/status',
+      '/api/watchdog/settings',
+      '/api/watchdog/scan',
+      '/api/watchdog/apps',
+      '/api/watchdog/heal-node',
       '/api/remote/config',
       '/api/remote/quick-tunnel',
       '/api/remote/test',
@@ -1529,6 +1618,8 @@ async function handleRequest(req, res) {
           history: history.slice(0, 30),
           updater: updater.getState(),
           autoPush: autoPush.getState(),
+          aiPool: aiPool.getPublicState(),
+          watchdog: watchdog.getState(),
           remote: tunnel.getState(),
           bridge: bridge.getState(),
           webAuth: {
