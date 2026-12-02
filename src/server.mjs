@@ -59,13 +59,21 @@ import {
   getClipboardText,
   setClipboardText,
   openUrlOnMachine,
-  openRdpClient,
   captureScreenJpeg,
   sendRemoteInput,
   stopRemoteWorkers
 } from './control.mjs';
+import {
+  detectRustDesk,
+  launchRustDeskConnect,
+  installRustDeskOnThisMachine,
+  detectTailscale,
+  controlTailscale,
+  applyLocalRdpCredentials,
+  launchRdpWithCredentials
+} from './integrations.mjs';
 
-const APP_VERSION = '3.1.0';
+const APP_VERSION = '3.2.0';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -756,6 +764,10 @@ async function handleRequest(req, res) {
       '/api/mesh/remote/screen',
       '/api/mesh/remote/input',
       '/api/mesh/remote/rdp',
+      '/api/mesh/remote/rustdesk',
+      '/api/integrations/rdp-creds',
+      '/api/integrations/rustdesk',
+      '/api/integrations/tailscale',
       '/api/mesh/sync',
       '/api/mesh/fs/list',
       '/api/mesh/fs/read',
@@ -783,8 +795,12 @@ async function handleRequest(req, res) {
 
       // Full cluster overview for local dashboard & NOD
       if (req.method === 'GET' && pathname === '/api/mesh/nodes') {
-        const nodes = await getLinkedNodes();
-        const aiHub = await findBestAiHub();
+        const [nodes, aiHub, localRustDesk, localTailscale] = await Promise.all([
+          getLinkedNodes(),
+          findBestAiHub(),
+          detectRustDesk(config),
+          detectTailscale()
+        ]);
         return sendJson(res, 200, {
           version: APP_VERSION,
           selfNodeId: config.nodeId,
@@ -800,7 +816,16 @@ async function handleRequest(req, res) {
           history: history.slice(0, 30),
           updater: updater.getState(),
           remote: tunnel.getState(),
-          bridge: bridge.getState()
+          bridge: bridge.getState(),
+          integrations: {
+            rdpCredentials: {
+              username: config.rdpCredentials?.username || os.userInfo().username || '',
+              hasPassword: Boolean(config.rdpCredentials?.password),
+              port: config.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389)
+            },
+            rustdesk: localRustDesk,
+            tailscale: localTailscale
+          }
         });
       }
 
@@ -1388,18 +1413,173 @@ async function handleRequest(req, res) {
         return sendJson(res, remoteRes.status, await remoteRes.json());
       }
 
-      // Launch native 60 FPS RDP client (mstsc.exe on Windows, remmina/xfreerdp on Linux)
+      // Launch native 60 FPS RDP / Screen Sharing with auto-login credentials (Windows / Ubuntu / macOS!)
       if (req.method === 'POST' && pathname === '/api/mesh/remote/rdp') {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId, null);
         if (!resolved || resolved.isSelf) {
           return sendJson(res, 400, { error: 'Hãy chọn một máy đã liên kết khác để mở RDP.' });
         }
-        const host = resolved.node?.lanIp || resolved.peer?.lanIp || '';
-        const port = resolved.node?.rdp?.port || 3389;
-        if (!host) return sendJson(res, 400, { error: 'Máy đích chưa có địa chỉ IP LAN cho RDP.' });
-        const result = await openRdpClient(host, port);
-        return sendJson(res, 200, { ...result, nodeName: resolved.node?.nodeName || resolved.peer?.nodeName });
+        const { node, peer, baseUrl } = resolved;
+        const targetPlatform = node?.platform || peer?.platform || '';
+
+        // Prefer LAN IP when on LAN, otherwise Tailscale VPN IP!
+        const defaultHost =
+          node?.routeType === 'tailscale' && (node.tailscaleIp || peer?.tailscaleIp)
+            ? (node.tailscaleIp || peer.tailscaleIp)
+            : (node?.lanIp || peer?.lanIp || node?.tailscaleIp || peer?.tailscaleIp || '');
+        const host = (body.host && String(body.host).trim()) || defaultHost;
+        let port = Number(body.port) || node?.rdp?.port || (targetPlatform === 'darwin' ? 5900 : 3389);
+        let username = typeof body.username === 'string' ? body.username.trim() : '';
+        let password = typeof body.password === 'string' ? body.password : '';
+
+        // Option A: Provision/apply new RDP username & password directly on the remote target machine (e.g. Ubuntu grdctl!)
+        let provisionedMsg = '';
+        if (body.applyOnTarget && username && password && baseUrl) {
+          try {
+            const provRes = await fetch(`${baseUrl}/api/integrations/peer-rdp-creds`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(peer) },
+              body: JSON.stringify({ username, password, port })
+            });
+            const provData = await provRes.json();
+            if (provRes.ok && provData.message) provisionedMsg = provData.message;
+          } catch {}
+        }
+
+        // Option B: If user didn't type credentials, fetch saved credentials from peer (or local saved override)
+        if (!username || !password) {
+          if (peer?.savedRdp?.username) username = username || peer.savedRdp.username;
+          if (peer?.savedRdp?.password) password = password || peer.savedRdp.password;
+          if ((!username || !password) && baseUrl && node?.online) {
+            try {
+              const credRes = await fetch(`${baseUrl}/api/integrations/peer-creds`, {
+                headers: peerAuthHeaders(peer)
+              });
+              if (credRes.ok) {
+                const creds = await credRes.json();
+                if (!username && creds.rdp?.username) username = creds.rdp.username;
+                if (!password && creds.rdp?.password) password = creds.rdp.password;
+                if (!body.port && creds.rdp?.port) port = creds.rdp.port;
+              }
+            } catch {}
+          }
+        }
+
+        if (body.saveForPeer && peer && (username || password)) {
+          peer.savedRdp = { username, password, port };
+          saveConfig(config);
+        }
+
+        const result = await launchRdpWithCredentials({ host, port, username, password, targetPlatform });
+        return sendJson(res, 200, {
+          ...result,
+          nodeName: node?.nodeName || peer?.nodeName,
+          username,
+          provisionedMsg
+        });
+      }
+
+      // Configure RDP credentials on THIS machine (or on a linked peer!)
+      if (req.method === 'POST' && pathname === '/api/integrations/rdp-creds') {
+        const body = await readJsonBody(req);
+        const targetNodeId = body.targetNodeId || config.nodeId;
+        const resolved = findLinkedTarget(targetNodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+
+        if (resolved.isSelf) {
+          const username = String(body.username || config.rdpCredentials?.username || os.userInfo().username || '').trim();
+          const password = typeof body.password === 'string' && body.password !== '' ? body.password : (config.rdpCredentials?.password || '');
+          const port = Number(body.port) || config.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389);
+          config.rdpCredentials = { username, password, port };
+          saveConfig(config);
+          const applied = await applyLocalRdpCredentials({ username, password, port });
+          return sendJson(res, 200, applied);
+        }
+
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/integrations/peer-rdp-creds`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          body: JSON.stringify({ username: body.username, password: body.password, port: body.port })
+        });
+        const data = await remoteRes.json();
+        if (remoteRes.ok && body.username && body.password) {
+          resolved.peer.savedRdp = { username: body.username, password: body.password, port: Number(body.port) || 3389 };
+          saveConfig(config);
+        }
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      // RustDesk: save ID/password OR install
+      if (req.method === 'POST' && pathname === '/api/integrations/rustdesk') {
+        const body = await readJsonBody(req);
+        if (body.action === 'install') {
+          return sendJson(res, 200, await installRustDeskOnThisMachine());
+        }
+        if (typeof body.id === 'string') config.rustdesk.id = body.id.trim();
+        if (typeof body.password === 'string') {
+          if (body.password === '__CLEAR__') config.rustdesk.password = '';
+          else if (body.password) config.rustdesk.password = body.password;
+        }
+        saveConfig(config);
+        return sendJson(res, 200, { ok: true, rustdesk: await detectRustDesk(config, true) });
+      }
+
+      // Launch RustDesk connecting to a linked peer
+      if (req.method === 'POST' && pathname === '/api/mesh/remote/rustdesk') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId, null);
+        if (!resolved || resolved.isSelf) {
+          return sendJson(res, 400, { error: 'Hãy chọn một máy đã liên kết khác để kết nối RustDesk.' });
+        }
+        const { node, peer, baseUrl } = resolved;
+        let targetId = (body.targetId && String(body.targetId).trim()) || node?.rustdesk?.id || peer?.rustdeskId || '';
+        let password = typeof body.password === 'string' ? body.password : (peer?.savedRustDeskPassword || '');
+        const directHost = node?.lanIp || peer?.lanIp || node?.tailscaleIp || peer?.tailscaleIp || '';
+
+        if ((!targetId || !password) && baseUrl && node?.online) {
+          try {
+            const credRes = await fetch(`${baseUrl}/api/integrations/peer-creds`, { headers: peerAuthHeaders(peer) });
+            if (credRes.ok) {
+              const creds = await credRes.json();
+              if (!targetId && creds.rustdesk?.id) targetId = creds.rustdesk.id;
+              if (!password && creds.rustdesk?.password) password = creds.rustdesk.password;
+            }
+          } catch {}
+        }
+
+        if (body.saveForPeer && peer) {
+          if (targetId) peer.rustdeskId = targetId;
+          if (password) peer.savedRustDeskPassword = password;
+          saveConfig(config);
+        }
+
+        const result = await launchRustDeskConnect({ targetId, directHost, password });
+        return sendJson(res, 200, { ...result, nodeName: node?.nodeName || peer?.nodeName });
+      }
+
+      // Tailscale control (up / down / install / scan tailnet for TunLink peers!)
+      if (req.method === 'POST' && pathname === '/api/integrations/tailscale') {
+        const body = await readJsonBody(req);
+        if (body.action === 'scan') {
+          const ts = await detectTailscale(true);
+          if (!ts.running) {
+            return sendJson(res, 400, { error: 'Tailscale chưa bật trên máy này.' });
+          }
+          const onlineTsPeers = (ts.peers || []).filter((p) => p.online && p.ip);
+          const found = [];
+          await Promise.all(
+            onlineTsPeers.map(async (p) => {
+              const probed = await discovery.probeManualUrl(`http://${p.ip}:48788`);
+              if (probed) found.push(probed);
+            })
+          );
+          return sendJson(res, 200, { ok: true, scanned: onlineTsPeers.length, found, tailscale: ts });
+        }
+        const resTs = await controlTailscale(body.action);
+        discovery.broadcastOnce();
+        return sendJson(res, 200, resTs);
       }
 
       // === FULL REMOTE FILE EXPLORER (Local or Any Linked Peer) ===
@@ -2141,6 +2321,25 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         const fromName = auth.peer?.nodeName || auth.peerNodeId || 'Peer';
         return sendJson(res, 200, await bridge.receiveClipboard(body.text, fromName));
+      }
+
+      // Trusted Peer Credentials Exchange (for 1-click Auto-Login RDP & RustDesk!)
+      if (req.method === 'GET' && pathname === '/api/integrations/peer-creds') {
+        const rd = await detectRustDesk(config);
+        return sendJson(res, 200, {
+          rdp: config.rdpCredentials || { username: os.userInfo().username || '', password: '', port: os.platform() === 'darwin' ? 5900 : 3389 },
+          rustdesk: { id: config.rustdesk?.id || rd.id || '', password: config.rustdesk?.password || '' }
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/integrations/peer-rdp-creds') {
+        const body = await readJsonBody(req);
+        const username = String(body.username || config.rdpCredentials?.username || os.userInfo().username || '').trim();
+        const password = typeof body.password === 'string' && body.password !== '' ? body.password : (config.rdpCredentials?.password || '');
+        const port = Number(body.port) || config.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389);
+        config.rdpCredentials = { username, password, port };
+        saveConfig(config);
+        return sendJson(res, 200, await applyLocalRdpCredentials({ username, password, port }));
       }
 
       // Shared Local AI Proxy

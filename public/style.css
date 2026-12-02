@@ -746,3 +746,40 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   padding: 14px;
   resize: none;
 }
+
+/* Integrations (Tailscale + RustDesk + RDP) */
+.integrations-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+@media (max-width: 760px) {
+  .integrations-grid { grid-template-columns: 1fr; }
+}
+.integ-box {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.integ-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.rdp-dialog {
+  width: min(640px, 100%);
+  background: var(--panel);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  border-radius: 14px;
+  overflow: hidden;
+}
+.rdp-form {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}

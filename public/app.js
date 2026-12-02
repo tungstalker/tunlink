@@ -255,12 +255,16 @@ function renderAll() {
       const agyTag = n.agy?.available ? `<span class="tag tag-blue">agy CLI</span>` : '';
       const selfTag = n.isSelf
         ? `<span class="tag">Máy này</span>`
+        : n.routeType === 'tailscale'
+        ? `<span class="tag tag-green">🛡️ Tailscale VPN</span>`
         : n.routeType === 'remote'
         ? `<span class="tag tag-blue">🌐 Remote (Internet)</span>`
         : n.online
         ? `<span class="tag tag-green">🏠 LAN tốc độ cao</span>`
         : `<span class="tag">Đã liên kết</span>`;
       const osTag = `<span class="tag">${platformBadge(n.platform)}</span>`;
+      const tsTag = n.tailscaleIp || n.tailscale?.selfIp ? `<span class="tag tag-blue">TS: ${escapeHtml(n.tailscaleIp || n.tailscale?.selfIp)}</span>` : '';
+      const rdTag = n.rustdeskId || n.rustdesk?.id ? `<span class="tag">🦀 ${escapeHtml(n.rustdeskId || n.rustdesk?.id)}</span>` : '';
       const statusPill = !n.online
         ? `<span class="pill pill-off">Offline</span>`
         : n.busy
@@ -278,7 +282,8 @@ function renderAll() {
         ? `
           <div class="node-actions">
             <button type="button" class="btn btn-primary btn-xs" onclick="openRemoteDesktop('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🖥️ Remote</button>
-            ${n.rdp?.available ? `<button type="button" class="btn btn-accent btn-xs" onclick="launchNativeRdp('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">⚡ RDP 60fps</button>` : ''}
+            <button type="button" class="btn btn-accent btn-xs" onclick="openRdpModal('${escapeHtml(n.nodeId)}')">⚡ RDP</button>
+            <button type="button" class="btn btn-secondary btn-xs" onclick="launchRustDeskPeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🦀 RustDesk</button>
             <button type="button" class="btn btn-secondary btn-xs" onclick="openExplorerFor('${escapeHtml(n.nodeId)}')">🗂️ File</button>
             <button type="button" class="btn btn-secondary btn-xs" onclick="openTerminalFor('${escapeHtml(n.nodeId)}')">💻 Term</button>
             <button type="button" class="btn btn-ghost btn-xs" onclick="focusControlNode('${escapeHtml(n.nodeId)}')">🎮</button>
@@ -308,7 +313,7 @@ function renderAll() {
             LAN: <code>${lanText}</code>${macLine}${n.online ? ` • RAM: ${n.ram?.totalGb || 0} GB` : ''}${remoteLine}<br/>
             ${n.online ? `GPU: ${escapeHtml(n.gpu?.name || 'CPU')} (${n.gpu?.vramGb || 0} GB VRAM)` : 'Máy đang tắt — bấm ⚡ Bật máy (Wake-on-LAN) để đánh thức'}
           </div>
-          <div>${selfTag}${osTag}${agyTag}${models}</div>
+          <div>${selfTag}${osTag}${tsTag}${rdTag}${agyTag}${models}</div>
           ${peerButtons}
         </div>`;
     })
@@ -375,6 +380,65 @@ function renderAll() {
         : '';
     }
     renderSharedNotes(br.notes || []);
+  }
+
+  // Integrations (Tailscale, RustDesk, Local RDP Credentials)
+  const integ = meshData.integrations;
+  if (integ) {
+    const ts = integ.tailscale;
+    const tsPill = document.getElementById('ts-status-pill');
+    const tsIp = document.getElementById('ts-ip-display');
+    if (ts && tsPill && tsIp) {
+      if (ts.running) {
+        tsPill.className = 'pill pill-idle';
+        tsPill.textContent = `Tailscale: ${ts.selfIp}`;
+        tsIp.textContent = ts.dnsName ? `${ts.selfIp} (${ts.dnsName})` : ts.selfIp;
+      } else if (ts.installed) {
+        tsPill.className = 'pill pill-busy';
+        tsPill.textContent = `Tailscale: ${ts.backendState || 'Đang tắt'}`;
+        tsIp.textContent = 'Chưa bật';
+      } else {
+        tsPill.className = 'pill pill-off';
+        tsPill.textContent = 'Tailscale: Chưa cài';
+        tsIp.textContent = 'Chưa cài đặt';
+      }
+      const tsList = document.getElementById('ts-peers-list');
+      if (tsList && ts.peers?.length > 0) {
+        tsList.innerHTML = ts.peers
+          .slice(0, 6)
+          .map(
+            (p) =>
+              `<div class="proj-path">${p.online ? '🟢' : '⚪'} <strong>${escapeHtml(p.name)}</strong> (${escapeHtml(p.ip)} • ${escapeHtml(p.os)})</div>`
+          )
+          .join('');
+      }
+    }
+
+    const rd = integ.rustdesk;
+    const rdPill = document.getElementById('rd-status-pill');
+    const rdIdInp = document.getElementById('input-rd-id');
+    if (rd && rdPill) {
+      if (rd.installed) {
+        rdPill.className = 'pill pill-idle';
+        rdPill.textContent = rd.id ? `ID: ${rd.id}` : 'Đã cài';
+      } else {
+        rdPill.className = 'pill pill-off';
+        rdPill.textContent = 'Chưa cài';
+      }
+      if (rdIdInp && document.activeElement !== rdIdInp && !rdIdInp.value && rd.id) {
+        rdIdInp.value = rd.id;
+      }
+    }
+
+    const rdpCfg = integ.rdpCredentials;
+    const rdpUserInp = document.getElementById('local-rdp-user');
+    const rdpPill = document.getElementById('local-rdp-pill');
+    if (rdpCfg && rdpPill) {
+      rdpPill.textContent = rdpCfg.hasPassword ? `✅ Đã lưu (${rdpCfg.username} • cổng ${rdpCfg.port})` : `Cổng ${rdpCfg.port}`;
+      if (rdpUserInp && document.activeElement !== rdpUserInp && !rdpUserInp.value && rdpCfg.username) {
+        rdpUserInp.value = rdpCfg.username;
+      }
+    }
   }
 
   const wolRelay = document.getElementById('wol-relay-node');
@@ -1825,28 +1889,164 @@ document.getElementById('btn-remote-full').addEventListener('click', () => {
   if (!document.fullscreenElement) modal.requestFullscreen?.().catch(() => {});
   else document.exitFullscreen?.().catch(() => {});
 });
-window.launchNativeRdp = async function (nodeId, nodeName) {
-  const res = await fetch('/api/mesh/remote/rdp', {
+// ==========================================
+// RDP Auto-Login Modal + RustDesk + Tailscale
+// ==========================================
+let rdpModalNodeId = null;
+
+window.openRdpModal = function (nodeId) {
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  if (!node || node.isSelf) return showToast('Hãy chọn một máy đã liên kết khác để kết nối RDP.');
+  rdpModalNodeId = nodeId;
+  const host = node.routeType === 'tailscale' && node.tailscaleIp ? node.tailscaleIp : (node.lanIp || node.tailscaleIp || '');
+  const port = node.rdp?.port || (node.platform === 'darwin' ? 5900 : 3389);
+  const user = node.rdp?.username || node.osUser || '';
+
+  document.getElementById('rdp-modal-title').textContent = `⚡ Remote Desktop 60 FPS → ${node.nodeName} (${platformBadge(node.platform)})`;
+  document.getElementById('rdp-host').value = host;
+  document.getElementById('rdp-port').value = String(port);
+  document.getElementById('rdp-user').value = user;
+  document.getElementById('rdp-pass').value = '';
+  document.getElementById('rdp-apply-target').checked = node.platform === 'linux';
+  document.getElementById('rdp-cred-hint').textContent = node.rdp?.hasPassword
+    ? '✅ Máy đích đã có sẵn tài khoản RDP — bấm Kết nối ngay (hoặc nhập mới để đổi).'
+    : node.platform === 'linux'
+    ? '💡 Nhập tài khoản & mật khẩu bất kỳ + giữ dấu tích "Cấp lên máy đích" để tự cấp tài khoản Ubuntu RDP!'
+    : '💡 Nhập tài khoản & mật khẩu máy đích để tự động đăng nhập (được lưu cho lần sau).';
+  document.getElementById('rdp-modal').classList.remove('hidden');
+};
+
+document.getElementById('btn-rdp-close').addEventListener('click', () => {
+  document.getElementById('rdp-modal').classList.add('hidden');
+});
+
+document.getElementById('rdp-connect-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!rdpModalNodeId) return;
+  const btn = document.getElementById('btn-rdp-launch');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/mesh/remote/rdp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        targetNodeId: rdpModalNodeId,
+        host: document.getElementById('rdp-host').value.trim(),
+        port: Number(document.getElementById('rdp-port').value) || 3389,
+        username: document.getElementById('rdp-user').value.trim(),
+        password: document.getElementById('rdp-pass').value,
+        applyOnTarget: document.getElementById('rdp-apply-target').checked,
+        saveForPeer: document.getElementById('rdp-save-peer').checked
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error}`);
+    document.getElementById('rdp-modal').classList.add('hidden');
+    const extra = data.provisionedMsg ? ` • ${data.provisionedMsg}` : '';
+    showToast(`⚡ Đã mở ${data.client} tới ${data.nodeName} (${data.target})${data.autoLogin ? ' [Tự đăng nhập]' : ''}${extra}`);
+    fetchMesh();
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+window.launchRustDeskPeer = async function (nodeId, nodeName) {
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  let targetId = node?.rustdesk?.id || node?.rustdeskId || '';
+  const res = await fetch('/api/mesh/remote/rustdesk', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId: nodeId })
+    body: JSON.stringify({ targetNodeId: nodeId, targetId })
   });
   const data = await res.json();
   if (!res.ok) return showToast(`❌ ${data.error}`);
-  showToast(`⚡ Đã mở Remote Desktop 60 FPS (${data.client}) tới ${nodeName || data.nodeName} (${data.target})!`);
+  showToast(`🦀 Đã mở RustDesk kết nối tới ${nodeName || data.nodeName} (${data.target})!`);
 };
 
 document.getElementById('btn-remote-rdp').addEventListener('click', () => {
   if (!remoteState.nodeId) return;
-  launchNativeRdp(remoteState.nodeId, remoteState.nodeName);
+  closeRemoteDesktop();
+  openRdpModal(remoteState.nodeId);
 });
 
 document.getElementById('btn-open-rdp').addEventListener('click', () => {
   const nodeId = document.getElementById('ctrl-target-node').value;
-  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
-  if (!node || node.isSelf) return showToast('Hãy chọn một máy đã liên kết khác để mở RDP.');
-  launchNativeRdp(node.nodeId, node.nodeName);
+  openRdpModal(nodeId);
 });
+
+document.getElementById('btn-open-rustdesk').addEventListener('click', () => {
+  const nodeId = document.getElementById('ctrl-target-node').value;
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  if (!node || node.isSelf) return showToast('Hãy chọn một máy đã liên kết khác.');
+  launchRustDeskPeer(node.nodeId, node.nodeName);
+});
+
+document.getElementById('local-rdp-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const username = document.getElementById('local-rdp-user').value.trim();
+  const password = document.getElementById('local-rdp-pass').value;
+  const res = await fetch('/api/integrations/rdp-creds', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  document.getElementById('local-rdp-pass').value = '';
+  showToast(`✅ ${data.message}`);
+  fetchMesh();
+});
+
+document.getElementById('rustdesk-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = document.getElementById('input-rd-id').value.trim();
+  const password = document.getElementById('input-rd-pass').value;
+  const res = await fetch('/api/integrations/rustdesk', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, password })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  document.getElementById('input-rd-pass').value = '';
+  showToast(`🦀 Đã lưu cấu hình RustDesk (ID: ${data.rustdesk?.id || 'tự động'})!`);
+  fetchMesh();
+});
+
+document.getElementById('btn-rd-install').addEventListener('click', async () => {
+  const res = await fetch('/api/integrations/rustdesk', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'install' })
+  });
+  const data = await res.json();
+  showToast(data.ok ? `⬇️ ${data.message}` : `💡 ${data.error}`);
+});
+
+async function runTailscaleAction(action) {
+  const res = await fetch('/api/integrations/tailscale', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action })
+  });
+  const data = await res.json();
+  if (!res.ok || data.ok === false) return showToast(`⚠️ ${data.error || 'Lỗi Tailscale'}`);
+  if (action === 'scan') {
+    showToast(`🛡️ Đã quét ${data.scanned} máy Tailscale — tìm thấy ${data.found?.length || 0} máy TunLink!`);
+    lastDiscoveredFingerprint = '';
+  } else if (data.authUrl) {
+    window.open(data.authUrl, '_blank');
+    showToast(`🛡️ Mở link đăng nhập Tailscale: ${data.authUrl}`);
+  } else {
+    showToast(`🛡️ ${data.message || 'Hoàn tất!'}`);
+  }
+  fetchMesh();
+}
+
+document.getElementById('btn-ts-up').addEventListener('click', () => runTailscaleAction('up'));
+document.getElementById('btn-ts-down').addEventListener('click', () => runTailscaleAction('down'));
+document.getElementById('btn-ts-scan').addEventListener('click', () => runTailscaleAction('scan'));
+document.getElementById('btn-ts-install').addEventListener('click', () => runTailscaleAction('install'));
 
 document.getElementById('btn-remote-clip-send').addEventListener('click', () => pushClipboardToTarget(remoteState.nodeId));
 document.getElementById('btn-remote-clip-get').addEventListener('click', () => pullClipboardFromTarget(remoteState.nodeId));

@@ -2,6 +2,7 @@ import os from 'node:os';
 import net from 'node:net';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { detectRustDesk, detectTailscale } from './integrations.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -134,25 +135,48 @@ export async function detectOllama(ollamaUrl) {
 }
 
 export async function getSystemProfile(config, busyState) {
-  const [gpu, agy, ollama, rdpAvailable] = await Promise.all([
+  const [gpu, agy, ollama, rdpPortOpen, vncPortOpen, rustdesk, tailscale] = await Promise.all([
     detectGpu(),
     detectAgyCli(),
     detectOllama(config.ollamaUrl),
-    checkLocalPortOpen(3389, 350)
+    checkLocalPortOpen(3389, 350),
+    checkLocalPortOpen(5900, 350),
+    detectRustDesk(config),
+    detectTailscale()
   ]);
 
   const totalMemGb = Math.round((os.totalmem() / 1024 / 1024 / 1024) * 10) / 10;
   const freeMemGb = Math.round((os.freemem() / 1024 / 1024 / 1024) * 10) / 10;
   const cpus = os.cpus();
   const primaryLan = getPrimaryLanInfo();
+  const rdpPort = config?.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389);
 
   return {
     nodeId: config.nodeId,
     nodeName: config.nodeName,
     platform: os.platform(),
     arch: os.arch(),
-    sessionType: process.platform === 'linux' ? (process.env.XDG_SESSION_TYPE || (process.env.WAYLAND_DISPLAY ? 'wayland' : 'x11')) : 'windows',
-    rdp: { available: rdpAvailable, port: 3389 },
+    osUser: os.userInfo().username || '',
+    sessionType: process.platform === 'linux' ? (process.env.XDG_SESSION_TYPE || (process.env.WAYLAND_DISPLAY ? 'wayland' : 'x11')) : os.platform(),
+    rdp: {
+      available: rdpPortOpen || (os.platform() === 'darwin' && vncPortOpen),
+      port: rdpPort,
+      rdp3389: rdpPortOpen,
+      vnc5900: vncPortOpen,
+      username: config?.rdpCredentials?.username || os.userInfo().username || '',
+      hasPassword: Boolean(config?.rdpCredentials?.password)
+    },
+    rustdesk: {
+      installed: rustdesk.installed,
+      id: rustdesk.id || '',
+      hasPassword: rustdesk.hasPassword
+    },
+    tailscale: {
+      installed: tailscale.installed,
+      running: tailscale.running,
+      selfIp: tailscale.selfIp || '',
+      dnsName: tailscale.dnsName || ''
+    },
     lanIp: primaryLan.address,
     macAddress: primaryLan.mac,
     broadcastIp: primaryLan.broadcast,

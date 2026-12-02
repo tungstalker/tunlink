@@ -12,8 +12,8 @@
       <div class="brand">
         <div class="logo-dot"></div>
         <div>
-          <h1>TunLink <span id="badge-version" class="badge-ver">v3.1</span></h1>
-          <p class="subtitle">Ngồi 1 máy dùng trọn vẹn nhiều máy • Remote màn hình, Duyệt file toàn máy, Terminal, Đồng bộ Clipboard & Local AI</p>
+          <h1>TunLink <span id="badge-version" class="badge-ver">v3.2</span></h1>
+          <p class="subtitle">Ngồi 1 máy dùng trọn vẹn nhiều máy • RDP tự đăng nhập, RustDesk, Tailscale VPN, Remote Web, Explorer & Local AI</p>
         </div>
       </div>
       <div class="top-actions">
@@ -64,7 +64,8 @@
               <h2>🎮 Điều khiển & Remote Máy tính</h2>
               <div class="btn-group">
                 <button type="button" id="btn-open-remote" class="btn btn-primary btn-xs">🖥️ Remote Web</button>
-                <button type="button" id="btn-open-rdp" class="btn btn-accent btn-xs">⚡ Mở RDP 60 FPS</button>
+                <button type="button" id="btn-open-rdp" class="btn btn-accent btn-xs">⚡ RDP 60fps</button>
+                <button type="button" id="btn-open-rustdesk" class="btn btn-secondary btn-xs">🦀 RustDesk</button>
                 <button type="button" id="btn-refresh-telemetry" class="btn btn-ghost btn-xs">🔄 Thông số</button>
               </div>
             </div>
@@ -125,6 +126,64 @@
                 <button type="submit" class="btn btn-accent btn-xs">⚡ Gửi gói Magic Packet (Wake-on-LAN)</button>
               </form>
             </details>
+          </section>
+
+          <!-- Integrations: Tailscale VPN + RustDesk + Local RDP Credentials -->
+          <section class="card mt-12">
+            <div class="card-head">
+              <h2>🛡️ Tailscale VPN • 🦀 RustDesk • 🔐 Tài khoản RDP</h2>
+              <span id="ts-status-pill" class="pill pill-off">Tailscale: Chưa cài</span>
+            </div>
+
+            <div class="integrations-grid">
+              <!-- Tailscale Panel -->
+              <div class="integ-box">
+                <div class="integ-head">
+                  <strong>🛡️ Tailscale VPN Mesh</strong>
+                  <code id="ts-ip-display" class="muted">Chưa kết nối</code>
+                </div>
+                <p class="muted small-text">Tạo mạng LAN ảo mã hóa xuyên Internet (hỗ trợ RDP 60fps & RustDesk IP trực tiếp từ mọi nơi).</p>
+                <div class="btn-group">
+                  <button type="button" id="btn-ts-up" class="btn btn-accent btn-xs">▶ Bật</button>
+                  <button type="button" id="btn-ts-down" class="btn btn-ghost btn-xs">⏹️ Tắt</button>
+                  <button type="button" id="btn-ts-scan" class="btn btn-secondary btn-xs">🔍 Quét máy Tailscale</button>
+                  <button type="button" id="btn-ts-install" class="btn btn-ghost btn-xs">⬇️ Cài Tailscale</button>
+                </div>
+                <div id="ts-peers-list" class="mt-8"></div>
+              </div>
+
+              <!-- RustDesk Panel -->
+              <div class="integ-box">
+                <div class="integ-head">
+                  <strong>🦀 RustDesk Remote</strong>
+                  <span id="rd-status-pill" class="pill pill-off">Chưa cài</span>
+                </div>
+                <form id="rustdesk-form" class="mini-form">
+                  <input id="input-rd-id" type="text" placeholder="RustDesk ID máy này (tự nhận nếu đã cài)" />
+                  <input id="input-rd-pass" type="password" placeholder="Mật khẩu cố định RustDesk (để máy kia 1-click nối)" />
+                  <div class="btn-group">
+                    <button type="submit" class="btn btn-primary btn-xs">💾 Lưu RustDesk</button>
+                    <button type="button" id="btn-rd-install" class="btn btn-ghost btn-xs">⬇️ Cài RustDesk</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+
+            <!-- Local RDP / Screen Sharing Credentials Provisioning -->
+            <div class="integ-box mt-12">
+              <div class="integ-head">
+                <strong>🔐 Tài khoản Remote Desktop (RDP / macOS Screen Sharing) của máy này</strong>
+                <span id="local-rdp-pill" class="pill pill-blue">Cổng 3389</span>
+              </div>
+              <p class="muted small-text">
+                Cấp tài khoản & mật khẩu để các máy đã liên kết tự đăng nhập 1-click (trên Ubuntu sẽ tự chạy <code>grdctl</code> cấp tài khoản GNOME RDP ngay lập tức).
+              </p>
+              <form id="local-rdp-form" class="form-row">
+                <input id="local-rdp-user" type="text" placeholder="Tài khoản (vd: tungsta / Thoma)" required />
+                <input id="local-rdp-pass" type="password" placeholder="Mật khẩu đăng nhập RDP..." required />
+                <button type="submit" class="btn btn-accent btn-xs">🔐 Lưu & Cấp tài khoản RDP</button>
+              </form>
+            </div>
           </section>
         </div>
 
@@ -442,6 +501,51 @@
         </section>
       </div>
     </main>
+  </div>
+
+  <!-- RDP / Screen Sharing Auto-Login Modal -->
+  <div id="rdp-modal" class="editor-modal hidden">
+    <div class="rdp-dialog">
+      <div class="editor-head">
+        <div>
+          <strong id="rdp-modal-title">⚡ Kết nối Remote Desktop (RDP 60 FPS)</strong>
+          <div id="rdp-modal-sub" class="proj-path">Tự động điền tài khoản & mật khẩu cho Windows / Ubuntu / macOS</div>
+        </div>
+        <button type="button" id="btn-rdp-close" class="btn btn-danger-xs">✖ Đóng</button>
+      </div>
+      <form id="rdp-connect-form" class="rdp-form">
+        <div class="form-row">
+          <label>
+            <span>Địa chỉ IP (LAN / Tailscale)</span>
+            <input id="rdp-host" type="text" required />
+          </label>
+          <label>
+            <span>Cổng (3389 RDP / 5900 Mac)</span>
+            <input id="rdp-port" type="text" value="3389" required />
+          </label>
+          <label>
+            <span>Tài khoản đăng nhập</span>
+            <input id="rdp-user" type="text" placeholder="vd: tungsta / Thoma" />
+          </label>
+        </div>
+        <label>
+          <span>Mật khẩu đăng nhập (để trống nếu đã lưu sẵn trên máy đích)</span>
+          <input id="rdp-pass" type="password" placeholder="Nhập mật khẩu đăng nhập Remote Desktop..." />
+        </label>
+        <label class="checkbox-inline">
+          <input type="checkbox" id="rdp-apply-target" />
+          <span>🔐 Cấp / cập nhật ngay tài khoản & mật khẩu này lên máy đích (tự bật GNOME RDP trên Ubuntu!)</span>
+        </label>
+        <label class="checkbox-inline">
+          <input type="checkbox" id="rdp-save-peer" checked />
+          <span>💾 Ghi nhớ tài khoản cho lần kết nối sau (không cần nhập lại)</span>
+        </label>
+        <div class="form-footer mt-8">
+          <span id="rdp-cred-hint" class="muted"></span>
+          <button type="submit" id="btn-rdp-launch" class="btn btn-primary">🚀 Kết nối Remote Desktop ngay</button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <!-- Inline Remote File Editor Modal -->

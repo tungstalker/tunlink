@@ -1,4 +1,4 @@
-# TunLink v3.0 — Ngồi 1 Máy Dùng Trọn Vẹn Nhiều Máy (LAN + Internet Mesh)
+# TunLink v3.2 — Ngồi 1 Máy Dùng Trọn Vẹn Nhiều Máy (LAN + Tailscale + Domain + RDP + RustDesk)
 
 **TunLink** là công cụ mã nguồn mở (thuần **Node.js**, **0 thư viện phụ thuộc ngoài**, không cần tài khoản đám mây) giúp kết nối nhiều máy tính **Windows & Ubuntu/Linux** trong cùng mạng LAN (hoặc qua Tailscale/VPN) thành một mạng làm việc thống nhất.
 
@@ -22,6 +22,12 @@ Ai thích cứ clone về dùng hoặc chỉnh sửa thoải mái theo giấy ph
 - **Điều khiển từ xa & Dùng chung Local AI (Ollama)**:
   - Chạy lệnh Shell (toàn máy / thư mục Home hoặc trong dự án), chạy **Local AI Coding Agent** dùng chung GPU/Ollama mạnh nhất trong cụm, hoặc gọi **Antigravity CLI (`agy`)**.
   - Cung cấp sẵn API cục bộ (`http://127.0.0.1:48788`) để **NOD** hoặc AI Agent trên máy chính điều khiển và trao đổi file với máy phụ (ví dụ PC Windows điều khiển laptop Ubuntu).
+- **⚡ Remote Desktop 60 FPS tự đăng nhập (Windows / Ubuntu / macOS)**:
+  - Bấm **⚡ RDP** trên bất kỳ máy nào để nhập hoặc cấp trực tiếp **Tài khoản & Mật khẩu đăng nhập** (trên Ubuntu tự động chạy `grdctl` cấp tài khoản GNOME Remote Desktop cổng `3389` ngay lập tức!).
+  - Tự động lưu và điền thông tin đăng nhập cho `mstsc.exe` (Windows), `xfreerdp` / `remmina` (Ubuntu), và Screen Sharing VNC/RDP (macOS).
+- **🦀 Tích hợp RustDesk & 🛡️ Tailscale VPN Mesh**:
+  - Tự động phát hiện **RustDesk** & **RustDesk ID** của các máy, lưu mật khẩu cố định và kết nối 1-click ngay trên TunLink (hỗ trợ cài nhanh 1-click).
+  - Tự động phát hiện **Tailscale** (`100.x.y.z`), bật/tắt, quét máy TunLink trên toàn bộ Tailnet, và nâng cấp định tuyến thông minh **3 tầng**: **🏠 LAN → 🛡️ Tailscale VPN → 🌐 Domain/Tunnel** (hỗ trợ cả RDP 60 FPS xuyên Internet qua Tailscale!).
 - **🗂️ Trình duyệt File toàn máy (Full Remote Explorer)**:
   - Duyệt toàn bộ ổ đĩa / thư mục trên máy Windows & Ubuntu kia ngay trên trình duyệt, xem & sửa trực tiếp file code/text, upload file vào bất kỳ thư mục nào, tải về, tạo thư mục, đổi tên, xóa file.
 - **💻 Terminal trực tiếp có lưu phiên (`cwd`)**:

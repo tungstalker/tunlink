@@ -155,9 +155,11 @@ export class MeshDiscovery {
       // Priority 2: Stored LAN URL
       const storedLan = peer.lanUrl || (peer.lanIp ? `http://${peer.lanIp}:${peer.httpPort || 48788}` : '');
       if (storedLan) addCand(storedLan, isPrivateLanUrl(storedLan) ? 'lan' : 'remote', 1800);
-      // Priority 3: Stored Remote Custom Domain / Tunnel URL (works over Internet!)
+      // Priority 3: Tailscale WireGuard VPN Mesh IP (encrypted direct P2P across Internet!)
+      if (peer.tailscaleIp) addCand(`http://${peer.tailscaleIp}:${peer.httpPort || 48788}`, 'tailscale', 2800);
+      // Priority 4: Stored Remote Custom Domain / Tunnel URL (works over Internet!)
       if (peer.remoteUrl) addCand(peer.remoteUrl, 'remote', 5000);
-      // Priority 4: Public URL advertised in LAN beacon (if any)
+      // Priority 5: Public URL advertised in LAN beacon (if any)
       if (discovered?.publicUrl) addCand(discovered.publicUrl, 'remote', 5000);
 
       let synced = false;
@@ -229,11 +231,21 @@ export class MeshDiscovery {
             peer.broadcastIp = prof.broadcastIp;
             configDirty = true;
           }
+          if (prof.tailscale?.selfIp && peer.tailscaleIp !== prof.tailscale.selfIp) {
+            peer.tailscaleIp = prof.tailscale.selfIp;
+            configDirty = true;
+          }
+          if (prof.rustdesk?.id && peer.rustdeskId !== prof.rustdesk.id) {
+            peer.rustdeskId = prof.rustdesk.id;
+            configDirty = true;
+          }
 
           this.trustedProfiles.set(peerId, {
             ...prof,
             macAddress: peer.macAddress || prof.macAddress || '',
             broadcastIp: peer.broadcastIp || prof.broadcastIp || '',
+            tailscaleIp: peer.tailscaleIp || prof.tailscale?.selfIp || '',
+            rustdeskId: peer.rustdeskId || prof.rustdesk?.id || '',
             lanUrl: peer.lanUrl || profLanUrl,
             remoteUrl: peer.remoteUrl || profRemoteUrl,
             activeUrl: cand.url,
@@ -242,7 +254,7 @@ export class MeshDiscovery {
             pairedAt: peer.pairedAt,
             online: true,
             lastSync: Date.now(),
-            source: cand.routeType === 'remote' ? 'internet-domain' : 'lan-paired'
+            source: cand.routeType === 'tailscale' ? 'tailscale-vpn' : cand.routeType === 'remote' ? 'internet-domain' : 'lan-paired'
           });
           synced = true;
           break;

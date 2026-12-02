@@ -102,6 +102,14 @@ export function loadConfig() {
       if (typeof parsed.autoUpdate !== 'boolean') { parsed.autoUpdate = true; changed = true; }
       if (!parsed.autoUpdateIntervalMin) { parsed.autoUpdateIntervalMin = 10; changed = true; }
       if (typeof parsed.clipboardSync !== 'boolean') { parsed.clipboardSync = false; changed = true; }
+      if (!parsed.rdpCredentials || typeof parsed.rdpCredentials !== 'object') {
+        parsed.rdpCredentials = { username: os.userInfo().username || '', password: '', port: os.platform() === 'darwin' ? 5900 : 3389 };
+        changed = true;
+      }
+      if (!parsed.rustdesk || typeof parsed.rustdesk !== 'object') {
+        parsed.rustdesk = { id: '', password: '' };
+        changed = true;
+      }
       if (typeof parsed.publicUrl !== 'string') { parsed.publicUrl = ''; changed = true; }
       if (typeof parsed.tunnelMode !== 'string') { parsed.tunnelMode = 'manual'; changed = true; } // manual | named | quick
       if (typeof parsed.cfTunnelToken !== 'string') { parsed.cfTunnelToken = ''; changed = true; }
@@ -144,6 +152,8 @@ export function loadConfig() {
     autoUpdate: true,
     autoUpdateIntervalMin: 10,
     clipboardSync: false,
+    rdpCredentials: { username: os.userInfo().username || '', password: '', port: os.platform() === 'darwin' ? 5900 : 3389 },
+    rustdesk: { id: '', password: '' },
     publicUrl: process.env.TUNLINK_PUBLIC_URL ? normalizeEndpointUrl(process.env.TUNLINK_PUBLIC_URL) : '',
     tunnelMode: 'manual',
     cfTunnelToken: '',
