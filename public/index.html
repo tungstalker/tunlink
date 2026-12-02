@@ -12,11 +12,13 @@
       <div class="brand">
         <div class="logo-dot"></div>
         <div>
-          <h1>TunLink <span class="badge-ver">v2.0</span></h1>
+          <h1>TunLink <span id="badge-version" class="badge-ver">v2.1</span></h1>
           <p class="subtitle">Cầu nối LAN bảo mật 2 chiều • Điều khiển máy từ xa, gửi file & dùng chung Local AI</p>
         </div>
       </div>
       <div class="top-actions">
+        <span id="update-pill" class="pill pill-idle">Auto-Update: Bật</span>
+        <button id="btn-check-update" class="btn btn-ghost">🔄 Kiểm tra cập nhật</button>
         <button id="btn-copy-nod" class="btn btn-accent">📋 Copy cấu hình cho Nod</button>
       </div>
     </header>
@@ -180,7 +182,11 @@
           </div>
 
           <details class="mt-8">
-            <summary class="muted clickable">Đặt mật khẩu riêng hoặc đổi tên máy</summary>
+            <summary class="muted clickable">Cài đặt mật khẩu, tên máy & tự động cập nhật</summary>
+            <label class="checkbox-inline mt-8">
+              <input type="checkbox" id="chk-autoupdate" checked />
+              <span>Tự động cập nhật khi GitHub có bản mới (mỗi 10 phút)</span>
+            </label>
             <form id="custom-pass-form" class="mini-form">
               <input id="input-custom-pass" type="text" placeholder="Nhập mật khẩu tự chọn (tối thiểu 4 ký tự)..." />
               <button type="submit" class="btn btn-ghost btn-xs">Lưu mật khẩu riêng</button>

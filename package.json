@@ -1,10 +1,11 @@
 {
   "name": "tunlink",
-  "version": "2.0.0",
-  "description": "TunLink — Mutual-Password Multi-PC LAN Bridge, File Transfer & Local AI Mesh",
+  "version": "2.1.0",
+  "description": "TunLink — Mutual-Password Multi-PC LAN Bridge, File Transfer, Local AI Mesh & GitHub Auto-Update",
   "type": "module",
-  "main": "src/server.mjs",
+  "main": "src/launcher.mjs",
   "scripts": {
-    "start": "node src/server.mjs"
+    "start": "node src/launcher.mjs",
+    "start:raw": "node src/server.mjs"
   }
 }

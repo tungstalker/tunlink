@@ -32,8 +32,9 @@ import {
   deleteInboxFile,
   sanitizeFileName
 } from './files.mjs';
+import { AutoUpdater } from './updater.mjs';
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -70,6 +71,19 @@ const discovery = new MeshDiscovery(
   getLocalBeacon,
   () => saveConfig(config)
 );
+
+const updater = new AutoUpdater({
+  getConfig: () => config,
+  isBusy: () => busyState.busy,
+  onBeforeRestart: async () => {
+    discovery.stop();
+    updater.stop();
+    await new Promise((resolve) => {
+      server.close(() => resolve());
+      setTimeout(resolve, 1000);
+    });
+  }
+});
 
 function sendJson(res, status, data, extraHeaders = {}) {
   const body = JSON.stringify(data, null, 2);
@@ -391,7 +405,8 @@ async function handleRequest(req, res) {
       '/api/pair/unblock',
       '/api/config',
       '/api/projects',
-      '/api/peers/probe'
+      '/api/peers/probe',
+      '/api/update/check'
     ]);
 
     if (
@@ -420,8 +435,19 @@ async function handleRequest(req, res) {
           blockedPeers: config.blockedPeers || [],
           inboxFiles: listInboxFiles(config),
           filesHistory: filesLog.slice(0, 40),
-          history: history.slice(0, 30)
+          history: history.slice(0, 30),
+          updater: updater.getState()
         });
+      }
+
+      // Check & apply GitHub auto-update immediately
+      if (req.method === 'POST' && pathname === '/api/update/check') {
+        const body = await readJsonBody(req);
+        const result = await updater.checkAndMaybeUpdate({
+          forceApply: Boolean(body.apply),
+          trigger: 'manual'
+        });
+        return sendJson(res, 200, result);
       }
 
       // Regenerate or set custom pairing password
@@ -656,9 +682,23 @@ async function handleRequest(req, res) {
         if (body.defaultModel && body.defaultModel.trim()) config.defaultModel = body.defaultModel.trim();
         if (body.ollamaUrl && body.ollamaUrl.trim()) config.ollamaUrl = body.ollamaUrl.trim();
         if (body.inboxDir && body.inboxDir.trim()) config.inboxDir = body.inboxDir.trim();
+        if (typeof body.autoUpdate === 'boolean') config.autoUpdate = body.autoUpdate;
+        if (body.autoUpdateIntervalMin && Number(body.autoUpdateIntervalMin) >= 1) {
+          config.autoUpdateIntervalMin = Math.min(1440, Math.round(Number(body.autoUpdateIntervalMin)));
+        }
         saveConfig(config);
         discovery.broadcastOnce();
-        return sendJson(res, 200, { ok: true, config: { nodeName: config.nodeName, defaultModel: config.defaultModel, inboxDir: config.inboxDir } });
+        updater.scheduleLoop();
+        return sendJson(res, 200, {
+          ok: true,
+          config: {
+            nodeName: config.nodeName,
+            defaultModel: config.defaultModel,
+            inboxDir: config.inboxDir,
+            autoUpdate: config.autoUpdate,
+            autoUpdateIntervalMin: config.autoUpdateIntervalMin
+          }
+        });
       }
 
       // Projects CRUD on this node
@@ -1082,6 +1122,7 @@ async function handleRequest(req, res) {
         } finally {
           busyState.busy = false;
           busyState.currentTask = null;
+          updater.onTaskFinished();
         }
       }
 
@@ -1132,6 +1173,9 @@ const server = http.createServer(handleRequest);
 
 server.listen(config.httpPort, '0.0.0.0', async () => {
   discovery.start();
+  if (process.env.TUNLINK_DISABLE_AUTOUPDATE !== '1') {
+    updater.start();
+  }
   const profile = await getLocalProfile();
   const linkedCount = Object.keys(config.trustedPeers || {}).length;
   console.log('======================================================');
@@ -1141,6 +1185,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   console.log(`  LAN URL    : http://${profile.lanIp}:${config.httpPort}`);
   console.log(`  Mật khẩu   : ${config.pairPassword}  (dùng để máy khác ghép đôi)`);
   console.log(`  Đã liên kết: ${linkedCount} máy`);
+  console.log(`  Auto-Update: ${config.autoUpdate !== false ? `Bật (mỗi ${config.autoUpdateIntervalMin || 10} phút)` : 'Tắt'}`);
   console.log(`  Inbox File : ${config.inboxDir}`);
   console.log(`  GPU / RAM  : ${profile.gpu.name} (${profile.gpu.vramGb} GB VRAM) • ${profile.ram.totalGb} GB RAM`);
   console.log(`  Ollama     : ${profile.ollama.available ? profile.ollama.models.map((m) => m.name).join(', ') : 'Chưa chạy'}`);

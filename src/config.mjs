@@ -66,6 +66,8 @@ export function loadConfig() {
       if (!parsed.ollamaUrl) { parsed.ollamaUrl = 'http://127.0.0.1:11434'; changed = true; }
       if (!parsed.defaultModel) { parsed.defaultModel = 'qwen3.6'; changed = true; }
       if (!parsed.inboxDir) { parsed.inboxDir = defaultInbox; changed = true; }
+      if (typeof parsed.autoUpdate !== 'boolean') { parsed.autoUpdate = true; changed = true; }
+      if (!parsed.autoUpdateIntervalMin) { parsed.autoUpdateIntervalMin = 10; changed = true; }
       if ('meshKey' in parsed) { delete parsed.meshKey; changed = true; }
 
       // Env overrides for multi-instance testing
@@ -90,6 +92,8 @@ export function loadConfig() {
     ollamaUrl: 'http://127.0.0.1:11434',
     defaultModel: 'qwen3.6',
     inboxDir: defaultInbox,
+    autoUpdate: true,
+    autoUpdateIntervalMin: 10,
     projects: [],
     trustedPeers: {},
     blockedPeers: [],

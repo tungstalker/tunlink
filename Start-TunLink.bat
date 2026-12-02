@@ -1,5 +1,5 @@
 @echo off
-title TunLink v2.0 - Secure Multi-PC LAN Bridge
+title TunLink v2.1 - Secure Multi-PC LAN Bridge (Auto-Update)
 cd /d "%~dp0"
 where node >nul 2>nul
 if errorlevel 1 (
@@ -7,7 +7,7 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
-echo Dang khoi dong TunLink v2.0...
+echo Dang khoi dong TunLink v2.1...
 start "" http://localhost:48788
-node src\server.mjs
+node src\launcher.mjs
 pause

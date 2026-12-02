@@ -38,7 +38,7 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=$APP_DIR
-ExecStart=$NODE_BIN $APP_DIR/src/server.mjs
+ExecStart=$NODE_BIN $APP_DIR/src/launcher.mjs
 Restart=always
 RestartSec=3
 

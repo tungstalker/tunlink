@@ -150,6 +150,45 @@ function renderAll() {
     ? `${meshData.aiHub.nodeName} (${meshData.aiHub.model})`
     : 'Chưa có Ollama chạy';
 
+  // Version & Auto-Update status
+  if (meshData.version) {
+    document.getElementById('badge-version').textContent = `v${meshData.version}`;
+  }
+  const upd = meshData.updater;
+  if (upd) {
+    const chk = document.getElementById('chk-autoupdate');
+    if (chk && document.activeElement !== chk) {
+      chk.checked = Boolean(upd.autoUpdate);
+    }
+    const pill = document.getElementById('update-pill');
+    if (pill) {
+      const commitTag = upd.currentCommit ? ` (${upd.currentCommit})` : '';
+      if (upd.status === 'updating' || upd.status === 'restarting') {
+        pill.className = 'pill pill-busy';
+        pill.textContent = '⬆️ Đang cập nhật & khởi động lại...';
+      } else if (upd.status === 'checking') {
+        pill.className = 'pill pill-blue';
+        pill.textContent = '🔄 Đang kiểm tra GitHub...';
+      } else if (upd.status === 'update-available') {
+        pill.className = 'pill pill-busy';
+        pill.textContent = `⬆️ Có bản mới (+${upd.behindCount} commit)`;
+      } else if (upd.status === 'dirty') {
+        pill.className = 'pill pill-busy';
+        pill.textContent = `⚠️ Có sửa đổi cục bộ${commitTag}`;
+      } else if (upd.status === 'error') {
+        pill.className = 'pill pill-err';
+        pill.textContent = `⚠️ Lỗi kiểm tra cập nhật`;
+      } else if (upd.status === 'unsupported') {
+        pill.className = 'pill pill-off';
+        pill.textContent = `Bản rời (chưa git clone)`;
+      } else {
+        pill.className = 'pill pill-idle';
+        pill.textContent = upd.autoUpdate ? `Auto-Update: Bật${commitTag}` : `Auto-Update: Tắt${commitTag}`;
+      }
+      pill.title = upd.lastError || upd.latestMessage || (upd.lastCheckedAt ? `Kiểm tra lúc: ${new Date(upd.lastCheckedAt).toLocaleTimeString('vi-VN')}` : 'Tự động cập nhật từ GitHub');
+    }
+  }
+
   // Pairing password & inbox path
   if (meshData.pairPassword) {
     document.getElementById('pair-password-display').textContent = meshData.pairPassword;
@@ -511,6 +550,53 @@ window.deleteInboxFile = async function (name) {
 // ==========================================
 document.getElementById('select-node').addEventListener('change', updateProjectDropdown);
 document.getElementById('file-target-node').addEventListener('change', updateFileDestDropdown);
+
+document.getElementById('btn-check-update').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-check-update');
+  btn.disabled = true;
+  btn.textContent = '🔄 Đang kiểm tra...';
+  try {
+    const res = await fetch('/api/update/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apply: true })
+    });
+    const data = await res.json();
+    if (data.restarting) {
+      showToast(`🚀 ${data.message}`);
+      setTimeout(() => window.location.reload(), 2800);
+    } else if (data.deferred) {
+      showToast(`⏳ ${data.message}`);
+    } else if (data.error || data.state?.status === 'error') {
+      showToast(`⚠️ ${data.error || data.state?.lastError}`);
+    } else if (data.state?.status === 'dirty') {
+      showToast(`⚠️ ${data.state.lastError}`);
+    } else if (data.state?.status === 'unsupported') {
+      showToast(`ℹ️ ${data.state.lastError}`);
+    } else {
+      showToast(`✅ TunLink đã là bản mới nhất (${data.state?.currentCommit || 'main'})!`);
+    }
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi kiểm tra cập nhật: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔄 Kiểm tra cập nhật';
+  }
+});
+
+document.getElementById('chk-autoupdate').addEventListener('change', async (e) => {
+  const autoUpdate = e.target.checked;
+  const res = await fetch('/api/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ autoUpdate })
+  });
+  if (res.ok) {
+    showToast(autoUpdate ? '✅ Đã bật tự động cập nhật từ GitHub.' : '⏸️ Đã tắt tự động cập nhật.');
+    fetchMesh();
+  }
+});
 
 document.getElementById('btn-copy-pass').addEventListener('click', () => {
   if (!meshData?.pairPassword) return;
