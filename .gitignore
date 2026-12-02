@@ -9,6 +9,10 @@ tunlink.mobile.json
 trusted.devices.json
 pairing.pending.json
 initial-web-password.txt
+ai-pool.vault.json
+ai-pool.key
+cli-profiles/
+watchdog.state.json
 *.history.json
 chat.messages.json
 swarm.jobs.json

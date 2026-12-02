@@ -1,0 +1,763 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { sendWakeOnLan } from './wol.mjs';
+
+const execFileAsync = promisify(execFile);
+const WATCHDOG_STATE_PATH = path.join(DATA_DIR, 'watchdog.state.json');
+
+export const APP_WATCH_PRESETS = [
+  {
+    name: 'Ollama Local AI',
+    processName: process.platform === 'win32' ? 'ollama' : 'ollama',
+    startCommand: 'ollama serve',
+    checkUrl: 'http://127.0.0.1:11434/api/tags'
+  },
+  {
+    name: 'RustDesk Remote',
+    processName: 'rustdesk',
+    startCommand: process.platform === 'win32' ? '"C:\\Program Files\\RustDesk\\rustdesk.exe"' : 'rustdesk',
+    checkUrl: ''
+  },
+  {
+    name: 'Cloudflared Tunnel',
+    processName: 'cloudflared',
+    startCommand: '',
+    checkUrl: ''
+  }
+];
+
+function defaultWatchdogConfig() {
+  return {
+    enabled: true,
+    intervalSec: 45,
+    peerFailureThreshold: 3,
+    autoHealSelf: true,
+    autoHealPeers: true,
+    autoWolOfflinePeers: false,
+    maxTaskHungMin: 15,
+    watchedApps: []
+  };
+}
+
+/**
+ * Inspect whether a local process is running AND responding (detects BOTH crashed apps & frozen Windows GUI apps!)
+ */
+async function inspectLocalProcess(processName, checkUrl = '') {
+  const cleanName = String(processName || '').replace(/\.exe$/i, '').trim();
+  let running = false;
+  let responding = true;
+  let pids = [];
+
+  if (cleanName) {
+    if (process.platform === 'win32') {
+      try {
+        const ps = `$p = Get-Process -Name '${cleanName.replace(/'/g, "''")}' -ErrorAction SilentlyContinue; if ($p) { $p | Select-Object Id,Responding | ConvertTo-Json -Compress }`;
+        const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-Command', ps], {
+          timeout: 6000,
+          windowsHide: true
+        });
+        const raw = (stdout || '').trim();
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          const arr = Array.isArray(parsed) ? parsed : [parsed];
+          running = arr.length > 0;
+          pids = arr.map((x) => Number(x.Id)).filter(Boolean);
+          // Frozen GUI app has Responding === false (ignore background services where MainWindowHandle is 0 — PS reports Responding=$true for console/headless)
+          responding = arr.some((x) => x.Responding !== false);
+        }
+      } catch {
+        running = false;
+      }
+    } else {
+      try {
+        const { stdout } = await execFileAsync('pgrep', ['-f', cleanName], { timeout: 4000 });
+        pids = (stdout || '').split(/\r?\n/).map((s) => Number(s.trim())).filter(Boolean);
+        running = pids.length > 0;
+      } catch {
+        running = false;
+      }
+    }
+  }
+
+  let httpOk = true;
+  if (checkUrl) {
+    try {
+      const res = await fetch(checkUrl, { signal: AbortSignal.timeout(4000) });
+      httpOk = res.ok || res.status < 500;
+      if (!cleanName) running = httpOk;
+    } catch {
+      httpOk = false;
+    }
+  }
+
+  const frozen = running && (!responding || (Boolean(checkUrl) && !httpOk));
+  const crashed = !running && (!checkUrl || !httpOk);
+
+  return {
+    running,
+    responding,
+    httpOk,
+    frozen,
+    crashed,
+    pids
+  };
+}
+
+async function killAndRelaunchApp(app, pids = []) {
+  // 1. Force-kill hung/frozen PIDs if any
+  for (const pid of pids) {
+    try {
+      if (process.platform === 'win32') {
+        await execFileAsync('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 5000, windowsHide: true }).catch(() => {});
+      } else {
+        process.kill(pid, 'SIGKILL');
+      }
+    } catch {}
+  }
+
+  // 2. Relaunch detached if startCommand is configured
+  const cmd = String(app.startCommand || '').trim();
+  if (!cmd) {
+    return { ok: false, message: 'Không có lệnh khởi chạy (startCommand) để mở lại ứng dụng.' };
+  }
+
+  if (process.platform === 'win32') {
+    const child = spawn('cmd.exe', ['/c', 'start', '""', cmd], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      shell: false
+    });
+    child.unref();
+  } else {
+    const child = spawn('sh', ['-c', cmd], {
+      detached: true,
+      stdio: 'ignore'
+    });
+    child.unref();
+  }
+  return { ok: true, message: `Đã khởi động lại "${app.name}"` };
+}
+
+export class MeshWatchdog {
+  constructor({
+    getConfig,
+    getLinkedNodes,
+    peerAuthHeaders,
+    getBusyState,
+    clearHungBusyState,
+    getTunnelStatus,
+    restartTunnel,
+    restartTunLink,
+    onIncident
+  }) {
+    this.getConfig = getConfig;
+    this.getLinkedNodes = getLinkedNodes;
+    this.peerAuthHeaders = peerAuthHeaders;
+    this.getBusyState = getBusyState;
+    this.clearHungBusyState = clearHungBusyState;
+    this.getTunnelStatus = getTunnelStatus;
+    this.restartTunnel = restartTunnel;
+    this.restartTunLink = restartTunLink;
+    this.onIncident = onIncident;
+
+    const loaded = this.loadDisk();
+    this.settings = loaded.settings;
+    this.incidents = loaded.incidents;
+
+    this.timer = null;
+    this.lagTimer = null;
+    this.running = false;
+    this.eventLoopLagMs = 0;
+    this.ollamaWasHealthy = false;
+    this.peerStatus = {}; // nodeId -> { status, failures, lastSeenAt, latencyMs, issues, lastHealedAt, lastHealAction, nodeName }
+    this.localHealth = {
+      status: 'healthy',
+      checkedAt: null,
+      memPct: 0,
+      eventLoopLagMs: 0,
+      ollamaOk: null,
+      tunnelOk: true,
+      hungTask: false,
+      appStates: []
+    };
+  }
+
+  loadDisk() {
+    ensureDataDir();
+    if (!fs.existsSync(WATCHDOG_STATE_PATH)) {
+      return { settings: defaultWatchdogConfig(), incidents: [] };
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(WATCHDOG_STATE_PATH, 'utf8'));
+      return {
+        settings: {
+          ...defaultWatchdogConfig(),
+          ...(parsed.settings || {}),
+          watchedApps: Array.isArray(parsed.settings?.watchedApps) ? parsed.settings.watchedApps : []
+        },
+        incidents: Array.isArray(parsed.incidents) ? parsed.incidents : []
+      };
+    } catch {
+      return { settings: defaultWatchdogConfig(), incidents: [] };
+    }
+  }
+
+  saveDisk() {
+    ensureDataDir();
+    try {
+      fs.writeFileSync(
+        WATCHDOG_STATE_PATH,
+        JSON.stringify({ settings: this.settings, incidents: this.incidents.slice(0, 100) }, null, 2),
+        'utf8'
+      );
+    } catch {}
+  }
+
+  logIncident({ severity = 'warn', sourceNode, targetNode, issue, action, healed = false, detail = '' }) {
+    const entry = {
+      id: `wd-${crypto.randomBytes(4).toString('hex')}`,
+      at: new Date().toISOString(),
+      severity, // info | warn | critical | healed
+      sourceNode: sourceNode || this.getConfig().nodeName,
+      targetNode: targetNode || this.getConfig().nodeName,
+      issue,
+      action,
+      healed: Boolean(healed),
+      detail: String(detail || '').slice(0, 260)
+    };
+    this.incidents.unshift(entry);
+    if (this.incidents.length > 100) this.incidents = this.incidents.slice(0, 100);
+    this.saveDisk();
+    if (this.onIncident) {
+      try { this.onIncident(entry); } catch {}
+    }
+    return entry;
+  }
+
+  start() {
+    this.stop();
+    // Measure event-loop lag every 5s (detects frozen/blocked Node runtime!)
+    let expected = Date.now() + 5000;
+    this.lagTimer = setInterval(() => {
+      const now = Date.now();
+      this.eventLoopLagMs = Math.max(0, now - expected);
+      expected = now + 5000;
+    }, 5000);
+
+    const intervalMs = Math.max(15, Number(this.settings.intervalSec) || 45) * 1000;
+    this.timer = setInterval(() => {
+      if (this.settings.enabled && !this.running) {
+        this.runCycle({ trigger: 'auto' }).catch(() => {});
+      }
+    }, intervalMs);
+
+    // First silent scan 12s after startup
+    setTimeout(() => {
+      if (this.settings.enabled && !this.running) {
+        this.runCycle({ trigger: 'startup' }).catch(() => {});
+      }
+    }, 12000);
+  }
+
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+    if (this.lagTimer) clearInterval(this.lagTimer);
+    this.timer = null;
+    this.lagTimer = null;
+  }
+
+  updateSettings(patch = {}) {
+    if (typeof patch.enabled === 'boolean') this.settings.enabled = patch.enabled;
+    if (patch.intervalSec && Number(patch.intervalSec) >= 15) {
+      this.settings.intervalSec = Math.min(600, Math.round(Number(patch.intervalSec)));
+    }
+    if (patch.peerFailureThreshold && Number(patch.peerFailureThreshold) >= 1) {
+      this.settings.peerFailureThreshold = Math.min(10, Math.round(Number(patch.peerFailureThreshold)));
+    }
+    if (typeof patch.autoHealSelf === 'boolean') this.settings.autoHealSelf = patch.autoHealSelf;
+    if (typeof patch.autoHealPeers === 'boolean') this.settings.autoHealPeers = patch.autoHealPeers;
+    if (typeof patch.autoWolOfflinePeers === 'boolean') this.settings.autoWolOfflinePeers = patch.autoWolOfflinePeers;
+    if (patch.maxTaskHungMin && Number(patch.maxTaskHungMin) >= 3) {
+      this.settings.maxTaskHungMin = Math.min(120, Math.round(Number(patch.maxTaskHungMin)));
+    }
+    this.saveDisk();
+    this.start();
+    return this.settings;
+  }
+
+  addWatchedApp(payload) {
+    const name = String(payload.name || '').trim();
+    const processName = String(payload.processName || '').trim();
+    const startCommand = String(payload.startCommand || '').trim();
+    const checkUrl = String(payload.checkUrl || '').trim();
+    if (!name) throw new Error('Thiếu tên ứng dụng cần giám sát.');
+    if (!processName && !checkUrl) throw new Error('Cần nhập tên tiến trình (vd: ollama) hoặc URL kiểm tra.');
+
+    const app = {
+      id: payload.id || `app-${crypto.randomBytes(4).toString('hex')}`,
+      name,
+      processName,
+      startCommand,
+      checkUrl,
+      enabled: payload.enabled !== false,
+      autoRestart: payload.autoRestart !== false,
+      restartCount: 0,
+      lastState: 'unknown',
+      lastHealedAt: null
+    };
+    const idx = this.settings.watchedApps.findIndex((a) => a.id === app.id);
+    if (idx >= 0) {
+      this.settings.watchedApps[idx] = { ...this.settings.watchedApps[idx], ...app };
+    } else {
+      this.settings.watchedApps.push(app);
+    }
+    this.saveDisk();
+    return app;
+  }
+
+  deleteWatchedApp(id) {
+    this.settings.watchedApps = this.settings.watchedApps.filter((a) => a.id !== id);
+    this.saveDisk();
+  }
+
+  getPingPayload() {
+    const cfg = this.getConfig();
+    const totalMem = os.totalmem();
+    const freeMem = os.freemem();
+    const memPct = totalMem > 0 ? Math.round(((totalMem - freeMem) / totalMem) * 100) : 0;
+    const busy = this.getBusyState ? this.getBusyState() : { busy: false };
+    const hungThresholdMs = (this.settings.maxTaskHungMin || 15) * 60 * 1000;
+    const taskAgeMs = busy.busy && busy.startedAt ? Date.now() - new Date(busy.startedAt).getTime() : 0;
+    const hungTask = Boolean(busy.busy && taskAgeMs > hungThresholdMs);
+    const tunnelSt = this.getTunnelStatus ? this.getTunnelStatus() : { running: false };
+    const expectTunnel = cfg.tunnelMode && cfg.tunnelMode !== 'manual';
+    const tunnelOk = !expectTunnel || Boolean(tunnelSt.running);
+
+    const issues = [];
+    if (this.eventLoopLagMs > 3000) issues.push(`Event-loop chậm ${this.eventLoopLagMs}ms`);
+    if (hungTask) issues.push(`Tác vụ treo > ${this.settings.maxTaskHungMin} phút`);
+    if (!tunnelOk) issues.push('Cloudflare Tunnel bị văng/dừng');
+    if (this.ollamaWasHealthy && this.localHealth.ollamaOk === false) issues.push('Ollama bị văng/ngừng hoạt động');
+
+    const badApps = (this.localHealth.appStates || []).filter((a) => a.crashed || a.frozen);
+    for (const a of badApps) {
+      issues.push(`${a.name}: ${a.frozen ? 'bị treo (Not Responding)' : 'đã bị văng/tắt'}`);
+    }
+
+    return {
+      ok: issues.length === 0,
+      nodeId: cfg.nodeId,
+      nodeName: cfg.nodeName,
+      uptimeSec: Math.round(process.uptime()),
+      memPct,
+      eventLoopLagMs: this.eventLoopLagMs,
+      ollamaOk: this.localHealth.ollamaOk,
+      tunnelOk,
+      hungTask,
+      issues,
+      watchedApps: this.localHealth.appStates || []
+    };
+  }
+
+  getState() {
+    return {
+      settings: this.settings,
+      presets: APP_WATCH_PRESETS,
+      localHealth: this.localHealth,
+      peers: Object.values(this.peerStatus),
+      incidents: this.incidents.slice(0, 40)
+    };
+  }
+
+  // =========================================================
+  // Local Self-Diagnostics & Auto-Healing
+  // =========================================================
+  async checkLocalHealth({ allowAutoHeal = true } = {}) {
+    const cfg = this.getConfig();
+    const totalMem = os.totalmem();
+    const freeMem = os.freemem();
+    const memPct = totalMem > 0 ? Math.round(((totalMem - freeMem) / totalMem) * 100) : 0;
+
+    // 1. Check Ollama liveness
+    let ollamaOk = false;
+    try {
+      const r = await fetch(`${cfg.ollamaUrl || 'http://127.0.0.1:11434'}/api/tags`, { signal: AbortSignal.timeout(3000) });
+      ollamaOk = r.ok;
+      if (ollamaOk) this.ollamaWasHealthy = true;
+    } catch {
+      ollamaOk = false;
+    }
+
+    // 2. Check Cloudflare Tunnel liveness
+    const tunnelSt = this.getTunnelStatus ? this.getTunnelStatus() : { running: false };
+    const expectTunnel = cfg.tunnelMode && cfg.tunnelMode !== 'manual';
+    const tunnelOk = !expectTunnel || Boolean(tunnelSt.running);
+
+    // 3. Check hung tasks
+    const busy = this.getBusyState ? this.getBusyState() : { busy: false };
+    const hungThresholdMs = (this.settings.maxTaskHungMin || 15) * 60 * 1000;
+    const hungTask = Boolean(busy.busy && busy.startedAt && Date.now() - new Date(busy.startedAt).getTime() > hungThresholdMs);
+
+    // 4. Check registered watched apps (detects BOTH crashed apps AND frozen Windows GUI apps!)
+    const appStates = [];
+    for (const app of this.settings.watchedApps) {
+      if (!app.enabled) {
+        appStates.push({ id: app.id, name: app.name, status: 'disabled', crashed: false, frozen: false });
+        continue;
+      }
+      const probe = await inspectLocalProcess(app.processName, app.checkUrl);
+      let stateLabel = probe.frozen ? 'frozen' : (probe.crashed ? 'crashed' : 'ok');
+      app.lastState = stateLabel;
+
+      if ((probe.crashed || probe.frozen) && allowAutoHeal && this.settings.autoHealSelf && app.autoRestart && app.startCommand) {
+        const res = await killAndRelaunchApp(app, probe.pids);
+        app.restartCount = (app.restartCount || 0) + 1;
+        app.lastHealedAt = new Date().toISOString();
+        this.logIncident({
+          severity: res.ok ? 'healed' : 'warn',
+          sourceNode: cfg.nodeName,
+          targetNode: cfg.nodeName,
+          issue: `Ứng dụng "${app.name}" ${probe.frozen ? 'bị treo (Not Responding)' : 'bị văng/tắt'}`,
+          action: probe.frozen ? 'Force-kill tiến trình treo & mở lại' : 'Tự mở lại ứng dụng',
+          healed: res.ok,
+          detail: res.message
+        });
+        if (res.ok) stateLabel = 'restarted';
+      }
+
+      appStates.push({
+        id: app.id,
+        name: app.name,
+        processName: app.processName,
+        status: stateLabel,
+        crashed: probe.crashed,
+        frozen: probe.frozen,
+        pids: probe.pids,
+        restartCount: app.restartCount || 0,
+        lastHealedAt: app.lastHealedAt
+      });
+    }
+
+    // 5. Auto-heal core local services if needed
+    if (allowAutoHeal && this.settings.autoHealSelf) {
+      if (this.ollamaWasHealthy && !ollamaOk) {
+        await this.executeLocalHealAction('restart-ollama', cfg.nodeName);
+      }
+      if (!tunnelOk) {
+        await this.executeLocalHealAction('restart-tunnel', cfg.nodeName);
+      }
+      if (hungTask) {
+        await this.executeLocalHealAction('clear-hung-tasks', cfg.nodeName);
+      }
+    }
+
+    const hasProblem =
+      !tunnelOk ||
+      hungTask ||
+      (this.ollamaWasHealthy && !ollamaOk) ||
+      appStates.some((a) => a.status === 'crashed' || a.status === 'frozen');
+
+    this.localHealth = {
+      status: hasProblem ? 'degraded' : 'healthy',
+      checkedAt: new Date().toISOString(),
+      memPct,
+      eventLoopLagMs: this.eventLoopLagMs,
+      ollamaOk,
+      tunnelOk,
+      hungTask,
+      appStates
+    };
+    this.saveDisk();
+    return this.localHealth;
+  }
+
+  // =========================================================
+  // Execute a Healing Action on THIS machine (triggered locally OR by a Trusted Peer Watchdog!)
+  // =========================================================
+  async executeLocalHealAction(action, requestedBy = 'local') {
+    const cfg = this.getConfig();
+    const act = String(action || 'auto-heal').toLowerCase();
+
+    if (act === 'restart-ollama') {
+      try {
+        if (process.platform === 'win32') {
+          await execFileAsync('taskkill', ['/IM', 'ollama.exe', '/F'], { timeout: 4000, windowsHide: true }).catch(() => {});
+          const child = spawn('cmd.exe', ['/c', 'start', '""', 'ollama', 'serve'], { detached: true, stdio: 'ignore', windowsHide: true });
+          child.unref();
+        } else {
+          const child = spawn('sh', ['-c', 'pkill -9 ollama 2>/dev/null; ollama serve >/dev/null 2>&1 &'], { detached: true, stdio: 'ignore' });
+          child.unref();
+        }
+        this.logIncident({
+          severity: 'healed',
+          sourceNode: requestedBy,
+          targetNode: cfg.nodeName,
+          issue: 'Ollama bị treo / ngừng chạy',
+          action: 'Khởi động lại dịch vụ Ollama',
+          healed: true,
+          detail: `Yêu cầu bởi ${requestedBy}`
+        });
+        return { ok: true, action: act, message: 'Đã khởi động lại Ollama.' };
+      } catch (err) {
+        return { ok: false, action: act, message: err.message };
+      }
+    }
+
+    if (act === 'restart-tunnel') {
+      if (this.restartTunnel) {
+        const r = await this.restartTunnel();
+        this.logIncident({
+          severity: r?.ok !== false ? 'healed' : 'warn',
+          sourceNode: requestedBy,
+          targetNode: cfg.nodeName,
+          issue: 'Cloudflare Tunnel bị ngắt/văng',
+          action: 'Khởi động lại Cloudflare Tunnel',
+          healed: r?.ok !== false,
+          detail: r?.message || `Yêu cầu bởi ${requestedBy}`
+        });
+        return { ok: r?.ok !== false, action: act, message: r?.message || 'Đã khởi động lại Tunnel.' };
+      }
+      return { ok: false, action: act, message: 'Tunnel chưa được cấu hình.' };
+    }
+
+    if (act === 'clear-hung-tasks') {
+      if (this.clearHungBusyState) this.clearHungBusyState();
+      this.logIncident({
+        severity: 'healed',
+        sourceNode: requestedBy,
+        targetNode: cfg.nodeName,
+        issue: 'Phát hiện tác vụ bị treo quá thời gian',
+        action: 'Giải phóng khóa tác vụ treo',
+        healed: true,
+        detail: `Yêu cầu bởi ${requestedBy}`
+      });
+      return { ok: true, action: act, message: 'Đã giải phóng trạng thái tác vụ treo.' };
+    }
+
+    if (act === 'restart-apps') {
+      const restarted = [];
+      for (const app of this.settings.watchedApps) {
+        if (!app.enabled || !app.startCommand) continue;
+        const probe = await inspectLocalProcess(app.processName, app.checkUrl);
+        if (probe.crashed || probe.frozen) {
+          const r = await killAndRelaunchApp(app, probe.pids);
+          if (r.ok) {
+            app.restartCount = (app.restartCount || 0) + 1;
+            app.lastHealedAt = new Date().toISOString();
+            restarted.push(app.name);
+          }
+        }
+      }
+      this.saveDisk();
+      this.logIncident({
+        severity: restarted.length > 0 ? 'healed' : 'info',
+        sourceNode: requestedBy,
+        targetNode: cfg.nodeName,
+        issue: restarted.length > 0 ? `Ứng dụng văng/treo: ${restarted.join(', ')}` : 'Kiểm tra ứng dụng giám sát',
+        action: restarted.length > 0 ? 'Tự mở lại các ứng dụng bị văng/treo' : 'Tất cả ứng dụng đang chạy bình thường',
+        healed: restarted.length > 0,
+        detail: `Yêu cầu bởi ${requestedBy}`
+      });
+      return { ok: true, action: act, restarted, message: restarted.length > 0 ? `Đã khởi động lại: ${restarted.join(', ')}` : 'Không có ứng dụng nào bị văng/treo.' };
+    }
+
+    if (act === 'restart-tunlink') {
+      this.logIncident({
+        severity: 'healed',
+        sourceNode: requestedBy,
+        targetNode: cfg.nodeName,
+        issue: 'Yêu cầu khởi động lại tiến trình TunLink',
+        action: 'Restart sạch TunLink qua Supervisor (exit 75)',
+        healed: true,
+        detail: `Yêu cầu bởi ${requestedBy}`
+      });
+      if (this.restartTunLink) {
+        setTimeout(() => this.restartTunLink(), 450);
+      }
+      return { ok: true, action: act, restarting: true, message: 'TunLink đang tự khởi động lại trong 1 giây...' };
+    }
+
+    // Default: comprehensive auto-heal pass
+    await this.checkLocalHealth({ allowAutoHeal: true });
+    return { ok: true, action: 'auto-heal', localHealth: this.localHealth, message: 'Đã quét & tự sửa các lỗi phát hiện trên máy này.' };
+  }
+
+  // =========================================================
+  // Cross-Machine Peer Watchdog Cycle (Máy này kiểm tra & cứu các máy khác!)
+  // =========================================================
+  async runCycle({ trigger = 'auto' } = {}) {
+    if (this.running) return this.getState();
+    this.running = true;
+    const cfg = this.getConfig();
+
+    try {
+      // 1. Check & self-heal local machine
+      await this.checkLocalHealth({ allowAutoHeal: this.settings.autoHealSelf });
+
+      // 2. Probe every trusted peer across the mesh
+      const nodes = this.getLinkedNodes ? this.getLinkedNodes() : [];
+      const remotePeers = nodes.filter((n) => !n.isSelf);
+
+      for (const node of remotePeers) {
+        const peerCfg = cfg.trustedPeers?.[node.nodeId];
+        if (!peerCfg) continue;
+
+        const prev = this.peerStatus[node.nodeId] || {
+          nodeId: node.nodeId,
+          nodeName: node.nodeName,
+          platform: node.platform,
+          deviceType: node.deviceType || 'desktop',
+          status: 'unknown',
+          failures: 0,
+          latencyMs: null,
+          issues: [],
+          lastCheckedAt: null,
+          lastSeenAt: null,
+          lastHealedAt: null,
+          lastHealAction: null
+        };
+        prev.nodeName = node.nodeName;
+        prev.platform = node.platform;
+        prev.deviceType = node.deviceType || (node.platform === 'android' ? 'mobile' : 'desktop');
+        prev.lastCheckedAt = new Date().toISOString();
+
+        // Android Reverse-WS mobile agents are checked via tunnel status rather than direct HTTP
+        if (node.viaTunnel || node.platform === 'android') {
+          prev.status = node.online ? 'healthy' : 'offline';
+          prev.failures = node.online ? 0 : (prev.failures + 1);
+          prev.issues = node.online ? [] : ['Mất kết nối WebSocket từ điện thoại'];
+          if (node.online) prev.lastSeenAt = new Date().toISOString();
+          this.peerStatus[node.nodeId] = prev;
+          continue;
+        }
+
+        // Try LAN URL first, fallback to Remote URL if LAN fails
+        const urlsToTry = [...new Set([node.baseUrl, peerCfg.lanUrl, peerCfg.remoteUrl].filter(Boolean))];
+        let pingData = null;
+        let workingUrl = null;
+        let latencyMs = null;
+
+        for (const baseUrl of urlsToTry) {
+          const t0 = Date.now();
+          try {
+            const res = await fetch(`${baseUrl}/api/watchdog/ping`, {
+              headers: this.peerAuthHeaders(peerCfg),
+              signal: AbortSignal.timeout(5000)
+            });
+            if (res.ok) {
+              pingData = await res.json();
+              workingUrl = baseUrl;
+              latencyMs = Date.now() - t0;
+              break;
+            }
+          } catch {}
+        }
+
+        if (pingData) {
+          prev.failures = 0;
+          prev.latencyMs = latencyMs;
+          prev.lastSeenAt = new Date().toISOString();
+          prev.issues = Array.isArray(pingData.issues) ? pingData.issues : [];
+          prev.memPct = pingData.memPct;
+          prev.eventLoopLagMs = pingData.eventLoopLagMs;
+
+          if (pingData.ok || prev.issues.length === 0) {
+            prev.status = 'healthy';
+          } else {
+            prev.status = 'degraded';
+            // Cross-machine Auto-Healing: ask peer to heal its crashed/frozen services!
+            if (this.settings.autoHealPeers && workingUrl) {
+              const healCooldownOk = !prev.lastHealedAt || (Date.now() - new Date(prev.lastHealedAt).getTime() > 90000);
+              if (healCooldownOk) {
+                let action = 'auto-heal';
+                if (pingData.hungTask) action = 'clear-hung-tasks';
+                else if (pingData.tunnelOk === false) action = 'restart-tunnel';
+                else if (pingData.ollamaOk === false) action = 'restart-ollama';
+                else if ((pingData.watchedApps || []).some((a) => a.crashed || a.frozen)) action = 'restart-apps';
+
+                const healRes = await this.triggerPeerHeal(workingUrl, peerCfg, action, node.nodeName);
+                prev.lastHealedAt = new Date().toISOString();
+                prev.lastHealAction = `${action}: ${healRes.ok ? 'OK' : healRes.error}`;
+                if (healRes.ok) prev.status = 'healed';
+              }
+            }
+          }
+        } else {
+          prev.failures += 1;
+          prev.latencyMs = null;
+          prev.status = prev.failures >= (this.settings.peerFailureThreshold || 3) ? 'offline' : 'warning';
+          prev.issues = [`Không phản hồi (${prev.failures}/${this.settings.peerFailureThreshold || 3} lần kiểm tra)`];
+
+          // Trigger offline incident / optional Wake-on-LAN recovery on threshold crossing
+          if (prev.failures === (this.settings.peerFailureThreshold || 3)) {
+            const macs = peerCfg.macAddresses?.length ? peerCfg.macAddresses : (peerCfg.macAddress ? [peerCfg.macAddress] : []);
+            let detail = 'Máy không phản hồi HTTP ping (có thể tắt máy, mất mạng hoặc treo nặng).';
+            let action = 'Ghi nhận cảnh báo mất kết nối';
+            let healed = false;
+
+            if (this.settings.autoWolOfflinePeers && macs.length > 0) {
+              try {
+                await sendWakeOnLan(macs[0], peerCfg.broadcastIp || '255.255.255.255');
+                action = `Tự gửi Wake-on-LAN tới MAC ${macs[0]}`;
+                detail = 'Watchdog đã tự động gửi gói Magic Packet để đánh thức máy.';
+                healed = true;
+              } catch (e) {
+                detail = `Thử Wake-on-LAN thất bại: ${e.message}`;
+              }
+            }
+
+            this.logIncident({
+              severity: healed ? 'healed' : 'critical',
+              sourceNode: cfg.nodeName,
+              targetNode: node.nodeName,
+              issue: `Máy "${node.nodeName}" không phản hồi / treo / văng ứng dụng`,
+              action,
+              healed,
+              detail
+            });
+          }
+        }
+
+        this.peerStatus[node.nodeId] = prev;
+      }
+
+      return this.getState();
+    } finally {
+      this.running = false;
+    }
+  }
+
+  async triggerPeerHeal(baseUrl, peerCfg, action = 'auto-heal', targetName = '') {
+    const cfg = this.getConfig();
+    try {
+      const res = await fetch(`${baseUrl}/api/watchdog/heal`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...this.peerAuthHeaders(peerCfg)
+        },
+        body: JSON.stringify({ action, requestedBy: cfg.nodeName }),
+        signal: AbortSignal.timeout(15000)
+      });
+      const data = await res.json().catch(() => ({}));
+      this.logIncident({
+        severity: res.ok && data.ok !== false ? 'healed' : 'warn',
+        sourceNode: cfg.nodeName,
+        targetNode: targetName || peerCfg.nodeName || peerCfg.nodeId,
+        issue: `Watchdog từ xa phát hiện lỗi trên ${targetName || peerCfg.nodeName}`,
+        action: `Gửi lệnh tự sửa [${action}]`,
+        healed: Boolean(res.ok && data.ok !== false),
+        detail: data.message || data.error || `HTTP ${res.status}`
+      });
+      return { ok: res.ok && data.ok !== false, ...data };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+}
