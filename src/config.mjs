@@ -114,6 +114,7 @@ export function loadConfig() {
       if (!parsed.ollamaUrl) { parsed.ollamaUrl = 'http://127.0.0.1:11434'; changed = true; }
       if (!parsed.defaultModel) { parsed.defaultModel = 'qwen3.6'; changed = true; }
       if (!parsed.activeModel) { parsed.activeModel = parsed.defaultModel || ''; changed = true; }
+      if (typeof parsed.autoModelSwitch !== 'boolean') { parsed.autoModelSwitch = true; changed = true; }
       if (typeof parsed.aiRole !== 'string') { parsed.aiRole = 'auto'; changed = true; }
       if (!parsed.mobilePin) { parsed.mobilePin = generateMobilePin(); changed = true; }
       if (!parsed.mobileSecret) { parsed.mobileSecret = crypto.randomBytes(32).toString('hex'); changed = true; }
