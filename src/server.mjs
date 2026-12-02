@@ -3480,8 +3480,41 @@ async function handleRequest(req, res) {
     // =========================================================
     // 4. WEB APPLICATION & SPA SLOT ROUTING (/, /1, /2, /3, /chat)
     //    Static shell loads cleanly on Desktop & Mobile; ALL data & APIs require Password Login!
+    //    Send strict no-cache + Cloudflare CDN-Cache-Control: no-store + dynamic ?v=<mtime>
+    //    so remote Cloudflare domains NEVER serve stale CSS/JS after updates.
     // =========================================================
     if (req.method === 'GET') {
+      const serveStaticAsset = (filePath) => {
+        const ext = path.extname(filePath).toLowerCase();
+        const headers = {
+          'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          'CDN-Cache-Control': 'no-store',
+          'Pragma': 'no-cache',
+          'Expires': '0'
+        };
+        if (ext === '.html') {
+          let html = fs.readFileSync(filePath, 'utf8');
+          const verOf = (name) => {
+            try {
+              return Math.floor(fs.statSync(path.join(PUBLIC_DIR, name)).mtimeMs);
+            } catch {
+              return Date.now();
+            }
+          };
+          html = html
+            .replace(/href="\/style\.css(?:\?[^"]*)?"/g, `href="/style.css?v=${verOf('style.css')}"`)
+            .replace(/src="\/qr\.js(?:\?[^"]*)?"/g, `src="/qr.js?v=${verOf('qr.js')}"`)
+            .replace(/src="\/app\.js(?:\?[^"]*)?"/g, `src="/app.js?v=${verOf('app.js')}"`)
+            .replace(/href="\/chat\.css(?:\?[^"]*)?"/g, `href="/chat.css?v=${verOf('chat.css')}"`)
+            .replace(/src="\/chat\.js(?:\?[^"]*)?"/g, `src="/chat.js?v=${verOf('chat.js')}"`);
+          res.writeHead(200, headers);
+          return res.end(html);
+        }
+        res.writeHead(200, headers);
+        return fs.createReadStream(filePath).pipe(res);
+      };
+
       const mobileShortcuts = new Map([
         ['/chat', 'chat.html'],
         ['/chat/', 'chat.html'],
@@ -3493,9 +3526,7 @@ async function handleRequest(req, res) {
       if (mobileShortcuts.has(pathname)) {
         const targetFile = path.join(PUBLIC_DIR, mobileShortcuts.get(pathname));
         if (fs.existsSync(targetFile)) {
-          const ext = path.extname(targetFile);
-          res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-          return fs.createReadStream(targetFile).pipe(res);
+          return serveStaticAsset(targetFile);
         }
       }
 
@@ -3505,17 +3536,14 @@ async function handleRequest(req, res) {
         const htmlFile = browserSlot.restPath === '/chat' || browserSlot.restPath === '/chat/'
           ? path.join(PUBLIC_DIR, 'chat.html')
           : path.join(PUBLIC_DIR, 'index.html');
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        return fs.createReadStream(htmlFile).pipe(res);
+        return serveStaticAsset(htmlFile);
       }
 
       // Static frontend assets (/ -> index.html, /style.css, /app.js, etc.)
       const relAsset = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
       const candidatePath = path.resolve(PUBLIC_DIR, relAsset);
       if (candidatePath.startsWith(PUBLIC_DIR) && fs.existsSync(candidatePath) && !fs.statSync(candidatePath).isDirectory()) {
-        const ext = path.extname(candidatePath);
-        res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-        return fs.createReadStream(candidatePath).pipe(res);
+        return serveStaticAsset(candidatePath);
       }
     }
 
