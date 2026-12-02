@@ -1564,3 +1564,19 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   body.mob-view-fleet #left-sidebar { display: none; }
   body.mob-view-workspace #left-sidebar { display: block; margin-bottom: 10px; }
 }
+
+/* API Pool, Account Rotation & Mesh Watchdog polish */
+.soft-hr {
+  border: 0;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  margin: 14px 0;
+}
+.ap-item, .wd-row {
+  align-items: flex-start;
+  gap: 10px;
+}
+.ap-item .btn-group, .wd-row .btn-group {
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
