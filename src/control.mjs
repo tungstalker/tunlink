@@ -236,7 +236,7 @@ export async function getClipboardText() {
     );
     return { ok: true, text: stdout };
   }
-  const env = { ...process.env, DISPLAY: process.env.DISPLAY || ':0' };
+  const env = linuxGuiEnv();
   const { stdout } = await execFileAsync(
     'sh',
     ['-c', 'wl-paste 2>/dev/null || xclip -o -selection clipboard 2>/dev/null || xsel -ob 2>/dev/null'],
@@ -260,7 +260,7 @@ export async function setClipboardText(text) {
     });
     return { ok: true, length: str.length };
   }
-  const env = { ...process.env, DISPLAY: process.env.DISPLAY || ':0' };
+  const env = linuxGuiEnv();
   await new Promise((resolve, reject) => {
     const child = spawn('sh', ['-c', 'wl-copy 2>/dev/null || xclip -selection clipboard 2>/dev/null || xsel -ib'], { env });
     child.on('error', reject);
@@ -278,7 +278,7 @@ export async function openUrlOnMachine(rawUrl) {
   if (process.platform === 'win32') {
     await execFileAsync('cmd.exe', ['/c', 'start', '', clean], { windowsHide: true });
   } else {
-    const env = { ...process.env, DISPLAY: process.env.DISPLAY || ':0' };
+    const env = linuxGuiEnv();
     await execFileAsync('xdg-open', [clean], { env, timeout: 4000 });
   }
   return { ok: true, url: clean };
@@ -406,10 +406,42 @@ export function stopRemoteWorkers() {
   winWorker.stop();
 }
 
-// Linux helpers
+// Linux GUI display auto-detection (works even under systemd --user on Ubuntu 24.04!)
 function linuxGuiEnv() {
   const env = { ...process.env };
-  if (!env.DISPLAY) env.DISPLAY = ':0';
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 1000;
+  const runtimeDir = env.XDG_RUNTIME_DIR || `/run/user/${uid}`;
+  if (fs.existsSync(runtimeDir)) {
+    env.XDG_RUNTIME_DIR = runtimeDir;
+    if (!env.WAYLAND_DISPLAY) {
+      try {
+        const wl = fs.readdirSync(runtimeDir).find((f) => /^wayland-\d+$/.test(f));
+        if (wl) env.WAYLAND_DISPLAY = wl;
+      } catch {}
+    }
+    if (!env.XAUTHORITY) {
+      const candidates = [
+        path.join(os.homedir(), '.Xauthority'),
+        path.join(runtimeDir, 'gdm', 'Xauthority')
+      ];
+      try {
+        for (const f of fs.readdirSync(runtimeDir)) {
+          if (f.startsWith('.mutter-Xwaylandauth')) candidates.unshift(path.join(runtimeDir, f));
+        }
+      } catch {}
+      const found = candidates.find((p) => fs.existsSync(p));
+      if (found) env.XAUTHORITY = found;
+    }
+  }
+  if (!env.DISPLAY) {
+    try {
+      const xSockets = fs.existsSync('/tmp/.X11-unix') ? fs.readdirSync('/tmp/.X11-unix') : [];
+      const firstX = xSockets.find((s) => /^X\d+$/.test(s));
+      env.DISPLAY = firstX ? `:${firstX.slice(1)}` : ':0';
+    } catch {
+      env.DISPLAY = ':0';
+    }
+  }
   return env;
 }
 
@@ -468,6 +500,13 @@ async function linuxRemoteInput(payload) {
     const px = Math.round(Number(payload.nx) * width);
     const py = Math.round(Number(payload.ny) * height);
     await ensureXdotool(['mousemove', '--sync', String(px), String(py)]);
+    return { ok: true };
+  }
+  if (cmd === 'mousedown' || cmd === 'mouseup') {
+    const px = Math.round(Number(payload.nx) * width);
+    const py = Math.round(Number(payload.ny) * height);
+    const btn = payload.button === 'right' ? '3' : payload.button === 'middle' ? '2' : '1';
+    await ensureXdotool(['mousemove', '--sync', String(px), String(py), cmd, btn]);
     return { ok: true };
   }
   if (cmd === 'click' || cmd === 'dblclick') {

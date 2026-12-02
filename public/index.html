@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TunLink v2 — Cầu nối LAN bảo mật & Truyền file</title>
+  <title>TunLink v3.0 — Không gian làm việc đa máy hợp nhất</title>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
@@ -12,14 +12,15 @@
       <div class="brand">
         <div class="logo-dot"></div>
         <div>
-          <h1>TunLink <span id="badge-version" class="badge-ver">v2.3</span></h1>
-          <p class="subtitle">Mạng lưới đa máy LAN + Internet • Remote màn hình, Wake-on-LAN, truyền file & Local AI</p>
+          <h1>TunLink <span id="badge-version" class="badge-ver">v3.0</span></h1>
+          <p class="subtitle">Ngồi 1 máy dùng trọn vẹn nhiều máy • Remote màn hình, Duyệt file toàn máy, Terminal, Đồng bộ Clipboard & Local AI</p>
         </div>
       </div>
       <div class="top-actions">
         <span id="update-pill" class="pill pill-idle">Auto-Update: Bật</span>
-        <button id="btn-check-update" class="btn btn-ghost">🔄 Kiểm tra cập nhật</button>
-        <button id="btn-copy-nod" class="btn btn-accent">📋 Copy cấu hình cho Nod</button>
+        <button id="btn-sync-now" class="btn btn-ghost">📡 Quét lại LAN</button>
+        <button id="btn-check-update" class="btn btn-ghost">🔄 Cập nhật</button>
+        <button id="btn-copy-nod" class="btn btn-accent">📋 Copy cho Nod</button>
       </div>
     </header>
 
@@ -32,7 +33,7 @@
         <strong id="stat-nodes" class="stat-val">1</strong>
       </div>
       <div class="stat-card">
-        <span class="stat-label">Máy mới phát hiện (LAN)</span>
+        <span class="stat-label">Máy phát hiện mới</span>
         <strong id="stat-discovered" class="stat-val">0</strong>
       </div>
       <div class="stat-card">
@@ -46,182 +47,312 @@
     </section>
 
     <main class="main-grid">
-      <!-- Left Column: System Control, Remote Control, File Bridge & History -->
+      <!-- Left Column: Unified Tabbed Dual-Machine Cockpit -->
       <div class="col-main">
-        <!-- Computer Control, Remote Desktop & Wake-on-LAN -->
-        <section id="control-card" class="card">
-          <div class="card-head">
-            <h2>🎮 Điều khiển & Remote Máy tính</h2>
-            <div class="btn-group">
-              <button type="button" id="btn-open-remote" class="btn btn-primary btn-xs">🖥️ Remote Màn hình</button>
-              <button type="button" id="btn-refresh-telemetry" class="btn btn-ghost btn-xs">🔄 Thông số</button>
-            </div>
-          </div>
+        <nav class="workspace-tabs" id="workspace-tabs">
+          <button type="button" class="tab-btn active" data-tab="tab-control">🎮 Điều khiển & Remote</button>
+          <button type="button" class="tab-btn" data-tab="tab-explorer">🗂️ Duyệt File toàn máy</button>
+          <button type="button" class="tab-btn" data-tab="tab-terminal">💻 Terminal trực tiếp</button>
+          <button type="button" class="tab-btn" data-tab="tab-bridge">💬 Ghi chú & Gửi File</button>
+          <button type="button" class="tab-btn" data-tab="tab-ai">⚡ AI Agent & Tác vụ</button>
+        </nav>
 
-          <div class="form-row">
-            <label>
-              <span>Chọn máy điều khiển</span>
-              <select id="ctrl-target-node"></select>
-            </label>
-            <label>
-              <span>Mở liên kết web trên máy đích</span>
-              <input id="ctrl-open-url" type="text" placeholder="https://..." />
-            </label>
-            <label>
-              <span>&nbsp;</span>
-              <button type="button" id="btn-ctrl-open-url" class="btn btn-secondary">🌐 Mở URL</button>
-            </label>
-          </div>
-
-          <div id="telemetry-strip" class="telemetry-strip mt-12">
-            <span class="muted">Bấm "🔄 Thông số" hoặc chọn máy online để xem CPU / RAM / GPU trực tiếp.</span>
-          </div>
-
-          <div class="ctrl-actions mt-12">
-            <button type="button" class="btn btn-xs btn-secondary" onclick="sendControlAction('lock')">🔒 Khóa màn hình</button>
-            <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('sleep')">💤 Ngủ (Sleep)</button>
-            <button type="button" class="btn btn-xs btn-warn-xs" onclick="sendControlAction('restart', true)">🔄 Khởi động lại</button>
-            <button type="button" class="btn btn-xs btn-danger-xs" onclick="sendControlAction('shutdown', true)">⏻ Tắt máy</button>
-            <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('cancel_shutdown')">❌ Hủy tắt</button>
-            <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_down')">🔉 Giảm âm</button>
-            <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_up')">🔊 Tăng âm</button>
-            <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_mute')">🔇 Tắt tiếng</button>
-            <button type="button" class="btn btn-xs btn-accent" onclick="pushClipboardToTarget()">📋 Gửi Clipboard</button>
-            <button type="button" class="btn btn-xs btn-secondary" onclick="pullClipboardFromTarget()">📥 Lấy Clipboard</button>
-          </div>
-
-          <details class="mt-12">
-            <summary class="muted clickable">📊 Xem & dừng tiến trình đang chạy (Task Manager)</summary>
-            <div class="mt-8">
-              <button type="button" id="btn-load-procs" class="btn btn-xs btn-secondary">Tải danh sách tiến trình</button>
-              <div id="procs-list" class="files-list mt-8"></div>
-            </div>
-          </details>
-
-          <details class="mt-8">
-            <summary class="muted clickable">⚡ Wake-on-LAN thủ công / Bật máy xuyên Internet qua Relay</summary>
-            <form id="wol-manual-form" class="mini-form">
-              <input id="wol-mac-input" type="text" placeholder="Địa chỉ MAC máy cần bật (vd: AA:BB:CC:DD:EE:FF)" required />
-              <select id="wol-relay-node"></select>
-              <button type="submit" class="btn btn-accent btn-xs">⚡ Gửi gói Magic Packet (Wake-on-LAN)</button>
-            </form>
-          </details>
-        </section>
-
-        <!-- Remote Control / Task Dispatch -->
-        <section class="card">
-          <div class="card-head">
-            <h2>⚡ Giao việc & Điều khiển máy</h2>
-            <span id="dispatch-status" class="pill pill-idle">Sẵn sàng</span>
-          </div>
-          <form id="task-form" class="task-form">
-            <div class="form-row">
-              <label>
-                <span>Máy thực thi</span>
-                <select id="select-node"></select>
-              </label>
-              <label>
-                <span>Thư mục / Dự án</span>
-                <select id="select-project"></select>
-              </label>
-              <label>
-                <span>Engine xử lý</span>
-                <select id="select-engine">
-                  <option value="shell">Shell Command (Điều khiển máy / Docker / Git)</option>
-                  <option value="local-ai">Local AI (Dùng chung AI Hub miễn phí)</option>
-                  <option value="agy">Antigravity CLI (agy headless)</option>
-                </select>
-              </label>
-            </div>
-            <label class="full-width">
-              <span>Lệnh điều khiển hoặc yêu cầu AI</span>
-              <textarea id="input-instruction" rows="3" placeholder="VD (Shell): uname -a && nvidia-smi | hoặc (AI): Kiểm tra và sửa lỗi trang chủ..."></textarea>
-            </label>
-            <div class="form-footer">
-              <label class="checkbox-inline">
-                <input type="checkbox" id="chk-continue" />
-                <span>Tiếp tục ngữ cảnh trước (-c, dành cho agy)</span>
-              </label>
-              <button type="submit" id="btn-run-task" class="btn btn-primary">▶ Chạy ngay</button>
-            </div>
-          </form>
-
-          <div id="live-result" class="result-box hidden">
-            <div class="result-head">
-              <strong id="res-title">Kết quả</strong>
-              <span id="res-meta" class="muted"></span>
-            </div>
-            <pre id="res-output"></pre>
-            <div id="res-git" class="git-box hidden"></div>
-          </div>
-        </section>
-
-        <!-- File Transfer Bridge -->
-        <section class="card">
-          <div class="card-head">
-            <h2>📦 Gửi & Nhận File qua lại (File Bridge)</h2>
-            <span id="file-status" class="muted">Tối đa 500 MB / file</span>
-          </div>
-
-          <form id="file-form" class="task-form">
-            <div class="form-row">
-              <label>
-                <span>Gửi tới máy</span>
-                <select id="file-target-node"></select>
-              </label>
-              <label>
-                <span>Nơi lưu trên máy đích</span>
-                <select id="file-target-dest"></select>
-              </label>
-              <label>
-                <span>Thư mục con (tuỳ chọn)</span>
-                <input id="file-subdir" type="text" placeholder="vd: assets/images" />
-              </label>
-            </div>
-
-            <div id="dropzone" class="dropzone">
-              <input id="file-input" type="file" multiple class="hidden" />
-              <div class="dropzone-text">
-                <strong>Kéo thả file vào đây</strong> hoặc <button type="button" id="btn-pick-files" class="link-btn">chọn file từ máy</button>
+        <!-- TAB 1: System Control, Remote Desktop & WoL -->
+        <div id="tab-control" class="tab-pane active">
+          <section id="control-card" class="card">
+            <div class="card-head">
+              <h2>🎮 Điều khiển & Remote Máy tính</h2>
+              <div class="btn-group">
+                <button type="button" id="btn-open-remote" class="btn btn-primary btn-xs">🖥️ Remote Màn hình</button>
+                <button type="button" id="btn-refresh-telemetry" class="btn btn-ghost btn-xs">🔄 Thông số</button>
               </div>
-              <div id="selected-files-info" class="muted">Chưa chọn file nào</div>
             </div>
 
-            <div class="form-footer">
-              <span id="upload-progress-text" class="muted"></span>
-              <button type="submit" id="btn-send-files" class="btn btn-accent">🚀 Gửi file ngay</button>
+            <div class="form-row">
+              <label>
+                <span>Chọn máy điều khiển</span>
+                <select id="ctrl-target-node"></select>
+              </label>
+              <label>
+                <span>Mở liên kết web trên máy đích</span>
+                <input id="ctrl-open-url" type="text" placeholder="https://..." />
+              </label>
+              <label>
+                <span>&nbsp;</span>
+                <button type="button" id="btn-ctrl-open-url" class="btn btn-secondary">🌐 Mở URL</button>
+              </label>
             </div>
-          </form>
 
-          <div class="divider"></div>
+            <div id="telemetry-strip" class="telemetry-strip mt-12">
+              <span class="muted">Bấm "🔄 Thông số" hoặc chọn máy online để xem CPU / RAM / GPU trực tiếp.</span>
+            </div>
 
-          <div class="sub-head">
-            <h3>📥 Hộp thư nhận file trên máy này</h3>
-            <code id="inbox-dir-display" class="path-chip">...</code>
-          </div>
-          <div id="inbox-list" class="files-list">
-            <p class="muted">Chưa có file nào trong hộp thư.</p>
-          </div>
+            <div class="sync-banner mt-12">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="chk-clipboard-sync" />
+                <span><strong>🔄 Tự động đồng bộ Clipboard 2 chiều</strong> (Ctrl+C máy này → tự có ở máy kia trong ~2 giây)</span>
+              </label>
+              <span id="clip-sync-status" class="muted"></span>
+            </div>
 
-          <details class="mt-12">
-            <summary class="muted clickable">Lịch sử gửi/nhận file gần đây</summary>
-            <div id="files-history" class="files-list mt-8"></div>
-          </details>
-        </section>
+            <div class="ctrl-actions mt-12">
+              <button type="button" class="btn btn-xs btn-secondary" onclick="sendControlAction('lock')">🔒 Khóa màn hình</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('sleep')">💤 Ngủ (Sleep)</button>
+              <button type="button" class="btn btn-xs btn-warn-xs" onclick="sendControlAction('restart', true)">🔄 Khởi động lại</button>
+              <button type="button" class="btn btn-xs btn-danger-xs" onclick="sendControlAction('shutdown', true)">⏻ Tắt máy</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('cancel_shutdown')">❌ Hủy tắt</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_down')">🔉 Giảm âm</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_up')">🔊 Tăng âm</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_mute')">🔇 Tắt tiếng</button>
+              <button type="button" class="btn btn-xs btn-accent" onclick="pushClipboardToTarget()">📋 Gửi Clipboard</button>
+              <button type="button" class="btn btn-xs btn-secondary" onclick="pullClipboardFromTarget()">📥 Lấy Clipboard</button>
+            </div>
 
-        <!-- Task History -->
-        <section class="card">
-          <div class="card-head">
-            <h2>📜 Lịch sử tác vụ gần đây</h2>
-          </div>
-          <div id="history-list" class="history-list">
-            <p class="muted">Chưa có tác vụ nào được chạy.</p>
-          </div>
-        </section>
+            <details class="mt-12">
+              <summary class="muted clickable">📊 Xem & dừng tiến trình đang chạy (Task Manager)</summary>
+              <div class="mt-8">
+                <button type="button" id="btn-load-procs" class="btn btn-xs btn-secondary">Tải danh sách tiến trình</button>
+                <div id="procs-list" class="files-list mt-8"></div>
+              </div>
+            </details>
+
+            <details class="mt-8">
+              <summary class="muted clickable">⚡ Wake-on-LAN thủ công / Bật máy xuyên Internet qua Relay</summary>
+              <form id="wol-manual-form" class="mini-form">
+                <input id="wol-mac-input" type="text" placeholder="Địa chỉ MAC máy cần bật (vd: AA:BB:CC:DD:EE:FF)" required />
+                <select id="wol-relay-node"></select>
+                <button type="submit" class="btn btn-accent btn-xs">⚡ Gửi gói Magic Packet (Wake-on-LAN)</button>
+              </form>
+            </details>
+          </section>
+        </div>
+
+        <!-- TAB 2: Full Remote File Explorer -->
+        <div id="tab-explorer" class="tab-pane hidden">
+          <section class="card">
+            <div class="card-head">
+              <h2>🗂️ Trình duyệt File toàn máy (Explorer)</h2>
+              <div class="btn-group">
+                <button type="button" id="btn-exp-up" class="btn btn-ghost btn-xs">⬆️ Lên 1 cấp</button>
+                <button type="button" id="btn-exp-mkdir" class="btn btn-secondary btn-xs">📁+ Thư mục mới</button>
+                <button type="button" id="btn-exp-upload" class="btn btn-accent btn-xs">⬆️ Upload vào đây</button>
+                <input id="exp-upload-input" type="file" multiple class="hidden" />
+              </div>
+            </div>
+
+            <div class="explorer-toolbar">
+              <select id="exp-target-node"></select>
+              <form id="exp-path-form" class="exp-path-form">
+                <input id="exp-path-input" type="text" placeholder="Đường dẫn thư mục (vd: D:\ hoặc /home/user)..." />
+                <button type="submit" class="btn btn-primary btn-xs">Đi tới</button>
+              </form>
+            </div>
+
+            <div id="exp-roots" class="roots-bar mt-8"></div>
+            <div id="exp-list" class="explorer-list mt-12">
+              <p class="muted">Chọn máy để duyệt toàn bộ thư mục & file trên máy đó.</p>
+            </div>
+          </section>
+        </div>
+
+        <!-- TAB 3: Stateful Live Terminal -->
+        <div id="tab-terminal" class="tab-pane hidden">
+          <section class="card">
+            <div class="card-head">
+              <h2>💻 Terminal trực tiếp (Lưu thư mục làm việc)</h2>
+              <div class="btn-group">
+                <select id="term-target-node"></select>
+                <button type="button" id="btn-term-clear" class="btn btn-ghost btn-xs">🧹 Xóa màn hình</button>
+              </div>
+            </div>
+
+            <div class="quick-cmds">
+              <button type="button" class="chip-btn" onclick="runQuickTerm('nvidia-smi')">nvidia-smi</button>
+              <button type="button" class="chip-btn" onclick="runQuickTerm('df -h')">df -h</button>
+              <button type="button" class="chip-btn" onclick="runQuickTerm('free -h')">free -h</button>
+              <button type="button" class="chip-btn" onclick="runQuickTerm('docker ps')">docker ps</button>
+              <button type="button" class="chip-btn" onclick="runQuickTerm('git status')">git status</button>
+              <button type="button" class="chip-btn" onclick="runQuickTerm('ls -la')">ls -la</button>
+              <button type="button" class="chip-btn" onclick="runQuickTerm('dir')">dir</button>
+              <button type="button" class="chip-btn" onclick="runQuickTerm('hostname && whoami')">whoami</button>
+            </div>
+
+            <div id="term-output" class="term-output mt-8">
+              <div class="term-sys">TunLink Stateful Terminal sẵn sàng. Hỗ trợ lệnh cd giữ nguyên thư mục và phím ↑ / ↓ xem lại lệnh cũ.</div>
+            </div>
+
+            <form id="term-form" class="term-input-row mt-8">
+              <span id="term-cwd-label" class="term-cwd">~</span>
+              <input id="term-input" type="text" placeholder="Nhập lệnh rồi nhấn Enter..." autocomplete="off" />
+              <button type="submit" id="btn-term-run" class="btn btn-primary btn-xs">Chạy</button>
+            </form>
+          </section>
+        </div>
+
+        <!-- TAB 4: Shared Notes & File Bridge -->
+        <div id="tab-bridge" class="tab-pane hidden">
+          <section class="card">
+            <div class="card-head">
+              <h2>💬 Ghi chú & Link chia sẻ tức thì giữa các máy</h2>
+              <span class="muted">Tự đồng bộ sang mọi máy đã liên kết</span>
+            </div>
+            <form id="note-form" class="note-form">
+              <textarea id="note-input" rows="2" placeholder="Dán link web, đoạn code, lệnh hoặc ghi chú để gửi ngay sang máy kia..."></textarea>
+              <div class="form-footer">
+                <span class="muted">Bấm Ctrl+Enter để gửi nhanh</span>
+                <button type="submit" class="btn btn-primary btn-xs">📨 Gửi sang các máy</button>
+              </div>
+            </form>
+            <div id="notes-list" class="files-list mt-12">
+              <p class="muted">Chưa có ghi chú chia sẻ nào.</p>
+            </div>
+          </section>
+
+          <section class="card mt-12">
+            <div class="card-head">
+              <h2>📦 Gửi & Nhận File qua lại (File Bridge)</h2>
+              <span id="file-status" class="muted">Tối đa 500 MB / file</span>
+            </div>
+
+            <form id="file-form" class="task-form">
+              <div class="form-row">
+                <label>
+                  <span>Gửi tới máy</span>
+                  <select id="file-target-node"></select>
+                </label>
+                <label>
+                  <span>Nơi lưu trên máy đích</span>
+                  <select id="file-target-dest"></select>
+                </label>
+                <label>
+                  <span>Thư mục con (tuỳ chọn)</span>
+                  <input id="file-subdir" type="text" placeholder="vd: assets/images" />
+                </label>
+              </div>
+
+              <div id="dropzone" class="dropzone">
+                <input id="file-input" type="file" multiple class="hidden" />
+                <div class="dropzone-text">
+                  <strong>Kéo thả file vào đây</strong> hoặc <button type="button" id="btn-pick-files" class="link-btn">chọn file từ máy</button>
+                </div>
+                <div id="selected-files-info" class="muted">Chưa chọn file nào</div>
+              </div>
+
+              <div class="form-footer">
+                <span id="upload-progress-text" class="muted"></span>
+                <button type="submit" id="btn-send-files" class="btn btn-accent">🚀 Gửi file ngay</button>
+              </div>
+            </form>
+
+            <div class="divider"></div>
+
+            <div class="sub-head">
+              <h3>📥 Hộp thư nhận file trên máy này</h3>
+              <code id="inbox-dir-display" class="path-chip">...</code>
+            </div>
+            <div id="inbox-list" class="files-list">
+              <p class="muted">Chưa có file nào trong hộp thư.</p>
+            </div>
+
+            <details class="mt-12">
+              <summary class="muted clickable">Lịch sử gửi/nhận file gần đây</summary>
+              <div id="files-history" class="files-list mt-8"></div>
+            </details>
+          </section>
+        </div>
+
+        <!-- TAB 5: AI Agent & Remote Task Dispatch -->
+        <div id="tab-ai" class="tab-pane hidden">
+          <section class="card">
+            <div class="card-head">
+              <h2>⚡ Giao việc tự động (Local AI / agy / Shell)</h2>
+              <span id="dispatch-status" class="pill pill-idle">Sẵn sàng</span>
+            </div>
+            <form id="task-form" class="task-form">
+              <div class="form-row">
+                <label>
+                  <span>Máy thực thi</span>
+                  <select id="select-node"></select>
+                </label>
+                <label>
+                  <span>Thư mục / Dự án</span>
+                  <select id="select-project"></select>
+                </label>
+                <label>
+                  <span>Engine xử lý</span>
+                  <select id="select-engine">
+                    <option value="shell">Shell Command (Điều khiển máy / Docker / Git)</option>
+                    <option value="local-ai">Local AI (Dùng chung AI Hub miễn phí)</option>
+                    <option value="agy">Antigravity CLI (agy headless)</option>
+                  </select>
+                </label>
+              </div>
+              <label class="full-width">
+                <span>Lệnh điều khiển hoặc yêu cầu AI</span>
+                <textarea id="input-instruction" rows="3" placeholder="VD (Shell): uname -a && nvidia-smi | hoặc (AI): Kiểm tra và sửa lỗi trang chủ..."></textarea>
+              </label>
+              <div class="form-footer">
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="chk-continue" />
+                  <span>Tiếp tục ngữ cảnh trước (-c, dành cho agy)</span>
+                </label>
+                <button type="submit" id="btn-run-task" class="btn btn-primary">▶ Chạy ngay</button>
+              </div>
+            </form>
+
+            <div id="live-result" class="result-box hidden">
+              <div class="result-head">
+                <strong id="res-title">Kết quả</strong>
+                <span id="res-meta" class="muted"></span>
+              </div>
+              <pre id="res-output"></pre>
+              <div id="res-git" class="git-box hidden"></div>
+            </div>
+          </section>
+
+          <section class="card mt-12">
+            <div class="card-head">
+              <h2>📜 Lịch sử tác vụ gần đây</h2>
+            </div>
+            <div id="history-list" class="history-list">
+              <p class="muted">Chưa có tác vụ nào được chạy.</p>
+            </div>
+          </section>
+        </div>
       </div>
 
-      <!-- Right Column: Security Password, Linked Nodes, LAN Discovery, Projects -->
+      <!-- Right Column: Security Password, Linked Nodes, LAN/Domain Discovery, Remote Domain, Projects -->
       <div class="col-side">
+        <!-- Linked / Trusted Machines (Placed FIRST for instant access!) -->
+        <section class="card">
+          <div class="card-head">
+            <h2>🖥️ Máy đã liên kết</h2>
+            <span class="muted">Tự đồng bộ LAN / Domain</span>
+          </div>
+          <div id="nodes-list" class="nodes-list"></div>
+        </section>
+
+        <!-- Discovered Unpaired LAN & Remote Machines -->
+        <section class="card">
+          <div class="card-head">
+            <h2>📡 Tìm & Kết nối máy mới (LAN / Domain)</h2>
+            <span class="muted">Tự ghép khi cả 2 nhập mã</span>
+          </div>
+          <div id="discovered-list" class="nodes-list">
+            <p class="muted">Đang quét các máy TunLink khác trong mạng LAN...</p>
+          </div>
+
+          <form id="peer-form" class="mini-form">
+            <input id="input-peer-url" type="text" placeholder="Nhập Domain từ xa (vd: nitro5.ksna.site) hoặc IP LAN/Tailscale" />
+            <button type="submit" class="btn btn-secondary">+ Tìm máy theo Domain / IP</button>
+          </form>
+
+          <details id="blocked-details" class="mt-12 hidden">
+            <summary class="muted clickable">Danh sách máy đã ẩn (<span id="blocked-count">0</span>)</summary>
+            <div id="blocked-list" class="nodes-list mt-8"></div>
+          </details>
+        </section>
+
         <!-- Machine Pairing Password Card -->
         <section class="card card-security">
           <div class="card-head">
@@ -229,8 +360,7 @@
             <span class="pill pill-blue">Xác thực 2 chiều</span>
           </div>
           <p class="muted small-text">
-            Máy khác muốn liên kết phải nhập mật khẩu dưới đây, sau đó bạn nhập lại mật khẩu của máy kia.
-            <strong>Chỉ cần nhập 1 lần duy nhất</strong> — sau này tự động kết nối.
+            Nhập mật khẩu của nhau trên cả 2 máy (chỉ 1 lần duy nhất) là tự động liên kết vĩnh viễn.
           </p>
 
           <div class="key-box">
@@ -265,7 +395,7 @@
             <span id="remote-status-pill" class="pill pill-off">🏠 Chỉ LAN</span>
           </div>
           <p class="muted small-text">
-            Gán domain riêng (vd <code>pc.ksna.site</code>) để kết nối xuyên Internet khi khác mạng LAN. Tự ưu tiên <strong>LAN tốc độ cao</strong> khi chung mạng, tự chuyển sang <strong>Domain</strong> khi ra ngoài.
+            Gán domain riêng (vd <code>pc.ksna.site</code>) hoặc mở Quick Tunnel miễn phí để kết nối xuyên Internet.
           </p>
 
           <div id="active-remote-box" class="key-box hidden">
@@ -278,7 +408,7 @@
 
           <form id="remote-config-form" class="mini-form">
             <input id="input-public-url" type="text" placeholder="Domain riêng của máy này (vd: pc.ksna.site)" />
-            <input id="input-cf-token" type="password" placeholder="Cloudflare Tunnel Token (tùy chọn — để trống nếu tự cấu hình proxy)" />
+            <input id="input-cf-token" type="password" placeholder="Cloudflare Tunnel Token (tùy chọn)" />
             <div class="btn-group">
               <button type="submit" class="btn btn-primary btn-xs">💾 Lưu Domain</button>
               <button type="button" id="btn-quick-tunnel" class="btn btn-accent btn-xs">🚀 Quick Tunnel miễn phí</button>
@@ -287,45 +417,13 @@
           </form>
 
           <details class="mt-8">
-            <summary class="muted clickable">📖 Cách gán Domain riêng miễn phí (Cloudflare Tunnel / Nginx)</summary>
+            <summary class="muted clickable">📖 Hướng dẫn trỏ Domain riêng (Cloudflare / Nginx)</summary>
             <div class="guide-box mt-8">
-              <strong>Cách 1 — Cloudflare Tunnel (Khuyên dùng, không cần mở port modem):</strong><br/>
-              1. Vào Cloudflare Zero Trust → <em>Networks → Tunnels → Create a tunnel</em>.<br/>
-              2. Copy <strong>Token</strong> dán vào ô trên + nhập domain (vd <code>pc.ksna.site</code>) → bấm <strong>Lưu Domain</strong>.<br/>
-              3. Trong tab <em>Public Hostname</em> của Cloudflare, trỏ <code>pc.ksna.site</code> → Service <code>http://127.0.0.1:48788</code>.<br/><br/>
-              <strong>Cách 2 — Nginx / Caddy Reverse Proxy:</strong><br/>
-              Trỏ <code>proxy_pass http://127.0.0.1:48788;</code> kèm header <code>X-Forwarded-For</code>. TunLink tự chặn truy cập Dashboard từ ngoài Internet (403) và chỉ cho phép các máy đã liên kết có khóa 256-bit kết nối.
+              <strong>Cloudflare Tunnel (Miễn phí, không cần mở port):</strong><br/>
+              1. Cloudflare Zero Trust → <em>Tunnels → Create</em> → lấy <strong>Token</strong>.<br/>
+              2. Dán Token + Domain vào ô trên → <strong>Lưu Domain</strong>.<br/>
+              3. Trong Cloudflare Public Hostname, trỏ domain → <code>http://127.0.0.1:48788</code>.
             </div>
-          </details>
-        </section>
-
-        <!-- Linked / Trusted Machines -->
-        <section class="card">
-          <div class="card-head">
-            <h2>🖥️ Máy đã liên kết</h2>
-            <span class="muted">Tự đồng bộ</span>
-          </div>
-          <div id="nodes-list" class="nodes-list"></div>
-        </section>
-
-        <!-- Discovered Unpaired LAN & Remote Machines -->
-        <section class="card">
-          <div class="card-head">
-            <h2>📡 Tìm & Kết nối máy mới (LAN / Domain)</h2>
-            <span class="muted">Tự quét LAN mỗi 3s</span>
-          </div>
-          <div id="discovered-list" class="nodes-list">
-            <p class="muted">Đang quét các máy TunLink khác trong mạng LAN...</p>
-          </div>
-
-          <form id="peer-form" class="mini-form">
-            <input id="input-peer-url" type="text" placeholder="Nhập Domain từ xa (vd: nitro5.ksna.site) hoặc IP LAN/Tailscale" />
-            <button type="submit" class="btn btn-secondary">+ Tìm máy theo Domain / IP</button>
-          </form>
-
-          <details id="blocked-details" class="mt-12 hidden">
-            <summary class="muted clickable">Danh sách máy đã ẩn (<span id="blocked-count">0</span>)</summary>
-            <div id="blocked-list" class="nodes-list mt-8"></div>
           </details>
         </section>
 
@@ -345,6 +443,23 @@
     </main>
   </div>
 
+  <!-- Inline Remote File Editor Modal -->
+  <div id="editor-modal" class="editor-modal hidden">
+    <div class="editor-dialog">
+      <div class="editor-head">
+        <div>
+          <strong id="editor-title">Sửa file</strong>
+          <div id="editor-path" class="proj-path"></div>
+        </div>
+        <div class="btn-group">
+          <button type="button" id="btn-editor-save" class="btn btn-primary btn-xs">💾 Lưu file</button>
+          <button type="button" id="btn-editor-close" class="btn btn-danger-xs">✖ Đóng</button>
+        </div>
+      </div>
+      <textarea id="editor-content" class="editor-textarea" spellcheck="false"></textarea>
+    </div>
+  </div>
+
   <!-- Fullscreen Interactive Remote Desktop Modal -->
   <div id="remote-modal" class="remote-modal hidden">
     <div class="remote-bar">
@@ -356,7 +471,7 @@
         <select id="remote-fps" title="Tốc độ khung hình">
           <option value="500">2 FPS (Tiết kiệm)</option>
           <option value="200" selected>5 FPS (Cân bằng)</option>
-          <option value="100">10 FPS (Mượt LAN)</option>
+          <option value="90">10+ FPS (Mượt LAN)</option>
         </select>
         <select id="remote-quality" title="Chất lượng hình ảnh">
           <option value="45|1024">Nhẹ (45% • 1024px)</option>
@@ -383,7 +498,7 @@
       </form>
       <div class="remote-hotkeys">
         <label class="checkbox-inline">
-          <input type="checkbox" id="chk-direct-keys" />
+          <input type="checkbox" id="chk-direct-keys" checked />
           <span>Bắt phím trực tiếp</span>
         </label>
         <button type="button" class="btn btn-xs btn-ghost" onclick="sendRemoteHotkey('enter')">Enter</button>

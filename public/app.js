@@ -270,16 +270,20 @@ function renderAll() {
       const peerButtons = n.isSelf
         ? `
           <div class="node-actions">
-            <button type="button" class="btn btn-secondary btn-xs" onclick="openRemoteDesktop('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🖥️ Xem màn hình</button>
+            <button type="button" class="btn btn-secondary btn-xs" onclick="openRemoteDesktop('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🖥️ Màn hình</button>
+            <button type="button" class="btn btn-ghost btn-xs" onclick="openExplorerFor('${escapeHtml(n.nodeId)}')">🗂️ File</button>
+            <button type="button" class="btn btn-ghost btn-xs" onclick="openTerminalFor('${escapeHtml(n.nodeId)}')">💻 Terminal</button>
           </div>`
         : n.online
         ? `
           <div class="node-actions">
-            <button type="button" class="btn btn-primary btn-xs" onclick="openRemoteDesktop('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🖥️ Remote Màn hình</button>
-            <button type="button" class="btn btn-secondary btn-xs" onclick="focusControlNode('${escapeHtml(n.nodeId)}')">🎮 Điều khiển</button>
-            <button type="button" class="btn btn-ghost btn-xs" onclick="editPeerRemote('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(n.remoteUrl || '')}')">🌐 Domain</button>
-            <button type="button" class="btn btn-warn-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', false)">🔓 Gỡ</button>
-            <button type="button" class="btn btn-danger-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', true)">🚫 Ẩn</button>
+            <button type="button" class="btn btn-primary btn-xs" onclick="openRemoteDesktop('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🖥️ Remote</button>
+            <button type="button" class="btn btn-secondary btn-xs" onclick="openExplorerFor('${escapeHtml(n.nodeId)}')">🗂️ File</button>
+            <button type="button" class="btn btn-secondary btn-xs" onclick="openTerminalFor('${escapeHtml(n.nodeId)}')">💻 Term</button>
+            <button type="button" class="btn btn-ghost btn-xs" onclick="focusControlNode('${escapeHtml(n.nodeId)}')">🎮 Điều khiển</button>
+            <button type="button" class="btn btn-ghost btn-xs" onclick="editPeerRemote('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(n.remoteUrl || '')}')">🌐</button>
+            <button type="button" class="btn btn-warn-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', false)">🔓</button>
+            <button type="button" class="btn btn-danger-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', true)">🚫</button>
           </div>`
         : `
           <div class="node-actions">
@@ -334,18 +338,42 @@ function renderAll() {
     blockedDetails.classList.add('hidden');
   }
 
-  // Dropdowns for System Control & WoL Relay
-  const ctrlNode = document.getElementById('ctrl-target-node');
-  const prevCtrlNode = ctrlNode.value;
+  // Dropdowns for System Control, Explorer, Terminal & WoL Relay
   const remoteFirst = [...nodes.filter((n) => !n.isSelf), ...nodes.filter((n) => n.isSelf)];
-  ctrlNode.innerHTML = remoteFirst
-    .map(
-      (n) =>
-        `<option value="${escapeHtml(n.nodeId)}" ${n.online ? '' : 'disabled'}>${escapeHtml(n.nodeName)}${n.isSelf ? ' (Máy này)' : ''}${n.online ? '' : ' [Offline]'}</option>`
-    )
-    .join('');
-  if (prevCtrlNode && remoteFirst.some((n) => n.nodeId === prevCtrlNode)) {
-    ctrlNode.value = prevCtrlNode;
+  const populateNodeSelect = (elId) => {
+    const el = document.getElementById(elId);
+    if (!el) return;
+    const prev = el.value;
+    el.innerHTML = remoteFirst
+      .map(
+        (n) =>
+          `<option value="${escapeHtml(n.nodeId)}" ${n.online ? '' : 'disabled'}>${escapeHtml(n.nodeName)}${n.isSelf ? ' (Máy này)' : ''}${n.online ? '' : ' [Offline]'}</option>`
+      )
+      .join('');
+    if (prev && remoteFirst.some((n) => n.nodeId === prev)) {
+      el.value = prev;
+    }
+  };
+  populateNodeSelect('ctrl-target-node');
+  populateNodeSelect('exp-target-node');
+  populateNodeSelect('term-target-node');
+
+  // Shared Notes & Auto Clipboard Sync UI
+  const br = meshData.bridge;
+  if (br) {
+    const chkClip = document.getElementById('chk-clipboard-sync');
+    if (chkClip && document.activeElement !== chkClip) {
+      chkClip.checked = Boolean(br.clipboardSync);
+    }
+    const clipSt = document.getElementById('clip-sync-status');
+    if (clipSt) {
+      clipSt.textContent = br.lastSyncedAt
+        ? `Đồng bộ gần nhất từ ${br.lastSyncedFrom} lúc ${new Date(br.lastSyncedAt).toLocaleTimeString('vi-VN')}`
+        : br.clipboardSync
+        ? 'Đang lắng nghe Clipboard...'
+        : '';
+    }
+    renderSharedNotes(br.notes || []);
   }
 
   const wolRelay = document.getElementById('wol-relay-node');
@@ -1062,11 +1090,427 @@ window.editPeerMac = async function (nodeId, nodeName, currentMac) {
 };
 
 window.focusControlNode = function (nodeId) {
+  switchWorkspaceTab('tab-control');
   const sel = document.getElementById('ctrl-target-node');
   if (sel) sel.value = nodeId;
-  document.getElementById('control-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   loadTelemetry();
 };
+
+window.openExplorerFor = function (nodeId) {
+  switchWorkspaceTab('tab-explorer');
+  const sel = document.getElementById('exp-target-node');
+  if (sel) sel.value = nodeId;
+  loadExplorerDir('');
+};
+
+window.openTerminalFor = function (nodeId) {
+  switchWorkspaceTab('tab-terminal');
+  const sel = document.getElementById('term-target-node');
+  if (sel) sel.value = nodeId;
+  document.getElementById('term-input')?.focus();
+};
+
+function switchWorkspaceTab(tabId) {
+  document.querySelectorAll('.tab-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.tab === tabId);
+  });
+  document.querySelectorAll('.tab-pane').forEach((p) => {
+    const active = p.id === tabId;
+    p.classList.toggle('active', active);
+    p.classList.toggle('hidden', !active);
+  });
+  if (tabId === 'tab-explorer' && !explorerState.loaded) {
+    loadExplorerDir('');
+  }
+}
+
+document.querySelectorAll('.tab-btn').forEach((btn) => {
+  btn.addEventListener('click', () => switchWorkspaceTab(btn.dataset.tab));
+});
+
+// ==========================================
+// Full Remote File Explorer
+// ==========================================
+const explorerState = {
+  loaded: false,
+  currentPath: '',
+  parentPath: null
+};
+
+async function loadExplorerDir(dirPath) {
+  const nodeId = document.getElementById('exp-target-node').value;
+  if (!nodeId) return;
+  const listEl = document.getElementById('exp-list');
+  listEl.innerHTML = '<p class="muted">Đang tải thư mục...</p>';
+  try {
+    const res = await fetch(`/api/mesh/fs/list?nodeId=${encodeURIComponent(nodeId)}&path=${encodeURIComponent(dirPath || '')}`);
+    const data = await res.json();
+    if (!res.ok) {
+      listEl.innerHTML = `<p class="muted">⚠️ ${escapeHtml(data.error || 'Không mở được thư mục')}</p>`;
+      return;
+    }
+    explorerState.loaded = true;
+    explorerState.currentPath = data.currentPath;
+    explorerState.parentPath = data.parentPath;
+    document.getElementById('exp-path-input').value = data.currentPath;
+
+    document.getElementById('exp-roots').innerHTML = (data.roots || [])
+      .map(
+        (r) =>
+          `<button type="button" class="chip-btn" onclick="browseExplorerPath('${escapeHtml(r.path.replace(/\\/g, '\\\\'))}')">${escapeHtml(r.label)}</button>`
+      )
+      .join('');
+
+    const entries = data.entries || [];
+    if (entries.length === 0) {
+      listEl.innerHTML = '<p class="muted">Thư mục trống.</p>';
+      return;
+    }
+    listEl.innerHTML = entries
+      .map((item) => {
+        const safePath = escapeHtml(item.path.replace(/\\/g, '\\\\'));
+        const icon = item.isDirectory ? '📁' : '📄';
+        const meta = item.isDirectory ? 'Thư mục' : formatBytes(item.size);
+        const actions = item.isDirectory
+          ? `<button type="button" class="btn btn-xs btn-secondary" onclick="browseExplorerPath('${safePath}')">Mở</button>`
+          : `<button type="button" class="btn btn-xs btn-secondary" onclick="openRemoteEditor('${safePath}')">✏️ Xem/Sửa</button>
+             <a class="btn btn-xs btn-ghost" href="/api/mesh/fs/download?nodeId=${encodeURIComponent(nodeId)}&path=${encodeURIComponent(item.path)}">⬇ Tải</a>`;
+        return `
+          <div class="exp-row">
+            <div class="exp-name" onclick="${item.isDirectory ? `browseExplorerPath('${safePath}')` : `openRemoteEditor('${safePath}')`}">
+              <span>${icon}</span>
+              <div>
+                <strong>${escapeHtml(item.name)}</strong>
+                <div class="proj-path">${meta} • ${new Date(item.modifiedAt).toLocaleString('vi-VN')}</div>
+              </div>
+            </div>
+            <div class="btn-group">
+              ${actions}
+              <button type="button" class="btn btn-xs btn-ghost" onclick="renameRemoteEntry('${safePath}', '${escapeHtml(item.name)}')">Đổi tên</button>
+              <button type="button" class="btn btn-danger-xs" onclick="deleteRemoteEntry('${safePath}', '${escapeHtml(item.name)}')">Xoá</button>
+            </div>
+          </div>`;
+      })
+      .join('');
+  } catch (err) {
+    listEl.innerHTML = `<p class="muted">⚠️ Lỗi: ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+window.browseExplorerPath = function (p) {
+  loadExplorerDir(p);
+};
+
+let editorContext = { nodeId: '', path: '' };
+window.openRemoteEditor = async function (filePath) {
+  const nodeId = document.getElementById('exp-target-node').value;
+  const res = await fetch(`/api/mesh/fs/read?nodeId=${encodeURIComponent(nodeId)}&path=${encodeURIComponent(filePath)}`);
+  const data = await res.json();
+  if (!res.ok) return showToast(`⚠️ ${data.error}`);
+  editorContext = { nodeId, path: data.path };
+  document.getElementById('editor-title').textContent = `✏️ ${data.name}`;
+  document.getElementById('editor-path').textContent = data.path;
+  document.getElementById('editor-content').value = data.content || '';
+  document.getElementById('editor-modal').classList.remove('hidden');
+};
+
+document.getElementById('btn-editor-close').addEventListener('click', () => {
+  document.getElementById('editor-modal').classList.add('hidden');
+});
+document.getElementById('btn-editor-save').addEventListener('click', async () => {
+  const content = document.getElementById('editor-content').value;
+  const res = await fetch('/api/mesh/fs/write', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId: editorContext.nodeId, path: editorContext.path, content })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(`💾 Đã lưu file ${data.name} (${formatBytes(data.size)})!`);
+  loadExplorerDir(explorerState.currentPath);
+});
+
+window.renameRemoteEntry = async function (oldPath, currentName) {
+  const newName = prompt(`Đổi tên "${currentName}" thành:`, currentName);
+  if (!newName || newName.trim() === currentName) return;
+  const targetNodeId = document.getElementById('exp-target-node').value;
+  const res = await fetch('/api/mesh/fs/rename', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId, oldPath, newName: newName.trim() })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(`✅ Đã đổi tên thành ${data.name}`);
+  loadExplorerDir(explorerState.currentPath);
+};
+
+window.deleteRemoteEntry = async function (targetPath, name) {
+  if (!confirm(`Xóa vĩnh viễn "${name}" trên máy đích?`)) return;
+  const targetNodeId = document.getElementById('exp-target-node').value;
+  const res = await fetch('/api/mesh/fs/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId, path: targetPath })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(`🗑️ Đã xóa ${name}`);
+  loadExplorerDir(explorerState.currentPath);
+};
+
+document.getElementById('exp-target-node').addEventListener('change', () => loadExplorerDir(''));
+document.getElementById('exp-path-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  loadExplorerDir(document.getElementById('exp-path-input').value.trim());
+});
+document.getElementById('btn-exp-up').addEventListener('click', () => {
+  if (explorerState.parentPath) loadExplorerDir(explorerState.parentPath);
+});
+document.getElementById('btn-exp-mkdir').addEventListener('click', async () => {
+  const name = prompt('Tên thư mục mới:');
+  if (!name || !name.trim()) return;
+  const targetNodeId = document.getElementById('exp-target-node').value;
+  const res = await fetch('/api/mesh/fs/mkdir', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId, parentPath: explorerState.currentPath, name: name.trim() })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(`📁 Đã tạo thư mục ${data.name}`);
+  loadExplorerDir(explorerState.currentPath);
+});
+
+const expUploadInput = document.getElementById('exp-upload-input');
+document.getElementById('btn-exp-upload').addEventListener('click', () => expUploadInput.click());
+expUploadInput.addEventListener('change', async () => {
+  const files = Array.from(expUploadInput.files || []);
+  if (files.length === 0) return;
+  const targetNodeId = document.getElementById('exp-target-node').value;
+  for (const f of files) {
+    showToast(`⬆️ Đang upload ${f.name}...`);
+    const res = await fetch('/api/mesh/fs/upload', {
+      method: 'POST',
+      headers: {
+        'X-Target-Node': encodeURIComponent(targetNodeId),
+        'X-Target-Dir': encodeURIComponent(explorerState.currentPath),
+        'X-File-Name': encodeURIComponent(f.name)
+      },
+      body: f
+    });
+    const data = await res.json();
+    if (!res.ok) showToast(`❌ Lỗi upload ${f.name}: ${data.error}`);
+  }
+  expUploadInput.value = '';
+  showToast(`✅ Đã upload xong ${files.length} file vào ${explorerState.currentPath}!`);
+  loadExplorerDir(explorerState.currentPath);
+});
+
+// ==========================================
+// Stateful Live Terminal
+// ==========================================
+const termHistory = [];
+let termHistIdx = -1;
+const termCwds = {};
+
+async function executeTerminalCommand(cmd) {
+  const targetNodeId = document.getElementById('term-target-node').value;
+  if (!targetNodeId) return;
+  const outEl = document.getElementById('term-output');
+  const btn = document.getElementById('btn-term-run');
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === targetNodeId);
+  const label = node?.nodeName || targetNodeId;
+
+  const cmdDiv = document.createElement('div');
+  cmdDiv.className = 'term-cmd';
+  cmdDiv.textContent = `[${label}] ${termCwds[targetNodeId] || '~'}> ${cmd}`;
+  outEl.appendChild(cmdDiv);
+  outEl.scrollTop = outEl.scrollHeight;
+
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/mesh/terminal/exec', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        targetNodeId,
+        sessionId: `web-${targetNodeId}`,
+        command: cmd,
+        cwd: termCwds[targetNodeId] || ''
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      const errDiv = document.createElement('div');
+      errDiv.className = 'term-stderr';
+      errDiv.textContent = `Lỗi: ${data.error}`;
+      outEl.appendChild(errDiv);
+    } else {
+      if (data.cwd) {
+        termCwds[targetNodeId] = data.cwd;
+        document.getElementById('term-cwd-label').textContent = data.cwd;
+      }
+      if (data.stdout) {
+        const sDiv = document.createElement('div');
+        sDiv.className = 'term-stdout';
+        sDiv.textContent = data.stdout;
+        outEl.appendChild(sDiv);
+      }
+      if (data.stderr) {
+        const eDiv = document.createElement('div');
+        eDiv.className = 'term-stderr';
+        eDiv.textContent = data.stderr;
+        outEl.appendChild(eDiv);
+      }
+    }
+    outEl.scrollTop = outEl.scrollHeight;
+  } catch (err) {
+    const errDiv = document.createElement('div');
+    errDiv.className = 'term-stderr';
+    errDiv.textContent = `Lỗi mạng: ${err.message}`;
+    outEl.appendChild(errDiv);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+window.runQuickTerm = function (cmd) {
+  executeTerminalCommand(cmd);
+};
+
+document.getElementById('term-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const inp = document.getElementById('term-input');
+  const cmd = inp.value.trim();
+  if (!cmd) return;
+  termHistory.unshift(cmd);
+  termHistIdx = -1;
+  inp.value = '';
+  executeTerminalCommand(cmd);
+});
+
+document.getElementById('term-input').addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowUp' && termHistory.length > 0) {
+    e.preventDefault();
+    termHistIdx = Math.min(termHistory.length - 1, termHistIdx + 1);
+    e.target.value = termHistory[termHistIdx];
+  } else if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    termHistIdx = Math.max(-1, termHistIdx - 1);
+    e.target.value = termHistIdx >= 0 ? termHistory[termHistIdx] : '';
+  }
+});
+
+document.getElementById('term-target-node').addEventListener('change', (e) => {
+  document.getElementById('term-cwd-label').textContent = termCwds[e.target.value] || '~';
+});
+
+document.getElementById('btn-term-clear').addEventListener('click', () => {
+  document.getElementById('term-output').innerHTML = '';
+});
+
+// ==========================================
+// Shared Notes & Auto Clipboard Sync
+// ==========================================
+let lastNotesFp = '';
+function renderSharedNotes(notes) {
+  const fp = JSON.stringify(notes.map((n) => n.id));
+  if (fp === lastNotesFp) return;
+  lastNotesFp = fp;
+
+  const el = document.getElementById('notes-list');
+  if (!el) return;
+  if (notes.length === 0) {
+    el.innerHTML = '<p class="muted">Chưa có ghi chú chia sẻ nào.</p>';
+    return;
+  }
+  el.innerHTML = notes
+    .map((n) => {
+      const safeText = escapeHtml(n.text);
+      const openBtn = n.isUrl
+        ? `<a class="btn btn-xs btn-secondary" href="${escapeHtml(n.text)}" target="_blank" rel="noopener">🌐 Mở link</a>`
+        : '';
+      return `
+        <div class="note-item">
+          <div class="hist-top">
+            <strong>${escapeHtml(n.fromNodeName)}</strong>
+            <span class="muted">${new Date(n.createdAt).toLocaleString('vi-VN')}</span>
+          </div>
+          <div class="note-body">${safeText}</div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-xs btn-ghost" onclick="copyNoteById('${escapeHtml(n.id)}')">📋 Copy</button>
+            ${openBtn}
+            <button type="button" class="btn btn-danger-xs" onclick="deleteSharedNote('${escapeHtml(n.id)}')">Xoá</button>
+          </div>
+        </div>`;
+    })
+    .join('');
+}
+
+window.copyNoteById = function (id) {
+  const found = (meshData?.bridge?.notes || []).find((n) => n.id === id);
+  if (!found) return;
+  navigator.clipboard.writeText(found.text);
+  showToast('📋 Đã copy ghi chú vào Clipboard!');
+};
+
+window.deleteSharedNote = async function (id) {
+  await fetch(`/api/mesh/bridge/note/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  lastNotesFp = '';
+  fetchMesh();
+};
+
+document.getElementById('note-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const inp = document.getElementById('note-input');
+  const text = inp.value.trim();
+  if (!text) return;
+  const res = await fetch('/api/mesh/bridge/note', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text })
+  });
+  if (res.ok) {
+    inp.value = '';
+    lastNotesFp = '';
+    showToast('📨 Đã gửi ghi chú tới tất cả các máy đã liên kết!');
+    fetchMesh();
+  }
+});
+
+document.getElementById('note-input').addEventListener('keydown', (e) => {
+  if (e.ctrlKey && e.key === 'Enter') {
+    e.preventDefault();
+    document.getElementById('note-form').requestSubmit();
+  }
+});
+
+document.getElementById('chk-clipboard-sync').addEventListener('change', async (e) => {
+  const enabled = e.target.checked;
+  const res = await fetch('/api/mesh/bridge/clipboard-sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled })
+  });
+  if (res.ok) {
+    showToast(enabled ? '🔄 Đã bật tự động đồng bộ Clipboard 2 chiều!' : '⏸️ Đã tắt tự động đồng bộ Clipboard.');
+    fetchMesh();
+  }
+});
+
+document.getElementById('btn-sync-now').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-sync-now');
+  btn.disabled = true;
+  try {
+    await fetch('/api/mesh/sync', { method: 'POST' });
+    lastDiscoveredFingerprint = '';
+    await fetchMesh();
+    showToast('📡 Đã quét lại LAN và đồng bộ trạng thái các máy!');
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 function formatUptime(sec) {
   const s = Number(sec) || 0;
@@ -1277,10 +1721,55 @@ function getNormalizedCoords(evt) {
 }
 
 const remoteImg = document.getElementById('remote-img');
-remoteImg.addEventListener('click', (e) => {
+let dragState = { down: false, button: 'left', startX: 0, startY: 0, moved: false, lastMoveAt: 0 };
+
+remoteImg.addEventListener('mousedown', (e) => {
+  if (e.button === 2) return; // handled by contextmenu
   const c = getNormalizedCoords(e);
-  if (c) postRemoteInput({ cmd: 'click', button: 'left', ...c });
+  if (!c) return;
+  dragState = {
+    down: true,
+    button: e.button === 1 ? 'middle' : 'left',
+    startX: e.clientX,
+    startY: e.clientY,
+    moved: false,
+    lastMoveAt: 0
+  };
+  document.getElementById('remote-stage').focus();
 });
+
+remoteImg.addEventListener('mousemove', (e) => {
+  if (!dragState.down) return;
+  const dist = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
+  const now = performance.now();
+  const c = getNormalizedCoords(e);
+  if (!c) return;
+  if (!dragState.moved && dist > 6) {
+    dragState.moved = true;
+    const sc = getNormalizedCoords({ clientX: dragState.startX, clientY: dragState.startY });
+    if (sc) postRemoteInput({ cmd: 'mousedown', button: dragState.button, ...sc });
+  }
+  if (dragState.moved && now - dragState.lastMoveAt > 45) {
+    dragState.lastMoveAt = now;
+    postRemoteInput({ cmd: 'move', ...c });
+  }
+});
+
+window.addEventListener('mouseup', (e) => {
+  if (!dragState.down) return;
+  const wasMoved = dragState.moved;
+  const btn = dragState.button;
+  dragState.down = false;
+  dragState.moved = false;
+  const c = getNormalizedCoords(e);
+  if (!c) return;
+  if (wasMoved) {
+    postRemoteInput({ cmd: 'mouseup', button: btn, ...c });
+  } else {
+    postRemoteInput({ cmd: 'click', button: btn, ...c });
+  }
+});
+
 remoteImg.addEventListener('dblclick', (e) => {
   const c = getNormalizedCoords(e);
   if (c) postRemoteInput({ cmd: 'dblclick', button: 'left', ...c });

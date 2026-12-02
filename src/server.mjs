@@ -23,6 +23,7 @@ import {
   verifyPassword,
   verifySecret,
   deriveSharedSecret,
+  deriveSharedSecretLegacy,
   computeNonceProof,
   normalizeIp,
   getClientIp
@@ -35,6 +36,18 @@ import {
   deleteInboxFile,
   sanitizeFileName
 } from './files.mjs';
+import {
+  listDirectory,
+  readExplorerTextFile,
+  writeExplorerTextFile,
+  createExplorerDir,
+  renameExplorerEntry,
+  deleteExplorerEntry,
+  saveStreamToDirectory,
+  resolveAbsoluteFile
+} from './explorer.mjs';
+import { runTerminalCommand } from './terminal.mjs';
+import { BridgeManager } from './bridge.mjs';
 import { AutoUpdater } from './updater.mjs';
 import { TunnelManager } from './tunnel.mjs';
 import { sendWakeOnLan, normalizeMac } from './wol.mjs';
@@ -51,7 +64,7 @@ import {
   stopRemoteWorkers
 } from './control.mjs';
 
-const APP_VERSION = '2.3.1';
+const APP_VERSION = '3.0.0';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -98,12 +111,26 @@ const discovery = new MeshDiscovery(
   () => saveConfig(config)
 );
 
+const bridge = new BridgeManager({
+  getConfig: () => config,
+  getOnlinePeers: () =>
+    discovery
+      .getTrustedNodes()
+      .filter((n) => n.online && config.trustedPeers?.[n.nodeId])
+      .map((n) => {
+        const peer = config.trustedPeers[n.nodeId];
+        return { node: n, peer, baseUrl: getPeerBaseUrl(n, peer) };
+      }),
+  peerAuthHeaders
+});
+
 const updater = new AutoUpdater({
   getConfig: () => config,
   isBusy: () => busyState.busy,
   onBeforeRestart: async () => {
     discovery.stop();
     updater.stop();
+    bridge.stop();
     tunnel.stop();
     stopRemoteWorkers();
     clearInterval(claimPoller);
@@ -156,7 +183,7 @@ async function pollOutgoingClaims() {
         continue;
       }
 
-      const sharedSecret = deriveSharedSecret(outReq.halfSecretA, data.halfSecretB, config.nodeId, outReq.targetNodeId);
+      const sharedSecret = deriveSharedSecretLegacy(outReq.halfSecretA, data.halfSecretB, config.nodeId, outReq.targetNodeId);
       const proof = computeNonceProof(sharedSecret, outReq.reqId);
 
       const finRes = await fetch(`${outReq.targetUrl}/api/pair/finalize`, {
@@ -480,6 +507,49 @@ async function handleRequest(req, res) {
       const cleanRemote = fromPublicUrl ? normalizeEndpointUrl(fromPublicUrl) : '';
       const bestCallbackUrl = cleanRemote || observedLanUrl;
 
+      // CROSSING AUTO-PAIR: If THIS machine already initiated a pairing request to `fromNodeId`,
+      // both machines have now verified each other's password — complete pairing immediately!
+      const crossingOut = pairing.findOutgoingByTarget(fromNodeId);
+      if (crossingOut) {
+        const sharedSecret = deriveSharedSecret(crossingOut.halfSecretA, halfSecretA, config.nodeId, fromNodeId);
+        let lanIp = '';
+        let httpPort = Number(fromPort) || 48788;
+        if (observedLanUrl) {
+          try {
+            const u = new URL(observedLanUrl);
+            lanIp = u.hostname;
+            httpPort = Number(u.port) || 48788;
+          } catch {}
+        }
+        config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== fromNodeId);
+        config.trustedPeers[fromNodeId] = {
+          nodeId: fromNodeId,
+          nodeName: fromNodeName || crossingOut.targetNodeName || fromNodeId,
+          lanIp,
+          httpPort,
+          lanUrl: observedLanUrl,
+          remoteUrl: cleanRemote || crossingOut.targetRemoteUrl || '',
+          platform: fromPlatform || 'unknown',
+          sharedSecret,
+          pairedAt: new Date().toISOString()
+        };
+        saveConfig(config);
+        pairing.clearNodeRequests(fromNodeId);
+        discovery.syncAll();
+
+        return sendJson(res, 200, {
+          ok: true,
+          paired: true,
+          autoCompleted: true,
+          halfSecretB: crossingOut.halfSecretA,
+          targetNodeId: config.nodeId,
+          targetNodeName: config.nodeName,
+          targetPlatform: os.platform(),
+          targetPublicUrl: tunnel.getActivePublicUrl(),
+          message: `🎉 Hai máy đã xác nhận mật khẩu của nhau — Đã tự động liên kết với "${config.nodeName}"!`
+        });
+      }
+
       pairing.addIncoming({
         reqId,
         fromNodeId,
@@ -526,7 +596,7 @@ async function handleRequest(req, res) {
       }
 
       pairing.clearFailures(clientIp);
-      const sharedSecret = deriveSharedSecret(pending.halfSecretA, halfSecretB, config.nodeId, fromNodeId);
+      const sharedSecret = deriveSharedSecretLegacy(pending.halfSecretA, halfSecretB, config.nodeId, fromNodeId);
       const targetIsLan = isPrivateLanUrl(pending.targetUrl);
       const cleanRemote = fromPublicUrl ? normalizeEndpointUrl(fromPublicUrl) : (pending.targetRemoteUrl || (!targetIsLan ? pending.targetUrl : ''));
       const cleanLan = pending.targetLanUrl || (targetIsLan ? pending.targetUrl : '');
@@ -607,7 +677,7 @@ async function handleRequest(req, res) {
       if (!inc || !inc.approval || inc.fromNodeId !== fromNodeId) {
         return sendJson(res, 404, { error: 'Yêu cầu xác nhận không hợp lệ.' });
       }
-      const sharedSecret = deriveSharedSecret(inc.halfSecretA, inc.approval.halfSecretB, inc.fromNodeId, config.nodeId);
+      const sharedSecret = deriveSharedSecretLegacy(inc.halfSecretA, inc.approval.halfSecretB, inc.fromNodeId, config.nodeId);
       const expectedProof = computeNonceProof(sharedSecret, reqId);
       if (!verifySecret(proof, expectedProof)) {
         return sendJson(res, 401, { error: 'Xác thực khóa thất bại.' });
@@ -683,13 +753,26 @@ async function handleRequest(req, res) {
       '/api/mesh/processes',
       '/api/mesh/control',
       '/api/mesh/remote/screen',
-      '/api/mesh/remote/input'
+      '/api/mesh/remote/input',
+      '/api/mesh/sync',
+      '/api/mesh/fs/list',
+      '/api/mesh/fs/read',
+      '/api/mesh/fs/write',
+      '/api/mesh/fs/mkdir',
+      '/api/mesh/fs/rename',
+      '/api/mesh/fs/delete',
+      '/api/mesh/fs/download',
+      '/api/mesh/fs/upload',
+      '/api/mesh/terminal/exec',
+      '/api/mesh/bridge/note',
+      '/api/mesh/bridge/clipboard-sync'
     ]);
 
     if (
       localOnlyRoutes.has(pathname) ||
       pathname.startsWith('/api/projects/') ||
       pathname.startsWith('/api/files/download/') ||
+      pathname.startsWith('/api/mesh/bridge/note/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
       if (!isLocalRequest(req)) {
@@ -714,8 +797,16 @@ async function handleRequest(req, res) {
           filesHistory: filesLog.slice(0, 40),
           history: history.slice(0, 30),
           updater: updater.getState(),
-          remote: tunnel.getState()
+          remote: tunnel.getState(),
+          bridge: bridge.getState()
         });
+      }
+
+      // Force immediate LAN discovery + trusted peer sync
+      if (req.method === 'POST' && pathname === '/api/mesh/sync') {
+        discovery.broadcastOnce();
+        await discovery.syncAll();
+        return sendJson(res, 200, { ok: true, nodes: await getLinkedNodes(), discovered: discovery.getDiscoveredUnpaired() });
       }
 
       // Configure Custom Domain / Cloudflare Tunnel Token
@@ -865,6 +956,19 @@ async function handleRequest(req, res) {
           return sendJson(res, 409, { error: 'Hai máy này đã liên kết với nhau rồi.' });
         }
 
+        // If the target machine ALREADY sent us an incoming pairing request, entering its password here
+        // automatically completes the approval instead of creating a duplicate crossing request!
+        const existingInc = pairing.findIncomingBySender(resolvedNodeId);
+        if (existingInc) {
+          const approveRes = await fetch(`http://127.0.0.1:${config.httpPort}/api/pair/approve`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reqId: existingInc.reqId, requesterPassword: targetPassword })
+          });
+          const approveData = await approveRes.json();
+          return sendJson(res, approveRes.status, approveData);
+        }
+
         config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== resolvedNodeId);
         saveConfig(config);
 
@@ -902,6 +1006,43 @@ async function handleRequest(req, res) {
           if (!remoteRes.ok) {
             pairing.deleteOutgoing(outReq.reqId);
             return sendJson(res, remoteRes.status, { error: data.error || 'Máy đích từ chối yêu cầu.' });
+          }
+          if (data.paired && data.autoCompleted && data.halfSecretB) {
+            // Crossing auto-pair succeeded immediately on BOTH sides!
+            const sharedSecret = deriveSharedSecret(outReq.halfSecretA, data.halfSecretB, config.nodeId, resolvedNodeId);
+            const cleanLan = targetIsLan ? targetUrl : '';
+            const cleanRemote = data.targetPublicUrl
+              ? normalizeEndpointUrl(data.targetPublicUrl)
+              : (!targetIsLan ? targetUrl : discoveredPublicUrl);
+            let lanIp = '';
+            let httpPort = 48788;
+            if (cleanLan) {
+              try {
+                const u = new URL(cleanLan);
+                lanIp = u.hostname;
+                httpPort = Number(u.port) || 48788;
+              } catch {}
+            }
+            config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== resolvedNodeId);
+            config.trustedPeers[resolvedNodeId] = {
+              nodeId: resolvedNodeId,
+              nodeName: data.targetNodeName || resolvedNodeName || resolvedNodeId,
+              lanIp,
+              httpPort,
+              lanUrl: cleanLan,
+              remoteUrl: cleanRemote,
+              platform: data.targetPlatform || 'unknown',
+              sharedSecret,
+              pairedAt: new Date().toISOString()
+            };
+            saveConfig(config);
+            pairing.clearNodeRequests(resolvedNodeId);
+            await discovery.syncAll();
+            return sendJson(res, 200, {
+              ok: true,
+              paired: true,
+              message: data.message || `🎉 Đã tự động liên kết thành công với ${data.targetNodeName || resolvedNodeName}!`
+            });
           }
           if (data.targetPublicUrl) outReq.targetRemoteUrl = normalizeEndpointUrl(data.targetPublicUrl);
           return sendJson(res, 200, {
@@ -959,7 +1100,7 @@ async function handleRequest(req, res) {
               return sendJson(res, remoteRes.status, { error: data.error || 'Mật khẩu của máy yêu cầu không đúng!' });
             }
             if (remoteRes.ok && data.paired) {
-              const sharedSecret = deriveSharedSecret(inc.halfSecretA, halfSecretB, inc.fromNodeId, config.nodeId);
+              const sharedSecret = deriveSharedSecretLegacy(inc.halfSecretA, halfSecretB, inc.fromNodeId, config.nodeId);
               const peerLanUrl = inc.fromLanUrl || (isPrivateLanUrl(cbUrl) ? cbUrl : '');
               const peerRemoteUrl = data.publicUrl
                 ? normalizeEndpointUrl(data.publicUrl)
@@ -1243,6 +1384,177 @@ async function handleRequest(req, res) {
           body: JSON.stringify(body)
         });
         return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      // === FULL REMOTE FILE EXPLORER (Local or Any Linked Peer) ===
+      if (req.method === 'GET' && pathname === '/api/mesh/fs/list') {
+        const nodeId = url.searchParams.get('nodeId') || config.nodeId;
+        const dirPath = url.searchParams.get('path') || '';
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) return sendJson(res, 200, listDirectory(dirPath));
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/fs/list?path=${encodeURIComponent(dirPath)}`, {
+          headers: peerAuthHeaders(resolved.peer)
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      if (req.method === 'GET' && pathname === '/api/mesh/fs/read') {
+        const nodeId = url.searchParams.get('nodeId') || config.nodeId;
+        const filePath = url.searchParams.get('path') || '';
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) return sendJson(res, 200, readExplorerTextFile(filePath));
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/fs/read?path=${encodeURIComponent(filePath)}`, {
+          headers: peerAuthHeaders(resolved.peer)
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/fs/write') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) return sendJson(res, 200, writeExplorerTextFile(body.path, body.content));
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/fs/write`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          body: JSON.stringify({ path: body.path, content: body.content })
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/fs/mkdir') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) return sendJson(res, 200, createExplorerDir(body.parentPath, body.name));
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/fs/mkdir`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          body: JSON.stringify({ parentPath: body.parentPath, name: body.name })
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/fs/rename') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) return sendJson(res, 200, renameExplorerEntry(body.oldPath, body.newName));
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/fs/rename`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          body: JSON.stringify({ oldPath: body.oldPath, newName: body.newName })
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/fs/delete') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) return sendJson(res, 200, deleteExplorerEntry(body.path));
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/fs/delete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          body: JSON.stringify({ path: body.path })
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      if (req.method === 'GET' && pathname === '/api/mesh/fs/download') {
+        const nodeId = url.searchParams.get('nodeId') || config.nodeId;
+        const filePath = url.searchParams.get('path') || '';
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const f = resolveAbsoluteFile(filePath);
+          res.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': f.size,
+            'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`
+          });
+          return fs.createReadStream(f.fullPath).pipe(res);
+        }
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/fs/download?path=${encodeURIComponent(filePath)}`, {
+          headers: peerAuthHeaders(resolved.peer)
+        });
+        if (!remoteRes.ok) return sendJson(res, remoteRes.status, await remoteRes.json().catch(() => ({ error: 'Không tải được file' })));
+        const fName = decodeURIComponent(remoteRes.headers.get('x-file-name') || path.basename(filePath));
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(fName)}`
+        });
+        return Readable.fromWeb(remoteRes.body).pipe(res);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/fs/upload') {
+        const targetNodeId = decodeURIComponent(String(req.headers['x-target-node'] || config.nodeId));
+        const targetDir = decodeURIComponent(String(req.headers['x-target-dir'] || ''));
+        const fileName = decodeURIComponent(String(req.headers['x-file-name'] || 'file.bin'));
+        const resolved = findLinkedTarget(targetNodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          return sendJson(res, 200, await saveStreamToDirectory(req, targetDir, fileName));
+        }
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/fs/upload`, {
+          method: 'POST',
+          headers: {
+            ...peerAuthHeaders(resolved.peer),
+            'X-Target-Dir': encodeURIComponent(targetDir),
+            'X-File-Name': encodeURIComponent(fileName)
+          },
+          body: Readable.toWeb(req),
+          duplex: 'half'
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      // === INTERACTIVE STATEFUL TERMINAL ===
+      if (req.method === 'POST' && pathname === '/api/mesh/terminal/exec') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          return sendJson(res, 200, await runTerminalCommand(body));
+        }
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/terminal/exec`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          body: JSON.stringify({ sessionId: body.sessionId, command: body.command, cwd: body.cwd })
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      // === SHARED NOTES & AUTO CLIPBOARD SYNC ===
+      if (req.method === 'POST' && pathname === '/api/mesh/bridge/note') {
+        const body = await readJsonBody(req);
+        const entry = bridge.addLocalNote(body.text, config.nodeId, config.nodeName);
+        bridge.broadcastNote(entry).catch(() => {});
+        return sendJson(res, 200, { ok: true, note: entry });
+      }
+
+      if (req.method === 'DELETE' && pathname.startsWith('/api/mesh/bridge/note/')) {
+        const id = decodeURIComponent(pathname.slice('/api/mesh/bridge/note/'.length));
+        bridge.deleteNote(id);
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/bridge/clipboard-sync') {
+        const body = await readJsonBody(req);
+        config.clipboardSync = Boolean(body.enabled);
+        saveConfig(config);
+        return sendJson(res, 200, { ok: true, clipboardSync: config.clipboardSync });
       }
 
       // Hide/Block an unpaired discovered peer
@@ -1759,6 +2071,62 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, await sendRemoteInput(body));
       }
 
+      // Remote File Explorer on THIS machine (authenticated peers only)
+      if (req.method === 'GET' && pathname === '/api/fs/list') {
+        return sendJson(res, 200, listDirectory(url.searchParams.get('path') || ''));
+      }
+      if (req.method === 'GET' && pathname === '/api/fs/read') {
+        return sendJson(res, 200, readExplorerTextFile(url.searchParams.get('path') || ''));
+      }
+      if (req.method === 'POST' && pathname === '/api/fs/write') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, writeExplorerTextFile(body.path, body.content));
+      }
+      if (req.method === 'POST' && pathname === '/api/fs/mkdir') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, createExplorerDir(body.parentPath, body.name));
+      }
+      if (req.method === 'POST' && pathname === '/api/fs/rename') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, renameExplorerEntry(body.oldPath, body.newName));
+      }
+      if (req.method === 'POST' && pathname === '/api/fs/delete') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, deleteExplorerEntry(body.path));
+      }
+      if (req.method === 'GET' && pathname === '/api/fs/download') {
+        const f = resolveAbsoluteFile(url.searchParams.get('path') || '');
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': f.size,
+          'X-File-Name': encodeURIComponent(sanitizeFileName(f.name))
+        });
+        return fs.createReadStream(f.fullPath).pipe(res);
+      }
+      if (req.method === 'POST' && pathname === '/api/fs/upload') {
+        const targetDir = decodeURIComponent(String(req.headers['x-target-dir'] || ''));
+        const fileName = decodeURIComponent(String(req.headers['x-file-name'] || 'file.bin'));
+        return sendJson(res, 200, await saveStreamToDirectory(req, targetDir, fileName));
+      }
+
+      // Interactive Stateful Terminal on THIS machine
+      if (req.method === 'POST' && pathname === '/api/terminal/exec') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, await runTerminalCommand(body));
+      }
+
+      // Shared Notes & Auto Clipboard Sync receiver
+      if (req.method === 'POST' && pathname === '/api/bridge/note') {
+        const body = await readJsonBody(req);
+        bridge.receiveNote(body);
+        return sendJson(res, 200, { ok: true });
+      }
+      if (req.method === 'POST' && pathname === '/api/bridge/clipboard') {
+        const body = await readJsonBody(req);
+        const fromName = auth.peer?.nodeName || auth.peerNodeId || 'Peer';
+        return sendJson(res, 200, await bridge.receiveClipboard(body.text, fromName));
+      }
+
       // Shared Local AI Proxy
       if (pathname.startsWith('/api/ai/')) {
         const subPath = pathname.slice('/api/ai'.length);
@@ -1811,8 +2179,9 @@ async function handleRequest(req, res) {
 const server = http.createServer(handleRequest);
 
 server.listen(config.httpPort, '0.0.0.0', async () => {
-  await tunnel.init();
   discovery.start();
+  bridge.start();
+  tunnel.init().catch(() => {});
   if (process.env.TUNLINK_DISABLE_AUTOUPDATE !== '1') {
     updater.start();
   }

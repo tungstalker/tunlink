@@ -1,4 +1,4 @@
-# TunLink v2.3 — Mạng lưới đa máy LAN + Internet, Remote Màn hình, Wake-on-LAN & Local AI Mesh
+# TunLink v3.0 — Ngồi 1 Máy Dùng Trọn Vẹn Nhiều Máy (LAN + Internet Mesh)
 
 **TunLink** là công cụ mã nguồn mở (thuần **Node.js**, **0 thư viện phụ thuộc ngoài**, không cần tài khoản đám mây) giúp kết nối nhiều máy tính **Windows & Ubuntu/Linux** trong cùng mạng LAN (hoặc qua Tailscale/VPN) thành một mạng làm việc thống nhất.
 
@@ -22,10 +22,17 @@ Ai thích cứ clone về dùng hoặc chỉnh sửa thoải mái theo giấy ph
 - **Điều khiển từ xa & Dùng chung Local AI (Ollama)**:
   - Chạy lệnh Shell (toàn máy / thư mục Home hoặc trong dự án), chạy **Local AI Coding Agent** dùng chung GPU/Ollama mạnh nhất trong cụm, hoặc gọi **Antigravity CLI (`agy`)**.
   - Cung cấp sẵn API cục bộ (`http://127.0.0.1:48788`) để **NOD** hoặc AI Agent trên máy chính điều khiển và trao đổi file với máy phụ (ví dụ PC Windows điều khiển laptop Ubuntu).
+- **🗂️ Trình duyệt File toàn máy (Full Remote Explorer)**:
+  - Duyệt toàn bộ ổ đĩa / thư mục trên máy Windows & Ubuntu kia ngay trên trình duyệt, xem & sửa trực tiếp file code/text, upload file vào bất kỳ thư mục nào, tải về, tạo thư mục, đổi tên, xóa file.
+- **💻 Terminal trực tiếp có lưu phiên (`cwd`)**:
+  - Chạy lệnh liên tục trên máy kia giống như đang ngồi mở Terminal/CMD trực tiếp (nhớ `cd`, có phím `↑`/`↓` xem lại lịch sử lệnh, nút lệnh nhanh `nvidia-smi`, `docker ps`, `df -h`, `git status`...).
+- **💬 Ghi chú chia sẻ tức thì & 🔄 Tự động đồng bộ Clipboard 2 chiều**:
+  - Bật tự động đồng bộ Clipboard: `Ctrl+C` trên máy này → ~2 giây sau tự có để `Ctrl+V` trên máy kia!
+  - Khung Ghi chú & Link chia sẻ gửi tức thì tới toàn bộ máy đã liên kết.
 - **🖥️ Remote Màn hình & Điều khiển Chuột/Phím trực tiếp trên trình duyệt**:
-  - Xem màn hình thời gian thực (tùy chỉnh 2–10 FPS & chất lượng ảnh) ngay trong Web Dashboard, không cần cài TeamViewer hay AnyDesk.
-  - Điều khiển click trái/phải, đúp chuột, cuộn trang, gõ chữ tiếng Việt Unicode, tổ hợp phím nóng (`Win`, `Alt+Tab`, `Ctrl+C/V`, `TaskMgr`), chụp ảnh màn hình & toàn màn hình.
-  - Hỗ trợ cả **Windows** (native `.NET` DPI-aware) và **Ubuntu/Linux** (`scrot`/`grim` + `xdotool`).
+  - Xem màn hình thời gian thực (tùy chỉnh 2–10+ FPS & chất lượng ảnh) ngay trong Web Dashboard, không cần cài TeamViewer hay AnyDesk.
+  - Điều khiển click trái/phải, đúp chuột, **kéo thả chuột (drag & drop)**, cuộn trang, gõ chữ tiếng Việt Unicode, bắt phím trực tiếp, tổ hợp phím nóng (`Win`, `Alt+Tab`, `Ctrl+C/V`, `TaskMgr`), chụp ảnh màn hình & toàn màn hình.
+  - Hỗ trợ cả **Windows** (Python + Pillow) và **Ubuntu/Linux** (tự nhận diện `DISPLAY`/`XAUTHORITY`/`WAYLAND_DISPLAY` ngay cả khi chạy `systemd --user`).
 - **⚡ Wake-on-LAN (Bật máy từ xa & xuyên Internet qua Relay)**:
   - Tự động nhận diện và lưu **địa chỉ MAC + Subnet Broadcast** của từng máy khi online.
   - Khi máy ở trạng thái Offline, bấm **⚡ Bật máy (Wake-on-LAN)** để gửi gói Magic Packet đánh thức máy (hỗ trợ gửi trực tiếp trong LAN **hoặc** nhờ 1 máy đang online ở nhà chuyển tiếp Relay khi bạn đang ở ngoài Internet!).

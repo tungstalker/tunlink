@@ -535,3 +535,214 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   gap: 6px;
   flex-wrap: wrap;
 }
+
+/* Workspace Tabs */
+.workspace-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px;
+}
+.tab-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 8px 13px;
+  border-radius: 10px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: 0.15s ease;
+}
+.tab-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.05); }
+.tab-btn.active {
+  background: var(--primary);
+  color: #fff;
+  box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
+}
+.tab-pane { display: flex; flex-direction: column; }
+
+/* Auto Clipboard Sync Banner */
+.sync-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(16, 185, 129, 0.25);
+  border-radius: 10px;
+  padding: 9px 12px;
+}
+
+/* File Explorer */
+.explorer-toolbar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.exp-path-form {
+  display: flex;
+  gap: 6px;
+  flex: 1;
+  min-width: 240px;
+}
+.exp-path-form input { flex: 1; }
+.roots-bar {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.chip-btn {
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: #cbd5e1;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+.chip-btn:hover { border-color: var(--primary); color: #fff; }
+.explorer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 520px;
+  overflow-y: auto;
+}
+.exp-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 12px;
+}
+.exp-row:hover { border-color: rgba(59, 130, 246, 0.4); }
+.exp-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  min-width: 0;
+  flex: 1;
+}
+.exp-name strong {
+  font-size: 0.88rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Stateful Terminal */
+.quick-cmds {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.term-output {
+  background: #060a12;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  font-family: Consolas, 'Cascadia Code', monospace;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  height: 360px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.term-sys { color: #64748b; margin-bottom: 6px; }
+.term-cmd { color: #60a5fa; font-weight: 700; margin-top: 8px; }
+.term-stdout { color: #e2e8f0; }
+.term-stderr { color: #fca5a5; }
+.term-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #060a12;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  border-radius: 10px;
+  padding: 6px 10px;
+}
+.term-cwd {
+  color: #34d399;
+  font-family: Consolas, monospace;
+  font-size: 0.78rem;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.term-input-row input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  padding: 4px 6px;
+  font-family: Consolas, monospace;
+  font-size: 0.86rem;
+}
+
+/* Shared Notes */
+.note-form { display: flex; flex-direction: column; gap: 8px; }
+.note-item {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.note-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.86rem;
+  margin: 6px 0 8px;
+  color: #e2e8f0;
+}
+
+/* Inline File Editor Modal */
+.editor-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(5, 8, 17, 0.82);
+  z-index: 1600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.editor-dialog {
+  width: min(960px, 100%);
+  height: min(82vh, 720px);
+  background: var(--panel);
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.editor-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  background: #0f172a;
+  border-bottom: 1px solid var(--border);
+}
+.editor-textarea {
+  flex: 1;
+  border: none;
+  border-radius: 0;
+  background: #070b14;
+  font-family: Consolas, monospace;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  padding: 14px;
+  resize: none;
+}

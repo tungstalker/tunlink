@@ -152,6 +152,19 @@ def main():
                 user32.SetCursorPos(px, py)
                 sys.stdout.write('{"ok":true}\n')
                 sys.stdout.flush()
+            elif cmd in ("mousedown", "mouseup"):
+                px = int(round(float(req.get("nx", 0)) * w))
+                py = int(round(float(req.get("ny", 0)) * h))
+                user32.SetCursorPos(px, py)
+                btn = req.get("button", "left")
+                flag = 0x0002 if cmd == "mousedown" else 0x0004
+                if btn == "right":
+                    flag = 0x0008 if cmd == "mousedown" else 0x0010
+                elif btn == "middle":
+                    flag = 0x0020 if cmd == "mousedown" else 0x0040
+                user32.mouse_event(flag, 0, 0, 0, 0)
+                sys.stdout.write('{"ok":true}\n')
+                sys.stdout.flush()
             elif cmd in ("click", "dblclick"):
                 px = int(round(float(req.get("nx", 0)) * w))
                 py = int(round(float(req.get("ny", 0)) * h))

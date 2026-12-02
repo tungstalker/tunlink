@@ -101,6 +101,7 @@ export function loadConfig() {
       if (!parsed.inboxDir) { parsed.inboxDir = defaultInbox; changed = true; }
       if (typeof parsed.autoUpdate !== 'boolean') { parsed.autoUpdate = true; changed = true; }
       if (!parsed.autoUpdateIntervalMin) { parsed.autoUpdateIntervalMin = 10; changed = true; }
+      if (typeof parsed.clipboardSync !== 'boolean') { parsed.clipboardSync = false; changed = true; }
       if (typeof parsed.publicUrl !== 'string') { parsed.publicUrl = ''; changed = true; }
       if (typeof parsed.tunnelMode !== 'string') { parsed.tunnelMode = 'manual'; changed = true; } // manual | named | quick
       if (typeof parsed.cfTunnelToken !== 'string') { parsed.cfTunnelToken = ''; changed = true; }
@@ -142,6 +143,7 @@ export function loadConfig() {
     inboxDir: defaultInbox,
     autoUpdate: true,
     autoUpdateIntervalMin: 10,
+    clipboardSync: false,
     publicUrl: process.env.TUNLINK_PUBLIC_URL ? normalizeEndpointUrl(process.env.TUNLINK_PUBLIC_URL) : '',
     tunnelMode: 'manual',
     cfTunnelToken: '',

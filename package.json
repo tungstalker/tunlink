@@ -1,7 +1,7 @@
 {
   "name": "tunlink",
-  "version": "2.3.1",
-  "description": "TunLink — Wide-Area LAN + Domain Mesh, Remote Desktop, Wake-on-LAN, System Control, File Bridge & Local AI",
+  "version": "3.0.0",
+  "description": "TunLink v3 — Unified Multi-PC Cockpit: Remote Desktop, Full File Explorer, Stateful Terminal, Auto Clipboard Sync, Wake-on-LAN & Local AI Mesh",
   "type": "module",
   "main": "src/launcher.mjs",
   "scripts": {

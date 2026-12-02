@@ -1,8 +1,11 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import crypto from 'node:crypto';
+import { DATA_DIR, ensureDataDir } from './config.mjs';
 
-const REQUEST_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const REQUEST_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const RATE_WINDOW_MS = 5 * 60 * 1000;  // 5 minutes
-const MAX_FAILS_PER_WINDOW = 5;
+const MAX_FAILS_PER_WINDOW = 8;
 
 function sha256Buf(str) {
   return crypto.createHash('sha256').update(String(str || ''), 'utf8').digest();
@@ -25,6 +28,18 @@ export function verifySecret(input, expected) {
 }
 
 export function deriveSharedSecret(halfA, halfB, nodeIdA, nodeIdB) {
+  const pairs = [
+    { id: String(nodeIdA), half: String(halfA) },
+    { id: String(nodeIdB), half: String(halfB) }
+  ].sort((x, y) => x.id.localeCompare(y.id));
+  return crypto
+    .createHash('sha256')
+    .update(`tunlink-v3:${pairs[0].id}:${pairs[0].half}:${pairs[1].id}:${pairs[1].half}`, 'utf8')
+    .digest('hex');
+}
+
+// Keep v2 derivation helper for backward compatibility when pairing with v2.x peers
+export function deriveSharedSecretLegacy(halfA, halfB, nodeIdA, nodeIdB) {
   const sortedIds = [String(nodeIdA), String(nodeIdB)].sort();
   return crypto
     .createHash('sha256')
@@ -60,22 +75,72 @@ export function getClientIp(req) {
 
 export class PairingManager {
   constructor() {
-    this.outgoing = new Map(); // reqId -> { reqId, targetNodeId, targetNodeName, targetUrl, targetLanUrl, targetRemoteUrl, halfSecretA, createdAt }
-    this.incoming = new Map(); // reqId -> { reqId, fromNodeId, fromNodeName, fromPlatform, fromUrl, fromLanUrl, fromRemoteUrl, halfSecretA, createdAt, approval? }
-    this.rateLimits = new Map(); // ip -> { count, resetAt }
+    this.storePath = path.join(DATA_DIR, 'pairing.pending.json');
+    this.outgoing = new Map();
+    this.incoming = new Map();
+    this.rateLimits = new Map();
+    this.load();
+  }
+
+  load() {
+    try {
+      if (!fs.existsSync(this.storePath)) return;
+      const raw = JSON.parse(fs.readFileSync(this.storePath, 'utf8'));
+      const now = Date.now();
+      for (const item of raw.outgoing || []) {
+        if (item?.reqId && now - (item.createdAt || 0) <= REQUEST_TTL_MS) {
+          this.outgoing.set(item.reqId, item);
+        }
+      }
+      for (const item of raw.incoming || []) {
+        if (item?.reqId && now - (item.createdAt || 0) <= REQUEST_TTL_MS) {
+          this.incoming.set(item.reqId, item);
+        }
+      }
+    } catch {
+      // ignore corrupted pending store
+    }
+  }
+
+  persist() {
+    try {
+      ensureDataDir();
+      fs.writeFileSync(
+        this.storePath,
+        JSON.stringify(
+          {
+            outgoing: Array.from(this.outgoing.values()),
+            incoming: Array.from(this.incoming.values())
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+    } catch {
+      // ignore write errors
+    }
   }
 
   prune() {
     const now = Date.now();
+    let changed = false;
     for (const [id, item] of this.outgoing.entries()) {
-      if (now - item.createdAt > REQUEST_TTL_MS) this.outgoing.delete(id);
+      if (now - item.createdAt > REQUEST_TTL_MS) {
+        this.outgoing.delete(id);
+        changed = true;
+      }
     }
     for (const [id, item] of this.incoming.entries()) {
-      if (now - item.createdAt > REQUEST_TTL_MS) this.incoming.delete(id);
+      if (now - item.createdAt > REQUEST_TTL_MS) {
+        this.incoming.delete(id);
+        changed = true;
+      }
     }
     for (const [ip, rec] of this.rateLimits.entries()) {
       if (now > rec.resetAt) this.rateLimits.delete(ip);
     }
+    if (changed) this.persist();
   }
 
   checkRateLimit(rawIp) {
@@ -123,6 +188,7 @@ export class PairingManager {
       createdAt: Date.now()
     };
     this.outgoing.set(reqId, record);
+    this.persist();
     return record;
   }
 
@@ -131,13 +197,21 @@ export class PairingManager {
     return this.outgoing.get(reqId) || null;
   }
 
+  findOutgoingByTarget(targetNodeId) {
+    this.prune();
+    for (const item of this.outgoing.values()) {
+      if (item.targetNodeId === targetNodeId) return item;
+    }
+    return null;
+  }
+
   getAllOutgoing() {
     this.prune();
     return Array.from(this.outgoing.values());
   }
 
   deleteOutgoing(reqId) {
-    this.outgoing.delete(reqId);
+    if (this.outgoing.delete(reqId)) this.persist();
   }
 
   addIncoming({ reqId, fromNodeId, fromNodeName, fromPlatform, fromUrl, fromLanUrl = '', fromRemoteUrl = '', halfSecretA }) {
@@ -154,11 +228,12 @@ export class PairingManager {
       fromLanUrl,
       fromRemoteUrl,
       halfSecretA,
-      approval: null, // populated when direct callback to NAT peer fails and peer claims via polling
+      approval: null,
       lastError: null,
       createdAt: Date.now()
     };
     this.incoming.set(reqId, record);
+    this.persist();
     return record;
   }
 
@@ -167,17 +242,27 @@ export class PairingManager {
     return this.incoming.get(reqId) || null;
   }
 
+  findIncomingBySender(fromNodeId) {
+    this.prune();
+    for (const item of this.incoming.values()) {
+      if (item.fromNodeId === fromNodeId) return item;
+    }
+    return null;
+  }
+
   deleteIncoming(reqId) {
-    this.incoming.delete(reqId);
+    if (this.incoming.delete(reqId)) this.persist();
   }
 
   clearNodeRequests(nodeId) {
+    let changed = false;
     for (const [id, item] of this.outgoing.entries()) {
-      if (item.targetNodeId === nodeId) this.outgoing.delete(id);
+      if (item.targetNodeId === nodeId) { this.outgoing.delete(id); changed = true; }
     }
     for (const [id, item] of this.incoming.entries()) {
-      if (item.fromNodeId === nodeId) this.incoming.delete(id);
+      if (item.fromNodeId === nodeId) { this.incoming.delete(id); changed = true; }
     }
+    if (changed) this.persist();
   }
 
   getPublicPending() {
