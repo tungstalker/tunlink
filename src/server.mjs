@@ -53,6 +53,7 @@ import { AutoUpdater } from './updater.mjs';
 import { AutoPushManager } from './auto-push.mjs';
 import { AiPoolManager } from './ai-pool.mjs';
 import { MeshWatchdog } from './watchdog.mjs';
+import { ActivityMatrix } from './activity-matrix.mjs';
 import { TunnelManager } from './tunnel.mjs';
 import { sendWakeOnLan, sendWakeOnLanMany, normalizeMac } from './wol.mjs';
 import {
@@ -150,6 +151,7 @@ const busyState = { busy: false, currentTask: null, startedAt: null };
 const pairing = new PairingManager();
 const tunnel = new TunnelManager(() => config);
 const aiPool = new AiPoolManager();
+const matrix = new ActivityMatrix();
 
 function getLocalBeacon() {
   const macInfo = syncSelfMacToConfig();
@@ -253,17 +255,49 @@ async function callMeshExternalApi({ messages = [], prompt = '', model = '', pro
   }
 
   if (localState.activeApiCount > 0) {
-    const res = await aiPool.callExternalApi({ messages, prompt, model, providerId, meshRequest: false });
-    return { ...res, servedByNodeId: config.nodeId, servedByNodeName: config.nodeName };
+    const flowId = matrix.beginFlow({
+      fromNodeId: config.nodeId,
+      fromNodeName: config.nodeName,
+      toNodeId: '__external_api__',
+      toNodeName: 'External API Cloud',
+      actionType: 'api-call',
+      actionLabel: 'Gọi External API (0% RAM/GPU)',
+      engine: 'external-api',
+      model: model || 'auto',
+      detail: (prompt || messages?.[messages.length - 1]?.content || '').slice(0, 90)
+    });
+    try {
+      const res = await aiPool.callExternalApi({ messages, prompt, model, providerId, meshRequest: false });
+      matrix.endFlow(flowId, { status: 'done', model: `${res.providerName || res.provider}: ${res.model}`, detail: `~${res.estTokens || 0} tok` });
+      return { ...res, servedByNodeId: config.nodeId, servedByNodeName: config.nodeName };
+    } catch (err) {
+      matrix.endFlow(flowId, { status: 'error', detail: err.message });
+      throw err;
+    }
   }
 
   // Fallback to any online trusted peer sharing External API (saves local RAM/GPU!)
   const nodes = await getLinkedNodes();
   const sharers = nodes.filter((n) => !n.isSelf && n.online && (n.aiPoolSummary?.sharedApiCount || 0) > 0);
   for (const peerNode of sharers) {
+    const flowId = matrix.beginFlow({
+      fromNodeId: config.nodeId,
+      fromNodeName: config.nodeName,
+      toNodeId: peerNode.nodeId,
+      toNodeName: peerNode.nodeName,
+      actionType: 'api-call',
+      actionLabel: `Mượn External API từ ${peerNode.nodeName}`,
+      engine: 'external-api',
+      model: model || 'shared-api',
+      detail: 'Dùng chung API trong mạng TunLink'
+    });
     try {
-      return await tryRemotePeer(peerNode);
-    } catch {}
+      const r = await tryRemotePeer(peerNode);
+      matrix.endFlow(flowId, { status: 'done', model: `${r.providerName || r.provider}: ${r.model}` });
+      return r;
+    } catch (err) {
+      matrix.endFlow(flowId, { status: 'error', detail: err.message });
+    }
   }
 
   throw new Error('Chưa có External API nào trong mạng. Hãy thêm API Key ở tab "🔑 API & Xoay vòng AI"!');
@@ -275,7 +309,8 @@ const swarm = new SwarmOrchestrator({
   resolveTarget: (nodeId, projectId) => findLinkedTarget(nodeId, projectId),
   peerAuthHeaders,
   aiPool,
-  callMeshExternalApi
+  callMeshExternalApi,
+  matrix
 });
 
 const webAuth = new WebAuthManager({
@@ -1386,7 +1421,8 @@ async function handleRequest(req, res) {
           roster: buildAiRoster(nodes),
           messages: swarm.getChatHistory(80),
           jobs: swarm.getJobs(25),
-          busMessages: swarm.getBusMessages(30)
+          busMessages: swarm.getBusMessages(30),
+          liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState())
         });
       }
 
@@ -1507,6 +1543,8 @@ async function handleRequest(req, res) {
       '/api/watchdog/scan',
       '/api/watchdog/apps',
       '/api/watchdog/heal-node',
+      '/api/matrix',
+      '/api/matrix/clear',
       '/api/remote/config',
       '/api/remote/quick-tunnel',
       '/api/remote/test',
@@ -1623,6 +1661,7 @@ async function handleRequest(req, res) {
           autoPush: autoPush.getState(),
           aiPool: aiPool.getPublicState(),
           watchdog: watchdog.getState(),
+          liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState()),
           remote: tunnel.getState(),
           bridge: bridge.getState(),
           webAuth: {
@@ -1910,6 +1949,16 @@ async function handleRequest(req, res) {
         watchdog.deleteWatchedApp(id);
         return sendJson(res, 200, { ok: true, watchdog: watchdog.getState() });
       }
+      if (req.method === 'GET' && pathname === '/api/matrix') {
+        const nodes = await getLinkedNodes();
+        return sendJson(res, 200, matrix.getSnapshot(nodes, aiPool.getPublicState()));
+      }
+      if (req.method === 'POST' && pathname === '/api/matrix/clear') {
+        matrix.clearHistory();
+        const nodes = await getLinkedNodes();
+        return sendJson(res, 200, { ok: true, liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState()) });
+      }
+
       if (req.method === 'POST' && pathname === '/api/watchdog/heal-node') {
         const body = await readJsonBody(req);
         const targetNodeId = body.targetNodeId || config.nodeId;
