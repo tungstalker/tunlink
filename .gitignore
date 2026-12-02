@@ -11,6 +11,10 @@ pairing.pending.json
 initial-web-password.txt
 ai-pool.vault.json
 ai-pool.key
+cloud-hub.vault.json
+cloud-hub.key
+backups/
+*.tlbak
 cli-profiles/
 watchdog.state.json
 *.history.json

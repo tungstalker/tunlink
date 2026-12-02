@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { MAX_FILE_SIZE_BYTES, sanitizeFileName } from './files.mjs';
+import { detectLocalCloudFolders, BACKUPS_DIR } from './cloud-hub.mjs';
 
 export function getFileSystemRoots() {
   const home = os.homedir();
@@ -22,6 +23,16 @@ export function getFileSystemRoots() {
   }
   const dl = path.join(home, 'Downloads');
   if (fs.existsSync(dl)) roots.push({ label: '📥 Downloads', path: dl });
+
+  // Surface detected Cloud Drives (Google Drive, OneDrive, Dropbox, iCloud) & TunLink Backups!
+  try {
+    for (const c of detectLocalCloudFolders()) {
+      roots.push({ label: `${c.icon || '☁️'} ${c.name}`, path: c.rootPath });
+    }
+    if (fs.existsSync(BACKUPS_DIR)) {
+      roots.push({ label: '🛡️ TunLink Backups', path: BACKUPS_DIR });
+    }
+  } catch {}
 
   if (process.platform === 'win32') {
     for (const code of 'CDEFGHIJKLMNOPQRSTUVWXYZ') {

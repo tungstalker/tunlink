@@ -137,12 +137,13 @@ export async function verifyHostProject(config, projectId, verifyCommand = '') {
 }
 
 export class SwarmOrchestrator {
-  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, aiPool = null, callMeshExternalApi = null, matrix = null, worklog = null }) {
+  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, aiPool = null, cloudHub = null, callMeshExternalApi = null, matrix = null, worklog = null }) {
     this.getConfig = getConfig;
     this.getLinkedNodes = getLinkedNodes;
     this.resolveTarget = resolveTarget;
     this.peerAuthHeaders = peerAuthHeaders;
     this.aiPool = aiPool;
+    this.cloudHub = cloudHub;
     this.callMeshExternalApi = callMeshExternalApi;
     this.matrix = matrix;
     this.worklog = worklog;
@@ -547,6 +548,7 @@ export class SwarmOrchestrator {
         .slice(-8)
         .map((m) => ({ role: m.role, content: m.text }));
 
+      const cloudHint = this.cloudHub ? this.cloudHub.getSummaryForAiPrompt() : '';
       const res = await this.callNodeAi({
         targetNodeId: job.leadAi.nodeId,
         engine: job.leadAi.engine,
@@ -554,7 +556,7 @@ export class SwarmOrchestrator {
         messages: [
           {
             role: 'system',
-            content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.`
+            content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.${cloudHint ? `\n\n${cloudHint}` : ''}`
           },
           ...recentContext
         ],

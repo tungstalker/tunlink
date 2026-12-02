@@ -324,7 +324,8 @@ function defaultVaultState() {
 }
 
 export class AiPoolManager {
-  constructor() {
+  constructor({ getExtraEnv = null } = {}) {
+    this.getExtraEnv = getExtraEnv;
     this.vault = this.load();
   }
 
@@ -693,8 +694,9 @@ export class AiPoolManager {
   // Build isolated env vars for a specific CLI account (keeps multiple accounts cleanly separated!)
   buildAccountEnv(account) {
     const base = getEnhancedEnv();
-    if (!account) return base;
-    const env = { ...base };
+    const extra = typeof this.getExtraEnv === 'function' ? (this.getExtraEnv() || {}) : {};
+    if (!account) return { ...base, ...extra };
+    const env = { ...base, ...extra };
     const profileDir = account.profileDir;
     const apiKey = decryptSecret(account.apiKeyEnc);
 
