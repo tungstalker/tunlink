@@ -70,7 +70,8 @@
         <label class="cfg-field">
           <span>🔀 Chế độ thực thi</span>
           <select id="sel-mode">
-            <option value="swarm">🤖 Tự chia việc đa máy (Swarm)</option>
+            <option value="auto" selected>✨ Tự điều phối thông minh (Local/API/PC/Android/Agents)</option>
+            <option value="swarm">🤖 Chia việc đa máy theo AI đã chọn (Swarm)</option>
             <option value="direct">💬 Chat trực tiếp 1-1</option>
           </select>
         </label>
@@ -86,12 +87,13 @@
 
     <footer class="composer-wrap">
       <div class="quick-bar">
-        <button type="button" class="q-chip" onclick="fillPrompt('Kiểm tra tình trạng các máy AI và model hiện có')">📊 Trạng thái cụm AI</button>
-        <button type="button" class="q-chip" onclick="fillPrompt('Phân tích cấu trúc dự án này và đề xuất các phần cần tối ưu')">🔍 Phân tích dự án</button>
-        <button type="button" class="q-chip" onclick="fillPrompt('Chia việc viết thêm tính năng mới cho dự án và kiểm tra chạy thử')">⚡ Chia việc viết code</button>
+        <button type="button" class="q-chip" onclick="fillPrompt('Kiểm tra tình trạng các máy AI, CPU/RAM/GPU và điện thoại Android đang online')">📊 Trạng thái cụm</button>
+        <button type="button" class="q-chip" onclick="fillPrompt('Mở trình duyệt trên máy tính và tìm kiếm tin tức công nghệ AI mới nhất')">🌐 Mở trình duyệt</button>
+        <button type="button" class="q-chip" onclick="fillPrompt('Đọc thông báo gần đây trên điện thoại Android của tôi')">📱 Điện thoại Android</button>
+        <button type="button" class="q-chip" onclick="fillPrompt('Sao lưu thiết bị này lên Google Drive / OneDrive ngay')">🛡️ Backup Cloud</button>
       </div>
       <form id="chat-form" class="composer">
-        <textarea id="chat-input" rows="1" placeholder="Giao việc cho AI Điều phối trưởng..."></textarea>
+        <textarea id="chat-input" rows="1" placeholder="Nhắn tự nhiên — TunLink tự chọn LocalAI/API/Xoay vòng, điều khiển PC/Trình duyệt/Android & Agents..."></textarea>
         <button type="submit" id="btn-send" class="btn btn-primary send-btn">Gửi</button>
       </form>
     </footer>

@@ -67,7 +67,9 @@ function renderState() {
   if (!chatState) return;
   const roster = chatState.roster || [];
   const aiCount = roster.reduce((acc, r) => acc + r.models.length + r.clis.length, 0);
-  document.getElementById('hdr-sub').textContent = `${roster.length} máy online • ${aiCount} model/AI sẵn sàng`;
+  const androidCount = roster.filter((r) => r.deviceType === 'mobile' || r.platform === 'android').length;
+  const pcCount = roster.length - androidCount;
+  document.getElementById('hdr-sub').textContent = `${pcCount} PC${androidCount ? ` + ${androidCount} 📱 Android` : ''} online • ${aiCount} model/AI sẵn sàng`;
 
   renderRosterControls(roster, chatState.leadAi);
   renderMessages(chatState.messages || [], chatState.jobs || []);
@@ -138,10 +140,14 @@ function renderRosterControls(roster, leadAi) {
   if (fp === lastRosterFingerprint) return;
   lastRosterFingerprint = fp;
 
-  // Build Lead AI options (every machine's Ollama models + every installed CLI!)
+  // Build Lead AI options (Smart Auto-Router FIRST + every machine's Ollama, External API, Rotate & CLIs!)
   const leadSel = document.getElementById('sel-lead-ai');
   const prevLead = leadSel.value;
-  const leadOptions = [];
+  const autoOpt = {
+    val: JSON.stringify({ nodeId: '__auto__', engine: 'auto-smart', model: '' }),
+    label: '✨ Tự chọn AI tối ưu (Local AI ↔ API ↔ Xoay vòng)'
+  };
+  const leadOptions = [autoOpt];
   for (const r of roster) {
     if (Array.isArray(r.engines) && r.engines.includes('external-api')) {
       const val = JSON.stringify({ nodeId: r.nodeId, engine: 'external-api', model: '' });

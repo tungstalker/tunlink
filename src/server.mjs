@@ -59,6 +59,7 @@ import { AiPoolManager } from './ai-pool.mjs';
 import { CloudHubManager } from './cloud-hub.mjs';
 import { EcosystemManager } from './ecosystem.mjs';
 import { ChatBridgeManager } from './chat-bridge.mjs';
+import { runComputerControlSequence } from './autonomous-router.mjs';
 import { MeshWatchdog } from './watchdog.mjs';
 import { ActivityMatrix } from './activity-matrix.mjs';
 import { WorkLogManager, WORKLOG_PATH, getFileSizeSafe } from './worklog.mjs';
@@ -389,8 +390,10 @@ const swarm = new SwarmOrchestrator({
   getLinkedNodes: () => getLinkedNodes(),
   resolveTarget: (nodeId, projectId) => findLinkedTarget(nodeId, projectId),
   peerAuthHeaders,
+  peerFetch,
   aiPool,
   cloudHub,
+  ecosystem,
   onJobFinished: (job) => {
     chatBridge?.mirrorWebReply({
       sender: job?.sender || 'Web Chat',
@@ -4578,6 +4581,16 @@ async function handleRequest(req, res) {
           aiPool,
           availableClis,
           callExternalApiFn: callMeshExternalApi
+        });
+        return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/swarm/computer-control') {
+        const body = await readJsonBody(req);
+        const result = await runComputerControlSequence({
+          actions: body.actions || [],
+          instruction: body.instruction || '',
+          ecosystem
         });
         return sendJson(res, 200, result);
       }
