@@ -2538,11 +2538,23 @@ async function handleRequest(req, res) {
         const resolved = findLinkedTarget(body.targetNodeId || '', null);
         if (!resolved || resolved.isSelf) return sendJson(res, 404, { error: 'Không tìm thấy thiết bị di động.' });
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Thiết bị di động đang offline.' });
+        const mobFlow = matrix.beginFlow({
+          fromNodeId: config.nodeId,
+          fromNodeName: config.nodeName,
+          toNodeId: resolved.node.nodeId,
+          toNodeName: resolved.node.nodeName,
+          actionType: 'mobile-act',
+          actionLabel: `Lệnh Android: ${body.action || 'act'}`,
+          engine: 'android-agent',
+          model: 'Rust Mobile Agent',
+          detail: body.text || body.packageName || `${body.x ?? ''},${body.y ?? ''}`
+        });
         const remoteRes = await peerFetch(resolved, '/api/mobile/act', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body)
         });
+        matrix.endFlow(mobFlow, { status: remoteRes.ok ? 'done' : 'error' });
         return sendJson(res, remoteRes.status, await remoteRes.json());
       }
 
@@ -3413,6 +3425,19 @@ async function handleRequest(req, res) {
       // Mesh-shared External API Chat Proxy (Trusted Peers & WebAuth can use Hub's External APIs without local GPU/RAM!)
       if (req.method === 'POST' && pathname === '/api/ai-pool/chat') {
         const body = await readJsonBody(req);
+        const callerName = auth.isLocal ? config.nodeName : (auth.peer?.nodeName || auth.peerNodeId || 'Peer');
+        const callerId = auth.isLocal ? config.nodeId : (auth.peerNodeId || config.nodeId);
+        const flowId = matrix.beginFlow({
+          fromNodeId: callerId,
+          fromNodeName: callerName,
+          toNodeId: '__external_api__',
+          toNodeName: 'External API Cloud',
+          actionType: 'api-call',
+          actionLabel: auth.isLocal ? 'Gọi External API' : `Nhận yêu cầu API từ ${callerName}`,
+          engine: 'external-api',
+          model: body.model || 'auto',
+          detail: (body.prompt || body.messages?.[body.messages.length - 1]?.content || '').slice(0, 90)
+        });
         try {
           const out = await aiPool.callExternalApi({
             messages: body.messages || [],
@@ -3422,8 +3447,10 @@ async function handleRequest(req, res) {
             meshRequest: !auth.isLocal,
             temperature: typeof body.temperature === 'number' ? body.temperature : 0.2
           });
+          matrix.endFlow(flowId, { status: 'done', model: `${out.providerName || out.provider}: ${out.model}`, detail: `~${out.estTokens || 0} tok` });
           return sendJson(res, 200, out);
         } catch (err) {
+          matrix.endFlow(flowId, { status: 'error', detail: err.message });
           return sendJson(res, 502, { ok: false, error: err.message });
         }
       }
@@ -3474,6 +3501,18 @@ async function handleRequest(req, res) {
 
         const saved = await saveIncomingStream({ stream: req, config, fileName, projectId, subDir });
         const fromName = auth.isLocal ? config.nodeName : (auth.peer?.nodeName || auth.peerNodeId);
+        const fromId = auth.isLocal ? config.nodeId : auth.peerNodeId;
+        matrix.recordInstant({
+          fromNodeId: fromId,
+          fromNodeName: fromName,
+          toNodeId: config.nodeId,
+          toNodeName: config.nodeName,
+          actionType: 'send-file',
+          actionLabel: `Nhận file: ${saved.fileName || fileName}`,
+          engine: 'file-bridge',
+          model: `${Math.max(1, Math.round((saved.size || 0) / 1024))} KB`,
+          detail: `Lưu vào ${saved.destinationName || 'Inbox'}`
+        });
         const entry = {
           id: `file-${crypto.randomBytes(4).toString('hex')}`,
           direction: 'received',
@@ -3546,10 +3585,23 @@ async function handleRequest(req, res) {
         busyState.startedAt = new Date().toISOString();
         busyState.currentTask = { taskId, project: project.name, engine, instruction: instruction.slice(0, 120) };
 
+        const execFlowId = matrix.beginFlow({
+          fromNodeId: auth.isLocal ? config.nodeId : auth.peerNodeId,
+          fromNodeName: auth.isLocal ? config.nodeName : (auth.peer?.nodeName || auth.peerNodeId),
+          toNodeId: config.nodeId,
+          toNodeName: config.nodeName,
+          actionType: engine === 'external-api' ? 'api-call' : (engine === 'auto-rotate' ? 'cli-rotate' : 'ai-work'),
+          actionLabel: `Thực thi tác vụ (${project.name})`,
+          engine,
+          model: engine === 'local-ai' ? (config.activeModel || config.defaultModel || 'Ollama') : engine,
+          detail: instruction.trim().slice(0, 100)
+        });
+
         try {
           const localProf = await getLocalProfile();
           const availableClis = Object.values(localProf.agents || {}).filter((a) => a && a.available).map((a) => a.id);
           const aiHub = engine === 'local-ai' ? await findBestAiHub() : null;
+          if (aiHub?.model) matrix.updateFlow(execFlowId, { model: aiHub.model });
           const execRes = await executeTaskLocally({
             project,
             engine,
@@ -3560,6 +3612,11 @@ async function handleRequest(req, res) {
             aiPool,
             availableClis,
             callExternalApiFn: callMeshExternalApi
+          });
+          matrix.endFlow(execFlowId, {
+            status: execRes.exitCode === 0 ? 'done' : 'error',
+            model: aiHub?.model || engine,
+            detail: execRes.modifiedFiles?.length ? `Đã sửa ${execRes.modifiedFiles.length} file` : (execRes.output || '').slice(0, 80)
           });
 
           const entry = {
@@ -3582,6 +3639,9 @@ async function handleRequest(req, res) {
           };
           recordHistory(entry);
           return sendJson(res, 200, entry);
+        } catch (err) {
+          matrix.endFlow(execFlowId, { status: 'error', detail: err.message });
+          throw err;
         } finally {
           busyState.busy = false;
           busyState.currentTask = null;
