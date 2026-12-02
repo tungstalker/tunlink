@@ -16,6 +16,67 @@ import { runShell, extractJsonObject } from './executor.mjs';
 const execFileAsync = promisify(execFile);
 
 // =========================================================
+// 1B. Dynamic Task-Based Local Model Matcher (Auto-Switch Model!)
+// =========================================================
+export function classifyTaskCategory(instruction = '') {
+  const lower = String(instruction || '').toLowerCase();
+  if (/(ảnh|hình|screenshot|chụp màn hình|nhìn màn hình|ocr|vision|đọc ảnh)/i.test(lower)) return 'vision';
+  if (/(code|lập trình|fix bug|sửa lỗi|script|python|javascript|node|rust|kotlin|html|css|sql|refactor|function|api|patch|json)/i.test(lower)) return 'coding';
+  if (/(phân tích sâu|kiến trúc|kế hoạch|so sánh|toán|logic|tối ưu|chiến lược|giải thích chi tiết|nghiên cứu)/i.test(lower)) return 'reasoning';
+  return 'fast_chat';
+}
+
+export function pickBestModelForTask(instruction = '', availableModels = [], activeModel = '') {
+  const models = Array.isArray(availableModels) ? availableModels.filter(Boolean) : [];
+  const category = classifyTaskCategory(instruction);
+  if (models.length === 0) {
+    return { category, recommendedModel: activeModel || '', shouldSwitch: false, reason: 'Không có model Ollama nào' };
+  }
+  if (models.length === 1) {
+    return { category, recommendedModel: models[0], shouldSwitch: false, reason: `Chỉ có 1 model (${models[0]})` };
+  }
+
+  const scoreModel = (nameRaw) => {
+    const n = String(nameRaw || '').toLowerCase();
+    let score = 10;
+    if (category === 'vision') {
+      if (/(vl|vision|llava|minicpm-v|pixtral|bakllava|moondream)/i.test(n)) score += 60;
+      else if (/gemma3/i.test(n)) score += 25;
+    } else if (category === 'coding') {
+      if (/(coder|codestral|devstral|starcoder|codellama|deepseek-coder|qwen2\.5-coder|qwen3-coder)/i.test(n)) score += 60;
+      else if (/(qwen3|qwen2\.5|deepseek|claude|llama3\.3|mistral)/i.test(n)) score += 30;
+    } else if (category === 'reasoning') {
+      if (/(r1|qwq|think|reason|deepseek-r1|qwen3|phi4|llama3\.3)/i.test(n)) score += 55;
+      else if (/(14b|24b|27b|32b|70b|72b)/i.test(n)) score += 25;
+    } else {
+      // fast_chat
+      if (/(mini|flash|small|lite|inkling|3b|4b|7b|8b|9b)/i.test(n)) score += 45;
+      else if (/(qwen3|gemma|llama3\.2|phi)/i.test(n)) score += 25;
+    }
+    // Slight tie-breaker favoring already-loaded model so we don't churn VRAM needlessly
+    if (activeModel && n === String(activeModel).toLowerCase()) score += 8;
+    return score;
+  };
+
+  const ranked = models
+    .map((m) => ({ name: m, score: scoreModel(m) }))
+    .sort((a, b) => b.score - a.score);
+  const best = ranked[0];
+  const currentEntry = ranked.find((r) => activeModel && r.name.toLowerCase() === String(activeModel).toLowerCase());
+  const shouldSwitch = Boolean(best && (!currentEntry || best.score - currentEntry.score >= 15) && best.name !== activeModel);
+
+  const labelMap = { coding: 'lập trình/code', reasoning: 'phân tích sâu', vision: 'xử lý hình ảnh', fast_chat: 'chat nhanh' };
+  return {
+    category,
+    recommendedModel: best.name,
+    shouldSwitch,
+    reason: shouldSwitch
+      ? `Tự đổi model sang ${best.name} (tối ưu cho tác vụ ${labelMap[category]})`
+      : `Giữ model ${activeModel || best.name} (phù hợp tác vụ ${labelMap[category]})`
+  };
+}
+
+// =========================================================
 // 1. Smart Compute Brain Selector: Local AI vs External API vs Auto-Rotate vs Agent
 // =========================================================
 export function analyzePromptIntent(instruction = '') {

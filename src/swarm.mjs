@@ -14,6 +14,7 @@ import {
 } from './executor.mjs';
 import {
   selectSmartComputeStrategy,
+  pickBestModelForTask,
   runComputerControlSequence,
   runAndroidAutonomousTask
 } from './autonomous-router.mjs';
@@ -142,12 +143,13 @@ export async function verifyHostProject(config, projectId, verifyCommand = '') {
 }
 
 export class SwarmOrchestrator {
-  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, aiPool = null, cloudHub = null, ecosystem = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null }) {
+  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null }) {
     this.getConfig = getConfig;
     this.getLinkedNodes = getLinkedNodes;
     this.resolveTarget = resolveTarget;
     this.peerAuthHeaders = peerAuthHeaders;
     this.peerFetch = peerFetch;
+    this.switchNodeModel = switchNodeModel;
     this.aiPool = aiPool;
     this.cloudHub = cloudHub;
     this.ecosystem = ecosystem;
@@ -597,12 +599,43 @@ export class SwarmOrchestrator {
       throw new Error('Chưa có máy nào đang bật Local AI (Ollama), External API Pool hoặc AI CLI. Hãy bật Ollama hoặc thêm API Key!');
     }
 
+    // Dynamic Task-Based Model Auto-Switching for Local AI when machine has multiple Ollama models!
+    let autoSwitchNote = '';
+    if (chosenLead.engine === 'local-ai' && this.getConfig()?.autoModelSwitch !== false && this.switchNodeModel) {
+      const leadNode = roster.find((r) => r.nodeId === chosenLead.nodeId);
+      if (leadNode && (leadNode.models?.length || 0) >= 2) {
+        const match = pickBestModelForTask(cleanText, leadNode.models, chosenLead.model || leadNode.activeModel);
+        if (match.shouldSwitch && match.recommendedModel) {
+          const swFlow = this.matrix?.beginFlow({
+            fromNodeId: chosenLead.nodeId,
+            fromNodeName: chosenLead.nodeName,
+            toNodeId: chosenLead.nodeId,
+            toNodeName: chosenLead.nodeName,
+            actionType: 'switch-model',
+            actionLabel: `Tự đổi model → ${match.recommendedModel}`,
+            engine: 'local-ai',
+            model: match.recommendedModel,
+            detail: match.reason
+          });
+          try {
+            await this.switchNodeModel({ targetNodeId: chosenLead.nodeId, model: match.recommendedModel });
+            chosenLead.model = match.recommendedModel;
+            autoSwitchNote = ` • 🎛️ ${match.reason}`;
+            this.matrix?.endFlow(swFlow, { status: 'done', model: match.recommendedModel });
+          } catch (swErr) {
+            this.matrix?.endFlow(swFlow, { status: 'error', detail: swErr.message });
+          }
+        }
+      }
+    }
+    const finalRoutingReason = `${smart.reason}${autoSwitchNote}`;
+
     // Record user message in chat
     const userMsg = this.appendChat({
       role: 'user',
       sender,
       text: cleanText,
-      meta: { mode, leadAi: chosenLead, routingReason: smart.reason, hostNodeId, projectId }
+      meta: { mode, leadAi: chosenLead, routingReason: finalRoutingReason, hostNodeId, projectId }
     });
 
     const jobId = `swarm-${crypto.randomBytes(5).toString('hex')}`;
@@ -612,7 +645,7 @@ export class SwarmOrchestrator {
       sender,
       instruction: cleanText,
       leadAi: chosenLead,
-      routingReason: smart.reason,
+      routingReason: finalRoutingReason,
       recommendedWorkerEngine: smart.recommendedWorkerEngine,
       intent: smart.intent,
       hostNodeId: hostNodeId || '',
@@ -650,10 +683,10 @@ export class SwarmOrchestrator {
       role: 'assistant',
       sender: `🧠 ${chosenLead.nodeName} (${chosenLead.engine === 'local-ai' ? chosenLead.model : chosenLead.engine})`,
       text: mode === 'direct'
-        ? `🧭 *${smart.reason}*\n⏳ Đang suy nghĩ...`
-        : `🧭 **Tự điều phối:** ${smart.reason}\n🧠 Đang phân tích yêu cầu và chọn thiết bị / AI / Agent phù hợp nhất...`,
+        ? `🧭 *${finalRoutingReason}*\n⏳ Đang suy nghĩ...`
+        : `🧭 **Tự điều phối:** ${finalRoutingReason}\n🧠 Đang phân tích yêu cầu và chọn thiết bị / AI / Agent phù hợp nhất...`,
       jobId,
-      meta: { status: job.status, routingReason: smart.reason }
+      meta: { status: job.status, routingReason: finalRoutingReason }
     });
 
     // Run asynchronously so Mobile & Web UI receive live streaming status updates!
