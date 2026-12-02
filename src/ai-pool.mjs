@@ -120,6 +120,188 @@ export function maskSecret(plain) {
   return `${s.slice(0, 5)}...${s.slice(-4)}`;
 }
 
+function isLocalOrPrivateBaseUrl(urlStr) {
+  try {
+    const host = new URL(urlStr).hostname.toLowerCase();
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      /^192\.168\./.test(host) ||
+      /^10\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function assessApiProviderRisk(prov, allProviders = [], rotation = {}) {
+  const reasons = [];
+  let level = 'low';
+  const elevate = (next) => {
+    const rank = { low: 0, medium: 1, high: 2 };
+    if (rank[next] > rank[level]) level = next;
+  };
+
+  const provider = String(prov.provider || 'custom').toLowerCase();
+  const baseUrl = String(prov.baseUrl || '').trim();
+  const model = String(prov.model || '').toLowerCase();
+  const rawKey = prov.apiKeyEnc ? decryptSecret(prov.apiKeyEnc) : String(prov.apiKey || '');
+  const strategy = rotation.strategy || 'round-robin';
+
+  if (isLocalOrPrivateBaseUrl(baseUrl)) {
+    return {
+      level: 'low',
+      badge: '🟢 An toàn (Nội bộ)',
+      title: 'Endpoint tự host / mạng LAN nội bộ',
+      reasons: ['API chạy trên máy nội bộ / LAN nên hoàn toàn không có rủi ro bị khóa tài khoản.'],
+      recommendation: 'Có thể dùng thoải mái và chia sẻ cho toàn mạng.'
+    };
+  }
+
+  let hostKey = provider;
+  if (provider === 'custom') {
+    try { hostKey = new URL(baseUrl).hostname.toLowerCase(); } catch { hostKey = 'custom'; }
+  }
+
+  const sameVendorEnabled = allProviders.filter((p) => {
+    if (p.id === prov.id) return prov.enabled !== false;
+    if (p.enabled === false) return false;
+    if (provider === 'custom') {
+      try { return new URL(p.baseUrl || '').hostname.toLowerCase() === hostKey; } catch { return false; }
+    }
+    return String(p.provider || '').toLowerCase() === provider;
+  }).length;
+
+  const isFreeTierModel = /:free\b/i.test(model) || provider === 'groq' || provider === 'gemini';
+
+  // 1. Multiple accounts/keys of the same strict provider (high ban risk!)
+  if (sameVendorEnabled >= 2) {
+    if (provider === 'gemini') {
+      elevate('high');
+      reasons.push(`Đang có ${sameVendorEnabled} API Key Google Gemini hoạt động cùng lúc — Google quét và khóa tài khoản rất mạnh khi xoay vòng nhiều key Free Tier từ cùng 1 IP/máy để vượt hạn mức.`);
+    } else if (provider === 'groq') {
+      elevate('high');
+      reasons.push(`Đang có ${sameVendorEnabled} API Key Groq hoạt động cùng lúc — Groq cấm xoay vòng nhiều tài khoản miễn phí để lách rate-limit (dễ bị BAN toàn bộ).`);
+    } else if (provider === 'openrouter' && /:free\b/i.test(model)) {
+      elevate('high');
+      reasons.push(`Đang có ${sameVendorEnabled} key OpenRouter dùng model ":free" — xoay vòng nhiều tài khoản free trên OpenRouter dễ bị khóa tài khoản.`);
+    } else if (provider === 'anthropic' || provider === 'openai') {
+      elevate(strategy === 'priority-failover' ? 'medium' : 'high');
+      reasons.push(`Đang có ${sameVendorEnabled} key ${provider.toUpperCase()} cùng bật — xoay vòng nhiều tài khoản/key cùng hãng ở chế độ "${strategy}" có thể bị đánh dấu lách giới hạn (ToS).`);
+    } else {
+      elevate('medium');
+      reasons.push(`Đang có ${sameVendorEnabled} key cùng nhà cung cấp (${hostKey}) — xoay vòng liên tục có thể chạm chính sách chống lạm dụng.`);
+    }
+  }
+
+  // 2. Sending official vendor API keys to unofficial custom third-party proxy URLs
+  if (provider === 'custom' && baseUrl && rawKey) {
+    const looksOfficialKey = /^(sk-ant-|AIza|sk-proj-|gsk_)/i.test(rawKey);
+    if (looksOfficialKey) {
+      elevate('high');
+      reasons.push('Phát hiện API Key chính chủ (Claude/Gemini/OpenAI/Groq) gửi tới Custom Base URL không chính thức — nguy cơ lộ key hoặc bị hãng khóa tài khoản!');
+    }
+  }
+
+  // 3. Mesh sharing advisory for strict/free-tier vendors
+  if (prov.shareWithMesh !== false && ['anthropic', 'openai', 'gemini', 'groq'].includes(provider)) {
+    if (isFreeTierModel && level === 'low') {
+      elevate('medium');
+      reasons.push(`Chia sẻ key ${provider.toUpperCase()} (hạn mức chặt) cho nhiều máy trong mạng cùng gọi dễ chạm 429 Rate Limit liên tục.`);
+    }
+  }
+
+  // 4. Positive safe note if rotating across DIFFERENT providers
+  if (reasons.length === 0) {
+    reasons.push(`1 API riêng cho nhà cung cấp ${provider.toUpperCase()} — xoay vòng chéo giữa các hãng khác nhau (vd: OpenAI ↔ DeepSeek ↔ OpenRouter ↔ Groq) là hợp lệ & an toàn.`);
+  }
+
+  const meta = {
+    low: {
+      badge: '🟢 An toàn',
+      title: 'Mức rủi ro thấp — An toàn sử dụng',
+      recommendation: 'An toàn để giữ hoạt động và xoay vòng chéo với các hãng AI khác.'
+    },
+    medium: {
+      badge: '🟡 Rủi ro TB',
+      title: 'Cảnh báo rủi ro trung bình',
+      recommendation: 'Nên dùng chế độ "Ưu tiên & dự phòng (Failover)" hoặc tạm ngưng bớt key trùng hãng nếu không cần thiết.'
+    },
+    high: {
+      badge: '🔴 Nguy cơ BAN',
+      title: 'CẢNH BÁO RỦI RO CAO — Dễ bị khóa tài khoản (BAN)!',
+      recommendation: 'Khuyến nghị bấm "⏸️ Tạm ngưng" hoặc "🗑️ Xoá" key trùng hãng này, chỉ nên giữ 1 key/hãng và xoay vòng chéo giữa nhiều hãng khác nhau.'
+    }
+  }[level];
+
+  return {
+    level,
+    sameVendorCount: sameVendorEnabled,
+    ...meta,
+    reasons
+  };
+}
+
+export function assessCliAccountRisk(acc, allAccounts = [], rotation = {}) {
+  const reasons = [];
+  let level = 'low';
+  const elevate = (next) => {
+    const rank = { low: 0, medium: 1, high: 2 };
+    if (rank[next] > rank[level]) level = next;
+  };
+
+  const engine = String(acc.engine || '').toLowerCase();
+  const hasApiKey = Boolean(acc.apiKeyEnc ? decryptSecret(acc.apiKeyEnc) : acc.apiKey);
+  const isOAuthSub = !hasApiKey;
+
+  const sameEngineEnabled = allAccounts.filter((a) => {
+    if (a.id === acc.id) return acc.enabled !== false;
+    if (a.enabled === false) return false;
+    return String(a.engine || '').toLowerCase() === engine;
+  }).length;
+
+  // Rotating multiple consumer OAuth/subscription CLI accounts of the SAME vendor is the #1 cause of account BAN!
+  if (sameEngineEnabled >= 2 && isOAuthSub) {
+    elevate('high');
+    reasons.push(`Đang có ${sameEngineEnabled} tài khoản đăng nhập OAuth cùng phần mềm "${engine.toUpperCase()}" — xoay vòng nhiều tài khoản gói cá nhân/miễn phí của cùng 1 hãng trên 1 máy có NGUY CƠ RẤT CAO bị hãng phát hiện & BAN vĩnh viễn!`);
+  } else if (sameEngineEnabled >= 2 && hasApiKey) {
+    elevate(['gemini', 'claude', 'codex'].includes(engine) ? 'high' : 'medium');
+    reasons.push(`Đang có ${sameEngineEnabled} tài khoản API Key cùng CLI "${engine.toUpperCase()}" — xoay vòng nhiều key cùng hãng dễ bị nghi lách hạn mức.`);
+  } else if (isOAuthSub && ['claude', 'codex', 'agy'].includes(engine)) {
+    elevate('medium');
+    reasons.push(`Tài khoản OAuth "${engine.toUpperCase()}" dùng 1 tài khoản duy nhất là bình thường, nhưng KHÔNG nên thêm tài khoản thứ 2 cùng hãng để xoay vòng tự động.`);
+  } else {
+    reasons.push(`1 tài khoản riêng cho CLI "${engine.toUpperCase()}" — an toàn khi xoay vòng chéo sang các phần mềm CLI hãng khác (Gemini ↔ Claude ↔ Codex ↔ OpenCode).`);
+  }
+
+  const meta = {
+    low: {
+      badge: '🟢 An toàn',
+      title: 'Rủi ro thấp — An toàn sử dụng',
+      recommendation: 'An toàn để xoay vòng chéo với các phần mềm CLI của hãng khác.'
+    },
+    medium: {
+      badge: '🟡 Lưu ý',
+      title: 'Rủi ro trung bình — Dùng có kiểm soát',
+      recommendation: 'Giữ tối đa 1 tài khoản cho hãng này; để tiết kiệm token hãy xoay vòng sang các CLI hãng khác hoặc External API.'
+    },
+    high: {
+      badge: '🔴 Nguy cơ BAN',
+      title: 'CẢNH BÁO NGUY CƠ BAN CAO — Xoay vòng nhiều tài khoản cùng hãng!',
+      recommendation: 'Khuyến nghị bấm "⏸️ Tạm ngưng" hoặc "🗑️ Xoá" tài khoản trùng hãng này để bảo vệ tài khoản chính khỏi bị khóa!'
+    }
+  }[level];
+
+  return {
+    level,
+    sameEngineCount: sameEngineEnabled,
+    ...meta,
+    reasons
+  };
+}
+
 function defaultVaultState() {
   return {
     version: 1,
@@ -127,6 +309,7 @@ function defaultVaultState() {
       strategy: 'round-robin', // round-robin | least-used | priority-failover
       cliOrder: ['gemini', 'claude', 'codex', 'agy', 'opencode'],
       cooldownMinutes: 30,
+      safeAntiBan: true,
       preferExternalApiOverLocal: false,
       fallbackToExternalApi: true,
       fallbackToLocalAi: true,
@@ -198,6 +381,7 @@ export class AiPoolManager {
     const apiProviders = this.vault.apiProviders.map((p) => {
       const plain = decryptSecret(p.apiKeyEnc);
       const cooldownMs = p.stats?.cooldownUntil ? Math.max(0, new Date(p.stats.cooldownUntil).getTime() - now) : 0;
+      const risk = assessApiProviderRisk(p, this.vault.apiProviders, this.vault.rotation);
       return {
         id: p.id,
         name: p.name,
@@ -213,6 +397,7 @@ export class AiPoolManager {
         dailyLimit: p.dailyLimit || 0,
         inCooldown: cooldownMs > 0,
         cooldownSecLeft: Math.ceil(cooldownMs / 1000),
+        risk,
         stats: p.stats || { requests: 0, success: 0, errors: 0, estTokens: 0 }
       };
     });
@@ -227,6 +412,7 @@ export class AiPoolManager {
           hasSessionFiles = fs.readdirSync(a.profileDir).length > 0;
         } catch {}
       }
+      const risk = assessCliAccountRisk(a, this.vault.cliAccounts, this.vault.rotation);
       return {
         id: a.id,
         label: a.label,
@@ -243,9 +429,14 @@ export class AiPoolManager {
         enabled: a.enabled !== false,
         inCooldown: cooldownMs > 0,
         cooldownSecLeft: Math.ceil(cooldownMs / 1000),
+        risk,
         stats: a.stats || { runs: 0, success: 0, rateLimits: 0, errors: 0 }
       };
     });
+
+    const highRiskCount =
+      apiProviders.filter((p) => p.enabled && p.risk?.level === 'high').length +
+      cliAccounts.filter((a) => a.enabled && a.risk?.level === 'high').length;
 
     return {
       presets: API_PROVIDER_PRESETS,
@@ -253,6 +444,7 @@ export class AiPoolManager {
       rotation: this.vault.rotation,
       apiProviders,
       cliAccounts,
+      highRiskCount,
       sharedApiCount: apiProviders.filter((p) => p.enabled && p.shareWithMesh && p.hasKey).length,
       activeApiCount: apiProviders.filter((p) => p.enabled && p.hasKey && !p.inCooldown).length,
       activeAccountCount: cliAccounts.filter((a) => a.enabled && !a.inCooldown).length,
@@ -389,6 +581,9 @@ export class AiPoolManager {
     }
     if (patch.cooldownMinutes && Number(patch.cooldownMinutes) >= 1) {
       r.cooldownMinutes = Math.min(1440, Math.round(Number(patch.cooldownMinutes)));
+    }
+    if (typeof patch.safeAntiBan === 'boolean') {
+      r.safeAntiBan = patch.safeAntiBan;
     }
     if (typeof patch.preferExternalApiOverLocal === 'boolean') {
       r.preferExternalApiOverLocal = patch.preferExternalApiOverLocal;
@@ -740,15 +935,22 @@ export class AiPoolManager {
       engineOrder = [requestedEngine];
     }
 
-    // For each engine in rotation order, enumerate its active accounts (rotated), else fall back to default profile
+    // For each engine in rotation order:
+    // In Safe Anti-Ban mode, pick AT MOST 1 primary account per CLI engine to avoid same-vendor multi-account BAN!
+    // (When user explicitly disables safeAntiBan, all enabled accounts of that engine are included in rotation.)
+    const safeAntiBan = this.vault.rotation.safeAntiBan !== false;
     for (const eng of engineOrder) {
       const usedAccIds = [];
       let picked = this.selectAccountForEngine(eng, usedAccIds);
       if (picked) {
-        while (picked) {
-          usedAccIds.push(picked.id);
+        if (safeAntiBan) {
           plan.push({ engine: eng, account: picked });
-          picked = this.selectAccountForEngine(eng, usedAccIds);
+        } else {
+          while (picked) {
+            usedAccIds.push(picked.id);
+            plan.push({ engine: eng, account: picked });
+            picked = this.selectAccountForEngine(eng, usedAccIds);
+          }
         }
       } else {
         plan.push({ engine: eng, account: null });
