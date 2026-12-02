@@ -94,8 +94,9 @@ function renderPending(pending) {
           }</span>
         </div>
         <form class="pending-actions" onsubmit="approvePairing(event, '${escapeHtml(r.reqId)}')">
-          <input id="approve-pw-${escapeHtml(r.reqId)}" type="text" placeholder="Mật khẩu của ${escapeHtml(r.fromNodeName)}" required />
-          <button type="submit" class="btn btn-primary btn-xs">✅ Xác nhận liên kết</button>
+          <input id="approve-pw-${escapeHtml(r.reqId)}" type="text" inputmode="numeric" placeholder="Mã số của ${escapeHtml(r.fromNodeName)}" required />
+          <button type="button" class="btn btn-secondary btn-xs" onclick="openPairKeypadModal('approve', { reqId: '${escapeHtml(r.reqId)}', fromNodeName: '${escapeHtml(r.fromNodeName)}' })">🔢 Phím số ảo</button>
+          <button type="submit" class="btn btn-primary btn-xs">✅ Xác nhận</button>
           <button type="button" class="btn btn-danger-xs" onclick="rejectPairing('${escapeHtml(r.reqId)}')">❌ Từ chối</button>
         </form>
       </div>`
@@ -138,6 +139,9 @@ function renderDiscovered(discovered) {
       (d) => {
         const ep = d.endpointUrl || `http://${d.lanIp}:${d.httpPort}`;
         const srcBadge = d.source === 'remote-domain' ? '🌐 Domain' : '🏠 LAN';
+        const safeId = escapeHtml(d.nodeId).replace(/'/g, "\\'");
+        const safeName = escapeHtml(d.nodeName).replace(/'/g, "\\'");
+        const safeEp = escapeHtml(ep).replace(/'/g, "\\'");
         return `
       <div class="node-item">
         <div class="node-top">
@@ -147,11 +151,10 @@ function renderDiscovered(discovered) {
         <div class="node-meta">
           Địa chỉ: <code>${escapeHtml(ep)}</code>${d.publicUrl && d.publicUrl !== ep ? `<br/>Domain: <code>${escapeHtml(d.publicUrl)}</code>` : ''}
         </div>
-        <form class="pair-inline-form" onsubmit="initiatePairing(event, '${escapeHtml(d.nodeId)}', '${escapeHtml(d.nodeName)}', '${escapeHtml(ep)}')">
-          <input id="pair-pw-${escapeHtml(d.nodeId)}" type="text" placeholder="Nhập mật khẩu máy ${escapeHtml(d.nodeName)}..." required />
-          <button type="submit" class="btn btn-primary btn-xs">🔗 Kết nối</button>
-          <button type="button" class="btn btn-danger-xs" onclick="blockPeer('${escapeHtml(d.nodeId)}', '${escapeHtml(d.nodeName)}')">🚫 Ẩn</button>
-        </form>
+        <div class="btn-group mt-8">
+          <button type="button" class="btn btn-primary btn-xs" onclick="openPairKeypadModal('initiate', { targetNodeId: '${safeId}', targetNodeName: '${safeName}', targetUrl: '${safeEp}' })">🔢 Kết nối (Nhập mã)</button>
+          <button type="button" class="btn btn-danger-xs" onclick="blockPeer('${safeId}', '${safeName}')">🚫 Ẩn</button>
+        </div>
       </div>`;
       }
     )
@@ -268,9 +271,9 @@ function renderAll() {
     }
   }
 
-  // Pairing password & inbox path
+  // Pairing password (masked by default — click to reveal!) & inbox path
   if (meshData.pairPassword) {
-    document.getElementById('pair-password-display').textContent = meshData.pairPassword;
+    renderPairPasswordDisplay();
   }
   if (meshData.inboxDir) {
     document.getElementById('inbox-dir-display').textContent = meshData.inboxDir;
@@ -648,6 +651,10 @@ function renderAll() {
   renderAiPool();
   renderWatchdog();
   renderAiMatrix(meshData.liveMatrix);
+  renderQuickChat();
+  renderWorklog();
+  renderStorageSettings();
+  syncSidebarModulesFromServer(meshData.sidebarModules);
 }
 
 function updateProjectDropdown() {
