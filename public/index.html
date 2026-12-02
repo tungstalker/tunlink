@@ -1438,6 +1438,7 @@
                 <h2>🐕 Chế độ Watchdog Liên Máy (Tự kiểm tra &amp; Sửa lỗi cho nhau)</h2>
                 <div class="btn-group">
                   <span id="wd-status-pill" class="pill pill-ok">🟢 Đang giám sát</span>
+                  <button type="button" id="btn-wd-mobile-update" class="btn btn-secondary btn-xs">📲 Cập nhật Android</button>
                   <button type="button" id="btn-wd-scan" class="btn btn-primary btn-xs">🩺 Quét &amp; Cứu hộ ngay</button>
                 </div>
               </div>
@@ -1465,6 +1466,16 @@
                     <input type="checkbox" id="wd-auto-wol" />
                     <span>⚡ Tự gửi Wake-on-LAN nếu máy kia mất kết nối</span>
                   </label>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="wd-auto-mobile" checked />
+                    <span>📱 Tự kiểm tra &amp; cập nhật bản mới cho điện thoại Android</span>
+                  </label>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="chk-auto-model-switch" checked />
+                    <span>🎛️ AI tự đổi model phù hợp theo từng công việc</span>
+                  </label>
+                </div>
+                <div class="form-row">
                   <label>
                     <span>Chu kỳ kiểm tra (giây)</span>
                     <input id="wd-interval" type="number" min="15" max="600" value="45" />
@@ -1479,6 +1490,69 @@
                   <button type="submit" class="btn btn-accent btn-xs">💾 Lưu cấu hình Watchdog</button>
                 </div>
               </form>
+            </section>
+
+            <!-- AI Self-Evolve: Error/Friction Log -> AI Fix -> Test -> GitHub Publish -->
+            <section class="card mt-12">
+              <div class="card-head">
+                <h2>🧬 AI Tự Ghi Log Lỗi / Khó Chịu → Tự Sửa → Test → Publish GitHub</h2>
+                <span id="evolve-pill" class="pill pill-idle">0 sự cố mở</span>
+              </div>
+              <p class="muted small-text">
+                Hệ thống tự ghi lại lỗi Runtime/Frontend hoặc mọi điểm khó chịu bạn báo (qua Web hoặc lệnh <code>/bug</code> trên Telegram/Discord). AI sẽ <strong>tự định vị file, vá lỗi, chạy kiểm tra cú pháp &amp; test</strong> — nếu lỗi sẽ <strong>tự hoàn tác (Rollback)</strong>, nếu đạt sẽ <strong>nâng phiên bản &amp; Publish lên GitHub</strong> để toàn bộ máy khác tự cập nhật!
+              </p>
+
+              <form id="evolve-report-form" class="task-form mt-12">
+                <div class="form-row">
+                  <label>
+                    <span>Loại ghi nhận</span>
+                    <select id="evo-kind">
+                      <option value="friction">😣 Điểm khó chịu / UX cần cải thiện</option>
+                      <option value="error">🐞 Lỗi chức năng / Crash</option>
+                      <option value="performance">🐢 Chậm / Lag / Tối ưu</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Mô tả lỗi hoặc điều khó chịu</span>
+                    <input id="evo-title" type="text" placeholder="VD: Nút tải file ở tab X bấm không phản hồi / Muốn tự lưu lọc..." required />
+                  </label>
+                  <label>
+                    <span>File gợi ý (tuỳ chọn)</span>
+                    <input id="evo-file" type="text" placeholder="vd: public/app.js hoặc src/server.mjs" />
+                  </label>
+                </div>
+                <div class="form-footer">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="evo-run-immediately" />
+                    <span>⚡ Ghi Log xong cho AI tự sửa → Test → Publish ngay</span>
+                  </label>
+                  <button type="submit" class="btn btn-primary btn-xs">📝 Ghi Log Sự cố</button>
+                </div>
+              </form>
+
+              <details class="mt-8">
+                <summary class="muted clickable small-text">⚙️ Cấu hình Tự Sửa &amp; Tự Publish GitHub (Self-Evolve)</summary>
+                <form id="evolve-settings-form" class="task-form mt-8">
+                  <div style="display:flex;gap:14px;flex-wrap:wrap;">
+                    <label class="checkbox-inline"><input type="checkbox" id="evo-set-capture" checked /><span>📝 Tự bắt lỗi Runtime &amp; Frontend</span></label>
+                    <label class="checkbox-inline"><input type="checkbox" id="evo-set-autofix" /><span>⚡ Tự động chạy AI sửa khi phát sinh lỗi nặng</span></label>
+                    <label class="checkbox-inline"><input type="checkbox" id="evo-set-autopub" checked /><span>🚀 Tự Publish GitHub sau khi Test ĐẠT</span></label>
+                    <label class="checkbox-inline"><input type="checkbox" id="evo-set-bump" checked /><span>🏷️ Tự tăng số phiên bản (v5.1.x)</span></label>
+                  </div>
+                  <div class="form-row mt-8">
+                    <label>
+                      <span>Lệnh kiểm thử bổ sung (tuỳ chọn, chạy cùng <code>node --check</code>)</span>
+                      <input id="evo-set-cmd" type="text" placeholder="Để trống = tự kiểm tra cú pháp toàn bộ file sửa + server/app/chat" />
+                    </label>
+                    <label>
+                      <span>&nbsp;</span>
+                      <button type="submit" class="btn btn-accent btn-xs">💾 Lưu cấu hình Tự sửa</button>
+                    </label>
+                  </div>
+                </form>
+              </details>
+
+              <div id="evolve-issues-list" class="files-list mt-12"></div>
             </section>
 
             <section class="card mt-12">

@@ -661,6 +661,7 @@ function renderAll() {
   renderAiPool();
   renderCloudHub();
   renderEcosystemAndChatBridge();
+  renderSelfEvolve();
   renderWatchdog();
   renderAiMatrix(meshData.liveMatrix);
   renderQuickChat();
@@ -4004,6 +4005,8 @@ function renderWatchdog() {
   setCheck('wd-heal-self', s.autoHealSelf);
   setCheck('wd-heal-peers', s.autoHealPeers);
   setCheck('wd-auto-wol', s.autoWolOfflinePeers);
+  setCheck('wd-auto-mobile', s.autoUpdateMobile !== false);
+  setCheck('chk-auto-model-switch', meshData?.autoModelSwitch !== false);
 
   const intEl = document.getElementById('wd-interval');
   if (intEl && document.activeElement !== intEl) intEl.value = s.intervalSec || 45;
@@ -4129,6 +4132,7 @@ document.getElementById('wd-settings-form')?.addEventListener('submit', async (e
       autoHealSelf: document.getElementById('wd-heal-self').checked,
       autoHealPeers: document.getElementById('wd-heal-peers').checked,
       autoWolOfflinePeers: document.getElementById('wd-auto-wol').checked,
+      autoUpdateMobile: Boolean(document.getElementById('wd-auto-mobile')?.checked),
       intervalSec: Number(document.getElementById('wd-interval').value) || 45,
       maxTaskHungMin: Number(document.getElementById('wd-hung-min').value) || 15
     })
