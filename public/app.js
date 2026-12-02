@@ -5198,6 +5198,806 @@ document.getElementById('retention-settings-form')?.addEventListener('submit', a
   }
 });
 
+// =========================================================
+// CLOUD HUB: Google Drive, OneDrive, rclone, Device Backups & Channels
+// =========================================================
+let lastCloudHubFp = '';
+let cloudSelectedDriveId = '';
+let cloudCurrentPath = '';
+let pendingGmailLinkAccountId = '';
+
+function updateCloudChannelFormLabels() {
+  const kind = document.getElementById('cloud-ch-kind')?.value || 'github';
+  const secLbl = document.getElementById('cloud-ch-secret-label');
+  const secInp = document.getElementById('cloud-ch-secret');
+  const extLbl = document.getElementById('cloud-ch-extra-label');
+  const extInp = document.getElementById('cloud-ch-extra');
+  const extWrap = document.getElementById('cloud-ch-extra-wrap');
+  if (!secLbl || !secInp) return;
+
+  if (kind === 'github') {
+    secLbl.textContent = 'GitHub Personal Access Token (Mã hóa AES-256)';
+    secInp.placeholder = 'ghp_... / github_pat_...';
+    extLbl.textContent = 'Repo mặc định (owner/repo)';
+    extInp.placeholder = 'vd: tungstalker/TunLink';
+    extWrap?.classList.remove('hidden');
+  } else if (kind === 'telegram') {
+    secLbl.textContent = 'Telegram Bot Token (từ @BotFather)';
+    secInp.placeholder = '123456789:AAH...';
+    extLbl.textContent = 'Telegram Chat ID';
+    extInp.placeholder = 'vd: 123456789 hoặc -100...';
+    extWrap?.classList.remove('hidden');
+  } else if (kind === 'discord') {
+    secLbl.textContent = 'Discord Webhook URL (Mã hóa AES-256)';
+    secInp.placeholder = 'https://discord.com/api/webhooks/...';
+    extWrap?.classList.add('hidden');
+  } else {
+    secLbl.textContent = 'Webhook URL (n8n / Make / Zapier / Slack)';
+    secInp.placeholder = 'https://hooks.slack.com/... hoặc https://your-n8n/webhook/...';
+    extWrap?.classList.add('hidden');
+  }
+}
+
+document.getElementById('cloud-ch-kind')?.addEventListener('change', updateCloudChannelFormLabels);
+updateCloudChannelFormLabels();
+
+window.openCloudLinkForGmail = function (accountId, email) {
+  pendingGmailLinkAccountId = accountId || '';
+  switchWorkspaceTab('tab-cloud');
+  const emailInp = document.getElementById('cloud-google-email-hint');
+  if (emailInp && email) emailInp.value = email;
+  const details = document.getElementById('cloud-oauth-details');
+  if (details && !meshData?.cloudHub?.oauthApps?.google?.configured) {
+    details.open = true;
+  }
+  showToast(`☁️ Đã chọn Gmail ${email} — bấm "🟢 Đăng nhập Google Drive + Gmail" hoặc gắn ổ Google Drive Desktop!`);
+};
+
+function renderCloudHub() {
+  const hub = meshData?.cloudHub;
+  if (!hub) return;
+
+  // Update dynamic OAuth callback URIs for current origin
+  const origin = window.location.origin;
+  const gdCb = document.getElementById('cloud-google-callback-uri');
+  const odCb = document.getElementById('cloud-onedrive-callback-uri');
+  if (gdCb) gdCb.textContent = `${origin}/api/cloud/oauth/google/callback`;
+  if (odCb) odCb.textContent = `${origin}/api/cloud/oauth/onedrive/callback`;
+
+  const fp = JSON.stringify({
+    oauth: hub.oauthApps,
+    drives: hub.drives,
+    channels: hub.channels,
+    backupPolicy: hub.backupPolicy,
+    backups: hub.backups,
+    gmailAccounts: hub.gmailAccounts,
+    rclone: hub.rclone,
+    logLen: (hub.activityLog || []).length,
+    logHead: hub.activityLog?.[0]?.id || ''
+  });
+  if (fp === lastCloudHubFp) return;
+  lastCloudHubFp = fp;
+
+  // OAuth App badges
+  const gdBadge = document.getElementById('cloud-google-app-badge');
+  if (gdBadge) {
+    gdBadge.textContent = hub.oauthApps?.google?.configured ? `✅ Đã cấu hình (${hub.oauthApps.google.clientIdPreview})` : 'Chưa cấu hình';
+    gdBadge.className = `pill ${hub.oauthApps?.google?.configured ? 'pill-ok' : 'pill-idle'}`;
+  }
+  const odBadge = document.getElementById('cloud-onedrive-app-badge');
+  if (odBadge) {
+    odBadge.textContent = hub.oauthApps?.onedrive?.configured ? `✅ Đã cấu hình (${hub.oauthApps.onedrive.clientIdPreview})` : 'Chưa cấu hình';
+    odBadge.className = `pill ${hub.oauthApps?.onedrive?.configured ? 'pill-ok' : 'pill-idle'}`;
+  }
+
+  // Pills
+  const drives = hub.drives || [];
+  const activeDrives = drives.filter((d) => d.enabled && d.connected);
+  const drivesPill = document.getElementById('cloud-drives-pill');
+  if (drivesPill) {
+    drivesPill.textContent = `${activeDrives.length}/${drives.length} ổ Cloud sẵn sàng`;
+    drivesPill.className = `pill ${activeDrives.length > 0 ? 'pill-ok' : 'pill-idle'}`;
+  }
+
+  const chs = hub.channels || [];
+  const chPill = document.getElementById('cloud-channels-pill');
+  if (chPill) {
+    chPill.textContent = `${chs.filter((c) => c.enabled).length} kênh hoạt động`;
+    chPill.className = `pill ${chs.length > 0 ? 'pill-ok' : 'pill-idle'}`;
+  }
+
+  const bakPill = document.getElementById('cloud-backup-pill');
+  if (bakPill) {
+    const pol = hub.backupPolicy || {};
+    bakPill.textContent = pol.lastBackupAt
+      ? `✅ Gần nhất: ${new Date(pol.lastBackupAt).toLocaleString('vi-VN')}`
+      : 'Chưa sao lưu';
+    bakPill.className = `pill ${pol.lastBackupAt ? 'pill-ok' : 'pill-idle'}`;
+  }
+
+  // Backup policy inputs
+  const pol = hub.backupPolicy || {};
+  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el && document.activeElement !== el) el.value = v; };
+  setChk('cloud-pol-enabled', pol.enabled);
+  setVal('cloud-pol-hours', pol.intervalHours || 24);
+  setVal('cloud-pol-keep', pol.maxKeep || 10);
+  setChk('cloud-pol-cfg', pol.includeConfig !== false);
+  setChk('cloud-pol-ai', pol.includeAiVault !== false);
+  setChk('cloud-pol-cloud', pol.includeCloudVault !== false);
+  setChk('cloud-pol-wd', pol.includeWatchdog !== false);
+  setChk('cloud-pol-notes', pol.includeNotes !== false);
+
+  // Linked Gmail Accounts Bridge
+  const gmailBridge = document.getElementById('cloud-gmail-bridge');
+  const gmails = hub.gmailAccounts || [];
+  if (gmailBridge) {
+    if (gmails.length === 0) {
+      gmailBridge.classList.add('hidden');
+    } else {
+      gmailBridge.classList.remove('hidden');
+      gmailBridge.innerHTML = `
+        <div style="width:100%;">
+          <div class="small-text"><strong>📧 Tài khoản Gmail đã nhập ở mục AI Pool — bấm 1 chạm để mở khóa Google Drive + Gmail:</strong></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+            ${gmails.map((g) => `
+              <button type="button" class="btn btn-xs ${g.driveConnected ? 'btn-secondary' : 'btn-primary'}"
+                onclick="connectGoogleDriveForGmail('${escapeHtml(g.id)}', '${escapeHtml(g.email)}')">
+                ${g.driveConnected ? '🟢 Đã gắn Drive:' : '➕ Gắn Drive + Gmail:'} ${escapeHtml(g.email)}
+              </button>`).join('')}
+          </div>
+        </div>`;
+    }
+  }
+
+  // Drives list
+  const drivesList = document.getElementById('cloud-drives-list');
+  if (drivesList) {
+    if (drives.length === 0) {
+      drivesList.innerHTML = '<p class="muted small-text">Chưa có ổ Cloud nào. Bấm "🟢 Đăng nhập Google Drive + Gmail", "☁️ Đăng nhập OneDrive API" hoặc gắn thư mục Google Drive / OneDrive trên máy!</p>';
+    } else {
+      drivesList.innerHTML = drives.map((d) => {
+        const loc = d.kind === 'local-cloud' ? d.rootPath : (d.kind === 'rclone' ? d.rcloneRemote : (d.email || d.kind));
+        return `
+          <div class="file-item">
+            <div style="min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>${d.icon || '☁️'} ${escapeHtml(d.name)}</strong>
+                <span class="pill pill-blue">${escapeHtml(d.kind)}</span>
+                <span class="pill ${d.enabled && d.connected ? 'pill-ok' : 'pill-off'}">${d.enabled && d.connected ? '🟢 Sẵn sàng' : '⏸ Ngắt / Tắt'}</span>
+                ${d.allowAiReadWrite ? '<span class="pill pill-idle">🤖 AI Đọc/Ghi</span>' : '<span class="pill pill-off">🔒 Chặn AI</span>'}
+                ${d.useForBackup ? '<span class="pill pill-idle">🛡️ Ổ Backup</span>' : ''}
+                ${d.hasGmailScope ? '<span class="pill pill-ok">📧 +Gmail</span>' : ''}
+                ${d.autoDetected ? '<span class="pill pill-idle">✨ Tự nhận</span>' : ''}
+              </div>
+              <div class="proj-path"><code>${escapeHtml(loc)}</code> • Kho AI: <code>${escapeHtml(d.aiFolder || 'TunLink-AI-Space')}</code> • Đọc ${d.stats?.reads || 0} / Ghi ${d.stats?.writes || 0} / Backup ${d.stats?.backups || 0}</div>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-xs btn-accent" onclick="selectAndBrowseCloudDrive('${escapeHtml(d.id)}', '${escapeHtml(d.aiFolder || 'TunLink-AI-Space')}')">📂 Duyệt AI Space</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="toggleCloudDriveFlag('${escapeHtml(d.id)}', 'allowAiReadWrite', ${!d.allowAiReadWrite})">${d.allowAiReadWrite ? '🤖 Tắt AI' : '🤖 Bật AI'}</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="toggleCloudDriveFlag('${escapeHtml(d.id)}', 'useForBackup', ${!d.useForBackup})">${d.useForBackup ? '🛡️ Tắt Bak' : '🛡️ Bật Bak'}</button>
+              <button type="button" class="btn btn-danger-xs" onclick="deleteCloudDrive('${escapeHtml(d.id)}')">Xoá</button>
+            </div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  // Cloud Browser Drive dropdown
+  const browserSel = document.getElementById('cloud-browser-drive');
+  if (browserSel) {
+    const prev = browserSel.value || cloudSelectedDriveId;
+    browserSel.innerHTML = drives.length === 0
+      ? '<option value="">(Chưa có ổ Cloud)</option>'
+      : drives.map((d) => `<option value="${escapeHtml(d.id)}">${d.icon || '☁️'} ${escapeHtml(d.name)}</option>`).join('');
+    if (prev && drives.some((d) => d.id === prev)) {
+      browserSel.value = prev;
+      cloudSelectedDriveId = prev;
+    } else if (drives.length > 0) {
+      cloudSelectedDriveId = drives[0].id;
+      browserSel.value = cloudSelectedDriveId;
+    }
+  }
+
+  // Backups list
+  const bakEl = document.getElementById('cloud-backups-list');
+  if (bakEl) {
+    const baks = hub.backups || [];
+    if (baks.length === 0) {
+      bakEl.innerHTML = '<p class="muted small-text">Chưa có bản sao lưu thiết bị nào. Bấm "🛡️ Sao lưu lên Cloud ngay" để tạo bản dự phòng mã hóa AES-256 đầu tiên!</p>';
+    } else {
+      bakEl.innerHTML = baks.map((b) => {
+        const cloudBadges = (b.cloudCopies || []).map((c) =>
+          `<span class="pill ${c.ok ? 'pill-ok' : 'pill-err'}" title="${escapeHtml(c.error || c.remotePath || '')}">${c.ok ? '☁️' : '⚠️'} ${escapeHtml(c.driveName)}</span>`
+        ).join(' ');
+        const encTag = b.encryption === 'passphrase-scrypt-aes256gcm' ? '🔐 Passphrase AES-256' : '🔒 Vault Key AES-256';
+        return `
+          <div class="file-item">
+            <div style="min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>🛡️ ${escapeHtml(b.fileName)}</strong>
+                <span class="pill pill-blue">${formatBytes(b.sizeBytes || 0)}</span>
+                <span class="pill pill-idle">${encTag}</span>
+                ${cloudBadges}
+              </div>
+              <div class="proj-path">Máy: <strong>${escapeHtml(b.nodeName || '')}</strong> • ${new Date(b.createdAt).toLocaleString('vi-VN')} • Thành phần: <code>${escapeHtml((b.components || []).join(', '))}</code>${b.note ? ` • 📝 ${escapeHtml(b.note)}` : ''}</div>
+            </div>
+            <div class="btn-group">
+              <a class="btn btn-xs btn-secondary" href="/api/cloud/backup/download/${encodeURIComponent(b.id)}">⬇️ Tải .tlbak</a>
+              <button type="button" class="btn btn-xs btn-primary" onclick="restoreCloudBackup('${escapeHtml(b.id)}', '${escapeHtml(b.encryption)}')">♻️ Khôi phục / Sửa máy</button>
+            </div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  // Channels list
+  const chEl = document.getElementById('cloud-channels-list');
+  if (chEl) {
+    if (chs.length === 0) {
+      chEl.innerHTML = '<p class="muted small-text">Chưa có kênh liên kết nào. Thêm GitHub Token, Telegram, Discord, Webhook ở trên hoặc đăng nhập Google Drive + Gmail để tự kích hoạt kênh Gmail!</p>';
+    } else {
+      const iconMap = { github: '🐙', gmail: '📧', telegram: '✈️', discord: '💬', webhook: '🌐' };
+      chEl.innerHTML = chs.map((c) => `
+        <div class="file-item">
+          <div style="min-width:0;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <strong>${iconMap[c.kind] || '🔗'} ${escapeHtml(c.name)}</strong>
+              <span class="pill pill-blue">${escapeHtml(c.kind.toUpperCase())}</span>
+              <span class="pill ${c.enabled ? 'pill-ok' : 'pill-off'}">${c.enabled ? '🟢 Hoạt động' : '⏸ Tắt'}</span>
+              ${c.allowAiUse ? '<span class="pill pill-idle">🤖 AI dùng</span>' : ''}
+              ${c.notifyBackup ? '<span class="pill pill-idle">🛡️ Báo Backup</span>' : ''}
+              ${c.notifyWatchdog ? '<span class="pill pill-idle">🐕 Báo Watchdog</span>' : ''}
+            </div>
+            <div class="proj-path">${c.config?.username ? `User: <code>${escapeHtml(c.config.username)}</code> • ` : ''}${c.config?.defaultRepo ? `Repo: <code>${escapeHtml(c.config.defaultRepo)}</code> • ` : ''}${c.config?.email ? `Email: <code>${escapeHtml(c.config.email)}</code> • ` : ''}${c.config?.chatId ? `ChatID: <code>${escapeHtml(c.config.chatId)}</code> • ` : ''}${c.config?.hostPreview ? `Host: <code>${escapeHtml(c.config.hostPreview)}</code> • ` : ''}Đã gọi ${c.stats?.calls || 0} lần${c.stats?.lastError ? ` • <span style="color:#f87171;">⚠️ ${escapeHtml(c.stats.lastError)}</span>` : ''}</div>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-xs btn-secondary" onclick="testCloudChannel('${escapeHtml(c.id)}')">🧪 Test</button>
+            ${c.kind === 'github' ? `<button type="button" class="btn btn-xs btn-accent" onclick="inspectGitHubRepos('${escapeHtml(c.id)}')">📦 Repos</button>` : ''}
+            ${c.kind === 'gmail' ? `<button type="button" class="btn btn-xs btn-accent" onclick="inspectGmailInbox('${escapeHtml(c.id)}')">📧 Hộp thư</button>` : ''}
+            <button type="button" class="btn btn-danger-xs" onclick="deleteCloudChannel('${escapeHtml(c.id)}')">Xoá</button>
+          </div>
+        </div>`).join('');
+    }
+  }
+
+  // Activity Log
+  const logEl = document.getElementById('cloud-activity-list');
+  if (logEl) {
+    const logs = hub.activityLog || [];
+    if (logs.length === 0) {
+      logEl.innerHTML = '<p class="muted small-text">Chưa có hoạt động Cloud / Backup nào.</p>';
+    } else {
+      logEl.innerHTML = logs.slice(0, 20).map((l) => `
+        <div class="file-item">
+          <div>
+            <strong>${l.status === 'ok' ? '✅' : 'ℹ️'} ${escapeHtml(l.target || l.kind || '')}</strong>
+            <div class="proj-path">${escapeHtml(l.message || '')}</div>
+          </div>
+          <span class="muted small-text">${new Date(l.at).toLocaleTimeString('vi-VN')}</span>
+        </div>`).join('');
+    }
+  }
+}
+
+async function startCloudOAuth(provider, { emailHint = '', linkedAccountId = '' } = {}) {
+  const scopesMode = document.getElementById('cloud-google-scope-mode')?.value || 'drive-and-gmail';
+  const res = await fetch(`/api/cloud/oauth/${provider}/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      emailHint: emailHint || document.getElementById('cloud-google-email-hint')?.value.trim() || '',
+      scopesMode,
+      linkedAccountId: linkedAccountId || pendingGmailLinkAccountId || ''
+    })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    const details = document.getElementById('cloud-oauth-details');
+    if (details) details.open = true;
+    showToast(`⚠️ ${data.error || 'Chưa cấu hình OAuth App'}`);
+    return;
+  }
+  window.open(data.authUrl, 'tunlink_cloud_oauth', 'width=560,height=720');
+  showToast('🌐 Đã mở cửa sổ đăng nhập OAuth2 — hoàn tất cấp quyền xong TunLink sẽ tự cập nhật!');
+}
+
+window.connectGoogleDriveForGmail = function (accountId, email) {
+  pendingGmailLinkAccountId = accountId || '';
+  startCloudOAuth('google', { emailHint: email, linkedAccountId: accountId });
+};
+
+window.addEventListener('message', (ev) => {
+  if (ev?.data?.type === 'tunlink-cloud-connected') {
+    lastCloudHubFp = '';
+    showToast('✅ Đã kết nối ổ Cloud OAuth2 thành công!');
+    fetchMesh();
+  }
+});
+
+document.getElementById('btn-cloud-connect-google')?.addEventListener('click', () => startCloudOAuth('google'));
+document.getElementById('btn-cloud-connect-onedrive')?.addEventListener('click', () => startCloudOAuth('onedrive'));
+document.getElementById('btn-cloud-refresh')?.addEventListener('click', async () => {
+  const res = await fetch('/api/cloud/state?refresh=1');
+  if (res.ok && meshData) {
+    meshData.cloudHub = await res.json();
+    lastCloudHubFp = '';
+    renderCloudHub();
+    showToast('🔄 Đã quét lại ổ Cloud & rclone!');
+  }
+});
+
+document.getElementById('btn-cloud-rclone-install')?.addEventListener('click', async () => {
+  const res = await fetch('/api/cloud/rclone/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'install' })
+  });
+  const data = await res.json();
+  showToast(data.ok ? `⬇️ ${data.message}` : `⚠️ ${data.error}`);
+});
+
+document.getElementById('btn-cloud-rclone-auth')?.addEventListener('click', async () => {
+  const name = prompt('Đặt tên remote rclone (vd: gdrive hoặc onedrive):', 'gdrive');
+  if (!name) return;
+  const type = prompt('Loại Cloud rclone (drive = Google Drive, onedrive = OneDrive, dropbox, mega, s3):', 'drive');
+  if (!type) return;
+  const res = await fetch('/api/cloud/rclone/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'quick-create', remoteName: name, remoteType: type })
+  });
+  const data = await res.json();
+  showToast(data.ok ? `🔗 ${data.message}` : `⚠️ ${data.error}`);
+});
+
+document.getElementById('cloud-google-oauth-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const res = await fetch('/api/cloud/oauth-app', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'google',
+      clientId: document.getElementById('cloud-google-client-id')?.value.trim(),
+      clientSecret: document.getElementById('cloud-google-client-secret')?.value.trim()
+    })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.cloudHub = data.cloudHub;
+    lastCloudHubFp = '';
+    renderCloudHub();
+    document.getElementById('cloud-google-client-secret').value = '';
+    showToast('✅ Đã lưu Google OAuth App mã hóa AES-256! Giờ bấm "🟢 Đăng nhập Google Drive + Gmail".');
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+});
+
+document.getElementById('cloud-onedrive-oauth-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const res = await fetch('/api/cloud/oauth-app', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'onedrive',
+      clientId: document.getElementById('cloud-onedrive-client-id')?.value.trim(),
+      clientSecret: document.getElementById('cloud-onedrive-client-secret')?.value.trim(),
+      tenant: document.getElementById('cloud-onedrive-tenant')?.value.trim() || 'common'
+    })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.cloudHub = data.cloudHub;
+    lastCloudHubFp = '';
+    renderCloudHub();
+    document.getElementById('cloud-onedrive-client-secret').value = '';
+    showToast('✅ Đã lưu OneDrive OAuth App! Giờ bấm "☁️ Đăng nhập OneDrive API".');
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+});
+
+document.getElementById('cloud-add-drive-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const kind = document.getElementById('cloud-drive-kind').value;
+  const name = document.getElementById('cloud-drive-name').value.trim();
+  const target = document.getElementById('cloud-drive-target').value.trim();
+  const body = {
+    kind,
+    name,
+    allowAiReadWrite: Boolean(document.getElementById('cloud-drive-ai').checked),
+    useForBackup: Boolean(document.getElementById('cloud-drive-bak').checked)
+  };
+  if (kind === 'local-cloud') body.rootPath = target;
+  else body.rcloneRemote = target;
+
+  const res = await fetch('/api/cloud/drives', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.cloudHub = data.cloudHub;
+    lastCloudHubFp = '';
+    renderCloudHub();
+    e.target.reset();
+    showToast(`✅ Đã gắn ổ Cloud "${name}"!`);
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+});
+
+window.toggleCloudDriveFlag = async function (driveId, field, value) {
+  const res = await fetch('/api/cloud/drives', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: driveId, [field]: value })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.cloudHub = data.cloudHub;
+    lastCloudHubFp = '';
+    renderCloudHub();
+    showToast('✅ Đã cập nhật quyền ổ Cloud!');
+  }
+};
+
+window.deleteCloudDrive = async function (driveId) {
+  if (!confirm('Gỡ ổ Cloud này khỏi TunLink? (Không xóa file thật trên Google Drive/OneDrive)')) return;
+  const res = await fetch(`/api/cloud/drives/${encodeURIComponent(driveId)}`, { method: 'DELETE' });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.cloudHub = data.cloudHub;
+    lastCloudHubFp = '';
+    renderCloudHub();
+    showToast('🗑️ Đã gỡ ổ Cloud.');
+  }
+};
+
+async function browseCloudCurrent(driveIdOverride = '', pathOverride = null) {
+  const driveId = driveIdOverride || document.getElementById('cloud-browser-drive')?.value || cloudSelectedDriveId;
+  if (!driveId) {
+    showToast('⚠️ Hãy chọn hoặc gắn ít nhất 1 ổ Cloud trước.');
+    return;
+  }
+  cloudSelectedDriveId = driveId;
+  const pathInp = document.getElementById('cloud-browser-path');
+  const folder = pathOverride !== null ? pathOverride : (pathInp?.value.trim() || '');
+  cloudCurrentPath = folder;
+  if (pathInp) pathInp.value = folder;
+
+  const listEl = document.getElementById('cloud-browser-list');
+  if (listEl) listEl.innerHTML = '<p class="muted small-text">⏳ Đang tải danh sách file trên Cloud...</p>';
+
+  const res = await fetch(`/api/cloud/browse?driveId=${encodeURIComponent(driveId)}&path=${encodeURIComponent(folder)}`);
+  const data = await res.json();
+  if (!res.ok) {
+    if (listEl) listEl.innerHTML = `<p class="small-text" style="color:#f87171;">❌ ${escapeHtml(data.error || 'Không mở được thư mục Cloud')}</p>`;
+    return;
+  }
+
+  const entries = data.entries || [];
+  if (entries.length === 0) {
+    listEl.innerHTML = `<p class="muted small-text">Thư mục <code>/${escapeHtml(data.currentPath || '')}</code> đang trống. Bạn hoặc AI có thể ghi file vào đây ngay!</p>`;
+    return;
+  }
+
+  listEl.innerHTML = entries.map((ent) => `
+    <div class="file-item">
+      <div style="min-width:0;">
+        <strong>${ent.isDirectory ? '📁' : '📄'} ${escapeHtml(ent.name)}</strong>
+        <div class="proj-path"><code>${escapeHtml(ent.path)}</code>${ent.isDirectory ? ' • Thư mục' : ` • ${formatBytes(ent.size || 0)}`}${ent.modifiedAt ? ` • ${new Date(ent.modifiedAt).toLocaleString('vi-VN')}` : ''}</div>
+      </div>
+      <div class="btn-group">
+        ${ent.isDirectory
+          ? `<button type="button" class="btn btn-xs btn-secondary" onclick="selectAndBrowseCloudDrive('${escapeHtml(driveId)}', '${escapeHtml(ent.path)}')">📂 Mở</button>`
+          : `<button type="button" class="btn btn-xs btn-secondary" onclick="readCloudFileToEditor('${escapeHtml(driveId)}', '${escapeHtml(ent.path)}', '${escapeHtml(ent.id || '')}')">👁️ Đọc / Sửa</button>`}
+        ${ent.webViewLink ? `<a class="btn btn-xs btn-ghost" href="${escapeHtml(ent.webViewLink)}" target="_blank" rel="noopener">🌐 Web</a>` : ''}
+        <button type="button" class="btn btn-danger-xs" onclick="deleteCloudFileEntry('${escapeHtml(driveId)}', '${escapeHtml(ent.path)}', '${escapeHtml(ent.id || '')}')">Xoá</button>
+      </div>
+    </div>`).join('');
+}
+
+window.selectAndBrowseCloudDrive = function (driveId, folderPath = '') {
+  const sel = document.getElementById('cloud-browser-drive');
+  if (sel) sel.value = driveId;
+  browseCloudCurrent(driveId, folderPath);
+};
+
+window.readCloudFileToEditor = async function (driveId, relPath, fileId) {
+  const res = await fetch('/api/cloud/read', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ driveId, path: relPath, fileId })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  const pInp = document.getElementById('cloud-write-path');
+  const cInp = document.getElementById('cloud-write-content');
+  if (pInp) pInp.value = relPath;
+  if (cInp) cInp.value = data.content || '';
+  pInp?.closest('details')?.setAttribute('open', 'open');
+  showToast(`📄 Đã tải "${data.name}" vào trình xem/sửa bên dưới!`);
+};
+
+window.deleteCloudFileEntry = async function (driveId, relPath, fileId) {
+  if (!confirm(`Xóa "${relPath}" trên ổ Cloud?`)) return;
+  const res = await fetch('/api/cloud/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ driveId, path: relPath, fileId })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    showToast(`🗑️ Đã xóa ${relPath}`);
+    browseCloudCurrent(driveId, cloudCurrentPath);
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+};
+
+document.getElementById('btn-cloud-browse')?.addEventListener('click', () => browseCloudCurrent());
+document.getElementById('btn-cloud-jump-ai')?.addEventListener('click', () => {
+  const d = (meshData?.cloudHub?.drives || []).find((x) => x.id === document.getElementById('cloud-browser-drive')?.value);
+  browseCloudCurrent('', d?.aiFolder || 'TunLink-AI-Space');
+});
+document.getElementById('btn-cloud-jump-bak')?.addEventListener('click', () => {
+  const d = (meshData?.cloudHub?.drives || []).find((x) => x.id === document.getElementById('cloud-browser-drive')?.value);
+  browseCloudCurrent('', d?.backupFolder || 'TunLink-Backups');
+});
+document.getElementById('btn-cloud-up')?.addEventListener('click', () => {
+  const cur = (document.getElementById('cloud-browser-path')?.value || '').trim().replace(/\/+$/, '');
+  const parent = cur.includes('/') ? cur.slice(0, cur.lastIndexOf('/')) : '';
+  browseCloudCurrent('', parent);
+});
+document.getElementById('btn-cloud-mkdir')?.addEventListener('click', async () => {
+  const driveId = document.getElementById('cloud-browser-drive')?.value;
+  if (!driveId) return showToast('⚠️ Chọn ổ Cloud trước.');
+  const name = prompt('Tên thư mục mới trên Cloud:');
+  if (!name) return;
+  const cur = (document.getElementById('cloud-browser-path')?.value || '').trim();
+  const full = cur ? `${cur}/${name}` : name;
+  const res = await fetch('/api/cloud/mkdir', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ driveId, path: full })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    showToast(`📁 Đã tạo thư mục ${full}`);
+    browseCloudCurrent(driveId, cur);
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+});
+
+document.getElementById('cloud-write-file-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const driveId = document.getElementById('cloud-browser-drive')?.value;
+  if (!driveId) return showToast('⚠️ Hãy chọn ổ Cloud trước.');
+  const relPath = document.getElementById('cloud-write-path').value.trim();
+  const content = document.getElementById('cloud-write-content').value;
+  const res = await fetch('/api/cloud/write', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ driveId, path: relPath, content })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    showToast(`✅ Đã ghi "${relPath}" lên Cloud (${formatBytes(data.size || 0)})!`);
+    browseCloudCurrent(driveId, cloudCurrentPath);
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+});
+
+// Device Backup & Restore
+document.getElementById('cloud-backup-now-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById('btn-cloud-backup-now');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/cloud/backup/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        note: document.getElementById('cloud-bak-note')?.value.trim() || '',
+        passphrase: document.getElementById('cloud-bak-pass')?.value || ''
+      })
+    });
+    const data = await res.json();
+    if (res.ok) {
+      if (meshData) meshData.cloudHub = data.cloudHub;
+      lastCloudHubFp = '';
+      renderCloudHub();
+      document.getElementById('cloud-bak-note').value = '';
+      const okClouds = (data.backup?.cloudCopies || []).filter((c) => c.ok).length;
+      showToast(`🛡️ Đã sao lưu thiết bị & đẩy lên ${okClouds} ổ Cloud thành công!`);
+    } else {
+      showToast(`❌ ${data.error}`);
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+document.getElementById('cloud-backup-policy-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const payload = {
+    enabled: Boolean(document.getElementById('cloud-pol-enabled')?.checked),
+    intervalHours: Number(document.getElementById('cloud-pol-hours')?.value || 24),
+    maxKeep: Number(document.getElementById('cloud-pol-keep')?.value || 10),
+    includeConfig: Boolean(document.getElementById('cloud-pol-cfg')?.checked),
+    includeAiVault: Boolean(document.getElementById('cloud-pol-ai')?.checked),
+    includeCloudVault: Boolean(document.getElementById('cloud-pol-cloud')?.checked),
+    includeWatchdog: Boolean(document.getElementById('cloud-pol-wd')?.checked),
+    includeNotes: Boolean(document.getElementById('cloud-pol-notes')?.checked)
+  };
+  const pass = document.getElementById('cloud-pol-pass')?.value || '';
+  if (pass.trim()) payload.passphrase = pass.trim();
+
+  const res = await fetch('/api/cloud/backup/policy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.cloudHub = data.cloudHub;
+    lastCloudHubFp = '';
+    renderCloudHub();
+    document.getElementById('cloud-pol-pass').value = '';
+    showToast('✅ Đã lưu chính sách tự động sao lưu thiết bị!');
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+});
+
+window.restoreCloudBackup = async function (backupId, encryption) {
+  let passphrase = '';
+  if (encryption === 'passphrase-scrypt-aes256gcm') {
+    passphrase = prompt('Nhập Mật khẩu khôi phục (Passphrase) của bản backup này (để trống nếu trùng passphrase đã lưu):', '') || '';
+  }
+  const previewRes = await fetch('/api/cloud/backup/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ backupId, passphrase, dryRun: true })
+  });
+  const preview = await previewRes.json();
+  if (!previewRes.ok) return showToast(`❌ ${preview.error}`);
+
+  const ok = confirm(
+    `♻️ XÁC NHẬN KHÔI PHỤC / SỬA THIẾT BỊ\n\n` +
+    `• Máy gốc: ${preview.device?.nodeName || 'Unknown'} (${preview.device?.platform || ''})\n` +
+    `• Thời điểm backup: ${new Date(preview.createdAt).toLocaleString('vi-VN')}\n` +
+    `• Gồm ${preview.availableFiles.length} file: ${preview.availableFiles.join(', ')}\n\n` +
+    `TunLink sẽ tự tạo 1 bản sao dự phòng an toàn trước khi khôi phục. Tiếp tục?`
+  );
+  if (!ok) return;
+
+  const res = await fetch('/api/cloud/backup/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ backupId, passphrase, dryRun: false })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    showToast(`✅ ${data.message}`);
+    fetchMesh();
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+};
+
+// Channels CRUD & Inspectors
+document.getElementById('cloud-channel-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const kind = document.getElementById('cloud-ch-kind').value;
+  const secretVal = document.getElementById('cloud-ch-secret').value.trim();
+  const extraVal = document.getElementById('cloud-ch-extra')?.value.trim() || '';
+  const body = {
+    kind,
+    name: document.getElementById('cloud-ch-name').value.trim(),
+    allowAiUse: Boolean(document.getElementById('cloud-ch-ai').checked),
+    notifyBackup: Boolean(document.getElementById('cloud-ch-notify-bak').checked),
+    notifyWatchdog: Boolean(document.getElementById('cloud-ch-notify-wd').checked)
+  };
+  if (kind === 'discord' || kind === 'webhook') body.webhookUrl = secretVal;
+  else body.secret = secretVal;
+  if (kind === 'github') body.defaultRepo = extraVal;
+  if (kind === 'telegram') body.chatId = extraVal;
+
+  const res = await fetch('/api/cloud/channels', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.cloudHub = data.cloudHub;
+    lastCloudHubFp = '';
+    renderCloudHub();
+    e.target.reset();
+    updateCloudChannelFormLabels();
+    showToast(`✅ Đã lưu kênh ${kind.toUpperCase()} mã hóa AES-256!`);
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+});
+
+window.testCloudChannel = async function (id) {
+  showToast('🧪 Đang kiểm tra kết nối kênh...');
+  const res = await fetch(`/api/cloud/channels/${encodeURIComponent(id)}/test`, { method: 'POST' });
+  const data = await res.json();
+  if (meshData && data.cloudHub) {
+    meshData.cloudHub = data.cloudHub;
+    lastCloudHubFp = '';
+    renderCloudHub();
+  }
+  if (res.ok) {
+    showToast(`✅ Kênh hoạt động tốt! ${data.result?.login ? `(GitHub: ${data.result.login})` : ''}`);
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+};
+
+window.deleteCloudChannel = async function (id) {
+  if (!confirm('Xóa kênh liên kết này?')) return;
+  const res = await fetch(`/api/cloud/channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.cloudHub = data.cloudHub;
+    lastCloudHubFp = '';
+    renderCloudHub();
+    showToast('🗑️ Đã xóa kênh.');
+  }
+};
+
+window.inspectGitHubRepos = async function (channelId) {
+  const box = document.getElementById('cloud-channel-inspector');
+  if (!box) return;
+  box.classList.remove('hidden');
+  box.innerHTML = '<p class="muted small-text">⏳ Đang tải danh sách GitHub Repositories...</p>';
+  const res = await fetch(`/api/cloud/github/repos?channelId=${encodeURIComponent(channelId)}`);
+  const data = await res.json();
+  if (!res.ok) {
+    box.innerHTML = `<p class="small-text" style="color:#f87171;">❌ ${escapeHtml(data.error)}</p>`;
+    return;
+  }
+  box.innerHTML = `<div class="small-text" style="margin-bottom:6px;"><strong>🐙 GitHub Repositories (${(data.repos || []).length}):</strong></div>` +
+    (data.repos || []).slice(0, 12).map((r) => `
+      <div class="file-item">
+        <div>
+          <strong>${r.private ? '🔒' : '🌐'} ${escapeHtml(r.fullName)}</strong>
+          <div class="proj-path">${escapeHtml(r.description || 'Không có mô tả')} • Branch: <code>${escapeHtml(r.defaultBranch)}</code></div>
+        </div>
+        <a class="btn btn-xs btn-ghost" href="${escapeHtml(r.url)}" target="_blank" rel="noopener">Mở GitHub</a>
+      </div>`).join('');
+};
+
+window.inspectGmailInbox = async function (channelId) {
+  const box = document.getElementById('cloud-channel-inspector');
+  if (!box) return;
+  box.classList.remove('hidden');
+  box.innerHTML = '<p class="muted small-text">⏳ Đang tải 10 email Gmail gần nhất...</p>';
+  const res = await fetch(`/api/cloud/gmail/messages?channelId=${encodeURIComponent(channelId)}&max=10`);
+  const data = await res.json();
+  if (!res.ok) {
+    box.innerHTML = `<p class="small-text" style="color:#f87171;">❌ ${escapeHtml(data.error)}</p>`;
+    return;
+  }
+  box.innerHTML = `<div class="small-text" style="margin-bottom:6px;"><strong>📧 Gmail (${escapeHtml(data.email || '')}) — 10 thư gần nhất:</strong></div>` +
+    (data.messages || []).map((m) => `
+      <div class="file-item">
+        <div>
+          <strong>${escapeHtml(m.subject)}</strong>
+          <div class="proj-path">${escapeHtml(m.from)} • ${escapeHtml(m.snippet || '').slice(0, 140)}</div>
+        </div>
+      </div>`).join('');
+};
+
 // Initialize modular sidebar & enforce clean initial tab isolation (without altering mobile view mode)
 initModularRightSidebar();
 document.querySelectorAll('#col-main > .tab-pane, #col-main > .tab-panel').forEach((p) => {
