@@ -1500,6 +1500,7 @@ async function handleRequest(req, res) {
       '/api/ai-pool/providers',
       '/api/ai-pool/accounts',
       '/api/ai-pool/rotation',
+      '/api/ai-pool/reorder',
       '/api/ai-pool/reset-cooldown',
       '/api/watchdog/status',
       '/api/watchdog/settings',
@@ -1836,12 +1837,39 @@ async function handleRequest(req, res) {
       }
       if (req.method === 'POST' && pathname.startsWith('/api/ai-pool/accounts/') && pathname.endsWith('/login')) {
         const id = decodeURIComponent(pathname.slice('/api/ai-pool/accounts/'.length, -'/login'.length));
+        const body = await readJsonBody(req).catch(() => ({}));
         try {
-          const out = aiPool.launchCliAccountLogin(id);
+          const out = aiPool.autoSetupCliAccount(id, { targetEngine: body.targetEngine || '' });
           return sendJson(res, 200, { ...out, aiPool: aiPool.getPublicState() });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
         }
+      }
+      if (req.method === 'POST' && pathname.startsWith('/api/ai-pool/accounts/') && pathname.endsWith('/auto-setup')) {
+        const id = decodeURIComponent(pathname.slice('/api/ai-pool/accounts/'.length, -'/auto-setup'.length));
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const out = aiPool.autoSetupCliAccount(id, { targetEngine: body.targetEngine || '' });
+          return sendJson(res, 200, { ...out, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname.startsWith('/api/ai-pool/accounts/') && pathname.endsWith('/credentials')) {
+        if (!webCtx.isLocal) {
+          return sendJson(res, 403, { error: 'Chỉ cho phép truy xuất thông tin đăng nhập cục bộ trên localhost của máy này.' });
+        }
+        const id = decodeURIComponent(pathname.slice('/api/ai-pool/accounts/'.length, -'/credentials'.length));
+        try {
+          return sendJson(res, 200, { ok: true, credentials: aiPool.getDecryptedAccountForLocalSetup(id) });
+        } catch (err) {
+          return sendJson(res, 404, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-pool/reorder') {
+        const body = await readJsonBody(req);
+        const state = aiPool.reorderItems({ kind: body.kind, order: body.order });
+        return sendJson(res, 200, { ok: true, aiPool: state });
       }
       if (req.method === 'POST' && pathname === '/api/ai-pool/rotation') {
         const body = await readJsonBody(req);

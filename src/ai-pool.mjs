@@ -404,6 +404,8 @@ export class AiPoolManager {
 
     const cliAccounts = this.vault.cliAccounts.map((a) => {
       const plain = decryptSecret(a.apiKeyEnc);
+      const hasPassword = Boolean(decryptSecret(a.accountPasswordEnc));
+      const hasTwoFa = Boolean(decryptSecret(a.twoFaNoteEnc));
       const cooldownMs = a.stats?.cooldownUntil ? Math.max(0, new Date(a.stats.cooldownUntil).getTime() - now) : 0;
       const profileExists = Boolean(a.profileDir && fs.existsSync(a.profileDir));
       let hasSessionFiles = false;
@@ -418,6 +420,8 @@ export class AiPoolManager {
         label: a.label,
         engine: a.engine,
         accountEmail: a.accountEmail || '',
+        hasPassword,
+        hasTwoFa,
         authMode: a.authMode || 'profile-dir',
         hasApiKey: Boolean(plain),
         keyPreview: maskSecret(plain),
@@ -425,6 +429,7 @@ export class AiPoolManager {
         modelOverride: a.modelOverride || '',
         profileDir: a.profileDir || '',
         hasSessionFiles,
+        autoSetupDone: Boolean(a.autoSetupDone),
         priority: a.priority ?? 10,
         enabled: a.enabled !== false,
         inCooldown: cooldownMs > 0,
@@ -525,7 +530,7 @@ export class AiPoolManager {
   // =========================================================
   upsertCliAccount(payload) {
     const engine = String(payload.engine || 'gemini').toLowerCase();
-    if (!SUPPORTED_CLI_ENGINES.includes(engine)) {
+    if (engine !== 'all' && !SUPPORTED_CLI_ENGINES.includes(engine)) {
       throw new Error(`CLI không hỗ trợ: ${engine}`);
     }
     const id = payload.id || `acc-${crypto.randomBytes(4).toString('hex')}`;
@@ -533,21 +538,31 @@ export class AiPoolManager {
 
     const profileDir = existing?.profileDir || path.join(CLI_PROFILES_DIR, `${engine}-${id}`);
     fs.mkdirSync(profileDir, { recursive: true });
+    fs.mkdirSync(path.join(profileDir, 'browser-profile'), { recursive: true });
 
     const rawKey = typeof payload.apiKey === 'string' ? payload.apiKey.trim() : '';
     const apiKeyEnc = rawKey ? encryptSecret(rawKey) : (existing?.apiKeyEnc || '');
 
+    const rawPass = typeof payload.accountPassword === 'string' ? payload.accountPassword : '';
+    const accountPasswordEnc = rawPass ? encryptSecret(rawPass) : (existing?.accountPasswordEnc || '');
+
+    const rawTwoFa = typeof payload.twoFaNote === 'string' ? payload.twoFaNote.trim() : '';
+    const twoFaNoteEnc = rawTwoFa ? encryptSecret(rawTwoFa) : (existing?.twoFaNoteEnc || '');
+
     const record = {
       id,
-      label: String(payload.label || existing?.label || `${engine.toUpperCase()} #${this.vault.cliAccounts.length + 1}`).trim(),
+      label: String(payload.label || existing?.label || `${engine === 'all' ? 'Gmail Đa CLI' : engine.toUpperCase()} #${this.vault.cliAccounts.length + 1}`).trim(),
       engine,
       accountEmail: String(payload.accountEmail ?? existing?.accountEmail ?? '').trim(),
+      accountPasswordEnc,
+      twoFaNoteEnc,
       authMode: rawKey || apiKeyEnc ? 'api-key' : (payload.authMode || existing?.authMode || 'profile-dir'),
       apiKeyEnc,
       baseUrl: String(payload.baseUrl ?? existing?.baseUrl ?? '').trim(),
       modelOverride: String(payload.modelOverride ?? existing?.modelOverride ?? '').trim(),
       profileDir,
-      priority: Math.max(1, Math.min(100, Number(payload.priority ?? existing?.priority ?? 10) || 10)),
+      autoSetupDone: existing?.autoSetupDone || false,
+      priority: Math.max(1, Math.min(100, Number(payload.priority ?? existing?.priority ?? (this.vault.cliAccounts.length + 1)) || 10)),
       enabled: payload.enabled !== undefined ? Boolean(payload.enabled) : (existing ? existing.enabled : true),
       stats: existing?.stats || { runs: 0, success: 0, rateLimits: 0, errors: 0, lastUsedAt: null, cooldownUntil: null, lastError: null }
     };
@@ -559,6 +574,67 @@ export class AiPoolManager {
     }
     this.save();
     return this.getPublicState().cliAccounts.find((a) => a.id === id);
+  }
+
+  reorderItems({ kind, order = [] }) {
+    if (!Array.isArray(order) || order.length === 0) return this.getPublicState();
+    if (kind === 'cliOrder') {
+      const cleaned = order.filter((e) => SUPPORTED_CLI_ENGINES.includes(e));
+      // Append any remaining supported CLIs not listed so nothing disappears
+      for (const e of SUPPORTED_CLI_ENGINES) {
+        if (!cleaned.includes(e)) cleaned.push(e);
+      }
+      this.vault.rotation.cliOrder = cleaned;
+      this.save();
+      return this.getPublicState();
+    }
+    if (kind === 'apiProviders') {
+      const map = new Map(this.vault.apiProviders.map((p) => [p.id, p]));
+      const next = [];
+      for (const id of order) {
+        if (map.has(id)) {
+          next.push(map.get(id));
+          map.delete(id);
+        }
+      }
+      for (const rest of map.values()) next.push(rest);
+      next.forEach((p, idx) => { p.priority = idx + 1; });
+      this.vault.apiProviders = next;
+      this.save();
+      return this.getPublicState();
+    }
+    if (kind === 'cliAccounts') {
+      const map = new Map(this.vault.cliAccounts.map((a) => [a.id, a]));
+      const next = [];
+      for (const id of order) {
+        if (map.has(id)) {
+          next.push(map.get(id));
+          map.delete(id);
+        }
+      }
+      for (const rest of map.values()) next.push(rest);
+      next.forEach((a, idx) => { a.priority = idx + 1; });
+      this.vault.cliAccounts = next;
+      this.save();
+      return this.getPublicState();
+    }
+    return this.getPublicState();
+  }
+
+  getDecryptedAccountForLocalSetup(accountId) {
+    const a = this.vault.cliAccounts.find((x) => x.id === accountId);
+    if (!a) throw new Error('Không tìm thấy tài khoản.');
+    return {
+      id: a.id,
+      label: a.label,
+      engine: a.engine,
+      accountEmail: a.accountEmail || '',
+      accountPassword: decryptSecret(a.accountPasswordEnc),
+      twoFaNote: decryptSecret(a.twoFaNoteEnc),
+      apiKey: decryptSecret(a.apiKeyEnc),
+      profileDir: a.profileDir,
+      browserProfileDir: path.join(a.profileDir, 'browser-profile')
+    };
   }
 
   deleteCliAccount(id) {
@@ -625,17 +701,27 @@ export class AiPoolManager {
     if (profileDir) {
       fs.mkdirSync(profileDir, { recursive: true });
       const xdgConfig = path.join(profileDir, '.config');
+      const browserProfile = path.join(profileDir, 'browser-profile');
       fs.mkdirSync(xdgConfig, { recursive: true });
+      fs.mkdirSync(browserProfile, { recursive: true });
       env.XDG_CONFIG_HOME = xdgConfig;
-      if (account.engine === 'claude') {
+      env.TUNLINK_ACCOUNT_ID = account.id;
+      env.TUNLINK_ACCOUNT_EMAIL = account.accountEmail || '';
+      env.TUNLINK_PROFILE_DIR = profileDir;
+      env.TUNLINK_BROWSER_PROFILE_DIR = browserProfile;
+      if (account.engine === 'claude' || account.engine === 'all') {
         env.CLAUDE_CONFIG_DIR = path.join(profileDir, '.claude');
-      } else if (account.engine === 'codex') {
+      }
+      if (account.engine === 'codex' || account.engine === 'all') {
         env.CODEX_HOME = path.join(profileDir, '.codex');
-      } else if (account.engine === 'gemini') {
+      }
+      if (account.engine === 'gemini' || account.engine === 'all') {
         env.GEMINI_CLI_HOME = path.join(profileDir, '.gemini');
-      } else if (account.engine === 'opencode') {
+      }
+      if (account.engine === 'opencode' || account.engine === 'all') {
         env.OPENCODE_CONFIG_DIR = path.join(profileDir, '.opencode');
-      } else if (account.engine === 'agy') {
+      }
+      if (account.engine === 'agy' || account.engine === 'all') {
         env.ANTIGRAVITY_HOME = path.join(profileDir, '.agy');
         env.AGY_HOME = path.join(profileDir, '.agy');
       }
@@ -664,11 +750,27 @@ export class AiPoolManager {
     return env;
   }
 
-  // Launch interactive terminal on host so user can log into a specific isolated CLI account!
-  launchCliAccountLogin(accountId) {
+  // Auto-setup isolated profile, auto-install missing CLI if requested, and open pre-configured login flow!
+  autoSetupCliAccount(accountId, { targetEngine = '' } = {}) {
     const account = this.vault.cliAccounts.find((a) => a.id === accountId);
     if (!account) throw new Error('Không tìm thấy tài khoản CLI.');
+    const eng = (targetEngine || (account.engine === 'all' ? 'gemini' : account.engine)).toLowerCase();
     const env = this.buildAccountEnv(account);
+    const browserProfile = path.join(account.profileDir, 'browser-profile');
+    fs.mkdirSync(browserProfile, { recursive: true });
+
+    // Pre-seed isolated CLI config directories cleanly
+    const subDirs = ['.claude', '.codex', '.gemini', '.opencode', '.agy'];
+    for (const d of subDirs) {
+      fs.mkdirSync(path.join(account.profileDir, d), { recursive: true });
+    }
+
+    const npmPkgMap = {
+      gemini: '@google/gemini-cli',
+      claude: '@anthropic-ai/claude-code',
+      codex: '@openai/codex',
+      opencode: 'opencode-ai'
+    };
     const loginCmdMap = {
       claude: 'claude',
       codex: 'codex login',
@@ -676,13 +778,19 @@ export class AiPoolManager {
       agy: 'agy',
       opencode: 'opencode auth login'
     };
-    const cmd = loginCmdMap[account.engine] || account.engine;
+    const cmd = loginCmdMap[eng] || eng;
+    const npmPkg = npmPkgMap[eng] || '';
 
     if (process.platform === 'win32') {
-      const title = `TunLink Login - ${account.label} (${account.engine})`;
+      const title = `TunLink Auto-Setup - ${account.label} (${eng})`;
+      const installStep = npmPkg
+        ? `where ${eng} >nul 2>&1 || (echo [TunLink] Chua thay ${eng}, dang tu cai dat ${npmPkg}... && npm install -g ${npmPkg})`
+        : `echo [TunLink] Kiem tra CLI ${eng}...`;
+      const emailHint = account.accountEmail ? `echo Tai khoan Gmail/ID: ${account.accountEmail}` : 'echo Tai khoan rieng biet';
+      const fullBatCmd = `echo ================================================ && echo  TunLink Auto-Setup [${account.label}] (${eng}) && ${emailHint} && echo  Profile rieng: ${account.profileDir} && echo ================================================ && ${installStep} && echo. && ${cmd}`;
       const child = spawn(
         'cmd.exe',
-        ['/c', 'start', title, 'cmd.exe', '/k', `echo Dang nhap tai khoan [${account.label}] trong thu muc rieng: ${account.profileDir} && echo. && ${cmd}`],
+        ['/c', 'start', title, 'cmd.exe', '/k', fullBatCmd],
         { detached: true, stdio: 'ignore', env }
       );
       child.unref();
@@ -690,18 +798,34 @@ export class AiPoolManager {
       const child = spawn('open', ['-a', 'Terminal', account.profileDir], { detached: true, stdio: 'ignore', env });
       child.unref();
     } else {
-      const child = spawn('x-terminal-emulator', ['-e', `bash -lc "${cmd}; exec bash"`], { detached: true, stdio: 'ignore', env });
+      const installLine = npmPkg ? `command -v ${eng} >/dev/null 2>&1 || npm install -g ${npmPkg};` : '';
+      const child = spawn('x-terminal-emulator', ['-e', `bash -lc "${installLine} ${cmd}; exec bash"`], { detached: true, stdio: 'ignore', env });
       child.unref();
     }
 
+    account.autoSetupDone = true;
+    this.save();
     this.recordLog({
-      kind: 'cli-login',
-      engine: account.engine,
+      kind: 'cli-autosetup',
+      engine: eng,
       target: account.label,
       status: 'opened',
-      message: `Mở phiên đăng nhập riêng cho ${account.label}`
+      message: `Khởi chạy Tự Setup & Đăng nhập (${eng}) cho ${account.accountEmail || account.label}`
     });
-    return { ok: true, label: account.label, engine: account.engine, profileDir: account.profileDir, command: cmd };
+    return {
+      ok: true,
+      label: account.label,
+      engine: eng,
+      accountEmail: account.accountEmail || '',
+      profileDir: account.profileDir,
+      browserProfile,
+      command: cmd
+    };
+  }
+
+  // Launch interactive terminal on host so user can log into a specific isolated CLI account!
+  launchCliAccountLogin(accountId) {
+    return this.autoSetupCliAccount(accountId);
   }
 
   // =========================================================
@@ -884,7 +1008,7 @@ export class AiPoolManager {
   selectAccountForEngine(engine, excludeIds = []) {
     const now = Date.now();
     const candidates = this.vault.cliAccounts.filter((a) => {
-      if (a.engine !== engine || a.enabled === false) return false;
+      if ((a.engine !== engine && a.engine !== 'all') || a.enabled === false) return false;
       if (excludeIds.includes(a.id)) return false;
       const cd = a.stats?.cooldownUntil ? new Date(a.stats.cooldownUntil).getTime() : 0;
       return cd <= now;
