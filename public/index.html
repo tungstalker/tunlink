@@ -1048,136 +1048,289 @@
           </div>
         </div>
 
-        <!-- Right / Fleet Column: Linked Nodes, Discovery, Pairing Password, Domain, Projects -->
+        <!-- Right / Modular Dock Column: Drag-and-Drop Reorderable, Add/Remove Modules -->
         <div class="col-side" id="col-side">
-          <!-- Linked / Trusted Machines -->
-          <section class="card">
-            <div class="card-head">
-              <h2>🖥️ Máy đã liên kết</h2>
-              <span class="muted">Đường dẫn /1 /2 /3</span>
+          <!-- Modular Dock Toolbar -->
+          <div class="side-dock-toolbar">
+            <div class="side-dock-title">
+              <strong>🧩 Bảng Module Phải</strong>
+              <span class="muted small-text">Kéo ⠿ để xếp thứ tự</span>
             </div>
-            <div id="nodes-list" class="nodes-list"></div>
-          </section>
+            <button type="button" id="btn-open-module-picker" class="btn btn-primary btn-xs">➕ Thêm Module</button>
+          </div>
 
-          <!-- Discovered Unpaired LAN & Remote Machines -->
-          <section class="card">
-            <div class="card-head">
-              <h2>📡 Tìm & Kết nối máy mới</h2>
-              <span class="muted">LAN / Domain / Slot</span>
-            </div>
-            <div id="discovered-list" class="nodes-list">
-              <p class="muted">Đang quét các máy TunLink khác trong mạng LAN...</p>
-            </div>
-
-            <form id="peer-form" class="mini-form">
-              <input id="input-peer-url" type="text" placeholder="Nhập Domain (vd: tunlink.yourdomain.com/2) hoặc IP LAN/Tailscale" />
-              <button type="submit" class="btn btn-secondary">+ Tìm máy theo Domain / IP</button>
-            </form>
-
-            <details id="blocked-details" class="mt-12 hidden">
-              <summary class="muted clickable">Danh sách máy đã ẩn (<span id="blocked-count">0</span>)</summary>
-              <div id="blocked-list" class="nodes-list mt-8"></div>
-            </details>
-          </section>
-
-          <!-- Remote Domain & Cloudflare Tunnel Card -->
-          <section class="card card-remote">
-            <div class="card-head">
-              <h2>🌐 Domain cố định & Cloudflare</h2>
-              <span id="remote-status-pill" class="pill pill-off">🏠 Chỉ LAN</span>
-            </div>
-            <p class="muted small-text">
-              Gán domain cố định (vd <code>tunlink.yourdomain.com</code>) để truy cập từ điện thoại mọi nơi và tự cấp cổng <code>/1</code>, <code>/2</code>, <code>/3</code>.
-            </p>
-
-            <div id="active-remote-box" class="key-box hidden">
-              <code id="active-remote-url" class="url-code">...</code>
-              <div class="btn-group">
-                <button type="button" id="btn-copy-remote" class="btn btn-xs">Copy</button>
-                <button type="button" id="btn-test-remote" class="btn btn-xs btn-secondary">🧪 Test</button>
+          <div id="side-modules-container" class="side-modules-container">
+            <!-- MODULE 1: Live System Activity Matrix -->
+            <section class="card side-module matrix-card" data-module-id="mod-matrix" data-module-title="Ma trận Hệ thống Xử lý" data-module-icon="🗺️" draggable="true">
+              <div class="card-head side-mod-head">
+                <div class="side-mod-title-group">
+                  <span class="mod-drag-handle" title="Kéo lên/xuống để đổi thứ tự">⠿</span>
+                  <h2>🗺️ Ma trận Hệ thống</h2>
+                </div>
+                <div class="side-mod-controls">
+                  <span id="side-matrix-live-pill" class="pill pill-ok">🟢 Sẵn sàng</span>
+                  <button type="button" id="btn-side-matrix-clear" class="mod-icon-btn" title="Xóa luồng cũ">🧹</button>
+                  <button type="button" class="mod-icon-btn mod-move-up" title="Di chuyển lên">▲</button>
+                  <button type="button" class="mod-icon-btn mod-move-down" title="Di chuyển xuống">▼</button>
+                  <button type="button" class="mod-icon-btn mod-remove-btn" title="Gỡ module khỏi thanh phải">✕</button>
+                </div>
               </div>
-            </div>
-
-            <form id="remote-config-form" class="mini-form">
-              <input id="input-public-url" type="text" placeholder="Domain cố định (vd: tunlink.yourdomain.com)" />
-              <input id="input-cf-token" type="password" placeholder="Cloudflare Tunnel Token (tùy chọn)" />
-              <div class="btn-group">
-                <button type="submit" class="btn btn-primary btn-xs">💾 Lưu Domain</button>
-                <button type="button" id="btn-quick-tunnel" class="btn btn-accent btn-xs">🚀 Quick Tunnel</button>
-                <button type="button" id="btn-stop-tunnel" class="btn btn-danger-xs hidden">⏹️ Dừng</button>
+              <div id="side-matrix-nodes" class="side-matrix-nodes mt-8"></div>
+              <div class="side-matrix-flows-wrap mt-8">
+                <div class="matrix-flows-head">
+                  <span class="muted small-text">⚡ Luồng xử lý trực tiếp</span>
+                  <span id="side-matrix-flow-count" class="muted small-text">0 luồng</span>
+                </div>
+                <div id="side-matrix-flows" class="side-matrix-flows"></div>
               </div>
-            </form>
+            </section>
 
-            <details class="mt-8">
-              <summary class="muted clickable">📖 Hướng dẫn trỏ Cloudflare Tunnel</summary>
-              <div class="guide-box mt-8">
-                <strong>Cloudflare Tunnel (Miễn phí, không cần mở port):</strong><br/>
-                1. Cloudflare Zero Trust → <em>Tunnels</em> → chọn tunnel trên máy này (hoặc tạo mới).<br/>
-                2. Thêm Public Hostname: <code>tunlink.yourdomain.com</code> → <code>http://127.0.0.1:48788</code>.<br/>
-                3. Lưu Domain <code>tunlink.yourdomain.com</code> ở trên → mọi máy tự có link <code>/1</code>, <code>/2</code>, <code>/3</code>!
+            <!-- MODULE 2: Quick AI Chat & Task Dispatcher -->
+            <section class="card side-module" data-module-id="mod-quick-chat" data-module-title="Chat nhanh giao việc AI" data-module-icon="💬" draggable="true">
+              <div class="card-head side-mod-head">
+                <div class="side-mod-title-group">
+                  <span class="mod-drag-handle" title="Kéo lên/xuống để đổi thứ tự">⠿</span>
+                  <h2>💬 Chat nhanh giao việc AI</h2>
+                </div>
+                <div class="side-mod-controls">
+                  <a href="/chat" class="mod-icon-btn" title="Mở Chat toàn màn hình">↗</a>
+                  <button type="button" class="mod-icon-btn mod-move-up" title="Di chuyển lên">▲</button>
+                  <button type="button" class="mod-icon-btn mod-move-down" title="Di chuyển xuống">▼</button>
+                  <button type="button" class="mod-icon-btn mod-remove-btn" title="Gỡ module khỏi thanh phải">✕</button>
+                </div>
               </div>
-            </details>
-          </section>
-
-          <!-- Machine Pairing Password Card -->
-          <section class="card card-security">
-            <div class="card-head">
-              <h2>🔗 Mã ghép đôi máy-với-máy</h2>
-              <span class="pill pill-blue">Xác thực 2 chiều</span>
-            </div>
-            <p class="muted small-text">
-              Dùng để liên kết 2 máy TunLink với nhau lần đầu (tự động lưu vĩnh viễn).
-            </p>
-
-            <div class="key-box">
-              <code id="pair-password-display">--------</code>
-              <div class="btn-group">
-                <button type="button" id="btn-copy-pass" class="btn btn-xs">Copy</button>
-                <button type="button" id="btn-regen-pass" class="btn btn-xs btn-secondary">🔄 Đổi mã</button>
+              <div class="quick-chat-bar">
+                <select id="qchat-lead-select" title="Chọn AI / Máy điều phối"></select>
+                <select id="qchat-mode-select" title="Chế độ giao việc">
+                  <option value="swarm">🤖 Swarm tự chia việc</option>
+                  <option value="direct">💬 Hỏi trực tiếp</option>
+                </select>
               </div>
-            </div>
-
-            <div class="btn-group mt-8">
-              <button type="button" id="btn-open-mobile-qr" class="btn btn-primary btn-xs">📱 Thêm Điện thoại / Tablet (QR &amp; Link)</button>
-            </div>
-
-            <details class="mt-8">
-              <summary class="muted clickable">Cài đặt mã ghép đôi, tên máy & tự động cập nhật</summary>
-              <label class="checkbox-inline mt-8">
-                <input type="checkbox" id="chk-autoupdate" checked />
-                <span>Tự động cập nhật khi GitHub có bản mới (mỗi 10 phút)</span>
-              </label>
-              <label class="checkbox-inline mt-8">
-                <input type="checkbox" id="chk-autopush" />
-                <span>🚀 Tự động copy file sạch sang <code>TunLink-GitHub</code> &amp; Push lên GitHub (chặn tuyệt đối data/tài khoản/bảo mật)</span>
-              </label>
-              <div class="btn-group mt-8" style="align-items:center;">
-                <button type="button" id="btn-autopush-now" class="btn btn-accent btn-xs">⬆️ Push GitHub ngay</button>
-                <span id="autopush-status" class="muted small-text" style="margin:0;"></span>
+              <div class="quick-chat-bar mt-6">
+                <select id="qchat-project-select" title="Dự án Host (tuỳ chọn)"></select>
               </div>
-              <form id="custom-pass-form" class="mini-form">
-                <input id="input-custom-pass" type="text" placeholder="Mã ghép đôi tự chọn (≥ 4 ký tự)..." />
-                <button type="submit" class="btn btn-ghost btn-xs">Lưu mã ghép đôi</button>
+              <div id="qchat-messages" class="qchat-messages mt-8">
+                <p class="muted small-text">Nhập yêu cầu bên dưới để giao việc nhanh cho các AI trong cụm.</p>
+              </div>
+              <form id="qchat-form" class="qchat-form mt-8">
+                <textarea id="qchat-input" rows="2" placeholder="Giao việc nhanh cho AI (Enter để gửi, Shift+Enter xuống dòng)..."></textarea>
+                <div class="qchat-foot">
+                  <span id="qchat-status" class="muted small-text">Sẵn sàng</span>
+                  <button type="submit" id="btn-qchat-send" class="btn btn-primary btn-xs">🚀 Giao việc</button>
+                </div>
               </form>
-              <form id="nodename-form" class="mini-form">
-                <input id="input-node-name" type="text" placeholder="Đổi tên hiển thị của máy này..." />
-                <button type="submit" class="btn btn-ghost btn-xs">Đổi tên máy</button>
-              </form>
-            </details>
-          </section>
+            </section>
 
-          <!-- Local Projects -->
-          <section class="card">
-            <div class="card-head">
-              <h2>📁 Dự án trên máy này</h2>
-            </div>
-            <div id="local-projects" class="projects-list"></div>
-            <form id="project-form" class="mini-form">
-              <input id="proj-name" type="text" placeholder="Tên dự án (vd: my-webapp)" required />
-              <input id="proj-path" type="text" placeholder="Đường dẫn (vd: D:\projects\app hoặc /home/user/app)" required />
-              <button type="submit" class="btn btn-secondary">+ Thêm dự án</button>
-            </form>
-          </section>
+            <!-- MODULE 3: Centralized AI Work Log & Personal Reports -->
+            <section class="card side-module" data-module-id="mod-worklog" data-module-title="Log công việc & Báo cáo AI" data-module-icon="📋" draggable="true">
+              <div class="card-head side-mod-head">
+                <div class="side-mod-title-group">
+                  <span class="mod-drag-handle" title="Kéo lên/xuống để đổi thứ tự">⠿</span>
+                  <h2>📋 Log công việc AI</h2>
+                </div>
+                <div class="side-mod-controls">
+                  <span id="worklog-count-pill" class="pill pill-blue">0</span>
+                  <button type="button" id="btn-worklog-settings" class="mod-icon-btn" title="Cài đặt dọn dẹp bộ nhớ (7/14/30 ngày)">⚙️</button>
+                  <button type="button" id="btn-worklog-clear" class="mod-icon-btn" title="Xóa toàn bộ Log công việc">🗑️</button>
+                  <button type="button" class="mod-icon-btn mod-move-up" title="Di chuyển lên">▲</button>
+                  <button type="button" class="mod-icon-btn mod-move-down" title="Di chuyển xuống">▼</button>
+                  <button type="button" class="mod-icon-btn mod-remove-btn" title="Gỡ module khỏi thanh phải">✕</button>
+                </div>
+              </div>
+              <div class="worklog-filter-row">
+                <select id="worklog-filter-node" title="Lọc theo máy / AI">
+                  <option value="">Tất cả máy &amp; AI</option>
+                </select>
+                <select id="worklog-filter-status" title="Lọc theo trạng thái">
+                  <option value="">Mọi trạng thái</option>
+                  <option value="done">✅ Hoàn thành</option>
+                  <option value="error">❌ Lỗi</option>
+                  <option value="info">ℹ️ Ghi chú</option>
+                </select>
+              </div>
+              <div id="worklog-list" class="worklog-list mt-8">
+                <p class="muted small-text">Chưa có báo cáo công việc nào. Khi các AI hoàn tất tác vụ (hoặc gọi <code>POST /api/worklog/report</code>), báo cáo sẽ tập trung tại đây.</p>
+              </div>
+              <details class="mt-8">
+                <summary class="muted clickable small-text">➕ Ghi nhanh báo cáo thủ công / thử nghiệm</summary>
+                <form id="worklog-add-form" class="mini-form mt-8">
+                  <input id="worklog-add-title" type="text" placeholder="Tiêu đề công việc..." required />
+                  <textarea id="worklog-add-report" rows="2" placeholder="Nội dung báo cáo kết quả..." required></textarea>
+                  <button type="submit" class="btn btn-secondary btn-xs">📨 Lưu vào Log chung</button>
+                </form>
+              </details>
+            </section>
+
+            <!-- MODULE 4: Machine Pairing Password (Numeric Only, Click-to-Reveal) -->
+            <section class="card side-module card-security" data-module-id="mod-pair-pass" data-module-title="Mã ghép đôi (Số)" data-module-icon="🔢" draggable="true">
+              <div class="card-head side-mod-head">
+                <div class="side-mod-title-group">
+                  <span class="mod-drag-handle" title="Kéo lên/xuống để đổi thứ tự">⠿</span>
+                  <h2>🔢 Mã ghép đôi (Số)</h2>
+                </div>
+                <div class="side-mod-controls">
+                  <button type="button" class="mod-icon-btn mod-move-up" title="Di chuyển lên">▲</button>
+                  <button type="button" class="mod-icon-btn mod-move-down" title="Di chuyển xuống">▼</button>
+                  <button type="button" class="mod-icon-btn mod-remove-btn" title="Gỡ module khỏi thanh phải">✕</button>
+                </div>
+              </div>
+              <p class="muted small-text">
+                Mã số ghép đôi 2 chiều giữa các máy TunLink. <strong>Bấm vào ô mã hoặc biểu tượng 👁️</strong> để hiện số.
+              </p>
+
+              <div class="key-box pair-secret-box">
+                <button type="button" id="btn-reveal-pass-box" class="pair-code-reveal-btn" title="Bấm để hiện / ẩn mã số ghép đôi">
+                  <code id="pair-password-display" class="pair-code-masked">•••-•••</code>
+                  <span id="pair-reveal-hint" class="pair-reveal-hint">👁️ Bấm để xem</span>
+                </button>
+                <div class="btn-group">
+                  <button type="button" id="btn-toggle-pass-eye" class="btn btn-xs btn-ghost" title="Hiện / Ẩn mã số">👁️</button>
+                  <button type="button" id="btn-copy-pass" class="btn btn-xs">Copy</button>
+                  <button type="button" id="btn-regen-pass" class="btn btn-xs btn-secondary">🔄 Đổi mã</button>
+                </div>
+              </div>
+
+              <div class="btn-group mt-8">
+                <button type="button" id="btn-open-mobile-qr" class="btn btn-primary btn-xs">📱 Thêm Điện thoại / Tablet (QR &amp; Link)</button>
+              </div>
+
+              <details class="mt-8">
+                <summary class="muted clickable">Cài đặt mã số ghép đôi, tên máy &amp; tự động cập nhật</summary>
+                <label class="checkbox-inline mt-8">
+                  <input type="checkbox" id="chk-autoupdate" checked />
+                  <span>Tự động cập nhật khi GitHub có bản mới (mỗi 10 phút)</span>
+                </label>
+                <label class="checkbox-inline mt-8">
+                  <input type="checkbox" id="chk-autopush" />
+                  <span>🚀 Tự động copy file sạch sang <code>TunLink-GitHub</code> &amp; Push lên GitHub (chặn tuyệt đối data/tài khoản/bảo mật)</span>
+                </label>
+                <div class="btn-group mt-8" style="align-items:center;">
+                  <button type="button" id="btn-autopush-now" class="btn btn-accent btn-xs">⬆️ Push GitHub ngay</button>
+                  <span id="autopush-status" class="muted small-text" style="margin:0;"></span>
+                </div>
+                <form id="custom-pass-form" class="mini-form">
+                  <input id="input-custom-pass" type="text" inputmode="numeric" pattern="[0-9\-\s]+" maxlength="15" placeholder="Mã số tự chọn (4-12 chữ số, vd: 123456)..." />
+                  <button type="submit" class="btn btn-ghost btn-xs">Lưu mã số</button>
+                </form>
+                <form id="nodename-form" class="mini-form">
+                  <input id="input-node-name" type="text" placeholder="Đổi tên hiển thị của máy này..." />
+                  <button type="submit" class="btn btn-ghost btn-xs">Đổi tên máy</button>
+                </form>
+              </details>
+            </section>
+
+            <!-- MODULE 5: Discovered Unpaired LAN & Remote Machines -->
+            <section class="card side-module" data-module-id="mod-discovered" data-module-title="Tìm & Kết nối máy mới" data-module-icon="📡" draggable="true">
+              <div class="card-head side-mod-head">
+                <div class="side-mod-title-group">
+                  <span class="mod-drag-handle" title="Kéo lên/xuống để đổi thứ tự">⠿</span>
+                  <h2>📡 Tìm &amp; Kết nối máy mới</h2>
+                </div>
+                <div class="side-mod-controls">
+                  <button type="button" class="mod-icon-btn mod-move-up" title="Di chuyển lên">▲</button>
+                  <button type="button" class="mod-icon-btn mod-move-down" title="Di chuyển xuống">▼</button>
+                  <button type="button" class="mod-icon-btn mod-remove-btn" title="Gỡ module khỏi thanh phải">✕</button>
+                </div>
+              </div>
+              <div id="discovered-list" class="nodes-list">
+                <p class="muted">Đang quét các máy TunLink khác trong mạng LAN...</p>
+              </div>
+
+              <form id="peer-form" class="mini-form">
+                <input id="input-peer-url" type="text" placeholder="Nhập Domain (vd: tunlink.yourdomain.com/2) hoặc IP LAN/Tailscale" />
+                <button type="submit" class="btn btn-secondary">+ Tìm máy theo Domain / IP</button>
+              </form>
+
+              <details id="blocked-details" class="mt-12 hidden">
+                <summary class="muted clickable">Danh sách máy đã ẩn (<span id="blocked-count">0</span>)</summary>
+                <div id="blocked-list" class="nodes-list mt-8"></div>
+              </details>
+            </section>
+
+            <!-- MODULE 6: Linked / Trusted Machines -->
+            <section class="card side-module" data-module-id="mod-nodes" data-module-title="Máy đã liên kết" data-module-icon="🖥️" draggable="true">
+              <div class="card-head side-mod-head">
+                <div class="side-mod-title-group">
+                  <span class="mod-drag-handle" title="Kéo lên/xuống để đổi thứ tự">⠿</span>
+                  <h2>🖥️ Máy đã liên kết</h2>
+                </div>
+                <div class="side-mod-controls">
+                  <button type="button" class="mod-icon-btn mod-move-up" title="Di chuyển lên">▲</button>
+                  <button type="button" class="mod-icon-btn mod-move-down" title="Di chuyển xuống">▼</button>
+                  <button type="button" class="mod-icon-btn mod-remove-btn" title="Gỡ module khỏi thanh phải">✕</button>
+                </div>
+              </div>
+              <div id="nodes-list" class="nodes-list"></div>
+            </section>
+
+            <!-- MODULE 7: Remote Domain & Cloudflare Tunnel -->
+            <section class="card side-module card-remote" data-module-id="mod-remote" data-module-title="Domain cố định & Cloudflare" data-module-icon="🌐" draggable="true">
+              <div class="card-head side-mod-head">
+                <div class="side-mod-title-group">
+                  <span class="mod-drag-handle" title="Kéo lên/xuống để đổi thứ tự">⠿</span>
+                  <h2>🌐 Domain &amp; Cloudflare</h2>
+                </div>
+                <div class="side-mod-controls">
+                  <span id="remote-status-pill" class="pill pill-off">🏠 Chỉ LAN</span>
+                  <button type="button" class="mod-icon-btn mod-move-up" title="Di chuyển lên">▲</button>
+                  <button type="button" class="mod-icon-btn mod-move-down" title="Di chuyển xuống">▼</button>
+                  <button type="button" class="mod-icon-btn mod-remove-btn" title="Gỡ module khỏi thanh phải">✕</button>
+                </div>
+              </div>
+              <p class="muted small-text">
+                Gán domain cố định (vd <code>tunlink.yourdomain.com</code>) để truy cập từ điện thoại mọi nơi và tự cấp cổng <code>/1</code>, <code>/2</code>, <code>/3</code>.
+              </p>
+
+              <div id="active-remote-box" class="key-box hidden">
+                <code id="active-remote-url" class="url-code">...</code>
+                <div class="btn-group">
+                  <button type="button" id="btn-copy-remote" class="btn btn-xs">Copy</button>
+                  <button type="button" id="btn-test-remote" class="btn btn-xs btn-secondary">🧪 Test</button>
+                </div>
+              </div>
+
+              <form id="remote-config-form" class="mini-form">
+                <input id="input-public-url" type="text" placeholder="Domain cố định (vd: tunlink.yourdomain.com)" />
+                <input id="input-cf-token" type="password" placeholder="Cloudflare Tunnel Token (tùy chọn)" />
+                <div class="btn-group">
+                  <button type="submit" class="btn btn-primary btn-xs">💾 Lưu Domain</button>
+                  <button type="button" id="btn-quick-tunnel" class="btn btn-accent btn-xs">🚀 Quick Tunnel</button>
+                  <button type="button" id="btn-stop-tunnel" class="btn btn-danger-xs hidden">⏹️ Dừng</button>
+                </div>
+              </form>
+
+              <details class="mt-8">
+                <summary class="muted clickable">📖 Hướng dẫn trỏ Cloudflare Tunnel</summary>
+                <div class="guide-box mt-8">
+                  <strong>Cloudflare Tunnel (Miễn phí, không cần mở port):</strong><br/>
+                  1. Cloudflare Zero Trust → <em>Tunnels</em> → chọn tunnel trên máy này (hoặc tạo mới).<br/>
+                  2. Thêm Public Hostname: <code>tunlink.yourdomain.com</code> → <code>http://127.0.0.1:48788</code>.<br/>
+                  3. Lưu Domain <code>tunlink.yourdomain.com</code> ở trên → mọi máy tự có link <code>/1</code>, <code>/2</code>, <code>/3</code>!
+                </div>
+              </details>
+            </section>
+
+            <!-- MODULE 8: Local Projects -->
+            <section class="card side-module" data-module-id="mod-projects" data-module-title="Dự án trên máy này" data-module-icon="📁" draggable="true">
+              <div class="card-head side-mod-head">
+                <div class="side-mod-title-group">
+                  <span class="mod-drag-handle" title="Kéo lên/xuống để đổi thứ tự">⠿</span>
+                  <h2>📁 Dự án trên máy này</h2>
+                </div>
+                <div class="side-mod-controls">
+                  <button type="button" class="mod-icon-btn mod-move-up" title="Di chuyển lên">▲</button>
+                  <button type="button" class="mod-icon-btn mod-move-down" title="Di chuyển xuống">▼</button>
+                  <button type="button" class="mod-icon-btn mod-remove-btn" title="Gỡ module khỏi thanh phải">✕</button>
+                </div>
+              </div>
+              <div id="local-projects" class="projects-list"></div>
+              <form id="project-form" class="mini-form">
+                <input id="proj-name" type="text" placeholder="Tên dự án (vd: my-webapp)" required />
+                <input id="proj-path" type="text" placeholder="Đường dẫn (vd: D:\projects\app hoặc /home/user/app)" required />
+                <button type="submit" class="btn btn-secondary">+ Thêm dự án</button>
+              </form>
+            </section>
+          </div>
         </div>
       </main>
     </div>
@@ -1400,6 +1553,66 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
+
+  <!-- Virtual Numeric Keypad Modal for LAN / Peer Pairing -->
+  <div id="pair-keypad-modal" class="editor-modal hidden">
+    <div class="keypad-dialog">
+      <div class="editor-head">
+        <div style="min-width:0;">
+          <strong id="keypad-modal-title">🔢 Nhập mã số ghép đôi</strong>
+          <div id="keypad-modal-sub" class="proj-path">Bấm phím số ảo hoặc nhập từ bàn phím</div>
+        </div>
+        <button type="button" id="btn-keypad-close" class="btn btn-danger-xs">✖ Đóng</button>
+      </div>
+
+      <div class="keypad-body">
+        <div class="keypad-display-wrap">
+          <input id="keypad-code-input" type="text" inputmode="numeric" autocomplete="off" placeholder="Nhập mã số máy đích..." />
+          <button type="button" id="btn-keypad-toggle-mask" class="btn-eye" title="Ẩn / Hiện mã số">👁️</button>
+        </div>
+
+        <div id="keypad-error" class="login-error hidden"></div>
+
+        <div class="numpad-grid" id="pair-numpad-grid">
+          <button type="button" class="numpad-key" data-digit="1">1</button>
+          <button type="button" class="numpad-key" data-digit="2">2</button>
+          <button type="button" class="numpad-key" data-digit="3">3</button>
+          <button type="button" class="numpad-key" data-digit="4">4</button>
+          <button type="button" class="numpad-key" data-digit="5">5</button>
+          <button type="button" class="numpad-key" data-digit="6">6</button>
+          <button type="button" class="numpad-key" data-digit="7">7</button>
+          <button type="button" class="numpad-key" data-digit="8">8</button>
+          <button type="button" class="numpad-key" data-digit="9">9</button>
+          <button type="button" class="numpad-key numpad-fn" data-action="clear">C</button>
+          <button type="button" class="numpad-key" data-digit="0">0</button>
+          <button type="button" class="numpad-key numpad-fn" data-action="backspace">⌫</button>
+        </div>
+
+        <div class="keypad-actions mt-12">
+          <button type="button" id="btn-keypad-cancel" class="btn btn-ghost">Hủy</button>
+          <button type="button" id="btn-keypad-submit" class="btn btn-primary">🔗 Kết nối ngay</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right-Sidebar Module Picker Modal -->
+  <div id="module-picker-modal" class="editor-modal hidden">
+    <div class="rdp-dialog module-picker-dialog">
+      <div class="editor-head">
+        <div>
+          <strong>🧩 Quản lý Module Thanh Bên Phải</strong>
+          <div class="proj-path">Bật / tắt module bạn muốn hiển thị và kéo thả trực tiếp ⠿ để sắp xếp thứ tự</div>
+        </div>
+        <button type="button" id="btn-module-picker-close" class="btn btn-danger-xs">✖ Đóng</button>
+      </div>
+      <div id="module-picker-list" class="module-picker-list mt-12"></div>
+      <div class="form-footer mt-12">
+        <button type="button" id="btn-module-reset-default" class="btn btn-ghost btn-xs">↺ Khôi phục mặc định</button>
+        <button type="button" id="btn-module-picker-done" class="btn btn-primary btn-xs">✅ Xong</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Anti-Ban Risk Warning Modal (Triggered automatically when adding risky API / Account) -->
   <div id="risk-warning-modal" class="modal-backdrop hidden">
