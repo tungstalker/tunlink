@@ -56,6 +56,7 @@ import { BridgeManager } from './bridge.mjs';
 import { AutoUpdater } from './updater.mjs';
 import { AutoPushManager } from './auto-push.mjs';
 import { AiPoolManager } from './ai-pool.mjs';
+import { CloudHubManager } from './cloud-hub.mjs';
 import { MeshWatchdog } from './watchdog.mjs';
 import { ActivityMatrix } from './activity-matrix.mjs';
 import { WorkLogManager, WORKLOG_PATH, getFileSizeSafe } from './worklog.mjs';
@@ -155,7 +156,16 @@ let filesLog = loadFilesLog();
 const busyState = { busy: false, currentTask: null, startedAt: null };
 const pairing = new PairingManager();
 const tunnel = new TunnelManager(() => config);
-const aiPool = new AiPoolManager();
+let cloudHub = null;
+const aiPool = new AiPoolManager({
+  getExtraEnv: () => (cloudHub ? cloudHub.buildAiCloudEnv() : {})
+});
+cloudHub = new CloudHubManager({
+  getConfig: () => config,
+  saveConfig,
+  getAiPool: () => aiPool,
+  getNodeProfile: () => getLocalProfile()
+});
 const matrix = new ActivityMatrix();
 
 function getLocalBeacon() {
@@ -327,6 +337,7 @@ const swarm = new SwarmOrchestrator({
   resolveTarget: (nodeId, projectId) => findLinkedTarget(nodeId, projectId),
   peerAuthHeaders,
   aiPool,
+  cloudHub,
   callMeshExternalApi,
   matrix,
   worklog
