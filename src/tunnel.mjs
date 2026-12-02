@@ -145,8 +145,27 @@ export class TunnelManager {
     return this.getState();
   }
 
+  async waitUntilReachable(url, maxWaitMs = 20000) {
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline) {
+      if (!this.proc || this.proc.killed) return false;
+      try {
+        const controller = new AbortController();
+        const t = setTimeout(() => controller.abort(), 3000);
+        const res = await fetch(`${url}/api/health`, { signal: controller.signal });
+        clearTimeout(t);
+        if (res.ok) return true;
+      } catch {
+        // DNS / Cloudflare edge still propagating
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    return false;
+  }
+
   async startQuickTunnel() {
     this.stop();
+    await new Promise((r) => setTimeout(r, 250));
     const bin = await findCloudflared();
     this.cloudflaredAvailable = Boolean(bin);
     if (!bin) {
@@ -162,19 +181,20 @@ export class TunnelManager {
     this.quickUrl = '';
     this.lastError = null;
 
-    const child = spawn(bin, ['tunnel', '--no-autoupdate', '--url', localTarget], {
+    const child = spawn(bin, ['tunnel', '--no-autoupdate', '--protocol', 'http2', '--url', localTarget], {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
     });
     this.proc = child;
 
-    return new Promise((resolve) => {
+    const gotUrl = await new Promise((resolve) => {
       let settled = false;
-      const done = () => {
+      let registered = false;
+      const done = (ok) => {
         if (!settled) {
           settled = true;
           clearTimeout(timeout);
-          resolve(this.getState());
+          resolve(ok);
         }
       };
 
@@ -182,18 +202,23 @@ export class TunnelManager {
         if (!this.quickUrl) {
           this.status = 'error';
           this.lastError = 'Quá thời gian chờ tạo Cloudflare Quick Tunnel.';
+          done(false);
+        } else {
+          done(true);
         }
-        done();
-      }, 15000);
+      }, 18000);
 
       const onOutput = (chunk) => {
         const text = chunk.toString('utf8');
         const match = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
-        if (match) {
+        if (match && !this.quickUrl) {
           this.quickUrl = match[0];
-          this.status = 'running';
-          this.lastError = null;
-          done();
+        }
+        if (/Registered tunnel connection/i.test(text)) {
+          registered = true;
+        }
+        if (this.quickUrl && registered) {
+          done(true);
         }
       };
 
@@ -208,9 +233,23 @@ export class TunnelManager {
           } else {
             this.status = 'idle';
           }
-          done();
+          done(false);
         }
       });
     });
+
+    if (!gotUrl || !this.quickUrl || this.proc !== child) {
+      return this.getState();
+    }
+
+    // Wait until Cloudflare Quick Tunnel DNS actually propagates & responds 200 on /api/health
+    const reachable = await this.waitUntilReachable(this.quickUrl, 22000);
+    if (this.proc === child) {
+      this.status = 'running';
+      this.lastError = reachable
+        ? null
+        : 'Tunnel đã mở nhưng DNS đang cập nhật chậm — thử bấm "🧪 Kiểm tra" lại sau 5 giây.';
+    }
+    return this.getState();
   }
 }

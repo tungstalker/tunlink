@@ -51,7 +51,7 @@ import {
   stopRemoteWorkers
 } from './control.mjs';
 
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.3.1';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -769,37 +769,47 @@ async function handleRequest(req, res) {
         if (!targetRaw) return sendJson(res, 400, { error: 'Chưa cấu hình Domain hoặc Tunnel.' });
         const testUrl = normalizeEndpointUrl(targetRaw);
 
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 7000);
-        try {
-          const healthRes = await fetch(`${testUrl}/api/health`, { signal: controller.signal });
-          clearTimeout(timer);
-          if (!healthRes.ok) {
-            return sendJson(res, 502, { error: `Domain phản hồi mã HTTP ${healthRes.status}. Kiểm tra lại cấu hình proxy/tunnel.` });
-          }
-          const health = await healthRes.json();
-          if (health.nodeId !== config.nodeId) {
-            return sendJson(res, 400, { error: `Domain này đang trỏ tới máy khác (${health.nodeName || health.nodeId}), không phải máy này.` });
-          }
-
-          // Also verify Dashboard root is blocked externally (403)
-          let dashboardProtected = false;
+        let health = null;
+        let lastErr = null;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 6000);
           try {
-            const rootRes = await fetch(`${testUrl}/`, { redirect: 'manual' });
-            dashboardProtected = rootRes.status === 403;
-          } catch {}
-
-          return sendJson(res, 200, {
-            ok: true,
-            url: testUrl,
-            nodeName: health.nodeName,
-            version: health.version,
-            dashboardProtected
-          });
-        } catch (err) {
-          clearTimeout(timer);
-          return sendJson(res, 502, { error: `Không truy cập được ${testUrl}: ${err.message}` });
+            const healthRes = await fetch(`${testUrl}/api/health`, { signal: controller.signal });
+            clearTimeout(timer);
+            if (!healthRes.ok) {
+              lastErr = `Domain phản hồi mã HTTP ${healthRes.status}.`;
+            } else {
+              health = await healthRes.json();
+              break;
+            }
+          } catch (err) {
+            clearTimeout(timer);
+            lastErr = err.message;
+          }
+          if (attempt < 3) await new Promise((r) => setTimeout(r, 2000));
         }
+
+        if (!health) {
+          return sendJson(res, 502, { error: `Không truy cập được ${testUrl} (${lastErr || 'DNS chưa kịp cập nhật, hãy thử lại sau vài giây'}).` });
+        }
+        if (health.nodeId !== config.nodeId) {
+          return sendJson(res, 400, { error: `Domain này đang trỏ tới máy khác (${health.nodeName || health.nodeId}), không phải máy này.` });
+        }
+
+        let dashboardProtected = false;
+        try {
+          const rootRes = await fetch(`${testUrl}/`, { redirect: 'manual' });
+          dashboardProtected = rootRes.status === 403;
+        } catch {}
+
+        return sendJson(res, 200, {
+          ok: true,
+          url: testUrl,
+          nodeName: health.nodeName,
+          version: health.version,
+          dashboardProtected
+        });
       }
 
       // Check & apply GitHub auto-update immediately
@@ -1774,6 +1784,12 @@ async function handleRequest(req, res) {
     // 4. STATIC WEB DASHBOARD (Strictly localhost-only, proxy-proof!)
     // =========================================================
     if (!isLocalRequest(req)) {
+      const wantsHtml = String(req.headers.accept || '').includes('text/html');
+      if (wantsHtml) {
+        const safeName = String(config.nodeName || 'TunLink Node').replace(/[<>&"]/g, '');
+        res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8' });
+        return res.end(`<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>TunLink Remote Endpoint</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0f19;color:#e6edf7;font-family:system-ui,sans-serif;padding:20px}.box{max-width:520px;background:#121826;border:1px solid rgba(16,185,129,.35);border-radius:16px;padding:26px 28px;box-shadow:0 20px 50px rgba(0,0,0,.45)}h1{margin:0 0 10px;font-size:1.25rem;color:#6ee7b7}p{color:#94a3b8;line-height:1.6;font-size:.92rem;margin:8px 0}code{background:#182134;color:#93c5fd;padding:2px 7px;border-radius:6px}</style></head><body><div class="box"><h1>✅ TunLink Remote Endpoint đang hoạt động!</h1><p>Máy chủ: <strong>${safeName}</strong> • Phiên bản <code>v${APP_VERSION}</code></p><p>🔒 <strong>Kết nối đang được bảo vệ bằng khóa 256-bit.</strong> Để tránh lộ quyền điều khiển ra Internet, giao diện quản trị Dashboard chỉ mở được trực tiếp tại <code>http://localhost:48788</code> trên máy chủ.</p><p>👉 Để kết nối từ máy khác, hãy <strong>copy địa chỉ URL này</strong> và dán vào mục <strong>📡 Tìm &amp; Kết nối máy mới (Domain / IP)</strong> trên TunLink của máy kia rồi nhập mật khẩu ghép đôi 2 chiều.</p></div></body></html>`);
+      }
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end('TunLink Remote Mesh Endpoint — Protected. Dashboard is only accessible via localhost (127.0.0.1).');
     }

@@ -691,7 +691,7 @@ document.getElementById('remote-config-form').addEventListener('submit', async (
 document.getElementById('btn-quick-tunnel').addEventListener('click', async () => {
   const btn = document.getElementById('btn-quick-tunnel');
   btn.disabled = true;
-  btn.textContent = '⏳ Đang mở Tunnel...';
+  btn.textContent = '⏳ Đang mở & xác thực DNS (5-15s)...';
   try {
     const res = await fetch('/api/remote/quick-tunnel', {
       method: 'POST',
@@ -701,8 +701,10 @@ document.getElementById('btn-quick-tunnel').addEventListener('click', async () =
     const data = await res.json();
     if (!data.ok) {
       showToast(`❌ ${data.remote?.lastError || 'Không mở được Quick Tunnel'}`);
+    } else if (data.remote?.lastError) {
+      showToast(`⚠️ ${data.remote.activePublicUrl} — ${data.remote.lastError}`);
     } else {
-      showToast(`🚀 Đã mở link Internet: ${data.remote.activePublicUrl}`);
+      showToast(`🚀 Quick Tunnel đã sẵn sàng & xác thực HTTPS: ${data.remote.activePublicUrl}`);
     }
     fetchMesh();
   } finally {
