@@ -91,6 +91,26 @@ export class BridgeManager {
     saveNotes(this.notes);
   }
 
+  clearNotes() {
+    const count = this.notes.length;
+    this.notes = [];
+    saveNotes(this.notes);
+    return count;
+  }
+
+  pruneOlderThanDays(days) {
+    const d = Math.max(1, Number(days) || 14);
+    const cutoff = Date.now() - d * 24 * 60 * 60 * 1000;
+    const before = this.notes.length;
+    this.notes = this.notes.filter((n) => {
+      const ts = new Date(n.createdAt || 0).getTime();
+      return !ts || ts >= cutoff;
+    });
+    const removed = before - this.notes.length;
+    if (removed > 0) saveNotes(this.notes);
+    return removed;
+  }
+
   async broadcastNote(entry) {
     const peers = this.getOnlinePeers();
     await Promise.all(

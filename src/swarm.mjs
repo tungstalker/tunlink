@@ -137,7 +137,7 @@ export async function verifyHostProject(config, projectId, verifyCommand = '') {
 }
 
 export class SwarmOrchestrator {
-  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, aiPool = null, callMeshExternalApi = null, matrix = null }) {
+  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, aiPool = null, callMeshExternalApi = null, matrix = null, worklog = null }) {
     this.getConfig = getConfig;
     this.getLinkedNodes = getLinkedNodes;
     this.resolveTarget = resolveTarget;
@@ -145,6 +145,7 @@ export class SwarmOrchestrator {
     this.aiPool = aiPool;
     this.callMeshExternalApi = callMeshExternalApi;
     this.matrix = matrix;
+    this.worklog = worklog;
     this.chatMessages = loadJsonArray(CHAT_PATH);
     this.jobs = loadJsonArray(JOBS_PATH);
     this.busMessages = loadJsonArray(BUS_PATH);
@@ -157,6 +158,44 @@ export class SwarmOrchestrator {
   clearChatHistory() {
     this.chatMessages = [];
     saveJsonArray(CHAT_PATH, this.chatMessages, 200);
+  }
+
+  clearAllLogs() {
+    const counts = {
+      chat: this.chatMessages.length,
+      jobs: this.jobs.length,
+      bus: this.busMessages.length
+    };
+    this.chatMessages = [];
+    this.jobs = [];
+    this.busMessages = [];
+    saveJsonArray(CHAT_PATH, [], 200);
+    saveJsonArray(JOBS_PATH, [], 60);
+    saveJsonArray(BUS_PATH, [], 200);
+    return counts;
+  }
+
+  pruneOlderThanDays(days) {
+    const d = Math.max(1, Number(days) || 14);
+    const cutoff = Date.now() - d * 24 * 60 * 60 * 1000;
+    const keep = (item, key = 'createdAt') => {
+      const ts = new Date(item?.[key] || item?.startedAt || 0).getTime();
+      return !ts || ts >= cutoff;
+    };
+    const beforeChat = this.chatMessages.length;
+    const beforeJobs = this.jobs.length;
+    const beforeBus = this.busMessages.length;
+    this.chatMessages = this.chatMessages.filter((m) => keep(m, 'createdAt'));
+    this.jobs = this.jobs.filter((j) => keep(j, 'startedAt'));
+    this.busMessages = this.busMessages.filter((b) => keep(b, 'createdAt'));
+    if (this.chatMessages.length !== beforeChat) saveJsonArray(CHAT_PATH, this.chatMessages, 200);
+    if (this.jobs.length !== beforeJobs) saveJsonArray(JOBS_PATH, this.jobs, 60);
+    if (this.busMessages.length !== beforeBus) saveJsonArray(BUS_PATH, this.busMessages, 200);
+    return {
+      chat: beforeChat - this.chatMessages.length,
+      jobs: beforeJobs - this.jobs.length,
+      bus: beforeBus - this.busMessages.length
+    };
   }
 
   getJobs(limit = 25) {
@@ -527,6 +566,21 @@ export class SwarmOrchestrator {
       job.finishedAt = new Date().toISOString();
       this.saveJobs();
       this.updateChatByJobId(job.id, { text: res.reply, meta: { status: 'done' } });
+      try {
+        this.worklog?.addReport({
+          nodeId: res.nodeId || job.leadAi.nodeId,
+          nodeName: res.nodeName || job.leadAi.nodeName,
+          agent: res.model || job.leadAi.model || job.leadAi.engine,
+          engine: res.engine || job.leadAi.engine,
+          model: res.model || job.leadAi.model,
+          title: `Chat AI: ${job.instruction.slice(0, 90)}`,
+          report: String(res.reply || '').slice(0, 2000),
+          status: 'done',
+          projectName: job.projectName || '',
+          durationMs: Math.max(0, Date.now() - new Date(job.startedAt).getTime()),
+          source: 'direct-chat'
+        });
+      } catch {}
       return;
     }
 
@@ -750,11 +804,42 @@ export class SwarmOrchestrator {
             content: `[${sub.title}] ${sub.output.slice(0, 600)}`,
             metadata: { modifiedFiles: sub.modifiedFiles }
           });
+
+          try {
+            this.worklog?.addReport({
+              nodeId: sub.targetNodeId,
+              nodeName: sub.targetNodeName,
+              agent: sub.model || sub.engine,
+              engine: sub.engine,
+              model: sub.model || '',
+              title: sub.title,
+              report: sub.output || '(Hoàn tất)',
+              status: sub.status === 'error' ? 'error' : 'done',
+              projectName: job.projectName || '',
+              durationMs: sub.durationMs || 0,
+              modifiedFiles: sub.modifiedFiles || [],
+              source: 'swarm-worker'
+            });
+          } catch {}
         } catch (err) {
           sub.status = 'error';
           sub.error = err.message;
           sub.output = `Lỗi: ${err.message}`;
           if (workerFlow) this.matrix?.endFlow(workerFlow, { status: 'error', detail: err.message });
+          try {
+            this.worklog?.addReport({
+              nodeId: sub.targetNodeId,
+              nodeName: sub.targetNodeName,
+              agent: sub.model || sub.engine,
+              engine: sub.engine,
+              model: sub.model || '',
+              title: sub.title,
+              report: `Lỗi khi thực thi: ${err.message}`,
+              status: 'error',
+              projectName: job.projectName || '',
+              source: 'swarm-worker'
+            });
+          } catch {}
         }
         this.saveJobs();
       })
@@ -815,5 +900,21 @@ export class SwarmOrchestrator {
       text: job.finalSummary,
       meta: { status: job.status, appliedFiles: job.appliedFiles }
     });
+    try {
+      this.worklog?.addReport({
+        nodeId: job.leadAi.nodeId,
+        nodeName: job.leadAi.nodeName,
+        agent: `Lead: ${job.leadAi.model || job.leadAi.engine}`,
+        engine: job.leadAi.engine,
+        model: job.leadAi.model || '',
+        title: `Swarm: ${job.planSummary || job.instruction.slice(0, 80)}`,
+        report: job.finalSummary.slice(0, 3000),
+        status: job.status === 'error' ? 'error' : 'done',
+        projectName: job.projectName || '',
+        durationMs: Math.max(0, Date.now() - new Date(job.startedAt).getTime()),
+        modifiedFiles: job.appliedFiles || [],
+        source: 'swarm-lead'
+      });
+    } catch {}
   }
 }
