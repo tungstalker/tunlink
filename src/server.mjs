@@ -1501,7 +1501,6 @@ async function handleRequest(req, res) {
       '/api/ai-pool/accounts',
       '/api/ai-pool/rotation',
       '/api/ai-pool/reset-cooldown',
-      '/api/ai-pool/chat',
       '/api/watchdog/status',
       '/api/watchdog/settings',
       '/api/watchdog/scan',
@@ -1553,6 +1552,9 @@ async function handleRequest(req, res) {
       pathname.startsWith('/api/projects/') ||
       pathname.startsWith('/api/files/download/') ||
       pathname.startsWith('/api/mesh/bridge/note/') ||
+      pathname.startsWith('/api/ai-pool/providers/') ||
+      pathname.startsWith('/api/ai-pool/accounts/') ||
+      pathname.startsWith('/api/watchdog/apps/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
       const webCtx = getWebAuthContext(req, pathname);
@@ -1784,6 +1786,115 @@ async function handleRequest(req, res) {
           customMessage: body.message || ''
         });
         return sendJson(res, result.ok ? 200 : (result.blocked ? 400 : 500), result);
+      }
+
+      // =========================================================
+      // AI API Pool, CLI Rotation & Multi-Account Management
+      // =========================================================
+      if (req.method === 'GET' && pathname === '/api/ai-pool') {
+        return sendJson(res, 200, aiPool.getPublicState());
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-pool/providers') {
+        const body = await readJsonBody(req);
+        try {
+          const item = aiPool.upsertApiProvider(body);
+          return sendJson(res, 200, { ok: true, provider: item, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'DELETE' && pathname.startsWith('/api/ai-pool/providers/')) {
+        const id = decodeURIComponent(pathname.slice('/api/ai-pool/providers/'.length));
+        aiPool.deleteApiProvider(id);
+        return sendJson(res, 200, { ok: true, aiPool: aiPool.getPublicState() });
+      }
+      if (req.method === 'POST' && pathname.startsWith('/api/ai-pool/providers/') && pathname.endsWith('/test')) {
+        const id = decodeURIComponent(pathname.slice('/api/ai-pool/providers/'.length, -'/test'.length));
+        try {
+          const out = await aiPool.callExternalApi({
+            providerId: id,
+            prompt: 'Trả lời đúng 1 dòng ngắn: OK TunLink API hoạt động!'
+          });
+          return sendJson(res, 200, { ok: true, ...out, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 502, { ok: false, error: err.message, aiPool: aiPool.getPublicState() });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-pool/accounts') {
+        const body = await readJsonBody(req);
+        try {
+          const account = aiPool.upsertCliAccount(body);
+          return sendJson(res, 200, { ok: true, account, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'DELETE' && pathname.startsWith('/api/ai-pool/accounts/')) {
+        const id = decodeURIComponent(pathname.slice('/api/ai-pool/accounts/'.length));
+        aiPool.deleteCliAccount(id);
+        return sendJson(res, 200, { ok: true, aiPool: aiPool.getPublicState() });
+      }
+      if (req.method === 'POST' && pathname.startsWith('/api/ai-pool/accounts/') && pathname.endsWith('/login')) {
+        const id = decodeURIComponent(pathname.slice('/api/ai-pool/accounts/'.length, -'/login'.length));
+        try {
+          const out = aiPool.launchCliAccountLogin(id);
+          return sendJson(res, 200, { ...out, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-pool/rotation') {
+        const body = await readJsonBody(req);
+        aiPool.updateRotationSettings(body);
+        return sendJson(res, 200, { ok: true, aiPool: aiPool.getPublicState() });
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-pool/reset-cooldown') {
+        aiPool.resetAllCooldowns();
+        return sendJson(res, 200, { ok: true, aiPool: aiPool.getPublicState() });
+      }
+
+      // =========================================================
+      // Mesh Watchdog & Auto-Healing Dashboard APIs
+      // =========================================================
+      if (req.method === 'GET' && pathname === '/api/watchdog/status') {
+        return sendJson(res, 200, watchdog.getState());
+      }
+      if (req.method === 'POST' && pathname === '/api/watchdog/settings') {
+        const body = await readJsonBody(req);
+        watchdog.updateSettings(body);
+        return sendJson(res, 200, { ok: true, watchdog: watchdog.getState() });
+      }
+      if (req.method === 'POST' && pathname === '/api/watchdog/scan') {
+        const state = await watchdog.runCycle({ trigger: 'manual' });
+        return sendJson(res, 200, { ok: true, watchdog: state });
+      }
+      if (req.method === 'POST' && pathname === '/api/watchdog/apps') {
+        const body = await readJsonBody(req);
+        try {
+          const app = watchdog.addWatchedApp(body);
+          return sendJson(res, 200, { ok: true, app, watchdog: watchdog.getState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'DELETE' && pathname.startsWith('/api/watchdog/apps/')) {
+        const id = decodeURIComponent(pathname.slice('/api/watchdog/apps/'.length));
+        watchdog.deleteWatchedApp(id);
+        return sendJson(res, 200, { ok: true, watchdog: watchdog.getState() });
+      }
+      if (req.method === 'POST' && pathname === '/api/watchdog/heal-node') {
+        const body = await readJsonBody(req);
+        const targetNodeId = body.targetNodeId || config.nodeId;
+        const action = body.action || 'auto-heal';
+        const resolved = findLinkedTarget(targetNodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          const out = await watchdog.executeLocalHealAction(action, `${config.nodeName} (Thủ công)`);
+          return sendJson(res, 200, { ...out, watchdog: watchdog.getState() });
+        }
+        if (!resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích hiện đang offline.' });
+        const out = await watchdog.triggerPeerHeal(resolved.baseUrl, resolved.peer, action, resolved.node.nodeName);
+        return sendJson(res, out.ok ? 200 : 502, { ...out, watchdog: watchdog.getState() });
       }
 
       // Regenerate or set custom pairing password
@@ -3213,9 +3324,42 @@ async function handleRequest(req, res) {
     // 3. PEER-AUTHENTICATED API ENDPOINTS (Local OR Trusted Peer)
     // =========================================================
     if (pathname.startsWith('/api/')) {
-      const auth = authenticatePeer(req);
+      const peerAuth = authenticatePeer(req);
+      const webAuthFallback = !peerAuth.ok ? getWebAuthContext(req, pathname) : { ok: false };
+      const auth = peerAuth.ok
+        ? peerAuth
+        : (webAuthFallback.ok ? { ok: true, isLocal: true, peerNodeId: config.nodeId, peer: null } : peerAuth);
       if (!auth.ok) {
         return sendJson(res, 401, { error: auth.error, code: auth.code });
+      }
+
+      // Mesh-shared External API Chat Proxy (Trusted Peers & WebAuth can use Hub's External APIs without local GPU/RAM!)
+      if (req.method === 'POST' && pathname === '/api/ai-pool/chat') {
+        const body = await readJsonBody(req);
+        try {
+          const out = await aiPool.callExternalApi({
+            messages: body.messages || [],
+            prompt: body.prompt || '',
+            model: body.model || '',
+            providerId: body.providerId || '',
+            meshRequest: !auth.isLocal,
+            temperature: typeof body.temperature === 'number' ? body.temperature : 0.2
+          });
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, 502, { ok: false, error: err.message });
+        }
+      }
+
+      // Watchdog lightweight health ping & cross-machine auto-heal receiver
+      if (req.method === 'GET' && pathname === '/api/watchdog/ping') {
+        return sendJson(res, 200, watchdog.getPingPayload());
+      }
+      if (req.method === 'POST' && pathname === '/api/watchdog/heal') {
+        const body = await readJsonBody(req);
+        const requester = body.requestedBy || auth.peer?.nodeName || auth.peerNodeId || 'peer';
+        const out = await watchdog.executeLocalHealAction(body.action || 'auto-heal', requester);
+        return sendJson(res, out.ok ? 200 : 500, out);
       }
 
       // Authenticated Node Profile (with HMAC nonce proof against spoofing)
@@ -3313,7 +3457,7 @@ async function handleRequest(req, res) {
         }
 
         if (!project) {
-          if (engine === 'shell') {
+          if (engine === 'shell' || engine === 'external-api' || engine === 'auto-rotate') {
             project = { id: '__system__', name: 'Hệ thống (Home)', path: os.homedir() };
           } else {
             return sendJson(res, 400, { error: 'Máy này chưa khai báo thư mục dự án nào.' });
@@ -3322,9 +3466,12 @@ async function handleRequest(req, res) {
 
         const taskId = `task-${crypto.randomBytes(4).toString('hex')}`;
         busyState.busy = true;
+        busyState.startedAt = new Date().toISOString();
         busyState.currentTask = { taskId, project: project.name, engine, instruction: instruction.slice(0, 120) };
 
         try {
+          const localProf = await getLocalProfile();
+          const availableClis = Object.values(localProf.agents || {}).filter((a) => a && a.available).map((a) => a.id);
           const aiHub = engine === 'local-ai' ? await findBestAiHub() : null;
           const execRes = await executeTaskLocally({
             project,
@@ -3332,7 +3479,10 @@ async function handleRequest(req, res) {
             instruction: instruction.trim(),
             continueLast: Boolean(continueLast),
             aiHub,
-            config
+            config,
+            aiPool,
+            availableClis,
+            callExternalApiFn: callMeshExternalApi
           });
 
           const entry = {
@@ -3358,6 +3508,7 @@ async function handleRequest(req, res) {
         } finally {
           busyState.busy = false;
           busyState.currentTask = null;
+          busyState.startedAt = null;
           updater.onTaskFinished();
         }
       }
@@ -3538,6 +3689,8 @@ async function handleRequest(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/swarm/worker-run') {
         const body = await readJsonBody(req);
+        const localProf = await getLocalProfile();
+        const availableClis = Object.values(localProf.agents || {}).filter((a) => a && a.available).map((a) => a.id);
         const result = await runIsolatedWorkerSubtask({
           instruction: body.instruction,
           projectTree: body.projectTree || [],
@@ -3545,7 +3698,10 @@ async function handleRequest(req, res) {
           targetFiles: body.targetFiles || [],
           engine: body.engine || 'local-ai',
           model: body.model || '',
-          config
+          config,
+          aiPool,
+          availableClis,
+          callExternalApiFn: callMeshExternalApi
         });
         return sendJson(res, 200, result);
       }
@@ -3661,6 +3817,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
     updater.start();
   }
   autoPush.start();
+  watchdog.start();
   const profile = await getLocalProfile();
   const { slotToNode } = syncNodeSlots(config, saveConfig);
   const linkedCount = Object.keys(config.trustedPeers || {}).length;
