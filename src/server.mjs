@@ -1627,6 +1627,27 @@ async function handleRequest(req, res) {
     }
 
     // =========================================================
+    // 1.9 OAUTH2 CALLBACKS (Google Drive/Gmail & Microsoft OneDrive)
+    //     Protected strictly by single-use cryptographic state + PKCE
+    // =========================================================
+    if (req.method === 'GET' && (pathname === '/api/cloud/oauth/google/callback' || pathname === '/api/cloud/oauth/onedrive/callback')) {
+      const provider = pathname.includes('/google/') ? 'google' : 'onedrive';
+      const code = url.searchParams.get('code') || '';
+      const state = url.searchParams.get('state') || '';
+      const oauthErr = url.searchParams.get('error_description') || url.searchParams.get('error') || '';
+      try {
+        const result = await cloudHub.handleOAuthCallback(provider, { code, state, error: oauthErr });
+        const safeEmail = String(result.email || result.drive?.name || provider).replace(/[<>&"]/g, '');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        return res.end(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><title>TunLink Cloud Connected</title></head><body style="background:#0b0f19;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;"><div style="max-width:440px;padding:28px;border-radius:16px;background:#111827;border:1px solid #1f2937;text-align:center;"><h2 style="color:#4ade80;margin:0 0 10px;">✅ Kết nối Cloud thành công!</h2><p style="margin:0 0 16px;color:#cbd5e1;">Đã liên kết <strong>${safeEmail}</strong> vào TunLink Cloud Hub.</p><p style="font-size:13px;color:#94a3b8;">Cửa sổ này sẽ tự đóng sau 2 giây...</p><script>try{if(window.opener){window.opener.postMessage({type:'tunlink-cloud-connected',provider:'${provider}'},'*');}}catch{}setTimeout(()=>{window.close();location.href='/';},1800);</script></div></body></html>`);
+      } catch (err) {
+        const safeMsg = String(err.message || 'OAuth lỗi').replace(/[<>&"]/g, '');
+        res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+        return res.end(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><title>TunLink OAuth Error</title></head><body style="background:#0b0f19;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;"><div style="max-width:480px;padding:28px;border-radius:16px;background:#111827;border:1px solid #7f1d1d;text-align:center;"><h2 style="color:#f87171;margin:0 0 10px;">❌ Kết nối Cloud chưa thành công</h2><p style="margin:0 0 18px;color:#fecaca;">${safeMsg}</p><a href="/" style="display:inline-block;padding:10px 18px;border-radius:10px;background:#2563eb;color:#fff;text-decoration:none;">Quay về TunLink</a></div></body></html>`);
+      }
+    }
+
+    // =========================================================
     // 2. AUTHENTICATED WEB PORTAL & ORCHESTRATOR ENDPOINTS
     //    (Localhost OR Password-Authenticated Trusted Device Browser/Phone!)
     // =========================================================
@@ -1728,6 +1749,7 @@ async function handleRequest(req, res) {
       pathname.startsWith('/api/mesh/bridge/note/') ||
       pathname.startsWith('/api/ai-pool/providers/') ||
       pathname.startsWith('/api/ai-pool/accounts/') ||
+      pathname.startsWith('/api/cloud/') ||
       pathname.startsWith('/api/watchdog/apps/') ||
       pathname.startsWith('/api/worklog/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
@@ -1796,6 +1818,7 @@ async function handleRequest(req, res) {
           updater: updater.getState(),
           autoPush: autoPush.getState(),
           aiPool: aiPool.getPublicState(),
+          cloudHub: await cloudHub.getPublicState(),
           watchdog: watchdog.getState(),
           liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState()),
           worklog: worklog.list({ limit: 80 }),
@@ -2058,6 +2081,232 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/ai-pool/reset-cooldown') {
         aiPool.resetAllCooldowns();
         return sendJson(res, 200, { ok: true, aiPool: aiPool.getPublicState() });
+      }
+
+      // =========================================================
+      // Cloud Hub: Google Drive, OneDrive, rclone, Device Backups & Channels
+      // =========================================================
+      if (req.method === 'GET' && pathname === '/api/cloud/state') {
+        const force = url.searchParams.get('refresh') === '1';
+        return sendJson(res, 200, await cloudHub.getPublicState({ includeRclone: force }));
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/oauth-app') {
+        const body = await readJsonBody(req);
+        try {
+          cloudHub.saveOAuthApp(body.provider, body);
+          return sendJson(res, 200, { ok: true, cloudHub: await cloudHub.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && (pathname === '/api/cloud/oauth/google/start' || pathname === '/api/cloud/oauth/onedrive/start')) {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const proto = String(req.headers['x-forwarded-proto'] || (req.socket?.encrypted ? 'https' : 'http')).split(',')[0].trim();
+        const host = String(req.headers['x-forwarded-host'] || req.headers.host || `localhost:${config.httpPort}`).split(',')[0].trim();
+        const baseUrl = `${proto}://${host}`;
+        try {
+          const out = pathname.includes('/google/')
+            ? cloudHub.startGoogleOAuth({
+                baseUrl,
+                emailHint: body.emailHint || '',
+                scopesMode: body.scopesMode || 'drive-and-gmail',
+                driveName: body.driveName || '',
+                linkedAccountId: body.linkedAccountId || ''
+              })
+            : cloudHub.startOneDriveOAuth({
+                baseUrl,
+                emailHint: body.emailHint || '',
+                driveName: body.driveName || ''
+              });
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/drives') {
+        const body = await readJsonBody(req);
+        try {
+          const drive = cloudHub.upsertDrive(body);
+          return sendJson(res, 200, { ok: true, drive, cloudHub: await cloudHub.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'DELETE' && pathname.startsWith('/api/cloud/drives/')) {
+        const id = decodeURIComponent(pathname.slice('/api/cloud/drives/'.length));
+        cloudHub.deleteDrive(id);
+        return sendJson(res, 200, { ok: true, cloudHub: await cloudHub.getPublicState() });
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/rclone/action') {
+        const body = await readJsonBody(req);
+        const out = cloudHub.launchRcloneAction(body.action || 'config', body.remoteName || 'gdrive', body.remoteType || 'drive');
+        return sendJson(res, out.ok ? 200 : 400, { ...out, cloudHub: await cloudHub.getPublicState({ includeRclone: true }) });
+      }
+      if (req.method === 'GET' && pathname === '/api/cloud/browse') {
+        const driveId = url.searchParams.get('driveId') || '';
+        const folder = url.searchParams.get('path') || '';
+        const caller = url.searchParams.get('caller') === 'ai' ? 'ai' : 'user';
+        try {
+          return sendJson(res, 200, await cloudHub.browseDrive(driveId, folder, { caller }));
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/mkdir') {
+        const body = await readJsonBody(req);
+        try {
+          return sendJson(res, 200, await cloudHub.mkdirDrive(body.driveId, body.path, { caller: body.caller === 'ai' ? 'ai' : 'user' }));
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/read') {
+        const body = await readJsonBody(req);
+        try {
+          return sendJson(res, 200, await cloudHub.readDriveFile(body.driveId, { relPath: body.path || '', fileId: body.fileId || '' }, { caller: body.caller === 'ai' ? 'ai' : 'user' }));
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/write') {
+        const body = await readJsonBody(req);
+        try {
+          const out = await cloudHub.writeDriveFile(
+            body.driveId,
+            { relPath: body.path, content: body.content, contentBase64: body.contentBase64, mimeType: body.mimeType || 'text/plain; charset=utf-8' },
+            { caller: body.caller === 'ai' ? 'ai' : 'user' }
+          );
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/delete') {
+        const body = await readJsonBody(req);
+        try {
+          return sendJson(res, 200, await cloudHub.deleteDriveEntry(body.driveId, { relPath: body.path || '', fileId: body.fileId || '' }, { caller: body.caller === 'ai' ? 'ai' : 'user' }));
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/sync-file') {
+        const body = await readJsonBody(req);
+        try {
+          return sendJson(res, 200, await cloudHub.syncLocalFileWithDrive(body));
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/backup/policy') {
+        const body = await readJsonBody(req);
+        cloudHub.updateBackupPolicy(body);
+        return sendJson(res, 200, { ok: true, cloudHub: await cloudHub.getPublicState() });
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/backup/create') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const out = await cloudHub.createDeviceBackup(body);
+          return sendJson(res, 200, { ...out, cloudHub: await cloudHub.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 500, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/backup/restore') {
+        const body = await readJsonBody(req);
+        try {
+          const out = await cloudHub.restoreDeviceBackup(body);
+          if (!body.dryRun && out.restored?.includes('tunlink.config.json')) {
+            config = loadConfig();
+          }
+          return sendJson(res, 200, { ...out, cloudHub: await cloudHub.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'GET' && pathname.startsWith('/api/cloud/backup/download/')) {
+        const id = decodeURIComponent(pathname.slice('/api/cloud/backup/download/'.length));
+        try {
+          const envObj = await cloudHub.loadBackupEnvelope({ backupId: id });
+          const raw = JSON.stringify(envObj, null, 2);
+          const fname = envObj.fileName || `tunlink-backup-${id}.tlbak`;
+          res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Disposition': `attachment; filename="${fname.replace(/"/g, '')}"`,
+            'Content-Length': Buffer.byteLength(raw, 'utf8')
+          });
+          return res.end(raw);
+        } catch (err) {
+          return sendJson(res, 404, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/channels') {
+        const body = await readJsonBody(req);
+        try {
+          const ch = cloudHub.upsertChannel(body);
+          return sendJson(res, 200, { ok: true, channel: ch, cloudHub: await cloudHub.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'DELETE' && pathname.startsWith('/api/cloud/channels/')) {
+        const id = decodeURIComponent(pathname.slice('/api/cloud/channels/'.length));
+        cloudHub.deleteChannel(id);
+        return sendJson(res, 200, { ok: true, cloudHub: await cloudHub.getPublicState() });
+      }
+      if (req.method === 'POST' && pathname.startsWith('/api/cloud/channels/') && pathname.endsWith('/test')) {
+        const id = decodeURIComponent(pathname.slice('/api/cloud/channels/'.length, -'/test'.length));
+        try {
+          const out = await cloudHub.sendChannelMessage(id, {
+            title: `✅ TunLink Test — ${config.nodeName}`,
+            message: `Kiểm tra kết nối kênh thành công từ máy ${config.nodeName} lúc ${new Date().toLocaleString('vi-VN')}.`
+          });
+          return sendJson(res, 200, { ok: true, result: out, cloudHub: await cloudHub.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 502, { ok: false, error: err.message, cloudHub: await cloudHub.getPublicState() });
+        }
+      }
+      if (req.method === 'POST' && pathname.startsWith('/api/cloud/channels/') && pathname.endsWith('/send')) {
+        const id = decodeURIComponent(pathname.slice('/api/cloud/channels/'.length, -'/send'.length));
+        const body = await readJsonBody(req);
+        try {
+          const out = await cloudHub.sendChannelMessage(id, body, { caller: body.caller === 'ai' ? 'ai' : 'user' });
+          return sendJson(res, 200, { ok: true, result: out, cloudHub: await cloudHub.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 502, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'GET' && pathname === '/api/cloud/github/repos') {
+        const channelId = url.searchParams.get('channelId') || '';
+        try {
+          return sendJson(res, 200, await cloudHub.listGitHubRepos(channelId));
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/github/issue') {
+        const body = await readJsonBody(req);
+        try {
+          return sendJson(res, 200, await cloudHub.createGitHubIssue(body.channelId || '', body));
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/github/gist') {
+        const body = await readJsonBody(req);
+        try {
+          return sendJson(res, 200, await cloudHub.createGitHubGist(body.channelId || '', body));
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'GET' && pathname === '/api/cloud/gmail/messages') {
+        const channelId = url.searchParams.get('channelId') || '';
+        const max = Number(url.searchParams.get('max') || 10);
+        try {
+          return sendJson(res, 200, await cloudHub.listRecentGmailMessages(channelId, max));
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
       }
 
       // =========================================================
@@ -4213,6 +4462,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   }
   autoPush.start();
   watchdog.start();
+  cloudHub.startScheduler();
   // Periodic auto-cleanup for memory/log retention (7 / 14 / 30 days)
   const runAutoRetentionTick = () => {
     try {
