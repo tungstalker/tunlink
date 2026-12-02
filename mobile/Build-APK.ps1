@@ -34,10 +34,10 @@ Copy-Item -Force "app\build\outputs\apk\debug\app-debug.apk" $apkOut
 # Parse effective versionCode/versionName from build.gradle.kts if not passed
 $gradleText = Get-Content "app\build.gradle.kts" -Raw
 if ($VersionCode -le 0) {
-  if ($gradleText -match 'tunlinkVersionCode[^0-9]*(\d+)') { $VersionCode = [int]$Matches[1] } else { $VersionCode = 2 }
+  if ($gradleText -match 'tunlinkVersionCode[^\r\n]*\?:\s*(\d+)') { $VersionCode = [int]$Matches[1] } else { $VersionCode = 2 }
 }
 if (-not $VersionName) {
-  if ($gradleText -match 'tunlinkVersionName[^\"]*"([^"]+)"') { $VersionName = $Matches[1] } else { $VersionName = "0.2.0-rust" }
+  if ($gradleText -match 'tunlinkVersionName[^\r\n]*\?:\s*"([^"]+)"') { $VersionName = $Matches[1] } else { $VersionName = "0.2.0-rust" }
 }
 $sha256 = (Get-FileHash -Path $apkOut -Algorithm SHA256).Hash.ToLowerInvariant()
 $sizeBytes = (Get-Item $apkOut).Length
