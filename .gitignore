@@ -21,6 +21,7 @@ backups/
 *.tlbak
 cli-profiles/
 watchdog.state.json
+self-evolve.state.json
 *.history.json
 chat.messages.json
 swarm.jobs.json

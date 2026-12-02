@@ -60,6 +60,7 @@ import { CloudHubManager } from './cloud-hub.mjs';
 import { EcosystemManager } from './ecosystem.mjs';
 import { ChatBridgeManager } from './chat-bridge.mjs';
 import { runComputerControlSequence } from './autonomous-router.mjs';
+import { SelfEvolveManager } from './self-evolve.mjs';
 import { MeshWatchdog } from './watchdog.mjs';
 import { ActivityMatrix } from './activity-matrix.mjs';
 import { WorkLogManager, WORKLOG_PATH, getFileSizeSafe } from './worklog.mjs';
@@ -391,6 +392,24 @@ const swarm = new SwarmOrchestrator({
   resolveTarget: (nodeId, projectId) => findLinkedTarget(nodeId, projectId),
   peerAuthHeaders,
   peerFetch,
+  switchNodeModel: async ({ targetNodeId, model }) => {
+    const resolved = findLinkedTarget(targetNodeId || config.nodeId, null);
+    if (!resolved) throw new Error('Không tìm thấy máy để đổi model.');
+    if (resolved.isSelf) {
+      const out = await switchOllamaModel(config.ollamaUrl, { model, preload: true, unloadOthers: true });
+      config.activeModel = model;
+      config.defaultModel = model;
+      saveConfig(config);
+      return out;
+    }
+    const r = await peerFetch(resolved, '/api/peer-ai/switch-model', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, preload: true, unloadOthers: true })
+    });
+    if (!r.ok) throw new Error(`Đổi model trên ${resolved.node.nodeName} thất bại (${r.status})`);
+    return r.json();
+  },
   aiPool,
   cloudHub,
   ecosystem,
@@ -551,10 +570,22 @@ const autoPush = new AutoPushManager({
   isBusy: () => busyState.busy
 });
 
+const selfEvolve = new SelfEvolveManager({
+  getConfig: () => config,
+  swarm,
+  autoPush,
+  cloudHub,
+  worklog
+});
+
 const watchdog = new MeshWatchdog({
   getConfig: () => config,
   getLinkedNodes: () => discovery.getTrustedNodes().map((p) => ({ ...p, isSelf: false })),
   peerAuthHeaders,
+  peerFetch,
+  resolveTarget: (nodeId, projectId) => findLinkedTarget(nodeId, projectId),
+  getMobileApkMeta: () => getMobileApkVersionMeta(),
+  notifyChannel: (payload) => cloudHub.notifyEvent('watchdog', payload),
   getBusyState: () => busyState,
   clearHungBusyState: () => {
     busyState.busy = false;
