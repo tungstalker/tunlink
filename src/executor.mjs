@@ -152,6 +152,12 @@ export async function runCliAgent({ engine, instruction, cwd, continueLast = fal
   } else if (engine === 'gemini') {
     bin = isWin ? 'gemini.cmd' : 'gemini';
     args = ['-p', instruction, '--yolo'];
+  } else if (engine === 'openclaw') {
+    bin = isWin ? 'openclaw.cmd' : 'openclaw';
+    args = ['agent', '--message', instruction];
+  } else if (engine === 'hermes') {
+    bin = isWin ? 'hermes.exe' : 'hermes';
+    args = ['chat', '-q', instruction];
   } else {
     throw new Error(`Engine CLI không hỗ trợ: ${engine}`);
   }

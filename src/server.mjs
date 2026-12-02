@@ -57,6 +57,8 @@ import { AutoUpdater } from './updater.mjs';
 import { AutoPushManager } from './auto-push.mjs';
 import { AiPoolManager } from './ai-pool.mjs';
 import { CloudHubManager } from './cloud-hub.mjs';
+import { EcosystemManager } from './ecosystem.mjs';
+import { ChatBridgeManager } from './chat-bridge.mjs';
 import { MeshWatchdog } from './watchdog.mjs';
 import { ActivityMatrix } from './activity-matrix.mjs';
 import { WorkLogManager, WORKLOG_PATH, getFileSizeSafe } from './worklog.mjs';
@@ -332,6 +334,11 @@ const worklog = new WorkLogManager({
   peerAuthHeaders
 });
 
+const ecosystem = new EcosystemManager({
+  getConfig: () => config,
+  getOllamaUrl: () => config.ollamaUrl
+});
+let chatBridge = null;
 const swarm = new SwarmOrchestrator({
   getConfig: () => config,
   getLinkedNodes: () => getLinkedNodes(),
@@ -339,9 +346,23 @@ const swarm = new SwarmOrchestrator({
   peerAuthHeaders,
   aiPool,
   cloudHub,
+  onJobFinished: (job) => {
+    chatBridge?.mirrorWebReply({
+      sender: job?.sender || 'Web Chat',
+      instruction: job?.instruction || '',
+      reply: job?.finalSummary || ''
+    });
+  },
   callMeshExternalApi,
   matrix,
   worklog
+});
+chatBridge = new ChatBridgeManager({
+  getConfig: () => config,
+  swarm,
+  ecosystem,
+  cloudHub,
+  getLinkedNodes: () => getLinkedNodes()
 });
 
 function getStorageStats() {
@@ -1551,7 +1572,8 @@ async function handleRequest(req, res) {
           messages: swarm.getChatHistory(80),
           jobs: swarm.getJobs(25),
           busMessages: swarm.getBusMessages(30),
-          liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState())
+          liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState()),
+          chatBridge: chatBridge.getPublicState()
         });
       }
 
@@ -1751,6 +1773,8 @@ async function handleRequest(req, res) {
       pathname.startsWith('/api/ai-pool/providers/') ||
       pathname.startsWith('/api/ai-pool/accounts/') ||
       pathname.startsWith('/api/cloud/') ||
+      pathname.startsWith('/api/ecosystem/') ||
+      pathname.startsWith('/api/chat-bridge/') ||
       pathname.startsWith('/api/watchdog/apps/') ||
       pathname.startsWith('/api/worklog/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
@@ -1825,6 +1849,8 @@ async function handleRequest(req, res) {
           autoPush: autoPush.getState(),
           aiPool: aiPool.getPublicState(),
           cloudHub: await cloudHub.getPublicState(),
+          ecosystem: await ecosystem.getPublicState(),
+          chatBridge: chatBridge.getPublicState(),
           watchdog: watchdog.getState(),
           liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState()),
           worklog: worklog.list({ limit: 80 }),
@@ -2312,6 +2338,109 @@ async function handleRequest(req, res) {
           return sendJson(res, 200, await cloudHub.listRecentGmailMessages(channelId, max));
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
+        }
+      }
+
+      // =========================================================
+      // Ecosystem Hub: NOD, Unsloth, OpenClaw, Hermes & Custom Agents
+      // =========================================================
+      if (req.method === 'GET' && pathname === '/api/ecosystem/state') {
+        const force = url.searchParams.get('refresh') === '1';
+        return sendJson(res, 200, await ecosystem.getPublicState({ force }));
+      }
+      if (req.method === 'POST' && pathname === '/api/ecosystem/builtin') {
+        const body = await readJsonBody(req);
+        try {
+          ecosystem.saveBuiltinConfig(body.id, body);
+          return sendJson(res, 200, { ok: true, ecosystem: await ecosystem.getPublicState({ force: true }) });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/ecosystem/launch') {
+        const body = await readJsonBody(req);
+        try {
+          const out = await ecosystem.launchApp(body.id);
+          return sendJson(res, 200, { ...out, ecosystem: await ecosystem.getPublicState({ force: true }) });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/ecosystem/install') {
+        const body = await readJsonBody(req);
+        const out = ecosystem.installApp(body.id);
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+      if (req.method === 'POST' && pathname === '/api/ecosystem/agents') {
+        const body = await readJsonBody(req);
+        try {
+          const agent = ecosystem.upsertCustomAgent(body);
+          return sendJson(res, 200, { ok: true, agent, ecosystem: await ecosystem.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'DELETE' && pathname.startsWith('/api/ecosystem/agents/')) {
+        const id = decodeURIComponent(pathname.slice('/api/ecosystem/agents/'.length));
+        ecosystem.deleteCustomAgent(id);
+        return sendJson(res, 200, { ok: true, ecosystem: await ecosystem.getPublicState() });
+      }
+      if (req.method === 'POST' && pathname === '/api/ecosystem/dispatch') {
+        const body = await readJsonBody(req);
+        try {
+          const out = await ecosystem.dispatchToAgent(body.agentId, {
+            prompt: body.prompt,
+            systemPrompt: body.systemPrompt || '',
+            model: body.model || ''
+          });
+          if (body.logToChat !== false) {
+            swarm.appendChat({ role: 'user', sender: `Bạn → ${out.agentName}`, text: String(body.prompt || '') });
+            swarm.appendChat({ role: 'assistant', sender: `🔌 ${out.agentName} (${out.model || body.agentId})`, text: out.reply });
+          }
+          return sendJson(res, 200, { ...out, ecosystem: await ecosystem.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 502, { ok: false, error: err.message, ecosystem: await ecosystem.getPublicState() });
+        }
+      }
+
+      // =========================================================
+      // 2-Way Chat Bot Bridge (Telegram Long-Polling & Discord Gateway)
+      // =========================================================
+      if (req.method === 'GET' && pathname === '/api/chat-bridge/state') {
+        return sendJson(res, 200, chatBridge.getPublicState());
+      }
+      if (req.method === 'POST' && pathname === '/api/chat-bridge/telegram') {
+        const body = await readJsonBody(req);
+        try {
+          return sendJson(res, 200, { ok: true, chatBridge: chatBridge.updateTelegramConfig(body) });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/chat-bridge/discord') {
+        const body = await readJsonBody(req);
+        try {
+          return sendJson(res, 200, { ok: true, chatBridge: chatBridge.updateDiscordConfig(body) });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/chat-bridge/pair') {
+        const body = await readJsonBody(req);
+        try {
+          const out = chatBridge.enablePairing(body.platform, body.durationSec || 90);
+          return sendJson(res, 200, { ...out, chatBridge: chatBridge.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/chat-bridge/test') {
+        const body = await readJsonBody(req);
+        try {
+          const out = await chatBridge.testConnection(body.platform);
+          return sendJson(res, 200, { ...out, chatBridge: chatBridge.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 502, { ok: false, error: err.message, chatBridge: chatBridge.getPublicState() });
         }
       }
 
@@ -4516,6 +4645,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   autoPush.start();
   watchdog.start();
   cloudHub.startScheduler();
+  chatBridge.start();
   // Periodic auto-cleanup for memory/log retention (7 / 14 / 30 days)
   const runAutoRetentionTick = () => {
     try {

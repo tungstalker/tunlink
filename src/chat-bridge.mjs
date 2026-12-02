@@ -415,9 +415,11 @@ export class ChatBridgeManager {
     }
 
     if (!this.swarm) return '⚠️ AI Swarm chưa sẵn sàng.';
-    const submitted = await this.swarm.submitChatTask({
-      instruction,
+    const cfg = this.getConfig ? this.getConfig() : {};
+    const submitted = await this.swarm.submitChatRequest({
+      text: instruction,
       mode,
+      leadAi: cfg.leadAi || null,
       projectId: defaultProjectId || '',
       sender: `${platform === 'telegram' ? '✈️ Telegram' : '💬 Discord'} (${senderName})`
     });

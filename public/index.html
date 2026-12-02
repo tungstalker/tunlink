@@ -1792,10 +1792,13 @@
       </div>
       <div class="mobile-app-modal-body">
         <div class="mobile-app-steps-grid">
-          <!-- Step 1: Download APK -->
+          <!-- Row 1 (Top): Download APK QR -->
           <div class="mobile-step-card step-dl">
             <div class="mobile-step-head">
-              <strong>1. Tải &amp; Cài đặt App (<code>tunlink-agent.apk</code>)</strong>
+              <div>
+                <strong>1. Mã QR Tải &amp; Cài đặt App (<code>tunlink-agent.apk</code>)</strong>
+                <span class="qr-step-badge dl">Dòng trên • Tải APK</span>
+              </div>
               <div class="btn-group">
                 <a id="mobile-apk-dl-btn" href="/tunlink-agent.apk" download="tunlink-agent.apk" class="btn btn-primary btn-xs">⬇️ Tải APK</a>
                 <button type="button" id="btn-mobile-apk-copy" class="btn btn-secondary btn-xs">📋 Copy Link</button>
@@ -1804,17 +1807,20 @@
             <div class="mobile-qr-row">
               <div id="mobile-apk-qr-svg" class="qr-frame qr-frame-sm">QR tải APK...</div>
               <div class="mobile-qr-info small-text">
-                <div>📷 <strong>Quét QR bằng camera điện thoại</strong> hoặc mở link dưới bằng Chrome để tải (~9 MB, hỗ trợ 32-bit &amp; 64-bit):</div>
+                <div>📷 <strong>Quét mã QR này bằng Camera điện thoại</strong> (hoặc mở link dưới bằng Chrome) để tải &amp; cài đặt file APK (~9 MB, hỗ trợ 32-bit &amp; 64-bit):</div>
                 <div id="mobile-apk-links" class="mobile-links-list"></div>
                 <div class="muted">Nếu Android hỏi <em>"Ứng dụng không xác định"</em> → chọn <strong>Cho phép cài đặt</strong>. (iOS dùng <a href="/chat">💬 Chat AI Web</a>.)</div>
               </div>
             </div>
           </div>
 
-          <!-- Step 2: 1-Touch QR / Link Pair -->
+          <!-- Row 2 (Bottom): 1-Touch QR / Link Pair -->
           <div class="mobile-step-card step-pair">
             <div class="mobile-step-head">
-              <strong>2. Quét QR hoặc dán Link trong App để kết nối</strong>
+              <div>
+                <strong>2. Mã QR Kết nối ghép đôi (Trong App TunLink)</strong>
+                <span class="qr-step-badge pair">Dòng dưới • Ghép đôi</span>
+              </div>
               <div class="btn-group">
                 <button type="button" id="btn-mobile-qr-regen" class="btn btn-primary btn-xs">🔄 Đổi QR</button>
                 <button type="button" id="btn-mobile-qr-copy" class="btn btn-secondary btn-xs">📋 Copy Link</button>
@@ -1823,6 +1829,7 @@
             <div class="mobile-qr-row">
               <div id="mobile-qr-svg" class="qr-frame">Đang tạo QR...</div>
               <div class="mobile-qr-info">
+                <div class="small-text">📲 Mở app <strong>TunLink Agent</strong> → bấm <strong>📷 Quét mã QR</strong> và đưa vào mã QR bên trái (hoặc bấm <strong>🔗 Dán Link</strong>).</div>
                 <label class="checkbox-inline">
                   <input type="checkbox" id="chk-mobile-qr-multi" checked />
                   <span>Cho phép nhiều máy quét (Batch 25 máy)</span>

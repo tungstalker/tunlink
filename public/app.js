@@ -3413,11 +3413,11 @@ async function generateMobileQrInvite() {
 
     if (uriEl) uriEl.value = currentMobileJoinUri;
     if (svgBox && window.TunLinkQR) {
-      svgBox.innerHTML = window.TunLinkQR.toSvg(currentMobileJoinUri, 155);
+      svgBox.innerHTML = window.TunLinkQR.toSvg(currentMobileJoinUri, 210);
     }
     if (apkQrBox && window.TunLinkQR) {
       apkQrBox.innerHTML = data.apkAvailable
-        ? window.TunLinkQR.toSvg(bestApkUrl, 138)
+        ? window.TunLinkQR.toSvg(bestApkUrl, 168)
         : '<span style="color:#b45309;text-align:center;padding:8px;">Chưa build file APK</span>';
     }
     if (apkDlBtn) {

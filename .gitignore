@@ -13,6 +13,10 @@ ai-pool.vault.json
 ai-pool.key
 cloud-hub.vault.json
 cloud-hub.key
+ecosystem.vault.json
+ecosystem.key
+chat-bridge.vault.json
+chat-bridge.key
 backups/
 *.tlbak
 cli-profiles/

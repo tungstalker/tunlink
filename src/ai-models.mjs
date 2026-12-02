@@ -51,7 +51,9 @@ const AI_CLI_DEFS = [
   { id: 'claude', label: 'Claude Code', cmd: 'claude', versionArgs: ['--version'] },
   { id: 'opencode', label: 'OpenCode', cmd: 'opencode', versionArgs: ['--version'] },
   { id: 'codex', label: 'Codex CLI', cmd: 'codex', versionArgs: ['--version'] },
-  { id: 'gemini', label: 'Gemini CLI', cmd: 'gemini', versionArgs: ['--version'] }
+  { id: 'gemini', label: 'Gemini CLI', cmd: 'gemini', versionArgs: ['--version'] },
+  { id: 'openclaw', label: 'OpenClaw Agent', cmd: 'openclaw', versionArgs: ['--version'] },
+  { id: 'hermes', label: 'Hermes Agent', cmd: 'hermes', versionArgs: ['--version'] }
 ];
 
 function findExecutableInPath(cmd, env) {

@@ -137,13 +137,14 @@ export async function verifyHostProject(config, projectId, verifyCommand = '') {
 }
 
 export class SwarmOrchestrator {
-  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, aiPool = null, cloudHub = null, callMeshExternalApi = null, matrix = null, worklog = null }) {
+  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, aiPool = null, cloudHub = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null }) {
     this.getConfig = getConfig;
     this.getLinkedNodes = getLinkedNodes;
     this.resolveTarget = resolveTarget;
     this.peerAuthHeaders = peerAuthHeaders;
     this.aiPool = aiPool;
     this.cloudHub = cloudHub;
+    this.onJobFinished = onJobFinished;
     this.callMeshExternalApi = callMeshExternalApi;
     this.matrix = matrix;
     this.worklog = worklog;
@@ -568,6 +569,7 @@ export class SwarmOrchestrator {
       job.finishedAt = new Date().toISOString();
       this.saveJobs();
       this.updateChatByJobId(job.id, { text: res.reply, meta: { status: 'done' } });
+      try { this.onJobFinished?.(job); } catch {}
       try {
         this.worklog?.addReport({
           nodeId: res.nodeId || job.leadAi.nodeId,
@@ -689,6 +691,7 @@ export class SwarmOrchestrator {
       job.finishedAt = new Date().toISOString();
       this.saveJobs();
       this.updateChatByJobId(job.id, { text: answer, meta: { status: 'done' } });
+      try { this.onJobFinished?.(job); } catch {}
       return;
     }
 
@@ -902,6 +905,7 @@ export class SwarmOrchestrator {
       text: job.finalSummary,
       meta: { status: job.status, appliedFiles: job.appliedFiles }
     });
+    try { this.onJobFinished?.(job); } catch {}
     try {
       this.worklog?.addReport({
         nodeId: job.leadAi.nodeId,
