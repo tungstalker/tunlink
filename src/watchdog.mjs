@@ -292,12 +292,51 @@ export class MeshWatchdog {
     if (typeof patch.autoHealSelf === 'boolean') this.settings.autoHealSelf = patch.autoHealSelf;
     if (typeof patch.autoHealPeers === 'boolean') this.settings.autoHealPeers = patch.autoHealPeers;
     if (typeof patch.autoWolOfflinePeers === 'boolean') this.settings.autoWolOfflinePeers = patch.autoWolOfflinePeers;
+    if (typeof patch.autoUpdateMobile === 'boolean') this.settings.autoUpdateMobile = patch.autoUpdateMobile;
     if (patch.maxTaskHungMin && Number(patch.maxTaskHungMin) >= 3) {
       this.settings.maxTaskHungMin = Math.min(120, Math.round(Number(patch.maxTaskHungMin)));
     }
     this.saveDisk();
     this.start();
     return this.settings;
+  }
+
+  async triggerMobileUpdateCheck(targetNodeId = '') {
+    const nodes = this.getLinkedNodes ? this.getLinkedNodes() : [];
+    const mobiles = nodes.filter(
+      (n) => !n.isSelf && (n.platform === 'android' || n.deviceType === 'mobile') && (!targetNodeId || n.nodeId === targetNodeId)
+    );
+    if (mobiles.length === 0) {
+      return { ok: false, error: 'Chưa có thiết bị Android nào được liên kết.' };
+    }
+    const results = [];
+    for (const m of mobiles) {
+      if (!m.online || !this.peerFetch || !this.resolveTarget) {
+        results.push({ nodeId: m.nodeId, nodeName: m.nodeName, ok: false, error: 'Điện thoại đang offline' });
+        continue;
+      }
+      const resolved = this.resolveTarget(m.nodeId, null);
+      try {
+        const res = await this.peerFetch(resolved, '/api/control/exec', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'check_update' })
+        });
+        const data = await res.json().catch(() => ({}));
+        results.push({ nodeId: m.nodeId, nodeName: m.nodeName, ok: res.ok, ...data });
+        this.logIncident({
+          severity: 'info',
+          sourceNode: this.getConfig().nodeName,
+          targetNode: m.nodeName,
+          issue: 'Kiểm tra cập nhật ứng dụng Android TunLink',
+          action: data.message || 'Đã gửi lệnh check_update OTA tới điện thoại',
+          healed: res.ok
+        });
+      } catch (err) {
+        results.push({ nodeId: m.nodeId, nodeName: m.nodeName, ok: false, error: err.message });
+      }
+    }
+    return { ok: true, results };
   }
 
   addWatchedApp(payload) {
