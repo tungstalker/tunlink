@@ -3,6 +3,13 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val cliVersionCode = (project.findProperty("tunlinkVersionCode") as? String)?.toIntOrNull() ?: 2
+val cliVersionName = (project.findProperty("tunlinkVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "0.2.0-rust"
+
+val ksPath = System.getenv("TUNLINK_KEYSTORE_PATH") ?: ""
+val ksFile = if (ksPath.isNotBlank()) file(ksPath) else file("tunlink-release.jks")
+val hasReleaseKeystore = ksFile.exists()
+
 android {
     namespace = "com.tunlink.agent"
     compileSdk = 34
@@ -11,17 +18,33 @@ android {
         applicationId = "com.tunlink.agent"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0-rust"
+        versionCode = cliVersionCode
+        versionName = cliVersionName
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = ksFile
+                storePassword = System.getenv("TUNLINK_KEYSTORE_PASS") ?: "tunlink123"
+                keyAlias = System.getenv("TUNLINK_KEY_ALIAS") ?: "tunlink"
+                keyPassword = System.getenv("TUNLINK_KEY_PASS") ?: (System.getenv("TUNLINK_KEYSTORE_PASS") ?: "tunlink123")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

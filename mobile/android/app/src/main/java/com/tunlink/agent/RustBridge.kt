@@ -427,6 +427,11 @@ object RustBridge {
                 JSONObject().put("action", "open_url").put("url", payload.optString("value", payload.optString("url", "")))
             )
             "toast" -> executeSingleMobileAct(ctx, JSONObject().put("action", "toast").put("text", payload.optString("text", "")))
+            "check_update" -> {
+                AppUpdater.checkAndDownloadAsync(ctx, autoDownload = true, notifyIfReady = true)
+                AppUpdater.toJson(ctx).put("message", "Đang kiểm tra bản cập nhật mới từ GitHub & Hub...")
+            }
+            "update_status" -> AppUpdater.toJson(ctx)
             else -> JSONObject().put("ok", false).put("error", "Android không hỗ trợ lệnh nguồn: $act")
         }
     }

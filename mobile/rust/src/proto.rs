@@ -144,6 +144,10 @@ pub fn parse_join_uri(raw: &str) -> Result<ParsedJoinUri, String> {
     if trimmed.is_empty() {
         return Err("Link kết nối không được để trống.".to_string());
     }
+    let low = trimmed.to_lowercase();
+    if low.ends_with(".apk") || low.contains("/tunlink-agent.apk") || low.contains("/api/mobile/apk") {
+        return Err("Bạn vừa quét nhầm mã QR tải App (.apk)! Hãy quét mã QR Kết nối ghép đôi ở Dòng 2.".to_string());
+    }
 
     let url = Url::parse(trimmed).map_err(|e| format!("Link kết nối không hợp lệ: {}", e))?;
     let mut hub_node_id = String::new();

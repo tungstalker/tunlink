@@ -42,6 +42,13 @@ class AgentForegroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
+    private val updateHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val updateCheckTick = object : Runnable {
+        override fun run() {
+            AppUpdater.checkAndDownloadAsync(applicationContext, autoDownload = true, notifyIfReady = true)
+            updateHandler.postDelayed(this, 30L * 60L * 1000L) // Every 30 minutes
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -50,6 +57,7 @@ class AgentForegroundService : Service() {
         acquireLocks()
         registerNetworkMonitor()
         RustBridge.ensureStarted(this)
+        updateHandler.postDelayed(updateCheckTick, 15_000L)
         isRunning = true
     }
 
@@ -147,6 +155,7 @@ class AgentForegroundService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        updateHandler.removeCallbacks(updateCheckTick)
         ScreenCaptureManager.stopProjection()
         try {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

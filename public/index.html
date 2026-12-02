@@ -158,6 +158,7 @@
             <button type="button" class="tab-btn" data-tab="tab-ai"><span class="nav-ic">🧠</span><span>AI Swarm &amp; Model</span></button>
             <button type="button" class="tab-btn" data-tab="tab-aipool"><span class="nav-ic">🔑</span><span>API &amp; Xoay vòng AI</span></button>
             <button type="button" class="tab-btn" data-tab="tab-cloud"><span class="nav-ic">☁️</span><span>Cloud, Backup &amp; Kênh</span></button>
+            <button type="button" class="tab-btn" data-tab="tab-ecosystem"><span class="nav-ic">🔌</span><span>App, Agent &amp; Bot Chat</span></button>
             <button type="button" class="tab-btn" data-tab="tab-watchdog"><span class="nav-ic">🐕</span><span>Watchdog &amp; Tự sửa</span></button>
             <button type="button" class="tab-btn" data-tab="tab-explorer"><span class="nav-ic">🗂️</span><span>Duyệt File</span></button>
             <button type="button" class="tab-btn" data-tab="tab-terminal"><span class="nav-ic">💻</span><span>Terminal</span></button>
@@ -1232,6 +1233,201 @@
                 <span class="muted small-text">25 hoạt động gần nhất</span>
               </div>
               <div id="cloud-activity-list" class="files-list"></div>
+            </section>
+          </div>
+
+          <!-- ==================== TAB: ECOSYSTEM (NOD, UNSLOTH, OPENCLAW, HERMES) & 2-WAY TELEGRAM/DISCORD CHAT ==================== -->
+          <div id="tab-ecosystem" class="tab-pane hidden">
+            <!-- 1. Built-in Software & AI Agents -->
+            <section class="card">
+              <div class="card-head">
+                <h2>🔌 Phần mềm AI &amp; Agents (NOD, Unsloth, OpenClaw, Hermes)</h2>
+                <div class="btn-group">
+                  <span id="eco-status-pill" class="pill pill-idle">Đang quét...</span>
+                  <button type="button" id="btn-eco-refresh" class="btn btn-ghost btn-xs">🔄 Quét lại</button>
+                </div>
+              </div>
+              <p class="muted small-text">
+                Tự động phát hiện và liên kết 2 chiều giữa <strong>TunLink</strong> với <strong>NOD AI Desktop, Unsloth Studio, OpenClaw, Hermes Agent</strong> và các Agent tùy chỉnh khác. Có thể mở ứng dụng, giao việc trực tiếp từ TunLink / Telegram / Discord hoặc cấp cầu nối AI Bus ngược lại cho Agent điều khiển cả cụm máy!
+              </p>
+
+              <div id="eco-builtins-list" class="files-list mt-12"></div>
+
+              <!-- Quick Direct Dispatch to any Linked App / Agent -->
+              <form id="eco-dispatch-form" class="task-form mt-12">
+                <div class="form-row">
+                  <label>
+                    <span>Giao việc trực tiếp tới Phần mềm / Agent</span>
+                    <select id="eco-dispatch-target"></select>
+                  </label>
+                  <label>
+                    <span>Nội dung lệnh / Prompt</span>
+                    <input id="eco-dispatch-prompt" type="text" placeholder="VD: Tóm tắt tình trạng dự án hoặc chạy task trên OpenClaw / NOD / Unsloth..." required />
+                  </label>
+                  <label>
+                    <span>&nbsp;</span>
+                    <button type="submit" id="btn-eco-dispatch" class="btn btn-primary btn-xs">🚀 Gửi lệnh ngay</button>
+                  </label>
+                </div>
+              </form>
+              <div id="eco-dispatch-result" class="files-list mt-8 hidden"></div>
+
+              <!-- Add Custom External Agent / AI Software -->
+              <details class="mt-12">
+                <summary class="muted clickable small-text">➕ Liên kết thêm Phần mềm / Agent khác (LM Studio, n8n Agent, Dify, Aider, Goose, Custom HTTP/CLI...)</summary>
+                <form id="eco-custom-agent-form" class="task-form mt-8">
+                  <div class="form-row">
+                    <label>
+                      <span>Tên Phần mềm / Agent</span>
+                      <input id="eco-ca-name" type="text" placeholder="VD: LM Studio / n8n AI Agent / Aider" required />
+                    </label>
+                    <label>
+                      <span>Kiểu kết nối</span>
+                      <select id="eco-ca-mode">
+                        <option value="openai-http">🌐 OpenAI-Compatible API (LM Studio / vLLM / Dify / OpenClaw)</option>
+                        <option value="webhook">🔗 Webhook Agent (n8n / Make / Custom HTTP POST)</option>
+                        <option value="cli">💻 Local CLI Agent (dùng {{prompt}})</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>Model (tuỳ chọn)</span>
+                      <input id="eco-ca-model" type="text" placeholder="vd: llama-3.3 / default" />
+                    </label>
+                  </div>
+                  <div class="form-row">
+                    <label>
+                      <span id="eco-ca-target-label">Endpoint URL</span>
+                      <input id="eco-ca-target" type="text" placeholder="VD: http://127.0.0.1:1234/v1 hoặc openclaw agent --message &quot;{{prompt}}&quot;" required />
+                    </label>
+                    <label>
+                      <span>API Key / Bearer Token (tuỳ chọn, mã hóa AES-256)</span>
+                      <input id="eco-ca-key" type="password" placeholder="sk-... / token..." />
+                    </label>
+                  </div>
+                  <div class="form-footer">
+                    <span class="muted small-text">Sau khi thêm, bạn có thể gọi Agent này ngay từ Web hoặc qua Telegram/Discord bằng lệnh <code>/agent &lt;tên&gt; &lt;lệnh&gt;</code>!</span>
+                    <button type="submit" class="btn btn-primary btn-xs">➕ Thêm Agent liên kết</button>
+                  </div>
+                </form>
+              </details>
+              <div id="eco-custom-list" class="files-list mt-8"></div>
+            </section>
+
+            <!-- 2. Two-Way Telegram & Discord Chat Bot Bridge -->
+            <section class="card mt-12">
+              <div class="card-head">
+                <h2>✈️ Cầu nối Chat 2 chiều Telegram &amp; 💬 Discord (Giao việc trực tiếp cho AI Swarm)</h2>
+                <span id="cb-overall-pill" class="pill pill-idle">Chưa bật Bot</span>
+              </div>
+              <p class="muted small-text">
+                Nhắn tin thẳng từ <strong>Telegram</strong> hoặc <strong>Discord</strong> trên điện thoại để giao việc cho <strong>TunLink AI Swarm</strong>, chạy <code>/agent openclaw ...</code>, <code>/agent nod ...</code>, <code>/status</code>, <code>/backup</code> — kết quả đồng bộ trực tiếp với trang <a href="/chat" style="color:#93c5fd;">/chat</a> mà <strong>không cần mở port hay domain công khai</strong>!
+              </p>
+
+              <!-- Telegram 2-Way Bot -->
+              <div class="integ-box mt-12">
+                <div class="integ-head">
+                  <strong>✈️ Telegram Bot 2 chiều (Long-Polling — chạy ngay trên mạng nội bộ)</strong>
+                  <span id="cb-tg-pill" class="pill pill-off">Chưa kết nối</span>
+                </div>
+                <form id="cb-tg-form" class="task-form mt-8">
+                  <div class="form-row">
+                    <label>
+                      <span>Telegram Bot Token (từ @BotFather — mã hóa AES-256)</span>
+                      <input id="cb-tg-token" type="password" placeholder="Để trống nếu giữ token cũ | vd: 123456:AAH..." />
+                    </label>
+                    <label>
+                      <span>Allowed Chat IDs (phân tách bằng dấu phẩy — hoặc dùng Ghép đôi 90s)</span>
+                      <input id="cb-tg-chats" type="text" placeholder="vd: 123456789 (bảo mật: chỉ ID này được giao việc)" />
+                    </label>
+                    <label>
+                      <span>Chế độ mặc định khi nhắn tin</span>
+                      <select id="cb-tg-mode">
+                        <option value="swarm">🤖 AI Swarm đa máy</option>
+                        <option value="direct">💬 Chat nhanh 1-1</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="form-footer">
+                    <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;">
+                      <label class="checkbox-inline"><input type="checkbox" id="cb-tg-enabled" /><span>🟢 Bật Bot Telegram 24/7</span></label>
+                      <label class="checkbox-inline"><input type="checkbox" id="cb-tg-mirror" /><span>🪞 Phản chiếu kết quả từ Web /chat sang Telegram</span></label>
+                    </div>
+                    <div class="btn-group">
+                      <button type="submit" class="btn btn-primary btn-xs">💾 Lưu &amp; Áp dụng</button>
+                      <button type="button" id="btn-cb-tg-pair" class="btn btn-accent btn-xs">🔓 Ghép đôi 90s (/pair)</button>
+                      <button type="button" id="btn-cb-tg-test" class="btn btn-secondary btn-xs">🧪 Test Bot</button>
+                    </div>
+                  </div>
+                </form>
+                <div id="cb-tg-error" class="small-text mt-8 hidden" style="color:#f87171;"></div>
+              </div>
+
+              <!-- Discord 2-Way Bot -->
+              <div class="integ-box mt-12">
+                <div class="integ-head">
+                  <strong>💬 Discord Bot 2 chiều (Gateway WebSocket native — không cần public URL)</strong>
+                  <span id="cb-dc-pill" class="pill pill-off">Chưa kết nối</span>
+                </div>
+                <p class="muted small-text" style="margin:6px 0;">
+                  Lưu ý trên Discord Developer Portal → Bot: bật <strong>MESSAGE CONTENT INTENT</strong> để Bot đọc được lệnh giao việc!
+                </p>
+                <form id="cb-dc-form" class="task-form mt-8">
+                  <div class="form-row">
+                    <label>
+                      <span>Discord Bot Token (Mã hóa AES-256)</span>
+                      <input id="cb-dc-token" type="password" placeholder="Để trống nếu giữ token cũ" />
+                    </label>
+                    <label>
+                      <span>Allowed Channel IDs (hoặc dùng Ghép đôi 90s)</span>
+                      <input id="cb-dc-channels" type="text" placeholder="vd: 123456789012345678" />
+                    </label>
+                    <label>
+                      <span>Allowed User IDs (tuỳ chọn)</span>
+                      <input id="cb-dc-users" type="text" placeholder="Để trống = mọi người trong kênh đã cho phép" />
+                    </label>
+                  </div>
+                  <div class="form-row">
+                    <label>
+                      <span>Chế độ mặc định</span>
+                      <select id="cb-dc-mode">
+                        <option value="swarm">🤖 AI Swarm đa máy</option>
+                        <option value="direct">💬 Chat nhanh 1-1</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>Discord Webhook URL (tuỳ chọn, chỉ dùng nếu muốn mirror Web /chat)</span>
+                      <input id="cb-dc-webhook" type="password" placeholder="https://discord.com/api/webhooks/..." />
+                    </label>
+                  </div>
+                  <div class="form-footer">
+                    <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;">
+                      <label class="checkbox-inline"><input type="checkbox" id="cb-dc-enabled" /><span>🟢 Bật Bot Discord 24/7</span></label>
+                      <label class="checkbox-inline"><input type="checkbox" id="cb-dc-mirror" /><span>🪞 Phản chiếu kết quả từ Web /chat sang Discord</span></label>
+                    </div>
+                    <div class="btn-group">
+                      <button type="submit" class="btn btn-primary btn-xs">💾 Lưu &amp; Áp dụng</button>
+                      <button type="button" id="btn-cb-dc-pair" class="btn btn-accent btn-xs">🔓 Ghép đôi 90s (!pair)</button>
+                      <button type="button" id="btn-cb-dc-test" class="btn btn-secondary btn-xs">🧪 Test Bot</button>
+                    </div>
+                  </div>
+                </form>
+                <div id="cb-dc-error" class="small-text mt-8 hidden" style="color:#f87171;"></div>
+              </div>
+
+              <!-- Command Cheat Sheet -->
+              <div class="sync-banner mt-12">
+                <div class="small-text">
+                  <strong>📖 Lệnh nhanh trên Telegram (<code>/</code>) &amp; Discord (<code>!</code>):</strong>
+                  <code>/status</code> (xem máy AI &amp; NOD/Unsloth/OpenClaw/Hermes) •
+                  <code>/swarm &lt;việc&gt;</code> (chia việc đa máy) •
+                  <code>/direct &lt;hỏi&gt;</code> (chat nhanh) •
+                  <code>/agent openclaw &lt;lệnh&gt;</code> / <code>/agent nod &lt;lệnh&gt;</code> / <code>/agent unsloth &lt;lệnh&gt;</code> / <code>/agent hermes &lt;lệnh&gt;</code> •
+                  <code>/backup</code> (sao lưu thiết bị lên Cloud Drive)
+                </div>
+              </div>
+
+              <!-- Live Bridge Message Log -->
+              <div id="cb-log-list" class="files-list mt-12"></div>
             </section>
           </div>
 
