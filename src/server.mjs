@@ -1662,6 +1662,13 @@ async function handleRequest(req, res) {
       '/api/watchdog/heal-node',
       '/api/matrix',
       '/api/matrix/clear',
+      '/api/worklog',
+      '/api/worklog/report',
+      '/api/worklog/clear',
+      '/api/storage/stats',
+      '/api/storage/cleanup',
+      '/api/storage/retention',
+      '/api/ui/sidebar',
       '/api/remote/config',
       '/api/remote/quick-tunnel',
       '/api/remote/test',
@@ -1711,6 +1718,7 @@ async function handleRequest(req, res) {
       pathname.startsWith('/api/ai-pool/providers/') ||
       pathname.startsWith('/api/ai-pool/accounts/') ||
       pathname.startsWith('/api/watchdog/apps/') ||
+      pathname.startsWith('/api/worklog/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
       const webCtx = getWebAuthContext(req, pathname);
@@ -1779,6 +1787,10 @@ async function handleRequest(req, res) {
           aiPool: aiPool.getPublicState(),
           watchdog: watchdog.getState(),
           liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState()),
+          worklog: worklog.list({ limit: 80 }),
+          storage: getStorageStats(),
+          sidebarModules: config.sidebarModules || null,
+          chatMessages: swarm.getChatHistory(25),
           remote: tunnel.getState(),
           bridge: bridge.getState(),
           webAuth: {
@@ -2076,6 +2088,90 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState()) });
       }
 
+      // === CENTRALIZED AI WORK LOG ===
+      if (req.method === 'GET' && pathname === '/api/worklog') {
+        const limit = Number(url.searchParams.get('limit') || 80);
+        const nodeId = url.searchParams.get('nodeId') || '';
+        const status = url.searchParams.get('status') || '';
+        return sendJson(res, 200, { ok: true, entries: worklog.list({ limit, nodeId, status }) });
+      }
+      if (req.method === 'POST' && pathname === '/api/worklog/report') {
+        const body = await readJsonBody(req);
+        const entry = worklog.addReport({
+          nodeId: body.nodeId || config.nodeId,
+          nodeName: body.nodeName || config.nodeName,
+          agent: body.agent || body.model || body.engine || 'AI Agent',
+          engine: body.engine || '',
+          model: body.model || '',
+          title: body.title || '',
+          report: body.report || body.content || body.message || '',
+          status: body.status || 'done',
+          projectName: body.projectName || '',
+          durationMs: body.durationMs || 0,
+          modifiedFiles: body.modifiedFiles || [],
+          source: body.source || 'ai-report',
+          broadcast: body.broadcast !== false
+        });
+        return sendJson(res, 200, { ok: true, entry, entries: worklog.list({ limit: 80 }) });
+      }
+      if (req.method === 'POST' && pathname === '/api/worklog/clear') {
+        const cleared = worklog.clearAll();
+        return sendJson(res, 200, { ok: true, cleared, entries: [], storage: getStorageStats() });
+      }
+      if (req.method === 'DELETE' && pathname.startsWith('/api/worklog/')) {
+        const id = decodeURIComponent(pathname.slice('/api/worklog/'.length));
+        const deleted = worklog.deleteReport(id);
+        return sendJson(res, 200, { ok: true, deleted, entries: worklog.list({ limit: 80 }), storage: getStorageStats() });
+      }
+
+      // === STORAGE MEMORY CLEANUP & AUTO-RETENTION (7 / 14 / 30 DAYS) ===
+      if (req.method === 'GET' && pathname === '/api/storage/stats') {
+        return sendJson(res, 200, { ok: true, storage: getStorageStats() });
+      }
+      if (req.method === 'POST' && pathname === '/api/storage/cleanup') {
+        const body = await readJsonBody(req);
+        const mode = ['clear-worklog', 'clear-all', 'retention'].includes(body.mode) ? body.mode : 'clear-worklog';
+        const result = runStorageCleanup({ mode, days: body.days });
+        return sendJson(res, 200, result);
+      }
+      if (req.method === 'POST' && pathname === '/api/storage/retention') {
+        const body = await readJsonBody(req);
+        const validDays = [7, 14, 30];
+        const days = validDays.includes(Number(body.days)) ? Number(body.days) : (Number(config.logRetention?.days) || 14);
+        const enabled = typeof body.enabled === 'boolean' ? body.enabled : Boolean(config.logRetention?.enabled);
+        config.logRetention = {
+          enabled,
+          days,
+          lastCleanupAt: config.logRetention?.lastCleanupAt || null
+        };
+        saveConfig(config);
+        let cleanupResult = null;
+        if (enabled && body.runNow !== false) {
+          cleanupResult = runStorageCleanup({ mode: 'retention', days });
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          retention: config.logRetention,
+          cleanup: cleanupResult,
+          storage: getStorageStats()
+        });
+      }
+
+      // === RIGHT SIDEBAR MODULES LAYOUT PERSISTENCE ===
+      if (req.method === 'POST' && pathname === '/api/ui/sidebar') {
+        const body = await readJsonBody(req);
+        if (body.reset) {
+          config.sidebarModules = null;
+        } else if (Array.isArray(body.modules)) {
+          config.sidebarModules = body.modules
+            .map((m) => String(m || '').trim())
+            .filter(Boolean)
+            .slice(0, 20);
+        }
+        saveConfig(config);
+        return sendJson(res, 200, { ok: true, sidebarModules: config.sidebarModules });
+      }
+
       if (req.method === 'POST' && pathname === '/api/watchdog/heal-node') {
         const body = await readJsonBody(req);
         const targetNodeId = body.targetNodeId || config.nodeId;
@@ -2091,15 +2187,15 @@ async function handleRequest(req, res) {
         return sendJson(res, out.ok ? 200 : 502, { ...out, watchdog: watchdog.getState() });
       }
 
-      // Regenerate or set custom pairing password
+      // Regenerate or set custom numeric pairing password
       if (req.method === 'POST' && pathname === '/api/pair/regenerate') {
         const body = await readJsonBody(req);
         if (body.customPassword && String(body.customPassword).trim()) {
-          const clean = String(body.customPassword).trim();
-          if (clean.length < 4) {
-            return sendJson(res, 400, { error: 'Mật khẩu tự đặt cần tối thiểu 4 ký tự.' });
+          const digits = String(body.customPassword).replace(/[\s-]+/g, '').trim();
+          if (!/^\d{4,12}$/.test(digits)) {
+            return sendJson(res, 400, { error: 'Mã ghép đôi chỉ được gồm 4 đến 12 chữ số (0-9).' });
           }
-          config.pairPassword = clean;
+          config.pairPassword = formatNumericPairCode(digits);
         } else {
           config.pairPassword = generatePairPassword();
         }
@@ -3755,9 +3851,38 @@ async function handleRequest(req, res) {
             createdAt: new Date().toISOString()
           };
           recordHistory(entry);
+          try {
+            worklog.addReport({
+              nodeId: config.nodeId,
+              nodeName: config.nodeName,
+              agent: aiHub?.model || engine,
+              engine,
+              model: aiHub?.model || '',
+              title: `${project.name}: ${instruction.trim().slice(0, 90)}`,
+              report: String(execRes.output || '(Hoàn tất)').slice(0, 2500),
+              status: execRes.exitCode === 0 ? 'done' : 'error',
+              projectName: project.name,
+              durationMs: execRes.durationMs || 0,
+              modifiedFiles: execRes.modifiedFiles || [],
+              source: 'task-dispatch'
+            });
+          } catch {}
           return sendJson(res, 200, entry);
         } catch (err) {
           matrix.endFlow(execFlowId, { status: 'error', detail: err.message });
+          try {
+            worklog.addReport({
+              nodeId: config.nodeId,
+              nodeName: config.nodeName,
+              agent: engine,
+              engine,
+              title: `${project.name}: ${instruction.trim().slice(0, 90)}`,
+              report: `Lỗi thực thi: ${err.message}`,
+              status: 'error',
+              projectName: project.name,
+              source: 'task-dispatch'
+            });
+          } catch {}
           throw err;
         } finally {
           busyState.busy = false;
@@ -3855,10 +3980,15 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, await runTerminalCommand(body));
       }
 
-      // Shared Notes & Auto Clipboard Sync receiver
+      // Shared Notes, Work Log & Auto Clipboard Sync receiver
       if (req.method === 'POST' && pathname === '/api/bridge/note') {
         const body = await readJsonBody(req);
         bridge.receiveNote(body);
+        return sendJson(res, 200, { ok: true });
+      }
+      if (req.method === 'POST' && pathname === '/api/worklog/sync') {
+        const body = await readJsonBody(req);
+        worklog.receiveReport(body);
         return sendJson(res, 200, { ok: true });
       }
       if (req.method === 'POST' && pathname === '/api/bridge/clipboard') {
@@ -4072,6 +4202,16 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   }
   autoPush.start();
   watchdog.start();
+  // Periodic auto-cleanup for memory/log retention (7 / 14 / 30 days)
+  const runAutoRetentionTick = () => {
+    try {
+      if (config.logRetention?.enabled) {
+        runStorageCleanup({ mode: 'retention', days: config.logRetention.days || 14 });
+      }
+    } catch {}
+  };
+  setTimeout(runAutoRetentionTick, 15000);
+  setInterval(runAutoRetentionTick, 6 * 60 * 60 * 1000);
   const profile = await getLocalProfile();
   const { slotToNode } = syncNodeSlots(config, saveConfig);
   const linkedCount = Object.keys(config.trustedPeers || {}).length;
