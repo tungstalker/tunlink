@@ -1609,3 +1609,93 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 .risk-inline-warn.medium {
   color: #fcd34d;
 }
+
+/* Drag-and-Drop CLI Rotation Tags (Right-to-Left priority flow) */
+.cli-tag-section {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+.cli-tag-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.cli-tags-rtl {
+  display: flex;
+  flex-direction: row-reverse;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+}
+.cli-drag-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: rgba(30, 41, 59, 0.95);
+  border: 1px solid rgba(96, 165, 250, 0.35);
+  color: #f1f5f9;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: grab;
+  user-select: none;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.cli-drag-tag:hover {
+  border-color: #60a5fa;
+  background: rgba(30, 58, 138, 0.45);
+}
+.cli-drag-tag:active { cursor: grabbing; }
+.cli-drag-tag.dragging {
+  opacity: 0.45;
+  transform: scale(0.95);
+}
+.cli-drag-tag.drag-over {
+  border-color: #34d399;
+  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.4);
+  transform: translateY(-2px);
+}
+.cli-drag-rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.25);
+  color: #93c5fd;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.cli-drag-arrow {
+  color: #64748b;
+  font-size: 0.82rem;
+  user-select: none;
+}
+
+/* Draggable API / Account cards */
+.draggable-card {
+  cursor: grab;
+  transition: border-color 0.14s ease, transform 0.14s ease, opacity 0.14s ease;
+}
+.draggable-card.dragging { opacity: 0.45; }
+.draggable-card.drag-over {
+  border-color: #34d399 !important;
+  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.35);
+}
+.drag-grip {
+  color: #64748b;
+  font-weight: 700;
+  letter-spacing: -1px;
+  padding-right: 4px;
+  user-select: none;
+}

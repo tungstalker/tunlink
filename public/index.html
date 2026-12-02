@@ -773,14 +773,19 @@
                     </select>
                   </label>
                   <label>
-                    <span>Thứ tự xoay vòng CLI (cách nhau dấu phẩy)</span>
-                    <input id="ap-rot-cliorder" type="text" value="gemini, claude, codex, agy, opencode" />
-                  </label>
-                  <label>
                     <span>Nghỉ Cooldown khi chạm giới hạn (phút)</span>
                     <input id="ap-rot-cooldown" type="number" min="1" max="1440" value="30" />
                   </label>
                 </div>
+
+                <div class="cli-tag-section">
+                  <div class="cli-tag-head">
+                    <span class="small-text"><strong>🏷️ Thứ tự xoay vòng CLI (Kéo thả TAG từ phải qua trái — bên phải là ưu tiên #1)</strong></span>
+                    <span class="muted small-text">Kéo thả để đổi thứ tự, tự lưu ngay</span>
+                  </div>
+                  <div id="ap-cli-tags-rtl" class="cli-tags-rtl" aria-label="Thứ tự xoay vòng CLI kéo thả từ phải qua trái"></div>
+                </div>
+
                 <div class="form-footer">
                   <div style="display:flex;flex-direction:column;gap:6px;">
                     <label class="checkbox-inline">
@@ -801,8 +806,9 @@
               <form id="aipool-account-form" class="task-form mt-12">
                 <div class="form-row">
                   <label>
-                    <span>Phần mềm AI CLI</span>
+                    <span>Áp dụng cho phần mềm AI CLI</span>
                     <select id="ap-acc-engine">
+                      <option value="all">🌐 Dùng chung Gmail cho nhiều CLI (Tự động setup)</option>
                       <option value="gemini">Gemini CLI (gemini)</option>
                       <option value="claude">Claude Code CLI (claude)</option>
                       <option value="codex">Codex CLI (codex)</option>
@@ -812,26 +818,30 @@
                   </label>
                   <label>
                     <span>Tên tài khoản gợi nhớ</span>
-                    <input id="ap-acc-label" type="text" placeholder="VD: Gemini Gmail #1 / Claude TK #2" required />
+                    <input id="ap-acc-label" type="text" placeholder="VD: Gmail Chính #1 / Claude TK #2" required />
                   </label>
                   <label>
-                    <span>Email / Ghi chú (tuỳ chọn)</span>
-                    <input id="ap-acc-email" type="text" placeholder="user1@gmail.com" />
+                    <span>ID / Email Gmail</span>
+                    <input id="ap-acc-email" type="text" placeholder="tenban@gmail.com" />
                   </label>
                 </div>
                 <div class="form-row">
                   <label>
-                    <span>API Key riêng (tuỳ chọn — bỏ trống nếu đăng nhập OAuth bằng trình duyệt)</span>
-                    <input id="ap-acc-apikey" type="password" placeholder="Để trống → dùng nút '🔑 Đăng nhập CLI' riêng biệt" />
+                    <span>Mật khẩu Gmail / Tài khoản (Mã hóa AES-256 cục bộ)</span>
+                    <input id="ap-acc-password" type="password" placeholder="Lưu sẵn để AI tự cấu hình & hỗ trợ đăng nhập..." />
                   </label>
                   <label>
-                    <span>Độ ưu tiên (1 = cao nhất)</span>
-                    <input id="ap-acc-priority" type="number" min="1" max="100" value="10" />
+                    <span>Mã dự phòng / 2FA (tuỳ chọn, mã hóa AES-256)</span>
+                    <input id="ap-acc-twofa" type="password" placeholder="Backup code hoặc TOTP secret (tuỳ chọn)" />
+                  </label>
+                  <label>
+                    <span>API Key riêng (tuỳ chọn)</span>
+                    <input id="ap-acc-apikey" type="password" placeholder="Nếu có API Key riêng cho tài khoản này" />
                   </label>
                 </div>
                 <div class="form-footer">
-                  <span class="muted small-text">Sau khi thêm, bấm nút <strong>🔑 Đăng nhập CLI</strong> ở danh sách bên dưới để đăng nhập riêng từng tài khoản.</span>
-                  <button type="submit" class="btn btn-primary btn-xs">➕ Thêm tài khoản AI CLI</button>
+                  <span class="muted small-text">🔒 ID &amp; Mật khẩu được mã hóa <strong>AES-256-GCM tại máy</strong> (chặn tuyệt đối đẩy lên GitHub). Kéo thả thẻ bên dưới để đổi thứ tự ưu tiên!</span>
+                  <button type="submit" class="btn btn-primary btn-xs">➕ Thêm tài khoản AI / Gmail</button>
                 </div>
               </form>
 

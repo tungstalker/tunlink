@@ -3447,8 +3447,6 @@ function renderAiPool() {
   const rot = pool.rotation || {};
   const stratEl = document.getElementById('ap-rot-strategy');
   if (stratEl && document.activeElement !== stratEl) stratEl.value = rot.strategy || 'round-robin';
-  const ordEl = document.getElementById('ap-rot-cliorder');
-  if (ordEl && document.activeElement !== ordEl) ordEl.value = (rot.cliOrder || []).join(', ');
   const cdEl = document.getElementById('ap-rot-cooldown');
   if (cdEl && document.activeElement !== cdEl) cdEl.value = rot.cooldownMinutes || 30;
   const fbEl = document.getElementById('ap-rot-fallback-api');
@@ -3456,20 +3454,23 @@ function renderAiPool() {
   const abEl = document.getElementById('ap-rot-safe-antiban');
   if (abEl && document.activeElement !== abEl) abEl.checked = rot.safeAntiBan !== false;
 
+  // Render Drag-and-Drop CLI Rotation Tags (Right -> Left visual priority!)
+  renderCliOrderTagsRtl(rot.cliOrder || ['gemini', 'claude', 'codex', 'agy', 'opencode']);
+
   const renderRiskBadge = (risk) => {
     if (!risk) return '';
     const cls = risk.level === 'high' ? 'pill-err' : (risk.level === 'medium' ? 'pill-busy' : 'pill-ok');
     return `<span class="pill ${cls}" title="${escapeHtml((risk.reasons || []).join(' '))}">${escapeHtml(risk.badge || risk.level)}</span>`;
   };
 
-  // Render External API Providers list
+  // Render External API Providers list (Draggable to reorder priority!)
   const provEl = document.getElementById('aipool-providers-list');
-  if (provEl) {
+  if (provEl && !apDragActive) {
     const list = pool.apiProviders || [];
     if (list.length === 0) {
       provEl.innerHTML = '<p class="muted small-text">Chưa có External API nào. Thêm API Key ở form trên để cả mạng TunLink dùng chung mà không tốn RAM/GPU.</p>';
     } else {
-      provEl.innerHTML = list.map((p) => {
+      provEl.innerHTML = list.map((p, idx) => {
         const stBadge = !p.enabled
           ? '<span class="pill pill-off">⏸ Đang tạm ngưng</span>'
           : (p.inCooldown
@@ -3479,16 +3480,18 @@ function renderAiPool() {
           ? `<div class="risk-inline-warn ${p.risk.level === 'medium' ? 'medium' : ''}">⚠️ ${escapeHtml(p.risk.reasons?.[0] || p.risk.title)}</div>`
           : '';
         return `
-          <div class="file-item ap-item">
+          <div class="file-item ap-item draggable-card" draggable="true" data-drag-kind="apiProviders" data-drag-id="${escapeHtml(p.id)}">
             <div style="min-width:0;">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="drag-grip" title="Kéo thả để đổi thứ tự ưu tiên">⋮⋮</span>
+                <span class="cli-drag-rank">#${idx + 1}</span>
                 <strong>${escapeHtml(p.name)}</strong>
                 <span class="pill pill-blue">${escapeHtml(p.provider)}</span>
                 ${stBadge}
                 ${renderRiskBadge(p.risk)}
                 ${p.shareWithMesh ? '<span class="pill pill-idle">🌐 Chia sẻ mạng</span>' : ''}
               </div>
-              <div class="proj-path">Model: <code>${escapeHtml(p.model)}</code> • Key: <code>${escapeHtml(p.keyPreview || 'Chưa có')}</code> • Ưu tiên #${p.priority} • ${p.stats?.requests || 0} lượt (~${p.stats?.estTokens || 0} tok)</div>
+              <div class="proj-path">Model: <code>${escapeHtml(p.model)}</code> • Key: <code>${escapeHtml(p.keyPreview || 'Chưa có')}</code> • ${p.stats?.requests || 0} lượt (~${p.stats?.estTokens || 0} tok)</div>
               ${riskWarn}
               ${p.stats?.lastError ? `<div class="small-text" style="color:#f87171;">⚠️ ${escapeHtml(p.stats.lastError)}</div>` : ''}
             </div>
@@ -3499,47 +3502,54 @@ function renderAiPool() {
             </div>
           </div>`;
       }).join('');
+      bindCardDragReorder(provEl, 'apiProviders');
     }
   }
 
-  // Render CLI Accounts list
+  // Render CLI Accounts list (Draggable to reorder priority!)
   const accEl = document.getElementById('aipool-accounts-list');
-  if (accEl) {
+  if (accEl && !apDragActive) {
     const list = pool.cliAccounts || [];
     if (list.length === 0) {
-      accEl.innerHTML = '<p class="muted small-text">Chưa có tài khoản CLI riêng nào. Thêm tài khoản Gemini / Claude / Codex / Agy ở trên để sử dụng và xoay vòng an toàn!</p>';
+      accEl.innerHTML = '<p class="muted small-text">Chưa có tài khoản AI / Gmail nào. Thêm ID &amp; Mật khẩu Gmail ở trên để AI tự cấu hình &amp; hỗ trợ đăng nhập!</p>';
     } else {
-      accEl.innerHTML = list.map((a) => {
+      accEl.innerHTML = list.map((a, idx) => {
         const stBadge = !a.enabled
           ? '<span class="pill pill-off">⏸ Đang tạm ngưng</span>'
           : (a.inCooldown
             ? `<span class="pill pill-busy">⏳ Cooldown ${Math.ceil((a.cooldownSecLeft || 0) / 60)}p</span>`
-            : (a.hasApiKey || a.hasSessionFiles
+            : (a.hasApiKey || a.hasSessionFiles || a.autoSetupDone
               ? '<span class="pill pill-ok">🟢 Sẵn sàng</span>'
-              : '<span class="pill pill-busy">🔑 Cần đăng nhập</span>'));
+              : '<span class="pill pill-busy">⚙️ Chưa setup</span>'));
         const riskWarn = a.enabled && a.risk && a.risk.level !== 'low'
           ? `<div class="risk-inline-warn ${a.risk.level === 'medium' ? 'medium' : ''}">⚠️ ${escapeHtml(a.risk.reasons?.[0] || a.risk.title)}</div>`
           : '';
+        const engLabel = a.engine === 'all' ? '🌐 Đa CLI' : a.engine;
         return `
-          <div class="file-item ap-item">
+          <div class="file-item ap-item draggable-card" draggable="true" data-drag-kind="cliAccounts" data-drag-id="${escapeHtml(a.id)}">
             <div style="min-width:0;">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="drag-grip" title="Kéo thả để đổi thứ tự ưu tiên">⋮⋮</span>
+                <span class="cli-drag-rank">#${idx + 1}</span>
                 <strong>${escapeHtml(a.label)}</strong>
-                <span class="pill pill-blue">${escapeHtml(a.engine)}</span>
+                <span class="pill pill-blue">${escapeHtml(engLabel)}</span>
                 ${stBadge}
                 ${renderRiskBadge(a.risk)}
+                ${a.hasPassword ? '<span class="pill pill-idle" title="Mật khẩu Gmail đã mã hóa AES-256 cục bộ">🔐 Đã lưu Pass</span>' : ''}
+                ${a.hasTwoFa ? '<span class="pill pill-idle">🛡️ 2FA</span>' : ''}
               </div>
-              <div class="proj-path">${a.accountEmail ? `${escapeHtml(a.accountEmail)} • ` : ''}${a.hasApiKey ? `Key: <code>${escapeHtml(a.keyPreview)}</code>` : `Profile riêng: <code>${escapeHtml(a.profileDir)}</code>`} • ${a.stats?.runs || 0} lượt (${a.stats?.rateLimits || 0} lần hết quota)</div>
+              <div class="proj-path">${a.accountEmail ? `📧 ${escapeHtml(a.accountEmail)} • ` : ''}${a.hasApiKey ? `Key: <code>${escapeHtml(a.keyPreview)}</code>` : `Profile riêng: <code>${escapeHtml(a.profileDir)}</code>`} • ${a.stats?.runs || 0} lượt (${a.stats?.rateLimits || 0} lần hết quota)</div>
               ${riskWarn}
               ${a.stats?.lastError ? `<div class="small-text" style="color:#f87171;">⚠️ ${escapeHtml(a.stats.lastError)}</div>` : ''}
             </div>
             <div class="btn-group">
-              <button type="button" class="btn btn-xs btn-primary" onclick="loginCliAccount('${escapeHtml(a.id)}')">🔑 Đăng nhập CLI</button>
+              <button type="button" class="btn btn-xs btn-primary" onclick="loginCliAccount('${escapeHtml(a.id)}')">⚙️ Tự Setup &amp; Login</button>
               <button type="button" class="btn btn-xs btn-ghost" onclick="toggleCliAccount('${escapeHtml(a.id)}', ${!a.enabled})">${a.enabled ? '⏸ Tạm ngưng' : '▶ Bật lại'}</button>
               <button type="button" class="btn btn-danger-xs" onclick="deleteCliAccount('${escapeHtml(a.id)}')">Xoá</button>
             </div>
           </div>`;
       }).join('');
+      bindCardDragReorder(accEl, 'cliAccounts');
     }
   }
 
@@ -3686,18 +3696,133 @@ window.deleteAiProvider = async (id) => {
   fetchMesh();
 };
 
+let apDragActive = false;
+let currentCliOrderList = ['gemini', 'claude', 'codex', 'agy', 'opencode'];
+
+const CLI_TAG_LABELS = {
+  gemini: '✨ Gemini',
+  claude: '🟠 Claude',
+  codex: '⚡ Codex',
+  agy: '🚀 Antigravity',
+  opencode: '💻 OpenCode'
+};
+
+function renderCliOrderTagsRtl(order) {
+  const container = document.getElementById('ap-cli-tags-rtl');
+  if (!container || apDragActive) return;
+  const clean = Array.isArray(order) && order.length > 0 ? [...order] : ['gemini', 'claude', 'codex', 'agy', 'opencode'];
+  currentCliOrderList = clean;
+
+  // CSS `flex-direction: row-reverse` places index 0 (#1) on the RIGHT and flows Right -> Left!
+  container.innerHTML = clean.map((eng, idx) => `
+    <div class="cli-drag-tag" draggable="true" data-cli="${escapeHtml(eng)}" title="Kéo thả sang phải (ưu tiên cao hơn) hoặc sang trái (ưu tiên thấp hơn)">
+      <span class="drag-grip">⋮⋮</span>
+      <span class="cli-drag-rank">#${idx + 1}</span>
+      <span>${escapeHtml(CLI_TAG_LABELS[eng] || eng)}</span>
+    </div>
+    ${idx < clean.length - 1 ? '<span class="cli-drag-arrow" aria-hidden="true">◀</span>' : ''}
+  `).join('');
+
+  let draggedCli = null;
+  container.querySelectorAll('.cli-drag-tag').forEach((tag) => {
+    tag.addEventListener('dragstart', (e) => {
+      apDragActive = true;
+      draggedCli = tag.dataset.cli;
+      tag.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', draggedCli);
+    });
+    tag.addEventListener('dragend', () => {
+      apDragActive = false;
+      tag.classList.remove('dragging');
+      container.querySelectorAll('.drag-over').forEach((el) => el.classList.remove('drag-over'));
+    });
+    tag.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (tag.dataset.cli !== draggedCli) tag.classList.add('drag-over');
+    });
+    tag.addEventListener('dragleave', () => tag.classList.remove('drag-over'));
+    tag.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      tag.classList.remove('drag-over');
+      const targetCli = tag.dataset.cli;
+      if (!draggedCli || draggedCli === targetCli) return;
+      const next = [...currentCliOrderList];
+      const fromIdx = next.indexOf(draggedCli);
+      const toIdx = next.indexOf(targetCli);
+      if (fromIdx < 0 || toIdx < 0) return;
+      next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, draggedCli);
+      apDragActive = false;
+      renderCliOrderTagsRtl(next);
+      const res = await fetch('/api/ai-pool/reorder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'cliOrder', order: next })
+      });
+      if (res.ok) {
+        showToast(`✅ Đã lưu thứ tự xoay vòng CLI: ${next.join(' ← ')}`);
+        fetchMesh();
+      }
+    });
+  });
+}
+
+function bindCardDragReorder(container, kind) {
+  let draggedId = null;
+  container.querySelectorAll('.draggable-card').forEach((card) => {
+    card.addEventListener('dragstart', (e) => {
+      apDragActive = true;
+      draggedId = card.dataset.dragId;
+      card.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', draggedId);
+    });
+    card.addEventListener('dragend', () => {
+      apDragActive = false;
+      card.classList.remove('dragging');
+      container.querySelectorAll('.drag-over').forEach((el) => el.classList.remove('drag-over'));
+    });
+    card.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (card.dataset.dragId !== draggedId) card.classList.add('drag-over');
+    });
+    card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
+    card.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      card.classList.remove('drag-over');
+      const targetId = card.dataset.dragId;
+      if (!draggedId || draggedId === targetId) return;
+      const ids = [...container.querySelectorAll('.draggable-card')].map((el) => el.dataset.dragId);
+      const fromIdx = ids.indexOf(draggedId);
+      const toIdx = ids.indexOf(targetId);
+      if (fromIdx < 0 || toIdx < 0) return;
+      ids.splice(fromIdx, 1);
+      ids.splice(toIdx, 0, draggedId);
+      apDragActive = false;
+      const res = await fetch('/api/ai-pool/reorder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind, order: ids })
+      });
+      if (res.ok) {
+        showToast('✅ Đã lưu thứ tự ưu tiên mới!');
+        fetchMesh();
+      }
+    });
+  });
+}
+
 document.getElementById('aipool-rotation-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const cliOrder = document.getElementById('ap-rot-cliorder').value
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
   const res = await fetch('/api/ai-pool/rotation', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       strategy: document.getElementById('ap-rot-strategy').value,
-      cliOrder,
+      cliOrder: currentCliOrderList,
       cooldownMinutes: Number(document.getElementById('ap-rot-cooldown').value) || 30,
       safeAntiBan: document.getElementById('ap-rot-safe-antiban').checked,
       fallbackToExternalApi: document.getElementById('ap-rot-fallback-api').checked
@@ -3721,8 +3846,9 @@ document.getElementById('aipool-account-form')?.addEventListener('submit', async
     engine: document.getElementById('ap-acc-engine').value,
     label: document.getElementById('ap-acc-label').value.trim(),
     accountEmail: document.getElementById('ap-acc-email').value.trim(),
-    apiKey: document.getElementById('ap-acc-apikey').value.trim(),
-    priority: Number(document.getElementById('ap-acc-priority').value) || 10
+    accountPassword: document.getElementById('ap-acc-password').value,
+    twoFaNote: document.getElementById('ap-acc-twofa').value.trim(),
+    apiKey: document.getElementById('ap-acc-apikey').value.trim()
   };
   const res = await fetch('/api/ai-pool/accounts', {
     method: 'POST',
@@ -3733,6 +3859,8 @@ document.getElementById('aipool-account-form')?.addEventListener('submit', async
   if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi thêm tài khoản'}`);
   document.getElementById('ap-acc-label').value = '';
   document.getElementById('ap-acc-email').value = '';
+  document.getElementById('ap-acc-password').value = '';
+  document.getElementById('ap-acc-twofa').value = '';
   document.getElementById('ap-acc-apikey').value = '';
   showToast(`✅ Đã thêm tài khoản "${data.account?.label}" (${data.account?.risk?.badge || 'OK'})!`);
   fetchMesh();
