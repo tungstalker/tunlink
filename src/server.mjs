@@ -51,6 +51,8 @@ import { runTerminalCommand } from './terminal.mjs';
 import { BridgeManager } from './bridge.mjs';
 import { AutoUpdater } from './updater.mjs';
 import { AutoPushManager } from './auto-push.mjs';
+import { AiPoolManager } from './ai-pool.mjs';
+import { MeshWatchdog } from './watchdog.mjs';
 import { TunnelManager } from './tunnel.mjs';
 import { sendWakeOnLan, sendWakeOnLanMany, normalizeMac } from './wol.mjs';
 import {
@@ -144,9 +146,10 @@ syncSelfMacToConfig();
 
 let history = loadHistory();
 let filesLog = loadFilesLog();
-const busyState = { busy: false, currentTask: null };
+const busyState = { busy: false, currentTask: null, startedAt: null };
 const pairing = new PairingManager();
 const tunnel = new TunnelManager(() => config);
+const aiPool = new AiPoolManager();
 
 function getLocalBeacon() {
   const macInfo = syncSelfMacToConfig();
