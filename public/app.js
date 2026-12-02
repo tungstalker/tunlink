@@ -460,16 +460,26 @@ function renderAll() {
     const rd = integ.rustdesk;
     const rdPill = document.getElementById('rd-status-pill');
     const rdIdInp = document.getElementById('input-rd-id');
+    const rdHint = document.getElementById('rd-pass-hint');
+    const rdInstallBtn = document.getElementById('btn-rd-install');
     if (rd && rdPill) {
       if (rd.installed) {
-        rdPill.className = 'pill pill-idle';
-        rdPill.textContent = rd.id ? `ID: ${rd.id}` : 'Đã cài';
+        rdPill.className = rd.hasPassword ? 'pill pill-ok' : 'pill pill-idle';
+        const idTxt = rd.id ? `ID: ${rd.id}` : 'Đã cài (chưa có ID)';
+        rdPill.textContent = rd.hasPassword ? `✅ ${idTxt} • 🔐 Đã lưu Pass` : `${idTxt} • Chưa có Pass`;
+        if (rdInstallBtn) rdInstallBtn.classList.add('hidden');
       } else {
         rdPill.className = 'pill pill-off';
         rdPill.textContent = 'Chưa cài';
+        if (rdInstallBtn) rdInstallBtn.classList.remove('hidden');
       }
       if (rdIdInp && document.activeElement !== rdIdInp && !rdIdInp.value && rd.id) {
         rdIdInp.value = rd.id;
+      }
+      if (rdHint && rd.passwordHint) {
+        rdHint.textContent = rd.hasPassword
+          ? `✅ ${rd.passwordHint} Các máy đã liên kết có thể bấm "🦀 RustDesk" để vào thẳng 1 chạm!`
+          : `💡 ${rd.passwordHint}`;
       }
     }
 
@@ -2164,23 +2174,60 @@ document.getElementById('rustdesk-form').addEventListener('submit', async (e) =>
   const res = await fetch('/api/integrations/rustdesk', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id, password })
+    body: JSON.stringify({ id, password, applyToRustDesk: true })
   });
   const data = await res.json();
   if (!res.ok) return showToast(`❌ ${data.error}`);
   document.getElementById('input-rd-pass').value = '';
-  showToast(`🦀 Đã lưu cấu hình RustDesk (ID: ${data.rustdesk?.id || 'tự động'})!`);
+  showToast(`🦀 ${data.message || `Đã lưu cấu hình RustDesk (ID: ${data.rustdesk?.id || 'tự động'})!`}`);
+  fetchMesh();
+});
+
+document.getElementById('btn-rd-rescan')?.addEventListener('click', async () => {
+  const res = await fetch('/api/integrations/rustdesk', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'detect' })
+  });
+  const data = await res.json();
+  if (res.ok && data.rustdesk?.id) {
+    const inp = document.getElementById('input-rd-id');
+    if (inp) inp.value = data.rustdesk.id;
+  }
+  showToast(data.ok ? `🦀 ${data.message}` : `❌ ${data.error}`);
+  fetchMesh();
+});
+
+document.getElementById('btn-rd-autopass')?.addEventListener('click', async () => {
+  if (!confirm('Tự tạo 1 mật khẩu cố định an toàn, cấp thẳng vào RustDesk trên máy này (có thể hiện hộp thoại UAC bấm Yes) và lưu vào TunLink để các máy khác tự đăng nhập 1 chạm?')) return;
+  showToast('⏳ Đang tạo và cấp mật khẩu cố định cho RustDesk...');
+  const res = await fetch('/api/integrations/rustdesk', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'auto-password' })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(`🔐 ${data.message}`);
   fetchMesh();
 });
 
 document.getElementById('btn-rd-install').addEventListener('click', async () => {
-  const res = await fetch('/api/integrations/rustdesk', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'install' })
-  });
-  const data = await res.json();
-  showToast(data.ok ? `⬇️ ${data.message}` : `💡 ${data.error}`);
+  const btn = document.getElementById('btn-rd-install');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang tải...'; }
+  showToast('⬇️ Đang tự tải bộ cài RustDesk chính chủ từ GitHub Releases...');
+  try {
+    const res = await fetch('/api/integrations/rustdesk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'install' })
+    });
+    const data = await res.json();
+    showToast(data.ok ? `⬇️ ${data.message}` : `💡 ${data.error}`);
+    fetchMesh();
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '⬇️ Tự tải & Cài'; }
+  }
 });
 
 async function runTailscaleAction(action) {

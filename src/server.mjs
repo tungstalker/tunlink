@@ -76,6 +76,7 @@ import {
 } from './control.mjs';
 import {
   detectRustDesk,
+  applyLocalRustDeskPassword,
   launchRustDeskConnect,
   installRustDeskOnThisMachine,
   detectTailscale,
@@ -1782,6 +1783,11 @@ async function handleRequest(req, res) {
           detectRustDesk(config),
           detectTailscale()
         ]);
+        if (localRustDesk?.id && !config.rustdesk?.id) {
+          config.rustdesk = config.rustdesk || { id: '', password: '' };
+          config.rustdesk.id = localRustDesk.id;
+          saveConfig(config);
+        }
         const { slotToNode, nodeToSlot } = syncNodeSlots(config, saveConfig);
         const activePublicBase = tunnel.getActivePublicUrl();
         const lanBase = `http://${getPrimaryLanIp()}:${config.httpPort}`;
@@ -3147,19 +3153,66 @@ async function handleRequest(req, res) {
         return sendJson(res, remoteRes.status, data);
       }
 
-      // RustDesk: save ID/password OR install
+      // RustDesk: save ID/password, auto-apply fixed password, rescan OR install
       if (req.method === 'POST' && pathname === '/api/integrations/rustdesk') {
         const body = await readJsonBody(req);
         if (body.action === 'install') {
-          return sendJson(res, 200, await installRustDeskOnThisMachine());
+          const out = await installRustDeskOnThisMachine();
+          const rd = await detectRustDesk(config, true);
+          if (rd.id && !config.rustdesk.id) {
+            config.rustdesk.id = rd.id;
+            saveConfig(config);
+          }
+          return sendJson(res, 200, { ...out, rustdesk: rd });
+        }
+        if (body.action === 'detect' || body.action === 'rescan') {
+          const rd = await detectRustDesk(config, true);
+          if (rd.id && !config.rustdesk.id) {
+            config.rustdesk.id = rd.id;
+            saveConfig(config);
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            rustdesk: rd,
+            message: rd.installed
+              ? (rd.id ? `Đã nhận diện RustDesk ID: ${rd.id}` : 'Đã thấy RustDesk nhưng chưa có ID (hãy mở app RustDesk 1 lần để sinh ID).')
+              : 'Chưa thấy RustDesk trên máy này.'
+          });
+        }
+        if (body.action === 'auto-password') {
+          const generatedPass = `TL${crypto.randomBytes(6).toString('base64url').slice(0, 10)}`;
+          const applyRes = await applyLocalRustDeskPassword(generatedPass);
+          if (!applyRes.ok) return sendJson(res, 400, applyRes);
+          config.rustdesk.password = generatedPass;
+          const rd = await detectRustDesk(config, true);
+          if (rd.id && !config.rustdesk.id) config.rustdesk.id = rd.id;
+          saveConfig(config);
+          return sendJson(res, 200, {
+            ok: true,
+            generatedPassword: generatedPass,
+            appliedToRustDesk: Boolean(applyRes.appliedToRustDesk),
+            message: applyRes.message,
+            rustdesk: await detectRustDesk(config, true)
+          });
         }
         if (typeof body.id === 'string') config.rustdesk.id = body.id.trim();
+        let applyMsg = '';
         if (typeof body.password === 'string') {
-          if (body.password === '__CLEAR__') config.rustdesk.password = '';
-          else if (body.password) config.rustdesk.password = body.password;
+          if (body.password === '__CLEAR__') {
+            config.rustdesk.password = '';
+          } else if (body.password.trim()) {
+            const cleanPw = body.password.trim();
+            config.rustdesk.password = cleanPw;
+            if (body.applyToRustDesk !== false) {
+              const applyRes = await applyLocalRustDeskPassword(cleanPw);
+              applyMsg = applyRes.message || '';
+            }
+          }
         }
+        const rd = await detectRustDesk(config, true);
+        if (rd.id && !config.rustdesk.id) config.rustdesk.id = rd.id;
         saveConfig(config);
-        return sendJson(res, 200, { ok: true, rustdesk: await detectRustDesk(config, true) });
+        return sendJson(res, 200, { ok: true, message: applyMsg, rustdesk: await detectRustDesk(config, true) });
       }
 
       // Launch RustDesk connecting to a linked peer

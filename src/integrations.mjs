@@ -376,7 +376,15 @@ export async function installRustDeskOnThisMachine() {
 // 2. Tailscale VPN Mesh Integration (Windows / Ubuntu / macOS)
 // =========================================================
 export async function findTailscaleBinary(force = false) {
-  if (!force && cachedTailscaleBin !== undefined) return cachedTailscaleBin;
+  const now = Date.now();
+  if (!force && cachedTailscaleBin.bin !== undefined) {
+    if (cachedTailscaleBin.bin && (cachedTailscaleBin.bin === 'tailscale' || fs.existsSync(cachedTailscaleBin.bin))) {
+      return cachedTailscaleBin.bin;
+    }
+    if (!cachedTailscaleBin.bin && now - cachedTailscaleBin.at < 15000) {
+      return null;
+    }
+  }
   const candidates = ['tailscale'];
   if (process.platform === 'win32') {
     candidates.push(
@@ -393,11 +401,11 @@ export async function findTailscaleBinary(force = false) {
     if (bin !== 'tailscale' && !fs.existsSync(bin)) continue;
     try {
       await execFileAsync(bin, ['version'], { timeout: 3000, windowsHide: true });
-      cachedTailscaleBin = bin;
+      cachedTailscaleBin = { at: now, bin };
       return bin;
     } catch {}
   }
-  cachedTailscaleBin = null;
+  cachedTailscaleBin = { at: now, bin: null };
   return null;
 }
 

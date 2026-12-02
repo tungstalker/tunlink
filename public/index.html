@@ -286,12 +286,17 @@
                     <strong>🦀 RustDesk Remote</strong>
                     <span id="rd-status-pill" class="pill pill-off">Chưa cài</span>
                   </div>
+                  <p id="rd-pass-hint" class="muted small-text" style="margin:6px 0 8px;">
+                    TunLink tự nhận ID RustDesk. Mật khẩu của RustDesk được mã hóa 1 chiều (không đọc ngược được) — hãy bấm <strong>⚡ Tự cấp Pass</strong> hoặc nhập mật khẩu cố định rồi Lưu để các máy tự đăng nhập 1 chạm!
+                  </p>
                   <form id="rustdesk-form" class="mini-form">
                     <input id="input-rd-id" type="text" placeholder="RustDesk ID máy này (tự nhận)" />
-                    <input id="input-rd-pass" type="password" placeholder="Mật khẩu cố định RustDesk" />
-                    <div class="btn-group">
-                      <button type="submit" class="btn btn-primary btn-xs">💾 Lưu RustDesk</button>
-                      <button type="button" id="btn-rd-install" class="btn btn-ghost btn-xs">⬇️ Cài</button>
+                    <input id="input-rd-pass" type="password" placeholder="Mật khẩu cố định RustDesk (lưu & tự áp dụng)" />
+                    <div class="btn-group" style="flex-wrap:wrap;">
+                      <button type="submit" class="btn btn-primary btn-xs">💾 Lưu &amp; Cấp Pass</button>
+                      <button type="button" id="btn-rd-autopass" class="btn btn-accent btn-xs" title="Tự sinh mật khẩu cố định an toàn, cấp thẳng vào RustDesk và lưu vào TunLink">⚡ Tự cấp Pass</button>
+                      <button type="button" id="btn-rd-rescan" class="btn btn-secondary btn-xs" title="Quét lại đường dẫn & ID RustDesk ngay">🔄 Quét ID</button>
+                      <button type="button" id="btn-rd-install" class="btn btn-ghost btn-xs">⬇️ Tự tải &amp; Cài</button>
                     </div>
                   </form>
                 </div>
