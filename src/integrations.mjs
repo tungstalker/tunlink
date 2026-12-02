@@ -7,9 +7,9 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-let cachedRustDeskBin = undefined;
+let cachedRustDeskBin = { at: 0, bin: undefined };
 let cachedRustDeskStatus = { at: 0, data: null };
-let cachedTailscaleBin = undefined;
+let cachedTailscaleBin = { at: 0, bin: undefined };
 let cachedTailscaleStatus = { at: 0, data: null };
 
 function linuxGuiEnv() {
@@ -45,15 +45,64 @@ function linuxGuiEnv() {
 // =========================================================
 // 1. RustDesk Integration (Windows / Ubuntu / macOS)
 // =========================================================
+function getRustDeskConfigPaths() {
+  const paths = [];
+  if (process.platform === 'win32') {
+    if (process.env.APPDATA) paths.push(path.join(process.env.APPDATA, 'RustDesk', 'config', 'RustDesk.toml'));
+    if (process.env.LOCALAPPDATA) paths.push(path.join(process.env.LOCALAPPDATA, 'RustDesk', 'config', 'RustDesk.toml'));
+    paths.push('C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Roaming\\RustDesk\\config\\RustDesk.toml');
+    paths.push('C:\\ProgramData\\RustDesk\\config\\RustDesk.toml');
+  } else if (process.platform === 'darwin') {
+    paths.push(path.join(os.homedir(), 'Library', 'Preferences', 'com.carriez.RustDesk', 'RustDesk.toml'));
+  } else {
+    paths.push(
+      path.join(os.homedir(), '.config', 'rustdesk', 'RustDesk.toml'),
+      '/root/.config/rustdesk/RustDesk.toml'
+    );
+  }
+  return paths;
+}
+
+function inspectRustDeskToml() {
+  let id = '';
+  let hasPermanentPassword = false;
+  let configPath = '';
+  for (const fp of getRustDeskConfigPaths()) {
+    try {
+      if (!fs.existsSync(fp)) continue;
+      const raw = fs.readFileSync(fp, 'utf8');
+      if (!configPath) configPath = fp;
+      const idMatch = raw.match(/^\s*id\s*=\s*['"]([0-9a-zA-Z_-]{6,20})['"]/m);
+      if (idMatch && !id) id = idMatch[1].trim();
+      const pwMatch = raw.match(/^\s*password\s*=\s*['"]([^'"]+)['"]/m);
+      if (pwMatch && pwMatch[1].trim().length > 0) hasPermanentPassword = true;
+    } catch {}
+  }
+  return { id, hasPermanentPassword, configPath };
+}
+
 export async function findRustDeskBinary(force = false) {
-  if (!force && cachedRustDeskBin !== undefined) return cachedRustDeskBin;
-  const candidates = ['rustdesk'];
+  const now = Date.now();
+  // Never cache a missing binary forever! Re-scan after 10s so manual/auto installs are detected immediately.
+  if (!force && cachedRustDeskBin.bin !== undefined) {
+    if (cachedRustDeskBin.bin && (cachedRustDeskBin.bin === 'rustdesk' || fs.existsSync(cachedRustDeskBin.bin))) {
+      return cachedRustDeskBin.bin;
+    }
+    if (!cachedRustDeskBin.bin && now - cachedRustDeskBin.at < 10000) {
+      return null;
+    }
+  }
+
+  const candidates = [];
   if (process.platform === 'win32') {
     const localApp = process.env.LOCALAPPDATA || '';
+    const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    const progFiles86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
     candidates.push(
-      'C:\\Program Files\\RustDesk\\rustdesk.exe',
-      'C:\\Program Files (x86)\\RustDesk\\rustdesk.exe',
-      path.join(localApp, 'RustDesk', 'rustdesk.exe')
+      path.join(progFiles, 'RustDesk', 'rustdesk.exe'),
+      path.join(progFiles86, 'RustDesk', 'rustdesk.exe'),
+      path.join(localApp, 'RustDesk', 'rustdesk.exe'),
+      path.join(localApp, 'Programs', 'RustDesk', 'rustdesk.exe')
     );
   } else if (process.platform === 'darwin') {
     candidates.push('/Applications/RustDesk.app/Contents/MacOS/RustDesk');
@@ -61,26 +110,48 @@ export async function findRustDeskBinary(force = false) {
     candidates.push('/usr/bin/rustdesk', '/usr/local/bin/rustdesk');
   }
 
+  // Fast check explicit paths on disk first (avoids slow GUI --version spawn on Windows!)
   for (const bin of candidates) {
-    if (bin !== 'rustdesk' && !fs.existsSync(bin)) continue;
     try {
-      await execFileAsync(bin, ['--version'], { timeout: 3000, windowsHide: true });
-      cachedRustDeskBin = bin;
-      return bin;
-    } catch {
-      if (bin !== 'rustdesk' && fs.existsSync(bin)) {
-        cachedRustDeskBin = bin;
+      if (fs.existsSync(bin) && fs.statSync(bin).isFile()) {
+        cachedRustDeskBin = { at: now, bin };
         return bin;
       }
-    }
+    } catch {}
   }
-  cachedRustDeskBin = null;
+
+  // Fallback: check if rustdesk is on PATH
+  try {
+    await execFileAsync('rustdesk', ['--version'], { timeout: 3000, windowsHide: true });
+    cachedRustDeskBin = { at: now, bin: 'rustdesk' };
+    return 'rustdesk';
+  } catch {}
+
+  // Fallback on Windows: inspect any running rustdesk.exe process path (e.g. portable exe)
+  if (process.platform === 'win32') {
+    try {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-Command', '(Get-Process rustdesk -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1 -ExpandProperty Path)'],
+        { timeout: 3500, windowsHide: true }
+      );
+      const procPath = (stdout || '').trim();
+      if (procPath && fs.existsSync(procPath)) {
+        cachedRustDeskBin = { at: now, bin: procPath };
+        return procPath;
+      }
+    } catch {}
+  }
+
+  cachedRustDeskBin = { at: now, bin: null };
   return null;
 }
 
 export async function detectRustDesk(config, force = false) {
   const now = Date.now();
-  if (!force && cachedRustDeskStatus.data && now - cachedRustDeskStatus.at < 20000) {
+  // Shorten cache TTL when not installed or ID missing so new installs show up right away!
+  const ttlMs = cachedRustDeskStatus.data?.installed && cachedRustDeskStatus.data?.id ? 20000 : 5000;
+  if (!force && cachedRustDeskStatus.data && now - cachedRustDeskStatus.at < ttlMs) {
     return {
       ...cachedRustDeskStatus.data,
       id: config?.rustdesk?.id || cachedRustDeskStatus.data.id || '',
@@ -89,17 +160,28 @@ export async function detectRustDesk(config, force = false) {
   }
 
   const bin = await findRustDeskBinary(force);
-  let detectedId = config?.rustdesk?.id || '';
+  const tomlInfo = inspectRustDeskToml();
+  let detectedId = String(config?.rustdesk?.id || '').trim();
+
   if (bin && !detectedId) {
     try {
-      const { stdout } = await execFileAsync(bin, ['--get-id'], { timeout: 3500, windowsHide: true });
-      const clean = stdout.trim().split(/\r?\n/).pop()?.trim() || '';
-      if (/^[0-9a-zA-Z_-]{6,20}$/.test(clean)) {
-        detectedId = clean;
+      const { stdout } = await execFileAsync(bin, ['--get-id'], { timeout: 6000, windowsHide: true });
+      const lines = String(stdout || '')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (/^[0-9a-zA-Z_-]{6,20}$/.test(lines[i])) {
+          detectedId = lines[i];
+          break;
+        }
       }
     } catch {
-      // rustdesk service may not have generated ID yet
+      // rustdesk service may still be starting; fall back to toml
     }
+  }
+  if (!detectedId && tomlInfo.id) {
+    detectedId = tomlInfo.id;
   }
 
   const data = {
@@ -107,16 +189,75 @@ export async function detectRustDesk(config, force = false) {
     binPath: bin || null,
     id: detectedId,
     hasPassword: Boolean(config?.rustdesk?.password),
+    rustdeskHasPermanentPassword: Boolean(tomlInfo.hasPermanentPassword),
+    passwordHint: config?.rustdesk?.password
+      ? 'Đã lưu mật khẩu tự đăng nhập trong TunLink.'
+      : 'RustDesk mã hóa mật khẩu 1 chiều nên không đọc ngược được — hãy bấm "⚡ Tự tạo & Cấp Pass" hoặc nhập mật khẩu cố định rồi Lưu.',
     installCmd:
       process.platform === 'win32'
-        ? 'winget install -e --id RustDesk.RustDesk'
+        ? 'Tự tải từ GitHub Releases hoặc: winget install -e --id RustDesk.RustDesk'
         : process.platform === 'darwin'
         ? 'brew install --cask rustdesk'
-        : 'wget -O /tmp/rustdesk.deb https://github.com/rustdesk/rustdesk/releases/latest/download/rustdesk-1.3.7-x86_64.deb && sudo apt install -y /tmp/rustdesk.deb',
-    downloadUrl: 'https://rustdesk.com/download'
+        : 'Tải .deb mới nhất từ https://github.com/rustdesk/rustdesk/releases',
+    downloadUrl: 'https://github.com/rustdesk/rustdesk/releases/latest'
   };
   cachedRustDeskStatus = { at: now, data };
   return data;
+}
+
+export async function applyLocalRustDeskPassword(password) {
+  const cleanPass = String(password || '').trim();
+  if (cleanPass.length < 6) {
+    return { ok: false, appliedToRustDesk: false, error: 'Mật khẩu cố định RustDesk phải có ít nhất 6 ký tự.' };
+  }
+  const bin = await findRustDeskBinary(true);
+  if (!bin) {
+    return { ok: false, appliedToRustDesk: false, error: 'Chưa cài RustDesk trên máy này.' };
+  }
+
+  // First try direct CLI: `rustdesk --password <pw>`
+  try {
+    await execFileAsync(bin, ['--password', cleanPass], { timeout: 8000, windowsHide: true });
+    // Verify if RustDesk.toml now has a permanent password hash (or if Windows UAC is needed)
+    const tomlAfter = inspectRustDeskToml();
+    if (tomlAfter.hasPermanentPassword || process.platform !== 'win32') {
+      cachedRustDeskStatus = { at: 0, data: null };
+      return {
+        ok: true,
+        appliedToRustDesk: true,
+        message: 'Đã cấp mật khẩu cố định trực tiếp vào RustDesk và lưu vào TunLink!'
+      };
+    }
+  } catch {}
+
+  // On Windows, RustDesk installed as LocalService often requires UAC Admin to run `--password`
+  if (process.platform === 'win32') {
+    try {
+      const escapedBin = bin.replace(/'/g, "''");
+      const escapedPw = cleanPass.replace(/'/g, "''");
+      const psCmd = `Start-Process -FilePath '${escapedBin}' -ArgumentList '--password','${escapedPw}' -Verb RunAs -WindowStyle Hidden -Wait`;
+      await execFileAsync('powershell.exe', ['-NoProfile', '-Command', psCmd], { timeout: 25000, windowsHide: true });
+      cachedRustDeskStatus = { at: 0, data: null };
+      return {
+        ok: true,
+        appliedToRustDesk: true,
+        elevated: true,
+        message: 'Đã cấp mật khẩu cố định vào RustDesk (Admin) và lưu vào TunLink!'
+      };
+    } catch {
+      return {
+        ok: true,
+        appliedToRustDesk: false,
+        message: 'Đã lưu mật khẩu trong TunLink (lưu ý: bạn chưa bấm Yes ở UAC hoặc hãy đặt cùng mật khẩu này trong RustDesk → Cài đặt → Bảo mật → Mật khẩu cố định).'
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    appliedToRustDesk: false,
+    message: 'Đã lưu mật khẩu trong TunLink. Nếu máy đích yêu cầu quyền root để đổi pass RustDesk, hãy chạy: sudo rustdesk --password "<pass>"'
+  };
 }
 
 export async function launchRustDeskConnect({ targetId = '', directHost = '', password = '' }) {
@@ -124,10 +265,10 @@ export async function launchRustDeskConnect({ targetId = '', directHost = '', pa
   if (!bin) {
     throw new Error(
       process.platform === 'win32'
-        ? 'Máy này chưa cài RustDesk. Bấm nút "⬇️ Cài RustDesk" hoặc chạy: winget install -e --id RustDesk.RustDesk'
+        ? 'Máy này chưa cài RustDesk. Bấm nút "⬇️ Cài" để TunLink tự tải từ GitHub và cài đặt!'
         : process.platform === 'darwin'
         ? 'Máy Mac này chưa cài RustDesk. Chạy: brew install --cask rustdesk'
-        : 'Máy Ubuntu này chưa cài RustDesk. Tải từ https://rustdesk.com/download'
+        : 'Máy Ubuntu này chưa cài RustDesk. Tải từ https://github.com/rustdesk/rustdesk/releases/latest'
     );
   }
   const target = String(targetId || directHost || '').trim();
@@ -145,18 +286,90 @@ export async function launchRustDeskConnect({ targetId = '', directHost = '', pa
   return { ok: true, target, usedPassword: Boolean(password) };
 }
 
-export async function installRustDeskOnThisMachine() {
+async function fetchLatestRustDeskAsset() {
+  const res = await fetch('https://api.github.com/repos/rustdesk/rustdesk/releases/latest', {
+    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'TunLink-Installer' }
+  });
+  if (!res.ok) throw new Error(`Không tải được thông tin bản RustDesk mới nhất (HTTP ${res.status}).`);
+  const rel = await res.json();
+  const assets = Array.isArray(rel.assets) ? rel.assets : [];
+  const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+
+  let asset = null;
   if (process.platform === 'win32') {
-    spawn('cmd.exe', ['/c', 'start', 'cmd', '/k', 'winget install -e --id RustDesk.RustDesk --accept-package-agreements --accept-source-agreements'], {
-      detached: true,
-      stdio: 'ignore'
-    }).unref();
-    return { ok: true, message: 'Đã mở cửa sổ cài đặt RustDesk (winget). Cài xong bấm làm mới để TunLink tự nhận!' };
+    asset =
+      assets.find((a) => new RegExp(`rustdesk-.*-${arch}\\.exe$`, 'i').test(a.name)) ||
+      assets.find((a) => /rustdesk-.*x86_64.*\.exe$/i.test(a.name)) ||
+      assets.find((a) => /\.exe$/i.test(a.name) && !/portable/i.test(a.name));
+  } else if (process.platform === 'darwin') {
+    asset =
+      assets.find((a) => new RegExp(`rustdesk-.*-${arch}\\.dmg$`, 'i').test(a.name)) ||
+      assets.find((a) => /\.dmg$/i.test(a.name));
+  } else {
+    asset =
+      assets.find((a) => new RegExp(`rustdesk-.*-${arch}\\.deb$`, 'i').test(a.name)) ||
+      assets.find((a) => /x86_64\.deb$/i.test(a.name));
   }
+  if (!asset?.browser_download_url) {
+    throw new Error('Không tìm thấy file cài đặt RustDesk phù hợp trên GitHub Releases.');
+  }
+  return { tag: rel.tag_name || 'latest', name: asset.name, url: asset.browser_download_url };
+}
+
+export async function installRustDeskOnThisMachine() {
+  const existingBin = await findRustDeskBinary(true);
+  if (existingBin) {
+    cachedRustDeskStatus = { at: 0, data: null };
+    return {
+      ok: true,
+      alreadyInstalled: true,
+      binPath: existingBin,
+      message: `RustDesk đã được cài sẵn tại ${existingBin}! TunLink đã quét lại tự động.`
+    };
+  }
+
+  if (process.platform === 'win32') {
+    try {
+      // Download official RustDesk .exe installer directly from GitHub Releases (works even WITHOUT winget!)
+      const asset = await fetchLatestRustDeskAsset();
+      const dlDir = path.join(os.tmpdir(), 'tunlink-installers');
+      fs.mkdirSync(dlDir, { recursive: true });
+      const installerPath = path.join(dlDir, asset.name);
+
+      const dlRes = await fetch(asset.url, { headers: { 'User-Agent': 'TunLink-Installer' } });
+      if (!dlRes.ok) throw new Error(`Tải RustDesk thất bại (HTTP ${dlRes.status}).`);
+      const buf = Buffer.from(await dlRes.arrayBuffer());
+      fs.writeFileSync(installerPath, buf);
+
+      // Run official silent install (or GUI install if user cancels UAC)
+      const escaped = installerPath.replace(/'/g, "''");
+      const psScript = `try { Start-Process -FilePath '${escaped}' -ArgumentList '--silent-install' -Verb RunAs -Wait } catch { Start-Process -FilePath '${escaped}' }`;
+      spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psScript], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true
+      }).unref();
+
+      cachedRustDeskBin = { at: 0, bin: undefined };
+      cachedRustDeskStatus = { at: 0, data: null };
+      return {
+        ok: true,
+        version: asset.tag,
+        installerPath,
+        message: `Đã tự tải xong RustDesk ${asset.tag} (${(buf.length / 1024 / 1024).toFixed(1)} MB) và khởi chạy cài đặt! Bấm "Yes" ở hộp thoại UAC (nếu hiện), chờ vài giây rồi bấm "🔄 Quét ID".`
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Tự tải RustDesk lỗi: ${err.message}. Tải thủ công tại https://github.com/rustdesk/rustdesk/releases/latest`
+      };
+    }
+  }
+
   if (process.platform === 'darwin') {
-    return { ok: false, error: 'Trên macOS hãy chạy trong Terminal: brew install --cask rustdesk (hoặc tải tại https://rustdesk.com/download)' };
+    return { ok: false, error: 'Trên macOS hãy chạy trong Terminal: brew install --cask rustdesk (hoặc tải tại https://github.com/rustdesk/rustdesk/releases/latest)' };
   }
-  return { ok: false, error: 'Trên Ubuntu hãy tải bản .deb mới nhất tại https://github.com/rustdesk/rustdesk/releases rồi chạy: sudo apt install ./rustdesk-*.deb' };
+  return { ok: false, error: 'Trên Ubuntu hãy tải bản .deb mới nhất tại https://github.com/rustdesk/rustdesk/releases/latest rồi chạy: sudo apt install -y ./rustdesk-*.deb' };
 }
 
 // =========================================================
