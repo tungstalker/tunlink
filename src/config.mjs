@@ -17,16 +17,18 @@ export const FILES_LOG_PATH = path.join(DATA_DIR, 'files.history.json');
 export const HTTP_PORT = Number(process.env.TUNLINK_PORT || 48788);
 export const DISCOVERY_PORT = Number(process.env.TUNLINK_DISCOVERY_PORT || 48787);
 
-const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-
 export function generatePairPassword() {
-  const bytes = crypto.randomBytes(8);
-  let out = '';
-  for (let i = 0; i < 8; i++) {
-    out += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
-    if (i === 3) out += '-';
-  }
-  return out;
+  // Numeric-only 6-digit pairing code (XXX-XXX) for effortless virtual keypad & touch input
+  const a = crypto.randomInt(100, 1000);
+  const b = crypto.randomInt(100, 1000);
+  return `${a}-${b}`;
+}
+
+export function formatNumericPairCode(raw) {
+  const digits = String(raw || '').replace(/\D+/g, '');
+  if (digits.length === 6) return `${digits.slice(0, 3)}-${digits.slice(3)}`;
+  if (digits.length === 8) return `${digits.slice(0, 4)}-${digits.slice(4)}`;
+  return digits;
 }
 
 export function generateMobilePin() {
@@ -96,7 +98,10 @@ export function loadConfig() {
       let changed = false;
       if (!parsed.nodeId) { parsed.nodeId = generateNodeId(); changed = true; }
       if (!parsed.nodeName) { parsed.nodeName = process.env.TUNLINK_NODE_NAME || os.hostname(); changed = true; }
-      if (!parsed.pairPassword) { parsed.pairPassword = generatePairPassword(); changed = true; }
+      if (!parsed.pairPassword || !/^\d[\d\s-]*\d$/.test(String(parsed.pairPassword).trim())) {
+        parsed.pairPassword = generatePairPassword();
+        changed = true;
+      }
       if (!parsed.httpPort) { parsed.httpPort = HTTP_PORT; changed = true; }
       if (!parsed.discoveryPort) { parsed.discoveryPort = DISCOVERY_PORT; changed = true; }
       if (!Array.isArray(parsed.projects)) { parsed.projects = []; changed = true; }
@@ -138,6 +143,24 @@ export function loadConfig() {
       if (typeof parsed.cfTunnelConfig !== 'string') { parsed.cfTunnelConfig = ''; changed = true; }
       if (!parsed.nodeSlots || typeof parsed.nodeSlots !== 'object' || Array.isArray(parsed.nodeSlots)) {
         parsed.nodeSlots = {};
+        changed = true;
+      }
+      if (!parsed.logRetention || typeof parsed.logRetention !== 'object') {
+        parsed.logRetention = { enabled: false, days: 14, lastCleanupAt: null };
+        changed = true;
+      } else {
+        const validDays = [7, 14, 30];
+        if (!validDays.includes(Number(parsed.logRetention.days))) {
+          parsed.logRetention.days = 14;
+          changed = true;
+        }
+        if (typeof parsed.logRetention.enabled !== 'boolean') {
+          parsed.logRetention.enabled = false;
+          changed = true;
+        }
+      }
+      if (!Array.isArray(parsed.sidebarModules) && parsed.sidebarModules !== null) {
+        parsed.sidebarModules = null;
         changed = true;
       }
       if ('meshKey' in parsed) { delete parsed.meshKey; changed = true; }
@@ -198,6 +221,8 @@ export function loadConfig() {
     cfTunnelName: '',
     cfTunnelConfig: '',
     nodeSlots: {},
+    logRetention: { enabled: false, days: 14, lastCleanupAt: null },
+    sidebarModules: null,
     projects: [],
     trustedPeers: {},
     blockedPeers: [],
