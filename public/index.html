@@ -157,6 +157,7 @@
             <button type="button" class="tab-btn active" data-tab="tab-control"><span class="nav-ic">🎮</span><span>Điều khiển &amp; Remote</span></button>
             <button type="button" class="tab-btn" data-tab="tab-ai"><span class="nav-ic">🧠</span><span>AI Swarm &amp; Model</span></button>
             <button type="button" class="tab-btn" data-tab="tab-aipool"><span class="nav-ic">🔑</span><span>API &amp; Xoay vòng AI</span></button>
+            <button type="button" class="tab-btn" data-tab="tab-cloud"><span class="nav-ic">☁️</span><span>Cloud, Backup &amp; Kênh</span></button>
             <button type="button" class="tab-btn" data-tab="tab-watchdog"><span class="nav-ic">🐕</span><span>Watchdog &amp; Tự sửa</span></button>
             <button type="button" class="tab-btn" data-tab="tab-explorer"><span class="nav-ic">🗂️</span><span>Duyệt File</span></button>
             <button type="button" class="tab-btn" data-tab="tab-terminal"><span class="nav-ic">💻</span><span>Terminal</span></button>
@@ -935,6 +936,297 @@
                 <span class="muted small-text">Tự động cập nhật</span>
               </div>
               <div id="aipool-log-list" class="files-list"></div>
+            </section>
+          </div>
+
+          <!-- ==================== TAB: CLOUD HUB, AI DRIVES, BACKUP & CHANNELS ==================== -->
+          <div id="tab-cloud" class="tab-pane hidden">
+            <!-- 1. Cloud Drives (Google Drive, OneDrive, Local Synced Cloud, rclone) -->
+            <section class="card">
+              <div class="card-head">
+                <h2>☁️ Kho Ổ đĩa Cloud cho AI (Google Drive, OneDrive, Dropbox, rclone)</h2>
+                <div class="btn-group">
+                  <span id="cloud-drives-pill" class="pill pill-idle">0 ổ Cloud</span>
+                  <button type="button" id="btn-cloud-refresh" class="btn btn-ghost btn-xs">🔄 Quét lại ổ Cloud</button>
+                </div>
+              </div>
+              <p class="muted small-text">
+                Tích hợp trực tiếp <strong>Google Drive, OneDrive, Dropbox, rclone</strong> vào TunLink để <strong>các AI tự do đọc/ghi dữ liệu</strong>, đồng bộ kho tri thức liên máy và làm <strong>ổ lưu Backup mã hóa AES-256</strong> giúp sửa / khôi phục thiết bị 1 chạm sau này!
+              </p>
+
+              <!-- Quick link from Gmail accounts already added in AI Pool -->
+              <div id="cloud-gmail-bridge" class="sync-banner mt-12 hidden"></div>
+
+              <!-- Native OAuth2 Google Drive + Gmail & OneDrive -->
+              <div class="btn-group mt-12" style="flex-wrap:wrap;gap:8px;">
+                <button type="button" id="btn-cloud-connect-google" class="btn btn-primary btn-xs">🟢 Đăng nhập Google Drive + Gmail</button>
+                <button type="button" id="btn-cloud-connect-onedrive" class="btn btn-secondary btn-xs">☁️ Đăng nhập OneDrive API</button>
+                <button type="button" id="btn-cloud-rclone-install" class="btn btn-ghost btn-xs">⬇️ Cài rclone (40+ Cloud)</button>
+                <button type="button" id="btn-cloud-rclone-auth" class="btn btn-ghost btn-xs">🔗 Đăng nhập rclone mới</button>
+              </div>
+
+              <details class="mt-12" id="cloud-oauth-details">
+                <summary class="muted clickable small-text">⚙️ Cấu hình OAuth App (1 lần duy nhất cho Google Drive + Gmail &amp; Microsoft OneDrive API)</summary>
+                <div class="mt-8">
+                  <p class="muted small-text">
+                    Google/Microsoft yêu cầu OAuth2 (không đăng nhập API bằng mật khẩu thô). Dán Client ID &amp; Secret 1 lần — mã hóa AES-256-GCM tại máy.
+                    <br/>• Callback Google: <code id="cloud-google-callback-uri">http://localhost:48788/api/cloud/oauth/google/callback</code>
+                    <br/>• Callback OneDrive: <code id="cloud-onedrive-callback-uri">http://localhost:48788/api/cloud/oauth/onedrive/callback</code>
+                  </p>
+                  <form id="cloud-google-oauth-form" class="task-form mt-8">
+                    <div class="form-row">
+                      <label>
+                        <span>Google OAuth Client ID <span id="cloud-google-app-badge" class="pill pill-idle">Chưa cấu hình</span></span>
+                        <input id="cloud-google-client-id" type="text" placeholder="123456...apps.googleusercontent.com" />
+                      </label>
+                      <label>
+                        <span>Google Client Secret (Mã hóa AES-256)</span>
+                        <input id="cloud-google-client-secret" type="password" placeholder="GOCSPX-..." />
+                      </label>
+                      <label>
+                        <span>Email Gmail gợi ý (tuỳ chọn)</span>
+                        <input id="cloud-google-email-hint" type="email" placeholder="tenban@gmail.com" />
+                      </label>
+                    </div>
+                    <div class="form-footer">
+                      <label class="small-text" style="display:flex;align-items:center;gap:6px;">
+                        <span>Phạm vi quyền:</span>
+                        <select id="cloud-google-scope-mode" style="width:auto;">
+                          <option value="drive-and-gmail">🟢 Google Drive + 📧 Gmail (Đầy đủ tiện ích)</option>
+                          <option value="drive-only">🟢 Chỉ Google Drive (Toàn bộ Drive)</option>
+                          <option value="drive-app">🔒 Chỉ thư mục TunLink trên Drive (drive.file)</option>
+                        </select>
+                      </label>
+                      <button type="submit" class="btn btn-accent btn-xs">💾 Lưu Google OAuth</button>
+                    </div>
+                  </form>
+
+                  <form id="cloud-onedrive-oauth-form" class="task-form mt-8">
+                    <div class="form-row">
+                      <label>
+                        <span>Microsoft OneDrive Client ID <span id="cloud-onedrive-app-badge" class="pill pill-idle">Chưa cấu hình</span></span>
+                        <input id="cloud-onedrive-client-id" type="text" placeholder="Azure App Application (client) ID" />
+                      </label>
+                      <label>
+                        <span>Client Secret (tuỳ chọn nếu Public Client)</span>
+                        <input id="cloud-onedrive-client-secret" type="password" placeholder="Client Secret..." />
+                      </label>
+                      <label>
+                        <span>Tenant</span>
+                        <input id="cloud-onedrive-tenant" type="text" value="common" placeholder="common / consumers" />
+                      </label>
+                    </div>
+                    <div class="form-footer">
+                      <span class="muted small-text">💡 Nếu máy đã có ứng dụng OneDrive/Google Drive Desktop, TunLink tự nhận ổ sẵn bên dưới — dùng ngay không cần OAuth!</span>
+                      <button type="submit" class="btn btn-secondary btn-xs">💾 Lưu OneDrive OAuth</button>
+                    </div>
+                  </form>
+                </div>
+              </details>
+
+              <!-- Mount local synced cloud folder or rclone remote -->
+              <details class="mt-8">
+                <summary class="muted clickable small-text">➕ Gắn thêm thư mục Cloud cục bộ (Google Drive Desktop / OneDrive / NAS) hoặc rclone remote</summary>
+                <form id="cloud-add-drive-form" class="task-form mt-8">
+                  <div class="form-row">
+                    <label>
+                      <span>Loại nguồn</span>
+                      <select id="cloud-drive-kind">
+                        <option value="local-cloud">📁 Thư mục đồng bộ trên máy (Google Drive / OneDrive / Dropbox / NAS)</option>
+                        <option value="rclone">🔗 rclone remote (gdrive:, onedrive:, s3:...)</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>Tên gợi nhớ</span>
+                      <input id="cloud-drive-name" type="text" placeholder="VD: Google Drive AI Space" required />
+                    </label>
+                    <label>
+                      <span>Đường dẫn thư mục hoặc tên rclone remote</span>
+                      <input id="cloud-drive-target" type="text" placeholder="VD: G:\My Drive hoặc gdrive:" required />
+                    </label>
+                  </div>
+                  <div class="form-footer">
+                    <div style="display:flex;gap:14px;flex-wrap:wrap;">
+                      <label class="checkbox-inline"><input type="checkbox" id="cloud-drive-ai" checked /><span>🤖 Cho phép AI đọc/ghi</span></label>
+                      <label class="checkbox-inline"><input type="checkbox" id="cloud-drive-bak" checked /><span>🛡️ Dùng làm ổ Backup</span></label>
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-xs">➕ Gắn ổ Cloud</button>
+                  </div>
+                </form>
+              </details>
+
+              <div id="cloud-drives-list" class="files-list mt-12"></div>
+            </section>
+
+            <!-- 2. Cloud File Explorer & AI Shared Workspace -->
+            <section class="card mt-12">
+              <div class="card-head">
+                <h2>📂 Không gian Dữ liệu Cloud cho AI (Duyệt, Đọc &amp; Ghi trực tiếp)</h2>
+                <div class="btn-group">
+                  <button type="button" id="btn-cloud-jump-ai" class="btn btn-accent btn-xs">🤖 Kho AI Space</button>
+                  <button type="button" id="btn-cloud-jump-bak" class="btn btn-secondary btn-xs">🛡️ Kho Backup</button>
+                  <button type="button" id="btn-cloud-mkdir" class="btn btn-ghost btn-xs">📁 Tạo thư mục</button>
+                </div>
+              </div>
+              <div class="form-row mt-8">
+                <label>
+                  <span>Chọn ổ Cloud</span>
+                  <select id="cloud-browser-drive"></select>
+                </label>
+                <label>
+                  <span>Đường dẫn hiện tại trên Cloud</span>
+                  <input id="cloud-browser-path" type="text" placeholder="TunLink-AI-Space (để trống = thư mục gốc)" />
+                </label>
+                <label>
+                  <span>&nbsp;</span>
+                  <div class="btn-group">
+                    <button type="button" id="btn-cloud-browse" class="btn btn-primary btn-xs">📂 Mở</button>
+                    <button type="button" id="btn-cloud-up" class="btn btn-ghost btn-xs">⬆️ Lên</button>
+                  </div>
+                </label>
+              </div>
+              <div id="cloud-browser-list" class="files-list mt-12"></div>
+
+              <details class="mt-12">
+                <summary class="muted clickable small-text">✍️ Tạo / Sửa file dữ liệu nhanh trên Cloud (cho AI &amp; liên máy dùng chung)</summary>
+                <form id="cloud-write-file-form" class="task-form mt-8">
+                  <div class="form-row">
+                    <label>
+                      <span>Đường dẫn file trên ổ Cloud đang chọn</span>
+                      <input id="cloud-write-path" type="text" placeholder="VD: TunLink-AI-Space/notes.md" required />
+                    </label>
+                  </div>
+                  <label>
+                    <span>Nội dung file</span>
+                    <textarea id="cloud-write-content" rows="5" placeholder="Nhập dữ liệu / hướng dẫn / cấu hình để các AI đọc từ Cloud..."></textarea>
+                  </label>
+                  <div class="form-footer">
+                    <span class="muted small-text">Mọi AI CLI (Gemini, Claude, Codex, AGY, OpenCode) đều nhận sẵn biến <code>TUNLINK_CLOUD_API</code> và <code>TUNLINK_AI_CLOUD_DIR</code>!</span>
+                    <button type="submit" class="btn btn-primary btn-xs">💾 Ghi lên Cloud</button>
+                  </div>
+                </form>
+              </details>
+            </section>
+
+            <!-- 3. Encrypted Device Backup & 1-Click Disaster Recovery -->
+            <section class="card mt-12">
+              <div class="card-head">
+                <h2>🛡️ Sao lưu Thiết bị lên Cloud &amp; Khôi phục Tự sửa (Device Backup Vault)</h2>
+                <span id="cloud-backup-pill" class="pill pill-idle">Chưa sao lưu</span>
+              </div>
+              <p class="muted small-text">
+                Đóng gói &amp; mã hóa <strong>AES-256-GCM</strong> cấu hình TunLink, danh sách máy/MAC, kho AI Vault, Watchdog và ghi chú rồi đẩy thẳng lên <strong>Google Drive / OneDrive</strong>. Khi máy hỏng hoặc cài lại Windows/Ubuntu, chỉ cần tải bản <code>.tlbak</code> về là khôi phục nguyên trạng!
+              </p>
+
+              <form id="cloud-backup-now-form" class="task-form mt-12">
+                <div class="form-row">
+                  <label>
+                    <span>Ghi chú bản Backup (tuỳ chọn)</span>
+                    <input id="cloud-bak-note" type="text" placeholder="VD: Trước khi nâng cấp Windows / Đã setup đủ AI Swarm" />
+                  </label>
+                  <label>
+                    <span>Mật khẩu khôi phục (Passphrase — nên đặt để khôi phục trên máy mới!)</span>
+                    <input id="cloud-bak-pass" type="password" placeholder="Để trống = dùng khóa máy cục bộ (hoặc passphrase đã lưu)" />
+                  </label>
+                  <label>
+                    <span>&nbsp;</span>
+                    <button type="submit" id="btn-cloud-backup-now" class="btn btn-primary">🛡️ Sao lưu lên Cloud ngay</button>
+                  </label>
+                </div>
+              </form>
+
+              <details class="mt-8">
+                <summary class="muted clickable small-text">⏰ Lịch tự động sao lưu định kỳ &amp; Chọn thành phần sao lưu</summary>
+                <form id="cloud-backup-policy-form" class="task-form mt-8">
+                  <div class="form-row">
+                    <label class="checkbox-inline"><input type="checkbox" id="cloud-pol-enabled" /><span>⏰ Bật tự động sao lưu định kỳ</span></label>
+                    <label>
+                      <span>Chu kỳ (giờ)</span>
+                      <input id="cloud-pol-hours" type="number" min="1" max="720" value="24" />
+                    </label>
+                    <label>
+                      <span>Giữ tối đa (bản)</span>
+                      <input id="cloud-pol-keep" type="number" min="2" max="50" value="10" />
+                    </label>
+                  </div>
+                  <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;">
+                    <label class="checkbox-inline"><input type="checkbox" id="cloud-pol-cfg" checked /><span>⚙️ Cấu hình &amp; Danh sách máy</span></label>
+                    <label class="checkbox-inline"><input type="checkbox" id="cloud-pol-ai" checked /><span>🔑 Kho AI Pool &amp; Gmail</span></label>
+                    <label class="checkbox-inline"><input type="checkbox" id="cloud-pol-cloud" checked /><span>☁️ Cấu hình Cloud &amp; Kênh</span></label>
+                    <label class="checkbox-inline"><input type="checkbox" id="cloud-pol-wd" checked /><span>🐕 Watchdog</span></label>
+                    <label class="checkbox-inline"><input type="checkbox" id="cloud-pol-notes" checked /><span>📝 Ghi chú &amp; Worklog</span></label>
+                  </div>
+                  <div class="form-footer mt-8">
+                    <label style="flex:1;max-width:340px;">
+                      <span class="small-text">Passphrase mặc định cho Backup tự động (mã hóa AES-256)</span>
+                      <input id="cloud-pol-pass" type="password" placeholder="Nhập để lưu/đổi passphrase mặc định..." />
+                    </label>
+                    <button type="submit" class="btn btn-accent btn-xs">💾 Lưu chính sách Backup</button>
+                  </div>
+                </form>
+              </details>
+
+              <div id="cloud-backups-list" class="files-list mt-12"></div>
+            </section>
+
+            <!-- 4. Connected Channels (GitHub, Gmail, Telegram, Discord, Webhook) -->
+            <section class="card mt-12">
+              <div class="card-head">
+                <h2>🔗 Kênh liên kết &amp; Tùy biến Công việc (GitHub, Gmail, Telegram, Discord, Webhook)</h2>
+                <span id="cloud-channels-pill" class="pill pill-idle">0 kênh</span>
+              </div>
+              <p class="muted small-text">
+                Liên kết <strong>GitHub</strong> (đọc repo, tạo Issue, tạo Gist), <strong>Gmail</strong> (tự kích hoạt khi đăng nhập Google Drive + Gmail), <strong>Telegram, Discord</strong> hoặc <strong>Webhook (n8n / Make / Zapier / Slack)</strong> để AI và Watchdog tự động hóa công việc!
+              </p>
+
+              <form id="cloud-channel-form" class="task-form mt-12">
+                <div class="form-row">
+                  <label>
+                    <span>Loại kênh</span>
+                    <select id="cloud-ch-kind">
+                      <option value="github">🐙 GitHub (Repos, Issues, Gists)</option>
+                      <option value="telegram">✈️ Telegram Bot</option>
+                      <option value="discord">💬 Discord Webhook</option>
+                      <option value="webhook">🌐 Custom Webhook (n8n / Make / Slack / Home Assistant)</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Tên gợi nhớ</span>
+                    <input id="cloud-ch-name" type="text" placeholder="VD: GitHub Cá nhân / Telegram Cảnh báo" required />
+                  </label>
+                  <label>
+                    <span id="cloud-ch-secret-label">GitHub Personal Access Token (Mã hóa AES-256)</span>
+                    <input id="cloud-ch-secret" type="password" placeholder="ghp_... / github_pat_..." required />
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label id="cloud-ch-extra-wrap">
+                    <span id="cloud-ch-extra-label">Repo mặc định (owner/repo)</span>
+                    <input id="cloud-ch-extra" type="text" placeholder="vd: tungstalker/TunLink" />
+                  </label>
+                  <div style="display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap;padding-bottom:6px;">
+                    <label class="checkbox-inline"><input type="checkbox" id="cloud-ch-ai" checked /><span>🤖 AI được phép dùng</span></label>
+                    <label class="checkbox-inline"><input type="checkbox" id="cloud-ch-notify-bak" checked /><span>🛡️ Báo khi Backup</span></label>
+                    <label class="checkbox-inline"><input type="checkbox" id="cloud-ch-notify-wd" checked /><span>🐕 Báo Watchdog</span></label>
+                  </div>
+                </div>
+                <div class="form-footer">
+                  <span class="muted small-text">🔒 Token &amp; Webhook URL được mã hóa <strong>AES-256-GCM tại máy</strong> (chặn tuyệt đối đẩy lên GitHub).</span>
+                  <button type="submit" class="btn btn-primary btn-xs">➕ Lưu kênh liên kết</button>
+                </div>
+              </form>
+
+              <div id="cloud-channels-list" class="files-list mt-12"></div>
+              <div id="cloud-channel-inspector" class="files-list mt-12 hidden"></div>
+            </section>
+
+            <!-- 5. Cloud & Backup Activity Log -->
+            <section class="card mt-12">
+              <div class="card-head">
+                <h2>📜 Nhật ký Cloud, Backup &amp; Kênh liên kết</h2>
+                <span class="muted small-text">25 hoạt động gần nhất</span>
+              </div>
+              <div id="cloud-activity-list" class="files-list"></div>
             </section>
           </div>
 

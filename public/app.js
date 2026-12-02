@@ -649,6 +649,7 @@ function renderAll() {
 
   renderWebPortalV5();
   renderAiPool();
+  renderCloudHub();
   renderWatchdog();
   renderAiMatrix(meshData.liveMatrix);
   renderQuickChat();
@@ -3544,6 +3545,9 @@ function renderAiPool() {
           ? `<div class="risk-inline-warn ${a.risk.level === 'medium' ? 'medium' : ''}">⚠️ ${escapeHtml(a.risk.reasons?.[0] || a.risk.title)}</div>`
           : '';
         const engLabel = a.engine === 'all' ? '🌐 Đa CLI' : a.engine;
+        const linkedDrive = (meshData?.cloudHub?.drives || []).find(
+          (d) => (d.linkedAccountId && d.linkedAccountId === a.id) || (d.email && a.accountEmail && d.email.toLowerCase() === a.accountEmail.toLowerCase())
+        );
         return `
           <div class="file-item ap-item draggable-card" draggable="true" data-drag-kind="cliAccounts" data-drag-id="${escapeHtml(a.id)}">
             <div style="min-width:0;">
@@ -3556,12 +3560,14 @@ function renderAiPool() {
                 ${renderRiskBadge(a.risk)}
                 ${a.hasPassword ? '<span class="pill pill-idle" title="Mật khẩu Gmail đã mã hóa AES-256 cục bộ">🔐 Đã lưu Pass</span>' : ''}
                 ${a.hasTwoFa ? '<span class="pill pill-idle">🛡️ 2FA</span>' : ''}
+                ${linkedDrive ? '<span class="pill pill-ok" title="Tài khoản này đã kết nối Google Drive trong Cloud Hub">🟢 Đã gắn Drive</span>' : ''}
               </div>
               <div class="proj-path">${a.accountEmail ? `📧 ${escapeHtml(a.accountEmail)} • ` : ''}${a.hasApiKey ? `Key: <code>${escapeHtml(a.keyPreview)}</code>` : `Profile riêng: <code>${escapeHtml(a.profileDir)}</code>`} • ${a.stats?.runs || 0} lượt (${a.stats?.rateLimits || 0} lần hết quota)</div>
               ${riskWarn}
               ${a.stats?.lastError ? `<div class="small-text" style="color:#f87171;">⚠️ ${escapeHtml(a.stats.lastError)}</div>` : ''}
             </div>
             <div class="btn-group">
+              ${a.accountEmail ? `<button type="button" class="btn btn-xs btn-accent" onclick="openCloudLinkForGmail('${escapeHtml(a.id)}', '${escapeHtml(a.accountEmail)}')">☁️ Drive &amp; Kênh</button>` : ''}
               <button type="button" class="btn btn-xs btn-primary" onclick="loginCliAccount('${escapeHtml(a.id)}')">⚙️ Tự Setup &amp; Login</button>
               <button type="button" class="btn btn-xs btn-ghost" onclick="toggleCliAccount('${escapeHtml(a.id)}', ${!a.enabled})">${a.enabled ? '⏸ Tạm ngưng' : '▶ Bật lại'}</button>
               <button type="button" class="btn btn-danger-xs" onclick="deleteCliAccount('${escapeHtml(a.id)}')">Xoá</button>
