@@ -12,15 +12,16 @@
       <div class="brand">
         <div class="logo-dot"></div>
         <div>
-          <h1>TunLink <span id="badge-version" class="badge-ver">v3.2</span></h1>
-          <p class="subtitle">Ngồi 1 máy dùng trọn vẹn nhiều máy • RDP tự đăng nhập, RustDesk, Tailscale VPN, Remote Web, Explorer & Local AI</p>
+          <h1>TunLink <span id="badge-version" class="badge-ver">v4.0</span></h1>
+          <p class="subtitle">Mạng lưới Đa Máy & AI Swarm • Chuyển Model Local AI, Tự chia việc đa AI, Chat qua Điện thoại & Remote 60fps</p>
         </div>
       </div>
       <div class="top-actions">
         <span id="update-pill" class="pill pill-idle">Auto-Update: Bật</span>
-        <button id="btn-sync-now" class="btn btn-ghost">📡 Quét lại LAN</button>
+        <a href="/chat" target="_blank" class="btn btn-primary">📱 Mobile AI Chat</a>
+        <button id="btn-sync-now" class="btn btn-ghost">📡 Quét LAN</button>
         <button id="btn-check-update" class="btn btn-ghost">🔄 Cập nhật</button>
-        <button id="btn-copy-nod" class="btn btn-accent">📋 Copy cho Nod</button>
+        <button id="btn-copy-nod" class="btn btn-accent">📋 Copy AI Bus</button>
       </div>
     </header>
 
@@ -54,7 +55,7 @@
           <button type="button" class="tab-btn" data-tab="tab-explorer">🗂️ Duyệt File toàn máy</button>
           <button type="button" class="tab-btn" data-tab="tab-terminal">💻 Terminal trực tiếp</button>
           <button type="button" class="tab-btn" data-tab="tab-bridge">💬 Ghi chú & Gửi File</button>
-          <button type="button" class="tab-btn" data-tab="tab-ai">⚡ AI Agent & Tác vụ</button>
+          <button type="button" class="tab-btn" data-tab="tab-ai">🧠 AI Swarm & Model Hub</button>
         </nav>
 
         <!-- TAB 1: System Control, Remote Desktop & WoL -->
@@ -321,14 +322,82 @@
           </section>
         </div>
 
-        <!-- TAB 5: AI Agent & Remote Task Dispatch -->
+        <!-- TAB 5: AI Swarm Hub, Per-Machine Model Switcher & Mobile Chat Access -->
         <div id="tab-ai" class="tab-pane hidden">
-          <section class="card">
+          <!-- Mobile AI Chat Link & PIN Card -->
+          <section class="card card-security">
             <div class="card-head">
-              <h2>⚡ Giao việc tự động (Local AI / agy / Shell)</h2>
-              <span id="dispatch-status" class="pill pill-idle">Sẵn sàng</span>
+              <h2>📱 Bảng Chat giao việc qua Điện thoại (/chat)</h2>
+              <a href="/chat" target="_blank" class="btn btn-primary btn-xs">🚀 Mở bảng Chat ngay</a>
             </div>
-            <form id="task-form" class="task-form">
+            <p class="muted small-text">
+              Mở link bên dưới trên trình duyệt điện thoại (Chrome / Safari → có thể bấm <em>Thêm vào màn hình chính</em>), nhập mã PIN 1 lần là giao việc cho <strong>AI Điều phối trưởng</strong> tự chia việc cho các máy!
+            </p>
+            <div class="key-box">
+              <div>
+                <span class="muted">Mã PIN điện thoại: </span>
+                <code id="mobile-pin-display">------</code>
+              </div>
+              <div class="btn-group">
+                <button type="button" id="btn-copy-pin" class="btn btn-xs">Copy PIN</button>
+                <button type="button" id="btn-regen-pin" class="btn btn-xs btn-secondary">🔄 Đổi PIN</button>
+              </div>
+            </div>
+            <div id="mobile-urls-box" class="files-list mt-8"></div>
+          </section>
+
+          <!-- Per-Machine Local AI Model Switcher & CLI Roster -->
+          <section class="card mt-12">
+            <div class="card-head">
+              <h2>🎛️ Quản lý Model Local AI & AI CLIs từng máy</h2>
+              <span class="muted">Toàn quyền đổi model, xả VRAM & tải model mới</span>
+            </div>
+            <div id="ai-fleet-list" class="nodes-list">
+              <p class="muted">Đang tải danh sách AI trên các máy...</p>
+            </div>
+          </section>
+
+          <!-- Swarm Auto-Split Task Launcher -->
+          <section class="card mt-12">
+            <div class="card-head">
+              <h2>🧠 Giao việc tự chia đa máy (AI Swarm Orchestrator)</h2>
+              <span id="swarm-status-pill" class="pill pill-idle">Sẵn sàng</span>
+            </div>
+            <form id="swarm-form" class="task-form">
+              <div class="form-row">
+                <label>
+                  <span>AI Điều phối trưởng (Lead)</span>
+                  <select id="swarm-lead-select"></select>
+                </label>
+                <label>
+                  <span>Dự án Host cần phát triển</span>
+                  <select id="swarm-project-select"></select>
+                </label>
+                <label>
+                  <span>Chế độ</span>
+                  <select id="swarm-mode-select">
+                    <option value="swarm">🤖 Tự chia việc & đồng bộ về Host</option>
+                    <option value="direct">💬 Hỏi trực tiếp AI đã chọn</option>
+                  </select>
+                </label>
+              </div>
+              <label class="full-width">
+                <span>Yêu cầu công việc (AI trưởng sẽ tự phân bổ cho các AI phù hợp nhất)</span>
+                <textarea id="swarm-instruction" rows="3" placeholder="VD: Xây dựng trang thống kê mới gồm backend API và giao diện bảng biểu, sau đó cập nhật vào dự án host và chạy test kiểm tra..."></textarea>
+              </label>
+              <div class="form-footer">
+                <span class="muted">Đồng bộ chung lịch sử với Mobile Chat <code>/chat</code></span>
+                <button type="submit" id="btn-run-swarm" class="btn btn-primary">🚀 Giao cho AI Điều phối</button>
+              </div>
+            </form>
+
+            <div id="swarm-jobs-list" class="history-list mt-12"></div>
+          </section>
+
+          <!-- Single-Machine Direct Task Form (Supports Local AI + agy + claude + opencode + codex + gemini + shell) -->
+          <details class="card mt-12">
+            <summary class="clickable"><strong>⚡ Giao việc trực tiếp cho 1 máy (Ollama / Antigravity / Claude / OpenCode / Codex / Gemini)</strong></summary>
+            <form id="task-form" class="task-form mt-12">
               <div class="form-row">
                 <label>
                   <span>Máy thực thi</span>
@@ -341,22 +410,26 @@
                 <label>
                   <span>Engine xử lý</span>
                   <select id="select-engine">
-                    <option value="shell">Shell Command (Điều khiển máy / Docker / Git)</option>
-                    <option value="local-ai">Local AI (Dùng chung AI Hub miễn phí)</option>
-                    <option value="agy">Antigravity CLI (agy headless)</option>
+                    <option value="local-ai">Local AI (Ollama model của máy)</option>
+                    <option value="agy">Antigravity CLI (agy)</option>
+                    <option value="claude">Claude Code CLI (claude)</option>
+                    <option value="opencode">OpenCode CLI (opencode)</option>
+                    <option value="codex">Codex CLI (codex)</option>
+                    <option value="gemini">Gemini CLI (gemini)</option>
+                    <option value="shell">Shell Command</option>
                   </select>
                 </label>
               </div>
               <label class="full-width">
-                <span>Lệnh điều khiển hoặc yêu cầu AI</span>
-                <textarea id="input-instruction" rows="3" placeholder="VD (Shell): uname -a && nvidia-smi | hoặc (AI): Kiểm tra và sửa lỗi trang chủ..."></textarea>
+                <span>Yêu cầu trực tiếp</span>
+                <textarea id="input-instruction" rows="3" placeholder="Nhập lệnh hoặc yêu cầu chỉnh sửa..."></textarea>
               </label>
               <div class="form-footer">
                 <label class="checkbox-inline">
                   <input type="checkbox" id="chk-continue" />
-                  <span>Tiếp tục ngữ cảnh trước (-c, dành cho agy)</span>
+                  <span>Tiếp tục ngữ cảnh trước (-c / --continue)</span>
                 </label>
-                <button type="submit" id="btn-run-task" class="btn btn-primary">▶ Chạy ngay</button>
+                <button type="submit" id="btn-run-task" class="btn btn-secondary">▶ Chạy tác vụ đơn</button>
               </div>
             </form>
 
@@ -368,16 +441,17 @@
               <pre id="res-output"></pre>
               <div id="res-git" class="git-box hidden"></div>
             </div>
-          </section>
+            <span id="dispatch-status" class="hidden"></span>
+          </details>
 
-          <section class="card mt-12">
-            <div class="card-head">
-              <h2>📜 Lịch sử tác vụ gần đây</h2>
-            </div>
+          <details class="card mt-12">
+            <summary class="clickable"><strong>📡 Kênh giao tiếp liên-AI (Inter-AI Bus) & Lịch sử tác vụ</strong></summary>
+            <div id="aibus-list" class="files-list mt-12"></div>
+            <div class="divider"></div>
             <div id="history-list" class="history-list">
               <p class="muted">Chưa có tác vụ nào được chạy.</p>
             </div>
-          </section>
+          </details>
         </div>
       </div>
 

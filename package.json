@@ -1,7 +1,7 @@
 {
   "name": "tunlink",
-  "version": "3.2.0",
-  "description": "TunLink v3 — Unified Multi-PC Cockpit: Remote Desktop, Full File Explorer, Stateful Terminal, Auto Clipboard Sync, Wake-on-LAN & Local AI Mesh",
+  "version": "4.0.0",
+  "description": "TunLink v4 — Multi-Machine AI Swarm Orchestrator, Inter-AI Bus, Mobile Chat PWA (/chat), Local Model Switcher, RDP/RustDesk/Tailscale & File Explorer",
   "type": "module",
   "main": "src/launcher.mjs",
   "scripts": {

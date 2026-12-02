@@ -1,0 +1,9 @@
+{
+  "name": "TunLink AI Swarm Chat",
+  "short_name": "TunLink AI",
+  "start_url": "/chat",
+  "display": "standalone",
+  "background_color": "#0b0f19",
+  "theme_color": "#0f172a",
+  "description": "Giao việc qua điện thoại cho mạng lưới đa máy Local AI, Antigravity, Claude & OpenCode"
+}

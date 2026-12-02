@@ -1,0 +1,695 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { DATA_DIR, ensureDataDir } from './config.mjs';
+import {
+  listProjectFiles,
+  safeResolve,
+  getGitSnapshot,
+  runShell,
+  callOllamaChat,
+  extractJsonObject,
+  runCliAgent,
+  runIsolatedWorkerSubtask
+} from './executor.mjs';
+
+const CHAT_PATH = path.join(DATA_DIR, 'chat.messages.json');
+const JOBS_PATH = path.join(DATA_DIR, 'swarm.jobs.json');
+const BUS_PATH = path.join(DATA_DIR, 'aibus.messages.json');
+
+function loadJsonArray(filePath) {
+  ensureDataDir();
+  if (!fs.existsSync(filePath)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveJsonArray(filePath, arr, max = 120) {
+  ensureDataDir();
+  fs.writeFileSync(filePath, JSON.stringify(arr.slice(0, max), null, 2), 'utf8');
+}
+
+export function buildAiRoster(nodes) {
+  return (nodes || [])
+    .filter((n) => n.online)
+    .map((n) => {
+      const cliList = Object.values(n.agents || {})
+        .filter((a) => a && a.available)
+        .map((a) => a.id);
+      const engines = [];
+      if (n.ollama?.available && (n.ollama.models?.length || 0) > 0) {
+        engines.push('local-ai');
+      }
+      for (const c of cliList) engines.push(c);
+      engines.push('shell');
+
+      return {
+        nodeId: n.nodeId,
+        nodeName: n.nodeName,
+        isSelf: Boolean(n.isSelf),
+        platform: n.platform,
+        aiRole: n.aiRole || 'auto',
+        gpu: n.gpu?.name || 'CPU',
+        vramGb: n.gpu?.vramGb || 0,
+        ramGb: n.ram?.totalGb || 0,
+        ollamaAvailable: Boolean(n.ollama?.available),
+        activeModel: n.activeModel || n.ollama?.loadedModels?.[0]?.name || n.ollama?.models?.[0]?.name || '',
+        models: (n.ollama?.models || []).map((m) => m.name),
+        clis: cliList,
+        engines,
+        projects: (n.projects || []).map((p) => ({ id: p.id, name: p.name, path: p.path }))
+      };
+    });
+}
+
+// Local Host project helpers (called on the machine that actually hosts the project)
+export function getHostProjectTree(config, projectId) {
+  const proj = (config.projects || []).find((p) => p.id === projectId || p.name === projectId);
+  if (!proj) throw new Error(`Không tìm thấy dự án "${projectId}" trên máy chủ dự án.`);
+  if (!fs.existsSync(proj.path)) throw new Error(`Thư mục dự án không tồn tại: ${proj.path}`);
+  return {
+    projectId: proj.id,
+    projectName: proj.name,
+    projectPath: proj.path,
+    files: listProjectFiles(proj.path, 150)
+  };
+}
+
+export function readHostProjectFiles(config, projectId, relPaths = []) {
+  const proj = (config.projects || []).find((p) => p.id === projectId || p.name === projectId);
+  if (!proj) throw new Error(`Không tìm thấy dự án "${projectId}".`);
+  const results = [];
+  for (const rel of (relPaths || []).slice(0, 20)) {
+    try {
+      const full = safeResolve(proj.path, rel);
+      if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+        const buf = fs.readFileSync(full);
+        if (buf.length <= 256 * 1024 && !buf.subarray(0, 2048).includes(0)) {
+          results.push({ path: rel, content: buf.toString('utf8') });
+        }
+      }
+    } catch {
+      // skip unreadable/out-of-root
+    }
+  }
+  return { ok: true, files: results };
+}
+
+export async function applyHostProjectPatches(config, projectId, patches = []) {
+  const proj = (config.projects || []).find((p) => p.id === projectId || p.name === projectId);
+  if (!proj) throw new Error(`Không tìm thấy dự án "${projectId}".`);
+  const applied = [];
+  for (const p of patches || []) {
+    if (!p?.path || typeof p.content !== 'string') continue;
+    const full = safeResolve(proj.path, p.path);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, p.content, 'utf8');
+    applied.push(p.path);
+  }
+  const git = await getGitSnapshot(proj.path);
+  return { ok: true, applied, git };
+}
+
+export async function verifyHostProject(config, projectId, verifyCommand = '') {
+  const proj = (config.projects || []).find((p) => p.id === projectId || p.name === projectId);
+  if (!proj) throw new Error(`Không tìm thấy dự án "${projectId}".`);
+  let verifyResult = null;
+  if (verifyCommand && verifyCommand.trim() && !/\bgit\s+push\b/i.test(verifyCommand)) {
+    verifyResult = await runShell(verifyCommand.trim(), proj.path, 90000);
+  }
+  const git = await getGitSnapshot(proj.path);
+  return { ok: true, verifyResult, git };
+}
+
+export class SwarmOrchestrator {
+  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders }) {
+    this.getConfig = getConfig;
+    this.getLinkedNodes = getLinkedNodes;
+    this.resolveTarget = resolveTarget;
+    this.peerAuthHeaders = peerAuthHeaders;
+    this.chatMessages = loadJsonArray(CHAT_PATH);
+    this.jobs = loadJsonArray(JOBS_PATH);
+    this.busMessages = loadJsonArray(BUS_PATH);
+  }
+
+  getChatHistory(limit = 60) {
+    return this.chatMessages.slice(-limit);
+  }
+
+  clearChatHistory() {
+    this.chatMessages = [];
+    saveJsonArray(CHAT_PATH, this.chatMessages, 200);
+  }
+
+  getJobs(limit = 25) {
+    return this.jobs.slice(0, limit);
+  }
+
+  getJob(jobId) {
+    return this.jobs.find((j) => j.id === jobId) || null;
+  }
+
+  getBusMessages(limit = 50) {
+    return this.busMessages.slice(0, limit);
+  }
+
+  postBusMessage({ from, to = 'all', channel = 'general', content, metadata = null }) {
+    const entry = {
+      id: `bus-${crypto.randomBytes(5).toString('hex')}`,
+      from: String(from || 'external-ai'),
+      to: String(to || 'all'),
+      channel: String(channel || 'general'),
+      content: String(content || ''),
+      metadata,
+      createdAt: new Date().toISOString()
+    };
+    this.busMessages.unshift(entry);
+    saveJsonArray(BUS_PATH, this.busMessages, 200);
+    return entry;
+  }
+
+  appendChat(msg) {
+    const entry = {
+      id: msg.id || `msg-${crypto.randomBytes(5).toString('hex')}`,
+      role: msg.role || 'assistant', // user | assistant | system
+      sender: msg.sender || 'TunLink',
+      text: msg.text || '',
+      jobId: msg.jobId || null,
+      meta: msg.meta || null,
+      createdAt: msg.createdAt || new Date().toISOString()
+    };
+    this.chatMessages.push(entry);
+    if (this.chatMessages.length > 200) {
+      this.chatMessages = this.chatMessages.slice(-200);
+    }
+    saveJsonArray(CHAT_PATH, this.chatMessages, 200);
+    return entry;
+  }
+
+  updateChatByJobId(jobId, patch) {
+    const msg = this.chatMessages.find((m) => m.jobId === jobId && m.role === 'assistant');
+    if (msg) {
+      Object.assign(msg, patch);
+      saveJsonArray(CHAT_PATH, this.chatMessages, 200);
+    }
+  }
+
+  saveJobs() {
+    saveJsonArray(JOBS_PATH, this.jobs, 60);
+  }
+
+  // Call a specific node's AI (Local AI model OR CLI agent) directly — works local OR across peer!
+  async callNodeAi({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '' }) {
+    const cfg = this.getConfig();
+    const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
+    if (!resolved) throw new Error(`Không tìm thấy máy AI: ${targetNodeId}`);
+
+    if (engine === 'local-ai') {
+      const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: prompt }];
+      if (resolved.isSelf) {
+        const useModel = model || cfg.activeModel || cfg.defaultModel || 'qwen3.6';
+        const reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, useModel, chatMessages);
+        return { ok: true, nodeId: cfg.nodeId, nodeName: cfg.nodeName, engine: 'local-ai', model: useModel, reply };
+      }
+      if (!resolved.node.online || !resolved.baseUrl) {
+        throw new Error(`Máy AI "${resolved.node?.nodeName || targetNodeId}" hiện đang offline.`);
+      }
+      const useModel =
+        model ||
+        resolved.node.activeModel ||
+        resolved.node.ollama?.models?.[0]?.name ||
+        cfg.defaultModel ||
+        'qwen3.6';
+      const reply = await callOllamaChat(
+        `${resolved.baseUrl}/api/ai/api/chat`,
+        this.peerAuthHeaders(resolved.peer),
+        useModel,
+        chatMessages
+      );
+      return { ok: true, nodeId: resolved.node.nodeId, nodeName: resolved.node.nodeName, engine: 'local-ai', model: useModel, reply };
+    }
+
+    // CLI Engine (agy, claude, opencode, codex, gemini)
+    const promptText = prompt || messages.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n\n');
+    const workerRes = await this.dispatchWorkerSubtask({
+      targetNodeId: resolved.isSelf ? cfg.nodeId : resolved.node.nodeId,
+      engine,
+      model,
+      instruction: promptText,
+      projectTree: [],
+      filesContext: [],
+      targetFiles: []
+    });
+    return {
+      ok: workerRes.ok,
+      nodeId: resolved.isSelf ? cfg.nodeId : resolved.node.nodeId,
+      nodeName: resolved.isSelf ? cfg.nodeName : resolved.node.nodeName,
+      engine,
+      model: engine,
+      reply: workerRes.output
+    };
+  }
+
+  // Host project RPC helpers (abstracts self vs remote host machine cleanly!)
+  async hostGetTree(hostNodeId, projectId) {
+    const cfg = this.getConfig();
+    const resolved = this.resolveTarget(hostNodeId, projectId);
+    if (!resolved) throw new Error('Không tìm thấy máy chứa dự án.');
+    if (resolved.isSelf) return getHostProjectTree(cfg, projectId);
+    if (!resolved.node.online || !resolved.baseUrl) throw new Error('Máy chủ dự án đang offline.');
+    const res = await fetch(`${resolved.baseUrl}/api/swarm/project-tree?projectId=${encodeURIComponent(projectId)}`, {
+      headers: this.peerAuthHeaders(resolved.peer)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Không đọc được cây thư mục dự án.');
+    return data;
+  }
+
+  async hostReadFiles(hostNodeId, projectId, relPaths) {
+    if (!projectId || !relPaths?.length) return [];
+    const cfg = this.getConfig();
+    const resolved = this.resolveTarget(hostNodeId, projectId);
+    if (!resolved) return [];
+    if (resolved.isSelf) return readHostProjectFiles(cfg, projectId, relPaths).files;
+    if (!resolved.node.online || !resolved.baseUrl) return [];
+    const res = await fetch(`${resolved.baseUrl}/api/swarm/read-files`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.peerAuthHeaders(resolved.peer) },
+      body: JSON.stringify({ projectId, paths: relPaths })
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return data.files || [];
+  }
+
+  async hostApplyPatches(hostNodeId, projectId, patches) {
+    if (!projectId || !patches?.length) return { applied: [], git: null };
+    const cfg = this.getConfig();
+    const resolved = this.resolveTarget(hostNodeId, projectId);
+    if (!resolved) throw new Error('Không tìm thấy máy chủ dự án để cập nhật file.');
+    if (resolved.isSelf) return applyHostProjectPatches(cfg, projectId, patches);
+    if (!resolved.node.online || !resolved.baseUrl) throw new Error('Máy chủ dự án đang offline.');
+    const res = await fetch(`${resolved.baseUrl}/api/swarm/apply-patches`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.peerAuthHeaders(resolved.peer) },
+      body: JSON.stringify({ projectId, patches })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Lỗi cập nhật file về máy chủ dự án.');
+    return data;
+  }
+
+  async hostVerify(hostNodeId, projectId, verifyCommand) {
+    if (!projectId) return { verifyResult: null, git: null };
+    const cfg = this.getConfig();
+    const resolved = this.resolveTarget(hostNodeId, projectId);
+    if (!resolved) return { verifyResult: null, git: null };
+    if (resolved.isSelf) return verifyHostProject(cfg, projectId, verifyCommand);
+    if (!resolved.node.online || !resolved.baseUrl) return { verifyResult: null, git: null };
+    const res = await fetch(`${resolved.baseUrl}/api/swarm/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.peerAuthHeaders(resolved.peer) },
+      body: JSON.stringify({ projectId, verifyCommand })
+    });
+    if (!res.ok) return { verifyResult: null, git: null };
+    return res.json();
+  }
+
+  async dispatchWorkerSubtask({ targetNodeId, engine, model, instruction, projectTree, filesContext, targetFiles }) {
+    const cfg = this.getConfig();
+    const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
+    if (!resolved) throw new Error(`Không tìm thấy máy worker: ${targetNodeId}`);
+
+    if (resolved.isSelf) {
+      return runIsolatedWorkerSubtask({
+        instruction,
+        projectTree,
+        filesContext,
+        targetFiles,
+        engine,
+        model,
+        config: cfg
+      });
+    }
+
+    if (!resolved.node.online || !resolved.baseUrl) {
+      throw new Error(`Máy worker "${resolved.node?.nodeName || targetNodeId}" đang offline.`);
+    }
+    const res = await fetch(`${resolved.baseUrl}/api/swarm/worker-run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.peerAuthHeaders(resolved.peer) },
+      body: JSON.stringify({ instruction, projectTree, filesContext, targetFiles, engine, model })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Worker ${resolved.node.nodeName} gặp lỗi.`);
+    return data;
+  }
+
+  // Pick the best available Lead AI automatically if none explicitly set
+  pickDefaultLeadAi(roster, preferred) {
+    if (preferred?.nodeId) {
+      const n = roster.find((r) => r.nodeId === preferred.nodeId);
+      if (n) {
+        const eng = preferred.engine || (n.ollamaAvailable ? 'local-ai' : n.clis[0] || 'local-ai');
+        const mod = preferred.model || n.activeModel || n.models[0] || '';
+        if (eng === 'local-ai' ? n.ollamaAvailable : n.clis.includes(eng)) {
+          return { nodeId: n.nodeId, nodeName: n.nodeName, engine: eng, model: mod };
+        }
+      }
+    }
+    const withOllama = roster.filter((r) => r.ollamaAvailable && r.models.length > 0).sort((a, b) => b.vramGb - a.vramGb);
+    if (withOllama.length > 0) {
+      const best = withOllama[0];
+      return { nodeId: best.nodeId, nodeName: best.nodeName, engine: 'local-ai', model: best.activeModel || best.models[0] };
+    }
+    const withCli = roster.find((r) => r.clis.length > 0);
+    if (withCli) {
+      return { nodeId: withCli.nodeId, nodeName: withCli.nodeName, engine: withCli.clis[0], model: withCli.clis[0] };
+    }
+    return null;
+  }
+
+  // Main Entry: Start a Chat / Auto-Swarm Job (returns immediately with jobId, runs async with live updates!)
+  async submitChatRequest({ text, mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', sender = 'Bạn' }) {
+    const cleanText = String(text || '').trim();
+    if (!cleanText) throw new Error('Vui lòng nhập nội dung yêu cầu.');
+
+    const nodes = await this.getLinkedNodes();
+    const roster = buildAiRoster(nodes);
+    const chosenLead = this.pickDefaultLeadAi(roster, leadAi || this.getConfig().leadAi);
+    if (!chosenLead) {
+      throw new Error('Chưa có máy nào đang bật Local AI (Ollama) hoặc AI CLI (agy/claude/opencode). Hãy bật Ollama trên ít nhất 1 máy!');
+    }
+
+    // Record user message in chat
+    const userMsg = this.appendChat({
+      role: 'user',
+      sender,
+      text: cleanText,
+      meta: { mode, leadAi: chosenLead, hostNodeId, projectId }
+    });
+
+    const jobId = `swarm-${crypto.randomBytes(5).toString('hex')}`;
+    const job = {
+      id: jobId,
+      mode,
+      instruction: cleanText,
+      leadAi: chosenLead,
+      hostNodeId: hostNodeId || '',
+      projectId: projectId || '',
+      projectName: '',
+      status: mode === 'direct' ? 'running' : 'planning',
+      planSummary: '',
+      subtasks: [],
+      appliedFiles: [],
+      verifyOutput: '',
+      git: null,
+      finalSummary: '',
+      error: null,
+      startedAt: new Date().toISOString(),
+      finishedAt: null
+    };
+
+    // Locate project metadata if projectId given
+    if (projectId) {
+      for (const n of roster) {
+        const found = n.projects.find((p) => p.id === projectId || p.name === projectId);
+        if (found && (!hostNodeId || hostNodeId === n.nodeId)) {
+          job.hostNodeId = n.nodeId;
+          job.projectId = found.id;
+          job.projectName = `${n.nodeName} / ${found.name}`;
+          break;
+        }
+      }
+    }
+
+    this.jobs.unshift(job);
+    this.saveJobs();
+
+    const assistantMsg = this.appendChat({
+      role: 'assistant',
+      sender: `🧠 ${chosenLead.nodeName} (${chosenLead.engine === 'local-ai' ? chosenLead.model : chosenLead.engine})`,
+      text: mode === 'direct' ? '⏳ Đang suy nghĩ...' : '🧠 AI Điều phối đang phân tích yêu cầu và chia việc cho các máy AI...',
+      jobId,
+      meta: { status: job.status }
+    });
+
+    // Run asynchronously so Mobile & Web UI receive live streaming status updates!
+    this.executeJobAsync(job, roster).catch((err) => {
+      job.status = 'error';
+      job.error = err.message || 'Lỗi điều phối AI';
+      job.finishedAt = new Date().toISOString();
+      this.saveJobs();
+      this.updateChatByJobId(jobId, {
+        text: `❌ Lỗi: ${job.error}`,
+        meta: { status: 'error' }
+      });
+    });
+
+    return { ok: true, userMsg, assistantMsg, job };
+  }
+
+  async executeJobAsync(job, roster) {
+    // 1. Direct Chat Mode (fast 1-on-1 reply from chosen AI)
+    if (job.mode === 'direct') {
+      const recentContext = this.chatMessages
+        .filter((m) => m.jobId !== job.id && (m.role === 'user' || m.role === 'assistant'))
+        .slice(-8)
+        .map((m) => ({ role: m.role, content: m.text }));
+
+      const res = await this.callNodeAi({
+        targetNodeId: job.leadAi.nodeId,
+        engine: job.leadAi.engine,
+        model: job.leadAi.model,
+        messages: [
+          {
+            role: 'system',
+            content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.`
+          },
+          ...recentContext
+        ],
+        prompt: job.instruction
+      });
+
+      job.status = 'done';
+      job.finalSummary = res.reply;
+      job.finishedAt = new Date().toISOString();
+      this.saveJobs();
+      this.updateChatByJobId(job.id, { text: res.reply, meta: { status: 'done' } });
+      return;
+    }
+
+    // 2. AUTO SWARM ORCHESTRATION MODE
+    let projectTree = [];
+    if (job.hostNodeId && job.projectId) {
+      try {
+        const treeInfo = await this.hostGetTree(job.hostNodeId, job.projectId);
+        projectTree = treeInfo.files || [];
+      } catch (err) {
+        this.postBusMessage({ from: 'orchestrator', content: `Cảnh báo đọc cây dự án: ${err.message}` });
+      }
+    }
+
+    const rosterSummary = roster
+      .map((r) => {
+        const modelsStr = r.models.length > 0 ? `Ollama models=[${r.models.join(', ')}] (active=${r.activeModel})` : 'Ollama=off';
+        const clisStr = r.clis.length > 0 ? `CLIs=[${r.clis.join(', ')}]` : 'CLIs=none';
+        return `- nodeId="${r.nodeId}" name="${r.nodeName}" OS=${r.platform} role=${r.aiRole} GPU="${r.gpu}" (${r.vramGb}GB VRAM, ${r.ramGb}GB RAM) | ${modelsStr} | ${clisStr}`;
+      })
+      .join('\n');
+
+    const plannerSystem = [
+      'Bạn là AI Điều phối trưởng (Lead Orchestrator) của mạng lưới đa máy TunLink Swarm.',
+      'Nhiệm vụ của bạn: đọc yêu cầu của người dùng, xem danh sách các máy AI đang online, và quyết định:',
+      '- Nếu yêu cầu chỉ là câu hỏi trò chuyện thông thường, trả về JSON: {"mode":"answer_only","directReply":"câu trả lời tiếng Việt chi tiết"}',
+      '- Nếu yêu cầu là làm việc/lập trình/phân tích nhiều phần/sửa dự án, hãy CHIA VIỆC hợp lý cho các máy AI phù hợp nhất trong danh sách (tận dụng các máy có GPU/Ollama hoặc CLI như agy, claude, opencode, codex, gemini), trả về DUY NHẤT 1 JSON hợp lệ:',
+      '{',
+      '  "mode": "delegate",',
+      '  "planSummary": "Tóm tắt ngắn gọn kế hoạch chia việc bằng tiếng Việt",',
+      '  "subtasks": [',
+      '    {',
+      '      "id": "sub-1",',
+      '      "title": "Tên việc con ngắn gọn",',
+      '      "targetNodeId": "đúng nodeId trong danh sách",',
+      '      "engine": "local-ai hoặc tên CLI có sẵn trên máy đó (agy/claude/opencode/codex/gemini/shell)",',
+      '      "model": "tên model Ollama của máy đó nếu engine=local-ai",',
+      '      "readFiles": ["các file hiện có cần đọc làm ngữ cảnh"],',
+      '      "targetFiles": ["các file cần tạo hoặc cập nhật"],',
+      '      "instruction": "Hướng dẫn chi tiết, cụ thể để AI worker thực hiện độc lập"',
+      '    }',
+      '  ],',
+      '  "verifyCommand": "lệnh test/build ngắn chạy trên máy host sau khi ghép code (hoặc để rỗng)"',
+      '}',
+      'Lưu ý: Chỉ chọn targetNodeId và engine/model THẬT SỰ CÓ SẴN trong danh sách bên dưới. Trả về DUY NHẤT JSON.'
+    ].join('\n');
+
+    const plannerUser = [
+      `Yêu cầu của người dùng:\n${job.instruction}`,
+      `\nDanh sách các máy & AI đang online trong mạng TunLink:\n${rosterSummary}`,
+      job.projectName
+        ? `\nDự án đích đang host tại: ${job.projectName} (hostNodeId=${job.hostNodeId}, projectId=${job.projectId})\nCấu trúc file dự án:\n${projectTree.slice(0, 120).join('\n')}`
+        : '\n(Không gắn dự án cụ thể — chia việc phân tích/tư vấn/viết nội dung hoặc chạy lệnh.)'
+    ].join('\n');
+
+    const planResp = await this.callNodeAi({
+      targetNodeId: job.leadAi.nodeId,
+      engine: job.leadAi.engine,
+      model: job.leadAi.model,
+      messages: [
+        { role: 'system', content: plannerSystem },
+        { role: 'user', content: plannerUser }
+      ]
+    });
+
+    const plan = extractJsonObject(planResp.reply);
+
+    // If Lead AI answered directly or returned prose instead of delegation plan
+    if (!plan || plan.mode === 'answer_only' || !Array.isArray(plan.subtasks) || plan.subtasks.length === 0) {
+      const answer = plan?.directReply || planResp.reply.trim();
+      job.status = 'done';
+      job.finalSummary = answer;
+      job.finishedAt = new Date().toISOString();
+      this.saveJobs();
+      this.updateChatByJobId(job.id, { text: answer, meta: { status: 'done' } });
+      return;
+    }
+
+    // Normalize & validate planned subtasks against live roster
+    job.planSummary = plan.planSummary || `Đã chia thành ${plan.subtasks.length} công việc con.`;
+    job.subtasks = plan.subtasks.slice(0, 8).map((s, idx) => {
+      const targetNode = roster.find((r) => r.nodeId === s.targetNodeId) || roster.find((r) => r.nodeId === job.leadAi.nodeId) || roster[0];
+      let eng = s.engine || 'local-ai';
+      if (eng === 'local-ai' && !targetNode.ollamaAvailable) {
+        eng = targetNode.clis[0] || 'shell';
+      } else if (eng !== 'local-ai' && eng !== 'shell' && !targetNode.clis.includes(eng)) {
+        eng = targetNode.ollamaAvailable ? 'local-ai' : (targetNode.clis[0] || 'shell');
+      }
+      const mod = eng === 'local-ai' ? (s.model && targetNode.models.includes(s.model) ? s.model : targetNode.activeModel || targetNode.models[0] || '') : eng;
+
+      return {
+        id: s.id || `sub-${idx + 1}`,
+        title: s.title || `Việc con #${idx + 1}`,
+        targetNodeId: targetNode.nodeId,
+        targetNodeName: targetNode.nodeName,
+        engine: eng,
+        model: mod,
+        readFiles: Array.isArray(s.readFiles) ? s.readFiles : [],
+        targetFiles: Array.isArray(s.targetFiles) ? s.targetFiles : [],
+        instruction: s.instruction || job.instruction,
+        status: 'pending',
+        output: '',
+        patchesCount: 0,
+        modifiedFiles: [],
+        durationMs: 0,
+        error: null
+      };
+    });
+
+    job.status = 'running';
+    this.saveJobs();
+    this.postBusMessage({
+      from: `${job.leadAi.nodeName} (${job.leadAi.model})`,
+      to: 'all',
+      channel: job.id,
+      content: `Kế hoạch: ${job.planSummary} (${job.subtasks.length} việc con)`
+    });
+    this.updateChatByJobId(job.id, {
+      text: `📋 **Kế hoạch điều phối:** ${job.planSummary}\n⏳ Đang giao **${job.subtasks.length} công việc con** chạy song song trên các máy...`,
+      meta: { status: 'running' }
+    });
+
+    // 3. Execute all subtasks in parallel across assigned machines!
+    const allPatches = [];
+    await Promise.all(
+      job.subtasks.map(async (sub) => {
+        sub.status = 'running';
+        this.saveJobs();
+        try {
+          const contextPaths = Array.from(new Set([...(sub.readFiles || []), ...(sub.targetFiles || [])]));
+          const filesContext =
+            job.hostNodeId && job.projectId ? await this.hostReadFiles(job.hostNodeId, job.projectId, contextPaths) : [];
+
+          const workerRes = await this.dispatchWorkerSubtask({
+            targetNodeId: sub.targetNodeId,
+            engine: sub.engine,
+            model: sub.model,
+            instruction: sub.instruction,
+            projectTree,
+            filesContext,
+            targetFiles: sub.targetFiles
+          });
+
+          sub.output = workerRes.output || '(Hoàn tất)';
+          sub.durationMs = workerRes.durationMs || 0;
+          sub.status = workerRes.ok === false ? 'error' : 'done';
+          if (Array.isArray(workerRes.patches) && workerRes.patches.length > 0) {
+            sub.patchesCount = workerRes.patches.length;
+            sub.modifiedFiles = workerRes.patches.map((p) => p.path);
+            for (const p of workerRes.patches) allPatches.push(p);
+          }
+
+          this.postBusMessage({
+            from: `${sub.targetNodeName} (${sub.model || sub.engine})`,
+            to: job.leadAi.nodeName,
+            channel: job.id,
+            content: `[${sub.title}] ${sub.output.slice(0, 600)}`,
+            metadata: { modifiedFiles: sub.modifiedFiles }
+          });
+        } catch (err) {
+          sub.status = 'error';
+          sub.error = err.message;
+          sub.output = `Lỗi: ${err.message}`;
+        }
+        this.saveJobs();
+      })
+    );
+
+    // 4. Sync all produced code/files straight back to the Host Project!
+    if (job.hostNodeId && job.projectId && allPatches.length > 0) {
+      job.status = 'syncing';
+      this.saveJobs();
+      const applyRes = await this.hostApplyPatches(job.hostNodeId, job.projectId, allPatches);
+      job.appliedFiles = applyRes.applied || [];
+      job.git = applyRes.git || null;
+    }
+
+    // 5. Optional Verification Command on Host Machine
+    if (job.hostNodeId && job.projectId && (plan.verifyCommand || allPatches.length > 0)) {
+      job.status = 'verifying';
+      this.saveJobs();
+      const vRes = await this.hostVerify(job.hostNodeId, job.projectId, plan.verifyCommand || '');
+      if (vRes.verifyResult) {
+        job.verifyOutput = [vRes.verifyResult.stdout, vRes.verifyResult.stderr].filter(Boolean).join('\n').slice(0, 2000);
+      }
+      if (vRes.git) job.git = vRes.git;
+    }
+
+    // 6. Final Summary
+    const lines = [`✅ **Hoàn thành điều phối:** ${job.planSummary}`, ''];
+    for (const sub of job.subtasks) {
+      const icon = sub.status === 'done' ? '✅' : '❌';
+      const filesTag = sub.modifiedFiles.length > 0 ? ` — Đã cập nhật: \`${sub.modifiedFiles.join(', ')}\`` : '';
+      lines.push(`${icon} **${sub.title}** (*${sub.targetNodeName} • ${sub.model || sub.engine}*)${filesTag}`);
+      if (sub.output) lines.push(`> ${sub.output.slice(0, 450).replace(/\n/g, '\n> ')}`);
+    }
+    if (job.appliedFiles.length > 0) {
+      lines.push('', `📦 **Đã đồng bộ ${job.appliedFiles.length} file về dự án host (${job.projectName}):** \`${job.appliedFiles.join(', ')}\``);
+    }
+    if (job.verifyOutput) {
+      lines.push('', `🧪 **Kiểm tra:**\n\`\`\`\n${job.verifyOutput.slice(0, 800)}\n\`\`\``);
+    }
+
+    job.status = job.subtasks.every((s) => s.status === 'error') ? 'error' : 'done';
+    job.finalSummary = lines.join('\n');
+    job.finishedAt = new Date().toISOString();
+    this.saveJobs();
+    this.updateChatByJobId(job.id, {
+      text: job.finalSummary,
+      meta: { status: job.status, appliedFiles: job.appliedFiles }
+    });
+  }
+}

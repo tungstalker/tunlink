@@ -151,10 +151,10 @@ export class MeshDiscovery {
       };
 
       // Priority 1: Live LAN discovery URL (fastest, gigabit LAN)
-      if (discovered?.endpointUrl) addCand(discovered.endpointUrl, 'lan', 1600);
+      if (discovered?.endpointUrl) addCand(discovered.endpointUrl, 'lan', 2500);
       // Priority 2: Stored LAN URL
       const storedLan = peer.lanUrl || (peer.lanIp ? `http://${peer.lanIp}:${peer.httpPort || 48788}` : '');
-      if (storedLan) addCand(storedLan, isPrivateLanUrl(storedLan) ? 'lan' : 'remote', 1800);
+      if (storedLan) addCand(storedLan, isPrivateLanUrl(storedLan) ? 'lan' : 'remote', 2800);
       // Priority 3: Tailscale WireGuard VPN Mesh IP (encrypted direct P2P across Internet!)
       if (peer.tailscaleIp) addCand(`http://${peer.tailscaleIp}:${peer.httpPort || 48788}`, 'tailscale', 2800);
       // Priority 4: Stored Remote Custom Domain / Tunnel URL (works over Internet!)

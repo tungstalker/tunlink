@@ -1,17 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import { exec, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { getEnhancedEnv } from './ai-models.mjs';
 
+const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
 
 const IGNORE_DIRS = new Set([
   'node_modules', '.git', '.next', 'dist', 'build', '.cache',
-  '__pycache__', '.venv', 'venv', 'OllamaModels', 'Ollama'
+  '__pycache__', '.venv', 'venv', 'OllamaModels', 'Ollama', '.tunlink-staging'
 ]);
 
-function safeResolve(projectRoot, relPath) {
+export function safeResolve(projectRoot, relPath) {
   const full = path.resolve(projectRoot, relPath);
   const rootNorm = path.resolve(projectRoot);
   if (full !== rootNorm && !full.startsWith(rootNorm + path.sep)) {
@@ -20,7 +23,7 @@ function safeResolve(projectRoot, relPath) {
   return full;
 }
 
-function listProjectFiles(projectRoot, maxFiles = 120) {
+export function listProjectFiles(projectRoot, maxFiles = 150) {
   const results = [];
   function walk(dir, depth) {
     if (depth > 4 || results.length >= maxFiles) return;
@@ -47,12 +50,13 @@ function listProjectFiles(projectRoot, maxFiles = 120) {
   return results;
 }
 
-async function getGitSnapshot(projectRoot) {
+export async function getGitSnapshot(projectRoot) {
   try {
+    const env = getEnhancedEnv();
     const [{ stdout: status }, { stdout: diffStat }, { stdout: branch }] = await Promise.all([
-      execFileAsync('git', ['status', '--short'], { cwd: projectRoot, timeout: 5000, windowsHide: true }),
-      execFileAsync('git', ['diff', '--stat'], { cwd: projectRoot, timeout: 5000, windowsHide: true }),
-      execFileAsync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: projectRoot, timeout: 5000, windowsHide: true })
+      execFileAsync('git', ['status', '--short'], { cwd: projectRoot, timeout: 5000, windowsHide: true, env }),
+      execFileAsync('git', ['diff', '--stat'], { cwd: projectRoot, timeout: 5000, windowsHide: true, env }),
+      execFileAsync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: projectRoot, timeout: 5000, windowsHide: true, env })
     ]);
     return {
       isGit: true,
@@ -65,17 +69,17 @@ async function getGitSnapshot(projectRoot) {
   }
 }
 
-async function runShell(command, cwd, timeoutMs = 120000) {
-  const shell = process.platform === 'win32' ? 'cmd.exe' : 'sh';
-  const args = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command];
+export async function runShell(command, cwd, timeoutMs = 120000) {
+  const env = getEnhancedEnv();
   try {
-    const { stdout, stderr } = await execFileAsync(shell, args, {
+    const { stdout, stderr } = await execAsync(command, {
       cwd,
       timeout: timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
-      windowsHide: true
+      windowsHide: true,
+      env
     });
-    return { exitCode: 0, stdout: stdout.trim(), stderr: stderr.trim() };
+    return { exitCode: 0, stdout: (stdout || '').trim(), stderr: (stderr || '').trim() };
   } catch (err) {
     return {
       exitCode: typeof err.code === 'number' ? err.code : 1,
@@ -85,7 +89,7 @@ async function runShell(command, cwd, timeoutMs = 120000) {
   }
 }
 
-async function callOllamaChat(aiEndpoint, authHeaders, model, messages) {
+export async function callOllamaChat(aiEndpoint, authHeaders, model, messages, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(authHeaders || {}) };
 
   const res = await fetch(aiEndpoint, {
@@ -95,7 +99,10 @@ async function callOllamaChat(aiEndpoint, authHeaders, model, messages) {
       model,
       messages,
       stream: false,
-      options: { num_ctx: 16384, temperature: 0.2 }
+      options: {
+        num_ctx: options.numCtx || 16384,
+        temperature: typeof options.temperature === 'number' ? options.temperature : 0.2
+      }
     })
   });
   if (!res.ok) {
@@ -106,9 +113,10 @@ async function callOllamaChat(aiEndpoint, authHeaders, model, messages) {
   return data.message?.content || data.choices?.[0]?.message?.content || '';
 }
 
-function extractJsonObject(text) {
-  const fenced = text.match(/```json\s*([\s\S]*?)```/i) || text.match(/```\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1] : text;
+export function extractJsonObject(text) {
+  const str = String(text || '');
+  const fenced = str.match(/```json\s*([\s\S]*?)```/i) || str.match(/```\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1] : str;
   const start = candidate.indexOf('{');
   const end = candidate.lastIndexOf('}');
   if (start === -1 || end === -1 || end <= start) return null;
@@ -119,8 +127,74 @@ function extractJsonObject(text) {
   }
 }
 
+// Run ANY external AI Coding CLI: agy | claude | opencode | codex | gemini
+export async function runCliAgent({ engine, instruction, cwd, continueLast = false, timeoutMs = 300000 }) {
+  const env = getEnhancedEnv();
+  const isWin = process.platform === 'win32';
+  let bin = engine;
+  let args = [];
+
+  if (engine === 'agy') {
+    bin = isWin ? 'agy.cmd' : 'agy';
+    args = ['-p', instruction, '--mode', 'accept-edits', '--output-format', 'text'];
+    if (continueLast) args.unshift('-c');
+  } else if (engine === 'claude') {
+    bin = isWin ? 'claude.cmd' : 'claude';
+    args = ['-p', instruction, '--dangerously-skip-permissions'];
+    if (continueLast) args.unshift('--continue');
+  } else if (engine === 'opencode') {
+    bin = isWin ? 'opencode.cmd' : 'opencode';
+    args = ['run', instruction];
+  } else if (engine === 'codex') {
+    bin = isWin ? 'codex.cmd' : 'codex';
+    args = ['exec', instruction];
+  } else if (engine === 'gemini') {
+    bin = isWin ? 'gemini.cmd' : 'gemini';
+    args = ['-p', instruction, '--yolo'];
+  } else {
+    throw new Error(`Engine CLI không hỗ trợ: ${engine}`);
+  }
+
+  try {
+    const { stdout, stderr } = await execFileAsync(bin, args, {
+      cwd,
+      timeout: timeoutMs,
+      maxBuffer: 8 * 1024 * 1024,
+      windowsHide: true,
+      env
+    });
+    return {
+      exitCode: 0,
+      output: (stdout || '').trim() || (stderr || '').trim() || `${engine} đã hoàn thành tác vụ.`,
+      logs: stderr ? [stderr.trim()] : []
+    };
+  } catch (err) {
+    // Fallback on Windows when .cmd isn't resolved directly
+    if (isWin && err.code === 'ENOENT') {
+      const safeInstr = instruction.replace(/"/g, '\\"');
+      let fullCmd = `${engine} "${safeInstr}"`;
+      if (engine === 'agy') fullCmd = `agy ${continueLast ? '-c ' : ''}-p "${safeInstr}" --mode accept-edits --output-format text`;
+      else if (engine === 'claude') fullCmd = `claude ${continueLast ? '--continue ' : ''}-p "${safeInstr}" --dangerously-skip-permissions`;
+      else if (engine === 'opencode') fullCmd = `opencode run "${safeInstr}"`;
+      else if (engine === 'codex') fullCmd = `codex exec "${safeInstr}"`;
+      else if (engine === 'gemini') fullCmd = `gemini -p "${safeInstr}" --yolo`;
+      const shRes = await runShell(fullCmd, cwd, timeoutMs);
+      return {
+        exitCode: shRes.exitCode,
+        output: shRes.stdout || shRes.stderr || `Lỗi chạy ${engine}`,
+        logs: shRes.stderr ? [shRes.stderr] : []
+      };
+    }
+    return {
+      exitCode: typeof err.code === 'number' ? err.code : 1,
+      output: (err.stdout || err.stderr || err.message || `Lỗi chạy ${engine}`).trim(),
+      logs: err.stderr ? [err.stderr.trim()] : []
+    };
+  }
+}
+
 async function runLocalAiAgent({ projectRoot, instruction, aiEndpoint, authHeaders, model }) {
-  const files = listProjectFiles(projectRoot, 100);
+  const files = listProjectFiles(projectRoot, 120);
   const logs = [];
   const modifiedFiles = [];
 
@@ -142,7 +216,7 @@ async function runLocalAiAgent({ projectRoot, instruction, aiEndpoint, authHeade
     }
   ];
 
-  const maxSteps = 6;
+  const maxSteps = 8;
   let finalSummary = '';
 
   for (let step = 1; step <= maxSteps; step++) {
@@ -165,7 +239,7 @@ async function runLocalAiAgent({ projectRoot, instruction, aiEndpoint, authHeade
     if (actionObj.action === 'read_file' && actionObj.path) {
       try {
         const target = safeResolve(projectRoot, actionObj.path);
-        const content = fs.readFileSync(target, 'utf8').slice(0, 12000);
+        const content = fs.readFileSync(target, 'utf8').slice(0, 16000);
         logs.push(`[Step ${step}] Đọc file: ${actionObj.path}`);
         messages.push({ role: 'user', content: `Nội dung file ${actionObj.path}:\n\`\`\`\n${content}\n\`\`\`` });
       } catch (err) {
@@ -180,7 +254,7 @@ async function runLocalAiAgent({ projectRoot, instruction, aiEndpoint, authHeade
         const target = safeResolve(projectRoot, actionObj.path);
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.writeFileSync(target, actionObj.content, 'utf8');
-        modifiedFiles.push(actionObj.path);
+        if (!modifiedFiles.includes(actionObj.path)) modifiedFiles.push(actionObj.path);
         logs.push(`[Step ${step}] Đã ghi file: ${actionObj.path}`);
         messages.push({ role: 'user', content: `Đã ghi thành công file ${actionObj.path}. Tiếp tục hoặc trả về action "done".` });
       } catch (err) {
@@ -214,7 +288,151 @@ async function runLocalAiAgent({ projectRoot, instruction, aiEndpoint, authHeade
   };
 }
 
-export async function executeTaskLocally({ project, engine, instruction, continueLast, aiHub, config }) {
+// =========================================================
+// Distributed Swarm Worker (Runs on ANY remote machine & returns file patches back to Host!)
+// =========================================================
+function snapshotDirHashes(rootDir) {
+  const map = new Map();
+  function walk(dir, depth) {
+    if (depth > 5) return;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (IGNORE_DIRS.has(e.name)) continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) walk(full, depth + 1);
+      else if (e.isFile()) {
+        try {
+          const buf = fs.readFileSync(full);
+          if (buf.length <= 2 * 1024 * 1024) {
+            const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+            const hash = crypto.createHash('sha256').update(buf).digest('hex');
+            map.set(rel, { hash, full });
+          }
+        } catch {}
+      }
+    }
+  }
+  walk(rootDir, 0);
+  return map;
+}
+
+export async function runIsolatedWorkerSubtask({
+  instruction,
+  projectTree = [],
+  filesContext = [],
+  targetFiles = [],
+  engine = 'local-ai',
+  model = '',
+  config
+}) {
+  const startedAt = Date.now();
+  const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-worker-'));
+
+  try {
+    // Materialize context files into staging directory
+    for (const f of filesContext) {
+      if (!f?.path || typeof f.content !== 'string') continue;
+      const dst = safeResolve(stageDir, f.path);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.writeFileSync(dst, f.content, 'utf8');
+    }
+
+    const before = snapshotDirHashes(stageDir);
+    let output = '';
+    let exitCode = 0;
+    const logs = [];
+
+    if (engine === 'local-ai') {
+      const useModel = model || config.activeModel || config.defaultModel || 'qwen3.6';
+      const contextBlock = filesContext
+        .map((f) => `--- FILE: ${f.path} ---\n${String(f.content || '').slice(0, 14000)}`)
+        .join('\n\n');
+
+      const systemPrompt = [
+        'Bạn là AI Worker trong mạng lưới TunLink Swarm đang phát triển một phần công việc của dự án.',
+        'Hãy trả về DUY NHẤT một đối tượng JSON hợp lệ theo đúng cấu trúc sau:',
+        '{',
+        '  "summary": "Tóm tắt ngắn gọn tiếng Việt kết quả đã viết/sửa",',
+        '  "files": [',
+        '    { "path": "đường/dẫn/tương/đối/file", "content": "TOÀN BỘ nội dung file mới hoặc đã chỉnh sửa" }',
+        '  ]',
+        '}',
+        'Nếu tác vụ chỉ yêu cầu phân tích/trả lời mà không cần sửa file, để "files": [] và viết câu trả lời chi tiết trong "summary".'
+      ].join('\n');
+
+      const userPrompt = [
+        `Nhiệm vụ được giao:\n${instruction}`,
+        targetFiles.length > 0 ? `File mục tiêu cần tạo/sửa:\n${targetFiles.join('\n')}` : '',
+        projectTree.length > 0 ? `Cấu trúc thư mục dự án host:\n${projectTree.slice(0, 120).join('\n')}` : '',
+        contextBlock ? `Nội dung các file liên quan:\n${contextBlock}` : ''
+      ].filter(Boolean).join('\n\n');
+
+      const reply = await callOllamaChat(`${config.ollamaUrl}/api/chat`, null, useModel, [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt }
+      ]);
+
+      const parsed = extractJsonObject(reply);
+      if (parsed && Array.isArray(parsed.files)) {
+        output = parsed.summary || 'Đã hoàn thành công việc.';
+        for (const f of parsed.files) {
+          if (!f?.path || typeof f.content !== 'string') continue;
+          const dst = safeResolve(stageDir, f.path);
+          fs.mkdirSync(path.dirname(dst), { recursive: true });
+          fs.writeFileSync(dst, f.content, 'utf8');
+          logs.push(`Tạo/cập nhật: ${f.path}`);
+        }
+      } else {
+        output = reply.trim();
+      }
+    } else if (['agy', 'claude', 'opencode', 'codex', 'gemini'].includes(engine)) {
+      const fullPrompt = [
+        instruction,
+        targetFiles.length > 0 ? `\nFile mục tiêu: ${targetFiles.join(', ')}` : '',
+        projectTree.length > 0 ? `\nCấu trúc tổng thể dự án host:\n${projectTree.slice(0, 80).join('\n')}` : ''
+      ].join('\n');
+      const cliRes = await runCliAgent({ engine, instruction: fullPrompt, cwd: stageDir, timeoutMs: 300000 });
+      exitCode = cliRes.exitCode;
+      output = cliRes.output;
+      logs.push(...(cliRes.logs || []));
+    } else {
+      const shRes = await runShell(instruction, stageDir, 120000);
+      exitCode = shRes.exitCode;
+      output = [shRes.stdout, shRes.stderr].filter(Boolean).join('\n--- STDERR ---\n') || '(Không có output)';
+    }
+
+    // Collect every created or changed file in stageDir to sync back to Host project!
+    const after = snapshotDirHashes(stageDir);
+    const patches = [];
+    for (const [rel, info] of after.entries()) {
+      const prev = before.get(rel);
+      if (!prev || prev.hash !== info.hash) {
+        try {
+          const buf = fs.readFileSync(info.full);
+          if (!buf.subarray(0, 2048).includes(0)) {
+            patches.push({ path: rel, content: buf.toString('utf8') });
+          }
+        } catch {}
+      }
+    }
+
+    return {
+      ok: exitCode === 0,
+      exitCode,
+      engine,
+      model: engine === 'local-ai' ? (model || config.activeModel || config.defaultModel) : engine,
+      output,
+      logs,
+      patches,
+      durationMs: Date.now() - startedAt
+    };
+  } finally {
+    try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+  }
+}
+
+export async function executeTaskLocally({ project, engine, model, instruction, continueLast, aiHub, config }) {
   const projectRoot = project?.path || os.homedir();
   if (!fs.existsSync(projectRoot)) {
     throw new Error(`Thư mục không tồn tại: ${projectRoot}`);
@@ -223,31 +441,11 @@ export async function executeTaskLocally({ project, engine, instruction, continu
   const startedAt = Date.now();
   let result = { output: '', logs: [], modifiedFiles: [], exitCode: 0 };
 
-  if (engine === 'agy') {
-    const args = ['-p', instruction, '--mode', 'accept-edits', '--output-format', 'text'];
-    if (continueLast) args.unshift('-c');
-    const cmd = process.platform === 'win32' ? 'agy.cmd' : 'agy';
-    try {
-      const { stdout, stderr } = await execFileAsync(cmd, args, {
-        cwd: projectRoot,
-        timeout: 300000,
-        maxBuffer: 8 * 1024 * 1024,
-        windowsHide: true
-      });
-      result.output = stdout.trim() || stderr.trim() || 'Antigravity CLI đã thực thi xong.';
-      result.logs = stderr ? [stderr.trim()] : [];
-    } catch (err) {
-      if (process.platform === 'win32' && err.code === 'ENOENT') {
-        const safeInstr = instruction.replace(/"/g, '\\"');
-        const fullCmd = `agy ${continueLast ? '-c ' : ''}-p "${safeInstr}" --mode accept-edits --output-format text`;
-        const shRes = await runShell(fullCmd, projectRoot, 300000);
-        result.exitCode = shRes.exitCode;
-        result.output = shRes.stdout || shRes.stderr;
-      } else {
-        result.exitCode = 1;
-        result.output = (err.stdout || err.stderr || err.message || 'Lỗi chạy agy').trim();
-      }
-    }
+  if (['agy', 'claude', 'opencode', 'codex', 'gemini'].includes(engine)) {
+    const cliRes = await runCliAgent({ engine, instruction, cwd: projectRoot, continueLast });
+    result.exitCode = cliRes.exitCode;
+    result.output = cliRes.output;
+    result.logs = cliRes.logs;
   } else if (engine === 'shell') {
     const shRes = await runShell(instruction, projectRoot, 120000);
     result.exitCode = shRes.exitCode;
@@ -256,13 +454,13 @@ export async function executeTaskLocally({ project, engine, instruction, continu
     if (!aiHub) {
       throw new Error('Chưa tìm thấy máy nào đã liên kết đang chạy Ollama Local AI.');
     }
-    const model = aiHub.model || config.defaultModel || 'qwen3.6';
+    const useModel = model || aiHub.model || config.activeModel || config.defaultModel || 'qwen3.6';
     const aiRes = await runLocalAiAgent({
       projectRoot,
       instruction,
       aiEndpoint: aiHub.chatUrl,
       authHeaders: aiHub.isRemote ? aiHub.authHeaders : null,
-      model
+      model: useModel
     });
     result.output = aiRes.output;
     result.logs = aiRes.logs;

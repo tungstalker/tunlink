@@ -3,6 +3,7 @@ import net from 'node:net';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { detectRustDesk, detectTailscale } from './integrations.mjs';
+import { detectAllAiClis, getOllamaDetails } from './ai-models.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -135,10 +136,10 @@ export async function detectOllama(ollamaUrl) {
 }
 
 export async function getSystemProfile(config, busyState) {
-  const [gpu, agy, ollama, rdpPortOpen, vncPortOpen, rustdesk, tailscale] = await Promise.all([
+  const [gpu, agents, ollama, rdpPortOpen, vncPortOpen, rustdesk, tailscale] = await Promise.all([
     detectGpu(),
-    detectAgyCli(),
-    detectOllama(config.ollamaUrl),
+    detectAllAiClis(),
+    getOllamaDetails(config.ollamaUrl),
     checkLocalPortOpen(3389, 350),
     checkLocalPortOpen(5900, 350),
     detectRustDesk(config),
@@ -150,6 +151,12 @@ export async function getSystemProfile(config, busyState) {
   const cpus = os.cpus();
   const primaryLan = getPrimaryLanInfo();
   const rdpPort = config?.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389);
+  const activeModel =
+    config.activeModel ||
+    ollama.loadedModels?.[0]?.name ||
+    ollama.models?.[0]?.name ||
+    config.defaultModel ||
+    '';
 
   return {
     nodeId: config.nodeId,
@@ -158,6 +165,10 @@ export async function getSystemProfile(config, busyState) {
     arch: os.arch(),
     osUser: os.userInfo().username || '',
     sessionType: process.platform === 'linux' ? (process.env.XDG_SESSION_TYPE || (process.env.WAYLAND_DISPLAY ? 'wayland' : 'x11')) : os.platform(),
+    aiRole: config.aiRole || 'auto',
+    activeModel,
+    agents,
+    agy: agents.agy || { available: false, version: null },
     rdp: {
       available: rdpPortOpen || (os.platform() === 'darwin' && vncPortOpen),
       port: rdpPort,
@@ -193,7 +204,6 @@ export async function getSystemProfile(config, busyState) {
       usedGb: Math.round((totalMemGb - freeMemGb) * 10) / 10
     },
     gpu,
-    agy,
     ollama,
     projects: config.projects || [],
     busy: Boolean(busyState.busy),

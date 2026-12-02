@@ -441,6 +441,9 @@ function renderAll() {
     }
   }
 
+  // Mobile Chat PIN & Links + AI Swarm Fleet & Jobs
+  renderMobileChatAndSwarm();
+
   const wolRelay = document.getElementById('wol-relay-node');
   const prevRelay = wolRelay.value;
   const onlinePeers = nodes.filter((n) => n.online);
@@ -2122,24 +2125,352 @@ document.getElementById('wol-manual-form').addEventListener('submit', async (e) 
   showToast(`⚡ Đã gửi gói Magic Packet tới ${data.mac}${data.relayedBy ? ` qua ${data.relayedBy}` : ''}!`);
 });
 
+// ==========================================
+// AI Swarm Hub, Per-Machine Model Switcher & Mobile Chat PIN
+// ==========================================
+let lastAiFleetFp = '';
+
+function renderMobileChatAndSwarm() {
+  const mc = meshData?.mobileChat;
+  if (mc) {
+    const pinEl = document.getElementById('mobile-pin-display');
+    if (pinEl) pinEl.textContent = mc.pin || '------';
+    const urlsBox = document.getElementById('mobile-urls-box');
+    if (urlsBox) {
+      const links = [
+        { label: '🏠 Cùng Wi-Fi LAN', url: mc.lanUrl },
+        mc.tailscaleUrl ? { label: '🛡️ Qua Tailscale', url: mc.tailscaleUrl } : null,
+        mc.remoteUrl ? { label: '🌐 Ngoài Internet (Domain/Tunnel)', url: mc.remoteUrl } : null
+      ].filter(Boolean);
+      urlsBox.innerHTML = links
+        .map(
+          (l) => `
+          <div class="file-item">
+            <div>
+              <strong>${escapeHtml(l.label)}</strong>
+              <div class="proj-path"><code>${escapeHtml(l.url)}</code></div>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-xs btn-secondary" onclick="copyText('${escapeHtml(l.url)}', 'Đã copy link Mobile Chat!')">Copy</button>
+              <a class="btn btn-xs btn-ghost" href="${escapeHtml(l.url)}" target="_blank">Mở</a>
+            </div>
+          </div>`
+        )
+        .join('');
+    }
+  }
+
+  const sw = meshData?.swarm;
+  if (!sw) return;
+  const roster = sw.roster || [];
+  const fleetFp = JSON.stringify({ roster, leadAi: sw.leadAi });
+
+  if (fleetFp !== lastAiFleetFp) {
+    lastAiFleetFp = fleetFp;
+
+    // 1. Render per-machine Model Switcher & Role cards
+    const fleetEl = document.getElementById('ai-fleet-list');
+    if (fleetEl) {
+      fleetEl.innerHTML = roster
+        .map((r) => {
+          const cliTags = (r.clis || []).map((c) => `<span class="tag tag-blue">CLI: ${escapeHtml(c)}</span>`).join('');
+          const roleOpts = [
+            ['auto', 'Tự động'],
+            ['lead-architect', 'Trưởng nhóm / Kiến trúc'],
+            ['backend', 'Backend & API'],
+            ['frontend', 'Frontend & UI'],
+            ['reviewer', 'Reviewer & QA'],
+            ['devops', 'DevOps & Hệ thống']
+          ]
+            .map(([v, lbl]) => `<option value="${v}" ${r.aiRole === v ? 'selected' : ''}>${lbl}</option>`)
+            .join('');
+
+          const modelSection = r.ollamaAvailable
+            ? `
+              <div class="pair-inline-form">
+                <select id="fleet-model-${escapeHtml(r.nodeId)}" style="flex:1">
+                  ${(r.models || []).map((m) => `<option value="${escapeHtml(m)}" ${m === r.activeModel ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('') || '<option value="">Chưa có model</option>'}
+                </select>
+                <button type="button" class="btn btn-primary btn-xs" onclick="switchNodeModel('${escapeHtml(r.nodeId)}')">🔄 Chuyển & Nạp</button>
+                <button type="button" class="btn btn-ghost btn-xs" onclick="unloadNodeModel('${escapeHtml(r.nodeId)}')">🧹 Xả VRAM</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="pullNodeModel('${escapeHtml(r.nodeId)}', '${escapeHtml(r.nodeName)}')">⬇️ Tải model</button>
+              </div>`
+            : `
+              <div class="node-actions">
+                <button type="button" class="btn btn-accent btn-xs" onclick="startNodeOllama('${escapeHtml(r.nodeId)}')">▶ Bật Ollama trên ${escapeHtml(r.nodeName)}</button>
+              </div>`;
+
+          return `
+            <div class="node-item">
+              <div class="node-top">
+                <span class="node-title">🤖 ${escapeHtml(r.nodeName)}</span>
+                <span class="pill ${r.ollamaAvailable ? 'pill-idle' : 'pill-off'}">${r.ollamaAvailable ? `Ollama: ${escapeHtml(r.activeModel || 'Sẵn sàng')}` : 'Ollama đang tắt'}</span>
+              </div>
+              <div class="node-meta">
+                GPU: ${escapeHtml(r.gpu)} (${r.vramGb} GB VRAM) • RAM: ${r.ramGb} GB
+              </div>
+              <div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <span class="muted">Vai trò AI:</span>
+                <select onchange="setNodeAiRole('${escapeHtml(r.nodeId)}', this.value)" style="padding:4px 8px;font-size:0.78rem;">${roleOpts}</select>
+                ${cliTags}
+              </div>
+              ${modelSection}
+            </div>`;
+        })
+        .join('');
+    }
+
+    // 2. Populate Lead AI & Host Project selectors in Tab 5
+    const leadSel = document.getElementById('swarm-lead-select');
+    if (leadSel) {
+      const prev = leadSel.value;
+      const opts = [];
+      for (const r of roster) {
+        if (r.ollamaAvailable) {
+          for (const m of r.models) {
+            opts.push({
+              val: JSON.stringify({ nodeId: r.nodeId, engine: 'local-ai', model: m }),
+              label: `🧠 ${r.nodeName} • Ollama: ${m}`
+            });
+          }
+        }
+        for (const c of r.clis || []) {
+          opts.push({
+            val: JSON.stringify({ nodeId: r.nodeId, engine: c, model: c }),
+            label: `⚡ ${r.nodeName} • CLI: ${c.toUpperCase()}`
+          });
+        }
+      }
+      leadSel.innerHTML = opts.length
+        ? opts.map((o) => `<option value="${escapeHtml(o.val)}">${escapeHtml(o.label)}</option>`).join('')
+        : '<option value="">(Chưa có AI nào đang bật)</option>';
+      if (prev && opts.some((o) => o.val === prev)) leadSel.value = prev;
+      else if (sw.leadAi?.nodeId) {
+        const found = opts.find((o) => {
+          const p = JSON.parse(o.val);
+          return p.nodeId === sw.leadAi.nodeId && p.engine === sw.leadAi.engine && (!sw.leadAi.model || p.model === sw.leadAi.model);
+        });
+        if (found) leadSel.value = found.val;
+      }
+    }
+
+    const projSel = document.getElementById('swarm-project-select');
+    if (projSel) {
+      const prev = projSel.value;
+      const opts = ['<option value="">💬 Điều phối tự do (không gắn dự án)</option>'];
+      for (const r of roster) {
+        for (const p of r.projects || []) {
+          opts.push(
+            `<option value="${escapeHtml(JSON.stringify({ hostNodeId: r.nodeId, projectId: p.id }))}">📁 ${escapeHtml(r.nodeName)} / ${escapeHtml(p.name)}</option>`
+          );
+        }
+      }
+      projSel.innerHTML = opts.join('');
+      if (prev && Array.from(projSel.options).some((o) => o.value === prev)) projSel.value = prev;
+    }
+  }
+
+  // 3. Render Swarm Jobs & Inter-AI Bus feed
+  const jobsEl = document.getElementById('swarm-jobs-list');
+  if (jobsEl) {
+    const jobs = sw.jobs || [];
+    if (jobs.length === 0) {
+      jobsEl.innerHTML = '<p class="muted">Chưa có phiên chia việc AI Swarm nào. Hãy nhập yêu cầu ở trên hoặc nhắn từ điện thoại tại /chat!</p>';
+    } else {
+      jobsEl.innerHTML = jobs
+        .slice(0, 8)
+        .map((j) => {
+          const pillCls = j.status === 'done' ? 'pill-idle' : j.status === 'error' ? 'pill-err' : 'pill-busy';
+          const subs = (j.subtasks || [])
+            .map((s) => {
+              const ic = s.status === 'done' ? '✅' : s.status === 'error' ? '❌' : s.status === 'running' ? '⏳' : '🕒';
+              return `<div class="proj-path">${ic} <strong>${escapeHtml(s.title)}</strong> → ${escapeHtml(s.targetNodeName)} (${escapeHtml(s.model || s.engine)})${s.modifiedFiles?.length ? ` • 📝 ${escapeHtml(s.modifiedFiles.join(', '))}` : ''}</div>`;
+            })
+            .join('');
+          return `
+            <div class="hist-item">
+              <div class="hist-top">
+                <span><strong>🧠 ${escapeHtml(j.leadAi?.nodeName || '')} (${escapeHtml(j.leadAi?.model || j.leadAi?.engine || '')})</strong>${j.projectName ? ` → ${escapeHtml(j.projectName)}` : ''}</span>
+                <span class="pill ${pillCls}">${escapeHtml(j.status)}</span>
+              </div>
+              <div class="hist-instr">${escapeHtml(j.instruction)}</div>
+              ${j.planSummary ? `<div class="proj-path">📋 ${escapeHtml(j.planSummary)}</div>` : ''}
+              ${subs}
+              ${j.appliedFiles?.length ? `<div class="proj-path" style="color:#6ee7b7">📦 Đã đồng bộ về Host: ${escapeHtml(j.appliedFiles.join(', '))}</div>` : ''}
+              ${j.finalSummary ? `<div class="hist-out mt-8">${escapeHtml(j.finalSummary.slice(0, 500))}</div>` : ''}
+            </div>`;
+        })
+        .join('');
+    }
+  }
+
+  const busEl = document.getElementById('aibus-list');
+  if (busEl) {
+    const msgs = sw.busMessages || [];
+    busEl.innerHTML = msgs.length
+      ? msgs
+          .slice(0, 15)
+          .map(
+            (b) => `
+            <div class="file-item">
+              <div>
+                <strong>${escapeHtml(b.from)} → ${escapeHtml(b.to)}</strong> <span class="muted">[${escapeHtml(b.channel)}]</span>
+                <div class="proj-path">${escapeHtml(b.content.slice(0, 260))}</div>
+              </div>
+              <span class="muted">${new Date(b.createdAt).toLocaleTimeString('vi-VN')}</span>
+            </div>`
+          )
+          .join('')
+      : '<p class="muted">Chưa có tin nhắn liên-AI nào.</p>';
+  }
+}
+
+window.switchNodeModel = async function (nodeId) {
+  const sel = document.getElementById(`fleet-model-${nodeId}`);
+  const model = sel ? sel.value : '';
+  if (!model) return showToast('Máy này chưa có model nào. Bấm "⬇️ Tải model" trước.');
+  showToast(`⏳ Đang chuyển & nạp model ${model} vào VRAM...`);
+  const res = await fetch('/api/ai-control/switch-model', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId: nodeId, model, preload: true, unloadOthers: true })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(`✅ Đã chuyển sang model ${model}!`);
+  lastAiFleetFp = '';
+  fetchMesh();
+};
+
+window.unloadNodeModel = async function (nodeId) {
+  const res = await fetch('/api/ai-control/unload-model', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId: nodeId })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(`🧹 Đã xả VRAM (${(data.unloaded || []).join(', ') || 'trống'})!`);
+  lastAiFleetFp = '';
+  fetchMesh();
+};
+
+window.pullNodeModel = async function (nodeId, nodeName) {
+  const model = prompt(`Nhập tên model Ollama cần tải về máy "${nodeName}" (vd: qwen2.5-coder:7b, llama3.2, deepseek-r1:8b):`);
+  if (!model || !model.trim()) return;
+  const res = await fetch('/api/ai-control/pull-model', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId: nodeId, model: model.trim() })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(`⬇️ Đang tải model "${model.trim()}" về ${nodeName} ở chế độ nền...`);
+};
+
+window.startNodeOllama = async function (nodeId) {
+  showToast('⏳ Đang khởi động Ollama...');
+  const res = await fetch('/api/ai-control/start-ollama', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId: nodeId })
+  });
+  const data = await res.json();
+  if (!res.ok || data.ok === false) return showToast(`❌ ${data.error}`);
+  showToast(`✅ ${data.message}`);
+  lastAiFleetFp = '';
+  fetchMesh();
+};
+
+window.setNodeAiRole = async function (nodeId, aiRole) {
+  const res = await fetch('/api/ai-control/set-role', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId: nodeId, aiRole })
+  });
+  if (res.ok) {
+    showToast(`✅ Đã đặt vai trò AI: ${aiRole}`);
+    lastAiFleetFp = '';
+    fetchMesh();
+  }
+};
+
+document.getElementById('btn-copy-pin').addEventListener('click', () => {
+  const pin = meshData?.mobileChat?.pin;
+  if (!pin) return;
+  navigator.clipboard.writeText(pin);
+  showToast(`📋 Đã copy mã PIN điện thoại: ${pin}`);
+});
+
+document.getElementById('btn-regen-pin').addEventListener('click', async () => {
+  const res = await fetch('/api/chat/pin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ revokeSessions: false })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    showToast(`🔄 Mã PIN điện thoại mới: ${data.mobilePin}`);
+    fetchMesh();
+  }
+});
+
+document.getElementById('swarm-lead-select').addEventListener('change', async (e) => {
+  if (!e.target.value) return;
+  try {
+    const lead = JSON.parse(e.target.value);
+    await fetch('/api/chat/lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(lead)
+    });
+    showToast(`🧠 Đã đặt AI Điều phối trưởng mặc định: ${lead.model || lead.engine}`);
+  } catch {}
+});
+
+document.getElementById('swarm-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const text = document.getElementById('swarm-instruction').value.trim();
+  if (!text) return showToast('Vui lòng nhập yêu cầu giao việc.');
+  const mode = document.getElementById('swarm-mode-select').value;
+  let leadAi = null;
+  try { leadAi = JSON.parse(document.getElementById('swarm-lead-select').value); } catch {}
+  let proj = { hostNodeId: '', projectId: '' };
+  try { proj = JSON.parse(document.getElementById('swarm-project-select').value || '{}'); } catch {}
+
+  const btn = document.getElementById('btn-run-swarm');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/chat/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, mode, leadAi, hostNodeId: proj.hostNodeId || '', projectId: proj.projectId || '', sender: 'Bạn (PC)' })
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error}`);
+    document.getElementById('swarm-instruction').value = '';
+    showToast('🚀 Đã giao cho AI Điều phối trưởng! Theo dõi tiến độ trực tiếp bên dưới hoặc trên điện thoại.');
+    fetchMesh();
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 // Copy NOD integration prompt
 document.getElementById('btn-copy-nod').addEventListener('click', () => {
   const promptText = [
-    'Hãy ghi nhớ TunLink v2 Bridge cục bộ tại http://127.0.0.1:48788 để điều khiển và trao đổi file với các máy đã liên kết (như Ubuntu Nitro 5):',
-    '1) Xem danh sách các máy đã liên kết và dự án: GET http://127.0.0.1:48788/api/mesh/nodes',
-    '2) Chạy lệnh hoặc giao việc trên máy bất kỳ: POST http://127.0.0.1:48788/api/mesh/dispatch',
-    '   Body JSON: {"targetNodeId": "<tên máy hoặc nodeId>", "projectId": "__system__" (hoặc tên dự án), "engine": "shell" | "local-ai" | "agy", "instruction": "<lệnh hoặc yêu cầu>"}',
-    '3) Gửi file từ máy này sang máy đã liên kết: POST http://127.0.0.1:48788/api/mesh/files/send-path',
-    '   Body JSON: {"targetNodeId": "<tên máy>", "localPath": "<đường dẫn file máy này>", "projectId": "__inbox__" (hoặc tên dự án)}',
-    '4) Lấy file từ máy kia về máy này: POST http://127.0.0.1:48788/api/mesh/files/pull',
-    '   Body JSON: {"sourceNodeId": "<tên máy>", "fileName": "<tên file>", "sourceProjectId": "__inbox__"}',
-    '5) Xem danh sách file trong Inbox của máy bất kỳ: GET http://127.0.0.1:48788/api/mesh/files/list?nodeId=<tên máy>',
-    '6) Bật máy từ xa (Wake-on-LAN): POST http://127.0.0.1:48788/api/mesh/wol  Body: {"targetNodeId": "<tên máy>"}',
-    '7) Điều khiển máy (khóa/ngủ/tắt/clipboard/mở web): POST http://127.0.0.1:48788/api/mesh/control  Body: {"targetNodeId": "<tên máy>", "action": "lock"|"sleep"|"restart"|"shutdown"|"clipboard_get"|"clipboard_set"|"open_url", "value": "..."}',
-    '8) Xem thông số CPU/RAM/GPU trực tiếp: GET http://127.0.0.1:48788/api/mesh/telemetry?nodeId=<tên máy>'
+    'Hãy ghi nhớ TunLink v4.0 Inter-AI Collaboration Bus cục bộ tại http://127.0.0.1:48788 để tự do phối hợp với TẤT CẢ các máy AI (Local Ollama, Antigravity, Claude, OpenCode, Codex, Gemini):',
+    '1) Xem danh sách toàn bộ máy AI, GPU, Model Ollama đang có & CLI đã cài: GET http://127.0.0.1:48788/api/ai-bus/roster',
+    '2) Hỏi / ủy quyền trực tiếp cho 1 AI cụ thể trên máy bất kỳ: POST http://127.0.0.1:48788/api/ai-bus/ask',
+    '   Body JSON: {"targetNodeId":"<nodeId|tên máy>","engine":"local-ai|agy|claude|opencode|codex|gemini","model":"<tên model>","prompt":"<nội dung>"}',
+    '3) Tự động chia việc đa máy & đồng bộ code về dự án Host: POST http://127.0.0.1:48788/api/ai-bus/swarm',
+    '   Body JSON: {"instruction":"<mục tiêu>","hostNodeId":"<máy host>","projectId":"<id dự án>"}',
+    '4) Theo dõi kết quả các việc con Swarm: GET http://127.0.0.1:48788/api/ai-bus/jobs?jobId=<id>',
+    '5) Chuyển đổi model Ollama trên máy bất kỳ: POST http://127.0.0.1:48788/api/ai-control/switch-model  Body: {"targetNodeId":"...","model":"..."}',
+    '6) Chạy lệnh Terminal / Shell, đọc-sửa File Explorer, gửi file, Wake-on-LAN: /api/mesh/terminal/exec, /api/mesh/fs/*, /api/mesh/files/*, /api/mesh/wol'
   ].join('\n');
   navigator.clipboard.writeText(promptText);
-  showToast('Đã copy hướng dẫn tích hợp TunLink v2 cho Nod!');
+  showToast('📋 Đã copy giao thức TunLink v4.0 AI Bus! Dán cho Antigravity, Claude, OpenCode hoặc Nod để các AI tự làm việc với nhau.');
 });
 
 fetchMesh();

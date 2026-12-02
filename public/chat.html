@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>TunLink AI Swarm — Giao việc qua điện thoại</title>
+  <link rel="stylesheet" href="/chat.css" />
+</head>
+<body>
+  <!-- PIN Login Screen (for Phone / Remote Access) -->
+  <div id="login-view" class="login-wrap hidden">
+    <div class="login-card">
+      <div class="login-logo">🤖</div>
+      <h1>TunLink AI Swarm</h1>
+      <p id="login-sub">Nhập mã PIN điện thoại (xem trên Dashboard PC) để điều phối cụm AI từ xa.</p>
+      <form id="login-form">
+        <input id="pin-input" class="pin-input" type="password" inputmode="numeric" placeholder="••••••" autocomplete="one-time-code" required />
+        <button type="submit" id="btn-login" class="btn btn-primary btn-full">🔓 Mở khóa Mobile Chat</button>
+      </form>
+      <div id="login-err" class="err-text"></div>
+    </div>
+  </div>
+
+  <!-- Main Mobile/Web AI Swarm Chat -->
+  <div id="chat-view" class="chat-app hidden">
+    <header class="chat-header">
+      <div class="hdr-left">
+        <div class="dot"></div>
+        <div>
+          <div class="hdr-title">TunLink AI Swarm</div>
+          <div id="hdr-sub" class="hdr-sub">Đang tải danh sách máy AI...</div>
+        </div>
+      </div>
+      <div class="hdr-actions">
+        <button type="button" id="btn-toggle-cfg" class="btn btn-xs btn-accent">⚙️ AI & Model</button>
+        <button type="button" id="btn-clear-chat" class="btn btn-xs btn-ghost">🧹</button>
+        <button type="button" id="btn-logout" class="btn btn-xs btn-ghost hidden">🔒</button>
+      </div>
+    </header>
+
+    <!-- Collapsible Lead AI, Target Project & Per-Machine Model Switcher -->
+    <section id="config-drawer" class="config-drawer">
+      <div class="cfg-grid">
+        <label class="cfg-field">
+          <span>🧠 AI Điều phối trưởng (Lead)</span>
+          <select id="sel-lead-ai"></select>
+        </label>
+        <label class="cfg-field">
+          <span>📁 Dự án đích (Host)</span>
+          <select id="sel-project"></select>
+        </label>
+        <label class="cfg-field">
+          <span>🔀 Chế độ thực thi</span>
+          <select id="sel-mode">
+            <option value="swarm">🤖 Tự chia việc đa máy (Swarm)</option>
+            <option value="direct">💬 Chat trực tiếp 1-1</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="models-strip">
+        <div class="hdr-sub"><strong>🎛️ Chuyển Model Local AI từng máy:</strong></div>
+        <div id="mobile-machines"></div>
+      </div>
+    </section>
+
+    <main id="chat-stream" class="chat-stream"></main>
+
+    <footer class="composer-wrap">
+      <div class="quick-bar">
+        <button type="button" class="q-chip" onclick="fillPrompt('Kiểm tra tình trạng các máy AI và model hiện có')">📊 Trạng thái cụm AI</button>
+        <button type="button" class="q-chip" onclick="fillPrompt('Phân tích cấu trúc dự án này và đề xuất các phần cần tối ưu')">🔍 Phân tích dự án</button>
+        <button type="button" class="q-chip" onclick="fillPrompt('Chia việc viết thêm tính năng mới cho dự án và kiểm tra chạy thử')">⚡ Chia việc viết code</button>
+      </div>
+      <form id="chat-form" class="composer">
+        <textarea id="chat-input" rows="1" placeholder="Giao việc cho AI Điều phối trưởng..."></textarea>
+        <button type="submit" id="btn-send" class="btn btn-primary send-btn">Gửi</button>
+      </form>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/chat.js"></script>
+</body>
+</html>

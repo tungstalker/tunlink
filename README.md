@@ -1,4 +1,4 @@
-# TunLink v3.2 — Ngồi 1 Máy Dùng Trọn Vẹn Nhiều Máy (LAN + Tailscale + Domain + RDP + RustDesk)
+# TunLink v4.0 — Mạng lưới Đa Máy & AI Swarm Orchestrator + Mobile Chat (/chat)
 
 **TunLink** là công cụ mã nguồn mở (thuần **Node.js**, **0 thư viện phụ thuộc ngoài**, không cần tài khoản đám mây) giúp kết nối nhiều máy tính **Windows & Ubuntu/Linux** trong cùng mạng LAN (hoặc qua Tailscale/VPN) thành một mạng làm việc thống nhất.
 
@@ -22,6 +22,14 @@ Ai thích cứ clone về dùng hoặc chỉnh sửa thoải mái theo giấy ph
 - **Điều khiển từ xa & Dùng chung Local AI (Ollama)**:
   - Chạy lệnh Shell (toàn máy / thư mục Home hoặc trong dự án), chạy **Local AI Coding Agent** dùng chung GPU/Ollama mạnh nhất trong cụm, hoặc gọi **Antigravity CLI (`agy`)**.
   - Cung cấp sẵn API cục bộ (`http://127.0.0.1:48788`) để **NOD** hoặc AI Agent trên máy chính điều khiển và trao đổi file với máy phụ (ví dụ PC Windows điều khiển laptop Ubuntu).
+- **🧠 AI Swarm Orchestrator — Tự động chia việc đa máy & đồng bộ code về Host**:
+  - Mỗi máy có thể host **Local AI (Ollama)** riêng và toàn quyền **chuyển đổi model**, xả VRAM, tải model mới (`ollama pull`), đặt vai trò AI ngay trên TunLink.
+  - Tự động nhận diện và điều phối không giới hạn mọi AI CLI đã cài trên từng máy: **Local Ollama**, **Antigravity (`agy`)**, **Claude Code (`claude`)**, **OpenCode (`opencode`)**, **Codex (`codex`)**, **Gemini CLI (`gemini`)**.
+  - **1 AI Điều phối trưởng (Lead AI)** do bạn chỉ định sẽ tự phân tách yêu cầu thành nhiều việc con, giao song song cho các máy AI phù hợp nhất, thu hồi file code sửa xong và **cập nhật trực tiếp vào thư mục dự án trên máy Host** kèm kiểm tra `git diff`.
+  - Cung cấp **Inter-AI Bus (`/api/ai-bus/*`)** làm kênh trung gian để các AI ngoài (Antigravity, Claude, OpenCode, NOD...) tự tìm và giao việc cho nhau.
+- **📱 Mobile AI Chat PWA (`/chat`) — Giao việc từ Điện thoại**:
+  - Giao diện chat tối ưu cho iPhone/Android (hỗ trợ *Add to Home Screen*), bảo vệ bằng **Mã PIN 6 số + Cookie 30 ngày** (mở được qua Wi-Fi LAN, Tailscale hoặc Domain/Quick Tunnel).
+  - Chọn **AI Điều phối trưởng**, chọn dự án đích, **chuyển đổi model từng máy ngay trên điện thoại** và theo dõi tiến độ các AI chia việc theo thời gian thực.
 - **⚡ Remote Desktop 60 FPS tự đăng nhập (Windows / Ubuntu / macOS)**:
   - Bấm **⚡ RDP** trên bất kỳ máy nào để nhập hoặc cấp trực tiếp **Tài khoản & Mật khẩu đăng nhập** (trên Ubuntu tự động chạy `grdctl` cấp tài khoản GNOME Remote Desktop cổng `3389` ngay lập tức!).
   - Tự động lưu và điền thông tin đăng nhập cho `mstsc.exe` (Windows), `xfreerdp` / `remmina` (Ubuntu), và Screen Sharing VNC/RDP (macOS).

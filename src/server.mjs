@@ -13,6 +13,7 @@ import {
   loadFilesLog,
   saveFilesLog,
   generatePairPassword,
+  generateMobilePin,
   normalizeEndpointUrl,
   isPrivateLanUrl
 } from './config.mjs';
@@ -72,8 +73,23 @@ import {
   applyLocalRdpCredentials,
   launchRdpWithCredentials
 } from './integrations.mjs';
+import {
+  switchOllamaModel,
+  unloadOllamaModel,
+  startPullOllamaModel,
+  startLocalOllama
+} from './ai-models.mjs';
+import {
+  SwarmOrchestrator,
+  buildAiRoster,
+  getHostProjectTree,
+  readHostProjectFiles,
+  applyHostProjectPatches,
+  verifyHostProject
+} from './swarm.mjs';
+import { runIsolatedWorkerSubtask } from './executor.mjs';
 
-const APP_VERSION = '3.2.0';
+const APP_VERSION = '4.0.0';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -132,6 +148,44 @@ const bridge = new BridgeManager({
       }),
   peerAuthHeaders
 });
+
+const swarm = new SwarmOrchestrator({
+  getConfig: () => config,
+  getLinkedNodes: () => getLinkedNodes(),
+  resolveTarget: (nodeId, projectId) => findLinkedTarget(nodeId, projectId),
+  peerAuthHeaders
+});
+
+function parseCookies(req) {
+  const out = {};
+  const raw = String(req.headers.cookie || '');
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return out;
+}
+
+function createMobileSessionToken() {
+  const exp = Date.now() + 30 * 24 * 60 * 60 * 1000;
+  const sig = computeNonceProof(config.mobileSecret, `mobile:${exp}`);
+  return `${exp}.${sig}`;
+}
+
+function isMobileOrLocalAuthorized(req) {
+  if (isLocalRequest(req)) return true;
+  const pinHeader = String(req.headers['x-tunlink-pin'] || '').trim();
+  if (pinHeader && verifyPassword(pinHeader, config.mobilePin)) return true;
+  const cookies = parseCookies(req);
+  const tok = cookies.tunlink_mobile_sess || '';
+  const [expStr, sig] = tok.split('.');
+  const exp = Number(expStr);
+  if (!exp || !sig || Date.now() > exp) return false;
+  const expected = computeNonceProof(config.mobileSecret, `mobile:${exp}`);
+  return verifySecret(sig, expected);
+}
 
 const updater = new AutoUpdater({
   getConfig: () => config,
@@ -237,7 +291,7 @@ function sendJson(res, status, data, extraHeaders = {}) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Pin, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
     ...extraHeaders
   });
@@ -302,11 +356,11 @@ function addBlockedPeer(nodeId, nodeName) {
 }
 
 function authenticatePeer(req) {
-  if (isLocalRequest(req)) {
-    return { ok: true, isLocal: true, peerNodeId: config.nodeId, peer: null };
-  }
   const senderId = String(req.headers['x-tunlink-node'] || '').trim();
   const auth = String(req.headers.authorization || '').trim();
+  if (!senderId && !auth && isLocalRequest(req)) {
+    return { ok: true, isLocal: true, peerNodeId: config.nodeId, peer: null };
+  }
   if (!senderId || !auth.startsWith('Bearer ')) {
     return { ok: false, code: 'UNPAIRED', error: 'Thiếu thông tin xác thực TunLink peer.' };
   }
@@ -444,7 +498,7 @@ async function handleRequest(req, res) {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Pin, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
       'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS'
     });
     return res.end();
@@ -731,6 +785,138 @@ async function handleRequest(req, res) {
     }
 
     // =========================================================
+    // 1B. MOBILE CHAT PWA AUTH & CHAT/SWARM ENDPOINTS (Phone + Desktop!)
+    // =========================================================
+    if (req.method === 'GET' && pathname === '/api/chat/session') {
+      return sendJson(res, 200, {
+        authenticated: isMobileOrLocalAuthorized(req),
+        isLocal: isLocalRequest(req),
+        nodeName: config.nodeName,
+        version: APP_VERSION
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/chat/login') {
+      const rate = pairing.checkRateLimit(clientIp);
+      if (!rate.allowed) {
+        return sendJson(res, 429, { error: `Nhập sai PIN quá nhiều lần. Thử lại sau ${rate.retrySec}s.` });
+      }
+      const body = await readJsonBody(req);
+      if (!verifyPassword(body.pin, config.mobilePin)) {
+        pairing.recordFailure(clientIp);
+        return sendJson(res, 401, { error: 'Mã PIN điện thoại không đúng!' });
+      }
+      pairing.clearFailures(clientIp);
+      const token = createMobileSessionToken();
+      return sendJson(
+        res,
+        200,
+        { ok: true, authenticated: true, nodeName: config.nodeName },
+        { 'Set-Cookie': `tunlink_mobile_sess=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000` }
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/chat/logout') {
+      return sendJson(
+        res,
+        200,
+        { ok: true },
+        { 'Set-Cookie': 'tunlink_mobile_sess=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' }
+      );
+    }
+
+    if (pathname.startsWith('/api/chat/') && pathname !== '/api/chat/pin') {
+      if (!isMobileOrLocalAuthorized(req)) {
+        return sendJson(res, 401, { error: 'Vui lòng nhập mã PIN điện thoại để sử dụng Mobile Chat.' });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/chat/state') {
+        const nodes = await getLinkedNodes();
+        return sendJson(res, 200, {
+          version: APP_VERSION,
+          selfNodeId: config.nodeId,
+          nodeName: config.nodeName,
+          leadAi: config.leadAi,
+          roster: buildAiRoster(nodes),
+          messages: swarm.getChatHistory(80),
+          jobs: swarm.getJobs(25),
+          busMessages: swarm.getBusMessages(30)
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/send') {
+        const body = await readJsonBody(req);
+        const result = await swarm.submitChatRequest({
+          text: body.text,
+          mode: body.mode || 'swarm',
+          leadAi: body.leadAi || config.leadAi,
+          hostNodeId: body.hostNodeId || '',
+          projectId: body.projectId || '',
+          sender: body.sender || (isLocalRequest(req) ? 'Bạn (PC)' : 'Bạn (Điện thoại)')
+        });
+        return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/clear') {
+        swarm.clearChatHistory();
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/lead') {
+        const body = await readJsonBody(req);
+        config.leadAi = {
+          nodeId: body.nodeId || config.nodeId,
+          engine: body.engine || 'local-ai',
+          model: body.model || ''
+        };
+        saveConfig(config);
+        return sendJson(res, 200, { ok: true, leadAi: config.leadAi });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/switch-model') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const out = await switchOllamaModel(config.ollamaUrl, {
+            model: body.model,
+            preload: body.preload !== false,
+            unloadOthers: body.unloadOthers !== false
+          });
+          config.activeModel = body.model;
+          config.defaultModel = body.model;
+          saveConfig(config);
+          return sendJson(res, 200, out);
+        }
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/peer-ai/switch-model`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          body: JSON.stringify(body)
+        });
+        const data = await remoteRes.json();
+        if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/start-ollama') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) return sendJson(res, 200, await startLocalOllama(config.ollamaUrl));
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/peer-ai/start-ollama`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          body: '{}'
+        });
+        const data = await remoteRes.json();
+        if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
+        return sendJson(res, remoteRes.status, data);
+      }
+    }
+
+    // =========================================================
     // 2. LOCAL-ONLY DASHBOARD & ORCHESTRATOR ENDPOINTS
     // =========================================================
     const localOnlyRoutes = new Set([
@@ -779,7 +965,18 @@ async function handleRequest(req, res) {
       '/api/mesh/fs/upload',
       '/api/mesh/terminal/exec',
       '/api/mesh/bridge/note',
-      '/api/mesh/bridge/clipboard-sync'
+      '/api/mesh/bridge/clipboard-sync',
+      '/api/chat/pin',
+      '/api/ai-control/switch-model',
+      '/api/ai-control/unload-model',
+      '/api/ai-control/pull-model',
+      '/api/ai-control/start-ollama',
+      '/api/ai-control/set-role',
+      '/api/ai-bus/roster',
+      '/api/ai-bus/ask',
+      '/api/ai-bus/swarm',
+      '/api/ai-bus/jobs',
+      '/api/ai-bus/messages'
     ]);
 
     if (
@@ -817,6 +1014,18 @@ async function handleRequest(req, res) {
           updater: updater.getState(),
           remote: tunnel.getState(),
           bridge: bridge.getState(),
+          mobileChat: {
+            pin: config.mobilePin,
+            lanUrl: `http://${getPrimaryLanIp()}:${config.httpPort}/chat`,
+            remoteUrl: tunnel.getActivePublicUrl() ? `${tunnel.getActivePublicUrl()}/chat` : '',
+            tailscaleUrl: localTailscale?.selfIp ? `http://${localTailscale.selfIp}:${config.httpPort}/chat` : ''
+          },
+          swarm: {
+            leadAi: config.leadAi,
+            roster: buildAiRoster(nodes),
+            jobs: swarm.getJobs(20),
+            busMessages: swarm.getBusMessages(30)
+          },
           integrations: {
             rdpCredentials: {
               username: config.rdpCredentials?.username || os.userInfo().username || '',
@@ -1753,6 +1962,173 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, clipboardSync: config.clipboardSync });
       }
 
+      // === MOBILE CHAT PIN MANAGEMENT ===
+      if (req.method === 'POST' && pathname === '/api/chat/pin') {
+        const body = await readJsonBody(req);
+        if (body.customPin && String(body.customPin).trim()) {
+          const clean = String(body.customPin).trim();
+          if (clean.length < 4) return sendJson(res, 400, { error: 'Mã PIN điện thoại tối thiểu 4 ký tự.' });
+          config.mobilePin = clean;
+        } else {
+          config.mobilePin = generateMobilePin();
+        }
+        if (body.revokeSessions) {
+          config.mobileSecret = crypto.randomBytes(32).toString('hex');
+        }
+        saveConfig(config);
+        return sendJson(res, 200, { ok: true, mobilePin: config.mobilePin });
+      }
+
+      // === PER-MACHINE AI MODEL SWITCHER & ROLE CONTROL ===
+      if (req.method === 'POST' && pathname === '/api/ai-control/switch-model') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const out = await switchOllamaModel(config.ollamaUrl, {
+            model: body.model,
+            preload: body.preload !== false,
+            unloadOthers: body.unloadOthers !== false
+          });
+          config.activeModel = body.model;
+          config.defaultModel = body.model;
+          saveConfig(config);
+          return sendJson(res, 200, out);
+        }
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/peer-ai/switch-model`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          body: JSON.stringify(body)
+        });
+        const data = await remoteRes.json();
+        if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-control/unload-model') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) return sendJson(res, 200, await unloadOllamaModel(config.ollamaUrl, body.model));
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/peer-ai/unload-model`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          body: JSON.stringify(body)
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-control/pull-model') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) return sendJson(res, 200, startPullOllamaModel(config.ollamaUrl, body.model));
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/peer-ai/pull-model`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          body: JSON.stringify(body)
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-control/start-ollama') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) return sendJson(res, 200, await startLocalOllama(config.ollamaUrl));
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/peer-ai/start-ollama`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          body: '{}'
+        });
+        const data = await remoteRes.json();
+        if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-control/set-role') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          config.aiRole = String(body.aiRole || 'auto').trim();
+          saveConfig(config);
+          return sendJson(res, 200, { ok: true, aiRole: config.aiRole });
+        }
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/peer-ai/set-role`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          body: JSON.stringify({ aiRole: body.aiRole })
+        });
+        const data = await remoteRes.json();
+        if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      // === UNRESTRICTED INTER-AI COLLABORATION BUS (For Antigravity, Claude, OpenCode, NOD, Codex, Gemini!) ===
+      if (req.method === 'GET' && pathname === '/api/ai-bus/roster') {
+        const nodes = await getLinkedNodes();
+        return sendJson(res, 200, {
+          leadAi: config.leadAi,
+          roster: buildAiRoster(nodes)
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-bus/ask') {
+        const body = await readJsonBody(req);
+        const result = await swarm.callNodeAi({
+          targetNodeId: body.targetNodeId || config.nodeId,
+          engine: body.engine || 'local-ai',
+          model: body.model || '',
+          messages: Array.isArray(body.messages) ? body.messages : [],
+          prompt: body.prompt || body.instruction || ''
+        });
+        swarm.postBusMessage({
+          from: body.from || 'external-ai',
+          to: `${result.nodeName} (${result.model})`,
+          channel: 'direct',
+          content: String(body.prompt || body.instruction || '').slice(0, 300)
+        });
+        return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-bus/swarm') {
+        const body = await readJsonBody(req);
+        const result = await swarm.submitChatRequest({
+          text: body.instruction || body.text || body.prompt,
+          mode: 'swarm',
+          leadAi: body.leadAi || config.leadAi,
+          hostNodeId: body.hostNodeId || '',
+          projectId: body.projectId || '',
+          sender: body.from || 'AI Agent'
+        });
+        return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/ai-bus/jobs') {
+        const jobId = url.searchParams.get('jobId');
+        if (jobId) {
+          const job = swarm.getJob(jobId);
+          return job ? sendJson(res, 200, job) : sendJson(res, 404, { error: 'Không tìm thấy swarm job.' });
+        }
+        return sendJson(res, 200, { jobs: swarm.getJobs(30) });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/ai-bus/messages') {
+        return sendJson(res, 200, { messages: swarm.getBusMessages(60) });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-bus/messages') {
+        const body = await readJsonBody(req);
+        const msg = swarm.postBusMessage(body);
+        return sendJson(res, 200, { ok: true, message: msg });
+      }
+
       // Hide/Block an unpaired discovered peer
       if (req.method === 'POST' && pathname === '/api/pair/block') {
         const body = await readJsonBody(req);
@@ -2342,6 +2718,75 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, await applyLocalRdpCredentials({ username, password, port }));
       }
 
+      // === PEER-AUTHENTICATED AI MODEL CONTROL & SWARM WORKER/HOST ENDPOINTS ===
+      if (req.method === 'POST' && pathname === '/api/peer-ai/switch-model') {
+        const body = await readJsonBody(req);
+        const out = await switchOllamaModel(config.ollamaUrl, {
+          model: body.model,
+          preload: body.preload !== false,
+          unloadOthers: body.unloadOthers !== false
+        });
+        config.activeModel = body.model;
+        config.defaultModel = body.model;
+        saveConfig(config);
+        return sendJson(res, 200, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/unload-model') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, await unloadOllamaModel(config.ollamaUrl, body.model));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/pull-model') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, startPullOllamaModel(config.ollamaUrl, body.model));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/start-ollama') {
+        return sendJson(res, 200, await startLocalOllama(config.ollamaUrl));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/set-role') {
+        const body = await readJsonBody(req);
+        config.aiRole = String(body.aiRole || 'auto').trim();
+        saveConfig(config);
+        return sendJson(res, 200, { ok: true, aiRole: config.aiRole });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/swarm/project-tree') {
+        const projectId = url.searchParams.get('projectId') || '';
+        return sendJson(res, 200, getHostProjectTree(config, projectId));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/swarm/read-files') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, readHostProjectFiles(config, body.projectId, body.paths));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/swarm/apply-patches') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, await applyHostProjectPatches(config, body.projectId, body.patches));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/swarm/verify') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, await verifyHostProject(config, body.projectId, body.verifyCommand));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/swarm/worker-run') {
+        const body = await readJsonBody(req);
+        const result = await runIsolatedWorkerSubtask({
+          instruction: body.instruction,
+          projectTree: body.projectTree || [],
+          filesContext: body.filesContext || [],
+          targetFiles: body.targetFiles || [],
+          engine: body.engine || 'local-ai',
+          model: body.model || '',
+          config
+        });
+        return sendJson(res, 200, result);
+      }
+
       // Shared Local AI Proxy
       if (pathname.startsWith('/api/ai/')) {
         const subPath = pathname.slice('/api/ai'.length);
@@ -2364,17 +2809,37 @@ async function handleRequest(req, res) {
     }
 
     // =========================================================
-    // 4. STATIC WEB DASHBOARD (Strictly localhost-only, proxy-proof!)
+    // 4. MOBILE CHAT PWA STATIC ASSETS (/chat — PIN-Protected over LAN/Tailscale/Domain!)
+    // =========================================================
+    const mobilePublicAssets = new Map([
+      ['/chat', 'chat.html'],
+      ['/chat/', 'chat.html'],
+      ['/chat.html', 'chat.html'],
+      ['/chat.js', 'chat.js'],
+      ['/chat.css', 'chat.css'],
+      ['/manifest.json', 'manifest.json']
+    ]);
+    if (req.method === 'GET' && mobilePublicAssets.has(pathname)) {
+      const targetFile = path.join(PUBLIC_DIR, mobilePublicAssets.get(pathname));
+      if (fs.existsSync(targetFile)) {
+        const ext = path.extname(targetFile);
+        res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+        return fs.createReadStream(targetFile).pipe(res);
+      }
+    }
+
+    // =========================================================
+    // 5. MAIN PC WEB DASHBOARD (Strictly localhost-only, proxy-proof!)
     // =========================================================
     if (!isLocalRequest(req)) {
       const wantsHtml = String(req.headers.accept || '').includes('text/html');
       if (wantsHtml) {
         const safeName = String(config.nodeName || 'TunLink Node').replace(/[<>&"]/g, '');
         res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8' });
-        return res.end(`<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>TunLink Remote Endpoint</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0f19;color:#e6edf7;font-family:system-ui,sans-serif;padding:20px}.box{max-width:520px;background:#121826;border:1px solid rgba(16,185,129,.35);border-radius:16px;padding:26px 28px;box-shadow:0 20px 50px rgba(0,0,0,.45)}h1{margin:0 0 10px;font-size:1.25rem;color:#6ee7b7}p{color:#94a3b8;line-height:1.6;font-size:.92rem;margin:8px 0}code{background:#182134;color:#93c5fd;padding:2px 7px;border-radius:6px}</style></head><body><div class="box"><h1>✅ TunLink Remote Endpoint đang hoạt động!</h1><p>Máy chủ: <strong>${safeName}</strong> • Phiên bản <code>v${APP_VERSION}</code></p><p>🔒 <strong>Kết nối đang được bảo vệ bằng khóa 256-bit.</strong> Để tránh lộ quyền điều khiển ra Internet, giao diện quản trị Dashboard chỉ mở được trực tiếp tại <code>http://localhost:48788</code> trên máy chủ.</p><p>👉 Để kết nối từ máy khác, hãy <strong>copy địa chỉ URL này</strong> và dán vào mục <strong>📡 Tìm &amp; Kết nối máy mới (Domain / IP)</strong> trên TunLink của máy kia rồi nhập mật khẩu ghép đôi 2 chiều.</p></div></body></html>`);
+        return res.end(`<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>TunLink Remote Endpoint</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0f19;color:#e6edf7;font-family:system-ui,sans-serif;padding:20px}.box{max-width:520px;background:#121826;border:1px solid rgba(16,185,129,.35);border-radius:16px;padding:26px 28px;box-shadow:0 20px 50px rgba(0,0,0,.45)}h1{margin:0 0 10px;font-size:1.25rem;color:#6ee7b7}p{color:#94a3b8;line-height:1.6;font-size:.92rem;margin:8px 0}code{background:#182134;color:#93c5fd;padding:2px 7px;border-radius:6px}.btn{display:inline-block;margin-top:12px;background:#3b82f6;color:#fff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600}</style></head><body><div class="box"><h1>✅ TunLink Remote Endpoint đang hoạt động!</h1><p>Máy chủ: <strong>${safeName}</strong> • Phiên bản <code>v${APP_VERSION}</code></p><p>🔒 Dashboard quản trị PC được khóa cục bộ tại <code>localhost:48788</code>. Để giao việc cho cụm AI từ điện thoại (có bảo vệ mã PIN):</p><a class="btn" href="/chat">📱 Mở Mobile AI Chat (/chat)</a></div></body></html>`);
       }
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-      return res.end('TunLink Remote Mesh Endpoint — Protected. Dashboard is only accessible via localhost (127.0.0.1).');
+      return res.end('TunLink Remote Mesh Endpoint — Protected. Dashboard is only accessible via localhost (127.0.0.1). Open /chat for PIN-protected Mobile AI Chat.');
     }
 
     const filePath = pathname === '/' ? path.join(PUBLIC_DIR, 'index.html') : path.join(PUBLIC_DIR, pathname);
@@ -2411,6 +2876,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
     console.log(`  Remote URL : ${profile.publicUrl}`);
   }
   console.log(`  Mật khẩu   : ${config.pairPassword}  (dùng để máy khác ghép đôi)`);
+  console.log(`  Mobile Chat: http://${profile.lanIp}:${config.httpPort}/chat  (PIN: ${config.mobilePin})`);
   console.log(`  Đã liên kết: ${linkedCount} máy`);
   console.log(`  Auto-Update: ${config.autoUpdate !== false ? `Bật (mỗi ${config.autoUpdateIntervalMin || 10} phút)` : 'Tắt'}`);
   console.log(`  Inbox File : ${config.inboxDir}`);

@@ -29,6 +29,11 @@ export function generatePairPassword() {
   return out;
 }
 
+export function generateMobilePin() {
+  const num = crypto.randomInt(100000, 999999);
+  return String(num);
+}
+
 export function generateNodeId() {
   return `node-${crypto.randomBytes(4).toString('hex')}`;
 }
@@ -98,6 +103,14 @@ export function loadConfig() {
       if (!Array.isArray(parsed.blockedPeers)) { parsed.blockedPeers = []; changed = true; }
       if (!parsed.ollamaUrl) { parsed.ollamaUrl = 'http://127.0.0.1:11434'; changed = true; }
       if (!parsed.defaultModel) { parsed.defaultModel = 'qwen3.6'; changed = true; }
+      if (!parsed.activeModel) { parsed.activeModel = parsed.defaultModel || ''; changed = true; }
+      if (typeof parsed.aiRole !== 'string') { parsed.aiRole = 'auto'; changed = true; }
+      if (!parsed.mobilePin) { parsed.mobilePin = generateMobilePin(); changed = true; }
+      if (!parsed.mobileSecret) { parsed.mobileSecret = crypto.randomBytes(32).toString('hex'); changed = true; }
+      if (!parsed.leadAi || typeof parsed.leadAi !== 'object') {
+        parsed.leadAi = { nodeId: parsed.nodeId, engine: 'local-ai', model: parsed.activeModel || parsed.defaultModel || '' };
+        changed = true;
+      }
       if (!parsed.inboxDir) { parsed.inboxDir = defaultInbox; changed = true; }
       if (typeof parsed.autoUpdate !== 'boolean') { parsed.autoUpdate = true; changed = true; }
       if (!parsed.autoUpdateIntervalMin) { parsed.autoUpdateIntervalMin = 10; changed = true; }
@@ -148,6 +161,11 @@ export function loadConfig() {
     discoveryPort: DISCOVERY_PORT,
     ollamaUrl: 'http://127.0.0.1:11434',
     defaultModel: 'qwen3.6',
+    activeModel: 'qwen3.6',
+    aiRole: 'auto',
+    mobilePin: generateMobilePin(),
+    mobileSecret: crypto.randomBytes(32).toString('hex'),
+    leadAi: { nodeId: '', engine: 'local-ai', model: '' },
     inboxDir: defaultInbox,
     autoUpdate: true,
     autoUpdateIntervalMin: 10,
