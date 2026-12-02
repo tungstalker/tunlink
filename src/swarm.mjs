@@ -137,13 +137,14 @@ export async function verifyHostProject(config, projectId, verifyCommand = '') {
 }
 
 export class SwarmOrchestrator {
-  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, aiPool = null, callMeshExternalApi = null }) {
+  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, aiPool = null, callMeshExternalApi = null, matrix = null }) {
     this.getConfig = getConfig;
     this.getLinkedNodes = getLinkedNodes;
     this.resolveTarget = resolveTarget;
     this.peerAuthHeaders = peerAuthHeaders;
     this.aiPool = aiPool;
     this.callMeshExternalApi = callMeshExternalApi;
+    this.matrix = matrix;
     this.chatMessages = loadJsonArray(CHAT_PATH);
     this.jobs = loadJsonArray(JOBS_PATH);
     this.busMessages = loadJsonArray(BUS_PATH);
@@ -236,27 +237,43 @@ export class SwarmOrchestrator {
 
     if (engine === 'local-ai') {
       const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: prompt }];
-      if (resolved.isSelf) {
-        const useModel = model || cfg.activeModel || cfg.defaultModel || 'qwen3.6';
-        const reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, useModel, chatMessages);
-        return { ok: true, nodeId: cfg.nodeId, nodeName: cfg.nodeName, engine: 'local-ai', model: useModel, reply };
+      const targetName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
+      const targetId = resolved.isSelf ? cfg.nodeId : resolved.node.nodeId;
+      const useModel = resolved.isSelf
+        ? (model || cfg.activeModel || cfg.defaultModel || 'qwen3.6')
+        : (model || resolved.node.activeModel || resolved.node.ollama?.models?.[0]?.name || cfg.defaultModel || 'qwen3.6');
+      const flowId = this.matrix?.beginFlow({
+        fromNodeId: cfg.nodeId,
+        fromNodeName: cfg.nodeName,
+        toNodeId: targetId,
+        toNodeName: targetName,
+        actionType: 'ai-work',
+        actionLabel: 'Đang suy luận Local AI',
+        engine: 'local-ai',
+        model: useModel,
+        detail: (prompt || chatMessages[chatMessages.length - 1]?.content || '').slice(0, 90)
+      });
+      try {
+        if (resolved.isSelf) {
+          const reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, useModel, chatMessages);
+          this.matrix?.endFlow(flowId, { status: 'done', model: useModel });
+          return { ok: true, nodeId: cfg.nodeId, nodeName: cfg.nodeName, engine: 'local-ai', model: useModel, reply };
+        }
+        if (!resolved.node.online || !resolved.baseUrl) {
+          throw new Error(`Máy AI "${resolved.node?.nodeName || targetNodeId}" hiện đang offline.`);
+        }
+        const reply = await callOllamaChat(
+          `${resolved.baseUrl}/api/ai/api/chat`,
+          this.peerAuthHeaders(resolved.peer),
+          useModel,
+          chatMessages
+        );
+        this.matrix?.endFlow(flowId, { status: 'done', model: useModel });
+        return { ok: true, nodeId: resolved.node.nodeId, nodeName: resolved.node.nodeName, engine: 'local-ai', model: useModel, reply };
+      } catch (err) {
+        this.matrix?.endFlow(flowId, { status: 'error', detail: err.message });
+        throw err;
       }
-      if (!resolved.node.online || !resolved.baseUrl) {
-        throw new Error(`Máy AI "${resolved.node?.nodeName || targetNodeId}" hiện đang offline.`);
-      }
-      const useModel =
-        model ||
-        resolved.node.activeModel ||
-        resolved.node.ollama?.models?.[0]?.name ||
-        cfg.defaultModel ||
-        'qwen3.6';
-      const reply = await callOllamaChat(
-        `${resolved.baseUrl}/api/ai/api/chat`,
-        this.peerAuthHeaders(resolved.peer),
-        useModel,
-        chatMessages
-      );
-      return { ok: true, nodeId: resolved.node.nodeId, nodeName: resolved.node.nodeName, engine: 'local-ai', model: useModel, reply };
     }
 
     // CLI Engine (agy, claude, opencode, codex, gemini)
@@ -516,10 +533,23 @@ export class SwarmOrchestrator {
     // 2. AUTO SWARM ORCHESTRATION MODE
     let projectTree = [];
     if (job.hostNodeId && job.projectId) {
+      const treeFlow = this.matrix?.beginFlow({
+        fromNodeId: job.leadAi.nodeId,
+        fromNodeName: job.leadAi.nodeName,
+        toNodeId: job.hostNodeId,
+        toNodeName: job.projectName || 'Host',
+        actionType: 'fetch-data',
+        actionLabel: 'Lấy cấu trúc thư mục dự án',
+        engine: job.leadAi.engine,
+        model: job.leadAi.model,
+        detail: `Quét cây file dự án ${job.projectName || job.projectId}`
+      });
       try {
         const treeInfo = await this.hostGetTree(job.hostNodeId, job.projectId);
         projectTree = treeInfo.files || [];
+        this.matrix?.endFlow(treeFlow, { status: 'done', detail: `Đã lấy ${projectTree.length} file từ dự án` });
       } catch (err) {
+        this.matrix?.endFlow(treeFlow, { status: 'error', detail: err.message });
         this.postBusMessage({ from: 'orchestrator', content: `Cảnh báo đọc cây dự án: ${err.message}` });
       }
     }
@@ -565,15 +595,33 @@ export class SwarmOrchestrator {
         : '\n(Không gắn dự án cụ thể — chia việc phân tích/tư vấn/viết nội dung hoặc chạy lệnh.)'
     ].join('\n');
 
-    const planResp = await this.callNodeAi({
-      targetNodeId: job.leadAi.nodeId,
+    const planFlow = this.matrix?.beginFlow({
+      fromNodeId: job.leadAi.nodeId,
+      fromNodeName: job.leadAi.nodeName,
+      toNodeId: job.leadAi.nodeId,
+      toNodeName: job.leadAi.nodeName,
+      actionType: 'plan',
+      actionLabel: 'AI Lead đang lập kế hoạch & chia việc',
       engine: job.leadAi.engine,
       model: job.leadAi.model,
-      messages: [
-        { role: 'system', content: plannerSystem },
-        { role: 'user', content: plannerUser }
-      ]
+      detail: job.instruction.slice(0, 100)
     });
+    let planResp;
+    try {
+      planResp = await this.callNodeAi({
+        targetNodeId: job.leadAi.nodeId,
+        engine: job.leadAi.engine,
+        model: job.leadAi.model,
+        messages: [
+          { role: 'system', content: plannerSystem },
+          { role: 'user', content: plannerUser }
+        ]
+      });
+      this.matrix?.endFlow(planFlow, { status: 'done', model: planResp.model || job.leadAi.model });
+    } catch (err) {
+      this.matrix?.endFlow(planFlow, { status: 'error', detail: err.message });
+      throw err;
+    }
 
     const plan = extractJsonObject(planResp.reply);
 
@@ -638,10 +686,37 @@ export class SwarmOrchestrator {
       job.subtasks.map(async (sub) => {
         sub.status = 'running';
         this.saveJobs();
+        let workerFlow = null;
         try {
           const contextPaths = Array.from(new Set([...(sub.readFiles || []), ...(sub.targetFiles || [])]));
-          const filesContext =
-            job.hostNodeId && job.projectId ? await this.hostReadFiles(job.hostNodeId, job.projectId, contextPaths) : [];
+          let filesContext = [];
+          if (job.hostNodeId && job.projectId && contextPaths.length > 0) {
+            const readFlow = this.matrix?.beginFlow({
+              fromNodeId: sub.targetNodeId,
+              fromNodeName: sub.targetNodeName,
+              toNodeId: job.hostNodeId,
+              toNodeName: job.projectName || 'Host',
+              actionType: 'fetch-data',
+              actionLabel: `Lấy ${contextPaths.length} file ngữ cảnh`,
+              engine: sub.engine,
+              model: sub.model || sub.engine,
+              detail: contextPaths.slice(0, 3).join(', ')
+            });
+            filesContext = await this.hostReadFiles(job.hostNodeId, job.projectId, contextPaths);
+            this.matrix?.endFlow(readFlow, { status: 'done', detail: `Đã nhận ${filesContext.length} file` });
+          }
+
+          workerFlow = this.matrix?.beginFlow({
+            fromNodeId: job.leadAi.nodeId,
+            fromNodeName: job.leadAi.nodeName,
+            toNodeId: sub.targetNodeId,
+            toNodeName: sub.targetNodeName,
+            actionType: sub.engine === 'external-api' ? 'api-call' : (sub.engine === 'auto-rotate' ? 'cli-rotate' : 'ai-work'),
+            actionLabel: `Đang xử lý: ${sub.title}`,
+            engine: sub.engine,
+            model: sub.model || sub.engine,
+            detail: sub.instruction.slice(0, 100)
+          });
 
           const workerRes = await this.dispatchWorkerSubtask({
             targetNodeId: sub.targetNodeId,
@@ -656,6 +731,12 @@ export class SwarmOrchestrator {
           sub.output = workerRes.output || '(Hoàn tất)';
           sub.durationMs = workerRes.durationMs || 0;
           sub.status = workerRes.ok === false ? 'error' : 'done';
+          this.matrix?.endFlow(workerFlow, {
+            status: sub.status === 'error' ? 'error' : 'done',
+            model: workerRes.model || sub.model || sub.engine,
+            detail: sub.patchesCount ? `Tạo ${sub.patchesCount} patch` : sub.title
+          });
+
           if (Array.isArray(workerRes.patches) && workerRes.patches.length > 0) {
             sub.patchesCount = workerRes.patches.length;
             sub.modifiedFiles = workerRes.patches.map((p) => p.path);
@@ -673,6 +754,7 @@ export class SwarmOrchestrator {
           sub.status = 'error';
           sub.error = err.message;
           sub.output = `Lỗi: ${err.message}`;
+          if (workerFlow) this.matrix?.endFlow(workerFlow, { status: 'error', detail: err.message });
         }
         this.saveJobs();
       })
@@ -682,9 +764,21 @@ export class SwarmOrchestrator {
     if (job.hostNodeId && job.projectId && allPatches.length > 0) {
       job.status = 'syncing';
       this.saveJobs();
+      const syncFlow = this.matrix?.beginFlow({
+        fromNodeId: job.leadAi.nodeId,
+        fromNodeName: job.leadAi.nodeName,
+        toNodeId: job.hostNodeId,
+        toNodeName: job.projectName || 'Host',
+        actionType: 'send-file',
+        actionLabel: `Gửi & đồng bộ ${allPatches.length} file về Host`,
+        engine: 'swarm-sync',
+        model: job.projectName || 'Host',
+        detail: allPatches.map((p) => p.path).slice(0, 4).join(', ')
+      });
       const applyRes = await this.hostApplyPatches(job.hostNodeId, job.projectId, allPatches);
       job.appliedFiles = applyRes.applied || [];
       job.git = applyRes.git || null;
+      this.matrix?.endFlow(syncFlow, { status: 'done', detail: `Đã ghi ${job.appliedFiles.length} file` });
     }
 
     // 5. Optional Verification Command on Host Machine
