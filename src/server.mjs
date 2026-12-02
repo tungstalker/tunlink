@@ -6,6 +6,9 @@ import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import {
   ROOT_DIR,
+  DATA_DIR,
+  HISTORY_PATH,
+  FILES_LOG_PATH,
   loadConfig,
   saveConfig,
   loadHistory,
@@ -13,6 +16,7 @@ import {
   loadFilesLog,
   saveFilesLog,
   generatePairPassword,
+  formatNumericPairCode,
   generateMobilePin,
   normalizeEndpointUrl,
   isPrivateLanUrl
@@ -54,6 +58,7 @@ import { AutoPushManager } from './auto-push.mjs';
 import { AiPoolManager } from './ai-pool.mjs';
 import { MeshWatchdog } from './watchdog.mjs';
 import { ActivityMatrix } from './activity-matrix.mjs';
+import { WorkLogManager, WORKLOG_PATH, getFileSizeSafe } from './worklog.mjs';
 import { TunnelManager } from './tunnel.mjs';
 import { sendWakeOnLan, sendWakeOnLanMany, normalizeMac } from './wol.mjs';
 import {
@@ -303,6 +308,19 @@ async function callMeshExternalApi({ messages = [], prompt = '', model = '', pro
   throw new Error('Chưa có External API nào trong mạng. Hãy thêm API Key ở tab "🔑 API & Xoay vòng AI"!');
 }
 
+const worklog = new WorkLogManager({
+  getConfig: () => config,
+  getOnlinePeers: () =>
+    discovery
+      .getTrustedNodes()
+      .filter((n) => n.online && config.trustedPeers?.[n.nodeId])
+      .map((n) => {
+        const peer = config.trustedPeers[n.nodeId];
+        return { node: n, peer, baseUrl: getPeerBaseUrl(n, peer) };
+      }),
+  peerAuthHeaders
+});
+
 const swarm = new SwarmOrchestrator({
   getConfig: () => config,
   getLinkedNodes: () => getLinkedNodes(),
@@ -310,8 +328,107 @@ const swarm = new SwarmOrchestrator({
   peerAuthHeaders,
   aiPool,
   callMeshExternalApi,
-  matrix
+  matrix,
+  worklog
 });
+
+function getStorageStats() {
+  const files = {
+    worklog: WORKLOG_PATH,
+    tasks: HISTORY_PATH,
+    filesLog: FILES_LOG_PATH,
+    chat: path.join(DATA_DIR, 'chat.messages.json'),
+    jobs: path.join(DATA_DIR, 'swarm.jobs.json'),
+    bus: path.join(DATA_DIR, 'aibus.messages.json'),
+    notes: path.join(DATA_DIR, 'notes.history.json')
+  };
+  const sizes = {};
+  let totalBytes = 0;
+  for (const [k, fp] of Object.entries(files)) {
+    const sz = getFileSizeSafe(fp);
+    sizes[k] = sz;
+    totalBytes += sz;
+  }
+  return {
+    totalBytes,
+    sizes,
+    counts: {
+      worklog: worklog.entries.length,
+      tasks: history.length,
+      filesLog: filesLog.length,
+      chat: swarm.chatMessages.length,
+      jobs: swarm.jobs.length,
+      bus: swarm.busMessages.length,
+      notes: bridge.notes.length
+    },
+    retention: {
+      enabled: Boolean(config.logRetention?.enabled),
+      days: Number(config.logRetention?.days) || 14,
+      lastCleanupAt: config.logRetention?.lastCleanupAt || null
+    }
+  };
+}
+
+function runStorageCleanup({ mode = 'retention', days = null } = {}) {
+  const beforeStats = getStorageStats();
+  const removed = { worklog: 0, tasks: 0, filesLog: 0, chat: 0, jobs: 0, bus: 0, notes: 0 };
+
+  if (mode === 'clear-worklog') {
+    removed.worklog = worklog.clearAll();
+  } else if (mode === 'clear-all') {
+    removed.worklog = worklog.clearAll();
+    removed.tasks = history.length;
+    history = [];
+    saveHistory(history);
+    removed.filesLog = filesLog.length;
+    filesLog = [];
+    saveFilesLog(filesLog);
+    const sw = swarm.clearAllLogs();
+    removed.chat = sw.chat;
+    removed.jobs = sw.jobs;
+    removed.bus = sw.bus;
+    removed.notes = bridge.clearNotes();
+    matrix.clearHistory();
+  } else {
+    const keepDays = [7, 14, 30].includes(Number(days))
+      ? Number(days)
+      : (Number(config.logRetention?.days) || 14);
+    const cutoff = Date.now() - keepDays * 24 * 60 * 60 * 1000;
+    const keepFresh = (item) => {
+      const ts = new Date(item?.createdAt || item?.startedAt || 0).getTime();
+      return !ts || ts >= cutoff;
+    };
+
+    removed.worklog = worklog.pruneOlderThanDays(keepDays);
+    const hBefore = history.length;
+    history = history.filter(keepFresh);
+    removed.tasks = hBefore - history.length;
+    if (removed.tasks > 0) saveHistory(history);
+
+    const fBefore = filesLog.length;
+    filesLog = filesLog.filter(keepFresh);
+    removed.filesLog = fBefore - filesLog.length;
+    if (removed.filesLog > 0) saveFilesLog(filesLog);
+
+    const sw = swarm.pruneOlderThanDays(keepDays);
+    removed.chat = sw.chat;
+    removed.jobs = sw.jobs;
+    removed.bus = sw.bus;
+    removed.notes = bridge.pruneOlderThanDays(keepDays);
+  }
+
+  config.logRetention = {
+    enabled: Boolean(config.logRetention?.enabled),
+    days: Number(config.logRetention?.days) || 14,
+    lastCleanupAt: new Date().toISOString()
+  };
+  saveConfig(config);
+
+  const afterStats = getStorageStats();
+  const freedBytes = Math.max(0, beforeStats.totalBytes - afterStats.totalBytes);
+  const totalRemoved = Object.values(removed).reduce((a, b) => a + b, 0);
+  return { ok: true, mode, removed, totalRemoved, freedBytes, storage: afterStats };
+}
 
 const webAuth = new WebAuthManager({
   getConfig: () => config,
