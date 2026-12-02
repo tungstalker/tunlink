@@ -12,6 +12,11 @@ import {
   runCliAgent,
   runIsolatedWorkerSubtask
 } from './executor.mjs';
+import {
+  selectSmartComputeStrategy,
+  runComputerControlSequence,
+  runAndroidAutonomousTask
+} from './autonomous-router.mjs';
 
 const CHAT_PATH = path.join(DATA_DIR, 'chat.messages.json');
 const JOBS_PATH = path.join(DATA_DIR, 'swarm.jobs.json');
@@ -137,13 +142,15 @@ export async function verifyHostProject(config, projectId, verifyCommand = '') {
 }
 
 export class SwarmOrchestrator {
-  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, aiPool = null, cloudHub = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null }) {
+  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, aiPool = null, cloudHub = null, ecosystem = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null }) {
     this.getConfig = getConfig;
     this.getLinkedNodes = getLinkedNodes;
     this.resolveTarget = resolveTarget;
     this.peerAuthHeaders = peerAuthHeaders;
+    this.peerFetch = peerFetch;
     this.aiPool = aiPool;
     this.cloudHub = cloudHub;
+    this.ecosystem = ecosystem;
     this.onJobFinished = onJobFinished;
     this.callMeshExternalApi = callMeshExternalApi;
     this.matrix = matrix;
@@ -403,8 +410,115 @@ export class SwarmOrchestrator {
     return res.json();
   }
 
-  async dispatchWorkerSubtask({ targetNodeId, engine, model, instruction, projectTree, filesContext, targetFiles }) {
+  async dispatchWorkerSubtask({ targetNodeId, engine, model, instruction, projectTree, filesContext, targetFiles, actions = null, leadAi = null }) {
     const cfg = this.getConfig();
+    const startedAt = Date.now();
+    const eng = String(engine || 'local-ai').trim();
+
+    const makeBrainCaller = () => async (stepPrompt) => {
+      const brain = leadAi || { nodeId: cfg.nodeId, engine: 'local-ai', model: cfg.activeModel || cfg.defaultModel || '' };
+      return this.callNodeAi({
+        targetNodeId: brain.nodeId || cfg.nodeId,
+        engine: brain.engine || 'local-ai',
+        model: brain.model || '',
+        prompt: stepPrompt
+      });
+    };
+
+    // 1. Ecosystem Software & External AI Agents (NOD, Unsloth, OpenClaw, Hermes, Custom Agents)
+    if (eng.startsWith('ecosystem:')) {
+      if (!this.ecosystem) throw new Error('Ecosystem Hub chưa sẵn sàng.');
+      const agentId = eng.slice('ecosystem:'.length).trim();
+      const out = await this.ecosystem.dispatchToAgent(agentId, { prompt: instruction, model });
+      return {
+        ok: true,
+        output: `🔌 **${out.agentName}** (${out.model || agentId}):\n${out.reply}`,
+        model: out.model || agentId,
+        patches: [],
+        durationMs: Date.now() - startedAt
+      };
+    }
+
+    // 2. Cloud Drives & Channels Actions (Google Drive, OneDrive, Device Backup, GitHub, Gmail)
+    if (eng === 'cloud-action') {
+      if (!this.cloudHub) throw new Error('Cloud Hub chưa sẵn sàng.');
+      const lower = String(instruction || '').toLowerCase();
+      if (/(backup|sao lưu)/i.test(lower)) {
+        const res = await this.cloudHub.createDeviceBackup({ trigger: 'ai-swarm', note: instruction.slice(0, 140) });
+        const okC = (res.backup?.cloudCopies || []).filter((c) => c.ok).length;
+        return {
+          ok: true,
+          output: `🛡️ Đã sao lưu thiết bị: \`${res.backup.fileName}\` (${(res.backup.sizeBytes / 1024).toFixed(1)} KB) — đã đẩy lên ${okC}/${(res.backup.cloudCopies || []).length} ổ Cloud!`,
+          model: 'cloud-backup',
+          patches: [],
+          durationMs: Date.now() - startedAt
+        };
+      }
+      if (/(github).*(gist)/i.test(lower)) {
+        const g = await this.cloudHub.createGitHubGist('', { description: instruction.slice(0, 120), fileName: 'tunlink-ai.md', content: instruction });
+        return { ok: true, output: `🐙 Đã tạo GitHub Gist: ${g.url}`, model: 'github-gist', patches: [], durationMs: Date.now() - startedAt };
+      }
+      const st = await this.cloudHub.getPublicState();
+      const driveNames = (st.drives || []).filter((d) => d.enabled).map((d) => `${d.icon || '☁️'} ${d.name} (${d.rootPath || d.email || d.kind})`).join(', ');
+      return {
+        ok: true,
+        output: `☁️ Cloud Hub sẵn sàng (${(st.drives || []).length} ổ Cloud: ${driveNames || 'chưa gắn'}; ${(st.channels || []).length} kênh liên kết).`,
+        model: 'cloud-hub',
+        patches: [],
+        durationMs: Date.now() - startedAt
+      };
+    }
+
+    // 3. Android Mobile Environment & Autonomous UI Agent
+    if (eng === 'android-agent') {
+      const resolved = this.resolveTarget(targetNodeId, null);
+      if (!resolved || resolved.isSelf) {
+        throw new Error('Không tìm thấy thiết bị Android mục tiêu đang online.');
+      }
+      if (!resolved.node.online) {
+        throw new Error(`Điện thoại Android "${resolved.node.nodeName}" hiện đang offline.`);
+      }
+      if (this.peerFetch) {
+        const out = await runAndroidAutonomousTask({
+          resolved,
+          peerFetch: this.peerFetch,
+          instruction,
+          actions,
+          callAiBrain: makeBrainCaller()
+        });
+        return { ...out, model: 'Android UI Agent', patches: [], durationMs: Date.now() - startedAt };
+      }
+      throw new Error('Cầu nối peerFetch tới Android chưa sẵn sàng.');
+    }
+
+    // 4. PC Desktop & Browser Control (Local PC OR Remote Linked PC!)
+    if (eng === 'computer-control' || eng === 'browser-control') {
+      const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
+      if (!resolved) throw new Error(`Không tìm thấy máy tính mục tiêu: ${targetNodeId}`);
+      if (resolved.isSelf) {
+        const out = await runComputerControlSequence({
+          actions,
+          instruction,
+          callAiBrain: makeBrainCaller(),
+          ecosystem: this.ecosystem
+        });
+        return { ...out, model: 'PC/Browser Control', patches: [], durationMs: Date.now() - startedAt };
+      }
+      if (!resolved.node.online) throw new Error(`Máy "${resolved.node.nodeName}" đang offline.`);
+      const fetcher = this.peerFetch
+        ? (p, opts) => this.peerFetch(resolved, p, opts)
+        : (p, opts) => fetch(`${resolved.baseUrl}${p}`, { ...opts, headers: { ...this.peerAuthHeaders(resolved.peer), ...(opts?.headers || {}) } });
+      const res = await fetcher('/api/swarm/computer-control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actions, instruction })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Điều khiển máy ${resolved.node.nodeName} thất bại.`);
+      return { ok: true, output: data.output || 'Đã thực thi thao tác trên máy đích.', model: 'PC/Browser Control', patches: [], durationMs: Date.now() - startedAt };
+    }
+
+    // 5. Standard AI Compute Workers (Local AI, External API, Auto-Rotate, CLIs, Shell)
     const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
     if (!resolved) throw new Error(`Không tìm thấy máy worker: ${targetNodeId}`);
 
@@ -415,7 +529,7 @@ export class SwarmOrchestrator {
         projectTree,
         filesContext,
         targetFiles,
-        engine,
+        engine: eng,
         model,
         config: cfg,
         aiPool: this.aiPool,
@@ -424,13 +538,16 @@ export class SwarmOrchestrator {
       });
     }
 
-    if (!resolved.node.online || !resolved.baseUrl) {
+    if (!resolved.node.online) {
       throw new Error(`Máy worker "${resolved.node?.nodeName || targetNodeId}" đang offline.`);
     }
-    const res = await fetch(`${resolved.baseUrl}/api/swarm/worker-run`, {
+    const fetcher = this.peerFetch
+      ? (p, opts) => this.peerFetch(resolved, p, opts)
+      : (p, opts) => fetch(`${resolved.baseUrl}${p}`, { ...opts, headers: { ...this.peerAuthHeaders(resolved.peer), ...(opts?.headers || {}) } });
+    const res = await fetcher('/api/swarm/worker-run', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...this.peerAuthHeaders(resolved.peer) },
-      body: JSON.stringify({ instruction, projectTree, filesContext, targetFiles, engine, model })
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ instruction, projectTree, filesContext, targetFiles, engine: eng, model })
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `Worker ${resolved.node.nodeName} gặp lỗi.`);
@@ -468,9 +585,16 @@ export class SwarmOrchestrator {
 
     const nodes = await this.getLinkedNodes();
     const roster = buildAiRoster(nodes);
-    const chosenLead = this.pickDefaultLeadAi(roster, leadAi || this.getConfig().leadAi);
+    const effectivePreferred = mode === 'auto' ? null : (leadAi || this.getConfig().leadAi);
+    const smart = selectSmartComputeStrategy({
+      instruction: cleanText,
+      roster,
+      aiPool: this.aiPool,
+      preferredLead: effectivePreferred
+    });
+    const chosenLead = smart.leadAi || this.pickDefaultLeadAi(roster, effectivePreferred);
     if (!chosenLead) {
-      throw new Error('Chưa có máy nào đang bật Local AI (Ollama) hoặc AI CLI (agy/claude/opencode). Hãy bật Ollama trên ít nhất 1 máy!');
+      throw new Error('Chưa có máy nào đang bật Local AI (Ollama), External API Pool hoặc AI CLI. Hãy bật Ollama hoặc thêm API Key!');
     }
 
     // Record user message in chat
@@ -478,15 +602,19 @@ export class SwarmOrchestrator {
       role: 'user',
       sender,
       text: cleanText,
-      meta: { mode, leadAi: chosenLead, hostNodeId, projectId }
+      meta: { mode, leadAi: chosenLead, routingReason: smart.reason, hostNodeId, projectId }
     });
 
     const jobId = `swarm-${crypto.randomBytes(5).toString('hex')}`;
     const job = {
       id: jobId,
       mode,
+      sender,
       instruction: cleanText,
       leadAi: chosenLead,
+      routingReason: smart.reason,
+      recommendedWorkerEngine: smart.recommendedWorkerEngine,
+      intent: smart.intent,
       hostNodeId: hostNodeId || '',
       projectId: projectId || '',
       projectName: '',
@@ -521,9 +649,11 @@ export class SwarmOrchestrator {
     const assistantMsg = this.appendChat({
       role: 'assistant',
       sender: `🧠 ${chosenLead.nodeName} (${chosenLead.engine === 'local-ai' ? chosenLead.model : chosenLead.engine})`,
-      text: mode === 'direct' ? '⏳ Đang suy nghĩ...' : '🧠 AI Điều phối đang phân tích yêu cầu và chia việc cho các máy AI...',
+      text: mode === 'direct'
+        ? `🧭 *${smart.reason}*\n⏳ Đang suy nghĩ...`
+        : `🧭 **Tự điều phối:** ${smart.reason}\n🧠 Đang phân tích yêu cầu và chọn thiết bị / AI / Agent phù hợp nhất...`,
       jobId,
-      meta: { status: job.status }
+      meta: { status: job.status, routingReason: smart.reason }
     });
 
     // Run asynchronously so Mobile & Web UI receive live streaming status updates!
