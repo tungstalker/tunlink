@@ -362,16 +362,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun joinWithUri(uri: String) {
+        android.util.Log.i("TunLinkUI", "joinWithUri called: ${uri.take(80)}...")
         toast("⏳ Đang ghép đôi với TunLink Hub...")
         bgExecutor.execute {
             RustBridge.ensureStarted(this)
             val raw = RustBridge.nativeJoinInvite(uri)
+            android.util.Log.i("TunLinkUI", "joinWithUri result: $raw")
             val res = try { JSONObject(raw) } catch (_: Throwable) { JSONObject().put("ok", false).put("error", raw) }
             uiHandler.post {
                 if (res.optBoolean("ok", false)) {
                     toast(res.optString("message", "✅ Kết nối thành công!"))
                 } else {
-                    toast("❌ " + res.optString("error", "Kết nối thất bại"))
+                    val err = res.optString("error", "Kết nối thất bại")
+                    toast("❌ $err")
                 }
                 refreshDashboard()
             }
