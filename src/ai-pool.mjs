@@ -1,0 +1,798 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { getEnhancedEnv } from './ai-models.mjs';
+
+const VAULT_PATH = path.join(DATA_DIR, 'ai-pool.vault.json');
+const VAULT_KEY_PATH = path.join(DATA_DIR, 'ai-pool.key');
+export const CLI_PROFILES_DIR = path.join(DATA_DIR, 'cli-profiles');
+
+export const API_PROVIDER_PRESETS = {
+  openai: {
+    label: 'OpenAI',
+    protocol: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o-mini',
+    models: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4.1', 'o3-mini']
+  },
+  anthropic: {
+    label: 'Anthropic Claude',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com/v1',
+    defaultModel: 'claude-sonnet-4-20250514',
+    models: ['claude-sonnet-4-20250514', 'claude-3-7-sonnet-latest', 'claude-3-5-haiku-latest']
+  },
+  gemini: {
+    label: 'Google Gemini API',
+    protocol: 'openai',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    defaultModel: 'gemini-2.5-flash',
+    models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash']
+  },
+  openrouter: {
+    label: 'OpenRouter (Nhiều model / Free)',
+    protocol: 'openai',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'google/gemini-2.5-flash:free',
+    models: ['google/gemini-2.5-flash:free', 'deepseek/deepseek-chat-v3-0324:free', 'openai/gpt-4o-mini', 'anthropic/claude-sonnet-4']
+  },
+  groq: {
+    label: 'Groq (Siêu nhanh / Miễn phí)',
+    protocol: 'openai',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    defaultModel: 'llama-3.3-70b-versatile',
+    models: ['llama-3.3-70b-versatile', 'qwen-qwq-32b', 'llama-3.1-8b-instant']
+  },
+  deepseek: {
+    label: 'DeepSeek API',
+    protocol: 'openai',
+    baseUrl: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-chat',
+    models: ['deepseek-chat', 'deepseek-reasoner']
+  },
+  custom: {
+    label: 'Custom OpenAI-Compatible API',
+    protocol: 'openai',
+    baseUrl: '',
+    defaultModel: '',
+    models: []
+  }
+};
+
+export const SUPPORTED_CLI_ENGINES = ['gemini', 'claude', 'codex', 'agy', 'opencode'];
+
+// Patterns indicating token/rate/quota exhaustion (triggers automatic cooldown & rotation!)
+const RATE_LIMIT_RE = /(429|rate[ _-]?limit|too many requests|quota[ _-]?exceeded|usage[ _-]?limit|credit balance|insufficient[ _-]?quota|limit reached|overloaded|exhausted|billing|try again in|token limit|out of credits|exceeded your current quota)/i;
+
+export function isRateLimitError(text) {
+  return RATE_LIMIT_RE.test(String(text || ''));
+}
+
+function getOrCreateVaultKey() {
+  ensureDataDir();
+  if (fs.existsSync(VAULT_KEY_PATH)) {
+    try {
+      const hex = fs.readFileSync(VAULT_KEY_PATH, 'utf8').trim();
+      if (/^[a-fA-F0-9]{64}$/.test(hex)) {
+        return Buffer.from(hex, 'hex');
+      }
+    } catch {}
+  }
+  const key = crypto.randomBytes(32);
+  fs.writeFileSync(VAULT_KEY_PATH, key.toString('hex'), { encoding: 'utf8', mode: 0o600 });
+  return key;
+}
+
+function encryptSecret(plain) {
+  const text = String(plain || '');
+  if (!text) return '';
+  const key = getOrCreateVaultKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const enc = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `enc:v1:${iv.toString('hex')}:${tag.toString('hex')}:${enc.toString('hex')}`;
+}
+
+function decryptSecret(stored) {
+  const s = String(stored || '');
+  if (!s) return '';
+  if (!s.startsWith('enc:v1:')) return s;
+  try {
+    const [, , ivHex, tagHex, dataHex] = s.split(':');
+    const key = getOrCreateVaultKey();
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    const dec = Buffer.concat([decipher.update(Buffer.from(dataHex, 'hex')), decipher.final()]);
+    return dec.toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+export function maskSecret(plain) {
+  const s = String(plain || '').trim();
+  if (!s) return '';
+  if (s.length <= 8) return `${s.slice(0, 2)}****`;
+  return `${s.slice(0, 5)}...${s.slice(-4)}`;
+}
+
+function defaultVaultState() {
+  return {
+    version: 1,
+    rotation: {
+      strategy: 'round-robin', // round-robin | least-used | priority-failover
+      cliOrder: ['gemini', 'claude', 'codex', 'agy', 'opencode'],
+      cooldownMinutes: 30,
+      preferExternalApiOverLocal: false,
+      fallbackToExternalApi: true,
+      fallbackToLocalAi: true,
+      rrApiCursor: 0,
+      rrCliCursor: 0,
+      rrAccountCursors: {}
+    },
+    apiProviders: [],
+    cliAccounts: [],
+    rotationLog: []
+  };
+}
+
+export class AiPoolManager {
+  constructor() {
+    this.vault = this.load();
+  }
+
+  load() {
+    ensureDataDir();
+    if (!fs.existsSync(CLI_PROFILES_DIR)) {
+      fs.mkdirSync(CLI_PROFILES_DIR, { recursive: true });
+    }
+    if (!fs.existsSync(VAULT_PATH)) {
+      const init = defaultVaultState();
+      this.save(init);
+      return init;
+    }
+    try {
+      const raw = JSON.parse(fs.readFileSync(VAULT_PATH, 'utf8'));
+      const base = defaultVaultState();
+      return {
+        ...base,
+        ...raw,
+        rotation: {
+          ...base.rotation,
+          ...(raw.rotation || {}),
+          rrAccountCursors: { ...(raw.rotation?.rrAccountCursors || {}) }
+        },
+        apiProviders: Array.isArray(raw.apiProviders) ? raw.apiProviders : [],
+        cliAccounts: Array.isArray(raw.cliAccounts) ? raw.cliAccounts : [],
+        rotationLog: Array.isArray(raw.rotationLog) ? raw.rotationLog : []
+      };
+    } catch {
+      return defaultVaultState();
+    }
+  }
+
+  save(nextVault = this.vault) {
+    ensureDataDir();
+    fs.writeFileSync(VAULT_PATH, JSON.stringify(nextVault, null, 2), { encoding: 'utf8', mode: 0o600 });
+  }
+
+  recordLog(entry) {
+    this.vault.rotationLog.unshift({
+      id: `rot-${crypto.randomBytes(4).toString('hex')}`,
+      at: new Date().toISOString(),
+      ...entry
+    });
+    if (this.vault.rotationLog.length > 80) {
+      this.vault.rotationLog = this.vault.rotationLog.slice(0, 80);
+    }
+    this.save();
+  }
+
+  // Public/UI-safe view (NEVER exposes plaintext API keys!)
+  getPublicState() {
+    const now = Date.now();
+    const apiProviders = this.vault.apiProviders.map((p) => {
+      const plain = decryptSecret(p.apiKeyEnc);
+      const cooldownMs = p.stats?.cooldownUntil ? Math.max(0, new Date(p.stats.cooldownUntil).getTime() - now) : 0;
+      return {
+        id: p.id,
+        name: p.name,
+        provider: p.provider,
+        protocol: p.protocol || API_PROVIDER_PRESETS[p.provider]?.protocol || 'openai',
+        baseUrl: p.baseUrl,
+        model: p.model,
+        hasKey: Boolean(plain),
+        keyPreview: maskSecret(plain),
+        priority: p.priority ?? 10,
+        enabled: p.enabled !== false,
+        shareWithMesh: p.shareWithMesh !== false,
+        dailyLimit: p.dailyLimit || 0,
+        inCooldown: cooldownMs > 0,
+        cooldownSecLeft: Math.ceil(cooldownMs / 1000),
+        stats: p.stats || { requests: 0, success: 0, errors: 0, estTokens: 0 }
+      };
+    });
+
+    const cliAccounts = this.vault.cliAccounts.map((a) => {
+      const plain = decryptSecret(a.apiKeyEnc);
+      const cooldownMs = a.stats?.cooldownUntil ? Math.max(0, new Date(a.stats.cooldownUntil).getTime() - now) : 0;
+      const profileExists = Boolean(a.profileDir && fs.existsSync(a.profileDir));
+      let hasSessionFiles = false;
+      if (profileExists) {
+        try {
+          hasSessionFiles = fs.readdirSync(a.profileDir).length > 0;
+        } catch {}
+      }
+      return {
+        id: a.id,
+        label: a.label,
+        engine: a.engine,
+        accountEmail: a.accountEmail || '',
+        authMode: a.authMode || 'profile-dir',
+        hasApiKey: Boolean(plain),
+        keyPreview: maskSecret(plain),
+        baseUrl: a.baseUrl || '',
+        modelOverride: a.modelOverride || '',
+        profileDir: a.profileDir || '',
+        hasSessionFiles,
+        priority: a.priority ?? 10,
+        enabled: a.enabled !== false,
+        inCooldown: cooldownMs > 0,
+        cooldownSecLeft: Math.ceil(cooldownMs / 1000),
+        stats: a.stats || { runs: 0, success: 0, rateLimits: 0, errors: 0 }
+      };
+    });
+
+    return {
+      presets: API_PROVIDER_PRESETS,
+      supportedClis: SUPPORTED_CLI_ENGINES,
+      rotation: this.vault.rotation,
+      apiProviders,
+      cliAccounts,
+      sharedApiCount: apiProviders.filter((p) => p.enabled && p.shareWithMesh && p.hasKey).length,
+      activeApiCount: apiProviders.filter((p) => p.enabled && p.hasKey && !p.inCooldown).length,
+      activeAccountCount: cliAccounts.filter((a) => a.enabled && !a.inCooldown).length,
+      rotationLog: this.vault.rotationLog.slice(0, 30)
+    };
+  }
+
+  getMeshSummary() {
+    const now = Date.now();
+    const sharedProviders = this.vault.apiProviders.filter((p) => {
+      const cooldownMs = p.stats?.cooldownUntil ? new Date(p.stats.cooldownUntil).getTime() - now : 0;
+      return p.enabled !== false && p.shareWithMesh !== false && Boolean(decryptSecret(p.apiKeyEnc)) && cooldownMs <= 0;
+    });
+    const activeAccounts = this.vault.cliAccounts.filter((a) => {
+      const cooldownMs = a.stats?.cooldownUntil ? new Date(a.stats.cooldownUntil).getTime() - now : 0;
+      return a.enabled !== false && cooldownMs <= 0;
+    });
+    return {
+      sharedApiCount: sharedProviders.length,
+      models: sharedProviders.map((p) => `${p.name} (${p.model})`).slice(0, 6),
+      cliAccountCount: activeAccounts.length,
+      strategy: this.vault.rotation.strategy
+    };
+  }
+
+  // =========================================================
+  // CRUD: External API Providers
+  // =========================================================
+  upsertApiProvider(payload) {
+    const providerType = String(payload.provider || 'openai').toLowerCase();
+    const preset = API_PROVIDER_PRESETS[providerType] || API_PROVIDER_PRESETS.custom;
+    const id = payload.id || `api-${crypto.randomBytes(4).toString('hex')}`;
+    const existing = this.vault.apiProviders.find((p) => p.id === id);
+
+    const baseUrl = String(payload.baseUrl || existing?.baseUrl || preset.baseUrl || '').trim().replace(/\/+$/, '');
+    const model = String(payload.model || existing?.model || preset.defaultModel || '').trim();
+    const name = String(payload.name || existing?.name || `${preset.label} (${model || 'API'})`).trim();
+    if (!baseUrl) throw new Error('Thiếu Base URL của API.');
+    if (!model) throw new Error('Thiếu tên Model cần gọi.');
+
+    const rawKey = typeof payload.apiKey === 'string' ? payload.apiKey.trim() : '';
+    const apiKeyEnc = rawKey ? encryptSecret(rawKey) : (existing?.apiKeyEnc || '');
+    if (!apiKeyEnc && providerType !== 'custom') {
+      throw new Error('Thiếu API Key.');
+    }
+
+    const record = {
+      id,
+      name,
+      provider: providerType,
+      protocol: payload.protocol || preset.protocol || 'openai',
+      baseUrl,
+      model,
+      apiKeyEnc,
+      priority: Math.max(1, Math.min(100, Number(payload.priority ?? existing?.priority ?? 10) || 10)),
+      enabled: payload.enabled !== undefined ? Boolean(payload.enabled) : (existing ? existing.enabled : true),
+      shareWithMesh: payload.shareWithMesh !== undefined ? Boolean(payload.shareWithMesh) : (existing ? existing.shareWithMesh : true),
+      dailyLimit: Math.max(0, Number(payload.dailyLimit ?? existing?.dailyLimit ?? 0) || 0),
+      stats: existing?.stats || { requests: 0, success: 0, errors: 0, estTokens: 0, lastUsedAt: null, cooldownUntil: null, lastError: null }
+    };
+
+    if (existing) {
+      Object.assign(existing, record);
+    } else {
+      this.vault.apiProviders.push(record);
+    }
+    this.save();
+    return this.getPublicState().apiProviders.find((p) => p.id === id);
+  }
+
+  deleteApiProvider(id) {
+    this.vault.apiProviders = this.vault.apiProviders.filter((p) => p.id !== id);
+    this.save();
+  }
+
+  // =========================================================
+  // CRUD: AI CLI Accounts (Multi-Account Rotation)
+  // =========================================================
+  upsertCliAccount(payload) {
+    const engine = String(payload.engine || 'gemini').toLowerCase();
+    if (!SUPPORTED_CLI_ENGINES.includes(engine)) {
+      throw new Error(`CLI không hỗ trợ: ${engine}`);
+    }
+    const id = payload.id || `acc-${crypto.randomBytes(4).toString('hex')}`;
+    const existing = this.vault.cliAccounts.find((a) => a.id === id);
+
+    const profileDir = existing?.profileDir || path.join(CLI_PROFILES_DIR, `${engine}-${id}`);
+    fs.mkdirSync(profileDir, { recursive: true });
+
+    const rawKey = typeof payload.apiKey === 'string' ? payload.apiKey.trim() : '';
+    const apiKeyEnc = rawKey ? encryptSecret(rawKey) : (existing?.apiKeyEnc || '');
+
+    const record = {
+      id,
+      label: String(payload.label || existing?.label || `${engine.toUpperCase()} #${this.vault.cliAccounts.length + 1}`).trim(),
+      engine,
+      accountEmail: String(payload.accountEmail ?? existing?.accountEmail ?? '').trim(),
+      authMode: rawKey || apiKeyEnc ? 'api-key' : (payload.authMode || existing?.authMode || 'profile-dir'),
+      apiKeyEnc,
+      baseUrl: String(payload.baseUrl ?? existing?.baseUrl ?? '').trim(),
+      modelOverride: String(payload.modelOverride ?? existing?.modelOverride ?? '').trim(),
+      profileDir,
+      priority: Math.max(1, Math.min(100, Number(payload.priority ?? existing?.priority ?? 10) || 10)),
+      enabled: payload.enabled !== undefined ? Boolean(payload.enabled) : (existing ? existing.enabled : true),
+      stats: existing?.stats || { runs: 0, success: 0, rateLimits: 0, errors: 0, lastUsedAt: null, cooldownUntil: null, lastError: null }
+    };
+
+    if (existing) {
+      Object.assign(existing, record);
+    } else {
+      this.vault.cliAccounts.push(record);
+    }
+    this.save();
+    return this.getPublicState().cliAccounts.find((a) => a.id === id);
+  }
+
+  deleteCliAccount(id) {
+    const target = this.vault.cliAccounts.find((a) => a.id === id);
+    this.vault.cliAccounts = this.vault.cliAccounts.filter((a) => a.id !== id);
+    this.save();
+    if (target?.profileDir && target.profileDir.startsWith(CLI_PROFILES_DIR)) {
+      try { fs.rmSync(target.profileDir, { recursive: true, force: true }); } catch {}
+    }
+  }
+
+  updateRotationSettings(patch = {}) {
+    const r = this.vault.rotation;
+    if (['round-robin', 'least-used', 'priority-failover'].includes(patch.strategy)) {
+      r.strategy = patch.strategy;
+    }
+    if (Array.isArray(patch.cliOrder) && patch.cliOrder.length > 0) {
+      const cleaned = patch.cliOrder.filter((e) => SUPPORTED_CLI_ENGINES.includes(e));
+      if (cleaned.length > 0) r.cliOrder = cleaned;
+    }
+    if (patch.cooldownMinutes && Number(patch.cooldownMinutes) >= 1) {
+      r.cooldownMinutes = Math.min(1440, Math.round(Number(patch.cooldownMinutes)));
+    }
+    if (typeof patch.preferExternalApiOverLocal === 'boolean') {
+      r.preferExternalApiOverLocal = patch.preferExternalApiOverLocal;
+    }
+    if (typeof patch.fallbackToExternalApi === 'boolean') {
+      r.fallbackToExternalApi = patch.fallbackToExternalApi;
+    }
+    if (typeof patch.fallbackToLocalAi === 'boolean') {
+      r.fallbackToLocalAi = patch.fallbackToLocalAi;
+    }
+    this.save();
+    return this.vault.rotation;
+  }
+
+  resetAllCooldowns() {
+    for (const p of this.vault.apiProviders) {
+      if (p.stats) {
+        p.stats.cooldownUntil = null;
+        p.stats.lastError = null;
+      }
+    }
+    for (const a of this.vault.cliAccounts) {
+      if (a.stats) {
+        a.stats.cooldownUntil = null;
+        a.stats.lastError = null;
+      }
+    }
+    this.save();
+  }
+
+  // Build isolated env vars for a specific CLI account (keeps multiple accounts cleanly separated!)
+  buildAccountEnv(account) {
+    const base = getEnhancedEnv();
+    if (!account) return base;
+    const env = { ...base };
+    const profileDir = account.profileDir;
+    const apiKey = decryptSecret(account.apiKeyEnc);
+
+    if (profileDir) {
+      fs.mkdirSync(profileDir, { recursive: true });
+      const xdgConfig = path.join(profileDir, '.config');
+      fs.mkdirSync(xdgConfig, { recursive: true });
+      env.XDG_CONFIG_HOME = xdgConfig;
+      if (account.engine === 'claude') {
+        env.CLAUDE_CONFIG_DIR = path.join(profileDir, '.claude');
+      } else if (account.engine === 'codex') {
+        env.CODEX_HOME = path.join(profileDir, '.codex');
+      } else if (account.engine === 'gemini') {
+        env.GEMINI_CLI_HOME = path.join(profileDir, '.gemini');
+      } else if (account.engine === 'opencode') {
+        env.OPENCODE_CONFIG_DIR = path.join(profileDir, '.opencode');
+      } else if (account.engine === 'agy') {
+        env.ANTIGRAVITY_HOME = path.join(profileDir, '.agy');
+        env.AGY_HOME = path.join(profileDir, '.agy');
+      }
+    }
+
+    if (apiKey) {
+      if (account.engine === 'claude') env.ANTHROPIC_API_KEY = apiKey;
+      else if (account.engine === 'codex') env.OPENAI_API_KEY = apiKey;
+      else if (account.engine === 'gemini') {
+        env.GEMINI_API_KEY = apiKey;
+        env.GOOGLE_API_KEY = apiKey;
+      } else if (account.engine === 'opencode') {
+        env.OPENAI_API_KEY = apiKey;
+        env.OPENROUTER_API_KEY = apiKey;
+        env.ANTHROPIC_API_KEY = apiKey;
+      } else if (account.engine === 'agy') {
+        env.GEMINI_API_KEY = apiKey;
+      }
+    }
+
+    if (account.baseUrl) {
+      if (account.engine === 'claude') env.ANTHROPIC_BASE_URL = account.baseUrl;
+      else if (account.engine === 'codex' || account.engine === 'opencode') env.OPENAI_BASE_URL = account.baseUrl;
+    }
+
+    return env;
+  }
+
+  // Launch interactive terminal on host so user can log into a specific isolated CLI account!
+  launchCliAccountLogin(accountId) {
+    const account = this.vault.cliAccounts.find((a) => a.id === accountId);
+    if (!account) throw new Error('Không tìm thấy tài khoản CLI.');
+    const env = this.buildAccountEnv(account);
+    const loginCmdMap = {
+      claude: 'claude',
+      codex: 'codex login',
+      gemini: 'gemini',
+      agy: 'agy',
+      opencode: 'opencode auth login'
+    };
+    const cmd = loginCmdMap[account.engine] || account.engine;
+
+    if (process.platform === 'win32') {
+      const title = `TunLink Login - ${account.label} (${account.engine})`;
+      const child = spawn(
+        'cmd.exe',
+        ['/c', 'start', title, 'cmd.exe', '/k', `echo Dang nhap tai khoan [${account.label}] trong thu muc rieng: ${account.profileDir} && echo. && ${cmd}`],
+        { detached: true, stdio: 'ignore', env }
+      );
+      child.unref();
+    } else if (process.platform === 'darwin') {
+      const child = spawn('open', ['-a', 'Terminal', account.profileDir], { detached: true, stdio: 'ignore', env });
+      child.unref();
+    } else {
+      const child = spawn('x-terminal-emulator', ['-e', `bash -lc "${cmd}; exec bash"`], { detached: true, stdio: 'ignore', env });
+      child.unref();
+    }
+
+    this.recordLog({
+      kind: 'cli-login',
+      engine: account.engine,
+      target: account.label,
+      status: 'opened',
+      message: `Mở phiên đăng nhập riêng cho ${account.label}`
+    });
+    return { ok: true, label: account.label, engine: account.engine, profileDir: account.profileDir, command: cmd };
+  }
+
+  // =========================================================
+  // Smart Selector: Pick next External API Provider
+  // =========================================================
+  selectNextApiProvider({ preferredId = '', meshOnly = false, excludeIds = [] } = {}) {
+    const now = Date.now();
+    const candidates = this.vault.apiProviders.filter((p) => {
+      if (p.enabled === false) return false;
+      if (meshOnly && p.shareWithMesh === false) return false;
+      if (excludeIds.includes(p.id)) return false;
+      if (p.provider !== 'custom' && !decryptSecret(p.apiKeyEnc)) return false;
+      const cd = p.stats?.cooldownUntil ? new Date(p.stats.cooldownUntil).getTime() : 0;
+      if (cd > now) return false;
+      return true;
+    });
+
+    if (candidates.length === 0) return null;
+    if (preferredId) {
+      const exact = candidates.find((p) => p.id === preferredId);
+      if (exact) return exact;
+    }
+
+    const strategy = this.vault.rotation.strategy || 'round-robin';
+    if (strategy === 'priority-failover') {
+      candidates.sort((a, b) => (a.priority ?? 10) - (b.priority ?? 10));
+      return candidates[0];
+    }
+    if (strategy === 'least-used') {
+      candidates.sort((a, b) => (a.stats?.requests || 0) - (b.stats?.requests || 0));
+      return candidates[0];
+    }
+    // round-robin
+    const idx = (this.vault.rotation.rrApiCursor || 0) % candidates.length;
+    this.vault.rotation.rrApiCursor = (idx + 1) % Math.max(1, candidates.length);
+    return candidates[idx];
+  }
+
+  // =========================================================
+  // Execute Chat Completion against External API Pool (with Automatic Failover & Rotation!)
+  // =========================================================
+  async callExternalApi({ messages = [], prompt = '', model = '', providerId = '', meshRequest = false, temperature = 0.2 } = {}) {
+    const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: String(prompt || '') }];
+    const triedIds = [];
+    let lastErr = null;
+
+    for (let attempt = 0; attempt < Math.max(1, this.vault.apiProviders.length); attempt++) {
+      const prov = this.selectNextApiProvider({
+        preferredId: attempt === 0 ? providerId : '',
+        meshOnly: meshRequest,
+        excludeIds: triedIds
+      });
+      if (!prov) break;
+      triedIds.push(prov.id);
+
+      const apiKey = decryptSecret(prov.apiKeyEnc);
+      const useModel = (attempt === 0 && model) ? model : prov.model;
+      const startedAt = Date.now();
+      prov.stats = prov.stats || { requests: 0, success: 0, errors: 0, estTokens: 0 };
+      prov.stats.requests += 1;
+      prov.stats.lastUsedAt = new Date().toISOString();
+
+      try {
+        let reply = '';
+        let estTokens = 0;
+
+        if (prov.protocol === 'anthropic') {
+          const sysMsgs = chatMessages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+          const nonSys = chatMessages.filter((m) => m.role !== 'system').map((m) => ({
+            role: m.role === 'assistant' ? 'assistant' : 'user',
+            content: String(m.content || '')
+          }));
+          const endpoint = prov.baseUrl.endsWith('/messages') ? prov.baseUrl : `${prov.baseUrl}/messages`;
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-api-key': apiKey,
+              'anthropic-version': '2023-06-01'
+            },
+            body: JSON.stringify({
+              model: useModel,
+              max_tokens: 4096,
+              temperature,
+              ...(sysMsgs ? { system: sysMsgs } : {}),
+              messages: nonSys.length > 0 ? nonSys : [{ role: 'user', content: String(prompt || 'Hello') }]
+            }),
+            signal: AbortSignal.timeout(90000)
+          });
+          const rawText = await res.text();
+          if (!res.ok) throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 300)}`);
+          const data = JSON.parse(rawText);
+          reply = (data.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
+          estTokens = (data.usage?.input_tokens || 0) + (data.usage?.output_tokens || 0);
+        } else {
+          // OpenAI-compatible (OpenAI, Gemini OpenAI endpoint, OpenRouter, Groq, DeepSeek, Custom)
+          const endpoint = prov.baseUrl.endsWith('/chat/completions')
+            ? prov.baseUrl
+            : `${prov.baseUrl}/chat/completions`;
+          const headers = { 'Content-Type': 'application/json' };
+          if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+          if (prov.provider === 'openrouter') {
+            headers['HTTP-Referer'] = 'https://tunlink.local';
+            headers['X-Title'] = 'TunLink AI Swarm';
+          }
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: useModel,
+              temperature,
+              messages: chatMessages
+            }),
+            signal: AbortSignal.timeout(90000)
+          });
+          const rawText = await res.text();
+          if (!res.ok) throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 300)}`);
+          const data = JSON.parse(rawText);
+          reply = data.choices?.[0]?.message?.content || data.message?.content || '';
+          estTokens = data.usage?.total_tokens || Math.ceil((JSON.stringify(chatMessages).length + reply.length) / 4);
+        }
+
+        prov.stats.success += 1;
+        prov.stats.estTokens = (prov.stats.estTokens || 0) + estTokens;
+        prov.stats.lastError = null;
+        this.save();
+
+        this.recordLog({
+          kind: 'external-api',
+          engine: prov.provider,
+          target: `${prov.name} (${useModel})`,
+          status: 'ok',
+          durationMs: Date.now() - startedAt,
+          estTokens,
+          message: meshRequest ? 'Phục vụ máy khác trong mạng' : 'Gọi API thành công'
+        });
+
+        return {
+          ok: true,
+          providerId: prov.id,
+          providerName: prov.name,
+          provider: prov.provider,
+          model: useModel,
+          reply: String(reply || '').trim(),
+          estTokens,
+          durationMs: Date.now() - startedAt
+        };
+      } catch (err) {
+        lastErr = err;
+        prov.stats.errors = (prov.stats.errors || 0) + 1;
+        prov.stats.lastError = String(err.message || err).slice(0, 220);
+
+        // Auto-cooldown on rate-limit / quota / 429 / auth failure so pool immediately rotates!
+        if (isRateLimitError(err.message) || /HTTP (401|402|403|429)/i.test(err.message)) {
+          const cdMin = Math.max(5, Number(this.vault.rotation.cooldownMinutes) || 30);
+          prov.stats.cooldownUntil = new Date(Date.now() + cdMin * 60 * 1000).toISOString();
+        }
+        this.save();
+
+        this.recordLog({
+          kind: 'external-api',
+          engine: prov.provider,
+          target: `${prov.name} (${useModel})`,
+          status: 'failover',
+          message: `Chuyển xoay vòng do lỗi: ${prov.stats.lastError}`
+        });
+      }
+    }
+
+    throw new Error(
+      lastErr
+        ? `Tất cả External API đều lỗi hoặc hết hạn mức. Lỗi cuối: ${lastErr.message}`
+        : 'Chưa có External API nào đang bật (hoặc tất cả đang trong thời gian chờ cooldown).'
+    );
+  }
+
+  // =========================================================
+  // Smart Selector: Pick next CLI Account & CLI Engine Rotation Plan
+  // =========================================================
+  selectAccountForEngine(engine, excludeIds = []) {
+    const now = Date.now();
+    const candidates = this.vault.cliAccounts.filter((a) => {
+      if (a.engine !== engine || a.enabled === false) return false;
+      if (excludeIds.includes(a.id)) return false;
+      const cd = a.stats?.cooldownUntil ? new Date(a.stats.cooldownUntil).getTime() : 0;
+      return cd <= now;
+    });
+    if (candidates.length === 0) return null;
+
+    const strategy = this.vault.rotation.strategy || 'round-robin';
+    if (strategy === 'priority-failover') {
+      candidates.sort((a, b) => (a.priority ?? 10) - (b.priority ?? 10));
+      return candidates[0];
+    }
+    if (strategy === 'least-used') {
+      candidates.sort((a, b) => (a.stats?.runs || 0) - (b.stats?.runs || 0));
+      return candidates[0];
+    }
+    const cur = this.vault.rotation.rrAccountCursors[engine] || 0;
+    const idx = cur % candidates.length;
+    this.vault.rotation.rrAccountCursors[engine] = (idx + 1) % Math.max(1, candidates.length);
+    return candidates[idx];
+  }
+
+  /**
+   * Build an ordered rotation plan of CLI candidates:
+   * - If `engine === 'auto-rotate'`: rotates across installed CLIs (`cliOrder`) & their configured accounts!
+   * - If a specific CLI (`claude`, `gemini`, `codex`, `agy`, `opencode`) is chosen: rotates across its configured accounts first, then default system profile!
+   */
+  buildCliRotationPlan({ requestedEngine = 'auto-rotate', availableClis = [] } = {}) {
+    const installedSet = new Set(availableClis);
+    const plan = [];
+
+    let engineOrder = [];
+    if (requestedEngine === 'auto-rotate') {
+      const configuredOrder = (this.vault.rotation.cliOrder || SUPPORTED_CLI_ENGINES).filter(
+        (e) => installedSet.size === 0 || installedSet.has(e)
+      );
+      const list = configuredOrder.length > 0 ? configuredOrder : [...installedSet].filter((e) => SUPPORTED_CLI_ENGINES.includes(e));
+      if (list.length > 0) {
+        const strategy = this.vault.rotation.strategy || 'round-robin';
+        if (strategy === 'round-robin') {
+          const startIdx = (this.vault.rotation.rrCliCursor || 0) % list.length;
+          this.vault.rotation.rrCliCursor = (startIdx + 1) % list.length;
+          engineOrder = [...list.slice(startIdx), ...list.slice(0, startIdx)];
+        } else {
+          engineOrder = [...list];
+        }
+      }
+    } else if (SUPPORTED_CLI_ENGINES.includes(requestedEngine)) {
+      engineOrder = [requestedEngine];
+    }
+
+    // For each engine in rotation order, enumerate its active accounts (rotated), else fall back to default profile
+    for (const eng of engineOrder) {
+      const usedAccIds = [];
+      let picked = this.selectAccountForEngine(eng, usedAccIds);
+      if (picked) {
+        while (picked) {
+          usedAccIds.push(picked.id);
+          plan.push({ engine: eng, account: picked });
+          picked = this.selectAccountForEngine(eng, usedAccIds);
+        }
+      } else {
+        plan.push({ engine: eng, account: null });
+      }
+    }
+
+    this.save();
+    return plan;
+  }
+
+  reportCliResult({ engine, accountId = null, ok, output = '', durationMs = 0 }) {
+    const acc = accountId ? this.vault.cliAccounts.find((a) => a.id === accountId) : null;
+    const hitLimit = !ok && isRateLimitError(output);
+
+    if (acc) {
+      acc.stats = acc.stats || { runs: 0, success: 0, rateLimits: 0, errors: 0 };
+      acc.stats.runs += 1;
+      acc.stats.lastUsedAt = new Date().toISOString();
+      if (ok) {
+        acc.stats.success += 1;
+        acc.stats.lastError = null;
+      } else {
+        acc.stats.errors += 1;
+        acc.stats.lastError = String(output || 'CLI error').slice(0, 220);
+        if (hitLimit) {
+          acc.stats.rateLimits = (acc.stats.rateLimits || 0) + 1;
+          const cdMin = Math.max(5, Number(this.vault.rotation.cooldownMinutes) || 30);
+          acc.stats.cooldownUntil = new Date(Date.now() + cdMin * 60 * 1000).toISOString();
+        }
+      }
+      this.save();
+    }
+
+    this.recordLog({
+      kind: 'cli-rotate',
+      engine,
+      target: acc ? `${acc.label} (${engine})` : `${engine} (mặc định)`,
+      status: ok ? 'ok' : (hitLimit ? 'rate-limit' : 'error'),
+      durationMs,
+      message: ok
+        ? 'Hoàn thành bằng CLI'
+        : (hitLimit ? 'Chạm giới hạn token/quota → đưa vào cooldown & xoay vòng' : String(output || '').slice(0, 140))
+    });
+
+    return { hitLimit };
+  }
+}
