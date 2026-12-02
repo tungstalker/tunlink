@@ -1032,23 +1032,29 @@ document.getElementById('btn-regen-pass').addEventListener('click', async () => 
   });
   const data = await res.json();
   if (res.ok) {
-    showToast(`🔄 Đã tạo mật khẩu mới: ${data.pairPassword} (các máy đã liên kết vẫn giữ nguyên)`);
+    pairPasswordRevealed = false;
+    showToast('🔄 Đã tạo mã số ghép đôi mới (bấm vào ô mã để xem — các máy đã liên kết vẫn giữ nguyên)');
     fetchMesh();
   }
 });
 
 document.getElementById('custom-pass-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const customPassword = document.getElementById('input-custom-pass').value.trim();
+  const rawVal = document.getElementById('input-custom-pass').value.trim();
+  const digits = rawVal.replace(/[\s-]+/g, '');
+  if (!/^\d{4,12}$/.test(digits)) {
+    return showToast('❌ Mã ghép đôi chỉ được gồm 4 đến 12 chữ số (0-9).');
+  }
   const res = await fetch('/api/pair/regenerate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ customPassword })
+    body: JSON.stringify({ customPassword: digits })
   });
   const data = await res.json();
   if (!res.ok) return showToast(`❌ ${data.error}`);
   document.getElementById('input-custom-pass').value = '';
-  showToast(`✅ Đã cập nhật mật khẩu riêng: ${data.pairPassword}`);
+  pairPasswordRevealed = false;
+  showToast('✅ Đã lưu mã số ghép đôi riêng (bấm vào ô mã để xem).');
   fetchMesh();
 });
 
@@ -1322,10 +1328,12 @@ window.openTerminalFor = function (nodeId) {
 
 function switchWorkspaceTab(tabId) {
   if (!tabId) return;
+  const targetPane = document.getElementById(tabId);
+  if (!targetPane) return;
   document.querySelectorAll('.tab-btn[data-tab]').forEach((b) => {
     b.classList.toggle('active', b.dataset.tab === tabId);
   });
-  document.querySelectorAll('.tab-pane').forEach((p) => {
+  document.querySelectorAll('#col-main > .tab-pane, #col-main > .tab-panel').forEach((p) => {
     const active = p.id === tabId;
     p.classList.toggle('active', active);
     p.classList.toggle('hidden', !active);
@@ -2615,7 +2623,9 @@ document.getElementById('btn-copy-nod').addEventListener('click', () => {
     '   Body JSON: {"instruction":"<mục tiêu>","hostNodeId":"<máy host>","projectId":"<id dự án>"}',
     '4) Theo dõi kết quả các việc con Swarm: GET http://127.0.0.1:48788/api/ai-bus/jobs?jobId=<id>',
     '5) Chuyển đổi model Ollama trên máy bất kỳ: POST http://127.0.0.1:48788/api/ai-control/switch-model  Body: {"targetNodeId":"...","model":"..."}',
-    '6) Chạy lệnh Terminal / Shell, đọc-sửa File Explorer, gửi file, Wake-on-LAN: /api/mesh/terminal/exec, /api/mesh/fs/*, /api/mesh/files/*, /api/mesh/wol'
+    '6) Chạy lệnh Terminal / Shell, đọc-sửa File Explorer, gửi file, Wake-on-LAN: /api/mesh/terminal/exec, /api/mesh/fs/*, /api/mesh/files/*, /api/mesh/wol',
+    '7) Gửi báo cáo cá nhân vào Log công việc chung sau khi hoàn tất nhiệm vụ: POST http://127.0.0.1:48788/api/worklog/report',
+    '   Body JSON: {"agent":"<tên AI/model>","title":"<tiêu đề>","report":"<tóm tắt kết quả>","status":"done|error|info","projectName":"<dự án>","modifiedFiles":[]}'
   ].join('\n');
   navigator.clipboard.writeText(promptText);
   showToast('📋 Đã copy giao thức TunLink v4.0 AI Bus! Dán cho Antigravity, Claude, OpenCode hoặc Nod để các AI tự làm việc với nhau.');
@@ -2732,7 +2742,8 @@ async function bootWebPortal() {
   const initial = parseInitialSlotFromUrl();
   activeSlotNum = initial.slot;
   if (window.innerWidth <= 820) {
-    document.body.classList.add(activeSlotNum ? 'mob-view-workspace' : 'mob-view-fleet');
+    document.body.classList.toggle('mob-view-workspace', Boolean(activeSlotNum));
+    document.body.classList.toggle('mob-view-fleet', !activeSlotNum);
   }
 
   try {
@@ -4234,6 +4245,9 @@ function renderAiMatrix(mat) {
     }
   }
 
+  // Also render compact Live System Activity Matrix in Right Sidebar Module
+  renderSideAiMatrix(mat);
+
   // Adaptive fast polling (1.5s) while any AI flow is actively running!
   if (mat.activeCount > 0 && !matrixFastTimer) {
     matrixFastTimer = setInterval(async () => {
@@ -4251,6 +4265,61 @@ function renderAiMatrix(mat) {
   }
 }
 
+function renderSideAiMatrix(mat) {
+  if (!mat) return;
+  const pill = document.getElementById('side-matrix-live-pill');
+  const nodesEl = document.getElementById('side-matrix-nodes');
+  const flowsEl = document.getElementById('side-matrix-flows');
+  const countEl = document.getElementById('side-matrix-flow-count');
+
+  if (pill) {
+    pill.textContent = mat.activeCount > 0 ? `⚡ ${mat.activeCount} đang chạy` : '🟢 Sẵn sàng';
+    pill.className = `pill ${mat.activeCount > 0 ? 'pill-busy' : 'pill-ok'}`;
+  }
+  if (nodesEl) {
+    const list = mat.nodes || [];
+    if (list.length === 0) {
+      nodesEl.innerHTML = '<p class="muted small-text">Chưa có máy nào trong cụm.</p>';
+    } else {
+      nodesEl.innerHTML = list.map((n) => {
+        const dot = n.state === 'running' ? '⚡' : (n.state === 'error' ? '⚠️' : (n.online ? '🟢' : '⚪'));
+        return `
+          <div class="side-mnode state-${escapeHtml(n.state)}">
+            <div class="side-mnode-top">
+              <span class="side-mnode-name" title="${escapeHtml(n.nodeName)}">${escapeHtml(n.icon || '💻')} ${escapeHtml(n.nodeName)}${n.isSelf ? ' ★' : ''}</span>
+              <span>${dot}</span>
+            </div>
+            <div class="side-mnode-meta">
+              <span title="${escapeHtml(n.activeModel || '')}">🧠 ${escapeHtml(n.activeModel || 'Sẵn sàng')}</span>
+              <span class="muted">${escapeHtml(n.activeEngine || 'idle')}</span>
+            </div>
+            <div class="side-mnode-act" title="${escapeHtml(n.detail || n.actionLabel || '')}">${escapeHtml(n.actionIcon || '💤')} ${escapeHtml(n.actionLabel || 'Đang rảnh')}${n.detail ? ` — ${escapeHtml(n.detail)}` : ''}</div>
+          </div>`;
+      }).join('');
+    }
+  }
+  const flows = mat.flows || [];
+  if (countEl) {
+    countEl.textContent = `${mat.activeCount || 0} chạy • ${flows.length} gần đây`;
+  }
+  if (flowsEl) {
+    if (flows.length === 0) {
+      flowsEl.innerHTML = '<div class="muted small-text">Chưa có luồng xử lý nào gần đây.</div>';
+    } else {
+      flowsEl.innerHTML = flows.slice(0, 6).map((f) => {
+        const cls = f.status === 'running' ? 'is-running' : (f.status === 'error' ? 'is-error' : 'is-done');
+        const durSec = ((f.liveDurationMs || f.durationMs || 0) / 1000).toFixed(1);
+        const stIcon = f.status === 'running' ? '⏳' : (f.status === 'error' ? '❌' : '✅');
+        return `
+          <div class="side-mflow ${cls}" title="${escapeHtml(f.detail || f.actionLabel || '')}">
+            <span class="side-mflow-text">${escapeHtml(f.icon || '⚡')} <strong>${escapeHtml(f.fromNodeName)}</strong> → <strong>${escapeHtml(f.toNodeName)}</strong>: ${escapeHtml(f.actionLabel)}</span>
+            <span class="muted" style="flex-shrink:0;">${stIcon} ${durSec}s</span>
+          </div>`;
+      }).join('');
+    }
+  }
+}
+
 document.getElementById('btn-matrix-clear')?.addEventListener('click', async () => {
   const res = await fetch('/api/matrix/clear', { method: 'POST' });
   if (res.ok) {
@@ -4260,4 +4329,874 @@ document.getElementById('btn-matrix-clear')?.addEventListener('click', async () 
   }
 });
 
+document.getElementById('btn-side-matrix-clear')?.addEventListener('click', async () => {
+  const res = await fetch('/api/matrix/clear', { method: 'POST' });
+  if (res.ok) {
+    const data = await res.json();
+    renderAiMatrix(data.liveMatrix);
+    showToast('🧹 Đã xoá luồng cũ trên ma trận hệ thống.');
+  }
+});
+
+// =========================================================
+// NUMERIC PAIRING PASSWORD (MASKED — CLICK TO REVEAL)
+// =========================================================
+let pairPasswordRevealed = false;
+let pairRevealAutoHideTimer = null;
+
+function renderPairPasswordDisplay() {
+  const codeEl = document.getElementById('pair-password-display');
+  const hintEl = document.getElementById('pair-reveal-hint');
+  const eyeBtn = document.getElementById('btn-toggle-pass-eye');
+  if (!codeEl) return;
+  const raw = String(meshData?.pairPassword || '');
+  if (pairPasswordRevealed && raw) {
+    codeEl.textContent = raw;
+    codeEl.className = 'pair-code-visible';
+    if (hintEl) hintEl.textContent = '🙈 Bấm để ẩn';
+    if (eyeBtn) eyeBtn.textContent = '🙈';
+  } else {
+    const masked = raw ? raw.replace(/[0-9A-Za-z]/g, '•') : '•••-•••';
+    codeEl.textContent = masked;
+    codeEl.className = 'pair-code-masked';
+    if (hintEl) hintEl.textContent = '👁️ Bấm để xem';
+    if (eyeBtn) eyeBtn.textContent = '👁️';
+  }
+}
+
+function togglePairPasswordReveal() {
+  pairPasswordRevealed = !pairPasswordRevealed;
+  clearTimeout(pairRevealAutoHideTimer);
+  if (pairPasswordRevealed) {
+    pairRevealAutoHideTimer = setTimeout(() => {
+      pairPasswordRevealed = false;
+      renderPairPasswordDisplay();
+    }, 45000);
+  }
+  renderPairPasswordDisplay();
+}
+
+document.getElementById('btn-reveal-pass-box')?.addEventListener('click', togglePairPasswordReveal);
+document.getElementById('btn-toggle-pass-eye')?.addEventListener('click', togglePairPasswordReveal);
+
+// =========================================================
+// VIRTUAL NUMERIC KEYPAD MODAL FOR LAN / PEER PAIRING
+// =========================================================
+const keypadState = {
+  mode: 'initiate', // 'initiate' | 'approve'
+  targetNodeId: '',
+  targetNodeName: '',
+  targetUrl: '',
+  reqId: '',
+  digits: '',
+  masked: false
+};
+
+function formatKeypadDigits(digits) {
+  const clean = String(digits || '').replace(/\D+/g, '').slice(0, 12);
+  if (clean.length === 6) return `${clean.slice(0, 3)}-${clean.slice(3)}`;
+  if (clean.length === 8) return `${clean.slice(0, 4)}-${clean.slice(4)}`;
+  return clean;
+}
+
+function syncKeypadInput() {
+  const input = document.getElementById('keypad-code-input');
+  if (!input) return;
+  input.type = keypadState.masked ? 'password' : 'text';
+  input.value = keypadState.masked ? keypadState.digits : formatKeypadDigits(keypadState.digits);
+}
+
+window.openPairKeypadModal = function (mode, payload = {}) {
+  keypadState.mode = mode === 'approve' ? 'approve' : 'initiate';
+  keypadState.targetNodeId = payload.targetNodeId || '';
+  keypadState.targetNodeName = payload.targetNodeName || payload.fromNodeName || 'Máy đích';
+  keypadState.targetUrl = payload.targetUrl || '';
+  keypadState.reqId = payload.reqId || '';
+  keypadState.digits = '';
+  keypadState.masked = false;
+
+  const titleEl = document.getElementById('keypad-modal-title');
+  const subEl = document.getElementById('keypad-modal-sub');
+  const errEl = document.getElementById('keypad-error');
+  const submitBtn = document.getElementById('btn-keypad-submit');
+
+  if (titleEl) {
+    titleEl.textContent = keypadState.mode === 'approve'
+      ? `✅ Xác nhận liên kết: ${keypadState.targetNodeName}`
+      : `🔗 Kết nối tới ${keypadState.targetNodeName}`;
+  }
+  if (subEl) {
+    subEl.textContent = keypadState.mode === 'approve'
+      ? `Nhập mã số ghép đôi của ${keypadState.targetNodeName} bằng bàn phím ảo bên dưới`
+      : `Nhập mã số ghép đôi hiển thị trên ${keypadState.targetNodeName} (${keypadState.targetUrl || 'LAN'})`;
+  }
+  if (submitBtn) {
+    submitBtn.textContent = keypadState.mode === 'approve' ? '✅ Xác nhận liên kết' : '🔗 Kết nối ngay';
+    submitBtn.disabled = false;
+  }
+  if (errEl) {
+    errEl.classList.add('hidden');
+    errEl.textContent = '';
+  }
+
+  syncKeypadInput();
+  document.getElementById('pair-keypad-modal')?.classList.remove('hidden');
+  document.getElementById('keypad-code-input')?.focus();
+};
+
+function closePairKeypadModal() {
+  document.getElementById('pair-keypad-modal')?.classList.add('hidden');
+  keypadState.digits = '';
+}
+
+async function submitPairKeypad() {
+  const errEl = document.getElementById('keypad-error');
+  const submitBtn = document.getElementById('btn-keypad-submit');
+  const code = keypadState.digits.trim();
+  if (code.length < 4) {
+    if (errEl) {
+      errEl.textContent = 'Vui lòng nhập ít nhất 4 chữ số của máy đích.';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+  if (errEl) errEl.classList.add('hidden');
+  if (submitBtn) submitBtn.disabled = true;
+
+  try {
+    let res;
+    if (keypadState.mode === 'approve') {
+      res = await fetch('/api/pair/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reqId: keypadState.reqId, requesterPassword: code })
+      });
+    } else {
+      res = await fetch('/api/pair/initiate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetNodeId: keypadState.targetNodeId,
+          targetNodeName: keypadState.targetNodeName,
+          targetUrl: keypadState.targetUrl,
+          targetPassword: code
+        })
+      });
+    }
+    const data = await res.json();
+    if (!res.ok) {
+      if (errEl) {
+        errEl.textContent = `❌ ${data.error || 'Mã số không đúng hoặc kết nối thất bại'}`;
+        errEl.classList.remove('hidden');
+      }
+      return;
+    }
+    closePairKeypadModal();
+    lastPendingFingerprint = '';
+    lastDiscoveredFingerprint = '';
+    if (keypadState.mode === 'approve') {
+      showToast(data.waitingClaim ? `⏳ ${data.message}` : `🎉 Đã liên kết thành công với ${data.peer?.nodeName || keypadState.targetNodeName}!`);
+    } else {
+      showToast(data.paired ? `🎉 ${data.message || 'Đã liên kết thành công!'}` : `✅ ${data.message || 'Đã gửi yêu cầu kết nối!'}`);
+    }
+    fetchMesh();
+    if (data.paired) setTimeout(fetchMesh, 1400);
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = `❌ Lỗi mạng: ${err.message}`;
+      errEl.classList.remove('hidden');
+    }
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
+}
+
+document.getElementById('pair-numpad-grid')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('.numpad-key');
+  if (!btn) return;
+  const digit = btn.dataset.digit;
+  const action = btn.dataset.action;
+  if (digit !== undefined) {
+    if (keypadState.digits.length < 12) {
+      keypadState.digits += digit;
+      syncKeypadInput();
+    }
+  } else if (action === 'backspace') {
+    keypadState.digits = keypadState.digits.slice(0, -1);
+    syncKeypadInput();
+  } else if (action === 'clear') {
+    keypadState.digits = '';
+    syncKeypadInput();
+  }
+  document.getElementById('keypad-error')?.classList.add('hidden');
+});
+
+document.getElementById('keypad-code-input')?.addEventListener('input', (e) => {
+  keypadState.digits = String(e.target.value || '').replace(/\D+/g, '').slice(0, 12);
+  syncKeypadInput();
+});
+
+document.getElementById('keypad-code-input')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    submitPairKeypad();
+  } else if (e.key === 'Escape') {
+    closePairKeypadModal();
+  }
+});
+
+document.getElementById('btn-keypad-toggle-mask')?.addEventListener('click', () => {
+  keypadState.masked = !keypadState.masked;
+  syncKeypadInput();
+});
+document.getElementById('btn-keypad-close')?.addEventListener('click', closePairKeypadModal);
+document.getElementById('btn-keypad-cancel')?.addEventListener('click', closePairKeypadModal);
+document.getElementById('btn-keypad-submit')?.addEventListener('click', submitPairKeypad);
+document.getElementById('pair-keypad-modal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'pair-keypad-modal') closePairKeypadModal();
+});
+
+// =========================================================
+// MODULAR RIGHT SIDEBAR (Drag-and-Drop Reorder, Add/Remove)
+// =========================================================
+const SIDE_MODULES_STORAGE_KEY = 'tunlink_side_modules_v1';
+const SIDE_MODULES_CATALOG = [
+  { id: 'mod-matrix', icon: '🗺️', title: 'Ma trận Hệ thống Xử lý (Live)', desc: 'Theo dõi trực tiếp các máy AI đang xử lý việc gì & luồng dữ liệu.' },
+  { id: 'mod-quick-chat', icon: '💬', title: 'Chat nhanh giao việc AI', desc: 'Nhắn lệnh nhanh để giao việc ngay cho AI Swarm hoặc 1 máy cụ thể.' },
+  { id: 'mod-worklog', icon: '📋', title: 'Log công việc & Báo cáo AI', desc: 'Nơi tập trung báo cáo cá nhân của mọi AI sau khi làm xong.' },
+  { id: 'mod-pair-pass', icon: '🔢', title: 'Mã ghép đôi (Số)', desc: 'Mã số ghép đôi ẩn — bấm để xem, đổi mã, QR điện thoại & cài đặt máy.' },
+  { id: 'mod-discovered', icon: '📡', title: 'Tìm & Kết nối máy mới', desc: 'Phát hiện máy chung LAN / Domain và kết nối bằng bàn phím số ảo.' },
+  { id: 'mod-nodes', icon: '🖥️', title: 'Máy đã liên kết', desc: 'Danh sách các máy trong cụm và nút thao tác nhanh.' },
+  { id: 'mod-remote', icon: '🌐', title: 'Domain cố định & Cloudflare', desc: 'Thiết lập tên miền truy cập từ xa và Quick Tunnel.' },
+  { id: 'mod-projects', icon: '📁', title: 'Dự án trên máy này', desc: 'Quản lý danh sách thư mục dự án cục bộ cho AI truy cập.' }
+];
+const DEFAULT_SIDE_MODULES = SIDE_MODULES_CATALOG.map((m) => m.id);
+let activeSideModules = [];
+let sidebarSyncedFromServer = false;
+
+function loadLocalSideModules() {
+  try {
+    const raw = localStorage.getItem(SIDE_MODULES_STORAGE_KEY);
+    if (!raw) return [...DEFAULT_SIDE_MODULES];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_SIDE_MODULES];
+    const validSet = new Set(DEFAULT_SIDE_MODULES);
+    return parsed.filter((id) => validSet.has(id));
+  } catch {
+    return [...DEFAULT_SIDE_MODULES];
+  }
+}
+
+function saveSideModules(list, syncServer = true) {
+  const validSet = new Set(DEFAULT_SIDE_MODULES);
+  const deduped = [];
+  for (const id of list) {
+    if (validSet.has(id) && !deduped.includes(id)) deduped.push(id);
+  }
+  activeSideModules = deduped;
+  try {
+    localStorage.setItem(SIDE_MODULES_STORAGE_KEY, JSON.stringify(deduped));
+  } catch {}
+  if (syncServer) {
+    fetch('/api/ui/sidebar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modules: deduped })
+    }).catch(() => {});
+  }
+}
+
+function applySidebarLayout(visibleIds) {
+  const container = document.getElementById('side-modules-container');
+  if (!container) return;
+  const allEls = new Map();
+  container.querySelectorAll('.side-module[data-module-id]').forEach((el) => {
+    allEls.set(el.dataset.moduleId, el);
+  });
+
+  // Remove old empty notice if present
+  container.querySelector('.side-empty-dock')?.remove();
+
+  // Append active modules in exact user-preferred order
+  const shownSet = new Set(visibleIds);
+  for (const id of visibleIds) {
+    const el = allEls.get(id);
+    if (el) {
+      el.classList.remove('hidden');
+      container.appendChild(el);
+    }
+  }
+  // Hide removed modules
+  for (const [id, el] of allEls.entries()) {
+    if (!shownSet.has(id)) {
+      el.classList.add('hidden');
+    }
+  }
+
+  if (visibleIds.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'side-empty-dock';
+    empty.innerHTML = 'Chưa có module nào trên thanh phải.<br/><button type="button" class="btn btn-primary btn-xs mt-8" onclick="openModulePickerModal()">➕ Thêm Module ngay</button>';
+    container.appendChild(empty);
+  }
+}
+
+function syncSidebarModulesFromServer(serverModules) {
+  if (sidebarSyncedFromServer) return;
+  sidebarSyncedFromServer = true;
+  const hasLocal = Boolean(localStorage.getItem(SIDE_MODULES_STORAGE_KEY));
+  if (!hasLocal && Array.isArray(serverModules)) {
+    saveSideModules(serverModules, false);
+    applySidebarLayout(activeSideModules);
+  }
+}
+
+function renderModulePickerList() {
+  const listEl = document.getElementById('module-picker-list');
+  if (!listEl) return;
+  const activeSet = new Set(activeSideModules);
+  listEl.innerHTML = SIDE_MODULES_CATALOG.map((m) => {
+    const isOn = activeSet.has(m.id);
+    return `
+      <div class="module-picker-item ${isOn ? 'is-active' : ''}">
+        <div class="module-picker-info">
+          <strong>${m.icon} ${escapeHtml(m.title)}</strong>
+          <span class="muted small-text">${escapeHtml(m.desc)}</span>
+        </div>
+        <button type="button" class="btn btn-xs ${isOn ? 'btn-danger-xs' : 'btn-primary'}" onclick="toggleSideModule('${m.id}')">
+          ${isOn ? '✕ Gỡ' : '➕ Thêm'}
+        </button>
+      </div>`;
+  }).join('');
+}
+
+window.openModulePickerModal = function () {
+  renderModulePickerList();
+  document.getElementById('module-picker-modal')?.classList.remove('hidden');
+};
+
+function closeModulePickerModal() {
+  document.getElementById('module-picker-modal')?.classList.add('hidden');
+}
+
+window.toggleSideModule = function (moduleId) {
+  if (activeSideModules.includes(moduleId)) {
+    const next = activeSideModules.filter((id) => id !== moduleId);
+    saveSideModules(next);
+    applySidebarLayout(activeSideModules);
+    showToast('Đã gỡ module khỏi thanh phải (có thể thêm lại bất cứ lúc nào).');
+  } else {
+    const next = [moduleId, ...activeSideModules];
+    saveSideModules(next);
+    applySidebarLayout(activeSideModules);
+    showToast('✅ Đã thêm module vào thanh phải!');
+  }
+  renderModulePickerList();
+};
+
+function moveSideModule(moduleId, delta) {
+  const idx = activeSideModules.indexOf(moduleId);
+  if (idx < 0) return;
+  const targetIdx = idx + delta;
+  if (targetIdx < 0 || targetIdx >= activeSideModules.length) return;
+  const next = [...activeSideModules];
+  const [moved] = next.splice(idx, 1);
+  next.splice(targetIdx, 0, moved);
+  saveSideModules(next);
+  applySidebarLayout(activeSideModules);
+}
+
+function initModularRightSidebar() {
+  activeSideModules = loadLocalSideModules();
+  applySidebarLayout(activeSideModules);
+
+  const container = document.getElementById('side-modules-container');
+  if (!container) return;
+
+  let draggedId = null;
+  let dragAllowed = false;
+
+  // Only permit drag when grabbing header/handle so inputs & text selection work normally
+  container.addEventListener('pointerdown', (e) => {
+    dragAllowed = Boolean(e.target.closest('.mod-drag-handle, .side-mod-title-group'));
+  });
+  container.addEventListener('pointerup', () => { dragAllowed = false; });
+
+  container.addEventListener('click', (e) => {
+    const modEl = e.target.closest('.side-module[data-module-id]');
+    if (!modEl) return;
+    const modId = modEl.dataset.moduleId;
+    if (e.target.closest('.mod-remove-btn')) {
+      const next = activeSideModules.filter((id) => id !== modId);
+      saveSideModules(next);
+      applySidebarLayout(activeSideModules);
+      showToast('Đã gỡ module khỏi thanh phải. Bấm "➕ Thêm Module" để bật lại.');
+    } else if (e.target.closest('.mod-move-up')) {
+      moveSideModule(modId, -1);
+    } else if (e.target.closest('.mod-move-down')) {
+      moveSideModule(modId, 1);
+    }
+  });
+
+  container.addEventListener('dragstart', (e) => {
+    const modEl = e.target.closest('.side-module[data-module-id]');
+    if (!modEl || !dragAllowed) {
+      e.preventDefault();
+      return;
+    }
+    draggedId = modEl.dataset.moduleId;
+    modEl.classList.add('dragging');
+    try {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', draggedId);
+    } catch {}
+  });
+
+  container.addEventListener('dragend', () => {
+    draggedId = null;
+    dragAllowed = false;
+    container.querySelectorAll('.side-module').forEach((el) => {
+      el.classList.remove('dragging', 'drag-over');
+    });
+  });
+
+  container.addEventListener('dragover', (e) => {
+    if (!draggedId) return;
+    const targetEl = e.target.closest('.side-module[data-module-id]');
+    if (!targetEl || targetEl.dataset.moduleId === draggedId) return;
+    e.preventDefault();
+    container.querySelectorAll('.side-module.drag-over').forEach((el) => {
+      if (el !== targetEl) el.classList.remove('drag-over');
+    });
+    targetEl.classList.add('drag-over');
+  });
+
+  container.addEventListener('dragleave', (e) => {
+    const targetEl = e.target.closest('.side-module[data-module-id]');
+    if (targetEl) targetEl.classList.remove('drag-over');
+  });
+
+  container.addEventListener('drop', (e) => {
+    if (!draggedId) return;
+    e.preventDefault();
+    const targetEl = e.target.closest('.side-module[data-module-id]');
+    container.querySelectorAll('.side-module.drag-over').forEach((el) => el.classList.remove('drag-over'));
+    if (!targetEl) return;
+    const targetId = targetEl.dataset.moduleId;
+    if (!targetId || targetId === draggedId) return;
+
+    const next = [...activeSideModules];
+    const fromIdx = next.indexOf(draggedId);
+    const toIdx = next.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    saveSideModules(next);
+    applySidebarLayout(activeSideModules);
+    showToast('✅ Đã lưu thứ tự module thanh bên phải!');
+  });
+
+  document.getElementById('btn-open-module-picker')?.addEventListener('click', openModulePickerModal);
+  document.getElementById('btn-module-picker-close')?.addEventListener('click', closeModulePickerModal);
+  document.getElementById('btn-module-picker-done')?.addEventListener('click', closeModulePickerModal);
+  document.getElementById('module-picker-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'module-picker-modal') closeModulePickerModal();
+  });
+  document.getElementById('btn-module-reset-default')?.addEventListener('click', () => {
+    saveSideModules([...DEFAULT_SIDE_MODULES]);
+    applySidebarLayout(activeSideModules);
+    renderModulePickerList();
+    showToast('↺ Đã khôi phục mặc định toàn bộ module thanh phải!');
+  });
+}
+
+// =========================================================
+// QUICK AI CHAT MODULE (Right Sidebar)
+// =========================================================
+let lastQchatMsgFp = '';
+let lastQchatSelectFp = '';
+
+function renderQuickChat() {
+  if (!meshData) return;
+  const leadSel = document.getElementById('qchat-lead-select');
+  const projSel = document.getElementById('qchat-project-select');
+  const msgBox = document.getElementById('qchat-messages');
+  if (!leadSel || !projSel || !msgBox) return;
+
+  const roster = meshData.swarm?.roster || [];
+  const selectFp = JSON.stringify(roster.map((r) => ({ id: r.nodeId, m: r.models, c: r.clis, p: r.projects })));
+  if (selectFp !== lastQchatSelectFp && document.activeElement !== leadSel && document.activeElement !== projSel) {
+    lastQchatSelectFp = selectFp;
+    const prevLead = leadSel.value;
+    const leadOpts = [];
+    for (const r of roster) {
+      for (const m of (r.models || [])) {
+        leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|local-ai|${escapeHtml(m)}">🧠 ${escapeHtml(r.nodeName)} • ${escapeHtml(m)}</option>`);
+      }
+      if ((r.engines || []).includes('external-api')) {
+        leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|external-api|auto">☁️ ${escapeHtml(r.nodeName)} • External API</option>`);
+      }
+      if ((r.engines || []).includes('auto-rotate')) {
+        leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|auto-rotate|auto">🔄 ${escapeHtml(r.nodeName)} • Auto-Rotate CLI</option>`);
+      }
+      for (const c of (r.clis || [])) {
+        leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|${escapeHtml(c)}|${escapeHtml(c)}">⚡ ${escapeHtml(r.nodeName)} • ${escapeHtml(c)}</option>`);
+      }
+    }
+    if (leadOpts.length === 0) {
+      leadOpts.push('<option value="">(Tự chọn AI mạnh nhất)</option>');
+    }
+    leadSel.innerHTML = leadOpts.join('');
+    if (prevLead && Array.from(leadSel.options).some((o) => o.value === prevLead)) {
+      leadSel.value = prevLead;
+    } else if (meshData.swarm?.leadAi) {
+      const la = meshData.swarm.leadAi;
+      const key = `${la.nodeId}|${la.engine}|${la.model || la.engine}`;
+      if (Array.from(leadSel.options).some((o) => o.value === key)) leadSel.value = key;
+    }
+
+    const prevProj = projSel.value;
+    const projOpts = ['<option value="">📁 Không gắn dự án (Hỏi / Giao việc chung)</option>'];
+    for (const r of roster) {
+      for (const p of (r.projects || [])) {
+        projOpts.push(`<option value="${escapeHtml(r.nodeId)}|${escapeHtml(p.id)}">📁 ${escapeHtml(r.nodeName)} / ${escapeHtml(p.name)}</option>`);
+      }
+    }
+    projSel.innerHTML = projOpts.join('');
+    if (prevProj && Array.from(projSel.options).some((o) => o.value === prevProj)) {
+      projSel.value = prevProj;
+    }
+  }
+
+  const msgs = (meshData.chatMessages || []).slice(-14);
+  const msgFp = JSON.stringify(msgs.map((m) => ({ id: m.id, t: m.text, st: m.meta?.status })));
+  if (msgFp === lastQchatMsgFp) return;
+  lastQchatMsgFp = msgFp;
+
+  if (msgs.length === 0) {
+    msgBox.innerHTML = '<p class="muted small-text">Nhập yêu cầu bên dưới để giao việc nhanh cho các AI trong cụm.</p>';
+    return;
+  }
+  msgBox.innerHTML = msgs.map((m) => {
+    const isUser = m.role === 'user';
+    const timeStr = m.createdAt ? new Date(m.createdAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '';
+    return `
+      <div class="qchat-msg ${isUser ? 'role-user' : 'role-assistant'}">
+        <div class="qchat-msg-head">
+          <strong>${escapeHtml(m.sender || (isUser ? 'Bạn' : 'AI'))}</strong>
+          <span>${escapeHtml(timeStr)}</span>
+        </div>
+        <div>${escapeHtml((m.text || '').slice(0, 700))}${(m.text || '').length > 700 ? '…' : ''}</div>
+      </div>`;
+  }).join('');
+  msgBox.scrollTop = msgBox.scrollHeight;
+}
+
+async function submitQuickChat(e) {
+  if (e) e.preventDefault();
+  const input = document.getElementById('qchat-input');
+  const btn = document.getElementById('btn-qchat-send');
+  const statusEl = document.getElementById('qchat-status');
+  const text = (input?.value || '').trim();
+  if (!text) return;
+
+  const leadVal = document.getElementById('qchat-lead-select')?.value || '';
+  const mode = document.getElementById('qchat-mode-select')?.value || 'swarm';
+  const projVal = document.getElementById('qchat-project-select')?.value || '';
+  const [nodeId, engine, model] = leadVal ? leadVal.split('|') : ['', '', ''];
+  const [hostNodeId, projectId] = projVal ? projVal.split('|') : ['', ''];
+
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.textContent = '⏳ Đang gửi lệnh...';
+  try {
+    const res = await fetch('/api/chat/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text,
+        mode,
+        leadAi: nodeId ? { nodeId, engine: engine || 'local-ai', model: model || '' } : undefined,
+        hostNodeId,
+        projectId,
+        sender: 'Bạn (Chat nhanh)'
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(`❌ ${data.error || 'Không gửi được lệnh AI'}`);
+      if (statusEl) statusEl.textContent = '⚠️ Lỗi gửi lệnh';
+      return;
+    }
+    if (input) input.value = '';
+    if (statusEl) statusEl.textContent = '✅ Đã giao việc cho AI!';
+    lastQchatMsgFp = '';
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi mạng: ${err.message}`);
+    if (statusEl) statusEl.textContent = '⚠️ Lỗi kết nối';
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+document.getElementById('qchat-form')?.addEventListener('submit', submitQuickChat);
+document.getElementById('qchat-input')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    submitQuickChat();
+  }
+});
+
+// =========================================================
+// CENTRALIZED AI WORK LOG MODULE (Right Sidebar)
+// =========================================================
+let lastWorklogFp = '';
+
+function renderWorklog() {
+  if (!meshData) return;
+  const listEl = document.getElementById('worklog-list');
+  const countPill = document.getElementById('worklog-count-pill');
+  const nodeFilter = document.getElementById('worklog-filter-node');
+  const statusFilter = document.getElementById('worklog-filter-status');
+  if (!listEl) return;
+
+  const entries = meshData.worklog || [];
+  if (countPill) countPill.textContent = String(entries.length);
+
+  // Populate machine filter dropdown dynamically without breaking selection
+  if (nodeFilter && document.activeElement !== nodeFilter) {
+    const prev = nodeFilter.value;
+    const nodeNames = Array.from(new Set(entries.map((e) => e.nodeName).filter(Boolean)));
+    nodeFilter.innerHTML = [
+      '<option value="">Tất cả máy &amp; AI</option>',
+      ...nodeNames.map((name) => `<option value="${escapeHtml(name)}">🖥️ ${escapeHtml(name)}</option>`)
+    ].join('');
+    if (prev && nodeNames.includes(prev)) nodeFilter.value = prev;
+  }
+
+  const selNode = nodeFilter?.value || '';
+  const selStatus = statusFilter?.value || '';
+  const filtered = entries.filter((e) => {
+    if (selNode && e.nodeName !== selNode) return false;
+    if (selStatus && e.status !== selStatus) return false;
+    return true;
+  });
+
+  const fp = JSON.stringify({ selNode, selStatus, ids: filtered.slice(0, 50).map((e) => e.id) });
+  if (fp === lastWorklogFp) return;
+  lastWorklogFp = fp;
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = '<p class="muted small-text">Chưa có báo cáo công việc nào phù hợp. Khi AI hoàn tất việc (hoặc gửi báo cáo qua <code>/api/worklog/report</code>), mọi máy đều đồng bộ về đây.</p>';
+    return;
+  }
+
+  listEl.innerHTML = filtered.slice(0, 50).map((e) => {
+    const icon = e.status === 'error' ? '❌' : (e.status === 'warning' ? '⚠️' : (e.status === 'info' ? 'ℹ️' : '✅'));
+    const when = e.createdAt ? new Date(e.createdAt).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+    const durTag = e.durationMs ? ` • ${(e.durationMs / 1000).toFixed(1)}s` : '';
+    const filesHtml = (e.modifiedFiles || []).length > 0
+      ? `<div class="worklog-files">${e.modifiedFiles.slice(0, 6).map((f) => `<code>${escapeHtml(f)}</code>`).join('')}</div>`
+      : '';
+    return `
+      <div class="worklog-item status-${escapeHtml(e.status || 'done')}">
+        <div class="worklog-item-head">
+          <div class="worklog-item-title">${icon} ${escapeHtml(e.title)}</div>
+          <button type="button" class="mod-icon-btn mod-remove-btn" title="Xóa log này" onclick="deleteWorklogEntry('${escapeHtml(e.id)}')">🗑️</button>
+        </div>
+        <div class="worklog-item-meta">
+          <span>🖥️ ${escapeHtml(e.nodeName)}</span>
+          <span>🤖 ${escapeHtml(e.agent || e.model || e.engine || 'AI')}</span>
+          ${e.projectName ? `<span>📁 ${escapeHtml(e.projectName)}</span>` : ''}
+          <span>🕒 ${escapeHtml(when)}${escapeHtml(durTag)}</span>
+        </div>
+        ${e.report ? `<div class="worklog-item-body">${escapeHtml(e.report)}</div>` : ''}
+        ${filesHtml}
+      </div>`;
+  }).join('');
+}
+
+window.deleteWorklogEntry = async function (id) {
+  const res = await fetch(`/api/worklog/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (res.ok) {
+    lastWorklogFp = '';
+    showToast('🗑️ Đã xóa báo cáo khỏi Log công việc.');
+    fetchMesh();
+  }
+};
+
+document.getElementById('worklog-filter-node')?.addEventListener('change', () => { lastWorklogFp = ''; renderWorklog(); });
+document.getElementById('worklog-filter-status')?.addEventListener('change', () => { lastWorklogFp = ''; renderWorklog(); });
+
+document.getElementById('btn-worklog-clear')?.addEventListener('click', async () => {
+  if (!confirm('Xóa toàn bộ Log công việc AI để giải phóng bộ nhớ?')) return;
+  const res = await fetch('/api/worklog/clear', { method: 'POST' });
+  if (res.ok) {
+    lastWorklogFp = '';
+    showToast('🧹 Đã xóa sạch Log công việc AI!');
+    fetchMesh();
+  }
+});
+
+document.getElementById('btn-worklog-settings')?.addEventListener('click', () => {
+  switchWorkspaceTab('tab-security');
+  setTimeout(() => {
+    document.getElementById('storage-settings-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, 80);
+});
+
+document.getElementById('worklog-add-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const titleEl = document.getElementById('worklog-add-title');
+  const reportEl = document.getElementById('worklog-add-report');
+  const title = (titleEl?.value || '').trim();
+  const report = (reportEl?.value || '').trim();
+  if (!title || !report) return;
+
+  const res = await fetch('/api/worklog/report', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ agent: 'Ghi chú / Báo cáo', title, report, status: 'info', source: 'manual' })
+  });
+  if (res.ok) {
+    if (titleEl) titleEl.value = '';
+    if (reportEl) reportEl.value = '';
+    lastWorklogFp = '';
+    showToast('✅ Đã lưu báo cáo vào Log công việc chung!');
+    fetchMesh();
+  }
+});
+
+// =========================================================
+// MEMORY CLEANUP & AUTO-RETENTION SETTINGS (7 / 14 / 30 DAYS)
+// =========================================================
+let lastStorageFp = '';
+
+function renderStorageSettings() {
+  const st = meshData?.storage;
+  if (!st) return;
+  const fp = JSON.stringify(st);
+  if (fp === lastStorageFp) return;
+  lastStorageFp = fp;
+
+  const pill = document.getElementById('storage-size-pill');
+  const breakEl = document.getElementById('storage-breakdown');
+  const chkEnabled = document.getElementById('chk-retention-enabled');
+  const lastCleanEl = document.getElementById('retention-last-cleanup');
+
+  if (pill) pill.textContent = `💾 ${formatBytes(st.totalBytes || 0)}`;
+  if (breakEl) {
+    const c = st.counts || {};
+    const s = st.sizes || {};
+    const chips = [
+      { label: '📋 Log công việc', count: c.worklog || 0, sz: s.worklog || 0 },
+      { label: '💬 Chat AI', count: c.chat || 0, sz: s.chat || 0 },
+      { label: '⚡ Lịch sử tác vụ', count: c.tasks || 0, sz: s.tasks || 0 },
+      { label: '🧠 Swarm Jobs', count: c.jobs || 0, sz: s.jobs || 0 },
+      { label: '📡 AI Bus', count: c.bus || 0, sz: s.bus || 0 },
+      { label: '📝 Ghi chú', count: c.notes || 0, sz: s.notes || 0 },
+      { label: '📦 Log File', count: c.filesLog || 0, sz: s.filesLog || 0 }
+    ];
+    breakEl.innerHTML = chips.map((ch) => `<span class="storage-chip">${ch.label}: <strong>${ch.count}</strong> (${formatBytes(ch.sz)})</span>`).join('');
+  }
+
+  const ret = st.retention || { enabled: false, days: 14, lastCleanupAt: null };
+  if (chkEnabled && document.activeElement !== chkEnabled) {
+    chkEnabled.checked = Boolean(ret.enabled);
+  }
+  const activeRadio = document.querySelector(`input[name="retention-days"][value="${ret.days}"]`);
+  if (activeRadio && document.activeElement?.name !== 'retention-days') {
+    activeRadio.checked = true;
+  }
+  if (lastCleanEl) {
+    lastCleanEl.textContent = ret.lastCleanupAt
+      ? `Lần dọn gần nhất: ${new Date(ret.lastCleanupAt).toLocaleString('vi-VN')}`
+      : (ret.enabled ? `Đang bật tự dọn (giữ ${ret.days} ngày gần nhất)` : 'Chế độ tự làm sạch đang tắt');
+  }
+}
+
+function getSelectedRetentionDays() {
+  const checked = document.querySelector('input[name="retention-days"]:checked');
+  return Number(checked?.value) || 14;
+}
+
+document.getElementById('btn-quick-clear-worklog')?.addEventListener('click', async () => {
+  if (!confirm('Xóa toàn bộ Log công việc AI để giải phóng bộ nhớ?')) return;
+  const res = await fetch('/api/storage/cleanup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'clear-worklog' })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    lastWorklogFp = '';
+    lastStorageFp = '';
+    showToast(`🧹 Đã xóa ${data.totalRemoved || 0} log công việc (giải phóng ${formatBytes(data.freedBytes || 0)})!`);
+    fetchMesh();
+  }
+});
+
+document.getElementById('btn-quick-clear-all-memory')?.addEventListener('click', async () => {
+  if (!confirm('Xóa TOÀN BỘ Log công việc, Lịch sử chat, Swarm Jobs, AI Bus, Ghi chú và Lịch sử File để giải phóng tối đa bộ nhớ?\n(Không ảnh hưởng đến các máy đã liên kết, mật khẩu hay dự án.)')) return;
+  const res = await fetch('/api/storage/cleanup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'clear-all' })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    lastWorklogFp = '';
+    lastQchatMsgFp = '';
+    lastStorageFp = '';
+    showToast(`🧹 Đã dọn sạch ${data.totalRemoved || 0} bản ghi cũ (giải phóng ${formatBytes(data.freedBytes || 0)})!`);
+    fetchMesh();
+  }
+});
+
+document.getElementById('btn-retention-run-now')?.addEventListener('click', async () => {
+  const days = getSelectedRetentionDays();
+  const res = await fetch('/api/storage/cleanup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'retention', days })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    lastWorklogFp = '';
+    lastQchatMsgFp = '';
+    lastStorageFp = '';
+    showToast(`♻️ Đã dọn dữ liệu cũ hơn ${days} ngày: xóa ${data.totalRemoved || 0} mục (giải phóng ${formatBytes(data.freedBytes || 0)})!`);
+    fetchMesh();
+  }
+});
+
+document.getElementById('retention-settings-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const enabled = Boolean(document.getElementById('chk-retention-enabled')?.checked);
+  const days = getSelectedRetentionDays();
+  const res = await fetch('/api/storage/retention', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled, days, runNow: enabled })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    lastStorageFp = '';
+    lastWorklogFp = '';
+    showToast(enabled
+      ? `✅ Đã bật tự làm sạch bộ nhớ: chỉ giữ lại lịch sử ${days} ngày gần nhất!`
+      : '✅ Đã tắt chế độ tự làm sạch bộ nhớ.');
+    fetchMesh();
+  } else {
+    showToast(`❌ ${data.error || 'Không lưu được cài đặt'}`);
+  }
+});
+
+// Initialize modular sidebar & enforce clean initial tab isolation (without altering mobile view mode)
+initModularRightSidebar();
+document.querySelectorAll('#col-main > .tab-pane, #col-main > .tab-panel').forEach((p) => {
+  const active = p.id === 'tab-control';
+  p.classList.toggle('active', active);
+  p.classList.toggle('hidden', !active);
+});
 bootWebPortal();
