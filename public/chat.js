@@ -72,6 +72,15 @@ function renderState() {
   renderRosterControls(roster, chatState.leadAi);
   renderMessages(chatState.messages || [], chatState.jobs || []);
   renderChatMatrix(chatState.liveMatrix);
+
+  const badge = document.getElementById('chat-bridge-badge');
+  const cb = chatState.chatBridge;
+  if (badge && cb) {
+    const active = [];
+    if (cb.telegram?.connected) active.push('✈️ TG');
+    if (cb.discord?.connected) active.push('💬 DC');
+    badge.textContent = active.length > 0 ? `🟢 ${active.join(' + ')}` : '✈️ TG / Discord';
+  }
 }
 
 let chatMatrixPinned = false;
