@@ -43,6 +43,9 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var tvStatusHeader: TextView
     private lateinit var tvNodeMeta: TextView
+    private lateinit var tvUpdateStatus: TextView
+    private lateinit var btnCheckUpdate: Button
+    private lateinit var btnInstallUpdate: Button
     private lateinit var hubsContainer: LinearLayout
     private lateinit var permsContainer: LinearLayout
     private lateinit var tvLogConsole: TextView
@@ -87,7 +90,13 @@ class MainActivity : AppCompatActivity() {
         RustBridge.ensureStarted(this)
         AgentForegroundService.start(this)
         buildUi()
+        AppUpdater.onStatusChanged = { st ->
+            uiHandler.post { renderUpdateCard(st) }
+        }
         handleDeepLinkIntent(intent)
+        if (intent?.getBooleanExtra(AppUpdater.EXTRA_TRIGGER_INSTALL, false) == true) {
+            uiHandler.postDelayed({ triggerInstallApk() }, 400)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
@@ -95,9 +104,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onDestroy() {
+        AppUpdater.onStatusChanged = null
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleDeepLinkIntent(intent)
+        if (intent.getBooleanExtra(AppUpdater.EXTRA_TRIGGER_INSTALL, false)) {
+            triggerInstallApk()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 102 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            startQrScan()
+        }
     }
 
     override fun onResume() {
@@ -210,6 +234,44 @@ class MainActivity : AppCompatActivity() {
         }
         joinCard.addView(hubsContainer)
         root.addView(joinCard, lpMarginBottom(14))
+
+        // Auto-Update Card (GitHub Releases + TunLink Hub)
+        val updateCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg("#0F1B2E", "#0EA5E9")
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        val (curCode, curName) = AppUpdater.getInstalledVersion(this)
+        updateCard.addView(sectionTitle("🔄 Cập nhật tự động (GitHub & Hub) • v$curName"))
+        tvUpdateStatus = TextView(this).apply {
+            text = "Phiên bản hiện tại: v$curName (build #$curCode) • Tự kiểm tra mỗi 30 phút"
+            textSize = 12f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(0, dp(4), 0, dp(10))
+        }
+        updateCard.addView(tvUpdateStatus)
+        val updBtnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        btnCheckUpdate = btnStyle("#0369A1").apply {
+            text = "🔄 Kiểm tra bản mới"
+            setOnClickListener {
+                toast("⏳ Đang kiểm tra bản cập nhật mới từ GitHub & Hub...")
+                AppUpdater.checkAndDownloadAsync(this@MainActivity, autoDownload = true, notifyIfReady = false) { st ->
+                    uiHandler.post {
+                        renderUpdateCard(st)
+                        toast(st.message)
+                    }
+                }
+            }
+        }
+        btnInstallUpdate = btnStyle("#16A34A").apply {
+            text = "⬇️ Cài bản mới ngay"
+            visibility = android.view.View.GONE
+            setOnClickListener { triggerInstallApk() }
+        }
+        updBtnRow.addView(btnCheckUpdate, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+        updBtnRow.addView(btnInstallUpdate, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        updateCard.addView(updBtnRow)
+        root.addView(updateCard, lpMarginBottom(14))
 
         // Full-Control Permissions Checklist Card
         val permCard = LinearLayout(this).apply {
@@ -430,8 +492,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Render Permissions Checklist
+        // Render Permissions Checklist & Update Card
         renderPermissions()
+        renderUpdateCard(AppUpdater.currentStatus)
 
         // Render Logs
         val logsArr = st.optJSONArray("logs")
@@ -497,6 +560,44 @@ class MainActivity : AppCompatActivity() {
                 )
             }
         }
+        val installOn = AppUpdater.canInstallPackages(this)
+        addPermRow("📦 Tự cài đặt bản cập nhật App (GitHub)", installOn) {
+            AppUpdater.openInstallPermissionSettings(this)
+            toast("Bật 'Cho phép từ nguồn này' để TunLink tự cập nhật bản mới!")
+        }
+    }
+
+    private fun renderUpdateCard(st: UpdateStatus) {
+        val (curCode, curName) = AppUpdater.getInstalledVersion(this)
+        tvUpdateStatus.text = when (st.state) {
+            "checking" -> "⏳ ${st.message}"
+            "downloading" -> "⬇️ ${st.message}"
+            "ready" -> st.message
+            "error" -> "⚠️ ${st.message}"
+            "up-to-date" -> "✅ ${st.message}"
+            else -> "Phiên bản hiện tại: v$curName (build #$curCode) • Tự kiểm tra GitHub & Hub mỗi 30 phút"
+        }
+        tvUpdateStatus.setTextColor(
+            Color.parseColor(
+                when (st.state) {
+                    "ready" -> "#86EFAC"
+                    "error" -> "#FCA5A5"
+                    "checking", "downloading" -> "#7DD3FC"
+                    else -> "#CBD5E1"
+                }
+            )
+        )
+        btnInstallUpdate.visibility = if (st.state == "ready" && st.downloadedApkPath.isNotBlank()) {
+            android.view.View.VISIBLE
+        } else {
+            android.view.View.GONE
+        }
+    }
+
+    private fun triggerInstallApk() {
+        val res = AppUpdater.installDownloadedApk(this)
+        res.onSuccess { msg -> toast("✅ $msg") }
+            .onFailure { err -> toast("⚠️ ${err.message}") }
     }
 
     private fun addPermRow(label: String, granted: Boolean, onGrantClick: () -> Unit) {

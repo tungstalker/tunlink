@@ -660,6 +660,7 @@ function renderAll() {
   renderWebPortalV5();
   renderAiPool();
   renderCloudHub();
+  renderEcosystemAndChatBridge();
   renderWatchdog();
   renderAiMatrix(meshData.liveMatrix);
   renderQuickChat();
@@ -6045,11 +6046,450 @@ window.inspectGmailInbox = async function (channelId) {
       </div>`).join('');
 };
 
-// Initialize modular sidebar & enforce clean initial tab isolation (without altering mobile view mode)
+// =========================================================
+// ECOSYSTEM HUB (NOD, Unsloth, OpenClaw, Hermes) & 2-WAY TELEGRAM/DISCORD CHAT BRIDGE
+// =========================================================
+let lastEcoFp = '';
+let lastChatBridgeFp = '';
+
+function updateCustomAgentFormLabel() {
+  const mode = document.getElementById('eco-ca-mode')?.value || 'openai-http';
+  const lbl = document.getElementById('eco-ca-target-label');
+  const inp = document.getElementById('eco-ca-target');
+  if (!lbl || !inp) return;
+  if (mode === 'cli') {
+    lbl.textContent = 'Lệnh CLI (dùng {{prompt}} thay cho nội dung lệnh)';
+    inp.placeholder = 'VD: openclaw agent --message "{{prompt}}" hoặc aider --message "{{prompt}}"';
+  } else if (mode === 'webhook') {
+    lbl.textContent = 'Webhook URL (nhận HTTP POST JSON { prompt })';
+    inp.placeholder = 'VD: http://127.0.0.1:5678/webhook/ai-agent';
+  } else {
+    lbl.textContent = 'OpenAI-Compatible Base URL';
+    inp.placeholder = 'VD: http://127.0.0.1:1234/v1 (LM Studio / vLLM / Dify)';
+  }
+}
+
+document.getElementById('eco-ca-mode')?.addEventListener('change', updateCustomAgentFormLabel);
+updateCustomAgentFormLabel();
+
+function renderEcosystemAndChatBridge() {
+  renderEcosystemPanel();
+  renderChatBridgePanel();
+}
+
+function renderEcosystemPanel() {
+  const eco = meshData?.ecosystem;
+  if (!eco) return;
+  const fp = JSON.stringify({ b: eco.builtins, c: eco.customAgents });
+  if (fp === lastEcoFp) return;
+  lastEcoFp = fp;
+
+  const builtins = eco.builtins || [];
+  const custom = eco.customAgents || [];
+  const activeCount = builtins.filter((b) => b.running || b.installed).length + custom.filter((a) => a.enabled).length;
+
+  const pill = document.getElementById('eco-status-pill');
+  if (pill) {
+    pill.textContent = `${activeCount} phần mềm / Agent sẵn sàng`;
+    pill.className = `pill ${activeCount > 0 ? 'pill-ok' : 'pill-idle'}`;
+  }
+
+  // Built-in apps list (NOD, Unsloth, OpenClaw, Hermes)
+  const bEl = document.getElementById('eco-builtins-list');
+  if (bEl) {
+    bEl.innerHTML = builtins.map((b) => {
+      const stPill = b.running
+        ? '<span class="pill pill-ok">🟢 Đang chạy</span>'
+        : (b.installed ? '<span class="pill pill-blue">✅ Đã cài</span>' : '<span class="pill pill-off">⚪ Chưa cài</span>');
+      const extraMeta = [
+        b.binPath ? `App: <code>${escapeHtml(b.binPath)}</code>` : '',
+        b.studioHome ? `Studio: <code>${escapeHtml(b.studioHome)}</code> (${b.exportCount || 0} exports • ${b.runCount || 0} runs)` : '',
+        b.endpointUrl ? `API: <code>${escapeHtml(b.endpointUrl)}</code>` : '',
+        b.model ? `Model: <code>${escapeHtml(b.model)}</code>` : ''
+      ].filter(Boolean).join(' • ');
+      return `
+        <div class="file-item">
+          <div style="min-width:0;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <strong>${b.icon || '🔌'} ${escapeHtml(b.name)}</strong>
+              ${stPill}
+              ${b.gatewayOnline ? '<span class="pill pill-ok">🌐 Gateway Online</span>' : ''}
+              ${b.hasApiKey ? '<span class="pill pill-idle">🔐 Có Token</span>' : ''}
+            </div>
+            <div class="proj-path">${escapeHtml(b.description || '')}</div>
+            ${extraMeta ? `<div class="proj-path">${extraMeta}</div>` : ''}
+          </div>
+          <div class="btn-group" style="flex-wrap:wrap;">
+            ${b.canLaunch ? `<button type="button" class="btn btn-xs btn-primary" onclick="launchEcoApp('${escapeHtml(b.id)}')">▶ Mở</button>` : ''}
+            ${!b.installed && b.id !== 'nod' ? `<button type="button" class="btn btn-xs btn-secondary" onclick="installEcoApp('${escapeHtml(b.id)}')">⬇️ Cài</button>` : ''}
+            <button type="button" class="btn btn-xs btn-ghost" onclick="configureEcoBuiltin('${escapeHtml(b.id)}', '${escapeHtml(b.endpointUrl || '')}', '${escapeHtml(b.model || '')}')">⚙️ Cấu hình</button>
+            <button type="button" class="btn btn-xs btn-accent" onclick="copyEcoBridgeSnippet('${escapeHtml(b.id)}')">📋 Bridge</button>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  // Custom agents list
+  const cEl = document.getElementById('eco-custom-list');
+  if (cEl) {
+    if (custom.length === 0) {
+      cEl.innerHTML = '';
+    } else {
+      cEl.innerHTML = custom.map((a) => `
+        <div class="file-item">
+          <div style="min-width:0;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <strong>${a.icon || '🤖'} ${escapeHtml(a.name)}</strong>
+              <span class="pill pill-blue">${escapeHtml(a.mode)}</span>
+              ${a.hasApiKey ? '<span class="pill pill-idle">🔐 API Key</span>' : ''}
+            </div>
+            <div class="proj-path"><code>${escapeHtml(a.mode === 'cli' ? a.cliCommand : a.endpointUrl)}</code>${a.model ? ` • Model: <code>${escapeHtml(a.model)}</code>` : ''} • ${a.stats?.calls || 0} lượt</div>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-danger-xs" onclick="deleteEcoCustomAgent('${escapeHtml(a.id)}')">Xoá</button>
+          </div>
+        </div>`).join('');
+    }
+  }
+
+  // Dispatch dropdown
+  const sel = document.getElementById('eco-dispatch-target');
+  if (sel) {
+    const prev = sel.value;
+    const opts = [
+      ...builtins.map((b) => `<option value="${escapeHtml(b.id)}">${b.icon || '🔌'} ${escapeHtml(b.name)} (${b.running ? 'Online' : (b.installed ? 'Đã cài' : 'API')})</option>`),
+      ...custom.map((a) => `<option value="${escapeHtml(a.id)}">${a.icon || '🤖'} ${escapeHtml(a.name)} [${escapeHtml(a.mode)}]</option>`)
+    ];
+    sel.innerHTML = opts.join('');
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+  }
+}
+
+function renderChatBridgePanel() {
+  const cb = meshData?.chatBridge;
+  if (!cb) return;
+  const fp = JSON.stringify(cb);
+  if (fp === lastChatBridgeFp) return;
+  lastChatBridgeFp = fp;
+
+  const tg = cb.telegram || {};
+  const dc = cb.discord || {};
+
+  const overallPill = document.getElementById('cb-overall-pill');
+  if (overallPill) {
+    const active = [];
+    if (tg.connected) active.push(`✈️ @${tg.botUsername || 'Telegram'}`);
+    if (dc.connected) active.push(`💬 @${dc.botTag || 'Discord'}`);
+    overallPill.textContent = active.length > 0 ? `🟢 ${active.join(' • ')}` : '⚪ Chưa bật Bot';
+    overallPill.className = `pill ${active.length > 0 ? 'pill-ok' : 'pill-idle'}`;
+  }
+
+  const tgPill = document.getElementById('cb-tg-pill');
+  if (tgPill) {
+    if (tg.pairingActive) {
+      tgPill.textContent = `🔓 Đang chờ /pair (${tg.pairingSecLeft}s)`;
+      tgPill.className = 'pill pill-busy';
+    } else if (tg.connected) {
+      tgPill.textContent = `🟢 Đang nghe @${tg.botUsername || 'Bot'} (${tg.stats?.received || 0} tin)`;
+      tgPill.className = 'pill pill-ok';
+    } else {
+      tgPill.textContent = tg.hasToken ? '⏸ Đã tắt / Đang nối' : '⚪ Chưa có Token';
+      tgPill.className = 'pill pill-off';
+    }
+  }
+  const dcPill = document.getElementById('cb-dc-pill');
+  if (dcPill) {
+    if (dc.pairingActive) {
+      dcPill.textContent = `🔓 Đang chờ !pair (${dc.pairingSecLeft}s)`;
+      dcPill.className = 'pill pill-busy';
+    } else if (dc.connected) {
+      dcPill.textContent = `🟢 Đang nghe @${dc.botTag || 'Bot'} (${dc.stats?.received || 0} tin)`;
+      dcPill.className = 'pill pill-ok';
+    } else {
+      dcPill.textContent = dc.hasToken ? '⏸ Đã tắt / Đang nối' : '⚪ Chưa có Token';
+      dcPill.className = 'pill pill-off';
+    }
+  }
+
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el && document.activeElement !== el) el.value = v; };
+  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+
+  setVal('cb-tg-chats', (tg.allowedChatIds || []).join(', '));
+  setVal('cb-tg-mode', tg.defaultMode || 'swarm');
+  setChk('cb-tg-enabled', tg.enabled);
+  setChk('cb-tg-mirror', tg.mirrorWebChat);
+
+  setVal('cb-dc-channels', (dc.allowedChannelIds || []).join(', '));
+  setVal('cb-dc-users', (dc.allowedUserIds || []).join(', '));
+  setVal('cb-dc-mode', dc.defaultMode || 'swarm');
+  setChk('cb-dc-enabled', dc.enabled);
+  setChk('cb-dc-mirror', dc.mirrorWebChat);
+
+  const tgErr = document.getElementById('cb-tg-error');
+  if (tgErr) {
+    tgErr.textContent = tg.lastError ? `⚠️ ${tg.lastError}` : '';
+    tgErr.classList.toggle('hidden', !tg.lastError);
+  }
+  const dcErr = document.getElementById('cb-dc-error');
+  if (dcErr) {
+    dcErr.textContent = dc.lastError ? `⚠️ ${dc.lastError}` : '';
+    dcErr.classList.toggle('hidden', !dc.lastError);
+  }
+
+  const logEl = document.getElementById('cb-log-list');
+  if (logEl) {
+    const logs = cb.messageLog || [];
+    if (logs.length === 0) {
+      logEl.innerHTML = '<p class="muted small-text">Chưa có tin nhắn nào đi qua cầu nối Telegram / Discord.</p>';
+    } else {
+      logEl.innerHTML = logs.slice(0, 15).map((m) => `
+        <div class="file-item">
+          <div>
+            <strong>${m.platform === 'telegram' ? '✈️' : '💬'} ${m.direction === 'in' ? '📥' : '📤'} ${escapeHtml(m.sender || '')}</strong>
+            <div class="proj-path">${escapeHtml(m.text || '')}</div>
+          </div>
+          <span class="muted small-text">${new Date(m.at).toLocaleTimeString('vi-VN')}</span>
+        </div>`).join('');
+    }
+  }
+}
+
+document.getElementById('btn-eco-refresh')?.addEventListener('click', async () => {
+  const res = await fetch('/api/ecosystem/state?refresh=1');
+  if (res.ok && meshData) {
+    meshData.ecosystem = await res.json();
+    lastEcoFp = '';
+    renderEcosystemPanel();
+    showToast('🔄 Đã quét lại NOD, Unsloth, OpenClaw & Hermes!');
+  }
+});
+
+window.launchEcoApp = async function (id) {
+  const res = await fetch('/api/ecosystem/launch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id })
+  });
+  const data = await res.json();
+  if (meshData && data.ecosystem) { meshData.ecosystem = data.ecosystem; lastEcoFp = ''; renderEcosystemPanel(); }
+  showToast(res.ok ? `▶ ${data.message}` : `❌ ${data.error}`);
+};
+
+window.installEcoApp = async function (id) {
+  const res = await fetch('/api/ecosystem/install', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id })
+  });
+  const data = await res.json();
+  showToast(data.ok ? `⬇️ ${data.message}` : `💡 ${data.error}`);
+};
+
+window.configureEcoBuiltin = async function (id, curUrl, curModel) {
+  const endpointUrl = prompt(`Endpoint API URL cho ${id.toUpperCase()} (vd: http://127.0.0.1:18789 hoặc http://127.0.0.1:8888/v1):`, curUrl || '');
+  if (endpointUrl === null) return;
+  const model = prompt(`Model mặc định cho ${id.toUpperCase()} (để trống = tự nhận):`, curModel || '');
+  if (model === null) return;
+  const apiKey = prompt(`API Key / Gateway Token cho ${id.toUpperCase()} (để trống nếu không cần hoặc giữ cũ):`, '') || '';
+  const res = await fetch('/api/ecosystem/builtin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, endpointUrl, model, apiKey })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.ecosystem = data.ecosystem;
+    lastEcoFp = '';
+    renderEcosystemPanel();
+    showToast(`✅ Đã lưu cấu hình kết nối ${id.toUpperCase()}!`);
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+};
+
+window.copyEcoBridgeSnippet = async function (id) {
+  const snips = meshData?.ecosystem?.bridgeSnippets || {};
+  const text = id === 'openclaw'
+    ? snips.openClawSkill
+    : id === 'hermes'
+    ? snips.hermesInstruction
+    : `TunLink AI Bus API:\n- Roster: ${snips.aiBusRosterUrl}\n- Ask Swarm: POST ${snips.aiBusAskUrl} {"from":"${id}","instruction":"...","mode":"swarm"}\n- Cloud Hub: ${snips.cloudApiUrl}`;
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(`📋 Đã copy cấu hình cầu nối TunLink cho ${id.toUpperCase()}! Dán vào skill/prompt của ${id.toUpperCase()} để nó điều khiển cụm máy TunLink.`);
+  } catch {
+    prompt('Copy đoạn cấu hình cầu nối TunLink:', text);
+  }
+};
+
+document.getElementById('eco-custom-agent-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const mode = document.getElementById('eco-ca-mode').value;
+  const target = document.getElementById('eco-ca-target').value.trim();
+  const body = {
+    name: document.getElementById('eco-ca-name').value.trim(),
+    mode,
+    model: document.getElementById('eco-ca-model').value.trim(),
+    apiKey: document.getElementById('eco-ca-key').value.trim()
+  };
+  if (mode === 'cli') body.cliCommand = target;
+  else body.endpointUrl = target;
+
+  const res = await fetch('/api/ecosystem/agents', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.ecosystem = data.ecosystem;
+    lastEcoFp = '';
+    renderEcosystemPanel();
+    e.target.reset();
+    updateCustomAgentFormLabel();
+    showToast(`✅ Đã thêm Agent "${body.name}"!`);
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+});
+
+window.deleteEcoCustomAgent = async function (id) {
+  if (!confirm('Xóa Agent tùy chỉnh này?')) return;
+  const res = await fetch(`/api/ecosystem/agents/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.ecosystem = data.ecosystem;
+    lastEcoFp = '';
+    renderEcosystemPanel();
+    showToast('🗑️ Đã xóa Agent.');
+  }
+};
+
+document.getElementById('eco-dispatch-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const agentId = document.getElementById('eco-dispatch-target')?.value;
+  const promptText = document.getElementById('eco-dispatch-prompt')?.value.trim();
+  if (!agentId || !promptText) return;
+  const btn = document.getElementById('btn-eco-dispatch');
+  const outBox = document.getElementById('eco-dispatch-result');
+  if (btn) btn.disabled = true;
+  if (outBox) {
+    outBox.classList.remove('hidden');
+    outBox.innerHTML = '<p class="muted small-text">⏳ Đang gửi lệnh tới Agent...</p>';
+  }
+  try {
+    const res = await fetch('/api/ecosystem/dispatch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentId, prompt: promptText })
+    });
+    const data = await res.json();
+    if (res.ok) {
+      outBox.innerHTML = `<div class="file-item"><div style="white-space:pre-wrap;width:100%;"><strong>✅ ${escapeHtml(data.agentName || agentId)} (${escapeHtml(data.model || '')}):</strong>\n${escapeHtml(data.reply || '')}</div></div>`;
+      document.getElementById('eco-dispatch-prompt').value = '';
+      showToast(`✅ ${data.agentName} đã phản hồi!`);
+    } else {
+      outBox.innerHTML = `<p class="small-text" style="color:#f87171;">❌ ${escapeHtml(data.error || 'Agent lỗi')}</p>`;
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+// Telegram & Discord 2-Way Bot Forms
+document.getElementById('cb-tg-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const res = await fetch('/api/chat-bridge/telegram', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      botToken: document.getElementById('cb-tg-token')?.value.trim(),
+      allowedChatIds: document.getElementById('cb-tg-chats')?.value.trim(),
+      defaultMode: document.getElementById('cb-tg-mode')?.value || 'swarm',
+      enabled: Boolean(document.getElementById('cb-tg-enabled')?.checked),
+      mirrorWebChat: Boolean(document.getElementById('cb-tg-mirror')?.checked)
+    })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.chatBridge = data.chatBridge;
+    lastChatBridgeFp = '';
+    renderChatBridgePanel();
+    document.getElementById('cb-tg-token').value = '';
+    showToast('✅ Đã lưu & áp dụng cầu nối Telegram 2 chiều!');
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+});
+
+document.getElementById('cb-dc-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const payload = {
+    botToken: document.getElementById('cb-dc-token')?.value.trim(),
+    allowedChannelIds: document.getElementById('cb-dc-channels')?.value.trim(),
+    allowedUserIds: document.getElementById('cb-dc-users')?.value.trim(),
+    defaultMode: document.getElementById('cb-dc-mode')?.value || 'swarm',
+    enabled: Boolean(document.getElementById('cb-dc-enabled')?.checked),
+    mirrorWebChat: Boolean(document.getElementById('cb-dc-mirror')?.checked)
+  };
+  const wh = document.getElementById('cb-dc-webhook')?.value.trim();
+  if (wh) payload.webhookUrl = wh;
+  const res = await fetch('/api/chat-bridge/discord', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.chatBridge = data.chatBridge;
+    lastChatBridgeFp = '';
+    renderChatBridgePanel();
+    document.getElementById('cb-dc-token').value = '';
+    document.getElementById('cb-dc-webhook').value = '';
+    showToast('✅ Đã lưu & áp dụng cầu nối Discord 2 chiều!');
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+});
+
+async function triggerBridgePairing(platform) {
+  const res = await fetch('/api/chat-bridge/pair', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ platform, durationSec: 90 })
+  });
+  const data = await res.json();
+  if (meshData && data.chatBridge) { meshData.chatBridge = data.chatBridge; lastChatBridgeFp = ''; renderChatBridgePanel(); }
+  showToast(res.ok ? `🔓 ${data.message}` : `❌ ${data.error}`);
+}
+
+async function triggerBridgeTest(platform) {
+  showToast(`🧪 Đang kiểm tra kết nối Bot ${platform}...`);
+  const res = await fetch('/api/chat-bridge/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ platform })
+  });
+  const data = await res.json();
+  if (meshData && data.chatBridge) { meshData.chatBridge = data.chatBridge; lastChatBridgeFp = ''; renderChatBridgePanel(); }
+  showToast(res.ok ? `✅ ${data.message}` : `❌ ${data.error}`);
+}
+
+document.getElementById('btn-cb-tg-pair')?.addEventListener('click', () => triggerBridgePairing('telegram'));
+document.getElementById('btn-cb-tg-test')?.addEventListener('click', () => triggerBridgeTest('telegram'));
+document.getElementById('btn-cb-dc-pair')?.addEventListener('click', () => triggerBridgePairing('discord'));
+document.getElementById('btn-cb-dc-test')?.addEventListener('click', () => triggerBridgeTest('discord'));
+
+// Initialize modular sidebar & enforce clean initial tab isolation (supports ?tab=... deep-links!)
 initModularRightSidebar();
+const urlTabParam = new URLSearchParams(window.location.search).get('tab');
+const initialTabId = urlTabParam && document.getElementById(urlTabParam) ? urlTabParam : 'tab-control';
 document.querySelectorAll('#col-main > .tab-pane, #col-main > .tab-panel').forEach((p) => {
-  const active = p.id === 'tab-control';
+  const active = p.id === initialTabId;
   p.classList.toggle('active', active);
   p.classList.toggle('hidden', !active);
+});
+document.querySelectorAll('#workspace-tabs .tab-btn[data-tab]').forEach((b) => {
+  b.classList.toggle('active', b.dataset.tab === initialTabId);
 });
 bootWebPortal();

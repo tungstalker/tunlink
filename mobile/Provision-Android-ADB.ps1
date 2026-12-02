@@ -33,6 +33,7 @@ if ($existingAcc -eq "null" -or [string]::IsNullOrWhiteSpace($existingAcc)) {
 & $adb @adbArgs shell appops set $pkg PROJECT_MEDIA allow
 & $adb @adbArgs shell appops set $pkg SYSTEM_ALERT_WINDOW allow
 & $adb @adbArgs shell appops set $pkg MANAGE_EXTERNAL_STORAGE allow
+& $adb @adbArgs shell appops set $pkg REQUEST_INSTALL_PACKAGES allow
 & $adb @adbArgs shell dumpsys deviceidle whitelist "+$pkg"
 
 Write-Host "=== 3/4 Generating 1-Touch QR/Deep-Link Invite from TunLink Hub ===" -ForegroundColor Cyan
