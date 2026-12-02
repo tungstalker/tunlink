@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TunLink v2 — Cầu nối LAN bảo mật & Truyền file</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo-dot"></div>
+        <div>
+          <h1>TunLink <span class="badge-ver">v2.0</span></h1>
+          <p class="subtitle">Cầu nối LAN bảo mật 2 chiều • Điều khiển máy từ xa, gửi file & dùng chung Local AI</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button id="btn-copy-nod" class="btn btn-accent">📋 Copy cấu hình cho Nod</button>
+      </div>
+    </header>
+
+    <!-- Incoming & Outgoing Pairing Banners -->
+    <section id="pending-section" class="pending-stack hidden"></section>
+
+    <section class="stats-grid">
+      <div class="stat-card">
+        <span class="stat-label">Máy đã liên kết</span>
+        <strong id="stat-nodes" class="stat-val">1</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Máy mới phát hiện (LAN)</span>
+        <strong id="stat-discovered" class="stat-val">0</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Tổng RAM / VRAM cụm</span>
+        <strong id="stat-resources" class="stat-val stat-small">0 GB / 0 GB</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Local AI Hub mạnh nhất</span>
+        <strong id="stat-aihub" class="stat-val stat-small">Đang kiểm tra...</strong>
+      </div>
+    </section>
+
+    <main class="main-grid">
+      <!-- Left Column: Remote Control, File Bridge & History -->
+      <div class="col-main">
+        <!-- Remote Control / Task Dispatch -->
+        <section class="card">
+          <div class="card-head">
+            <h2>⚡ Giao việc & Điều khiển máy</h2>
+            <span id="dispatch-status" class="pill pill-idle">Sẵn sàng</span>
+          </div>
+          <form id="task-form" class="task-form">
+            <div class="form-row">
+              <label>
+                <span>Máy thực thi</span>
+                <select id="select-node"></select>
+              </label>
+              <label>
+                <span>Thư mục / Dự án</span>
+                <select id="select-project"></select>
+              </label>
+              <label>
+                <span>Engine xử lý</span>
+                <select id="select-engine">
+                  <option value="shell">Shell Command (Điều khiển máy / Docker / Git)</option>
+                  <option value="local-ai">Local AI (Dùng chung AI Hub miễn phí)</option>
+                  <option value="agy">Antigravity CLI (agy headless)</option>
+                </select>
+              </label>
+            </div>
+            <label class="full-width">
+              <span>Lệnh điều khiển hoặc yêu cầu AI</span>
+              <textarea id="input-instruction" rows="3" placeholder="VD (Shell): uname -a && nvidia-smi | hoặc (AI): Kiểm tra và sửa lỗi trang chủ..."></textarea>
+            </label>
+            <div class="form-footer">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="chk-continue" />
+                <span>Tiếp tục ngữ cảnh trước (-c, dành cho agy)</span>
+              </label>
+              <button type="submit" id="btn-run-task" class="btn btn-primary">▶ Chạy ngay</button>
+            </div>
+          </form>
+
+          <div id="live-result" class="result-box hidden">
+            <div class="result-head">
+              <strong id="res-title">Kết quả</strong>
+              <span id="res-meta" class="muted"></span>
+            </div>
+            <pre id="res-output"></pre>
+            <div id="res-git" class="git-box hidden"></div>
+          </div>
+        </section>
+
+        <!-- File Transfer Bridge -->
+        <section class="card">
+          <div class="card-head">
+            <h2>📦 Gửi & Nhận File qua lại (File Bridge)</h2>
+            <span id="file-status" class="muted">Tối đa 500 MB / file</span>
+          </div>
+
+          <form id="file-form" class="task-form">
+            <div class="form-row">
+              <label>
+                <span>Gửi tới máy</span>
+                <select id="file-target-node"></select>
+              </label>
+              <label>
+                <span>Nơi lưu trên máy đích</span>
+                <select id="file-target-dest"></select>
+              </label>
+              <label>
+                <span>Thư mục con (tuỳ chọn)</span>
+                <input id="file-subdir" type="text" placeholder="vd: assets/images" />
+              </label>
+            </div>
+
+            <div id="dropzone" class="dropzone">
+              <input id="file-input" type="file" multiple class="hidden" />
+              <div class="dropzone-text">
+                <strong>Kéo thả file vào đây</strong> hoặc <button type="button" id="btn-pick-files" class="link-btn">chọn file từ máy</button>
+              </div>
+              <div id="selected-files-info" class="muted">Chưa chọn file nào</div>
+            </div>
+
+            <div class="form-footer">
+              <span id="upload-progress-text" class="muted"></span>
+              <button type="submit" id="btn-send-files" class="btn btn-accent">🚀 Gửi file ngay</button>
+            </div>
+          </form>
+
+          <div class="divider"></div>
+
+          <div class="sub-head">
+            <h3>📥 Hộp thư nhận file trên máy này</h3>
+            <code id="inbox-dir-display" class="path-chip">...</code>
+          </div>
+          <div id="inbox-list" class="files-list">
+            <p class="muted">Chưa có file nào trong hộp thư.</p>
+          </div>
+
+          <details class="mt-12">
+            <summary class="muted clickable">Lịch sử gửi/nhận file gần đây</summary>
+            <div id="files-history" class="files-list mt-8"></div>
+          </details>
+        </section>
+
+        <!-- Task History -->
+        <section class="card">
+          <div class="card-head">
+            <h2>📜 Lịch sử tác vụ gần đây</h2>
+          </div>
+          <div id="history-list" class="history-list">
+            <p class="muted">Chưa có tác vụ nào được chạy.</p>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Column: Security Password, Linked Nodes, LAN Discovery, Projects -->
+      <div class="col-side">
+        <!-- Machine Pairing Password Card -->
+        <section class="card card-security">
+          <div class="card-head">
+            <h2>🔐 Mật khẩu kết nối máy này</h2>
+            <span class="pill pill-blue">Xác thực 2 chiều</span>
+          </div>
+          <p class="muted small-text">
+            Máy khác muốn liên kết phải nhập mật khẩu dưới đây, sau đó bạn nhập lại mật khẩu của máy kia.
+            <strong>Chỉ cần nhập 1 lần duy nhất</strong> — sau này tự động kết nối.
+          </p>
+
+          <div class="key-box">
+            <code id="pair-password-display">--------</code>
+            <div class="btn-group">
+              <button type="button" id="btn-copy-pass" class="btn btn-xs">Copy</button>
+              <button type="button" id="btn-regen-pass" class="btn btn-xs btn-secondary">🔄 Tạo mã khác</button>
+            </div>
+          </div>
+
+          <details class="mt-8">
+            <summary class="muted clickable">Đặt mật khẩu riêng hoặc đổi tên máy</summary>
+            <form id="custom-pass-form" class="mini-form">
+              <input id="input-custom-pass" type="text" placeholder="Nhập mật khẩu tự chọn (tối thiểu 4 ký tự)..." />
+              <button type="submit" class="btn btn-ghost btn-xs">Lưu mật khẩu riêng</button>
+            </form>
+            <form id="nodename-form" class="mini-form">
+              <input id="input-node-name" type="text" placeholder="Đổi tên hiển thị của máy này..." />
+              <button type="submit" class="btn btn-ghost btn-xs">Đổi tên máy</button>
+            </form>
+          </details>
+        </section>
+
+        <!-- Linked / Trusted Machines -->
+        <section class="card">
+          <div class="card-head">
+            <h2>🖥️ Máy đã liên kết</h2>
+            <span class="muted">Tự đồng bộ</span>
+          </div>
+          <div id="nodes-list" class="nodes-list"></div>
+        </section>
+
+        <!-- Discovered Unpaired LAN Machines -->
+        <section class="card">
+          <div class="card-head">
+            <h2>📡 Máy phát hiện trong LAN</h2>
+            <span class="muted">Tự quét mỗi 3s</span>
+          </div>
+          <div id="discovered-list" class="nodes-list">
+            <p class="muted">Đang quét các máy TunLink khác trong mạng LAN...</p>
+          </div>
+
+          <form id="peer-form" class="mini-form">
+            <input id="input-peer-url" type="text" placeholder="Tìm máy theo IP (vd: 192.168.1.50 hoặc IP Tailscale)" />
+            <button type="submit" class="btn btn-ghost">+ Quét IP thủ công</button>
+          </form>
+
+          <details id="blocked-details" class="mt-12 hidden">
+            <summary class="muted clickable">Danh sách máy đã ẩn (<span id="blocked-count">0</span>)</summary>
+            <div id="blocked-list" class="nodes-list mt-8"></div>
+          </details>
+        </section>
+
+        <!-- Local Projects -->
+        <section class="card">
+          <div class="card-head">
+            <h2>📁 Dự án trên máy này</h2>
+          </div>
+          <div id="local-projects" class="projects-list"></div>
+          <form id="project-form" class="mini-form">
+            <input id="proj-name" type="text" placeholder="Tên dự án (vd: ksna.site)" required />
+            <input id="proj-path" type="text" placeholder="Đường dẫn (vd: D:\ksna.site hoặc /home/user/app)" required />
+            <button type="submit" class="btn btn-secondary">+ Thêm dự án</button>
+          </form>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

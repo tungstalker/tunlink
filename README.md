@@ -1,0 +1,88 @@
+# TunLink v2.0 — Cầu nối LAN Bảo mật 2 Chiều, Truyền File & Local AI Mesh
+
+**TunLink** là công cụ mã nguồn mở (thuần **Node.js**, **0 thư viện phụ thuộc ngoài**, không cần tài khoản đám mây) giúp kết nối nhiều máy tính **Windows & Ubuntu/Linux** trong cùng mạng LAN (hoặc qua Tailscale/VPN) thành một mạng làm việc thống nhất.
+
+Ai thích cứ clone về dùng hoặc chỉnh sửa thoải mái theo giấy phép **MIT**!
+
+---
+
+## Tính năng nổi bật
+
+- **Tự động phát hiện trong LAN (Zero-Config Discovery)**: Chỉ cần bật TunLink lên trên các máy trong cùng mạng LAN là tự thấy nhau trong ~3 giây (qua UDP `48787`), không cần copy file cấu hình thủ công. Hỗ trợ thêm IP thủ công cho Tailscale / khác mạng con.
+- **Bảo mật xác thực mật khẩu 2 chiều — Nhập 1 lần dùng mãi mãi**:
+  - Mỗi máy có **mật khẩu kết nối riêng** (dạng `XXXX-XXXX`), có thể bấm **🔄 Tạo mã khác** hoặc đặt mật khẩu riêng bất kỳ lúc nào.
+  - **Bắt tay 2 chiều**: Máy A muốn nối Máy B phải nhập đúng mật khẩu của Máy B → Máy B hiện thông báo yêu cầu và phải nhập đúng mật khẩu của Máy A mới hoàn tất liên kết.
+  - Chống dò mật khẩu (khóa tạm 5 phút nếu nhập sai quá 5 lần) và so sánh constant-time (`timingSafeEqual`).
+  - Sau khi ghép thành công, mỗi cặp máy tự sinh **khóa tin cậy 256-bit riêng (`sharedSecret`)** lưu cục bộ trong `data/tunlink.config.json` → từ lần sau tự động kết nối mãi mãi, kể cả khi bạn tạo mật khẩu mới cho máy.
+  - Tự cập nhật IP khi máy đổi IP LAN kèm xác thực `HMAC-SHA256` chống giả mạo.
+- **Gỡ liên kết & Ẩn hai chiều**: Bất kỳ máy nào cũng có thể bấm **🔓 Gỡ liên kết** (ngắt kết nối cả 2 phía) hoặc **🚫 Xóa & Ẩn hai chiều** để hai máy không còn thấy nhau nữa.
+- **Cầu nối Gửi & Nhận File (File Bridge)**:
+  - Kéo thả gửi nhiều file trực tiếp qua LAN (streaming trực tiếp xuống ổ cứng, hỗ trợ tới **500 MB/file**, tự kiểm tra toàn vẹn `SHA-256`).
+  - Gửi vào **Hộp thư nhận file (`Inbox`)** hoặc gửi thẳng vào **thư mục dự án** trên máy đích.
+- **Điều khiển từ xa & Dùng chung Local AI (Ollama)**:
+  - Chạy lệnh Shell (toàn máy / thư mục Home hoặc trong dự án), chạy **Local AI Coding Agent** dùng chung GPU/Ollama mạnh nhất trong cụm, hoặc gọi **Antigravity CLI (`agy`)**.
+  - Cung cấp sẵn API cục bộ (`http://127.0.0.1:48788`) để **NOD** hoặc AI Agent trên máy chính điều khiển và trao đổi file với máy phụ (ví dụ PC Windows điều khiển laptop Ubuntu).
+- **An toàn giao diện**: Web Dashboard chỉ cho phép truy cập từ `localhost` (`127.0.0.1`); mọi yêu cầu từ máy khác trong LAN đều phải xác thực bằng token của cặp máy đã ghép đôi.
+
+---
+
+## Yêu cầu hệ thống
+- **Node.js 18+** (khuyên dùng **Node.js 20 LTS** trở lên).
+- Không cần `npm install` (chạy hoàn toàn bằng module tích hợp sẵn của Node.js).
+
+---
+
+## 1. Cài đặt & Chạy trên Windows
+```powershell
+git clone https://github.com/tungstalker/tunlink.git
+cd tunlink
+```
+1. *(Lần đầu)* Chuột phải **`Setup-Firewall.bat`** → chọn **Run as administrator** để mở cổng LAN Private (`48788/TCP` và `48787/UDP`).
+2. Nhấp đúp **`Start-TunLink.bat`** → trình duyệt tự mở Dashboard tại `http://localhost:48788`.
+3. Khi có bản cập nhật mới trên GitHub, chạy **`Update-TunLink.bat`**.
+
+---
+
+## 2. Cài đặt & Chạy trên Ubuntu / Linux
+```bash
+git clone https://github.com/tungstalker/tunlink.git ~/TunLink
+cd ~/TunLink
+bash setup-ubuntu.sh
+```
+Script `setup-ubuntu.sh` sẽ tự động:
+- Mở cổng `48788/TCP` và `48787/UDP` trên tường lửa `ufw` (nếu đang bật).
+- Cài `systemd --user` service để TunLink tự chạy ngầm mỗi khi mở máy.
+
+Một số lệnh hữu ích trên Ubuntu:
+- Mở Dashboard: `http://localhost:48788`
+- Xem mật khẩu kết nối / log đang chạy: `journalctl --user -u tunlink -n 20`
+- Cập nhật bản mới nhất từ GitHub: `cd ~/TunLink && ./update-tunlink.sh`
+- Hoặc chạy trực tiếp không qua systemd: `./start-tunlink.sh`
+
+---
+
+## 3. Hướng dẫn liên kết 2 máy (Chỉ cần nhập mật khẩu 1 lần)
+1. Chạy **TunLink** trên cả 2 máy trong cùng mạng LAN. Trong vòng 3 giây, 2 máy sẽ tự hiện trong mục **📡 Máy phát hiện trong LAN**.
+2. Trên **Máy A**: nhập **Mật khẩu kết nối của Máy B** vào ô cạnh tên Máy B → bấm **🔗 Kết nối**.
+3. Trên **Máy B**: một khung thông báo yêu cầu liên kết sẽ xuất hiện ngay đầu trang → nhập **Mật khẩu kết nối của Máy A** → bấm **✅ Xác nhận liên kết**.
+4. Hoàn tất! Từ giờ 2 máy nằm trong mục **🖥️ Máy đã liên kết** và tự kết nối lại mỗi khi bật máy.
+   - Bấm **🔄 Tạo mã khác** chỉ đổi mật khẩu cho các máy *mới* muốn ghép sau này, **không ảnh hưởng** các máy đã liên kết.
+   - Bấm **🔓 Gỡ liên kết** để ngắt kết nối 2 chiều, hoặc **🚫 Xóa & Ẩn hai chiều** để hai máy không còn nhìn thấy nhau.
+
+---
+
+## 4. Tích hợp với NOD / AI Agent (Local API)
+Bấm nút **📋 Copy cấu hình cho Nod** trên Dashboard rồi dán vào khung chat của NOD, hoặc gọi trực tiếp từ `http://127.0.0.1:48788`:
+
+| API | Chức năng |
+| --- | --- |
+| `GET /api/mesh/nodes` | Lấy danh sách máy đã liên kết, cấu hình GPU/RAM, dự án, file trong Inbox |
+| `POST /api/mesh/dispatch` | Chạy lệnh `shell`, `local-ai`, hoặc `agy` trên máy đích (`projectId: "__system__"` để chạy ở thư mục Home) |
+| `POST /api/mesh/files/send-path` | Gửi 1 file trên máy hiện tại sang Inbox hoặc thư mục dự án của máy đích |
+| `POST /api/mesh/files/pull` | Kéo 1 file từ Inbox hoặc dự án của máy đích về máy hiện tại |
+| `GET /api/mesh/files/list?nodeId=<tên>` | Xem danh sách file trong Inbox của máy chỉ định |
+
+---
+
+## Giấy phép
+Phát hành theo giấy phép **MIT** — xem chi tiết tại [LICENSE](./LICENSE).

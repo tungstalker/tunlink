@@ -1,0 +1,754 @@
+let meshData = null;
+let selectedFiles = [];
+let lastPendingFingerprint = '';
+let lastDiscoveredFingerprint = '';
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => el.classList.add('hidden'), 3800);
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+function platformBadge(platform) {
+  if (platform === 'win32') return '🪟 Windows';
+  if (platform === 'linux') return '🐧 Linux/Ubuntu';
+  if (platform === 'darwin') return '🍎 macOS';
+  return `💻 ${platform || 'OS'}`;
+}
+
+async function fetchMesh() {
+  try {
+    const res = await fetch('/api/mesh/nodes');
+    if (!res.ok) return;
+    meshData = await res.json();
+    renderAll();
+  } catch {
+    // ignore transient poll error
+  }
+}
+
+function renderPending(pending) {
+  const incoming = pending?.incoming || [];
+  const outgoing = pending?.outgoing || [];
+  const fingerprint = JSON.stringify({
+    inIds: incoming.map((r) => r.reqId),
+    outIds: outgoing.map((r) => r.reqId)
+  });
+
+  const section = document.getElementById('pending-section');
+  if (incoming.length === 0 && outgoing.length === 0) {
+    lastPendingFingerprint = fingerprint;
+    section.classList.add('hidden');
+    section.innerHTML = '';
+    return;
+  }
+
+  if (fingerprint === lastPendingFingerprint) return;
+  lastPendingFingerprint = fingerprint;
+  section.classList.remove('hidden');
+
+  const inHtml = incoming
+    .map(
+      (r) => `
+      <div class="pending-card">
+        <div class="pending-info">
+          <strong>🔔 Yêu cầu liên kết từ ${escapeHtml(r.fromNodeName)} (${escapeHtml(r.fromIp)} • ${platformBadge(r.fromPlatform)})</strong>
+          <span class="muted">Máy này đã nhập đúng mật khẩu của bạn. Nhập mật khẩu của <strong>${escapeHtml(r.fromNodeName)}</strong> để xác nhận liên kết 2 chiều:</span>
+        </div>
+        <form class="pending-actions" onsubmit="approvePairing(event, '${escapeHtml(r.reqId)}')">
+          <input id="approve-pw-${escapeHtml(r.reqId)}" type="text" placeholder="Mật khẩu của ${escapeHtml(r.fromNodeName)}" required />
+          <button type="submit" class="btn btn-primary btn-xs">✅ Xác nhận liên kết</button>
+          <button type="button" class="btn btn-danger-xs" onclick="rejectPairing('${escapeHtml(r.reqId)}')">❌ Từ chối</button>
+        </form>
+      </div>`
+    )
+    .join('');
+
+  const outHtml = outgoing
+    .map(
+      (r) => `
+      <div class="pending-card outgoing">
+        <div class="pending-info">
+          <strong>⏳ Đang chờ ${escapeHtml(r.targetNodeName)} (${escapeHtml(r.targetIp)}) xác nhận...</strong>
+          <span class="muted">Hãy sang máy <strong>${escapeHtml(r.targetNodeName)}</strong> và nhập mật khẩu của máy này: <code>${escapeHtml(meshData.pairPassword)}</code></span>
+        </div>
+        <div class="pending-actions">
+          <button type="button" class="btn btn-ghost btn-xs" onclick="cancelOutgoing('${escapeHtml(r.reqId)}')">Hủy yêu cầu</button>
+        </div>
+      </div>`
+    )
+    .join('');
+
+  section.innerHTML = inHtml + outHtml;
+}
+
+function renderDiscovered(discovered) {
+  const fingerprint = JSON.stringify(
+    discovered.map((d) => ({ id: d.nodeId, name: d.nodeName, ip: d.lanIp, port: d.httpPort, p: d.platform }))
+  );
+  if (fingerprint === lastDiscoveredFingerprint) return;
+  lastDiscoveredFingerprint = fingerprint;
+
+  const el = document.getElementById('discovered-list');
+  if (discovered.length === 0) {
+    el.innerHTML = '<p class="muted">Chưa thấy máy chưa liên kết nào trong LAN. Chỉ cần bật TunLink trên máy khác (Windows / Ubuntu) là sẽ tự hiện ở đây.</p>';
+    return;
+  }
+
+  el.innerHTML = discovered
+    .map(
+      (d) => `
+      <div class="node-item">
+        <div class="node-top">
+          <span class="node-title">${escapeHtml(d.nodeName)}</span>
+          <span class="pill pill-blue">${platformBadge(d.platform)}</span>
+        </div>
+        <div class="node-meta">
+          IP: <code>${escapeHtml(d.lanIp)}:${d.httpPort}</code> • ID: <code>${escapeHtml(d.nodeId)}</code>
+        </div>
+        <form class="pair-inline-form" onsubmit="initiatePairing(event, '${escapeHtml(d.nodeId)}', '${escapeHtml(d.nodeName)}', '${escapeHtml(d.lanIp)}', ${Number(d.httpPort)})">
+          <input id="pair-pw-${escapeHtml(d.nodeId)}" type="text" placeholder="Nhập mật khẩu máy ${escapeHtml(d.nodeName)}..." required />
+          <button type="submit" class="btn btn-primary btn-xs">🔗 Kết nối</button>
+          <button type="button" class="btn btn-danger-xs" onclick="blockPeer('${escapeHtml(d.nodeId)}', '${escapeHtml(d.nodeName)}')">🚫 Ẩn</button>
+        </form>
+      </div>`
+    )
+    .join('');
+}
+
+function renderAll() {
+  if (!meshData) return;
+  const nodes = meshData.nodes || [];
+  const discovered = meshData.discovered || [];
+  const onlineNodes = nodes.filter((n) => n.online);
+
+  // Stats
+  document.getElementById('stat-nodes').textContent = `${onlineNodes.length}/${nodes.length}`;
+  document.getElementById('stat-discovered').textContent = String(discovered.length);
+  const totalRam = onlineNodes.reduce((s, n) => s + (n.ram?.totalGb || 0), 0);
+  const totalVram = onlineNodes.reduce((s, n) => s + (n.gpu?.vramGb || 0), 0);
+  document.getElementById('stat-resources').textContent = `${Math.round(totalRam)} GB RAM / ${Math.round(totalVram * 10) / 10} GB VRAM`;
+  document.getElementById('stat-aihub').textContent = meshData.aiHub
+    ? `${meshData.aiHub.nodeName} (${meshData.aiHub.model})`
+    : 'Chưa có Ollama chạy';
+
+  // Pairing password & inbox path
+  if (meshData.pairPassword) {
+    document.getElementById('pair-password-display').textContent = meshData.pairPassword;
+  }
+  if (meshData.inboxDir) {
+    document.getElementById('inbox-dir-display').textContent = meshData.inboxDir;
+  }
+
+  // Pending pairing banners
+  renderPending(meshData.pending);
+
+  // Linked / Trusted Nodes list
+  const nodesList = document.getElementById('nodes-list');
+  nodesList.innerHTML = nodes
+    .map((n) => {
+      const models = (n.ollama?.models || [])
+        .map((m) => `<span class="tag tag-green">AI: ${escapeHtml(m.name)}</span>`)
+        .join('');
+      const agyTag = n.agy?.available ? `<span class="tag tag-blue">agy CLI</span>` : '';
+      const selfTag = n.isSelf ? `<span class="tag">Máy này</span>` : `<span class="tag tag-blue">Đã liên kết</span>`;
+      const osTag = `<span class="tag">${platformBadge(n.platform)}</span>`;
+      const statusPill = !n.online
+        ? `<span class="pill pill-off">Offline</span>`
+        : n.busy
+        ? `<span class="pill pill-busy">Đang chạy...</span>`
+        : `<span class="pill pill-idle">Online</span>`;
+
+      const peerButtons = n.isSelf
+        ? ''
+        : `
+          <div class="node-actions">
+            <button type="button" class="btn btn-warn-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', false)">🔓 Gỡ liên kết</button>
+            <button type="button" class="btn btn-danger-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', true)">🚫 Xóa & Ẩn hai chiều</button>
+          </div>`;
+
+      return `
+        <div class="node-item ${n.online ? '' : 'offline'}">
+          <div class="node-top">
+            <span class="node-title">${escapeHtml(n.nodeName)}</span>
+            ${statusPill}
+          </div>
+          <div class="node-meta">
+            IP: <code>${escapeHtml(n.lanIp)}:${n.httpPort}</code>${n.online ? ` • RAM: ${n.ram?.totalGb || 0} GB` : ''}<br/>
+            ${n.online ? `GPU: ${escapeHtml(n.gpu?.name || 'CPU')} (${n.gpu?.vramGb || 0} GB VRAM)` : 'Máy đang tắt hoặc ngoài mạng LAN'}
+          </div>
+          <div>${selfTag}${osTag}${agyTag}${models}</div>
+          ${peerButtons}
+        </div>`;
+    })
+    .join('');
+
+  // Discovered unpaired nodes
+  renderDiscovered(discovered);
+
+  // Blocked peers
+  const blocked = meshData.blockedPeers || [];
+  const blockedDetails = document.getElementById('blocked-details');
+  document.getElementById('blocked-count').textContent = String(blocked.length);
+  if (blocked.length > 0) {
+    blockedDetails.classList.remove('hidden');
+    document.getElementById('blocked-list').innerHTML = blocked
+      .map(
+        (b) => `
+        <div class="proj-item">
+          <div>
+            <strong>${escapeHtml(b.nodeName || b.nodeId)}</strong>
+            <div class="proj-path">${escapeHtml(b.nodeId)}</div>
+          </div>
+          <button type="button" class="btn btn-ghost btn-xs" onclick="unblockPeer('${escapeHtml(b.nodeId)}')">👁️ Bỏ ẩn</button>
+        </div>`
+      )
+      .join('');
+  } else {
+    blockedDetails.classList.add('hidden');
+  }
+
+  // Dropdowns for Task Dispatch
+  const selNode = document.getElementById('select-node');
+  const prevNode = selNode.value;
+  selNode.innerHTML = nodes
+    .map(
+      (n) =>
+        `<option value="${escapeHtml(n.nodeId)}" ${n.online ? '' : 'disabled'}>${escapeHtml(n.nodeName)}${n.isSelf ? ' (Máy này)' : ''}${n.online ? '' : ' [Offline]'}</option>`
+    )
+    .join('');
+  if (prevNode && nodes.some((n) => n.nodeId === prevNode)) {
+    selNode.value = prevNode;
+  }
+  updateProjectDropdown();
+
+  // Dropdowns for File Bridge
+  const fileNode = document.getElementById('file-target-node');
+  const prevFileNode = fileNode.value;
+  const remoteLinked = nodes.filter((n) => !n.isSelf);
+  const fileTargets = remoteLinked.length > 0 ? [...remoteLinked, ...nodes.filter((n) => n.isSelf)] : nodes;
+  fileNode.innerHTML = fileTargets
+    .map(
+      (n) =>
+        `<option value="${escapeHtml(n.nodeId)}" ${n.online ? '' : 'disabled'}>${escapeHtml(n.nodeName)}${n.isSelf ? ' (Máy này)' : ''}${n.online ? '' : ' [Offline]'}</option>`
+    )
+    .join('');
+  if (prevFileNode && fileTargets.some((n) => n.nodeId === prevFileNode)) {
+    fileNode.value = prevFileNode;
+  }
+  updateFileDestDropdown();
+
+  // Inbox Files
+  const inboxFiles = meshData.inboxFiles || [];
+  const inboxEl = document.getElementById('inbox-list');
+  if (inboxFiles.length === 0) {
+    inboxEl.innerHTML = '<p class="muted">Chưa có file nào trong hộp thư.</p>';
+  } else {
+    inboxEl.innerHTML = inboxFiles
+      .map(
+        (f) => `
+        <div class="file-item">
+          <div>
+            <strong>${escapeHtml(f.name)}</strong>
+            <div class="proj-path">${formatBytes(f.size)} • ${new Date(f.modifiedAt).toLocaleString('vi-VN')}</div>
+          </div>
+          <div class="btn-group">
+            <a class="btn btn-xs btn-secondary" href="/api/files/download/${encodeURIComponent(f.name)}">⬇ Tải</a>
+            <button type="button" class="btn btn-xs btn-ghost" onclick="copyText('${escapeHtml(f.path.replace(/\\/g, '\\\\'))}', 'Đã copy đường dẫn file!')">📋 Path</button>
+            <button type="button" class="btn btn-danger-xs" onclick="deleteInboxFile('${escapeHtml(f.name)}')">Xoá</button>
+          </div>
+        </div>`
+      )
+      .join('');
+  }
+
+  // Files History
+  const filesHist = meshData.filesHistory || [];
+  const fhEl = document.getElementById('files-history');
+  if (filesHist.length === 0) {
+    fhEl.innerHTML = '<p class="muted">Chưa có lịch sử truyền file.</p>';
+  } else {
+    fhEl.innerHTML = filesHist
+      .slice(0, 15)
+      .map(
+        (t) => `
+        <div class="file-item">
+          <div>
+            <strong>${t.direction === 'sent' ? '📤 Đã gửi' : '📥 Đã nhận'}: ${escapeHtml(t.fileName)}</strong>
+            <div class="proj-path">${escapeHtml(t.fromNodeName)} → ${escapeHtml(t.toNodeName)} (${escapeHtml(t.destinationName || 'Inbox')}) • ${formatBytes(t.size)}</div>
+          </div>
+          <span class="muted">${new Date(t.createdAt).toLocaleTimeString('vi-VN')}</span>
+        </div>`
+      )
+      .join('');
+  }
+
+  // Local projects list
+  const selfNode = nodes.find((n) => n.isSelf);
+  const localProjects = document.getElementById('local-projects');
+  const projs = selfNode?.projects || [];
+  if (projs.length === 0) {
+    localProjects.innerHTML = '<p class="muted">Chưa khai báo dự án nào. Vẫn có thể điều khiển bằng Shell (Home) bình thường.</p>';
+  } else {
+    localProjects.innerHTML = projs
+      .map(
+        (p) => `
+        <div class="proj-item">
+          <div>
+            <strong>${escapeHtml(p.name)}</strong>
+            <div class="proj-path">${escapeHtml(p.path)}</div>
+          </div>
+          <button type="button" class="btn btn-danger-xs" onclick="deleteProject('${escapeHtml(p.id)}')">Xoá</button>
+        </div>`
+      )
+      .join('');
+  }
+
+  // Task History
+  const histEl = document.getElementById('history-list');
+  const hist = meshData.history || [];
+  if (hist.length === 0) {
+    histEl.innerHTML = '<p class="muted">Chưa có tác vụ nào được chạy.</p>';
+  } else {
+    histEl.innerHTML = hist
+      .map(
+        (h) => `
+        <div class="hist-item">
+          <div class="hist-top">
+            <span><strong>${escapeHtml(h.nodeName)}</strong> → ${escapeHtml(h.projectName)} (${escapeHtml(h.engine)})</span>
+            <span class="pill ${h.status === 'success' ? 'pill-idle' : 'pill-err'}">${h.status} • ${(h.durationMs / 1000).toFixed(1)}s</span>
+          </div>
+          <div class="hist-instr">${escapeHtml(h.instruction)}</div>
+          <div class="hist-out">${escapeHtml((h.output || '').slice(0, 500))}</div>
+        </div>`
+      )
+      .join('');
+  }
+}
+
+function updateProjectDropdown() {
+  if (!meshData) return;
+  const selNodeId = document.getElementById('select-node').value;
+  const node = (meshData.nodes || []).find((n) => n.nodeId === selNodeId);
+  const selProj = document.getElementById('select-project');
+  const prevProj = selProj.value;
+  const projs = node?.projects || [];
+  const options = [
+    `<option value="__system__">🖥️ Toàn máy / Thư mục Home (Shell)</option>`,
+    ...projs.map((p) => `<option value="${escapeHtml(p.id)}">📁 ${escapeHtml(p.name)}</option>`)
+  ];
+  selProj.innerHTML = options.join('');
+  if (prevProj && (prevProj === '__system__' || projs.some((p) => p.id === prevProj))) {
+    selProj.value = prevProj;
+  }
+}
+
+function updateFileDestDropdown() {
+  if (!meshData) return;
+  const selNodeId = document.getElementById('file-target-node').value;
+  const node = (meshData.nodes || []).find((n) => n.nodeId === selNodeId);
+  const selDest = document.getElementById('file-target-dest');
+  const prevDest = selDest.value;
+  const projs = node?.projects || [];
+  const options = [
+    `<option value="__inbox__">📥 Hộp thư nhận file (Inbox)</option>`,
+    ...projs.map((p) => `<option value="${escapeHtml(p.id)}">📁 Dự án: ${escapeHtml(p.name)}</option>`)
+  ];
+  selDest.innerHTML = options.join('');
+  if (prevDest && (prevDest === '__inbox__' || projs.some((p) => p.id === prevDest))) {
+    selDest.value = prevDest;
+  }
+}
+
+// ==========================================
+// Pairing Actions
+// ==========================================
+window.initiatePairing = async function (event, targetNodeId, targetNodeName, targetIp, targetPort) {
+  event.preventDefault();
+  const input = document.getElementById(`pair-pw-${targetNodeId}`);
+  const targetPassword = input ? input.value.trim() : '';
+  if (!targetPassword) return showToast('Vui lòng nhập mật khẩu của máy đích.');
+
+  const res = await fetch('/api/pair/initiate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId, targetNodeName, targetIp, targetPort, targetPassword })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast(`❌ ${data.error || 'Kết nối thất bại'}`);
+    return;
+  }
+  if (input) input.value = '';
+  showToast(`✅ ${data.message}`);
+  fetchMesh();
+};
+
+window.approvePairing = async function (event, reqId) {
+  event.preventDefault();
+  const input = document.getElementById(`approve-pw-${reqId}`);
+  const requesterPassword = input ? input.value.trim() : '';
+  if (!requesterPassword) return showToast('Vui lòng nhập mật khẩu của máy gửi yêu cầu.');
+
+  const res = await fetch('/api/pair/approve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reqId, requesterPassword })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast(`❌ ${data.error || 'Mật khẩu không đúng!'}`);
+    return;
+  }
+  showToast(`🎉 Đã liên kết thành công với ${data.peer?.nodeName || 'máy kia'}! Từ giờ không cần nhập mật khẩu nữa.`);
+  lastPendingFingerprint = '';
+  lastDiscoveredFingerprint = '';
+  fetchMesh();
+};
+
+window.rejectPairing = async function (reqId) {
+  await fetch('/api/pair/reject', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reqId })
+  });
+  showToast('Đã từ chối yêu cầu liên kết.');
+  lastPendingFingerprint = '';
+  fetchMesh();
+};
+
+window.cancelOutgoing = async function (reqId) {
+  await fetch('/api/pair/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reqId })
+  });
+  showToast('Đã hủy yêu cầu liên kết.');
+  lastPendingFingerprint = '';
+  fetchMesh();
+};
+
+window.removePeer = async function (nodeId, nodeName, hideMutual) {
+  const msg = hideMutual
+    ? `Xóa liên kết và ẨN HAI CHIỀU với "${nodeName}"? Hai máy sẽ không còn thấy nhau nữa.`
+    : `Gỡ liên kết với "${nodeName}"? Sau khi gỡ, muốn kết nối lại sẽ phải nhập mật khẩu 2 chiều.`;
+  if (!confirm(msg)) return;
+
+  const res = await fetch('/api/pair/remove', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nodeId, nodeName, hide: hideMutual, hideMutual })
+  });
+  if (res.ok) {
+    showToast(hideMutual ? `🚫 Đã xóa và ẩn hai chiều với ${nodeName}.` : `🔓 Đã gỡ liên kết với ${nodeName}.`);
+    lastDiscoveredFingerprint = '';
+    fetchMesh();
+  }
+};
+
+window.blockPeer = async function (nodeId, nodeName) {
+  await fetch('/api/pair/block', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nodeId, nodeName })
+  });
+  showToast(`🚫 Đã ẩn máy ${nodeName} khỏi danh sách.`);
+  lastDiscoveredFingerprint = '';
+  fetchMesh();
+};
+
+window.unblockPeer = async function (nodeId) {
+  await fetch('/api/pair/unblock', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nodeId })
+  });
+  showToast('👁️ Đã bỏ ẩn máy. Máy sẽ hiện lại khi có tín hiệu LAN.');
+  lastDiscoveredFingerprint = '';
+  fetchMesh();
+};
+
+window.copyText = function (text, toastMsg) {
+  navigator.clipboard.writeText(text);
+  showToast(toastMsg || 'Đã copy!');
+};
+
+window.deleteProject = async function (id) {
+  await fetch(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  showToast('Đã xoá dự án khỏi danh sách.');
+  fetchMesh();
+};
+
+window.deleteInboxFile = async function (name) {
+  if (!confirm(`Xóa file "${name}" khỏi hộp thư?`)) return;
+  const res = await fetch(`/api/files/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  if (res.ok) {
+    showToast(`Đã xóa file ${name}.`);
+    fetchMesh();
+  }
+};
+
+// ==========================================
+// Event Listeners
+// ==========================================
+document.getElementById('select-node').addEventListener('change', updateProjectDropdown);
+document.getElementById('file-target-node').addEventListener('change', updateFileDestDropdown);
+
+document.getElementById('btn-copy-pass').addEventListener('click', () => {
+  if (!meshData?.pairPassword) return;
+  navigator.clipboard.writeText(meshData.pairPassword);
+  showToast('Đã copy mật khẩu kết nối của máy này!');
+});
+
+document.getElementById('btn-regen-pass').addEventListener('click', async () => {
+  const res = await fetch('/api/pair/regenerate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({})
+  });
+  const data = await res.json();
+  if (res.ok) {
+    showToast(`🔄 Đã tạo mật khẩu mới: ${data.pairPassword} (các máy đã liên kết vẫn giữ nguyên)`);
+    fetchMesh();
+  }
+});
+
+document.getElementById('custom-pass-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const customPassword = document.getElementById('input-custom-pass').value.trim();
+  const res = await fetch('/api/pair/regenerate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ customPassword })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  document.getElementById('input-custom-pass').value = '';
+  showToast(`✅ Đã cập nhật mật khẩu riêng: ${data.pairPassword}`);
+  fetchMesh();
+});
+
+document.getElementById('nodename-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const nodeName = document.getElementById('input-node-name').value.trim();
+  if (!nodeName) return;
+  const res = await fetch('/api/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nodeName })
+  });
+  if (res.ok) {
+    document.getElementById('input-node-name').value = '';
+    showToast(`✅ Đã đổi tên máy thành "${nodeName}"`);
+    fetchMesh();
+  }
+});
+
+// Task dispatch submit
+document.getElementById('task-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const targetNodeId = document.getElementById('select-node').value;
+  const projectId = document.getElementById('select-project').value;
+  const engine = document.getElementById('select-engine').value;
+  const instruction = document.getElementById('input-instruction').value.trim();
+  const continueLast = document.getElementById('chk-continue').checked;
+
+  if (!instruction) return showToast('Vui lòng nhập lệnh hoặc yêu cầu.');
+
+  const btn = document.getElementById('btn-run-task');
+  const pill = document.getElementById('dispatch-status');
+  btn.disabled = true;
+  pill.className = 'pill pill-busy';
+  pill.textContent = 'Đang thực thi...';
+
+  try {
+    const res = await fetch('/api/mesh/dispatch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId, projectId, engine, instruction, continueLast })
+    });
+    const data = await res.json();
+    const box = document.getElementById('live-result');
+    box.classList.remove('hidden');
+
+    if (!res.ok) {
+      document.getElementById('res-title').textContent = '❌ Có lỗi xảy ra';
+      document.getElementById('res-meta').textContent = '';
+      document.getElementById('res-output').textContent = data.error || 'Unknown error';
+      document.getElementById('res-git').classList.add('hidden');
+      pill.className = 'pill pill-err';
+      pill.textContent = 'Lỗi';
+    } else {
+      document.getElementById('res-title').textContent = `✅ Hoàn thành trên ${data.nodeName} (${data.projectName})`;
+      document.getElementById('res-meta').textContent = `${(data.durationMs / 1000).toFixed(1)}s${data.aiModel ? ` • ${data.aiModel}` : ''}`;
+      document.getElementById('res-output').textContent = data.output || '(Không có nội dung)';
+      const gitEl = document.getElementById('res-git');
+      if (data.git?.isGit && (data.git.status || data.git.diffStat)) {
+        gitEl.classList.remove('hidden');
+        gitEl.textContent = `Git (${data.git.branch}):\n${data.git.status}\n${data.git.diffStat}`.trim();
+      } else {
+        gitEl.classList.add('hidden');
+      }
+      pill.className = 'pill pill-idle';
+      pill.textContent = 'Hoàn thành';
+      fetchMesh();
+    }
+  } catch (err) {
+    showToast(`Lỗi kết nối: ${err.message}`);
+    pill.className = 'pill pill-err';
+    pill.textContent = 'Lỗi mạng';
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// File picker & drag-drop
+const fileInput = document.getElementById('file-input');
+const dropzone = document.getElementById('dropzone');
+
+function updateSelectedFilesUi() {
+  const info = document.getElementById('selected-files-info');
+  if (selectedFiles.length === 0) {
+    info.textContent = 'Chưa chọn file nào';
+    return;
+  }
+  const total = selectedFiles.reduce((s, f) => s + f.size, 0);
+  info.textContent = `Đã chọn ${selectedFiles.length} file (${formatBytes(total)}): ${selectedFiles.map((f) => f.name).join(', ')}`;
+}
+
+document.getElementById('btn-pick-files').addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', () => {
+  selectedFiles = Array.from(fileInput.files || []);
+  updateSelectedFilesUi();
+});
+dropzone.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  dropzone.classList.add('dragover');
+});
+dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+dropzone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropzone.classList.remove('dragover');
+  selectedFiles = Array.from(e.dataTransfer.files || []);
+  updateSelectedFilesUi();
+});
+
+document.getElementById('file-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (selectedFiles.length === 0) return showToast('Vui lòng chọn ít nhất 1 file để gửi.');
+  const targetNodeId = document.getElementById('file-target-node').value;
+  const projectId = document.getElementById('file-target-dest').value;
+  const subDir = document.getElementById('file-subdir').value.trim();
+  const btn = document.getElementById('btn-send-files');
+  const prog = document.getElementById('upload-progress-text');
+
+  btn.disabled = true;
+  let successCount = 0;
+  try {
+    for (let i = 0; i < selectedFiles.length; i++) {
+      const file = selectedFiles[i];
+      prog.textContent = `Đang gửi (${i + 1}/${selectedFiles.length}): ${file.name} (${formatBytes(file.size)})...`;
+      const res = await fetch('/api/mesh/files/upload', {
+        method: 'POST',
+        headers: {
+          'X-Target-Node': encodeURIComponent(targetNodeId),
+          'X-File-Name': encodeURIComponent(file.name),
+          'X-Project-Id': encodeURIComponent(projectId),
+          'X-Sub-Dir': encodeURIComponent(subDir)
+        },
+        body: file
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(`❌ Lỗi gửi ${file.name}: ${data.error}`);
+      } else {
+        successCount += 1;
+      }
+    }
+    if (successCount > 0) {
+      showToast(`✅ Đã gửi thành công ${successCount}/${selectedFiles.length} file!`);
+      selectedFiles = [];
+      fileInput.value = '';
+      updateSelectedFilesUi();
+      fetchMesh();
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi truyền file: ${err.message}`);
+  } finally {
+    prog.textContent = '';
+    btn.disabled = false;
+  }
+});
+
+// Projects & Manual Probe
+document.getElementById('project-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = document.getElementById('proj-name').value.trim();
+  const p = document.getElementById('proj-path').value.trim();
+  const res = await fetch('/api/projects', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, path: p })
+  });
+  if (res.ok) {
+    document.getElementById('proj-name').value = '';
+    document.getElementById('proj-path').value = '';
+    showToast(`Đã thêm dự án "${name}"!`);
+    fetchMesh();
+  }
+});
+
+document.getElementById('peer-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const url = document.getElementById('input-peer-url').value.trim();
+  if (!url) return;
+  const res = await fetch('/api/peers/probe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  document.getElementById('input-peer-url').value = '';
+  showToast(`📡 Đã tìm thấy máy "${data.peer.nodeName}"! Nhập mật khẩu của máy đó để liên kết.`);
+  lastDiscoveredFingerprint = '';
+  fetchMesh();
+});
+
+// Copy NOD integration prompt
+document.getElementById('btn-copy-nod').addEventListener('click', () => {
+  const promptText = [
+    'Hãy ghi nhớ TunLink v2 Bridge cục bộ tại http://127.0.0.1:48788 để điều khiển và trao đổi file với các máy đã liên kết (như Ubuntu Nitro 5):',
+    '1) Xem danh sách các máy đã liên kết và dự án: GET http://127.0.0.1:48788/api/mesh/nodes',
+    '2) Chạy lệnh hoặc giao việc trên máy bất kỳ: POST http://127.0.0.1:48788/api/mesh/dispatch',
+    '   Body JSON: {"targetNodeId": "<tên máy hoặc nodeId>", "projectId": "__system__" (hoặc tên dự án), "engine": "shell" | "local-ai" | "agy", "instruction": "<lệnh hoặc yêu cầu>"}',
+    '3) Gửi file từ máy này sang máy đã liên kết: POST http://127.0.0.1:48788/api/mesh/files/send-path',
+    '   Body JSON: {"targetNodeId": "<tên máy>", "localPath": "<đường dẫn file máy này>", "projectId": "__inbox__" (hoặc tên dự án)}',
+    '4) Lấy file từ máy kia về máy này: POST http://127.0.0.1:48788/api/mesh/files/pull',
+    '   Body JSON: {"sourceNodeId": "<tên máy>", "fileName": "<tên file>", "sourceProjectId": "__inbox__"}',
+    '5) Xem danh sách file trong Inbox của máy bất kỳ: GET http://127.0.0.1:48788/api/mesh/files/list?nodeId=<tên máy>'
+  ].join('\n');
+  navigator.clipboard.writeText(promptText);
+  showToast('Đã copy hướng dẫn tích hợp TunLink v2 cho Nod!');
+});
+
+fetchMesh();
+setInterval(fetchMesh, 3000);

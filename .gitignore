@@ -1,0 +1,6 @@
+# Local machine secrets, trusted peer tokens, inbox files & task history
+data/
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
