@@ -44,6 +44,9 @@ export function buildAiRoster(nodes) {
       if (n.ollama?.available && (n.ollama.models?.length || 0) > 0) {
         engines.push('local-ai');
       }
+      if (n.platform === 'android' || (Array.isArray(n.capabilities) && n.capabilities.includes('android-ui'))) {
+        engines.push('android-agent');
+      }
       for (const c of cliList) engines.push(c);
       engines.push('shell');
 
@@ -52,6 +55,8 @@ export function buildAiRoster(nodes) {
         nodeName: n.nodeName,
         isSelf: Boolean(n.isSelf),
         platform: n.platform,
+        deviceType: n.deviceType || (n.platform === 'android' ? 'mobile' : 'desktop'),
+        capabilities: Array.isArray(n.capabilities) ? n.capabilities : [],
         aiRole: n.aiRole || 'auto',
         gpu: n.gpu?.name || 'CPU',
         vramGb: n.gpu?.vramGb || 0,

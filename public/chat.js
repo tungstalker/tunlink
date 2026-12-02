@@ -261,17 +261,26 @@ window.startOllamaOn = async function (nodeId) {
 
 document.getElementById('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const pin = document.getElementById('pin-input').value.trim();
+  const secret = document.getElementById('pin-input').value.trim();
   const errEl = document.getElementById('login-err');
   errEl.textContent = '';
-  const res = await fetch('/api/chat/login', {
+
+  // Try Web Password login first (remembers trusted device across full website + /chat!), then fallback to legacy PIN
+  let res = await fetch('/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pin })
+    body: JSON.stringify({ password: secret, remember: true })
   });
+  if (!res.ok) {
+    res = await fetch('/api/chat/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: secret })
+    });
+  }
   const data = await res.json();
   if (!res.ok) {
-    errEl.textContent = data.error || 'Sai mã PIN!';
+    errEl.textContent = data.error || 'Sai mật khẩu hoặc mã PIN!';
     return;
   }
   document.getElementById('pin-input').value = '';
@@ -279,7 +288,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
 });
 
 document.getElementById('btn-logout').addEventListener('click', async () => {
-  await fetch('/api/chat/logout', { method: 'POST' });
+  await fetch('/api/auth/logout', { method: 'POST' });
   window.location.reload();
 });
 

@@ -2,6 +2,16 @@ let meshData = null;
 let selectedFiles = [];
 let lastPendingFingerprint = '';
 let lastDiscoveredFingerprint = '';
+let activeSlotNum = null;
+let meshPollTimer = null;
+let lastSecurityFp = '';
+let slotAppliedOnce = false;
+
+function parseInitialSlotFromUrl() {
+  const m = /^\/(\d+)(?:\/([a-z-]+))?/.exec(window.location.pathname || '');
+  if (!m) return { slot: null, sub: '' };
+  return { slot: Number(m[1]), sub: m[2] || '' };
+}
 
 function showToast(msg) {
   const el = document.getElementById('toast');
@@ -37,6 +47,10 @@ function platformBadge(platform) {
 async function fetchMesh() {
   try {
     const res = await fetch('/api/mesh/nodes');
+    if (res.status === 401) {
+      showWebLoginGate('🔒 Phiên thiết bị đã hết hạn hoặc bị thu hồi. Vui lòng nhập mật khẩu để đăng nhập lại.');
+      return;
+    }
     if (!res.ok) return;
     meshData = await res.json();
     renderAll();
@@ -300,17 +314,23 @@ function renderAll() {
           </div>`;
 
       const remoteLine = n.remoteUrl ? `<br/>Domain: <code>${escapeHtml(n.remoteUrl)}</code>` : '';
+      const slotBadge = n.slot
+        ? `<button type="button" class="node-slot-tag" onclick="selectMachineSlot(${n.slot})" title="Mở đường dẫn trực tiếp /${n.slot}">/${n.slot}</button>`
+        : '';
+      const slotLinkLine = n.slotUrl
+        ? `<br/>Link nhanh: <code>${escapeHtml(n.slotUrl)}</code> <button type="button" class="btn btn-ghost btn-xs" style="padding:1px 6px;font-size:0.7rem" onclick="copyText('${escapeHtml(n.slotUrl)}', 'Đã copy link máy /${n.slot}!')">📋</button>`
+        : '';
       const macLine = n.macAddress ? ` • MAC: <code>${escapeHtml(n.macAddress)}</code>` : '';
       const lanText = n.lanIp ? `${escapeHtml(n.lanIp)}:${n.httpPort}` : (n.activeUrl || 'Remote');
 
       return `
         <div class="node-item ${n.online ? '' : 'offline'}">
           <div class="node-top">
-            <span class="node-title">${escapeHtml(n.nodeName)}</span>
+            <span class="node-title">${slotBadge} ${escapeHtml(n.nodeName)}</span>
             ${statusPill}
           </div>
           <div class="node-meta">
-            LAN: <code>${lanText}</code>${macLine}${n.online ? ` • RAM: ${n.ram?.totalGb || 0} GB` : ''}${remoteLine}<br/>
+            LAN: <code>${lanText}</code>${macLine}${n.online ? ` • RAM: ${n.ram?.totalGb || 0} GB` : ''}${slotLinkLine}${remoteLine}<br/>
             ${n.online ? `GPU: ${escapeHtml(n.gpu?.name || 'CPU')} (${n.gpu?.vramGb || 0} GB VRAM)` : 'Máy đang tắt — bấm ⚡ Bật máy (Wake-on-LAN) để đánh thức'}
           </div>
           <div>${selfTag}${osTag}${tsTag}${rdTag}${agyTag}${models}</div>
@@ -573,6 +593,8 @@ function renderAll() {
       )
       .join('');
   }
+
+  renderWebPortalV5();
 }
 
 function updateProjectDropdown() {
@@ -637,7 +659,7 @@ window.initiatePairing = async function (event, targetNodeId, targetNodeName, ta
 };
 
 window.editPeerRemote = async function (nodeId, nodeName, currentUrl) {
-  const next = prompt(`Nhập Domain từ xa cho máy "${nodeName}" (vd: nitro5.ksna.site, để trống để xóa):`, currentUrl || '');
+  const next = prompt(`Nhập Domain từ xa cho máy "${nodeName}" (vd: pc2.yourdomain.com hoặc tunlink.yourdomain.com/2, để trống để xóa):`, currentUrl || '');
   if (next === null) return;
   const res = await fetch('/api/peers/update-remote', {
     method: 'POST',
@@ -1190,10 +1212,18 @@ function switchWorkspaceTab(tabId) {
     p.classList.toggle('active', active);
     p.classList.toggle('hidden', !active);
   });
+  document.body.classList.remove('mob-view-fleet');
+  document.body.classList.add('mob-view-workspace');
+  document.querySelectorAll('.mob-nav-btn').forEach((b) => {
+    const view = b.dataset.mobView;
+    const matched = view === tabId || (view === 'tab-explorer' && (tabId === 'tab-terminal' || tabId === 'tab-bridge'));
+    b.classList.toggle('active', matched);
+  });
   if (tabId === 'tab-explorer' && !explorerState.loaded) {
     loadExplorerDir('');
   }
 }
+window.switchWorkspaceTab = switchWorkspaceTab;
 
 document.querySelectorAll('.tab-btn').forEach((btn) => {
   btn.addEventListener('click', () => switchWorkspaceTab(btn.dataset.tab));
@@ -2473,5 +2503,517 @@ document.getElementById('btn-copy-nod').addEventListener('click', () => {
   showToast('📋 Đã copy giao thức TunLink v4.0 AI Bus! Dán cho Antigravity, Claude, OpenCode hoặc Nod để các AI tự làm việc với nhau.');
 });
 
-fetchMesh();
-setInterval(fetchMesh, 3000);
+// ==========================================
+// TunLink v5.0 — Web Password Auth, Trusted Devices, /1 /2 /3 Slots & Mobile Web App
+// ==========================================
+function showWebLoginGate(errMsg = '') {
+  clearInterval(meshPollTimer);
+  meshPollTimer = null;
+  document.getElementById('web-shell')?.classList.add('hidden');
+  document.getElementById('web-login-gate')?.classList.remove('hidden');
+  const errEl = document.getElementById('login-error');
+  if (errEl) {
+    if (errMsg) {
+      errEl.textContent = errMsg;
+      errEl.classList.remove('hidden');
+    } else {
+      errEl.classList.add('hidden');
+    }
+  }
+  const parsed = parseInitialSlotFromUrl();
+  const slotBadge = document.getElementById('login-slot-badge');
+  if (slotBadge) {
+    if (parsed.slot) {
+      slotBadge.textContent = `🎯 Đang truy cập trực tiếp đường dẫn /${parsed.slot} (${window.location.host}/${parsed.slot})`;
+      slotBadge.classList.remove('hidden');
+    } else {
+      slotBadge.classList.add('hidden');
+    }
+  }
+  setTimeout(() => document.getElementById('login-password')?.focus(), 80);
+}
+
+function showWebShell(sess) {
+  document.getElementById('web-login-gate')?.classList.add('hidden');
+  document.getElementById('web-shell')?.classList.remove('hidden');
+  const logoutBtn = document.getElementById('btn-web-logout');
+  if (logoutBtn) {
+    logoutBtn.classList.toggle('hidden', Boolean(sess?.isLocal && sess?.authMethod === 'localhost'));
+  }
+  const domPill = document.getElementById('header-domain-pill');
+  if (domPill) {
+    const hostLabel = sess?.publicUrl ? sess.publicUrl.replace(/^https?:\/\//, '') : window.location.host;
+    domPill.textContent = hostLabel;
+  }
+  fetchMesh();
+  clearInterval(meshPollTimer);
+  meshPollTimer = setInterval(fetchMesh, 3000);
+}
+
+async function bootWebPortal() {
+  const initial = parseInitialSlotFromUrl();
+  activeSlotNum = initial.slot;
+  if (window.innerWidth <= 820) {
+    document.body.classList.add(activeSlotNum ? 'mob-view-workspace' : 'mob-view-fleet');
+  }
+
+  try {
+    const res = await fetch('/api/auth/session');
+    const sess = await res.json();
+    const verEl = document.getElementById('login-version');
+    if (verEl && sess.version) verEl.textContent = `v${sess.version}`;
+    const subEl = document.getElementById('login-host-subtitle');
+    if (subEl) subEl.textContent = `${window.location.host} • Máy chủ: ${sess.nodeName || 'TunLink'}`;
+
+    if (!sess.authenticated) {
+      showWebLoginGate();
+      return;
+    }
+    showWebShell(sess);
+  } catch {
+    showWebLoginGate('Không thể kết nối tới máy chủ TunLink.');
+  }
+}
+
+function applySlotFocusToControls(node) {
+  if (!node) return;
+  const ids = ['ctrl-target-node', 'exp-target-node', 'term-target-node', 'file-target-node', 'select-node'];
+  for (const id of ids) {
+    const sel = document.getElementById(id);
+    if (sel && Array.from(sel.options).some((o) => o.value === node.nodeId)) {
+      sel.value = node.nodeId;
+    }
+  }
+  updateProjectDropdown();
+  updateFileDestDropdown();
+  if (node.online) {
+    if (typeof loadTelemetryForTarget === 'function') loadTelemetryForTarget().catch(() => {});
+    if (document.getElementById('tab-explorer')?.classList.contains('active')) {
+      explorerState.loaded = false;
+      loadExplorerDir('');
+    }
+  }
+}
+
+window.selectMachineSlot = function (slotNum, pushHistory = true) {
+  activeSlotNum = slotNum ? Number(slotNum) : null;
+  if (pushHistory) {
+    const nextUrl = activeSlotNum ? `/${activeSlotNum}` : '/';
+    if (window.location.pathname !== nextUrl) {
+      history.pushState({ slot: activeSlotNum }, '', nextUrl);
+    }
+  }
+  if (meshData?.nodes && activeSlotNum) {
+    const node = meshData.nodes.find((n) => n.slot === activeSlotNum);
+    if (node) {
+      applySlotFocusToControls(node);
+      if (window.innerWidth <= 820) {
+        switchWorkspaceTab('tab-control');
+      }
+      showToast(`🎯 Đã chọn Máy /${node.slot}: ${node.nodeName}`);
+    }
+  }
+  renderSlotBarAndBanner();
+};
+
+function renderSlotBarAndBanner() {
+  if (!meshData) return;
+  const nodes = meshData.nodes || [];
+  const bar = document.getElementById('slot-switcher-bar');
+  if (bar) {
+    const allBtn = `<button type="button" class="slot-pill ${!activeSlotNum ? 'active' : ''}" onclick="selectMachineSlot(null)">🌐 Toàn mạng (${nodes.length})</button>`;
+    const nodeBtns = nodes
+      .map((n) => {
+        const active = activeSlotNum === n.slot;
+        return `<button type="button" class="slot-pill ${active ? 'active' : ''}" onclick="selectMachineSlot(${n.slot})">
+          <span class="slot-num">/${n.slot || '?'}</span>
+          <span class="slot-dot ${n.online ? 'on' : ''}"></span>
+          <span>${escapeHtml(n.nodeName)}</span>
+        </button>`;
+      })
+      .join('');
+    bar.innerHTML = allBtn + nodeBtns;
+  }
+
+  const banner = document.getElementById('slot-focus-banner');
+  if (!banner) return;
+  if (!activeSlotNum) {
+    banner.classList.add('hidden');
+    return;
+  }
+  const focused = nodes.find((n) => n.slot === activeSlotNum);
+  if (!focused) {
+    banner.classList.remove('hidden');
+    banner.innerHTML = `
+      <div class="slot-focus-title">
+        <strong>⚠️ Chưa có máy nào ở đường dẫn /${activeSlotNum}</strong>
+        <span class="muted">Hãy chọn máy khác trên thanh trên hoặc gán số thứ tự trong tab 🔐 Bảo mật.</span>
+      </div>
+      <button type="button" class="btn btn-ghost btn-xs" onclick="selectMachineSlot(null)">← Xem tất cả máy</button>`;
+    return;
+  }
+
+  const directUrl = focused.slotUrl || `${window.location.origin}/${focused.slot}`;
+  banner.classList.remove('hidden');
+  banner.innerHTML = `
+    <div class="slot-focus-title">
+      <span class="slot-num">/${focused.slot}</span>
+      <strong>${escapeHtml(focused.nodeName)}</strong>
+      <span class="pill ${focused.online ? 'pill-idle' : 'pill-off'}">${focused.online ? '● Online' : 'Offline'}</span>
+      <span class="slot-focus-url">${escapeHtml(directUrl)}</span>
+    </div>
+    <div class="btn-group">
+      <button type="button" class="btn btn-xs btn-secondary" onclick="copyText('${escapeHtml(directUrl)}', 'Đã copy link /${focused.slot}!')">📋 Copy /${focused.slot}</button>
+      ${focused.online ? `<button type="button" class="btn btn-xs btn-primary" onclick="openRemoteDesktop('${escapeHtml(focused.nodeId)}', '${escapeHtml(focused.nodeName)}')">🖥️ Remote</button>` : `<button type="button" class="btn btn-xs btn-accent" onclick="wakePeer('${escapeHtml(focused.nodeId)}', '${escapeHtml(focused.nodeName)}', '${escapeHtml(focused.macAddress || '')}')">⚡ Bật máy</button>`}
+      ${focused.online ? `<button type="button" class="btn btn-xs btn-ghost" onclick="openExplorerFor('${escapeHtml(focused.nodeId)}')">🗂️ File</button>` : ''}
+      ${focused.online ? `<button type="button" class="btn btn-xs btn-ghost" onclick="openTerminalFor('${escapeHtml(focused.nodeId)}')">💻 Term</button>` : ''}
+      <button type="button" class="btn btn-xs btn-ghost" onclick="selectMachineSlot(null)">✖ Tất cả</button>
+    </div>`;
+}
+
+function renderWebPortalV5() {
+  if (!meshData) return;
+
+  // Apply initial URL slot (/1, /2, /3) once after first mesh load
+  if (!slotAppliedOnce && activeSlotNum) {
+    slotAppliedOnce = true;
+    const focused = (meshData.nodes || []).find((n) => n.slot === activeSlotNum);
+    if (focused) {
+      applySlotFocusToControls(focused);
+      const { sub } = parseInitialSlotFromUrl();
+      if (sub === 'files' || sub === 'explorer') switchWorkspaceTab('tab-explorer');
+      else if (sub === 'terminal' || sub === 'term') switchWorkspaceTab('tab-terminal');
+      else if (sub === 'ai' || sub === 'swarm') switchWorkspaceTab('tab-ai');
+      else if (sub === 'security') switchWorkspaceTab('tab-security');
+    }
+  }
+
+  // Update header domain pill
+  const domPill = document.getElementById('header-domain-pill');
+  if (domPill) {
+    const pub = meshData.remote?.activePublicUrl;
+    domPill.textContent = pub ? pub.replace(/^https?:\/\//, '') : window.location.host;
+  }
+
+  // Update slot bar & focused machine banner
+  renderSlotBarAndBanner();
+
+  // Security panel (Trusted Devices + Default Password Warning + /1 /2 /3 Slots Manager)
+  const wa = meshData.webAuth;
+  if (!wa) return;
+
+  const defBanner = document.getElementById('default-pw-banner');
+  const defHintWrap = document.getElementById('default-pw-hint-wrap');
+  const defHintCode = document.getElementById('default-pw-hint-code');
+  const secInitBox = document.getElementById('sec-initial-pw-box');
+  const secInitCode = document.getElementById('sec-initial-pw-code');
+
+  if (defBanner) defBanner.classList.toggle('hidden', !wa.isDefaultPassword);
+  if (wa.isDefaultPassword && wa.initialPasswordHint) {
+    if (defHintWrap) defHintWrap.classList.remove('hidden');
+    if (defHintCode) defHintCode.textContent = wa.initialPasswordHint;
+    if (secInitBox) secInitBox.classList.remove('hidden');
+    if (secInitCode) secInitCode.textContent = wa.initialPasswordHint;
+  } else {
+    if (defHintWrap) defHintWrap.classList.add('hidden');
+    if (secInitBox) secInitBox.classList.add('hidden');
+  }
+
+  const fp = JSON.stringify({
+    devices: wa.devices,
+    slots: (meshData.nodes || []).map((n) => ({ id: n.nodeId, name: n.nodeName, slot: n.slot, url: n.slotUrl, online: n.online }))
+  });
+  if (fp === lastSecurityFp) return;
+  lastSecurityFp = fp;
+
+  const devEl = document.getElementById('trusted-devices-list');
+  if (devEl) {
+    const list = wa.devices || [];
+    if (list.length === 0) {
+      devEl.innerHTML = '<p class="muted">Chưa có thiết bị trình duyệt/điện thoại nào được lưu. Khi bạn đăng nhập qua domain hoặc LAN từ điện thoại/trình duyệt ngoài, thiết bị sẽ xuất hiện tại đây để quản lý hoặc xóa.</p>';
+    } else {
+      devEl.innerHTML = list
+        .map((d) => {
+          const curTag = d.isCurrent ? '<span class="pill pill-idle">Thiết bị này</span>' : '';
+          const remTag = d.remember ? '<span class="tag tag-green">Ghi nhớ vĩnh viễn</span>' : '<span class="tag">Phiên tạm</span>';
+          const lastSeen = d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleString('vi-VN') : '';
+          const created = d.createdAt ? new Date(d.createdAt).toLocaleDateString('vi-VN') : '';
+          return `
+            <div class="device-row ${d.isCurrent ? 'current' : ''}">
+              <div class="device-info">
+                <span class="device-icon">${escapeHtml(d.icon || '💻')}</span>
+                <div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <strong>${escapeHtml(d.name)}</strong> ${curTag} ${remTag}
+                  </div>
+                  <div class="device-meta">
+                    ${escapeHtml(d.os)} • ${escapeHtml(d.browser)} • IP: <code>${escapeHtml(d.ip || 'N/A')}</code><br/>
+                    Đăng nhập: ${created} • Hoạt động gần nhất: ${lastSeen}
+                  </div>
+                </div>
+              </div>
+              <div class="btn-group">
+                <button type="button" class="btn btn-xs btn-ghost" onclick="renameTrustedDevice('${escapeHtml(d.id)}', '${escapeHtml(d.name)}')">✏️ Tên</button>
+                <button type="button" class="btn btn-danger-xs" onclick="revokeTrustedDevice('${escapeHtml(d.id)}', '${escapeHtml(d.name)}')">🗑️ Xóa quyền</button>
+              </div>
+            </div>`;
+        })
+        .join('');
+    }
+  }
+
+  const slotsEl = document.getElementById('slots-manager-list');
+  if (slotsEl) {
+    const nodes = meshData.nodes || [];
+    slotsEl.innerHTML = nodes
+      .map((n) => {
+        const directUrl = n.slotUrl || `${window.location.origin}/${n.slot}`;
+        return `
+          <div class="file-item">
+            <div>
+              <strong><span class="slot-num">/${n.slot || '?'}</span> ${escapeHtml(n.nodeName)} ${n.isSelf ? '(Hub)' : ''}</strong>
+              <div class="proj-path"><code>${escapeHtml(directUrl)}</code></div>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-xs btn-primary" onclick="selectMachineSlot(${n.slot})">Mở /${n.slot}</button>
+              <button type="button" class="btn btn-xs btn-secondary" onclick="copyText('${escapeHtml(directUrl)}', 'Đã copy link ${escapeHtml(directUrl)}!')">📋 Copy</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="assignMachineSlot('${escapeHtml(n.nodeId)}', ${n.slot || 1})">🔢 Đổi số</button>
+            </div>
+          </div>`;
+      })
+      .join('');
+  }
+}
+
+// Login Gate Events
+document.getElementById('btn-toggle-login-pw')?.addEventListener('click', () => {
+  const inp = document.getElementById('login-password');
+  if (!inp) return;
+  inp.type = inp.type === 'password' ? 'text' : 'password';
+});
+
+document.getElementById('web-login-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const password = document.getElementById('login-password').value;
+  const deviceName = document.getElementById('login-device-name').value.trim();
+  const remember = document.getElementById('login-remember').checked;
+  const errEl = document.getElementById('login-error');
+  const btn = document.getElementById('btn-web-login');
+
+  errEl.classList.add('hidden');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password, deviceName, remember })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      errEl.textContent = data.error || 'Mật khẩu không đúng!';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    document.getElementById('login-password').value = '';
+    showWebShell({ authenticated: true, isLocal: false, authMethod: 'device' });
+    showToast(`✅ Đã đăng nhập (${data.device?.name || 'Thiết bị mới'})!`);
+  } catch (err) {
+    errEl.textContent = `Lỗi kết nối: ${err.message}`;
+    errEl.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('btn-web-logout')?.addEventListener('click', async () => {
+  if (!confirm('Đăng xuất và xóa ghi nhớ thiết bị hiện tại khỏi TunLink?')) return;
+  await fetch('/api/auth/logout', { method: 'POST' });
+  showWebLoginGate('Đã đăng xuất thiết bị này.');
+});
+
+// Trusted Devices Actions
+window.revokeTrustedDevice = async function (deviceId, name) {
+  if (!confirm(`Xóa quyền truy cập của thiết bị "${name}"?\nTrình duyệt này sẽ phải nhập lại mật khẩu mới vào được.`)) return;
+  const res = await fetch(`/api/auth/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(`🗑️ Đã xóa quyền truy cập của "${name}"!`);
+  lastSecurityFp = '';
+  fetchMesh();
+};
+
+window.renameTrustedDevice = async function (deviceId, currentName) {
+  const name = prompt('Đặt tên mới cho thiết bị này:', currentName);
+  if (!name || !name.trim() || name.trim() === currentName) return;
+  const res = await fetch('/api/auth/devices/rename', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId, name: name.trim() })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(`✅ Đã đổi tên thiết bị thành "${name.trim()}"`);
+  lastSecurityFp = '';
+  fetchMesh();
+};
+
+document.getElementById('btn-revoke-other-devices')?.addEventListener('click', async () => {
+  if (!confirm('Thu hồi quyền truy cập của TẤT CẢ thiết bị khác (chỉ giữ lại thiết bị hiện tại)?')) return;
+  const res = await fetch('/api/auth/devices/revoke-others', { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(`🧹 Đã xóa ${data.removedCount || 0} thiết bị khác!`);
+  lastSecurityFp = '';
+  fetchMesh();
+});
+
+// Change Web Password Form (requires old password!)
+document.getElementById('change-web-password-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const oldPassword = document.getElementById('input-old-web-pw').value;
+  const newPassword = document.getElementById('input-new-web-pw').value;
+  const confirmPassword = document.getElementById('input-confirm-web-pw').value;
+  const revokeOthers = document.getElementById('chk-revoke-on-pw-change').checked;
+
+  if (newPassword.length < 6) {
+    return showToast('❌ Mật khẩu mới phải có tối thiểu 6 ký tự.');
+  }
+  if (newPassword !== confirmPassword) {
+    return showToast('❌ Xác nhận mật khẩu mới không khớp!');
+  }
+
+  const btn = document.getElementById('btn-change-web-pw');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/auth/change-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ oldPassword, newPassword, revokeOthers })
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error}`);
+    document.getElementById('input-old-web-pw').value = '';
+    document.getElementById('input-new-web-pw').value = '';
+    document.getElementById('input-confirm-web-pw').value = '';
+    showToast(`🔐 Đổi mật khẩu thành công!${data.revokedCount ? ` (Đã đăng xuất ${data.revokedCount} thiết bị khác)` : ''}`);
+    lastSecurityFp = '';
+    fetchMesh();
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('btn-copy-init-pw')?.addEventListener('click', () => {
+  const pw = meshData?.webAuth?.initialPasswordHint;
+  if (!pw) return;
+  navigator.clipboard.writeText(pw);
+  showToast('📋 Đã copy mật khẩu khởi tạo!');
+});
+
+window.assignMachineSlot = async function (nodeId, currentSlot) {
+  const raw = prompt('Nhập số đường dẫn muốn gán cho máy này (1 - 99, vd: 1, 2, 3):', String(currentSlot || 1));
+  if (!raw) return;
+  const slot = Number(raw.trim());
+  if (!Number.isInteger(slot) || slot < 1 || slot > 99) {
+    return showToast('❌ Vui lòng nhập số nguyên từ 1 đến 99.');
+  }
+  const res = await fetch('/api/slots/assign', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nodeId, slot })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(`✅ Đã gán máy vào đường dẫn /${slot}!`);
+  lastSecurityFp = '';
+  fetchMesh();
+};
+
+// Mobile Bottom Nav Switching
+document.querySelectorAll('.mob-nav-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const view = btn.dataset.mobView;
+    document.querySelectorAll('.mob-nav-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    if (view === 'fleet') {
+      document.body.classList.remove('mob-view-workspace');
+      document.body.classList.add('mob-view-fleet');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      switchWorkspaceTab(view);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  });
+});
+
+document.getElementById('brand-home-link')?.addEventListener('click', (e) => {
+  e.preventDefault();
+  selectMachineSlot(null);
+  if (window.innerWidth <= 820) {
+    document.body.classList.remove('mob-view-workspace');
+    document.body.classList.add('mob-view-fleet');
+    document.querySelectorAll('.mob-nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.mobView === 'fleet'));
+  }
+});
+
+window.addEventListener('popstate', () => {
+  const parsed = parseInitialSlotFromUrl();
+  selectMachineSlot(parsed.slot, false);
+});
+
+// Mobile Agent QR / Link Invite Modal
+let currentMobileJoinUri = '';
+async function generateMobileQrInvite() {
+  const svgBox = document.getElementById('mobile-qr-svg');
+  const uriEl = document.getElementById('mobile-qr-uri');
+  const metaEl = document.getElementById('mobile-qr-meta');
+  const apkBox = document.getElementById('mobile-apk-box');
+  const apkLink = document.getElementById('mobile-apk-link');
+  const multiUse = Boolean(document.getElementById('chk-mobile-qr-multi')?.checked);
+  if (svgBox) svgBox.innerHTML = 'Đang tạo mã QR...';
+  try {
+    const res = await fetch('/api/pair/invite-create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ttlMinutes: 30, multiUse, maxUses: multiUse ? 25 : 1 })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Không tạo được mã mời.');
+    currentMobileJoinUri = data.joinUri || '';
+    if (uriEl) uriEl.value = currentMobileJoinUri;
+    if (svgBox && window.TunLinkQR) {
+      svgBox.innerHTML = window.TunLinkQR.toSvg(currentMobileJoinUri, 220);
+    }
+    if (metaEl) {
+      const exp = new Date(data.invite.expiresAt).toLocaleTimeString('vi-VN');
+      metaEl.textContent = `Hết hạn lúc ${exp} • ${multiUse ? 'Tối đa 25 máy' : 'Dùng 1 lần'} • LAN: ${data.lanBase}${data.pubBase ? ` • Domain: ${data.pubBase}` : ''}`;
+    }
+    if (apkBox && apkLink) {
+      if (data.apkAvailable) {
+        apkBox.classList.remove('hidden');
+        apkLink.href = data.apkLanUrl || '/tunlink-agent.apk';
+        apkLink.textContent = data.apkLanUrl || '/tunlink-agent.apk';
+      } else {
+        apkBox.classList.add('hidden');
+      }
+    }
+  } catch (err) {
+    if (svgBox) svgBox.innerHTML = `<span style="color:#dc2626">${escapeHtml(err.message)}</span>`;
+  }
+}
+
+document.getElementById('btn-open-mobile-qr')?.addEventListener('click', () => {
+  document.getElementById('mobile-qr-modal')?.classList.remove('hidden');
+  generateMobileQrInvite();
+});
+document.getElementById('btn-mobile-qr-close')?.addEventListener('click', () => {
+  document.getElementById('mobile-qr-modal')?.classList.add('hidden');
+});
+document.getElementById('btn-mobile-qr-regen')?.addEventListener('click', generateMobileQrInvite);
+document.getElementById('chk-mobile-qr-multi')?.addEventListener('change', generateMobileQrInvite);
+document.getElementById('btn-mobile-qr-copy')?.addEventListener('click', () => {
+  if (!currentMobileJoinUri) return;
+  navigator.clipboard.writeText(currentMobileJoinUri);
+  showToast('📋 Đã copy Link kết nối TunLink Mobile!');
+});
+
+bootWebPortal();

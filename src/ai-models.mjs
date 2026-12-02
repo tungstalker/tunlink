@@ -9,6 +9,19 @@ const execFileAsync = promisify(execFile);
 let cachedClis = { at: 0, data: null };
 const pullProgress = new Map(); // modelName -> { model, status, percent, error, updatedAt }
 
+function getDynamicOllamaDirs() {
+  const dirs = [];
+  if (process.env.OLLAMA_HOME) dirs.push(process.env.OLLAMA_HOME);
+  if (process.env.OLLAMA_MODELS) {
+    // Support portable setups where Ollama sits next to OLLAMA_MODELS
+    dirs.push(path.join(path.dirname(process.env.OLLAMA_MODELS), 'Ollama'));
+  }
+  if (process.platform === 'win32') {
+    dirs.push(path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Ollama'));
+  }
+  return dirs.filter(Boolean);
+}
+
 export function getEnhancedEnv() {
   const env = { ...process.env };
   const sep = process.platform === 'win32' ? ';' : ':';
@@ -18,8 +31,7 @@ export function getEnhancedEnv() {
           path.join(os.homedir(), '.local', 'bin'),
           path.join(process.env.APPDATA || '', 'npm'),
           path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Antigravity', 'bin'),
-          path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Ollama'),
-          'D:\\NOD AI\\Ollama'
+          ...getDynamicOllamaDirs()
         ]
       : [
           path.join(os.homedir(), '.local', 'bin'),
@@ -289,10 +301,7 @@ export async function startLocalOllama(ollamaUrl) {
 
   const env = getEnhancedEnv();
   if (process.platform === 'win32') {
-    const candidates = [
-      'D:\\NOD AI\\Ollama\\ollama app.exe',
-      path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Ollama', 'ollama app.exe')
-    ];
+    const candidates = getDynamicOllamaDirs().map((d) => path.join(d, 'ollama app.exe'));
     const guiApp = candidates.find((p) => fs.existsSync(p));
     if (guiApp) {
       spawn(guiApp, [], { detached: true, stdio: 'ignore', env }).unref();

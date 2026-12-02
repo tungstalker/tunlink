@@ -4,10 +4,11 @@ import { computeNonceProof, verifySecret } from './pairing.mjs';
 import { normalizeEndpointUrl, isPrivateLanUrl } from './config.mjs';
 
 export class MeshDiscovery {
-  constructor(getConfig, getLocalBeacon, onConfigChanged) {
+  constructor(getConfig, getLocalBeacon, onConfigChanged, agentTunnel = null) {
     this.getConfig = getConfig;
     this.getLocalBeacon = getLocalBeacon;
     this.onConfigChanged = onConfigChanged;
+    this.agentTunnel = agentTunnel;
     this.discovered = new Map(); // nodeId -> { nodeId, nodeName, platform, arch, lanIp, httpPort, endpointUrl, publicUrl, lastSeen, source }
     this.trustedProfiles = new Map(); // nodeId -> { ...fullProfile, activeUrl, routeType, online, lastSync }
     this.unpairedStrikes = new Map(); // nodeId -> consecutive 401 UNPAIRED count
@@ -262,6 +263,45 @@ export class MeshDiscovery {
       }
 
       if (!synced) {
+        // Fallback: Check if peer is actively connected via Reverse WebSocket Agent Tunnel (e.g. Android on 4G/NAT!)
+        if (this.agentTunnel && this.agentTunnel.hasSession(peerId)) {
+          const wsProf = this.agentTunnel.getProfile(peerId) || {};
+          if (wsProf.nodeName && peer.nodeName !== wsProf.nodeName) {
+            peer.nodeName = wsProf.nodeName;
+            configDirty = true;
+          }
+          if (wsProf.platform && peer.platform !== wsProf.platform) {
+            peer.platform = wsProf.platform;
+            configDirty = true;
+          }
+          if (wsProf.lanIp && peer.lanIp !== wsProf.lanIp) {
+            peer.lanIp = wsProf.lanIp;
+            peer.lanUrl = `http://${wsProf.lanIp}:${wsProf.httpPort || peer.httpPort || 48788}`;
+            configDirty = true;
+          }
+          this.trustedProfiles.set(peerId, {
+            ...wsProf,
+            nodeId: peer.nodeId,
+            nodeName: wsProf.nodeName || peer.nodeName,
+            platform: wsProf.platform || peer.platform || 'android',
+            deviceType: wsProf.deviceType || 'mobile',
+            lanIp: wsProf.lanIp || peer.lanIp || '',
+            httpPort: wsProf.httpPort || peer.httpPort || 48788,
+            lanUrl: peer.lanUrl || '',
+            remoteUrl: peer.remoteUrl || '',
+            activeUrl: 'agent-ws://' + peerId,
+            routeType: 'agent-ws',
+            paired: true,
+            pairedAt: peer.pairedAt,
+            online: true,
+            lastSync: Date.now(),
+            source: 'mobile-tunnel'
+          });
+          synced = true;
+        }
+      }
+
+      if (!synced) {
         const prev = this.trustedProfiles.get(peerId);
         this.trustedProfiles.set(peerId, {
           ...(prev || {}),
@@ -370,6 +410,29 @@ export class MeshDiscovery {
       .map((id) => {
         const cached = this.trustedProfiles.get(id);
         const peer = cfg.trustedPeers[id];
+        if (cached && cached.online) return cached;
+        if (this.agentTunnel && this.agentTunnel.hasSession(id)) {
+          const wsProf = this.agentTunnel.getProfile(id) || {};
+          return {
+            ...(cached || {}),
+            ...wsProf,
+            nodeId: peer.nodeId,
+            nodeName: wsProf.nodeName || peer.nodeName,
+            platform: wsProf.platform || peer.platform || 'android',
+            deviceType: wsProf.deviceType || 'mobile',
+            lanIp: wsProf.lanIp || peer.lanIp || '',
+            httpPort: wsProf.httpPort || peer.httpPort || 48788,
+            lanUrl: peer.lanUrl || '',
+            remoteUrl: peer.remoteUrl || '',
+            activeUrl: 'agent-ws://' + id,
+            routeType: 'agent-ws',
+            paired: true,
+            pairedAt: peer.pairedAt,
+            online: true,
+            lastSync: Date.now(),
+            source: 'mobile-tunnel'
+          };
+        }
         if (cached) return cached;
         return {
           nodeId: peer.nodeId,

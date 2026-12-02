@@ -78,6 +78,7 @@ export class PairingManager {
     this.storePath = path.join(DATA_DIR, 'pairing.pending.json');
     this.outgoing = new Map();
     this.incoming = new Map();
+    this.invites = new Map(); // token -> { token, label, multiUse, maxUses, usedCount, createdAt, expiresAt }
     this.rateLimits = new Map();
     this.load();
   }
@@ -97,6 +98,11 @@ export class PairingManager {
           this.incoming.set(item.reqId, item);
         }
       }
+      for (const inv of raw.invites || []) {
+        if (inv?.token && (inv.expiresAt || 0) > now) {
+          this.invites.set(inv.token, inv);
+        }
+      }
     } catch {
       // ignore corrupted pending store
     }
@@ -110,7 +116,8 @@ export class PairingManager {
         JSON.stringify(
           {
             outgoing: Array.from(this.outgoing.values()),
-            incoming: Array.from(this.incoming.values())
+            incoming: Array.from(this.incoming.values()),
+            invites: Array.from(this.invites.values())
           },
           null,
           2
@@ -137,10 +144,80 @@ export class PairingManager {
         changed = true;
       }
     }
+    for (const [tok, inv] of this.invites.entries()) {
+      if (now > inv.expiresAt || (!inv.multiUse && inv.usedCount >= inv.maxUses)) {
+        this.invites.delete(tok);
+        changed = true;
+      }
+    }
     for (const [ip, rec] of this.rateLimits.entries()) {
       if (now > rec.resetAt) this.rateLimits.delete(ip);
     }
     if (changed) this.persist();
+  }
+
+  createInvite({ ttlMinutes = 15, multiUse = false, maxUses = 1, label = '' } = {}) {
+    this.prune();
+    const ttlMs = Math.max(1, Math.min(1440, Number(ttlMinutes) || 15)) * 60 * 1000;
+    const token = `inv_${crypto.randomBytes(16).toString('hex')}`;
+    const now = Date.now();
+    const record = {
+      token,
+      label: String(label || '').trim().slice(0, 60),
+      multiUse: Boolean(multiUse),
+      maxUses: multiUse ? Math.max(2, Math.min(100, Number(maxUses) || 25)) : 1,
+      usedCount: 0,
+      createdAt: now,
+      expiresAt: now + ttlMs
+    };
+    this.invites.set(token, record);
+    this.persist();
+    return record;
+  }
+
+  consumeInvite(rawToken) {
+    this.prune();
+    const tok = String(rawToken || '').trim();
+    if (!tok) return { ok: false, error: 'Thiếu mã mời kết nối.' };
+    const inv = this.invites.get(tok);
+    if (!inv) return { ok: false, error: 'Mã QR / Link kết nối không tồn tại hoặc đã hết hạn.' };
+    if (Date.now() > inv.expiresAt) {
+      this.invites.delete(tok);
+      this.persist();
+      return { ok: false, error: 'Mã QR / Link kết nối đã hết hạn.' };
+    }
+    if (inv.usedCount >= inv.maxUses) {
+      this.invites.delete(tok);
+      this.persist();
+      return { ok: false, error: 'Mã QR / Link kết nối đã đạt giới hạn lượt sử dụng.' };
+    }
+    inv.usedCount += 1;
+    if (!inv.multiUse && inv.usedCount >= inv.maxUses) {
+      this.invites.delete(tok);
+    }
+    this.persist();
+    return { ok: true, invite: inv };
+  }
+
+  listInvites() {
+    this.prune();
+    return Array.from(this.invites.values()).map((inv) => ({
+      token: inv.token,
+      label: inv.label,
+      multiUse: inv.multiUse,
+      maxUses: inv.maxUses,
+      usedCount: inv.usedCount,
+      createdAt: new Date(inv.createdAt).toISOString(),
+      expiresAt: new Date(inv.expiresAt).toISOString()
+    }));
+  }
+
+  revokeInvite(token) {
+    if (this.invites.delete(String(token || '').trim())) {
+      this.persist();
+      return true;
+    }
+    return false;
   }
 
   checkRateLimit(rawIp) {

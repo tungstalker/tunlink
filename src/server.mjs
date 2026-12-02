@@ -88,9 +88,19 @@ import {
   verifyHostProject
 } from './swarm.mjs';
 import { runIsolatedWorkerSubtask } from './executor.mjs';
+import { WebAuthManager, parseCookies } from './auth.mjs';
+import {
+  syncNodeSlots,
+  assignNodeSlot,
+  parseSlotRoute,
+  isAllowedGatewayApiPath,
+  proxyPeerSlotRequest
+} from './slots.mjs';
+import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-const APP_VERSION = '4.0.0';
+const APP_VERSION = '5.1.0';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
+const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -130,10 +140,35 @@ async function getLocalProfile() {
   };
 }
 
+const agentTunnel = new AgentTunnelManager({
+  getConfig: () => config,
+  onPeerUpdated: (nodeId, profile) => {
+    const peer = config.trustedPeers?.[nodeId];
+    if (peer) {
+      let dirty = false;
+      if (profile.nodeName && peer.nodeName !== profile.nodeName) {
+        peer.nodeName = profile.nodeName;
+        dirty = true;
+      }
+      if (profile.platform && peer.platform !== profile.platform) {
+        peer.platform = profile.platform;
+        dirty = true;
+      }
+      if (profile.lanIp && peer.lanIp !== profile.lanIp) {
+        peer.lanIp = profile.lanIp;
+        peer.lanUrl = `http://${profile.lanIp}:${profile.httpPort || peer.httpPort || 48788}`;
+        dirty = true;
+      }
+      if (dirty) saveConfig(config);
+    }
+  }
+});
+
 const discovery = new MeshDiscovery(
   () => config,
   getLocalBeacon,
-  () => saveConfig(config)
+  () => saveConfig(config),
+  agentTunnel
 );
 
 const bridge = new BridgeManager({
@@ -156,16 +191,20 @@ const swarm = new SwarmOrchestrator({
   peerAuthHeaders
 });
 
-function parseCookies(req) {
-  const out = {};
-  const raw = String(req.headers.cookie || '');
-  for (const part of raw.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx > 0) {
-      out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
-    }
+const webAuth = new WebAuthManager({
+  getConfig: () => config,
+  saveConfig
+});
+
+function getWebAuthContext(req, currentPath = '') {
+  const dev = webAuth.verifySessionCookie(req, currentPath);
+  if (dev) {
+    return { ok: true, isLocal: isLocalRequest(req), authMethod: 'device', device: dev, deviceId: dev.id };
   }
-  return out;
+  if (isLocalRequest(req)) {
+    return { ok: true, isLocal: true, authMethod: 'localhost', device: null, deviceId: null };
+  }
+  return { ok: false, isLocal: false, authMethod: null, device: null, deviceId: null };
 }
 
 function createMobileSessionToken() {
@@ -175,7 +214,7 @@ function createMobileSessionToken() {
 }
 
 function isMobileOrLocalAuthorized(req) {
-  if (isLocalRequest(req)) return true;
+  if (getWebAuthContext(req).ok) return true;
   const pinHeader = String(req.headers['x-tunlink-pin'] || '').trim();
   if (pinHeader && verifyPassword(pinHeader, config.mobilePin)) return true;
   const cookies = parseCookies(req);
@@ -192,6 +231,7 @@ const updater = new AutoUpdater({
   isBusy: () => busyState.busy,
   onBeforeRestart: async () => {
     discovery.stop();
+    agentTunnel.stop();
     updater.stop();
     bridge.stop();
     tunnel.stop();
@@ -390,6 +430,32 @@ function getPeerBaseUrl(node, peer) {
   return String(url || '').replace(/\/+$/, '');
 }
 
+async function peerFetch(resolved, apiPath, options = {}) {
+  const nodeId = resolved?.node?.nodeId || resolved?.peer?.nodeId;
+  const baseUrl = resolved?.baseUrl || '';
+  const hasWs = Boolean(nodeId && agentTunnel.hasSession(nodeId));
+  const useWsFirst = !baseUrl || baseUrl.startsWith('agent-ws://') || resolved?.node?.routeType === 'agent-ws';
+
+  if (useWsFirst && hasWs) {
+    return agentTunnel.fetchLike(nodeId, apiPath, options);
+  }
+  if (!baseUrl || baseUrl.startsWith('agent-ws://')) {
+    throw new Error('Máy đích hiện đang offline.');
+  }
+  const mergedHeaders = {
+    ...peerAuthHeaders(resolved.peer),
+    ...(options.headers || {})
+  };
+  try {
+    return await fetch(`${baseUrl}${apiPath}`, { ...options, headers: mergedHeaders });
+  } catch (err) {
+    if (hasWs) {
+      return agentTunnel.fetchLike(nodeId, apiPath, options);
+    }
+    throw err;
+  }
+}
+
 async function getLinkedNodes() {
   const local = await getLocalProfile();
   const trusted = discovery.getTrustedNodes().map((p) => ({ ...p, isSelf: false }));
@@ -505,11 +571,52 @@ async function handleRequest(req, res) {
   }
 
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  const pathname = url.pathname;
+  let pathname = url.pathname;
   const clientIp = getClientIp(req);
   const directRemoteIp = normalizeIp(req.socket?.remoteAddress || '');
 
   try {
+    // =========================================================
+    // 0. MULTI-MACHINE SLOT GATEWAY PROXY (/<slot>/api/... -> Machine #1, #2, #3...)
+    //    Lets external machines & apps connect via https://tunlink.yourdomain.com/1, /2, /3!
+    // =========================================================
+    const slotMatch = parseSlotRoute(pathname);
+    if (slotMatch && slotMatch.restPath.startsWith('/api/')) {
+      const { slotToNode } = syncNodeSlots(config, saveConfig);
+      const targetNodeId = slotToNode[slotMatch.slotStr];
+      if (!targetNodeId) {
+        return sendJson(res, 404, {
+          error: `Chưa có máy nào ở vị trí /${slotMatch.slot}.`,
+          slot: slotMatch.slot
+        });
+      }
+      if (!isAllowedGatewayApiPath(slotMatch.restPath)) {
+        return sendJson(res, 403, { error: 'Endpoint này không được phép chuyển tiếp qua cổng /slot.' });
+      }
+      if (targetNodeId === config.nodeId) {
+        // Slot points to THIS Hub machine: rewrite internally to /api/...
+        pathname = slotMatch.restPath;
+      } else {
+        const resolved = findLinkedTarget(targetNodeId, null);
+        if (!resolved || resolved.isSelf || !resolved.node?.online || !resolved.baseUrl) {
+          return sendJson(res, 503, {
+            error: `Máy #${slotMatch.slot} (${config.trustedPeers?.[targetNodeId]?.nodeName || targetNodeId}) hiện đang offline.`,
+            slot: slotMatch.slot,
+            nodeId: targetNodeId
+          });
+        }
+        await proxyPeerSlotRequest({
+          req,
+          res,
+          targetBaseUrl: resolved.baseUrl,
+          targetApiPath: slotMatch.restPath,
+          search: url.search || '',
+          clientIp
+        });
+        return;
+      }
+    }
+
     // =========================================================
     // 1. PUBLIC ENDPOINTS (Minimal info + Mutual Pairing Handshake)
     // =========================================================
@@ -784,6 +891,202 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, { ok: true });
     }
 
+    // 1-Touch QR / Deep-Link Mobile Agent Invite Redemption (Zero-typing pairing with 256-bit sharedSecret!)
+    if (req.method === 'POST' && pathname === '/api/pair/invite-redeem') {
+      const rate = pairing.checkRateLimit(clientIp);
+      if (!rate.allowed) {
+        return sendJson(res, 429, { error: `Thử sai quá nhiều lần. Vui lòng chờ ${rate.retrySec}s.` });
+      }
+      const body = await readJsonBody(req);
+      const {
+        token,
+        nodeId,
+        nodeName,
+        platform = 'android',
+        deviceType = 'mobile',
+        arch = 'arm64',
+        lanIp = '',
+        httpPort = 48788,
+        halfSecretA = '',
+        capabilities = []
+      } = body;
+
+      if (!token || !nodeId || !halfSecretA) {
+        return sendJson(res, 400, { error: 'Thiếu token, nodeId hoặc halfSecretA.' });
+      }
+      if (nodeId === config.nodeId) {
+        return sendJson(res, 400, { error: 'Không thể tự liên kết với chính mình.' });
+      }
+      const check = pairing.consumeInvite(token);
+      if (!check.ok) {
+        pairing.recordFailure(clientIp);
+        return sendJson(res, 401, { error: check.error });
+      }
+      pairing.clearFailures(clientIp);
+
+      const halfSecretB = crypto.randomBytes(32).toString('hex');
+      const sharedSecret = deriveSharedSecret(halfSecretA, halfSecretB, nodeId, config.nodeId);
+      const cameViaProxy = Boolean(req.headers['x-forwarded-for'] || req.headers['cf-connecting-ip'] || req.headers['cf-ray']);
+      const observedLanIp = lanIp || (!cameViaProxy && directRemoteIp && directRemoteIp !== '::1' ? directRemoteIp : '');
+      const peerLanUrl = observedLanIp ? `http://${observedLanIp}:${Number(httpPort) || 48788}` : '';
+
+      config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== nodeId);
+      config.trustedPeers[nodeId] = {
+        nodeId,
+        nodeName: String(nodeName || nodeId).trim().slice(0, 64),
+        lanIp: observedLanIp,
+        httpPort: Number(httpPort) || 48788,
+        lanUrl: peerLanUrl,
+        remoteUrl: '',
+        platform: String(platform || 'android'),
+        deviceType: String(deviceType || 'mobile'),
+        arch: String(arch || 'arm64'),
+        capabilities: Array.isArray(capabilities) ? capabilities : [],
+        sharedSecret,
+        pairedAt: new Date().toISOString()
+      };
+      saveConfig(config);
+      setTimeout(() => discovery.syncAll(), 800);
+
+      const hubLanUrl = `http://${getPrimaryLanIp()}:${config.httpPort}`;
+      const hubPublicUrl = tunnel.getActivePublicUrl();
+      return sendJson(res, 200, {
+        ok: true,
+        paired: true,
+        hubNodeId: config.nodeId,
+        hubNodeName: config.nodeName,
+        hubPlatform: os.platform(),
+        hubLanUrl,
+        hubPublicUrl,
+        halfSecretB,
+        wsPath: '/api/agent/ws'
+      });
+    }
+
+    // Serve built TunLink Mobile Android APK directly over LAN/WAN for easy QR sideloading!
+    if (req.method === 'GET' && (pathname === '/api/mobile/apk' || pathname === '/tunlink-agent.apk')) {
+      if (!fs.existsSync(MOBILE_APK_PATH)) {
+        return sendJson(res, 404, { error: 'Chưa có file tunlink-agent.apk. Hãy build bản Android trước.' });
+      }
+      const stat = fs.statSync(MOBILE_APK_PATH);
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.android.package-archive',
+        'Content-Length': stat.size,
+        'Content-Disposition': 'attachment; filename="tunlink-agent.apk"',
+        'Cache-Control': 'no-store'
+      });
+      return fs.createReadStream(MOBILE_APK_PATH).pipe(res);
+    }
+
+    // =========================================================
+    // 1A. WEB PORTAL PASSWORD AUTH & TRUSTED DEVICES (/api/auth/*)
+    // =========================================================
+    if (req.method === 'GET' && pathname === '/api/auth/session') {
+      const ctx = getWebAuthContext(req, pathname);
+      const { slotToNode } = syncNodeSlots(config, saveConfig);
+      return sendJson(res, 200, {
+        authenticated: ctx.ok,
+        isLocal: ctx.isLocal,
+        authMethod: ctx.authMethod,
+        currentDeviceId: ctx.deviceId,
+        currentDeviceName: ctx.device?.name || (ctx.isLocal ? 'Máy chủ cục bộ (localhost)' : null),
+        nodeName: config.nodeName,
+        publicUrl: tunnel.getActivePublicUrl(),
+        version: APP_VERSION,
+        isDefaultPassword: Boolean(config.webAuth?.isDefault),
+        slotCount: Object.keys(slotToNode).length
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/login') {
+      const rate = pairing.checkRateLimit(clientIp);
+      if (!rate.allowed) {
+        return sendJson(res, 429, { error: `Nhập sai mật khẩu quá nhiều lần. Vui lòng thử lại sau ${rate.retrySec} giây.` });
+      }
+      const body = await readJsonBody(req);
+      if (!webAuth.verifyWebPassword(body.password)) {
+        pairing.recordFailure(clientIp);
+        return sendJson(res, 401, { error: 'Mật khẩu truy cập không đúng!' });
+      }
+      pairing.clearFailures(clientIp);
+      const { cookieHeader, device } = webAuth.createTrustedDevice(req, {
+        deviceName: body.deviceName || '',
+        remember: body.remember !== false,
+        clientIp
+      });
+      return sendJson(
+        res,
+        200,
+        { ok: true, authenticated: true, device, nodeName: config.nodeName },
+        { 'Set-Cookie': cookieHeader }
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/logout') {
+      const ctx = getWebAuthContext(req, pathname);
+      if (ctx.deviceId) {
+        webAuth.revokeDevice(ctx.deviceId);
+      }
+      return sendJson(
+        res,
+        200,
+        { ok: true },
+        {
+          'Set-Cookie': [
+            webAuth.buildLogoutCookie(req),
+            'tunlink_mobile_sess=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0'
+          ]
+        }
+      );
+    }
+
+    if (pathname.startsWith('/api/auth/')) {
+      const ctx = getWebAuthContext(req, pathname);
+      if (!ctx.ok) {
+        return sendJson(res, 401, { error: 'Vui lòng đăng nhập mật khẩu TunLink.', code: 'AUTH_REQUIRED' });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/auth/devices') {
+        return sendJson(res, 200, {
+          devices: webAuth.listDevices(ctx.deviceId),
+          currentDeviceId: ctx.deviceId,
+          isDefaultPassword: Boolean(config.webAuth?.isDefault),
+          initialPasswordHint: ctx.isLocal ? webAuth.getInitialPasswordHint() : null
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/devices/rename') {
+        const body = await readJsonBody(req);
+        const result = webAuth.renameDevice(body.deviceId, body.name);
+        return sendJson(res, result.ok ? 200 : 400, result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/devices/revoke-others') {
+        const result = webAuth.revokeOtherDevices(ctx.deviceId);
+        return sendJson(res, 200, { ...result, devices: webAuth.listDevices(ctx.deviceId) });
+      }
+
+      if (req.method === 'DELETE' && pathname.startsWith('/api/auth/devices/')) {
+        const id = decodeURIComponent(pathname.slice('/api/auth/devices/'.length));
+        const result = webAuth.revokeDevice(id);
+        return sendJson(res, result.ok ? 200 : 404, { ...result, devices: webAuth.listDevices(ctx.deviceId) });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/change-password') {
+        const body = await readJsonBody(req);
+        const result = webAuth.changePassword({
+          oldPassword: body.oldPassword,
+          newPassword: body.newPassword,
+          revokeOthers: Boolean(body.revokeOthers),
+          keepDeviceId: ctx.deviceId
+        });
+        if (!result.ok) {
+          return sendJson(res, result.status || 400, { error: result.error });
+        }
+        return sendJson(res, 200, { ...result, devices: webAuth.listDevices(ctx.deviceId) });
+      }
+    }
+
     // =========================================================
     // 1B. MOBILE CHAT PWA AUTH & CHAT/SWARM ENDPOINTS (Phone + Desktop!)
     // =========================================================
@@ -917,9 +1220,10 @@ async function handleRequest(req, res) {
     }
 
     // =========================================================
-    // 2. LOCAL-ONLY DASHBOARD & ORCHESTRATOR ENDPOINTS
+    // 2. AUTHENTICATED WEB PORTAL & ORCHESTRATOR ENDPOINTS
+    //    (Localhost OR Password-Authenticated Trusted Device Browser/Phone!)
     // =========================================================
-    const localOnlyRoutes = new Set([
+    const webPortalRoutes = new Set([
       '/api/mesh/nodes',
       '/api/mesh/dispatch',
       '/api/mesh/files/upload',
@@ -934,6 +1238,13 @@ async function handleRequest(req, res) {
       '/api/pair/remove',
       '/api/pair/block',
       '/api/pair/unblock',
+      '/api/pair/invite-create',
+      '/api/pair/invites',
+      '/api/pair/invite-revoke',
+      '/api/mesh/mobile/state',
+      '/api/mesh/mobile/act',
+      '/api/mesh/mobile/apps',
+      '/api/mesh/mobile/notifications',
       '/api/config',
       '/api/projects',
       '/api/peers/probe',
@@ -976,28 +1287,64 @@ async function handleRequest(req, res) {
       '/api/ai-bus/ask',
       '/api/ai-bus/swarm',
       '/api/ai-bus/jobs',
-      '/api/ai-bus/messages'
+      '/api/ai-bus/messages',
+      '/api/slots',
+      '/api/slots/assign'
     ]);
 
     if (
-      localOnlyRoutes.has(pathname) ||
+      webPortalRoutes.has(pathname) ||
       pathname.startsWith('/api/projects/') ||
       pathname.startsWith('/api/files/download/') ||
       pathname.startsWith('/api/mesh/bridge/note/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
-      if (!isLocalRequest(req)) {
-        return sendJson(res, 403, { error: 'Endpoint chỉ dành cho bảng điều khiển cục bộ (localhost).' });
+      const webCtx = getWebAuthContext(req, pathname);
+      if (!webCtx.ok) {
+        return sendJson(res, 401, {
+          error: 'Vui lòng đăng nhập mật khẩu để truy cập TunLink.',
+          code: 'AUTH_REQUIRED'
+        });
       }
 
-      // Full cluster overview for local dashboard & NOD
+      // Slot assignment management (/1, /2, /3...)
+      if (req.method === 'GET' && pathname === '/api/slots') {
+        const { slotToNode, nodeToSlot } = syncNodeSlots(config, saveConfig);
+        return sendJson(res, 200, { slotToNode, nodeToSlot, basePublicUrl: tunnel.getActivePublicUrl() });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/slots/assign') {
+        const body = await readJsonBody(req);
+        const result = assignNodeSlot(config, saveConfig, { slot: body.slot, nodeId: body.nodeId });
+        return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      // Full cluster overview for Website Portal, Mobile & NOD
       if (req.method === 'GET' && pathname === '/api/mesh/nodes') {
-        const [nodes, aiHub, localRustDesk, localTailscale] = await Promise.all([
+        const [rawNodes, aiHub, localRustDesk, localTailscale] = await Promise.all([
           getLinkedNodes(),
           findBestAiHub(),
           detectRustDesk(config),
           detectTailscale()
         ]);
+        const { slotToNode, nodeToSlot } = syncNodeSlots(config, saveConfig);
+        const activePublicBase = tunnel.getActivePublicUrl();
+        const lanBase = `http://${getPrimaryLanIp()}:${config.httpPort}`;
+        const portalBase = activePublicBase || lanBase;
+
+        const nodes = rawNodes
+          .map((n) => {
+            const slot = nodeToSlot[n.nodeId] || null;
+            return {
+              ...n,
+              slot,
+              slotPath: slot ? `/${slot}` : '',
+              slotUrl: slot ? `${portalBase}/${slot}` : '',
+              slotLanUrl: slot ? `${lanBase}/${slot}` : ''
+            };
+          })
+          .sort((a, b) => (a.slot || 999) - (b.slot || 999));
+
         return sendJson(res, 200, {
           version: APP_VERSION,
           selfNodeId: config.nodeId,
@@ -1005,6 +1352,8 @@ async function handleRequest(req, res) {
           inboxDir: config.inboxDir,
           aiHub: aiHub ? { nodeId: aiHub.nodeId, nodeName: aiHub.nodeName, model: aiHub.model, isRemote: aiHub.isRemote } : null,
           nodes,
+          slots: slotToNode,
+          portalUrl: portalBase,
           discovered: discovery.getDiscoveredUnpaired(),
           pending: pairing.getPublicPending(),
           blockedPeers: config.blockedPeers || [],
@@ -1014,10 +1363,19 @@ async function handleRequest(req, res) {
           updater: updater.getState(),
           remote: tunnel.getState(),
           bridge: bridge.getState(),
+          webAuth: {
+            isLocal: webCtx.isLocal,
+            authMethod: webCtx.authMethod,
+            currentDeviceId: webCtx.deviceId,
+            currentDeviceName: webCtx.device?.name || (webCtx.isLocal ? 'Máy chủ cục bộ (localhost)' : ''),
+            isDefaultPassword: Boolean(config.webAuth?.isDefault),
+            initialPasswordHint: webCtx.isLocal ? webAuth.getInitialPasswordHint() : null,
+            devices: webAuth.listDevices(webCtx.deviceId)
+          },
           mobileChat: {
             pin: config.mobilePin,
-            lanUrl: `http://${getPrimaryLanIp()}:${config.httpPort}/chat`,
-            remoteUrl: tunnel.getActivePublicUrl() ? `${tunnel.getActivePublicUrl()}/chat` : '',
+            lanUrl: `${lanBase}/chat`,
+            remoteUrl: activePublicBase ? `${activePublicBase}/chat` : '',
             tailscaleUrl: localTailscale?.selfIp ? `http://${localTailscale.selfIp}:${config.httpPort}/chat` : ''
           },
           swarm: {
@@ -1051,17 +1409,21 @@ async function handleRequest(req, res) {
         if (typeof body.publicUrl === 'string') {
           config.publicUrl = body.publicUrl.trim() ? normalizeEndpointUrl(body.publicUrl.trim()) : '';
         }
-        if (typeof body.tunnelMode === 'string' && ['manual', 'named', 'quick'].includes(body.tunnelMode)) {
+        if (typeof body.tunnelMode === 'string' && ['manual', 'named', 'config', 'quick'].includes(body.tunnelMode)) {
           config.tunnelMode = body.tunnelMode;
         }
         if (typeof body.cfTunnelToken === 'string') {
           if (body.cfTunnelToken.trim() === '__CLEAR__') config.cfTunnelToken = '';
           else if (body.cfTunnelToken.trim()) config.cfTunnelToken = body.cfTunnelToken.trim();
         }
+        if (typeof body.cfTunnelName === 'string') config.cfTunnelName = body.cfTunnelName.trim();
+        if (typeof body.cfTunnelConfig === 'string') config.cfTunnelConfig = body.cfTunnelConfig.trim();
         saveConfig(config);
 
         if (config.tunnelMode === 'named' && config.cfTunnelToken) {
           await tunnel.startNamedTunnel(config.cfTunnelToken);
+        } else if (config.tunnelMode === 'config' && config.cfTunnelConfig && config.cfTunnelName) {
+          await tunnel.startConfigTunnel({ configPath: config.cfTunnelConfig, tunnelName: config.cfTunnelName });
         } else if (config.tunnelMode === 'quick') {
           await tunnel.startQuickTunnel();
         } else {
@@ -1126,8 +1488,8 @@ async function handleRequest(req, res) {
 
         let dashboardProtected = false;
         try {
-          const rootRes = await fetch(`${testUrl}/`, { redirect: 'manual' });
-          dashboardProtected = rootRes.status === 403;
+          const meshRes = await fetch(`${testUrl}/api/mesh/nodes`, { redirect: 'manual' });
+          dashboardProtected = meshRes.status === 401 || meshRes.status === 403;
         } catch {}
 
         return sendJson(res, 200, {
@@ -1524,10 +1886,8 @@ async function handleRequest(req, res) {
         if (resolved.isSelf) {
           return sendJson(res, 200, await getLiveTelemetry());
         }
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/control/telemetry`, {
-          headers: peerAuthHeaders(resolved.peer)
-        });
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/control/telemetry');
         return sendJson(res, remoteRes.status, await remoteRes.json());
       }
 
@@ -1539,10 +1899,8 @@ async function handleRequest(req, res) {
         if (resolved.isSelf) {
           return sendJson(res, 200, { processes: await getTopProcesses(15) });
         }
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/control/processes`, {
-          headers: peerAuthHeaders(resolved.peer)
-        });
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/control/processes');
         return sendJson(res, remoteRes.status, await remoteRes.json());
       }
 
@@ -1555,10 +1913,10 @@ async function handleRequest(req, res) {
           const result = await handleLocalControlAction(body);
           return sendJson(res, 200, result);
         }
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/control/exec`, {
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/control/exec', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body)
         });
         return sendJson(res, remoteRes.status, await remoteRes.json());
@@ -1584,10 +1942,10 @@ async function handleRequest(req, res) {
           return res.end(frame.buffer);
         }
 
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(
-          `${resolved.baseUrl}/api/remote/screen?quality=${encodeURIComponent(quality)}&maxWidth=${encodeURIComponent(maxWidth)}`,
-          { headers: peerAuthHeaders(resolved.peer) }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(
+          resolved,
+          `/api/remote/screen?quality=${encodeURIComponent(quality)}&maxWidth=${encodeURIComponent(maxWidth)}`
         );
         if (!remoteRes.ok) {
           let err = {};
@@ -1599,13 +1957,13 @@ async function handleRequest(req, res) {
           'Content-Type': 'image/jpeg',
           'Content-Length': buf.length,
           'Cache-Control': 'no-store',
-          'X-Screen-Width': remoteRes.headers.get('x-screen-width') || '1920',
-          'X-Screen-Height': remoteRes.headers.get('x-screen-height') || '1080'
+          'X-Screen-Width': remoteRes.headers.get('x-screen-width') || '1080',
+          'X-Screen-Height': remoteRes.headers.get('x-screen-height') || '2340'
         });
         return res.end(buf);
       }
 
-      // Live Remote Desktop Input (Mouse / Keyboard)
+      // Live Remote Desktop Input (Mouse / Keyboard / Android Touch & Keys)
       if (req.method === 'POST' && pathname === '/api/mesh/remote/input') {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
@@ -1613,12 +1971,109 @@ async function handleRequest(req, res) {
         if (resolved.isSelf) {
           return sendJson(res, 200, await sendRemoteInput(body));
         }
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/remote/input`, {
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/remote/input', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body)
         });
+        return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      // === 1-TOUCH QR / LINK INVITE MANAGEMENT (For Mobile Rust Agents!) ===
+      if (req.method === 'POST' && pathname === '/api/pair/invite-create') {
+        const body = await readJsonBody(req);
+        const inv = pairing.createInvite({
+          ttlMinutes: body.ttlMinutes || 20,
+          multiUse: Boolean(body.multiUse),
+          maxUses: body.maxUses || (body.multiUse ? 25 : 1),
+          label: body.label || 'Mobile Agent'
+        });
+        const lanBase = `http://${getPrimaryLanIp()}:${config.httpPort}`;
+        const tsInfo = await detectTailscale();
+        const tsBase = tsInfo.selfIp ? `http://${tsInfo.selfIp}:${config.httpPort}` : '';
+        const pubBase = tunnel.getActivePublicUrl() || '';
+        const q = new URLSearchParams();
+        q.set('v', '1');
+        q.set('hub', config.nodeId);
+        q.set('name', config.nodeName);
+        q.set('lan', lanBase);
+        if (tsBase) q.set('ts', tsBase);
+        if (pubBase) q.set('pub', pubBase);
+        q.set('tok', inv.token);
+        const joinUri = `tunlink://join?${q.toString()}`;
+        const apkLanUrl = `${lanBase}/tunlink-agent.apk`;
+        const apkPublicUrl = pubBase ? `${pubBase}/tunlink-agent.apk` : '';
+        return sendJson(res, 200, {
+          ok: true,
+          invite: {
+            token: inv.token,
+            multiUse: inv.multiUse,
+            maxUses: inv.maxUses,
+            usedCount: inv.usedCount,
+            expiresAt: new Date(inv.expiresAt).toISOString()
+          },
+          joinUri,
+          lanBase,
+          tsBase,
+          pubBase,
+          apkAvailable: fs.existsSync(MOBILE_APK_PATH),
+          apkLanUrl,
+          apkPublicUrl
+        });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/pair/invites') {
+        return sendJson(res, 200, {
+          invites: pairing.listInvites(),
+          apkAvailable: fs.existsSync(MOBILE_APK_PATH)
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/pair/invite-revoke') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, { ok: pairing.revokeInvite(body.token) });
+      }
+
+      // === MOBILE AGENT AI TOOL PROXIES (/api/mesh/mobile/*) ===
+      if (req.method === 'GET' && pathname === '/api/mesh/mobile/state') {
+        const nodeId = url.searchParams.get('nodeId') || '';
+        const screenshot = url.searchParams.get('screenshot') || '0';
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved || resolved.isSelf) return sendJson(res, 404, { error: 'Không tìm thấy thiết bị di động.' });
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Thiết bị di động đang offline.' });
+        const remoteRes = await peerFetch(resolved, `/api/mobile/state?screenshot=${encodeURIComponent(screenshot)}`);
+        return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/mobile/act') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || '', null);
+        if (!resolved || resolved.isSelf) return sendJson(res, 404, { error: 'Không tìm thấy thiết bị di động.' });
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Thiết bị di động đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/mobile/act', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      if (req.method === 'GET' && pathname === '/api/mesh/mobile/apps') {
+        const nodeId = url.searchParams.get('nodeId') || '';
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved || resolved.isSelf) return sendJson(res, 404, { error: 'Không tìm thấy thiết bị di động.' });
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Thiết bị di động đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/mobile/apps');
+        return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      if (req.method === 'GET' && pathname === '/api/mesh/mobile/notifications') {
+        const nodeId = url.searchParams.get('nodeId') || '';
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved || resolved.isSelf) return sendJson(res, 404, { error: 'Không tìm thấy thiết bị di động.' });
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Thiết bị di động đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/mobile/notifications');
         return sendJson(res, remoteRes.status, await remoteRes.json());
       }
 
@@ -1798,10 +2253,8 @@ async function handleRequest(req, res) {
         const resolved = findLinkedTarget(nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
         if (resolved.isSelf) return sendJson(res, 200, listDirectory(dirPath));
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/fs/list?path=${encodeURIComponent(dirPath)}`, {
-          headers: peerAuthHeaders(resolved.peer)
-        });
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, `/api/fs/list?path=${encodeURIComponent(dirPath)}`);
         return sendJson(res, remoteRes.status, await remoteRes.json());
       }
 
@@ -1811,10 +2264,8 @@ async function handleRequest(req, res) {
         const resolved = findLinkedTarget(nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
         if (resolved.isSelf) return sendJson(res, 200, readExplorerTextFile(filePath));
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/fs/read?path=${encodeURIComponent(filePath)}`, {
-          headers: peerAuthHeaders(resolved.peer)
-        });
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, `/api/fs/read?path=${encodeURIComponent(filePath)}`);
         return sendJson(res, remoteRes.status, await remoteRes.json());
       }
 
@@ -1823,10 +2274,10 @@ async function handleRequest(req, res) {
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
         if (resolved.isSelf) return sendJson(res, 200, writeExplorerTextFile(body.path, body.content));
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/fs/write`, {
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/fs/write', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ path: body.path, content: body.content })
         });
         return sendJson(res, remoteRes.status, await remoteRes.json());
@@ -1837,10 +2288,10 @@ async function handleRequest(req, res) {
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
         if (resolved.isSelf) return sendJson(res, 200, createExplorerDir(body.parentPath, body.name));
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/fs/mkdir`, {
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/fs/mkdir', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ parentPath: body.parentPath, name: body.name })
         });
         return sendJson(res, remoteRes.status, await remoteRes.json());
@@ -1851,10 +2302,10 @@ async function handleRequest(req, res) {
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
         if (resolved.isSelf) return sendJson(res, 200, renameExplorerEntry(body.oldPath, body.newName));
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/fs/rename`, {
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/fs/rename', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ oldPath: body.oldPath, newName: body.newName })
         });
         return sendJson(res, remoteRes.status, await remoteRes.json());
@@ -2201,10 +2652,10 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, projects: config.projects });
       }
 
-      // Probe a remote Domain or Manual IP (e.g., https://nitro5.ksna.site or 192.168.1.50)
+      // Probe a remote Domain or Manual IP (e.g., https://tunlink.yourdomain.com/2 or 192.168.1.50)
       if (req.method === 'POST' && pathname === '/api/peers/probe') {
         const body = await readJsonBody(req);
-        if (!body.url) return sendJson(res, 400, { error: 'Thiếu Domain hoặc IP máy đích (vd: pc.ksna.site hoặc 192.168.1.50)' });
+        if (!body.url) return sendJson(res, 400, { error: 'Thiếu Domain hoặc IP máy đích (vd: tunlink.yourdomain.com/2 hoặc 192.168.1.50)' });
         let cleanUrl;
         try {
           cleanUrl = normalizeEndpointUrl(body.url);
@@ -2246,13 +2697,13 @@ async function handleRequest(req, res) {
           return sendJson(res, localRes.status, data);
         }
 
-        const { node, peer, baseUrl } = resolved;
-        if (!node.online || !baseUrl) {
+        const { node } = resolved;
+        if (!node.online) {
           return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
         }
-        const remoteRes = await fetch(`${baseUrl}/api/task`, {
+        const remoteRes = await peerFetch(resolved, '/api/task', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(peer) },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ projectId, engine, instruction, continueLast })
         });
         const data = await remoteRes.json();
@@ -2809,54 +3260,58 @@ async function handleRequest(req, res) {
     }
 
     // =========================================================
-    // 4. MOBILE CHAT PWA STATIC ASSETS (/chat — PIN-Protected over LAN/Tailscale/Domain!)
+    // 4. WEB APPLICATION & SPA SLOT ROUTING (/, /1, /2, /3, /chat)
+    //    Static shell loads cleanly on Desktop & Mobile; ALL data & APIs require Password Login!
     // =========================================================
-    const mobilePublicAssets = new Map([
-      ['/chat', 'chat.html'],
-      ['/chat/', 'chat.html'],
-      ['/chat.html', 'chat.html'],
-      ['/chat.js', 'chat.js'],
-      ['/chat.css', 'chat.css'],
-      ['/manifest.json', 'manifest.json']
-    ]);
-    if (req.method === 'GET' && mobilePublicAssets.has(pathname)) {
-      const targetFile = path.join(PUBLIC_DIR, mobilePublicAssets.get(pathname));
-      if (fs.existsSync(targetFile)) {
-        const ext = path.extname(targetFile);
+    if (req.method === 'GET') {
+      const mobileShortcuts = new Map([
+        ['/chat', 'chat.html'],
+        ['/chat/', 'chat.html'],
+        ['/chat.html', 'chat.html'],
+        ['/chat.js', 'chat.js'],
+        ['/chat.css', 'chat.css'],
+        ['/manifest.json', 'manifest.json']
+      ]);
+      if (mobileShortcuts.has(pathname)) {
+        const targetFile = path.join(PUBLIC_DIR, mobileShortcuts.get(pathname));
+        if (fs.existsSync(targetFile)) {
+          const ext = path.extname(targetFile);
+          res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+          return fs.createReadStream(targetFile).pipe(res);
+        }
+      }
+
+      // Slot browser route: /1, /2, /3, /2/remote, /2/files, /2/ai, /2/chat
+      const browserSlot = parseSlotRoute(pathname);
+      if (browserSlot) {
+        const htmlFile = browserSlot.restPath === '/chat' || browserSlot.restPath === '/chat/'
+          ? path.join(PUBLIC_DIR, 'chat.html')
+          : path.join(PUBLIC_DIR, 'index.html');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        return fs.createReadStream(htmlFile).pipe(res);
+      }
+
+      // Static frontend assets (/ -> index.html, /style.css, /app.js, etc.)
+      const relAsset = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+      const candidatePath = path.resolve(PUBLIC_DIR, relAsset);
+      if (candidatePath.startsWith(PUBLIC_DIR) && fs.existsSync(candidatePath) && !fs.statSync(candidatePath).isDirectory()) {
+        const ext = path.extname(candidatePath);
         res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-        return fs.createReadStream(targetFile).pipe(res);
+        return fs.createReadStream(candidatePath).pipe(res);
       }
     }
 
-    // =========================================================
-    // 5. MAIN PC WEB DASHBOARD (Strictly localhost-only, proxy-proof!)
-    // =========================================================
-    if (!isLocalRequest(req)) {
-      const wantsHtml = String(req.headers.accept || '').includes('text/html');
-      if (wantsHtml) {
-        const safeName = String(config.nodeName || 'TunLink Node').replace(/[<>&"]/g, '');
-        res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8' });
-        return res.end(`<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>TunLink Remote Endpoint</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0f19;color:#e6edf7;font-family:system-ui,sans-serif;padding:20px}.box{max-width:520px;background:#121826;border:1px solid rgba(16,185,129,.35);border-radius:16px;padding:26px 28px;box-shadow:0 20px 50px rgba(0,0,0,.45)}h1{margin:0 0 10px;font-size:1.25rem;color:#6ee7b7}p{color:#94a3b8;line-height:1.6;font-size:.92rem;margin:8px 0}code{background:#182134;color:#93c5fd;padding:2px 7px;border-radius:6px}.btn{display:inline-block;margin-top:12px;background:#3b82f6;color:#fff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600}</style></head><body><div class="box"><h1>✅ TunLink Remote Endpoint đang hoạt động!</h1><p>Máy chủ: <strong>${safeName}</strong> • Phiên bản <code>v${APP_VERSION}</code></p><p>🔒 Dashboard quản trị PC được khóa cục bộ tại <code>localhost:48788</code>. Để giao việc cho cụm AI từ điện thoại (có bảo vệ mã PIN):</p><a class="btn" href="/chat">📱 Mở Mobile AI Chat (/chat)</a></div></body></html>`);
-      }
-      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-      return res.end('TunLink Remote Mesh Endpoint — Protected. Dashboard is only accessible via localhost (127.0.0.1). Open /chat for PIN-protected Mobile AI Chat.');
-    }
-
-    const filePath = pathname === '/' ? path.join(PUBLIC_DIR, 'index.html') : path.join(PUBLIC_DIR, pathname);
-    const resolved = path.resolve(filePath);
-    if (!resolved.startsWith(PUBLIC_DIR) || !fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      return res.end('Not Found');
-    }
-    const ext = path.extname(resolved);
-    res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-    fs.createReadStream(resolved).pipe(res);
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    return res.end('Not Found');
   } catch (err) {
     return sendJson(res, 500, { error: err.message || 'Internal server error' });
   }
 }
 
 const server = http.createServer(handleRequest);
+server.on('upgrade', (req, socket, head) => {
+  agentTunnel.handleUpgrade(req, socket, head);
+});
 
 server.listen(config.httpPort, '0.0.0.0', async () => {
   discovery.start();
@@ -2866,21 +3321,26 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
     updater.start();
   }
   const profile = await getLocalProfile();
+  const { slotToNode } = syncNodeSlots(config, saveConfig);
   const linkedCount = Object.keys(config.trustedPeers || {}).length;
+  const webHint = webAuth.getInitialPasswordHint();
   console.log('======================================================');
   console.log(`  TunLink v${APP_VERSION} đang chạy!`);
-  console.log(`  Tên máy    : ${profile.nodeName} (${profile.nodeId})`);
-  console.log(`  Dashboard  : http://localhost:${config.httpPort}`);
-  console.log(`  LAN URL    : http://${profile.lanIp}:${config.httpPort}`);
+  console.log(`  Tên máy     : ${profile.nodeName} (${profile.nodeId})`);
+  console.log(`  Dashboard   : http://localhost:${config.httpPort}`);
+  console.log(`  LAN Web App : http://${profile.lanIp}:${config.httpPort}`);
   if (profile.publicUrl) {
-    console.log(`  Remote URL : ${profile.publicUrl}`);
+    console.log(`  Domain Web  : ${profile.publicUrl}`);
+    console.log(`  Cổng máy    : ${Object.keys(slotToNode).map((s) => `${profile.publicUrl}/${s}`).join(' | ')}`);
   }
-  console.log(`  Mật khẩu   : ${config.pairPassword}  (dùng để máy khác ghép đôi)`);
-  console.log(`  Mobile Chat: http://${profile.lanIp}:${config.httpPort}/chat  (PIN: ${config.mobilePin})`);
-  console.log(`  Đã liên kết: ${linkedCount} máy`);
-  console.log(`  Auto-Update: ${config.autoUpdate !== false ? `Bật (mỗi ${config.autoUpdateIntervalMin || 10} phút)` : 'Tắt'}`);
-  console.log(`  Inbox File : ${config.inboxDir}`);
-  console.log(`  GPU / RAM  : ${profile.gpu.name} (${profile.gpu.vramGb} GB VRAM) • ${profile.ram.totalGb} GB RAM`);
-  console.log(`  Ollama     : ${profile.ollama.available ? profile.ollama.models.map((m) => m.name).join(', ') : 'Chưa chạy'}`);
+  if (webHint) {
+    console.log(`  Mật khẩu Web: ${webHint}  (đổi ngay trong tab Bảo mật!)`);
+  }
+  console.log(`  Mã ghép đôi : ${config.pairPassword}  (dùng để liên kết máy khác)`);
+  console.log(`  Đã liên kết : ${linkedCount} máy`);
+  console.log(`  Auto-Update : ${config.autoUpdate !== false ? `Bật (mỗi ${config.autoUpdateIntervalMin || 10} phút)` : 'Tắt'}`);
+  console.log(`  Inbox File  : ${config.inboxDir}`);
+  console.log(`  GPU / RAM   : ${profile.gpu.name} (${profile.gpu.vramGb} GB VRAM) • ${profile.ram.totalGb} GB RAM`);
+  console.log(`  Ollama      : ${profile.ollama.available ? profile.ollama.models.map((m) => m.name).join(', ') : 'Chưa chạy'}`);
   console.log('======================================================');
 });

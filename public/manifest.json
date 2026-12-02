@@ -1,9 +1,11 @@
 {
-  "name": "TunLink AI Swarm Chat",
-  "short_name": "TunLink AI",
-  "start_url": "/chat",
+  "name": "TunLink — Multi-PC & AI Swarm Portal",
+  "short_name": "TunLink",
+  "description": "Điều khiển máy tính từ xa, AI Swarm đa máy, chuyển model Local AI và chia sẻ file qua Website cá nhân",
+  "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#0b0f19",
-  "theme_color": "#0f172a",
-  "description": "Giao việc qua điện thoại cho mạng lưới đa máy Local AI, Antigravity, Claude & OpenCode"
+  "theme_color": "#0b0f19",
+  "orientation": "any"
 }

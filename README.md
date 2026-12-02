@@ -1,12 +1,21 @@
-# TunLink v4.0 — Mạng lưới Đa Máy & AI Swarm Orchestrator + Mobile Chat (/chat)
+# TunLink v5.0 — Cổng Website Đa Máy (`/1` `/2` `/3`) & AI Swarm + Mobile Web App
 
-**TunLink** là công cụ mã nguồn mở (thuần **Node.js**, **0 thư viện phụ thuộc ngoài**, không cần tài khoản đám mây) giúp kết nối nhiều máy tính **Windows & Ubuntu/Linux** trong cùng mạng LAN (hoặc qua Tailscale/VPN) thành một mạng làm việc thống nhất.
+**TunLink** là công cụ mã nguồn mở (thuần **Node.js**, **0 thư viện phụ thuộc ngoài**, không cần tài khoản đám mây bên thứ 3) giúp biến mạng lưới máy tính **Windows, Ubuntu/Linux & macOS** thành **một Website cá nhân duy nhất** (vd `https://tunlink.yourdomain.com`) truy cập mượt mà trên cả máy tính lẫn điện thoại!
 
 Ai thích cứ clone về dùng hoặc chỉnh sửa thoải mái theo giấy phép **MIT**!
 
 ---
 
 ## Tính năng nổi bật
+
+- **🌐 Website & Mobile Web App (PWA) bảo mật bằng Mật khẩu + Lưu thiết bị tin cậy**:
+  - Truy cập bằng domain cố định qua Cloudflare Tunnel (vd `https://tunlink.yourdomain.com`) trên điện thoại, máy tính bảng hay trình duyệt bất kỳ — giao diện tự động tối ưu Website & thanh điều hướng dưới cùng cho điện thoại (hỗ trợ *Add to Home Screen*).
+  - **Cổng đăng nhập Mật khẩu (`scrypt` hash)** bắt buộc khi vào từ bên ngoài; tích chọn **Ghi nhớ thiết bị** để lưu phiên cookie `HttpOnly; Secure` 1 năm — các lần sau mở trình duyệt vào thẳng không hỏi lại mật khẩu.
+  - **Quản lý & Xóa thiết bị từ xa**: xem danh sách mọi điện thoại/trình duyệt đang được phép vào, đổi tên thiết bị và bấm **🗑️ Xóa quyền** để thu hồi truy cập ngay lập tức (hoặc đăng xuất tất cả thiết bị khác).
+  - **Đổi mật khẩu an toàn**: yêu cầu nhập đúng mật khẩu hiện tại trước khi đặt mật khẩu mới.
+- **🔗 Đường dẫn nhanh cố định từng máy (`/1`, `/2`, `/3`...) + Cổng Reverse Proxy**:
+  - Mỗi máy liên kết tự động có đường dẫn cố định `https://domain/1`, `/2`, `/3`... (tùy chỉnh số thứ tự được).
+  - Mở `/2` trên điện thoại sẽ vào thẳng bảng điều khiển Máy #2 (Remote màn hình, File, Terminal, Model AI); đồng thời máy TunLink khác ở ngoài Internet có thể kết nối/ghép đôi trực tiếp với Máy #2 qua chính địa chỉ `domain/2`!
 
 - **Tự động phát hiện trong LAN (Zero-Config Discovery)**: Chỉ cần bật TunLink lên trên các máy trong cùng mạng LAN là tự thấy nhau trong ~3 giây (qua UDP `48787`), không cần copy file cấu hình thủ công. Hỗ trợ thêm IP thủ công cho Tailscale / khác mạng con.
 - **Bảo mật xác thực mật khẩu 2 chiều — Nhập 1 lần dùng mãi mãi**:
@@ -54,7 +63,7 @@ Ai thích cứ clone về dùng hoặc chỉnh sửa thoải mái theo giấy ph
   - Theo dõi CPU, RAM, GPU (nhiệt độ, % tải, VRAM), Pin laptop & Uptime theo thời gian thực.
   - Khóa màn hình, Sleep, Restart, Shutdown (kèm Hủy tắt), chỉnh âm lượng, đồng bộ Clipboard 2 chiều, mở URL web trên máy kia và xem/dừng tiến trình (Task Manager).
 - **Kết nối xuyên Internet & Tự gán Domain riêng (Wide-Area Mesh)**:
-  - Không bị giới hạn trong mạng LAN — có thể gán domain riêng của bạn (vd `https://pc.ksna.site`, `https://nitro5.mydomain.com`) qua **Cloudflare Tunnel**, **Nginx/Caddy**, hoặc **Quick Tunnel miễn phí 1-click** (`*.trycloudflare.com`).
+  - Không bị giới hạn trong mạng LAN — có thể gán domain riêng của bạn (vd `https://tunlink.yourdomain.com`, `https://pc2.yourdomain.com`) qua **Cloudflare Tunnel**, **Nginx/Caddy**, hoặc **Quick Tunnel miễn phí 1-click** (`*.trycloudflare.com`).
   - **Định tuyến thông minh 2 đường (LAN-first → Domain fallback)**: khi 2 máy ở cùng mạng LAN tự động đi qua LAN tốc độ Gigabit; khi mang laptop ra ngoài (quán cafe, văn phòng, 4G) tự động chuyển sang kết nối qua Domain HTTPS!
   - Hỗ trợ ghép đôi xuyên NAT ngay cả khi **chỉ 1 trong 2 máy** có domain công khai.
   - **Chống lộ Dashboard qua Reverse Proxy**: mọi request đi qua Cloudflare/Nginx/domain công khai đều bị chặn truy cập giao diện quản trị (`403 Forbidden`), chỉ máy đã liên kết có khóa tin cậy 256-bit mới gọi được API.

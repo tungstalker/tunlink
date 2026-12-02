@@ -1,5 +1,15 @@
-# Local machine secrets, trusted peer tokens, inbox files & task history
+# Local machine secrets, trusted peer tokens, web auth, devices, inbox & task history
 data/
+**/data/
+tunlink.config.json
+trusted.devices.json
+initial-web-password.txt
+*.pem
+*.key
+*.secret
+.env
+.env.*
+.cloudflared/
 node_modules/
 .DS_Store
 Thumbs.db

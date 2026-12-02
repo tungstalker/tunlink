@@ -44,17 +44,21 @@ export function normalizeEndpointUrl(raw, defaultPort = HTTP_PORT) {
   s = s.replace(/\/+$/, '');
   if (!/^https?:\/\//i.test(s)) {
     const isBareIpOrLocal =
-      /^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?$/i.test(s) ||
-      /^\[[0-9a-f:]+\](:\d+)?$/i.test(s);
+      /^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?(\/.*)?$/i.test(s) ||
+      /^\[[0-9a-f:]+\](:\d+)?(\/.*)?$/i.test(s);
     if (isBareIpOrLocal) {
-      s = `http://${s}`;
-      if (!/:\d+$/.test(s)) s = `${s}:${defaultPort}`;
+      const slashIdx = s.indexOf('/');
+      const hostPart = slashIdx >= 0 ? s.slice(0, slashIdx) : s;
+      const pathPart = slashIdx >= 0 ? s.slice(slashIdx) : '';
+      const hostWithPort = /:\d+$/.test(hostPart) ? hostPart : `${hostPart}:${defaultPort}`;
+      s = `http://${hostWithPort}${pathPart}`;
     } else {
       s = `https://${s}`;
     }
   }
   const parsed = new URL(s);
-  return parsed.origin;
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  return cleanPath && cleanPath !== '/' ? `${parsed.origin}${cleanPath}` : parsed.origin;
 }
 
 export function isPrivateLanUrl(urlStr) {
@@ -124,8 +128,14 @@ export function loadConfig() {
         changed = true;
       }
       if (typeof parsed.publicUrl !== 'string') { parsed.publicUrl = ''; changed = true; }
-      if (typeof parsed.tunnelMode !== 'string') { parsed.tunnelMode = 'manual'; changed = true; } // manual | named | quick
+      if (typeof parsed.tunnelMode !== 'string') { parsed.tunnelMode = 'manual'; changed = true; } // manual | named | config | quick
       if (typeof parsed.cfTunnelToken !== 'string') { parsed.cfTunnelToken = ''; changed = true; }
+      if (typeof parsed.cfTunnelName !== 'string') { parsed.cfTunnelName = ''; changed = true; }
+      if (typeof parsed.cfTunnelConfig !== 'string') { parsed.cfTunnelConfig = ''; changed = true; }
+      if (!parsed.nodeSlots || typeof parsed.nodeSlots !== 'object' || Array.isArray(parsed.nodeSlots)) {
+        parsed.nodeSlots = {};
+        changed = true;
+      }
       if ('meshKey' in parsed) { delete parsed.meshKey; changed = true; }
 
       // Migrate trustedPeers to include lanUrl / remoteUrl fields
@@ -175,6 +185,9 @@ export function loadConfig() {
     publicUrl: process.env.TUNLINK_PUBLIC_URL ? normalizeEndpointUrl(process.env.TUNLINK_PUBLIC_URL) : '',
     tunnelMode: 'manual',
     cfTunnelToken: '',
+    cfTunnelName: '',
+    cfTunnelConfig: '',
+    nodeSlots: {},
     projects: [],
     trustedPeers: {},
     blockedPeers: [],
