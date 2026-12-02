@@ -647,6 +647,7 @@ function renderAll() {
   renderWebPortalV5();
   renderAiPool();
   renderWatchdog();
+  renderAiMatrix(meshData.liveMatrix);
 }
 
 function updateProjectDropdown() {
@@ -4130,5 +4131,126 @@ window.healNodeAction = async (targetNodeId, action) => {
   }
   fetchMesh();
 };
+
+// =========================================================
+// LIVE AI ACTIVITY MATRIX & DATA-FLOW MAP
+// =========================================================
+let matrixFastTimer = null;
+
+function renderAiMatrix(mat) {
+  if (!mat) return;
+  const pill = document.getElementById('matrix-live-pill');
+  const nodesEl = document.getElementById('ai-matrix-nodes');
+  const flowsEl = document.getElementById('ai-matrix-flows');
+  const countEl = document.getElementById('matrix-flow-count');
+
+  if (pill) {
+    pill.textContent = mat.summary || '🟢 Cụm sẵn sàng';
+    pill.className = `pill ${mat.activeCount > 0 ? 'pill-busy' : 'pill-ok'}`;
+  }
+
+  if (nodesEl) {
+    const list = mat.nodes || [];
+    if (list.length === 0) {
+      nodesEl.innerHTML = '<p class="muted small-text">Chưa có máy nào trong mạng.</p>';
+    } else {
+      nodesEl.innerHTML = list.map((n) => {
+        const stLabel =
+          n.state === 'running'
+            ? '<span class="pill pill-busy">⚡ Đang chạy</span>'
+            : (n.state === 'error'
+              ? '<span class="pill pill-err">⚠️ Lỗi</span>'
+              : (n.state === 'offline'
+                ? '<span class="pill pill-off">Offline</span>'
+                : '<span class="pill pill-ok">🟢 Sẵn sàng</span>'));
+        const hwStr = n.deviceType === 'cloud'
+          ? '0% RAM/GPU máy'
+          : (n.deviceType === 'mobile'
+            ? 'Android Agent'
+            : `${n.vramGb ? `${n.vramGb}GB VRAM` : `${n.ramGb || 0}GB RAM`}`);
+        const cliStr = (n.clis || []).length > 0 ? `CLIs: ${n.clis.slice(0, 4).join(', ')}` : '';
+        return `
+          <div class="matrix-node state-${escapeHtml(n.state)} color-${escapeHtml(n.actionColor || 'blue')}">
+            <div class="matrix-node-top">
+              <div class="matrix-node-id">
+                <span class="matrix-node-icon">${escapeHtml(n.icon || '💻')}</span>
+                <div style="min-width:0;">
+                  <div class="matrix-node-name">${escapeHtml(n.nodeName)}${n.isSelf ? ' ★' : ''}</div>
+                  <div class="muted" style="font-size:0.71rem;">${escapeHtml(n.activeEngine || 'idle')}</div>
+                </div>
+              </div>
+              ${stLabel}
+            </div>
+            <div class="matrix-model-tag" title="${escapeHtml(n.activeModel || '')}">🧠 ${escapeHtml(n.activeModel || 'Sẵn sàng')}</div>
+            <div class="matrix-action-box">
+              <div class="matrix-action-label">${escapeHtml(n.actionIcon || '💤')} <span>${escapeHtml(n.actionLabel || 'Đang rảnh')}</span></div>
+              ${n.detail ? `<div class="matrix-action-detail" title="${escapeHtml(n.detail)}">${escapeHtml(n.detail)}</div>` : ''}
+            </div>
+            <div class="matrix-node-foot">
+              <span>${escapeHtml(hwStr)}</span>
+              <span>${escapeHtml(cliStr)}</span>
+            </div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  const flows = mat.flows || [];
+  if (countEl) {
+    countEl.textContent = `${mat.activeCount || 0} đang chạy • ${flows.length} gần nhất`;
+  }
+  if (flowsEl) {
+    if (flows.length === 0) {
+      flowsEl.innerHTML = '<p class="muted small-text">Chưa có luồng hoạt động nào. Khi anh giao lệnh cho AI, toàn bộ đường đi dữ liệu (lấy file, gọi API, chạy model, gửi patch...) sẽ hiện trực tiếp tại đây!</p>';
+    } else {
+      flowsEl.innerHTML = flows.slice(0, 14).map((f) => {
+        const cls = f.status === 'running' ? 'is-running' : (f.status === 'error' ? 'is-error' : 'is-done');
+        const durSec = ((f.liveDurationMs || f.durationMs || 0) / 1000).toFixed(1);
+        const stBadge = f.status === 'running'
+          ? `<span class="pill pill-busy">⏳ ${durSec}s</span>`
+          : (f.status === 'error'
+            ? `<span class="pill pill-err">❌ ${durSec}s</span>`
+            : `<span class="pill pill-ok">✅ ${durSec}s</span>`);
+        const sameNode = f.fromNodeId && f.fromNodeId === f.toNodeId;
+        return `
+          <div class="matrix-flow-row ${cls}">
+            <div class="matrix-flow-endpoint" title="${escapeHtml(f.fromNodeName)}">🔹 ${escapeHtml(f.fromNodeName)}</div>
+            <div class="matrix-flow-beam">
+              <div class="matrix-flow-badge">${escapeHtml(f.icon || '⚡')} ${escapeHtml(f.actionLabel)}${f.model ? ` • <code>${escapeHtml(f.model)}</code>` : ''}</div>
+              <div class="matrix-flow-line"></div>
+              ${f.detail ? `<div class="matrix-flow-sub" title="${escapeHtml(f.detail)}">${escapeHtml(f.detail)}</div>` : ''}
+            </div>
+            <div class="matrix-flow-endpoint" style="text-align:right;" title="${escapeHtml(f.toNodeName)}">${sameNode ? '📍 Tại chỗ' : `▶ ${escapeHtml(f.toNodeName)}`}</div>
+            <div>${stBadge}</div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  // Adaptive fast polling (1.5s) while any AI flow is actively running!
+  if (mat.activeCount > 0 && !matrixFastTimer) {
+    matrixFastTimer = setInterval(async () => {
+      try {
+        const res = await fetch('/api/matrix');
+        if (!res.ok) return;
+        const fresh = await res.json();
+        renderAiMatrix(fresh);
+        if ((fresh.activeCount || 0) === 0 && matrixFastTimer) {
+          clearInterval(matrixFastTimer);
+          matrixFastTimer = null;
+        }
+      } catch {}
+    }, 1500);
+  }
+}
+
+document.getElementById('btn-matrix-clear')?.addEventListener('click', async () => {
+  const res = await fetch('/api/matrix/clear', { method: 'POST' });
+  if (res.ok) {
+    const data = await res.json();
+    renderAiMatrix(data.liveMatrix);
+    showToast('🧹 Đã xoá lịch sử luồng cũ trên bản đồ ma trận.');
+  }
+});
 
 bootWebPortal();
