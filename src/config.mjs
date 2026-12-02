@@ -33,6 +33,39 @@ export function generateNodeId() {
   return `node-${crypto.randomBytes(4).toString('hex')}`;
 }
 
+export function normalizeEndpointUrl(raw, defaultPort = HTTP_PORT) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  s = s.replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(s)) {
+    const isBareIpOrLocal =
+      /^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?$/i.test(s) ||
+      /^\[[0-9a-f:]+\](:\d+)?$/i.test(s);
+    if (isBareIpOrLocal) {
+      s = `http://${s}`;
+      if (!/:\d+$/.test(s)) s = `${s}:${defaultPort}`;
+    } else {
+      s = `https://${s}`;
+    }
+  }
+  const parsed = new URL(s);
+  return parsed.origin;
+}
+
+export function isPrivateLanUrl(urlStr) {
+  try {
+    const { hostname } = new URL(urlStr);
+    if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') return true;
+    if (/^10\./.test(hostname)) return true;
+    if (/^192\.168\./.test(hostname)) return true;
+    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(hostname)) return true;
+    if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(hostname)) return true; // Tailscale CGNAT
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function ensureDataDir(config) {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -68,12 +101,27 @@ export function loadConfig() {
       if (!parsed.inboxDir) { parsed.inboxDir = defaultInbox; changed = true; }
       if (typeof parsed.autoUpdate !== 'boolean') { parsed.autoUpdate = true; changed = true; }
       if (!parsed.autoUpdateIntervalMin) { parsed.autoUpdateIntervalMin = 10; changed = true; }
+      if (typeof parsed.publicUrl !== 'string') { parsed.publicUrl = ''; changed = true; }
+      if (typeof parsed.tunnelMode !== 'string') { parsed.tunnelMode = 'manual'; changed = true; } // manual | named | quick
+      if (typeof parsed.cfTunnelToken !== 'string') { parsed.cfTunnelToken = ''; changed = true; }
       if ('meshKey' in parsed) { delete parsed.meshKey; changed = true; }
 
-      // Env overrides for multi-instance testing
+      // Migrate trustedPeers to include lanUrl / remoteUrl fields
+      for (const peer of Object.values(parsed.trustedPeers)) {
+        if (!peer.lanUrl && peer.lanIp) {
+          peer.lanUrl = `http://${peer.lanIp}:${peer.httpPort || 48788}`;
+          changed = true;
+        }
+        if (typeof peer.remoteUrl !== 'string') {
+          peer.remoteUrl = '';
+          changed = true;
+        }
+      }
+
       if (process.env.TUNLINK_PORT) parsed.httpPort = HTTP_PORT;
       if (process.env.TUNLINK_DISCOVERY_PORT) parsed.discoveryPort = DISCOVERY_PORT;
       if (process.env.TUNLINK_NODE_NAME) parsed.nodeName = process.env.TUNLINK_NODE_NAME;
+      if (process.env.TUNLINK_PUBLIC_URL) parsed.publicUrl = normalizeEndpointUrl(process.env.TUNLINK_PUBLIC_URL);
 
       ensureDataDir(parsed);
       if (changed) saveConfig(parsed);
@@ -94,6 +142,9 @@ export function loadConfig() {
     inboxDir: defaultInbox,
     autoUpdate: true,
     autoUpdateIntervalMin: 10,
+    publicUrl: process.env.TUNLINK_PUBLIC_URL ? normalizeEndpointUrl(process.env.TUNLINK_PUBLIC_URL) : '',
+    tunnelMode: 'manual',
+    cfTunnelToken: '',
     projects: [],
     trustedPeers: {},
     blockedPeers: [],

@@ -1,14 +1,15 @@
 import dgram from 'node:dgram';
 import crypto from 'node:crypto';
 import { computeNonceProof, verifySecret } from './pairing.mjs';
+import { normalizeEndpointUrl, isPrivateLanUrl } from './config.mjs';
 
 export class MeshDiscovery {
   constructor(getConfig, getLocalBeacon, onConfigChanged) {
     this.getConfig = getConfig;
     this.getLocalBeacon = getLocalBeacon;
     this.onConfigChanged = onConfigChanged;
-    this.discovered = new Map(); // nodeId -> { nodeId, nodeName, platform, arch, lanIp, httpPort, lastSeen, source }
-    this.trustedProfiles = new Map(); // nodeId -> { ...fullProfile, online, lastSync }
+    this.discovered = new Map(); // nodeId -> { nodeId, nodeName, platform, arch, lanIp, httpPort, endpointUrl, publicUrl, lastSeen, source }
+    this.trustedProfiles = new Map(); // nodeId -> { ...fullProfile, activeUrl, routeType, online, lastSync }
     this.socket = null;
     this.broadcastTimer = null;
     this.pollTimer = null;
@@ -39,13 +40,17 @@ export class MeshDiscovery {
         if (this.isBlocked(packet.nodeId)) return;
 
         const peerIp = rinfo.address && rinfo.address !== '0.0.0.0' ? rinfo.address : packet.lanIp;
+        const port = Number(packet.httpPort) || 48788;
+        const lanUrl = `http://${peerIp}:${port}`;
         this.discovered.set(packet.nodeId, {
           nodeId: packet.nodeId,
           nodeName: packet.nodeName || packet.nodeId,
           platform: packet.platform || 'unknown',
           arch: packet.arch || '',
           lanIp: peerIp,
-          httpPort: Number(packet.httpPort) || 48788,
+          httpPort: port,
+          endpointUrl: lanUrl,
+          publicUrl: packet.publicUrl || '',
           lastSeen: Date.now(),
           source: 'lan-auto'
         });
@@ -64,7 +69,7 @@ export class MeshDiscovery {
     });
 
     this.broadcastTimer = setInterval(() => this.broadcastOnce(), 3000);
-    this.pollTimer = setInterval(() => this.syncAll(), 4000);
+    this.pollTimer = setInterval(() => this.syncAll(), 4500);
     this.pruneTimer = setInterval(() => this.pruneStale(), 5000);
     this.syncAll();
   }
@@ -90,12 +95,15 @@ export class MeshDiscovery {
     await Promise.all([this.pollTrustedPeers(), this.pollManualPeers()]);
   }
 
-  async probePeerProfile(ip, port, peer, selfNodeId) {
+  async probePeerProfile(baseUrl, peer, selfNodeId, timeoutMs = 3000) {
+    const cleanBase = String(baseUrl || '').replace(/\/+$/, '');
+    if (!cleanBase) return { status: 'offline' };
+
     const nonce = crypto.randomBytes(16).toString('hex');
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch(`http://${ip}:${port}/api/node/profile?nonce=${nonce}`, {
+      const res = await fetch(`${cleanBase}/api/node/profile?nonce=${nonce}`, {
         headers: {
           'X-TunLink-Node': selfNodeId,
           Authorization: `Bearer ${peer.sharedSecret}`
@@ -130,20 +138,32 @@ export class MeshDiscovery {
     for (const [peerId, peer] of Object.entries(trusted)) {
       if (this.isBlocked(peerId)) continue;
 
-      // Try known IP first; if LAN discovery advertises a different IP, try that as fallback
       const discovered = this.discovered.get(peerId);
-      const candidates = [{ ip: peer.lanIp, port: peer.httpPort }];
-      if (discovered && (discovered.lanIp !== peer.lanIp || discovered.httpPort !== peer.httpPort)) {
-        candidates.push({ ip: discovered.lanIp, port: discovered.httpPort });
-      }
+      const candidates = [];
+      const seen = new Set();
+
+      const addCand = (url, routeType, timeoutMs) => {
+        const clean = String(url || '').replace(/\/+$/, '');
+        if (!clean || seen.has(clean)) return;
+        seen.add(clean);
+        candidates.push({ url: clean, routeType, timeoutMs });
+      };
+
+      // Priority 1: Live LAN discovery URL (fastest, gigabit LAN)
+      if (discovered?.endpointUrl) addCand(discovered.endpointUrl, 'lan', 1600);
+      // Priority 2: Stored LAN URL
+      const storedLan = peer.lanUrl || (peer.lanIp ? `http://${peer.lanIp}:${peer.httpPort || 48788}` : '');
+      if (storedLan) addCand(storedLan, isPrivateLanUrl(storedLan) ? 'lan' : 'remote', 1800);
+      // Priority 3: Stored Remote Custom Domain / Tunnel URL (works over Internet!)
+      if (peer.remoteUrl) addCand(peer.remoteUrl, 'remote', 5000);
+      // Priority 4: Public URL advertised in LAN beacon (if any)
+      if (discovered?.publicUrl) addCand(discovered.publicUrl, 'remote', 5000);
 
       let synced = false;
       for (const cand of candidates) {
-        if (!cand.ip) continue;
-        const result = await this.probePeerProfile(cand.ip, cand.port, peer, cfg.nodeId);
+        const result = await this.probePeerProfile(cand.url, peer, cfg.nodeId, cand.timeoutMs);
 
         if (result.status === 'unpaired' && result.code === 'UNPAIRED') {
-          // Remote peer explicitly unpaired us while we were offline
           delete cfg.trustedPeers[peerId];
           this.trustedProfiles.delete(peerId);
           configDirty = true;
@@ -153,22 +173,52 @@ export class MeshDiscovery {
 
         if (result.status === 'ok' && result.profile) {
           const prof = result.profile;
-          if (peer.lanIp !== cand.ip || peer.httpPort !== cand.port || peer.nodeName !== prof.nodeName) {
-            peer.lanIp = cand.ip;
-            peer.httpPort = cand.port;
-            peer.nodeName = prof.nodeName || peer.nodeName;
-            peer.platform = prof.platform || peer.platform;
+          const profLanUrl = prof.lanIp ? `http://${prof.lanIp}:${prof.httpPort || 48788}` : '';
+          const profRemoteUrl = prof.publicUrl ? normalizeEndpointUrl(prof.publicUrl) : '';
+
+          if (cand.routeType === 'lan' && peer.lanUrl !== cand.url) {
+            peer.lanUrl = cand.url;
+            try {
+              const u = new URL(cand.url);
+              peer.lanIp = u.hostname;
+              peer.httpPort = Number(u.port) || 48788;
+            } catch {}
+            configDirty = true;
+          } else if (profLanUrl && !peer.lanUrl) {
+            peer.lanUrl = profLanUrl;
+            peer.lanIp = prof.lanIp;
+            peer.httpPort = prof.httpPort || 48788;
             configDirty = true;
           }
+
+          if (profRemoteUrl && peer.remoteUrl !== profRemoteUrl) {
+            peer.remoteUrl = profRemoteUrl;
+            configDirty = true;
+          } else if (cand.routeType === 'remote' && !peer.remoteUrl) {
+            peer.remoteUrl = cand.url;
+            configDirty = true;
+          }
+
+          if (prof.nodeName && peer.nodeName !== prof.nodeName) {
+            peer.nodeName = prof.nodeName;
+            configDirty = true;
+          }
+          if (prof.platform && peer.platform !== prof.platform) {
+            peer.platform = prof.platform;
+            configDirty = true;
+          }
+
           this.trustedProfiles.set(peerId, {
             ...prof,
-            lanIp: cand.ip,
-            httpPort: cand.port,
+            lanUrl: peer.lanUrl || profLanUrl,
+            remoteUrl: peer.remoteUrl || profRemoteUrl,
+            activeUrl: cand.url,
+            routeType: cand.routeType,
             paired: true,
             pairedAt: peer.pairedAt,
             online: true,
             lastSync: Date.now(),
-            source: discovered ? 'lan-paired' : 'paired'
+            source: cand.routeType === 'remote' ? 'internet-domain' : 'lan-paired'
           });
           synced = true;
           break;
@@ -182,8 +232,12 @@ export class MeshDiscovery {
           nodeId: peer.nodeId,
           nodeName: peer.nodeName,
           platform: peer.platform || prev?.platform || 'unknown',
-          lanIp: peer.lanIp,
-          httpPort: peer.httpPort,
+          lanIp: peer.lanIp || '',
+          httpPort: peer.httpPort || 48788,
+          lanUrl: peer.lanUrl || '',
+          remoteUrl: peer.remoteUrl || '',
+          activeUrl: peer.remoteUrl || peer.lanUrl || '',
+          routeType: 'offline',
           paired: true,
           pairedAt: peer.pairedAt,
           online: false,
@@ -196,7 +250,6 @@ export class MeshDiscovery {
       }
     }
 
-    // Remove profiles of peers no longer trusted
     for (const id of this.trustedProfiles.keys()) {
       if (!cfg.trustedPeers[id]) this.trustedProfiles.delete(id);
     }
@@ -208,27 +261,37 @@ export class MeshDiscovery {
 
   async probeManualUrl(rawUrl) {
     const cfg = this.getConfig();
-    const base = rawUrl.trim().replace(/\/+$/, '');
-    const parsed = new URL(base);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3000);
+    let cleanUrl;
     try {
-      const res = await fetch(`${base}/api/pair/info`, { signal: controller.signal });
+      cleanUrl = normalizeEndpointUrl(rawUrl);
+    } catch {
+      return null;
+    }
+    if (!cleanUrl) return null;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(`${cleanUrl}/api/pair/info`, { signal: controller.signal });
       clearTimeout(timer);
       if (!res.ok) return null;
       const info = await res.json();
       if (!info.nodeId || info.nodeId === cfg.nodeId) return null;
       if (this.isBlocked(info.nodeId)) return null;
 
+      const parsed = new URL(cleanUrl);
+      const isLan = isPrivateLanUrl(cleanUrl);
       const entry = {
         nodeId: info.nodeId,
         nodeName: info.nodeName || info.nodeId,
         platform: info.platform || 'unknown',
         arch: info.arch || '',
-        lanIp: parsed.hostname,
-        httpPort: Number(parsed.port) || info.httpPort || 48788,
+        lanIp: isLan ? parsed.hostname : (info.lanIp || ''),
+        httpPort: Number(parsed.port) || (parsed.protocol === 'https:' ? 443 : 48788),
+        endpointUrl: cleanUrl,
+        publicUrl: !isLan ? cleanUrl : (info.publicUrl || ''),
         lastSeen: Date.now(),
-        source: 'manual-ip'
+        source: isLan ? 'manual-ip' : 'remote-domain'
       };
       this.discovered.set(info.nodeId, entry);
       return entry;
@@ -248,7 +311,8 @@ export class MeshDiscovery {
   pruneStale() {
     const now = Date.now();
     for (const [id, peer] of this.discovered.entries()) {
-      if (now - peer.lastSeen > 18000 || this.isBlocked(id)) {
+      const ttl = peer.source === 'remote-domain' || peer.source === 'manual-ip' ? 45000 : 18000;
+      if (now - peer.lastSeen > ttl || this.isBlocked(id)) {
         this.discovered.delete(id);
       }
     }
@@ -273,8 +337,12 @@ export class MeshDiscovery {
           nodeId: peer.nodeId,
           nodeName: peer.nodeName,
           platform: peer.platform || 'unknown',
-          lanIp: peer.lanIp,
-          httpPort: peer.httpPort,
+          lanIp: peer.lanIp || '',
+          httpPort: peer.httpPort || 48788,
+          lanUrl: peer.lanUrl || '',
+          remoteUrl: peer.remoteUrl || '',
+          activeUrl: peer.remoteUrl || peer.lanUrl || '',
+          routeType: 'connecting',
           paired: true,
           pairedAt: peer.pairedAt,
           online: false,

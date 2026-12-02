@@ -126,6 +126,30 @@ body {
   border-color: rgba(59, 130, 246, 0.3);
   background: linear-gradient(180deg, rgba(59, 130, 246, 0.06), var(--panel));
 }
+.card-remote {
+  border-color: rgba(16, 185, 129, 0.28);
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.05), var(--panel));
+}
+.url-code {
+  font-size: 0.9rem !important;
+  letter-spacing: 0 !important;
+  word-break: break-all;
+}
+.guide-box {
+  background: #0d1320;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 0.78rem;
+  color: #cbd5e1;
+  line-height: 1.55;
+}
+.guide-box code {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.12);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
 .card-head {
   display: flex;
   justify-content: space-between;

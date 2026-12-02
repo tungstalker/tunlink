@@ -1,4 +1,4 @@
-# TunLink v2.1 — Cầu nối LAN Bảo mật 2 Chiều, Truyền File & Local AI Mesh
+# TunLink v2.2 — Mạng lưới kết nối đa máy LAN + Internet (Domain riêng), Truyền File & Local AI Mesh
 
 **TunLink** là công cụ mã nguồn mở (thuần **Node.js**, **0 thư viện phụ thuộc ngoài**, không cần tài khoản đám mây) giúp kết nối nhiều máy tính **Windows & Ubuntu/Linux** trong cùng mạng LAN (hoặc qua Tailscale/VPN) thành một mạng làm việc thống nhất.
 
@@ -22,6 +22,11 @@ Ai thích cứ clone về dùng hoặc chỉnh sửa thoải mái theo giấy ph
 - **Điều khiển từ xa & Dùng chung Local AI (Ollama)**:
   - Chạy lệnh Shell (toàn máy / thư mục Home hoặc trong dự án), chạy **Local AI Coding Agent** dùng chung GPU/Ollama mạnh nhất trong cụm, hoặc gọi **Antigravity CLI (`agy`)**.
   - Cung cấp sẵn API cục bộ (`http://127.0.0.1:48788`) để **NOD** hoặc AI Agent trên máy chính điều khiển và trao đổi file với máy phụ (ví dụ PC Windows điều khiển laptop Ubuntu).
+- **Kết nối xuyên Internet & Tự gán Domain riêng (Wide-Area Mesh)**:
+  - Không bị giới hạn trong mạng LAN — có thể gán domain riêng của bạn (vd `https://pc.ksna.site`, `https://nitro5.mydomain.com`) qua **Cloudflare Tunnel**, **Nginx/Caddy**, hoặc **Quick Tunnel miễn phí 1-click** (`*.trycloudflare.com`).
+  - **Định tuyến thông minh 2 đường (LAN-first → Domain fallback)**: khi 2 máy ở cùng mạng LAN tự động đi qua LAN tốc độ Gigabit; khi mang laptop ra ngoài (quán cafe, văn phòng, 4G) tự động chuyển sang kết nối qua Domain HTTPS!
+  - Hỗ trợ ghép đôi xuyên NAT ngay cả khi **chỉ 1 trong 2 máy** có domain công khai.
+  - **Chống lộ Dashboard qua Reverse Proxy**: mọi request đi qua Cloudflare/Nginx/domain công khai đều bị chặn truy cập giao diện quản trị (`403 Forbidden`), chỉ máy đã liên kết có khóa tin cậy 256-bit mới gọi được API.
 - **Tự động cập nhật từ GitHub (Auto-Update)**: TunLink tự kiểm tra bản mới trên GitHub mỗi 10 phút (và có nút **🔄 Kiểm tra cập nhật** ngay trên Dashboard). Khi có commit mới, TunLink tự `git pull --ff-only` và tự khởi động lại ngầm mà **không mất mật khẩu, khóa tin cậy hay dữ liệu trong `data/`** (nếu máy đang chạy tác vụ thì tự chờ chạy xong mới cập nhật).
 - **An toàn giao diện**: Web Dashboard chỉ cho phép truy cập từ `localhost` (`127.0.0.1`); mọi yêu cầu từ máy khác trong LAN đều phải xác thực bằng token của cặp máy đã ghép đôi.
 

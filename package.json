@@ -1,7 +1,7 @@
 {
   "name": "tunlink",
-  "version": "2.1.0",
-  "description": "TunLink — Mutual-Password Multi-PC LAN Bridge, File Transfer, Local AI Mesh & GitHub Auto-Update",
+  "version": "2.2.0",
+  "description": "TunLink — Wide-Area LAN + Custom Domain Mesh, Mutual-Password Auth, File Transfer & Local AI",
   "type": "module",
   "main": "src/launcher.mjs",
   "scripts": {

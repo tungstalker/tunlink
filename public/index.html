@@ -12,8 +12,8 @@
       <div class="brand">
         <div class="logo-dot"></div>
         <div>
-          <h1>TunLink <span id="badge-version" class="badge-ver">v2.1</span></h1>
-          <p class="subtitle">Cầu nối LAN bảo mật 2 chiều • Điều khiển máy từ xa, gửi file & dùng chung Local AI</p>
+          <h1>TunLink <span id="badge-version" class="badge-ver">v2.2</span></h1>
+          <p class="subtitle">Mạng lưới kết nối đa máy LAN + Internet (Domain riêng) • Điều khiển từ xa, truyền file & Local AI</p>
         </div>
       </div>
       <div class="top-actions">
@@ -198,6 +198,47 @@
           </details>
         </section>
 
+        <!-- Remote Domain & Internet Mesh Card -->
+        <section class="card card-remote">
+          <div class="card-head">
+            <h2>🌐 Remote từ xa & Domain riêng</h2>
+            <span id="remote-status-pill" class="pill pill-off">🏠 Chỉ LAN</span>
+          </div>
+          <p class="muted small-text">
+            Gán domain riêng (vd <code>pc.ksna.site</code>) để kết nối xuyên Internet khi khác mạng LAN. Tự ưu tiên <strong>LAN tốc độ cao</strong> khi chung mạng, tự chuyển sang <strong>Domain</strong> khi ra ngoài.
+          </p>
+
+          <div id="active-remote-box" class="key-box hidden">
+            <code id="active-remote-url" class="url-code">...</code>
+            <div class="btn-group">
+              <button type="button" id="btn-copy-remote" class="btn btn-xs">Copy</button>
+              <button type="button" id="btn-test-remote" class="btn btn-xs btn-secondary">🧪 Kiểm tra</button>
+            </div>
+          </div>
+
+          <form id="remote-config-form" class="mini-form">
+            <input id="input-public-url" type="text" placeholder="Domain riêng của máy này (vd: pc.ksna.site)" />
+            <input id="input-cf-token" type="password" placeholder="Cloudflare Tunnel Token (tùy chọn — để trống nếu tự cấu hình proxy)" />
+            <div class="btn-group">
+              <button type="submit" class="btn btn-primary btn-xs">💾 Lưu Domain</button>
+              <button type="button" id="btn-quick-tunnel" class="btn btn-accent btn-xs">🚀 Quick Tunnel miễn phí</button>
+              <button type="button" id="btn-stop-tunnel" class="btn btn-danger-xs hidden">⏹️ Dừng Tunnel</button>
+            </div>
+          </form>
+
+          <details class="mt-8">
+            <summary class="muted clickable">📖 Cách gán Domain riêng miễn phí (Cloudflare Tunnel / Nginx)</summary>
+            <div class="guide-box mt-8">
+              <strong>Cách 1 — Cloudflare Tunnel (Khuyên dùng, không cần mở port modem):</strong><br/>
+              1. Vào Cloudflare Zero Trust → <em>Networks → Tunnels → Create a tunnel</em>.<br/>
+              2. Copy <strong>Token</strong> dán vào ô trên + nhập domain (vd <code>pc.ksna.site</code>) → bấm <strong>Lưu Domain</strong>.<br/>
+              3. Trong tab <em>Public Hostname</em> của Cloudflare, trỏ <code>pc.ksna.site</code> → Service <code>http://127.0.0.1:48788</code>.<br/><br/>
+              <strong>Cách 2 — Nginx / Caddy Reverse Proxy:</strong><br/>
+              Trỏ <code>proxy_pass http://127.0.0.1:48788;</code> kèm header <code>X-Forwarded-For</code>. TunLink tự chặn truy cập Dashboard từ ngoài Internet (403) và chỉ cho phép các máy đã liên kết có khóa 256-bit kết nối.
+            </div>
+          </details>
+        </section>
+
         <!-- Linked / Trusted Machines -->
         <section class="card">
           <div class="card-head">
@@ -207,19 +248,19 @@
           <div id="nodes-list" class="nodes-list"></div>
         </section>
 
-        <!-- Discovered Unpaired LAN Machines -->
+        <!-- Discovered Unpaired LAN & Remote Machines -->
         <section class="card">
           <div class="card-head">
-            <h2>📡 Máy phát hiện trong LAN</h2>
-            <span class="muted">Tự quét mỗi 3s</span>
+            <h2>📡 Tìm & Kết nối máy mới (LAN / Domain)</h2>
+            <span class="muted">Tự quét LAN mỗi 3s</span>
           </div>
           <div id="discovered-list" class="nodes-list">
             <p class="muted">Đang quét các máy TunLink khác trong mạng LAN...</p>
           </div>
 
           <form id="peer-form" class="mini-form">
-            <input id="input-peer-url" type="text" placeholder="Tìm máy theo IP (vd: 192.168.1.50 hoặc IP Tailscale)" />
-            <button type="submit" class="btn btn-ghost">+ Quét IP thủ công</button>
+            <input id="input-peer-url" type="text" placeholder="Nhập Domain từ xa (vd: nitro5.ksna.site) hoặc IP LAN/Tailscale" />
+            <button type="submit" class="btn btn-secondary">+ Tìm máy theo Domain / IP</button>
           </form>
 
           <details id="blocked-details" class="mt-12 hidden">

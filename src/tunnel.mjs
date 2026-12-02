@@ -1,0 +1,216 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+let cachedCloudflared = null;
+
+export async function findCloudflared() {
+  if (cachedCloudflared) return cachedCloudflared;
+  const candidates = ['cloudflared'];
+  if (process.platform === 'win32') {
+    candidates.push(
+      'C:\\Program Files (x86)\\cloudflared\\cloudflared.exe',
+      'C:\\Program Files\\cloudflared\\cloudflared.exe',
+      path.join(process.env.LOCALAPPDATA || '', 'cloudflared', 'cloudflared.exe')
+    );
+  } else {
+    candidates.push('/usr/local/bin/cloudflared', '/usr/bin/cloudflared');
+  }
+
+  for (const bin of candidates) {
+    if (bin !== 'cloudflared' && !fs.existsSync(bin)) continue;
+    try {
+      await execFileAsync(bin, ['--version'], { timeout: 3000, windowsHide: true });
+      cachedCloudflared = bin;
+      return bin;
+    } catch {
+      // try next
+    }
+  }
+  return null;
+}
+
+export class TunnelManager {
+  constructor(getConfig) {
+    this.getConfig = getConfig;
+    this.proc = null;
+    this.mode = 'manual'; // manual | named | quick
+    this.status = 'idle'; // idle | starting | running | error
+    this.quickUrl = '';
+    this.lastError = null;
+    this.cloudflaredAvailable = false;
+  }
+
+  async init() {
+    const bin = await findCloudflared();
+    this.cloudflaredAvailable = Boolean(bin);
+    const cfg = this.getConfig();
+    if (cfg.tunnelMode === 'named' && cfg.cfTunnelToken && this.cloudflaredAvailable) {
+      await this.startNamedTunnel(cfg.cfTunnelToken);
+    } else if (cfg.tunnelMode === 'quick' && this.cloudflaredAvailable) {
+      await this.startQuickTunnel();
+    }
+  }
+
+  getActivePublicUrl() {
+    const cfg = this.getConfig();
+    if (this.mode === 'quick' && this.quickUrl) {
+      return this.quickUrl;
+    }
+    return cfg.publicUrl || '';
+  }
+
+  getState() {
+    const cfg = this.getConfig();
+    return {
+      cloudflaredAvailable: this.cloudflaredAvailable,
+      mode: this.mode,
+      configuredMode: cfg.tunnelMode || 'manual',
+      status: this.status,
+      publicUrl: cfg.publicUrl || '',
+      quickUrl: this.quickUrl || '',
+      activePublicUrl: this.getActivePublicUrl(),
+      hasCfToken: Boolean(cfg.cfTunnelToken),
+      lastError: this.lastError
+    };
+  }
+
+  stop() {
+    if (this.proc) {
+      try { this.proc.kill(); } catch {}
+      this.proc = null;
+    }
+    this.quickUrl = '';
+    this.status = 'idle';
+    this.mode = 'manual';
+  }
+
+  async startNamedTunnel(token) {
+    this.stop();
+    const bin = await findCloudflared();
+    this.cloudflaredAvailable = Boolean(bin);
+    if (!bin) {
+      this.status = 'error';
+      this.lastError = 'Chưa cài cloudflared trên máy này.';
+      return this.getState();
+    }
+    if (!token || !token.trim()) {
+      this.status = 'error';
+      this.lastError = 'Thiếu Cloudflare Tunnel Token.';
+      return this.getState();
+    }
+
+    this.mode = 'named';
+    this.status = 'starting';
+    this.lastError = null;
+
+    const child = spawn(bin, ['tunnel', '--no-autoupdate', 'run', '--token', token.trim()], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+    this.proc = child;
+
+    const onOutput = (chunk) => {
+      const text = chunk.toString('utf8');
+      if (/Registered tunnel connection/i.test(text) || /Connected/i.test(text)) {
+        this.status = 'running';
+        this.lastError = null;
+      }
+      if (/error|failed|invalid/i.test(text) && this.status !== 'running') {
+        this.lastError = text.trim().slice(-200);
+      }
+    };
+    child.stdout.on('data', onOutput);
+    child.stderr.on('data', onOutput);
+    child.on('exit', (code) => {
+      if (this.proc === child) {
+        this.proc = null;
+        if (code !== 0 && code !== null) {
+          this.status = 'error';
+          this.lastError = this.lastError || `cloudflared thoát với mã ${code}`;
+        } else {
+          this.status = 'idle';
+        }
+      }
+    });
+
+    // Wait briefly to catch immediate invalid token errors
+    await new Promise((r) => setTimeout(r, 1500));
+    if (this.proc === child && this.status === 'starting') {
+      this.status = 'running';
+    }
+    return this.getState();
+  }
+
+  async startQuickTunnel() {
+    this.stop();
+    const bin = await findCloudflared();
+    this.cloudflaredAvailable = Boolean(bin);
+    if (!bin) {
+      this.status = 'error';
+      this.lastError = 'Chưa cài cloudflared trên máy này. Tải miễn phí từ developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/';
+      return this.getState();
+    }
+
+    const cfg = this.getConfig();
+    const localTarget = `http://127.0.0.1:${cfg.httpPort || 48788}`;
+    this.mode = 'quick';
+    this.status = 'starting';
+    this.quickUrl = '';
+    this.lastError = null;
+
+    const child = spawn(bin, ['tunnel', '--no-autoupdate', '--url', localTarget], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+    this.proc = child;
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeout);
+          resolve(this.getState());
+        }
+      };
+
+      const timeout = setTimeout(() => {
+        if (!this.quickUrl) {
+          this.status = 'error';
+          this.lastError = 'Quá thời gian chờ tạo Cloudflare Quick Tunnel.';
+        }
+        done();
+      }, 15000);
+
+      const onOutput = (chunk) => {
+        const text = chunk.toString('utf8');
+        const match = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+        if (match) {
+          this.quickUrl = match[0];
+          this.status = 'running';
+          this.lastError = null;
+          done();
+        }
+      };
+
+      child.stdout.on('data', onOutput);
+      child.stderr.on('data', onOutput);
+      child.on('exit', (code) => {
+        if (this.proc === child) {
+          this.proc = null;
+          if (!this.quickUrl) {
+            this.status = 'error';
+            this.lastError = `cloudflared thoát sớm (code ${code})`;
+          } else {
+            this.status = 'idle';
+          }
+          done();
+        }
+      });
+    });
+  }
+}

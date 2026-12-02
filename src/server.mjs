@@ -12,7 +12,9 @@ import {
   saveHistory,
   loadFilesLog,
   saveFilesLog,
-  generatePairPassword
+  generatePairPassword,
+  normalizeEndpointUrl,
+  isPrivateLanUrl
 } from './config.mjs';
 import { getSystemProfile, getPrimaryLanIp } from './system.mjs';
 import { MeshDiscovery } from './discovery.mjs';
@@ -22,7 +24,8 @@ import {
   verifySecret,
   deriveSharedSecret,
   computeNonceProof,
-  normalizeIp
+  normalizeIp,
+  getClientIp
 } from './pairing.mjs';
 import { executeTaskLocally } from './executor.mjs';
 import {
@@ -33,8 +36,9 @@ import {
   sanitizeFileName
 } from './files.mjs';
 import { AutoUpdater } from './updater.mjs';
+import { TunnelManager } from './tunnel.mjs';
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -50,6 +54,7 @@ let history = loadHistory();
 let filesLog = loadFilesLog();
 const busyState = { busy: false, currentTask: null };
 const pairing = new PairingManager();
+const tunnel = new TunnelManager(() => config);
 
 function getLocalBeacon() {
   return {
@@ -58,12 +63,20 @@ function getLocalBeacon() {
     platform: os.platform(),
     arch: os.arch(),
     lanIp: getPrimaryLanIp(),
-    httpPort: config.httpPort
+    httpPort: config.httpPort,
+    publicUrl: tunnel.getActivePublicUrl()
   };
 }
 
 async function getLocalProfile() {
-  return getSystemProfile(config, busyState);
+  const base = await getSystemProfile(config, busyState);
+  const publicUrl = tunnel.getActivePublicUrl();
+  return {
+    ...base,
+    lanUrl: `http://${base.lanIp}:${base.httpPort}`,
+    publicUrl,
+    remoteUrl: publicUrl
+  };
 }
 
 const discovery = new MeshDiscovery(
@@ -78,12 +91,96 @@ const updater = new AutoUpdater({
   onBeforeRestart: async () => {
     discovery.stop();
     updater.stop();
+    tunnel.stop();
+    clearInterval(claimPoller);
     await new Promise((resolve) => {
       server.close(() => resolve());
       setTimeout(resolve, 1000);
     });
   }
 });
+
+// Poll outgoing NAT pairing requests so a machine behind NAT can complete pairing with a public-domain peer
+async function pollOutgoingClaims() {
+  const list = pairing.getAllOutgoing();
+  for (const outReq of list) {
+    if (!outReq.targetUrl) continue;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      const res = await fetch(`${outReq.targetUrl}/api/pair/claim`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reqId: outReq.reqId,
+          fromNodeId: config.nodeId,
+          halfSecretA: outReq.halfSecretA
+        }),
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (data.status === 'rejected') {
+        pairing.deleteOutgoing(outReq.reqId);
+        continue;
+      }
+      if (data.status !== 'approved' || !data.requesterPassword || !data.halfSecretB) continue;
+
+      if (!verifyPassword(data.requesterPassword, config.pairPassword)) {
+        // Inform remote peer that password entered for THIS machine was wrong
+        fetch(`${outReq.targetUrl}/api/pair/claim-error`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            reqId: outReq.reqId,
+            fromNodeId: config.nodeId,
+            halfSecretA: outReq.halfSecretA,
+            error: 'Mật khẩu của máy yêu cầu không đúng! Vui lòng nhập lại.'
+          })
+        }).catch(() => {});
+        continue;
+      }
+
+      const sharedSecret = deriveSharedSecret(outReq.halfSecretA, data.halfSecretB, config.nodeId, outReq.targetNodeId);
+      const proof = computeNonceProof(sharedSecret, outReq.reqId);
+
+      const finRes = await fetch(`${outReq.targetUrl}/api/pair/finalize`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reqId: outReq.reqId,
+          fromNodeId: config.nodeId,
+          proof
+        })
+      });
+      if (!finRes.ok) continue;
+
+      const isTargetLan = isPrivateLanUrl(outReq.targetUrl);
+      config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== outReq.targetNodeId);
+      config.trustedPeers[outReq.targetNodeId] = {
+        nodeId: outReq.targetNodeId,
+        nodeName: data.targetNodeName || outReq.targetNodeName,
+        lanIp: isTargetLan ? new URL(outReq.targetUrl).hostname : '',
+        httpPort: isTargetLan ? (Number(new URL(outReq.targetUrl).port) || 48788) : 443,
+        lanUrl: outReq.targetLanUrl || (isTargetLan ? outReq.targetUrl : ''),
+        remoteUrl: outReq.targetRemoteUrl || data.targetPublicUrl || (!isTargetLan ? outReq.targetUrl : ''),
+        platform: data.targetPlatform || 'unknown',
+        sharedSecret,
+        pairedAt: new Date().toISOString()
+      };
+      saveConfig(config);
+      pairing.deleteOutgoing(outReq.reqId);
+      discovery.syncAll();
+    } catch {
+      // transient network error, retry next tick
+    }
+  }
+}
+
+const claimPoller = setInterval(() => {
+  pollOutgoingClaims().catch(() => {});
+}, 2500);
 
 function sendJson(res, status, data, extraHeaders = {}) {
   const body = JSON.stringify(data, null, 2);
@@ -109,9 +206,34 @@ async function readJsonBody(req) {
   return raw ? JSON.parse(raw) : {};
 }
 
+// STRICT reverse-proxy-proof localhost check!
+// Requests arriving via Cloudflare Tunnel / Nginx / Caddy / Reverse Proxy have proxy headers or non-localhost Host
+// and will NEVER be treated as local dashboard requests even though socket.remoteAddress is 127.0.0.1!
 function isLocalRequest(req) {
   const remote = normalizeIp(req.socket?.remoteAddress || '');
-  return remote === '127.0.0.1' || remote === '::1';
+  if (remote !== '127.0.0.1' && remote !== '::1') return false;
+
+  const proxyHeaders = [
+    'x-forwarded-for',
+    'x-forwarded-host',
+    'x-forwarded-proto',
+    'x-real-ip',
+    'cf-connecting-ip',
+    'cf-ray',
+    'cf-visitor',
+    'forwarded',
+    'via'
+  ];
+  for (const h of proxyHeaders) {
+    if (req.headers[h]) return false;
+  }
+
+  const hostHeader = String(req.headers.host || '').toLowerCase();
+  const hostname = hostHeader.startsWith('[')
+    ? hostHeader.slice(0, hostHeader.indexOf(']') + 1)
+    : hostHeader.split(':')[0];
+
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
 }
 
 function isBlocked(nodeId) {
@@ -159,10 +281,15 @@ function peerAuthHeaders(peer) {
   };
 }
 
+function getPeerBaseUrl(node, peer) {
+  const url = node?.activeUrl || peer?.remoteUrl || peer?.lanUrl || (peer?.lanIp ? `http://${peer.lanIp}:${peer.httpPort || 48788}` : '');
+  return String(url || '').replace(/\/+$/, '');
+}
+
 async function getLinkedNodes() {
   const local = await getLocalProfile();
   const trusted = discovery.getTrustedNodes().map((p) => ({ ...p, isSelf: false }));
-  return [{ ...local, isSelf: true, online: true, paired: true, source: 'self' }, ...trusted];
+  return [{ ...local, isSelf: true, online: true, paired: true, routeType: 'self', source: 'self' }, ...trusted];
 }
 
 async function findBestAiHub() {
@@ -190,14 +317,15 @@ async function findBestAiHub() {
   }
 
   const peer = config.trustedPeers[best.nodeId];
-  if (!peer) return null;
+  const baseUrl = getPeerBaseUrl(best, peer);
+  if (!peer || !baseUrl) return null;
   return {
     nodeId: best.nodeId,
     nodeName: best.nodeName,
     isRemote: true,
     model: preferredModel,
-    chatUrl: `http://${best.lanIp}:${best.httpPort}/api/ai/api/chat`,
-    openaiUrl: `http://${best.lanIp}:${best.httpPort}/api/ai/v1/chat/completions`,
+    chatUrl: `${baseUrl}/api/ai/api/chat`,
+    openaiUrl: `${baseUrl}/api/ai/v1/chat/completions`,
     authHeaders: peerAuthHeaders(peer)
   };
 }
@@ -225,7 +353,7 @@ function findLinkedTarget(targetNodeId, projectId) {
     );
     if (found) {
       const peer = config.trustedPeers[found.nodeId];
-      return { isSelf: false, node: found, peer };
+      return { isSelf: false, node: found, peer, baseUrl: getPeerBaseUrl(found, peer) };
     }
     return null;
   }
@@ -238,7 +366,8 @@ function findLinkedTarget(targetNodeId, projectId) {
       (n.projects || []).some((p) => p.id === projectId || p.name.toLowerCase() === projectId.toLowerCase())
     );
     if (found) {
-      return { isSelf: false, node: found, peer: config.trustedPeers[found.nodeId] };
+      const peer = config.trustedPeers[found.nodeId];
+      return { isSelf: false, node: found, peer, baseUrl: getPeerBaseUrl(found, peer) };
     }
   }
 
@@ -257,7 +386,8 @@ async function handleRequest(req, res) {
 
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname;
-  const remoteIp = normalizeIp(req.socket?.remoteAddress || '');
+  const clientIp = getClientIp(req);
+  const directRemoteIp = normalizeIp(req.socket?.remoteAddress || '');
 
   try {
     // =========================================================
@@ -270,17 +400,26 @@ async function handleRequest(req, res) {
         status: 'ok',
         nodeId: config.nodeId,
         nodeName: config.nodeName,
-        platform: os.platform()
+        platform: os.platform(),
+        remoteReady: Boolean(tunnel.getActivePublicUrl())
       });
     }
 
     if (req.method === 'GET' && pathname === '/api/pair/info') {
-      return sendJson(res, 200, getLocalBeacon());
+      const b = getLocalBeacon();
+      return sendJson(res, 200, {
+        nodeId: b.nodeId,
+        nodeName: b.nodeName,
+        platform: b.platform,
+        arch: b.arch,
+        httpPort: b.httpPort,
+        publicUrl: b.publicUrl
+      });
     }
 
     // Step 1 (on Machine B): Receive pairing request from Machine A with B's password
     if (req.method === 'POST' && pathname === '/api/pair/request') {
-      const rate = pairing.checkRateLimit(remoteIp);
+      const rate = pairing.checkRateLimit(clientIp);
       if (!rate.allowed) {
         return sendJson(res, 429, {
           error: `Nhập sai quá nhiều lần. Vui lòng thử lại sau ${rate.retrySec} giây.`
@@ -288,7 +427,7 @@ async function handleRequest(req, res) {
       }
 
       const body = await readJsonBody(req);
-      const { reqId, fromNodeId, fromNodeName, fromPlatform, fromPort, targetPassword, halfSecretA } = body;
+      const { reqId, fromNodeId, fromNodeName, fromPlatform, fromPort, fromPublicUrl, fromLanUrl, targetPassword, halfSecretA } = body;
       if (!reqId || !fromNodeId || !targetPassword || !halfSecretA) {
         return sendJson(res, 400, { error: 'Thiếu dữ liệu yêu cầu kết nối.' });
       }
@@ -299,19 +438,26 @@ async function handleRequest(req, res) {
         return sendJson(res, 403, { error: 'Máy này đã bị chặn liên kết trên máy đích.' });
       }
       if (!verifyPassword(targetPassword, config.pairPassword)) {
-        pairing.recordFailure(remoteIp);
+        pairing.recordFailure(clientIp);
         return sendJson(res, 401, { error: 'Mật khẩu của máy đích không đúng!' });
       }
 
-      pairing.clearFailures(remoteIp);
-      const effectiveIp = remoteIp === '::1' ? '127.0.0.1' : (remoteIp || body.fromIp);
+      pairing.clearFailures(clientIp);
+      const cameViaProxy = Boolean(req.headers['x-forwarded-for'] || req.headers['cf-connecting-ip'] || req.headers['cf-ray']);
+      const observedLanUrl = !cameViaProxy && directRemoteIp && directRemoteIp !== '::1'
+        ? `http://${directRemoteIp}:${Number(fromPort) || 48788}`
+        : (fromLanUrl || '');
+      const cleanRemote = fromPublicUrl ? normalizeEndpointUrl(fromPublicUrl) : '';
+      const bestCallbackUrl = cleanRemote || observedLanUrl;
+
       pairing.addIncoming({
         reqId,
         fromNodeId,
         fromNodeName: fromNodeName || fromNodeId,
         fromPlatform: fromPlatform || 'unknown',
-        fromIp: effectiveIp,
-        fromPort: Number(fromPort) || 48788,
+        fromUrl: bestCallbackUrl,
+        fromLanUrl: observedLanUrl,
+        fromRemoteUrl: cleanRemote,
         halfSecretA
       });
 
@@ -320,13 +466,14 @@ async function handleRequest(req, res) {
         status: 'pending_peer_approval',
         targetNodeId: config.nodeId,
         targetNodeName: config.nodeName,
+        targetPublicUrl: tunnel.getActivePublicUrl(),
         message: `Mật khẩu đúng! Hãy sang máy "${config.nodeName}" nhập mật khẩu của máy bạn để hoàn tất liên kết.`
       });
     }
 
-    // Step 2 (on Machine A): Machine B sends A's password + halfSecretB to complete mutual trust
+    // Step 2 Direct (on Machine A): Machine B calls directly when A is reachable over LAN or A's Domain
     if (req.method === 'POST' && pathname === '/api/pair/complete') {
-      const rate = pairing.checkRateLimit(remoteIp);
+      const rate = pairing.checkRateLimit(clientIp);
       if (!rate.allowed) {
         return sendJson(res, 429, {
           error: `Nhập sai quá nhiều lần. Vui lòng thử lại sau ${rate.retrySec} giây.`
@@ -334,7 +481,7 @@ async function handleRequest(req, res) {
       }
 
       const body = await readJsonBody(req);
-      const { reqId, fromNodeId, fromNodeName, fromPlatform, fromPort, requesterPassword, halfSecretB } = body;
+      const { reqId, fromNodeId, fromNodeName, fromPlatform, fromPort, fromPublicUrl, requesterPassword, halfSecretB } = body;
       if (!reqId || !fromNodeId || !requesterPassword || !halfSecretB) {
         return sendJson(res, 400, { error: 'Thiếu dữ liệu xác nhận liên kết.' });
       }
@@ -344,21 +491,34 @@ async function handleRequest(req, res) {
         return sendJson(res, 404, { error: 'Yêu cầu liên kết không tồn tại hoặc đã hết hạn.' });
       }
       if (!verifyPassword(requesterPassword, config.pairPassword)) {
-        pairing.recordFailure(remoteIp);
+        pairing.recordFailure(clientIp);
         return sendJson(res, 401, { error: 'Mật khẩu của máy yêu cầu không đúng!' });
       }
 
-      pairing.clearFailures(remoteIp);
+      pairing.clearFailures(clientIp);
       const sharedSecret = deriveSharedSecret(pending.halfSecretA, halfSecretB, config.nodeId, fromNodeId);
-      const effectiveIp = pending.targetIp || (remoteIp === '::1' ? '127.0.0.1' : remoteIp);
+      const targetIsLan = isPrivateLanUrl(pending.targetUrl);
+      const cleanRemote = fromPublicUrl ? normalizeEndpointUrl(fromPublicUrl) : (pending.targetRemoteUrl || (!targetIsLan ? pending.targetUrl : ''));
+      const cleanLan = pending.targetLanUrl || (targetIsLan ? pending.targetUrl : '');
 
-      // Remove from blocked list if previously blocked
+      let lanIp = '';
+      let httpPort = Number(fromPort) || 48788;
+      if (cleanLan) {
+        try {
+          const u = new URL(cleanLan);
+          lanIp = u.hostname;
+          httpPort = Number(u.port) || 48788;
+        } catch {}
+      }
+
       config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== fromNodeId);
       config.trustedPeers[fromNodeId] = {
         nodeId: fromNodeId,
         nodeName: fromNodeName || pending.targetNodeName || fromNodeId,
-        lanIp: effectiveIp,
-        httpPort: Number(fromPort) || pending.targetPort || 48788,
+        lanIp,
+        httpPort,
+        lanUrl: cleanLan,
+        remoteUrl: cleanRemote,
         platform: fromPlatform || 'unknown',
         sharedSecret,
         pairedAt: new Date().toISOString()
@@ -371,11 +531,87 @@ async function handleRequest(req, res) {
         ok: true,
         paired: true,
         nodeId: config.nodeId,
-        nodeName: config.nodeName
+        nodeName: config.nodeName,
+        publicUrl: tunnel.getActivePublicUrl()
       });
     }
 
-    // Remote rejection notification (deletes matching outgoing request)
+    // Step 2 NAT Fallback (on Machine B): Machine A (behind NAT) polls to claim approval
+    if (req.method === 'POST' && pathname === '/api/pair/claim') {
+      const body = await readJsonBody(req);
+      const { reqId, fromNodeId, halfSecretA } = body;
+      const inc = pairing.getIncoming(reqId);
+      if (!inc || inc.fromNodeId !== fromNodeId || !verifySecret(halfSecretA, inc.halfSecretA)) {
+        return sendJson(res, 200, { status: 'not_found' });
+      }
+      if (!inc.approval) {
+        return sendJson(res, 200, { status: 'pending' });
+      }
+      return sendJson(res, 200, {
+        status: 'approved',
+        requesterPassword: inc.approval.requesterPassword,
+        halfSecretB: inc.approval.halfSecretB,
+        targetNodeId: config.nodeId,
+        targetNodeName: config.nodeName,
+        targetPlatform: os.platform(),
+        targetPublicUrl: tunnel.getActivePublicUrl()
+      });
+    }
+
+    // Step 2 NAT Fallback Error (on Machine B): Machine A reports wrong password entered on B
+    if (req.method === 'POST' && pathname === '/api/pair/claim-error') {
+      const body = await readJsonBody(req);
+      const inc = pairing.getIncoming(body.reqId);
+      if (inc && inc.fromNodeId === body.fromNodeId && verifySecret(body.halfSecretA, inc.halfSecretA)) {
+        inc.approval = null;
+        inc.lastError = body.error || 'Mật khẩu của máy yêu cầu không đúng!';
+      }
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // Step 2 NAT Fallback Finalize (on Machine B): Machine A proves it derived sharedSecret
+    if (req.method === 'POST' && pathname === '/api/pair/finalize') {
+      const body = await readJsonBody(req);
+      const { reqId, fromNodeId, proof } = body;
+      const inc = pairing.getIncoming(reqId);
+      if (!inc || !inc.approval || inc.fromNodeId !== fromNodeId) {
+        return sendJson(res, 404, { error: 'Yêu cầu xác nhận không hợp lệ.' });
+      }
+      const sharedSecret = deriveSharedSecret(inc.halfSecretA, inc.approval.halfSecretB, inc.fromNodeId, config.nodeId);
+      const expectedProof = computeNonceProof(sharedSecret, reqId);
+      if (!verifySecret(proof, expectedProof)) {
+        return sendJson(res, 401, { error: 'Xác thực khóa thất bại.' });
+      }
+
+      let lanIp = '';
+      let httpPort = 48788;
+      if (inc.fromLanUrl) {
+        try {
+          const u = new URL(inc.fromLanUrl);
+          lanIp = u.hostname;
+          httpPort = Number(u.port) || 48788;
+        } catch {}
+      }
+
+      config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== inc.fromNodeId);
+      config.trustedPeers[inc.fromNodeId] = {
+        nodeId: inc.fromNodeId,
+        nodeName: inc.fromNodeName,
+        lanIp,
+        httpPort,
+        lanUrl: inc.fromLanUrl || '',
+        remoteUrl: inc.fromRemoteUrl || '',
+        platform: inc.fromPlatform,
+        sharedSecret,
+        pairedAt: new Date().toISOString()
+      };
+      saveConfig(config);
+      pairing.deleteIncoming(reqId);
+      discovery.syncAll();
+      return sendJson(res, 200, { ok: true, paired: true });
+    }
+
+    // Remote rejection notification
     if (req.method === 'POST' && pathname === '/api/pair/reject-notify') {
       const body = await readJsonBody(req);
       const pending = pairing.getOutgoing(body.reqId);
@@ -406,7 +642,11 @@ async function handleRequest(req, res) {
       '/api/config',
       '/api/projects',
       '/api/peers/probe',
-      '/api/update/check'
+      '/api/peers/update-remote',
+      '/api/update/check',
+      '/api/remote/config',
+      '/api/remote/quick-tunnel',
+      '/api/remote/test'
     ]);
 
     if (
@@ -436,8 +676,93 @@ async function handleRequest(req, res) {
           inboxFiles: listInboxFiles(config),
           filesHistory: filesLog.slice(0, 40),
           history: history.slice(0, 30),
-          updater: updater.getState()
+          updater: updater.getState(),
+          remote: tunnel.getState()
         });
+      }
+
+      // Configure Custom Domain / Cloudflare Tunnel Token
+      if (req.method === 'POST' && pathname === '/api/remote/config') {
+        const body = await readJsonBody(req);
+        if (typeof body.publicUrl === 'string') {
+          config.publicUrl = body.publicUrl.trim() ? normalizeEndpointUrl(body.publicUrl.trim()) : '';
+        }
+        if (typeof body.tunnelMode === 'string' && ['manual', 'named', 'quick'].includes(body.tunnelMode)) {
+          config.tunnelMode = body.tunnelMode;
+        }
+        if (typeof body.cfTunnelToken === 'string') {
+          if (body.cfTunnelToken.trim() === '__CLEAR__') config.cfTunnelToken = '';
+          else if (body.cfTunnelToken.trim()) config.cfTunnelToken = body.cfTunnelToken.trim();
+        }
+        saveConfig(config);
+
+        if (config.tunnelMode === 'named' && config.cfTunnelToken) {
+          await tunnel.startNamedTunnel(config.cfTunnelToken);
+        } else if (config.tunnelMode === 'quick') {
+          await tunnel.startQuickTunnel();
+        } else {
+          tunnel.stop();
+        }
+        discovery.broadcastOnce();
+        return sendJson(res, 200, { ok: true, remote: tunnel.getState() });
+      }
+
+      // 1-Click Quick Tunnel start/stop
+      if (req.method === 'POST' && pathname === '/api/remote/quick-tunnel') {
+        const body = await readJsonBody(req);
+        if (body.action === 'stop') {
+          config.tunnelMode = 'manual';
+          saveConfig(config);
+          tunnel.stop();
+          return sendJson(res, 200, { ok: true, remote: tunnel.getState() });
+        }
+        const state = await tunnel.startQuickTunnel();
+        if (state.status === 'running') {
+          config.tunnelMode = 'quick';
+          saveConfig(config);
+          discovery.broadcastOnce();
+        }
+        return sendJson(res, 200, { ok: state.status === 'running', remote: state });
+      }
+
+      // Test public custom domain / tunnel reachability + verify Dashboard is protected (403)
+      if (req.method === 'POST' && pathname === '/api/remote/test') {
+        const body = await readJsonBody(req);
+        const targetRaw = body.url || tunnel.getActivePublicUrl();
+        if (!targetRaw) return sendJson(res, 400, { error: 'Chưa cấu hình Domain hoặc Tunnel.' });
+        const testUrl = normalizeEndpointUrl(targetRaw);
+
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 7000);
+        try {
+          const healthRes = await fetch(`${testUrl}/api/health`, { signal: controller.signal });
+          clearTimeout(timer);
+          if (!healthRes.ok) {
+            return sendJson(res, 502, { error: `Domain phản hồi mã HTTP ${healthRes.status}. Kiểm tra lại cấu hình proxy/tunnel.` });
+          }
+          const health = await healthRes.json();
+          if (health.nodeId !== config.nodeId) {
+            return sendJson(res, 400, { error: `Domain này đang trỏ tới máy khác (${health.nodeName || health.nodeId}), không phải máy này.` });
+          }
+
+          // Also verify Dashboard root is blocked externally (403)
+          let dashboardProtected = false;
+          try {
+            const rootRes = await fetch(`${testUrl}/`, { redirect: 'manual' });
+            dashboardProtected = rootRes.status === 403;
+          } catch {}
+
+          return sendJson(res, 200, {
+            ok: true,
+            url: testUrl,
+            nodeName: health.nodeName,
+            version: health.version,
+            dashboardProtected
+          });
+        } catch (err) {
+          clearTimeout(timer);
+          return sendJson(res, 502, { error: `Không truy cập được ${testUrl}: ${err.message}` });
+        }
       }
 
       // Check & apply GitHub auto-update immediately
@@ -466,43 +791,50 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, pairPassword: config.pairPassword });
       }
 
-      // Local UI initiates Step 1 pairing to another machine
+      // Local UI initiates Step 1 pairing to another machine (LAN IP OR Internet Custom Domain!)
       if (req.method === 'POST' && pathname === '/api/pair/initiate') {
         const body = await readJsonBody(req);
-        const { targetNodeId, targetNodeName, targetIp, targetPort = 48788, targetPassword } = body;
-        if (!targetIp || !targetPassword) {
-          return sendJson(res, 400, { error: 'Vui lòng nhập mật khẩu của máy đích.' });
+        const { targetNodeId, targetNodeName, targetUrl: rawTargetUrl, targetIp, targetPort = 48788, targetPassword } = body;
+        const targetUrl = rawTargetUrl
+          ? normalizeEndpointUrl(rawTargetUrl)
+          : (targetIp ? normalizeEndpointUrl(`${targetIp}:${targetPort}`) : '');
+
+        if (!targetUrl || !targetPassword) {
+          return sendJson(res, 400, { error: 'Vui lòng nhập địa chỉ máy đích và mật khẩu.' });
         }
 
-        // Probe target first if nodeId is not known
         let resolvedNodeId = targetNodeId;
         let resolvedNodeName = targetNodeName;
+        let discoveredPublicUrl = '';
         if (!resolvedNodeId) {
-          const probed = await discovery.probeManualUrl(`http://${targetIp}:${targetPort}`);
-          if (!probed) return sendJson(res, 502, { error: `Không kết nối được tới http://${targetIp}:${targetPort}` });
+          const probed = await discovery.probeManualUrl(targetUrl);
+          if (!probed) return sendJson(res, 502, { error: `Không kết nối được tới ${targetUrl}` });
           resolvedNodeId = probed.nodeId;
           resolvedNodeName = probed.nodeName;
+          discoveredPublicUrl = probed.publicUrl || '';
         }
 
         if (config.trustedPeers[resolvedNodeId]) {
           return sendJson(res, 409, { error: 'Hai máy này đã liên kết với nhau rồi.' });
         }
 
-        // Unblock if previously blocked locally
         config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== resolvedNodeId);
         saveConfig(config);
 
+        const targetIsLan = isPrivateLanUrl(targetUrl);
         const outReq = pairing.createOutgoing({
           targetNodeId: resolvedNodeId,
           targetNodeName: resolvedNodeName || resolvedNodeId,
-          targetIp,
-          targetPort
+          targetUrl,
+          targetLanUrl: targetIsLan ? targetUrl : '',
+          targetRemoteUrl: !targetIsLan ? targetUrl : discoveredPublicUrl
         });
 
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 5000);
+        const timer = setTimeout(() => controller.abort(), 7000);
         try {
-          const remoteRes = await fetch(`http://${targetIp}:${targetPort}/api/pair/request`, {
+          const localLanUrl = `http://${getPrimaryLanIp()}:${config.httpPort}`;
+          const remoteRes = await fetch(`${targetUrl}/api/pair/request`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -510,8 +842,9 @@ async function handleRequest(req, res) {
               fromNodeId: config.nodeId,
               fromNodeName: config.nodeName,
               fromPlatform: os.platform(),
-              fromIp: getPrimaryLanIp(),
               fromPort: config.httpPort,
+              fromLanUrl: localLanUrl,
+              fromPublicUrl: tunnel.getActivePublicUrl(),
               targetPassword,
               halfSecretA: outReq.halfSecretA
             }),
@@ -523,6 +856,7 @@ async function handleRequest(req, res) {
             pairing.deleteOutgoing(outReq.reqId);
             return sendJson(res, remoteRes.status, { error: data.error || 'Máy đích từ chối yêu cầu.' });
           }
+          if (data.targetPublicUrl) outReq.targetRemoteUrl = normalizeEndpointUrl(data.targetPublicUrl);
           return sendJson(res, 200, {
             ok: true,
             reqId: outReq.reqId,
@@ -531,11 +865,11 @@ async function handleRequest(req, res) {
         } catch (err) {
           clearTimeout(timer);
           pairing.deleteOutgoing(outReq.reqId);
-          return sendJson(res, 502, { error: `Không gọi được tới máy đích (${targetIp}:${targetPort}): ${err.message}` });
+          return sendJson(res, 502, { error: `Không gọi được tới máy đích (${targetUrl}): ${err.message}` });
         }
       }
 
-      // Local UI approves Step 2 incoming request by entering requester's password
+      // Local UI approves Step 2 incoming request (tries direct callback first, falls back to NAT Claim!)
       if (req.method === 'POST' && pathname === '/api/pair/approve') {
         const body = await readJsonBody(req);
         const { reqId, requesterPassword } = body;
@@ -549,53 +883,88 @@ async function handleRequest(req, res) {
         }
 
         const halfSecretB = crypto.randomBytes(32).toString('hex');
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 5000);
-        try {
-          const remoteRes = await fetch(`http://${inc.fromIp}:${inc.fromPort}/api/pair/complete`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              reqId: inc.reqId,
-              fromNodeId: config.nodeId,
-              fromNodeName: config.nodeName,
-              fromPlatform: os.platform(),
-              fromPort: config.httpPort,
-              requesterPassword,
-              halfSecretB
-            }),
-            signal: controller.signal
-          });
-          clearTimeout(timer);
-          const data = await remoteRes.json();
-          if (!remoteRes.ok) {
-            return sendJson(res, remoteRes.status, { error: data.error || 'Xác nhận mật khẩu thất bại.' });
+        const tryUrls = [inc.fromRemoteUrl, inc.fromLanUrl, inc.fromUrl].filter(Boolean);
+        const uniqueUrls = Array.from(new Set(tryUrls));
+
+        let directError = null;
+        for (const cbUrl of uniqueUrls) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 4500);
+          try {
+            const remoteRes = await fetch(`${cbUrl}/api/pair/complete`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                reqId: inc.reqId,
+                fromNodeId: config.nodeId,
+                fromNodeName: config.nodeName,
+                fromPlatform: os.platform(),
+                fromPort: config.httpPort,
+                fromPublicUrl: tunnel.getActivePublicUrl(),
+                requesterPassword,
+                halfSecretB
+              }),
+              signal: controller.signal
+            });
+            clearTimeout(timer);
+            const data = await remoteRes.json();
+            if (remoteRes.status === 401 || remoteRes.status === 429) {
+              return sendJson(res, remoteRes.status, { error: data.error || 'Mật khẩu của máy yêu cầu không đúng!' });
+            }
+            if (remoteRes.ok && data.paired) {
+              const sharedSecret = deriveSharedSecret(inc.halfSecretA, halfSecretB, inc.fromNodeId, config.nodeId);
+              const peerLanUrl = inc.fromLanUrl || (isPrivateLanUrl(cbUrl) ? cbUrl : '');
+              const peerRemoteUrl = data.publicUrl
+                ? normalizeEndpointUrl(data.publicUrl)
+                : (inc.fromRemoteUrl || (!isPrivateLanUrl(cbUrl) ? cbUrl : ''));
+
+              let lanIp = '';
+              let httpPort = 48788;
+              if (peerLanUrl) {
+                try {
+                  const u = new URL(peerLanUrl);
+                  lanIp = u.hostname;
+                  httpPort = Number(u.port) || 48788;
+                } catch {}
+              }
+
+              config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== inc.fromNodeId);
+              config.trustedPeers[inc.fromNodeId] = {
+                nodeId: inc.fromNodeId,
+                nodeName: inc.fromNodeName,
+                lanIp,
+                httpPort,
+                lanUrl: peerLanUrl,
+                remoteUrl: peerRemoteUrl,
+                platform: inc.fromPlatform,
+                sharedSecret,
+                pairedAt: new Date().toISOString()
+              };
+              saveConfig(config);
+              pairing.deleteIncoming(reqId);
+              await discovery.syncAll();
+
+              return sendJson(res, 200, {
+                ok: true,
+                paired: true,
+                peer: { nodeId: inc.fromNodeId, nodeName: inc.fromNodeName }
+              });
+            }
+          } catch (err) {
+            clearTimeout(timer);
+            directError = err.message;
           }
-
-          const sharedSecret = deriveSharedSecret(inc.halfSecretA, halfSecretB, inc.fromNodeId, config.nodeId);
-          config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== inc.fromNodeId);
-          config.trustedPeers[inc.fromNodeId] = {
-            nodeId: inc.fromNodeId,
-            nodeName: inc.fromNodeName,
-            lanIp: inc.fromIp,
-            httpPort: inc.fromPort,
-            platform: inc.fromPlatform,
-            sharedSecret,
-            pairedAt: new Date().toISOString()
-          };
-          saveConfig(config);
-          pairing.deleteIncoming(reqId);
-          await discovery.syncAll();
-
-          return sendJson(res, 200, {
-            ok: true,
-            paired: true,
-            peer: { nodeId: inc.fromNodeId, nodeName: inc.fromNodeName }
-          });
-        } catch (err) {
-          clearTimeout(timer);
-          return sendJson(res, 502, { error: `Không kết nối được lại với ${inc.fromNodeName}: ${err.message}` });
         }
+
+        // Direct callback unreachable (requester is behind NAT without its own domain) -> Queue for NAT Claim!
+        inc.approval = { requesterPassword, halfSecretB, createdAt: Date.now() };
+        inc.lastError = null;
+        return sendJson(res, 200, {
+          ok: true,
+          paired: false,
+          waitingClaim: true,
+          message: `Đã lưu xác nhận! Đang đợi máy "${inc.fromNodeName}" (sau NAT) tự nhận khóa trong vài giây...${directError ? '' : ''}`
+        });
       }
 
       // Reject incoming pairing request
@@ -604,12 +973,14 @@ async function handleRequest(req, res) {
         const inc = pairing.getIncoming(body.reqId);
         if (inc) {
           pairing.deleteIncoming(body.reqId);
-          // Best-effort notify requester
-          fetch(`http://${inc.fromIp}:${inc.fromPort}/api/pair/reject-notify`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ reqId: inc.reqId, fromNodeId: config.nodeId })
-          }).catch(() => {});
+          const cbUrl = inc.fromRemoteUrl || inc.fromLanUrl || inc.fromUrl;
+          if (cbUrl) {
+            fetch(`${cbUrl}/api/pair/reject-notify`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ reqId: inc.reqId, fromNodeId: config.nodeId })
+            }).catch(() => {});
+          }
         }
         return sendJson(res, 200, { ok: true });
       }
@@ -621,7 +992,7 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true });
       }
 
-      // Remove/Unlink a trusted peer (and optionally hide mutually so they don't see each other)
+      // Remove/Unlink a trusted peer
       if (req.method === 'POST' && pathname === '/api/pair/remove') {
         const body = await readJsonBody(req);
         const { nodeId, hide = false, hideMutual = false } = body;
@@ -629,20 +1000,23 @@ async function handleRequest(req, res) {
 
         const peer = config.trustedPeers?.[nodeId];
         if (peer) {
-          // Notify remote peer immediately (best-effort; if offline, 401 UNPAIRED auto-cleans later)
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 3000);
-          try {
-            await fetch(`http://${peer.lanIp}:${peer.httpPort}/api/pair/unpair`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(peer) },
-              body: JSON.stringify({ hideMutual: Boolean(hideMutual) }),
-              signal: controller.signal
-            });
-          } catch {
-            // Peer may be offline — local removal still succeeds
-          } finally {
-            clearTimeout(timer);
+          const cached = discovery.getTrustedNodes().find((n) => n.nodeId === nodeId);
+          const targetUrl = getPeerBaseUrl(cached, peer);
+          if (targetUrl) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 3500);
+            try {
+              await fetch(`${targetUrl}/api/pair/unpair`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(peer) },
+                body: JSON.stringify({ hideMutual: Boolean(hideMutual) }),
+                signal: controller.signal
+              });
+            } catch {
+              // Peer may be offline
+            } finally {
+              clearTimeout(timer);
+            }
           }
           delete config.trustedPeers[nodeId];
         }
@@ -654,6 +1028,17 @@ async function handleRequest(req, res) {
         discovery.removeNode(nodeId);
         saveConfig(config);
         return sendJson(res, 200, { ok: true, removed: nodeId, hidden: Boolean(hide || hideMutual) });
+      }
+
+      // Update custom remote domain for an already-linked peer
+      if (req.method === 'POST' && pathname === '/api/peers/update-remote') {
+        const body = await readJsonBody(req);
+        const peer = config.trustedPeers?.[body.nodeId];
+        if (!peer) return sendJson(res, 404, { error: 'Không tìm thấy máy đã liên kết.' });
+        peer.remoteUrl = body.remoteUrl && body.remoteUrl.trim() ? normalizeEndpointUrl(body.remoteUrl.trim()) : '';
+        saveConfig(config);
+        await discovery.pollTrustedPeers();
+        return sendJson(res, 200, { ok: true, remoteUrl: peer.remoteUrl });
       }
 
       // Hide/Block an unpaired discovered peer
@@ -728,13 +1113,16 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, projects: config.projects });
       }
 
-      // Manual peer probe (e.g. Tailscale / cross-subnet IP)
+      // Probe a remote Domain or Manual IP (e.g., https://nitro5.ksna.site or 192.168.1.50)
       if (req.method === 'POST' && pathname === '/api/peers/probe') {
         const body = await readJsonBody(req);
-        if (!body.url) return sendJson(res, 400, { error: 'Thiếu URL máy đích (vd: http://192.168.1.50:48788)' });
-        let cleanUrl = body.url.trim().replace(/\/+$/, '');
-        if (!/^https?:\/\//i.test(cleanUrl)) cleanUrl = `http://${cleanUrl}`;
-        if (!/:\d+$/.test(cleanUrl)) cleanUrl = `${cleanUrl}:48788`;
+        if (!body.url) return sendJson(res, 400, { error: 'Thiếu Domain hoặc IP máy đích (vd: pc.ksna.site hoặc 192.168.1.50)' });
+        let cleanUrl;
+        try {
+          cleanUrl = normalizeEndpointUrl(body.url);
+        } catch {
+          return sendJson(res, 400, { error: 'Địa chỉ Domain/IP không hợp lệ.' });
+        }
 
         const probed = await discovery.probeManualUrl(cleanUrl);
         if (!probed) {
@@ -747,7 +1135,7 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, peer: probed });
       }
 
-      // Smart Mesh Dispatch (Local or Linked Peer)
+      // Smart Mesh Dispatch (Local or Linked Peer over LAN / Internet Domain!)
       if (req.method === 'POST' && pathname === '/api/mesh/dispatch') {
         const body = await readJsonBody(req);
         const { targetNodeId, projectId, engine = 'local-ai', instruction, continueLast = false } = body;
@@ -770,11 +1158,11 @@ async function handleRequest(req, res) {
           return sendJson(res, localRes.status, data);
         }
 
-        const { node, peer } = resolved;
-        if (!node.online) {
+        const { node, peer, baseUrl } = resolved;
+        if (!node.online || !baseUrl) {
           return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
         }
-        const remoteRes = await fetch(`http://${node.lanIp}:${node.httpPort}/api/task`, {
+        const remoteRes = await fetch(`${baseUrl}/api/task`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(peer) },
           body: JSON.stringify({ projectId, engine, instruction, continueLast })
@@ -784,7 +1172,7 @@ async function handleRequest(req, res) {
         return sendJson(res, remoteRes.status, data);
       }
 
-      // File Bridge: Browser streams upload to a linked peer (or self)
+      // File Bridge: Browser streams upload to a linked peer (LAN or Remote Domain)
       if (req.method === 'POST' && pathname === '/api/mesh/files/upload') {
         const targetNodeId = decodeURIComponent(String(req.headers['x-target-node'] || '').trim());
         const fileName = decodeURIComponent(String(req.headers['x-file-name'] || 'file.bin'));
@@ -808,10 +1196,10 @@ async function handleRequest(req, res) {
           return sendJson(res, 200, { ok: true, transfer: entry });
         }
 
-        const { node, peer } = resolved;
-        if (!node.online) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
+        const { node, peer, baseUrl } = resolved;
+        if (!node.online || !baseUrl) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
 
-        const remoteRes = await fetch(`http://${node.lanIp}:${node.httpPort}/api/files/receive`, {
+        const remoteRes = await fetch(`${baseUrl}/api/files/receive`, {
           method: 'POST',
           headers: {
             ...peerAuthHeaders(peer),
@@ -855,12 +1243,12 @@ async function handleRequest(req, res) {
         if (!resolved || resolved.isSelf) {
           return sendJson(res, 404, { error: 'Không tìm thấy máy đích đã liên kết.' });
         }
-        const { node, peer } = resolved;
-        if (!node.online) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
+        const { node, peer, baseUrl } = resolved;
+        if (!node.online || !baseUrl) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
 
         const fileName = path.basename(localPath);
         const fileStream = fs.createReadStream(localPath);
-        const remoteRes = await fetch(`http://${node.lanIp}:${node.httpPort}/api/files/receive`, {
+        const remoteRes = await fetch(`${baseUrl}/api/files/receive`, {
           method: 'POST',
           headers: {
             ...peerAuthHeaders(peer),
@@ -890,7 +1278,7 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, transfer: entry });
       }
 
-      // File Bridge (for NOD / UI): Pull a file from a linked peer into local inbox/project
+      // File Bridge: Pull a file from a linked peer
       if (req.method === 'POST' && pathname === '/api/mesh/files/pull') {
         const body = await readJsonBody(req);
         const { sourceNodeId, fileName, sourceProjectId = '__inbox__', relPath = '', localProjectId = '__inbox__', localSubDir = '' } = body;
@@ -901,15 +1289,15 @@ async function handleRequest(req, res) {
         if (!resolved || resolved.isSelf) {
           return sendJson(res, 404, { error: 'Không tìm thấy máy nguồn đã liên kết.' });
         }
-        const { node, peer } = resolved;
-        if (!node.online) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
+        const { node, peer, baseUrl } = resolved;
+        if (!node.online || !baseUrl) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
 
         const qs = new URLSearchParams({
           fileName: fileName || '',
           projectId: sourceProjectId,
           relPath
         });
-        const remoteRes = await fetch(`http://${node.lanIp}:${node.httpPort}/api/files/raw?${qs.toString()}`, {
+        const remoteRes = await fetch(`${baseUrl}/api/files/raw?${qs.toString()}`, {
           headers: peerAuthHeaders(peer)
         });
         if (!remoteRes.ok) {
@@ -946,15 +1334,15 @@ async function handleRequest(req, res) {
         if (resolved.isSelf) {
           return sendJson(res, 200, { nodeId: config.nodeId, nodeName: config.nodeName, inboxDir: config.inboxDir, files: listInboxFiles(config) });
         }
-        const { node, peer } = resolved;
-        const remoteRes = await fetch(`http://${node.lanIp}:${node.httpPort}/api/files/list`, {
+        const { peer, baseUrl } = resolved;
+        const remoteRes = await fetch(`${baseUrl}/api/files/list`, {
           headers: peerAuthHeaders(peer)
         });
         const data = await remoteRes.json();
         return sendJson(res, remoteRes.status, data);
       }
 
-      // Download local inbox file from browser
+      // Download local inbox file
       if (req.method === 'GET' && pathname.startsWith('/api/files/download/')) {
         const name = decodeURIComponent(pathname.slice('/api/files/download/'.length));
         const file = resolveDownloadableFile(config, { fileName: name });
@@ -982,7 +1370,7 @@ async function handleRequest(req, res) {
         return sendJson(res, 401, { error: auth.error, code: auth.code });
       }
 
-      // Authenticated Node Profile (with HMAC nonce proof against IP spoofing)
+      // Authenticated Node Profile (with HMAC nonce proof against spoofing)
       if (req.method === 'GET' && pathname === '/api/node/profile') {
         const profile = await getLocalProfile();
         const extra = {};
@@ -1039,7 +1427,7 @@ async function handleRequest(req, res) {
         });
       }
 
-      // Stream Raw File to Trusted Peer (for Pull)
+      // Stream Raw File to Trusted Peer
       if (req.method === 'GET' && pathname === '/api/files/raw') {
         const fileName = url.searchParams.get('fileName') || '';
         const projectId = url.searchParams.get('projectId') || '__inbox__';
@@ -1053,7 +1441,7 @@ async function handleRequest(req, res) {
         return fs.createReadStream(file.fullPath).pipe(res);
       }
 
-      // Execute Task on THIS Node (supports project OR __system__ shell!)
+      // Execute Task on THIS Node
       if (req.method === 'POST' && pathname === '/api/task') {
         if (busyState.busy) {
           return sendJson(res, 409, {
@@ -1126,7 +1514,7 @@ async function handleRequest(req, res) {
         }
       }
 
-      // Shared Local AI Proxy (exposes local Ollama ONLY to trusted linked peers)
+      // Shared Local AI Proxy
       if (pathname.startsWith('/api/ai/')) {
         const subPath = pathname.slice('/api/ai'.length);
         const targetUrl = `${config.ollamaUrl}${subPath}`;
@@ -1148,11 +1536,11 @@ async function handleRequest(req, res) {
     }
 
     // =========================================================
-    // 4. STATIC WEB DASHBOARD (Local-only protection!)
+    // 4. STATIC WEB DASHBOARD (Strictly localhost-only, proxy-proof!)
     // =========================================================
     if (!isLocalRequest(req)) {
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-      return res.end('TunLink Dashboard chi truy cap duoc tu localhost (127.0.0.1).');
+      return res.end('TunLink Remote Mesh Endpoint — Protected. Dashboard is only accessible via localhost (127.0.0.1).');
     }
 
     const filePath = pathname === '/' ? path.join(PUBLIC_DIR, 'index.html') : path.join(PUBLIC_DIR, pathname);
@@ -1172,6 +1560,7 @@ async function handleRequest(req, res) {
 const server = http.createServer(handleRequest);
 
 server.listen(config.httpPort, '0.0.0.0', async () => {
+  await tunnel.init();
   discovery.start();
   if (process.env.TUNLINK_DISABLE_AUTOUPDATE !== '1') {
     updater.start();
@@ -1183,6 +1572,9 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   console.log(`  Tên máy    : ${profile.nodeName} (${profile.nodeId})`);
   console.log(`  Dashboard  : http://localhost:${config.httpPort}`);
   console.log(`  LAN URL    : http://${profile.lanIp}:${config.httpPort}`);
+  if (profile.publicUrl) {
+    console.log(`  Remote URL : ${profile.publicUrl}`);
+  }
   console.log(`  Mật khẩu   : ${config.pairPassword}  (dùng để máy khác ghép đôi)`);
   console.log(`  Đã liên kết: ${linkedCount} máy`);
   console.log(`  Auto-Update: ${config.autoUpdate !== false ? `Bật (mỗi ${config.autoUpdateIntervalMin || 10} phút)` : 'Tắt'}`);

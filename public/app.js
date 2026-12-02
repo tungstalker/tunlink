@@ -49,7 +49,7 @@ function renderPending(pending) {
   const incoming = pending?.incoming || [];
   const outgoing = pending?.outgoing || [];
   const fingerprint = JSON.stringify({
-    inIds: incoming.map((r) => r.reqId),
+    inIds: incoming.map((r) => ({ id: r.reqId, wc: r.waitingClaim, err: r.lastError })),
     outIds: outgoing.map((r) => r.reqId)
   });
 
@@ -70,8 +70,14 @@ function renderPending(pending) {
       (r) => `
       <div class="pending-card">
         <div class="pending-info">
-          <strong>🔔 Yêu cầu liên kết từ ${escapeHtml(r.fromNodeName)} (${escapeHtml(r.fromIp)} • ${platformBadge(r.fromPlatform)})</strong>
-          <span class="muted">Máy này đã nhập đúng mật khẩu của bạn. Nhập mật khẩu của <strong>${escapeHtml(r.fromNodeName)}</strong> để xác nhận liên kết 2 chiều:</span>
+          <strong>🔔 Yêu cầu liên kết từ ${escapeHtml(r.fromNodeName)} (${escapeHtml(r.fromUrl || 'Remote')} • ${platformBadge(r.fromPlatform)})</strong>
+          <span class="muted">${
+            r.waitingClaim
+              ? '⏳ Đã lưu xác nhận — đang chờ máy kia (sau NAT) tự hoàn tất đồng bộ khóa...'
+              : r.lastError
+              ? `❌ ${escapeHtml(r.lastError)}`
+              : `Máy này đã nhập đúng mật khẩu của bạn. Nhập mật khẩu của <strong>${escapeHtml(r.fromNodeName)}</strong> để xác nhận liên kết 2 chiều:`
+          }</span>
         </div>
         <form class="pending-actions" onsubmit="approvePairing(event, '${escapeHtml(r.reqId)}')">
           <input id="approve-pw-${escapeHtml(r.reqId)}" type="text" placeholder="Mật khẩu của ${escapeHtml(r.fromNodeName)}" required />
@@ -87,7 +93,7 @@ function renderPending(pending) {
       (r) => `
       <div class="pending-card outgoing">
         <div class="pending-info">
-          <strong>⏳ Đang chờ ${escapeHtml(r.targetNodeName)} (${escapeHtml(r.targetIp)}) xác nhận...</strong>
+          <strong>⏳ Đang chờ ${escapeHtml(r.targetNodeName)} (${escapeHtml(r.targetUrl || '')}) xác nhận...</strong>
           <span class="muted">Hãy sang máy <strong>${escapeHtml(r.targetNodeName)}</strong> và nhập mật khẩu của máy này: <code>${escapeHtml(meshData.pairPassword)}</code></span>
         </div>
         <div class="pending-actions">
@@ -102,34 +108,38 @@ function renderPending(pending) {
 
 function renderDiscovered(discovered) {
   const fingerprint = JSON.stringify(
-    discovered.map((d) => ({ id: d.nodeId, name: d.nodeName, ip: d.lanIp, port: d.httpPort, p: d.platform }))
+    discovered.map((d) => ({ id: d.nodeId, name: d.nodeName, url: d.endpointUrl, pub: d.publicUrl, p: d.platform }))
   );
   if (fingerprint === lastDiscoveredFingerprint) return;
   lastDiscoveredFingerprint = fingerprint;
 
   const el = document.getElementById('discovered-list');
   if (discovered.length === 0) {
-    el.innerHTML = '<p class="muted">Chưa thấy máy chưa liên kết nào trong LAN. Chỉ cần bật TunLink trên máy khác (Windows / Ubuntu) là sẽ tự hiện ở đây.</p>';
+    el.innerHTML = '<p class="muted">Chưa thấy máy chưa liên kết nào trong LAN. Bật TunLink trên máy khác cùng LAN hoặc nhập Domain từ xa ở ô dưới.</p>';
     return;
   }
 
   el.innerHTML = discovered
     .map(
-      (d) => `
+      (d) => {
+        const ep = d.endpointUrl || `http://${d.lanIp}:${d.httpPort}`;
+        const srcBadge = d.source === 'remote-domain' ? '🌐 Domain' : '🏠 LAN';
+        return `
       <div class="node-item">
         <div class="node-top">
           <span class="node-title">${escapeHtml(d.nodeName)}</span>
-          <span class="pill pill-blue">${platformBadge(d.platform)}</span>
+          <span class="pill pill-blue">${srcBadge} • ${platformBadge(d.platform)}</span>
         </div>
         <div class="node-meta">
-          IP: <code>${escapeHtml(d.lanIp)}:${d.httpPort}</code> • ID: <code>${escapeHtml(d.nodeId)}</code>
+          Địa chỉ: <code>${escapeHtml(ep)}</code>${d.publicUrl && d.publicUrl !== ep ? `<br/>Domain: <code>${escapeHtml(d.publicUrl)}</code>` : ''}
         </div>
-        <form class="pair-inline-form" onsubmit="initiatePairing(event, '${escapeHtml(d.nodeId)}', '${escapeHtml(d.nodeName)}', '${escapeHtml(d.lanIp)}', ${Number(d.httpPort)})">
+        <form class="pair-inline-form" onsubmit="initiatePairing(event, '${escapeHtml(d.nodeId)}', '${escapeHtml(d.nodeName)}', '${escapeHtml(ep)}')">
           <input id="pair-pw-${escapeHtml(d.nodeId)}" type="text" placeholder="Nhập mật khẩu máy ${escapeHtml(d.nodeName)}..." required />
           <button type="submit" class="btn btn-primary btn-xs">🔗 Kết nối</button>
           <button type="button" class="btn btn-danger-xs" onclick="blockPeer('${escapeHtml(d.nodeId)}', '${escapeHtml(d.nodeName)}')">🚫 Ẩn</button>
         </form>
-      </div>`
+      </div>`;
+      }
     )
     .join('');
 }
@@ -189,6 +199,41 @@ function renderAll() {
     }
   }
 
+  // Remote Domain & Tunnel state
+  const rem = meshData.remote;
+  if (rem) {
+    const rPill = document.getElementById('remote-status-pill');
+    const rBox = document.getElementById('active-remote-box');
+    const rUrlEl = document.getElementById('active-remote-url');
+    const pubInput = document.getElementById('input-public-url');
+    const stopBtn = document.getElementById('btn-stop-tunnel');
+    const quickBtn = document.getElementById('btn-quick-tunnel');
+
+    if (pubInput && document.activeElement !== pubInput && !pubInput.value && rem.publicUrl) {
+      pubInput.value = rem.publicUrl;
+    }
+
+    if (rem.activePublicUrl) {
+      rBox.classList.remove('hidden');
+      rUrlEl.textContent = rem.activePublicUrl;
+      rPill.className = 'pill pill-idle';
+      rPill.textContent = rem.mode === 'quick' ? '🌐 Quick Tunnel' : rem.mode === 'named' ? '🌐 Cloudflare Domain' : '🌐 Domain riêng';
+    } else {
+      rBox.classList.add('hidden');
+      rPill.className = rem.status === 'error' ? 'pill pill-err' : 'pill pill-off';
+      rPill.textContent = rem.status === 'error' ? '⚠️ Lỗi Tunnel' : '🏠 Chỉ LAN';
+    }
+
+    if (rem.mode === 'quick' || rem.mode === 'named') {
+      stopBtn.classList.remove('hidden');
+    } else {
+      stopBtn.classList.add('hidden');
+    }
+    if (!rem.cloudflaredAvailable) {
+      quickBtn.title = 'Cần cài cloudflared để dùng Quick Tunnel';
+    }
+  }
+
   // Pairing password & inbox path
   if (meshData.pairPassword) {
     document.getElementById('pair-password-display').textContent = meshData.pairPassword;
@@ -208,7 +253,13 @@ function renderAll() {
         .map((m) => `<span class="tag tag-green">AI: ${escapeHtml(m.name)}</span>`)
         .join('');
       const agyTag = n.agy?.available ? `<span class="tag tag-blue">agy CLI</span>` : '';
-      const selfTag = n.isSelf ? `<span class="tag">Máy này</span>` : `<span class="tag tag-blue">Đã liên kết</span>`;
+      const selfTag = n.isSelf
+        ? `<span class="tag">Máy này</span>`
+        : n.routeType === 'remote'
+        ? `<span class="tag tag-blue">🌐 Remote (Internet)</span>`
+        : n.online
+        ? `<span class="tag tag-green">🏠 LAN tốc độ cao</span>`
+        : `<span class="tag">Đã liên kết</span>`;
       const osTag = `<span class="tag">${platformBadge(n.platform)}</span>`;
       const statusPill = !n.online
         ? `<span class="pill pill-off">Offline</span>`
@@ -220,9 +271,13 @@ function renderAll() {
         ? ''
         : `
           <div class="node-actions">
+            <button type="button" class="btn btn-ghost btn-xs" onclick="editPeerRemote('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(n.remoteUrl || '')}')">🌐 Domain</button>
             <button type="button" class="btn btn-warn-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', false)">🔓 Gỡ liên kết</button>
-            <button type="button" class="btn btn-danger-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', true)">🚫 Xóa & Ẩn hai chiều</button>
+            <button type="button" class="btn btn-danger-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', true)">🚫 Xóa & Ẩn</button>
           </div>`;
+
+      const remoteLine = n.remoteUrl ? `<br/>Domain: <code>${escapeHtml(n.remoteUrl)}</code>` : '';
+      const lanText = n.lanIp ? `${escapeHtml(n.lanIp)}:${n.httpPort}` : (n.activeUrl || 'Remote');
 
       return `
         <div class="node-item ${n.online ? '' : 'offline'}">
@@ -231,8 +286,8 @@ function renderAll() {
             ${statusPill}
           </div>
           <div class="node-meta">
-            IP: <code>${escapeHtml(n.lanIp)}:${n.httpPort}</code>${n.online ? ` • RAM: ${n.ram?.totalGb || 0} GB` : ''}<br/>
-            ${n.online ? `GPU: ${escapeHtml(n.gpu?.name || 'CPU')} (${n.gpu?.vramGb || 0} GB VRAM)` : 'Máy đang tắt hoặc ngoài mạng LAN'}
+            LAN: <code>${lanText}</code>${n.online ? ` • RAM: ${n.ram?.totalGb || 0} GB` : ''}${remoteLine}<br/>
+            ${n.online ? `GPU: ${escapeHtml(n.gpu?.name || 'CPU')} (${n.gpu?.vramGb || 0} GB VRAM)` : 'Máy đang tắt hoặc chưa có Domain remote'}
           </div>
           <div>${selfTag}${osTag}${agyTag}${models}</div>
           ${peerButtons}
@@ -420,7 +475,7 @@ function updateFileDestDropdown() {
 // ==========================================
 // Pairing Actions
 // ==========================================
-window.initiatePairing = async function (event, targetNodeId, targetNodeName, targetIp, targetPort) {
+window.initiatePairing = async function (event, targetNodeId, targetNodeName, targetUrl) {
   event.preventDefault();
   const input = document.getElementById(`pair-pw-${targetNodeId}`);
   const targetPassword = input ? input.value.trim() : '';
@@ -429,7 +484,7 @@ window.initiatePairing = async function (event, targetNodeId, targetNodeName, ta
   const res = await fetch('/api/pair/initiate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId, targetNodeName, targetIp, targetPort, targetPassword })
+    body: JSON.stringify({ targetNodeId, targetNodeName, targetUrl, targetPassword })
   });
   const data = await res.json();
   if (!res.ok) {
@@ -438,6 +493,20 @@ window.initiatePairing = async function (event, targetNodeId, targetNodeName, ta
   }
   if (input) input.value = '';
   showToast(`✅ ${data.message}`);
+  fetchMesh();
+};
+
+window.editPeerRemote = async function (nodeId, nodeName, currentUrl) {
+  const next = prompt(`Nhập Domain từ xa cho máy "${nodeName}" (vd: nitro5.ksna.site, để trống để xóa):`, currentUrl || '');
+  if (next === null) return;
+  const res = await fetch('/api/peers/update-remote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nodeId, remoteUrl: next.trim() })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(data.remoteUrl ? `🌐 Đã gán Domain cho ${nodeName}: ${data.remoteUrl}` : `Đã xóa Domain từ xa của ${nodeName}.`);
   fetchMesh();
 };
 
@@ -457,7 +526,11 @@ window.approvePairing = async function (event, reqId) {
     showToast(`❌ ${data.error || 'Mật khẩu không đúng!'}`);
     return;
   }
-  showToast(`🎉 Đã liên kết thành công với ${data.peer?.nodeName || 'máy kia'}! Từ giờ không cần nhập mật khẩu nữa.`);
+  if (data.waitingClaim) {
+    showToast(`⏳ ${data.message}`);
+  } else {
+    showToast(`🎉 Đã liên kết thành công với ${data.peer?.nodeName || 'máy kia'}! Từ giờ không cần nhập mật khẩu nữa.`);
+  }
   lastPendingFingerprint = '';
   lastDiscoveredFingerprint = '';
   fetchMesh();
@@ -550,6 +623,92 @@ window.deleteInboxFile = async function (name) {
 // ==========================================
 document.getElementById('select-node').addEventListener('change', updateProjectDropdown);
 document.getElementById('file-target-node').addEventListener('change', updateFileDestDropdown);
+
+// Remote Domain & Tunnel Handlers
+document.getElementById('remote-config-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const publicUrl = document.getElementById('input-public-url').value.trim();
+  const cfTunnelToken = document.getElementById('input-cf-token').value.trim();
+  const tunnelMode = cfTunnelToken ? 'named' : (meshData?.remote?.hasCfToken && meshData?.remote?.configuredMode === 'named' ? 'named' : 'manual');
+
+  const res = await fetch('/api/remote/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ publicUrl, cfTunnelToken, tunnelMode })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  document.getElementById('input-cf-token').value = '';
+  if (data.remote?.status === 'error') {
+    showToast(`⚠️ Đã lưu Domain nhưng Tunnel báo lỗi: ${data.remote.lastError}`);
+  } else {
+    showToast(data.remote?.activePublicUrl ? `🌐 Đã lưu Domain từ xa: ${data.remote.activePublicUrl}` : 'Đã xóa cấu hình Domain từ xa.');
+  }
+  fetchMesh();
+});
+
+document.getElementById('btn-quick-tunnel').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-quick-tunnel');
+  btn.disabled = true;
+  btn.textContent = '⏳ Đang mở Tunnel...';
+  try {
+    const res = await fetch('/api/remote/quick-tunnel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'start' })
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      showToast(`❌ ${data.remote?.lastError || 'Không mở được Quick Tunnel'}`);
+    } else {
+      showToast(`🚀 Đã mở link Internet: ${data.remote.activePublicUrl}`);
+    }
+    fetchMesh();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🚀 Quick Tunnel miễn phí';
+  }
+});
+
+document.getElementById('btn-stop-tunnel').addEventListener('click', async () => {
+  await fetch('/api/remote/quick-tunnel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'stop' })
+  });
+  showToast('⏹️ Đã dừng Cloudflare Tunnel.');
+  fetchMesh();
+});
+
+document.getElementById('btn-copy-remote').addEventListener('click', () => {
+  const u = meshData?.remote?.activePublicUrl;
+  if (!u) return;
+  navigator.clipboard.writeText(u);
+  showToast(`Đã copy địa chỉ từ xa: ${u}`);
+});
+
+document.getElementById('btn-test-remote').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-test-remote');
+  btn.disabled = true;
+  btn.textContent = '⏳ Đang test...';
+  try {
+    const res = await fetch('/api/remote/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(`❌ ${data.error}`);
+    } else {
+      const shield = data.dashboardProtected ? 'Bảo vệ Dashboard: OK (403)' : 'Cảnh báo: kiểm tra lại header proxy';
+      showToast(`✅ Kết nối Domain thành công tới ${data.nodeName}! ${shield}`);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🧪 Kiểm tra';
+  }
+});
 
 document.getElementById('btn-check-update').addEventListener('click', async () => {
   const btn = document.getElementById('btn-check-update');

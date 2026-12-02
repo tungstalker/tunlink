@@ -45,10 +45,23 @@ export function normalizeIp(remoteAddress) {
   return ip;
 }
 
+export function getClientIp(req) {
+  const cf = req.headers['cf-connecting-ip'];
+  if (cf) return normalizeIp(Array.isArray(cf) ? cf[0] : cf);
+  const xff = req.headers['x-forwarded-for'];
+  if (xff) {
+    const first = String(Array.isArray(xff) ? xff[0] : xff).split(',')[0].trim();
+    if (first) return normalizeIp(first);
+  }
+  const real = req.headers['x-real-ip'];
+  if (real) return normalizeIp(Array.isArray(real) ? real[0] : real);
+  return normalizeIp(req.socket?.remoteAddress || '');
+}
+
 export class PairingManager {
   constructor() {
-    this.outgoing = new Map(); // reqId -> { reqId, targetNodeId, targetNodeName, targetIp, targetPort, halfSecretA, createdAt }
-    this.incoming = new Map(); // reqId -> { reqId, fromNodeId, fromNodeName, fromPlatform, fromIp, fromPort, halfSecretA, createdAt }
+    this.outgoing = new Map(); // reqId -> { reqId, targetNodeId, targetNodeName, targetUrl, targetLanUrl, targetRemoteUrl, halfSecretA, createdAt }
+    this.incoming = new Map(); // reqId -> { reqId, fromNodeId, fromNodeName, fromPlatform, fromUrl, fromLanUrl, fromRemoteUrl, halfSecretA, createdAt, approval? }
     this.rateLimits = new Map(); // ip -> { count, resetAt }
   }
 
@@ -92,9 +105,8 @@ export class PairingManager {
     this.rateLimits.delete(normalizeIp(rawIp));
   }
 
-  createOutgoing({ targetNodeId, targetNodeName, targetIp, targetPort }) {
+  createOutgoing({ targetNodeId, targetNodeName, targetUrl, targetLanUrl = '', targetRemoteUrl = '' }) {
     this.prune();
-    // Replace any previous outgoing request to the same target
     for (const [id, item] of this.outgoing.entries()) {
       if (item.targetNodeId === targetNodeId) this.outgoing.delete(id);
     }
@@ -104,8 +116,9 @@ export class PairingManager {
       reqId,
       targetNodeId,
       targetNodeName: targetNodeName || targetNodeId,
-      targetIp,
-      targetPort: Number(targetPort) || 48788,
+      targetUrl,
+      targetLanUrl,
+      targetRemoteUrl,
       halfSecretA,
       createdAt: Date.now()
     };
@@ -118,13 +131,17 @@ export class PairingManager {
     return this.outgoing.get(reqId) || null;
   }
 
+  getAllOutgoing() {
+    this.prune();
+    return Array.from(this.outgoing.values());
+  }
+
   deleteOutgoing(reqId) {
     this.outgoing.delete(reqId);
   }
 
-  addIncoming({ reqId, fromNodeId, fromNodeName, fromPlatform, fromIp, fromPort, halfSecretA }) {
+  addIncoming({ reqId, fromNodeId, fromNodeName, fromPlatform, fromUrl, fromLanUrl = '', fromRemoteUrl = '', halfSecretA }) {
     this.prune();
-    // Replace any previous incoming request from the same node
     for (const [id, item] of this.incoming.entries()) {
       if (item.fromNodeId === fromNodeId) this.incoming.delete(id);
     }
@@ -133,9 +150,12 @@ export class PairingManager {
       fromNodeId,
       fromNodeName: fromNodeName || fromNodeId,
       fromPlatform: fromPlatform || 'unknown',
-      fromIp,
-      fromPort: Number(fromPort) || 48788,
+      fromUrl: fromUrl || '',
+      fromLanUrl,
+      fromRemoteUrl,
       halfSecretA,
+      approval: null, // populated when direct callback to NAT peer fails and peer claims via polling
+      lastError: null,
       createdAt: Date.now()
     };
     this.incoming.set(reqId, record);
@@ -168,16 +188,16 @@ export class PairingManager {
         fromNodeId: r.fromNodeId,
         fromNodeName: r.fromNodeName,
         fromPlatform: r.fromPlatform,
-        fromIp: r.fromIp,
-        fromPort: r.fromPort,
+        fromUrl: r.fromUrl || r.fromRemoteUrl || r.fromLanUrl || 'NAT / Remote',
+        waitingClaim: Boolean(r.approval),
+        lastError: r.lastError || null,
         createdAt: new Date(r.createdAt).toISOString()
       })),
       outgoing: Array.from(this.outgoing.values()).map((r) => ({
         reqId: r.reqId,
         targetNodeId: r.targetNodeId,
         targetNodeName: r.targetNodeName,
-        targetIp: r.targetIp,
-        targetPort: r.targetPort,
+        targetUrl: r.targetUrl,
         createdAt: new Date(r.createdAt).toISOString()
       }))
     };
