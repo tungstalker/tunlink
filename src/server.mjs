@@ -37,8 +37,21 @@ import {
 } from './files.mjs';
 import { AutoUpdater } from './updater.mjs';
 import { TunnelManager } from './tunnel.mjs';
+import { sendWakeOnLan, normalizeMac } from './wol.mjs';
+import {
+  getLiveTelemetry,
+  getTopProcesses,
+  killProcessById,
+  executePowerAction,
+  getClipboardText,
+  setClipboardText,
+  openUrlOnMachine,
+  captureScreenJpeg,
+  sendRemoteInput,
+  stopRemoteWorkers
+} from './control.mjs';
 
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.0';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -92,6 +105,7 @@ const updater = new AutoUpdater({
     discovery.stop();
     updater.stop();
     tunnel.stop();
+    stopRemoteWorkers();
     clearInterval(claimPoller);
     await new Promise((resolve) => {
       server.close(() => resolve());
@@ -340,6 +354,22 @@ function recordFileTransfer(entry) {
   filesLog.unshift(entry);
   if (filesLog.length > 200) filesLog = filesLog.slice(0, 200);
   saveFilesLog(filesLog);
+}
+
+async function handleLocalControlAction(body) {
+  const act = String(body.action || '').toLowerCase();
+  if (['lock', 'sleep', 'restart', 'shutdown', 'cancel_shutdown'].includes(act)) {
+    return executePowerAction(act);
+  }
+  if (act === 'clipboard_get') return getClipboardText();
+  if (act === 'clipboard_set') return setClipboardText(body.value || '');
+  if (act === 'open_url') return openUrlOnMachine(body.value || '');
+  if (act === 'kill_process') return killProcessById(body.pid);
+  if (['volume_up', 'volume_down', 'volume_mute'].includes(act)) {
+    await sendRemoteInput({ cmd: 'key', key: act });
+    return { ok: true, message: `Đã gửi lệnh ${act}` };
+  }
+  throw new Error(`Hành động điều khiển không hợp lệ: ${act}`);
 }
 
 function findLinkedTarget(targetNodeId, projectId) {
@@ -643,10 +673,17 @@ async function handleRequest(req, res) {
       '/api/projects',
       '/api/peers/probe',
       '/api/peers/update-remote',
+      '/api/peers/update-mac',
       '/api/update/check',
       '/api/remote/config',
       '/api/remote/quick-tunnel',
-      '/api/remote/test'
+      '/api/remote/test',
+      '/api/mesh/wol',
+      '/api/mesh/telemetry',
+      '/api/mesh/processes',
+      '/api/mesh/control',
+      '/api/mesh/remote/screen',
+      '/api/mesh/remote/input'
     ]);
 
     if (
@@ -1039,6 +1076,163 @@ async function handleRequest(req, res) {
         saveConfig(config);
         await discovery.pollTrustedPeers();
         return sendJson(res, 200, { ok: true, remoteUrl: peer.remoteUrl });
+      }
+
+      // Update MAC address for Wake-on-LAN
+      if (req.method === 'POST' && pathname === '/api/peers/update-mac') {
+        const body = await readJsonBody(req);
+        const peer = config.trustedPeers?.[body.nodeId];
+        if (!peer) return sendJson(res, 404, { error: 'Không tìm thấy máy đã liên kết.' });
+        const norm = body.macAddress && body.macAddress.trim() ? normalizeMac(body.macAddress) : '';
+        if (body.macAddress && body.macAddress.trim() && !norm) {
+          return sendJson(res, 400, { error: 'Địa chỉ MAC không hợp lệ (vd: AA:BB:CC:DD:EE:FF).' });
+        }
+        peer.macAddress = norm;
+        saveConfig(config);
+        return sendJson(res, 200, { ok: true, macAddress: peer.macAddress });
+      }
+
+      // Wake-on-LAN (direct from this machine OR relayed via another online peer on target LAN!)
+      if (req.method === 'POST' && pathname === '/api/mesh/wol') {
+        const body = await readJsonBody(req);
+        let mac = body.macAddress || '';
+        let broadcastIp = body.broadcastIp || '';
+        let targetName = mac;
+
+        if (body.targetNodeId) {
+          const peer = config.trustedPeers?.[body.targetNodeId];
+          if (peer) {
+            mac = mac || peer.macAddress || '';
+            broadcastIp = broadcastIp || peer.broadcastIp || '';
+            targetName = peer.nodeName || body.targetNodeId;
+          }
+        }
+        if (!mac) {
+          return sendJson(res, 400, { error: `Máy "${targetName}" chưa có địa chỉ MAC để đánh thức. Hãy bấm gán MAC hoặc đợi máy online 1 lần để tự nhận.` });
+        }
+
+        if (body.relayNodeId && body.relayNodeId !== config.nodeId) {
+          const relay = findLinkedTarget(body.relayNodeId, null);
+          if (!relay || relay.isSelf || !relay.node?.online || !relay.baseUrl) {
+            return sendJson(res, 503, { error: 'Máy trung gian (Relay) đang offline.' });
+          }
+          const remoteRes = await fetch(`${relay.baseUrl}/api/wol/relay`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(relay.peer) },
+            body: JSON.stringify({ macAddress: mac, broadcastIp })
+          });
+          const data = await remoteRes.json();
+          return sendJson(res, remoteRes.status, { ...data, relayedBy: relay.node.nodeName, targetName });
+        }
+
+        const wolRes = await sendWakeOnLan(mac, broadcastIp);
+        return sendJson(res, 200, { ...wolRes, targetName });
+      }
+
+      // Live Telemetry (CPU/RAM/GPU/Battery)
+      if (req.method === 'GET' && pathname === '/api/mesh/telemetry') {
+        const nodeId = url.searchParams.get('nodeId') || config.nodeId;
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          return sendJson(res, 200, await getLiveTelemetry());
+        }
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/control/telemetry`, {
+          headers: peerAuthHeaders(resolved.peer)
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      // Top Processes list
+      if (req.method === 'GET' && pathname === '/api/mesh/processes') {
+        const nodeId = url.searchParams.get('nodeId') || config.nodeId;
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          return sendJson(res, 200, { processes: await getTopProcesses(15) });
+        }
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/control/processes`, {
+          headers: peerAuthHeaders(resolved.peer)
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      // Execute System Control Action (Power / Clipboard / Volume / Open URL / Kill Process)
+      if (req.method === 'POST' && pathname === '/api/mesh/control') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          const result = await handleLocalControlAction(body);
+          return sendJson(res, 200, result);
+        }
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/control/exec`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          body: JSON.stringify(body)
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      // Live Remote Desktop Screen Frame (JPEG)
+      if (req.method === 'GET' && pathname === '/api/mesh/remote/screen') {
+        const nodeId = url.searchParams.get('nodeId') || config.nodeId;
+        const quality = url.searchParams.get('quality') || '60';
+        const maxWidth = url.searchParams.get('maxWidth') || '1280';
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+
+        if (resolved.isSelf) {
+          const frame = await captureScreenJpeg({ quality, maxWidth });
+          res.writeHead(200, {
+            'Content-Type': 'image/jpeg',
+            'Content-Length': frame.buffer.length,
+            'Cache-Control': 'no-store',
+            'X-Screen-Width': String(frame.width),
+            'X-Screen-Height': String(frame.height)
+          });
+          return res.end(frame.buffer);
+        }
+
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(
+          `${resolved.baseUrl}/api/remote/screen?quality=${encodeURIComponent(quality)}&maxWidth=${encodeURIComponent(maxWidth)}`,
+          { headers: peerAuthHeaders(resolved.peer) }
+        );
+        if (!remoteRes.ok) {
+          let err = {};
+          try { err = await remoteRes.json(); } catch {}
+          return sendJson(res, remoteRes.status, { error: err.error || 'Không chụp được màn hình máy đích.' });
+        }
+        const buf = Buffer.from(await remoteRes.arrayBuffer());
+        res.writeHead(200, {
+          'Content-Type': 'image/jpeg',
+          'Content-Length': buf.length,
+          'Cache-Control': 'no-store',
+          'X-Screen-Width': remoteRes.headers.get('x-screen-width') || '1920',
+          'X-Screen-Height': remoteRes.headers.get('x-screen-height') || '1080'
+        });
+        return res.end(buf);
+      }
+
+      // Live Remote Desktop Input (Mouse / Keyboard)
+      if (req.method === 'POST' && pathname === '/api/mesh/remote/input') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          return sendJson(res, 200, await sendRemoteInput(body));
+        }
+        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await fetch(`${resolved.baseUrl}/api/remote/input`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          body: JSON.stringify(body)
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json());
       }
 
       // Hide/Block an unpaired discovered peer
@@ -1512,6 +1706,47 @@ async function handleRequest(req, res) {
           busyState.currentTask = null;
           updater.onTaskFinished();
         }
+      }
+
+      // Wake-on-LAN Relay (allows waking a sleeping LAN machine via an online peer)
+      if (req.method === 'POST' && pathname === '/api/wol/relay') {
+        const body = await readJsonBody(req);
+        const wolRes = await sendWakeOnLan(body.macAddress, body.broadcastIp);
+        return sendJson(res, 200, wolRes);
+      }
+
+      // System Telemetry, Processes & Control on THIS machine
+      if (req.method === 'GET' && pathname === '/api/control/telemetry') {
+        return sendJson(res, 200, await getLiveTelemetry());
+      }
+
+      if (req.method === 'GET' && pathname === '/api/control/processes') {
+        return sendJson(res, 200, { processes: await getTopProcesses(15) });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/control/exec') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, await handleLocalControlAction(body));
+      }
+
+      // Remote Desktop Screen Capture & Input on THIS machine
+      if (req.method === 'GET' && pathname === '/api/remote/screen') {
+        const quality = url.searchParams.get('quality') || '60';
+        const maxWidth = url.searchParams.get('maxWidth') || '1280';
+        const frame = await captureScreenJpeg({ quality, maxWidth });
+        res.writeHead(200, {
+          'Content-Type': 'image/jpeg',
+          'Content-Length': frame.buffer.length,
+          'Cache-Control': 'no-store',
+          'X-Screen-Width': String(frame.width),
+          'X-Screen-Height': String(frame.height)
+        });
+        return res.end(frame.buffer);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/remote/input') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, await sendRemoteInput(body));
       }
 
       // Shared Local AI Proxy

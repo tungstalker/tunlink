@@ -1,5 +1,5 @@
 @echo off
-title TunLink v2.2 - LAN + Custom Domain AI Mesh
+title TunLink v2.3 - LAN + Domain Mesh, Remote Desktop & Wake-on-LAN
 cd /d "%~dp0"
 where node >nul 2>nul
 if errorlevel 1 (
@@ -7,7 +7,7 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
-echo Dang khoi dong TunLink v2.2...
+echo Dang khoi dong TunLink v2.3...
 start "" http://localhost:48788
 node src\launcher.mjs
 pause

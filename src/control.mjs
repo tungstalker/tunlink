@@ -1,0 +1,529 @@
+import os from 'node:os';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const execFileAsync = promisify(execFile);
+
+// =========================================================
+// 1. Live System Telemetry & Process Manager
+// =========================================================
+function sampleCpuTimes() {
+  const cpus = os.cpus();
+  let idle = 0;
+  let total = 0;
+  for (const cpu of cpus) {
+    for (const val of Object.values(cpu.times)) total += val;
+    idle += cpu.times.idle;
+  }
+  return { idle, total };
+}
+
+async function measureCpuPercent() {
+  const t1 = sampleCpuTimes();
+  await new Promise((r) => setTimeout(r, 180));
+  const t2 = sampleCpuTimes();
+  const idleDiff = t2.idle - t1.idle;
+  const totalDiff = t2.total - t1.total;
+  if (totalDiff <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((1 - idleDiff / totalDiff) * 100)));
+}
+
+async function getGpuTelemetry() {
+  try {
+    const { stdout } = await execFileAsync(
+      'nvidia-smi',
+      ['--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total', '--format=csv,noheader,nounits'],
+      { timeout: 2500, windowsHide: true }
+    );
+    const line = stdout.trim().split(/\r?\n/)[0];
+    if (!line) return null;
+    const [name, util, temp, usedMb, totalMb] = line.split(',').map((s) => s.trim());
+    return {
+      name,
+      utilPercent: Number(util) || 0,
+      tempC: Number(temp) || 0,
+      vramUsedGb: Math.round(((Number(usedMb) || 0) / 1024) * 10) / 10,
+      vramTotalGb: Math.round(((Number(totalMb) || 0) / 1024) * 10) / 10
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function getBatteryInfo() {
+  try {
+    if (process.platform === 'linux') {
+      const capPath = '/sys/class/power_supply/BAT0/capacity';
+      const statPath = '/sys/class/power_supply/BAT0/status';
+      if (fs.existsSync(capPath)) {
+        return {
+          percent: Number(fs.readFileSync(capPath, 'utf8').trim()),
+          status: fs.existsSync(statPath) ? fs.readFileSync(statPath, 'utf8').trim() : 'Unknown'
+        };
+      }
+      return null;
+    }
+    if (process.platform === 'win32') {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-Command', '$b = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1; if ($b) { "$($b.EstimatedChargeRemaining)|$($b.BatteryStatus)" }'],
+        { timeout: 2500, windowsHide: true }
+      );
+      const out = stdout.trim();
+      if (!out) return null;
+      const [pct, st] = out.split('|');
+      return { percent: Number(pct) || 0, status: st === '2' ? 'Charging' : 'Battery' };
+    }
+  } catch {
+    // desktop PC without battery
+  }
+  return null;
+}
+
+export async function getLiveTelemetry() {
+  const [cpuPercent, gpu, battery] = await Promise.all([
+    measureCpuPercent(),
+    getGpuTelemetry(),
+    getBatteryInfo()
+  ]);
+
+  const totalMem = os.totalmem();
+  const freeMem = os.freemem();
+  const usedMem = totalMem - freeMem;
+
+  return {
+    platform: os.platform(),
+    hostname: os.hostname(),
+    uptimeSec: Math.round(os.uptime()),
+    cpuPercent,
+    cpuCores: os.cpus().length,
+    ramUsedGb: Math.round((usedMem / 1024 / 1024 / 1024) * 10) / 10,
+    ramTotalGb: Math.round((totalMem / 1024 / 1024 / 1024) * 10) / 10,
+    ramPercent: Math.round((usedMem / totalMem) * 100),
+    gpu,
+    battery,
+    timestamp: new Date().toISOString()
+  };
+}
+
+export async function getTopProcesses(limit = 15) {
+  const max = Math.max(5, Math.min(30, Number(limit) || 15));
+  if (process.platform === 'win32') {
+    const psCmd = `Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First ${max} Id, ProcessName, @{N='MemMb';E={[math]::Round($_.WorkingSet64/1MB,1)}}, MainWindowTitle | ConvertTo-Json -Compress`;
+    const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-Command', psCmd], {
+      timeout: 5000,
+      windowsHide: true
+    });
+    const parsed = JSON.parse(stdout.trim() || '[]');
+    const arr = Array.isArray(parsed) ? parsed : [parsed];
+    return arr.map((p) => ({
+      pid: p.Id,
+      name: p.ProcessName,
+      memMb: p.MemMb,
+      title: p.MainWindowTitle || ''
+    }));
+  }
+
+  const { stdout } = await execFileAsync('ps', ['-eo', 'pid=,comm=,%cpu=,rss=', '--sort=-rss'], {
+    timeout: 4000
+  });
+  return stdout
+    .trim()
+    .split(/\r?\n/)
+    .slice(0, max)
+    .map((line) => {
+      const m = line.trim().match(/^(\d+)\s+(\S+)\s+([\d.]+)\s+(\d+)/);
+      if (!m) return null;
+      return {
+        pid: Number(m[1]),
+        name: m[2],
+        cpu: Number(m[3]),
+        memMb: Math.round((Number(m[4]) / 1024) * 10) / 10,
+        title: ''
+      };
+    })
+    .filter(Boolean);
+}
+
+export async function killProcessById(rawPid) {
+  const pid = Number(rawPid);
+  if (!Number.isInteger(pid) || pid <= 4) {
+    throw new Error('PID không hợp lệ hoặc tiến trình hệ thống được bảo vệ.');
+  }
+  if (pid === process.pid || pid === process.ppid) {
+    throw new Error('Không thể tự tắt chính TunLink từ mục này.');
+  }
+  process.kill(pid, 'SIGTERM');
+  return { ok: true, pid };
+}
+
+// =========================================================
+// 2. Power, Clipboard, Volume & Open URL Controls
+// =========================================================
+export async function executePowerAction(action) {
+  const act = String(action || '').toLowerCase();
+  if (process.platform === 'win32') {
+    if (act === 'lock') {
+      await execFileAsync('rundll32.exe', ['user32.dll,LockWorkStation'], { windowsHide: true });
+      return { ok: true, message: 'Đã khóa màn hình Windows.' };
+    }
+    if (act === 'sleep') {
+      setTimeout(() => {
+        execFile('powershell.exe', [
+          '-NoProfile',
+          '-Command',
+          "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)"
+        ], { windowsHide: true }, () => {});
+      }, 600);
+      return { ok: true, message: 'Máy sẽ chuyển sang chế độ Sleep ngay lập tức.' };
+    }
+    if (act === 'restart') {
+      await execFileAsync('shutdown.exe', ['/r', '/t', '5', '/c', 'TunLink Remote Restart'], { windowsHide: true });
+      return { ok: true, message: 'Máy sẽ khởi động lại sau 5 giây.' };
+    }
+    if (act === 'shutdown') {
+      await execFileAsync('shutdown.exe', ['/s', '/t', '5', '/c', 'TunLink Remote Shutdown'], { windowsHide: true });
+      return { ok: true, message: 'Máy sẽ tắt nguồn sau 5 giây.' };
+    }
+    if (act === 'cancel_shutdown') {
+      await execFileAsync('shutdown.exe', ['/a'], { windowsHide: true });
+      return { ok: true, message: 'Đã hủy lệnh tắt/khởi động lại máy.' };
+    }
+  } else {
+    if (act === 'lock') {
+      await execFileAsync('sh', ['-c', 'loginctl lock-session || xdg-screensaver lock || gnome-screensaver-command -l'], { timeout: 4000 });
+      return { ok: true, message: 'Đã khóa màn hình Linux/Ubuntu.' };
+    }
+    if (act === 'sleep') {
+      setTimeout(() => {
+        execFile('sh', ['-c', 'systemctl suspend'], () => {});
+      }, 600);
+      return { ok: true, message: 'Máy sẽ chuyển sang chế độ Suspend (Sleep).' };
+    }
+    if (act === 'restart') {
+      setTimeout(() => {
+        execFile('sh', ['-c', 'systemctl reboot || sudo -n reboot'], () => {});
+      }, 1500);
+      return { ok: true, message: 'Đang gửi lệnh khởi động lại Ubuntu...' };
+    }
+    if (act === 'shutdown') {
+      setTimeout(() => {
+        execFile('sh', ['-c', 'systemctl poweroff || sudo -n poweroff'], () => {});
+      }, 1500);
+      return { ok: true, message: 'Đang gửi lệnh tắt nguồn Ubuntu...' };
+    }
+    if (act === 'cancel_shutdown') {
+      await execFileAsync('sh', ['-c', 'shutdown -c || true'], { timeout: 3000 });
+      return { ok: true, message: 'Đã gửi lệnh hủy tắt máy.' };
+    }
+  }
+  throw new Error(`Hành động nguồn không hỗ trợ: ${action}`);
+}
+
+export async function getClipboardText() {
+  if (process.platform === 'win32') {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-Command', '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Raw'],
+      { timeout: 3000, windowsHide: true }
+    );
+    return { ok: true, text: stdout };
+  }
+  const env = { ...process.env, DISPLAY: process.env.DISPLAY || ':0' };
+  const { stdout } = await execFileAsync(
+    'sh',
+    ['-c', 'wl-paste 2>/dev/null || xclip -o -selection clipboard 2>/dev/null || xsel -ob 2>/dev/null'],
+    { timeout: 3000, env }
+  );
+  return { ok: true, text: stdout };
+}
+
+export async function setClipboardText(text) {
+  const str = String(text || '');
+  if (process.platform === 'win32') {
+    await new Promise((resolve, reject) => {
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-Command', '[Console]::InputEncoding=[Text.Encoding]::UTF8; $t=[Console]::In.ReadToEnd(); Set-Clipboard -Value $t'],
+        { windowsHide: true }
+      );
+      child.on('error', reject);
+      child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error('Set-Clipboard thất bại'))));
+      child.stdin.end(str, 'utf8');
+    });
+    return { ok: true, length: str.length };
+  }
+  const env = { ...process.env, DISPLAY: process.env.DISPLAY || ':0' };
+  await new Promise((resolve, reject) => {
+    const child = spawn('sh', ['-c', 'wl-copy 2>/dev/null || xclip -selection clipboard 2>/dev/null || xsel -ib'], { env });
+    child.on('error', reject);
+    child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error('Không tìm thấy xclip/wl-copy trên Linux. Cài bằng: sudo apt install -y xclip'))));
+    child.stdin.end(str, 'utf8');
+  });
+  return { ok: true, length: str.length };
+}
+
+export async function openUrlOnMachine(rawUrl) {
+  const clean = String(rawUrl || '').trim();
+  if (!/^https?:\/\//i.test(clean)) {
+    throw new Error('Chỉ hỗ trợ mở liên kết http:// hoặc https://');
+  }
+  if (process.platform === 'win32') {
+    await execFileAsync('cmd.exe', ['/c', 'start', '', clean], { windowsHide: true });
+  } else {
+    const env = { ...process.env, DISPLAY: process.env.DISPLAY || ':0' };
+    await execFileAsync('xdg-open', [clean], { env, timeout: 4000 });
+  }
+  return { ok: true, url: clean };
+}
+
+// =========================================================
+// 3. Remote Desktop Engine (Windows Python Worker + Linux X11/Wayland)
+// =========================================================
+let cachedPython = null;
+async function findPythonBinary() {
+  if (cachedPython) return cachedPython;
+  const candidates = ['python', 'py'];
+  for (const bin of candidates) {
+    try {
+      const args = bin === 'py' ? ['-3', '--version'] : ['--version'];
+      await execFileAsync(bin, args, { timeout: 3000, windowsHide: true });
+      cachedPython = bin;
+      return bin;
+    } catch {}
+  }
+  return null;
+}
+
+class WindowsRemoteWorker {
+  constructor() {
+    this.proc = null;
+    this.rl = null;
+    this.queue = [];
+    this.busy = false;
+    this.idleTimer = null;
+    this.stderrBuf = '';
+    this.scriptPath = path.join(__dirname, 'win_remote.py');
+  }
+
+  async ensureStarted() {
+    if (this.proc && !this.proc.killed) {
+      this.resetIdleTimer();
+      return;
+    }
+    const pyBin = await findPythonBinary();
+    if (!pyBin) {
+      throw new Error('Windows Remote Desktop cần Python 3 + Pillow (pip install pillow).');
+    }
+    const args = pyBin === 'py' ? ['-3', '-u', this.scriptPath] : ['-u', this.scriptPath];
+    this.proc = spawn(pyBin, args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+    this.stderrBuf = '';
+    this.proc.stderr.on('data', (chunk) => {
+      this.stderrBuf = (this.stderrBuf + chunk.toString('utf8')).slice(-2000);
+    });
+
+    this.rl = readline.createInterface({ input: this.proc.stdout });
+    this.rl.on('line', (line) => {
+      const current = this.queue.shift();
+      this.busy = false;
+      if (current) {
+        clearTimeout(current.timer);
+        try {
+          const parsed = JSON.parse(line);
+          if (parsed.ok) current.resolve(parsed);
+          else current.reject(new Error(parsed.error || 'Remote worker error'));
+        } catch (err) {
+          current.reject(new Error(`Invalid worker response: ${err.message}`));
+        }
+      }
+      this.pump();
+    });
+
+    this.proc.on('exit', () => {
+      this.proc = null;
+      this.busy = false;
+      const errDetail = this.stderrBuf ? `: ${this.stderrBuf.trim().slice(0, 400)}` : '';
+      while (this.queue.length > 0) {
+        const item = this.queue.shift();
+        clearTimeout(item.timer);
+        item.reject(new Error(`Windows remote worker exited unexpectedly${errDetail}`));
+      }
+    });
+
+    this.resetIdleTimer();
+  }
+
+  resetIdleTimer() {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => this.stop(), 45000);
+  }
+
+  stop() {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    if (this.proc) {
+      try { this.proc.kill(); } catch {}
+      this.proc = null;
+    }
+  }
+
+  async send(payload, timeoutMs = 8000) {
+    await this.ensureStarted();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const idx = this.queue.findIndex((q) => q.timer === timer);
+        if (idx >= 0) this.queue.splice(idx, 1);
+        this.busy = false;
+        this.stop();
+        reject(new Error('Remote desktop command timed out'));
+      }, timeoutMs);
+
+      this.queue.push({ payload, resolve, reject, timer });
+      this.pump();
+    });
+  }
+
+  pump() {
+    if (this.busy || this.queue.length === 0 || !this.proc) return;
+    this.busy = true;
+    const item = this.queue[0];
+    this.proc.stdin.write(JSON.stringify(item.payload) + '\n', 'utf8');
+  }
+}
+
+const winWorker = new WindowsRemoteWorker();
+
+export function stopRemoteWorkers() {
+  winWorker.stop();
+}
+
+// Linux helpers
+function linuxGuiEnv() {
+  const env = { ...process.env };
+  if (!env.DISPLAY) env.DISPLAY = ':0';
+  return env;
+}
+
+async function linuxScreenSize() {
+  try {
+    const { stdout } = await execFileAsync('xdotool', ['getdisplaygeometry'], { env: linuxGuiEnv(), timeout: 2000 });
+    const [w, h] = stdout.trim().split(/\s+/).map(Number);
+    if (w > 0 && h > 0) return { width: w, height: h };
+  } catch {}
+  return { width: 1920, height: 1080 };
+}
+
+async function linuxCaptureScreen(quality = 60) {
+  const tmpFile = path.join(os.tmpdir(), `tunlink-scr-${crypto.randomBytes(4).toString('hex')}.jpg`);
+  const env = linuxGuiEnv();
+  try {
+    const q = Math.max(20, Math.min(95, Number(quality) || 60));
+    const cmd = [
+      `if command -v scrot >/dev/null 2>&1; then scrot -o -q ${q} "${tmpFile}";`,
+      `elif command -v grim >/dev/null 2>&1; then grim -t jpeg -q ${q} "${tmpFile}";`,
+      `elif command -v import >/dev/null 2>&1; then import -window root -quality ${q} "${tmpFile}";`,
+      `elif command -v gnome-screenshot >/dev/null 2>&1; then gnome-screenshot -f "${tmpFile}";`,
+      `else echo "__NO_SCREEN_TOOL__" >&2; exit 127; fi`
+    ].join(' ');
+    await execFileAsync('sh', ['-c', cmd], { env, timeout: 6000 });
+    const buf = fs.readFileSync(tmpFile);
+    const { width, height } = await linuxScreenSize();
+    return { buffer: buf, width, height };
+  } catch (err) {
+    if (String(err.stderr || '').includes('__NO_SCREEN_TOOL__')) {
+      throw new Error('Ubuntu chưa có công cụ chụp màn hình. Chạy: sudo apt install -y scrot xdotool xclip');
+    }
+    throw new Error(`Không chụp được màn hình Linux: ${err.stderr || err.message}`);
+  } finally {
+    try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch {}
+  }
+}
+
+async function linuxRemoteInput(payload) {
+  const env = linuxGuiEnv();
+  const { width, height } = await linuxScreenSize();
+  const cmd = payload.cmd;
+
+  const ensureXdotool = async (args) => {
+    try {
+      await execFileAsync('xdotool', args, { env, timeout: 4000 });
+    } catch (err) {
+      if (err.code === 'ENOENT') {
+        throw new Error('Ubuntu chưa cài xdotool để điều khiển chuột/phím. Chạy: sudo apt install -y scrot xdotool xclip');
+      }
+      throw err;
+    }
+  };
+
+  if (cmd === 'move') {
+    const px = Math.round(Number(payload.nx) * width);
+    const py = Math.round(Number(payload.ny) * height);
+    await ensureXdotool(['mousemove', '--sync', String(px), String(py)]);
+    return { ok: true };
+  }
+  if (cmd === 'click' || cmd === 'dblclick') {
+    const px = Math.round(Number(payload.nx) * width);
+    const py = Math.round(Number(payload.ny) * height);
+    const btn = payload.button === 'right' ? '3' : payload.button === 'middle' ? '2' : '1';
+    const args = ['mousemove', '--sync', String(px), String(py), 'click'];
+    if (cmd === 'dblclick') args.push('--repeat', '2', '--delay', '60');
+    args.push(btn);
+    await ensureXdotool(args);
+    return { ok: true };
+  }
+  if (cmd === 'wheel') {
+    const btn = Number(payload.delta) > 0 ? '4' : '5';
+    await ensureXdotool(['click', '--repeat', '3', btn]);
+    return { ok: true };
+  }
+  if (cmd === 'type') {
+    await ensureXdotool(['type', '--delay', '12', String(payload.text || '')]);
+    return { ok: true };
+  }
+  if (cmd === 'key') {
+    const map = {
+      enter: 'Return', return: 'Return', backspace: 'BackSpace', tab: 'Tab',
+      escape: 'Escape', esc: 'Escape', space: 'space', delete: 'Delete', del: 'Delete',
+      left: 'Left', up: 'Up', right: 'Right', down: 'Down', win: 'Super_L', super: 'Super_L',
+      volume_up: 'XF86AudioRaiseVolume', volume_down: 'XF86AudioLowerVolume', volume_mute: 'XF86AudioMute'
+    };
+    const parts = String(payload.key || '').split('+').map((p) => {
+      const low = p.trim().toLowerCase();
+      return map[low] || p.trim();
+    });
+    await ensureXdotool(['key', parts.join('+')]);
+    return { ok: true };
+  }
+  throw new Error(`Lệnh input không hỗ trợ: ${cmd}`);
+}
+
+export async function captureScreenJpeg({ quality = 60, maxWidth = 1280 } = {}) {
+  const q = Math.max(20, Math.min(90, Number(quality) || 60));
+  const mw = Math.max(640, Math.min(1920, Number(maxWidth) || 1280));
+
+  if (process.platform === 'win32') {
+    const res = await winWorker.send({ cmd: 'screen', quality: q, maxWidth: mw }, 10000);
+    return {
+      buffer: Buffer.from(res.jpeg, 'base64'),
+      width: res.width,
+      height: res.height
+    };
+  }
+  return linuxCaptureScreen(q);
+}
+
+export async function sendRemoteInput(payload) {
+  if (process.platform === 'win32') {
+    return winWorker.send(payload, 5000);
+  }
+  return linuxRemoteInput(payload);
+}

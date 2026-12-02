@@ -12,8 +12,8 @@
       <div class="brand">
         <div class="logo-dot"></div>
         <div>
-          <h1>TunLink <span id="badge-version" class="badge-ver">v2.2</span></h1>
-          <p class="subtitle">Mạng lưới kết nối đa máy LAN + Internet (Domain riêng) • Điều khiển từ xa, truyền file & Local AI</p>
+          <h1>TunLink <span id="badge-version" class="badge-ver">v2.3</span></h1>
+          <p class="subtitle">Mạng lưới đa máy LAN + Internet • Remote màn hình, Wake-on-LAN, truyền file & Local AI</p>
         </div>
       </div>
       <div class="top-actions">
@@ -46,8 +46,68 @@
     </section>
 
     <main class="main-grid">
-      <!-- Left Column: Remote Control, File Bridge & History -->
+      <!-- Left Column: System Control, Remote Control, File Bridge & History -->
       <div class="col-main">
+        <!-- Computer Control, Remote Desktop & Wake-on-LAN -->
+        <section id="control-card" class="card">
+          <div class="card-head">
+            <h2>🎮 Điều khiển & Remote Máy tính</h2>
+            <div class="btn-group">
+              <button type="button" id="btn-open-remote" class="btn btn-primary btn-xs">🖥️ Remote Màn hình</button>
+              <button type="button" id="btn-refresh-telemetry" class="btn btn-ghost btn-xs">🔄 Thông số</button>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <label>
+              <span>Chọn máy điều khiển</span>
+              <select id="ctrl-target-node"></select>
+            </label>
+            <label>
+              <span>Mở liên kết web trên máy đích</span>
+              <input id="ctrl-open-url" type="text" placeholder="https://..." />
+            </label>
+            <label>
+              <span>&nbsp;</span>
+              <button type="button" id="btn-ctrl-open-url" class="btn btn-secondary">🌐 Mở URL</button>
+            </label>
+          </div>
+
+          <div id="telemetry-strip" class="telemetry-strip mt-12">
+            <span class="muted">Bấm "🔄 Thông số" hoặc chọn máy online để xem CPU / RAM / GPU trực tiếp.</span>
+          </div>
+
+          <div class="ctrl-actions mt-12">
+            <button type="button" class="btn btn-xs btn-secondary" onclick="sendControlAction('lock')">🔒 Khóa màn hình</button>
+            <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('sleep')">💤 Ngủ (Sleep)</button>
+            <button type="button" class="btn btn-xs btn-warn-xs" onclick="sendControlAction('restart', true)">🔄 Khởi động lại</button>
+            <button type="button" class="btn btn-xs btn-danger-xs" onclick="sendControlAction('shutdown', true)">⏻ Tắt máy</button>
+            <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('cancel_shutdown')">❌ Hủy tắt</button>
+            <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_down')">🔉 Giảm âm</button>
+            <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_up')">🔊 Tăng âm</button>
+            <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_mute')">🔇 Tắt tiếng</button>
+            <button type="button" class="btn btn-xs btn-accent" onclick="pushClipboardToTarget()">📋 Gửi Clipboard</button>
+            <button type="button" class="btn btn-xs btn-secondary" onclick="pullClipboardFromTarget()">📥 Lấy Clipboard</button>
+          </div>
+
+          <details class="mt-12">
+            <summary class="muted clickable">📊 Xem & dừng tiến trình đang chạy (Task Manager)</summary>
+            <div class="mt-8">
+              <button type="button" id="btn-load-procs" class="btn btn-xs btn-secondary">Tải danh sách tiến trình</button>
+              <div id="procs-list" class="files-list mt-8"></div>
+            </div>
+          </details>
+
+          <details class="mt-8">
+            <summary class="muted clickable">⚡ Wake-on-LAN thủ công / Bật máy xuyên Internet qua Relay</summary>
+            <form id="wol-manual-form" class="mini-form">
+              <input id="wol-mac-input" type="text" placeholder="Địa chỉ MAC máy cần bật (vd: AA:BB:CC:DD:EE:FF)" required />
+              <select id="wol-relay-node"></select>
+              <button type="submit" class="btn btn-accent btn-xs">⚡ Gửi gói Magic Packet (Wake-on-LAN)</button>
+            </form>
+          </details>
+        </section>
+
         <!-- Remote Control / Task Dispatch -->
         <section class="card">
           <div class="card-head">
@@ -283,6 +343,60 @@
         </section>
       </div>
     </main>
+  </div>
+
+  <!-- Fullscreen Interactive Remote Desktop Modal -->
+  <div id="remote-modal" class="remote-modal hidden">
+    <div class="remote-bar">
+      <div class="remote-bar-left">
+        <strong id="remote-title">🖥️ Remote Desktop</strong>
+        <span id="remote-meta" class="pill pill-blue">Đang kết nối...</span>
+      </div>
+      <div class="remote-bar-right">
+        <select id="remote-fps" title="Tốc độ khung hình">
+          <option value="500">2 FPS (Tiết kiệm)</option>
+          <option value="200" selected>5 FPS (Cân bằng)</option>
+          <option value="100">10 FPS (Mượt LAN)</option>
+        </select>
+        <select id="remote-quality" title="Chất lượng hình ảnh">
+          <option value="45|1024">Nhẹ (45% • 1024px)</option>
+          <option value="65|1280" selected>Chuẩn (65% • 1280px)</option>
+          <option value="82|1600">Nét (82% • 1600px)</option>
+        </select>
+        <button type="button" id="btn-remote-clip-send" class="btn btn-xs btn-secondary">📋 Gửi Clip</button>
+        <button type="button" id="btn-remote-clip-get" class="btn btn-xs btn-ghost">📥 Lấy Clip</button>
+        <button type="button" id="btn-remote-snap" class="btn btn-xs btn-ghost">📸 Lưu ảnh</button>
+        <button type="button" id="btn-remote-full" class="btn btn-xs btn-ghost">⛶ Toàn màn hình</button>
+        <button type="button" id="btn-remote-close" class="btn btn-danger-xs">✖ Đóng</button>
+      </div>
+    </div>
+
+    <div id="remote-stage" class="remote-stage" tabindex="0">
+      <img id="remote-img" alt="Remote screen" draggable="false" />
+      <div id="remote-overlay-msg" class="remote-overlay-msg hidden"></div>
+    </div>
+
+    <div class="remote-footer">
+      <form id="remote-type-form" class="remote-type-form">
+        <input id="remote-type-input" type="text" placeholder="Gõ chữ tiếng Việt hoặc lệnh rồi nhấn Enter để gửi sang máy đích..." />
+        <button type="submit" class="btn btn-primary btn-xs">Gửi chữ</button>
+      </form>
+      <div class="remote-hotkeys">
+        <label class="checkbox-inline">
+          <input type="checkbox" id="chk-direct-keys" />
+          <span>Bắt phím trực tiếp</span>
+        </label>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="sendRemoteHotkey('enter')">Enter</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="sendRemoteHotkey('backspace')">⌫</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="sendRemoteHotkey('escape')">Esc</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="sendRemoteHotkey('tab')">Tab</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="sendRemoteHotkey('win')">Win</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="sendRemoteHotkey('alt+tab')">Alt+Tab</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="sendRemoteHotkey('ctrl+c')">Ctrl+C</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="sendRemoteHotkey('ctrl+v')">Ctrl+V</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="sendRemoteHotkey('ctrl+shift+esc')">TaskMgr</button>
+      </div>
+    </div>
   </div>
 
   <div id="toast" class="toast hidden"></div>

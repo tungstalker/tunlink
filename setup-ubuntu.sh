@@ -4,7 +4,7 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 chmod +x "$APP_DIR/start-tunlink.sh" "$APP_DIR/update-tunlink.sh"
 
-echo "=== Cai dat TunLink v2.0 cho Ubuntu/Linux ==="
+echo "=== Cai dat TunLink v2.3 cho Ubuntu/Linux ==="
 
 if ! command -v node >/dev/null 2>&1; then
   echo "[!] Chua tim thay Node.js. Hay cai Node.js 20+ truoc:"
@@ -13,6 +13,12 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 echo "[OK] Node.js: $(node -v)"
+
+# Cai cong cu nhe cho Remote Desktop & Clipboard (scrot, xdotool, xclip)
+if command -v apt-get >/dev/null 2>&1; then
+  echo "[*] Dang kiem tra cong cu Remote Man hinh & Clipboard (scrot, xdotool, xclip)..."
+  sudo apt-get update -qq && sudo apt-get install -y -qq scrot xdotool xclip >/dev/null 2>&1 || true
+fi
 
 # Mo tuong lua UFW neu dang bat
 if command -v ufw >/dev/null 2>&1; then

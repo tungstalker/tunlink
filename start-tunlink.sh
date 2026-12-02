@@ -10,5 +10,5 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "Dang khoi dong TunLink v2.2..."
+echo "Dang khoi dong TunLink v2.3..."
 exec node src/launcher.mjs

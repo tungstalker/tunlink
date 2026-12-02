@@ -7,6 +7,17 @@ const execFileAsync = promisify(execFile);
 let cachedGpu = null;
 let cachedAgy = null;
 
+function computeBroadcastIp(ip, netmask) {
+  try {
+    const ipParts = ip.split('.').map(Number);
+    const maskParts = netmask.split('.').map(Number);
+    if (ipParts.length !== 4 || maskParts.length !== 4) return '255.255.255.255';
+    return ipParts.map((octet, i) => (octet | (~maskParts[i] & 255)) & 255).join('.');
+  } catch {
+    return '255.255.255.255';
+  }
+}
+
 export function getLanAddresses() {
   const interfaces = os.networkInterfaces();
   const ips = [];
@@ -15,15 +26,22 @@ export function getLanAddresses() {
     for (const addr of addrs) {
       if (addr.family === 'IPv4' && !addr.internal) {
         const lower = name.toLowerCase();
-        // Skip WSL/Hyper-V/VirtualBox/Docker virtual adapters when picking primary LAN IP
         const isVirtual =
           lower.includes('vethernet') ||
           lower.includes('wsl') ||
           lower.includes('docker') ||
           lower.includes('vmware') ||
           lower.includes('virtualbox') ||
-          lower.includes('tailscale') === false && addr.address.startsWith('172.');
-        ips.push({ name, address: addr.address, isVirtual });
+          (lower.includes('tailscale') === false && addr.address.startsWith('172.'));
+        const mac = addr.mac && addr.mac !== '00:00:00:00:00:00' ? addr.mac.toUpperCase() : '';
+        ips.push({
+          name,
+          address: addr.address,
+          netmask: addr.netmask || '255.255.255.0',
+          broadcast: computeBroadcastIp(addr.address, addr.netmask || '255.255.255.0'),
+          mac,
+          isVirtual
+        });
       }
     }
   }
@@ -31,9 +49,14 @@ export function getLanAddresses() {
   return ips;
 }
 
-export function getPrimaryLanIp() {
+export function getPrimaryLanInfo() {
   const ips = getLanAddresses();
-  return ips.length > 0 ? ips[0].address : '127.0.0.1';
+  if (ips.length > 0) return ips[0];
+  return { name: '', address: '127.0.0.1', netmask: '255.255.255.0', broadcast: '255.255.255.255', mac: '', isVirtual: false };
+}
+
+export function getPrimaryLanIp() {
+  return getPrimaryLanInfo().address;
 }
 
 export async function detectGpu() {
@@ -106,22 +129,27 @@ export async function getSystemProfile(config, busyState) {
   const totalMemGb = Math.round((os.totalmem() / 1024 / 1024 / 1024) * 10) / 10;
   const freeMemGb = Math.round((os.freemem() / 1024 / 1024 / 1024) * 10) / 10;
   const cpus = os.cpus();
+  const primaryLan = getPrimaryLanInfo();
 
   return {
     nodeId: config.nodeId,
     nodeName: config.nodeName,
     platform: os.platform(),
     arch: os.arch(),
-    lanIp: getPrimaryLanIp(),
+    lanIp: primaryLan.address,
+    macAddress: primaryLan.mac,
+    broadcastIp: primaryLan.broadcast,
     allIps: getLanAddresses().map((i) => i.address),
     httpPort: config.httpPort,
+    uptimeSec: Math.round(os.uptime()),
     cpu: {
       model: cpus[0]?.model?.trim() || 'Unknown CPU',
       cores: cpus.length
     },
     ram: {
       totalGb: totalMemGb,
-      freeGb: freeMemGb
+      freeGb: freeMemGb,
+      usedGb: Math.round((totalMemGb - freeMemGb) * 10) / 10
     },
     gpu,
     agy,

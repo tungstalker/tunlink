@@ -268,15 +268,29 @@ function renderAll() {
         : `<span class="pill pill-idle">Online</span>`;
 
       const peerButtons = n.isSelf
-        ? ''
+        ? `
+          <div class="node-actions">
+            <button type="button" class="btn btn-secondary btn-xs" onclick="openRemoteDesktop('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🖥️ Xem màn hình</button>
+          </div>`
+        : n.online
+        ? `
+          <div class="node-actions">
+            <button type="button" class="btn btn-primary btn-xs" onclick="openRemoteDesktop('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🖥️ Remote Màn hình</button>
+            <button type="button" class="btn btn-secondary btn-xs" onclick="focusControlNode('${escapeHtml(n.nodeId)}')">🎮 Điều khiển</button>
+            <button type="button" class="btn btn-ghost btn-xs" onclick="editPeerRemote('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(n.remoteUrl || '')}')">🌐 Domain</button>
+            <button type="button" class="btn btn-warn-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', false)">🔓 Gỡ</button>
+            <button type="button" class="btn btn-danger-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', true)">🚫 Ẩn</button>
+          </div>`
         : `
           <div class="node-actions">
+            <button type="button" class="btn btn-accent btn-xs" onclick="wakePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(n.macAddress || '')}')">⚡ Bật máy (Wake-on-LAN)</button>
+            <button type="button" class="btn btn-ghost btn-xs" onclick="editPeerMac('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(n.macAddress || '')}')">🖧 MAC</button>
             <button type="button" class="btn btn-ghost btn-xs" onclick="editPeerRemote('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(n.remoteUrl || '')}')">🌐 Domain</button>
-            <button type="button" class="btn btn-warn-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', false)">🔓 Gỡ liên kết</button>
-            <button type="button" class="btn btn-danger-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', true)">🚫 Xóa & Ẩn</button>
+            <button type="button" class="btn btn-warn-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', false)">🔓 Gỡ</button>
           </div>`;
 
       const remoteLine = n.remoteUrl ? `<br/>Domain: <code>${escapeHtml(n.remoteUrl)}</code>` : '';
+      const macLine = n.macAddress ? ` • MAC: <code>${escapeHtml(n.macAddress)}</code>` : '';
       const lanText = n.lanIp ? `${escapeHtml(n.lanIp)}:${n.httpPort}` : (n.activeUrl || 'Remote');
 
       return `
@@ -286,8 +300,8 @@ function renderAll() {
             ${statusPill}
           </div>
           <div class="node-meta">
-            LAN: <code>${lanText}</code>${n.online ? ` • RAM: ${n.ram?.totalGb || 0} GB` : ''}${remoteLine}<br/>
-            ${n.online ? `GPU: ${escapeHtml(n.gpu?.name || 'CPU')} (${n.gpu?.vramGb || 0} GB VRAM)` : 'Máy đang tắt hoặc chưa có Domain remote'}
+            LAN: <code>${lanText}</code>${macLine}${n.online ? ` • RAM: ${n.ram?.totalGb || 0} GB` : ''}${remoteLine}<br/>
+            ${n.online ? `GPU: ${escapeHtml(n.gpu?.name || 'CPU')} (${n.gpu?.vramGb || 0} GB VRAM)` : 'Máy đang tắt — bấm ⚡ Bật máy (Wake-on-LAN) để đánh thức'}
           </div>
           <div>${selfTag}${osTag}${agyTag}${models}</div>
           ${peerButtons}
@@ -318,6 +332,33 @@ function renderAll() {
       .join('');
   } else {
     blockedDetails.classList.add('hidden');
+  }
+
+  // Dropdowns for System Control & WoL Relay
+  const ctrlNode = document.getElementById('ctrl-target-node');
+  const prevCtrlNode = ctrlNode.value;
+  const remoteFirst = [...nodes.filter((n) => !n.isSelf), ...nodes.filter((n) => n.isSelf)];
+  ctrlNode.innerHTML = remoteFirst
+    .map(
+      (n) =>
+        `<option value="${escapeHtml(n.nodeId)}" ${n.online ? '' : 'disabled'}>${escapeHtml(n.nodeName)}${n.isSelf ? ' (Máy này)' : ''}${n.online ? '' : ' [Offline]'}</option>`
+    )
+    .join('');
+  if (prevCtrlNode && remoteFirst.some((n) => n.nodeId === prevCtrlNode)) {
+    ctrlNode.value = prevCtrlNode;
+  }
+
+  const wolRelay = document.getElementById('wol-relay-node');
+  const prevRelay = wolRelay.value;
+  const onlinePeers = nodes.filter((n) => n.online);
+  wolRelay.innerHTML = onlinePeers
+    .map(
+      (n) =>
+        `<option value="${escapeHtml(n.nodeId)}">${n.isSelf ? `Gửi trực tiếp từ máy này (${escapeHtml(n.nodeName)})` : `Gửi qua máy trung gian: ${escapeHtml(n.nodeName)}`}</option>`
+    )
+    .join('');
+  if (prevRelay && onlinePeers.some((n) => n.nodeId === prevRelay)) {
+    wolRelay.value = prevRelay;
   }
 
   // Dropdowns for Task Dispatch
@@ -978,6 +1019,391 @@ document.getElementById('peer-form').addEventListener('submit', async (e) => {
   fetchMesh();
 });
 
+// ==========================================
+// Wake-on-LAN, System Control & Remote Desktop
+// ==========================================
+window.wakePeer = async function (nodeId, nodeName, macAddress) {
+  let mac = macAddress;
+  if (!mac) {
+    mac = prompt(`Máy "${nodeName}" chưa có địa chỉ MAC. Nhập MAC để bật máy (vd: AA:BB:CC:DD:EE:FF):`);
+    if (!mac || !mac.trim()) return;
+    await fetch('/api/peers/update-mac', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId, macAddress: mac.trim() })
+    });
+  }
+  const relayNodeId = document.getElementById('wol-relay-node')?.value || '';
+  const res = await fetch('/api/mesh/wol', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId: nodeId, macAddress: mac, relayNodeId })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  const via = data.relayedBy ? ` (qua máy ${data.relayedBy})` : '';
+  showToast(`⚡ Đã gửi gói Wake-on-LAN tới ${nodeName} [${data.mac}]${via}! Đợi máy khởi động...`);
+};
+
+window.editPeerMac = async function (nodeId, nodeName, currentMac) {
+  const next = prompt(`Nhập địa chỉ MAC cho "${nodeName}" (vd: AA:BB:CC:DD:EE:FF):`, currentMac || '');
+  if (next === null) return;
+  const res = await fetch('/api/peers/update-mac', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nodeId, macAddress: next.trim() })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(data.macAddress ? `✅ Đã lưu MAC cho ${nodeName}: ${data.macAddress}` : `Đã xóa MAC của ${nodeName}.`);
+  fetchMesh();
+};
+
+window.focusControlNode = function (nodeId) {
+  const sel = document.getElementById('ctrl-target-node');
+  if (sel) sel.value = nodeId;
+  document.getElementById('control-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  loadTelemetry();
+};
+
+function formatUptime(sec) {
+  const s = Number(sec) || 0;
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return `${d > 0 ? `${d}d ` : ''}${h}h ${m}m`;
+}
+
+async function loadTelemetry() {
+  const nodeId = document.getElementById('ctrl-target-node').value;
+  if (!nodeId) return;
+  const strip = document.getElementById('telemetry-strip');
+  strip.innerHTML = '<span class="muted">Đang đo thông số trực tiếp...</span>';
+  try {
+    const res = await fetch(`/api/mesh/telemetry?nodeId=${encodeURIComponent(nodeId)}`);
+    const data = await res.json();
+    if (!res.ok) {
+      strip.innerHTML = `<span class="muted">⚠️ ${escapeHtml(data.error || 'Không lấy được thông số')}</span>`;
+      return;
+    }
+    const chips = [
+      `<span class="tele-chip">CPU: ${data.cpuPercent}% (${data.cpuCores} luồng)</span>`,
+      `<span class="tele-chip">RAM: ${data.ramUsedGb}/${data.ramTotalGb} GB (${data.ramPercent}%)</span>`,
+      `<span class="tele-chip">Uptime: ${formatUptime(data.uptimeSec)}</span>`
+    ];
+    if (data.gpu) {
+      chips.push(
+        `<span class="tele-chip green">GPU: ${data.gpu.utilPercent}% • ${data.gpu.tempC}°C • VRAM ${data.gpu.vramUsedGb}/${data.gpu.vramTotalGb} GB</span>`
+      );
+    }
+    if (data.battery) {
+      chips.push(`<span class="tele-chip green">🔋 Pin: ${data.battery.percent}% (${escapeHtml(data.battery.status)})</span>`);
+    }
+    strip.innerHTML = chips.join('');
+  } catch (err) {
+    strip.innerHTML = `<span class="muted">⚠️ Lỗi: ${escapeHtml(err.message)}</span>`;
+  }
+}
+
+window.sendControlAction = async function (action, needConfirm = false) {
+  const targetNodeId = document.getElementById('ctrl-target-node').value;
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === targetNodeId);
+  const label = node?.nodeName || targetNodeId;
+  if (needConfirm && !confirm(`Xác nhận gửi lệnh "${action}" tới máy "${label}"?`)) return;
+
+  const res = await fetch('/api/mesh/control', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId, action })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(`✅ ${data.message || `Đã gửi lệnh ${action} tới ${label}`}`);
+};
+
+window.pushClipboardToTarget = async function (overrideNodeId = null) {
+  const targetNodeId = overrideNodeId || document.getElementById('ctrl-target-node').value;
+  let text = '';
+  try {
+    text = await navigator.clipboard.readText();
+  } catch {
+    text = prompt('Trình duyệt chặn đọc Clipboard tự động — dán nội dung muốn gửi sang máy kia:') || '';
+  }
+  if (!text) return showToast('Clipboard đang trống.');
+  const res = await fetch('/api/mesh/control', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId, action: 'clipboard_set', value: text })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(`📋 Đã gửi Clipboard (${text.length} ký tự) sang máy đích!`);
+};
+
+window.pullClipboardFromTarget = async function (overrideNodeId = null) {
+  const targetNodeId = overrideNodeId || document.getElementById('ctrl-target-node').value;
+  const res = await fetch('/api/mesh/control', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId, action: 'clipboard_get' })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  try {
+    await navigator.clipboard.writeText(data.text || '');
+    showToast(`📥 Đã chép Clipboard máy kia về máy này (${(data.text || '').length} ký tự)!`);
+  } catch {
+    prompt('Nội dung Clipboard từ máy kia (Ctrl+C để copy):', data.text || '');
+  }
+};
+
+window.killRemoteProcess = async function (pid, name) {
+  const targetNodeId = document.getElementById('ctrl-target-node').value;
+  if (!confirm(`Dừng tiến trình "${name}" (PID ${pid})?`)) return;
+  const res = await fetch('/api/mesh/control', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId, action: 'kill_process', pid })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(`✅ Đã dừng ${name} (PID ${pid}).`);
+  document.getElementById('btn-load-procs').click();
+};
+
+// Remote Desktop Viewer State
+const remoteState = {
+  open: false,
+  nodeId: null,
+  nodeName: '',
+  timer: null,
+  fetching: false,
+  lastBlobUrl: null,
+  width: 1920,
+  height: 1080
+};
+
+window.openRemoteDesktop = function (nodeId, nodeName) {
+  remoteState.open = true;
+  remoteState.nodeId = nodeId;
+  remoteState.nodeName = nodeName;
+  document.getElementById('remote-title').textContent = `🖥️ Remote Desktop — ${nodeName}`;
+  document.getElementById('remote-meta').textContent = 'Đang kết nối...';
+  document.getElementById('remote-overlay-msg').classList.add('hidden');
+  document.getElementById('remote-modal').classList.remove('hidden');
+  document.getElementById('remote-stage').focus();
+  scheduleRemoteFrame(true);
+};
+
+function closeRemoteDesktop() {
+  remoteState.open = false;
+  clearTimeout(remoteState.timer);
+  if (document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {});
+  }
+  document.getElementById('remote-modal').classList.add('hidden');
+}
+
+async function scheduleRemoteFrame(immediate = false) {
+  if (!remoteState.open) return;
+  clearTimeout(remoteState.timer);
+  const delay = immediate ? 0 : Number(document.getElementById('remote-fps').value) || 200;
+  remoteState.timer = setTimeout(async () => {
+    if (!remoteState.open || remoteState.fetching) return;
+    remoteState.fetching = true;
+    const t0 = performance.now();
+    try {
+      const [q, mw] = (document.getElementById('remote-quality').value || '65|1280').split('|');
+      const res = await fetch(
+        `/api/mesh/remote/screen?nodeId=${encodeURIComponent(remoteState.nodeId)}&quality=${q}&maxWidth=${mw}`
+      );
+      if (!res.ok) {
+        let err = {};
+        try { err = await res.json(); } catch {}
+        const ov = document.getElementById('remote-overlay-msg');
+        ov.textContent = `⚠️ ${err.error || 'Không thể lấy hình ảnh màn hình'}`;
+        ov.classList.remove('hidden');
+        document.getElementById('remote-meta').textContent = 'Lỗi kết nối';
+      } else {
+        document.getElementById('remote-overlay-msg').classList.add('hidden');
+        remoteState.width = Number(res.headers.get('x-screen-width')) || 1920;
+        remoteState.height = Number(res.headers.get('x-screen-height')) || 1080;
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const img = document.getElementById('remote-img');
+        img.src = url;
+        if (remoteState.lastBlobUrl) URL.revokeObjectURL(remoteState.lastBlobUrl);
+        remoteState.lastBlobUrl = url;
+        const ms = Math.round(performance.now() - t0);
+        document.getElementById('remote-meta').textContent = `${remoteState.width}×${remoteState.height} • ${ms}ms • ${(blob.size / 1024).toFixed(0)} KB`;
+      }
+    } catch (err) {
+      document.getElementById('remote-meta').textContent = `Mất kết nối: ${err.message}`;
+    } finally {
+      remoteState.fetching = false;
+      if (remoteState.open) scheduleRemoteFrame(false);
+    }
+  }, delay);
+}
+
+async function postRemoteInput(payload) {
+  if (!remoteState.open || !remoteState.nodeId) return;
+  try {
+    const res = await fetch('/api/mesh/remote/input', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: remoteState.nodeId, ...payload })
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (data.error) showToast(`⚠️ ${data.error}`);
+    }
+  } catch {}
+}
+
+window.sendRemoteHotkey = function (key) {
+  postRemoteInput({ cmd: 'key', key });
+};
+
+function getNormalizedCoords(evt) {
+  const img = document.getElementById('remote-img');
+  const rect = img.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  const nx = Math.max(0, Math.min(1, (evt.clientX - rect.left) / rect.width));
+  const ny = Math.max(0, Math.min(1, (evt.clientY - rect.top) / rect.height));
+  return { nx, ny };
+}
+
+const remoteImg = document.getElementById('remote-img');
+remoteImg.addEventListener('click', (e) => {
+  const c = getNormalizedCoords(e);
+  if (c) postRemoteInput({ cmd: 'click', button: 'left', ...c });
+});
+remoteImg.addEventListener('dblclick', (e) => {
+  const c = getNormalizedCoords(e);
+  if (c) postRemoteInput({ cmd: 'dblclick', button: 'left', ...c });
+});
+remoteImg.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  const c = getNormalizedCoords(e);
+  if (c) postRemoteInput({ cmd: 'click', button: 'right', ...c });
+});
+remoteImg.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  postRemoteInput({ cmd: 'wheel', delta: e.deltaY > 0 ? -120 : 120 });
+}, { passive: false });
+
+document.getElementById('remote-stage').addEventListener('keydown', (e) => {
+  if (!remoteState.open || !document.getElementById('chk-direct-keys').checked) return;
+  if (document.activeElement === document.getElementById('remote-type-input')) return;
+  e.preventDefault();
+  const mods = [];
+  if (e.ctrlKey) mods.push('ctrl');
+  if (e.altKey) mods.push('alt');
+  if (e.shiftKey && e.key.length > 1) mods.push('shift');
+  const special = {
+    Enter: 'enter', Backspace: 'backspace', Tab: 'tab', Escape: 'escape',
+    Delete: 'delete', ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
+    Home: 'home', End: 'end', PageUp: 'pageup', PageDown: 'pagedown'
+  };
+  if (special[e.key]) {
+    postRemoteInput({ cmd: 'key', key: [...mods, special[e.key]].join('+') });
+  } else if (mods.length > 0 && e.key.length === 1) {
+    postRemoteInput({ cmd: 'key', key: [...mods, e.key.toLowerCase()].join('+') });
+  } else if (e.key.length === 1) {
+    postRemoteInput({ cmd: 'type', text: e.key });
+  }
+});
+
+document.getElementById('remote-type-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const inp = document.getElementById('remote-type-input');
+  const text = inp.value;
+  if (!text) return;
+  await postRemoteInput({ cmd: 'type', text });
+  inp.value = '';
+});
+
+document.getElementById('btn-remote-close').addEventListener('click', closeRemoteDesktop);
+document.getElementById('btn-remote-full').addEventListener('click', () => {
+  const modal = document.getElementById('remote-modal');
+  if (!document.fullscreenElement) modal.requestFullscreen?.().catch(() => {});
+  else document.exitFullscreen?.().catch(() => {});
+});
+document.getElementById('btn-remote-clip-send').addEventListener('click', () => pushClipboardToTarget(remoteState.nodeId));
+document.getElementById('btn-remote-clip-get').addEventListener('click', () => pullClipboardFromTarget(remoteState.nodeId));
+document.getElementById('btn-remote-snap').addEventListener('click', () => {
+  if (!remoteState.lastBlobUrl) return;
+  const a = document.createElement('a');
+  a.href = remoteState.lastBlobUrl;
+  a.download = `tunlink-${remoteState.nodeName || 'screen'}-${Date.now()}.jpg`;
+  a.click();
+});
+
+document.getElementById('btn-open-remote').addEventListener('click', () => {
+  const nodeId = document.getElementById('ctrl-target-node').value;
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  if (!node || !node.online) return showToast('Vui lòng chọn một máy đang Online.');
+  openRemoteDesktop(node.nodeId, node.nodeName);
+});
+
+document.getElementById('btn-refresh-telemetry').addEventListener('click', loadTelemetry);
+document.getElementById('ctrl-target-node').addEventListener('change', loadTelemetry);
+
+document.getElementById('btn-ctrl-open-url').addEventListener('click', async () => {
+  const targetNodeId = document.getElementById('ctrl-target-node').value;
+  const val = document.getElementById('ctrl-open-url').value.trim();
+  if (!val) return showToast('Vui lòng nhập URL cần mở (https://...)');
+  const res = await fetch('/api/mesh/control', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId, action: 'open_url', value: val })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  document.getElementById('ctrl-open-url').value = '';
+  showToast(`🌐 Đã mở ${val} trên máy đích!`);
+});
+
+document.getElementById('btn-load-procs').addEventListener('click', async () => {
+  const nodeId = document.getElementById('ctrl-target-node').value;
+  const list = document.getElementById('procs-list');
+  list.innerHTML = '<p class="muted">Đang tải danh sách tiến trình...</p>';
+  const res = await fetch(`/api/mesh/processes?nodeId=${encodeURIComponent(nodeId)}`);
+  const data = await res.json();
+  if (!res.ok) {
+    list.innerHTML = `<p class="muted">⚠️ ${escapeHtml(data.error)}</p>`;
+    return;
+  }
+  const procs = data.processes || [];
+  list.innerHTML = procs
+    .map(
+      (p) => `
+      <div class="file-item">
+        <div>
+          <strong>${escapeHtml(p.name)}</strong> <span class="muted">(PID ${p.pid})</span>
+          <div class="proj-path">RAM: ${p.memMb} MB${p.title ? ` • ${escapeHtml(p.title.slice(0, 60))}` : ''}</div>
+        </div>
+        <button type="button" class="btn btn-danger-xs" onclick="killRemoteProcess(${p.pid}, '${escapeHtml(p.name)}')">Dừng</button>
+      </div>`
+    )
+    .join('');
+});
+
+document.getElementById('wol-manual-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const macAddress = document.getElementById('wol-mac-input').value.trim();
+  const relayNodeId = document.getElementById('wol-relay-node').value;
+  const res = await fetch('/api/mesh/wol', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ macAddress, relayNodeId })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  showToast(`⚡ Đã gửi gói Magic Packet tới ${data.mac}${data.relayedBy ? ` qua ${data.relayedBy}` : ''}!`);
+});
+
 // Copy NOD integration prompt
 document.getElementById('btn-copy-nod').addEventListener('click', () => {
   const promptText = [
@@ -989,7 +1415,10 @@ document.getElementById('btn-copy-nod').addEventListener('click', () => {
     '   Body JSON: {"targetNodeId": "<tên máy>", "localPath": "<đường dẫn file máy này>", "projectId": "__inbox__" (hoặc tên dự án)}',
     '4) Lấy file từ máy kia về máy này: POST http://127.0.0.1:48788/api/mesh/files/pull',
     '   Body JSON: {"sourceNodeId": "<tên máy>", "fileName": "<tên file>", "sourceProjectId": "__inbox__"}',
-    '5) Xem danh sách file trong Inbox của máy bất kỳ: GET http://127.0.0.1:48788/api/mesh/files/list?nodeId=<tên máy>'
+    '5) Xem danh sách file trong Inbox của máy bất kỳ: GET http://127.0.0.1:48788/api/mesh/files/list?nodeId=<tên máy>',
+    '6) Bật máy từ xa (Wake-on-LAN): POST http://127.0.0.1:48788/api/mesh/wol  Body: {"targetNodeId": "<tên máy>"}',
+    '7) Điều khiển máy (khóa/ngủ/tắt/clipboard/mở web): POST http://127.0.0.1:48788/api/mesh/control  Body: {"targetNodeId": "<tên máy>", "action": "lock"|"sleep"|"restart"|"shutdown"|"clipboard_get"|"clipboard_set"|"open_url", "value": "..."}',
+    '8) Xem thông số CPU/RAM/GPU trực tiếp: GET http://127.0.0.1:48788/api/mesh/telemetry?nodeId=<tên máy>'
   ].join('\n');
   navigator.clipboard.writeText(promptText);
   showToast('Đã copy hướng dẫn tích hợp TunLink v2 cho Nod!');

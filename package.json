@@ -1,7 +1,7 @@
 {
   "name": "tunlink",
-  "version": "2.2.0",
-  "description": "TunLink — Wide-Area LAN + Custom Domain Mesh, Mutual-Password Auth, File Transfer & Local AI",
+  "version": "2.3.0",
+  "description": "TunLink — Wide-Area LAN + Domain Mesh, Remote Desktop, Wake-on-LAN, System Control, File Bridge & Local AI",
   "type": "module",
   "main": "src/launcher.mjs",
   "scripts": {

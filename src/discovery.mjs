@@ -207,9 +207,19 @@ export class MeshDiscovery {
             peer.platform = prof.platform;
             configDirty = true;
           }
+          if (prof.macAddress && peer.macAddress !== prof.macAddress) {
+            peer.macAddress = prof.macAddress;
+            configDirty = true;
+          }
+          if (prof.broadcastIp && peer.broadcastIp !== prof.broadcastIp) {
+            peer.broadcastIp = prof.broadcastIp;
+            configDirty = true;
+          }
 
           this.trustedProfiles.set(peerId, {
             ...prof,
+            macAddress: peer.macAddress || prof.macAddress || '',
+            broadcastIp: peer.broadcastIp || prof.broadcastIp || '',
             lanUrl: peer.lanUrl || profLanUrl,
             remoteUrl: peer.remoteUrl || profRemoteUrl,
             activeUrl: cand.url,
@@ -234,6 +244,8 @@ export class MeshDiscovery {
           platform: peer.platform || prev?.platform || 'unknown',
           lanIp: peer.lanIp || '',
           httpPort: peer.httpPort || 48788,
+          macAddress: peer.macAddress || prev?.macAddress || '',
+          broadcastIp: peer.broadcastIp || prev?.broadcastIp || '',
           lanUrl: peer.lanUrl || '',
           remoteUrl: peer.remoteUrl || '',
           activeUrl: peer.remoteUrl || peer.lanUrl || '',
@@ -339,6 +351,8 @@ export class MeshDiscovery {
           platform: peer.platform || 'unknown',
           lanIp: peer.lanIp || '',
           httpPort: peer.httpPort || 48788,
+          macAddress: peer.macAddress || '',
+          broadcastIp: peer.broadcastIp || '',
           lanUrl: peer.lanUrl || '',
           remoteUrl: peer.remoteUrl || '',
           activeUrl: peer.remoteUrl || peer.lanUrl || '',

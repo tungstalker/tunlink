@@ -1,4 +1,4 @@
-# TunLink v2.2 — Mạng lưới kết nối đa máy LAN + Internet (Domain riêng), Truyền File & Local AI Mesh
+# TunLink v2.3 — Mạng lưới đa máy LAN + Internet, Remote Màn hình, Wake-on-LAN & Local AI Mesh
 
 **TunLink** là công cụ mã nguồn mở (thuần **Node.js**, **0 thư viện phụ thuộc ngoài**, không cần tài khoản đám mây) giúp kết nối nhiều máy tính **Windows & Ubuntu/Linux** trong cùng mạng LAN (hoặc qua Tailscale/VPN) thành một mạng làm việc thống nhất.
 
@@ -22,6 +22,16 @@ Ai thích cứ clone về dùng hoặc chỉnh sửa thoải mái theo giấy ph
 - **Điều khiển từ xa & Dùng chung Local AI (Ollama)**:
   - Chạy lệnh Shell (toàn máy / thư mục Home hoặc trong dự án), chạy **Local AI Coding Agent** dùng chung GPU/Ollama mạnh nhất trong cụm, hoặc gọi **Antigravity CLI (`agy`)**.
   - Cung cấp sẵn API cục bộ (`http://127.0.0.1:48788`) để **NOD** hoặc AI Agent trên máy chính điều khiển và trao đổi file với máy phụ (ví dụ PC Windows điều khiển laptop Ubuntu).
+- **🖥️ Remote Màn hình & Điều khiển Chuột/Phím trực tiếp trên trình duyệt**:
+  - Xem màn hình thời gian thực (tùy chỉnh 2–10 FPS & chất lượng ảnh) ngay trong Web Dashboard, không cần cài TeamViewer hay AnyDesk.
+  - Điều khiển click trái/phải, đúp chuột, cuộn trang, gõ chữ tiếng Việt Unicode, tổ hợp phím nóng (`Win`, `Alt+Tab`, `Ctrl+C/V`, `TaskMgr`), chụp ảnh màn hình & toàn màn hình.
+  - Hỗ trợ cả **Windows** (native `.NET` DPI-aware) và **Ubuntu/Linux** (`scrot`/`grim` + `xdotool`).
+- **⚡ Wake-on-LAN (Bật máy từ xa & xuyên Internet qua Relay)**:
+  - Tự động nhận diện và lưu **địa chỉ MAC + Subnet Broadcast** của từng máy khi online.
+  - Khi máy ở trạng thái Offline, bấm **⚡ Bật máy (Wake-on-LAN)** để gửi gói Magic Packet đánh thức máy (hỗ trợ gửi trực tiếp trong LAN **hoặc** nhờ 1 máy đang online ở nhà chuyển tiếp Relay khi bạn đang ở ngoài Internet!).
+- **🎮 Điều khiển Hệ thống & Giám sát thời gian thực**:
+  - Theo dõi CPU, RAM, GPU (nhiệt độ, % tải, VRAM), Pin laptop & Uptime theo thời gian thực.
+  - Khóa màn hình, Sleep, Restart, Shutdown (kèm Hủy tắt), chỉnh âm lượng, đồng bộ Clipboard 2 chiều, mở URL web trên máy kia và xem/dừng tiến trình (Task Manager).
 - **Kết nối xuyên Internet & Tự gán Domain riêng (Wide-Area Mesh)**:
   - Không bị giới hạn trong mạng LAN — có thể gán domain riêng của bạn (vd `https://pc.ksna.site`, `https://nitro5.mydomain.com`) qua **Cloudflare Tunnel**, **Nginx/Caddy**, hoặc **Quick Tunnel miễn phí 1-click** (`*.trycloudflare.com`).
   - **Định tuyến thông minh 2 đường (LAN-first → Domain fallback)**: khi 2 máy ở cùng mạng LAN tự động đi qua LAN tốc độ Gigabit; khi mang laptop ra ngoài (quán cafe, văn phòng, 4G) tự động chuyển sang kết nối qua Domain HTTPS!
@@ -87,6 +97,10 @@ Bấm nút **📋 Copy cấu hình cho Nod** trên Dashboard rồi dán vào khu
 | `POST /api/mesh/files/send-path` | Gửi 1 file trên máy hiện tại sang Inbox hoặc thư mục dự án của máy đích |
 | `POST /api/mesh/files/pull` | Kéo 1 file từ Inbox hoặc dự án của máy đích về máy hiện tại |
 | `GET /api/mesh/files/list?nodeId=<tên>` | Xem danh sách file trong Inbox của máy chỉ định |
+| `POST /api/mesh/wol` | Gửi gói Wake-on-LAN bật máy đang tắt (hỗ trợ `relayNodeId` xuyên Internet) |
+| `POST /api/mesh/control` | Điều khiển nguồn (`lock`, `sleep`, `restart`, `shutdown`), âm lượng, Clipboard, mở URL, kill PID |
+| `GET /api/mesh/telemetry?nodeId=<tên>` | Lấy thông số CPU, RAM, GPU, nhiệt độ, Pin trực tiếp |
+| `GET /api/mesh/remote/screen?nodeId=<tên>` | Chụp khung hình JPEG màn hình máy đích |
 
 ---
 
