@@ -156,6 +156,8 @@
             <a href="/chat" class="tab-btn tab-btn-chat" title="Mở giao diện Chat AI toàn màn hình"><span class="nav-ic">💬</span><span>Chat AI</span></a>
             <button type="button" class="tab-btn active" data-tab="tab-control"><span class="nav-ic">🎮</span><span>Điều khiển &amp; Remote</span></button>
             <button type="button" class="tab-btn" data-tab="tab-ai"><span class="nav-ic">🧠</span><span>AI Swarm &amp; Model</span></button>
+            <button type="button" class="tab-btn" data-tab="tab-aipool"><span class="nav-ic">🔑</span><span>API &amp; Xoay vòng AI</span></button>
+            <button type="button" class="tab-btn" data-tab="tab-watchdog"><span class="nav-ic">🐕</span><span>Watchdog &amp; Tự sửa</span></button>
             <button type="button" class="tab-btn" data-tab="tab-explorer"><span class="nav-ic">🗂️</span><span>Duyệt File</span></button>
             <button type="button" class="tab-btn" data-tab="tab-terminal"><span class="nav-ic">💻</span><span>Terminal</span></button>
             <button type="button" class="tab-btn" data-tab="tab-bridge"><span class="nav-ic">📦</span><span>Ghi chú &amp; Gửi File</span></button>
@@ -395,6 +397,8 @@
                   <label>
                     <span>Engine xử lý</span>
                     <select id="select-engine">
+                      <option value="auto-rotate">🔄 Tự xoay vòng CLI / Tài khoản (Tiết kiệm token)</option>
+                      <option value="external-api">☁️ API bên ngoài (Dùng chung mạng, 0% RAM/GPU)</option>
                       <option value="local-ai">Local AI (Ollama model của máy)</option>
                       <option value="agy">Antigravity CLI (agy)</option>
                       <option value="claude">Claude Code CLI (claude)</option>
@@ -683,6 +687,266 @@
                 Mỗi máy liên kết được cấp sẵn 1 đường dẫn ngắn cố định (vd <code>tunlink.yourdomain.com/1</code>, <code>/2</code>, <code>/3</code>) dùng được cả trên trình duyệt điện thoại lẫn để máy TunLink khác kết nối trực tiếp!
               </p>
               <div id="slots-manager-list" class="files-list mt-12"></div>
+            </section>
+          </div>
+
+          <!-- ==================== TAB: EXTERNAL API POOL & CLI ACCOUNT ROTATION ==================== -->
+          <div class="tab-panel" id="tab-aipool">
+            <section class="card">
+              <div class="card-head">
+                <h2>☁️ Kho API Bên Ngoài (Dùng chung cho cả mạng • Không tốn RAM/GPU)</h2>
+                <span id="aipool-api-pill" class="pill pill-idle">0 API sẵn sàng</span>
+              </div>
+              <p class="muted small-text">
+                Nhập API Key (OpenAI, Claude, Gemini, OpenRouter, Groq, DeepSeek hoặc Custom) <strong>mã hóa AES-256-GCM tại máy</strong> (chặn tuyệt đối đẩy lên GitHub). Mọi máy tính yếu hoặc điện thoại trong mạng TunLink đều có thể dùng chung mà không tốn tài nguyên máy!
+              </p>
+
+              <form id="aipool-provider-form" class="task-form mt-12">
+                <div class="form-row">
+                  <label>
+                    <span>Nhà cung cấp</span>
+                    <select id="ap-provider-type">
+                      <option value="openai">OpenAI (GPT-4o / 4.1 / o3)</option>
+                      <option value="anthropic">Anthropic Claude API</option>
+                      <option value="gemini">Google Gemini API</option>
+                      <option value="openrouter">OpenRouter (Nhiều model / Free)</option>
+                      <option value="groq">Groq (Siêu nhanh / Miễn phí)</option>
+                      <option value="deepseek">DeepSeek API</option>
+                      <option value="custom">Custom OpenAI-Compatible</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Tên gợi nhớ</span>
+                    <input id="ap-provider-name" type="text" placeholder="VD: Gemini Free Key #1" required />
+                  </label>
+                  <label>
+                    <span>Model mặc định</span>
+                    <input id="ap-provider-model" type="text" placeholder="vd: gpt-4o-mini / gemini-2.5-flash" required />
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>
+                    <span>Base URL</span>
+                    <input id="ap-provider-baseurl" type="text" placeholder="https://api.openai.com/v1" required />
+                  </label>
+                  <label>
+                    <span>API Key (Mã hóa AES-256 cục bộ)</span>
+                    <input id="ap-provider-key" type="password" placeholder="sk-... / AIza... / gsk_..." required />
+                  </label>
+                  <label>
+                    <span>Độ ưu tiên (1 = cao nhất)</span>
+                    <input id="ap-provider-priority" type="number" min="1" max="100" value="10" />
+                  </label>
+                </div>
+                <div class="form-footer">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="ap-provider-share" checked />
+                    <span>🌐 Chia sẻ cho các máy khác trong mạng TunLink dùng chung</span>
+                  </label>
+                  <button type="submit" class="btn btn-primary btn-xs">➕ Lưu API vào kho mã hóa</button>
+                </div>
+              </form>
+
+              <div id="aipool-providers-list" class="files-list mt-12"></div>
+            </section>
+
+            <section class="card mt-12">
+              <div class="card-head">
+                <h2>🔄 Xoay vòng CLI &amp; Quản lý nhiều Tài khoản AI (Tiết kiệm Token)</h2>
+                <div class="btn-group">
+                  <span id="aipool-acc-pill" class="pill pill-idle">0 tài khoản CLI</span>
+                  <button type="button" id="btn-ap-reset-cooldown" class="btn btn-ghost btn-xs">♻️ Reset Cooldown</button>
+                </div>
+              </div>
+              <p class="muted small-text">
+                Tự động luân phiên giữa nhiều phần mềm CLI (<code>gemini</code>, <code>claude</code>, <code>codex</code>, <code>agy</code>, <code>opencode</code>) và nhiều tài khoản riêng biệt. Mỗi tài khoản có <strong>thư mục đăng nhập tách biệt hoàn toàn</strong> — khi 1 tài khoản hết quota/429, hệ thống tự chuyển sang tài khoản hoặc CLI kế tiếp!
+              </p>
+
+              <form id="aipool-rotation-form" class="task-form mt-12">
+                <div class="form-row">
+                  <label>
+                    <span>Chiến lược xoay vòng</span>
+                    <select id="ap-rot-strategy">
+                      <option value="round-robin">🔄 Luân phiên đều (Round-Robin)</option>
+                      <option value="least-used">⚖️ Ưu tiên tài khoản ít dùng nhất (Least-Used)</option>
+                      <option value="priority-failover">🎯 Theo độ ưu tiên — hết quota tự nhảy (Failover)</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Thứ tự xoay vòng CLI (cách nhau dấu phẩy)</span>
+                    <input id="ap-rot-cliorder" type="text" value="gemini, claude, codex, agy, opencode" />
+                  </label>
+                  <label>
+                    <span>Nghỉ Cooldown khi chạm giới hạn (phút)</span>
+                    <input id="ap-rot-cooldown" type="number" min="1" max="1440" value="30" />
+                  </label>
+                </div>
+                <div class="form-footer">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="ap-rot-fallback-api" checked />
+                    <span>☁️ Tự chuyển sang External API Pool nếu tất cả CLI hết quota</span>
+                  </label>
+                  <button type="submit" class="btn btn-accent btn-xs">💾 Lưu cấu hình xoay vòng</button>
+                </div>
+              </form>
+
+              <hr class="soft-hr" />
+
+              <form id="aipool-account-form" class="task-form mt-12">
+                <div class="form-row">
+                  <label>
+                    <span>Phần mềm AI CLI</span>
+                    <select id="ap-acc-engine">
+                      <option value="gemini">Gemini CLI (gemini)</option>
+                      <option value="claude">Claude Code CLI (claude)</option>
+                      <option value="codex">Codex CLI (codex)</option>
+                      <option value="agy">Antigravity CLI (agy)</option>
+                      <option value="opencode">OpenCode CLI (opencode)</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Tên tài khoản gợi nhớ</span>
+                    <input id="ap-acc-label" type="text" placeholder="VD: Gemini Gmail #1 / Claude TK #2" required />
+                  </label>
+                  <label>
+                    <span>Email / Ghi chú (tuỳ chọn)</span>
+                    <input id="ap-acc-email" type="text" placeholder="user1@gmail.com" />
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>
+                    <span>API Key riêng (tuỳ chọn — bỏ trống nếu đăng nhập OAuth bằng trình duyệt)</span>
+                    <input id="ap-acc-apikey" type="password" placeholder="Để trống → dùng nút '🔑 Đăng nhập CLI' riêng biệt" />
+                  </label>
+                  <label>
+                    <span>Độ ưu tiên (1 = cao nhất)</span>
+                    <input id="ap-acc-priority" type="number" min="1" max="100" value="10" />
+                  </label>
+                </div>
+                <div class="form-footer">
+                  <span class="muted small-text">Sau khi thêm, bấm nút <strong>🔑 Đăng nhập CLI</strong> ở danh sách bên dưới để đăng nhập riêng từng tài khoản.</span>
+                  <button type="submit" class="btn btn-primary btn-xs">➕ Thêm tài khoản AI CLI</button>
+                </div>
+              </form>
+
+              <div id="aipool-accounts-list" class="files-list mt-12"></div>
+            </section>
+
+            <section class="card mt-12">
+              <div class="card-head">
+                <h2>📜 Nhật ký xoay vòng CLI &amp; gọi API gần đây</h2>
+                <span class="muted small-text">Tự động cập nhật</span>
+              </div>
+              <div id="aipool-log-list" class="files-list"></div>
+            </section>
+          </div>
+
+          <!-- ==================== TAB: MESH WATCHDOG & AUTO-HEALING ==================== -->
+          <div class="tab-panel" id="tab-watchdog">
+            <section class="card">
+              <div class="card-head">
+                <h2>🐕 Chế độ Watchdog Liên Máy (Tự kiểm tra &amp; Sửa lỗi cho nhau)</h2>
+                <div class="btn-group">
+                  <span id="wd-status-pill" class="pill pill-ok">🟢 Đang giám sát</span>
+                  <button type="button" id="btn-wd-scan" class="btn btn-primary btn-xs">🩺 Quét &amp; Cứu hộ ngay</button>
+                </div>
+              </div>
+              <p class="muted small-text">
+                Các máy trong mạng TunLink định kỳ kiểm tra sức khỏe lẫn nhau: phát hiện <strong>treo phần mềm (Not Responding)</strong>, <strong>văng ứng dụng</strong>, <strong>Ollama/Tunnel ngắt</strong>, hoặc <strong>tác vụ treo</strong> để tự khởi động lại và cứu hộ chéo tự động!
+              </p>
+
+              <form id="wd-settings-form" class="task-form mt-12">
+                <div class="form-row">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="wd-enabled" checked />
+                    <span>🐕 Bật Watchdog 24/7</span>
+                  </label>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="wd-heal-self" checked />
+                    <span>🛠️ Tự sửa lỗi máy này</span>
+                  </label>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="wd-heal-peers" checked />
+                    <span>🤝 Tự gửi lệnh sửa lỗi cho máy khác</span>
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="wd-auto-wol" />
+                    <span>⚡ Tự gửi Wake-on-LAN nếu máy kia mất kết nối</span>
+                  </label>
+                  <label>
+                    <span>Chu kỳ kiểm tra (giây)</span>
+                    <input id="wd-interval" type="number" min="15" max="600" value="45" />
+                  </label>
+                  <label>
+                    <span>Ngưỡng treo tác vụ (phút)</span>
+                    <input id="wd-hung-min" type="number" min="3" max="120" value="15" />
+                  </label>
+                </div>
+                <div class="form-footer">
+                  <span id="wd-last-check" class="muted small-text">Chưa quét</span>
+                  <button type="submit" class="btn btn-accent btn-xs">💾 Lưu cấu hình Watchdog</button>
+                </div>
+              </form>
+            </section>
+
+            <section class="card mt-12">
+              <div class="card-head">
+                <h2>🖥️ Sức khỏe toàn cụm &amp; Nút Cứu hộ 1-chạm</h2>
+                <span class="muted small-text">Máy này + các máy liên kết</span>
+              </div>
+              <div id="wd-nodes-list" class="files-list"></div>
+            </section>
+
+            <section class="card mt-12">
+              <div class="card-head">
+                <h2>🛡️ Ứng dụng / Phần mềm được bảo vệ khỏi Treo &amp; Văng (Máy này)</h2>
+                <div class="btn-group">
+                  <button type="button" class="btn btn-ghost btn-xs wd-preset-btn" data-name="Ollama Local AI" data-proc="ollama" data-cmd="ollama serve" data-url="http://127.0.0.1:11434/api/tags">+ Ollama</button>
+                  <button type="button" class="btn btn-ghost btn-xs wd-preset-btn" data-name="RustDesk Remote" data-proc="rustdesk" data-cmd="C:\Program Files\RustDesk\rustdesk.exe" data-url="">+ RustDesk</button>
+                </div>
+              </div>
+              <p class="muted small-text">
+                Thêm bất kỳ phần mềm nào anh muốn giữ chạy liên tục — nếu phần mềm bị <strong>văng (crash)</strong> hoặc <strong>treo (Not Responding)</strong>, Watchdog sẽ tự tắt tiến trình treo và mở lại ngay!
+              </p>
+
+              <form id="wd-app-form" class="task-form mt-12">
+                <div class="form-row">
+                  <label>
+                    <span>Tên hiển thị ứng dụng</span>
+                    <input id="wd-app-name" type="text" placeholder="VD: Bot Trading / OBS / ComfyUI" required />
+                  </label>
+                  <label>
+                    <span>Tên tiến trình (không cần .exe)</span>
+                    <input id="wd-app-proc" type="text" placeholder="VD: python / obs64 / ollama" />
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>
+                    <span>Lệnh mở lại khi văng/treo</span>
+                    <input id="wd-app-cmd" type="text" placeholder="VD: C:\Apps\MyApp.exe hoặc ollama serve" required />
+                  </label>
+                  <label>
+                    <span>URL kiểm tra sức khỏe (tuỳ chọn)</span>
+                    <input id="wd-app-url" type="text" placeholder="VD: http://127.0.0.1:8188" />
+                  </label>
+                </div>
+                <div class="form-footer">
+                  <span class="muted small-text">Hỗ trợ kiểm tra tiến trình treo GUI trên Windows &amp; HTTP probe.</span>
+                  <button type="submit" class="btn btn-primary btn-xs">➕ Thêm ứng dụng giám sát</button>
+                </div>
+              </form>
+
+              <div id="wd-apps-list" class="files-list mt-12"></div>
+            </section>
+
+            <section class="card mt-12">
+              <div class="card-head">
+                <h2>📋 Nhật ký sự cố &amp; Tự động sửa lỗi giữa các máy</h2>
+                <span class="muted small-text">Lưu tự động 100 sự kiện gần nhất</span>
+              </div>
+              <div id="wd-incidents-list" class="files-list"></div>
             </section>
           </div>
         </div>
