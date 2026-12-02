@@ -91,7 +91,8 @@ export function loadConfig() {
 
   if (fs.existsSync(CONFIG_PATH)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+      const rawJson = fs.readFileSync(CONFIG_PATH, 'utf8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(rawJson);
       let changed = false;
       if (!parsed.nodeId) { parsed.nodeId = generateNodeId(); changed = true; }
       if (!parsed.nodeName) { parsed.nodeName = process.env.TUNLINK_NODE_NAME || os.hostname(); changed = true; }
@@ -158,8 +159,11 @@ export function loadConfig() {
       ensureDataDir(parsed);
       if (changed) saveConfig(parsed);
       return parsed;
-    } catch {
-      // fall through to recreate
+    } catch (err) {
+      // Preserve corrupted file as .bak before falling back to defaults!
+      try {
+        fs.copyFileSync(CONFIG_PATH, `${CONFIG_PATH}.corrupt-${Date.now()}.bak`);
+      } catch {}
     }
   }
 
