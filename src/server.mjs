@@ -64,7 +64,7 @@ import {
   stopRemoteWorkers
 } from './control.mjs';
 
-const APP_VERSION = '3.0.0';
+const APP_VERSION = '3.0.1';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -535,7 +535,7 @@ async function handleRequest(req, res) {
         };
         saveConfig(config);
         pairing.clearNodeRequests(fromNodeId);
-        discovery.syncAll();
+        setTimeout(() => discovery.syncAll(), 1200);
 
         return sendJson(res, 200, {
           ok: true,
@@ -625,7 +625,7 @@ async function handleRequest(req, res) {
       };
       saveConfig(config);
       pairing.deleteOutgoing(reqId);
-      discovery.syncAll();
+      setTimeout(() => discovery.syncAll(), 1200);
 
       return sendJson(res, 200, {
         ok: true,
@@ -707,7 +707,7 @@ async function handleRequest(req, res) {
       };
       saveConfig(config);
       pairing.deleteIncoming(reqId);
-      discovery.syncAll();
+      setTimeout(() => discovery.syncAll(), 1200);
       return sendJson(res, 200, { ok: true, paired: true });
     }
 

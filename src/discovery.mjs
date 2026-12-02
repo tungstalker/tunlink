@@ -10,6 +10,7 @@ export class MeshDiscovery {
     this.onConfigChanged = onConfigChanged;
     this.discovered = new Map(); // nodeId -> { nodeId, nodeName, platform, arch, lanIp, httpPort, endpointUrl, publicUrl, lastSeen, source }
     this.trustedProfiles = new Map(); // nodeId -> { ...fullProfile, activeUrl, routeType, online, lastSync }
+    this.unpairedStrikes = new Map(); // nodeId -> consecutive 401 UNPAIRED count
     this.socket = null;
     this.broadcastTimer = null;
     this.pollTimer = null;
@@ -164,14 +165,27 @@ export class MeshDiscovery {
         const result = await this.probePeerProfile(cand.url, peer, cfg.nodeId, cand.timeoutMs);
 
         if (result.status === 'unpaired' && result.code === 'UNPAIRED') {
-          delete cfg.trustedPeers[peerId];
-          this.trustedProfiles.delete(peerId);
-          configDirty = true;
-          synced = true;
+          // Grace period: never auto-delete a freshly paired peer while the other side is still saving its config!
+          const pairedAtMs = peer.pairedAt ? Date.parse(peer.pairedAt) : 0;
+          const ageMs = pairedAtMs ? Date.now() - pairedAtMs : Infinity;
+          if (ageMs < 45000) {
+            // Keep trying until remote finishes saving
+            continue;
+          }
+          const strikes = (this.unpairedStrikes.get(peerId) || 0) + 1;
+          this.unpairedStrikes.set(peerId, strikes);
+          if (strikes >= 3) {
+            delete cfg.trustedPeers[peerId];
+            this.trustedProfiles.delete(peerId);
+            this.unpairedStrikes.delete(peerId);
+            configDirty = true;
+            synced = true;
+          }
           break;
         }
 
         if (result.status === 'ok' && result.profile) {
+          this.unpairedStrikes.delete(peerId);
           const prof = result.profile;
           const profLanUrl = prof.lanIp ? `http://${prof.lanIp}:${prof.httpPort || 48788}` : '';
           const profRemoteUrl = prof.publicUrl ? normalizeEndpointUrl(prof.publicUrl) : '';

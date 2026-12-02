@@ -561,8 +561,11 @@ window.initiatePairing = async function (event, targetNodeId, targetNodeName, ta
     return;
   }
   if (input) input.value = '';
-  showToast(`✅ ${data.message}`);
+  lastPendingFingerprint = '';
+  lastDiscoveredFingerprint = '';
+  showToast(data.paired ? `🎉 ${data.message || 'Đã liên kết thành công!'}` : `✅ ${data.message}`);
   fetchMesh();
+  if (data.paired) setTimeout(fetchMesh, 1400);
 };
 
 window.editPeerRemote = async function (nodeId, nodeName, currentUrl) {
