@@ -1,12 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { spawn } from 'node:child_process';
+import { DATA_DIR, ROOT_DIR, ensureDataDir } from './config.mjs';
 
 const DEVICES_PATH = path.join(DATA_DIR, 'trusted.devices.json');
 const INITIAL_PASS_HINT_PATH = path.join(DATA_DIR, 'initial-web-password.txt');
 const COOKIE_NAME = 'tunlink_web_sess';
 const ONE_YEAR_SEC = 365 * 24 * 60 * 60;
+const HUMAN_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 function sha256Hex(str) {
   return crypto.createHash('sha256').update(String(str || ''), 'utf8').digest('hex');
@@ -30,12 +32,148 @@ function verifyPasswordScrypt(password, webAuth) {
   }
 }
 
-function generateInitialWebPassword() {
-  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+function generateHumanConfirmCode() {
   const bytes = crypto.randomBytes(6);
-  let tail = '';
-  for (let i = 0; i < 6; i++) tail += alphabet[bytes[i] % alphabet.length];
-  return `tunlink-${tail}`;
+  let out = '';
+  for (let i = 0; i < 6; i++) {
+    out += HUMAN_CODE_ALPHABET[bytes[i] % HUMAN_CODE_ALPHABET.length];
+    if (i === 2) out += '-';
+  }
+  return out; // e.g. "H7K-9M2"
+}
+
+function normalizeHumanCode(raw) {
+  return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function sanitizeHint(raw) {
+  return String(raw || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 140);
+}
+
+// Launch an Out-of-Band Native OS Desktop Dialog showing the one-time Human Confirmation Code.
+// CRITICAL SECURITY: The code is passed ONLY via child process env vars — NEVER in CLI args,
+// NEVER written to disk, NEVER logged to stdout/stderr, NEVER returned in HTTP responses!
+export function launchNativeHumanConfirmDialog({ code, nodeName = 'TunLink' }) {
+  // Automated test hook (ONLY when TUNLINK_TEST_HUMAN_DIALOG_HOOK env var is explicitly set by test runner)
+  if (process.env.TUNLINK_TEST_HUMAN_DIALOG_HOOK) {
+    try {
+      fs.writeFileSync(process.env.TUNLINK_TEST_HUMAN_DIALOG_HOOK, code, 'utf8');
+      return { ok: true, channel: 'test-hook' };
+    } catch {
+      return { ok: false, error: 'Test hook failed' };
+    }
+  }
+
+  const title = `TunLink — Xác nhận Chủ máy (${nodeName})`;
+  const message = [
+    '🔐 YÊU CẦU ĐẶT LẠI MẬT KHẨU WEBSITE (CHỐNG AI TỰ ĐỔI MẬT KHẨU)',
+    '',
+    'Trình duyệt tại localhost đang yêu cầu tạo mật khẩu mới mà không cần mật khẩu cũ.',
+    '',
+    'Nếu ĐÚNG LÀ BẠN đang trực tiếp thao tác, hãy nhập mã xác nhận 1 lần sau vào trình duyệt:',
+    '',
+    `        [   ${code}   ]`,
+    '',
+    '• Mã có hiệu lực trong 90 giây (chỉ dùng 1 lần, tối đa 3 lần nhập).',
+    '• Nếu bạn KHÔNG yêu cầu đổi mật khẩu, hãy bấm OK và bỏ qua — không ai có thể đổi được!'
+  ].join('\n');
+
+  const env = {
+    ...process.env,
+    TUNLINK_DIALOG_TITLE: title,
+    TUNLINK_DIALOG_MSG: message
+  };
+
+  if (process.platform === 'win32') {
+    // Prefer pythonw.exe / python.exe Win32 MessageBoxW for crisp native Unicode Vietnamese!
+    const pyCandidates = [];
+    const pyBase = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Python');
+    if (fs.existsSync(pyBase)) {
+      try {
+        for (const d of fs.readdirSync(pyBase).sort().reverse()) {
+          pyCandidates.push(path.join(pyBase, d, 'pythonw.exe'), path.join(pyBase, d, 'python.exe'));
+        }
+      } catch {}
+    }
+    for (const dir of String(process.env.PATH || '').split(';').filter(Boolean)) {
+      pyCandidates.push(path.join(dir, 'pythonw.exe'), path.join(dir, 'python.exe'));
+    }
+    const foundPy = pyCandidates.find((p) => {
+      try { return fs.existsSync(p) && fs.statSync(p).isFile(); } catch { return false; }
+    });
+    if (foundPy) {
+      const child = spawn(
+        foundPy,
+        ['-c', 'import os, ctypes; ctypes.windll.user32.MessageBoxW(0, os.environ["TUNLINK_DIALOG_MSG"], os.environ["TUNLINK_DIALOG_TITLE"], 0x40030)'],
+        { env, detached: true, stdio: 'ignore', windowsHide: true }
+      );
+      child.unref();
+      return { ok: true, channel: 'windows-unicode-msgbox' };
+    }
+    // Fallback to built-in wscript.exe (ASCII-safe text so zero encoding issues!)
+    const vbsPath = path.join(ROOT_DIR, 'src', 'win_dialog.vbs');
+    if (fs.existsSync(vbsPath)) {
+      const asciiEnv = {
+        ...process.env,
+        TUNLINK_DIALOG_TITLE: `TunLink - Host Verification (${nodeName})`,
+        TUNLINK_DIALOG_MSG: [
+          'TUNLINK LOCALHOST PASSWORD RESET (ANTI-AI GUARD)',
+          '',
+          'Someone requested a password reset on localhost without the old password.',
+          'If YOU are physically at this PC, enter this 1-time code in your browser:',
+          '',
+          `        [   ${code}   ]`,
+          '',
+          '- Valid for 90 seconds (1-time use, max 3 tries).',
+          '- If you did NOT request this, click OK and ignore.'
+        ].join('\r\n')
+      };
+      const child = spawn('wscript.exe', ['//Nologo', vbsPath], {
+        env: asciiEnv,
+        detached: true,
+        stdio: 'ignore'
+      });
+      child.unref();
+      return { ok: true, channel: 'windows-vbs-msgbox' };
+    }
+  }
+
+  if (process.platform === 'darwin') {
+    const script = 'display dialog (system attribute "TUNLINK_DIALOG_MSG") with title (system attribute "TUNLINK_DIALOG_TITLE") buttons {"OK"} default button "OK" with icon caution';
+    const child = spawn('osascript', ['-e', script], {
+      env,
+      detached: true,
+      stdio: 'ignore'
+    });
+    child.unref();
+    return { ok: true, channel: 'macos-dialog' };
+  }
+
+  // Linux Desktop (zenity / kdialog / python3 tkinter)
+  if (process.env.DISPLAY || process.env.WAYLAND_DISPLAY) {
+    const pyScript = [
+      'import os, subprocess, shutil',
+      't = os.environ["TUNLINK_DIALOG_TITLE"]',
+      'm = os.environ["TUNLINK_DIALOG_MSG"]',
+      'if shutil.which("zenity"): subprocess.run(["zenity", "--warning", "--width=460", "--title", t, "--text", m])',
+      'elif shutil.which("kdialog"): subprocess.run(["kdialog", "--title", t, "--sorry", m])',
+      'else:',
+      '  import tkinter as tk; from tkinter import messagebox',
+      '  r = tk.Tk(); r.withdraw(); r.attributes("-topmost", True); messagebox.showwarning(t, m); r.destroy()'
+    ].join('\n');
+    const child = spawn('python3', ['-c', pyScript], {
+      env,
+      detached: true,
+      stdio: 'ignore'
+    });
+    child.unref();
+    return { ok: true, channel: 'linux-desktop-dialog' };
+  }
+
+  return {
+    ok: false,
+    error: 'Máy chủ không có màn hình Desktop GUI để hiện hộp thoại xác nhận chống AI. Hãy đổi mật khẩu bằng mật khẩu cũ.'
+  };
 }
 
 export function parseUserAgent(uaRaw = '') {
@@ -89,6 +227,10 @@ export class WebAuthManager {
     this.saveConfig = saveConfig;
     this.devices = this.loadDevices();
     this.initialPasswordGenerated = null;
+    // Volatile RAM-only human-presence reset challenges (NEVER persisted to disk!)
+    this.humanResetChallenges = new Map(); // challengeId -> { codeHash, expiresAt, attempts, uiToken }
+    this.lastHumanPopupAt = 0;
+    this.browserUiNonces = new Map(); // nonce -> expiresAt (minted for localhost browser UI)
     this.ensureWebAuthInitialized();
   }
 
@@ -111,16 +253,19 @@ export class WebAuthManager {
   ensureWebAuthInitialized() {
     const cfg = this.getConfig();
     if (cfg.webAuth?.salt && cfg.webAuth?.hash) {
+      if (typeof cfg.webAuth.hint !== 'string') {
+        cfg.webAuth.hint = '';
+        this.saveConfig(cfg);
+      }
       return;
     }
 
-    // Only auto-set password when explicitly supplied via environment variable (headless/CI).
-    // Otherwise start in First-Time Setup mode so the owner creates their own password on first visit!
     if (process.env.TUNLINK_WEB_PASSWORD && process.env.TUNLINK_WEB_PASSWORD.length >= 6) {
       const { salt, hash } = hashPasswordScrypt(process.env.TUNLINK_WEB_PASSWORD);
       cfg.webAuth = {
         salt,
         hash,
+        hint: sanitizeHint(process.env.TUNLINK_WEB_PASSWORD_HINT || ''),
         initialized: true,
         isDefault: false,
         createdAt: new Date().toISOString(),
@@ -131,7 +276,7 @@ export class WebAuthManager {
     }
 
     if (!cfg.webAuth || typeof cfg.webAuth !== 'object') {
-      cfg.webAuth = { salt: '', hash: '', initialized: false, isDefault: false, updatedAt: null };
+      cfg.webAuth = { salt: '', hash: '', hint: '', initialized: false, isDefault: false, updatedAt: null };
       this.saveConfig(cfg);
     }
   }
@@ -145,7 +290,149 @@ export class WebAuthManager {
     return null;
   }
 
-  setupInitialPassword({ password, confirmPassword }) {
+  getPasswordHint() {
+    const cfg = this.getConfig();
+    return sanitizeHint(cfg.webAuth?.hint || '');
+  }
+
+  hasPasswordHint() {
+    return Boolean(this.getPasswordHint());
+  }
+
+  updatePasswordHint(hint) {
+    const cfg = this.getConfig();
+    if (!cfg.webAuth || typeof cfg.webAuth !== 'object') {
+      cfg.webAuth = { salt: '', hash: '', hint: '', initialized: false, isDefault: false, updatedAt: null };
+    }
+    cfg.webAuth.hint = sanitizeHint(hint);
+    this.saveConfig(cfg);
+    return { ok: true, hint: cfg.webAuth.hint };
+  }
+
+  // Mint short-lived UI nonce for localhost browser session (defense against blind API/CSRF calls)
+  mintLocalUiNonce() {
+    const now = Date.now();
+    for (const [k, exp] of this.browserUiNonces.entries()) {
+      if (exp < now) this.browserUiNonces.delete(k);
+    }
+    const nonce = crypto.randomBytes(16).toString('hex');
+    this.browserUiNonces.set(nonce, now + 30 * 60 * 1000);
+    return nonce;
+  }
+
+  isValidLocalUiNonce(nonce) {
+    if (!nonce) return false;
+    const exp = this.browserUiNonces.get(String(nonce));
+    return Boolean(exp && exp > Date.now());
+  }
+
+  // Step 1 of Anti-AI Localhost Password Reset:
+  // Generates a RAM-only 6-char code and pops up a Native OS Desktop Dialog on the host PC!
+  requestLocalhostHumanReset({ uiNonce, nodeName }) {
+    if (!this.isValidLocalUiNonce(uiNonce)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Thiếu mã phiên giao diện trình duyệt cục bộ (chặn gọi API trực tiếp từ script/AI).'
+      };
+    }
+
+    const now = Date.now();
+    const cooldownMs = process.env.TUNLINK_TEST_HUMAN_DIALOG_HOOK ? 0 : 12000;
+    if (now - this.lastHumanPopupAt < cooldownMs) {
+      const waitSec = Math.ceil((cooldownMs - (now - this.lastHumanPopupAt)) / 1000);
+      return { ok: false, status: 429, error: `Vui lòng chờ ${waitSec} giây trước khi mở lại cửa sổ xác nhận.` };
+    }
+
+    // Prune expired challenges
+    for (const [id, ch] of this.humanResetChallenges.entries()) {
+      if (ch.expiresAt < now) this.humanResetChallenges.delete(id);
+    }
+
+    const code = generateHumanConfirmCode();
+    const challengeId = `hr-${crypto.randomBytes(8).toString('hex')}`;
+    const dialogRes = launchNativeHumanConfirmDialog({ code, nodeName });
+    if (!dialogRes.ok) {
+      return { ok: false, status: 500, error: dialogRes.error || 'Không thể bật cửa sổ xác nhận trên màn hình máy tính.' };
+    }
+
+    this.lastHumanPopupAt = now;
+    this.humanResetChallenges.set(challengeId, {
+      codeHash: sha256Hex(normalizeHumanCode(code)),
+      expiresAt: now + 90 * 1000,
+      attempts: 0,
+      uiNonce
+    });
+
+    // NEVER return the code in HTTP response!
+    return {
+      ok: true,
+      challengeId,
+      expiresInSec: 90,
+      channel: dialogRes.channel
+    };
+  }
+
+  // Step 2 of Anti-AI Localhost Password Reset:
+  // Verifies the human-entered 6-char code from the OS Desktop Dialog & sets the new password (no old password needed!)
+  confirmLocalhostHumanReset({ challengeId, humanCode, newPassword, hint, revokeOthers = false, keepDeviceId = null }) {
+    const ch = this.humanResetChallenges.get(String(challengeId || ''));
+    if (!ch) {
+      return { ok: false, status: 400, error: 'Phiên xác nhận không tồn tại hoặc đã dùng. Hãy bấm mở mã xác nhận mới.' };
+    }
+    if (Date.now() > ch.expiresAt) {
+      this.humanResetChallenges.delete(challengeId);
+      return { ok: false, status: 400, error: 'Mã xác nhận trên màn hình đã hết hạn (90 giây). Hãy tạo mã mới.' };
+    }
+
+    const cleanNew = String(newPassword || '');
+    if (cleanNew.length < 6) {
+      return { ok: false, status: 400, error: 'Mật khẩu mới phải có tối thiểu 6 ký tự.' };
+    }
+
+    const actual = Buffer.from(sha256Hex(normalizeHumanCode(humanCode)), 'hex');
+    const expected = Buffer.from(ch.codeHash, 'hex');
+    if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) {
+      ch.attempts += 1;
+      if (ch.attempts >= 3) {
+        this.humanResetChallenges.delete(challengeId);
+        return { ok: false, status: 401, error: 'Nhập sai mã xác nhận quá 3 lần — mã đã bị hủy! Hãy bấm mở mã mới.' };
+      }
+      return { ok: false, status: 401, error: `Mã xác nhận không đúng (còn ${3 - ch.attempts} lần thử).` };
+    }
+
+    // Consume challenge immediately (single-use!)
+    this.humanResetChallenges.delete(challengeId);
+
+    const cfg = this.getConfig();
+    const { salt, hash } = hashPasswordScrypt(cleanNew);
+    const now = new Date().toISOString();
+    cfg.webAuth = {
+      salt,
+      hash,
+      hint: hint !== undefined ? sanitizeHint(hint) : sanitizeHint(cfg.webAuth?.hint || ''),
+      initialized: true,
+      isDefault: false,
+      createdAt: cfg.webAuth?.createdAt || now,
+      updatedAt: now
+    };
+    this.saveConfig(cfg);
+    try {
+      if (fs.existsSync(INITIAL_PASS_HINT_PATH)) fs.unlinkSync(INITIAL_PASS_HINT_PATH);
+    } catch {}
+
+    let revokedCount = 0;
+    if (revokeOthers) {
+      const before = this.devices.length;
+      this.devices = keepDeviceId ? this.devices.filter((d) => d.id === keepDeviceId) : [];
+      revokedCount = before - this.devices.length;
+      this.saveDevices();
+    }
+
+    return { ok: true, revokedCount, hint: cfg.webAuth.hint, updatedAt: now };
+  }
+
+  setupInitialPassword({ password, confirmPassword, hint = '' }) {
     if (!this.needsPasswordSetup()) {
       return { ok: false, status: 403, error: 'Mật khẩu đã được tạo trước đó rồi! Vui lòng đăng nhập.' };
     }
@@ -162,6 +449,7 @@ export class WebAuthManager {
     cfg.webAuth = {
       salt,
       hash,
+      hint: sanitizeHint(hint),
       initialized: true,
       isDefault: false,
       createdAt: now,
@@ -171,7 +459,7 @@ export class WebAuthManager {
     try {
       if (fs.existsSync(INITIAL_PASS_HINT_PATH)) fs.unlinkSync(INITIAL_PASS_HINT_PATH);
     } catch {}
-    return { ok: true, createdAt: now };
+    return { ok: true, hint: cfg.webAuth.hint, createdAt: now };
   }
 
   verifyWebPassword(password) {
@@ -180,7 +468,9 @@ export class WebAuthManager {
     return verifyPasswordScrypt(String(password || ''), cfg.webAuth);
   }
 
-  changePassword({ oldPassword, newPassword, revokeOthers = false, keepDeviceId = null }) {
+  // Standard Password Change (STRICTLY requires oldPassword once a password exists — both remote AND localhost!)
+  // To reset without oldPassword on localhost, MUST go through the Anti-AI OS Desktop Dialog flow above.
+  changePassword({ oldPassword, newPassword, hint, revokeOthers = false, keepDeviceId = null }) {
     const cfg = this.getConfig();
     if (!this.needsPasswordSetup()) {
       if (!verifyPasswordScrypt(String(oldPassword || ''), cfg.webAuth)) {
@@ -192,13 +482,15 @@ export class WebAuthManager {
       return { ok: false, status: 400, error: 'Mật khẩu mới phải có tối thiểu 6 ký tự.' };
     }
     const { salt, hash } = hashPasswordScrypt(cleanNew);
+    const now = new Date().toISOString();
     cfg.webAuth = {
       salt,
       hash,
+      hint: hint !== undefined ? sanitizeHint(hint) : sanitizeHint(cfg.webAuth?.hint || ''),
       initialized: true,
       isDefault: false,
-      createdAt: cfg.webAuth?.createdAt || new Date().toISOString(),
-      updatedAt: new Date().toISOString()
+      createdAt: cfg.webAuth?.createdAt || now,
+      updatedAt: now
     };
     this.saveConfig(cfg);
     this.initialPasswordGenerated = null;
@@ -214,7 +506,7 @@ export class WebAuthManager {
       this.saveDevices();
     }
 
-    return { ok: true, revokedCount, updatedAt: cfg.webAuth.updatedAt };
+    return { ok: true, revokedCount, hint: cfg.webAuth.hint, updatedAt: now };
   }
 
   createTrustedDevice(req, { deviceName = '', remember = true, clientIp = '' } = {}) {
@@ -297,7 +589,6 @@ export class WebAuthManager {
       return null;
     }
 
-    // Throttle lastSeenAt persistence (write at most once per 30s per device)
     const nowMs = Date.now();
     const prevMs = dev.lastSeenAt ? Date.parse(dev.lastSeenAt) : 0;
     if (nowMs - prevMs > 30000) {

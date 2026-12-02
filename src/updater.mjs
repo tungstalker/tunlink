@@ -184,7 +184,7 @@ export class AutoUpdater {
     }
   }
 
-  async applyUpdateNow() {
+  async applyUpdateNow({ forceApply = false } = {}) {
     if (this.isBusy()) {
       this.pendingApply = true;
       return { ok: false, deferred: true, message: 'Máy đang chạy tác vụ, sẽ tự cập nhật ngay khi chạy xong.' };
@@ -195,16 +195,48 @@ export class AutoUpdater {
 
     this.state.status = 'updating';
     try {
-      // Check tracked files only (data/ is gitignored)
-      const dirtyRes = await runGit(gitBin, ['status', '--porcelain', '--untracked-files=no'], this.repoDir);
-      if (dirtyRes.stdout) {
-        this.state.status = 'dirty';
-        this.state.lastError = 'Có chỉnh sửa cục bộ chưa commit nên tạm hoãn tự cập nhật để tránh mất code.';
-        return { ok: false, error: this.state.lastError };
-      }
-
       const branch = this.state.branch || 'main';
-      await runGit(gitBin, ['-c', 'credential.helper=', 'pull', '--ff-only', 'origin', branch], this.repoDir, 30000);
+      await runGit(gitBin, ['-c', 'credential.helper=', 'fetch', 'origin', branch, '--quiet'], this.repoDir, 25000);
+
+      // Detect whether this folder is a Pull-Only personal runtime (push locked) vs dev publish repo
+      let isPullOnlyRuntime = false;
+      try {
+        const pushUrlRes = await runGit(gitBin, ['remote', 'get-url', '--push', 'origin'], this.repoDir);
+        isPullOnlyRuntime = /PUSH_DISABLED/i.test(pushUrlRes.stdout || '');
+      } catch {}
+
+      // Check tracked files only (data/ is ALWAYS gitignored and never touched by git reset/pull!)
+      const dirtyRes = await runGit(gitBin, ['status', '--porcelain', '--untracked-files=no'], this.repoDir);
+      const hasDirtyTracked = Boolean(dirtyRes.stdout);
+
+      if (hasDirtyTracked) {
+        // Check if working tree already matches origin/branch (e.g. CRLF/chmod diffs or freshly pushed code)
+        let matchesRemote = false;
+        try {
+          await runGit(gitBin, ['diff', '--ignore-cr-at-eol', '--quiet', `origin/${branch}`], this.repoDir);
+          matchesRemote = true;
+        } catch {}
+
+        // Manual click ("Cập nhật" -> forceApply) OR zero-diff working tree -> sync cleanly to origin/branch
+        // (data/ is gitignored and NEVER touched!). Background auto-update still protects unpushed local edits.
+        if (forceApply || matchesRemote) {
+          await runGit(gitBin, ['reset', '--hard', `origin/${branch}`], this.repoDir, 30000);
+        } else {
+          this.state.status = 'dirty';
+          this.state.lastError = 'Có chỉnh sửa cục bộ chưa đồng bộ. Hãy bấm nút "🔄 Cập nhật" để đồng bộ theo bản GitHub (không mất data cá nhân).';
+          return { ok: false, error: this.state.lastError };
+        }
+      } else {
+        try {
+          await runGit(gitBin, ['-c', 'credential.helper=', 'pull', '--ff-only', 'origin', branch], this.repoDir, 30000);
+        } catch (pullErr) {
+          if (forceApply || isPullOnlyRuntime) {
+            await runGit(gitBin, ['reset', '--hard', `origin/${branch}`], this.repoDir, 30000);
+          } else {
+            throw pullErr;
+          }
+        }
+      }
 
       // Restore +x on shell scripts on Linux/macOS
       if (process.platform !== 'win32') {
@@ -256,7 +288,7 @@ export class AutoUpdater {
       return { ok: true, updated: false, state: info };
     }
     console.log(`[TunLink Updater] Phát hiện bản mới từ GitHub (+${info.behindCount} commit, trigger=${trigger}): ${info.latestMessage || ''}`);
-    const applyRes = await this.applyUpdateNow();
+    const applyRes = await this.applyUpdateNow({ forceApply });
     return { ...applyRes, updated: Boolean(applyRes.ok), state: this.getState() };
   }
 

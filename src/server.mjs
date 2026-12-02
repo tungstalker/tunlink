@@ -979,7 +979,7 @@ async function handleRequest(req, res) {
     }
 
     // =========================================================
-    // 1A. WEB PORTAL PASSWORD AUTH & TRUSTED DEVICES (/api/auth/*)
+    // 1A. WEB PORTAL PASSWORD AUTH, HINT & ANTI-AI LOCALHOST RESET (/api/auth/*)
     // =========================================================
     if (req.method === 'GET' && pathname === '/api/auth/session') {
       const ctx = getWebAuthContext(req, pathname);
@@ -987,7 +987,9 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, {
         authenticated: ctx.ok,
         needsPasswordSetup: webAuth.needsPasswordSetup(),
+        hasPasswordHint: webAuth.hasPasswordHint(),
         isLocal: ctx.isLocal,
+        localUiNonce: ctx.isLocal ? webAuth.mintLocalUiNonce() : null,
         authMethod: ctx.authMethod,
         currentDeviceId: ctx.deviceId,
         currentDeviceName: ctx.device?.name || (ctx.isLocal ? 'Máy chủ cục bộ (localhost)' : null),
@@ -999,6 +1001,20 @@ async function handleRequest(req, res) {
       });
     }
 
+    // On-demand Password Hint lookup (shown ONLY when user clicks "Xem gợi ý mật khẩu" on Login screen)
+    if (req.method === 'GET' && pathname === '/api/auth/hint') {
+      const rate = pairing.checkRateLimit(clientIp);
+      if (!rate.allowed) {
+        return sendJson(res, 429, { error: `Vui lòng thử lại sau ${rate.retrySec} giây.` });
+      }
+      const hint = webAuth.getPasswordHint();
+      return sendJson(res, 200, {
+        ok: true,
+        hasHint: Boolean(hint),
+        hint: hint || ''
+      });
+    }
+
     if (req.method === 'POST' && pathname === '/api/auth/setup') {
       const rate = pairing.checkRateLimit(clientIp);
       if (!rate.allowed) {
@@ -1007,7 +1023,8 @@ async function handleRequest(req, res) {
       const body = await readJsonBody(req);
       const setupRes = webAuth.setupInitialPassword({
         password: body.password,
-        confirmPassword: body.confirmPassword
+        confirmPassword: body.confirmPassword,
+        hint: body.hint || ''
       });
       if (!setupRes.ok) {
         return sendJson(res, setupRes.status || 400, { error: setupRes.error });
@@ -1021,7 +1038,7 @@ async function handleRequest(req, res) {
       return sendJson(
         res,
         200,
-        { ok: true, authenticated: true, setupCompleted: true, device, nodeName: config.nodeName },
+        { ok: true, authenticated: true, setupCompleted: true, device, hint: setupRes.hint, nodeName: config.nodeName },
         { 'Set-Cookie': cookieHeader }
       );
     }
@@ -1111,6 +1128,52 @@ async function handleRequest(req, res) {
         const result = webAuth.changePassword({
           oldPassword: body.oldPassword,
           newPassword: body.newPassword,
+          hint: body.hint,
+          revokeOthers: Boolean(body.revokeOthers),
+          keepDeviceId: ctx.deviceId
+        });
+        if (!result.ok) {
+          return sendJson(res, result.status || 400, { error: result.error });
+        }
+        return sendJson(res, 200, { ...result, devices: webAuth.listDevices(ctx.deviceId) });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/update-hint') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, webAuth.updatePasswordHint(body.hint || ''));
+      }
+
+      // ANTI-AI LOCALHOST-ONLY PASSWORD RESET (No old password needed, but REQUIRES physical OS Desktop Dialog!)
+      if (req.method === 'POST' && pathname === '/api/auth/localhost-reset/request') {
+        if (!isLocalRequest(req)) {
+          return sendJson(res, 403, {
+            error: 'Chỉ máy chủ truy cập trực tiếp qua localhost mới được đặt mật khẩu không cần mật khẩu cũ!'
+          });
+        }
+        const sfs = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+        if (sfs && sfs !== 'same-origin' && sfs !== 'none') {
+          return sendJson(res, 403, { error: 'Chặn yêu cầu cross-site.' });
+        }
+        const uiNonce = String(req.headers['x-tunlink-ui-nonce'] || '').trim();
+        const result = webAuth.requestLocalhostHumanReset({
+          uiNonce,
+          nodeName: config.nodeName
+        });
+        return sendJson(res, result.ok ? 200 : (result.status || 400), result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/localhost-reset/confirm') {
+        if (!isLocalRequest(req)) {
+          return sendJson(res, 403, {
+            error: 'Chỉ máy chủ truy cập trực tiếp qua localhost mới được đặt mật khẩu không cần mật khẩu cũ!'
+          });
+        }
+        const body = await readJsonBody(req);
+        const result = webAuth.confirmLocalhostHumanReset({
+          challengeId: body.challengeId,
+          humanCode: body.humanCode,
+          newPassword: body.newPassword,
+          hint: body.hint,
           revokeOthers: Boolean(body.revokeOthers),
           keepDeviceId: ctx.deviceId
         });
@@ -1401,6 +1464,8 @@ async function handleRequest(req, res) {
             isLocal: webCtx.isLocal,
             authMethod: webCtx.authMethod,
             needsPasswordSetup: webAuth.needsPasswordSetup(),
+            hasPasswordHint: webAuth.hasPasswordHint(),
+            passwordHint: webAuth.getPasswordHint(),
             currentDeviceId: webCtx.deviceId,
             currentDeviceName: webCtx.device?.name || (webCtx.isLocal ? 'Máy chủ cục bộ (localhost)' : ''),
             isDefaultPassword: false,

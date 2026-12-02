@@ -43,10 +43,21 @@
           <input id="login-password-confirm" type="password" placeholder="Nhập lại mật khẩu vừa tạo..." autocomplete="new-password" minlength="6" />
         </label>
 
+        <label id="login-hint-input-wrap" class="hidden">
+          <span>💡 Gợi ý mật khẩu <span class="muted">(tuỳ chọn — ghi chú để đỡ quên)</span></span>
+          <input id="login-hint-input" type="text" placeholder="VD: Sinh nhật + 4 số cuối biển số (đừng ghi mật khẩu thật)" maxlength="140" />
+        </label>
+
         <label id="login-device-wrap" class="hidden">
           <span>Tên máy / thiết bị này <span class="muted">(lưu vào danh sách tin cậy)</span></span>
           <input id="login-device-name" type="text" placeholder="VD: iPhone cá nhân, Laptop công ty..." maxlength="60" />
         </label>
+
+        <!-- On-demand Password Hint button (only shown on subsequent logins if user saved a hint!) -->
+        <div id="login-hint-bar" class="login-hint-bar hidden">
+          <button type="button" id="btn-show-pw-hint" class="btn-hint-link">💡 Xem gợi ý mật khẩu</button>
+          <div id="login-hint-display" class="login-hint-box hidden"></div>
+        </div>
 
         <label class="checkbox-inline login-remember">
           <input type="checkbox" id="login-remember" checked />
@@ -137,16 +148,30 @@
       </section>
 
       <main class="main-grid" id="main-grid">
-        <!-- Left / Primary Column: Unified Tabbed Cockpit -->
-        <div class="col-main" id="col-main">
+        <!-- Left Sticky Navigation Sidebar on Wide PC Screens (>= 1080px) -->
+        <aside class="left-sidebar" id="left-sidebar">
+          <div class="sidebar-section-label desktop-wide-only">TÍNH NĂNG CHÍNH</div>
           <nav class="workspace-tabs" id="workspace-tabs">
-            <button type="button" class="tab-btn active" data-tab="tab-control">🎮 Điều khiển & Remote</button>
-            <button type="button" class="tab-btn" data-tab="tab-ai">🧠 AI Swarm & Model</button>
-            <button type="button" class="tab-btn" data-tab="tab-explorer">🗂️ Duyệt File</button>
-            <button type="button" class="tab-btn" data-tab="tab-terminal">💻 Terminal</button>
-            <button type="button" class="tab-btn" data-tab="tab-bridge">📦 Ghi chú & Gửi File</button>
-            <button type="button" class="tab-btn" data-tab="tab-security">🔐 Bảo mật & Thiết bị</button>
+            <button type="button" class="tab-btn active" data-tab="tab-control"><span class="nav-ic">🎮</span><span>Điều khiển & Remote</span></button>
+            <button type="button" class="tab-btn" data-tab="tab-ai"><span class="nav-ic">🧠</span><span>AI Swarm & Model</span></button>
+            <button type="button" class="tab-btn" data-tab="tab-explorer"><span class="nav-ic">🗂️</span><span>Duyệt File</span></button>
+            <button type="button" class="tab-btn" data-tab="tab-terminal"><span class="nav-ic">💻</span><span>Terminal</span></button>
+            <button type="button" class="tab-btn" data-tab="tab-bridge"><span class="nav-ic">📦</span><span>Ghi chú & Gửi File</span></button>
+            <button type="button" class="tab-btn" data-tab="tab-security"><span class="nav-ic">🔐</span><span>Bảo mật & Thiết bị</span></button>
           </nav>
+
+          <div class="sidebar-divider desktop-wide-only"></div>
+          <div class="sidebar-section-label desktop-wide-only">TRUY CẬP NHANH</div>
+          <div class="sidebar-quick desktop-wide-only">
+            <a href="/chat" class="sidebar-link-btn"><span class="nav-ic">💬</span><span>Chat AI toàn màn hình</span></a>
+            <button type="button" class="sidebar-link-btn" onclick="document.getElementById('btn-sync-now')?.click()"><span class="nav-ic">📡</span><span>Quét LAN & Đồng bộ</span></button>
+            <button type="button" class="sidebar-link-btn" onclick="document.getElementById('btn-check-update')?.click()"><span class="nav-ic">🔄</span><span>Cập nhật từ GitHub</span></button>
+            <button type="button" class="sidebar-link-btn" onclick="document.getElementById('btn-copy-nod')?.click()"><span class="nav-ic">📋</span><span>Copy AI Bus</span></button>
+          </div>
+        </aside>
+
+        <!-- Center Primary Column: Unified Tabbed Cockpit -->
+        <div class="col-main" id="col-main">
 
           <!-- TAB 1: System Control, Remote Desktop & WoL -->
           <div id="tab-control" class="tab-pane active">
@@ -556,19 +581,12 @@
             <!-- Change Web Password Card -->
             <section class="card mt-12">
               <div class="card-head">
-                <h2>🔑 Đổi mật khẩu truy cập Website</h2>
+                <h2>🔑 Mật khẩu & Gợi ý mật khẩu Website</h2>
                 <span id="web-pw-status-pill" class="pill pill-blue">Đã mã hóa scrypt</span>
               </div>
-              <p class="muted small-text">
-                Yêu cầu nhập đúng <strong>mật khẩu hiện tại</strong> trước khi đặt mật khẩu mới (tối thiểu 6 ký tự).
+              <p id="web-pw-desc" class="muted small-text">
+                Khi truy cập từ Website ngoài, bắt buộc nhập đúng <strong>mật khẩu hiện tại</strong> mới đổi được mật khẩu mới.
               </p>
-              <div id="sec-initial-pw-box" class="key-box hidden mt-8">
-                <div>
-                  <span class="muted">Mật khẩu khởi tạo hiện tại: </span>
-                  <code id="sec-initial-pw-code"></code>
-                </div>
-                <button type="button" id="btn-copy-init-pw" class="btn btn-xs">Copy</button>
-              </div>
               <form id="change-web-password-form" class="task-form mt-12">
                 <div class="form-row">
                   <label id="old-web-pw-wrap">
@@ -584,6 +602,13 @@
                     <input id="input-confirm-web-pw" type="password" placeholder="Nhập lại mật khẩu mới..." autocomplete="new-password" minlength="6" required />
                   </label>
                 </div>
+                <div class="hint-edit-row">
+                  <label class="flex-1">
+                    <span>💡 Thanh gợi ý mật khẩu (hiển thị khi bấm nút "Xem gợi ý" ở trang đăng nhập)</span>
+                    <input id="input-web-pw-hint" type="text" placeholder="VD: Ngày kỷ niệm + tên thú cưng (không ghi mật khẩu thật)..." maxlength="140" />
+                  </label>
+                  <button type="button" id="btn-save-pw-hint-only" class="btn btn-secondary btn-xs">💾 Lưu riêng gợi ý</button>
+                </div>
                 <div class="form-footer">
                   <label class="checkbox-inline">
                     <input type="checkbox" id="chk-revoke-on-pw-change" />
@@ -592,6 +617,49 @@
                   <button type="submit" id="btn-change-web-pw" class="btn btn-primary">🔐 Đổi mật khẩu</button>
                 </div>
               </form>
+
+              <!-- ANTI-AI LOCALHOST-ONLY PASSWORD RESET PANEL (Hidden on External Website!) -->
+              <div id="localhost-human-reset-panel" class="human-reset-box hidden mt-12">
+                <div class="integ-head">
+                  <strong>🛡️ Đặt mật khẩu mới trực tiếp tại Localhost (Không cần mật khẩu cũ)</strong>
+                  <span class="pill pill-idle">Chống AI tự đổi</span>
+                </div>
+                <p class="muted small-text">
+                  Chỉ hoạt động khi bạn ngồi trực tiếp trên máy chủ (<code>localhost</code>). Để <strong>ngăn AI hoặc script chạy ngầm tự ý đổi mật khẩu</strong>, bấm nút dưới sẽ bật <strong>cửa sổ xác nhận gốc trên màn hình máy tính</strong> chứa mã 1 lần (AI không thể đọc mã này).
+                </p>
+                <div class="btn-group mt-8">
+                  <button type="button" id="btn-request-human-reset" class="btn btn-accent btn-xs">🪟 Hiện mã xác nhận trên màn hình máy tính</button>
+                  <span id="human-reset-countdown" class="muted small-text"></span>
+                </div>
+
+                <form id="localhost-reset-confirm-form" class="task-form hidden mt-12">
+                  <div class="form-row">
+                    <label>
+                      <span>Mã xác nhận trên cửa sổ máy tính *</span>
+                      <input id="input-human-reset-code" type="text" placeholder="VD: H7K-9M2" autocomplete="off" required />
+                    </label>
+                    <label>
+                      <span>Mật khẩu mới (≥ 6 ký tự) *</span>
+                      <input id="input-human-reset-pw" type="password" placeholder="Nhập mật khẩu mới..." autocomplete="new-password" minlength="6" required />
+                    </label>
+                    <label>
+                      <span>Nhập lại mật khẩu mới *</span>
+                      <input id="input-human-reset-pw2" type="password" placeholder="Nhập lại mật khẩu mới..." autocomplete="new-password" minlength="6" required />
+                    </label>
+                  </div>
+                  <label>
+                    <span>💡 Gợi ý mật khẩu mới (tuỳ chọn)</span>
+                    <input id="input-human-reset-hint" type="text" placeholder="Ghi chú gợi ý để đỡ quên..." maxlength="140" />
+                  </label>
+                  <div class="form-footer">
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="chk-human-reset-revoke" />
+                      <span>Đăng xuất tất cả thiết bị khác</span>
+                    </label>
+                    <button type="submit" id="btn-confirm-human-reset" class="btn btn-primary btn-xs">🔐 Xác nhận mã & Đặt mật khẩu mới</button>
+                  </div>
+                </form>
+              </div>
             </section>
 
             <!-- Multi-Machine Slot URLs (/1, /2, /3...) -->
