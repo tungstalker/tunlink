@@ -114,6 +114,51 @@ import { AgentTunnelManager } from './agent-tunnel.mjs';
 const APP_VERSION = '5.1.0';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
+const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
+let cachedMobileApkMeta = null;
+
+function getMobileApkVersionMeta() {
+  if (!fs.existsSync(MOBILE_APK_PATH)) {
+    cachedMobileApkMeta = null;
+    return { ok: true, apkAvailable: false, versionCode: 0, versionName: '', sha256: '', sizeBytes: 0, apkUrl: '/tunlink-agent.apk' };
+  }
+  const stat = fs.statSync(MOBILE_APK_PATH);
+  let metaMtime = 0;
+  if (fs.existsSync(MOBILE_VERSION_PATH)) {
+    try { metaMtime = fs.statSync(MOBILE_VERSION_PATH).mtimeMs; } catch {}
+  }
+  if (cachedMobileApkMeta && cachedMobileApkMeta._mtime === stat.mtimeMs && cachedMobileApkMeta._metaMtime === metaMtime) {
+    return cachedMobileApkMeta.data;
+  }
+  let vCode = 2;
+  let vName = '0.2.0-rust';
+  let sha256 = '';
+  let builtAt = new Date(stat.mtimeMs).toISOString();
+  if (fs.existsSync(MOBILE_VERSION_PATH)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(MOBILE_VERSION_PATH, 'utf8'));
+      if (Number(parsed.versionCode) > 0) vCode = Number(parsed.versionCode);
+      if (parsed.versionName) vName = String(parsed.versionName);
+      if (parsed.sha256) sha256 = String(parsed.sha256);
+      if (parsed.builtAt) builtAt = String(parsed.builtAt);
+    } catch {}
+  }
+  if (!sha256) {
+    sha256 = crypto.createHash('sha256').update(fs.readFileSync(MOBILE_APK_PATH)).digest('hex');
+  }
+  const data = {
+    ok: true,
+    apkAvailable: true,
+    versionCode: vCode,
+    versionName: vName,
+    sha256,
+    sizeBytes: stat.size,
+    builtAt,
+    apkUrl: '/tunlink-agent.apk'
+  };
+  cachedMobileApkMeta = { _mtime: stat.mtimeMs, _metaMtime: metaMtime, data };
+  return data;
+}
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -1291,6 +1336,11 @@ async function handleRequest(req, res) {
         halfSecretB,
         wsPath: '/api/agent/ws'
       });
+    }
+
+    // Expose built Mobile APK version metadata for Android in-app Auto-Updater
+    if (req.method === 'GET' && pathname === '/api/mobile/version') {
+      return sendJson(res, 200, getMobileApkVersionMeta());
     }
 
     // Serve built TunLink Mobile Android APK directly over LAN/WAN for easy QR sideloading!

@@ -310,6 +310,7 @@ export class AutoPushManager {
       { dir: this.sourceDir, recursive: false },
       { dir: path.join(this.sourceDir, 'src'), recursive: true },
       { dir: path.join(this.sourceDir, 'public'), recursive: true },
+      { dir: path.join(this.sourceDir, '.github'), recursive: true },
       { dir: path.join(this.sourceDir, 'mobile'), recursive: false },
       { dir: path.join(this.sourceDir, 'mobile', 'rust', 'src'), recursive: true },
       { dir: path.join(this.sourceDir, 'mobile', 'android', 'app', 'src', 'main'), recursive: true }
