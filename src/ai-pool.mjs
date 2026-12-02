@@ -387,6 +387,8 @@ function defaultVaultState() {
       cliOrder: ['gemini', 'claude', 'codex', 'agy', 'opencode'],
       cooldownMinutes: 30,
       safeAntiBan: true,
+      autoDisableDuplicateGemini: true,
+      autoSwitchByQuota: true,
       preferExternalApiOverLocal: false,
       fallbackToExternalApi: true,
       fallbackToLocalAi: true,
@@ -493,6 +495,9 @@ export class AiPoolManager {
         } catch {}
       }
       const risk = assessCliAccountRisk(a, this.vault.cliAccounts, this.vault.rotation);
+      const platforms = normalizeAccountPlatforms(a);
+      const quota = normalizeQuota(a);
+      const effectiveTier = a.planTier && a.planTier !== 'auto' ? a.planTier : (a.detectedTier || 'free');
       return {
         id: a.id,
         label: a.label,
@@ -508,6 +513,12 @@ export class AiPoolManager {
         profileDir: a.profileDir || '',
         hasSessionFiles,
         autoSetupDone: Boolean(a.autoSetupDone),
+        platforms,
+        autoDisabledGemini: Boolean(a.autoDisabledGemini),
+        planTier: a.planTier || 'auto',
+        detectedTier: a.detectedTier || '',
+        effectiveTier,
+        quota,
         priority: a.priority ?? 10,
         enabled: a.enabled !== false,
         inCooldown: cooldownMs > 0,
@@ -627,9 +638,49 @@ export class AiPoolManager {
     const rawTwoFa = typeof payload.twoFaNote === 'string' ? payload.twoFaNote.trim() : '';
     const twoFaNoteEnc = rawTwoFa ? encryptSecret(rawTwoFa) : (existing?.twoFaNoteEnc || '');
 
+    const mergedPlatforms = normalizeAccountPlatforms({
+      engine,
+      platforms: {
+        ...(existing ? normalizeAccountPlatforms(existing) : {}),
+        ...(payload.platforms && typeof payload.platforms === 'object' ? payload.platforms : {})
+      }
+    });
+
+    // AUTO ANTI-BAN PROTECTION:
+    // When adding a NEW Gmail/AI account and another enabled account ALREADY has Gemini rotation ON,
+    // automatically turn OFF Gemini rotation by default on the new account so it can safely log into
+    // other free-token AI platforms without triggering Google multi-account BAN!
+    let autoDisabledGemini = existing ? Boolean(existing.autoDisabledGemini) : false;
+    const otherActiveGeminiExists = this.vault.cliAccounts.some((a) => {
+      if (a.id === id || a.enabled === false) return false;
+      return Boolean(normalizeAccountPlatforms(a).gemini);
+    });
+    const autoGuardOn = this.vault.rotation.autoDisableDuplicateGemini !== false;
+    if (!existing && autoGuardOn && mergedPlatforms.gemini && otherActiveGeminiExists && payload.forceEnableGemini !== true) {
+      mergedPlatforms.gemini = false;
+      autoDisabledGemini = true;
+      // Ensure other free AI platforms stay available for this Gmail!
+      mergedPlatforms.otherFree = true;
+    } else if (payload.platforms && typeof payload.platforms.gemini === 'boolean') {
+      autoDisabledGemini = !payload.platforms.gemini && otherActiveGeminiExists;
+    }
+
+    const validTiers = ['auto', 'free', 'pro', 'ultra', 'enterprise'];
+    const planTier = validTiers.includes(String(payload.planTier || '').toLowerCase())
+      ? String(payload.planTier).toLowerCase()
+      : (existing?.planTier || 'auto');
+
+    const prevQuota = existing?.quota && typeof existing.quota === 'object' ? { ...existing.quota } : {};
+    if (payload.dailyLimitTokens && Number(payload.dailyLimitTokens) > 0) {
+      prevQuota.dailyLimitTokens = Math.round(Number(payload.dailyLimitTokens));
+    }
+    if (typeof payload.overrideRemainingPct === 'number') {
+      prevQuota.overrideRemainingPct = Math.max(0, Math.min(100, Math.round(payload.overrideRemainingPct)));
+    }
+
     const record = {
       id,
-      label: String(payload.label || existing?.label || `${engine === 'all' ? 'Gmail Đa CLI' : engine.toUpperCase()} #${this.vault.cliAccounts.length + 1}`).trim(),
+      label: String(payload.label || existing?.label || `${engine === 'all' ? 'Gmail Đa Nền Tảng' : engine.toUpperCase()} #${this.vault.cliAccounts.length + 1}`).trim(),
       engine,
       accountEmail: String(payload.accountEmail ?? existing?.accountEmail ?? '').trim(),
       accountPasswordEnc,
@@ -640,6 +691,11 @@ export class AiPoolManager {
       modelOverride: String(payload.modelOverride ?? existing?.modelOverride ?? '').trim(),
       profileDir,
       autoSetupDone: existing?.autoSetupDone || false,
+      platforms: mergedPlatforms,
+      autoDisabledGemini,
+      planTier,
+      detectedTier: existing?.detectedTier || '',
+      quota: prevQuota,
       priority: Math.max(1, Math.min(100, Number(payload.priority ?? existing?.priority ?? (this.vault.cliAccounts.length + 1)) || 10)),
       enabled: payload.enabled !== undefined ? Boolean(payload.enabled) : (existing ? existing.enabled : true),
       stats: existing?.stats || { runs: 0, success: 0, rateLimits: 0, errors: 0, lastUsedAt: null, cooldownUntil: null, lastError: null }
@@ -651,7 +707,161 @@ export class AiPoolManager {
       this.vault.cliAccounts.push(record);
     }
     this.save();
+    if (autoDisabledGemini && !existing) {
+      this.recordLog({
+        kind: 'anti-ban-guard',
+        engine: 'gemini',
+        target: record.label,
+        status: 'ok',
+        message: '🛡️ Phát hiện đã có Gmail bật Gemini → Tự tắt xoay vòng Gemini trên tài khoản mới (vẫn bật cho các nền tảng AI Free khác).'
+      });
+    }
     return this.getPublicState().cliAccounts.find((a) => a.id === id);
+  }
+
+  // Exclusive 1-at-a-time Account Activation (Off other accounts on same vendor -> On THIS account!)
+  activateExclusiveAccount(accountId, { platform = 'gemini' } = {}) {
+    const target = this.vault.cliAccounts.find((a) => a.id === accountId);
+    if (!target) throw new Error('Không tìm thấy tài khoản.');
+    const plat = ACCOUNT_PLATFORMS.includes(platform) ? platform : 'gemini';
+    const turnedOff = [];
+
+    for (const a of this.vault.cliAccounts) {
+      const p = normalizeAccountPlatforms(a);
+      if (a.id === target.id) {
+        p[plat] = true;
+        a.platforms = p;
+        a.enabled = true;
+        if (plat === 'gemini') a.autoDisabledGemini = false;
+        if (a.stats) a.stats.cooldownUntil = null;
+      } else if (p[plat]) {
+        p[plat] = false;
+        a.platforms = p;
+        if (plat === 'gemini') a.autoDisabledGemini = true;
+        turnedOff.push(a.label);
+      }
+    }
+    this.save();
+    this.recordLog({
+      kind: 'exclusive-switch',
+      engine: plat,
+      target: target.label,
+      status: 'ok',
+      message: turnedOff.length > 0
+        ? `🔀 Đã tắt ${plat.toUpperCase()} trên [${turnedOff.join(', ')}] → Mở độc quyền "${target.label}" (tránh BAN trùng hãng)`
+        : `🟢 Đã bật độc quyền ${plat.toUpperCase()} trên "${target.label}"`
+    });
+    return {
+      ok: true,
+      platform: plat,
+      activated: target.label,
+      turnedOff,
+      account: this.getPublicState().cliAccounts.find((a) => a.id === accountId)
+    };
+  }
+
+  // Probe Account Plan Tier (Free / AI Pro / AI Ultra / Enterprise) & Remaining Quota!
+  async probeAccountTierAndQuota(accountId) {
+    const acc = this.vault.cliAccounts.find((a) => a.id === accountId);
+    if (!acc) throw new Error('Không tìm thấy tài khoản.');
+
+    let detectedTier = acc.detectedTier || 'free';
+    const notes = [];
+    const apiKey = decryptSecret(acc.apiKeyEnc);
+
+    // 1. Inspect isolated CLI profile files for subscription / tier hints
+    if (acc.profileDir && fs.existsSync(acc.profileDir)) {
+      const scanCandidates = [
+        path.join(acc.profileDir, '.gemini', 'settings.json'),
+        path.join(acc.profileDir, '.gemini', 'oauth_creds.json'),
+        path.join(acc.profileDir, '.claude', '.credentials.json'),
+        path.join(acc.profileDir, '.codex', 'auth.json'),
+        path.join(acc.profileDir, '.agy', 'account.json')
+      ];
+      for (const fp of scanCandidates) {
+        if (!fs.existsSync(fp)) continue;
+        try {
+          const raw = fs.readFileSync(fp, 'utf8');
+          if (/ultra|max_20x|ai_ultra/i.test(raw)) {
+            detectedTier = 'ultra';
+            notes.push(`Phát hiện dấu hiệu gói Ultra/Max trong ${path.basename(fp)}`);
+          } else if (/pro|plus|max|paid|one_ai_premium|advanced/i.test(raw) && TIER_RANK[detectedTier] < TIER_RANK.pro) {
+            detectedTier = 'pro';
+            notes.push(`Phát hiện dấu hiệu gói Pro/Plus trong ${path.basename(fp)}`);
+          } else if (/enterprise|workspace|business|team/i.test(raw)) {
+            detectedTier = 'enterprise';
+            notes.push(`Phát hiện gói Workspace/Enterprise trong ${path.basename(fp)}`);
+          } else {
+            notes.push(`Đã có phiên đăng nhập tại ${path.basename(fp)}`);
+          }
+        } catch {}
+      }
+    }
+
+    // 2. If Gemini API Key present, run free metadata probe (/v1beta/models)
+    if (apiKey && /^AIza/i.test(apiKey)) {
+      try {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`, {
+          signal: AbortSignal.timeout(6000)
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const names = (data.models || []).map((m) => String(m.name || '').toLowerCase());
+          if (names.some((n) => /ultra/.test(n))) {
+            detectedTier = 'ultra';
+            notes.push('Google API Key hỗ trợ model Ultra');
+          } else if (names.some((n) => /gemini-2\.5-pro|gemini-3/.test(n))) {
+            if (TIER_RANK[detectedTier] < TIER_RANK.pro) detectedTier = 'pro';
+            notes.push(`Google API hợp lệ (${names.length} models, có dòng Pro)`);
+          } else {
+            notes.push(`Google API hợp lệ (${names.length} models)`);
+          }
+        } else if (res.status === 429) {
+          notes.push('API đang chạm giới hạn 429 (Quota tạm cạn)');
+          acc.stats = acc.stats || {};
+          acc.stats.cooldownUntil = new Date(Date.now() + (this.vault.rotation.cooldownMinutes || 30) * 60 * 1000).toISOString();
+        } else {
+          notes.push(`Google API trả HTTP ${res.status}`);
+        }
+      } catch (err) {
+        notes.push(`Không gọi được Google API: ${err.message}`);
+      }
+    }
+
+    // 3. Fallback hint from label/email if user named it (e.g. "Gmail Ultra #1" or "TK Pro")
+    const hintText = `${acc.label || ''} ${acc.accountEmail || ''}`;
+    if (detectedTier === 'free') {
+      if (/\bultra\b/i.test(hintText)) {
+        detectedTier = 'ultra';
+        notes.push('Nhận diện gói AI Ultra theo nhãn tài khoản');
+      } else if (/\bpro\b|\bplus\b|\bpremium\b/i.test(hintText)) {
+        detectedTier = 'pro';
+        notes.push('Nhận diện gói AI Pro theo nhãn tài khoản');
+      }
+    }
+
+    acc.detectedTier = detectedTier;
+    const effectiveTier = acc.planTier && acc.planTier !== 'auto' ? acc.planTier : detectedTier;
+    acc.quota = {
+      ...(acc.quota || {}),
+      dailyLimitTokens: acc.quota?.dailyLimitTokens || TIER_DEFAULT_DAILY_TOKENS[effectiveTier] || 50000,
+      lastCheckedAt: new Date().toISOString(),
+      probeDetail: notes.length > 0 ? notes.join(' • ') : `Gói ước tính: ${effectiveTier.toUpperCase()} (bạn có thể chọn chính xác Free / Pro / Ultra trên thẻ)`
+    };
+    this.save();
+    this.recordLog({
+      kind: 'tier-probe',
+      engine: acc.engine,
+      target: acc.label,
+      status: 'ok',
+      message: `🔍 Kiểm tra gói & Quota: ${effectiveTier.toUpperCase()} — ${acc.quota.probeDetail}`
+    });
+    return {
+      ok: true,
+      detectedTier,
+      effectiveTier,
+      account: this.getPublicState().cliAccounts.find((a) => a.id === accountId)
+    };
   }
 
   reorderItems({ kind, order = [] }) {
