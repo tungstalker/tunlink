@@ -645,6 +645,8 @@ function renderAll() {
   }
 
   renderWebPortalV5();
+  renderAiPool();
+  renderWatchdog();
 }
 
 function updateProjectDropdown() {
@@ -3400,5 +3402,506 @@ document.getElementById('btn-mobile-apk-copy')?.addEventListener('click', () => 
   navigator.clipboard.writeText(currentMobileApkUrl);
   showToast(`📋 Đã copy link tải APK: ${currentMobileApkUrl}`);
 });
+
+// =========================================================
+// EXTERNAL API POOL, CLI ROTATION & MULTI-ACCOUNT MANAGER
+// =========================================================
+const AP_PROVIDER_DEFAULTS = {
+  openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  anthropic: { baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-20250514' },
+  gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
+  openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'google/gemini-2.5-flash:free' },
+  groq: { baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
+  deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  custom: { baseUrl: '', model: '' }
+};
+
+function syncProviderPresetFields() {
+  const sel = document.getElementById('ap-provider-type');
+  const urlEl = document.getElementById('ap-provider-baseurl');
+  const modEl = document.getElementById('ap-provider-model');
+  if (!sel || !urlEl || !modEl) return;
+  const def = AP_PROVIDER_DEFAULTS[sel.value] || AP_PROVIDER_DEFAULTS.custom;
+  if (def.baseUrl) urlEl.value = def.baseUrl;
+  if (def.model) modEl.value = def.model;
+}
+document.getElementById('ap-provider-type')?.addEventListener('change', syncProviderPresetFields);
+syncProviderPresetFields();
+
+function renderAiPool() {
+  const pool = meshData?.aiPool;
+  if (!pool) return;
+
+  const apiPill = document.getElementById('aipool-api-pill');
+  if (apiPill) {
+    apiPill.textContent = `${pool.activeApiCount || 0} API sẵn sàng (${pool.sharedApiCount || 0} chia sẻ mạng)`;
+    apiPill.className = `pill ${pool.activeApiCount > 0 ? 'pill-ok' : 'pill-idle'}`;
+  }
+  const accPill = document.getElementById('aipool-acc-pill');
+  if (accPill) {
+    accPill.textContent = `${pool.activeAccountCount || 0}/${(pool.cliAccounts || []).length} tài khoản CLI`;
+    accPill.className = `pill ${pool.activeAccountCount > 0 ? 'pill-ok' : 'pill-idle'}`;
+  }
+
+  // Sync rotation settings form without clobbering active typing
+  const rot = pool.rotation || {};
+  const stratEl = document.getElementById('ap-rot-strategy');
+  if (stratEl && document.activeElement !== stratEl) stratEl.value = rot.strategy || 'round-robin';
+  const ordEl = document.getElementById('ap-rot-cliorder');
+  if (ordEl && document.activeElement !== ordEl) ordEl.value = (rot.cliOrder || []).join(', ');
+  const cdEl = document.getElementById('ap-rot-cooldown');
+  if (cdEl && document.activeElement !== cdEl) cdEl.value = rot.cooldownMinutes || 30;
+  const fbEl = document.getElementById('ap-rot-fallback-api');
+  if (fbEl && document.activeElement !== fbEl) fbEl.checked = rot.fallbackToExternalApi !== false;
+
+  // Render External API Providers list
+  const provEl = document.getElementById('aipool-providers-list');
+  if (provEl) {
+    const list = pool.apiProviders || [];
+    if (list.length === 0) {
+      provEl.innerHTML = '<p class="muted small-text">Chưa có External API nào. Thêm API Key ở form trên để cả mạng TunLink dùng chung mà không tốn RAM/GPU.</p>';
+    } else {
+      provEl.innerHTML = list.map((p) => {
+        const stBadge = !p.enabled
+          ? '<span class="pill pill-off">Tắt</span>'
+          : (p.inCooldown
+            ? `<span class="pill pill-busy">⏳ Cooldown ${Math.ceil((p.cooldownSecLeft || 0) / 60)}p</span>`
+            : '<span class="pill pill-ok">🟢 Sẵn sàng</span>');
+        return `
+          <div class="file-item ap-item">
+            <div style="min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>${escapeHtml(p.name)}</strong>
+                <span class="pill pill-blue">${escapeHtml(p.provider)}</span>
+                ${stBadge}
+                ${p.shareWithMesh ? '<span class="pill pill-idle">🌐 Chia sẻ mạng</span>' : ''}
+              </div>
+              <div class="proj-path">Model: <code>${escapeHtml(p.model)}</code> • Key: <code>${escapeHtml(p.keyPreview || 'Chưa có')}</code> • Ưu tiên #${p.priority} • ${p.stats?.requests || 0} lượt (~${p.stats?.estTokens || 0} tok)</div>
+              ${p.stats?.lastError ? `<div class="small-text" style="color:#f87171;">⚠️ ${escapeHtml(p.stats.lastError)}</div>` : ''}
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-xs btn-secondary" onclick="testAiProvider('${escapeHtml(p.id)}')">🧪 Test</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="toggleAiProvider('${escapeHtml(p.id)}', ${!p.enabled})">${p.enabled ? '⏸ Tắt' : '▶ Bật'}</button>
+              <button type="button" class="btn btn-danger-xs" onclick="deleteAiProvider('${escapeHtml(p.id)}')">Xoá</button>
+            </div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  // Render CLI Accounts list
+  const accEl = document.getElementById('aipool-accounts-list');
+  if (accEl) {
+    const list = pool.cliAccounts || [];
+    if (list.length === 0) {
+      accEl.innerHTML = '<p class="muted small-text">Chưa có tài khoản CLI riêng nào. Thêm nhiều tài khoản Gemini / Claude / Codex / Agy ở trên để tự động xoay vòng tiết kiệm token!</p>';
+    } else {
+      accEl.innerHTML = list.map((a) => {
+        const stBadge = !a.enabled
+          ? '<span class="pill pill-off">Tắt</span>'
+          : (a.inCooldown
+            ? `<span class="pill pill-busy">⏳ Cooldown ${Math.ceil((a.cooldownSecLeft || 0) / 60)}p</span>`
+            : (a.hasApiKey || a.hasSessionFiles
+              ? '<span class="pill pill-ok">🟢 Sẵn sàng</span>'
+              : '<span class="pill pill-busy">🔑 Cần đăng nhập</span>'));
+        return `
+          <div class="file-item ap-item">
+            <div style="min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>${escapeHtml(a.label)}</strong>
+                <span class="pill pill-blue">${escapeHtml(a.engine)}</span>
+                ${stBadge}
+              </div>
+              <div class="proj-path">${a.accountEmail ? `${escapeHtml(a.accountEmail)} • ` : ''}${a.hasApiKey ? `Key: <code>${escapeHtml(a.keyPreview)}</code>` : `Profile riêng: <code>${escapeHtml(a.profileDir)}</code>`} • ${a.stats?.runs || 0} lượt (${a.stats?.rateLimits || 0} lần hết quota)</div>
+              ${a.stats?.lastError ? `<div class="small-text" style="color:#f87171;">⚠️ ${escapeHtml(a.stats.lastError)}</div>` : ''}
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-xs btn-primary" onclick="loginCliAccount('${escapeHtml(a.id)}')">🔑 Đăng nhập CLI</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="toggleCliAccount('${escapeHtml(a.id)}', ${!a.enabled})">${a.enabled ? '⏸ Tắt' : '▶ Bật'}</button>
+              <button type="button" class="btn btn-danger-xs" onclick="deleteCliAccount('${escapeHtml(a.id)}')">Xoá</button>
+            </div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  // Render Rotation Log
+  const logEl = document.getElementById('aipool-log-list');
+  if (logEl) {
+    const logs = pool.rotationLog || [];
+    if (logs.length === 0) {
+      logEl.innerHTML = '<p class="muted small-text">Chưa có lượt gọi API / xoay vòng CLI nào.</p>';
+    } else {
+      logEl.innerHTML = logs.slice(0, 15).map((l) => `
+        <div class="file-item">
+          <div>
+            <strong>${l.status === 'ok' ? '✅' : (l.status === 'rate-limit' || l.status === 'failover' ? '🔄' : 'ℹ️')} ${escapeHtml(l.target || l.engine || '')}</strong>
+            <div class="proj-path">${escapeHtml(l.message || '')}${l.estTokens ? ` • ~${l.estTokens} tok` : ''}${l.durationMs ? ` • ${(l.durationMs / 1000).toFixed(1)}s` : ''}</div>
+          </div>
+          <span class="muted small-text">${new Date(l.at).toLocaleTimeString('vi-VN')}</span>
+        </div>`).join('');
+    }
+  }
+}
+
+document.getElementById('aipool-provider-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = {
+    provider: document.getElementById('ap-provider-type').value,
+    name: document.getElementById('ap-provider-name').value.trim(),
+    model: document.getElementById('ap-provider-model').value.trim(),
+    baseUrl: document.getElementById('ap-provider-baseurl').value.trim(),
+    apiKey: document.getElementById('ap-provider-key').value.trim(),
+    priority: Number(document.getElementById('ap-provider-priority').value) || 10,
+    shareWithMesh: document.getElementById('ap-provider-share').checked
+  };
+  const res = await fetch('/api/ai-pool/providers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi lưu API'}`);
+  document.getElementById('ap-provider-key').value = '';
+  document.getElementById('ap-provider-name').value = '';
+  showToast(`✅ Đã lưu API "${data.provider?.name}" (mã hóa AES-256 cục bộ)!`);
+  fetchMesh();
+});
+
+window.testAiProvider = async (id) => {
+  showToast('🧪 Đang gọi thử External API...');
+  const res = await fetch(`/api/ai-pool/providers/${encodeURIComponent(id)}/test`, { method: 'POST' });
+  const data = await res.json();
+  if (data.ok) {
+    showToast(`✅ API OK (${data.durationMs}ms): ${(data.reply || '').slice(0, 80)}`);
+  } else {
+    showToast(`❌ Lỗi API: ${data.error || 'Không kết nối được'}`);
+  }
+  fetchMesh();
+};
+
+window.toggleAiProvider = async (id, enabled) => {
+  await fetch('/api/ai-pool/providers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, enabled })
+  });
+  fetchMesh();
+};
+
+window.deleteAiProvider = async (id) => {
+  if (!confirm('Xoá External API này khỏi kho?')) return;
+  await fetch(`/api/ai-pool/providers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  showToast('🗑️ Đã xoá External API.');
+  fetchMesh();
+};
+
+document.getElementById('aipool-rotation-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const cliOrder = document.getElementById('ap-rot-cliorder').value
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const res = await fetch('/api/ai-pool/rotation', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      strategy: document.getElementById('ap-rot-strategy').value,
+      cliOrder,
+      cooldownMinutes: Number(document.getElementById('ap-rot-cooldown').value) || 30,
+      fallbackToExternalApi: document.getElementById('ap-rot-fallback-api').checked
+    })
+  });
+  if (res.ok) {
+    showToast('✅ Đã lưu cấu hình xoay vòng CLI & Tài khoản!');
+    fetchMesh();
+  }
+});
+
+document.getElementById('btn-ap-reset-cooldown')?.addEventListener('click', async () => {
+  await fetch('/api/ai-pool/reset-cooldown', { method: 'POST' });
+  showToast('♻️ Đã mở khóa cooldown tất cả API & tài khoản CLI!');
+  fetchMesh();
+});
+
+document.getElementById('aipool-account-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = {
+    engine: document.getElementById('ap-acc-engine').value,
+    label: document.getElementById('ap-acc-label').value.trim(),
+    accountEmail: document.getElementById('ap-acc-email').value.trim(),
+    apiKey: document.getElementById('ap-acc-apikey').value.trim(),
+    priority: Number(document.getElementById('ap-acc-priority').value) || 10
+  };
+  const res = await fetch('/api/ai-pool/accounts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi thêm tài khoản'}`);
+  document.getElementById('ap-acc-label').value = '';
+  document.getElementById('ap-acc-email').value = '';
+  document.getElementById('ap-acc-apikey').value = '';
+  showToast(`✅ Đã thêm tài khoản "${data.account?.label}". Bấm "🔑 Đăng nhập CLI" nếu cần đăng nhập trình duyệt!`);
+  fetchMesh();
+});
+
+window.loginCliAccount = async (id) => {
+  const res = await fetch(`/api/ai-pool/accounts/${encodeURIComponent(id)}/login`, { method: 'POST' });
+  const data = await res.json();
+  if (res.ok) {
+    showToast(`🔑 Đã mở cửa sổ đăng nhập riêng cho "${data.label}" (${data.engine}) trên máy chủ!`);
+  } else {
+    showToast(`❌ ${data.error || 'Không mở được cửa sổ đăng nhập'}`);
+  }
+};
+
+window.toggleCliAccount = async (id, enabled) => {
+  await fetch('/api/ai-pool/accounts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, enabled })
+  });
+  fetchMesh();
+};
+
+window.deleteCliAccount = async (id) => {
+  if (!confirm('Xoá tài khoản CLI và thư mục phiên đăng nhập riêng của nó?')) return;
+  await fetch(`/api/ai-pool/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  showToast('🗑️ Đã xoá tài khoản CLI.');
+  fetchMesh();
+};
+
+// =========================================================
+// MESH WATCHDOG & AUTO-HEALING UI
+// =========================================================
+function renderWatchdog() {
+  const wd = meshData?.watchdog;
+  if (!wd) return;
+  const s = wd.settings || {};
+  const lh = wd.localHealth || {};
+
+  const pill = document.getElementById('wd-status-pill');
+  if (pill) {
+    if (!s.enabled) {
+      pill.textContent = '⏸ Watchdog: Tắt';
+      pill.className = 'pill pill-off';
+    } else if (lh.status === 'degraded' || (wd.peers || []).some((p) => p.status === 'degraded' || p.status === 'offline')) {
+      pill.textContent = '⚠️ Có cảnh báo trong cụm';
+      pill.className = 'pill pill-busy';
+    } else {
+      pill.textContent = '🟢 Đang giám sát 24/7';
+      pill.className = 'pill pill-ok';
+    }
+  }
+
+  const setCheck = (id, val) => {
+    const el = document.getElementById(id);
+    if (el && document.activeElement !== el) el.checked = Boolean(val);
+  };
+  setCheck('wd-enabled', s.enabled);
+  setCheck('wd-heal-self', s.autoHealSelf);
+  setCheck('wd-heal-peers', s.autoHealPeers);
+  setCheck('wd-auto-wol', s.autoWolOfflinePeers);
+
+  const intEl = document.getElementById('wd-interval');
+  if (intEl && document.activeElement !== intEl) intEl.value = s.intervalSec || 45;
+  const hungEl = document.getElementById('wd-hung-min');
+  if (hungEl && document.activeElement !== hungEl) hungEl.value = s.maxTaskHungMin || 15;
+  const lastEl = document.getElementById('wd-last-check');
+  if (lastEl) {
+    lastEl.textContent = lh.checkedAt
+      ? `Lần kiểm tra gần nhất: ${new Date(lh.checkedAt).toLocaleTimeString('vi-VN')} • RAM máy này: ${lh.memPct || 0}% • Lag: ${lh.eventLoopLagMs || 0}ms`
+      : 'Đang chờ chu kỳ kiểm tra đầu tiên...';
+  }
+
+  // Render Self + Peer Nodes health & 1-click rescue actions
+  const nodesEl = document.getElementById('wd-nodes-list');
+  if (nodesEl) {
+    const selfNode = (meshData?.nodes || []).find((n) => n.isSelf);
+    const rows = [];
+    if (selfNode) {
+      rows.push({
+        nodeId: selfNode.nodeId,
+        nodeName: `${selfNode.nodeName} (Máy này)`,
+        status: lh.status || 'healthy',
+        meta: `RAM ${lh.memPct || 0}% • Lag ${lh.eventLoopLagMs || 0}ms • Ollama: ${lh.ollamaOk ? 'OK' : 'Tắt'} • Tunnel: ${lh.tunnelOk ? 'OK' : 'Lỗi'}`,
+        issues: lh.hungTask ? ['Tác vụ đang treo'] : [],
+        isMobile: false
+      });
+    }
+    for (const p of wd.peers || []) {
+      rows.push({
+        nodeId: p.nodeId,
+        nodeName: p.nodeName,
+        status: p.status || 'unknown',
+        meta: `${p.latencyMs != null ? `Ping ${p.latencyMs}ms` : 'Offline'}${p.memPct != null ? ` • RAM ${p.memPct}%` : ''}${p.lastHealAction ? ` • Cứu hộ cuối: ${p.lastHealAction}` : ''}`,
+        issues: p.issues || [],
+        isMobile: p.deviceType === 'mobile' || p.platform === 'android'
+      });
+    }
+
+    nodesEl.innerHTML = rows.map((r) => {
+      const badge = r.status === 'healthy' || r.status === 'healed'
+        ? '<span class="pill pill-ok">🟢 Khỏe</span>'
+        : (r.status === 'degraded' || r.status === 'warning'
+          ? '<span class="pill pill-busy">🟡 Có lỗi</span>'
+          : '<span class="pill pill-err">🔴 Mất kết nối</span>');
+      return `
+        <div class="file-item wd-row">
+          <div style="min-width:0;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <strong>${escapeHtml(r.nodeName)}</strong>
+              ${badge}
+            </div>
+            <div class="proj-path">${escapeHtml(r.meta)}</div>
+            ${r.issues.length > 0 ? `<div class="small-text" style="color:#f59e0b;">⚠️ ${escapeHtml(r.issues.join(' • '))}</div>` : ''}
+          </div>
+          ${r.isMobile ? '' : `
+          <div class="btn-group">
+            <button type="button" class="btn btn-xs btn-primary" onclick="healNodeAction('${escapeHtml(r.nodeId)}', 'auto-heal')">🛠️ Tự sửa</button>
+            <button type="button" class="btn btn-xs btn-secondary" onclick="healNodeAction('${escapeHtml(r.nodeId)}', 'restart-tunlink')">🔄 Restart TunLink</button>
+            <button type="button" class="btn btn-xs btn-ghost" onclick="healNodeAction('${escapeHtml(r.nodeId)}', 'restart-ollama')">🤖 Ollama</button>
+            <button type="button" class="btn btn-xs btn-ghost" onclick="healNodeAction('${escapeHtml(r.nodeId)}', 'restart-apps')">🚀 Mở lại App</button>
+          </div>`}
+        </div>`;
+    }).join('');
+  }
+
+  // Render Watched Desktop Apps
+  const appsEl = document.getElementById('wd-apps-list');
+  if (appsEl) {
+    const apps = s.watchedApps || [];
+    const stateMap = new Map((lh.appStates || []).map((a) => [a.id, a]));
+    if (apps.length === 0) {
+      appsEl.innerHTML = '<p class="muted small-text">Chưa đăng ký ứng dụng riêng nào. Bấm "+ Ollama", "+ RustDesk" hoặc thêm phần mềm cần chống treo/văng ở trên.</p>';
+    } else {
+      appsEl.innerHTML = apps.map((a) => {
+        const st = stateMap.get(a.id)?.status || a.lastState || 'unknown';
+        const badge = st === 'ok' || st === 'restarted'
+          ? '<span class="pill pill-ok">🟢 Đang chạy</span>'
+          : (st === 'frozen'
+            ? '<span class="pill pill-busy">🟠 Bị treo</span>'
+            : (st === 'crashed' ? '<span class="pill pill-err">🔴 Đã văng</span>' : '<span class="pill pill-idle">Chờ quét</span>'));
+        return `
+          <div class="file-item">
+            <div style="min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>${escapeHtml(a.name)}</strong>
+                ${badge}
+                <span class="muted small-text">Đã tự khôi phục: ${a.restartCount || 0} lần</span>
+              </div>
+              <div class="proj-path">Tiến trình: <code>${escapeHtml(a.processName || '-')}</code> • Lệnh mở: <code>${escapeHtml(a.startCommand || '-')}</code>${a.checkUrl ? ` • Probe: ${escapeHtml(a.checkUrl)}` : ''}</div>
+            </div>
+            <button type="button" class="btn btn-danger-xs" onclick="deleteWatchedApp('${escapeHtml(a.id)}')">Xoá</button>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  // Render Watchdog Incident History
+  const incEl = document.getElementById('wd-incidents-list');
+  if (incEl) {
+    const list = wd.incidents || [];
+    if (list.length === 0) {
+      incEl.innerHTML = '<p class="muted small-text">Hệ thống ổn định — chưa ghi nhận sự cố treo/văng nào.</p>';
+    } else {
+      incEl.innerHTML = list.slice(0, 20).map((i) => `
+        <div class="file-item">
+          <div>
+            <strong>${i.healed ? '✅' : (i.severity === 'critical' ? '🚨' : '⚠️')} [${escapeHtml(i.sourceNode)} → ${escapeHtml(i.targetNode)}] ${escapeHtml(i.issue)}</strong>
+            <div class="proj-path">Hành động: ${escapeHtml(i.action)}${i.detail ? ` — ${escapeHtml(i.detail)}` : ''}</div>
+          </div>
+          <span class="muted small-text">${new Date(i.at).toLocaleString('vi-VN')}</span>
+        </div>`).join('');
+    }
+  }
+}
+
+document.getElementById('wd-settings-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const res = await fetch('/api/watchdog/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      enabled: document.getElementById('wd-enabled').checked,
+      autoHealSelf: document.getElementById('wd-heal-self').checked,
+      autoHealPeers: document.getElementById('wd-heal-peers').checked,
+      autoWolOfflinePeers: document.getElementById('wd-auto-wol').checked,
+      intervalSec: Number(document.getElementById('wd-interval').value) || 45,
+      maxTaskHungMin: Number(document.getElementById('wd-hung-min').value) || 15
+    })
+  });
+  if (res.ok) {
+    showToast('✅ Đã lưu cấu hình chế độ Watchdog!');
+    fetchMesh();
+  }
+});
+
+document.getElementById('btn-wd-scan')?.addEventListener('click', async () => {
+  showToast('🩺 Watchdog đang quét sức khỏe toàn mạng & tự sửa lỗi...');
+  const res = await fetch('/api/watchdog/scan', { method: 'POST' });
+  if (res.ok) {
+    showToast('✅ Watchdog đã hoàn tất kiểm tra toàn cụm!');
+    fetchMesh();
+  }
+});
+
+document.querySelectorAll('.wd-preset-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.getElementById('wd-app-name').value = btn.dataset.name || '';
+    document.getElementById('wd-app-proc').value = btn.dataset.proc || '';
+    document.getElementById('wd-app-cmd').value = btn.dataset.cmd || '';
+    document.getElementById('wd-app-url').value = btn.dataset.url || '';
+  });
+});
+
+document.getElementById('wd-app-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const res = await fetch('/api/watchdog/apps', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: document.getElementById('wd-app-name').value.trim(),
+      processName: document.getElementById('wd-app-proc').value.trim(),
+      startCommand: document.getElementById('wd-app-cmd').value.trim(),
+      checkUrl: document.getElementById('wd-app-url').value.trim()
+    })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi thêm ứng dụng'}`);
+  document.getElementById('wd-app-name').value = '';
+  document.getElementById('wd-app-proc').value = '';
+  document.getElementById('wd-app-cmd').value = '';
+  document.getElementById('wd-app-url').value = '';
+  showToast(`🛡️ Watchdog đã bắt đầu bảo vệ "${data.app?.name}" khỏi treo & văng!`);
+  fetchMesh();
+});
+
+window.deleteWatchedApp = async (id) => {
+  await fetch(`/api/watchdog/apps/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  showToast('🗑️ Đã gỡ ứng dụng khỏi danh sách Watchdog.');
+  fetchMesh();
+};
+
+window.healNodeAction = async (targetNodeId, action) => {
+  showToast(`🛠️ Đang gửi lệnh cứu hộ [${action}]...`);
+  const res = await fetch('/api/watchdog/heal-node', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetNodeId, action })
+  });
+  const data = await res.json();
+  if (res.ok && data.ok !== false) {
+    showToast(`✅ ${data.message || 'Đã gửi lệnh tự sửa lỗi thành công!'}`);
+    if (data.restarting) {
+      setTimeout(() => window.location.reload(), 2500);
+    }
+  } else {
+    showToast(`❌ ${data.error || data.message || 'Không gửi được lệnh sửa lỗi'}`);
+  }
+  fetchMesh();
+};
 
 bootWebPortal();
