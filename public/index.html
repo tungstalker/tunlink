@@ -782,10 +782,16 @@
                   </label>
                 </div>
                 <div class="form-footer">
-                  <label class="checkbox-inline">
-                    <input type="checkbox" id="ap-rot-fallback-api" checked />
-                    <span>☁️ Tự chuyển sang External API Pool nếu tất cả CLI hết quota</span>
-                  </label>
+                  <div style="display:flex;flex-direction:column;gap:6px;">
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="ap-rot-safe-antiban" checked />
+                      <span>🛡️ Chế độ xoay vòng An toàn (Anti-Ban: chỉ xoay chéo giữa các hãng khác nhau, tránh xoay nhiều tài khoản cùng 1 hãng)</span>
+                    </label>
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="ap-rot-fallback-api" checked />
+                      <span>☁️ Tự chuyển sang External API Pool nếu tất cả CLI hết quota</span>
+                    </label>
+                  </div>
                   <button type="submit" class="btn btn-accent btn-xs">💾 Lưu cấu hình xoay vòng</button>
                 </div>
               </form>
@@ -1303,6 +1309,25 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
+
+  <!-- Anti-Ban Risk Warning Modal (Triggered automatically when adding risky API / Account) -->
+  <div id="risk-warning-modal" class="modal-backdrop hidden">
+    <div class="modal-dialog risk-dialog">
+      <div class="card-head">
+        <strong id="risk-modal-title">⚠️ Cảnh báo mức độ rủi ro BAN / Khóa tài khoản</strong>
+        <span id="risk-modal-badge" class="pill pill-err">🔴 Rủi ro cao</span>
+      </div>
+      <div id="risk-modal-target" class="small-text muted mt-8"></div>
+      <ul id="risk-modal-reasons" class="risk-reasons-list mt-8"></ul>
+      <div id="risk-modal-rec" class="risk-rec-box mt-8"></div>
+      <div class="btn-group mt-12" style="justify-content:flex-end;">
+        <button type="button" id="btn-risk-delete" class="btn btn-danger-xs" style="padding:8px 14px;font-size:0.86rem;">🗑️ Xoá ngay</button>
+        <button type="button" id="btn-risk-pause" class="btn btn-accent btn-sm">⏸️ Tạm ngưng (An toàn)</button>
+        <button type="button" id="btn-risk-keep" class="btn btn-ghost btn-sm">✅ Tôi hiểu rủi ro — Giữ hoạt động</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/qr.js"></script>
   <script src="/app.js"></script>
 </body>
