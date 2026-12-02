@@ -6484,6 +6484,211 @@ document.getElementById('btn-cb-tg-test')?.addEventListener('click', () => trigg
 document.getElementById('btn-cb-dc-pair')?.addEventListener('click', () => triggerBridgePairing('discord'));
 document.getElementById('btn-cb-dc-test')?.addEventListener('click', () => triggerBridgeTest('discord'));
 
+// =========================================================
+// SELF-EVOLVE (Error/Friction Log -> AI Fix -> Test -> GitHub Publish) & MOBILE OTA / AUTO-MODEL SWITCH
+// =========================================================
+let lastSelfEvolveFp = '';
+const reportedClientErrors = new Set();
+
+function captureFrontendError(title, stack = '') {
+  const key = String(title || '').slice(0, 100);
+  if (!key || reportedClientErrors.has(key)) return;
+  reportedClientErrors.add(key);
+  fetch('/api/evolve/report', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind: 'error', severity: 'medium', source: 'frontend', title: key, detail: String(title || ''), stack: String(stack || '').slice(0, 1500) })
+  }).catch(() => {});
+}
+
+window.addEventListener('error', (ev) => {
+  if (ev?.message) captureFrontendError(`Frontend JS: ${ev.message}`, `${ev.filename || ''}:${ev.lineno || ''}\n${ev.error?.stack || ''}`);
+});
+window.addEventListener('unhandledrejection', (ev) => {
+  const msg = ev?.reason?.message || String(ev?.reason || '');
+  if (msg && !/AbortError|Failed to fetch/i.test(msg)) {
+    captureFrontendError(`Frontend Promise: ${msg}`, ev?.reason?.stack || '');
+  }
+});
+
+document.getElementById('chk-auto-model-switch')?.addEventListener('change', async (e) => {
+  const enabled = Boolean(e.target.checked);
+  const res = await fetch('/api/ai-control/auto-model-switch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled })
+  });
+  if (res.ok) {
+    showToast(enabled ? '🎛️ Đã bật AI tự đổi model theo công việc!' : '⏸️ Đã tắt tự đổi model tự động.');
+  }
+});
+
+document.getElementById('btn-wd-mobile-update')?.addEventListener('click', async () => {
+  showToast('📲 Đang gửi lệnh kiểm tra & cập nhật APK tới tất cả điện thoại Android...');
+  const res = await fetch('/api/watchdog/mobile-update', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const data = await res.json();
+  if (res.ok) {
+    const okCount = (data.results || []).filter((r) => r.ok).length;
+    showToast(`📲 Đã gửi lệnh kiểm tra cập nhật cho ${okCount}/${(data.results || []).length} điện thoại Android!`);
+    fetchMesh();
+  } else {
+    showToast(`⚠️ ${data.error || 'Chưa có điện thoại Android online'}`);
+  }
+});
+
+function renderSelfEvolve() {
+  const evo = meshData?.selfEvolve;
+  if (!evo) return;
+  const fp = JSON.stringify(evo);
+  if (fp === lastSelfEvolveFp) return;
+  lastSelfEvolveFp = fp;
+
+  const pill = document.getElementById('evolve-pill');
+  if (pill) {
+    if (evo.fixingIssueId) {
+      pill.textContent = '🛠️ AI đang tự sửa & test...';
+      pill.className = 'pill pill-busy';
+    } else {
+      pill.textContent = `${evo.counts?.open || 0} mở • ${evo.counts?.fixed || 0} đã sửa/publish`;
+      pill.className = `pill ${(evo.counts?.open || 0) > 0 ? 'pill-busy' : 'pill-ok'}`;
+    }
+  }
+
+  const s = evo.settings || {};
+  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+  setChk('evo-set-capture', s.autoCaptureErrors !== false);
+  setChk('evo-set-autofix', s.autoFixEnabled);
+  setChk('evo-set-autopub', s.autoPublishOnPass !== false);
+  setChk('evo-set-bump', s.autoBumpVersion !== false);
+  const cmdEl = document.getElementById('evo-set-cmd');
+  if (cmdEl && document.activeElement !== cmdEl) cmdEl.value = s.verifyCommand || '';
+
+  const listEl = document.getElementById('evolve-issues-list');
+  if (!listEl) return;
+  const issues = evo.issues || [];
+  if (issues.length === 0) {
+    listEl.innerHTML = '<p class="muted small-text">Chưa có log lỗi hay điểm khó chịu nào. Khi phát sinh lỗi (hoặc khi bạn báo ở trên / qua <code>/bug</code> trên Telegram/Discord), AI sẽ ghi nhận ở đây để tự sửa, test và Publish GitHub!</p>';
+    return;
+  }
+
+  const statusMap = {
+    open: { cls: 'pill-busy', label: '🟡 Chờ sửa' },
+    fixing: { cls: 'pill-blue', label: '🛠️ AI đang sửa...' },
+    testing: { cls: 'pill-blue', label: '🧪 Đang Test...' },
+    verified: { cls: 'pill-ok', label: '✅ Đã sửa & Test OK' },
+    published: { cls: 'pill-ok', label: '🚀 Đã Publish GitHub' },
+    failed: { cls: 'pill-err', label: '↩️ Test lỗi (Đã Rollback)' }
+  };
+
+  listEl.innerHTML = issues.slice(0, 20).map((iss) => {
+    const st = statusMap[iss.status] || statusMap.open;
+    const busy = evo.fixingIssueId === iss.id;
+    return `
+      <div class="file-item">
+        <div style="min-width:0;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <strong>${iss.kind === 'error' ? '🐞' : '😣'} ${escapeHtml(iss.title)}</strong>
+            <span class="pill ${st.cls}">${st.label}</span>
+            <span class="pill pill-idle">${escapeHtml(iss.source || 'user')} • ×${iss.count || 1}</span>
+            ${iss.publishedCommit ? `<span class="pill pill-ok">GitHub ${escapeHtml(iss.publishedCommit)}${iss.publishedVersion ? ` (v${escapeHtml(iss.publishedVersion)})` : ''}</span>` : ''}
+          </div>
+          ${iss.fixSummary ? `<div class="proj-path">💡 <strong>AI đã xử lý:</strong> ${escapeHtml(iss.fixSummary)}${iss.modifiedFiles?.length ? ` • Files: <code>${escapeHtml(iss.modifiedFiles.join(', '))}</code>` : ''}</div>` : ''}
+          ${iss.lastError ? `<div class="small-text" style="color:#f87171;">⚠️ ${escapeHtml(iss.lastError)}</div>` : ''}
+        </div>
+        <div class="btn-group" style="flex-wrap:wrap;">
+          <button type="button" class="btn btn-xs btn-primary" ${busy ? 'disabled' : ''} onclick="runSelfEvolveFix('${escapeHtml(iss.id)}', true)">🛠️ AI Sửa → Test → Publish</button>
+          <button type="button" class="btn btn-xs btn-secondary" ${busy ? 'disabled' : ''} onclick="runSelfEvolveFix('${escapeHtml(iss.id)}', false)">🧪 Chỉ Sửa &amp; Test</button>
+          <button type="button" class="btn btn-danger-xs" onclick="deleteSelfEvolveIssue('${escapeHtml(iss.id)}')">Xoá</button>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+document.getElementById('evolve-report-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const title = document.getElementById('evo-title').value.trim();
+  if (!title) return;
+  const runNow = Boolean(document.getElementById('evo-run-immediately')?.checked);
+  const res = await fetch('/api/evolve/report', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      kind: document.getElementById('evo-kind').value,
+      severity: 'high',
+      source: 'user',
+      title,
+      detail: title,
+      fileHint: document.getElementById('evo-file')?.value.trim() || '',
+      autoTrigger: runNow
+    })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.selfEvolve = data.selfEvolve;
+    lastSelfEvolveFp = '';
+    renderSelfEvolve();
+    e.target.reset();
+    showToast(runNow ? '🛠️ Đã ghi Log và kích hoạt AI tự sửa → Test → Publish GitHub!' : '📝 Đã ghi Log sự cố vào kho Self-Evolve!');
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+});
+
+document.getElementById('evolve-settings-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const res = await fetch('/api/evolve/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      autoCaptureErrors: Boolean(document.getElementById('evo-set-capture')?.checked),
+      autoFixEnabled: Boolean(document.getElementById('evo-set-autofix')?.checked),
+      autoPublishOnPass: Boolean(document.getElementById('evo-set-autopub')?.checked),
+      autoBumpVersion: Boolean(document.getElementById('evo-set-bump')?.checked),
+      verifyCommand: document.getElementById('evo-set-cmd')?.value.trim() || ''
+    })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.selfEvolve = data.selfEvolve;
+    lastSelfEvolveFp = '';
+    renderSelfEvolve();
+    showToast('✅ Đã lưu cấu hình AI Tự sửa & Tự Publish GitHub!');
+  }
+});
+
+window.runSelfEvolveFix = async function (issueId, autoPublish) {
+  showToast(autoPublish ? '🛠️ AI đang tự phân tích, sửa lỗi, Test & Publish GitHub...' : '🧪 AI đang tự sửa & chạy kiểm thử...');
+  const res = await fetch('/api/evolve/fix', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ issueId, autoPublish })
+  });
+  const data = await res.json();
+  if (meshData && data.selfEvolve) {
+    meshData.selfEvolve = data.selfEvolve;
+    lastSelfEvolveFp = '';
+    renderSelfEvolve();
+  }
+  if (res.ok && data.ok) {
+    showToast(data.issue?.publishedCommit
+      ? `🚀 Sửa & Test ĐẠT! Đã Publish GitHub (${data.issue.publishedCommit}) để các máy khác cập nhật!`
+      : `✅ AI đã sửa & Test ĐẠT (${(data.issue?.modifiedFiles || []).join(', ')})!`);
+  } else {
+    showToast(`⚠️ ${data.error || data.message || 'Chưa tự sửa được sự cố này'}`);
+  }
+};
+
+window.deleteSelfEvolveIssue = async function (issueId) {
+  const res = await fetch(`/api/evolve/issues/${encodeURIComponent(issueId)}`, { method: 'DELETE' });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.selfEvolve = data.selfEvolve;
+    lastSelfEvolveFp = '';
+    renderSelfEvolve();
+    showToast('🗑️ Đã xóa log sự cố.');
+  }
+};
+
 // Initialize modular sidebar & enforce clean initial tab isolation (supports ?tab=... deep-links!)
 initModularRightSidebar();
 const urlTabParam = new URLSearchParams(window.location.search).get('tab');
