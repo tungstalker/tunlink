@@ -38,11 +38,22 @@
       </div>
       <div class="hdr-actions">
         <a href="/" class="btn btn-xs btn-ghost" style="text-decoration:none">🏠 Web</a>
+        <button type="button" id="btn-toggle-matrix" class="btn btn-xs btn-ghost">🗺️ Ma trận</button>
         <button type="button" id="btn-toggle-cfg" class="btn btn-xs btn-accent">⚙️ AI & Model</button>
         <button type="button" id="btn-clear-chat" class="btn btn-xs btn-ghost">🧹</button>
         <button type="button" id="btn-logout" class="btn btn-xs btn-ghost hidden">🔒</button>
       </div>
     </header>
+
+    <!-- Live AI Activity Matrix Strip (Auto-shows while AI works, toggleable anytime!) -->
+    <section id="chat-matrix-drawer" class="chat-matrix-drawer hidden">
+      <div class="chat-matrix-head">
+        <strong>🗺️ Ma trận hoạt động AI trực tiếp</strong>
+        <span id="chat-matrix-pill" class="pill pill-done">🟢 Sẵn sàng</span>
+      </div>
+      <div id="chat-matrix-nodes" class="chat-matrix-nodes"></div>
+      <div id="chat-matrix-flows" class="chat-matrix-flows"></div>
+    </section>
 
     <!-- Collapsible Lead AI, Target Project & Per-Machine Model Switcher -->
     <section id="config-drawer" class="config-drawer">

@@ -71,6 +71,57 @@ function renderState() {
 
   renderRosterControls(roster, chatState.leadAi);
   renderMessages(chatState.messages || [], chatState.jobs || []);
+  renderChatMatrix(chatState.liveMatrix);
+}
+
+let chatMatrixPinned = false;
+document.getElementById('btn-toggle-matrix')?.addEventListener('click', () => {
+  const drawer = document.getElementById('chat-matrix-drawer');
+  if (!drawer) return;
+  const nowHidden = drawer.classList.toggle('hidden');
+  chatMatrixPinned = !nowHidden;
+});
+
+function renderChatMatrix(mat) {
+  if (!mat) return;
+  const drawer = document.getElementById('chat-matrix-drawer');
+  const pill = document.getElementById('chat-matrix-pill');
+  const nodesEl = document.getElementById('chat-matrix-nodes');
+  const flowsEl = document.getElementById('chat-matrix-flows');
+  if (!drawer || !nodesEl || !flowsEl) return;
+
+  // Auto-open live matrix strip whenever AI is actively running!
+  if ((mat.activeCount || 0) > 0 && drawer.classList.contains('hidden')) {
+    drawer.classList.remove('hidden');
+  }
+
+  if (pill) {
+    pill.textContent = mat.summary || '🟢 Sẵn sàng';
+    pill.className = `pill ${(mat.activeCount || 0) > 0 ? 'pill-run' : 'pill-done'}`;
+  }
+
+  nodesEl.innerHTML = (mat.nodes || []).map((n) => `
+    <div class="cm-node ${n.state === 'running' ? 'running' : ''}">
+      <div class="cm-node-top">
+        <span>${esc(n.icon || '💻')} ${esc(n.nodeName)}</span>
+        <span>${n.state === 'running' ? '⚡' : (n.online ? '🟢' : '⚪')}</span>
+      </div>
+      <div class="cm-model">🧠 ${esc(n.activeModel || 'Sẵn sàng')}</div>
+      <div class="cm-act">${esc(n.actionIcon || '💤')} ${esc(n.actionLabel || 'Rảnh')}</div>
+    </div>
+  `).join('');
+
+  const flows = (mat.flows || []).slice(0, 4);
+  if (flows.length === 0) {
+    flowsEl.innerHTML = '';
+  } else {
+    flowsEl.innerHTML = flows.map((f) => `
+      <div class="cm-flow ${f.status === 'running' ? 'running' : ''}">
+        <span>${esc(f.icon || '⚡')} <strong>${esc(f.fromNodeName)}</strong> → <strong>${esc(f.toNodeName)}</strong>: ${esc(f.actionLabel)}${f.model ? ` (${esc(f.model)})` : ''}</span>
+        <span>${f.status === 'running' ? '⏳' : (f.status === 'error' ? '❌' : '✅')} ${(((f.liveDurationMs || f.durationMs || 0) / 1000).toFixed(1))}s</span>
+      </div>
+    `).join('');
+  }
 }
 
 function renderRosterControls(roster, leadAi) {
@@ -83,6 +134,14 @@ function renderRosterControls(roster, leadAi) {
   const prevLead = leadSel.value;
   const leadOptions = [];
   for (const r of roster) {
+    if (Array.isArray(r.engines) && r.engines.includes('external-api')) {
+      const val = JSON.stringify({ nodeId: r.nodeId, engine: 'external-api', model: '' });
+      leadOptions.push({ val, label: `☁️ ${r.nodeName} • External API Pool (0% RAM/GPU)` });
+    }
+    if (Array.isArray(r.engines) && r.engines.includes('auto-rotate')) {
+      const val = JSON.stringify({ nodeId: r.nodeId, engine: 'auto-rotate', model: 'auto-rotate' });
+      leadOptions.push({ val, label: `🔄 ${r.nodeName} • Tự xoay vòng CLI / Tài khoản` });
+    }
     if (r.ollamaAvailable) {
       for (const m of r.models) {
         const val = JSON.stringify({ nodeId: r.nodeId, engine: 'local-ai', model: m });
