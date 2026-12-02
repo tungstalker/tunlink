@@ -217,6 +217,7 @@ async fn run_single_hub_tunnel(state: Arc<AppState>, hub_node_id: String) {
                 Ok(r) => r,
                 Err(e) => {
                     last_err = e.to_string();
+                    emit_log("warn", &format!("WS req build err ({}): {}", ws_url, last_err));
                     continue;
                 }
             };
@@ -227,15 +228,27 @@ async fn run_single_hub_tunnel(state: Arc<AppState>, hub_node_id: String) {
                 req.headers_mut().insert("Authorization", v);
             }
 
-            let conn_res = tokio::time::timeout(Duration::from_secs(7), connect_async(req)).await;
+            let is_private_ws = ws_url.starts_with("ws://192.168.")
+                || ws_url.starts_with("ws://10.")
+                || ws_url.starts_with("ws://172.")
+                || ws_url.starts_with("ws://100.");
+            let ws_timeout = if is_private_ws {
+                Duration::from_secs(3)
+            } else {
+                Duration::from_secs(9)
+            };
+
+            let conn_res = tokio::time::timeout(ws_timeout, connect_async(req)).await;
             let ws_stream = match conn_res {
                 Ok(Ok((stream, _))) => stream,
                 Ok(Err(e)) => {
                     last_err = format!("{} ({})", e, ws_url);
+                    emit_log("warn", &format!("WS connect err: {}", last_err));
                     continue;
                 }
                 Err(_) => {
                     last_err = format!("Timeout kết nối {}", ws_url);
+                    emit_log("warn", &format!("WS timeout: {}", last_err));
                     continue;
                 }
             };
@@ -398,14 +411,24 @@ pub async fn join_by_uri(state: Arc<AppState>, raw_uri: &str) -> Result<Value, S
     let lan_ip = dev.get("lanIp").and_then(|v| v.as_str()).unwrap_or("");
     let half_secret_a = random_hex(32);
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .build()
-        .map_err(|e| format!("HTTP client error: {}", e))?;
-
     let mut errors = Vec::new();
     for base in candidates {
         let url = format!("{}/api/pair/invite-redeem", base);
+        let is_private = base.starts_with("http://192.168.")
+            || base.starts_with("http://10.")
+            || base.starts_with("http://172.")
+            || base.starts_with("http://100.");
+        let req_timeout = if is_private {
+            Duration::from_secs(3)
+        } else {
+            Duration::from_secs(10)
+        };
+        let client = reqwest::Client::builder()
+            .connect_timeout(if is_private { Duration::from_secs(2) } else { Duration::from_secs(6) })
+            .timeout(req_timeout)
+            .build()
+            .map_err(|e| format!("HTTP client error: {}", e))?;
+
         emit_log("info", &format!("Redeeming invite at {}", url));
         let body = json!({
             "token": parsed.token,
@@ -430,7 +453,9 @@ pub async fn join_by_uri(state: Arc<AppState>, raw_uri: &str) -> Result<Value, S
                         .and_then(|v| v.as_str())
                         .unwrap_or("Mã mời không hợp lệ")
                         .to_string();
+                    emit_log("warn", &format!("Invite HTTP {} at {}: {}", status.as_u16(), base, err_msg));
                     if status.as_u16() == 401 || status.as_u16() == 400 {
+                        state.push_log(format!("❌ Ghép đôi bị từ chối ({}): {}", base, err_msg));
                         return Err(err_msg);
                     }
                     errors.push(format!("{}: {}", base, err_msg));
@@ -518,13 +543,18 @@ pub async fn join_by_uri(state: Arc<AppState>, raw_uri: &str) -> Result<Value, S
                 }));
             }
             Err(e) => {
+                let detail = format!("{}: {:?}", base, e);
+                emit_log("warn", &format!("Invite POST failed: {}", detail));
                 errors.push(format!("{}: {}", base, e));
             }
         }
     }
 
-    Err(format!(
+    let final_err = format!(
         "Không kết nối được tới máy chủ TunLink ({}). Kiểm tra Wi-Fi/mạng.",
         errors.join(" | ")
-    ))
+    );
+    state.push_log(format!("❌ {}", final_err));
+    emit_log("error", &final_err);
+    Err(final_err)
 }
