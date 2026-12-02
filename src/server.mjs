@@ -429,6 +429,7 @@ chatBridge = new ChatBridgeManager({
   swarm,
   ecosystem,
   cloudHub,
+  selfEvolve: () => selfEvolve,
   getLinkedNodes: () => getLinkedNodes()
 });
 
@@ -1859,7 +1860,8 @@ async function handleRequest(req, res) {
       pathname.startsWith('/api/cloud/') ||
       pathname.startsWith('/api/ecosystem/') ||
       pathname.startsWith('/api/chat-bridge/') ||
-      pathname.startsWith('/api/watchdog/apps/') ||
+      pathname.startsWith('/api/evolve/') ||
+      pathname.startsWith('/api/watchdog/') ||
       pathname.startsWith('/api/worklog/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
@@ -1935,6 +1937,8 @@ async function handleRequest(req, res) {
           cloudHub: await cloudHub.getPublicState(),
           ecosystem: await ecosystem.getPublicState(),
           chatBridge: chatBridge.getPublicState(),
+          selfEvolve: selfEvolve.getPublicState(),
+          autoModelSwitch: config.autoModelSwitch !== false,
           watchdog: watchdog.getState(),
           liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState()),
           worklog: worklog.list({ limit: 80 }),
@@ -2556,6 +2560,49 @@ async function handleRequest(req, res) {
         const id = decodeURIComponent(pathname.slice('/api/watchdog/apps/'.length));
         watchdog.deleteWatchedApp(id);
         return sendJson(res, 200, { ok: true, watchdog: watchdog.getState() });
+      }
+      if (req.method === 'POST' && pathname === '/api/watchdog/mobile-update') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await watchdog.triggerMobileUpdateCheck(body.nodeId || '');
+        return sendJson(res, out.ok ? 200 : 400, { ...out, watchdog: watchdog.getState() });
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-control/auto-model-switch') {
+        const body = await readJsonBody(req);
+        config.autoModelSwitch = Boolean(body.enabled);
+        saveConfig(config);
+        return sendJson(res, 200, { ok: true, autoModelSwitch: config.autoModelSwitch });
+      }
+
+      // =========================================================
+      // Self-Evolve: Error/Friction Log -> AI Auto-Fix -> Test -> Publish GitHub
+      // =========================================================
+      if (req.method === 'GET' && pathname === '/api/evolve/state') {
+        return sendJson(res, 200, selfEvolve.getPublicState());
+      }
+      if (req.method === 'POST' && pathname === '/api/evolve/settings') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, { ok: true, selfEvolve: selfEvolve.updateSettings(body) });
+      }
+      if (req.method === 'POST' && pathname === '/api/evolve/report') {
+        const body = await readJsonBody(req);
+        const issue = selfEvolve.reportIssue(body);
+        return sendJson(res, 200, { ok: true, issue, selfEvolve: selfEvolve.getPublicState() });
+      }
+      if (req.method === 'POST' && pathname === '/api/evolve/fix') {
+        const body = await readJsonBody(req);
+        try {
+          const out = await selfEvolve.runSelfHealPipeline(body.issueId, {
+            autoPublish: body.autoPublish !== undefined ? Boolean(body.autoPublish) : null
+          });
+          return sendJson(res, out.ok ? 200 : 400, { ...out, selfEvolve: selfEvolve.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 409, { ok: false, error: err.message, selfEvolve: selfEvolve.getPublicState() });
+        }
+      }
+      if (req.method === 'DELETE' && pathname.startsWith('/api/evolve/issues/')) {
+        const id = decodeURIComponent(pathname.slice('/api/evolve/issues/'.length));
+        selfEvolve.deleteIssue(id);
+        return sendJson(res, 200, { ok: true, selfEvolve: selfEvolve.getPublicState() });
       }
       if (req.method === 'GET' && pathname === '/api/matrix') {
         const nodes = await getLinkedNodes();
@@ -4720,6 +4767,16 @@ async function handleRequest(req, res) {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end('Not Found');
   } catch (err) {
+    try {
+      selfEvolve.reportIssue({
+        kind: 'error',
+        severity: 'high',
+        source: 'server',
+        title: `Server 500 tại ${req.method} ${req.url}: ${err.message || 'Internal error'}`,
+        detail: err.message || '',
+        stack: err.stack || ''
+      });
+    } catch {}
     return sendJson(res, 500, { error: err.message || 'Internal server error' });
   }
 }

@@ -83,11 +83,12 @@ function parseIdList(raw) {
 }
 
 export class ChatBridgeManager {
-  constructor({ getConfig, swarm, ecosystem = null, cloudHub = null, getLinkedNodes = null } = {}) {
+  constructor({ getConfig, swarm, ecosystem = null, cloudHub = null, selfEvolve = null, getLinkedNodes = null } = {}) {
     this.getConfig = getConfig;
     this.swarm = swarm;
     this.ecosystem = ecosystem;
     this.cloudHub = cloudHub;
+    this.selfEvolve = selfEvolve;
     this.getLinkedNodes = getLinkedNodes;
     this.vault = this.load();
 
@@ -355,8 +356,23 @@ export class ChatBridgeManager {
         `• \`${prefix}swarm <yêu cầu>\` → Chạy AI Swarm đa máy`,
         `• \`${prefix}direct <câu hỏi>\` → Chat nhanh 1-1 với AI trưởng`,
         `• \`${prefix}agent <nod|unsloth|openclaw|hermes|tên> <lệnh>\` → Gửi thẳng cho Agent/phần mềm liên kết`,
-        `• \`${prefix}backup\` → Tạo bản sao lưu thiết bị mã hóa AES-256 đẩy lên Cloud Drive`
+        `• \`${prefix}backup\` → Tạo bản sao lưu thiết bị mã hóa AES-256 đẩy lên Cloud Drive`,
+        `• \`${prefix}bug <mô tả lỗi/khó chịu>\` → Ghi log lỗi để AI tự sửa, test và Publish GitHub`
       ].join('\n');
+    }
+
+    if (/^\/bug\s+/i.test(normalized)) {
+      const desc = normalized.replace(/^\/bug\s+/i, '').trim();
+      const evo = typeof this.selfEvolve === 'function' ? this.selfEvolve() : this.selfEvolve;
+      if (!evo) return '⚠️ Self-Evolve chưa sẵn sàng.';
+      const iss = evo.reportIssue({
+        kind: 'friction',
+        severity: 'high',
+        source: platform,
+        title: desc.slice(0, 140),
+        detail: `Báo từ ${platform} (${senderName}): ${desc}`
+      });
+      return `🧬 **Đã ghi Log sự cố \`${iss.id}\`!**\n• Nội dung: ${desc}\n• Mở tab **🐕 Watchdog & Tự sửa** trên TunLink để bấm **🛠️ AI Tự sửa → Test → Publish GitHub** (hoặc bật chế độ tự sửa hoàn toàn)!`;
     }
 
     if (lower === '/status' || lower === '/nodes') {
