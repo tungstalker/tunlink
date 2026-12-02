@@ -128,8 +128,9 @@ export function extractJsonObject(text) {
 }
 
 // Run ANY external AI Coding CLI: agy | claude | opencode | codex | gemini
-export async function runCliAgent({ engine, instruction, cwd, continueLast = false, timeoutMs = 300000 }) {
-  const env = getEnhancedEnv();
+// Supports optional `customEnv` for multi-account isolated profiles & API key rotation!
+export async function runCliAgent({ engine, instruction, cwd, continueLast = false, timeoutMs = 300000, customEnv = null }) {
+  const env = customEnv || getEnhancedEnv();
   const isWin = process.platform === 'win32';
   let bin = engine;
   let args = [];
@@ -178,12 +179,26 @@ export async function runCliAgent({ engine, instruction, cwd, continueLast = fal
       else if (engine === 'opencode') fullCmd = `opencode run "${safeInstr}"`;
       else if (engine === 'codex') fullCmd = `codex exec "${safeInstr}"`;
       else if (engine === 'gemini') fullCmd = `gemini -p "${safeInstr}" --yolo`;
-      const shRes = await runShell(fullCmd, cwd, timeoutMs);
-      return {
-        exitCode: shRes.exitCode,
-        output: shRes.stdout || shRes.stderr || `Lỗi chạy ${engine}`,
-        logs: shRes.stderr ? [shRes.stderr] : []
-      };
+      try {
+        const { stdout, stderr } = await execAsync(fullCmd, {
+          cwd,
+          timeout: timeoutMs,
+          maxBuffer: 4 * 1024 * 1024,
+          windowsHide: true,
+          env
+        });
+        return {
+          exitCode: 0,
+          output: (stdout || stderr || `${engine} đã hoàn thành.`).trim(),
+          logs: stderr ? [stderr.trim()] : []
+        };
+      } catch (shErr) {
+        return {
+          exitCode: typeof shErr.code === 'number' ? shErr.code : 1,
+          output: (shErr.stdout || shErr.stderr || shErr.message || `Lỗi chạy ${engine}`).trim(),
+          logs: shErr.stderr ? [shErr.stderr.trim()] : []
+        };
+      }
     }
     return {
       exitCode: typeof err.code === 'number' ? err.code : 1,
@@ -191,6 +206,89 @@ export async function runCliAgent({ engine, instruction, cwd, continueLast = fal
       logs: err.stderr ? [err.stderr.trim()] : []
     };
   }
+}
+
+/**
+ * Run CLI agent with automatic multi-account & multi-CLI rotation + rate-limit failover!
+ */
+export async function runCliWithRotation({
+  requestedEngine = 'auto-rotate',
+  instruction,
+  cwd,
+  continueLast = false,
+  timeoutMs = 300000,
+  aiPool = null,
+  availableClis = []
+}) {
+  const logs = [];
+  if (!aiPool) {
+    const eng = requestedEngine === 'auto-rotate' ? (availableClis[0] || 'gemini') : requestedEngine;
+    const res = await runCliAgent({ engine: eng, instruction, cwd, continueLast, timeoutMs });
+    return { ...res, usedEngine: eng, usedAccount: null };
+  }
+
+  const plan = aiPool.buildCliRotationPlan({ requestedEngine, availableClis });
+  if (plan.length === 0) {
+    return {
+      exitCode: 1,
+      output: 'Không có phần mềm CLI nào khả dụng để xoay vòng trên máy này.',
+      logs: ['Không có CLI khả dụng trong hàng xoay vòng.'],
+      usedEngine: requestedEngine,
+      usedAccount: null
+    };
+  }
+
+  let lastRes = null;
+  for (const step of plan) {
+    const label = step.account ? `${step.engine} [${step.account.label}]` : `${step.engine} [mặc định]`;
+    logs.push(`🔄 Xoay vòng thử: ${label}`);
+    const t0 = Date.now();
+    const customEnv = step.account ? aiPool.buildAccountEnv(step.account) : null;
+    const res = await runCliAgent({
+      engine: step.engine,
+      instruction,
+      cwd,
+      continueLast: continueLast && !step.account,
+      timeoutMs,
+      customEnv
+    });
+    const dur = Date.now() - t0;
+    const combinedText = `${res.output || ''}\n${(res.logs || []).join('\n')}`;
+    const ok = res.exitCode === 0 && !/not recognized|command not found|ENOENT/i.test(combinedText);
+    const { hitLimit } = aiPool.reportCliResult({
+      engine: step.engine,
+      accountId: step.account?.id || null,
+      ok,
+      output: combinedText,
+      durationMs: dur
+    });
+
+    if (ok) {
+      logs.push(`✅ Thành công với ${label} (${(dur / 1000).toFixed(1)}s)`);
+      return {
+        exitCode: 0,
+        output: res.output,
+        logs: [...logs, ...(res.logs || [])],
+        usedEngine: step.engine,
+        usedAccount: step.account?.label || null
+      };
+    }
+
+    lastRes = res;
+    logs.push(
+      hitLimit
+        ? `⏳ ${label} chạm giới hạn token/quota → đưa vào cooldown & chuyển sang mục kế tiếp`
+        : `⚠️ ${label} lỗi (exit=${res.exitCode}) → thử phương án kế tiếp`
+    );
+  }
+
+  return {
+    exitCode: lastRes?.exitCode ?? 1,
+    output: lastRes?.output || 'Tất cả CLI/tài khoản trong vòng xoay đều thất bại hoặc hết hạn mức.',
+    logs,
+    usedEngine: requestedEngine,
+    usedAccount: null
+  };
 }
 
 async function runLocalAiAgent({ projectRoot, instruction, aiEndpoint, authHeaders, model }) {
@@ -324,7 +422,10 @@ export async function runIsolatedWorkerSubtask({
   targetFiles = [],
   engine = 'local-ai',
   model = '',
-  config
+  config,
+  aiPool = null,
+  availableClis = [],
+  callExternalApiFn = null
 }) {
   const startedAt = Date.now();
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-worker-'));
@@ -341,10 +442,10 @@ export async function runIsolatedWorkerSubtask({
     const before = snapshotDirHashes(stageDir);
     let output = '';
     let exitCode = 0;
+    let resolvedModel = model;
     const logs = [];
 
-    if (engine === 'local-ai') {
-      const useModel = model || config.activeModel || config.defaultModel || 'qwen3.6';
+    const runApiWorkerPrompt = async (chatFn, labelModel) => {
       const contextBlock = filesContext
         .map((f) => `--- FILE: ${f.path} ---\n${String(f.content || '').slice(0, 14000)}`)
         .join('\n\n');
@@ -368,7 +469,7 @@ export async function runIsolatedWorkerSubtask({
         contextBlock ? `Nội dung các file liên quan:\n${contextBlock}` : ''
       ].filter(Boolean).join('\n\n');
 
-      const reply = await callOllamaChat(`${config.ollamaUrl}/api/chat`, null, useModel, [
+      const reply = await chatFn([
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt }
       ]);
@@ -384,18 +485,64 @@ export async function runIsolatedWorkerSubtask({
           logs.push(`Tạo/cập nhật: ${f.path}`);
         }
       } else {
-        output = reply.trim();
+        output = String(reply || '').trim();
       }
-    } else if (['agy', 'claude', 'opencode', 'codex', 'gemini'].includes(engine)) {
+      if (labelModel) resolvedModel = labelModel;
+    };
+
+    if (engine === 'external-api') {
+      if (!callExternalApiFn && !aiPool) {
+        throw new Error('Chưa cấu hình External API Pool.');
+      }
+      await runApiWorkerPrompt(async (msgs) => {
+        const r = callExternalApiFn
+          ? await callExternalApiFn({ messages: msgs, model })
+          : await aiPool.callExternalApi({ messages: msgs, model });
+        resolvedModel = `${r.providerName || r.provider}: ${r.model}`;
+        logs.push(`☁️ External API: ${resolvedModel} (~${r.estTokens || 0} tok)`);
+        return r.reply;
+      });
+    } else if (engine === 'local-ai') {
+      const useModel = model || config.activeModel || config.defaultModel || 'qwen3.6';
+      await runApiWorkerPrompt(
+        (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, useModel, msgs),
+        useModel
+      );
+    } else if (engine === 'auto-rotate' || ['agy', 'claude', 'opencode', 'codex', 'gemini'].includes(engine)) {
       const fullPrompt = [
         instruction,
         targetFiles.length > 0 ? `\nFile mục tiêu: ${targetFiles.join(', ')}` : '',
         projectTree.length > 0 ? `\nCấu trúc tổng thể dự án host:\n${projectTree.slice(0, 80).join('\n')}` : ''
       ].join('\n');
-      const cliRes = await runCliAgent({ engine, instruction: fullPrompt, cwd: stageDir, timeoutMs: 300000 });
+      const cliRes = await runCliWithRotation({
+        requestedEngine: engine,
+        instruction: fullPrompt,
+        cwd: stageDir,
+        timeoutMs: 300000,
+        aiPool,
+        availableClis
+      });
       exitCode = cliRes.exitCode;
       output = cliRes.output;
       logs.push(...(cliRes.logs || []));
+      resolvedModel = cliRes.usedAccount ? `${cliRes.usedEngine} (${cliRes.usedAccount})` : (cliRes.usedEngine || engine);
+
+      // Seamless fallback to External API if all CLIs hit quota/unavailable and fallback is enabled!
+      if (exitCode !== 0 && aiPool?.vault?.rotation?.fallbackToExternalApi && (callExternalApiFn || aiPool.getPublicState().activeApiCount > 0)) {
+        try {
+          logs.push('☁️ Tất cả CLI bận/hết quota → tự động chuyển sang External API Pool...');
+          await runApiWorkerPrompt(async (msgs) => {
+            const r = callExternalApiFn
+              ? await callExternalApiFn({ messages: msgs, model })
+              : await aiPool.callExternalApi({ messages: msgs, model });
+            resolvedModel = `Fallback API: ${r.providerName || r.provider} (${r.model})`;
+            return r.reply;
+          });
+          exitCode = 0;
+        } catch (fbErr) {
+          logs.push(`⚠️ Fallback External API thất bại: ${fbErr.message}`);
+        }
+      }
     } else {
       const shRes = await runShell(instruction, stageDir, 120000);
       exitCode = shRes.exitCode;
@@ -421,7 +568,7 @@ export async function runIsolatedWorkerSubtask({
       ok: exitCode === 0,
       exitCode,
       engine,
-      model: engine === 'local-ai' ? (model || config.activeModel || config.defaultModel) : engine,
+      model: resolvedModel || (engine === 'local-ai' ? (model || config.activeModel || config.defaultModel) : engine),
       output,
       logs,
       patches,
@@ -432,7 +579,18 @@ export async function runIsolatedWorkerSubtask({
   }
 }
 
-export async function executeTaskLocally({ project, engine, model, instruction, continueLast, aiHub, config }) {
+export async function executeTaskLocally({
+  project,
+  engine,
+  model,
+  instruction,
+  continueLast,
+  aiHub,
+  config,
+  aiPool = null,
+  availableClis = [],
+  callExternalApiFn = null
+}) {
   const projectRoot = project?.path || os.homedir();
   if (!fs.existsSync(projectRoot)) {
     throw new Error(`Thư mục không tồn tại: ${projectRoot}`);
@@ -441,11 +599,35 @@ export async function executeTaskLocally({ project, engine, model, instruction, 
   const startedAt = Date.now();
   let result = { output: '', logs: [], modifiedFiles: [], exitCode: 0 };
 
-  if (['agy', 'claude', 'opencode', 'codex', 'gemini'].includes(engine)) {
-    const cliRes = await runCliAgent({ engine, instruction, cwd: projectRoot, continueLast });
+  if (engine === 'external-api') {
+    const r = callExternalApiFn
+      ? await callExternalApiFn({ prompt: instruction, model })
+      : await aiPool.callExternalApi({ prompt: instruction, model });
+    result.output = r.reply;
+    result.logs = [`☁️ External API: ${r.providerName || r.provider} (${r.model}) • ~${r.estTokens || 0} tok`];
+  } else if (engine === 'auto-rotate' || ['agy', 'claude', 'opencode', 'codex', 'gemini'].includes(engine)) {
+    const cliRes = await runCliWithRotation({
+      requestedEngine: engine,
+      instruction,
+      cwd: projectRoot,
+      continueLast,
+      aiPool,
+      availableClis
+    });
     result.exitCode = cliRes.exitCode;
     result.output = cliRes.output;
     result.logs = cliRes.logs;
+
+    if (result.exitCode !== 0 && aiPool?.vault?.rotation?.fallbackToExternalApi && (callExternalApiFn || aiPool.getPublicState().activeApiCount > 0)) {
+      try {
+        const r = callExternalApiFn
+          ? await callExternalApiFn({ prompt: instruction, model })
+          : await aiPool.callExternalApi({ prompt: instruction, model });
+        result.exitCode = 0;
+        result.output = r.reply;
+        result.logs.push(`☁️ Đã tự động chuyển sang External API: ${r.providerName || r.provider} (${r.model})`);
+      } catch {}
+    }
   } else if (engine === 'shell') {
     const shRes = await runShell(instruction, projectRoot, 120000);
     result.exitCode = shRes.exitCode;

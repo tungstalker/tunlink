@@ -44,6 +44,12 @@ export function buildAiRoster(nodes) {
       if (n.ollama?.available && (n.ollama.models?.length || 0) > 0) {
         engines.push('local-ai');
       }
+      if ((n.aiPoolSummary?.sharedApiCount || 0) > 0) {
+        engines.push('external-api');
+      }
+      if (cliList.length > 0 || (n.aiPoolSummary?.sharedApiCount || 0) > 0) {
+        engines.push('auto-rotate');
+      }
       if (n.platform === 'android' || (Array.isArray(n.capabilities) && n.capabilities.includes('android-ui'))) {
         engines.push('android-agent');
       }
@@ -131,11 +137,13 @@ export async function verifyHostProject(config, projectId, verifyCommand = '') {
 }
 
 export class SwarmOrchestrator {
-  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders }) {
+  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, aiPool = null, callMeshExternalApi = null }) {
     this.getConfig = getConfig;
     this.getLinkedNodes = getLinkedNodes;
     this.resolveTarget = resolveTarget;
     this.peerAuthHeaders = peerAuthHeaders;
+    this.aiPool = aiPool;
+    this.callMeshExternalApi = callMeshExternalApi;
     this.chatMessages = loadJsonArray(CHAT_PATH);
     this.jobs = loadJsonArray(JOBS_PATH);
     this.busMessages = loadJsonArray(BUS_PATH);
@@ -207,11 +215,24 @@ export class SwarmOrchestrator {
     saveJsonArray(JOBS_PATH, this.jobs, 60);
   }
 
-  // Call a specific node's AI (Local AI model OR CLI agent) directly — works local OR across peer!
+  // Call a specific node's AI (External API, Auto-Rotate CLI/Account, Local AI, or specific CLI) — works local OR across peer!
   async callNodeAi({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '' }) {
     const cfg = this.getConfig();
     const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
     if (!resolved) throw new Error(`Không tìm thấy máy AI: ${targetNodeId}`);
+
+    if (engine === 'external-api') {
+      if (!this.callMeshExternalApi) throw new Error('External API Pool chưa sẵn sàng.');
+      const res = await this.callMeshExternalApi({ messages, prompt, model, targetNodeId });
+      return {
+        ok: true,
+        nodeId: res.servedByNodeId || cfg.nodeId,
+        nodeName: res.servedByNodeName || cfg.nodeName,
+        engine: 'external-api',
+        model: `${res.providerName || res.provider}: ${res.model}`,
+        reply: res.reply
+      };
+    }
 
     if (engine === 'local-ai') {
       const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: prompt }];
