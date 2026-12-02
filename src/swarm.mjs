@@ -351,6 +351,7 @@ export class SwarmOrchestrator {
     if (!resolved) throw new Error(`Không tìm thấy máy worker: ${targetNodeId}`);
 
     if (resolved.isSelf) {
+      const selfClis = Object.values(resolved.node?.agents || {}).filter((a) => a && a.available).map((a) => a.id);
       return runIsolatedWorkerSubtask({
         instruction,
         projectTree,
@@ -358,7 +359,10 @@ export class SwarmOrchestrator {
         targetFiles,
         engine,
         model,
-        config: cfg
+        config: cfg,
+        aiPool: this.aiPool,
+        availableClis: selfClis,
+        callExternalApiFn: this.callMeshExternalApi
       });
     }
 
@@ -382,7 +386,7 @@ export class SwarmOrchestrator {
       if (n) {
         const eng = preferred.engine || (n.ollamaAvailable ? 'local-ai' : n.clis[0] || 'local-ai');
         const mod = preferred.model || n.activeModel || n.models[0] || '';
-        if (eng === 'local-ai' ? n.ollamaAvailable : n.clis.includes(eng)) {
+        if (eng === 'external-api' || eng === 'auto-rotate' || (eng === 'local-ai' ? n.ollamaAvailable : n.clis.includes(eng))) {
           return { nodeId: n.nodeId, nodeName: n.nodeName, engine: eng, model: mod };
         }
       }
