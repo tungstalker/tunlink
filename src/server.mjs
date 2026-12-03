@@ -126,7 +126,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.7.5';
+let APP_VERSION = '5.7.6';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -633,6 +633,7 @@ const swarmAlliance = new SwarmAllianceManager({
     return activeSwarm || activeFlows;
   }
 });
+swarm.setSwarmAlliance(swarmAlliance);
 
 function getStorageStats() {
   const files = {
@@ -1303,6 +1304,11 @@ async function handleRequest(req, res) {
         if (req.method === 'POST' && pathname === '/api/alliance/p2p/handshake') {
           const body = await readJsonBody(req);
           const out = await swarmAlliance.handleP2pHandshake(body);
+          return sendJson(res, out.status || 200, out.body);
+        }
+        if (req.method === 'POST' && pathname === '/api/alliance/p2p/group/handshake') {
+          const body = await readJsonBody(req);
+          const out = await swarmAlliance.handleP2pGroupHandshake(body);
           return sendJson(res, out.status || 200, out.body);
         }
         if (req.method === 'GET' && pathname === '/api/alliance/p2p/chain') {
@@ -2027,8 +2033,32 @@ async function handleRequest(req, res) {
           dailyTasks: dailyTasks.getPublicState(),
           modelCatalog: modelCatalog.getPublicState(),
           worklog: (worklog.entries || []).slice(0, 18),
-          openIssues: (selfEvolve?.getPublicState?.()?.issues || []).filter((i) => i.status === 'open').slice(0, 12)
+          openIssues: (selfEvolve?.getPublicState?.()?.issues || []).filter((i) => i.status === 'open').slice(0, 12),
+          alliance: {
+            joined: Boolean(swarmAlliance.state.joined),
+            onlinePublicPeers: Object.values(swarmAlliance.state.peers || {}).filter((p) => p?.online).length,
+            privateGroups: swarmAlliance.getPrivateGroupsList().map((g) => ({
+              groupId: g.groupId,
+              name: g.name,
+              active: g.active,
+              onlineMembers: g.onlineMembers,
+              memberCount: g.memberCount
+            })),
+            projectAlliancePrefs: swarmAlliance.getAllProjectAlliancePolicies()
+          }
         });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/project-alliance') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const workspaceKey = String(body.workspaceKey || '').trim() || (body.hostNodeId && body.projectId ? `${body.hostNodeId}:${body.projectId}` : '');
+        const out = swarmAlliance.setProjectAlliancePolicy(workspaceKey, {
+          enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+          scope: body.scope,
+          groupId: body.groupId,
+          maxTokenBudget: body.maxTokenBudget
+        });
+        return sendJson(res, out.ok ? 200 : 400, out);
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/conversations/create') {
@@ -2070,6 +2100,9 @@ async function handleRequest(req, res) {
           hostNodeId: body.hostNodeId || '',
           projectId: body.projectId || '',
           conversationId: body.conversationId || '',
+          requestAlliance: Boolean(body.requestAlliance),
+          allianceScope: body.allianceScope || '',
+          allianceGroupId: body.allianceGroupId || '',
           sender: body.sender || (isLocalRequest(req) ? 'Bạn (PC)' : 'Bạn (Điện thoại)')
         });
         return sendJson(res, 200, result);
@@ -4856,8 +4889,66 @@ async function handleRequest(req, res) {
               targetPeerAddress: body.targetPeerAddress || '',
               mode: body.mode || 'auto',
               maxTokenBudget: body.maxTokenBudget,
-              swarmPeersCount: body.swarmPeersCount
+              swarmPeersCount: body.swarmPeersCount,
+              groupId: body.groupId || '',
+              projectName: body.projectName || ''
             });
+            return sendJson(res, out.ok ? 200 : 400, out);
+          }
+          if (req.method === 'GET' && pathname === '/api/alliance/groups') {
+            return sendJson(res, 200, { ok: true, privateGroups: swarmAlliance.getPrivateGroupsList() });
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/groups/create') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = swarmAlliance.createPrivateGroup({
+              name: body.name || '',
+              description: body.description || '',
+              seedUrl: body.seedUrl || ''
+            });
+            return sendJson(res, out.ok ? 200 : 400, out);
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/groups/join') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = await swarmAlliance.joinPrivateGroup({
+              inviteCode: body.inviteCode || '',
+              groupId: body.groupId || '',
+              name: body.name || '',
+              description: body.description || '',
+              inviteSecret: body.inviteSecret || '',
+              seedUrl: body.seedUrl || ''
+            });
+            return sendJson(res, out.ok ? 200 : 400, out);
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/groups/leave') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = swarmAlliance.leavePrivateGroup({ groupId: body.groupId || '' });
+            return sendJson(res, out.ok ? 200 : 400, out);
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/groups/delete') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = swarmAlliance.deletePrivateGroup({ groupId: body.groupId || '' });
+            return sendJson(res, out.ok ? 200 : 400, out);
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/groups/sync') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = await swarmAlliance.syncPrivateGroup(body.groupId || '');
+            return sendJson(res, out.ok ? 200 : 400, out);
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/groups/member-block') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = swarmAlliance.toggleBlockGroupMember({
+              groupId: body.groupId || '',
+              walletAddress: body.walletAddress || '',
+              blocked: body.blocked !== false
+            });
+            return sendJson(res, out.ok ? 200 : 400, out);
+          }
+          if (req.method === 'GET' && pathname === '/api/alliance/projects') {
+            return sendJson(res, 200, { ok: true, projectAlliancePrefs: swarmAlliance.getAllProjectAlliancePolicies() });
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/projects/policy') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = swarmAlliance.setProjectAlliancePolicy(body.workspaceKey || '', body);
             return sendJson(res, out.ok ? 200 : 400, out);
           }
           if (req.method === 'GET' && pathname === '/api/alliance/chain') {

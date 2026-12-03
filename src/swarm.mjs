@@ -1173,6 +1173,35 @@ export class SwarmOrchestrator {
     const catalogHint = this.modelCatalog && typeof this.modelCatalog.getPromptSummaryForAgents === 'function'
       ? this.modelCatalog.getPromptSummaryForAgents(18)
       : '';
+    // Optional Secure Alliance Advisory Support in Auto/Swarm Mode:
+    // Remote Alliance peer ONLY receives sanitized prompt text (ZERO raw file access, ZERO shell, secrets auto-redacted!),
+    // while your local Lead AI retains 100% control over reading/applying patches on your project!
+    let allianceAdvisoryHint = '';
+    if (job.allianceRequest?.requested && this.swarmAlliance) {
+      const workspaceKey = makeWorkspaceKey(job.hostNodeId, job.projectId);
+      const allyRes = await this.swarmAlliance.requestProjectAssistance({
+        workspaceKey,
+        projectName: job.projectName || '',
+        projectPath: job.projectPath || '',
+        prompt: `Hỗ trợ phân tích kỹ thuật & đề xuất giải pháp ngắn gọn cho yêu cầu sau (không cần truy cập file hệ thống):\n\n${job.instruction}`,
+        scope: job.allianceRequest.scope || '',
+        groupId: job.allianceRequest.groupId || ''
+      });
+      if (allyRes.ok) {
+        job.allianceReport = allyRes;
+        this.postBusMessage({
+          from: 'alliance',
+          content: `🤝 Máy Liên minh ${allyRes.peerName} (${allyRes.networkLabel}) đã gửi phân tích hỗ trợ (🛡️ đã ẩn ${allyRes.redactedCount || 0} chuỗi nhạy cảm).`
+        });
+        allianceAdvisoryHint = `\nÝ kiến tham khảo từ máy AI Liên minh (${allyRes.peerName} • ${allyRes.networkLabel}, đã lọc bảo mật):\n${String(allyRes.output || '').slice(0, 3500)}`;
+      } else {
+        this.postBusMessage({
+          from: 'alliance',
+          content: `ℹ️ Bỏ qua hỗ trợ Liên minh: ${allyRes.error}`
+        });
+      }
+    }
+
     const plannerUser = [
       `Yêu cầu của người dùng:\n${job.instruction}`,
       recentTurns.length > 0 ? `\nNgữ cảnh hội thoại gần nhất (${recentTurns.length} tin):\n${recentTurns.join('\n')}` : '',
@@ -1181,6 +1210,7 @@ export class SwarmOrchestrator {
       catalogHint ? `\n${catalogHint}` : '',
       ecoLines.length > 0 ? `\nPhần mềm AI & Agents liên kết sẵn:\n${ecoLines.join('\n')}` : '',
       cloudHint ? `\n${cloudHint}` : '',
+      allianceAdvisoryHint,
       job.projectName
         ? `\nDự án đích đang host tại: ${job.projectName} (hostNodeId=${job.hostNodeId}, projectId=${job.projectId})\nCấu trúc file dự án:\n${projectTree.slice(0, 120).join('\n')}`
         : '\n(Không gắn dự án code cố định — tự do chọn AI, Trình duyệt, Điều khiển PC, Điện thoại Android, Agents hoặc Cloud theo nhu cầu!)'
