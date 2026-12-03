@@ -151,7 +151,7 @@ export async function verifyHostProject(config, projectId, verifyCommand = '') {
 }
 
 export class SwarmOrchestrator {
-  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null }) {
+  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null }) {
     this.getConfig = getConfig;
     this.getLinkedNodes = getLinkedNodes;
     this.resolveTarget = resolveTarget;
@@ -163,6 +163,7 @@ export class SwarmOrchestrator {
     this.ecosystem = ecosystem;
     this.modelLab = modelLab;
     this.modelCatalog = modelCatalog;
+    this.swarmAlliance = swarmAlliance;
     this.onJobFinished = onJobFinished;
     this.callMeshExternalApi = callMeshExternalApi;
     this.matrix = matrix;
@@ -172,6 +173,10 @@ export class SwarmOrchestrator {
     this.jobs = loadJsonArray(JOBS_PATH);
     this.busMessages = loadJsonArray(BUS_PATH);
     this._ensureDefaultConversation();
+  }
+
+  setSwarmAlliance(swarmAlliance) {
+    this.swarmAlliance = swarmAlliance || null;
   }
 
   _ensureDefaultConversation() {
@@ -778,7 +783,7 @@ export class SwarmOrchestrator {
   }
 
   // Main Entry: Start a Chat / Auto-Swarm Job (returns immediately with jobId, runs async with live updates!)
-  async submitChatRequest({ text, mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', conversationId = '', sender = 'Bạn' }) {
+  async submitChatRequest({ text, mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '' }) {
     const cleanText = String(text || '').trim();
     if (!cleanText) throw new Error('Vui lòng nhập nội dung yêu cầu.');
 
@@ -927,6 +932,13 @@ export class SwarmOrchestrator {
       hostNodeId: hostNodeId || '',
       projectId: projectId || '',
       projectName: '',
+      projectPath: '',
+      allianceRequest: {
+        requested: Boolean(requestAlliance),
+        scope: String(allianceScope || ''),
+        groupId: String(allianceGroupId || '')
+      },
+      allianceReport: null,
       status: mode === 'direct' ? 'running' : 'planning',
       planSummary: '',
       subtasks: [],
@@ -947,6 +959,7 @@ export class SwarmOrchestrator {
           job.hostNodeId = n.nodeId;
           job.projectId = found.id;
           job.projectName = `${n.nodeName} / ${found.name}`;
+          job.projectPath = found.path || '';
           break;
         }
       }
@@ -987,6 +1000,35 @@ export class SwarmOrchestrator {
 
     // 1. Direct Chat Mode (fast 1-on-1 reply from chosen AI — isolated to job.conversationId!)
     if (job.mode === 'direct') {
+      const workspaceKey = makeWorkspaceKey(job.hostNodeId, job.projectId);
+      let allianceFallbackNote = '';
+
+      // Optional Secure Alliance Assistance (ONLY when explicitly requested & project checkbox ticked ON!)
+      if (job.allianceRequest?.requested && this.swarmAlliance) {
+        const allyRes = await this.swarmAlliance.requestProjectAssistance({
+          workspaceKey,
+          projectName: job.projectName || '',
+          projectPath: job.projectPath || '',
+          prompt: job.instruction,
+          scope: job.allianceRequest.scope || '',
+          groupId: job.allianceRequest.groupId || ''
+        });
+        if (allyRes.ok) {
+          const shieldTag = allyRes.redactedCount > 0 ? ` • 🛡️ Đã tự động ẩn ${allyRes.redactedCount} chuỗi nhạy cảm` : ' • 🛡️ Đã quét bảo mật';
+          const header = `> 🤝 **Hỗ trợ từ Liên minh Swarm**: \`${allyRes.peerName}\` (${allyRes.modelName}) • ${allyRes.networkLabel}${shieldTag}\n\n`;
+          const finalText = header + allyRes.output;
+          job.status = 'done';
+          job.allianceReport = allyRes;
+          job.finalSummary = finalText;
+          job.finishedAt = new Date().toISOString();
+          this.saveJobs();
+          this.updateChatByJobId(job.id, { text: finalText, meta: { status: 'done', allianceReport: allyRes } });
+          try { this.onJobFinished?.(job); } catch {}
+          return;
+        }
+        allianceFallbackNote = `> ℹ️ *Không thể gọi Liên minh (${allyRes.error}) — đã tự động xử lý an toàn bằng AI cục bộ của bạn.*\n\n`;
+      }
+
       const targetConvId = job.conversationId || DEFAULT_CONVERSATION_ID;
       const recentContext = this.chatMessages
         .filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) === targetConvId && m.jobId !== job.id && (m.role === 'user' || m.role === 'assistant') && m.meta?.status !== 'error')
@@ -1008,11 +1050,12 @@ export class SwarmOrchestrator {
         prompt: job.instruction
       });
 
+      const finalReply = allianceFallbackNote + res.reply;
       job.status = 'done';
-      job.finalSummary = res.reply;
+      job.finalSummary = finalReply;
       job.finishedAt = new Date().toISOString();
       this.saveJobs();
-      this.updateChatByJobId(job.id, { text: res.reply, meta: { status: 'done' } });
+      this.updateChatByJobId(job.id, { text: finalReply, meta: { status: 'done' } });
       try { this.onJobFinished?.(job); } catch {}
       try {
         this.worklog?.addReport({
