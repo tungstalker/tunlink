@@ -841,7 +841,8 @@ export class AiPoolManager {
       cliModelPools: this.vault.cliModelPools,
       cliModelDefaults: CLI_MODEL_DEFAULTS,
       activeLocalLease: this.vault.activeLocalLease ? { ...this.vault.activeLocalLease } : null,
-      providerGroups,
+      providerGroups: Object.values(providerGroups),
+      providerGroupsMap: providerGroups,
       apiProviders,
       cliAccounts,
       highRiskCount,
@@ -2802,6 +2803,7 @@ export class AiPoolManager {
         return {
           engine: eng,
           account,
+          accountId: account?.id || null,
           model: primaryModel,
           fallbackModels: fallbacks,
           modelMeta: modelPick
