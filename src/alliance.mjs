@@ -771,7 +771,39 @@ export class SwarmAllianceManager {
     return { handshake: { ...payload, signature }, verification };
   }
 
-  _verifySignedHandshake(envelope, { minVersion = '' } = {}) {
+  // Strict peer attestation check:
+  //  - Ed25519 signature + official repo + eligible + freshness + minimum (latest) version
+  //  - Attestation MUST belong to the same wallet that signed the request (blocks replaying another node's attestation)
+  //  - When peer claims the exact same version as us and we are a verified clean official build,
+  //    its SHA-256 code digest MUST match ours (detects modified forks reusing the official version number)
+  _verifyPeerAtt(envelope, myAtt, expectedWallet = '') {
+    const minVersion = myAtt?.latestOfficialVersion || myAtt?.currentVersion || '';
+    const base = this.attestation.verifyPeerAttestation(envelope, {
+      minVersion,
+      expectedOfficialRepo: OFFICIAL_REPO_URL
+    });
+    if (!base.ok) return base;
+    if (expectedWallet && envelope.walletAddress !== expectedWallet) {
+      return {
+        ok: false,
+        code: 'ATTESTATION_WALLET_MISMATCH',
+        reason: 'Chứng thư xác thực không thuộc về ví đã ký yêu cầu (nghi vấn dùng lại chứng thư của máy khác).'
+      };
+    }
+    const myDigest = myAtt?.checks?.codeIntegrity?.digest || '';
+    if (myAtt?.eligible && myDigest && envelope.appVersion === myAtt.currentVersion) {
+      if (!envelope.codeIntegrityDigest || envelope.codeIntegrityDigest !== myDigest) {
+        return {
+          ok: false,
+          code: 'CODE_DIGEST_MISMATCH',
+          reason: `Mã nguồn của peer (v${envelope.appVersion}) không trùng khớp SHA-256 với bản chính thống cùng phiên bản.`
+        };
+      }
+    }
+    return { ok: true };
+  }
+
+  _verifySignedHandshake(envelope, { myAtt = null } = {}) {
     if (!envelope || typeof envelope !== 'object') {
       return { ok: false, code: 'INVALID_HANDSHAKE', error: 'Dữ liệu bắt tay Liên minh không hợp lệ.' };
     }
@@ -788,10 +820,7 @@ export class SwarmAllianceManager {
     if (Math.abs(Date.now() - Number(payload.timestamp || 0)) > MAX_PEER_TIMESTAMP_DRIFT_MS) {
       return { ok: false, code: 'STALE_TIMESTAMP', error: 'Yêu cầu bắt tay đã hết hạn thời gian (anti-replay).' };
     }
-    const attCheck = this.attestation.verifyPeerAttestation(payload.attestation, {
-      minVersion,
-      expectedOfficialRepo: OFFICIAL_REPO_URL
-    });
+    const attCheck = this._verifyPeerAtt(payload.attestation, myAtt, payload.walletAddress);
     if (!attCheck.ok) {
       return {
         ok: false,
@@ -881,8 +910,7 @@ export class SwarmAllianceManager {
       };
     }
 
-    const minVersion = myAtt.latestOfficialVersion || myAtt.currentVersion || '';
-    const check = this._verifySignedHandshake(body, { minVersion });
+    const check = this._verifySignedHandshake(body, { myAtt });
     if (!check.ok) {
       return { status: 403, body: { ok: false, code: check.code, error: check.error } };
     }
@@ -927,11 +955,10 @@ export class SwarmAllianceManager {
       return { status: 403, body: { ok: false, code: 'ALLIANCE_NOT_JOINED', error: 'Node này chưa tham gia Liên minh.' } };
     }
     const myAtt = await this.attestation.verify({ force: false });
-    const minVersion = myAtt.latestOfficialVersion || myAtt.currentVersion || '';
-    const attCheck = this.attestation.verifyPeerAttestation(body?.attestation, {
-      minVersion,
-      expectedOfficialRepo: OFFICIAL_REPO_URL
-    });
+    if (!myAtt.eligible) {
+      return { status: 403, body: { ok: false, code: 'LOCAL_NOT_ELIGIBLE', error: 'Node này chưa đạt chuẩn TunLink chính thống mới nhất.' } };
+    }
+    const attCheck = this._verifyPeerAtt(body?.attestation, myAtt);
     if (!attCheck.ok) {
       return { status: 403, body: { ok: false, code: attCheck.code, error: attCheck.reason } };
     }
@@ -1000,7 +1027,7 @@ export class SwarmAllianceManager {
     }
 
     const minVersion = verification.latestOfficialVersion || verification.currentVersion || '';
-    const remoteCheck = this._verifySignedHandshake(data.handshake, { minVersion });
+    const remoteCheck = this._verifySignedHandshake(data.handshake, { myAtt: verification });
     if (!remoteCheck.ok) {
       return { ok: false, code: remoteCheck.code, error: remoteCheck.error };
     }
@@ -1170,12 +1197,8 @@ export class SwarmAllianceManager {
       return { status: 409, body: { ok: false, code: 'DUPLICATE_JOB_ID', error: 'Mã công việc (jobId) đã tồn tại hoặc đang chạy.' } };
     }
 
-    // 2. Verify Requester's Official & Latest TunLink Attestation
-    const minVersion = myAtt.latestOfficialVersion || myAtt.currentVersion || '';
-    const attCheck = this.attestation.verifyPeerAttestation(reqPayload.attestation, {
-      minVersion,
-      expectedOfficialRepo: OFFICIAL_REPO_URL
-    });
+    // 2. Verify Requester's Official & Latest TunLink Attestation (bound to the requester wallet)
+    const attCheck = this._verifyPeerAtt(reqPayload.attestation, myAtt, reqPayload.requesterAddress);
     if (!attCheck.ok) {
       return {
         status: 403,

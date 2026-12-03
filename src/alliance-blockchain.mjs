@@ -1291,8 +1291,11 @@ export class AllianceBlockchain {
       return { ok: false, adopted: false, reason: 'Chuỗi từ peer rỗng hoặc không hợp lệ.' };
     }
 
-    const minDiff = Math.min(this.difficulty, 1);
-    const minGrantDiff = Math.min(this.grantDifficulty, 1);
+    // SECURITY: never accept remote blocks below our own PoW difficulty (prevents difficulty-downgrade
+    // attacks where a peer cheaply mines a long low-difficulty chain, and prevents adopting a chain
+    // that our own loader would later flag as tampered on restart).
+    const minDiff = this.difficulty;
+    const minGrantDiff = this.grantDifficulty;
     const val = validateChain(remoteBlocks, {
       minBlockDifficulty: minDiff,
       grantDifficulty: minGrantDiff
