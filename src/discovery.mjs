@@ -488,13 +488,16 @@ export class MeshDiscovery {
         if (cached && cached.online) return cached;
         if (this.agentTunnel && this.agentTunnel.hasSession(id)) {
           const wsProf = this.agentTunnel.getProfile(id) || {};
+          const resolvedPlatform = wsProf.platform || peer.platform || 'android';
+          const isMobileWs = resolvedPlatform === 'android';
           return {
             ...(cached || {}),
             ...wsProf,
             nodeId: peer.nodeId,
             nodeName: wsProf.nodeName || peer.nodeName,
-            platform: wsProf.platform || peer.platform || 'android',
-            deviceType: wsProf.deviceType || 'mobile',
+            defaultName: wsProf.defaultName || peer.defaultName || '',
+            platform: resolvedPlatform,
+            deviceType: wsProf.deviceType || (isMobileWs ? 'mobile' : 'desktop'),
             lanIp: wsProf.lanIp || peer.lanIp || '',
             httpPort: wsProf.httpPort || peer.httpPort || 48788,
             lanUrl: peer.lanUrl || '',
@@ -505,13 +508,14 @@ export class MeshDiscovery {
             pairedAt: peer.pairedAt,
             online: true,
             lastSync: Date.now(),
-            source: 'mobile-tunnel'
+            source: isMobileWs ? 'mobile-tunnel' : 'desktop-tunnel'
           };
         }
         if (cached) return cached;
         return {
           nodeId: peer.nodeId,
           nodeName: peer.nodeName,
+          defaultName: peer.defaultName || '',
           platform: peer.platform || 'unknown',
           lanIp: peer.lanIp || '',
           httpPort: peer.httpPort || 48788,

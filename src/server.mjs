@@ -135,7 +135,7 @@ import {
   listControlPermissions,
   isControlProtectedPeerPath
 } from './control-acl.mjs';
-import { AgentTunnelManager } from './agent-tunnel.mjs';
+import { AgentTunnelManager, DesktopOutboundTunnelClient } from './agent-tunnel.mjs';
 import {
   normalizePlatform,
   getPlatformDisplayLabel,
@@ -146,7 +146,7 @@ import {
   configureAutoLogin
 } from './machine-setup.mjs';
 
-let APP_VERSION = '5.11.19';
+let APP_VERSION = '5.11.20';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -300,11 +300,15 @@ const agentTunnel = new AgentTunnelManager({
         peer.nodeName = profile.nodeName;
         dirty = true;
       }
+      if (profile.defaultName && peer.defaultName !== profile.defaultName) {
+        peer.defaultName = profile.defaultName;
+        dirty = true;
+      }
       if (profile.platform && peer.platform !== profile.platform) {
         peer.platform = profile.platform;
         dirty = true;
       }
-      if (profile.lanIp && peer.lanIp !== profile.lanIp) {
+      if (profile.lanIp && (peer.lanIp !== profile.lanIp || String(peer.lanIp || '').startsWith('192.168.137.'))) {
         peer.lanIp = profile.lanIp;
         peer.lanUrl = `http://${profile.lanIp}:${profile.httpPort || peer.httpPort || 48788}`;
         dirty = true;
@@ -324,6 +328,12 @@ const discovery = new MeshDiscovery(
   () => saveConfig(config),
   agentTunnel
 );
+
+const desktopTunnelClient = new DesktopOutboundTunnelClient({
+  getConfig: () => config,
+  getLocalProfile,
+  isPeerAllowed: (peerId) => isPeerControlAllowed(config, peerId)
+});
 
 const bridge = new BridgeManager({
   getConfig: () => config,
@@ -1033,7 +1043,10 @@ async function claimSingleOutgoingJoin(outJoin) {
     revokePeerControl(config, outJoin.hubNodeId);
     saveConfig(config);
     pairing.deleteJoinOutgoing(outJoin.reqId);
-    setTimeout(() => discovery.syncAll(), 500);
+    setTimeout(() => {
+      discovery.syncAll();
+      desktopTunnelClient.syncPeers();
+    }, 500);
     return {
       status: 'joined',
       hubNodeId: outJoin.hubNodeId,
@@ -1643,6 +1656,9 @@ async function handleRequest(req, res) {
             body: rawBody
           });
           const wsText = await wsRes.text();
+          if (req.method === 'POST' && slotMatch.restPath === '/api/config') {
+            setTimeout(() => discovery.pollTrustedPeers().catch(() => {}), 250);
+          }
           res.writeHead(wsRes.status || 200, {
             'Content-Type': wsRes.headers?.get?.('content-type') || 'application/json; charset=utf-8'
           });
@@ -1658,6 +1674,9 @@ async function handleRequest(req, res) {
           clientIp,
           extraHeaders
         });
+        if (req.method === 'POST' && slotMatch.restPath === '/api/config') {
+          setTimeout(() => discovery.pollTrustedPeers().catch(() => {}), 250);
+        }
         return;
       }
     }
@@ -6336,6 +6355,7 @@ async function handleRequest(req, res) {
         }
         saveConfig(config);
         discovery.broadcastOnce();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
         updater.scheduleLoop();
         if (typeof body.autoPush === 'boolean') {
           autoPush.start();
@@ -6344,6 +6364,7 @@ async function handleRequest(req, res) {
           ok: true,
           config: {
             nodeName: config.nodeName,
+            defaultName: config.defaultNodeName || os.hostname(),
             defaultModel: config.defaultModel,
             inboxDir: config.inboxDir,
             autoUpdate: config.autoUpdate,
@@ -7593,6 +7614,7 @@ server.on('upgrade', (req, socket, head) => {
 
 server.listen(config.httpPort, '0.0.0.0', async () => {
   discovery.start();
+  desktopTunnelClient.start();
   bridge.start();
   tunnel.init().catch(() => {});
   if (process.env.TUNLINK_DISABLE_AUTOUPDATE !== '1') {
