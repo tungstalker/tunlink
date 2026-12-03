@@ -93,8 +93,15 @@ import {
   switchOllamaModel,
   unloadOllamaModel,
   startPullOllamaModel,
-  startLocalOllama
+  startLocalOllama,
+  deleteOllamaModel,
+  inspectLocalOllamaModelBlobs,
+  resolveLocalBlobPath,
+  checkOllamaBlobExists,
+  pushStreamToOllamaBlob,
+  createOllamaModelFromBlobs
 } from './ai-models.mjs';
+import { ModelLabManager, runLocalBenchmark } from './model-lab.mjs';
 import {
   SwarmOrchestrator,
   buildAiRoster,
@@ -114,7 +121,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.1.13';
+let APP_VERSION = '5.1.14';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -387,33 +394,53 @@ const ecosystem = new EcosystemManager({
   getOllamaUrl: () => config.ollamaUrl
 });
 let chatBridge = null;
+const switchNodeModelShared = async ({ targetNodeId, model }) => {
+  const resolved = findLinkedTarget(targetNodeId || config.nodeId, null);
+  if (!resolved) throw new Error('Không tìm thấy máy để đổi model.');
+  if (resolved.isSelf) {
+    const out = await switchOllamaModel(config.ollamaUrl, {
+      model,
+      preload: true,
+      unloadOthers: true,
+      numCtx: Number(config.ollamaNumCtx) || 0
+    });
+    config.activeModel = model;
+    config.defaultModel = model;
+    saveConfig(config);
+    return out;
+  }
+  const r = await peerFetch(resolved, '/api/peer-ai/switch-model', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, preload: true, unloadOthers: true })
+  });
+  if (!r.ok) throw new Error(`Đổi model trên ${resolved.node.nodeName} thất bại (${r.status})`);
+  await discovery.pollTrustedPeers().catch(() => {});
+  return r.json();
+};
+
+const modelLab = new ModelLabManager({
+  getConfig: () => config,
+  getLinkedNodes: () => getLinkedNodes(),
+  resolveTarget: (nodeId, projectId) => findLinkedTarget(nodeId, projectId),
+  peerFetch,
+  peerAuthHeaders,
+  switchNodeModel: switchNodeModelShared,
+  matrix,
+  worklog
+});
+
 const swarm = new SwarmOrchestrator({
   getConfig: () => config,
   getLinkedNodes: () => getLinkedNodes(),
   resolveTarget: (nodeId, projectId) => findLinkedTarget(nodeId, projectId),
   peerAuthHeaders,
   peerFetch,
-  switchNodeModel: async ({ targetNodeId, model }) => {
-    const resolved = findLinkedTarget(targetNodeId || config.nodeId, null);
-    if (!resolved) throw new Error('Không tìm thấy máy để đổi model.');
-    if (resolved.isSelf) {
-      const out = await switchOllamaModel(config.ollamaUrl, { model, preload: true, unloadOthers: true });
-      config.activeModel = model;
-      config.defaultModel = model;
-      saveConfig(config);
-      return out;
-    }
-    const r = await peerFetch(resolved, '/api/peer-ai/switch-model', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, preload: true, unloadOthers: true })
-    });
-    if (!r.ok) throw new Error(`Đổi model trên ${resolved.node.nodeName} thất bại (${r.status})`);
-    return r.json();
-  },
+  switchNodeModel: switchNodeModelShared,
   aiPool,
   cloudHub,
   ecosystem,
+  modelLab,
   onJobFinished: (job) => {
     chatBridge?.mirrorWebReply({
       sender: job?.sender || 'Web Chat',
@@ -1920,6 +1947,7 @@ async function handleRequest(req, res) {
       pathname.startsWith('/api/evolve/') ||
       pathname.startsWith('/api/watchdog/') ||
       pathname.startsWith('/api/worklog/') ||
+      pathname.startsWith('/api/model-lab/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
       const webCtx = getWebAuthContext(req, pathname);
@@ -2633,6 +2661,7 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         config.autoModelSwitch = Boolean(body.enabled);
         saveConfig(config);
+        modelLab.updateRotationConfig({ enabled: config.autoModelSwitch });
         return sendJson(res, 200, { ok: true, autoModelSwitch: config.autoModelSwitch });
       }
 
