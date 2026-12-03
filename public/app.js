@@ -250,7 +250,17 @@ async function fetchMesh() {
     }
     if (!res.ok) return;
     meshData = await res.json();
+    if (isRemoteSlotFocused()) {
+      await syncFocusedSlotSettings(false);
+    } else {
+      focusedSlotSettings = null;
+    }
     renderAll();
+    if (pendingAutoRedirectToast) {
+      const msg = pendingAutoRedirectToast;
+      pendingAutoRedirectToast = '';
+      showToast(msg);
+    }
     if (typeof window.onModelLabMeshUpdated === 'function') {
       try { window.onModelLabMeshUpdated(meshData.nodes || [], meshData); } catch {}
     }
@@ -377,18 +387,55 @@ function renderAll() {
     ? `${meshData.aiHub.nodeName} (${meshData.aiHub.model})`
     : 'Chưa có Ollama chạy';
 
-  // Version & Auto-Update status
+  // Version & Auto-Update status (slot-scoped when viewing /2, /3...)
+  const focusedSlotNode = getFocusedSlotNode();
+  const isRemoteSettings = Boolean(focusedSlotNode && !focusedSlotNode.isSelf);
+  const settingsSrc = getEffectiveSettingsSource();
+  const settingsNodeId = focusedSlotNode ? focusedSlotNode.nodeId : (meshData.selfNodeId || '');
+  const settingsTargetChanged = settingsNodeId !== lastRenderedSettingsNodeId;
+  lastRenderedSettingsNodeId = settingsNodeId;
+
+  const settingsScopeEl = document.getElementById('slot-settings-scope-banner');
+  if (settingsScopeEl) {
+    if (isRemoteSettings) {
+      settingsScopeEl.classList.remove('hidden');
+      if (focusedSlotSettings?.error) {
+        settingsScopeEl.className = 'slot-focus-banner mt-8';
+        settingsScopeEl.innerHTML = `<div class="slot-focus-title"><span class="slot-num">/${focusedSlotNode.slot}</span><strong>⚠️ ${escapeHtml(focusedSlotSettings.error)}</strong></div>`;
+      } else {
+        settingsScopeEl.className = 'slot-focus-banner mt-8';
+        settingsScopeEl.innerHTML = `<div class="slot-focus-title"><span class="slot-num">/${focusedSlotNode.slot}</span><strong>⚙️ Đang xem &amp; chỉnh cài đặt của Máy /${focusedSlotNode.slot}: ${escapeHtml(focusedSlotNode.nodeName)}</strong><span class="muted small-text">(Thay đổi sẽ lưu trực tiếp lên máy này, không đụng Máy /1)</span></div>`;
+      }
+    } else {
+      settingsScopeEl.classList.add('hidden');
+      settingsScopeEl.innerHTML = '';
+    }
+  }
+
+  const sidebarSummary = document.getElementById('sidebar-settings-summary');
+  if (sidebarSummary) {
+    sidebarSummary.textContent = isRemoteSettings
+      ? `Cài đặt Máy /${focusedSlotNode.slot} (${focusedSlotNode.nodeName}): mã ghép đôi, tên máy & cập nhật`
+      : 'Cài đặt mã số ghép đôi, tên máy & tự động cập nhật';
+  }
+  const nodeNameInput = document.getElementById('input-node-name');
+  if (nodeNameInput && document.activeElement !== nodeNameInput) {
+    nodeNameInput.placeholder = isRemoteSettings
+      ? `Đổi tên hiển thị của Máy /${focusedSlotNode.slot} (${focusedSlotNode.nodeName})...`
+      : 'Đổi tên hiển thị của máy này...';
+  }
+
   if (meshData.version) {
     document.getElementById('badge-version').textContent = `v${meshData.version}`;
   }
-  const upd = meshData.updater;
+  const upd = settingsSrc?.updater;
   if (upd) {
     const chk = document.getElementById('chk-autoupdate');
     if (chk && document.activeElement !== chk) {
       chk.checked = Boolean(upd.autoUpdate);
     }
   }
-  const ap = meshData.autoPush;
+  const ap = settingsSrc?.autoPush;
   if (ap) {
     const chkAp = document.getElementById('chk-autopush');
     if (chkAp && document.activeElement !== chkAp) {
@@ -436,8 +483,8 @@ function renderAll() {
     }
   }
 
-  // Remote Domain & Tunnel state
-  const rem = meshData.remote;
+  // Remote Domain & Tunnel state (slot-scoped when viewing /2, /3...)
+  const rem = settingsSrc?.remote;
   if (rem) {
     const rPill = document.getElementById('remote-status-pill');
     const rBox = document.getElementById('active-remote-box');
@@ -446,8 +493,8 @@ function renderAll() {
     const stopBtn = document.getElementById('btn-stop-tunnel');
     const quickBtn = document.getElementById('btn-quick-tunnel');
 
-    if (pubInput && document.activeElement !== pubInput && !pubInput.value && rem.publicUrl) {
-      pubInput.value = rem.publicUrl;
+    if (pubInput && document.activeElement !== pubInput && (settingsTargetChanged || (!pubInput.value && rem.publicUrl))) {
+      pubInput.value = rem.publicUrl || '';
     }
 
     if (rem.activePublicUrl) {
@@ -471,12 +518,14 @@ function renderAll() {
     }
   }
 
-  // Pairing password (masked by default — click to reveal!) & inbox path
-  if (meshData.pairPassword) {
+  // Pairing password (masked by default — click to reveal!) & inbox path (slot-scoped)
+  if (settingsSrc?.pairPassword || !isRemoteSettings) {
     renderPairPasswordDisplay();
   }
-  if (meshData.inboxDir) {
-    document.getElementById('inbox-dir-display').textContent = meshData.inboxDir;
+  if (settingsSrc?.inboxDir) {
+    document.getElementById('inbox-dir-display').textContent = settingsSrc.inboxDir;
+  } else if (isRemoteSettings && focusedSlotSettings?.error) {
+    document.getElementById('inbox-dir-display').textContent = `(${focusedSlotNode.nodeName} — chưa tải được đường dẫn Inbox)`;
   }
 
   // Pending pairing banners
@@ -625,8 +674,8 @@ function renderAll() {
     renderSharedNotes(br.notes || []);
   }
 
-  // Integrations (Tailscale, RustDesk, Local RDP Credentials)
-  const integ = meshData.integrations;
+  // Integrations (Tailscale, RustDesk, Local RDP Credentials — slot-scoped)
+  const integ = settingsSrc?.integrations;
   if (integ) {
     const ts = integ.tailscale;
     const tsPill = document.getElementById('ts-status-pill');
@@ -815,10 +864,11 @@ function renderAll() {
       .join('');
   }
 
-  // Local projects list
+  // Local projects list (slot-scoped when viewing /2, /3...)
   const selfNode = nodes.find((n) => n.isSelf);
+  const projectTargetNode = focusedSlotNode || selfNode;
   const localProjects = document.getElementById('local-projects');
-  const projs = selfNode?.projects || [];
+  const projs = (isRemoteSettings && Array.isArray(settingsSrc?.projects) ? settingsSrc.projects : projectTargetNode?.projects) || [];
   if (projs.length === 0) {
     localProjects.innerHTML = '<p class="muted">Chưa khai báo dự án nào. Vẫn có thể điều khiển bằng Shell (Home) bình thường.</p>';
   } else {
