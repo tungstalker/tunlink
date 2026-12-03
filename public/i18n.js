@@ -285,7 +285,23 @@
     ['🧩 Module tùy chọn', '🧩 Custom Modules'],
     ['🖥️ Chế độ theo Máy', '🖥️ Machine Scope'],
     ['🔄 Tự động cập nhật & Rollback phiên bản GitHub', '🔄 Auto-Update & GitHub Version Rollback'],
-    ['🌐 Ngôn ngữ Giao diện (Language)', '🌐 Interface Language']
+    ['🌐 Ngôn ngữ Giao diện (Language)', '🌐 Interface Language'],
+
+    // Multi-Swarm Memberships
+    ['🐝 Swarm của tôi', '🐝 My Swarms'],
+    ['+ Tham gia Swarm khác', '+ Join Another Swarm'],
+    ['⚙️ Quản lý', '⚙️ Manage'],
+    ['Hiện máy của mọi Swarm', 'Show machines from all Swarms'],
+    ['🐝 Swarm thực thi', '🐝 Target Swarm'],
+    ['👑 Chủ Swarm', '👑 Swarm Owner'],
+    ['🤝 Thành viên', '🤝 Member'],
+    ['Đang hoạt động', 'Active'],
+    ['🔀 Chuyển sang', '🔀 Switch'],
+    ['✏️ Đổi tên', '✏️ Rename'],
+    ['🚪 Rời Swarm', '🚪 Leave Swarm'],
+    ['Swarm khác', 'Other Swarm'],
+    ['🤝 Tham gia Swarm khác', '🤝 Join Another Swarm'],
+    ['🤝 Mở trang xác nhận gia nhập', '🤝 Open Join Confirmation Page']
   ]);
 
   // Pattern-based translations for dynamic / parameterized strings
