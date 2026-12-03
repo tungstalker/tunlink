@@ -12,7 +12,9 @@ import {
   rotateControlPin,
   verifyControlPinAndGrant,
   listControlPermissions,
-  isControlProtectedPeerPath
+  isControlProtectedPeerPath,
+  normalizeOrigin,
+  isTrustedPortalOriginValue
 } from '../src/control-acl.mjs';
 import {
   isAllowedGatewayApiPath,
@@ -257,4 +259,32 @@ test('slots.mjs permits Control ACL grant/revoke/status and blocks remote PIN vi
   assert.equal(isAllowedPortalSlotApiPath('/api/control-acl/revoke'), true);
   assert.equal(isAllowedPortalSlotApiPath('/api/control-acl/pin'), false);
   assert.equal(isAllowedPortalSlotApiPath('/api/pair/regenerate'), false);
+});
+
+test('isTrustedPortalOriginValue allows loopback and configured portal origins while rejecting untrusted origins', () => {
+  assert.equal(normalizeOrigin('https://Portal.Example.COM:443/1?foo=bar'), 'https://portal.example.com');
+  assert.equal(normalizeOrigin('javascript:alert(1)'), '');
+  assert.equal(normalizeOrigin(''), '');
+
+  const allowed = [
+    'https://portal.example.com/1',
+    'http://192.0.2.10:48788'
+  ];
+
+  // Same-origin / CLI (empty Origin header) and localhost origins allowed
+  assert.equal(isTrustedPortalOriginValue('', allowed), true);
+  assert.equal(isTrustedPortalOriginValue('http://localhost:48788', allowed), true);
+  assert.equal(isTrustedPortalOriginValue('http://127.0.0.1:48788', allowed), true);
+  assert.equal(isTrustedPortalOriginValue('https://localhost', allowed), true);
+
+  // Configured public/peer portal origins allowed
+  assert.equal(isTrustedPortalOriginValue('https://portal.example.com', allowed), true);
+  assert.equal(isTrustedPortalOriginValue('http://192.0.2.10:48788', allowed), true);
+
+  // Untrusted third-party / lookalike / null origins rejected
+  assert.equal(isTrustedPortalOriginValue('https://evil.com', allowed), false);
+  assert.equal(isTrustedPortalOriginValue('https://portal.example.com.evil.com', allowed), false);
+  assert.equal(isTrustedPortalOriginValue('http://portal.example.com', allowed), false);
+  assert.equal(isTrustedPortalOriginValue('null', allowed), false);
+  assert.equal(isTrustedPortalOriginValue('javascript:alert(1)', allowed), false);
 });

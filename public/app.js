@@ -6345,17 +6345,15 @@ function renderPairPasswordDisplay() {
   const customForm = document.getElementById('custom-pass-form');
   if (!codeEl) return;
 
-  const focused = getFocusedSlotNode();
-  const isRemoteSlot = Boolean(focused && !focused.isSelf);
-  const src = getEffectiveSettingsSource();
-  const pinAllowed = !isRemoteSlot && src?.pinVisible !== false && meshData?.pinVisible !== false;
-  const raw = pinAllowed ? String(src?.controlPin || src?.pairPassword || '') : '';
+  const targetNodeId = getFocusedSlotNode()?.nodeId || meshData?.selfNodeId || '';
+  const verified = getVerifiedOwnPinInfo(targetNodeId);
+  const raw = verified?.pin || '';
 
-  if (!pinAllowed || !raw) {
+  if (!raw) {
     pairPasswordRevealed = false;
     codeEl.textContent = '🔒 Chỉ xem trực tiếp trên máy đó';
     codeEl.className = 'pair-code-masked';
-    if (hintEl) hintEl.textContent = 'localhost only';
+    if (hintEl) hintEl.textContent = 'Mở trên chính máy đó để xem';
     if (revealBox) revealBox.disabled = true;
     if (eyeBtn) eyeBtn.classList.add('hidden');
     if (copyBtn) copyBtn.classList.add('hidden');
@@ -6385,10 +6383,9 @@ function renderPairPasswordDisplay() {
 }
 
 function togglePairPasswordReveal() {
-  const focused = getFocusedSlotNode();
-  const src = getEffectiveSettingsSource();
-  if ((focused && !focused.isSelf) || src?.pinVisible === false || meshData?.pinVisible === false) {
-    return showToast('🔒 Mã PIN chỉ xem được trực tiếp trên chính máy đó (localhost).');
+  const targetNodeId = getFocusedSlotNode()?.nodeId || meshData?.selfNodeId || '';
+  if (!getVerifiedOwnPinInfo(targetNodeId)) {
+    return showToast('🔒 Mã PIN chỉ xem được khi trình duyệt mở trên chính máy đó.');
   }
   pairPasswordRevealed = !pairPasswordRevealed;
   clearTimeout(pairRevealAutoHideTimer);
@@ -9334,6 +9331,12 @@ function updateHomeDetailHeader(nodeId) {
     nodeName: 'Máy này'
   };
   const selfNameEsc = escapeHtml(selfNode.nodeName || 'Máy này');
+  const verifiedPin = getVerifiedOwnPinInfo(node.nodeId);
+  const pinCode = verifiedPin?.pin || '';
+  const pinSafe = escapeHtml(pinCode).replace(/'/g, "\\'");
+  const ownPinBadgeHtml = pinCode
+    ? `<div class="btn-group"><span class="pill pill-blue">🔑 Mã PIN máy này: <code>${escapeHtml(pinCode)}</code></span><button type="button" class="btn btn-ghost btn-xs" onclick="copyText('${pinSafe}', '📋 Đã copy Mã PIN của máy này!')">📋 Copy PIN</button></div>`
+    : '';
 
   if (!node.isSelf) {
     const peerNameEsc = escapeHtml(node.nodeName || node.nodeId);
@@ -9393,22 +9396,16 @@ function updateHomeDetailHeader(nodeId) {
       <div class="acl-rel-head">
         <strong>🔐 Trạng thái quyền điều khiển 2 chiều giữa 2 máy</strong>
         <span class="muted small-text">Cấp/Thu hồi quyền trên máy này không cần PIN • Chỉ cần PIN khi mở khóa máy khác từ xa</span>
+        ${ownPinBadgeHtml}
       </div>
       <div class="acl-rel-list">${inboundRow}${outboundRow}</div>`;
     relBox.classList.remove('hidden');
     return;
   }
 
-  // Viewing THIS machine itself: show its own Control PIN ONLY when direct localhost (never on /2 /3 or external domains!)
+  // Viewing THIS machine itself: show its own Control PIN when on localhost OR physically running on this machine via loopback verification!
   const peers = nodes.filter((n) => !n.isSelf);
-  const focusedSlot = getFocusedSlotNode();
-  const isViewingRemoteSlot = Boolean(focusedSlot && !focusedSlot.isSelf);
-  const canShowPin = meshData?.pinVisible !== false && !isViewingRemoteSlot;
-  const pinCode = canShowPin ? String(meshData?.controlPin || meshData?.pairPassword || '') : '';
-  const pinSafe = escapeHtml(pinCode).replace(/'/g, "\\'");
-  const pinHeaderHtml = pinCode
-    ? `<div class="btn-group"><span class="pill pill-blue">🔑 Mã PIN máy này: <code>${escapeHtml(pinCode)}</code></span><button type="button" class="btn btn-ghost btn-xs" onclick="copyText('${pinSafe}', '📋 Đã copy Mã PIN của máy này!')">📋 Copy PIN</button></div>`
-    : `<span class="pill pill-off">🔒 Mã PIN chỉ xem trực tiếp trên localhost máy này</span>`;
+  const pinHeaderHtml = ownPinBadgeHtml || '<span class="pill pill-off">🔒 Mã PIN chỉ xem được trên chính máy này</span>';
   const peerRows = peers.length === 0
     ? '<p class="muted small-text" style="margin:4px 0 0;">Chưa có máy nào khác trong cụm.</p>'
     : peers.map((p) => {
@@ -9457,6 +9454,7 @@ window.openHomeMachineControl = function (nodeId) {
   if (overviewEl) overviewEl.classList.add('hidden');
   if (detailEl) detailEl.classList.remove('hidden');
   updateHomeDetailHeader(nodeId);
+  refreshLocalBrowserIdentityAndPin().catch(() => {});
   loadTelemetry();
   loadMachineSetupPanel(nodeId);
 };
