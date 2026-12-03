@@ -243,13 +243,49 @@
         </div>
       </section>
 
+      <section id="ally-sec-groups" class="card ally-groups-card">
+        <div class="card-head">
+          <h2>👥 Mạng Lưới Riêng Nhóm Bạn (0 Token • Chia sẻ tự do &amp; Nhật ký Nhận/Gửi)</h2>
+          <div id="ally-groups-head-badges" class="btn-group"></div>
+        </div>
+        <p class="ally-small ally-groups-sub">
+          Tạo mạng lưới riêng chỉ dành cho nhóm bạn thân bằng Mã mời bí mật (<code>HMAC-SHA256</code> + <code>Ed25519</code>). <strong>Không tính Token Blockchain (0 TLT)</strong> — ai thích dùng cứ dùng; vẫn giữ nguyên công tắc <strong>ngắt CLI/API trả phí</strong>, tự ẩn bí mật &amp; ghi rõ <strong>Nhật ký Nhận/Gửi từng thành viên</strong> để bạn dễ đánh giá và rút khỏi nhóm bất kỳ lúc nào.
+        </p>
+
+        <div class="ally-groups-forms">
+          <form id="ally-group-create-form" class="ally-group-form-box" autocomplete="off">
+            <h3>➕ Tạo Nhóm Bạn Riêng mới</h3>
+            <input id="ally-group-name-input" type="text" maxlength="80" placeholder="Tên nhóm (vd: Team Dev Nhà Tùng)..." />
+            <input id="ally-group-desc-input" type="text" maxlength="200" placeholder="Mô tả ngắn (tùy chọn)..." />
+            <button type="submit" id="ally-group-create-btn" class="btn btn-accent btn-xs">✨ Tạo Nhóm &amp; Lấy Mã Mời</button>
+          </form>
+
+          <form id="ally-group-join-form" class="ally-group-form-box" autocomplete="off">
+            <h3>🔗 Tham Gia Nhóm Bạn bằng Mã Mời</h3>
+            <textarea id="ally-group-invite-input" rows="2" placeholder="Dán mã mời tla-group://... của bạn bè vào đây..."></textarea>
+            <button type="submit" id="ally-group-join-btn" class="btn btn-primary btn-xs">🤝 Tham Gia Nhóm (0 Token)</button>
+          </form>
+        </div>
+
+        <div id="ally-groups-list" class="ally-groups-list">
+          <div class="ally-empty">Chưa có mạng lưới nhóm bạn riêng nào. Hãy tạo nhóm mới hoặc dán Mã mời để kết nối bạn bè!</div>
+        </div>
+      </section>
+
       <section id="ally-sec-dispatch" class="card ally-dispatch-card">
         <div class="card-head">
-          <h2>⚡ Gửi Việc lên Liên minh Swarm (Internet Compute)</h2>
+          <h2>⚡ Gửi Việc lên Liên minh Swarm / Nhóm Bạn Riêng</h2>
           <div id="ally-dispatch-head-badges" class="btn-group"></div>
         </div>
 
         <form id="ally-dispatch-form" class="ally-dispatch-form" autocomplete="off">
+          <label>
+            Mạng lưới đích (Liên minh Toàn cầu tính Token hay Nhóm Bạn Riêng 0 Token)
+            <select id="ally-dispatch-network">
+              <option value="">🌐 Liên minh Toàn cầu (Blockchain Token TLT)</option>
+            </select>
+          </label>
+
           <label>
             Yêu cầu / Prompt cần Liên minh AI xử lý
             <textarea id="ally-dispatch-prompt" rows="3" placeholder="Nhập câu hỏi, bài toán code, phân tích dài hoặc yêu cầu chạy song song trên nhiều máy Liên minh..."></textarea>
@@ -967,34 +1003,66 @@
     const locked = Boolean(st.account?.giveToGetLocked);
     const available = num(st.account?.availableBalance, 0);
 
+    const networkSel = $('ally-dispatch-network');
+    const selectedGroupId = networkSel ? String(networkSel.value || '') : '';
+    const groups = Array.isArray(st.privateGroups) ? st.privateGroups : [];
+    const activeGroups = groups.filter((g) => g && g.active);
+
+    if (networkSel) {
+      const netFp = JSON.stringify(activeGroups.map((g) => [g.groupId, g.name, g.onlineMembers]));
+      if (netFp !== state.lastNetOptionsFp) {
+        state.lastNetOptionsFp = netFp;
+        const prevNet = networkSel.value;
+        networkSel.innerHTML = [
+          `<option value="">🌐 Liên minh Toàn cầu (Blockchain Token TLT)</option>`,
+          ...activeGroups.map((g) => `<option value="${esc(g.groupId)}">👥 Nhóm Bạn Riêng: ${esc(g.name)} (0 Token • ${g.onlineMembers || 0} online)</option>`)
+        ].join('');
+        if (prevNet && activeGroups.some((g) => g.groupId === prevNet)) {
+          networkSel.value = prevNet;
+        }
+      }
+    }
+
+    const activeSelectedGroup = selectedGroupId ? activeGroups.find((g) => g.groupId === selectedGroupId) : null;
+    const isPrivateGroupDispatch = Boolean(activeSelectedGroup);
+    const effectivePeers = isPrivateGroupDispatch
+      ? (activeSelectedGroup.members || []).filter((m) => m && m.online && !m.blocked)
+      : onlinePeers;
+
     if (headBadges) {
-      headBadges.innerHTML = `
-        <span class="pill ${onlinePeers.length > 0 ? 'pill-ok' : 'pill-off'}">🌍 ${onlinePeers.length} Peer sẵn sàng</span>
-        <span class="pill pill-blue">💳 Khả dụng: ${fmtCompact(available)} TLT</span>
-      `;
+      headBadges.innerHTML = isPrivateGroupDispatch
+        ? `
+          <span class="pill pill-ok">👥 Nhóm: ${esc(activeSelectedGroup.name)}</span>
+          <span class="pill ${effectivePeers.length > 0 ? 'pill-ok' : 'pill-off'}">🖥️ ${effectivePeers.length} Bạn bè Online</span>
+          <span class="pill pill-blue">🎁 0 Token (Miễn phí nội bộ)</span>
+        `
+        : `
+          <span class="pill ${onlinePeers.length > 0 ? 'pill-ok' : 'pill-off'}">🌍 ${onlinePeers.length} Peer sẵn sàng</span>
+          <span class="pill pill-blue">💳 Khả dụng: ${fmtCompact(available)} TLT</span>
+        `;
     }
 
     // Preserve selected peer while updating dropdown options
-    const peerOptFp = JSON.stringify(onlinePeers.map((p) => [p.walletAddress, p.nodeName, p.gpu, (p.models || []).length, p.latencyMs]));
+    const peerOptFp = JSON.stringify([selectedGroupId, effectivePeers.map((p) => [p.walletAddress, p.nodeName, p.gpu, (p.models || []).length, p.latencyMs])]);
     if (peerSelect && peerOptFp !== state.lastPeerOptionsFp) {
       state.lastPeerOptionsFp = peerOptFp;
       const prevVal = peerSelect.value;
       const opts = [
-        `<option value="">-- Chọn máy Liên minh online --</option>`,
-        ...onlinePeers.map((p) => {
+        `<option value="">-- Chọn máy online --</option>`,
+        ...effectivePeers.map((p) => {
           const label = `${p.nodeName || shortHash(p.walletAddress, 10, 4)}${p.gpu ? ` (${p.gpu})` : ''}${p.latencyMs != null ? ` · ${p.latencyMs}ms` : ''}`;
           return `<option value="${esc(p.walletAddress || '')}">${esc(label)}</option>`;
         })
       ];
       peerSelect.innerHTML = opts.join('');
-      if (prevVal && onlinePeers.some((p) => p.walletAddress === prevVal)) {
+      if (prevVal && effectivePeers.some((p) => p.walletAddress === prevVal)) {
         peerSelect.value = prevVal;
       }
     }
 
     if (modelsDatalist) {
       const modelSet = new Set();
-      onlinePeers.forEach((p) => {
+      effectivePeers.forEach((p) => {
         (Array.isArray(p.models) ? p.models : []).forEach((m) => {
           if (m) modelSet.add(String(m));
         });
@@ -1007,23 +1075,33 @@
 
     // Dispatch guard check
     const blockReasons = [];
-    if (!eligible) blockReasons.push('máy chưa đạt chuẩn bản TunLink chính thống mới nhất');
-    if (!joined) blockReasons.push('bạn chưa bấm Tham gia Liên minh Swarm');
-    if (locked) blockReasons.push('đã hết 10M TLT miễn phí (cần chia sẻ Local AI để mở khóa)');
-    if (onlinePeers.length === 0) blockReasons.push('chưa có Peer Liên minh nào đang online');
+    if (isPrivateGroupDispatch) {
+      if (effectivePeers.length === 0) blockReasons.push(`chưa có thành viên nào trong nhóm "${activeSelectedGroup.name}" đang online`);
+    } else {
+      if (!eligible) blockReasons.push('máy chưa đạt chuẩn bản TunLink chính thống mới nhất');
+      if (!joined) blockReasons.push('bạn chưa bấm Tham gia Liên minh Swarm (hoặc hãy chọn một Nhóm Bạn Riêng 0 Token ở trên)');
+      if (locked) blockReasons.push('đã hết 10M TLT miễn phí (cần chia sẻ Local AI để mở khóa)');
+      if (onlinePeers.length === 0) blockReasons.push('chưa có Peer Liên minh nào đang online');
+    }
 
     const blocked = blockReasons.length > 0;
     if (guardHint) {
       guardHint.className = `ally-dispatch-hint ${blocked ? 'is-blocked' : ''}`;
       guardHint.textContent = blocked
         ? `⚠️ Tạm khóa gửi việc vì: ${blockReasons.join('; ')}.`
-        : '✅ Sẵn sàng gửi việc — TLT sẽ được giữ tạm trong Escrow và chỉ thanh toán khi có kết quả xác thực chữ ký kép.';
+        : isPrivateGroupDispatch
+          ? `✅ Sẵn sàng gửi miễn phí (0 Token) vào nhóm "${activeSelectedGroup.name}" • 🛡️ Tự ẩn API Key/Mật khẩu & ghi Nhật ký Nhận/Gửi.`
+          : '✅ Sẵn sàng gửi việc — TLT sẽ được giữ tạm trong Escrow và chỉ thanh toán khi có kết quả xác thực chữ ký kép.';
     }
 
     if (submitBtn) {
       submitBtn.disabled = blocked || isBusy('dispatch');
-      submitBtn.title = blocked ? `Chưa thể gửi việc: ${blockReasons.join('; ')}` : 'Gửi tác vụ AI lên mạng Liên minh Swarm';
-      submitBtn.textContent = isBusy('dispatch') ? '⏳ Đang gửi & chờ xử lý...' : '⚡ Gửi việc lên Liên minh Swarm';
+      submitBtn.title = blocked ? `Chưa thể gửi việc: ${blockReasons.join('; ')}` : 'Gửi tác vụ AI';
+      submitBtn.textContent = isBusy('dispatch')
+        ? '⏳ Đang gửi & chờ xử lý...'
+        : isPrivateGroupDispatch
+          ? `⚡ Gửi vào Nhóm "${activeSelectedGroup.name}" (0 TLT)`
+          : '⚡ Gửi việc lên Liên minh Swarm';
     }
 
     // Render Recent Jobs
@@ -1043,7 +1121,8 @@
     jobsListEl.innerHTML = jobs.slice(0, 20).map((job, idx) => {
       const jobId = String(job.id || job.jobId || `job-${idx}`);
       const dirRaw = String(job.direction || job.role || '').toLowerCase();
-      const isIncoming = dirRaw === 'incoming' || dirRaw === 'inbound' || dirRaw === 'provider';
+      const isIncoming = dirRaw === 'incoming' || dirRaw === 'inbound' || dirRaw === 'provider' || dirRaw === 'provided';
+      const isGroupFree = job.billingMode === 'group-free' || Boolean(job.groupId);
       const statusRaw = String(job.status || 'completed').toLowerCase();
       const running = isJobRunning(job);
       const failed = ['failed', 'error', 'rejected', 'cancelled', 'timeout'].includes(statusRaw);
@@ -1337,12 +1416,129 @@
     `;
   }
 
+  function renderPrivateGroups() {
+    const listEl = $('ally-groups-list');
+    const headBadges = $('ally-groups-head-badges');
+    if (!listEl) return;
+
+    const groups = Array.isArray(state.status?.privateGroups) ? state.status.privateGroups : [];
+    const activeCount = groups.filter((g) => g && g.active).length;
+    const totalOnline = groups.filter((g) => g && g.active).reduce((s, g) => s + num(g.onlineMembers, 0), 0);
+
+    if (headBadges) {
+      headBadges.innerHTML = `
+        <span class="pill ${activeCount > 0 ? 'pill-ok' : 'pill-off'}">👥 ${activeCount} Nhóm đang tham gia</span>
+        <span class="pill pill-blue">🖥️ ${totalOnline} Bạn bè Online</span>
+        <span class="pill pill-ok">🎁 0 TLT Miễn phí</span>
+      `;
+    }
+
+    if (groups.length === 0) {
+      listEl.innerHTML = `<div class="ally-empty">Chưa có mạng lưới nhóm bạn riêng nào. Hãy tạo nhóm ở khung bên trái để lấy Mã mời gửi bạn bè, hoặc dán Mã mời của bạn bè vào khung bên phải!</div>`;
+      return;
+    }
+
+    listEl.innerHTML = groups.map((g) => {
+      const members = Array.isArray(g.members) ? g.members : [];
+      const logs = Array.isArray(g.logs) ? g.logs : [];
+      const totals = g.totals || { sentJobs: 0, sentTokens: 0, receivedJobs: 0, receivedTokens: 0 };
+
+      const membersHtml = members.length === 0
+        ? `<div class="ally-small">Chưa có thành viên nào kết nối. Hãy bấm <strong>📋 Copy Mã Mời</strong> gửi cho bạn bè!</div>`
+        : `
+          <div class="ally-group-members-table">
+            ${members.map((m) => `
+              <div class="ally-group-member-row ${m.blocked ? 'is-blocked' : ''}">
+                <div class="ally-group-member-info">
+                  <span class="ally-status-dot ${m.online && !m.blocked ? 'online' : 'offline'}"></span>
+                  <strong>${esc(m.nodeName || shortHash(m.walletAddress, 10, 4))}</strong>
+                  <span class="ally-small">(${esc(m.gpu || 'CPU')}${m.vramGb ? ` · ${m.vramGb}GB` : ''})</span>
+                  ${m.blocked ? `<span class="pill pill-err">🚫 Đã chặn</span>` : ''}
+                </div>
+                <div class="ally-group-member-stats">
+                  <span class="pill pill-blue" title="Số việc bạn nhờ máy này xử lý">📤 Mình nhờ: ${num(m.sentToPeerJobs, 0)} việc (~${fmtCompact(m.sentToPeerTokens)} tok)</span>
+                  <span class="pill pill-ok" title="Số việc máy bạn đã chạy giúp người này">📥 Mình giúp: ${num(m.providedToPeerJobs, 0)} việc (~${fmtCompact(m.providedToPeerTokens)} tok)</span>
+                  <button type="button" class="btn btn-xs ${m.blocked ? 'btn-secondary' : 'btn-danger-xs'}"
+                    data-action="group-toggle-block"
+                    data-group-id="${esc(g.groupId)}"
+                    data-wallet="${esc(m.walletAddress)}"
+                    data-blocked="${m.blocked ? '0' : '1'}">
+                    ${m.blocked ? '🔓 Mở chặn' : '🚫 Chặn'}
+                  </button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `;
+
+      const logsHtml = logs.length === 0
+        ? `<div class="ally-small">Chưa có lượt Nhận/Gửi nào trong nhóm này.</div>`
+        : `
+          <div class="ally-group-logs-list">
+            ${logs.slice(0, 20).map((lg) => {
+              const isSent = lg.direction === 'sent';
+              return `
+                <div class="ally-group-log-row">
+                  <span class="pill ${isSent ? 'pill-blue' : 'pill-ok'}">${isSent ? '📤 Gửi nhờ' : '📥 Nhận giúp'}</span>
+                  <strong>${esc(lg.peerName || shortHash(lg.peerAddress, 10, 4))}</strong>
+                  <span class="ally-small">${esc(lg.modelName || lg.engineType || 'local-ai')}</span>
+                  <span class="ally-small">~${fmtInt(lg.estimatedTokens || 0)} tok • <strong>0 TLT</strong></span>
+                  ${lg.projectName ? `<span class="tag tag-blue">📁 ${esc(lg.projectName)}</span>` : ''}
+                  ${lg.redactedCount > 0 ? `<span class="tag tag-green">🛡️ Ẩn ${lg.redactedCount} bí mật</span>` : ''}
+                  <span class="ally-small" style="margin-left:auto;">${esc(fmtTime(lg.timestamp))}</span>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+
+      return `
+        <div class="ally-group-card ${g.active ? '' : 'is-left'}">
+          <div class="ally-group-head">
+            <div>
+              <div class="btn-group" style="margin-bottom:4px;">
+                <strong>👥 ${esc(g.name)}</strong>
+                <span class="pill ${g.active ? 'pill-ok' : 'pill-off'}">${g.active ? '🟢 Đang tham gia • 0 Token' : '⚪ Đã rút khỏi nhóm'}</span>
+                <span class="pill pill-blue">🖥️ ${num(g.onlineMembers, 0)}/${num(g.memberCount, 0)} Online</span>
+              </div>
+              ${g.description ? `<div class="ally-small">${esc(g.description)}</div>` : ''}
+              <div class="ally-small" style="margin-top:4px;">
+                Tổng Nhận/Gửi của bạn trong nhóm:
+                <strong>📤 Nhờ bạn: ${num(totals.sentJobs, 0)} việc (~${fmtCompact(totals.sentTokens)} tok)</strong> •
+                <strong>📥 Giúp bạn: ${num(totals.receivedJobs, 0)} việc (~${fmtCompact(totals.receivedTokens)} tok)</strong>
+              </div>
+            </div>
+            <div class="btn-group">
+              ${g.active && g.inviteCode ? `<button type="button" class="btn btn-xs btn-secondary" data-action="copy-text" data-copy="${esc(g.inviteCode)}" data-copy-msg="📋 Đã copy Mã Mời nhóm ${esc(g.name)}!">📋 Copy Mã Mời</button>` : ''}
+              ${g.active ? `<button type="button" class="btn btn-xs btn-ghost" data-action="group-sync" data-group-id="${esc(g.groupId)}">🔄 Đồng bộ</button>` : ''}
+              ${g.active ? `<button type="button" class="btn btn-xs btn-primary" data-action="group-use-dispatch" data-group-id="${esc(g.groupId)}">⚡ Gửi việc (0 TLT)</button>` : ''}
+              ${g.active
+                ? `<button type="button" class="btn btn-danger-xs" data-action="group-leave" data-group-id="${esc(g.groupId)}" data-group-name="${esc(g.name)}">🚪 Rời nhóm</button>`
+                : `<button type="button" class="btn btn-danger-xs" data-action="group-delete" data-group-id="${esc(g.groupId)}">🗑️ Xóa hẳn</button>`}
+            </div>
+          </div>
+
+          <div class="ally-group-section">
+            <div class="ally-small" style="font-weight:700;margin-bottom:6px;">Thành viên &amp; Cán cân Nhận / Gửi:</div>
+            ${membersHtml}
+          </div>
+
+          <details class="ally-group-logs-details">
+            <summary>📜 Nhật ký chi tiết Nhận / Gửi (${logs.length} lượt gần nhất — 0 Token)</summary>
+            ${logsHtml}
+          </details>
+        </div>
+      `;
+    }).join('');
+  }
+
   function renderAll(forcePolicy = false) {
     if (!ensureShell()) return;
     renderHero();
     renderAttestation();
     renderWallet();
     renderPolicy(forcePolicy);
+    renderPrivateGroups();
     renderDispatchDynamic();
     renderPeers();
     renderChain();
@@ -1629,12 +1825,14 @@
       return;
     }
 
+    const groupId = String($('ally-dispatch-network')?.value || '').trim();
     const body = {
       prompt,
       taskType,
       mode,
-      maxTokenBudget
+      maxTokenBudget: groupId ? 0 : maxTokenBudget
     };
+    if (groupId) body.groupId = groupId;
     if (systemPrompt) body.systemPrompt = systemPrompt;
     if (preferredModel) body.preferredModel = preferredModel;
     if (mode === 'single') body.targetPeerAddress = targetPeerAddress;
@@ -1661,6 +1859,116 @@
       setBusy('dispatch', false);
       renderAll(false);
       scheduleNextPoll();
+    }
+  }
+
+  async function handleCreateGroup() {
+    const nameEl = $('ally-group-name-input');
+    const descEl = $('ally-group-desc-input');
+    const name = String(nameEl?.value || '').trim();
+    const description = String(descEl?.value || '').trim();
+    if (!name) {
+      toast('⚠️ Vui lòng nhập tên Nhóm Bạn Riêng.');
+      nameEl?.focus();
+      return;
+    }
+    try {
+      const res = await apiJson('/api/alliance/groups/create', {
+        method: 'POST',
+        body: JSON.stringify({ name, description })
+      });
+      if (nameEl) nameEl.value = '';
+      if (descEl) descEl.value = '';
+      if (res.inviteCode) {
+        copyToClipboard(res.inviteCode, `✅ Đã tạo nhóm "${name}" (0 Token) & copy sẵn Mã Mời vào Clipboard!`);
+      } else {
+        toast(`✅ Đã tạo nhóm "${name}" (0 Token)!`);
+      }
+      await refreshStatus({ silent: true, withChain: false });
+    } catch (err) {
+      toast(`❌ Không tạo được nhóm: ${err.message}`);
+    }
+  }
+
+  async function handleJoinGroup() {
+    const invEl = $('ally-group-invite-input');
+    const inviteCode = String(invEl?.value || '').trim();
+    if (!inviteCode) {
+      toast('⚠️ Vui lòng dán Mã mời tla-group://... của bạn bè.');
+      invEl?.focus();
+      return;
+    }
+    try {
+      const res = await apiJson('/api/alliance/groups/join', {
+        method: 'POST',
+        body: JSON.stringify({ inviteCode })
+      });
+      if (invEl) invEl.value = '';
+      toast(res.syncWarning
+        ? `✅ Đã lưu nhóm "${res.group?.name || ''}" (lưu ý kết nối: ${res.syncWarning})`
+        : `🤝 Đã tham gia nhóm "${res.group?.name || ''}" (0 Token)!`);
+      await refreshStatus({ silent: true, withChain: false });
+    } catch (err) {
+      toast(`❌ Tham gia nhóm thất bại: ${err.message}`);
+    }
+  }
+
+  async function handleSyncGroup(groupId) {
+    if (!groupId) return;
+    try {
+      const res = await apiJson('/api/alliance/groups/sync', {
+        method: 'POST',
+        body: JSON.stringify({ groupId })
+      });
+      toast(`🔄 Đã đồng bộ nhóm — ${num(res.syncedMembers, 0)} thành viên đang online!`);
+      await refreshStatus({ silent: true, withChain: false });
+    } catch (err) {
+      toast(`❌ Lỗi đồng bộ nhóm: ${err.message}`);
+    }
+  }
+
+  async function handleLeaveGroup(groupId, groupName) {
+    if (!groupId) return;
+    if (!window.confirm(`Bạn chắc chắn muốn RÚT KHỎI nhóm "${groupName || groupId}"?\nMáy bạn sẽ ngừng nhận/gửi việc trong nhóm này ngay lập tức (nhật ký Nhận/Gửi vẫn được giữ lại để đối chiếu).`)) {
+      return;
+    }
+    try {
+      await apiJson('/api/alliance/groups/leave', {
+        method: 'POST',
+        body: JSON.stringify({ groupId })
+      });
+      toast(`🚪 Đã rút khỏi nhóm "${groupName || groupId}".`);
+      await refreshStatus({ silent: true, withChain: false });
+    } catch (err) {
+      toast(`❌ Không rời được nhóm: ${err.message}`);
+    }
+  }
+
+  async function handleDeleteGroup(groupId) {
+    if (!groupId) return;
+    try {
+      await apiJson('/api/alliance/groups/delete', {
+        method: 'POST',
+        body: JSON.stringify({ groupId })
+      });
+      toast('🗑️ Đã xóa nhóm khỏi danh sách.');
+      await refreshStatus({ silent: true, withChain: false });
+    } catch (err) {
+      toast(`❌ Lỗi xóa nhóm: ${err.message}`);
+    }
+  }
+
+  async function handleToggleBlockGroupMember(groupId, walletAddress, blocked) {
+    if (!groupId || !walletAddress) return;
+    try {
+      await apiJson('/api/alliance/groups/member-block', {
+        method: 'POST',
+        body: JSON.stringify({ groupId, walletAddress, blocked })
+      });
+      toast(blocked ? '🚫 Đã chặn thành viên này trong nhóm.' : '🔓 Đã mở chặn thành viên này.');
+      await refreshStatus({ silent: true, withChain: false });
+    } catch (err) {
+      toast(`❌ Lỗi cập nhật thành viên: ${err.message}`);
     }
   }
 
@@ -1786,6 +2094,21 @@
         handleRemovePeer(btn.dataset.wallet || '', btn.dataset.url || '');
       } else if (action === 'verify-chain') {
         handleVerifyChain();
+      } else if (action === 'group-sync') {
+        handleSyncGroup(btn.dataset.groupId || '');
+      } else if (action === 'group-leave') {
+        handleLeaveGroup(btn.dataset.groupId || '', btn.dataset.groupName || '');
+      } else if (action === 'group-delete') {
+        handleDeleteGroup(btn.dataset.groupId || '');
+      } else if (action === 'group-toggle-block') {
+        handleToggleBlockGroupMember(btn.dataset.groupId || '', btn.dataset.wallet || '', btn.dataset.blocked === '1');
+      } else if (action === 'group-use-dispatch') {
+        const sel = $('ally-dispatch-network');
+        if (sel) {
+          sel.value = btn.dataset.groupId || '';
+          renderDispatchDynamic();
+          $('ally-sec-dispatch')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
       } else if (action === 'switch-chain-tab') {
         const nextTab = btn.dataset.tab === 'txs' ? 'txs' : 'blocks';
         if (state.chainTab !== nextTab) {
@@ -1807,6 +2130,10 @@
 
       if (target.id === 'ally-dispatch-mode') {
         updateDispatchModeVisibility();
+        return;
+      }
+      if (target.id === 'ally-dispatch-network') {
+        renderDispatchDynamic();
         return;
       }
 
@@ -1870,6 +2197,12 @@
       } else if (form.id === 'ally-peer-add-form') {
         e.preventDefault();
         handleAddPeer($('ally-peer-url-input')?.value || '');
+      } else if (form.id === 'ally-group-create-form') {
+        e.preventDefault();
+        handleCreateGroup();
+      } else if (form.id === 'ally-group-join-form') {
+        e.preventDefault();
+        handleJoinGroup();
       }
     });
 
