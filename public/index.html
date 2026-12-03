@@ -20,7 +20,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.2.19</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.2.20</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
       </div>
@@ -89,7 +89,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.2.19</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.2.20</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -1155,30 +1155,40 @@
                 <span id="aipool-api-pill" class="pill pill-idle">0 API sẵn sàng</span>
               </div>
               <p class="muted small-text">
-                Nhập API Key (OpenAI, Claude, Gemini, OpenRouter, Groq, DeepSeek hoặc Custom) <strong>mã hóa AES-256-GCM tại máy</strong> (chặn tuyệt đối đẩy lên GitHub). Mọi máy tính yếu hoặc điện thoại trong mạng TunLink đều có thể dùng chung mà không tốn tài nguyên máy!
+                Nhập API Key hoặc Access Token (OpenAI, Claude, Gemini, <strong>xAI Grok, Kimi/Kiwi, Qwen, Zhipu GLM, DeepSeek, Groq, OpenRouter, Mistral, Perplexity, Hugging Face</strong> hoặc Custom Token) <strong>mã hóa AES-256-GCM tại máy</strong> (chặn tuyệt đối đẩy lên GitHub). Mọi máy tính yếu hoặc điện thoại trong mạng TunLink đều có thể dùng chung!
               </p>
 
               <form id="aipool-provider-form" class="task-form mt-12">
                 <div class="form-row">
                   <label>
-                    <span>Nhà cung cấp</span>
+                    <span>Kênh API / Token</span>
                     <select id="ap-provider-type">
                       <option value="openai">OpenAI (GPT-4o / 4.1 / o3)</option>
                       <option value="anthropic">Anthropic Claude API</option>
                       <option value="gemini">Google Gemini API</option>
+                      <option value="grok">⚡ xAI Grok API (Token)</option>
+                      <option value="kimi">🌙 Kimi / Kiwi (Moonshot AI Token)</option>
+                      <option value="deepseek">DeepSeek API</option>
                       <option value="openrouter">OpenRouter (Nhiều model / Free)</option>
                       <option value="groq">Groq (Siêu nhanh / Miễn phí)</option>
-                      <option value="deepseek">DeepSeek API</option>
-                      <option value="custom">Custom OpenAI-Compatible</option>
+                      <option value="qwen">🟣 Qwen / DashScope (Alibaba Token)</option>
+                      <option value="zhipu">🧠 Zhipu GLM (BigModel Token)</option>
+                      <option value="cerebras">⚡ Cerebras (Siêu tốc / Token)</option>
+                      <option value="fireworks">🔥 Fireworks AI (Token)</option>
+                      <option value="together">🤝 Together AI (Token)</option>
+                      <option value="mistral">🌊 Mistral AI (Token)</option>
+                      <option value="perplexity">🔍 Perplexity Sonar (Token)</option>
+                      <option value="huggingface">🤗 Hugging Face Inference (HF Token)</option>
+                      <option value="custom">⚙️ Custom OpenAI-Compatible API / Token</option>
                     </select>
                   </label>
                   <label>
                     <span>Tên gợi nhớ</span>
-                    <input id="ap-provider-name" type="text" placeholder="VD: Gemini Free Key #1" required />
+                    <input id="ap-provider-name" type="text" placeholder="VD: Grok Token #1 / Kimi K2 / Gemini Free" required />
                   </label>
                   <label>
                     <span>Model mặc định</span>
-                    <input id="ap-provider-model" type="text" placeholder="vd: gpt-4o-mini / gemini-2.5-flash" required />
+                    <input id="ap-provider-model" type="text" placeholder="vd: grok-3-mini / kimi-k2-0711-preview" required />
                   </label>
                 </div>
                 <div class="form-row">
@@ -1187,8 +1197,8 @@
                     <input id="ap-provider-baseurl" type="text" placeholder="https://api.openai.com/v1" required />
                   </label>
                   <label>
-                    <span>API Key (Mã hóa AES-256 cục bộ)</span>
-                    <input id="ap-provider-key" type="password" placeholder="sk-... / AIza... / gsk_..." required />
+                    <span>API Key / Access Token (Mã hóa AES-256 cục bộ)</span>
+                    <input id="ap-provider-key" type="password" placeholder="sk-... / xai-... / AIza... / hf_... / Bearer Token" required />
                   </label>
                   <label>
                     <span>Độ ưu tiên (1 = cao nhất)</span>
@@ -1274,12 +1284,12 @@
                     </select>
                   </label>
                   <label>
-                    <span>Tên tài khoản gợi nhớ</span>
-                    <input id="ap-acc-label" type="text" placeholder="VD: Gmail Chính #1 / Claude TK #2" required />
+                    <span>📧 Email tài khoản (Tên hiển thị chính)</span>
+                    <input id="ap-acc-email" type="email" placeholder="tenban@gmail.com" required />
                   </label>
                   <label>
-                    <span>ID / Email Gmail</span>
-                    <input id="ap-acc-email" type="text" placeholder="tenban@gmail.com" />
+                    <span>Ghi chú thêm (tuỳ chọn)</span>
+                    <input id="ap-acc-label" type="text" placeholder="VD: Gói Pro / Dự phòng (bỏ trống tự dùng Email)" />
                   </label>
                 </div>
                 <div class="form-row">

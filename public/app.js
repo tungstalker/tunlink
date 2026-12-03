@@ -3507,9 +3507,19 @@ const AP_PROVIDER_DEFAULTS = {
   openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   anthropic: { baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-20250514' },
   gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
+  grok: { baseUrl: 'https://api.x.ai/v1', model: 'grok-3-mini' },
+  kimi: { baseUrl: 'https://api.moonshot.ai/v1', model: 'kimi-k2-0711-preview' },
+  deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
   openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'google/gemini-2.5-flash:free' },
   groq: { baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
-  deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  qwen: { baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
+  zhipu: { baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-plus' },
+  cerebras: { baseUrl: 'https://api.cerebras.ai/v1', model: 'llama-3.3-70b' },
+  fireworks: { baseUrl: 'https://api.fireworks.ai/inference/v1', model: 'accounts/fireworks/models/deepseek-v3' },
+  together: { baseUrl: 'https://api.together.xyz/v1', model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo' },
+  mistral: { baseUrl: 'https://api.mistral.ai/v1', model: 'mistral-large-latest' },
+  perplexity: { baseUrl: 'https://api.perplexity.ai', model: 'sonar-pro' },
+  huggingface: { baseUrl: 'https://router.huggingface.co/v1', model: 'Qwen/Qwen2.5-72B-Instruct' },
   custom: { baseUrl: '', model: '' }
 };
 
@@ -3622,30 +3632,43 @@ function renderAiPool() {
           ? `<div class="risk-inline-warn ${a.risk.level === 'medium' ? 'medium' : ''}">⚠️ ${escapeHtml(a.risk.reasons?.[0] || a.risk.title)}</div>`
           : '';
         const engLabel = a.engine === 'all' ? '🌐 Đa CLI' : a.engine;
+        const displayEmail = a.accountEmail || a.label || 'Chưa có Email';
+        const extraNote = a.note && a.note !== displayEmail ? a.note : '';
         const linkedDrive = (meshData?.cloudHub?.drives || []).find(
           (d) => (d.linkedAccountId && d.linkedAccountId === a.id) || (d.email && a.accountEmail && d.email.toLowerCase() === a.accountEmail.toLowerCase())
         );
+        const integItems = Array.isArray(a.lastIntegrationCheck?.items) ? a.lastIntegrationCheck.items : [];
+        const integStrip = integItems.length > 0
+          ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:5px;">${integItems.map((it) => {
+              const cls = it.status === 'ok' ? 'pill-ok' : (it.status === 'info' ? 'pill-blue' : 'pill-busy');
+              const ic = it.status === 'ok' ? '✅' : (it.status === 'info' ? 'ℹ️' : '⚠️');
+              return `<span class="pill ${cls}" title="${escapeHtml(it.detail || '')}">${ic} ${escapeHtml(it.name)}</span>`;
+            }).join('')}</div>`
+          : '';
         return `
           <div class="file-item ap-item draggable-card" draggable="true" data-drag-kind="cliAccounts" data-drag-id="${escapeHtml(a.id)}">
             <div style="min-width:0;">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span class="drag-grip" title="Kéo thả để đổi thứ tự ưu tiên">⋮⋮</span>
                 <span class="cli-drag-rank">#${idx + 1}</span>
-                <strong>${escapeHtml(a.label)}</strong>
+                <strong>📧 ${escapeHtml(displayEmail)}</strong>
+                ${extraNote ? `<span class="tag">${escapeHtml(extraNote)}</span>` : ''}
                 <span class="pill pill-blue">${escapeHtml(engLabel)}</span>
                 ${stBadge}
                 ${renderRiskBadge(a.risk)}
-                ${a.hasPassword ? '<span class="pill pill-idle" title="Mật khẩu Gmail đã mã hóa AES-256 cục bộ">🔐 Đã lưu Pass</span>' : ''}
+                ${a.hasPassword ? '<span class="pill pill-idle" title="Mật khẩu đã mã hóa AES-256 cục bộ">🔐 Đã lưu Pass</span>' : ''}
                 ${a.hasTwoFa ? '<span class="pill pill-idle">🛡️ 2FA</span>' : ''}
                 ${linkedDrive ? '<span class="pill pill-ok" title="Tài khoản này đã kết nối Google Drive trong Cloud Hub">🟢 Đã gắn Drive</span>' : ''}
               </div>
-              <div class="proj-path">${a.accountEmail ? `📧 ${escapeHtml(a.accountEmail)} • ` : ''}${a.hasApiKey ? `Key: <code>${escapeHtml(a.keyPreview)}</code>` : `Profile riêng: <code>${escapeHtml(a.profileDir)}</code>`} • ${a.stats?.runs || 0} lượt (${a.stats?.rateLimits || 0} lần hết quota)</div>
+              <div class="proj-path">${a.hasApiKey ? `Token/Key: <code>${escapeHtml(a.keyPreview)}</code>` : `Profile riêng: <code>${escapeHtml(a.profileDir)}</code>`} • ${a.stats?.runs || 0} lượt (${a.stats?.rateLimits || 0} lần hết quota)</div>
+              ${integStrip}
               ${riskWarn}
               ${a.stats?.lastError ? `<div class="small-text" style="color:#f87171;">⚠️ ${escapeHtml(a.stats.lastError)}</div>` : ''}
             </div>
             <div class="btn-group">
               ${a.accountEmail ? `<button type="button" class="btn btn-xs btn-accent" onclick="openCloudLinkForGmail('${escapeHtml(a.id)}', '${escapeHtml(a.accountEmail)}')">☁️ Drive &amp; Kênh</button>` : ''}
-              <button type="button" class="btn btn-xs btn-primary" onclick="loginCliAccount('${escapeHtml(a.id)}')">⚙️ Tự Setup &amp; Login</button>
+              <button type="button" class="btn btn-xs btn-primary" onclick="loginCliAccount('${escapeHtml(a.id)}')" title="Mở Setup/Login và tự Test với CLI, Google Drive, GitHub">⚙️ Tự Setup &amp; Login</button>
+              <button type="button" class="btn btn-xs btn-secondary" onclick="changeCliAccountPassword('${escapeHtml(a.id)}', '${escapeHtml(displayEmail)}')">🔑 Đổi mật khẩu</button>
               <button type="button" class="btn btn-xs btn-ghost" onclick="toggleCliAccount('${escapeHtml(a.id)}', ${!a.enabled})">${a.enabled ? '⏸ Tạm ngưng' : '▶ Bật lại'}</button>
               <button type="button" class="btn btn-danger-xs" onclick="deleteCliAccount('${escapeHtml(a.id)}')">Xoá</button>
             </div>
@@ -3944,10 +3967,14 @@ document.getElementById('btn-ap-reset-cooldown')?.addEventListener('click', asyn
 
 document.getElementById('aipool-account-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
+  const emailVal = document.getElementById('ap-acc-email').value.trim();
+  const noteVal = document.getElementById('ap-acc-label').value.trim();
+  if (!emailVal) return showToast('⚠️ Vui lòng nhập Email tài khoản.');
   const body = {
     engine: document.getElementById('ap-acc-engine').value,
-    label: document.getElementById('ap-acc-label').value.trim(),
-    accountEmail: document.getElementById('ap-acc-email').value.trim(),
+    accountEmail: emailVal,
+    label: emailVal,
+    note: noteVal,
     accountPassword: document.getElementById('ap-acc-password').value,
     twoFaNote: document.getElementById('ap-acc-twofa').value.trim(),
     apiKey: document.getElementById('ap-acc-apikey').value.trim()
@@ -3964,26 +3991,46 @@ document.getElementById('aipool-account-form')?.addEventListener('submit', async
   document.getElementById('ap-acc-password').value = '';
   document.getElementById('ap-acc-twofa').value = '';
   document.getElementById('ap-acc-apikey').value = '';
-  showToast(`✅ Đã thêm tài khoản "${data.account?.label}" (${data.account?.risk?.badge || 'OK'})!`);
+  showToast(`✅ Đã thêm tài khoản "${data.account?.accountEmail || data.account?.label}" (${data.account?.risk?.badge || 'OK'})!`);
   fetchMesh();
   if (data.account?.risk && data.account.risk.level !== 'low') {
     openRiskWarningModal({
       kind: 'account',
       id: data.account.id,
-      name: data.account.label,
+      name: data.account.accountEmail || data.account.label,
       risk: data.account.risk
     });
   }
 });
 
 window.loginCliAccount = async (id) => {
+  showToast('⚙️ Đang chạy Tự Setup, Login & Test ứng dụng đi kèm (CLI, Google Drive, GitHub)...');
   const res = await fetch(`/api/ai-pool/accounts/${encodeURIComponent(id)}/login`, { method: 'POST' });
   const data = await res.json();
   if (res.ok) {
-    showToast(`🔑 Đã mở cửa sổ đăng nhập riêng cho "${data.label}" (${data.engine}) trên máy chủ!`);
+    const checkMsg = data.integrationCheck?.summary ? ` • ${data.integrationCheck.summary}` : '';
+    showToast(`✅ Đã mở Setup/Login cho ${data.accountEmail || data.label}${checkMsg}`);
+    fetchMesh();
   } else {
     showToast(`❌ ${data.error || 'Không mở được cửa sổ đăng nhập'}`);
   }
+};
+
+window.changeCliAccountPassword = async (id, emailLabel) => {
+  const nextPw = prompt(`🔑 Nhập mật khẩu mới cho tài khoản "${emailLabel}" (sẽ được mã hóa AES-256-GCM tại máy):`);
+  if (nextPw === null) return;
+  if (nextPw.trim().length < 3) {
+    return showToast('⚠️ Mật khẩu mới phải có ít nhất 3 ký tự.');
+  }
+  const res = await fetch(`/api/ai-pool/accounts/${encodeURIComponent(id)}/password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ newPassword: nextPw.trim() })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi đổi mật khẩu'}`);
+  showToast(`✅ Đã đổi mật khẩu (mã hóa AES-256) cho ${emailLabel}!`);
+  fetchMesh();
 };
 
 window.toggleCliAccount = async (id, enabled) => {
