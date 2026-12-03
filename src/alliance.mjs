@@ -1297,22 +1297,29 @@ export class SwarmAllianceManager {
     };
   }
 
-  // PROVIDER SIDE: Execute an incoming Alliance AI compute job from a verified remote peer
+  // PROVIDER SIDE: Execute an incoming Alliance AI compute job (supports both Public Token Alliance & Private Friend Group Zero-Token!)
   async handleP2pExecute(body) {
-    if (!this.state.joined) {
-      return { status: 403, body: { ok: false, code: 'ALLIANCE_NOT_JOINED', error: 'Node này hiện không tham gia Liên minh Swarm.' } };
-    }
-    const myAtt = await this.attestation.verify({ force: false });
-    if (!myAtt.eligible) {
-      return {
-        status: 403,
-        body: { ok: false, code: 'LOCAL_NOT_ELIGIBLE', error: 'Node cung cấp chưa đạt chuẩn TunLink chính thống mới nhất.' }
-      };
-    }
-
-    const { jobRequest, prompt, systemPrompt = '', requesterChain = null } = body || {};
+    const { jobRequest, prompt, systemPrompt = '', requesterChain = null, groupId = '', groupProof = '' } = body || {};
     if (!jobRequest || typeof jobRequest !== 'object' || !prompt || !String(prompt).trim()) {
       return { status: 400, body: { ok: false, code: 'INVALID_JOB_REQUEST', error: 'Thiếu yêu cầu công việc hoặc prompt.' } };
+    }
+
+    const reqGroupId = String(groupId || jobRequest.groupId || '').trim();
+    const isPrivateGroup = Boolean(reqGroupId);
+    let activeGroup = null;
+
+    if (isPrivateGroup) {
+      activeGroup = this.state.privateGroups?.[reqGroupId] || null;
+      if (!activeGroup) {
+        return { status: 403, body: { ok: false, code: 'GROUP_NOT_FOUND', error: 'Mạng lưới riêng này không tồn tại trên máy đích.' } };
+      }
+      if (!activeGroup.active) {
+        return { status: 403, body: { ok: false, code: 'GROUP_LEFT', error: 'Chủ máy đã rút khỏi nhóm bạn riêng này.' } };
+      }
+    } else {
+      if (!this.state.joined) {
+        return { status: 403, body: { ok: false, code: 'ALLIANCE_NOT_JOINED', error: 'Node này hiện không tham gia Liên minh Swarm.' } };
+      }
     }
 
     // 1. Verify Ed25519 signature of jobRequest
@@ -1342,52 +1349,81 @@ export class SwarmAllianceManager {
       return { status: 409, body: { ok: false, code: 'DUPLICATE_JOB_ID', error: 'Mã công việc (jobId) đã tồn tại hoặc đang chạy.' } };
     }
 
-    // 2. Verify Requester's Official & Latest TunLink Attestation (bound to the requester wallet)
-    const attCheck = this._verifyPeerAtt(reqPayload.attestation, myAtt, reqPayload.requesterAddress);
-    if (!attCheck.ok) {
-      return {
-        status: 403,
-        body: {
-          ok: false,
-          code: attCheck.code || 'PEER_ATTESTATION_FAILED',
-          error: `Chỉ hỗ trợ máy chạy TunLink chính thống mới nhất: ${attCheck.reason}`
-        }
-      };
-    }
+    let myAtt = null;
+    const budget = Math.floor(Number(reqPayload.maxTokenBudget || 0));
 
-    // 3. Reconcile requester's blockchain snapshot (strictly validated — tampered chains rejected!)
-    if (Array.isArray(requesterChain) && requesterChain.length > 0) {
-      const rec = this.blockchain.reconcileRemoteChain(requesterChain);
-      if (!rec.ok) {
+    if (isPrivateGroup) {
+      // Private Friend Group auth: constant-time HMAC-SHA256(inviteSecret) + member blocklist check — ZERO TOKEN BILLING!
+      const proofValid = verifyGroupProof(
+        activeGroup.inviteSecret,
+        {
+          groupId: reqGroupId,
+          walletAddress: reqPayload.requesterAddress,
+          refId: reqPayload.jobId,
+          timestamp: reqPayload.timestamp
+        },
+        groupProof
+      );
+      if (!proofValid) {
+        return { status: 403, body: { ok: false, code: 'INVALID_GROUP_PROOF', error: 'Mã xác thực nhóm bạn riêng không hợp lệ.' } };
+      }
+      const existingMember = activeGroup.members?.[reqPayload.requesterAddress];
+      if (existingMember?.blocked) {
+        return { status: 403, body: { ok: false, code: 'GROUP_MEMBER_BLOCKED', error: 'Thành viên này đã bị chủ máy chặn trong nhóm riêng.' } };
+      }
+    } else {
+      // Public Global Alliance: STRICT Official & Latest Attestation + Blockchain Balance & Give-to-Get!
+      myAtt = await this.attestation.verify({ force: false });
+      if (!myAtt.eligible) {
+        return {
+          status: 403,
+          body: { ok: false, code: 'LOCAL_NOT_ELIGIBLE', error: 'Node cung cấp chưa đạt chuẩn TunLink chính thống mới nhất.' }
+        };
+      }
+
+      const attCheck = this._verifyPeerAtt(reqPayload.attestation, myAtt, reqPayload.requesterAddress);
+      if (!attCheck.ok) {
         return {
           status: 403,
           body: {
             ok: false,
-            code: 'TAMPERED_REQUESTER_CHAIN',
-            error: `Từ chối vì chuỗi Blockchain của người gửi không hợp lệ / bị giả mạo: ${rec.reason || rec.error}`
+            code: attCheck.code || 'PEER_ATTESTATION_FAILED',
+            error: `Chỉ hỗ trợ máy chạy TunLink chính thống mới nhất: ${attCheck.reason}`
           }
         };
       }
-    }
 
-    // 4. Independent Provider-side Blockchain Balance & Give-to-Get verification!
-    const budget = Math.floor(Number(reqPayload.maxTokenBudget || 0));
-    if (budget < MIN_JOB_TOKENS) {
-      return {
-        status: 400,
-        body: { ok: false, code: 'BUDGET_TOO_LOW', error: `Ngân sách tối thiểu cho mỗi tác vụ là ${MIN_JOB_TOKENS} TLT.` }
-      };
-    }
-    const spendCheck = this.blockchain.canSpendTokens(reqPayload.requesterAddress, budget);
-    if (!spendCheck.allowed) {
-      return {
-        status: 402,
-        body: {
-          ok: false,
-          code: spendCheck.code || 'INSUFFICIENT_ALLIANCE_TOKENS',
-          error: spendCheck.reason || 'Số dư Token Blockchain không đủ hoặc đã hết quỹ miễn phí 10M mà chưa đóng góp.'
+      if (Array.isArray(requesterChain) && requesterChain.length > 0) {
+        const rec = this.blockchain.reconcileRemoteChain(requesterChain);
+        if (!rec.ok) {
+          return {
+            status: 403,
+            body: {
+              ok: false,
+              code: 'TAMPERED_REQUESTER_CHAIN',
+              error: `Từ chối vì chuỗi Blockchain của người gửi không hợp lệ / bị giả mạo: ${rec.reason || rec.error}`
+            }
+          };
         }
-      };
+      }
+
+      if (budget < MIN_JOB_TOKENS) {
+        return {
+          status: 400,
+          body: { ok: false, code: 'BUDGET_TOO_LOW', error: `Ngân sách tối thiểu cho mỗi tác vụ là ${MIN_JOB_TOKENS} TLT.` }
+        };
+      }
+      const spendCheck = this.blockchain.canSpendTokens(reqPayload.requesterAddress, budget);
+      if (!spendCheck.allowed) {
+        return {
+          status: 402,
+          body: {
+            ok: false,
+            code: spendCheck.code || 'INSUFFICIENT_ALLIANCE_TOKENS',
+            error: spendCheck.reason || 'Số dư Token Blockchain không đủ hoặc đã hết quỹ miễn phí 10M mà chưa đóng góp.'
+          }
+        };
+      }
     }
 
     // 5. Enforce Local Resource Sharing Policy (Paid CLI/API Cutoff + Thermal + Owner Priority + Sandbox)
@@ -1405,7 +1441,8 @@ export class SwarmAllianceManager {
       maxTokenBudget: budget,
       localResources,
       gpuTempC,
-      localBusy
+      localBusy,
+      isPrivateGroup
     });
     if (!policyCheck.allowed) {
       return {
@@ -1459,7 +1496,6 @@ export class SwarmAllianceManager {
         completionTokens = estimateTokens(output);
         if (aiRes?.model) usedModel = aiRes.model;
       } else {
-        // Opted-in CLI engine (only reachable if user explicitly unlocked blockAllPaidResources=false + allowPaidClis=true!)
         if (typeof this.runCliEngine !== 'function') {
           throw new Error(`CLI executor "${usedEngine}" không khả dụng.`);
         }
@@ -1472,16 +1508,17 @@ export class SwarmAllianceManager {
         completionTokens = estimateTokens(output);
       }
 
+      const estimatedTokens = Math.max(1, promptTokens + completionTokens);
       const rawCost = calculateComputeCost({
         promptTokens,
         completionTokens,
         engineType: usedEngine,
         modelName: usedModel
       });
-      const billedTokens = Math.max(MIN_JOB_TOKENS, Math.min(budget, rawCost));
+      const billedTokens = isPrivateGroup ? 0 : Math.max(MIN_JOB_TOKENS, Math.min(budget, rawCost));
       const requestHash = sha256Hex(canonicalJson(jobRequest));
       const resultHash = sha256Hex(output);
-      const signedProviderAtt = this.attestation.createSignedAttestation(this.blockchain.wallet, myAtt);
+      const signedProviderAtt = myAtt ? this.attestation.createSignedAttestation(this.blockchain.wallet, myAtt) : null;
 
       const jobResult = this.blockchain.createSignedJobResult({
         jobId: reqPayload.jobId,
@@ -1496,21 +1533,61 @@ export class SwarmAllianceManager {
         attestation: signedProviderAtt
       });
 
-      this.pendingProviderJobs.set(reqPayload.jobId, {
-        jobRequest,
-        jobResult,
-        startedAt,
-        durationMs: Date.now() - startedAt,
-        createdAt: Date.now()
-      });
+      const durationMs = Date.now() - startedAt;
+
+      if (isPrivateGroup && activeGroup) {
+        // Record transparent Receive/Help log inside the Private Friend Group (0 Token charged!)
+        this._recordGroupActivity(activeGroup, {
+          direction: 'received',
+          peerAddress: reqPayload.requesterAddress,
+          peerName: activeGroup.members?.[reqPayload.requesterAddress]?.nodeName || body.requesterName || reqPayload.requesterAddress.slice(0, 14),
+          engineType: usedEngine,
+          modelName: usedModel,
+          promptTokens,
+          completionTokens,
+          estimatedTokens,
+          billedTokens: 0,
+          durationMs
+        });
+        this.state.jobs.unshift({
+          id: reqPayload.jobId,
+          direction: 'provided',
+          billingMode: 'group-free',
+          groupId: activeGroup.groupId,
+          groupName: activeGroup.name,
+          status: 'settled',
+          peerAddress: reqPayload.requesterAddress,
+          peerName: activeGroup.members?.[reqPayload.requesterAddress]?.nodeName || body.requesterName || reqPayload.requesterAddress.slice(0, 14),
+          engineType: usedEngine,
+          modelName: usedModel,
+          promptTokens,
+          completionTokens,
+          billedTokens: 0,
+          txId: '',
+          durationMs,
+          createdAt: startedAt,
+          finishedAt: Date.now()
+        });
+        this._saveState();
+      } else {
+        this.pendingProviderJobs.set(reqPayload.jobId, {
+          jobRequest,
+          jobResult,
+          startedAt,
+          durationMs,
+          createdAt: Date.now()
+        });
+      }
 
       return {
         status: 200,
         body: {
           ok: true,
+          billingMode: isPrivateGroup ? 'group-free' : 'blockchain-token',
+          groupId: isPrivateGroup ? reqGroupId : '',
           output,
           jobResult,
-          durationMs: Date.now() - startedAt
+          durationMs
         }
       };
     } catch (err) {
