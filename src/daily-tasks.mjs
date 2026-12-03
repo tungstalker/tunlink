@@ -83,6 +83,12 @@ export function normalizeConditionList(raw) {
   return list.length > 0 ? list : ['machines_idle'];
 }
 
+export function normalizeNodeIdList(raw, legacySingleId = '') {
+  const arr = Array.isArray(raw) ? raw : [];
+  const merged = [...arr, ...(legacySingleId ? [legacySingleId] : [])];
+  return [...new Set(merged.map((x) => String(x || '').trim()).filter(Boolean))];
+}
+
 export function isWithinActiveWindow(task, now = new Date()) {
   const d = now instanceof Date ? now : new Date(now);
   const days = normalizeDaysOfWeek(task?.daysOfWeek);
@@ -124,6 +130,10 @@ export function buildDailyPrompt(task, context = {}) {
   const eventSource = context.event?.source || '';
   const eventTitle = context.event?.title || '';
   const eventDetail = context.event?.detail || context.triggerDetail || '';
+  const projectName = context.projectInfo?.name || task?.projectName || task?.projectId || '';
+  const projectPath = context.projectInfo?.path || task?.projectPath || '';
+  const hostNodeName = context.projectInfo?.hostNodeName || task?.hostNodeName || '';
+  const targetNodeName = context.targetNode?.nodeName || context.targetNode?.nodeId || '';
 
   let rendered = rawPrompt
     .replace(/\{\{\s*time\s*\}\}/gi, nowStr)
@@ -131,12 +141,27 @@ export function buildDailyPrompt(task, context = {}) {
     .replace(/\{\{\s*idle_nodes\s*\}\}/gi, idleNodesText)
     .replace(/\{\{\s*event_source\s*\}\}/gi, eventSource)
     .replace(/\{\{\s*event_title\s*\}\}/gi, eventTitle)
-    .replace(/\{\{\s*event_detail\s*\}\}/gi, eventDetail);
+    .replace(/\{\{\s*event_detail\s*\}\}/gi, eventDetail)
+    .replace(/\{\{\s*project_name\s*\}\}/gi, projectName)
+    .replace(/\{\{\s*project_path\s*\}\}/gi, projectPath)
+    .replace(/\{\{\s*target_node\s*\}\}/gi, targetNodeName);
 
   const ctxLines = [
     `[Daily Task Tự Động • "${task?.title || 'Nhiệm vụ hàng ngày'}" • ${nowStr}]`,
     `- Hoàn cảnh kích hoạt: ${triggerLabel}${context.triggerDetail ? ` — ${context.triggerDetail}` : ''}`
   ];
+
+  const isProjectScope = Boolean(task?.projectId);
+  if (isProjectScope) {
+    ctxLines.push(
+      `- Phạm vi thực thi: CHỈ DÀNH RIÊNG CHO DỰ ÁN "${projectName || task.projectId}"${hostNodeName ? ` (trên máy ${hostNodeName})` : ''}${projectPath ? ` • Thư mục: ${projectPath}` : ''}. Chỉ tập trung làm việc trong phạm vi dự án này.`
+    );
+  } else if (targetNodeName) {
+    ctxLines.push(
+      `- Phạm vi thực thi: TÁC VỤ RIÊNG TRÊN MÁY "${targetNodeName}"${context.targetNode?.platform ? ` (${context.targetNode.platform})` : ''} — không gắn dự án cụ thể; thực hiện trực tiếp cho riêng máy này.`
+    );
+  }
+
   if (context.triggerType === 'machines_idle' && idleNodesText !== 'Không xác định') {
     ctxLines.push(`- Các máy đang rảnh: ${idleNodesText}`);
   }
@@ -191,20 +216,25 @@ function createStarterTasks() {
   return [
     {
       id: 'dt-starter-idle',
-      title: 'Tối ưu & rà soát hệ thống khi máy rảnh',
-      prompt: 'Các máy AI đang rảnh ({{idle_nodes}}). Hãy kiểm tra tình trạng hệ thống, rà soát các việc còn tồn đọng trong dự án hoặc đề xuất 1 cải tiến nhỏ có giá trị cao rồi báo cáo ngắn gọn.',
+      title: 'Cập nhật phần mềm & bảo trì định kỳ trên máy',
+      prompt: 'Kiểm tra tình trạng hệ thống, cập nhật phần mềm/gói cần thiết và dọn bộ nhớ tạm trên máy {{target_node}} (không ảnh hưởng dữ liệu người dùng), sau đó báo cáo ngắn gọn.',
       enabled: false,
+      scope: 'machines',
       startTime: '08:00',
       endTime: '22:00',
       daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
       conditions: ['machines_idle'],
       idleMinutes: 5,
-      cooldownMin: 90,
-      maxRunsPerDay: 6,
+      cooldownMin: 180,
+      maxRunsPerDay: 2,
       mode: 'auto',
       targetNodeId: '',
+      targetNodeIds: [],
       hostNodeId: '',
+      hostNodeName: '',
       projectId: '',
+      projectName: '',
+      projectPath: '',
       priority: 'normal',
       lastRunAt: null,
       lastTriggerReason: '',
@@ -222,6 +252,7 @@ function createStarterTasks() {
       title: 'Phản hồi & điều phối yêu cầu từ Worker',
       prompt: 'Có yêu cầu mới từ worker ({{event_source}}): {{event_title}}. Hãy phân tích nội dung, phân bổ xử lý hoặc phản hồi hướng dẫn rõ ràng để workflow không bị tắc nghẽn.',
       enabled: false,
+      scope: 'machines',
       startTime: '07:00',
       endTime: '23:30',
       daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
@@ -231,8 +262,12 @@ function createStarterTasks() {
       maxRunsPerDay: 20,
       mode: 'auto',
       targetNodeId: '',
+      targetNodeIds: [],
       hostNodeId: '',
+      hostNodeName: '',
       projectId: '',
+      projectName: '',
+      projectPath: '',
       priority: 'high',
       lastRunAt: null,
       lastTriggerReason: '',
@@ -250,6 +285,7 @@ function createStarterTasks() {
       title: 'Tiếp nhận & xử lý yêu cầu sửa lỗi từ bên ngoài',
       prompt: 'Nhận được yêu cầu sửa mới: {{event_title}}. Hãy xác định nguyên nhân gốc, đề xuất hoặc thực thi bản vá an toàn và liệt kê các bước kiểm chứng.',
       enabled: false,
+      scope: 'machines',
       startTime: '00:00',
       endTime: '00:00',
       daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
@@ -259,8 +295,12 @@ function createStarterTasks() {
       maxRunsPerDay: 20,
       mode: 'swarm',
       targetNodeId: '',
+      targetNodeIds: [],
       hostNodeId: '',
+      hostNodeName: '',
       projectId: '',
+      projectName: '',
+      projectPath: '',
       priority: 'high',
       lastRunAt: null,
       lastTriggerReason: '',
@@ -303,13 +343,16 @@ export class DailyTaskManager {
     this.bootedAtMs = this._now().getTime();
     this.lastBusyAtMs = this.bootedAtMs;
     this.runningTaskIds = new Set();
-    this.jobToRun = new Map();
+    this.runningJobsByTask = new Map(); // taskId -> Set<jobId>
+    this.jobToRun = new Map(); // jobId -> { taskId, runId }
     this.lastClusterStatus = {
       isClusterIdle: false,
       idleForMin: 0,
       idleNodeCount: 0,
       onlineNodeCount: 0,
-      idleNodes: []
+      idleNodes: [],
+      onlineNodes: [],
+      busyNodeIds: new Set()
     };
 
     this.state = this.load();
@@ -363,11 +406,19 @@ export class DailyTaskManager {
   _sanitizeLoadedTask(raw) {
     const now = this._now().toISOString();
     const lastStatus = raw?.lastStatus === 'running' ? 'idle' : (raw?.lastStatus || 'idle');
+    const projectId = String(raw?.projectId || '').trim();
+    const hostNodeId = String(raw?.hostNodeId || '').trim();
+    const scope = projectId ? 'project' : 'machines';
+    const targetNodeIds = scope === 'project'
+      ? []
+      : normalizeNodeIdList(raw?.targetNodeIds, raw?.targetNodeId);
+
     return {
       id: String(raw?.id || `dt-${crypto.randomBytes(4).toString('hex')}`),
       title: String(raw?.title || 'Daily Task').trim().slice(0, 140),
       prompt: String(raw?.prompt || '').trim().slice(0, 6000),
       enabled: Boolean(raw?.enabled),
+      scope,
       startTime: parseTimeToMinutes(raw?.startTime) !== null ? String(raw.startTime).trim() : '08:00',
       endTime: parseTimeToMinutes(raw?.endTime) !== null ? String(raw.endTime).trim() : '22:00',
       daysOfWeek: normalizeDaysOfWeek(raw?.daysOfWeek),
@@ -376,9 +427,13 @@ export class DailyTaskManager {
       cooldownMin: Math.max(1, Math.min(1440, Number(raw?.cooldownMin) || 60)),
       maxRunsPerDay: Math.max(0, Math.min(200, Number(raw?.maxRunsPerDay ?? 6))),
       mode: ['auto', 'swarm', 'direct'].includes(raw?.mode) ? raw.mode : 'auto',
-      targetNodeId: String(raw?.targetNodeId || '').trim(),
-      hostNodeId: String(raw?.hostNodeId || '').trim(),
-      projectId: String(raw?.projectId || '').trim(),
+      targetNodeId: targetNodeIds[0] || '',
+      targetNodeIds,
+      hostNodeId: scope === 'project' ? hostNodeId : '',
+      hostNodeName: scope === 'project' ? String(raw?.hostNodeName || '').trim() : '',
+      projectId,
+      projectName: scope === 'project' ? String(raw?.projectName || '').trim() : '',
+      projectPath: scope === 'project' ? String(raw?.projectPath || '').trim() : '',
       priority: ['high', 'normal', 'low'].includes(raw?.priority) ? raw.priority : 'normal',
       lastRunAt: raw?.lastRunAt || null,
       lastTriggerReason: String(raw?.lastTriggerReason || ''),
@@ -459,10 +514,34 @@ export class DailyTaskManager {
     const nowIso = this._now().toISOString();
     const existing = payload.id ? this.state.tasks.find((t) => t.id === payload.id) : null;
 
+    // Resolve scope cleanly: Project scope vs Machine-ticked scope
+    const incomingScope = payload.scope === 'project' || payload.scope === 'machines' ? payload.scope : null;
+    const rawProjectId = String(payload.projectId !== undefined ? payload.projectId : (existing?.projectId || '')).trim();
+    const isProject = incomingScope === 'machines' ? false : Boolean(rawProjectId);
+    const scope = isProject ? 'project' : 'machines';
+
+    const projectId = isProject ? rawProjectId : '';
+    const hostNodeId = isProject ? String(payload.hostNodeId !== undefined ? payload.hostNodeId : (existing?.hostNodeId || '')).trim() : '';
+    const hostNodeName = isProject ? String(payload.hostNodeName !== undefined ? payload.hostNodeName : (existing?.hostNodeName || '')).trim() : '';
+    const projectName = isProject ? String(payload.projectName !== undefined ? payload.projectName : (existing?.projectName || '')).trim() : '';
+    const projectPath = isProject ? String(payload.projectPath !== undefined ? payload.projectPath : (existing?.projectPath || '')).trim() : '';
+
+    let targetNodeIds = [];
+    if (!isProject) {
+      if (Array.isArray(payload.targetNodeIds)) {
+        targetNodeIds = normalizeNodeIdList(payload.targetNodeIds);
+      } else if (payload.targetNodeId !== undefined) {
+        targetNodeIds = normalizeNodeIdList([], payload.targetNodeId);
+      } else if (existing) {
+        targetNodeIds = normalizeNodeIdList(existing.targetNodeIds, existing.targetNodeId);
+      }
+    }
+
     if (existing) {
       existing.title = title;
       existing.prompt = prompt;
       if (typeof payload.enabled === 'boolean') existing.enabled = payload.enabled;
+      existing.scope = scope;
       existing.startTime = startTime;
       existing.endTime = endTime;
       existing.daysOfWeek = normalizeDaysOfWeek(payload.daysOfWeek ?? existing.daysOfWeek);
@@ -471,9 +550,13 @@ export class DailyTaskManager {
       existing.cooldownMin = Math.max(1, Math.min(1440, Math.round(Number(payload.cooldownMin ?? existing.cooldownMin) || 60)));
       existing.maxRunsPerDay = Math.max(0, Math.min(200, Math.round(Number(payload.maxRunsPerDay ?? existing.maxRunsPerDay))));
       existing.mode = ['auto', 'swarm', 'direct'].includes(payload.mode) ? payload.mode : existing.mode;
-      existing.targetNodeId = String(payload.targetNodeId ?? existing.targetNodeId ?? '').trim();
-      existing.hostNodeId = String(payload.hostNodeId ?? existing.hostNodeId ?? '').trim();
-      existing.projectId = String(payload.projectId ?? existing.projectId ?? '').trim();
+      existing.targetNodeIds = targetNodeIds;
+      existing.targetNodeId = targetNodeIds[0] || '';
+      existing.hostNodeId = hostNodeId;
+      existing.hostNodeName = hostNodeName;
+      existing.projectId = projectId;
+      existing.projectName = projectName;
+      existing.projectPath = projectPath;
       existing.priority = ['high', 'normal', 'low'].includes(payload.priority) ? payload.priority : existing.priority;
       existing.updatedAt = nowIso;
       this.save();
@@ -485,6 +568,7 @@ export class DailyTaskManager {
       title,
       prompt,
       enabled: payload.enabled !== false,
+      scope,
       startTime,
       endTime,
       daysOfWeek: normalizeDaysOfWeek(payload.daysOfWeek),
@@ -493,9 +577,13 @@ export class DailyTaskManager {
       cooldownMin: Math.max(1, Math.min(1440, Math.round(Number(payload.cooldownMin) || 60))),
       maxRunsPerDay: Math.max(0, Math.min(200, Math.round(Number(payload.maxRunsPerDay ?? 6)))),
       mode: ['auto', 'swarm', 'direct'].includes(payload.mode) ? payload.mode : 'auto',
-      targetNodeId: String(payload.targetNodeId || '').trim(),
-      hostNodeId: String(payload.hostNodeId || '').trim(),
-      projectId: String(payload.projectId || '').trim(),
+      targetNodeIds,
+      targetNodeId: targetNodeIds[0] || '',
+      hostNodeId,
+      hostNodeName,
+      projectId,
+      projectName,
+      projectPath,
       priority: ['high', 'normal', 'low'].includes(payload.priority) ? payload.priority : 'normal',
       lastRunAt: null,
       lastTriggerReason: '',
@@ -513,6 +601,23 @@ export class DailyTaskManager {
     return created;
   }
 
+  setTaskMachines(id, targetNodeIds = []) {
+    const task = this.state.tasks.find((t) => t.id === id);
+    if (!task) throw new Error('Không tìm thấy Daily Task.');
+    const cleaned = normalizeNodeIdList(targetNodeIds);
+    task.scope = 'machines';
+    task.projectId = '';
+    task.hostNodeId = '';
+    task.hostNodeName = '';
+    task.projectName = '';
+    task.projectPath = '';
+    task.targetNodeIds = cleaned;
+    task.targetNodeId = cleaned[0] || '';
+    task.updatedAt = this._now().toISOString();
+    this.save();
+    return task;
+  }
+
   toggleTask(id, enabled) {
     const task = this.state.tasks.find((t) => t.id === id);
     if (!task) throw new Error('Không tìm thấy Daily Task.');
@@ -527,6 +632,7 @@ export class DailyTaskManager {
     if (idx === -1) throw new Error('Không tìm thấy Daily Task.');
     const [removed] = this.state.tasks.splice(idx, 1);
     this.runningTaskIds.delete(id);
+    this.runningJobsByTask.delete(id);
     this.save();
     return removed;
   }
@@ -562,14 +668,12 @@ export class DailyTaskManager {
     const processed = new Set(this.state.processedEventIds || []);
     const signals = [];
 
-    // 1. Explicitly reported events
     for (const ev of this.state.events || []) {
       if (!processed.has(ev.id)) {
         signals.push(ev);
       }
     }
 
-    // 2. Scan Swarm AI Bus messages created after boot
     if (this.swarm && typeof this.swarm.getBusMessages === 'function') {
       const busMsgs = this.swarm.getBusMessages(25) || [];
       for (const m of busMsgs) {
@@ -582,7 +686,6 @@ export class DailyTaskManager {
       }
     }
 
-    // 3. Scan Self-Evolve open issues (external/server/telegram/discord fix requests)
     const evolveInst = typeof this.selfEvolve === 'function' ? this.selfEvolve() : this.selfEvolve;
     if (evolveInst && typeof evolveInst.getPublicState === 'function') {
       const evo = evolveInst.getPublicState();
@@ -640,14 +743,25 @@ export class DailyTaskManager {
     const nowMs = this._now().getTime();
     for (const task of this.state.tasks) {
       if (task.lastStatus !== 'running') continue;
-      const job = task.lastJobId ? this.swarm.getJob(task.lastJobId) : null;
-      if (job && (job.status === 'done' || job.status === 'error')) {
-        this.onSwarmJobFinished(job);
-      } else if (!job) {
-        const lastMs = new Date(task.lastRunAt || 0).getTime();
-        if (!lastMs || nowMs - lastMs > 30 * 60 * 1000) {
-          task.lastStatus = 'idle';
-          this.runningTaskIds.delete(task.id);
+      const tracked = this.runningJobsByTask.get(task.id);
+      if (tracked && tracked.size > 0) {
+        for (const jid of [...tracked]) {
+          const job = this.swarm.getJob(jid);
+          if (job && (job.status === 'done' || job.status === 'error')) {
+            this.onSwarmJobFinished(job);
+          }
+        }
+      } else {
+        const job = task.lastJobId ? this.swarm.getJob(task.lastJobId) : null;
+        if (job && (job.status === 'done' || job.status === 'error')) {
+          this.onSwarmJobFinished(job);
+        } else if (!job) {
+          const lastMs = new Date(task.lastRunAt || 0).getTime();
+          if (!lastMs || nowMs - lastMs > 30 * 60 * 1000) {
+            task.lastStatus = 'idle';
+            this.runningTaskIds.delete(task.id);
+            this.runningJobsByTask.delete(task.id);
+          }
         }
       }
     }
@@ -666,7 +780,6 @@ export class DailyTaskManager {
     if (busy) {
       this.lastBusyAtMs = nowMs;
     } else {
-      // Check most recent finished job timestamp if newer than lastBusyAtMs
       for (const j of jobs) {
         const finishMs = new Date(j.finishedAt || j.startedAt || 0).getTime();
         if (Number.isFinite(finishMs) && finishMs > this.lastBusyAtMs && finishMs <= nowMs) {
@@ -691,46 +804,92 @@ export class DailyTaskManager {
       idleNodeCount: idleNodes.length,
       onlineNodeCount: onlineNodes.length,
       idleNodes: idleNodes.map((n) => ({ nodeId: n.nodeId, nodeName: n.nodeName, platform: n.platform })),
+      onlineNodes,
       busyNodeIds
     };
     return this.lastClusterStatus;
   }
 
-  async executeTask(task, {
+  _resolveProjectInfo(task, nodes = []) {
+    if (!task?.projectId) return null;
+    const host = (nodes || []).find((n) => n.nodeId === task.hostNodeId) || null;
+    const proj = host?.projects?.find((p) => p.id === task.projectId) || null;
+    return {
+      hostNodeId: task.hostNodeId || host?.nodeId || '',
+      hostNodeName: host?.nodeName || task.hostNodeName || task.hostNodeId || '',
+      id: task.projectId,
+      name: proj?.name || task.projectName || task.projectId,
+      path: proj?.path || task.projectPath || ''
+    };
+  }
+
+  _resolveMachineTargets(task, cluster, { onlyIdle = false, fallbackActiveNodeId = '' } = {}) {
+    const online = cluster?.onlineNodes || [];
+    const busySet = cluster?.busyNodeIds || new Set();
+    const tickedIds = normalizeNodeIdList(task?.targetNodeIds, task?.targetNodeId);
+
+    if (tickedIds.length > 0) {
+      const matched = online.filter((n) => tickedIds.includes(n.nodeId));
+      return onlyIdle ? matched.filter((n) => !busySet.has(n.nodeId)) : matched;
+    }
+
+    // No specific machines ticked -> use active selected machine if provided, else config leadAi node, else null (auto)
+    const cfg = this.getConfig() || {};
+    const preferredId = String(fallbackActiveNodeId || (cfg.leadAi?.nodeId && cfg.leadAi.nodeId !== '__auto__' ? cfg.leadAi.nodeId : '')).trim();
+    if (preferredId) {
+      const found = online.find((n) => n.nodeId === preferredId);
+      if (found) {
+        if (onlyIdle && busySet.has(found.nodeId)) return [];
+        return [found];
+      }
+    }
+    return [null]; // null means let Swarm auto-select best idle node
+  }
+
+  async _dispatchSingleRun(task, {
     triggerType = 'manual',
     triggerDetail = '',
     event = null,
-    idleNodes = []
+    idleNodes = [],
+    targetNode = null,
+    projectInfo = null
   } = {}) {
-    if (!task) throw new Error('Không tìm thấy Daily Task.');
-    if (!this.swarm || typeof this.swarm.submitChatRequest !== 'function') {
-      throw new Error('Swarm Orchestrator chưa sẵn sàng để chạy Daily Task.');
-    }
-
     const now = this._now();
-    this._resetDailyCountIfNeeded(task, now);
-
     const meta = CONDITION_META[triggerType];
     const triggerLabel = triggerType === 'manual' ? '▶️ Chạy thủ công' : (meta ? `${meta.icon} ${meta.label}` : triggerType);
+
     const finalPrompt = buildDailyPrompt(task, {
       nowTime: formatLocalHHMM(now),
       triggerType,
       triggerLabel,
       triggerDetail,
       event,
-      idleNodes
+      idleNodes,
+      targetNode,
+      projectInfo
     });
 
     const cfg = this.getConfig() || {};
-    const leadAi = task.targetNodeId
-      ? { nodeId: task.targetNodeId, engine: 'auto-smart', model: '' }
-      : (cfg.leadAi || { nodeId: '__auto__', engine: 'auto-smart', model: '' });
+    const isProject = Boolean(task.projectId);
+    const leadAi = targetNode?.nodeId
+      ? { nodeId: targetNode.nodeId, engine: 'auto-smart', model: '' }
+      : (isProject && task.hostNodeId
+        ? { nodeId: task.hostNodeId, engine: 'auto-smart', model: '' }
+        : (cfg.leadAi || { nodeId: '__auto__', engine: 'auto-smart', model: '' }));
+
+    const scopeSuffix = isProject
+      ? ` [${projectInfo?.name || task.projectName || task.projectId}]`
+      : (targetNode?.nodeName ? ` [${targetNode.nodeName}]` : '');
 
     const runId = `drun-${crypto.randomBytes(4).toString('hex')}`;
     const runEntry = {
       id: runId,
       taskId: task.id,
       taskTitle: task.title,
+      scope: isProject ? 'project' : 'machines',
+      projectName: isProject ? (projectInfo?.name || task.projectName || task.projectId) : '',
+      targetNodeId: targetNode?.nodeId || (isProject ? task.hostNodeId : ''),
+      targetNodeName: targetNode?.nodeName || (isProject ? (projectInfo?.hostNodeName || '') : 'Tự động'),
       triggerType,
       triggerLabel,
       triggerDetail: String(triggerDetail || event?.title || '').slice(0, 220),
@@ -741,25 +900,16 @@ export class DailyTaskManager {
       summary: 'Đang gửi vào luồng xử lý AI...'
     };
 
-    this.runningTaskIds.add(task.id);
-    task.lastRunAt = now.toISOString();
-    task.lastTriggerReason = `${triggerLabel}${triggerDetail ? `: ${triggerDetail}` : ''}`.slice(0, 220);
-    task.lastStatus = 'running';
-    task.runsToday = (task.runsToday || 0) + 1;
-    task.totalRuns = (task.totalRuns || 0) + 1;
-    task.updatedAt = now.toISOString();
     this.state.runs.unshift(runEntry);
-    if (event?.id) this._markSignalProcessed(event.id, task.id);
-    this.save();
 
     try {
       const result = await this.swarm.submitChatRequest({
         text: finalPrompt,
         mode: task.mode || 'auto',
         leadAi,
-        hostNodeId: task.hostNodeId || '',
-        projectId: task.projectId || '',
-        sender: `📅 Daily Task: ${task.title}`
+        hostNodeId: isProject ? (task.hostNodeId || '') : '',
+        projectId: isProject ? (task.projectId || '') : '',
+        sender: `📅 Daily Task: ${task.title}${scopeSuffix}`
       });
 
       const jobId = result?.job?.id || null;
@@ -767,46 +917,117 @@ export class DailyTaskManager {
       task.lastJobId = jobId;
       if (jobId) {
         this.jobToRun.set(jobId, { taskId: task.id, runId });
+        if (!this.runningJobsByTask.has(task.id)) this.runningJobsByTask.set(task.id, new Set());
+        this.runningJobsByTask.get(task.id).add(jobId);
       } else {
         runEntry.status = 'done';
         runEntry.finishedAt = this._now().toISOString();
         runEntry.summary = 'Đã gửi yêu cầu thành công.';
-        task.lastStatus = 'done';
-        this.runningTaskIds.delete(task.id);
       }
 
       if (this.worklog && typeof this.worklog.add === 'function') {
         this.worklog.add({
           category: 'daily-task',
-          actor: `📅 Daily Task`,
+          actor: `📅 Daily Task${scopeSuffix}`,
           title: `Chạy Daily Task: ${task.title}`,
           summary: `${triggerLabel}${triggerDetail ? ` — ${triggerDetail}` : ''}`,
           status: 'running'
         });
       }
 
-      this.save();
       return { ok: true, run: runEntry, job: result?.job || null };
     } catch (err) {
       runEntry.status = 'error';
       runEntry.finishedAt = this._now().toISOString();
       runEntry.summary = err.message || 'Lỗi khi chạy Daily Task.';
-      task.lastStatus = 'error';
-      task.lastOutputPreview = runEntry.summary.slice(0, 300);
-      this.runningTaskIds.delete(task.id);
-      this.save();
       return { ok: false, error: err.message, run: runEntry };
     }
   }
 
-  async runTaskNow(id, { triggerDetail = 'Kích hoạt trực tiếp từ bảng Daily Task' } = {}) {
+  async executeTask(task, {
+    triggerType = 'manual',
+    triggerDetail = '',
+    event = null,
+    cluster = null,
+    targetNodesOverride = null,
+    activeNodeId = ''
+  } = {}) {
+    if (!task) throw new Error('Không tìm thấy Daily Task.');
+    if (!this.swarm || typeof this.swarm.submitChatRequest !== 'function') {
+      throw new Error('Swarm Orchestrator chưa sẵn sàng để chạy Daily Task.');
+    }
+
+    const liveCluster = cluster || await this._computeClusterStatus();
+    const now = this._now();
+    this._resetDailyCountIfNeeded(task, now);
+
+    const isProject = Boolean(task.projectId);
+    const projectInfo = isProject ? this._resolveProjectInfo(task, liveCluster.onlineNodes) : null;
+    const targets = isProject
+      ? [null]
+      : (Array.isArray(targetNodesOverride) && targetNodesOverride.length > 0
+        ? targetNodesOverride
+        : this._resolveMachineTargets(task, liveCluster, { onlyIdle: false, fallbackActiveNodeId: activeNodeId }));
+
+    if (!isProject && targets.length === 0) {
+      return { ok: false, error: 'Các máy được tick cho Daily Task này hiện đang offline.' };
+    }
+
+    const meta = CONDITION_META[triggerType];
+    const triggerLabel = triggerType === 'manual' ? '▶️ Chạy thủ công' : (meta ? `${meta.icon} ${meta.label}` : triggerType);
+
+    this.runningTaskIds.add(task.id);
+    task.lastRunAt = now.toISOString();
+    task.lastTriggerReason = `${triggerLabel}${triggerDetail ? `: ${triggerDetail}` : ''}`.slice(0, 220);
+    task.lastStatus = 'running';
+    task.runsToday = (task.runsToday || 0) + 1;
+    task.totalRuns = (task.totalRuns || 0) + 1;
+    task.updatedAt = now.toISOString();
+    if (event?.id) this._markSignalProcessed(event.id, task.id);
+    this.save();
+
+    const results = [];
+    for (const targetNode of targets) {
+      const r = await this._dispatchSingleRun(task, {
+        triggerType,
+        triggerDetail,
+        event,
+        idleNodes: liveCluster.idleNodes,
+        targetNode,
+        projectInfo
+      });
+      results.push(r);
+    }
+
+    const tracked = this.runningJobsByTask.get(task.id);
+    if (!tracked || tracked.size === 0) {
+      const anyOk = results.some((r) => r.ok);
+      task.lastStatus = anyOk ? 'done' : 'error';
+      task.lastOutputPreview = (results[0]?.error || results[0]?.run?.summary || '').slice(0, 300);
+      this.runningTaskIds.delete(task.id);
+    }
+
+    this.save();
+    const anyOk = results.some((r) => r.ok);
+    return {
+      ok: anyOk,
+      dispatchedCount: results.filter((r) => r.ok).length,
+      runs: results.map((r) => r.run),
+      run: results[0]?.run || null,
+      job: results[0]?.job || null,
+      error: anyOk ? undefined : (results[0]?.error || 'Không chạy được Daily Task.')
+    };
+  }
+
+  async runTaskNow(id, { triggerDetail = 'Kích hoạt trực tiếp từ bảng Daily Task', activeNodeId = '' } = {}) {
     const task = this.state.tasks.find((t) => t.id === id);
     if (!task) throw new Error('Không tìm thấy Daily Task.');
     const cluster = await this._computeClusterStatus();
     return this.executeTask(task, {
       triggerType: 'manual',
       triggerDetail,
-      idleNodes: cluster.idleNodes
+      cluster,
+      activeNodeId
     });
   }
 
@@ -825,11 +1046,22 @@ export class DailyTaskManager {
     const finalStatus = job.status === 'error' ? 'error' : 'done';
     const preview = String(job.finalSummary || job.error || 'Đã hoàn thành').trim().slice(0, 320);
 
-    task.lastStatus = finalStatus;
+    this.jobToRun.delete(job.id);
+    const tracked = this.runningJobsByTask.get(task.id);
+    if (tracked) {
+      tracked.delete(job.id);
+      if (tracked.size === 0) {
+        this.runningJobsByTask.delete(task.id);
+        this.runningTaskIds.delete(task.id);
+        task.lastStatus = finalStatus;
+      }
+    } else {
+      this.runningTaskIds.delete(task.id);
+      task.lastStatus = finalStatus;
+    }
+
     task.lastOutputPreview = preview;
     task.updatedAt = this._now().toISOString();
-    this.runningTaskIds.delete(task.id);
-    this.jobToRun.delete(job.id);
 
     if (run) {
       run.status = finalStatus;
@@ -874,6 +1106,7 @@ export class DailyTaskManager {
         if (this._isOnCooldown(task, now)) continue;
 
         const conds = normalizeConditionList(task.conditions);
+        const isProject = Boolean(task.projectId);
         let match = null;
 
         // 1. Reactive external fix request
@@ -903,15 +1136,33 @@ export class DailyTaskManager {
         // 3. Machines idle condition
         if (!match && conds.includes('machines_idle')) {
           const neededIdleMin = Math.max(1, Number(task.idleMinutes) || Number(this.state.settings.idleGraceMin) || 5);
-          const targetIdle = task.targetNodeId
-            ? cluster.idleNodes.some((n) => n.nodeId === task.targetNodeId)
-            : cluster.isClusterIdle;
-          if (targetIdle && cluster.idleForMin >= neededIdleMin) {
-            match = {
-              triggerType: 'machines_idle',
-              triggerDetail: `Máy rảnh ${cluster.idleForMin} phút (${cluster.idleNodeCount}/${cluster.onlineNodeCount} máy sẵn sàng)`,
-              event: null
-            };
+          if (isProject) {
+            const hostIdle = task.hostNodeId
+              ? cluster.idleNodes.some((n) => n.nodeId === task.hostNodeId)
+              : cluster.isClusterIdle;
+            if (hostIdle && cluster.idleForMin >= neededIdleMin) {
+              match = {
+                triggerType: 'machines_idle',
+                triggerDetail: `Máy dự án rảnh ${cluster.idleForMin} phút`,
+                event: null
+              };
+            }
+          } else {
+            const idleTargets = this._resolveMachineTargets(task, cluster, { onlyIdle: true });
+            const hasConcreteTicked = normalizeNodeIdList(task.targetNodeIds, task.targetNodeId).length > 0;
+            const eligible = hasConcreteTicked
+              ? idleTargets.length > 0 && cluster.idleForMin >= neededIdleMin
+              : cluster.isClusterIdle && cluster.idleForMin >= neededIdleMin;
+            if (eligible) {
+              match = {
+                triggerType: 'machines_idle',
+                triggerDetail: hasConcreteTicked
+                  ? `Máy đã tick (${idleTargets.map((n) => n.nodeName).join(', ')}) rảnh ${cluster.idleForMin} phút`
+                  : `Máy rảnh ${cluster.idleForMin} phút (${cluster.idleNodeCount}/${cluster.onlineNodeCount} máy sẵn sàng)`,
+                event: null,
+                targetNodesOverride: hasConcreteTicked ? idleTargets : null
+              };
+            }
           }
         }
 
@@ -927,9 +1178,18 @@ export class DailyTaskManager {
         if (match) {
           const res = await this.executeTask(task, {
             ...match,
-            idleNodes: cluster.idleNodes
+            cluster
           });
-          triggered.push({ taskId: task.id, title: task.title, triggerType: match.triggerType, ok: res.ok });
+          if (res.ok) {
+            triggered.push({
+              taskId: task.id,
+              title: task.title,
+              scope: task.scope,
+              triggerType: match.triggerType,
+              dispatchedCount: res.dispatchedCount || 1,
+              ok: res.ok
+            });
+          }
         }
       }
 
@@ -979,10 +1239,12 @@ export class DailyTaskManager {
       },
       tasks: this.state.tasks.map((t) => ({
         ...t,
+        scope: t.projectId ? 'project' : 'machines',
+        targetNodeIds: t.projectId ? [] : normalizeNodeIdList(t.targetNodeIds, t.targetNodeId),
         inActiveWindow: isWithinActiveWindow(t, now),
         readinessText: this._describeTaskReadiness(t, now)
       })),
-      runs: (this.state.runs || []).slice(0, 25),
+      runs: (this.state.runs || []).slice(0, 30),
       events: (this.state.events || []).slice(0, 20)
     };
   }
