@@ -126,7 +126,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.8.2';
+let APP_VERSION = '5.8.3';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -2044,20 +2044,31 @@ async function handleRequest(req, res) {
               onlineMembers: g.onlineMembers,
               memberCount: g.memberCount
             })),
+            defaultChatAlliance: swarmAlliance.getDefaultChatAlliance(),
             projectAlliancePrefs: swarmAlliance.getAllProjectAlliancePolicies()
           }
         });
       }
 
+      if (req.method === 'POST' && pathname === '/api/chat/alliance-defaults') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = swarmAlliance.setDefaultChatAlliance(body, {
+          applyToAllExistingProjects: Boolean(body.applyToAllExistingProjects)
+        });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+
       if (req.method === 'POST' && pathname === '/api/chat/project-alliance') {
         const body = await readJsonBody(req).catch(() => ({}));
         const workspaceKey = String(body.workspaceKey || '').trim() || (body.hostNodeId && body.projectId ? `${body.hostNodeId}:${body.projectId}` : '');
-        const out = swarmAlliance.setProjectAlliancePolicy(workspaceKey, {
-          enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
-          scope: body.scope,
-          groupId: body.groupId,
-          maxTokenBudget: body.maxTokenBudget
-        });
+        const out = body.resetToDefault
+          ? swarmAlliance.resetProjectAlliancePolicy(workspaceKey)
+          : swarmAlliance.setProjectAlliancePolicy(workspaceKey, {
+              enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+              scope: body.scope,
+              groupId: body.groupId,
+              maxTokenBudget: body.maxTokenBudget
+            });
         return sendJson(res, out.ok ? 200 : 400, out);
       }
 
@@ -4943,12 +4954,37 @@ async function handleRequest(req, res) {
             });
             return sendJson(res, out.ok ? 200 : 400, out);
           }
+          if (req.method === 'GET' && pathname === '/api/alliance/defaults') {
+            return sendJson(res, 200, {
+              ok: true,
+              defaultChatAlliance: swarmAlliance.getDefaultChatAlliance(),
+              privateGroups: swarmAlliance.getPrivateGroupsList().map((g) => ({
+                groupId: g.groupId,
+                name: g.name,
+                active: g.active,
+                onlineMembers: g.onlineMembers
+              }))
+            });
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/defaults') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = swarmAlliance.setDefaultChatAlliance(body, {
+              applyToAllExistingProjects: Boolean(body.applyToAllExistingProjects)
+            });
+            return sendJson(res, out.ok ? 200 : 400, out);
+          }
           if (req.method === 'GET' && pathname === '/api/alliance/projects') {
-            return sendJson(res, 200, { ok: true, projectAlliancePrefs: swarmAlliance.getAllProjectAlliancePolicies() });
+            return sendJson(res, 200, {
+              ok: true,
+              defaultChatAlliance: swarmAlliance.getDefaultChatAlliance(),
+              projectAlliancePrefs: swarmAlliance.getAllProjectAlliancePolicies()
+            });
           }
           if (req.method === 'POST' && pathname === '/api/alliance/projects/policy') {
             const body = await readJsonBody(req).catch(() => ({}));
-            const out = swarmAlliance.setProjectAlliancePolicy(body.workspaceKey || '', body);
+            const out = body.resetToDefault
+              ? swarmAlliance.resetProjectAlliancePolicy(body.workspaceKey || '')
+              : swarmAlliance.setProjectAlliancePolicy(body.workspaceKey || '', body);
             return sendJson(res, out.ok ? 200 : 400, out);
           }
           if (req.method === 'GET' && pathname === '/api/alliance/chain') {

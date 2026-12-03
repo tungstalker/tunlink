@@ -44,6 +44,45 @@ export const DEFAULT_ALLIANCE_POLICY = {
   shareEntireLocalSwarm: true
 };
 
+// Global default Alliance assistance settings for ALL new chats & projects without an explicit per-project override
+export const DEFAULT_CHAT_ALLIANCE_PREFS = {
+  defaultEnabled: false,
+  defaultScope: 'private-only', // 'private-only' | 'group' | 'auto-private-first' | 'public'
+  defaultGroupId: '',
+  defaultMaxTokenBudget: 4000,
+  redactSecrets: true // Hard-locked TRUE for security
+};
+
+export function sanitizeDefaultChatAlliance(raw = {}, prev = DEFAULT_CHAT_ALLIANCE_PREFS) {
+  const base = { ...DEFAULT_CHAT_ALLIANCE_PREFS, ...(prev || {}) };
+  const input = raw && typeof raw === 'object' ? raw : {};
+  const validScopes = new Set(['private-only', 'group', 'auto-private-first', 'public']);
+  const defaultEnabled =
+    typeof input.defaultEnabled === 'boolean'
+      ? input.defaultEnabled
+      : typeof input.enabled === 'boolean'
+        ? input.enabled
+        : Boolean(base.defaultEnabled);
+  const rawScope = input.defaultScope !== undefined ? input.defaultScope : input.scope;
+  const defaultScope = validScopes.has(rawScope) ? rawScope : (validScopes.has(base.defaultScope) ? base.defaultScope : 'private-only');
+  const rawGroupId = input.defaultGroupId !== undefined ? input.defaultGroupId : input.groupId;
+  const defaultGroupId = rawGroupId !== undefined ? String(rawGroupId || '').trim() : String(base.defaultGroupId || '');
+  const rawBudget = input.defaultMaxTokenBudget !== undefined ? input.defaultMaxTokenBudget : input.maxTokenBudget;
+  const budgetNum = Number(rawBudget);
+  const defaultMaxTokenBudget = Number.isFinite(budgetNum)
+    ? Math.max(MIN_JOB_TOKENS, Math.min(100000, Math.floor(budgetNum)))
+    : Math.max(MIN_JOB_TOKENS, Math.min(100000, Number(base.defaultMaxTokenBudget) || 4000));
+
+  return {
+    defaultEnabled,
+    defaultScope,
+    defaultGroupId,
+    defaultMaxTokenBudget,
+    redactSecrets: true,
+    updatedAt: Date.now()
+  };
+}
+
 const PAID_CLI_ENGINES = new Set(['claude', 'codex', 'gemini', 'agy', 'opencode', 'openclaw', 'hermes']);
 const FORBIDDEN_INTERNET_ENGINES = new Set(['shell', 'terminal', 'file', 'explorer', 'computer-control', 'browser-control', 'android-agent', 'cloud-action']);
 const MAX_PEER_TIMESTAMP_DRIFT_MS = 5 * 60 * 1000; // 5 min replay window
@@ -378,6 +417,7 @@ export class SwarmAllianceManager {
         : [],
       peers: {}, // walletAddress -> peerRecord
       privateGroups: {}, // groupId -> { groupId, name, description, inviteSecret, active, members, logs, ... }
+      defaultChatAlliance: { ...DEFAULT_CHAT_ALLIANCE_PREFS, updatedAt: null },
       projectAlliancePrefs: {}, // workspaceKey ("nodeId:projectId") -> { enabled, scope, groupId, redactSecrets, maxTokenBudget }
       jobs: [],
       dailyStats: { date: todayKeyUtc(), sharedTokensUsed: 0, providedJobs: 0 }
@@ -397,6 +437,9 @@ export class SwarmAllianceManager {
           parsed?.privateGroups && typeof parsed.privateGroups === 'object' && !Array.isArray(parsed.privateGroups)
             ? parsed.privateGroups
             : {},
+        defaultChatAlliance: parsed?.defaultChatAlliance
+          ? sanitizeDefaultChatAlliance(parsed.defaultChatAlliance, DEFAULT_CHAT_ALLIANCE_PREFS)
+          : { ...DEFAULT_CHAT_ALLIANCE_PREFS, updatedAt: null },
         projectAlliancePrefs:
           parsed?.projectAlliancePrefs && typeof parsed.projectAlliancePrefs === 'object' && !Array.isArray(parsed.projectAlliancePrefs)
             ? parsed.projectAlliancePrefs
@@ -2598,21 +2641,68 @@ export class SwarmAllianceManager {
   }
 
   // =========================================================================
-  // PER-PROJECT ALLIANCE SECURITY OPT-IN (Chat AI Checkbox Gate + Auto Redaction)
+  // GLOBAL DEFAULT & PER-PROJECT ALLIANCE SECURITY OPT-IN (Inheritance + Override)
   // =========================================================================
+
+  getDefaultChatAlliance() {
+    const cur = this.state.defaultChatAlliance || DEFAULT_CHAT_ALLIANCE_PREFS;
+    const validScopes = new Set(['private-only', 'group', 'auto-private-first', 'public']);
+    return {
+      defaultEnabled: Boolean(cur.defaultEnabled),
+      defaultScope: validScopes.has(cur.defaultScope) ? cur.defaultScope : 'private-only',
+      defaultGroupId: String(cur.defaultGroupId || ''),
+      defaultMaxTokenBudget: Math.max(MIN_JOB_TOKENS, Math.min(100000, Number(cur.defaultMaxTokenBudget) || 4000)),
+      redactSecrets: true,
+      updatedAt: cur.updatedAt || null
+    };
+  }
+
+  setDefaultChatAlliance(patch = {}, { applyToAllExistingProjects = false } = {}) {
+    const next = sanitizeDefaultChatAlliance(patch, this.getDefaultChatAlliance());
+    if (next.defaultScope === 'group' && next.defaultGroupId && !this.state.privateGroups?.[next.defaultGroupId]) {
+      return { ok: false, code: 'GROUP_NOT_FOUND', error: 'Nhóm Bạn Riêng được chọn không tồn tại.' };
+    }
+    this.state.defaultChatAlliance = next;
+    let clearedOverridesCount = 0;
+    if (applyToAllExistingProjects && this.state.projectAlliancePrefs) {
+      clearedOverridesCount = Object.keys(this.state.projectAlliancePrefs).length;
+      this.state.projectAlliancePrefs = {};
+    }
+    this._saveState();
+    return {
+      ok: true,
+      defaultChatAlliance: this.getDefaultChatAlliance(),
+      clearedOverridesCount,
+      projectAlliancePrefs: this.getAllProjectAlliancePolicies()
+    };
+  }
 
   getProjectAlliancePolicy(workspaceKey = '') {
     const key = String(workspaceKey || '').trim();
+    const def = this.getDefaultChatAlliance();
     const saved = key ? this.state.projectAlliancePrefs?.[key] : null;
     const validScopes = new Set(['private-only', 'group', 'auto-private-first', 'public']);
+    if (!saved) {
+      return {
+        workspaceKey: key,
+        enabled: def.defaultEnabled,
+        scope: def.defaultScope,
+        groupId: def.defaultGroupId,
+        redactSecrets: true,
+        maxTokenBudget: def.defaultMaxTokenBudget,
+        inheritedFromDefault: true,
+        updatedAt: def.updatedAt || null
+      };
+    }
     return {
       workspaceKey: key,
-      enabled: Boolean(saved?.enabled),
-      scope: validScopes.has(saved?.scope) ? saved.scope : 'private-only',
-      groupId: String(saved?.groupId || ''),
+      enabled: Boolean(saved.enabled),
+      scope: validScopes.has(saved.scope) ? saved.scope : def.defaultScope,
+      groupId: String(saved.groupId || ''),
       redactSecrets: true, // Always enforced ON for project safety!
-      maxTokenBudget: Math.max(MIN_JOB_TOKENS, Math.min(100000, Number(saved?.maxTokenBudget) || 4000)),
-      updatedAt: saved?.updatedAt || null
+      maxTokenBudget: Math.max(MIN_JOB_TOKENS, Math.min(100000, Number(saved.maxTokenBudget) || def.defaultMaxTokenBudget)),
+      inheritedFromDefault: false,
+      updatedAt: saved.updatedAt || null
     };
   }
 
@@ -2634,7 +2724,19 @@ export class SwarmAllianceManager {
     if (!this.state.projectAlliancePrefs) this.state.projectAlliancePrefs = {};
     this.state.projectAlliancePrefs[key] = next;
     this._saveState();
-    return { ok: true, workspaceKey: key, policy: { workspaceKey: key, ...next } };
+    return { ok: true, workspaceKey: key, policy: { workspaceKey: key, ...next, inheritedFromDefault: false } };
+  }
+
+  resetProjectAlliancePolicy(workspaceKey = '') {
+    const key = String(workspaceKey || '').trim();
+    if (!key) {
+      return { ok: false, code: 'MISSING_WORKSPACE_KEY', error: 'Thiếu mã dự án (workspaceKey).' };
+    }
+    if (this.state.projectAlliancePrefs && this.state.projectAlliancePrefs[key]) {
+      delete this.state.projectAlliancePrefs[key];
+      this._saveState();
+    }
+    return { ok: true, workspaceKey: key, policy: this.getProjectAlliancePolicy(key) };
   }
 
   getAllProjectAlliancePolicies() {
@@ -2645,7 +2747,7 @@ export class SwarmAllianceManager {
     return out;
   }
 
-  // Called by Chat AI / SwarmOrchestrator ONLY when user ticked the project's Alliance checkbox!
+  // Called by Chat AI / SwarmOrchestrator ONLY when enabled (either via project tick or inherited global default ON!)
   async requestProjectAssistance({
     workspaceKey = '',
     projectName = '',
@@ -2657,10 +2759,11 @@ export class SwarmAllianceManager {
     preferredModel = '',
     maxTokenBudget = null
   } = {}) {
-    // 1. HARD PER-PROJECT SECURITY GATE: If tied to a project, that project MUST have enabled=true saved!
-    let effectiveScope = scope || 'private-only';
-    let effectiveGroupId = String(groupId || '').trim();
-    let effectiveBudget = maxTokenBudget || 4000;
+    const def = this.getDefaultChatAlliance();
+    // 1. HARD PER-PROJECT SECURITY GATE: Honors explicit per-project override OR inherited global default!
+    let effectiveScope = scope || def.defaultScope || 'private-only';
+    let effectiveGroupId = String(groupId || def.defaultGroupId || '').trim();
+    let effectiveBudget = maxTokenBudget || def.defaultMaxTokenBudget || 4000;
 
     if (workspaceKey) {
       const pref = this.getProjectAlliancePolicy(workspaceKey);
@@ -2668,11 +2771,11 @@ export class SwarmAllianceManager {
         return {
           ok: false,
           code: 'PROJECT_ALLIANCE_DISABLED',
-          error: 'Dự án này chưa bật ô tick "Cho phép nhờ Liên minh hỗ trợ". Đã chặn gửi dữ liệu dự án ra ngoài để bảo mật.'
+          error: 'Dự án này đang TẮT hỗ trợ Liên minh. Đã chặn gửi dữ liệu dự án ra ngoài để bảo mật.'
         };
       }
       if (!scope) effectiveScope = pref.scope;
-      if (!effectiveGroupId) effectiveGroupId = pref.groupId;
+      if (!groupId) effectiveGroupId = pref.groupId;
       if (!maxTokenBudget) effectiveBudget = pref.maxTokenBudget;
     }
 
@@ -2799,6 +2902,7 @@ export class SwarmAllianceManager {
       localResources,
       peers,
       privateGroups,
+      defaultChatAlliance: this.getDefaultChatAlliance(),
       projectAlliancePrefs: this.getAllProjectAlliancePolicies(),
       stats: {
         onlinePeers: onlinePeers.length,
