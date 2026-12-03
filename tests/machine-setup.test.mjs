@@ -100,7 +100,8 @@ test('Install-TunLink.bat supports standalone fresh-PC bootstrap and Uninstall-T
   assert.equal(fs.existsSync(uninstallPath), true);
 
   const installBat = fs.readFileSync(installPath, 'utf8');
-  assert.match(installBat, /C:\\TunLink/);
+  assert.match(installBat, /%BASE_DIR%\\TunLink/);
+  assert.doesNotMatch(installBat, /C:\\TunLink/);
   assert.match(installBat, /https:\/\/github\.com\/tungstalker\/tunlink\.git/);
   assert.match(installBat, /archive\/refs\/heads\/main\.zip/);
 });

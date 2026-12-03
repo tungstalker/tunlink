@@ -146,7 +146,7 @@ import {
   configureAutoLogin
 } from './machine-setup.mjs';
 
-let APP_VERSION = '5.11.13';
+let APP_VERSION = '5.11.14';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -3379,7 +3379,8 @@ async function handleRequest(req, res) {
       '/api/control-acl/pin',
       '/api/control-acl/grant',
       '/api/control-acl/revoke',
-      '/api/mesh/control-acl/unlock'
+      '/api/mesh/control-acl/unlock',
+      '/api/mesh/control-acl/relinquish'
     ]);
 
     if (
@@ -4538,6 +4539,26 @@ async function handleRequest(req, res) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ pin: body.pin || '' })
+        });
+        const data = await remoteRes.json().catch(() => ({ ok: false, error: 'Phản hồi không hợp lệ từ máy đích.' }));
+        if (remoteRes.ok) {
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/control-acl/relinquish') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          return sendJson(res, 400, { error: 'Không thể tự bỏ quyền điều khiển chính máy này.' });
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/control-acl/relinquish', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
         });
         const data = await remoteRes.json().catch(() => ({ ok: false, error: 'Phản hồi không hợp lệ từ máy đích.' }));
         if (remoteRes.ok) {
@@ -6614,6 +6635,20 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, {
           ok: true,
           allowed: auth.isLocal ? true : isPeerControlAllowed(config, auth.peerNodeId),
+          targetNodeId: config.nodeId,
+          targetNodeName: config.nodeName
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/control-acl/relinquish') {
+        if (auth.isLocal || !auth.peerNodeId) {
+          return sendJson(res, 400, { ok: false, error: 'Không xác định được máy gọi để bỏ quyền.' });
+        }
+        const resRevoke = revokePeerControl(config, auth.peerNodeId);
+        saveConfig(config);
+        return sendJson(res, 200, {
+          ok: true,
+          revoked: Boolean(resRevoke.removed),
           targetNodeId: config.nodeId,
           targetNodeName: config.nodeName
         });

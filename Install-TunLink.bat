@@ -90,10 +90,11 @@ echo.
 :: ============================================================
 if exist "%APP_DIR%\src\launcher.mjs" goto :Bootstrap_Done
 echo [*] Standalone installer detected (src\launcher.mjs not found in %APP_DIR%).
-set "APP_DIR=C:\TunLink"
+set "BASE_DIR=%APP_DIR%"
+set "APP_DIR=%BASE_DIR%\TunLink"
 set "VBS_PATH=%APP_DIR%\Start-TunLink-Silent.vbs"
 set "START_BAT=%APP_DIR%\Start-TunLink.bat"
-echo   [*] Target install directory: %APP_DIR%
+echo   [*] Target install folder (in BAT directory): %APP_DIR%
 if exist "%APP_DIR%\src\launcher.mjs" goto :Bootstrap_Ready
 
 where git >nul 2>&1
@@ -125,7 +126,7 @@ if not exist "%APP_DIR%\src\launcher.mjs" (
     echo.
     echo [ERROR] Could not download TunLink source from GitHub.
     echo Please check your internet connection or clone manually:
-    echo   git clone https://github.com/tungstalker/tunlink.git C:\TunLink
+    echo   git clone https://github.com/tungstalker/tunlink.git "%APP_DIR%"
     echo.
     pause
     exit /b 1
