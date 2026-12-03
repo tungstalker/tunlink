@@ -3524,10 +3524,22 @@ function initProjectWorkspaceControls() {
 }
 
 // =====================================================================
-// PER-PROJECT SWARM ALLIANCE OPT-IN & SECURITY BAR (Zero-Trust Default OFF)
+// GLOBAL DEFAULT & PER-PROJECT SWARM ALLIANCE OPT-IN BAR (Inheritance + Override)
 // =====================================================================
-let freeChatAllianceState = { enabled: false, scope: 'private-only', groupId: '' };
+let freeChatAllianceOverride = null; // null = inherit server defaultChatAlliance for new chats!
 let lastProjAllyFp = '';
+let lastChatAllyDefFp = '';
+
+function getDefaultChatAllianceObj() {
+  const def = chatState?.alliance?.defaultChatAlliance || {};
+  return {
+    enabled: Boolean(def.defaultEnabled),
+    scope: def.defaultScope || 'private-only',
+    groupId: String(def.defaultGroupId || ''),
+    maxTokenBudget: Number(def.defaultMaxTokenBudget) || 4000,
+    inheritedFromDefault: true
+  };
+}
 
 function getCurrentProjectAllianceSelection() {
   const chk = document.getElementById('chk-project-alliance');
@@ -3540,30 +3552,66 @@ function getCurrentProjectAllianceSelection() {
   return { enabled, scope: rawVal || 'private-only', groupId: '' };
 }
 
+function syncChatAllianceDefaultsDrawer() {
+  const chk = document.getElementById('chk-chat-ally-def-enabled');
+  const sel = document.getElementById('sel-chat-ally-def-scope');
+  const pill = document.getElementById('chat-ally-def-pill');
+  if (!chk || !sel) return;
+
+  const allyMeta = chatState?.alliance || {};
+  const def = allyMeta.defaultChatAlliance || {};
+  const activeGroups = (allyMeta.privateGroups || []).filter((g) => g && g.active);
+  const fp = JSON.stringify({ def, groups: activeGroups, onlinePub: allyMeta.onlinePublicPeers || 0 });
+  if (fp === lastChatAllyDefFp) return;
+  lastChatAllyDefFp = fp;
+
+  const opts = [
+    `<option value="private-only">🔒 Chỉ Nhóm Bạn Riêng (0 Token • Bảo mật nhất)</option>`
+  ];
+  for (const g of activeGroups) {
+    opts.push(`<option value="${esc(`group:${g.groupId}`)}">👥 Nhóm chỉ định: ${esc(g.name)} (0 Token • ${g.onlineMembers || 0} online)</option>`);
+  }
+  opts.push(`<option value="auto-private-first">🌐 Nhóm Bạn ưu tiên + Liên minh Toàn cầu (${allyMeta.onlinePublicPeers || 0} online)</option>`);
+  opts.push(`<option value="public">⛓️ Liên minh Toàn cầu (Blockchain Token • ${allyMeta.onlinePublicPeers || 0} online)</option>`);
+  sel.innerHTML = opts.join('');
+
+  const targetVal = def.defaultScope === 'group' && def.defaultGroupId ? `group:${def.defaultGroupId}` : (def.defaultScope || 'private-only');
+  sel.value = Array.from(sel.options).some((o) => o.value === targetVal) ? targetVal : 'private-only';
+  chk.checked = Boolean(def.defaultEnabled);
+  if (pill) {
+    pill.textContent = chk.checked ? '🟢 Mặc định: BẬT' : '🔒 Mặc định: TẮT';
+  }
+}
+
 function syncProjectAllianceBar() {
+  syncChatAllianceDefaultsDrawer();
   const bar = document.getElementById('project-alliance-bar');
   const chk = document.getElementById('chk-project-alliance');
   const sel = document.getElementById('sel-project-alliance-scope');
   const lbl = document.getElementById('proj-ally-label');
   const shield = document.getElementById('proj-ally-shield-pill');
+  const resetBtn = document.getElementById('btn-proj-ally-reset');
   if (!bar || !chk || !sel) return;
 
   const wsKey = getActiveWorkspaceKey();
   const ap = getActiveWorkspaceProject();
   const allyMeta = chatState?.alliance || {};
   const activeGroups = (allyMeta.privateGroups || []).filter((g) => g && g.active);
-  const savedPref = wsKey
-    ? (allyMeta.projectAlliancePrefs?.[wsKey] || { enabled: false, scope: 'private-only', groupId: '' })
-    : freeChatAllianceState;
+  const defObj = getDefaultChatAllianceObj();
+  const explicitProjPref = wsKey ? allyMeta.projectAlliancePrefs?.[wsKey] : null;
+  const effectivePref = wsKey
+    ? (explicitProjPref ? { ...explicitProjPref, inheritedFromDefault: false } : defObj)
+    : (freeChatAllianceOverride ? { ...freeChatAllianceOverride, inheritedFromDefault: false } : defObj);
 
-  const fp = JSON.stringify({ wsKey, projName: ap?.projectName || '', savedPref, groups: activeGroups, onlinePub: allyMeta.onlinePublicPeers || 0, joined: Boolean(allyMeta.joined) });
+  const fp = JSON.stringify({ wsKey, projName: ap?.projectName || '', effectivePref, groups: activeGroups, onlinePub: allyMeta.onlinePublicPeers || 0, joined: Boolean(allyMeta.joined) });
   if (fp === lastProjAllyFp) return;
   lastProjAllyFp = fp;
 
   if (lbl) {
+    const modeHint = effectivePref.inheritedFromDefault ? ' (theo mặc định)' : ' (tùy chỉnh riêng)';
     lbl.textContent = ap?.projectName
-      ? `Cho phép nhờ Liên minh hỗ trợ dự án "${ap.projectName}"`
-      : 'Nhờ Liên minh hỗ trợ tin nhắn này';
+      ? `Cho phép nhờ Liên minh hỗ trợ dự án "${ap.projectName}"${modeHint}`
+      : `Nhờ Liên minh hỗ trợ đoạn chat này${modeHint}`;
   }
 
   const opts = [
@@ -3578,16 +3626,19 @@ function syncProjectAllianceBar() {
   opts.push(`<option value="public">⛓️ Liên minh Toàn cầu (Blockchain Token • ${allyMeta.onlinePublicPeers || 0} online)</option>`);
   sel.innerHTML = opts.join('');
 
-  const targetVal = savedPref.scope === 'group' && savedPref.groupId ? `group:${savedPref.groupId}` : (savedPref.scope || 'private-only');
+  const targetVal = effectivePref.scope === 'group' && effectivePref.groupId ? `group:${effectivePref.groupId}` : (effectivePref.scope || 'private-only');
   if (Array.from(sel.options).some((o) => o.value === targetVal)) {
     sel.value = targetVal;
   } else {
     sel.value = 'private-only';
   }
 
-  chk.checked = Boolean(savedPref.enabled);
+  chk.checked = Boolean(effectivePref.enabled);
   sel.disabled = !chk.checked;
   bar.classList.toggle('is-off', !chk.checked);
+  if (resetBtn) {
+    resetBtn.classList.toggle('hidden', Boolean(effectivePref.inheritedFromDefault));
+  }
 
   if (shield) {
     shield.textContent = chk.checked
@@ -3602,8 +3653,10 @@ async function saveProjectAllianceBarSelection() {
   const bar = document.getElementById('project-alliance-bar');
   const sel = document.getElementById('sel-project-alliance-scope');
   const shield = document.getElementById('proj-ally-shield-pill');
+  const resetBtn = document.getElementById('btn-proj-ally-reset');
   if (sel) sel.disabled = !choice.enabled;
   if (bar) bar.classList.toggle('is-off', !choice.enabled);
+  if (resetBtn) resetBtn.classList.remove('hidden');
   if (shield) {
     shield.textContent = choice.enabled
       ? '🛡️ BẬT bảo vệ: Tự ẩn bí mật • Chỉ gửi văn bản • Cấm Shell/File'
@@ -3611,7 +3664,7 @@ async function saveProjectAllianceBarSelection() {
   }
 
   if (!wsKey) {
-    freeChatAllianceState = { ...choice };
+    freeChatAllianceOverride = { ...choice };
     lastProjAllyFp = '';
     return;
   }
@@ -3637,6 +3690,7 @@ async function saveProjectAllianceBarSelection() {
       chatState.alliance.projectAlliancePrefs[wsKey] = data.policy;
     }
     lastProjAllyFp = '';
+    syncProjectAllianceBar();
     showToast(
       choice.enabled
         ? '🤝 Đã BẬT hỗ trợ Liên minh cho dự án này (tự động ẩn bí mật, cấm Shell/File).'
@@ -3647,13 +3701,90 @@ async function saveProjectAllianceBarSelection() {
   }
 }
 
+async function resetProjectAllianceToDefault() {
+  const wsKey = getActiveWorkspaceKey();
+  if (!wsKey) {
+    freeChatAllianceOverride = null;
+    lastProjAllyFp = '';
+    syncProjectAllianceBar();
+    showToast('↩ Đã đưa đoạn chat này về theo Cài đặt mặc định chung.');
+    return;
+  }
+  try {
+    const res = await fetch('/api/chat/project-alliance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workspaceKey: wsKey, resetToDefault: true })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      return showToast(`❌ ${data.error || 'Không đặt lại mặc định được.'}`);
+    }
+    if (chatState?.alliance?.projectAlliancePrefs) {
+      delete chatState.alliance.projectAlliancePrefs[wsKey];
+    }
+    lastProjAllyFp = '';
+    syncProjectAllianceBar();
+    showToast('↩ Dự án này đã chuyển về dùng Cài đặt mặc định chung!');
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+}
+
+async function saveChatAllianceDefaultsFromDrawer() {
+  const chk = document.getElementById('chk-chat-ally-def-enabled');
+  const sel = document.getElementById('sel-chat-ally-def-scope');
+  const applyAll = document.getElementById('chk-chat-ally-def-apply-all');
+  const rawVal = String(sel?.value || 'private-only');
+  const defaultScope = rawVal.startsWith('group:') ? 'group' : rawVal;
+  const defaultGroupId = rawVal.startsWith('group:') ? rawVal.slice('group:'.length) : '';
+  try {
+    const res = await fetch('/api/chat/alliance-defaults', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        defaultEnabled: Boolean(chk?.checked),
+        defaultScope,
+        defaultGroupId,
+        applyToAllExistingProjects: Boolean(applyAll?.checked)
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      return showToast(`❌ ${data.error || 'Không lưu được mặc định Liên minh.'}`);
+    }
+    if (applyAll) applyAll.checked = false;
+    freeChatAllianceOverride = null;
+    if (chatState?.alliance) {
+      chatState.alliance.defaultChatAlliance = data.defaultChatAlliance;
+      if (data.projectAlliancePrefs) chatState.alliance.projectAlliancePrefs = data.projectAlliancePrefs;
+    }
+    lastChatAllyDefFp = '';
+    lastProjAllyFp = '';
+    syncProjectAllianceBar();
+    showToast(
+      chk?.checked
+        ? '✅ Đã lưu mặc định BẬT nhờ Liên minh cho mọi Chat mới & Dự án mới!'
+        : '🔒 Đã lưu mặc định TẮT nhờ Liên minh cho mọi Chat mới & Dự án mới!'
+    );
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+}
+
 function initProjectAllianceControls() {
   const chk = document.getElementById('chk-project-alliance');
   const sel = document.getElementById('sel-project-alliance-scope');
   const projSel = document.getElementById('sel-project');
+  const resetBtn = document.getElementById('btn-proj-ally-reset');
+  const saveDefBtn = document.getElementById('btn-save-chat-ally-def');
+  const newConvBtn = document.getElementById('btn-hdr-new-conv');
   if (chk) chk.addEventListener('change', () => saveProjectAllianceBarSelection());
   if (sel) sel.addEventListener('change', () => saveProjectAllianceBarSelection());
   if (projSel) projSel.addEventListener('change', () => { lastProjAllyFp = ''; syncProjectAllianceBar(); });
+  if (resetBtn) resetBtn.addEventListener('click', () => resetProjectAllianceToDefault());
+  if (saveDefBtn) saveDefBtn.addEventListener('click', () => saveChatAllianceDefaultsFromDrawer());
+  if (newConvBtn) newConvBtn.addEventListener('click', () => { freeChatAllianceOverride = null; lastProjAllyFp = ''; syncProjectAllianceBar(); });
 }
 
 initDockInteractions();

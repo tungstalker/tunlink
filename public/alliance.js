@@ -272,6 +272,41 @@
         </div>
       </section>
 
+      <section id="ally-sec-defaults" class="card ally-defaults-card">
+        <div class="card-head">
+          <h2>⚙️ Mặc định Nhờ Liên minh cho Chat AI &amp; Dự án mới</h2>
+          <div id="ally-defaults-head-badges" class="btn-group"></div>
+        </div>
+        <p class="ally-small" style="margin-top:4px;margin-bottom:10px;">
+          Đặt sẵn chế độ <strong>BẬT / TẮT</strong> và <strong>Nhóm chỉ định mặc định</strong> để mọi đoạn chat mới và các dự án chưa chỉnh riêng tự động làm theo ý bạn (vẫn luôn tự ẩn API Key/Password &amp; cấm Shell/File).
+        </p>
+        <form id="ally-defaults-form" class="ally-dispatch-grid" autocomplete="off">
+          <label class="checkbox-inline" style="padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--panel-2);">
+            <input type="checkbox" id="ally-def-enabled" />
+            <span><strong>Mặc định BẬT</strong> nhờ Liên minh hỗ trợ</span>
+          </label>
+          <label>
+            Nhóm chỉ định / Phạm vi mặc định
+            <select id="ally-def-scope">
+              <option value="private-only">🔒 Chỉ Nhóm Bạn Riêng (0 Token • Bảo mật nhất)</option>
+              <option value="auto-private-first">🌐 Nhóm Bạn ưu tiên + Liên minh Toàn cầu</option>
+              <option value="public">⛓️ Liên minh Toàn cầu (Blockchain Token)</option>
+            </select>
+          </label>
+          <label>
+            Ngân sách Token mặc định (TLT)
+            <input type="number" id="ally-def-budget" min="100" max="100000" step="250" value="4000" />
+          </label>
+          <label class="checkbox-inline" style="align-self:end;padding:6px 0;">
+            <input type="checkbox" id="ally-def-apply-all" />
+            <span>Áp dụng luôn cho các dự án đã chỉnh trước đó</span>
+          </label>
+          <div style="align-self:end;">
+            <button type="submit" id="ally-def-save-btn" class="btn btn-primary btn-xs">💾 Lưu mặc định</button>
+          </div>
+        </form>
+      </section>
+
       <section id="ally-sec-dispatch" class="card ally-dispatch-card">
         <div class="card-head">
           <h2>⚡ Gửi Việc lên Liên minh Swarm / Nhóm Bạn Riêng</h2>
@@ -1532,6 +1567,40 @@
     }).join('');
   }
 
+  function renderDefaultsCard() {
+    const chk = $('ally-def-enabled');
+    const sel = $('ally-def-scope');
+    const bud = $('ally-def-budget');
+    const badges = $('ally-defaults-head-badges');
+    if (!chk || !sel) return;
+
+    const def = state.status?.defaultChatAlliance || {};
+    const groups = (Array.isArray(state.status?.privateGroups) ? state.status.privateGroups : []).filter((g) => g && g.active);
+
+    if (badges) {
+      badges.innerHTML = `
+        <span class="pill ${def.defaultEnabled ? 'pill-ok' : 'pill-off'}">${def.defaultEnabled ? '🟢 Mặc định: BẬT' : '🔒 Mặc định: TẮT'}</span>
+        <span class="pill pill-blue">🛡️ Tự ẩn bí mật: LUÔN BẬT</span>
+      `;
+    }
+
+    const fp = JSON.stringify({ def, groups: groups.map((g) => [g.groupId, g.name, g.onlineMembers]) });
+    if (fp === state.lastDefaultsFp) return;
+    state.lastDefaultsFp = fp;
+
+    const opts = [
+      `<option value="private-only">🔒 Chỉ Nhóm Bạn Riêng (0 Token • Bảo mật nhất)</option>`,
+      ...groups.map((g) => `<option value="${esc(`group:${g.groupId}`)}">👥 Nhóm chỉ định: ${esc(g.name)} (0 Token • ${g.onlineMembers || 0} online)</option>`),
+      `<option value="auto-private-first">🌐 Nhóm Bạn ưu tiên + Liên minh Toàn cầu</option>`,
+      `<option value="public">⛓️ Liên minh Toàn cầu (Blockchain Token)</option>`
+    ];
+    sel.innerHTML = opts.join('');
+    const targetVal = def.defaultScope === 'group' && def.defaultGroupId ? `group:${def.defaultGroupId}` : (def.defaultScope || 'private-only');
+    sel.value = Array.from(sel.options).some((o) => o.value === targetVal) ? targetVal : 'private-only';
+    chk.checked = Boolean(def.defaultEnabled);
+    if (bud) bud.value = String(def.defaultMaxTokenBudget || 4000);
+  }
+
   function renderAll(forcePolicy = false) {
     if (!ensureShell()) return;
     renderHero();
@@ -1539,6 +1608,7 @@
     renderWallet();
     renderPolicy(forcePolicy);
     renderPrivateGroups();
+    renderDefaultsCard();
     renderDispatchDynamic();
     renderPeers();
     renderChain();
@@ -1859,6 +1929,44 @@
       setBusy('dispatch', false);
       renderAll(false);
       scheduleNextPoll();
+    }
+  }
+
+  async function handleSaveDefaults() {
+    const chk = $('ally-def-enabled');
+    const sel = $('ally-def-scope');
+    const bud = $('ally-def-budget');
+    const applyAll = $('ally-def-apply-all');
+    const rawVal = String(sel?.value || 'private-only');
+    const defaultScope = rawVal.startsWith('group:') ? 'group' : rawVal;
+    const defaultGroupId = rawVal.startsWith('group:') ? rawVal.slice('group:'.length) : '';
+    try {
+      const res = await apiJson('/api/alliance/defaults', {
+        method: 'POST',
+        body: JSON.stringify({
+          defaultEnabled: Boolean(chk?.checked),
+          defaultScope,
+          defaultGroupId,
+          defaultMaxTokenBudget: Number(bud?.value) || 4000,
+          applyToAllExistingProjects: Boolean(applyAll?.checked)
+        })
+      });
+      if (applyAll) applyAll.checked = false;
+      state.lastDefaultsFp = '';
+      if (state.status && res.defaultChatAlliance) {
+        state.status.defaultChatAlliance = res.defaultChatAlliance;
+      }
+      toast(
+        chk?.checked
+          ? `✅ Đã đặt mặc định BẬT nhờ Liên minh cho Chat mới & Dự án mới${res.clearedOverridesCount ? ` (áp dụng cho cả ${res.clearedOverridesCount} dự án cũ)` : ''}!`
+          : '🔒 Đã đặt mặc định TẮT nhờ Liên minh cho Chat mới & Dự án mới!'
+      );
+      await refreshStatus({ silent: true, withChain: false });
+      if (typeof window.loadAllianceDefaultSettings === 'function') {
+        window.loadAllianceDefaultSettings();
+      }
+    } catch (err) {
+      toast(`❌ Không lưu được cài đặt mặc định: ${err.message}`);
     }
   }
 
@@ -2203,6 +2311,9 @@
       } else if (form.id === 'ally-group-join-form') {
         e.preventDefault();
         handleJoinGroup();
+      } else if (form.id === 'ally-defaults-form') {
+        e.preventDefault();
+        handleSaveDefaults();
       }
     });
 
