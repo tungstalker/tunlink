@@ -1,15 +1,61 @@
-# TunLink v5.9.0 — Cổng Website Đa Máy (`/1` `/2` `/3`) & Liên Minh AI Swarm Blockchain + Nhóm Bạn Riêng
+# TunLink v5.10.0 — Cổng Website Đa Máy (`/1` `/2` `/3`), Điều Khiển Từ Xa & Liên Minh AI Swarm
 
 > 🌐 **Language:** [English (`README.md`)](./README.md) | **🇻🇳 Tiếng Việt (`README.vi.md`)**
 
-**TunLink** là công cụ mã nguồn mở (thuần **Node.js**, **0 thư viện phụ thuộc ngoài**, không cần tài khoản đám mây bên thứ 3) giúp biến mạng lưới máy tính **Windows, Ubuntu/Linux, macOS & Android** thành **một Website cá nhân duy nhất** (vd `https://tunlink.yourdomain.com`) kết hợp **AI Swarm đa máy**, **Liên minh Swarm Toàn cầu dùng Blockchain Token**, và **Mạng lưới riêng nhóm bạn (0 Token)**!
+> [!IMPORTANT]
+> **🛡️ Cảnh Báo Bảo Mật & Chính Sách Kho Mã Nguồn Chính Thức (Chỉ Đọc / Khóa Sửa Từ Bên Ngoài):**
+> Vì **TunLink** là công cụ điều khiển máy tính từ xa và quản trị hệ thống, kho mã nguồn chính thức **`https://github.com/tungstalker/tunlink`** áp dụng chính sách **chỉ đọc (Read-Only)** đối với bên thứ ba. Mọi yêu cầu chỉnh sửa tệp và Pull Request từ bên ngoài đều bị tự động đóng và khóa nhằm ngăn chặn mã độc điều khiển từ xa (RAT/malware), cửa hậu và tấn công chuỗi cung ứng. Chỉ tải và sử dụng TunLink từ duy nhất kho chính thức của `@tungstalker` — tuyệt đối không dùng bản fork hoặc bản đóng gói lại không rõ nguồn gốc. Xem thêm tại [SECURITY.md](./SECURITY.md) & [CONTRIBUTING.md](./CONTRIBUTING.md).
 
-Ai thích cứ clone về dùng hoặc chỉnh sửa thoải mái theo giấy phép **MIT**!
+**TunLink** là công cụ mã nguồn mở (thuần **Node.js**, **0 thư viện phụ thuộc ngoài**, không cần tài khoản đám mây bên thứ 3) giúp biến mạng lưới máy tính **Windows, Ubuntu/Linux, macOS & Android** thành **một Website cá nhân duy nhất** (vd `https://tunlink.yourdomain.com`) kết hợp **Điều khiển từ xa 1-Click**, **AI Swarm đa máy**, **Liên minh Swarm Toàn cầu dùng Blockchain Token**, và **Mạng lưới riêng nhóm bạn (0 Token)**!
 
 ---
 
-## Tính năng nổi bật
+## 🚀 Cài Đặt & Gỡ Cài Đặt 1-Click (Tất Cả Trong Một)
 
+**0 thư viện phụ thuộc ngoài** — không cần chạy `npm install`!
+
+### 1. Windows — Cài Đặt & Gỡ Cài Đặt 1-Click (Tự Xin Quyền Admin UAC)
+```powershell
+git clone https://github.com/tungstalker/tunlink.git
+cd tunlink
+```
+- **Cài đặt trọn gói 1-Click:** Nhấp đúp **`Install-TunLink.bat`**.
+  - Tự động bật hộp thoại xin quyền **Administrator (UAC)**.
+  - Tự kiểm tra và cài đặt **Node.js LTS**, **Git**, và **Python 3 + Pillow** (giúp Remote Web trên Windows chạy mượt ngay lập tức) qua `winget` nếu máy chưa có.
+  - Tự mở cổng Windows Firewall (**`48788/TCP`** & **`48787/UDP`**) cho mạng LAN (Private & Public).
+  - Tự đăng ký **Scheduled Task** khởi chạy cùng Windows (`AtLogOn`, Interactive, `RunLevel Highest`) kèm dự phòng Startup Registry.
+  - Tự tạo shortcut **`TunLink.lnk`** ngoài màn hình Desktop và mở thẳng Dashboard **`http://localhost:48788`** trên trình duyệt!
+- **Cập nhật bản mới:** Chạy **`Update-TunLink.bat`**.
+- **Gỡ cài đặt hoàn toàn 1-Click:** Nhấp đúp **`Uninstall-TunLink.bat`**.
+  - Tự xin quyền **Administrator (UAC)**, hỏi xác nhận, dừng toàn bộ tiến trình TunLink, gỡ Scheduled Task, xóa Startup Registry (`HKCU` & `HKLM`), xóa quy tắc Firewall, xóa shortcut Desktop, và hỏi tùy chọn tắt Windows Auto-Login, xóa thư mục `data/` hoặc xóa sạch thư mục cài đặt TunLink.
+
+### 2. Ubuntu / Linux — Cài Đặt & Gỡ Cài Đặt 1-Click
+```bash
+git clone https://github.com/tungstalker/tunlink.git ~/TunLink
+cd ~/TunLink
+bash setup-ubuntu.sh
+```
+- `setup-ubuntu.sh` tự cài công cụ hỗ trợ Remote Desktop (`scrot`, `xdotool`, `xclip`), mở cổng `ufw` (`48788/TCP`, `48787/UDP`) và cài dịch vụ chạy ngầm `systemd --user` tự khởi động khi bật máy.
+- **Mở Dashboard:** `http://localhost:48788`
+- **Xem log:** `journalctl --user -u tunlink -n 20`
+- **Cập nhật nhanh:** `cd ~/TunLink && ./update-tunlink.sh`
+- **Gỡ cài đặt hoàn toàn:** `bash uninstall-tunlink.sh` (tự dừng & xóa `tunlink.service` và autostart Desktop, có tùy chọn xóa quy tắc UFW, tắt Auto-Login GDM3/LightDM/SDDM, xóa `data/` hoặc xóa toàn bộ thư mục).
+
+---
+
+## ✨ Điểm Mới Trên TunLink v5.10.0
+
+- **🧰 Cài Nhanh Phần Mềm Thiết Yếu 1-Click Tự Nhận Diện Hệ Điều Hành (Điều Khiển & Remote)**: Khi bấm vào bất kỳ máy nào trong mục **Điều khiển & Remote**, TunLink tự hiển thị bộ nút cài phần mềm thiết yếu 1-Click phù hợp đúng hệ điều hành của máy đó (Windows `winget`, Ubuntu/Linux `apt`, macOS `brew`) để cài nhanh công cụ từ xa chỉ bằng 1 cú bấm.
+- **🔓 Tự Động Đăng Nhập Khi Khởi Động Lại Máy (Auto-Login on Boot)**: Nhập tên người dùng và mật khẩu hệ điều hành ngay trên mục **Điều khiển & Remote** để cấu hình **Auto-Login** (Windows Winlogon / Ubuntu GDM3, LightDM, SDDM). Sau khi khởi động lại máy từ xa hoặc mất điện có lại, máy tự đăng nhập thẳng vào màn hình Desktop và tự mở TunLink để sẵn sàng điều khiển ngay lập tức.
+- **⚡ Bộ Cài Đặt & Gỡ Cài Đặt 1-Click Chuẩn Quyền Admin (`Install-TunLink.bat`, `Uninstall-TunLink.bat`, `uninstall-tunlink.sh`)**: Tự động nâng quyền UAC, mở tường lửa, tạo lịch chạy tự động, tạo shortcut Desktop và gỡ sạch gọn gàng khi không dùng nữa.
+- **🛡️ Khóa Chỉnh Sửa & Pull Request Từ Bên Ngoài Trên GitHub**: Áp dụng `.github/workflows/lock-contributions.yml`, `CODEOWNERS`, `SECURITY.md` và `CONTRIBUTING.md` để chống mã độc/chèn code lậu, bảo đảm toàn bộ tệp phát hành chỉ đến từ `@tungstalker`.
+
+---
+
+## 🔥 Tính Năng Nổi Bật
+
+- **🖥️ Bộ Công Cụ Điều Khiển Máy Tính Từ Xa Toàn Diện (Điều Khiển & Remote)**:
+  - **Cài phần mềm 1-Click theo đúng OS**, **Tự động đăng nhập khi khởi động máy (Auto-Login on Boot)**, **Remote Desktop 60 FPS**, **RustDesk 1-Click**, **Tailscale VPN**, **Điều khiển màn hình ngay trên trình duyệt**, **File Explorer**, **Terminal từ xa**, **Wake-on-LAN** & **Đồng bộ Clipboard 2 chiều**.
 - **🌐 Giao diện Song ngữ Tiếng Việt & English (1-Click chuyển đổi)**:
   - Nút chuyển ngôn ngữ **🌐 VI → EN** ngay trên màn hình đăng nhập, thanh tiêu đề Dashboard, Chat AI (`/chat`) và mục **⚙️ Cài đặt & Bảo mật** — đổi ngôn ngữ tức thì không cần tải lại trang.
 - **🤝 Liên minh Swarm Toàn Cầu (Swarm Alliance) & Sổ Cái Token Blockchain chống giả mạo**:
@@ -27,41 +73,17 @@ Ai thích cứ clone về dùng hoặc chỉnh sửa thoải mái theo giấy ph
   - Benchmark `tok/s`, `TTFT`, VRAM & chất lượng, giữ Top 3 model hiệu quả nhất (bảo vệ model đã **🔒 Khóa**), tự stream model P2P qua LAN nội bộ (0 MB Internet) hoặc tự tải online khi qua Internet, và tự xoay model theo loại việc.
 - **🧠 AI Swarm Orchestrator & 📱 Mobile Chat AI PWA (`/chat`)**:
   - Điều phối song song **Local Ollama**, **Antigravity (`agy`)**, **Claude Code**, **OpenCode**, **Codex**, **Gemini CLI**, và **API Pool xoay vòng đa nhà cung cấp** kèm Voice AI & Inter-AI Bus (`/api/ai-bus/*`).
-- **⚡ Remote Desktop 60 FPS, RustDesk, Tailscale VPN, File Explorer, Terminal, Wake-on-LAN & Clipboard 2 chiều**:
-  - Đầy đủ công cụ điều khiển máy Windows, Ubuntu/Linux, macOS & Android ngay trên trình duyệt.
 
 ---
 
-## Yêu cầu hệ thống
-- **Node.js 18+** (khuyên dùng **Node.js 20 LTS** trở lên).
-- **0 thư viện phụ thuộc ngoài** — không cần chạy `npm install`!
+## 🔗 Liên Kết 2 Máy (Chỉ Nhập Mật Khẩu 1 Lần)
 
----
-
-## 1. Cài đặt & Chạy trên Windows
-```powershell
-git clone https://github.com/tungstalker/tunlink.git
-cd tunlink
-```
-1. *(Lần đầu)* Chuột phải **`Setup-Firewall.bat`** → chọn **Run as administrator** để mở cổng LAN Private (`48788/TCP` và `48787/UDP`).
-2. Nhấp đúp **`Start-TunLink.bat`** → trình duyệt tự mở Dashboard tại `http://localhost:48788`.
-3. Khi có bản cập nhật mới trên GitHub, chạy **`Update-TunLink.bat`**.
-
-## 2. Cài đặt & Chạy trên Ubuntu / Linux
-```bash
-git clone https://github.com/tungstalker/tunlink.git ~/TunLink
-cd ~/TunLink
-bash setup-ubuntu.sh
-```
-- Mở Dashboard: `http://localhost:48788`
-- Xem log: `journalctl --user -u tunlink -n 20`
-- Cập nhật nhanh: `cd ~/TunLink && ./update-tunlink.sh`
-
-## 3. Liên kết 2 máy (Chỉ nhập mật khẩu 1 lần)
 1. Bật **TunLink** trên 2 máy trong cùng mạng LAN — sau ~3 giây tự thấy nhau ở mục **📡 Máy phát hiện trong LAN**.
 2. Nhập mã ghép đôi 2 chiều → tự sinh khóa tin cậy 256-bit riêng, từ lần sau tự động kết nối mãi mãi.
 
 ---
 
-## Giấy phép
-Phát hành theo giấy phép **MIT** — xem chi tiết tại [LICENSE](./LICENSE).
+## 🛡️ Bảo Mật & Giấy Phép
+
+- **Chính sách kho chính thức chỉ đọc:** Xem [SECURITY.md](./SECURITY.md) và [CONTRIBUTING.md](./CONTRIBUTING.md). Không chấp nhận Pull Request hoặc chỉnh sửa từ bên ngoài nhằm bảo đảm an toàn tuyệt đối cho người dùng.
+- **Giấy phép:** Phát hành theo giấy phép **MIT** — xem chi tiết tại [LICENSE](./LICENSE). Luôn tải bản chính thức từ `https://github.com/tungstalker/tunlink`.
