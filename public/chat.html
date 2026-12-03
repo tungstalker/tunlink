@@ -48,6 +48,17 @@
         </a>
       </div>
 
+      <!-- Antigravity-Style Projects Workspace Switcher -->
+      <div class="menu-group projects-menu-group">
+        <div class="menu-group-head-row">
+          <div class="menu-group-label">📁 Dự án (Projects)</div>
+          <button type="button" id="btn-open-project-modal" class="btn btn-xs btn-primary proj-add-mini" title="Chọn máy tính & thư mục (kể cả USB / SSD gắn rời) để tạo Project mới">➕ Tạo</button>
+        </div>
+        <div id="sidebar-projects-list" class="sidebar-projects-list">
+          <div class="hdr-sub" style="padding:4px;">Đang tải danh sách dự án...</div>
+        </div>
+      </div>
+
       <div class="menu-group">
         <div class="menu-group-label">Không gian làm việc</div>
         <button type="button" id="btn-menu-right-dock" class="menu-item menu-item-accent active-item">
@@ -130,6 +141,7 @@
           </div>
         </div>
         <div class="hdr-right">
+          <button type="button" id="active-workspace-pill" class="ctx-badge ws-hdr-pill" title="Bấm để mở hoặc tạo Project mới trên máy tính / USB / SSD gắn rời">🖥️ Theo máy (Chưa chọn dự án)</button>
           <span id="ctx-badge" class="ctx-badge" title="Bấm để mở cài đặt số lượng ngữ cảnh">📏 Ngữ cảnh: Tự động</span>
           <span id="dt-header-badge" class="ctx-badge dt-hdr-pill" title="Trạng thái bộ lập lịch Daily Task">📅 Daily: 0 bật</span>
           <button type="button" id="btn-fullscreen-toggle" class="btn btn-xs btn-ghost" title="Bật / Tắt toàn màn hình trình duyệt">⛶ Full</button>
@@ -355,6 +367,11 @@
 
             <!-- Tab 1: Task List -->
             <div id="dt-pane-tasks" class="dt-pane">
+              <div class="dt-filter-row" id="dt-scope-filter">
+                <button type="button" class="dt-filter-btn active" data-dt-filter="all">Tất cả</button>
+                <button type="button" class="dt-filter-btn" data-dt-filter="current_project">📁 Dự án đang mở</button>
+                <button type="button" class="dt-filter-btn" data-dt-filter="machines">🖥️ Theo máy</button>
+              </div>
               <div id="dt-task-list" class="dt-list">
                 <div class="dock-empty">Đang tải danh sách Daily Task...</div>
               </div>
@@ -587,14 +604,56 @@
           <span>✍️ Prompt tùy chỉnh của người dùng *</span>
           <textarea id="dt-f-prompt" rows="4" placeholder="Nhập prompt bạn muốn AI tự thực hiện khi thỏa điều kiện... Ví dụ: Kiểm tra toàn bộ tiến độ dự án hiện tại, rà soát lỗi cú pháp hoặc cải thiện UX rồi báo cáo ngắn gọn." required></textarea>
           <div class="dt-var-chips">
-            <span class="hdr-sub">Chèn nhanh biến ngữ cảnh:</span>
+            <span class="hdr-sub">Chèn nhanh biến:</span>
+            <button type="button" class="dt-var-chip" data-var="{{project_name}}">{{project_name}}</button>
+            <button type="button" class="dt-var-chip" data-var="{{project_path}}">{{project_path}}</button>
+            <button type="button" class="dt-var-chip" data-var="{{target_node}}">{{target_node}}</button>
             <button type="button" class="dt-var-chip" data-var="{{idle_nodes}}">{{idle_nodes}}</button>
-            <button type="button" class="dt-var-chip" data-var="{{event_source}}">{{event_source}}</button>
             <button type="button" class="dt-var-chip" data-var="{{event_title}}">{{event_title}}</button>
-            <button type="button" class="dt-var-chip" data-var="{{event_detail}}">{{event_detail}}</button>
             <button type="button" class="dt-var-chip" data-var="{{time}}">{{time}}</button>
           </div>
         </label>
+
+        <!-- Scope Selector: Project-Only vs Selected Machines -->
+        <div class="dt-form-box">
+          <strong>📌 Phạm vi thực thi Daily Task</strong>
+          <div class="dt-scope-radios mt-6">
+            <label class="dt-cond-card">
+              <input type="radio" name="dt-scope" value="project" id="dt-scope-project" />
+              <div>
+                <strong>📁 Gán vào Dự án (chỉ chạy cho dự án đó)</strong>
+                <div class="hdr-sub">AI chỉ thực hiện trong đúng thư mục dự án được gán.</div>
+              </div>
+            </label>
+            <label class="dt-cond-card">
+              <input type="radio" name="dt-scope" value="machines" id="dt-scope-machines" checked />
+              <div>
+                <strong>🖥️ Theo Máy (không chọn dự án)</strong>
+                <div class="hdr-sub">Chạy riêng cho các máy được tick (vd: cập nhật phần mềm, bảo trì máy).</div>
+              </div>
+            </label>
+          </div>
+
+          <div id="dt-scope-project-box" class="mt-6 hidden">
+            <div class="dt-ev-row">
+              <select id="dt-f-project" style="flex:1;">
+                <option value="">— Chọn dự án cần gán —</option>
+              </select>
+              <button type="button" id="btn-dt-create-project" class="btn btn-xs btn-accent" style="flex:0 0 auto;">➕ Tạo Project</button>
+            </div>
+          </div>
+
+          <div id="dt-scope-machines-box" class="mt-6">
+            <div class="dt-box-head">
+              <span class="hdr-sub">Tick chọn các máy sẽ chạy Daily Task này (để trống = chạy trên máy đang chọn):</span>
+              <div class="dt-preset-row">
+                <button type="button" class="dt-preset-btn" id="btn-dt-tick-all">Chọn tất cả</button>
+                <button type="button" class="dt-preset-btn" id="btn-dt-tick-none">Bỏ chọn</button>
+              </div>
+            </div>
+            <div id="dt-f-machines-list" class="dt-machines-grid mt-6"></div>
+          </div>
+        </div>
 
         <!-- Active Time Window -->
         <div class="dt-form-box">
@@ -679,7 +738,7 @@
           </label>
         </div>
 
-        <div class="dt-form-grid-3">
+        <div class="dt-form-grid-2">
           <label class="cfg-field">
             <span>Chế độ thực thi</span>
             <select id="dt-f-mode">
@@ -688,30 +747,90 @@
               <option value="direct">💬 Trực tiếp 1-1</option>
             </select>
           </label>
-          <label class="cfg-field">
-            <span>Máy ưu tiên</span>
-            <select id="dt-f-node">
-              <option value="">✨ Tự động chọn máy rảnh</option>
-            </select>
-          </label>
-          <label class="cfg-field">
-            <span>Dự án đích (tuỳ chọn)</span>
-            <select id="dt-f-project">
-              <option value="">💬 Không gắn dự án</option>
-            </select>
+          <label class="cfg-field" style="justify-content:flex-end;">
+            <span class="dt-switch-label" style="padding:8px 0;">
+              <input type="checkbox" id="dt-f-enabled" checked />
+              <span>Kích hoạt Daily Task ngay sau khi lưu</span>
+            </span>
           </label>
         </div>
-
-        <label class="dt-switch-label">
-          <input type="checkbox" id="dt-f-enabled" checked />
-          <span>Kích hoạt Daily Task này ngay sau khi lưu</span>
-        </label>
 
         <div class="chat-modal-foot">
           <button type="button" id="btn-cancel-dt-modal" class="btn btn-xs btn-ghost">Hủy</button>
           <button type="submit" id="btn-save-dt-modal" class="btn btn-xs btn-primary">💾 Lưu Daily Task</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal 3: Antigravity-Style Create Project (Pick Computer -> Browse Internal & USB/External SSD Folders) -->
+  <div id="project-browser-modal" class="chat-modal hidden" role="dialog" aria-modal="true" aria-label="Tạo Project mới">
+    <div class="chat-modal-card chat-modal-xl">
+      <div class="chat-modal-head">
+        <strong>📁 Tạo Project mới — Chọn Máy vi tính &amp; Thư mục dự án</strong>
+        <button type="button" id="btn-close-proj-modal" class="btn btn-xs btn-ghost">✕</button>
+      </div>
+
+      <div class="proj-modal-body">
+        <!-- Step 1: Select Computer -->
+        <div class="dt-form-box">
+          <div class="dt-box-head">
+            <strong>1️⃣ Chọn Máy vi tính chứa dự án</strong>
+            <button type="button" id="btn-proj-refresh-drives" class="btn btn-xs btn-accent" title="Quét lại USB, SSD gắn rời và danh sách ổ đĩa trên máy đang chọn">🔄 Quét lại USB / Ổ gắn rời</button>
+          </div>
+          <div id="proj-node-pills" class="proj-node-pills mt-6"></div>
+        </div>
+
+        <!-- Step 2: Storage Roots & External USB/SSD Devices -->
+        <div class="dt-form-box">
+          <div class="dt-box-head">
+            <strong>2️⃣ Thiết bị gắn rời (USB / SSD ngoài) &amp; Ổ đĩa</strong>
+            <span id="proj-ext-count" class="hdr-sub">Đang quét thiết bị...</span>
+          </div>
+          <div id="proj-external-drives" class="proj-drives-row mt-6"></div>
+          <div id="proj-standard-roots" class="proj-roots-row mt-6"></div>
+        </div>
+
+        <!-- Step 3: Live Folder Browser -->
+        <div class="dt-form-box">
+          <div class="dt-box-head">
+            <strong>3️⃣ Duyệt chọn thư mục dự án</strong>
+            <div class="dt-preset-row">
+              <button type="button" id="btn-proj-up" class="btn btn-xs btn-ghost">⬆️ Thư mục cha</button>
+              <button type="button" id="btn-proj-mkdir" class="btn btn-xs btn-ghost">📁+ Tạo thư mục mới</button>
+            </div>
+          </div>
+          <div class="proj-path-bar mt-6">
+            <input id="proj-path-input" type="text" placeholder="Đường dẫn thư mục dự án (vd: D:\MyProject hoặc E:\USB\App)..." />
+            <button type="button" id="btn-proj-go" class="btn btn-xs btn-primary">Mở</button>
+          </div>
+          <div id="proj-dir-entries" class="proj-dir-entries mt-6">
+            <div class="dock-empty">Chọn máy tính ở trên để duyệt thư mục...</div>
+          </div>
+        </div>
+
+        <!-- Step 4: Project Name & Confirm -->
+        <form id="proj-create-form" class="dt-form">
+          <div class="dt-form-grid-2">
+            <label class="cfg-field">
+              <span>4️⃣ Tên Project *</span>
+              <input id="proj-name-input" type="text" placeholder="Tự lấy theo tên thư mục..." required />
+            </label>
+            <label class="cfg-field">
+              <span>Mô tả ngắn (tuỳ chọn)</span>
+              <input id="proj-desc-input" type="text" placeholder="Ví dụ: Web app bán hàng trên SSD rời" />
+            </label>
+          </div>
+          <label class="dt-switch-label">
+            <input type="checkbox" id="proj-create-missing" />
+            <span>Tự tạo thư mục mới nếu đường dẫn gõ tay chưa tồn tại</span>
+          </label>
+          <div class="chat-modal-foot">
+            <button type="button" id="btn-cancel-proj-modal" class="btn btn-xs btn-ghost">Hủy</button>
+            <button type="submit" id="btn-submit-proj-modal" class="btn btn-xs btn-primary">✅ Tạo &amp; Mở Project này</button>
+          </div>
+        </form>
+      </div>
     </div>
   </div>
 
