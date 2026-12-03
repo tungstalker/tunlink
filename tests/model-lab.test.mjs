@@ -841,30 +841,31 @@ describe('Model Lab Comprehensive Test Suite', () => {
   });
 
   it('7. Regression: Tagless (:latest) Lock Normalization & Global Efficiency Ranking', async () => {
+    const normNodes = [
+      {
+        nodeId: 'norm-node',
+        nodeName: 'Norm-PC',
+        isSelf: true,
+        online: true,
+        platform: 'win32',
+        deviceType: 'desktop',
+        gpu: { name: 'RTX 3080', vramGb: 12 },
+        ram: { totalGb: 32 },
+        ollama: {
+          available: true,
+          models: [
+            { name: 'moondream:latest', sizeGb: 1.7 },
+            { name: 'qwen3:8b', sizeGb: 5.2 },
+            { name: 'qwen2.5-coder:7b', sizeGb: 4.7 },
+            { name: 'llama3.2:3b', sizeGb: 2.0 }
+          ]
+        }
+      }
+    ];
     const mock = makeMockDeps({
       selfId: 'norm-node',
       selfName: 'Norm-PC',
-      nodes: [
-        {
-          nodeId: 'norm-node',
-          nodeName: 'Norm-PC',
-          isSelf: true,
-          online: true,
-          platform: 'win32',
-          deviceType: 'desktop',
-          gpu: { name: 'RTX 3080', vramGb: 12 },
-          ram: { totalGb: 32 },
-          ollama: {
-            available: true,
-            models: [
-              { name: 'moondream:latest', sizeGb: 1.7 },
-              { name: 'qwen3:8b', sizeGb: 5.2 },
-              { name: 'qwen2.5-coder:7b', sizeGb: 4.7 },
-              { name: 'llama3.2:3b', sizeGb: 2.0 }
-            ]
-          }
-        }
-      ]
+      nodes: normNodes
     });
 
     const lab = new ModelLabManager(mock.deps);
@@ -872,7 +873,7 @@ describe('Model Lab Comprehensive Test Suite', () => {
     lab.setModelLock('norm-node', 'moondream', true, { source: 'user_request' });
 
     // Evaluating node where Ollama reports `moondream:latest` must recognize the lock AND assign a valid global rank >= 1
-    const evalRes = lab.evaluateNodeQuota(mock.nodes[0]);
+    const evalRes = lab.evaluateNodeQuota(normNodes[0]);
     const moon = evalRes.models.find((m) => m.name === 'moondream:latest');
     assert.ok(moon);
     assert.equal(moon.locked, true, 'tagless lock must protect :latest tag');
