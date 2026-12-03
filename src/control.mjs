@@ -87,30 +87,159 @@ async function getBatteryInfo() {
   return null;
 }
 
+let cachedDisk = { at: 0, data: null };
+let cachedCpuTemp = { at: 0, value: null };
+let cachedLiveSnapshot = { at: 0, data: null, pending: null };
+
+export function getDiskTelemetry() {
+  const now = Date.now();
+  if (cachedDisk.data && now - cachedDisk.at < 15000) {
+    return cachedDisk.data;
+  }
+  const drives = [];
+  const checkMount = (mountLabel, targetPath) => {
+    try {
+      if (!fs.existsSync(targetPath)) return;
+      const st = fs.statfsSync(targetPath);
+      const bsize = Number(st.bsize) || 4096;
+      const totalBytes = (Number(st.blocks) || 0) * bsize;
+      const freeBytes = (Number(st.bavail ?? st.bfree) || 0) * bsize;
+      if (totalBytes <= 0) return;
+      const totalGb = Math.round((totalBytes / 1024 / 1024 / 1024) * 10) / 10;
+      const freeGb = Math.round((freeBytes / 1024 / 1024 / 1024) * 10) / 10;
+      const usedGb = Math.max(0, Math.round((totalGb - freeGb) * 10) / 10);
+      const usedPercent = Math.max(0, Math.min(100, Math.round((usedGb / totalGb) * 100)));
+      drives.push({ mount: mountLabel, freeGb, totalGb, usedGb, usedPercent });
+    } catch {
+      // ignore inaccessible drive
+    }
+  };
+
+  if (process.platform === 'win32') {
+    const letters = ['C', 'D', 'E', 'F', 'G'];
+    for (const l of letters) {
+      checkMount(`${l}:`, `${l}:\\`);
+    }
+  } else {
+    checkMount('/', '/');
+    if (fs.existsSync('/home')) {
+      try {
+        const rootSt = fs.statfsSync('/');
+        const homeSt = fs.statfsSync('/home');
+        if (rootSt.blocks !== homeSt.blocks) {
+          checkMount('/home', '/home');
+        }
+      } catch {}
+    }
+  }
+
+  // Pick primary drive (prefer drive containing current working directory on Windows, else first)
+  const cwdDrive = process.platform === 'win32' ? String(process.cwd() || '').slice(0, 2).toUpperCase() : '/';
+  const primary = drives.find((d) => d.mount === cwdDrive) || drives[0] || null;
+  const totalFreeGb = Math.round(drives.reduce((s, d) => s + d.freeGb, 0) * 10) / 10;
+  const totalGb = Math.round(drives.reduce((s, d) => s + d.totalGb, 0) * 10) / 10;
+  const result = { primary, drives, totalFreeGb, totalGb };
+  cachedDisk = { at: now, data: result };
+  return result;
+}
+
+async function getCpuTemperatureC() {
+  const now = Date.now();
+  if (now - cachedCpuTemp.at < 8000) {
+    return cachedCpuTemp.value;
+  }
+  let tempC = null;
+  try {
+    if (process.platform === 'linux') {
+      const base = '/sys/class/thermal';
+      if (fs.existsSync(base)) {
+        const zones = fs.readdirSync(base).filter((d) => d.startsWith('thermal_zone'));
+        let bestPreferred = null;
+        let bestFallback = null;
+        for (const z of zones) {
+          try {
+            const type = fs.existsSync(path.join(base, z, 'type'))
+              ? fs.readFileSync(path.join(base, z, 'type'), 'utf8').trim().toLowerCase()
+              : '';
+            const raw = Number(fs.readFileSync(path.join(base, z, 'temp'), 'utf8').trim());
+            const c = raw > 1000 ? Math.round(raw / 1000) : Math.round(raw);
+            if (!Number.isFinite(c) || c < 15 || c > 115) continue;
+            if (/(x86_pkg_temp|coretemp|k10temp|cpu|tctl|package)/i.test(type)) {
+              bestPreferred = bestPreferred == null ? c : Math.max(bestPreferred, c);
+            } else if (!/(gpu|nvme|iwlwifi|wifi|bat)/i.test(type)) {
+              bestFallback = bestFallback == null ? c : Math.max(bestFallback, c);
+            }
+          } catch {}
+        }
+        tempC = bestPreferred ?? bestFallback;
+      }
+    } else if (process.platform === 'win32') {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-Command',
+          '$t = Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object -First 1; if ($t -and $t.CurrentTemperature) { [math]::Round(($t.CurrentTemperature / 10) - 273.15) }'
+        ],
+        { timeout: 2200, windowsHide: true }
+      );
+      const parsed = Number(String(stdout || '').trim());
+      if (Number.isFinite(parsed) && parsed >= 15 && parsed <= 115) {
+        tempC = parsed;
+      }
+    }
+  } catch {
+    // thermal sensor not exposed on this OS/hardware
+  }
+  cachedCpuTemp = { at: now, value: tempC };
+  return tempC;
+}
+
 export async function getLiveTelemetry() {
-  const [cpuPercent, gpu, battery] = await Promise.all([
+  const [cpuPercent, cpuTempC, gpu, battery] = await Promise.all([
     measureCpuPercent(),
+    getCpuTemperatureC(),
     getGpuTelemetry(),
     getBatteryInfo()
   ]);
 
+  const disk = getDiskTelemetry();
   const totalMem = os.totalmem();
   const freeMem = os.freemem();
   const usedMem = totalMem - freeMem;
 
-  return {
+  const snap = {
     platform: os.platform(),
     hostname: os.hostname(),
     uptimeSec: Math.round(os.uptime()),
     cpuPercent,
+    cpuTempC,
     cpuCores: os.cpus().length,
     ramUsedGb: Math.round((usedMem / 1024 / 1024 / 1024) * 10) / 10,
     ramTotalGb: Math.round((totalMem / 1024 / 1024 / 1024) * 10) / 10,
     ramPercent: Math.round((usedMem / totalMem) * 100),
     gpu,
+    disk,
     battery,
     timestamp: new Date().toISOString()
   };
+  cachedLiveSnapshot = { at: Date.now(), data: snap, pending: null };
+  return snap;
+}
+
+export async function getCachedLiveSnapshot(maxAgeMs = 4500) {
+  const now = Date.now();
+  if (cachedLiveSnapshot.data && now - cachedLiveSnapshot.at < maxAgeMs) {
+    return cachedLiveSnapshot.data;
+  }
+  if (!cachedLiveSnapshot.pending) {
+    cachedLiveSnapshot.pending = getLiveTelemetry()
+      .catch(() => cachedLiveSnapshot.data || null)
+      .finally(() => {
+        cachedLiveSnapshot.pending = null;
+      });
+  }
+  return cachedLiveSnapshot.pending;
 }
 
 export async function getTopProcesses(limit = 15) {

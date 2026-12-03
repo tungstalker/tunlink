@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { detectRustDesk, detectTailscale } from './integrations.mjs';
 import { detectAllAiClis, getOllamaDetails } from './ai-models.mjs';
+import { getCachedLiveSnapshot } from './control.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -177,14 +178,15 @@ export async function detectOllama(ollamaUrl) {
 }
 
 export async function getSystemProfile(config, busyState) {
-  const [gpu, agents, ollama, rdpPortOpen, vncPortOpen, rustdesk, tailscale] = await Promise.all([
+  const [gpu, agents, ollama, rdpPortOpen, vncPortOpen, rustdesk, tailscale, telemetry] = await Promise.all([
     detectGpu(),
     detectAllAiClis(),
     getOllamaDetails(config.ollamaUrl),
     checkLocalPortOpen(3389, 350),
     checkLocalPortOpen(5900, 350),
     detectRustDesk(config),
-    detectTailscale()
+    detectTailscale(),
+    getCachedLiveSnapshot(4500)
   ]);
 
   const totalMemGb = Math.round((os.totalmem() / 1024 / 1024 / 1024) * 10) / 10;
@@ -250,6 +252,8 @@ export async function getSystemProfile(config, busyState) {
       usedGb: Math.round((totalMemGb - freeMemGb) * 10) / 10
     },
     gpu,
+    telemetry,
+    disk: telemetry?.disk || null,
     ollama,
     projects: config.projects || [],
     busy: Boolean(busyState.busy),
