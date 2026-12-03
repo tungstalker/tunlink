@@ -67,7 +67,7 @@ html, body {
 .btn-full { width: 100%; padding: 12px; font-size: 0.96rem; }
 .err-text { color: #fca5a5; font-size: 0.84rem; margin-top: 10px; min-height: 20px; }
 
-/* Main 2-Column Chat Shell (Chat Left + Menu Right) */
+/* Main 2-Column Chat Shell (Menu Left + Chat Right) */
 .chat-shell {
   display: flex;
   flex-direction: row;
@@ -85,12 +85,12 @@ html, body {
   height: 100%;
 }
 
-/* Right-Side Menu Sidebar */
+/* Left-Side Menu Sidebar */
 .chat-menu-aside {
   width: 268px;
   flex-shrink: 0;
   background: var(--panel);
-  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
   padding: 12px 11px;
   display: flex;
   flex-direction: column;
@@ -228,11 +228,11 @@ html, body {
   .chat-menu-aside {
     position: fixed;
     top: 0;
-    right: 0;
+    left: 0;
     bottom: 0;
     width: min(300px, 84vw);
-    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.6);
-    transform: translateX(100%);
+    box-shadow: 12px 0 36px rgba(0, 0, 0, 0.6);
+    transform: translateX(-100%);
     transition: transform 0.22s ease;
   }
   .chat-menu-aside.open {

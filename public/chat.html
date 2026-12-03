@@ -26,12 +26,80 @@
     </div>
   </div>
 
-  <!-- Main Web/Mobile AI Swarm Chat Layout (Chat Left + Menu Sidebar Right) -->
+  <!-- Main Web/Mobile AI Swarm Chat Layout (Menu Sidebar Left + Chat Right) -->
   <div id="chat-view" class="chat-shell hidden">
-    <!-- Left / Primary Chat Column -->
+    <!-- Mobile Backdrop for Left Menu Drawer -->
+    <div id="menu-backdrop" class="menu-backdrop hidden"></div>
+
+    <!-- Left-Side Menu Panel (Always on the left on Desktop; Slide-in from left on Mobile) -->
+    <aside id="chat-menu-aside" class="chat-menu-aside" aria-label="Menu điều khiển trò chuyện">
+      <div class="menu-aside-head">
+        <strong>📌 Menu điều khiển</strong>
+        <button type="button" id="btn-close-menu" class="btn btn-xs btn-ghost mobile-menu-btn">✕ Đóng</button>
+      </div>
+
+      <div class="menu-group">
+        <a href="/" class="menu-item menu-link menu-item-home">
+          <span class="mi-ic">🏠</span>
+          <span class="mi-txt">Quay về trang chủ</span>
+        </a>
+      </div>
+
+      <div class="menu-group">
+        <div class="menu-group-label">Giọng nói &amp; Hiển thị</div>
+        <button type="button" id="btn-voice-call" class="menu-item btn-voice">
+          <span class="mi-ic">🗣️</span>
+          <span class="mi-txt">Hội thoại giọng nói với AI</span>
+        </button>
+        <button type="button" id="btn-tts-toggle" class="menu-item">
+          <span class="mi-ic">🔇</span>
+          <span class="mi-txt">Tự đọc phản hồi AI: Đang tắt</span>
+        </button>
+        <button type="button" id="btn-sort-order" class="menu-item">
+          <span class="mi-ic">⬇️</span>
+          <span class="mi-txt">Tin mới nhất ở dưới cùng</span>
+        </button>
+      </div>
+
+      <div class="menu-group">
+        <div class="menu-group-label">Cài đặt &amp; Giám sát</div>
+        <button type="button" id="btn-toggle-cfg" class="menu-item menu-item-accent">
+          <span class="mi-ic">⚙️</span>
+          <span class="mi-txt">Cài đặt AI &amp; Ngữ cảnh</span>
+        </button>
+        <button type="button" id="btn-toggle-matrix" class="menu-item">
+          <span class="mi-ic">🗺️</span>
+          <span class="mi-txt">Ma trận hoạt động AI</span>
+        </button>
+        <a href="/?tab=tab-ecosystem" id="chat-bridge-badge" class="menu-item menu-link">
+          <span class="mi-ic">✈️</span>
+          <span class="mi-txt">Cầu nối Telegram &amp; Discord</span>
+        </a>
+      </div>
+
+      <div class="menu-group">
+        <div class="menu-group-label">Tiện ích</div>
+        <button type="button" id="btn-clear-chat" class="menu-item">
+          <span class="mi-ic">🧹</span>
+          <span class="mi-txt">Xóa lịch sử trò chuyện</span>
+        </button>
+        <button type="button" id="btn-logout" class="menu-item menu-item-danger hidden">
+          <span class="mi-ic">🔒</span>
+          <span class="mi-txt">Đăng xuất thiết bị</span>
+        </button>
+      </div>
+
+      <div class="menu-status-card" id="menu-ctx-card" title="Bấm để chỉnh độ dài ngữ cảnh">
+        <div class="menu-status-title">📏 Trạng thái ngữ cảnh</div>
+        <div id="menu-ctx-detail" class="menu-status-body">Đang tải thông tin ngữ cảnh...</div>
+      </div>
+    </aside>
+
+    <!-- Primary Chat Column (Right of Left Menu) -->
     <div class="chat-main">
       <header class="chat-header">
         <div class="hdr-left">
+          <button type="button" id="btn-open-menu" class="btn btn-xs btn-accent mobile-menu-btn" title="Mở bảng Menu bên trái">☰ Menu</button>
           <div class="dot"></div>
           <div>
             <div class="hdr-title">TunLink AI Swarm</div>
@@ -41,7 +109,6 @@
         <div class="hdr-right">
           <a href="/" class="btn btn-xs btn-home-top" title="Quay về giao diện trang chủ chính">🏠 Trang chủ</a>
           <span id="ctx-badge" class="ctx-badge" title="Bấm để mở cài đặt số lượng ngữ cảnh">📏 Ngữ cảnh: Tự động</span>
-          <button type="button" id="btn-open-menu" class="btn btn-xs btn-accent mobile-menu-btn" title="Mở bảng Menu bên phải">☰ Menu</button>
         </div>
       </header>
 
@@ -208,73 +275,6 @@
         </form>
       </footer>
     </div>
-
-    <!-- Mobile Backdrop for Right Menu Drawer -->
-    <div id="menu-backdrop" class="menu-backdrop hidden"></div>
-
-    <!-- Right-Side Menu Panel (Always on the right on Desktop; Slide-in from right on Mobile) -->
-    <aside id="chat-menu-aside" class="chat-menu-aside" aria-label="Menu điều khiển trò chuyện">
-      <div class="menu-aside-head">
-        <strong>📌 Menu điều khiển</strong>
-        <button type="button" id="btn-close-menu" class="btn btn-xs btn-ghost mobile-menu-btn">✕ Đóng</button>
-      </div>
-
-      <div class="menu-group">
-        <a href="/" class="menu-item menu-link menu-item-home">
-          <span class="mi-ic">🏠</span>
-          <span class="mi-txt">Quay về trang chủ</span>
-        </a>
-      </div>
-
-      <div class="menu-group">
-        <div class="menu-group-label">Giọng nói &amp; Hiển thị</div>
-        <button type="button" id="btn-voice-call" class="menu-item btn-voice">
-          <span class="mi-ic">🗣️</span>
-          <span class="mi-txt">Hội thoại giọng nói với AI</span>
-        </button>
-        <button type="button" id="btn-tts-toggle" class="menu-item">
-          <span class="mi-ic">🔇</span>
-          <span class="mi-txt">Tự đọc phản hồi AI: Đang tắt</span>
-        </button>
-        <button type="button" id="btn-sort-order" class="menu-item">
-          <span class="mi-ic">⬇️</span>
-          <span class="mi-txt">Tin mới nhất ở dưới cùng</span>
-        </button>
-      </div>
-
-      <div class="menu-group">
-        <div class="menu-group-label">Cài đặt &amp; Giám sát</div>
-        <button type="button" id="btn-toggle-cfg" class="menu-item menu-item-accent">
-          <span class="mi-ic">⚙️</span>
-          <span class="mi-txt">Cài đặt AI &amp; Ngữ cảnh</span>
-        </button>
-        <button type="button" id="btn-toggle-matrix" class="menu-item">
-          <span class="mi-ic">🗺️</span>
-          <span class="mi-txt">Ma trận hoạt động AI</span>
-        </button>
-        <a href="/?tab=tab-ecosystem" id="chat-bridge-badge" class="menu-item menu-link">
-          <span class="mi-ic">✈️</span>
-          <span class="mi-txt">Cầu nối Telegram &amp; Discord</span>
-        </a>
-      </div>
-
-      <div class="menu-group">
-        <div class="menu-group-label">Tiện ích</div>
-        <button type="button" id="btn-clear-chat" class="menu-item">
-          <span class="mi-ic">🧹</span>
-          <span class="mi-txt">Xóa lịch sử trò chuyện</span>
-        </button>
-        <button type="button" id="btn-logout" class="menu-item menu-item-danger hidden">
-          <span class="mi-ic">🔒</span>
-          <span class="mi-txt">Đăng xuất thiết bị</span>
-        </button>
-      </div>
-
-      <div class="menu-status-card" id="menu-ctx-card" title="Bấm để chỉnh độ dài ngữ cảnh">
-        <div class="menu-status-title">📏 Trạng thái ngữ cảnh</div>
-        <div id="menu-ctx-detail" class="menu-status-body">Đang tải thông tin ngữ cảnh...</div>
-      </div>
-    </aside>
   </div>
 
   <div id="toast" class="toast hidden"></div>
