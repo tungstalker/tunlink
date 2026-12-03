@@ -146,7 +146,7 @@ import {
   configureAutoLogin
 } from './machine-setup.mjs';
 
-let APP_VERSION = '5.11.3';
+let APP_VERSION = '5.11.4';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -1297,6 +1297,250 @@ function findLinkedTarget(targetNodeId, projectId) {
   return { isSelf: true, nodeId: config.nodeId, nodeName: config.nodeName };
 }
 
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function renderJoinSwarmHtml({ hubUrl, hubName, hubNodeId, invite, uiNonce, localNodeName, localNodeId }) {
+  const payloadJson = JSON.stringify({ hubUrl, hubName, hubNodeId, invite, uiNonce, localNodeName, localNodeId }).replace(/</g, '\\u003c');
+  return `<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Xác nhận Gia nhập Swarm • TunLink</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #070b14;
+      --card: rgba(15, 23, 42, 0.88);
+      --border: rgba(148, 163, 184, 0.22);
+      --accent: #38bdf8;
+      --accent2: #818cf8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --err: #f87171;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top right, rgba(56,189,248,0.16), transparent 45%),
+                  radial-gradient(circle at bottom left, rgba(129,140,248,0.16), transparent 45%),
+                  var(--bg);
+      color: var(--text);
+    }
+    .card {
+      width: 100%;
+      max-width: 520px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 26px;
+      backdrop-filter: blur(18px);
+      box-shadow: 0 24px 60px rgba(0,0,0,0.55);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(56,189,248,0.14);
+      border: 1px solid rgba(56,189,248,0.35);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 12px;
+    }
+    h1 { margin: 0 0 8px; font-size: 21px; }
+    p { margin: 0 0 14px; color: var(--muted); font-size: 14px; line-height: 1.5; }
+    .info-box {
+      background: rgba(2, 6, 23, 0.6);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      margin: 14px 0;
+      font-size: 13px;
+    }
+    .row { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; border-bottom: 1px dashed rgba(148,163,184,0.14); }
+    .row:last-child { border-bottom: none; }
+    .lbl { color: var(--muted); }
+    .val { font-weight: 600; text-align: right; word-break: break-all; }
+    .notice {
+      background: rgba(52, 211, 153, 0.1);
+      border: 1px solid rgba(52, 211, 153, 0.3);
+      color: #a7f3d0;
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 13px;
+      line-height: 1.5;
+      margin: 14px 0;
+    }
+    .sas-box {
+      display: none;
+      text-align: center;
+      padding: 16px;
+      border-radius: 12px;
+      background: rgba(251, 191, 36, 0.1);
+      border: 1px solid rgba(251, 191, 36, 0.35);
+      margin: 14px 0;
+    }
+    .sas-code { font-size: 28px; font-weight: 800; letter-spacing: 3px; color: var(--warn); margin: 6px 0; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
+    button, a.btn {
+      flex: 1;
+      min-width: 160px;
+      padding: 12px 16px;
+      border-radius: 11px;
+      border: none;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+      text-decoration: none;
+      transition: opacity 0.15s, transform 0.1s;
+    }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent), var(--accent2));
+      color: #06101f;
+    }
+    .btn-ghost {
+      background: rgba(148, 163, 184, 0.14);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .status { margin-top: 14px; font-size: 13px; min-height: 20px; color: var(--muted); }
+    .status.ok { color: var(--ok); font-weight: 600; }
+    .status.err { color: var(--err); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">🛡️ TunLink Zero-Trust Swarm Join</div>
+    <h1>Xác nhận Gia nhập Swarm</h1>
+    <p>Trình duyệt đang yêu cầu kết nối máy cục bộ này vào một cụm Swarm TunLink.</p>
+
+    <div class="info-box">
+      <div class="row"><span class="lbl">Máy của bạn (Local)</span><span class="val">${escapeHtml(localNodeName)} (${escapeHtml(localNodeId)})</span></div>
+      <div class="row"><span class="lbl">Swarm đích</span><span class="val">${escapeHtml(hubName || hubNodeId || hubUrl)}</span></div>
+      <div class="row"><span class="lbl">Địa chỉ Swarm</span><span class="val">${escapeHtml(hubUrl)}</span></div>
+      ${invite ? '<div class="row"><span class="lbl">Chế độ</span><span class="val">Mã mời 1 chạm (Invite Token)</span></div>' : '<div class="row"><span class="lbl">Chế độ</span><span class="val">Gửi yêu cầu chờ chủ Swarm duyệt</span></div>'}
+    </div>
+
+    <div class="notice">
+      <strong>🔒 Bảo mật Zero-Trust:</strong> Việc gia nhập Swarm <strong>KHÔNG</strong> cấp quyền điều khiển máy tính này từ xa (Terminal, File, Màn hình, Cài đặt) cho các máy khác trong Swarm. Máy khác chỉ điều khiển được máy này nếu bạn chủ động cấp quyền hoặc nhập đúng <strong>Mã PIN điều khiển</strong> của máy này.
+    </div>
+
+    <div class="sas-box" id="sasBox">
+      <div style="font-size:12px;color:var(--muted);">Mã đối chiếu xác thực (SAS) — kiểm tra khớp trên máy chủ Swarm:</div>
+      <div class="sas-code" id="sasCode">---</div>
+      <div style="font-size:12px;color:var(--muted);">Đang chờ chủ Swarm bấm duyệt...</div>
+    </div>
+
+    <div class="actions">
+      <button class="btn-primary" id="joinConfirmBtn">✅ Đồng ý Gia nhập Swarm này</button>
+      <button class="btn-ghost" id="closeBtn" type="button">Đóng</button>
+    </div>
+    <div class="status" id="statusMsg"></div>
+  </div>
+
+  <script>
+    const DATA = ${payloadJson};
+    const btn = document.getElementById('joinConfirmBtn');
+    const closeBtn = document.getElementById('closeBtn');
+    const statusEl = document.getElementById('statusMsg');
+    const sasBox = document.getElementById('sasBox');
+    const sasCodeEl = document.getElementById('sasCode');
+    let pollTimer = null;
+
+    closeBtn.addEventListener('click', () => {
+      if (window.opener) { window.close(); } else { window.location.href = '/'; }
+    });
+
+    function onJoined(hubNodeId) {
+      if (pollTimer) clearInterval(pollTimer);
+      statusEl.className = 'status ok';
+      statusEl.textContent = '🎉 Đã gia nhập Swarm thành công! Bạn có thể quay lại trang Swarm.';
+      btn.disabled = true;
+      btn.textContent = '✅ Đã gia nhập Swarm';
+      try {
+        window.opener?.postMessage({ type: 'tunlink-swarm-joined', hubNodeId: hubNodeId || DATA.hubNodeId }, '*');
+      } catch {}
+    }
+
+    async function pollStatus(reqId, hubNodeId) {
+      try {
+        const res = await fetch('/api/swarm/local-join-status?reqId=' + encodeURIComponent(reqId) + '&hubNodeId=' + encodeURIComponent(hubNodeId || ''));
+        const st = await res.json();
+        if (st.status === 'joined') {
+          onJoined(st.hubNodeId || hubNodeId);
+        } else if (st.status === 'rejected' || st.status === 'not_found') {
+          clearInterval(pollTimer);
+          statusEl.className = 'status err';
+          statusEl.textContent = st.error || 'Chủ Swarm đã từ chối hoặc yêu cầu đã hết hạn.';
+          btn.disabled = false;
+        }
+      } catch {}
+    }
+
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      statusEl.className = 'status';
+      statusEl.textContent = 'Đang gửi yêu cầu gia nhập Swarm...';
+      try {
+        const res = await fetch('/api/swarm/local-join', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            hubUrl: DATA.hubUrl,
+            hubName: DATA.hubName,
+            hubNodeId: DATA.hubNodeId,
+            invite: DATA.invite,
+            uiNonce: DATA.uiNonce
+          })
+        });
+        const out = await res.json();
+        if (!res.ok) {
+          statusEl.className = 'status err';
+          statusEl.textContent = out.error || 'Không thể gia nhập Swarm.';
+          btn.disabled = false;
+          return;
+        }
+        if (out.joined) {
+          onJoined(out.hubNodeId);
+          return;
+        }
+        if (out.status === 'pending_approval') {
+          sasCodeEl.textContent = out.verificationCode || '---';
+          sasBox.style.display = 'block';
+          statusEl.textContent = 'Đã gửi yêu cầu! Vui lòng nhờ chủ Swarm xác nhận...';
+          pollTimer = setInterval(() => pollStatus(out.reqId, out.hubNodeId || DATA.hubNodeId), 2000);
+        }
+      } catch (err) {
+        statusEl.className = 'status err';
+        statusEl.textContent = 'Lỗi kết nối: ' + err.message;
+        btn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>`;
+}
+
 async function handleRequest(req, res) {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
@@ -1851,6 +2095,439 @@ async function handleRequest(req, res) {
       });
       if (req.method === 'HEAD') return res.end();
       return fs.createReadStream(MOBILE_APK_PATH).pipe(res);
+    }
+
+    // =========================================================
+    // 1.1. PUBLIC SWARM MEMBERSHIP & ZERO-TRUST JOIN HANDSHAKE
+    // =========================================================
+    if (req.method === 'GET' && pathname === '/api/swarm/membership') {
+      const nodeId = String(url.searchParams.get('nodeId') || '').trim();
+      const { nodeToSlot } = syncNodeSlots(config, saveConfig);
+      const isSelf = Boolean(nodeId && nodeId === config.nodeId);
+      const inSwarm = isSelf || Boolean(nodeId && config.trustedPeers?.[nodeId] && !isBlocked(nodeId));
+      const pendingJoin = Boolean(nodeId && pairing.findJoinIncomingBySender(nodeId));
+      const slot = nodeId ? (nodeToSlot[nodeId] || null) : null;
+      return sendJson(res, 200, {
+        ok: true,
+        hubNodeId: config.nodeId,
+        hubNodeName: config.nodeName,
+        hubPlatform: os.platform(),
+        inSwarm,
+        isSelf,
+        pendingJoin,
+        slot,
+        hasMobileApk: fs.existsSync(MOBILE_APK_PATH)
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/swarm/join-request') {
+      const rate = pairing.checkRateLimit(clientIp);
+      if (!rate.allowed) {
+        return sendJson(res, 429, {
+          error: `Gửi quá nhiều yêu cầu. Vui lòng thử lại sau ${rate.retrySec} giây.`
+        });
+      }
+      const body = await readJsonBody(req);
+      const {
+        reqId,
+        fromNodeId,
+        fromNodeName,
+        fromPlatform = 'unknown',
+        fromPort = 48788,
+        fromPublicUrl = '',
+        fromLanUrl = '',
+        halfSecretA,
+        verificationCode = ''
+      } = body;
+      if (!reqId || !fromNodeId || !halfSecretA) {
+        return sendJson(res, 400, { error: 'Thiếu dữ liệu yêu cầu gia nhập Swarm.' });
+      }
+      if (fromNodeId === config.nodeId) {
+        return sendJson(res, 400, { error: 'Không thể tự gia nhập Swarm của chính mình.' });
+      }
+      if (isBlocked(fromNodeId)) {
+        return sendJson(res, 403, { error: 'Máy này đã bị chặn trên Hub.' });
+      }
+      if (config.trustedPeers?.[fromNodeId]) {
+        return sendJson(res, 200, {
+          ok: true,
+          alreadyPaired: true,
+          hubNodeId: config.nodeId,
+          hubNodeName: config.nodeName
+        });
+      }
+      const cameViaProxy = Boolean(req.headers['x-forwarded-for'] || req.headers['cf-connecting-ip'] || req.headers['cf-ray']);
+      const observedLanUrl = !cameViaProxy && directRemoteIp && directRemoteIp !== '::1'
+        ? `http://${directRemoteIp}:${Number(fromPort) || 48788}`
+        : (fromLanUrl || '');
+      const cleanRemote = fromPublicUrl ? normalizeEndpointUrl(fromPublicUrl) : '';
+      const bestCallbackUrl = cleanRemote || observedLanUrl;
+
+      const rec = pairing.addJoinIncoming({
+        reqId,
+        fromNodeId,
+        fromNodeName: fromNodeName || fromNodeId,
+        fromPlatform,
+        fromUrl: bestCallbackUrl,
+        fromLanUrl: observedLanUrl,
+        fromRemoteUrl: cleanRemote,
+        halfSecretA,
+        verificationCode
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        status: 'pending_approval',
+        hubNodeId: config.nodeId,
+        hubNodeName: config.nodeName,
+        verificationCode: rec.verificationCode
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/swarm/join-claim') {
+      const body = await readJsonBody(req);
+      const { reqId, fromNodeId, halfSecretA } = body;
+      const inc = pairing.getJoinIncoming(reqId);
+      if (!inc || inc.fromNodeId !== fromNodeId || !verifySecret(halfSecretA, inc.halfSecretA)) {
+        return sendJson(res, 200, { status: 'not_found' });
+      }
+      if (inc.rejected) {
+        pairing.deleteJoinIncoming(reqId);
+        return sendJson(res, 200, { status: 'rejected' });
+      }
+      if (!inc.approval) {
+        return sendJson(res, 200, { status: 'pending' });
+      }
+      return sendJson(res, 200, {
+        status: 'approved',
+        halfSecretB: inc.approval.halfSecretB,
+        targetNodeId: config.nodeId,
+        targetNodeName: config.nodeName,
+        targetPlatform: os.platform(),
+        targetPublicUrl: tunnel.getActivePublicUrl()
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/swarm/join-finalize') {
+      const body = await readJsonBody(req);
+      const { reqId, fromNodeId, proof } = body;
+      const inc = pairing.getJoinIncoming(reqId);
+      if (!inc || !inc.approval || inc.fromNodeId !== fromNodeId) {
+        return sendJson(res, 404, { error: 'Yêu cầu gia nhập không hợp lệ hoặc đã hết hạn.' });
+      }
+      const sharedSecret = deriveSharedSecret(inc.halfSecretA, inc.approval.halfSecretB, inc.fromNodeId, config.nodeId);
+      const expectedProof = computeNonceProof(sharedSecret, reqId);
+      if (!verifySecret(proof, expectedProof)) {
+        return sendJson(res, 401, { error: 'Xác thực khóa thất bại.' });
+      }
+
+      let lanIp = '';
+      let httpPort = 48788;
+      if (inc.fromLanUrl) {
+        try {
+          const u = new URL(inc.fromLanUrl);
+          lanIp = u.hostname;
+          httpPort = Number(u.port) || 48788;
+        } catch {}
+      }
+
+      config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== inc.fromNodeId);
+      config.trustedPeers[inc.fromNodeId] = {
+        nodeId: inc.fromNodeId,
+        nodeName: inc.fromNodeName,
+        lanIp,
+        httpPort,
+        lanUrl: inc.fromLanUrl || '',
+        remoteUrl: inc.fromRemoteUrl || '',
+        platform: inc.fromPlatform || 'unknown',
+        sharedSecret,
+        pairedAt: new Date().toISOString()
+      };
+      if (inc.approval.grantControl === true) {
+        grantPeerControl(config, {
+          nodeId: inc.fromNodeId,
+          nodeName: inc.fromNodeName,
+          grantedBy: 'join-approve'
+        });
+      } else {
+        revokePeerControl(config, inc.fromNodeId);
+      }
+      saveConfig(config);
+      pairing.deleteJoinIncoming(reqId);
+      setTimeout(() => discovery.syncAll(), 500);
+      return sendJson(res, 200, {
+        ok: true,
+        joined: true,
+        hubNodeId: config.nodeId,
+        hubNodeName: config.nodeName
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/swarm/join-reject-notify') {
+      const body = await readJsonBody(req);
+      const pending = pairing.getJoinOutgoing(body.reqId);
+      if (pending && pending.hubNodeId === body.fromNodeId) {
+        pairing.deleteJoinOutgoing(body.reqId);
+      }
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // =========================================================
+    // 1.2. LOCALHOST-ONLY SWARM JOIN CONFIRMATION FLOW
+    // =========================================================
+    if (req.method === 'GET' && pathname === '/join-swarm') {
+      if (!isLocalRequest(req)) {
+        return sendJson(res, 403, { error: 'Trang xác nhận gia nhập Swarm chỉ mở được trực tiếp trên localhost.' });
+      }
+      const uiNonce = webAuth.mintLocalUiNonce();
+      const hubUrl = String(url.searchParams.get('hubUrl') || '').trim();
+      const hubName = String(url.searchParams.get('hubName') || '').trim();
+      const hubNodeId = String(url.searchParams.get('hubNodeId') || '').trim();
+      const invite = String(url.searchParams.get('invite') || '').trim();
+      const html = renderJoinSwarmHtml({
+        hubUrl,
+        hubName,
+        hubNodeId,
+        invite,
+        uiNonce,
+        localNodeName: config.nodeName,
+        localNodeId: config.nodeId
+      });
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate'
+      });
+      return res.end(html);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/swarm/local-join') {
+      if (!isLocalRequest(req)) {
+        return sendJson(res, 403, { error: 'Chỉ localhost được phép gửi yêu cầu gia nhập Swarm.' });
+      }
+      const body = await readJsonBody(req);
+      if (!webAuth.isValidLocalUiNonce(body.uiNonce)) {
+        return sendJson(res, 403, { error: 'Thiếu hoặc sai mã phiên giao diện cục bộ (uiNonce).' });
+      }
+      let hubUrl = '';
+      try {
+        hubUrl = normalizeEndpointUrl(body.hubUrl);
+      } catch {
+        return sendJson(res, 400, { error: 'Địa chỉ Swarm (hubUrl) không hợp lệ.' });
+      }
+      if (!hubUrl) {
+        return sendJson(res, 400, { error: 'Thiếu địa chỉ Swarm (hubUrl).' });
+      }
+
+      let hubNodeId = String(body.hubNodeId || '').trim();
+      let hubNodeName = String(body.hubName || '').trim();
+      if (!hubNodeId) {
+        const probeCtrl = new AbortController();
+        const probeTimer = setTimeout(() => probeCtrl.abort(), 5000);
+        try {
+          const infoRes = await fetch(`${hubUrl}/api/pair/info`, { signal: probeCtrl.signal });
+          clearTimeout(probeTimer);
+          if (!infoRes.ok) {
+            return sendJson(res, 502, { error: `Không kết nối được tới máy chủ Swarm tại ${hubUrl}` });
+          }
+          const info = await infoRes.json();
+          hubNodeId = String(info.nodeId || '').trim();
+          hubNodeName = hubNodeName || String(info.nodeName || hubNodeId).trim();
+        } catch (err) {
+          clearTimeout(probeTimer);
+          return sendJson(res, 502, { error: `Không kết nối được tới ${hubUrl}: ${err.message}` });
+        }
+      }
+      if (!hubNodeId) {
+        return sendJson(res, 400, { error: 'Không xác định được nodeId của Swarm đích.' });
+      }
+      if (hubNodeId === config.nodeId) {
+        return sendJson(res, 400, { error: 'Máy này chính là chủ Swarm này rồi.' });
+      }
+
+      if (body.invite) {
+        const halfSecretA = crypto.randomBytes(32).toString('hex');
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 7000);
+        try {
+          const remoteRes = await fetch(`${hubUrl}/api/pair/invite-redeem`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              token: String(body.invite).trim(),
+              nodeId: config.nodeId,
+              nodeName: config.nodeName,
+              platform: os.platform(),
+              deviceType: 'desktop',
+              arch: os.arch(),
+              lanIp: getPrimaryLanIp(),
+              httpPort: config.httpPort,
+              halfSecretA
+            }),
+            signal: ctrl.signal
+          });
+          clearTimeout(timer);
+          const data = await remoteRes.json().catch(() => ({}));
+          if (!remoteRes.ok || !data.halfSecretB || !data.hubNodeId) {
+            return sendJson(res, remoteRes.ok ? 400 : remoteRes.status, {
+              error: data.error || 'Mã mời không hợp lệ hoặc đã hết hạn.'
+            });
+          }
+          const sharedSecret = deriveSharedSecret(halfSecretA, data.halfSecretB, config.nodeId, data.hubNodeId);
+          const hubIsLan = isPrivateLanUrl(hubUrl);
+          const hubLanUrl = data.hubLanUrl || (hubIsLan ? hubUrl : '');
+          const hubRemoteUrl = data.hubPublicUrl ? normalizeEndpointUrl(data.hubPublicUrl) : (!hubIsLan ? hubUrl : '');
+          let lanIp = '';
+          let httpPort = 48788;
+          if (hubLanUrl) {
+            try {
+              const u = new URL(hubLanUrl);
+              lanIp = u.hostname;
+              httpPort = Number(u.port) || 48788;
+            } catch {}
+          }
+          config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== data.hubNodeId);
+          config.trustedPeers[data.hubNodeId] = {
+            nodeId: data.hubNodeId,
+            nodeName: data.hubNodeName || hubNodeName || data.hubNodeId,
+            lanIp,
+            httpPort,
+            lanUrl: hubLanUrl,
+            remoteUrl: hubRemoteUrl,
+            platform: data.hubPlatform || 'unknown',
+            sharedSecret,
+            pairedAt: new Date().toISOString()
+          };
+          revokePeerControl(config, data.hubNodeId);
+          saveConfig(config);
+          setTimeout(() => discovery.syncAll(), 500);
+          return sendJson(res, 200, {
+            ok: true,
+            joined: true,
+            mode: 'invite',
+            hubNodeId: data.hubNodeId,
+            hubNodeName: data.hubNodeName || hubNodeName
+          });
+        } catch (err) {
+          clearTimeout(timer);
+          return sendJson(res, 502, { error: `Lỗi khi gửi mã mời tới ${hubUrl}: ${err.message}` });
+        }
+      }
+
+      const outJoin = pairing.createJoinOutgoing({
+        hubNodeId,
+        hubNodeName: hubNodeName || hubNodeId,
+        hubUrl
+      });
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 7000);
+      try {
+        const localLanUrl = `http://${getPrimaryLanIp()}:${config.httpPort}`;
+        const remoteRes = await fetch(`${hubUrl}/api/swarm/join-request`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            reqId: outJoin.reqId,
+            fromNodeId: config.nodeId,
+            fromNodeName: config.nodeName,
+            fromPlatform: os.platform(),
+            fromPort: config.httpPort,
+            fromLanUrl: localLanUrl,
+            fromPublicUrl: tunnel.getActivePublicUrl(),
+            halfSecretA: outJoin.halfSecretA,
+            verificationCode: outJoin.verificationCode
+          }),
+          signal: ctrl.signal
+        });
+        clearTimeout(timer);
+        const data = await remoteRes.json().catch(() => ({}));
+        if (!remoteRes.ok) {
+          pairing.deleteJoinOutgoing(outJoin.reqId);
+          return sendJson(res, remoteRes.status, { error: data.error || 'Swarm từ chối yêu cầu gia nhập.' });
+        }
+        if (data.alreadyPaired) {
+          pairing.deleteJoinOutgoing(outJoin.reqId);
+          return sendJson(res, 200, {
+            ok: true,
+            joined: true,
+            alreadyPaired: true,
+            hubNodeId: data.hubNodeId || hubNodeId,
+            hubNodeName: data.hubNodeName || hubNodeName
+          });
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          status: 'pending_approval',
+          reqId: outJoin.reqId,
+          verificationCode: outJoin.verificationCode,
+          hubNodeId,
+          hubNodeName: data.hubNodeName || hubNodeName
+        });
+      } catch (err) {
+        clearTimeout(timer);
+        pairing.deleteJoinOutgoing(outJoin.reqId);
+        return sendJson(res, 502, { error: `Không gửi được yêu cầu tới ${hubUrl}: ${err.message}` });
+      }
+    }
+
+    if (req.method === 'GET' && pathname === '/api/swarm/local-join-status') {
+      if (!isLocalRequest(req)) {
+        return sendJson(res, 403, { error: 'Chỉ localhost được phép kiểm tra trạng thái gia nhập.' });
+      }
+      const reqId = String(url.searchParams.get('reqId') || '').trim();
+      const hubNodeIdParam = String(url.searchParams.get('hubNodeId') || '').trim();
+      const outJoin = reqId ? pairing.getJoinOutgoing(reqId) : null;
+      if (outJoin) {
+        if (outJoin.status === 'rejected') {
+          return sendJson(res, 200, {
+            ok: true,
+            status: 'rejected',
+            verificationCode: outJoin.verificationCode,
+            hubNodeName: outJoin.hubNodeName,
+            error: outJoin.error || 'Chủ Swarm đã từ chối yêu cầu gia nhập.'
+          });
+        }
+        const claimRes = await claimSingleOutgoingJoin(outJoin);
+        if (claimRes.status === 'joined') {
+          return sendJson(res, 200, {
+            ok: true,
+            status: 'joined',
+            hubNodeId: claimRes.hubNodeId,
+            hubNodeName: claimRes.hubNodeName,
+            verificationCode: outJoin.verificationCode
+          });
+        }
+        if (claimRes.status === 'rejected') {
+          return sendJson(res, 200, {
+            ok: true,
+            status: 'rejected',
+            hubNodeName: outJoin.hubNodeName,
+            verificationCode: outJoin.verificationCode,
+            error: claimRes.error || 'Chủ Swarm đã từ chối yêu cầu gia nhập.'
+          });
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          status: claimRes.status || 'pending',
+          hubNodeId: outJoin.hubNodeId,
+          hubNodeName: outJoin.hubNodeName,
+          verificationCode: outJoin.verificationCode,
+          error: null
+        });
+      }
+      if (hubNodeIdParam && config.trustedPeers?.[hubNodeIdParam]) {
+        return sendJson(res, 200, {
+          ok: true,
+          status: 'joined',
+          hubNodeId: hubNodeIdParam,
+          hubNodeName: config.trustedPeers[hubNodeIdParam].nodeName || hubNodeIdParam
+        });
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        status: 'not_found',
+        verificationCode: '',
+        hubNodeName: '',
+        error: 'Không tìm thấy yêu cầu gia nhập hoặc đã bị từ chối/hủy.'
+      });
     }
 
     // =========================================================

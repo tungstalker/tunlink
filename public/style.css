@@ -3449,3 +3449,214 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   border-top: 1px solid rgba(148, 163, 184, 0.16);
   padding-top: 10px;
 }
+
+/* =========================================================
+   Login Download / Join Swarm Gate & Zero-Trust Control ACL (v5.11.0)
+   ========================================================= */
+.login-swarm-box {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  text-align: center;
+}
+.login-swarm-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.login-swarm-divider::before,
+.login-swarm-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: rgba(148, 163, 184, 0.2);
+}
+.login-swarm-btn-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.btn-login-alt {
+  min-height: 36px;
+  padding: 7px 14px;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+.login-local-detected {
+  font-size: 0.83rem;
+  color: #dbeafe;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(59, 130, 246, 0.3);
+  border-radius: 10px;
+  padding: 7px 10px;
+  margin-bottom: 10px;
+}
+.login-member-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #6ee7b7;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.download-modal-dialog {
+  max-width: 620px;
+  width: min(94vw, 620px);
+}
+.download-os-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.download-os-tab {
+  flex: 1 1 110px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.72);
+  color: #cbd5e1;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.download-os-tab:hover {
+  border-color: rgba(59, 130, 246, 0.5);
+  color: #fff;
+}
+.download-os-tab.active {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(59, 130, 246, 0.75);
+  color: #dbeafe;
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.25);
+}
+.download-modal-body {
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.download-cmd-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(2, 6, 23, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 9px;
+  padding: 8px 10px;
+}
+.download-cmd-box code {
+  flex: 1;
+  font-size: 0.76rem;
+  color: #93c5fd;
+  word-break: break-all;
+}
+
+.control-acl-section {
+  background: rgba(11, 18, 32, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+.control-acl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 0.82rem;
+  color: #e2e8f0;
+}
+.control-acl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.control-acl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(18, 24, 38, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+.control-acl-row.is-allowed {
+  border-color: rgba(16, 185, 129, 0.32);
+}
+.control-acl-row.is-locked {
+  border-color: rgba(245, 158, 11, 0.25);
+}
+.control-acl-info {
+  min-width: 0;
+  flex: 1;
+}
+.control-acl-name {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #f1f5f9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.control-acl-meta {
+  font-size: 0.72rem;
+  color: #94a3b8;
+  margin-top: 2px;
+}
+.control-access-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(239, 68, 68, 0.12));
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+  font-size: 0.84rem;
+}
+.control-access-msg {
+  flex: 1;
+  min-width: 200px;
+  font-weight: 600;
+}
+.tag-lock {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+@media (max-width: 560px) {
+  .control-acl-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .control-access-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
