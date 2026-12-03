@@ -39,7 +39,10 @@ const {
 
 const {
   SwarmAllianceManager,
-  DEFAULT_ALLIANCE_POLICY
+  DEFAULT_ALLIANCE_POLICY,
+  sanitizeTextForAlliance,
+  encodeGroupInviteCode,
+  decodeGroupInviteCode
 } = await import('../src/alliance.mjs');
 
 const { checkPathAllowed } = await import('../src/secret-guard.mjs');
@@ -131,6 +134,11 @@ async function startAlliancePeerServer(manager) {
       if (req.method === 'POST' && pathname === '/api/alliance/p2p/handshake') {
         const body = await readJsonBody(req);
         const out = await manager.handleP2pHandshake(body);
+        return send(out.status || 200, out.body);
+      }
+      if (req.method === 'POST' && pathname === '/api/alliance/p2p/group/handshake') {
+        const body = await readJsonBody(req);
+        const out = await manager.handleP2pGroupHandshake(body);
         return send(out.status || 200, out.body);
       }
       if (req.method === 'GET' && pathname === '/api/alliance/p2p/chain') {
@@ -739,5 +747,179 @@ describe('4. End-to-End Multi-Node Live HTTP Swarm Alliance Federation & Secret 
     assert.equal(checkPathAllowed('swarm-alliance.chain.json').allowed, false);
     assert.equal(checkPathAllowed('swarm-alliance.state.json').allowed, false);
     assert.equal(checkPathAllowed('src/alliance.mjs').allowed, true);
+  });
+});
+
+describe('5. Private Friend Alliance Groups (0 Token + Send/Receive Log + Leave) & Project Security Opt-in', () => {
+  it('sanitizes outbound prompts to redact API keys, DB credentials, passwords, and local paths', () => {
+    const fakeOpenAi = ['sk', 'proj', 'ABCDEF1234567890abcdef1234567890'].join('-');
+    const fakeGh = ['ghp', '1234567890abcdef1234567890abcdef1234'].join('_');
+    const raw = [
+      `Fix login bug in D:\\SecretProj\\src\\auth.js`,
+      `Home path C:\\Users\\Alice\\Desktop\\notes.txt`,
+      `OPENAI_API_KEY=${fakeOpenAi}`,
+      `GITHUB_TOKEN=${fakeGh}`,
+      `DATABASE_URL=postgres://admin:SuperSecret99@db.internal:5432/prod`,
+      `Authorization: Bearer my-super-secret-bearer-token-value`
+    ].join('\n');
+
+    const res = sanitizeTextForAlliance(raw, { projectPath: 'D:\\SecretProj' });
+    assert.ok(res.redactedCount >= 6, `Expected >=6 redactions, got ${res.redactedCount}`);
+    assert.equal(res.sanitizedText.includes(fakeOpenAi), false);
+    assert.equal(res.sanitizedText.includes(fakeGh), false);
+    assert.equal(res.sanitizedText.includes('SuperSecret99'), false);
+    assert.equal(res.sanitizedText.includes('Alice'), false);
+    assert.equal(res.sanitizedText.includes('D:\\SecretProj'), false);
+    assert.ok(res.sanitizedText.includes('[PROJECT_ROOT]'));
+    assert.ok(res.sanitizedText.includes('[USER_HOME]'));
+  });
+
+  it('supports Private Friend Groups with 0 Token billing, Send/Receive logs, Member Block, 1-Click Leave, and Per-Project Opt-in Security Gate', async () => {
+    const cleanCodeDir = makeCleanCodeDir('5.8.0');
+    let urlOwner = '';
+    let urlFriend = '';
+    const promptsReceivedByFriend = [];
+
+    const makeFriendNode = ({ id, name, getUrl, onPrompt }) =>
+      new SwarmAllianceManager({
+        dataDir: makeTempDir(`grp-${id}-`),
+        rootDir: cleanCodeDir,
+        getConfig: () => ({ nodeId: id, nodeName: name }),
+        getAppVersion: () => '5.8.0',
+        getPublicUrl: getUrl,
+        hardwareSeed: `hw-grp-${id}`,
+        difficulty: 2,
+        grantDifficulty: 2,
+        attestationVerifier: makeMockVerifier({ rootDir: cleanCodeDir, currentVersion: '5.8.0', latestOfficialVersion: '5.8.0' }),
+        getLinkedNodes: async () => [
+          {
+            nodeId: id,
+            nodeName: name,
+            isSelf: true,
+            online: true,
+            gpu: { name: 'RTX 4080', vramGb: 16 },
+            ollama: { available: true, models: [{ name: 'qwen3.6', size: 4 * 1024 ** 3 }] },
+            agents: { claude: { id: 'claude', name: 'Claude', available: true } }
+          }
+        ],
+        callLocalOllama: async ({ model, messages }) => {
+          const userMsg = messages[messages.length - 1].content;
+          if (onPrompt) onPrompt(userMsg);
+          return {
+            content: `[Friend:${name}/${model}] Helped cleanly!`,
+            promptTokens: 80,
+            completionTokens: 160,
+            model
+          };
+        }
+      });
+
+    // Neither node joins the Public Global Alliance — ZERO tokens in wallet!
+    const owner = makeFriendNode({ id: 'owner-1', name: 'Tung-PC', getUrl: () => urlOwner });
+    const friend = makeFriendNode({
+      id: 'friend-1',
+      name: 'Minh-RTX',
+      getUrl: () => urlFriend,
+      onPrompt: (txt) => promptsReceivedByFriend.push(txt)
+    });
+
+    const srvOwner = await startAlliancePeerServer(owner);
+    const srvFriend = await startAlliancePeerServer(friend);
+    urlOwner = srvOwner.url;
+    urlFriend = srvFriend.url;
+
+    // 1. Owner creates Private Friend Group & generates tla-group:// invite code
+    const created = owner.createPrivateGroup({
+      name: 'Nhóm Bạn Dev Thân',
+      description: 'Xài chung RTX miễn phí 0 Token'
+    });
+    assert.equal(created.ok, true);
+    assert.ok(created.inviteCode.startsWith('tla-group://'));
+    const decoded = decodeGroupInviteCode(created.inviteCode);
+    assert.equal(decoded.groupId, created.group.groupId);
+
+    // 2. Friend joins via invite code (mutual HMAC-SHA256 + Ed25519 handshake!)
+    const joined = await friend.joinPrivateGroup({ inviteCode: created.inviteCode });
+    assert.equal(joined.ok, true);
+    assert.equal(joined.group.onlineMembers, 1);
+    assert.equal(Object.keys(owner.state.privateGroups[created.group.groupId].members).length, 1);
+
+    // 3. Attacker with wrong inviteSecret is REJECTED (403 INVALID_GROUP_PROOF)
+    const fakeInvite = encodeGroupInviteCode({
+      groupId: created.group.groupId,
+      name: 'Fake',
+      inviteSecret: 'deadbeef'.repeat(8),
+      seedUrl: urlOwner
+    });
+    const attacker = makeFriendNode({ id: 'evil-1', name: 'Attacker', getUrl: () => '' });
+    const badJoin = await attacker.joinPrivateGroup({ inviteCode: fakeInvite });
+    assert.ok(badJoin.syncWarning, 'Attacker with wrong group secret must be rejected during handshake');
+
+    // 4. Paid CLI cutoff STILL enforced inside Private Friend Group!
+    const paidBlocked = await owner.dispatchJob({
+      prompt: 'Run paid claude',
+      engineType: 'claude',
+      groupId: created.group.groupId
+    });
+    assert.equal(paidBlocked.ok, false);
+    assert.equal(paidBlocked.code, 'PAID_RESOURCES_BLOCKED');
+
+    // 5. Per-Project Security Gate: Project defaults to OFF -> BLOCKED until user explicitly ticks checkbox!
+    const wsKey = 'owner-1:proj-banking';
+    const blockedBeforeTick = await owner.requestProjectAssistance({
+      workspaceKey: wsKey,
+      projectName: 'Banking App',
+      prompt: 'Optimize SQL query'
+    });
+    assert.equal(blockedBeforeTick.ok, false);
+    assert.equal(blockedBeforeTick.code, 'PROJECT_ALLIANCE_DISABLED');
+
+    // 6. User ticks ON for project (scope: private-only) and sends prompt containing secret ->
+    //    Routed to Friend Group at 0 Token, secret is REDACTED before leaving owner's PC!
+    const savedPref = owner.setProjectAlliancePolicy(wsKey, { enabled: true, scope: 'private-only' });
+    assert.equal(savedPref.ok, true);
+
+    const secretApiKey = ['sk', 'live', '99998888777766665555444433332222'].join('-');
+    const helpRes = await owner.requestProjectAssistance({
+      workspaceKey: wsKey,
+      projectName: 'Banking App',
+      projectPath: 'D:\\PrivateBankApp',
+      prompt: `Review D:\\PrivateBankApp\\db.js with API_KEY=${secretApiKey} and fix N+1 query`
+    });
+    assert.equal(helpRes.ok, true, helpRes.error);
+    assert.equal(helpRes.billingMode, 'group-free');
+    assert.equal(helpRes.billedTokens, 0);
+    assert.ok(helpRes.redactedCount >= 2);
+    // Verify Friend NEVER received the plaintext API key or local path!
+    assert.equal(promptsReceivedByFriend.length, 1);
+    assert.equal(promptsReceivedByFriend[0].includes(secretApiKey), false);
+    assert.equal(promptsReceivedByFriend[0].includes('D:\\PrivateBankApp'), false);
+    // Verify Blockchain balance remained 0 (zero tokens charged or minted!)
+    assert.equal(owner.blockchain.getAccountState().balance, 0);
+    assert.equal(friend.blockchain.getAccountState().balance, 0);
+
+    // 7. Verify transparent Send/Receive Fair-Use Logs recorded on BOTH owner & friend!
+    const ownerGroupView = owner.getPrivateGroupsList().find((g) => g.groupId === created.group.groupId);
+    const friendGroupView = friend.getPrivateGroupsList().find((g) => g.groupId === created.group.groupId);
+    assert.equal(ownerGroupView.totals.sentJobs, 1);
+    assert.ok(ownerGroupView.totals.sentTokens > 0);
+    assert.equal(ownerGroupView.logs[0].direction, 'sent');
+    assert.equal(ownerGroupView.logs[0].billedTokens, 0);
+    assert.equal(friendGroupView.totals.receivedJobs, 1);
+    assert.ok(friendGroupView.totals.receivedTokens > 0);
+    assert.equal(friendGroupView.logs[0].direction, 'received');
+
+    // 8. Friend sees log and clicks "Leave Group" -> immediately blocks further requests, preserves logs!
+    const leftRes = friend.leavePrivateGroup({ groupId: created.group.groupId });
+    assert.equal(leftRes.ok, true);
+    assert.equal(leftRes.group.active, false);
+    assert.equal(leftRes.group.logs.length, 1, 'Send/Receive log must be preserved after leaving');
+
+    const afterLeave = await owner.dispatchJob({
+      prompt: 'One more free job please',
+      groupId: created.group.groupId
+    });
+    assert.equal(afterLeave.ok, false);
+    assert.equal(afterLeave.code, 'GROUP_LEFT');
   });
 });
