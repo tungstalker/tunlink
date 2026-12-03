@@ -1,0 +1,1220 @@
+import os from 'node:os';
+import fs from 'node:fs';
+import path from 'node:path';
+import net from 'node:net';
+import crypto from 'node:crypto';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { ROOT_DIR } from './config.mjs';
+import {
+  findRustDeskBinary,
+  installRustDeskOnThisMachine,
+  findTailscaleBinary
+} from './integrations.mjs';
+import { findGitBinary } from './updater.mjs';
+import { getEnhancedEnv } from './ai-models.mjs';
+
+const execFileAsync = promisify(execFile);
+
+export function normalizePlatform(rawPlatform) {
+  const p = String(rawPlatform || process.platform || '').toLowerCase().trim();
+  if (p === 'win32' || p === 'windows') return 'win32';
+  if (p === 'darwin' || p === 'macos' || p === 'mac') return 'darwin';
+  if (p === 'android') return 'android';
+  return 'linux';
+}
+
+export function getPlatformDisplayLabel(rawPlatform) {
+  const p = normalizePlatform(rawPlatform);
+  if (p === 'win32') return 'Windows';
+  if (p === 'darwin') return 'macOS';
+  if (p === 'android') return 'Android';
+  return 'Ubuntu / Linux';
+}
+
+export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
+  const platform = normalizePlatform(rawPlatform);
+
+  if (platform === 'win32') {
+    return [
+      {
+        id: 'tunlink-autostart',
+        name: 'TunLink Auto-Start & Firewall',
+        icon: '🚀',
+        category: 'system',
+        essential: true,
+        requiresAdmin: true,
+        description: 'Tự khởi chạy TunLink khi vào Windows + mở cổng Firewall 48788/48787.',
+        commandHint: 'Scheduled Task (Highest) + Firewall 48788/TCP & 48787/UDP'
+      },
+      {
+        id: 'python-pillow',
+        name: 'Python 3 + Pillow (Remote Web)',
+        icon: '🐍',
+        category: 'remote',
+        essential: true,
+        requiresAdmin: false,
+        description: 'Bắt buộc để điều khiển màn hình trực tiếp trên trình duyệt Windows.',
+        commandHint: 'winget install Python.Python.3.12 && pip install pillow'
+      },
+      {
+        id: 'rustdesk',
+        name: 'RustDesk Remote 60fps',
+        icon: '🦀',
+        category: 'remote',
+        essential: true,
+        requiresAdmin: true,
+        description: 'Điều khiển màn hình 60fps siêu mượt xuyên NAT/Internet 1-chạm.',
+        commandHint: 'GitHub Releases .exe (--silent-install)'
+      },
+      {
+        id: 'tailscale',
+        name: 'Tailscale VPN Mesh',
+        icon: '🛡️',
+        category: 'network',
+        essential: true,
+        requiresAdmin: true,
+        description: 'Tạo mạng LAN ảo mã hóa giữa mọi máy (hỗ trợ RDP & RustDesk IP trực tiếp).',
+        commandHint: 'winget install -e --id Tailscale.Tailscale'
+      },
+      {
+        id: 'git',
+        name: 'Git for Windows',
+        icon: '📦',
+        category: 'system',
+        essential: true,
+        requiresAdmin: false,
+        description: 'Cần thiết để tự cập nhật TunLink từ GitHub và chạy Coding Agents.',
+        commandHint: 'winget install -e --id Git.Git'
+      },
+      {
+        id: 'cloudflared',
+        name: 'Cloudflare Tunnel (cloudflared)',
+        icon: '☁️',
+        category: 'network',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Tạo đường dẫn HTTPS cá nhân truy cập mọi máy từ điện thoại & WAN.',
+        commandHint: 'winget install -e --id Cloudflare.cloudflared'
+      },
+      {
+        id: 'ollama',
+        name: 'Ollama Local AI',
+        icon: '🦙',
+        category: 'ai',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Chạy AI cục bộ miễn phí trên GPU/CPU và tham gia mạng AI Swarm.',
+        commandHint: 'winget install -e --id Ollama.Ollama'
+      }
+    ];
+  }
+
+  if (platform === 'linux') {
+    return [
+      {
+        id: 'tunlink-autostart',
+        name: 'TunLink Systemd + Autostart + UFW',
+        icon: '🚀',
+        category: 'system',
+        essential: true,
+        requiresAdmin: false,
+        description: 'Tự khởi chạy TunLink khi vào Desktop Ubuntu + mở cổng UFW 48788/48787.',
+        commandHint: 'systemd --user + ~/.config/autostart/tunlink.desktop + ufw'
+      },
+      {
+        id: 'remote-tools',
+        name: 'Remote & Clipboard Tools',
+        icon: '🖥️',
+        category: 'remote',
+        essential: true,
+        requiresAdmin: true,
+        description: 'Cài scrot, xdotool, xclip, python3-pil, freerdp2-x11 cho Remote Web & RDP.',
+        commandHint: 'sudo apt-get install -y scrot xdotool xclip python3-pil freerdp2-x11'
+      },
+      {
+        id: 'rustdesk',
+        name: 'RustDesk Remote (.deb)',
+        icon: '🦀',
+        category: 'remote',
+        essential: true,
+        requiresAdmin: true,
+        description: 'Tự tải gói .deb mới nhất từ GitHub và cài RustDesk 60fps cho Ubuntu.',
+        commandHint: 'GitHub Releases .deb && sudo apt-get install -y ./rustdesk.deb'
+      },
+      {
+        id: 'tailscale',
+        name: 'Tailscale VPN Mesh',
+        icon: '🛡️',
+        category: 'network',
+        essential: true,
+        requiresAdmin: true,
+        description: 'Mạng LAN ảo xuyên Internet kết nối thẳng Windows ↔ Ubuntu ↔ Mobile.',
+        commandHint: 'curl -fsSL https://tailscale.com/install.sh | sh'
+      },
+      {
+        id: 'git',
+        name: 'Git & Curl',
+        icon: '📦',
+        category: 'system',
+        essential: true,
+        requiresAdmin: true,
+        description: 'Cần thiết để tự cập nhật TunLink và chạy các công cụ AI CLI.',
+        commandHint: 'sudo apt-get install -y git curl'
+      },
+      {
+        id: 'cloudflared',
+        name: 'Cloudflare Tunnel (cloudflared)',
+        icon: '☁️',
+        category: 'network',
+        essential: false,
+        requiresAdmin: true,
+        description: 'Mở cổng truy cập HTTPS cá nhân qua Cloudflare Tunnel.',
+        commandHint: 'GitHub Releases cloudflared .deb'
+      },
+      {
+        id: 'ollama',
+        name: 'Ollama Local AI',
+        icon: '🦙',
+        category: 'ai',
+        essential: false,
+        requiresAdmin: true,
+        description: 'Chạy AI cục bộ trên GPU NVIDIA/CPU Ubuntu miễn phí.',
+        commandHint: 'curl -fsSL https://ollama.com/install.sh | sh'
+      }
+    ];
+  }
+
+  if (platform === 'darwin') {
+    return [
+      {
+        id: 'tunlink-autostart',
+        name: 'TunLink LaunchAgent Auto-Start',
+        icon: '🚀',
+        category: 'system',
+        essential: true,
+        requiresAdmin: false,
+        description: 'Tạo LaunchAgent tự khởi chạy TunLink ngay khi đăng nhập macOS.',
+        commandHint: '~/Library/LaunchAgents/com.tunlink.agent.plist'
+      },
+      {
+        id: 'rustdesk',
+        name: 'RustDesk Remote 60fps',
+        icon: '🦀',
+        category: 'remote',
+        essential: true,
+        requiresAdmin: false,
+        description: 'Điều khiển màn hình macOS mượt mà qua Homebrew Cask.',
+        commandHint: 'brew install --cask rustdesk'
+      },
+      {
+        id: 'tailscale',
+        name: 'Tailscale VPN Mesh',
+        icon: '🛡️',
+        category: 'network',
+        essential: true,
+        requiresAdmin: false,
+        description: 'Mạng LAN ảo mã hóa kết nối mọi máy trong cụm.',
+        commandHint: 'brew install --cask tailscale'
+      },
+      {
+        id: 'git',
+        name: 'Git',
+        icon: '📦',
+        category: 'system',
+        essential: true,
+        requiresAdmin: false,
+        description: 'Hỗ trợ tự động cập nhật TunLink và AI Coding CLI.',
+        commandHint: 'brew install git'
+      },
+      {
+        id: 'cloudflared',
+        name: 'Cloudflare Tunnel (cloudflared)',
+        icon: '☁️',
+        category: 'network',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Mở truy cập web từ xa an toàn qua Cloudflare.',
+        commandHint: 'brew install cloudflared'
+      },
+      {
+        id: 'ollama',
+        name: 'Ollama Local AI',
+        icon: '🦙',
+        category: 'ai',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Chạy mô hình AI cục bộ tối ưu Apple Silicon.',
+        commandHint: 'brew install --cask ollama'
+      }
+    ];
+  }
+
+  // Android catalog (opens official download / Play Store URLs on device)
+  return [
+    {
+      id: 'android-tailscale',
+      name: 'Tailscale VPN (Android)',
+      icon: '🛡️',
+      category: 'network',
+      essential: true,
+      requiresAdmin: false,
+      description: 'Mở trang tải Tailscale VPN trên thiết bị Android.',
+      commandHint: 'https://play.google.com/store/apps/details?id=com.tailscale.ipn'
+    },
+    {
+      id: 'android-rustdesk',
+      name: 'RustDesk Remote (Android)',
+      icon: '🦀',
+      category: 'remote',
+      essential: true,
+      requiresAdmin: false,
+      description: 'Mở trang tải RustDesk APK chính thức trên thiết bị Android.',
+      commandHint: 'https://github.com/rustdesk/rustdesk/releases/latest'
+    }
+  ];
+}
+
+function probeTcpPort(port, host = '127.0.0.1', timeoutMs = 350) {
+  return new Promise((resolve) => {
+    const sock = net.createConnection({ host, port });
+    const done = (ok) => {
+      sock.destroy();
+      resolve(ok);
+    };
+    sock.setTimeout(timeoutMs, () => done(false));
+    sock.once('connect', () => done(true));
+    sock.once('error', () => done(false));
+  });
+}
+
+async function commandExists(bin, args = ['--version'], timeout = 3000) {
+  try {
+    const env = getEnhancedEnv();
+    await execFileAsync(bin, args, { timeout, windowsHide: true, env });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function findPythonWithPillow() {
+  const candidates = process.platform === 'win32' ? [['python'], ['py', '-3']] : [['python3'], ['python']];
+  for (const parts of candidates) {
+    const [bin, ...prefix] = parts;
+    try {
+      const { stdout } = await execFileAsync(bin, [...prefix, '-c', 'import PIL; print("OK")'], {
+        timeout: 4000,
+        windowsHide: true,
+        env: getEnhancedEnv()
+      });
+      if (String(stdout || '').includes('OK')) {
+        return { installed: true, bin: parts.join(' '), hasPillow: true };
+      }
+    } catch {
+      try {
+        await execFileAsync(bin, [...prefix, '--version'], { timeout: 3000, windowsHide: true, env: getEnhancedEnv() });
+        return { installed: false, bin: parts.join(' '), hasPillow: false, hasPython: true };
+      } catch {}
+    }
+  }
+  return { installed: false, bin: '', hasPillow: false, hasPython: false };
+}
+
+async function detectCloudflared() {
+  const localCandidates = [
+    path.join(ROOT_DIR, 'data', 'bin', process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared'),
+    path.join(ROOT_DIR, '.cloudflared', process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared')
+  ];
+  if (process.platform === 'win32') {
+    localCandidates.push(
+      'C:\\Program Files (x86)\\cloudflared\\cloudflared.exe',
+      'C:\\Program Files\\cloudflared\\cloudflared.exe'
+    );
+  }
+  for (const p of localCandidates) {
+    if (fs.existsSync(p)) return { installed: true, detail: p };
+  }
+  if (await commandExists('cloudflared', ['--version'])) {
+    return { installed: true, detail: 'cloudflared' };
+  }
+  return { installed: false, detail: '' };
+}
+
+async function detectTunLinkAutoStart() {
+  if (process.platform === 'win32') {
+    try {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-Command', "$t = Get-ScheduledTask -TaskName 'TunLink' -ErrorAction SilentlyContinue; if ($t) { 'TASK' }"],
+        { timeout: 4000, windowsHide: true }
+      );
+      if (String(stdout || '').includes('TASK')) {
+        return { installed: true, detail: 'Scheduled Task (TunLink)' };
+      }
+    } catch {}
+    try {
+      const { stdout } = await execFileAsync(
+        'reg.exe',
+        ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', 'TunLink'],
+        { timeout: 3000, windowsHide: true }
+      );
+      if (String(stdout || '').includes('TunLink')) {
+        return { installed: true, detail: 'Startup Registry' };
+      }
+    } catch {}
+    return { installed: false, detail: '' };
+  }
+
+  if (process.platform === 'darwin') {
+    const plist = path.join(os.homedir(), 'Library', 'LaunchAgents', 'com.tunlink.agent.plist');
+    return { installed: fs.existsSync(plist), detail: fs.existsSync(plist) ? plist : '' };
+  }
+
+  const desktopFile = path.join(os.homedir(), '.config', 'autostart', 'tunlink.desktop');
+  const serviceFile = path.join(os.homedir(), '.config', 'systemd', 'user', 'tunlink.service');
+  const hasDesktop = fs.existsSync(desktopFile);
+  const hasService = fs.existsSync(serviceFile);
+  return {
+    installed: hasDesktop || hasService,
+    detail: [hasService ? 'systemd --user' : '', hasDesktop ? 'desktop autostart' : ''].filter(Boolean).join(' + ')
+  };
+}
+
+async function detectLinuxRemoteTools() {
+  const bins = ['scrot', 'xdotool', 'xclip'];
+  const missing = [];
+  for (const b of bins) {
+    const ok = await commandExists('which', [b], 2000);
+    if (!ok) missing.push(b);
+  }
+  const hasRdp = (await commandExists('which', ['xfreerdp'], 2000)) || (await commandExists('which', ['remmina'], 2000));
+  if (!hasRdp) missing.push('freerdp2-x11');
+  return {
+    installed: missing.length === 0,
+    detail: missing.length === 0 ? 'scrot, xdotool, xclip, RDP' : `Thiếu: ${missing.join(', ')}`
+  };
+}
+
+export async function detectMachineSoftwareStatus() {
+  const platform = normalizePlatform(process.platform);
+  const catalog = getEssentialSoftwareCatalog(platform);
+
+  const [rustdeskBin, tailscaleBin, gitBin, ollamaPort, ollamaCmd, cf, autoStart, pyInfo, linuxTools] = await Promise.all([
+    findRustDeskBinary(true).catch(() => null),
+    findTailscaleBinary(true).catch(() => null),
+    findGitBinary().catch(() => null),
+    probeTcpPort(11434),
+    commandExists('ollama', ['--version']),
+    detectCloudflared(),
+    detectTunLinkAutoStart(),
+    platform === 'win32' ? findPythonWithPillow() : Promise.resolve(null),
+    platform === 'linux' ? detectLinuxRemoteTools() : Promise.resolve(null)
+  ]);
+
+  const statusMap = {
+    rustdesk: { installed: Boolean(rustdeskBin), detail: rustdeskBin || '' },
+    tailscale: { installed: Boolean(tailscaleBin), detail: tailscaleBin || '' },
+    git: { installed: Boolean(gitBin), detail: gitBin || '' },
+    ollama: { installed: Boolean(ollamaPort || ollamaCmd), detail: ollamaPort ? 'Đang chạy (:11434)' : ollamaCmd ? 'Đã cài' : '' },
+    cloudflared: cf,
+    'tunlink-autostart': autoStart,
+    'python-pillow': pyInfo
+      ? {
+          installed: pyInfo.installed,
+          detail: pyInfo.installed ? `${pyInfo.bin} + Pillow` : pyInfo.hasPython ? 'Có Python, thiếu Pillow' : ''
+        }
+      : { installed: false, detail: '' },
+    'remote-tools': linuxTools || { installed: false, detail: '' }
+  };
+
+  const items = catalog.map((item) => {
+    const st = statusMap[item.id] || { installed: false, detail: '' };
+    return {
+      ...item,
+      installed: Boolean(st.installed),
+      detail: st.detail || ''
+    };
+  });
+
+  return {
+    ok: true,
+    platform,
+    osLabel: getPlatformDisplayLabel(platform),
+    arch: os.arch(),
+    hostname: os.hostname(),
+    osUser: os.userInfo().username || '',
+    isAdmin: await checkIsElevated(),
+    items
+  };
+}
+
+async function checkIsElevated() {
+  if (process.platform === 'win32') {
+    try {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-Command', '([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)'],
+        { timeout: 3000, windowsHide: true }
+      );
+      return String(stdout || '').trim().toLowerCase() === 'true';
+    } catch {
+      return false;
+    }
+  }
+  return typeof process.getuid === 'function' ? process.getuid() === 0 : false;
+}
+
+async function runLinuxAdminShell(command, sudoPassword = '', timeoutMs = 180000) {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) {
+    const { stdout, stderr } = await execFileAsync('/bin/bash', ['-c', command], {
+      timeout: timeoutMs,
+      maxBuffer: 4 * 1024 * 1024
+    });
+    return { ok: true, stdout, stderr };
+  }
+
+  // First try passwordless sudo if no password supplied
+  if (!sudoPassword) {
+    try {
+      const { stdout, stderr } = await execFileAsync('sudo', ['-n', '/bin/bash', '-c', command], {
+        timeout: timeoutMs,
+        maxBuffer: 4 * 1024 * 1024
+      });
+      return { ok: true, stdout, stderr };
+    } catch (err) {
+      const msg = `${err.stderr || ''}\n${err.message || ''}`;
+      if (/password is required|a password is required|terminal is required|sudo:/i.test(msg)) {
+        return {
+          ok: false,
+          needsSudoPassword: true,
+          error: 'Máy Ubuntu/Linux cần mật khẩu sudo (mật khẩu đăng nhập máy) để cài phần mềm hoặc cấu hình hệ thống.'
+        };
+      }
+      throw err;
+    }
+  }
+
+  // Pass sudo password safely over stdin (never in process argv)
+  return new Promise((resolve) => {
+    const child = spawn('sudo', ['-S', '-p', '', '/bin/bash', '-c', command], {
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      try { child.kill('SIGTERM'); } catch {}
+      resolve({ ok: false, error: 'Quá thời gian cài đặt trên Linux.' });
+    }, timeoutMs);
+
+    child.stdout.on('data', (d) => { stdout = (stdout + d.toString('utf8')).slice(-8000); });
+    child.stderr.on('data', (d) => { stderr = (stderr + d.toString('utf8')).slice(-4000); });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      resolve({ ok: false, error: err.message });
+    });
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      if (code === 0) {
+        resolve({ ok: true, stdout, stderr });
+      } else {
+        const wrongPass = /incorrect password|try again|authentication failure/i.test(stderr);
+        resolve({
+          ok: false,
+          needsSudoPassword: wrongPass,
+          error: wrongPass
+            ? 'Mật khẩu sudo không đúng. Vui lòng kiểm tra lại mật khẩu đăng nhập Ubuntu.'
+            : (stderr || stdout || `Lệnh kết thúc với mã lỗi ${code}`).trim().slice(0, 400)
+        });
+      }
+    });
+    child.stdin.write(`${String(sudoPassword)}\n`, 'utf8');
+    child.stdin.end();
+  });
+}
+
+async function runWindowsPowerShell(scriptContent, { requireAdmin = false, timeoutMs = 180000, secretPayload = null } = {}) {
+  const token = crypto.randomBytes(6).toString('hex');
+  const scriptPath = path.join(os.tmpdir(), `tunlink-setup-${token}.ps1`);
+  const resultPath = path.join(os.tmpdir(), `tunlink-res-${token}.txt`);
+  const secretPath = secretPayload ? path.join(os.tmpdir(), `tunlink-sec-${token}.json`) : '';
+
+  const wrapped = [
+    '$ErrorActionPreference = "Stop"',
+    `$__ResFile = '${resultPath.replace(/'/g, "''")}'`,
+    secretPath ? `$__SecFile = '${secretPath.replace(/'/g, "''")}'` : '',
+    'try {',
+    scriptContent,
+    '  Set-Content -Path $__ResFile -Value "OK" -Encoding UTF8',
+    '} catch {',
+    '  Set-Content -Path $__ResFile -Value ("ERR:" + $_.Exception.Message) -Encoding UTF8',
+    '  exit 1',
+    '} finally {',
+    secretPath ? '  if (Test-Path $__SecFile) { Remove-Item -Path $__SecFile -Force -ErrorAction SilentlyContinue }' : '',
+    '}'
+  ].filter(Boolean).join('\r\n');
+
+  fs.writeFileSync(scriptPath, wrapped, 'utf8');
+  if (secretPayload && secretPath) {
+    fs.writeFileSync(secretPath, JSON.stringify(secretPayload), { encoding: 'utf8', mode: 0o600 });
+  }
+
+  try {
+    const elevated = await checkIsElevated();
+    if (requireAdmin && !elevated) {
+      const escapedScript = scriptPath.replace(/'/g, "''");
+      const launchCmd = `$p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File','${escapedScript}') -Verb RunAs -PassThru -Wait; exit $p.ExitCode`;
+      await execFileAsync('powershell.exe', ['-NoProfile', '-Command', launchCmd], {
+        timeout: timeoutMs,
+        windowsHide: true
+      });
+    } else {
+      await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
+        timeout: timeoutMs,
+        windowsHide: true
+      });
+    }
+
+    const resText = fs.existsSync(resultPath) ? fs.readFileSync(resultPath, 'utf8').trim() : 'OK';
+    if (resText.startsWith('ERR:')) {
+      throw new Error(resText.slice(4).trim());
+    }
+    return { ok: true, elevated: requireAdmin || elevated };
+  } catch (err) {
+    const msg = String(err.stderr || err.message || '');
+    if (/canceled by the user|The operation was canceled/i.test(msg)) {
+      throw new Error('Người dùng đã hủy hộp thoại cấp quyền Administrator (UAC) trên máy đích.');
+    }
+    throw new Error(msg.trim().slice(0, 400) || 'Thực thi PowerShell thất bại.');
+  } finally {
+    try { if (fs.existsSync(scriptPath)) fs.unlinkSync(scriptPath); } catch {}
+    try { if (fs.existsSync(resultPath)) fs.unlinkSync(resultPath); } catch {}
+    try { if (secretPath && fs.existsSync(secretPath)) fs.unlinkSync(secretPath); } catch {}
+  }
+}
+
+async function setupTunLinkAutoStartLocally({ sudoPassword = '' } = {}) {
+  if (process.platform === 'win32') {
+    const vbsPath = path.join(ROOT_DIR, 'Start-TunLink-Silent.vbs').replace(/'/g, "''");
+    const rootEsc = ROOT_DIR.replace(/'/g, "''");
+    const ps = `
+$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '"${vbsPath}"' -WorkingDirectory '${rootEsc}'
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 365) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
+Register-ScheduledTask -TaskName 'TunLink' -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
+New-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'TunLink' -Value ('wscript.exe "${vbsPath}"') -PropertyType String -Force | Out-Null
+netsh advfirewall firewall delete rule name="TunLink HTTP (LAN)" 2>$null | Out-Null
+netsh advfirewall firewall delete rule name="TunLink Discovery (LAN)" 2>$null | Out-Null
+netsh advfirewall firewall add rule name="TunLink HTTP (LAN)" dir=in action=allow protocol=TCP localport=48788 profile=private,public | Out-Null
+netsh advfirewall firewall add rule name="TunLink Discovery (LAN)" dir=in action=allow protocol=UDP localport=48787 profile=private,public | Out-Null
+`;
+    await runWindowsPowerShell(ps, { requireAdmin: true, timeoutMs: 45000 });
+    return {
+      ok: true,
+      message: 'Đã bật Tự khởi chạy TunLink (Scheduled Task quyền Admin) và mở Firewall cổng 48788/48787!'
+    };
+  }
+
+  if (process.platform === 'darwin') {
+    const nodeBin = process.execPath;
+    const agentsDir = path.join(os.homedir(), 'Library', 'LaunchAgents');
+    fs.mkdirSync(agentsDir, { recursive: true });
+    const plistPath = path.join(agentsDir, 'com.tunlink.agent.plist');
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.tunlink.agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${nodeBin}</string>
+    <string>${path.join(ROOT_DIR, 'src', 'launcher.mjs')}</string>
+  </array>
+  <key>WorkingDirectory</key><string>${ROOT_DIR}</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict>
+</plist>
+`;
+    fs.writeFileSync(plistPath, plist, 'utf8');
+    await execFileAsync('launchctl', ['load', '-w', plistPath], { timeout: 5000 }).catch(() => {});
+    return { ok: true, message: 'Đã cài macOS LaunchAgent tự khởi chạy TunLink khi đăng nhập!' };
+  }
+
+  // Linux / Ubuntu: install BOTH systemd --user AND XDG Desktop Autostart (for GUI remote control)
+  const nodeBin = process.execPath;
+  const launcherPath = path.join(ROOT_DIR, 'src', 'launcher.mjs');
+  const serviceDir = path.join(os.homedir(), '.config', 'systemd', 'user');
+  const autostartDir = path.join(os.homedir(), '.config', 'autostart');
+  fs.mkdirSync(serviceDir, { recursive: true });
+  fs.mkdirSync(autostartDir, { recursive: true });
+
+  const serviceContent = `[Unit]
+Description=TunLink Multi-Machine AI Swarm & Remote Portal
+After=network-online.target graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=${ROOT_DIR}
+ExecStart=${nodeBin} ${launcherPath}
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+`;
+  fs.writeFileSync(path.join(serviceDir, 'tunlink.service'), serviceContent, 'utf8');
+
+  const desktopContent = `[Desktop Entry]
+Type=Application
+Name=TunLink
+Comment=TunLink Multi-Machine Remote & AI Swarm
+Exec=${nodeBin} ${launcherPath}
+Path=${ROOT_DIR}
+Hidden=false
+NoDisplay=false
+X-GNOME-Autostart-enabled=true
+`;
+  fs.writeFileSync(path.join(autostartDir, 'tunlink.desktop'), desktopContent, 'utf8');
+
+  await execFileAsync('systemctl', ['--user', 'daemon-reload'], { timeout: 5000 }).catch(() => {});
+  await execFileAsync('systemctl', ['--user', 'enable', 'tunlink.service'], { timeout: 5000 }).catch(() => {});
+
+  // Best-effort open UFW ports if admin/sudo available
+  if (sudoPassword || (typeof process.getuid === 'function' && process.getuid() === 0)) {
+    await runLinuxAdminShell(
+      'if command -v ufw >/dev/null 2>&1 && ufw status | grep -qi "Status: active"; then ufw allow 48788/tcp comment "TunLink HTTP" && ufw allow 48787/udp comment "TunLink LAN Discovery"; fi',
+      sudoPassword,
+      15000
+    ).catch(() => {});
+  }
+
+  return {
+    ok: true,
+    message: 'Đã cài đặt TunLink tự khởi chạy trên Ubuntu (systemd --user + Desktop Autostart)!'
+  };
+}
+
+export async function installMachineSoftware({ id, sudoPassword = '' } = {}) {
+  const pkgId = String(id || '').trim().toLowerCase();
+  if (!pkgId) throw new Error('Thiếu mã phần mềm cần cài đặt.');
+
+  if (pkgId === 'all-essentials') {
+    const status = await detectMachineSoftwareStatus();
+    const missing = status.items.filter((i) => i.essential && !i.installed);
+    if (missing.length === 0) {
+      return { ok: true, alreadyInstalled: true, message: 'Tất cả phần mềm thiết yếu đã được cài đặt sẵn trên máy này!', results: [] };
+    }
+    const results = [];
+    for (const item of missing) {
+      try {
+        const r = await installMachineSoftware({ id: item.id, sudoPassword });
+        results.push({ id: item.id, name: item.name, ok: Boolean(r.ok), message: r.message || r.error || '' });
+        if (r.needsSudoPassword) {
+          return { ok: false, needsSudoPassword: true, error: r.error, results };
+        }
+      } catch (err) {
+        results.push({ id: item.id, name: item.name, ok: false, message: err.message });
+      }
+    }
+    const okCount = results.filter((r) => r.ok).length;
+    return {
+      ok: okCount > 0,
+      message: `Đã cài xong ${okCount}/${results.length} phần mềm thiết yếu trên ${status.osLabel}!`,
+      results
+    };
+  }
+
+  if (pkgId === 'tunlink-autostart') {
+    return setupTunLinkAutoStartLocally({ sudoPassword });
+  }
+
+  // WINDOWS INSTALLERS
+  if (process.platform === 'win32') {
+    if (pkgId === 'rustdesk') {
+      return installRustDeskOnThisMachine();
+    }
+
+    const wingetMap = {
+      tailscale: { wingetId: 'Tailscale.Tailscale', label: 'Tailscale VPN', admin: true },
+      git: { wingetId: 'Git.Git', label: 'Git for Windows', admin: false },
+      ollama: { wingetId: 'Ollama.Ollama', label: 'Ollama Local AI', admin: false },
+      cloudflared: { wingetId: 'Cloudflare.cloudflared', label: 'Cloudflare Tunnel (cloudflared)', admin: false }
+    };
+
+    if (pkgId === 'python-pillow') {
+      const py = await findPythonWithPillow();
+      if (py.installed) {
+        return { ok: true, alreadyInstalled: true, message: `Python + Pillow đã cài sẵn (${py.bin})!` };
+      }
+      const ps = `
+$pyBin = Get-Command python -ErrorAction SilentlyContinue
+if (-not $pyBin) { $pyBin = Get-Command py -ErrorAction SilentlyContinue }
+if (-not $pyBin) {
+  if (Get-Command winget -ErrorAction SilentlyContinue) {
+    winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements --silent
+  } else {
+    throw "Chưa có winget trên máy Windows này. Hãy tải Python 3 từ https://python.org"
+  }
+  $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+}
+if (Get-Command python -ErrorAction SilentlyContinue) {
+  python -m pip install --upgrade pillow
+} elseif (Get-Command py -ErrorAction SilentlyContinue) {
+  py -3 -m pip install --upgrade pillow
+} else {
+  throw "Đã cài Python, hãy mở lại TunLink rồi bấm cài Pillow lần nữa."
+}
+`;
+      await runWindowsPowerShell(ps, { requireAdmin: false, timeoutMs: 240000 });
+      return { ok: true, message: 'Đã cài đặt Python 3 + Pillow thành công! Remote Web Windows đã sẵn sàng.' };
+    }
+
+    if (wingetMap[pkgId]) {
+      const target = wingetMap[pkgId];
+      const ps = `
+if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+  throw "Máy Windows chưa có winget (App Installer). Vui lòng cài App Installer từ Microsoft Store."
+}
+winget install -e --id ${target.wingetId} --accept-package-agreements --accept-source-agreements
+`;
+      await runWindowsPowerShell(ps, { requireAdmin: target.admin, timeoutMs: 240000 });
+      return { ok: true, message: `Đã hoàn tất cài đặt ${target.label} trên Windows!` };
+    }
+
+    throw new Error(`Không hỗ trợ mã phần mềm "${pkgId}" trên Windows.`);
+  }
+
+  // LINUX / UBUNTU INSTALLERS
+  if (process.platform === 'linux') {
+    if (pkgId === 'remote-tools') {
+      const r = await runLinuxAdminShell(
+        'DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y scrot xdotool xclip python3-pil freerdp2-x11',
+        sudoPassword,
+        180000
+      );
+      if (!r.ok) return r;
+      return { ok: true, message: 'Đã cài xong bộ công cụ Remote & Clipboard Ubuntu (scrot, xdotool, xclip, python3-pil, freerdp2-x11)!' };
+    }
+
+    if (pkgId === 'git') {
+      const r = await runLinuxAdminShell(
+        'DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y git curl',
+        sudoPassword,
+        120000
+      );
+      if (!r.ok) return r;
+      return { ok: true, message: 'Đã cài xong Git & Curl trên Ubuntu!' };
+    }
+
+    if (pkgId === 'tailscale') {
+      const r = await runLinuxAdminShell('curl -fsSL https://tailscale.com/install.sh | sh', sudoPassword, 180000);
+      if (!r.ok) return r;
+      return { ok: true, message: 'Đã cài xong Tailscale VPN trên Ubuntu! Chạy `sudo tailscale up` để đăng nhập.' };
+    }
+
+    if (pkgId === 'ollama') {
+      const r = await runLinuxAdminShell('curl -fsSL https://ollama.com/install.sh | sh', sudoPassword, 240000);
+      if (!r.ok) return r;
+      return { ok: true, message: 'Đã cài xong Ollama Local AI trên Ubuntu!' };
+    }
+
+    if (pkgId === 'rustdesk') {
+      const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+      const relRes = await fetch('https://api.github.com/repos/rustdesk/rustdesk/releases/latest', {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'TunLink-Installer' }
+      });
+      if (!relRes.ok) throw new Error(`Không tải được danh sách bản RustDesk (HTTP ${relRes.status}).`);
+      const rel = await relRes.json();
+      const assets = Array.isArray(rel.assets) ? rel.assets : [];
+      const asset =
+        assets.find((a) => new RegExp(`rustdesk-.*-${arch}\\.deb$`, 'i').test(a.name)) ||
+        assets.find((a) => /x86_64\.deb$/i.test(a.name));
+      if (!asset?.browser_download_url) throw new Error('Không tìm thấy file RustDesk .deb phù hợp.');
+
+      const debPath = path.join(os.tmpdir(), `tunlink-${asset.name.replace(/[^a-zA-Z0-9._-]/g, '')}`);
+      const dlRes = await fetch(asset.browser_download_url, { headers: { 'User-Agent': 'TunLink-Installer' } });
+      if (!dlRes.ok) throw new Error(`Tải RustDesk .deb thất bại (HTTP ${dlRes.status}).`);
+      fs.writeFileSync(debPath, Buffer.from(await dlRes.arrayBuffer()));
+      try {
+        const r = await runLinuxAdminShell(`DEBIAN_FRONTEND=noninteractive apt-get install -y "${debPath}"`, sudoPassword, 180000);
+        if (!r.ok) return r;
+        return { ok: true, message: `Đã tải và cài xong RustDesk ${rel.tag_name || ''} trên Ubuntu!` };
+      } finally {
+        try { fs.unlinkSync(debPath); } catch {}
+      }
+    }
+
+    if (pkgId === 'cloudflared') {
+      const arch = process.arch === 'arm64' ? 'arm64' : 'amd64';
+      const debUrl = `https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${arch}.deb`;
+      const debPath = path.join(os.tmpdir(), `tunlink-cloudflared-${arch}.deb`);
+      const dlRes = await fetch(debUrl, { headers: { 'User-Agent': 'TunLink-Installer' } });
+      if (!dlRes.ok) throw new Error(`Tải cloudflared thất bại (HTTP ${dlRes.status}).`);
+      fs.writeFileSync(debPath, Buffer.from(await dlRes.arrayBuffer()));
+      try {
+        const r = await runLinuxAdminShell(`dpkg -i "${debPath}" || apt-get install -f -y`, sudoPassword, 120000);
+        if (!r.ok) return r;
+        return { ok: true, message: 'Đã cài xong Cloudflare Tunnel (cloudflared) trên Ubuntu!' };
+      } finally {
+        try { fs.unlinkSync(debPath); } catch {}
+      }
+    }
+
+    throw new Error(`Không hỗ trợ mã phần mềm "${pkgId}" trên Linux.`);
+  }
+
+  // MACOS INSTALLERS
+  if (process.platform === 'darwin') {
+    const brewMap = {
+      rustdesk: ['install', '--cask', 'rustdesk'],
+      tailscale: ['install', '--cask', 'tailscale'],
+      ollama: ['install', '--cask', 'ollama'],
+      cloudflared: ['install', 'cloudflared'],
+      git: ['install', 'git']
+    };
+    if (brewMap[pkgId]) {
+      const hasBrew = await commandExists('brew', ['--version']);
+      if (!hasBrew) {
+        throw new Error('Máy macOS chưa cài Homebrew. Cài nhanh tại https://brew.sh rồi thử lại.');
+      }
+      await execFileAsync('brew', brewMap[pkgId], { timeout: 240000, env: getEnhancedEnv() });
+      return { ok: true, message: `Đã cài xong ${pkgId} bằng Homebrew trên macOS!` };
+    }
+    throw new Error(`Không hỗ trợ mã phần mềm "${pkgId}" trên macOS.`);
+  }
+
+  throw new Error(`Hệ điều hành ${process.platform} chưa hỗ trợ tự động cài phần mềm "${pkgId}".`);
+}
+
+// =========================================================
+// Auto-Login on Boot + Auto-Start TunLink
+// =========================================================
+function detectLinuxDisplayManager() {
+  if (fs.existsSync('/etc/gdm3/custom.conf')) return { name: 'gdm3', path: '/etc/gdm3/custom.conf' };
+  if (fs.existsSync('/etc/gdm/custom.conf')) return { name: 'gdm', path: '/etc/gdm/custom.conf' };
+  if (fs.existsSync('/etc/lightdm')) return { name: 'lightdm', path: '/etc/lightdm/lightdm.conf.d/50-tunlink-autologin.conf' };
+  if (fs.existsSync('/etc/sddm.conf') || fs.existsSync('/etc/sddm.conf.d')) {
+    return { name: 'sddm', path: '/etc/sddm.conf.d/tunlink-autologin.conf' };
+  }
+  return { name: 'unknown', path: '' };
+}
+
+export function buildGdmAutologinConfig(existingContent, { enabled, username }) {
+  const lines = String(existingContent || '').split(/\r?\n/);
+  const out = [];
+  let inDaemon = false;
+  let sawDaemon = false;
+  let wroteEnable = false;
+  let wroteUser = false;
+
+  const flushKeys = () => {
+    if (!wroteEnable) {
+      out.push(`AutomaticLoginEnable=${enabled ? 'true' : 'false'}`);
+      wroteEnable = true;
+    }
+    if (enabled && username && !wroteUser) {
+      out.push(`AutomaticLogin=${username}`);
+      wroteUser = true;
+    }
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^\[.+\]$/.test(trimmed)) {
+      if (inDaemon) flushKeys();
+      inDaemon = trimmed.toLowerCase() === '[daemon]';
+      if (inDaemon) sawDaemon = true;
+      out.push(line);
+      continue;
+    }
+    if (inDaemon) {
+      if (/^#?\s*AutomaticLoginEnable\s*=/i.test(trimmed)) {
+        if (!wroteEnable) {
+          out.push(`AutomaticLoginEnable=${enabled ? 'true' : 'false'}`);
+          wroteEnable = true;
+        }
+        continue;
+      }
+      if (/^#?\s*AutomaticLogin\s*=/i.test(trimmed)) {
+        if (enabled && username && !wroteUser) {
+          out.push(`AutomaticLogin=${username}`);
+          wroteUser = true;
+        }
+        continue;
+      }
+    }
+    out.push(line);
+  }
+
+  if (inDaemon) flushKeys();
+  if (!sawDaemon) {
+    if (out.length && out[out.length - 1] !== '') out.push('');
+    out.push('[daemon]');
+    out.push(`AutomaticLoginEnable=${enabled ? 'true' : 'false'}`);
+    if (enabled && username) out.push(`AutomaticLogin=${username}`);
+  }
+  return out.join('\n').replace(/\n*$/, '\n');
+}
+
+export async function getAutoLoginStatus() {
+  const platform = normalizePlatform(process.platform);
+  const autoStart = await detectTunLinkAutoStart();
+  const currentUser = os.userInfo().username || '';
+
+  if (platform === 'win32') {
+    let enabled = false;
+    let username = currentUser;
+    let domain = os.hostname();
+    try {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-Command',
+          "$k = Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' -ErrorAction SilentlyContinue; @{ auto = [string]$k.AutoAdminLogon; user = [string]$k.DefaultUserName; domain = [string]$k.DefaultDomainName } | ConvertTo-Json -Compress"
+        ],
+        { timeout: 4000, windowsHide: true }
+      );
+      const parsed = JSON.parse(String(stdout || '{}').trim() || '{}');
+      enabled = parsed.auto === '1';
+      if (parsed.user) username = parsed.user;
+      if (parsed.domain) domain = parsed.domain;
+    } catch {}
+
+    return {
+      ok: true,
+      supported: true,
+      platform,
+      osLabel: 'Windows',
+      enabled,
+      username,
+      domain,
+      currentUser,
+      tunlinkAutoStart: autoStart.installed,
+      autoStartDetail: autoStart.detail
+    };
+  }
+
+  if (platform === 'linux') {
+    const dm = detectLinuxDisplayManager();
+    let enabled = false;
+    let username = currentUser;
+    try {
+      if ((dm.name === 'gdm3' || dm.name === 'gdm') && fs.existsSync(dm.path)) {
+        const raw = fs.readFileSync(dm.path, 'utf8');
+        const enMatch = raw.match(/^\s*AutomaticLoginEnable\s*=\s*(true|1)/im);
+        const userMatch = raw.match(/^\s*AutomaticLogin\s*=\s*([^\s#]+)/im);
+        enabled = Boolean(enMatch && userMatch);
+        if (userMatch) username = userMatch[1].trim();
+      } else if (dm.name === 'lightdm') {
+        const paths = [dm.path, '/etc/lightdm/lightdm.conf'];
+        for (const p of paths) {
+          if (!fs.existsSync(p)) continue;
+          const raw = fs.readFileSync(p, 'utf8');
+          const m = raw.match(/^\s*autologin-user\s*=\s*([^\s#]+)/im);
+          if (m && m[1]) {
+            enabled = true;
+            username = m[1].trim();
+            break;
+          }
+        }
+      } else if (dm.name === 'sddm' && fs.existsSync(dm.path)) {
+        const raw = fs.readFileSync(dm.path, 'utf8');
+        const m = raw.match(/^\s*User\s*=\s*([^\s#]+)/im);
+        if (m && m[1]) {
+          enabled = true;
+          username = m[1].trim();
+        }
+      }
+    } catch {}
+
+    return {
+      ok: true,
+      supported: dm.name !== 'unknown',
+      platform,
+      osLabel: 'Ubuntu / Linux',
+      displayManager: dm.name,
+      enabled,
+      username,
+      currentUser,
+      tunlinkAutoStart: autoStart.installed,
+      autoStartDetail: autoStart.detail
+    };
+  }
+
+  return {
+    ok: true,
+    supported: false,
+    platform,
+    osLabel: getPlatformDisplayLabel(platform),
+    enabled: false,
+    username: currentUser,
+    currentUser,
+    tunlinkAutoStart: autoStart.installed,
+    autoStartDetail: autoStart.detail,
+    note: platform === 'darwin'
+      ? 'Trên macOS, bật Tự động đăng nhập trong System Settings → Users & Groups (yêu cầu tắt FileVault). TunLink vẫn có thể bật LaunchAgent Auto-Start.'
+      : 'Thiết bị này không hỗ trợ cấu hình Auto-Login Desktop.'
+  };
+}
+
+function sanitizeOsUsername(raw) {
+  const u = String(raw || '').trim();
+  if (!u || /[\r\n\0"'`$;|&<>]/.test(u) || u.length > 128) {
+    throw new Error('Tên đăng nhập hệ điều hành (Username) không hợp lệ.');
+  }
+  return u;
+}
+
+export async function configureAutoLogin({ enabled = true, username = '', password = '', domain = '', sudoPassword = '' } = {}) {
+  const enableFlag = Boolean(enabled);
+  const platform = normalizePlatform(process.platform);
+
+  if (platform === 'win32') {
+    if (enableFlag) {
+      const cleanUser = sanitizeOsUsername(username || os.userInfo().username);
+      const cleanPass = String(password ?? '');
+      if (!cleanPass) {
+        throw new Error('Vui lòng nhập mật khẩu đăng nhập Windows của máy đích để thiết lập Tự động đăng nhập.');
+      }
+      const cleanDomain = String(domain || os.hostname() || '').trim().replace(/[\r\n\0]/g, '');
+      const vbsPath = path.join(ROOT_DIR, 'Start-TunLink-Silent.vbs').replace(/'/g, "''");
+      const rootEsc = ROOT_DIR.replace(/'/g, "''");
+
+      const ps = `
+$sec = Get-Content -Path $__SecFile -Raw -Encoding UTF8 | ConvertFrom-Json
+$wl = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon'
+Set-ItemProperty -Path $wl -Name 'AutoAdminLogon' -Value '1' -Type String
+Set-ItemProperty -Path $wl -Name 'DefaultUserName' -Value ([string]$sec.username) -Type String
+Set-ItemProperty -Path $wl -Name 'DefaultPassword' -Value ([string]$sec.password) -Type String
+if ($sec.domain) {
+  Set-ItemProperty -Path $wl -Name 'DefaultDomainName' -Value ([string]$sec.domain) -Type String
+}
+Remove-ItemProperty -Path $wl -Name 'AutoLogonCount' -ErrorAction SilentlyContinue
+$pl = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\PasswordLess\\Device'
+if (Test-Path $pl) {
+  Set-ItemProperty -Path $pl -Name 'DevicePasswordLessBuildVersion' -Value 0 -Type DWord -ErrorAction SilentlyContinue
+}
+$taskUser = if ($sec.username -match '\\\\|@') { $env:USERNAME } else { [string]$sec.username }
+$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '"${vbsPath}"' -WorkingDirectory '${rootEsc}'
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $taskUser
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 365) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+$principal = New-ScheduledTaskPrincipal -UserId $taskUser -LogonType Interactive -RunLevel Highest
+try {
+  Register-ScheduledTask -TaskName 'TunLink' -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
+} catch {
+  $principalFallback = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
+  $triggerFallback = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+  Register-ScheduledTask -TaskName 'TunLink' -Action $action -Trigger $triggerFallback -Settings $settings -Principal $principalFallback -Force | Out-Null
+}
+New-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'TunLink' -Value ('wscript.exe "${vbsPath}"') -PropertyType String -Force | Out-Null
+netsh advfirewall firewall delete rule name="TunLink HTTP (LAN)" 2>$null | Out-Null
+netsh advfirewall firewall delete rule name="TunLink Discovery (LAN)" 2>$null | Out-Null
+netsh advfirewall firewall add rule name="TunLink HTTP (LAN)" dir=in action=allow protocol=TCP localport=48788 profile=private,public | Out-Null
+netsh advfirewall firewall add rule name="TunLink Discovery (LAN)" dir=in action=allow protocol=UDP localport=48787 profile=private,public | Out-Null
+`;
+      await runWindowsPowerShell(ps, {
+        requireAdmin: true,
+        timeoutMs: 60000,
+        secretPayload: { username: cleanUser, password: cleanPass, domain: cleanDomain }
+      });
+
+      const status = await getAutoLoginStatus();
+      return {
+        ok: true,
+        status,
+        message: `Đã bật Tự động đăng nhập Windows (${cleanUser}) + Tự khởi chạy TunLink! Khi khởi động lại, máy sẽ tự vào thẳng màn hình Desktop và chạy TunLink.`
+      };
+    } else {
+      const ps = `
+$wl = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon'
+Set-ItemProperty -Path $wl -Name 'AutoAdminLogon' -Value '0' -Type String
+Remove-ItemProperty -Path $wl -Name 'DefaultPassword' -ErrorAction SilentlyContinue
+`;
+      await runWindowsPowerShell(ps, { requireAdmin: true, timeoutMs: 45000 });
+      const status = await getAutoLoginStatus();
+      return {
+        ok: true,
+        status,
+        message: 'Đã tắt Tự động đăng nhập Windows và xóa mật khẩu lưu trong Winlogon!'
+      };
+    }
+  }
+
+  if (platform === 'linux') {
+    const dm = detectLinuxDisplayManager();
+    if (dm.name === 'unknown') {
+      throw new Error('Không tìm thấy Display Manager hỗ trợ (GDM3 / LightDM / SDDM) trên máy Linux này.');
+    }
+    const cleanUser = enableFlag ? sanitizeOsUsername(username || os.userInfo().username) : '';
+    const adminPass = String(sudoPassword || password || '');
+
+    if (dm.name === 'gdm3' || dm.name === 'gdm') {
+      const existing = fs.existsSync(dm.path) ? fs.readFileSync(dm.path, 'utf8') : '';
+      const updated = buildGdmAutologinConfig(existing, { enabled: enableFlag, username: cleanUser });
+      const tmpConf = path.join(os.tmpdir(), `tunlink-gdm-${crypto.randomBytes(4).toString('hex')}.conf`);
+      fs.writeFileSync(tmpConf, updated, 'utf8');
+      try {
+        const cmd = `if [ ! -f "${dm.path}.tunlink.bak" ] && [ -f "${dm.path}" ]; then cp "${dm.path}" "${dm.path}.tunlink.bak"; fi && cp "${tmpConf}" "${dm.path}" && chmod 644 "${dm.path}"`;
+        const r = await runLinuxAdminShell(cmd, adminPass, 30000);
+        if (!r.ok) return r;
+      } finally {
+        try { fs.unlinkSync(tmpConf); } catch {}
+      }
+    } else if (dm.name === 'lightdm') {
+      if (enableFlag) {
+        const tmpConf = path.join(os.tmpdir(), `tunlink-ldm-${crypto.randomBytes(4).toString('hex')}.conf`);
+        fs.writeFileSync(tmpConf, `[Seat:*]\nautologin-user=${cleanUser}\nautologin-user-timeout=0\n`, 'utf8');
+        try {
+          const r = await runLinuxAdminShell(`mkdir -p /etc/lightdm/lightdm.conf.d && cp "${tmpConf}" "${dm.path}" && chmod 644 "${dm.path}"`, adminPass, 30000);
+          if (!r.ok) return r;
+        } finally {
+          try { fs.unlinkSync(tmpConf); } catch {}
+        }
+      } else {
+        const r = await runLinuxAdminShell(`rm -f "${dm.path}"`, adminPass, 20000);
+        if (!r.ok) return r;
+      }
+    } else if (dm.name === 'sddm') {
+      if (enableFlag) {
+        const tmpConf = path.join(os.tmpdir(), `tunlink-sddm-${crypto.randomBytes(4).toString('hex')}.conf`);
+        fs.writeFileSync(tmpConf, `[Autologin]\nUser=${cleanUser}\n`, 'utf8');
+        try {
+          const r = await runLinuxAdminShell(`mkdir -p /etc/sddm.conf.d && cp "${tmpConf}" "${dm.path}" && chmod 644 "${dm.path}"`, adminPass, 30000);
+          if (!r.ok) return r;
+        } finally {
+          try { fs.unlinkSync(tmpConf); } catch {}
+        }
+      } else {
+        const r = await runLinuxAdminShell(`rm -f "${dm.path}"`, adminPass, 20000);
+        if (!r.ok) return r;
+      }
+    }
+
+    if (enableFlag) {
+      await setupTunLinkAutoStartLocally({ sudoPassword: adminPass });
+    }
+    const status = await getAutoLoginStatus();
+    return {
+      ok: true,
+      status,
+      message: enableFlag
+        ? `Đã bật Tự động đăng nhập Ubuntu (${dm.name}, user: ${cleanUser}) + Tự khởi chạy TunLink khi vào Desktop!`
+        : `Đã tắt Tự động đăng nhập trên Ubuntu (${dm.name})!`
+    };
+  }
+
+  if (platform === 'darwin') {
+    await setupTunLinkAutoStartLocally();
+    const status = await getAutoLoginStatus();
+    return {
+      ok: true,
+      status,
+      message: 'Đã cài đặt TunLink tự khởi chạy (LaunchAgent). Trên macOS, vui lòng bật thêm Automatic Login trong System Settings → Users & Groups.'
+    };
+  }
+
+  throw new Error(`Hệ điều hành ${platform} không hỗ trợ cấu hình Auto-Login Desktop.`);
+}
