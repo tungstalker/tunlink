@@ -1286,6 +1286,7 @@ window.grantControlAccess = async function (nodeId, nodeName = '') {
     showToast(`✅ Đã cấp quyền điều khiển cho ${nodeName || nodeId}!`);
     focusedSlotSettings = null;
     lastControlAclFp = '';
+    lastHomeGridFp = '';
     fetchMesh();
   } catch (err) {
     showToast(`❌ ${err.message}`);
@@ -1304,6 +1305,7 @@ window.revokeControlAccess = async function (nodeId, nodeName = '') {
     showToast(`🔒 Đã thu hồi quyền điều khiển của ${nodeName || nodeId}.`);
     focusedSlotSettings = null;
     lastControlAclFp = '';
+    lastHomeGridFp = '';
     fetchMesh();
   } catch (err) {
     showToast(`❌ ${err.message}`);
@@ -8810,6 +8812,7 @@ function renderHomeMachineTiles(nodes) {
       online: Boolean(n.online),
       busy: Boolean(n.busy),
       canControl: n.isSelf ? true : (n.canControl !== false),
+      allowsInboundControl: n.isSelf ? true : Boolean(n.allowsInboundControl),
       platform: n.platform || '',
       isMobile,
       routeType: n.routeType || (n.isSelf ? 'self' : ''),
@@ -8879,9 +8882,22 @@ function renderHomeMachineTiles(nodes) {
     if (m.isSelf) tags.push('<span class="tag tag-blue">Máy này</span>');
     else if (m.online) {
       tags.push(m.routeType === 'lan' ? '<span class="tag">🏠 LAN</span>' : '<span class="tag">🌐 Internet</span>');
-      if (!m.canControl) {
-        tags.push('<span class="tag tag-lock">🔒 Cần Mã PIN</span>');
-      }
+      tags.push(
+        m.canControl
+          ? '<span class="tag tag-ok">🎮 Điều khiển được</span>'
+          : '<span class="tag tag-lock">🔒 Cần Mã PIN</span>'
+      );
+      tags.push(
+        m.allowsInboundControl
+          ? '<span class="tag tag-ok">🤝 Cho phép máy kia</span>'
+          : '<span class="tag">🛡️ Chưa cấp quyền máy kia</span>'
+      );
+    } else {
+      tags.push(
+        m.allowsInboundControl
+          ? '<span class="tag tag-ok">🤝 Cho phép máy kia</span>'
+          : '<span class="tag">🛡️ Chưa cấp quyền máy kia</span>'
+      );
     }
     if (m.ollamaAvailable && m.activeModel) {
       tags.push(`<span class="tag">🧠 ${escapeHtml(m.activeModel)}</span>`);
@@ -8958,14 +8974,126 @@ function renderHomeMachineTiles(nodes) {
   }
 }
 
+async function renameCurrentMachine(node) {
+  if (!node) return;
+  const currentName = String(node.nodeName || '').trim();
+  const nextName = prompt(`Đổi tên hiển thị cho máy "${currentName}":`, currentName);
+  if (nextName === null) return;
+  const cleanName = nextName.trim();
+  if (!cleanName) {
+    return showToast('⚠️ Tên máy không được để trống.');
+  }
+  if (cleanName.length > 60) {
+    return showToast('⚠️ Tên máy tối đa 60 ký tự.');
+  }
+  if (cleanName === currentName) return;
+
+  try {
+    const res = await slotApiFetch('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeName: cleanName })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không đổi được tên máy.'}`);
+    const inputNameEl = document.getElementById('input-node-name');
+    if (inputNameEl) inputNameEl.value = cleanName;
+    lastHomeGridFp = '';
+    focusedSlotSettings = null;
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+    showToast(`✅ Đã đổi tên máy thành "${cleanName}"!`);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+}
+
+window.grantInboundControlQuick = async function (nodeId, nodeName = '') {
+  try {
+    const res = await fetch('/api/control-acl/grant', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId, nodeName })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không cấp được quyền điều khiển.'}`);
+    showToast(`✅ Đã cấp quyền cho ${nodeName || nodeId} điều khiển máy này (không cần PIN)!`);
+    focusedSlotSettings = null;
+    lastControlAclFp = '';
+    lastHomeGridFp = '';
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.revokeInboundControlQuick = async function (nodeId, nodeName = '') {
+  try {
+    const res = await fetch('/api/control-acl/revoke', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không thu hồi được quyền điều khiển.'}`);
+    showToast(`🔒 Đã thu hồi quyền điều khiển của ${nodeName || nodeId} trên máy này.`);
+    focusedSlotSettings = null;
+    lastControlAclFp = '';
+    lastHomeGridFp = '';
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.relinquishOutboundControl = async function (nodeId, nodeName = '') {
+  if (!confirm(`Thu hồi (bỏ) quyền của máy này đang điều khiển "${nodeName || nodeId}"? Sau này muốn điều khiển lại sẽ cần nhập Mã PIN của "${nodeName || nodeId}".`)) {
+    return;
+  }
+  try {
+    const res = await fetch('/api/mesh/control-acl/relinquish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      return showToast(`❌ ${data.error || 'Không thu hồi được quyền điều khiển.'}`);
+    }
+    showToast(`🔒 Đã bỏ quyền điều khiển đối với ${nodeName || nodeId}.`);
+    lastHomeGridFp = '';
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.unlockRemoteControlWithPin = function (nodeId, nodeName = '') {
+  openPairKeypadModal('control-unlock', {
+    targetNodeId: nodeId,
+    targetNodeName: nodeName,
+    onUnlocked: () => {
+      lastHomeGridFp = '';
+      loadTelemetry();
+      loadMachineSetupPanel(nodeId);
+      if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+    }
+  });
+};
+
 function updateHomeDetailHeader(nodeId) {
-  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  const nodes = meshData?.nodes || [];
+  const node = nodes.find((n) => n.nodeId === nodeId);
   const titleEl = document.getElementById('home-detail-title');
   const statusEl = document.getElementById('home-detail-status');
+  const renameBtn = document.getElementById('btn-rename-self-machine');
+  const relBox = document.getElementById('control-acl-relation-box');
   const accessBanner = document.getElementById('control-access-banner');
-  const accessText = document.getElementById('control-access-text');
-  const accessBtn = document.getElementById('btn-request-control-access');
   if (!node) return;
+
   const isMobile = node.platform === 'android' || node.deviceType === 'mobile';
   const osIcon = isMobile ? '📱' : (node.platform === 'linux' ? '🐧' : node.platform === 'darwin' ? '🍎' : '🪟');
   if (titleEl) titleEl.textContent = `${osIcon} ${node.nodeName}`;
@@ -8982,25 +9110,129 @@ function updateHomeDetailHeader(nodeId) {
       statusEl.textContent = '🟢 Online';
     }
   }
-  const locked = Boolean(!node.isSelf && node.online && node.canControl === false);
-  if (accessBanner) {
-    accessBanner.classList.toggle('hidden', !locked);
+
+  // Show "✏️ Đổi tên máy" ONLY for the active current machine itself — NEVER for other machines!
+  const activeOwnNodeId = getFocusedSlotNode()?.nodeId || meshData?.selfNodeId || '';
+  const canRenameThisMachine = Boolean(node.nodeId === activeOwnNodeId);
+  if (renameBtn) {
+    renameBtn.classList.toggle('hidden', !canRenameThisMachine);
+    renameBtn.onclick = canRenameThisMachine ? () => renameCurrentMachine(node) : null;
   }
-  if (locked && accessText) {
-    accessText.textContent = `Máy "${node.nodeName}" chưa cấp quyền điều khiển cho máy của bạn (hiện chỉ dùng được AI / Gửi file Inbox).`;
+
+  // Keep legacy single-direction banner hidden because 2-way panel handles both directions cleanly
+  if (accessBanner) accessBanner.classList.add('hidden');
+  if (!relBox) return;
+
+  const selfNode = nodes.find((n) => n.isSelf) || {
+    nodeId: meshData?.selfNodeId || '',
+    nodeName: 'Máy này'
+  };
+  const selfNameEsc = escapeHtml(selfNode.nodeName || 'Máy này');
+
+  if (!node.isSelf) {
+    const peerNameEsc = escapeHtml(node.nodeName || node.nodeId);
+    const safeId = escapeHtml(node.nodeId).replace(/'/g, "\\'");
+    const safeName = escapeHtml(node.nodeName || node.nodeId).replace(/'/g, "\\'");
+    const inboundAllowed = Boolean(node.allowsInboundControl);
+    const outboundAllowed = Boolean(node.canControl);
+
+    const inboundRow = inboundAllowed
+      ? `<div class="acl-rel-row is-allowed">
+          <div class="acl-rel-info">
+            <span class="acl-rel-dir">${peerNameEsc} → ${selfNameEsc}</span>
+            <span class="acl-rel-state">✅ <strong>${peerNameEsc}</strong> đang có quyền điều khiển <strong>${selfNameEsc}</strong></span>
+          </div>
+          <div class="acl-rel-actions">
+            <button type="button" class="btn btn-warn-xs btn-xs" onclick="revokeInboundControlQuick('${safeId}', '${safeName}')">🔒 Thu hồi quyền</button>
+          </div>
+        </div>`
+      : `<div class="acl-rel-row is-locked">
+          <div class="acl-rel-info">
+            <span class="acl-rel-dir">${peerNameEsc} → ${selfNameEsc}</span>
+            <span class="acl-rel-state">🛡️ <strong>${peerNameEsc}</strong> chưa có quyền điều khiển <strong>${selfNameEsc}</strong> (chỉ AI / Inbox)</span>
+          </div>
+          <div class="acl-rel-actions">
+            <button type="button" class="btn btn-accent btn-xs" onclick="grantInboundControlQuick('${safeId}', '${safeName}')">✅ Cấp quyền (không cần PIN)</button>
+          </div>
+        </div>`;
+
+    const outboundRow = !node.online
+      ? `<div class="acl-rel-row is-offline">
+          <div class="acl-rel-info">
+            <span class="acl-rel-dir">${selfNameEsc} → ${peerNameEsc}</span>
+            <span class="acl-rel-state">⚫ <strong>${peerNameEsc}</strong> hiện đang Offline</span>
+          </div>
+        </div>`
+      : outboundAllowed
+      ? `<div class="acl-rel-row is-allowed">
+          <div class="acl-rel-info">
+            <span class="acl-rel-dir">${selfNameEsc} → ${peerNameEsc}</span>
+            <span class="acl-rel-state">✅ <strong>${selfNameEsc}</strong> đang có quyền điều khiển <strong>${peerNameEsc}</strong></span>
+          </div>
+          <div class="acl-rel-actions">
+            <button type="button" class="btn btn-ghost btn-xs" onclick="relinquishOutboundControl('${safeId}', '${safeName}')">🔒 Bỏ quyền điều khiển</button>
+          </div>
+        </div>`
+      : `<div class="acl-rel-row is-locked">
+          <div class="acl-rel-info">
+            <span class="acl-rel-dir">${selfNameEsc} → ${peerNameEsc}</span>
+            <span class="acl-rel-state">🔒 <strong>${selfNameEsc}</strong> chưa có quyền điều khiển <strong>${peerNameEsc}</strong> — nhập Mã PIN của ${peerNameEsc} nếu bạn nhớ</span>
+          </div>
+          <div class="acl-rel-actions">
+            <button type="button" class="btn btn-primary btn-xs" onclick="unlockRemoteControlWithPin('${safeId}', '${safeName}')">🔑 Nhập mã PIN để điều khiển</button>
+          </div>
+        </div>`;
+
+    relBox.innerHTML = `
+      <div class="acl-rel-head">
+        <strong>🔐 Trạng thái quyền điều khiển 2 chiều giữa 2 máy</strong>
+        <span class="muted small-text">Cấp/Thu hồi quyền trên máy này không cần PIN • Chỉ cần PIN khi mở khóa máy khác từ xa</span>
+      </div>
+      <div class="acl-rel-list">${inboundRow}${outboundRow}</div>`;
+    relBox.classList.remove('hidden');
+    return;
   }
-  if (accessBtn) {
-    accessBtn.onclick = () => {
-      openPairKeypadModal('control-unlock', {
-        targetNodeId: node.nodeId,
-        targetNodeName: node.nodeName,
-        onUnlocked: () => {
-          loadTelemetry();
-          loadMachineSetupPanel(node.nodeId);
-        }
-      });
-    };
-  }
+
+  // Viewing THIS machine itself: show its own Control PIN + 2-way status & instant no-PIN Grant/Revoke for every linked machine
+  const peers = nodes.filter((n) => !n.isSelf);
+  const pinCode = String(meshData?.controlPin || meshData?.pairPassword || '');
+  const pinSafe = escapeHtml(pinCode).replace(/'/g, "\\'");
+  const peerRows = peers.length === 0
+    ? '<p class="muted small-text" style="margin:4px 0 0;">Chưa có máy nào khác trong cụm.</p>'
+    : peers.map((p) => {
+        const pName = escapeHtml(p.nodeName || p.nodeId);
+        const safeId = escapeHtml(p.nodeId).replace(/'/g, "\\'");
+        const safeName = escapeHtml(p.nodeName || p.nodeId).replace(/'/g, "\\'");
+        const inbound = Boolean(p.allowsInboundControl);
+        const outbound = Boolean(p.canControl);
+        const outBadge = !p.online
+          ? '<span class="tag">⚫ Offline</span>'
+          : outbound
+          ? '<span class="tag tag-ok">🎮 Máy này điều khiển được máy kia</span>'
+          : `<button type="button" class="btn btn-primary btn-xs" onclick="unlockRemoteControlWithPin('${safeId}', '${safeName}')">🔑 Nhập PIN của ${pName}</button>`;
+        const inBtn = inbound
+          ? `<button type="button" class="btn btn-warn-xs btn-xs" onclick="revokeInboundControlQuick('${safeId}', '${safeName}')">🔒 Thu hồi quyền</button>`
+          : `<button type="button" class="btn btn-accent btn-xs" onclick="grantInboundControlQuick('${safeId}', '${safeName}')">✅ Cấp quyền (không cần PIN)</button>`;
+        return `
+          <div class="acl-rel-row ${inbound ? 'is-allowed' : 'is-locked'}">
+            <div class="acl-rel-info">
+              <span class="acl-rel-dir">${pName} ${p.online ? '🟢' : '⚪'}</span>
+              <span class="acl-rel-state">${inbound ? `✅ Được phép điều khiển ${selfNameEsc}` : `🛡️ Chưa được phép điều khiển ${selfNameEsc}`}</span>
+            </div>
+            <div class="acl-rel-actions">
+              ${outBadge}
+              ${inBtn}
+            </div>
+          </div>`;
+      }).join('');
+
+  relBox.innerHTML = `
+    <div class="acl-rel-head">
+      <strong>🔐 Quyền điều khiển 2 chiều trên ${selfNameEsc}</strong>
+      ${pinCode ? `<div class="btn-group"><span class="pill pill-blue">🔑 Mã PIN máy này: <code>${escapeHtml(pinCode)}</code></span><button type="button" class="btn btn-ghost btn-xs" onclick="copyText('${pinSafe}', '📋 Đã copy Mã PIN của máy này!')">📋 Copy PIN</button></div>` : ''}
+    </div>
+    <div class="acl-rel-list">${peerRows}</div>`;
+  relBox.classList.remove('hidden');
 }
 
 window.openHomeMachineControl = function (nodeId) {

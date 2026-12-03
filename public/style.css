@@ -3655,6 +3655,73 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   color: #fcd34d;
   border: 1px solid rgba(245, 158, 11, 0.35);
 }
+.tag-ok {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+.control-acl-relation-box {
+  margin-bottom: 12px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+.acl-rel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 0.86rem;
+}
+.acl-rel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.acl-rel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: rgba(17, 25, 40, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+.acl-rel-row.is-allowed {
+  border-color: rgba(16, 185, 129, 0.38);
+  background: rgba(16, 185, 129, 0.08);
+}
+.acl-rel-row.is-locked {
+  border-color: rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.07);
+}
+.acl-rel-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.acl-rel-dir {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #93c5fd;
+}
+.acl-rel-state {
+  font-size: 0.8rem;
+  color: #e2e8f0;
+}
+.acl-rel-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
 @media (max-width: 560px) {
   .control-acl-row {
     flex-direction: column;
