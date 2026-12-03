@@ -1,4 +1,4 @@
-# TunLink v5.6.10 — Cổng Website Đa Máy (`/1` `/2` `/3`) & AI Swarm + Mobile Web App
+# TunLink v5.6.11 — Cổng Website Đa Máy (`/1` `/2` `/3`) & AI Swarm + Mobile Web App
 
 **TunLink** là công cụ mã nguồn mở (thuần **Node.js**, **0 thư viện phụ thuộc ngoài**, không cần tài khoản đám mây bên thứ 3) giúp biến mạng lưới máy tính **Windows, Ubuntu/Linux & macOS** thành **một Website cá nhân duy nhất** (vd `https://tunlink.yourdomain.com`) truy cập mượt mà trên cả máy tính lẫn điện thoại!
 
