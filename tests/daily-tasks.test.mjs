@@ -353,3 +353,52 @@ test('explorer listDirectory surfaces roots and externalDrives array cleanly', a
   assert.ok(Array.isArray(listing.externalDrives));
   assert.ok(typeof listing.currentPath === 'string' && listing.currentPath.length > 0);
 });
+
+test('SwarmOrchestrator isolates conversations per project and prevents cross-conversation history leakage', async () => {
+  const { SwarmOrchestrator, makeWorkspaceKey } = await import('../src/swarm.mjs');
+  assert.equal(makeWorkspaceKey('pc-1', 'proj-a'), 'pc-1:proj-a');
+  assert.equal(makeWorkspaceKey('', ''), '');
+
+  const sw = new SwarmOrchestrator({
+    getConfig: () => ({ nodeId: 'pc-1', nodeName: 'TestPC', chatContextMessages: 16 }),
+    getLinkedNodes: async () => [],
+    resolveTarget: () => null,
+    peerAuthHeaders: () => ({})
+  });
+
+  // Snapshot existing arrays so we leave real DATA_DIR untouched at the end
+  const prevConvs = [...sw.conversations];
+  const prevMsgs = [...sw.chatMessages];
+
+  try {
+    const convA = sw.createConversation({ hostNodeId: 'pc-1', projectId: 'proj-a', title: 'Chat Dự án A' });
+    const convB = sw.createConversation({ hostNodeId: 'pc-1', projectId: 'proj-b', title: 'Chat Dự án B' });
+
+    sw.appendChat({ conversationId: convA.id, role: 'user', sender: 'Bạn', text: 'Tin nhắn riêng dự án A' });
+    sw.appendChat({ conversationId: convB.id, role: 'user', sender: 'Bạn', text: 'Tin nhắn riêng dự án B' });
+
+    const histA = sw.getChatHistory(50, convA.id);
+    const histB = sw.getChatHistory(50, convB.id);
+    assert.equal(histA.length, 1);
+    assert.equal(histA[0].text, 'Tin nhắn riêng dự án A');
+    assert.equal(histB.length, 1);
+    assert.equal(histB[0].text, 'Tin nhắn riêng dự án B');
+
+    // Clearing convA must NOT clear convB
+    sw.clearChatHistory(convA.id);
+    assert.equal(sw.getChatHistory(50, convA.id).length, 0);
+    assert.equal(sw.getChatHistory(50, convB.id).length, 1);
+
+    // Rename & delete
+    sw.renameConversation(convB.id, 'Dự án B - Đã đổi tên');
+    assert.equal(sw.getConversations({ workspaceKey: 'pc-1:proj-b' })[0].title, 'Dự án B - Đã đổi tên');
+    sw.deleteConversation(convA.id);
+    sw.deleteConversation(convB.id);
+    assert.equal(sw.getConversations({ workspaceKey: 'pc-1:proj-b' }).length, 0);
+  } finally {
+    // Restore original persisted state cleanly
+    sw.conversations = prevConvs;
+    sw.chatMessages = prevMsgs;
+    sw.clearChatHistory('__nonexistent_sync_only__');
+  }
+});
