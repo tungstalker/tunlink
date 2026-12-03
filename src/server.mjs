@@ -125,8 +125,17 @@ import {
   proxyPeerSlotRequest
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
+import {
+  normalizePlatform,
+  getPlatformDisplayLabel,
+  getEssentialSoftwareCatalog,
+  detectMachineSoftwareStatus,
+  installMachineSoftware,
+  getAutoLoginStatus,
+  configureAutoLogin
+} from './machine-setup.mjs';
 
-let APP_VERSION = '5.9.3';
+let APP_VERSION = '5.10.0';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -2532,6 +2541,9 @@ async function handleRequest(req, res) {
       '/api/mesh/telemetry',
       '/api/mesh/processes',
       '/api/mesh/control',
+      '/api/mesh/machine/software',
+      '/api/mesh/machine/software/install',
+      '/api/mesh/machine/autologin',
       '/api/mesh/remote/screen',
       '/api/mesh/remote/input',
       '/api/mesh/remote/rdp',
@@ -4012,6 +4024,182 @@ async function handleRequest(req, res) {
           body: JSON.stringify(body)
         });
         return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      // OS-Aware Essential Software Catalog & Status for Any Machine in the Mesh
+      if (req.method === 'GET' && pathname === '/api/mesh/machine/software') {
+        const nodeId = url.searchParams.get('nodeId') || config.nodeId;
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          return sendJson(res, 200, await detectMachineSoftwareStatus());
+        }
+        const peerPlatform = normalizePlatform(resolved.node.platform);
+        const fallbackCatalog = getEssentialSoftwareCatalog(peerPlatform);
+        if (peerPlatform === 'android') {
+          return sendJson(res, 200, {
+            ok: true,
+            platform: 'android',
+            osLabel: 'Android',
+            hostname: resolved.node.nodeName || '',
+            osUser: '',
+            items: fallbackCatalog.map((i) => ({ ...i, installed: false, detail: 'Mở trang tải trên Android' }))
+          });
+        }
+        if (!resolved.node.online) {
+          return sendJson(res, 200, {
+            ok: true,
+            offline: true,
+            platform: peerPlatform,
+            osLabel: getPlatformDisplayLabel(peerPlatform),
+            hostname: resolved.node.nodeName || '',
+            osUser: resolved.node.osUser || '',
+            items: fallbackCatalog.map((i) => ({ ...i, installed: false, detail: 'Máy đang offline' }))
+          });
+        }
+        try {
+          const remoteRes = await peerFetch(resolved, '/api/machine/software');
+          if (remoteRes.ok) {
+            return sendJson(res, 200, await remoteRes.json());
+          }
+          if (remoteRes.status === 404) {
+            return sendJson(res, 200, {
+              ok: true,
+              peerNeedsUpdate: true,
+              platform: peerPlatform,
+              osLabel: getPlatformDisplayLabel(peerPlatform),
+              hostname: resolved.node.nodeName || '',
+              osUser: resolved.node.osUser || '',
+              items: fallbackCatalog.map((i) => ({ ...i, installed: false, detail: 'Cập nhật TunLink máy đích lên v5.10.0 để cài 1 chạm' }))
+            });
+          }
+          const errData = await remoteRes.json().catch(() => ({}));
+          return sendJson(res, remoteRes.status, { error: errData.error || 'Không quét được phần mềm máy đích.' });
+        } catch (err) {
+          return sendJson(res, 502, { error: `Lỗi kết nối máy đích: ${err.message}` });
+        }
+      }
+
+      // Install Essential Software on Local or Remote Target Machine (OS-Aware)
+      if (req.method === 'POST' && pathname === '/api/mesh/machine/software/install') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          const out = await installMachineSoftware({ id: body.id, sudoPassword: body.sudoPassword || '' });
+          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const peerPlatform = normalizePlatform(resolved.node.platform);
+        if (peerPlatform === 'android') {
+          const androidUrls = {
+            'android-tailscale': 'https://play.google.com/store/apps/details?id=com.tailscale.ipn',
+            'android-rustdesk': 'https://github.com/rustdesk/rustdesk/releases/latest'
+          };
+          const targetUrl = androidUrls[String(body.id || '').toLowerCase()];
+          if (!targetUrl) return sendJson(res, 400, { error: 'Mã ứng dụng Android không hợp lệ.' });
+          const remoteRes = await peerFetch(resolved, '/api/control/exec', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'open_url', value: targetUrl })
+          });
+          const data = await remoteRes.json().catch(() => ({}));
+          return sendJson(res, remoteRes.status, {
+            ok: remoteRes.ok,
+            message: remoteRes.ok ? `Đã mở trang tải ứng dụng trên điện thoại ${resolved.node.nodeName}!` : (data.error || 'Không mở được link trên Android.')
+          });
+        }
+        const remoteRes = await peerFetch(resolved, '/api/machine/software/install', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: body.id, sudoPassword: body.sudoPassword || '' })
+        });
+        if (remoteRes.status === 404) {
+          return sendJson(res, 400, { error: `Máy "${resolved.node.nodeName}" đang chạy phiên bản TunLink cũ. Hãy cập nhật máy đó lên v5.10.0 trong tab Cập nhật trước.` });
+        }
+        const data = await remoteRes.json().catch(() => ({}));
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      // Inspect Auto-Login on Boot Status for Local or Remote Machine
+      if (req.method === 'GET' && pathname === '/api/mesh/machine/autologin') {
+        const nodeId = url.searchParams.get('nodeId') || config.nodeId;
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          return sendJson(res, 200, await getAutoLoginStatus());
+        }
+        const peerPlatform = normalizePlatform(resolved.node.platform);
+        if (peerPlatform === 'android' || !resolved.node.online) {
+          return sendJson(res, 200, {
+            ok: true,
+            supported: peerPlatform !== 'android',
+            offline: !resolved.node.online,
+            platform: peerPlatform,
+            osLabel: getPlatformDisplayLabel(peerPlatform),
+            enabled: false,
+            username: resolved.node.osUser || '',
+            currentUser: resolved.node.osUser || '',
+            tunlinkAutoStart: false
+          });
+        }
+        try {
+          const remoteRes = await peerFetch(resolved, '/api/machine/autologin');
+          if (remoteRes.ok) {
+            return sendJson(res, 200, await remoteRes.json());
+          }
+          if (remoteRes.status === 404) {
+            return sendJson(res, 200, {
+              ok: true,
+              supported: true,
+              peerNeedsUpdate: true,
+              platform: peerPlatform,
+              osLabel: getPlatformDisplayLabel(peerPlatform),
+              enabled: false,
+              username: resolved.node.osUser || '',
+              currentUser: resolved.node.osUser || '',
+              tunlinkAutoStart: false
+            });
+          }
+          const errData = await remoteRes.json().catch(() => ({}));
+          return sendJson(res, remoteRes.status, { error: errData.error || 'Không kiểm tra được trạng thái tự đăng nhập.' });
+        } catch (err) {
+          return sendJson(res, 502, { error: `Lỗi kết nối máy đích: ${err.message}` });
+        }
+      }
+
+      // Configure Auto-Login on Boot + Auto-Start TunLink on Local or Remote Machine
+      if (req.method === 'POST' && pathname === '/api/mesh/machine/autologin') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          const out = await configureAutoLogin({
+            enabled: body.enabled !== false,
+            username: body.username || '',
+            password: body.password || '',
+            domain: body.domain || '',
+            sudoPassword: body.sudoPassword || ''
+          });
+          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/machine/autologin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            enabled: body.enabled !== false,
+            username: body.username || '',
+            password: body.password || '',
+            domain: body.domain || '',
+            sudoPassword: body.sudoPassword || ''
+          })
+        });
+        if (remoteRes.status === 404) {
+          return sendJson(res, 400, { error: `Máy "${resolved.node.nodeName}" đang chạy phiên bản TunLink cũ. Hãy cập nhật máy đó lên v5.10.0 trước.` });
+        }
+        const data = await remoteRes.json().catch(() => ({}));
+        return sendJson(res, remoteRes.status, data);
       }
 
       // Live Remote Desktop Screen Frame (JPEG)
@@ -5688,6 +5876,30 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/control/exec') {
         const body = await readJsonBody(req);
         return sendJson(res, 200, await handleLocalControlAction(body));
+      }
+
+      // Peer-to-Peer OS Software Installer & Auto-Login on Boot (Authenticated Trusted Peers Only)
+      if (req.method === 'GET' && pathname === '/api/machine/software') {
+        return sendJson(res, 200, await detectMachineSoftwareStatus());
+      }
+      if (req.method === 'POST' && pathname === '/api/machine/software/install') {
+        const body = await readJsonBody(req);
+        const out = await installMachineSoftware({ id: body.id, sudoPassword: body.sudoPassword || '' });
+        return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+      }
+      if (req.method === 'GET' && pathname === '/api/machine/autologin') {
+        return sendJson(res, 200, await getAutoLoginStatus());
+      }
+      if (req.method === 'POST' && pathname === '/api/machine/autologin') {
+        const body = await readJsonBody(req);
+        const out = await configureAutoLogin({
+          enabled: body.enabled !== false,
+          username: body.username || '',
+          password: body.password || '',
+          domain: body.domain || '',
+          sudoPassword: body.sudoPassword || ''
+        });
+        return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
       }
 
       // Remote Desktop Screen Capture & Input on THIS machine

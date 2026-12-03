@@ -17,6 +17,7 @@ const ALLOWED_GATEWAY_PREFIXES = [
   '/api/task',
   '/api/wol/relay',
   '/api/control/',
+  '/api/machine/',
   '/api/remote/',
   '/api/fs/',
   '/api/terminal/',
@@ -52,7 +53,8 @@ const ALLOWED_PORTAL_SLOT_EXACT = new Set([
 
 const ALLOWED_PORTAL_SLOT_PREFIXES = [
   '/api/projects/',
-  '/api/ecosystem/'
+  '/api/ecosystem/',
+  '/api/mesh/machine/'
 ];
 
 export function isAllowedGatewayApiPath(apiPath) {

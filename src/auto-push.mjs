@@ -126,16 +126,18 @@ function writeVersionToDir(rootDir, nextVer) {
       }
     } catch {}
   }
-  const readmePath = path.join(rootDir, 'README.md');
-  if (fs.existsSync(readmePath)) {
-    try {
-      const raw = fs.readFileSync(readmePath, 'utf8');
-      const upd = raw.replace(/^# TunLink v[0-9]+\.[0-9]+(?:\.[0-9]+)?/m, `# TunLink v${nextVer}`);
-      if (upd !== raw) {
-        fs.writeFileSync(readmePath, upd, 'utf8');
-        touched.push('README.md');
-      }
-    } catch {}
+  for (const readmeName of ['README.md', 'README.vi.md']) {
+    const readmePath = path.join(rootDir, readmeName);
+    if (fs.existsSync(readmePath)) {
+      try {
+        const raw = fs.readFileSync(readmePath, 'utf8');
+        const upd = raw.replace(/^(#\s+(?:⚡\s+)?TunLink\s+v)[0-9]+\.[0-9]+(?:\.[0-9]+)?/m, `$1${nextVer}`);
+        if (upd !== raw) {
+          fs.writeFileSync(readmePath, upd, 'utf8');
+          touched.push(readmeName);
+        }
+      } catch {}
+    }
   }
   return touched;
 }
