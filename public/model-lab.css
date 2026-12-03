@@ -1,0 +1,1030 @@
+/* =====================================================================
+   TunLink Model Lab — Test Local AI Model, Top-3 Quota, P2P & Rotation
+   Matches TunLink dark glassmorphic tokens from style.css
+   ===================================================================== */
+
+#tab-model-lab {
+  gap: 14px;
+}
+
+/* Header & Hero Card */
+.mlab-hero-card {
+  border-color: rgba(59, 130, 246, 0.34);
+  background: linear-gradient(155deg, rgba(59, 130, 246, 0.11) 0%, rgba(16, 185, 129, 0.06) 48%, var(--panel) 100%);
+}
+
+.mlab-hero-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mlab-hero-title h2 {
+  margin: 0;
+  font-size: 1.12rem;
+  line-height: 1.3;
+}
+
+.mlab-hero-sub {
+  margin: 4px 0 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+/* Quick Jump Sub-Navigation Pills */
+.mlab-subnav {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.mlab-jump-pill {
+  border: 1px solid var(--border);
+  background: rgba(24, 33, 52, 0.8);
+  color: #cbd5e1;
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mlab-jump-pill:hover {
+  border-color: rgba(59, 130, 246, 0.55);
+  background: rgba(59, 130, 246, 0.16);
+  color: #fff;
+}
+
+/* Policy & Controls Bar */
+.mlab-policy-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(11, 15, 25, 0.58);
+  border: 1px solid var(--border);
+}
+
+.mlab-policy-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.mlab-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.83rem;
+  color: var(--text);
+  flex-direction: row !important;
+}
+
+.mlab-inline-field select {
+  width: auto;
+  min-width: 72px;
+  padding: 5px 10px;
+  font-size: 0.82rem;
+  border-radius: 8px;
+}
+
+/* Summary KPI Strip */
+.mlab-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.mlab-kpi {
+  background: rgba(24, 33, 52, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mlab-kpi-label {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.mlab-kpi-val {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.mlab-kpi-val.accent { color: #6ee7b7; }
+.mlab-kpi-val.primary { color: #93c5fd; }
+.mlab-kpi-val.warn { color: #fcd34d; }
+
+/* Live Jobs Banner */
+.mlab-live-jobs {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.14), rgba(16, 185, 129, 0.08));
+  border: 1px solid rgba(59, 130, 246, 0.4);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mlab-live-jobs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.84rem;
+}
+
+.mlab-job-row {
+  background: rgba(11, 15, 25, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mlab-job-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.83rem;
+}
+
+.mlab-job-meta {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+/* Progress Bars */
+.mlab-progress {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  position: relative;
+}
+
+.mlab-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #3b82f6, #10b981);
+  transition: width 0.3s ease;
+}
+
+.mlab-progress-fill.warn {
+  background: linear-gradient(90deg, #f59e0b, #fbbf24);
+}
+
+.mlab-progress-fill.danger {
+  background: linear-gradient(90deg, #ef4444, #f87171);
+}
+
+.mlab-progress-fill.indeterminate {
+  width: 40% !important;
+  animation: mlabSlide 1.3s ease-in-out infinite;
+}
+
+@keyframes mlabSlide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(260%); }
+}
+
+/* Legend Hint Box */
+.mlab-legend-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(11, 15, 25, 0.5);
+  border: 1px solid var(--border);
+}
+
+/* Per-Node Cards Grid */
+.mlab-nodes-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mlab-node-card {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px 16px;
+  transition: border-color 0.2s ease;
+}
+
+.mlab-node-card:hover {
+  border-color: rgba(59, 130, 246, 0.35);
+}
+
+.mlab-node-card.offline {
+  opacity: 0.72;
+}
+
+.mlab-node-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.mlab-node-ident {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mlab-node-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mlab-node-name {
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.mlab-node-hw {
+  font-size: 0.79rem;
+  color: var(--muted);
+}
+
+/* Quota Gauge Strip */
+.mlab-quota-box {
+  background: rgba(11, 15, 25, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+}
+
+.mlab-quota-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  margin-bottom: 6px;
+}
+
+.mlab-quota-badges {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+/* Model Row inside Node Card */
+.mlab-models-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mlab-model-row {
+  background: rgba(11, 15, 25, 0.65);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.mlab-model-row.is-locked {
+  border-color: rgba(59, 130, 246, 0.36);
+  background: linear-gradient(90deg, rgba(59, 130, 246, 0.08), rgba(11, 15, 25, 0.72));
+}
+
+.mlab-model-row.is-evict {
+  border-color: rgba(245, 158, 11, 0.42);
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.08), rgba(11, 15, 25, 0.72));
+}
+
+.mlab-model-row.is-loaded {
+  box-shadow: inset 3px 0 0 #10b981;
+}
+
+.mlab-model-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mlab-model-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.mlab-model-name {
+  font-family: Consolas, 'SFMono-Regular', monospace;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #f1f5f9;
+  word-break: break-all;
+}
+
+/* Rank Badges */
+.mlab-rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+
+.mlab-rank-1 {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.3), rgba(251, 191, 36, 0.16));
+  color: #fde68a;
+  border: 1px solid rgba(245, 158, 11, 0.5);
+}
+
+.mlab-rank-2 {
+  background: rgba(148, 163, 184, 0.24);
+  color: #e2e8f0;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+}
+
+.mlab-rank-3 {
+  background: rgba(217, 119, 6, 0.22);
+  color: #fdba74;
+  border: 1px solid rgba(217, 119, 6, 0.45);
+}
+
+.mlab-rank-out {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
+
+.mlab-rank-untested {
+  background: rgba(148, 163, 184, 0.14);
+  color: #94a3b8;
+}
+
+/* Lock & Decision Chips */
+.mlab-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mlab-chip-locked {
+  background: rgba(59, 130, 246, 0.22);
+  color: #93c5fd;
+  border: 1px solid rgba(59, 130, 246, 0.45);
+}
+
+.mlab-chip-unlocked {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.34);
+}
+
+.mlab-chip-loaded {
+  background: rgba(16, 185, 129, 0.24);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.48);
+}
+
+.mlab-chip-keep {
+  background: rgba(16, 185, 129, 0.15);
+  color: #6ee7b7;
+}
+
+.mlab-chip-evict {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.42);
+}
+
+.mlab-chip-protect {
+  background: rgba(99, 102, 241, 0.22);
+  color: #c7d2fe;
+}
+
+/* Grade & Score Badges */
+.mlab-grade {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+}
+
+.grade-S {
+  background: linear-gradient(135deg, #10b981, #3b82f6);
+  color: #fff;
+  box-shadow: 0 0 12px rgba(16, 185, 129, 0.4);
+}
+
+.grade-A {
+  background: rgba(16, 185, 129, 0.24);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.5);
+}
+
+.grade-B {
+  background: rgba(59, 130, 246, 0.24);
+  color: #93c5fd;
+  border: 1px solid rgba(59, 130, 246, 0.45);
+}
+
+.grade-C {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.grade-D {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+}
+
+/* Metrics Row inside Model Row */
+.mlab-metrics-strip {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 0.77rem;
+  color: #cbd5e1;
+}
+
+.mlab-metric-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.mlab-metric-pill strong {
+  color: #f8fafc;
+}
+
+.mlab-model-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.mlab-non-ollama-note {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px dashed rgba(148, 163, 184, 0.25);
+  font-size: 0.79rem;
+  color: var(--muted);
+}
+
+/* Benchmark Launcher */
+.mlab-bench-box {
+  background: rgba(11, 15, 25, 0.56);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 13px 14px;
+  margin-bottom: 14px;
+}
+
+.mlab-node-check-grid {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.mlab-node-check-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-direction: row !important;
+  padding: 6px 11px;
+  border-radius: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 0.82rem;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.mlab-node-check-pill:hover {
+  border-color: rgba(59, 130, 246, 0.5);
+}
+
+.mlab-node-check-pill input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+/* Comparison Matrix Table */
+.mlab-table-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.mlab-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(11, 15, 25, 0.58);
+}
+
+.mlab-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.81rem;
+  min-width: 720px;
+}
+
+.mlab-table th {
+  text-align: left;
+  padding: 10px 10px;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--muted);
+  background: rgba(24, 33, 52, 0.9);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.mlab-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  vertical-align: middle;
+}
+
+.mlab-table tbody tr:hover {
+  background: rgba(59, 130, 246, 0.06);
+}
+
+.mlab-table tr.is-winner {
+  background: rgba(16, 185, 129, 0.07);
+}
+
+.mlab-bar-cell {
+  min-width: 105px;
+}
+
+.mlab-bar-num {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.mlab-mini-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.mlab-mini-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #3b82f6, #10b981);
+}
+
+.mlab-mini-bar.speed > span {
+  background: linear-gradient(90deg, #06b6d4, #3b82f6);
+}
+
+.mlab-winner-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.24), rgba(16, 185, 129, 0.2));
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+  font-size: 0.73rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* Expandable Breakdown Row */
+.mlab-breakdown-row td {
+  background: rgba(8, 12, 22, 0.85);
+  padding: 10px 14px;
+}
+
+.mlab-breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px;
+}
+
+.mlab-breakdown-card {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 0.77rem;
+}
+
+.mlab-breakdown-card strong {
+  display: block;
+  margin-bottom: 4px;
+  color: #93c5fd;
+}
+
+/* P2P Transfer Section */
+.mlab-transfer-card {
+  border-color: rgba(16, 185, 129, 0.28);
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.05), var(--panel));
+}
+
+.mlab-tx-arrow-row {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr 1fr;
+  gap: 10px;
+  align-items: end;
+}
+
+.mlab-tx-options {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(11, 15, 25, 0.5);
+  border: 1px solid var(--border);
+}
+
+.mlab-tx-jobs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* Search & Pull Section */
+.mlab-search-bar {
+  display: grid;
+  grid-template-columns: 1.6fr 1fr auto;
+  gap: 10px;
+  align-items: end;
+}
+
+.mlab-cat-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.mlab-cat-chip {
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: #cbd5e1;
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.mlab-cat-chip:hover {
+  border-color: rgba(59, 130, 246, 0.5);
+}
+
+.mlab-cat-chip.active {
+  background: rgba(59, 130, 246, 0.24);
+  border-color: rgba(59, 130, 246, 0.75);
+  color: #fff;
+}
+
+.mlab-custom-pull-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(11, 15, 25, 0.55);
+  border: 1px dashed rgba(59, 130, 246, 0.35);
+}
+
+.mlab-search-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.mlab-search-item {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 9px;
+  transition: border-color 0.16s ease;
+}
+
+.mlab-search-item:hover {
+  border-color: rgba(59, 130, 246, 0.42);
+}
+
+.mlab-search-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.mlab-search-desc {
+  font-size: 0.79rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.mlab-fit-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.fit-vram {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
+.fit-hybrid {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+
+.fit-heavy {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+}
+
+.fit-unknown {
+  background: rgba(148, 163, 184, 0.16);
+  color: #94a3b8;
+}
+
+.mlab-peer-installed {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(16, 185, 129, 0.24);
+  font-size: 0.75rem;
+}
+
+/* Dynamic Task Rotation Section */
+.mlab-rotation-card {
+  border-color: rgba(139, 92, 246, 0.3);
+  background: linear-gradient(180deg, rgba(139, 92, 246, 0.06), var(--panel));
+}
+
+.mlab-rot-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: rgba(11, 15, 25, 0.56);
+  border: 1px solid var(--border);
+  margin-bottom: 14px;
+}
+
+.mlab-rot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.mlab-rot-task-card {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mlab-rot-task-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.mlab-rot-winner {
+  background: rgba(11, 15, 25, 0.6);
+  border: 1px solid rgba(59, 130, 246, 0.25);
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 0.8rem;
+}
+
+.mlab-rot-winner .model-code {
+  font-family: Consolas, monospace;
+  font-weight: 700;
+  color: #6ee7b7;
+  word-break: break-all;
+}
+
+.mlab-rot-tester {
+  margin-top: 14px;
+  padding: 13px 14px;
+  border-radius: 12px;
+  background: rgba(11, 15, 25, 0.56);
+  border: 1px solid var(--border);
+}
+
+.mlab-rot-result {
+  margin-top: 10px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  font-size: 0.82rem;
+}
+
+.mlab-cand-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.mlab-cand-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: rgba(11, 15, 25, 0.65);
+  border: 1px solid var(--border);
+  font-size: 0.77rem;
+}
+
+.mlab-cand-row.top {
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.mlab-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.mlab-history-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: rgba(11, 15, 25, 0.58);
+  border: 1px solid var(--border);
+  font-size: 0.79rem;
+}
+
+.mlab-empty {
+  padding: 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.84rem;
+  border-radius: 10px;
+  background: rgba(11, 15, 25, 0.45);
+  border: 1px dashed var(--border);
+}
+
+/* Responsive Mobile Rules */
+@media (max-width: 768px) {
+  .mlab-tx-arrow-row,
+  .mlab-search-bar {
+    grid-template-columns: 1fr;
+  }
+
+  .mlab-policy-bar,
+  .mlab-rot-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .mlab-policy-left {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .mlab-summary-strip {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .mlab-search-grid,
+  .mlab-rot-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .mlab-model-actions {
+    gap: 5px;
+  }
+
+  .mlab-model-actions .btn {
+    flex: 1 1 auto;
+    font-size: 0.74rem;
+    padding: 5px 8px;
+  }
+}
