@@ -326,7 +326,13 @@ export class SwarmOrchestrator {
 
     if (engine === 'external-api') {
       if (!this.callMeshExternalApi) throw new Error('External API Pool chưa sẵn sàng.');
-      const res = await this.callMeshExternalApi({ messages, prompt, model, targetNodeId });
+      const res = await this.callMeshExternalApi({
+        messages,
+        prompt,
+        model,
+        targetNodeId,
+        workerNodeId: targetNodeId || cfg.nodeId
+      });
       return {
         ok: true,
         nodeId: res.servedByNodeId || cfg.nodeId,
@@ -578,6 +584,18 @@ export class SwarmOrchestrator {
     const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
     if (!resolved) throw new Error(`Không tìm thấy máy worker: ${targetNodeId}`);
 
+    const resolvedNodeId = resolved.isSelf ? cfg.nodeId : resolved.node.nodeId;
+    // Honor worker's dedicated CLI assignment when dispatching auto-rotate to prevent multi-machine CLI collision
+    let effectiveEng = eng;
+    if (effectiveEng === 'auto-rotate' && this.aiPool) {
+      const assign = this.aiPool.getPublicState()?.nodeAssignmentsMap?.[resolvedNodeId];
+      const assignedCli = assign?.effectiveCli || (assign?.dedicatedCli && assign.dedicatedCli !== 'auto' ? assign.dedicatedCli : '');
+      const nodeClis = Object.values(resolved.node?.agents || {}).filter((a) => a && a.available).map((a) => a.id);
+      if (assignedCli && (nodeClis.length === 0 || nodeClis.includes(assignedCli))) {
+        effectiveEng = assignedCli;
+      }
+    }
+
     if (resolved.isSelf) {
       const selfClis = Object.values(resolved.node?.agents || {}).filter((a) => a && a.available).map((a) => a.id);
       return runIsolatedWorkerSubtask({
@@ -585,11 +603,12 @@ export class SwarmOrchestrator {
         projectTree,
         filesContext,
         targetFiles,
-        engine: eng,
+        engine: effectiveEng,
         model,
         config: cfg,
         aiPool: this.aiPool,
         availableClis: selfClis,
+        nodeId: resolvedNodeId,
         callExternalApiFn: this.callMeshExternalApi
       });
     }
@@ -603,7 +622,7 @@ export class SwarmOrchestrator {
     const res = await fetcher('/api/swarm/worker-run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ instruction, projectTree, filesContext, targetFiles, engine: eng, model })
+      body: JSON.stringify({ instruction, projectTree, filesContext, targetFiles, engine: effectiveEng, model })
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `Worker ${resolved.node.nodeName} gặp lỗi.`);
