@@ -986,6 +986,11 @@ function openRemoteBlobReadStream(baseUrl, authHeaders, digest) {
           const errTxt = Buffer.concat(chunks).toString('utf8').slice(0, 260);
           reject(new Error(`Máy nguồn từ chối xuất blob ${digest.slice(0, 19)} (HTTP ${res.statusCode}): ${errTxt}`));
         });
+        res.on('error', (err) => {
+          if (settled) return;
+          settled = true;
+          reject(new Error(`Lỗi đọc phản hồi blob từ máy nguồn: ${err.message}`));
+        });
       }
     );
     req.setTimeout(0);
@@ -994,6 +999,58 @@ function openRemoteBlobReadStream(baseUrl, authHeaders, digest) {
       settled = true;
       reject(new Error(`Lỗi kết nối đọc blob từ máy nguồn: ${err.message}`));
     });
+    req.end();
+  });
+}
+
+function postJsonLongTimeout(baseUrl, authHeaders, apiPath, payload, timeoutMs = 720000) {
+  const url = new URL(`${String(baseUrl).replace(/\/+$/, '')}${apiPath}`);
+  const client = url.protocol === 'https:' ? https : http;
+  const bodyBuf = Buffer.from(JSON.stringify(payload || {}), 'utf8');
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(val);
+    };
+
+    const req = client.request(
+      {
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port || (url.protocol === 'https:' ? 443 : 80),
+        path: `${url.pathname}${url.search}`,
+        method: 'POST',
+        headers: {
+          ...(authHeaders || {}),
+          'Content-Type': 'application/json',
+          'Content-Length': String(bodyBuf.length)
+        }
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let data = {};
+          try {
+            data = text ? JSON.parse(text) : {};
+          } catch {
+            data = { raw: text };
+          }
+          finish(null, { ok: (res.statusCode || 0) >= 200 && (res.statusCode || 0) < 300, status: res.statusCode || 0, data });
+        });
+        res.on('error', (err) => finish(err));
+      }
+    );
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error(`Timeout sau ${Math.round(timeoutMs / 1000)}s khi chờ máy đích benchmark`));
+    });
+    req.on('error', (err) => finish(err));
+    req.write(bodyBuf);
     req.end();
   });
 }
@@ -1045,10 +1102,14 @@ function pushStreamToRemotePeerBlob(baseUrl, authHeaders, digest, readableStream
           if (status === 200 || status === 201) {
             finish(null, { ok: true, status });
           } else {
+            try { readableStream.destroy(); } catch {}
+            try { req.destroy(); } catch {}
             finish(new Error(`Máy đích từ chối nhận blob ${digest.slice(0, 19)} (HTTP ${status}): ${bodyStr}`));
           }
         });
         res.on('error', (err) => {
+          try { readableStream.destroy(); } catch {}
+          try { req.destroy(); } catch {}
           finish(new Error(`Lỗi nhận phản hồi blob từ máy đích: ${err.message}`));
         });
       }
@@ -1291,20 +1352,24 @@ function saveStateAtomic(state) {
 export class ModelLabManager {
   constructor({
     getConfig,
+    saveConfig = null,
     getLinkedNodes,
     resolveTarget,
     peerFetch,
     peerAuthHeaders,
     switchNodeModel = null,
+    refreshPeers = null,
     matrix = null,
     worklog = null
   }) {
     this.getConfig = getConfig;
+    this.saveConfig = saveConfig;
     this.getLinkedNodes = getLinkedNodes;
     this.resolveTarget = resolveTarget;
     this.peerFetch = peerFetch;
     this.peerAuthHeaders = peerAuthHeaders;
     this.switchNodeModel = switchNodeModel;
+    this.refreshPeers = refreshPeers;
     this.matrix = matrix;
     this.worklog = worklog;
 
@@ -1318,7 +1383,17 @@ export class ModelLabManager {
     saveStateAtomic(this.state);
   }
 
+  _normalizeModelTag(model) {
+    const clean = String(model || '').trim().toLowerCase();
+    if (!clean) return '';
+    return clean.includes(':') ? clean : `${clean}:latest`;
+  }
+
   _modelKey(nodeId, model) {
+    return `${String(nodeId || '').trim()}::${this._normalizeModelTag(model)}`;
+  }
+
+  _rawModelKey(nodeId, model) {
     return `${String(nodeId || '').trim()}::${String(model || '').trim()}`;
   }
 
@@ -1447,7 +1522,9 @@ export class ModelLabManager {
   // ---------------------------------------------------------
   getModelMeta(nodeId, model) {
     const key = this._modelKey(nodeId, model);
-    return this.state.modelMeta[key] ? { ...this.state.modelMeta[key] } : null;
+    const rawKey = this._rawModelKey(nodeId, model);
+    const entry = this.state.modelMeta[key] || this.state.modelMeta[rawKey] || null;
+    return entry ? { ...entry } : null;
   }
 
   setModelLock(nodeId, model, locked, { source } = {}) {
@@ -1456,7 +1533,8 @@ export class ModelLabManager {
     if (!nId || !mod) throw new Error('Thiếu nodeId hoặc tên model để khóa/mở khóa.');
 
     const key = this._modelKey(nId, mod);
-    const existing = this.state.modelMeta[key];
+    const rawKey = this._rawModelKey(nId, mod);
+    const existing = this.state.modelMeta[key] || this.state.modelMeta[rawKey];
     const now = new Date().toISOString();
     const isLocked = Boolean(locked);
 
@@ -1470,13 +1548,17 @@ export class ModelLabManager {
       updatedAt: now
     };
     this.state.modelMeta[key] = updated;
+    if (rawKey !== key && this.state.modelMeta[rawKey]) {
+      delete this.state.modelMeta[rawKey];
+    }
     this._save();
     return { ...updated };
   }
 
   getBenchmarkRecord(nodeId, model) {
     const key = this._modelKey(nodeId, model);
-    return this.state.benchmarks[key] || null;
+    const rawKey = this._rawModelKey(nodeId, model);
+    return this.state.benchmarks[key] || this.state.benchmarks[rawKey] || null;
   }
 
   // ---------------------------------------------------------
@@ -1525,9 +1607,8 @@ export class ModelLabManager {
     }
 
     const enriched = rawModels.map((m) => {
-      const key = this._modelKey(nodeId, m.name);
-      const meta = this.state.modelMeta[key] || null;
-      const bench = this.state.benchmarks[key] || null;
+      const meta = this.getModelMeta(nodeId, m.name);
+      const bench = this.getBenchmarkRecord(nodeId, m.name);
       const locked = Boolean(meta?.locked);
       const source = meta?.source || 'preinstalled';
       const benchScore = Number(bench?.efficiencyScore) || 0;
@@ -1563,6 +1644,16 @@ export class ModelLabManager {
       };
     });
 
+    // Assign unified global efficiency rank (1..N) across ALL installed models (including locked)
+    const byGlobalScore = [...enriched].sort((a, b) => {
+      if (b.rankingScore !== a.rankingScore) return b.rankingScore - a.rankingScore;
+      if (b.benchmarked !== a.benchmarked) return Number(b.benchmarked) - Number(a.benchmarked);
+      return Number(b.loaded) - Number(a.loaded);
+    });
+    byGlobalScore.forEach((m, idx) => {
+      m.rank = idx + 1;
+    });
+
     const lockedModels = enriched.filter((m) => m.locked);
     const unlockedModels = enriched
       .filter((m) => !m.locked)
@@ -1576,14 +1667,12 @@ export class ModelLabManager {
       m.quotaStatus = 'locked_keep';
       m.inTopQuota = true;
       m.aiDecision = 'protected';
-      m.aiReason = 'Đã khóa bởi người dùng — AI không được xóa';
+      m.aiReason = `Đã khóa bởi người dùng (Hạng #${m.rank}) — AI không được xóa`;
       m.aiDecisionReason = m.aiReason;
     }
 
     const remainingSlots = Math.max(0, maxModels - lockedModels.length);
     unlockedModels.forEach((m, idx) => {
-      const rank = idx + 1;
-      m.rank = rank;
       const scoreText = m.benchmarked
         ? `${m.benchmark.efficiencyScore}đ • ${m.benchmark.tokensPerSec} tok/s`
         : `ước lượng ${m.rankingScore}đ — chưa benchmark`;
@@ -1591,13 +1680,13 @@ export class ModelLabManager {
         m.quotaStatus = 'top_keep';
         m.inTopQuota = true;
         m.aiDecision = 'keep';
-        m.aiReason = `Top #${rank} hiệu quả trên máy này (${scoreText})`;
+        m.aiReason = `Top #${m.rank} hiệu quả trên máy này (${scoreText})`;
         m.aiDecisionReason = m.aiReason;
       } else {
         m.quotaStatus = 'evict_candidate';
         m.inTopQuota = false;
         m.aiDecision = 'evict';
-        m.aiReason = `Ngoài Top ${maxModels} hiệu quả (${scoreText}) — AI đề xuất xóa để tối ưu dung lượng`;
+        m.aiReason = `Ngoài hạn mức Top ${maxModels} (Hạng #${m.rank}, ${scoreText}) — AI đề xuất xóa để tối ưu dung lượng`;
         m.aiDecisionReason = m.aiReason;
       }
     });
