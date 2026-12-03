@@ -27,8 +27,42 @@ const ALLOWED_GATEWAY_PREFIXES = [
   '/api/ai/'
 ];
 
+// Authenticated Hub Web Portal -> Peer settings & management endpoints (NEVER auth/password/localhost-reset!)
+const ALLOWED_PORTAL_SLOT_EXACT = new Set([
+  '/api/node/settings-snapshot',
+  '/api/config',
+  '/api/pair/regenerate',
+  '/api/update/check',
+  '/api/autopush/now',
+  '/api/projects',
+  '/api/remote/config',
+  '/api/remote/quick-tunnel',
+  '/api/remote/test',
+  '/api/storage/stats',
+  '/api/storage/cleanup',
+  '/api/storage/retention',
+  '/api/watchdog/status',
+  '/api/watchdog/settings',
+  '/api/watchdog/scan',
+  '/api/watchdog/apps',
+  '/api/integrations/rdp-creds',
+  '/api/integrations/rustdesk',
+  '/api/integrations/tailscale'
+]);
+
+const ALLOWED_PORTAL_SLOT_PREFIXES = [
+  '/api/projects/',
+  '/api/ecosystem/'
+];
+
 export function isAllowedGatewayApiPath(apiPath) {
   return ALLOWED_GATEWAY_PREFIXES.some((p) => apiPath === p || apiPath.startsWith(p));
+}
+
+export function isAllowedPortalSlotApiPath(apiPath) {
+  const clean = String(apiPath || '');
+  if (ALLOWED_PORTAL_SLOT_EXACT.has(clean)) return true;
+  return ALLOWED_PORTAL_SLOT_PREFIXES.some((p) => clean.startsWith(p));
 }
 
 export function syncNodeSlots(config, saveConfig) {
