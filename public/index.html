@@ -21,7 +21,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.9.3</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.10.1</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <button type="button" class="btn btn-ghost btn-xs" style="margin-left:auto;" data-lang-toggle data-no-i18n>🌐 VI → EN</button>
@@ -91,7 +91,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.9.3</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.10.1</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -253,6 +253,7 @@
                   <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_mute')">🔇 Tắt tiếng</button>
                   <button type="button" class="btn btn-xs btn-accent" onclick="pushClipboardToTarget()">📋 Gửi Clip</button>
                   <button type="button" class="btn btn-xs btn-secondary" onclick="pullClipboardFromTarget()">📥 Lấy Clip</button>
+                  <button type="button" class="btn btn-xs btn-primary" id="btn-quick-autologin">🔑 Tự đăng nhập</button>
                 </div>
 
                 <div class="sync-banner mt-12">
@@ -261,6 +262,67 @@
                     <span><strong>🔄 Tự động đồng bộ Clipboard 2 chiều</strong> (Ctrl+C máy này → tự có ở máy kia trong ~2 giây)</span>
                   </label>
                   <span id="clip-sync-status" class="muted"></span>
+                </div>
+
+                <!-- OS-Aware Essential Software Installer (Auto-adapts to Selected Machine OS) -->
+                <div id="machine-software-box" class="machine-setup-panel mt-12">
+                  <div class="card-head" style="margin-bottom:6px;">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <strong>📦 Cài phần mềm cần thiết theo hệ điều hành</strong>
+                      <span id="msw-os-pill" class="pill pill-blue">Đang quét...</span>
+                    </div>
+                    <div class="btn-group">
+                      <button type="button" id="btn-msw-install-all" class="btn btn-primary btn-xs">⚡ Cài tất cả thiết yếu</button>
+                      <button type="button" id="btn-msw-refresh" class="btn btn-ghost btn-xs">🔄 Quét lại</button>
+                    </div>
+                  </div>
+                  <p class="muted small-text" style="margin:0 0 8px;">
+                    Danh sách nút cài tự động thay đổi theo đúng hệ điều hành của máy đang chọn (Windows / Ubuntu-Linux / macOS / Android). Bấm để cài trực tiếp lên máy đó.
+                  </p>
+                  <div id="msw-grid" class="msw-grid">
+                    <span class="muted small-text">Đang kiểm tra các phần mềm đã cài trên máy...</span>
+                  </div>
+                  <div id="msw-status-msg" class="muted small-text mt-8 hidden"></div>
+                </div>
+
+                <!-- Auto-Login on Boot + Auto-Start TunLink -->
+                <div id="machine-autologin-box" class="machine-setup-panel mt-12">
+                  <div class="card-head" style="margin-bottom:6px;">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <strong>🔑 Tự động đăng nhập Desktop &amp; Khởi chạy TunLink khi bật máy</strong>
+                      <span id="mal-status-pill" class="pill pill-off">Đang kiểm tra...</span>
+                    </div>
+                    <div class="btn-group">
+                      <button type="button" id="btn-mal-toggle-form" class="btn btn-accent btn-xs">🔑 Thiết lập Tự động đăng nhập</button>
+                    </div>
+                  </div>
+                  <p class="muted small-text" style="margin:0;">
+                    Cấp tài khoản &amp; mật khẩu đăng nhập hệ điều hành của máy đích để mỗi khi máy khởi động lại sẽ tự vào thẳng màn hình Desktop và tự khởi chạy TunLink (hỗ trợ Remote ngay không cần gõ mật khẩu).
+                  </p>
+                  <div id="mal-form-wrap" class="mal-form-wrap mt-10 hidden">
+                    <form id="mal-form" class="mal-form-grid">
+                      <label>
+                        <span>Tên đăng nhập máy đích (Username)</span>
+                        <input id="mal-username" type="text" placeholder="VD: Admin, Administrator, ubuntu..." autocomplete="off" required />
+                      </label>
+                      <label>
+                        <span>Mật khẩu đăng nhập máy đích (Password)</span>
+                        <input id="mal-password" type="password" placeholder="Nhập mật khẩu đăng nhập Windows / Ubuntu..." autocomplete="new-password" required />
+                      </label>
+                      <label id="mal-domain-wrap">
+                        <span>Tên máy / Domain (Windows - tùy chọn)</span>
+                        <input id="mal-domain" type="text" placeholder="Để trống sẽ tự lấy tên máy" autocomplete="off" />
+                      </label>
+                      <div class="mal-form-actions">
+                        <button type="submit" id="btn-mal-enable" class="btn btn-primary btn-xs">✅ Bật Tự động đăng nhập + Auto-Start TunLink</button>
+                        <button type="button" id="btn-mal-disable" class="btn btn-danger-xs btn-xs">🛑 Tắt Tự động đăng nhập</button>
+                      </div>
+                    </form>
+                    <p class="muted small-text" style="margin:6px 0 0;">
+                      🔒 Mật khẩu được gửi trực tiếp qua kênh nội bộ tới máy đích để cấu hình Winlogon (Windows) hoặc GDM3/LightDM (Ubuntu) và cài tự khởi chạy TunLink. Windows sẽ hỏi quyền Admin (UAC) nếu cần.
+                    </p>
+                  </div>
+                  <div id="mal-status-msg" class="muted small-text mt-8 hidden"></div>
                 </div>
 
                 <details class="mt-12">

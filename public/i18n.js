@@ -51,6 +51,19 @@
     ['🆕 Cập nhật mới nhất', '🆕 Latest Updates'],
     ['🟢 Sẵn sàng', '🟢 Ready'],
 
+    // Control & Remote Machine Software Installer & Auto-Login (v5.10.0)
+    ['🔑 Tự đăng nhập', '🔑 Auto-Login'],
+    ['📦 Cài phần mềm cần thiết theo hệ điều hành', '📦 Install Essential Software by OS'],
+    ['⚡ Cài tất cả thiết yếu', '⚡ Install All Essentials'],
+    ['🔄 Quét lại', '🔄 Rescan'],
+    ['🔑 Tự động đăng nhập Desktop & Khởi chạy TunLink khi bật máy', '🔑 Desktop Auto-Login & Auto-Start TunLink on Boot'],
+    ['🔑 Thiết lập Tự động đăng nhập', '🔑 Configure Auto-Login'],
+    ['Tên đăng nhập máy đích (Username)', 'Target Machine Username'],
+    ['Mật khẩu đăng nhập máy đích (Password)', 'Target Machine Login Password'],
+    ['Tên máy / Domain (Windows - tùy chọn)', 'Computer / Domain Name (Windows - optional)'],
+    ['✅ Bật Tự động đăng nhập + Auto-Start TunLink', '✅ Enable Auto-Login + Auto-Start TunLink'],
+    ['🛑 Tắt Tự động đăng nhập', '🛑 Disable Auto-Login'],
+
     // Cluster Stats
     ['Máy đã liên kết', 'Linked Machines'],
     ['Phát hiện mới', 'Newly Discovered'],

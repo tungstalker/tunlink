@@ -8346,6 +8346,7 @@ window.openHomeMachineControl = function (nodeId) {
   if (detailEl) detailEl.classList.remove('hidden');
   updateHomeDetailHeader(nodeId);
   loadTelemetry();
+  loadMachineSetupPanel(nodeId);
 };
 
 window.closeHomeMachineControl = function () {
@@ -8389,6 +8390,338 @@ document.getElementById('ctrl-target-node')?.addEventListener('change', (e) => {
   if (activeHomeDetailNodeId) {
     activeHomeDetailNodeId = e.target.value;
     updateHomeDetailHeader(activeHomeDetailNodeId);
+    loadMachineSetupPanel(activeHomeDetailNodeId);
+  }
+});
+
+// ==========================================
+// OS-Aware Essential Software Installer & Auto-Login on Boot (v5.10.0)
+// ==========================================
+let currentMachineSetupPlatform = '';
+
+function getOsBadgeIcon(platform) {
+  const p = String(platform || '').toLowerCase();
+  if (p === 'win32' || p === 'windows') return '🪟';
+  if (p === 'darwin' || p === 'macos') return '🍎';
+  if (p === 'android') return '📱';
+  return '🐧';
+}
+
+async function loadMachineSetupPanel(nodeId) {
+  const targetId = nodeId || document.getElementById('ctrl-target-node')?.value;
+  if (!targetId) return;
+  await Promise.all([loadMachineSoftware(targetId), loadMachineAutoLogin(targetId)]);
+}
+
+async function loadMachineSoftware(nodeId) {
+  const targetId = nodeId || document.getElementById('ctrl-target-node')?.value;
+  const grid = document.getElementById('msw-grid');
+  const osPill = document.getElementById('msw-os-pill');
+  const statusEl = document.getElementById('msw-status-msg');
+  const allBtn = document.getElementById('btn-msw-install-all');
+  if (!grid || !targetId) return;
+
+  grid.innerHTML = '<span class="muted small-text">Đang quét phần mềm theo hệ điều hành của máy...</span>';
+  if (statusEl) { statusEl.classList.add('hidden'); statusEl.textContent = ''; }
+
+  try {
+    const res = await fetch(`/api/mesh/machine/software?nodeId=${encodeURIComponent(targetId)}`);
+    const data = await res.json();
+    if (!res.ok) {
+      grid.innerHTML = `<span class="muted small-text">⚠️ ${escapeHtml(data.error || 'Không quét được danh sách phần mềm.')}</span>`;
+      return;
+    }
+
+    currentMachineSetupPlatform = data.platform || '';
+    if (osPill) {
+      osPill.className = `pill ${data.offline ? 'pill-off' : 'pill-blue'}`;
+      osPill.textContent = `${getOsBadgeIcon(data.platform)} ${data.osLabel || data.platform || 'OS'}${data.offline ? ' (Offline)' : ''}`;
+    }
+
+    const items = Array.isArray(data.items) ? data.items : [];
+    const missingEssentials = items.filter((i) => i.essential && !i.installed).length;
+    if (allBtn) {
+      allBtn.disabled = Boolean(data.offline || data.platform === 'android' || missingEssentials === 0);
+      allBtn.textContent = missingEssentials === 0 ? '✅ Đủ phần mềm thiết yếu' : `⚡ Cài tất cả thiết yếu (${missingEssentials})`;
+    }
+
+    if (items.length === 0) {
+      grid.innerHTML = '<span class="muted small-text">Không có gói phần mềm đề xuất cho thiết bị này.</span>';
+      return;
+    }
+
+    grid.innerHTML = items.map((item) => {
+      const installed = Boolean(item.installed);
+      const btnText = data.platform === 'android'
+        ? '🔗 Mở link tải'
+        : installed
+          ? '🔁 Cài lại'
+          : '⬇️ Cài đặt';
+      const btnClass = installed ? 'btn btn-ghost btn-xs' : 'btn btn-primary btn-xs';
+      return `
+        <div class="msw-card ${installed ? 'is-installed' : ''}">
+          <div class="msw-card-top">
+            <div class="msw-title">
+              <span class="msw-icon">${escapeHtml(item.icon || '📦')}</span>
+              <div>
+                <div class="msw-name">${escapeHtml(item.name)}</div>
+                <div class="msw-badge-row">
+                  <span class="pill ${installed ? 'pill-ok' : 'pill-off'}">${installed ? '✅ Đã cài' : '⚪ Chưa cài'}</span>
+                  ${item.essential ? '<span class="msw-ess-tag">Thiết yếu</span>' : ''}
+                </div>
+              </div>
+            </div>
+            <button type="button" class="${btnClass}" data-msw-install="${escapeHtml(item.id)}" ${data.offline ? 'disabled' : ''} title="${escapeHtml(item.commandHint || '')}">
+              ${btnText}
+            </button>
+          </div>
+          <div class="msw-desc">${escapeHtml(item.description || '')}</div>
+          ${item.detail ? `<div class="msw-detail">${escapeHtml(item.detail)}</div>` : ''}
+        </div>
+      `;
+    }).join('');
+
+    if (data.peerNeedsUpdate && statusEl) {
+      statusEl.textContent = '⚠️ Máy đích đang chạy bản TunLink cũ hơn v5.10.0 — hãy cập nhật máy đích trước để quét & cài 1 chạm từ xa.';
+      statusEl.classList.remove('hidden');
+    }
+  } catch (err) {
+    grid.innerHTML = `<span class="muted small-text">⚠️ Lỗi quét phần mềm: ${escapeHtml(err.message)}</span>`;
+  }
+}
+
+async function triggerMachineSoftwareInstall(pkgId, btnEl = null) {
+  const targetNodeId = document.getElementById('ctrl-target-node')?.value;
+  const statusEl = document.getElementById('msw-status-msg');
+  if (!targetNodeId || !pkgId) return;
+
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang cài...'; }
+  if (statusEl) {
+    statusEl.textContent = `⏳ Đang gửi lệnh cài "${pkgId}" tới máy đang chọn (có thể mất 15-90 giây nếu tải gói mới)...`;
+    statusEl.classList.remove('hidden');
+  }
+
+  const doPost = async (sudoPassword = '') => {
+    const res = await fetch('/api/mesh/machine/software/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId, id: pkgId, sudoPassword })
+    });
+    const data = await res.json().catch(() => ({}));
+    return { res, data };
+  };
+
+  try {
+    let { res, data } = await doPost('');
+    if (data?.needsSudoPassword) {
+      const pw = prompt('Máy Ubuntu/Linux cần mật khẩu sudo (mật khẩu đăng nhập máy đích) để cài phần mềm này:');
+      if (!pw) {
+        showToast('Đã hủy cài đặt vì chưa nhập mật khẩu sudo.');
+        return;
+      }
+      ({ res, data } = await doPost(pw));
+    }
+    if (!res.ok || data.ok === false) {
+      const msg = data.error || 'Cài đặt thất bại.';
+      if (statusEl) { statusEl.textContent = `❌ ${msg}`; statusEl.classList.remove('hidden'); }
+      showToast(`❌ ${msg}`);
+      return;
+    }
+    const okMsg = data.message || 'Đã hoàn tất cài đặt!';
+    if (statusEl) { statusEl.textContent = `✅ ${okMsg}`; statusEl.classList.remove('hidden'); }
+    showToast(`✅ ${okMsg}`);
+    await loadMachineSoftware(targetNodeId);
+  } catch (err) {
+    if (statusEl) { statusEl.textContent = `❌ ${err.message}`; statusEl.classList.remove('hidden'); }
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
+  }
+}
+
+async function loadMachineAutoLogin(nodeId) {
+  const targetId = nodeId || document.getElementById('ctrl-target-node')?.value;
+  const pill = document.getElementById('mal-status-pill');
+  const userInput = document.getElementById('mal-username');
+  const domainInput = document.getElementById('mal-domain');
+  const domainWrap = document.getElementById('mal-domain-wrap');
+  const statusEl = document.getElementById('mal-status-msg');
+  if (!pill || !targetId) return;
+
+  pill.className = 'pill pill-off';
+  pill.textContent = 'Đang kiểm tra...';
+  if (statusEl) { statusEl.classList.add('hidden'); statusEl.textContent = ''; }
+
+  try {
+    const res = await fetch(`/api/mesh/machine/autologin?nodeId=${encodeURIComponent(targetId)}`);
+    const data = await res.json();
+    if (!res.ok) {
+      pill.textContent = 'Không kiểm tra được';
+      return;
+    }
+
+    if (userInput && (data.username || data.currentUser)) {
+      userInput.value = data.username || data.currentUser || '';
+    }
+    if (domainWrap) {
+      domainWrap.classList.toggle('hidden', data.platform !== 'win32');
+    }
+    if (domainInput && data.domain) {
+      domainInput.value = data.domain;
+    }
+
+    if (!data.supported) {
+      pill.className = 'pill pill-off';
+      pill.textContent = data.platform === 'android' ? 'Không áp dụng (Android)' : 'Cấu hình thủ công';
+      if (data.note && statusEl) {
+        statusEl.textContent = `ℹ️ ${data.note}`;
+        statusEl.classList.remove('hidden');
+      }
+      return;
+    }
+
+    if (data.enabled) {
+      pill.className = 'pill pill-ok';
+      pill.textContent = `✅ Đang bật (${data.username || data.currentUser || 'Auto'})${data.tunlinkAutoStart ? ' + TunLink' : ''}`;
+    } else {
+      pill.className = 'pill pill-off';
+      pill.textContent = data.offline ? 'Máy Offline' : '⚪ Đang tắt';
+    }
+  } catch {
+    pill.textContent = 'Lỗi kết nối';
+  }
+}
+
+document.getElementById('msw-grid')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-msw-install]');
+  if (!btn || btn.disabled) return;
+  triggerMachineSoftwareInstall(btn.dataset.mswInstall, btn);
+});
+
+document.getElementById('btn-msw-refresh')?.addEventListener('click', () => {
+  loadMachineSoftware();
+  showToast('🔄 Đã quét lại phần mềm của máy!');
+});
+
+document.getElementById('btn-msw-install-all')?.addEventListener('click', (e) => {
+  const nodeId = document.getElementById('ctrl-target-node')?.value;
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  const label = node?.nodeName || nodeId;
+  if (!confirm(`Cài tất cả các phần mềm thiết yếu còn thiếu trên máy "${label}"?`)) return;
+  triggerMachineSoftwareInstall('all-essentials', e.currentTarget);
+});
+
+function toggleAutoLoginForm(forceOpen = null) {
+  const wrap = document.getElementById('mal-form-wrap');
+  if (!wrap) return;
+  const shouldOpen = forceOpen === null ? wrap.classList.contains('hidden') : Boolean(forceOpen);
+  wrap.classList.toggle('hidden', !shouldOpen);
+  if (shouldOpen) {
+    wrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    document.getElementById('mal-password')?.focus();
+  }
+}
+
+document.getElementById('btn-mal-toggle-form')?.addEventListener('click', () => toggleAutoLoginForm());
+document.getElementById('btn-quick-autologin')?.addEventListener('click', () => toggleAutoLoginForm(true));
+
+document.getElementById('mal-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const targetNodeId = document.getElementById('ctrl-target-node')?.value;
+  const username = document.getElementById('mal-username')?.value.trim() || '';
+  const password = document.getElementById('mal-password')?.value || '';
+  const domain = document.getElementById('mal-domain')?.value.trim() || '';
+  const btn = document.getElementById('btn-mal-enable');
+  const statusEl = document.getElementById('mal-status-msg');
+  if (!targetNodeId || !username || !password) {
+    return showToast('⚠️ Vui lòng nhập đầy đủ Username và Password của máy đích.');
+  }
+
+  const origText = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang cấu hình...'; }
+  if (statusEl) {
+    statusEl.textContent = '⏳ Đang thiết lập Tự động đăng nhập & Tự khởi chạy TunLink trên máy đích (Windows có thể hiện hộp thoại Admin UAC)...';
+    statusEl.classList.remove('hidden');
+  }
+
+  try {
+    const res = await fetch('/api/mesh/machine/autologin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        targetNodeId,
+        enabled: true,
+        username,
+        password,
+        domain,
+        sudoPassword: password
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    const pwInput = document.getElementById('mal-password');
+    if (pwInput) pwInput.value = '';
+
+    if (!res.ok || data.ok === false) {
+      const errMsg = data.error || 'Không thiết lập được tự động đăng nhập.';
+      if (statusEl) { statusEl.textContent = `❌ ${errMsg}`; statusEl.classList.remove('hidden'); }
+      showToast(`❌ ${errMsg}`);
+      return;
+    }
+    const okMsg = data.message || 'Đã bật Tự động đăng nhập + Auto-Start TunLink!';
+    if (statusEl) { statusEl.textContent = `✅ ${okMsg}`; statusEl.classList.remove('hidden'); }
+    showToast(`✅ ${okMsg}`);
+    await loadMachineAutoLogin(targetNodeId);
+    await loadMachineSoftware(targetNodeId);
+  } catch (err) {
+    if (statusEl) { statusEl.textContent = `❌ ${err.message}`; statusEl.classList.remove('hidden'); }
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = origText; }
+  }
+});
+
+document.getElementById('btn-mal-disable')?.addEventListener('click', async (e) => {
+  const targetNodeId = document.getElementById('ctrl-target-node')?.value;
+  const statusEl = document.getElementById('mal-status-msg');
+  if (!targetNodeId) return;
+  if (!confirm('Tắt chế độ Tự động đăng nhập (Auto-Login) và xóa mật khẩu tự đăng nhập trên máy đích?')) return;
+
+  const btn = e.currentTarget;
+  const origText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ Đang tắt...';
+  try {
+    const doDisable = async (sudoPassword = '') => {
+      const res = await fetch('/api/mesh/machine/autologin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetNodeId, enabled: false, sudoPassword })
+      });
+      const data = await res.json().catch(() => ({}));
+      return { res, data };
+    };
+    let { res, data } = await doDisable('');
+    if (data?.needsSudoPassword) {
+      const pw = prompt('Nhập mật khẩu sudo của máy Ubuntu/Linux để tắt Tự động đăng nhập:');
+      if (!pw) return;
+      ({ res, data } = await doDisable(pw));
+    }
+    if (!res.ok || data.ok === false) {
+      const errMsg = data.error || 'Không tắt được tự động đăng nhập.';
+      if (statusEl) { statusEl.textContent = `❌ ${errMsg}`; statusEl.classList.remove('hidden'); }
+      showToast(`❌ ${errMsg}`);
+      return;
+    }
+    const okMsg = data.message || 'Đã tắt Tự động đăng nhập!';
+    if (statusEl) { statusEl.textContent = `✅ ${okMsg}`; statusEl.classList.remove('hidden'); }
+    showToast(`✅ ${okMsg}`);
+    await loadMachineAutoLogin(targetNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origText;
   }
 });
 document.querySelector('.tab-btn[data-tab="tab-control"]')?.addEventListener('click', () => {

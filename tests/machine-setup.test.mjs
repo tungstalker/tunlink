@@ -1,0 +1,87 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  normalizePlatform,
+  getPlatformDisplayLabel,
+  getEssentialSoftwareCatalog,
+  buildGdmAutologinConfig,
+  detectMachineSoftwareStatus,
+  getAutoLoginStatus
+} from '../src/machine-setup.mjs';
+import { isAllowedGatewayApiPath, isAllowedPortalSlotApiPath } from '../src/slots.mjs';
+
+test('normalizePlatform & getPlatformDisplayLabel map all OS variants', () => {
+  assert.equal(normalizePlatform('win32'), 'win32');
+  assert.equal(normalizePlatform('Windows'), 'win32');
+  assert.equal(normalizePlatform('linux'), 'linux');
+  assert.equal(normalizePlatform('ubuntu'), 'linux');
+  assert.equal(normalizePlatform('darwin'), 'darwin');
+  assert.equal(normalizePlatform('macos'), 'darwin');
+  assert.equal(normalizePlatform('android'), 'android');
+
+  assert.equal(getPlatformDisplayLabel('win32'), 'Windows');
+  assert.equal(getPlatformDisplayLabel('linux'), 'Ubuntu / Linux');
+  assert.equal(getPlatformDisplayLabel('darwin'), 'macOS');
+  assert.equal(getPlatformDisplayLabel('android'), 'Android');
+});
+
+test('getEssentialSoftwareCatalog returns distinct OS-tailored software sets', () => {
+  const win = getEssentialSoftwareCatalog('win32');
+  const lin = getEssentialSoftwareCatalog('linux');
+  const mac = getEssentialSoftwareCatalog('darwin');
+  const andr = getEssentialSoftwareCatalog('android');
+
+  assert.ok(win.some((i) => i.id === 'python-pillow'), 'Windows catalog includes Python + Pillow');
+  assert.ok(win.some((i) => i.id === 'rustdesk'), 'Windows catalog includes RustDesk');
+  assert.ok(win.some((i) => i.id === 'tailscale'), 'Windows catalog includes Tailscale');
+  assert.ok(win.some((i) => i.id === 'tunlink-autostart'), 'Windows catalog includes TunLink Auto-Start');
+
+  assert.ok(lin.some((i) => i.id === 'remote-tools'), 'Linux catalog includes scrot/xdotool/xclip remote-tools');
+  assert.ok(!lin.some((i) => i.id === 'python-pillow'), 'Linux catalog does not show Windows python-pillow item');
+  assert.ok(lin.some((i) => i.id === 'rustdesk'), 'Linux catalog includes RustDesk .deb');
+
+  assert.ok(mac.some((i) => i.id === 'tunlink-autostart'), 'macOS catalog includes LaunchAgent auto-start');
+  assert.ok(mac.every((i) => !i.id.startsWith('android-')));
+
+  assert.ok(andr.some((i) => i.id === 'android-tailscale'));
+  assert.ok(andr.some((i) => i.id === 'android-rustdesk'));
+});
+
+test('buildGdmAutologinConfig cleanly enables and disables GDM3 automatic login', () => {
+  const sample = `[daemon]\n#AutomaticLoginEnable=true\n#AutomaticLogin=user1\nWaylandEnable=false\n\n[security]\n`;
+  const enabled = buildGdmAutologinConfig(sample, { enabled: true, username: 'ubuntu' });
+  assert.match(enabled, /^AutomaticLoginEnable=true$/m);
+  assert.match(enabled, /^AutomaticLogin=ubuntu$/m);
+  assert.match(enabled, /^WaylandEnable=false$/m);
+  assert.match(enabled, /^\[security\]$/m);
+
+  const disabled = buildGdmAutologinConfig(enabled, { enabled: false, username: '' });
+  assert.match(disabled, /^AutomaticLoginEnable=false$/m);
+  assert.doesNotMatch(disabled, /^AutomaticLogin=ubuntu$/m);
+
+  const fromEmpty = buildGdmAutologinConfig('', { enabled: true, username: 'alice' });
+  assert.match(fromEmpty, /^\[daemon\]$/m);
+  assert.match(fromEmpty, /^AutomaticLoginEnable=true$/m);
+  assert.match(fromEmpty, /^AutomaticLogin=alice$/m);
+});
+
+test('slots gateway & portal whitelists allow /api/machine/* and /api/mesh/machine/*', () => {
+  assert.equal(isAllowedGatewayApiPath('/api/machine/software'), true);
+  assert.equal(isAllowedGatewayApiPath('/api/machine/software/install'), true);
+  assert.equal(isAllowedGatewayApiPath('/api/machine/autologin'), true);
+  assert.equal(isAllowedPortalSlotApiPath('/api/mesh/machine/software'), true);
+  assert.equal(isAllowedPortalSlotApiPath('/api/mesh/machine/software/install'), true);
+  assert.equal(isAllowedPortalSlotApiPath('/api/mesh/machine/autologin'), true);
+});
+
+test('detectMachineSoftwareStatus & getAutoLoginStatus execute safely on current host', async () => {
+  const sw = await detectMachineSoftwareStatus();
+  assert.equal(sw.ok, true);
+  assert.ok(Array.isArray(sw.items) && sw.items.length >= 2);
+  assert.equal(sw.platform, normalizePlatform(process.platform));
+
+  const al = await getAutoLoginStatus();
+  assert.equal(al.ok, true);
+  assert.equal(typeof al.enabled, 'boolean');
+  assert.equal(al.password, undefined, 'AutoLogin status must NEVER expose a password field');
+});
