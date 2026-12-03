@@ -839,4 +839,50 @@ describe('Model Lab Comprehensive Test Suite', () => {
     const c3 = checkPathAllowed('tests/model-lab.test.mjs');
     assert.equal(c3.allowed, true);
   });
+
+  it('7. Regression: Tagless (:latest) Lock Normalization & Global Efficiency Ranking', async () => {
+    const mock = makeMockDeps({
+      selfId: 'norm-node',
+      selfName: 'Norm-PC',
+      nodes: [
+        {
+          nodeId: 'norm-node',
+          nodeName: 'Norm-PC',
+          isSelf: true,
+          online: true,
+          platform: 'win32',
+          deviceType: 'desktop',
+          gpu: { name: 'RTX 3080', vramGb: 12 },
+          ram: { totalGb: 32 },
+          ollama: {
+            available: true,
+            models: [
+              { name: 'moondream:latest', sizeGb: 1.7 },
+              { name: 'qwen3:8b', sizeGb: 5.2 },
+              { name: 'qwen2.5-coder:7b', sizeGb: 4.7 },
+              { name: 'llama3.2:3b', sizeGb: 2.0 }
+            ]
+          }
+        }
+      ]
+    });
+
+    const lab = new ModelLabManager(mock.deps);
+    // Lock using tagless name (as produced by catalog/ollama.com search)
+    lab.setModelLock('norm-node', 'moondream', true, { source: 'user_request' });
+
+    // Evaluating node where Ollama reports `moondream:latest` must recognize the lock AND assign a valid global rank >= 1
+    const evalRes = lab.evaluateNodeQuota(mock.nodes[0]);
+    const moon = evalRes.models.find((m) => m.name === 'moondream:latest');
+    assert.ok(moon);
+    assert.equal(moon.locked, true, 'tagless lock must protect :latest tag');
+    assert.equal(moon.quotaStatus, 'locked_keep');
+    assert.ok(moon.rank >= 1, 'locked model must have valid global rank >= 1');
+
+    // Deleting `moondream:latest` must still throw 409 MODEL_LOCKED
+    await assert.rejects(
+      () => lab.deleteModelOnNode({ nodeId: 'norm-node', model: 'moondream:latest' }),
+      (err) => err.statusCode === 409 && err.code === 'MODEL_LOCKED'
+    );
+  });
 });

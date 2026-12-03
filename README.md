@@ -1,4 +1,4 @@
-# TunLink v5.1.20 — Cổng Website Đa Máy (`/1` `/2` `/3`) & AI Swarm + Mobile Web App
+# TunLink v5.1.21 — Cổng Website Đa Máy (`/1` `/2` `/3`) & AI Swarm + Mobile Web App
 
 **TunLink** là công cụ mã nguồn mở (thuần **Node.js**, **0 thư viện phụ thuộc ngoài**, không cần tài khoản đám mây bên thứ 3) giúp biến mạng lưới máy tính **Windows, Ubuntu/Linux & macOS** thành **một Website cá nhân duy nhất** (vd `https://tunlink.yourdomain.com`) truy cập mượt mà trên cả máy tính lẫn điện thoại!
 
@@ -31,6 +31,11 @@ Ai thích cứ clone về dùng hoặc chỉnh sửa thoải mái theo giấy ph
 - **Điều khiển từ xa & Dùng chung Local AI (Ollama)**:
   - Chạy lệnh Shell (toàn máy / thư mục Home hoặc trong dự án), chạy **Local AI Coding Agent** dùng chung GPU/Ollama mạnh nhất trong cụm, hoặc gọi **Antigravity CLI (`agy`)**.
   - Cung cấp sẵn API cục bộ (`http://127.0.0.1:48788`) để **NOD** hoặc AI Agent trên máy chính điều khiển và trao đổi file với máy phụ (ví dụ PC Windows điều khiển laptop Ubuntu).
+- **🧪 Test Local AI Model (Model Lab Đa Máy & Tự Xoay Model)**:
+  - Menu chuyên biệt để tải, chạy **Benchmark Local AI** (đo `tok/s`, `TTFT`, thời gian nạp, VRAM/RAM, điểm chất lượng & hiệu quả `S/A/B/C/D`) và **so sánh trực tiếp giữa các máy** trong cụm.
+  - **Hạn mức Top 3 model hiệu quả nhất mỗi máy + Khóa/Mở khóa bảo vệ**: tìm và tải model theo yêu cầu (Ollama Library / HuggingFace GGUF / catalog gợi ý tương thích phần cứng) ở trạng thái **🔒 Khóa không cho xóa**; khi người dùng **🔓 Mở khóa**, AI tự đánh giá giữ lại Top 3 hay dọn bỏ model kém hiệu quả.
+  - **Truyền Model P2P giữa các máy (Không cần tải lại từ Internet)**: stream trực tiếp các file blob GGUF qua mạng LAN/Mesh kèm bỏ qua blob trùng (`HEAD /api/blobs`) và tùy chọn tự benchmark ngay trên máy đích.
+  - **Xoay vòng Model AI thông minh theo tình huống công việc**: tự chọn và chuyển đổi model + máy tối ưu nhất cho từng loại việc (`Chat nhanh`, `Lập trình/Code`, `Phân tích & Suy luận`, `Vision`) dựa trên dữ liệu benchmark thực tế.
 - **🧠 AI Swarm Orchestrator — Tự động chia việc đa máy & đồng bộ code về Host**:
   - Mỗi máy có thể host **Local AI (Ollama)** riêng và toàn quyền **chuyển đổi model**, xả VRAM, tải model mới (`ollama pull`), đặt vai trò AI ngay trên TunLink.
   - Tự động nhận diện và điều phối không giới hạn mọi AI CLI đã cài trên từng máy: **Local Ollama**, **Antigravity (`agy`)**, **Claude Code (`claude`)**, **OpenCode (`opencode`)**, **Codex (`codex`)**, **Gemini CLI (`gemini`)**.
