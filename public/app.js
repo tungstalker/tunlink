@@ -3568,6 +3568,208 @@ function showWebShell(sess) {
   meshPollTimer = setInterval(fetchMesh, 3000);
 }
 
+function detectClientPlatform() {
+  const ua = String(navigator.userAgent || '').toLowerCase();
+  const plat = String(navigator.platform || '').toLowerCase();
+  if (ua.includes('android')) return 'android';
+  if (ua.includes('windows') || plat.startsWith('win')) return 'win32';
+  if (ua.includes('mac os') || plat.includes('mac')) return 'darwin';
+  if (ua.includes('linux') || plat.includes('linux')) return 'linux';
+  return 'win32';
+}
+
+function getPlatformDisplayLabel(osKey) {
+  if (osKey === 'win32') return 'Windows';
+  if (osKey === 'linux') return 'Linux';
+  if (osKey === 'darwin') return 'macOS';
+  if (osKey === 'android') return 'Android';
+  return 'Desktop';
+}
+
+async function detectLoginGateSwarmState(sess, notifyResult = false) {
+  lastLoginSession = sess || lastLoginSession;
+  loginLocalAgent = null;
+
+  const boxEl = document.getElementById('login-swarm-action-box');
+  const dlPanel = document.getElementById('login-download-panel');
+  const joinPanel = document.getElementById('login-join-panel');
+  const memberPanel = document.getElementById('login-member-panel');
+  const memberBadge = document.getElementById('login-member-badge');
+  const joinWithLoginWrap = document.getElementById('login-join-with-login-wrap');
+  const localNameEl = document.getElementById('login-local-agent-name');
+  const pendingNoteEl = document.getElementById('login-join-pending-note');
+  const dlBtn = document.getElementById('btn-login-download');
+
+  if (!boxEl) return;
+  dlPanel?.classList.add('hidden');
+  joinPanel?.classList.add('hidden');
+  memberPanel?.classList.add('hidden');
+  joinWithLoginWrap?.classList.add('hidden');
+  pendingNoteEl?.classList.add('hidden');
+
+  if (lastLoginSession?.isLocal) {
+    if (memberBadge) memberBadge.textContent = '✅ Đang mở trực tiếp trên máy chủ Swarm';
+    memberPanel?.classList.remove('hidden');
+    return;
+  }
+
+  const localAgent = await probeLocalTunLinkAgent(lastLoginSession?.probePorts || [48788]);
+  if (!localAgent) {
+    const osKey = detectClientPlatform();
+    if (dlBtn) dlBtn.textContent = `⬇️ Download TunLink (${getPlatformDisplayLabel(osKey)})`;
+    dlPanel?.classList.remove('hidden');
+    if (notifyResult) {
+      showToast('⚠️ Chưa phát hiện TunLink đang chạy trên localhost (cổng 48788). Hãy tải, cài đặt & mở TunLink rồi bấm Kiểm tra lại.');
+    }
+    return;
+  }
+
+  try {
+    const memRes = await fetch(`/api/swarm/membership?nodeId=${encodeURIComponent(localAgent.nodeId)}`);
+    const mem = await memRes.json().catch(() => ({}));
+    if (memRes.ok && mem.inSwarm) {
+      if (memberBadge) memberBadge.textContent = `✅ Máy "${localAgent.nodeName}" đã thuộc Swarm`;
+      memberPanel?.classList.remove('hidden');
+      if (notifyResult) showToast(`✅ Máy "${localAgent.nodeName}" đã thuộc Swarm!`);
+      return;
+    }
+
+    loginLocalAgent = localAgent;
+    if (localNameEl) {
+      localNameEl.textContent = `${localAgent.nodeName} (${localAgent.platform || 'OS'})`;
+    }
+    joinPanel?.classList.remove('hidden');
+    joinWithLoginWrap?.classList.remove('hidden');
+    if (mem.pendingJoin && pendingNoteEl) {
+      pendingNoteEl.textContent = '⏳ Máy này đang có yêu cầu gia nhập chờ Chủ Swarm duyệt.';
+      pendingNoteEl.classList.remove('hidden');
+    }
+    if (notifyResult) showToast(`💻 Đã phát hiện TunLink trên máy: ${localAgent.nodeName}!`);
+  } catch {
+    loginLocalAgent = localAgent;
+    if (localNameEl) {
+      localNameEl.textContent = `${localAgent.nodeName} (${localAgent.platform || 'OS'})`;
+    }
+    joinPanel?.classList.remove('hidden');
+    joinWithLoginWrap?.classList.remove('hidden');
+  }
+}
+
+function renderDownloadModalBody(osKey) {
+  const body = document.getElementById('download-modal-body');
+  const modal = document.getElementById('download-tunlink-modal');
+  if (!body || !modal) return;
+  activeDownloadOs = osKey || detectClientPlatform();
+  modal.querySelectorAll('.download-os-tab[data-dl-os]').forEach((tab) => {
+    tab.classList.toggle('active', tab.dataset.dlOs === activeDownloadOs);
+  });
+
+  const zipUrl = 'https://github.com/tungstalker/tunlink/archive/refs/heads/main.zip';
+  const origin = window.location.origin;
+
+  if (activeDownloadOs === 'win32') {
+    const cmd = 'git clone https://github.com/tungstalker/tunlink.git "$HOME\\TunLink"; cd "$HOME\\TunLink"; .\\Install-TunLink.bat';
+    body.innerHTML = `
+      <p class="muted small-text" style="margin:0;">🪟 <strong>Windows (10 / 11 / Server):</strong> Tải file cài 1-Click hoặc ZIP từ GitHub, sau đó chạy <code>Install-TunLink.bat</code> để tự cài Node.js, mở Firewall &amp; chạy TunLink.</p>
+      <div class="btn-group" style="flex-wrap:wrap;">
+        <a href="/download/Install-TunLink.bat" download="Install-TunLink.bat" class="btn btn-primary btn-xs">⬇️ Tải Install-TunLink.bat (1-Click)</a>
+        <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">📦 Tải ZIP từ GitHub</a>
+      </div>
+      <div class="download-cmd-box">
+        <code id="dl-modal-cmd">${escapeHtml(cmd)}</code>
+        <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd').textContent, '📋 Đã copy lệnh PowerShell cho Windows!')">📋 Copy</button>
+      </div>
+      <div class="muted small-text">Hướng dẫn: Giải nén (hoặc chạy <code>Install-TunLink.bat</code>) → nhấp đúp <strong>Install-TunLink.bat</strong> → chọn Yes ở UAC → TunLink sẽ tự mở ở cổng <code>48788</code>.</div>`;
+  } else if (activeDownloadOs === 'linux') {
+    const cmd = `curl -fsSL ${origin}/download/install-ubuntu.sh | bash`;
+    const gitCmd = 'git clone https://github.com/tungstalker/tunlink.git ~/TunLink && cd ~/TunLink && bash setup-ubuntu.sh';
+    body.innerHTML = `
+      <p class="muted small-text" style="margin:0;">🐧 <strong>Ubuntu / Linux:</strong> Mở Terminal và chạy lệnh 1 dòng bên dưới (hoặc tải ZIP / <code>setup-ubuntu.sh</code>):</p>
+      <div class="download-cmd-box">
+        <code id="dl-modal-cmd">${escapeHtml(cmd)}</code>
+        <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd').textContent, '📋 Đã copy lệnh cài đặt Ubuntu/Linux!')">📋 Copy</button>
+      </div>
+      <div class="download-cmd-box">
+        <code id="dl-modal-cmd-git">${escapeHtml(gitCmd)}</code>
+        <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd-git').textContent, '📋 Đã copy lệnh Git + setup-ubuntu.sh!')">📋 Copy</button>
+      </div>
+      <div class="btn-group" style="flex-wrap:wrap;">
+        <a href="/download/setup-ubuntu.sh" download="setup-ubuntu.sh" class="btn btn-secondary btn-xs">⬇️ Tải setup-ubuntu.sh</a>
+        <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">📦 Tải ZIP từ GitHub</a>
+      </div>`;
+  } else if (activeDownloadOs === 'darwin') {
+    const cmd = 'git clone https://github.com/tungstalker/tunlink.git ~/TunLink && cd ~/TunLink && npm start';
+    body.innerHTML = `
+      <p class="muted small-text" style="margin:0;">🍎 <strong>macOS (Apple Silicon / Intel):</strong> Cần Node.js 18+. Clone repo hoặc tải ZIP rồi chạy <code>npm start</code>:</p>
+      <div class="download-cmd-box">
+        <code id="dl-modal-cmd">${escapeHtml(cmd)}</code>
+        <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd').textContent, '📋 Đã copy lệnh cài đặt macOS!')">📋 Copy</button>
+      </div>
+      <div class="btn-group" style="flex-wrap:wrap;">
+        <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">📦 Tải ZIP từ GitHub</a>
+      </div>`;
+  } else {
+    const apkUrl = `${origin}/api/mobile/apk`;
+    body.innerHTML = `
+      <p class="muted small-text" style="margin:0;">📱 <strong>Android (7.0+):</strong> Tải trực tiếp file APK TunLink Agent, cài đặt và mở ứng dụng để gia nhập Swarm.</p>
+      <div class="btn-group" style="flex-wrap:wrap;">
+        <a href="/api/mobile/apk" download="tunlink-agent.apk" class="btn btn-primary btn-xs">⬇️ Tải TunLink Agent APK</a>
+        <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">📦 Mã nguồn GitHub ZIP</a>
+      </div>
+      <div class="download-cmd-box">
+        <code id="dl-modal-cmd">${escapeHtml(apkUrl)}</code>
+        <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd').textContent, '📋 Đã copy link tải APK!')">📋 Copy</button>
+      </div>`;
+  }
+}
+
+function openDownloadTunLinkModal(osKey = '') {
+  const modal = document.getElementById('download-tunlink-modal');
+  if (!modal) return;
+  renderDownloadModalBody(osKey || detectClientPlatform());
+  modal.classList.remove('hidden');
+}
+
+function closeDownloadTunLinkModal() {
+  document.getElementById('download-tunlink-modal')?.classList.add('hidden');
+}
+
+document.getElementById('btn-login-download')?.addEventListener('click', () => openDownloadTunLinkModal());
+document.getElementById('btn-download-modal-close')?.addEventListener('click', closeDownloadTunLinkModal);
+document.getElementById('btn-download-modal-done')?.addEventListener('click', closeDownloadTunLinkModal);
+document.getElementById('download-tunlink-modal')?.addEventListener('click', (e) => {
+  if (e.target?.id === 'download-tunlink-modal') closeDownloadTunLinkModal();
+});
+document.getElementById('download-tunlink-modal')?.addEventListener('click', (e) => {
+  const tab = e.target.closest('.download-os-tab[data-dl-os]');
+  if (tab) renderDownloadModalBody(tab.dataset.dlOs);
+});
+document.getElementById('btn-login-reprobe')?.addEventListener('click', () => detectLoginGateSwarmState(lastLoginSession, true));
+document.getElementById('btn-login-reprobe-join')?.addEventListener('click', () => detectLoginGateSwarmState(lastLoginSession, true));
+document.getElementById('btn-download-reprobe')?.addEventListener('click', async () => {
+  await detectLoginGateSwarmState(lastLoginSession, true);
+  if (loginLocalAgent) closeDownloadTunLinkModal();
+});
+
+document.getElementById('btn-login-join-swarm')?.addEventListener('click', () => {
+  if (!loginLocalAgent?.localBaseUrl) {
+    return showToast('⚠️ Không tìm thấy TunLink cục bộ. Hãy bấm Kiểm tra lại.');
+  }
+  const hubUrl = window.location.origin;
+  const hubName = lastLoginSession?.nodeName || window.location.host;
+  const hubNodeId = lastLoginSession?.nodeId || '';
+  const joinUrl = `${loginLocalAgent.localBaseUrl}/join-swarm?hubUrl=${encodeURIComponent(hubUrl)}&hubName=${encodeURIComponent(hubName)}&hubNodeId=${encodeURIComponent(hubNodeId)}`;
+  const pop = window.open(joinUrl, 'tunlinkJoinSwarm', 'width=520,height=640');
+  if (!pop) window.open(joinUrl, '_blank');
+});
+
+window.addEventListener('message', (ev) => {
+  if (ev.data?.type === 'tunlink-swarm-joined') {
+    showToast('🎉 Máy này đã gia nhập Swarm thành công!');
+    detectLoginGateSwarmState(lastLoginSession);
+  }
+});
+
 async function bootWebPortal() {
   const initial = parseInitialSlotFromUrl();
   activeSlotNum = initial.slot;
@@ -3594,11 +3796,13 @@ async function bootWebPortal() {
     loginHasHint = Boolean(sess.hasPasswordHint);
     if (!sess.authenticated) {
       showWebLoginGate('', Boolean(sess.needsPasswordSetup), Boolean(sess.hasPasswordHint));
+      detectLoginGateSwarmState(sess);
       return;
     }
     showWebShell(sess);
   } catch {
     showWebLoginGate('Không thể kết nối tới máy chủ TunLink.');
+    detectLoginGateSwarmState(null);
   }
 }
 
@@ -3927,6 +4131,9 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
     if (document.getElementById('login-password-confirm')) {
       document.getElementById('login-password-confirm').value = '';
     }
+    const wasSetup = loginNeedsSetup;
+    const localAgentToJoin = loginLocalAgent;
+    const shouldJoinAfterLogin = Boolean(!wasSetup && localAgentToJoin?.localBaseUrl && document.getElementById('login-join-with-login')?.checked);
     loginNeedsSetup = false;
     loginHasHint = Boolean(data.hint || loginHasHint);
     showWebShell({ authenticated: true, isLocal: false, authMethod: 'device' });
@@ -3935,6 +4142,29 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
         ? `✨ Đã tạo mật khẩu & lưu thiết bị "${data.device?.name || 'Thiết bị này'}"!`
         : `✅ Đã đăng nhập (${data.device?.name || 'Thiết bị mới'})!`
     );
+
+    if (shouldJoinAfterLogin) {
+      try {
+        const invRes = await fetch('/api/pair/invite-create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ttlMinutes: 5,
+            multiUse: false,
+            label: `Login-Join: ${localAgentToJoin.nodeName}`
+          })
+        });
+        if (invRes.ok) {
+          const invData = await invRes.json();
+          const tok = invData.token || invData.inviteToken || '';
+          if (tok) {
+            const joinUrl = `${localAgentToJoin.localBaseUrl}/join-swarm?hubUrl=${encodeURIComponent(window.location.origin)}&hubName=${encodeURIComponent(data.nodeName || lastLoginSession?.nodeName || '')}&hubNodeId=${encodeURIComponent(lastLoginSession?.nodeId || '')}&invite=${encodeURIComponent(tok)}`;
+            const pop = window.open(joinUrl, 'tunlinkJoinSwarm', 'width=520,height=640');
+            if (!pop) window.open(joinUrl, '_blank');
+          }
+        }
+      } catch {}
+    }
   } catch (err) {
     errEl.textContent = `Lỗi kết nối: ${err.message}`;
     errEl.classList.remove('hidden');
@@ -3948,6 +4178,7 @@ document.getElementById('btn-web-logout')?.addEventListener('click', async () =>
   await fetch('/api/auth/logout', { method: 'POST' });
   const hasHint = Boolean(meshData?.webAuth?.hasPasswordHint || loginHasHint);
   showWebLoginGate('Đã đăng xuất thiết bị này.', false, hasHint);
+  detectLoginGateSwarmState(lastLoginSession ? { ...lastLoginSession, isLocal: false } : null);
 });
 
 // Trusted Devices Actions
@@ -5982,7 +6213,8 @@ function renderPairPasswordDisplay() {
   const hintEl = document.getElementById('pair-reveal-hint');
   const eyeBtn = document.getElementById('btn-toggle-pass-eye');
   if (!codeEl) return;
-  const raw = String(getEffectiveSettingsSource()?.pairPassword || '');
+  const src = getEffectiveSettingsSource();
+  const raw = String(src?.controlPin || src?.pairPassword || '');
   if (pairPasswordRevealed && raw) {
     codeEl.textContent = raw;
     codeEl.className = 'pair-code-visible';
@@ -6016,13 +6248,14 @@ document.getElementById('btn-toggle-pass-eye')?.addEventListener('click', toggle
 // VIRTUAL NUMERIC KEYPAD MODAL FOR LAN / PEER PAIRING
 // =========================================================
 const keypadState = {
-  mode: 'initiate', // 'initiate' | 'approve'
+  mode: 'initiate', // 'initiate' | 'approve' | 'control-unlock'
   targetNodeId: '',
   targetNodeName: '',
   targetUrl: '',
   reqId: '',
   digits: '',
-  masked: false
+  masked: false,
+  onUnlocked: null
 };
 
 function formatKeypadDigits(digits) {
@@ -6040,13 +6273,18 @@ function syncKeypadInput() {
 }
 
 window.openPairKeypadModal = function (mode, payload = {}) {
-  keypadState.mode = mode === 'approve' ? 'approve' : 'initiate';
+  keypadState.mode = mode === 'approve'
+    ? 'approve'
+    : mode === 'control-unlock'
+    ? 'control-unlock'
+    : 'initiate';
   keypadState.targetNodeId = payload.targetNodeId || '';
   keypadState.targetNodeName = payload.targetNodeName || payload.fromNodeName || 'Máy đích';
   keypadState.targetUrl = payload.targetUrl || '';
   keypadState.reqId = payload.reqId || '';
   keypadState.digits = '';
   keypadState.masked = false;
+  keypadState.onUnlocked = typeof payload.onUnlocked === 'function' ? payload.onUnlocked : null;
 
   const titleEl = document.getElementById('keypad-modal-title');
   const subEl = document.getElementById('keypad-modal-sub');
@@ -6056,15 +6294,23 @@ window.openPairKeypadModal = function (mode, payload = {}) {
   if (titleEl) {
     titleEl.textContent = keypadState.mode === 'approve'
       ? `✅ Xác nhận liên kết: ${keypadState.targetNodeName}`
+      : keypadState.mode === 'control-unlock'
+      ? `🔑 Xin cấp quyền điều khiển: ${keypadState.targetNodeName}`
       : `🔗 Kết nối tới ${keypadState.targetNodeName}`;
   }
   if (subEl) {
     subEl.textContent = keypadState.mode === 'approve'
       ? `Nhập mã số ghép đôi của ${keypadState.targetNodeName} bằng bàn phím ảo bên dưới`
+      : keypadState.mode === 'control-unlock'
+      ? `Nhập Mã PIN điều khiển do chủ máy ${keypadState.targetNodeName} cung cấp`
       : `Nhập mã số ghép đôi hiển thị trên ${keypadState.targetNodeName} (${keypadState.targetUrl || 'LAN'})`;
   }
   if (submitBtn) {
-    submitBtn.textContent = keypadState.mode === 'approve' ? '✅ Xác nhận liên kết' : '🔗 Kết nối ngay';
+    submitBtn.textContent = keypadState.mode === 'approve'
+      ? '✅ Xác nhận liên kết'
+      : keypadState.mode === 'control-unlock'
+      ? '🔓 Xác nhận cấp quyền'
+      : '🔗 Kết nối ngay';
     submitBtn.disabled = false;
   }
   if (errEl) {
@@ -6080,6 +6326,7 @@ window.openPairKeypadModal = function (mode, payload = {}) {
 function closePairKeypadModal() {
   document.getElementById('pair-keypad-modal')?.classList.add('hidden');
   keypadState.digits = '';
+  keypadState.onUnlocked = null;
 }
 
 async function submitPairKeypad() {
@@ -6088,7 +6335,9 @@ async function submitPairKeypad() {
   const code = keypadState.digits.trim();
   if (code.length < 4) {
     if (errEl) {
-      errEl.textContent = 'Vui lòng nhập ít nhất 4 chữ số của máy đích.';
+      errEl.textContent = keypadState.mode === 'control-unlock'
+        ? 'Vui lòng nhập ít nhất 4 chữ số Mã PIN điều khiển.'
+        : 'Vui lòng nhập ít nhất 4 chữ số của máy đích.';
       errEl.classList.remove('hidden');
     }
     return;
@@ -6103,6 +6352,12 @@ async function submitPairKeypad() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reqId: keypadState.reqId, requesterPassword: code })
+      });
+    } else if (keypadState.mode === 'control-unlock') {
+      res = await fetch('/api/mesh/control-acl/unlock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetNodeId: keypadState.targetNodeId, pin: code })
       });
     } else {
       res = await fetch('/api/pair/initiate', {
@@ -6119,11 +6374,23 @@ async function submitPairKeypad() {
     const data = await res.json();
     if (!res.ok) {
       if (errEl) {
-        errEl.textContent = `❌ ${data.error || 'Mã số không đúng hoặc kết nối thất bại'}`;
+        errEl.textContent = `❌ ${data.error || (keypadState.mode === 'control-unlock' ? 'Mã PIN điều khiển không đúng' : 'Mã số không đúng hoặc kết nối thất bại')}`;
         errEl.classList.remove('hidden');
       }
       return;
     }
+
+    if (keypadState.mode === 'control-unlock') {
+      const unlockCallback = keypadState.onUnlocked;
+      closePairKeypadModal();
+      showToast(data.message || '🔓 Đã mở khóa quyền điều khiển!');
+      await fetchMesh();
+      if (typeof unlockCallback === 'function') {
+        try { await unlockCallback(); } catch {}
+      }
+      return;
+    }
+
     closePairKeypadModal();
     lastPendingFingerprint = '';
     lastDiscoveredFingerprint = '';
@@ -6197,7 +6464,7 @@ const SIDE_MODULES_CATALOG = [
   { id: 'mod-matrix', icon: '🗺️', title: 'Ma trận Hệ thống Xử lý (Live)', desc: 'Theo dõi trực tiếp các máy AI đang xử lý việc gì & luồng dữ liệu.' },
   { id: 'mod-quick-chat', icon: '💬', title: 'Chat nhanh giao việc AI', desc: 'Nhắn lệnh nhanh để giao việc ngay cho AI Swarm hoặc 1 máy cụ thể.' },
   { id: 'mod-worklog', icon: '📋', title: 'Log công việc & Báo cáo AI', desc: 'Nơi tập trung báo cáo cá nhân của mọi AI sau khi làm xong.' },
-  { id: 'mod-pair-pass', icon: '🔢', title: 'Mã ghép đôi (Số)', desc: 'Mã số ghép đôi ẩn — bấm để xem, đổi mã, QR điện thoại & cài đặt máy.' },
+  { id: 'mod-pair-pass', icon: '🔐', title: 'Mã PIN & Quyền Điều khiển', desc: 'Mã PIN điều khiển, danh sách máy được phép điều khiển, QR điện thoại & cài đặt máy.' },
   { id: 'mod-discovered', icon: '📡', title: 'Tìm & Kết nối máy mới', desc: 'Phát hiện máy chung LAN / Domain và kết nối bằng bàn phím số ảo.' },
   { id: 'mod-nodes', icon: '🖥️', title: 'Máy đã liên kết', desc: 'Danh sách các máy trong cụm và nút thao tác nhanh.' },
   { id: 'mod-remote', icon: '🌐', title: 'Domain cố định & Cloudflare', desc: 'Thiết lập tên miền truy cập từ xa và Quick Tunnel.' },
@@ -8528,6 +8795,7 @@ function renderHomeMachineTiles(nodes) {
       isSelf: Boolean(n.isSelf),
       online: Boolean(n.online),
       busy: Boolean(n.busy),
+      canControl: n.isSelf ? true : (n.canControl !== false),
       platform: n.platform || '',
       isMobile,
       routeType: n.routeType || (n.isSelf ? 'self' : ''),
@@ -8597,6 +8865,9 @@ function renderHomeMachineTiles(nodes) {
     if (m.isSelf) tags.push('<span class="tag tag-blue">Máy này</span>');
     else if (m.online) {
       tags.push(m.routeType === 'lan' ? '<span class="tag">🏠 LAN</span>' : '<span class="tag">🌐 Internet</span>');
+      if (!m.canControl) {
+        tags.push('<span class="tag tag-lock">🔒 Cần Mã PIN</span>');
+      }
     }
     if (m.ollamaAvailable && m.activeModel) {
       tags.push(`<span class="tag">🧠 ${escapeHtml(m.activeModel)}</span>`);
@@ -8662,7 +8933,7 @@ function renderHomeMachineTiles(nodes) {
 
         <div class="hmc-foot">
           <div class="hmc-tags">${tags.join('')}</div>
-          <span class="hmc-cta">🎮 Điều khiển &amp; Remote →</span>
+          <span class="hmc-cta">${!m.isSelf && m.online && !m.canControl ? '🔑 Xin cấp quyền →' : '🎮 Điều khiển &amp; Remote →'}</span>
         </div>
       </div>`;
   }).join('');
@@ -8677,6 +8948,9 @@ function updateHomeDetailHeader(nodeId) {
   const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
   const titleEl = document.getElementById('home-detail-title');
   const statusEl = document.getElementById('home-detail-status');
+  const accessBanner = document.getElementById('control-access-banner');
+  const accessText = document.getElementById('control-access-text');
+  const accessBtn = document.getElementById('btn-request-control-access');
   if (!node) return;
   const isMobile = node.platform === 'android' || node.deviceType === 'mobile';
   const osIcon = isMobile ? '📱' : (node.platform === 'linux' ? '🐧' : node.platform === 'darwin' ? '🍎' : '🪟');
@@ -8693,6 +8967,25 @@ function updateHomeDetailHeader(nodeId) {
       statusEl.classList.add('pill-ok');
       statusEl.textContent = '🟢 Online';
     }
+  }
+  const locked = Boolean(!node.isSelf && node.online && node.canControl === false);
+  if (accessBanner) {
+    accessBanner.classList.toggle('hidden', !locked);
+  }
+  if (locked && accessText) {
+    accessText.textContent = `Máy "${node.nodeName}" chưa cấp quyền điều khiển cho máy của bạn (hiện chỉ dùng được AI / Gửi file Inbox).`;
+  }
+  if (accessBtn) {
+    accessBtn.onclick = () => {
+      openPairKeypadModal('control-unlock', {
+        targetNodeId: node.nodeId,
+        targetNodeName: node.nodeName,
+        onUnlocked: () => {
+          loadTelemetry();
+          loadMachineSetupPanel(node.nodeId);
+        }
+      });
+    };
   }
 }
 
@@ -8789,6 +9082,21 @@ async function loadMachineSoftware(nodeId) {
     const res = await fetch(`/api/mesh/machine/software?nodeId=${encodeURIComponent(targetId)}`);
     const data = await res.json();
     if (!res.ok) {
+      if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
+        const node = (meshData?.nodes || []).find((n) => n.nodeId === targetId);
+        const safeId = escapeHtml(targetId).replace(/'/g, "\\'");
+        const safeName = escapeHtml(data.targetNodeName || node?.nodeName || targetId).replace(/'/g, "\\'");
+        if (osPill) {
+          osPill.className = 'pill pill-busy';
+          osPill.textContent = '🔒 Cần Mã PIN';
+        }
+        grid.innerHTML = `
+          <div class="control-access-banner" style="grid-column:1 / -1;margin-bottom:0;">
+            <div class="control-access-msg">🔒 ${escapeHtml(data.error || 'Chưa được cấp quyền xem/cài phần mềm trên máy này.')}</div>
+            <button type="button" class="btn btn-accent btn-xs" onclick="openPairKeypadModal('control-unlock', { targetNodeId: '${safeId}', targetNodeName: '${safeName}', onUnlocked: () => loadMachineSetupPanel('${safeId}') })">🔑 Xin cấp quyền truy cập</button>
+          </div>`;
+        return;
+      }
       grid.innerHTML = `<span class="muted small-text">⚠️ ${escapeHtml(data.error || 'Không quét được danh sách phần mềm.')}</span>`;
       return;
     }
@@ -8884,6 +9192,9 @@ async function triggerMachineSoftwareInstall(pkgId, btnEl = null) {
       ({ res, data } = await doPost(pw));
     }
     if (!res.ok || data.ok === false) {
+      if (handleControlPermissionError(res, data, targetNodeId, '', () => triggerMachineSoftwareInstall(pkgId, null))) {
+        return;
+      }
       const msg = data.error || 'Cài đặt thất bại.';
       if (statusEl) { statusEl.textContent = `❌ ${msg}`; statusEl.classList.remove('hidden'); }
       showToast(`❌ ${msg}`);
@@ -8918,6 +9229,11 @@ async function loadMachineAutoLogin(nodeId) {
     const res = await fetch(`/api/mesh/machine/autologin?nodeId=${encodeURIComponent(targetId)}`);
     const data = await res.json();
     if (!res.ok) {
+      if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
+        pill.className = 'pill pill-busy';
+        pill.textContent = '🔒 Cần cấp quyền ĐK';
+        return;
+      }
       pill.textContent = 'Không kiểm tra được';
       return;
     }
@@ -9024,6 +9340,9 @@ document.getElementById('mal-form')?.addEventListener('submit', async (e) => {
     if (pwInput) pwInput.value = '';
 
     if (!res.ok || data.ok === false) {
+      if (handleControlPermissionError(res, data, targetNodeId, '', () => loadMachineSetupPanel(targetNodeId))) {
+        return;
+      }
       const errMsg = data.error || 'Không thiết lập được tự động đăng nhập.';
       if (statusEl) { statusEl.textContent = `❌ ${errMsg}`; statusEl.classList.remove('hidden'); }
       showToast(`❌ ${errMsg}`);
@@ -9069,6 +9388,9 @@ document.getElementById('btn-mal-disable')?.addEventListener('click', async (e) 
       ({ res, data } = await doDisable(pw));
     }
     if (!res.ok || data.ok === false) {
+      if (handleControlPermissionError(res, data, targetNodeId, '', () => loadMachineSetupPanel(targetNodeId))) {
+        return;
+      }
       const errMsg = data.error || 'Không tắt được tự động đăng nhập.';
       if (statusEl) { statusEl.textContent = `❌ ${errMsg}`; statusEl.classList.remove('hidden'); }
       showToast(`❌ ${errMsg}`);
