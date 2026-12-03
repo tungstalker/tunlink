@@ -1665,18 +1665,27 @@ export class SwarmAllianceManager {
     };
   }
 
-  _selectCandidatePeers({ targetPeerAddress = '', preferredModel = '', engineType = 'local-ai', count = 1 } = {}) {
+  _selectCandidatePeers({ targetPeerAddress = '', preferredModel = '', engineType = 'local-ai', count = 1, groupId = '' } = {}) {
     const myAddr = this.blockchain.wallet.walletAddress;
-    const online = Object.values(this.state.peers).filter(
-      (p) => p && p.online && p.joined !== false && p.url && p.attestationVerified && p.walletAddress !== myAddr
-    );
+    let sourceList = [];
+    if (groupId) {
+      const grp = this.state.privateGroups?.[groupId];
+      if (!grp || !grp.active) return [];
+      sourceList = Object.values(grp.members || {}).filter(
+        (m) => m && m.online && !m.blocked && m.url && m.walletAddress !== myAddr
+      );
+    } else {
+      sourceList = Object.values(this.state.peers).filter(
+        (p) => p && p.online && p.joined !== false && p.url && p.attestationVerified && p.walletAddress !== myAddr
+      );
+    }
 
     if (targetPeerAddress) {
-      const exact = online.find((p) => p.walletAddress === targetPeerAddress);
+      const exact = sourceList.find((p) => p.walletAddress === targetPeerAddress);
       return exact ? [exact] : [];
     }
 
-    const scored = online.map((p) => {
+    const scored = sourceList.map((p) => {
       let score = Number(p.reputation || 100);
       if (Array.isArray(p.engines) && p.engines.includes(engineType)) score += 30;
       if (preferredModel && Array.isArray(p.models)) {
@@ -1700,16 +1709,30 @@ export class SwarmAllianceManager {
     preferredModel = '',
     engineType = 'local-ai',
     maxTokenBudget = 4000,
-    signedAtt
+    signedAtt = null,
+    group = null,
+    projectName = '',
+    projectPath = ''
   }) {
+    const isPrivateGroup = Boolean(group && group.groupId);
     const jobId = `ally-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-    const budget = Math.max(MIN_JOB_TOKENS, Math.floor(Number(maxTokenBudget) || 4000));
+    const budget = isPrivateGroup ? 0 : Math.max(MIN_JOB_TOKENS, Math.floor(Number(maxTokenBudget) || 4000));
 
-    const escrow = this.blockchain.reserveEscrow(jobId, budget);
-    if (!escrow.ok) {
-      throw Object.assign(new Error(escrow.reason || 'Không đủ số dư Token khả dụng.'), {
-        code: escrow.code || 'INSUFFICIENT_ALLIANCE_TOKENS'
-      });
+    // ALWAYS sanitize outbound prompt & systemPrompt to prevent leaking secrets/passwords/API keys/local paths!
+    const cleanPromptRes = sanitizeTextForAlliance(prompt, { projectPath });
+    const cleanSysRes = sanitizeTextForAlliance(systemPrompt, { projectPath });
+    const outboundPrompt = cleanPromptRes.sanitizedText;
+    const outboundSys = cleanSysRes.sanitizedText;
+    const redactedCount = cleanPromptRes.redactedCount + cleanSysRes.redactedCount;
+    const redactedTypes = Array.from(new Set([...cleanPromptRes.redactedTypes, ...cleanSysRes.redactedTypes]));
+
+    if (!isPrivateGroup) {
+      const escrow = this.blockchain.reserveEscrow(jobId, budget);
+      if (!escrow.ok) {
+        throw Object.assign(new Error(escrow.reason || 'Không đủ số dư Token khả dụng.'), {
+          code: escrow.code || 'INSUFFICIENT_ALLIANCE_TOKENS'
+        });
+      }
     }
 
     const startedAt = Date.now();
@@ -1717,7 +1740,7 @@ export class SwarmAllianceManager {
       const jobRequest = this.blockchain.createSignedJobRequest({
         jobId,
         providerAddress: peer.walletAddress,
-        promptHash: sha256Hex(String(prompt)),
+        promptHash: sha256Hex(outboundPrompt),
         maxTokenBudget: budget,
         taskType,
         preferredModel,
@@ -1725,15 +1748,33 @@ export class SwarmAllianceManager {
         attestation: signedAtt
       });
 
+      const groupProof = isPrivateGroup
+        ? computeGroupProof(group.inviteSecret, {
+            groupId: group.groupId,
+            walletAddress: this.blockchain.wallet.walletAddress,
+            refId: jobRequest.jobId,
+            timestamp: jobRequest.timestamp
+          })
+        : '';
+
+      const cfg = this.getConfig() || {};
+      const execBody = {
+        jobRequest,
+        prompt: outboundPrompt,
+        systemPrompt: outboundSys,
+        requesterName: cfg.nodeName || 'TunLink-Node'
+      };
+      if (isPrivateGroup) {
+        execBody.groupId = group.groupId;
+        execBody.groupProof = groupProof;
+      } else {
+        execBody.requesterChain = this.blockchain.getChainExport();
+      }
+
       const execRes = await this.fetchFn(`${peer.url}/api/alliance/p2p/execute`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          jobRequest,
-          prompt: String(prompt),
-          systemPrompt: String(systemPrompt || ''),
-          requesterChain: this.blockchain.getChainExport()
-        }),
+        body: JSON.stringify(execBody),
         signal: AbortSignal.timeout(180000)
       });
 
@@ -1749,7 +1790,7 @@ export class SwarmAllianceManager {
         throw new Error('Peer không trả về biên lai ký số JOB_RESULT.');
       }
 
-      // Verify Provider's Ed25519 signature & result integrity before signing RECEIPT_ACK!
+      // Verify Provider's Ed25519 signature & result integrity!
       const { signature: resSig, ...resPayload } = jobResult;
       if (deriveWalletAddress(resPayload.providerPubKeyPem) !== peer.walletAddress) {
         throw new Error('Khóa công khai của peer trả về không khớp ví đã liên kết.');
@@ -1760,11 +1801,61 @@ export class SwarmAllianceManager {
       if (sha256Hex(String(output)) !== resPayload.resultHash) {
         throw new Error('Hash kết quả AI không khớp (dữ liệu bị thay đổi trên đường truyền).');
       }
+
+      const durationMs = Date.now() - startedAt;
+
+      if (isPrivateGroup) {
+        const estTok = Math.max(1, Number(resPayload.promptTokens || 0) + Number(resPayload.completionTokens || 0));
+        this._recordGroupActivity(group, {
+          direction: 'sent',
+          peerAddress: peer.walletAddress,
+          peerName: peer.nodeName,
+          engineType: resPayload.engineType,
+          modelName: resPayload.modelName,
+          promptTokens: resPayload.promptTokens,
+          completionTokens: resPayload.completionTokens,
+          estimatedTokens: estTok,
+          billedTokens: 0,
+          redactedCount,
+          projectName,
+          durationMs
+        });
+
+        const jobRecord = {
+          id: jobId,
+          direction: 'requested',
+          billingMode: 'group-free',
+          groupId: group.groupId,
+          groupName: group.name,
+          status: 'settled',
+          peerAddress: peer.walletAddress,
+          peerName: peer.nodeName,
+          engineType: resPayload.engineType,
+          modelName: resPayload.modelName,
+          promptPreview: outboundPrompt.slice(0, 180),
+          output: String(output),
+          promptTokens: resPayload.promptTokens,
+          completionTokens: resPayload.completionTokens,
+          estimatedTokens: estTok,
+          billedTokens: 0,
+          redactedCount,
+          redactedTypes,
+          projectName,
+          txId: '',
+          durationMs,
+          createdAt: startedAt,
+          finishedAt: Date.now()
+        };
+        this.state.jobs.unshift(jobRecord);
+        this._saveState();
+        return jobRecord;
+      }
+
       if (resPayload.billedTokens > budget || resPayload.billedTokens < MIN_JOB_TOKENS) {
         throw new Error(`Số Token peer tính (${resPayload.billedTokens}) vượt ngân sách cho phép (${budget}).`);
       }
 
-      // Sign RECEIPT_ACK and settle on both sides' Blockchains!
+      // Public Global Alliance: Sign RECEIPT_ACK and settle on both sides' Blockchains!
       const receiptAck = this.blockchain.createSignedReceiptAck({
         jobId,
         resultHash: resPayload.resultHash,
@@ -1772,7 +1863,6 @@ export class SwarmAllianceManager {
         billedTokens: resPayload.billedTokens
       });
 
-      // Settle on Provider first so we get Provider's mined block (prevents unnecessary fork!)
       let settleBlock = null;
       let settleTx = null;
       try {
@@ -1809,7 +1899,6 @@ export class SwarmAllianceManager {
         this._broadcastChainToOnlinePeers().catch(() => {});
       }
 
-      // Update peer reputation positively
       if (this.state.peers[peer.walletAddress]) {
         this.state.peers[peer.walletAddress].reputation = Math.min(200, (this.state.peers[peer.walletAddress].reputation || 100) + 2);
         this.state.peers[peer.walletAddress].lastSeenAt = Date.now();
@@ -1818,20 +1907,26 @@ export class SwarmAllianceManager {
       const jobRecord = {
         id: jobId,
         direction: 'requested',
+        billingMode: 'blockchain-token',
+        groupId: '',
+        groupName: '',
         status: 'settled',
         peerAddress: peer.walletAddress,
         peerName: peer.nodeName,
         engineType: resPayload.engineType,
         modelName: resPayload.modelName,
-        promptPreview: String(prompt).slice(0, 180),
+        promptPreview: outboundPrompt.slice(0, 180),
         output: String(output),
         promptTokens: resPayload.promptTokens,
         completionTokens: resPayload.completionTokens,
         billedTokens: resPayload.billedTokens,
+        redactedCount,
+        redactedTypes,
+        projectName,
         txId: settleTx?.id || '',
         blockIndex: settleBlock?.index ?? this.blockchain.blocks.length - 1,
         blockHash: settleBlock?.hash || this.blockchain.blocks[this.blockchain.blocks.length - 1]?.hash || '',
-        durationMs: Date.now() - startedAt,
+        durationMs,
         createdAt: startedAt,
         finishedAt: Date.now()
       };
@@ -1840,11 +1935,13 @@ export class SwarmAllianceManager {
       this._saveState();
       return jobRecord;
     } finally {
-      this.blockchain.releaseEscrow(jobId);
+      if (!isPrivateGroup) {
+        this.blockchain.releaseEscrow(jobId);
+      }
     }
   }
 
-  // REQUESTER SIDE: Dispatch a task to the global Swarm Alliance (auto, single peer, or multi-peer swarm fan-out!)
+  // REQUESTER SIDE: Dispatch a task to either a Private Friend Group (0 Token) or the Public Global Swarm Alliance (Blockchain Token)
   async dispatchJob({
     prompt = '',
     systemPrompt = '',
@@ -1854,56 +1951,79 @@ export class SwarmAllianceManager {
     targetPeerAddress = '',
     mode = 'auto',
     maxTokenBudget = 4000,
-    swarmPeersCount = 2
+    swarmPeersCount = 2,
+    groupId = '',
+    projectName = '',
+    projectPath = ''
   } = {}) {
     const cleanPrompt = String(prompt || '').trim();
     if (!cleanPrompt) {
       return { ok: false, code: 'EMPTY_PROMPT', error: 'Vui lòng nhập yêu cầu cần Liên minh hỗ trợ.' };
     }
-    if (!this.state.joined) {
-      return {
-        ok: false,
-        code: 'ALLIANCE_NOT_JOINED',
-        error: 'Bạn cần bấm "Tham gia Liên minh Swarm" trước khi gửi yêu cầu nhờ Liên minh hỗ trợ.'
-      };
+
+    const cleanGroupId = String(groupId || '').trim();
+    let activeGroup = null;
+    let signedAtt = null;
+
+    if (cleanGroupId) {
+      activeGroup = this.state.privateGroups?.[cleanGroupId] || null;
+      if (!activeGroup) {
+        return { ok: false, code: 'GROUP_NOT_FOUND', error: 'Không tìm thấy mạng lưới nhóm bạn riêng này.' };
+      }
+      if (!activeGroup.active) {
+        return { ok: false, code: 'GROUP_LEFT', error: `Bạn đã rút khỏi nhóm "${activeGroup.name}". Hãy tham gia lại nếu muốn tiếp tục gửi việc.` };
+      }
+    } else {
+      if (!this.state.joined) {
+        return {
+          ok: false,
+          code: 'ALLIANCE_NOT_JOINED',
+          error: 'Bạn cần bấm "Tham gia Liên minh Swarm" (hoặc chọn một Nhóm Bạn Riêng 0 Token) trước khi gửi yêu cầu.'
+        };
+      }
+
+      const { verification, signed } = await this._createMySignedAttestation({ force: false });
+      if (!verification.eligible) {
+        return {
+          ok: false,
+          code: 'OFFICIAL_LATEST_REQUIRED',
+          error:
+            verification.reasons?.[0] ||
+            'Yêu cầu phiên bản TunLink chính thống và mới nhất để gửi việc lên Liên minh Toàn cầu.',
+          attestation: verification
+        };
+      }
+      signedAtt = signed;
+
+      const totalBudget = Math.max(MIN_JOB_TOKENS, Math.floor(Number(maxTokenBudget) || 4000));
+      const spendCheck = this.blockchain.canSpendTokens(this.blockchain.wallet.walletAddress, totalBudget);
+      if (!spendCheck.allowed) {
+        return {
+          ok: false,
+          code: spendCheck.code || 'GIVE_TO_GET_LOCKED',
+          error: spendCheck.reason,
+          account: spendCheck.account
+        };
+      }
     }
 
-    const { verification, signed } = await this._createMySignedAttestation({ force: false });
-    if (!verification.eligible) {
-      return {
-        ok: false,
-        code: 'OFFICIAL_LATEST_REQUIRED',
-        error:
-          verification.reasons?.[0] ||
-          'Yêu cầu phiên bản TunLink chính thống và mới nhất để gửi việc lên Liên minh.',
-        attestation: verification
-      };
-    }
-
-    const totalBudget = Math.max(MIN_JOB_TOKENS, Math.floor(Number(maxTokenBudget) || 4000));
-    const spendCheck = this.blockchain.canSpendTokens(this.blockchain.wallet.walletAddress, totalBudget);
-    if (!spendCheck.allowed) {
-      return {
-        ok: false,
-        code: spendCheck.code || 'GIVE_TO_GET_LOCKED',
-        error: spendCheck.reason,
-        account: spendCheck.account
-      };
-    }
-
+    const totalBudget = activeGroup ? 0 : Math.max(MIN_JOB_TOKENS, Math.floor(Number(maxTokenBudget) || 4000));
     const requestedCount = mode === 'swarm' ? Math.max(2, Math.min(4, Number(swarmPeersCount) || 2)) : 1;
     const candidates = this._selectCandidatePeers({
       targetPeerAddress: mode === 'single' ? targetPeerAddress : '',
       preferredModel,
       engineType,
-      count: requestedCount
+      count: requestedCount,
+      groupId: cleanGroupId
     });
 
     if (candidates.length === 0) {
       return {
         ok: false,
-        code: 'NO_ALLIANCE_PEERS',
-        error: 'Chưa có máy Liên minh nào đang online phù hợp. Hãy thêm địa chỉ Peer/Seed hoặc bấm Đồng bộ Mạng!'
+        code: activeGroup ? 'NO_GROUP_PEERS_ONLINE' : 'NO_ALLIANCE_PEERS',
+        error: activeGroup
+          ? `Chưa có thành viên nào trong nhóm "${activeGroup.name}" đang online. Hãy chia sẻ mã mời hoặc bấm Đồng bộ nhóm!`
+          : 'Chưa có máy Liên minh nào đang online phù hợp. Hãy thêm địa chỉ Peer/Seed hoặc bấm Đồng bộ Mạng!'
       };
     }
 
@@ -1917,7 +2037,10 @@ export class SwarmAllianceManager {
           preferredModel,
           engineType,
           maxTokenBudget: totalBudget,
-          signedAtt: signed
+          signedAtt,
+          group: activeGroup,
+          projectName,
+          projectPath
         });
         return {
           ok: true,
@@ -1934,8 +2057,8 @@ export class SwarmAllianceManager {
       }
     }
 
-    // Multi-peer Swarm Fan-out mode: run parallel specialist angles across multiple Alliance peers!
-    const perPeerBudget = Math.max(MIN_JOB_TOKENS, Math.floor(totalBudget / candidates.length));
+    // Multi-peer Swarm Fan-out mode: run parallel specialist angles across multiple peers!
+    const perPeerBudget = activeGroup ? 0 : Math.max(MIN_JOB_TOKENS, Math.floor(totalBudget / candidates.length));
     const roles = [
       'Phân tích kỹ thuật & đề xuất giải pháp chính xác nhất',
       'Phản biện, tìm edge-case, rủi ro bảo mật & tối ưu hiệu năng',
@@ -1953,7 +2076,10 @@ export class SwarmAllianceManager {
           preferredModel,
           engineType,
           maxTokenBudget: perPeerBudget,
-          signedAtt: signed
+          signedAtt,
+          group: activeGroup,
+          projectName,
+          projectPath
         })
       )
     );
@@ -1971,13 +2097,17 @@ export class SwarmAllianceManager {
     }
 
     const combinedOutput = successes
-      .map((s, idx) => `### 🤖 Máy Liên minh #${idx + 1}: ${s.peerName} (${s.modelName || s.engineType} • ${s.billedTokens} TLT)\n\n${s.output}`)
+      .map((s, idx) => `### 🤖 Máy #${idx + 1}: ${s.peerName} (${s.modelName || s.engineType} • ${activeGroup ? '0 TLT Nhóm Riêng' : `${s.billedTokens} TLT`})\n\n${s.output}`)
       .join('\n\n---\n\n');
 
     const totalBilled = successes.reduce((sum, s) => sum + Number(s.billedTokens || 0), 0);
+    const totalRedacted = successes.reduce((sum, s) => sum + Number(s.redactedCount || 0), 0);
     const summaryJob = {
       id: `ally-swarm-${Date.now()}`,
       direction: 'requested',
+      billingMode: activeGroup ? 'group-free' : 'blockchain-token',
+      groupId: activeGroup?.groupId || '',
+      groupName: activeGroup?.name || '',
       mode: 'swarm',
       status: 'settled',
       peerName: successes.map((s) => s.peerName).join(', '),
@@ -1986,6 +2116,7 @@ export class SwarmAllianceManager {
       promptPreview: cleanPrompt.slice(0, 180),
       output: combinedOutput,
       billedTokens: totalBilled,
+      redactedCount: totalRedacted,
       txId: successes.map((s) => s.txId).filter(Boolean).join(', '),
       durationMs: Math.max(...successes.map((s) => s.durationMs || 0)),
       subJobs: successes,
@@ -1998,6 +2129,617 @@ export class SwarmAllianceManager {
       ok: true,
       job: summaryJob,
       account: this.blockchain.getAccountState()
+    };
+  }
+
+  // =========================================================================
+  // PRIVATE FRIEND ALLIANCE GROUPS (Zero-Token, Invite-Secret HMAC, Send/Receive Fair-Use Log, 1-Click Leave)
+  // =========================================================================
+
+  _recordGroupActivity(group, entry) {
+    if (!group) return;
+    if (!group.members || typeof group.members !== 'object') group.members = {};
+    if (!Array.isArray(group.logs)) group.logs = [];
+
+    const peerAddr = String(entry.peerAddress || '').trim();
+    if (peerAddr && peerAddr !== this.blockchain.wallet.walletAddress) {
+      if (!group.members[peerAddr]) {
+        group.members[peerAddr] = {
+          walletAddress: peerAddr,
+          nodeName: entry.peerName || peerAddr.slice(0, 14),
+          url: '',
+          online: true,
+          blocked: false,
+          gpu: 'CPU',
+          vramGb: 0,
+          models: [],
+          engines: ['local-ai'],
+          localOnlyMode: true,
+          sentToPeerJobs: 0,
+          sentToPeerTokens: 0,
+          providedToPeerJobs: 0,
+          providedToPeerTokens: 0,
+          lastSeenAt: Date.now()
+        };
+      }
+      const m = group.members[peerAddr];
+      m.lastSeenAt = Date.now();
+      const tok = Math.max(0, Number(entry.estimatedTokens || 0));
+      if (entry.direction === 'sent') {
+        m.sentToPeerJobs = (Number(m.sentToPeerJobs) || 0) + 1;
+        m.sentToPeerTokens = (Number(m.sentToPeerTokens) || 0) + tok;
+      } else {
+        m.providedToPeerJobs = (Number(m.providedToPeerJobs) || 0) + 1;
+        m.providedToPeerTokens = (Number(m.providedToPeerTokens) || 0) + tok;
+      }
+    }
+
+    group.logs.unshift({
+      id: `glog-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      direction: entry.direction === 'sent' ? 'sent' : 'received',
+      peerAddress: peerAddr,
+      peerName: String(entry.peerName || peerAddr.slice(0, 14)),
+      engineType: String(entry.engineType || 'local-ai'),
+      modelName: String(entry.modelName || ''),
+      promptTokens: Math.max(0, Number(entry.promptTokens || 0)),
+      completionTokens: Math.max(0, Number(entry.completionTokens || 0)),
+      estimatedTokens: Math.max(0, Number(entry.estimatedTokens || 0)),
+      billedTokens: 0,
+      redactedCount: Math.max(0, Number(entry.redactedCount || 0)),
+      projectName: String(entry.projectName || ''),
+      durationMs: Math.max(0, Number(entry.durationMs || 0)),
+      timestamp: Date.now()
+    });
+    if (group.logs.length > MAX_GROUP_LOGS) {
+      group.logs = group.logs.slice(0, MAX_GROUP_LOGS);
+    }
+  }
+
+  _serializeGroupForDashboard(group) {
+    const members = Object.values(group.members || {}).map((m) => ({
+      walletAddress: m.walletAddress,
+      nodeName: m.nodeName,
+      url: m.url || '',
+      online: Boolean(m.online),
+      blocked: Boolean(m.blocked),
+      gpu: m.gpu || 'CPU',
+      vramGb: Number(m.vramGb || 0),
+      models: Array.isArray(m.models) ? m.models : [],
+      engines: Array.isArray(m.engines) ? m.engines : [],
+      localOnlyMode: m.localOnlyMode !== false,
+      latencyMs: m.latencyMs ?? null,
+      lastSeenAt: m.lastSeenAt || null,
+      sentToPeerJobs: Number(m.sentToPeerJobs || 0),
+      sentToPeerTokens: Number(m.sentToPeerTokens || 0),
+      providedToPeerJobs: Number(m.providedToPeerJobs || 0),
+      providedToPeerTokens: Number(m.providedToPeerTokens || 0)
+    }));
+
+    const totals = members.reduce(
+      (acc, m) => {
+        acc.sentJobs += m.sentToPeerJobs;
+        acc.sentTokens += m.sentToPeerTokens;
+        acc.receivedJobs += m.providedToPeerJobs;
+        acc.receivedTokens += m.providedToPeerTokens;
+        if (m.online && !m.blocked) acc.onlineMembers += 1;
+        return acc;
+      },
+      { sentJobs: 0, sentTokens: 0, receivedJobs: 0, receivedTokens: 0, onlineMembers: 0 }
+    );
+
+    const inviteCode = group.active
+      ? encodeGroupInviteCode({
+          groupId: group.groupId,
+          name: group.name,
+          description: group.description,
+          inviteSecret: group.inviteSecret,
+          seedUrl: this.getEffectivePublicUrl() || group.seedUrl || '',
+          creatorWallet: group.creatorWallet,
+          creatorName: group.creatorName
+        })
+      : '';
+
+    return {
+      groupId: group.groupId,
+      name: group.name,
+      description: group.description || '',
+      active: Boolean(group.active),
+      zeroToken: true,
+      creatorWallet: group.creatorWallet,
+      creatorName: group.creatorName,
+      isCreator: group.creatorWallet === this.blockchain.wallet.walletAddress,
+      seedUrl: group.seedUrl || '',
+      inviteCode,
+      createdAt: group.createdAt,
+      joinedAt: group.joinedAt,
+      leftAt: group.leftAt || null,
+      memberCount: members.length,
+      onlineMembers: totals.onlineMembers,
+      totals,
+      members,
+      logs: (Array.isArray(group.logs) ? group.logs : []).slice(0, 60)
+    };
+  }
+
+  getPrivateGroupsList() {
+    return Object.values(this.state.privateGroups || {})
+      .sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) || (b.joinedAt || 0) - (a.joinedAt || 0))
+      .map((g) => this._serializeGroupForDashboard(g));
+  }
+
+  createPrivateGroup({ name = '', description = '', seedUrl = '' } = {}) {
+    const cleanName = String(name || '').trim().slice(0, 80);
+    if (!cleanName) {
+      return { ok: false, code: 'GROUP_NAME_REQUIRED', error: 'Vui lòng đặt tên cho mạng lưới nhóm bạn riêng.' };
+    }
+    const cfg = this.getConfig() || {};
+    const groupId = `grp-${crypto.randomBytes(6).toString('hex')}`;
+    const inviteSecret = crypto.randomBytes(32).toString('hex');
+    const now = Date.now();
+    const resolvedSeed = normalizeAlliancePeerUrl(seedUrl || this.getEffectivePublicUrl());
+
+    const group = {
+      groupId,
+      name: cleanName,
+      description: String(description || '').trim().slice(0, 200),
+      inviteSecret,
+      creatorWallet: this.blockchain.wallet.walletAddress,
+      creatorName: cfg.nodeName || 'TunLink-Node',
+      seedUrl: resolvedSeed,
+      active: true,
+      createdAt: now,
+      joinedAt: now,
+      leftAt: null,
+      members: {},
+      logs: []
+    };
+
+    if (!this.state.privateGroups) this.state.privateGroups = {};
+    this.state.privateGroups[groupId] = group;
+    this._saveState();
+
+    const serialized = this._serializeGroupForDashboard(group);
+    return { ok: true, group: serialized, inviteCode: serialized.inviteCode };
+  }
+
+  async joinPrivateGroup({ inviteCode = '', groupId = '', name = '', description = '', inviteSecret = '', seedUrl = '' } = {}) {
+    let parsed = null;
+    if (inviteCode && String(inviteCode).trim()) {
+      parsed = decodeGroupInviteCode(inviteCode);
+      if (!parsed) {
+        return { ok: false, code: 'INVALID_INVITE_CODE', error: 'Mã mời nhóm bạn không hợp lệ (cần dạng tla-group://...).' };
+      }
+    } else if (groupId && inviteSecret) {
+      parsed = {
+        groupId: String(groupId).trim(),
+        name: String(name || 'Nhóm Swarm Riêng').trim().slice(0, 80),
+        description: String(description || '').trim().slice(0, 200),
+        inviteSecret: String(inviteSecret).trim(),
+        seedUrl: normalizeAlliancePeerUrl(seedUrl),
+        creatorWallet: '',
+        creatorName: ''
+      };
+    } else {
+      return { ok: false, code: 'MISSING_INVITE_CODE', error: 'Vui lòng dán Mã mời nhóm bạn (tla-group://...).' };
+    }
+
+    if (!this.state.privateGroups) this.state.privateGroups = {};
+    const existing = this.state.privateGroups[parsed.groupId];
+    const now = Date.now();
+    const group = existing
+      ? {
+          ...existing,
+          name: parsed.name || existing.name,
+          description: parsed.description || existing.description,
+          inviteSecret: parsed.inviteSecret,
+          seedUrl: parsed.seedUrl || existing.seedUrl || '',
+          active: true,
+          leftAt: null,
+          joinedAt: now
+        }
+      : {
+          groupId: parsed.groupId,
+          name: parsed.name,
+          description: parsed.description,
+          inviteSecret: parsed.inviteSecret,
+          creatorWallet: parsed.creatorWallet || '',
+          creatorName: parsed.creatorName || '',
+          seedUrl: parsed.seedUrl || '',
+          active: true,
+          createdAt: now,
+          joinedAt: now,
+          leftAt: null,
+          members: {},
+          logs: []
+        };
+
+    this.state.privateGroups[parsed.groupId] = group;
+    this._saveState();
+
+    let syncError = '';
+    if (group.seedUrl && group.seedUrl !== this.getEffectivePublicUrl()) {
+      const h = await this._connectGroupPeer(group, group.seedUrl, { gossipDepth: 1 });
+      if (!h.ok) syncError = h.error || '';
+    }
+
+    return {
+      ok: true,
+      group: this._serializeGroupForDashboard(this.state.privateGroups[parsed.groupId]),
+      syncWarning: syncError || null
+    };
+  }
+
+  leavePrivateGroup({ groupId = '' } = {}) {
+    const id = String(groupId || '').trim();
+    const group = this.state.privateGroups?.[id];
+    if (!group) {
+      return { ok: false, code: 'GROUP_NOT_FOUND', error: 'Không tìm thấy nhóm cần rời.' };
+    }
+    group.active = false;
+    group.leftAt = Date.now();
+    for (const m of Object.values(group.members || {})) {
+      if (m) m.online = false;
+    }
+    this._saveState();
+    return {
+      ok: true,
+      group: this._serializeGroupForDashboard(group)
+    };
+  }
+
+  deletePrivateGroup({ groupId = '' } = {}) {
+    const id = String(groupId || '').trim();
+    if (!this.state.privateGroups?.[id]) {
+      return { ok: false, code: 'GROUP_NOT_FOUND', error: 'Không tìm thấy nhóm cần xóa.' };
+    }
+    delete this.state.privateGroups[id];
+    this._saveState();
+    return { ok: true };
+  }
+
+  toggleBlockGroupMember({ groupId = '', walletAddress = '', blocked = true } = {}) {
+    const group = this.state.privateGroups?.[String(groupId || '').trim()];
+    if (!group) return { ok: false, code: 'GROUP_NOT_FOUND', error: 'Không tìm thấy nhóm.' };
+    const m = group.members?.[String(walletAddress || '').trim()];
+    if (!m) return { ok: false, code: 'MEMBER_NOT_FOUND', error: 'Không tìm thấy thành viên trong nhóm.' };
+    m.blocked = Boolean(blocked);
+    this._saveState();
+    return { ok: true, group: this._serializeGroupForDashboard(group) };
+  }
+
+  async _buildSignedGroupHandshake(group) {
+    const cfg = this.getConfig() || {};
+    const capabilities = await this.getAdvertisedCapabilities();
+    const knownMembers = Object.values(group.members || {})
+      .filter((m) => m && m.online && !m.blocked && m.url && m.walletAddress !== this.blockchain.wallet.walletAddress)
+      .slice(0, 24)
+      .map((m) => ({ walletAddress: m.walletAddress, nodeName: m.nodeName, url: m.url }));
+
+    const nonce = crypto.randomBytes(12).toString('hex');
+    const timestamp = Date.now();
+    const payload = {
+      type: 'ALLIANCE_GROUP_HANDSHAKE',
+      chainId: ALLIANCE_CHAIN_ID,
+      groupId: group.groupId,
+      walletAddress: this.blockchain.wallet.walletAddress,
+      publicKeyPem: this.blockchain.wallet.publicKeyPem,
+      nodeName: cfg.nodeName || 'TunLink-Node',
+      publicUrl: this.getEffectivePublicUrl(),
+      capabilities,
+      knownMembers,
+      nonce,
+      timestamp
+    };
+    const signature = signPayload(this.blockchain.wallet.privateKeyPem, payload);
+    const groupProof = computeGroupProof(group.inviteSecret, {
+      groupId: group.groupId,
+      walletAddress: payload.walletAddress,
+      refId: nonce,
+      timestamp
+    });
+    return { ...payload, signature, groupProof };
+  }
+
+  _verifySignedGroupHandshake(group, envelope) {
+    if (!envelope || typeof envelope !== 'object') {
+      return { ok: false, code: 'INVALID_GROUP_HANDSHAKE', error: 'Gói bắt tay nhóm không hợp lệ.' };
+    }
+    const { signature, groupProof, ...payload } = envelope;
+    if (payload.type !== 'ALLIANCE_GROUP_HANDSHAKE' || payload.groupId !== group.groupId) {
+      return { ok: false, code: 'GROUP_ID_MISMATCH', error: 'Sai mã nhóm bạn riêng.' };
+    }
+    if (!payload.publicKeyPem || deriveWalletAddress(payload.publicKeyPem) !== payload.walletAddress) {
+      return { ok: false, code: 'WALLET_MISMATCH', error: 'Địa chỉ ví thành viên nhóm không khớp khóa công khai.' };
+    }
+    if (!verifyPayloadSignature(payload.publicKeyPem, payload, signature)) {
+      return { ok: false, code: 'INVALID_SIGNATURE', error: 'Chữ ký Ed25519 thành viên nhóm không hợp lệ.' };
+    }
+    if (Math.abs(Date.now() - Number(payload.timestamp || 0)) > MAX_PEER_TIMESTAMP_DRIFT_MS) {
+      return { ok: false, code: 'STALE_TIMESTAMP', error: 'Gói bắt tay nhóm đã hết hạn.' };
+    }
+    if (
+      !verifyGroupProof(
+        group.inviteSecret,
+        { groupId: group.groupId, walletAddress: payload.walletAddress, refId: payload.nonce, timestamp: payload.timestamp },
+        groupProof
+      )
+    ) {
+      return { ok: false, code: 'INVALID_GROUP_PROOF', error: 'Khóa bí mật nhóm bạn không khớp (từ chối truy cập).' };
+    }
+    return { ok: true, payload };
+  }
+
+  _upsertGroupMember(group, payload, { url = '', latencyMs = null } = {}) {
+    const myAddr = this.blockchain.wallet.walletAddress;
+    if (!payload?.walletAddress || payload.walletAddress === myAddr) return null;
+    if (!group.members) group.members = {};
+    const prev = group.members[payload.walletAddress] || {};
+    const resolvedUrl = normalizeAlliancePeerUrl(url || payload.publicUrl || prev.url || '');
+    const record = {
+      walletAddress: payload.walletAddress,
+      publicKeyPem: payload.publicKeyPem,
+      nodeName: String(payload.nodeName || prev.nodeName || 'Friend-Node').slice(0, 64),
+      url: resolvedUrl,
+      online: true,
+      blocked: Boolean(prev.blocked),
+      gpu: payload.capabilities?.gpu || 'CPU',
+      vramGb: Number(payload.capabilities?.vramGb || 0),
+      models: Array.isArray(payload.capabilities?.models) ? payload.capabilities.models : [],
+      engines: Array.isArray(payload.capabilities?.engines) ? payload.capabilities.engines : [],
+      localOnlyMode: payload.capabilities?.localOnlyMode !== false,
+      latencyMs: typeof latencyMs === 'number' ? Math.round(latencyMs) : prev.latencyMs ?? null,
+      sentToPeerJobs: Number(prev.sentToPeerJobs || 0),
+      sentToPeerTokens: Number(prev.sentToPeerTokens || 0),
+      providedToPeerJobs: Number(prev.providedToPeerJobs || 0),
+      providedToPeerTokens: Number(prev.providedToPeerTokens || 0),
+      lastSeenAt: Date.now()
+    };
+    group.members[payload.walletAddress] = record;
+    this._saveState();
+    return record;
+  }
+
+  async handleP2pGroupHandshake(body) {
+    const groupId = String(body?.groupId || '').trim();
+    const group = this.state.privateGroups?.[groupId];
+    if (!group) {
+      return { status: 403, body: { ok: false, code: 'GROUP_NOT_FOUND', error: 'Nhóm bạn riêng không tồn tại trên máy này.' } };
+    }
+    if (!group.active) {
+      return { status: 403, body: { ok: false, code: 'GROUP_LEFT', error: 'Máy này đã rời khỏi nhóm bạn riêng.' } };
+    }
+    const check = this._verifySignedGroupHandshake(group, body);
+    if (!check.ok) {
+      return { status: 403, body: { ok: false, code: check.code, error: check.error } };
+    }
+    if (!this._checkAndRecordNonce(check.payload.nonce)) {
+      return { status: 409, body: { ok: false, code: 'REPLAY_NONCE', error: 'Phát hiện lặp lại gói bắt tay nhóm.' } };
+    }
+    if (check.payload.walletAddress === this.blockchain.wallet.walletAddress) {
+      return { status: 400, body: { ok: false, code: 'SELF_HANDSHAKE', error: 'Không thể tự bắt tay với chính mình.' } };
+    }
+    if (group.members?.[check.payload.walletAddress]?.blocked) {
+      return { status: 403, body: { ok: false, code: 'GROUP_MEMBER_BLOCKED', error: 'Bạn đã bị chủ máy chặn trong nhóm này.' } };
+    }
+
+    this._upsertGroupMember(group, check.payload, { url: check.payload.publicUrl });
+    const reply = await this._buildSignedGroupHandshake(group);
+    return { status: 200, body: { ok: true, handshake: reply } };
+  }
+
+  async _connectGroupPeer(group, rawUrl, { gossipDepth = 1 } = {}) {
+    const url = normalizeAlliancePeerUrl(rawUrl);
+    if (!url) return { ok: false, error: 'URL thành viên nhóm không hợp lệ.' };
+    const myUrl = this.getEffectivePublicUrl();
+    if (myUrl && url === myUrl) return { ok: false, error: 'Bỏ qua địa chỉ của chính máy này.' };
+
+    const handshake = await this._buildSignedGroupHandshake(group);
+    const started = Date.now();
+    let res;
+    try {
+      res = await this.fetchFn(`${url}/api/alliance/p2p/group/handshake`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(handshake),
+        signal: AbortSignal.timeout(12000)
+      });
+    } catch (err) {
+      return { ok: false, error: `Không kết nối được tới ${url}: ${err.message}` };
+    }
+    const latencyMs = Date.now() - started;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.ok) {
+      return { ok: false, code: data?.code || 'GROUP_HANDSHAKE_REJECTED', error: data?.error || `Bị từ chối (HTTP ${res.status})` };
+    }
+    const verified = this._verifySignedGroupHandshake(group, data.handshake);
+    if (!verified.ok) return { ok: false, code: verified.code, error: verified.error };
+    if (verified.payload.walletAddress === this.blockchain.wallet.walletAddress) {
+      return { ok: false, error: 'Địa chỉ này thuộc chính ví của bạn.' };
+    }
+
+    const member = this._upsertGroupMember(group, verified.payload, { url, latencyMs });
+    if (gossipDepth > 0 && Array.isArray(verified.payload.knownMembers)) {
+      const knownUrls = new Set(Object.values(group.members || {}).map((m) => m.url).filter(Boolean));
+      const nextUrls = verified.payload.knownMembers
+        .map((m) => normalizeAlliancePeerUrl(m?.url || ''))
+        .filter((u) => u && u !== url && u !== myUrl && !knownUrls.has(u))
+        .slice(0, 6);
+      for (const nextUrl of nextUrls) {
+        await this._connectGroupPeer(group, nextUrl, { gossipDepth: 0 }).catch(() => {});
+      }
+    }
+    return { ok: true, member };
+  }
+
+  async syncPrivateGroup(groupId) {
+    const group = this.state.privateGroups?.[String(groupId || '').trim()];
+    if (!group) return { ok: false, code: 'GROUP_NOT_FOUND', error: 'Không tìm thấy nhóm bạn riêng.' };
+    if (!group.active) return { ok: false, code: 'GROUP_LEFT', error: 'Bạn đã rời khỏi nhóm này.' };
+
+    const urls = new Set([
+      ...(group.seedUrl ? [group.seedUrl] : []),
+      ...Object.values(group.members || {})
+        .map((m) => m?.url)
+        .filter(Boolean)
+    ]);
+    let synced = 0;
+    for (const u of urls) {
+      const r = await this._connectGroupPeer(group, u, { gossipDepth: 1 }).catch(() => ({ ok: false }));
+      if (r.ok) {
+        synced += 1;
+      } else {
+        for (const m of Object.values(group.members || {})) {
+          if (m?.url === u) m.online = false;
+        }
+      }
+    }
+    this._saveState();
+    return { ok: true, syncedMembers: synced, group: this._serializeGroupForDashboard(group) };
+  }
+
+  // =========================================================================
+  // PER-PROJECT ALLIANCE SECURITY OPT-IN (Chat AI Checkbox Gate + Auto Redaction)
+  // =========================================================================
+
+  getProjectAlliancePolicy(workspaceKey = '') {
+    const key = String(workspaceKey || '').trim();
+    const saved = key ? this.state.projectAlliancePrefs?.[key] : null;
+    const validScopes = new Set(['private-only', 'group', 'auto-private-first', 'public']);
+    return {
+      workspaceKey: key,
+      enabled: Boolean(saved?.enabled),
+      scope: validScopes.has(saved?.scope) ? saved.scope : 'private-only',
+      groupId: String(saved?.groupId || ''),
+      redactSecrets: true, // Always enforced ON for project safety!
+      maxTokenBudget: Math.max(MIN_JOB_TOKENS, Math.min(100000, Number(saved?.maxTokenBudget) || 4000)),
+      updatedAt: saved?.updatedAt || null
+    };
+  }
+
+  setProjectAlliancePolicy(workspaceKey, patch = {}) {
+    const key = String(workspaceKey || '').trim();
+    if (!key) {
+      return { ok: false, code: 'MISSING_WORKSPACE_KEY', error: 'Thiếu mã dự án (workspaceKey).' };
+    }
+    const prev = this.getProjectAlliancePolicy(key);
+    const validScopes = new Set(['private-only', 'group', 'auto-private-first', 'public']);
+    const next = {
+      enabled: typeof patch.enabled === 'boolean' ? patch.enabled : prev.enabled,
+      scope: validScopes.has(patch.scope) ? patch.scope : prev.scope,
+      groupId: patch.groupId !== undefined ? String(patch.groupId || '').trim() : prev.groupId,
+      redactSecrets: true, // Hard-locked true
+      maxTokenBudget: Math.max(MIN_JOB_TOKENS, Math.min(100000, Number(patch.maxTokenBudget) || prev.maxTokenBudget)),
+      updatedAt: Date.now()
+    };
+    if (!this.state.projectAlliancePrefs) this.state.projectAlliancePrefs = {};
+    this.state.projectAlliancePrefs[key] = next;
+    this._saveState();
+    return { ok: true, workspaceKey: key, policy: { workspaceKey: key, ...next } };
+  }
+
+  getAllProjectAlliancePolicies() {
+    const out = {};
+    for (const key of Object.keys(this.state.projectAlliancePrefs || {})) {
+      out[key] = this.getProjectAlliancePolicy(key);
+    }
+    return out;
+  }
+
+  // Called by Chat AI / SwarmOrchestrator ONLY when user ticked the project's Alliance checkbox!
+  async requestProjectAssistance({
+    workspaceKey = '',
+    projectName = '',
+    projectPath = '',
+    prompt = '',
+    systemPrompt = '',
+    scope = '',
+    groupId = '',
+    preferredModel = '',
+    maxTokenBudget = null
+  } = {}) {
+    // 1. HARD PER-PROJECT SECURITY GATE: If tied to a project, that project MUST have enabled=true saved!
+    let effectiveScope = scope || 'private-only';
+    let effectiveGroupId = String(groupId || '').trim();
+    let effectiveBudget = maxTokenBudget || 4000;
+
+    if (workspaceKey) {
+      const pref = this.getProjectAlliancePolicy(workspaceKey);
+      if (!pref.enabled) {
+        return {
+          ok: false,
+          code: 'PROJECT_ALLIANCE_DISABLED',
+          error: 'Dự án này chưa bật ô tick "Cho phép nhờ Liên minh hỗ trợ". Đã chặn gửi dữ liệu dự án ra ngoài để bảo mật.'
+        };
+      }
+      if (!scope) effectiveScope = pref.scope;
+      if (!effectiveGroupId) effectiveGroupId = pref.groupId;
+      if (!maxTokenBudget) effectiveBudget = pref.maxTokenBudget;
+    }
+
+    const pickActiveGroupWithOnlinePeer = (preferredId = '') => {
+      const groups = Object.values(this.state.privateGroups || {}).filter((g) => g && g.active);
+      if (preferredId) {
+        const g = groups.find((x) => x.groupId === preferredId);
+        if (g && this._selectCandidatePeers({ groupId: g.groupId, preferredModel }).length > 0) return g;
+        return null;
+      }
+      return groups.find((g) => this._selectCandidatePeers({ groupId: g.groupId, preferredModel }).length > 0) || null;
+    };
+
+    const safeSystemPrompt =
+      systemPrompt ||
+      `Bạn là máy AI hỗ trợ an toàn thuộc Liên minh TunLink. Chỉ phân tích và trả lời bằng văn bản/mã nguồn đề xuất dựa trên ngữ cảnh đã được ẩn thông tin nhạy cảm. Không yêu cầu thông tin mật khẩu hay khóa bí mật.`;
+
+    let targetGroupId = '';
+    if (effectiveScope === 'group') {
+      if (!effectiveGroupId) {
+        return { ok: false, code: 'GROUP_NOT_SELECTED', error: 'Chưa chọn Nhóm Bạn Riêng cho dự án này.' };
+      }
+      targetGroupId = effectiveGroupId;
+    } else if (effectiveScope === 'private-only') {
+      const grp = pickActiveGroupWithOnlinePeer(effectiveGroupId);
+      if (!grp) {
+        return {
+          ok: false,
+          code: 'NO_PRIVATE_GROUP_ONLINE',
+          error: 'Dự án đang ở chế độ bảo mật "Chỉ Nhóm Bạn Riêng", nhưng hiện chưa có máy bạn bè nào online trong nhóm.'
+        };
+      }
+      targetGroupId = grp.groupId;
+    } else if (effectiveScope === 'auto-private-first') {
+      const grp = pickActiveGroupWithOnlinePeer(effectiveGroupId);
+      targetGroupId = grp ? grp.groupId : '';
+    } else if (effectiveScope === 'public') {
+      targetGroupId = '';
+    }
+
+    const res = await this.dispatchJob({
+      prompt,
+      systemPrompt: safeSystemPrompt,
+      preferredModel,
+      mode: 'auto',
+      maxTokenBudget: effectiveBudget,
+      groupId: targetGroupId,
+      projectName,
+      projectPath
+    });
+
+    if (!res.ok) return res;
+    const job = res.job;
+    return {
+      ok: true,
+      output: job.output,
+      peerName: job.peerName,
+      modelName: job.modelName || job.engineType,
+      billingMode: job.billingMode,
+      billedTokens: job.billedTokens || 0,
+      groupId: job.groupId || '',
+      groupName: job.groupName || '',
+      networkLabel: job.groupId ? `👥 Nhóm bạn: ${job.groupName} (0 Token)` : `🌐 Liên minh Toàn cầu (${job.billedTokens} TLT)`,
+      redactedCount: job.redactedCount || 0,
+      redactedTypes: job.redactedTypes || [],
+      txId: job.txId || '',
+      durationMs: job.durationMs || 0
     };
   }
 
@@ -2039,6 +2781,8 @@ export class SwarmAllianceManager {
     const peers = this._getPeersList();
     const onlinePeers = peers.filter((p) => p.online);
     const totalSharedModels = onlinePeers.reduce((sum, p) => sum + (p.models?.length || 0), 0);
+    const privateGroups = this.getPrivateGroupsList();
+    const activeGroupPeers = privateGroups.filter((g) => g.active).reduce((sum, g) => sum + (g.onlineMembers || 0), 0);
 
     return {
       ok: true,
@@ -2054,9 +2798,13 @@ export class SwarmAllianceManager {
       policy: this.state.policy,
       localResources,
       peers,
+      privateGroups,
+      projectAlliancePrefs: this.getAllProjectAlliancePolicies(),
       stats: {
         onlinePeers: onlinePeers.length,
         totalPeers: peers.length,
+        activePrivateGroups: privateGroups.filter((g) => g.active).length,
+        onlinePrivateGroupPeers: activeGroupPeers,
         totalSharedModels,
         activeIncomingJobs: this.activeIncomingJobs,
         dailySharedTokensUsed: this.state.dailyStats.sharedTokensUsed || 0,
