@@ -61,6 +61,7 @@ import { EcosystemManager } from './ecosystem.mjs';
 import { ChatBridgeManager } from './chat-bridge.mjs';
 import { runComputerControlSequence } from './autonomous-router.mjs';
 import { SelfEvolveManager } from './self-evolve.mjs';
+import { DailyTaskManager } from './daily-tasks.mjs';
 import { MeshWatchdog } from './watchdog.mjs';
 import { ActivityMatrix } from './activity-matrix.mjs';
 import { WorkLogManager, WORKLOG_PATH, getFileSizeSafe } from './worklog.mjs';
@@ -121,7 +122,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.2.24';
+let APP_VERSION = '5.2.25';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -394,6 +395,7 @@ const ecosystem = new EcosystemManager({
   getOllamaUrl: () => config.ollamaUrl
 });
 let chatBridge = null;
+let dailyTasks = null;
 const switchNodeModelShared = async ({ targetNodeId, model }) => {
   const resolved = findLinkedTarget(targetNodeId || config.nodeId, null);
   if (!resolved) throw new Error('Không tìm thấy máy để đổi model.');
@@ -444,6 +446,7 @@ const swarm = new SwarmOrchestrator({
   ecosystem,
   modelLab,
   onJobFinished: (job) => {
+    dailyTasks?.onSwarmJobFinished(job);
     chatBridge?.mirrorWebReply({
       sender: job?.sender || 'Web Chat',
       instruction: job?.instruction || '',
@@ -452,6 +455,15 @@ const swarm = new SwarmOrchestrator({
   },
   callMeshExternalApi,
   matrix,
+  worklog
+});
+dailyTasks = new DailyTaskManager({
+  getConfig: () => config,
+  getLinkedNodes: () => getLinkedNodes(),
+  swarm,
+  matrix,
+  aiPool,
+  selfEvolve: () => selfEvolve,
   worklog
 });
 chatBridge = new ChatBridgeManager({
@@ -1702,7 +1714,10 @@ async function handleRequest(req, res) {
           busMessages: swarm.getBusMessages(30),
           latestUpdates: swarm.getLatestUpdates(12),
           liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState()),
-          chatBridge: chatBridge.getPublicState()
+          chatBridge: chatBridge.getPublicState(),
+          dailyTasks: dailyTasks.getPublicState(),
+          worklog: (worklog.entries || []).slice(0, 18),
+          openIssues: (selfEvolve?.getPublicState?.()?.issues || []).filter((i) => i.status === 'open').slice(0, 12)
         });
       }
 
@@ -1817,6 +1832,91 @@ async function handleRequest(req, res) {
         const data = await remoteRes.json();
         if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
         return sendJson(res, remoteRes.status, data);
+      }
+
+      // Daily Tasks & Automated Idle/Worker/External Workflow Scheduler APIs
+      if (req.method === 'GET' && pathname === '/api/chat/daily-tasks') {
+        return sendJson(res, 200, dailyTasks.getPublicState());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/daily-tasks/settings') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, { ok: true, dailyTasks: dailyTasks.updateSettings(body) });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/daily-tasks/save') {
+        const body = await readJsonBody(req);
+        try {
+          const task = dailyTasks.saveTask(body);
+          return sendJson(res, 200, { ok: true, task, dailyTasks: dailyTasks.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message || 'Không lưu được Daily Task.' });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/daily-tasks/toggle') {
+        const body = await readJsonBody(req);
+        try {
+          const task = dailyTasks.toggleTask(body.id, body.enabled);
+          return sendJson(res, 200, { ok: true, task, dailyTasks: dailyTasks.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 404, { error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/daily-tasks/delete') {
+        const body = await readJsonBody(req);
+        try {
+          const removed = dailyTasks.deleteTask(body.id);
+          return sendJson(res, 200, { ok: true, removed, dailyTasks: dailyTasks.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 404, { error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/daily-tasks/run') {
+        const body = await readJsonBody(req);
+        try {
+          const result = await dailyTasks.runTaskNow(body.id, { triggerDetail: body.triggerDetail || 'Chạy thủ công từ Chat AI' });
+          return sendJson(res, result.ok ? 200 : 500, { ...result, dailyTasks: dailyTasks.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/daily-tasks/event') {
+        const body = await readJsonBody(req);
+        const ev = dailyTasks.reportEvent({
+          kind: body.kind || 'external_fix',
+          source: body.source || (isLocalRequest(req) ? 'PC / Quản trị' : 'Remote / Bên ngoài'),
+          title: body.title || '',
+          detail: body.detail || '',
+          nodeId: body.nodeId || ''
+        });
+        let tickResult = null;
+        if (body.evaluateNow !== false) {
+          tickResult = await dailyTasks.tick().catch(() => null);
+        }
+        return sendJson(res, 200, { ok: true, event: ev, tickResult, dailyTasks: dailyTasks.getPublicState() });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/daily-tasks/tick') {
+        const tickResult = await dailyTasks.tick();
+        return sendJson(res, 200, { ok: true, tickResult, dailyTasks: dailyTasks.getPublicState() });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/bus') {
+        const body = await readJsonBody(req);
+        const content = String(body.content || '').trim();
+        if (!content) return sendJson(res, 400, { error: 'Vui lòng nhập nội dung tin nhắn AI Bus.' });
+        const msg = swarm.postBusMessage({
+          from: body.from || (isLocalRequest(req) ? 'worker-local' : 'external-client'),
+          to: body.to || 'all',
+          channel: body.channel || 'worker',
+          content
+        });
+        const tickResult = await dailyTasks.tick().catch(() => null);
+        return sendJson(res, 200, { ok: true, message: msg, tickResult, dailyTasks: dailyTasks.getPublicState() });
       }
     }
 
@@ -5195,6 +5295,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   watchdog.start();
   cloudHub.startScheduler();
   chatBridge.start();
+  dailyTasks.start();
   // Periodic auto-cleanup for memory/log retention (7 / 14 / 30 days)
   const runAutoRetentionTick = () => {
     try {

@@ -20,7 +20,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.2.24</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.2.25</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
       </div>
@@ -89,7 +89,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.2.24</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.2.25</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -1205,16 +1205,103 @@
                     <input id="ap-provider-priority" type="number" min="1" max="100" value="10" />
                   </label>
                 </div>
+                <div class="form-row">
+                  <label>
+                    <span>Gán cho máy Worker (tùy chọn)</span>
+                    <select id="ap-provider-node">
+                      <option value="">🌐 Dùng chung &amp; Xoay vòng cả cụm</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div id="ap-bulk-box" class="ap-bulk-box hidden">
+                  <div class="ap-bulk-head">
+                    <span class="small-text"><strong>📥 Nhập nhiều API Token cùng lúc (tự xoay vòng khi hết quota)</strong></span>
+                    <span class="muted small-text">Mỗi dòng 1 Token • tùy chọn: <code>Tên nhãn | sk-xxxx</code></span>
+                  </div>
+                  <textarea id="ap-provider-keys-bulk" rows="3" placeholder="Dán mỗi API Token 1 dòng (tùy chọn: Tên nhãn | sk-xxxx)&#10;sk-kimi-token-1&#10;sk-kimi-token-2&#10;sk-kimi-token-3"></textarea>
+                  <div class="ap-bulk-actions">
+                    <span class="muted small-text">Tự áp dụng Kênh API, Base URL, Model, Máy Worker &amp; Độ ưu tiên đang chọn ở trên.</span>
+                    <button type="button" id="btn-ap-add-bulk" class="btn btn-accent btn-xs">📥 Lưu hàng loạt Token</button>
+                  </div>
+                </div>
+
                 <div class="form-footer">
                   <label class="checkbox-inline">
                     <input type="checkbox" id="ap-provider-share" checked />
                     <span>🌐 Chia sẻ cho các máy khác trong mạng TunLink dùng chung</span>
                   </label>
-                  <button type="submit" class="btn btn-primary btn-xs">➕ Lưu API vào kho mã hóa</button>
+                  <div class="btn-group">
+                    <button type="button" id="btn-ap-multi-toggle" class="btn btn-secondary btn-xs">➕ Nhập nhiều API Token cùng lúc (VD: nhiều key Kiwi/Kimi, Grok)</button>
+                    <button type="submit" id="ap-provider-save" class="btn btn-primary btn-xs">➕ Lưu API vào kho mã hóa</button>
+                  </div>
                 </div>
               </form>
 
+              <div id="ap-provider-groups-bar" class="ap-provider-groups-bar mt-12 hidden"></div>
               <div id="aipool-providers-list" class="files-list mt-12"></div>
+            </section>
+
+            <section class="card mt-12" id="aipool-worker-section">
+              <div class="card-head">
+                <h2>🖥️ Tự động Phân bổ CLI, Gmail (5–10h) &amp; API theo từng Máy Worker</h2>
+                <span id="ap-worker-summary-pill" class="pill pill-idle">Đang tải máy Worker...</span>
+              </div>
+              <p class="muted small-text">
+                Tự cấp riêng cho mỗi máy <strong>1 CLI độc lập + 1 Gmail riêng</strong> (tự động đổi Gmail sau mỗi <strong>5–10 giờ</strong> chống BAN Antigravity) và tự xoay vòng Model CLI &amp; nhóm nhiều API Token.
+              </p>
+
+              <div class="ap-worker-policy-bar mt-12">
+                <div class="ap-wp-toggles">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="ap-wp-auto-gmail" checked />
+                    <span>🤖 Tự gán Gmail riêng cho từng máy (chống BAN Antigravity)</span>
+                  </label>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="ap-wp-exclusive-cli" checked />
+                    <span>🛡️ Mỗi máy dùng CLI riêng không trùng</span>
+                  </label>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="ap-wp-auto-model" checked />
+                    <span>🎛️ Tự xoay vòng Model cho CLI</span>
+                  </label>
+                </div>
+
+                <div class="ap-wp-controls">
+                  <label class="ap-wp-field">
+                    <span>⏱️ Tự đổi Gmail mỗi:</span>
+                    <select id="ap-wp-rotate-hours">
+                      <option value="5">5 giờ</option>
+                      <option value="6" selected>6 giờ (Khuyên dùng)</option>
+                      <option value="8">8 giờ</option>
+                      <option value="10">10 giờ</option>
+                      <option value="12">12 giờ</option>
+                      <option value="24">24 giờ</option>
+                    </select>
+                  </label>
+                  <label class="ap-wp-field">
+                    <span>🎛️ Chế độ xoay Model CLI:</span>
+                    <select id="ap-wp-model-mode">
+                      <option value="auto_smart">🧠 Thông minh theo tác vụ (Cân bằng)</option>
+                      <option value="token_saver">💸 Tiết kiệm Token tối đa</option>
+                      <option value="quality_first">🚀 Ưu tiên chất lượng cao nhất</option>
+                      <option value="round_robin">🔁 Xoay đều danh sách Model</option>
+                    </select>
+                  </label>
+                  <div class="btn-group ap-wp-actions">
+                    <button type="button" id="btn-ap-wp-save" class="btn btn-primary btn-xs">💾 Lưu chính sách tự động</button>
+                    <button type="button" id="btn-ap-wp-reconcile" class="btn btn-secondary btn-xs">⚡ Tự phân bổ ngay</button>
+                    <button type="button" id="btn-ap-wp-rotate-all" class="btn btn-accent btn-xs">🔄 Đổi Gmail tất cả máy</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="ap-worker-matrix" class="ap-worker-matrix mt-12"></div>
+
+              <details id="ap-cli-models-details" class="ap-cli-models-details mt-12">
+                <summary class="muted clickable small-text">🎛️ Cấu hình danh sách Model tự xoay vòng cho từng CLI (Antigravity, Gemini, Claude, Codex, OpenCode)</summary>
+                <div id="ap-cli-models-grid" class="ap-cli-models-grid mt-12"></div>
+              </details>
             </section>
 
             <section class="card mt-12">
