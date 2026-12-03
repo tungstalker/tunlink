@@ -6882,6 +6882,329 @@ window.deleteSelfEvolveIssue = async function (issueId) {
   }
 };
 
+// =========================================================
+// HOMEPAGE MACHINE OVERVIEW TILES + CLICK-TO-CONTROL VIEW
+// =========================================================
+const peerLiveTelemetryCache = {};
+let lastHomeGridFp = '';
+let activeHomeDetailNodeId = '';
+
+function homeTempClass(c) {
+  const t = Number(c);
+  if (!Number.isFinite(t)) return '';
+  if (t >= 80) return 'hot';
+  if (t >= 68) return 'warm';
+  return '';
+}
+
+function homeBarClass(pct) {
+  const p = Number(pct);
+  if (!Number.isFinite(p)) return '';
+  if (p >= 90) return 'hot';
+  if (p >= 75) return 'warn';
+  return '';
+}
+
+function shortGpuName(raw) {
+  return String(raw || 'Tích hợp')
+    .replace(/^NVIDIA\s+GeForce\s+/i, '')
+    .replace(/^AMD\s+Radeon\s+/i, 'Radeon ')
+    .replace(/^Intel\(R\)\s+/i, 'Intel ')
+    .trim();
+}
+
+function schedulePeerTelemetryFallback(node) {
+  if (!node || !node.online || node.telemetry || node.platform === 'android' || node.deviceType === 'mobile') return;
+  const cached = peerLiveTelemetryCache[node.nodeId];
+  const now = Date.now();
+  if (cached && (cached.pending || now - cached.at < 12000)) return;
+  peerLiveTelemetryCache[node.nodeId] = { at: now, data: cached?.data || null, pending: true };
+  fetch(`/api/mesh/telemetry?nodeId=${encodeURIComponent(node.nodeId)}`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => {
+      peerLiveTelemetryCache[node.nodeId] = { at: Date.now(), data: data || cached?.data || null, pending: false };
+      if (data && meshData?.nodes) renderHomeMachineTiles(meshData.nodes);
+    })
+    .catch(() => {
+      peerLiveTelemetryCache[node.nodeId] = { at: Date.now(), data: cached?.data || null, pending: false };
+    });
+}
+
+function renderHomeMachineTiles(nodes) {
+  const grid = document.getElementById('home-machines-grid');
+  const summaryEl = document.getElementById('home-machines-summary');
+  if (!grid) return;
+
+  const list = Array.isArray(nodes) ? nodes : [];
+  const onlineCnt = list.filter((n) => n.online).length;
+  if (summaryEl) {
+    summaryEl.textContent = `${onlineCnt}/${list.length} máy Online`;
+    summaryEl.className = `pill ${onlineCnt > 0 ? 'pill-ok' : 'pill-off'}`;
+  }
+
+  for (const n of list) {
+    if (!n.telemetry && n.online) schedulePeerTelemetryFallback(n);
+  }
+
+  const normalized = list.map((n) => {
+    const t = n.telemetry || peerLiveTelemetryCache[n.nodeId]?.data || null;
+    const isMobile = n.platform === 'android' || n.deviceType === 'mobile';
+    const cpuPct = t && Number.isFinite(Number(t.cpuPercent)) ? Number(t.cpuPercent) : null;
+    const cpuCores = t?.cpuCores || n.cpu?.cores || 0;
+    const cpuTemp = t && t.cpuTempC != null && Number.isFinite(Number(t.cpuTempC)) ? Number(t.cpuTempC) : null;
+
+    const ramTotal = Number(t?.ramTotalGb ?? n.ram?.totalGb) || 0;
+    const ramUsed = Number(t?.ramUsedGb ?? n.ram?.usedGb) || 0;
+    const ramPct = t && Number.isFinite(Number(t.ramPercent))
+      ? Number(t.ramPercent)
+      : (ramTotal > 0 ? Math.round((ramUsed / ramTotal) * 100) : 0);
+
+    const gpuName = t?.gpu?.name || n.gpu?.name || (isMobile ? 'Mobile GPU' : 'Tích hợp');
+    const gpuUtil = t?.gpu && Number.isFinite(Number(t.gpu.utilPercent)) ? Number(t.gpu.utilPercent) : null;
+    const gpuTemp = t?.gpu && t.gpu.tempC != null && Number.isFinite(Number(t.gpu.tempC)) ? Number(t.gpu.tempC) : null;
+    const vramTotal = Number(t?.gpu?.vramTotalGb ?? n.gpu?.vramGb) || 0;
+    const vramUsed = Number(t?.gpu?.vramUsedGb ?? n.ollama?.loadedModels?.[0]?.vramGb) || 0;
+    const vramPct = vramTotal > 0 ? Math.min(100, Math.round((vramUsed / vramTotal) * 100)) : (gpuUtil ?? 0);
+
+    const disk = t?.disk || n.disk || null;
+    const primaryDisk = disk?.primary || null;
+    const uptimeSec = t?.uptimeSec ?? n.uptimeSec ?? 0;
+    const battery = t?.battery || n.battery || null;
+
+    return {
+      nodeId: n.nodeId,
+      nodeName: n.nodeName || n.nodeId,
+      isSelf: Boolean(n.isSelf),
+      online: Boolean(n.online),
+      busy: Boolean(n.busy),
+      platform: n.platform || '',
+      isMobile,
+      routeType: n.routeType || (n.isSelf ? 'self' : ''),
+      activeModel: n.activeModel || n.ollama?.loadedModels?.[0]?.name || '',
+      ollamaAvailable: Boolean(n.ollama?.available),
+      cpuPct,
+      cpuCores,
+      cpuTemp,
+      ramUsed,
+      ramTotal,
+      ramPct,
+      gpuName,
+      gpuUtil,
+      gpuTemp,
+      vramUsed,
+      vramTotal,
+      vramPct,
+      primaryDisk,
+      extraDrives: (disk?.drives || []).filter((d) => !primaryDisk || d.mount !== primaryDisk.mount),
+      uptimeSec,
+      battery
+    };
+  });
+
+  const fp = JSON.stringify(normalized);
+  if (fp === lastHomeGridFp) return;
+  lastHomeGridFp = fp;
+
+  if (normalized.length === 0) {
+    grid.innerHTML = '<p class="muted">Chưa có máy nào được liên kết.</p>';
+    return;
+  }
+
+  grid.innerHTML = normalized.map((m) => {
+    const osIcon = m.isMobile ? '📱' : (m.platform === 'linux' ? '🐧' : m.platform === 'darwin' ? '🍎' : '🪟');
+    const statusPill = !m.online
+      ? '<span class="pill pill-off">⚫ Offline</span>'
+      : m.busy
+      ? '<span class="pill pill-busy">🟡 Đang chạy tác vụ</span>'
+      : '<span class="pill pill-ok">🟢 Online</span>';
+
+    const cpuValText = m.online
+      ? `${m.cpuPct != null ? `${m.cpuPct}%` : '—'}${m.cpuCores ? ` • ${m.cpuCores} luồng` : ''}`
+      : 'Offline';
+    const cpuTempBadge = m.cpuTemp != null
+      ? `<span class="hmc-temp ${homeTempClass(m.cpuTemp)}">🌡️ ${m.cpuTemp}°C</span>`
+      : '';
+
+    const ramValText = m.ramTotal > 0
+      ? `${m.ramUsed}/${m.ramTotal} GB (${m.ramPct}%)`
+      : '—';
+
+    const gpuShort = shortGpuName(m.gpuName);
+    const gpuValText = m.vramTotal > 0
+      ? `${escapeHtml(gpuShort)}${m.gpuUtil != null ? ` • ${m.gpuUtil}%` : ''} • ${m.vramUsed}/${m.vramTotal} GB`
+      : escapeHtml(gpuShort);
+    const gpuTempBadge = m.gpuTemp != null
+      ? `<span class="hmc-temp ${homeTempClass(m.gpuTemp)}">🌡️ ${m.gpuTemp}°C</span>`
+      : '';
+
+    const diskValText = m.primaryDisk
+      ? `${escapeHtml(m.primaryDisk.mount)} <strong>${m.primaryDisk.freeGb} GB trống</strong> / ${m.primaryDisk.totalGb} GB`
+      : (m.isMobile ? 'Thiết bị di động' : 'Đang cập nhật...');
+    const diskUsedPct = m.primaryDisk ? m.primaryDisk.usedPercent : 0;
+
+    const tags = [];
+    if (m.isSelf) tags.push('<span class="tag tag-blue">Máy này</span>');
+    else if (m.online) {
+      tags.push(m.routeType === 'lan' ? '<span class="tag">🏠 LAN</span>' : '<span class="tag">🌐 Internet</span>');
+    }
+    if (m.ollamaAvailable && m.activeModel) {
+      tags.push(`<span class="tag">🧠 ${escapeHtml(m.activeModel)}</span>`);
+    }
+    if (m.uptimeSec > 0 && m.online) {
+      tags.push(`<span class="tag">⏱️ ${escapeHtml(formatUptime(m.uptimeSec))}</span>`);
+    }
+    if (m.battery) {
+      tags.push(`<span class="tag">🔋 ${m.battery.percent}%</span>`);
+    }
+    if (m.extraDrives.length > 0) {
+      const otherText = m.extraDrives.slice(0, 2).map((d) => `${d.mount} ${d.freeGb}GB trống`).join(' • ');
+      tags.push(`<span class="tag">💾 ${escapeHtml(otherText)}</span>`);
+    }
+
+    const cardCls = ['home-machine-card', !m.online ? 'is-offline' : '', m.busy ? 'is-busy' : ''].filter(Boolean).join(' ');
+    return `
+      <div class="${cardCls}" data-home-node-id="${escapeHtml(m.nodeId)}" role="button" tabindex="0" title="Bấm để Điều khiển & Remote ${escapeHtml(m.nodeName)}">
+        <div class="hmc-top">
+          <div class="hmc-title-wrap">
+            <span class="hmc-icon">${osIcon}</span>
+            <div style="min-width:0;">
+              <div class="hmc-name">${escapeHtml(m.nodeName)}</div>
+              <div class="hmc-sub">${m.isMobile ? 'Android Mobile' : escapeHtml(m.platform || 'Desktop')}</div>
+            </div>
+          </div>
+          ${statusPill}
+        </div>
+
+        <div class="hmc-metrics">
+          <div class="hmc-metric">
+            <div class="hmc-metric-head">
+              <span class="hmc-metric-label">⚡ CPU</span>
+              <span class="hmc-metric-val">${cpuValText}${cpuTempBadge}</span>
+            </div>
+            <div class="hmc-bar"><div class="hmc-bar-fill ${homeBarClass(m.cpuPct)}" style="width:${m.online && m.cpuPct != null ? m.cpuPct : 0}%"></div></div>
+          </div>
+
+          <div class="hmc-metric">
+            <div class="hmc-metric-head">
+              <span class="hmc-metric-label">🧠 RAM</span>
+              <span class="hmc-metric-val">${ramValText}</span>
+            </div>
+            <div class="hmc-bar"><div class="hmc-bar-fill ${homeBarClass(m.ramPct)}" style="width:${m.online ? m.ramPct : 0}%"></div></div>
+          </div>
+
+          <div class="hmc-metric">
+            <div class="hmc-metric-head">
+              <span class="hmc-metric-label">🎮 VGA</span>
+              <span class="hmc-metric-val">${gpuValText}${gpuTempBadge}</span>
+            </div>
+            <div class="hmc-bar"><div class="hmc-bar-fill ${homeBarClass(m.vramPct)}" style="width:${m.online ? m.vramPct : 0}%"></div></div>
+          </div>
+
+          <div class="hmc-metric">
+            <div class="hmc-metric-head">
+              <span class="hmc-metric-label">💾 Ổ cứng trống</span>
+              <span class="hmc-metric-val">${diskValText}</span>
+            </div>
+            <div class="hmc-bar"><div class="hmc-bar-fill ${homeBarClass(diskUsedPct)}" style="width:${m.primaryDisk ? diskUsedPct : 0}%"></div></div>
+          </div>
+        </div>
+
+        <div class="hmc-foot">
+          <div class="hmc-tags">${tags.join('')}</div>
+          <span class="hmc-cta">🎮 Điều khiển &amp; Remote →</span>
+        </div>
+      </div>`;
+  }).join('');
+
+  // Keep detail header synced if user is viewing a machine
+  if (activeHomeDetailNodeId) {
+    updateHomeDetailHeader(activeHomeDetailNodeId);
+  }
+}
+
+function updateHomeDetailHeader(nodeId) {
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  const titleEl = document.getElementById('home-detail-title');
+  const statusEl = document.getElementById('home-detail-status');
+  if (!node) return;
+  const isMobile = node.platform === 'android' || node.deviceType === 'mobile';
+  const osIcon = isMobile ? '📱' : (node.platform === 'linux' ? '🐧' : node.platform === 'darwin' ? '🍎' : '🪟');
+  if (titleEl) titleEl.textContent = `${osIcon} ${node.nodeName}`;
+  if (statusEl) {
+    statusEl.classList.remove('hidden', 'pill-ok', 'pill-busy', 'pill-off');
+    if (!node.online) {
+      statusEl.classList.add('pill-off');
+      statusEl.textContent = '⚫ Offline';
+    } else if (node.busy) {
+      statusEl.classList.add('pill-busy');
+      statusEl.textContent = '🟡 Đang bận';
+    } else {
+      statusEl.classList.add('pill-ok');
+      statusEl.textContent = '🟢 Online';
+    }
+  }
+}
+
+window.openHomeMachineControl = function (nodeId) {
+  if (!nodeId) return;
+  activeHomeDetailNodeId = nodeId;
+  const overviewEl = document.getElementById('home-machines-overview');
+  const detailEl = document.getElementById('home-machine-detail');
+  const sel = document.getElementById('ctrl-target-node');
+  if (sel) sel.value = nodeId;
+  if (overviewEl) overviewEl.classList.add('hidden');
+  if (detailEl) detailEl.classList.remove('hidden');
+  updateHomeDetailHeader(nodeId);
+  loadTelemetry();
+};
+
+window.closeHomeMachineControl = function () {
+  activeHomeDetailNodeId = '';
+  const overviewEl = document.getElementById('home-machines-overview');
+  const detailEl = document.getElementById('home-machine-detail');
+  if (detailEl) detailEl.classList.add('hidden');
+  if (overviewEl) overviewEl.classList.remove('hidden');
+};
+
+document.getElementById('home-machines-grid')?.addEventListener('click', (e) => {
+  const card = e.target.closest('.home-machine-card[data-home-node-id]');
+  if (!card) return;
+  const nodeId = card.dataset.homeNodeId;
+  if (nodeId) window.openHomeMachineControl(nodeId);
+});
+document.getElementById('home-machines-grid')?.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const card = e.target.closest('.home-machine-card[data-home-node-id]');
+  if (!card) return;
+  e.preventDefault();
+  const nodeId = card.dataset.homeNodeId;
+  if (nodeId) window.openHomeMachineControl(nodeId);
+});
+document.getElementById('btn-home-back')?.addEventListener('click', () => window.closeHomeMachineControl());
+document.getElementById('btn-home-refresh')?.addEventListener('click', () => {
+  lastHomeGridFp = '';
+  for (const k of Object.keys(peerLiveTelemetryCache)) delete peerLiveTelemetryCache[k];
+  fetchMesh();
+  showToast('🔄 Đã làm mới thông số tất cả máy!');
+});
+document.getElementById('btn-detail-terminal')?.addEventListener('click', () => {
+  const nodeId = document.getElementById('ctrl-target-node')?.value;
+  if (nodeId) window.openTerminalFor(nodeId);
+});
+document.getElementById('btn-detail-explorer')?.addEventListener('click', () => {
+  const nodeId = document.getElementById('ctrl-target-node')?.value;
+  if (nodeId) window.openExplorerFor(nodeId);
+});
+document.getElementById('ctrl-target-node')?.addEventListener('change', (e) => {
+  if (activeHomeDetailNodeId) {
+    activeHomeDetailNodeId = e.target.value;
+    updateHomeDetailHeader(activeHomeDetailNodeId);
+  }
+});
+document.querySelector('.tab-btn[data-tab="tab-control"]')?.addEventListener('click', () => {
+  if (activeHomeDetailNodeId) window.closeHomeMachineControl();
+});
+
 // Initialize modular sidebar & enforce clean initial tab isolation (supports ?tab=... deep-links!)
 initModularRightSidebar();
 const urlTabParam = new URLSearchParams(window.location.search).get('tab');
