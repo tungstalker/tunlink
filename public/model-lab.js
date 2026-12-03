@@ -2402,6 +2402,17 @@
     }
   };
 
+  window.onModelLabSlotChanged = function (node) {
+    if (!node || !node.nodeId) return;
+    const searchSel = $('mlab-search-node');
+    if (searchSel && Array.from(searchSel.options).some((o) => o.value === node.nodeId)) {
+      searchSel.value = node.nodeId;
+    }
+    if (state.visible && typeof updateBenchDeliveryPreview === 'function') {
+      try { updateBenchDeliveryPreview(); } catch {}
+    }
+  };
+
   window.ModelLabUI = {
     refresh: () => refreshOverview(false),
     refreshJobs: () => refreshJobsOnly(),
