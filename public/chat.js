@@ -712,9 +712,15 @@ function checkVoiceReplyCompletion(messages, jobs) {
   }
 }
 
-// Right Menu Drawer controls (mobile)
+// Left Menu Drawer & Collapse controls (Desktop + Mobile)
 document.getElementById('btn-open-menu')?.addEventListener('click', openMobileMenu);
-document.getElementById('btn-close-menu')?.addEventListener('click', closeMobileMenu);
+document.getElementById('btn-close-menu')?.addEventListener('click', () => {
+  if (window.innerWidth > 860) {
+    document.getElementById('chat-view')?.classList.add('left-collapsed');
+    localStorage.setItem('tunlink_chat_left_collapsed', '1');
+  }
+  closeMobileMenu();
+});
 document.getElementById('menu-backdrop')?.addEventListener('click', closeMobileMenu);
 
 document.getElementById('btn-toggle-matrix')?.addEventListener('click', () => {

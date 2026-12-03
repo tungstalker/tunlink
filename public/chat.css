@@ -422,8 +422,8 @@ html, body {
   line-height: 1.42;
 }
 
-.mobile-menu-btn { display: none; }
-.desktop-only-btn { display: inline-flex; }
+.mobile-menu-btn, .btn.mobile-menu-btn { display: none; }
+.desktop-only-btn, .btn.desktop-only-btn { display: inline-flex; }
 .menu-backdrop {
   position: fixed;
   inset: 0;
