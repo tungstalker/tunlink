@@ -232,19 +232,25 @@ export class SelfEvolveManager {
   bumpProjectVersionFiles() {
     const pkgPath = path.join(ROOT_DIR, 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-    const oldVer = pkg.version || '5.1.0';
-    const nextVer = bumpPatchVersion(oldVer);
+    const srvPath = path.join(ROOT_DIR, 'src', 'server.mjs');
+    const srvRaw = fs.existsSync(srvPath) ? fs.readFileSync(srvPath, 'utf8') : '';
+    const srvVerMatch = srvRaw.match(/(?:const|let)\s+APP_VERSION\s*=\s*'([^']+)';/);
+    const srvVer = srvVerMatch ? srvVerMatch[1] : '5.1.0';
+    const pkgVer = pkg.version || '5.1.0';
+    const parseV = (v) => String(v || '0.0.0').split('.').map((n) => parseInt(n, 10) || 0);
+    const [a1, a2, a3] = parseV(pkgVer);
+    const [b1, b2, b3] = parseV(srvVer);
+    const baseVer = (b1 > a1 || (b1 === a1 && (b2 > a2 || (b2 === a2 && b3 > a3)))) ? srvVer : pkgVer;
+    const nextVer = bumpPatchVersion(baseVer);
     pkg.version = nextVer;
     fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
 
-    const srvPath = path.join(ROOT_DIR, 'src', 'server.mjs');
-    if (fs.existsSync(srvPath)) {
-      const srvRaw = fs.readFileSync(srvPath, 'utf8');
-      const updated = srvRaw.replace(/const APP_VERSION = '[^']+';/, `const APP_VERSION = '${nextVer}';`);
+    if (srvRaw) {
+      const updated = srvRaw.replace(/(const|let)(\s+APP_VERSION\s*=\s*)'[^']+';/, `$1$2'${nextVer}';`);
       if (updated !== srvRaw) fs.writeFileSync(srvPath, updated, 'utf8');
     }
     try { this.onVersionBump?.(nextVer); } catch {}
-    return { oldVer, nextVer };
+    return { oldVer: baseVer, nextVer };
   }
 
   // =========================================================

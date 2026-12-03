@@ -33,6 +33,113 @@ node src/secret-guard.mjs
 exit $?
 `;
 
+function parseSemver(ver) {
+  const m = String(ver || '').trim().match(/^(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return [0, 0, 0];
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+
+function bumpPatchSemver(ver) {
+  const [maj, min, pat] = parseSemver(ver);
+  if (maj === 0 && min === 0 && pat === 0) return '5.1.1';
+  return `${maj}.${min}.${pat + 1}`;
+}
+
+function maxSemver(a, b) {
+  return compareSemver(a, b) >= 0 ? a : b;
+}
+
+function readDirAppVersion(rootDir) {
+  let pkgVer = '0.0.0';
+  let srvVer = '0.0.0';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+    if (pkg?.version) pkgVer = String(pkg.version).trim();
+  } catch {}
+  try {
+    const srv = fs.readFileSync(path.join(rootDir, 'src', 'server.mjs'), 'utf8');
+    const m = srv.match(/(?:const|let)\s+APP_VERSION\s*=\s*'([^']+)';/);
+    if (m) srvVer = m[1].trim();
+  } catch {}
+  return maxSemver(pkgVer, srvVer);
+}
+
+async function readGitHeadVersion(gitBin, publishDir) {
+  let pkgVer = '0.0.0';
+  let srvVer = '0.0.0';
+  try {
+    const r = await runGit(gitBin, ['show', 'HEAD:package.json'], publishDir);
+    const pkg = JSON.parse(r.stdout);
+    if (pkg?.version) pkgVer = String(pkg.version).trim();
+  } catch {}
+  try {
+    const r = await runGit(gitBin, ['show', 'HEAD:src/server.mjs'], publishDir);
+    const m = r.stdout.match(/(?:const|let)\s+APP_VERSION\s*=\s*'([^']+)';/);
+    if (m) srvVer = m[1].trim();
+  } catch {}
+  return maxSemver(pkgVer, srvVer);
+}
+
+function writeVersionToDir(rootDir, nextVer) {
+  const touched = [];
+  const pkgPath = path.join(rootDir, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      if (pkg.version !== nextVer) {
+        pkg.version = nextVer;
+        fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
+        touched.push('package.json');
+      }
+    } catch {}
+  }
+  const srvPath = path.join(rootDir, 'src', 'server.mjs');
+  if (fs.existsSync(srvPath)) {
+    try {
+      const raw = fs.readFileSync(srvPath, 'utf8');
+      const upd = raw.replace(/(const|let)(\s+APP_VERSION\s*=\s*)'[^']+';/, `$1$2'${nextVer}';`);
+      if (upd !== raw) {
+        fs.writeFileSync(srvPath, upd, 'utf8');
+        touched.push('src/server.mjs');
+      }
+    } catch {}
+  }
+  const htmlPath = path.join(rootDir, 'public', 'index.html');
+  if (fs.existsSync(htmlPath)) {
+    try {
+      const raw = fs.readFileSync(htmlPath, 'utf8');
+      const upd = raw
+        .replace(/(<span id="login-version" class="badge-ver">)v[^<]+(<\/span>)/, `$1v${nextVer}$2`)
+        .replace(/(<span id="badge-version" class="badge-ver">)v[^<]+(<\/span>)/, `$1v${nextVer}$2`);
+      if (upd !== raw) {
+        fs.writeFileSync(htmlPath, upd, 'utf8');
+        touched.push('public/index.html');
+      }
+    } catch {}
+  }
+  const readmePath = path.join(rootDir, 'README.md');
+  if (fs.existsSync(readmePath)) {
+    try {
+      const raw = fs.readFileSync(readmePath, 'utf8');
+      const upd = raw.replace(/^# TunLink v[0-9]+\.[0-9]+(?:\.[0-9]+)?/m, `# TunLink v${nextVer}`);
+      if (upd !== raw) {
+        fs.writeFileSync(readmePath, upd, 'utf8');
+        touched.push('README.md');
+      }
+    } catch {}
+  }
+  return touched;
+}
+
 function findSiblingGcm(gitBin) {
   if (!gitBin || gitBin === 'git') return null;
   const gitRoot = path.resolve(path.dirname(gitBin), '..');
