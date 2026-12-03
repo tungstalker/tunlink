@@ -18,6 +18,7 @@ import {
   runComputerControlSequence,
   runAndroidAutonomousTask
 } from './autonomous-router.mjs';
+import { getActiveSwarmId, isNodeInSwarm } from './swarm-membership.mjs';
 
 const CHAT_PATH = path.join(DATA_DIR, 'chat.messages.json');
 const CONVERSATIONS_PATH = path.join(DATA_DIR, 'chat.conversations.json');
@@ -783,11 +784,22 @@ export class SwarmOrchestrator {
   }
 
   // Main Entry: Start a Chat / Auto-Swarm Job (returns immediately with jobId, runs async with live updates!)
-  async submitChatRequest({ text, mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '' }) {
+  async submitChatRequest({ text, mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '' }) {
     const cleanText = String(text || '').trim();
     if (!cleanText) throw new Error('Vui lòng nhập nội dung yêu cầu.');
 
-    const nodes = await this.getLinkedNodes();
+    const cfg = this.getConfig() || {};
+    const hasSwarms = Boolean(cfg.swarms && typeof cfg.swarms === 'object' && Object.keys(cfg.swarms).length > 0);
+    const requestedSwarmId = String(swarmId || '').trim();
+    if (requestedSwarmId && hasSwarms && !cfg.swarms[requestedSwarmId]) {
+      throw new Error(`Không tìm thấy Swarm "${requestedSwarmId}".`);
+    }
+    const targetSwarmId = requestedSwarmId || getActiveSwarmId(cfg);
+
+    const allNodes = await this.getLinkedNodes();
+    const nodes = hasSwarms
+      ? allNodes.filter((n) => n && isNodeInSwarm(cfg, n.nodeId, targetSwarmId))
+      : allNodes;
     const roster = buildAiRoster(nodes);
     const effectivePreferred = mode === 'auto' ? null : (leadAi || this.getConfig().leadAi);
     const smart = selectSmartComputeStrategy({
@@ -915,12 +927,13 @@ export class SwarmOrchestrator {
       role: 'user',
       sender,
       text: cleanText,
-      meta: { mode, leadAi: chosenLead, routingReason: finalRoutingReason, hostNodeId, projectId }
+      meta: { mode, leadAi: chosenLead, routingReason: finalRoutingReason, hostNodeId, projectId, swarmId: targetSwarmId }
     });
 
     const jobId = `swarm-${crypto.randomBytes(5).toString('hex')}`;
     const job = {
       id: jobId,
+      swarmId: targetSwarmId,
       conversationId: activeConvId,
       mode,
       sender,

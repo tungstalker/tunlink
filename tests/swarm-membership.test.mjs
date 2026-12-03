@@ -441,7 +441,7 @@ test('Live HTTP smoke: /api/swarm/memberships*, /api/mesh/nodes, and /api/node/p
 
     // 3. Peer profile isolation: Hub-Alpha (member swarm only) MUST NOT receive own swarm's nodeSlots!
     const profHubA = await fetch(`${baseUrl}/api/node/profile`, {
-      headers: { 'X-TunLink-Node': 'node-hub-a', 'X-TunLink-Token': hubASecret }
+      headers: { 'X-TunLink-Node': 'node-hub-a', Authorization: `Bearer ${hubASecret}` }
     });
     assert.equal(profHubA.status, 200);
     const profHubAData = await profHubA.json();
@@ -450,7 +450,7 @@ test('Live HTTP smoke: /api/swarm/memberships*, /api/mesh/nodes, and /api/node/p
 
     // Own-Only peer (member of own swarm) DOES receive own swarm's nodeSlots (and NOT Hub-Alpha!)
     const profOwn = await fetch(`${baseUrl}/api/node/profile`, {
-      headers: { 'X-TunLink-Node': 'node-own-only', 'X-TunLink-Token': ownPeerSecret }
+      headers: { 'X-TunLink-Node': 'node-own-only', Authorization: `Bearer ${ownPeerSecret}` }
     });
     assert.equal(profOwn.status, 200);
     const profOwnData = await profOwn.json();
