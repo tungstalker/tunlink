@@ -123,12 +123,19 @@ function makeEntryKey({ nodeId, appType, app, accountKey }) {
 
 async function execProbe(bin, args, { env, timeoutMs = 12000 } = {}) {
   try {
-    const { stdout, stderr } = await execFileAsync(bin, args, {
-      timeout: timeoutMs,
-      maxBuffer: 2 * 1024 * 1024,
-      windowsHide: true,
-      env
-    });
+    const isWinBatch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(String(bin || ''));
+    const { stdout, stderr } = isWinBatch
+      ? await execFileAsync(
+          'cmd.exe',
+          ['/d', '/s', '/c', `"${bin}" ${args.map((a) => `"${String(a).replace(/"/g, '\\"')}"`).join(' ')}`],
+          { timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024, windowsHide: true, env }
+        )
+      : await execFileAsync(bin, args, {
+          timeout: timeoutMs,
+          maxBuffer: 2 * 1024 * 1024,
+          windowsHide: true,
+          env
+        });
     return { exitCode: 0, stdout: String(stdout || ''), stderr: String(stderr || '') };
   } catch (err) {
     return {
@@ -137,6 +144,29 @@ async function execProbe(bin, args, { env, timeoutMs = 12000 } = {}) {
       stderr: String(err.stderr || err.message || '')
     };
   }
+}
+
+export function buildRemoteCliProbeCommand(engine) {
+  const eng = String(engine || '').trim().toLowerCase();
+  if (eng === 'agy') return 'agy -p ping --model __tunlink_probe_invalid__ --output-format text 2>&1 || agy models 2>&1 || true';
+  if (eng === 'opencode') return 'opencode models 2>&1 || true';
+  if (eng === 'gemini') return 'gemini -m __tunlink_probe_invalid__ -p ping 2>&1 || true';
+  if (eng === 'claude') return 'claude -p ping --model __tunlink_probe_invalid__ 2>&1 || true';
+  if (eng === 'codex') return 'codex exec -m __tunlink_probe_invalid__ ping 2>&1 || true';
+  return '';
+}
+
+export function parseCliProbeOutputForEngine(engine, combinedText) {
+  const eng = String(engine || '').trim().toLowerCase();
+  const raw = String(combinedText || '');
+  if (eng === 'opencode') {
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && /^[a-z0-9_.-]+\/[a-z0-9_.:-]+$/i.test(l));
+    if (lines.length > 0) return [...new Set(lines)].slice(0, 60);
+  }
+  return parseAvailableModelsFromOutput(raw);
 }
 
 function readLocalCliConfigModels(engine, customEnv = null) {
@@ -198,13 +228,14 @@ function readLocalCliConfigModels(engine, customEnv = null) {
 
 export async function probeCliEngineModels({
   engine,
+  executablePath = '',
   customEnv = null,
   timeoutMs = 12000
 } = {}) {
   const eng = String(engine || '').trim().toLowerCase();
   const isWin = process.platform === 'win32';
   const env = customEnv ? { ...customEnv } : { ...getEnhancedEnv() };
-  const bin = isWin ? `${eng}.cmd` : eng;
+  const bin = executablePath || (isWin ? `${eng}.cmd` : eng);
 
   let discovered = [];
   let source = 'cli_probe';
@@ -583,15 +614,18 @@ export class ModelCatalogManager {
     const results = [];
 
     // 1. Probe all installed AI CLIs (default account + each configured CLI account in aiPool!)
-    const cliMap = await detectAllAiClis().catch(() => ({}));
+    const cliMap = await detectAllAiClis(true).catch(() => ({}));
     const installedClis = Object.values(cliMap)
-      .filter((c) => c && c.available)
-      .map((c) => c.id);
+      .filter((c) => c && c.available);
 
     const cliAccounts = this.aiPool?.vault?.cliAccounts || [];
-    for (const eng of installedClis) {
+    for (const cliInfo of installedClis) {
+      const eng = cliInfo.id;
+      const poolFallback = this.aiPool?.vault?.cliModelPools?.[eng]?.models || [];
+
       // Probe system default logged-in account
-      const defRes = await probeCliEngineModels({ engine: eng });
+      const defRes = await probeCliEngineModels({ engine: eng, executablePath: cliInfo.path || '' });
+      const defModels = defRes.models.length > 0 ? defRes.models : poolFallback;
       const defEntry = this.upsertEntry({
         nodeId,
         nodeName,
@@ -599,10 +633,10 @@ export class ModelCatalogManager {
         app: eng,
         accountKey: 'default',
         accountLabel: 'Tài khoản mặc định máy',
-        models: defRes.models,
-        status: defRes.ok ? 'verified' : 'error',
-        source: defRes.source,
-        error: defRes.error
+        models: defModels,
+        status: defRes.ok ? 'verified' : (defModels.length > 0 ? 'config_only' : 'error'),
+        source: defRes.ok ? defRes.source : (defModels.length > 0 ? 'cli_pool_default' : defRes.source),
+        error: defRes.ok ? '' : defRes.error
       });
       if (defEntry) results.push(defEntry);
 
@@ -614,7 +648,8 @@ export class ModelCatalogManager {
         const customEnv = typeof this.aiPool?.buildAccountEnv === 'function'
           ? this.aiPool.buildAccountEnv(acc)
           : null;
-        const accRes = await probeCliEngineModels({ engine: eng, customEnv });
+        const accRes = await probeCliEngineModels({ engine: eng, executablePath: cliInfo.path || '', customEnv });
+        const accModels = accRes.models.length > 0 ? accRes.models : defModels;
         const accEntry = this.upsertEntry({
           nodeId,
           nodeName,
@@ -623,10 +658,10 @@ export class ModelCatalogManager {
           accountKey: acc.accountEmail || acc.id,
           accountLabel: acc.label || acc.accountEmail || acc.id,
           accountEmail: acc.accountEmail || '',
-          models: accRes.models,
-          status: accRes.ok ? 'verified' : 'error',
-          source: accRes.source,
-          error: accRes.error
+          models: accModels,
+          status: accRes.ok ? 'verified' : (accModels.length > 0 ? 'config_only' : 'error'),
+          source: accRes.ok ? accRes.source : (accModels.length > 0 ? 'cli_pool_default' : accRes.source),
+          error: accRes.ok ? '' : accRes.error
         });
         if (accEntry) results.push(accEntry);
       }
@@ -742,7 +777,58 @@ export class ModelCatalogManager {
               const count = this.mergeRemoteEntries(data.entries || []);
               peerReports.push({ nodeId: pNode.nodeId, nodeName: pNode.nodeName, ok: true, count });
             } else {
-              peerReports.push({ nodeId: pNode.nodeId, nodeName: pNode.nodeName, ok: false, error: `HTTP ${r.status}` });
+              // Fallback for older peer versions (before v5.6.0): probe installed CLIs directly via /api/control/exec!
+              const remoteClis = Object.values(pNode.agents || {}).filter((a) => a && a.available).map((a) => a.id);
+              let fallbackCount = 0;
+              for (const eng of remoteClis) {
+                const probeCmd = buildRemoteCliProbeCommand(eng);
+                let models = [];
+                let src = 'remote_exec_probe';
+                let probeErr = '';
+                if (probeCmd) {
+                  try {
+                    const exRes = await this.peerFetch({ node: pNode, peer: peerCfg, isSelf: false }, '/api/control/exec', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ command: probeCmd, timeoutMs: 15000 })
+                    });
+                    if (exRes.ok) {
+                      const exData = await exRes.json();
+                      const outText = `${exData.stdout || ''}\n${exData.stderr || ''}\n${exData.output || ''}`;
+                      models = parseCliProbeOutputForEngine(eng, outText);
+                    } else {
+                      probeErr = `HTTP ${exRes.status}`;
+                    }
+                  } catch (e) {
+                    probeErr = e.message;
+                  }
+                }
+                const fallbackPool = this.aiPool?.vault?.cliModelPools?.[eng]?.models || [];
+                const finalModels = models.length > 0 ? models : fallbackPool;
+                const activeAcc = pNode.aiPoolSummary?.activeAccountEmail || '';
+                const entry = this.upsertEntry({
+                  nodeId: pNode.nodeId,
+                  nodeName: pNode.nodeName,
+                  appType: 'cli',
+                  app: eng,
+                  accountKey: activeAcc || 'default',
+                  accountLabel: activeAcc || 'Tài khoản mặc định máy',
+                  accountEmail: activeAcc,
+                  models: finalModels,
+                  status: models.length > 0 ? 'verified' : (finalModels.length > 0 ? 'config_only' : 'error'),
+                  source: models.length > 0 ? src : 'cli_pool_default',
+                  error: models.length > 0 ? '' : probeErr
+                });
+                if (entry) fallbackCount++;
+              }
+              peerReports.push({
+                nodeId: pNode.nodeId,
+                nodeName: pNode.nodeName,
+                ok: fallbackCount > 0,
+                count: fallbackCount,
+                fallbackViaExec: true,
+                error: fallbackCount > 0 ? '' : `HTTP ${r.status}`
+              });
             }
           } catch (err) {
             peerReports.push({ nodeId: pNode.nodeId, nodeName: pNode.nodeName, ok: false, error: err.message });

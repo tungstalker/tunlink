@@ -968,14 +968,24 @@ html, body {
 
 .dock-modules-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 10px;
+  overflow-x: hidden;
+  padding: 10px 10px 24px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.38) transparent;
+}
+.dock-modules-list::-webkit-scrollbar { width: 6px; }
+.dock-modules-list::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 999px;
 }
 
 .dock-mod {
+  flex-shrink: 0;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 13px;
