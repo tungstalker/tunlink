@@ -38,11 +38,9 @@ const ALLOWED_GATEWAY_PREFIXES = [
 const ALLOWED_PORTAL_SLOT_EXACT = new Set([
   '/api/node/settings-snapshot',
   '/api/config',
-  '/api/pair/regenerate',
   '/api/control-acl',
   '/api/control-acl/grant',
   '/api/control-acl/revoke',
-  '/api/control-acl/pin',
   '/api/update/check',
   '/api/autopush/now',
   '/api/projects',

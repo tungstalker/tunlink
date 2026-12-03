@@ -146,7 +146,7 @@ import {
   configureAutoLogin
 } from './machine-setup.mjs';
 
-let APP_VERSION = '5.11.17';
+let APP_VERSION = '5.11.18';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -1091,6 +1091,12 @@ async function readJsonBody(req) {
 // Requests arriving via Cloudflare Tunnel / Nginx / Caddy / Reverse Proxy have proxy headers or non-localhost Host
 // and will NEVER be treated as local dashboard requests even though socket.remoteAddress is 127.0.0.1!
 function isLocalRequest(req) {
+  if (
+    String(req.headers['x-tunlink-tunneled-peer'] || '') === '1' ||
+    String(req.headers['x-tunlink-portal-proxy'] || '') === '1'
+  ) {
+    return false;
+  }
   const remote = normalizeIp(req.socket?.remoteAddress || '');
   if (remote !== '127.0.0.1' && remote !== '::1') return false;
 
@@ -1115,6 +1121,14 @@ function isLocalRequest(req) {
     : hostHeader.split(':')[0];
 
   return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+}
+
+function canExposeOwnPin(req) {
+  return (
+    isLocalRequest(req) &&
+    String(req.headers['x-tunlink-portal-proxy'] || '') !== '1' &&
+    String(req.headers['x-tunlink-tunneled-peer'] || '') !== '1'
+  );
 }
 
 function isBlocked(nodeId) {
@@ -3439,15 +3453,18 @@ async function handleRequest(req, res) {
           detectTailscale()
         ]);
         const { nodeToSlot } = syncNodeSlots(config, saveConfig);
+        const allowPin = canExposeOwnPin(req);
         return sendJson(res, 200, {
           ok: true,
           nodeId: config.nodeId,
           nodeName: config.nodeName,
+          defaultName: config.defaultNodeName || os.hostname(),
           platform: os.platform(),
           version: APP_VERSION,
           slot: nodeToSlot[config.nodeId] || null,
-          pairPassword: config.pairPassword,
-          controlPin: config.controlPin,
+          pinVisible: allowPin,
+          pairPassword: allowPin ? config.pairPassword : '',
+          controlPin: allowPin ? config.controlPin : '',
           controlPermissions: listControlPermissions(config, discovery.getTrustedNodes()),
           inboxDir: config.inboxDir,
           projects: config.projects || [],
@@ -3501,11 +3518,13 @@ async function handleRequest(req, res) {
           })
           .sort((a, b) => (a.slot || 999) - (b.slot || 999));
 
+        const allowPin = canExposeOwnPin(req);
         return sendJson(res, 200, {
           version: APP_VERSION,
           selfNodeId: config.nodeId,
-          pairPassword: config.pairPassword,
-          controlPin: config.controlPin,
+          pinVisible: allowPin,
+          pairPassword: allowPin ? config.pairPassword : '',
+          controlPin: allowPin ? config.controlPin : '',
           controlPermissions: listControlPermissions(config, nodes),
           inboxDir: config.inboxDir,
           aiHub: aiHub ? { nodeId: aiHub.nodeId, nodeName: aiHub.nodeName, model: aiHub.model, isRemote: aiHub.isRemote } : null,
@@ -4412,6 +4431,9 @@ async function handleRequest(req, res) {
 
       // Regenerate or set custom numeric pairing password / Control PIN (preserves controlAllowedPeers!)
       if (req.method === 'POST' && pathname === '/api/pair/regenerate') {
+        if (!canExposeOwnPin(req)) {
+          return sendJson(res, 403, { error: 'Mã PIN chỉ có thể xem hoặc đổi trực tiếp trên chính máy đó (localhost).' });
+        }
         const body = await readJsonBody(req);
         const result = rotateControlPin(config, body.customPassword || body.customPin || '');
         if (!result.ok) {
@@ -4475,15 +4497,20 @@ async function handleRequest(req, res) {
       }
 
       if (req.method === 'GET' && pathname === '/api/control-acl') {
+        const allowPin = canExposeOwnPin(req);
         return sendJson(res, 200, {
           ok: true,
-          controlPin: config.controlPin,
-          pairPassword: config.pairPassword,
+          pinVisible: allowPin,
+          controlPin: allowPin ? config.controlPin : '',
+          pairPassword: allowPin ? config.pairPassword : '',
           permissions: listControlPermissions(config, discovery.getTrustedNodes())
         });
       }
 
       if (req.method === 'POST' && pathname === '/api/control-acl/pin') {
+        if (!canExposeOwnPin(req)) {
+          return sendJson(res, 403, { error: 'Mã PIN chỉ có thể xem hoặc đổi trực tiếp trên chính máy đó (localhost).' });
+        }
         const body = await readJsonBody(req);
         const result = rotateControlPin(config, body.customPin || body.customPassword || '');
         if (!result.ok) {
