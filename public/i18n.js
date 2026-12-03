@@ -52,6 +52,15 @@
     ['🟢 Sẵn sàng', '🟢 Ready'],
 
     // Control & Remote Machine Software Installer & Auto-Login (v5.10.0)
+    ['Tải phần mềm', 'Download Software'],
+    ['📦 Cài phần mềm', '📦 Install Software'],
+    ['⬇️ Tải phần mềm TunLink cho máy này (Windows / Ubuntu / macOS)', '⬇️ Download TunLink Software for This PC (Windows / Ubuntu / macOS)'],
+    ['⬇️ Tải phần mềm TunLink — Bộ cài 1-Click cho mọi hệ điều hành', '⬇️ Download TunLink — 1-Click Installer for Every OS'],
+    ['⬇️ Tải Install-TunLink.bat (1-Click Full Admin)', '⬇️ Download Install-TunLink.bat (1-Click Full Admin)'],
+    ['🗑️ Tải Uninstall-TunLink.bat', '🗑️ Download Uninstall-TunLink.bat'],
+    ['⬇️ Tải setup-ubuntu.sh', '⬇️ Download setup-ubuntu.sh'],
+    ['🗑️ Tải uninstall-tunlink.sh', '🗑️ Download uninstall-tunlink.sh'],
+    ['📱 Mở QR & Tải APK Android', '📱 Open QR & Download Android APK'],
     ['🔑 Tự đăng nhập', '🔑 Auto-Login'],
     ['📦 Cài phần mềm cần thiết theo hệ điều hành', '📦 Install Essential Software by OS'],
     ['⚡ Cài tất cả thiết yếu', '⚡ Install All Essentials'],

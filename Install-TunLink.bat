@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions
-title TunLink v5.10.0 - All-in-One Windows Installer
+title TunLink v5.11.0 - All-in-One Windows Installer
 
 :: ============================================================
 :: Auto-elevate to Administrator (UAC prompt if not elevated)
@@ -23,7 +23,7 @@ set "VBS_PATH=%APP_DIR%\Start-TunLink-Silent.vbs"
 set "START_BAT=%APP_DIR%\Start-TunLink.bat"
 
 echo ============================================================
-echo   TunLink v5.10.0 - All-in-One Windows Installer (Admin)
+echo   TunLink v5.11.0 - All-in-One Windows Installer (Admin)
 echo ============================================================
 echo   Install Directory: %APP_DIR%
 echo.
@@ -84,6 +84,58 @@ goto :Step2_Done
 for /f "delims=" %%G in ('git --version') do echo   [OK] %%G detected.
 :Step2_Done
 echo.
+
+:: ============================================================
+:: Standalone Bootstrap Check (if downloaded without repo files)
+:: ============================================================
+if exist "%APP_DIR%\src\launcher.mjs" goto :Bootstrap_Done
+echo [*] Standalone installer detected (src\launcher.mjs not found in %APP_DIR%).
+set "APP_DIR=C:\TunLink"
+set "VBS_PATH=%APP_DIR%\Start-TunLink-Silent.vbs"
+set "START_BAT=%APP_DIR%\Start-TunLink.bat"
+echo   [*] Target install directory: %APP_DIR%
+if exist "%APP_DIR%\src\launcher.mjs" goto :Bootstrap_Ready
+
+where git >nul 2>&1
+if %errorlevel% equ 0 (
+    echo   [*] Cloning official TunLink repository from GitHub...
+    git clone --depth 1 https://github.com/tungstalker/tunlink.git "%APP_DIR%"
+)
+
+if not exist "%APP_DIR%\src\launcher.mjs" (
+    echo   [*] Downloading official TunLink ZIP archive from GitHub...
+    powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+      "$ErrorActionPreference = 'Stop';" ^
+      "$zip = Join-Path $env:TEMP 'tunlink-main.zip';" ^
+      "$ext = Join-Path $env:TEMP 'tunlink-main-extract';" ^
+      "if (Test-Path $zip) { Remove-Item $zip -Force -ErrorAction SilentlyContinue };" ^
+      "if (Test-Path $ext) { Remove-Item $ext -Recurse -Force -ErrorAction SilentlyContinue };" ^
+      "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12;" ^
+      "Invoke-WebRequest -Uri 'https://github.com/tungstalker/tunlink/archive/refs/heads/main.zip' -OutFile $zip -UseBasicParsing;" ^
+      "Expand-Archive -Path $zip -DestinationPath $ext -Force;" ^
+      "$inner = Get-ChildItem -Path $ext -Directory | Select-Object -First 1;" ^
+      "if (-not $inner) { throw 'Extracted archive is empty.' };" ^
+      "if (-not (Test-Path $env:APP_DIR)) { New-Item -ItemType Directory -Path $env:APP_DIR -Force | Out-Null };" ^
+      "Copy-Item -Path (Join-Path $inner.FullName '*') -Destination $env:APP_DIR -Recurse -Force;" ^
+      "Remove-Item $zip -Force -ErrorAction SilentlyContinue;" ^
+      "Remove-Item $ext -Recurse -Force -ErrorAction SilentlyContinue"
+)
+
+if not exist "%APP_DIR%\src\launcher.mjs" (
+    echo.
+    echo [ERROR] Could not download TunLink source from GitHub.
+    echo Please check your internet connection or clone manually:
+    echo   git clone https://github.com/tungstalker/tunlink.git C:\TunLink
+    echo.
+    pause
+    exit /b 1
+)
+
+:Bootstrap_Ready
+cd /d "%APP_DIR%"
+echo   [OK] TunLink ready in %APP_DIR%.
+echo.
+:Bootstrap_Done
 
 :: ============================================================
 :: Step 3/7: Check & Install Python 3 + Pillow (for Remote Web)
@@ -210,7 +262,7 @@ echo.
 :: ============================================================
 :: Step 7/7: Restart / Launch TunLink & Open Dashboard
 :: ============================================================
-echo [7/7] Starting TunLink v5.10.0...
+echo [7/7] Starting TunLink v5.11.0...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "Get-CimInstance Win32_Process | Where-Object { ($_.Name -match '^(node|wscript)\.exe$') -and ($_.CommandLine -match 'TunLink') -and ($_.CommandLine -match 'launcher\.mjs|server\.mjs|Start-TunLink-Silent\.vbs') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
 
@@ -226,7 +278,7 @@ start "" "http://localhost:48788"
 
 echo.
 echo ============================================================
-echo   [DONE] TunLink v5.10.0 is installed and running!
+echo   [DONE] TunLink v5.11.0 is installed and running!
 echo   Dashboard URL : http://localhost:48788
 echo   To uninstall  : Double-click Uninstall-TunLink.bat
 echo ============================================================

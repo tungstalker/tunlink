@@ -135,7 +135,7 @@ import {
   configureAutoLogin
 } from './machine-setup.mjs';
 
-let APP_VERSION = '5.10.5';
+let APP_VERSION = '5.11.0';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -6306,8 +6306,11 @@ async function handleRequest(req, res) {
           };
           html = html
             .replace(/href="\/style\.css(?:\?[^"]*)?"/g, `href="/style.css?v=${verOf('style.css')}"`)
+            .replace(/href="\/alliance\.css(?:\?[^"]*)?"/g, `href="/alliance.css?v=${verOf('alliance.css')}"`)
             .replace(/href="\/model-lab\.css(?:\?[^"]*)?"/g, `href="/model-lab.css?v=${verOf('model-lab.css')}"`)
+            .replace(/src="\/i18n\.js(?:\?[^"]*)?"/g, `src="/i18n.js?v=${verOf('i18n.js')}"`)
             .replace(/src="\/qr\.js(?:\?[^"]*)?"/g, `src="/qr.js?v=${verOf('qr.js')}"`)
+            .replace(/src="\/alliance\.js(?:\?[^"]*)?"/g, `src="/alliance.js?v=${verOf('alliance.js')}"`)
             .replace(/src="\/app\.js(?:\?[^"]*)?"/g, `src="/app.js?v=${verOf('app.js')}"`)
             .replace(/src="\/model-lab\.js(?:\?[^"]*)?"/g, `src="/model-lab.js?v=${verOf('model-lab.js')}"`)
             .replace(/href="\/chat\.css(?:\?[^"]*)?"/g, `href="/chat.css?v=${verOf('chat.css')}"`)
@@ -6318,6 +6321,62 @@ async function handleRequest(req, res) {
         res.writeHead(200, headers);
         return fs.createReadStream(filePath).pipe(res);
       };
+
+      // Public 1-Click Installer & Uninstaller Downloads (Windows / Ubuntu-Linux)
+      const installerFiles = new Map([
+        ['/download/Install-TunLink.bat', 'Install-TunLink.bat'],
+        ['/download/Uninstall-TunLink.bat', 'Uninstall-TunLink.bat'],
+        ['/download/setup-ubuntu.sh', 'setup-ubuntu.sh'],
+        ['/download/uninstall-tunlink.sh', 'uninstall-tunlink.sh']
+      ]);
+      if (installerFiles.has(pathname)) {
+        const fname = installerFiles.get(pathname);
+        const fpath = path.join(ROOT_DIR, fname);
+        if (fs.existsSync(fpath)) {
+          const stat = fs.statSync(fpath);
+          res.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Disposition': `attachment; filename="${fname}"`,
+            'Content-Length': stat.size,
+            'Cache-Control': 'no-store',
+            'CDN-Cache-Control': 'no-store'
+          });
+          return fs.createReadStream(fpath).pipe(res);
+        }
+      }
+      if (pathname === '/download/install-ubuntu.sh') {
+        const script = [
+          '#!/usr/bin/env bash',
+          'set -euo pipefail',
+          'echo "=== TunLink 1-Click Ubuntu/Linux Installer ==="',
+          'if ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then',
+          '  sudo apt-get update -qq && sudo apt-get install -y git curl',
+          'fi',
+          'if ! command -v node >/dev/null 2>&1; then',
+          '  echo "[*] Installing Node.js 20 LTS..."',
+          '  curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -',
+          '  sudo apt-get install -y nodejs',
+          'fi',
+          'TARGET_DIR="$HOME/TunLink"',
+          'if [ -d "$TARGET_DIR/.git" ]; then',
+          '  echo "[*] Updating existing $TARGET_DIR..."',
+          '  git -C "$TARGET_DIR" pull --ff-only || true',
+          'else',
+          '  echo "[*] Cloning TunLink into $TARGET_DIR..."',
+          '  git clone --depth 1 https://github.com/tungstalker/tunlink.git "$TARGET_DIR"',
+          'fi',
+          'cd "$TARGET_DIR"',
+          'bash setup-ubuntu.sh',
+          ''
+        ].join('\n');
+        res.writeHead(200, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Content-Disposition': 'inline; filename="install-ubuntu.sh"',
+          'Cache-Control': 'no-store',
+          'CDN-Cache-Control': 'no-store'
+        });
+        return res.end(script);
+      }
 
       const mobileShortcuts = new Map([
         ['/chat', 'chat.html'],

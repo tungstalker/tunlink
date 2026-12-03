@@ -3998,6 +3998,82 @@ document.getElementById('btn-mobile-apk-copy')?.addEventListener('click', () => 
   showToast(`📋 Đã copy link tải APK: ${currentMobileApkUrl}`);
 });
 
+function detectClientOs() {
+  const ua = String(navigator.userAgent || '').toLowerCase();
+  const plat = String(navigator.platform || '').toLowerCase();
+  if (ua.includes('android')) return 'android';
+  if (ua.includes('windows') || plat.startsWith('win')) return 'windows';
+  if (ua.includes('mac os') || plat.includes('mac')) return 'macos';
+  if (ua.includes('linux') || plat.includes('linux')) return 'linux';
+  return 'windows';
+}
+
+function openSoftwareDownloadModal() {
+  const modal = document.getElementById('software-download-modal');
+  if (!modal) return;
+  const osKey = detectClientOs();
+  const labels = {
+    windows: '🪟 Windows — Bấm "Tải Install-TunLink.bat (1-Click Full Admin)" bên dưới',
+    linux: '🐧 Ubuntu / Linux — Copy lệnh 1 dòng bên dưới chạy trong Terminal',
+    macos: '🍎 macOS — Copy lệnh cài đặt cho Mac bên dưới',
+    android: '📱 Android — Bấm "Mở QR & Tải APK Android" bên dưới'
+  };
+  const banner = document.getElementById('sw-dl-os-detected');
+  if (banner) {
+    banner.textContent = `✨ Hệ điều hành máy đang mở trình duyệt: ${labels[osKey] || labels.windows}`;
+  }
+  const linuxCmdEl = document.getElementById('sw-dl-linux-cmd');
+  if (linuxCmdEl) {
+    linuxCmdEl.textContent = `curl -fsSL ${window.location.origin}/download/install-ubuntu.sh | bash`;
+  }
+  modal.querySelectorAll('.sw-dl-card[data-sw-os]').forEach((card) => {
+    const match = card.dataset.swOs === osKey;
+    card.classList.toggle('is-recommended', match);
+    const badge = card.querySelector('.sw-dl-rec-badge');
+    if (badge) badge.classList.toggle('hidden', !match);
+  });
+  modal.classList.remove('hidden');
+}
+
+function closeSoftwareDownloadModal() {
+  document.getElementById('software-download-modal')?.classList.add('hidden');
+}
+
+document.getElementById('btn-menu-download-sw')?.addEventListener('click', openSoftwareDownloadModal);
+document.getElementById('btn-sidebar-download-sw')?.addEventListener('click', openSoftwareDownloadModal);
+document.getElementById('btn-home-download-sw')?.addEventListener('click', openSoftwareDownloadModal);
+document.getElementById('btn-login-download-sw')?.addEventListener('click', openSoftwareDownloadModal);
+document.getElementById('btn-sw-dl-close')?.addEventListener('click', closeSoftwareDownloadModal);
+document.getElementById('software-download-modal')?.addEventListener('click', (e) => {
+  if (e.target?.id === 'software-download-modal') closeSoftwareDownloadModal();
+});
+document.getElementById('btn-sw-copy-linux')?.addEventListener('click', () => {
+  const txt = document.getElementById('sw-dl-linux-cmd')?.textContent?.trim();
+  if (!txt) return;
+  navigator.clipboard.writeText(txt);
+  showToast('📋 Đã copy lệnh cài đặt TunLink cho Ubuntu/Linux!');
+});
+document.getElementById('btn-sw-copy-mac')?.addEventListener('click', () => {
+  const txt = document.getElementById('sw-dl-mac-cmd')?.textContent?.trim();
+  if (!txt) return;
+  navigator.clipboard.writeText(txt);
+  showToast('📋 Đã copy lệnh cài đặt TunLink cho macOS!');
+});
+document.getElementById('btn-sw-open-mobile-apk')?.addEventListener('click', () => {
+  closeSoftwareDownloadModal();
+  openMobileAppModal();
+});
+
+document.getElementById('btn-detail-software')?.addEventListener('click', () => {
+  const box = document.getElementById('machine-software-box');
+  if (box) {
+    box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    box.classList.add('card-highlight-pulse');
+    setTimeout(() => box.classList.remove('card-highlight-pulse'), 1500);
+  }
+  loadMachineSoftware();
+});
+
 // =========================================================
 // EXTERNAL API POOL, CLI ROTATION & MULTI-ACCOUNT MANAGER
 // =========================================================

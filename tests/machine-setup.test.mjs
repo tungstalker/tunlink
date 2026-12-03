@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   normalizePlatform,
   getPlatformDisplayLabel,
@@ -9,6 +12,10 @@ import {
   getAutoLoginStatus
 } from '../src/machine-setup.mjs';
 import { isAllowedGatewayApiPath, isAllowedPortalSlotApiPath } from '../src/slots.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
 
 test('normalizePlatform & getPlatformDisplayLabel map all OS variants', () => {
   assert.equal(normalizePlatform('win32'), 'win32');
@@ -84,4 +91,16 @@ test('detectMachineSoftwareStatus & getAutoLoginStatus execute safely on current
   assert.equal(al.ok, true);
   assert.equal(typeof al.enabled, 'boolean');
   assert.equal(al.password, undefined, 'AutoLogin status must NEVER expose a password field');
+});
+
+test('Install-TunLink.bat supports standalone fresh-PC bootstrap and Uninstall-TunLink.bat exists', () => {
+  const installPath = path.join(ROOT_DIR, 'Install-TunLink.bat');
+  const uninstallPath = path.join(ROOT_DIR, 'Uninstall-TunLink.bat');
+  assert.equal(fs.existsSync(installPath), true);
+  assert.equal(fs.existsSync(uninstallPath), true);
+
+  const installBat = fs.readFileSync(installPath, 'utf8');
+  assert.match(installBat, /C:\\TunLink/);
+  assert.match(installBat, /https:\/\/github\.com\/tungstalker\/tunlink\.git/);
+  assert.match(installBat, /archive\/refs\/heads\/main\.zip/);
 });

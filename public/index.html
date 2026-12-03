@@ -21,7 +21,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.10.5</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.11.0</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <button type="button" class="btn btn-ghost btn-xs" style="margin-left:auto;" data-lang-toggle data-no-i18n>🌐 VI → EN</button>
@@ -77,6 +77,9 @@
       <p class="login-footnote muted">
         🔒 Phiên thiết bị được mã hóa cookie <code>HttpOnly</code> và có thể xóa quyền truy cập từ xa bất cứ lúc nào.
       </p>
+      <div style="text-align:center;margin-top:10px;">
+        <button type="button" id="btn-login-download-sw" class="btn btn-secondary btn-xs">⬇️ Tải phần mềm TunLink cho máy này (Windows / Ubuntu / macOS)</button>
+      </div>
     </div>
   </div>
 
@@ -91,7 +94,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.10.5</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.11.0</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -102,6 +105,7 @@
           <button type="button" class="btn btn-ghost btn-sm" data-lang-toggle data-no-i18n title="Chuyển ngôn ngữ Tiếng Việt / English">🌐 VI → EN</button>
           <button type="button" id="update-pill" class="pill pill-idle desktop-only clickable-pill" title="Bấm để mở Cài đặt Tự động cập nhật & Rollback phiên bản GitHub">Auto-Update: Bật</button>
           <a href="/chat" class="btn btn-primary btn-sm">💬 Chat AI</a>
+          <button type="button" id="btn-menu-download-sw" class="btn btn-accent btn-sm" title="Tải bộ cài đặt TunLink 1-Click cho Windows, Ubuntu/Linux, macOS &amp; Android">⬇️ <span>Tải phần mềm</span></button>
           <button type="button" id="btn-menu-mobile-app" class="btn btn-secondary btn-sm" title="Tải App Di động & Hướng dẫn sử dụng">📱 <span class="desktop-only">Tải App Mobile</span></button>
           <button id="btn-sync-now" class="btn btn-ghost btn-sm" title="Quét LAN & đồng bộ">📡 <span class="desktop-only">Quét</span></button>
           <button id="btn-check-update" class="btn btn-ghost btn-sm desktop-only">🔄 Cập nhật</button>
@@ -170,6 +174,7 @@
             <button type="button" class="tab-btn" data-tab="tab-terminal"><span class="nav-ic">💻</span><span>Terminal</span></button>
             <button type="button" class="tab-btn" data-tab="tab-bridge"><span class="nav-ic">📦</span><span>Ghi chú &amp; Gửi File</span></button>
             <button type="button" class="tab-btn" data-tab="tab-security"><span class="nav-ic">⚙️</span><span>Cài đặt &amp; Bảo mật</span></button>
+            <button type="button" class="tab-btn" id="btn-sidebar-download-sw"><span class="nav-ic">⬇️</span><span>Tải phần mềm</span></button>
             <button type="button" class="tab-btn tab-btn-mobile" id="btn-sidebar-mobile-app"><span class="nav-ic">📱</span><span>Tải App Mobile</span></button>
           </nav>
 
@@ -196,6 +201,7 @@
                 </div>
                 <div class="btn-group">
                   <span id="home-machines-summary" class="pill pill-ok">Đang tải...</span>
+                  <button type="button" id="btn-home-download-sw" class="btn btn-accent btn-xs">⬇️ Tải phần mềm</button>
                   <button type="button" id="btn-home-refresh" class="btn btn-ghost btn-xs">🔄 Làm mới</button>
                 </div>
               </div>
@@ -219,6 +225,7 @@
                     <button type="button" id="btn-open-rustdesk" class="btn btn-secondary btn-xs">🦀 RustDesk</button>
                     <button type="button" id="btn-detail-terminal" class="btn btn-ghost btn-xs">💻 Terminal</button>
                     <button type="button" id="btn-detail-explorer" class="btn btn-ghost btn-xs">🗂️ File</button>
+                    <button type="button" id="btn-detail-software" class="btn btn-secondary btn-xs">📦 Cài phần mềm</button>
                     <button type="button" id="btn-refresh-telemetry" class="btn btn-ghost btn-xs">🔄 Thông số</button>
                   </div>
                 </div>
@@ -2856,6 +2863,91 @@
         <button type="button" id="btn-risk-delete" class="btn btn-danger-xs" style="padding:8px 14px;font-size:0.86rem;">🗑️ Xoá ngay</button>
         <button type="button" id="btn-risk-pause" class="btn btn-accent btn-sm">⏸️ Tạm ngưng (An toàn)</button>
         <button type="button" id="btn-risk-keep" class="btn btn-ghost btn-sm">✅ Tôi hiểu rủi ro — Giữ hoạt động</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Software Download Center Modal (Windows / Ubuntu-Linux / macOS / Android) -->
+  <div id="software-download-modal" class="editor-modal hidden">
+    <div class="rdp-dialog sw-dl-dialog">
+      <div class="editor-head">
+        <div style="min-width:0;">
+          <strong>⬇️ Tải phần mềm TunLink — Bộ cài 1-Click cho mọi hệ điều hành</strong>
+          <div class="proj-path">Tải về máy tính mới để cài đặt 1 chạm đầy đủ Node.js, Firewall, Tự khởi động &amp; Remote Web</div>
+        </div>
+        <button type="button" id="btn-sw-dl-close" class="btn btn-danger-xs">✖ Đóng</button>
+      </div>
+
+      <div id="sw-dl-os-detected" class="sw-dl-os-banner mt-12">
+        🔍 Đang nhận diện hệ điều hành của trình duyệt này...
+      </div>
+
+      <div class="sw-dl-grid mt-12">
+        <div class="sw-dl-card" data-sw-os="windows">
+          <div class="sw-dl-card-head">
+            <span class="sw-dl-title">🪟 Windows (10 / 11 / Server)</span>
+            <span class="sw-dl-rec-badge hidden">⭐ Khuyên dùng cho máy này</span>
+          </div>
+          <p class="muted small-text">
+            1 file duy nhất tự xin quyền Admin (UAC), tự tải TunLink mới nhất + cài Node.js LTS, Git, Python+Pillow, mở Firewall và tạo shortcut Desktop.
+          </p>
+          <div class="btn-group mt-8" style="flex-wrap:wrap;">
+            <a href="/download/Install-TunLink.bat" download="Install-TunLink.bat" class="btn btn-primary btn-xs">⬇️ Tải Install-TunLink.bat (1-Click Full Admin)</a>
+            <a href="/download/Uninstall-TunLink.bat" download="Uninstall-TunLink.bat" class="btn btn-ghost btn-xs">🗑️ Tải Uninstall-TunLink.bat</a>
+          </div>
+          <div class="muted small-text mt-8">
+            1. Nhấp đúp <code>Install-TunLink.bat</code> → 2. Chọn <strong>Yes</strong> ở UAC → 3. Chờ tự cài &amp; tự mở Dashboard!
+          </div>
+        </div>
+
+        <div class="sw-dl-card" data-sw-os="linux">
+          <div class="sw-dl-card-head">
+            <span class="sw-dl-title">🐧 Ubuntu / Linux</span>
+            <span class="sw-dl-rec-badge hidden">⭐ Khuyên dùng cho máy này</span>
+          </div>
+          <p class="muted small-text">
+            Chạy 1 dòng lệnh trong Terminal để tự tải TunLink, cài Node.js 20, công cụ Remote (<code>scrot/xdotool/xclip</code>), mở UFW &amp; bật <code>systemd</code> tự chạy:
+          </p>
+          <div class="sw-dl-cmd-box mt-8">
+            <code id="sw-dl-linux-cmd">curl -fsSL http://localhost:48788/download/install-ubuntu.sh | bash</code>
+            <button type="button" id="btn-sw-copy-linux" class="btn btn-secondary btn-xs">📋 Copy</button>
+          </div>
+          <div class="btn-group mt-8" style="flex-wrap:wrap;">
+            <a href="/download/setup-ubuntu.sh" download="setup-ubuntu.sh" class="btn btn-ghost btn-xs">⬇️ Tải setup-ubuntu.sh</a>
+            <a href="/download/uninstall-tunlink.sh" download="uninstall-tunlink.sh" class="btn btn-ghost btn-xs">🗑️ Tải uninstall-tunlink.sh</a>
+          </div>
+        </div>
+
+        <div class="sw-dl-card" data-sw-os="macos">
+          <div class="sw-dl-card-head">
+            <span class="sw-dl-title">🍎 macOS (Apple Silicon / Intel)</span>
+            <span class="sw-dl-rec-badge hidden">⭐ Khuyên dùng cho máy này</span>
+          </div>
+          <p class="muted small-text">
+            Clone mã nguồn chính thức và khởi chạy ngay bằng Node.js 18+ (không cần <code>npm install</code>):
+          </p>
+          <div class="sw-dl-cmd-box mt-8">
+            <code id="sw-dl-mac-cmd">git clone https://github.com/tungstalker/tunlink.git ~/TunLink &amp;&amp; cd ~/TunLink &amp;&amp; npm start</code>
+            <button type="button" id="btn-sw-copy-mac" class="btn btn-secondary btn-xs">📋 Copy</button>
+          </div>
+        </div>
+
+        <div class="sw-dl-card" data-sw-os="android">
+          <div class="sw-dl-card-head">
+            <span class="sw-dl-title">📱 Android (7.0+)</span>
+            <span class="sw-dl-rec-badge hidden">⭐ Khuyên dùng cho máy này</span>
+          </div>
+          <p class="muted small-text">
+            Cài đặt TunLink Mobile Agent APK (~9 MB) và quét mã QR để điều khiển điện thoại từ xa hoặc chạy AI Agent 24/7.
+          </p>
+          <div class="btn-group mt-8">
+            <button type="button" id="btn-sw-open-mobile-apk" class="btn btn-primary btn-xs">📱 Mở QR &amp; Tải APK Android</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sw-dl-footer muted small-text mt-12">
+        🛡️ Nguồn chính thức duy nhất: <a href="https://github.com/tungstalker/tunlink" target="_blank" rel="noopener">github.com/tungstalker/tunlink</a> (Kho chỉ đọc — khóa chỉnh sửa từ bên ngoài để đảm bảo an toàn).
       </div>
     </div>
   </div>
