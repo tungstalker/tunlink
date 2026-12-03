@@ -311,6 +311,21 @@
           <button type="button" class="q-chip" onclick="fillPrompt('Đọc thông báo gần đây trên điện thoại Android của tôi')">📱 Thông báo điện thoại</button>
           <button type="button" class="q-chip" onclick="fillPrompt('Sao lưu thiết bị này lên Google Drive hoặc OneDrive ngay bây giờ')">🛡️ Sao lưu đám mây</button>
         </div>
+
+        <!-- Per-Project Swarm Alliance Opt-in & Security Bar -->
+        <div id="project-alliance-bar" class="proj-ally-bar">
+          <label class="proj-ally-toggle" title="Mặc định TẮT để bảo mật. Chỉ khi tick bật, dự án này mới được phép gửi yêu cầu đã lọc bí mật tới Nhóm Bạn Riêng hoặc Liên minh Swarm.">
+            <input type="checkbox" id="chk-project-alliance" />
+            <span>🤝 <strong id="proj-ally-label">Nhờ Liên minh hỗ trợ dự án này</strong></span>
+          </label>
+          <select id="sel-project-alliance-scope" class="proj-ally-scope" disabled title="Chọn phạm vi Liên minh cho dự án này">
+            <option value="private-only">🔒 Chỉ Nhóm Bạn Riêng (0 Token • Bảo mật nhất)</option>
+            <option value="auto-private-first">🌐 Nhóm Bạn ưu tiên + Liên minh Toàn cầu</option>
+            <option value="public">⛓️ Liên minh Toàn cầu (Blockchain Token)</option>
+          </select>
+          <span id="proj-ally-shield-pill" class="proj-ally-shield" title="Tự động ẩn API Key, Password, Token, đường dẫn máy cục bộ; cấm máy ngoài đọc file hoặc chạy Shell trên dự án của bạn.">🛡️ Tự ẩn bí mật • Cấm Shell/File</span>
+        </div>
+
         <form id="chat-form" class="composer">
           <button type="button" id="btn-mic" class="btn mic-btn" title="Bấm để nói chuyện bằng giọng nói">🎙️ Nói</button>
           <textarea id="chat-input" rows="1" placeholder="Nhập yêu cầu hoặc bấm nút Nói để trò chuyện bằng giọng nói với AI..."></textarea>

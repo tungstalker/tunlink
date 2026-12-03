@@ -1774,3 +1774,61 @@ html, body {
   .chat-stream { padding: 12px 10px 16px; }
   .composer-wrap { padding: 8px 10px calc(10px + env(safe-area-inset-bottom)); }
 }
+
+/* Per-Project Swarm Alliance Security Opt-in Bar */
+.proj-ally-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.06);
+  border: 1px solid rgba(16, 185, 129, 0.22);
+  font-size: 0.78rem;
+}
+.proj-ally-bar.is-off {
+  background: rgba(148, 163, 184, 0.06);
+  border-color: rgba(148, 163, 184, 0.16);
+}
+.proj-ally-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: #e6edf7;
+  user-select: none;
+}
+.proj-ally-toggle input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: #10b981;
+  cursor: pointer;
+}
+.proj-ally-scope {
+  background: #121826;
+  color: #e6edf7;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  padding: 3px 8px;
+  font-size: 0.76rem;
+  max-width: 280px;
+}
+.proj-ally-scope:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.proj-ally-shield {
+  margin-left: auto;
+  color: #34d399;
+  font-size: 0.73rem;
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.25);
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+@media (max-width: 720px) {
+  .proj-ally-shield { margin-left: 0; }
+}

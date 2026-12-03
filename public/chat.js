@@ -569,6 +569,7 @@ function renderState() {
   renderChatMatrix(chatState.liveMatrix);
   renderDailyTasksModule(chatState.dailyTasks);
   renderDockAuxModules(chatState);
+  syncProjectAllianceBar();
   checkVoiceReplyCompletion(chatState.messages || [], chatState.jobs || []);
 
   const badge = document.getElementById('chat-bridge-badge');
@@ -860,6 +861,7 @@ function renderRosterControls(roster, leadAi) {
   }
   updateActiveWorkspaceBadge();
   syncRightDockToWorkspace();
+  syncProjectAllianceBar();
 
   const machEl = document.getElementById('mobile-machines');
   machEl.innerHTML = roster.map((r) => {
@@ -1218,6 +1220,7 @@ async function submitChatMessage(rawText, { fromVoice = false } = {}) {
   try { leadAi = JSON.parse(document.getElementById('sel-lead-ai').value); } catch {}
   let proj = { hostNodeId: '', projectId: '' };
   try { proj = JSON.parse(document.getElementById('sel-project').value || '{}'); } catch {}
+  const allyChoice = getCurrentProjectAllianceSelection();
 
   btn.disabled = true;
   chatInput.value = '';
@@ -1233,6 +1236,9 @@ async function submitChatMessage(rawText, { fromVoice = false } = {}) {
         hostNodeId: proj.hostNodeId || '',
         projectId: proj.projectId || '',
         conversationId: activeConversationId || '',
+        requestAlliance: allyChoice.enabled,
+        allianceScope: allyChoice.scope,
+        allianceGroupId: allyChoice.groupId,
         sender: fromVoice
           ? (isLocalClient ? '🎙️ Bạn (Giọng nói máy tính)' : '🎙️ Bạn (Giọng nói điện thoại)')
           : undefined
