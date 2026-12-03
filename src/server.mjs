@@ -121,7 +121,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.1.14';
+let APP_VERSION = '5.1.15';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -3899,6 +3899,161 @@ async function handleRequest(req, res) {
         return sendJson(res, remoteRes.status, data);
       }
 
+      // === TEST LOCAL AI MODEL LAB (Benchmark, Top-3 Quota + Lock/Unlock, P2P Transfer, Search/Pull, Dynamic Rotation) ===
+      if (req.method === 'GET' && pathname === '/api/model-lab/overview') {
+        return sendJson(res, 200, await modelLab.getOverview());
+      }
+
+      if (req.method === 'GET' && pathname === '/api/model-lab/jobs') {
+        const nodes = await getLinkedNodes().catch(() => []);
+        return sendJson(res, 200, modelLab.getJobsStatus(nodes));
+      }
+
+      if (req.method === 'GET' && pathname === '/api/model-lab/search') {
+        const query = url.searchParams.get('q') || '';
+        const category = url.searchParams.get('category') || 'all';
+        const targetNodeId = url.searchParams.get('nodeId') || '';
+        return sendJson(res, 200, await modelLab.searchModels({ query, category, targetNodeId }));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/model-lab/settings') {
+        const body = await readJsonBody(req);
+        const settings = modelLab.updateSettings(body || {});
+        return sendJson(res, 200, { ok: true, settings });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/model-lab/lock') {
+        const body = await readJsonBody(req);
+        const targetNodeId = body.nodeId || body.targetNodeId || config.nodeId;
+        const locked = Boolean(body.locked);
+        const meta = modelLab.setModelLock(targetNodeId, body.model, locked, {
+          source: body.source || (locked ? 'user_request' : undefined)
+        });
+        let quotaResult = null;
+        if (!locked && body.enforceIfUnlocked) {
+          quotaResult = await modelLab.enforceQuotaOnNode({ nodeId: targetNodeId, dryRun: false }).catch(() => null);
+          if (quotaResult?.deleted?.length) await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, 200, { ok: true, meta, quotaResult });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/model-lab/delete') {
+        const body = await readJsonBody(req);
+        try {
+          const out = await modelLab.deleteModelOnNode({
+            nodeId: body.nodeId || body.targetNodeId || config.nodeId,
+            model: body.model,
+            forceBypassLock: false
+          });
+          await discovery.pollTrustedPeers().catch(() => {});
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, {
+            ok: false,
+            code: err.code || 'DELETE_FAILED',
+            error: err.message
+          });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/model-lab/enforce-quota') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const allNodes = Boolean(body.allNodes) || body.nodeId === null || body.nodeId === '';
+        const out = await modelLab.enforceQuotaOnNode({
+          nodeId: allNodes ? null : (body.nodeId || config.nodeId),
+          allNodes,
+          dryRun: Boolean(body.dryRun)
+        });
+        if (!body.dryRun && (out.removedCount || 0) > 0) {
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, 200, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/model-lab/benchmark') {
+        const body = await readJsonBody(req);
+        const out = await modelLab.startBenchmarkJob({
+          nodeId: body.nodeId || body.targetNodeId || '',
+          nodeIds: Array.isArray(body.nodeIds) ? body.nodeIds : null,
+          model: body.model || '',
+          targets: Array.isArray(body.targets) ? body.targets : null,
+          scope: body.scope || 'single',
+          profile: body.profile || '',
+          autoEnforceQuota: Boolean(body.autoEnforceQuota ?? body.autoPrune)
+        });
+        return sendJson(res, 200, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/model-lab/pull') {
+        const body = await readJsonBody(req);
+        const lockOnDownload =
+          body.lockOnDownload !== undefined
+            ? Boolean(body.lockOnDownload)
+            : body.lock !== undefined
+            ? Boolean(body.lock)
+            : body.autoLock !== undefined
+            ? Boolean(body.autoLock)
+            : true;
+        const out = await modelLab.pullModelOnDemand({
+          targetNodeId: body.targetNodeId || body.nodeId || config.nodeId,
+          model: body.model,
+          lockOnDownload,
+          autoBenchmark: Boolean(body.autoBenchmark ?? body.benchmarkAfter),
+          benchmarkProfile: body.benchmarkProfile || ''
+        });
+        return sendJson(res, 200, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/model-lab/transfer') {
+        const body = await readJsonBody(req);
+        const out = await modelLab.startTransferJob({
+          sourceNodeId: body.sourceNodeId || config.nodeId,
+          targetNodeId: body.targetNodeId,
+          model: body.model,
+          targetModelName: body.targetModelName || '',
+          lockOnTarget: Boolean(body.lockOnTarget),
+          autoBenchmark: Boolean(body.autoBenchmark),
+          autoEnforceQuota: Boolean(body.autoEnforceQuota ?? body.autoPrune),
+          benchmarkProfile: body.benchmarkProfile || ''
+        });
+        return sendJson(res, 200, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/model-lab/rotation/config') {
+        const body = await readJsonBody(req);
+        const rotation = modelLab.updateRotationConfig(body || {});
+        if (typeof body?.enabled === 'boolean') {
+          config.autoModelSwitch = body.enabled;
+          saveConfig(config);
+        }
+        return sendJson(res, 200, { ok: true, rotation });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/model-lab/rotation/recommend') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await modelLab.recommendRotation({
+          instruction: body.instruction || body.prompt || '',
+          category: body.category || body.taskType || '',
+          nodeId: body.nodeId || '',
+          mode: body.mode || '',
+          allowCrossNode: body.allowCrossNode
+        });
+        return sendJson(res, 200, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/model-lab/rotation/apply') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await modelLab.applyRotation({
+          instruction: body.instruction || body.prompt || '',
+          category: body.category || body.taskType || '',
+          nodeId: body.nodeId || body.targetNodeId || '',
+          model: body.model || '',
+          mode: body.mode || '',
+          allowCrossNode: body.allowCrossNode
+        });
+        return sendJson(res, 200, out);
+      }
+
       // === UNRESTRICTED INTER-AI COLLABORATION BUS (For Antigravity, Claude, OpenCode, NOD, Codex, Gemini!) ===
       if (req.method === 'GET' && pathname === '/api/ai-bus/roster') {
         const nodes = await getLinkedNodes();
@@ -4717,6 +4872,101 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, aiRole: config.aiRole });
       }
 
+      // === PEER-AUTHENTICATED MODEL LAB RPCs (Remote Benchmark, Delete & P2P Blob Streaming!) ===
+      if (req.method === 'POST' && pathname === '/api/peer-ai/model-lab/benchmark-local') {
+        const body = await readJsonBody(req);
+        const localProf = await getLocalProfile();
+        const record = await runLocalBenchmark({
+          ollamaUrl: config.ollamaUrl,
+          model: body.model,
+          profile: body.profile || 'quick',
+          nodeId: config.nodeId,
+          nodeName: config.nodeName,
+          gpuVramGb: localProf?.gpu?.vramGb || 0,
+          ramTotalGb: localProf?.ram?.totalGb || 0
+        });
+        return sendJson(res, 200, record);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/model-lab/delete-model') {
+        const body = await readJsonBody(req);
+        const out = await deleteOllamaModel(config.ollamaUrl, body.model);
+        return sendJson(res, 200, out);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/peer-ai/model-lab/inspect-model') {
+        const modelName = url.searchParams.get('model') || '';
+        const extraDirs = [path.resolve(ROOT_DIR, '..', 'OllamaModels')];
+        if (process.env.OLLAMA_MODELS) extraDirs.unshift(process.env.OLLAMA_MODELS);
+        const info = await inspectLocalOllamaModelBlobs(config.ollamaUrl, modelName, extraDirs);
+        // Never leak local filesystem paths over peer RPC — strip filePath before sending
+        const safeBlobs = (info.blobs || []).map(({ digest, fileName, mediaType, size }) => ({
+          digest,
+          fileName,
+          mediaType,
+          size
+        }));
+        return sendJson(res, 200, {
+          ok: true,
+          model: info.model,
+          blobs: safeBlobs,
+          totalBytes: info.totalBytes,
+          template: info.template,
+          system: info.system,
+          parameters: info.parameters,
+          license: info.license,
+          details: info.details,
+          capabilities: info.capabilities
+        });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/peer-ai/model-lab/export-blob') {
+        const digest = String(url.searchParams.get('digest') || '').trim().toLowerCase();
+        const extraDirs = [path.resolve(ROOT_DIR, '..', 'OllamaModels')];
+        if (process.env.OLLAMA_MODELS) extraDirs.unshift(process.env.OLLAMA_MODELS);
+        const blobPath = resolveLocalBlobPath(digest, extraDirs);
+        if (!blobPath || !fs.existsSync(blobPath)) {
+          return sendJson(res, 404, { ok: false, error: `Không tìm thấy blob ${digest}` });
+        }
+        const stat = fs.statSync(blobPath);
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(stat.size),
+          'Cache-Control': 'no-store'
+        });
+        const stream = fs.createReadStream(blobPath, { highWaterMark: 256 * 1024 });
+        stream.on('error', () => {
+          if (!res.writableEnded) res.end();
+        });
+        return stream.pipe(res);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/model-lab/blob-exists') {
+        const body = await readJsonBody(req);
+        const exists = await checkOllamaBlobExists(config.ollamaUrl, body.digest);
+        return sendJson(res, 200, { ok: true, digest: body.digest, exists });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/model-lab/receive-blob') {
+        const digest = String(url.searchParams.get('digest') || '').trim().toLowerCase();
+        const contentLength = Number(req.headers['content-length']) || 0;
+        const out = await pushStreamToOllamaBlob(config.ollamaUrl, digest, req, contentLength);
+        return sendJson(res, 200, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/model-lab/finalize-model') {
+        const body = await readJsonBody(req);
+        const out = await createOllamaModelFromBlobs(config.ollamaUrl, {
+          model: body.model,
+          files: body.files || {},
+          template: body.template || '',
+          system: body.system || '',
+          parameters: body.parameters || {},
+          license: body.license || ''
+        });
+        return sendJson(res, 200, out);
+      }
+
       if (req.method === 'GET' && pathname === '/api/swarm/project-tree') {
         const projectId = url.searchParams.get('projectId') || '';
         return sendJson(res, 200, getHostProjectTree(config, projectId));
@@ -4814,8 +5064,10 @@ async function handleRequest(req, res) {
           };
           html = html
             .replace(/href="\/style\.css(?:\?[^"]*)?"/g, `href="/style.css?v=${verOf('style.css')}"`)
+            .replace(/href="\/model-lab\.css(?:\?[^"]*)?"/g, `href="/model-lab.css?v=${verOf('model-lab.css')}"`)
             .replace(/src="\/qr\.js(?:\?[^"]*)?"/g, `src="/qr.js?v=${verOf('qr.js')}"`)
             .replace(/src="\/app\.js(?:\?[^"]*)?"/g, `src="/app.js?v=${verOf('app.js')}"`)
+            .replace(/src="\/model-lab\.js(?:\?[^"]*)?"/g, `src="/model-lab.js?v=${verOf('model-lab.js')}"`)
             .replace(/href="\/chat\.css(?:\?[^"]*)?"/g, `href="/chat.css?v=${verOf('chat.css')}"`)
             .replace(/src="\/chat\.js(?:\?[^"]*)?"/g, `src="/chat.js?v=${verOf('chat.js')}"`);
           res.writeHead(200, headers);
