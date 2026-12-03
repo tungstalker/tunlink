@@ -1028,3 +1028,54 @@ describe('6. Global Default Alliance Settings (ON/OFF + Designated Group Inherit
     assert.equal(owner.getProjectAlliancePolicy('def-owner:custom-1').inheritedFromDefault, true);
   });
 });
+
+describe('7. Bilingual Vietnamese / English i18n Engine (public/i18n.js)', () => {
+  it('translates core Dashboard, Swarm Alliance, Private Groups & dynamic Chat AI phrases cleanly between VI and EN', async () => {
+    const vm = await import('node:vm');
+    const code = fs.readFileSync(path.resolve('public/i18n.js'), 'utf8');
+    const storage = new Map();
+    const sandbox = {
+      window: {
+        location: { search: '?lang=en' },
+        requestAnimationFrame: (fn) => fn(),
+        dispatchEvent: () => {}
+      },
+      document: {
+        readyState: 'complete',
+        documentElement: { lang: 'vi', dataset: {} },
+        title: 'TunLink — Không gian Đa Máy & AI Swarm',
+        body: null,
+        addEventListener: () => {},
+        querySelectorAll: () => []
+      },
+      navigator: { language: 'vi-VN' },
+      localStorage: {
+        getItem: (k) => storage.get(k) || null,
+        setItem: (k, v) => storage.set(k, String(v))
+      },
+      URLSearchParams,
+      CustomEvent: class CustomEvent { constructor(name, opts) { this.name = name; this.detail = opts?.detail; } }
+    };
+    vm.runInNewContext(code, sandbox);
+
+    const i18n = sandbox.window.TunLinkI18n;
+    assert.ok(i18n, 'window.TunLinkI18n must be exposed');
+    assert.equal(i18n.getLang(), 'en');
+    assert.equal(i18n.translateString('Liên minh Swarm'), 'Swarm Alliance');
+    assert.equal(i18n.translateString('🚀 Tham gia Liên minh Swarm'), '🚀 Join Swarm Alliance');
+    assert.equal(i18n.translateString('🚪 Rời nhóm'), '🚪 Leave Group');
+    assert.equal(
+      i18n.translateString('Cho phép nhờ Liên minh hỗ trợ dự án "MyApp" (theo mặc định)'),
+      'Allow Alliance help for project "MyApp" (default)'
+    );
+    assert.equal(
+      i18n.translateString('👥 Nhóm chỉ định: DevTeam (0 Token • 3 online)'),
+      '👥 Designated Group: DevTeam (0 Tokens • 3 online)'
+    );
+
+    // Switching back to VI returns original Vietnamese verbatim
+    i18n.setLang('vi');
+    assert.equal(i18n.getLang(), 'vi');
+    assert.equal(i18n.translateString('Liên minh Swarm'), 'Liên minh Swarm');
+  });
+});
