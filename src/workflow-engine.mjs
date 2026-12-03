@@ -640,6 +640,7 @@ export class WorkflowEngine {
       updatedAt: new Date().toISOString()
     };
     const next = this.mergeProfile(cleanKey, mergedRaw, current);
+    next.isCustomOverride = cleanKey !== GLOBAL_WORKFLOW_KEY;
     if (!this.state.profiles) this.state.profiles = {};
     this.state.profiles[cleanKey] = next;
     this.persist();

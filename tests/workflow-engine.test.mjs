@@ -34,9 +34,10 @@ test('buildExecutionWaves respects dependencies, breaks cycles, enforces file lo
     maxParallelTotal: 4,
     maxParallelPerGpuNode: 1
   });
-  assert.equal(waves.length, 2);
+  assert.equal(waves.length, 3);
   assert.deepEqual(waves[0].subtaskIds, ['s1']);
-  assert.deepEqual(waves[1].subtaskIds.sort(), ['s2', 's3', 's4']);
+  assert.deepEqual(waves[1].subtaskIds.sort(), ['s2', 's3']);
+  assert.deepEqual(waves[2].subtaskIds, ['s4']);
 
   // 2. Cycle breaking never loops forever and processes every subtask once
   const cyclic = [
