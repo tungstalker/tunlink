@@ -164,7 +164,7 @@ import {
 } from './machine-setup.mjs';
 import { WorkflowEngine } from './workflow-engine.mjs';
 
-let APP_VERSION = '5.13.69';
+let APP_VERSION = '5.13.70';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
