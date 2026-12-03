@@ -2613,16 +2613,16 @@ document.getElementById('chk-clipboard-sync').addEventListener('change', async (
   }
 });
 
-document.getElementById('btn-sync-now').addEventListener('click', async () => {
+document.getElementById('btn-sync-now')?.addEventListener('click', async () => {
   const btn = document.getElementById('btn-sync-now');
-  btn.disabled = true;
+  if (btn) btn.disabled = true;
   try {
     await fetch('/api/mesh/sync', { method: 'POST' });
     lastDiscoveredFingerprint = '';
     await fetchMesh();
-    showToast('📡 Đã quét lại LAN và đồng bộ trạng thái các máy!');
+    showToast('🔄 Đã đồng bộ trạng thái các máy!');
   } finally {
-    btn.disabled = false;
+    if (btn) btn.disabled = false;
   }
 });
 
@@ -3600,7 +3600,7 @@ document.getElementById('swarm-form').addEventListener('submit', async (e) => {
 });
 
 // Copy NOD integration prompt
-document.getElementById('btn-copy-nod').addEventListener('click', () => {
+document.getElementById('btn-copy-nod')?.addEventListener('click', () => {
   const promptText = [
     'Hãy ghi nhớ TunLink v4.0 Inter-AI Collaboration Bus cục bộ tại http://127.0.0.1:48788 để tự do phối hợp với TẤT CẢ các máy AI (Local Ollama, Antigravity, Claude, OpenCode, Codex, Gemini):',
     '1) Xem danh sách toàn bộ máy AI, GPU, Model Ollama đang có & CLI đã cài: GET http://127.0.0.1:48788/api/ai-bus/roster',
@@ -3828,17 +3828,18 @@ function renderDownloadModalBody(osKey) {
   if (activeDownloadOs === 'win32') {
     const cmd = 'git clone https://github.com/tungstalker/tunlink.git "$HOME\\TunLink"; cd "$HOME\\TunLink"; .\\Install-TunLink.bat';
     body.innerHTML = `
-      <p class="muted small-text" style="margin:0;">🪟 <strong>Windows (10 / 11 / Server):</strong> Tải file cài 1-Click hoặc ZIP từ GitHub, sau đó chạy <code>Install-TunLink.bat</code> để tự cài Node.js, mở Firewall &amp; chạy TunLink.</p>
+      <p class="muted small-text" style="margin:0;">🪟 <strong>Windows (10 / 11 / Server):</strong> Tải bộ cài đặt <code>TunLink-Setup.exe</code> chuẩn Windows (không cần file .bat) để tự cài Node.js, phần mềm hỗ trợ, mở Firewall &amp; chạy TunLink ngay ở khay hệ thống.</p>
       <div class="btn-group" style="flex-wrap:wrap;">
-        <a href="/download/Install-TunLink.bat" download="Install-TunLink.bat" class="btn btn-primary btn-xs" onclick="showToast('⬇️ Đang tải Install-TunLink.bat... (nếu trình duyệt hỏi Keep/Giữ lại hãy chọn Giữ lại)')">⬇️ Tải Install-TunLink.bat (1-Click)</a>
-        <a href="/download/Uninstall-TunLink.bat" download="Uninstall-TunLink.bat" class="btn btn-ghost btn-xs" onclick="showToast('⬇️ Đang tải Uninstall-TunLink.bat...')">🗑️ Tải Uninstall-TunLink.bat</a>
+        <a href="/download/TunLink-Setup.exe" download="TunLink-Setup.exe" class="btn btn-primary btn-xs" onclick="showToast('⬇️ Đang tải TunLink-Setup.exe...')">⬇️ Tải TunLink-Setup.exe (Chuẩn Windows)</a>
+        <a href="/download/TunLink-Uninstall.exe" download="TunLink-Uninstall.exe" class="btn btn-ghost btn-xs">🗑️ Gỡ cài đặt (.exe)</a>
+        <a href="/download/Install-TunLink.bat" download="Install-TunLink.bat" class="btn btn-ghost btn-xs">📄 Install-TunLink.bat</a>
         <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">📦 Tải ZIP từ GitHub</a>
       </div>
       <div class="download-cmd-box">
         <code id="dl-modal-cmd">${escapeHtml(cmd)}</code>
         <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd').textContent, '📋 Đã copy lệnh PowerShell cho Windows!')">📋 Copy</button>
       </div>
-      <div class="muted small-text">Hướng dẫn: Giải nén (hoặc chạy <code>Install-TunLink.bat</code>) → nhấp đúp <strong>Install-TunLink.bat</strong> → chọn Yes ở UAC → TunLink sẽ tự mở ở cổng <code>48788</code>.</div>`;
+      <div class="muted small-text">Hướng dẫn: Mở <strong>TunLink-Setup.exe</strong> → chọn Yes ở UAC → bấm <strong>Cài đặt &amp; Khởi chạy ngay</strong> → TunLink tự mở ở cổng <code>48788</code>.</div>`;
   } else if (activeDownloadOs === 'linux') {
     const cmd = `curl -fsSL ${origin}/download/install-ubuntu.sh | bash`;
     const gitCmd = 'git clone https://github.com/tungstalker/tunlink.git ~/TunLink && cd ~/TunLink && bash setup-ubuntu.sh';
@@ -3990,101 +3991,33 @@ function applySlotFocusToControls(node) {
 }
 
 window.selectMachineSlot = function (slotNum, pushHistory = true) {
-  activeSlotNum = slotNum ? Number(slotNum) : null;
-  try {
-    if (!activeSlotNum && pushHistory) {
-      sessionStorage.setItem('tunlink_manual_root', '1');
-    } else if (activeSlotNum) {
-      sessionStorage.removeItem('tunlink_manual_root');
-    }
-  } catch {}
-
-  if (pushHistory) {
-    const nextUrl = activeSlotNum ? `/${activeSlotNum}` : '/';
-    if (window.location.pathname !== nextUrl) {
-      history.pushState({ slot: activeSlotNum }, '', nextUrl);
-    }
-  }
-
+  // Quick machine switching is disabled: each machine operates its own dashboard;
+  // controlling another machine is done by clicking its card on the Home overview.
+  activeSlotNum = null;
   focusedSlotSettings = null;
-  lastStorageFp = '';
-  lastSecurityFp = '';
-  pairPasswordRevealed = false;
-
-  if (meshData?.nodes && activeSlotNum) {
-    const node = meshData.nodes.find((n) => n.slot === activeSlotNum);
-    if (node) {
-      applySlotFocusToControls(node);
-      if (window.innerWidth <= 820) {
-        switchWorkspaceTab('tab-control');
-      }
-      showToast(`🎯 Đã chọn Máy /${node.slot}: ${node.nodeName}`);
-      if (!node.isSelf) {
-        syncFocusedSlotSettings(true).then(() => renderAll());
-      } else {
-        renderAll();
-      }
-    }
-  } else if (meshData) {
-    renderAll();
+  if (pushHistory && window.location.pathname !== '/') {
+    try {
+      history.pushState({ slot: null }, '', '/');
+    } catch {}
   }
-  renderSlotBarAndBanner();
-  refreshLocalBrowserIdentityAndPin().catch(() => {});
+  if (slotNum && meshData?.nodes) {
+    const node = meshData.nodes.find((n) => n.slot === Number(slotNum));
+    if (node) {
+      switchWorkspaceTab('tab-control');
+      if (typeof window.openHomeMachineControl === 'function') {
+        window.openHomeMachineControl(node.nodeId);
+      }
+      return;
+    }
+  }
+  if (typeof window.closeHomeMachineControl === 'function') {
+    window.closeHomeMachineControl();
+  }
+  if (meshData) renderAll();
 };
 
 function renderSlotBarAndBanner() {
-  if (!meshData) return;
-  const nodes = meshData.nodes || [];
-  const bar = document.getElementById('slot-switcher-bar');
-  if (bar) {
-    const allBtn = `<button type="button" class="slot-pill ${!activeSlotNum ? 'active' : ''}" onclick="selectMachineSlot(null)">🌐 Toàn mạng (${nodes.length})</button>`;
-    const nodeBtns = nodes
-      .map((n) => {
-        const active = activeSlotNum === n.slot;
-        return `<button type="button" class="slot-pill ${active ? 'active' : ''}" onclick="selectMachineSlot(${n.slot})">
-          <span class="slot-num">/${n.slot || '?'}</span>
-          <span class="slot-dot ${n.online ? 'on' : ''}"></span>
-          <span>${escapeHtml(n.nodeName)}</span>
-        </button>`;
-      })
-      .join('');
-    bar.innerHTML = allBtn + nodeBtns;
-  }
-
-  const banner = document.getElementById('slot-focus-banner');
-  if (!banner) return;
-  if (!activeSlotNum) {
-    banner.classList.add('hidden');
-    return;
-  }
-  const focused = nodes.find((n) => n.slot === activeSlotNum);
-  if (!focused) {
-    banner.classList.remove('hidden');
-    banner.innerHTML = `
-      <div class="slot-focus-title">
-        <strong>⚠️ Chưa có máy nào ở đường dẫn /${activeSlotNum}</strong>
-        <span class="muted">Hãy chọn máy khác trên thanh trên hoặc gán số thứ tự trong tab 🔐 Bảo mật.</span>
-      </div>
-      <button type="button" class="btn btn-ghost btn-xs" onclick="selectMachineSlot(null)">← Xem tất cả máy</button>`;
-    return;
-  }
-
-  const directUrl = focused.slotUrl || `${window.location.origin}/${focused.slot}`;
-  banner.classList.remove('hidden');
-  banner.innerHTML = `
-    <div class="slot-focus-title">
-      <span class="slot-num">/${focused.slot}</span>
-      <strong>${escapeHtml(focused.nodeName)}</strong>
-      <span class="pill ${focused.online ? 'pill-idle' : 'pill-off'}">${focused.online ? '● Online' : 'Offline'}</span>
-      <span class="slot-focus-url">${escapeHtml(directUrl)}</span>
-    </div>
-    <div class="btn-group">
-      <button type="button" class="btn btn-xs btn-secondary" onclick="copyText('${escapeHtml(directUrl)}', 'Đã copy link /${focused.slot}!')">📋 Copy /${focused.slot}</button>
-      ${focused.online ? `<button type="button" class="btn btn-xs btn-primary" onclick="openRemoteDesktop('${escapeHtml(focused.nodeId)}', '${escapeHtml(focused.nodeName)}')">🖥️ Remote</button>` : `<button type="button" class="btn btn-xs btn-accent" onclick="wakePeer('${escapeHtml(focused.nodeId)}', '${escapeHtml(focused.nodeName)}', '${escapeHtml(focused.macAddress || '')}')">⚡ Bật máy</button>`}
-      ${focused.online ? `<button type="button" class="btn btn-xs btn-ghost" onclick="openExplorerFor('${escapeHtml(focused.nodeId)}')">🗂️ File</button>` : ''}
-      ${focused.online ? `<button type="button" class="btn btn-xs btn-ghost" onclick="openTerminalFor('${escapeHtml(focused.nodeId)}')">💻 Term</button>` : ''}
-      <button type="button" class="btn btn-xs btn-ghost" onclick="selectMachineSlot(null)">✖ Tất cả</button>
-    </div>`;
+  // Slot quick-switcher strip removed per clean header design
 }
 
 function renderWebPortalV5() {
@@ -6668,7 +6601,6 @@ const SIDE_MODULES_CATALOG = [
   { id: 'mod-quick-chat', icon: '💬', title: 'Chat nhanh giao việc AI', desc: 'Nhắn lệnh nhanh để giao việc ngay cho AI Swarm hoặc 1 máy cụ thể.' },
   { id: 'mod-worklog', icon: '📋', title: 'Log công việc & Báo cáo AI', desc: 'Nơi tập trung báo cáo cá nhân của mọi AI sau khi làm xong.' },
   { id: 'mod-pair-pass', icon: '🔐', title: 'Mã PIN & Quyền Điều khiển', desc: 'Mã PIN điều khiển, danh sách máy được phép điều khiển, QR điện thoại & cài đặt máy.' },
-  { id: 'mod-discovered', icon: '📡', title: 'Tìm & Kết nối máy mới', desc: 'Phát hiện máy chung LAN / Domain và kết nối bằng bàn phím số ảo.' },
   { id: 'mod-swarms', icon: '🐝', title: 'Swarm của tôi', desc: 'Danh sách Swarm đã tham gia, chuyển Swarm hoạt động, đổi tên hoặc rời Swarm.' },
   { id: 'mod-nodes', icon: '🖥️', title: 'Máy đã liên kết', desc: 'Danh sách các máy trong cụm và nút thao tác nhanh.' },
   { id: 'mod-remote', icon: '🌐', title: 'Domain cố định & Cloudflare', desc: 'Thiết lập tên miền truy cập từ xa và Quick Tunnel.' },
