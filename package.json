@@ -1,6 +1,6 @@
 {
   "name": "tunlink",
-  "version": "5.8.6",
+  "version": "5.8.7",
   "description": "TunLink v5 — Multi-Machine AI Swarm Orchestrator, Inter-AI Bus, Mobile Chat PWA (/chat) with Voice AI & Context Controls, Local Model Switcher, RDP/RustDesk/Tailscale & File Explorer",
   "type": "module",
   "main": "src/launcher.mjs",
