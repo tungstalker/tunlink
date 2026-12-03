@@ -125,7 +125,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.6.14';
+let APP_VERSION = '5.6.15';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -1281,6 +1281,49 @@ async function handleRequest(req, res) {
         platform: os.platform(),
         remoteReady: Boolean(tunnel.getActivePublicUrl())
       });
+    }
+
+    // =========================================================
+    // 1.05. PUBLIC INTERNET SWARM ALLIANCE P2P PROTOCOL (Ed25519 + Official Version Attestation)
+    // =========================================================
+    if (pathname.startsWith('/api/alliance/p2p/')) {
+      try {
+        if (req.method === 'GET' && pathname === '/api/alliance/p2p/info') {
+          const info = await swarmAlliance.handleP2pInfo();
+          return sendJson(res, 200, info);
+        }
+        if (req.method === 'POST' && pathname === '/api/alliance/p2p/handshake') {
+          const body = await readJsonBody(req);
+          const out = await swarmAlliance.handleP2pHandshake(body);
+          return sendJson(res, out.status || 200, out.body);
+        }
+        if (req.method === 'GET' && pathname === '/api/alliance/p2p/chain') {
+          const out = swarmAlliance.handleP2pGetChain();
+          return sendJson(res, out.status || 200, out.body);
+        }
+        if (req.method === 'POST' && pathname === '/api/alliance/p2p/chain/gossip') {
+          const body = await readJsonBody(req);
+          const out = await swarmAlliance.handleP2pChainGossip(body);
+          return sendJson(res, out.status || 200, out.body);
+        }
+        if (req.method === 'POST' && pathname === '/api/alliance/p2p/execute') {
+          const body = await readJsonBody(req);
+          const out = await swarmAlliance.handleP2pExecute(body);
+          return sendJson(res, out.status || 200, out.body);
+        }
+        if (req.method === 'POST' && pathname === '/api/alliance/p2p/settle') {
+          const body = await readJsonBody(req);
+          const out = await swarmAlliance.handleP2pSettle(body);
+          return sendJson(res, out.status || 200, out.body);
+        }
+        return sendJson(res, 404, { ok: false, error: `Alliance P2P endpoint không tồn tại: ${pathname}` });
+      } catch (err) {
+        return sendJson(res, err.statusCode || 400, {
+          ok: false,
+          code: err.code || 'ALLIANCE_P2P_ERROR',
+          error: err.message || 'Lỗi xử lý giao thức Liên minh Swarm.'
+        });
+      }
     }
 
     // Lightweight nodeId -> slot lookup so secondary machines opening Hub's "/" can immediately redirect to /2, /3...
@@ -2486,6 +2529,7 @@ async function handleRequest(req, res) {
       pathname.startsWith('/api/watchdog/') ||
       pathname.startsWith('/api/worklog/') ||
       pathname.startsWith('/api/model-lab/') ||
+      pathname.startsWith('/api/alliance/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
       const webCtx = getWebAuthContext(req, pathname);
@@ -4750,6 +4794,81 @@ async function handleRequest(req, res) {
         }
       }
 
+      // === SWARM ALLIANCE (Liên minh Swarm Toàn Cầu — Blockchain Token 10M + Give-to-Get + Paid CLI/API Cutoff) ===
+      if (pathname.startsWith('/api/alliance/')) {
+        try {
+          if (req.method === 'GET' && pathname === '/api/alliance/status') {
+            return sendJson(res, 200, await swarmAlliance.getDashboardStatus());
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/attestation/check') {
+            const attestation = await swarmAlliance.checkAttestation({ force: true });
+            return sendJson(res, 200, { ok: true, attestation });
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/join') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = await swarmAlliance.join({
+              publicUrl: body.publicUrl || '',
+              autoStartQuickTunnel: Boolean(body.autoStartQuickTunnel),
+              bootstrapSeeds: Array.isArray(body.bootstrapSeeds) ? body.bootstrapSeeds : null
+            });
+            return sendJson(res, out.ok ? 200 : 403, out);
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/leave') {
+            return sendJson(res, 200, await swarmAlliance.leave());
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/policy') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = await swarmAlliance.updatePolicy(body.policy || body);
+            return sendJson(res, 200, out);
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/peers/add') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = await swarmAlliance.addPeerByUrl(body.url || '');
+            return sendJson(res, out.ok ? 200 : 400, out);
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/peers/remove') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = swarmAlliance.removePeer({
+              walletAddress: body.walletAddress || '',
+              url: body.url || ''
+            });
+            return sendJson(res, 200, out);
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/peers/sync') {
+            return sendJson(res, 200, await swarmAlliance.syncPeersAndChain());
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/dispatch') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = await swarmAlliance.dispatchJob({
+              prompt: body.prompt || '',
+              systemPrompt: body.systemPrompt || '',
+              taskType: body.taskType || 'general',
+              preferredModel: body.preferredModel || '',
+              engineType: body.engineType || 'local-ai',
+              targetPeerAddress: body.targetPeerAddress || '',
+              mode: body.mode || 'auto',
+              maxTokenBudget: body.maxTokenBudget,
+              swarmPeersCount: body.swarmPeersCount
+            });
+            return sendJson(res, out.ok ? 200 : 400, out);
+          }
+          if (req.method === 'GET' && pathname === '/api/alliance/chain') {
+            const limit = Number(url.searchParams.get('limit') || 25);
+            return sendJson(res, 200, swarmAlliance.getChainExplorerData({ limit }));
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/chain/verify') {
+            return sendJson(res, 200, swarmAlliance.verifyBlockchainIntegrity());
+          }
+          return sendJson(res, 404, { ok: false, error: `Swarm Alliance endpoint không tồn tại: ${pathname}` });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, {
+            ok: false,
+            code: err.code || 'ALLIANCE_ERROR',
+            error: err.message || 'Lỗi xử lý Liên minh Swarm'
+          });
+        }
+      }
+
       // === UNRESTRICTED INTER-AI COLLABORATION BUS (For Antigravity, Claude, OpenCode, NOD, Codex, Gemini!) ===
       if (req.method === 'GET' && pathname === '/api/ai-bus/roster') {
         const nodes = await getLinkedNodes();
@@ -5951,6 +6070,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   cloudHub.startScheduler();
   chatBridge.start();
   dailyTasks.start();
+  swarmAlliance.startBackgroundSync();
   // Non-blocking startup Live Model Catalog scan (probes local + online peers once network settles)
   setTimeout(() => {
     modelCatalog.refreshAll({ includePeers: true, reason: 'startup' }).catch(() => {});
