@@ -4,6 +4,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { ensureControlAclConfig } from './control-acl.mjs';
+import { ensureSwarmState } from './swarm-membership.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -163,6 +164,14 @@ export function loadConfig() {
         parsed.nodeSlots = {};
         changed = true;
       }
+      if (typeof parsed.activeSwarmId !== 'string') {
+        parsed.activeSwarmId = '';
+        changed = true;
+      }
+      if (!parsed.swarms || typeof parsed.swarms !== 'object' || Array.isArray(parsed.swarms)) {
+        parsed.swarms = {};
+        changed = true;
+      }
       if (!parsed.logRetention || typeof parsed.logRetention !== 'object') {
         parsed.logRetention = { enabled: false, days: 14, lastCleanupAt: null };
         changed = true;
@@ -196,6 +205,7 @@ export function loadConfig() {
       }
 
       if (ensureControlAclConfig(parsed)) changed = true;
+      if (ensureSwarmState(parsed)) changed = true;
 
       if (process.env.TUNLINK_PORT) parsed.httpPort = HTTP_PORT;
       if (process.env.TUNLINK_DISCOVERY_PORT) parsed.discoveryPort = DISCOVERY_PORT;
@@ -248,6 +258,8 @@ export function loadConfig() {
     cfTunnelName: '',
     cfTunnelConfig: '',
     nodeSlots: {},
+    activeSwarmId: '',
+    swarms: {},
     logRetention: { enabled: false, days: 14, lastCleanupAt: null },
     sidebarModules: null,
     projects: [],
@@ -255,6 +267,7 @@ export function loadConfig() {
     blockedPeers: [],
     manualPeers: []
   };
+  ensureSwarmState(defaultConfig);
   ensureDataDir(defaultConfig);
   saveConfig(defaultConfig);
   return defaultConfig;

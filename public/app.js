@@ -12,6 +12,12 @@ let pendingAutoRedirectToast = '';
 let lastLoginSession = null;
 let loginLocalAgent = null;
 let activeDownloadOs = '';
+let swarmMembershipsFallback = null;
+let swarmFallbackAttempted = false;
+let showAllSwarmNodes = false;
+let editingSwarmId = '';
+let lastActiveSwarmIdForSelects = '';
+let lastSwarmsUiFp = '';
 
 function parseInitialSlotFromUrl() {
   const m = /^\/(\d+)(?:\/([a-z-]+))?/.exec(window.location.pathname || '');
@@ -353,6 +359,11 @@ async function fetchMesh() {
     }
     if (!res.ok) return;
     meshData = await res.json();
+    if (Array.isArray(meshData.swarms)) {
+      swarmMembershipsFallback = null;
+    } else if (!swarmFallbackAttempted) {
+      fetchSwarmMembershipsFallback();
+    }
     if (isRemoteSlotFocused()) {
       await syncFocusedSlotSettings(false);
     } else {
@@ -525,11 +536,15 @@ function renderDiscovered(discovered) {
 function renderAll() {
   if (!meshData) return;
   const nodes = meshData.nodes || [];
+  const visibleNodes = getVisibleMeshNodes(nodes);
   const discovered = meshData.discovered || [];
-  const onlineNodes = nodes.filter((n) => n.online);
+  const onlineNodes = visibleNodes.filter((n) => n.online);
+
+  // Multi-Swarm switcher, "Swarm của tôi" panel, filter toggles & job selectors
+  renderMultiSwarmUI();
 
   // Stats
-  document.getElementById('stat-nodes').textContent = `${onlineNodes.length}/${nodes.length}`;
+  document.getElementById('stat-nodes').textContent = `${onlineNodes.length}/${visibleNodes.length}`;
   document.getElementById('stat-discovered').textContent = String(discovered.length);
   const totalRam = onlineNodes.reduce((s, n) => s + (n.ram?.totalGb || 0), 0);
   const totalVram = onlineNodes.reduce((s, n) => s + (n.gpu?.vramGb || 0), 0);
@@ -716,7 +731,8 @@ function renderAll() {
 
   // Linked / Trusted Nodes list
   const nodesList = document.getElementById('nodes-list');
-  nodesList.innerHTML = nodes
+  const multiSwarmActive = hasMultiSwarmData();
+  nodesList.innerHTML = visibleNodes
     .map((n) => {
       const models = (n.ollama?.models || [])
         .map((m) => `<span class="tag tag-green">AI: ${escapeHtml(m.name)}</span>`)
@@ -737,6 +753,9 @@ function renderAll() {
       const lockTag = !n.isSelf && n.online && n.canControl === false
         ? `<span class="tag tag-lock">🔒 Chưa có quyền ĐK</span>`
         : '';
+      const isOtherSwarm = multiSwarmActive && !n.isSelf && n.inActiveSwarm === false;
+      const otherSwarmTag = isOtherSwarm ? `<span class="tag tag-other-swarm">Swarm khác</span>` : '';
+      const swarmBadges = renderNodeSwarmBadges(n);
       const statusPill = !n.online
         ? `<span class="pill pill-off">Offline</span>`
         : n.busy

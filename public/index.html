@@ -21,7 +21,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.11.31</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.11.32</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <button type="button" class="btn btn-ghost btn-xs" style="margin-left:auto;" data-lang-toggle data-no-i18n>🌐 VI → EN</button>
@@ -121,7 +121,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.11.31</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.11.32</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -2557,6 +2557,29 @@
               </details>
             </section>
 
+            <!-- MODULE 5.5: Multi-Swarm Memberships Manager -->
+            <section id="my-swarms-panel" class="card side-module card-swarms hidden" data-module-id="mod-swarms" data-module-title="Swarm của tôi" data-module-icon="🐝" draggable="true">
+              <div class="card-head side-mod-head">
+                <div class="side-mod-title-group">
+                  <span class="mod-drag-handle" title="Kéo lên/xuống để đổi thứ tự">⠿</span>
+                  <h2>🐝 Swarm của tôi</h2>
+                </div>
+                <div class="side-mod-controls">
+                  <span id="my-swarms-count-pill" class="pill pill-blue">1 Swarm</span>
+                  <button type="button" class="mod-icon-btn mod-move-up" title="Di chuyển lên">▲</button>
+                  <button type="button" class="mod-icon-btn mod-move-down" title="Di chuyển xuống">▼</button>
+                  <button type="button" class="mod-icon-btn mod-remove-btn" title="Gỡ module khỏi thanh phải">✕</button>
+                </div>
+              </div>
+              <p class="muted small-text" style="margin:0 0 8px;">
+                Mỗi Swarm được cách ly riêng (slot <code>/1 /2 /3</code> &amp; máy thành viên). Chuyển Swarm để đổi không gian làm việc ngay lập tức.
+              </p>
+              <div id="my-swarms-list" class="swarms-list"></div>
+              <div class="swarms-panel-foot mt-10">
+                <button type="button" id="btn-join-another-swarm" class="btn btn-accent btn-xs">+ Tham gia Swarm khác</button>
+              </div>
+            </section>
+
             <!-- MODULE 6: Linked / Trusted Machines -->
             <section class="card side-module" data-module-id="mod-nodes" data-module-title="Máy đã liên kết" data-module-icon="🖥️" draggable="true">
               <div class="card-head side-mod-head">
@@ -2570,6 +2593,10 @@
                   <button type="button" class="mod-icon-btn mod-remove-btn" title="Gỡ module khỏi thanh phải">✕</button>
                 </div>
               </div>
+              <label id="nodes-show-all-swarms-wrap" class="swarm-filter-toggle swarm-filter-toggle-sm hidden" title="Hiển thị thêm các máy thuộc các Swarm khác">
+                <input type="checkbox" id="chk-nodes-show-all-swarms" />
+                <span>Hiện máy của mọi Swarm</span>
+              </label>
               <div id="nodes-list" class="nodes-list"></div>
             </section>
 
@@ -3059,6 +3086,34 @@
         <button type="button" id="btn-download-reprobe" class="btn btn-accent btn-xs">🔄 Tôi đã cài &amp; mở TunLink — Kiểm tra lại</button>
         <button type="button" id="btn-download-modal-done" class="btn btn-ghost btn-xs">Đóng</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Join Another Swarm Modal (Multi-Swarm Membership) -->
+  <div id="join-swarm-modal" class="editor-modal hidden" style="z-index:2700;">
+    <div class="rdp-dialog join-swarm-dialog">
+      <div class="editor-head">
+        <div style="min-width:0;">
+          <strong>🤝 Tham gia Swarm khác</strong>
+          <div class="proj-path">Tham gia thêm Swarm mới mà vẫn giữ nguyên các Swarm hiện có (mỗi Swarm cách ly độc lập)</div>
+        </div>
+        <button type="button" id="btn-join-swarm-modal-close" class="btn btn-danger-xs">✖ Đóng</button>
+      </div>
+      <form id="join-swarm-modal-form" class="task-form mt-12">
+        <label class="full-width">
+          <span>Địa chỉ máy chủ Swarm (Hub Domain hoặc IP:48788)</span>
+          <input id="join-swarm-hub-url" type="text" placeholder="VD: https://swarm-b.yourdomain.com hoặc http://192.168.1.50:48788" autocomplete="off" required />
+        </label>
+        <label class="full-width mt-8">
+          <span>Mã mời (tuỳ chọn — bỏ trống để xin Chủ Swarm duyệt trực tiếp)</span>
+          <input id="join-swarm-invite" type="text" placeholder="Dán mã mời nếu Chủ Swarm đã cung cấp..." autocomplete="off" />
+        </label>
+        <div id="join-swarm-modal-error" class="login-error hidden mt-8"></div>
+        <div class="form-footer mt-12">
+          <button type="button" id="btn-join-swarm-modal-cancel" class="btn btn-ghost btn-xs">Hủy</button>
+          <button type="submit" id="btn-join-swarm-modal-submit" class="btn btn-accent btn-xs">🤝 Mở trang xác nhận gia nhập</button>
+        </div>
+      </form>
     </div>
   </div>
 
