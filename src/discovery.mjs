@@ -2,7 +2,8 @@ import dgram from 'node:dgram';
 import crypto from 'node:crypto';
 import { computeNonceProof, verifySecret } from './pairing.mjs';
 import { normalizeEndpointUrl, isPrivateLanUrl } from './config.mjs';
-import { adoptCanonicalNodeSlots } from './slots.mjs';
+import { adoptCanonicalNodeSlots, adoptSwarmNodeSlots } from './slots.mjs';
+import { ensureSwarmState } from './swarm-membership.mjs';
 
 export class MeshDiscovery {
   constructor(getConfig, getLocalBeacon, onConfigChanged, agentTunnel = null) {
@@ -212,6 +213,7 @@ export class MeshDiscovery {
             delete cfg.trustedPeers[peerId];
             this.trustedProfiles.delete(peerId);
             this.unpairedStrikes.delete(peerId);
+            ensureSwarmState(cfg);
             configDirty = true;
             synced = true;
           }
@@ -286,21 +288,35 @@ export class MeshDiscovery {
             configDirty = true;
           }
 
-          // Adopt canonical cluster /1 /2 /3 slot ordering from authoritative Hub (or newer manual assignment)
+          // Adopt canonical cluster /1 /2 /3 slot ordering ONLY per member Swarm from its Hub
           if (prof.nodeSlots && typeof prof.nodeSlots === 'object') {
-            const localIsAuthority = Boolean(
-              cfg.slotAuthority === true ||
-              cfg.tunnelMode === 'config' ||
-              cfg.tunnelMode === 'manual' ||
-              (cfg.publicUrl && !String(cfg.publicUrl).includes('.trycloudflare.com'))
-            );
             const peerIsAuthority = Boolean(prof.nodeSlotsAuthority);
             const peerUpdatedAt = Number(prof.nodeSlotsUpdatedAt || 0);
-            const localUpdatedAt = Number(cfg.nodeSlotsUpdatedAt || 0);
-            if ((peerIsAuthority && !localIsAuthority) || (peerUpdatedAt > 0 && peerUpdatedAt > localUpdatedAt)) {
-              const adopted = adoptCanonicalNodeSlots(cfg, prof.nodeSlots, peerUpdatedAt, null);
-              if (adopted.changed) {
-                configDirty = true;
+            const hasMultiSwarm = Boolean(cfg.swarms && typeof cfg.swarms === 'object' && Object.keys(cfg.swarms).length > 0);
+            if (hasMultiSwarm) {
+              for (const sw of Object.values(cfg.swarms)) {
+                if (!sw || sw.role !== 'member' || sw.hubNodeId !== peerId) continue;
+                const swUpdatedAt = Number(sw.nodeSlotsUpdatedAt || 0);
+                if (peerIsAuthority || (peerUpdatedAt > 0 && peerUpdatedAt > swUpdatedAt)) {
+                  const adopted = adoptSwarmNodeSlots(cfg, sw.swarmId, prof.nodeSlots, peerUpdatedAt, null);
+                  if (adopted.changed) {
+                    configDirty = true;
+                  }
+                }
+              }
+            } else {
+              const localIsAuthority = Boolean(
+                cfg.slotAuthority === true ||
+                cfg.tunnelMode === 'config' ||
+                cfg.tunnelMode === 'manual' ||
+                (cfg.publicUrl && !String(cfg.publicUrl).includes('.trycloudflare.com'))
+              );
+              const localUpdatedAt = Number(cfg.nodeSlotsUpdatedAt || 0);
+              if ((peerIsAuthority && !localIsAuthority) || (peerUpdatedAt > 0 && peerUpdatedAt > localUpdatedAt)) {
+                const adopted = adoptCanonicalNodeSlots(cfg, prof.nodeSlots, peerUpdatedAt, null);
+                if (adopted.changed) {
+                  configDirty = true;
+                }
               }
             }
           }
