@@ -1,5 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
+import { getActiveSwarmId, getSwarmMemberIds } from './swarm-membership.mjs';
 
 const ALLOWED_GATEWAY_PREFIXES = [
   '/api/health',
@@ -66,7 +67,11 @@ const ALLOWED_PORTAL_SLOT_PREFIXES = [
 ];
 
 export function isAllowedGatewayApiPath(apiPath) {
-  return ALLOWED_GATEWAY_PREFIXES.some((p) => apiPath === p || apiPath.startsWith(p));
+  const clean = String(apiPath || '');
+  if (clean === '/api/swarm/memberships' || clean.startsWith('/api/swarm/memberships/')) {
+    return false;
+  }
+  return ALLOWED_GATEWAY_PREFIXES.some((p) => clean === p || clean.startsWith(p));
 }
 
 export function isAllowedPortalSlotApiPath(apiPath) {
@@ -75,11 +80,37 @@ export function isAllowedPortalSlotApiPath(apiPath) {
   return ALLOWED_PORTAL_SLOT_PREFIXES.some((p) => clean.startsWith(p));
 }
 
+function hasMultiSwarmConfig(config) {
+  return Boolean(
+    config?.swarms &&
+    typeof config.swarms === 'object' &&
+    !Array.isArray(config.swarms) &&
+    Object.keys(config.swarms).length > 0
+  );
+}
+
+function getValidSlotNodeIds(config, swarmId = '') {
+  if (hasMultiSwarmConfig(config)) {
+    const targetSwarmId = String(swarmId || '').trim() || getActiveSwarmId(config);
+    return getSwarmMemberIds(config, targetSwarmId);
+  }
+  return new Set([config.nodeId, ...Object.keys(config.trustedPeers || {})]);
+}
+
+function mirrorSlotsToActiveSwarm(config) {
+  if (!hasMultiSwarmConfig(config)) return;
+  const activeId = getActiveSwarmId(config);
+  const sw = config.swarms?.[activeId];
+  if (!sw) return;
+  sw.nodeSlots = { ...(config.nodeSlots || {}) };
+  sw.nodeSlotsUpdatedAt = Number(config.nodeSlotsUpdatedAt) || 0;
+}
+
 export function syncNodeSlots(config, saveConfig) {
   if (!config.nodeSlots || typeof config.nodeSlots !== 'object' || Array.isArray(config.nodeSlots)) {
     config.nodeSlots = {};
   }
-  const validNodeIds = new Set([config.nodeId, ...Object.keys(config.trustedPeers || {})]);
+  const validNodeIds = getValidSlotNodeIds(config);
   let changed = false;
 
   // Remove stale or invalid slots
@@ -101,19 +132,21 @@ export function syncNodeSlots(config, saveConfig) {
   };
 
   // Ensure self Hub node has a slot (prefers /1!)
-  if (!seenNodes.has(config.nodeId)) {
+  if (validNodeIds.has(config.nodeId) && !seenNodes.has(config.nodeId)) {
     const slot = !config.nodeSlots['1'] ? '1' : nextFreeSlot();
     config.nodeSlots[slot] = config.nodeId;
     seenNodes.add(config.nodeId);
     changed = true;
   }
 
-  // Ensure every trusted peer has a deterministic slot (/2, /3, ...)
-  const peersSorted = Object.values(config.trustedPeers || {}).sort((a, b) => {
-    const ta = a.pairedAt ? Date.parse(a.pairedAt) : 0;
-    const tb = b.pairedAt ? Date.parse(b.pairedAt) : 0;
-    return ta - tb || String(a.nodeId).localeCompare(String(b.nodeId));
-  });
+  // Ensure every trusted peer in the active swarm has a deterministic slot (/2, /3, ...)
+  const peersSorted = Object.values(config.trustedPeers || {})
+    .filter((p) => p && validNodeIds.has(p.nodeId))
+    .sort((a, b) => {
+      const ta = a.pairedAt ? Date.parse(a.pairedAt) : 0;
+      const tb = b.pairedAt ? Date.parse(b.pairedAt) : 0;
+      return ta - tb || String(a.nodeId).localeCompare(String(b.nodeId));
+    });
 
   for (const peer of peersSorted) {
     if (!seenNodes.has(peer.nodeId)) {
@@ -123,6 +156,8 @@ export function syncNodeSlots(config, saveConfig) {
       changed = true;
     }
   }
+
+  mirrorSlotsToActiveSwarm(config);
 
   if (changed && typeof saveConfig === 'function') {
     saveConfig(config);
@@ -140,9 +175,9 @@ export function assignNodeSlot(config, saveConfig, { slot, nodeId }) {
   if (!Number.isInteger(num) || num < 1 || num > 99) {
     throw new Error('Số thứ tự máy phải là số nguyên từ 1 đến 99.');
   }
-  const validNodeIds = new Set([config.nodeId, ...Object.keys(config.trustedPeers || {})]);
+  const validNodeIds = getValidSlotNodeIds(config);
   if (!validNodeIds.has(nodeId)) {
-    throw new Error('Máy không tồn tại trong danh sách đã liên kết.');
+    throw new Error('Máy không tồn tại trong Swarm đang hoạt động.');
   }
 
   syncNodeSlots(config, null);
@@ -158,6 +193,7 @@ export function assignNodeSlot(config, saveConfig, { slot, nodeId }) {
       delete config.nodeSlots[oldSlotKey];
     }
   }
+  mirrorSlotsToActiveSwarm(config);
   if (typeof saveConfig === 'function') saveConfig(config);
   return syncNodeSlots(config, saveConfig);
 }
@@ -175,7 +211,7 @@ export function adoptCanonicalNodeSlots(config, incomingSlots, incomingUpdatedAt
   if (!incomingSlots || typeof incomingSlots !== 'object' || Array.isArray(incomingSlots)) {
     return { changed: false, ...syncNodeSlots(config, null) };
   }
-  const validNodeIds = new Set([config.nodeId, ...Object.keys(config.trustedPeers || {})]);
+  const validNodeIds = getValidSlotNodeIds(config);
   const nextSlots = {};
   const seenNodes = new Set();
 
@@ -204,10 +240,61 @@ export function adoptCanonicalNodeSlots(config, incomingSlots, incomingUpdatedAt
   if (nextUpdatedAt > prevUpdatedAt) {
     config.nodeSlotsUpdatedAt = nextUpdatedAt;
   }
+  mirrorSlotsToActiveSwarm(config);
   if (changed && typeof saveConfig === 'function') {
     saveConfig(config);
   }
   return { changed, ...synced };
+}
+
+export function adoptSwarmNodeSlots(config, swarmId, incomingSlots, incomingUpdatedAt = 0, saveConfig = null) {
+  if (!hasMultiSwarmConfig(config)) {
+    return adoptCanonicalNodeSlots(config, incomingSlots, incomingUpdatedAt, saveConfig);
+  }
+  const targetId = String(swarmId || '').trim();
+  const sw = config.swarms?.[targetId];
+  if (!sw || sw.role !== 'member' || !incomingSlots || typeof incomingSlots !== 'object' || Array.isArray(incomingSlots)) {
+    return { changed: false };
+  }
+
+  const validNodeIds = getSwarmMemberIds(config, targetId);
+  const nextSlots = {};
+  const seenNodes = new Set();
+
+  for (const [slotStr, nodeId] of Object.entries(incomingSlots)) {
+    const num = Number(slotStr);
+    if (!Number.isInteger(num) || num < 1 || num > 99) continue;
+    if (typeof nodeId !== 'string' || !validNodeIds.has(nodeId) || seenNodes.has(nodeId)) continue;
+    nextSlots[String(num)] = nodeId;
+    seenNodes.add(nodeId);
+  }
+
+  // Only adopt if incoming canonical map actually recognizes this node
+  if (!seenNodes.has(config.nodeId)) {
+    return { changed: false };
+  }
+
+  const prevJson = JSON.stringify(sw.nodeSlots || {});
+  const nextUpdatedAt = Number(incomingUpdatedAt) || 0;
+  const prevUpdatedAt = Number(sw.nodeSlotsUpdatedAt) || 0;
+  const afterJson = JSON.stringify(nextSlots);
+  const changed = prevJson !== afterJson || nextUpdatedAt > prevUpdatedAt;
+
+  sw.nodeSlots = nextSlots;
+  if (nextUpdatedAt > prevUpdatedAt) {
+    sw.nodeSlotsUpdatedAt = nextUpdatedAt;
+  }
+
+  if (getActiveSwarmId(config) === targetId) {
+    config.nodeSlots = { ...nextSlots };
+    config.nodeSlotsUpdatedAt = Number(sw.nodeSlotsUpdatedAt) || 0;
+    syncNodeSlots(config, null);
+  }
+
+  if (changed && typeof saveConfig === 'function') {
+    saveConfig(config);
+  }
+  return { changed, slotToNode: { ...sw.nodeSlots } };
 }
 
 function normalizeCleanIp(raw) {
