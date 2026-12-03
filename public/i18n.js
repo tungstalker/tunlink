@@ -301,7 +301,17 @@
     ['🚪 Rời Swarm', '🚪 Leave Swarm'],
     ['Swarm khác', 'Other Swarm'],
     ['🤝 Tham gia Swarm khác', '🤝 Join Another Swarm'],
-    ['🤝 Mở trang xác nhận gia nhập', '🤝 Open Join Confirmation Page']
+    ['🤝 Mở trang xác nhận gia nhập', '🤝 Open Join Confirmation Page'],
+    ['Workflow', 'Workflow'],
+    ['🔀 Workflow Điều Phối AI Swarm (DAG + Tối ưu Phần cứng)', '🔀 AI Swarm Workflow Orchestrator (DAG + Hardware Optimizer)'],
+    ['✨ Tự động tối ưu theo phần cứng', '✨ Auto-Optimize for Hardware'],
+    ['🚀 Chạy Workflow', '🚀 Run Workflow'],
+    ['📡 Theo dõi Workflow Đang chạy & Gần đây', '📡 Active & Recent Workflow Monitor'],
+    ['⚙️ Tùy chỉnh Workflow theo Dự án', '⚙️ Per-Project Workflow Customizer'],
+    ['💾 Lưu Workflow dự án', '💾 Save Project Workflow'],
+    ['↩️ Khôi phục mặc định', '↩️ Reset to Default'],
+    ['Workflow đang chạy', 'Running Workflows'],
+    ['⬇️ Tải TunLink-Setup.exe (Chuẩn Windows)', '⬇️ Download TunLink-Setup.exe (Windows Installer)']
   ]);
 
   // Pattern-based translations for dynamic / parameterized strings

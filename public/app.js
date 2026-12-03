@@ -9456,6 +9456,7 @@ window.openHomeMachineControl = function (nodeId) {
   refreshLocalBrowserIdentityAndPin().catch(() => {});
   loadTelemetry();
   loadMachineSetupPanel(nodeId);
+  if (typeof loadMachineReadiness === 'function') loadMachineReadiness(nodeId);
 };
 
 window.closeHomeMachineControl = function () {
@@ -9503,6 +9504,7 @@ document.getElementById('ctrl-target-node')?.addEventListener('change', (e) => {
     activeHomeDetailNodeId = e.target.value;
     updateHomeDetailHeader(activeHomeDetailNodeId);
     loadMachineSetupPanel(activeHomeDetailNodeId);
+    if (typeof loadMachineReadiness === 'function') loadMachineReadiness(activeHomeDetailNodeId);
   }
 });
 
@@ -10379,7 +10381,483 @@ function initMultiSwarmListeners() {
   });
 }
 
+// =========================================================
+// SWARM READINESS CHECK & HARDWARE-OPTIMIZED WORKFLOW TAB
+// =========================================================
+let wfOverviewData = null;
+let wfSelectedProjectKey = '__global__';
+let wfLastFetchedAt = 0;
+
+async function loadMachineReadiness(nodeId) {
+  const box = document.getElementById('machine-readiness-box');
+  if (!box) return;
+  box.classList.remove('hidden');
+  box.innerHTML = '<span class="muted small-text">🔍 Đang kiểm tra phần mềm sẵn sàng vào Swarm...</span>';
+  try {
+    const res = await fetch(`/api/machine/readiness?nodeId=${encodeURIComponent(nodeId || '')}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      box.innerHTML = `<span class="muted small-text">⚠️ Chưa kiểm tra được độ sẵn sàng Swarm: ${escapeHtml(data.error || 'Offline')}</span>`;
+      return;
+    }
+    const missing = (data.items || []).filter((i) => !i.installed);
+    const pillCls = data.ready ? 'pill-ok' : 'pill-busy';
+    const summaryText = data.ready
+      ? `✅ Đủ phần mềm bắt buộc vào Swarm (${data.recommendedInstalled}/${data.recommendedTotal} công cụ mở rộng)`
+      : `⚠️ Thiếu phần mềm bắt buộc (${data.missingRequired.join(', ')})`;
+
+    const itemsHtml = (data.items || [])
+      .map((item) => {
+        const icon = item.installed ? '✅' : (item.category === 'required' ? '❌' : '⬜');
+        const installBtn = !item.installed && item.recommendedInstallId
+          ? `<button type="button" class="btn btn-accent btn-xs" onclick="installSingleMachineSoftware('${escapeHtml(nodeId)}', '${escapeHtml(item.recommendedInstallId)}')">⬇️ Cài</button>`
+          : '';
+        return `<span class="readiness-chip ${item.installed ? 'is-ok' : 'is-miss'}" title="${escapeHtml(item.detail || '')}">${icon} ${escapeHtml(item.name)} ${installBtn}</span>`;
+      })
+      .join('');
+
+    box.innerHTML = `
+      <div class="readiness-head">
+        <span class="pill ${pillCls}">${escapeHtml(summaryText)}</span>
+      </div>
+      <div class="readiness-chips">${itemsHtml}</div>`;
+  } catch {
+    box.classList.add('hidden');
+  }
+}
+
+async function refreshWorkflowReadinessPill() {
+  const pill = document.getElementById('wf-readiness-pill');
+  if (!pill) return;
+  try {
+    const res = await fetch('/api/machine/readiness');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) return;
+    pill.className = `pill clickable-pill ${data.ready ? 'pill-ok' : 'pill-busy'}`;
+    pill.textContent = data.ready
+      ? `✅ Sẵn sàng Swarm (${data.recommendedInstalled}/${data.recommendedTotal})`
+      : `⚠️ Thiếu ${data.missingRequired.length} mục`;
+    pill.title = (data.items || []).map((i) => `${i.installed ? '✅' : '⬜'} ${i.name}: ${i.detail}`).join('\n');
+  } catch {}
+}
+
+async function loadWorkflowOverview(force = false) {
+  const now = Date.now();
+  if (!force && wfOverviewData && now - wfLastFetchedAt < 2500) return;
+  wfLastFetchedAt = now;
+  try {
+    const res = await fetch('/api/workflows/overview');
+    if (!res.ok) return;
+    wfOverviewData = await res.json();
+    renderWorkflowTab();
+    refreshWorkflowReadinessPill();
+  } catch {}
+}
+
+function getSelectedWorkflowProfile() {
+  if (!wfOverviewData) return null;
+  const profiles = wfOverviewData.profiles || {};
+  if (profiles[wfSelectedProjectKey]) return profiles[wfSelectedProjectKey];
+  const base = wfOverviewData.globalProfile || {};
+  return { ...base, projectKey: wfSelectedProjectKey, isCustomOverride: false };
+}
+
+function renderWorkflowTab() {
+  if (!wfOverviewData) return;
+
+  // 1. Hardware Recommendation Banner
+  const hwBanner = document.getElementById('wf-hw-banner');
+  const rec = wfOverviewData.hardwareRecommendation;
+  if (hwBanner && rec) {
+    hwBanner.innerHTML = `
+      <div class="wf-hw-stats">
+        <span class="tag tag-blue">🖥️ ${rec.onlineDesktopCount} PC Online</span>
+        <span class="tag tag-green">🎮 ${rec.gpuNodes} GPU (${rec.totalVramGb} GB VRAM)</span>
+        <span class="tag">🧠 ${rec.totalRamGb} GB RAM</span>
+        ${rec.hotNodes > 0 ? `<span class="tag tag-other-swarm">🌡️ ${rec.hotNodes} máy nóng ≥82°C</span>` : ''}
+      </div>
+      <div class="wf-hw-summary">${escapeHtml(rec.summary || '')}</div>`;
+  }
+
+  // 2. Project Selector
+  const projSel = document.getElementById('wf-project-select');
+  if (projSel) {
+    const projects = wfOverviewData.projects || [];
+    const options = [
+      `<option value="__global__">🌐 Mặc định toàn hệ thống (__global__)</option>`,
+      ...projects.map((p) => {
+        const badge = p.isCustomOverride ? ' ★ Riêng' : '';
+        return `<option value="${escapeHtml(p.projectKey)}">📁 ${escapeHtml(p.hostNodeName)} / ${escapeHtml(p.projectName)}${badge}</option>`;
+      })
+    ].join('');
+    if (projSel.innerHTML !== options) projSel.innerHTML = options;
+    if (wfSelectedProjectKey !== '__global__' && !projects.some((p) => p.projectKey === wfSelectedProjectKey)) {
+      wfSelectedProjectKey = '__global__';
+    }
+    projSel.value = wfSelectedProjectKey;
+  }
+
+  // 3. Active & Recent Jobs Monitor
+  renderWorkflowJobs();
+
+  // 4. Presets & Profile Editor
+  renderWorkflowEditor();
+}
+
+function renderWorkflowJobs() {
+  const listEl = document.getElementById('wf-jobs-list');
+  const activePill = document.getElementById('wf-active-pill');
+  if (!listEl || !wfOverviewData) return;
+
+  const jobs = wfOverviewData.recentJobs || [];
+  const activeCount = (wfOverviewData.activeJobs || []).length;
+  if (activePill) {
+    activePill.className = `pill ${activeCount > 0 ? 'pill-busy' : 'pill-idle'}`;
+    activePill.textContent = `${activeCount} đang chạy`;
+  }
+
+  if (jobs.length === 0) {
+    listEl.innerHTML = '<p class="muted">Chưa có Workflow nào. Nhắn yêu cầu trong Chat AI hoặc ô giao việc bên trên để theo dõi từng Wave.</p>';
+    return;
+  }
+
+  const activeSwarmNodes = (meshData?.nodes || []).filter((n) => n.online && n.platform !== 'android' && (n.isSelf || n.inActiveSwarm !== false));
+
+  listEl.innerHTML = jobs.slice(0, 8).map((job) => {
+    const wf = job.workflow || {};
+    const stages = Array.isArray(wf.stages) ? wf.stages : [];
+    const isRunning = ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(job.status);
+    const statusCls = job.status === 'done'
+      ? 'pill-ok'
+      : (job.status === 'error' || job.status === 'cancelled' ? 'pill-err' : 'pill-busy');
+
+    const stageTrack = stages.map((st) => {
+      const icon = st.status === 'done' ? '✅' : st.status === 'running' ? '⏳' : st.status === 'error' ? '❌' : st.status === 'cancelled' ? '⏹️' : st.status === 'skipped' ? '⏭️' : '○';
+      return `<span class="wf-stage-pill st-${escapeHtml(st.status || 'pending')}">${icon} ${escapeHtml(st.label)}${st.detail ? ` (${escapeHtml(st.detail)})` : ''}</span>`;
+    }).join('<span class="wf-stage-arrow">→</span>');
+
+    const subs = Array.isArray(job.subtasks) ? job.subtasks : [];
+    const waves = Array.isArray(wf.waves) && wf.waves.length > 0
+      ? wf.waves
+      : (subs.length > 0 ? [{ waveIndex: 1, subtaskIds: subs.map((s) => s.id), fileLocks: [] }] : []);
+
+    const subMap = new Map(subs.map((s) => [s.id, s]));
+    const wavesHtml = waves.map((w) => {
+      const waveSubs = (w.subtaskIds || []).map((id) => subMap.get(id)).filter(Boolean);
+      const subRows = waveSubs.map((s) => {
+        const sIcon = s.status === 'done' ? '✅' : s.status === 'running' ? '⏳' : s.status === 'error' ? '❌' : s.status === 'cancelled' ? '⏹️' : '🕒';
+        const hwInfo = s.hardwareReason ? `<span class="tag">${escapeHtml(s.hardwareReason)}</span>` : '';
+        const safeJobId = escapeHtml(job.id).replace(/'/g, "\\'");
+        const safeSubId = escapeHtml(s.id).replace(/'/g, "\\'");
+        const retryCtrl = (s.status === 'error' || s.status === 'cancelled')
+          ? `<div class="wf-sub-actions">
+              <select id="wf-retry-node-${escapeHtml(job.id)}-${escapeHtml(s.id)}" class="wf-mini-select">
+                <option value="">Giữ máy hiện tại (${escapeHtml(s.targetNodeName)})</option>
+                ${activeSwarmNodes.map((n) => `<option value="${escapeHtml(n.nodeId)}">${escapeHtml(n.nodeName)}</option>`).join('')}
+              </select>
+              <button type="button" class="btn btn-accent btn-xs" onclick="retryWorkflowSubtask('${safeJobId}', '${safeSubId}')">🔄 Thử lại</button>
+            </div>`
+          : '';
+        return `
+          <div class="wf-subtask-row st-${escapeHtml(s.status || 'pending')}">
+            <div class="wf-sub-top">
+              <strong>${sIcon} ${escapeHtml(s.title)}</strong>
+              <div class="wf-sub-tags">
+                <span class="tag tag-blue">🖥️ ${escapeHtml(s.targetNodeName || s.targetNodeId)}</span>
+                <span class="tag">${escapeHtml(s.model || s.engine)}</span>
+                ${hwInfo}
+              </div>
+            </div>
+            ${s.output ? `<div class="wf-sub-output">${escapeHtml(String(s.output).slice(0, 220))}</div>` : ''}
+            ${retryCtrl}
+          </div>`;
+      }).join('');
+
+      const locksLabel = (w.fileLocks || []).length > 0
+        ? `<span class="muted small-text">🔒 Khóa file: ${escapeHtml(w.fileLocks.slice(0, 3).join(', '))}</span>`
+        : '';
+      return `
+        <div class="wf-wave-box">
+          <div class="wf-wave-head">
+            <strong>Wave ${w.waveIndex} (${waveSubs.length} việc song song)</strong>
+            ${locksLabel}
+          </div>
+          ${subRows}
+        </div>`;
+    }).join('');
+
+    const safeJobId = escapeHtml(job.id).replace(/'/g, "\\'");
+    const cancelBtn = isRunning
+      ? `<button type="button" class="btn btn-danger-xs" onclick="cancelWorkflowJob('${safeJobId}')">⏹️ Dừng</button>`
+      : '';
+
+    return `
+      <div class="wf-job-card">
+        <div class="wf-job-head">
+          <div class="wf-job-title-wrap">
+            <strong>${escapeHtml(String(job.instruction || '').slice(0, 120))}</strong>
+            <div class="wf-job-meta">
+              <span class="tag tag-blue">${escapeHtml(wf.presetName || '⚡ Tối ưu phần cứng')}</span>
+              ${job.projectName ? `<span class="tag">📁 ${escapeHtml(job.projectName)}</span>` : ''}
+              <span class="tag">Lead: ${escapeHtml(job.leadAi?.nodeName || '')}</span>
+            </div>
+          </div>
+          <div class="btn-group">
+            <span class="pill ${statusCls}">${escapeHtml(job.status)}</span>
+            ${cancelBtn}
+          </div>
+        </div>
+        ${stageTrack ? `<div class="wf-stage-track">${stageTrack}</div>` : ''}
+        ${wavesHtml ? `<div class="wf-waves-stack">${wavesHtml}</div>` : ''}
+      </div>`;
+  }).join('');
+}
+
+function renderWorkflowEditor() {
+  if (!wfOverviewData) return;
+  const prof = getSelectedWorkflowProfile();
+  if (!prof) return;
+
+  const presetGrid = document.getElementById('wf-preset-grid');
+  if (presetGrid) {
+    presetGrid.innerHTML = (wfOverviewData.presets || []).map((p) => {
+      const isAct = prof.presetId === p.id;
+      const safePreset = escapeHtml(p.id).replace(/'/g, "\\'");
+      return `
+        <button type="button" class="wf-preset-card ${isAct ? 'is-active' : ''}" onclick="applyWorkflowPreset('${safePreset}')">
+          <strong>${escapeHtml(p.name)}</strong>
+          <span>${escapeHtml(p.description)}</span>
+        </button>`;
+    }).join('');
+  }
+
+  const hw = prof.hardwarePolicy || {};
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el && document.activeElement !== el) el.value = String(v ?? ''); };
+  const setChk = (id, v) => { const el = document.getElementById(id); if (el && document.activeElement !== el) el.checked = Boolean(v); };
+
+  setVal('wf-hw-mode', hw.mode || 'auto');
+  setVal('wf-max-parallel', hw.maxParallelTotal ?? 4);
+  setVal('wf-max-per-gpu', hw.maxParallelPerGpuNode ?? 1);
+  setVal('wf-min-vram', hw.minFreeVramGb ?? 1);
+  setVal('wf-thermal-c', hw.thermalThrottleTempC ?? 85);
+  setVal('wf-max-retries', prof.maxRetries ?? 1);
+  setVal('wf-verify-cmd', prof.verifyCommand || '');
+  setVal('wf-custom-instructions', prof.customInstructions || '');
+
+  setChk('wf-prefer-loaded', hw.preferLoadedModel !== false);
+  setChk('wf-cloud-fallback', hw.allowCloudFallback !== false);
+  setChk('wf-file-locking', prof.fileLocking !== false);
+  setChk('wf-auto-review', Boolean(prof.autoReviewStage));
+  setChk('wf-auto-verify', prof.autoVerify !== false);
+
+  const stagesEl = document.getElementById('wf-stages-list');
+  if (stagesEl) {
+    const activeNodes = (meshData?.nodes || []).filter((n) => n.platform !== 'android' && (n.isSelf || n.inActiveSwarm !== false));
+    stagesEl.innerHTML = (prof.stages || []).map((st) => {
+      const nodeOpts = [
+        `<option value="auto" ${st.preferredNodeId === 'auto' ? 'selected' : ''}>✨ Tự chọn theo phần cứng</option>`,
+        ...activeNodes.map((n) => `<option value="${escapeHtml(n.nodeId)}" ${st.preferredNodeId === n.nodeId ? 'selected' : ''}>${escapeHtml(n.nodeName)}</option>`)
+      ].join('');
+      const engines = [
+        ['auto', '✨ Tự động'],
+        ['local-ai', '🧠 Local AI (Ollama)'],
+        ['external-api', '☁️ External API'],
+        ['auto-rotate', '🔄 Xoay vòng CLI/API'],
+        ['agy', 'Antigravity CLI'],
+        ['claude', 'Claude CLI'],
+        ['codex', 'Codex CLI']
+      ];
+      const engOpts = engines.map(([val, lbl]) => `<option value="${val}" ${st.preferredEngine === val ? 'selected' : ''}>${lbl}</option>`).join('');
+      return `
+        <div class="wf-stage-row" data-wf-stage-id="${escapeHtml(st.id)}">
+          <label class="checkbox-inline">
+            <input type="checkbox" class="wf-stage-enabled" ${st.enabled ? 'checked' : ''} />
+            <strong>${escapeHtml(st.label)}</strong>
+          </label>
+          <select class="wf-stage-node">${nodeOpts}</select>
+          <select class="wf-stage-engine">${engOpts}</select>
+        </div>`;
+    }).join('');
+  }
+}
+
+window.applyWorkflowPreset = async function (presetId) {
+  const proj = (wfOverviewData?.projects || []).find((p) => p.projectKey === wfSelectedProjectKey);
+  try {
+    const res = await fetch('/api/workflows/profile/apply-preset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectKey: wfSelectedProjectKey,
+        presetId,
+        projectName: proj ? `${proj.hostNodeName} / ${proj.projectName}` : ''
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không áp dụng được preset.'}`);
+    showToast(
+      data.recommendation?.summary
+        ? `✨ ${data.recommendation.summary}`
+        : `✅ Đã áp dụng Workflow: ${data.profile?.name || presetId}`
+    );
+    await loadWorkflowOverview(true);
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.cancelWorkflowJob = async function (jobId) {
+  try {
+    const res = await fetch('/api/workflows/job/control', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'cancel', jobId })
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không dừng được Workflow.'}`);
+    showToast('⏹️ Đã dừng Workflow.');
+    await loadWorkflowOverview(true);
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.retryWorkflowSubtask = async function (jobId, subtaskId) {
+  const sel = document.getElementById(`wf-retry-node-${jobId}-${subtaskId}`);
+  const targetNodeId = sel ? sel.value : '';
+  try {
+    showToast('🔄 Đang chạy lại bước này...');
+    const res = await fetch('/api/workflows/job/control', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'retry-subtask', jobId, subtaskId, targetNodeId })
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không chạy lại được.'}`);
+    showToast('✅ Đã chạy lại bước thành công!');
+    await loadWorkflowOverview(true);
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+function initWorkflowTabListeners() {
+  document.getElementById('wf-btn-refresh')?.addEventListener('click', () => loadWorkflowOverview(true));
+  document.getElementById('wf-btn-auto-optimize')?.addEventListener('click', () => window.applyWorkflowPreset('auto-optimize'));
+  document.getElementById('wf-readiness-pill')?.addEventListener('click', () => {
+    refreshWorkflowReadinessPill();
+    if (meshData?.selfNodeId) {
+      switchWorkspaceTab('tab-control');
+      window.openHomeMachineControl?.(meshData.selfNodeId);
+    }
+  });
+
+  document.getElementById('wf-project-select')?.addEventListener('change', (e) => {
+    wfSelectedProjectKey = e.target.value || '__global__';
+    renderWorkflowEditor();
+  });
+
+  document.getElementById('wf-btn-save')?.addEventListener('click', async () => {
+    const stages = [];
+    document.querySelectorAll('#wf-stages-list .wf-stage-row[data-wf-stage-id]').forEach((row) => {
+      const id = row.dataset.wfStageId;
+      const base = (getSelectedWorkflowProfile()?.stages || []).find((s) => s.id === id) || {};
+      stages.push({
+        ...base,
+        id,
+        enabled: Boolean(row.querySelector('.wf-stage-enabled')?.checked),
+        preferredNodeId: row.querySelector('.wf-stage-node')?.value || 'auto',
+        preferredEngine: row.querySelector('.wf-stage-engine')?.value || 'auto'
+      });
+    });
+
+    const prof = {
+      hardwarePolicy: {
+        mode: document.getElementById('wf-hw-mode')?.value || 'auto',
+        maxParallelTotal: Number(document.getElementById('wf-max-parallel')?.value) || 4,
+        maxParallelPerGpuNode: Number(document.getElementById('wf-max-per-gpu')?.value) || 1,
+        minFreeVramGb: Number(document.getElementById('wf-min-vram')?.value) || 1,
+        thermalThrottleTempC: Number(document.getElementById('wf-thermal-c')?.value) || 85,
+        preferLoadedModel: Boolean(document.getElementById('wf-prefer-loaded')?.checked),
+        allowCloudFallback: Boolean(document.getElementById('wf-cloud-fallback')?.checked)
+      },
+      fileLocking: Boolean(document.getElementById('wf-file-locking')?.checked),
+      autoReviewStage: Boolean(document.getElementById('wf-auto-review')?.checked),
+      autoVerify: Boolean(document.getElementById('wf-auto-verify')?.checked),
+      verifyCommand: document.getElementById('wf-verify-cmd')?.value || '',
+      maxRetries: Number(document.getElementById('wf-max-retries')?.value) || 1,
+      customInstructions: document.getElementById('wf-custom-instructions')?.value || '',
+      stages
+    };
+
+    try {
+      const res = await fetch('/api/workflows/profile/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectKey: wfSelectedProjectKey, profile: prof })
+      });
+      const data = await res.json();
+      if (!res.ok) return showToast(`❌ ${data.error || 'Không lưu được Workflow.'}`);
+      showToast('💾 Đã lưu cấu hình Workflow!');
+      await loadWorkflowOverview(true);
+      fetchMesh();
+    } catch (err) {
+      showToast(`❌ ${err.message}`);
+    }
+  });
+
+  document.getElementById('wf-btn-reset')?.addEventListener('click', async () => {
+    try {
+      const res = await fetch('/api/workflows/profile/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectKey: wfSelectedProjectKey })
+      });
+      if (res.ok) {
+        showToast('↩️ Đã khôi phục Workflow mặc định.');
+        await loadWorkflowOverview(true);
+      }
+    } catch {}
+  });
+
+  document.getElementById('wf-quick-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const inp = document.getElementById('wf-quick-instruction');
+    const btn = document.getElementById('wf-quick-run-btn');
+    const text = String(inp?.value || '').trim();
+    if (!text) return showToast('⚠️ Vui lòng nhập yêu cầu công việc.');
+    const proj = (wfOverviewData?.projects || []).find((p) => p.projectKey === wfSelectedProjectKey);
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/chat/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text,
+          mode: 'swarm',
+          hostNodeId: proj?.hostNodeId || '',
+          projectId: proj?.projectId || '',
+          swarmId: getActiveSwarmIdUi() || '',
+          sender: 'Bạn (Workflow)'
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return showToast(`❌ ${data.error || 'Không chạy được Workflow.'}`);
+      if (inp) inp.value = '';
+      showToast('🚀 Đã khởi chạy Workflow!');
+      await loadWorkflowOverview(true);
+      fetchMesh();
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+
 // Initialize modular sidebar & enforce clean initial tab isolation (supports ?tab=... deep-links!)
+initWorkflowTabListeners();
 initMultiSwarmListeners();
 initModularRightSidebar();
 const urlTabParam = new URLSearchParams(window.location.search).get('tab');
