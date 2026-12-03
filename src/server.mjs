@@ -114,7 +114,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.1.1';
+let APP_VERSION = '5.1.2';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -580,7 +580,10 @@ const selfEvolve = new SelfEvolveManager({
   swarm,
   autoPush,
   cloudHub,
-  worklog
+  worklog,
+  onVersionBump: (nextVer) => {
+    if (nextVer) APP_VERSION = nextVer;
+  }
 });
 
 const watchdog = new MeshWatchdog({

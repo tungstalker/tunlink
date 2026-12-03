@@ -343,15 +343,17 @@ function ensurePublishPreCommitHook(publishRoot) {
 }
 
 export class AutoPushManager {
-  constructor({ getConfig, isBusy, repoDir = ROOT_DIR }) {
+  constructor({ getConfig, isBusy, repoDir = ROOT_DIR, onVersionBump = null }) {
     this.getConfig = getConfig;
     this.isBusy = isBusy;
+    this.onVersionBump = onVersionBump;
     this.sourceDir = path.resolve(repoDir);
     this.watchers = [];
     this.debounceTimer = null;
     this.sweepTimer = null;
     this.running = false;
     this.pendingRescan = false;
+    this.suppressWatchUntil = 0;
     this.state = {
       enabled: false,
       status: 'idle', // idle | pending | pushing | pushed | up-to-date | blocked-secret | needs-auth | error | disabled
@@ -428,6 +430,7 @@ export class AutoPushManager {
       try {
         const w = fs.watch(target.dir, { recursive: target.recursive }, (_evt, filename) => {
           if (!this.getConfig().autoPush) return;
+          if (Date.now() < this.suppressWatchUntil) return;
           const rel = filename ? path.relative(this.sourceDir, path.join(target.dir, String(filename))) : '';
           if (rel && WATCH_IGNORE_RE.test(rel)) return;
           if (rel && !checkPathAllowed(rel).allowed) return;
@@ -592,6 +595,25 @@ export class AutoPushManager {
 
       this.state.pendingFiles = safePathsToStage.length;
 
+      // STEP 2.5: Auto-bump patch version (e.g. 5.1.0 -> 5.1.1) whenever new updates are pushed without a manual version bump!
+      let releaseVersion = readDirAppVersion(this.sourceDir);
+      if (safePathsToStage.length > 0) {
+        const headVersion = await readGitHeadVersion(gitBin, publishDir);
+        if (compareSemver(releaseVersion, headVersion) <= 0) {
+          releaseVersion = bumpPatchSemver(maxSemver(releaseVersion, headVersion));
+          this.suppressWatchUntil = Date.now() + 4000;
+          const bumpedFiles = writeVersionToDir(this.sourceDir, releaseVersion);
+          writeVersionToDir(publishDir, releaseVersion);
+          for (const bf of bumpedFiles) {
+            if (!safePathsToStage.includes(bf) && checkPathAllowed(bf).allowed) {
+              safePathsToStage.push(bf);
+            }
+          }
+          try { this.onVersionBump?.(releaseVersion); } catch {}
+          console.log(`[TunLink Auto-Push] 🏷️ Tự tăng phiên bản lên v${releaseVersion} trước khi push GitHub.`);
+        }
+      }
+
       // STEP 3: Stage ONLY verified safe paths inside `TunLink-GitHub`
       if (safePathsToStage.length > 0) {
         await runGit(gitBin, ['reset', 'HEAD', '--quiet'], publishDir).catch(() => {});
@@ -625,7 +647,8 @@ export class AutoPushManager {
         if (allStaged.length > 0) {
           const preview = allStaged.slice(0, 3).join(', ');
           const extra = allStaged.length > 3 ? ` (+${allStaged.length - 3} files)` : '';
-          const msg = (customMessage && customMessage.trim()) || `chore(auto-sync): update ${preview}${extra}`;
+          const verTag = releaseVersion && releaseVersion !== '0.0.0' ? `v${releaseVersion}` : 'auto-sync';
+          const msg = (customMessage && customMessage.trim()) || `release(${verTag}): update ${preview}${extra}`;
           await runGit(gitBin, ['commit', '-m', msg], publishDir, 30000);
           this.state.lastMessage = msg;
         }
