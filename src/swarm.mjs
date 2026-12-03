@@ -19,6 +19,11 @@ import {
   runAndroidAutonomousTask
 } from './autonomous-router.mjs';
 import { getActiveSwarmId, isNodeInSwarm } from './swarm-membership.mjs';
+import {
+  buildDefaultWorkflowProfile,
+  scoreNodeForSubtask,
+  buildExecutionWaves
+} from './workflow-engine.mjs';
 
 const CHAT_PATH = path.join(DATA_DIR, 'chat.messages.json');
 const CONVERSATIONS_PATH = path.join(DATA_DIR, 'chat.conversations.json');
@@ -152,7 +157,7 @@ export async function verifyHostProject(config, projectId, verifyCommand = '') {
 }
 
 export class SwarmOrchestrator {
-  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null }) {
+  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null, workflowEngine = null }) {
     this.getConfig = getConfig;
     this.getLinkedNodes = getLinkedNodes;
     this.resolveTarget = resolveTarget;
@@ -169,11 +174,126 @@ export class SwarmOrchestrator {
     this.callMeshExternalApi = callMeshExternalApi;
     this.matrix = matrix;
     this.worklog = worklog;
+    this.workflowEngine = workflowEngine;
+    this.cancelledJobs = new Set();
     this.chatMessages = loadJsonArray(CHAT_PATH);
     this.conversations = loadJsonArray(CONVERSATIONS_PATH);
     this.jobs = loadJsonArray(JOBS_PATH);
     this.busMessages = loadJsonArray(BUS_PATH);
     this._ensureDefaultConversation();
+  }
+
+  _setWorkflowStage(job, stageId, status, detail = '') {
+    if (!job?.workflow?.stages) return;
+    const stage = job.workflow.stages.find((s) => s.id === stageId);
+    if (!stage) return;
+    stage.status = status;
+    if (detail) stage.detail = String(detail).slice(0, 160);
+    stage.updatedAt = new Date().toISOString();
+  }
+
+  cancelJob(jobId) {
+    const job = this.getJob(jobId);
+    if (!job) throw new Error('Không tìm thấy Workflow / Job.');
+    this.cancelledJobs.add(job.id);
+    if (job.workflow) job.workflow.cancelled = true;
+    for (const sub of job.subtasks || []) {
+      if (sub.status === 'pending' || sub.status === 'running') {
+        sub.status = 'cancelled';
+        sub.error = 'Đã dừng theo yêu cầu người dùng';
+      }
+    }
+    this._setWorkflowStage(job, 'execute', 'cancelled');
+    this._setWorkflowStage(job, 'done', 'cancelled');
+    job.status = 'cancelled';
+    job.finishedAt = new Date().toISOString();
+    job.finalSummary = job.finalSummary || '⏹️ Workflow đã được người dùng dừng.';
+    this.saveJobs();
+    this.updateChatByJobId(job.id, {
+      text: '⏹️ Workflow đã dừng theo yêu cầu.',
+      meta: { status: 'cancelled' }
+    });
+    return job;
+  }
+
+  async retrySubtask(jobId, subtaskId, { targetNodeId = '' } = {}) {
+    const job = this.getJob(jobId);
+    if (!job) throw new Error('Không tìm thấy Workflow / Job.');
+    const sub = (job.subtasks || []).find((s) => s.id === subtaskId);
+    if (!sub) throw new Error(`Không tìm thấy việc con "${subtaskId}".`);
+
+    const cfg = this.getConfig() || {};
+    const allNodes = await this.getLinkedNodes();
+    const targetSwarmId = job.swarmId || getActiveSwarmId(cfg);
+    const hasSwarms = Boolean(cfg.swarms && typeof cfg.swarms === 'object' && Object.keys(cfg.swarms).length > 0);
+    const nodes = hasSwarms ? allNodes.filter((n) => n && isNodeInSwarm(cfg, n.nodeId, targetSwarmId)) : allNodes;
+    const roster = buildAiRoster(nodes);
+
+    if (targetNodeId && targetNodeId !== sub.targetNodeId) {
+      const picked = roster.find((r) => r.nodeId === targetNodeId);
+      if (!picked) throw new Error('Máy được chọn không nằm trong Swarm của job này.');
+      sub.targetNodeId = picked.nodeId;
+      sub.targetNodeName = picked.nodeName;
+      if (sub.engine === 'local-ai' && picked.ollamaAvailable && picked.models.length > 0) {
+        sub.model = picked.activeModel || picked.models[0];
+      }
+    }
+
+    sub.status = 'running';
+    sub.error = null;
+    this.saveJobs();
+
+    let projectTree = [];
+    if (job.hostNodeId && job.projectId) {
+      try {
+        const treeInfo = await this.hostGetTree(job.hostNodeId, job.projectId);
+        projectTree = treeInfo.files || [];
+      } catch {}
+    }
+
+    const contextPaths = Array.from(new Set([...(sub.readFiles || []), ...(sub.targetFiles || [])]));
+    let filesContext = [];
+    if (job.hostNodeId && job.projectId && contextPaths.length > 0) {
+      try {
+        filesContext = await this.hostReadFiles(job.hostNodeId, job.projectId, contextPaths);
+      } catch {}
+    }
+
+    try {
+      const workerRes = await this.dispatchWorkerSubtask({
+        targetNodeId: sub.targetNodeId,
+        engine: sub.engine,
+        model: sub.model,
+        instruction: sub.instruction,
+        projectTree,
+        filesContext,
+        targetFiles: sub.targetFiles,
+        actions: sub.actions || null,
+        leadAi: job.leadAi
+      });
+      sub.output = workerRes.output || '(Hoàn tất)';
+      sub.durationMs = workerRes.durationMs || 0;
+      sub.status = workerRes.ok === false ? 'error' : 'done';
+      if (Array.isArray(workerRes.patches) && workerRes.patches.length > 0 && job.hostNodeId && job.projectId) {
+        sub.patchesCount = workerRes.patches.length;
+        sub.modifiedFiles = workerRes.patches.map((p) => p.path);
+        const applyRes = await this.hostApplyPatches(job.hostNodeId, job.projectId, workerRes.patches);
+        job.appliedFiles = Array.from(new Set([...(job.appliedFiles || []), ...(applyRes.applied || [])]));
+        if (applyRes.git) job.git = applyRes.git;
+      }
+      if (job.subtasks.every((s) => s.status === 'done')) {
+        job.status = 'done';
+        this._setWorkflowStage(job, 'done', 'done');
+      }
+      this.saveJobs();
+      return { ok: true, job, subtask: sub };
+    } catch (err) {
+      sub.status = 'error';
+      sub.error = err.message;
+      sub.output = `Lỗi: ${err.message}`;
+      this.saveJobs();
+      throw err;
+    }
   }
 
   setSwarmAlliance(swarmAlliance) {
@@ -784,7 +904,7 @@ export class SwarmOrchestrator {
   }
 
   // Main Entry: Start a Chat / Auto-Swarm Job (returns immediately with jobId, runs async with live updates!)
-  async submitChatRequest({ text, mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '' }) {
+  async submitChatRequest({ text, mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '', workflowOverride = null }) {
     const cleanText = String(text || '').trim();
     if (!cleanText) throw new Error('Vui lòng nhập nội dung yêu cầu.');
 
@@ -931,6 +1051,52 @@ export class SwarmOrchestrator {
     });
 
     const jobId = `swarm-${crypto.randomBytes(5).toString('hex')}`;
+    let resolvedHostId = hostNodeId || '';
+    let resolvedProjectId = projectId || '';
+    let resolvedProjectName = '';
+    let resolvedProjectPath = '';
+
+    // Locate project metadata if projectId given
+    if (projectId) {
+      for (const n of roster) {
+        const found = n.projects.find((p) => p.id === projectId || p.name === projectId);
+        if (found && (!hostNodeId || hostNodeId === n.nodeId)) {
+          resolvedHostId = n.nodeId;
+          resolvedProjectId = found.id;
+          resolvedProjectName = `${n.nodeName} / ${found.name}`;
+          resolvedProjectPath = found.path || '';
+          break;
+        }
+      }
+    }
+
+    const projectKey = (resolvedHostId && resolvedProjectId)
+      ? makeWorkspaceKey(resolvedHostId, resolvedProjectId)
+      : '__global__';
+    const baseWf = this.workflowEngine
+      ? this.workflowEngine.getProfile(projectKey)
+      : buildDefaultWorkflowProfile('hardware-optimal', projectKey, resolvedProjectName);
+    const wfMerged = workflowOverride && typeof workflowOverride === 'object'
+      ? {
+          ...baseWf,
+          ...workflowOverride,
+          hardwarePolicy: {
+            ...baseWf.hardwarePolicy,
+            ...(workflowOverride.hardwarePolicy || {})
+          }
+        }
+      : baseWf;
+
+    const wfStages = [
+      { id: 'intake', label: 'Tiếp nhận', status: 'done' },
+      { id: 'plan', label: 'Lập kế hoạch DAG', status: mode === 'direct' ? 'skipped' : 'pending' },
+      { id: 'execute', label: 'Thực thi các Wave', status: 'pending' },
+      ...(wfMerged.autoReviewStage ? [{ id: 'review', label: 'Review kiểm tra', status: 'pending' }] : []),
+      { id: 'sync', label: 'Đồng bộ file', status: 'pending' },
+      ...(wfMerged.autoVerify ? [{ id: 'verify', label: 'Xác minh (Verify)', status: 'pending' }] : []),
+      { id: 'done', label: 'Hoàn tất', status: 'pending' }
+    ];
+
     const job = {
       id: jobId,
       swarmId: targetSwarmId,
@@ -942,16 +1108,35 @@ export class SwarmOrchestrator {
       routingReason: finalRoutingReason,
       recommendedWorkerEngine: smart.recommendedWorkerEngine,
       intent: smart.intent,
-      hostNodeId: hostNodeId || '',
-      projectId: projectId || '',
-      projectName: '',
-      projectPath: '',
+      hostNodeId: resolvedHostId,
+      projectId: resolvedProjectId,
+      projectName: resolvedProjectName,
+      projectPath: resolvedProjectPath,
+      workflow: {
+        projectKey,
+        presetId: wfMerged.presetId || 'hardware-optimal',
+        presetName: wfMerged.name || '⚡ Tối ưu phần cứng tự động',
+        hardwarePolicy: wfMerged.hardwarePolicy,
+        stagesConfig: wfMerged.stages || [],
+        fileLocking: wfMerged.fileLocking !== false,
+        autoReviewStage: Boolean(wfMerged.autoReviewStage),
+        autoVerify: wfMerged.autoVerify !== false,
+        verifyCommand: wfMerged.verifyCommand || '',
+        maxRetries: Number(wfMerged.maxRetries ?? 1) || 0,
+        customInstructions: wfMerged.customInstructions || '',
+        stages: wfStages,
+        waves: [],
+        fileLocks: [],
+        retriesCount: 0,
+        cancelled: false
+      },
       allianceRequest: {
         requested: Boolean(requestAlliance),
         scope: String(allianceScope || ''),
         groupId: String(allianceGroupId || '')
       },
       allianceReport: null,
+      reviewSummary: '',
       status: mode === 'direct' ? 'running' : 'planning',
       planSummary: '',
       subtasks: [],
@@ -964,20 +1149,6 @@ export class SwarmOrchestrator {
       finishedAt: null
     };
 
-    // Locate project metadata if projectId given
-    if (projectId) {
-      for (const n of roster) {
-        const found = n.projects.find((p) => p.id === projectId || p.name === projectId);
-        if (found && (!hostNodeId || hostNodeId === n.nodeId)) {
-          job.hostNodeId = n.nodeId;
-          job.projectId = found.id;
-          job.projectName = `${n.nodeName} / ${found.name}`;
-          job.projectPath = found.path || '';
-          break;
-        }
-      }
-    }
-
     this.jobs.unshift(job);
     this.saveJobs();
 
@@ -987,16 +1158,18 @@ export class SwarmOrchestrator {
       sender: `🧠 ${chosenLead.nodeName} (${chosenLead.engine === 'local-ai' ? chosenLead.model : chosenLead.engine})`,
       text: mode === 'direct'
         ? `🧭 *${finalRoutingReason}*\n⏳ Đang suy nghĩ...`
-        : `🧭 **Tự điều phối:** ${finalRoutingReason}\n🧠 Đang phân tích yêu cầu và chọn thiết bị / AI / Agent phù hợp nhất...`,
+        : `🧭 **Tự điều phối (${job.workflow.presetName}):** ${finalRoutingReason}\n🧠 Đang phân tích yêu cầu và lập đồ thị công việc (DAG) tối ưu phần cứng...`,
       jobId,
-      meta: { status: job.status, routingReason: finalRoutingReason }
+      meta: { status: job.status, routingReason: finalRoutingReason, workflowPreset: job.workflow.presetName }
     });
 
     // Run asynchronously so Mobile & Web UI receive live streaming status updates!
-    this.executeJobAsync(job, roster).catch((err) => {
+    this.executeJobAsync(job, roster, nodes).catch((err) => {
+      if (this.cancelledJobs.has(job.id) || job.status === 'cancelled') return;
       job.status = 'error';
       job.error = err.message || 'Lỗi điều phối AI';
       job.finishedAt = new Date().toISOString();
+      this._setWorkflowStage(job, 'done', 'error', job.error);
       this.saveJobs();
       this.updateChatByJobId(jobId, {
         text: `❌ Lỗi: ${job.error}`,
@@ -1007,12 +1180,30 @@ export class SwarmOrchestrator {
     return { ok: true, userMsg, assistantMsg, job, conversation: activeConv };
   }
 
-  async executeJobAsync(job, roster) {
+  async executeJobAsync(job, roster, rawNodes = null) {
     const cfg = this.getConfig();
     const historyWindow = Math.max(2, Math.min(60, Number(cfg.chatContextMessages) || 16));
+    const wf = job.workflow || {
+      presetId: 'hardware-optimal',
+      presetName: '⚡ Tối ưu phần cứng tự động',
+      hardwarePolicy: { mode: 'auto', maxParallelTotal: 4, maxParallelPerGpuNode: 1, minFreeVramGb: 1.0, thermalThrottleTempC: 85, preferLoadedModel: true, allowCloudFallback: true },
+      stagesConfig: [],
+      fileLocking: true,
+      autoReviewStage: false,
+      autoVerify: true,
+      verifyCommand: '',
+      maxRetries: 1,
+      customInstructions: '',
+      stages: [],
+      waves: [],
+      fileLocks: [],
+      retriesCount: 0,
+      cancelled: false
+    };
 
     // 1. Direct Chat Mode (fast 1-on-1 reply from chosen AI — isolated to job.conversationId!)
     if (job.mode === 'direct') {
+      this._setWorkflowStage(job, 'execute', 'running');
       const workspaceKey = makeWorkspaceKey(job.hostNodeId, job.projectId);
       let allianceFallbackNote = '';
 
@@ -1067,6 +1258,9 @@ export class SwarmOrchestrator {
       job.status = 'done';
       job.finalSummary = finalReply;
       job.finishedAt = new Date().toISOString();
+      this._setWorkflowStage(job, 'execute', 'done');
+      this._setWorkflowStage(job, 'sync', 'skipped');
+      this._setWorkflowStage(job, 'done', 'done');
       this.saveJobs();
       this.updateChatByJobId(job.id, { text: finalReply, meta: { status: 'done' } });
       try { this.onJobFinished?.(job); } catch {}
@@ -1089,6 +1283,8 @@ export class SwarmOrchestrator {
     }
 
     // 2. AUTO SWARM ORCHESTRATION MODE
+    this._setWorkflowStage(job, 'plan', 'running', wf.presetName);
+    this.saveJobs();
     let projectTree = [];
     if (job.hostNodeId && job.projectId) {
       const treeFlow = this.matrix?.beginFlow({
@@ -1163,6 +1359,8 @@ export class SwarmOrchestrator {
       '    {',
       '      "id": "sub-1",',
       '      "title": "Tên việc con ngắn gọn",',
+      '      "role": "researcher | coder | reviewer | tester",',
+      '      "deps": [],',
       '      "targetNodeId": "đúng nodeId trong danh sách (PC hoặc Android)",',
       '      "engine": "local-ai | external-api | auto-rotate | computer-control | android-agent | cloud-action | ecosystem:<id> | agy | claude | codex | gemini | opencode | openclaw | hermes | shell",',
       '      "model": "tên model Ollama nếu engine=local-ai",',
@@ -1174,7 +1372,7 @@ export class SwarmOrchestrator {
       '  ],',
       '  "verifyCommand": ""',
       '}',
-      'Lưu ý: Chỉ chọn nodeId & engine có sẵn. Nếu không cần actions có thể bỏ qua trường actions. Trả về DUY NHẤT JSON.'
+      'Lưu ý: Chỉ chọn nodeId & engine có sẵn. Dùng "deps": ["sub-1"] khi việc sau phụ thuộc kết quả việc trước; giữ targetFiles tách biệt giữa các việc chạy song song. Trả về DUY NHẤT JSON.'
     ].join('\n');
 
     const targetConvId = job.conversationId || DEFAULT_CONVERSATION_ID;
@@ -1215,9 +1413,17 @@ export class SwarmOrchestrator {
       }
     }
 
+    const wfStageHints = (wf.stagesConfig || [])
+      .filter((st) => st && st.enabled)
+      .map((st) => `- Stage "${st.id}" (${st.label}): node=${st.preferredNodeId || 'auto'}, engine=${st.preferredEngine || 'auto'}${st.preferredModel ? `, model=${st.preferredModel}` : ''}`)
+      .join('\n');
+
     const plannerUser = [
       `Yêu cầu của người dùng:\n${job.instruction}`,
       recentTurns.length > 0 ? `\nNgữ cảnh hội thoại gần nhất (${recentTurns.length} tin):\n${recentTurns.join('\n')}` : '',
+      `\nWorkflow áp dụng: ${wf.presetName} (mode=${wf.hardwarePolicy?.mode || 'auto'}, maxParallel=${wf.hardwarePolicy?.maxParallelTotal || 4}, maxPerGpu=${wf.hardwarePolicy?.maxParallelPerGpuNode || 1}, fileLocking=${wf.fileLocking !== false})`,
+      wfStageHints ? `Cấu hình các bước Workflow của dự án:\n${wfStageHints}` : '',
+      wf.customInstructions ? `Chỉ dẫn riêng của dự án:\n${wf.customInstructions}` : '',
       `\nChiến lược gợi ý tự động: ${job.routingReason || 'Tự động chọn'} (worker gợi ý: ${job.recommendedWorkerEngine || 'local-ai'})`,
       `\nDanh sách máy tính & điện thoại Android đang online:\n${rosterSummary}`,
       catalogHint ? `\n${catalogHint}` : '',
