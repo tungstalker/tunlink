@@ -126,7 +126,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.6.19';
+let APP_VERSION = '5.6.20';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -587,7 +587,7 @@ const swarmAlliance = new SwarmAllianceManager({
     if (targetNodeId && targetNodeId !== config.nodeId) {
       const resolved = findLinkedTarget(targetNodeId);
       if (resolved && !resolved.isSelf) {
-        const res = await peerFetch(resolved, '/api/ai/chat', {
+        const res = await peerFetch(resolved, '/api/ai/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(reqBody),
@@ -616,13 +616,20 @@ const swarmAlliance = new SwarmAllianceManager({
     };
   },
   runCliEngine: async ({ engine, prompt, model = '' }) => {
-    const res = await runCliAgent(engine, prompt, os.tmpdir(), 160000, { model });
-    return { output: res?.output || res?.stdout || '' };
+    // Runs in an empty sandbox temp dir (never inside user projects) — only reachable when owner explicitly unlocks paid CLIs
+    const sandboxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-alliance-'));
+    try {
+      const res = await runCliAgent({ engine, instruction: prompt, cwd: sandboxDir, timeoutMs: 160000, model });
+      return { output: res?.output || res?.stdout || '' };
+    } finally {
+      try { fs.rmSync(sandboxDir, { recursive: true, force: true }); } catch {}
+    }
   },
   getLiveTelemetry: () => getLiveTelemetry(),
   isLocalSwarmBusy: () => {
     const activeSwarm = (swarm.jobs || []).some((j) => j && ['planning', 'running', 'syncing', 'verifying'].includes(j.status));
-    const activeFlows = Number(matrix.getSnapshot?.()?.activeCount || 0) > 0;
+    let activeFlows = false;
+    try { activeFlows = Number(matrix.getSnapshot([], null)?.activeCount || 0) > 0; } catch {}
     return activeSwarm || activeFlows;
   }
 });
