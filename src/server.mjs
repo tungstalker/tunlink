@@ -162,7 +162,7 @@ import {
   configureAutoLogin
 } from './machine-setup.mjs';
 
-let APP_VERSION = '5.11.36';
+let APP_VERSION = '5.11.37';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -1370,8 +1370,10 @@ async function getLinkedNodes() {
   return [{ ...local, isSelf: true, online: true, paired: true, routeType: 'self', source: 'self' }, ...trusted];
 }
 
-async function findBestAiHub() {
-  const nodes = await getLinkedNodes();
+async function findBestAiHub(swarmId = '') {
+  const allNodes = await getLinkedNodes();
+  const targetSwarmId = String(swarmId || '').trim() || getActiveSwarmId(config);
+  const nodes = allNodes.filter((n) => isNodeInSwarm(config, n.nodeId, targetSwarmId));
   const candidates = nodes
     .filter((n) => n.online && n.ollama?.available && (n.ollama.models?.length || 0) > 0)
     .sort((a, b) => (b.aiScore || 0) - (a.aiScore || 0));
@@ -1983,6 +1985,7 @@ async function handleRequest(req, res) {
             httpPort = Number(u.port) || 48788;
           } catch {}
         }
+        const prevCrossSwarmIds = preservePeerSwarmIds(fromNodeId, ownSwarmId(config));
         config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== fromNodeId);
         config.trustedPeers[fromNodeId] = {
           nodeId: fromNodeId,
@@ -1993,8 +1996,11 @@ async function handleRequest(req, res) {
           remoteUrl: cleanRemote || crossingOut.targetRemoteUrl || '',
           platform: fromPlatform || 'unknown',
           sharedSecret,
-          pairedAt: new Date().toISOString()
+          pairedAt: new Date().toISOString(),
+          swarmIds: prevCrossSwarmIds
         };
+        tagPeerSwarm(config, fromNodeId, ownSwarmId(config));
+        ensureSwarmState(config);
         saveConfig(config);
         pairing.clearNodeRequests(fromNodeId);
         setTimeout(() => discovery.syncAll(), 1200);
@@ -2073,6 +2079,7 @@ async function handleRequest(req, res) {
         } catch {}
       }
 
+      const prevCompleteSwarmIds = preservePeerSwarmIds(fromNodeId, ownSwarmId(config));
       config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== fromNodeId);
       config.trustedPeers[fromNodeId] = {
         nodeId: fromNodeId,
@@ -2083,8 +2090,11 @@ async function handleRequest(req, res) {
         remoteUrl: cleanRemote,
         platform: fromPlatform || 'unknown',
         sharedSecret,
-        pairedAt: new Date().toISOString()
+        pairedAt: new Date().toISOString(),
+        swarmIds: prevCompleteSwarmIds
       };
+      tagPeerSwarm(config, fromNodeId, ownSwarmId(config));
+      ensureSwarmState(config);
       saveConfig(config);
       pairing.deleteOutgoing(reqId);
       setTimeout(() => discovery.syncAll(), 1200);
@@ -2155,6 +2165,7 @@ async function handleRequest(req, res) {
         } catch {}
       }
 
+      const prevFinSwarmIds = preservePeerSwarmIds(inc.fromNodeId, ownSwarmId(config));
       config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== inc.fromNodeId);
       config.trustedPeers[inc.fromNodeId] = {
         nodeId: inc.fromNodeId,
@@ -2165,8 +2176,11 @@ async function handleRequest(req, res) {
         remoteUrl: inc.fromRemoteUrl || '',
         platform: inc.fromPlatform,
         sharedSecret,
-        pairedAt: new Date().toISOString()
+        pairedAt: new Date().toISOString(),
+        swarmIds: prevFinSwarmIds
       };
+      tagPeerSwarm(config, inc.fromNodeId, ownSwarmId(config));
+      ensureSwarmState(config);
       saveConfig(config);
       pairing.deleteIncoming(reqId);
       setTimeout(() => discovery.syncAll(), 1200);
@@ -2222,6 +2236,7 @@ async function handleRequest(req, res) {
       const observedLanIp = lanIp || (!cameViaProxy && directRemoteIp && directRemoteIp !== '::1' ? directRemoteIp : '');
       const peerLanUrl = observedLanIp ? `http://${observedLanIp}:${Number(httpPort) || 48788}` : '';
 
+      const prevInviteSwarmIds = preservePeerSwarmIds(nodeId, ownSwarmId(config));
       config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== nodeId);
       config.trustedPeers[nodeId] = {
         nodeId,
@@ -2235,16 +2250,20 @@ async function handleRequest(req, res) {
         arch: String(arch || 'arm64'),
         capabilities: Array.isArray(capabilities) ? capabilities : [],
         sharedSecret,
-        pairedAt: new Date().toISOString()
+        pairedAt: new Date().toISOString(),
+        swarmIds: prevInviteSwarmIds
       };
+      tagPeerSwarm(config, nodeId, ownSwarmId(config));
+      ensureSwarmState(config);
       saveConfig(config);
       setTimeout(() => discovery.syncAll(), 800);
 
       const hubLanUrl = `http://${getPrimaryLanIp()}:${config.httpPort}`;
       const hubPublicUrl = tunnel.getActivePublicUrl();
       const hubMacInfo = syncSelfMacToConfig();
+      const ownId = ownSwarmId(config);
       const knownPeers = Object.values(config.trustedPeers || {})
-        .filter((p) => p.nodeId !== nodeId && p.macAddress)
+        .filter((p) => p.nodeId !== nodeId && p.macAddress && isNodeInSwarm(config, p.nodeId, ownId))
         .map((p) => ({
           nodeId: p.nodeId,
           nodeName: p.nodeName || p.nodeId,
