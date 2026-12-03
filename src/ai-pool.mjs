@@ -2516,16 +2516,16 @@ export class AiPoolManager {
       if (b2.length > 0) return pickFromBucket(b2, `node:${nid}:prov:${effectivePreferredProvider}`);
     }
 
-    // Tier 3: Dedicated tokens assigned to this worker (any provider)
-    if (nid) {
-      const b3 = candidates.filter(isDedicatedForWorker);
-      if (b3.length > 0) return pickFromBucket(b3, `node:${nid}:any`);
+    // Tier 3: Shared tokens matching preferredProvider (e.g. Worker prefers Kimi/Kiwi -> Kimi #1 -> Kimi #2 -> Kimi #3!)
+    if (effectivePreferredProvider) {
+      const b3 = candidates.filter((p) => isShared(p) && matchesPrefProvider(p));
+      if (b3.length > 0) return pickFromBucket(b3, `shared:prov:${effectivePreferredProvider}`);
     }
 
-    // Tier 4: Shared tokens matching preferredProvider (e.g. Kimi #1 -> Kimi #2 -> Kimi #3!)
-    if (effectivePreferredProvider) {
-      const b4 = candidates.filter((p) => isShared(p) && matchesPrefProvider(p));
-      if (b4.length > 0) return pickFromBucket(b4, `shared:prov:${effectivePreferredProvider}`);
+    // Tier 4: Dedicated tokens assigned to this worker (any provider)
+    if (nid) {
+      const b4 = candidates.filter(isDedicatedForWorker);
+      if (b4.length > 0) return pickFromBucket(b4, `node:${nid}:any`);
     }
 
     // Tier 5: Remaining shared tokens (failover across shared pool)
