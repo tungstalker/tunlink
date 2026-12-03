@@ -247,12 +247,14 @@ test('PairingManager manages Swarm Join outgoing/incoming lifecycle and clearNod
   }
 });
 
-test('slots.mjs permits new Control ACL & Swarm Join paths cleanly', () => {
+test('slots.mjs permits Control ACL grant/revoke/status and blocks remote PIN viewing/rotation', () => {
   assert.equal(isAllowedGatewayApiPath('/api/control-acl/unlock'), true);
+  assert.equal(isAllowedGatewayApiPath('/api/control-acl/relinquish'), true);
   assert.equal(isAllowedGatewayApiPath('/api/swarm/membership'), true);
   assert.equal(isAllowedGatewayApiPath('/api/swarm/join-request'), true);
   assert.equal(isAllowedPortalSlotApiPath('/api/control-acl'), true);
   assert.equal(isAllowedPortalSlotApiPath('/api/control-acl/grant'), true);
   assert.equal(isAllowedPortalSlotApiPath('/api/control-acl/revoke'), true);
-  assert.equal(isAllowedPortalSlotApiPath('/api/control-acl/pin'), true);
+  assert.equal(isAllowedPortalSlotApiPath('/api/control-acl/pin'), false);
+  assert.equal(isAllowedPortalSlotApiPath('/api/pair/regenerate'), false);
 });

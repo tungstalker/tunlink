@@ -21,7 +21,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.11.20</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.11.21</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <button type="button" class="btn btn-ghost btn-xs" style="margin-left:auto;" data-lang-toggle data-no-i18n>🌐 VI → EN</button>
@@ -121,7 +121,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.11.20</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.11.21</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -243,9 +243,17 @@
                 <div class="card-head home-detail-head">
                   <div class="home-detail-left">
                     <button type="button" id="btn-home-back" class="btn btn-ghost btn-xs">← Tất cả máy</button>
-                    <h2 id="home-detail-title">🎮 Điều khiển &amp; Remote</h2>
+                    <div class="home-detail-title-wrap">
+                      <h2 id="home-detail-title">🎮 Điều khiển &amp; Remote</h2>
+                      <div id="home-detail-default-name" class="home-detail-default-name hidden"></div>
+                    </div>
                     <span id="home-detail-status" class="pill pill-ok hidden">Online</span>
                     <button type="button" id="btn-rename-self-machine" class="btn btn-ghost btn-xs hidden" title="Đổi tên máy này">✏️ Đổi tên máy</button>
+                    <form id="home-rename-form" class="home-rename-form hidden">
+                      <input id="home-rename-input" type="text" maxlength="60" placeholder="Nhập tên máy mới..." required />
+                      <button type="submit" id="btn-home-rename-save" class="btn btn-primary btn-xs">💾 Lưu</button>
+                      <button type="button" id="btn-home-rename-cancel" class="btn btn-ghost btn-xs" title="Hủy">✖</button>
+                    </form>
                   </div>
                   <div class="btn-group">
                     <button type="button" id="btn-open-remote" class="btn btn-primary btn-xs">🖥️ Remote Web</button>

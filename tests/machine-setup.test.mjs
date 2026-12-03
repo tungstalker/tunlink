@@ -12,6 +12,7 @@ import {
   getAutoLoginStatus
 } from '../src/machine-setup.mjs';
 import { isAllowedGatewayApiPath, isAllowedPortalSlotApiPath } from '../src/slots.mjs';
+import { isVirtualLanInterface } from '../src/system.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -104,4 +105,13 @@ test('Install-TunLink.bat supports standalone fresh-PC bootstrap and Uninstall-T
   assert.doesNotMatch(installBat, /C:\\TunLink/);
   assert.match(installBat, /https:\/\/github\.com\/tungstalker\/tunlink\.git/);
   assert.match(installBat, /archive\/refs\/heads\/main\.zip/);
+});
+
+test('isVirtualLanInterface filters out Windows Hotspot 192.168.137.x & Wi-Fi Direct adapters', () => {
+  assert.equal(isVirtualLanInterface('Local Area Connection* 10', '192.168.137.1'), true);
+  assert.equal(isVirtualLanInterface('Microsoft Wi-Fi Direct Virtual Adapter', '192.168.137.42'), true);
+  assert.equal(isVirtualLanInterface('vEthernet (WSL)', '172.22.32.1'), true);
+  assert.equal(isVirtualLanInterface('Tailscale', '100.111.176.66'), true);
+  assert.equal(isVirtualLanInterface('Wi-Fi', '192.168.34.161'), false);
+  assert.equal(isVirtualLanInterface('Ethernet', '192.168.1.50'), false);
 });

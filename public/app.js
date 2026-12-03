@@ -608,10 +608,8 @@ function renderAll() {
     }
   }
 
-  // Control PIN (masked by default — click to reveal!) & Per-Machine Control ACL + inbox path (slot-scoped)
-  if (settingsSrc?.controlPin || settingsSrc?.pairPassword || !isRemoteSettings) {
-    renderPairPasswordDisplay();
-  }
+  // Control PIN (strictly local-only: NEVER shown on remote slots /2 /3 or external domains!)
+  renderPairPasswordDisplay();
   renderControlAclList();
   if (settingsSrc?.inboxDir) {
     document.getElementById('inbox-dir-display').textContent = settingsSrc.inboxDir;
@@ -6228,9 +6226,37 @@ function renderPairPasswordDisplay() {
   const codeEl = document.getElementById('pair-password-display');
   const hintEl = document.getElementById('pair-reveal-hint');
   const eyeBtn = document.getElementById('btn-toggle-pass-eye');
+  const copyBtn = document.getElementById('btn-copy-pass');
+  const regenBtn = document.getElementById('btn-regen-pass');
+  const revealBox = document.getElementById('btn-reveal-pass-box');
+  const customForm = document.getElementById('custom-pass-form');
   if (!codeEl) return;
+
+  const focused = getFocusedSlotNode();
+  const isRemoteSlot = Boolean(focused && !focused.isSelf);
   const src = getEffectiveSettingsSource();
-  const raw = String(src?.controlPin || src?.pairPassword || '');
+  const pinAllowed = !isRemoteSlot && src?.pinVisible !== false && meshData?.pinVisible !== false;
+  const raw = pinAllowed ? String(src?.controlPin || src?.pairPassword || '') : '';
+
+  if (!pinAllowed || !raw) {
+    pairPasswordRevealed = false;
+    codeEl.textContent = '🔒 Chỉ xem trực tiếp trên máy đó';
+    codeEl.className = 'pair-code-masked';
+    if (hintEl) hintEl.textContent = 'localhost only';
+    if (revealBox) revealBox.disabled = true;
+    if (eyeBtn) eyeBtn.classList.add('hidden');
+    if (copyBtn) copyBtn.classList.add('hidden');
+    if (regenBtn) regenBtn.classList.add('hidden');
+    if (customForm) customForm.classList.add('hidden');
+    return;
+  }
+
+  if (revealBox) revealBox.disabled = false;
+  if (eyeBtn) eyeBtn.classList.remove('hidden');
+  if (copyBtn) copyBtn.classList.remove('hidden');
+  if (regenBtn) regenBtn.classList.remove('hidden');
+  if (customForm) customForm.classList.remove('hidden');
+
   if (pairPasswordRevealed && raw) {
     codeEl.textContent = raw;
     codeEl.className = 'pair-code-visible';
@@ -6246,6 +6272,11 @@ function renderPairPasswordDisplay() {
 }
 
 function togglePairPasswordReveal() {
+  const focused = getFocusedSlotNode();
+  const src = getEffectiveSettingsSource();
+  if ((focused && !focused.isSelf) || src?.pinVisible === false || meshData?.pinVisible === false) {
+    return showToast('🔒 Mã PIN chỉ xem được trực tiếp trên chính máy đó (localhost).');
+  }
   pairPasswordRevealed = !pairPasswordRevealed;
   clearTimeout(pairRevealAutoHideTimer);
   if (pairPasswordRevealed) {
@@ -8808,6 +8839,7 @@ function renderHomeMachineTiles(nodes) {
     return {
       nodeId: n.nodeId,
       nodeName: n.nodeName || n.nodeId,
+      defaultName: n.defaultName || '',
       isSelf: Boolean(n.isSelf),
       online: Boolean(n.online),
       busy: Boolean(n.busy),
@@ -8921,6 +8953,7 @@ function renderHomeMachineTiles(nodes) {
             <span class="hmc-icon">${osIcon}</span>
             <div style="min-width:0;">
               <div class="hmc-name">${escapeHtml(m.nodeName)}</div>
+              ${m.defaultName && m.defaultName.toLowerCase() !== m.nodeName.toLowerCase() ? `<div class="hmc-default-name">${escapeHtml(m.defaultName)}</div>` : ''}
               <div class="hmc-sub">${m.isMobile ? 'Android Mobile' : escapeHtml(m.platform || 'Desktop')}</div>
             </div>
           </div>
@@ -8974,19 +9007,55 @@ function renderHomeMachineTiles(nodes) {
   }
 }
 
-async function renameCurrentMachine(node) {
+let isRenamingMachine = false;
+let renamingNodeId = '';
+
+function openInlineMachineRename(node) {
   if (!node) return;
-  const currentName = String(node.nodeName || '').trim();
-  const nextName = prompt(`Đổi tên hiển thị cho máy "${currentName}":`, currentName);
-  if (nextName === null) return;
-  const cleanName = nextName.trim();
-  if (!cleanName) {
-    return showToast('⚠️ Tên máy không được để trống.');
+  const form = document.getElementById('home-rename-form');
+  const input = document.getElementById('home-rename-input');
+  const renameBtn = document.getElementById('btn-rename-self-machine');
+  if (!form || !input) return;
+  isRenamingMachine = true;
+  renamingNodeId = node.nodeId;
+  input.value = String(node.nodeName || '').trim();
+  if (renameBtn) renameBtn.classList.add('hidden');
+  form.classList.remove('hidden');
+  input.focus();
+  input.select();
+}
+
+function closeInlineMachineRename() {
+  isRenamingMachine = false;
+  renamingNodeId = '';
+  const form = document.getElementById('home-rename-form');
+  if (form) form.classList.add('hidden');
+  if (activeHomeDetailNodeId) {
+    updateHomeDetailHeader(activeHomeDetailNodeId);
   }
-  if (cleanName.length > 60) {
-    return showToast('⚠️ Tên máy tối đa 60 ký tự.');
+}
+
+document.getElementById('btn-home-rename-cancel')?.addEventListener('click', () => {
+  closeInlineMachineRename();
+});
+
+document.getElementById('home-rename-input')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeInlineMachineRename();
   }
-  if (cleanName === currentName) return;
+});
+
+document.getElementById('home-rename-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const input = document.getElementById('home-rename-input');
+  const saveBtn = document.getElementById('btn-home-rename-save');
+  const cleanName = String(input?.value || '').trim();
+  if (!cleanName) return showToast('⚠️ Tên máy không được để trống.');
+  if (cleanName.length > 60) return showToast('⚠️ Tên máy tối đa 60 ký tự.');
+
+  const origText = saveBtn ? saveBtn.textContent : '';
+  if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '⏳...'; }
 
   try {
     const res = await slotApiFetch('/api/config', {
@@ -8995,18 +9064,28 @@ async function renameCurrentMachine(node) {
       body: JSON.stringify({ nodeName: cleanName })
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) return showToast(`❌ ${data.error || 'Không đổi được tên máy.'}`);
-    const inputNameEl = document.getElementById('input-node-name');
-    if (inputNameEl) inputNameEl.value = cleanName;
+    if (!res.ok) {
+      return showToast(`❌ ${data.error || 'Không đổi được tên máy.'}`);
+    }
+    const targetId = renamingNodeId || activeHomeDetailNodeId || getFocusedSlotNode()?.nodeId || meshData?.selfNodeId;
+    const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === targetId);
+    if (targetNode) targetNode.nodeName = cleanName;
+    const settingsInput = document.getElementById('input-node-name');
+    if (settingsInput) settingsInput.value = '';
     lastHomeGridFp = '';
     focusedSlotSettings = null;
+    isRenamingMachine = false;
+    renamingNodeId = '';
+    document.getElementById('home-rename-form')?.classList.add('hidden');
     await fetchMesh();
     if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
     showToast(`✅ Đã đổi tên máy thành "${cleanName}"!`);
   } catch (err) {
     showToast(`❌ ${err.message}`);
+  } finally {
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = origText; }
   }
-}
+});
 
 window.grantInboundControlQuick = async function (nodeId, nodeName = '') {
   try {
@@ -9088,8 +9167,10 @@ function updateHomeDetailHeader(nodeId) {
   const nodes = meshData?.nodes || [];
   const node = nodes.find((n) => n.nodeId === nodeId);
   const titleEl = document.getElementById('home-detail-title');
+  const defNameEl = document.getElementById('home-detail-default-name');
   const statusEl = document.getElementById('home-detail-status');
   const renameBtn = document.getElementById('btn-rename-self-machine');
+  const renameForm = document.getElementById('home-rename-form');
   const relBox = document.getElementById('control-acl-relation-box');
   const accessBanner = document.getElementById('control-access-banner');
   if (!node) return;
@@ -9097,6 +9178,11 @@ function updateHomeDetailHeader(nodeId) {
   const isMobile = node.platform === 'android' || node.deviceType === 'mobile';
   const osIcon = isMobile ? '📱' : (node.platform === 'linux' ? '🐧' : node.platform === 'darwin' ? '🍎' : '🪟');
   if (titleEl) titleEl.textContent = `${osIcon} ${node.nodeName}`;
+  if (defNameEl) {
+    const showDef = Boolean(node.defaultName && node.defaultName.toLowerCase() !== String(node.nodeName || '').toLowerCase());
+    defNameEl.textContent = showDef ? `Tên mặc định: ${node.defaultName}` : '';
+    defNameEl.classList.toggle('hidden', !showDef);
+  }
   if (statusEl) {
     statusEl.classList.remove('hidden', 'pill-ok', 'pill-busy', 'pill-off');
     if (!node.online) {
@@ -9114,9 +9200,16 @@ function updateHomeDetailHeader(nodeId) {
   // Show "✏️ Đổi tên máy" ONLY for the active current machine itself — NEVER for other machines!
   const activeOwnNodeId = getFocusedSlotNode()?.nodeId || meshData?.selfNodeId || '';
   const canRenameThisMachine = Boolean(node.nodeId === activeOwnNodeId);
+  if (!canRenameThisMachine && isRenamingMachine) {
+    isRenamingMachine = false;
+    renamingNodeId = '';
+  }
+  if (renameForm) {
+    renameForm.classList.toggle('hidden', !(canRenameThisMachine && isRenamingMachine));
+  }
   if (renameBtn) {
-    renameBtn.classList.toggle('hidden', !canRenameThisMachine);
-    renameBtn.onclick = canRenameThisMachine ? () => renameCurrentMachine(node) : null;
+    renameBtn.classList.toggle('hidden', !canRenameThisMachine || isRenamingMachine);
+    renameBtn.onclick = canRenameThisMachine ? () => openInlineMachineRename(node) : null;
   }
 
   // Keep legacy single-direction banner hidden because 2-way panel handles both directions cleanly
@@ -9193,10 +9286,16 @@ function updateHomeDetailHeader(nodeId) {
     return;
   }
 
-  // Viewing THIS machine itself: show its own Control PIN + 2-way status & instant no-PIN Grant/Revoke for every linked machine
+  // Viewing THIS machine itself: show its own Control PIN ONLY when direct localhost (never on /2 /3 or external domains!)
   const peers = nodes.filter((n) => !n.isSelf);
-  const pinCode = String(meshData?.controlPin || meshData?.pairPassword || '');
+  const focusedSlot = getFocusedSlotNode();
+  const isViewingRemoteSlot = Boolean(focusedSlot && !focusedSlot.isSelf);
+  const canShowPin = meshData?.pinVisible !== false && !isViewingRemoteSlot;
+  const pinCode = canShowPin ? String(meshData?.controlPin || meshData?.pairPassword || '') : '';
   const pinSafe = escapeHtml(pinCode).replace(/'/g, "\\'");
+  const pinHeaderHtml = pinCode
+    ? `<div class="btn-group"><span class="pill pill-blue">🔑 Mã PIN máy này: <code>${escapeHtml(pinCode)}</code></span><button type="button" class="btn btn-ghost btn-xs" onclick="copyText('${pinSafe}', '📋 Đã copy Mã PIN của máy này!')">📋 Copy PIN</button></div>`
+    : `<span class="pill pill-off">🔒 Mã PIN chỉ xem trực tiếp trên localhost máy này</span>`;
   const peerRows = peers.length === 0
     ? '<p class="muted small-text" style="margin:4px 0 0;">Chưa có máy nào khác trong cụm.</p>'
     : peers.map((p) => {
@@ -9229,7 +9328,7 @@ function updateHomeDetailHeader(nodeId) {
   relBox.innerHTML = `
     <div class="acl-rel-head">
       <strong>🔐 Quyền điều khiển 2 chiều trên ${selfNameEsc}</strong>
-      ${pinCode ? `<div class="btn-group"><span class="pill pill-blue">🔑 Mã PIN máy này: <code>${escapeHtml(pinCode)}</code></span><button type="button" class="btn btn-ghost btn-xs" onclick="copyText('${pinSafe}', '📋 Đã copy Mã PIN của máy này!')">📋 Copy PIN</button></div>` : ''}
+      ${pinHeaderHtml}
     </div>
     <div class="acl-rel-list">${peerRows}</div>`;
   relBox.classList.remove('hidden');
@@ -9251,6 +9350,9 @@ window.openHomeMachineControl = function (nodeId) {
 
 window.closeHomeMachineControl = function () {
   activeHomeDetailNodeId = '';
+  isRenamingMachine = false;
+  renamingNodeId = '';
+  document.getElementById('home-rename-form')?.classList.add('hidden');
   const overviewEl = document.getElementById('home-machines-overview');
   const detailEl = document.getElementById('home-machine-detail');
   if (detailEl) detailEl.classList.add('hidden');

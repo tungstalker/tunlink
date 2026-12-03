@@ -3722,6 +3722,36 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   gap: 6px;
   flex-wrap: wrap;
 }
+.hmc-default-name {
+  font-size: 0.72rem;
+  color: #64748b;
+  font-weight: 500;
+  margin-top: 1px;
+  overflow-wrap: anywhere;
+}
+.home-detail-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.home-detail-default-name {
+  font-size: 0.74rem;
+  color: #64748b;
+  font-weight: 500;
+}
+.home-rename-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+#home-rename-input {
+  width: 190px;
+  max-width: 55vw;
+  padding: 4px 8px;
+  font-size: 0.82rem;
+}
 @media (max-width: 560px) {
   .control-acl-row {
     flex-direction: column;
