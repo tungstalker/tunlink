@@ -54,6 +54,9 @@ async function fetchMesh() {
     if (!res.ok) return;
     meshData = await res.json();
     renderAll();
+    if (typeof window.onModelLabMeshUpdated === 'function') {
+      try { window.onModelLabMeshUpdated(meshData.nodes || [], meshData); } catch {}
+    }
   } catch {
     // ignore transient poll error
   }
@@ -1355,11 +1358,19 @@ function switchWorkspaceTab(tabId) {
   document.body.classList.add('mob-view-workspace');
   document.querySelectorAll('.mob-nav-btn').forEach((b) => {
     const view = b.dataset.mobView;
-    const matched = view === tabId || (view === 'tab-explorer' && (tabId === 'tab-terminal' || tabId === 'tab-bridge'));
+    const matched =
+      view === tabId ||
+      (view === 'tab-explorer' && (tabId === 'tab-terminal' || tabId === 'tab-bridge')) ||
+      (view === 'tab-ai' && tabId === 'tab-model-lab');
     b.classList.toggle('active', matched);
   });
   if (tabId === 'tab-explorer' && !explorerState.loaded) {
     loadExplorerDir('');
+  }
+  if (tabId === 'tab-model-lab' && typeof window.onModelLabTabShown === 'function') {
+    window.onModelLabTabShown();
+  } else if (tabId !== 'tab-model-lab' && typeof window.onModelLabTabHidden === 'function') {
+    window.onModelLabTabHidden();
   }
 }
 window.switchWorkspaceTab = switchWorkspaceTab;
@@ -2925,6 +2936,7 @@ function renderWebPortalV5() {
       if (sub === 'files' || sub === 'explorer') switchWorkspaceTab('tab-explorer');
       else if (sub === 'terminal' || sub === 'term') switchWorkspaceTab('tab-terminal');
       else if (sub === 'ai' || sub === 'swarm') switchWorkspaceTab('tab-ai');
+      else if (sub === 'models' || sub === 'bench' || sub === 'model-lab') switchWorkspaceTab('tab-model-lab');
       else if (sub === 'security') switchWorkspaceTab('tab-security');
     }
   }

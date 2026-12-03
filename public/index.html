@@ -20,7 +20,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.1.3</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.1.4</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
       </div>
@@ -89,7 +89,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.1.3</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.1.4</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -479,6 +479,320 @@
                 <p class="muted">Chưa có tác vụ nào được chạy.</p>
               </div>
             </details>
+          </div>
+
+          <!-- TAB 2.5: Test Local AI Model (Multi-Node Benchmark, Top-3 Quota + Lock/Unlock, P2P, Search/Pull & Rotation) -->
+          <div id="tab-model-lab" class="tab-pane hidden">
+            <!-- 1. Header & Cluster Summary Bar + Quota Policy Controls -->
+            <section id="mlab-header-card" class="card mlab-hero-card">
+              <div class="mlab-hero-top">
+                <div class="mlab-hero-title">
+                  <h2>🧪 Test Local AI Model • So sánh Hiệu quả Đa Máy &amp; Xoay Model</h2>
+                  <p class="mlab-hero-sub">
+                    Đo tốc độ <code>tok/s</code>, độ trễ <code>TTFT</code>, VRAM &amp; chất lượng trả lời giữa các máy trong cụm; tự động giữ <strong>Top 3</strong> model hiệu quả nhất (bảo vệ tuyệt đối model đã <strong>🔒 Khóa</strong>), chia sẻ P2P LAN không cần tải lại và tự xoay model theo từng tình huống công việc.
+                  </p>
+                </div>
+                <div class="btn-group">
+                  <button type="button" id="mlab-btn-refresh" class="btn btn-secondary btn-xs">🔄 Làm mới</button>
+                </div>
+              </div>
+
+              <div class="mlab-subnav">
+                <button type="button" class="mlab-jump-pill" data-mlab-jump="mlab-nodes-section">🖥️ Máy &amp; Top 3 / Khóa</button>
+                <button type="button" class="mlab-jump-pill" data-mlab-jump="mlab-comparison-section">📊 So sánh Đa Máy</button>
+                <button type="button" class="mlab-jump-pill" data-mlab-jump="mlab-transfer-section">📡 Gửi Model P2P</button>
+                <button type="button" class="mlab-jump-pill" data-mlab-jump="mlab-search-section">🔍 Tìm &amp; Tải Model</button>
+                <button type="button" class="mlab-jump-pill" data-mlab-jump="mlab-rotation-section">🔄 Xoay Model Thông minh</button>
+              </div>
+
+              <div class="mlab-policy-bar">
+                <div class="mlab-policy-left">
+                  <label class="mlab-inline-field">
+                    <span>🎯 Max model mỗi máy:</span>
+                    <select id="mlab-max-models" title="Số model tối đa AI tự giữ lại trên mỗi máy (model đã khóa luôn được bảo vệ)">
+                      <option value="2">2 model</option>
+                      <option value="3" selected>3 model (Khuyến nghị)</option>
+                      <option value="4">4 model</option>
+                      <option value="5">5 model</option>
+                      <option value="6">6 model</option>
+                      <option value="8">8 model</option>
+                    </select>
+                  </label>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="mlab-auto-prune" checked />
+                    <span>🤖 AI tự dọn về Top 3 (chỉ xóa model mở khóa)</span>
+                  </label>
+                </div>
+                <div class="btn-group">
+                  <button type="button" id="mlab-btn-prune-all" class="btn btn-warn-xs">🧹 AI dọn về Top 3 tất cả máy</button>
+                </div>
+              </div>
+
+              <div id="mlab-summary-strip" class="mlab-summary-strip">
+                <div class="mlab-kpi"><span class="mlab-kpi-label">Máy Ollama Online</span><span class="mlab-kpi-val primary">--</span></div>
+                <div class="mlab-kpi"><span class="mlab-kpi-label">Tổng Model cài đặt</span><span class="mlab-kpi-val">--</span></div>
+                <div class="mlab-kpi"><span class="mlab-kpi-label">Model 🔒 Khóa</span><span class="mlab-kpi-val primary">--</span></div>
+                <div class="mlab-kpi"><span class="mlab-kpi-label">Model 🔓 AI quản lý</span><span class="mlab-kpi-val accent">--</span></div>
+                <div class="mlab-kpi"><span class="mlab-kpi-label">Đã Benchmark</span><span class="mlab-kpi-val warn">--</span></div>
+              </div>
+
+              <!-- Live Jobs Banner (Benchmark / P2P Transfer / Download Pull) -->
+              <div id="mlab-live-jobs" class="mlab-live-jobs hidden"></div>
+            </section>
+
+            <!-- 2. Per-Machine Top 3 Model Management + Lock/Unlock -->
+            <section id="mlab-nodes-section" class="card">
+              <div class="card-head">
+                <h2>🖥️ Máy trong Cụm • Quản lý Top 3 Model &amp; Khóa/Mở khóa</h2>
+                <span class="muted small-text" style="margin:0;">Xếp hạng hiệu quả, bảo vệ model quan trọng &amp; thao tác nhanh</span>
+              </div>
+              <div class="mlab-legend-row">
+                <span><span class="mlab-chip mlab-chip-locked">🔒 Đã khóa — Không xóa</span> AI tuyệt đối giữ nguyên (mặc định khi bạn tự tải model).</span>
+                <span><span class="mlab-chip mlab-chip-unlocked">🔓 Mở khóa — AI quản lý</span> AI chấm điểm, giữ lại Top hiệu quả nhất &amp; dọn model yếu hơn.</span>
+              </div>
+              <div id="mlab-nodes-grid" class="mlab-nodes-grid">
+                <div class="mlab-empty">⏳ Đang tải danh sách máy &amp; model Local AI...</div>
+              </div>
+              <div id="mlab-non-ollama-box" class="mlab-non-ollama-note hidden"></div>
+            </section>
+
+            <!-- 3. Side-by-Side Comparison Matrix & Benchmark Launcher -->
+            <section id="mlab-comparison-section" class="card">
+              <div class="card-head">
+                <h2>📊 Bảng So sánh Hiệu quả Model giữa các Máy</h2>
+                <span class="muted small-text" style="margin:0;">Đo đa máy song song để tìm máy chạy model tối ưu nhất</span>
+              </div>
+
+              <form id="mlab-bench-form" class="mlab-bench-box">
+                <div class="sub-head">
+                  <h3>🚀 Khởi chạy Benchmark So sánh</h3>
+                  <button type="button" id="mlab-btn-bench-select-all" class="btn btn-ghost btn-xs">☑️ Chọn tất cả máy Ollama</button>
+                </div>
+                <div class="small-text muted" style="margin-bottom:4px;">Chọn 1 hoặc nhiều máy Ollama đang Online:</div>
+                <div id="mlab-bench-nodes" class="mlab-node-check-grid">
+                  <span class="muted small-text">Đang tải danh sách máy...</span>
+                </div>
+
+                <div class="form-row mt-12">
+                  <label>
+                    <span>Chọn Model đã cài</span>
+                    <select id="mlab-bench-model-select">
+                      <option value="">-- Tự chọn hoặc nhập tên model --</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Hoặc nhập tên Model cụ thể</span>
+                    <input id="mlab-bench-model-custom" type="text" placeholder="Để trống nếu dùng model ở ô bên trái" />
+                  </label>
+                  <label>
+                    <span>Gói bài test (Profile)</span>
+                    <select id="mlab-bench-profile">
+                      <option value="quick">⚡ Nhanh (~20s • Chat + Tốc độ)</option>
+                      <option value="standard" selected>⚖️ Tiêu chuẩn (~45s • Chat + Coding + Suy luận)</option>
+                      <option value="full">🔬 Đầy đủ (~90s • Đo sâu độ ổn định)</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div class="form-footer mt-12">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="mlab-bench-auto-prune" />
+                    <span>🧹 Tự động dọn về Top 3 (chỉ xóa model mở khóa) sau khi test xong</span>
+                  </label>
+                  <button type="submit" id="mlab-btn-run-bench" class="btn btn-primary">🚀 Chạy Benchmark So sánh</button>
+                </div>
+              </form>
+
+              <div class="mlab-table-toolbar">
+                <div class="btn-group">
+                  <label class="mlab-inline-field">
+                    <span class="muted">Lọc model:</span>
+                    <select id="mlab-compare-filter-model">
+                      <option value="all">Tất cả model đã test</option>
+                    </select>
+                  </label>
+                  <label class="mlab-inline-field">
+                    <span class="muted">Sắp xếp:</span>
+                    <select id="mlab-compare-sort">
+                      <option value="score">🏆 Điểm hiệu quả cao nhất</option>
+                      <option value="tps">⚡ Tốc độ tok/s nhanh nhất</option>
+                      <option value="ttft">⏱️ TTFT phản hồi nhanh nhất</option>
+                      <option value="quality">🎯 Chất lượng cao nhất</option>
+                    </select>
+                  </label>
+                </div>
+                <span class="muted small-text" style="margin:0;">Bấm <strong>🔎 Chi tiết</strong> để xem điểm từng bài (Chat nhanh • Coding • Suy luận)</span>
+              </div>
+
+              <div id="mlab-comparison-body">
+                <div class="mlab-empty">Chưa có dữ liệu benchmark. Hãy chọn máy + model ở trên và bấm <strong>🚀 Chạy Benchmark So sánh</strong>!</div>
+              </div>
+            </section>
+
+            <!-- 4. P2P LAN/Mesh Model Transfer -->
+            <section id="mlab-transfer-section" class="card mlab-transfer-card">
+              <div class="card-head">
+                <h2>📡 Gửi Model giữa các Máy (P2P LAN/Mesh — Không cần tải lại từ mạng!)</h2>
+                <span class="pill pill-ok">⚡ Tự bỏ qua blob trùng (Dedup)</span>
+              </div>
+              <p class="muted small-text">
+                Truyền trực tiếp file manifest &amp; blobs Ollama từ máy nguồn sang máy đích qua mạng nội bộ / TunLink Mesh. Tiết kiệm băng thông Internet và test ngay trên máy đích!
+              </p>
+
+              <form id="mlab-transfer-form">
+                <div class="mlab-tx-arrow-row">
+                  <label>
+                    <span>1️⃣ Máy nguồn (đang có model)</span>
+                    <select id="mlab-tx-source"></select>
+                  </label>
+                  <label>
+                    <span>2️⃣ Model cần gửi</span>
+                    <select id="mlab-tx-model"></select>
+                  </label>
+                  <label>
+                    <span>3️⃣ Máy đích (nhận model)</span>
+                    <select id="mlab-tx-target"></select>
+                  </label>
+                </div>
+
+                <div class="mlab-tx-options">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="mlab-tx-auto-bench" checked />
+                    <span>🧪 Tự động chạy Benchmark trên máy đích sau khi gửi xong</span>
+                  </label>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="mlab-tx-lock-target" />
+                    <span>🔒 Khóa model trên máy đích (không cho AI xóa)</span>
+                  </label>
+                </div>
+
+                <div class="form-footer mt-12">
+                  <span class="muted small-text" style="margin:0;">Mặc định model gửi sang để test sẽ ở trạng thái 🔓 Mở khóa để AI tự so sánh &amp; lọc Top 3.</span>
+                  <button type="submit" id="mlab-btn-start-transfer" class="btn btn-accent">📡 Gửi Model sang máy đích (Không cần tải lại)</button>
+                </div>
+              </form>
+
+              <div id="mlab-transfer-jobs" class="mlab-tx-jobs"></div>
+            </section>
+
+            <!-- 5. Search & Pull Model (Auto-Lock Protected) -->
+            <section id="mlab-search-section" class="card">
+              <div class="card-head">
+                <h2>🔍 Tìm &amp; Tải Model theo yêu cầu (Tự động Khóa bảo vệ)</h2>
+                <span class="pill pill-blue">🔒 Mặc định khóa model bạn chủ động tải</span>
+              </div>
+
+              <form id="mlab-search-form" class="mlab-search-bar">
+                <label>
+                  <span>Tìm model trong danh mục &amp; thư viện</span>
+                  <input id="mlab-search-input" type="text" placeholder="VD: qwen, coder, deepseek, llama, gemma, vision, 7b..." />
+                </label>
+                <label>
+                  <span>Kiểm tra tương thích phần cứng cho máy:</span>
+                  <select id="mlab-search-node"></select>
+                </label>
+                <button type="submit" id="mlab-btn-search" class="btn btn-primary">🔍 Tìm kiếm</button>
+              </form>
+
+              <div id="mlab-search-categories" class="mlab-cat-chips">
+                <button type="button" class="mlab-cat-chip active" data-cat="all">✨ Tất cả</button>
+                <button type="button" class="mlab-cat-chip" data-cat="coding">💻 Coding</button>
+                <button type="button" class="mlab-cat-chip" data-cat="reasoning">🧠 Suy luận</button>
+                <button type="button" class="mlab-cat-chip" data-cat="chat">⚡ Chat nhanh</button>
+                <button type="button" class="mlab-cat-chip" data-cat="vision">👁️ Vision</button>
+                <button type="button" class="mlab-cat-chip" data-cat="lightweight">🪶 Nhẹ &lt;4GB</button>
+              </div>
+
+              <form id="mlab-custom-pull-form" class="mlab-custom-pull-box">
+                <div class="form-row">
+                  <label style="grid-column: span 2;">
+                    <span>⬇️ Tải trực tiếp tên Model Ollama hoặc HuggingFace GGUF về máy đã chọn ở trên</span>
+                    <input id="mlab-custom-model-input" type="text" placeholder="VD: qwen3:8b, qwen2.5-coder:7b, deepseek-r1:8b, hf.co/user/model-GGUF" />
+                  </label>
+                  <button type="submit" id="mlab-btn-custom-pull" class="btn btn-accent">⬇️ Tải &amp; Khóa</button>
+                </div>
+                <div class="btn-group mt-8" style="gap:16px;">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="mlab-pull-lock" checked />
+                    <span>🔒 Khóa model ngay sau khi tải (mặc định BẬT)</span>
+                  </label>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="mlab-pull-bench" checked />
+                    <span>🧪 Chạy Test Benchmark sau khi tải</span>
+                  </label>
+                </div>
+              </form>
+
+              <div id="mlab-search-results" class="mlab-search-grid">
+                <div class="mlab-empty">⏳ Đang tải danh sách model gợi ý...</div>
+              </div>
+            </section>
+
+            <!-- 6. Smart Dynamic Model Rotation by Task Situation -->
+            <section id="mlab-rotation-section" class="card mlab-rotation-card">
+              <div class="card-head">
+                <h2>🔄 Xoay Model AI Thông minh theo Tình huống Công việc</h2>
+                <span class="pill pill-blue">Dựa trên điểm Benchmark thực tế</span>
+              </div>
+
+              <div class="mlab-rot-controls">
+                <div class="mlab-policy-left">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="mlab-rot-enabled" checked />
+                    <span><strong>🔄 Tự động xoay Model AI theo công việc</strong></span>
+                  </label>
+                  <label class="mlab-inline-field">
+                    <span>Chế độ:</span>
+                    <select id="mlab-rot-mode">
+                      <option value="auto_smart">🧠 Tự động cân bằng thông minh</option>
+                      <option value="speed_first">⚡ Ưu tiên tốc độ nhanh nhất</option>
+                      <option value="quality_first">🏆 Ưu tiên chất lượng cao nhất</option>
+                      <option value="resource_saver">🪶 Tiết kiệm VRAM/RAM</option>
+                      <option value="manual">✋ Thủ công</option>
+                    </select>
+                  </label>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="mlab-rot-cross-node" checked />
+                    <span>🌐 Cho phép xoay chéo sang máy mạnh hơn trong cụm</span>
+                  </label>
+                </div>
+                <button type="button" id="mlab-btn-save-rotation" class="btn btn-primary btn-xs">💾 Lưu cấu hình xoay</button>
+              </div>
+
+              <div class="sub-head">
+                <h3>🗺️ Bản đồ Model Tối ưu theo Loại Công việc</h3>
+                <span class="muted small-text" style="margin:0;">Có thể ghim thủ công hoặc để AI tự chọn theo điểm test</span>
+              </div>
+              <div id="mlab-rotation-task-grid" class="mlab-rot-grid">
+                <div class="mlab-empty">Đang tính bản đồ model tối ưu...</div>
+              </div>
+
+              <div class="mlab-rot-tester">
+                <div class="sub-head">
+                  <h3>🎯 Kiểm thử &amp; Xoay nhanh theo Tình huống</h3>
+                  <span class="muted small-text" style="margin:0;">Nhập 1 yêu cầu để xem AI phân loại và chấm điểm các ứng viên</span>
+                </div>
+                <div class="form-row">
+                  <label style="grid-column: span 2;">
+                    <input id="mlab-rot-prompt-input" type="text" placeholder="Nhập thử 1 yêu cầu công việc, vd: Viết API Node.js tối ưu hiệu năng truy vấn..." />
+                  </label>
+                  <div class="btn-group">
+                    <button type="button" id="mlab-btn-rot-recommend" class="btn btn-secondary btn-sm">🎯 Xem AI chọn model nào</button>
+                    <button type="button" id="mlab-btn-rot-apply" class="btn btn-accent btn-sm">⚡ Xoay &amp; Áp dụng ngay</button>
+                  </div>
+                </div>
+                <div id="mlab-rot-recommend-result" class="mlab-rot-result hidden"></div>
+              </div>
+
+              <div class="mt-12">
+                <div class="sub-head">
+                  <h3>📜 Lịch sử Xoay Model gần đây</h3>
+                </div>
+                <div id="mlab-rotation-history" class="mlab-history-list">
+                  <div class="mlab-empty">Chưa có lần xoay model tự động nào.</div>
+                </div>
+              </div>
+            </section>
           </div>
 
           <!-- TAB 3: Full Remote File Explorer -->

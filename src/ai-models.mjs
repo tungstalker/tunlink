@@ -1,13 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import http from 'node:http';
+import https from 'node:https';
+import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { performance } from 'node:perf_hooks';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 const execFileAsync = promisify(execFile);
+const SHA256_DIGEST_RE = /^sha256:[a-f0-9]{64}$/i;
 
 let cachedClis = { at: 0, data: null };
-const pullProgress = new Map(); // modelName -> { model, status, percent, error, updatedAt }
+const pullProgress = new Map(); // modelName -> { model, status, percent, error, startedAt, updatedAt }
+
+export function getPullProgress() {
+  return Array.from(pullProgress.values());
+}
 
 function getDynamicOllamaDirs() {
   const dirs = [];
