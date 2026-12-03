@@ -162,7 +162,7 @@ import {
   configureAutoLogin
 } from './machine-setup.mjs';
 
-let APP_VERSION = '5.11.38';
+let APP_VERSION = '5.11.39';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -3159,6 +3159,7 @@ async function handleRequest(req, res) {
           hostNodeId: body.hostNodeId || '',
           projectId: body.projectId || '',
           conversationId: body.conversationId || '',
+          swarmId: body.swarmId || '',
           requestAlliance: Boolean(body.requestAlliance),
           allianceScope: body.allianceScope || '',
           allianceGroupId: body.allianceGroupId || '',
@@ -3619,6 +3620,10 @@ async function handleRequest(req, res) {
       '/api/swarm/join-approve',
       '/api/swarm/join-reject',
       '/api/swarm/join-cancel',
+      '/api/swarm/memberships',
+      '/api/swarm/memberships/active',
+      '/api/swarm/memberships/leave',
+      '/api/swarm/memberships/rename',
       '/api/control-acl',
       '/api/control-acl/pin',
       '/api/control-acl/grant',
@@ -3717,9 +3722,11 @@ async function handleRequest(req, res) {
 
       // Full cluster overview for Website Portal, Mobile & NOD
       if (req.method === 'GET' && pathname === '/api/mesh/nodes') {
+        ensureSwarmState(config);
+        const activeSwarmId = getActiveSwarmId(config);
         const [rawNodes, aiHub, localRustDesk, localTailscale] = await Promise.all([
           getLinkedNodes(),
-          findBestAiHub(),
+          findBestAiHub(activeSwarmId),
           detectRustDesk(config),
           detectTailscale()
         ]);
@@ -3735,9 +3742,13 @@ async function handleRequest(req, res) {
 
         const nodes = rawNodes
           .map((n) => {
-            const slot = nodeToSlot[n.nodeId] || null;
+            const inActiveSwarm = n.isSelf ? true : isNodeInSwarm(config, n.nodeId, activeSwarmId);
+            const swarmIds = getPeerSwarmIds(config, n.nodeId);
+            const slot = inActiveSwarm ? (nodeToSlot[n.nodeId] || null) : null;
             return {
               ...n,
+              swarmIds,
+              inActiveSwarm,
               slot,
               slotPath: slot ? `/${slot}` : '',
               slotUrl: slot ? `${portalBase}/${slot}` : '',
@@ -3748,10 +3759,15 @@ async function handleRequest(req, res) {
           })
           .sort((a, b) => (a.slot || 999) - (b.slot || 999));
 
+        const activeSwarmNodes = nodes.filter((n) => n.inActiveSwarm);
+        const swarms = listSwarmViews(config, nodes);
+
         const allowPin = canExposeOwnPin(req);
         return sendJson(res, 200, {
           version: APP_VERSION,
           selfNodeId: config.nodeId,
+          activeSwarmId,
+          swarms,
           pinVisible: allowPin,
           pairPassword: allowPin ? config.pairPassword : '',
           controlPin: allowPin ? config.controlPin : '',
@@ -3808,8 +3824,9 @@ async function handleRequest(req, res) {
             tailscaleUrl: localTailscale?.selfIp ? `http://${localTailscale.selfIp}:${config.httpPort}/chat` : ''
           },
           swarm: {
+            activeSwarmId,
             leadAi: config.leadAi,
-            roster: buildAiRoster(nodes),
+            roster: buildAiRoster(activeSwarmNodes),
             jobs: swarm.getJobs(20),
             busMessages: swarm.getBusMessages(30)
           },
@@ -4729,6 +4746,94 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         pairing.deleteJoinOutgoing(body.reqId);
         return sendJson(res, 200, { ok: true });
+      }
+
+      // === MULTI-SWARM MEMBERSHIP MANAGEMENT (Web-Auth / Localhost Only) ===
+      if (req.method === 'GET' && pathname === '/api/swarm/memberships') {
+        return sendJson(res, 200, await buildSwarmMembershipsPayload());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/swarm/memberships/active') {
+        const body = await readJsonBody(req);
+        const swarmId = String(body?.swarmId || '').trim();
+        if (!swarmId) {
+          return sendJson(res, 400, { ok: false, error: 'Thiếu swarmId.' });
+        }
+        try {
+          setActiveSwarm(config, swarmId);
+          syncNodeSlots(config, saveConfig);
+          saveConfig(config);
+          return sendJson(res, 200, await buildSwarmMembershipsPayload());
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/swarm/memberships/rename') {
+        const body = await readJsonBody(req);
+        const swarmId = String(body?.swarmId || '').trim();
+        const name = String(body?.name || '').trim();
+        if (!swarmId || !name) {
+          return sendJson(res, 400, { ok: false, error: 'Thiếu swarmId hoặc tên Swarm mới.' });
+        }
+        try {
+          renameSwarm(config, swarmId, name);
+          saveConfig(config);
+          return sendJson(res, 200, await buildSwarmMembershipsPayload());
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/swarm/memberships/leave') {
+        const body = await readJsonBody(req);
+        const swarmId = String(body?.swarmId || '').trim();
+        if (!swarmId) {
+          return sendJson(res, 400, { ok: false, error: 'Thiếu swarmId.' });
+        }
+        let leaveRes;
+        try {
+          leaveRes = leaveSwarm(config, swarmId);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+        const trustedSnapshot = discovery.getTrustedNodes();
+        for (const nodeId of leaveRes.unpairNodeIds || []) {
+          const peer = config.trustedPeers?.[nodeId];
+          if (peer) {
+            const cached = trustedSnapshot.find((n) => n.nodeId === nodeId);
+            const targetUrl = getPeerBaseUrl(cached, peer);
+            if (targetUrl) {
+              const controller = new AbortController();
+              const timer = setTimeout(() => controller.abort(), 3500);
+              try {
+                await fetch(`${targetUrl}/api/pair/unpair`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(peer) },
+                  body: JSON.stringify({ hideMutual: false }),
+                  signal: controller.signal
+                });
+              } catch {
+                // Peer may be offline
+              } finally {
+                clearTimeout(timer);
+              }
+            }
+            revokePeerControl(config, nodeId);
+            delete config.trustedPeers[nodeId];
+          }
+          pairing.clearNodeRequests(nodeId);
+          discovery.removeNode(nodeId);
+        }
+        ensureSwarmState(config);
+        syncNodeSlots(config, saveConfig);
+        saveConfig(config);
+        const payload = await buildSwarmMembershipsPayload();
+        return sendJson(res, 200, {
+          ...payload,
+          left: leaveRes.left,
+          unpaired: leaveRes.unpairNodeIds || []
+        });
       }
 
       if (req.method === 'GET' && pathname === '/api/control-acl') {
