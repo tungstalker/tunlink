@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { ensureControlAclConfig } from './control-acl.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -186,6 +187,8 @@ export function loadConfig() {
         }
       }
 
+      if (ensureControlAclConfig(parsed)) changed = true;
+
       if (process.env.TUNLINK_PORT) parsed.httpPort = HTTP_PORT;
       if (process.env.TUNLINK_DISCOVERY_PORT) parsed.discoveryPort = DISCOVERY_PORT;
       if (process.env.TUNLINK_NODE_NAME) parsed.nodeName = process.env.TUNLINK_NODE_NAME;
@@ -202,10 +205,14 @@ export function loadConfig() {
     }
   }
 
+  const initialPin = generatePairPassword();
   const defaultConfig = {
     nodeId: generateNodeId(),
     nodeName: process.env.TUNLINK_NODE_NAME || os.hostname(),
-    pairPassword: generatePairPassword(),
+    pairPassword: initialPin,
+    controlPin: initialPin,
+    controlAllowedPeers: {},
+    controlAclInitialized: true,
     httpPort: HTTP_PORT,
     discoveryPort: DISCOVERY_PORT,
     ollamaUrl: 'http://127.0.0.1:11434',

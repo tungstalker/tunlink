@@ -73,11 +73,19 @@ export function getClientIp(req) {
   return normalizeIp(req.socket?.remoteAddress || '');
 }
 
+export function generateVerificationCode() {
+  const a = crypto.randomInt(100, 1000);
+  const b = crypto.randomInt(100, 1000);
+  return `${a}-${b}`;
+}
+
 export class PairingManager {
   constructor() {
     this.storePath = path.join(DATA_DIR, 'pairing.pending.json');
     this.outgoing = new Map();
     this.incoming = new Map();
+    this.joinOutgoing = new Map();
+    this.joinIncoming = new Map();
     this.invites = new Map(); // token -> { token, label, multiUse, maxUses, usedCount, createdAt, expiresAt }
     this.rateLimits = new Map();
     this.load();
@@ -96,6 +104,16 @@ export class PairingManager {
       for (const item of raw.incoming || []) {
         if (item?.reqId && now - (item.createdAt || 0) <= REQUEST_TTL_MS) {
           this.incoming.set(item.reqId, item);
+        }
+      }
+      for (const item of raw.joinOutgoing || []) {
+        if (item?.reqId && now - (item.createdAt || 0) <= REQUEST_TTL_MS) {
+          this.joinOutgoing.set(item.reqId, item);
+        }
+      }
+      for (const item of raw.joinIncoming || []) {
+        if (item?.reqId && now - (item.createdAt || 0) <= REQUEST_TTL_MS) {
+          this.joinIncoming.set(item.reqId, item);
         }
       }
       for (const inv of raw.invites || []) {
@@ -117,6 +135,8 @@ export class PairingManager {
           {
             outgoing: Array.from(this.outgoing.values()),
             incoming: Array.from(this.incoming.values()),
+            joinOutgoing: Array.from(this.joinOutgoing.values()),
+            joinIncoming: Array.from(this.joinIncoming.values()),
             invites: Array.from(this.invites.values())
           },
           null,
@@ -141,6 +161,18 @@ export class PairingManager {
     for (const [id, item] of this.incoming.entries()) {
       if (now - item.createdAt > REQUEST_TTL_MS) {
         this.incoming.delete(id);
+        changed = true;
+      }
+    }
+    for (const [id, item] of this.joinOutgoing.entries()) {
+      if (now - item.createdAt > REQUEST_TTL_MS) {
+        this.joinOutgoing.delete(id);
+        changed = true;
+      }
+    }
+    for (const [id, item] of this.joinIncoming.entries()) {
+      if (now - item.createdAt > REQUEST_TTL_MS) {
+        this.joinIncoming.delete(id);
         changed = true;
       }
     }
@@ -331,6 +363,94 @@ export class PairingManager {
     if (this.incoming.delete(reqId)) this.persist();
   }
 
+  createJoinOutgoing({ hubNodeId, hubNodeName, hubUrl }) {
+    this.prune();
+    for (const [id, item] of this.joinOutgoing.entries()) {
+      if (item.hubNodeId === hubNodeId) this.joinOutgoing.delete(id);
+    }
+    const reqId = `join-${crypto.randomBytes(8).toString('hex')}`;
+    const halfSecretA = crypto.randomBytes(32).toString('hex');
+    const verificationCode = generateVerificationCode();
+    const record = {
+      reqId,
+      hubNodeId,
+      hubNodeName: hubNodeName || hubNodeId,
+      hubUrl,
+      halfSecretA,
+      verificationCode,
+      status: 'pending',
+      error: null,
+      createdAt: Date.now()
+    };
+    this.joinOutgoing.set(reqId, record);
+    this.persist();
+    return record;
+  }
+
+  getJoinOutgoing(reqId) {
+    this.prune();
+    return this.joinOutgoing.get(reqId) || null;
+  }
+
+  findJoinOutgoingByHub(hubNodeId) {
+    this.prune();
+    for (const item of this.joinOutgoing.values()) {
+      if (item.hubNodeId === hubNodeId) return item;
+    }
+    return null;
+  }
+
+  getAllJoinOutgoing() {
+    this.prune();
+    return Array.from(this.joinOutgoing.values());
+  }
+
+  deleteJoinOutgoing(reqId) {
+    if (this.joinOutgoing.delete(reqId)) this.persist();
+  }
+
+  addJoinIncoming({ reqId, fromNodeId, fromNodeName, fromPlatform, fromUrl, fromLanUrl = '', fromRemoteUrl = '', halfSecretA, verificationCode = '' }) {
+    this.prune();
+    for (const [id, item] of this.joinIncoming.entries()) {
+      if (item.fromNodeId === fromNodeId) this.joinIncoming.delete(id);
+    }
+    const record = {
+      reqId,
+      fromNodeId,
+      fromNodeName: fromNodeName || fromNodeId,
+      fromPlatform: fromPlatform || 'unknown',
+      fromUrl: fromUrl || '',
+      fromLanUrl,
+      fromRemoteUrl,
+      halfSecretA,
+      verificationCode: verificationCode || generateVerificationCode(),
+      approval: null,
+      rejected: false,
+      lastError: null,
+      createdAt: Date.now()
+    };
+    this.joinIncoming.set(reqId, record);
+    this.persist();
+    return record;
+  }
+
+  getJoinIncoming(reqId) {
+    this.prune();
+    return this.joinIncoming.get(reqId) || null;
+  }
+
+  findJoinIncomingBySender(fromNodeId) {
+    this.prune();
+    for (const item of this.joinIncoming.values()) {
+      if (item.fromNodeId === fromNodeId) return item;
+    }
+    return null;
+  }
+
+  deleteJoinIncoming(reqId) {
+    if (this.joinIncoming.delete(reqId)) this.persist();
+  }
+
   clearNodeRequests(nodeId) {
     let changed = false;
     for (const [id, item] of this.outgoing.entries()) {
@@ -338,6 +458,12 @@ export class PairingManager {
     }
     for (const [id, item] of this.incoming.entries()) {
       if (item.fromNodeId === nodeId) { this.incoming.delete(id); changed = true; }
+    }
+    for (const [id, item] of this.joinOutgoing.entries()) {
+      if (item.hubNodeId === nodeId) { this.joinOutgoing.delete(id); changed = true; }
+    }
+    for (const [id, item] of this.joinIncoming.entries()) {
+      if (item.fromNodeId === nodeId) { this.joinIncoming.delete(id); changed = true; }
     }
     if (changed) this.persist();
   }
@@ -360,6 +486,29 @@ export class PairingManager {
         targetNodeId: r.targetNodeId,
         targetNodeName: r.targetNodeName,
         targetUrl: r.targetUrl,
+        createdAt: new Date(r.createdAt).toISOString()
+      })),
+      joinIncoming: Array.from(this.joinIncoming.values())
+        .filter((r) => !r.rejected)
+        .map((r) => ({
+          reqId: r.reqId,
+          fromNodeId: r.fromNodeId,
+          fromNodeName: r.fromNodeName,
+          fromPlatform: r.fromPlatform,
+          fromUrl: r.fromUrl || r.fromRemoteUrl || r.fromLanUrl || 'NAT / Remote',
+          verificationCode: r.verificationCode,
+          waitingClaim: Boolean(r.approval),
+          lastError: r.lastError || null,
+          createdAt: new Date(r.createdAt).toISOString()
+        })),
+      joinOutgoing: Array.from(this.joinOutgoing.values()).map((r) => ({
+        reqId: r.reqId,
+        hubNodeId: r.hubNodeId,
+        hubNodeName: r.hubNodeName,
+        hubUrl: r.hubUrl,
+        verificationCode: r.verificationCode,
+        status: r.status || 'pending',
+        error: r.error || null,
         createdAt: new Date(r.createdAt).toISOString()
       }))
     };

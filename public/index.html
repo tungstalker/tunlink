@@ -21,7 +21,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.11.1</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.11.2</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <button type="button" class="btn btn-ghost btn-xs" style="margin-left:auto;" data-lang-toggle data-no-i18n>🌐 VI → EN</button>
@@ -67,6 +67,11 @@
           <span><strong>Ghi nhớ thiết bị này</strong> — lần sau mở trình duyệt vào thẳng không cần hỏi lại mật khẩu</span>
         </label>
 
+        <label id="login-join-with-login-wrap" class="checkbox-inline login-remember hidden">
+          <input type="checkbox" id="login-join-with-login" checked />
+          <span>🤝 <strong>Đồng thời gia nhập máy này vào Swarm</strong> sau khi đăng nhập</span>
+        </label>
+
         <div id="login-error" class="login-error hidden"></div>
 
         <button type="submit" id="btn-web-login" class="btn btn-primary btn-login-submit">
@@ -74,12 +79,34 @@
         </button>
       </form>
 
+      <div id="login-swarm-action-box" class="login-swarm-box">
+        <div class="login-swarm-divider"><span>Thiết bị này</span></div>
+
+        <div id="login-download-panel" class="hidden">
+          <p class="muted small-text" style="margin:0 0 8px;">Chưa có TunLink trên máy này?</p>
+          <div class="login-swarm-btn-row">
+            <button type="button" id="btn-login-download" class="btn btn-secondary btn-login-alt">⬇️ Download TunLink</button>
+            <button type="button" id="btn-login-reprobe" class="btn btn-ghost btn-xs">🔄 Đã cài? Kiểm tra lại</button>
+          </div>
+        </div>
+
+        <div id="login-join-panel" class="hidden">
+          <div class="login-local-detected">💻 Phát hiện TunLink trên máy: <strong id="login-local-agent-name">...</strong></div>
+          <div class="login-swarm-btn-row">
+            <button type="button" id="btn-login-join-swarm" class="btn btn-accent btn-login-alt">🤝 Gia nhập Swarm này</button>
+            <button type="button" id="btn-login-reprobe-join" class="btn btn-ghost btn-xs">🔄 Kiểm tra lại</button>
+          </div>
+          <p id="login-join-pending-note" class="muted small-text hidden" style="margin:6px 0 0;"></p>
+        </div>
+
+        <div id="login-member-panel" class="hidden">
+          <div id="login-member-badge" class="login-member-badge">✅ Máy này đã thuộc Swarm</div>
+        </div>
+      </div>
+
       <p class="login-footnote muted">
         🔒 Phiên thiết bị được mã hóa cookie <code>HttpOnly</code> và có thể xóa quyền truy cập từ xa bất cứ lúc nào.
       </p>
-      <div style="text-align:center;margin-top:10px;">
-        <button type="button" id="btn-login-download-sw" class="btn btn-secondary btn-xs">⬇️ Tải phần mềm TunLink cho máy này (Windows / Ubuntu / macOS)</button>
-      </div>
     </div>
   </div>
 
@@ -94,7 +121,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.11.1</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.11.2</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -228,6 +255,11 @@
                     <button type="button" id="btn-detail-software" class="btn btn-secondary btn-xs">📦 Cài phần mềm</button>
                     <button type="button" id="btn-refresh-telemetry" class="btn btn-ghost btn-xs">🔄 Thông số</button>
                   </div>
+                </div>
+
+                <div id="control-access-banner" class="control-access-banner hidden">
+                  <div class="control-access-msg">🔒 <span id="control-access-text">Máy này chưa cấp quyền điều khiển cho máy của bạn.</span></div>
+                  <button type="button" id="btn-request-control-access" class="btn btn-accent btn-xs">🔑 Xin cấp quyền truy cập (Nhập PIN)</button>
                 </div>
 
                 <div id="telemetry-strip" class="telemetry-strip">
@@ -2388,12 +2420,12 @@
               </details>
             </section>
 
-            <!-- MODULE 4: Machine Pairing Password (Numeric Only, Click-to-Reveal) -->
-            <section class="card side-module card-security" data-module-id="mod-pair-pass" data-module-title="Mã ghép đôi (Số)" data-module-icon="🔢" draggable="true">
+            <!-- MODULE 4: Zero-Trust Control PIN & Per-Machine Control ACL -->
+            <section class="card side-module card-security" data-module-id="mod-pair-pass" data-module-title="Mã PIN &amp; Quyền Điều khiển" data-module-icon="🔐" draggable="true">
               <div class="card-head side-mod-head">
                 <div class="side-mod-title-group">
                   <span class="mod-drag-handle" title="Kéo lên/xuống để đổi thứ tự">⠿</span>
-                  <h2>🔢 Mã ghép đôi (Số)</h2>
+                  <h2>🔐 Mã PIN &amp; Quyền Điều khiển</h2>
                 </div>
                 <div class="side-mod-controls">
                   <button type="button" class="mod-icon-btn mod-move-up" title="Di chuyển lên">▲</button>
@@ -2402,16 +2434,16 @@
                 </div>
               </div>
               <p class="muted small-text">
-                Mã số ghép đôi 2 chiều giữa các máy TunLink. <strong>Bấm vào ô mã hoặc biểu tượng 👁️</strong> để hiện số.
+                Mã PIN điều khiển máy này. Dùng để cấp quyền cho máy khác trong Swarm — đổi mã không làm mất quyền các máy đã cấp.
               </p>
 
               <div class="key-box pair-secret-box">
-                <button type="button" id="btn-reveal-pass-box" class="pair-code-reveal-btn" title="Bấm để hiện / ẩn mã số ghép đôi">
+                <button type="button" id="btn-reveal-pass-box" class="pair-code-reveal-btn" title="Bấm để hiện / ẩn Mã PIN điều khiển">
                   <code id="pair-password-display" class="pair-code-masked">•••-•••</code>
                   <span id="pair-reveal-hint" class="pair-reveal-hint">👁️ Bấm để xem</span>
                 </button>
                 <div class="btn-group">
-                  <button type="button" id="btn-toggle-pass-eye" class="btn btn-xs btn-ghost" title="Hiện / Ẩn mã số">👁️</button>
+                  <button type="button" id="btn-toggle-pass-eye" class="btn btn-xs btn-ghost" title="Hiện / Ẩn Mã PIN điều khiển">👁️</button>
                   <button type="button" id="btn-copy-pass" class="btn btn-xs">Copy</button>
                   <button type="button" id="btn-regen-pass" class="btn btn-xs btn-secondary">🔄 Đổi mã</button>
                 </div>
@@ -2421,8 +2453,18 @@
                 <button type="button" id="btn-open-mobile-qr" class="btn btn-primary btn-xs">📱 Thêm Điện thoại / Tablet (QR &amp; Link)</button>
               </div>
 
+              <div id="control-acl-section" class="control-acl-section mt-12">
+                <div class="control-acl-head">
+                  <strong>🛡️ Máy được phép điều khiển máy này</strong>
+                  <span id="control-acl-count" class="pill pill-idle">0/0</span>
+                </div>
+                <div id="control-acl-list" class="control-acl-list">
+                  <p class="muted small-text">Chưa có máy khác trong Swarm.</p>
+                </div>
+              </div>
+
               <details class="mt-8">
-                <summary id="sidebar-settings-summary" class="muted clickable">Cài đặt mã số ghép đôi, tên máy &amp; tự động cập nhật</summary>
+                <summary id="sidebar-settings-summary" class="muted clickable">Cài đặt Mã PIN điều khiển, tên máy &amp; tự động cập nhật</summary>
                 <label class="checkbox-inline mt-8">
                   <input type="checkbox" id="chk-autoupdate" checked />
                   <span>Tự động cập nhật khi GitHub có bản mới (mỗi 10 phút)</span>
@@ -2436,8 +2478,8 @@
                   <span id="autopush-status" class="muted small-text" style="margin:0;"></span>
                 </div>
                 <form id="custom-pass-form" class="mini-form">
-                  <input id="input-custom-pass" type="text" inputmode="numeric" pattern="[0-9\-\s]+" maxlength="15" placeholder="Mã số tự chọn (4-12 chữ số, vd: 123456)..." />
-                  <button type="submit" class="btn btn-ghost btn-xs">Lưu mã số</button>
+                  <input id="input-custom-pass" type="text" inputmode="numeric" pattern="[0-9\-\s]+" maxlength="15" placeholder="Mã PIN tự chọn (4-12 chữ số, vd: 123456)..." />
+                  <button type="submit" class="btn btn-ghost btn-xs">Lưu Mã PIN</button>
                 </form>
                 <form id="nodename-form" class="mini-form">
                   <input id="input-node-name" type="text" placeholder="Đổi tên hiển thị của máy này..." />
@@ -2948,6 +2990,33 @@
 
       <div class="sw-dl-footer muted small-text mt-12">
         🛡️ Nguồn chính thức duy nhất: <a href="https://github.com/tungstalker/tunlink" target="_blank" rel="noopener">github.com/tungstalker/tunlink</a> (Kho chỉ đọc — khóa chỉnh sửa từ bên ngoài để đảm bảo an toàn).
+      </div>
+    </div>
+  </div>
+
+  <!-- Login Gate Download & Join Swarm Modal (v5.11.0) -->
+  <div id="download-tunlink-modal" class="editor-modal hidden">
+    <div class="rdp-dialog download-modal-dialog">
+      <div class="editor-head">
+        <div style="min-width:0;">
+          <strong>⬇️ Tải &amp; Cài đặt TunLink v5.11.0</strong>
+          <div class="proj-path">Tải về máy này để tự động kết nối và gia nhập Swarm nhanh chóng</div>
+        </div>
+        <button type="button" id="btn-download-modal-close" class="btn btn-danger-xs">✖ Đóng</button>
+      </div>
+
+      <div class="download-os-tabs mt-12" role="tablist">
+        <button type="button" class="download-os-tab" data-dl-os="win32">🪟 Windows</button>
+        <button type="button" class="download-os-tab" data-dl-os="linux">🐧 Ubuntu / Linux</button>
+        <button type="button" class="download-os-tab" data-dl-os="darwin">🍎 macOS</button>
+        <button type="button" class="download-os-tab" data-dl-os="android">📱 Android</button>
+      </div>
+
+      <div id="download-modal-body" class="download-modal-body mt-12"></div>
+
+      <div class="form-footer mt-12">
+        <button type="button" id="btn-download-reprobe" class="btn btn-accent btn-xs">🔄 Tôi đã cài &amp; mở TunLink — Kiểm tra lại</button>
+        <button type="button" id="btn-download-modal-done" class="btn btn-ghost btn-xs">Đóng</button>
       </div>
     </div>
   </div>

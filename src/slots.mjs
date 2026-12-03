@@ -24,6 +24,12 @@ const ALLOWED_GATEWAY_PREFIXES = [
   '/api/bridge/',
   '/api/integrations/peer-',
   '/api/peer-ai/',
+  '/api/control-acl/',
+  '/api/swarm/membership',
+  '/api/swarm/join-request',
+  '/api/swarm/join-claim',
+  '/api/swarm/join-finalize',
+  '/api/swarm/join-reject-notify',
   '/api/swarm/',
   '/api/ai/'
 ];
@@ -33,6 +39,10 @@ const ALLOWED_PORTAL_SLOT_EXACT = new Set([
   '/api/node/settings-snapshot',
   '/api/config',
   '/api/pair/regenerate',
+  '/api/control-acl',
+  '/api/control-acl/grant',
+  '/api/control-acl/revoke',
+  '/api/control-acl/pin',
   '/api/update/check',
   '/api/autopush/now',
   '/api/projects',
@@ -375,6 +385,9 @@ export function proxyPeerSlotRequest({ req, res, targetBaseUrl, targetApiPath, s
       const prevXff = req.headers['x-forwarded-for'];
       headers['x-forwarded-for'] = prevXff ? `${prevXff}, ${clientIp || 'gateway'}` : (clientIp || 'gateway');
       headers['x-tunlink-gateway'] = '1';
+      if (req.headers['x-tunlink-origin-node'] || req.headers['x-tunlink-node']) {
+        headers['x-tunlink-origin-node'] = String(req.headers['x-tunlink-origin-node'] || req.headers['x-tunlink-node']).trim();
+      }
       if (extraHeaders && typeof extraHeaders === 'object') {
         for (const [k, v] of Object.entries(extraHeaders)) {
           if (v != null) headers[k.toLowerCase()] = String(v);
