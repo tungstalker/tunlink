@@ -1927,6 +1927,11 @@ export class ModelLabManager {
             model: mName,
             step: `Đang benchmark (${i + 1}/${targets.length})`
           };
+          job.model = mName;
+          job.nodeId = node.nodeId;
+          job.nodeName = node.nodeName;
+          job.stage = job.currentTarget.step;
+          job.updatedAt = new Date().toISOString();
 
           const flowId = this.matrix?.beginFlow({
             fromNodeId: cfg.nodeId,
@@ -2014,7 +2019,10 @@ export class ModelLabManager {
           }
 
           job.completedTargets = i + 1;
+          job.completedCount = i + 1;
           job.progressPercent = Math.round(((i + 1) / targets.length) * 100);
+          job.percent = job.progressPercent;
+          job.updatedAt = new Date().toISOString();
         }
 
         if (job.autoEnforceQuota) {
@@ -2025,7 +2033,13 @@ export class ModelLabManager {
 
         job.currentTarget = null;
         job.status = job.results.length > 0 ? 'done' : 'error';
+        job.percent = 100;
+        job.progressPercent = 100;
+        job.stage = job.status === 'done'
+          ? `Hoàn tất ${job.results.length}/${targets.length} lượt test`
+          : (job.errors[0]?.error || 'Benchmark thất bại');
         job.finishedAt = new Date().toISOString();
+        job.updatedAt = job.finishedAt;
 
         try {
           const topSummary = job.results
@@ -2631,18 +2645,27 @@ export class ModelLabManager {
   // ---------------------------------------------------------
   // Dynamic Rotation Recommendation, Apply & Swarm Integration
   // ---------------------------------------------------------
-  async recommendRotation({ instruction = '', category = '', nodeId = '' } = {}) {
+  async recommendRotation({ instruction = '', prompt = '', category = '', taskType = '', nodeId = '', mode = '', allowCrossNode = undefined } = {}) {
+    const text = String(instruction || prompt || '').trim();
+    const catOverride = normalizeTaskCat(category || taskType);
     const nodes = await this.getLinkedNodes();
     const roster = this._buildRosterFromNodes(nodes);
-    const mode = this.state.rotation.mode || 'auto_smart';
+    const effectiveMode = VALID_ROTATION_MODES.includes(mode) ? mode : (this.state.rotation.mode || 'auto_smart');
+    const effectiveRotation = {
+      ...this.state.rotation,
+      mode: effectiveMode,
+      allowCrossNode: typeof allowCrossNode === 'boolean' ? allowCrossNode : this.state.rotation.allowCrossNode
+    };
 
     if (nodeId) {
       const node = roster.find((n) => n.nodeId === nodeId || n.nodeName === nodeId);
       if (!node || !node.ollamaAvailable) {
+        const finalCat = catOverride || classifyTaskCategory(text);
         return {
           ok: true,
-          category: category || classifyTaskCategory(instruction),
-          mode,
+          category: finalCat,
+          taskType: toUiTaskType(finalCat),
+          mode: effectiveMode,
           recommendation: null,
           candidates: []
         };
@@ -2652,15 +2675,16 @@ export class ModelLabManager {
         const b = this.getBenchmarkRecord(node.nodeId, m);
         if (b) perNodeBench.set(m, b);
       }
-      const picked = pickBestModelForTask(instruction, node.models, node.activeModel, {
+      const picked = pickBestModelForTask(text, node.models, node.activeModel, {
         benchmarkMap: perNodeBench,
-        rotationMode: mode,
-        categoryOverride: category
+        rotationMode: effectiveMode,
+        categoryOverride: catOverride
       });
       return {
         ok: true,
         category: picked.category,
-        mode,
+        taskType: toUiTaskType(picked.category),
+        mode: effectiveMode,
         recommendation: {
           nodeId: node.nodeId,
           nodeName: node.nodeName,
@@ -2668,6 +2692,7 @@ export class ModelLabManager {
           currentModel: node.activeModel,
           shouldSwitch: picked.shouldSwitch,
           score: picked.score,
+          taskType: toUiTaskType(picked.category),
           reason: picked.reason
         },
         candidates: picked.candidates.map((c) => ({
@@ -2683,24 +2708,26 @@ export class ModelLabManager {
     }
 
     const res = selectBestLocalModelAcrossMesh({
-      instruction,
-      categoryOverride: category,
+      instruction: text,
+      categoryOverride: catOverride,
       roster,
       benchmarkLookup: (nId, m) => this.getBenchmarkRecord(nId, m),
-      rotation: this.state.rotation
+      rotation: effectiveRotation
     });
 
+    const uiTaskType = toUiTaskType(res.category);
     return {
       ok: true,
       category: res.category,
-      mode,
-      recommendation: res.recommended,
+      taskType: uiTaskType,
+      mode: effectiveMode,
+      recommendation: res.recommended ? { ...res.recommended, taskType: uiTaskType } : null,
       candidates: res.candidates
     };
   }
 
-  async applyRotation({ instruction = '', category = '', nodeId = '', model = '' } = {}) {
-    const recRes = await this.recommendRotation({ instruction, category, nodeId });
+  async applyRotation({ instruction = '', prompt = '', category = '', taskType = '', nodeId = '', model = '', mode = '', allowCrossNode = undefined } = {}) {
+    const recRes = await this.recommendRotation({ instruction, prompt, category, taskType, nodeId, mode, allowCrossNode });
     const targetNodeId = String(nodeId || recRes.recommendation?.nodeId || '').trim();
     const targetModel = String(model || recRes.recommendation?.model || '').trim();
     const targetNodeName = recRes.recommendation?.nodeName || targetNodeId;
@@ -2720,18 +2747,26 @@ export class ModelLabManager {
       nodeName: targetNodeName,
       fromModel,
       toModel: targetModel,
-      mode: this.state.rotation.mode,
+      mode: recRes.mode || this.state.rotation.mode,
       reason: recRes.recommendation?.reason || `Chuyển model thủ công sang ${targetModel}`,
       trigger: model ? 'manual' : 'apply-recommended'
     });
 
-    return {
-      ok: true,
+    const appliedObj = {
       nodeId: targetNodeId,
       nodeName: targetNodeName,
       model: targetModel,
       category: recRes.category,
-      reason: entry.reason,
+      taskType: toUiTaskType(recRes.category),
+      reason: entry.reason
+    };
+
+    return {
+      ok: true,
+      ...appliedObj,
+      applied: appliedObj,
+      recommendation: recRes.recommendation,
+      candidates: recRes.candidates,
       rotationEntry: entry,
       switchResult
     };
@@ -2776,28 +2811,112 @@ export class ModelLabManager {
   // ---------------------------------------------------------
   // Overview, Comparison Matrix & Live Jobs Snapshot
   // ---------------------------------------------------------
-  getJobsStatus() {
-    const benchmarks = Array.from(this.benchmarkJobs.values()).sort(
-      (a, b) => Date.parse(b.startedAt || 0) - Date.parse(a.startedAt || 0)
-    );
-    const transfers = Array.from(this.transferJobs.values()).sort(
-      (a, b) => Date.parse(b.startedAt || 0) - Date.parse(a.startedAt || 0)
-    );
+  getJobsStatus(allNodes = null) {
+    const benchmarks = Array.from(this.benchmarkJobs.values())
+      .map((j) => ({
+        ...j,
+        percent: j.percent ?? j.progressPercent ?? 0,
+        completedCount: j.completedCount ?? j.completedTargets ?? 0,
+        totalCount: j.totalCount ?? j.totalTargets ?? 0,
+        stage: j.currentTarget?.step || j.stage || ''
+      }))
+      .sort((a, b) => Date.parse(b.startedAt || 0) - Date.parse(a.startedAt || 0));
+
+    const transfers = Array.from(this.transferJobs.values())
+      .map((j) => ({
+        ...j,
+        speedMbps: j.speedMBps || 0,
+        updatedAt: j.finishedAt || j.startedAt
+      }))
+      .sort((a, b) => Date.parse(b.startedAt || 0) - Date.parse(a.startedAt || 0));
+
+    const cfg = this.getConfig ? this.getConfig() : {};
+    const pulls = [];
+    const seenPullKeys = new Set();
+    for (const p of getPullProgress()) {
+      const k = `${cfg.nodeId || 'self'}::${p.model}`;
+      seenPullKeys.add(k);
+      pulls.push({
+        ...p,
+        id: `pull-${k}`,
+        nodeId: cfg.nodeId || '',
+        nodeName: cfg.nodeName || 'Local',
+        locked: Boolean(this.getModelMeta(cfg.nodeId, p.model)?.locked),
+        stage: p.status || 'pulling'
+      });
+    }
+    if (Array.isArray(allNodes)) {
+      for (const n of allNodes) {
+        if (!n || n.isSelf) continue;
+        for (const p of n.ollama?.pulls || []) {
+          const k = `${n.nodeId}::${p.model}`;
+          if (seenPullKeys.has(k)) continue;
+          seenPullKeys.add(k);
+          pulls.push({
+            ...p,
+            id: `pull-${k}`,
+            nodeId: n.nodeId,
+            nodeName: n.nodeName,
+            locked: Boolean(this.getModelMeta(n.nodeId, p.model)?.locked),
+            stage: p.status || 'pulling'
+          });
+        }
+      }
+    }
+
     return {
       ok: true,
       benchmarks,
       transfers,
-      pulls: getPullProgress()
+      pulls
     };
   }
 
   async getOverview() {
     const allNodes = await this.getLinkedNodes();
-    const desktopNodes = allNodes.filter(
-      (n) => n && n.deviceType !== 'mobile' && n.platform !== 'android'
-    );
-
-    const evaluatedNodes = desktopNodes.map((n) => this.evaluateNodeQuota(n));
+    const evaluatedNodes = allNodes.map((n) => {
+      const isMobile = n?.deviceType === 'mobile' || n?.platform === 'android';
+      if (isMobile) {
+        return {
+          nodeId: n.nodeId,
+          nodeName: n.nodeName,
+          isSelf: Boolean(n.isSelf),
+          online: Boolean(n.online),
+          platform: n.platform || 'android',
+          deviceType: 'mobile',
+          ollamaCapable: false,
+          ollamaAvailable: false,
+          gpu: n.gpu || { name: 'Mobile', vramGb: 0 },
+          vramGb: 0,
+          ramGb: Number(n.ram?.totalGb) || 0,
+          activeModel: '',
+          maxModels: this.state.settings.maxModelsPerNode || 3,
+          installedCount: 0,
+          lockedCount: 0,
+          keepCount: 0,
+          evictCount: 0,
+          overQuota: false,
+          warning: '',
+          pulls: [],
+          models: []
+        };
+      }
+      const ev = this.evaluateNodeQuota(n);
+      ev.ollamaCapable = true;
+      ev.models = ev.models.map((m) => ({
+        ...m,
+        benchmark: m.benchmark
+          ? {
+              ...m.benchmark,
+              score: m.benchmark.efficiencyScore,
+              loadTimeMs: m.benchmark.loadMs,
+              testedAt: m.benchmark.benchmarkedAt,
+              vramGb: m.benchmark.modelMeta?.vramGb ?? m.vramGb ?? 0
+            }
+          : null
+      }));
+      return ev;
+    });
 
     // Build cross-machine comparison matrix grouped by model name
     const matrixMap = new Map(); // modelName -> entry
@@ -2812,13 +2931,15 @@ export class ModelLabManager {
           bestGrade: '',
           installedCount: 0,
           benchmarkedCount: 0,
-          nodes: {}
+          nodes: {},
+          entries: []
         });
       }
       return matrixMap.get(modelName);
     };
 
     for (const nodeEval of evaluatedNodes) {
+      if (!nodeEval.ollamaCapable) continue;
       for (const m of nodeEval.models) {
         const row = ensureRow(m.name);
         row.installedCount += 1;
@@ -2835,27 +2956,58 @@ export class ModelLabManager {
             row.bestTokensPerSec = b.tokensPerSec || 0;
             row.bestGrade = b.grade || '';
           }
+          const entryObj = {
+            nodeId: nodeEval.nodeId,
+            nodeName: nodeEval.nodeName,
+            gpuName: nodeEval.gpu?.name || 'CPU',
+            vramTotalGb: nodeEval.vramGb || 0,
+            installed: true,
+            loaded: m.loaded,
+            locked: m.locked,
+            quotaStatus: m.quotaStatus,
+            sizeGb: m.sizeGb,
+            vramGb: b.modelMeta?.vramGb ?? m.vramGb ?? 0,
+            benchmarked: true,
+            score: b.efficiencyScore || 0,
+            efficiencyScore: b.efficiencyScore || 0,
+            qualityScore: b.qualityScore || 0,
+            speedScore: b.speedScore || 0,
+            resourceScore: b.resourceScore || 0,
+            tokensPerSec: b.tokensPerSec || 0,
+            ttftMs: b.ttftMs || 0,
+            loadTimeMs: b.loadMs || 0,
+            loadMs: b.loadMs || 0,
+            grade: b.grade || '',
+            vramFitLabel: b.vramFitLabel || '',
+            profile: b.profile || '',
+            testedAt: b.benchmarkedAt || null,
+            benchmarkedAt: b.benchmarkedAt || null,
+            tests: Array.isArray(b.tests) ? b.tests : []
+          };
+          row.nodes[nodeEval.nodeId] = entryObj;
+          row.entries.push(entryObj);
+        } else {
+          row.nodes[nodeEval.nodeId] = {
+            nodeId: nodeEval.nodeId,
+            nodeName: nodeEval.nodeName,
+            installed: true,
+            loaded: m.loaded,
+            locked: m.locked,
+            quotaStatus: m.quotaStatus,
+            sizeGb: m.sizeGb,
+            vramGb: m.vramGb,
+            benchmarked: false,
+            efficiencyScore: 0,
+            qualityScore: 0,
+            speedScore: 0,
+            resourceScore: 0,
+            tokensPerSec: 0,
+            ttftMs: 0,
+            grade: '',
+            vramFitLabel: '',
+            benchmarkedAt: null
+          };
         }
-        row.nodes[nodeEval.nodeId] = {
-          nodeId: nodeEval.nodeId,
-          nodeName: nodeEval.nodeName,
-          installed: true,
-          loaded: m.loaded,
-          locked: m.locked,
-          quotaStatus: m.quotaStatus,
-          sizeGb: m.sizeGb,
-          vramGb: m.vramGb,
-          benchmarked: m.benchmarked,
-          efficiencyScore: b?.efficiencyScore || 0,
-          qualityScore: b?.qualityScore || 0,
-          speedScore: b?.speedScore || 0,
-          resourceScore: b?.resourceScore || 0,
-          tokensPerSec: b?.tokensPerSec || 0,
-          ttftMs: b?.ttftMs || 0,
-          grade: b?.grade || '',
-          vramFitLabel: b?.vramFitLabel || '',
-          benchmarkedAt: b?.benchmarkedAt || null
-        };
       }
     }
 
@@ -2869,9 +3021,10 @@ export class ModelLabManager {
       return a.model.localeCompare(b.model);
     });
 
-    // Build live task recommendations across all 4 categories
+    // Build live task recommendations across all 4 categories (with both fast_chat & chat keys for UI!)
     const roster = this._buildRosterFromNodes(allNodes);
     const taskRecommendations = {};
+    const taskMap = {};
     for (const cat of TASK_CATEGORIES) {
       const picked = selectBestLocalModelAcrossMesh({
         categoryOverride: cat,
@@ -2879,17 +3032,41 @@ export class ModelLabManager {
         benchmarkLookup: (nId, m) => this.getBenchmarkRecord(nId, m),
         rotation: this.state.rotation
       });
-      taskRecommendations[cat] = picked.recommended || null;
+      const rec = picked.recommended || null;
+      taskRecommendations[cat] = rec;
+      taskMap[toUiTaskType(cat)] = rec;
+      taskMap[cat] = rec;
     }
+
+    const rawRot = this.getRotationConfig();
+    const pins = {};
+    for (const cat of TASK_CATEGORIES) {
+      const val = rawRot.taskOverrides?.[cat] || '';
+      pins[toUiTaskType(cat)] = val;
+      pins[cat] = val;
+    }
+
+    const rotation = {
+      ...rawRot,
+      pins,
+      taskMap,
+      history: (rawRot.history || []).map((h) => ({
+        ...h,
+        taskType: h.taskType || toUiTaskType(h.category),
+        toNodeId: h.toNodeId || h.nodeId || '',
+        toNodeName: h.toNodeName || h.nodeName || ''
+      }))
+    };
 
     return {
       ok: true,
       settings: this.getSettings(),
-      rotation: this.getRotationConfig(),
+      rotation,
       taskRecommendations,
       nodes: evaluatedNodes,
+      comparison: comparisonMatrix.filter((r) => r.entries.length > 0),
       comparisonMatrix,
-      jobs: this.getJobsStatus(),
+      jobs: this.getJobsStatus(allNodes),
       benchmarksHistory: this.state.benchmarksHistory.slice(0, 50)
     };
   }
