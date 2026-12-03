@@ -4187,7 +4187,8 @@ document.getElementById('aipool-provider-form')?.addEventListener('submit', asyn
     baseUrl: document.getElementById('ap-provider-baseurl').value.trim(),
     apiKey: document.getElementById('ap-provider-key').value.trim(),
     priority: Number(document.getElementById('ap-provider-priority').value) || 10,
-    shareWithMesh: document.getElementById('ap-provider-share').checked
+    shareWithMesh: document.getElementById('ap-provider-share').checked,
+    assignedNodeId: document.getElementById('ap-provider-node')?.value || ''
   };
   const res = await fetch('/api/ai-pool/providers', {
     method: 'POST',
@@ -4198,6 +4199,10 @@ document.getElementById('aipool-provider-form')?.addEventListener('submit', asyn
   if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi lưu API'}`);
   document.getElementById('ap-provider-key').value = '';
   document.getElementById('ap-provider-name').value = '';
+  if (data.aiPool && meshData) {
+    meshData.aiPool = data.aiPool;
+    renderAiPool(true);
+  }
   showToast(`✅ Đã lưu API "${data.provider?.name}" (${data.provider?.risk?.badge || 'OK'})!`);
   fetchMesh();
   if (data.provider?.risk && data.provider.risk.level !== 'low') {
@@ -4207,6 +4212,222 @@ document.getElementById('aipool-provider-form')?.addEventListener('submit', asyn
       name: data.provider.name,
       risk: data.provider.risk
     });
+  }
+});
+
+document.getElementById('btn-ap-multi-toggle')?.addEventListener('click', () => {
+  const box = document.getElementById('ap-bulk-box');
+  if (!box) return;
+  const opening = box.classList.toggle('hidden') === false;
+  if (opening) {
+    document.getElementById('ap-provider-keys-bulk')?.focus();
+  }
+});
+
+document.getElementById('btn-ap-add-bulk')?.addEventListener('click', async () => {
+  const bulkEl = document.getElementById('ap-provider-keys-bulk');
+  const rawKeys = (bulkEl?.value || '').trim();
+  const lines = rawKeys.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (lines.length === 0) {
+    return showToast('⚠️ Vui lòng dán ít nhất 1 API Token (mỗi dòng 1 Token).');
+  }
+  const body = {
+    provider: document.getElementById('ap-provider-type')?.value || 'custom',
+    namePrefix: document.getElementById('ap-provider-name')?.value.trim() || '',
+    baseUrl: document.getElementById('ap-provider-baseurl')?.value.trim() || '',
+    model: document.getElementById('ap-provider-model')?.value.trim() || '',
+    apiKeys: lines,
+    shareWithMesh: document.getElementById('ap-provider-share')?.checked !== false,
+    assignedNodeId: document.getElementById('ap-provider-node')?.value || '',
+    priority: Number(document.getElementById('ap-provider-priority')?.value) || 10,
+    notes: ''
+  };
+  try {
+    const res = await fetch('/api/ai-pool/providers/bulk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi lưu hàng loạt API Token'}`);
+    if (bulkEl) bulkEl.value = '';
+    document.getElementById('ap-bulk-box')?.classList.add('hidden');
+    if (data.aiPool && meshData) {
+      meshData.aiPool = data.aiPool;
+      renderAiPool(true);
+    }
+    const addedCount = data.count ?? (Array.isArray(data.added) ? data.added.length : lines.length);
+    showToast(`✅ Đã lưu hàng loạt ${addedCount} API Token vào kho mã hóa!`);
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi lưu hàng loạt Token: ${err.message}`);
+  }
+});
+
+document.getElementById('btn-ap-wp-save')?.addEventListener('click', async () => {
+  const autoGmail = document.getElementById('ap-wp-auto-gmail')?.checked !== false;
+  const body = {
+    autoAssignGmail: autoGmail,
+    rotateIntervalHours: Number(document.getElementById('ap-wp-rotate-hours')?.value) || 6,
+    enforceExclusiveCliPerNode: document.getElementById('ap-wp-exclusive-cli')?.checked !== false,
+    enforceExclusiveGmailPerNode: autoGmail,
+    autoRotateCliModels: document.getElementById('ap-wp-auto-model')?.checked !== false,
+    cliModelMode: document.getElementById('ap-wp-model-mode')?.value || 'auto_smart'
+  };
+  try {
+    const res = await fetch('/api/ai-pool/worker-policy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi lưu chính sách Worker'}`);
+    if (data.aiPool && meshData) {
+      meshData.aiPool = data.aiPool;
+      renderAiPool(true);
+    }
+    showToast(`✅ Đã lưu chính sách phân bổ tự động (xoay Gmail mỗi ${body.rotateIntervalHours} giờ)!`);
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi lưu chính sách Worker: ${err.message}`);
+  }
+});
+
+document.getElementById('btn-ap-wp-reconcile')?.addEventListener('click', async () => {
+  try {
+    const res = await fetch('/api/ai-pool/worker-rotate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reconcileOnly: true })
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi tự phân bổ Worker'}`);
+    if (data.aiPool && meshData) {
+      meshData.aiPool = data.aiPool;
+      renderAiPool(true);
+    }
+    const ch = Array.isArray(data.changes) ? data.changes.length : 0;
+    showToast(ch > 0 ? `⚡ Đã tự động phân bổ xong (${ch} thay đổi)!` : '⚡ Phân bổ CLI & Gmail các máy đang ở trạng thái tối ưu.');
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi phân bổ: ${err.message}`);
+  }
+});
+
+document.getElementById('btn-ap-wp-rotate-all')?.addEventListener('click', async () => {
+  try {
+    const res = await fetch('/api/ai-pool/worker-rotate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ forceAll: true })
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi đổi Gmail hàng loạt'}`);
+    if (data.aiPool && meshData) {
+      meshData.aiPool = data.aiPool;
+      renderAiPool(true);
+    }
+    const ch = Array.isArray(data.changes) ? data.changes.length : 0;
+    showToast(`🔄 Đã xoay vòng đổi Gmail mới cho ${ch || 'tất cả'} máy Worker!`);
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi đổi Gmail: ${err.message}`);
+  }
+});
+
+document.getElementById('ap-worker-matrix')?.addEventListener('change', async (e) => {
+  const target = e.target;
+  if (!target.matches('.ap-w-cli, .ap-w-account, .ap-w-api-provider')) return;
+  const card = target.closest('.ap-worker-card');
+  if (!card) return;
+  const nodeId = card.dataset.nodeId || target.dataset.nodeId;
+  const nodeName = card.dataset.nodeName || target.dataset.nodeName || nodeId;
+  const payload = {
+    nodeId,
+    nodeName,
+    dedicatedCli: card.querySelector('.ap-w-cli')?.value || 'auto',
+    accountId: card.querySelector('.ap-w-account')?.value || '',
+    preferredApiProvider: card.querySelector('.ap-w-api-provider')?.value || ''
+  };
+  try {
+    const res = await fetch('/api/ai-pool/worker-assignments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi lưu phân bổ Worker'}`);
+    if (data.aiPool && meshData) {
+      meshData.aiPool = data.aiPool;
+      renderAiPool(true);
+    }
+    showToast(`✅ Đã cập nhật CLI / Gmail / API cho máy ${nodeName}!`);
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi cập nhật Worker: ${err.message}`);
+  }
+});
+
+document.getElementById('ap-worker-matrix')?.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-action="rotate-worker-gmail"]');
+  if (!btn) return;
+  const nodeId = btn.dataset.nodeId;
+  const nodeName = btn.dataset.nodeName || nodeId;
+  if (!nodeId) return;
+  try {
+    const res = await fetch('/api/ai-pool/worker-rotate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId })
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi đổi Gmail cho máy Worker'}`);
+    if (data.aiPool && meshData) {
+      meshData.aiPool = data.aiPool;
+      renderAiPool(true);
+    }
+    const ch = Array.isArray(data.changes) ? data.changes.find((c) => c.nodeId === nodeId) || data.changes[0] : null;
+    const newEmail = ch?.accountEmail || ch?.toEmail || ch?.newEmail || '';
+    showToast(newEmail ? `🔄 ${nodeName} đã chuyển sang Gmail: ${newEmail}` : `🔄 Đã xoay vòng Gmail cho máy ${nodeName}!`);
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi đổi Gmail: ${err.message}`);
+  }
+});
+
+document.getElementById('ap-cli-models-grid')?.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-action="save-cli-models"]');
+  if (!btn) return;
+  const card = btn.closest('.ap-cli-model-card');
+  const engine = btn.dataset.engine || card?.dataset.engine;
+  if (!card || !engine) return;
+  const rawModels = card.querySelector('.ap-cm-models')?.value || '';
+  const models = [...new Set(rawModels.split(',').map((s) => s.trim()).filter(Boolean))];
+  const payload = {
+    engine,
+    enabled: card.querySelector('.ap-cm-enabled')?.checked !== false,
+    saver: card.querySelector('.ap-cm-saver')?.value.trim() || '',
+    fast: card.querySelector('.ap-cm-fast')?.value.trim() || '',
+    coding: card.querySelector('.ap-cm-coding')?.value.trim() || '',
+    reasoning: card.querySelector('.ap-cm-reasoning')?.value.trim() || '',
+    models
+  };
+  try {
+    const res = await fetch('/api/ai-pool/cli-models', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi lưu danh sách Model CLI'}`);
+    if (data.aiPool && meshData) {
+      meshData.aiPool = data.aiPool;
+      renderAiPool(true);
+    }
+    showToast(`✅ Đã lưu danh sách xoay vòng Model cho ${AP_CLI_ENGINE_LABELS[engine] || engine}!`);
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi lưu Model CLI: ${err.message}`);
   }
 });
 
