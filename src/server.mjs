@@ -114,7 +114,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-const APP_VERSION = '5.1.0';
+let APP_VERSION = '5.1.1';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -569,7 +569,10 @@ function isMobileOrLocalAuthorized(req) {
 
 const autoPush = new AutoPushManager({
   getConfig: () => config,
-  isBusy: () => busyState.busy
+  isBusy: () => busyState.busy,
+  onVersionBump: (nextVer) => {
+    if (nextVer) APP_VERSION = nextVer;
+  }
 });
 
 const selfEvolve = new SelfEvolveManager({
