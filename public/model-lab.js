@@ -1458,38 +1458,118 @@
       const cats = Array.isArray(item.categories) ? item.categories : (item.category ? [item.category] : []);
       const fit = computeHardwareFit(item, targetNode);
 
-      // Cross-reference which mesh nodes already have this model!
+      // Cross-reference which mesh nodes already have this model (with :latest normalization)
+      // and distinguish same-LAN donors vs Internet peers!
       const installedNodes = [];
       const seenIds = new Set();
       if (Array.isArray(item.installedOn)) {
         for (const x of item.installedOn) {
-          const nid = typeof x === 'string' ? x : x.nodeId;
-          const nname = typeof x === 'string' ? findNodeName(state.nodes, x) : (x.nodeName || findNodeName(state.nodes, nid));
-          if (nid && !seenIds.has(nid)) {
-            seenIds.add(nid);
-            installedNodes.push({ nodeId: nid, nodeName: nname });
-          }
+          const nid = typeof x === 'string' ? x : x?.nodeId;
+          if (!nid || seenIds.has(nid)) continue;
+          const live = state.nodes.find((n) => n.nodeId === nid);
+          seenIds.add(nid);
+          installedNodes.push({
+            nodeId: nid,
+            nodeName: live?.nodeName || (typeof x === 'string' ? findNodeName(state.nodes, x) : (x.nodeName || findNodeName(state.nodes, nid))),
+            isLan: live ? live.isLan : (typeof x?.isLan === 'boolean' ? x.isLan : x?.routeType === 'lan' || x?.routeType === 'self'),
+            routeType: live ? live.routeType : (x?.routeType || 'lan'),
+            online: live ? live.online : true
+          });
         }
       }
       for (const n of state.nodes) {
-        if (!seenIds.has(n.nodeId) && n.models.some((m) => m.name === modelName)) {
+        if (!seenIds.has(n.nodeId) && nodeHasModel(n, modelName)) {
           seenIds.add(n.nodeId);
-          installedNodes.push({ nodeId: n.nodeId, nodeName: n.nodeName });
+          installedNodes.push({
+            nodeId: n.nodeId,
+            nodeName: n.nodeName,
+            isLan: n.isLan,
+            routeType: n.routeType,
+            online: n.online
+          });
         }
       }
 
-      const alreadyOnTarget = installedNodes.some((x) => x.nodeId === targetNodeId);
-      const peerWithModel = installedNodes.find((x) => x.nodeId !== targetNodeId && state.nodes.some((n) => n.nodeId === x.nodeId && n.online));
+      const alreadyOnTarget = Boolean(
+        (targetNode && nodeHasModel(targetNode, modelName)) ||
+        installedNodes.some((x) => x.nodeId === targetNodeId)
+      );
+
+      const targetIsLan = Boolean(targetNode?.isLan);
+      const onlinePeers = installedNodes.filter((x) => x.nodeId !== targetNodeId && x.online !== false);
+
+      const lanDonors = [];
+      const lanDonorIds = new Set();
+      if (targetIsLan) {
+        for (const p of onlinePeers) {
+          if (p.isLan && !lanDonorIds.has(p.nodeId)) {
+            lanDonorIds.add(p.nodeId);
+            lanDonors.push(p);
+          }
+        }
+        if (Array.isArray(item.lanDonors)) {
+          for (const d of item.lanDonors) {
+            const did = d?.nodeId;
+            if (!did || did === targetNodeId || lanDonorIds.has(did)) continue;
+            const live = state.nodes.find((n) => n.nodeId === did);
+            if (live && (!live.online || !live.isLan)) continue;
+            lanDonorIds.add(did);
+            lanDonors.push({ nodeId: did, nodeName: live?.nodeName || d.nodeName || findNodeName(state.nodes, did) });
+          }
+        }
+      }
+
+      const internetPeers = [];
+      const wanPeerIds = new Set();
+      for (const p of onlinePeers) {
+        if (!lanDonorIds.has(p.nodeId) && !wanPeerIds.has(p.nodeId)) {
+          wanPeerIds.add(p.nodeId);
+          internetPeers.push(p);
+        }
+      }
+      if (Array.isArray(item.internetPeers)) {
+        for (const p of item.internetPeers) {
+          const pid = p?.nodeId;
+          if (!pid || pid === targetNodeId || lanDonorIds.has(pid) || wanPeerIds.has(pid)) continue;
+          const live = state.nodes.find((n) => n.nodeId === pid);
+          if (live && !live.online) continue;
+          wanPeerIds.add(pid);
+          internetPeers.push({ nodeId: pid, nodeName: live?.nodeName || p.nodeName || findNodeName(state.nodes, pid) });
+        }
+      }
+
+      let lanDonor = lanDonors[0] || null;
+      if (!lanDonor && targetIsLan && item.deliveryPlan?.method === 'lan_p2p' && item.deliveryPlan.donorNodeId && item.deliveryPlan.donorNodeId !== targetNodeId) {
+        const live = state.nodes.find((n) => n.nodeId === item.deliveryPlan.donorNodeId);
+        if (!live || (live.online && live.isLan)) {
+          lanDonor = {
+            nodeId: item.deliveryPlan.donorNodeId,
+            nodeName: live?.nodeName || item.deliveryPlan.donorNodeName || findNodeName(state.nodes, item.deliveryPlan.donorNodeId)
+          };
+        }
+      }
 
       let peerHtml = '';
+      let primaryBtnCls = 'btn btn-primary btn-xs';
+      let primaryBtnLabel = '⬇️ Tải Online & Khóa';
+
       if (alreadyOnTarget) {
-        peerHtml = `<div class="mlab-peer-installed">✅ <strong>Đã có sẵn trên ${esc(targetNode?.nodeName || 'máy này')}</strong></div>`;
-      } else if (installedNodes.length > 0) {
+        peerHtml = `<div class="mlab-peer-installed is-lan">✅ <strong>Đã có sẵn trên ${esc(targetNode?.nodeName || 'máy này')}</strong></div>`;
+        primaryBtnLabel = '✅ Đã cài';
+      } else if (lanDonor) {
         peerHtml = `
-          <div class="mlab-peer-installed">
-            <span>🖥️ Đã có trên: <strong>${installedNodes.map((x) => esc(x.nodeName)).join(', ')}</strong></span>
-            ${peerWithModel && targetNodeId ? `<button type="button" class="btn btn-accent btn-xs" data-action="quick-p2p-from-search" data-source-id="${esc(peerWithModel.nodeId)}" data-target-id="${esc(targetNodeId)}" data-model="${esc(modelName)}">📡 Gửi từ máy có sẵn</button>` : ''}
+          <div class="mlab-peer-installed is-lan">
+            <span>🏠 Đã có trong mạng LAN (<strong>${esc(lanDonor.nodeName)}</strong>) — Sẽ tự động gửi nội bộ (0 MB Internet)</span>
           </div>`;
+        primaryBtnCls = 'btn btn-accent btn-xs';
+        primaryBtnLabel = '📡 Tự gửi từ LAN & Khóa';
+      } else if (internetPeers.length > 0) {
+        const peerNames = internetPeers.map((x) => esc(x.nodeName)).join(', ');
+        peerHtml = `
+          <div class="mlab-peer-installed is-wan">
+            <span>🌐 Đã có trên <strong>${peerNames}</strong> (chỉ kết nối Internet) — Sẽ tự tải online trực tiếp để tiết kiệm băng thông</span>
+          </div>`;
+        primaryBtnLabel = '⬇️ Tải Online & Khóa';
       }
 
       return `
@@ -1512,8 +1592,8 @@
           <div style="display:flex;flex-direction:column;gap:7px;">
             ${peerHtml}
             <div class="btn-group" style="justify-content:space-between;">
-              <span class="muted" style="font-size:0.74rem;">${targetNode ? `Đích: ${esc(targetNode.nodeName)}` : ''}</span>
-              <button type="button" class="btn btn-primary btn-xs" data-action="pull-catalog-model" data-model="${esc(modelName)}" ${alreadyOnTarget || !targetNodeId ? 'disabled' : ''}>${alreadyOnTarget ? '✅ Đã cài' : '⬇️ Tải & Khóa'}</button>
+              <span class="muted" style="font-size:0.74rem;">${targetNode ? `Đích: ${esc(targetNode.nodeName)} (${targetNode.isLan ? '🏠 LAN' : '🌐 Internet'})` : ''}</span>
+              <button type="button" class="${primaryBtnCls}" data-action="pull-catalog-model" data-model="${esc(modelName)}" ${alreadyOnTarget || !targetNodeId ? 'disabled' : ''}>${primaryBtnLabel}</button>
             </div>
           </div>
         </div>`;
@@ -1811,7 +1891,26 @@
     }
     const nodeIds = Array.from(new Set(targets.map((t) => t.nodeId)));
     const firstModel = targets[0].model;
-    toast(`🧪 Bắt đầu chạy Benchmark (${targets.length} lượt test • gói ${profile})...`);
+
+    let lanCount = 0;
+    let wanCount = 0;
+    for (const t of targets) {
+      const node = state.nodes.find((n) => n.nodeId === t.nodeId);
+      const plan = computeNodeDeliveryPlan(node, t.model);
+      if (plan.method === 'lan_p2p') lanCount += 1;
+      else if (plan.method === 'online_pull') wanCount += 1;
+    }
+
+    if (lanCount > 0 && wanCount > 0) {
+      toast(`📡 Tự gửi LAN (${lanCount} máy) + 🌐 Tự tải online (${wanCount} máy) → 🧪 Benchmark "${firstModel}"...`);
+    } else if (lanCount > 0) {
+      toast(`🏠 Tự động gửi qua mạng LAN (${lanCount} máy, 0 MB Internet) → 🧪 chạy Benchmark "${firstModel}"...`);
+    } else if (wanCount > 0) {
+      toast(`🌐 Tự động tải online (${wanCount} máy) → 🧪 chạy Benchmark "${firstModel}"...`);
+    } else {
+      toast(`🧪 Bắt đầu chạy Benchmark (${targets.length} lượt test • gói ${profile})...`);
+    }
+
     try {
       await apiJson('/api/model-lab/benchmark', {
         method: 'POST',
@@ -1827,6 +1926,57 @@
       scheduleNextPoll();
     } catch (err) {
       toast(`❌ Không thể chạy Benchmark: ${err.message}`);
+    }
+  }
+
+  function testOnOtherMachines(sourceNodeId, model) {
+    const otherOllamaNodes = state.nodes.filter(
+      (n) => n.nodeId !== sourceNodeId && n.online && n.ollamaCapable && n.ollamaAvailable
+    );
+    if (otherOllamaNodes.length === 0) {
+      toast(`⚠️ Chưa có máy Ollama Online nào khác để test "${model}". Hãy kiểm tra máy kia đã bật Ollama và đang Online chưa.`);
+      return;
+    }
+
+    state.selectedBenchNodes = new Set(otherOllamaNodes.map((n) => n.nodeId));
+    state.benchNodesInitialized = true;
+    renderBenchLauncherSelectors();
+
+    const modelSel = $('mlab-bench-model-select');
+    const modelCustom = $('mlab-bench-model-custom');
+    if (modelSel && Array.from(modelSel.options).some((o) => o.value === model)) {
+      modelSel.value = model;
+      if (modelCustom) modelCustom.value = '';
+    } else {
+      if (modelSel) modelSel.value = '';
+      if (modelCustom) modelCustom.value = model;
+    }
+
+    renderBenchDeliveryPreview();
+
+    const sec = $('mlab-comparison-section');
+    if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+    if (otherOllamaNodes.length === 1) {
+      const target = otherOllamaNodes[0];
+      const plan = computeNodeDeliveryPlan(target, model);
+      let confirmMsg = '';
+      if (plan.method === 'local_cached') {
+        confirmMsg = `⚡ Máy "${target.nodeName}" đã có sẵn model "${model}".\n\nChạy Benchmark ngay trên ${target.nodeName}?`;
+      } else if (plan.method === 'lan_p2p') {
+        confirmMsg = `🏠 Tự động gửi qua LAN từ ${plan.donorNodeName} → ${target.nodeName} (0 MB Internet, tự bỏ qua blob trùng) rồi chạy Benchmark "${model}"?`;
+      } else if (plan.internetPeerName) {
+        confirmMsg = `🌐 "${model}" có trên ${plan.internetPeerName} nhưng 2 máy chỉ thấy nhau qua Internet.\n\nTunLink sẽ tự tải online trực tiếp về ${target.nodeName} để tiết kiệm băng thông rồi chạy Benchmark ngay?`;
+      } else {
+        confirmMsg = `⬇️ Tự động tải online "${model}" về ${target.nodeName} rồi chạy Benchmark ngay?`;
+      }
+      if (confirm(confirmMsg)) {
+        const profile = $('mlab-bench-profile')?.value || 'standard';
+        const autoPrune = Boolean($('mlab-bench-auto-prune')?.checked);
+        startBenchmark([{ nodeId: target.nodeId, model }], profile, autoPrune);
+      }
+    } else {
+      toast(`🧪 Đã chọn ${otherOllamaNodes.length} máy khác để test "${model}" — xem kế hoạch tự gửi LAN / tải online bên dưới và bấm 🚀 Chạy Benchmark!`);
     }
   }
 
@@ -1854,9 +2004,11 @@
       toast('⚠️ Máy nguồn và Máy đích phải khác nhau.');
       return;
     }
-    toast(`📡 Đang gửi P2P "${model}": ${findNodeName(state.nodes, sourceNodeId)} → ${findNodeName(state.nodes, targetNodeId)}...`);
+    const srcName = findNodeName(state.nodes, sourceNodeId);
+    const dstName = findNodeName(state.nodes, targetNodeId);
+    toast(`📡 Đang kiểm tra mạng LAN & gửi "${model}": ${srcName} → ${dstName}...`);
     try {
-      await apiJson('/api/model-lab/transfer', {
+      const data = await apiJson('/api/model-lab/transfer', {
         method: 'POST',
         body: JSON.stringify({
           sourceNodeId,
@@ -1866,6 +2018,11 @@
           lockOnTarget: Boolean(lockOnTarget)
         })
       });
+      if (data.fallbackToOnline || data.deliveryMethod === 'online_pull') {
+        toast('🌐 2 máy chỉ thấy nhau qua Internet — đã tự chuyển sang tải online trực tiếp trên máy đích!');
+      } else {
+        toast(`🏠 Đang gửi qua mạng LAN "${model}": ${srcName} → ${dstName} (0 MB Internet)!`);
+      }
       await refreshJobsOnly();
       scheduleNextPoll();
     } catch (err) {
@@ -1880,9 +2037,9 @@
       return;
     }
     const nodeName = findNodeName(state.nodes, nodeId);
-    toast(`⬇️ Đang tải "${cleanModel}" về ${nodeName}${lock ? ' (🔒 Tự khóa bảo vệ)' : ''}...`);
+    toast(`⏳ Đang kiểm tra mạng LAN & chuẩn bị "${cleanModel}" cho ${nodeName}...`);
     try {
-      await apiJson('/api/model-lab/pull', {
+      const data = await apiJson('/api/model-lab/pull', {
         method: 'POST',
         body: JSON.stringify({
           nodeId,
@@ -1894,6 +2051,12 @@
           benchmarkAfter: Boolean(autoBenchmark)
         })
       });
+      if (data.deliveryMethod === 'lan_p2p') {
+        const srcName = data.sourceNodeName || findNodeName(state.nodes, data.transfer?.sourceNodeId) || 'máy trong LAN';
+        toast(`📡 Đã tự động chuyển sang gửi qua mạng LAN từ ${srcName} → ${nodeName} (tiết kiệm băng thông Internet)!`);
+      } else {
+        toast(`⬇️ Đang tải online "${cleanModel}" về ${nodeName}${lock ? ' (🔒 Tự khóa bảo vệ)' : ''}...`);
+      }
       await refreshJobsOnly();
       scheduleNextPoll();
     } catch (err) {
@@ -2071,6 +2234,8 @@
         enforceQuota(nodeId);
       } else if (action === 'toggle-lock') {
         toggleModelLock(nodeId, model, actBtn.dataset.locked === '1');
+      } else if (action === 'test-on-other-machines') {
+        testOnOtherMachines(nodeId, model);
       } else if (action === 'prefill-transfer') {
         prefillTransfer(nodeId, model);
       } else if (action === 'activate-model') {
@@ -2118,15 +2283,24 @@
       renderBenchLauncherSelectors();
     });
 
+    $('mlab-bench-model-select')?.addEventListener('change', () => {
+      renderBenchDeliveryPreview();
+    });
+    $('mlab-bench-model-custom')?.addEventListener('input', () => {
+      renderBenchDeliveryPreview();
+    });
+    $('mlab-bench-model-custom')?.addEventListener('change', () => {
+      renderBenchDeliveryPreview();
+    });
+
     // Benchmark form submit
     $('mlab-bench-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
-      const customModel = ($('mlab-bench-model-custom')?.value || '').trim();
-      const selModel = ($('mlab-bench-model-select')?.value || '').trim();
-      const model = customModel || selModel;
+      const model = getSelectedBenchmarkModel();
       const profile = $('mlab-bench-profile')?.value || 'standard';
       const autoPrune = Boolean($('mlab-bench-auto-prune')?.checked);
-      const chosenNodes = Array.from(state.selectedBenchNodes);
+      const onlineIds = new Set(state.nodes.filter((n) => n.online && n.ollamaCapable && n.ollamaAvailable).map((n) => n.nodeId));
+      const chosenNodes = Array.from(state.selectedBenchNodes).filter((id) => onlineIds.has(id));
       if (chosenNodes.length === 0) {
         toast('⚠️ Vui lòng tick chọn ít nhất 1 máy Ollama Online.');
         return;
@@ -2169,6 +2343,7 @@
       runModelSearch(false);
     });
     $('mlab-search-node')?.addEventListener('change', () => {
+      renderSearchResults();
       runModelSearch(true);
     });
     $('mlab-custom-pull-form')?.addEventListener('submit', (e) => {
