@@ -122,7 +122,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.2.27';
+let APP_VERSION = '5.2.28';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -305,7 +305,8 @@ const bridge = new BridgeManager({
 });
 
 // Call External API locally first; if none configured locally, seamlessly proxy via any online Trusted Peer sharing API!
-async function callMeshExternalApi({ messages = [], prompt = '', model = '', providerId = '', targetNodeId = '' } = {}) {
+async function callMeshExternalApi({ messages = [], prompt = '', model = '', providerId = '', preferredProvider = '', workerNodeId = '', targetNodeId = '' } = {}) {
+  const effectiveWorkerId = workerNodeId || config.nodeId;
   const localState = aiPool.getPublicState();
   const tryRemotePeer = async (peerNode) => {
     const peerCfg = config.trustedPeers?.[peerNode.nodeId];
@@ -314,7 +315,14 @@ async function callMeshExternalApi({ messages = [], prompt = '', model = '', pro
     const res = await fetch(`${baseUrl}/api/ai-pool/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(peerCfg) },
-      body: JSON.stringify({ messages, prompt, model, providerId }),
+      body: JSON.stringify({
+        messages,
+        prompt,
+        model,
+        providerId,
+        preferredProvider,
+        workerNodeId: effectiveWorkerId
+      }),
       signal: AbortSignal.timeout(95000)
     });
     const data = await res.json();
@@ -330,7 +338,7 @@ async function callMeshExternalApi({ messages = [], prompt = '', model = '', pro
 
   if (localState.activeApiCount > 0) {
     const flowId = matrix.beginFlow({
-      fromNodeId: config.nodeId,
+      fromNodeId: effectiveWorkerId,
       fromNodeName: config.nodeName,
       toNodeId: '__external_api__',
       toNodeName: 'External API Cloud',
@@ -341,7 +349,15 @@ async function callMeshExternalApi({ messages = [], prompt = '', model = '', pro
       detail: (prompt || messages?.[messages.length - 1]?.content || '').slice(0, 90)
     });
     try {
-      const res = await aiPool.callExternalApi({ messages, prompt, model, providerId, meshRequest: false });
+      const res = await aiPool.callExternalApi({
+        messages,
+        prompt,
+        model,
+        providerId,
+        preferredProvider,
+        workerNodeId: effectiveWorkerId,
+        meshRequest: false
+      });
       matrix.endFlow(flowId, { status: 'done', model: `${res.providerName || res.provider}: ${res.model}`, detail: `~${res.estTokens || 0} tok` });
       return { ...res, servedByNodeId: config.nodeId, servedByNodeName: config.nodeName };
     } catch (err) {
@@ -375,6 +391,52 @@ async function callMeshExternalApi({ messages = [], prompt = '', model = '', pro
   }
 
   throw new Error('Chưa có External API nào trong mạng. Hãy thêm API Key ở tab "🔑 API & Xoay vòng AI"!');
+}
+
+// Push non-secret worker lease metadata (dedicated CLI, leased Gmail identity, next rotation time, API preference, CLI model pools)
+// to online remote workers so each machine honors its anti-ban isolation locally. Never transmits passwords or secrets!
+async function syncWorkerLeasesToPeers(assignments = [], linkedNodes = null, onlyNodeId = '') {
+  const nodes = Array.isArray(linkedNodes) ? linkedNodes : await getLinkedNodes();
+  const state = aiPool.getPublicState();
+  const syncedNodes = [];
+  const list = Array.isArray(assignments) && assignments.length > 0 ? assignments : (state.nodeAssignments || []);
+
+  await Promise.all(
+    list.map(async (item) => {
+      if (!item?.nodeId || item.nodeId === config.nodeId) return;
+      if (onlyNodeId && item.nodeId !== onlyNodeId) return;
+      const peerNode = nodes.find((n) => n.nodeId === item.nodeId && n.online && !n.isSelf);
+      const peerCfg = config.trustedPeers?.[item.nodeId];
+      if (!peerNode || !peerCfg) return;
+      const resolved = { isSelf: false, node: peerNode, peer: peerCfg, baseUrl: getPeerBaseUrl(peerNode, peerCfg) };
+      try {
+        const res = await peerFetch(resolved, '/api/peer-ai/worker-lease/apply', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            nodeId: item.nodeId,
+            nodeName: item.nodeName || peerNode.nodeName,
+            platform: item.platform || peerNode.platform || '',
+            dedicatedCli: item.dedicatedCli || 'auto',
+            effectiveCli: item.effectiveCli || '',
+            accountId: item.accountId || '',
+            accountEmail: item.accountEmail || '',
+            assignedAt: item.assignedAt || null,
+            rotateAt: item.rotateAt || null,
+            preferredApiProvider: item.preferredApiProvider || '',
+            preferredApiId: item.preferredApiId || '',
+            workerPolicy: state.workerPolicy,
+            cliModelPools: state.cliModelPools
+          }),
+          signal: AbortSignal.timeout(8000)
+        });
+        if (res.ok) syncedNodes.push(item.nodeId);
+      } catch {
+        // Remote peer temporarily unreachable; will re-sync on next periodic tick
+      }
+    })
+  );
+  return { syncedNodes };
 }
 
 const worklog = new WorkLogManager({
@@ -1977,10 +2039,15 @@ async function handleRequest(req, res) {
       '/api/autopush/status',
       '/api/ai-pool',
       '/api/ai-pool/providers',
+      '/api/ai-pool/providers/bulk',
       '/api/ai-pool/accounts',
       '/api/ai-pool/rotation',
       '/api/ai-pool/reorder',
       '/api/ai-pool/reset-cooldown',
+      '/api/ai-pool/worker-policy',
+      '/api/ai-pool/worker-assignments',
+      '/api/ai-pool/worker-rotate',
+      '/api/ai-pool/cli-models',
       '/api/watchdog/status',
       '/api/watchdog/settings',
       '/api/watchdog/scan',
@@ -2319,6 +2386,15 @@ async function handleRequest(req, res) {
           return sendJson(res, 400, { error: err.message });
         }
       }
+      if (req.method === 'POST' && pathname === '/api/ai-pool/providers/bulk') {
+        const body = await readJsonBody(req);
+        try {
+          const out = aiPool.upsertManyApiTokens(body);
+          return sendJson(res, 200, { ...out, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
       if (req.method === 'DELETE' && pathname.startsWith('/api/ai-pool/providers/')) {
         const id = decodeURIComponent(pathname.slice('/api/ai-pool/providers/'.length));
         aiPool.deleteApiProvider(id);
@@ -2340,6 +2416,14 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         try {
           const account = aiPool.upsertCliAccount(body);
+          // Auto-assign newly added Gmail to any unassigned desktop worker if policy enabled
+          try {
+            if (aiPool.getPublicState().workerPolicy?.autoAssignGmail !== false) {
+              const nodes = await getLinkedNodes();
+              const rec = aiPool.reconcileWorkerLeases(nodes);
+              if (rec.changed) await syncWorkerLeasesToPeers(rec.assignments, nodes);
+            }
+          } catch {}
           return sendJson(res, 200, { ok: true, account, aiPool: aiPool.getPublicState() });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
@@ -2407,6 +2491,62 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/ai-pool/reset-cooldown') {
         aiPool.resetAllCooldowns();
         return sendJson(res, 200, { ok: true, aiPool: aiPool.getPublicState() });
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-pool/worker-policy') {
+        const body = await readJsonBody(req);
+        try {
+          const workerPolicy = aiPool.updateWorkerPolicy(body);
+          const nodes = await getLinkedNodes();
+          const reconciled = aiPool.reconcileWorkerLeases(nodes);
+          const syncResult = await syncWorkerLeasesToPeers(reconciled.assignments, nodes);
+          return sendJson(res, 200, { ok: true, workerPolicy, reconciled, syncResult, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-pool/worker-assignments') {
+        const body = await readJsonBody(req);
+        try {
+          const nodes = await getLinkedNodes();
+          const matchNode = nodes.find((n) => n.nodeId === body.nodeId);
+          const assignment = aiPool.updateWorkerAssignment(body.nodeId, {
+            ...body,
+            nodeName: body.nodeName || matchNode?.nodeName || body.nodeId,
+            platform: body.platform || matchNode?.platform || ''
+          });
+          const rec = aiPool.reconcileWorkerLeases(nodes);
+          const syncResult = await syncWorkerLeasesToPeers(rec.assignments, nodes, body.nodeId);
+          return sendJson(res, 200, { ok: true, assignment, syncResult, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-pool/worker-rotate') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const nodes = await getLinkedNodes();
+          const rec = aiPool.reconcileWorkerLeases(nodes, {
+            forceRotateNodeId: body.reconcileOnly ? '' : (body.nodeId || ''),
+            forceRotateAll: Boolean(body.forceAll && !body.reconcileOnly)
+          });
+          const syncResult = await syncWorkerLeasesToPeers(rec.assignments, nodes, body.nodeId || '');
+          return sendJson(res, 200, { ok: true, ...rec, ...syncResult, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-pool/cli-models') {
+        const body = await readJsonBody(req);
+        try {
+          const cliModelPools = aiPool.updateCliModelPool(body.engine, body);
+          try {
+            const nodes = await getLinkedNodes();
+            await syncWorkerLeasesToPeers(aiPool.getWorkerAssignmentsList(nodes), nodes);
+          } catch {}
+          return sendJson(res, 200, { ok: true, cliModelPools, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
       }
 
       // =========================================================
@@ -4610,6 +4750,8 @@ async function handleRequest(req, res) {
             prompt: body.prompt || '',
             model: body.model || '',
             providerId: body.providerId || '',
+            preferredProvider: body.preferredProvider || '',
+            workerNodeId: body.workerNodeId || callerId,
             meshRequest: !auth.isLocal,
             temperature: typeof body.temperature === 'number' ? body.temperature : 0.2
           });
@@ -4777,6 +4919,7 @@ async function handleRequest(req, res) {
             config,
             aiPool,
             availableClis,
+            nodeId: config.nodeId,
             callExternalApiFn: callMeshExternalApi
           });
           matrix.endFlow(execFlowId, {
@@ -5004,6 +5147,17 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, aiRole: config.aiRole });
       }
 
+      // Non-secret Worker Lease Sync RPC (Hub -> Remote Worker: dedicated CLI, active Gmail identity, API affinity, CLI model pools)
+      if (req.method === 'POST' && pathname === '/api/peer-ai/worker-lease/apply') {
+        const body = await readJsonBody(req);
+        const applied = aiPool.applyRemoteWorkerLease({
+          ...body,
+          nodeId: body.nodeId || config.nodeId,
+          nodeName: body.nodeName || config.nodeName
+        });
+        return sendJson(res, 200, { ok: true, lease: applied });
+      }
+
       // === PEER-AUTHENTICATED MODEL LAB RPCs (Remote Benchmark, Delete & P2P Blob Streaming!) ===
       if (req.method === 'POST' && pathname === '/api/peer-ai/model-lab/benchmark-local') {
         const body = await readJsonBody(req);
@@ -5152,6 +5306,7 @@ async function handleRequest(req, res) {
           config,
           aiPool,
           availableClis,
+          nodeId: config.nodeId,
           callExternalApiFn: callMeshExternalApi
         });
         return sendJson(res, 200, result);
@@ -5306,6 +5461,21 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   };
   setTimeout(runAutoRetentionTick, 15000);
   setInterval(runAutoRetentionTick, 6 * 60 * 60 * 1000);
+  // Automatic per-worker Gmail assignment & 5-10h timed rotation scheduler
+  const runWorkerLeaseTick = async () => {
+    try {
+      const state = aiPool.getPublicState();
+      if (state.workerPolicy?.autoAssignGmail === false) return;
+      if (!Array.isArray(state.cliAccounts) || state.cliAccounts.length === 0) return;
+      const nodes = await getLinkedNodes();
+      const rec = aiPool.reconcileWorkerLeases(nodes);
+      if (rec.changed) {
+        await syncWorkerLeasesToPeers(rec.assignments, nodes);
+      }
+    } catch {}
+  };
+  setTimeout(runWorkerLeaseTick, 12000).unref();
+  setInterval(runWorkerLeaseTick, 60 * 1000).unref();
   const profile = await getLocalProfile();
   const { slotToNode } = syncNodeSlots(config, saveConfig);
   const linkedCount = Object.keys(config.trustedPeers || {}).length;
