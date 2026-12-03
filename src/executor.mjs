@@ -91,20 +91,41 @@ export async function runShell(command, cwd, timeoutMs = 120000) {
 
 export async function callOllamaChat(aiEndpoint, authHeaders, model, messages, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(authHeaders || {}) };
+  const modelOpts = {
+    temperature: typeof options.temperature === 'number' ? options.temperature : 0.2
+  };
+  // Only send num_ctx when explicitly configured (>0); 0/auto keeps Ollama's loaded context_length with zero model reload!
+  const reqCtx = Number(options.numCtx);
+  if (Number.isFinite(reqCtx) && reqCtx >= 1024) {
+    modelOpts.num_ctx = Math.round(reqCtx);
+  }
 
-  const res = await fetch(aiEndpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      model,
-      messages,
-      stream: false,
-      options: {
-        num_ctx: options.numCtx || 16384,
-        temperature: typeof options.temperature === 'number' ? options.temperature : 0.2
-      }
-    })
-  });
+  const controller = new AbortController();
+  const timeoutMs = Math.max(15000, Number(options.timeoutMs) || 300000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let res;
+  try {
+    res = await fetch(aiEndpoint, {
+      method: 'POST',
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        model,
+        messages,
+        stream: false,
+        options: modelOpts
+      })
+    });
+  } catch (err) {
+    clearTimeout(timer);
+    const detail = err?.name === 'AbortError'
+      ? `Quá thời gian chờ (${Math.round(timeoutMs / 1000)}s)`
+      : (err?.cause?.code || err?.cause?.message || err?.message || 'fetch failed');
+    throw new Error(`Không kết nối được AI (${aiEndpoint}): ${detail}`);
+  }
+  clearTimeout(timer);
+
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`AI Hub error (${res.status}): ${text.slice(0, 300)}`);
@@ -511,7 +532,7 @@ export async function runIsolatedWorkerSubtask({
     } else if (engine === 'local-ai') {
       const useModel = model || config.activeModel || config.defaultModel || 'qwen3.6';
       await runApiWorkerPrompt(
-        (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, useModel, msgs),
+        (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, useModel, msgs, { numCtx: config?.ollamaNumCtx || 0 }),
         useModel
       );
     } else if (engine === 'auto-rotate' || ['agy', 'claude', 'opencode', 'codex', 'gemini'].includes(engine)) {

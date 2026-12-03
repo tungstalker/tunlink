@@ -142,6 +142,7 @@ export async function getOllamaDetails(ollamaUrl) {
         name: m.name,
         vramGb: Math.round(((m.size_vram || 0) / 1024 / 1024 / 1024) * 10) / 10,
         sizeGb: Math.round(((m.size || 0) / 1024 / 1024 / 1024) * 10) / 10,
+        contextLength: Number(m.context_length) || 0,
         expiresAt: m.expires_at || null
       });
     }
@@ -154,8 +155,10 @@ export async function getOllamaDetails(ollamaUrl) {
         family: m.details?.family || '',
         parameterSize: m.details?.parameter_size || '',
         quantization: m.details?.quantization_level || '',
+        maxContext: Number(m.details?.context_length) || 0,
         loaded: Boolean(loaded),
-        vramGb: loaded?.vramGb || 0
+        vramGb: loaded?.vramGb || 0,
+        contextLength: loaded?.contextLength || 0
       };
     });
 
@@ -175,7 +178,7 @@ export async function getOllamaDetails(ollamaUrl) {
   }
 }
 
-export async function switchOllamaModel(ollamaUrl, { model, preload = true, unloadOthers = true }) {
+export async function switchOllamaModel(ollamaUrl, { model, preload = true, unloadOthers = true, numCtx = 0 }) {
   const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
   const target = String(model || '').trim();
   if (!target) throw new Error('Thiếu tên model cần chuyển.');
@@ -201,11 +204,16 @@ export async function switchOllamaModel(ollamaUrl, { model, preload = true, unlo
   if (preload) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 180000);
+    const bodyObj = { model: target, prompt: '', stream: false };
+    const ctxVal = Number(numCtx) || 0;
+    if (ctxVal >= 1024) {
+      bodyObj.options = { num_ctx: ctxVal };
+    }
     try {
       const res = await fetch(`${base}/api/generate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: target, prompt: '', stream: false }),
+        body: JSON.stringify(bodyObj),
         signal: controller.signal
       });
       clearTimeout(timer);
