@@ -1499,7 +1499,7 @@
     setBusy('tunnel', true);
     renderAttestation();
     try {
-      await apiJson('/api/remote/tunnel/quick', { method: 'POST', body: '{}' });
+      await apiJson('/api/remote/quick-tunnel', { method: 'POST', body: JSON.stringify({ action: 'start' }) });
       toast('🌐 Đã khởi chạy Quick Tunnel miễn phí — đang cập nhật địa chỉ Internet...');
       await refreshStatus({ silent: true, withChain: false });
     } catch (err) {
@@ -1515,7 +1515,7 @@
     setBusy('update', true);
     renderAttestation();
     try {
-      await apiJson('/api/update/apply', { method: 'POST', body: '{}' });
+      await apiJson('/api/update/check', { method: 'POST', body: JSON.stringify({ apply: true }) });
       toast('⬆️ Đã kích hoạt cập nhật TunLink lên phiên bản mới nhất! Server có thể tự khởi động lại.');
       setTimeout(() => {
         if (state.visible) refreshStatus({ silent: true, withChain: false });
