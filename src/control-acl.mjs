@@ -222,8 +222,8 @@ const MEMBERSHIP_EXACT_PATHS = new Set([
   '/api/control/telemetry',
   '/api/control-acl/unlock',
   '/api/control-acl/status',
+  '/api/machine/readiness',
   '/api/pair/unpair',
-  '/api/files/receive',
   '/api/files/list',
   '/api/bridge/note',
   '/api/worklog/sync',
@@ -232,11 +232,20 @@ const MEMBERSHIP_EXACT_PATHS = new Set([
   '/api/wol/relay'
 ]);
 
-export function isControlProtectedPeerPath(pathname, method = 'GET', searchParams = null) {
+export function isControlProtectedPeerPath(pathname, method = 'GET', searchParams = null, headers = null) {
   const p = String(pathname || '');
   if (!p) return false;
   if (MEMBERSHIP_EXACT_PATHS.has(p)) return false;
   if (p.startsWith('/api/ai/')) return false;
+
+  if (p === '/api/files/receive') {
+    const rawHeader = headers && typeof headers === 'object' ? (headers['x-project-id'] || headers['X-Project-Id'] || '') : '';
+    let projectId = String(rawHeader || '').trim();
+    try {
+      projectId = decodeURIComponent(projectId);
+    } catch {}
+    return Boolean(projectId && projectId !== '__inbox__');
+  }
 
   if (p === '/api/files/raw') {
     const projectId = searchParams && typeof searchParams.get === 'function'

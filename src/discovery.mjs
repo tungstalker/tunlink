@@ -29,80 +29,83 @@ export class MeshDiscovery {
     const cfg = this.getConfig();
     const discoveryPort = cfg.discoveryPort || 48787;
 
-    this.socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    if (cfg.enableLanBroadcast === true) {
+      this.socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
 
-    this.socket.on('error', (err) => {
-      console.warn('[TunLink Discovery] UDP warning:', err.message);
-    });
+      this.socket.on('error', (err) => {
+        console.warn('[TunLink Discovery] UDP warning:', err.message);
+      });
 
-    this.socket.on('message', (msg, rinfo) => {
-      try {
-        const packet = JSON.parse(msg.toString('utf8'));
-        if (!packet || packet.type !== 'TUNLINK_HELLO_V2' || !packet.nodeId) return;
-        const currentCfg = this.getConfig();
-        if (packet.nodeId === currentCfg.nodeId) return;
-        if (this.isBlocked(packet.nodeId)) return;
+      this.socket.on('message', (msg, rinfo) => {
+        try {
+          const packet = JSON.parse(msg.toString('utf8'));
+          if (!packet || packet.type !== 'TUNLINK_HELLO_V2' || !packet.nodeId) return;
+          const currentCfg = this.getConfig();
+          if (packet.nodeId === currentCfg.nodeId) return;
+          if (this.isBlocked(packet.nodeId)) return;
 
-        const peerIp = rinfo.address && rinfo.address !== '0.0.0.0' ? rinfo.address : packet.lanIp;
-        const port = Number(packet.httpPort) || 48788;
-        const lanUrl = `http://${peerIp}:${port}`;
-        this.discovered.set(packet.nodeId, {
-          nodeId: packet.nodeId,
-          nodeName: packet.nodeName || packet.nodeId,
-          platform: packet.platform || 'unknown',
-          arch: packet.arch || '',
-          lanIp: peerIp,
-          httpPort: port,
-          endpointUrl: lanUrl,
-          publicUrl: packet.publicUrl || '',
-          macAddress: packet.macAddress || '',
-          macAddresses: Array.isArray(packet.macAddresses) ? packet.macAddresses : (packet.macAddress ? [packet.macAddress] : []),
-          broadcastIp: packet.broadcastIp || '',
-          lastSeen: Date.now(),
-          source: 'lan-auto'
-        });
+          const peerIp = rinfo.address && rinfo.address !== '0.0.0.0' ? rinfo.address : packet.lanIp;
+          const port = Number(packet.httpPort) || 48788;
+          const lanUrl = `http://${peerIp}:${port}`;
+          this.discovered.set(packet.nodeId, {
+            nodeId: packet.nodeId,
+            nodeName: packet.nodeName || packet.nodeId,
+            platform: packet.platform || 'unknown',
+            arch: packet.arch || '',
+            lanIp: peerIp,
+            httpPort: port,
+            endpointUrl: lanUrl,
+            publicUrl: packet.publicUrl || '',
+            macAddress: packet.macAddress || '',
+            macAddresses: Array.isArray(packet.macAddresses) ? packet.macAddresses : (packet.macAddress ? [packet.macAddress] : []),
+            broadcastIp: packet.broadcastIp || '',
+            lastSeen: Date.now(),
+            source: 'lan-auto'
+          });
 
-        // Also backfill saved MAC for already-trusted peers whenever their LAN beacon arrives!
-        const trustedPeer = currentCfg.trustedPeers?.[packet.nodeId];
-        if (trustedPeer && packet.macAddress) {
-          let dirty = false;
-          if (!trustedPeer.macAddress) {
-            trustedPeer.macAddress = packet.macAddress;
-            dirty = true;
+          // Also backfill saved MAC for already-trusted peers whenever their LAN beacon arrives!
+          const trustedPeer = currentCfg.trustedPeers?.[packet.nodeId];
+          if (trustedPeer && packet.macAddress) {
+            let dirty = false;
+            if (!trustedPeer.macAddress) {
+              trustedPeer.macAddress = packet.macAddress;
+              dirty = true;
+            }
+            if (packet.broadcastIp && !trustedPeer.broadcastIp) {
+              trustedPeer.broadcastIp = packet.broadcastIp;
+              dirty = true;
+            }
+            const mergedMacs = Array.from(new Set([
+              ...(Array.isArray(trustedPeer.macAddresses) ? trustedPeer.macAddresses : []),
+              ...(trustedPeer.macAddress ? [trustedPeer.macAddress] : []),
+              ...(Array.isArray(packet.macAddresses) ? packet.macAddresses : []),
+              packet.macAddress
+            ].filter(Boolean)));
+            if (mergedMacs.length > (trustedPeer.macAddresses?.length || 0)) {
+              trustedPeer.macAddresses = mergedMacs;
+              dirty = true;
+            }
+            if (dirty && typeof this.onConfigChanged === 'function') {
+              this.onConfigChanged();
+            }
           }
-          if (packet.broadcastIp && !trustedPeer.broadcastIp) {
-            trustedPeer.broadcastIp = packet.broadcastIp;
-            dirty = true;
-          }
-          const mergedMacs = Array.from(new Set([
-            ...(Array.isArray(trustedPeer.macAddresses) ? trustedPeer.macAddresses : []),
-            ...(trustedPeer.macAddress ? [trustedPeer.macAddress] : []),
-            ...(Array.isArray(packet.macAddresses) ? packet.macAddresses : []),
-            packet.macAddress
-          ].filter(Boolean)));
-          if (mergedMacs.length > (trustedPeer.macAddresses?.length || 0)) {
-            trustedPeer.macAddresses = mergedMacs;
-            dirty = true;
-          }
-          if (dirty && typeof this.onConfigChanged === 'function') {
-            this.onConfigChanged();
-          }
+        } catch {
+          // Ignore malformed packets
         }
-      } catch {
-        // Ignore malformed packets
-      }
-    });
+      });
 
-    this.socket.bind(discoveryPort, () => {
-      try {
-        this.socket.setBroadcast(true);
-      } catch {
-        // ignore
-      }
-      this.broadcastOnce();
-    });
+      this.socket.bind(discoveryPort, () => {
+        try {
+          this.socket.setBroadcast(true);
+        } catch {
+          // ignore
+        }
+        this.broadcastOnce();
+      });
 
-    this.broadcastTimer = setInterval(() => this.broadcastOnce(), 3000);
+      this.broadcastTimer = setInterval(() => this.broadcastOnce(), 3000);
+    }
+
     this.pollTimer = setInterval(() => this.syncAll(), 4500);
     this.pruneTimer = setInterval(() => this.pruneStale(), 5000);
     this.syncAll();
@@ -558,7 +561,10 @@ export class MeshDiscovery {
     const cfg = this.getConfig();
     const trusted = cfg.trustedPeers || {};
     return Array.from(this.discovered.values()).filter(
-      (p) => !trusted[p.nodeId] && !this.isBlocked(p.nodeId)
+      (p) =>
+        !trusted[p.nodeId] &&
+        !this.isBlocked(p.nodeId) &&
+        (cfg.enableLanBroadcast === true || p.source === 'manual-ip' || p.source === 'remote-domain')
     );
   }
 

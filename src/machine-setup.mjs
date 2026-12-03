@@ -1218,3 +1218,86 @@ Remove-ItemProperty -Path $wl -Name 'DefaultPassword' -ErrorAction SilentlyConti
 
   throw new Error(`Hệ điều hành ${platform} không hỗ trợ cấu hình Auto-Login Desktop.`);
 }
+
+export async function getSwarmReadinessReport() {
+  const swStatus = await detectMachineSoftwareStatus().catch(() => ({ platform: normalizePlatform(process.platform), items: [] }));
+  const platform = swStatus.platform || normalizePlatform(process.platform);
+  const byId = new Map((swStatus.items || []).map((i) => [i.id, i]));
+
+  const nodeVer = process.version || '';
+  const items = [];
+
+  items.push({
+    id: 'nodejs',
+    name: 'Node.js Runtime (20+)',
+    category: 'required',
+    installed: Boolean(nodeVer),
+    detail: nodeVer ? `Đang chạy ${nodeVer}` : 'Chưa phát hiện Node.js'
+  });
+
+  if (platform === 'win32') {
+    const py = byId.get('python3');
+    const pil = byId.get('pillow');
+    const hasNativeFallback = true; // TunLink có fallback PowerShell .NET built-in trên Windows
+    items.push({
+      id: 'remote-screen',
+      name: 'Remote Desktop Engine (Python + Pillow / .NET)',
+      category: 'required',
+      installed: Boolean((py?.installed && pil?.installed) || hasNativeFallback),
+      detail: py?.installed && pil?.installed
+        ? 'Python 3 + Pillow tốc độ cao (60fps worker)'
+        : 'Đang dùng Windows .NET fallback (khuyên cài thêm Python + Pillow để mượt hơn)',
+      recommendedInstallId: !py?.installed ? 'python3' : (!pil?.installed ? 'pillow' : '')
+    });
+  } else if (platform === 'linux') {
+    const x11 = byId.get('x11_remote');
+    items.push({
+      id: 'remote-screen',
+      name: 'Remote Desktop (scrot + xdotool)',
+      category: 'required',
+      installed: Boolean(x11?.installed),
+      detail: x11?.installed ? 'Đã cài scrot / xdotool' : 'Thiếu scrot / xdotool cho Remote Web',
+      recommendedInstallId: 'x11_remote'
+    });
+  } else {
+    items.push({
+      id: 'remote-screen',
+      name: 'Remote Desktop Engine',
+      category: 'required',
+      installed: true,
+      detail: 'Sẵn sàng'
+    });
+  }
+
+  for (const recId of ['git', 'cloudflared', 'ollama', 'rustdesk', 'tailscale']) {
+    const found = byId.get(recId);
+    if (!found) continue;
+    items.push({
+      id: found.id,
+      name: found.name,
+      category: 'recommended',
+      installed: Boolean(found.installed),
+      detail: found.detail || (found.installed ? 'Đã cài đặt' : 'Chưa cài'),
+      recommendedInstallId: found.installed ? '' : found.id
+    });
+  }
+
+  const requiredItems = items.filter((i) => i.category === 'required');
+  const recommendedItems = items.filter((i) => i.category === 'recommended');
+  const missingRequired = requiredItems.filter((i) => !i.installed).map((i) => i.id);
+  const missingRecommended = recommendedItems.filter((i) => !i.installed).map((i) => i.id);
+
+  return {
+    ok: true,
+    platform,
+    ready: missingRequired.length === 0,
+    requiredInstalled: requiredItems.length - missingRequired.length,
+    requiredTotal: requiredItems.length,
+    recommendedInstalled: recommendedItems.length - missingRecommended.length,
+    recommendedTotal: recommendedItems.length,
+    missingRequired,
+    missingRecommended,
+    items,
+    checkedAt: new Date().toISOString()
+  };
+}

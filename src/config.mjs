@@ -168,8 +168,12 @@ export function loadConfig() {
         parsed.activeSwarmId = '';
         changed = true;
       }
-      if (!parsed.swarms || typeof parsed.swarms !== 'object' || Array.isArray(parsed.swarms)) {
+      if (typeof parsed.swarms !== 'object' || !parsed.swarms || Array.isArray(parsed.swarms)) {
         parsed.swarms = {};
+        changed = true;
+      }
+      if (typeof parsed.enableLanBroadcast !== 'boolean') {
+        parsed.enableLanBroadcast = false;
         changed = true;
       }
       if (!parsed.logRetention || typeof parsed.logRetention !== 'object') {
@@ -260,6 +264,7 @@ export function loadConfig() {
     nodeSlots: {},
     activeSwarmId: '',
     swarms: {},
+    enableLanBroadcast: false,
     logRetention: { enabled: false, days: 14, lastCleanupAt: null },
     sidebarModules: null,
     projects: [],

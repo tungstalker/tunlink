@@ -739,24 +739,114 @@ async function linuxRemoteInput(payload) {
   throw new Error(`Lệnh input không hỗ trợ: ${cmd}`);
 }
 
+async function windowsPowerShellCaptureJpeg(quality = 60, maxWidth = 1280) {
+  const q = Math.max(20, Math.min(92, Number(quality) || 60));
+  const mw = Math.max(640, Math.min(1920, Number(maxWidth) || 1280));
+  const ps = [
+    '$ErrorActionPreference = "Stop";',
+    'Add-Type -AssemblyName System.Windows.Forms, System.Drawing;',
+    '$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds;',
+    '$bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height);',
+    '$g = [System.Drawing.Graphics]::FromImage($bmp);',
+    '$g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size);',
+    '$g.Dispose();',
+    '$outBmp = $bmp;',
+    `if ($b.Width -gt ${mw}) { $nh = [int][Math]::Max(1, [Math]::Round($b.Height * (${mw} / [double]$b.Width))); $scaled = New-Object System.Drawing.Bitmap(${mw}, $nh); $sg = [System.Drawing.Graphics]::FromImage($scaled); $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::Bilinear; $sg.DrawImage($bmp, 0, 0, ${mw}, $nh); $sg.Dispose(); $bmp.Dispose(); $outBmp = $scaled; }`,
+    '$enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" } | Select-Object -First 1;',
+    '$ep = New-Object System.Drawing.Imaging.EncoderParameters(1);',
+    `$ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]${q});`,
+    '$ms = New-Object System.IO.MemoryStream;',
+    '$outBmp.Save($ms, $enc, $ep);',
+    '$outBmp.Dispose();',
+    '$b64 = [Convert]::ToBase64String($ms.ToArray());',
+    '$ms.Dispose();',
+    'Write-Output "$($b.Width)|$($b.Height)|$b64"'
+  ].join(' ');
+
+  const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], {
+    timeout: 12000,
+    maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true
+  });
+  const line = String(stdout || '').trim();
+  const parts = line.split('|');
+  if (parts.length < 3 || !parts[2]) {
+    throw new Error('Không chụp được màn hình bằng PowerShell (.NET).');
+  }
+  return {
+    buffer: Buffer.from(parts[2], 'base64'),
+    width: Number(parts[0]) || 1920,
+    height: Number(parts[1]) || 1080
+  };
+}
+
+async function windowsPowerShellInput(payload) {
+  const cmd = String(payload?.cmd || '');
+  const nx = Number(payload?.nx) || 0;
+  const ny = Number(payload?.ny) || 0;
+  const button = String(payload?.button || 'left');
+  const delta = Number(payload?.delta) || -120;
+  const textB64 = Buffer.from(String(payload?.text || ''), 'utf8').toString('base64');
+  const keyB64 = Buffer.from(String(payload?.key || ''), 'utf8').toString('base64');
+
+  const ps = [
+    '$ErrorActionPreference = "Stop";',
+    'Add-Type -AssemblyName System.Windows.Forms;',
+    'Add-Type -MemberDefinition "[DllImport(\\"user32.dll\\")] public static extern bool SetCursorPos(int X, int Y); [DllImport(\\"user32.dll\\")] public static extern void mouse_event(int dwFlags, int dx, int dy, int cButtons, int dwExtraInfo);" -Name U32 -Namespace TunLink;',
+    '$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds;',
+    `$px = [int][Math]::Round(${nx} * $b.Width);`,
+    `$py = [int][Math]::Round(${ny} * $b.Height);`,
+    `switch ("${cmd}") {`,
+    '  "move" { [TunLink.U32]::SetCursorPos($px, $py) | Out-Null }',
+    `  "mousedown" { [TunLink.U32]::SetCursorPos($px, $py) | Out-Null; $f = if ("${button}" -eq "right") { 8 } elseif ("${button}" -eq "middle") { 32 } else { 2 }; [TunLink.U32]::mouse_event($f,0,0,0,0) }`,
+    `  "mouseup" { [TunLink.U32]::SetCursorPos($px, $py) | Out-Null; $f = if ("${button}" -eq "right") { 16 } elseif ("${button}" -eq "middle") { 64 } else { 4 }; [TunLink.U32]::mouse_event($f,0,0,0,0) }`,
+    `  "click" { [TunLink.U32]::SetCursorPos($px, $py) | Out-Null; $d = if ("${button}" -eq "right") { 8 } elseif ("${button}" -eq "middle") { 32 } else { 2 }; $u = $d * 2; [TunLink.U32]::mouse_event($d,0,0,0,0); [TunLink.U32]::mouse_event($u,0,0,0,0) }`,
+    `  "dblclick" { [TunLink.U32]::SetCursorPos($px, $py) | Out-Null; $d = if ("${button}" -eq "right") { 8 } elseif ("${button}" -eq "middle") { 32 } else { 2 }; $u = $d * 2; [TunLink.U32]::mouse_event($d,0,0,0,0); [TunLink.U32]::mouse_event($u,0,0,0,0); Start-Sleep -Milliseconds 40; [TunLink.U32]::mouse_event($d,0,0,0,0); [TunLink.U32]::mouse_event($u,0,0,0,0) }`,
+    `  "wheel" { [TunLink.U32]::mouse_event(2048, 0, 0, ${Math.round(delta)}, 0) }`,
+    `  "type" { $txt = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("${textB64}")); [System.Windows.Forms.Clipboard]::SetText($txt); [System.Windows.Forms.SendKeys]::SendWait("^v") }`,
+    `  "key" { $k = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("${keyB64}")).ToLower(); $map = @{"enter"="{ENTER}";"return"="{ENTER}";"backspace"="{BS}";"tab"="{TAB}";"escape"="{ESC}";"esc"="{ESC}";"space"=" ";"delete"="{DEL}";"del"="{DEL}";"left"="{LEFT}";"up"="{UP}";"right"="{RIGHT}";"down"="{DOWN}"}; if ($map.ContainsKey($k)) { [System.Windows.Forms.SendKeys]::SendWait($map[$k]) } else { [System.Windows.Forms.SendKeys]::SendWait($k) } }`,
+    '}'
+  ].join(' ');
+
+  await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], {
+    timeout: 6000,
+    windowsHide: true
+  });
+  return { ok: true, fallback: 'powershell' };
+}
+
 export async function captureScreenJpeg({ quality = 60, maxWidth = 1280 } = {}) {
   const q = Math.max(20, Math.min(90, Number(quality) || 60));
   const mw = Math.max(640, Math.min(1920, Number(maxWidth) || 1280));
 
   if (process.platform === 'win32') {
-    const res = await winWorker.send({ cmd: 'screen', quality: q, maxWidth: mw }, 10000);
-    return {
-      buffer: Buffer.from(res.jpeg, 'base64'),
-      width: res.width,
-      height: res.height
-    };
+    try {
+      const res = await winWorker.send({ cmd: 'screen', quality: q, maxWidth: mw }, 10000);
+      return {
+        buffer: Buffer.from(res.jpeg, 'base64'),
+        width: res.width,
+        height: res.height
+      };
+    } catch (err) {
+      if (/(Python|Pillow|PIL|exit|No module)/i.test(String(err?.message || ''))) {
+        return windowsPowerShellCaptureJpeg(q, mw);
+      }
+      throw err;
+    }
   }
   return linuxCaptureScreen(q, mw);
 }
 
 export async function sendRemoteInput(payload) {
   if (process.platform === 'win32') {
-    return winWorker.send(payload, 5000);
+    try {
+      return await winWorker.send(payload, 5000);
+    } catch (err) {
+      if (/(Python|Pillow|PIL|exit|No module)/i.test(String(err?.message || ''))) {
+        return windowsPowerShellInput(payload);
+      }
+      throw err;
+    }
   }
   return linuxRemoteInput(payload);
 }
