@@ -61,6 +61,80 @@ function parsePinString(val) {
   return '';
 }
 
+// =========================================================
+// Strict Local LAN vs Internet Route Detection
+// (Excludes Tailscale 100.64.0.0/10, Cloudflare Tunnels, public domains & reverse WS!)
+// =========================================================
+export function isStrictLocalLanUrl(urlStr) {
+  try {
+    const { hostname } = new URL(String(urlStr || '').trim());
+    if (!hostname) return false;
+    if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') return true;
+    if (/^10\./.test(hostname)) return true;
+    if (/^192\.168\./.test(hostname)) return true;
+    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(hostname)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function getNodeNetworkInfo(nodeProfile, fallbackBaseUrl = '') {
+  if (!nodeProfile) {
+    return { routeType: 'offline', isLan: false, connectionLabel: 'Offline' };
+  }
+  if (nodeProfile.isSelf) {
+    return { routeType: 'self', isLan: true, connectionLabel: 'Máy cục bộ (LAN)' };
+  }
+  if (!nodeProfile.online) {
+    return { routeType: 'offline', isLan: false, connectionLabel: 'Offline' };
+  }
+  const rawRoute = String(nodeProfile.routeType || '').trim().toLowerCase();
+  const activeUrl = String(nodeProfile.activeUrl || fallbackBaseUrl || '').trim();
+  const urlIsStrictLan = activeUrl ? isStrictLocalLanUrl(activeUrl) : false;
+
+  if (rawRoute === 'lan' && (!activeUrl || urlIsStrictLan)) {
+    return { routeType: 'lan', isLan: true, connectionLabel: 'Cùng mạng LAN' };
+  }
+  if (!rawRoute && urlIsStrictLan) {
+    return { routeType: 'lan', isLan: true, connectionLabel: 'Cùng mạng LAN' };
+  }
+  if (rawRoute === 'tailscale') {
+    return { routeType: 'tailscale', isLan: false, connectionLabel: 'Internet (Tailscale VPN)' };
+  }
+  if (rawRoute === 'agent-ws') {
+    return { routeType: 'agent-ws', isLan: false, connectionLabel: 'Internet (Reverse WS)' };
+  }
+  return {
+    routeType: rawRoute || 'remote',
+    isLan: false,
+    connectionLabel: 'Internet (Domain/Tunnel)'
+  };
+}
+
+export function evaluateTransferRoute(srcNode, dstNode, srcBaseUrl = '', dstBaseUrl = '') {
+  const srcNet = getNodeNetworkInfo(srcNode, srcBaseUrl);
+  const dstNet = getNodeNetworkInfo(dstNode, dstBaseUrl);
+  const isLan = Boolean(srcNet.isLan && dstNet.isLan);
+  if (isLan) {
+    return {
+      isLan: true,
+      routeType: 'lan',
+      srcRouteType: srcNet.routeType,
+      dstRouteType: dstNet.routeType,
+      reason: `Cùng mạng LAN (${srcNode?.nodeName || 'nguồn'} → ${dstNode?.nodeName || 'đích'}) — tự động gửi nội bộ tiết kiệm băng thông Internet`
+    };
+  }
+  const wanLabel = !srcNet.isLan ? srcNet.connectionLabel : dstNet.connectionLabel;
+  return {
+    isLan: false,
+    routeType: 'internet',
+    srcRouteType: srcNet.routeType,
+    dstRouteType: dstNet.routeType,
+    reason: `Chỉ kết nối qua ${wanLabel} (không cùng mạng LAN) — tự động tải online trực tiếp trên máy đích`
+  };
+}
+
 export const CURATED_MODELS = [
   // Small / Ultra-Fast (<= 4GB)
   {
@@ -1709,11 +1783,16 @@ export class ModelLabManager {
       warning = `Đã khóa đủ ${lockedModels.length}/${maxModels} slot; ${evictCount} model chưa khóa nằm trong danh sách đề xuất dọn dẹp.`;
     }
 
+    const netInfo = getNodeNetworkInfo(nodeProfile);
+
     return {
       nodeId,
       nodeName: nodeProfile?.nodeName || nodeId,
       isSelf: Boolean(nodeProfile?.isSelf),
       online: Boolean(nodeProfile?.online),
+      routeType: netInfo.routeType,
+      isLan: netInfo.isLan,
+      connectionLabel: netInfo.connectionLabel,
       platform: nodeProfile?.platform || 'unknown',
       gpu: nodeProfile?.gpu || { name: 'CPU', vramGb: 0 },
       vramGb: Number(nodeProfile?.gpu?.vramGb) || 0,
@@ -3027,11 +3106,15 @@ export class ModelLabManager {
     const evaluatedNodes = allNodes.map((n) => {
       const isMobile = n?.deviceType === 'mobile' || n?.platform === 'android';
       if (isMobile) {
+        const mobNet = getNodeNetworkInfo(n);
         return {
           nodeId: n.nodeId,
           nodeName: n.nodeName,
           isSelf: Boolean(n.isSelf),
           online: Boolean(n.online),
+          routeType: mobNet.routeType,
+          isLan: mobNet.isLan,
+          connectionLabel: mobNet.connectionLabel,
           platform: n.platform || 'android',
           deviceType: 'mobile',
           ollamaCapable: false,
