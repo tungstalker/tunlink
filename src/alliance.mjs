@@ -1,0 +1,1857 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { DATA_DIR, ROOT_DIR, ensureDataDir } from './config.mjs';
+import {
+  ALLIANCE_CHAIN_ID,
+  WELCOME_GRANT_TOKENS,
+  MIN_JOB_TOKENS,
+  DEFAULT_BLOCK_DIFFICULTY,
+  GRANT_POW_DIFFICULTY,
+  AllianceBlockchain,
+  canonicalJson,
+  sha256Hex,
+  deriveWalletAddress,
+  signPayload,
+  verifyPayloadSignature,
+  calculateComputeCost
+} from './alliance-blockchain.mjs';
+import {
+  OFFICIAL_REPO_URL,
+  OfficialAttestationVerifier,
+  compareSemver
+} from './alliance-attestation.mjs';
+
+export const ALLIANCE_STATE_FILENAME = 'swarm-alliance.state.json';
+
+export const DEFAULT_ALLIANCE_POLICY = {
+  preset: 'local-only',
+  blockAllPaidResources: true, // Default ON: 0-cost Local AI only, cuts off ALL paid CLIs & APIs
+  allowLocalOllama: true,
+  allowedLocalModels: [], // Empty = all local Ollama models allowed (except excludedLocalModels)
+  excludedLocalModels: [],
+  allowPaidApis: false,
+  allowedApiProviderIds: [],
+  allowPaidClis: false,
+  allowedCliEngines: [],
+  allowShellExecution: false, // Hard-locked FALSE for Internet security
+  allowFileAccess: false, // Hard-locked FALSE for Internet security
+  maxConcurrentJobs: 2,
+  maxTokensPerJob: 8192,
+  maxDailySharedTokens: 5_000_000,
+  pauseWhenGpuTempAboveC: 82,
+  pauseWhenLocalBusy: true,
+  shareEntireLocalSwarm: true
+};
+
+const PAID_CLI_ENGINES = new Set(['claude', 'codex', 'gemini', 'agy', 'opencode', 'openclaw', 'hermes']);
+const FORBIDDEN_INTERNET_ENGINES = new Set(['shell', 'terminal', 'file', 'explorer', 'computer-control', 'browser-control', 'android-agent', 'cloud-action']);
+const MAX_PEER_TIMESTAMP_DRIFT_MS = 5 * 60 * 1000; // 5 min replay window
+const MAX_STORED_JOBS = 120;
+const MAX_KNOWN_PEERS = 64;
+
+function atomicWriteJson(filePath, data) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmp, filePath);
+}
+
+export function normalizeAlliancePeerUrl(raw) {
+  const s = String(raw || '').trim().replace(/\/+$/, '');
+  if (!s) return '';
+  let candidate = s;
+  if (!/^https?:\/\//i.test(candidate)) {
+    candidate = `https://${candidate}`;
+  }
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return cleanPath && cleanPath !== '/' ? `${parsed.origin}${cleanPath}` : parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+export function sanitizeAlliancePolicy(raw = {}, prev = DEFAULT_ALLIANCE_POLICY) {
+  const base = { ...DEFAULT_ALLIANCE_POLICY, ...(prev || {}) };
+  const input = raw && typeof raw === 'object' ? raw : {};
+
+  const blockAllPaidResources =
+    typeof input.blockAllPaidResources === 'boolean'
+      ? input.blockAllPaidResources
+      : Boolean(base.blockAllPaidResources);
+
+  const allowLocalOllama =
+    typeof input.allowLocalOllama === 'boolean'
+      ? input.allowLocalOllama
+      : Boolean(base.allowLocalOllama);
+
+  const toCleanStringArray = (val, fallback) => {
+    const src = Array.isArray(val) ? val : fallback;
+    if (!Array.isArray(src)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of src) {
+      const clean = String(item || '').trim();
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        out.push(clean);
+      }
+    }
+    return out;
+  };
+
+  const allowedLocalModels = toCleanStringArray(input.allowedLocalModels, base.allowedLocalModels);
+  const excludedLocalModels = toCleanStringArray(input.excludedLocalModels, base.excludedLocalModels);
+  const allowedApiProviderIds = toCleanStringArray(input.allowedApiProviderIds, base.allowedApiProviderIds);
+  const allowedCliEngines = toCleanStringArray(input.allowedCliEngines, base.allowedCliEngines).filter((e) =>
+    PAID_CLI_ENGINES.has(e)
+  );
+
+  const allowPaidApis = blockAllPaidResources
+    ? false
+    : typeof input.allowPaidApis === 'boolean'
+      ? input.allowPaidApis
+      : Boolean(base.allowPaidApis);
+
+  const allowPaidClis = blockAllPaidResources
+    ? false
+    : typeof input.allowPaidClis === 'boolean'
+      ? input.allowPaidClis
+      : Boolean(base.allowPaidClis);
+
+  const clampInt = (val, fallback, min, max) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.floor(n)));
+  };
+
+  return {
+    preset: blockAllPaidResources ? 'local-only' : 'custom',
+    blockAllPaidResources,
+    allowLocalOllama,
+    allowedLocalModels,
+    excludedLocalModels,
+    allowPaidApis,
+    allowedApiProviderIds,
+    allowPaidClis,
+    allowedCliEngines,
+    allowShellExecution: false, // ALWAYS false for Internet Alliance peers
+    allowFileAccess: false, // ALWAYS false for Internet Alliance peers
+    maxConcurrentJobs: clampInt(input.maxConcurrentJobs, base.maxConcurrentJobs, 1, 16),
+    maxTokensPerJob: clampInt(input.maxTokensPerJob, base.maxTokensPerJob, 256, 65536),
+    maxDailySharedTokens: clampInt(input.maxDailySharedTokens, base.maxDailySharedTokens, 1000, 500_000_000),
+    pauseWhenGpuTempAboveC: clampInt(input.pauseWhenGpuTempAboveC, base.pauseWhenGpuTempAboveC, 0, 105),
+    pauseWhenLocalBusy:
+      typeof input.pauseWhenLocalBusy === 'boolean' ? input.pauseWhenLocalBusy : Boolean(base.pauseWhenLocalBusy),
+    shareEntireLocalSwarm:
+      typeof input.shareEntireLocalSwarm === 'boolean'
+        ? input.shareEntireLocalSwarm
+        : Boolean(base.shareEntireLocalSwarm)
+  };
+}
+
+function todayKeyUtc() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function estimateTokens(text) {
+  const s = String(text || '');
+  if (!s) return 0;
+  return Math.max(1, Math.ceil(s.length / 4));
+}
+
+export class SwarmAllianceManager {
+  constructor({
+    dataDir = DATA_DIR,
+    rootDir = ROOT_DIR,
+    getConfig = () => ({ nodeId: 'node-local', nodeName: 'TunLink-Node', ollamaUrl: 'http://127.0.0.1:11434' }),
+    getAppVersion = () => '5.7.0',
+    getPublicUrl = () => '',
+    isTunnelAvailable = () => false,
+    startQuickTunnel = null,
+    getLinkedNodes = async () => [],
+    getAiPoolState = () => ({ providers: [], accounts: [] }),
+    callExternalApi = null,
+    callLocalOllama = null,
+    runCliEngine = null,
+    getLiveTelemetry = async () => ({}),
+    isLocalSwarmBusy = () => false,
+    fetchFn = globalThis.fetch,
+    execGitFn = null,
+    hardwareSeed = null,
+    difficulty = DEFAULT_BLOCK_DIFFICULTY,
+    grantDifficulty = GRANT_POW_DIFFICULTY,
+    attestationVerifier = null,
+    defaultBootstrapSeeds = []
+  } = {}) {
+    this.dataDir = path.resolve(dataDir || DATA_DIR);
+    this.rootDir = path.resolve(rootDir || ROOT_DIR);
+    this.statePath = path.join(this.dataDir, ALLIANCE_STATE_FILENAME);
+
+    this.getConfig = getConfig;
+    this.getAppVersion = getAppVersion;
+    this.getPublicUrl = getPublicUrl;
+    this.isTunnelAvailable = isTunnelAvailable;
+    this.startQuickTunnel = startQuickTunnel;
+    this.getLinkedNodes = getLinkedNodes;
+    this.getAiPoolState = getAiPoolState;
+    this.callExternalApi = callExternalApi;
+    this.callLocalOllama = callLocalOllama;
+    this.runCliEngine = runCliEngine;
+    this.getLiveTelemetry = getLiveTelemetry;
+    this.isLocalSwarmBusy = isLocalSwarmBusy;
+    this.fetchFn = fetchFn;
+
+    fs.mkdirSync(this.dataDir, { recursive: true });
+
+    const cfg = this.getConfig() || {};
+    this.blockchain = new AllianceBlockchain({
+      dataDir: this.dataDir,
+      hardwareSeed: hardwareSeed || cfg.nodeId || null,
+      difficulty,
+      grantDifficulty
+    });
+
+    this.attestation =
+      attestationVerifier ||
+      new OfficialAttestationVerifier({
+        rootDir: this.rootDir,
+        getAppVersion: this.getAppVersion,
+        fetchFn: this.fetchFn,
+        execGitFn
+      });
+
+    this.state = this._loadState(defaultBootstrapSeeds);
+    this.activeIncomingJobs = 0;
+    this.inflightJobIds = new Set();
+    this.pendingProviderJobs = new Map(); // jobId -> { jobRequest, jobResult, createdAt }
+    this.seenNonces = new Map(); // nonce -> expiresAt
+    this.syncTimer = null;
+  }
+
+  _loadState(defaultBootstrapSeeds = []) {
+    const defaults = {
+      joined: false,
+      joinedAt: null,
+      customPublicUrl: '',
+      policy: { ...DEFAULT_ALLIANCE_POLICY },
+      bootstrapSeeds: Array.isArray(defaultBootstrapSeeds)
+        ? defaultBootstrapSeeds.map(normalizeAlliancePeerUrl).filter(Boolean)
+        : [],
+      peers: {}, // walletAddress -> peerRecord
+      jobs: [],
+      dailyStats: { date: todayKeyUtc(), sharedTokensUsed: 0, providedJobs: 0 }
+    };
+    if (!fs.existsSync(this.statePath)) {
+      atomicWriteJson(this.statePath, defaults);
+      return defaults;
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.statePath, 'utf8'));
+      const merged = {
+        ...defaults,
+        ...(parsed && typeof parsed === 'object' ? parsed : {}),
+        policy: sanitizeAlliancePolicy(parsed?.policy, DEFAULT_ALLIANCE_POLICY),
+        peers: parsed?.peers && typeof parsed.peers === 'object' && !Array.isArray(parsed.peers) ? parsed.peers : {},
+        jobs: Array.isArray(parsed?.jobs) ? parsed.jobs.slice(0, MAX_STORED_JOBS) : [],
+        bootstrapSeeds: Array.isArray(parsed?.bootstrapSeeds)
+          ? parsed.bootstrapSeeds.map(normalizeAlliancePeerUrl).filter(Boolean)
+          : defaults.bootstrapSeeds,
+        dailyStats:
+          parsed?.dailyStats && parsed.dailyStats.date === todayKeyUtc()
+            ? parsed.dailyStats
+            : { date: todayKeyUtc(), sharedTokensUsed: 0, providedJobs: 0 }
+      };
+      return merged;
+    } catch {
+      return defaults;
+    }
+  }
+
+  _saveState() {
+    this._rollDailyStatsIfNeeded();
+    if (this.state.jobs.length > MAX_STORED_JOBS) {
+      this.state.jobs = this.state.jobs.slice(0, MAX_STORED_JOBS);
+    }
+    atomicWriteJson(this.statePath, this.state);
+  }
+
+  _rollDailyStatsIfNeeded() {
+    const today = todayKeyUtc();
+    if (!this.state.dailyStats || this.state.dailyStats.date !== today) {
+      this.state.dailyStats = { date: today, sharedTokensUsed: 0, providedJobs: 0 };
+    }
+  }
+
+  _cleanupExpiredNonces() {
+    const now = Date.now();
+    for (const [nonce, exp] of this.seenNonces.entries()) {
+      if (exp <= now) this.seenNonces.delete(nonce);
+    }
+    for (const [jobId, entry] of this.pendingProviderJobs.entries()) {
+      if (now - entry.createdAt > 15 * 60 * 1000) {
+        this.pendingProviderJobs.delete(jobId);
+      }
+    }
+  }
+
+  _checkAndRecordNonce(nonce) {
+    this._cleanupExpiredNonces();
+    const key = String(nonce || '').trim();
+    if (!key || key.length < 8) return false;
+    if (this.seenNonces.has(key)) return false;
+    this.seenNonces.set(key, Date.now() + MAX_PEER_TIMESTAMP_DRIFT_MS * 2);
+    return true;
+  }
+
+  getEffectivePublicUrl() {
+    const live = normalizeAlliancePeerUrl(this.getPublicUrl?.() || '');
+    if (live) return live;
+    return normalizeAlliancePeerUrl(this.state.customPublicUrl || '');
+  }
+
+  startBackgroundSync() {
+    if (this.syncTimer) return;
+    this.syncTimer = setInterval(() => {
+      if (this.state.joined) {
+        this.syncPeersAndChain().catch(() => {});
+      }
+    }, 45 * 1000);
+    if (typeof this.syncTimer.unref === 'function') this.syncTimer.unref();
+  }
+
+  stop() {
+    if (this.syncTimer) {
+      clearInterval(this.syncTimer);
+      this.syncTimer = null;
+    }
+  }
+
+  // Collect all local/swarm AI resources so the user can choose exact sharing controls
+  async collectLocalResources() {
+    const nodes = await this.getLinkedNodes().catch(() => []);
+    const cfg = this.getConfig() || {};
+    const onlineNodes = (Array.isArray(nodes) ? nodes : []).filter((n) => n && n.online);
+    const selfNode = onlineNodes.find((n) => n.isSelf || n.nodeId === cfg.nodeId) || onlineNodes[0] || null;
+    const scopeNodes = this.state.policy.shareEntireLocalSwarm ? onlineNodes : selfNode ? [selfNode] : [];
+
+    const localModels = [];
+    const seenModelKeys = new Set();
+    const cliMap = new Map();
+    let totalVramGb = 0;
+    let primaryGpu = selfNode?.gpu?.name || 'CPU';
+
+    for (const node of scopeNodes) {
+      totalVramGb += Number(node.gpu?.vramGb || 0);
+      if (node.gpu?.vramGb > 0 && (!primaryGpu || primaryGpu === 'CPU')) {
+        primaryGpu = node.gpu.name;
+      }
+      const models = Array.isArray(node.ollama?.models) ? node.ollama.models : [];
+      for (const m of models) {
+        const name = typeof m === 'string' ? m : m?.name;
+        if (!name) continue;
+        const key = `${name}@${node.nodeId}`;
+        if (seenModelKeys.has(key)) continue;
+        seenModelKeys.add(key);
+        localModels.push({
+          name,
+          nodeId: node.nodeId,
+          nodeName: node.nodeName || node.nodeId,
+          isSelf: Boolean(node.isSelf || node.nodeId === cfg.nodeId),
+          sizeGb: m?.size ? Number((m.size / (1024 ** 3)).toFixed(2)) : Number(m?.sizeGb || 0)
+        });
+      }
+      const agents = node.agents && typeof node.agents === 'object' ? Object.values(node.agents) : [];
+      for (const a of agents) {
+        if (!a?.id || !PAID_CLI_ENGINES.has(a.id)) continue;
+        const prev = cliMap.get(a.id);
+        if (!prev || (!prev.available && a.available)) {
+          cliMap.set(a.id, {
+            id: a.id,
+            label: a.name || a.id.toUpperCase(),
+            available: Boolean(a.available),
+            paid: true
+          });
+        }
+      }
+    }
+
+    // Ensure standard CLI list is always visible in UI even if not installed
+    for (const id of ['claude', 'codex', 'gemini', 'agy', 'opencode']) {
+      if (!cliMap.has(id)) {
+        cliMap.set(id, { id, label: id.toUpperCase(), available: false, paid: true });
+      }
+    }
+
+    const aiPoolState = this.getAiPoolState?.() || {};
+    const apiProviders = (Array.isArray(aiPoolState.providers) ? aiPoolState.providers : []).map((p) => ({
+      id: p.id,
+      name: p.name || p.label || p.provider,
+      provider: p.provider || 'custom',
+      model: p.model || '',
+      paid: true,
+      enabled: p.enabled !== false
+    }));
+
+    return {
+      localModels,
+      cliEngines: Array.from(cliMap.values()),
+      apiProviders,
+      swarmNodeCount: scopeNodes.length || 1,
+      totalVramGb: Number(totalVramGb.toFixed(1)),
+      primaryGpu
+    };
+  }
+
+  // Compute the exact capabilities advertised to Internet Alliance peers (strictly filtered by sharing policy!)
+  async getAdvertisedCapabilities() {
+    const policy = this.state.policy;
+    const resources = await this.collectLocalResources();
+
+    const engines = [];
+    let sharedLocalModels = [];
+
+    if (policy.allowLocalOllama) {
+      const excluded = new Set(policy.excludedLocalModels || []);
+      const allowedSet = new Set(policy.allowedLocalModels || []);
+      const uniqueNames = new Set();
+      for (const m of resources.localModels) {
+        if (excluded.has(m.name)) continue;
+        if (allowedSet.size > 0 && !allowedSet.has(m.name)) continue;
+        uniqueNames.add(m.name);
+      }
+      sharedLocalModels = Array.from(uniqueNames);
+      if (sharedLocalModels.length > 0) {
+        engines.push('local-ai');
+      }
+    }
+
+    // Paid resources are ONLY advertised when master cutoff is OFF AND explicitly opted-in!
+    if (!policy.blockAllPaidResources) {
+      if (policy.allowPaidApis && policy.allowedApiProviderIds.length > 0) {
+        const enabledIds = new Set(resources.apiProviders.filter((p) => p.enabled).map((p) => p.id));
+        if (policy.allowedApiProviderIds.some((id) => enabledIds.has(id))) {
+          engines.push('external-api');
+        }
+      }
+      if (policy.allowPaidClis && policy.allowedCliEngines.length > 0) {
+        const availClis = new Set(resources.cliEngines.filter((c) => c.available).map((c) => c.id));
+        for (const cli of policy.allowedCliEngines) {
+          if (availClis.has(cli)) engines.push(cli);
+        }
+      }
+    }
+
+    return {
+      engines,
+      models: sharedLocalModels,
+      gpu: resources.primaryGpu,
+      vramGb: resources.totalVramGb,
+      swarmNodeCount: resources.swarmNodeCount,
+      localOnlyMode: Boolean(policy.blockAllPaidResources),
+      maxTokensPerJob: policy.maxTokensPerJob
+    };
+  }
+
+  // HARD SERVER-SIDE POLICY ENFORCEMENT for incoming Alliance compute requests
+  evaluateIncomingResourcePolicy({
+    engineType = 'local-ai',
+    providerId = '',
+    modelName = '',
+    maxTokenBudget = 0,
+    localResources = null,
+    gpuTempC = 0,
+    localBusy = false
+  } = {}) {
+    const policy = this.state.policy;
+    const reqEngine = String(engineType || 'local-ai').trim().toLowerCase();
+
+    if (!this.state.joined) {
+      return { allowed: false, code: 'ALLIANCE_NOT_JOINED', reason: 'Node này hiện chưa tham gia Liên minh Swarm.' };
+    }
+
+    if (FORBIDDEN_INTERNET_ENGINES.has(reqEngine) || reqEngine.startsWith('ecosystem:')) {
+      return {
+        allowed: false,
+        code: 'SECURITY_SANDBOX_BLOCKED',
+        reason: `Chặn tuyệt đối tác vụ "${reqEngine}" từ Internet để bảo vệ máy (chỉ cho phép suy luận AI an toàn).`
+      };
+    }
+
+    if (this.activeIncomingJobs >= policy.maxConcurrentJobs) {
+      return {
+        allowed: false,
+        code: 'MAX_CONCURRENT_JOBS',
+        reason: `Node đang chạy tối đa ${policy.maxConcurrentJobs} tác vụ Liên minh song song.`
+      };
+    }
+
+    this._rollDailyStatsIfNeeded();
+    if (this.state.dailyStats.sharedTokensUsed >= policy.maxDailySharedTokens) {
+      return {
+        allowed: false,
+        code: 'DAILY_SHARE_QUOTA_REACHED',
+        reason: `Node đã đạt hạn mức đóng góp ngày (${policy.maxDailySharedTokens.toLocaleString()} TLT).`
+      };
+    }
+
+    if (policy.pauseWhenGpuTempAboveC > 0 && Number(gpuTempC) >= policy.pauseWhenGpuTempAboveC) {
+      return {
+        allowed: false,
+        code: 'GPU_THERMAL_GUARD',
+        reason: `Tạm dừng nhận việc Liên minh vì nhiệt độ GPU (${gpuTempC}°C) vượt ngưỡng ${policy.pauseWhenGpuTempAboveC}°C.`
+      };
+    }
+
+    if (policy.pauseWhenLocalBusy && localBusy) {
+      return {
+        allowed: false,
+        code: 'OWNER_LOCAL_BUSY',
+        reason: 'Chủ máy đang sử dụng dàn AI cục bộ — tự động ưu tiên chủ máy.'
+      };
+    }
+
+    if (reqEngine === 'external-api') {
+      if (policy.blockAllPaidResources) {
+        return {
+          allowed: false,
+          code: 'PAID_RESOURCES_BLOCKED',
+          reason: 'Node đang bật chế độ Chỉ Local AI (đã ngắt 100% API trả phí để không tốn tiền).'
+        };
+      }
+      if (!policy.allowPaidApis) {
+        return {
+          allowed: false,
+          code: 'PAID_API_DISABLED',
+          reason: 'Chủ máy đã tắt chia sẻ External API trả phí cho Liên minh.'
+        };
+      }
+      const allowedIds = policy.allowedApiProviderIds || [];
+      if (allowedIds.length === 0) {
+        return {
+          allowed: false,
+          code: 'NO_ALLOWED_API_PROVIDER',
+          reason: 'Chưa chọn API Provider cụ thể nào được phép chia sẻ cho Liên minh.'
+        };
+      }
+      const resolvedProviderId = providerId || allowedIds[0];
+      if (!allowedIds.includes(resolvedProviderId)) {
+        return {
+          allowed: false,
+          code: 'API_PROVIDER_NOT_ALLOWED',
+          reason: `API Provider "${resolvedProviderId}" không nằm trong danh sách được phép chia sẻ.`
+        };
+      }
+      return { allowed: true, resolvedEngine: 'external-api', resolvedProviderId, resolvedModel: modelName || '' };
+    }
+
+    if (PAID_CLI_ENGINES.has(reqEngine)) {
+      if (policy.blockAllPaidResources) {
+        return {
+          allowed: false,
+          code: 'PAID_RESOURCES_BLOCKED',
+          reason: `Node đang bật chế độ Chỉ Local AI (đã ngắt 100% CLI trả phí như "${reqEngine}").`
+        };
+      }
+      if (!policy.allowPaidClis) {
+        return {
+          allowed: false,
+          code: 'PAID_CLI_DISABLED',
+          reason: 'Chủ máy đã tắt chia sẻ AI CLI trả phí cho Liên minh.'
+        };
+      }
+      if (!(policy.allowedCliEngines || []).includes(reqEngine)) {
+        return {
+          allowed: false,
+          code: 'CLI_ENGINE_NOT_ALLOWED',
+          reason: `CLI "${reqEngine}" không được cấp phép chia sẻ cho Liên minh.`
+        };
+      }
+      return { allowed: true, resolvedEngine: reqEngine, resolvedModel: modelName || '' };
+    }
+
+    if (reqEngine === 'local-ai') {
+      if (!policy.allowLocalOllama) {
+        return {
+          allowed: false,
+          code: 'LOCAL_AI_DISABLED',
+          reason: 'Chủ máy đã tắt chia sẻ Local AI (Ollama) cho Liên minh.'
+        };
+      }
+      const allLocal = Array.isArray(localResources?.localModels) ? localResources.localModels : [];
+      const excluded = new Set(policy.excludedLocalModels || []);
+      const allowedList = policy.allowedLocalModels || [];
+      const allowedSet = new Set(allowedList);
+
+      const eligibleModels = allLocal.filter((m) => {
+        if (!m?.name || excluded.has(m.name)) return false;
+        if (allowedSet.size > 0 && !allowedSet.has(m.name)) return false;
+        return true;
+      });
+
+      if (eligibleModels.length === 0) {
+        return {
+          allowed: false,
+          code: 'NO_ALLOWED_LOCAL_MODEL',
+          reason: 'Không có Local AI model nào khả dụng theo chính sách chia sẻ của Node.'
+        };
+      }
+
+      let chosen = eligibleModels[0];
+      if (modelName) {
+        const exact = eligibleModels.find((m) => m.name.toLowerCase() === String(modelName).toLowerCase());
+        const partial = eligibleModels.find((m) => m.name.toLowerCase().includes(String(modelName).toLowerCase()));
+        if (exact) {
+          chosen = exact;
+        } else if (partial) {
+          chosen = partial;
+        } else {
+          return {
+            allowed: false,
+            code: 'MODEL_NOT_ALLOWED',
+            reason: `Model "${modelName}" không có sẵn hoặc không được phép chia sẻ trên Node này.`
+          };
+        }
+      }
+
+      return {
+        allowed: true,
+        resolvedEngine: 'local-ai',
+        resolvedModel: chosen.name,
+        resolvedNodeId: chosen.nodeId || '',
+        resolvedNodeName: chosen.nodeName || ''
+      };
+    }
+
+    return {
+      allowed: false,
+      code: 'UNSUPPORTED_ENGINE',
+      reason: `Engine "${reqEngine}" không được hỗ trợ trong Liên minh Swarm.`
+    };
+  }
+
+  // Update resource sharing policy (with paid CLI/API cutoff controls)
+  async updatePolicy(patch = {}) {
+    this.state.policy = sanitizeAlliancePolicy(patch, this.state.policy);
+    this._saveState();
+    const localResources = await this.collectLocalResources();
+    return {
+      ok: true,
+      policy: this.state.policy,
+      localResources,
+      advertised: await this.getAdvertisedCapabilities()
+    };
+  }
+
+  async checkAttestation({ force = false } = {}) {
+    return this.attestation.verify({ force });
+  }
+
+  async _createMySignedAttestation({ force = false } = {}) {
+    const verification = await this.attestation.verify({ force });
+    const signed = this.attestation.createSignedAttestation(this.blockchain.wallet, verification);
+    return { verification, signed };
+  }
+
+  // Join the global Swarm Alliance:
+  // 1. Verifies Official & Latest TunLink build
+  // 2. Optionally starts 1-click Quick Tunnel for internet reachability
+  // 3. Claims 10,000,000 free starter TLT on the Blockchain (first time only)
+  // 4. Connects & syncs with bootstrap seeds / known peers
+  async join({ publicUrl = '', autoStartQuickTunnel = false, bootstrapSeeds = null } = {}) {
+    const verification = await this.attestation.verify({ force: true });
+    if (!verification.eligible) {
+      return {
+        ok: false,
+        code: 'OFFICIAL_LATEST_REQUIRED',
+        error:
+          verification.reasons?.[0] ||
+          'Chỉ phiên bản TunLink chính thống và mới nhất mới được phép tham gia Liên minh Swarm.',
+        attestation: verification
+      };
+    }
+
+    if (publicUrl) {
+      this.state.customPublicUrl = normalizeAlliancePeerUrl(publicUrl);
+    }
+
+    if (Array.isArray(bootstrapSeeds)) {
+      const merged = new Set([
+        ...this.state.bootstrapSeeds,
+        ...bootstrapSeeds.map(normalizeAlliancePeerUrl).filter(Boolean)
+      ]);
+      this.state.bootstrapSeeds = Array.from(merged);
+    }
+
+    if (autoStartQuickTunnel && !this.getEffectivePublicUrl() && typeof this.startQuickTunnel === 'function') {
+      try {
+        await this.startQuickTunnel();
+      } catch {
+        // Non-fatal: user can still join in outbound/client mode and turn on tunnel anytime
+      }
+    }
+
+    const signedAtt = this.attestation.createSignedAttestation(this.blockchain.wallet, verification);
+    const grantRes = this.blockchain.claimWelcomeGrant({ attestation: signedAtt });
+    if (!grantRes.ok && grantRes.code !== 'HARDWARE_GRANT_ALREADY_CLAIMED') {
+      return {
+        ok: false,
+        code: grantRes.code || 'WELCOME_GRANT_FAILED',
+        error: grantRes.error || 'Không thể khởi tạo ví Blockchain cho Liên minh.',
+        attestation: verification
+      };
+    }
+
+    this.state.joined = true;
+    if (!this.state.joinedAt) this.state.joinedAt = Date.now();
+    this._saveState();
+
+    // Connect to configured seeds/peers in background (best effort)
+    await this.syncPeersAndChain().catch(() => {});
+
+    return {
+      ok: true,
+      welcomeGrantAwarded: Boolean(grantRes.ok && !grantRes.alreadyClaimed),
+      welcomeGrantNote:
+        grantRes.code === 'HARDWARE_GRANT_ALREADY_CLAIMED'
+          ? grantRes.error
+          : grantRes.alreadyClaimed
+            ? 'Ví đã nhận quỹ 10,000,000 TLT trước đó.'
+            : 'Chào mừng gia nhập Liên minh! Bạn đã được cấp 10,000,000 TLT miễn phí trên Blockchain.',
+      status: await this.getDashboardStatus()
+    };
+  }
+
+  async leave() {
+    this.state.joined = false;
+    this._saveState();
+    return {
+      ok: true,
+      status: await this.getDashboardStatus()
+    };
+  }
+
+  // Build our signed P2P Handshake payload
+  async _buildSignedHandshakePayload() {
+    const cfg = this.getConfig() || {};
+    const { verification, signed } = await this._createMySignedAttestation({ force: false });
+    const capabilities = await this.getAdvertisedCapabilities();
+    const integrity = this.blockchain.verifyIntegrity();
+    const knownPeers = Object.values(this.state.peers)
+      .filter((p) => p?.online && p?.url && p?.walletAddress !== this.blockchain.wallet.walletAddress)
+      .slice(0, 20)
+      .map((p) => ({
+        walletAddress: p.walletAddress,
+        nodeName: p.nodeName,
+        url: p.url,
+        appVersion: p.appVersion
+      }));
+
+    const payload = {
+      type: 'ALLIANCE_HANDSHAKE',
+      chainId: ALLIANCE_CHAIN_ID,
+      walletAddress: this.blockchain.wallet.walletAddress,
+      publicKeyPem: this.blockchain.wallet.publicKeyPem,
+      nodeName: cfg.nodeName || 'TunLink-Node',
+      publicUrl: this.getEffectivePublicUrl(),
+      joined: Boolean(this.state.joined),
+      capabilities,
+      attestation: signed,
+      chainHeight: integrity.blockCount,
+      tipHash: integrity.tipHash,
+      knownPeers,
+      nonce: crypto.randomBytes(12).toString('hex'),
+      timestamp: Date.now()
+    };
+    const signature = signPayload(this.blockchain.wallet.privateKeyPem, payload);
+    return { handshake: { ...payload, signature }, verification };
+  }
+
+  _verifySignedHandshake(envelope, { minVersion = '' } = {}) {
+    if (!envelope || typeof envelope !== 'object') {
+      return { ok: false, code: 'INVALID_HANDSHAKE', error: 'Dữ liệu bắt tay Liên minh không hợp lệ.' };
+    }
+    const { signature, ...payload } = envelope;
+    if (payload.chainId !== ALLIANCE_CHAIN_ID) {
+      return { ok: false, code: 'CHAIN_ID_MISMATCH', error: 'Sai mạng Blockchain Liên minh Swarm.' };
+    }
+    if (!payload.publicKeyPem || deriveWalletAddress(payload.publicKeyPem) !== payload.walletAddress) {
+      return { ok: false, code: 'WALLET_MISMATCH', error: 'Địa chỉ ví không khớp khóa công khai Ed25519.' };
+    }
+    if (!verifyPayloadSignature(payload.publicKeyPem, payload, signature)) {
+      return { ok: false, code: 'INVALID_SIGNATURE', error: 'Chữ ký mật mã Ed25519 của peer không hợp lệ.' };
+    }
+    if (Math.abs(Date.now() - Number(payload.timestamp || 0)) > MAX_PEER_TIMESTAMP_DRIFT_MS) {
+      return { ok: false, code: 'STALE_TIMESTAMP', error: 'Yêu cầu bắt tay đã hết hạn thời gian (anti-replay).' };
+    }
+    const attCheck = this.attestation.verifyPeerAttestation(payload.attestation, {
+      minVersion,
+      expectedOfficialRepo: OFFICIAL_REPO_URL
+    });
+    if (!attCheck.ok) {
+      return {
+        ok: false,
+        code: attCheck.code || 'PEER_ATTESTATION_FAILED',
+        error: `Từ chối peer không đạt chuẩn TunLink chính thống mới nhất: ${attCheck.reason}`
+      };
+    }
+    return { ok: true, payload };
+  }
+
+  _upsertPeerFromHandshake(payload, { url = '', latencyMs = null } = {}) {
+    const myAddr = this.blockchain.wallet.walletAddress;
+    if (!payload?.walletAddress || payload.walletAddress === myAddr) return null;
+    const prev = this.state.peers[payload.walletAddress] || {};
+    const resolvedUrl = normalizeAlliancePeerUrl(url || payload.publicUrl || prev.url || '');
+    const record = {
+      walletAddress: payload.walletAddress,
+      publicKeyPem: payload.publicKeyPem,
+      nodeName: String(payload.nodeName || prev.nodeName || 'Alliance-Peer').slice(0, 64),
+      url: resolvedUrl,
+      online: true,
+      joined: payload.joined !== false,
+      appVersion: payload.attestation?.appVersion || prev.appVersion || '',
+      officialRepo: payload.attestation?.officialRepo || OFFICIAL_REPO_URL,
+      codeIntegrityDigest: payload.attestation?.codeIntegrityDigest || '',
+      attestationVerified: true,
+      gpu: payload.capabilities?.gpu || 'CPU',
+      vramGb: Number(payload.capabilities?.vramGb || 0),
+      swarmNodeCount: Number(payload.capabilities?.swarmNodeCount || 1),
+      models: Array.isArray(payload.capabilities?.models) ? payload.capabilities.models : [],
+      engines: Array.isArray(payload.capabilities?.engines) ? payload.capabilities.engines : [],
+      localOnlyMode: payload.capabilities?.localOnlyMode !== false,
+      maxTokensPerJob: Number(payload.capabilities?.maxTokensPerJob || 8192),
+      chainHeight: Number(payload.chainHeight || 1),
+      tipHash: String(payload.tipHash || ''),
+      latencyMs: typeof latencyMs === 'number' ? Math.round(latencyMs) : prev.latencyMs ?? null,
+      reputation: Number.isFinite(prev.reputation) ? prev.reputation : 100,
+      lastSeenAt: Date.now(),
+      firstSeenAt: prev.firstSeenAt || Date.now()
+    };
+
+    // Cap stored peers cleanly
+    const keys = Object.keys(this.state.peers);
+    if (!this.state.peers[payload.walletAddress] && keys.length >= MAX_KNOWN_PEERS) {
+      const oldest = keys
+        .map((k) => this.state.peers[k])
+        .sort((a, b) => (a?.lastSeenAt || 0) - (b?.lastSeenAt || 0))[0];
+      if (oldest?.walletAddress) delete this.state.peers[oldest.walletAddress];
+    }
+
+    this.state.peers[payload.walletAddress] = record;
+    this._saveState();
+    return record;
+  }
+
+  // Handle incoming GET /api/alliance/p2p/info
+  async handleP2pInfo() {
+    const cfg = this.getConfig() || {};
+    const { signed } = await this._createMySignedAttestation({ force: false });
+    const capabilities = await this.getAdvertisedCapabilities();
+    const integrity = this.blockchain.verifyIntegrity();
+    return {
+      ok: true,
+      chainId: ALLIANCE_CHAIN_ID,
+      walletAddress: this.blockchain.wallet.walletAddress,
+      publicKeyPem: this.blockchain.wallet.publicKeyPem,
+      nodeName: cfg.nodeName || 'TunLink-Node',
+      publicUrl: this.getEffectivePublicUrl(),
+      joined: Boolean(this.state.joined),
+      capabilities,
+      attestation: signed,
+      chainHeight: integrity.blockCount,
+      tipHash: integrity.tipHash
+    };
+  }
+
+  // Handle incoming POST /api/alliance/p2p/handshake
+  async handleP2pHandshake(body) {
+    if (!this.state.joined) {
+      return { status: 403, body: { ok: false, code: 'ALLIANCE_NOT_JOINED', error: 'Node này chưa bật Liên minh Swarm.' } };
+    }
+    const myAtt = await this.attestation.verify({ force: false });
+    if (!myAtt.eligible) {
+      return {
+        status: 403,
+        body: { ok: false, code: 'LOCAL_NOT_ELIGIBLE', error: 'Node đích chưa đạt chuẩn TunLink chính thống mới nhất.' }
+      };
+    }
+
+    const minVersion = myAtt.latestOfficialVersion || myAtt.currentVersion || '';
+    const check = this._verifySignedHandshake(body, { minVersion });
+    if (!check.ok) {
+      return { status: 403, body: { ok: false, code: check.code, error: check.error } };
+    }
+    if (!this._checkAndRecordNonce(check.payload.nonce)) {
+      return { status: 409, body: { ok: false, code: 'REPLAY_NONCE', error: 'Phát hiện lặp lại gói tin bắt tay (replay).' } };
+    }
+
+    if (check.payload.walletAddress === this.blockchain.wallet.walletAddress) {
+      return { status: 400, body: { ok: false, code: 'SELF_HANDSHAKE', error: 'Không thể bắt tay với chính mình.' } };
+    }
+
+    this._upsertPeerFromHandshake(check.payload, { url: check.payload.publicUrl });
+    const { handshake } = await this._buildSignedHandshakePayload();
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        handshake
+      }
+    };
+  }
+
+  // Handle incoming GET /api/alliance/p2p/chain
+  handleP2pGetChain() {
+    const integrity = this.blockchain.verifyIntegrity();
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        chainId: ALLIANCE_CHAIN_ID,
+        height: integrity.blockCount,
+        tipHash: integrity.tipHash,
+        blocks: this.blockchain.getChainExport()
+      }
+    };
+  }
+
+  // Handle incoming POST /api/alliance/p2p/chain/gossip
+  async handleP2pChainGossip(body) {
+    if (!this.state.joined) {
+      return { status: 403, body: { ok: false, code: 'ALLIANCE_NOT_JOINED', error: 'Node này chưa tham gia Liên minh.' } };
+    }
+    const myAtt = await this.attestation.verify({ force: false });
+    const minVersion = myAtt.latestOfficialVersion || myAtt.currentVersion || '';
+    const attCheck = this.attestation.verifyPeerAttestation(body?.attestation, {
+      minVersion,
+      expectedOfficialRepo: OFFICIAL_REPO_URL
+    });
+    if (!attCheck.ok) {
+      return { status: 403, body: { ok: false, code: attCheck.code, error: attCheck.reason } };
+    }
+    if (!Array.isArray(body?.blocks)) {
+      return { status: 400, body: { ok: false, code: 'INVALID_BLOCKS', error: 'Thiếu danh sách block Blockchain.' } };
+    }
+    const res = this.blockchain.reconcileRemoteChain(body.blocks);
+    return {
+      status: res.ok ? 200 : 400,
+      body: {
+        ok: res.ok,
+        adopted: Boolean(res.adopted),
+        height: this.blockchain.blocks.length,
+        reason: res.reason || res.error || ''
+      }
+    };
+  }
+
+  // Connect to a remote Alliance peer/seed URL over Internet (mutual signed handshake + gossip + chain sync)
+  async addPeerByUrl(rawUrl, { gossipDepth = 1 } = {}) {
+    const url = normalizeAlliancePeerUrl(rawUrl);
+    if (!url) {
+      return { ok: false, code: 'INVALID_URL', error: 'URL của máy Liên minh không hợp lệ.' };
+    }
+    const myUrl = this.getEffectivePublicUrl();
+    if (myUrl && url === myUrl) {
+      return { ok: false, code: 'SELF_URL', error: 'Không thể kết nối tới chính địa chỉ của máy này.' };
+    }
+
+    const { handshake, verification } = await this._buildSignedHandshakePayload();
+    if (!verification.eligible) {
+      return {
+        ok: false,
+        code: 'OFFICIAL_LATEST_REQUIRED',
+        error: verification.reasons?.[0] || 'Máy này chưa đạt chuẩn TunLink chính thống mới nhất.'
+      };
+    }
+
+    const started = Date.now();
+    let res;
+    try {
+      res = await this.fetchFn(`${url}/api/alliance/p2p/handshake`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(handshake),
+        signal: AbortSignal.timeout(12000)
+      });
+    } catch (err) {
+      return { ok: false, code: 'PEER_UNREACHABLE', error: `Không kết nối được tới ${url}: ${err.message}` };
+    }
+    const latencyMs = Date.now() - started;
+
+    let data;
+    try {
+      data = await res.json();
+    } catch {
+      return { ok: false, code: 'INVALID_PEER_RESPONSE', error: `Phản hồi không hợp lệ từ ${url} (HTTP ${res.status}).` };
+    }
+
+    if (!res.ok || !data?.ok) {
+      return {
+        ok: false,
+        code: data?.code || 'HANDSHAKE_REJECTED',
+        error: data?.error || `Peer từ chối kết nối (HTTP ${res.status}).`
+      };
+    }
+
+    const minVersion = verification.latestOfficialVersion || verification.currentVersion || '';
+    const remoteCheck = this._verifySignedHandshake(data.handshake, { minVersion });
+    if (!remoteCheck.ok) {
+      return { ok: false, code: remoteCheck.code, error: remoteCheck.error };
+    }
+    if (remoteCheck.payload.walletAddress === this.blockchain.wallet.walletAddress) {
+      return { ok: false, code: 'SELF_WALLET', error: 'Địa chỉ này thuộc về chính ví của máy này.' };
+    }
+
+    const peer = this._upsertPeerFromHandshake(remoteCheck.payload, { url, latencyMs });
+    if (!this.state.bootstrapSeeds.includes(url)) {
+      this.state.bootstrapSeeds.push(url);
+      this._saveState();
+    }
+
+    // Sync Blockchain bidirectionally with this peer
+    let syncedBlocks = 0;
+    try {
+      const chainRes = await this.fetchFn(`${url}/api/alliance/p2p/chain`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(12000)
+      });
+      if (chainRes.ok) {
+        const chainData = await chainRes.json();
+        if (Array.isArray(chainData?.blocks)) {
+          const prevHeight = this.blockchain.blocks.length;
+          const rec = this.blockchain.reconcileRemoteChain(chainData.blocks);
+          if (rec.ok && rec.adopted) {
+            syncedBlocks = Math.max(0, this.blockchain.blocks.length - prevHeight);
+          }
+          // If our local chain is ahead, gossip it back so the peer gets our blocks too!
+          if (this.blockchain.blocks.length > chainData.blocks.length) {
+            await this._gossipChainToPeer(url).catch(() => {});
+          }
+        }
+      }
+    } catch {
+      // Non-fatal; will retry on next sync
+    }
+
+    // Gossip discovery: connect to newly discovered peers advertised by this peer (depth 1)
+    if (gossipDepth > 0 && Array.isArray(remoteCheck.payload.knownPeers)) {
+      const knownUrls = new Set(Object.values(this.state.peers).map((p) => p.url).filter(Boolean));
+      const candidates = remoteCheck.payload.knownPeers
+        .map((kp) => normalizeAlliancePeerUrl(kp?.url || ''))
+        .filter((u) => u && u !== url && u !== myUrl && !knownUrls.has(u))
+        .slice(0, 4);
+      for (const discoveredUrl of candidates) {
+        await this.addPeerByUrl(discoveredUrl, { gossipDepth: 0 }).catch(() => {});
+      }
+    }
+
+    return {
+      ok: true,
+      peer,
+      syncedBlocks,
+      chainHeight: this.blockchain.blocks.length
+    };
+  }
+
+  removePeer({ walletAddress = '', url = '' } = {}) {
+    const normUrl = normalizeAlliancePeerUrl(url);
+    if (walletAddress && this.state.peers[walletAddress]) {
+      const peerUrl = this.state.peers[walletAddress].url;
+      delete this.state.peers[walletAddress];
+      if (peerUrl) {
+        this.state.bootstrapSeeds = this.state.bootstrapSeeds.filter((u) => u !== peerUrl);
+      }
+    }
+    if (normUrl) {
+      this.state.bootstrapSeeds = this.state.bootstrapSeeds.filter((u) => u !== normUrl);
+      for (const [addr, p] of Object.entries(this.state.peers)) {
+        if (p?.url === normUrl) delete this.state.peers[addr];
+      }
+    }
+    this._saveState();
+    return { ok: true };
+  }
+
+  async _gossipChainToPeer(url) {
+    const { signed } = await this._createMySignedAttestation({ force: false });
+    await this.fetchFn(`${url}/api/alliance/p2p/chain/gossip`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        attestation: signed,
+        blocks: this.blockchain.getChainExport()
+      }),
+      signal: AbortSignal.timeout(10000)
+    });
+  }
+
+  async _broadcastChainToOnlinePeers() {
+    const targets = Object.values(this.state.peers)
+      .filter((p) => p?.online && p?.url)
+      .slice(0, 12);
+    await Promise.allSettled(targets.map((p) => this._gossipChainToPeer(p.url)));
+  }
+
+  async syncPeersAndChain() {
+    const urls = new Set([
+      ...this.state.bootstrapSeeds,
+      ...Object.values(this.state.peers)
+        .map((p) => p?.url)
+        .filter(Boolean)
+    ]);
+    let syncedPeers = 0;
+    for (const url of urls) {
+      const r = await this.addPeerByUrl(url, { gossipDepth: 1 }).catch(() => ({ ok: false }));
+      if (r.ok) {
+        syncedPeers += 1;
+      } else {
+        for (const p of Object.values(this.state.peers)) {
+          if (p?.url === url) p.online = false;
+        }
+      }
+    }
+    this._saveState();
+    return {
+      ok: true,
+      syncedPeers,
+      chainHeight: this.blockchain.blocks.length,
+      peers: this._getPeersList()
+    };
+  }
+
+  // PROVIDER SIDE: Execute an incoming Alliance AI compute job from a verified remote peer
+  async handleP2pExecute(body) {
+    if (!this.state.joined) {
+      return { status: 403, body: { ok: false, code: 'ALLIANCE_NOT_JOINED', error: 'Node này hiện không tham gia Liên minh Swarm.' } };
+    }
+    const myAtt = await this.attestation.verify({ force: false });
+    if (!myAtt.eligible) {
+      return {
+        status: 403,
+        body: { ok: false, code: 'LOCAL_NOT_ELIGIBLE', error: 'Node cung cấp chưa đạt chuẩn TunLink chính thống mới nhất.' }
+      };
+    }
+
+    const { jobRequest, prompt, systemPrompt = '', requesterChain = null } = body || {};
+    if (!jobRequest || typeof jobRequest !== 'object' || !prompt || !String(prompt).trim()) {
+      return { status: 400, body: { ok: false, code: 'INVALID_JOB_REQUEST', error: 'Thiếu yêu cầu công việc hoặc prompt.' } };
+    }
+
+    // 1. Verify Ed25519 signature of jobRequest
+    const { signature, ...reqPayload } = jobRequest;
+    if (reqPayload.chainId !== ALLIANCE_CHAIN_ID || reqPayload.type !== 'JOB_REQUEST') {
+      return { status: 400, body: { ok: false, code: 'INVALID_REQUEST_TYPE', error: 'Gói JOB_REQUEST không hợp lệ.' } };
+    }
+    if (!reqPayload.requesterPubKeyPem || deriveWalletAddress(reqPayload.requesterPubKeyPem) !== reqPayload.requesterAddress) {
+      return { status: 403, body: { ok: false, code: 'INVALID_WALLET', error: 'Ví người gửi không khớp khóa công khai.' } };
+    }
+    if (!verifyPayloadSignature(reqPayload.requesterPubKeyPem, reqPayload, signature)) {
+      return { status: 403, body: { ok: false, code: 'INVALID_REQUEST_SIGNATURE', error: 'Chữ ký Ed25519 của JOB_REQUEST không hợp lệ.' } };
+    }
+    if (reqPayload.requesterAddress === this.blockchain.wallet.walletAddress) {
+      return { status: 403, body: { ok: false, code: 'SELF_DEALING_FORBIDDEN', error: 'Không cho phép tự gửi việc cho chính ví của mình.' } };
+    }
+    if (reqPayload.providerAddress && reqPayload.providerAddress !== this.blockchain.wallet.walletAddress) {
+      return { status: 403, body: { ok: false, code: 'PROVIDER_MISMATCH', error: 'JOB_REQUEST không dành cho địa chỉ ví của máy này.' } };
+    }
+    if (sha256Hex(String(prompt)) !== reqPayload.promptHash) {
+      return { status: 400, body: { ok: false, code: 'PROMPT_HASH_MISMATCH', error: 'Nội dung prompt bị thay đổi so với chữ ký promptHash.' } };
+    }
+    if (Math.abs(Date.now() - Number(reqPayload.timestamp || 0)) > MAX_PEER_TIMESTAMP_DRIFT_MS) {
+      return { status: 403, body: { ok: false, code: 'STALE_REQUEST', error: 'Yêu cầu đã hết hạn thời gian (anti-replay).' } };
+    }
+    if (this.inflightJobIds.has(reqPayload.jobId) || this.blockchain.ledgerState.settledJobIds.has(reqPayload.jobId)) {
+      return { status: 409, body: { ok: false, code: 'DUPLICATE_JOB_ID', error: 'Mã công việc (jobId) đã tồn tại hoặc đang chạy.' } };
+    }
+
+    // 2. Verify Requester's Official & Latest TunLink Attestation
+    const minVersion = myAtt.latestOfficialVersion || myAtt.currentVersion || '';
+    const attCheck = this.attestation.verifyPeerAttestation(reqPayload.attestation, {
+      minVersion,
+      expectedOfficialRepo: OFFICIAL_REPO_URL
+    });
+    if (!attCheck.ok) {
+      return {
+        status: 403,
+        body: {
+          ok: false,
+          code: attCheck.code || 'PEER_ATTESTATION_FAILED',
+          error: `Chỉ hỗ trợ máy chạy TunLink chính thống mới nhất: ${attCheck.reason}`
+        }
+      };
+    }
+
+    // 3. Reconcile requester's blockchain snapshot (strictly validated — tampered chains rejected!)
+    if (Array.isArray(requesterChain) && requesterChain.length > 0) {
+      const rec = this.blockchain.reconcileRemoteChain(requesterChain);
+      if (!rec.ok) {
+        return {
+          status: 403,
+          body: {
+            ok: false,
+            code: 'TAMPERED_REQUESTER_CHAIN',
+            error: `Từ chối vì chuỗi Blockchain của người gửi không hợp lệ / bị giả mạo: ${rec.reason || rec.error}`
+          }
+        };
+      }
+    }
+
+    // 4. Independent Provider-side Blockchain Balance & Give-to-Get verification!
+    const budget = Math.floor(Number(reqPayload.maxTokenBudget || 0));
+    if (budget < MIN_JOB_TOKENS) {
+      return {
+        status: 400,
+        body: { ok: false, code: 'BUDGET_TOO_LOW', error: `Ngân sách tối thiểu cho mỗi tác vụ là ${MIN_JOB_TOKENS} TLT.` }
+      };
+    }
+    const spendCheck = this.blockchain.canSpendTokens(reqPayload.requesterAddress, budget);
+    if (!spendCheck.allowed) {
+      return {
+        status: 402,
+        body: {
+          ok: false,
+          code: spendCheck.code || 'INSUFFICIENT_ALLIANCE_TOKENS',
+          error: spendCheck.reason || 'Số dư Token Blockchain không đủ hoặc đã hết quỹ miễn phí 10M mà chưa đóng góp.'
+        }
+      };
+    }
+
+    // 5. Enforce Local Resource Sharing Policy (Paid CLI/API Cutoff + Thermal + Owner Priority + Sandbox)
+    const [localResources, telemetry] = await Promise.all([
+      this.collectLocalResources(),
+      this.getLiveTelemetry().catch(() => ({}))
+    ]);
+    const gpuTempC = Number(telemetry?.gpu?.tempC || telemetry?.gpuTempC || 0);
+    const localBusy = Boolean(this.isLocalSwarmBusy?.());
+
+    const policyCheck = this.evaluateIncomingResourcePolicy({
+      engineType: reqPayload.engineType || 'local-ai',
+      providerId: body.providerId || '',
+      modelName: reqPayload.preferredModel || '',
+      maxTokenBudget: budget,
+      localResources,
+      gpuTempC,
+      localBusy
+    });
+    if (!policyCheck.allowed) {
+      return {
+        status: 403,
+        body: { ok: false, code: policyCheck.code, error: policyCheck.reason }
+      };
+    }
+
+    // 6. Execute AI inference strictly using the policy-approved engine & model
+    this.activeIncomingJobs += 1;
+    this.inflightJobIds.add(reqPayload.jobId);
+    const startedAt = Date.now();
+    try {
+      const messages = [];
+      if (systemPrompt && String(systemPrompt).trim()) {
+        messages.push({ role: 'system', content: String(systemPrompt).trim().slice(0, 4000) });
+      }
+      messages.push({ role: 'user', content: String(prompt).slice(0, 24000) });
+
+      let output = '';
+      let promptTokens = estimateTokens(messages.map((m) => m.content).join('\n'));
+      let completionTokens = 0;
+      let usedModel = policyCheck.resolvedModel || '';
+      const usedEngine = policyCheck.resolvedEngine;
+
+      if (usedEngine === 'local-ai') {
+        if (typeof this.callLocalOllama !== 'function') {
+          throw new Error('Local Ollama executor chưa được cấu hình trên máy này.');
+        }
+        const aiRes = await this.callLocalOllama({
+          model: usedModel,
+          messages,
+          targetNodeId: policyCheck.resolvedNodeId || '',
+          maxTokens: this.state.policy.maxTokensPerJob
+        });
+        output = typeof aiRes === 'string' ? aiRes : String(aiRes?.content || aiRes?.output || '');
+        if (Number(aiRes?.promptTokens) > 0) promptTokens = Math.floor(Number(aiRes.promptTokens));
+        completionTokens = Number(aiRes?.completionTokens) > 0 ? Math.floor(Number(aiRes.completionTokens)) : estimateTokens(output);
+        if (aiRes?.model) usedModel = aiRes.model;
+      } else if (usedEngine === 'external-api') {
+        if (typeof this.callExternalApi !== 'function') {
+          throw new Error('External API executor không khả dụng.');
+        }
+        const aiRes = await this.callExternalApi({
+          messages,
+          prompt: String(prompt),
+          providerId: policyCheck.resolvedProviderId,
+          model: usedModel
+        });
+        output = String(aiRes?.content || aiRes?.text || '');
+        completionTokens = estimateTokens(output);
+        if (aiRes?.model) usedModel = aiRes.model;
+      } else {
+        // Opted-in CLI engine (only reachable if user explicitly unlocked blockAllPaidResources=false + allowPaidClis=true!)
+        if (typeof this.runCliEngine !== 'function') {
+          throw new Error(`CLI executor "${usedEngine}" không khả dụng.`);
+        }
+        const cliRes = await this.runCliEngine({
+          engine: usedEngine,
+          prompt: String(prompt),
+          model: usedModel
+        });
+        output = typeof cliRes === 'string' ? cliRes : String(cliRes?.output || cliRes?.content || '');
+        completionTokens = estimateTokens(output);
+      }
+
+      const rawCost = calculateComputeCost({
+        promptTokens,
+        completionTokens,
+        engineType: usedEngine,
+        modelName: usedModel
+      });
+      const billedTokens = Math.max(MIN_JOB_TOKENS, Math.min(budget, rawCost));
+      const requestHash = sha256Hex(canonicalJson(jobRequest));
+      const resultHash = sha256Hex(output);
+      const signedProviderAtt = this.attestation.createSignedAttestation(this.blockchain.wallet, myAtt);
+
+      const jobResult = this.blockchain.createSignedJobResult({
+        jobId: reqPayload.jobId,
+        requestHash,
+        requesterAddress: reqPayload.requesterAddress,
+        resultHash,
+        promptTokens,
+        completionTokens,
+        billedTokens,
+        engineType: usedEngine,
+        modelName: usedModel,
+        attestation: signedProviderAtt
+      });
+
+      this.pendingProviderJobs.set(reqPayload.jobId, {
+        jobRequest,
+        jobResult,
+        startedAt,
+        durationMs: Date.now() - startedAt,
+        createdAt: Date.now()
+      });
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          output,
+          jobResult,
+          durationMs: Date.now() - startedAt
+        }
+      };
+    } catch (err) {
+      return {
+        status: 500,
+        body: { ok: false, code: 'EXECUTION_FAILED', error: err.message || 'Lỗi thực thi tác vụ AI trên máy cung cấp.' }
+      };
+    } finally {
+      this.activeIncomingJobs = Math.max(0, this.activeIncomingJobs - 1);
+      this.inflightJobIds.delete(reqPayload.jobId);
+    }
+  }
+
+  // PROVIDER SIDE: Receive Requester's signed RECEIPT_ACK and commit dual-signed COMPUTE_SETTLE block
+  async handleP2pSettle(body) {
+    const { jobRequest, jobResult, receiptAck } = body || {};
+    if (!jobRequest || !jobResult || !receiptAck) {
+      return { status: 400, body: { ok: false, code: 'MISSING_SETTLE_PAYLOAD', error: 'Thiếu biên lai ký 2 chiều.' } };
+    }
+
+    const myAtt = await this.attestation.verify({ force: false });
+    const signedAtt = this.attestation.createSignedAttestation(this.blockchain.wallet, myAtt);
+
+    const settled = this.blockchain.settleComputeJob({
+      jobRequest,
+      jobResult,
+      receiptAck,
+      proposerAttestation: signedAtt
+    });
+    if (!settled.ok) {
+      return { status: 400, body: { ok: false, code: settled.code, error: settled.error } };
+    }
+
+    const pending = this.pendingProviderJobs.get(jobRequest.jobId);
+    this.pendingProviderJobs.delete(jobRequest.jobId);
+
+    this._rollDailyStatsIfNeeded();
+    this.state.dailyStats.sharedTokensUsed += Number(settled.tx.billedTokens || 0);
+    this.state.dailyStats.providedJobs += 1;
+
+    const peer = this.state.peers[jobRequest.requesterAddress];
+    this.state.jobs.unshift({
+      id: jobRequest.jobId,
+      direction: 'provided',
+      status: 'settled',
+      peerAddress: jobRequest.requesterAddress,
+      peerName: peer?.nodeName || jobRequest.requesterAddress.slice(0, 14),
+      engineType: jobResult.engineType,
+      modelName: jobResult.modelName,
+      promptTokens: jobResult.promptTokens,
+      completionTokens: jobResult.completionTokens,
+      billedTokens: settled.tx.billedTokens,
+      txId: settled.tx.id,
+      blockIndex: settled.block.index,
+      blockHash: settled.block.hash,
+      durationMs: pending?.durationMs || 0,
+      createdAt: pending?.startedAt || Date.now(),
+      finishedAt: Date.now()
+    });
+    this._saveState();
+
+    // Gossip the newly mined block to connected peers asynchronously
+    this._broadcastChainToOnlinePeers().catch(() => {});
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        block: settled.block,
+        tx: settled.tx,
+        chainExport: this.blockchain.getChainExport(),
+        providerAccount: settled.providerAccount,
+        requesterAccount: settled.requesterAccount
+      }
+    };
+  }
+
+  _selectCandidatePeers({ targetPeerAddress = '', preferredModel = '', engineType = 'local-ai', count = 1 } = {}) {
+    const myAddr = this.blockchain.wallet.walletAddress;
+    const online = Object.values(this.state.peers).filter(
+      (p) => p && p.online && p.joined !== false && p.url && p.attestationVerified && p.walletAddress !== myAddr
+    );
+
+    if (targetPeerAddress) {
+      const exact = online.find((p) => p.walletAddress === targetPeerAddress);
+      return exact ? [exact] : [];
+    }
+
+    const scored = online.map((p) => {
+      let score = Number(p.reputation || 100);
+      if (Array.isArray(p.engines) && p.engines.includes(engineType)) score += 30;
+      if (preferredModel && Array.isArray(p.models)) {
+        if (p.models.some((m) => m.toLowerCase() === preferredModel.toLowerCase())) score += 50;
+        else if (p.models.some((m) => m.toLowerCase().includes(preferredModel.toLowerCase()))) score += 25;
+      }
+      score += Math.min(25, Number(p.vramGb || 0));
+      if (typeof p.latencyMs === 'number') score -= Math.min(30, p.latencyMs / 50);
+      return { peer: p, score };
+    });
+
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, Math.max(1, count)).map((x) => x.peer);
+  }
+
+  async _dispatchSinglePeer({
+    peer,
+    prompt,
+    systemPrompt = '',
+    taskType = 'general',
+    preferredModel = '',
+    engineType = 'local-ai',
+    maxTokenBudget = 4000,
+    signedAtt
+  }) {
+    const jobId = `ally-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const budget = Math.max(MIN_JOB_TOKENS, Math.floor(Number(maxTokenBudget) || 4000));
+
+    const escrow = this.blockchain.reserveEscrow(jobId, budget);
+    if (!escrow.ok) {
+      throw Object.assign(new Error(escrow.reason || 'Không đủ số dư Token khả dụng.'), {
+        code: escrow.code || 'INSUFFICIENT_ALLIANCE_TOKENS'
+      });
+    }
+
+    const startedAt = Date.now();
+    try {
+      const jobRequest = this.blockchain.createSignedJobRequest({
+        jobId,
+        providerAddress: peer.walletAddress,
+        promptHash: sha256Hex(String(prompt)),
+        maxTokenBudget: budget,
+        taskType,
+        preferredModel,
+        engineType,
+        attestation: signedAtt
+      });
+
+      const execRes = await this.fetchFn(`${peer.url}/api/alliance/p2p/execute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobRequest,
+          prompt: String(prompt),
+          systemPrompt: String(systemPrompt || ''),
+          requesterChain: this.blockchain.getChainExport()
+        }),
+        signal: AbortSignal.timeout(180000)
+      });
+
+      const execData = await execRes.json().catch(() => ({}));
+      if (!execRes.ok || !execData?.ok) {
+        throw Object.assign(new Error(execData?.error || `Peer ${peer.nodeName} từ chối tác vụ (HTTP ${execRes.status}).`), {
+          code: execData?.code || 'PEER_EXECUTION_FAILED'
+        });
+      }
+
+      const { output = '', jobResult } = execData;
+      if (!jobResult || typeof jobResult !== 'object') {
+        throw new Error('Peer không trả về biên lai ký số JOB_RESULT.');
+      }
+
+      // Verify Provider's Ed25519 signature & result integrity before signing RECEIPT_ACK!
+      const { signature: resSig, ...resPayload } = jobResult;
+      if (deriveWalletAddress(resPayload.providerPubKeyPem) !== peer.walletAddress) {
+        throw new Error('Khóa công khai của peer trả về không khớp ví đã liên kết.');
+      }
+      if (!verifyPayloadSignature(resPayload.providerPubKeyPem, resPayload, resSig)) {
+        throw new Error('Chữ ký mật mã Ed25519 của kết quả AI từ peer không hợp lệ.');
+      }
+      if (sha256Hex(String(output)) !== resPayload.resultHash) {
+        throw new Error('Hash kết quả AI không khớp (dữ liệu bị thay đổi trên đường truyền).');
+      }
+      if (resPayload.billedTokens > budget || resPayload.billedTokens < MIN_JOB_TOKENS) {
+        throw new Error(`Số Token peer tính (${resPayload.billedTokens}) vượt ngân sách cho phép (${budget}).`);
+      }
+
+      // Sign RECEIPT_ACK and settle on both sides' Blockchains!
+      const receiptAck = this.blockchain.createSignedReceiptAck({
+        jobId,
+        resultHash: resPayload.resultHash,
+        providerAddress: peer.walletAddress,
+        billedTokens: resPayload.billedTokens
+      });
+
+      // Settle on Provider first so we get Provider's mined block (prevents unnecessary fork!)
+      let settleBlock = null;
+      let settleTx = null;
+      try {
+        const settleRes = await this.fetchFn(`${peer.url}/api/alliance/p2p/settle`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jobRequest, jobResult, receiptAck }),
+          signal: AbortSignal.timeout(20000)
+        });
+        const settleData = await settleRes.json().catch(() => ({}));
+        if (settleRes.ok && settleData?.ok && Array.isArray(settleData.chainExport)) {
+          const rec = this.blockchain.reconcileRemoteChain(settleData.chainExport);
+          if (rec.ok && rec.adopted) {
+            settleBlock = settleData.block;
+            settleTx = settleData.tx;
+          }
+        }
+      } catch {
+        // Fallback: mine locally below if provider settle endpoint timed out
+      }
+
+      if (!settleTx && !this.blockchain.ledgerState.settledJobIds.has(jobId)) {
+        const localSettle = this.blockchain.settleComputeJob({
+          jobRequest,
+          jobResult,
+          receiptAck,
+          proposerAttestation: signedAtt
+        });
+        if (!localSettle.ok) {
+          throw new Error(`Lỗi ghi giao dịch lên Blockchain cục bộ: ${localSettle.error}`);
+        }
+        settleBlock = localSettle.block;
+        settleTx = localSettle.tx;
+        this._broadcastChainToOnlinePeers().catch(() => {});
+      }
+
+      // Update peer reputation positively
+      if (this.state.peers[peer.walletAddress]) {
+        this.state.peers[peer.walletAddress].reputation = Math.min(200, (this.state.peers[peer.walletAddress].reputation || 100) + 2);
+        this.state.peers[peer.walletAddress].lastSeenAt = Date.now();
+      }
+
+      const jobRecord = {
+        id: jobId,
+        direction: 'requested',
+        status: 'settled',
+        peerAddress: peer.walletAddress,
+        peerName: peer.nodeName,
+        engineType: resPayload.engineType,
+        modelName: resPayload.modelName,
+        promptPreview: String(prompt).slice(0, 180),
+        output: String(output),
+        promptTokens: resPayload.promptTokens,
+        completionTokens: resPayload.completionTokens,
+        billedTokens: resPayload.billedTokens,
+        txId: settleTx?.id || '',
+        blockIndex: settleBlock?.index ?? this.blockchain.blocks.length - 1,
+        blockHash: settleBlock?.hash || this.blockchain.blocks[this.blockchain.blocks.length - 1]?.hash || '',
+        durationMs: Date.now() - startedAt,
+        createdAt: startedAt,
+        finishedAt: Date.now()
+      };
+
+      this.state.jobs.unshift(jobRecord);
+      this._saveState();
+      return jobRecord;
+    } finally {
+      this.blockchain.releaseEscrow(jobId);
+    }
+  }
+
+  // REQUESTER SIDE: Dispatch a task to the global Swarm Alliance (auto, single peer, or multi-peer swarm fan-out!)
+  async dispatchJob({
+    prompt = '',
+    systemPrompt = '',
+    taskType = 'general',
+    preferredModel = '',
+    engineType = 'local-ai',
+    targetPeerAddress = '',
+    mode = 'auto',
+    maxTokenBudget = 4000,
+    swarmPeersCount = 2
+  } = {}) {
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) {
+      return { ok: false, code: 'EMPTY_PROMPT', error: 'Vui lòng nhập yêu cầu cần Liên minh hỗ trợ.' };
+    }
+    if (!this.state.joined) {
+      return {
+        ok: false,
+        code: 'ALLIANCE_NOT_JOINED',
+        error: 'Bạn cần bấm "Tham gia Liên minh Swarm" trước khi gửi yêu cầu nhờ Liên minh hỗ trợ.'
+      };
+    }
+
+    const { verification, signed } = await this._createMySignedAttestation({ force: false });
+    if (!verification.eligible) {
+      return {
+        ok: false,
+        code: 'OFFICIAL_LATEST_REQUIRED',
+        error:
+          verification.reasons?.[0] ||
+          'Yêu cầu phiên bản TunLink chính thống và mới nhất để gửi việc lên Liên minh.',
+        attestation: verification
+      };
+    }
+
+    const totalBudget = Math.max(MIN_JOB_TOKENS, Math.floor(Number(maxTokenBudget) || 4000));
+    const spendCheck = this.blockchain.canSpendTokens(this.blockchain.wallet.walletAddress, totalBudget);
+    if (!spendCheck.allowed) {
+      return {
+        ok: false,
+        code: spendCheck.code || 'GIVE_TO_GET_LOCKED',
+        error: spendCheck.reason,
+        account: spendCheck.account
+      };
+    }
+
+    const requestedCount = mode === 'swarm' ? Math.max(2, Math.min(4, Number(swarmPeersCount) || 2)) : 1;
+    const candidates = this._selectCandidatePeers({
+      targetPeerAddress: mode === 'single' ? targetPeerAddress : '',
+      preferredModel,
+      engineType,
+      count: requestedCount
+    });
+
+    if (candidates.length === 0) {
+      return {
+        ok: false,
+        code: 'NO_ALLIANCE_PEERS',
+        error: 'Chưa có máy Liên minh nào đang online phù hợp. Hãy thêm địa chỉ Peer/Seed hoặc bấm Đồng bộ Mạng!'
+      };
+    }
+
+    if (mode !== 'swarm' || candidates.length === 1) {
+      try {
+        const job = await this._dispatchSinglePeer({
+          peer: candidates[0],
+          prompt: cleanPrompt,
+          systemPrompt,
+          taskType,
+          preferredModel,
+          engineType,
+          maxTokenBudget: totalBudget,
+          signedAtt: signed
+        });
+        return {
+          ok: true,
+          job,
+          account: this.blockchain.getAccountState()
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          code: err.code || 'DISPATCH_FAILED',
+          error: err.message || 'Gửi tác vụ lên Liên minh thất bại.',
+          account: this.blockchain.getAccountState()
+        };
+      }
+    }
+
+    // Multi-peer Swarm Fan-out mode: run parallel specialist angles across multiple Alliance peers!
+    const perPeerBudget = Math.max(MIN_JOB_TOKENS, Math.floor(totalBudget / candidates.length));
+    const roles = [
+      'Phân tích kỹ thuật & đề xuất giải pháp chính xác nhất',
+      'Phản biện, tìm edge-case, rủi ro bảo mật & tối ưu hiệu năng',
+      'Tổng hợp các bước triển khai thực tế & ví dụ cụ thể',
+      'Kiểm chứng giả định & đề xuất phương án dự phòng'
+    ];
+
+    const settledResults = await Promise.allSettled(
+      candidates.map((peer, idx) =>
+        this._dispatchSinglePeer({
+          peer,
+          prompt: `[Vai trò Swarm #${idx + 1}: ${roles[idx % roles.length]}]\n\nYêu cầu:\n${cleanPrompt}`,
+          systemPrompt,
+          taskType,
+          preferredModel,
+          engineType,
+          maxTokenBudget: perPeerBudget,
+          signedAtt: signed
+        })
+      )
+    );
+
+    const successes = settledResults.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+    const failures = settledResults.filter((r) => r.status === 'rejected').map((r) => r.reason?.message || 'Error');
+
+    if (successes.length === 0) {
+      return {
+        ok: false,
+        code: 'SWARM_DISPATCH_FAILED',
+        error: `Tất cả máy Liên minh đều lỗi: ${failures.join('; ')}`,
+        account: this.blockchain.getAccountState()
+      };
+    }
+
+    const combinedOutput = successes
+      .map((s, idx) => `### 🤖 Máy Liên minh #${idx + 1}: ${s.peerName} (${s.modelName || s.engineType} • ${s.billedTokens} TLT)\n\n${s.output}`)
+      .join('\n\n---\n\n');
+
+    const totalBilled = successes.reduce((sum, s) => sum + Number(s.billedTokens || 0), 0);
+    const summaryJob = {
+      id: `ally-swarm-${Date.now()}`,
+      direction: 'requested',
+      mode: 'swarm',
+      status: 'settled',
+      peerName: successes.map((s) => s.peerName).join(', '),
+      peerCount: successes.length,
+      modelName: successes.map((s) => s.modelName).filter(Boolean).join(', '),
+      promptPreview: cleanPrompt.slice(0, 180),
+      output: combinedOutput,
+      billedTokens: totalBilled,
+      txId: successes.map((s) => s.txId).filter(Boolean).join(', '),
+      durationMs: Math.max(...successes.map((s) => s.durationMs || 0)),
+      subJobs: successes,
+      partialErrors: failures,
+      createdAt: Date.now(),
+      finishedAt: Date.now()
+    };
+
+    return {
+      ok: true,
+      job: summaryJob,
+      account: this.blockchain.getAccountState()
+    };
+  }
+
+  _getPeersList() {
+    return Object.values(this.state.peers)
+      .sort((a, b) => Number(Boolean(b.online)) - Number(Boolean(a.online)) || (b.reputation || 0) - (a.reputation || 0))
+      .map((p) => ({
+        walletAddress: p.walletAddress,
+        nodeName: p.nodeName,
+        url: p.url,
+        online: Boolean(p.online),
+        joined: p.joined !== false,
+        appVersion: p.appVersion,
+        attestationVerified: Boolean(p.attestationVerified),
+        gpu: p.gpu,
+        vramGb: p.vramGb,
+        swarmNodeCount: p.swarmNodeCount || 1,
+        models: p.models || [],
+        engines: p.engines || [],
+        localOnlyMode: p.localOnlyMode !== false,
+        latencyMs: p.latencyMs,
+        reputation: p.reputation,
+        chainHeight: p.chainHeight,
+        lastSeenAt: p.lastSeenAt
+      }));
+  }
+
+  async getDashboardStatus() {
+    this._rollDailyStatsIfNeeded();
+    const cfg = this.getConfig() || {};
+    const [attestation, localResources] = await Promise.all([
+      this.attestation.verify({ force: false }),
+      this.collectLocalResources()
+    ]);
+
+    const wallet = this.blockchain.getWalletPublicInfo();
+    const account = this.blockchain.getAccountState(wallet.walletAddress);
+    const integrity = this.blockchain.verifyIntegrity();
+    const peers = this._getPeersList();
+    const onlinePeers = peers.filter((p) => p.online);
+    const totalSharedModels = onlinePeers.reduce((sum, p) => sum + (p.models?.length || 0), 0);
+
+    return {
+      ok: true,
+      joined: Boolean(this.state.joined),
+      joinedAt: this.state.joinedAt,
+      nodeId: cfg.nodeId || 'node-local',
+      nodeName: cfg.nodeName || 'TunLink-Node',
+      publicUrl: this.getEffectivePublicUrl(),
+      tunnelAvailable: Boolean(this.isTunnelAvailable?.()),
+      wallet,
+      account,
+      attestation,
+      policy: this.state.policy,
+      localResources,
+      peers,
+      stats: {
+        onlinePeers: onlinePeers.length,
+        totalPeers: peers.length,
+        totalSharedModels,
+        activeIncomingJobs: this.activeIncomingJobs,
+        dailySharedTokensUsed: this.state.dailyStats.sharedTokensUsed || 0,
+        dailyProvidedJobs: this.state.dailyStats.providedJobs || 0,
+        chainHeight: integrity.blockCount,
+        chainValid: integrity.ok,
+        totalSupply: integrity.totalSupply,
+        tipHash: integrity.tipHash
+      },
+      jobs: this.state.jobs.slice(0, 30),
+      recentBlocks: this.blockchain.getBlocks({ limit: 12 }).blocks,
+      recentTxs: this.blockchain.getTransactions({ limit: 25 }).transactions,
+      bootstrapSeeds: this.state.bootstrapSeeds
+    };
+  }
+
+  getChainExplorerData({ limit = 25 } = {}) {
+    const integrity = this.blockchain.verifyIntegrity();
+    const blocksRes = this.blockchain.getBlocks({ limit: Math.max(1, Math.min(100, Number(limit) || 25)) });
+    const txRes = this.blockchain.getTransactions({ limit: Math.max(1, Math.min(100, (Number(limit) || 25) * 2)) });
+    return {
+      ok: true,
+      integrity,
+      height: integrity.blockCount,
+      totalSupply: integrity.totalSupply,
+      blocks: blocksRes.blocks,
+      transactions: txRes.transactions
+    };
+  }
+
+  verifyBlockchainIntegrity() {
+    const integrity = this.blockchain.verifyIntegrity();
+    return { ok: integrity.ok, integrity };
+  }
+}
+
+export {
+  ALLIANCE_CHAIN_ID,
+  WELCOME_GRANT_TOKENS,
+  MIN_JOB_TOKENS,
+  OFFICIAL_REPO_URL,
+  compareSemver
+};
