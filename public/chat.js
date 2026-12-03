@@ -6,8 +6,11 @@ let lastUpdatesFingerprint = '';
 let lastCtxFingerprint = '';
 let lastDailyFingerprint = '';
 let lastDockAuxFingerprint = '';
+let lastWorkspaceTreeFingerprint = '';
 let pollTimer = null;
 let activeDailyTab = 'tasks';
+let activeConversationId = '';
+let expandedWorkspaceKeys = new Set(['']);
 
 // Scroll & Display Order State
 let initialScrollDone = false;
@@ -71,6 +74,7 @@ function setMenuItemLabel(el, icon, text) {
 
 function closeMobileMenu() {
   document.getElementById('chat-menu-aside')?.classList.remove('open');
+  document.getElementById('chat-workspace-aside')?.classList.remove('mobile-open');
   document.getElementById('chat-right-dock')?.classList.remove('mobile-open');
   document.getElementById('menu-backdrop')?.classList.add('hidden');
 }
@@ -403,7 +407,8 @@ function showChatView() {
 
 async function fetchChatState() {
   try {
-    const res = await fetch('/api/chat/state');
+    const qs = activeConversationId ? `?conversationId=${encodeURIComponent(activeConversationId)}` : '';
+    const res = await fetch(`/api/chat/state${qs}`);
     if (res.status === 401) {
       clearInterval(pollTimer);
       document.getElementById('chat-view').classList.add('hidden');
@@ -412,6 +417,7 @@ async function fetchChatState() {
     }
     if (!res.ok) return;
     chatState = await res.json();
+    syncActiveConversationWithState();
     renderState();
   } catch {}
 }
@@ -427,6 +433,7 @@ function renderState() {
   renderContextControls(chatState.contextConfig);
   renderLatestUpdates(chatState.latestUpdates || []);
   renderRosterControls(roster, chatState.leadAi);
+  renderWorkspaceTree(roster, chatState.conversations || []);
   renderMessages(chatState.messages || [], chatState.jobs || []);
   renderChatMatrix(chatState.liveMatrix);
   renderDailyTasksModule(chatState.dailyTasks);
@@ -725,8 +732,8 @@ function renderRosterControls(roster, leadAi) {
   } else {
     projSel.value = '';
   }
-  renderSidebarProjects(roster);
   updateActiveWorkspaceBadge();
+  syncRightDockToWorkspace();
 
   const machEl = document.getElementById('mobile-machines');
   machEl.innerHTML = roster.map((r) => {
@@ -769,10 +776,15 @@ function renderMessages(messages, jobs) {
   const shouldStick = !initialScrollDone || pinnedToLatest;
 
   if (messages.length === 0) {
+    const activeProj = getActiveWorkspaceProject();
+    const convObj = (chatState?.conversations || []).find((c) => c.id === activeConversationId);
+    const introHtml = activeProj
+      ? `📁 Bạn đang ở dự án <strong>${esc(activeProj.projectName)}</strong> (${esc(activeProj.hostNodeName)}) — Hội thoại: <strong>${esc(convObj?.title || 'Hội thoại mới')}</strong>.<br/>Đây là hội thoại độc lập mới tinh: AI sẽ chỉ đọc ngữ cảnh trong hội thoại này (không bị nặng lịch sử cũ), và cột Module bên phải chỉ hiển thị dữ liệu riêng của dự án này.`
+      : `🖥️ Bạn đang ở chế độ <strong>Theo máy (Ngoài dự án)</strong> — Hội thoại: <strong>${esc(convObj?.title || 'Hội thoại chung')}</strong>.<br/>Hãy chọn 1 Dự án ở cột <strong>📁 Dự án &amp; Hội thoại</strong> bên trái (hoặc bấm <strong>＋ Hội thoại mới</strong>) để bắt đầu đoạn chat sạch gọn!`;
     stream.innerHTML = `
       <div class="msg assistant">
         <div class="msg-meta-row"><span class="msg-meta">🤖 TunLink AI Swarm</span></div>
-        <div class="bubble">Xin chào! Bạn có thể gõ yêu cầu bên dưới hoặc chọn <strong>Hội thoại giọng nói với AI</strong> ở bảng Menu bên phải để trò chuyện trực tiếp. Vào <strong>Cài đặt AI &amp; Ngữ cảnh</strong> để tùy chỉnh mô hình, độ dài ngữ cảnh và dự án đích.</div>
+        <div class="bubble">${introHtml}</div>
       </div>`;
     initialScrollDone = true;
     return;
@@ -1025,10 +1037,15 @@ document.getElementById('btn-toggle-cfg')?.addEventListener('click', () => {
 
 document.getElementById('btn-clear-chat')?.addEventListener('click', async () => {
   closeMobileMenu();
-  if (!confirm('Xóa toàn bộ lịch sử cuộc trò chuyện?')) return;
-  await fetch('/api/chat/clear', { method: 'POST' });
+  if (!confirm('Xóa toàn bộ tin nhắn trong hội thoại hiện tại? (Các dự án & hội thoại khác vẫn được giữ nguyên)')) return;
+  await fetch('/api/chat/clear', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ conversationId: activeConversationId || '' })
+  });
   lastMsgFingerprint = '';
   lastUpdatesFingerprint = '';
+  lastWorkspaceTreeFingerprint = '';
   fetchChatState();
 });
 
@@ -1077,6 +1094,7 @@ async function submitChatMessage(rawText, { fromVoice = false } = {}) {
         leadAi,
         hostNodeId: proj.hostNodeId || '',
         projectId: proj.projectId || '',
+        conversationId: activeConversationId || '',
         sender: fromVoice
           ? (isLocalClient ? '🎙️ Bạn (Giọng nói máy tính)' : '🎙️ Bạn (Giọng nói điện thoại)')
           : undefined
@@ -1088,12 +1106,17 @@ async function submitChatMessage(rawText, { fromVoice = false } = {}) {
       chatInput.value = text;
       return;
     }
+    if (data.conversation?.id) {
+      activeConversationId = data.conversation.id;
+      saveActiveConversationForWorkspace(getActiveWorkspaceKey(), activeConversationId);
+    }
     if (fromVoice || voiceCallActive) {
       waitingVoiceJobId = data.job?.id || null;
       updateVoiceUi();
     }
     lastMsgFingerprint = '';
     lastUpdatesFingerprint = '';
+    lastWorkspaceTreeFingerprint = '';
     await fetchChatState();
     scrollToLatest(true);
   } finally {
