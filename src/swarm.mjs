@@ -20,8 +20,16 @@ import {
 } from './autonomous-router.mjs';
 
 const CHAT_PATH = path.join(DATA_DIR, 'chat.messages.json');
+const CONVERSATIONS_PATH = path.join(DATA_DIR, 'chat.conversations.json');
 const JOBS_PATH = path.join(DATA_DIR, 'swarm.jobs.json');
 const BUS_PATH = path.join(DATA_DIR, 'aibus.messages.json');
+export const DEFAULT_CONVERSATION_ID = 'conv-default';
+
+export function makeWorkspaceKey(hostNodeId = '', projectId = '') {
+  const h = String(hostNodeId || '').trim();
+  const p = String(projectId || '').trim();
+  return h && p ? `${h}:${p}` : '';
+}
 
 function loadJsonArray(filePath) {
   ensureDataDir();
@@ -159,17 +167,125 @@ export class SwarmOrchestrator {
     this.matrix = matrix;
     this.worklog = worklog;
     this.chatMessages = loadJsonArray(CHAT_PATH);
+    this.conversations = loadJsonArray(CONVERSATIONS_PATH);
     this.jobs = loadJsonArray(JOBS_PATH);
     this.busMessages = loadJsonArray(BUS_PATH);
+    this._ensureDefaultConversation();
   }
 
-  getChatHistory(limit = 60) {
-    return this.chatMessages.slice(-limit);
+  _ensureDefaultConversation() {
+    let dirty = false;
+    for (const m of this.chatMessages) {
+      if (!m.conversationId) {
+        m.conversationId = DEFAULT_CONVERSATION_ID;
+        dirty = true;
+      }
+    }
+    if (dirty) saveJsonArray(CHAT_PATH, this.chatMessages, 800);
+
+    if (!this.conversations.some((c) => c.id === DEFAULT_CONVERSATION_ID) && (this.conversations.length === 0 || this.chatMessages.some((m) => m.conversationId === DEFAULT_CONVERSATION_ID))) {
+      const now = new Date().toISOString();
+      this.conversations.push({
+        id: DEFAULT_CONVERSATION_ID,
+        title: 'Hội thoại chung',
+        workspaceKey: '',
+        hostNodeId: '',
+        projectId: '',
+        createdAt: now,
+        updatedAt: now
+      });
+      saveJsonArray(CONVERSATIONS_PATH, this.conversations, 200);
+    }
   }
 
-  clearChatHistory() {
+  getConversations({ workspaceKey = null } = {}) {
+    const counts = new Map();
+    const previews = new Map();
+    for (const m of this.chatMessages) {
+      const cid = m.conversationId || DEFAULT_CONVERSATION_ID;
+      counts.set(cid, (counts.get(cid) || 0) + 1);
+      previews.set(cid, String(m.text || '').replace(/\s+/g, ' ').trim().slice(0, 80));
+    }
+    const list = (this.conversations || [])
+      .filter((c) => workspaceKey === null || (c.workspaceKey || '') === workspaceKey)
+      .map((c) => ({
+        ...c,
+        workspaceKey: c.workspaceKey || makeWorkspaceKey(c.hostNodeId, c.projectId),
+        messageCount: counts.get(c.id) || 0,
+        preview: previews.get(c.id) || ''
+      }))
+      .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0).getTime() - new Date(a.updatedAt || a.createdAt || 0).getTime());
+    return list;
+  }
+
+  createConversation({ hostNodeId = '', projectId = '', title = '' } = {}) {
+    const now = new Date().toISOString();
+    const cleanHost = String(hostNodeId || '').trim();
+    const cleanProj = String(projectId || '').trim();
+    const workspaceKey = makeWorkspaceKey(cleanHost, cleanProj);
+    const conv = {
+      id: `conv-${crypto.randomBytes(5).toString('hex')}`,
+      title: String(title || '').trim().slice(0, 90) || 'Hội thoại mới',
+      workspaceKey,
+      hostNodeId: cleanProj ? cleanHost : '',
+      projectId: cleanProj,
+      createdAt: now,
+      updatedAt: now
+    };
+    this.conversations.unshift(conv);
+    saveJsonArray(CONVERSATIONS_PATH, this.conversations, 200);
+    return { ...conv, messageCount: 0, preview: '' };
+  }
+
+  renameConversation(conversationId, title) {
+    const conv = this.conversations.find((c) => c.id === conversationId);
+    if (!conv) throw new Error('Không tìm thấy hội thoại.');
+    const clean = String(title || '').trim().slice(0, 90);
+    if (!clean) throw new Error('Tên hội thoại không được để trống.');
+    conv.title = clean;
+    conv.updatedAt = new Date().toISOString();
+    saveJsonArray(CONVERSATIONS_PATH, this.conversations, 200);
+    return conv;
+  }
+
+  deleteConversation(conversationId) {
+    const idx = this.conversations.findIndex((c) => c.id === conversationId);
+    if (idx === -1) throw new Error('Không tìm thấy hội thoại.');
+    const [removed] = this.conversations.splice(idx, 1);
+    this.chatMessages = this.chatMessages.filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) !== conversationId);
+    saveJsonArray(CONVERSATIONS_PATH, this.conversations, 200);
+    saveJsonArray(CHAT_PATH, this.chatMessages, 800);
+    return removed;
+  }
+
+  resolveOrCreateConversation({ conversationId = '', hostNodeId = '', projectId = '' } = {}) {
+    if (conversationId) {
+      const existing = this.conversations.find((c) => c.id === conversationId);
+      if (existing) return existing;
+    }
+    const wsKey = makeWorkspaceKey(hostNodeId, projectId);
+    const latestInWs = this.getConversations({ workspaceKey: wsKey })[0];
+    if (latestInWs) {
+      return this.conversations.find((c) => c.id === latestInWs.id) || latestInWs;
+    }
+    return this.createConversation({ hostNodeId, projectId, title: wsKey ? 'Hội thoại mới' : 'Hội thoại chung' });
+  }
+
+  getChatHistory(limit = 60, conversationId = '') {
+    const list = conversationId
+      ? this.chatMessages.filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) === conversationId)
+      : this.chatMessages;
+    return list.slice(-limit);
+  }
+
+  clearChatHistory(conversationId = '') {
+    if (conversationId) {
+      this.chatMessages = this.chatMessages.filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) !== conversationId);
+      saveJsonArray(CHAT_PATH, this.chatMessages, 800);
+      return;
+    }
     this.chatMessages = [];
-    saveJsonArray(CHAT_PATH, this.chatMessages, 200);
+    saveJsonArray(CHAT_PATH, this.chatMessages, 800);
   }
 
   clearAllLogs() {
@@ -239,8 +355,10 @@ export class SwarmOrchestrator {
 
   appendChat(msg) {
     const now = msg.createdAt || new Date().toISOString();
+    const convId = msg.conversationId || DEFAULT_CONVERSATION_ID;
     const entry = {
       id: msg.id || `msg-${crypto.randomBytes(5).toString('hex')}`,
+      conversationId: convId,
       role: msg.role || 'assistant', // user | assistant | system
       sender: msg.sender || 'TunLink',
       text: msg.text || '',
@@ -250,10 +368,15 @@ export class SwarmOrchestrator {
       updatedAt: msg.updatedAt || now
     };
     this.chatMessages.push(entry);
-    if (this.chatMessages.length > 200) {
-      this.chatMessages = this.chatMessages.slice(-200);
+    if (this.chatMessages.length > 800) {
+      this.chatMessages = this.chatMessages.slice(-800);
     }
-    saveJsonArray(CHAT_PATH, this.chatMessages, 200);
+    saveJsonArray(CHAT_PATH, this.chatMessages, 800);
+    const conv = this.conversations.find((c) => c.id === convId);
+    if (conv) {
+      conv.updatedAt = now;
+      saveJsonArray(CONVERSATIONS_PATH, this.conversations, 200);
+    }
     return entry;
   }
 
@@ -261,7 +384,7 @@ export class SwarmOrchestrator {
     const msg = this.chatMessages.find((m) => m.jobId === jobId && m.role === 'assistant');
     if (msg) {
       Object.assign(msg, patch, { updatedAt: new Date().toISOString() });
-      saveJsonArray(CHAT_PATH, this.chatMessages, 200);
+      saveJsonArray(CHAT_PATH, this.chatMessages, 800);
     }
   }
 
@@ -654,7 +777,7 @@ export class SwarmOrchestrator {
   }
 
   // Main Entry: Start a Chat / Auto-Swarm Job (returns immediately with jobId, runs async with live updates!)
-  async submitChatRequest({ text, mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', sender = 'Bạn' }) {
+  async submitChatRequest({ text, mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', conversationId = '', sender = 'Bạn' }) {
     const cleanText = String(text || '').trim();
     if (!cleanText) throw new Error('Vui lòng nhập nội dung yêu cầu.');
 
@@ -763,8 +886,26 @@ export class SwarmOrchestrator {
     }
     const finalRoutingReason = `${smart.reason}${autoSwitchNote}`;
 
-    // Record user message in chat
+    // Resolve or create isolated conversation thread for this Project / Workspace
+    const activeConv = this.resolveOrCreateConversation({ conversationId, hostNodeId, projectId });
+    const activeConvId = activeConv.id;
+    const isGenericTitle = !activeConv.title || activeConv.title === 'Hội thoại mới' || activeConv.title === 'Hội thoại chung';
+    const existingCountInConv = this.chatMessages.filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) === activeConvId && m.role === 'user').length;
+    if (isGenericTitle && existingCountInConv === 0) {
+      const autoTitle = cleanText
+        .replace(/^\[Daily Task[^\]]*\]\s*/i, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 52);
+      if (autoTitle) {
+        activeConv.title = autoTitle;
+        saveJsonArray(CONVERSATIONS_PATH, this.conversations, 200);
+      }
+    }
+
+    // Record user message in chat (scoped strictly to activeConvId)
     const userMsg = this.appendChat({
+      conversationId: activeConvId,
       role: 'user',
       sender,
       text: cleanText,
@@ -774,6 +915,7 @@ export class SwarmOrchestrator {
     const jobId = `swarm-${crypto.randomBytes(5).toString('hex')}`;
     const job = {
       id: jobId,
+      conversationId: activeConvId,
       mode,
       sender,
       instruction: cleanText,
@@ -813,6 +955,7 @@ export class SwarmOrchestrator {
     this.saveJobs();
 
     const assistantMsg = this.appendChat({
+      conversationId: activeConvId,
       role: 'assistant',
       sender: `🧠 ${chosenLead.nodeName} (${chosenLead.engine === 'local-ai' ? chosenLead.model : chosenLead.engine})`,
       text: mode === 'direct'
@@ -841,10 +984,11 @@ export class SwarmOrchestrator {
     const cfg = this.getConfig();
     const historyWindow = Math.max(2, Math.min(60, Number(cfg.chatContextMessages) || 16));
 
-    // 1. Direct Chat Mode (fast 1-on-1 reply from chosen AI)
+    // 1. Direct Chat Mode (fast 1-on-1 reply from chosen AI — isolated to job.conversationId!)
     if (job.mode === 'direct') {
+      const targetConvId = job.conversationId || DEFAULT_CONVERSATION_ID;
       const recentContext = this.chatMessages
-        .filter((m) => m.jobId !== job.id && (m.role === 'user' || m.role === 'assistant') && m.meta?.status !== 'error')
+        .filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) === targetConvId && m.jobId !== job.id && (m.role === 'user' || m.role === 'assistant') && m.meta?.status !== 'error')
         .slice(-historyWindow)
         .map((m) => ({ role: m.role, content: String(m.text || '').slice(0, 4000) }));
 
@@ -976,8 +1120,9 @@ export class SwarmOrchestrator {
       'Lưu ý: Chỉ chọn nodeId & engine có sẵn. Nếu không cần actions có thể bỏ qua trường actions. Trả về DUY NHẤT JSON.'
     ].join('\n');
 
+    const targetConvId = job.conversationId || DEFAULT_CONVERSATION_ID;
     const recentTurns = this.chatMessages
-      .filter((m) => m.jobId !== job.id && (m.role === 'user' || m.role === 'assistant') && m.meta?.status !== 'error')
+      .filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) === targetConvId && m.jobId !== job.id && (m.role === 'user' || m.role === 'assistant') && m.meta?.status !== 'error')
       .slice(-Math.min(10, historyWindow))
       .map((m) => `${m.role === 'user' ? 'User' : 'AI'} (${m.sender}): ${String(m.text || '').replace(/\s+/g, ' ').slice(0, 320)}`);
 
