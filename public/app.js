@@ -9,6 +9,9 @@ let slotAppliedOnce = false;
 let focusedSlotSettings = null; // { slot, nodeId, nodeName, data, error, unsupported, fetchedAt }
 let lastRenderedSettingsNodeId = '';
 let pendingAutoRedirectToast = '';
+let lastLoginSession = null;
+let loginLocalAgent = null;
+let activeDownloadOs = '';
 
 function parseInitialSlotFromUrl() {
   const m = /^\/(\d+)(?:\/([a-z-]+))?/.exec(window.location.pathname || '');
@@ -139,7 +142,13 @@ async function probeLocalTunLinkAgent(ports = [48788]) {
       if (!res.ok) continue;
       const data = await res.json();
       if (data && data.app === 'TunLink' && data.nodeId) {
-        return data;
+        let localPort = 48788;
+        try { localPort = Number(new URL(endpoint).port) || 48788; } catch {}
+        return {
+          ...data,
+          localBaseUrl: endpoint.replace(/\/api\/health$/, ''),
+          localPort
+        };
       }
     } catch {
       clearTimeout(timer);
@@ -275,13 +284,17 @@ async function fetchMesh() {
 function renderPending(pending) {
   const incoming = pending?.incoming || [];
   const outgoing = pending?.outgoing || [];
+  const joinIncoming = pending?.joinIncoming || [];
+  const joinOutgoing = pending?.joinOutgoing || [];
   const fingerprint = JSON.stringify({
     inIds: incoming.map((r) => ({ id: r.reqId, wc: r.waitingClaim, err: r.lastError })),
-    outIds: outgoing.map((r) => r.reqId)
+    outIds: outgoing.map((r) => r.reqId),
+    joinInIds: joinIncoming.map((r) => ({ id: r.reqId, wc: r.waitingClaim, err: r.lastError, vc: r.verificationCode })),
+    joinOutIds: joinOutgoing.map((r) => ({ id: r.reqId, st: r.status, vc: r.verificationCode }))
   });
 
   const section = document.getElementById('pending-section');
-  if (incoming.length === 0 && outgoing.length === 0) {
+  if (incoming.length === 0 && outgoing.length === 0 && joinIncoming.length === 0 && joinOutgoing.length === 0) {
     lastPendingFingerprint = fingerprint;
     section.classList.add('hidden');
     section.innerHTML = '';
@@ -331,7 +344,48 @@ function renderPending(pending) {
     )
     .join('');
 
-  section.innerHTML = inHtml + outHtml;
+  const joinInHtml = joinIncoming
+    .map((r) => {
+      const safeReq = escapeHtml(r.reqId).replace(/'/g, "\\'");
+      return `
+      <div class="pending-card">
+        <div class="pending-info">
+          <strong>🤝 Yêu cầu gia nhập Swarm từ ${escapeHtml(r.fromNodeName)} (${escapeHtml(r.fromUrl || 'Remote')} • ${platformBadge(r.fromPlatform)})</strong>
+          <span class="muted">${
+            r.waitingClaim
+              ? '⏳ Đã duyệt — đang chờ máy kia hoàn tất đồng bộ khóa...'
+              : r.lastError
+              ? `❌ ${escapeHtml(r.lastError)}`
+              : `Mã đối chiếu: <code>${escapeHtml(r.verificationCode || '—')}</code> • Duyệt để máy này gia nhập Swarm (mặc định chỉ chat AI/Inbox, hoặc bấm Duyệt + Cấp quyền ĐK).`
+          }</span>
+        </div>
+        <div class="pending-actions">
+          <button type="button" class="btn btn-primary btn-xs" onclick="approveSwarmJoin('${safeReq}', false)">✅ Duyệt Gia nhập</button>
+          <button type="button" class="btn btn-accent btn-xs" onclick="approveSwarmJoin('${safeReq}', true)">👑 Duyệt + Cấp quyền ĐK</button>
+          <button type="button" class="btn btn-danger-xs" onclick="rejectSwarmJoin('${safeReq}')">❌ Từ chối</button>
+        </div>
+      </div>`;
+    })
+    .join('');
+
+  const joinOutHtml = joinOutgoing
+    .map((r) => {
+      const safeReq = escapeHtml(r.reqId).replace(/'/g, "\\'");
+      const hubLabel = r.hubNodeName || r.targetNodeName || 'Chủ Swarm';
+      return `
+      <div class="pending-card outgoing">
+        <div class="pending-info">
+          <strong>⏳ Đang chờ ${escapeHtml(hubLabel)} duyệt gia nhập... (Mã đối chiếu: <code>${escapeHtml(r.verificationCode || '—')}</code>)</strong>
+          <span class="muted">${r.error ? `❌ ${escapeHtml(r.error)}` : 'Yêu cầu gia nhập Swarm đã gửi đi — hãy bấm Duyệt trên máy chủ Swarm.'}</span>
+        </div>
+        <div class="pending-actions">
+          <button type="button" class="btn btn-ghost btn-xs" onclick="cancelSwarmJoin('${safeReq}')">Hủy</button>
+        </div>
+      </div>`;
+    })
+    .join('');
+
+  section.innerHTML = joinInHtml + joinOutHtml + inHtml + outHtml;
 }
 
 function renderDiscovered(discovered) {
@@ -418,8 +472,8 @@ function renderAll() {
   const sidebarSummary = document.getElementById('sidebar-settings-summary');
   if (sidebarSummary) {
     sidebarSummary.textContent = isRemoteSettings
-      ? `Cài đặt Máy /${focusedSlotNode.slot} (${focusedSlotNode.nodeName}): mã ghép đôi, tên máy & cập nhật`
-      : 'Cài đặt mã số ghép đôi, tên máy & tự động cập nhật';
+      ? `Cài đặt Máy /${focusedSlotNode.slot} (${focusedSlotNode.nodeName}): Mã PIN điều khiển, tên máy & cập nhật`
+      : 'Cài đặt Mã PIN điều khiển, tên máy & tự động cập nhật';
   }
   const nodeNameInput = document.getElementById('input-node-name');
   if (nodeNameInput && document.activeElement !== nodeNameInput) {
@@ -554,10 +608,11 @@ function renderAll() {
     }
   }
 
-  // Pairing password (masked by default — click to reveal!) & inbox path (slot-scoped)
-  if (settingsSrc?.pairPassword || !isRemoteSettings) {
+  // Control PIN (masked by default — click to reveal!) & Per-Machine Control ACL + inbox path (slot-scoped)
+  if (settingsSrc?.controlPin || settingsSrc?.pairPassword || !isRemoteSettings) {
     renderPairPasswordDisplay();
   }
+  renderControlAclList();
   if (settingsSrc?.inboxDir) {
     document.getElementById('inbox-dir-display').textContent = settingsSrc.inboxDir;
   } else if (isRemoteSettings && focusedSlotSettings?.error) {
@@ -587,11 +642,20 @@ function renderAll() {
       const osTag = `<span class="tag">${platformBadge(n.platform)}</span>`;
       const tsTag = n.tailscaleIp || n.tailscale?.selfIp ? `<span class="tag tag-blue">TS: ${escapeHtml(n.tailscaleIp || n.tailscale?.selfIp)}</span>` : '';
       const rdTag = n.rustdeskId || n.rustdesk?.id ? `<span class="tag">🦀 ${escapeHtml(n.rustdeskId || n.rustdesk?.id)}</span>` : '';
+      const lockTag = !n.isSelf && n.online && n.canControl === false
+        ? `<span class="tag tag-lock">🔒 Chưa có quyền ĐK</span>`
+        : '';
       const statusPill = !n.online
         ? `<span class="pill pill-off">Offline</span>`
         : n.busy
         ? `<span class="pill pill-busy">Đang chạy...</span>`
         : `<span class="pill pill-idle">Online</span>`;
+
+      const safeNodeId = escapeHtml(n.nodeId).replace(/'/g, "\\'");
+      const safeNodeName = escapeHtml(n.nodeName).replace(/'/g, "\\'");
+      const unlockPeerBtn = !n.isSelf && n.online && n.canControl === false
+        ? `<button type="button" class="btn btn-accent btn-xs" onclick="openPairKeypadModal('control-unlock', { targetNodeId: '${safeNodeId}', targetNodeName: '${safeNodeName}' })">🔑 Xin cấp quyền truy cập</button>`
+        : '';
 
       const peerButtons = n.isSelf
         ? `
@@ -603,6 +667,7 @@ function renderAll() {
         : n.online
         ? `
           <div class="node-actions">
+            ${unlockPeerBtn}
             <button type="button" class="btn btn-primary btn-xs" onclick="openRemoteDesktop('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🖥️ Remote</button>
             ${n.platform !== 'android' ? `<button type="button" class="btn btn-accent btn-xs" onclick="openRdpModal('${escapeHtml(n.nodeId)}')">⚡ RDP</button>` : ''}
             ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="launchRustDeskPeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🦀 RustDesk</button>` : ''}
@@ -641,7 +706,7 @@ function renderAll() {
             LAN: <code>${lanText}</code>${macLine}${n.online ? ` • RAM: ${n.ram?.totalGb || 0} GB` : ''}${slotLinkLine}${remoteLine}<br/>
             ${n.online ? `GPU: ${escapeHtml(n.gpu?.name || 'CPU')} (${n.gpu?.vramGb || 0} GB VRAM)` : 'Máy đang tắt — bấm ⚡ Bật máy (Wake-on-LAN) để đánh thức'}
           </div>
-          <div>${selfTag}${osTag}${tsTag}${rdTag}${agyTag}${models}</div>
+          <div>${selfTag}${osTag}${lockTag}${tsTag}${rdTag}${agyTag}${models}</div>
           ${peerButtons}
         </div>`;
     })
@@ -1080,6 +1145,171 @@ window.cancelOutgoing = async function (reqId) {
   fetchMesh();
 };
 
+window.approveSwarmJoin = async function (reqId, grantControl = false) {
+  try {
+    const res = await fetch('/api/swarm/join-approve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reqId, grantControl: Boolean(grantControl) })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không thể duyệt yêu cầu gia nhập Swarm.'}`);
+    showToast(data.message || (grantControl ? '👑 Đã duyệt gia nhập + cấp quyền điều khiển!' : '✅ Đã duyệt yêu cầu gia nhập Swarm!'));
+    lastPendingFingerprint = '';
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.rejectSwarmJoin = async function (reqId) {
+  try {
+    const res = await fetch('/api/swarm/join-reject', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reqId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không từ chối được yêu cầu gia nhập.'}`);
+    showToast('Đã từ chối yêu cầu gia nhập Swarm.');
+    lastPendingFingerprint = '';
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.cancelSwarmJoin = async function (reqId) {
+  try {
+    const res = await fetch('/api/swarm/join-cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reqId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không hủy được yêu cầu gia nhập.'}`);
+    showToast('Đã hủy yêu cầu gia nhập Swarm.');
+    lastPendingFingerprint = '';
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+function handleControlPermissionError(res, data, targetNodeId, targetNodeName = '', retryFn = null) {
+  if (res?.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
+    const resolvedId = data.targetNodeId || targetNodeId || '';
+    const node = (meshData?.nodes || []).find((n) => n.nodeId === resolvedId);
+    const resolvedName = data.targetNodeName || targetNodeName || node?.nodeName || resolvedId || 'Máy đích';
+    openPairKeypadModal('control-unlock', {
+      targetNodeId: resolvedId,
+      targetNodeName: resolvedName,
+      onUnlocked: typeof retryFn === 'function' ? retryFn : null
+    });
+    return true;
+  }
+  return false;
+}
+
+let lastControlAclFp = '';
+function renderControlAclList() {
+  const listEl = document.getElementById('control-acl-list');
+  const countEl = document.getElementById('control-acl-count');
+  if (!listEl) return;
+
+  const focused = getFocusedSlotNode();
+  const isRemote = Boolean(focused && !focused.isSelf);
+  const src = getEffectiveSettingsSource();
+
+  if (isRemote && !src) {
+    lastControlAclFp = '';
+    if (countEl) countEl.textContent = '—';
+    listEl.innerHTML = `<p class="muted small-text">${escapeHtml(focusedSlotSettings?.error || `Đang tải danh sách quyền của Máy /${focused.slot}...`)}</p>`;
+    return;
+  }
+
+  const perms = Array.isArray(src?.controlPermissions) ? src.controlPermissions : [];
+  const allowedCount = perms.filter((p) => p.allowed).length;
+  if (countEl) {
+    countEl.textContent = `${allowedCount}/${perms.length}`;
+    countEl.className = `pill ${allowedCount > 0 ? 'pill-idle' : 'pill-off'}`;
+  }
+
+  const fp = JSON.stringify({ slot: focused?.slot || 1, perms });
+  if (fp === lastControlAclFp) return;
+  lastControlAclFp = fp;
+
+  if (perms.length === 0) {
+    listEl.innerHTML = '<p class="muted small-text">Chưa có máy khác trong Swarm.</p>';
+    return;
+  }
+
+  listEl.innerHTML = perms.map((p) => {
+    const isMobile = p.platform === 'android';
+    const osIcon = isMobile ? '📱' : (p.platform === 'linux' ? '🐧' : p.platform === 'darwin' ? '🍎' : '🪟');
+    const safeId = escapeHtml(p.nodeId).replace(/'/g, "\\'");
+    const safeName = escapeHtml(p.nodeName || p.nodeId).replace(/'/g, "\\'");
+    const grantedText = p.grantedBy === 'pin'
+      ? 'qua PIN'
+      : p.grantedBy === 'join-approve'
+      ? 'khi duyệt'
+      : p.grantedBy === 'migration'
+      ? 'mặc định cũ'
+      : 'chủ máy';
+    const statusHtml = p.allowed
+      ? `<span style="color:#6ee7b7;">✅ Được phép điều khiển</span> <span class="muted">(${grantedText})</span>`
+      : `<span style="color:#fcd34d;">🔒 Đang khóa (chỉ AI/Inbox)</span>`;
+    const btnHtml = p.allowed
+      ? `<button type="button" class="btn btn-warn-xs" onclick="revokeControlAccess('${safeId}', '${safeName}')">🔒 Thu hồi</button>`
+      : `<button type="button" class="btn btn-accent btn-xs" onclick="grantControlAccess('${safeId}', '${safeName}')">✅ Cấp quyền</button>`;
+
+    return `
+      <div class="control-acl-row ${p.allowed ? 'is-allowed' : 'is-locked'}">
+        <div class="control-acl-info">
+          <div class="control-acl-name">${osIcon} ${escapeHtml(p.nodeName || p.nodeId)}${p.online ? ' 🟢' : ' ⚪'}</div>
+          <div class="control-acl-meta">${statusHtml}</div>
+        </div>
+        ${btnHtml}
+      </div>`;
+  }).join('');
+}
+
+window.grantControlAccess = async function (nodeId, nodeName = '') {
+  try {
+    const res = await slotApiFetch('/api/control-acl/grant', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId, nodeName })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không cấp được quyền điều khiển.'}`);
+    showToast(`✅ Đã cấp quyền điều khiển cho ${nodeName || nodeId}!`);
+    focusedSlotSettings = null;
+    lastControlAclFp = '';
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.revokeControlAccess = async function (nodeId, nodeName = '') {
+  try {
+    const res = await slotApiFetch('/api/control-acl/revoke', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không thu hồi được quyền điều khiển.'}`);
+    showToast(`🔒 Đã thu hồi quyền điều khiển của ${nodeName || nodeId}.`);
+    focusedSlotSettings = null;
+    lastControlAclFp = '';
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
 window.removePeer = async function (nodeId, nodeName, hideMutual) {
   const msg = hideMutual
     ? `Xóa liên kết và ẨN HAI CHIỀU với "${nodeName}"? Hai máy sẽ không còn thấy nhau nữa.`
@@ -1488,8 +1718,8 @@ document.getElementById('btn-copy-pass').addEventListener('click', () => {
   navigator.clipboard.writeText(pw);
   const focused = getFocusedSlotNode();
   showToast(focused && !focused.isSelf
-    ? `Đã copy mật khẩu kết nối của Máy /${focused.slot} (${focused.nodeName})!`
-    : 'Đã copy mật khẩu kết nối của máy này!');
+    ? `Đã copy Mã PIN điều khiển của Máy /${focused.slot} (${focused.nodeName})!`
+    : 'Đã copy Mã PIN điều khiển của máy này!');
 });
 
 document.getElementById('btn-regen-pass').addEventListener('click', async () => {
@@ -1500,7 +1730,7 @@ document.getElementById('btn-regen-pass').addEventListener('click', async () => 
   });
   if (res.ok) {
     pairPasswordRevealed = false;
-    showToast('🔄 Đã tạo mã số ghép đôi mới (bấm vào ô mã để xem — các máy đã liên kết vẫn giữ nguyên)');
+    showToast('🔄 Đã tạo Mã PIN điều khiển mới (các máy đã được cấp quyền trước đó vẫn giữ nguyên quyền!)');
     focusedSlotSettings = null;
     fetchMesh();
   }
@@ -1511,7 +1741,7 @@ document.getElementById('custom-pass-form').addEventListener('submit', async (e)
   const rawVal = document.getElementById('input-custom-pass').value.trim();
   const digits = rawVal.replace(/[\s-]+/g, '');
   if (!/^\d{4,12}$/.test(digits)) {
-    return showToast('❌ Mã ghép đôi chỉ được gồm 4 đến 12 chữ số (0-9).');
+    return showToast('❌ Mã PIN điều khiển chỉ được gồm 4 đến 12 chữ số (0-9).');
   }
   const res = await slotApiFetch('/api/pair/regenerate', {
     method: 'POST',
@@ -1522,7 +1752,7 @@ document.getElementById('custom-pass-form').addEventListener('submit', async (e)
   if (!res.ok) return showToast(`❌ ${data.error}`);
   document.getElementById('input-custom-pass').value = '';
   pairPasswordRevealed = false;
-  showToast('✅ Đã lưu mã số ghép đôi riêng (bấm vào ô mã để xem).');
+  showToast('✅ Đã lưu Mã PIN điều khiển riêng (quyền điều khiển của các máy đã cấp vẫn giữ nguyên).');
   focusedSlotSettings = null;
   fetchMesh();
 });
@@ -1864,6 +2094,18 @@ async function loadExplorerDir(dirPath) {
     const res = await fetch(`/api/mesh/fs/list?nodeId=${encodeURIComponent(nodeId)}&path=${encodeURIComponent(dirPath || '')}`);
     const data = await res.json();
     if (!res.ok) {
+      if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
+        const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+        const safeId = escapeHtml(nodeId).replace(/'/g, "\\'");
+        const safeName = escapeHtml(data.targetNodeName || node?.nodeName || nodeId).replace(/'/g, "\\'");
+        listEl.innerHTML = `
+          <div class="control-access-banner">
+            <div class="control-access-msg">🔒 ${escapeHtml(data.error || 'Chưa được cấp quyền duyệt tệp trên máy này.')}</div>
+            <button type="button" class="btn btn-accent btn-xs" onclick="openPairKeypadModal('control-unlock', { targetNodeId: '${safeId}', targetNodeName: '${safeName}', onUnlocked: () => loadExplorerDir('') })">🔑 Xin cấp quyền truy cập (Nhập PIN)</button>
+          </div>`;
+        handleControlPermissionError(res, data, nodeId, node?.nodeName || '', () => loadExplorerDir(dirPath));
+        return;
+      }
       listEl.innerHTML = `<p class="muted">⚠️ ${escapeHtml(data.error || 'Không mở được thư mục')}</p>`;
       return;
     }
@@ -2060,6 +2302,7 @@ async function executeTerminalCommand(cmd) {
     });
     const data = await res.json();
     if (!res.ok) {
+      handleControlPermissionError(res, data, targetNodeId, label, () => executeTerminalCommand(cmd));
       const errDiv = document.createElement('div');
       errDiv.className = 'term-stderr';
       errDiv.textContent = `Lỗi: ${data.error}`;
@@ -2292,7 +2535,10 @@ window.sendControlAction = async function (action, needConfirm = false) {
     body: JSON.stringify({ targetNodeId, action })
   });
   const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
+  if (!res.ok) {
+    if (handleControlPermissionError(res, data, targetNodeId, label, () => window.sendControlAction(action, false))) return;
+    return showToast(`❌ ${data.error}`);
+  }
   showToast(`✅ ${data.message || `Đã gửi lệnh ${action} tới ${label}`}`);
 };
 
@@ -2311,7 +2557,10 @@ window.pushClipboardToTarget = async function (overrideNodeId = null) {
     body: JSON.stringify({ targetNodeId, action: 'clipboard_set', value: text })
   });
   const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
+  if (!res.ok) {
+    if (handleControlPermissionError(res, data, targetNodeId, '', () => window.pushClipboardToTarget(overrideNodeId))) return;
+    return showToast(`❌ ${data.error}`);
+  }
   showToast(`📋 Đã gửi Clipboard (${text.length} ký tự) sang máy đích!`);
 };
 
@@ -2323,7 +2572,10 @@ window.pullClipboardFromTarget = async function (overrideNodeId = null) {
     body: JSON.stringify({ targetNodeId, action: 'clipboard_get' })
   });
   const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
+  if (!res.ok) {
+    if (handleControlPermissionError(res, data, targetNodeId, '', () => window.pullClipboardFromTarget(overrideNodeId))) return;
+    return showToast(`❌ ${data.error}`);
+  }
   try {
     await navigator.clipboard.writeText(data.text || '');
     showToast(`📥 Đã chép Clipboard máy kia về máy này (${(data.text || '').length} ký tự)!`);
@@ -2341,7 +2593,10 @@ window.killRemoteProcess = async function (pid, name) {
     body: JSON.stringify({ targetNodeId, action: 'kill_process', pid })
   });
   const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
+  if (!res.ok) {
+    if (handleControlPermissionError(res, data, targetNodeId, '', () => window.killRemoteProcess(pid, name))) return;
+    return showToast(`❌ ${data.error}`);
+  }
   showToast(`✅ Đã dừng ${name} (PID ${pid}).`);
   document.getElementById('btn-load-procs').click();
 };
@@ -2395,6 +2650,13 @@ async function scheduleRemoteFrame(immediate = false) {
       if (!res.ok) {
         let err = {};
         try { err = await res.json(); } catch {}
+        if (res.status === 403 && err?.code === 'CONTROL_PERMISSION_REQUIRED') {
+          const lockedNodeId = remoteState.nodeId;
+          const lockedNodeName = remoteState.nodeName;
+          closeRemoteDesktop();
+          handleControlPermissionError(res, err, lockedNodeId, lockedNodeName, () => window.openRemoteDesktop(lockedNodeId, lockedNodeName));
+          return;
+        }
         const ov = document.getElementById('remote-overlay-msg');
         ov.textContent = `⚠️ ${err.error || 'Không thể lấy hình ảnh màn hình'}`;
         ov.classList.remove('hidden');
@@ -2558,6 +2820,14 @@ let rdpModalNodeId = null;
 window.openRdpModal = function (nodeId) {
   const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
   if (!node || node.isSelf) return showToast('Hãy chọn một máy đã liên kết khác để kết nối RDP.');
+  if (node.online && node.canControl === false) {
+    openPairKeypadModal('control-unlock', {
+      targetNodeId: node.nodeId,
+      targetNodeName: node.nodeName,
+      onUnlocked: () => window.openRdpModal(node.nodeId)
+    });
+    return;
+  }
   rdpModalNodeId = nodeId;
   const host = node.routeType === 'tailscale' && node.tailscaleIp ? node.tailscaleIp : (node.lanIp || node.tailscaleIp || '');
   const port = node.rdp?.port || (node.platform === 'darwin' ? 5900 : 3389);
@@ -2601,7 +2871,15 @@ document.getElementById('rdp-connect-form').addEventListener('submit', async (e)
       })
     });
     const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error}`);
+    if (!res.ok) {
+      if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
+        const savedNodeId = rdpModalNodeId;
+        document.getElementById('rdp-modal').classList.add('hidden');
+        handleControlPermissionError(res, data, savedNodeId, '', () => window.openRdpModal(savedNodeId));
+        return;
+      }
+      return showToast(`❌ ${data.error}`);
+    }
     document.getElementById('rdp-modal').classList.add('hidden');
     const extra = data.provisionedMsg ? ` • ${data.provisionedMsg}` : '';
     showToast(`⚡ Đã mở ${data.client} tới ${data.nodeName} (${data.target})${data.autoLogin ? ' [Tự đăng nhập]' : ''}${extra}`);
@@ -2620,7 +2898,10 @@ window.launchRustDeskPeer = async function (nodeId, nodeName) {
     body: JSON.stringify({ targetNodeId: nodeId, targetId })
   });
   const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
+  if (!res.ok) {
+    if (handleControlPermissionError(res, data, nodeId, nodeName || node?.nodeName || '', () => window.launchRustDeskPeer(nodeId, nodeName))) return;
+    return showToast(`❌ ${data.error}`);
+  }
   showToast(`🦀 Đã mở RustDesk kết nối tới ${nodeName || data.nodeName} (${data.target})!`);
 };
 
@@ -2782,7 +3063,10 @@ document.getElementById('btn-ctrl-open-url').addEventListener('click', async () 
     body: JSON.stringify({ targetNodeId, action: 'open_url', value: val })
   });
   const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
+  if (!res.ok) {
+    if (handleControlPermissionError(res, data, targetNodeId, '', () => document.getElementById('btn-ctrl-open-url')?.click())) return;
+    return showToast(`❌ ${data.error}`);
+  }
   document.getElementById('ctrl-open-url').value = '';
   showToast(`🌐 Đã mở ${val} trên máy đích!`);
 });
@@ -2794,6 +3078,7 @@ document.getElementById('btn-load-procs').addEventListener('click', async () => 
   const res = await fetch(`/api/mesh/processes?nodeId=${encodeURIComponent(nodeId)}`);
   const data = await res.json();
   if (!res.ok) {
+    handleControlPermissionError(res, data, nodeId, '', () => document.getElementById('btn-load-procs')?.click());
     list.innerHTML = `<p class="muted">⚠️ ${escapeHtml(data.error)}</p>`;
     return;
   }

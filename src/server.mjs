@@ -146,7 +146,7 @@ import {
   configureAutoLogin
 } from './machine-setup.mjs';
 
-let APP_VERSION = '5.11.4';
+let APP_VERSION = '5.11.5';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -3371,7 +3371,15 @@ async function handleRequest(req, res) {
       '/api/ai-bus/messages',
       '/api/slots',
       '/api/slots/assign',
-      '/api/node/settings-snapshot'
+      '/api/node/settings-snapshot',
+      '/api/swarm/join-approve',
+      '/api/swarm/join-reject',
+      '/api/swarm/join-cancel',
+      '/api/control-acl',
+      '/api/control-acl/pin',
+      '/api/control-acl/grant',
+      '/api/control-acl/revoke',
+      '/api/mesh/control-acl/unlock'
     ]);
 
     if (
@@ -3393,6 +3401,15 @@ async function handleRequest(req, res) {
     ) {
       const webCtx = getWebAuthContext(req, pathname);
       if (!webCtx.ok) {
+        if (webCtx.controlDenied) {
+          return sendJson(res, 403, {
+            ok: false,
+            code: 'CONTROL_PERMISSION_REQUIRED',
+            targetNodeId: config.nodeId,
+            targetNodeName: config.nodeName,
+            error: `Máy "${config.nodeName}" chưa cấp quyền điều khiển cho máy này. Hãy bấm "Xin cấp quyền truy cập" và nhập Mã PIN điều khiển của máy đó.`
+          });
+        }
         return sendJson(res, 401, {
           error: 'Vui lòng đăng nhập mật khẩu để truy cập TunLink.',
           code: 'AUTH_REQUIRED'
@@ -3429,6 +3446,8 @@ async function handleRequest(req, res) {
           version: APP_VERSION,
           slot: nodeToSlot[config.nodeId] || null,
           pairPassword: config.pairPassword,
+          controlPin: config.controlPin,
+          controlPermissions: listControlPermissions(config, discovery.getTrustedNodes()),
           inboxDir: config.inboxDir,
           projects: config.projects || [],
           updater: updater.getState(),
@@ -3474,7 +3493,9 @@ async function handleRequest(req, res) {
               slot,
               slotPath: slot ? `/${slot}` : '',
               slotUrl: slot ? `${portalBase}/${slot}` : '',
-              slotLanUrl: slot ? `${lanBase}/${slot}` : ''
+              slotLanUrl: slot ? `${lanBase}/${slot}` : '',
+              canControl: n.isSelf ? true : (n.controlAclSupported ? Boolean(n.callerControlAllowed) : true),
+              allowsInboundControl: n.isSelf ? true : isPeerControlAllowed(config, n.nodeId)
             };
           })
           .sort((a, b) => (a.slot || 999) - (b.slot || 999));
@@ -3483,6 +3504,8 @@ async function handleRequest(req, res) {
           version: APP_VERSION,
           selfNodeId: config.nodeId,
           pairPassword: config.pairPassword,
+          controlPin: config.controlPin,
+          controlPermissions: listControlPermissions(config, nodes),
           inboxDir: config.inboxDir,
           aiHub: aiHub ? { nodeId: aiHub.nodeId, nodeName: aiHub.nodeName, model: aiHub.model, isRemote: aiHub.isRemote } : null,
           nodes,
@@ -4386,20 +4409,141 @@ async function handleRequest(req, res) {
         return sendJson(res, out.ok ? 200 : 502, { ...out, watchdog: watchdog.getState() });
       }
 
-      // Regenerate or set custom numeric pairing password
+      // Regenerate or set custom numeric pairing password / Control PIN (preserves controlAllowedPeers!)
       if (req.method === 'POST' && pathname === '/api/pair/regenerate') {
         const body = await readJsonBody(req);
-        if (body.customPassword && String(body.customPassword).trim()) {
-          const digits = String(body.customPassword).replace(/[\s-]+/g, '').trim();
-          if (!/^\d{4,12}$/.test(digits)) {
-            return sendJson(res, 400, { error: 'Mã ghép đôi chỉ được gồm 4 đến 12 chữ số (0-9).' });
-          }
-          config.pairPassword = formatNumericPairCode(digits);
-        } else {
-          config.pairPassword = generatePairPassword();
+        const result = rotateControlPin(config, body.customPassword || body.customPin || '');
+        if (!result.ok) {
+          return sendJson(res, 400, { error: result.error });
         }
         saveConfig(config);
-        return sendJson(res, 200, { ok: true, pairPassword: config.pairPassword });
+        return sendJson(res, 200, {
+          ok: true,
+          pairPassword: result.pairPassword,
+          controlPin: result.controlPin,
+          preservedCount: result.preservedCount
+        });
+      }
+
+      // === ZERO-TRUST SWARM JOIN APPROVAL & CONTROL ACL MANAGEMENT ===
+      if (req.method === 'POST' && pathname === '/api/swarm/join-approve') {
+        const body = await readJsonBody(req);
+        const inc = pairing.getJoinIncoming(body.reqId);
+        if (!inc) {
+          return sendJson(res, 404, { error: 'Yêu cầu gia nhập không còn tồn tại hoặc đã hết hạn.' });
+        }
+        inc.rejected = false;
+        inc.approval = {
+          halfSecretB: crypto.randomBytes(32).toString('hex'),
+          grantControl: Boolean(body.grantControl),
+          createdAt: Date.now()
+        };
+        inc.lastError = null;
+        pairing.persist();
+        return sendJson(res, 200, {
+          ok: true,
+          waitingClaim: true,
+          fromNodeName: inc.fromNodeName,
+          grantControl: Boolean(body.grantControl)
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/swarm/join-reject') {
+        const body = await readJsonBody(req);
+        const inc = pairing.getJoinIncoming(body.reqId);
+        if (inc) {
+          inc.rejected = true;
+          inc.approval = null;
+          pairing.persist();
+          const cbUrl = inc.fromRemoteUrl || inc.fromLanUrl || inc.fromUrl;
+          if (cbUrl) {
+            fetch(`${cbUrl}/api/swarm/join-reject-notify`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ reqId: inc.reqId, fromNodeId: config.nodeId })
+            }).catch(() => {});
+          }
+        }
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/swarm/join-cancel') {
+        const body = await readJsonBody(req);
+        pairing.deleteJoinOutgoing(body.reqId);
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/control-acl') {
+        return sendJson(res, 200, {
+          ok: true,
+          controlPin: config.controlPin,
+          pairPassword: config.pairPassword,
+          permissions: listControlPermissions(config, discovery.getTrustedNodes())
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/control-acl/pin') {
+        const body = await readJsonBody(req);
+        const result = rotateControlPin(config, body.customPin || body.customPassword || '');
+        if (!result.ok) {
+          return sendJson(res, 400, { error: result.error });
+        }
+        saveConfig(config);
+        return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/control-acl/grant') {
+        const body = await readJsonBody(req);
+        const result = grantPeerControl(config, {
+          nodeId: body.nodeId,
+          nodeName: body.nodeName || '',
+          grantedBy: 'owner'
+        });
+        if (!result.ok) {
+          return sendJson(res, 400, { error: result.error });
+        }
+        saveConfig(config);
+        return sendJson(res, 200, {
+          ok: true,
+          entry: result.entry,
+          permissions: listControlPermissions(config, discovery.getTrustedNodes())
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/control-acl/revoke') {
+        const body = await readJsonBody(req);
+        const result = revokePeerControl(config, body.nodeId);
+        saveConfig(config);
+        return sendJson(res, 200, {
+          ok: true,
+          removed: result.removed,
+          permissions: listControlPermissions(config, discovery.getTrustedNodes())
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/control-acl/unlock') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          return sendJson(res, 200, {
+            ok: true,
+            granted: true,
+            targetNodeId: config.nodeId,
+            targetNodeName: config.nodeName
+          });
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/control-acl/unlock', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: body.pin || '' })
+        });
+        const data = await remoteRes.json().catch(() => ({ ok: false, error: 'Phản hồi không hợp lệ từ máy đích.' }));
+        if (remoteRes.ok) {
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, data);
       }
 
       // Local UI initiates Step 1 pairing to another machine (LAN IP OR Internet Custom Domain!)
@@ -4679,7 +4823,10 @@ async function handleRequest(req, res) {
               clearTimeout(timer);
             }
           }
+          revokePeerControl(config, nodeId);
           delete config.trustedPeers[nodeId];
+        } else {
+          revokePeerControl(config, nodeId);
         }
 
         if (hide || hideMutual) {
@@ -4869,7 +5016,10 @@ async function handleRequest(req, res) {
             });
           }
           const errData = await remoteRes.json().catch(() => ({}));
-          return sendJson(res, remoteRes.status, { error: errData.error || 'Không quét được phần mềm máy đích.' });
+          return sendJson(res, remoteRes.status, {
+            ...errData,
+            error: errData.error || 'Không quét được phần mềm máy đích.'
+          });
         } catch (err) {
           return sendJson(res, 502, { error: `Lỗi kết nối máy đích: ${err.message}` });
         }
@@ -4900,6 +5050,7 @@ async function handleRequest(req, res) {
           });
           const data = await remoteRes.json().catch(() => ({}));
           return sendJson(res, remoteRes.status, {
+            ...data,
             ok: remoteRes.ok,
             message: remoteRes.ok ? `Đã mở trang tải ứng dụng trên điện thoại ${resolved.node.nodeName}!` : (data.error || 'Không mở được link trên Android.')
           });
@@ -4957,7 +5108,10 @@ async function handleRequest(req, res) {
             });
           }
           const errData = await remoteRes.json().catch(() => ({}));
-          return sendJson(res, remoteRes.status, { error: errData.error || 'Không kiểm tra được trạng thái tự đăng nhập.' });
+          return sendJson(res, remoteRes.status, {
+            ...errData,
+            error: errData.error || 'Không kiểm tra được trạng thái tự đăng nhập.'
+          });
         } catch (err) {
           return sendJson(res, 502, { error: `Lỗi kết nối máy đích: ${err.message}` });
         }
@@ -5025,7 +5179,10 @@ async function handleRequest(req, res) {
         if (!remoteRes.ok) {
           let err = {};
           try { err = await remoteRes.json(); } catch {}
-          return sendJson(res, remoteRes.status, { error: err.error || 'Không chụp được màn hình máy đích.' });
+          return sendJson(res, remoteRes.status, {
+            ...err,
+            error: err.error || 'Không chụp được màn hình máy đích.'
+          });
         }
         const buf = Buffer.from(await remoteRes.arrayBuffer());
         res.writeHead(200, {
@@ -5184,6 +5341,25 @@ async function handleRequest(req, res) {
         let username = typeof body.username === 'string' ? body.username.trim() : '';
         let password = typeof body.password === 'string' ? body.password : '';
 
+        // Zero-Trust Control ACL check on remote machine when peer supports Control ACL
+        if (node?.online && node?.controlAclSupported && node?.callerControlAllowed === false) {
+          try {
+            const aclRes = await peerFetch(resolved, '/api/control-acl/status');
+            if (aclRes.ok) {
+              const aclData = await aclRes.json().catch(() => ({}));
+              if (aclData.allowed === false) {
+                return sendJson(res, 403, {
+                  ok: false,
+                  code: 'CONTROL_PERMISSION_REQUIRED',
+                  targetNodeId: node.nodeId,
+                  targetNodeName: node.nodeName || peer?.nodeName || node.nodeId,
+                  error: `Máy "${node.nodeName || peer?.nodeName || node.nodeId}" chưa cấp quyền điều khiển cho máy này. Hãy bấm "Xin cấp quyền truy cập" và nhập Mã PIN điều khiển của máy đó.`
+                });
+              }
+            }
+          } catch {}
+        }
+
         // Option A: Provision/apply new RDP username & password directly on the remote target machine (e.g. Ubuntu grdctl!)
         let provisionedMsg = '';
         if (body.applyOnTarget && username && password && baseUrl) {
@@ -5193,7 +5369,10 @@ async function handleRequest(req, res) {
               headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(peer) },
               body: JSON.stringify({ username, password, port })
             });
-            const provData = await provRes.json();
+            const provData = await provRes.json().catch(() => ({}));
+            if (provRes.status === 403) {
+              return sendJson(res, 403, provData);
+            }
             if (provRes.ok && provData.message) provisionedMsg = provData.message;
           } catch {}
         }
@@ -5207,6 +5386,9 @@ async function handleRequest(req, res) {
               const credRes = await fetch(`${baseUrl}/api/integrations/peer-creds`, {
                 headers: peerAuthHeaders(peer)
               });
+              if (credRes.status === 403) {
+                return sendJson(res, 403, await credRes.json().catch(() => ({})));
+              }
               if (credRes.ok) {
                 const creds = await credRes.json();
                 if (!username && creds.rdp?.username) username = creds.rdp.username;
@@ -5336,9 +5518,31 @@ async function handleRequest(req, res) {
         let password = typeof body.password === 'string' ? body.password : (peer?.savedRustDeskPassword || '');
         const directHost = node?.lanIp || peer?.lanIp || node?.tailscaleIp || peer?.tailscaleIp || '';
 
+        // Zero-Trust Control ACL check on remote machine when peer supports Control ACL
+        if (node?.online && node?.controlAclSupported && node?.callerControlAllowed === false) {
+          try {
+            const aclRes = await peerFetch(resolved, '/api/control-acl/status');
+            if (aclRes.ok) {
+              const aclData = await aclRes.json().catch(() => ({}));
+              if (aclData.allowed === false) {
+                return sendJson(res, 403, {
+                  ok: false,
+                  code: 'CONTROL_PERMISSION_REQUIRED',
+                  targetNodeId: node.nodeId,
+                  targetNodeName: node.nodeName || peer?.nodeName || node.nodeId,
+                  error: `Máy "${node.nodeName || peer?.nodeName || node.nodeId}" chưa cấp quyền điều khiển cho máy này. Hãy bấm "Xin cấp quyền truy cập" và nhập Mã PIN điều khiển của máy đó.`
+                });
+              }
+            }
+          } catch {}
+        }
+
         if ((!targetId || !password) && baseUrl && node?.online) {
           try {
             const credRes = await fetch(`${baseUrl}/api/integrations/peer-creds`, { headers: peerAuthHeaders(peer) });
+            if (credRes.status === 403) {
+              return sendJson(res, 403, await credRes.json().catch(() => ({})));
+            }
             if (credRes.ok) {
               const creds = await credRes.json();
               if (!targetId && creds.rustdesk?.id) targetId = creds.rustdesk.id;
@@ -6051,6 +6255,7 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         if (!body.nodeId) return sendJson(res, 400, { error: 'Thiếu nodeId.' });
         addBlockedPeer(body.nodeId, body.nodeName || body.nodeId);
+        revokePeerControl(config, body.nodeId);
         pairing.clearNodeRequests(body.nodeId);
         discovery.removeNode(body.nodeId);
         saveConfig(config);
@@ -6318,7 +6523,10 @@ async function handleRequest(req, res) {
         if (!remoteRes.ok) {
           let errData = {};
           try { errData = await remoteRes.json(); } catch {}
-          return sendJson(res, remoteRes.status, { error: errData.error || 'Không thể tải file từ máy nguồn.' });
+          return sendJson(res, remoteRes.status, {
+            ...errData,
+            error: errData.error || 'Không thể tải file từ máy nguồn.'
+          });
         }
         const remoteName = decodeURIComponent(remoteRes.headers.get('x-file-name') || fileName || path.basename(relPath));
         const nodeStream = Readable.fromWeb(remoteRes.body);
@@ -6389,6 +6597,65 @@ async function handleRequest(req, res) {
         return sendJson(res, 401, { error: auth.error, code: auth.code });
       }
 
+      if (!auth.isLocal && isControlProtectedPeerPath(pathname, req.method, url.searchParams)) {
+        const perm = checkRequestControlPermission(config, req, auth);
+        if (!perm.allowed) {
+          return sendJson(res, 403, {
+            ok: false,
+            code: 'CONTROL_PERMISSION_REQUIRED',
+            targetNodeId: config.nodeId,
+            targetNodeName: config.nodeName,
+            error: `Máy "${config.nodeName}" chưa cấp quyền điều khiển cho máy này. Hãy bấm "Xin cấp quyền truy cập" và nhập Mã PIN điều khiển của máy đó.`
+          });
+        }
+      }
+
+      if (req.method === 'GET' && pathname === '/api/control-acl/status') {
+        return sendJson(res, 200, {
+          ok: true,
+          allowed: auth.isLocal ? true : isPeerControlAllowed(config, auth.peerNodeId),
+          targetNodeId: config.nodeId,
+          targetNodeName: config.nodeName
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/control-acl/unlock') {
+        const rate = pairing.checkRateLimit(clientIp);
+        if (!rate.allowed) {
+          return sendJson(res, 429, {
+            ok: false,
+            error: `Nhập sai Mã PIN quá nhiều lần. Vui lòng thử lại sau ${rate.retrySec} giây.`
+          });
+        }
+        const body = await readJsonBody(req);
+        if (auth.isLocal) {
+          return sendJson(res, 200, {
+            ok: true,
+            granted: true,
+            targetNodeId: config.nodeId,
+            targetNodeName: config.nodeName
+          });
+        }
+        const unlockRes = verifyControlPinAndGrant(config, {
+          peerNodeId: auth.peerNodeId,
+          peerNodeName: auth.peer?.nodeName || auth.peerNodeId,
+          pin: body.pin || ''
+        });
+        if (!unlockRes.ok) {
+          pairing.recordFailure(clientIp);
+          return sendJson(res, 401, { ok: false, error: unlockRes.error });
+        }
+        pairing.clearFailures(clientIp);
+        saveConfig(config);
+        return sendJson(res, 200, {
+          ok: true,
+          granted: true,
+          targetNodeId: config.nodeId,
+          targetNodeName: config.nodeName,
+          message: `🔓 Đã mở khóa quyền điều khiển máy "${config.nodeName}" thành công!`
+        });
+      }
+
       // Mesh-shared External API Chat Proxy (Trusted Peers & WebAuth can use Hub's External APIs without local GPU/RAM!)
       if (req.method === 'POST' && pathname === '/api/ai-pool/chat') {
         const body = await readJsonBody(req);
@@ -6438,6 +6705,8 @@ async function handleRequest(req, res) {
       // Authenticated Node Profile (with HMAC nonce proof against spoofing)
       if (req.method === 'GET' && pathname === '/api/node/profile') {
         const profile = await getLocalProfile();
+        profile.controlAclSupported = true;
+        profile.callerControlAllowed = auth.isLocal ? true : isPeerControlAllowed(config, auth.peerNodeId);
         const extra = {};
         const nonce = url.searchParams.get('nonce');
         if (nonce && auth.peer?.sharedSecret) {
@@ -6451,6 +6720,7 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         if (!auth.isLocal && auth.peerNodeId) {
           const peerName = auth.peer?.nodeName || auth.peerNodeId;
+          revokePeerControl(config, auth.peerNodeId);
           delete config.trustedPeers[auth.peerNodeId];
           if (body.hideMutual) {
             addBlockedPeer(auth.peerNodeId, peerName);
