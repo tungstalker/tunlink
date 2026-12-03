@@ -121,7 +121,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.2.3';
+let APP_VERSION = '5.2.4';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -3980,6 +3980,16 @@ async function handleRequest(req, res) {
             return sendJson(res, 200, out);
           }
 
+          if (req.method === 'POST' && pathname === '/api/model-lab/delivery-plan') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = await modelLab.getDeliveryPlan({
+              targets: Array.isArray(body.targets) ? body.targets : [],
+              nodeId: body.nodeId || body.targetNodeId || '',
+              model: body.model || ''
+            });
+            return sendJson(res, 200, out);
+          }
+
           if (req.method === 'POST' && pathname === '/api/model-lab/pull') {
             const body = await readJsonBody(req);
             const lockOnDownload =
@@ -3995,7 +4005,8 @@ async function handleRequest(req, res) {
               model: body.model,
               lockOnDownload,
               autoBenchmark: Boolean(body.autoBenchmark ?? body.benchmarkAfter),
-              benchmarkProfile: body.benchmarkProfile || ''
+              benchmarkProfile: body.benchmarkProfile || '',
+              forceOnline: Boolean(body.forceOnline)
             });
             return sendJson(res, 200, out);
           }
@@ -4010,7 +4021,9 @@ async function handleRequest(req, res) {
               lockOnTarget: Boolean(body.lockOnTarget),
               autoBenchmark: Boolean(body.autoBenchmark),
               autoEnforceQuota: Boolean(body.autoEnforceQuota ?? body.autoPrune),
-              benchmarkProfile: body.benchmarkProfile || ''
+              benchmarkProfile: body.benchmarkProfile || '',
+              trigger: body.trigger || 'manual-lan',
+              allowInternetTransfer: Boolean(body.allowInternetTransfer)
             });
             return sendJson(res, 200, out);
           }

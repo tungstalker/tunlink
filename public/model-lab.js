@@ -123,6 +123,72 @@
     return ['running', 'pending', 'queued', 'starting', 'transferring', 'pulling', 'benchmarking', 'in_progress', 'active'].includes(s);
   }
 
+  function normalizeModelName(name) {
+    const raw = String(name || '').trim().toLowerCase();
+    if (!raw) return '';
+    return raw.includes(':') ? raw : `${raw}:latest`;
+  }
+
+  function modelsMatch(a, b) {
+    const na = normalizeModelName(a);
+    const nb = normalizeModelName(b);
+    return Boolean(na && nb && na === nb);
+  }
+
+  function nodeHasModel(node, modelName) {
+    if (!node || !Array.isArray(node.models) || !modelName) return false;
+    return node.models.some((m) => modelsMatch(m.name, modelName));
+  }
+
+  function computeNodeDeliveryPlan(targetNode, modelName) {
+    const cleanModel = String(modelName || '').trim();
+    if (!targetNode || !cleanModel) {
+      return { method: 'online_pull', cls: 'wan', text: '' };
+    }
+    if (nodeHasModel(targetNode, cleanModel)) {
+      return {
+        method: 'local_cached',
+        cls: 'cached',
+        text: '⚡ Đã có sẵn → Test ngay'
+      };
+    }
+
+    const otherOnlineWithModel = state.nodes.filter(
+      (n) => n.nodeId !== targetNode.nodeId && n.online && nodeHasModel(n, cleanModel)
+    );
+
+    if (targetNode.isLan) {
+      const lanDonors = otherOnlineWithModel.filter((n) => n.isLan);
+      if (lanDonors.length > 0) {
+        const donor = lanDonors.find((n) => n.isLocal) || lanDonors[0];
+        return {
+          method: 'lan_p2p',
+          cls: 'lan',
+          donorNodeId: donor.nodeId,
+          donorNodeName: donor.nodeName,
+          text: `📡 Tự động gửi qua LAN từ ${donor.nodeName} (0 MB Internet) → Test`
+        };
+      }
+    }
+
+    if (otherOnlineWithModel.length > 0) {
+      const peer = otherOnlineWithModel[0];
+      return {
+        method: 'online_pull',
+        cls: 'wan',
+        internetPeerNodeId: peer.nodeId,
+        internetPeerName: peer.nodeName,
+        text: `🌐 Có trên ${peer.nodeName} nhưng qua Internet → Tự tải online trực tiếp → Test`
+      };
+    }
+
+    return {
+      method: 'online_pull',
+      cls: 'wan',
+      text: `⬇️ Chưa máy nào có → Tự tải online về ${targetNode.nodeName} → Test`
+    };
+  }
+
   async function apiJson(url, opts = {}) {
     const res = await fetch(url, {
       headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
@@ -260,12 +326,31 @@
       overBy: Math.max(0, models.length - maxModels)
     };
 
+    const isLocal = Boolean(raw.isLocal || raw.isSelf);
+    const online = Boolean(raw.online);
+    const routeType = String(
+      raw.routeType || (isLocal ? 'self' : (online ? 'lan' : 'offline'))
+    );
+    const isLan = typeof raw.isLan === 'boolean'
+      ? raw.isLan
+      : Boolean(raw.isSelf || raw.isLocal || routeType === 'lan');
+    const connectionLabel = String(
+      raw.connectionLabel || (
+        isLan
+          ? (isLocal ? 'Máy cục bộ (LAN)' : 'Cùng mạng LAN')
+          : (online ? `Internet (${routeType})` : 'Offline')
+      )
+    );
+
     return {
       nodeId: String(raw.nodeId || raw.id || ''),
       nodeName: String(raw.nodeName || raw.name || raw.nodeId || 'Node'),
       platform: raw.platform || '',
-      online: Boolean(raw.online),
-      isLocal: Boolean(raw.isLocal || raw.isSelf),
+      online,
+      isLocal,
+      routeType,
+      isLan,
+      connectionLabel,
       ollamaCapable: isNodeOllamaCapable(raw),
       ollamaAvailable,
       activeModel,
@@ -540,6 +625,7 @@
     renderNodesGrid();
     renderBenchLauncherSelectors();
     renderComparisonSection();
+    renderLanTopology();
     renderTransferSelectors();
     renderTransferJobs();
     renderSearchNodeSelector();
@@ -615,12 +701,21 @@
 
     let icon = '🧪';
     let title = '';
+    let extraBadgeHtml = '';
     const metaParts = [];
 
     if (kind === 'benchmark') {
       icon = '🧪';
       const targetStr = job.nodeName || findNodeName(state.nodes, job.nodeId) || (Array.isArray(job.nodeIds) ? `${job.nodeIds.length} máy` : 'Cụm');
       title = `Benchmark: ${job.model || job.currentModel || 'Đa model'} • ${targetStr}`;
+      const dMethod = job.deliveryMethod || job.deliveryPlan?.method || '';
+      if (dMethod === 'lan_p2p') {
+        extraBadgeHtml = '<span class="mlab-route-pill is-lan">🏠 Tự gửi qua LAN</span>';
+      } else if (dMethod === 'online_pull') {
+        extraBadgeHtml = '<span class="mlab-route-pill is-wan">🌐 Tự tải online</span>';
+      } else if (dMethod === 'local_cached') {
+        extraBadgeHtml = '<span class="mlab-chip mlab-chip-keep">⚡ Đã có sẵn</span>';
+      }
       if (job.stage || job.message || job.currentStep) metaParts.push(job.stage || job.message || job.currentStep);
       if (job.profile) metaParts.push(`Gói: ${job.profile}`);
       if (job.completedCount != null && job.totalCount != null) metaParts.push(`Tiến độ: ${job.completedCount}/${job.totalCount}`);
@@ -628,17 +723,24 @@
       icon = '📡';
       const srcName = job.sourceNodeName || findNodeName(state.nodes, job.sourceNodeId);
       const dstName = job.targetNodeName || findNodeName(state.nodes, job.targetNodeId);
-      title = `P2P Transfer: ${job.model || ''} (${srcName} → ${dstName})`;
+      title = `LAN P2P Transfer: ${job.model || ''} (${srcName} → ${dstName})`;
+      if (job.trigger === 'auto-lan' || job.auto === true) {
+        extraBadgeHtml = '<span class="mlab-route-pill is-lan">🏠 Tự động qua LAN</span>';
+      }
       const doneGb = job.transferredGb != null ? num(job.transferredGb, 0) : (num(job.transferredBytes, 0) / 1024 / 1024 / 1024);
       const totGb = job.totalGb != null ? num(job.totalGb, 0) : (num(job.totalBytes, 0) / 1024 / 1024 / 1024);
       if (totGb > 0) metaParts.push(`📦 ${doneGb.toFixed(2)} / ${totGb.toFixed(2)} GB`);
       if (num(job.speedMbps ?? job.speedMBs, 0) > 0) metaParts.push(`⚡ ${num(job.speedMbps ?? job.speedMBs, 0).toFixed(1)} MB/s`);
       if (num(job.skippedBlobs ?? job.dedupBlobs, 0) > 0) metaParts.push(`♻️ Bỏ qua ${num(job.skippedBlobs ?? job.dedupBlobs, 0)} blob trùng`);
+      if (job.stage && job.stage !== job.message && !isErr) metaParts.push(job.stage);
       if (job.message && !isErr) metaParts.push(job.message);
     } else {
       icon = '⬇️';
       const dstName = job.nodeName || findNodeName(state.nodes, job.nodeId);
       title = `Tải Model: ${job.model || ''} → ${dstName}`;
+      if (job.deliveryMethod === 'lan_p2p') {
+        extraBadgeHtml = '<span class="mlab-route-pill is-lan">🏠 Tự động qua LAN</span>';
+      }
       if (job.stage || job.message) metaParts.push(job.stage || job.message);
       if (job.locked || job.autoLock) metaParts.push('🔒 Tự khóa sau khi tải');
     }
@@ -649,7 +751,10 @@
     return `
       <div class="mlab-job-row">
         <div class="mlab-job-top">
-          <strong>${icon} ${esc(title)}</strong>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <strong>${icon} ${esc(title)}</strong>
+            ${extraBadgeHtml}
+          </div>
           <span class="pill ${pillCls}">${esc(pillText)}</span>
         </div>
         <div class="mlab-progress">
@@ -675,7 +780,7 @@
       ...(state.jobs.pulls || []).filter(isFresh).map((j) => ({ j, kind: 'pull' }))
     ];
 
-    const fp = JSON.stringify(items.map(({ j, kind }) => [kind, j.id || j.jobId, j.status, j.percent, j.progress, j.speedMbps, j.speedMBs, j.transferredBytes, j.message, j.error]));
+    const fp = JSON.stringify(items.map(({ j, kind }) => [kind, j.id || j.jobId, j.status, j.percent, j.progress, j.speedMbps, j.speedMBs, j.transferredBytes, j.stage, j.deliveryMethod, j.trigger, j.auto, j.message, j.error]));
     if (fp === state.lastJobsFp) return;
     state.lastJobsFp = fp;
 

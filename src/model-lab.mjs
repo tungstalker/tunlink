@@ -2663,18 +2663,28 @@ export class ModelLabManager {
         : nodes.find((n) => n.isSelf)) ||
       null;
 
-    // Build installed lookup across all online nodes
-    const installedByModel = new Map(); // lowerName -> [{ nodeId, nodeName }]
+    // Build installed lookup across all online nodes (with LAN vs Internet route info)
+    const installedByModel = new Map(); // lowerName -> [{ nodeId, nodeName, isLan, routeType, connectionLabel }]
     for (const n of nodes) {
+      const nRes = this.resolveTarget(n.nodeId, null);
+      const net = getNodeNetworkInfo(n, nRes?.baseUrl || '');
+      const entry = {
+        nodeId: n.nodeId,
+        nodeName: n.nodeName,
+        online: Boolean(n.online),
+        isLan: net.isLan,
+        routeType: net.routeType,
+        connectionLabel: net.connectionLabel
+      };
       for (const m of n.ollama?.models || []) {
         const key = String(m.name || '').toLowerCase();
         if (!installedByModel.has(key)) installedByModel.set(key, []);
-        installedByModel.get(key).push({ nodeId: n.nodeId, nodeName: n.nodeName });
+        installedByModel.get(key).push(entry);
         // Also index base slug without `:latest`
         if (key.endsWith(':latest')) {
           const baseKey = key.slice(0, -':latest'.length);
           if (!installedByModel.has(baseKey)) installedByModel.set(baseKey, []);
-          installedByModel.get(baseKey).push({ nodeId: n.nodeId, nodeName: n.nodeName });
+          installedByModel.get(baseKey).push(entry);
         }
       }
     }
@@ -2717,6 +2727,9 @@ export class ModelLabManager {
       const installedOnNodes =
         installedByModel.get(key) || installedByModel.get(`${key}:latest`) || [];
       const compat = estimateHardwareCompatibility(item.sizeGb, item.minVramGb, resolvedTargetNode);
+      const deliveryPlan = resolvedTargetNode
+        ? this._resolveDeliveryPlan(nodes, resolvedTargetNode, item.name)
+        : { method: 'online_pull', lanDonors: [], internetPeers: [], reason: '' };
 
       merged.push({
         ...item,
@@ -2725,6 +2738,14 @@ export class ModelLabManager {
         installedOnTarget: Boolean(
           resolvedTargetNode && installedOnNodes.some((x) => x.nodeId === resolvedTargetNode.nodeId)
         ),
+        lanDonors: deliveryPlan.lanDonors || [],
+        internetPeers: deliveryPlan.internetPeers || [],
+        deliveryPlan: {
+          method: deliveryPlan.method,
+          donorNodeId: deliveryPlan.donorNodeId || '',
+          donorNodeName: deliveryPlan.donorNodeName || '',
+          reason: deliveryPlan.reason || ''
+        },
         compatibility: compat.status,
         compatibilityLabel: compat.label
       });
@@ -2752,7 +2773,8 @@ export class ModelLabManager {
     model,
     lockOnDownload = true,
     autoBenchmark = false,
-    benchmarkProfile = ''
+    benchmarkProfile = '',
+    forceOnline = false
   } = {}) {
     const cfg = this.getConfig();
     const targetModel = String(model || '').trim();
@@ -2772,6 +2794,43 @@ export class ModelLabManager {
       this.setModelLock(resolvedId, targetModel, true, { source: 'user_request' });
     }
 
+    // Automatic LAN-first check: if another online machine in the SAME local LAN already has this model,
+    // transfer it directly over LAN instead of re-downloading from the Internet!
+    let deliveryPlan = { method: 'online_pull', lanDonors: [], internetPeers: [], reason: '' };
+    if (!forceOnline) {
+      const nodes = await this.getLinkedNodes().catch(() => []);
+      const targetNode = nodes.find((n) => n.nodeId === resolvedId);
+      if (targetNode) {
+        deliveryPlan = this._resolveDeliveryPlan(nodes, targetNode, targetModel);
+        if (deliveryPlan.method === 'lan_p2p' && deliveryPlan.donorNodeId) {
+          const txRes = await this.startTransferJob({
+            sourceNodeId: deliveryPlan.donorNodeId,
+            targetNodeId: resolvedId,
+            model: deliveryPlan.donorModelName || targetModel,
+            targetModelName: targetModel,
+            lockOnTarget: lockOnDownload !== false,
+            autoBenchmark: Boolean(autoBenchmark),
+            benchmarkProfile: profKey,
+            trigger: 'auto-lan',
+            allowInternetTransfer: false
+          });
+          return {
+            ok: true,
+            deliveryMethod: 'lan_p2p',
+            sourceNodeId: deliveryPlan.donorNodeId,
+            sourceNodeName: deliveryPlan.donorNodeName,
+            targetNodeId: resolvedId,
+            targetNodeName: resolvedName,
+            model: targetModel,
+            locked: lockOnDownload !== false,
+            autoBenchmark: Boolean(autoBenchmark),
+            reason: deliveryPlan.reason,
+            transfer: txRes.job || null
+          };
+        }
+      }
+    }
+
     if (resolved.isSelf) {
       const out = startPullOllamaModel(cfg.ollamaUrl, targetModel, {
         onComplete: (pullState) => {
@@ -2788,6 +2847,9 @@ export class ModelLabManager {
       });
       return {
         ok: true,
+        deliveryMethod: 'online_pull',
+        internetDonorsSkipped: deliveryPlan.internetPeers || [],
+        reason: deliveryPlan.reason || `Tải online "${targetModel}" về ${resolvedName}`,
         targetNodeId: resolvedId,
         targetNodeName: resolvedName,
         model: targetModel,
@@ -2828,6 +2890,9 @@ export class ModelLabManager {
 
     return {
       ok: true,
+      deliveryMethod: 'online_pull',
+      internetDonorsSkipped: deliveryPlan.internetPeers || [],
+      reason: deliveryPlan.reason || `Tải online "${targetModel}" về ${resolvedName}`,
       targetNodeId: resolvedId,
       targetNodeName: resolvedName,
       model: targetModel,
@@ -2909,7 +2974,9 @@ export class ModelLabManager {
     lockOnTarget = true,
     autoBenchmark = false,
     autoEnforceQuota = false,
-    benchmarkProfile = ''
+    benchmarkProfile = '',
+    trigger = 'manual-lan',
+    allowInternetTransfer = false
   } = {}) {
     const cfg = this.getConfig();
     const srcIdInput = String(sourceNodeId || cfg.nodeId || '').trim();
@@ -2933,6 +3000,36 @@ export class ModelLabManager {
     if (resolvedSrcId === resolvedDstId) {
       throw new Error('Máy nguồn và máy đích phải là hai máy khác nhau.');
     }
+
+    // Strict LAN-first guard: if the two nodes only see each other via Internet/Tunnel/Tailscale,
+    // automatically switch to direct Online Pull on target instead of burning upload+download Internet bandwidth!
+    const srcProfile = srcResolved.isSelf ? { isSelf: true, nodeId: resolvedSrcId, nodeName: resolvedSrcName, online: true } : srcResolved.node;
+    const dstProfile = dstResolved.isSelf ? { isSelf: true, nodeId: resolvedDstId, nodeName: resolvedDstName, online: true } : dstResolved.node;
+    const route = evaluateTransferRoute(srcProfile, dstProfile, srcResolved.baseUrl || '', dstResolved.baseUrl || '');
+
+    if (!route.isLan && !allowInternetTransfer) {
+      const onlineRes = await this.pullModelOnDemand({
+        targetNodeId: resolvedDstId,
+        model: dstModel,
+        lockOnDownload: Boolean(lockOnTarget),
+        autoBenchmark: Boolean(autoBenchmark),
+        benchmarkProfile,
+        forceOnline: true
+      });
+      return {
+        ok: true,
+        deliveryMethod: 'online_pull',
+        fallbackToOnline: true,
+        reason: route.reason,
+        sourceNodeId: resolvedSrcId,
+        sourceNodeName: resolvedSrcName,
+        targetNodeId: resolvedDstId,
+        targetNodeName: resolvedDstName,
+        model: dstModel,
+        pull: onlineRes.pull
+      };
+    }
+
     if (!srcResolved.isSelf && (!srcResolved.node?.online || !/^https?:\/\//i.test(srcResolved.baseUrl || ''))) {
       throw new Error(`Máy nguồn "${resolvedSrcName}" cần online và có địa chỉ HTTP/LAN trực tiếp để stream model P2P.`);
     }
@@ -2948,6 +3045,10 @@ export class ModelLabManager {
     const job = {
       id: jobId,
       status: 'inspecting',
+      trigger: String(trigger || 'manual-lan'),
+      auto: trigger === 'auto-lan',
+      deliveryMethod: 'lan_p2p',
+      routeType: route.routeType,
       sourceNodeId: resolvedSrcId,
       sourceNodeName: resolvedSrcName,
       targetNodeId: resolvedDstId,
@@ -2985,7 +3086,7 @@ export class ModelLabManager {
       detail: `${resolvedSrcName} → ${resolvedDstName}`
     });
 
-    (async () => {
+    const completionPromise = (async () => {
       const transferStartAt = Date.now();
       let streamedBytesActual = 0;
 
@@ -3236,7 +3337,12 @@ export class ModelLabManager {
       }
     })();
 
-    return { ok: true, job };
+    const result = { ok: true, deliveryMethod: 'lan_p2p', job };
+    Object.defineProperty(result, '_completionPromise', {
+      value: completionPromise,
+      enumerable: false
+    });
+    return result;
   }
 
   // ---------------------------------------------------------
