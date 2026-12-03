@@ -2002,6 +2002,352 @@ export class ModelLabManager {
   }
 
   // ---------------------------------------------------------
+  // Automatic LAN P2P vs Internet Online Delivery Planner & Acquirer
+  // ---------------------------------------------------------
+  _findInstalledModelOnNode(node, modelName) {
+    const targetTag = this._normalizeModelTag(modelName);
+    if (!targetTag || !node) return null;
+    for (const m of node.ollama?.models || []) {
+      if (this._normalizeModelTag(m.name) === targetTag) {
+        return m.name;
+      }
+    }
+    return null;
+  }
+
+  _resolveDeliveryPlan(allNodes, targetNode, modelName) {
+    const cleanModel = String(modelName || '').trim();
+    if (!targetNode || !cleanModel) {
+      return {
+        method: 'online_pull',
+        donorNodeId: '',
+        donorNodeName: '',
+        donorModelName: '',
+        lanDonors: [],
+        internetPeers: [],
+        reason: 'Thiếu thông tin máy đích hoặc model.'
+      };
+    }
+
+    const existingOnTarget = this._findInstalledModelOnNode(targetNode, cleanModel);
+    if (existingOnTarget) {
+      return {
+        method: 'installed',
+        donorNodeId: targetNode.nodeId,
+        donorNodeName: targetNode.nodeName,
+        donorModelName: existingOnTarget,
+        lanDonors: [],
+        internetPeers: [],
+        reason: `Đã có sẵn trên ${targetNode.nodeName} — chạy ngay không cần truyền hay tải`
+      };
+    }
+
+    const targetResolved = this.resolveTarget(targetNode.nodeId, null);
+    const targetBaseUrl = targetResolved?.baseUrl || targetNode.activeUrl || '';
+    const lanDonors = [];
+    const internetPeers = [];
+
+    for (const n of allNodes || []) {
+      if (!n || n.nodeId === targetNode.nodeId || !n.online) continue;
+      if (n.deviceType === 'mobile' || n.platform === 'android' || !n.ollama?.available) continue;
+      const matchedName = this._findInstalledModelOnNode(n, cleanModel);
+      if (!matchedName) continue;
+
+      const srcResolved = this.resolveTarget(n.nodeId, null);
+      const srcBaseUrl = srcResolved?.baseUrl || n.activeUrl || '';
+      const route = evaluateTransferRoute(n, targetNode, srcBaseUrl, targetBaseUrl);
+      const srcNet = getNodeNetworkInfo(n, srcBaseUrl);
+
+      if (route.isLan) {
+        lanDonors.push({
+          nodeId: n.nodeId,
+          nodeName: n.nodeName,
+          isSelf: Boolean(n.isSelf),
+          busy: Boolean(n.busy),
+          ramGb: Number(n.ram?.totalGb) || 0,
+          matchedModelName: matchedName,
+          routeType: srcNet.routeType,
+          connectionLabel: srcNet.connectionLabel
+        });
+      } else {
+        internetPeers.push({
+          nodeId: n.nodeId,
+          nodeName: n.nodeName,
+          routeType: srcNet.routeType,
+          connectionLabel: srcNet.connectionLabel
+        });
+      }
+    }
+
+    if (lanDonors.length > 0) {
+      // Prefer Hub/self first (direct 1-hop LAN stream), then idle nodes
+      lanDonors.sort((a, b) => {
+        if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
+        if (a.busy !== b.busy) return a.busy ? 1 : -1;
+        return b.ramGb - a.ramGb;
+      });
+      const donor = lanDonors[0];
+      return {
+        method: 'lan_p2p',
+        donorNodeId: donor.nodeId,
+        donorNodeName: donor.nodeName,
+        donorModelName: donor.matchedModelName,
+        lanDonors: lanDonors.map((d) => ({ nodeId: d.nodeId, nodeName: d.nodeName })),
+        internetPeers,
+        reason: `Máy ${donor.nodeName} đã có sẵn trong mạng LAN — tự động gửi qua LAN sang ${targetNode.nodeName} để tiết kiệm băng thông Internet`
+      };
+    }
+
+    if (internetPeers.length > 0) {
+      return {
+        method: 'online_pull',
+        donorNodeId: '',
+        donorNodeName: '',
+        donorModelName: '',
+        lanDonors: [],
+        internetPeers,
+        reason: `Máy ${internetPeers[0].nodeName} có sẵn model nhưng chỉ thấy nhau qua ${internetPeers[0].connectionLabel} → tự động tải online trực tiếp trên ${targetNode.nodeName}`
+      };
+    }
+
+    return {
+      method: 'online_pull',
+      donorNodeId: '',
+      donorNodeName: '',
+      donorModelName: '',
+      lanDonors: [],
+      internetPeers: [],
+      reason: `Chưa có máy nào trong mạng LAN có sẵn "${cleanModel}" → tự động tải online về ${targetNode.nodeName}`
+    };
+  }
+
+  async getDeliveryPlan({ targets = [], nodeId = '', model = '' } = {}) {
+    const allNodes = await this.getLinkedNodes();
+    const list = Array.isArray(targets) && targets.length > 0
+      ? targets
+      : (nodeId && model ? [{ nodeId, model }] : []);
+
+    const plans = list.map((t) => {
+      const node = allNodes.find((n) => n.nodeId === t.nodeId || n.nodeName === t.nodeId);
+      const net = getNodeNetworkInfo(node, this.resolveTarget(t.nodeId, null)?.baseUrl || '');
+      const plan = this._resolveDeliveryPlan(allNodes, node, t.model || model);
+      return {
+        nodeId: node?.nodeId || t.nodeId,
+        nodeName: node?.nodeName || t.nodeId,
+        model: t.model || model,
+        isLan: net.isLan,
+        routeType: net.routeType,
+        connectionLabel: net.connectionLabel,
+        ...plan
+      };
+    });
+
+    return { ok: true, plans };
+  }
+
+  async _pullModelAndWait({ targetNode, model, onProgress = null }) {
+    const cfg = this.getConfig();
+    const targetModel = String(model || '').trim();
+    const resolved = this.resolveTarget(targetNode.nodeId, null);
+    if (!resolved) throw new Error(`Không tìm thấy máy đích "${targetNode.nodeName || targetNode.nodeId}".`);
+
+    if (resolved.isSelf) {
+      return new Promise((resolve, reject) => {
+        let timer = null;
+        const { pull } = startPullOllamaModel(cfg.ollamaUrl, targetModel, {
+          onComplete: (st) => {
+            if (timer) clearInterval(timer);
+            if (st?.status === 'success') resolve({ ok: true, pull: st });
+            else reject(new Error(st?.error || `Tải online model "${targetModel}" thất bại`));
+          }
+        });
+        timer = setInterval(() => {
+          if (typeof onProgress === 'function') {
+            onProgress({ percent: pull.percent || 0, status: pull.status || 'pulling' });
+          }
+        }, 400);
+        timer.unref?.();
+      });
+    }
+
+    // Remote online pull + poll peer profile until installed or error
+    const startRes = await this.peerFetch(resolved, '/api/peer-ai/pull-model', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: targetModel }),
+      signal: AbortSignal.timeout(20000)
+    });
+    const startData = await startRes.json().catch(() => ({}));
+    if (!startRes.ok) {
+      throw new Error(startData.error || `Không gửi được lệnh tải online sang ${targetNode.nodeName} (HTTP ${startRes.status})`);
+    }
+
+    const maxWaitMs = 30 * 60 * 1000;
+    const startedAt = Date.now();
+    const normTarget = this._normalizeModelTag(targetModel);
+
+    while (Date.now() - startedAt < maxWaitMs) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const profRes = await this.peerFetch(resolved, '/api/node/profile', {
+        signal: AbortSignal.timeout(8000)
+      }).catch(() => null);
+      if (!profRes || !profRes.ok) continue;
+      const prof = await profRes.json().catch(() => null);
+      if (!prof?.ollama) continue;
+
+      const activePull = (prof.ollama.pulls || []).find(
+        (p) => this._normalizeModelTag(p.model) === normTarget
+      );
+      if (activePull) {
+        if (typeof onProgress === 'function') {
+          onProgress({ percent: activePull.percent || 0, status: activePull.status || 'pulling' });
+        }
+        if (activePull.status === 'error') {
+          throw new Error(activePull.error || `Tải online "${targetModel}" trên ${targetNode.nodeName} thất bại`);
+        }
+      }
+
+      const installed = (prof.ollama.models || []).some(
+        (m) => this._normalizeModelTag(m.name) === normTarget
+      );
+      if (installed && (!activePull || activePull.status === 'success')) {
+        if (typeof this.refreshPeers === 'function') {
+          await this.refreshPeers().catch(() => {});
+        }
+        return { ok: true };
+      }
+    }
+    throw new Error(`Hết thời gian chờ tải online "${targetModel}" trên ${targetNode.nodeName}.`);
+  }
+
+  async _ensureModelReadyForBenchmark({ targetNode, model, allNodes, job, targetIndex, totalTargets }) {
+    const plan = this._resolveDeliveryPlan(allNodes, targetNode, model);
+    if (plan.method === 'installed') {
+      return {
+        method: 'local_cached',
+        donorNodeName: '',
+        reason: plan.reason,
+        actualModelName: plan.donorModelName || model
+      };
+    }
+
+    const basePct = (targetIndex / Math.max(1, totalTargets)) * 100;
+    const acqWeightPct = (0.45 / Math.max(1, totalTargets)) * 100;
+
+    if (plan.method === 'lan_p2p') {
+      job.stage = `📡 Tự gửi qua LAN (${plan.donorNodeName} → ${targetNode.nodeName}): đang chuẩn bị...`;
+      job.currentTarget = {
+        nodeId: targetNode.nodeId,
+        nodeName: targetNode.nodeName,
+        model,
+        step: job.stage
+      };
+      job.updatedAt = new Date().toISOString();
+
+      try {
+        const txRes = await this.startTransferJob({
+          sourceNodeId: plan.donorNodeId,
+          targetNodeId: targetNode.nodeId,
+          model: plan.donorModelName || model,
+          targetModelName: model,
+          lockOnTarget: false,
+          autoBenchmark: false,
+          autoEnforceQuota: false,
+          trigger: 'auto-lan',
+          allowInternetTransfer: false
+        });
+
+        if (txRes.job && txRes._completionPromise) {
+          const txJob = txRes.job;
+          const poll = setInterval(() => {
+            const p = Math.max(0, Math.min(100, Number(txJob.percent) || 0));
+            const spd = Number(txJob.speedMBps) || 0;
+            job.stage = `📡 Tự gửi qua LAN (${plan.donorNodeName} → ${targetNode.nodeName}): ${p}%${spd > 0 ? ` • ${spd} MB/s` : ''}`;
+            job.currentTarget = {
+              nodeId: targetNode.nodeId,
+              nodeName: targetNode.nodeName,
+              model,
+              step: job.stage
+            };
+            const overall = Math.min(99, Math.round(basePct + (p / 100) * acqWeightPct));
+            job.percent = overall;
+            job.progressPercent = overall;
+            job.updatedAt = new Date().toISOString();
+          }, 300);
+          poll.unref?.();
+          try {
+            await txRes._completionPromise;
+          } finally {
+            clearInterval(poll);
+          }
+          if (txJob.status !== 'done') {
+            throw new Error(txJob.error || 'Chuyển model qua LAN thất bại');
+          }
+          // Record model on target in our in-memory batch snapshot so subsequent LAN nodes see it too
+          if (Array.isArray(targetNode.ollama?.models) && !this._findInstalledModelOnNode(targetNode, model)) {
+            targetNode.ollama.models.push({ name: model });
+          }
+          return {
+            method: 'lan_p2p',
+            donorNodeId: plan.donorNodeId,
+            donorNodeName: plan.donorNodeName,
+            reason: plan.reason,
+            actualModelName: model
+          };
+        }
+      } catch (lanErr) {
+        // LAN transfer failed unexpectedly — gracefully fall back to online pull!
+        job.stage = `⚠️ Lỗi gửi LAN (${lanErr.message}) → tự động chuyển sang tải online...`;
+        job.updatedAt = new Date().toISOString();
+      }
+    }
+
+    // Online pull path (either no LAN donor, Internet-only peer, or LAN fallback)
+    const wanHint = plan.internetPeers?.length
+      ? `🌐 Chỉ thấy nhau qua Internet (${plan.internetPeers[0].nodeName}) → tự tải online`
+      : `⬇️ Tự tải online`;
+    job.stage = `${wanHint} "${model}" trên ${targetNode.nodeName}...`;
+    job.currentTarget = {
+      nodeId: targetNode.nodeId,
+      nodeName: targetNode.nodeName,
+      model,
+      step: job.stage
+    };
+    job.updatedAt = new Date().toISOString();
+
+    await this._pullModelAndWait({
+      targetNode,
+      model,
+      onProgress: ({ percent, status }) => {
+        const p = Math.max(0, Math.min(100, Number(percent) || 0));
+        job.stage = `${wanHint} "${model}" trên ${targetNode.nodeName}: ${p}% (${status})`;
+        job.currentTarget = {
+          nodeId: targetNode.nodeId,
+          nodeName: targetNode.nodeName,
+          model,
+          step: job.stage
+        };
+        const overall = Math.min(99, Math.round(basePct + (p / 100) * acqWeightPct));
+        job.percent = overall;
+        job.progressPercent = overall;
+        job.updatedAt = new Date().toISOString();
+      }
+    });
+
+    if (Array.isArray(targetNode.ollama?.models) && !this._findInstalledModelOnNode(targetNode, model)) {
+      targetNode.ollama.models.push({ name: model });
+    }
+
+    return {
+      method: 'online_pull',
+      donorNodeName: '',
+      internetDonorsSkipped: plan.internetPeers || [],
+      reason: plan.reason,
+      actualModelName: model
+    };
+  }
+
+  // ---------------------------------------------------------
   // Multi-Node Benchmark Orchestrator
   // ---------------------------------------------------------
   async startBenchmarkJob({
@@ -2129,11 +2475,31 @@ export class ModelLabManager {
           });
 
           try {
+            // Auto-acquire model if missing on target: LAN P2P first (0 MB Internet), else Online Pull!
+            const delivery = await this._ensureModelReadyForBenchmark({
+              targetNode: node,
+              model: mName,
+              allNodes: nodes,
+              job,
+              targetIndex: i,
+              totalTargets: targets.length
+            });
+            const benchModelName = delivery.actualModelName || mName;
+
+            job.stage = `🧪 Đang benchmark "${benchModelName}" trên ${node.nodeName}...`;
+            job.currentTarget = {
+              nodeId: node.nodeId,
+              nodeName: node.nodeName,
+              model: benchModelName,
+              step: job.stage
+            };
+            job.updatedAt = new Date().toISOString();
+
             let record;
             if (node.isSelf) {
               record = await runLocalBenchmark({
                 ollamaUrl: cfg.ollamaUrl,
-                model: mName,
+                model: benchModelName,
                 profile: profKey,
                 nodeId: node.nodeId,
                 nodeName: node.nodeName,
@@ -2143,11 +2509,11 @@ export class ModelLabManager {
                   job.currentTarget = {
                     nodeId: node.nodeId,
                     nodeName: node.nodeName,
-                    model: mName,
+                    model: benchModelName,
                     step: `${st.label} (${st.stepIndex}/${st.totalSteps})`
                   };
                   job.stage = job.currentTarget.step;
-                  const subFrac = (st.stepIndex - 0.5) / Math.max(1, st.totalSteps);
+                  const subFrac = 0.45 + ((st.stepIndex - 0.5) / Math.max(1, st.totalSteps)) * 0.55;
                   const pct = Math.min(99, Math.round(((i + subFrac) / Math.max(1, targets.length)) * 100));
                   job.progressPercent = pct;
                   job.percent = pct;
@@ -2166,7 +2532,7 @@ export class ModelLabManager {
                   resolved.baseUrl,
                   this.peerAuthHeaders(resolved.peer),
                   '/api/peer-ai/model-lab/benchmark-local',
-                  { model: mName, profile: profKey },
+                  { model: benchModelName, profile: profKey },
                   720000
                 );
                 ok = longRes.ok;
@@ -2176,7 +2542,7 @@ export class ModelLabManager {
                 const res = await this.peerFetch(resolved, '/api/peer-ai/model-lab/benchmark-local', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ model: mName, profile: profKey }),
+                  body: JSON.stringify({ model: benchModelName, profile: profKey }),
                   signal: AbortSignal.timeout(660000)
                 });
                 ok = res.ok;
@@ -2190,11 +2556,11 @@ export class ModelLabManager {
                 ...data,
                 nodeId: node.nodeId,
                 nodeName: node.nodeName,
-                model: mName
+                model: benchModelName
               };
             }
 
-            const key = this._modelKey(node.nodeId, mName);
+            const key = this._modelKey(node.nodeId, benchModelName);
             this.state.benchmarks[key] = record;
             this.state.benchmarksHistory.unshift(record);
             if (this.state.benchmarksHistory.length > MAX_BENCHMARK_HISTORY) {
@@ -2205,7 +2571,9 @@ export class ModelLabManager {
             job.results.push({
               nodeId: node.nodeId,
               nodeName: node.nodeName,
-              model: mName,
+              model: benchModelName,
+              deliveryMethod: delivery.method,
+              deliverySource: delivery.donorNodeName || '',
               efficiencyScore: record.efficiencyScore,
               qualityScore: record.qualityScore,
               speedScore: record.speedScore,
@@ -2218,7 +2586,7 @@ export class ModelLabManager {
 
             this.matrix?.endFlow(flowId, {
               status: 'done',
-              model: mName,
+              model: benchModelName,
               detail: `Hạng ${record.grade} (${record.efficiencyScore}đ) • ${record.tokensPerSec} tok/s • ${record.vramFitLabel}`
             });
           } catch (err) {

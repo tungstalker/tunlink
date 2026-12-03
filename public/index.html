@@ -20,7 +20,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.2.2</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.2.3</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
       </div>
@@ -89,7 +89,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.2.2</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.2.3</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -489,7 +489,7 @@
                 <div class="mlab-hero-title">
                   <h2>🧪 Test Local AI Model • So sánh Hiệu quả Đa Máy &amp; Xoay Model</h2>
                   <p class="mlab-hero-sub">
-                    Đo tốc độ <code>tok/s</code>, độ trễ <code>TTFT</code>, VRAM &amp; chất lượng trả lời giữa các máy trong cụm; tự động giữ <strong>Top 3</strong> model hiệu quả nhất (bảo vệ tuyệt đối model đã <strong>🔒 Khóa</strong>), chia sẻ P2P LAN không cần tải lại và tự xoay model theo từng tình huống công việc.
+                    Đo tốc độ <code>tok/s</code>, độ trễ <code>TTFT</code>, VRAM &amp; chất lượng trả lời giữa các máy trong cụm; tự động giữ <strong>Top 3</strong> model hiệu quả nhất (bảo vệ tuyệt đối model đã <strong>🔒 Khóa</strong>), <strong>tự động gửi qua mạng LAN</strong> khi test/tải giữa các máy cùng LAN (tự tải online nếu chỉ thấy nhau qua Internet) và tự xoay model theo tình huống.
                   </p>
                 </div>
                 <div class="btn-group">
@@ -500,7 +500,7 @@
               <div class="mlab-subnav">
                 <button type="button" class="mlab-jump-pill" data-mlab-jump="mlab-nodes-section">🖥️ Máy &amp; Top 3 / Khóa</button>
                 <button type="button" class="mlab-jump-pill" data-mlab-jump="mlab-comparison-section">📊 So sánh Đa Máy</button>
-                <button type="button" class="mlab-jump-pill" data-mlab-jump="mlab-transfer-section">📡 Gửi Model P2P</button>
+                <button type="button" class="mlab-jump-pill" data-mlab-jump="mlab-transfer-section">📡 Tự gửi LAN</button>
                 <button type="button" class="mlab-jump-pill" data-mlab-jump="mlab-search-section">🔍 Tìm &amp; Tải Model</button>
                 <button type="button" class="mlab-jump-pill" data-mlab-jump="mlab-rotation-section">🔄 Xoay Model Thông minh</button>
               </div>
@@ -568,14 +568,16 @@
                   <h3>🚀 Khởi chạy Benchmark So sánh</h3>
                   <button type="button" id="mlab-btn-bench-select-all" class="btn btn-ghost btn-xs">☑️ Chọn tất cả máy Ollama</button>
                 </div>
-                <div class="small-text muted" style="margin-bottom:4px;">Chọn 1 hoặc nhiều máy Ollama đang Online:</div>
+                <div class="small-text muted" style="margin-bottom:6px;">
+                  Chọn 1 hoặc nhiều máy bất kỳ (kể cả máy chưa có model): nếu máy khác trong cùng mạng LAN đã có sẵn model, TunLink sẽ <strong>tự động gửi qua LAN</strong> rồi chạy Test; nếu chỉ thấy nhau qua Internet thì <strong>tự tải online</strong>.
+                </div>
                 <div id="mlab-bench-nodes" class="mlab-node-check-grid">
                   <span class="muted small-text">Đang tải danh sách máy...</span>
                 </div>
 
                 <div class="form-row mt-12">
                   <label>
-                    <span>Chọn Model đã cài</span>
+                    <span>Chọn Model đã cài (trên bất kỳ máy nào trong cụm)</span>
                     <select id="mlab-bench-model-select">
                       <option value="">-- Tự chọn hoặc nhập tên model --</option>
                     </select>
@@ -593,6 +595,8 @@
                     </select>
                   </label>
                 </div>
+
+                <div id="mlab-bench-delivery-preview" class="mlab-delivery-preview hidden"></div>
 
                 <div class="form-footer mt-12">
                   <label class="checkbox-inline">
@@ -629,50 +633,68 @@
               </div>
             </section>
 
-            <!-- 4. P2P LAN/Mesh Model Transfer -->
+            <!-- 4. Automatic LAN P2P Model Delivery & Internet Online Fallback -->
             <section id="mlab-transfer-section" class="card mlab-transfer-card">
               <div class="card-head">
-                <h2>📡 Gửi Model giữa các Máy (P2P LAN/Mesh — Không cần tải lại từ mạng!)</h2>
-                <span class="pill pill-ok">⚡ Tự bỏ qua blob trùng (Dedup)</span>
+                <h2>📡 Tự động Gửi Model qua Mạng LAN (Auto LAN Delivery)</h2>
+                <span class="pill pill-ok">⚡ Tự động LAN • Dedup 0 MB Internet</span>
               </div>
-              <p class="muted small-text">
-                Truyền trực tiếp file manifest &amp; blobs Ollama từ máy nguồn sang máy đích qua mạng nội bộ / TunLink Mesh. Tiết kiệm băng thông Internet và test ngay trên máy đích!
-              </p>
 
-              <form id="mlab-transfer-form">
-                <div class="mlab-tx-arrow-row">
-                  <label>
-                    <span>1️⃣ Máy nguồn (đang có model)</span>
-                    <select id="mlab-tx-source"></select>
-                  </label>
-                  <label>
-                    <span>2️⃣ Model cần gửi</span>
-                    <select id="mlab-tx-model"></select>
-                  </label>
-                  <label>
-                    <span>3️⃣ Máy đích (nhận model)</span>
-                    <select id="mlab-tx-target"></select>
-                  </label>
+              <div class="mlab-auto-banner">
+                <div class="mlab-auto-banner-title">🤖 Chính sách phân phối Model hoàn toàn tự động khi bạn chạy Test hoặc Tải Model:</div>
+                <div class="mlab-auto-banner-grid">
+                  <div class="mlab-auto-rule is-lan">
+                    <strong>🏠 Cùng mạng LAN</strong>
+                    <span>Tự động gửi P2P trực tiếp giữa các máy (<strong>0 MB Internet</strong>, tự bỏ qua blob trùng).</span>
+                  </div>
+                  <div class="mlab-auto-rule is-wan">
+                    <strong>🌐 Chỉ thấy nhau qua Internet (Domain / Tunnel / Tailscale)</strong>
+                    <span>Tự động tải online trực tiếp từ máy chủ Ollama để không tốn băng thông upload/download 2 chiều.</span>
+                  </div>
                 </div>
+              </div>
 
-                <div class="mlab-tx-options">
-                  <label class="checkbox-inline">
-                    <input type="checkbox" id="mlab-tx-auto-bench" checked />
-                    <span>🧪 Tự động chạy Benchmark trên máy đích sau khi gửi xong</span>
-                  </label>
-                  <label class="checkbox-inline">
-                    <input type="checkbox" id="mlab-tx-lock-target" />
-                    <span>🔒 Khóa model trên máy đích (không cho AI xóa)</span>
-                  </label>
-                </div>
+              <div id="mlab-lan-topology" class="mlab-lan-topology mt-10">
+                <div class="mlab-empty">⏳ Đang quét kết nối mạng LAN / Internet giữa các máy...</div>
+              </div>
 
-                <div class="form-footer mt-12">
-                  <span class="muted small-text" style="margin:0;">Mặc định model gửi sang để test sẽ ở trạng thái 🔓 Mở khóa để AI tự so sánh &amp; lọc Top 3.</span>
-                  <button type="submit" id="mlab-btn-start-transfer" class="btn btn-accent">📡 Gửi Model sang máy đích (Không cần tải lại)</button>
-                </div>
-              </form>
+              <div id="mlab-transfer-jobs" class="mlab-transfer-jobs mlab-tx-jobs mt-12"></div>
 
-              <div id="mlab-transfer-jobs" class="mlab-tx-jobs"></div>
+              <details class="mlab-manual-tx-details mt-12">
+                <summary class="muted clickable small-text">⚙️ Gửi thủ công qua LAN (tùy chọn nâng cao — hệ thống đã tự gửi khi Test/Tải)</summary>
+                <form id="mlab-transfer-form" class="mt-12">
+                  <div class="mlab-tx-arrow-row">
+                    <label>
+                      <span>1️⃣ Máy nguồn (đang có model)</span>
+                      <select id="mlab-tx-source"></select>
+                    </label>
+                    <label>
+                      <span>2️⃣ Model cần gửi</span>
+                      <select id="mlab-tx-model"></select>
+                    </label>
+                    <label>
+                      <span>3️⃣ Máy đích (nhận model)</span>
+                      <select id="mlab-tx-target"></select>
+                    </label>
+                  </div>
+
+                  <div class="mlab-tx-options">
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="mlab-tx-auto-bench" checked />
+                      <span>🧪 Tự động chạy Benchmark trên máy đích sau khi gửi xong</span>
+                    </label>
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="mlab-tx-lock-target" />
+                      <span>🔒 Khóa model trên máy đích (không cho AI xóa)</span>
+                    </label>
+                  </div>
+
+                  <div class="form-footer mt-12">
+                    <span class="muted small-text" style="margin:0;">Nếu 2 máy chỉ thấy nhau qua Internet, hệ thống sẽ tự chuyển sang tải online trực tiếp trên máy đích.</span>
+                    <button type="submit" id="mlab-btn-start-transfer" class="btn btn-accent">📡 Gửi Model sang máy đích</button>
+                  </div>
+                </form>
+              </details>
             </section>
 
             <!-- 5. Search & Pull Model (Auto-Lock Protected) -->
@@ -706,7 +728,7 @@
               <form id="mlab-custom-pull-form" class="mlab-custom-pull-box">
                 <div class="form-row">
                   <label style="grid-column: span 2;">
-                    <span>⬇️ Tải trực tiếp tên Model Ollama hoặc HuggingFace GGUF về máy đã chọn ở trên</span>
+                    <span>⬇️ Tải trực tiếp tên Model Ollama hoặc HuggingFace GGUF về máy đã chọn (tự gửi qua LAN nếu máy nội bộ đã có)</span>
                     <input id="mlab-custom-model-input" type="text" placeholder="VD: qwen3:8b, qwen2.5-coder:7b, deepseek-r1:8b, hf.co/user/model-GGUF" />
                   </label>
                   <button type="submit" id="mlab-btn-custom-pull" class="btn btn-accent">⬇️ Tải &amp; Khóa</button>
