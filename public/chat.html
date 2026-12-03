@@ -48,19 +48,12 @@
         </a>
       </div>
 
-      <!-- Antigravity-Style Projects Workspace Switcher -->
-      <div class="menu-group projects-menu-group">
-        <div class="menu-group-head-row">
-          <div class="menu-group-label">📁 Dự án (Projects)</div>
-          <button type="button" id="btn-open-project-modal" class="btn btn-xs btn-primary proj-add-mini" title="Chọn máy tính & thư mục (kể cả USB / SSD gắn rời) để tạo Project mới">➕ Tạo</button>
-        </div>
-        <div id="sidebar-projects-list" class="sidebar-projects-list">
-          <div class="hdr-sub" style="padding:4px;">Đang tải danh sách dự án...</div>
-        </div>
-      </div>
-
       <div class="menu-group">
         <div class="menu-group-label">Không gian làm việc</div>
+        <button type="button" id="btn-menu-ws-panel" class="menu-item menu-item-accent active-item">
+          <span class="mi-ic">📁</span>
+          <span class="mi-txt">Bảng Dự án &amp; Hội thoại: Mở</span>
+        </button>
         <button type="button" id="btn-menu-right-dock" class="menu-item menu-item-accent active-item">
           <span class="mi-ic">🧩</span>
           <span class="mi-txt">Cột Module phải: Đang mở</span>
@@ -129,18 +122,34 @@
       </div>
     </aside>
 
+    <!-- Antigravity-Style Projects (H1) & Conversations (H2) Panel — Right Next to Left Menu -->
+    <aside id="chat-workspace-aside" class="chat-workspace-aside" aria-label="Danh sách Dự án và Hội thoại">
+      <div class="ws-aside-head">
+        <strong>📁 Dự án &amp; Hội thoại</strong>
+        <div class="menu-head-btns">
+          <button type="button" id="btn-open-project-modal" class="btn btn-xs btn-primary proj-add-mini" title="Chọn máy tính & thư mục (kể cả USB / SSD gắn rời) để tạo Project mới">➕ Dự án</button>
+          <button type="button" id="btn-collapse-ws" class="btn btn-xs btn-ghost" title="Thu gọn bảng Dự án & Hội thoại">◀</button>
+        </div>
+      </div>
+      <div id="workspace-tree-list" class="workspace-tree-list">
+        <div class="dock-empty">Đang tải danh sách dự án &amp; hội thoại...</div>
+      </div>
+    </aside>
+
     <!-- Primary Center Fullscreen Chat Column -->
     <div class="chat-main">
       <header class="chat-header">
         <div class="hdr-left">
-          <button type="button" id="btn-open-menu" class="btn btn-xs btn-accent" title="Ẩn / Hiện bảng Menu bên trái">☰ Menu</button>
+          <button type="button" id="btn-open-menu" class="btn btn-xs btn-ghost" title="Ẩn / Hiện bảng Menu điều khiển bên trái">☰ Menu</button>
+          <button type="button" id="btn-toggle-ws-panel" class="btn btn-xs btn-accent" title="Ẩn / Hiện cột Dự án & Hội thoại">📁 Dự án</button>
           <div class="dot"></div>
           <div class="hdr-title-wrap">
-            <div class="hdr-title">TunLink AI Swarm</div>
+            <div class="hdr-title" id="hdr-conv-title">TunLink AI Swarm</div>
             <div id="hdr-sub" class="hdr-sub">Đang tải danh sách máy AI...</div>
           </div>
         </div>
         <div class="hdr-right">
+          <button type="button" id="btn-hdr-new-conv" class="btn btn-xs btn-primary" title="Tạo hội thoại mới tinh trong dự án hiện tại để AI không phải đọc lại lịch sử dài">＋ Hội thoại mới</button>
           <button type="button" id="active-workspace-pill" class="ctx-badge ws-hdr-pill" title="Bấm để mở hoặc tạo Project mới trên máy tính / USB / SSD gắn rời">🖥️ Theo máy (Chưa chọn dự án)</button>
           <span id="ctx-badge" class="ctx-badge" title="Bấm để mở cài đặt số lượng ngữ cảnh">📏 Ngữ cảnh: Tự động</span>
           <span id="dt-header-badge" class="ctx-badge dt-hdr-pill" title="Trạng thái bộ lập lịch Daily Task">📅 Daily: 0 bật</span>
@@ -322,7 +331,7 @@
       <div class="dock-toolbar">
         <div class="dock-toolbar-title">
           <strong>🧩 Module tùy chọn</strong>
-          <span class="hdr-sub">Kéo ⠿ để sắp xếp</span>
+          <span id="dock-scope-subtitle" class="dock-scope-tag">🖥️ Chế độ theo Máy</span>
         </div>
         <div class="dock-toolbar-actions">
           <button type="button" id="btn-open-chat-mod-picker" class="btn btn-xs btn-primary" title="Thêm hoặc gỡ module hiển thị ở cột phải">➕ Module</button>
@@ -368,9 +377,8 @@
             <!-- Tab 1: Task List -->
             <div id="dt-pane-tasks" class="dt-pane">
               <div class="dt-filter-row" id="dt-scope-filter">
-                <button type="button" class="dt-filter-btn active" data-dt-filter="all">Tất cả</button>
-                <button type="button" class="dt-filter-btn" data-dt-filter="current_project">📁 Dự án đang mở</button>
-                <button type="button" class="dt-filter-btn" data-dt-filter="machines">🖥️ Theo máy</button>
+                <button type="button" class="dt-filter-btn active" data-dt-filter="scoped" id="btn-dt-filter-scoped">🎯 Theo không gian này</button>
+                <button type="button" class="dt-filter-btn" data-dt-filter="all">🌐 Tất cả</button>
               </div>
               <div id="dt-task-list" class="dt-list">
                 <div class="dock-empty">Đang tải danh sách Daily Task...</div>
