@@ -15,7 +15,10 @@ process.env.TUNLINK_DATA_DIR = tempDataDir;
 const {
   MODEL_LAB_STATE_PATH,
   ModelLabManager,
-  runLocalBenchmark
+  runLocalBenchmark,
+  isStrictLocalLanUrl,
+  getNodeNetworkInfo,
+  evaluateTransferRoute
 } = await import('../src/model-lab.mjs');
 const {
   streamBenchmarkOllamaChat,
@@ -885,5 +888,444 @@ describe('Model Lab Comprehensive Test Suite', () => {
       () => lab.deleteModelOnNode({ nodeId: 'norm-node', model: 'moondream:latest' }),
       (err) => err.statusCode === 409 && err.code === 'MODEL_LOCKED'
     );
+  });
+
+  it('8. Strict Local LAN vs Internet Route Detection (Excludes Tailscale & Remote Tunnels)', () => {
+    assert.equal(isStrictLocalLanUrl('http://192.168.1.50:48788'), true);
+    assert.equal(isStrictLocalLanUrl('http://10.0.0.15:48788'), true);
+    assert.equal(isStrictLocalLanUrl('http://172.16.4.2:48788'), true);
+    assert.equal(isStrictLocalLanUrl('http://127.0.0.1:48788'), true);
+    assert.equal(isStrictLocalLanUrl('http://100.88.12.34:48788'), false, 'Tailscale CGNAT must not count as local LAN');
+    assert.equal(isStrictLocalLanUrl('https://tunlink.example.com'), false);
+
+    const selfN = { nodeId: 'self', nodeName: 'Self-PC', isSelf: true, online: true };
+    const lanN = { nodeId: 'lan1', nodeName: 'LAN-PC', isSelf: false, online: true, routeType: 'lan', activeUrl: 'http://192.168.1.25:48788' };
+    const tsN = { nodeId: 'ts1', nodeName: 'TS-PC', isSelf: false, online: true, routeType: 'tailscale', activeUrl: 'http://100.88.12.34:48788' };
+    const wanN = { nodeId: 'wan1', nodeName: 'WAN-PC', isSelf: false, online: true, routeType: 'remote', activeUrl: 'https://remote.example.com' };
+    const wsN = { nodeId: 'ws1', nodeName: 'WS-PC', isSelf: false, online: true, routeType: 'agent-ws', activeUrl: 'agent-ws://ws1' };
+
+    assert.equal(getNodeNetworkInfo(selfN).isLan, true);
+    assert.equal(getNodeNetworkInfo(lanN).isLan, true);
+    assert.equal(getNodeNetworkInfo(tsN).isLan, false);
+    assert.equal(getNodeNetworkInfo(wanN).isLan, false);
+    assert.equal(getNodeNetworkInfo(wsN).isLan, false);
+
+    assert.equal(evaluateTransferRoute(selfN, lanN).isLan, true);
+    assert.equal(evaluateTransferRoute(lanN, lanN).isLan, true);
+    assert.equal(evaluateTransferRoute(selfN, tsN).isLan, false);
+    assert.equal(evaluateTransferRoute(selfN, wanN).isLan, false);
+    assert.equal(evaluateTransferRoute(selfN, wsN).isLan, false);
+    assert.equal(evaluateTransferRoute(lanN, wanN).isLan, false);
+  });
+
+  it('9. Auto LAN P2P Delivery on Benchmark (Missing on Target -> Auto LAN Transfer -> Benchmark, 0 Online Pulls)', async () => {
+    const blobDir = makeTempDir('tunlink-autolan-');
+    const buf = crypto.randomBytes(64 * 1024);
+    const hex = crypto.createHash('sha256').update(buf).digest('hex');
+    const digest = `sha256:${hex}`;
+    const blobPath = path.join(blobDir, `sha256-${hex}`);
+    fs.writeFileSync(blobPath, buf);
+
+    let onlinePullCalls = 0;
+    let uploadedBlobsCount = 0;
+    let createdModels = [];
+    const installedOnTarget = [];
+
+    const targetOllamaSrv = await startHttpServer(async (req, res) => {
+      const urlPath = new URL(req.url, 'http://127.0.0.1').pathname;
+      if (req.method === 'POST' && urlPath === '/api/pull') {
+        onlinePullCalls += 1;
+        res.writeHead(500).end('Should NOT pull online when LAN donor exists!');
+        return;
+      }
+      if (req.method === 'HEAD' && urlPath.startsWith('/api/blobs/')) {
+        res.writeHead(404).end();
+        return;
+      }
+      if (req.method === 'POST' && urlPath.startsWith('/api/blobs/')) {
+        await readRawBody(req);
+        uploadedBlobsCount += 1;
+        res.writeHead(201).end();
+        return;
+      }
+      if (req.method === 'POST' && urlPath === '/api/create') {
+        const body = await readJsonBody(req);
+        createdModels.push(body.model);
+        installedOnTarget.push({ name: body.model, size: 2e9, details: { parameter_size: '3B', quantization_level: 'Q4_K_M' } });
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+        res.end('{"status":"success"}\n');
+        return;
+      }
+      if (req.method === 'GET' && urlPath === '/api/tags') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ models: installedOnTarget }));
+        return;
+      }
+      if (req.method === 'GET' && urlPath === '/api/ps') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ models: installedOnTarget.map((m) => ({ name: m.name, size: 2e9, size_vram: 2e9, context_length: 8192 })) }));
+        return;
+      }
+      if (req.method === 'POST' && urlPath === '/api/show') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ details: { family: 'qwen2', parameter_size: '3B', quantization_level: 'Q4_K_M' }, capabilities: ['completion'] }));
+        return;
+      }
+      if (req.method === 'POST' && urlPath === '/api/chat') {
+        const body = await readJsonBody(req);
+        const promptText = (body.messages || []).map((m) => m.content).join('\n');
+        const reply = /isPrime/i.test(promptText)
+          ? '```js\nfunction isPrime(n) { if (n <= 1) return false; if (n === 2) return true; if (n % 2 === 0) return false; for (let i = 3; i * i <= n; i += 2) { if (n % i === 0) return false; } return true; }\n```'
+          : /totalVram/i.test(promptText)
+          ? '{"totalVram":24,"fitsOnGpu12":true,"remainingAfterA":6.5}'
+          : '- Bảo mật dữ liệu riêng tư cục bộ\n- Tốc độ phản hồi nhanh không phụ thuộc mạng\n- Hoạt động offline ổn định';
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+        res.write(JSON.stringify({ model: body.model, message: { role: 'assistant', content: reply }, done: false }) + '\n');
+        res.end(JSON.stringify({
+          model: body.model,
+          message: { role: 'assistant', content: '' },
+          done: true,
+          load_duration: 2e8,
+          prompt_eval_count: 30,
+          prompt_eval_duration: 1e8,
+          eval_count: 50,
+          eval_duration: 8e8,
+          total_duration: 1.1e9
+        }) + '\n');
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    const lanDonorSrv = await startHttpServer(async (req, res) => {
+      const parsed = new URL(req.url, 'http://127.0.0.1');
+      if (req.method === 'GET' && parsed.pathname === '/api/peer-ai/model-lab/inspect-model') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          model: 'qwen2.5:3b',
+          blobs: [{ digest, fileName: 'model.gguf', mediaType: 'application/vnd.ollama.image.model', size: buf.length }],
+          totalBytes: buf.length,
+          template: '{{ .Prompt }}',
+          parameters: {}
+        }));
+        return;
+      }
+      if (req.method === 'GET' && parsed.pathname === '/api/peer-ai/model-lab/export-blob') {
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(buf.length) });
+        fs.createReadStream(blobPath).pipe(res);
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    try {
+      const mock = makeMockDeps({
+        selfId: 'self-target',
+        selfName: 'Self-Target',
+        ollamaUrl: targetOllamaSrv.baseUrl,
+        nodes: [
+          {
+            nodeId: 'self-target',
+            nodeName: 'Self-Target',
+            isSelf: true,
+            online: true,
+            routeType: 'self',
+            platform: 'win32',
+            deviceType: 'desktop',
+            gpu: { name: 'RTX 3080', vramGb: 12 },
+            ram: { totalGb: 32 },
+            ollama: { available: true, models: [] }
+          },
+          {
+            nodeId: 'lan-donor',
+            nodeName: 'LAN-Donor',
+            isSelf: false,
+            online: true,
+            routeType: 'lan',
+            activeUrl: lanDonorSrv.baseUrl,
+            platform: 'linux',
+            deviceType: 'desktop',
+            gpu: { name: 'GTX 1050', vramGb: 4 },
+            ram: { totalGb: 16 },
+            ollama: { available: true, models: [{ name: 'qwen2.5:3b', sizeGb: 2.0 }] }
+          }
+        ],
+        peerUrls: { 'lan-donor': lanDonorSrv.baseUrl }
+      });
+
+      const lab = new ModelLabManager(mock.deps);
+      const { ok, job } = await lab.startBenchmarkJob({
+        targets: [{ nodeId: 'self-target', model: 'qwen2.5:3b' }],
+        profile: 'quick'
+      });
+      assert.equal(ok, true);
+
+      const deadline = Date.now() + 15000;
+      while (job.status !== 'done' && job.status !== 'error' && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+
+      assert.equal(job.status, 'done', `benchmark failed: ${JSON.stringify(job.errors)}`);
+      assert.equal(onlinePullCalls, 0, 'Must NOT download online when a LAN donor has the model');
+      assert.equal(uploadedBlobsCount, 1, 'Must transfer blob automatically over LAN');
+      assert.deepEqual(createdModels, ['qwen2.5:3b']);
+      assert.equal(job.results.length, 1);
+      assert.equal(job.results[0].deliveryMethod, 'lan_p2p');
+      assert.equal(job.results[0].deliverySource, 'LAN-Donor');
+      assert.ok(job.results[0].efficiencyScore > 0);
+    } finally {
+      await Promise.all([targetOllamaSrv.close(), lanDonorSrv.close()]);
+    }
+  });
+
+  it('10. Internet-Only Peer -> Auto Online Pull Fallback (DeliveryPlan + Pull + Transfer Guard + Benchmark)', async () => {
+    let onlinePullCalls = 0;
+    const installedOnTarget = [];
+
+    const targetOllamaSrv = await startHttpServer(async (req, res) => {
+      const urlPath = new URL(req.url, 'http://127.0.0.1').pathname;
+      if (req.method === 'POST' && urlPath === '/api/pull') {
+        const body = await readJsonBody(req);
+        onlinePullCalls += 1;
+        if (!installedOnTarget.some((m) => m.name === body.name)) {
+          installedOnTarget.push({ name: body.name, size: 2e9, details: { parameter_size: '3B', quantization_level: 'Q4_K_M' } });
+        }
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+        res.write('{"status":"downloading","completed":100,"total":100}\n');
+        res.end('{"status":"success"}\n');
+        return;
+      }
+      if (req.method === 'GET' && urlPath === '/api/tags') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ models: installedOnTarget }));
+        return;
+      }
+      if (req.method === 'GET' && urlPath === '/api/ps') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ models: installedOnTarget.map((m) => ({ name: m.name, size: 2e9, size_vram: 2e9, context_length: 8192 })) }));
+        return;
+      }
+      if (req.method === 'POST' && urlPath === '/api/show') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ details: { family: 'qwen2', parameter_size: '3B' }, capabilities: ['completion'] }));
+        return;
+      }
+      if (req.method === 'POST' && urlPath === '/api/chat') {
+        const body = await readJsonBody(req);
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+        res.write(JSON.stringify({ model: body.model, message: { role: 'assistant', content: '{"totalVram":24,"fitsOnGpu12":true,"remainingAfterA":6.5}' }, done: false }) + '\n');
+        res.end(JSON.stringify({
+          model: body.model,
+          message: { role: 'assistant', content: '' },
+          done: true,
+          load_duration: 1e8,
+          prompt_eval_count: 20,
+          prompt_eval_duration: 1e8,
+          eval_count: 40,
+          eval_duration: 6e8,
+          total_duration: 8e8
+        }) + '\n');
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    try {
+      const mock = makeMockDeps({
+        selfId: 'self-target',
+        selfName: 'Self-Target',
+        ollamaUrl: targetOllamaSrv.baseUrl,
+        nodes: [
+          {
+            nodeId: 'self-target',
+            nodeName: 'Self-Target',
+            isSelf: true,
+            online: true,
+            routeType: 'self',
+            platform: 'win32',
+            deviceType: 'desktop',
+            gpu: { name: 'RTX 3080', vramGb: 12 },
+            ram: { totalGb: 32 },
+            ollama: { available: true, models: [] }
+          },
+          {
+            nodeId: 'wan-peer',
+            nodeName: 'Cloud-PC',
+            isSelf: false,
+            online: true,
+            routeType: 'remote',
+            activeUrl: 'https://cloud-pc.example.com',
+            platform: 'linux',
+            deviceType: 'desktop',
+            gpu: { name: 'RTX 4090', vramGb: 24 },
+            ram: { totalGb: 64 },
+            ollama: { available: true, models: [{ name: 'qwen2.5:3b', sizeGb: 2.0 }] }
+          },
+          {
+            nodeId: 'ts-peer',
+            nodeName: 'Tailscale-PC',
+            isSelf: false,
+            online: true,
+            routeType: 'tailscale',
+            activeUrl: 'http://100.77.88.99:48788',
+            platform: 'linux',
+            deviceType: 'desktop',
+            gpu: { name: 'RTX 3060', vramGb: 12 },
+            ram: { totalGb: 32 },
+            ollama: { available: true, models: [{ name: 'qwen2.5:3b', sizeGb: 2.0 }] }
+          }
+        ],
+        peerUrls: {
+          'wan-peer': 'https://cloud-pc.example.com',
+          'ts-peer': 'http://100.77.88.99:48788'
+        }
+      });
+
+      const lab = new ModelLabManager(mock.deps);
+
+      // 1. Delivery plan must choose online_pull and report both internetPeers
+      const dp = await lab.getDeliveryPlan({ nodeId: 'self-target', model: 'qwen2.5:3b' });
+      assert.equal(dp.ok, true);
+      assert.equal(dp.plans[0].method, 'online_pull');
+      assert.equal(dp.plans[0].lanDonors.length, 0);
+      assert.equal(dp.plans[0].internetPeers.length, 2);
+
+      // 2. Direct transfer across Internet automatically switches to online pull (no WAN P2P!)
+      const txGuard = await lab.startTransferJob({
+        sourceNodeId: 'wan-peer',
+        targetNodeId: 'self-target',
+        model: 'qwen2.5:3b',
+        lockOnTarget: false
+      });
+      assert.equal(txGuard.ok, true);
+      assert.equal(txGuard.fallbackToOnline, true);
+      assert.equal(txGuard.deliveryMethod, 'online_pull');
+
+      // 3. Benchmark on target when only Internet peers have the model -> auto online pull -> benchmark!
+      const { ok, job } = await lab.startBenchmarkJob({
+        targets: [{ nodeId: 'self-target', model: 'qwen2.5:3b' }],
+        profile: 'quick'
+      });
+      assert.equal(ok, true);
+      const deadline = Date.now() + 15000;
+      while (job.status !== 'done' && job.status !== 'error' && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      assert.equal(job.status, 'done', `benchmark failed: ${JSON.stringify(job.errors)}`);
+      assert.ok(onlinePullCalls >= 1, 'Must pull online when peers are Internet-only');
+      assert.equal(job.results[0].deliveryMethod, 'online_pull');
+    } finally {
+      await targetOllamaSrv.close();
+    }
+  });
+
+  it('11. pullModelOnDemand Auto-Redirects to LAN P2P (0 Online Pulls) & Preserves Auto-Lock', async () => {
+    const blobDir = makeTempDir('tunlink-pull-lan-');
+    const buf = crypto.randomBytes(32 * 1024);
+    const hex = crypto.createHash('sha256').update(buf).digest('hex');
+    const digest = `sha256:${hex}`;
+    const blobPath = path.join(blobDir, `sha256-${hex}`);
+    fs.writeFileSync(blobPath, buf);
+
+    let onlinePullCalls = 0;
+    const targetOllamaSrv = await startHttpServer(async (req, res) => {
+      const urlPath = new URL(req.url, 'http://127.0.0.1').pathname;
+      if (req.method === 'POST' && urlPath === '/api/pull') {
+        onlinePullCalls += 1;
+        res.writeHead(500).end('Should NOT call /api/pull when LAN donor exists');
+        return;
+      }
+      if (req.method === 'HEAD' && urlPath.startsWith('/api/blobs/')) {
+        res.writeHead(404).end();
+        return;
+      }
+      if (req.method === 'POST' && urlPath.startsWith('/api/blobs/')) {
+        await readRawBody(req);
+        res.writeHead(201).end();
+        return;
+      }
+      if (req.method === 'POST' && urlPath === '/api/create') {
+        await readJsonBody(req);
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+        res.end('{"status":"success"}\n');
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    const lanDonorSrv = await startHttpServer(async (req, res) => {
+      const parsed = new URL(req.url, 'http://127.0.0.1');
+      if (req.method === 'GET' && parsed.pathname === '/api/peer-ai/model-lab/inspect-model') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          model: 'qwen3:4b',
+          blobs: [{ digest, fileName: 'model.gguf', mediaType: 'application/vnd.ollama.image.model', size: buf.length }],
+          totalBytes: buf.length
+        }));
+        return;
+      }
+      if (req.method === 'GET' && parsed.pathname === '/api/peer-ai/model-lab/export-blob') {
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(buf.length) });
+        fs.createReadStream(blobPath).pipe(res);
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    try {
+      const mock = makeMockDeps({
+        selfId: 'self-dst',
+        selfName: 'Self-Dst',
+        ollamaUrl: targetOllamaSrv.baseUrl,
+        nodes: [
+          {
+            nodeId: 'self-dst',
+            nodeName: 'Self-Dst',
+            isSelf: true,
+            online: true,
+            routeType: 'self',
+            platform: 'win32',
+            deviceType: 'desktop',
+            ollama: { available: true, models: [] }
+          },
+          {
+            nodeId: 'lan-donor',
+            nodeName: 'Ubuntu-LAN',
+            isSelf: false,
+            online: true,
+            routeType: 'lan',
+            activeUrl: lanDonorSrv.baseUrl,
+            platform: 'linux',
+            deviceType: 'desktop',
+            ollama: { available: true, models: [{ name: 'qwen3:4b', sizeGb: 2.6 }] }
+          }
+        ],
+        peerUrls: { 'lan-donor': lanDonorSrv.baseUrl }
+      });
+
+      const lab = new ModelLabManager(mock.deps);
+      const pullRes = await lab.pullModelOnDemand({
+        targetNodeId: 'self-dst',
+        model: 'qwen3:4b',
+        lockOnDownload: true
+      });
+      assert.equal(pullRes.ok, true);
+      assert.equal(pullRes.deliveryMethod, 'lan_p2p');
+      assert.equal(pullRes.sourceNodeId, 'lan-donor');
+      assert.equal(pullRes.locked, true);
+      assert.ok(pullRes.transfer);
+
+      const deadline = Date.now() + 10000;
+      while (pullRes.transfer.status !== 'done' && pullRes.transfer.status !== 'error' && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      assert.equal(pullRes.transfer.status, 'done', `LAN transfer failed: ${pullRes.transfer.error}`);
+      assert.equal(onlinePullCalls, 0, 'Online /api/pull must NEVER be called when LAN donor exists');
+      assert.equal(lab.getModelMeta('self-dst', 'qwen3:4b')?.locked, true, 'Requested download must remain locked');
+    } finally {
+      await Promise.all([targetOllamaSrv.close(), lanDonorSrv.close()]);
+    }
   });
 });
