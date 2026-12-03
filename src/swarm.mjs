@@ -151,7 +151,7 @@ export async function verifyHostProject(config, projectId, verifyCommand = '') {
 }
 
 export class SwarmOrchestrator {
-  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null }) {
+  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null }) {
     this.getConfig = getConfig;
     this.getLinkedNodes = getLinkedNodes;
     this.resolveTarget = resolveTarget;
@@ -162,6 +162,7 @@ export class SwarmOrchestrator {
     this.cloudHub = cloudHub;
     this.ecosystem = ecosystem;
     this.modelLab = modelLab;
+    this.modelCatalog = modelCatalog;
     this.onJobFinished = onJobFinished;
     this.callMeshExternalApi = callMeshExternalApi;
     this.matrix = matrix;
@@ -1126,11 +1127,15 @@ export class SwarmOrchestrator {
       .slice(-Math.min(10, historyWindow))
       .map((m) => `${m.role === 'user' ? 'User' : 'AI'} (${m.sender}): ${String(m.text || '').replace(/\s+/g, ' ').slice(0, 320)}`);
 
+    const catalogHint = this.modelCatalog && typeof this.modelCatalog.getPromptSummaryForAgents === 'function'
+      ? this.modelCatalog.getPromptSummaryForAgents(18)
+      : '';
     const plannerUser = [
       `Yêu cầu của người dùng:\n${job.instruction}`,
       recentTurns.length > 0 ? `\nNgữ cảnh hội thoại gần nhất (${recentTurns.length} tin):\n${recentTurns.join('\n')}` : '',
       `\nChiến lược gợi ý tự động: ${job.routingReason || 'Tự động chọn'} (worker gợi ý: ${job.recommendedWorkerEngine || 'local-ai'})`,
       `\nDanh sách máy tính & điện thoại Android đang online:\n${rosterSummary}`,
+      catalogHint ? `\n${catalogHint}` : '',
       ecoLines.length > 0 ? `\nPhần mềm AI & Agents liên kết sẵn:\n${ecoLines.join('\n')}` : '',
       cloudHint ? `\n${cloudHint}` : '',
       job.projectName

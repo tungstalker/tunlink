@@ -62,6 +62,7 @@ import { ChatBridgeManager } from './chat-bridge.mjs';
 import { runComputerControlSequence } from './autonomous-router.mjs';
 import { SelfEvolveManager } from './self-evolve.mjs';
 import { DailyTaskManager } from './daily-tasks.mjs';
+import { ModelCatalogManager } from './model-catalog.mjs';
 import { MeshWatchdog } from './watchdog.mjs';
 import { ActivityMatrix } from './activity-matrix.mjs';
 import { WorkLogManager, WORKLOG_PATH, getFileSizeSafe } from './worklog.mjs';
@@ -124,7 +125,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.5.18';
+let APP_VERSION = '5.5.19';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -508,6 +509,15 @@ const modelLab = new ModelLabManager({
   worklog
 });
 
+const modelCatalog = new ModelCatalogManager({
+  getConfig: () => config,
+  getLinkedNodes: () => getLinkedNodes(),
+  aiPool,
+  peerFetch,
+  worklog
+});
+aiPool.setModelCatalog(modelCatalog);
+
 const swarm = new SwarmOrchestrator({
   getConfig: () => config,
   getLinkedNodes: () => getLinkedNodes(),
@@ -519,6 +529,7 @@ const swarm = new SwarmOrchestrator({
   cloudHub,
   ecosystem,
   modelLab,
+  modelCatalog,
   onJobFinished: (job) => {
     dailyTasks?.onSwarmJobFinished(job);
     chatBridge?.mirrorWebReply({
@@ -537,6 +548,7 @@ dailyTasks = new DailyTaskManager({
   swarm,
   matrix,
   aiPool,
+  modelCatalog,
   selfEvolve: () => selfEvolve,
   worklog
 });

@@ -211,9 +211,48 @@ function classifyBusMessage(msg) {
   return null;
 }
 
+function createModelCatalogDailyTask() {
+  const now = new Date().toISOString();
+  return {
+    id: 'dt-daily-model-catalog',
+    title: '🔄 Cập nhật danh sách Model AI sống hàng ngày (Toàn bộ ứng dụng & tài khoản)',
+    prompt: 'Quét tự động toàn bộ các ứng dụng AI (Antigravity, Gemini CLI, Claude Code, Codex, OpenCode, toàn bộ External API Keys và Ollama) theo từng tài khoản đăng nhập trên mọi máy tính để cập nhật danh sách model còn hoạt động, chặn các model đã khai tử và đồng bộ cho toàn hệ thống AI dùng đúng.',
+    systemAction: 'refresh_model_catalog',
+    enabled: true,
+    scope: 'machines',
+    startTime: '06:00',
+    endTime: '23:59',
+    daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+    conditions: ['schedule_interval', 'machines_idle'],
+    idleMinutes: 2,
+    cooldownMin: 1440,
+    maxRunsPerDay: 1,
+    mode: 'auto',
+    targetNodeId: '',
+    targetNodeIds: [],
+    hostNodeId: '',
+    hostNodeName: '',
+    projectId: '',
+    projectName: '',
+    projectPath: '',
+    priority: 'high',
+    lastRunAt: null,
+    lastTriggerReason: '',
+    lastJobId: null,
+    lastStatus: 'idle',
+    lastOutputPreview: '',
+    runsToday: 0,
+    runsDate: formatLocalDateKey(),
+    totalRuns: 0,
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
 function createStarterTasks() {
   const now = new Date().toISOString();
   return [
+    createModelCatalogDailyTask(),
     {
       id: 'dt-starter-idle',
       title: 'Cập nhật phần mềm & bảo trì định kỳ trên máy',
@@ -324,6 +363,7 @@ export class DailyTaskManager {
     swarm = null,
     matrix = null,
     aiPool = null,
+    modelCatalog = null,
     selfEvolve = null,
     worklog = null,
     nowProvider = () => new Date()
@@ -334,6 +374,7 @@ export class DailyTaskManager {
     this.swarm = swarm;
     this.matrix = matrix;
     this.aiPool = aiPool;
+    this.modelCatalog = modelCatalog;
     this.selfEvolve = selfEvolve;
     this.worklog = worklog;
     this.nowProvider = nowProvider;
@@ -391,13 +432,21 @@ export class DailyTaskManager {
       const parsed = JSON.parse(fs.readFileSync(this.storagePath, 'utf8'));
       const def = this.defaultState();
       const tasks = Array.isArray(parsed.tasks) ? parsed.tasks.map((t) => this._sanitizeLoadedTask(t)) : def.tasks;
-      return {
+      // Ensure built-in daily live model catalog refresh task is present on upgraded installs
+      let addedBuiltIn = false;
+      if (!tasks.some((t) => t.id === 'dt-daily-model-catalog' || t.systemAction === 'refresh_model_catalog')) {
+        tasks.unshift(createModelCatalogDailyTask());
+        addedBuiltIn = true;
+      }
+      const loaded = {
         settings: { ...def.settings, ...(parsed.settings || {}) },
         tasks,
         events: Array.isArray(parsed.events) ? parsed.events.slice(0, 60) : [],
         processedEventIds: Array.isArray(parsed.processedEventIds) ? parsed.processedEventIds.slice(-300) : [],
         runs: Array.isArray(parsed.runs) ? parsed.runs.slice(0, 80) : []
       };
+      if (addedBuiltIn) this._writeState(loaded);
+      return loaded;
     } catch {
       return this.defaultState();
     }
@@ -417,6 +466,7 @@ export class DailyTaskManager {
       id: String(raw?.id || `dt-${crypto.randomBytes(4).toString('hex')}`),
       title: String(raw?.title || 'Daily Task').trim().slice(0, 140),
       prompt: String(raw?.prompt || '').trim().slice(0, 6000),
+      systemAction: String(raw?.systemAction || '').trim(),
       enabled: Boolean(raw?.enabled),
       scope,
       startTime: parseTimeToMinutes(raw?.startTime) !== null ? String(raw.startTime).trim() : '08:00',
@@ -953,6 +1003,74 @@ export class DailyTaskManager {
     activeNodeId = ''
   } = {}) {
     if (!task) throw new Error('Không tìm thấy Daily Task.');
+
+    // Built-in deterministic system Daily Task: Live Model Catalog Refresh across ALL apps & accounts!
+    if (task.systemAction === 'refresh_model_catalog' && this.modelCatalog && typeof this.modelCatalog.refreshAll === 'function') {
+      const now = this._now();
+      this._resetDailyCountIfNeeded(task, now);
+      const meta = CONDITION_META[triggerType];
+      const triggerLabel = triggerType === 'manual' ? '▶️ Chạy thủ công' : (meta ? `${meta.icon} ${meta.label}` : triggerType);
+      const runId = `drun-${crypto.randomBytes(4).toString('hex')}`;
+      const runEntry = {
+        id: runId,
+        taskId: task.id,
+        taskTitle: task.title,
+        scope: 'machines',
+        projectName: '',
+        targetNodeId: '',
+        targetNodeName: 'Toàn bộ cụm máy & ứng dụng',
+        triggerType,
+        triggerLabel,
+        triggerDetail: String(triggerDetail || '').slice(0, 220),
+        jobId: null,
+        status: 'running',
+        startedAt: now.toISOString(),
+        finishedAt: null,
+        summary: 'Đang quét danh mục Model AI sống trên tất cả ứng dụng & tài khoản...'
+      };
+      this.runningTaskIds.add(task.id);
+      task.lastRunAt = now.toISOString();
+      task.lastTriggerReason = `${triggerLabel}${triggerDetail ? `: ${triggerDetail}` : ''}`.slice(0, 220);
+      task.lastStatus = 'running';
+      task.runsToday = (task.runsToday || 0) + 1;
+      task.totalRuns = (task.totalRuns || 0) + 1;
+      task.updatedAt = now.toISOString();
+      this.state.runs.unshift(runEntry);
+      this.save();
+
+      try {
+        const res = await this.modelCatalog.refreshAll({ includePeers: true, reason: `daily-task:${triggerType}` });
+        const summary = res?.summary || (res?.ok ? 'Đã cập nhật danh mục Model AI sống.' : (res?.error || 'Không quét được danh mục model.'));
+        runEntry.status = res?.ok ? 'done' : 'error';
+        runEntry.finishedAt = this._now().toISOString();
+        runEntry.summary = summary;
+        task.lastStatus = runEntry.status;
+        task.lastOutputPreview = summary.slice(0, 320);
+        this.runningTaskIds.delete(task.id);
+        this.save();
+
+        if (res?.ok && this.swarm && typeof this.swarm.appendChat === 'function') {
+          const agentPrompt = this.modelCatalog.getPromptSummaryForAgents(20);
+          this.swarm.appendChat({
+            role: 'assistant',
+            sender: '🧠 Daily Task • Cập nhật Model AI',
+            text: `✅ **${summary}**\n\n${agentPrompt || 'Chưa phát hiện thêm model mới.'}`,
+            meta: { status: 'done', category: 'model-catalog' }
+          });
+        }
+        return { ok: Boolean(res?.ok), dispatchedCount: 1, run: runEntry, runs: [runEntry], error: res?.ok ? undefined : summary };
+      } catch (err) {
+        runEntry.status = 'error';
+        runEntry.finishedAt = this._now().toISOString();
+        runEntry.summary = err.message || 'Lỗi quét danh mục model.';
+        task.lastStatus = 'error';
+        task.lastOutputPreview = runEntry.summary.slice(0, 300);
+        this.runningTaskIds.delete(task.id);
+        this.save();
+        return { ok: false, error: err.message, run: runEntry };
+      }
+    }
+
     if (!this.swarm || typeof this.swarm.submitChatRequest !== 'function') {
       throw new Error('Swarm Orchestrator chưa sẵn sàng để chạy Daily Task.');
     }
