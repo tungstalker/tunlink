@@ -1,4 +1,4 @@
-# TunLink v5.12.16 — Cổng Website Đa Máy (`/1` `/2` `/3`), Điều Khiển Từ Xa & Liên Minh AI Swarm
+# TunLink v5.12.17 — Cổng Website Đa Máy (`/1` `/2` `/3`), Điều Khiển Từ Xa & Liên Minh AI Swarm
 
 > 🌐 **Language:** [English (`README.md`)](./README.md) | **🇻🇳 Tiếng Việt (`README.vi.md`)**
 
@@ -42,6 +42,13 @@ bash setup-ubuntu.sh
 - **Gỡ cài đặt hoàn toàn:** `bash uninstall-tunlink.sh` (tự dừng & xóa `tunlink.service` và autostart Desktop, có tùy chọn xóa quy tắc UFW, tắt Auto-Login GDM3/LightDM/SDDM, xóa `data/` hoặc xóa toàn bộ thư mục).
 
 ---
+
+## ✨ Điểm Mới Trên TunLink v5.13.0
+
+- **🔀 Mục `Workflow` Mới & Bộ Điều Phối DAG Tối Ưu Phần Cứng**: Theo dõi trực tiếp từng Wave khi chat giao việc AI Swarm, tùy chỉnh preset theo từng dự án (tối ưu phần cứng tự động, song song đa GPU, tiết kiệm VRAM, Code → Review → Test, Hybrid Local + Cloud), giới hạn luồng theo VRAM/nhiệt độ, khóa file chống xung đột và nút Dừng / Thử lại sang máy khác.
+- **🪟 Bộ Cài Đặt `.exe` Chuẩn Windows (`TunLink-Setup.exe` — Không Cần `.bat`)**: Cài đặt như phần mềm Windows bình thường, tự cài Node.js/Git/Python+Pillow, mở Firewall, chạy khay hệ thống (`TunLink.exe`) ngay sau khi cài, kèm trình kiểm tra phần mềm sẵn sàng vào Swarm trên từng máy.
+- **🧹 Tinh Gọn Header & Tắt Quét LAN Mặc Định**: Header chỉ giữ lại Đổi Swarm, Cập nhật và Đăng xuất; bỏ thanh chuyển máy nhanh và bỏ quét mạng LAN tự do (kết nối qua Link & đăng nhập).
+- **🛡️ Gia Cố Remote Desktop, Truyền File & Phân Quyền**: Bổ sung fallback chụp màn hình/chuột phím bằng PowerShell `.NET` trên Windows, hỗ trợ gửi/nhận file qua Reverse WebSocket Tunnel (`agent-ws://`) và siết chặt Control ACL khi ghi file vào thư mục dự án.
 
 ## ✨ Điểm Mới Trên TunLink v5.12.0
 
