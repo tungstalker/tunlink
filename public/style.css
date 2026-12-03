@@ -447,7 +447,7 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   border-radius: 10px;
   font-size: 0.88rem;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-  z-index: 2000;
+  z-index: 2900;
   max-width: 440px;
 }
 
@@ -3376,6 +3376,11 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 }
 
 /* Software Download Center Modal (v5.11.0) */
+#download-tunlink-modal,
+#software-download-modal,
+#mobile-qr-modal {
+  z-index: 2700;
+}
 .sw-dl-dialog {
   max-width: 860px;
   width: min(94vw, 860px);

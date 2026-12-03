@@ -3672,7 +3672,8 @@ function renderDownloadModalBody(osKey) {
     body.innerHTML = `
       <p class="muted small-text" style="margin:0;">🪟 <strong>Windows (10 / 11 / Server):</strong> Tải file cài 1-Click hoặc ZIP từ GitHub, sau đó chạy <code>Install-TunLink.bat</code> để tự cài Node.js, mở Firewall &amp; chạy TunLink.</p>
       <div class="btn-group" style="flex-wrap:wrap;">
-        <a href="/download/Install-TunLink.bat" download="Install-TunLink.bat" class="btn btn-primary btn-xs">⬇️ Tải Install-TunLink.bat (1-Click)</a>
+        <a href="/download/Install-TunLink.bat" download="Install-TunLink.bat" class="btn btn-primary btn-xs" onclick="showToast('⬇️ Đang tải Install-TunLink.bat... (nếu trình duyệt hỏi Keep/Giữ lại hãy chọn Giữ lại)')">⬇️ Tải Install-TunLink.bat (1-Click)</a>
+        <a href="/download/Uninstall-TunLink.bat" download="Uninstall-TunLink.bat" class="btn btn-ghost btn-xs" onclick="showToast('⬇️ Đang tải Uninstall-TunLink.bat...')">🗑️ Tải Uninstall-TunLink.bat</a>
         <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">📦 Tải ZIP từ GitHub</a>
       </div>
       <div class="download-cmd-box">
@@ -3695,6 +3696,7 @@ function renderDownloadModalBody(osKey) {
       </div>
       <div class="btn-group" style="flex-wrap:wrap;">
         <a href="/download/setup-ubuntu.sh" download="setup-ubuntu.sh" class="btn btn-secondary btn-xs">⬇️ Tải setup-ubuntu.sh</a>
+        <a href="/download/uninstall-tunlink.sh" download="uninstall-tunlink.sh" class="btn btn-ghost btn-xs">🗑️ Tải uninstall-tunlink.sh</a>
         <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">📦 Tải ZIP từ GitHub</a>
       </div>`;
   } else if (activeDownloadOs === 'darwin') {
@@ -4562,6 +4564,18 @@ document.getElementById('btn-login-download-sw')?.addEventListener('click', open
 document.getElementById('btn-sw-dl-close')?.addEventListener('click', closeSoftwareDownloadModal);
 document.getElementById('software-download-modal')?.addEventListener('click', (e) => {
   if (e.target?.id === 'software-download-modal') closeSoftwareDownloadModal();
+  const dlLink = e.target?.closest?.('a[href^="/download/"]');
+  if (dlLink) {
+    const fileName = dlLink.getAttribute('download') || dlLink.getAttribute('href')?.split('/').pop() || 'file';
+    showToast(`⬇️ Đang tải ${fileName}... (nếu trình duyệt hỏi Keep/Giữ lại hãy chọn Giữ lại)`);
+  }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  const swModal = document.getElementById('software-download-modal');
+  const dlModal = document.getElementById('download-tunlink-modal');
+  if (swModal && !swModal.classList.contains('hidden')) closeSoftwareDownloadModal();
+  if (dlModal && !dlModal.classList.contains('hidden')) closeDownloadTunLinkModal();
 });
 document.getElementById('btn-sw-copy-linux')?.addEventListener('click', () => {
   const txt = document.getElementById('sw-dl-linux-cmd')?.textContent?.trim();
