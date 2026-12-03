@@ -923,3 +923,108 @@ describe('5. Private Friend Alliance Groups (0 Token + Send/Receive Log + Leave)
     assert.equal(afterLeave.code, 'GROUP_LEFT');
   });
 });
+
+describe('6. Global Default Alliance Settings (ON/OFF + Designated Group Inheritance & Override)', () => {
+  it('inherits global ON/OFF & designated group for new projects, respects per-project override, and supports reset/apply-all', async () => {
+    const cleanCodeDir = makeCleanCodeDir('5.8.1');
+    let urlOwner = '';
+    let urlFriend = '';
+
+    const makeNode = ({ id, name, getUrl }) =>
+      new SwarmAllianceManager({
+        dataDir: makeTempDir(`def-${id}-`),
+        rootDir: cleanCodeDir,
+        getConfig: () => ({ nodeId: id, nodeName: name }),
+        getAppVersion: () => '5.8.1',
+        getPublicUrl: getUrl,
+        hardwareSeed: `hw-def-${id}`,
+        difficulty: 2,
+        grantDifficulty: 2,
+        attestationVerifier: makeMockVerifier({ rootDir: cleanCodeDir, currentVersion: '5.8.1', latestOfficialVersion: '5.8.1' }),
+        getLinkedNodes: async () => [
+          {
+            nodeId: id,
+            nodeName: name,
+            isSelf: true,
+            online: true,
+            gpu: { name: 'RTX 4090', vramGb: 24 },
+            ollama: { available: true, models: [{ name: 'qwen3.6', size: 4 * 1024 ** 3 }] }
+          }
+        ],
+        callLocalOllama: async ({ model }) => ({
+          content: `[DefaultGroup:${name}] Solved via designated group!`,
+          promptTokens: 40,
+          completionTokens: 80,
+          model
+        })
+      });
+
+    const owner = makeNode({ id: 'def-owner', name: 'Owner-PC', getUrl: () => urlOwner });
+    const friend = makeNode({ id: 'def-friend', name: 'Bestie-GPU', getUrl: () => urlFriend });
+    const srvOwner = await startAlliancePeerServer(owner);
+    const srvFriend = await startAlliancePeerServer(friend);
+    urlOwner = srvOwner.url;
+    urlFriend = srvFriend.url;
+
+    const grp = owner.createPrivateGroup({ name: 'Nhóm Chỉ Định Mặc Định' });
+    assert.equal(grp.ok, true);
+    await friend.joinPrivateGroup({ inviteCode: grp.inviteCode });
+
+    // 1. Default initially OFF
+    assert.equal(owner.getDefaultChatAlliance().defaultEnabled, false);
+    assert.equal(owner.getProjectAlliancePolicy('def-owner:brand-new').enabled, false);
+    assert.equal(owner.getProjectAlliancePolicy('def-owner:brand-new').inheritedFromDefault, true);
+
+    // 2. User turns Global Default ON with specific designated Private Group!
+    const setRes = owner.setDefaultChatAlliance({
+      defaultEnabled: true,
+      defaultScope: 'group',
+      defaultGroupId: grp.group.groupId,
+      defaultMaxTokenBudget: 6000
+    });
+    assert.equal(setRes.ok, true);
+    assert.equal(setRes.defaultChatAlliance.defaultEnabled, true);
+    assert.equal(setRes.defaultChatAlliance.defaultGroupId, grp.group.groupId);
+
+    // 3. Brand-new project automatically inherits default ON + designated group!
+    const newProjPol = owner.getProjectAlliancePolicy('def-owner:brand-new');
+    assert.equal(newProjPol.enabled, true);
+    assert.equal(newProjPol.scope, 'group');
+    assert.equal(newProjPol.groupId, grp.group.groupId);
+    assert.equal(newProjPol.inheritedFromDefault, true);
+
+    const helpRes = await owner.requestProjectAssistance({
+      workspaceKey: 'def-owner:brand-new',
+      projectName: 'Brand New App',
+      prompt: 'Suggest unit test structure'
+    });
+    assert.equal(helpRes.ok, true, helpRes.error);
+    assert.equal(helpRes.groupId, grp.group.groupId);
+    assert.equal(helpRes.billedTokens, 0);
+
+    // 4. Sensitive project explicitly overrides to OFF -> stays HARD BLOCKED despite global default ON!
+    owner.setProjectAlliancePolicy('def-owner:top-secret', { enabled: false });
+    assert.equal(owner.getProjectAlliancePolicy('def-owner:top-secret').inheritedFromDefault, false);
+    const blocked = await owner.requestProjectAssistance({
+      workspaceKey: 'def-owner:top-secret',
+      projectName: 'Top Secret',
+      prompt: 'Do not send outside'
+    });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.code, 'PROJECT_ALLIANCE_DISABLED');
+
+    // 5. Resetting that project restores inheritance from global default!
+    const resetRes = owner.resetProjectAlliancePolicy('def-owner:top-secret');
+    assert.equal(resetRes.ok, true);
+    assert.equal(resetRes.policy.inheritedFromDefault, true);
+    assert.equal(resetRes.policy.enabled, true);
+
+    // 6. Setting global default OFF with applyToAllExistingProjects clears all overrides!
+    owner.setProjectAlliancePolicy('def-owner:custom-1', { enabled: true });
+    const applyAllRes = owner.setDefaultChatAlliance({ defaultEnabled: false }, { applyToAllExistingProjects: true });
+    assert.equal(applyAllRes.ok, true);
+    assert.equal(applyAllRes.clearedOverridesCount, 1);
+    assert.equal(owner.getProjectAlliancePolicy('def-owner:custom-1').enabled, false);
+    assert.equal(owner.getProjectAlliancePolicy('def-owner:custom-1').inheritedFromDefault, true);
+  });
+});
