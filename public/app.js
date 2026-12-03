@@ -488,22 +488,22 @@ function renderAll() {
     if (pill) {
       const commitTag = upd.currentCommit ? ` (${upd.currentCommit})` : '';
       if (upd.status === 'updating' || upd.status === 'restarting') {
-        pill.className = 'pill pill-busy';
+        pill.className = 'pill pill-busy desktop-only clickable-pill';
         pill.textContent = '⬆️ Đang cập nhật & khởi động lại...';
       } else if (upd.status === 'checking') {
-        pill.className = 'pill pill-blue';
+        pill.className = 'pill pill-blue desktop-only clickable-pill';
         pill.textContent = '🔄 Đang kiểm tra GitHub...';
       } else if (upd.status === 'update-available') {
-        pill.className = 'pill pill-busy';
+        pill.className = 'pill pill-busy desktop-only clickable-pill';
         pill.textContent = `⬆️ Có bản mới (+${upd.behindCount} commit)`;
       } else if (upd.status === 'dirty') {
-        pill.className = 'pill pill-busy';
+        pill.className = 'pill pill-busy desktop-only clickable-pill';
         pill.textContent = `⚠️ Có sửa đổi cục bộ${commitTag}`;
       } else if (upd.status === 'error') {
-        pill.className = 'pill pill-err';
+        pill.className = 'pill pill-err desktop-only clickable-pill';
         pill.textContent = `⚠️ Lỗi kiểm tra cập nhật`;
       } else if (upd.status === 'unsupported') {
-        pill.className = 'pill pill-off';
+        pill.className = 'pill pill-off desktop-only clickable-pill';
         pill.textContent = `Bản rời (chưa git clone)`;
       } else if (upd.pinnedVersion?.commit || upd.detached) {
         pill.className = 'pill pill-busy desktop-only clickable-pill';

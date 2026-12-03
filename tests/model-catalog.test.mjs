@@ -162,3 +162,77 @@ test('DailyTaskManager auto-seeds enabled daily model catalog refresh task and e
   assert.equal(appendedChats.length, 1);
   assert.match(appendedChats[0].text, /18 model sống/);
 });
+
+test('AutoUpdater validates refs, extracts versions, lists commits, rolls back cleanly, and returns to latest', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const {
+    AutoUpdater,
+    findGitBinary,
+    isValidGitRef,
+    extractVersionFromCommit
+  } = await import('../src/updater.mjs');
+
+  assert.equal(isValidGitRef('a1b2c3d'), true);
+  assert.equal(isValidGitRef('v5.5.0'), true);
+  assert.equal(isValidGitRef('--hard'), false);
+  assert.equal(isValidGitRef('abc..def'), false);
+  assert.equal(extractVersionFromCommit('chore: release v5.6.1 fix menu', ''), 'v5.6.1');
+
+  const gitBin = await findGitBinary();
+  if (!gitBin) return; // skip live git integration if git absent
+
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-upd-test-'));
+  const originDir = path.join(tmpBase, 'origin.git');
+  const workDir = path.join(tmpBase, 'work');
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Test',
+    GIT_AUTHOR_EMAIL: 'test@local',
+    GIT_COMMITTER_NAME: 'Test',
+    GIT_COMMITTER_EMAIL: 'test@local'
+  };
+
+  execFileSync(gitBin, ['init', '--bare', originDir], { env: gitEnv });
+  execFileSync(gitBin, ['init', '-b', 'main', workDir], { env: gitEnv });
+  execFileSync(gitBin, ['remote', 'add', 'origin', originDir], { cwd: workDir, env: gitEnv });
+
+  fs.writeFileSync(path.join(workDir, 'ver.txt'), '5.5.0\n');
+  execFileSync(gitBin, ['add', '.'], { cwd: workDir, env: gitEnv });
+  execFileSync(gitBin, ['commit', '-m', 'release v5.5.0'], { cwd: workDir, env: gitEnv });
+  const shaOld = execFileSync(gitBin, ['rev-parse', 'HEAD'], { cwd: workDir, encoding: 'utf8' }).trim();
+
+  fs.writeFileSync(path.join(workDir, 'ver.txt'), '5.6.0\n');
+  execFileSync(gitBin, ['add', '.'], { cwd: workDir, env: gitEnv });
+  execFileSync(gitBin, ['commit', '-m', 'release v5.6.0'], { cwd: workDir, env: gitEnv });
+  execFileSync(gitBin, ['push', '-u', 'origin', 'main'], { cwd: workDir, env: gitEnv });
+
+  const cfg = { autoUpdate: true, autoUpdateIntervalMin: 5, pinnedVersion: null };
+  let savedCount = 0;
+  const upd = new AutoUpdater({
+    getConfig: () => cfg,
+    saveConfig: () => { savedCount++; },
+    isBusy: () => false,
+    repoDir: workDir
+  });
+
+  const listed = await upd.listAvailableVersions({ limit: 10, refresh: true });
+  assert.equal(listed.ok, true);
+  assert.equal(listed.versions.length, 2);
+  assert.equal(listed.versions[0].version, 'v5.6.0');
+  assert.equal(listed.versions[0].isCurrent, true);
+  assert.equal(listed.versions[1].version, 'v5.5.0');
+
+  // Rollback to v5.5.0 -> file reverts, autoUpdate auto-disabled, pinnedVersion recorded!
+  const rb = await upd.rollbackToVersion(shaOld, { versionLabel: 'v5.5.0', skipRestart: true });
+  assert.equal(rb.ok, true);
+  assert.equal(fs.readFileSync(path.join(workDir, 'ver.txt'), 'utf8').trim(), '5.5.0');
+  assert.equal(cfg.autoUpdate, false);
+  assert.equal(cfg.pinnedVersion?.version, 'v5.5.0');
+  assert.ok(savedCount >= 1);
+
+  // Return cleanly to latest main -> re-attaches branch & clears pinnedVersion!
+  const up = await upd.applyUpdateNow({ forceApply: true, skipRestart: true });
+  assert.equal(up.ok, true);
+  assert.equal(fs.readFileSync(path.join(workDir, 'ver.txt'), 'utf8').trim(), '5.6.0');
+  assert.equal(cfg.pinnedVersion, null);
+});
