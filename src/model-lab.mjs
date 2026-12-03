@@ -33,6 +33,34 @@ const VALID_PROFILES = ['quick', 'standard', 'full'];
 const VALID_ROTATION_MODES = ['auto_smart', 'speed_first', 'quality_first', 'resource_saver', 'manual'];
 const TASK_CATEGORIES = ['fast_chat', 'coding', 'reasoning', 'vision'];
 
+function normalizeSearchCategory(raw) {
+  const c = String(raw || 'all').trim().toLowerCase();
+  if (c === 'chat' || c === 'fast') return 'fast_chat';
+  if (c === 'lightweight' || c === 'lite' || c === 'tiny') return 'small';
+  return c || 'all';
+}
+
+function normalizeTaskCat(raw) {
+  const c = String(raw || '').trim().toLowerCase();
+  if (!c) return '';
+  if (c === 'chat' || c === 'fast' || c === 'general') return 'fast_chat';
+  if (TASK_CATEGORIES.includes(c)) return c;
+  return '';
+}
+
+function toUiTaskType(cat) {
+  return cat === 'fast_chat' ? 'chat' : String(cat || 'chat');
+}
+
+function parsePinString(val) {
+  if (!val) return '';
+  if (typeof val === 'string') return val.trim();
+  if (typeof val === 'object' && val.nodeId && val.model) {
+    return `${String(val.nodeId).trim()}::${String(val.model).trim()}`;
+  }
+  return '';
+}
+
 export const CURATED_MODELS = [
   // Small / Ultra-Fast (<= 4GB)
   {
@@ -1666,8 +1694,39 @@ export class ModelLabManager {
     return { ok: true, nodeId: resolvedId, nodeName: resolvedName, deleted: targetModel };
   }
 
-  async enforceQuotaOnNode({ nodeId, dryRun = false } = {}) {
+  async enforceQuotaOnNode({ nodeId, allNodes = false, dryRun = false } = {}) {
     const cfg = this.getConfig();
+    if (allNodes || (!nodeId && allNodes !== false && nodeId === null)) {
+      const linked = await this.getLinkedNodes();
+      const onlineOllama = linked.filter(
+        (n) => n && n.online && n.deviceType !== 'mobile' && n.platform !== 'android' && n.ollama?.available
+      );
+      const results = [];
+      const allRemoved = [];
+      let totalFreedGb = 0;
+      for (const n of onlineOllama) {
+        try {
+          const r = await this.enforceQuotaOnNode({ nodeId: n.nodeId, allNodes: false, dryRun });
+          results.push(r);
+          for (const d of r.deleted || []) {
+            allRemoved.push({ nodeId: n.nodeId, nodeName: n.nodeName, ...d });
+          }
+          totalFreedGb += Number(r.freedGb) || 0;
+        } catch (err) {
+          results.push({ ok: false, nodeId: n.nodeId, nodeName: n.nodeName, error: err.message });
+        }
+      }
+      return {
+        ok: true,
+        allNodes: true,
+        dryRun: Boolean(dryRun),
+        results,
+        removed: allRemoved,
+        removedCount: allRemoved.length,
+        freedGb: Math.round(totalFreedGb * 10) / 10
+      };
+    }
+
     const targetNodeId = String(nodeId || cfg.nodeId || '').trim();
     const nodes = await this.getLinkedNodes();
     const node = nodes.find((n) => n.nodeId === targetNodeId || n.nodeName === targetNodeId);
@@ -1690,6 +1749,8 @@ export class ModelLabManager {
           rankingScore: c.rankingScore,
           reason: c.aiReason
         })),
+        removed: [],
+        removedCount: 0,
         evaluation
       };
     }
@@ -1749,6 +1810,8 @@ export class ModelLabManager {
       nodeId: node.nodeId,
       nodeName: node.nodeName,
       deleted,
+      removed: deleted,
+      removedCount: deleted.length,
       failed,
       freedGb,
       evaluation
@@ -1760,15 +1823,19 @@ export class ModelLabManager {
   // ---------------------------------------------------------
   async startBenchmarkJob({
     nodeId = '',
+    nodeIds = null,
     model = '',
+    targets: explicitTargets = null,
     scope = 'single',
     profile = '',
-    autoEnforceQuota = false
+    autoEnforceQuota = false,
+    autoPrune = undefined
   } = {}) {
     const cfg = this.getConfig();
     const profKey = VALID_PROFILES.includes(profile)
       ? profile
       : this.state.settings.defaultBenchmarkProfile || 'quick';
+    const shouldEnforce = Boolean(autoEnforceQuota || autoPrune);
     const cleanScope = ['single', 'node', 'cluster'].includes(scope) ? scope : 'single';
 
     const nodes = await this.getLinkedNodes();
@@ -1777,14 +1844,26 @@ export class ModelLabManager {
         n.online &&
         n.deviceType !== 'mobile' &&
         n.platform !== 'android' &&
-        n.ollama?.available &&
-        (n.ollama.models?.length || 0) > 0
+        n.ollama?.available
     );
 
     const targets = [];
-    if (cleanScope === 'cluster') {
+    if (Array.isArray(explicitTargets) && explicitTargets.length > 0) {
+      for (const t of explicitTargets) {
+        if (!t || !t.nodeId) continue;
+        const n = desktopOllama.find((x) => x.nodeId === t.nodeId || x.nodeName === t.nodeId);
+        if (!n) continue;
+        const mName = String(t.model || model || n.activeModel || n.ollama?.models?.[0]?.name || '').trim();
+        if (mName) targets.push({ node: n, model: mName });
+      }
+    } else if (Array.isArray(nodeIds) && nodeIds.length > 0 && model) {
+      for (const nId of nodeIds) {
+        const n = desktopOllama.find((x) => x.nodeId === nId || x.nodeName === nId);
+        if (n) targets.push({ node: n, model: String(model).trim() });
+      }
+    } else if (cleanScope === 'cluster') {
       for (const n of desktopOllama) {
-        for (const m of n.ollama.models) {
+        for (const m of n.ollama?.models || []) {
           targets.push({ node: n, model: m.name });
         }
       }
@@ -1792,14 +1871,14 @@ export class ModelLabManager {
       const targetId = String(nodeId || cfg.nodeId).trim();
       const n = desktopOllama.find((x) => x.nodeId === targetId || x.nodeName === targetId);
       if (!n) throw new Error(`Máy "${targetId}" chưa bật Ollama hoặc không có model nào.`);
-      for (const m of n.ollama.models) {
+      for (const m of n.ollama?.models || []) {
         targets.push({ node: n, model: m.name });
       }
     } else {
       const targetId = String(nodeId || cfg.nodeId).trim();
       const n = desktopOllama.find((x) => x.nodeId === targetId || x.nodeName === targetId);
       if (!n) throw new Error(`Máy "${targetId}" chưa bật Ollama hoặc không online.`);
-      const targetModel = String(model || n.activeModel || n.ollama.models[0]?.name || '').trim();
+      const targetModel = String(model || n.activeModel || n.ollama?.models?.[0]?.name || '').trim();
       if (!targetModel) throw new Error('Thiếu tên model cần benchmark.');
       targets.push({ node: n, model: targetModel });
     }
@@ -1812,16 +1891,24 @@ export class ModelLabManager {
     const job = {
       id: jobId,
       status: 'running',
-      scope: cleanScope,
+      scope: explicitTargets?.length > 1 ? 'multi' : cleanScope,
       profile: profKey,
-      autoEnforceQuota: Boolean(autoEnforceQuota),
+      autoEnforceQuota: shouldEnforce,
       totalTargets: targets.length,
+      totalCount: targets.length,
       completedTargets: 0,
+      completedCount: 0,
       progressPercent: 0,
+      percent: 0,
+      nodeId: targets[0]?.node?.nodeId || '',
+      nodeName: targets.length === 1 ? targets[0]?.node?.nodeName : `${new Set(targets.map((t) => t.node.nodeId)).size} máy`,
+      model: targets[0]?.model || '',
+      stage: `Bắt đầu benchmark ${targets.length} lượt...`,
       currentTarget: null,
       results: [],
       errors: [],
       startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
       finishedAt: null
     };
     this.benchmarkJobs.set(jobId, job);
@@ -1976,7 +2063,7 @@ export class ModelLabManager {
   async searchModels({ query = '', category = 'all', targetNodeId = '', targetNode = null } = {}) {
     const q = String(query || '').trim();
     const qLower = q.toLowerCase();
-    const cat = String(category || 'all').trim().toLowerCase();
+    const cat = normalizeSearchCategory(category);
 
     const nodes = await this.getLinkedNodes().catch(() => []);
     const resolvedTargetNode =
@@ -2044,6 +2131,7 @@ export class ModelLabManager {
       merged.push({
         ...item,
         installedOnNodes,
+        installedOn: installedOnNodes,
         installedOnTarget: Boolean(
           resolvedTargetNode && installedOnNodes.some((x) => x.nodeId === resolvedTargetNode.nodeId)
         ),
