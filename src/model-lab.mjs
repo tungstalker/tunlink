@@ -1758,6 +1758,14 @@ export class ModelLabManager {
 
     if (resolved.isSelf) {
       await deleteOllamaModel(cfg.ollamaUrl, targetModel);
+      const normDel = this._normalizeModelTag(targetModel);
+      if (this._normalizeModelTag(cfg.activeModel) === normDel || this._normalizeModelTag(cfg.defaultModel) === normDel) {
+        const afterDetails = await getOllamaDetails(cfg.ollamaUrl).catch(() => ({ models: [] }));
+        const fallback = afterDetails.models?.[0]?.name || '';
+        if (this._normalizeModelTag(cfg.activeModel) === normDel) cfg.activeModel = fallback;
+        if (this._normalizeModelTag(cfg.defaultModel) === normDel) cfg.defaultModel = fallback;
+        try { this.saveConfig?.(cfg); } catch {}
+      }
     } else {
       if (!resolved.node?.online) {
         throw new Error(`Máy "${resolvedName}" hiện đang offline, không thể xóa model.`);
@@ -1774,11 +1782,18 @@ export class ModelLabManager {
       }
     }
 
-    // Remove active metadata & active benchmark slot, keeping benchmarksHistory intact for comparison!
+    // Remove active metadata & active benchmark slot (both normalized & legacy raw key), keeping benchmarksHistory intact!
     const key = this._modelKey(resolvedId, targetModel);
+    const rawKey = this._rawModelKey(resolvedId, targetModel);
     delete this.state.modelMeta[key];
+    delete this.state.modelMeta[rawKey];
     delete this.state.benchmarks[key];
+    delete this.state.benchmarks[rawKey];
     this._save();
+
+    if (!resolved.isSelf && typeof this.refreshPeers === 'function') {
+      await this.refreshPeers().catch(() => {});
+    }
 
     return { ok: true, nodeId: resolvedId, nodeName: resolvedName, deleted: targetModel };
   }
@@ -2063,15 +2078,34 @@ export class ModelLabManager {
             } else {
               const resolved = this.resolveTarget(node.nodeId, null);
               if (!resolved) throw new Error(`Không định tuyến được tới máy ${node.nodeName}`);
-              const res = await this.peerFetch(resolved, '/api/peer-ai/model-lab/benchmark-local', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ model: mName, profile: profKey }),
-                signal: AbortSignal.timeout(360000)
-              });
-              const data = await res.json().catch(() => ({}));
-              if (!res.ok || !data.ok) {
-                throw new Error(data.error || `Peer ${node.nodeName} benchmark lỗi HTTP ${res.status}`);
+              let ok = false;
+              let status = 0;
+              let data = {};
+              if (resolved.baseUrl && /^https?:\/\//i.test(resolved.baseUrl) && resolved.peer) {
+                // Native HTTP client avoids undici's 300s headersTimeout for multi-prompt `full` benchmarks on slower GPUs
+                const longRes = await postJsonLongTimeout(
+                  resolved.baseUrl,
+                  this.peerAuthHeaders(resolved.peer),
+                  '/api/peer-ai/model-lab/benchmark-local',
+                  { model: mName, profile: profKey },
+                  720000
+                );
+                ok = longRes.ok;
+                status = longRes.status;
+                data = longRes.data || {};
+              } else {
+                const res = await this.peerFetch(resolved, '/api/peer-ai/model-lab/benchmark-local', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ model: mName, profile: profKey }),
+                  signal: AbortSignal.timeout(660000)
+                });
+                ok = res.ok;
+                status = res.status;
+                data = await res.json().catch(() => ({}));
+              }
+              if (!ok || !data.ok) {
+                throw new Error(data.error || `Peer ${node.nodeName} benchmark lỗi HTTP ${status}`);
               }
               record = {
                 ...data,
@@ -2329,6 +2363,10 @@ export class ModelLabManager {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || `Không gửi được lệnh tải model sang ${resolvedName} (HTTP ${res.status})`);
+    }
+
+    if (typeof this.refreshPeers === 'function') {
+      this.refreshPeers().catch(() => {});
     }
 
     if (autoBenchmark) {
@@ -2632,20 +2670,30 @@ export class ModelLabManager {
           });
 
           sourceStream.on('error', (err) => {
-            meter.destroy(err);
+            if (!meter.destroyed) meter.destroy(err);
+          });
+          meter.on('close', () => {
+            if (!sourceStream.destroyed) sourceStream.destroy();
+          });
+          meter.on('error', () => {
+            if (!sourceStream.destroyed) sourceStream.destroy();
           });
           sourceStream.pipe(meter);
 
-          if (dstResolved.isSelf) {
-            await pushStreamToOllamaBlob(cfg.ollamaUrl, digest, meter, streamLength);
-          } else {
-            await pushStreamToRemotePeerBlob(
-              dstResolved.baseUrl,
-              this.peerAuthHeaders(dstResolved.peer),
-              digest,
-              meter,
-              streamLength
-            );
+          try {
+            if (dstResolved.isSelf) {
+              await pushStreamToOllamaBlob(cfg.ollamaUrl, digest, meter, streamLength);
+            } else {
+              await pushStreamToRemotePeerBlob(
+                dstResolved.baseUrl,
+                this.peerAuthHeaders(dstResolved.peer),
+                digest,
+                meter,
+                streamLength
+              );
+            }
+          } finally {
+            if (!sourceStream.destroyed) sourceStream.destroy();
           }
 
           job.completedBlobs += 1;
@@ -2680,10 +2728,17 @@ export class ModelLabManager {
           }
         }
 
-        // 4. Apply target lock metadata
-        this.setModelLock(resolvedDstId, dstModel, Boolean(lockOnTarget), {
-          source: 'p2p_transfer'
+        // 4. Apply target lock metadata (never silently unlock an already-locked model on target!)
+        const existingTargetMeta = this.getModelMeta(resolvedDstId, dstModel);
+        const effectiveLock = Boolean(lockOnTarget) || Boolean(existingTargetMeta?.locked);
+        this.setModelLock(resolvedDstId, dstModel, effectiveLock, {
+          source: existingTargetMeta?.locked ? existingTargetMeta.source : 'p2p_transfer'
         });
+
+        // Refresh remote peer profile so installed models are up to date before benchmark/quota checks
+        if (!dstResolved.isSelf && typeof this.refreshPeers === 'function') {
+          await this.refreshPeers().catch(() => {});
+        }
 
         // 5. Optional auto-benchmark & quota enforcement
         if (autoBenchmark) {
