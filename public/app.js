@@ -1836,6 +1836,9 @@ function switchWorkspaceTab(tabId) {
   } else if (tabId !== 'tab-alliance' && typeof window.onAllianceTabHidden === 'function') {
     window.onAllianceTabHidden();
   }
+  if (tabId === 'tab-security' && typeof window.loadAllianceDefaultSettings === 'function') {
+    window.loadAllianceDefaultSettings();
+  }
 }
 window.switchWorkspaceTab = switchWorkspaceTab;
 
@@ -8390,6 +8393,80 @@ document.getElementById('ctrl-target-node')?.addEventListener('change', (e) => {
 });
 document.querySelector('.tab-btn[data-tab="tab-control"]')?.addEventListener('click', () => {
   if (activeHomeDetailNodeId) window.closeHomeMachineControl();
+});
+
+// ==========================================
+// Default Swarm Alliance Settings (in Tab ⚙️ Cài đặt & Bảo mật)
+// ==========================================
+async function loadAllianceDefaultSettings() {
+  const chk = document.getElementById('set-ally-default-enabled');
+  const sel = document.getElementById('set-ally-default-scope');
+  const bud = document.getElementById('set-ally-default-budget');
+  const pill = document.getElementById('set-ally-default-pill');
+  if (!chk || !sel) return;
+  try {
+    const res = await fetch('/api/alliance/defaults');
+    if (!res.ok) return;
+    const data = await res.json();
+    const def = data.defaultChatAlliance || {};
+    const groups = (data.privateGroups || []).filter((g) => g && g.active);
+
+    const opts = [
+      `<option value="private-only">🔒 Chỉ Nhóm Bạn Riêng (0 Token • Bảo mật nhất)</option>`
+    ];
+    for (const g of groups) {
+      opts.push(`<option value="${escapeHtml(`group:${g.groupId}`)}">👥 Nhóm chỉ định: ${escapeHtml(g.name)} (0 Token • ${g.onlineMembers || 0} online)</option>`);
+    }
+    opts.push(`<option value="auto-private-first">🌐 Nhóm Bạn ưu tiên + Liên minh Toàn cầu</option>`);
+    opts.push(`<option value="public">⛓️ Liên minh Toàn cầu (Blockchain Token)</option>`);
+    sel.innerHTML = opts.join('');
+
+    const targetVal = def.defaultScope === 'group' && def.defaultGroupId ? `group:${def.defaultGroupId}` : (def.defaultScope || 'private-only');
+    sel.value = Array.from(sel.options).some((o) => o.value === targetVal) ? targetVal : 'private-only';
+    chk.checked = Boolean(def.defaultEnabled);
+    if (bud) bud.value = String(def.defaultMaxTokenBudget || 4000);
+    if (pill) {
+      pill.className = `pill ${chk.checked ? 'pill-ok' : 'pill-off'}`;
+      pill.textContent = chk.checked ? 'Mặc định: BẬT' : 'Mặc định: TẮT';
+    }
+  } catch {}
+}
+window.loadAllianceDefaultSettings = loadAllianceDefaultSettings;
+
+document.getElementById('btn-save-ally-defaults')?.addEventListener('click', async () => {
+  const chk = document.getElementById('set-ally-default-enabled');
+  const sel = document.getElementById('set-ally-default-scope');
+  const bud = document.getElementById('set-ally-default-budget');
+  const applyAll = document.getElementById('set-ally-default-apply-all');
+  const rawVal = String(sel?.value || 'private-only');
+  const defaultScope = rawVal.startsWith('group:') ? 'group' : rawVal;
+  const defaultGroupId = rawVal.startsWith('group:') ? rawVal.slice('group:'.length) : '';
+  try {
+    const res = await fetch('/api/alliance/defaults', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        defaultEnabled: Boolean(chk?.checked),
+        defaultScope,
+        defaultGroupId,
+        defaultMaxTokenBudget: Number(bud?.value) || 4000,
+        applyToAllExistingProjects: Boolean(applyAll?.checked)
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || data.ok === false) {
+      return showToast(`❌ ${data.error || 'Không lưu được cài đặt mặc định Liên minh.'}`);
+    }
+    if (applyAll) applyAll.checked = false;
+    await loadAllianceDefaultSettings();
+    showToast(
+      chk?.checked
+        ? `✅ Đã đặt mặc định BẬT nhờ Liên minh cho Chat mới & Dự án mới${data.clearedOverridesCount ? ` (áp dụng cho cả ${data.clearedOverridesCount} dự án cũ)` : ''}!`
+        : `🔒 Đã đặt mặc định TẮT nhờ Liên minh cho Chat mới & Dự án mới!`
+    );
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
 });
 
 // Initialize modular sidebar & enforce clean initial tab isolation (supports ?tab=... deep-links!)

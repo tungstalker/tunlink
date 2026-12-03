@@ -21,7 +21,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.8.3</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.8.4</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
       </div>
@@ -90,7 +90,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.8.3</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.8.4</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -989,6 +989,45 @@
           <!-- TAB 6: SECURITY, TRUSTED DEVICES, CHANGE PASSWORD & /1 /2 /3 SLOTS -->
           <div id="tab-security" class="tab-pane hidden">
             <div id="slot-settings-scope-banner" class="slot-focus-banner hidden"></div>
+
+            <!-- Default Swarm Alliance Assistance Settings for New Chats & Projects -->
+            <section id="card-alliance-default-settings" class="card mb-12">
+              <div class="card-head">
+                <div>
+                  <h2>🤝 Mặc định Nhờ Liên minh Swarm (Chat mới &amp; Dự án mới)</h2>
+                  <span class="muted small-text">Cài đặt sẵn chế độ <strong>BẬT / TẮT</strong> và <strong>Nhóm chỉ định mặc định</strong> để mọi đoạn chat mới và các dự án chưa chỉnh riêng tự động làm theo ý bạn (vẫn luôn tự ẩn API Key / Password &amp; cấm Shell/File).</span>
+                </div>
+                <span id="set-ally-default-pill" class="pill pill-off">Mặc định: TẮT</span>
+              </div>
+              <div class="form-row" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;align-items:end;">
+                <label class="checkbox-inline" style="padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--panel-2);">
+                  <input type="checkbox" id="set-ally-default-enabled" />
+                  <span><strong>Mặc định BẬT</strong> nhờ Liên minh hỗ trợ</span>
+                </label>
+                <label>
+                  <span>Nhóm / Phạm vi mặc định</span>
+                  <select id="set-ally-default-scope">
+                    <option value="private-only">🔒 Chỉ Nhóm Bạn Riêng (0 Token • Bảo mật nhất)</option>
+                    <option value="auto-private-first">🌐 Nhóm Bạn ưu tiên + Liên minh Toàn cầu</option>
+                    <option value="public">⛓️ Liên minh Toàn cầu (Blockchain Token)</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Ngân sách Token mặc định (TLT)</span>
+                  <input type="number" id="set-ally-default-budget" min="100" max="100000" step="250" value="4000" />
+                </label>
+              </div>
+              <div class="form-footer" style="margin-top:10px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="set-ally-default-apply-all" />
+                  <span>Áp dụng ghi đè lên cả các dự án đã cài đặt riêng trước đó</span>
+                </label>
+                <div class="btn-group">
+                  <button type="button" class="btn btn-ghost btn-xs" onclick="switchWorkspaceTab('tab-alliance')">🤝 Mở trang Liên minh</button>
+                  <button type="button" id="btn-save-ally-defaults" class="btn btn-primary btn-xs">💾 Lưu cài đặt mặc định</button>
+                </div>
+              </div>
+            </section>
 
             <!-- Auto-Update & GitHub Version Rollback Card -->
             <section id="card-auto-update-settings" class="card mb-12">

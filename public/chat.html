@@ -245,6 +245,35 @@
           </div>
         </div>
 
+        <!-- Default Alliance Settings for All New Chats & Projects -->
+        <div class="ctx-panel">
+          <div class="ctx-panel-head">
+            <strong>🤝 Cài đặt Mặc định Nhờ Liên minh (Chat mới &amp; Dự án mới)</strong>
+            <span id="chat-ally-def-pill" class="hdr-sub">Mặc định: TẮT</span>
+          </div>
+          <div class="ctx-grid">
+            <label class="cfg-field" style="display:flex;flex-direction:row;align-items:center;gap:8px;padding-top:14px;">
+              <input type="checkbox" id="chk-chat-ally-def-enabled" style="width:16px;height:16px;accent-color:#10b981;" />
+              <span><strong>Mặc định BẬT</strong> nhờ Liên minh hỗ trợ</span>
+            </label>
+            <label class="cfg-field">
+              <span>Nhóm chỉ định / Phạm vi mặc định</span>
+              <select id="sel-chat-ally-def-scope">
+                <option value="private-only">🔒 Chỉ Nhóm Bạn Riêng (0 Token • Bảo mật nhất)</option>
+                <option value="auto-private-first">🌐 Nhóm Bạn ưu tiên + Liên minh Toàn cầu</option>
+                <option value="public">⛓️ Liên minh Toàn cầu (Blockchain Token)</option>
+              </select>
+            </label>
+            <label class="cfg-field" style="display:flex;flex-direction:row;align-items:center;gap:8px;padding-top:14px;">
+              <input type="checkbox" id="chk-chat-ally-def-apply-all" style="width:15px;height:15px;" />
+              <span>Áp dụng luôn cho các dự án đã chỉnh trước đó</span>
+            </label>
+            <div class="ctx-btn-wrap">
+              <button type="button" id="btn-save-chat-ally-def" class="btn btn-primary btn-xs">💾 Lưu mặc định</button>
+            </div>
+          </div>
+        </div>
+
         <!-- Voice Settings Strip -->
         <div class="ctx-panel">
           <div class="ctx-panel-head">
@@ -323,6 +352,7 @@
             <option value="auto-private-first">🌐 Nhóm Bạn ưu tiên + Liên minh Toàn cầu</option>
             <option value="public">⛓️ Liên minh Toàn cầu (Blockchain Token)</option>
           </select>
+          <button type="button" id="btn-proj-ally-reset" class="btn btn-xs btn-ghost hidden" title="Đưa dự án này về theo Cài đặt mặc định chung">↩ Theo mặc định</button>
           <span id="proj-ally-shield-pill" class="proj-ally-shield" title="Tự động ẩn API Key, Password, Token, đường dẫn máy cục bộ; cấm máy ngoài đọc file hoặc chạy Shell trên dự án của bạn.">🛡️ Tự ẩn bí mật • Cấm Shell/File</span>
         </div>
 
