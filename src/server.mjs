@@ -125,7 +125,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.5.19';
+let APP_VERSION = '5.5.20';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -1908,6 +1908,7 @@ async function handleRequest(req, res) {
           liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState()),
           chatBridge: chatBridge.getPublicState(),
           dailyTasks: dailyTasks.getPublicState(),
+          modelCatalog: modelCatalog.getPublicState(),
           worklog: (worklog.entries || []).slice(0, 18),
           openIssues: (selfEvolve?.getPublicState?.()?.issues || []).filter((i) => i.status === 'open').slice(0, 12)
         });
@@ -2140,6 +2141,20 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/chat/daily-tasks/tick') {
         const tickResult = await dailyTasks.tick();
         return sendJson(res, 200, { ok: true, tickResult, dailyTasks: dailyTasks.getPublicState() });
+      }
+
+      // Live AI Model Catalog (per App/CLI/API & Logged-in Account across all nodes)
+      if (req.method === 'GET' && pathname === '/api/chat/model-catalog') {
+        return sendJson(res, 200, modelCatalog.getPublicState());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/model-catalog/refresh') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const result = await modelCatalog.refreshAll({
+          includePeers: body?.includePeers !== false,
+          reason: body?.reason || 'manual-chat'
+        });
+        return sendJson(res, result.ok ? 200 : 500, result);
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/bus') {
@@ -5505,6 +5520,18 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, projects: config.projects });
       }
 
+      // Peer-Authenticated Live Model Catalog Probe & Sync RPCs (Hub <-> Ubuntu/Windows Workers)
+      if (req.method === 'POST' && pathname === '/api/peer-ai/model-catalog/refresh') {
+        const localRes = await modelCatalog.probeLocalMachine();
+        return sendJson(res, 200, localRes);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/model-catalog/sync') {
+        const body = await readJsonBody(req);
+        const merged = modelCatalog.mergeRemoteEntries(body.entries || []);
+        return sendJson(res, 200, { ok: true, merged });
+      }
+
       // Non-secret Worker Lease Sync RPC (Hub -> Remote Worker: dedicated CLI, active Gmail identity, API affinity, CLI model pools)
       if (req.method === 'POST' && pathname === '/api/peer-ai/worker-lease/apply') {
         const body = await readJsonBody(req);
@@ -5839,6 +5866,10 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   cloudHub.startScheduler();
   chatBridge.start();
   dailyTasks.start();
+  // Non-blocking startup Live Model Catalog scan (probes local + online peers once network settles)
+  setTimeout(() => {
+    modelCatalog.refreshAll({ includePeers: true, reason: 'startup' }).catch(() => {});
+  }, 18000);
   // Periodic auto-cleanup for memory/log retention (7 / 14 / 30 days)
   const runAutoRetentionTick = () => {
     try {

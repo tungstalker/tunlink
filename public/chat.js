@@ -1317,6 +1317,13 @@ const CHAT_MODULE_CATALOG = [
     title: 'Ghi chú & Prompt nháp',
     desc: 'Nháp ý tưởng workflow và chuyển nhanh thành tin nhắn Chat hoặc Daily Task.',
     defaultOn: false
+  },
+  {
+    id: 'mod-model-catalog',
+    icon: '🧠',
+    title: 'Danh mục Model AI sống (App & Tài khoản)',
+    desc: 'Danh sách model còn hoạt động theo từng ứng dụng (Antigravity, Claude, Gemini, Codex, OpenCode, API, Ollama) & tài khoản đăng nhập, tự chặn model đã khai tử.',
+    defaultOn: true
   }
 ];
 
@@ -2722,7 +2729,89 @@ function renderDockAuxModules(state) {
             <div class="hdr-sub">${esc(w.actor || '')} • ${esc(formatTime(w.createdAt || w.at))}</div>
           </div>`).join('');
   }
+
+  // 5. Live Model Catalog Module (All Apps, CLIs, APIs & Accounts)
+  renderModelCatalogModule(state.modelCatalog);
 }
+
+function renderModelCatalogModule(cat) {
+  const pill = document.getElementById('dock-catalog-pill');
+  const updEl = document.getElementById('dock-catalog-updated');
+  const listEl = document.getElementById('dock-catalog-list');
+  if (!listEl || !cat) return;
+
+  const counts = cat.counts || { sources: 0, models: 0, deprecated: 0 };
+  if (pill) {
+    pill.textContent = `${counts.models} sống${counts.deprecated ? ` • ${counts.deprecated} chặn` : ''}`;
+    pill.className = `pill ${counts.models > 0 ? 'pill-done' : 'pill-muted'}`;
+  }
+  if (updEl) {
+    updEl.textContent = cat.updatedAt
+      ? `Cập nhật: ${formatTime(cat.updatedAt)} (${counts.sources} nguồn)`
+      : 'Chưa quét danh mục model';
+  }
+
+  const entries = cat.entries || [];
+  if (entries.length === 0) {
+    listEl.innerHTML = `<div class="dock-empty">Bấm <strong>🔄 Quét toàn bộ App</strong> để cập nhật model sống theo từng tài khoản.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = entries.map((e) => {
+    const appBadge = e.appType === 'cli' ? '⚡ CLI' : (e.appType === 'api' ? '☁️ API' : '🦙 Ollama');
+    const accTxt = e.accountEmail ? `${e.accountLabel} (${e.accountEmail})` : e.accountLabel;
+    const liveChips = (e.models || []).slice(0, 8).map((m) => `<span class="dt-chip in-window">${esc(m)}</span>`).join('');
+    const moreCnt = Math.max(0, (e.models || []).length - 8);
+    const depChips = (e.deprecated || []).slice(0, 4).map((m) => `<span class="dt-chip" style="color:#fca5a5;border-color:rgba(239,68,68,0.45);text-decoration:line-through;" title="Đã khai tử / không hợp lệ">${esc(m)}</span>`).join('');
+    return `
+      <div class="dt-card ${e.models?.length ? 'enabled' : ''}">
+        <div class="dt-card-top">
+          <span class="dt-card-title">${appBadge} ${esc(e.app.toUpperCase())} • ${esc(e.nodeName)}</span>
+          <span class="pill ${e.models?.length ? 'pill-done' : 'pill-muted'}">${e.models?.length || 0} model</span>
+        </div>
+        <div class="hdr-sub">👤 ${esc(accTxt)}${e.checkedAt ? ` • ${esc(formatTime(e.checkedAt))}` : ''}</div>
+        <div class="dt-meta-chips">
+          ${liveChips}${moreCnt > 0 ? `<span class="dt-chip">+${moreCnt} nữa</span>` : ''}
+          ${depChips}
+        </div>
+        ${e.error && !e.models?.length ? `<div class="hdr-sub" style="color:#fca5a5;">⚠️ ${esc(e.error)}</div>` : ''}
+      </div>`;
+  }).join('');
+}
+
+async function triggerLiveModelCatalogRefresh() {
+  showToast('🔄 Đang quét model sống trên toàn bộ ứng dụng, tài khoản & các máy...');
+  const btn1 = document.getElementById('btn-catalog-scan-now');
+  const btn2 = document.getElementById('btn-catalog-refresh');
+  if (btn1) btn1.disabled = true;
+  if (btn2) btn2.disabled = true;
+  try {
+    const res = await fetch('/api/chat/model-catalog/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ includePeers: true, reason: 'manual-chat' })
+    });
+    const data = await res.json();
+    if (!res.ok || data.ok === false) {
+      return showToast(`❌ ${data.error || 'Không quét được danh mục model'}`);
+    }
+    lastDockAuxFingerprint = '';
+    if (data.catalog && chatState) {
+      chatState.modelCatalog = data.catalog;
+      renderModelCatalogModule(data.catalog);
+    }
+    showToast(`✅ ${data.summary || 'Đã cập nhật danh mục Model AI sống!'}`);
+    fetchChatState();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btn1) btn1.disabled = false;
+    if (btn2) btn2.disabled = false;
+  }
+}
+
+document.getElementById('btn-catalog-scan-now')?.addEventListener('click', triggerLiveModelCatalogRefresh);
+document.getElementById('btn-catalog-refresh')?.addEventListener('click', triggerLiveModelCatalogRefresh);
 
 window.focusWorkerPrompt = function (nodeName) {
   fillPrompt(`@${nodeName} `);
