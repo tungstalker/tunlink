@@ -89,6 +89,7 @@ import {
   launchRdpWithCredentials
 } from './integrations.mjs';
 import {
+  getOllamaDetails,
   switchOllamaModel,
   unloadOllamaModel,
   startPullOllamaModel,
@@ -1648,15 +1649,23 @@ async function handleRequest(req, res) {
 
       if (req.method === 'GET' && pathname === '/api/chat/state') {
         const nodes = await getLinkedNodes();
+        const selfNode = nodes.find((n) => n.isSelf);
+        const loadedCtx = Number(selfNode?.ollama?.loadedModels?.[0]?.contextLength) || 0;
         return sendJson(res, 200, {
           version: APP_VERSION,
           selfNodeId: config.nodeId,
           nodeName: config.nodeName,
           leadAi: config.leadAi,
+          contextConfig: {
+            ollamaNumCtx: Number(config.ollamaNumCtx) || 0,
+            chatContextMessages: Number(config.chatContextMessages) || 16,
+            loadedContextLength: loadedCtx
+          },
           roster: buildAiRoster(nodes),
           messages: swarm.getChatHistory(80),
           jobs: swarm.getJobs(25),
           busMessages: swarm.getBusMessages(30),
+          latestUpdates: swarm.getLatestUpdates(12),
           liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState()),
           chatBridge: chatBridge.getPublicState()
         });
@@ -1691,6 +1700,47 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, leadAi: config.leadAi });
       }
 
+      if (req.method === 'POST' && pathname === '/api/chat/context') {
+        const body = await readJsonBody(req);
+        if (body.ollamaNumCtx !== undefined) {
+          const rawCtx = Number(body.ollamaNumCtx);
+          if (!Number.isFinite(rawCtx) || rawCtx < 0 || rawCtx > 262144) {
+            return sendJson(res, 400, { error: 'Giá trị num_ctx phải là 0 (Auto) hoặc từ 1024 đến 262144.' });
+          }
+          if (rawCtx > 0 && rawCtx < 1024) {
+            return sendJson(res, 400, { error: 'Giá trị num_ctx tối thiểu là 1024 (hoặc 0 để Auto).' });
+          }
+          config.ollamaNumCtx = Math.round(rawCtx);
+        }
+        if (body.chatContextMessages !== undefined) {
+          const rawTurns = Number(body.chatContextMessages);
+          if (!Number.isFinite(rawTurns) || rawTurns < 2 || rawTurns > 60) {
+            return sendJson(res, 400, { error: 'Số tin nhắn nhớ ngữ cảnh phải từ 2 đến 60.' });
+          }
+          config.chatContextMessages = Math.round(rawTurns);
+        }
+        saveConfig(config);
+        let reloadResult = null;
+        if (body.reloadModel && config.activeModel && config.ollamaNumCtx >= 1024) {
+          reloadResult = await switchOllamaModel(config.ollamaUrl, {
+            model: config.activeModel,
+            preload: true,
+            unloadOthers: false,
+            numCtx: config.ollamaNumCtx
+          }).catch((e) => ({ ok: false, error: e.message }));
+        }
+        const ollamaInfo = await getOllamaDetails(config.ollamaUrl).catch(() => null);
+        return sendJson(res, 200, {
+          ok: true,
+          contextConfig: {
+            ollamaNumCtx: Number(config.ollamaNumCtx) || 0,
+            chatContextMessages: Number(config.chatContextMessages) || 16,
+            loadedContextLength: Number(ollamaInfo?.loadedModels?.[0]?.contextLength) || 0
+          },
+          reloadResult
+        });
+      }
+
       if (req.method === 'POST' && pathname === '/api/chat/switch-model') {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
@@ -1699,7 +1749,8 @@ async function handleRequest(req, res) {
           const out = await switchOllamaModel(config.ollamaUrl, {
             model: body.model,
             preload: body.preload !== false,
-            unloadOthers: body.unloadOthers !== false
+            unloadOthers: body.unloadOthers !== false,
+            numCtx: Number(body.numCtx ?? config.ollamaNumCtx) || 0
           });
           config.activeModel = body.model;
           config.defaultModel = body.model;
@@ -1945,6 +1996,12 @@ async function handleRequest(req, res) {
           storage: getStorageStats(),
           sidebarModules: config.sidebarModules || null,
           chatMessages: swarm.getChatHistory(25),
+          latestUpdates: swarm.getLatestUpdates(10),
+          contextConfig: {
+            ollamaNumCtx: Number(config.ollamaNumCtx) || 0,
+            chatContextMessages: Number(config.chatContextMessages) || 16,
+            loadedContextLength: Number(nodes.find((n) => n.isSelf)?.ollama?.loadedModels?.[0]?.contextLength) || 0
+          },
           remote: tunnel.getState(),
           bridge: bridge.getState(),
           webAuth: {
@@ -3724,7 +3781,8 @@ async function handleRequest(req, res) {
           const out = await switchOllamaModel(config.ollamaUrl, {
             model: body.model,
             preload: body.preload !== false,
-            unloadOthers: body.unloadOthers !== false
+            unloadOthers: body.unloadOthers !== false,
+            numCtx: Number(body.numCtx ?? config.ollamaNumCtx) || 0
           });
           config.activeModel = body.model;
           config.defaultModel = body.model;

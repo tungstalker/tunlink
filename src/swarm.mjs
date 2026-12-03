@@ -237,6 +237,7 @@ export class SwarmOrchestrator {
   }
 
   appendChat(msg) {
+    const now = msg.createdAt || new Date().toISOString();
     const entry = {
       id: msg.id || `msg-${crypto.randomBytes(5).toString('hex')}`,
       role: msg.role || 'assistant', // user | assistant | system
@@ -244,7 +245,8 @@ export class SwarmOrchestrator {
       text: msg.text || '',
       jobId: msg.jobId || null,
       meta: msg.meta || null,
-      createdAt: msg.createdAt || new Date().toISOString()
+      createdAt: now,
+      updatedAt: msg.updatedAt || now
     };
     this.chatMessages.push(entry);
     if (this.chatMessages.length > 200) {
@@ -257,9 +259,58 @@ export class SwarmOrchestrator {
   updateChatByJobId(jobId, patch) {
     const msg = this.chatMessages.find((m) => m.jobId === jobId && m.role === 'assistant');
     if (msg) {
-      Object.assign(msg, patch);
+      Object.assign(msg, patch, { updatedAt: new Date().toISOString() });
       saveJsonArray(CHAT_PATH, this.chatMessages, 200);
     }
+  }
+
+  getLatestUpdates(limit = 10) {
+    const items = [];
+    const recentMsgs = this.chatMessages.slice(-15);
+    for (const m of recentMsgs) {
+      const at = m.updatedAt || m.createdAt || '';
+      items.push({
+        id: `chat-${m.id}`,
+        kind: m.role === 'user' ? 'user' : 'chat',
+        actor: m.sender || (m.role === 'user' ? 'Bạn' : 'AI'),
+        status: m.meta?.status || (m.role === 'user' ? 'sent' : 'done'),
+        summary: String(m.text || '').replace(/\s+/g, ' ').trim().slice(0, 180),
+        jobId: m.jobId || null,
+        at
+      });
+    }
+    for (const j of this.jobs.slice(0, 8)) {
+      const at = j.finishedAt || j.startedAt || '';
+      const subDone = (j.subtasks || []).filter((s) => s.status === 'done').length;
+      const subTotal = (j.subtasks || []).length;
+      const summary = j.error
+        ? `Lỗi: ${j.error}`
+        : (j.planSummary || j.finalSummary || j.instruction || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+      items.push({
+        id: `job-${j.id}`,
+        kind: 'swarm',
+        actor: j.leadAi?.nodeName ? `${j.leadAi.nodeName} (${j.leadAi.model || j.leadAi.engine})` : 'AI Swarm',
+        status: j.status,
+        summary: subTotal > 0 ? `[${subDone}/${subTotal}] ${summary}` : summary,
+        jobId: j.id,
+        at
+      });
+    }
+    if (this.worklog && typeof this.worklog.list === 'function') {
+      for (const w of this.worklog.list({ limit: 8 })) {
+        items.push({
+          id: `wlog-${w.id}`,
+          kind: 'worklog',
+          actor: `${w.nodeName || 'Node'} (${w.agent || w.engine || 'AI'})`,
+          status: w.status || 'done',
+          summary: `${w.title || ''}${w.report ? ` — ${String(w.report).replace(/\s+/g, ' ').slice(0, 120)}` : ''}`.trim(),
+          jobId: null,
+          at: w.createdAt || ''
+        });
+      }
+    }
+    items.sort((a, b) => Date.parse(b.at || 0) - Date.parse(a.at || 0));
+    return items.slice(0, Math.max(1, Math.min(30, Number(limit) || 10)));
   }
 
   saveJobs() {
@@ -303,9 +354,10 @@ export class SwarmOrchestrator {
         model: useModel,
         detail: (prompt || chatMessages[chatMessages.length - 1]?.content || '').slice(0, 90)
       });
+      const numCtx = Number(cfg.ollamaNumCtx) || 0;
       try {
         if (resolved.isSelf) {
-          const reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, useModel, chatMessages);
+          const reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, useModel, chatMessages, { numCtx });
           this.matrix?.endFlow(flowId, { status: 'done', model: useModel });
           return { ok: true, nodeId: cfg.nodeId, nodeName: cfg.nodeName, engine: 'local-ai', model: useModel, reply };
         }
@@ -316,7 +368,8 @@ export class SwarmOrchestrator {
           `${resolved.baseUrl}/api/ai/api/chat`,
           this.peerAuthHeaders(resolved.peer),
           useModel,
-          chatMessages
+          chatMessages,
+          { numCtx }
         );
         this.matrix?.endFlow(flowId, { status: 'done', model: useModel });
         return { ok: true, nodeId: resolved.node.nodeId, nodeName: resolved.node.nodeName, engine: 'local-ai', model: useModel, reply };
@@ -705,12 +758,15 @@ export class SwarmOrchestrator {
   }
 
   async executeJobAsync(job, roster) {
+    const cfg = this.getConfig();
+    const historyWindow = Math.max(2, Math.min(60, Number(cfg.chatContextMessages) || 16));
+
     // 1. Direct Chat Mode (fast 1-on-1 reply from chosen AI)
     if (job.mode === 'direct') {
       const recentContext = this.chatMessages
-        .filter((m) => m.jobId !== job.id && (m.role === 'user' || m.role === 'assistant'))
-        .slice(-8)
-        .map((m) => ({ role: m.role, content: m.text }));
+        .filter((m) => m.jobId !== job.id && (m.role === 'user' || m.role === 'assistant') && m.meta?.status !== 'error')
+        .slice(-historyWindow)
+        .map((m) => ({ role: m.role, content: String(m.text || '').slice(0, 4000) }));
 
       const cloudHint = this.cloudHub ? this.cloudHub.getSummaryForAiPrompt() : '';
       const res = await this.callNodeAi({
@@ -840,8 +896,14 @@ export class SwarmOrchestrator {
       'Lưu ý: Chỉ chọn nodeId & engine có sẵn. Nếu không cần actions có thể bỏ qua trường actions. Trả về DUY NHẤT JSON.'
     ].join('\n');
 
+    const recentTurns = this.chatMessages
+      .filter((m) => m.jobId !== job.id && (m.role === 'user' || m.role === 'assistant') && m.meta?.status !== 'error')
+      .slice(-Math.min(10, historyWindow))
+      .map((m) => `${m.role === 'user' ? 'User' : 'AI'} (${m.sender}): ${String(m.text || '').replace(/\s+/g, ' ').slice(0, 320)}`);
+
     const plannerUser = [
       `Yêu cầu của người dùng:\n${job.instruction}`,
+      recentTurns.length > 0 ? `\nNgữ cảnh hội thoại gần nhất (${recentTurns.length} tin):\n${recentTurns.join('\n')}` : '',
       `\nChiến lược gợi ý tự động: ${job.routingReason || 'Tự động chọn'} (worker gợi ý: ${job.recommendedWorkerEngine || 'local-ai'})`,
       `\nDanh sách máy tính & điện thoại Android đang online:\n${rosterSummary}`,
       ecoLines.length > 0 ? `\nPhần mềm AI & Agents liên kết sẵn:\n${ecoLines.join('\n')}` : '',
@@ -876,7 +938,29 @@ export class SwarmOrchestrator {
       this.matrix?.endFlow(planFlow, { status: 'done', model: planResp.model || job.leadAi.model });
     } catch (err) {
       this.matrix?.endFlow(planFlow, { status: 'error', detail: err.message });
-      throw err;
+      // Auto-fallback to a healthy local Ollama or External API Lead so chat never dies on a flaky peer!
+      const fallbackNode = roster.find((r) => r.isSelf && r.ollamaAvailable && r.models.length > 0)
+        || roster.find((r) => r.nodeId !== job.leadAi.nodeId && r.ollamaAvailable && r.models.length > 0);
+      const canFallbackLocal = Boolean(fallbackNode && (fallbackNode.nodeId !== job.leadAi.nodeId || job.leadAi.engine !== 'local-ai'));
+      if (canFallbackLocal) {
+        const fbModel = fallbackNode.activeModel || fallbackNode.models[0];
+        this.updateChatByJobId(job.id, {
+          text: `⚠️ Lead ${job.leadAi.nodeName} gặp lỗi (${err.message}).\n🔄 Tự động chuyển dự phòng sang **${fallbackNode.nodeName} (${fbModel})** để tiếp tục phân bổ...`,
+          meta: { status: 'planning' }
+        });
+        job.leadAi = { nodeId: fallbackNode.nodeId, nodeName: fallbackNode.nodeName, engine: 'local-ai', model: fbModel };
+        planResp = await this.callNodeAi({
+          targetNodeId: fallbackNode.nodeId,
+          engine: 'local-ai',
+          model: fbModel,
+          messages: [
+            { role: 'system', content: plannerSystem },
+            { role: 'user', content: plannerUser }
+          ]
+        });
+      } else {
+        throw err;
+      }
     }
 
     const plan = extractJsonObject(planResp.reply);
