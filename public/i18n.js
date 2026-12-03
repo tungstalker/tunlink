@@ -1,0 +1,470 @@
+(function () {
+  'use strict';
+
+  const STORAGE_KEY = 'tunlink_lang_v1';
+
+  // Exact-match dictionary (Vietnamese -> Idiomatic English)
+  const EXACT_MAP = new Map([
+    // Global Brand, Header & Navigation
+    ['TunLink — Không gian Đa Máy & AI Swarm', 'TunLink — Multi-Machine Workspace & AI Swarm'],
+    ['TunLink AI Swarm — Trò chuyện & Điều phối AI Toàn màn hình', 'TunLink AI Swarm — Fullscreen AI Chat & Orchestration'],
+    ['Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI', 'Multi-Machine Mesh & AI Swarm • 60fps Remote, File Explorer, Terminal & Local AI'],
+    ['Cổng kết nối Đa Máy & AI Swarm bảo mật', 'Secure Multi-Machine & AI Swarm Portal'],
+    ['TÍNH NĂNG CHÍNH', 'CORE FEATURES'],
+    ['TRUY CẬP NHANH', 'QUICK ACCESS'],
+    ['Chat AI', 'AI Chat'],
+    ['Điều khiển & Remote', 'Control & Remote'],
+    ['AI Swarm & Model', 'AI Swarm & Models'],
+    ['Liên minh Swarm', 'Swarm Alliance'],
+    ['Test Local AI Model', 'Local AI Model Lab'],
+    ['API & Xoay vòng AI', 'API Pool & AI Rotation'],
+    ['Cloud, Backup & Kênh', 'Cloud, Backup & Channels'],
+    ['App, Agent & Bot Chat', 'Apps, Agents & Chat Bots'],
+    ['Watchdog & Tự sửa', 'Watchdog & Self-Evolve'],
+    ['Duyệt File', 'File Explorer'],
+    ['Terminal', 'Terminal'],
+    ['Ghi chú & Gửi File', 'Notes & File Bridge'],
+    ['Cài đặt & Bảo mật', 'Settings & Security'],
+    ['Tải App Mobile', 'Get Mobile App'],
+    ['Quét', 'Scan'],
+    ['Quét LAN & Đồng bộ', 'Scan LAN & Sync'],
+    ['Cập nhật', 'Update'],
+    ['Đăng xuất', 'Log Out'],
+    ['Đăng nhập', 'Log In'],
+    ['Trang chủ', 'Home'],
+    ['Dự án', 'Projects'],
+    ['Hội thoại mới', 'New Chat'],
+    ['＋ Hội thoại mới', '+ New Chat'],
+    ['➕ Dự án', '+ Project'],
+    ['☰ Menu', '☰ Menu'],
+    ['🧩 Module', '🧩 Modules'],
+    ['➕ Module', '+ Module'],
+    ['Gửi tin', 'Send'],
+    ['🎙️ Nói', '🎙️ Speak'],
+    ['Thu gọn ▲', 'Collapse ▲'],
+    ['Xem thêm ▼', 'Show More ▼'],
+    ['Làm mới', 'Refresh'],
+    ['🔄 Làm mới', '🔄 Refresh'],
+    ['Đang kiểm tra...', 'Checking...'],
+    ['Đang tải...', 'Loading...'],
+    ['Đang đồng bộ các cập nhật gần nhất...', 'Syncing latest updates...'],
+    ['🆕 Cập nhật mới nhất', '🆕 Latest Updates'],
+    ['🟢 Sẵn sàng', '🟢 Ready'],
+
+    // Cluster Stats
+    ['Máy đã liên kết', 'Linked Machines'],
+    ['Phát hiện mới', 'Newly Discovered'],
+    ['Tổng RAM / VRAM cụm', 'Cluster RAM / VRAM'],
+    ['Local AI mạnh nhất', 'Strongest Local AI'],
+
+    // Login Gate
+    ['Mật khẩu truy cập', 'Access Password'],
+    ['Nhập mật khẩu truy cập TunLink...', 'Enter your TunLink access password...'],
+    ['Nhập lại mật khẩu', 'Confirm Password'],
+    ['Nhập lại mật khẩu vừa tạo...', 'Re-enter your new password...'],
+    ['💡 Xem gợi ý mật khẩu', '💡 Show Password Hint'],
+    ['🔓 Đăng nhập', '🔓 Sign In'],
+    ['Ghi nhớ thiết bị này', 'Remember this device'],
+    ['✨ Tạo mật khẩu ngay', '✨ Create Password Now'],
+    ['⚠️ Chưa tạo mật khẩu bảo vệ Website', '⚠️ Web Access Password Not Set Yet'],
+
+    // Swarm Alliance Hero & Gates
+    ['🤝 Liên minh Swarm Toàn Cầu (Swarm Alliance)', '🤝 Global Swarm Alliance'],
+    ['🚀 Tham gia Liên minh Swarm', '🚀 Join Swarm Alliance'],
+    ['⏸️ Rời Liên minh', '⏸️ Leave Alliance'],
+    ['🔄 Đồng bộ Mạng & Chuỗi', '🔄 Sync Network & Chain'],
+    ['🛡️ Kiểm tra Bản chính thống', '🛡️ Verify Official Build'],
+    ['Trạng thái Liên minh', 'Alliance Status'],
+    ['Máy Liên minh Online', 'Online Alliance Peers'],
+    ['Số dư Ví (TLT)', 'Wallet Balance (TLT)'],
+    ['Quỹ Miễn phí 10M còn lại', 'Remaining 10M Free Pool'],
+    ['Chiều cao Blockchain', 'Blockchain Height'],
+    ['🛡️ Cổng Xác thực TunLink Chính thống & Mới nhất', '🛡️ Official & Latest TunLink Attestation Gate'],
+    ['Nguồn chính thống', 'Official Repository'],
+    ['Phiên bản mới nhất', 'Latest Version'],
+    ['Toàn vẹn mã nguồn', 'Code Integrity (SHA-256)'],
+    ['Cổng Internet công khai', 'Public Internet Endpoint'],
+    ['🌐 Bật Quick Tunnel Miễn phí', '🌐 Start Free Quick Tunnel'],
+    ['⬆️ Cập nhật TunLink mới nhất', '⬆️ Update TunLink to Latest'],
+
+    // Blockchain Wallet & Give-to-Get
+    ['⛓️ Ví Blockchain TLT & Kinh tế Cho - Nhận', '⛓️ TLT Blockchain Wallet & Give-to-Get Economy'],
+    ['Địa chỉ Ví mật mã', 'Cryptographic Wallet Address'],
+    ['📋 Copy Ví', '📋 Copy Wallet'],
+    ['Số dư khả dụng', 'Available Balance'],
+    ['Đang khóa Escrow', 'Locked in Escrow'],
+    ['Đã cho đi (Kiếm được)', 'Contributed (Earned)'],
+    ['Đã nhận hỗ trợ (Đã dùng)', 'Received Help (Spent)'],
+    ['Quỹ 10,000,000 TLT Miễn phí đầu tiên', 'First 10,000,000 Free Starter TLT Pool'],
+    ['Quy tắc Cho - Nhận (Give-to-Get)', 'Give-to-Get Rule'],
+
+    // Resource Policy & Paid Cutoff
+    ['🛡️ Chính sách Chia sẻ Tài nguyên & Ngắt CLI / API Trả phí', '🛡️ Resource Sharing Policy & Paid CLI / API Cutoff'],
+    ['🛡️ Chế độ Chỉ Local AI — Ngắt 100% CLI & API trả phí (0đ chi phí)', '🛡️ Local AI Only Mode — Cut Off 100% Paid CLIs & APIs ($0 Cost)'],
+    ['💾 Lưu chính sách chia sẻ', '💾 Save Sharing Policy'],
+    ['↩ Khôi phục', '↩ Reset'],
+    ['🔒 Chặn Shell từ Internet', '🔒 Block Internet Shell'],
+    ['🔒 Chặn Đọc File máy cục bộ', '🔒 Block Local File Access'],
+
+    // Private Friend Groups
+    ['👥 Mạng Lưới Riêng Nhóm Bạn (0 Token • Chia sẻ tự do & Nhật ký Nhận/Gửi)', '👥 Private Friend Alliance Groups (0 Tokens • Free Sharing & Send/Receive Log)'],
+    ['➕ Tạo Nhóm Bạn Riêng mới', '➕ Create New Private Friend Group'],
+    ['✨ Tạo Nhóm & Lấy Mã Mời', '✨ Create Group & Get Invite Code'],
+    ['🔗 Tham Gia Nhóm Bạn bằng Mã Mời', '🔗 Join Friend Group with Invite Code'],
+    ['🤝 Tham Gia Nhóm (0 Token)', '🤝 Join Group (0 Tokens)'],
+    ['Tên nhóm (vd: Team Dev Nhà Tùng)...', 'Group name (e.g. Dev Squad)...'],
+    ['Mô tả ngắn (tùy chọn)...', 'Short description (optional)...'],
+    ['Dán mã mời tla-group://... của bạn bè vào đây...', 'Paste your friend\'s tla-group://... invite code here...'],
+    ['Thành viên & Cán cân Nhận / Gửi:', 'Members & Send / Receive Balance:'],
+    ['📋 Copy Mã Mời', '📋 Copy Invite Code'],
+    ['🔄 Đồng bộ', '🔄 Sync'],
+    ['⚡ Gửi việc (0 TLT)', '⚡ Dispatch (0 TLT)'],
+    ['🚪 Rời nhóm', '🚪 Leave Group'],
+    ['🗑️ Xóa hẳn', '🗑️ Delete'],
+    ['🚫 Chặn', '🚫 Block'],
+    ['🔓 Mở chặn', '🔓 Unblock'],
+    ['🟢 Đang tham gia • 0 Token', '🟢 Active Member • 0 Tokens'],
+    ['⚪ Đã rút khỏi nhóm', '⚪ Left Group'],
+    ['🎁 0 TLT Miễn phí', '🎁 0 TLT Free'],
+
+    // Default Chat & Project Alliance Settings
+    ['⚙️ Mặc định Nhờ Liên minh cho Chat AI & Dự án mới', '⚙️ Default Alliance Assistance for New Chats & Projects'],
+    ['🤝 Mặc định Nhờ Liên minh Swarm (Chat mới & Dự án mới)', '🤝 Default Swarm Alliance Settings (New Chats & Projects)'],
+    ['🤝 Cài đặt Mặc định Nhờ Liên minh (Chat mới & Dự án mới)', '🤝 Default Alliance Settings (New Chats & Projects)'],
+    ['Mặc định BẬT', 'Default ON'],
+    ['nhờ Liên minh hỗ trợ', 'for Alliance assistance'],
+    ['Nhóm chỉ định / Phạm vi mặc định', 'Designated Group / Default Scope'],
+    ['Nhóm / Phạm vi mặc định', 'Default Group / Scope'],
+    ['Ngân sách Token mặc định (TLT)', 'Default Token Budget (TLT)'],
+    ['Áp dụng luôn cho các dự án đã chỉnh trước đó', 'Also override previously customized projects'],
+    ['Áp dụng ghi đè lên cả các dự án đã cài đặt riêng trước đó', 'Also override previously customized projects'],
+    ['💾 Lưu mặc định', '💾 Save Defaults'],
+    ['💾 Lưu cài đặt mặc định', '💾 Save Default Settings'],
+    ['🤝 Mở trang Liên minh', '🤝 Open Alliance Tab'],
+    ['Mặc định: TẮT', 'Default: OFF'],
+    ['Mặc định: BẬT', 'Default: ON'],
+    ['🔒 Mặc định: TẮT', '🔒 Default: OFF'],
+    ['🟢 Mặc định: BẬT', '🟢 Default: ON'],
+    ['🛡️ Tự ẩn bí mật: LUÔN BẬT', '🛡️ Secret Redaction: ALWAYS ON'],
+    ['🔒 Chỉ Nhóm Bạn Riêng (0 Token • Bảo mật nhất)', '🔒 Private Friend Groups Only (0 Tokens • Most Secure)'],
+    ['🌐 Nhóm Bạn ưu tiên + Liên minh Toàn cầu', '🌐 Friend Groups First + Global Alliance'],
+    ['⛓️ Liên minh Toàn cầu (Blockchain Token)', '⛓️ Global Alliance (Blockchain Tokens)'],
+    ['↩ Theo mặc định', '↩ Follow Default'],
+    ['🛡️ Tự ẩn bí mật • Cấm Shell/File', '🛡️ Auto-Redact Secrets • No Shell/File'],
+    ['🛡️ BẬT bảo vệ: Tự ẩn bí mật • Chỉ gửi văn bản • Cấm Shell/File', '🛡️ Protected: Auto-Redact Secrets • Text Only • No Shell/File'],
+    ['🔒 ĐANG TẮT: 100% xử lý nội bộ trên máy của bạn', '🔒 OFF: 100% Local Processing on Your Machines'],
+
+    // Alliance Dispatch, Peers & Blockchain Explorer
+    ['⚡ Gửi Việc lên Liên minh Swarm / Nhóm Bạn Riêng', '⚡ Dispatch AI Job to Swarm Alliance / Private Group'],
+    ['Mạng lưới đích (Liên minh Toàn cầu tính Token hay Nhóm Bạn Riêng 0 Token)', 'Target Network (Global Blockchain TLT or Private Friend Group 0 Tokens)'],
+    ['🌐 Liên minh Toàn cầu (Blockchain Token TLT)', '🌐 Global Swarm Alliance (Blockchain TLT)'],
+    ['Yêu cầu / Prompt cần Liên minh AI xử lý', 'Prompt / Task for Alliance AI'],
+    ['System Prompt (tùy chọn)', 'System Prompt (optional)'],
+    ['Chế độ phân phối', 'Dispatch Mode'],
+    ['🤖 Tự chọn máy tối ưu (Auto)', '🤖 Auto-Select Best Peer'],
+    ['🎯 Chọn máy cụ thể (Single)', '🎯 Specific Peer (Single)'],
+    ['🌐 Chạy song song nhiều máy (Swarm)', '🌐 Parallel Multi-Peer (Swarm)'],
+    ['Máy Liên minh mục tiêu', 'Target Alliance Peer'],
+    ['Số máy chạy song song', 'Parallel Peer Count'],
+    ['Loại tác vụ', 'Task Type'],
+    ['💬 Tổng quát (General)', '💬 General'],
+    ['💻 Lập trình (Coding)', '💻 Coding'],
+    ['🧠 Suy luận sâu (Reasoning)', '🧠 Deep Reasoning'],
+    ['📝 Tóm tắt (Summary)', '📝 Summary'],
+    ['Model ưu tiên (tùy chọn)', 'Preferred Model (optional)'],
+    ['Tự động chọn tốt nhất...', 'Auto-select best...'],
+    ['Ngân sách Token tối đa (TLT)', 'Max Token Budget (TLT)'],
+    ['⚡ Gửi việc lên Liên minh Swarm', '⚡ Dispatch to Swarm Alliance'],
+    ['📋 Lịch sử Tác vụ Liên minh gần đây', '📋 Recent Alliance Jobs'],
+    ['🌍 Mạng lưới Peer Liên minh Swarm', '🌍 Swarm Alliance Peer Network'],
+    ['➕ Kết nối Peer', '➕ Connect Peer'],
+    ['📋 Copy Link Node của tôi', '📋 Copy My Node Link'],
+    ['⛓️ Sổ cái Blockchain Chống giả mạo (TLT Explorer)', '⛓️ Tamper-Proof Blockchain Ledger (TLT Explorer)'],
+    ['🛡️ Xác minh toàn vẹn chuỗi Blockchain', '🛡️ Verify Full Blockchain Integrity'],
+    ['Blocks', 'Blocks'],
+    ['Giao dịch Token', 'Token Transactions'],
+
+    // Chat AI Settings & Quick Chips
+    ['⚙️ Cài đặt AI, Ngữ cảnh & Giọng nói', '⚙️ AI, Context & Voice Settings'],
+    ['🧠 Trợ lý AI điều phối chính', '🧠 Lead AI Orchestrator'],
+    ['📁 Dự án đích trên máy chủ', '📁 Target Host Project'],
+    ['🔀 Chế độ thực thi', '🔀 Execution Mode'],
+    ['✨ Tự động điều phối thông minh (AI cục bộ, API và các thiết bị)', '✨ Smart Auto-Orchestration (Local AI, APIs & Devices)'],
+    ['🤖 Chia nhỏ công việc cho nhiều máy chạy song song', '🤖 Parallel Multi-Machine Swarm Split'],
+    ['💬 Trò chuyện trực tiếp 1-1', '💬 Direct 1-on-1 Chat'],
+    ['📏 Cài đặt độ dài ngữ cảnh & bộ nhớ hội thoại', '📏 Context Length & Conversation Memory'],
+    ['Độ dài ngữ cảnh mô hình (token)', 'Model Context Length (tokens)'],
+    ['Số tin nhắn lưu nhớ ngữ cảnh', 'Conversation Memory Turns'],
+    ['💾 Lưu ngữ cảnh', '💾 Save Context'],
+    ['🔄 Lưu & Nạp lại mô hình', '🔄 Save & Reload Model'],
+    ['🎙️ Cài đặt giọng nói trò chuyện với AI', '🎙️ Voice AI Settings'],
+    ['Ngôn ngữ nhận diện giọng nói', 'Speech Recognition Language'],
+    ['Tốc độ giọng đọc của AI', 'AI Voice Speed'],
+    ['🗺️ Ma trận hoạt động AI trực tiếp', '🗺️ Live AI Activity Matrix'],
+    ['📊 Trạng thái các máy', '📊 Machine Status'],
+    ['🌐 Mở trình duyệt web', '🌐 Open Web Browser'],
+    ['📱 Thông báo điện thoại', '📱 Phone Notifications'],
+    ['🛡️ Sao lưu đám mây', '🛡️ Cloud Backup'],
+    ['Nhập yêu cầu hoặc bấm nút Nói để trò chuyện bằng giọng nói với AI...', 'Type your request or press Speak to talk with AI...'],
+    ['💬 Hỏi đáp và điều phối tự do (không gắn dự án)', '💬 Free Chat & Orchestration (No Project Bound)'],
+    ['🖥️ Theo máy (Chưa chọn dự án)', '🖥️ Machine Scope (No Project)'],
+    ['🧩 Module tùy chọn', '🧩 Custom Modules'],
+    ['🖥️ Chế độ theo Máy', '🖥️ Machine Scope'],
+    ['🔄 Tự động cập nhật & Rollback phiên bản GitHub', '🔄 Auto-Update & GitHub Version Rollback'],
+    ['🌐 Ngôn ngữ Giao diện (Language)', '🌐 Interface Language']
+  ]);
+
+  // Pattern-based translations for dynamic / parameterized strings
+  const PATTERNS = [
+    [/^Cho phép nhờ Liên minh hỗ trợ dự án "(.+)" \(theo mặc định\)$/, 'Allow Alliance help for project "$1" (default)'],
+    [/^Cho phép nhờ Liên minh hỗ trợ dự án "(.+)" \(tùy chỉnh riêng\)$/, 'Allow Alliance help for project "$1" (custom)'],
+    [/^Cho phép nhờ Liên minh hỗ trợ dự án "(.+)"$/, 'Allow Alliance help for project "$1"'],
+    [/^Nhờ Liên minh hỗ trợ đoạn chat này \(theo mặc định\)$/, 'Request Alliance help for this chat (default)'],
+    [/^Nhờ Liên minh hỗ trợ đoạn chat này \(tùy chỉnh riêng\)$/, 'Request Alliance help for this chat (custom)'],
+    [/^👥 Nhóm chỉ định: (.+) \(0 Token • (\d+) online\)$/, '👥 Designated Group: $1 (0 Tokens • $2 online)'],
+    [/^👥 Nhóm: (.+) \(0 Token • (\d+) online\)$/, '👥 Group: $1 (0 Tokens • $2 online)'],
+    [/^👥 Nhóm Bạn Riêng: (.+) \(0 Token • (\d+) online\)$/, '👥 Private Group: $1 (0 Tokens • $2 online)'],
+    [/^🌐 Nhóm Bạn ưu tiên \+ Liên minh Toàn cầu \((\d+) online\)$/, '🌐 Friend Groups First + Global Alliance ($1 online)'],
+    [/^⛓️ Liên minh Toàn cầu \(Blockchain Token • (\d+) online\)$/, '⛓️ Global Alliance (Blockchain Tokens • $1 online)'],
+    [/^⚡ Gửi vào Nhóm "(.+)" \(0 TLT\)$/, '⚡ Dispatch to Group "$1" (0 TLT)'],
+    [/^📤 Mình nhờ: (\d+) việc \(~([^)]+) tok\)$/, '📤 Requested: $1 jobs (~$2 tok)'],
+    [/^📥 Mình giúp: (\d+) việc \(~([^)]+) tok\)$/, '📥 Helped: $1 jobs (~$2 tok)'],
+    [/^📜 Nhật ký chi tiết Nhận \/ Gửi \((\d+) lượt gần nhất — 0 Token\)$/, '📜 Detailed Send / Receive Log ($1 recent — 0 Tokens)'],
+    [/^👥 (\d+) Nhóm đang tham gia$/, '👥 $1 Active Groups'],
+    [/^🖥️ (\d+) Bạn bè Online$/, '🖥️ $1 Friends Online'],
+    [/^🌍 (\d+) Peer sẵn sàng$/, '🌍 $1 Peers Ready'],
+    [/^💳 Khả dụng: (.+) TLT$/, '💳 Available: $1 TLT'],
+    [/^Auto-Update: Bật$/, 'Auto-Update: ON'],
+    [/^Auto-Update: Tắt$/, 'Auto-Update: OFF'],
+    [/^(\d+) máy tính(?: và (\d+) điện thoại Android)? trực tuyến • (\d+) mô hình AI sẵn sàng$/, (_, pc, andr, ai) => `${pc} PC${pc === '1' ? '' : 's'}${andr ? ` & ${andr} Android` : ''} online • ${ai} AI models ready`],
+    [/^📏 Ngữ cảnh: (.+)$/, '📏 Context: $1'],
+    [/^📅 Daily: (\d+) bật$/, '📅 Daily: $1 active'],
+    [/^(\d+) tác vụ$/, '$1 jobs'],
+    [/^🛡️ Ẩn (\d+) bí mật$/, '🛡️ Redacted $1 secrets'],
+    [/^📤 Gửi nhờ$/, '📤 Sent'],
+    [/^📥 Nhận giúp$/, '📥 Helped'],
+    [/^Chưa có tác vụ Liên minh nào\.?$/, 'No Alliance jobs yet.'],
+    [/^Chưa có mạng lưới nhóm bạn riêng nào\..*$/, 'No private friend groups yet. Create a new group or paste an invite code to connect with friends!']
+  ];
+
+  const origTextMap = new WeakMap();
+  const origAttrMap = new WeakMap();
+  const TRANSLATABLE_ATTRS = ['placeholder', 'title', 'aria-label'];
+  const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'CODE', 'PRE', 'NOSCRIPT', 'SVG']);
+
+  function detectInitialLang() {
+    try {
+      const urlParam = new URLSearchParams(window.location.search).get('lang');
+      if (urlParam === 'en' || urlParam === 'vi') {
+        localStorage.setItem(STORAGE_KEY, urlParam);
+        return urlParam;
+      }
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved === 'en' || saved === 'vi') return saved;
+    } catch {}
+    const nav = String(navigator.language || '').toLowerCase();
+    return nav.startsWith('vi') ? 'vi' : 'vi'; // Default VI, 1-click toggle to EN
+  }
+
+  let currentLang = detectInitialLang();
+  let isApplying = false;
+  let observer = null;
+  let pendingRaf = null;
+
+  function translateString(raw) {
+    if (currentLang === 'vi' || typeof raw !== 'string') return raw;
+    const trimmed = raw.trim();
+    if (!trimmed) return raw;
+
+    let translated = EXACT_MAP.get(trimmed);
+    if (!translated) {
+      for (const [re, repl] of PATTERNS) {
+        if (re.test(trimmed)) {
+          translated = typeof repl === 'function' ? trimmed.replace(re, repl) : trimmed.replace(re, repl);
+          break;
+        }
+      }
+    }
+    if (!translated || translated === trimmed) return raw;
+
+    // Preserve leading/trailing whitespace
+    const lead = raw.match(/^\s*/)?.[0] || '';
+    const trail = raw.match(/\s*$/)?.[0] || '';
+    return `${lead}${translated}${trail}`;
+  }
+
+  function shouldSkipElement(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (SKIP_TAGS.has(el.tagName)) return true;
+    if (el.hasAttribute('data-no-i18n')) return true;
+    if (el.classList && (el.classList.contains('msg-body') || el.classList.contains('ally-mono') || el.classList.contains('term-output'))) {
+      return true;
+    }
+    return false;
+  }
+
+  function applyToNode(root) {
+    if (!root) return;
+    if (root.nodeType === 3) {
+      const parent = root.parentElement;
+      if (!parent || shouldSkipElement(parent)) return;
+      const cur = root.nodeValue || '';
+      if (!origTextMap.has(root)) {
+        if (!cur.trim()) return;
+        origTextMap.set(root, cur);
+      } else if (currentLang === 'en') {
+        // If dynamic JS replaced the Vietnamese text, capture the new Vietnamese source!
+        const prevOrig = origTextMap.get(root);
+        const prevTrans = translateString(prevOrig);
+        if (cur !== prevTrans && cur !== prevOrig) {
+          origTextMap.set(root, cur);
+        }
+      }
+      const orig = origTextMap.get(root);
+      const next = currentLang === 'en' ? translateString(orig) : orig;
+      if (next !== cur) root.nodeValue = next;
+      return;
+    }
+
+    if (root.nodeType !== 1 && root.nodeType !== 9) return;
+    if (root.nodeType === 1) {
+      if (shouldSkipElement(root)) return;
+      for (const attr of TRANSLATABLE_ATTRS) {
+        if (!root.hasAttribute(attr)) continue;
+        let rec = origAttrMap.get(root);
+        if (!rec) {
+          rec = {};
+          origAttrMap.set(root, rec);
+        }
+        const curVal = root.getAttribute(attr) || '';
+        if (rec[attr] === undefined) {
+          rec[attr] = curVal;
+        } else if (currentLang === 'en') {
+          const prevTrans = translateString(rec[attr]);
+          if (curVal !== prevTrans && curVal !== rec[attr]) {
+            rec[attr] = curVal;
+          }
+        }
+        const nextVal = currentLang === 'en' ? translateString(rec[attr]) : rec[attr];
+        if (nextVal !== curVal) root.setAttribute(attr, nextVal);
+      }
+    }
+
+    const children = root.childNodes;
+    if (!children) return;
+    for (let i = 0; i < children.length; i += 1) {
+      applyToNode(children[i]);
+    }
+  }
+
+  function syncSwitcherButtons() {
+    document.querySelectorAll('[data-lang-toggle]').forEach((btn) => {
+      btn.textContent = currentLang === 'en' ? '🌐 EN → VI' : '🌐 VI → EN';
+      btn.title = currentLang === 'en' ? 'Switch to Vietnamese (Tiếng Việt)' : 'Switch to English (Tiếng Anh)';
+    });
+    document.querySelectorAll('[data-lang-select]').forEach((sel) => {
+      if (sel.value !== currentLang) sel.value = currentLang;
+    });
+  }
+
+  function applyAll() {
+    if (isApplying) return;
+    isApplying = true;
+    try {
+      document.documentElement.lang = currentLang;
+      if (document.title) {
+        if (!document.documentElement.dataset.origTitle) {
+          document.documentElement.dataset.origTitle = document.title;
+        }
+        const origTitle = document.documentElement.dataset.origTitle;
+        document.title = currentLang === 'en' ? translateString(origTitle) : origTitle;
+      }
+      if (document.body) {
+        applyToNode(document.body);
+      }
+      syncSwitcherButtons();
+    } finally {
+      isApplying = false;
+    }
+  }
+
+  function scheduleApply() {
+    if (pendingRaf || currentLang !== 'en') return;
+    pendingRaf = window.requestAnimationFrame(() => {
+      pendingRaf = null;
+      applyAll();
+    });
+  }
+
+  function startObserver() {
+    if (observer || !document.body || typeof MutationObserver === 'undefined') return;
+    observer = new MutationObserver(() => {
+      if (!isApplying && currentLang === 'en') {
+        scheduleApply();
+      }
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true
+    });
+  }
+
+  function setLang(lang) {
+    const next = lang === 'en' ? 'en' : 'vi';
+    currentLang = next;
+    try {
+      localStorage.setItem(STORAGE_KEY, next);
+    } catch {}
+    applyAll();
+    try {
+      window.dispatchEvent(new CustomEvent('tunlink:langchange', { detail: { lang: next } }));
+    } catch {}
+    return next;
+  }
+
+  function toggleLang() {
+    return setLang(currentLang === 'en' ? 'vi' : 'en');
+  }
+
+  function t(viText, enText) {
+    if (currentLang === 'en') {
+      return enText != null ? String(enText) : translateString(String(viText || ''));
+    }
+    return String(viText || '');
+  }
+
+  function bindUi() {
+    document.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-lang-toggle]');
+      if (!btn) return;
+      toggleLang();
+    });
+    document.addEventListener('change', (e) => {
+      const sel = e.target.closest('[data-lang-select]');
+      if (!sel) return;
+      setLang(sel.value);
+    });
+  }
+
+  window.TunLinkI18n = {
+    getLang: () => currentLang,
+    setLang,
+    toggleLang,
+    t,
+    translateString,
+    applyAll
+  };
+
+  function boot() {
+    bindUi();
+    startObserver();
+    applyAll();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();
