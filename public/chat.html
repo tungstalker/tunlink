@@ -14,6 +14,9 @@
   <!-- Login Screen (for Phone / Remote Access) -->
   <div id="login-view" class="login-wrap hidden">
     <div class="login-card">
+      <div style="display:flex;justify-content:flex-end;margin-bottom:6px;">
+        <button type="button" class="btn btn-xs btn-ghost" data-lang-toggle data-no-i18n>🌐 VI → EN</button>
+      </div>
       <div class="login-logo">🤖</div>
       <h1>TunLink AI Swarm</h1>
       <p id="login-sub">Nhập mật khẩu trang quản trị TunLink (hoặc mã PIN dự phòng) để mở khóa và ghi nhớ thiết bị.</p>
@@ -148,6 +151,7 @@
           <span id="dt-header-badge" class="ctx-badge dt-hdr-pill" title="Trạng thái bộ lập lịch Daily Task">📅 Daily: 0 bật</span>
           <button type="button" id="btn-fullscreen-toggle" class="btn btn-xs btn-ghost" title="Bật / Tắt toàn màn hình trình duyệt">⛶ Full</button>
           <button type="button" id="btn-toggle-right-dock" class="btn btn-xs btn-accent" title="Ẩn / Hiện cột Module bên phải">🧩 Module <span id="right-dock-count-badge" class="mini-count">3</span></button>
+          <button type="button" class="btn btn-xs btn-ghost" data-lang-toggle data-no-i18n title="Switch Vietnamese / English">🌐 VI → EN</button>
           <a href="/" class="btn btn-xs btn-home-top" title="Quay về giao diện trang chủ chính">🏠 Trang chủ</a>
         </div>
       </header>
@@ -911,6 +915,7 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
+  <script src="/i18n.js"></script>
   <script src="/chat.js"></script>
 </body>
 </html>

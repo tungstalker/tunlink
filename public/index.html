@@ -21,9 +21,10 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.8.9</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.8.10</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
+        <button type="button" class="btn btn-ghost btn-xs" style="margin-left:auto;" data-lang-toggle data-no-i18n>🌐 VI → EN</button>
       </div>
 
       <div id="login-slot-badge" class="login-slot-badge hidden"></div>
@@ -90,7 +91,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.8.9</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.8.10</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -98,6 +99,7 @@
         </a>
 
         <div class="top-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-lang-toggle data-no-i18n title="Chuyển ngôn ngữ Tiếng Việt / English">🌐 VI → EN</button>
           <button type="button" id="update-pill" class="pill pill-idle desktop-only clickable-pill" title="Bấm để mở Cài đặt Tự động cập nhật & Rollback phiên bản GitHub">Auto-Update: Bật</button>
           <a href="/chat" class="btn btn-primary btn-sm">💬 Chat AI</a>
           <button type="button" id="btn-menu-mobile-app" class="btn btn-secondary btn-sm" title="Tải App Di động & Hướng dẫn sử dụng">📱 <span class="desktop-only">Tải App Mobile</span></button>
@@ -989,6 +991,20 @@
           <!-- TAB 6: SECURITY, TRUSTED DEVICES, CHANGE PASSWORD & /1 /2 /3 SLOTS -->
           <div id="tab-security" class="tab-pane hidden">
             <div id="slot-settings-scope-banner" class="slot-focus-banner hidden"></div>
+
+            <!-- Interface Language Switcher Card (Vietnamese / English) -->
+            <section id="card-language-settings" class="card mb-12">
+              <div class="card-head">
+                <div>
+                  <h2>🌐 Ngôn ngữ Giao diện (Language)</h2>
+                  <span class="muted small-text">Chuyển đổi tức thì toàn bộ giao diện Dashboard, Liên minh Swarm &amp; Chat AI giữa Tiếng Việt và English.</span>
+                </div>
+                <select data-lang-select data-no-i18n style="min-width:170px;">
+                  <option value="vi">🇻🇳 Tiếng Việt (VI)</option>
+                  <option value="en">🇺🇸 English (EN)</option>
+                </select>
+              </div>
+            </section>
 
             <!-- Default Swarm Alliance Assistance Settings for New Chats & Projects -->
             <section id="card-alliance-default-settings" class="card mb-12">
@@ -2782,6 +2798,7 @@
     </div>
   </div>
 
+  <script src="/i18n.js"></script>
   <script src="/qr.js"></script>
   <script src="/app.js"></script>
   <script src="/model-lab.js"></script>
