@@ -124,7 +124,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.5.4';
+let APP_VERSION = '5.5.5';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -1089,7 +1089,8 @@ async function handleRequest(req, res) {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Pin, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
+      'Access-Control-Allow-Private-Network': 'true',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
       'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS'
     });
     return res.end();
@@ -1104,6 +1105,7 @@ async function handleRequest(req, res) {
     // =========================================================
     // 0. MULTI-MACHINE SLOT GATEWAY PROXY (/<slot>/api/... -> Machine #1, #2, #3...)
     //    Lets external machines & apps connect via https://tunlink.yourdomain.com/1, /2, /3!
+    //    Also lets authenticated Hub Web Portal users manage Machine #2 / #3's own settings directly!
     // =========================================================
     const slotMatch = parseSlotRoute(pathname);
     if (slotMatch && slotMatch.restPath.startsWith('/api/')) {
@@ -1115,28 +1117,74 @@ async function handleRequest(req, res) {
           slot: slotMatch.slot
         });
       }
-      if (!isAllowedGatewayApiPath(slotMatch.restPath)) {
+      const isGatewayAllowed = isAllowedGatewayApiPath(slotMatch.restPath);
+      const isPortalSlotAllowed = isAllowedPortalSlotApiPath(slotMatch.restPath);
+      let usePortalProxyAuth = false;
+
+      if (isPortalSlotAllowed && !isGatewayAllowed) {
+        const portalAuth = getWebAuthContext(req, slotMatch.restPath);
+        if (!portalAuth.ok) {
+          return sendJson(res, 401, {
+            error: 'Vui lòng đăng nhập mật khẩu để chỉnh cài đặt máy qua cổng /slot.',
+            code: 'AUTH_REQUIRED'
+          });
+        }
+        usePortalProxyAuth = true;
+      } else if (isPortalSlotAllowed && isGatewayAllowed) {
+        // Overlap (e.g. /api/remote/config, /api/remote/quick-tunnel, /api/remote/test):
+        // Attach peer portal auth automatically when caller is an authenticated Web Portal user
+        if (getWebAuthContext(req, slotMatch.restPath).ok) {
+          usePortalProxyAuth = true;
+        }
+      } else if (!isGatewayAllowed) {
         return sendJson(res, 403, { error: 'Endpoint này không được phép chuyển tiếp qua cổng /slot.' });
       }
+
       if (targetNodeId === config.nodeId) {
         // Slot points to THIS Hub machine: rewrite internally to /api/...
         pathname = slotMatch.restPath;
       } else {
         const resolved = findLinkedTarget(targetNodeId, null);
-        if (!resolved || resolved.isSelf || !resolved.node?.online || !resolved.baseUrl) {
+        const hasWs = Boolean(agentTunnel.hasSession(targetNodeId));
+        if (!resolved || resolved.isSelf || !resolved.node?.online || (!resolved.baseUrl && !hasWs)) {
           return sendJson(res, 503, {
             error: `Máy #${slotMatch.slot} (${config.trustedPeers?.[targetNodeId]?.nodeName || targetNodeId}) hiện đang offline.`,
             slot: slotMatch.slot,
             nodeId: targetNodeId
           });
         }
+        const extraHeaders = usePortalProxyAuth && resolved.peer
+          ? { ...peerAuthHeaders(resolved.peer), 'x-tunlink-portal-proxy': '1' }
+          : null;
+
+        if ((!resolved.baseUrl || resolved.baseUrl.startsWith('agent-ws://') || resolved.node?.routeType === 'agent-ws') && hasWs) {
+          const chunks = [];
+          for await (const ch of req) chunks.push(ch);
+          const rawBody = chunks.length > 0 ? Buffer.concat(chunks).toString('utf8') : undefined;
+          const wsHeaders = {
+            ...(req.headers['content-type'] ? { 'Content-Type': req.headers['content-type'] } : {}),
+            ...(extraHeaders || {})
+          };
+          const wsRes = await agentTunnel.fetchLike(targetNodeId, `${slotMatch.restPath}${url.search || ''}`, {
+            method: req.method,
+            headers: wsHeaders,
+            body: rawBody
+          });
+          const wsText = await wsRes.text();
+          res.writeHead(wsRes.status || 200, {
+            'Content-Type': wsRes.headers?.get?.('content-type') || 'application/json; charset=utf-8'
+          });
+          return res.end(wsText);
+        }
+
         await proxyPeerSlotRequest({
           req,
           res,
           targetBaseUrl: resolved.baseUrl,
           targetApiPath: slotMatch.restPath,
           search: url.search || '',
-          clientIp
+          clientIp,
+          extraHeaders
         });
         return;
       }
@@ -1155,6 +1203,22 @@ async function handleRequest(req, res) {
         platform: os.platform(),
         remoteReady: Boolean(tunnel.getActivePublicUrl())
       });
+    }
+
+    // Lightweight nodeId -> slot lookup so secondary machines opening Hub's "/" can immediately redirect to /2, /3...
+    if (req.method === 'GET' && pathname === '/api/slots/resolve') {
+      const targetNodeId = String(url.searchParams.get('nodeId') || '').trim();
+      if (!targetNodeId) {
+        return sendJson(res, 400, { matched: false, error: 'Thiếu nodeId.' });
+      }
+      const { nodeToSlot } = syncNodeSlots(config, saveConfig);
+      const slot = nodeToSlot[targetNodeId] || null;
+      if (!slot) {
+        return sendJson(res, 200, { matched: false, slot: null, isSelf: false });
+      }
+      const isSelf = targetNodeId === config.nodeId;
+      const nodeName = isSelf ? config.nodeName : (config.trustedPeers?.[targetNodeId]?.nodeName || targetNodeId);
+      return sendJson(res, 200, { matched: true, slot, isSelf, nodeName });
     }
 
     if (req.method === 'GET' && pathname === '/api/pair/info') {
@@ -1532,7 +1596,28 @@ async function handleRequest(req, res) {
     // =========================================================
     if (req.method === 'GET' && pathname === '/api/auth/session') {
       const ctx = getWebAuthContext(req, pathname);
-      const { slotToNode } = syncNodeSlots(config, saveConfig);
+      const { slotToNode, nodeToSlot } = syncNodeSlots(config, saveConfig);
+      const trustedNodes = discovery.getTrustedNodes();
+      const slotHint = resolveClientSlotHint({
+        config,
+        trustedNodes,
+        clientIp,
+        directRemoteIp,
+        isLocal: ctx.isLocal,
+        userAgent: req.headers['user-agent'] || '',
+        secChUaPlatform: req.headers['sec-ch-ua-platform'] || '',
+        localPlatform: os.platform()
+      });
+      const probePorts = Array.from(
+        new Set(
+          [
+            Number(config.httpPort) || 48788,
+            ...Object.values(config.trustedPeers || {}).map((p) => Number(p?.httpPort) || 0),
+            ...trustedNodes.map((n) => Number(n?.httpPort) || 0)
+          ].filter((p) => Number.isInteger(p) && p > 0 && p <= 65535)
+        )
+      ).slice(0, 6);
+
       return sendJson(res, 200, {
         authenticated: ctx.ok,
         needsPasswordSetup: webAuth.needsPasswordSetup(),
@@ -1542,7 +1627,14 @@ async function handleRequest(req, res) {
         authMethod: ctx.authMethod,
         currentDeviceId: ctx.deviceId,
         currentDeviceName: ctx.device?.name || (ctx.isLocal ? 'Máy chủ cục bộ (localhost)' : null),
+        nodeId: config.nodeId,
         nodeName: config.nodeName,
+        selfSlot: nodeToSlot[config.nodeId] || 1,
+        detectedSlot: slotHint?.slot || null,
+        detectedNodeId: slotHint?.nodeId || null,
+        detectedNodeName: slotHint?.nodeName || null,
+        detectedReason: slotHint?.reason || null,
+        probePorts,
         publicUrl: tunnel.getActivePublicUrl(),
         version: APP_VERSION,
         isDefaultPassword: false,
@@ -2281,7 +2373,8 @@ async function handleRequest(req, res) {
       '/api/ai-bus/jobs',
       '/api/ai-bus/messages',
       '/api/slots',
-      '/api/slots/assign'
+      '/api/slots/assign',
+      '/api/node/settings-snapshot'
     ]);
 
     if (
@@ -2316,8 +2409,45 @@ async function handleRequest(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/slots/assign') {
         const body = await readJsonBody(req);
+        config.slotAuthority = true;
+        config.nodeSlotsUpdatedAt = Date.now();
         const result = assignNodeSlot(config, saveConfig, { slot: body.slot, nodeId: body.nodeId });
+        discovery.broadcastOnce();
         return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      // Per-machine settings snapshot (used directly or via /<slot>/api/node/settings-snapshot so /2 edits Machine #2!)
+      if (req.method === 'GET' && pathname === '/api/node/settings-snapshot') {
+        const [localRustDesk, localTailscale] = await Promise.all([
+          detectRustDesk(config),
+          detectTailscale()
+        ]);
+        const { nodeToSlot } = syncNodeSlots(config, saveConfig);
+        return sendJson(res, 200, {
+          ok: true,
+          nodeId: config.nodeId,
+          nodeName: config.nodeName,
+          platform: os.platform(),
+          version: APP_VERSION,
+          slot: nodeToSlot[config.nodeId] || null,
+          pairPassword: config.pairPassword,
+          inboxDir: config.inboxDir,
+          projects: config.projects || [],
+          updater: updater.getState(),
+          autoPush: autoPush.getState(),
+          remote: tunnel.getState(),
+          storage: getStorageStats(),
+          watchdog: watchdog.getState(),
+          integrations: {
+            rdpCredentials: {
+              username: config.rdpCredentials?.username || os.userInfo().username || '',
+              hasPassword: Boolean(config.rdpCredentials?.password),
+              port: config.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389)
+            },
+            rustdesk: localRustDesk,
+            tailscale: localTailscale
+          }
+        });
       }
 
       // Full cluster overview for Website Portal, Mobile & NOD
@@ -5611,6 +5741,36 @@ async function handleRequest(req, res) {
         const targetFile = path.join(PUBLIC_DIR, mobileShortcuts.get(pathname));
         if (fs.existsSync(targetFile)) {
           return serveStaticAsset(targetFile);
+        }
+      }
+
+      // Auto-redirect secondary machines visiting homepage ("/" or "/index.html") to their own /2, /3... slot!
+      // Skipped when user explicitly requests overview (?all=1, ?stay=1, ?slot=all).
+      if (pathname === '/' || pathname === '/index.html') {
+        const stayOnRoot =
+          url.searchParams.get('all') === '1' ||
+          url.searchParams.get('stay') === '1' ||
+          url.searchParams.get('slot') === 'all';
+        if (!stayOnRoot) {
+          const slotHint = resolveClientSlotHint({
+            config,
+            trustedNodes: discovery.getTrustedNodes(),
+            clientIp,
+            directRemoteIp,
+            isLocal: isLocalRequest(req),
+            userAgent: req.headers['user-agent'] || '',
+            secChUaPlatform: req.headers['sec-ch-ua-platform'] || '',
+            localPlatform: os.platform()
+          });
+          if (slotHint && slotHint.confident && slotHint.slot && slotHint.slot > 1) {
+            const targetLoc = `/${slotHint.slot}${url.search || ''}`;
+            res.writeHead(302, {
+              Location: targetLoc,
+              'Cache-Control': 'no-cache, no-store, must-revalidate',
+              'CDN-Cache-Control': 'no-store'
+            });
+            return res.end();
+          }
         }
       }
 
