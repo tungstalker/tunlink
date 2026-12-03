@@ -1090,8 +1090,10 @@ window.copyText = function (text, toastMsg) {
 };
 
 window.deleteProject = async function (id) {
-  await fetch(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  const res = await slotApiFetch(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok) return;
   showToast('Đã xoá dự án khỏi danh sách.');
+  focusedSlotSettings = null;
   fetchMesh();
 };
 
@@ -1110,14 +1112,15 @@ window.deleteInboxFile = async function (name) {
 document.getElementById('select-node').addEventListener('change', updateProjectDropdown);
 document.getElementById('file-target-node').addEventListener('change', updateFileDestDropdown);
 
-// Remote Domain & Tunnel Handlers
+// Remote Domain & Tunnel Handlers (slot-scoped)
 document.getElementById('remote-config-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const publicUrl = document.getElementById('input-public-url').value.trim();
   const cfTunnelToken = document.getElementById('input-cf-token').value.trim();
-  const tunnelMode = cfTunnelToken ? 'named' : (meshData?.remote?.hasCfToken && meshData?.remote?.configuredMode === 'named' ? 'named' : 'manual');
+  const curRem = getEffectiveSettingsSource()?.remote;
+  const tunnelMode = cfTunnelToken ? 'named' : (curRem?.hasCfToken && curRem?.configuredMode === 'named' ? 'named' : 'manual');
 
-  const res = await fetch('/api/remote/config', {
+  const res = await slotApiFetch('/api/remote/config', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ publicUrl, cfTunnelToken, tunnelMode })
@@ -1130,6 +1133,7 @@ document.getElementById('remote-config-form').addEventListener('submit', async (
   } else {
     showToast(data.remote?.activePublicUrl ? `🌐 Đã lưu Domain từ xa: ${data.remote.activePublicUrl}` : 'Đã xóa cấu hình Domain từ xa.');
   }
+  focusedSlotSettings = null;
   fetchMesh();
 });
 
@@ -1138,19 +1142,20 @@ document.getElementById('btn-quick-tunnel').addEventListener('click', async () =
   btn.disabled = true;
   btn.textContent = '⏳ Đang mở & xác thực DNS (5-15s)...';
   try {
-    const res = await fetch('/api/remote/quick-tunnel', {
+    const res = await slotApiFetch('/api/remote/quick-tunnel', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'start' })
     });
     const data = await res.json();
     if (!data.ok) {
-      showToast(`❌ ${data.remote?.lastError || 'Không mở được Quick Tunnel'}`);
+      showToast(`❌ ${data.error || data.remote?.lastError || 'Không mở được Quick Tunnel'}`);
     } else if (data.remote?.lastError) {
       showToast(`⚠️ ${data.remote.activePublicUrl} — ${data.remote.lastError}`);
     } else {
       showToast(`🚀 Quick Tunnel đã sẵn sàng & xác thực HTTPS: ${data.remote.activePublicUrl}`);
     }
+    focusedSlotSettings = null;
     fetchMesh();
   } finally {
     btn.disabled = false;
@@ -1159,17 +1164,19 @@ document.getElementById('btn-quick-tunnel').addEventListener('click', async () =
 });
 
 document.getElementById('btn-stop-tunnel').addEventListener('click', async () => {
-  await fetch('/api/remote/quick-tunnel', {
+  const res = await slotApiFetch('/api/remote/quick-tunnel', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'stop' })
   });
+  if (!res.ok) return;
   showToast('⏹️ Đã dừng Cloudflare Tunnel.');
+  focusedSlotSettings = null;
   fetchMesh();
 });
 
 document.getElementById('btn-copy-remote').addEventListener('click', () => {
-  const u = meshData?.remote?.activePublicUrl;
+  const u = getEffectiveSettingsSource()?.remote?.activePublicUrl;
   if (!u) return;
   navigator.clipboard.writeText(u);
   showToast(`Đã copy địa chỉ từ xa: ${u}`);
@@ -1180,7 +1187,7 @@ document.getElementById('btn-test-remote').addEventListener('click', async () =>
   btn.disabled = true;
   btn.textContent = '⏳ Đang test...';
   try {
-    const res = await fetch('/api/remote/test', {
+    const res = await slotApiFetch('/api/remote/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({})
@@ -1203,7 +1210,7 @@ document.getElementById('btn-check-update').addEventListener('click', async () =
   btn.disabled = true;
   btn.textContent = '🔄 Đang kiểm tra...';
   try {
-    const res = await fetch('/api/update/check', {
+    const res = await slotApiFetch('/api/update/check', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ apply: true })
@@ -1211,7 +1218,7 @@ document.getElementById('btn-check-update').addEventListener('click', async () =
     const data = await res.json();
     if (data.restarting) {
       showToast(`🚀 ${data.message}`);
-      setTimeout(() => window.location.reload(), 2800);
+      if (!isRemoteSlotFocused()) setTimeout(() => window.location.reload(), 2800);
     } else if (data.deferred) {
       showToast(`⏳ ${data.message}`);
     } else if (data.error || data.state?.status === 'error') {
@@ -1223,6 +1230,7 @@ document.getElementById('btn-check-update').addEventListener('click', async () =
     } else {
       showToast(`✅ TunLink đã là bản mới nhất (${data.state?.currentCommit || 'main'})!`);
     }
+    focusedSlotSettings = null;
     fetchMesh();
   } catch (err) {
     showToast(`❌ Lỗi kiểm tra cập nhật: ${err.message}`);
@@ -1234,27 +1242,33 @@ document.getElementById('btn-check-update').addEventListener('click', async () =
 
 document.getElementById('chk-autoupdate').addEventListener('change', async (e) => {
   const autoUpdate = e.target.checked;
-  const res = await fetch('/api/config', {
+  const res = await slotApiFetch('/api/config', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ autoUpdate })
   });
   if (res.ok) {
     showToast(autoUpdate ? '✅ Đã bật tự động cập nhật từ GitHub.' : '⏸️ Đã tắt tự động cập nhật.');
+    focusedSlotSettings = null;
     fetchMesh();
+  } else {
+    e.target.checked = !autoUpdate;
   }
 });
 
 document.getElementById('chk-autopush')?.addEventListener('change', async (e) => {
   const autoPush = e.target.checked;
-  const res = await fetch('/api/config', {
+  const res = await slotApiFetch('/api/config', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ autoPush })
   });
   if (res.ok) {
     showToast(autoPush ? '🚀 Đã bật tự động Push lên GitHub (chặn dữ liệu tài khoản & bảo mật).' : '⏸️ Đã tắt tự động Push GitHub.');
+    focusedSlotSettings = null;
     fetchMesh();
+  } else {
+    e.target.checked = !autoPush;
   }
 });
 
@@ -1263,7 +1277,7 @@ document.getElementById('btn-autopush-now')?.addEventListener('click', async () 
   btn.disabled = true;
   try {
     showToast('🛡️ Đang quét bảo mật & đẩy code lên GitHub...');
-    const res = await fetch('/api/autopush/now', {
+    const res = await slotApiFetch('/api/autopush/now', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: '{}'
@@ -1274,6 +1288,7 @@ document.getElementById('btn-autopush-now')?.addEventListener('click', async () 
     } else {
       showToast(data.message || '✅ Đã đồng bộ GitHub!');
     }
+    focusedSlotSettings = null;
     fetchMesh();
   } catch (err) {
     showToast(`❌ Lỗi kết nối: ${err.message}`);
@@ -1283,21 +1298,25 @@ document.getElementById('btn-autopush-now')?.addEventListener('click', async () 
 });
 
 document.getElementById('btn-copy-pass').addEventListener('click', () => {
-  if (!meshData?.pairPassword) return;
-  navigator.clipboard.writeText(meshData.pairPassword);
-  showToast('Đã copy mật khẩu kết nối của máy này!');
+  const pw = getEffectiveSettingsSource()?.pairPassword;
+  if (!pw) return;
+  navigator.clipboard.writeText(pw);
+  const focused = getFocusedSlotNode();
+  showToast(focused && !focused.isSelf
+    ? `Đã copy mật khẩu kết nối của Máy /${focused.slot} (${focused.nodeName})!`
+    : 'Đã copy mật khẩu kết nối của máy này!');
 });
 
 document.getElementById('btn-regen-pass').addEventListener('click', async () => {
-  const res = await fetch('/api/pair/regenerate', {
+  const res = await slotApiFetch('/api/pair/regenerate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({})
   });
-  const data = await res.json();
   if (res.ok) {
     pairPasswordRevealed = false;
     showToast('🔄 Đã tạo mã số ghép đôi mới (bấm vào ô mã để xem — các máy đã liên kết vẫn giữ nguyên)');
+    focusedSlotSettings = null;
     fetchMesh();
   }
 });
@@ -1309,7 +1328,7 @@ document.getElementById('custom-pass-form').addEventListener('submit', async (e)
   if (!/^\d{4,12}$/.test(digits)) {
     return showToast('❌ Mã ghép đôi chỉ được gồm 4 đến 12 chữ số (0-9).');
   }
-  const res = await fetch('/api/pair/regenerate', {
+  const res = await slotApiFetch('/api/pair/regenerate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ customPassword: digits })
@@ -1319,6 +1338,7 @@ document.getElementById('custom-pass-form').addEventListener('submit', async (e)
   document.getElementById('input-custom-pass').value = '';
   pairPasswordRevealed = false;
   showToast('✅ Đã lưu mã số ghép đôi riêng (bấm vào ô mã để xem).');
+  focusedSlotSettings = null;
   fetchMesh();
 });
 
@@ -1326,7 +1346,7 @@ document.getElementById('nodename-form').addEventListener('submit', async (e) =>
   e.preventDefault();
   const nodeName = document.getElementById('input-node-name').value.trim();
   if (!nodeName) return;
-  const res = await fetch('/api/config', {
+  const res = await slotApiFetch('/api/config', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ nodeName })
@@ -1334,6 +1354,7 @@ document.getElementById('nodename-form').addEventListener('submit', async (e) =>
   if (res.ok) {
     document.getElementById('input-node-name').value = '';
     showToast(`✅ Đã đổi tên máy thành "${nodeName}"`);
+    focusedSlotSettings = null;
     fetchMesh();
   }
 });
@@ -1479,7 +1500,7 @@ document.getElementById('project-form').addEventListener('submit', async (e) => 
   e.preventDefault();
   const name = document.getElementById('proj-name').value.trim();
   const p = document.getElementById('proj-path').value.trim();
-  const res = await fetch('/api/projects', {
+  const res = await slotApiFetch('/api/projects', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name, path: p })
@@ -1488,6 +1509,7 @@ document.getElementById('project-form').addEventListener('submit', async (e) => 
     document.getElementById('proj-name').value = '';
     document.getElementById('proj-path').value = '';
     showToast(`Đã thêm dự án "${name}"!`);
+    focusedSlotSettings = null;
     fetchMesh();
   }
 });
@@ -2431,7 +2453,7 @@ document.getElementById('local-rdp-form').addEventListener('submit', async (e) =
   e.preventDefault();
   const username = document.getElementById('local-rdp-user').value.trim();
   const password = document.getElementById('local-rdp-pass').value;
-  const res = await fetch('/api/integrations/rdp-creds', {
+  const res = await slotApiFetch('/api/integrations/rdp-creds', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password })
@@ -2440,6 +2462,7 @@ document.getElementById('local-rdp-form').addEventListener('submit', async (e) =
   if (!res.ok) return showToast(`❌ ${data.error}`);
   document.getElementById('local-rdp-pass').value = '';
   showToast(`✅ ${data.message}`);
+  focusedSlotSettings = null;
   fetchMesh();
 });
 
@@ -2447,7 +2470,7 @@ document.getElementById('rustdesk-form').addEventListener('submit', async (e) =>
   e.preventDefault();
   const id = document.getElementById('input-rd-id').value.trim();
   const password = document.getElementById('input-rd-pass').value;
-  const res = await fetch('/api/integrations/rustdesk', {
+  const res = await slotApiFetch('/api/integrations/rustdesk', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ id, password, applyToRustDesk: true })
@@ -2456,11 +2479,12 @@ document.getElementById('rustdesk-form').addEventListener('submit', async (e) =>
   if (!res.ok) return showToast(`❌ ${data.error}`);
   document.getElementById('input-rd-pass').value = '';
   showToast(`🦀 ${data.message || `Đã lưu cấu hình RustDesk (ID: ${data.rustdesk?.id || 'tự động'})!`}`);
+  focusedSlotSettings = null;
   fetchMesh();
 });
 
 document.getElementById('btn-rd-rescan')?.addEventListener('click', async () => {
-  const res = await fetch('/api/integrations/rustdesk', {
+  const res = await slotApiFetch('/api/integrations/rustdesk', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'detect' })
@@ -2471,13 +2495,14 @@ document.getElementById('btn-rd-rescan')?.addEventListener('click', async () => 
     if (inp) inp.value = data.rustdesk.id;
   }
   showToast(data.ok ? `🦀 ${data.message}` : `❌ ${data.error}`);
+  focusedSlotSettings = null;
   fetchMesh();
 });
 
 document.getElementById('btn-rd-autopass')?.addEventListener('click', async () => {
   if (!confirm('Tự tạo 1 mật khẩu cố định an toàn, cấp thẳng vào RustDesk trên máy này (có thể hiện hộp thoại UAC bấm Yes) và lưu vào TunLink để các máy khác tự đăng nhập 1 chạm?')) return;
   showToast('⏳ Đang tạo và cấp mật khẩu cố định cho RustDesk...');
-  const res = await fetch('/api/integrations/rustdesk', {
+  const res = await slotApiFetch('/api/integrations/rustdesk', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'auto-password' })
@@ -2485,6 +2510,7 @@ document.getElementById('btn-rd-autopass')?.addEventListener('click', async () =
   const data = await res.json();
   if (!res.ok) return showToast(`❌ ${data.error}`);
   showToast(`🔐 ${data.message}`);
+  focusedSlotSettings = null;
   fetchMesh();
 });
 
@@ -2493,13 +2519,14 @@ document.getElementById('btn-rd-install').addEventListener('click', async () => 
   if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang tải...'; }
   showToast('⬇️ Đang tự tải bộ cài RustDesk chính chủ từ GitHub Releases...');
   try {
-    const res = await fetch('/api/integrations/rustdesk', {
+    const res = await slotApiFetch('/api/integrations/rustdesk', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'install' })
     });
     const data = await res.json();
     showToast(data.ok ? `⬇️ ${data.message}` : `💡 ${data.error}`);
+    focusedSlotSettings = null;
     fetchMesh();
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = '⬇️ Tự tải & Cài'; }
@@ -2507,7 +2534,7 @@ document.getElementById('btn-rd-install').addEventListener('click', async () => 
 });
 
 async function runTailscaleAction(action) {
-  const res = await fetch('/api/integrations/tailscale', {
+  const res = await slotApiFetch('/api/integrations/tailscale', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action })
@@ -2523,6 +2550,7 @@ async function runTailscaleAction(action) {
   } else {
     showToast(`🛡️ ${data.message || 'Hoàn tất!'}`);
   }
+  focusedSlotSettings = null;
   fetchMesh();
 }
 
