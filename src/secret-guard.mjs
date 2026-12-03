@@ -26,6 +26,7 @@ const FORBIDDEN_PATH_PATTERNS = [
   { re: /(^|\/)watchdog\.state\.json$/i, reason: 'Trạng thái Watchdog cục bộ' },
   { re: /(^|\/)self-evolve\.state\.json$/i, reason: 'Nhật ký sự cố & tự sửa cục bộ' },
   { re: /(^|\/)model-lab\.state\.json$/i, reason: 'Trạng thái benchmark & khóa model cục bộ' },
+  { re: /(^|\/)swarm-alliance\.(wallet|chain|state)\.json$/i, reason: 'Ví mật mã Ed25519 & sổ cái Blockchain Liên minh Swarm cục bộ' },
   { re: /(^|\/)(tasks|files|notes)\.history\.json$/i, reason: 'Lịch sử tác vụ/file/ghi chú cá nhân' },
   { re: /(^|\/)(chat\.messages|swarm\.jobs|aibus\.messages)\.json$/i, reason: 'Lịch sử chat & AI Swarm cá nhân' },
   { re: /(^|\/)\.env(\..+)?$/i, reason: 'File biến môi trường .env' },

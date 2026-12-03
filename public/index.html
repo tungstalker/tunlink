@@ -10,6 +10,7 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="stylesheet" href="/style.css" />
   <link rel="stylesheet" href="/model-lab.css" />
+  <link rel="stylesheet" href="/alliance.css" />
 </head>
 <body>
   <!-- =========================================================
@@ -20,7 +21,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.6.12</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.6.13</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
       </div>
@@ -89,7 +90,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.6.12</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.6.13</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -157,6 +158,7 @@
             <a href="/chat" class="tab-btn tab-btn-chat" title="Mở giao diện Chat AI toàn màn hình"><span class="nav-ic">💬</span><span>Chat AI</span></a>
             <button type="button" class="tab-btn active" data-tab="tab-control"><span class="nav-ic">🎮</span><span>Điều khiển &amp; Remote</span></button>
             <button type="button" class="tab-btn" data-tab="tab-ai"><span class="nav-ic">🧠</span><span>AI Swarm &amp; Model</span></button>
+            <button type="button" class="tab-btn" data-tab="tab-alliance"><span class="nav-ic">🤝</span><span>Liên minh Swarm</span></button>
             <button type="button" class="tab-btn" data-tab="tab-model-lab"><span class="nav-ic">🧪</span><span>Test Local AI Model</span></button>
             <button type="button" class="tab-btn" data-tab="tab-aipool"><span class="nav-ic">🔑</span><span>API &amp; Xoay vòng AI</span></button>
             <button type="button" class="tab-btn" data-tab="tab-cloud"><span class="nav-ic">☁️</span><span>Cloud, Backup &amp; Kênh</span></button>
@@ -507,6 +509,11 @@
                 <p class="muted">Chưa có tác vụ nào được chạy.</p>
               </div>
             </details>
+          </div>
+
+          <!-- TAB 2.2: Swarm Alliance (Global Internet Swarm Federation + Tamper-Proof Blockchain Token Ledger) -->
+          <div id="tab-alliance" class="tab-pane hidden">
+            <div id="ally-root"></div>
           </div>
 
           <!-- TAB 2.5: Test Local AI Model (Multi-Node Benchmark, Top-3 Quota + Lock/Unlock, P2P, Search/Pull & Rotation) -->
@@ -2739,5 +2746,6 @@
   <script src="/qr.js"></script>
   <script src="/app.js"></script>
   <script src="/model-lab.js"></script>
+  <script src="/alliance.js"></script>
 </body>
 </html>
