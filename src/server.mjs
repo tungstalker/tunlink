@@ -118,11 +118,13 @@ import {
   assignNodeSlot,
   parseSlotRoute,
   isAllowedGatewayApiPath,
+  isAllowedPortalSlotApiPath,
+  resolveClientSlotHint,
   proxyPeerSlotRequest
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.5.3';
+let APP_VERSION = '5.5.4';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -246,12 +248,22 @@ function getLocalBeacon() {
 async function getLocalProfile() {
   const base = await getSystemProfile(config, busyState);
   const publicUrl = tunnel.getActivePublicUrl();
+  const { slotToNode } = syncNodeSlots(config, saveConfig);
+  const nodeSlotsAuthority = Boolean(
+    config.slotAuthority === true ||
+    config.tunnelMode === 'config' ||
+    config.tunnelMode === 'manual' ||
+    (publicUrl && !String(publicUrl).includes('.trycloudflare.com'))
+  );
   return {
     ...base,
     lanUrl: `http://${base.lanIp}:${base.httpPort}`,
     publicUrl,
     remoteUrl: publicUrl,
-    aiPoolSummary: aiPool.getMeshSummary()
+    aiPoolSummary: aiPool.getMeshSummary(),
+    nodeSlots: slotToNode,
+    nodeSlotsAuthority,
+    nodeSlotsUpdatedAt: Number(config.nodeSlotsUpdatedAt || 0)
   };
 }
 
@@ -648,6 +660,16 @@ function getWebAuthContext(req, currentPath = '') {
   if (isLocalRequest(req)) {
     return { ok: true, isLocal: true, authMethod: 'localhost', device: null, deviceId: null };
   }
+  // Authenticated Hub-to-Peer slot settings proxy (verified by mutual sharedSecret, strictly limited to per-machine settings paths)
+  if (
+    String(req.headers['x-tunlink-portal-proxy'] || '') === '1' &&
+    isAllowedPortalSlotApiPath(currentPath)
+  ) {
+    const peerAuth = authenticatePeer(req);
+    if (peerAuth.ok && !peerAuth.isLocal) {
+      return { ok: true, isLocal: false, authMethod: 'peer-portal', device: null, deviceId: null, peerNodeId: peerAuth.peerNodeId };
+    }
+  }
   return { ok: false, isLocal: false, authMethod: null, device: null, deviceId: null };
 }
 
@@ -833,7 +855,8 @@ function sendJson(res, status, data, extraHeaders = {}) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Pin, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
+    'Access-Control-Allow-Private-Network': 'true',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
     ...extraHeaders
   });
