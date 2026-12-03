@@ -123,6 +123,14 @@ export function loadConfig() {
         parsed.chatContextMessages = 16;
         changed = true;
       }
+      if (typeof parsed.nodeName !== 'string' || !parsed.nodeName.trim()) {
+        parsed.nodeName = os.hostname();
+        changed = true;
+      }
+      if (typeof parsed.defaultNodeName !== 'string' || !parsed.defaultNodeName.trim()) {
+        parsed.defaultNodeName = os.hostname();
+        changed = true;
+      }
       if (typeof parsed.autoModelSwitch !== 'boolean') { parsed.autoModelSwitch = true; changed = true; }
       if (typeof parsed.aiRole !== 'string') { parsed.aiRole = 'auto'; changed = true; }
       if (!parsed.mobilePin) { parsed.mobilePin = generateMobilePin(); changed = true; }
@@ -209,6 +217,7 @@ export function loadConfig() {
   const defaultConfig = {
     nodeId: generateNodeId(),
     nodeName: process.env.TUNLINK_NODE_NAME || os.hostname(),
+    defaultNodeName: os.hostname(),
     pairPassword: initialPin,
     controlPin: initialPin,
     controlAllowedPeers: {},

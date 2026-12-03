@@ -35,6 +35,42 @@ function computeBroadcastIp(ip, netmask) {
   }
 }
 
+export function isVirtualLanInterface(name, address) {
+  const lower = String(name || '').toLowerCase();
+  const addr = String(address || '').trim();
+  const isTailscaleIp = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(addr);
+  const isApipa = addr.startsWith('169.254.');
+  const isHotspotIcs = addr.startsWith('192.168.137.');
+  return (
+    isTailscaleIp ||
+    isApipa ||
+    isHotspotIcs ||
+    addr.startsWith('172.') ||
+    lower.includes('*') ||
+    lower.includes('wi-fi direct') ||
+    lower.includes('wifi direct') ||
+    lower.includes('virtual') ||
+    lower.includes('hyper-v') ||
+    lower.includes('npcap') ||
+    lower.includes('km-test') ||
+    lower.includes('vethernet') ||
+    lower.includes('wsl') ||
+    lower.includes('docker') ||
+    lower.includes('vmware') ||
+    lower.includes('virtualbox') ||
+    lower.includes('tailscale') ||
+    lower.includes('zerotier') ||
+    lower.includes('wireguard') ||
+    lower.includes('openvpn') ||
+    lower.includes('hamachi') ||
+    lower.includes('parsec') ||
+    lower.includes('bluetooth') ||
+    lower.includes('rndis') ||
+    lower.includes('loopback') ||
+    /^(tun|tap|utun|wg|br-|veth|virbr|cni|flannel)\d*/.test(lower)
+  );
+}
+
 export function getLanAddresses() {
   const interfaces = os.networkInterfaces();
   const ips = [];
@@ -43,29 +79,10 @@ export function getLanAddresses() {
     for (const addr of addrs) {
       if (addr.family === 'IPv4' && !addr.internal) {
         const lower = name.toLowerCase();
-        const isTailscaleIp = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(addr.address);
-        const isApipa = addr.address.startsWith('169.254.');
-        const isVirtual =
-          isTailscaleIp ||
-          isApipa ||
-          lower.includes('vethernet') ||
-          lower.includes('wsl') ||
-          lower.includes('docker') ||
-          lower.includes('vmware') ||
-          lower.includes('virtualbox') ||
-          lower.includes('tailscale') ||
-          lower.includes('zerotier') ||
-          lower.includes('wireguard') ||
-          lower.includes('openvpn') ||
-          lower.includes('hamachi') ||
-          lower.includes('parsec') ||
-          lower.includes('bluetooth') ||
-          lower.includes('rndis') ||
-          lower.includes('loopback') ||
-          /^(tun|tap|utun|wg|br-|veth|virbr|cni|flannel)\d*/.test(lower) ||
-          addr.address.startsWith('172.');
+        const isVirtual = isVirtualLanInterface(name, addr.address);
         const isWired =
           !isVirtual &&
+          !lower.includes('*') &&
           (lower.includes('ethernet') ||
             lower.includes('local area') ||
             /^(eth|enp|eno|ens|em)\d/.test(lower));
@@ -204,6 +221,7 @@ export async function getSystemProfile(config, busyState) {
   return {
     nodeId: config.nodeId,
     nodeName: config.nodeName,
+    defaultName: config.defaultNodeName || os.hostname(),
     platform: os.platform(),
     arch: os.arch(),
     osUser: os.userInfo().username || '',

@@ -467,3 +467,238 @@ export class AgentTunnelManager {
     };
   }
 }
+
+// =========================================================
+// Outbound Reverse WebSocket Client for Desktop Nodes behind NAT
+// Allows newly joined PCs without a public tunnel to connect outbound to Hub's /api/agent/ws!
+// =========================================================
+export class DesktopOutboundTunnelClient {
+  constructor({ getConfig, getLocalProfile, isPeerAllowed } = {}) {
+    this.getConfig = getConfig;
+    this.getLocalProfile = getLocalProfile;
+    this.isPeerAllowed = isPeerAllowed;
+    this.connections = new Map(); // peerNodeId -> state
+    this.scanTimer = null;
+    this.stopped = false;
+  }
+
+  start() {
+    this.stopped = false;
+    if (typeof globalThis.WebSocket !== 'function') return;
+    setTimeout(() => this.syncPeers(), 1500).unref();
+    this.scanTimer = setInterval(() => this.syncPeers(), 12000);
+    if (typeof this.scanTimer.unref === 'function') this.scanTimer.unref();
+  }
+
+  stop() {
+    this.stopped = true;
+    clearInterval(this.scanTimer);
+    for (const [peerId, st] of this.connections.entries()) {
+      this.closeConnection(peerId, st);
+    }
+    this.connections.clear();
+  }
+
+  closeConnection(peerId, st) {
+    if (!st) return;
+    clearTimeout(st.reconnectTimer);
+    clearInterval(st.pingTimer);
+    clearInterval(st.profileTimer);
+    if (st.ws) {
+      try { st.ws.close(); } catch {}
+    }
+    if (this.connections.get(peerId) === st) {
+      this.connections.delete(peerId);
+    }
+  }
+
+  async pushProfilesNow() {
+    if (typeof this.getLocalProfile !== 'function') return;
+    let baseProf = null;
+    try {
+      baseProf = await this.getLocalProfile();
+    } catch {
+      return;
+    }
+    for (const [peerId, st] of this.connections.entries()) {
+      if (!st.ws || st.ws.readyState !== 1) continue;
+      try {
+        const allowed = typeof this.isPeerAllowed === 'function' ? Boolean(this.isPeerAllowed(peerId)) : false;
+        st.ws.send(JSON.stringify({
+          type: 'profile',
+          profile: {
+            ...baseProf,
+            controlAclSupported: true,
+            callerControlAllowed: allowed
+          }
+        }));
+      } catch {}
+    }
+  }
+
+  syncPeers() {
+    if (this.stopped || typeof globalThis.WebSocket !== 'function') return;
+    const cfg = this.getConfig ? this.getConfig() : null;
+    if (!cfg || !cfg.nodeId) return;
+    const blocked = new Set((cfg.blockedPeers || []).map((b) => b.nodeId));
+    const trusted = cfg.trustedPeers || {};
+
+    for (const peerId of Array.from(this.connections.keys())) {
+      const p = trusted[peerId];
+      if (!p || blocked.has(peerId) || !p.remoteUrl || !p.sharedSecret) {
+        this.closeConnection(peerId, this.connections.get(peerId));
+      }
+    }
+
+    for (const [peerId, peer] of Object.entries(trusted)) {
+      if (blocked.has(peerId) || !peer?.sharedSecret) continue;
+      const targetBase = String(peer.remoteUrl || '').trim();
+      if (!/^https?:\/\//i.test(targetBase)) continue;
+      const existing = this.connections.get(peerId);
+      if (existing && existing.targetBase === targetBase && (existing.ws || existing.reconnectTimer)) {
+        continue;
+      }
+      if (existing) this.closeConnection(peerId, existing);
+      this.connectToPeer(peerId, targetBase, peer.sharedSecret);
+    }
+  }
+
+  connectToPeer(peerId, targetBase, sharedSecret) {
+    if (this.stopped || typeof globalThis.WebSocket !== 'function') return;
+    const cfg = this.getConfig();
+    if (!cfg?.nodeId) return;
+
+    const wsBase = targetBase.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://').replace(/\/+$/, '');
+    const wsUrl = `${wsBase}/api/agent/ws?nodeId=${encodeURIComponent(cfg.nodeId)}&secret=${encodeURIComponent(sharedSecret)}`;
+
+    const st = {
+      peerId,
+      targetBase,
+      ws: null,
+      backoffMs: 5000,
+      reconnectTimer: null,
+      pingTimer: null,
+      profileTimer: null
+    };
+    this.connections.set(peerId, st);
+
+    let ws;
+    try {
+      ws = new globalThis.WebSocket(wsUrl);
+      st.ws = ws;
+    } catch {
+      this.scheduleReconnect(peerId, st, sharedSecret);
+      return;
+    }
+
+    const sendProfile = async () => {
+      if (ws.readyState !== 1 || typeof this.getLocalProfile !== 'function') return;
+      try {
+        const baseProf = await this.getLocalProfile();
+        const allowed = typeof this.isPeerAllowed === 'function' ? Boolean(this.isPeerAllowed(peerId)) : false;
+        ws.send(JSON.stringify({
+          type: 'profile',
+          profile: {
+            ...baseProf,
+            controlAclSupported: true,
+            callerControlAllowed: allowed
+          }
+        }));
+      } catch {}
+    };
+
+    ws.addEventListener('open', () => {
+      st.backoffMs = 5000;
+      sendProfile();
+      st.pingTimer = setInterval(() => {
+        if (ws.readyState === 1) {
+          try { ws.send(JSON.stringify({ type: 'ping', ts: Date.now() })); } catch {}
+        }
+      }, 25000);
+      st.profileTimer = setInterval(sendProfile, 20000);
+      if (typeof st.pingTimer.unref === 'function') st.pingTimer.unref();
+      if (typeof st.profileTimer.unref === 'function') st.profileTimer.unref();
+    });
+
+    ws.addEventListener('message', async (ev) => {
+      let msg;
+      try {
+        msg = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data || ''));
+      } catch {
+        return;
+      }
+      if (!msg || msg.type !== 'req' || !msg.id) return;
+
+      const port = cfg.httpPort || 48788;
+      const reqPath = String(msg.path || '/');
+      const fwdHeaders = {};
+      for (const [k, v] of Object.entries(msg.headers || {})) {
+        const lk = String(k).toLowerCase();
+        if (lk === 'host' || lk === 'content-length' || lk === 'connection') continue;
+        fwdHeaders[k] = v;
+      }
+      fwdHeaders['x-tunlink-node'] = peerId;
+      fwdHeaders['authorization'] = `Bearer ${sharedSecret}`;
+      fwdHeaders['x-tunlink-tunneled-peer'] = '1';
+
+      const fetchOpts = {
+        method: String(msg.method || 'GET').toUpperCase(),
+        headers: fwdHeaders
+      };
+      if (msg.bodyBase64 && fetchOpts.method !== 'GET' && fetchOpts.method !== 'HEAD') {
+        fetchOpts.body = Buffer.from(msg.bodyBase64, 'base64');
+      }
+
+      try {
+        const localRes = await fetch(`http://127.0.0.1:${port}${reqPath}`, fetchOpts);
+        const buf = Buffer.from(await localRes.arrayBuffer());
+        const outHeaders = {};
+        localRes.headers.forEach((val, key) => { outHeaders[key] = val; });
+        if (ws.readyState === 1) {
+          ws.send(JSON.stringify({
+            type: 'res',
+            id: msg.id,
+            status: localRes.status,
+            headers: outHeaders,
+            bodyBase64: buf.toString('base64')
+          }));
+        }
+      } catch (err) {
+        if (ws.readyState === 1) {
+          const errBuf = Buffer.from(JSON.stringify({ error: err.message || 'Local forward error' }), 'utf8');
+          ws.send(JSON.stringify({
+            type: 'res',
+            id: msg.id,
+            status: 502,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+            bodyBase64: errBuf.toString('base64')
+          }));
+        }
+      }
+    });
+
+    const onClosed = () => {
+      clearInterval(st.pingTimer);
+      clearInterval(st.profileTimer);
+      st.ws = null;
+      if (!this.stopped && this.connections.get(peerId) === st) {
+        this.scheduleReconnect(peerId, st, sharedSecret);
+      }
+    };
+    ws.addEventListener('close', onClosed);
+    ws.addEventListener('error', () => {});
+  }
+
+  scheduleReconnect(peerId, st, sharedSecret) {
+    if (this.stopped || st.reconnectTimer) return;
+    const wait = st.backoffMs;
+    st.backoffMs = Math.min(20000, Math.round(st.backoffMs * 1.5));
+    st.reconnectTimer = setTimeout(() => {
+      st.reconnectTimer = null;
+      if (!this.stopped && this.connections.get(peerId) === st) {
+        this.connectToPeer(peerId, st.targetBase, sharedSecret);
+      }
+    }, wait);
+    if (typeof st.reconnectTimer.unref === 'function') st.reconnectTimer.unref();
+  }
+}

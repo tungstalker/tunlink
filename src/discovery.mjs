@@ -232,7 +232,7 @@ export class MeshDiscovery {
               peer.httpPort = Number(u.port) || 48788;
             } catch {}
             configDirty = true;
-          } else if (profLanUrl && !peer.lanUrl) {
+          } else if (profLanUrl && (!peer.lanUrl || String(peer.lanIp || '').startsWith('192.168.137.'))) {
             peer.lanUrl = profLanUrl;
             peer.lanIp = prof.lanIp;
             peer.httpPort = prof.httpPort || 48788;
@@ -249,6 +249,10 @@ export class MeshDiscovery {
 
           if (prof.nodeName && peer.nodeName !== prof.nodeName) {
             peer.nodeName = prof.nodeName;
+            configDirty = true;
+          }
+          if (prof.defaultName && peer.defaultName !== prof.defaultName) {
+            peer.defaultName = prof.defaultName;
             configDirty = true;
           }
           if (prof.platform && peer.platform !== prof.platform) {
@@ -303,6 +307,7 @@ export class MeshDiscovery {
 
           this.trustedProfiles.set(peerId, {
             ...prof,
+            defaultName: prof.defaultName || peer.defaultName || '',
             macAddress: peer.macAddress || prof.macAddress || '',
             macAddresses: peer.macAddresses || prof.macAddresses || (peer.macAddress ? [peer.macAddress] : []),
             broadcastIp: peer.broadcastIp || prof.broadcastIp || '',
@@ -331,6 +336,10 @@ export class MeshDiscovery {
             peer.nodeName = wsProf.nodeName;
             configDirty = true;
           }
+          if (wsProf.defaultName && peer.defaultName !== wsProf.defaultName) {
+            peer.defaultName = wsProf.defaultName;
+            configDirty = true;
+          }
           if (wsProf.platform && peer.platform !== wsProf.platform) {
             peer.platform = wsProf.platform;
             configDirty = true;
@@ -340,12 +349,15 @@ export class MeshDiscovery {
             peer.lanUrl = `http://${wsProf.lanIp}:${wsProf.httpPort || peer.httpPort || 48788}`;
             configDirty = true;
           }
+          const resolvedPlatform = wsProf.platform || peer.platform || 'android';
+          const isMobileWs = resolvedPlatform === 'android';
           this.trustedProfiles.set(peerId, {
             ...wsProf,
             nodeId: peer.nodeId,
             nodeName: wsProf.nodeName || peer.nodeName,
-            platform: wsProf.platform || peer.platform || 'android',
-            deviceType: wsProf.deviceType || 'mobile',
+            defaultName: wsProf.defaultName || peer.defaultName || '',
+            platform: resolvedPlatform,
+            deviceType: wsProf.deviceType || (isMobileWs ? 'mobile' : 'desktop'),
             lanIp: wsProf.lanIp || peer.lanIp || '',
             httpPort: wsProf.httpPort || peer.httpPort || 48788,
             lanUrl: peer.lanUrl || '',
@@ -356,7 +368,7 @@ export class MeshDiscovery {
             pairedAt: peer.pairedAt,
             online: true,
             lastSync: Date.now(),
-            source: 'mobile-tunnel'
+            source: isMobileWs ? 'mobile-tunnel' : 'desktop-tunnel'
           });
           synced = true;
         }
@@ -368,6 +380,7 @@ export class MeshDiscovery {
           ...(prev || {}),
           nodeId: peer.nodeId,
           nodeName: peer.nodeName,
+          defaultName: peer.defaultName || prev?.defaultName || '',
           platform: peer.platform || prev?.platform || 'unknown',
           lanIp: peer.lanIp || '',
           httpPort: peer.httpPort || 48788,
