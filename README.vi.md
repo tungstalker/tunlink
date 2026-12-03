@@ -1,4 +1,4 @@
-# TunLink v5.11.6 — Cổng Website Đa Máy (`/1` `/2` `/3`), Điều Khiển Từ Xa & Liên Minh AI Swarm
+# TunLink v5.11.7 — Cổng Website Đa Máy (`/1` `/2` `/3`), Điều Khiển Từ Xa & Liên Minh AI Swarm
 
 > 🌐 **Language:** [English (`README.md`)](./README.md) | **🇻🇳 Tiếng Việt (`README.vi.md`)**
 
@@ -42,6 +42,14 @@ bash setup-ubuntu.sh
 - **Gỡ cài đặt hoàn toàn:** `bash uninstall-tunlink.sh` (tự dừng & xóa `tunlink.service` và autostart Desktop, có tùy chọn xóa quy tắc UFW, tắt Auto-Login GDM3/LightDM/SDDM, xóa `data/` hoặc xóa toàn bộ thư mục).
 
 ---
+
+## ✨ Điểm Mới Trên TunLink v5.11.0
+
+- **⬇️ Download & Gia Nhập Swarm Ngay Tại Trang Đăng Nhập**: Máy chưa cài TunLink sẽ hiện nút **Download TunLink** tự nhận diện hệ điều hành (Windows, Ubuntu/Linux, macOS, Android) ở dưới cùng trang đăng nhập; máy đã chạy TunLink cục bộ sẽ hiện nút **Gia nhập Swarm này** với xác nhận an toàn trên `localhost` (`/join-swarm`).
+- **🔐 Mã PIN Điều Khiển & Phân Quyền Zero-Trust Từng Máy**: Khi máy mới gia nhập Swarm, mặc định chỉ thấy trạng thái, Chat/AI Swarm và gửi Inbox — **không tự động có quyền điều khiển máy khác**. Mỗi máy giữ **Mã PIN điều khiển** và **Danh sách cấp quyền 1 chiều** riêng:
+  - **Cấp quyền chủ động / Thu hồi**: Chủ máy bật/tắt quyền điều khiển cho từng máy trong Swarm ngay trên thanh quản lý.
+  - **Xin cấp quyền bằng Mã PIN**: Từ máy mới (vd Máy #4), bấm **Xin cấp quyền truy cập** và nhập đúng Mã PIN của máy đích để mở khóa điều khiển ngay lập tức mà không cần chạy qua lại.
+  - **Đổi Mã PIN không mất quyền cũ**: Khi đổi Mã PIN điều khiển, các máy đã được cấp quyền trước đó vẫn giữ nguyên quyền truy cập.
 
 ## ✨ Điểm Mới Trên TunLink v5.10.0
 

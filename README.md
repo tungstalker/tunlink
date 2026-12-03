@@ -1,4 +1,4 @@
-# ⚡ TunLink v5.11.6 — Personal Multi-Machine AI Swarm, Blockchain Swarm Alliance & Remote Portal
+# ⚡ TunLink v5.11.7 — Personal Multi-Machine AI Swarm, Blockchain Swarm Alliance & Remote Portal
 
 <p align="center">
   <strong>Turn all your PCs, GPUs, Servers &amp; Android Phones into ONE Private AI Swarm + Remote Web Portal — and optionally join a Tamper-Proof Global AI Swarm Alliance or Zero-Token Private Friend Network.</strong>
@@ -62,6 +62,14 @@ npm start
 ```
 
 ---
+
+## ✨ What's New in TunLink v5.11.0
+
+- **⬇️ Download & Join Swarm on Login Gate**: New machines without TunLink see an OS-aware **Download TunLink** button (Windows, Ubuntu/Linux, macOS, Android) right on the login screen; machines already running TunLink locally see a 1-click **Join Swarm** button backed by localhost anti-CSRF confirmation (`/join-swarm`).
+- **🔐 Zero-Trust Per-Machine Control PIN & Access Control List**: Joining a Swarm grants visibility, Chat/AI Swarm, and Inbox sharing only — **zero remote control by default**. Each machine keeps its own **Control PIN** and **1-way Control Allowlist** (`controlAllowedPeers`):
+  - **Proactive Grant / Revoke**: Toggle control permissions for each Swarm member directly on the target machine.
+  - **On-Demand PIN Unlock**: From any new machine (e.g., Machine #4), click **Request Control Access** and enter the target machine's Control PIN to unlock remote control immediately without walking between machines.
+  - **Persistent Grants Across PIN Rotation**: Changing a machine's Control PIN never revokes already-authorized machines.
 
 ## ✨ What's New in TunLink v5.10.0
 
