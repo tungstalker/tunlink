@@ -152,11 +152,11 @@ export const CLI_MODEL_DEFAULTS = {
   agy: {
     engine: 'agy',
     enabled: true,
-    fast: 'gemini-2.5-flash',
-    coding: 'claude-sonnet-4-5',
-    reasoning: 'gemini-2.5-pro',
-    saver: 'gemini-2.5-flash-lite',
-    models: ['gemini-2.5-flash', 'claude-sonnet-4-5', 'gemini-2.5-pro', 'gemini-2.5-flash-lite'],
+    fast: 'Gemini 4 Neon (Medium)',
+    coding: 'Gemini 4 Neon (High)',
+    reasoning: 'Gemini 4 Neon (XHigh)',
+    saver: 'Gemini 4 Neon (Low)',
+    models: ['Gemini 4 Neon (Medium)', 'Gemini 4 Neon (High)', 'Gemini 4 Neon (XHigh)', 'Gemini 4 Neon (Low)'],
     lastModel: '',
     rrCursor: 0
   },
@@ -627,9 +627,87 @@ function defaultVaultState() {
 }
 
 export class AiPoolManager {
-  constructor({ getExtraEnv = null } = {}) {
+  constructor({ getExtraEnv = null, modelCatalog = null } = {}) {
     this.getExtraEnv = getExtraEnv;
+    this.modelCatalog = modelCatalog;
     this.vault = this.load();
+  }
+
+  setModelCatalog(catalog) {
+    this.modelCatalog = catalog || null;
+  }
+
+  getDecryptedApiProvidersForProbe() {
+    return (this.vault.apiProviders || [])
+      .filter((p) => p && p.enabled !== false)
+      .map((p) => ({
+        id: p.id,
+        provider: p.provider || 'custom',
+        label: p.label || p.provider || 'API',
+        protocol: p.protocol || 'openai',
+        baseUrl: p.baseUrl || '',
+        model: p.model || '',
+        assignedNodeId: p.assignedNodeId || '',
+        accountEmail: p.accountEmail || '',
+        apiKey: decryptSecret(p.apiKeyEnc) || ''
+      }))
+      .filter((p) => p.apiKey && p.baseUrl);
+  }
+
+  applyDiscoveredCliModels({ engine, models = [], tiers = null, deprecated = [], nodeId = '', accountKey = '', accountEmail = '' } = {}) {
+    const eng = String(engine || '').trim().toLowerCase();
+    if (!SUPPORTED_CLI_ENGINES.includes(eng)) return null;
+    const cleanModels = [...new Set((models || []).map((m) => String(m || '').trim()).filter(Boolean))];
+    const cleanDep = [...new Set((deprecated || []).map((m) => String(m || '').trim()).filter(Boolean))];
+
+    if (!this.vault.accountCliModels || typeof this.vault.accountCliModels !== 'object') {
+      this.vault.accountCliModels = {};
+    }
+    const accScope = `${String(nodeId || 'any').trim()}::${eng}::${String(accountEmail || accountKey || 'default').trim().toLowerCase()}`;
+    if (cleanModels.length > 0 || cleanDep.length > 0) {
+      const prevAcc = this.vault.accountCliModels[accScope] || { models: [], deprecated: [] };
+      const mergedDep = [...new Set([...(prevAcc.deprecated || []), ...cleanDep])].filter((m) => !cleanModels.includes(m));
+      this.vault.accountCliModels[accScope] = {
+        models: cleanModels.length > 0 ? cleanModels : (prevAcc.models || []).filter((m) => !mergedDep.includes(m)),
+        tiers: tiers || prevAcc.tiers || null,
+        deprecated: mergedDep,
+        updatedAt: new Date().toISOString()
+      };
+    }
+
+    if (!this.vault.cliModelPools || typeof this.vault.cliModelPools !== 'object') {
+      this.vault.cliModelPools = cloneDefaultCliModelPools();
+    }
+    const prev = normalizeCliModelPool(eng, this.vault.cliModelPools[eng]);
+    const depSet = new Set([...(prev.deprecated || []), ...cleanDep]);
+    for (const m of cleanModels) depSet.delete(m);
+
+    if (cleanModels.length > 0) {
+      const next = normalizeCliModelPool(eng, {
+        ...prev,
+        models: cleanModels,
+        saver: tiers?.saver || cleanModels[cleanModels.length - 1] || cleanModels[0],
+        fast: tiers?.fast || cleanModels[0],
+        coding: tiers?.coding || cleanModels[0],
+        reasoning: tiers?.reasoning || cleanModels[0]
+      });
+      next.deprecated = [...depSet];
+      this.vault.cliModelPools[eng] = next;
+    } else if (cleanDep.length > 0) {
+      const filtered = (prev.models || []).filter((m) => !depSet.has(m));
+      const next = normalizeCliModelPool(eng, {
+        ...prev,
+        models: filtered.length > 0 ? filtered : prev.models,
+        saver: depSet.has(prev.saver) ? (filtered[0] || '') : prev.saver,
+        fast: depSet.has(prev.fast) ? (filtered[0] || '') : prev.fast,
+        coding: depSet.has(prev.coding) ? (filtered[0] || '') : prev.coding,
+        reasoning: depSet.has(prev.reasoning) ? (filtered[0] || '') : prev.reasoning
+      });
+      next.deprecated = [...depSet];
+      this.vault.cliModelPools[eng] = next;
+    }
+    this.save();
+    return this.vault.cliModelPools[eng];
   }
 
   load() {
@@ -2370,21 +2448,63 @@ export class AiPoolManager {
     return merged;
   }
 
-  pickCliModelForTask({ engine, instruction = '', categoryOverride = '', excludeModels = [], modeOverride = '' } = {}) {
+  pickCliModelForTask({ engine, instruction = '', categoryOverride = '', excludeModels = [], modeOverride = '', nodeId = '', account = null } = {}) {
     const eng = String(engine || '').trim().toLowerCase();
-    const pool = this.vault.cliModelPools?.[eng];
+    const basePool = this.vault.cliModelPools?.[eng];
     const policy = this.vault.workerPolicy || DEFAULT_WORKER_POLICY;
     const category = categoryOverride || classifyTaskCategory(instruction);
 
-    if (!policy.autoRotateCliModels || !pool || pool.enabled === false) {
+    if (!policy.autoRotateCliModels || !basePool || basePool.enabled === false) {
       return { model: '', fallbackModels: [], category, mode: 'disabled', reason: 'disabled' };
     }
 
+    // Prefer live per-account / per-node verified models from ModelCatalog or discovered accountCliModels!
+    const accKey = account?.accountEmail || account?.id || 'default';
+    const accEmail = account?.accountEmail || '';
+    const liveEntry = this.modelCatalog && typeof this.modelCatalog.getModelsFor === 'function'
+      ? this.modelCatalog.getModelsFor({ nodeId, appType: 'cli', app: eng, accountKey: accKey, accountEmail: accEmail })
+      : null;
+
+    const accScopeExact = `${String(nodeId || 'any').trim()}::${eng}::${String(accEmail || accKey || 'default').trim().toLowerCase()}`;
+    const accScopeAny = `any::${eng}::${String(accEmail || accKey || 'default').trim().toLowerCase()}`;
+    const storedAcc = this.vault.accountCliModels?.[accScopeExact] || this.vault.accountCliModels?.[accScopeAny] || null;
+
+    const liveModels = liveEntry?.models?.length
+      ? liveEntry.models
+      : (storedAcc?.models?.length ? storedAcc.models : null);
+    const liveTiers = liveEntry?.models?.length
+      ? liveEntry.tiers
+      : (storedAcc?.models?.length ? storedAcc.tiers : null);
+
+    const pool = liveModels
+      ? {
+          ...basePool,
+          models: liveModels,
+          saver: liveTiers?.saver || liveModels[liveModels.length - 1] || liveModels[0],
+          fast: liveTiers?.fast || liveModels[0],
+          coding: liveTiers?.coding || liveModels[0],
+          reasoning: liveTiers?.reasoning || liveModels[0]
+        }
+      : basePool;
+
+    const catalogDeprecated = this.modelCatalog && typeof this.modelCatalog.getDeprecatedModelsFor === 'function'
+      ? this.modelCatalog.getDeprecatedModelsFor(eng)
+      : [];
     const mode = VALID_CLI_MODEL_MODES.has(modeOverride)
       ? modeOverride
       : (VALID_CLI_MODEL_MODES.has(policy.cliModelMode) ? policy.cliModelMode : 'auto_smart');
 
-    const excludeSet = new Set((excludeModels || []).map((m) => String(m || '').trim()).filter(Boolean));
+    const excludeSet = new Set([
+      ...(excludeModels || []),
+      ...(basePool.deprecated || []),
+      ...(liveEntry?.deprecated || []),
+      ...(storedAcc?.deprecated || []),
+      ...catalogDeprecated
+    ].map((m) => String(m || '').trim()).filter(Boolean));
+    // Never exclude a model that is explicitly present in fresh liveModels
+    if (liveModels) {
+      for (const m of liveModels) excludeSet.delete(m);
+    }
     const allModels = [];
     const pushUnique = (m) => {
       const clean = String(m || '').trim();
@@ -2789,8 +2909,8 @@ export class AiPoolManager {
 
     const safeAntiBan = this.vault.rotation.safeAntiBan !== false;
     for (const eng of engineOrder) {
-      const modelPick = this.pickCliModelForTask({ engine: eng, instruction });
       const attachModel = (account) => {
+        const modelPick = this.pickCliModelForTask({ engine: eng, instruction, nodeId: nid, account });
         const overrideModel = String(account?.modelOverride || '').trim();
         const primaryModel = overrideModel || modelPick.model || '';
         const fallbacks = [];

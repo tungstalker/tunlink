@@ -633,7 +633,9 @@ export class ModelCatalogManager {
     }
 
     // 2. Probe all enabled External API keys in aiPool (per account/key!)
-    const apiKeys = this.aiPool?.vault?.apiKeys || [];
+    const apiKeys = typeof this.aiPool?.getDecryptedApiProvidersForProbe === 'function'
+      ? this.aiPool.getDecryptedApiProvidersForProbe()
+      : (this.aiPool?.vault?.apiKeys || []);
     for (const keyRec of apiKeys) {
       if (!keyRec || keyRec.enabled === false) continue;
       const apiRes = await probeExternalApiModels(keyRec);
