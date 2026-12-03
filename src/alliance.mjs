@@ -164,6 +164,140 @@ function estimateTokens(text) {
   return Math.max(1, Math.ceil(s.length / 4));
 }
 
+const MAX_GROUP_LOGS = 160;
+const PEM_BLOCK_RE = new RegExp(
+  `${'-'.repeat(5)}BEGIN [A-Z0-9 ]*KEY${'-'.repeat(5)}[\\s\\S]*?${'-'.repeat(5)}END [A-Z0-9 ]*KEY${'-'.repeat(5)}`,
+  'g'
+);
+
+// Outbound Privacy & Secret Redactor — ALWAYS runs before any prompt/code leaves this machine to an Alliance peer!
+export function sanitizeTextForAlliance(rawText, { projectPath = '' } = {}) {
+  let text = String(rawText || '');
+  if (!text) return { sanitizedText: '', redactedCount: 0, redactedTypes: [] };
+
+  let redactedCount = 0;
+  const typesSet = new Set();
+
+  const applyRedaction = (re, typeName, replacer) => {
+    text = text.replace(re, (...args) => {
+      redactedCount += 1;
+      typesSet.add(typeName);
+      return typeof replacer === 'function' ? replacer(...args) : replacer;
+    });
+  };
+
+  // 1. Private/Secret PEM key blocks
+  applyRedaction(PEM_BLOCK_RE, 'PEM_KEY', '[REDACTED_PEM_KEY]');
+
+  // 2. Cloud / AI / GitHub / Slack / AWS tokens & keys
+  applyRedaction(/\b(sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,})\b/g, 'API_KEY', '[REDACTED_API_KEY]');
+  applyRedaction(/\b(ghp_[A-Za-z0-9]{24,}|github_pat_[A-Za-z0-9_]{24,}|gho_[A-Za-z0-9]{24,}|ghu_[A-Za-z0-9]{24,}|ghs_[A-Za-z0-9]{24,})\b/g, 'GITHUB_TOKEN', '[REDACTED_GITHUB_TOKEN]');
+  applyRedaction(/\bAIza[0-9A-Za-z_-]{30,}\b/g, 'GOOGLE_KEY', '[REDACTED_GOOGLE_KEY]');
+  applyRedaction(/\bAKIA[0-9A-Z]{16}\b/g, 'AWS_KEY', '[REDACTED_AWS_KEY]');
+  applyRedaction(/\bxox[baprs]-[0-9A-Za-z-]{16,}\b/g, 'SLACK_TOKEN', '[REDACTED_SLACK_TOKEN]');
+  applyRedaction(/\beyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\b/g, 'JWT_TOKEN', '[REDACTED_JWT]');
+
+  // 3. Database / broker connection strings with embedded credentials
+  applyRedaction(
+    /\b((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps):\/\/)([^:\s/]+):([^@\s/]+)@/gi,
+    'DB_CREDENTIAL',
+    '$1[REDACTED_USER]:[REDACTED_PASS]@'
+  );
+
+  // 4. Authorization Bearer/Basic headers
+  applyRedaction(
+    /(Authorization\s*:\s*(?:Bearer|Basic)\s+)[^\s\r\n'"]+/gi,
+    'AUTH_HEADER',
+    '$1[REDACTED_TOKEN]'
+  );
+
+  // 5. Sensitive .env / JSON / config assignments (API_KEY, SECRET, PASSWORD, TOKEN, SHARED_SECRET, etc.)
+  applyRedaction(
+    /((?:["']?(?:[A-Z0-9_]*?(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|REFRESH_TOKEN|PRIVATE_KEY|CLIENT_SECRET|PASSWORD|PASSWD|DB_PASS|JWT_SECRET|SHARED_SECRET|MOBILE_SECRET|CF_TUNNEL_TOKEN|INVITE_SECRET|BOT_TOKEN))["']?)\s*[:=]\s*["']?)([^"'\s\r\n,;}{]{6,})(["']?)/gi,
+    'ENV_SECRET',
+    (match, prefix, val, suffix) => {
+      if (val.startsWith('[REDACTED')) return match;
+      return `${prefix}[REDACTED_SECRET]${suffix}`;
+    }
+  );
+
+  // 6. Strip exact local project root path & OS user home directory paths (prevent leaking OS username / filesystem layout)
+  if (projectPath && String(projectPath).trim().length >= 3) {
+    const escaped = String(projectPath).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    applyRedaction(new RegExp(escaped, 'gi'), 'LOCAL_PATH', '[PROJECT_ROOT]');
+  }
+  applyRedaction(/\b[A-Z]:\\Users\\[^\\\s"'`]+/gi, 'LOCAL_PATH', '[USER_HOME]');
+  applyRedaction(/(?:\/home\/|\/Users\/)[^/\s"'`]+/g, 'LOCAL_PATH', '[USER_HOME]');
+
+  return {
+    sanitizedText: text,
+    redactedCount,
+    redactedTypes: Array.from(typesSet)
+  };
+}
+
+export function computeGroupProof(inviteSecret, { groupId, walletAddress, refId, timestamp }) {
+  return crypto
+    .createHmac('sha256', String(inviteSecret || ''))
+    .update(canonicalJson({ groupId: String(groupId || ''), walletAddress: String(walletAddress || ''), refId: String(refId || ''), timestamp: Number(timestamp || 0) }))
+    .digest('hex');
+}
+
+export function verifyGroupProof(inviteSecret, params, proofHex) {
+  if (!inviteSecret || !proofHex || typeof proofHex !== 'string') return false;
+  try {
+    const expected = Buffer.from(computeGroupProof(inviteSecret, params), 'hex');
+    const actual = Buffer.from(proofHex, 'hex');
+    if (expected.length !== actual.length || expected.length === 0) return false;
+    return crypto.timingSafeEqual(expected, actual);
+  } catch {
+    return false;
+  }
+}
+
+export function encodeGroupInviteCode({ groupId, name, description = '', inviteSecret, seedUrl = '', creatorWallet = '', creatorName = '' }) {
+  const payload = {
+    v: 1,
+    groupId: String(groupId || ''),
+    name: String(name || 'Nhóm Swarm Riêng'),
+    description: String(description || ''),
+    inviteSecret: String(inviteSecret || ''),
+    seedUrl: normalizeAlliancePeerUrl(seedUrl),
+    creatorWallet: String(creatorWallet || ''),
+    creatorName: String(creatorName || '')
+  };
+  return `tla-group://${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}`;
+}
+
+export function decodeGroupInviteCode(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  let jsonStr = s;
+  if (s.startsWith('tla-group://')) {
+    try {
+      jsonStr = Buffer.from(s.slice('tla-group://'.length).trim(), 'base64url').toString('utf8');
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const parsed = JSON.parse(jsonStr);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (!parsed.groupId || !parsed.inviteSecret) return null;
+    return {
+      groupId: String(parsed.groupId).trim(),
+      name: String(parsed.name || 'Nhóm Swarm Riêng').trim().slice(0, 80),
+      description: String(parsed.description || '').trim().slice(0, 200),
+      inviteSecret: String(parsed.inviteSecret).trim(),
+      seedUrl: normalizeAlliancePeerUrl(parsed.seedUrl || ''),
+      creatorWallet: String(parsed.creatorWallet || '').trim(),
+      creatorName: String(parsed.creatorName || '').trim().slice(0, 64)
+    };
+  } catch {
+    return null;
+  }
+}
+
 export class SwarmAllianceManager {
   constructor({
     dataDir = DATA_DIR,
@@ -243,6 +377,8 @@ export class SwarmAllianceManager {
         ? defaultBootstrapSeeds.map(normalizeAlliancePeerUrl).filter(Boolean)
         : [],
       peers: {}, // walletAddress -> peerRecord
+      privateGroups: {}, // groupId -> { groupId, name, description, inviteSecret, active, members, logs, ... }
+      projectAlliancePrefs: {}, // workspaceKey ("nodeId:projectId") -> { enabled, scope, groupId, redactSecrets, maxTokenBudget }
       jobs: [],
       dailyStats: { date: todayKeyUtc(), sharedTokensUsed: 0, providedJobs: 0 }
     };
@@ -257,6 +393,14 @@ export class SwarmAllianceManager {
         ...(parsed && typeof parsed === 'object' ? parsed : {}),
         policy: sanitizeAlliancePolicy(parsed?.policy, DEFAULT_ALLIANCE_POLICY),
         peers: parsed?.peers && typeof parsed.peers === 'object' && !Array.isArray(parsed.peers) ? parsed.peers : {},
+        privateGroups:
+          parsed?.privateGroups && typeof parsed.privateGroups === 'object' && !Array.isArray(parsed.privateGroups)
+            ? parsed.privateGroups
+            : {},
+        projectAlliancePrefs:
+          parsed?.projectAlliancePrefs && typeof parsed.projectAlliancePrefs === 'object' && !Array.isArray(parsed.projectAlliancePrefs)
+            ? parsed.projectAlliancePrefs
+            : {},
         jobs: Array.isArray(parsed?.jobs) ? parsed.jobs.slice(0, MAX_STORED_JOBS) : [],
         bootstrapSeeds: Array.isArray(parsed?.bootstrapSeeds)
           ? parsed.bootstrapSeeds.map(normalizeAlliancePeerUrl).filter(Boolean)
@@ -465,12 +609,13 @@ export class SwarmAllianceManager {
     maxTokenBudget = 0,
     localResources = null,
     gpuTempC = 0,
-    localBusy = false
+    localBusy = false,
+    isPrivateGroup = false
   } = {}) {
     const policy = this.state.policy;
     const reqEngine = String(engineType || 'local-ai').trim().toLowerCase();
 
-    if (!this.state.joined) {
+    if (!isPrivateGroup && !this.state.joined) {
       return { allowed: false, code: 'ALLIANCE_NOT_JOINED', reason: 'Node này hiện chưa tham gia Liên minh Swarm.' };
     }
 
