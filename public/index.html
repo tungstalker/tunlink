@@ -20,7 +20,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.6.4</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.6.5</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
       </div>
@@ -89,7 +89,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.6.4</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.6.5</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -97,7 +97,7 @@
         </a>
 
         <div class="top-actions">
-          <span id="update-pill" class="pill pill-idle desktop-only">Auto-Update: Bật</span>
+          <button type="button" id="update-pill" class="pill pill-idle desktop-only clickable-pill" title="Bấm để mở Cài đặt Tự động cập nhật & Rollback phiên bản GitHub">Auto-Update: Bật</button>
           <a href="/chat" class="btn btn-primary btn-sm">💬 Chat AI</a>
           <button type="button" id="btn-menu-mobile-app" class="btn btn-secondary btn-sm" title="Tải App Di động & Hướng dẫn sử dụng">📱 <span class="desktop-only">Tải App Mobile</span></button>
           <button id="btn-sync-now" class="btn btn-ghost btn-sm" title="Quét LAN & đồng bộ">📡 <span class="desktop-only">Quét</span></button>
@@ -982,6 +982,50 @@
           <!-- TAB 6: SECURITY, TRUSTED DEVICES, CHANGE PASSWORD & /1 /2 /3 SLOTS -->
           <div id="tab-security" class="tab-pane hidden">
             <div id="slot-settings-scope-banner" class="slot-focus-banner hidden"></div>
+
+            <!-- Auto-Update & GitHub Version Rollback Card -->
+            <section id="card-auto-update-settings" class="card mb-12">
+              <div class="card-head">
+                <div>
+                  <h2>🔄 Tự động cập nhật &amp; Rollback phiên bản GitHub</h2>
+                  <span id="upd-settings-summary" class="muted small-text">Tự động kéo phiên bản mới từ GitHub khi rảnh — hoặc tắt và quay về bất kỳ phiên bản cũ nào còn lưu trên GitHub (không mất dữ liệu trong <code>data/</code>).</span>
+                </div>
+                <span id="upd-settings-pill" class="pill pill-ok">Auto-Update: Bật</span>
+              </div>
+
+              <div class="upd-controls-row mt-12">
+                <label class="checkbox-inline" style="margin:0;">
+                  <input type="checkbox" id="chk-autoupdate-main" checked />
+                  <span><strong>Bật Tự động cập nhật khi GitHub có bản mới</strong> (không cần thao tác tay)</span>
+                </label>
+                <div class="btn-group">
+                  <select id="sel-autoupdate-interval" title="Chu kỳ kiểm tra bản mới trên GitHub">
+                    <option value="3">Kiểm tra mỗi 3 phút</option>
+                    <option value="5">Kiểm tra mỗi 5 phút</option>
+                    <option value="10" selected>Kiểm tra mỗi 10 phút</option>
+                    <option value="30">Kiểm tra mỗi 30 phút</option>
+                    <option value="60">Kiểm tra mỗi 60 phút</option>
+                  </select>
+                  <button type="button" id="btn-settings-update-latest" class="btn btn-primary btn-xs">⬆️ Cập nhật bản mới nhất</button>
+                </div>
+              </div>
+
+              <div id="upd-pinned-banner" class="upd-pinned-banner hidden mt-8"></div>
+
+              <div class="gh-versions-wrap mt-12">
+                <div class="gh-versions-toolbar">
+                  <strong>📜 Lịch sử phiên bản lưu trên GitHub (cuộn để chọn bản Rollback)</strong>
+                  <div class="btn-group">
+                    <input id="gh-versions-search" type="text" placeholder="Lọc theo v5.x hoặc mô tả..." style="width:190px;padding:5px 9px;font-size:0.78rem;" />
+                    <button type="button" id="btn-load-gh-versions" class="btn btn-secondary btn-xs">🔄 Tải từ GitHub</button>
+                  </div>
+                </div>
+                <div id="gh-versions-list" class="gh-versions-list mt-8">
+                  <p class="muted small-text">Bấm <strong>🔄 Tải từ GitHub</strong> để xem toàn bộ các phiên bản cũ có thể Rollback.</p>
+                </div>
+              </div>
+            </section>
+
             <!-- Trusted Devices Card -->
             <section class="card card-security">
               <div class="card-head">

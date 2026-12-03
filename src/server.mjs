@@ -125,7 +125,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.6.4';
+let APP_VERSION = '5.6.5';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -2697,6 +2697,23 @@ async function handleRequest(req, res) {
           trigger: 'manual'
         });
         return sendJson(res, 200, result);
+      }
+
+      // List GitHub version history for Rollback
+      if (req.method === 'GET' && pathname === '/api/update/versions') {
+        const limit = Number(url.searchParams.get('limit')) || 50;
+        const refresh = url.searchParams.get('refresh') !== '0';
+        const result = await updater.listAvailableVersions({ limit, refresh });
+        return sendJson(res, result.ok ? 200 : 400, result);
+      }
+
+      // Rollback to any stored GitHub commit / version tag (keeps data/ intact & disables autoUpdate)
+      if (req.method === 'POST' && pathname === '/api/update/rollback') {
+        const body = await readJsonBody(req);
+        const result = await updater.rollbackToVersion(body.ref || body.sha || '', {
+          versionLabel: body.version || ''
+        });
+        return sendJson(res, result.ok ? 200 : 400, result);
       }
 
       // Safe Auto-Push to GitHub (2-layer secret guard blocks account/password/data leaks!)

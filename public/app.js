@@ -434,6 +434,36 @@ function renderAll() {
     if (chk && document.activeElement !== chk) {
       chk.checked = Boolean(upd.autoUpdate);
     }
+    const chkMain = document.getElementById('chk-autoupdate-main');
+    if (chkMain && document.activeElement !== chkMain) {
+      chkMain.checked = Boolean(upd.autoUpdate);
+    }
+    const selInt = document.getElementById('sel-autoupdate-interval');
+    if (selInt && document.activeElement !== selInt && upd.intervalMin) {
+      const val = String(upd.intervalMin);
+      if (Array.from(selInt.options).some((o) => o.value === val)) selInt.value = val;
+    }
+    const sPill = document.getElementById('upd-settings-pill');
+    if (sPill) {
+      if (upd.pinnedVersion?.commit || upd.detached) {
+        sPill.className = 'pill pill-busy';
+        sPill.textContent = `↩️ Đang ghim ${upd.pinnedVersion?.version || upd.currentCommit || 'bản cũ'}`;
+      } else {
+        sPill.className = `pill ${upd.autoUpdate ? 'pill-ok' : 'pill-off'}`;
+        sPill.textContent = upd.autoUpdate ? `Auto-Update: Bật (${upd.intervalMin || 10}p)` : 'Auto-Update: Đang tắt';
+      }
+    }
+    const pinBanner = document.getElementById('upd-pinned-banner');
+    if (pinBanner) {
+      if (upd.pinnedVersion?.commit || upd.detached) {
+        pinBanner.classList.remove('hidden');
+        pinBanner.innerHTML = `
+          <span>↩️ Bạn đang chạy bản Rollback <strong>${esc(upd.pinnedVersion?.version || upd.currentCommit || '')}</strong> (${esc(upd.currentCommit || '')}). Auto-Update đã tự tạm tắt để giữ nguyên phiên bản này.</span>
+          <button type="button" class="btn btn-primary btn-xs" onclick="document.getElementById('btn-settings-update-latest')?.click()">⬆️ Quay lại bản mới nhất</button>`;
+      } else {
+        pinBanner.classList.add('hidden');
+      }
+    }
   }
   const ap = settingsSrc?.autoPush;
   if (ap) {
@@ -475,11 +505,14 @@ function renderAll() {
       } else if (upd.status === 'unsupported') {
         pill.className = 'pill pill-off';
         pill.textContent = `Bản rời (chưa git clone)`;
+      } else if (upd.pinnedVersion?.commit || upd.detached) {
+        pill.className = 'pill pill-busy desktop-only clickable-pill';
+        pill.textContent = `↩️ Ghim ${upd.pinnedVersion?.version || upd.currentCommit} • Cài đặt`;
       } else {
-        pill.className = 'pill pill-idle';
+        pill.className = 'pill pill-idle desktop-only clickable-pill';
         pill.textContent = upd.autoUpdate ? `Auto-Update: Bật${commitTag}` : `Auto-Update: Tắt${commitTag}`;
       }
-      pill.title = upd.lastError || upd.latestMessage || (upd.lastCheckedAt ? `Kiểm tra lúc: ${new Date(upd.lastCheckedAt).toLocaleTimeString('vi-VN')}` : 'Tự động cập nhật từ GitHub');
+      pill.title = `${upd.lastError || upd.latestMessage || 'Tự động cập nhật từ GitHub'} — Bấm để mở Cài đặt & Rollback phiên bản`;
     }
   }
 
@@ -1240,20 +1273,169 @@ document.getElementById('btn-check-update').addEventListener('click', async () =
   }
 });
 
-document.getElementById('chk-autoupdate').addEventListener('change', async (e) => {
-  const autoUpdate = e.target.checked;
+async function setAutoUpdateEnabled(autoUpdate, triggerEl = null) {
   const res = await slotApiFetch('/api/config', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ autoUpdate })
   });
   if (res.ok) {
+    const c1 = document.getElementById('chk-autoupdate');
+    const c2 = document.getElementById('chk-autoupdate-main');
+    if (c1) c1.checked = autoUpdate;
+    if (c2) c2.checked = autoUpdate;
     showToast(autoUpdate ? '✅ Đã bật tự động cập nhật từ GitHub.' : '⏸️ Đã tắt tự động cập nhật.');
     focusedSlotSettings = null;
     fetchMesh();
-  } else {
-    e.target.checked = !autoUpdate;
+  } else if (triggerEl) {
+    triggerEl.checked = !autoUpdate;
   }
+}
+
+document.getElementById('chk-autoupdate')?.addEventListener('change', (e) => setAutoUpdateEnabled(e.target.checked, e.target));
+document.getElementById('chk-autoupdate-main')?.addEventListener('change', (e) => setAutoUpdateEnabled(e.target.checked, e.target));
+
+document.getElementById('sel-autoupdate-interval')?.addEventListener('change', async (e) => {
+  const autoUpdateIntervalMin = Number(e.target.value) || 10;
+  const res = await slotApiFetch('/api/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ autoUpdateIntervalMin })
+  });
+  if (res.ok) {
+    showToast(`⏱️ Đã đặt chu kỳ kiểm tra GitHub mỗi ${autoUpdateIntervalMin} phút.`);
+    focusedSlotSettings = null;
+    fetchMesh();
+  }
+});
+
+// Clicking the header "Auto-Update" button jumps straight to Settings -> Auto-Update & Rollback card!
+document.getElementById('update-pill')?.addEventListener('click', () => {
+  if (typeof switchWorkspaceTab === 'function') {
+    switchWorkspaceTab('tab-security');
+  }
+  const card = document.getElementById('card-auto-update-settings');
+  if (card) {
+    setTimeout(() => {
+      card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      card.classList.add('card-highlight-pulse');
+      setTimeout(() => card.classList.remove('card-highlight-pulse'), 1400);
+    }, 60);
+  }
+  loadGitHubVersions(true);
+});
+
+document.getElementById('btn-settings-update-latest')?.addEventListener('click', () => {
+  document.getElementById('btn-check-update')?.click();
+});
+
+let cachedGhVersions = [];
+
+function renderGitHubVersionsList() {
+  const listEl = document.getElementById('gh-versions-list');
+  if (!listEl) return;
+  const q = (document.getElementById('gh-versions-search')?.value || '').trim().toLowerCase();
+  const filtered = q
+    ? cachedGhVersions.filter((v) =>
+        `${v.version || ''} ${v.shortSha || ''} ${v.message || ''} ${v.refs || ''}`.toLowerCase().includes(q)
+      )
+    : cachedGhVersions;
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<p class="muted small-text">${cachedGhVersions.length === 0 ? 'Chưa tải danh sách phiên bản — bấm <strong>🔄 Tải từ GitHub</strong>.' : 'Không tìm thấy phiên bản khớp từ khóa.'}</p>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered.map((v) => {
+    const dt = v.date ? new Date(v.date).toLocaleString('vi-VN') : '';
+    const verBadge = v.version
+      ? `<span class="pill pill-blue">${esc(v.version)}</span>`
+      : `<span class="pill pill-idle">${esc(v.shortSha)}</span>`;
+    const curBadge = v.isCurrent ? `<span class="pill pill-ok">✅ Đang chạy</span>` : '';
+    const latestBadge = v.isLatest ? `<span class="pill pill-blue">🆕 Mới nhất</span>` : '';
+    const actionBtn = v.isCurrent
+      ? `<span class="muted small-text">Phiên bản hiện tại</span>`
+      : (v.isLatest
+          ? `<button type="button" class="btn btn-primary btn-xs" onclick="rollbackToGitHubVersion('${esc(v.sha)}', '${esc(v.version || v.shortSha)}', true)">⬆️ Lên bản mới nhất</button>`
+          : `<button type="button" class="btn btn-warn-xs" onclick="rollbackToGitHubVersion('${esc(v.sha)}', '${esc(v.version || v.shortSha)}', false)">↩️ Rollback bản này</button>`);
+    return `
+      <div class="gh-ver-row ${v.isCurrent ? 'is-current' : ''}">
+        <div class="gh-ver-info">
+          <div class="gh-ver-top">
+            ${verBadge}
+            <code class="gh-ver-sha">${esc(v.shortSha)}</code>
+            ${curBadge}
+            ${latestBadge}
+            <span class="muted small-text">${esc(dt)}</span>
+          </div>
+          <div class="gh-ver-msg">${esc(v.message || '(Không có mô tả commit)')}</div>
+        </div>
+        <div class="gh-ver-act">${actionBtn}</div>
+      </div>`;
+  }).join('');
+}
+
+async function loadGitHubVersions(refresh = true) {
+  const listEl = document.getElementById('gh-versions-list');
+  const btn = document.getElementById('btn-load-gh-versions');
+  if (listEl) listEl.innerHTML = `<p class="muted small-text">⏳ Đang tải danh sách phiên bản từ GitHub...</p>`;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await slotApiFetch(`/api/update/versions?limit=60&refresh=${refresh ? '1' : '0'}`);
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      if (listEl) listEl.innerHTML = `<p class="muted small-text">⚠️ ${esc(data.error || 'Không tải được lịch sử GitHub.')}</p>`;
+      return;
+    }
+    cachedGhVersions = data.versions || [];
+    renderGitHubVersionsList();
+  } catch (err) {
+    if (listEl) listEl.innerHTML = `<p class="muted small-text">❌ Lỗi kết nối: ${esc(err.message)}</p>`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+window.rollbackToGitHubVersion = async function (sha, label, isLatest = false) {
+  const confirmMsg = isLatest
+    ? `Cập nhật lên phiên bản mới nhất (${label})? TunLink sẽ tự khởi động lại.`
+    : `Rollback (quay về) phiên bản cũ "${label}" (${sha.slice(0, 7)})?\n\n• Toàn bộ dữ liệu cá nhân trong data/ được giữ nguyên 100%.\n• Auto-Update sẽ tự tạm tắt để giữ đúng phiên bản này cho tới khi bạn bật lại.`;
+  if (!confirm(confirmMsg)) return;
+
+  showToast(isLatest ? `⬆️ Đang cập nhật lên ${label}...` : `↩️ Đang rollback về phiên bản ${label}...`);
+  try {
+    const res = isLatest
+      ? await slotApiFetch('/api/update/check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ apply: true })
+        })
+      : await slotApiFetch('/api/update/rollback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ref: sha, version: label })
+        });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      return showToast(`❌ ${data.error || 'Không chuyển được phiên bản'}`);
+    }
+    showToast(`✅ ${data.message}`);
+    if (data.restarting && !isRemoteSlotFocused()) {
+      setTimeout(() => window.location.reload(), 2800);
+    } else {
+      focusedSlotSettings = null;
+      fetchMesh();
+      setTimeout(() => loadGitHubVersions(false), 3200);
+    }
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+document.getElementById('btn-load-gh-versions')?.addEventListener('click', () => loadGitHubVersions(true));
+document.getElementById('gh-versions-search')?.addEventListener('input', renderGitHubVersionsList);
+document.querySelector('.tab-btn[data-tab="tab-security"]')?.addEventListener('click', () => {
+  if (cachedGhVersions.length === 0) loadGitHubVersions(false);
 });
 
 document.getElementById('chk-autopush')?.addEventListener('change', async (e) => {
