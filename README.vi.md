@@ -1,4 +1,4 @@
-# TunLink v5.11.44 — Cổng Website Đa Máy (`/1` `/2` `/3`), Điều Khiển Từ Xa & Liên Minh AI Swarm
+# TunLink v5.12.1 — Cổng Website Đa Máy (`/1` `/2` `/3`), Điều Khiển Từ Xa & Liên Minh AI Swarm
 
 > 🌐 **Language:** [English (`README.md`)](./README.md) | **🇻🇳 Tiếng Việt (`README.vi.md`)**
 
@@ -42,6 +42,12 @@ bash setup-ubuntu.sh
 - **Gỡ cài đặt hoàn toàn:** `bash uninstall-tunlink.sh` (tự dừng & xóa `tunlink.service` và autostart Desktop, có tùy chọn xóa quy tắc UFW, tắt Auto-Login GDM3/LightDM/SDDM, xóa `data/` hoặc xóa toàn bộ thư mục).
 
 ---
+
+## ✨ Điểm Mới Trên TunLink v5.12.0
+
+- **🐝 1 Máy Tham Gia Nhiều Swarm Cách Ly (Multi-Swarm Membership)**: Một máy tính nay có thể đồng thời làm chủ Swarm riêng và tham gia nhiều Swarm thành viên khác nhau, hoàn toàn cách ly dữ liệu — máy ở Swarm A không thấy và không điều phối được sang máy ở Swarm B (chỉ máy tham gia cả hai mới nhìn thấy cả hai).
+- **🔢 Bảng Slot `/1 /2 /3` Độc Lập Theo Từng Swarm**: Mỗi Swarm lưu bảng thứ tự slot riêng; slot cục bộ chỉ đồng bộ từ Hub của Swarm đang hoạt động, không bao giờ đè lên bảng slot của Swarm khác.
+- **🔀 Bộ Chuyển Swarm, Đổi Tên, Rời Từng Swarm & Chọn Swarm Khi Giao Việc AI**: Chuyển nhanh Swarm đang hoạt động ngay trên thanh tiêu đề hoặc khung **Swarm của tôi**, đổi tên hiển thị cục bộ, rời riêng từng Swarm (tự gỡ liên kết các máy không còn chung Swarm nào khác), xem badge Swarm & nút **Hiện máy của mọi Swarm** trên danh sách máy, và chọn Swarm đích ngay khi tạo AI Swarm job.
 
 ## ✨ Điểm Mới Trên TunLink v5.11.0
 

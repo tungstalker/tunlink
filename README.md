@@ -1,4 +1,4 @@
-# ⚡ TunLink v5.12.0 — Personal Multi-Machine AI Swarm, Blockchain Swarm Alliance & Remote Portal
+# ⚡ TunLink v5.12.1 — Personal Multi-Machine AI Swarm, Blockchain Swarm Alliance & Remote Portal
 
 <p align="center">
   <strong>Turn all your PCs, GPUs, Servers &amp; Android Phones into ONE Private AI Swarm + Remote Web Portal — and optionally join a Tamper-Proof Global AI Swarm Alliance or Zero-Token Private Friend Network.</strong>
@@ -62,6 +62,12 @@ npm start
 ```
 
 ---
+
+## ✨ What's New in TunLink v5.12.0
+
+- **🐝 Multi-Swarm Membership (Isolated Swarms per Machine)**: A single machine can now belong to multiple independent Swarms at once (your own Owner Swarm + any number of Member Swarms) with strict cross-Swarm isolation — machines in Swarm A never see or route to machines in Swarm B unless explicitly shared.
+- **🔢 Independent `/1 /2 /3` Slot Tables per Swarm**: Each Swarm maintains its own canonical slot numbering. Local `/1 /2 /3` slots follow only the Hub of the currently active Swarm and never overwrite your own Swarm's layout.
+- **🔀 Active Swarm Switcher, Rename, Leave & Target Swarm Jobs**: Switch active Swarms from the header pill or **My Swarms** sidebar panel, rename local Swarm aliases, leave individual member Swarms cleanly (auto-unpairing only peers with no remaining shared Swarm), toggle cross-Swarm visibility with Swarm badges on every machine card, and pick which Swarm executes each AI Swarm job.
 
 ## ✨ What's New in TunLink v5.11.0
 
