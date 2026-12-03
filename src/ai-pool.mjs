@@ -2,9 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
-import { getEnhancedEnv } from './ai-models.mjs';
+import { getEnhancedEnv, detectAllAiClis } from './ai-models.mjs';
+
+const execFileAsync = promisify(execFile);
 
 const VAULT_PATH = path.join(DATA_DIR, 'ai-pool.vault.json');
 const VAULT_KEY_PATH = path.join(DATA_DIR, 'ai-pool.key');
@@ -53,8 +56,78 @@ export const API_PROVIDER_PRESETS = {
     defaultModel: 'deepseek-chat',
     models: ['deepseek-chat', 'deepseek-reasoner']
   },
+  grok: {
+    label: 'xAI Grok API (Token)',
+    protocol: 'openai',
+    baseUrl: 'https://api.x.ai/v1',
+    defaultModel: 'grok-3-mini',
+    models: ['grok-3-mini', 'grok-3', 'grok-2-latest']
+  },
+  kimi: {
+    label: 'Kimi / Kiwi (Moonshot AI Token)',
+    protocol: 'openai',
+    baseUrl: 'https://api.moonshot.ai/v1',
+    defaultModel: 'kimi-k2-0711-preview',
+    models: ['kimi-k2-0711-preview', 'moonshot-v1-auto', 'moonshot-v1-128k']
+  },
+  qwen: {
+    label: 'Qwen / DashScope (Alibaba Token)',
+    protocol: 'openai',
+    baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+    defaultModel: 'qwen-plus',
+    models: ['qwen-plus', 'qwen-max', 'qwen-turbo', 'qwen3-coder-plus']
+  },
+  zhipu: {
+    label: 'Zhipu GLM (BigModel Token)',
+    protocol: 'openai',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    defaultModel: 'glm-4-plus',
+    models: ['glm-4-plus', 'glm-4-flash', 'glm-4-air']
+  },
+  cerebras: {
+    label: 'Cerebras (Siêu tốc / Token)',
+    protocol: 'openai',
+    baseUrl: 'https://api.cerebras.ai/v1',
+    defaultModel: 'llama-3.3-70b',
+    models: ['llama-3.3-70b', 'qwen-3-32b']
+  },
+  fireworks: {
+    label: 'Fireworks AI (Token)',
+    protocol: 'openai',
+    baseUrl: 'https://api.fireworks.ai/inference/v1',
+    defaultModel: 'accounts/fireworks/models/deepseek-v3',
+    models: ['accounts/fireworks/models/deepseek-v3', 'accounts/fireworks/models/qwen2p5-coder-32b-instruct']
+  },
+  together: {
+    label: 'Together AI (Token)',
+    protocol: 'openai',
+    baseUrl: 'https://api.together.xyz/v1',
+    defaultModel: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+    models: ['meta-llama/Llama-3.3-70B-Instruct-Turbo', 'deepseek-ai/DeepSeek-V3']
+  },
+  mistral: {
+    label: 'Mistral AI (Token)',
+    protocol: 'openai',
+    baseUrl: 'https://api.mistral.ai/v1',
+    defaultModel: 'mistral-large-latest',
+    models: ['mistral-large-latest', 'codestral-latest', 'mistral-small-latest']
+  },
+  perplexity: {
+    label: 'Perplexity Sonar (Token)',
+    protocol: 'openai',
+    baseUrl: 'https://api.perplexity.ai',
+    defaultModel: 'sonar-pro',
+    models: ['sonar-pro', 'sonar', 'sonar-reasoning-pro']
+  },
+  huggingface: {
+    label: 'Hugging Face Inference (HF Token)',
+    protocol: 'openai',
+    baseUrl: 'https://router.huggingface.co/v1',
+    defaultModel: 'Qwen/Qwen2.5-72B-Instruct',
+    models: ['Qwen/Qwen2.5-72B-Instruct', 'meta-llama/Llama-3.3-70B-Instruct']
+  },
   custom: {
-    label: 'Custom OpenAI-Compatible API',
+    label: 'Custom OpenAI-Compatible API / Bearer Token',
     protocol: 'openai',
     baseUrl: '',
     defaultModel: '',
@@ -500,9 +573,10 @@ export class AiPoolManager {
       const effectiveTier = a.planTier && a.planTier !== 'auto' ? a.planTier : (a.detectedTier || 'free');
       return {
         id: a.id,
-        label: a.label,
+        label: a.accountEmail || a.label,
+        note: a.label && a.accountEmail && a.label !== a.accountEmail ? a.label : (a.note || ''),
         engine: a.engine,
-        accountEmail: a.accountEmail || '',
+        accountEmail: a.accountEmail || (/@/.test(a.label || '') ? a.label : ''),
         hasPassword,
         hasTwoFa,
         authMode: a.authMode || 'profile-dir',
@@ -513,6 +587,7 @@ export class AiPoolManager {
         profileDir: a.profileDir || '',
         hasSessionFiles,
         autoSetupDone: Boolean(a.autoSetupDone),
+        lastIntegrationCheck: a.lastIntegrationCheck || null,
         platforms,
         autoDisabledGemini: Boolean(a.autoDisabledGemini),
         planTier: a.planTier || 'auto',
@@ -678,11 +753,22 @@ export class AiPoolManager {
       prevQuota.overrideRemainingPct = Math.max(0, Math.min(100, Math.round(payload.overrideRemainingPct)));
     }
 
+    const cleanEmail = String(
+      payload.accountEmail ??
+      (/@/.test(String(payload.label || '')) ? payload.label : '') ??
+      existing?.accountEmail ??
+      ''
+    ).trim();
+    const effectiveEmail = cleanEmail || String(existing?.accountEmail || '').trim();
+    const effectiveLabel = effectiveEmail || String(payload.label || existing?.label || `${engine === 'all' ? 'Gmail Đa Nền Tảng' : engine.toUpperCase()} #${this.vault.cliAccounts.length + 1}`).trim();
+    const noteText = String(payload.note ?? (payload.label && effectiveEmail && payload.label.trim() !== effectiveEmail ? payload.label : existing?.note) ?? '').trim();
+
     const record = {
       id,
-      label: String(payload.label || existing?.label || `${engine === 'all' ? 'Gmail Đa Nền Tảng' : engine.toUpperCase()} #${this.vault.cliAccounts.length + 1}`).trim(),
+      label: effectiveLabel,
+      note: noteText,
       engine,
-      accountEmail: String(payload.accountEmail ?? existing?.accountEmail ?? '').trim(),
+      accountEmail: effectiveEmail,
       accountPasswordEnc,
       twoFaNoteEnc,
       authMode: rawKey || apiKeyEnc ? 'api-key' : (payload.authMode || existing?.authMode || 'profile-dir'),
@@ -691,6 +777,7 @@ export class AiPoolManager {
       modelOverride: String(payload.modelOverride ?? existing?.modelOverride ?? '').trim(),
       profileDir,
       autoSetupDone: existing?.autoSetupDone || false,
+      lastIntegrationCheck: existing?.lastIntegrationCheck || null,
       platforms: mergedPlatforms,
       autoDisabledGemini,
       planTier,
@@ -1109,6 +1196,181 @@ export class AiPoolManager {
       profileDir: account.profileDir,
       browserProfile,
       command: cmd
+    };
+  }
+
+  // Update / Change encrypted account password (and optional 2FA note)
+  updateAccountPassword(accountId, { newPassword = '', twoFaNote = undefined } = {}) {
+    const account = this.vault.cliAccounts.find((a) => a.id === accountId);
+    if (!account) throw new Error('Không tìm thấy tài khoản.');
+    const pw = String(newPassword || '').trim();
+    if (!pw || pw.length < 3) {
+      throw new Error('Mật khẩu mới phải có ít nhất 3 ký tự.');
+    }
+    account.accountPasswordEnc = encryptSecret(pw);
+    if (twoFaNote !== undefined) {
+      const clean2fa = String(twoFaNote || '').trim();
+      account.twoFaNoteEnc = clean2fa ? encryptSecret(clean2fa) : '';
+    }
+    this.save();
+    this.recordLog({
+      kind: 'password-change',
+      engine: account.engine,
+      target: account.accountEmail || account.label,
+      status: 'ok',
+      message: `🔑 Đã đổi và mã hóa AES-256-GCM mật khẩu mới cho ${account.accountEmail || account.label}`
+    });
+    return {
+      ok: true,
+      account: this.getPublicState().cliAccounts.find((a) => a.id === accountId)
+    };
+  }
+
+  // Test companion CLI tools, Google Drive, GitHub, OneDrive & Cloud channels to optimize companion apps!
+  async testCompanionIntegrations(accountId, { cloudHub = null } = {}) {
+    const account = this.vault.cliAccounts.find((a) => a.id === accountId);
+    if (!account) throw new Error('Không tìm thấy tài khoản.');
+
+    const email = String(account.accountEmail || account.label || '').trim().toLowerCase();
+    const env = this.buildAccountEnv(account);
+    const items = [];
+
+    // 1. Test installed AI CLIs + isolated session status
+    try {
+      const clis = await detectAllAiClis(true);
+      const installed = Object.values(clis || {}).filter((c) => c && c.available);
+      const installedNames = installed.map((c) => c.id);
+      const hasSession = Boolean(
+        account.profileDir &&
+        ['.gemini/oauth_creds.json', '.claude/.credentials.json', '.codex/auth.json', '.agy/account.json'].some((rel) =>
+          fs.existsSync(path.join(account.profileDir, rel))
+        )
+      );
+      items.push({
+        id: 'cli',
+        name: 'AI CLI Tools',
+        status: installedNames.length > 0 ? 'ok' : 'warn',
+        detail: installedNames.length > 0
+          ? `Đã cài ${installedNames.length} CLI (${installedNames.join(', ')})${hasSession ? ' • Đã có phiên đăng nhập riêng' : ' • Sẵn sàng đăng nhập'}`
+          : 'Chưa phát hiện CLI nào trong PATH — cửa sổ Setup sẽ tự cài'
+      });
+    } catch (err) {
+      items.push({ id: 'cli', name: 'AI CLI Tools', status: 'warn', detail: err.message });
+    }
+
+    // 2. Test Google Drive & OneDrive via CloudHub
+    try {
+      const cloudState = cloudHub && typeof cloudHub.getPublicState === 'function' ? cloudHub.getPublicState() : null;
+      const drives = cloudState?.drives || [];
+      const channels = cloudState?.channels || [];
+
+      const gdriveMatch = drives.find(
+        (d) =>
+          (d.provider === 'gdrive' || /google\s*drive/i.test(d.name || d.provider || '')) &&
+          ((d.linkedAccountId && d.linkedAccountId === account.id) ||
+            (d.email && email && d.email.toLowerCase() === email))
+      );
+      const anyGdrive = gdriveMatch || drives.find((d) => d.provider === 'gdrive' || /google/i.test(d.provider || ''));
+      items.push({
+        id: 'gdrive',
+        name: 'Google Drive',
+        status: gdriveMatch ? 'ok' : anyGdrive ? 'info' : 'warn',
+        detail: gdriveMatch
+          ? `Đã gắn Google Drive cho ${email} (${gdriveMatch.name || 'Sẵn sàng backup & đồng bộ'})`
+          : anyGdrive
+          ? `Có ổ Google Drive (${anyGdrive.name}) nhưng chưa gắn riêng cho ${email} — bấm "☁️ Drive & Kênh" để tối ưu`
+          : 'Chưa kết nối Google Drive — bấm "☁️ Drive & Kênh" để gắn ổ sao lưu tự động'
+      });
+
+      const onedrive = drives.find((d) => /onedrive/i.test(d.provider || d.name || ''));
+      if (onedrive) {
+        items.push({
+          id: 'onedrive',
+          name: 'OneDrive',
+          status: 'ok',
+          detail: `Sẵn sàng (${onedrive.name || 'OneDrive'})`
+        });
+      }
+
+      // 3. Test GitHub (CloudHub GitHub token + `gh auth status` + `git config user.email`)
+      const ghChannel = channels.find((c) => /github/i.test(c.provider || c.type || c.name || '') && c.enabled !== false);
+      let ghCliOk = false;
+      let ghUser = '';
+      let gitEmail = '';
+      try {
+        const { stdout } = await execFileAsync('gh', ['auth', 'status'], { timeout: 3000, windowsHide: true, env });
+        ghCliOk = /Logged in to/i.test(stdout || '');
+        const m = String(stdout || '').match(/account\s+([^\s(]+)/i);
+        if (m) ghUser = m[1];
+      } catch (ghErr) {
+        const combined = `${ghErr?.stdout || ''}\n${ghErr?.stderr || ''}`;
+        if (/Logged in to/i.test(combined)) {
+          ghCliOk = true;
+          const m = combined.match(/account\s+([^\s(]+)/i);
+          if (m) ghUser = m[1];
+        }
+      }
+      try {
+        const { stdout } = await execFileAsync('git', ['config', '--global', 'user.email'], { timeout: 2500, windowsHide: true, env });
+        gitEmail = String(stdout || '').trim();
+      } catch {}
+
+      const ghReady = Boolean(ghChannel || ghCliOk);
+      items.push({
+        id: 'github',
+        name: 'GitHub',
+        status: ghReady ? 'ok' : (gitEmail ? 'info' : 'warn'),
+        detail: ghCliOk
+          ? `GitHub CLI đã đăng nhập${ghUser ? ` (${ghUser})` : ''}${gitEmail ? ` • git email: ${gitEmail}` : ''}`
+          : ghChannel
+          ? `Đã kết nối kênh GitHub trên Cloud Hub${gitEmail ? ` • git email: ${gitEmail}` : ''}`
+          : gitEmail
+          ? `Git đã cấu hình (${gitEmail}) — chưa đăng nhập GitHub CLI/Token`
+          : 'Chưa kết nối GitHub CLI / Token (có thể kết nối trong Cloud Hub)'
+      });
+    } catch (err) {
+      items.push({ id: 'cloud', name: 'Google Drive & GitHub', status: 'warn', detail: err.message });
+    }
+
+    const okCount = items.filter((x) => x.status === 'ok').length;
+    const summary = `${okCount}/${items.length} ứng dụng đi kèm sẵn sàng (${items.map((x) => `${x.status === 'ok' ? '✅' : x.status === 'info' ? 'ℹ️' : '⚠️'} ${x.name}`).join(' • ')})`;
+    const result = {
+      checkedAt: new Date().toISOString(),
+      okCount,
+      totalCount: items.length,
+      summary,
+      items
+    };
+
+    account.lastIntegrationCheck = result;
+    this.save();
+    this.recordLog({
+      kind: 'companion-test',
+      engine: account.engine,
+      target: account.accountEmail || account.label,
+      status: okCount > 0 ? 'ok' : 'info',
+      message: `🧪 Test ứng dụng đi kèm (CLI, Google Drive, GitHub): ${summary}`
+    });
+    return result;
+  }
+
+  // Combined Auto-Setup + Login + Companion Integration Test (CLI, Google Drive, GitHub, Quota)
+  async autoSetupAndTestAccount(accountId, { targetEngine = '', cloudHub = null } = {}) {
+    const setupOut = this.autoSetupCliAccount(accountId, { targetEngine });
+    const [integrationCheck, tierProbe] = await Promise.all([
+      this.testCompanionIntegrations(accountId, { cloudHub }).catch((err) => ({
+        checkedAt: new Date().toISOString(),
+        okCount: 0,
+        totalCount: 0,
+        summary: `Lỗi kiểm tra ứng dụng đi kèm: ${err.message}`,
+        items: []
+      })),
+      this.probeAccountTierAndQuota(accountId).catch(() => null)
+    ]);
+    return {
+      ...setupOut,
+      integrationCheck,
+      tierProbe: tierProbe ? { detectedTier: tierProbe.detectedTier, effectiveTier: tierProbe.effectiveTier } : null
     };
   }
 

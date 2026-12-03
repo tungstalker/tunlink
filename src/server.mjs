@@ -121,7 +121,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.2.18';
+let APP_VERSION = '5.2.19';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -2254,7 +2254,7 @@ async function handleRequest(req, res) {
         const id = decodeURIComponent(pathname.slice('/api/ai-pool/accounts/'.length, -'/login'.length));
         const body = await readJsonBody(req).catch(() => ({}));
         try {
-          const out = aiPool.autoSetupCliAccount(id, { targetEngine: body.targetEngine || '' });
+          const out = await aiPool.autoSetupAndTestAccount(id, { targetEngine: body.targetEngine || '', cloudHub });
           return sendJson(res, 200, { ...out, aiPool: aiPool.getPublicState() });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
@@ -2264,7 +2264,20 @@ async function handleRequest(req, res) {
         const id = decodeURIComponent(pathname.slice('/api/ai-pool/accounts/'.length, -'/auto-setup'.length));
         const body = await readJsonBody(req).catch(() => ({}));
         try {
-          const out = aiPool.autoSetupCliAccount(id, { targetEngine: body.targetEngine || '' });
+          const out = await aiPool.autoSetupAndTestAccount(id, { targetEngine: body.targetEngine || '', cloudHub });
+          return sendJson(res, 200, { ...out, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname.startsWith('/api/ai-pool/accounts/') && pathname.endsWith('/password')) {
+        const id = decodeURIComponent(pathname.slice('/api/ai-pool/accounts/'.length, -'/password'.length));
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const out = aiPool.updateAccountPassword(id, {
+            newPassword: body.newPassword ?? body.password ?? '',
+            twoFaNote: body.twoFaNote
+          });
           return sendJson(res, 200, { ...out, aiPool: aiPool.getPublicState() });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
