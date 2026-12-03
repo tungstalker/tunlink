@@ -21,7 +21,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.12.11</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.12.12</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <button type="button" class="btn btn-ghost btn-xs" style="margin-left:auto;" data-lang-toggle data-no-i18n>🌐 VI → EN</button>
@@ -121,7 +121,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.12.11</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.12.12</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -148,21 +148,10 @@
               </div>
             </div>
           </div>
-          <button type="button" class="btn btn-ghost btn-sm" data-lang-toggle data-no-i18n title="Chuyển ngôn ngữ Tiếng Việt / English">🌐 VI → EN</button>
           <button type="button" id="update-pill" class="pill pill-idle desktop-only clickable-pill" title="Bấm để mở Cài đặt Tự động cập nhật & Rollback phiên bản GitHub">Auto-Update: Bật</button>
-          <a href="/chat" class="btn btn-primary btn-sm">💬 Chat AI</a>
-          <button type="button" id="btn-menu-download-sw" class="btn btn-accent btn-sm" title="Tải bộ cài đặt TunLink 1-Click cho Windows, Ubuntu/Linux, macOS &amp; Android">⬇️ <span>Tải phần mềm</span></button>
-          <button type="button" id="btn-menu-mobile-app" class="btn btn-secondary btn-sm" title="Tải App Di động & Hướng dẫn sử dụng">📱 <span class="desktop-only">Tải App Mobile</span></button>
-          <button id="btn-sync-now" class="btn btn-ghost btn-sm" title="Quét LAN & đồng bộ">📡 <span class="desktop-only">Quét</span></button>
-          <button id="btn-check-update" class="btn btn-ghost btn-sm desktop-only">🔄 Cập nhật</button>
-          <button id="btn-copy-nod" class="btn btn-accent btn-sm desktop-only">📋 AI Bus</button>
+          <button id="btn-check-update" class="btn btn-ghost btn-sm">🔄 Cập nhật</button>
           <button id="btn-web-logout" class="btn btn-danger-xs hidden" title="Đăng xuất thiết bị này">🚪 <span class="desktop-only">Đăng xuất</span></button>
         </div>
-      </div>
-
-      <!-- Direct /1 /2 /3 Machine Switcher Strip -->
-      <div class="slot-strip-wrap">
-        <div id="slot-switcher-bar" class="slot-switcher-bar"></div>
       </div>
     </header>
 
@@ -176,9 +165,6 @@
         <button type="button" class="btn btn-primary btn-xs" onclick="switchWorkspaceTab('tab-security')">✨ Tạo mật khẩu ngay</button>
       </section>
 
-      <!-- Focused Machine Banner when browsing /1, /2, /3 -->
-      <section id="slot-focus-banner" class="slot-focus-banner hidden"></section>
-
       <!-- Incoming & Outgoing Pairing Banners -->
       <section id="pending-section" class="pending-stack hidden"></section>
 
@@ -189,8 +175,8 @@
           <strong id="stat-nodes" class="stat-val">1</strong>
         </div>
         <div class="stat-card">
-          <span class="stat-label">Phát hiện mới</span>
-          <strong id="stat-discovered" class="stat-val">0</strong>
+          <span class="stat-label">Workflow đang chạy</span>
+          <strong id="stat-workflows" class="stat-val stat-small">0 đang chạy</strong>
         </div>
         <div class="stat-card">
           <span class="stat-label">Tổng RAM / VRAM cụm</span>
@@ -210,6 +196,7 @@
             <a href="/chat" class="tab-btn tab-btn-chat" title="Mở giao diện Chat AI toàn màn hình"><span class="nav-ic">💬</span><span>Chat AI</span></a>
             <button type="button" class="tab-btn active" data-tab="tab-control"><span class="nav-ic">🎮</span><span>Điều khiển &amp; Remote</span></button>
             <button type="button" class="tab-btn" data-tab="tab-ai"><span class="nav-ic">🧠</span><span>AI Swarm &amp; Model</span></button>
+            <button type="button" class="tab-btn" data-tab="tab-workflow"><span class="nav-ic">🔀</span><span>Workflow</span><span id="nav-workflow-badge" class="nav-badge hidden">0</span></button>
             <button type="button" class="tab-btn" data-tab="tab-alliance"><span class="nav-ic">🤝</span><span>Liên minh Swarm</span></button>
             <button type="button" class="tab-btn" data-tab="tab-model-lab"><span class="nav-ic">🧪</span><span>Test Local AI Model</span></button>
             <button type="button" class="tab-btn" data-tab="tab-aipool"><span class="nav-ic">🔑</span><span>API &amp; Xoay vòng AI</span></button>
@@ -227,9 +214,9 @@
           <div class="sidebar-divider desktop-wide-only"></div>
           <div class="sidebar-section-label desktop-wide-only">TRUY CẬP NHANH</div>
           <div class="sidebar-quick desktop-wide-only">
-            <button type="button" class="sidebar-link-btn" onclick="document.getElementById('btn-sync-now')?.click()"><span class="nav-ic">📡</span><span>Quét LAN &amp; Đồng bộ</span></button>
+            <button type="button" class="sidebar-link-btn" onclick="openJoinSwarmModal()"><span class="nav-ic">🤝</span><span>Tham gia Swarm khác</span></button>
             <button type="button" class="sidebar-link-btn" onclick="document.getElementById('btn-check-update')?.click()"><span class="nav-ic">🔄</span><span>Cập nhật từ GitHub</span></button>
-            <button type="button" class="sidebar-link-btn" onclick="document.getElementById('btn-copy-nod')?.click()"><span class="nav-ic">📋</span><span>Copy AI Bus</span></button>
+            <button type="button" id="btn-copy-nod" class="sidebar-link-btn"><span class="nav-ic">📋</span><span>Copy AI Bus</span></button>
           </div>
         </aside>
 
@@ -290,6 +277,8 @@
                 </div>
 
                 <div id="control-acl-relation-box" class="control-acl-relation-box hidden"></div>
+
+                <div id="machine-readiness-box" class="readiness-box hidden"></div>
 
                 <div id="control-access-banner" class="control-access-banner hidden">
                   <div class="control-access-msg">🔒 <span id="control-access-text">Máy này chưa cấp quyền điều khiển cho máy của bạn.</span></div>
@@ -650,6 +639,125 @@
                 <p class="muted">Chưa có tác vụ nào được chạy.</p>
               </div>
             </details>
+          </div>
+
+          <!-- TAB 2.1: Hardware-Aware AI Swarm Workflow Orchestrator & Monitor -->
+          <div id="tab-workflow" class="tab-pane hidden">
+            <section class="card">
+              <div class="card-head">
+                <div>
+                  <h2>🔀 Workflow Điều Phối AI Swarm (DAG + Tối ưu Phần cứng)</h2>
+                  <span class="muted small-text">Theo dõi trực tiếp các Wave khi chat giao việc và tinh chỉnh chiến lược chạy theo từng dự án</span>
+                </div>
+                <div class="btn-group">
+                  <span id="wf-readiness-pill" class="pill pill-idle clickable-pill" title="Kiểm tra phần mềm sẵn sàng vào Swarm">🔍 Sẵn sàng Swarm</span>
+                  <button type="button" id="wf-btn-auto-optimize" class="btn btn-accent btn-xs">✨ Tự động tối ưu theo phần cứng</button>
+                  <button type="button" id="wf-btn-refresh" class="btn btn-ghost btn-xs">🔄 Làm mới</button>
+                </div>
+              </div>
+
+              <div id="wf-hw-banner" class="wf-hw-banner mt-10">
+                <span class="muted">Đang phân tích GPU / VRAM / RAM của các máy trong Swarm...</span>
+              </div>
+
+              <form id="wf-quick-form" class="wf-quick-form mt-12">
+                <input id="wf-quick-instruction" type="text" placeholder="Giao nhanh 1 yêu cầu theo Workflow của dự án đang chọn (hoặc mở Chat AI)..." />
+                <button type="submit" id="wf-quick-run-btn" class="btn btn-primary btn-xs">🚀 Chạy Workflow</button>
+                <a href="/chat" class="btn btn-secondary btn-xs">💬 Mở Chat AI</a>
+              </form>
+            </section>
+
+            <section class="card mt-12">
+              <div class="card-head">
+                <h2>📡 Theo dõi Workflow Đang chạy &amp; Gần đây</h2>
+                <span id="wf-active-pill" class="pill pill-idle">0 đang chạy</span>
+              </div>
+              <div id="wf-jobs-list" class="wf-jobs-list">
+                <p class="muted">Chưa có Workflow nào. Hãy nhắn yêu cầu trong Chat AI hoặc ô giao việc bên trên.</p>
+              </div>
+            </section>
+
+            <section class="card mt-12">
+              <div class="card-head">
+                <div>
+                  <h2>⚙️ Tùy chỉnh Workflow theo Dự án</h2>
+                  <span class="muted small-text">Mỗi dự án có thể chọn preset, giới hạn song song theo VRAM/GPU và ghim máy/engine cho từng bước</span>
+                </div>
+                <div class="btn-group">
+                  <select id="wf-project-select" title="Chọn dự án để cấu hình Workflow"></select>
+                </div>
+              </div>
+
+              <div id="wf-preset-grid" class="wf-preset-grid mt-12"></div>
+
+              <div class="wf-policy-box mt-12">
+                <h3>🖥️ Chính sách Tối ưu Phần cứng &amp; Song song (DAG Waves)</h3>
+                <div class="form-row mt-8">
+                  <label>
+                    <span>Chiến lược phân bổ</span>
+                    <select id="wf-hw-mode">
+                      <option value="auto">⚡ Tự động cân bằng (VRAM + Nhiệt độ + Tải)</option>
+                      <option value="gpu-vram-first">🚀 Ưu tiên máy GPU VRAM lớn nhất</option>
+                      <option value="resource-saver">🧊 Tiết kiệm VRAM (giảm tải máy yếu)</option>
+                      <option value="quality-first">🛡️ Ưu tiên chất lượng cao nhất</option>
+                      <option value="cloud-first">☁️ Ưu tiên Cloud API + Local GPU</option>
+                      <option value="speed-first">⚡ Tốc độ phản hồi nhanh nhất</option>
+                      <option value="manual">🎯 Giữ nguyên máy chỉ định</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Số việc song song tối đa (Total)</span>
+                    <input id="wf-max-parallel" type="number" min="1" max="12" value="4" />
+                  </label>
+                  <label>
+                    <span>Số việc GPU / máy mỗi Wave</span>
+                    <input id="wf-max-per-gpu" type="number" min="1" max="4" value="1" />
+                  </label>
+                </div>
+                <div class="form-row mt-8">
+                  <label>
+                    <span>VRAM trống tối thiểu (GB)</span>
+                    <input id="wf-min-vram" type="number" min="0" max="64" step="0.5" value="1" />
+                  </label>
+                  <label>
+                    <span>Ngưỡng hạ tải nhiệt độ (°C)</span>
+                    <input id="wf-thermal-c" type="number" min="60" max="105" value="85" />
+                  </label>
+                  <label>
+                    <span>Số lần tự thử lại máy khác</span>
+                    <input id="wf-max-retries" type="number" min="0" max="3" value="1" />
+                  </label>
+                </div>
+                <div class="wf-checks-row mt-10">
+                  <label class="checkbox-inline"><input type="checkbox" id="wf-prefer-loaded" checked /><span>Ưu tiên model đã nạp sẵn trên VRAM</span></label>
+                  <label class="checkbox-inline"><input type="checkbox" id="wf-cloud-fallback" checked /><span>Cho phép dự phòng Cloud API khi local quá tải</span></label>
+                  <label class="checkbox-inline"><input type="checkbox" id="wf-file-locking" checked /><span>Khóa file chống xung đột giữa các Wave</span></label>
+                  <label class="checkbox-inline"><input type="checkbox" id="wf-auto-review" /><span>Bật bước Review kiểm tra lỗi trước khi lưu</span></label>
+                  <label class="checkbox-inline"><input type="checkbox" id="wf-auto-verify" checked /><span>Tự chạy kiểm tra (Verify) sau khi sửa file</span></label>
+                </div>
+              </div>
+
+              <div class="wf-stages-box mt-12">
+                <h3>🧩 Các bước (Stages) trong Workflow</h3>
+                <div id="wf-stages-list" class="wf-stages-list mt-8"></div>
+              </div>
+
+              <div class="form-row mt-12">
+                <label class="full-width">
+                  <span>Lệnh kiểm tra sau khi xong (Verify Command — tùy chọn)</span>
+                  <input id="wf-verify-cmd" type="text" placeholder="VD: npm test hoặc node --test tests/*.test.mjs" />
+                </label>
+              </div>
+              <label class="full-width mt-8">
+                <span>Chỉ dẫn riêng cho AI khi làm việc trên dự án này</span>
+                <textarea id="wf-custom-instructions" rows="2" placeholder="VD: Luôn giữ nguyên giao diện hiện có, viết unit test cho mọi hàm mới..."></textarea>
+              </label>
+
+              <div class="form-footer mt-12">
+                <button type="button" id="wf-btn-reset" class="btn btn-ghost btn-xs">↩️ Khôi phục mặc định</button>
+                <button type="button" id="wf-btn-save" class="btn btn-primary btn-sm">💾 Lưu Workflow dự án</button>
+              </div>
+            </section>
           </div>
 
           <!-- TAB 2.2: Swarm Alliance (Global Internet Swarm Federation + Tamper-Proof Blockchain Token Ledger) -->
@@ -2529,34 +2637,6 @@
               </details>
             </section>
 
-            <!-- MODULE 5: Discovered Unpaired LAN & Remote Machines -->
-            <section class="card side-module" data-module-id="mod-discovered" data-module-title="Tìm & Kết nối máy mới" data-module-icon="📡" draggable="true">
-              <div class="card-head side-mod-head">
-                <div class="side-mod-title-group">
-                  <span class="mod-drag-handle" title="Kéo lên/xuống để đổi thứ tự">⠿</span>
-                  <h2>📡 Tìm &amp; Kết nối máy mới</h2>
-                </div>
-                <div class="side-mod-controls">
-                  <button type="button" class="mod-icon-btn mod-move-up" title="Di chuyển lên">▲</button>
-                  <button type="button" class="mod-icon-btn mod-move-down" title="Di chuyển xuống">▼</button>
-                  <button type="button" class="mod-icon-btn mod-remove-btn" title="Gỡ module khỏi thanh phải">✕</button>
-                </div>
-              </div>
-              <div id="discovered-list" class="nodes-list">
-                <p class="muted">Đang quét các máy TunLink khác trong mạng LAN...</p>
-              </div>
-
-              <form id="peer-form" class="mini-form">
-                <input id="input-peer-url" type="text" placeholder="Nhập Domain (vd: tunlink.yourdomain.com/2) hoặc IP LAN/Tailscale" />
-                <button type="submit" class="btn btn-secondary">+ Tìm máy theo Domain / IP</button>
-              </form>
-
-              <details id="blocked-details" class="mt-12 hidden">
-                <summary class="muted clickable">Danh sách máy đã ẩn (<span id="blocked-count">0</span>)</summary>
-                <div id="blocked-list" class="nodes-list mt-8"></div>
-              </details>
-            </section>
-
             <!-- MODULE 5.5: Multi-Swarm Memberships Manager -->
             <section id="my-swarms-panel" class="card side-module card-swarms hidden" data-module-id="mod-swarms" data-module-title="Swarm của tôi" data-module-icon="🐝" draggable="true">
               <div class="card-head side-mod-head">
@@ -2598,6 +2678,15 @@
                 <span>Hiện máy của mọi Swarm</span>
               </label>
               <div id="nodes-list" class="nodes-list"></div>
+              <form id="peer-form" class="mini-form mt-10">
+                <input id="input-peer-url" type="text" placeholder="Thêm máy qua Domain (vd: tunlink.yourdomain.com) hoặc IP:48788" />
+                <button type="submit" class="btn btn-secondary btn-xs">+ Kết nối theo Link</button>
+              </form>
+              <details id="blocked-details" class="mt-10 hidden">
+                <summary class="muted clickable">Danh sách máy đã ẩn (<span id="blocked-count">0</span>)</summary>
+                <div id="blocked-list" class="nodes-list mt-8"></div>
+              </details>
+            </section>
             </section>
 
             <!-- MODULE 7: Remote Domain & Cloudflare Tunnel -->
@@ -2999,14 +3088,15 @@
             <span class="sw-dl-rec-badge hidden">⭐ Khuyên dùng cho máy này</span>
           </div>
           <p class="muted small-text">
-            1 file duy nhất tự xin quyền Admin (UAC), tự tải TunLink mới nhất + cài Node.js LTS, Git, Python+Pillow, mở Firewall và tạo shortcut Desktop.
+            Bộ cài đặt <strong>.exe chuẩn Windows</strong> (không cần file .bat): tự cài phần mềm cần thiết (Node.js, Git, Python+Pillow), mở Firewall, tạo Shortcut/khay hệ thống &amp; chạy TunLink ngay.
           </p>
           <div class="btn-group mt-8" style="flex-wrap:wrap;">
-            <a href="/download/Install-TunLink.bat" download="Install-TunLink.bat" class="btn btn-primary btn-xs">⬇️ Tải Install-TunLink.bat (1-Click Full Admin)</a>
-            <a href="/download/Uninstall-TunLink.bat" download="Uninstall-TunLink.bat" class="btn btn-ghost btn-xs">🗑️ Tải Uninstall-TunLink.bat</a>
+            <a href="/download/TunLink-Setup.exe" download="TunLink-Setup.exe" class="btn btn-primary btn-xs">⬇️ Tải TunLink-Setup.exe (Chuẩn Windows)</a>
+            <a href="/download/TunLink-Uninstall.exe" download="TunLink-Uninstall.exe" class="btn btn-ghost btn-xs">🗑️ Gỡ cài đặt (.exe)</a>
+            <a href="/download/Install-TunLink.bat" download="Install-TunLink.bat" class="btn btn-ghost btn-xs">📄 Bản .bat dự phòng</a>
           </div>
           <div class="muted small-text mt-8">
-            1. Nhấp đúp <code>Install-TunLink.bat</code> → 2. Chọn <strong>Yes</strong> ở UAC → 3. Chờ tự cài &amp; tự mở Dashboard!
+            1. Mở <code>TunLink-Setup.exe</code> → 2. Chọn <strong>Cài đặt &amp; Khởi chạy ngay</strong> → 3. TunLink tự chạy ở khay hệ thống &amp; sẵn sàng gia nhập Swarm!
           </div>
         </div>
 
