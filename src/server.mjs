@@ -133,7 +133,8 @@ import {
   rotateControlPin,
   verifyControlPinAndGrant,
   listControlPermissions,
-  isControlProtectedPeerPath
+  isControlProtectedPeerPath,
+  isTrustedPortalOriginValue
 } from './control-acl.mjs';
 import { AgentTunnelManager, DesktopOutboundTunnelClient } from './agent-tunnel.mjs';
 import {
@@ -146,7 +147,7 @@ import {
   configureAutoLogin
 } from './machine-setup.mjs';
 
-let APP_VERSION = '5.11.24';
+let APP_VERSION = '5.11.25';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -1136,9 +1137,63 @@ function isLocalRequest(req) {
   return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
 }
 
+function getTrustedPortalUrls() {
+  const urls = [];
+  if (config.publicUrl) urls.push(config.publicUrl);
+  const activePub = tunnel.getActivePublicUrl();
+  if (activePub) urls.push(activePub);
+  try {
+    urls.push(`http://${getPrimaryLanIp()}:${config.httpPort}`);
+  } catch {}
+  for (const peer of Object.values(config.trustedPeers || {})) {
+    if (!peer || isBlocked(peer.nodeId)) continue;
+    if (peer.remoteUrl) urls.push(peer.remoteUrl);
+    if (peer.lanUrl) urls.push(peer.lanUrl);
+    if (peer.tailscaleUrl) urls.push(peer.tailscaleUrl);
+  }
+  return urls;
+}
+
+function isTrustedPortalOrigin(req) {
+  return isTrustedPortalOriginValue(req?.headers?.origin || '', getTrustedPortalUrls());
+}
+
+function isPinSensitivePath(pathname) {
+  const p = String(pathname || '');
+  return (
+    p === '/api/control-acl' ||
+    p === '/api/control-acl/pin' ||
+    p === '/api/pair/regenerate' ||
+    /^\/\d+\/api\/(control-acl(\/pin)?|pair\/regenerate)$/.test(p)
+  );
+}
+
+function buildPinCorsHeaders(req) {
+  const origin = String(req?.headers?.origin || '').trim();
+  if (!origin) {
+    return {
+      'Access-Control-Allow-Origin': 'null',
+      'Vary': 'Origin',
+      'Access-Control-Allow-Private-Network': 'true'
+    };
+  }
+  if (isTrustedPortalOrigin(req)) {
+    return {
+      'Access-Control-Allow-Origin': origin,
+      'Vary': 'Origin',
+      'Access-Control-Allow-Private-Network': 'true'
+    };
+  }
+  return {
+    'Access-Control-Allow-Origin': 'null',
+    'Vary': 'Origin'
+  };
+}
+
 function canExposeOwnPin(req) {
   return (
     isLocalRequest(req) &&
+    isTrustedPortalOrigin(req) &&
     String(req.headers['x-tunlink-portal-proxy'] || '') !== '1' &&
     String(req.headers['x-tunlink-tunneled-peer'] || '') !== '1'
   );
@@ -1570,6 +1625,23 @@ function renderJoinSwarmHtml({ hubUrl, hubName, hubNodeId, invite, uiNonce, loca
 
 async function handleRequest(req, res) {
   if (req.method === 'OPTIONS') {
+    let optPath = '';
+    try {
+      optPath = new URL(req.url, `http://${req.headers.host || 'localhost'}`).pathname;
+    } catch {}
+    const reqOrigin = String(req.headers.origin || '').trim();
+    if (isPinSensitivePath(optPath)) {
+      if (reqOrigin && !isTrustedPortalOrigin(req)) {
+        res.writeHead(403, { Vary: 'Origin' });
+        return res.end();
+      }
+      res.writeHead(204, {
+        ...buildPinCorsHeaders(req),
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
+        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS'
+      });
+      return res.end();
+    }
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Private-Network': 'true',
@@ -3501,7 +3573,7 @@ async function handleRequest(req, res) {
             rustdesk: localRustDesk,
             tailscale: localTailscale
           }
-        });
+        }, allowPin ? buildPinCorsHeaders(req) : {});
       }
 
       // Full cluster overview for Website Portal, Mobile & NOD
@@ -3611,7 +3683,7 @@ async function handleRequest(req, res) {
             rustdesk: localRustDesk,
             tailscale: localTailscale
           }
-        });
+        }, allowPin ? buildPinCorsHeaders(req) : {});
       }
 
       // Force immediate LAN discovery + trusted peer sync
@@ -4450,21 +4522,26 @@ async function handleRequest(req, res) {
 
       // Regenerate or set custom numeric pairing password / Control PIN (preserves controlAllowedPeers!)
       if (req.method === 'POST' && pathname === '/api/pair/regenerate') {
+        const pinCors = buildPinCorsHeaders(req);
+        if (req.headers.origin && !isTrustedPortalOrigin(req)) {
+          return sendJson(res, 403, { error: 'Origin không được phép truy cập Mã PIN cục bộ.' }, pinCors);
+        }
         if (!canExposeOwnPin(req)) {
-          return sendJson(res, 403, { error: 'Mã PIN chỉ có thể xem hoặc đổi trực tiếp trên chính máy đó (localhost).' });
+          return sendJson(res, 403, { error: 'Mã PIN chỉ có thể xem hoặc đổi trực tiếp trên chính máy đó (localhost).' }, pinCors);
         }
         const body = await readJsonBody(req);
         const result = rotateControlPin(config, body.customPassword || body.customPin || '');
         if (!result.ok) {
-          return sendJson(res, 400, { error: result.error });
+          return sendJson(res, 400, { error: result.error }, pinCors);
         }
         saveConfig(config);
         return sendJson(res, 200, {
           ok: true,
+          nodeId: config.nodeId,
           pairPassword: result.pairPassword,
           controlPin: result.controlPin,
           preservedCount: result.preservedCount
-        });
+        }, pinCors);
       }
 
       // === ZERO-TRUST SWARM JOIN APPROVAL & CONTROL ACL MANAGEMENT ===
@@ -4516,27 +4593,36 @@ async function handleRequest(req, res) {
       }
 
       if (req.method === 'GET' && pathname === '/api/control-acl') {
+        const pinCors = buildPinCorsHeaders(req);
+        if (req.headers.origin && !isTrustedPortalOrigin(req)) {
+          return sendJson(res, 403, { error: 'Origin không được phép đọc Mã PIN cục bộ.' }, pinCors);
+        }
         const allowPin = canExposeOwnPin(req);
         return sendJson(res, 200, {
           ok: true,
+          nodeId: config.nodeId,
           pinVisible: allowPin,
           controlPin: allowPin ? config.controlPin : '',
           pairPassword: allowPin ? config.pairPassword : '',
           permissions: listControlPermissions(config, discovery.getTrustedNodes())
-        });
+        }, pinCors);
       }
 
       if (req.method === 'POST' && pathname === '/api/control-acl/pin') {
+        const pinCors = buildPinCorsHeaders(req);
+        if (req.headers.origin && !isTrustedPortalOrigin(req)) {
+          return sendJson(res, 403, { error: 'Origin không được phép truy cập Mã PIN cục bộ.' }, pinCors);
+        }
         if (!canExposeOwnPin(req)) {
-          return sendJson(res, 403, { error: 'Mã PIN chỉ có thể xem hoặc đổi trực tiếp trên chính máy đó (localhost).' });
+          return sendJson(res, 403, { error: 'Mã PIN chỉ có thể xem hoặc đổi trực tiếp trên chính máy đó (localhost).' }, pinCors);
         }
         const body = await readJsonBody(req);
         const result = rotateControlPin(config, body.customPin || body.customPassword || '');
         if (!result.ok) {
-          return sendJson(res, 400, { error: result.error });
+          return sendJson(res, 400, { error: result.error }, pinCors);
         }
         saveConfig(config);
-        return sendJson(res, 200, result);
+        return sendJson(res, 200, { nodeId: config.nodeId, ...result }, pinCors);
       }
 
       if (req.method === 'POST' && pathname === '/api/control-acl/grant') {

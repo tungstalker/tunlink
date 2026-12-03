@@ -157,6 +157,100 @@ async function probeLocalTunLinkAgent(ports = [48788]) {
   return null;
 }
 
+let localBrowserAgent = null;
+let localBrowserOwnPin = null;
+let localBrowserPinProbePromise = null;
+
+function getCandidateLocalAgentPorts() {
+  const ports = [48788];
+  const winPort = Number(window.location.port);
+  if (Number.isInteger(winPort) && winPort > 0 && winPort !== 80 && winPort !== 443) {
+    ports.push(winPort);
+  }
+  for (const n of (meshData?.nodes || [])) {
+    if (!n?.lanUrl) continue;
+    try {
+      const p = Number(new URL(n.lanUrl).port);
+      if (Number.isInteger(p) && p > 0) ports.push(p);
+    } catch {}
+    if (ports.length >= 6) break;
+  }
+  return Array.from(new Set(ports)).slice(0, 4);
+}
+
+async function refreshLocalBrowserIdentityAndPin(force = false) {
+  if (!force && localBrowserOwnPin && (Date.now() - localBrowserOwnPin.fetchedAt) < 15000) {
+    return localBrowserOwnPin;
+  }
+  if (!force && localBrowserPinProbePromise) {
+    return localBrowserPinProbePromise;
+  }
+  localBrowserPinProbePromise = (async () => {
+    try {
+      const agent = await probeLocalTunLinkAgent(getCandidateLocalAgentPorts());
+      if (!agent || !agent.localBaseUrl) {
+        localBrowserAgent = null;
+        localBrowserOwnPin = null;
+        return null;
+      }
+      localBrowserAgent = { ...agent, probedAt: Date.now() };
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 1500);
+      try {
+        const res = await fetch(`${agent.localBaseUrl}/api/control-acl`, {
+          mode: 'cors',
+          cache: 'no-store',
+          signal: ctrl.signal
+        });
+        clearTimeout(timer);
+        if (res.ok) {
+          const data = await res.json();
+          const pinVal = String(data?.controlPin || data?.pairPassword || '').trim();
+          if (data?.pinVisible && pinVal) {
+            localBrowserOwnPin = {
+              nodeId: data.nodeId || agent.nodeId,
+              controlPin: pinVal,
+              pairPassword: String(data?.pairPassword || pinVal),
+              localBaseUrl: agent.localBaseUrl,
+              fetchedAt: Date.now()
+            };
+          } else {
+            localBrowserOwnPin = null;
+          }
+        }
+      } catch {
+        clearTimeout(timer);
+      }
+      renderPairPasswordDisplay();
+      if (typeof activeHomeDetailNodeId === 'string' && activeHomeDetailNodeId) {
+        updateHomeDetailHeader(activeHomeDetailNodeId);
+      }
+      return localBrowserOwnPin;
+    } finally {
+      localBrowserPinProbePromise = null;
+    }
+  })();
+  return localBrowserPinProbePromise;
+}
+
+function getVerifiedOwnPinInfo(targetNodeId) {
+  const wantedId = String(targetNodeId || '').trim();
+  if (!wantedId) return null;
+  if (meshData?.pinVisible === true && wantedId === meshData?.selfNodeId) {
+    const sessionPin = String(meshData?.controlPin || meshData?.pairPassword || '').trim();
+    if (sessionPin) {
+      return { pin: sessionPin, source: 'session', localBaseUrl: '' };
+    }
+  }
+  if (localBrowserOwnPin && localBrowserOwnPin.nodeId === wantedId) {
+    const localPin = String(localBrowserOwnPin.controlPin || localBrowserOwnPin.pairPassword || '').trim();
+    if (localPin) {
+      return { pin: localPin, source: 'local-agent', localBaseUrl: localBrowserOwnPin.localBaseUrl || '' };
+    }
+  }
+  return null;
+}
+
 function applyAutoRedirectSlot(slotNum, nodeName = '') {
   const num = Number(slotNum);
   if (!Number.isInteger(num) || num < 2) return false;
@@ -1712,8 +1806,28 @@ document.getElementById('btn-autopush-now')?.addEventListener('click', async () 
   }
 });
 
+async function rotateVerifiedOwnPin(customPassword = '') {
+  const targetNodeId = getFocusedSlotNode()?.nodeId || meshData?.selfNodeId || '';
+  const verified = getVerifiedOwnPinInfo(targetNodeId);
+  const payload = customPassword ? { customPassword } : {};
+  if (verified?.source === 'local-agent' && verified.localBaseUrl) {
+    return fetch(`${verified.localBaseUrl}/api/pair/regenerate`, {
+      method: 'POST',
+      mode: 'cors',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  }
+  return slotApiFetch('/api/pair/regenerate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
 document.getElementById('btn-copy-pass').addEventListener('click', () => {
-  const pw = getEffectiveSettingsSource()?.pairPassword;
+  const targetNodeId = getFocusedSlotNode()?.nodeId || meshData?.selfNodeId || '';
+  const pw = getVerifiedOwnPinInfo(targetNodeId)?.pin;
   if (!pw) return;
   navigator.clipboard.writeText(pw);
   const focused = getFocusedSlotNode();
@@ -1723,16 +1837,16 @@ document.getElementById('btn-copy-pass').addEventListener('click', () => {
 });
 
 document.getElementById('btn-regen-pass').addEventListener('click', async () => {
-  const res = await slotApiFetch('/api/pair/regenerate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({})
-  });
+  const res = await rotateVerifiedOwnPin('');
   if (res.ok) {
     pairPasswordRevealed = false;
     showToast('🔄 Đã tạo Mã PIN điều khiển mới (các máy đã được cấp quyền trước đó vẫn giữ nguyên quyền!)');
     focusedSlotSettings = null;
+    await refreshLocalBrowserIdentityAndPin(true);
     fetchMesh();
+  } else {
+    const data = await res.json().catch(() => ({}));
+    showToast(`❌ ${data.error || 'Không thể đổi Mã PIN lúc này.'}`);
   }
 });
 
@@ -1743,17 +1857,14 @@ document.getElementById('custom-pass-form').addEventListener('submit', async (e)
   if (!/^\d{4,12}$/.test(digits)) {
     return showToast('❌ Mã PIN điều khiển chỉ được gồm 4 đến 12 chữ số (0-9).');
   }
-  const res = await slotApiFetch('/api/pair/regenerate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ customPassword: digits })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
+  const res = await rotateVerifiedOwnPin(digits);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return showToast(`❌ ${data.error || 'Không thể lưu Mã PIN.'}`);
   document.getElementById('input-custom-pass').value = '';
   pairPasswordRevealed = false;
   showToast('✅ Đã lưu Mã PIN điều khiển riêng (quyền điều khiển của các máy đã cấp vẫn giữ nguyên).');
   focusedSlotSettings = null;
+  await refreshLocalBrowserIdentityAndPin(true);
   fetchMesh();
 });
 
@@ -3564,6 +3675,7 @@ function showWebShell(sess) {
     domPill.textContent = hostLabel;
   }
   fetchMesh();
+  refreshLocalBrowserIdentityAndPin().catch(() => {});
   clearInterval(meshPollTimer);
   meshPollTimer = setInterval(fetchMesh, 3000);
 }
@@ -3871,6 +3983,7 @@ window.selectMachineSlot = function (slotNum, pushHistory = true) {
     renderAll();
   }
   renderSlotBarAndBanner();
+  refreshLocalBrowserIdentityAndPin().catch(() => {});
 };
 
 function renderSlotBarAndBanner() {

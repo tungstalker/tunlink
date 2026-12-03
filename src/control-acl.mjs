@@ -265,3 +265,41 @@ export function isControlProtectedPeerPath(pathname, method = 'GET', searchParam
 
   return false;
 }
+
+export function normalizeOrigin(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.origin.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+export function isTrustedPortalOriginValue(originHeader, allowedUrls = []) {
+  const rawOrigin = String(originHeader || '').trim();
+  if (!rawOrigin) return true;
+
+  let parsed;
+  try {
+    parsed = new URL(rawOrigin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+
+  const hostname = parsed.hostname.toLowerCase();
+  if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]') {
+    return true;
+  }
+
+  const normalizedOrigin = parsed.origin.toLowerCase();
+  const allowedSet = new Set();
+  for (const item of allowedUrls || []) {
+    const norm = normalizeOrigin(item);
+    if (norm) allowedSet.add(norm);
+  }
+  return allowedSet.has(normalizedOrigin);
+}
