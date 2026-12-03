@@ -2614,7 +2614,8 @@ function renderDockAuxModules(state) {
     m: [(mat.activeCount || 0), (mat.nodes || []).map((n) => [n.nodeId, n.state, n.actionLabel]), (mat.flows || []).slice(0, 6).map((f) => [f.id, f.status])],
     b: bus.slice(0, 10).map((x) => x.id),
     i: issues.slice(0, 6).map((x) => [x.id, x.count]),
-    w: wlog.slice(0, 10).map((x) => [x.id, x.status])
+    w: wlog.slice(0, 10).map((x) => [x.id, x.status]),
+    cat: [state.modelCatalog?.updatedAt || '', state.modelCatalog?.counts?.models || 0, state.modelCatalog?.counts?.deprecated || 0]
   });
   if (fp === lastDockAuxFingerprint) return;
   lastDockAuxFingerprint = fp;

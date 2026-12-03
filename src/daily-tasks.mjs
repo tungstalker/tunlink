@@ -1217,6 +1217,7 @@ export class DailyTaskManager {
       for (const task of sortedTasks) {
         if (this.runningTaskIds.size >= maxConc) break;
         if (this.runningTaskIds.has(task.id) || task.lastStatus === 'running') continue;
+        if (task.systemAction === 'refresh_model_catalog' && !this.modelCatalog) continue;
 
         this._resetDailyCountIfNeeded(task, now);
         if (!isWithinActiveWindow(task, now)) continue;
