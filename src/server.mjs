@@ -112,7 +112,8 @@ import {
   applyHostProjectPatches,
   verifyHostProject
 } from './swarm.mjs';
-import { runIsolatedWorkerSubtask } from './executor.mjs';
+import { runIsolatedWorkerSubtask, runCliAgent } from './executor.mjs';
+import { SwarmAllianceManager } from './alliance.mjs';
 import { WebAuthManager, parseCookies } from './auth.mjs';
 import {
   syncNodeSlots,
@@ -125,7 +126,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.6.15';
+let APP_VERSION = '5.6.16';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
