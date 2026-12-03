@@ -52,11 +52,28 @@ function formatTime(iso) {
   }
 }
 
-function formatCtxShort(num) {
+function formatCtxNumber(num) {
   const n = Number(num) || 0;
-  if (!n) return 'Auto';
-  if (n >= 1024 && n % 1024 === 0) return `${n / 1024}K`;
-  return String(n);
+  if (!n) return 'Tự động';
+  return `${n.toLocaleString('en-US')} token`;
+}
+
+function setMenuItemLabel(el, icon, text) {
+  if (!el) return;
+  const ic = el.querySelector('.mi-ic');
+  const tx = el.querySelector('.mi-txt');
+  if (ic) ic.textContent = icon;
+  if (tx) tx.textContent = text;
+}
+
+function closeMobileMenu() {
+  document.getElementById('chat-menu-aside')?.classList.remove('open');
+  document.getElementById('menu-backdrop')?.classList.add('hidden');
+}
+
+function openMobileMenu() {
+  document.getElementById('chat-menu-aside')?.classList.add('open');
+  document.getElementById('menu-backdrop')?.classList.remove('hidden');
 }
 
 function cleanTextForSpeech(raw) {
@@ -91,7 +108,7 @@ function stopSpeaking() {
 
 function speakText(rawText, msgId = null, onDone = null) {
   if (!hasTts) {
-    showToast('⚠️ Trình duyệt không hỗ trợ đọc giọng nói (Text-to-Speech).');
+    showToast('⚠️ Trình duyệt không hỗ trợ đọc giọng nói.');
     if (onDone) onDone();
     return;
   }
@@ -146,13 +163,13 @@ function stopListening() {
 
 function startListening({ autoSubmit = false } = {}) {
   if (!SpeechRecCtor) {
-    showToast('⚠️ Trình duyệt không hỗ trợ nhận giọng nói (hãy dùng Chrome/Edge trên localhost hoặc HTTPS).');
+    showToast('⚠️ Trình duyệt không hỗ trợ nhận diện giọng nói. Hãy dùng trình duyệt Chrome hoặc Edge trên địa chỉ bảo mật HTTPS hoặc localhost.');
     voiceCallActive = false;
     updateVoiceUi();
     return;
   }
   if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
-    showToast('🔒 Micro cần mở qua localhost hoặc domain HTTPS để trình duyệt cấp quyền!');
+    showToast('🔒 Để sử dụng Micro, hãy mở trang bằng địa chỉ bảo mật HTTPS hoặc localhost.');
   }
 
   stopSpeaking();
@@ -171,7 +188,7 @@ function startListening({ autoSubmit = false } = {}) {
 
   rec.onstart = () => {
     isListening = true;
-    if (statusEl) statusEl.textContent = voiceCallActive ? '🗣️ Hội thoại Voice: Mời bạn nói...' : '🎙️ Đang nghe giọng nói...';
+    if (statusEl) statusEl.textContent = voiceCallActive ? '🗣️ Hội thoại giọng nói: Mời bạn nói...' : '🎙️ Đang lắng nghe giọng nói của bạn...';
     updateVoiceUi();
   };
 
@@ -194,14 +211,14 @@ function startListening({ autoSubmit = false } = {}) {
     isListening = false;
     const code = event?.error || 'unknown';
     if (code === 'not-allowed' || code === 'service-not-allowed') {
-      showToast('❌ Chưa cấp quyền Micro. Hãy bật quyền Micro trên trình duyệt (localhost/HTTPS).');
+      showToast('❌ Chưa cấp quyền Micro. Hãy cho phép quyền Micro trên trình duyệt.');
       voiceCallActive = false;
     } else if (code === 'no-speech') {
       if (voiceCallActive && !isSpeaking && !waitingVoiceJobId) {
         setTimeout(() => { if (voiceCallActive && !isListening && !isSpeaking && !waitingVoiceJobId) startListening({ autoSubmit: true }); }, 600);
       }
     } else if (code !== 'aborted') {
-      showToast(`⚠️ Lỗi nhận giọng nói: ${code}`);
+      showToast(`⚠️ Lỗi nhận diện giọng nói: ${code}`);
     }
     updateVoiceUi();
   };
@@ -238,15 +255,24 @@ function updateVoiceUi() {
 
   if (micBtn) {
     micBtn.classList.toggle('listening', isListening);
-    micBtn.textContent = isListening ? '⏹️' : '🎙️';
+    micBtn.textContent = isListening ? '⏹️ Dừng' : '🎙️ Nói';
   }
   if (callBtn) {
     callBtn.classList.toggle('active', voiceCallActive);
-    callBtn.textContent = voiceCallActive ? '🗣️ Đang Voice' : '🗣️ Voice AI';
+    setMenuItemLabel(
+      callBtn,
+      '🗣️',
+      voiceCallActive ? 'Đang hội thoại giọng nói (Bấm tắt)' : 'Hội thoại giọng nói với AI'
+    );
   }
   if (ttsBtn) {
-    ttsBtn.textContent = autoSpeakReplies || voiceCallActive ? '🔊' : '🔇';
-    ttsBtn.title = autoSpeakReplies || voiceCallActive ? 'Đang bật tự đọc phản hồi AI' : 'Đang tắt tự đọc phản hồi AI';
+    const on = autoSpeakReplies || voiceCallActive;
+    ttsBtn.classList.toggle('active-item', on);
+    setMenuItemLabel(
+      ttsBtn,
+      on ? '🔊' : '🔇',
+      on ? 'Tự đọc phản hồi AI: Đang bật' : 'Tự đọc phản hồi AI: Đang tắt'
+    );
   }
   if (stopTtsBtn) {
     stopTtsBtn.classList.toggle('hidden', !isSpeaking);
@@ -255,33 +281,35 @@ function updateVoiceUi() {
     const showBar = isListening || isSpeaking || voiceCallActive || Boolean(waitingVoiceJobId);
     bar.classList.toggle('hidden', !showBar);
     if (statusEl) {
-      if (isSpeaking) statusEl.textContent = '🔊 AI đang đọc câu trả lời...';
-      else if (waitingVoiceJobId) statusEl.textContent = '🧠 AI đang xử lý câu hỏi Voice...';
+      if (isSpeaking) statusEl.textContent = '🔊 Trợ lý AI đang đọc câu trả lời...';
+      else if (waitingVoiceJobId) statusEl.textContent = '🧠 Trợ lý AI đang xử lý câu hỏi của bạn...';
       else if (isListening && !statusEl.textContent.startsWith('🎙️ "')) statusEl.textContent = '🎙️ Đang lắng nghe bạn nói...';
-      else if (voiceCallActive && !isListening) statusEl.textContent = '🗣️ Chế độ Voice 2 chiều đang bật';
+      else if (voiceCallActive && !isListening) statusEl.textContent = '🗣️ Chế độ hội thoại giọng nói hai chiều đang bật';
     }
   }
   if (supportEl) {
-    const sttTxt = SpeechRecCtor ? 'STT ✅' : 'STT ❌';
-    const ttsTxt = hasTts ? 'TTS ✅' : 'TTS ❌';
-    supportEl.textContent = `${sttTxt} • ${ttsTxt} • ${voiceLang}`;
+    const sttTxt = SpeechRecCtor ? 'Nhận giọng nói: Sẵn sàng' : 'Nhận giọng nói: Không hỗ trợ';
+    const ttsTxt = hasTts ? 'Đọc phản hồi: Sẵn sàng' : 'Đọc phản hồi: Không hỗ trợ';
+    const langLabel = voiceLang === 'en-US' ? 'Tiếng Anh' : 'Tiếng Việt';
+    supportEl.textContent = `${sttTxt} • ${ttsTxt} • ${langLabel}`;
   }
 
-  // Update per-message speak button highlight
   document.querySelectorAll('.msg-speak-btn').forEach((btn) => {
     const active = isSpeaking && btn.dataset.msgId === speakingMsgId;
     btn.classList.toggle('speaking', active);
-    btn.textContent = active ? '⏹️ Dừng' : '🔊 Đọc';
+    btn.textContent = active ? '⏹️ Dừng đọc' : '🔊 Nghe đọc';
   });
 }
 
 function updateSortButtonUi() {
   const btn = document.getElementById('btn-sort-order');
   if (!btn) return;
-  btn.textContent = newestFirst ? '⬆️' : '⬇️';
-  btn.title = newestFirst
-    ? 'Đang xếp tin MỚI NHẤT LÊN ĐẦU (bấm để đổi xuống dưới)'
-    : 'Đang xếp tin MỚI NHẤT Ở DƯỚI (bấm để đưa mới nhất lên đầu)';
+  btn.classList.toggle('active-item', newestFirst);
+  setMenuItemLabel(
+    btn,
+    newestFirst ? '⬆️' : '⬇️',
+    newestFirst ? 'Tin mới nhất ở trên cùng' : 'Tin mới nhất ở dưới cùng'
+  );
 }
 
 function scrollToLatest(smooth = false) {
@@ -292,7 +320,7 @@ function scrollToLatest(smooth = false) {
   if (jumpBtn) {
     jumpBtn.classList.add('hidden');
     jumpBtn.classList.remove('has-new');
-    jumpBtn.textContent = newestFirst ? '⬆️ Lên tin mới nhất' : '⬇️ Xem cập nhật mới nhất';
+    jumpBtn.textContent = newestFirst ? '⬆️ Lên cập nhật mới nhất' : '⬇️ Xem cập nhật mới nhất';
   }
   requestAnimationFrame(() => {
     const targetTop = newestFirst ? 0 : stream.scrollHeight;
@@ -321,7 +349,6 @@ function initScrollWatcher() {
 }
 
 async function init() {
-  // Restore persisted voice settings into selects
   const langSel = document.getElementById('sel-voice-lang');
   const rateSel = document.getElementById('sel-voice-rate');
   const autoSel = document.getElementById('sel-voice-autosend');
@@ -341,7 +368,7 @@ async function init() {
     const sess = await res.json();
     isLocalClient = Boolean(sess.isLocal);
     if (!sess.authenticated) {
-      document.getElementById('login-sub').textContent = `Máy chủ: ${sess.nodeName} • Nhập mật khẩu Website hoặc mã PIN để kết nối.`;
+      document.getElementById('login-sub').textContent = `Máy chủ: ${sess.nodeName} • Nhập mật khẩu trang quản trị hoặc mã PIN để kết nối.`;
       document.getElementById('login-view').classList.remove('hidden');
       document.getElementById('chat-view').classList.add('hidden');
       return;
@@ -356,7 +383,7 @@ function showChatView() {
   document.getElementById('login-view').classList.add('hidden');
   document.getElementById('chat-view').classList.remove('hidden');
   if (!isLocalClient) {
-    document.getElementById('btn-logout').classList.remove('hidden');
+    document.getElementById('btn-logout')?.classList.remove('hidden');
   }
   fetchChatState();
   clearInterval(pollTimer);
@@ -384,7 +411,7 @@ function renderState() {
   const aiCount = roster.reduce((acc, r) => acc + r.models.length + r.clis.length, 0);
   const androidCount = roster.filter((r) => r.deviceType === 'mobile' || r.platform === 'android').length;
   const pcCount = roster.length - androidCount;
-  document.getElementById('hdr-sub').textContent = `${pcCount} PC${androidCount ? ` + ${androidCount} 📱 Android` : ''} online • ${aiCount} model/AI sẵn sàng`;
+  document.getElementById('hdr-sub').textContent = `${pcCount} máy tính${androidCount ? ` và ${androidCount} điện thoại Android` : ''} trực tuyến • ${aiCount} mô hình AI sẵn sàng`;
 
   renderContextControls(chatState.contextConfig);
   renderLatestUpdates(chatState.latestUpdates || []);
@@ -397,9 +424,13 @@ function renderState() {
   const cb = chatState.chatBridge;
   if (badge && cb) {
     const active = [];
-    if (cb.telegram?.connected) active.push('✈️ TG');
-    if (cb.discord?.connected) active.push('💬 DC');
-    badge.textContent = active.length > 0 ? `🟢 ${active.join('+')}` : '✈️ Bot';
+    if (cb.telegram?.connected) active.push('Telegram');
+    if (cb.discord?.connected) active.push('Discord');
+    if (active.length > 0) {
+      setMenuItemLabel(badge, '🟢', `Đang kết nối ${active.join(' & ')}`);
+    } else {
+      setMenuItemLabel(badge, '✈️', 'Cầu nối Telegram & Discord');
+    }
   }
 }
 
@@ -413,16 +444,23 @@ function renderContextControls(ctx) {
   const turns = Number(ctx.chatContextMessages) || 16;
   const loaded = Number(ctx.loadedContextLength) || 0;
 
+  const ctxDisplay = numCtx > 0
+    ? `${numCtx.toLocaleString('en-US')} token`
+    : (loaded ? `Tự động (${loaded.toLocaleString('en-US')} token)` : 'Tự động');
+
   const badge = document.getElementById('ctx-badge');
   if (badge) {
-    const ctxTxt = numCtx > 0 ? formatCtxShort(numCtx) : (loaded ? `Auto(${formatCtxShort(loaded)})` : 'Auto');
-    badge.textContent = `📏 Ctx: ${ctxTxt} • ${turns} tin`;
+    badge.textContent = `📏 Ngữ cảnh: ${ctxDisplay} • Nhớ ${turns} tin`;
+  }
+  const menuDetail = document.getElementById('menu-ctx-detail');
+  if (menuDetail) {
+    menuDetail.textContent = `Độ dài mô hình: ${ctxDisplay} • Ghi nhớ ${turns} tin nhắn gần nhất`;
   }
   const info = document.getElementById('ctx-loaded-info');
   if (info) {
     info.textContent = loaded
-      ? `Ollama đang nạp: ${loaded.toLocaleString('en-US')} tokens`
-      : 'Ollama chưa nạp model hoặc dùng mặc định';
+      ? `Ollama đang nạp: ${loaded.toLocaleString('en-US')} token`
+      : 'Ollama chưa nạp mô hình hoặc đang dùng mặc định';
   }
 
   const selCtx = document.getElementById('sel-num-ctx');
@@ -446,7 +484,7 @@ function renderContextControls(ctx) {
     if (!hasOpt) {
       const opt = document.createElement('option');
       opt.value = String(turns);
-      opt.textContent = `${turns} tin gần nhất`;
+      opt.textContent = `${turns} tin nhắn gần nhất`;
       selTurns.appendChild(opt);
     }
     selTurns.value = String(turns);
@@ -463,7 +501,7 @@ function renderLatestUpdates(updates) {
   if (!mainEl || !listEl) return;
 
   if (!updates || updates.length === 0) {
-    mainEl.innerHTML = `<span class="pill pill-done">🆕 Cập nhật cuối</span><span class="latest-text">Chưa có cập nhật mới — hãy nhắn hoặc bấm 🎙️ để bắt đầu.</span>`;
+    mainEl.innerHTML = `<span class="pill pill-done">🆕 Cập nhật mới nhất</span><span class="latest-text">Chưa có cập nhật mới — hãy nhắn tin hoặc bấm nút Nói để bắt đầu.</span>`;
     listEl.innerHTML = '';
     return;
   }
@@ -472,7 +510,7 @@ function renderLatestUpdates(updates) {
   const pillCls = top.status === 'error' ? 'pill-err' : (top.status === 'running' || top.status === 'planning' ? 'pill-run' : 'pill-done');
   const stIcon = top.status === 'error' ? '❌' : (top.status === 'running' || top.status === 'planning' ? '⏳' : '🆕');
   mainEl.innerHTML = `
-    <span class="pill ${pillCls}">${stIcon} ${esc(formatTime(top.at) || 'Mới')}</span>
+    <span class="pill ${pillCls}">${stIcon} Cập nhật lúc ${esc(formatTime(top.at) || 'mới nhất')}</span>
     <span class="latest-text"><strong>${esc(top.actor)}:</strong> ${esc(top.summary)}</span>
   `;
 
@@ -515,7 +553,6 @@ function checkVoiceReplyCompletion(messages, jobs) {
     return;
   }
 
-  // If user enabled autoSpeakReplies globally (even for typed chats), speak newly completed replies once
   if (autoSpeakReplies && lastSpokenMessageKey && lastSpokenMessageKey !== msgKey && initialScrollDone) {
     lastSpokenMessageKey = msgKey;
     speakText(lastAssistant.text, lastAssistant.id);
@@ -524,8 +561,16 @@ function checkVoiceReplyCompletion(messages, jobs) {
   }
 }
 
+// Right Menu Drawer controls (mobile)
+document.getElementById('btn-open-menu')?.addEventListener('click', openMobileMenu);
+document.getElementById('btn-close-menu')?.addEventListener('click', closeMobileMenu);
+document.getElementById('menu-backdrop')?.addEventListener('click', closeMobileMenu);
+
 document.getElementById('btn-toggle-matrix')?.addEventListener('click', () => {
-  document.getElementById('chat-matrix-drawer')?.classList.toggle('hidden');
+  const drawer = document.getElementById('chat-matrix-drawer');
+  const hidden = drawer?.classList.toggle('hidden');
+  document.getElementById('btn-toggle-matrix')?.classList.toggle('active-item', !hidden);
+  closeMobileMenu();
 });
 
 document.getElementById('btn-expand-updates')?.addEventListener('click', () => {
@@ -533,16 +578,32 @@ document.getElementById('btn-expand-updates')?.addEventListener('click', () => {
   const btn = document.getElementById('btn-expand-updates');
   if (!list) return;
   const hidden = list.classList.toggle('hidden');
-  if (btn) btn.textContent = hidden ? '▼' : '▲';
+  if (btn) btn.textContent = hidden ? 'Xem thêm ▼' : 'Thu gọn ▲';
 });
 
 document.getElementById('latest-strip-summary')?.addEventListener('click', () => {
   scrollToLatest(true);
 });
 
-document.getElementById('ctx-badge')?.addEventListener('click', () => {
+function openSettingsDrawer() {
   document.getElementById('config-drawer')?.classList.remove('hidden');
+  document.getElementById('btn-toggle-cfg')?.classList.add('active-item');
+  closeMobileMenu();
+}
+
+document.getElementById('ctx-badge')?.addEventListener('click', () => {
+  openSettingsDrawer();
   document.getElementById('sel-num-ctx')?.focus();
+});
+
+document.getElementById('menu-ctx-card')?.addEventListener('click', () => {
+  openSettingsDrawer();
+  document.getElementById('sel-num-ctx')?.focus();
+});
+
+document.getElementById('btn-close-cfg')?.addEventListener('click', () => {
+  document.getElementById('config-drawer')?.classList.add('hidden');
+  document.getElementById('btn-toggle-cfg')?.classList.remove('active-item');
 });
 
 document.getElementById('btn-jump-latest')?.addEventListener('click', () => {
@@ -556,7 +617,8 @@ document.getElementById('btn-sort-order')?.addEventListener('click', () => {
   lastMsgFingerprint = '';
   if (chatState) renderMessages(chatState.messages || [], chatState.jobs || []);
   scrollToLatest(false);
-  showToast(newestFirst ? '⬆️ Đã chuyển: Tin mới nhất hiển thị ở trên cùng' : '⬇️ Đã chuyển: Tin mới nhất ở dưới cùng (tự cuộn)');
+  closeMobileMenu();
+  showToast(newestFirst ? '⬆️ Đã chuyển: Tin mới nhất hiển thị ở trên cùng' : '⬇️ Đã chuyển: Tin mới nhất hiển thị ở dưới cùng');
 });
 
 function renderChatMatrix(mat) {
@@ -583,7 +645,7 @@ function renderChatMatrix(mat) {
         <span>${n.state === 'running' ? '⚡' : (n.online ? '🟢' : '⚪')}</span>
       </div>
       <div class="cm-model">🧠 ${esc(n.activeModel || 'Sẵn sàng')}</div>
-      <div class="cm-act">${esc(n.actionIcon || '💤')} ${esc(n.actionLabel || 'Rảnh')}</div>
+      <div class="cm-act">${esc(n.actionIcon || '💤')} ${esc(n.actionLabel || 'Đang rảnh')}</div>
     </div>
   `).join('');
 
@@ -591,7 +653,7 @@ function renderChatMatrix(mat) {
   flowsEl.innerHTML = flows.length === 0 ? '' : flows.map((f) => `
     <div class="cm-flow ${f.status === 'running' ? 'running' : ''}">
       <span>${esc(f.icon || '⚡')} <strong>${esc(f.fromNodeName)}</strong> → <strong>${esc(f.toNodeName)}</strong>: ${esc(f.actionLabel)}${f.model ? ` (${esc(f.model)})` : ''}</span>
-      <span>${f.status === 'running' ? '⏳' : (f.status === 'error' ? '❌' : '✅')} ${(((f.liveDurationMs || f.durationMs || 0) / 1000).toFixed(1))}s</span>
+      <span>${f.status === 'running' ? '⏳' : (f.status === 'error' ? '❌' : '✅')} ${(((f.liveDurationMs || f.durationMs || 0) / 1000).toFixed(1))} giây</span>
     </div>
   `).join('');
 }
@@ -605,23 +667,23 @@ function renderRosterControls(roster, leadAi) {
   const prevLead = leadSel.value;
   const autoOpt = {
     val: JSON.stringify({ nodeId: '__auto__', engine: 'auto-smart', model: '' }),
-    label: '✨ Tự chọn AI tối ưu (Local AI ↔ API ↔ Xoay vòng)'
+    label: '✨ Tự động chọn trợ lý AI tối ưu nhất'
   };
   const leadOptions = [autoOpt];
   for (const r of roster) {
     if (Array.isArray(r.engines) && r.engines.includes('external-api')) {
-      leadOptions.push({ val: JSON.stringify({ nodeId: r.nodeId, engine: 'external-api', model: '' }), label: `☁️ ${r.nodeName} • External API Pool (0% RAM/GPU)` });
+      leadOptions.push({ val: JSON.stringify({ nodeId: r.nodeId, engine: 'external-api', model: '' }), label: `☁️ ${r.nodeName} • Dịch vụ API đám mây (không tốn tài nguyên máy)` });
     }
     if (Array.isArray(r.engines) && r.engines.includes('auto-rotate')) {
-      leadOptions.push({ val: JSON.stringify({ nodeId: r.nodeId, engine: 'auto-rotate', model: 'auto-rotate' }), label: `🔄 ${r.nodeName} • Tự xoay vòng CLI / Tài khoản` });
+      leadOptions.push({ val: JSON.stringify({ nodeId: r.nodeId, engine: 'auto-rotate', model: 'auto-rotate' }), label: `🔄 ${r.nodeName} • Tự động xoay vòng công cụ AI & tài khoản` });
     }
     if (r.ollamaAvailable) {
       for (const m of r.models) {
-        leadOptions.push({ val: JSON.stringify({ nodeId: r.nodeId, engine: 'local-ai', model: m }), label: `🧠 ${r.nodeName} • Ollama: ${m}${m === r.activeModel ? ' ★' : ''}` });
+        leadOptions.push({ val: JSON.stringify({ nodeId: r.nodeId, engine: 'local-ai', model: m }), label: `🧠 ${r.nodeName} • Mô hình Ollama: ${m}${m === r.activeModel ? ' ★' : ''}` });
       }
     }
     for (const cli of r.clis) {
-      leadOptions.push({ val: JSON.stringify({ nodeId: r.nodeId, engine: cli, model: cli }), label: `⚡ ${r.nodeName} • CLI: ${cli.toUpperCase()}` });
+      leadOptions.push({ val: JSON.stringify({ nodeId: r.nodeId, engine: cli, model: cli }), label: `⚡ ${r.nodeName} • Công cụ dòng lệnh: ${cli.toUpperCase()}` });
     }
   }
   leadSel.innerHTML = leadOptions.map((o) => `<option value="${esc(o.val)}">${esc(o.label)}</option>`).join('');
@@ -637,7 +699,7 @@ function renderRosterControls(roster, leadAi) {
 
   const projSel = document.getElementById('sel-project');
   const prevProj = projSel.value;
-  const projOpts = ['<option value="">💬 Hỏi đáp / Điều phối tự do</option>'];
+  const projOpts = ['<option value="">💬 Hỏi đáp và điều phối tự do (không gắn dự án)</option>'];
   for (const r of roster) {
     for (const p of r.projects || []) {
       projOpts.push(`<option value="${esc(JSON.stringify({ hostNodeId: r.nodeId, projectId: p.id }))}">📁 ${esc(r.nodeName)} / ${esc(p.name)}</option>`);
@@ -650,21 +712,21 @@ function renderRosterControls(roster, leadAi) {
 
   const machEl = document.getElementById('mobile-machines');
   machEl.innerHTML = roster.map((r) => {
-    const cliBadges = r.clis.length > 0 ? ` • CLI: ${r.clis.join(', ')}` : '';
+    const cliBadges = r.clis.length > 0 ? ` • Công cụ AI: ${r.clis.join(', ')}` : '';
     if (!r.ollamaAvailable) {
       return `
         <div class="machine-row">
           <div><strong>${esc(r.nodeName)}</strong> <span class="hdr-sub">(${esc(r.gpu)}${esc(cliBadges)})</span></div>
-          <button type="button" class="btn btn-xs btn-accent" onclick="startOllamaOn('${esc(r.nodeId)}')">▶ Bật Ollama</button>
+          <button type="button" class="btn btn-xs btn-accent" onclick="startOllamaOn('${esc(r.nodeId)}')">▶ Khởi động Ollama</button>
         </div>`;
     }
     const opts = r.models.map((m) => `<option value="${esc(m)}" ${m === r.activeModel ? 'selected' : ''}>${esc(m)}</option>`).join('');
     return `
       <div class="machine-row">
-        <div><strong>${esc(r.nodeName)}</strong> <span class="hdr-sub">(${r.vramGb}GB VRAM${esc(cliBadges)})</span></div>
+        <div><strong>${esc(r.nodeName)}</strong> <span class="hdr-sub">(Bộ nhớ đồ họa ${r.vramGb}GB${esc(cliBadges)})</span></div>
         <div style="display:flex;gap:6px;align-items:center;">
-          <select id="m-sel-${esc(r.nodeId)}">${opts || '<option value="">Chưa có model</option>'}</select>
-          <button type="button" class="btn btn-xs btn-primary" onclick="switchModelOn('${esc(r.nodeId)}')">Đổi</button>
+          <select id="m-sel-${esc(r.nodeId)}">${opts || '<option value="">Chưa có mô hình</option>'}</select>
+          <button type="button" class="btn btn-xs btn-primary" onclick="switchModelOn('${esc(r.nodeId)}')">Đổi mô hình</button>
         </div>
       </div>`;
   }).join('');
@@ -692,7 +754,7 @@ function renderMessages(messages, jobs) {
     stream.innerHTML = `
       <div class="msg assistant">
         <div class="msg-meta-row"><span class="msg-meta">🤖 TunLink AI Swarm</span></div>
-        <div class="bubble">Xin chào! Bạn có thể nhắn tin hoặc bấm <strong>🗣️ Voice AI / 🎙️</strong> để nói chuyện trực tiếp với AI. Vào <strong>⚙️ AI &amp; Ctx</strong> để chỉnh số Context, model và dự án đích.</div>
+        <div class="bubble">Xin chào! Bạn có thể gõ yêu cầu bên dưới hoặc chọn <strong>Hội thoại giọng nói với AI</strong> ở bảng Menu bên phải để trò chuyện trực tiếp. Vào <strong>Cài đặt AI &amp; Ngữ cảnh</strong> để tùy chỉnh mô hình, độ dài ngữ cảnh và dự án đích.</div>
       </div>`;
     initialScrollDone = true;
     return;
@@ -710,10 +772,10 @@ function renderMessages(messages, jobs) {
           ? '<span class="pill pill-done">Hoàn thành</span>'
           : job.status === 'error'
           ? '<span class="pill pill-err">Có lỗi</span>'
-          : `<span class="pill pill-run">${esc(job.status)}...</span>`;
+          : `<span class="pill pill-run">Đang xử lý...</span>`;
       const subHtml = job.subtasks.map((s) => {
         const ic = s.status === 'done' ? '✅' : s.status === 'error' ? '❌' : s.status === 'running' ? '⏳' : '🕒';
-        const filesTag = s.modifiedFiles?.length ? ` • 📝 ${esc(s.modifiedFiles.join(', '))}` : '';
+        const filesTag = s.modifiedFiles?.length ? ` • 📝 Tệp đã sửa: ${esc(s.modifiedFiles.join(', '))}` : '';
         return `
           <div class="subtask-item">
             <div class="subtask-top">
@@ -727,7 +789,7 @@ function renderMessages(messages, jobs) {
       jobHtml = `
         <div class="swarm-card">
           <div class="swarm-head">
-            <strong>🔀 Phân bổ đa máy (${job.subtasks.length} việc con)</strong>
+            <strong>🔀 Phân bổ đa máy (${job.subtasks.length} công việc con)</strong>
             ${stPill}
           </div>
           ${subHtml}
@@ -736,9 +798,9 @@ function renderMessages(messages, jobs) {
 
     const displayTime = formatTime(m.updatedAt || m.createdAt);
     const isLatest = m.id === latestMsgId;
-    const latestTag = isLatest ? ' • 🆕 Mới nhất' : '';
+    const latestTag = isLatest ? ' • 🆕 Cập nhật mới nhất' : '';
     const speakBtn = m.role !== 'user' && hasTts
-      ? `<button type="button" class="msg-speak-btn ${isSpeaking && speakingMsgId === m.id ? 'speaking' : ''}" data-msg-id="${esc(m.id)}" onclick="toggleSpeakMsg('${esc(m.id)}')">${isSpeaking && speakingMsgId === m.id ? '⏹️ Dừng' : '🔊 Đọc'}</button>`
+      ? `<button type="button" class="msg-speak-btn ${isSpeaking && speakingMsgId === m.id ? 'speaking' : ''}" data-msg-id="${esc(m.id)}" onclick="toggleSpeakMsg('${esc(m.id)}')">${isSpeaking && speakingMsgId === m.id ? '⏹️ Dừng đọc' : '🔊 Nghe đọc'}</button>`
       : '';
 
     return `
@@ -782,7 +844,7 @@ window.switchModelOn = async function (nodeId) {
   const sel = document.getElementById(`m-sel-${nodeId}`);
   const model = sel ? sel.value : '';
   if (!model) return;
-  showToast(`⏳ Đang nạp model ${model}...`);
+  showToast(`⏳ Đang nạp mô hình ${model}...`);
   const res = await fetch('/api/chat/switch-model', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -790,7 +852,7 @@ window.switchModelOn = async function (nodeId) {
   });
   const data = await res.json();
   if (!res.ok) return showToast(`❌ ${data.error}`);
-  showToast(`✅ Đã chuyển sang model ${model}!`);
+  showToast(`✅ Đã chuyển sang mô hình ${model}!`);
   lastRosterFingerprint = '';
   lastCtxFingerprint = '';
   fetchChatState();
@@ -827,20 +889,20 @@ async function saveContextSettings(reloadModel = false) {
   const chatContextMessages = Number(selTurns?.value || 16);
 
   if (selCtx?.value === 'custom' && (!Number.isFinite(ollamaNumCtx) || ollamaNumCtx < 1024 || ollamaNumCtx > 262144)) {
-    return showToast('❌ Nhập số context từ 1024 đến 262144!');
+    return showToast('❌ Hãy nhập số token ngữ cảnh từ 1,024 đến 262,144!');
   }
-  showToast(reloadModel ? '⏳ Đang lưu Context & nạp lại model...' : '⏳ Đang lưu cài đặt Context...');
+  showToast(reloadModel ? '⏳ Đang lưu cài đặt ngữ cảnh và nạp lại mô hình...' : '⏳ Đang lưu cài đặt ngữ cảnh...');
   const res = await fetch('/api/chat/context', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ollamaNumCtx, chatContextMessages, reloadModel })
   });
   const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error || 'Không lưu được Context'}`);
+  if (!res.ok) return showToast(`❌ ${data.error || 'Không lưu được cài đặt ngữ cảnh'}`);
   lastCtxFingerprint = '';
   renderContextControls(data.contextConfig);
-  const ctxLabel = ollamaNumCtx === 0 ? 'Auto (khớp Ollama)' : `${ollamaNumCtx.toLocaleString('en-US')} tokens`;
-  showToast(`✅ Đã cập nhật Context: ${ctxLabel} • nhớ ${chatContextMessages} tin!`);
+  const ctxLabel = formatCtxNumber(ollamaNumCtx);
+  showToast(`✅ Đã cập nhật ngữ cảnh: ${ctxLabel} • ghi nhớ ${chatContextMessages} tin nhắn!`);
 }
 
 document.getElementById('btn-save-ctx')?.addEventListener('click', () => saveContextSettings(false));
@@ -857,16 +919,17 @@ document.getElementById('btn-mic')?.addEventListener('click', () => {
 
 document.getElementById('btn-voice-call')?.addEventListener('click', () => {
   voiceCallActive = !voiceCallActive;
+  closeMobileMenu();
   if (voiceCallActive) {
     autoSpeakReplies = true;
     localStorage.setItem('tunlink_voice_auto_tts', '1');
-    showToast('🗣️ Đã bật chế độ Hội thoại Voice 2 chiều với AI!');
+    showToast('🗣️ Đã bật chế độ hội thoại giọng nói hai chiều với AI!');
     startListening({ autoSubmit: true });
   } else {
     waitingVoiceJobId = null;
     stopListening();
     stopSpeaking();
-    showToast('Đã tắt chế độ Hội thoại Voice.');
+    showToast('Đã tắt chế độ hội thoại giọng nói.');
   }
   updateVoiceUi();
 });
@@ -876,7 +939,8 @@ document.getElementById('btn-tts-toggle')?.addEventListener('click', () => {
   localStorage.setItem('tunlink_voice_auto_tts', autoSpeakReplies ? '1' : '0');
   if (!autoSpeakReplies) stopSpeaking();
   updateVoiceUi();
-  showToast(autoSpeakReplies ? '🔊 Đã bật tự động đọc câu trả lời AI' : '🔇 Đã tắt tự động đọc');
+  closeMobileMenu();
+  showToast(autoSpeakReplies ? '🔊 Đã bật tự động đọc câu trả lời của AI' : '🔇 Đã tắt tự động đọc câu trả lời');
 });
 
 document.getElementById('btn-voice-stop-tts')?.addEventListener('click', () => stopSpeaking());
@@ -929,17 +993,21 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
   showChatView();
 });
 
-document.getElementById('btn-logout').addEventListener('click', async () => {
+document.getElementById('btn-logout')?.addEventListener('click', async () => {
   await fetch('/api/auth/logout', { method: 'POST' });
   window.location.reload();
 });
 
-document.getElementById('btn-toggle-cfg').addEventListener('click', () => {
-  document.getElementById('config-drawer').classList.toggle('hidden');
+document.getElementById('btn-toggle-cfg')?.addEventListener('click', () => {
+  const drawer = document.getElementById('config-drawer');
+  const hidden = drawer?.classList.toggle('hidden');
+  document.getElementById('btn-toggle-cfg')?.classList.toggle('active-item', !hidden);
+  closeMobileMenu();
 });
 
-document.getElementById('btn-clear-chat').addEventListener('click', async () => {
-  if (!confirm('Xóa lịch sử cuộc trò chuyện?')) return;
+document.getElementById('btn-clear-chat')?.addEventListener('click', async () => {
+  closeMobileMenu();
+  if (!confirm('Xóa toàn bộ lịch sử cuộc trò chuyện?')) return;
   await fetch('/api/chat/clear', { method: 'POST' });
   lastMsgFingerprint = '';
   lastUpdatesFingerprint = '';
@@ -955,7 +1023,7 @@ document.getElementById('sel-lead-ai').addEventListener('change', async (e) => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(lead)
     });
-    showToast(`🧠 Đã đặt AI Điều phối trưởng: ${lead.model || lead.engine}`);
+    showToast(`🧠 Đã chọn trợ lý AI điều phối chính: ${lead.model || lead.engine}`);
   } catch {}
 });
 
@@ -992,7 +1060,7 @@ async function submitChatMessage(rawText, { fromVoice = false } = {}) {
         hostNodeId: proj.hostNodeId || '',
         projectId: proj.projectId || '',
         sender: fromVoice
-          ? (isLocalClient ? '🎙️ Bạn (Voice PC)' : '🎙️ Bạn (Voice ĐT)')
+          ? (isLocalClient ? '🎙️ Bạn (Giọng nói máy tính)' : '🎙️ Bạn (Giọng nói điện thoại)')
           : undefined
       })
     });

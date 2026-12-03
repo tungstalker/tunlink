@@ -7,206 +7,270 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="manifest" href="/manifest.json" />
-  <title>TunLink AI Swarm — Chat, Voice AI &amp; Điều phối</title>
+  <title>TunLink AI Swarm — Trò chuyện &amp; Điều phối AI</title>
   <link rel="stylesheet" href="/chat.css" />
 </head>
 <body>
-  <!-- PIN Login Screen (for Phone / Remote Access) -->
+  <!-- Login Screen (for Phone / Remote Access) -->
   <div id="login-view" class="login-wrap hidden">
     <div class="login-card">
       <div class="login-logo">🤖</div>
       <h1>TunLink AI Swarm</h1>
-      <p id="login-sub">Nhập mật khẩu Website TunLink (hoặc mã PIN dự phòng) để mở khóa và ghi nhớ thiết bị.</p>
+      <p id="login-sub">Nhập mật khẩu trang quản trị TunLink (hoặc mã PIN dự phòng) để mở khóa và ghi nhớ thiết bị.</p>
       <form id="login-form">
-        <input id="pin-input" class="pin-input" type="password" placeholder="Nhập mật khẩu hoặc PIN..." autocomplete="current-password" required />
-        <button type="submit" id="btn-login" class="btn btn-primary btn-full">🔓 Mở khóa Mobile Chat</button>
+        <input id="pin-input" class="pin-input" type="password" placeholder="Nhập mật khẩu hoặc mã PIN..." autocomplete="current-password" required />
+        <button type="submit" id="btn-login" class="btn btn-primary btn-full">🔓 Mở khóa Trò chuyện AI</button>
       </form>
-      <div style="margin-top:12px"><a href="/" style="color:#93c5fd;font-size:0.85rem;text-decoration:none">← Về trang Website chính</a></div>
+      <div style="margin-top:12px"><a href="/" style="color:#93c5fd;font-size:0.85rem;text-decoration:none">← Về trang quản trị chính</a></div>
       <div id="login-err" class="err-text"></div>
     </div>
   </div>
 
-  <!-- Main Mobile/Web AI Swarm Chat -->
-  <div id="chat-view" class="chat-app hidden">
-    <header class="chat-header">
-      <div class="hdr-left">
-        <div class="dot"></div>
-        <div>
-          <div class="hdr-title">TunLink AI Swarm</div>
-          <div id="hdr-sub" class="hdr-sub">Đang tải danh sách máy AI...</div>
-        </div>
-      </div>
-      <div class="hdr-actions">
-        <button type="button" id="btn-voice-call" class="btn btn-xs btn-voice" title="Chế độ hội thoại Voice 2 chiều với AI (tự nghe → gửi → đọc trả lời)">🗣️ Voice AI</button>
-        <button type="button" id="btn-tts-toggle" class="btn btn-xs btn-ghost" title="Tự động đọc câu trả lời của AI bằng giọng nói">🔇</button>
-        <button type="button" id="btn-sort-order" class="btn btn-xs btn-ghost" title="Đổi chiều hiển thị tin nhắn (mới ở dưới / mới nhất lên đầu)">⬇️</button>
-        <a href="/?tab=tab-ecosystem" id="chat-bridge-badge" class="btn btn-xs btn-ghost hide-xs" style="text-decoration:none" title="Cấu hình Cầu nối Chat 2 chiều Telegram / Discord & Agents">✈️ Bot</a>
-        <a href="/" class="btn btn-xs btn-ghost" style="text-decoration:none" title="Về Dashboard chính">🏠</a>
-        <button type="button" id="btn-toggle-matrix" class="btn btn-xs btn-ghost" title="Ma trận hoạt động AI">🗺️</button>
-        <button type="button" id="btn-toggle-cfg" class="btn btn-xs btn-accent" title="AI, Model &amp; Context">⚙️ AI &amp; Ctx</button>
-        <button type="button" id="btn-clear-chat" class="btn btn-xs btn-ghost" title="Xóa lịch sử chat">🧹</button>
-        <button type="button" id="btn-logout" class="btn btn-xs btn-ghost hidden" title="Đăng xuất">🔒</button>
-      </div>
-    </header>
-
-    <!-- Latest Updates Bar (Always shows the newest updates at a glance!) -->
-    <section id="latest-updates-strip" class="latest-strip">
-      <div class="latest-strip-row">
-        <div class="latest-strip-main" id="latest-strip-summary">
-          <span class="pill pill-done">🆕 Cập nhật cuối</span>
-          <span class="latest-text">Đang đồng bộ cập nhật mới nhất...</span>
-        </div>
-        <div class="latest-strip-actions">
-          <span id="ctx-badge" class="ctx-badge" title="Số Context đang áp dụng (bấm để chỉnh)">📏 Ctx: Auto</span>
-          <button type="button" id="btn-expand-updates" class="btn btn-xs btn-ghost" title="Xem danh sách các cập nhật gần nhất">▼</button>
-        </div>
-      </div>
-      <div id="latest-updates-list" class="latest-updates-list hidden"></div>
-    </section>
-
-    <!-- Live AI Activity Matrix Strip (Auto-shows while AI works, toggleable anytime!) -->
-    <section id="chat-matrix-drawer" class="chat-matrix-drawer hidden">
-      <div class="chat-matrix-head">
-        <strong>🗺️ Ma trận hoạt động AI trực tiếp</strong>
-        <span id="chat-matrix-pill" class="pill pill-done">🟢 Sẵn sàng</span>
-      </div>
-      <div id="chat-matrix-nodes" class="chat-matrix-nodes"></div>
-      <div id="chat-matrix-flows" class="chat-matrix-flows"></div>
-    </section>
-
-    <!-- Collapsible Lead AI, Target Project, Context & Per-Machine Model Switcher -->
-    <section id="config-drawer" class="config-drawer hidden">
-      <div class="cfg-grid">
-        <label class="cfg-field">
-          <span>🧠 AI Điều phối trưởng (Lead)</span>
-          <select id="sel-lead-ai"></select>
-        </label>
-        <label class="cfg-field">
-          <span>📁 Dự án đích (Host)</span>
-          <select id="sel-project"></select>
-        </label>
-        <label class="cfg-field">
-          <span>🔀 Chế độ thực thi</span>
-          <select id="sel-mode">
-            <option value="auto" selected>✨ Tự điều phối thông minh (Local/API/PC/Android/Agents)</option>
-            <option value="swarm">🤖 Chia việc đa máy theo AI đã chọn (Swarm)</option>
-            <option value="direct">💬 Chat trực tiếp 1-1</option>
-          </select>
-        </label>
-      </div>
-
-      <!-- Context Length & Conversation Memory Controls -->
-      <div class="ctx-panel">
-        <div class="ctx-panel-head">
-          <strong>📏 Cài đặt Context AI (num_ctx &amp; Bộ nhớ hội thoại)</strong>
-          <span id="ctx-loaded-info" class="hdr-sub">Ollama đang nạp: —</span>
-        </div>
-        <div class="ctx-grid">
-          <label class="cfg-field">
-            <span>Context Model (num_ctx)</span>
-            <select id="sel-num-ctx">
-              <option value="0">✨ Auto (khớp Ollama hiện tại — không reload)</option>
-              <option value="4096">4,096 (4K — siêu nhẹ VRAM)</option>
-              <option value="8192">8,192 (8K — cân bằng GPU nhỏ)</option>
-              <option value="16384">16,384 (16K — tiêu chuẩn)</option>
-              <option value="32768">32,768 (32K — tối ưu GPU 12GB)</option>
-              <option value="65536">65,536 (64K — ngữ cảnh dài)</option>
-              <option value="131072">131,072 (128K — siêu dài)</option>
-              <option value="custom">⚙️ Tự nhập số context...</option>
-            </select>
-          </label>
-          <label class="cfg-field hidden" id="wrap-custom-ctx">
-            <span>Số num_ctx tùy chỉnh (1024–262144)</span>
-            <input id="inp-custom-ctx" type="number" min="1024" max="262144" step="1024" placeholder="vd: 24576" />
-          </label>
-          <label class="cfg-field">
-            <span>Số tin nhắn nhớ ngữ cảnh</span>
-            <select id="sel-chat-turns">
-              <option value="4">4 tin gần nhất</option>
-              <option value="8">8 tin gần nhất</option>
-              <option value="12">12 tin gần nhất</option>
-              <option value="16" selected>16 tin gần nhất (mặc định)</option>
-              <option value="24">24 tin gần nhất</option>
-              <option value="36">36 tin gần nhất</option>
-              <option value="50">50 tin gần nhất</option>
-            </select>
-          </label>
-          <div class="ctx-btn-wrap">
-            <button type="button" id="btn-save-ctx" class="btn btn-primary btn-xs">💾 Lưu Context</button>
-            <button type="button" id="btn-reload-ctx" class="btn btn-ghost btn-xs" title="Lưu và nạp lại model Ollama theo số context mới">🔄 Áp dụng &amp; Nạp</button>
+  <!-- Main Web/Mobile AI Swarm Chat Layout (Chat Left + Menu Sidebar Right) -->
+  <div id="chat-view" class="chat-shell hidden">
+    <!-- Left / Primary Chat Column -->
+    <div class="chat-main">
+      <header class="chat-header">
+        <div class="hdr-left">
+          <div class="dot"></div>
+          <div>
+            <div class="hdr-title">TunLink AI Swarm</div>
+            <div id="hdr-sub" class="hdr-sub">Đang tải danh sách máy AI...</div>
           </div>
         </div>
-      </div>
-
-      <!-- Voice Settings Strip -->
-      <div class="ctx-panel">
-        <div class="ctx-panel-head">
-          <strong>🎙️ Cài đặt Voice nói chuyện với AI</strong>
-          <span id="voice-support-info" class="hdr-sub">Đang kiểm tra Micro &amp; Giọng nói...</span>
+        <div class="hdr-right">
+          <span id="ctx-badge" class="ctx-badge" title="Bấm để mở cài đặt số lượng ngữ cảnh">📏 Ngữ cảnh: Tự động</span>
+          <button type="button" id="btn-open-menu" class="btn btn-xs btn-accent mobile-menu-btn" title="Mở bảng Menu bên phải">☰ Menu</button>
         </div>
-        <div class="voice-cfg-row">
+      </header>
+
+      <!-- Latest Updates Bar (Always shows the newest updates at a glance!) -->
+      <section id="latest-updates-strip" class="latest-strip">
+        <div class="latest-strip-row">
+          <div class="latest-strip-main" id="latest-strip-summary">
+            <span class="pill pill-done">🆕 Cập nhật mới nhất</span>
+            <span class="latest-text">Đang đồng bộ các cập nhật gần nhất...</span>
+          </div>
+          <div class="latest-strip-actions">
+            <button type="button" id="btn-expand-updates" class="btn btn-xs btn-ghost" title="Xem danh sách các cập nhật gần nhất">Xem thêm ▼</button>
+          </div>
+        </div>
+        <div id="latest-updates-list" class="latest-updates-list hidden"></div>
+      </section>
+
+      <!-- Live AI Activity Matrix Strip (Auto-shows while AI works, toggleable anytime!) -->
+      <section id="chat-matrix-drawer" class="chat-matrix-drawer hidden">
+        <div class="chat-matrix-head">
+          <strong>🗺️ Ma trận hoạt động AI trực tiếp</strong>
+          <span id="chat-matrix-pill" class="pill pill-done">🟢 Sẵn sàng</span>
+        </div>
+        <div id="chat-matrix-nodes" class="chat-matrix-nodes"></div>
+        <div id="chat-matrix-flows" class="chat-matrix-flows"></div>
+      </section>
+
+      <!-- Collapsible Lead AI, Target Project, Context & Per-Machine Model Switcher -->
+      <section id="config-drawer" class="config-drawer hidden">
+        <div class="cfg-drawer-top">
+          <strong>⚙️ Cài đặt AI, Ngữ cảnh &amp; Giọng nói</strong>
+          <button type="button" id="btn-close-cfg" class="btn btn-xs btn-ghost">Thu gọn ▲</button>
+        </div>
+
+        <div class="cfg-grid">
           <label class="cfg-field">
-            <span>Ngôn ngữ nhận giọng nói</span>
-            <select id="sel-voice-lang">
-              <option value="vi-VN" selected>🇻🇳 Tiếng Việt (vi-VN)</option>
-              <option value="en-US">🇺🇸 English (en-US)</option>
-            </select>
+            <span>🧠 Trợ lý AI điều phối chính</span>
+            <select id="sel-lead-ai"></select>
           </label>
           <label class="cfg-field">
-            <span>Tốc độ AI đọc</span>
-            <select id="sel-voice-rate">
-              <option value="0.9">0.9x (chậm rõ)</option>
-              <option value="1.0" selected>1.0x (chuẩn)</option>
-              <option value="1.15">1.15x (nhanh nhẹ)</option>
-              <option value="1.3">1.3x (nhanh)</option>
-            </select>
+            <span>📁 Dự án đích trên máy chủ</span>
+            <select id="sel-project"></select>
           </label>
           <label class="cfg-field">
-            <span>Tự động gửi sau khi nói xong</span>
-            <select id="sel-voice-autosend">
-              <option value="1" selected>✅ Có (rảnh tay)</option>
-              <option value="0">✍️ Không (chỉ điền chữ để sửa)</option>
+            <span>🔀 Chế độ thực thi</span>
+            <select id="sel-mode">
+              <option value="auto" selected>✨ Tự động điều phối thông minh (AI cục bộ, API và các thiết bị)</option>
+              <option value="swarm">🤖 Chia nhỏ công việc cho nhiều máy chạy song song</option>
+              <option value="direct">💬 Trò chuyện trực tiếp 1-1</option>
             </select>
           </label>
         </div>
+
+        <!-- Context Length & Conversation Memory Controls -->
+        <div class="ctx-panel">
+          <div class="ctx-panel-head">
+            <strong>📏 Cài đặt độ dài ngữ cảnh &amp; bộ nhớ hội thoại</strong>
+            <span id="ctx-loaded-info" class="hdr-sub">Ollama đang nạp: Đang kiểm tra...</span>
+          </div>
+          <div class="ctx-grid">
+            <label class="cfg-field">
+              <span>Độ dài ngữ cảnh mô hình (token)</span>
+              <select id="sel-num-ctx">
+                <option value="0">✨ Tự động (khớp cấu hình Ollama đang chạy — không nạp lại)</option>
+                <option value="4096">4,096 token (nhẹ bộ nhớ đồ họa, phản hồi nhanh nhất)</option>
+                <option value="8192">8,192 token (cân bằng cho card đồ họa nhỏ)</option>
+                <option value="16384">16,384 token (mức tiêu chuẩn)</option>
+                <option value="32768">32,768 token (tối ưu cho card đồ họa 12GB)</option>
+                <option value="65536">65,536 token (ngữ cảnh dài)</option>
+                <option value="131072">131,072 token (ngữ cảnh siêu dài)</option>
+                <option value="custom">⚙️ Tự nhập số lượng tùy chỉnh...</option>
+              </select>
+            </label>
+            <label class="cfg-field hidden" id="wrap-custom-ctx">
+              <span>Nhập số token ngữ cảnh (1,024–262,144)</span>
+              <input id="inp-custom-ctx" type="number" min="1024" max="262144" step="1024" placeholder="Ví dụ: 24576" />
+            </label>
+            <label class="cfg-field">
+              <span>Số tin nhắn lưu nhớ ngữ cảnh</span>
+              <select id="sel-chat-turns">
+                <option value="4">4 tin nhắn gần nhất</option>
+                <option value="8">8 tin nhắn gần nhất</option>
+                <option value="12">12 tin nhắn gần nhất</option>
+                <option value="16" selected>16 tin nhắn gần nhất (mặc định)</option>
+                <option value="24">24 tin nhắn gần nhất</option>
+                <option value="36">36 tin nhắn gần nhất</option>
+                <option value="50">50 tin nhắn gần nhất</option>
+              </select>
+            </label>
+            <div class="ctx-btn-wrap">
+              <button type="button" id="btn-save-ctx" class="btn btn-primary btn-xs">💾 Lưu ngữ cảnh</button>
+              <button type="button" id="btn-reload-ctx" class="btn btn-ghost btn-xs" title="Lưu và nạp lại mô hình Ollama theo độ dài ngữ cảnh mới">🔄 Lưu &amp; Nạp lại mô hình</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Voice Settings Strip -->
+        <div class="ctx-panel">
+          <div class="ctx-panel-head">
+            <strong>🎙️ Cài đặt giọng nói trò chuyện với AI</strong>
+            <span id="voice-support-info" class="hdr-sub">Đang kiểm tra Micro và bộ đọc giọng nói...</span>
+          </div>
+          <div class="voice-cfg-row">
+            <label class="cfg-field">
+              <span>Ngôn ngữ nhận diện giọng nói</span>
+              <select id="sel-voice-lang">
+                <option value="vi-VN" selected>🇻🇳 Tiếng Việt</option>
+                <option value="en-US">🇺🇸 Tiếng Anh (Hoa Kỳ)</option>
+              </select>
+            </label>
+            <label class="cfg-field">
+              <span>Tốc độ giọng đọc của AI</span>
+              <select id="sel-voice-rate">
+                <option value="0.9">0.9x (chậm, rõ ràng)</option>
+                <option value="1.0" selected>1.0x (tốc độ chuẩn)</option>
+                <option value="1.15">1.15x (nhanh vừa)</option>
+                <option value="1.3">1.3x (nhanh)</option>
+              </select>
+            </label>
+            <label class="cfg-field">
+              <span>Tự động gửi ngay sau khi nói xong</span>
+              <select id="sel-voice-autosend">
+                <option value="1" selected>✅ Có (trò chuyện rảnh tay)</option>
+                <option value="0">✍️ Không (chỉ điền chữ vào ô nhập để kiểm tra trước)</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="models-strip">
+          <div class="hdr-sub"><strong>🎛️ Chuyển đổi mô hình AI cục bộ trên từng máy:</strong></div>
+          <div id="mobile-machines"></div>
+        </div>
+      </section>
+
+      <div class="stream-wrap">
+        <main id="chat-stream" class="chat-stream"></main>
+        <button type="button" id="btn-jump-latest" class="jump-latest-btn hidden">⬇️ Xem cập nhật mới nhất</button>
       </div>
 
-      <div class="models-strip">
-        <div class="hdr-sub"><strong>🎛️ Chuyển Model Local AI từng máy:</strong></div>
-        <div id="mobile-machines"></div>
-      </div>
-    </section>
+      <footer class="composer-wrap">
+        <!-- Active Voice Conversation Bar -->
+        <div id="voice-bar" class="voice-bar hidden">
+          <div class="voice-bar-left">
+            <span id="voice-pulse" class="voice-pulse"></span>
+            <span id="voice-status-text">🎙️ Đang lắng nghe bạn nói...</span>
+          </div>
+          <div class="voice-bar-actions">
+            <button type="button" id="btn-voice-stop-tts" class="btn btn-xs btn-ghost hidden">⏹️ Dừng AI đọc</button>
+            <button type="button" id="btn-voice-end" class="btn btn-xs btn-danger">✖ Tắt giọng nói</button>
+          </div>
+        </div>
 
-    <div class="stream-wrap">
-      <main id="chat-stream" class="chat-stream"></main>
-      <button type="button" id="btn-jump-latest" class="jump-latest-btn hidden">⬇️ Xem cập nhật mới nhất</button>
+        <div class="quick-bar">
+          <button type="button" class="q-chip" onclick="fillPrompt('Kiểm tra tình trạng các máy AI, bộ xử lý, bộ nhớ, card đồ họa và điện thoại Android đang trực tuyến')">📊 Trạng thái các máy</button>
+          <button type="button" class="q-chip" onclick="fillPrompt('Mở trình duyệt trên máy tính và tìm kiếm tin tức công nghệ AI mới nhất')">🌐 Mở trình duyệt web</button>
+          <button type="button" class="q-chip" onclick="fillPrompt('Đọc thông báo gần đây trên điện thoại Android của tôi')">📱 Thông báo điện thoại</button>
+          <button type="button" class="q-chip" onclick="fillPrompt('Sao lưu thiết bị này lên Google Drive hoặc OneDrive ngay bây giờ')">🛡️ Sao lưu đám mây</button>
+        </div>
+        <form id="chat-form" class="composer">
+          <button type="button" id="btn-mic" class="btn mic-btn" title="Bấm để nói chuyện bằng giọng nói">🎙️ Nói</button>
+          <textarea id="chat-input" rows="1" placeholder="Nhập yêu cầu hoặc bấm nút Nói để trò chuyện bằng giọng nói với AI..."></textarea>
+          <button type="submit" id="btn-send" class="btn btn-primary send-btn">Gửi tin</button>
+        </form>
+      </footer>
     </div>
 
-    <footer class="composer-wrap">
-      <!-- Active Voice Conversation Bar -->
-      <div id="voice-bar" class="voice-bar hidden">
-        <div class="voice-bar-left">
-          <span id="voice-pulse" class="voice-pulse"></span>
-          <span id="voice-status-text">🎙️ Đang lắng nghe...</span>
-        </div>
-        <div class="voice-bar-actions">
-          <button type="button" id="btn-voice-stop-tts" class="btn btn-xs btn-ghost hidden">⏹️ Ngắt AI nói</button>
-          <button type="button" id="btn-voice-end" class="btn btn-xs btn-danger">✖ Tắt Voice</button>
-        </div>
+    <!-- Mobile Backdrop for Right Menu Drawer -->
+    <div id="menu-backdrop" class="menu-backdrop hidden"></div>
+
+    <!-- Right-Side Menu Panel (Always on the right on Desktop; Slide-in from right on Mobile) -->
+    <aside id="chat-menu-aside" class="chat-menu-aside" aria-label="Menu điều khiển trò chuyện">
+      <div class="menu-aside-head">
+        <strong>📌 Menu điều khiển</strong>
+        <button type="button" id="btn-close-menu" class="btn btn-xs btn-ghost mobile-menu-btn">✕ Đóng</button>
       </div>
 
-      <div class="quick-bar">
-        <button type="button" class="q-chip" onclick="fillPrompt('Kiểm tra tình trạng các máy AI, CPU/RAM/GPU và điện thoại Android đang online')">📊 Trạng thái cụm</button>
-        <button type="button" class="q-chip" onclick="fillPrompt('Mở trình duyệt trên máy tính và tìm kiếm tin tức công nghệ AI mới nhất')">🌐 Mở trình duyệt</button>
-        <button type="button" class="q-chip" onclick="fillPrompt('Đọc thông báo gần đây trên điện thoại Android của tôi')">📱 Điện thoại Android</button>
-        <button type="button" class="q-chip" onclick="fillPrompt('Sao lưu thiết bị này lên Google Drive / OneDrive ngay')">🛡️ Backup Cloud</button>
+      <div class="menu-group">
+        <div class="menu-group-label">Giọng nói &amp; Hiển thị</div>
+        <button type="button" id="btn-voice-call" class="menu-item btn-voice">
+          <span class="mi-ic">🗣️</span>
+          <span class="mi-txt">Hội thoại giọng nói với AI</span>
+        </button>
+        <button type="button" id="btn-tts-toggle" class="menu-item">
+          <span class="mi-ic">🔇</span>
+          <span class="mi-txt">Tự đọc phản hồi AI: Đang tắt</span>
+        </button>
+        <button type="button" id="btn-sort-order" class="menu-item">
+          <span class="mi-ic">⬇️</span>
+          <span class="mi-txt">Tin mới nhất ở dưới cùng</span>
+        </button>
       </div>
-      <form id="chat-form" class="composer">
-        <button type="button" id="btn-mic" class="btn mic-btn" title="Bấm để nói bằng giọng nói (STT)">🎙️</button>
-        <textarea id="chat-input" rows="1" placeholder="Nhắn hoặc bấm 🎙️ để nói chuyện với AI — tự phân bổ LocalAI/API/PC/Android & Agents..."></textarea>
-        <button type="submit" id="btn-send" class="btn btn-primary send-btn">Gửi</button>
-      </form>
-    </footer>
+
+      <div class="menu-group">
+        <div class="menu-group-label">Cài đặt &amp; Giám sát</div>
+        <button type="button" id="btn-toggle-cfg" class="menu-item menu-item-accent">
+          <span class="mi-ic">⚙️</span>
+          <span class="mi-txt">Cài đặt AI &amp; Ngữ cảnh</span>
+        </button>
+        <button type="button" id="btn-toggle-matrix" class="menu-item">
+          <span class="mi-ic">🗺️</span>
+          <span class="mi-txt">Ma trận hoạt động AI</span>
+        </button>
+        <a href="/?tab=tab-ecosystem" id="chat-bridge-badge" class="menu-item menu-link">
+          <span class="mi-ic">✈️</span>
+          <span class="mi-txt">Cầu nối Telegram &amp; Discord</span>
+        </a>
+        <a href="/" class="menu-item menu-link">
+          <span class="mi-ic">🏠</span>
+          <span class="mi-txt">Trang quản trị chính</span>
+        </a>
+      </div>
+
+      <div class="menu-group">
+        <div class="menu-group-label">Tiện ích</div>
+        <button type="button" id="btn-clear-chat" class="menu-item">
+          <span class="mi-ic">🧹</span>
+          <span class="mi-txt">Xóa lịch sử trò chuyện</span>
+        </button>
+        <button type="button" id="btn-logout" class="menu-item menu-item-danger hidden">
+          <span class="mi-ic">🔒</span>
+          <span class="mi-txt">Đăng xuất thiết bị</span>
+        </button>
+      </div>
+
+      <div class="menu-status-card" id="menu-ctx-card" title="Bấm để chỉnh độ dài ngữ cảnh">
+        <div class="menu-status-title">📏 Trạng thái ngữ cảnh</div>
+        <div id="menu-ctx-detail" class="menu-status-body">Đang tải thông tin ngữ cảnh...</div>
+      </div>
+    </aside>
   </div>
 
   <div id="toast" class="toast hidden"></div>
