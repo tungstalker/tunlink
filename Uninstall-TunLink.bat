@@ -93,10 +93,8 @@ echo.
 set "DEL_DATA="
 if exist "%APP_DIR%\data" (
     set /p "DEL_DATA=Delete local 'data\' folder (config, credentials, history)? [Y/N]: "
-    if /i "!DEL_DATA!"=="Y" goto :DoDelData
 )
 if /i "%DEL_DATA%"=="Y" (
-    :DoDelData
     rd /s /q "%APP_DIR%\data" >nul 2>&1
     if not exist "%APP_DIR%\data" (
         echo   [OK] Deleted '%APP_DIR%\data'.
@@ -104,7 +102,7 @@ if /i "%DEL_DATA%"=="Y" (
         echo   [WARN] Could not completely delete '%APP_DIR%\data'.
     )
 ) else (
-    echo   [SKIP] Local 'data\' folder kept.
+    if exist "%APP_DIR%\data" echo   [SKIP] Local 'data\' folder kept.
 )
 
 :: Optional 3: Delete entire TunLink installation folder
@@ -116,7 +114,7 @@ if /i "%DEL_ALL%"=="Y" (
     echo [INFO] Scheduling safe folder deletion after this window exits...
     echo [DONE] TunLink uninstall complete. Goodbye!
     cd /d "%TEMP%"
-    start "" /b cmd /c "ping 127.0.0.1 -n 3 >nul & rd /s /q \"%APP_DIR%\""
+    start "" /b cmd /c "ping 127.0.0.1 -n 3 >nul & rd /s /q "%APP_DIR%""
     exit /b 0
 )
 

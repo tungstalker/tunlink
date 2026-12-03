@@ -68,81 +68,77 @@ echo.
 :: ============================================================
 echo [2/7] Checking Git...
 where git >nul 2>&1
-if %errorlevel% neq 0 (
-    if "%HAS_WINGET%"=="1" (
-        echo   [*] Git not found. Installing Git.Git via winget (best-effort)...
-        winget install -e --id Git.Git --accept-package-agreements --accept-source-agreements --silent >nul 2>&1
-        call :RefreshPath
-        where git >nul 2>&1
-        if %errorlevel% equ 0 (
-            for /f "delims=" %%G in ('git --version') do echo   [OK] Installed %%G
-        ) else (
-            echo   [WARN] Git install skipped or requires new terminal. Continuing...
-        )
-    ) else (
-        echo   [WARN] Git not found and winget unavailable. Skipping (optional).
-    )
-) else (
-    for /f "delims=" %%G in ('git --version') do echo   [OK] %%G detected.
+if %errorlevel% equ 0 goto :Step2_Ok
+if not "%HAS_WINGET%"=="1" (
+    echo   [WARN] Git not found and winget unavailable. Skipping ^(optional^).
+    goto :Step2_Done
 )
+echo   [*] Git not found. Installing Git.Git via winget (best-effort)...
+winget install -e --id Git.Git --accept-package-agreements --accept-source-agreements --silent >nul 2>&1
+call :RefreshPath
+where git >nul 2>&1
+if %errorlevel% equ 0 goto :Step2_Ok
+echo   [WARN] Git install skipped or requires a new terminal. Continuing...
+goto :Step2_Done
+:Step2_Ok
+for /f "delims=" %%G in ('git --version') do echo   [OK] %%G detected.
+:Step2_Done
 echo.
 
 :: ============================================================
 :: Step 3/7: Check & Install Python 3 + Pillow (for Remote Web)
 :: ============================================================
 echo [3/7] Checking Python 3 and Pillow (for Windows Remote Web screen capture)...
-set "PIL_OK=0"
 python -c "import PIL" >nul 2>&1
-if %errorlevel% equ 0 set "PIL_OK=1"
-if "%PIL_OK%"=="0" (
-    py -3 -c "import PIL" >nul 2>&1
-    if %errorlevel% equ 0 set "PIL_OK=1"
+if %errorlevel% equ 0 goto :Step3_PilOk
+py -3 -c "import PIL" >nul 2>&1
+if %errorlevel% equ 0 goto :Step3_PilOk
+
+set "PY_CMD="
+python --version >nul 2>&1
+if %errorlevel% equ 0 set "PY_CMD=python"
+if not defined PY_CMD (
+    py -3 --version >nul 2>&1
+    if %errorlevel% equ 0 set "PY_CMD=py -3"
 )
 
-if "%PIL_OK%"=="1" (
-    echo   [OK] Python 3 + Pillow already installed.
+if defined PY_CMD goto :Step3_InstallPil
+if not "%HAS_WINGET%"=="1" (
+    echo   [WARN] Python 3 not found and winget unavailable. Skipping ^(optional^).
+    goto :Step3_Done
+)
+echo   [*] Python 3 not found. Installing Python 3.12 via winget (best-effort)...
+winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements
+call :RefreshPath
+python --version >nul 2>&1
+if %errorlevel% equ 0 set "PY_CMD=python"
+if not defined PY_CMD (
+    py -3 --version >nul 2>&1
+    if %errorlevel% equ 0 set "PY_CMD=py -3"
+)
+
+:Step3_InstallPil
+if not defined PY_CMD (
+    echo   [WARN] Python 3 unavailable; Windows Remote Web will fall back to PowerShell capture.
+    goto :Step3_Done
+)
+echo   [*] Installing/upgrading Pillow via pip...
+%PY_CMD% -m pip install --upgrade pillow >nul 2>&1
+if %errorlevel% equ 0 (
+    echo   [OK] Pillow installed successfully.
+    goto :Step3_Done
+)
+pip install --upgrade pillow >nul 2>&1
+if %errorlevel% equ 0 (
+    echo   [OK] Pillow installed successfully.
 ) else (
-    set "PY_CMD="
-    python --version >nul 2>&1
-    if %errorlevel% equ 0 set "PY_CMD=python"
-    if not defined PY_CMD (
-        py -3 --version >nul 2>&1
-        if %errorlevel% equ 0 set "PY_CMD=py -3"
-    )
-
-    if not defined PY_CMD (
-        if "%HAS_WINGET%"=="1" (
-            echo   [*] Python 3 not found. Installing Python 3.12 via winget (best-effort)...
-            winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements
-            call :RefreshPath
-            python --version >nul 2>&1
-            if %errorlevel% equ 0 set "PY_CMD=python"
-            if not defined PY_CMD (
-                py -3 --version >nul 2>&1
-                if %errorlevel% equ 0 set "PY_CMD=py -3"
-            )
-        ) else (
-            echo   [WARN] Python 3 not found and winget unavailable. Skipping (optional).
-        )
-    )
-
-    if defined PY_CMD (
-        echo   [*] Installing/upgrading Pillow via pip...
-        %PY_CMD% -m pip install --upgrade pillow >nul 2>&1
-        if %errorlevel% equ 0 (
-            echo   [OK] Pillow installed successfully.
-        ) else (
-            pip install --upgrade pillow >nul 2>&1
-            if %errorlevel% equ 0 (
-                echo   [OK] Pillow installed successfully.
-            ) else (
-                echo   [WARN] Could not install Pillow automatically (non-fatal).
-            )
-        )
-    ) else (
-        echo   [WARN] Python 3 unavailable; Windows Remote Web will fall back to PowerShell capture.
-    )
+    echo   [WARN] Could not install Pillow automatically ^(non-fatal^).
 )
+goto :Step3_Done
+
+:Step3_PilOk
+echo   [OK] Python 3 + Pillow already installed.
+:Step3_Done
 echo.
 
 :: ============================================================
@@ -167,10 +163,11 @@ echo.
 :: ============================================================
 echo [5/7] Registering Auto-Start Scheduled Task & Startup Registry...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$q = [char]34;" ^
   "$appDir = $env:APP_DIR;" ^
   "$vbs = $env:VBS_PATH;" ^
   "$userId = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name;" ^
-  "$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('\"' + $vbs + '\"') -WorkingDirectory $appDir;" ^
+  "$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ($q + $vbs + $q) -WorkingDirectory $appDir;" ^
   "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $userId;" ^
   "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 365) -MultipleInstances IgnoreNew;" ^
   "$principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Highest;" ^

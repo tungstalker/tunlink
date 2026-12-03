@@ -50,19 +50,29 @@ fi
 
 echo ""
 echo "[3/4] Optional: Firewall (UFW) cleanup..."
-if command -v ufw >/dev/null 2>&1 && sudo -n ufw status 2>/dev/null | grep -qi "Status: active" || (command -v ufw >/dev/null 2>&1 && read -r -p "Check & remove UFW firewall rules (48788/tcp, 48787/udp)? [y/N]: " REM_UFW && [[ "${REM_UFW:-}" =~ ^[Yy]$ ]]); then
-  if [[ -z "${REM_UFW:-}" ]]; then
+if command -v ufw >/dev/null 2>&1; then
+  UFW_ACTIVE=0
+  if sudo -n ufw status 2>/dev/null | grep -qi "Status: active"; then
+    UFW_ACTIVE=1
+  fi
+  if [[ "$UFW_ACTIVE" -eq 1 ]]; then
     read -r -p "UFW is active. Remove TunLink rules (48788/tcp & 48787/udp)? [y/N]: " REM_UFW
+  else
+    read -r -p "Remove UFW firewall rules (48788/tcp & 48787/udp) if active (requires sudo)? [y/N]: " REM_UFW
   fi
   if [[ "${REM_UFW:-}" =~ ^[Yy]$ ]]; then
-    sudo ufw delete allow 48788/tcp >/dev/null 2>&1 || true
-    sudo ufw delete allow 48787/udp >/dev/null 2>&1 || true
-    echo "  [OK] Removed UFW rules for 48788/tcp and 48787/udp."
+    if sudo ufw status 2>/dev/null | grep -qi "Status: active"; then
+      sudo ufw delete allow 48788/tcp >/dev/null 2>&1 || true
+      sudo ufw delete allow 48787/udp >/dev/null 2>&1 || true
+      echo "  [OK] Removed UFW rules for 48788/tcp and 48787/udp."
+    else
+      echo "  [OK] UFW is not active; nothing to remove."
+    fi
   else
     echo "  [SKIP] UFW rules kept."
   fi
 else
-  echo "  [OK] UFW not active or skipped."
+  echo "  [OK] UFW not installed."
 fi
 
 echo ""

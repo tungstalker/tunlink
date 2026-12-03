@@ -1,0 +1,60 @@
+name: Lock External Contributions (Security Policy)
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  block-external-pr:
+    if: github.event.pull_request.user.login != github.repository_owner
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify, close, and lock external Pull Request
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pull_number = context.payload.pull_request.number;
+            const author = context.payload.pull_request.user.login;
+
+            const body = [
+              `### 🛡️ External Pull Requests Are Disabled / Khóa Chỉnh Sửa & Pull Request Từ Bên Ngoài`,
+              ``,
+              `**[English]**`,
+              `Thank you for your interest in **TunLink**, @${author}.`,
+              `Because TunLink is a **remote machine control & system administration tool**, this official repository is strictly **read-only for external contributors**. External Pull Requests and third-party file edits are automatically closed and locked to protect all users against backdoors, malware injection, and supply-chain tampering.`,
+              `- Only the repository owner (\`@${owner}\`) commits code to this repository.`,
+              `- To report a bug or suggest a feature, please open an **Issue** instead.`,
+              `- To report a security vulnerability privately, see [SECURITY.md](./SECURITY.md).`,
+              ``,
+              `**[Tiếng Việt]**`,
+              `Cảm ơn bạn đã quan tâm tới **TunLink**, @${author}.`,
+              `Do TunLink là công cụ **điều khiển máy tính từ xa và quản trị hệ thống**, kho mã nguồn chính thức này áp dụng chính sách **chỉ đọc (Read-Only)** đối với bên thứ ba. Mọi Pull Request hoặc yêu cầu chỉnh sửa mã nguồn từ bên ngoài đều bị tự động đóng và khóa nhằm ngăn chặn mã độc, cửa hậu (backdoor) và tấn công chuỗi cung ứng.`,
+              `- Chỉ duy nhất chủ sở hữu kho (\`@${owner}\`) có quyền cập nhật mã nguồn.`,
+              `- Nếu bạn phát hiện lỗi hoặc muốn góp ý tính năng, vui lòng mở **Issue** mới.`,
+              `- Nếu phát hiện lỗ hổng bảo mật, vui lòng báo cáo riêng tư theo hướng dẫn trong [SECURITY.md](./SECURITY.md).`
+            ].join('\n');
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number: pull_number,
+              body
+            });
+
+            await github.rest.pulls.update({
+              owner,
+              repo,
+              pull_number,
+              state: 'closed'
+            });
+
+            await github.rest.issues.lock({
+              owner,
+              repo,
+              issue_number: pull_number,
+              lock_reason: 'resolved'
+            });

@@ -21,10 +21,11 @@ echo ============================================================
 echo   TunLink v5.10.0 - Windows Auto-Start Setup (Administrator)
 echo ============================================================
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$q = [char]34;" ^
   "$appDir = $env:APP_DIR;" ^
   "$vbs = $env:VBS_PATH;" ^
   "$userId = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name;" ^
-  "$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('\"' + $vbs + '\"') -WorkingDirectory $appDir;" ^
+  "$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ($q + $vbs + $q) -WorkingDirectory $appDir;" ^
   "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $userId;" ^
   "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 365) -MultipleInstances IgnoreNew;" ^
   "$principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Highest;" ^
