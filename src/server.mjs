@@ -122,7 +122,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.4.2';
+let APP_VERSION = '5.4.3';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -1760,6 +1760,7 @@ async function handleRequest(req, res) {
         const nodes = await getLinkedNodes();
         const selfNode = nodes.find((n) => n.isSelf);
         const loadedCtx = Number(selfNode?.ollama?.loadedModels?.[0]?.contextLength) || 0;
+        const reqConvId = url.searchParams.get('conversationId') || '';
         return sendJson(res, 200, {
           version: APP_VERSION,
           selfNodeId: config.nodeId,
@@ -1771,7 +1772,9 @@ async function handleRequest(req, res) {
             loadedContextLength: loadedCtx
           },
           roster: buildAiRoster(nodes),
-          messages: swarm.getChatHistory(80),
+          activeConversationId: reqConvId || null,
+          conversations: swarm.getConversations(),
+          messages: swarm.getChatHistory(80, reqConvId),
           jobs: swarm.getJobs(25),
           busMessages: swarm.getBusMessages(30),
           latestUpdates: swarm.getLatestUpdates(12),
@@ -1783,6 +1786,36 @@ async function handleRequest(req, res) {
         });
       }
 
+      if (req.method === 'POST' && pathname === '/api/chat/conversations/create') {
+        const body = await readJsonBody(req);
+        const conv = swarm.createConversation({
+          hostNodeId: body.hostNodeId || '',
+          projectId: body.projectId || '',
+          title: body.title || ''
+        });
+        return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations() });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/conversations/rename') {
+        const body = await readJsonBody(req);
+        try {
+          const conv = swarm.renameConversation(body.conversationId, body.title);
+          return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/conversations/delete') {
+        const body = await readJsonBody(req);
+        try {
+          const removed = swarm.deleteConversation(body.conversationId);
+          return sendJson(res, 200, { ok: true, removed, conversations: swarm.getConversations() });
+        } catch (err) {
+          return sendJson(res, 404, { error: err.message });
+        }
+      }
+
       if (req.method === 'POST' && pathname === '/api/chat/send') {
         const body = await readJsonBody(req);
         const result = await swarm.submitChatRequest({
@@ -1791,13 +1824,15 @@ async function handleRequest(req, res) {
           leadAi: body.leadAi || config.leadAi,
           hostNodeId: body.hostNodeId || '',
           projectId: body.projectId || '',
+          conversationId: body.conversationId || '',
           sender: body.sender || (isLocalRequest(req) ? 'Bạn (PC)' : 'Bạn (Điện thoại)')
         });
         return sendJson(res, 200, result);
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/clear') {
-        swarm.clearChatHistory();
+        const body = await readJsonBody(req).catch(() => ({}));
+        swarm.clearChatHistory(body?.conversationId || '');
         return sendJson(res, 200, { ok: true });
       }
 

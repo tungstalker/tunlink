@@ -977,7 +977,7 @@ export class SwarmOrchestrator {
       });
     });
 
-    return { ok: true, userMsg, assistantMsg, job };
+    return { ok: true, userMsg, assistantMsg, job, conversation: activeConv };
   }
 
   async executeJobAsync(job, roster) {
