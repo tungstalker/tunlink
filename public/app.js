@@ -3101,6 +3101,12 @@ async function bootWebPortal() {
   try {
     const res = await fetch('/api/auth/session');
     const sess = await res.json();
+
+    // Auto-redirect secondary machines (e.g. Ubuntu /2, Machine #3 /3...) away from "/" to their own slot URL
+    if (!activeSlotNum) {
+      await maybeAutoRedirectSecondaryMachine(sess);
+    }
+
     const verEl = document.getElementById('login-version');
     if (verEl && sess.version) verEl.textContent = `v${sess.version}`;
     const subEl = document.getElementById('login-host-subtitle');
@@ -3120,7 +3126,7 @@ async function bootWebPortal() {
 
 function applySlotFocusToControls(node) {
   if (!node) return;
-  const ids = ['ctrl-target-node', 'exp-target-node', 'term-target-node', 'file-target-node', 'select-node'];
+  const ids = ['ctrl-target-node', 'exp-target-node', 'term-target-node', 'file-target-node', 'select-node', 'mlab-search-node'];
   for (const id of ids) {
     const sel = document.getElementById(id);
     if (sel && Array.from(sel.options).some((o) => o.value === node.nodeId)) {
@@ -3129,6 +3135,9 @@ function applySlotFocusToControls(node) {
   }
   updateProjectDropdown();
   updateFileDestDropdown();
+  if (typeof window.onModelLabSlotChanged === 'function') {
+    try { window.onModelLabSlotChanged(node); } catch {}
+  }
   if (node.online) {
     if (typeof loadTelemetryForTarget === 'function') loadTelemetryForTarget().catch(() => {});
     if (document.getElementById('tab-explorer')?.classList.contains('active')) {
@@ -3140,12 +3149,26 @@ function applySlotFocusToControls(node) {
 
 window.selectMachineSlot = function (slotNum, pushHistory = true) {
   activeSlotNum = slotNum ? Number(slotNum) : null;
+  try {
+    if (!activeSlotNum && pushHistory) {
+      sessionStorage.setItem('tunlink_manual_root', '1');
+    } else if (activeSlotNum) {
+      sessionStorage.removeItem('tunlink_manual_root');
+    }
+  } catch {}
+
   if (pushHistory) {
     const nextUrl = activeSlotNum ? `/${activeSlotNum}` : '/';
     if (window.location.pathname !== nextUrl) {
       history.pushState({ slot: activeSlotNum }, '', nextUrl);
     }
   }
+
+  focusedSlotSettings = null;
+  lastStorageFp = '';
+  lastSecurityFp = '';
+  pairPasswordRevealed = false;
+
   if (meshData?.nodes && activeSlotNum) {
     const node = meshData.nodes.find((n) => n.slot === activeSlotNum);
     if (node) {
@@ -3154,7 +3177,14 @@ window.selectMachineSlot = function (slotNum, pushHistory = true) {
         switchWorkspaceTab('tab-control');
       }
       showToast(`🎯 Đã chọn Máy /${node.slot}: ${node.nodeName}`);
+      if (!node.isSelf) {
+        syncFocusedSlotSettings(true).then(() => renderAll());
+      } else {
+        renderAll();
+      }
     }
+  } else if (meshData) {
+    renderAll();
   }
   renderSlotBarAndBanner();
 };
@@ -4966,7 +4996,7 @@ window.deleteCliAccount = async (id) => {
 // MESH WATCHDOG & AUTO-HEALING UI
 // =========================================================
 function renderWatchdog() {
-  const wd = meshData?.watchdog;
+  const wd = getEffectiveSettingsSource()?.watchdog;
   if (!wd) return;
   const s = wd.settings || {};
   const lh = wd.localHealth || {};
@@ -5112,7 +5142,7 @@ function renderWatchdog() {
 
 document.getElementById('wd-settings-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const res = await fetch('/api/watchdog/settings', {
+  const res = await slotApiFetch('/api/watchdog/settings', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -5127,15 +5157,17 @@ document.getElementById('wd-settings-form')?.addEventListener('submit', async (e
   });
   if (res.ok) {
     showToast('✅ Đã lưu cấu hình chế độ Watchdog!');
+    focusedSlotSettings = null;
     fetchMesh();
   }
 });
 
 document.getElementById('btn-wd-scan')?.addEventListener('click', async () => {
   showToast('🩺 Watchdog đang quét sức khỏe toàn mạng & tự sửa lỗi...');
-  const res = await fetch('/api/watchdog/scan', { method: 'POST' });
+  const res = await slotApiFetch('/api/watchdog/scan', { method: 'POST' });
   if (res.ok) {
     showToast('✅ Watchdog đã hoàn tất kiểm tra toàn cụm!');
+    focusedSlotSettings = null;
     fetchMesh();
   }
 });
@@ -5151,7 +5183,7 @@ document.querySelectorAll('.wd-preset-btn').forEach((btn) => {
 
 document.getElementById('wd-app-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const res = await fetch('/api/watchdog/apps', {
+  const res = await slotApiFetch('/api/watchdog/apps', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -5168,6 +5200,7 @@ document.getElementById('wd-app-form')?.addEventListener('submit', async (e) => 
   document.getElementById('wd-app-cmd').value = '';
   document.getElementById('wd-app-url').value = '';
   showToast(`🛡️ Watchdog đã bắt đầu bảo vệ "${data.app?.name}" khỏi treo & văng!`);
+  focusedSlotSettings = null;
   fetchMesh();
 });
 
@@ -5395,7 +5428,7 @@ function renderPairPasswordDisplay() {
   const hintEl = document.getElementById('pair-reveal-hint');
   const eyeBtn = document.getElementById('btn-toggle-pass-eye');
   if (!codeEl) return;
-  const raw = String(meshData?.pairPassword || '');
+  const raw = String(getEffectiveSettingsSource()?.pairPassword || '');
   if (pairPasswordRevealed && raw) {
     codeEl.textContent = raw;
     codeEl.className = 'pair-code-visible';
@@ -6284,7 +6317,7 @@ document.getElementById('worklog-add-form')?.addEventListener('submit', async (e
 let lastStorageFp = '';
 
 function renderStorageSettings() {
-  const st = meshData?.storage;
+  const st = getEffectiveSettingsSource()?.storage;
   if (!st) return;
   const fp = JSON.stringify(st);
   if (fp === lastStorageFp) return;
@@ -6333,7 +6366,7 @@ function getSelectedRetentionDays() {
 
 document.getElementById('btn-quick-clear-worklog')?.addEventListener('click', async () => {
   if (!confirm('Xóa toàn bộ Log công việc AI để giải phóng bộ nhớ?')) return;
-  const res = await fetch('/api/storage/cleanup', {
+  const res = await slotApiFetch('/api/storage/cleanup', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ mode: 'clear-worklog' })
@@ -6342,6 +6375,7 @@ document.getElementById('btn-quick-clear-worklog')?.addEventListener('click', as
   if (res.ok) {
     lastWorklogFp = '';
     lastStorageFp = '';
+    focusedSlotSettings = null;
     showToast(`🧹 Đã xóa ${data.totalRemoved || 0} log công việc (giải phóng ${formatBytes(data.freedBytes || 0)})!`);
     fetchMesh();
   }
@@ -6349,7 +6383,7 @@ document.getElementById('btn-quick-clear-worklog')?.addEventListener('click', as
 
 document.getElementById('btn-quick-clear-all-memory')?.addEventListener('click', async () => {
   if (!confirm('Xóa TOÀN BỘ Log công việc, Lịch sử chat, Swarm Jobs, AI Bus, Ghi chú và Lịch sử File để giải phóng tối đa bộ nhớ?\n(Không ảnh hưởng đến các máy đã liên kết, mật khẩu hay dự án.)')) return;
-  const res = await fetch('/api/storage/cleanup', {
+  const res = await slotApiFetch('/api/storage/cleanup', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ mode: 'clear-all' })
@@ -6359,6 +6393,7 @@ document.getElementById('btn-quick-clear-all-memory')?.addEventListener('click',
     lastWorklogFp = '';
     lastQchatMsgFp = '';
     lastStorageFp = '';
+    focusedSlotSettings = null;
     showToast(`🧹 Đã dọn sạch ${data.totalRemoved || 0} bản ghi cũ (giải phóng ${formatBytes(data.freedBytes || 0)})!`);
     fetchMesh();
   }
@@ -6366,7 +6401,7 @@ document.getElementById('btn-quick-clear-all-memory')?.addEventListener('click',
 
 document.getElementById('btn-retention-run-now')?.addEventListener('click', async () => {
   const days = getSelectedRetentionDays();
-  const res = await fetch('/api/storage/cleanup', {
+  const res = await slotApiFetch('/api/storage/cleanup', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ mode: 'retention', days })
@@ -6376,6 +6411,7 @@ document.getElementById('btn-retention-run-now')?.addEventListener('click', asyn
     lastWorklogFp = '';
     lastQchatMsgFp = '';
     lastStorageFp = '';
+    focusedSlotSettings = null;
     showToast(`♻️ Đã dọn dữ liệu cũ hơn ${days} ngày: xóa ${data.totalRemoved || 0} mục (giải phóng ${formatBytes(data.freedBytes || 0)})!`);
     fetchMesh();
   }
@@ -6385,7 +6421,7 @@ document.getElementById('retention-settings-form')?.addEventListener('submit', a
   e.preventDefault();
   const enabled = Boolean(document.getElementById('chk-retention-enabled')?.checked);
   const days = getSelectedRetentionDays();
-  const res = await fetch('/api/storage/retention', {
+  const res = await slotApiFetch('/api/storage/retention', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ enabled, days, runNow: enabled })
@@ -6394,6 +6430,7 @@ document.getElementById('retention-settings-form')?.addEventListener('submit', a
   if (res.ok) {
     lastStorageFp = '';
     lastWorklogFp = '';
+    focusedSlotSettings = null;
     showToast(enabled
       ? `✅ Đã bật tự làm sạch bộ nhớ: chỉ giữ lại lịch sử ${days} ngày gần nhất!`
       : '✅ Đã tắt chế độ tự làm sạch bộ nhớ.');
