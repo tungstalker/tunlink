@@ -629,6 +629,7 @@
     renderTransferSelectors();
     renderTransferJobs();
     renderSearchNodeSelector();
+    if (state.searchResults.length > 0) renderSearchResults();
     renderRotationSection();
   }
 

@@ -856,11 +856,262 @@
   gap: 6px;
   flex-wrap: wrap;
   align-items: center;
-  padding: 6px 8px;
+  padding: 6px 9px;
   border-radius: 8px;
   background: rgba(16, 185, 129, 0.08);
   border: 1px solid rgba(16, 185, 129, 0.24);
   font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.mlab-peer-installed.is-lan {
+  background: rgba(16, 185, 129, 0.11);
+  border-color: rgba(16, 185, 129, 0.36);
+  color: #a7f3d0;
+}
+
+.mlab-peer-installed.is-wan {
+  background: rgba(245, 158, 11, 0.1);
+  border-color: rgba(245, 158, 11, 0.34);
+  color: #fde68a;
+}
+
+/* Route Pills (LAN vs Internet) */
+.mlab-route-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.71rem;
+  font-weight: 700;
+  white-space: nowrap;
+  letter-spacing: 0.1px;
+}
+
+.mlab-route-pill.is-lan {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.44);
+}
+
+.mlab-route-pill.is-wan {
+  background: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+  border: 1px solid rgba(59, 130, 246, 0.44);
+}
+
+/* Live Auto-Delivery Preview Box in Benchmark Launcher */
+.mlab-delivery-preview {
+  margin-top: 12px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  background: rgba(11, 15, 25, 0.76);
+  border: 1px solid rgba(59, 130, 246, 0.34);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mlab-delivery-preview-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+.mlab-delivery-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mlab-delivery-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: rgba(24, 33, 52, 0.65);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+}
+
+.mlab-delivery-row.cached {
+  border-color: rgba(148, 163, 184, 0.3);
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.mlab-delivery-row.lan {
+  border-color: rgba(16, 185, 129, 0.42);
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.12), rgba(24, 33, 52, 0.62));
+}
+
+.mlab-delivery-row.wan {
+  border-color: rgba(59, 130, 246, 0.38);
+  background: linear-gradient(90deg, rgba(59, 130, 246, 0.11), rgba(24, 33, 52, 0.62));
+}
+
+.mlab-delivery-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mlab-delivery-plan {
+  color: #e2e8f0;
+  font-weight: 500;
+}
+
+.mlab-delivery-row.lan .mlab-delivery-plan {
+  color: #6ee7b7;
+}
+
+.mlab-delivery-row.wan .mlab-delivery-plan {
+  color: #bfdbfe;
+}
+
+/* Section 4: Auto LAN Delivery Policy Banner, Topology & Manual Details */
+#tab-model-lab .mt-10 {
+  margin-top: 10px;
+}
+
+.mlab-auto-banner {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.1), rgba(59, 130, 246, 0.09));
+  border: 1px solid rgba(16, 185, 129, 0.34);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.mlab-auto-banner-title {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #e2e8f0;
+}
+
+.mlab-auto-banner-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.mlab-auto-rule {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(11, 15, 25, 0.62);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: #cbd5e1;
+}
+
+.mlab-auto-rule.is-lan {
+  border-color: rgba(16, 185, 129, 0.38);
+}
+
+.mlab-auto-rule.is-lan strong {
+  color: #6ee7b7;
+}
+
+.mlab-auto-rule.is-wan {
+  border-color: rgba(59, 130, 246, 0.38);
+}
+
+.mlab-auto-rule.is-wan strong {
+  color: #93c5fd;
+}
+
+.mlab-lan-topology {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.mlab-topo-summary {
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: rgba(11, 15, 25, 0.54);
+  border: 1px solid var(--border);
+  font-size: 0.79rem;
+  color: #cbd5e1;
+  line-height: 1.4;
+}
+
+.mlab-topo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 9px;
+}
+
+.mlab-topo-chip {
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(24, 33, 52, 0.72);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mlab-topo-chip.is-lan {
+  border-color: rgba(16, 185, 129, 0.36);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.08), rgba(24, 33, 52, 0.74));
+}
+
+.mlab-topo-chip.is-wan {
+  border-color: rgba(59, 130, 246, 0.36);
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.08), rgba(24, 33, 52, 0.74));
+}
+
+.mlab-topo-chip.is-offline {
+  opacity: 0.62;
+}
+
+.mlab-topo-chip-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.83rem;
+}
+
+.mlab-transfer-jobs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mlab-manual-tx-details {
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(11, 15, 25, 0.5);
+  border: 1px dashed rgba(148, 163, 184, 0.28);
+}
+
+.mlab-manual-tx-details[open] {
+  border-style: solid;
+  border-color: rgba(59, 130, 246, 0.34);
+  background: rgba(11, 15, 25, 0.66);
+}
+
+.mlab-manual-tx-details summary {
+  user-select: none;
+  font-weight: 600;
+  list-style-position: inside;
 }
 
 /* Dynamic Task Rotation Section */
@@ -994,8 +1245,15 @@
 /* Responsive Mobile Rules */
 @media (max-width: 768px) {
   .mlab-tx-arrow-row,
-  .mlab-search-bar {
+  .mlab-search-bar,
+  .mlab-auto-banner-grid,
+  .mlab-topo-grid {
     grid-template-columns: 1fr;
+  }
+
+  .mlab-delivery-row {
+    flex-direction: column;
+    align-items: flex-start;
   }
 
   .mlab-policy-bar,
