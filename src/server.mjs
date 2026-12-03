@@ -164,7 +164,7 @@ import {
 } from './machine-setup.mjs';
 import { WorkflowEngine } from './workflow-engine.mjs';
 
-let APP_VERSION = '5.12.9';
+let APP_VERSION = '5.12.10';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -4887,6 +4887,87 @@ async function handleRequest(req, res) {
         });
       }
 
+      // === HARDWARE-AWARE AI SWARM WORKFLOW ENGINE & READINESS (Web-Auth) ===
+      if (req.method === 'GET' && pathname === '/api/workflows/overview') {
+        ensureSwarmState(config);
+        const activeSwarmId = getActiveSwarmId(config);
+        const allNodes = await getLinkedNodes();
+        const activeNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId));
+        return sendJson(res, 200, workflowEngine.getOverview({
+          nodes: activeNodes,
+          jobs: swarm.getJobs(25),
+          activeSwarmId
+        }));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/workflows/profile/save') {
+        const body = await readJsonBody(req);
+        const projectKey = String(body?.projectKey || '__global__').trim() || '__global__';
+        const profile = workflowEngine.saveProfile(projectKey, body?.profile || body || {});
+        return sendJson(res, 200, { ok: true, profile });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/workflows/profile/reset') {
+        const body = await readJsonBody(req);
+        const projectKey = String(body?.projectKey || '__global__').trim() || '__global__';
+        const profile = workflowEngine.resetProfile(projectKey);
+        return sendJson(res, 200, { ok: true, profile });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/workflows/profile/apply-preset') {
+        const body = await readJsonBody(req);
+        const projectKey = String(body?.projectKey || '__global__').trim() || '__global__';
+        const presetId = String(body?.presetId || 'hardware-optimal').trim();
+        const activeSwarmId = getActiveSwarmId(config);
+        const allNodes = await getLinkedNodes();
+        const activeNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId));
+        const out = workflowEngine.applyPreset(projectKey, presetId, {
+          projectName: String(body?.projectName || ''),
+          nodes: activeNodes
+        });
+        return sendJson(res, 200, { ok: true, ...out });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/workflows/job/control') {
+        const body = await readJsonBody(req);
+        const action = String(body?.action || '').trim().toLowerCase();
+        const jobId = String(body?.jobId || '').trim();
+        if (!jobId) return sendJson(res, 400, { ok: false, error: 'Thiếu jobId.' });
+        try {
+          if (action === 'cancel') {
+            const job = swarm.cancelJob(jobId);
+            return sendJson(res, 200, { ok: true, job });
+          }
+          if (action === 'retry-subtask') {
+            const out = await swarm.retrySubtask(jobId, String(body?.subtaskId || '').trim(), {
+              targetNodeId: String(body?.targetNodeId || '').trim()
+            });
+            return sendJson(res, 200, out);
+          }
+          return sendJson(res, 400, { ok: false, error: `Thao tác không hỗ trợ: ${action}` });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+
+      if (req.method === 'GET' && pathname === '/api/machine/readiness') {
+        const nodeId = url.searchParams.get('nodeId') || config.nodeId;
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved || resolved.isSelf) {
+          return sendJson(res, 200, await getSwarmReadinessReport());
+        }
+        if (!resolved.node.online) {
+          return sendJson(res, 503, { ok: false, error: `Máy "${resolved.node.nodeName}" hiện đang offline.` });
+        }
+        try {
+          const remoteRes = await peerFetch(resolved, '/api/machine/readiness');
+          const data = await safeParseJsonResponse(remoteRes);
+          return sendJson(res, remoteRes.status, data);
+        } catch (err) {
+          return sendJson(res, 502, { ok: false, error: err.message });
+        }
+      }
+
       if (req.method === 'GET' && pathname === '/api/control-acl') {
         const pinCors = buildPinCorsHeaders(req);
         if (req.headers.origin && !isTrustedPortalOrigin(req)) {
@@ -6857,7 +6938,7 @@ async function handleRequest(req, res) {
         return sendJson(res, remoteRes.status, data);
       }
 
-      // File Bridge: Browser streams upload to a linked peer (LAN or Remote Domain)
+      // File Bridge: Browser streams upload to a linked peer (LAN, Remote Domain, or Reverse WS Tunnel)
       if (req.method === 'POST' && pathname === '/api/mesh/files/upload') {
         const targetNodeId = decodeURIComponent(String(req.headers['x-target-node'] || '').trim());
         const fileName = decodeURIComponent(String(req.headers['x-file-name'] || 'file.bin'));
@@ -6882,21 +6963,49 @@ async function handleRequest(req, res) {
         }
 
         const { node, peer, baseUrl } = resolved;
-        if (!node.online || !baseUrl) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
+        if (!node.online) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
 
-        const remoteRes = await fetch(`${baseUrl}/api/files/receive`, {
-          method: 'POST',
-          headers: {
-            ...peerAuthHeaders(peer),
-            'X-File-Name': encodeURIComponent(fileName),
-            'X-Project-Id': encodeURIComponent(projectId),
-            'X-Sub-Dir': encodeURIComponent(subDir)
-          },
-          body: Readable.toWeb(req),
-          duplex: 'half'
-        });
-        const data = await remoteRes.json();
-        if (!remoteRes.ok) return sendJson(res, remoteRes.status, data);
+        const isWs = !baseUrl || baseUrl.startsWith('agent-ws://') || node.routeType === 'agent-ws' || agentTunnel.hasSession(node.nodeId);
+        let remoteRes;
+        if (isWs && (!baseUrl || baseUrl.startsWith('agent-ws://') || node.routeType === 'agent-ws')) {
+          let buf;
+          try {
+            buf = await readStreamLimited(req, 11 * 1024 * 1024);
+          } catch (err) {
+            return sendJson(res, err.statusCode || 413, { error: err.message });
+          }
+          remoteRes = await peerFetch(resolved, '/api/files/receive', {
+            method: 'POST',
+            timeoutMs: 60000,
+            headers: {
+              'X-File-Name': encodeURIComponent(fileName),
+              'X-Project-Id': encodeURIComponent(projectId),
+              'X-Sub-Dir': encodeURIComponent(subDir)
+            },
+            body: buf
+          });
+        } else {
+          if (!baseUrl) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
+          remoteRes = await fetch(`${baseUrl}/api/files/receive`, {
+            method: 'POST',
+            headers: {
+              ...peerAuthHeaders(peer),
+              'X-File-Name': encodeURIComponent(fileName),
+              'X-Project-Id': encodeURIComponent(projectId),
+              'X-Sub-Dir': encodeURIComponent(subDir)
+            },
+            body: Readable.toWeb(req),
+            duplex: 'half'
+          });
+        }
+
+        const data = await safeParseJsonResponse(remoteRes);
+        if (!remoteRes.ok || !data?.transfer) {
+          return sendJson(res, remoteRes.ok ? 502 : remoteRes.status, {
+            ...data,
+            error: data?.error || `Máy "${node.nodeName}" trả về lỗi HTTP ${remoteRes.status}`
+          });
+        }
 
         const entry = {
           id: `file-${crypto.randomBytes(4).toString('hex')}`,
@@ -6929,23 +7038,49 @@ async function handleRequest(req, res) {
           return sendJson(res, 404, { error: 'Không tìm thấy máy đích đã liên kết.' });
         }
         const { node, peer, baseUrl } = resolved;
-        if (!node.online || !baseUrl) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
+        if (!node.online) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
 
         const fileName = path.basename(localPath);
-        const fileStream = fs.createReadStream(localPath);
-        const remoteRes = await fetch(`${baseUrl}/api/files/receive`, {
-          method: 'POST',
-          headers: {
-            ...peerAuthHeaders(peer),
-            'X-File-Name': encodeURIComponent(fileName),
-            'X-Project-Id': encodeURIComponent(projectId),
-            'X-Sub-Dir': encodeURIComponent(subDir)
-          },
-          body: Readable.toWeb(fileStream),
-          duplex: 'half'
-        });
-        const data = await remoteRes.json();
-        if (!remoteRes.ok) return sendJson(res, remoteRes.status, data);
+        const useWs = !baseUrl || baseUrl.startsWith('agent-ws://') || node.routeType === 'agent-ws';
+        let remoteRes;
+        if (useWs) {
+          const stat = fs.statSync(localPath);
+          if (stat.size > 11 * 1024 * 1024) {
+            return sendJson(res, 413, { error: 'File vượt quá giới hạn 11 MB khi gửi qua Reverse WebSocket Tunnel.' });
+          }
+          const fileBuf = fs.readFileSync(localPath);
+          remoteRes = await peerFetch(resolved, '/api/files/receive', {
+            method: 'POST',
+            timeoutMs: 60000,
+            headers: {
+              'X-File-Name': encodeURIComponent(fileName),
+              'X-Project-Id': encodeURIComponent(projectId),
+              'X-Sub-Dir': encodeURIComponent(subDir)
+            },
+            body: fileBuf
+          });
+        } else {
+          const fileStream = fs.createReadStream(localPath);
+          remoteRes = await fetch(`${baseUrl}/api/files/receive`, {
+            method: 'POST',
+            headers: {
+              ...peerAuthHeaders(peer),
+              'X-File-Name': encodeURIComponent(fileName),
+              'X-Project-Id': encodeURIComponent(projectId),
+              'X-Sub-Dir': encodeURIComponent(subDir)
+            },
+            body: Readable.toWeb(fileStream),
+            duplex: 'half'
+          });
+        }
+
+        const data = await safeParseJsonResponse(remoteRes);
+        if (!remoteRes.ok || !data?.transfer) {
+          return sendJson(res, remoteRes.ok ? 502 : remoteRes.status, {
+            ...data,
+            error: data?.error || `Máy "${node.nodeName}" trả về lỗi HTTP ${remoteRes.status}`
+          });
+        }
 
         const entry = {
           id: `file-${crypto.randomBytes(4).toString('hex')}`,
@@ -6974,27 +7109,26 @@ async function handleRequest(req, res) {
         if (!resolved || resolved.isSelf) {
           return sendJson(res, 404, { error: 'Không tìm thấy máy nguồn đã liên kết.' });
         }
-        const { node, peer, baseUrl } = resolved;
-        if (!node.online || !baseUrl) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
+        const { node } = resolved;
+        if (!node.online) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
 
         const qs = new URLSearchParams({
           fileName: fileName || '',
           projectId: sourceProjectId,
           relPath
         });
-        const remoteRes = await fetch(`${baseUrl}/api/files/raw?${qs.toString()}`, {
-          headers: peerAuthHeaders(peer)
-        });
+        const remoteRes = await peerFetch(resolved, `/api/files/raw?${qs.toString()}`, { timeoutMs: 60000 });
         if (!remoteRes.ok) {
-          let errData = {};
-          try { errData = await remoteRes.json(); } catch {}
+          const errData = await safeParseJsonResponse(remoteRes);
           return sendJson(res, remoteRes.status, {
             ...errData,
             error: errData.error || 'Không thể tải file từ máy nguồn.'
           });
         }
         const remoteName = decodeURIComponent(remoteRes.headers.get('x-file-name') || fileName || path.basename(relPath));
-        const nodeStream = Readable.fromWeb(remoteRes.body);
+        const nodeStream = remoteRes.body
+          ? Readable.fromWeb(remoteRes.body)
+          : Readable.from(Buffer.from(await remoteRes.arrayBuffer()));
         const saved = await saveIncomingStream({
           stream: nodeStream,
           config,
@@ -7022,11 +7156,9 @@ async function handleRequest(req, res) {
         if (resolved.isSelf) {
           return sendJson(res, 200, { nodeId: config.nodeId, nodeName: config.nodeName, inboxDir: config.inboxDir, files: listInboxFiles(config) });
         }
-        const { peer, baseUrl } = resolved;
-        const remoteRes = await fetch(`${baseUrl}/api/files/list`, {
-          headers: peerAuthHeaders(peer)
-        });
-        const data = await remoteRes.json();
+        if (!resolved.node.online) return sendJson(res, 503, { error: `Máy "${resolved.node.nodeName}" hiện đang offline.` });
+        const remoteRes = await peerFetch(resolved, '/api/files/list');
+        const data = await safeParseJsonResponse(remoteRes);
         return sendJson(res, remoteRes.status, data);
       }
 
@@ -7062,7 +7194,7 @@ async function handleRequest(req, res) {
         return sendJson(res, 401, { error: auth.error, code: auth.code });
       }
 
-      if (!auth.isLocal && isControlProtectedPeerPath(pathname, req.method, url.searchParams)) {
+      if (!auth.isLocal && isControlProtectedPeerPath(pathname, req.method, url.searchParams, req.headers)) {
         const perm = checkRequestControlPermission(config, req, auth);
         if (!perm.allowed) {
           return sendJson(res, 403, {
@@ -7439,6 +7571,9 @@ async function handleRequest(req, res) {
       }
 
       // Peer-to-Peer OS Software Installer & Auto-Login on Boot (Authenticated Trusted Peers Only)
+      if (req.method === 'GET' && pathname === '/api/machine/readiness') {
+        return sendJson(res, 200, await getSwarmReadinessReport());
+      }
       if (req.method === 'GET' && pathname === '/api/machine/software') {
         return sendJson(res, 200, await detectMachineSoftwareStatus());
       }
@@ -7882,16 +8017,20 @@ async function handleRequest(req, res) {
         return fs.createReadStream(filePath).pipe(res);
       };
 
-      // Public 1-Click Installer & Uninstaller Downloads (Windows / Ubuntu-Linux)
+      // Public 1-Click Installer & Uninstaller Downloads (Windows EXE/BAT / Ubuntu-Linux)
       const installerFiles = new Map([
+        ['/download/TunLink-Setup.exe', path.join('installer', 'windows', 'dist', 'TunLink-Setup.exe')],
+        ['/download/TunLink.exe', path.join('installer', 'windows', 'dist', 'TunLink.exe')],
+        ['/download/TunLink-Uninstall.exe', path.join('installer', 'windows', 'dist', 'TunLink-Uninstall.exe')],
         ['/download/Install-TunLink.bat', 'Install-TunLink.bat'],
         ['/download/Uninstall-TunLink.bat', 'Uninstall-TunLink.bat'],
         ['/download/setup-ubuntu.sh', 'setup-ubuntu.sh'],
         ['/download/uninstall-tunlink.sh', 'uninstall-tunlink.sh']
       ]);
       if (installerFiles.has(pathname)) {
-        const fname = installerFiles.get(pathname);
-        const fpath = path.join(ROOT_DIR, fname);
+        const relFile = installerFiles.get(pathname);
+        const fname = path.basename(relFile);
+        const fpath = path.join(ROOT_DIR, relFile);
         if (fs.existsSync(fpath)) {
           const stat = fs.statSync(fpath);
           res.writeHead(200, {
