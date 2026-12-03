@@ -256,60 +256,84 @@ export async function unloadOllamaModel(ollamaUrl, model) {
   return { ok: true, unloaded: targets };
 }
 
-export function startPullOllamaModel(ollamaUrl, modelName) {
+export function startPullOllamaModel(ollamaUrl, modelName, { onComplete } = {}) {
   const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
   const name = String(modelName || '').trim();
   if (!name) throw new Error('Thiếu tên model cần tải (vd: qwen2.5-coder:7b).');
 
-  const state = { model: name, status: 'starting', percent: 0, error: null, updatedAt: Date.now() };
+  const now = Date.now();
+  const state = { model: name, status: 'starting', percent: 0, error: null, startedAt: now, updatedAt: now };
   pullProgress.set(name, state);
+
+  const handleLine = (line) => {
+    if (!line || !line.trim()) return;
+    try {
+      const j = JSON.parse(line);
+      if (j.status) state.status = j.status;
+      if (j.total > 0 && typeof j.completed === 'number') {
+        state.percent = Math.min(100, Math.round((j.completed / j.total) * 100));
+      }
+      if (j.error) {
+        state.status = 'error';
+        state.error = j.error;
+      }
+      state.updatedAt = Date.now();
+    } catch {}
+  };
 
   (async () => {
     try {
       const res = await fetch(`${base}/api/pull`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, stream: true })
+        body: JSON.stringify({ name, model: name, stream: true })
       });
       if (!res.ok || !res.body) {
+        let errTxt = `HTTP ${res.status}`;
+        try {
+          const txt = await res.text();
+          if (txt) errTxt = `${errTxt}: ${txt.slice(0, 200)}`;
+        } catch {}
         state.status = 'error';
-        state.error = `HTTP ${res.status}`;
-        return;
-      }
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const lines = buf.split('\n');
-        buf = lines.pop() || '';
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          try {
-            const j = JSON.parse(line);
-            state.status = j.status || state.status;
-            if (j.total > 0 && typeof j.completed === 'number') {
-              state.percent = Math.min(100, Math.round((j.completed / j.total) * 100));
-            }
-            if (j.error) {
-              state.status = 'error';
-              state.error = j.error;
-            }
-            state.updatedAt = Date.now();
-          } catch {}
+        state.error = errTxt;
+        state.updatedAt = Date.now();
+      } else {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const lines = buf.split('\n');
+          buf = lines.pop() || '';
+          for (const line of lines) handleLine(line);
         }
-      }
-      if (state.status !== 'error') {
-        state.status = 'success';
-        state.percent = 100;
+        buf += decoder.decode();
+        if (buf.trim()) handleLine(buf);
+
+        if (state.status !== 'error') {
+          state.status = 'success';
+          state.percent = 100;
+          state.updatedAt = Date.now();
+        }
       }
     } catch (err) {
       state.status = 'error';
-      state.error = err.message;
+      state.error = err.message || 'Lỗi tải model Ollama';
+      state.updatedAt = Date.now();
+    } finally {
+      if (typeof onComplete === 'function') {
+        try {
+          Promise.resolve(onComplete({ ...state })).catch(() => {});
+        } catch {}
+      }
+      setTimeout(() => {
+        if (pullProgress.get(name) === state) {
+          pullProgress.delete(name);
+        }
+      }, 60000);
     }
-    setTimeout(() => pullProgress.delete(name), 60000);
   })();
 
   return { ok: true, pull: state };
@@ -350,4 +374,703 @@ export async function startLocalOllama(ollamaUrl) {
     }
   }
   return { ok: false, error: 'Đã gửi lệnh bật Ollama nhưng chưa kết nối được tới cổng 11434.' };
+}
+
+// =========================================================
+// Model Lab Helpers: Delete, Show, Blobs, Streaming P2P & Benchmark
+// =========================================================
+
+export function parseOllamaParameters(rawParams) {
+  if (!rawParams) return {};
+  if (typeof rawParams === 'object' && !Array.isArray(rawParams)) {
+    const out = {};
+    for (const [k, v] of Object.entries(rawParams)) {
+      if (v !== undefined && v !== null) out[k] = v;
+    }
+    return out;
+  }
+  if (typeof rawParams !== 'string') return {};
+
+  const out = {};
+  const lines = rawParams.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const m = line.match(/^([a-zA-Z0-9_.-]+)\s+(.+)$/);
+    if (!m) continue;
+    const key = m[1].trim();
+    let valStr = m[2].trim();
+    let isQuoted = false;
+
+    if (valStr.startsWith('"') && valStr.endsWith('"') && valStr.length >= 2) {
+      isQuoted = true;
+      try {
+        valStr = JSON.parse(valStr);
+      } catch {
+        valStr = valStr.slice(1, -1);
+      }
+    } else if (valStr.startsWith("'") && valStr.endsWith("'") && valStr.length >= 2) {
+      isQuoted = true;
+      valStr = valStr.slice(1, -1);
+    }
+
+    let val = valStr;
+    if (!isQuoted && key !== 'stop') {
+      if (valStr === 'true') val = true;
+      else if (valStr === 'false') val = false;
+      else if (/^-?\d+(\.\d+)?$/.test(valStr)) val = Number(valStr);
+    }
+
+    if (key === 'stop') {
+      if (!Array.isArray(out.stop)) out.stop = [];
+      out.stop.push(String(val));
+    } else if (Object.prototype.hasOwnProperty.call(out, key)) {
+      if (Array.isArray(out[key])) out[key].push(val);
+      else out[key] = [out[key], val];
+    } else {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function getCandidateOllamaModelRoots(extraModelDirs = []) {
+  const raw = [];
+  if (Array.isArray(extraModelDirs)) {
+    for (const d of extraModelDirs) {
+      if (d && typeof d === 'string') raw.push(d);
+    }
+  }
+  if (process.env.OLLAMA_MODELS) raw.push(process.env.OLLAMA_MODELS);
+  // Portable workspace layout (e.g. D:\NOD AI\OllamaModels alongside TunLink)
+  raw.push(path.resolve(__dirname, '..', '..', 'OllamaModels'));
+  raw.push(path.join(os.homedir(), '.ollama', 'models'));
+  raw.push('/usr/share/ollama/.ollama/models');
+  raw.push('/var/lib/ollama/.ollama/models');
+
+  const seen = new Set();
+  const roots = [];
+  for (const r of raw) {
+    const trimmed = String(r || '').trim();
+    if (!trimmed) continue;
+    const resolved = path.resolve(trimmed);
+    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    if (!seen.has(key)) {
+      seen.add(key);
+      roots.push(resolved);
+    }
+  }
+  return roots;
+}
+
+export async function deleteOllamaModel(ollamaUrl, modelName) {
+  const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+  const target = String(modelName || '').trim();
+  if (!target) throw new Error('Thiếu tên model cần xóa.');
+
+  const res = await fetch(`${base}/api/delete`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: target, model: target }),
+    signal: AbortSignal.timeout(30000)
+  });
+
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const txt = await res.text();
+      if (txt) {
+        try {
+          const parsed = JSON.parse(txt);
+          detail = parsed.error || txt.slice(0, 220);
+        } catch {
+          detail = txt.slice(0, 220);
+        }
+      }
+    } catch {}
+    throw new Error(`Không thể xóa model "${target}": ${detail}`);
+  }
+  return { ok: true, deleted: target };
+}
+
+export async function showOllamaModel(ollamaUrl, modelName) {
+  const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+  const target = String(modelName || '').trim();
+  if (!target) throw new Error('Thiếu tên model cần kiểm tra.');
+
+  const res = await fetch(`${base}/api/show`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: target, model: target }),
+    signal: AbortSignal.timeout(15000)
+  });
+
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const txt = await res.text();
+      if (txt) {
+        try {
+          const parsed = JSON.parse(txt);
+          detail = parsed.error || txt.slice(0, 220);
+        } catch {
+          detail = txt.slice(0, 220);
+        }
+      }
+    } catch {}
+    throw new Error(`Không đọc được metadata model "${target}": ${detail}`);
+  }
+  return res.json();
+}
+
+export async function checkOllamaBlobExists(ollamaUrl, digest) {
+  const cleanDigest = String(digest || '').trim().toLowerCase();
+  if (!SHA256_DIGEST_RE.test(cleanDigest)) return false;
+  const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+  try {
+    const res = await fetch(`${base}/api/blobs/${cleanDigest}`, {
+      method: 'HEAD',
+      signal: AbortSignal.timeout(10000)
+    });
+    return res.status === 200;
+  } catch {
+    return false;
+  }
+}
+
+export function pushStreamToOllamaBlob(ollamaUrl, digest, readableStream, contentLength = 0) {
+  const cleanDigest = String(digest || '').trim().toLowerCase();
+  if (!SHA256_DIGEST_RE.test(cleanDigest)) {
+    return Promise.reject(new Error(`Digest blob không hợp lệ: ${digest}`));
+  }
+  if (!readableStream) {
+    return Promise.reject(new Error('Thiếu readableStream để gửi blob sang Ollama.'));
+  }
+
+  const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+  const targetUrl = new URL(`${base}/api/blobs/${cleanDigest}`);
+  const client = targetUrl.protocol === 'https:' ? https : http;
+  const nodeStream =
+    typeof readableStream.pipe === 'function'
+      ? readableStream
+      : typeof readableStream.getReader === 'function'
+      ? Readable.fromWeb(readableStream)
+      : null;
+
+  if (!nodeStream) {
+    return Promise.reject(new Error('readableStream không hỗ trợ pipe hoặc getReader.'));
+  }
+
+  const headers = { 'Content-Type': 'application/octet-stream' };
+  const lenNum = Number(contentLength);
+  if (Number.isFinite(lenNum) && lenNum > 0) {
+    headers['Content-Length'] = String(Math.floor(lenNum));
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(val);
+    };
+
+    const req = client.request(
+      {
+        protocol: targetUrl.protocol,
+        hostname: targetUrl.hostname,
+        port: targetUrl.port || (targetUrl.protocol === 'https:' ? 443 : 80),
+        path: `${targetUrl.pathname}${targetUrl.search}`,
+        method: 'POST',
+        headers
+      },
+      (res) => {
+        const chunks = [];
+        let collected = 0;
+        res.on('data', (chunk) => {
+          if (collected < 4096) {
+            chunks.push(chunk);
+            collected += chunk.length;
+          }
+        });
+        res.on('end', () => {
+          const status = res.statusCode || 0;
+          if (status === 200 || status === 201) {
+            finish(null, { ok: true, status, digest: cleanDigest });
+          } else {
+            const errBody = Buffer.concat(chunks).toString('utf8').slice(0, 300);
+            finish(new Error(`Ollama từ chối blob ${cleanDigest.slice(0, 19)} (HTTP ${status})${errBody ? `: ${errBody}` : ''}`));
+          }
+        });
+        res.on('error', (err) => {
+          finish(new Error(`Lỗi phản hồi khi ghi blob ${cleanDigest.slice(0, 19)}: ${err.message}`));
+        });
+      }
+    );
+
+    // Multi-GB GGUF stream over LAN/WAN must not hit default Node socket timeout
+    req.setTimeout(0);
+
+    req.on('error', (err) => {
+      try { nodeStream.destroy(); } catch {}
+      finish(new Error(`Lỗi đẩy blob ${cleanDigest.slice(0, 19)} tới Ollama: ${err.message}`));
+    });
+
+    nodeStream.on('error', (err) => {
+      try { req.destroy(err); } catch {}
+      finish(new Error(`Lỗi đọc luồng nguồn blob ${cleanDigest.slice(0, 19)}: ${err.message}`));
+    });
+
+    nodeStream.pipe(req);
+  });
+}
+
+export async function createOllamaModelFromBlobs(
+  ollamaUrl,
+  { model, files, template = '', system = '', parameters = null, license = '', modelfile = '' } = {}
+) {
+  const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+  const target = String(model || '').trim();
+  if (!target) throw new Error('Thiếu tên model cần khởi tạo trên Ollama.');
+  if (!files || typeof files !== 'object' || Object.keys(files).length === 0) {
+    throw new Error(`Không có danh sách blob files để tạo model "${target}".`);
+  }
+
+  for (const [fname, dig] of Object.entries(files)) {
+    if (!SHA256_DIGEST_RE.test(String(dig || '').trim())) {
+      throw new Error(`Digest không hợp lệ cho file "${fname}": ${dig}`);
+    }
+  }
+
+  const parsedParams = parseOllamaParameters(parameters);
+  const payload = {
+    model: target,
+    files,
+    ...(template ? { template } : {}),
+    ...(system ? { system } : {}),
+    ...(parsedParams && Object.keys(parsedParams).length > 0 ? { parameters: parsedParams } : {}),
+    ...(license ? { license } : {}),
+    stream: true
+  };
+
+  const runCreateRequest = async (bodyObj) => {
+    const res = await fetch(`${base}/api/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(bodyObj),
+      signal: AbortSignal.timeout(300000)
+    });
+
+    if (!res.ok || !res.body) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const txt = await res.text();
+        if (txt) detail = `${detail}: ${txt.slice(0, 260)}`;
+      } catch {}
+      const err = new Error(`Không thể tạo model "${target}" trên Ollama (${detail})`);
+      err.status = res.status;
+      throw err;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    let lastStatus = '';
+    let sawSuccess = false;
+
+    const processLine = (line) => {
+      if (!line || !line.trim()) return;
+      let j = null;
+      try {
+        j = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (j.error) {
+        throw new Error(`Ollama tạo model "${target}" thất bại: ${j.error}`);
+      }
+      if (j.status) {
+        lastStatus = j.status;
+        if (String(j.status).toLowerCase() === 'success') sawSuccess = true;
+      }
+    };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const line of lines) processLine(line);
+    }
+    buf += decoder.decode();
+    if (buf.trim()) processLine(buf);
+
+    return { ok: true, model: target, status: sawSuccess ? 'success' : (lastStatus || 'success') };
+  };
+
+  try {
+    return await runCreateRequest(payload);
+  } catch (err) {
+    // Fallback for older Ollama versions requiring `modelfile` instead of `files`
+    if (modelfile && err.status === 400 && /modelfile/i.test(String(err.message || ''))) {
+      return runCreateRequest({ name: target, model: target, modelfile, stream: true });
+    }
+    throw err;
+  }
+}
+
+export async function streamBenchmarkOllamaChat(
+  ollamaUrl,
+  { model, messages, options = {}, timeoutMs = 120000 } = {}
+) {
+  const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+  const target = String(model || '').trim();
+  if (!target) throw new Error('Thiếu tên model để benchmark.');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(5000, Number(timeoutMs) || 120000));
+  const startedAt = performance.now();
+
+  try {
+    const res = await fetch(`${base}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: target,
+        messages: Array.isArray(messages) ? messages : [],
+        stream: true,
+        options: options && typeof options === 'object' ? options : {}
+      }),
+      signal: controller.signal
+    });
+
+    if (!res.ok || !res.body) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const txt = await res.text();
+        if (txt) detail = `${detail}: ${txt.slice(0, 220)}`;
+      } catch {}
+      throw new Error(`Benchmark model "${target}" lỗi (${detail})`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    let content = '';
+    let thinking = '';
+    let firstTokenAt = null;
+    let finalStats = null;
+
+    const processLine = (line) => {
+      if (!line || !line.trim()) return;
+      let j = null;
+      try {
+        j = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (j.error) {
+        throw new Error(`Ollama trả lỗi khi benchmark "${target}": ${j.error}`);
+      }
+      const chunkContent = typeof j.message?.content === 'string' ? j.message.content : '';
+      const chunkThinking = typeof j.message?.thinking === 'string' ? j.message.thinking : '';
+      if (firstTokenAt === null && (chunkContent.length > 0 || chunkThinking.length > 0)) {
+        firstTokenAt = performance.now();
+      }
+      if (chunkContent) content += chunkContent;
+      if (chunkThinking) thinking += chunkThinking;
+      if (j.done === true) {
+        finalStats = j;
+      }
+    };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const line of lines) processLine(line);
+    }
+    buf += decoder.decode();
+    if (buf.trim()) processLine(buf);
+
+    const finishedAt = performance.now();
+    const wallMs = Math.max(1, Math.round(finishedAt - startedAt));
+    const ttftMs = firstTokenAt !== null ? Math.max(1, Math.round(firstTokenAt - startedAt)) : wallMs;
+    const loadMs = Math.round((Number(finalStats?.load_duration) || 0) / 1e6);
+    const totalDurationMs = finalStats?.total_duration
+      ? Math.round(Number(finalStats.total_duration) / 1e6)
+      : wallMs;
+    const warmTtftMs = Math.max(0, Math.round(ttftMs - loadMs));
+
+    const promptEvalCount = Number(finalStats?.prompt_eval_count) || 0;
+    const promptEvalSec = (Number(finalStats?.prompt_eval_duration) || 0) / 1e9;
+    const promptTokensPerSec =
+      promptEvalSec > 0 && promptEvalCount > 0
+        ? Math.round((promptEvalCount / promptEvalSec) * 10) / 10
+        : 0;
+
+    const evalCount = Number(finalStats?.eval_count) || 0;
+    const evalSec = (Number(finalStats?.eval_duration) || 0) / 1e9;
+    let tokensPerSec = 0;
+    if (evalSec > 0 && evalCount > 0) {
+      tokensPerSec = Math.round((evalCount / evalSec) * 10) / 10;
+    } else if (evalCount > 0 && wallMs > loadMs) {
+      tokensPerSec = Math.round((evalCount / ((wallMs - loadMs) / 1000)) * 10) / 10;
+    }
+
+    return {
+      ok: true,
+      model: target,
+      content,
+      thinking,
+      wallMs,
+      ttftMs,
+      warmTtftMs,
+      loadMs,
+      promptEvalCount,
+      promptTokensPerSec,
+      evalCount,
+      tokensPerSec,
+      totalDurationMs
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function resolveLocalBlobPath(digest, extraModelDirs = []) {
+  const clean = String(digest || '').trim().toLowerCase();
+  if (!SHA256_DIGEST_RE.test(clean)) return null;
+  const hex = clean.slice('sha256:'.length);
+  const blobFileName = `sha256-${hex}`;
+  const roots = getCandidateOllamaModelRoots(extraModelDirs);
+
+  for (const root of roots) {
+    const blobsDir = path.resolve(root, 'blobs');
+    const candidate = path.resolve(blobsDir, blobFileName);
+    if (!candidate.startsWith(blobsDir + path.sep)) continue;
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function parseModelNameParts(modelName) {
+  const raw = String(modelName || '').trim();
+  const lastColon = raw.lastIndexOf(':');
+  const lastSlash = raw.lastIndexOf('/');
+  const hasTag = lastColon > lastSlash;
+  const namePart = hasTag ? raw.slice(0, lastColon) : raw;
+  const tag = hasTag ? raw.slice(lastColon + 1) : 'latest';
+  const segs = namePart.split('/').filter(Boolean);
+
+  if (segs.length === 1) {
+    return { registries: ['ollama.com', 'registry.ollama.ai'], namespace: 'library', repo: segs[0], tag };
+  }
+  if (segs.length === 2) {
+    return { registries: ['ollama.com', 'registry.ollama.ai'], namespace: segs[0], repo: segs[1], tag };
+  }
+  return {
+    registries: [segs[0]],
+    namespace: segs[1],
+    repo: segs.slice(2).join('/'),
+    tag
+  };
+}
+
+function isSafePathInside(rootDir, targetPath) {
+  const normRoot = path.resolve(rootDir);
+  const normTarget = path.resolve(targetPath);
+  if (process.platform === 'win32') {
+    return normTarget.toLowerCase().startsWith((normRoot + path.sep).toLowerCase());
+  }
+  return normTarget.startsWith(normRoot + path.sep);
+}
+
+export async function inspectLocalOllamaModelBlobs(ollamaUrl, modelName, extraModelDirs = []) {
+  const target = String(modelName || '').trim();
+  if (!target) throw new Error('Thiếu tên model cần kiểm tra blobs.');
+
+  const showData = await showOllamaModel(ollamaUrl, target);
+  const modelfile = String(showData.modelfile || '');
+
+  // 1. Extract candidate roots & direct blob paths from `FROM ...` lines (supports spaces in Windows paths!)
+  const fromRoots = [];
+  const fromBlobs = [];
+  const fromRe = /^FROM\s+(.+)$/gmi;
+  let match;
+  while ((match = fromRe.exec(modelfile)) !== null) {
+    let fromVal = match[1].trim();
+    if (
+      (fromVal.startsWith('"') && fromVal.endsWith('"')) ||
+      (fromVal.startsWith("'") && fromVal.endsWith("'"))
+    ) {
+      fromVal = fromVal.slice(1, -1).trim();
+    }
+    const blobMatch = fromVal.match(/^(.+?)[/\\]blobs[/\\]sha256-([a-f0-9]{64})$/i);
+    if (blobMatch) {
+      const derivedRoot = blobMatch[1].trim();
+      const digest = `sha256:${blobMatch[2].toLowerCase()}`;
+      if (derivedRoot) fromRoots.push(derivedRoot);
+      fromBlobs.push({ digest, filePath: fromVal });
+    }
+  }
+
+  const candidateRoots = getCandidateOllamaModelRoots([...fromRoots, ...(Array.isArray(extraModelDirs) ? extraModelDirs : [])]);
+  const blobMap = new Map(); // digest -> { digest, fileName, mediaType, size, filePath }
+  let discoveredRoot = fromRoots[0] ? path.resolve(fromRoots[0]) : '';
+
+  // 2. Inspect manifest files (manifests-v2 & manifests) to preserve projector/adapter & original GGUF file names
+  const parts = parseModelNameParts(target);
+  const manifestCandidates = [];
+  for (const root of candidateRoots) {
+    for (const reg of parts.registries) {
+      manifestCandidates.push({
+        root,
+        manifestPath: path.resolve(root, 'manifests-v2', reg, parts.namespace, parts.repo, parts.tag)
+      });
+      manifestCandidates.push({
+        root,
+        manifestPath: path.resolve(root, 'manifests', reg, parts.namespace, parts.repo, parts.tag)
+      });
+    }
+  }
+
+  for (const cand of manifestCandidates) {
+    if (!isSafePathInside(cand.root, cand.manifestPath)) continue;
+    try {
+      if (!fs.existsSync(cand.manifestPath) || !fs.statSync(cand.manifestPath).isFile()) continue;
+      const manifest = JSON.parse(fs.readFileSync(cand.manifestPath, 'utf8'));
+      const layers = Array.isArray(manifest?.layers) ? manifest.layers : [];
+      let foundInManifest = false;
+
+      for (const layer of layers) {
+        const mediaType = String(layer?.mediaType || '').toLowerCase();
+        const digest = String(layer?.digest || '').trim().toLowerCase();
+        if (!SHA256_DIGEST_RE.test(digest)) continue;
+
+        const fromHint = layer?.from ? path.basename(String(layer.from)) : '';
+        const isWeightLayer =
+          mediaType.includes('model') ||
+          mediaType.includes('projector') ||
+          mediaType.includes('adapter') ||
+          /\.(gguf|safetensors|bin)$/i.test(fromHint);
+        const isConfigMetaLayer =
+          mediaType.includes('template') ||
+          mediaType.includes('params') ||
+          mediaType.includes('system') ||
+          mediaType.includes('license') ||
+          mediaType.includes('messages');
+        if (!isWeightLayer || isConfigMetaLayer) continue;
+
+        const hex = digest.slice('sha256:'.length);
+        const expectedPath = path.resolve(cand.root, 'blobs', `sha256-${hex}`);
+        let blobPath = null;
+        if (isSafePathInside(path.resolve(cand.root, 'blobs'), expectedPath) && fs.existsSync(expectedPath)) {
+          blobPath = expectedPath;
+        } else {
+          blobPath = resolveLocalBlobPath(digest, candidateRoots);
+        }
+        if (!blobPath) continue;
+
+        const stat = fs.statSync(blobPath);
+        if (!stat.isFile()) continue;
+
+        let fileName = fromHint;
+        if (!fileName) {
+          if (mediaType.includes('projector')) fileName = 'mmproj.gguf';
+          else if (mediaType.includes('adapter')) fileName = 'adapter.gguf';
+          else fileName = 'model.gguf';
+        }
+
+        if (!blobMap.has(digest)) {
+          blobMap.set(digest, {
+            digest,
+            fileName,
+            mediaType: layer.mediaType || 'application/vnd.ollama.image.model',
+            size: stat.size,
+            filePath: blobPath
+          });
+          foundInManifest = true;
+        }
+      }
+
+      if (foundInManifest) {
+        discoveredRoot = cand.root;
+        break;
+      }
+    } catch {
+      // Try next candidate manifest path
+    }
+  }
+
+  // 3. Merge any direct FROM blob paths not already captured from manifest
+  for (const fb of fromBlobs) {
+    if (!SHA256_DIGEST_RE.test(fb.digest) || blobMap.has(fb.digest)) continue;
+    let blobPath = null;
+    try {
+      if (fb.filePath && fs.existsSync(fb.filePath) && fs.statSync(fb.filePath).isFile()) {
+        blobPath = path.resolve(fb.filePath);
+      }
+    } catch {}
+    if (!blobPath) {
+      blobPath = resolveLocalBlobPath(fb.digest, candidateRoots);
+    }
+    if (!blobPath) continue;
+
+    const stat = fs.statSync(blobPath);
+    const idx = blobMap.size;
+    blobMap.set(fb.digest, {
+      digest: fb.digest,
+      fileName: idx === 0 ? 'model.gguf' : `blob-${idx}.gguf`,
+      mediaType: idx === 0 ? 'application/vnd.ollama.image.model' : 'application/vnd.ollama.image.projector',
+      size: stat.size,
+      filePath: blobPath
+    });
+    if (!discoveredRoot) {
+      discoveredRoot = path.dirname(path.dirname(blobPath));
+    }
+  }
+
+  // Ensure unique fileNames for Ollama's `/api/create` `files` object
+  const usedNames = new Set();
+  const blobs = [];
+  for (const b of blobMap.values()) {
+    let fname = String(b.fileName || 'model.gguf').replace(/[\\/]/g, '_');
+    if (usedNames.has(fname)) {
+      const ext = path.extname(fname) || '.gguf';
+      const stem = path.basename(fname, ext);
+      let suffix = 2;
+      while (usedNames.has(`${stem}-${suffix}${ext}`)) suffix++;
+      fname = `${stem}-${suffix}${ext}`;
+    }
+    usedNames.add(fname);
+    blobs.push({ ...b, fileName: fname });
+  }
+
+  if (blobs.length === 0) {
+    throw new Error(`Không tìm thấy file blob (GGUF) cục bộ cho model "${target}". Hãy kiểm tra biến môi trường OLLAMA_MODELS.`);
+  }
+
+  const totalBytes = blobs.reduce((sum, b) => sum + (Number(b.size) || 0), 0);
+  return {
+    model: target,
+    blobs,
+    totalBytes,
+    template: typeof showData.template === 'string' ? showData.template : '',
+    system: typeof showData.system === 'string' ? showData.system : '',
+    parameters: parseOllamaParameters(showData.parameters),
+    rawParameters: typeof showData.parameters === 'string' ? showData.parameters : '',
+    license: typeof showData.license === 'string' ? showData.license : '',
+    details: showData.details || {},
+    capabilities: Array.isArray(showData.capabilities) ? showData.capabilities : [],
+    modelsRoot: discoveredRoot
+  };
 }
