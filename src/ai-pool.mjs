@@ -293,34 +293,49 @@ export function assessApiProviderRisk(prov, allProviders = [], rotation = {}) {
     try { hostKey = new URL(baseUrl).hostname.toLowerCase(); } catch { hostKey = 'custom'; }
   }
 
-  const sameVendorEnabled = allProviders.filter((p) => {
+  const sameVendorList = allProviders.filter((p) => {
     if (p.id === prov.id) return prov.enabled !== false;
     if (p.enabled === false) return false;
     if (provider === 'custom') {
       try { return new URL(p.baseUrl || '').hostname.toLowerCase() === hostKey; } catch { return false; }
     }
     return String(p.provider || '').toLowerCase() === provider;
-  }).length;
+  });
+  const sameVendorEnabled = sameVendorList.length;
+  const provNodeScope = String(prov.assignedNodeId || '').trim();
+  const sameNodeSameVendor = sameVendorList.filter(
+    (p) => String(p.assignedNodeId || '').trim() === provNodeScope
+  ).length;
+  const assignedNodeSet = new Set(sameVendorList.map((p) => String(p.assignedNodeId || '').trim()).filter(Boolean));
+  const isStrictFreeProvider = provider === 'gemini' || provider === 'groq';
+  const isTokenFriendlyProvider = [
+    'kimi', 'grok', 'deepseek', 'qwen', 'zhipu', 'cerebras', 'fireworks',
+    'together', 'mistral', 'perplexity', 'huggingface', 'openrouter',
+    'openai', 'anthropic', 'custom'
+  ].includes(provider);
 
-  const isFreeTierModel = /:free\b/i.test(model) || provider === 'groq' || provider === 'gemini';
-
-  // 1. Multiple accounts/keys of the same strict provider (high ban risk!)
+  // 1. Multi-token pool evaluation:
+  // Token/API providers (Kimi/Kiwi, Grok, DeepSeek, Qwen, OpenAI, Anthropic, etc.) & worker-isolated keys are SAFE!
+  // Only show a gentle medium advisory if 3+ strict free-tier keys (Gemini/Groq) share the exact same single node without isolation.
   if (sameVendorEnabled >= 2) {
-    if (provider === 'gemini') {
-      elevate('high');
-      reasons.push(`Đang có ${sameVendorEnabled} API Key Google Gemini hoạt động cùng lúc — Google quét và khóa tài khoản rất mạnh khi xoay vòng nhiều key Free Tier từ cùng 1 IP/máy để vượt hạn mức.`);
-    } else if (provider === 'groq') {
-      elevate('high');
-      reasons.push(`Đang có ${sameVendorEnabled} API Key Groq hoạt động cùng lúc — Groq cấm xoay vòng nhiều tài khoản miễn phí để lách rate-limit (dễ bị BAN toàn bộ).`);
-    } else if (provider === 'openrouter' && /:free\b/i.test(model)) {
-      elevate('high');
-      reasons.push(`Đang có ${sameVendorEnabled} key OpenRouter dùng model ":free" — xoay vòng nhiều tài khoản free trên OpenRouter dễ bị khóa tài khoản.`);
-    } else if (provider === 'anthropic' || provider === 'openai') {
-      elevate(strategy === 'priority-failover' ? 'medium' : 'high');
-      reasons.push(`Đang có ${sameVendorEnabled} key ${provider.toUpperCase()} cùng bật — xoay vòng nhiều tài khoản/key cùng hãng ở chế độ "${strategy}" có thể bị đánh dấu lách giới hạn (ToS).`);
+    if (isStrictFreeProvider) {
+      if (!provNodeScope && sameNodeSameVendor >= 3) {
+        elevate('medium');
+        reasons.push(`Đang có ${sameNodeSameVendor} key miễn phí ${provider.toUpperCase()} dùng chung trên cùng 1 node chưa tách Worker — nên gắn mỗi key cho 1 máy Worker riêng để tối ưu hạn mức.`);
+      } else if (provNodeScope) {
+        reasons.push(`🟢 Đang xoay vòng ${sameVendorEnabled} key ${provider.toUpperCase()} với cách ly theo từng máy Worker (${provNodeScope}) — giảm thiểu xung đột rate-limit.`);
+      } else {
+        reasons.push(`🟢 Đang chạy ${sameVendorEnabled} key ${provider.toUpperCase()} trong Pool xoay vòng (có thể gắn từng key cho máy Worker riêng nếu tăng số lượng).`);
+      }
+    } else if (isTokenFriendlyProvider) {
+      const scopeHint = provNodeScope
+        ? `gắn riêng cho máy "${provNodeScope}"`
+        : assignedNodeSet.size > 0
+        ? `phân tách cho ${assignedNodeSet.size} máy Worker`
+        : 'xoay vòng đa-token tự động trên Pool';
+      reasons.push(`🟢 Pool đa-token ${provider.toUpperCase()} (${sameVendorEnabled} token) — ${scopeHint}, an toàn & tự động chuyển token khi hết hạn mức.`);
     } else {
-      elevate('medium');
-      reasons.push(`Đang có ${sameVendorEnabled} key cùng nhà cung cấp (${hostKey}) — xoay vòng liên tục có thể chạm chính sách chống lạm dụng.`);
+      reasons.push(`🟢 Đang xoay vòng ${sameVendorEnabled} token cùng nhà cung cấp (${hostKey}) trong Pool.`);
     }
   }
 
@@ -333,17 +348,9 @@ export function assessApiProviderRisk(prov, allProviders = [], rotation = {}) {
     }
   }
 
-  // 3. Mesh sharing advisory for strict/free-tier vendors
-  if (prov.shareWithMesh !== false && ['anthropic', 'openai', 'gemini', 'groq'].includes(provider)) {
-    if (isFreeTierModel && level === 'low') {
-      elevate('medium');
-      reasons.push(`Chia sẻ key ${provider.toUpperCase()} (hạn mức chặt) cho nhiều máy trong mạng cùng gọi dễ chạm 429 Rate Limit liên tục.`);
-    }
-  }
-
-  // 4. Positive safe note if rotating across DIFFERENT providers
+  // 3. Positive safe note if single provider key
   if (reasons.length === 0) {
-    reasons.push(`1 API riêng cho nhà cung cấp ${provider.toUpperCase()} — xoay vòng chéo giữa các hãng khác nhau (vd: OpenAI ↔ DeepSeek ↔ OpenRouter ↔ Groq) là hợp lệ & an toàn.`);
+    reasons.push(`🟢 API ${provider.toUpperCase()} hoạt động ổn định — hỗ trợ thêm nhiều token cùng hãng (vd: Kimi/Kiwi #1, #2, Grok #1, #2) hoặc gắn riêng cho từng máy Worker.`);
   }
 
   const meta = {
