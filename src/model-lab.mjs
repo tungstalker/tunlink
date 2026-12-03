@@ -1374,10 +1374,12 @@ export class ModelLabManager {
     if (typeof patch.allowCrossNode === 'boolean') {
       this.state.rotation.allowCrossNode = patch.allowCrossNode;
     }
-    if (patch.taskOverrides && typeof patch.taskOverrides === 'object') {
-      for (const cat of TASK_CATEGORIES) {
-        if (typeof patch.taskOverrides[cat] === 'string') {
-          this.state.rotation.taskOverrides[cat] = patch.taskOverrides[cat].trim();
+    const rawOverrides = patch.taskOverrides || patch.pins || patch.overrides;
+    if (rawOverrides && typeof rawOverrides === 'object') {
+      for (const [k, v] of Object.entries(rawOverrides)) {
+        const cat = normalizeTaskCat(k);
+        if (cat) {
+          this.state.rotation.taskOverrides[cat] = parsePinString(v);
         }
       }
     }
@@ -1386,11 +1388,17 @@ export class ModelLabManager {
   }
 
   recordRotation(entry = {}) {
+    const cat = normalizeTaskCat(entry.category || entry.taskType) || 'fast_chat';
     const rec = {
       id: `rot-${crypto.randomBytes(4).toString('hex')}`,
-      category: String(entry.category || 'fast_chat'),
-      nodeId: String(entry.nodeId || ''),
-      nodeName: String(entry.nodeName || ''),
+      category: cat,
+      taskType: toUiTaskType(cat),
+      nodeId: String(entry.nodeId || entry.toNodeId || ''),
+      nodeName: String(entry.nodeName || entry.toNodeName || ''),
+      toNodeId: String(entry.toNodeId || entry.nodeId || ''),
+      toNodeName: String(entry.toNodeName || entry.nodeName || ''),
+      fromNodeId: String(entry.fromNodeId || ''),
+      fromNodeName: String(entry.fromNodeName || ''),
       fromModel: String(entry.fromModel || ''),
       toModel: String(entry.toModel || entry.model || ''),
       mode: String(entry.mode || this.state.rotation.mode || 'auto_smart'),
@@ -1538,8 +1546,10 @@ export class ModelLabManager {
 
     for (const m of lockedModels) {
       m.quotaStatus = 'locked_keep';
-      m.aiDecision = 'locked';
+      m.inTopQuota = true;
+      m.aiDecision = 'protected';
       m.aiReason = 'Đã khóa bởi người dùng — AI không được xóa';
+      m.aiDecisionReason = m.aiReason;
     }
 
     const remainingSlots = Math.max(0, maxModels - lockedModels.length);
@@ -1551,12 +1561,16 @@ export class ModelLabManager {
         : `ước lượng ${m.rankingScore}đ — chưa benchmark`;
       if (idx < remainingSlots) {
         m.quotaStatus = 'top_keep';
+        m.inTopQuota = true;
         m.aiDecision = 'keep';
         m.aiReason = `Top #${rank} hiệu quả trên máy này (${scoreText})`;
+        m.aiDecisionReason = m.aiReason;
       } else {
         m.quotaStatus = 'evict_candidate';
+        m.inTopQuota = false;
         m.aiDecision = 'evict';
         m.aiReason = `Ngoài Top ${maxModels} hiệu quả (${scoreText}) — AI đề xuất xóa để tối ưu dung lượng`;
+        m.aiDecisionReason = m.aiReason;
       }
     });
 
