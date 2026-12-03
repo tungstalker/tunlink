@@ -1493,21 +1493,32 @@ export class SwarmOrchestrator {
       job.status = 'done';
       job.finalSummary = answer;
       job.finishedAt = new Date().toISOString();
+      this._setWorkflowStage(job, 'plan', 'done');
+      this._setWorkflowStage(job, 'execute', 'skipped');
+      this._setWorkflowStage(job, 'sync', 'skipped');
+      this._setWorkflowStage(job, 'verify', 'skipped');
+      this._setWorkflowStage(job, 'done', 'done');
       this.saveJobs();
       this.updateChatByJobId(job.id, { text: answer, meta: { status: 'done' } });
       try { this.onJobFinished?.(job); } catch {}
       return;
     }
 
-    // Normalize & validate planned subtasks against live roster (preserving ALL autonomous engines!)
+    // Normalize & validate planned subtasks against live roster + hardware-aware allocator
     const androidNodes = roster.filter((r) => r.deviceType === 'mobile' || r.platform === 'android');
     const desktopNodes = roster.filter((r) => r.deviceType !== 'mobile' && r.platform !== 'android');
     const selfNode = desktopNodes.find((r) => r.isSelf) || desktopNodes[0] || roster[0];
+    const hwNodeList = Array.isArray(rawNodes) && rawNodes.length > 0 ? rawNodes : roster;
+    const hwNodeById = new Map(hwNodeList.map((n) => [n.nodeId, n]));
+    const activeLoadByNode = {};
+    const hwPolicy = wf.hardwarePolicy || {};
 
     job.planSummary = plan.planSummary || `Đã chia thành ${plan.subtasks.length} công việc con.`;
-    job.subtasks = plan.subtasks.slice(0, 8).map((s, idx) => {
+    job.subtasks = plan.subtasks.slice(0, 10).map((s, idx) => {
       let eng = String(s.engine || job.recommendedWorkerEngine || 'local-ai').trim();
       let targetNode = roster.find((r) => r.nodeId === s.targetNodeId) || selfNode || roster[0];
+      let hwScore = null;
+      let hwReason = '';
 
       if (eng === 'android-agent') {
         if (targetNode.deviceType !== 'mobile' && targetNode.platform !== 'android' && androidNodes.length > 0) {
@@ -1522,6 +1533,22 @@ export class SwarmOrchestrator {
           targetNode = selfNode || targetNode;
         }
       } else if (eng === 'local-ai') {
+        if (hwPolicy.mode !== 'manual' && desktopNodes.length > 0) {
+          const candidates = desktopNodes
+            .filter((d) => d.ollamaAvailable)
+            .map((d) => {
+              const mergedNode = { ...(hwNodeById.get(d.nodeId) || {}), ...d };
+              const sc = scoreNodeForSubtask(mergedNode, { ...s, engine: 'local-ai' }, hwPolicy, activeLoadByNode);
+              return { rosterNode: d, ...sc };
+            })
+            .sort((a, b) => b.score - a.score);
+          if (candidates.length > 0) {
+            const picked = candidates[0];
+            targetNode = picked.rosterNode;
+            hwScore = picked.score;
+            hwReason = picked.reason;
+          }
+        }
         if (!targetNode.ollamaAvailable) {
           const fallbackLocal = desktopNodes.find((r) => r.ollamaAvailable);
           if (fallbackLocal) targetNode = fallbackLocal;
@@ -1533,6 +1560,10 @@ export class SwarmOrchestrator {
         else eng = targetNode.ollamaAvailable ? 'local-ai' : (targetNode.engines.includes('external-api') ? 'external-api' : (targetNode.clis[0] || 'shell'));
       }
 
+      if (targetNode?.nodeId) {
+        activeLoadByNode[targetNode.nodeId] = (activeLoadByNode[targetNode.nodeId] || 0) + 1;
+      }
+
       const mod = eng === 'local-ai'
         ? (s.model && targetNode.models.includes(s.model) ? s.model : targetNode.activeModel || targetNode.models[0] || '')
         : (s.model || eng);
@@ -1540,10 +1571,15 @@ export class SwarmOrchestrator {
       return {
         id: s.id || `sub-${idx + 1}`,
         title: s.title || `Việc con #${idx + 1}`,
+        role: String(s.role || 'coder').trim(),
+        deps: Array.isArray(s.deps) ? s.deps.map((d) => String(d)) : [],
         targetNodeId: targetNode.nodeId,
         targetNodeName: targetNode.nodeName,
         engine: eng,
         model: mod,
+        hardwareScore: hwScore,
+        hardwareReason: hwReason,
+        waveIndex: 1,
         actions: Array.isArray(s.actions) ? s.actions : null,
         readFiles: Array.isArray(s.readFiles) ? s.readFiles : [],
         targetFiles: Array.isArray(s.targetFiles) ? s.targetFiles : [],
@@ -1553,139 +1589,281 @@ export class SwarmOrchestrator {
         patchesCount: 0,
         modifiedFiles: [],
         durationMs: 0,
+        retriedFrom: null,
         error: null
       };
     });
 
+    // Build DAG execution waves (zero-conflict file locks + GPU concurrency cap)
+    const waves = buildExecutionWaves(job.subtasks, {
+      fileLocking: wf.fileLocking !== false,
+      maxParallelTotal: hwPolicy.maxParallelTotal || 4,
+      maxParallelPerGpuNode: hwPolicy.maxParallelPerGpuNode || 1
+    });
+    const subById = new Map(job.subtasks.map((s) => [s.id, s]));
+    const allLockedFiles = new Set();
+    if (job.workflow) {
+      job.workflow.waves = waves.map((w) => {
+        for (const subItem of w.subtasks) {
+          const liveSub = subById.get(subItem.id);
+          if (liveSub) liveSub.waveIndex = w.waveIndex;
+        }
+        for (const f of w.fileLocks || []) allLockedFiles.add(f);
+        return {
+          waveIndex: w.waveIndex,
+          subtaskIds: w.subtaskIds,
+          fileLocks: w.fileLocks || []
+        };
+      });
+      job.workflow.fileLocks = Array.from(allLockedFiles);
+    }
+
+    this._setWorkflowStage(job, 'plan', 'done', `${waves.length} wave`);
+    this._setWorkflowStage(job, 'execute', 'running', `Wave 1/${waves.length}`);
     job.status = 'running';
     this.saveJobs();
     this.postBusMessage({
       from: `${job.leadAi.nodeName} (${job.leadAi.model})`,
       to: 'all',
       channel: job.id,
-      content: `Kế hoạch: ${job.planSummary} (${job.subtasks.length} việc con)`
+      content: `Kế hoạch (${wf.presetName}): ${job.planSummary} (${job.subtasks.length} việc con / ${waves.length} Wave)`
     });
     this.updateChatByJobId(job.id, {
-      text: `📋 **Kế hoạch điều phối:** ${job.planSummary}\n⏳ Đang giao **${job.subtasks.length} công việc con** chạy song song trên các máy...`,
+      text: `📋 **Kế hoạch điều phối (${wf.presetName}):** ${job.planSummary}\n🔀 Chia thành **${waves.length} Wave** (${job.subtasks.length} việc con) tối ưu theo phần cứng...`,
       meta: { status: 'running' }
     });
 
-    // 3. Execute all subtasks in parallel across assigned machines!
+    // 3. Execute DAG waves sequentially; subtasks inside each wave run in parallel!
     const allPatches = [];
-    await Promise.all(
-      job.subtasks.map(async (sub) => {
-        sub.status = 'running';
-        this.saveJobs();
-        let workerFlow = null;
-        try {
-          const contextPaths = Array.from(new Set([...(sub.readFiles || []), ...(sub.targetFiles || [])]));
-          let filesContext = [];
-          if (job.hostNodeId && job.projectId && contextPaths.length > 0) {
-            const readFlow = this.matrix?.beginFlow({
-              fromNodeId: sub.targetNodeId,
-              fromNodeName: sub.targetNodeName,
-              toNodeId: job.hostNodeId,
-              toNodeName: job.projectName || 'Host',
-              actionType: 'fetch-data',
-              actionLabel: `Lấy ${contextPaths.length} file ngữ cảnh`,
-              engine: sub.engine,
-              model: sub.model || sub.engine,
-              detail: contextPaths.slice(0, 3).join(', ')
-            });
-            filesContext = await this.hostReadFiles(job.hostNodeId, job.projectId, contextPaths);
-            this.matrix?.endFlow(readFlow, { status: 'done', detail: `Đã nhận ${filesContext.length} file` });
+    const maxRetries = Math.max(0, Math.min(3, Number(wf.maxRetries ?? 1) || 0));
+
+    for (const wave of waves) {
+      if (this.cancelledJobs.has(job.id) || job.workflow?.cancelled) {
+        for (const sub of job.subtasks) {
+          if (sub.status === 'pending') {
+            sub.status = 'cancelled';
+            sub.error = 'Đã dừng theo yêu cầu người dùng';
           }
-
-          workerFlow = this.matrix?.beginFlow({
-            fromNodeId: job.leadAi.nodeId,
-            fromNodeName: job.leadAi.nodeName,
-            toNodeId: sub.targetNodeId,
-            toNodeName: sub.targetNodeName,
-            actionType: sub.engine === 'external-api' ? 'api-call' : (sub.engine === 'auto-rotate' ? 'cli-rotate' : 'ai-work'),
-            actionLabel: `Đang xử lý: ${sub.title}`,
-            engine: sub.engine,
-            model: sub.model || sub.engine,
-            detail: sub.instruction.slice(0, 100)
-          });
-
-          const workerRes = await this.dispatchWorkerSubtask({
-            targetNodeId: sub.targetNodeId,
-            engine: sub.engine,
-            model: sub.model,
-            instruction: sub.instruction,
-            projectTree,
-            filesContext,
-            targetFiles: sub.targetFiles,
-            actions: sub.actions || null,
-            leadAi: job.leadAi
-          });
-
-          sub.output = workerRes.output || '(Hoàn tất)';
-          sub.durationMs = workerRes.durationMs || 0;
-          sub.status = workerRes.ok === false ? 'error' : 'done';
-          this.matrix?.endFlow(workerFlow, {
-            status: sub.status === 'error' ? 'error' : 'done',
-            model: workerRes.model || sub.model || sub.engine,
-            detail: sub.patchesCount ? `Tạo ${sub.patchesCount} patch` : sub.title
-          });
-
-          if (Array.isArray(workerRes.patches) && workerRes.patches.length > 0) {
-            sub.patchesCount = workerRes.patches.length;
-            sub.modifiedFiles = workerRes.patches.map((p) => p.path);
-            for (const p of workerRes.patches) allPatches.push(p);
-          }
-
-          this.postBusMessage({
-            from: `${sub.targetNodeName} (${sub.model || sub.engine})`,
-            to: job.leadAi.nodeName,
-            channel: job.id,
-            content: `[${sub.title}] ${sub.output.slice(0, 600)}`,
-            metadata: { modifiedFiles: sub.modifiedFiles }
-          });
-
-          try {
-            this.worklog?.addReport({
-              nodeId: sub.targetNodeId,
-              nodeName: sub.targetNodeName,
-              agent: sub.model || sub.engine,
-              engine: sub.engine,
-              model: sub.model || '',
-              title: sub.title,
-              report: sub.output || '(Hoàn tất)',
-              status: sub.status === 'error' ? 'error' : 'done',
-              projectName: job.projectName || '',
-              durationMs: sub.durationMs || 0,
-              modifiedFiles: sub.modifiedFiles || [],
-              source: 'swarm-worker'
-            });
-          } catch {}
-        } catch (err) {
-          sub.status = 'error';
-          sub.error = err.message;
-          sub.output = `Lỗi: ${err.message}`;
-          if (workerFlow) this.matrix?.endFlow(workerFlow, { status: 'error', detail: err.message });
-          try {
-            this.worklog?.addReport({
-              nodeId: sub.targetNodeId,
-              nodeName: sub.targetNodeName,
-              agent: sub.model || sub.engine,
-              engine: sub.engine,
-              model: sub.model || '',
-              title: sub.title,
-              report: `Lỗi khi thực thi: ${err.message}`,
-              status: 'error',
-              projectName: job.projectName || '',
-              source: 'swarm-worker'
-            });
-          } catch {}
         }
+        job.status = 'cancelled';
+        this._setWorkflowStage(job, 'execute', 'cancelled');
+        this._setWorkflowStage(job, 'done', 'cancelled');
+        job.finishedAt = new Date().toISOString();
         this.saveJobs();
-      })
-    );
+        return;
+      }
+
+      this._setWorkflowStage(job, 'execute', 'running', `Wave ${wave.waveIndex}/${waves.length}`);
+      this.saveJobs();
+
+      await Promise.all(
+        wave.subtaskIds.map(async (subId) => {
+          const sub = subById.get(subId);
+          if (!sub || this.cancelledJobs.has(job.id)) return;
+          sub.status = 'running';
+          this.saveJobs();
+
+          // Inject handoff context from completed upstream dependencies
+          let effectiveInstruction = sub.instruction;
+          if (Array.isArray(sub.deps) && sub.deps.length > 0) {
+            const handoffLines = [];
+            for (const depId of sub.deps) {
+              const depSub = subById.get(depId);
+              if (depSub && depSub.status === 'done') {
+                const depFiles = (depSub.modifiedFiles || []).length > 0 ? ` [Files: ${depSub.modifiedFiles.join(', ')}]` : '';
+                handoffLines.push(`- [${depSub.id}: ${depSub.title}]${depFiles}: ${String(depSub.output || '').slice(0, 600)}`);
+              }
+            }
+            if (handoffLines.length > 0) {
+              effectiveInstruction = `${sub.instruction}\n\nNgữ cảnh bàn giao từ các bước trước:\n${handoffLines.join('\n')}`;
+            }
+          }
+
+          let attempt = 0;
+          const triedNodeIds = new Set();
+          while (attempt <= maxRetries) {
+            triedNodeIds.add(sub.targetNodeId);
+            let workerFlow = null;
+            try {
+              const contextPaths = Array.from(new Set([...(sub.readFiles || []), ...(sub.targetFiles || [])]));
+              let filesContext = [];
+              if (job.hostNodeId && job.projectId && contextPaths.length > 0) {
+                const readFlow = this.matrix?.beginFlow({
+                  fromNodeId: sub.targetNodeId,
+                  fromNodeName: sub.targetNodeName,
+                  toNodeId: job.hostNodeId,
+                  toNodeName: job.projectName || 'Host',
+                  actionType: 'fetch-data',
+                  actionLabel: `Lấy ${contextPaths.length} file ngữ cảnh`,
+                  engine: sub.engine,
+                  model: sub.model || sub.engine,
+                  detail: contextPaths.slice(0, 3).join(', ')
+                });
+                filesContext = await this.hostReadFiles(job.hostNodeId, job.projectId, contextPaths);
+                this.matrix?.endFlow(readFlow, { status: 'done', detail: `Đã nhận ${filesContext.length} file` });
+              }
+
+              workerFlow = this.matrix?.beginFlow({
+                fromNodeId: job.leadAi.nodeId,
+                fromNodeName: job.leadAi.nodeName,
+                toNodeId: sub.targetNodeId,
+                toNodeName: sub.targetNodeName,
+                actionType: sub.engine === 'external-api' ? 'api-call' : (sub.engine === 'auto-rotate' ? 'cli-rotate' : 'ai-work'),
+                actionLabel: `Wave ${wave.waveIndex}: ${sub.title}`,
+                engine: sub.engine,
+                model: sub.model || sub.engine,
+                detail: sub.instruction.slice(0, 100)
+              });
+
+              const workerRes = await this.dispatchWorkerSubtask({
+                targetNodeId: sub.targetNodeId,
+                engine: sub.engine,
+                model: sub.model,
+                instruction: effectiveInstruction,
+                projectTree,
+                filesContext,
+                targetFiles: sub.targetFiles,
+                actions: sub.actions || null,
+                leadAi: job.leadAi
+              });
+
+              sub.output = workerRes.output || '(Hoàn tất)';
+              sub.durationMs = workerRes.durationMs || 0;
+              sub.status = workerRes.ok === false ? 'error' : 'done';
+              if (Array.isArray(workerRes.patches) && workerRes.patches.length > 0) {
+                sub.patchesCount = workerRes.patches.length;
+                sub.modifiedFiles = workerRes.patches.map((p) => p.path);
+                for (const p of workerRes.patches) allPatches.push(p);
+              }
+              this.matrix?.endFlow(workerFlow, {
+                status: sub.status === 'error' ? 'error' : 'done',
+                model: workerRes.model || sub.model || sub.engine,
+                detail: sub.patchesCount ? `Tạo ${sub.patchesCount} patch` : sub.title
+              });
+
+              this.postBusMessage({
+                from: `${sub.targetNodeName} (${sub.model || sub.engine})`,
+                to: job.leadAi.nodeName,
+                channel: job.id,
+                content: `[Wave ${wave.waveIndex} • ${sub.title}] ${sub.output.slice(0, 600)}`,
+                metadata: { modifiedFiles: sub.modifiedFiles }
+              });
+
+              try {
+                this.worklog?.addReport({
+                  nodeId: sub.targetNodeId,
+                  nodeName: sub.targetNodeName,
+                  agent: sub.model || sub.engine,
+                  engine: sub.engine,
+                  model: sub.model || '',
+                  title: sub.title,
+                  report: sub.output || '(Hoàn tất)',
+                  status: sub.status === 'error' ? 'error' : 'done',
+                  projectName: job.projectName || '',
+                  durationMs: sub.durationMs || 0,
+                  modifiedFiles: sub.modifiedFiles || [],
+                  source: 'swarm-worker'
+                });
+              } catch {}
+              break;
+            } catch (err) {
+              if (workerFlow) this.matrix?.endFlow(workerFlow, { status: 'error', detail: err.message });
+              const canRetry = attempt < maxRetries && sub.engine !== 'android-agent' && sub.engine !== 'computer-control';
+              if (canRetry) {
+                const fallbackCands = desktopNodes
+                  .filter((d) => !triedNodeIds.has(d.nodeId) && (sub.engine !== 'local-ai' || d.ollamaAvailable))
+                  .map((d) => {
+                    const merged = { ...(hwNodeById.get(d.nodeId) || {}), ...d };
+                    return { rosterNode: d, ...scoreNodeForSubtask(merged, sub, hwPolicy, activeLoadByNode) };
+                  })
+                  .sort((a, b) => b.score - a.score);
+                const nextNode = fallbackCands[0]?.rosterNode || (selfNode && !triedNodeIds.has(selfNode.nodeId) ? selfNode : null);
+                if (nextNode) {
+                  sub.retriedFrom = sub.retriedFrom || sub.targetNodeName;
+                  sub.targetNodeId = nextNode.nodeId;
+                  sub.targetNodeName = nextNode.nodeName;
+                  if (sub.engine === 'local-ai') {
+                    sub.model = nextNode.activeModel || nextNode.models[0] || sub.model;
+                  }
+                  if (job.workflow) job.workflow.retriesCount = (job.workflow.retriesCount || 0) + 1;
+                  attempt++;
+                  this.postBusMessage({
+                    from: 'orchestrator',
+                    channel: job.id,
+                    content: `🔄 Thử lại "${sub.title}" sang máy ${nextNode.nodeName} (lỗi máy cũ: ${err.message})`
+                  });
+                  this.saveJobs();
+                  continue;
+                }
+              }
+
+              sub.status = 'error';
+              sub.error = err.message;
+              sub.output = `Lỗi: ${err.message}`;
+              try {
+                this.worklog?.addReport({
+                  nodeId: sub.targetNodeId,
+                  nodeName: sub.targetNodeName,
+                  agent: sub.model || sub.engine,
+                  engine: sub.engine,
+                  model: sub.model || '',
+                  title: sub.title,
+                  report: `Lỗi khi thực thi: ${err.message}`,
+                  status: 'error',
+                  projectName: job.projectName || '',
+                  source: 'swarm-worker'
+                });
+              } catch {}
+              break;
+            }
+          }
+          this.saveJobs();
+        })
+      );
+    }
+
+    this._setWorkflowStage(job, 'execute', job.subtasks.some((s) => s.status === 'done') ? 'done' : 'error');
+
+    // 3B. Optional Review Stage before Sync
+    if (wf.autoReviewStage && allPatches.length > 0 && !this.cancelledJobs.has(job.id)) {
+      job.status = 'reviewing';
+      this._setWorkflowStage(job, 'review', 'running');
+      this.saveJobs();
+      try {
+        const patchSummary = allPatches
+          .slice(0, 8)
+          .map((p) => `--- ${p.path} ---\n${String(p.content || '').slice(0, 2200)}`)
+          .join('\n\n');
+        const reviewResp = await this.callNodeAi({
+          targetNodeId: job.leadAi.nodeId,
+          engine: job.leadAi.engine,
+          model: job.leadAi.model,
+          messages: [
+            {
+              role: 'system',
+              content: 'Bạn là Reviewer kỹ thuật. Kiểm tra nhanh các thay đổi code dưới đây xem có bug nghiêm trọng, thiếu import hay lộ secret nào không. Trả lời ngắn gọn bằng tiếng Việt (tối đa 5 gạch đầu dòng).'
+            },
+            {
+              role: 'user',
+              content: `Yêu cầu gốc: ${job.instruction}\n\nCác file vừa tạo/sửa:\n${patchSummary}`
+            }
+          ]
+        });
+        job.reviewSummary = String(reviewResp.reply || '').trim().slice(0, 1500);
+        this._setWorkflowStage(job, 'review', 'done');
+      } catch (err) {
+        job.reviewSummary = `Không chạy được bước Review: ${err.message}`;
+        this._setWorkflowStage(job, 'review', 'error', err.message);
+      }
+      this.saveJobs();
+    } else if (wf.autoReviewStage) {
+      this._setWorkflowStage(job, 'review', 'skipped');
+    }
 
     // 4. Sync all produced code/files straight back to the Host Project!
     if (job.hostNodeId && job.projectId && allPatches.length > 0) {
       job.status = 'syncing';
+      this._setWorkflowStage(job, 'sync', 'running', `${allPatches.length} file`);
       this.saveJobs();
       const syncFlow = this.matrix?.beginFlow({
         fromNodeId: job.leadAi.nodeId,
@@ -1702,26 +1880,38 @@ export class SwarmOrchestrator {
       job.appliedFiles = applyRes.applied || [];
       job.git = applyRes.git || null;
       this.matrix?.endFlow(syncFlow, { status: 'done', detail: `Đã ghi ${job.appliedFiles.length} file` });
+      this._setWorkflowStage(job, 'sync', 'done', `${job.appliedFiles.length} file`);
+    } else {
+      this._setWorkflowStage(job, 'sync', 'skipped');
     }
 
     // 5. Optional Verification Command on Host Machine
-    if (job.hostNodeId && job.projectId && (plan.verifyCommand || allPatches.length > 0)) {
+    const effectiveVerifyCmd = String(plan.verifyCommand || wf.verifyCommand || '').trim();
+    if (wf.autoVerify !== false && job.hostNodeId && job.projectId && (effectiveVerifyCmd || allPatches.length > 0)) {
       job.status = 'verifying';
+      this._setWorkflowStage(job, 'verify', 'running');
       this.saveJobs();
-      const vRes = await this.hostVerify(job.hostNodeId, job.projectId, plan.verifyCommand || '');
+      const vRes = await this.hostVerify(job.hostNodeId, job.projectId, effectiveVerifyCmd);
       if (vRes.verifyResult) {
         job.verifyOutput = [vRes.verifyResult.stdout, vRes.verifyResult.stderr].filter(Boolean).join('\n').slice(0, 2000);
       }
       if (vRes.git) job.git = vRes.git;
+      this._setWorkflowStage(job, 'verify', 'done');
+    } else if (wf.autoVerify !== false) {
+      this._setWorkflowStage(job, 'verify', 'skipped');
     }
 
     // 6. Final Summary
-    const lines = [`✅ **Hoàn thành điều phối:** ${job.planSummary}`, ''];
+    const lines = [`✅ **Hoàn thành điều phối (${wf.presetName} • ${waves.length} Wave):** ${job.planSummary}`, ''];
     for (const sub of job.subtasks) {
       const icon = sub.status === 'done' ? '✅' : '❌';
       const filesTag = sub.modifiedFiles.length > 0 ? ` — Đã cập nhật: \`${sub.modifiedFiles.join(', ')}\`` : '';
-      lines.push(`${icon} **${sub.title}** (*${sub.targetNodeName} • ${sub.model || sub.engine}*)${filesTag}`);
+      const retryTag = sub.retriedFrom ? ` *(đã tự chuyển từ ${sub.retriedFrom})*` : '';
+      lines.push(`${icon} **[W${sub.waveIndex || 1}] ${sub.title}** (*${sub.targetNodeName} • ${sub.model || sub.engine}*)${retryTag}${filesTag}`);
       if (sub.output) lines.push(`> ${sub.output.slice(0, 450).replace(/\n/g, '\n> ')}`);
+    }
+    if (job.reviewSummary) {
+      lines.push('', `🛡️ **Kết quả Review:**\n> ${job.reviewSummary.slice(0, 700).replace(/\n/g, '\n> ')}`);
     }
     if (job.appliedFiles.length > 0) {
       lines.push('', `📦 **Đã đồng bộ ${job.appliedFiles.length} file về dự án host (${job.projectName}):** \`${job.appliedFiles.join(', ')}\``);
@@ -1733,6 +1923,7 @@ export class SwarmOrchestrator {
     job.status = job.subtasks.every((s) => s.status === 'error') ? 'error' : 'done';
     job.finalSummary = lines.join('\n');
     job.finishedAt = new Date().toISOString();
+    this._setWorkflowStage(job, 'done', job.status === 'error' ? 'error' : 'done');
     this.saveJobs();
     this.updateChatByJobId(job.id, {
       text: job.finalSummary,
