@@ -1,4 +1,4 @@
-# TunLink v5.5.10 — Cổng Website Đa Máy (`/1` `/2` `/3`) & AI Swarm + Mobile Web App
+# TunLink v5.5.11 — Cổng Website Đa Máy (`/1` `/2` `/3`) & AI Swarm + Mobile Web App
 
 **TunLink** là công cụ mã nguồn mở (thuần **Node.js**, **0 thư viện phụ thuộc ngoài**, không cần tài khoản đám mây bên thứ 3) giúp biến mạng lưới máy tính **Windows, Ubuntu/Linux & macOS** thành **một Website cá nhân duy nhất** (vd `https://tunlink.yourdomain.com`) truy cập mượt mà trên cả máy tính lẫn điện thoại!
 
@@ -14,7 +14,8 @@ Ai thích cứ clone về dùng hoặc chỉnh sửa thoải mái theo giấy ph
   - **Quản lý & Xóa thiết bị từ xa**: xem danh sách mọi điện thoại/trình duyệt đang được phép vào, đổi tên thiết bị và bấm **🗑️ Xóa quyền** để thu hồi truy cập ngay lập tức (hoặc đăng xuất tất cả thiết bị khác).
   - **Đổi mật khẩu an toàn**: yêu cầu nhập đúng mật khẩu hiện tại trước khi đặt mật khẩu mới.
 - **🔗 Đường dẫn nhanh cố định từng máy (`/1`, `/2`, `/3`...) + Cổng Reverse Proxy**:
-  - Mỗi máy liên kết tự động có đường dẫn cố định `https://domain/1`, `/2`, `/3`... (tùy chỉnh số thứ tự được).
+  - Mỗi máy liên kết tự động có đường dẫn cố định `https://domain/1`, `/2`, `/3`... (tùy chỉnh số thứ tự được và tự đồng bộ thứ tự slot từ Hub sang các máy phụ).
+  - **Tự điều hướng máy phụ vào đúng slot (`/2`, `/3`...) & tách cài đặt từng máy**: khi máy phụ (như Ubuntu) truy cập trang chủ `/`, TunLink tự nhận diện đúng ID máy (qua LAN/Tailscale IP, localhost probe `127.0.0.1` trên domain Cloudflare, hoặc nhận diện máy phụ) để điều hướng thẳng về `/2` hoặc `/3` và định tuyến mọi thao tác cài đặt (`config`, tên máy, cập nhật, dự án, Remote, Storage, Watchdog, RustDesk/Tailscale) sang đúng máy đang chọn — tránh chỉnh nhầm cài đặt Máy `/1`!
   - Mở `/2` trên điện thoại sẽ vào thẳng bảng điều khiển Máy #2 (Remote màn hình, File, Terminal, Model AI); đồng thời máy TunLink khác ở ngoài Internet có thể kết nối/ghép đôi trực tiếp với Máy #2 qua chính địa chỉ `domain/2`!
 
 - **Tự động phát hiện trong LAN (Zero-Config Discovery)**: Chỉ cần bật TunLink lên trên các máy trong cùng mạng LAN là tự thấy nhau trong ~3 giây (qua UDP `48787`), không cần copy file cấu hình thủ công. Hỗ trợ thêm IP thủ công cho Tailscale / khác mạng con.
