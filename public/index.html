@@ -20,7 +20,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.2.14</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.2.15</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
       </div>
@@ -89,7 +89,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.2.14</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.2.15</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -181,145 +181,173 @@
         <!-- Center Primary Column: Unified Tabbed Cockpit -->
         <div class="col-main" id="col-main">
 
-          <!-- TAB 1: System Control, Remote Desktop & WoL -->
+          <!-- TAB 1: Homepage Machine Tiles Overview + Click-to-Control & Remote -->
           <div id="tab-control" class="tab-pane active">
-            <section id="control-card" class="card">
+            <!-- VIEW A: Clean Machine Overview Tiles (Default Homepage View) -->
+            <section id="home-machines-overview" class="card home-overview-card">
               <div class="card-head">
-                <h2>🎮 Điều khiển & Remote Máy tính</h2>
+                <div>
+                  <h2>🖥️ Tổng quan các máy trong cụm</h2>
+                  <span class="muted small-text">Xem nhanh CPU, RAM, VGA, Ổ cứng trống &amp; nhiệt độ — bấm vào ô máy bất kỳ để Điều khiển &amp; Remote</span>
+                </div>
                 <div class="btn-group">
-                  <button type="button" id="btn-open-remote" class="btn btn-primary btn-xs">🖥️ Remote Web</button>
-                  <button type="button" id="btn-open-rdp" class="btn btn-accent btn-xs">⚡ RDP 60fps</button>
-                  <button type="button" id="btn-open-rustdesk" class="btn btn-secondary btn-xs">🦀 RustDesk</button>
-                  <button type="button" id="btn-refresh-telemetry" class="btn btn-ghost btn-xs">🔄 Thông số</button>
+                  <span id="home-machines-summary" class="pill pill-ok">Đang tải...</span>
+                  <button type="button" id="btn-home-refresh" class="btn btn-ghost btn-xs">🔄 Làm mới</button>
                 </div>
               </div>
-
-              <div class="form-row">
-                <label>
-                  <span>Chọn máy điều khiển</span>
-                  <select id="ctrl-target-node"></select>
-                </label>
-                <label>
-                  <span>Mở liên kết web trên máy đích</span>
-                  <input id="ctrl-open-url" type="text" placeholder="https://..." />
-                </label>
-                <label>
-                  <span>&nbsp;</span>
-                  <button type="button" id="btn-ctrl-open-url" class="btn btn-secondary">🌐 Mở URL</button>
-                </label>
+              <div id="home-machines-grid" class="home-machines-grid">
+                <p class="muted">Đang tải danh sách máy &amp; thông số phần cứng...</p>
               </div>
-
-              <div id="telemetry-strip" class="telemetry-strip mt-12">
-                <span class="muted">Bấm "🔄 Thông số" hoặc chọn máy online để xem CPU / RAM / GPU trực tiếp.</span>
-              </div>
-
-              <div class="sync-banner mt-12">
-                <label class="checkbox-inline">
-                  <input type="checkbox" id="chk-clipboard-sync" />
-                  <span><strong>🔄 Tự động đồng bộ Clipboard 2 chiều</strong> (Ctrl+C máy này → tự có ở máy kia trong ~2 giây)</span>
-                </label>
-                <span id="clip-sync-status" class="muted"></span>
-              </div>
-
-              <div class="ctrl-actions mt-12">
-                <button type="button" class="btn btn-xs btn-secondary" onclick="sendControlAction('lock')">🔒 Khóa</button>
-                <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('sleep')">💤 Ngủ</button>
-                <button type="button" class="btn btn-xs btn-warn-xs" onclick="sendControlAction('restart', true)">🔄 Restart</button>
-                <button type="button" class="btn btn-xs btn-danger-xs" onclick="sendControlAction('shutdown', true)">⏻ Tắt máy</button>
-                <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('cancel_shutdown')">❌ Hủy tắt</button>
-                <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_down')">🔉 -Âm</button>
-                <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_up')">🔊 +Âm</button>
-                <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_mute')">🔇 Tắt tiếng</button>
-                <button type="button" class="btn btn-xs btn-accent" onclick="pushClipboardToTarget()">📋 Gửi Clip</button>
-                <button type="button" class="btn btn-xs btn-secondary" onclick="pullClipboardFromTarget()">📥 Lấy Clip</button>
-              </div>
-
-              <details class="mt-12">
-                <summary class="muted clickable">📊 Xem & dừng tiến trình đang chạy (Task Manager)</summary>
-                <div class="mt-8">
-                  <button type="button" id="btn-load-procs" class="btn btn-xs btn-secondary">Tải danh sách tiến trình</button>
-                  <div id="procs-list" class="files-list mt-8"></div>
-                </div>
-              </details>
-
-              <details class="mt-8" open>
-                <summary class="muted clickable">⚡ Bật máy từ xa 1-chạm (Wake-on-LAN — Tự lưu MAC)</summary>
-                <div class="mt-8">
-                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-                    <span class="muted small-text">Trạm phát gói WoL:</span>
-                    <select id="wol-relay-node" style="max-width:280px;"></select>
-                  </div>
-                  <div id="wol-saved-list" class="files-list"></div>
-                </div>
-                <details class="mt-8">
-                  <summary class="muted clickable small-text">⚙️ Gửi Wake-on-LAN thủ công cho máy ngoài chưa cài TunLink</summary>
-                  <form id="wol-manual-form" class="mini-form mt-8">
-                    <input id="wol-mac-input" type="text" placeholder="Địa chỉ MAC máy ngoài (vd: AA:BB:CC:DD:EE:FF)" required />
-                    <button type="submit" class="btn btn-accent btn-xs">⚡ Gửi gói Magic Packet</button>
-                  </form>
-                </details>
-              </details>
             </section>
 
-            <!-- Integrations: Tailscale VPN + RustDesk + Local RDP Credentials -->
-            <section class="card mt-12">
-              <div class="card-head">
-                <h2>🛡️ Tailscale VPN • 🦀 RustDesk • 🔐 RDP</h2>
-                <span id="ts-status-pill" class="pill pill-off">Tailscale: Chưa cài</span>
-              </div>
-
-              <div class="integrations-grid">
-                <div class="integ-box">
-                  <div class="integ-head">
-                    <strong>🛡️ Tailscale VPN Mesh</strong>
-                    <code id="ts-ip-display" class="muted">Chưa kết nối</code>
+            <!-- VIEW B: Focused Machine Control & Remote Panel (Opens when clicking any Machine Tile) -->
+            <div id="home-machine-detail" class="home-machine-detail hidden">
+              <section id="control-card" class="card">
+                <div class="card-head home-detail-head">
+                  <div class="home-detail-left">
+                    <button type="button" id="btn-home-back" class="btn btn-ghost btn-xs">← Tất cả máy</button>
+                    <h2 id="home-detail-title">🎮 Điều khiển &amp; Remote</h2>
+                    <span id="home-detail-status" class="pill pill-ok hidden">Online</span>
                   </div>
-                  <p class="muted small-text">Tạo mạng LAN ảo mã hóa xuyên Internet (hỗ trợ RDP 60fps & RustDesk IP trực tiếp).</p>
                   <div class="btn-group">
-                    <button type="button" id="btn-ts-up" class="btn btn-accent btn-xs">▶ Bật</button>
-                    <button type="button" id="btn-ts-down" class="btn btn-ghost btn-xs">⏹️ Tắt</button>
-                    <button type="button" id="btn-ts-scan" class="btn btn-secondary btn-xs">🔍 Quét</button>
-                    <button type="button" id="btn-ts-install" class="btn btn-ghost btn-xs">⬇️ Cài</button>
+                    <button type="button" id="btn-open-remote" class="btn btn-primary btn-xs">🖥️ Remote Web</button>
+                    <button type="button" id="btn-open-rdp" class="btn btn-accent btn-xs">⚡ RDP 60fps</button>
+                    <button type="button" id="btn-open-rustdesk" class="btn btn-secondary btn-xs">🦀 RustDesk</button>
+                    <button type="button" id="btn-detail-terminal" class="btn btn-ghost btn-xs">💻 Terminal</button>
+                    <button type="button" id="btn-detail-explorer" class="btn btn-ghost btn-xs">🗂️ File</button>
+                    <button type="button" id="btn-refresh-telemetry" class="btn btn-ghost btn-xs">🔄 Thông số</button>
                   </div>
-                  <div id="ts-peers-list" class="mt-8"></div>
                 </div>
 
-                <div class="integ-box">
-                  <div class="integ-head">
-                    <strong>🦀 RustDesk Remote</strong>
-                    <span id="rd-status-pill" class="pill pill-off">Chưa cài</span>
+                <div id="telemetry-strip" class="telemetry-strip">
+                  <span class="muted">Đang đo CPU / RAM / VGA / Ổ cứng trực tiếp...</span>
+                </div>
+
+                <div class="form-row mt-12">
+                  <label>
+                    <span>Đổi nhanh máy đang điều khiển</span>
+                    <select id="ctrl-target-node"></select>
+                  </label>
+                  <label>
+                    <span>Mở liên kết web trên máy đích</span>
+                    <input id="ctrl-open-url" type="text" placeholder="https://..." />
+                  </label>
+                  <label>
+                    <span>&nbsp;</span>
+                    <button type="button" id="btn-ctrl-open-url" class="btn btn-secondary">🌐 Mở URL</button>
+                  </label>
+                </div>
+
+                <div class="ctrl-actions mt-12">
+                  <button type="button" class="btn btn-xs btn-secondary" onclick="sendControlAction('lock')">🔒 Khóa</button>
+                  <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('sleep')">💤 Ngủ</button>
+                  <button type="button" class="btn btn-xs btn-warn-xs" onclick="sendControlAction('restart', true)">🔄 Restart</button>
+                  <button type="button" class="btn btn-xs btn-danger-xs" onclick="sendControlAction('shutdown', true)">⏻ Tắt máy</button>
+                  <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('cancel_shutdown')">❌ Hủy tắt</button>
+                  <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_down')">🔉 -Âm</button>
+                  <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_up')">🔊 +Âm</button>
+                  <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_mute')">🔇 Tắt tiếng</button>
+                  <button type="button" class="btn btn-xs btn-accent" onclick="pushClipboardToTarget()">📋 Gửi Clip</button>
+                  <button type="button" class="btn btn-xs btn-secondary" onclick="pullClipboardFromTarget()">📥 Lấy Clip</button>
+                </div>
+
+                <div class="sync-banner mt-12">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="chk-clipboard-sync" />
+                    <span><strong>🔄 Tự động đồng bộ Clipboard 2 chiều</strong> (Ctrl+C máy này → tự có ở máy kia trong ~2 giây)</span>
+                  </label>
+                  <span id="clip-sync-status" class="muted"></span>
+                </div>
+
+                <details class="mt-12">
+                  <summary class="muted clickable">📊 Xem &amp; dừng tiến trình đang chạy (Task Manager)</summary>
+                  <div class="mt-8">
+                    <button type="button" id="btn-load-procs" class="btn btn-xs btn-secondary">Tải danh sách tiến trình</button>
+                    <div id="procs-list" class="files-list mt-8"></div>
                   </div>
-                  <p id="rd-pass-hint" class="muted small-text" style="margin:6px 0 8px;">
-                    TunLink tự nhận ID RustDesk. Mật khẩu của RustDesk được mã hóa 1 chiều (không đọc ngược được) — hãy bấm <strong>⚡ Tự cấp Pass</strong> hoặc nhập mật khẩu cố định rồi Lưu để các máy tự đăng nhập 1 chạm!
-                  </p>
-                  <form id="rustdesk-form" class="mini-form">
-                    <input id="input-rd-id" type="text" placeholder="RustDesk ID máy này (tự nhận)" />
-                    <input id="input-rd-pass" type="password" placeholder="Mật khẩu cố định RustDesk (lưu & tự áp dụng)" />
-                    <div class="btn-group" style="flex-wrap:wrap;">
-                      <button type="submit" class="btn btn-primary btn-xs">💾 Lưu &amp; Cấp Pass</button>
-                      <button type="button" id="btn-rd-autopass" class="btn btn-accent btn-xs" title="Tự sinh mật khẩu cố định an toàn, cấp thẳng vào RustDesk và lưu vào TunLink">⚡ Tự cấp Pass</button>
-                      <button type="button" id="btn-rd-rescan" class="btn btn-secondary btn-xs" title="Quét lại đường dẫn & ID RustDesk ngay">🔄 Quét ID</button>
-                      <button type="button" id="btn-rd-install" class="btn btn-ghost btn-xs">⬇️ Tự tải &amp; Cài</button>
+                </details>
+
+                <details class="mt-8">
+                  <summary class="muted clickable">⚡ Bật máy từ xa 1-chạm (Wake-on-LAN — Tự lưu MAC)</summary>
+                  <div class="mt-8">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                      <span class="muted small-text">Trạm phát gói WoL:</span>
+                      <select id="wol-relay-node" style="max-width:280px;"></select>
                     </div>
-                  </form>
-                </div>
-              </div>
+                    <div id="wol-saved-list" class="files-list"></div>
+                  </div>
+                  <details class="mt-8">
+                    <summary class="muted clickable small-text">⚙️ Gửi Wake-on-LAN thủ công cho máy ngoài chưa cài TunLink</summary>
+                    <form id="wol-manual-form" class="mini-form mt-8">
+                      <input id="wol-mac-input" type="text" placeholder="Địa chỉ MAC máy ngoài (vd: AA:BB:CC:DD:EE:FF)" required />
+                      <button type="submit" class="btn btn-accent btn-xs">⚡ Gửi gói Magic Packet</button>
+                    </form>
+                  </details>
+                </details>
 
-              <div class="integ-box mt-12">
-                <div class="integ-head">
-                  <strong>🔐 Tài khoản Remote Desktop (RDP / macOS Screen Sharing) của máy này</strong>
-                  <span id="local-rdp-pill" class="pill pill-blue">Cổng 3389</span>
-                </div>
-                <p class="muted small-text">
-                  Cấp tài khoản & mật khẩu để các máy đã liên kết tự đăng nhập 1-click (trên Ubuntu tự chạy <code>grdctl</code>).
-                </p>
-                <form id="local-rdp-form" class="form-row">
-                  <input id="local-rdp-user" type="text" placeholder="Tài khoản (vd: ubuntu / admin)" required />
-                  <input id="local-rdp-pass" type="password" placeholder="Mật khẩu đăng nhập RDP..." required />
-                  <button type="submit" class="btn btn-accent btn-xs">🔐 Lưu & Cấp RDP</button>
-                </form>
-              </div>
-            </section>
+                <details class="mt-8">
+                  <summary class="muted clickable">🛡️ Thiết lập nâng cao: Tailscale VPN • RustDesk • RDP</summary>
+                  <div class="mt-12">
+                    <div class="card-head" style="margin-bottom:8px;">
+                      <strong class="small-text">Trạng thái mạng &amp; Remote</strong>
+                      <span id="ts-status-pill" class="pill pill-off">Tailscale: Chưa cài</span>
+                    </div>
+
+                    <div class="integrations-grid">
+                      <div class="integ-box">
+                        <div class="integ-head">
+                          <strong>🛡️ Tailscale VPN Mesh</strong>
+                          <code id="ts-ip-display" class="muted">Chưa kết nối</code>
+                        </div>
+                        <p class="muted small-text">Tạo mạng LAN ảo mã hóa xuyên Internet (hỗ trợ RDP 60fps &amp; RustDesk IP trực tiếp).</p>
+                        <div class="btn-group">
+                          <button type="button" id="btn-ts-up" class="btn btn-accent btn-xs">▶ Bật</button>
+                          <button type="button" id="btn-ts-down" class="btn btn-ghost btn-xs">⏹️ Tắt</button>
+                          <button type="button" id="btn-ts-scan" class="btn btn-secondary btn-xs">🔍 Quét</button>
+                          <button type="button" id="btn-ts-install" class="btn btn-ghost btn-xs">⬇️ Cài</button>
+                        </div>
+                        <div id="ts-peers-list" class="mt-8"></div>
+                      </div>
+
+                      <div class="integ-box">
+                        <div class="integ-head">
+                          <strong>🦀 RustDesk Remote</strong>
+                          <span id="rd-status-pill" class="pill pill-off">Chưa cài</span>
+                        </div>
+                        <p id="rd-pass-hint" class="muted small-text" style="margin:6px 0 8px;">
+                          TunLink tự nhận ID RustDesk — bấm <strong>⚡ Tự cấp Pass</strong> hoặc nhập mật khẩu cố định rồi Lưu để các máy tự đăng nhập 1 chạm.
+                        </p>
+                        <form id="rustdesk-form" class="mini-form">
+                          <input id="input-rd-id" type="text" placeholder="RustDesk ID máy này (tự nhận)" />
+                          <input id="input-rd-pass" type="password" placeholder="Mật khẩu cố định RustDesk (lưu &amp; tự áp dụng)" />
+                          <div class="btn-group" style="flex-wrap:wrap;">
+                            <button type="submit" class="btn btn-primary btn-xs">💾 Lưu &amp; Cấp Pass</button>
+                            <button type="button" id="btn-rd-autopass" class="btn btn-accent btn-xs" title="Tự sinh mật khẩu cố định an toàn, cấp thẳng vào RustDesk và lưu vào TunLink">⚡ Tự cấp Pass</button>
+                            <button type="button" id="btn-rd-rescan" class="btn btn-secondary btn-xs" title="Quét lại đường dẫn &amp; ID RustDesk ngay">🔄 Quét ID</button>
+                            <button type="button" id="btn-rd-install" class="btn btn-ghost btn-xs">⬇️ Tự tải &amp; Cài</button>
+                          </div>
+                        </form>
+                      </div>
+                    </div>
+
+                    <div class="integ-box mt-12">
+                      <div class="integ-head">
+                        <strong>🔐 Tài khoản Remote Desktop (RDP / macOS Screen Sharing) của máy này</strong>
+                        <span id="local-rdp-pill" class="pill pill-blue">Cổng 3389</span>
+                      </div>
+                      <p class="muted small-text">
+                        Cấp tài khoản &amp; mật khẩu để các máy đã liên kết tự đăng nhập 1-click (trên Ubuntu tự chạy <code>grdctl</code>).
+                      </p>
+                      <form id="local-rdp-form" class="form-row">
+                        <input id="local-rdp-user" type="text" placeholder="Tài khoản (vd: ubuntu / admin)" required />
+                        <input id="local-rdp-pass" type="password" placeholder="Mật khẩu đăng nhập RDP..." required />
+                        <button type="submit" class="btn btn-accent btn-xs">🔐 Lưu &amp; Cấp RDP</button>
+                      </form>
+                    </div>
+                  </div>
+                </details>
+              </section>
+            </div>
           </div>
 
           <!-- TAB 2: AI Swarm Hub, Per-Machine Model Switcher & Mobile Chat Access -->

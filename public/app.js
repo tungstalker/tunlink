@@ -661,6 +661,7 @@ function renderAll() {
   }
 
   renderWebPortalV5();
+  renderHomeMachineTiles(meshData.nodes || []);
   renderAiPool();
   renderCloudHub();
   renderEcosystemAndChatBridge();
@@ -1323,9 +1324,13 @@ window.editPeerMac = async function (nodeId, nodeName, currentMac) {
 
 window.focusControlNode = function (nodeId) {
   switchWorkspaceTab('tab-control');
-  const sel = document.getElementById('ctrl-target-node');
-  if (sel) sel.value = nodeId;
-  loadTelemetry();
+  if (typeof window.openHomeMachineControl === 'function') {
+    window.openHomeMachineControl(nodeId);
+  } else {
+    const sel = document.getElementById('ctrl-target-node');
+    if (sel) sel.value = nodeId;
+    loadTelemetry();
+  }
 };
 
 window.openExplorerFor = function (nodeId) {
@@ -1784,19 +1789,30 @@ async function loadTelemetry() {
       return;
     }
     const chips = [
-      `<span class="tele-chip">CPU: ${data.cpuPercent}% (${data.cpuCores} luồng)</span>`,
-      `<span class="tele-chip">RAM: ${data.ramUsedGb}/${data.ramTotalGb} GB (${data.ramPercent}%)</span>`,
-      `<span class="tele-chip">Uptime: ${formatUptime(data.uptimeSec)}</span>`
+      `<span class="tele-chip">CPU: ${data.cpuPercent}% (${data.cpuCores} luồng)${data.cpuTempC != null ? ` • 🌡️ ${data.cpuTempC}°C` : ''}</span>`,
+      `<span class="tele-chip">RAM: ${data.ramUsedGb}/${data.ramTotalGb} GB (${data.ramPercent}%)</span>`
     ];
     if (data.gpu) {
       chips.push(
-        `<span class="tele-chip green">GPU: ${data.gpu.utilPercent}% • ${data.gpu.tempC}°C • VRAM ${data.gpu.vramUsedGb}/${data.gpu.vramTotalGb} GB</span>`
+        `<span class="tele-chip green">VGA: ${escapeHtml(data.gpu.name || 'GPU')} • ${data.gpu.utilPercent}% • 🌡️ ${data.gpu.tempC}°C • VRAM ${data.gpu.vramUsedGb}/${data.gpu.vramTotalGb} GB</span>`
       );
     }
+    if (data.disk?.primary) {
+      const d = data.disk.primary;
+      chips.push(
+        `<span class="tele-chip">💾 Ổ trống (${escapeHtml(d.mount)}): ${d.freeGb} GB / ${d.totalGb} GB</span>`
+      );
+    }
+    chips.push(`<span class="tele-chip">⏱️ Uptime: ${formatUptime(data.uptimeSec)}</span>`);
     if (data.battery) {
       chips.push(`<span class="tele-chip green">🔋 Pin: ${data.battery.percent}% (${escapeHtml(data.battery.status)})</span>`);
     }
     strip.innerHTML = chips.join('');
+    // Also cache for homepage tiles
+    if (nodeId && typeof peerLiveTelemetryCache === 'object') {
+      peerLiveTelemetryCache[nodeId] = { at: Date.now(), data };
+      if (meshData?.nodes) renderHomeMachineTiles(meshData.nodes);
+    }
   } catch (err) {
     strip.innerHTML = `<span class="muted">⚠️ Lỗi: ${escapeHtml(err.message)}</span>`;
   }
