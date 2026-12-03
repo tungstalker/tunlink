@@ -161,8 +161,203 @@ export function parseSlotRoute(pathname) {
   return { slot, slotStr: String(slot), restPath };
 }
 
+export function adoptCanonicalNodeSlots(config, incomingSlots, incomingUpdatedAt = 0, saveConfig = null) {
+  if (!incomingSlots || typeof incomingSlots !== 'object' || Array.isArray(incomingSlots)) {
+    return { changed: false, ...syncNodeSlots(config, null) };
+  }
+  const validNodeIds = new Set([config.nodeId, ...Object.keys(config.trustedPeers || {})]);
+  const nextSlots = {};
+  const seenNodes = new Set();
+
+  for (const [slotStr, nodeId] of Object.entries(incomingSlots)) {
+    const num = Number(slotStr);
+    if (!Number.isInteger(num) || num < 1 || num > 99) continue;
+    if (typeof nodeId !== 'string' || !validNodeIds.has(nodeId) || seenNodes.has(nodeId)) continue;
+    nextSlots[String(num)] = nodeId;
+    seenNodes.add(nodeId);
+  }
+
+  // Only adopt if incoming canonical map actually recognizes this node
+  if (!seenNodes.has(config.nodeId)) {
+    return { changed: false, ...syncNodeSlots(config, null) };
+  }
+
+  const prevJson = JSON.stringify(config.nodeSlots || {});
+  const nextUpdatedAt = Number(incomingUpdatedAt) || 0;
+  const prevUpdatedAt = Number(config.nodeSlotsUpdatedAt) || 0;
+
+  config.nodeSlots = nextSlots;
+  const synced = syncNodeSlots(config, null);
+  const afterJson = JSON.stringify(config.nodeSlots || {});
+  const changed = prevJson !== afterJson || nextUpdatedAt > prevUpdatedAt;
+
+  if (nextUpdatedAt > prevUpdatedAt) {
+    config.nodeSlotsUpdatedAt = nextUpdatedAt;
+  }
+  if (changed && typeof saveConfig === 'function') {
+    saveConfig(config);
+  }
+  return { changed, ...synced };
+}
+
+function normalizeCleanIp(raw) {
+  let ip = String(raw || '').trim().toLowerCase();
+  if (!ip) return '';
+  if (ip.startsWith('::ffff:')) ip = ip.slice(7);
+  if (ip.startsWith('[') && ip.endsWith(']')) ip = ip.slice(1, -1);
+  return ip;
+}
+
+export function isPrivateOrTailscaleIp(rawIp) {
+  const ip = normalizeCleanIp(rawIp);
+  if (!ip || ip === '127.0.0.1' || ip === '::1' || ip === '0.0.0.0') return false;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    if (a === 10) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // Tailscale CGNAT 100.64.0.0/10
+    if (a === 169 && b === 254) return true;
+    return false;
+  }
+  if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80:')) return true;
+  return false;
+}
+
+function extractPrivateIpFromUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  try {
+    const u = new URL(rawUrl);
+    const host = normalizeCleanIp(u.hostname);
+    return isPrivateOrTailscaleIp(host) ? host : '';
+  } catch {
+    return '';
+  }
+}
+
+function detectDesktopClientPlatform(userAgent = '', secChUaPlatform = '') {
+  const ua = String(userAgent || '');
+  const ch = String(secChUaPlatform || '').replace(/"/g, '').trim().toLowerCase();
+  if (/android|iphone|ipad|ipod|mobile/i.test(ua) || ch === 'android' || ch === 'ios') {
+    return '';
+  }
+  if (ch === 'linux' || ch === 'chrome os') return 'linux';
+  if (ch === 'macos') return 'darwin';
+  if (ch === 'windows') return 'win32';
+  if (/linux|x11|ubuntu|debian|fedora|arch/i.test(ua)) return 'linux';
+  if (/macintosh|mac os x/i.test(ua)) return 'darwin';
+  if (/windows nt|win64|wow64/i.test(ua)) return 'win32';
+  return '';
+}
+
+export function resolveClientSlotHint({
+  config,
+  trustedNodes = [],
+  clientIp = '',
+  directRemoteIp = '',
+  isLocal = false,
+  userAgent = '',
+  secChUaPlatform = '',
+  localPlatform = process.platform
+} = {}) {
+  if (!config) return null;
+  const { nodeToSlot } = syncNodeSlots(config, null);
+  const selfSlot = nodeToSlot[config.nodeId] || 1;
+
+  // 1. Secondary node opening its own local homepage (http://localhost:<port>/) after syncing canonical Hub slots
+  if (isLocal) {
+    if (selfSlot > 1) {
+      return {
+        slot: selfSlot,
+        nodeId: config.nodeId,
+        nodeName: config.nodeName || config.nodeId,
+        reason: 'self-secondary-slot',
+        confident: true
+      };
+    }
+    return null;
+  }
+
+  // Merge configured trustedPeers + live discovered/trusted profiles
+  const peerMap = new Map();
+  for (const [id, p] of Object.entries(config.trustedPeers || {})) {
+    peerMap.set(id, { ...p, nodeId: id });
+  }
+  for (const n of trustedNodes || []) {
+    if (!n || !n.nodeId || n.isSelf || n.nodeId === config.nodeId) continue;
+    const prev = peerMap.get(n.nodeId) || {};
+    peerMap.set(n.nodeId, { ...prev, ...n, nodeId: n.nodeId });
+  }
+
+  const isDesktopPeer = (p) => {
+    const plat = String(p?.platform || '').toLowerCase();
+    const dtype = String(p?.deviceType || '').toLowerCase();
+    return plat !== 'android' && plat !== 'ios' && dtype !== 'mobile';
+  };
+
+  // 2. Direct LAN / Tailscale IP match against linked secondary desktop peers
+  const reqIps = Array.from(
+    new Set([normalizeCleanIp(clientIp), normalizeCleanIp(directRemoteIp)].filter((ip) => isPrivateOrTailscaleIp(ip)))
+  );
+  if (reqIps.length > 0) {
+    for (const peer of peerMap.values()) {
+      if (!isDesktopPeer(peer)) continue;
+      const slot = nodeToSlot[peer.nodeId];
+      if (!slot || slot <= 1 || peer.nodeId === config.nodeId) continue;
+      const peerIps = new Set(
+        [
+          normalizeCleanIp(peer.lanIp),
+          normalizeCleanIp(peer.tailscaleIp),
+          normalizeCleanIp(peer.tailscale?.selfIp),
+          extractPrivateIpFromUrl(peer.lanUrl),
+          extractPrivateIpFromUrl(peer.activeUrl),
+          extractPrivateIpFromUrl(peer.lastEndpoint)
+        ].filter((ip) => isPrivateOrTailscaleIp(ip))
+      );
+      if (reqIps.some((ip) => peerIps.has(ip))) {
+        return {
+          slot,
+          nodeId: peer.nodeId,
+          nodeName: peer.nodeName || peer.nodeId,
+          reason: 'peer-ip',
+          confident: true
+        };
+      }
+    }
+  }
+
+  // 3. Fallback hint for reverse-proxied public domains (e.g. Cloudflare Tunnel):
+  //    If the browser's desktop OS differs from Hub's OS and matches UNIQUELY ONE secondary desktop peer.
+  const clientOs = detectDesktopClientPlatform(userAgent, secChUaPlatform);
+  if (clientOs && clientOs !== String(localPlatform || '').toLowerCase()) {
+    const matches = [];
+    for (const peer of peerMap.values()) {
+      if (!isDesktopPeer(peer)) continue;
+      if (String(peer.platform || '').toLowerCase() !== clientOs) continue;
+      const slot = nodeToSlot[peer.nodeId];
+      if (!slot || slot <= 1) continue;
+      matches.push({
+        slot,
+        nodeId: peer.nodeId,
+        nodeName: peer.nodeName || peer.nodeId
+      });
+    }
+    if (matches.length === 1) {
+      return {
+        ...matches[0],
+        reason: 'unique-desktop-os',
+        confident: false
+      };
+    }
+  }
+
+  return null;
+}
+
 // Stream HTTP/HTTPS proxy from Hub /<slot>/api/... -> Peer baseUrl/api/...
-export function proxyPeerSlotRequest({ req, res, targetBaseUrl, targetApiPath, search = '', clientIp = '' }) {
+export function proxyPeerSlotRequest({ req, res, targetBaseUrl, targetApiPath, search = '', clientIp = '', extraHeaders = null }) {
   return new Promise((resolve) => {
     try {
       const cleanBase = String(targetBaseUrl || '').replace(/\/+$/, '');
@@ -178,6 +373,11 @@ export function proxyPeerSlotRequest({ req, res, targetBaseUrl, targetApiPath, s
       const prevXff = req.headers['x-forwarded-for'];
       headers['x-forwarded-for'] = prevXff ? `${prevXff}, ${clientIp || 'gateway'}` : (clientIp || 'gateway');
       headers['x-tunlink-gateway'] = '1';
+      if (extraHeaders && typeof extraHeaders === 'object') {
+        for (const [k, v] of Object.entries(extraHeaders)) {
+          if (v != null) headers[k.toLowerCase()] = String(v);
+        }
+      }
 
       const proxyReq = client.request(
         {

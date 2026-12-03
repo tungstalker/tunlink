@@ -2,6 +2,7 @@ import dgram from 'node:dgram';
 import crypto from 'node:crypto';
 import { computeNonceProof, verifySecret } from './pairing.mjs';
 import { normalizeEndpointUrl, isPrivateLanUrl } from './config.mjs';
+import { adoptCanonicalNodeSlots } from './slots.mjs';
 
 export class MeshDiscovery {
   constructor(getConfig, getLocalBeacon, onConfigChanged, agentTunnel = null) {
@@ -279,6 +280,25 @@ export class MeshDiscovery {
           if (prof.rustdesk?.id && peer.rustdeskId !== prof.rustdesk.id) {
             peer.rustdeskId = prof.rustdesk.id;
             configDirty = true;
+          }
+
+          // Adopt canonical cluster /1 /2 /3 slot ordering from authoritative Hub (or newer manual assignment)
+          if (prof.nodeSlots && typeof prof.nodeSlots === 'object') {
+            const localIsAuthority = Boolean(
+              cfg.slotAuthority === true ||
+              cfg.tunnelMode === 'config' ||
+              cfg.tunnelMode === 'manual' ||
+              (cfg.publicUrl && !String(cfg.publicUrl).includes('.trycloudflare.com'))
+            );
+            const peerIsAuthority = Boolean(prof.nodeSlotsAuthority);
+            const peerUpdatedAt = Number(prof.nodeSlotsUpdatedAt || 0);
+            const localUpdatedAt = Number(cfg.nodeSlotsUpdatedAt || 0);
+            if ((peerIsAuthority && !localIsAuthority) || (peerUpdatedAt > 0 && peerUpdatedAt > localUpdatedAt)) {
+              const adopted = adoptCanonicalNodeSlots(cfg, prof.nodeSlots, peerUpdatedAt, null);
+              if (adopted.changed) {
+                configDirty = true;
+              }
+            }
           }
 
           this.trustedProfiles.set(peerId, {
