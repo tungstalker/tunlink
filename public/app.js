@@ -6,11 +6,208 @@ let activeSlotNum = null;
 let meshPollTimer = null;
 let lastSecurityFp = '';
 let slotAppliedOnce = false;
+let focusedSlotSettings = null; // { slot, nodeId, nodeName, data, error, unsupported, fetchedAt }
+let lastRenderedSettingsNodeId = '';
+let pendingAutoRedirectToast = '';
 
 function parseInitialSlotFromUrl() {
   const m = /^\/(\d+)(?:\/([a-z-]+))?/.exec(window.location.pathname || '');
   if (!m) return { slot: null, sub: '' };
   return { slot: Number(m[1]), sub: m[2] || '' };
+}
+
+function getFocusedSlotNode() {
+  if (!activeSlotNum || !meshData?.nodes) return null;
+  return meshData.nodes.find((n) => n.slot === activeSlotNum) || null;
+}
+
+function isRemoteSlotFocused() {
+  const focused = getFocusedSlotNode();
+  return Boolean(focused && !focused.isSelf);
+}
+
+function getEffectiveSettingsSource() {
+  const focused = getFocusedSlotNode();
+  if (!focused || focused.isSelf) return meshData;
+  if (focusedSlotSettings && focusedSlotSettings.nodeId === focused.nodeId && focusedSlotSettings.data) {
+    return focusedSlotSettings.data;
+  }
+  return null;
+}
+
+async function syncFocusedSlotSettings(force = false) {
+  const focused = getFocusedSlotNode();
+  if (!focused || focused.isSelf) {
+    focusedSlotSettings = null;
+    return null;
+  }
+  if (!focused.online) {
+    focusedSlotSettings = {
+      slot: focused.slot,
+      nodeId: focused.nodeId,
+      nodeName: focused.nodeName,
+      data: null,
+      error: `Máy /${focused.slot} (${focused.nodeName}) hiện đang Offline.`,
+      unsupported: false,
+      fetchedAt: Date.now()
+    };
+    return null;
+  }
+  const sameNode = focusedSlotSettings && focusedSlotSettings.nodeId === focused.nodeId;
+  if (!force && sameNode && Date.now() - (focusedSlotSettings.fetchedAt || 0) < 4500) {
+    return focusedSlotSettings.data;
+  }
+  try {
+    const res = await fetch(`/${focused.slot}/api/node/settings-snapshot`);
+    if (res.ok) {
+      const data = await res.json();
+      focusedSlotSettings = {
+        slot: focused.slot,
+        nodeId: focused.nodeId,
+        nodeName: focused.nodeName,
+        data,
+        error: '',
+        unsupported: false,
+        fetchedAt: Date.now()
+      };
+      return data;
+    }
+    const errBody = await res.json().catch(() => ({}));
+    focusedSlotSettings = {
+      slot: focused.slot,
+      nodeId: focused.nodeId,
+      nodeName: focused.nodeName,
+      data: null,
+      error: errBody.error || (res.status === 401
+        ? `Máy /${focused.slot} (${focused.nodeName}) đang ở phiên bản TunLink cũ — hãy cập nhật để chỉnh cài đặt trực tiếp qua /${focused.slot}.`
+        : `Không tải được cài đặt Máy /${focused.slot} (HTTP ${res.status}).`),
+      unsupported: res.status === 401 || res.status === 404,
+      fetchedAt: Date.now()
+    };
+    return null;
+  } catch (err) {
+    focusedSlotSettings = {
+      slot: focused.slot,
+      nodeId: focused.nodeId,
+      nodeName: focused.nodeName,
+      data: null,
+      error: `Không kết nối được tới Máy /${focused.slot}: ${err.message}`,
+      unsupported: false,
+      fetchedAt: Date.now()
+    };
+    return null;
+  }
+}
+
+async function slotApiFetch(apiPath, opts = {}) {
+  const focused = getFocusedSlotNode();
+  if (!focused || focused.isSelf) {
+    return fetch(apiPath, opts);
+  }
+  if (!focused.online) {
+    const msg = `Máy /${focused.slot} (${focused.nodeName}) đang Offline — đã chặn để tránh ghi nhầm cài đặt sang Máy /1.`;
+    showToast(`⚠️ ${msg}`);
+    return {
+      ok: false,
+      status: 503,
+      json: async () => ({ ok: false, error: msg })
+    };
+  }
+  const res = await fetch(`/${focused.slot}${apiPath}`, opts);
+  if (res.status === 401) {
+    showToast(`⚠️ Máy /${focused.slot} (${focused.nodeName}) cần cập nhật bản TunLink mới nhất để chỉnh cài đặt qua /${focused.slot} (đã chặn ghi nhầm sang Máy /1).`);
+  }
+  return res;
+}
+
+async function probeLocalTunLinkAgent(ports = [48788]) {
+  const uniquePorts = Array.from(new Set((Array.isArray(ports) && ports.length ? ports : [48788]).map((p) => Number(p) || 48788)));
+  const candidates = [];
+  for (const p of uniquePorts) {
+    candidates.push(`http://127.0.0.1:${p}/api/health`);
+  }
+  if (uniquePorts.length > 0) {
+    candidates.push(`http://localhost:${uniquePorts[0]}/api/health`);
+  }
+
+  for (const endpoint of candidates) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 750);
+    try {
+      const res = await fetch(endpoint, { mode: 'cors', cache: 'no-store', signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (data && data.app === 'TunLink' && data.nodeId) {
+        return data;
+      }
+    } catch {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+function applyAutoRedirectSlot(slotNum, nodeName = '') {
+  const num = Number(slotNum);
+  if (!Number.isInteger(num) || num < 2) return false;
+  activeSlotNum = num;
+  const targetPath = `/${num}${window.location.hash || ''}`;
+  if (window.location.pathname !== `/${num}`) {
+    history.replaceState({ slot: num, autoRedirected: true }, '', targetPath);
+  }
+  if (window.innerWidth <= 820) {
+    document.body.classList.toggle('mob-view-workspace', true);
+    document.body.classList.toggle('mob-view-fleet', false);
+  }
+  pendingAutoRedirectToast = `🔀 Tự động chuyển sang Máy /${num}${nodeName ? ` (${nodeName})` : ''} đúng theo ID máy này!`;
+  return true;
+}
+
+async function maybeAutoRedirectSecondaryMachine(sess) {
+  const pathNow = window.location.pathname || '/';
+  if (pathNow !== '/' && pathNow !== '/index.html') return false;
+
+  const sp = new URLSearchParams(window.location.search || '');
+  if (sp.get('all') === '1' || sp.get('stay') === '1' || sp.get('slot') === 'all') return false;
+  try {
+    if (sessionStorage.getItem('tunlink_manual_root') === '1') return false;
+  } catch {}
+
+  // 1. High-confidence server detection (LAN/Tailscale IP match or secondary localhost)
+  if (
+    sess?.detectedSlot &&
+    sess.detectedSlot > 1 &&
+    (sess.detectedReason === 'self-secondary-slot' || sess.detectedReason === 'peer-ip')
+  ) {
+    return applyAutoRedirectSlot(sess.detectedSlot, sess.detectedNodeName || '');
+  }
+
+  // 2. Exact local TunLink agent probe (works over Cloudflare Tunnel / NAT / multiple machines of the same OS!)
+  if (!sess?.isLocal) {
+    const localAgent = await probeLocalTunLinkAgent(sess?.probePorts || [48788]);
+    if (localAgent && localAgent.nodeId) {
+      if (localAgent.nodeId === sess?.nodeId && (!sess?.selfSlot || sess.selfSlot === 1)) {
+        return false; // Explicitly confirmed this browser is on Hub Machine #1
+      }
+      try {
+        const r = await fetch(`/api/slots/resolve?nodeId=${encodeURIComponent(localAgent.nodeId)}`);
+        if (r.ok) {
+          const info = await r.json();
+          if (info.matched && info.slot && (info.slot > 1 || !info.isSelf)) {
+            return applyAutoRedirectSlot(info.slot, info.nodeName || localAgent.nodeName || '');
+          }
+        }
+      } catch {}
+      return false;
+    }
+  }
+
+  // 3. Fallback hint (e.g. unique Linux/macOS desktop peer when local agent probe didn't respond)
+  if (sess?.detectedSlot && sess.detectedSlot > 1) {
+    return applyAutoRedirectSlot(sess.detectedSlot, sess.detectedNodeName || '');
+  }
+  return false;
 }
 
 function showToast(msg) {
