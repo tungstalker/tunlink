@@ -461,7 +461,7 @@ export function assessCliAccountRisk(acc, allAccounts = [], rotation = {}) {
 
 function defaultVaultState() {
   return {
-    version: 1,
+    version: 2,
     rotation: {
       strategy: 'round-robin', // round-robin | least-used | priority-failover
       cliOrder: ['gemini', 'claude', 'codex', 'agy', 'opencode'],
@@ -474,8 +474,13 @@ function defaultVaultState() {
       fallbackToLocalAi: true,
       rrApiCursor: 0,
       rrCliCursor: 0,
-      rrAccountCursors: {}
+      rrAccountCursors: {},
+      rrBucketCursors: {}
     },
+    workerPolicy: { ...DEFAULT_WORKER_POLICY },
+    nodeAssignments: {},
+    cliModelPools: cloneDefaultCliModelPools(),
+    activeLocalLease: null,
     apiProviders: [],
     cliAccounts: [],
     rotationLog: []
@@ -501,14 +506,48 @@ export class AiPoolManager {
     try {
       const raw = JSON.parse(fs.readFileSync(VAULT_PATH, 'utf8'));
       const base = defaultVaultState();
+      const mergedPools = {};
+      for (const eng of SUPPORTED_CLI_ENGINES) {
+        mergedPools[eng] = normalizeCliModelPool(eng, raw.cliModelPools?.[eng]);
+      }
+      const rawAssignments = raw.nodeAssignments && typeof raw.nodeAssignments === 'object' && !Array.isArray(raw.nodeAssignments)
+        ? raw.nodeAssignments
+        : {};
+      const nodeAssignments = {};
+      for (const [nid, asgn] of Object.entries(rawAssignments)) {
+        if (!nid || !asgn || typeof asgn !== 'object') continue;
+        nodeAssignments[nid] = {
+          nodeId: nid,
+          nodeName: String(asgn.nodeName || nid),
+          platform: String(asgn.platform || ''),
+          dedicatedCli: String(asgn.dedicatedCli || 'auto'),
+          effectiveCli: String(asgn.effectiveCli || ''),
+          accountId: String(asgn.accountId || ''),
+          accountEmail: String(asgn.accountEmail || ''),
+          assignedAt: asgn.assignedAt || null,
+          rotateAt: asgn.rotateAt || null,
+          lastRotatedAt: asgn.lastRotatedAt || null,
+          rotationCount: Math.max(0, Number(asgn.rotationCount) || 0),
+          preferredApiProvider: String(asgn.preferredApiProvider || '').toLowerCase(),
+          preferredApiId: String(asgn.preferredApiId || ''),
+          manualAccountLock: Boolean(asgn.manualAccountLock),
+          availableClis: Array.isArray(asgn.availableClis) ? asgn.availableClis : []
+        };
+      }
       return {
         ...base,
         ...raw,
+        version: Math.max(2, Number(raw.version) || 2),
         rotation: {
           ...base.rotation,
           ...(raw.rotation || {}),
-          rrAccountCursors: { ...(raw.rotation?.rrAccountCursors || {}) }
+          rrAccountCursors: { ...(raw.rotation?.rrAccountCursors || {}) },
+          rrBucketCursors: { ...(raw.rotation?.rrBucketCursors || {}) }
         },
+        workerPolicy: normalizeWorkerPolicy(raw.workerPolicy || {}),
+        nodeAssignments,
+        cliModelPools: mergedPools,
+        activeLocalLease: raw.activeLocalLease && typeof raw.activeLocalLease === 'object' ? raw.activeLocalLease : null,
         apiProviders: Array.isArray(raw.apiProviders) ? raw.apiProviders : [],
         cliAccounts: Array.isArray(raw.cliAccounts) ? raw.cliAccounts : [],
         rotationLog: Array.isArray(raw.rotationLog) ? raw.rotationLog : []
@@ -538,10 +577,40 @@ export class AiPoolManager {
   // Public/UI-safe view (NEVER exposes plaintext API keys!)
   getPublicState() {
     const now = Date.now();
+    const providerCounters = {};
+    const providerGroups = {};
+
     const apiProviders = this.vault.apiProviders.map((p) => {
       const plain = decryptSecret(p.apiKeyEnc);
       const cooldownMs = p.stats?.cooldownUntil ? Math.max(0, new Date(p.stats.cooldownUntil).getTime() - now) : 0;
       const risk = assessApiProviderRisk(p, this.vault.apiProviders, this.vault.rotation);
+      const provKey = String(p.provider || 'custom').toLowerCase();
+      providerCounters[provKey] = (providerCounters[provKey] || 0) + 1;
+      const tokenIndex = providerCounters[provKey];
+      const assignedNodeId = String(p.assignedNodeId || '').trim();
+      const enabled = p.enabled !== false;
+      const inCooldown = cooldownMs > 0;
+
+      if (!providerGroups[provKey]) {
+        providerGroups[provKey] = {
+          provider: provKey,
+          label: API_PROVIDER_PRESETS[provKey]?.label || provKey,
+          total: 0,
+          active: 0,
+          cooldown: 0,
+          disabled: 0,
+          assignedNodes: []
+        };
+      }
+      const grp = providerGroups[provKey];
+      grp.total += 1;
+      if (!enabled) grp.disabled += 1;
+      else if (inCooldown) grp.cooldown += 1;
+      else if (Boolean(plain) || provKey === 'custom') grp.active += 1;
+      if (assignedNodeId && !grp.assignedNodes.includes(assignedNodeId)) {
+        grp.assignedNodes.push(assignedNodeId);
+      }
+
       return {
         id: p.id,
         name: p.name,
@@ -551,11 +620,14 @@ export class AiPoolManager {
         model: p.model,
         hasKey: Boolean(plain),
         keyPreview: maskSecret(plain),
+        assignedNodeId,
+        notes: p.notes || '',
+        tokenIndex,
         priority: p.priority ?? 10,
-        enabled: p.enabled !== false,
+        enabled,
         shareWithMesh: p.shareWithMesh !== false,
         dailyLimit: p.dailyLimit || 0,
-        inCooldown: cooldownMs > 0,
+        inCooldown,
         cooldownSecLeft: Math.ceil(cooldownMs / 1000),
         risk,
         stats: p.stats || { requests: 0, success: 0, errors: 0, estTokens: 0 }
@@ -601,6 +673,9 @@ export class AiPoolManager {
         detectedTier: a.detectedTier || '',
         effectiveTier,
         quota,
+        leasedToNodeId: a.leasedToNodeId || '',
+        leasedToNodeName: a.leasedToNodeName || '',
+        lastLeasedAt: a.lastLeasedAt || null,
         priority: a.priority ?? 10,
         enabled: a.enabled !== false,
         inCooldown: cooldownMs > 0,
@@ -618,6 +693,13 @@ export class AiPoolManager {
       presets: API_PROVIDER_PRESETS,
       supportedClis: SUPPORTED_CLI_ENGINES,
       rotation: this.vault.rotation,
+      workerPolicy: this.vault.workerPolicy,
+      nodeAssignments: this.getWorkerAssignmentsList(),
+      nodeAssignmentsMap: this.vault.nodeAssignments,
+      cliModelPools: this.vault.cliModelPools,
+      cliModelDefaults: CLI_MODEL_DEFAULTS,
+      activeLocalLease: this.vault.activeLocalLease || null,
+      providerGroups,
       apiProviders,
       cliAccounts,
       highRiskCount,
@@ -675,6 +757,8 @@ export class AiPoolManager {
       baseUrl,
       model,
       apiKeyEnc,
+      assignedNodeId: payload.assignedNodeId !== undefined ? String(payload.assignedNodeId || '').trim() : String(existing?.assignedNodeId || '').trim(),
+      notes: payload.notes !== undefined ? String(payload.notes || '').trim() : String(existing?.notes || '').trim(),
       priority: Math.max(1, Math.min(100, Number(payload.priority ?? existing?.priority ?? 10) || 10)),
       enabled: payload.enabled !== undefined ? Boolean(payload.enabled) : (existing ? existing.enabled : true),
       shareWithMesh: payload.shareWithMesh !== undefined ? Boolean(payload.shareWithMesh) : (existing ? existing.shareWithMesh : true),
@@ -689,6 +773,96 @@ export class AiPoolManager {
     }
     this.save();
     return this.getPublicState().apiProviders.find((p) => p.id === id);
+  }
+
+  upsertManyApiTokens(payload = {}) {
+    const providerType = String(payload.provider || 'kimi').toLowerCase();
+    const preset = API_PROVIDER_PRESETS[providerType] || API_PROVIDER_PRESETS.custom;
+    const baseUrl = String(payload.baseUrl || preset.baseUrl || '').trim().replace(/\/+$/, '');
+    const model = String(payload.model || preset.defaultModel || '').trim();
+    const baseName = String(payload.namePrefix || preset.label || providerType.toUpperCase()).trim();
+    const assignedNodeId = String(payload.assignedNodeId || '').trim();
+    const shareWithMesh = payload.shareWithMesh !== undefined ? Boolean(payload.shareWithMesh) : true;
+    const priority = Math.max(1, Math.min(100, Number(payload.priority ?? 10) || 10));
+    const notes = String(payload.notes || '').trim();
+
+    if (!baseUrl) throw new Error('Thiếu Base URL của API.');
+    if (!model) throw new Error('Thiếu tên Model cần gọi.');
+
+    const rawLines = Array.isArray(payload.apiKeys)
+      ? payload.apiKeys.flatMap((x) => String(x || '').split(/\r?\n/))
+      : String(payload.apiKeys || '').split(/\r?\n/);
+
+    const existingKeys = new Set();
+    let existingCount = 0;
+    for (const p of this.vault.apiProviders) {
+      if (String(p.provider || '').toLowerCase() === providerType) {
+        existingCount += 1;
+        const plain = decryptSecret(p.apiKeyEnc);
+        if (plain) existingKeys.add(plain);
+      }
+    }
+
+    const added = [];
+    const skipped = [];
+    let nextIdx = existingCount + 1;
+
+    for (const rawLine of rawLines) {
+      const line = String(rawLine || '').trim();
+      if (!line || line.startsWith('#') || line.startsWith('//')) continue;
+
+      let customLabel = '';
+      let key = line;
+      const pipeIdx = line.indexOf('|');
+      if (pipeIdx > 0) {
+        customLabel = line.slice(0, pipeIdx).trim();
+        key = line.slice(pipeIdx + 1).trim();
+      }
+      if (!key) {
+        skipped.push({ raw: line, reason: 'empty' });
+        continue;
+      }
+      if (existingKeys.has(key)) {
+        skipped.push({ keyPreview: maskSecret(key), label: customLabel, reason: 'duplicate' });
+        continue;
+      }
+
+      existingKeys.add(key);
+      const entryName = customLabel || `${baseName} #${nextIdx}`;
+      nextIdx += 1;
+
+      const created = this.upsertApiProvider({
+        provider: providerType,
+        protocol: payload.protocol || preset.protocol || 'openai',
+        name: entryName,
+        baseUrl,
+        model,
+        apiKey: key,
+        assignedNodeId,
+        shareWithMesh,
+        priority,
+        notes,
+        enabled: true
+      });
+      if (created) added.push(created);
+    }
+
+    if (added.length > 0) {
+      this.recordLog({
+        kind: 'api-batch-import',
+        engine: providerType,
+        target: `${baseName} (+${added.length} tokens)`,
+        status: 'ok',
+        message: `🔑 Đã thêm ${added.length} token ${providerType.toUpperCase()}${assignedNodeId ? ` cho máy ${assignedNodeId}` : ' vào Pool chung'}${skipped.length > 0 ? ` (bỏ qua ${skipped.length} trùng/trống)` : ''}`
+      });
+    }
+
+    return {
+      ok: true,
+      added,
+      skipped,
+      count: added.length
+    };
   }
 
   deleteApiProvider(id) {
@@ -1022,6 +1196,13 @@ export class AiPoolManager {
   deleteCliAccount(id) {
     const target = this.vault.cliAccounts.find((a) => a.id === id);
     this.vault.cliAccounts = this.vault.cliAccounts.filter((a) => a.id !== id);
+    for (const asgn of Object.values(this.vault.nodeAssignments || {})) {
+      if (asgn && asgn.accountId === id) {
+        asgn.accountId = '';
+        asgn.accountEmail = '';
+        asgn.rotateAt = null;
+      }
+    }
     this.save();
     if (target?.profileDir && target.profileDir.startsWith(CLI_PROFILES_DIR)) {
       try { fs.rmSync(target.profileDir, { recursive: true, force: true }); } catch {}

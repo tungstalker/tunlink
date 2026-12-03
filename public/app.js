@@ -3535,7 +3535,391 @@ function syncProviderPresetFields() {
 document.getElementById('ap-provider-type')?.addEventListener('change', syncProviderPresetFields);
 syncProviderPresetFields();
 
-function renderAiPool() {
+const AP_PROVIDER_LABELS = {
+  openai: '🤖 OpenAI',
+  anthropic: '🟠 Claude API',
+  gemini: '✨ Gemini API',
+  grok: '⚡ Grok',
+  kimi: '🌙 Kimi / Kiwi',
+  deepseek: '🐋 DeepSeek',
+  openrouter: '🧭 OpenRouter',
+  groq: '⚡ Groq',
+  qwen: '🟣 Qwen',
+  zhipu: '🧠 Zhipu GLM',
+  cerebras: '⚡ Cerebras',
+  fireworks: '🔥 Fireworks',
+  together: '🤝 Together',
+  mistral: '🌊 Mistral',
+  perplexity: '🔍 Perplexity',
+  huggingface: '🤗 Hugging Face',
+  custom: '⚙️ Custom API'
+};
+
+const AP_CLI_ENGINE_OPTIONS = [
+  { value: 'auto', label: '🤖 Tự động không trùng' },
+  { value: 'agy', label: '⚡ Antigravity (agy)' },
+  { value: 'gemini', label: '✨ Gemini CLI' },
+  { value: 'claude', label: '🟠 Claude Code' },
+  { value: 'codex', label: '🟢 Codex CLI' },
+  { value: 'opencode', label: '💻 OpenCode' }
+];
+
+const AP_CLI_ENGINE_LABELS = {
+  auto: '🤖 Tự động không trùng',
+  agy: '⚡ Antigravity (agy)',
+  gemini: '✨ Gemini CLI',
+  claude: '🟠 Claude Code',
+  codex: '🟢 Codex CLI',
+  opencode: '💻 OpenCode'
+};
+
+function workerPlatformIcon(platform) {
+  if (platform === 'win32') return '💻';
+  if (platform === 'linux') return '🐧';
+  if (platform === 'darwin') return '🍎';
+  if (platform === 'android' || platform === 'ios') return '📱';
+  return '🖥️';
+}
+
+function isDesktopWorkerNode(node) {
+  if (!node) return false;
+  const plat = String(node.platform || '').toLowerCase();
+  if (plat === 'android' || plat === 'ios' || node.deviceType === 'mobile') return false;
+  return true;
+}
+
+function formatRotateCountdown(nextRotateInMs, rotateAt) {
+  let ms = typeof nextRotateInMs === 'number' && !Number.isNaN(nextRotateInMs) ? nextRotateInMs : null;
+  if (ms === null && rotateAt) {
+    const t = new Date(rotateAt).getTime();
+    if (!Number.isNaN(t)) ms = t - Date.now();
+  }
+  if (ms === null) return '';
+  if (ms <= 0) return '⏳ Đến hạn đổi';
+  const totalMin = Math.max(1, Math.ceil(ms / 60000));
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  if (h > 0 && m > 0) return `⏳ Tự đổi sau ${h}g ${m}p`;
+  if (h > 0) return `⏳ Tự đổi sau ${h}g`;
+  return `⏳ Tự đổi sau ${m}p`;
+}
+
+function getKnownWorkerNodes(pool) {
+  const byId = new Map();
+  for (const n of meshData?.nodes || []) {
+    if (!n?.nodeId) continue;
+    byId.set(n.nodeId, {
+      nodeId: n.nodeId,
+      nodeName: n.nodeName || n.nodeId,
+      platform: n.platform || '',
+      online: Boolean(n.online),
+      isSelf: Boolean(n.isSelf),
+      deviceType: n.deviceType || ''
+    });
+  }
+  for (const a of pool?.nodeAssignments || []) {
+    if (!a?.nodeId) continue;
+    if (!byId.has(a.nodeId)) {
+      byId.set(a.nodeId, {
+        nodeId: a.nodeId,
+        nodeName: a.nodeName || a.nodeId,
+        platform: a.platform || '',
+        online: false,
+        isSelf: false,
+        deviceType: ''
+      });
+    }
+  }
+  return [...byId.values()];
+}
+
+function syncProviderNodeSelect(pool) {
+  const sel = document.getElementById('ap-provider-node');
+  if (!sel || document.activeElement === sel) return;
+  const workers = getKnownWorkerNodes(pool).filter((n) => isDesktopWorkerNode(n));
+  const fp = workers.map((w) => `${w.nodeId}:${w.nodeName}:${w.platform}:${w.online}`).join('|');
+  if (sel.dataset.nodesFp === fp) return;
+  const prevVal = sel.value;
+  sel.dataset.nodesFp = fp;
+  sel.innerHTML = `<option value="">🌐 Dùng chung &amp; Xoay vòng cả cụm</option>` + workers.map((w) => {
+    const icon = workerPlatformIcon(w.platform);
+    const selfSuffix = w.isSelf ? ' (Máy này)' : (w.online ? '' : ' • Offline');
+    return `<option value="${escapeHtml(w.nodeId)}">${icon} ${escapeHtml(w.nodeName)}${selfSuffix}</option>`;
+  }).join('');
+  if (prevVal && [...sel.options].some((o) => o.value === prevVal)) {
+    sel.value = prevVal;
+  }
+}
+
+function renderProviderGroupsBar(pool) {
+  const barEl = document.getElementById('ap-provider-groups-bar');
+  if (!barEl) return;
+  let groups = Array.isArray(pool.providerGroups) ? pool.providerGroups : [];
+  if (groups.length === 0 && Array.isArray(pool.apiProviders) && pool.apiProviders.length > 0) {
+    const map = new Map();
+    for (const p of pool.apiProviders) {
+      const key = p.provider || 'custom';
+      const cur = map.get(key) || {
+        provider: key,
+        label: AP_PROVIDER_LABELS[key] || key,
+        total: 0,
+        active: 0,
+        cooldown: 0,
+        assignedNodes: []
+      };
+      cur.total += 1;
+      if (p.enabled && !p.inCooldown) cur.active += 1;
+      if (p.enabled && p.inCooldown) cur.cooldown += 1;
+      if (p.assignedNodeId && !cur.assignedNodes.includes(p.assignedNodeId)) cur.assignedNodes.push(p.assignedNodeId);
+      map.set(key, cur);
+    }
+    groups = [...map.values()];
+  }
+  if (groups.length === 0) {
+    barEl.classList.add('hidden');
+    barEl.innerHTML = '';
+    return;
+  }
+  barEl.classList.remove('hidden');
+  barEl.innerHTML = groups.map((g) => {
+    const label = g.label || AP_PROVIDER_LABELS[g.provider] || g.provider;
+    const statusCls = (g.active || 0) > 0 ? 'is-ready' : 'is-warn';
+    const cdText = (g.cooldown || 0) > 0 ? `, ${g.cooldown} cooldown` : '';
+    return `
+      <span class="ap-group-chip ${statusCls}" title="${escapeHtml(label)}: ${g.total || 0} token (${g.active || 0} sẵn sàng${cdText})">
+        <strong>${escapeHtml(label)}:</strong>
+        <span>${g.total || 0} token (${g.active || 0} sẵn sàng${cdText})</span>
+      </span>`;
+  }).join('');
+}
+
+function renderWorkerAllocation(pool, force = false) {
+  const wp = pool.workerPolicy || {};
+  const setCheck = (id, val) => {
+    const el = document.getElementById(id);
+    if (el && (force || document.activeElement !== el)) el.checked = Boolean(val);
+  };
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el && (force || document.activeElement !== el)) el.value = String(val);
+  };
+
+  setCheck('ap-wp-auto-gmail', wp.autoAssignGmail !== false);
+  setCheck('ap-wp-exclusive-cli', wp.enforceExclusiveCliPerNode !== false);
+  setCheck('ap-wp-auto-model', wp.autoRotateCliModels !== false);
+  const rotateHrs = Number(wp.rotateIntervalHours) || 6;
+  const rotSel = document.getElementById('ap-wp-rotate-hours');
+  if (rotSel && (force || document.activeElement !== rotSel)) {
+    if (![...rotSel.options].some((o) => Number(o.value) === rotateHrs)) {
+      const opt = document.createElement('option');
+      opt.value = String(rotateHrs);
+      opt.textContent = `${rotateHrs} giờ`;
+      rotSel.appendChild(opt);
+    }
+    rotSel.value = String(rotateHrs);
+  }
+  setVal('ap-wp-model-mode', wp.cliModelMode || 'auto_smart');
+
+  // Merge nodeAssignments with desktop nodes from meshData.nodes
+  const nodeInfoById = new Map();
+  for (const n of meshData?.nodes || []) {
+    if (n?.nodeId) nodeInfoById.set(n.nodeId, n);
+  }
+  const mergedWorkers = [];
+  const seenIds = new Set();
+  for (const a of pool.nodeAssignments || []) {
+    if (!a?.nodeId) continue;
+    const live = nodeInfoById.get(a.nodeId);
+    seenIds.add(a.nodeId);
+    mergedWorkers.push({
+      ...a,
+      nodeName: live?.nodeName || a.nodeName || a.nodeId,
+      platform: live?.platform || a.platform || '',
+      online: live ? Boolean(live.online) : Boolean(a.online),
+      isSelf: Boolean(live?.isSelf)
+    });
+  }
+  for (const n of meshData?.nodes || []) {
+    if (!n?.nodeId || seenIds.has(n.nodeId) || !isDesktopWorkerNode(n)) continue;
+    seenIds.add(n.nodeId);
+    mergedWorkers.push({
+      nodeId: n.nodeId,
+      nodeName: n.nodeName || n.nodeId,
+      platform: n.platform || '',
+      online: Boolean(n.online),
+      isSelf: Boolean(n.isSelf),
+      dedicatedCli: 'auto',
+      effectiveCli: '',
+      accountId: '',
+      accountEmail: '',
+      rotationCount: 0,
+      preferredApiProvider: '',
+      nextRotateInMs: null,
+      rotateAt: null
+    });
+  }
+
+  const summaryPill = document.getElementById('ap-worker-summary-pill');
+  if (summaryPill) {
+    const onlineCount = mergedWorkers.filter((w) => w.online).length;
+    summaryPill.textContent = `${mergedWorkers.length} máy (${onlineCount} online) • Xoay Gmail ${rotateHrs}g`;
+    summaryPill.className = `pill ${onlineCount > 0 ? 'pill-ok' : 'pill-idle'}`;
+  }
+
+  // Render Per-Worker Assignment Matrix (skip while user interacts with a select inside)
+  const matrixEl = document.getElementById('ap-worker-matrix');
+  if (matrixEl && (force || !matrixEl.contains(document.activeElement))) {
+    if (mergedWorkers.length === 0) {
+      matrixEl.innerHTML = '<p class="muted small-text">Chưa phát hiện máy Worker nào trong cụm TunLink.</p>';
+    } else {
+      const cliAccounts = pool.cliAccounts || [];
+      const providerGroups = Array.isArray(pool.providerGroups) ? pool.providerGroups : [];
+      matrixEl.innerHTML = mergedWorkers.map((w) => {
+        const icon = workerPlatformIcon(w.platform);
+        const effCliKey = w.effectiveCli || (w.dedicatedCli && w.dedicatedCli !== 'auto' ? w.dedicatedCli : '');
+        const effCliLabel = effCliKey ? (AP_CLI_ENGINE_LABELS[effCliKey] || effCliKey) : 'Chờ phân bổ CLI';
+        const matchedAcc = w.accountId ? cliAccounts.find((a) => a.id === w.accountId) : null;
+        const emailDisplay = w.accountEmail || matchedAcc?.accountEmail || matchedAcc?.label || '';
+        const countdown = emailDisplay ? formatRotateCountdown(w.nextRotateInMs, w.rotateAt) : '';
+        const rotCount = Number(w.rotationCount) || 0;
+
+        const cliOptionsHtml = AP_CLI_ENGINE_OPTIONS.map((opt) =>
+          `<option value="${opt.value}" ${(w.dedicatedCli || 'auto') === opt.value ? 'selected' : ''}>${opt.label}</option>`
+        ).join('');
+
+        const accOptionsHtml = `<option value="">🤖 Tự động</option>` + cliAccounts.map((acc) => {
+          const emailText = acc.accountEmail || acc.label || acc.id;
+          const leaseTag = acc.leasedToNodeName && acc.leasedToNodeId !== w.nodeId ? ` (đang ở ${acc.leasedToNodeName})` : '';
+          const offTag = acc.enabled === false ? ' [Tạm ngưng]' : '';
+          return `<option value="${escapeHtml(acc.id)}" ${w.accountId === acc.id ? 'selected' : ''}>${escapeHtml(emailText + leaseTag + offTag)}</option>`;
+        }).join('');
+
+        const groupMap = new Map();
+        for (const g of providerGroups) {
+          groupMap.set(g.provider, `${g.label || AP_PROVIDER_LABELS[g.provider] || g.provider} (${g.total || 0} token)`);
+        }
+        if (w.preferredApiProvider && !groupMap.has(w.preferredApiProvider)) {
+          groupMap.set(w.preferredApiProvider, AP_PROVIDER_LABELS[w.preferredApiProvider] || w.preferredApiProvider);
+        }
+        const apiOptionsHtml = `<option value="">🌐 Tự động toàn kho API</option>` + [...groupMap.entries()].map(([prov, text]) =>
+          `<option value="${escapeHtml(prov)}" ${w.preferredApiProvider === prov ? 'selected' : ''}>${escapeHtml(text)}</option>`
+        ).join('');
+
+        return `
+          <div class="ap-worker-card ${w.online ? '' : 'is-offline'}" data-node-id="${escapeHtml(w.nodeId)}" data-node-name="${escapeHtml(w.nodeName)}">
+            <div class="ap-worker-head">
+              <div class="ap-worker-title">
+                <span class="ap-worker-icon">${icon}</span>
+                <div style="min-width:0;">
+                  <div class="ap-worker-name">${escapeHtml(w.nodeName)}${w.isSelf ? ' <span class="tag">Máy này</span>' : ''}</div>
+                </div>
+              </div>
+              <div class="ap-worker-badges">
+                <span class="pill ${w.online ? 'pill-ok' : 'pill-off'}">${w.online ? '🟢 Online' : '⚪ Offline'}</span>
+                <span class="pill pill-blue" title="CLI đang áp dụng cho máy này">${escapeHtml(effCliLabel)}</span>
+              </div>
+            </div>
+
+            <div class="ap-worker-rows">
+              <div class="ap-worker-row">
+                <label class="ap-worker-label">CLI riêng của máy</label>
+                <select class="ap-w-cli" data-node-id="${escapeHtml(w.nodeId)}" data-node-name="${escapeHtml(w.nodeName)}">
+                  ${cliOptionsHtml}
+                </select>
+              </div>
+
+              <div class="ap-worker-row">
+                <div class="ap-worker-label-row">
+                  <span class="ap-worker-label">Gmail đang gán (chống trùng máy)</span>
+                  <span class="ap-worker-rot-meta">
+                    ${countdown ? `<span class="pill pill-busy">${escapeHtml(countdown)}</span>` : ''}
+                    <span class="muted small-text">Đã xoay: <strong>${rotCount}</strong> lần</span>
+                  </span>
+                </div>
+                <div class="ap-worker-email-line">
+                  ${emailDisplay
+                    ? `<strong>📧 ${escapeHtml(emailDisplay)}</strong>`
+                    : '<span class="muted small-text">Chưa gán — bấm <strong>⚡ Tự phân bổ ngay</strong></span>'}
+                </div>
+                <div class="ap-worker-inline-ctrl">
+                  <select class="ap-w-account" data-node-id="${escapeHtml(w.nodeId)}" data-node-name="${escapeHtml(w.nodeName)}">
+                    ${accOptionsHtml}
+                  </select>
+                  <button type="button" class="btn btn-secondary btn-xs" data-action="rotate-worker-gmail" data-node-id="${escapeHtml(w.nodeId)}" data-node-name="${escapeHtml(w.nodeName)}">🔄 Đổi Gmail</button>
+                </div>
+              </div>
+
+              <div class="ap-worker-row">
+                <label class="ap-worker-label">API ưu tiên của máy (tự xoay vòng nhiều token)</label>
+                <select class="ap-w-api-provider" data-node-id="${escapeHtml(w.nodeId)}" data-node-name="${escapeHtml(w.nodeName)}">
+                  ${apiOptionsHtml}
+                </select>
+              </div>
+            </div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  // Render Collapsible CLI Model Rotation Grid
+  const modelsEl = document.getElementById('ap-cli-models-grid');
+  if (modelsEl && (force || !modelsEl.contains(document.activeElement))) {
+    const poolsMap = pool.cliModelPools || {};
+    const canonicalOrder = ['agy', 'gemini', 'claude', 'codex', 'opencode'];
+    const keys = [
+      ...canonicalOrder.filter((k) => poolsMap[k]),
+      ...Object.keys(poolsMap).filter((k) => !canonicalOrder.includes(k))
+    ];
+    if (keys.length === 0) {
+      modelsEl.innerHTML = '<p class="muted small-text">Chưa có dữ liệu cấu hình xoay vòng Model CLI từ máy chủ.</p>';
+    } else {
+      modelsEl.innerHTML = keys.map((eng) => {
+        const cfg = poolsMap[eng] || {};
+        const modelsStr = Array.isArray(cfg.models) ? cfg.models.join(', ') : '';
+        return `
+          <div class="ap-cli-model-card" data-engine="${escapeHtml(eng)}">
+            <div class="ap-cm-head">
+              <strong>${escapeHtml(AP_CLI_ENGINE_LABELS[eng] || eng)}</strong>
+              <div class="ap-cm-head-right">
+                ${cfg.lastModel ? `<span class="pill pill-idle" title="Model gần nhất đã dùng">🎯 ${escapeHtml(cfg.lastModel)}</span>` : ''}
+                <label class="checkbox-inline small-text">
+                  <input type="checkbox" class="ap-cm-enabled" ${cfg.enabled !== false ? 'checked' : ''} />
+                  <span>Bật</span>
+                </label>
+              </div>
+            </div>
+            <div class="ap-cm-tiers">
+              <label>
+                <span>Tiết kiệm (Saver)</span>
+                <input type="text" class="ap-cm-saver" value="${escapeHtml(cfg.saver || '')}" placeholder="vd: gemini-2.5-flash" />
+              </label>
+              <label>
+                <span>Nhanh (Fast)</span>
+                <input type="text" class="ap-cm-fast" value="${escapeHtml(cfg.fast || '')}" placeholder="vd: gemini-2.5-flash" />
+              </label>
+              <label>
+                <span>Lập trình (Coding)</span>
+                <input type="text" class="ap-cm-coding" value="${escapeHtml(cfg.coding || '')}" placeholder="vd: claude-sonnet-4" />
+              </label>
+              <label>
+                <span>Suy luận (Reasoning)</span>
+                <input type="text" class="ap-cm-reasoning" value="${escapeHtml(cfg.reasoning || '')}" placeholder="vd: gemini-2.5-pro" />
+              </label>
+            </div>
+            <label class="ap-cm-models-field">
+              <span>Danh sách xoay vòng (models, cách nhau bởi dấu phẩy)</span>
+              <input type="text" class="ap-cm-models" value="${escapeHtml(modelsStr)}" placeholder="model-1, model-2, model-3" />
+            </label>
+            <div class="ap-cm-footer">
+              <button type="button" class="btn btn-primary btn-xs" data-action="save-cli-models" data-engine="${escapeHtml(eng)}">💾 Lưu</button>
+            </div>
+          </div>`;
+      }).join('');
+    }
+  }
+}
+
+function renderAiPool(force = false) {
   const pool = meshData?.aiPool;
   if (!pool) return;
 
@@ -3549,6 +3933,10 @@ function renderAiPool() {
     accPill.textContent = `${pool.activeAccountCount || 0}/${(pool.cliAccounts || []).length} tài khoản CLI`;
     accPill.className = `pill ${pool.activeAccountCount > 0 ? 'pill-ok' : 'pill-idle'}`;
   }
+
+  syncProviderNodeSelect(pool);
+  renderProviderGroupsBar(pool);
+  renderWorkerAllocation(pool, force);
 
   // Sync rotation settings form without clobbering active typing
   const rot = pool.rotation || {};
@@ -3570,6 +3958,12 @@ function renderAiPool() {
     return `<span class="pill ${cls}" title="${escapeHtml((risk.reasons || []).join(' '))}">${escapeHtml(risk.badge || risk.level)}</span>`;
   };
 
+  // Build quick node lookup for provider pin badges
+  const nodeNameById = new Map();
+  for (const n of getKnownWorkerNodes(pool)) {
+    nodeNameById.set(n.nodeId, n.nodeName);
+  }
+
   // Render External API Providers list (Draggable to reorder priority!)
   const provEl = document.getElementById('aipool-providers-list');
   if (provEl && !apDragActive) {
@@ -3577,7 +3971,24 @@ function renderAiPool() {
     if (list.length === 0) {
       provEl.innerHTML = '<p class="muted small-text">Chưa có External API nào. Thêm API Key ở form trên để cả mạng TunLink dùng chung mà không tốn RAM/GPU.</p>';
     } else {
+      const countsByProvider = {};
+      for (const item of list) {
+        const key = item.provider || 'custom';
+        countsByProvider[key] = (countsByProvider[key] || 0) + 1;
+      }
+      const seenByProvider = {};
       provEl.innerHTML = list.map((p, idx) => {
+        const provKey = p.provider || 'custom';
+        seenByProvider[provKey] = (seenByProvider[provKey] || 0) + 1;
+        const multiTokenBadge = countsByProvider[provKey] > 1
+          ? `<span class="pill pill-token-idx" title="Token #${p.tokenIndex || seenByProvider[provKey]} của nhóm ${escapeHtml(provKey)}">#${p.tokenIndex || seenByProvider[provKey]}</span>`
+          : '';
+        const assignedLabel = p.assignedNodeId
+          ? (nodeNameById.get(p.assignedNodeId) || p.assignedNodeName || p.assignedNodeId)
+          : '';
+        const workerScopeBadge = p.assignedNodeId
+          ? `<span class="pill pill-worker-pin" title="API Token này gán riêng cho máy Worker">🖥️ Riêng: ${escapeHtml(assignedLabel)}</span>`
+          : '<span class="pill pill-idle" title="API Token dùng chung & tự xoay vòng cho cả cụm">🌐 Xoay vòng cả cụm</span>';
         const stBadge = !p.enabled
           ? '<span class="pill pill-off">⏸ Đang tạm ngưng</span>'
           : (p.inCooldown
@@ -3594,6 +4005,8 @@ function renderAiPool() {
                 <span class="cli-drag-rank">#${idx + 1}</span>
                 <strong>${escapeHtml(p.name)}</strong>
                 <span class="pill pill-blue">${escapeHtml(p.provider)}</span>
+                ${multiTokenBadge}
+                ${workerScopeBadge}
                 ${stBadge}
                 ${renderRiskBadge(p.risk)}
                 ${p.shareWithMesh ? '<span class="pill pill-idle">🌐 Chia sẻ mạng</span>' : ''}
@@ -3645,6 +4058,9 @@ function renderAiPool() {
               return `<span class="pill ${cls}" title="${escapeHtml(it.detail || '')}">${ic} ${escapeHtml(it.name)}</span>`;
             }).join('')}</div>`
           : '';
+        const leaseBadge = a.leasedToNodeName
+          ? `<span class="pill pill-worker-pin" title="Gmail này đang được gán độc quyền cho máy Worker">🖥️ Đang gán cho: ${escapeHtml(a.leasedToNodeName)}</span>`
+          : '';
         return `
           <div class="file-item ap-item draggable-card" draggable="true" data-drag-kind="cliAccounts" data-drag-id="${escapeHtml(a.id)}">
             <div style="min-width:0;">
@@ -3654,6 +4070,7 @@ function renderAiPool() {
                 <strong>📧 ${escapeHtml(displayEmail)}</strong>
                 ${extraNote ? `<span class="tag">${escapeHtml(extraNote)}</span>` : ''}
                 <span class="pill pill-blue">${escapeHtml(engLabel)}</span>
+                ${leaseBadge}
                 ${stBadge}
                 ${renderRiskBadge(a.risk)}
                 ${a.hasPassword ? '<span class="pill pill-idle" title="Mật khẩu đã mã hóa AES-256 cục bộ">🔐 Đã lưu Pass</span>' : ''}
