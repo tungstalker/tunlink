@@ -494,13 +494,13 @@ function renderPending(pending) {
 }
 
 function renderDiscovered(discovered) {
+  const el = document.getElementById('discovered-list');
+  if (!el) return;
   const fingerprint = JSON.stringify(
     discovered.map((d) => ({ id: d.nodeId, name: d.nodeName, url: d.endpointUrl, pub: d.publicUrl, p: d.platform }))
   );
   if (fingerprint === lastDiscoveredFingerprint) return;
   lastDiscoveredFingerprint = fingerprint;
-
-  const el = document.getElementById('discovered-list');
   if (discovered.length === 0) {
     el.innerHTML = '<p class="muted">Chưa thấy máy chưa liên kết nào trong LAN. Bật TunLink trên máy khác cùng LAN hoặc nhập Domain từ xa ở ô dưới.</p>';
     return;
@@ -545,7 +545,21 @@ function renderAll() {
 
   // Stats
   document.getElementById('stat-nodes').textContent = `${onlineNodes.length}/${visibleNodes.length}`;
-  document.getElementById('stat-discovered').textContent = String(discovered.length);
+  const activeWfCount = Number(meshData.workflowsSummary?.activeCount ?? (meshData.swarm?.jobs || []).filter((j) => j && ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(j.status)).length);
+  const statWfEl = document.getElementById('stat-workflows');
+  if (statWfEl) {
+    statWfEl.textContent = activeWfCount > 0
+      ? `${activeWfCount} đang chạy`
+      : (meshData.workflowsSummary?.globalPresetName || '0 đang chạy');
+  }
+  const navWfBadge = document.getElementById('nav-workflow-badge');
+  if (navWfBadge) {
+    navWfBadge.textContent = String(activeWfCount);
+    navWfBadge.classList.toggle('hidden', activeWfCount <= 0);
+  }
+  if (document.getElementById('tab-workflow')?.classList.contains('active') && typeof loadWorkflowOverview === 'function') {
+    loadWorkflowOverview(false);
+  }
   const totalRam = onlineNodes.reduce((s, n) => s + (n.ram?.totalGb || 0), 0);
   const totalVram = onlineNodes.reduce((s, n) => s + (n.gpu?.vramGb || 0), 0);
   document.getElementById('stat-resources').textContent = `${Math.round(totalRam)} GB RAM / ${Math.round(totalVram * 10) / 10} GB VRAM`;
@@ -799,7 +813,7 @@ function renderAll() {
 
       const remoteLine = n.remoteUrl ? `<br/>Domain: <code>${escapeHtml(n.remoteUrl)}</code>` : '';
       const slotBadge = n.slot
-        ? `<button type="button" class="node-slot-tag" onclick="selectMachineSlot(${n.slot})" title="Mở đường dẫn trực tiếp /${n.slot}">/${n.slot}</button>`
+        ? `<span class="node-slot-tag" title="Đường dẫn trực tiếp /${n.slot}">/${n.slot}</span>`
         : '';
       const slotLinkLine = n.slotUrl
         ? `<br/>Link nhanh: <code>${escapeHtml(n.slotUrl)}</code> <button type="button" class="btn btn-ghost btn-xs" style="padding:1px 6px;font-size:0.7rem" onclick="copyText('${escapeHtml(n.slotUrl)}', 'Đã copy link máy /${n.slot}!')">📋</button>`
@@ -829,23 +843,29 @@ function renderAll() {
   // Blocked peers
   const blocked = meshData.blockedPeers || [];
   const blockedDetails = document.getElementById('blocked-details');
-  document.getElementById('blocked-count').textContent = String(blocked.length);
-  if (blocked.length > 0) {
-    blockedDetails.classList.remove('hidden');
-    document.getElementById('blocked-list').innerHTML = blocked
-      .map(
-        (b) => `
-        <div class="proj-item">
-          <div>
-            <strong>${escapeHtml(b.nodeName || b.nodeId)}</strong>
-            <div class="proj-path">${escapeHtml(b.nodeId)}</div>
-          </div>
-          <button type="button" class="btn btn-ghost btn-xs" onclick="unblockPeer('${escapeHtml(b.nodeId)}')">👁️ Bỏ ẩn</button>
-        </div>`
-      )
-      .join('');
-  } else {
-    blockedDetails.classList.add('hidden');
+  const blockedCountEl = document.getElementById('blocked-count');
+  if (blockedCountEl) blockedCountEl.textContent = String(blocked.length);
+  if (blockedDetails) {
+    if (blocked.length > 0) {
+      blockedDetails.classList.remove('hidden');
+      const blockedListEl = document.getElementById('blocked-list');
+      if (blockedListEl) {
+        blockedListEl.innerHTML = blocked
+          .map(
+            (b) => `
+            <div class="proj-item">
+              <div>
+                <strong>${escapeHtml(b.nodeName || b.nodeId)}</strong>
+                <div class="proj-path">${escapeHtml(b.nodeId)}</div>
+              </div>
+              <button type="button" class="btn btn-ghost btn-xs" onclick="unblockPeer('${escapeHtml(b.nodeId)}')">👁️ Bỏ ẩn</button>
+            </div>`
+          )
+          .join('');
+      }
+    } else {
+      blockedDetails.classList.add('hidden');
+    }
   }
 
   // Dropdowns for System Control, Explorer, Terminal & WoL Relay
@@ -2195,6 +2215,9 @@ function switchWorkspaceTab(tabId) {
     window.onAllianceTabShown();
   } else if (tabId !== 'tab-alliance' && typeof window.onAllianceTabHidden === 'function') {
     window.onAllianceTabHidden();
+  }
+  if (tabId === 'tab-workflow' && typeof loadWorkflowOverview === 'function') {
+    loadWorkflowOverview(true);
   }
   if (tabId === 'tab-security' && typeof window.loadAllianceDefaultSettings === 'function') {
     window.loadAllianceDefaultSettings();
