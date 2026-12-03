@@ -125,7 +125,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.6.3';
+let APP_VERSION = '5.6.4';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -762,6 +762,7 @@ const watchdog = new MeshWatchdog({
 
 const updater = new AutoUpdater({
   getConfig: () => config,
+  saveConfig,
   isBusy: () => busyState.busy,
   onBeforeRestart: async () => {
     discovery.stop();
@@ -2335,6 +2336,8 @@ async function handleRequest(req, res) {
       '/api/peers/update-remote',
       '/api/peers/update-mac',
       '/api/update/check',
+      '/api/update/versions',
+      '/api/update/rollback',
       '/api/autopush/now',
       '/api/autopush/status',
       '/api/ai-pool',
