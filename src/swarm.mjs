@@ -656,7 +656,14 @@ export class SwarmOrchestrator {
     // Dynamic Task-Based Model Auto-Switching / Benchmark-Driven Rotation for Local AI!
     let autoSwitchNote = '';
     if (chosenLead.engine === 'local-ai' && this.getConfig()?.autoModelSwitch !== false && this.switchNodeModel) {
-      const userPinnedNode = Boolean(effectivePreferred?.nodeId && effectivePreferred.nodeId !== '__auto__');
+      // Only lock rotation to a single node if caller explicitly passed a non-auto leadAi override in this request
+      const explicitPin = Boolean(
+        mode !== 'auto' &&
+        leadAi?.nodeId &&
+        leadAi.nodeId !== '__auto__' &&
+        leadAi.engine &&
+        leadAi.engine !== 'auto-smart'
+      );
       let targetNodeId = chosenLead.nodeId;
       let targetNodeName = chosenLead.nodeName;
       let targetModel = chosenLead.model;
@@ -670,7 +677,7 @@ export class SwarmOrchestrator {
       if (this.modelLab && typeof this.modelLab.selectOptimalLocalModelForTask === 'function') {
         const labPick = this.modelLab.selectOptimalLocalModelForTask({
           instruction: cleanText,
-          roster: userPinnedNode ? roster.filter((r) => r.nodeId === chosenLead.nodeId) : roster,
+          roster: explicitPin ? roster.filter((r) => r.nodeId === chosenLead.nodeId) : roster,
           preferredNodeId: chosenLead.nodeId
         });
         if (labPick.enabled && labPick.recommended?.model) {
@@ -715,6 +722,8 @@ export class SwarmOrchestrator {
           chosenLead.nodeId = targetNodeId;
           chosenLead.nodeName = targetNodeName;
           chosenLead.model = targetModel;
+          const targetRosterNode = roster.find((r) => r.nodeId === targetNodeId);
+          if (targetRosterNode) targetRosterNode.activeModel = targetModel;
           autoSwitchNote = ` • 🎛️ ${switchReason}`;
           this.modelLab?.recordRotation?.({
             category: switchCategory,

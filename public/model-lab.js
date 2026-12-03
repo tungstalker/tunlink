@@ -787,11 +787,14 @@
     const grade = hasBench ? gradeFromScore(b.score, b.grade) : '';
     const rankNum = m.rank;
     let rankBadge = '<span class="mlab-rank mlab-rank-untested">Chưa xếp hạng</span>';
-    if (rankNum != null && rankNum >= 1) {
+    if (!m.locked && (m.inTopQuota === false || m.aiDecision === 'evict')) {
+      rankBadge = `<span class="mlab-rank mlab-rank-out">Ngoài Top ${maxM}${rankNum >= 1 ? ` (#${rankNum})` : ''}</span>`;
+    } else if (rankNum != null && rankNum >= 1) {
       if (rankNum === 1) rankBadge = '<span class="mlab-rank mlab-rank-1">🥇 #1</span>';
       else if (rankNum === 2) rankBadge = '<span class="mlab-rank mlab-rank-2">🥈 #2</span>';
       else if (rankNum === 3 && maxM >= 3) rankBadge = '<span class="mlab-rank mlab-rank-3">🥉 #3</span>';
       else if (rankNum <= maxM) rankBadge = `<span class="mlab-rank mlab-rank-2">#${rankNum}</span>`;
+      else if (m.locked) rankBadge = `<span class="mlab-rank mlab-rank-2">🔒 Hạng #${rankNum}</span>`;
       else rankBadge = `<span class="mlab-rank mlab-rank-out">Ngoài Top ${maxM} (#${rankNum})</span>`;
     }
 

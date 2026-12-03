@@ -328,11 +328,12 @@ export function startPullOllamaModel(ollamaUrl, modelName, { onComplete } = {}) 
           Promise.resolve(onComplete({ ...state })).catch(() => {});
         } catch {}
       }
-      setTimeout(() => {
+      const cleanupTimer = setTimeout(() => {
         if (pullProgress.get(name) === state) {
           pullProgress.delete(name);
         }
       }, 60000);
+      cleanupTimer.unref?.();
     }
   })();
 
@@ -442,7 +443,7 @@ function getCandidateOllamaModelRoots(extraModelDirs = []) {
     }
   }
   if (process.env.OLLAMA_MODELS) raw.push(process.env.OLLAMA_MODELS);
-  // Portable workspace layout (e.g. D:\NOD AI\OllamaModels alongside TunLink)
+  // Portable workspace layout (e.g. ../OllamaModels alongside TunLink)
   raw.push(path.resolve(__dirname, '..', '..', 'OllamaModels'));
   raw.push(path.join(os.homedir(), '.ollama', 'models'));
   raw.push('/usr/share/ollama/.ollama/models');
@@ -599,11 +600,15 @@ export function pushStreamToOllamaBlob(ollamaUrl, digest, readableStream, conten
           if (status === 200 || status === 201) {
             finish(null, { ok: true, status, digest: cleanDigest });
           } else {
+            try { nodeStream.destroy(); } catch {}
+            try { req.destroy(); } catch {}
             const errBody = Buffer.concat(chunks).toString('utf8').slice(0, 300);
             finish(new Error(`Ollama từ chối blob ${cleanDigest.slice(0, 19)} (HTTP ${status})${errBody ? `: ${errBody}` : ''}`));
           }
         });
         res.on('error', (err) => {
+          try { nodeStream.destroy(); } catch {}
+          try { req.destroy(); } catch {}
           finish(new Error(`Lỗi phản hồi khi ghi blob ${cleanDigest.slice(0, 19)}: ${err.message}`));
         });
       }

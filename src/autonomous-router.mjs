@@ -52,15 +52,23 @@ export function classifyTaskCategory(instruction = '') {
   return 'fast_chat';
 }
 
+function normalizeModelTagName(modelName) {
+  const clean = String(modelName || '').trim().toLowerCase();
+  if (!clean) return '';
+  return clean.includes(':') ? clean : `${clean}:latest`;
+}
+
 function lookupBenchmarkEntry(benchmarkMap, modelName) {
   if (!benchmarkMap || !modelName) return null;
   const target = String(modelName).trim();
   const targetLower = target.toLowerCase();
+  const targetNorm = normalizeModelTagName(target);
 
   if (benchmarkMap instanceof Map) {
     if (benchmarkMap.has(target)) return benchmarkMap.get(target);
     for (const [k, v] of benchmarkMap.entries()) {
-      if (String(k).toLowerCase() === targetLower) return v;
+      const kl = String(k).toLowerCase();
+      if (kl === targetLower || normalizeModelTagName(k) === targetNorm) return v;
     }
     return null;
   }
@@ -68,7 +76,8 @@ function lookupBenchmarkEntry(benchmarkMap, modelName) {
   if (typeof benchmarkMap === 'object') {
     if (benchmarkMap[target]) return benchmarkMap[target];
     for (const [k, v] of Object.entries(benchmarkMap)) {
-      if (String(k).toLowerCase() === targetLower) return v;
+      const kl = String(k).toLowerCase();
+      if (kl === targetLower || normalizeModelTagName(k) === targetNorm) return v;
     }
   }
   return null;
@@ -266,21 +275,24 @@ export function pickBestModelForTask(instruction = '', availableModels = [], act
 function resolveMeshBenchmark(benchmarkLookup, nodeId, modelName) {
   if (!benchmarkLookup || !nodeId || !modelName) return null;
   if (typeof benchmarkLookup === 'function') {
-    return benchmarkLookup(nodeId, modelName) || null;
+    return benchmarkLookup(nodeId, modelName) || benchmarkLookup(nodeId, normalizeModelTagName(modelName)) || null;
   }
   const key = `${nodeId}::${modelName}`;
   const keyLower = key.toLowerCase();
+  const keyNorm = `${String(nodeId).trim()}::${normalizeModelTagName(modelName)}`.toLowerCase();
   if (benchmarkLookup instanceof Map) {
     if (benchmarkLookup.has(key)) return benchmarkLookup.get(key);
     for (const [k, v] of benchmarkLookup.entries()) {
-      if (String(k).toLowerCase() === keyLower) return v;
+      const kl = String(k).toLowerCase();
+      if (kl === keyLower || kl === keyNorm) return v;
     }
     return null;
   }
   if (typeof benchmarkLookup === 'object') {
     if (benchmarkLookup[key]) return benchmarkLookup[key];
     for (const [k, v] of Object.entries(benchmarkLookup)) {
-      if (String(k).toLowerCase() === keyLower) return v;
+      const kl = String(k).toLowerCase();
+      if (kl === keyLower || kl === keyNorm) return v;
     }
   }
   return null;
