@@ -1963,6 +1963,12 @@ export class ModelLabManager {
                     model: mName,
                     step: `${st.label} (${st.stepIndex}/${st.totalSteps})`
                   };
+                  job.stage = job.currentTarget.step;
+                  const subFrac = (st.stepIndex - 0.5) / Math.max(1, st.totalSteps);
+                  const pct = Math.min(99, Math.round(((i + subFrac) / Math.max(1, targets.length)) * 100));
+                  job.progressPercent = pct;
+                  job.percent = pct;
+                  job.updatedAt = new Date().toISOString();
                 }
               });
             } else {

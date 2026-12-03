@@ -143,7 +143,7 @@ export async function verifyHostProject(config, projectId, verifyCommand = '') {
 }
 
 export class SwarmOrchestrator {
-  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null }) {
+  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null }) {
     this.getConfig = getConfig;
     this.getLinkedNodes = getLinkedNodes;
     this.resolveTarget = resolveTarget;
@@ -153,6 +153,7 @@ export class SwarmOrchestrator {
     this.aiPool = aiPool;
     this.cloudHub = cloudHub;
     this.ecosystem = ecosystem;
+    this.modelLab = modelLab;
     this.onJobFinished = onJobFinished;
     this.callMeshExternalApi = callMeshExternalApi;
     this.matrix = matrix;
@@ -652,32 +653,83 @@ export class SwarmOrchestrator {
       throw new Error('Chưa có máy nào đang bật Local AI (Ollama), External API Pool hoặc AI CLI. Hãy bật Ollama hoặc thêm API Key!');
     }
 
-    // Dynamic Task-Based Model Auto-Switching for Local AI when machine has multiple Ollama models!
+    // Dynamic Task-Based Model Auto-Switching / Benchmark-Driven Rotation for Local AI!
     let autoSwitchNote = '';
     if (chosenLead.engine === 'local-ai' && this.getConfig()?.autoModelSwitch !== false && this.switchNodeModel) {
-      const leadNode = roster.find((r) => r.nodeId === chosenLead.nodeId);
-      if (leadNode && (leadNode.models?.length || 0) >= 2) {
-        const match = pickBestModelForTask(cleanText, leadNode.models, chosenLead.model || leadNode.activeModel);
-        if (match.shouldSwitch && match.recommendedModel) {
-          const swFlow = this.matrix?.beginFlow({
-            fromNodeId: chosenLead.nodeId,
-            fromNodeName: chosenLead.nodeName,
-            toNodeId: chosenLead.nodeId,
-            toNodeName: chosenLead.nodeName,
-            actionType: 'switch-model',
-            actionLabel: `Tự đổi model → ${match.recommendedModel}`,
-            engine: 'local-ai',
-            model: match.recommendedModel,
-            detail: match.reason
-          });
-          try {
-            await this.switchNodeModel({ targetNodeId: chosenLead.nodeId, model: match.recommendedModel });
-            chosenLead.model = match.recommendedModel;
-            autoSwitchNote = ` • 🎛️ ${match.reason}`;
-            this.matrix?.endFlow(swFlow, { status: 'done', model: match.recommendedModel });
-          } catch (swErr) {
-            this.matrix?.endFlow(swFlow, { status: 'error', detail: swErr.message });
+      const userPinnedNode = Boolean(effectivePreferred?.nodeId && effectivePreferred.nodeId !== '__auto__');
+      let targetNodeId = chosenLead.nodeId;
+      let targetNodeName = chosenLead.nodeName;
+      let targetModel = chosenLead.model;
+      let shouldSwitch = false;
+      let switchReason = '';
+      let switchCategory = 'fast_chat';
+      const fromModel = chosenLead.model || '';
+      const fromNodeId = chosenLead.nodeId;
+      const fromNodeName = chosenLead.nodeName;
+
+      if (this.modelLab && typeof this.modelLab.selectOptimalLocalModelForTask === 'function') {
+        const labPick = this.modelLab.selectOptimalLocalModelForTask({
+          instruction: cleanText,
+          roster: userPinnedNode ? roster.filter((r) => r.nodeId === chosenLead.nodeId) : roster,
+          preferredNodeId: chosenLead.nodeId
+        });
+        if (labPick.enabled && labPick.recommended?.model) {
+          switchCategory = labPick.category || 'fast_chat';
+          const rec = labPick.recommended;
+          const nodeChanged = rec.nodeId && rec.nodeId !== chosenLead.nodeId;
+          if (nodeChanged || rec.shouldSwitch) {
+            targetNodeId = rec.nodeId || chosenLead.nodeId;
+            targetNodeName = rec.nodeName || chosenLead.nodeName;
+            targetModel = rec.model;
+            shouldSwitch = true;
+            switchReason = rec.reason || `Xoay sang ${rec.model} trên ${targetNodeName}`;
           }
+        }
+      } else {
+        const leadNode = roster.find((r) => r.nodeId === chosenLead.nodeId);
+        if (leadNode && (leadNode.models?.length || 0) >= 2) {
+          const match = pickBestModelForTask(cleanText, leadNode.models, chosenLead.model || leadNode.activeModel);
+          if (match.shouldSwitch && match.recommendedModel) {
+            targetModel = match.recommendedModel;
+            shouldSwitch = true;
+            switchReason = match.reason;
+            switchCategory = match.category || 'fast_chat';
+          }
+        }
+      }
+
+      if (shouldSwitch && targetModel) {
+        const swFlow = this.matrix?.beginFlow({
+          fromNodeId,
+          fromNodeName,
+          toNodeId: targetNodeId,
+          toNodeName: targetNodeName,
+          actionType: 'switch-model',
+          actionLabel: `Xoay model → ${targetModel}`,
+          engine: 'local-ai',
+          model: targetModel,
+          detail: switchReason
+        });
+        try {
+          await this.switchNodeModel({ targetNodeId, model: targetModel });
+          chosenLead.nodeId = targetNodeId;
+          chosenLead.nodeName = targetNodeName;
+          chosenLead.model = targetModel;
+          autoSwitchNote = ` • 🎛️ ${switchReason}`;
+          this.modelLab?.recordRotation?.({
+            category: switchCategory,
+            fromNodeId,
+            fromNodeName,
+            toNodeId: targetNodeId,
+            toNodeName: targetNodeName,
+            fromModel,
+            toModel: targetModel,
+            reason: switchReason,
+            trigger: 'swarm-auto'
+          });
+          this.matrix?.endFlow(swFlow, { status: 'done', model: targetModel });
+        } catch (swErr) {
+          this.matrix?.endFlow(swFlow, { status: 'error', detail: swErr.message });
         }
       }
     }

@@ -163,7 +163,8 @@ export function proxyPeerSlotRequest({ req, res, targetBaseUrl, targetApiPath, s
         }
       );
 
-      proxyReq.setTimeout(180000, () => {
+      const proxyTimeoutMs = String(targetApiPath || '').includes('/model-lab/') ? 1800000 : 180000;
+      proxyReq.setTimeout(proxyTimeoutMs, () => {
         proxyReq.destroy(new Error('Gateway timeout'));
       });
 
