@@ -4,7 +4,10 @@ let lastMsgFingerprint = '';
 let lastRosterFingerprint = '';
 let lastUpdatesFingerprint = '';
 let lastCtxFingerprint = '';
+let lastDailyFingerprint = '';
+let lastDockAuxFingerprint = '';
 let pollTimer = null;
+let activeDailyTab = 'tasks';
 
 // Scroll & Display Order State
 let initialScrollDone = false;
@@ -68,10 +71,18 @@ function setMenuItemLabel(el, icon, text) {
 
 function closeMobileMenu() {
   document.getElementById('chat-menu-aside')?.classList.remove('open');
+  document.getElementById('chat-right-dock')?.classList.remove('mobile-open');
   document.getElementById('menu-backdrop')?.classList.add('hidden');
 }
 
 function openMobileMenu() {
+  if (window.innerWidth > 860) {
+    const shell = document.getElementById('chat-view');
+    const collapsed = shell?.classList.toggle('left-collapsed');
+    localStorage.setItem('tunlink_chat_left_collapsed', collapsed ? '1' : '0');
+    return;
+  }
+  document.getElementById('chat-right-dock')?.classList.remove('mobile-open');
   document.getElementById('chat-menu-aside')?.classList.add('open');
   document.getElementById('menu-backdrop')?.classList.remove('hidden');
 }
@@ -418,6 +429,8 @@ function renderState() {
   renderRosterControls(roster, chatState.leadAi);
   renderMessages(chatState.messages || [], chatState.jobs || []);
   renderChatMatrix(chatState.liveMatrix);
+  renderDailyTasksModule(chatState.dailyTasks);
+  renderDockAuxModules(chatState);
   checkVoiceReplyCompletion(chatState.messages || [], chatState.jobs || []);
 
   const badge = document.getElementById('chat-bridge-badge');
@@ -1088,4 +1101,1104 @@ document.getElementById('chat-form').addEventListener('submit', async (e) => {
   await submitChatMessage(chatInput.value, { fromVoice: false });
 });
 
+// =====================================================================
+// FULLSCREEN WORKSPACE, RESIZABLE RIGHT DOCK & CUSTOMIZABLE MODULES
+// =====================================================================
+const CHAT_DOCK_STORAGE_KEY = 'tunlink_chat_right_dock_v1';
+const CHAT_QP_STORAGE_KEY = 'tunlink_chat_quick_prompts_v1';
+const CHAT_SCRATCH_STORAGE_KEY = 'tunlink_chat_scratchpad_v1';
+
+const CHAT_MODULE_CATALOG = [
+  {
+    id: 'mod-daily-task',
+    icon: '📅',
+    title: 'Daily Task AI (Tự động hóa)',
+    desc: 'Lập lịch nhiệm vụ theo prompt, khung giờ hoạt động và hoàn cảnh (máy rảnh, yêu cầu worker, yêu cầu sửa từ bên ngoài).',
+    defaultOn: true
+  },
+  {
+    id: 'mod-live-workers',
+    icon: '🖥️',
+    title: 'Máy & Worker trực tiếp',
+    desc: 'Theo dõi máy đang rảnh hay đang chạy, GPU/VRAM, mô hình đang nạp và giao việc nhanh.',
+    defaultOn: true
+  },
+  {
+    id: 'mod-quick-prompts',
+    icon: '⚡',
+    title: 'Prompt nhanh & Mẫu lệnh',
+    desc: 'Lưu các câu lệnh workflow dùng thường xuyên để điền hoặc gửi 1 chạm.',
+    defaultOn: true
+  },
+  {
+    id: 'mod-live-matrix',
+    icon: '🗺️',
+    title: 'Ma trận Hoạt động AI',
+    desc: 'Xem luồng trao đổi & xử lý trực tiếp giữa các máy ngay trong cột phải.',
+    defaultOn: false
+  },
+  {
+    id: 'mod-ai-bus',
+    icon: '📡',
+    title: 'AI Bus & Yêu cầu sửa',
+    desc: 'Luồng tin nhắn giữa các AI/worker, lỗi đang mở và gửi yêu cầu trực tiếp lên Bus.',
+    defaultOn: false
+  },
+  {
+    id: 'mod-worklog',
+    icon: '📋',
+    title: 'Nhật ký Công việc AI',
+    desc: 'Tổng hợp kết quả công việc gần nhất của các AI trong hệ thống.',
+    defaultOn: false
+  },
+  {
+    id: 'mod-scratchpad',
+    icon: '📝',
+    title: 'Ghi chú & Prompt nháp',
+    desc: 'Nháp ý tưởng workflow và chuyển nhanh thành tin nhắn Chat hoặc Daily Task.',
+    defaultOn: false
+  }
+];
+
+const DEFAULT_QUICK_PROMPTS = [
+  {
+    id: 'qp-status',
+    title: '📊 Kiểm tra sức khỏe cụm máy',
+    text: 'Kiểm tra tình trạng tất cả máy AI, CPU/RAM/GPU, các mô hình Ollama đang chạy và báo cáo nếu có máy nào cần chú ý.'
+  },
+  {
+    id: 'qp-idle-review',
+    title: '🔍 Rà soát việc tồn & tối ưu code',
+    text: 'Rà soát nhanh các hạng mục còn tồn đọng hoặc lỗi tiềm ẩn trong dự án hiện tại, đề xuất danh sách ưu tiên ngắn gọn.'
+  },
+  {
+    id: 'qp-worker-sync',
+    title: '🤝 Tổng hợp tiến độ các Worker',
+    text: 'Tổng hợp các cập nhật mới nhất từ AI Bus và Worklog của các worker, chỉ ra điểm nghẽn nếu có.'
+  }
+];
+
+function getDefaultDockConfig() {
+  return {
+    activeIds: CHAT_MODULE_CATALOG.filter((m) => m.defaultOn).map((m) => m.id),
+    foldedIds: [],
+    collapsed: false,
+    width: 390
+  };
+}
+
+function loadDockConfig() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CHAT_DOCK_STORAGE_KEY) || 'null');
+    if (!raw || !Array.isArray(raw.activeIds)) return getDefaultDockConfig();
+    const validIds = new Set(CHAT_MODULE_CATALOG.map((m) => m.id));
+    return {
+      activeIds: [...new Set(raw.activeIds.filter((id) => validIds.has(id)))],
+      foldedIds: Array.isArray(raw.foldedIds) ? raw.foldedIds.filter((id) => validIds.has(id)) : [],
+      collapsed: Boolean(raw.collapsed),
+      width: Math.max(290, Math.min(620, Number(raw.width) || 390))
+    };
+  } catch {
+    return getDefaultDockConfig();
+  }
+}
+
+let dockConfig = loadDockConfig();
+
+function saveDockConfig() {
+  try {
+    localStorage.setItem(CHAT_DOCK_STORAGE_KEY, JSON.stringify(dockConfig));
+  } catch {}
+}
+
+function applyDockLayout() {
+  const shell = document.getElementById('chat-view');
+  const container = document.getElementById('chat-dock-modules');
+  const emptyNotice = document.getElementById('dock-empty-notice');
+  const countBadge = document.getElementById('right-dock-count-badge');
+  const menuDockBtn = document.getElementById('btn-menu-right-dock');
+
+  document.documentElement.style.setProperty('--right-dock-width', `${dockConfig.width}px`);
+
+  if (shell) {
+    shell.classList.toggle('right-collapsed', Boolean(dockConfig.collapsed));
+  }
+  if (menuDockBtn) {
+    const isOpen = !dockConfig.collapsed;
+    menuDockBtn.classList.toggle('active-item', isOpen);
+    setMenuItemLabel(menuDockBtn, '🧩', isOpen ? 'Cột Module phải: Đang mở' : 'Cột Module phải: Đang ẩn');
+  }
+  if (countBadge) {
+    countBadge.textContent = String(dockConfig.activeIds.length);
+  }
+
+  if (!container) return;
+  const modMap = new Map();
+  container.querySelectorAll('.dock-mod[data-mod-id]').forEach((el) => {
+    modMap.set(el.dataset.modId, el);
+  });
+
+  // Hide all first
+  for (const el of modMap.values()) {
+    el.classList.add('hidden');
+  }
+
+  // Append active modules in user-chosen order
+  for (const id of dockConfig.activeIds) {
+    const el = modMap.get(id);
+    if (!el) continue;
+    el.classList.remove('hidden');
+    const isFolded = dockConfig.foldedIds.includes(id);
+    el.classList.toggle('folded', isFolded);
+    const foldBtn = el.querySelector('.mod-fold');
+    if (foldBtn) foldBtn.textContent = isFolded ? '+' : '−';
+    container.appendChild(el);
+  }
+
+  if (emptyNotice) {
+    emptyNotice.classList.toggle('hidden', dockConfig.activeIds.length > 0);
+  }
+}
+
+function toggleRightDock(forceState = null) {
+  const isNarrow = window.innerWidth <= 1120;
+  const dockEl = document.getElementById('chat-right-dock');
+  const backdrop = document.getElementById('menu-backdrop');
+  if (isNarrow) {
+    const willOpen = forceState !== null ? Boolean(forceState) : !dockEl?.classList.contains('mobile-open');
+    document.getElementById('chat-menu-aside')?.classList.remove('open');
+    dockEl?.classList.toggle('mobile-open', willOpen);
+    backdrop?.classList.toggle('hidden', !willOpen);
+    return;
+  }
+  dockConfig.collapsed = forceState !== null ? !forceState : !dockConfig.collapsed;
+  saveDockConfig();
+  applyDockLayout();
+}
+
+function renderModulePickerModal() {
+  const listEl = document.getElementById('chat-mod-picker-list');
+  if (!listEl) return;
+  listEl.innerHTML = CHAT_MODULE_CATALOG.map((m) => {
+    const isOn = dockConfig.activeIds.includes(m.id);
+    return `
+      <div class="mod-picker-item ${isOn ? 'is-on' : ''}">
+        <div class="mod-picker-info">
+          <strong>${m.icon} ${esc(m.title)}</strong>
+          <span>${esc(m.desc)}</span>
+        </div>
+        <button type="button" class="btn btn-xs ${isOn ? 'btn-danger' : 'btn-accent'}" onclick="toggleChatModule('${esc(m.id)}')">
+          ${isOn ? '✕ Gỡ' : '➕ Gắn'}
+        </button>
+      </div>`;
+  }).join('');
+}
+
+window.toggleChatModule = function (modId) {
+  const idx = dockConfig.activeIds.indexOf(modId);
+  if (idx >= 0) {
+    dockConfig.activeIds.splice(idx, 1);
+  } else {
+    dockConfig.activeIds.push(modId);
+    if (dockConfig.collapsed && window.innerWidth > 1120) {
+      dockConfig.collapsed = false;
+    }
+  }
+  saveDockConfig();
+  applyDockLayout();
+  renderModulePickerModal();
+  if (chatState) {
+    lastDockAuxFingerprint = '';
+    renderDockAuxModules(chatState);
+  }
+};
+
+function openModulePickerModal() {
+  renderModulePickerModal();
+  document.getElementById('chat-mod-picker-modal')?.classList.remove('hidden');
+  closeMobileMenu();
+}
+
+function closeModulePickerModal() {
+  document.getElementById('chat-mod-picker-modal')?.classList.add('hidden');
+}
+
+function initDockInteractions() {
+  // Restore left sidebar collapse state on desktop
+  if (window.innerWidth > 860 && localStorage.getItem('tunlink_chat_left_collapsed') === '1') {
+    document.getElementById('chat-view')?.classList.add('left-collapsed');
+  }
+
+  applyDockLayout();
+
+  document.getElementById('btn-collapse-left')?.addEventListener('click', () => {
+    document.getElementById('chat-view')?.classList.add('left-collapsed');
+    localStorage.setItem('tunlink_chat_left_collapsed', '1');
+  });
+
+  document.getElementById('btn-toggle-right-dock')?.addEventListener('click', () => toggleRightDock());
+  document.getElementById('btn-close-right-dock')?.addEventListener('click', () => toggleRightDock(false));
+  document.getElementById('btn-menu-right-dock')?.addEventListener('click', () => {
+    closeMobileMenu();
+    toggleRightDock();
+  });
+
+  document.getElementById('btn-open-chat-mod-picker')?.addEventListener('click', openModulePickerModal);
+  document.getElementById('btn-menu-module-picker')?.addEventListener('click', openModulePickerModal);
+  document.getElementById('btn-dock-empty-add')?.addEventListener('click', openModulePickerModal);
+  document.getElementById('btn-close-mod-picker')?.addEventListener('click', closeModulePickerModal);
+  document.getElementById('btn-done-mod-picker')?.addEventListener('click', closeModulePickerModal);
+  document.getElementById('chat-mod-picker-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'chat-mod-picker-modal') closeModulePickerModal();
+  });
+  document.getElementById('btn-reset-dock-mods')?.addEventListener('click', () => {
+    dockConfig = getDefaultDockConfig();
+    saveDockConfig();
+    applyDockLayout();
+    renderModulePickerModal();
+    showToast('↺ Đã khôi phục bố cục Module mặc định!');
+  });
+
+  // Browser native fullscreen toggle
+  const toggleBrowserFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      showToast('⚠️ Trình duyệt không cho phép chuyển chế độ toàn màn hình.');
+    }
+  };
+  document.getElementById('btn-fullscreen-toggle')?.addEventListener('click', toggleBrowserFullscreen);
+  document.getElementById('btn-menu-fullscreen')?.addEventListener('click', () => {
+    closeMobileMenu();
+    toggleBrowserFullscreen();
+  });
+  document.addEventListener('fullscreenchange', () => {
+    const isFs = Boolean(document.fullscreenElement);
+    const hdrBtn = document.getElementById('btn-fullscreen-toggle');
+    if (hdrBtn) hdrBtn.textContent = isFs ? '🗗 Thoát Full' : '⛶ Full';
+    const menuBtn = document.getElementById('btn-menu-fullscreen');
+    if (menuBtn) setMenuItemLabel(menuBtn, isFs ? '🗗' : '⛶', isFs ? 'Thoát toàn màn hình' : 'Toàn màn hình trình duyệt');
+  });
+
+  // Drag-and-drop & up/down/fold/remove inside Right Module Dock
+  const container = document.getElementById('chat-dock-modules');
+  let draggedModId = null;
+
+  container?.addEventListener('click', (e) => {
+    const modEl = e.target.closest('.dock-mod[data-mod-id]');
+    if (!modEl) return;
+    const modId = modEl.dataset.modId;
+
+    if (e.target.closest('.mod-remove')) {
+      dockConfig.activeIds = dockConfig.activeIds.filter((id) => id !== modId);
+      saveDockConfig();
+      applyDockLayout();
+      showToast('Đã gỡ module khỏi cột phải (có thể gắn lại bằng nút ➕ Module).');
+      return;
+    }
+    if (e.target.closest('.mod-fold')) {
+      const idx = dockConfig.foldedIds.indexOf(modId);
+      if (idx >= 0) dockConfig.foldedIds.splice(idx, 1);
+      else dockConfig.foldedIds.push(modId);
+      saveDockConfig();
+      applyDockLayout();
+      return;
+    }
+    if (e.target.closest('.mod-up')) {
+      const idx = dockConfig.activeIds.indexOf(modId);
+      if (idx > 0) {
+        [dockConfig.activeIds[idx - 1], dockConfig.activeIds[idx]] = [dockConfig.activeIds[idx], dockConfig.activeIds[idx - 1]];
+        saveDockConfig();
+        applyDockLayout();
+      }
+      return;
+    }
+    if (e.target.closest('.mod-down')) {
+      const idx = dockConfig.activeIds.indexOf(modId);
+      if (idx >= 0 && idx < dockConfig.activeIds.length - 1) {
+        [dockConfig.activeIds[idx + 1], dockConfig.activeIds[idx]] = [dockConfig.activeIds[idx], dockConfig.activeIds[idx + 1]];
+        saveDockConfig();
+        applyDockLayout();
+      }
+    }
+  });
+
+  container?.addEventListener('dragstart', (e) => {
+    const modEl = e.target.closest('.dock-mod[data-mod-id]');
+    if (!modEl) return;
+    // Allow drag only when dragging from header/handle (avoid interfering with text selection in inputs)
+    if (['INPUT', 'TEXTAREA', 'SELECT', 'OPTION'].includes(e.target.tagName)) {
+      e.preventDefault();
+      return;
+    }
+    draggedModId = modEl.dataset.modId;
+    modEl.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+  });
+
+  container?.addEventListener('dragover', (e) => {
+    if (!draggedModId) return;
+    e.preventDefault();
+    const targetEl = e.target.closest('.dock-mod[data-mod-id]');
+    container.querySelectorAll('.dock-mod.drag-over').forEach((el) => el.classList.remove('drag-over'));
+    if (targetEl && targetEl.dataset.modId !== draggedModId) {
+      targetEl.classList.add('drag-over');
+    }
+  });
+
+  container?.addEventListener('drop', (e) => {
+    if (!draggedModId) return;
+    e.preventDefault();
+    const targetEl = e.target.closest('.dock-mod[data-mod-id]');
+    container.querySelectorAll('.dock-mod.drag-over').forEach((el) => el.classList.remove('drag-over'));
+    if (!targetEl || targetEl.dataset.modId === draggedModId) return;
+    const fromIdx = dockConfig.activeIds.indexOf(draggedModId);
+    const toIdx = dockConfig.activeIds.indexOf(targetEl.dataset.modId);
+    if (fromIdx >= 0 && toIdx >= 0) {
+      dockConfig.activeIds.splice(fromIdx, 1);
+      dockConfig.activeIds.splice(toIdx, 0, draggedModId);
+      saveDockConfig();
+      applyDockLayout();
+    }
+  });
+
+  container?.addEventListener('dragend', () => {
+    draggedModId = null;
+    container.querySelectorAll('.dock-mod').forEach((el) => el.classList.remove('dragging', 'drag-over'));
+  });
+
+  // Resizable right dock width via drag divider
+  const resizer = document.getElementById('right-dock-resizer');
+  let resizing = false;
+  resizer?.addEventListener('mousedown', (e) => {
+    if (window.innerWidth <= 1120) return;
+    resizing = true;
+    resizer.classList.add('dragging');
+    document.body.style.userSelect = 'none';
+    e.preventDefault();
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!resizing) return;
+    const newWidth = Math.max(290, Math.min(620, window.innerWidth - e.clientX));
+    dockConfig.width = Math.round(newWidth);
+    document.documentElement.style.setProperty('--right-dock-width', `${dockConfig.width}px`);
+  });
+  window.addEventListener('mouseup', () => {
+    if (!resizing) return;
+    resizing = false;
+    resizer?.classList.remove('dragging');
+    document.body.style.userSelect = '';
+    saveDockConfig();
+  });
+
+  // Scratchpad auto-save & quick actions
+  const scratchEl = document.getElementById('dock-scratchpad-input');
+  if (scratchEl) {
+    scratchEl.value = localStorage.getItem(CHAT_SCRATCH_STORAGE_KEY) || '';
+    scratchEl.addEventListener('input', () => {
+      try { localStorage.setItem(CHAT_SCRATCH_STORAGE_KEY, scratchEl.value); } catch {}
+    });
+  }
+  document.getElementById('btn-scratch-to-chat')?.addEventListener('click', () => {
+    const val = (scratchEl?.value || '').trim();
+    if (!val) return showToast('Ghi chú đang trống.');
+    fillPrompt(val);
+    showToast('✅ Đã đưa ghi chú vào ô nhập Chat!');
+  });
+  document.getElementById('btn-scratch-to-daily')?.addEventListener('click', () => {
+    const val = (scratchEl?.value || '').trim();
+    openDailyTaskModal(null, val);
+  });
+  document.getElementById('btn-scratch-clear')?.addEventListener('click', () => {
+    if (!scratchEl) return;
+    scratchEl.value = '';
+    localStorage.setItem(CHAT_SCRATCH_STORAGE_KEY, '');
+  });
+
+  // Quick prompts custom list
+  renderQuickPromptsModule();
+  document.getElementById('btn-qp-toggle-add')?.addEventListener('click', () => {
+    document.getElementById('qp-add-form')?.classList.toggle('hidden');
+  });
+  document.getElementById('qp-add-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const title = document.getElementById('qp-new-title')?.value.trim();
+    const text = document.getElementById('qp-new-text')?.value.trim();
+    if (!title || !text) return;
+    const list = loadQuickPrompts();
+    list.unshift({ id: `qp-${Date.now()}`, title, text });
+    saveQuickPrompts(list);
+    document.getElementById('qp-new-title').value = '';
+    document.getElementById('qp-new-text').value = '';
+    document.getElementById('qp-add-form')?.classList.add('hidden');
+    renderQuickPromptsModule();
+    showToast('✅ Đã lưu mẫu Prompt nhanh!');
+  });
+
+  // Dock AI Bus submit form
+  document.getElementById('dock-bus-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const channel = document.getElementById('dock-bus-channel')?.value || 'worker';
+    const from = document.getElementById('dock-bus-from')?.value.trim() || 'chat-user';
+    const msgInput = document.getElementById('dock-bus-msg');
+    const content = msgInput?.value.trim() || '';
+    if (!content) return;
+    try {
+      const res = await fetch('/api/chat/bus', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel, from, content })
+      });
+      const data = await res.json();
+      if (!res.ok) return showToast(`❌ ${data.error || 'Không gửi được AI Bus'}`);
+      msgInput.value = '';
+      const triggered = data.tickResult?.triggered?.length || 0;
+      showToast(triggered > 0 ? `📡 Đã gửi lên Bus & kích hoạt ${triggered} Daily Task!` : '📡 Đã gửi tin lên AI Bus!');
+      lastDockAuxFingerprint = '';
+      lastDailyFingerprint = '';
+      fetchChatState();
+    } catch (err) {
+      showToast(`❌ ${err.message}`);
+    }
+  });
+}
+
+function loadQuickPrompts() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(CHAT_QP_STORAGE_KEY) || 'null');
+    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+  } catch {}
+  return [...DEFAULT_QUICK_PROMPTS];
+}
+
+function saveQuickPrompts(list) {
+  try { localStorage.setItem(CHAT_QP_STORAGE_KEY, JSON.stringify(list)); } catch {}
+}
+
+function renderQuickPromptsModule() {
+  const el = document.getElementById('dock-quick-prompts');
+  if (!el) return;
+  const list = loadQuickPrompts();
+  el.innerHTML = list.map((item) => `
+    <div class="qp-item">
+      <div class="qp-item-top">
+        <span>${esc(item.title)}</span>
+        <button type="button" class="mod-icon-btn" title="Xóa mẫu này" onclick="deleteQuickPrompt('${esc(item.id)}')">✕</button>
+      </div>
+      <div class="qp-item-txt">${esc(item.text)}</div>
+      <div class="qp-item-btns">
+        <button type="button" class="btn btn-xs btn-ghost" onclick="useQuickPrompt('${esc(item.id)}', false)">✍️ Điền</button>
+        <button type="button" class="btn btn-xs btn-primary" onclick="useQuickPrompt('${esc(item.id)}', true)">🚀 Gửi ngay</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+window.useQuickPrompt = function (id, autoSend) {
+  const item = loadQuickPrompts().find((x) => x.id === id);
+  if (!item) return;
+  if (autoSend) {
+    submitChatMessage(item.text, { fromVoice: false });
+  } else {
+    fillPrompt(item.text);
+  }
+};
+
+window.deleteQuickPrompt = function (id) {
+  const next = loadQuickPrompts().filter((x) => x.id !== id);
+  saveQuickPrompts(next);
+  renderQuickPromptsModule();
+};
+
+// =====================================================================
+// DAILY TASK MODULE UI & API CONTROLLER
+// =====================================================================
+const CONDITION_LABELS = {
+  machines_idle: '💤 Máy rảnh',
+  worker_request: '🤖 Worker yêu cầu',
+  external_fix: '🔧 Yêu cầu sửa',
+  schedule_interval: '⏱️ Định kỳ'
+};
+
+function renderDailyTasksModule(dt) {
+  if (!dt) return;
+  const fp = JSON.stringify({
+    tab: activeDailyTab,
+    s: dt.settings,
+    st: dt.status,
+    t: (dt.tasks || []).map((x) => [x.id, x.enabled, x.title, x.startTime, x.endTime, x.inActiveWindow, x.lastStatus, x.runsToday, x.readinessText, x.updatedAt]),
+    e: (dt.events || []).slice(0, 10).map((x) => [x.id, x.handledByTaskIds?.length || 0]),
+    r: (dt.runs || []).slice(0, 12).map((x) => [x.id, x.status, x.finishedAt])
+  });
+  if (fp === lastDailyFingerprint) return;
+  lastDailyFingerprint = fp;
+
+  const st = dt.status || {};
+  const enabledMaster = Boolean(dt.settings?.schedulerEnabled);
+
+  const hdrBadge = document.getElementById('dt-header-badge');
+  if (hdrBadge) {
+    hdrBadge.textContent = enabledMaster
+      ? `📅 Daily: ${st.enabledCount || 0} bật${st.runningDailyCount ? ` (⚡${st.runningDailyCount})` : ''}`
+      : '📅 Daily: Tắt';
+  }
+
+  const masterPill = document.getElementById('dt-master-pill');
+  if (masterPill) {
+    masterPill.textContent = !enabledMaster ? 'Tắt' : (st.runningDailyCount > 0 ? `⚡ ${st.runningDailyCount} chạy` : `${st.enabledCount || 0} bật`);
+    masterPill.className = `pill ${!enabledMaster ? 'pill-muted' : (st.runningDailyCount > 0 ? 'pill-run' : 'pill-done')}`;
+  }
+
+  const masterChk = document.getElementById('chk-dt-master');
+  if (masterChk) masterChk.checked = enabledMaster;
+
+  const idleChip = document.getElementById('dt-idle-status');
+  if (idleChip) {
+    idleChip.classList.toggle('is-idle', Boolean(st.isClusterIdle));
+    idleChip.textContent = st.isClusterIdle
+      ? `💤 Rảnh ${st.idleForMin || 0}p (${st.idleNodeCount}/${st.onlineNodeCount} máy) • ${st.nowTime || ''}`
+      : `⚡ Đang bận (${st.idleNodeCount}/${st.onlineNodeCount} rảnh) • ${st.nowTime || ''}`;
+  }
+
+  const tasks = dt.tasks || [];
+  const events = dt.events || [];
+  const runs = dt.runs || [];
+
+  const cT = document.getElementById('dt-count-tasks');
+  const cE = document.getElementById('dt-count-events');
+  const cR = document.getElementById('dt-count-runs');
+  if (cT) cT.textContent = String(tasks.length);
+  if (cE) cE.textContent = String(events.length);
+  if (cR) cR.textContent = String(runs.length);
+
+  // Render Task Cards
+  const listEl = document.getElementById('dt-task-list');
+  if (listEl) {
+    if (tasks.length === 0) {
+      listEl.innerHTML = `<div class="dock-empty">Chưa có Daily Task nào. Bấm <strong>➕ Thêm Daily Task</strong> để tạo prompt tự chạy!</div>`;
+    } else {
+      listEl.innerHTML = tasks.map((t) => {
+        const winLabel = t.startTime === t.endTime ? '24/7' : `${t.startTime}–${t.endTime}`;
+        const condChips = (t.conditions || []).map((c) => `<span class="dt-chip cond">${esc(CONDITION_LABELS[c] || c)}</span>`).join('');
+        const capLabel = t.maxRunsPerDay > 0 ? `${t.runsToday || 0}/${t.maxRunsPerDay} hôm nay` : `${t.runsToday || 0} lượt`;
+        const statusCls = t.lastStatus === 'running' ? 'running' : (t.enabled ? 'enabled' : '');
+        return `
+          <div class="dt-card ${statusCls}">
+            <div class="dt-card-top">
+              <label class="dt-card-title-row">
+                <input type="checkbox" ${t.enabled ? 'checked' : ''} onchange="toggleDailyTaskItem('${esc(t.id)}', this.checked)" />
+                <span class="dt-card-title">${esc(t.title)}</span>
+              </label>
+              <span class="pill ${t.lastStatus === 'running' ? 'pill-run' : (t.lastStatus === 'error' ? 'pill-err' : (t.enabled ? 'pill-done' : 'pill-muted'))}">
+                ${t.lastStatus === 'running' ? '⚡ Đang chạy' : (t.enabled ? 'Đang bật' : 'Tắt')}
+              </span>
+            </div>
+            <div class="dt-meta-chips">
+              <span class="dt-chip ${t.inActiveWindow ? 'in-window' : ''}">🕒 ${esc(winLabel)}</span>
+              ${condChips}
+              <span class="dt-chip">⏳ ${t.cooldownMin}p</span>
+            </div>
+            <div class="dt-prompt-preview" title="${esc(t.prompt)}">${esc(t.prompt)}</div>
+            <div class="dt-readiness">
+              <span>${esc(t.readinessText || '')}</span>
+              <span>${esc(capLabel)}</span>
+            </div>
+            ${t.lastOutputPreview ? `<div class="hdr-sub" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">↳ ${esc(t.lastOutputPreview)}</div>` : ''}
+            <div class="dt-card-actions">
+              <button type="button" class="btn btn-xs btn-accent" onclick="runDailyTaskNow('${esc(t.id)}')" ${t.lastStatus === 'running' ? 'disabled' : ''}>▶ Chạy ngay</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="editDailyTask('${esc(t.id)}')">✏️ Sửa</button>
+              <button type="button" class="btn btn-xs btn-danger" onclick="deleteDailyTaskItem('${esc(t.id)}')">🗑️</button>
+            </div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  // Render Signals / Events
+  const evEl = document.getElementById('dt-events-list');
+  if (evEl) {
+    if (events.length === 0) {
+      evEl.innerHTML = `<div class="dock-empty">Chưa có tín hiệu Worker / Yêu cầu sửa nào được gửi vào hàng đợi.</div>`;
+    } else {
+      evEl.innerHTML = events.slice(0, 15).map((e) => {
+        const handled = (e.handledByTaskIds || []).length > 0;
+        const ic = e.kind === 'worker_request' ? '🤖' : '🔧';
+        return `
+          <div class="dt-card">
+            <div class="dt-card-top">
+              <span class="dt-card-title">${ic} ${esc(e.title)}</span>
+              <span class="pill ${handled ? 'pill-done' : 'pill-run'}">${handled ? 'Đã xử lý' : 'Chờ xử lý'}</span>
+            </div>
+            <div class="hdr-sub">Nguồn: ${esc(e.source)} • ${esc(formatTime(e.createdAt))}</div>
+            ${e.detail ? `<div class="dt-prompt-preview">${esc(e.detail)}</div>` : ''}
+          </div>`;
+      }).join('');
+    }
+  }
+
+  // Render Run History
+  const runsEl = document.getElementById('dt-runs-list');
+  if (runsEl) {
+    if (runs.length === 0) {
+      runsEl.innerHTML = `<div class="dock-empty">Chưa có lượt chạy Daily Task nào.</div>`;
+    } else {
+      runsEl.innerHTML = runs.slice(0, 20).map((r) => {
+        const pillCls = r.status === 'done' ? 'pill-done' : (r.status === 'error' ? 'pill-err' : 'pill-run');
+        const stTxt = r.status === 'done' ? '✅ Xong' : (r.status === 'error' ? '❌ Lỗi' : '⏳ Chạy');
+        return `
+          <div class="dt-card">
+            <div class="dt-card-top">
+              <span class="dt-card-title">${esc(r.taskTitle)}</span>
+              <span class="pill ${pillCls}">${stTxt}</span>
+            </div>
+            <div class="hdr-sub">${esc(r.triggerLabel || r.triggerType)} • ${esc(formatTime(r.startedAt))}</div>
+            ${r.summary ? `<div class="dt-prompt-preview">${esc(r.summary)}</div>` : ''}
+          </div>`;
+      }).join('');
+    }
+  }
+}
+
+function populateDailyTaskModalSelectors(selectedNodeId = '', selectedHostNodeId = '', selectedProjectId = '') {
+  const roster = chatState?.roster || [];
+  const nodeSel = document.getElementById('dt-f-node');
+  if (nodeSel) {
+    const opts = ['<option value="">✨ Tự động chọn máy rảnh</option>'];
+    for (const r of roster) {
+      opts.push(`<option value="${esc(r.nodeId)}">${esc(r.nodeName)} (${esc(r.gpu || r.platform)})</option>`);
+    }
+    nodeSel.innerHTML = opts.join('');
+    nodeSel.value = selectedNodeId || '';
+  }
+
+  const projSel = document.getElementById('dt-f-project');
+  if (projSel) {
+    const opts = ['<option value="">💬 Không gắn dự án</option>'];
+    for (const r of roster) {
+      for (const p of r.projects || []) {
+        const val = JSON.stringify({ hostNodeId: r.nodeId, projectId: p.id });
+        opts.push(`<option value="${esc(val)}">📁 ${esc(r.nodeName)} / ${esc(p.name)}</option>`);
+      }
+    }
+    projSel.innerHTML = opts.join('');
+    if (selectedHostNodeId && selectedProjectId) {
+      projSel.value = JSON.stringify({ hostNodeId: selectedHostNodeId, projectId: selectedProjectId });
+    } else {
+      projSel.value = '';
+    }
+  }
+}
+
+function openDailyTaskModal(task = null, prefillPrompt = '') {
+  document.getElementById('dt-modal-title').textContent = task ? `✏️ Sửa Daily Task: ${task.title}` : '📅 Tạo Daily Task mới';
+  document.getElementById('dt-f-id').value = task?.id || '';
+  document.getElementById('dt-f-title').value = task?.title || '';
+  document.getElementById('dt-f-priority').value = task?.priority || 'normal';
+  document.getElementById('dt-f-prompt').value = task?.prompt || prefillPrompt || '';
+  document.getElementById('dt-f-start').value = task?.startTime || '08:00';
+  document.getElementById('dt-f-end').value = task?.endTime || '22:00';
+  document.getElementById('dt-f-idle-min').value = String(task?.idleMinutes ?? 5);
+  document.getElementById('dt-f-cooldown').value = String(task?.cooldownMin ?? 60);
+  document.getElementById('dt-f-max-day').value = String(task?.maxRunsPerDay ?? 6);
+  document.getElementById('dt-f-mode').value = task?.mode || 'auto';
+  document.getElementById('dt-f-enabled').checked = task ? Boolean(task.enabled) : true;
+
+  const days = Array.isArray(task?.daysOfWeek) ? task.daysOfWeek : [0, 1, 2, 3, 4, 5, 6];
+  document.querySelectorAll('#dt-f-days input[type="checkbox"]').forEach((chk) => {
+    chk.checked = days.includes(Number(chk.value));
+  });
+
+  const conds = Array.isArray(task?.conditions) ? task.conditions : ['machines_idle'];
+  document.querySelectorAll('input[name="dt-cond"]').forEach((chk) => {
+    chk.checked = conds.includes(chk.value);
+  });
+
+  populateDailyTaskModalSelectors(task?.targetNodeId || '', task?.hostNodeId || '', task?.projectId || '');
+  document.getElementById('daily-task-modal')?.classList.remove('hidden');
+  closeMobileMenu();
+}
+
+function closeDailyTaskModal() {
+  document.getElementById('daily-task-modal')?.classList.add('hidden');
+}
+
+window.editDailyTask = function (id) {
+  const task = (chatState?.dailyTasks?.tasks || []).find((t) => t.id === id);
+  if (!task) return showToast('Không tìm thấy Daily Task này.');
+  openDailyTaskModal(task);
+};
+
+window.toggleDailyTaskItem = async function (id, enabled) {
+  try {
+    const res = await fetch('/api/chat/daily-tasks/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, enabled })
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi cập nhật'}`);
+    lastDailyFingerprint = '';
+    if (data.dailyTasks) {
+      if (chatState) chatState.dailyTasks = data.dailyTasks;
+      renderDailyTasksModule(data.dailyTasks);
+    }
+    showToast(enabled ? '✅ Đã bật Daily Task!' : '⏸️ Đã tạm tắt Daily Task.');
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.runDailyTaskNow = async function (id) {
+  showToast('⏳ Đang kích hoạt chạy Daily Task...');
+  try {
+    const res = await fetch('/api/chat/daily-tasks/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id })
+    });
+    const data = await res.json();
+    if (!res.ok || data.ok === false) return showToast(`❌ ${data.error || 'Không chạy được Daily Task'}`);
+    lastDailyFingerprint = '';
+    lastMsgFingerprint = '';
+    showToast('🚀 Đã gửi Daily Task vào luồng xử lý AI!');
+    fetchChatState();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.deleteDailyTaskItem = async function (id) {
+  if (!confirm('Xóa Daily Task này?')) return;
+  try {
+    const res = await fetch('/api/chat/daily-tasks/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id })
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error}`);
+    lastDailyFingerprint = '';
+    if (data.dailyTasks) {
+      if (chatState) chatState.dailyTasks = data.dailyTasks;
+      renderDailyTasksModule(data.dailyTasks);
+    }
+    showToast('🗑️ Đã xóa Daily Task.');
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+function initDailyTaskControls() {
+  document.getElementById('btn-dt-new')?.addEventListener('click', () => openDailyTaskModal(null));
+  document.getElementById('btn-dt-add-bottom')?.addEventListener('click', () => openDailyTaskModal(null));
+  document.getElementById('btn-menu-daily-new')?.addEventListener('click', () => openDailyTaskModal(null));
+  document.getElementById('btn-close-dt-modal')?.addEventListener('click', closeDailyTaskModal);
+  document.getElementById('btn-cancel-dt-modal')?.addEventListener('click', closeDailyTaskModal);
+  document.getElementById('daily-task-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'daily-task-modal') closeDailyTaskModal();
+  });
+
+  document.getElementById('dt-header-badge')?.addEventListener('click', () => {
+    if (!dockConfig.activeIds.includes('mod-daily-task')) {
+      dockConfig.activeIds.unshift('mod-daily-task');
+      saveDockConfig();
+      applyDockLayout();
+    }
+    toggleRightDock(true);
+  });
+
+  // Daily Task sub-tabs
+  document.querySelectorAll('.dt-tab[data-dt-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeDailyTab = btn.dataset.dtTab || 'tasks';
+      document.querySelectorAll('.dt-tab[data-dt-tab]').forEach((b) => b.classList.toggle('active', b === btn));
+      document.getElementById('dt-pane-tasks')?.classList.toggle('hidden', activeDailyTab !== 'tasks');
+      document.getElementById('dt-pane-events')?.classList.toggle('hidden', activeDailyTab !== 'events');
+      document.getElementById('dt-pane-runs')?.classList.toggle('hidden', activeDailyTab !== 'runs');
+    });
+  });
+
+  // Master auto-run switch
+  document.getElementById('chk-dt-master')?.addEventListener('change', async (e) => {
+    const schedulerEnabled = Boolean(e.target.checked);
+    const res = await fetch('/api/chat/daily-tasks/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ schedulerEnabled })
+    });
+    const data = await res.json();
+    if (res.ok && data.dailyTasks) {
+      lastDailyFingerprint = '';
+      if (chatState) chatState.dailyTasks = data.dailyTasks;
+      renderDailyTasksModule(data.dailyTasks);
+      showToast(schedulerEnabled ? '🟢 Đã bật bộ lập lịch Daily Task tự động!' : '⏸️ Đã tạm dừng tự động chạy Daily Task.');
+    }
+  });
+
+  // Manual evaluation tick
+  document.getElementById('btn-dt-tick')?.addEventListener('click', async () => {
+    showToast('🔄 Đang kiểm tra điều kiện các Daily Task...');
+    const res = await fetch('/api/chat/daily-tasks/tick', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi kiểm tra'}`);
+    const count = data.tickResult?.triggered?.length || 0;
+    lastDailyFingerprint = '';
+    if (data.dailyTasks && chatState) {
+      chatState.dailyTasks = data.dailyTasks;
+      renderDailyTasksModule(data.dailyTasks);
+    }
+    showToast(count > 0 ? `🚀 Đã tự kích hoạt ${count} Daily Task thỏa điều kiện!` : '✅ Đã kiểm tra xong — hiện chưa có task nào tới lượt.');
+  });
+
+  // Time range quick presets inside modal
+  document.querySelectorAll('.dt-preset-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const st = document.getElementById('dt-f-start');
+      const en = document.getElementById('dt-f-end');
+      if (st) st.value = btn.dataset.start || '08:00';
+      if (en) en.value = btn.dataset.end || '22:00';
+    });
+  });
+
+  // Insert template variables into prompt textarea
+  document.querySelectorAll('.dt-var-chip').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ta = document.getElementById('dt-f-prompt');
+      if (!ta) return;
+      const token = btn.dataset.var || '';
+      const start = ta.selectionStart ?? ta.value.length;
+      const end = ta.selectionEnd ?? ta.value.length;
+      ta.value = ta.value.slice(0, start) + token + ta.value.slice(end);
+      ta.focus();
+      ta.selectionStart = ta.selectionEnd = start + token.length;
+    });
+  });
+
+  // Save Daily Task form submit
+  document.getElementById('dt-task-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const conditions = Array.from(document.querySelectorAll('input[name="dt-cond"]:checked')).map((el) => el.value);
+    if (conditions.length === 0) {
+      return showToast('⚠️ Hãy chọn ít nhất 1 hoàn cảnh kích hoạt cho Daily Task!');
+    }
+    const daysOfWeek = Array.from(document.querySelectorAll('#dt-f-days input[type="checkbox"]:checked')).map((el) => Number(el.value));
+    let hostNodeId = '';
+    let projectId = '';
+    try {
+      const projVal = document.getElementById('dt-f-project')?.value;
+      if (projVal) {
+        const parsed = JSON.parse(projVal);
+        hostNodeId = parsed.hostNodeId || '';
+        projectId = parsed.projectId || '';
+      }
+    } catch {}
+
+    const payload = {
+      id: document.getElementById('dt-f-id')?.value || undefined,
+      title: document.getElementById('dt-f-title')?.value.trim(),
+      priority: document.getElementById('dt-f-priority')?.value || 'normal',
+      prompt: document.getElementById('dt-f-prompt')?.value.trim(),
+      startTime: document.getElementById('dt-f-start')?.value || '08:00',
+      endTime: document.getElementById('dt-f-end')?.value || '22:00',
+      daysOfWeek,
+      conditions,
+      idleMinutes: Number(document.getElementById('dt-f-idle-min')?.value || 5),
+      cooldownMin: Number(document.getElementById('dt-f-cooldown')?.value || 60),
+      maxRunsPerDay: Number(document.getElementById('dt-f-max-day')?.value ?? 6),
+      mode: document.getElementById('dt-f-mode')?.value || 'auto',
+      targetNodeId: document.getElementById('dt-f-node')?.value || '',
+      hostNodeId,
+      projectId,
+      enabled: Boolean(document.getElementById('dt-f-enabled')?.checked)
+    };
+
+    try {
+      const res = await fetch('/api/chat/daily-tasks/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) return showToast(`❌ ${data.error || 'Không lưu được Daily Task'}`);
+      closeDailyTaskModal();
+      lastDailyFingerprint = '';
+      if (data.dailyTasks && chatState) {
+        chatState.dailyTasks = data.dailyTasks;
+        renderDailyTasksModule(data.dailyTasks);
+      }
+      showToast('✅ Đã lưu Daily Task thành công!');
+    } catch (err) {
+      showToast(`❌ ${err.message}`);
+    }
+  });
+
+  // Incoming Worker / External Fix event trigger form
+  document.getElementById('dt-event-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const kind = document.getElementById('dt-ev-kind')?.value || 'worker_request';
+    const source = document.getElementById('dt-ev-source')?.value.trim() || (kind === 'worker_request' ? 'Worker' : 'Bên ngoài');
+    const title = document.getElementById('dt-ev-title')?.value.trim();
+    const detail = document.getElementById('dt-ev-detail')?.value.trim();
+    if (!title) return;
+
+    try {
+      const res = await fetch('/api/chat/daily-tasks/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind, source, title, detail, evaluateNow: true })
+      });
+      const data = await res.json();
+      if (!res.ok) return showToast(`❌ ${data.error || 'Không gửi được tín hiệu'}`);
+      document.getElementById('dt-ev-title').value = '';
+      document.getElementById('dt-ev-detail').value = '';
+      lastDailyFingerprint = '';
+      if (data.dailyTasks && chatState) {
+        chatState.dailyTasks = data.dailyTasks;
+        renderDailyTasksModule(data.dailyTasks);
+      }
+      const triggered = data.tickResult?.triggered?.length || 0;
+      showToast(triggered > 0
+        ? `🚀 Tín hiệu đã kích hoạt ngay ${triggered} Daily Task phù hợp!`
+        : '📥 Đã ghi nhận tín hiệu vào hàng đợi Daily Task!');
+      fetchChatState();
+    } catch (err) {
+      showToast(`❌ ${err.message}`);
+    }
+  });
+}
+
+// =====================================================================
+// OTHER DOCKED MODULES RENDERERS (Workers, Matrix, AI Bus, Worklog)
+// =====================================================================
+function renderDockAuxModules(state) {
+  const roster = state.roster || [];
+  const mat = state.liveMatrix || { nodes: [], flows: [], activeCount: 0, summary: 'Sẵn sàng' };
+  const bus = state.busMessages || [];
+  const issues = state.openIssues || [];
+  const wlog = state.worklog || [];
+
+  const fp = JSON.stringify({
+    r: roster.map((x) => [x.nodeId, x.activeModel, x.ollamaAvailable, x.clis?.length || 0]),
+    m: [(mat.activeCount || 0), (mat.nodes || []).map((n) => [n.nodeId, n.state, n.actionLabel]), (mat.flows || []).slice(0, 6).map((f) => [f.id, f.status])],
+    b: bus.slice(0, 10).map((x) => x.id),
+    i: issues.slice(0, 6).map((x) => [x.id, x.count]),
+    w: wlog.slice(0, 10).map((x) => [x.id, x.status])
+  });
+  if (fp === lastDockAuxFingerprint) return;
+  lastDockAuxFingerprint = fp;
+
+  // 1. Live Workers Module
+  const workerPill = document.getElementById('dock-workers-pill');
+  const workersList = document.getElementById('dock-workers-list');
+  const matNodeMap = new Map((mat.nodes || []).map((n) => [n.nodeId, n]));
+  if (workerPill) {
+    const idleCnt = roster.filter((r) => matNodeMap.get(r.nodeId)?.state !== 'running').length;
+    workerPill.textContent = `${idleCnt}/${roster.length} rảnh`;
+    workerPill.className = `pill ${idleCnt > 0 ? 'pill-done' : 'pill-run'}`;
+  }
+  if (workersList) {
+    if (roster.length === 0) {
+      workersList.innerHTML = `<div class="dock-empty">Chưa phát hiện máy AI trực tuyến.</div>`;
+    } else {
+      workersList.innerHTML = roster.map((r) => {
+        const mn = matNodeMap.get(r.nodeId);
+        const running = mn?.state === 'running';
+        const icon = r.deviceType === 'mobile' || r.platform === 'android' ? '📱' : (r.platform === 'linux' ? '🐧' : '💻');
+        return `
+          <div class="dock-worker-card ${running ? 'running' : ''}">
+            <div class="dock-worker-top">
+              <strong>${icon} ${esc(r.nodeName)}</strong>
+              <span class="pill ${running ? 'pill-run' : 'pill-done'}">${running ? '⚡ Đang chạy' : '🟢 Đang rảnh'}</span>
+            </div>
+            <div class="dock-worker-sub">
+              <span>🧠 ${esc(r.activeModel || (r.clis?.[0] ? `CLI: ${r.clis.join(', ')}` : 'Sẵn sàng'))}</span>
+              <span>${r.vramGb ? `${r.vramGb}GB VRAM` : esc(r.gpu || '')}</span>
+            </div>
+            <div class="dock-worker-sub">
+              <span>${esc(mn?.actionLabel || 'Chờ lệnh mới')}</span>
+              ${!r.ollamaAvailable && r.deviceType !== 'mobile'
+                ? `<button type="button" class="btn btn-xs btn-accent" style="padding:2px 7px;font-size:0.69rem;" onclick="startOllamaOn('${esc(r.nodeId)}')">▶ Bật Ollama</button>`
+                : `<button type="button" class="btn btn-xs btn-ghost" style="padding:2px 7px;font-size:0.69rem;" onclick="focusWorkerPrompt('${esc(r.nodeName)}')">💬 Giao việc</button>`}
+            </div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  // 2. Docked Live Matrix Module
+  const dockMatPill = document.getElementById('dock-matrix-pill');
+  const dockMatFlows = document.getElementById('dock-matrix-flows');
+  if (dockMatPill) {
+    dockMatPill.textContent = mat.activeCount > 0 ? `⚡ ${mat.activeCount} luồng` : '🟢 Sẵn sàng';
+    dockMatPill.className = `pill ${mat.activeCount > 0 ? 'pill-run' : 'pill-done'}`;
+  }
+  if (dockMatFlows) {
+    const flows = (mat.flows || []).slice(0, 8);
+    dockMatFlows.innerHTML = flows.length === 0
+      ? `<div class="dock-empty">Hiện chưa có luồng xử lý nào.</div>`
+      : flows.map((f) => `
+          <div class="cm-flow ${f.status === 'running' ? 'running' : ''}">
+            <span>${esc(f.icon || '⚡')} <strong>${esc(f.fromNodeName)}</strong> → <strong>${esc(f.toNodeName)}</strong>: ${esc(f.actionLabel)}</span>
+            <span>${f.status === 'running' ? '⏳' : (f.status === 'error' ? '❌' : '✅')}</span>
+          </div>`).join('');
+  }
+
+  // 3. AI Bus & Open Fix Issues Module
+  const busPill = document.getElementById('dock-bus-pill');
+  const busList = document.getElementById('dock-bus-list');
+  if (busPill) busPill.textContent = String(bus.length + issues.length);
+  if (busList) {
+    const rows = [];
+    for (const iss of issues.slice(0, 5)) {
+      rows.push(`
+        <div class="dt-card" style="border-color:rgba(245,158,11,0.45);">
+          <div class="dt-card-top">
+            <span class="dt-card-title">🔧 ${esc(iss.title)}</span>
+            <span class="pill pill-run">Lỗi mở</span>
+          </div>
+          <div class="hdr-sub">Nguồn: ${esc(iss.source)} • ${esc(formatTime(iss.lastSeenAt || iss.createdAt))}</div>
+        </div>`);
+    }
+    for (const m of bus.slice(0, 10)) {
+      rows.push(`
+        <div class="dt-card">
+          <div class="dt-card-top">
+            <span class="dt-card-title">📡 ${esc(m.from)} → ${esc(m.to)}</span>
+            <span class="dt-chip">#${esc(m.channel || 'general')}</span>
+          </div>
+          <div class="dt-prompt-preview">${esc(m.content)}</div>
+          <div class="hdr-sub">${esc(formatTime(m.createdAt))}</div>
+        </div>`);
+    }
+    busList.innerHTML = rows.length > 0 ? rows.join('') : `<div class="dock-empty">Chưa có tin AI Bus hay yêu cầu sửa nào.</div>`;
+  }
+
+  // 4. AI Worklog Module
+  const wlogEl = document.getElementById('dock-worklog-list');
+  if (wlogEl) {
+    wlogEl.innerHTML = wlog.length === 0
+      ? `<div class="dock-empty">Chưa có nhật ký công việc nào.</div>`
+      : wlog.slice(0, 12).map((w) => `
+          <div class="dt-card">
+            <div class="dt-card-top">
+              <span class="dt-card-title">${esc(w.title || w.actor || 'Công việc AI')}</span>
+              <span class="pill ${w.status === 'error' ? 'pill-err' : (w.status === 'running' ? 'pill-run' : 'pill-done')}">${esc(w.status || 'done')}</span>
+            </div>
+            <div class="dt-prompt-preview">${esc(w.summary || '')}</div>
+            <div class="hdr-sub">${esc(w.actor || '')} • ${esc(formatTime(w.createdAt || w.at))}</div>
+          </div>`).join('');
+  }
+}
+
+window.focusWorkerPrompt = function (nodeName) {
+  fillPrompt(`@${nodeName} `);
+  showToast(`💬 Nhập lệnh giao riêng cho máy ${nodeName}`);
+};
+
+initDockInteractions();
+initDailyTaskControls();
 init();
