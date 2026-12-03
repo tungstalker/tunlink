@@ -162,7 +162,7 @@ import {
   configureAutoLogin
 } from './machine-setup.mjs';
 
-let APP_VERSION = '5.11.37';
+let APP_VERSION = '5.11.38';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -2315,16 +2315,26 @@ async function handleRequest(req, res) {
     // =========================================================
     if (req.method === 'GET' && pathname === '/api/swarm/membership') {
       const nodeId = String(url.searchParams.get('nodeId') || '').trim();
-      const { nodeToSlot } = syncNodeSlots(config, saveConfig);
+      const ownId = ownSwarmId(config);
+      const { nodeSlots: ownSlots } = getOwnSwarmSlotsForPeer();
       const isSelf = Boolean(nodeId && nodeId === config.nodeId);
-      const inSwarm = isSelf || Boolean(nodeId && config.trustedPeers?.[nodeId] && !isBlocked(nodeId));
+      const inSwarm = isSelf || Boolean(nodeId && config.trustedPeers?.[nodeId] && !isBlocked(nodeId) && isNodeInSwarm(config, nodeId, ownId));
       const pendingJoin = Boolean(nodeId && pairing.findJoinIncomingBySender(nodeId));
-      const slot = nodeId ? (nodeToSlot[nodeId] || null) : null;
+      let slot = null;
+      if (nodeId) {
+        for (const [k, nid] of Object.entries(ownSlots || {})) {
+          if (nid === nodeId) {
+            slot = Number(k);
+            break;
+          }
+        }
+      }
       return sendJson(res, 200, {
         ok: true,
         hubNodeId: config.nodeId,
         hubNodeName: config.nodeName,
         hubPlatform: os.platform(),
+        swarmId: ownId,
         inSwarm,
         isSelf,
         pendingJoin,
@@ -2361,7 +2371,7 @@ async function handleRequest(req, res) {
       if (isBlocked(fromNodeId)) {
         return sendJson(res, 403, { error: 'Máy này đã bị chặn trên Hub.' });
       }
-      if (config.trustedPeers?.[fromNodeId]) {
+      if (config.trustedPeers?.[fromNodeId] && isNodeInSwarm(config, fromNodeId, ownSwarmId(config))) {
         return sendJson(res, 200, {
           ok: true,
           alreadyPaired: true,
@@ -2443,6 +2453,7 @@ async function handleRequest(req, res) {
         } catch {}
       }
 
+      const prevJoinFinSwarmIds = preservePeerSwarmIds(inc.fromNodeId, ownSwarmId(config));
       config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== inc.fromNodeId);
       config.trustedPeers[inc.fromNodeId] = {
         nodeId: inc.fromNodeId,
@@ -2453,8 +2464,11 @@ async function handleRequest(req, res) {
         remoteUrl: inc.fromRemoteUrl || '',
         platform: inc.fromPlatform || 'unknown',
         sharedSecret,
-        pairedAt: new Date().toISOString()
+        pairedAt: new Date().toISOString(),
+        swarmIds: prevJoinFinSwarmIds
       };
+      tagPeerSwarm(config, inc.fromNodeId, ownSwarmId(config));
+      ensureSwarmState(config);
       if (inc.approval.grantControl === true) {
         grantPeerControl(config, {
           nodeId: inc.fromNodeId,
@@ -2597,6 +2611,8 @@ async function handleRequest(req, res) {
               httpPort = Number(u.port) || 48788;
             } catch {}
           }
+          const inviteMemberSwarmId = `swarm-${data.hubNodeId}`;
+          const prevHubSwarmIds = preservePeerSwarmIds(data.hubNodeId, inviteMemberSwarmId);
           config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== data.hubNodeId);
           config.trustedPeers[data.hubNodeId] = {
             nodeId: data.hubNodeId,
@@ -2607,8 +2623,14 @@ async function handleRequest(req, res) {
             remoteUrl: hubRemoteUrl,
             platform: data.hubPlatform || 'unknown',
             sharedSecret,
-            pairedAt: new Date().toISOString()
+            pairedAt: new Date().toISOString(),
+            swarmIds: prevHubSwarmIds
           };
+          addMemberSwarm(config, {
+            hubNodeId: data.hubNodeId,
+            hubNodeName: data.hubNodeName || hubNodeName || data.hubNodeId
+          });
+          ensureSwarmState(config);
           revokePeerControl(config, data.hubNodeId);
           saveConfig(config);
           setTimeout(() => discovery.syncAll(), 500);
@@ -2658,11 +2680,20 @@ async function handleRequest(req, res) {
         }
         if (data.alreadyPaired) {
           pairing.deleteJoinOutgoing(outJoin.reqId);
+          const resolvedHubId = data.hubNodeId || hubNodeId;
+          if (resolvedHubId && config.trustedPeers?.[resolvedHubId]) {
+            addMemberSwarm(config, {
+              hubNodeId: resolvedHubId,
+              hubNodeName: data.hubNodeName || hubNodeName || resolvedHubId
+            });
+            ensureSwarmState(config);
+            saveConfig(config);
+          }
           return sendJson(res, 200, {
             ok: true,
             joined: true,
             alreadyPaired: true,
-            hubNodeId: data.hubNodeId || hubNodeId,
+            hubNodeId: resolvedHubId,
             hubNodeName: data.hubNodeName || hubNodeName
           });
         }
