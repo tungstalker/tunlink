@@ -125,7 +125,7 @@ import {
 } from './slots.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 
-let APP_VERSION = '5.6.13';
+let APP_VERSION = '5.6.14';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -559,6 +559,71 @@ chatBridge = new ChatBridgeManager({
   cloudHub,
   selfEvolve: () => selfEvolve,
   getLinkedNodes: () => getLinkedNodes()
+});
+
+const swarmAlliance = new SwarmAllianceManager({
+  dataDir: DATA_DIR,
+  rootDir: ROOT_DIR,
+  getConfig: () => config,
+  getAppVersion: () => APP_VERSION,
+  getPublicUrl: () => tunnel.getActivePublicUrl(),
+  isTunnelAvailable: () => Boolean(tunnel.cloudflaredAvailable),
+  startQuickTunnel: () => tunnel.startQuickTunnel(),
+  getLinkedNodes: () => getLinkedNodes(),
+  getAiPoolState: () => aiPool.getPublicState(),
+  callExternalApi: (args) => callMeshExternalApi(args),
+  callLocalOllama: async ({ model, messages, targetNodeId = '', maxTokens = 8192 }) => {
+    const reqBody = {
+      model: model || config.activeModel || config.defaultModel,
+      messages,
+      stream: false,
+      options: {
+        temperature: 0.2,
+        num_predict: Math.max(256, Math.min(16384, Number(maxTokens) || 4096))
+      }
+    };
+    let data = null;
+    if (targetNodeId && targetNodeId !== config.nodeId) {
+      const resolved = findLinkedTarget(targetNodeId);
+      if (resolved && !resolved.isSelf) {
+        const res = await peerFetch(resolved, '/api/ai/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(reqBody),
+          signal: AbortSignal.timeout(160000)
+        });
+        data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `Remote Ollama error (${res.status})`);
+      }
+    }
+    if (!data) {
+      const base = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+      const res = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(reqBody),
+        signal: AbortSignal.timeout(160000)
+      });
+      data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Local Ollama error (${res.status})`);
+    }
+    return {
+      content: data.message?.content || data.choices?.[0]?.message?.content || '',
+      promptTokens: Number(data.prompt_eval_count || 0),
+      completionTokens: Number(data.eval_count || 0),
+      model: data.model || reqBody.model
+    };
+  },
+  runCliEngine: async ({ engine, prompt, model = '' }) => {
+    const res = await runCliAgent(engine, prompt, os.tmpdir(), 160000, { model });
+    return { output: res?.output || res?.stdout || '' };
+  },
+  getLiveTelemetry: () => getLiveTelemetry(),
+  isLocalSwarmBusy: () => {
+    const activeSwarm = (swarm.jobs || []).some((j) => j && ['planning', 'running', 'syncing', 'verifying'].includes(j.status));
+    const activeFlows = Number(matrix.getSnapshot?.()?.activeCount || 0) > 0;
+    return activeSwarm || activeFlows;
+  }
 });
 
 function getStorageStats() {
