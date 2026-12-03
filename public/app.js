@@ -8943,7 +8943,8 @@ function renderHomeMachineTiles(nodes) {
   const summaryEl = document.getElementById('home-machines-summary');
   if (!grid) return;
 
-  const list = Array.isArray(nodes) ? nodes : [];
+  const list = getVisibleMeshNodes(Array.isArray(nodes) ? nodes : []);
+  const multiSwarmActive = hasMultiSwarmData();
   const onlineCnt = list.filter((n) => n.online).length;
   if (summaryEl) {
     summaryEl.textContent = `${onlineCnt}/${list.length} máy Online`;
@@ -8988,6 +8989,8 @@ function renderHomeMachineTiles(nodes) {
       busy: Boolean(n.busy),
       canControl: n.isSelf ? true : (n.canControl !== false),
       allowsInboundControl: n.isSelf ? true : Boolean(n.allowsInboundControl),
+      swarmIds: Array.isArray(n.swarmIds) ? n.swarmIds : [],
+      inActiveSwarm: n.isSelf ? true : (n.inActiveSwarm !== false),
       platform: n.platform || '',
       isMobile,
       routeType: n.routeType || (n.isSelf ? 'self' : ''),
@@ -9012,7 +9015,7 @@ function renderHomeMachineTiles(nodes) {
     };
   });
 
-  const fp = JSON.stringify(normalized);
+  const fp = JSON.stringify({ activeSwarm: getActiveSwarmIdUi(), showAll: showAllSwarmNodes, swarmNames: getSwarmsList().map((s) => `${s.swarmId}:${s.name}`), normalized });
   if (fp === lastHomeGridFp) return;
   lastHomeGridFp = fp;
 
@@ -9087,8 +9090,16 @@ function renderHomeMachineTiles(nodes) {
       const otherText = m.extraDrives.slice(0, 2).map((d) => `${d.mount} ${d.freeGb}GB trống`).join(' • ');
       tags.push(`<span class="tag">💾 ${escapeHtml(otherText)}</span>`);
     }
+    const isOtherSwarmTile = multiSwarmActive && !m.isSelf && m.inActiveSwarm === false;
+    if (isOtherSwarmTile) {
+      tags.push('<span class="tag tag-other-swarm">Swarm khác</span>');
+    }
+    const tileSwarmBadges = renderNodeSwarmBadges(m);
+    if (tileSwarmBadges) {
+      tags.push(tileSwarmBadges);
+    }
 
-    const cardCls = ['home-machine-card', !m.online ? 'is-offline' : '', m.busy ? 'is-busy' : ''].filter(Boolean).join(' ');
+    const cardCls = ['home-machine-card', !m.online ? 'is-offline' : '', m.busy ? 'is-busy' : '', isOtherSwarmTile ? 'is-other-swarm' : ''].filter(Boolean).join(' ');
     return `
       <div class="${cardCls}" data-home-node-id="${escapeHtml(m.nodeId)}" role="button" tabindex="0" title="Bấm để Điều khiển & Remote ${escapeHtml(m.nodeName)}">
         <div class="hmc-top">
@@ -9977,7 +9988,444 @@ document.getElementById('btn-save-ally-defaults')?.addEventListener('click', asy
   }
 });
 
+// =========================================================
+// MULTI-SWARM MEMBERSHIPS UI (Switcher, Panel, Badges, Leave, Rename, Join Another)
+// =========================================================
+function getSwarmsList() {
+  if (Array.isArray(meshData?.swarms)) return meshData.swarms;
+  if (Array.isArray(swarmMembershipsFallback?.swarms)) return swarmMembershipsFallback.swarms;
+  return [];
+}
+
+function getActiveSwarmIdUi() {
+  if (meshData?.activeSwarmId) return meshData.activeSwarmId;
+  if (swarmMembershipsFallback?.activeSwarmId) return swarmMembershipsFallback.activeSwarmId;
+  const active = getSwarmsList().find((s) => s.isActive);
+  return active ? active.swarmId : '';
+}
+
+function hasMultiSwarmData() {
+  return getSwarmsList().length > 0;
+}
+
+function getVisibleMeshNodes(nodes) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  if (!hasMultiSwarmData() || showAllSwarmNodes) return list;
+  return list.filter((n) => n && (n.isSelf || n.inActiveSwarm !== false));
+}
+
+function renderNodeSwarmBadges(node) {
+  const swarms = getSwarmsList();
+  if (!swarms.length || !Array.isArray(node?.swarmIds) || node.swarmIds.length === 0) return '';
+  if (swarms.length <= 1 && node.isSelf) return '';
+  const byId = new Map(swarms.map((s) => [s.swarmId, s]));
+  const activeId = getActiveSwarmIdUi();
+  const badges = [];
+  for (const sid of node.swarmIds) {
+    const sw = byId.get(sid);
+    if (!sw) continue;
+    const isAct = sid === activeId;
+    badges.push(`<span class="tag tag-swarm ${isAct ? 'tag-swarm-active' : ''}" title="${escapeHtml(sw.name)}">🐝 ${escapeHtml(sw.name)}</span>`);
+    if (badges.length >= 3) break;
+  }
+  const extra = node.swarmIds.filter((sid) => byId.has(sid)).length - badges.length;
+  if (extra > 0) {
+    badges.push(`<span class="tag tag-swarm">+${extra}</span>`);
+  }
+  return badges.join('');
+}
+
+async function fetchSwarmMembershipsFallback() {
+  swarmFallbackAttempted = true;
+  try {
+    const res = await fetch('/api/swarm/memberships');
+    if (!res.ok) return;
+    const data = await res.json();
+    if (Array.isArray(data?.swarms)) {
+      swarmMembershipsFallback = data;
+      renderMultiSwarmUI();
+    }
+  } catch {
+    // older backend without multi-swarm endpoints
+  }
+}
+
+function populateSwarmSelectElement(selEl, swarms, activeId) {
+  if (!selEl) return;
+  const prevVal = selEl.value;
+  const activeChanged = lastActiveSwarmIdForSelects !== activeId;
+  const html = swarms
+    .map((sw) => {
+      const roleTag = sw.role === 'owner' ? 'Chủ' : 'Thành viên';
+      const label = `🐝 ${sw.name} (${roleTag} • ${sw.onlineCount}/${sw.memberCount} máy)`;
+      return `<option value="${escapeHtml(sw.swarmId)}">${escapeHtml(label)}</option>`;
+    })
+    .join('');
+  if (selEl.innerHTML !== html) {
+    selEl.innerHTML = html;
+  }
+  if (!activeChanged && prevVal && swarms.some((s) => s.swarmId === prevVal)) {
+    selEl.value = prevVal;
+  } else if (activeId && swarms.some((s) => s.swarmId === activeId)) {
+    selEl.value = activeId;
+  }
+}
+
+function renderMultiSwarmUI() {
+  const swarms = getSwarmsList();
+  const activeId = getActiveSwarmIdUi();
+  const headerSwitcher = document.getElementById('header-swarm-switcher');
+  const mySwarmsPanel = document.getElementById('my-swarms-panel');
+  const homeFilterWrap = document.getElementById('home-show-all-swarms-wrap');
+  const nodesFilterWrap = document.getElementById('nodes-show-all-swarms-wrap');
+  const qchatSwarmBar = document.getElementById('qchat-swarm-bar');
+  const jobSwarmWrap = document.getElementById('swarm-target-swarm-wrap');
+
+  if (!swarms.length) {
+    headerSwitcher?.classList.add('hidden');
+    mySwarmsPanel?.classList.add('hidden');
+    homeFilterWrap?.classList.add('hidden');
+    nodesFilterWrap?.classList.add('hidden');
+    qchatSwarmBar?.classList.add('hidden');
+    jobSwarmWrap?.classList.add('hidden');
+    return;
+  }
+
+  const activeSwarm = swarms.find((s) => s.swarmId === activeId) || swarms[0];
+  const hasMultipleSwarms = swarms.length > 1;
+
+  // 1. Header compact switcher pill
+  if (headerSwitcher) {
+    headerSwitcher.classList.remove('hidden');
+    const nameEl = document.getElementById('header-swarm-name');
+    const countEl = document.getElementById('header-swarm-count');
+    const metaEl = document.getElementById('header-swarm-menu-meta');
+    if (nameEl) nameEl.textContent = activeSwarm.name;
+    if (countEl) countEl.textContent = `${activeSwarm.onlineCount}/${activeSwarm.memberCount}`;
+    if (metaEl) metaEl.textContent = `${swarms.length} Swarm`;
+  }
+
+  // 2. Show/hide filter toggles (only meaningful when > 1 swarm or nodes exist outside active swarm)
+  const hasOtherSwarmNodes = (meshData?.nodes || []).some((n) => !n.isSelf && n.inActiveSwarm === false);
+  const showFilter = hasMultipleSwarms || hasOtherSwarmNodes;
+  homeFilterWrap?.classList.toggle('hidden', !showFilter);
+  nodesFilterWrap?.classList.toggle('hidden', !showFilter);
+  const chkHome = document.getElementById('chk-home-show-all-swarms');
+  const chkNodes = document.getElementById('chk-nodes-show-all-swarms');
+  if (chkHome && chkHome.checked !== showAllSwarmNodes) chkHome.checked = showAllSwarmNodes;
+  if (chkNodes && chkNodes.checked !== showAllSwarmNodes) chkNodes.checked = showAllSwarmNodes;
+
+  // 3. Job & Quick Chat Swarm selectors (shown when > 1 swarm)
+  if (qchatSwarmBar) {
+    qchatSwarmBar.classList.toggle('hidden', !hasMultipleSwarms);
+    populateSwarmSelectElement(document.getElementById('qchat-swarm-select'), swarms, activeId);
+  }
+  if (jobSwarmWrap) {
+    jobSwarmWrap.classList.toggle('hidden', !hasMultipleSwarms);
+    populateSwarmSelectElement(document.getElementById('swarm-target-swarm-select'), swarms, activeId);
+  }
+  lastActiveSwarmIdForSelects = activeId;
+
+  // 4. Right sidebar "Swarm của tôi" panel visibility (respect user sidebar layout)
+  if (mySwarmsPanel && (!activeSideModules.length || activeSideModules.includes('mod-swarms'))) {
+    mySwarmsPanel.classList.remove('hidden');
+  }
+  const countPill = document.getElementById('my-swarms-count-pill');
+  if (countPill) countPill.textContent = `${swarms.length} Swarm`;
+
+  const fp = JSON.stringify({ activeId, editingSwarmId, swarms });
+  if (fp === lastSwarmsUiFp) return;
+  lastSwarmsUiFp = fp;
+
+  // 5. Header dropdown menu list
+  const menuList = document.getElementById('header-swarm-menu-list');
+  if (menuList) {
+    menuList.innerHTML = swarms
+      .map((sw) => {
+        const isAct = sw.swarmId === activeId;
+        const roleLabel = sw.role === 'owner' ? 'Chủ Swarm' : 'Thành viên';
+        const safeId = escapeHtml(sw.swarmId).replace(/'/g, "\\'");
+        return `
+          <button type="button" class="swarm-menu-item ${isAct ? 'is-active' : ''}" role="menuitem" onclick="switchActiveSwarm('${safeId}')">
+            <div class="swarm-menu-item-main">
+              <span class="swarm-menu-item-name">${isAct ? '✅ ' : '🐝 '}${escapeHtml(sw.name)}</span>
+              <span class="swarm-menu-item-sub">${roleLabel} • Hub: ${escapeHtml(sw.hubNodeName || sw.hubNodeId)}</span>
+            </div>
+            <span class="swarm-menu-item-count">${sw.onlineCount}/${sw.memberCount}</span>
+          </button>`;
+      })
+      .join('');
+  }
+
+  // 6. Sidebar "Swarm của tôi" full management list
+  const listEl = document.getElementById('my-swarms-list');
+  if (listEl) {
+    listEl.innerHTML = swarms
+      .map((sw) => {
+        const isAct = sw.swarmId === activeId;
+        const isOwner = sw.role === 'owner';
+        const isEditing = editingSwarmId === sw.swarmId;
+        const safeId = escapeHtml(sw.swarmId).replace(/'/g, "\\'");
+        const safeNameAttr = escapeHtml(sw.name).replace(/'/g, "\\'");
+        const roleBadge = isOwner
+          ? '<span class="tag tag-blue">👑 Chủ Swarm</span>'
+          : '<span class="tag tag-green">🤝 Thành viên</span>';
+        const activeBadge = isAct ? '<span class="pill pill-ok">Đang hoạt động</span>' : '';
+        const hubStatus = sw.hubOnline ? '🟢 Online' : '⚫ Offline';
+
+        const titleBlock = isEditing
+          ? `
+            <div class="swarm-rename-row">
+              <input type="text" id="swarm-rename-input-${escapeHtml(sw.swarmId)}" class="swarm-rename-input" value="${escapeHtml(sw.name)}" maxlength="60" onkeydown="if(event.key==='Enter'){event.preventDefault();submitRenameSwarm('${safeId}');}else if(event.key==='Escape'){cancelRenameSwarm();}" />
+              <button type="button" class="btn btn-primary btn-xs" onclick="submitRenameSwarm('${safeId}')">💾</button>
+              <button type="button" class="btn btn-ghost btn-xs" onclick="cancelRenameSwarm()">✕</button>
+            </div>`
+          : `<strong class="swarm-card-name">🐝 ${escapeHtml(sw.name)}</strong>`;
+
+        const switchBtn = !isAct
+          ? `<button type="button" class="btn btn-primary btn-xs" onclick="switchActiveSwarm('${safeId}')">🔀 Chuyển sang</button>`
+          : '';
+        const renameBtn = !isEditing
+          ? `<button type="button" class="btn btn-ghost btn-xs" onclick="startRenameSwarm('${safeId}')" title="Đổi tên hiển thị cục bộ">✏️ Đổi tên</button>`
+          : '';
+        const leaveBtn = !isOwner
+          ? `<button type="button" class="btn btn-danger-xs" onclick="confirmLeaveSwarm('${safeId}', '${safeNameAttr}')" title="Rời khỏi Swarm này">🚪 Rời Swarm</button>`
+          : '';
+
+        return `
+          <div class="swarm-card ${isAct ? 'is-active' : ''}">
+            <div class="swarm-card-head">
+              <div class="swarm-card-title-wrap">${titleBlock}</div>
+              ${activeBadge}
+            </div>
+            <div class="swarm-card-meta">
+              ${roleBadge}
+              <span class="tag">🖥️ ${sw.onlineCount}/${sw.memberCount} máy</span>
+              <span class="tag">Hub: ${escapeHtml(sw.hubNodeName || sw.hubNodeId)} (${hubStatus})</span>
+            </div>
+            <div class="swarm-card-actions">
+              ${switchBtn}${renameBtn}${leaveBtn}
+            </div>
+          </div>`;
+      })
+      .join('');
+    if (editingSwarmId) {
+      const inp = document.getElementById(`swarm-rename-input-${editingSwarmId}`);
+      if (inp) {
+        inp.focus();
+        inp.select();
+      }
+    }
+  }
+}
+
+function closeHeaderSwarmMenu() {
+  const menu = document.getElementById('header-swarm-menu');
+  const btn = document.getElementById('btn-header-swarm-toggle');
+  menu?.classList.add('hidden');
+  btn?.setAttribute('aria-expanded', 'false');
+}
+
+async function switchActiveSwarm(swarmId) {
+  closeHeaderSwarmMenu();
+  if (!swarmId) return;
+  try {
+    const res = await fetch('/api/swarm/memberships/active', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ swarmId })
+    });
+    const data = await res.json();
+    if (!res.ok || data.ok === false) {
+      return showToast(`❌ ${data.error || 'Không chuyển được Swarm.'}`);
+    }
+    const sw = (data.swarms || []).find((s) => s.swarmId === swarmId);
+    lastSwarmsUiFp = '';
+    lastHomeGridFp = '';
+    showToast(`🐝 Đã chuyển sang Swarm: ${sw?.name || swarmId}`);
+    await fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi chuyển Swarm: ${err.message}`);
+  }
+}
+
+function startRenameSwarm(swarmId) {
+  editingSwarmId = swarmId || '';
+  lastSwarmsUiFp = '';
+  renderMultiSwarmUI();
+}
+
+function cancelRenameSwarm() {
+  editingSwarmId = '';
+  lastSwarmsUiFp = '';
+  renderMultiSwarmUI();
+}
+
+async function submitRenameSwarm(swarmId) {
+  const inp = document.getElementById(`swarm-rename-input-${swarmId}`);
+  const name = String(inp?.value || '').trim();
+  if (!name) return showToast('⚠️ Tên Swarm không được để trống.');
+  try {
+    const res = await fetch('/api/swarm/memberships/rename', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ swarmId, name })
+    });
+    const data = await res.json();
+    if (!res.ok || data.ok === false) {
+      return showToast(`❌ ${data.error || 'Không đổi được tên Swarm.'}`);
+    }
+    editingSwarmId = '';
+    lastSwarmsUiFp = '';
+    lastHomeGridFp = '';
+    showToast(`✅ Đã đổi tên Swarm thành "${name}"`);
+    await fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi đổi tên Swarm: ${err.message}`);
+  }
+}
+
+async function confirmLeaveSwarm(swarmId, swarmName) {
+  const display = swarmName || swarmId;
+  const ok = window.confirm(
+    `Bạn có chắc muốn rời khỏi Swarm "${display}"?\n\nCác máy chỉ thuộc Swarm này (không còn chung Swarm nào khác với máy bạn) sẽ tự động bị gỡ liên kết (unpair).`
+  );
+  if (!ok) return;
+  try {
+    const res = await fetch('/api/swarm/memberships/leave', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ swarmId })
+    });
+    const data = await res.json();
+    if (!res.ok || data.ok === false) {
+      return showToast(`❌ ${data.error || 'Không thể rời Swarm.'}`);
+    }
+    const unpairedCount = Array.isArray(data.unpaired) ? data.unpaired.length : 0;
+    lastSwarmsUiFp = '';
+    lastHomeGridFp = '';
+    showToast(
+      unpairedCount > 0
+        ? `🚪 Đã rời Swarm "${display}" và gỡ liên kết ${unpairedCount} máy không còn chung Swarm.`
+        : `🚪 Đã rời Swarm "${display}".`
+    );
+    await fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi khi rời Swarm: ${err.message}`);
+  }
+}
+
+function openJoinSwarmModal() {
+  closeHeaderSwarmMenu();
+  const modal = document.getElementById('join-swarm-modal');
+  const errEl = document.getElementById('join-swarm-modal-error');
+  const urlInp = document.getElementById('join-swarm-hub-url');
+  const invInp = document.getElementById('join-swarm-invite');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (invInp) invInp.value = '';
+  modal?.classList.remove('hidden');
+  setTimeout(() => urlInp?.focus(), 40);
+}
+
+function closeJoinSwarmModal() {
+  document.getElementById('join-swarm-modal')?.classList.add('hidden');
+}
+
+function initMultiSwarmListeners() {
+  document.getElementById('btn-header-swarm-toggle')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const menu = document.getElementById('header-swarm-menu');
+    const btn = document.getElementById('btn-header-swarm-toggle');
+    if (!menu) return;
+    const isHidden = menu.classList.toggle('hidden');
+    btn?.setAttribute('aria-expanded', String(!isHidden));
+  });
+
+  document.addEventListener('click', (e) => {
+    const wrap = document.getElementById('header-swarm-switcher');
+    if (wrap && !wrap.contains(e.target)) {
+      closeHeaderSwarmMenu();
+    }
+  });
+
+  document.getElementById('btn-header-swarm-join')?.addEventListener('click', openJoinSwarmModal);
+  document.getElementById('btn-join-another-swarm')?.addEventListener('click', openJoinSwarmModal);
+  document.getElementById('btn-header-swarm-manage')?.addEventListener('click', () => {
+    closeHeaderSwarmMenu();
+    const panel = document.getElementById('my-swarms-panel');
+    if (panel) {
+      if (activeSideModules.length && !activeSideModules.includes('mod-swarms')) {
+        saveSideModules(['mod-swarms', ...activeSideModules], true);
+        applySidebarLayout(activeSideModules);
+      }
+      panel.classList.remove('hidden');
+      panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  });
+
+  const onToggleAllSwarms = (e) => {
+    showAllSwarmNodes = Boolean(e.target.checked);
+    lastHomeGridFp = '';
+    renderAll();
+  };
+  document.getElementById('chk-home-show-all-swarms')?.addEventListener('change', onToggleAllSwarms);
+  document.getElementById('chk-nodes-show-all-swarms')?.addEventListener('change', onToggleAllSwarms);
+
+  document.getElementById('btn-join-swarm-modal-close')?.addEventListener('click', closeJoinSwarmModal);
+  document.getElementById('btn-join-swarm-modal-cancel')?.addEventListener('click', closeJoinSwarmModal);
+  document.getElementById('join-swarm-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'join-swarm-modal') closeJoinSwarmModal();
+  });
+
+  document.getElementById('join-swarm-modal-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('join-swarm-modal-error');
+    const rawHubUrl = String(document.getElementById('join-swarm-hub-url')?.value || '').trim();
+    const invite = String(document.getElementById('join-swarm-invite')?.value || '').trim();
+    if (!rawHubUrl) {
+      if (errEl) {
+        errEl.textContent = 'Vui lòng nhập địa chỉ máy chủ Swarm đích (Domain hoặc IP:48788).';
+        errEl.classList.remove('hidden');
+      }
+      return;
+    }
+    const normalizedHub = /^https?:\/\//i.test(rawHubUrl)
+      ? rawHubUrl.replace(/\/+$/, '')
+      : (/^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?/i.test(rawHubUrl) ? `http://${rawHubUrl.replace(/\/+$/, '')}` : `https://${rawHubUrl.replace(/\/+$/, '')}`);
+
+    const host = window.location.hostname;
+    const isLocalOrigin = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+    const localBase = isLocalOrigin ? window.location.origin : (loginLocalAgent?.localBaseUrl || 'http://127.0.0.1:48788');
+    const qs = new URLSearchParams({ hubUrl: normalizedHub });
+    if (invite) qs.set('invite', invite);
+    const joinUrl = `${localBase}/join-swarm?${qs.toString()}`;
+    const pop = window.open(joinUrl, 'tunlinkJoinSwarm', 'width=540,height=660');
+    if (!pop) {
+      if (errEl) {
+        errEl.textContent = `Trình duyệt chặn popup. Hãy mở trực tiếp: ${joinUrl}`;
+        errEl.classList.remove('hidden');
+      }
+      return;
+    }
+    closeJoinSwarmModal();
+    showToast('🤝 Đã mở cửa sổ xác nhận gia nhập Swarm mới!');
+  });
+
+  window.addEventListener('message', (event) => {
+    if (event?.data?.type === 'tunlink-swarm-joined') {
+      lastSwarmsUiFp = '';
+      lastHomeGridFp = '';
+      showToast('🎉 Đã gia nhập Swarm mới thành công!');
+      fetchMesh();
+    }
+  });
+}
+
 // Initialize modular sidebar & enforce clean initial tab isolation (supports ?tab=... deep-links!)
+initMultiSwarmListeners();
 initModularRightSidebar();
 const urlTabParam = new URLSearchParams(window.location.search).get('tab');
 const initialTabId = urlTabParam && document.getElementById(urlTabParam) ? urlTabParam : 'tab-control';
