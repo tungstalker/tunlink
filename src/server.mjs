@@ -159,10 +159,12 @@ import {
   detectMachineSoftwareStatus,
   installMachineSoftware,
   getAutoLoginStatus,
-  configureAutoLogin
+  configureAutoLogin,
+  getSwarmReadinessReport
 } from './machine-setup.mjs';
+import { WorkflowEngine } from './workflow-engine.mjs';
 
-let APP_VERSION = '5.12.8';
+let APP_VERSION = '5.12.9';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -627,6 +629,11 @@ const modelCatalog = new ModelCatalogManager({
 });
 aiPool.setModelCatalog(modelCatalog);
 
+const workflowEngine = new WorkflowEngine({
+  dataDir: DATA_DIR,
+  getConfig: () => config
+});
+
 const swarm = new SwarmOrchestrator({
   getConfig: () => config,
   getLinkedNodes: () => getLinkedNodes(),
@@ -639,6 +646,7 @@ const swarm = new SwarmOrchestrator({
   ecosystem,
   modelLab,
   modelCatalog,
+  workflowEngine,
   onJobFinished: (job) => {
     dailyTasks?.onSwarmJobFinished(job);
     chatBridge?.mirrorWebReply({
@@ -1188,6 +1196,32 @@ async function readJsonBody(req) {
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   return raw ? JSON.parse(raw) : {};
+}
+
+async function readStreamLimited(readable, maxBytes = 11 * 1024 * 1024) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of readable) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      const err = new Error(`Kích thước file qua Reverse WebSocket vượt giới hạn ${Math.round(maxBytes / 1024 / 1024)} MB.`);
+      err.statusCode = 413;
+      throw err;
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function safeParseJsonResponse(res) {
+  const txt = await res.text().catch(() => '');
+  if (!txt || !txt.trim()) return {};
+  try {
+    return JSON.parse(txt);
+  } catch {
+    return { error: txt.trim().slice(0, 220) || `HTTP ${res.status}` };
+  }
 }
 
 // STRICT reverse-proxy-proof localhost check!
@@ -3630,6 +3664,12 @@ async function handleRequest(req, res) {
       '/api/swarm/memberships/active',
       '/api/swarm/memberships/leave',
       '/api/swarm/memberships/rename',
+      '/api/workflows/overview',
+      '/api/workflows/profile/save',
+      '/api/workflows/profile/reset',
+      '/api/workflows/profile/apply-preset',
+      '/api/workflows/job/control',
+      '/api/machine/readiness',
       '/api/control-acl',
       '/api/control-acl/pin',
       '/api/control-acl/grant',
@@ -3835,6 +3875,11 @@ async function handleRequest(req, res) {
             roster: buildAiRoster(activeSwarmNodes),
             jobs: swarm.getJobs(20),
             busMessages: swarm.getBusMessages(30)
+          },
+          workflowsSummary: {
+            activeCount: swarm.getJobs(30).filter((j) => j && ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(j.status)).length,
+            globalPresetId: workflowEngine.getGlobalProfile().presetId,
+            globalPresetName: workflowEngine.getGlobalProfile().name
           },
           integrations: {
             rdpCredentials: {
