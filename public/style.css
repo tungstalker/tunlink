@@ -2245,6 +2245,42 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   gap: 8px;
   margin-top: 6px;
 }
+.qchat-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.qchat-latest-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(30, 58, 138, 0.25);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  font-size: 0.72rem;
+}
+.qchat-latest-pill {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.qchat-latest-text {
+  color: #cbd5e1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+.btn-mic-listening {
+  background: #dc2626 !important;
+  color: #fff !important;
+  border-color: #fca5a5 !important;
+}
 
 /* Centralized AI Work Log Module */
 .worklog-filter-row {

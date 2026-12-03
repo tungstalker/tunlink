@@ -4869,24 +4869,93 @@ function initModularRightSidebar() {
 }
 
 // =========================================================
-// QUICK AI CHAT MODULE (Right Sidebar)
+// QUICK AI CHAT MODULE (Right Sidebar — Latest Updates, Voice AI & Context)
 // =========================================================
 let lastQchatMsgFp = '';
 let lastQchatSelectFp = '';
+let qchatAutoTts = localStorage.getItem('tunlink_qchat_tts') === '1';
+let qchatLastSpokenFp = '';
+let qchatRec = null;
+let qchatListening = false;
+
+function qchatCleanSpeech(raw) {
+  return String(raw || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/[*_~#>|]/g, ' ')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 900);
+}
+
+function qchatSpeak(raw) {
+  if (!('speechSynthesis' in window)) return;
+  const txt = qchatCleanSpeech(raw);
+  if (!txt) return;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(txt);
+    u.lang = 'vi-VN';
+    const vi = (window.speechSynthesis.getVoices() || []).find((v) => String(v.lang || '').toLowerCase().startsWith('vi'));
+    if (vi) u.voice = vi;
+    window.speechSynthesis.speak(u);
+  } catch {}
+}
+
+function updateQchatVoiceBtns() {
+  const micBtn = document.getElementById('btn-qchat-mic');
+  const ttsBtn = document.getElementById('btn-qchat-tts');
+  if (micBtn) {
+    micBtn.classList.toggle('btn-mic-listening', qchatListening);
+    micBtn.textContent = qchatListening ? '⏹️' : '🎙️';
+  }
+  if (ttsBtn) {
+    ttsBtn.textContent = qchatAutoTts ? '🔊' : '🔇';
+    ttsBtn.title = qchatAutoTts ? 'Đang bật tự đọc phản hồi AI' : 'Bấm để bật AI tự đọc câu trả lời';
+  }
+}
 
 function renderQuickChat() {
   if (!meshData) return;
   const leadSel = document.getElementById('qchat-lead-select');
   const projSel = document.getElementById('qchat-project-select');
+  const ctxSel = document.getElementById('qchat-ctx-select');
   const msgBox = document.getElementById('qchat-messages');
+  const latestTxtEl = document.getElementById('qchat-latest-text');
   if (!leadSel || !projSel || !msgBox) return;
+
+  updateQchatVoiceBtns();
+
+  if (ctxSel && meshData.contextConfig && document.activeElement !== ctxSel) {
+    const val = String(Number(meshData.contextConfig.ollamaNumCtx) || 0);
+    if (Array.from(ctxSel.options).some((o) => o.value === val)) {
+      ctxSel.value = val;
+    }
+    const loaded = Number(meshData.contextConfig.loadedContextLength) || 0;
+    const autoOpt = ctxSel.querySelector('option[value="0"]');
+    if (autoOpt) {
+      autoOpt.textContent = loaded ? `📏 Ctx: Auto (${Math.round(loaded / 1024)}K)` : '📏 Ctx: Auto (Ollama)';
+    }
+  }
+
+  if (latestTxtEl) {
+    const topUpd = (meshData.latestUpdates || [])[0];
+    if (topUpd) {
+      const t = topUpd.at ? new Date(topUpd.at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+      latestTxtEl.textContent = `${t ? `[${t}] ` : ''}${topUpd.actor}: ${topUpd.summary}`;
+    } else {
+      latestTxtEl.textContent = 'Sẵn sàng — chưa có cập nhật mới.';
+    }
+  }
 
   const roster = meshData.swarm?.roster || [];
   const selectFp = JSON.stringify(roster.map((r) => ({ id: r.nodeId, m: r.models, c: r.clis, p: r.projects })));
   if (selectFp !== lastQchatSelectFp && document.activeElement !== leadSel && document.activeElement !== projSel) {
     lastQchatSelectFp = selectFp;
     const prevLead = leadSel.value;
-    const leadOpts = [];
+    const leadOpts = ['<option value="__auto__|auto-smart|">✨ Tự chọn AI tối ưu nhất</option>'];
     for (const r of roster) {
       for (const m of (r.models || [])) {
         leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|local-ai|${escapeHtml(m)}">🧠 ${escapeHtml(r.nodeName)} • ${escapeHtml(m)}</option>`);
@@ -4901,20 +4970,17 @@ function renderQuickChat() {
         leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|${escapeHtml(c)}|${escapeHtml(c)}">⚡ ${escapeHtml(r.nodeName)} • ${escapeHtml(c)}</option>`);
       }
     }
-    if (leadOpts.length === 0) {
-      leadOpts.push('<option value="">(Tự chọn AI mạnh nhất)</option>');
-    }
     leadSel.innerHTML = leadOpts.join('');
     if (prevLead && Array.from(leadSel.options).some((o) => o.value === prevLead)) {
       leadSel.value = prevLead;
     } else if (meshData.swarm?.leadAi) {
       const la = meshData.swarm.leadAi;
-      const key = `${la.nodeId}|${la.engine}|${la.model || la.engine}`;
+      const key = `${la.nodeId}|${la.engine}|${la.model || ''}`;
       if (Array.from(leadSel.options).some((o) => o.value === key)) leadSel.value = key;
     }
 
     const prevProj = projSel.value;
-    const projOpts = ['<option value="">📁 Không gắn dự án (Hỏi / Giao việc chung)</option>'];
+    const projOpts = ['<option value="">📁 Không gắn dự án (Chung)</option>'];
     for (const r of roster) {
       for (const p of (r.projects || [])) {
         projOpts.push(`<option value="${escapeHtml(r.nodeId)}|${escapeHtml(p.id)}">📁 ${escapeHtml(r.nodeName)} / ${escapeHtml(p.name)}</option>`);
@@ -4926,29 +4992,128 @@ function renderQuickChat() {
     }
   }
 
-  const msgs = (meshData.chatMessages || []).slice(-14);
-  const msgFp = JSON.stringify(msgs.map((m) => ({ id: m.id, t: m.text, st: m.meta?.status })));
+  const msgs = (meshData.chatMessages || []).slice(-16);
+  const msgFp = JSON.stringify(msgs.map((m) => ({ id: m.id, t: m.text, u: m.updatedAt || m.createdAt, st: m.meta?.status })));
   if (msgFp === lastQchatMsgFp) return;
+  const hadPrev = Boolean(lastQchatMsgFp);
   lastQchatMsgFp = msgFp;
 
   if (msgs.length === 0) {
-    msgBox.innerHTML = '<p class="muted small-text">Nhập yêu cầu bên dưới để giao việc nhanh cho các AI trong cụm.</p>';
+    msgBox.innerHTML = '<p class="muted small-text">Nhập yêu cầu hoặc bấm 🎙️ để nói chuyện với AI.</p>';
     return;
   }
+  const latestId = msgs[msgs.length - 1]?.id;
   msgBox.innerHTML = msgs.map((m) => {
     const isUser = m.role === 'user';
-    const timeStr = m.createdAt ? new Date(m.createdAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '';
+    const ts = m.updatedAt || m.createdAt;
+    const timeStr = ts ? new Date(ts).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+    const latestMark = m.id === latestId ? ' 🆕' : '';
     return `
       <div class="qchat-msg ${isUser ? 'role-user' : 'role-assistant'}">
         <div class="qchat-msg-head">
           <strong>${escapeHtml(m.sender || (isUser ? 'Bạn' : 'AI'))}</strong>
-          <span>${escapeHtml(timeStr)}</span>
+          <span>${escapeHtml(timeStr)}${latestMark}</span>
         </div>
-        <div>${escapeHtml((m.text || '').slice(0, 700))}${(m.text || '').length > 700 ? '…' : ''}</div>
+        <div>${escapeHtml((m.text || '').slice(0, 750))}${(m.text || '').length > 750 ? '…' : ''}</div>
       </div>`;
   }).join('');
-  msgBox.scrollTop = msgBox.scrollHeight;
+  requestAnimationFrame(() => { msgBox.scrollTop = msgBox.scrollHeight; });
+
+  // Auto-speak newest completed assistant reply when enabled
+  const lastA = [...msgs].reverse().find((m) => m.role === 'assistant');
+  if (lastA && (lastA.meta?.status === 'done' || lastA.meta?.status === 'error')) {
+    const spFp = `${lastA.id}:${lastA.updatedAt || lastA.createdAt}`;
+    if (hadPrev && qchatAutoTts && qchatLastSpokenFp && qchatLastSpokenFp !== spFp) {
+      qchatSpeak(lastA.text);
+    }
+    qchatLastSpokenFp = spFp;
+  }
 }
+
+document.getElementById('qchat-ctx-select')?.addEventListener('change', async (e) => {
+  const numCtx = Number(e.target.value) || 0;
+  try {
+    const res = await fetch('/api/chat/context', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ollamaNumCtx: numCtx })
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không đổi được context'}`);
+    showToast(`📏 Đã đổi Context Model: ${numCtx === 0 ? 'Auto (khớp Ollama)' : `${numCtx.toLocaleString('en-US')} tokens`}`);
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi đổi context: ${err.message}`);
+  }
+});
+
+document.getElementById('btn-qchat-tts')?.addEventListener('click', () => {
+  qchatAutoTts = !qchatAutoTts;
+  localStorage.setItem('tunlink_qchat_tts', qchatAutoTts ? '1' : '0');
+  if (!qchatAutoTts && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+  updateQchatVoiceBtns();
+  showToast(qchatAutoTts ? '🔊 Đã bật AI tự đọc câu trả lời' : '🔇 Đã tắt tự đọc');
+});
+
+document.getElementById('btn-qchat-mic')?.addEventListener('click', () => {
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRec) {
+    showToast('⚠️ Trình duyệt không hỗ trợ nhận giọng nói (dùng Chrome/Edge trên localhost hoặc HTTPS).');
+    return;
+  }
+  if (qchatListening && qchatRec) {
+    try { qchatRec.stop(); } catch {}
+    qchatListening = false;
+    updateQchatVoiceBtns();
+    return;
+  }
+  const inp = document.getElementById('qchat-input');
+  const statusEl = document.getElementById('qchat-status');
+  const rec = new SpeechRec();
+  rec.lang = 'vi-VN';
+  rec.interimResults = true;
+  rec.continuous = false;
+  qchatRec = rec;
+  let finalTxt = '';
+  rec.onstart = () => {
+    qchatListening = true;
+    if (statusEl) statusEl.textContent = '🎙️ Đang nghe giọng nói...';
+    updateQchatVoiceBtns();
+  };
+  rec.onresult = (ev) => {
+    let interim = '';
+    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      const t = ev.results[i][0]?.transcript || '';
+      if (ev.results[i].isFinal) finalTxt += t + ' ';
+      else interim += t;
+    }
+    if (inp) inp.value = `${finalTxt}${interim}`.trim();
+  };
+  rec.onerror = (ev) => {
+    qchatListening = false;
+    updateQchatVoiceBtns();
+    if (ev?.error && ev.error !== 'aborted') showToast(`⚠️ Lỗi Micro: ${ev.error}`);
+  };
+  rec.onend = () => {
+    qchatListening = false;
+    qchatRec = null;
+    updateQchatVoiceBtns();
+    const spoken = (finalTxt || inp?.value || '').trim();
+    if (spoken) {
+      if (statusEl) statusEl.textContent = '🎙️ Đã nhận giọng nói → đang gửi AI...';
+      submitQuickChat();
+    } else if (statusEl) {
+      statusEl.textContent = 'Sẵn sàng';
+    }
+  };
+  try {
+    rec.start();
+  } catch (err) {
+    qchatListening = false;
+    updateQchatVoiceBtns();
+    showToast(`❌ Không mở được Micro: ${err.message}`);
+  }
+});
 
 async function submitQuickChat(e) {
   if (e) e.preventDefault();

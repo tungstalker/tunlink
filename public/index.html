@@ -1669,21 +1669,39 @@
               <div class="quick-chat-bar">
                 <select id="qchat-lead-select" title="Chọn AI / Máy điều phối"></select>
                 <select id="qchat-mode-select" title="Chế độ giao việc">
+                  <option value="auto" selected>✨ Tự điều phối thông minh</option>
                   <option value="swarm">🤖 Swarm tự chia việc</option>
                   <option value="direct">💬 Hỏi trực tiếp</option>
                 </select>
               </div>
               <div class="quick-chat-bar mt-6">
                 <select id="qchat-project-select" title="Dự án Host (tuỳ chọn)"></select>
+                <select id="qchat-ctx-select" title="Chỉnh số Context Model (num_ctx)">
+                  <option value="0">📏 Ctx: Auto (Ollama)</option>
+                  <option value="4096">📏 Ctx: 4K</option>
+                  <option value="8192">📏 Ctx: 8K</option>
+                  <option value="16384">📏 Ctx: 16K</option>
+                  <option value="32768">📏 Ctx: 32K</option>
+                  <option value="65536">📏 Ctx: 64K</option>
+                  <option value="131072">📏 Ctx: 128K</option>
+                </select>
+              </div>
+              <div id="qchat-latest-bar" class="qchat-latest-bar mt-6">
+                <span class="qchat-latest-pill">🆕 Cập nhật cuối</span>
+                <span id="qchat-latest-text" class="qchat-latest-text">Đang tải cập nhật mới nhất...</span>
               </div>
               <div id="qchat-messages" class="qchat-messages mt-8">
-                <p class="muted small-text">Nhập yêu cầu bên dưới để giao việc nhanh cho các AI trong cụm.</p>
+                <p class="muted small-text">Nhập yêu cầu hoặc bấm 🎙️ để nói chuyện với AI.</p>
               </div>
               <form id="qchat-form" class="qchat-form mt-8">
-                <textarea id="qchat-input" rows="2" placeholder="Giao việc nhanh cho AI (Enter để gửi, Shift+Enter xuống dòng)..."></textarea>
+                <textarea id="qchat-input" rows="2" placeholder="Giao việc hoặc bấm 🎙️ nói chuyện với AI (Enter gửi, Shift+Enter xuống dòng)..."></textarea>
                 <div class="qchat-foot">
                   <span id="qchat-status" class="muted small-text">Sẵn sàng</span>
-                  <button type="submit" id="btn-qchat-send" class="btn btn-primary btn-xs">🚀 Giao việc</button>
+                  <div class="qchat-foot-actions">
+                    <button type="button" id="btn-qchat-mic" class="btn btn-secondary btn-xs" title="Nói chuyện với AI bằng giọng nói (STT)">🎙️</button>
+                    <button type="button" id="btn-qchat-tts" class="btn btn-secondary btn-xs" title="Tự động đọc câu trả lời AI (TTS)">🔇</button>
+                    <button type="submit" id="btn-qchat-send" class="btn btn-primary btn-xs">🚀 Giao việc</button>
+                  </div>
                 </div>
               </form>
             </section>
