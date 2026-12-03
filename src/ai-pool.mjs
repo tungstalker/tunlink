@@ -6,6 +6,7 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
 import { getEnhancedEnv, detectAllAiClis } from './ai-models.mjs';
+import { classifyTaskCategory } from './autonomous-router.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -137,6 +138,144 @@ export const API_PROVIDER_PRESETS = {
 
 export const SUPPORTED_CLI_ENGINES = ['gemini', 'claude', 'codex', 'agy', 'opencode'];
 export const ACCOUNT_PLATFORMS = ['gemini', 'claude', 'codex', 'agy', 'opencode', 'otherFree'];
+
+export const DEFAULT_WORKER_POLICY = {
+  autoAssignGmail: true,
+  rotateIntervalHours: 6, // valid range 1..72, UI presets 5,6,8,10,12,24
+  enforceExclusiveCliPerNode: true,
+  enforceExclusiveGmailPerNode: true,
+  autoRotateCliModels: true,
+  cliModelMode: 'auto_smart' // 'auto_smart' | 'token_saver' | 'quality_first' | 'round_robin'
+};
+
+export const CLI_MODEL_DEFAULTS = {
+  agy: {
+    engine: 'agy',
+    enabled: true,
+    fast: 'gemini-2.5-flash',
+    coding: 'claude-sonnet-4-5',
+    reasoning: 'gemini-2.5-pro',
+    saver: 'gemini-2.5-flash-lite',
+    models: ['gemini-2.5-flash', 'claude-sonnet-4-5', 'gemini-2.5-pro', 'gemini-2.5-flash-lite'],
+    lastModel: '',
+    rrCursor: 0
+  },
+  gemini: {
+    engine: 'gemini',
+    enabled: true,
+    fast: 'gemini-2.5-flash',
+    coding: 'gemini-2.5-pro',
+    reasoning: 'gemini-2.5-pro',
+    saver: 'gemini-2.5-flash-lite',
+    models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite'],
+    lastModel: '',
+    rrCursor: 0
+  },
+  claude: {
+    engine: 'claude',
+    enabled: true,
+    fast: 'claude-3-5-haiku-latest',
+    coding: 'claude-sonnet-4-5',
+    reasoning: 'claude-opus-4-1',
+    saver: 'claude-3-5-haiku-latest',
+    models: ['claude-3-5-haiku-latest', 'claude-sonnet-4-5', 'claude-opus-4-1'],
+    lastModel: '',
+    rrCursor: 0
+  },
+  codex: {
+    engine: 'codex',
+    enabled: true,
+    fast: 'gpt-4.1-mini',
+    coding: 'o4-mini',
+    reasoning: 'o3',
+    saver: 'gpt-4.1-mini',
+    models: ['gpt-4.1-mini', 'o4-mini', 'o3', 'gpt-4.1'],
+    lastModel: '',
+    rrCursor: 0
+  },
+  opencode: {
+    engine: 'opencode',
+    enabled: true,
+    fast: 'gemini-2.5-flash',
+    coding: 'claude-sonnet-4-5',
+    reasoning: 'deepseek-reasoner',
+    saver: 'gpt-4.1-mini',
+    models: ['gemini-2.5-flash', 'claude-sonnet-4-5', 'deepseek-reasoner', 'gpt-4.1-mini'],
+    lastModel: '',
+    rrCursor: 0
+  }
+};
+
+const VALID_CLI_MODEL_MODES = new Set(['auto_smart', 'token_saver', 'quality_first', 'round_robin']);
+
+function cloneDefaultCliModelPools() {
+  const out = {};
+  for (const eng of SUPPORTED_CLI_ENGINES) {
+    const def = CLI_MODEL_DEFAULTS[eng];
+    out[eng] = { ...def, models: [...def.models] };
+  }
+  return out;
+}
+
+function parseModelListInput(input) {
+  const rawList = Array.isArray(input)
+    ? input
+    : typeof input === 'string'
+    ? input.split(/[\r\n,]+/)
+    : [];
+  const seen = new Set();
+  const cleaned = [];
+  for (const item of rawList) {
+    const m = String(item || '').trim();
+    if (!m || seen.has(m)) continue;
+    seen.add(m);
+    cleaned.push(m);
+  }
+  return cleaned;
+}
+
+function normalizeCliModelPool(engine, raw = {}) {
+  const def = CLI_MODEL_DEFAULTS[engine] || {
+    engine,
+    enabled: true,
+    fast: '',
+    coding: '',
+    reasoning: '',
+    saver: '',
+    models: [],
+    lastModel: '',
+    rrCursor: 0
+  };
+  const parsedModels = raw && raw.models !== undefined ? parseModelListInput(raw.models) : [...def.models];
+  const models = parsedModels.length > 0 ? parsedModels : [...def.models];
+  return {
+    engine,
+    enabled: raw?.enabled !== undefined ? Boolean(raw.enabled) : def.enabled,
+    fast: String(raw?.fast ?? def.fast ?? '').trim(),
+    coding: String(raw?.coding ?? def.coding ?? '').trim(),
+    reasoning: String(raw?.reasoning ?? def.reasoning ?? '').trim(),
+    saver: String(raw?.saver ?? def.saver ?? '').trim(),
+    models,
+    lastModel: String(raw?.lastModel || ''),
+    rrCursor: Math.max(0, Number(raw?.rrCursor) || 0)
+  };
+}
+
+function normalizeWorkerPolicy(raw = {}) {
+  const hours = Number(raw?.rotateIntervalHours);
+  const clampedHours = Number.isFinite(hours) && hours > 0
+    ? Math.max(1, Math.min(72, Math.round(hours * 10) / 10))
+    : DEFAULT_WORKER_POLICY.rotateIntervalHours;
+  const mode = String(raw?.cliModelMode || DEFAULT_WORKER_POLICY.cliModelMode);
+  return {
+    autoAssignGmail: raw?.autoAssignGmail !== undefined ? Boolean(raw.autoAssignGmail) : DEFAULT_WORKER_POLICY.autoAssignGmail,
+    rotateIntervalHours: clampedHours,
+    enforceExclusiveCliPerNode: raw?.enforceExclusiveCliPerNode !== undefined ? Boolean(raw.enforceExclusiveCliPerNode) : DEFAULT_WORKER_POLICY.enforceExclusiveCliPerNode,
+    enforceExclusiveGmailPerNode: raw?.enforceExclusiveGmailPerNode !== undefined ? Boolean(raw.enforceExclusiveGmailPerNode) : DEFAULT_WORKER_POLICY.enforceExclusiveGmailPerNode,
+    autoRotateCliModels: raw?.autoRotateCliModels !== undefined ? Boolean(raw.autoRotateCliModels) : DEFAULT_WORKER_POLICY.autoRotateCliModels,
+    cliModelMode: VALID_CLI_MODEL_MODES.has(mode) ? mode : DEFAULT_WORKER_POLICY.cliModelMode
+  };
+}
 
 const TIER_DEFAULT_DAILY_TOKENS = {
   free: 50000,
@@ -867,6 +1006,11 @@ export class AiPoolManager {
 
   deleteApiProvider(id) {
     this.vault.apiProviders = this.vault.apiProviders.filter((p) => p.id !== id);
+    for (const asgn of Object.values(this.vault.nodeAssignments || {})) {
+      if (asgn && asgn.preferredApiId === id) {
+        asgn.preferredApiId = '';
+      }
+    }
     this.save();
   }
 
@@ -1568,10 +1712,753 @@ export class AiPoolManager {
   }
 
   // =========================================================
-  // Smart Selector: Pick next External API Provider
+  // v5.3.0: Per-Machine Dedicated CLI, Exclusive Gmail Rotation (5-10h) & CLI Model Rotation
   // =========================================================
-  selectNextApiProvider({ preferredId = '', meshOnly = false, excludeIds = [] } = {}) {
+  _extractNodeClis(node) {
+    if (!node) return [];
+    const agents = node.agents ?? node.availableClis ?? node.clis ?? null;
+    const found = [];
+    if (Array.isArray(agents)) {
+      for (const item of agents) {
+        if (typeof item === 'string') {
+          const id = item.trim().toLowerCase();
+          if (SUPPORTED_CLI_ENGINES.includes(id) && !found.includes(id)) found.push(id);
+        } else if (item && typeof item === 'object' && item.available !== false) {
+          const id = String(item.id || item.engine || item.name || '').trim().toLowerCase();
+          if (SUPPORTED_CLI_ENGINES.includes(id) && !found.includes(id)) found.push(id);
+        }
+      }
+    } else if (agents && typeof agents === 'object') {
+      for (const [k, v] of Object.entries(agents)) {
+        const id = String(k || '').trim().toLowerCase();
+        if (!SUPPORTED_CLI_ENGINES.includes(id)) continue;
+        if (v === true || (v && typeof v === 'object' && v.available !== false)) {
+          if (!found.includes(id)) found.push(id);
+        }
+      }
+    }
+    const cliOrder = this.vault.rotation.cliOrder || SUPPORTED_CLI_ENGINES;
+    found.sort((a, b) => {
+      const ia = cliOrder.indexOf(a);
+      const ib = cliOrder.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+    return found;
+  }
+
+  getWorkerAssignmentsList(nodes = []) {
     const now = Date.now();
+    const nodeMap = new Map();
+    if (Array.isArray(nodes)) {
+      for (const n of nodes) {
+        const nid = String(n?.nodeId || n?.id || '').trim();
+        if (!nid) continue;
+        nodeMap.set(nid, n);
+      }
+    }
+
+    const allIds = new Set([
+      ...Object.keys(this.vault.nodeAssignments || {}),
+      ...nodeMap.keys()
+    ]);
+
+    const list = [];
+    for (const nid of allIds) {
+      const rawNode = nodeMap.get(nid) || null;
+      const asgn = this.vault.nodeAssignments?.[nid] || null;
+      const platform = String(rawNode?.platform || asgn?.platform || '');
+      if (platform.toLowerCase() === 'android' && !asgn) continue;
+
+      const acc = asgn?.accountId ? this.vault.cliAccounts.find((a) => a.id === asgn.accountId) : null;
+      const cdMs = acc?.stats?.cooldownUntil ? Math.max(0, new Date(acc.stats.cooldownUntil).getTime() - now) : 0;
+      const accountInCooldown = cdMs > 0;
+      const accountHealthy = Boolean(acc && acc.enabled !== false && !accountInCooldown);
+      const rotateAtMs = asgn?.rotateAt ? new Date(asgn.rotateAt).getTime() : 0;
+      const msUntilRotation = rotateAtMs ? Math.max(0, rotateAtMs - now) : null;
+      const overdue = Boolean(rotateAtMs && rotateAtMs <= now);
+      const availableClis = rawNode ? this._extractNodeClis(rawNode) : (Array.isArray(asgn?.availableClis) ? asgn.availableClis : []);
+
+      list.push({
+        nodeId: nid,
+        nodeName: String(rawNode?.nodeName || rawNode?.name || asgn?.nodeName || nid),
+        platform,
+        online: rawNode ? rawNode.online !== false : false,
+        isSelf: Boolean(rawNode?.isSelf),
+        availableClis,
+        dedicatedCli: String(asgn?.dedicatedCli || 'auto'),
+        effectiveCli: String(asgn?.effectiveCli || (asgn?.dedicatedCli && asgn.dedicatedCli !== 'auto' ? asgn.dedicatedCli : '')),
+        accountId: String(asgn?.accountId || ''),
+        accountEmail: acc?.accountEmail || asgn?.accountEmail || acc?.label || '',
+        accountLabel: acc ? (acc.accountEmail || acc.label) : (asgn?.accountEmail || ''),
+        accountHealthy,
+        accountInCooldown,
+        assignedAt: asgn?.assignedAt || null,
+        rotateAt: asgn?.rotateAt || null,
+        lastRotatedAt: asgn?.lastRotatedAt || null,
+        rotationCount: Math.max(0, Number(asgn?.rotationCount) || 0),
+        msUntilRotation,
+        hoursUntilRotation: msUntilRotation !== null ? Math.round((msUntilRotation / 3600000) * 10) / 10 : null,
+        overdue,
+        preferredApiProvider: String(asgn?.preferredApiProvider || '').toLowerCase(),
+        preferredApiId: String(asgn?.preferredApiId || ''),
+        manualAccountLock: Boolean(asgn?.manualAccountLock)
+      });
+    }
+
+    list.sort((a, b) => {
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
+      return a.nodeName.localeCompare(b.nodeName);
+    });
+    return list;
+  }
+
+  reconcileWorkerLeases(nodes = [], { forceRotateNodeId = '', forceRotateAll = false, nowMs = Date.now() } = {}) {
+    const policy = normalizeWorkerPolicy(this.vault.workerPolicy || {});
+    this.vault.workerPolicy = policy;
+    if (!this.vault.nodeAssignments || typeof this.vault.nodeAssignments !== 'object') {
+      this.vault.nodeAssignments = {};
+    }
+
+    const intervalMs = Math.max(1, Math.min(72, Number(policy.rotateIntervalHours) || 6)) * 3600 * 1000;
+    const cliOrder = this.vault.rotation.cliOrder || SUPPORTED_CLI_ENGINES;
+    const changes = [];
+    let mutated = false;
+
+    // 1. Resolve active desktop/non-android nodes
+    const activeNodes = [];
+    if (Array.isArray(nodes) && nodes.length > 0) {
+      for (const rawNode of nodes) {
+        const nid = String(rawNode?.nodeId || rawNode?.id || '').trim();
+        if (!nid) continue;
+        const plat = String(rawNode?.platform || '').toLowerCase();
+        if (plat === 'android') continue;
+        if (rawNode.online === false) continue;
+
+        const avail = this._extractNodeClis(rawNode);
+        const existing = this.vault.nodeAssignments[nid];
+        if (!existing) {
+          this.vault.nodeAssignments[nid] = {
+            nodeId: nid,
+            nodeName: String(rawNode.nodeName || rawNode.name || nid),
+            platform: String(rawNode.platform || ''),
+            dedicatedCli: 'auto',
+            effectiveCli: '',
+            accountId: '',
+            accountEmail: '',
+            assignedAt: null,
+            rotateAt: null,
+            lastRotatedAt: null,
+            rotationCount: 0,
+            preferredApiProvider: '',
+            preferredApiId: '',
+            manualAccountLock: false,
+            availableClis: avail
+          };
+          mutated = true;
+        } else {
+          const nextName = String(rawNode.nodeName || rawNode.name || existing.nodeName || nid);
+          const nextPlat = String(rawNode.platform || existing.platform || '');
+          if (existing.nodeName !== nextName) { existing.nodeName = nextName; mutated = true; }
+          if (existing.platform !== nextPlat) { existing.platform = nextPlat; mutated = true; }
+          if (avail.length > 0) { existing.availableClis = avail; }
+        }
+        activeNodes.push({
+          nodeId: nid,
+          nodeName: this.vault.nodeAssignments[nid].nodeName,
+          platform: this.vault.nodeAssignments[nid].platform,
+          availableClis: avail.length > 0 ? avail : (this.vault.nodeAssignments[nid].availableClis || [])
+        });
+      }
+    } else {
+      for (const [nid, asgn] of Object.entries(this.vault.nodeAssignments)) {
+        if (!asgn || String(asgn.platform || '').toLowerCase() === 'android') continue;
+        activeNodes.push({
+          nodeId: nid,
+          nodeName: asgn.nodeName || nid,
+          platform: asgn.platform || '',
+          availableClis: Array.isArray(asgn.availableClis) ? asgn.availableClis : []
+        });
+      }
+    }
+
+    // 2. Exclusive Dedicated CLI assignment per active node
+    const usedClis = new Set();
+    for (const node of activeNodes) {
+      const asgn = this.vault.nodeAssignments[node.nodeId];
+      const ded = String(asgn.dedicatedCli || 'auto').toLowerCase();
+      if (ded !== 'auto' && SUPPORTED_CLI_ENGINES.includes(ded)) {
+        if (asgn.effectiveCli !== ded) {
+          asgn.effectiveCli = ded;
+          mutated = true;
+          changes.push({ nodeId: node.nodeId, nodeName: node.nodeName, kind: 'cli', effectiveCli: ded, reason: 'dedicated-cli' });
+        }
+        usedClis.add(ded);
+      }
+    }
+    for (const node of activeNodes) {
+      const asgn = this.vault.nodeAssignments[node.nodeId];
+      const ded = String(asgn.dedicatedCli || 'auto').toLowerCase();
+      if (ded !== 'auto' && SUPPORTED_CLI_ENGINES.includes(ded)) continue;
+
+      const nodeClis = node.availableClis.length > 0
+        ? node.availableClis.filter((c) => SUPPORTED_CLI_ENGINES.includes(c))
+        : cliOrder.filter((c) => SUPPORTED_CLI_ENGINES.includes(c));
+      const ordered = [...nodeClis].sort((a, b) => {
+        const ia = cliOrder.indexOf(a);
+        const ib = cliOrder.indexOf(b);
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      });
+
+      let chosenCli = '';
+      if (policy.enforceExclusiveCliPerNode) {
+        // Keep current effectiveCli if still available and not already claimed by another node
+        if (asgn.effectiveCli && ordered.includes(asgn.effectiveCli) && !usedClis.has(asgn.effectiveCli)) {
+          chosenCli = asgn.effectiveCli;
+        } else {
+          chosenCli = ordered.find((c) => !usedClis.has(c)) || ordered[0] || '';
+        }
+      } else {
+        chosenCli = (asgn.effectiveCli && ordered.includes(asgn.effectiveCli)) ? asgn.effectiveCli : (ordered[0] || '');
+      }
+
+      if (chosenCli) usedClis.add(chosenCli);
+      if (asgn.effectiveCli !== chosenCli) {
+        const prevCli = asgn.effectiveCli;
+        asgn.effectiveCli = chosenCli;
+        mutated = true;
+        changes.push({
+          nodeId: node.nodeId,
+          nodeName: node.nodeName,
+          kind: 'cli',
+          previousCli: prevCli,
+          effectiveCli: chosenCli,
+          reason: 'auto-exclusive-cli'
+        });
+      }
+    }
+
+    // 3. Exclusive Gmail Account assignment + Timed Auto-Rotation (every 5-10h)
+    const eligibleAccounts = this.vault.cliAccounts.filter((a) => {
+      if (a.enabled === false) return false;
+      const cd = a.stats?.cooldownUntil ? new Date(a.stats.cooldownUntil).getTime() : 0;
+      return cd <= nowMs;
+    });
+    const eligibleById = new Map(eligibleAccounts.map((a) => [a.id, a]));
+
+    const matchesCli = (acc, cli) => {
+      if (!cli) return true;
+      if (acc.engine === 'all' || acc.engine === cli) return true;
+      const plats = normalizeAccountPlatforms(acc);
+      return Boolean(plats[cli]);
+    };
+    const isFallbackGmailAccount = (acc) =>
+      acc.engine === 'all' || acc.engine === 'agy' || acc.engine === 'gemini' || Boolean(acc.accountEmail);
+
+    const usedAccountIds = new Set();
+    const needsRotation = [];
+
+    // Pass A: keep valid, non-colliding, non-due leases first
+    for (const node of activeNodes) {
+      const asgn = this.vault.nodeAssignments[node.nodeId];
+      const forced = Boolean(forceRotateAll || (forceRotateNodeId && forceRotateNodeId === node.nodeId));
+      const curAcc = asgn.accountId ? eligibleById.get(asgn.accountId) : null;
+      const collision = Boolean(curAcc && policy.enforceExclusiveGmailPerNode && usedAccountIds.has(curAcc.id));
+      const rotateAtMs = asgn.rotateAt ? new Date(asgn.rotateAt).getTime() : 0;
+      const dueForRotation = Boolean(!asgn.manualAccountLock && rotateAtMs > 0 && rotateAtMs <= nowMs);
+
+      if (!curAcc || collision || dueForRotation || forced) {
+        const reason = forced
+          ? 'forced-rotation'
+          : !asgn.accountId
+          ? 'unassigned'
+          : !curAcc
+          ? 'account-unavailable-or-cooldown'
+          : collision
+          ? 'duplicate-lease-collision'
+          : 'timed-rotation-due';
+        needsRotation.push({ node, asgn, previousAcc: curAcc, reason, forced });
+      } else {
+        usedAccountIds.add(curAcc.id);
+        if (!asgn.rotateAt) {
+          const baseTs = asgn.assignedAt ? new Date(asgn.assignedAt).getTime() : nowMs;
+          asgn.rotateAt = new Date(baseTs + intervalMs).toISOString();
+          mutated = true;
+        }
+        const email = curAcc.accountEmail || curAcc.label || '';
+        if (asgn.accountEmail !== email) { asgn.accountEmail = email; mutated = true; }
+        if (curAcc.leasedToNodeId !== node.nodeId || curAcc.leasedToNodeName !== node.nodeName) {
+          curAcc.leasedToNodeId = node.nodeId;
+          curAcc.leasedToNodeName = node.nodeName;
+          mutated = true;
+        }
+      }
+    }
+
+    // Pass B: assign or rotate nodes needing a fresh exclusive Gmail lease
+    for (const item of needsRotation) {
+      const { node, asgn, previousAcc, reason, forced } = item;
+      const prevId = asgn.accountId || '';
+      const prevEmail = asgn.accountEmail || '';
+
+      if (!policy.autoAssignGmail && !forced && reason !== 'duplicate-lease-collision') {
+        continue;
+      }
+
+      const cli = asgn.effectiveCli || '';
+      const filterPool = (pool, avoidPrev) =>
+        pool.filter((a) => {
+          if (policy.enforceExclusiveGmailPerNode && usedAccountIds.has(a.id)) return false;
+          if (avoidPrev && prevId && a.id === prevId) return false;
+          return true;
+        });
+
+      const sortCandidates = (list) =>
+        [...list].sort((a, b) => {
+          const la = a.lastLeasedAt ? new Date(a.lastLeasedAt).getTime() : 0;
+          const lb = b.lastLeasedAt ? new Date(b.lastLeasedAt).getTime() : 0;
+          if (la !== lb) return la - lb;
+          const ra = a.stats?.runs || 0;
+          const rb = b.stats?.runs || 0;
+          if (ra !== rb) return ra - rb;
+          return (a.priority ?? 10) - (b.priority ?? 10);
+        });
+
+      const cliMatched = eligibleAccounts.filter((a) => matchesCli(a, cli));
+      const basePool = cliMatched.length > 0 ? cliMatched : eligibleAccounts.filter(isFallbackGmailAccount);
+
+      // Prefer a different free account first when rotating
+      let candidates = sortCandidates(filterPool(basePool, true));
+      let picked = candidates[0] || null;
+
+      if (picked) {
+        usedAccountIds.add(picked.id);
+        const nowIso = new Date(nowMs).toISOString();
+        const nextRotateIso = new Date(nowMs + intervalMs).toISOString();
+
+        // Clear previous account's lease marker if it belonged to this node
+        if (prevId && prevId !== picked.id) {
+          const oldAcc = this.vault.cliAccounts.find((a) => a.id === prevId);
+          if (oldAcc && oldAcc.leasedToNodeId === node.nodeId) {
+            oldAcc.leasedToNodeId = '';
+            oldAcc.leasedToNodeName = '';
+          }
+        }
+
+        asgn.accountId = picked.id;
+        asgn.accountEmail = picked.accountEmail || picked.label || '';
+        asgn.assignedAt = nowIso;
+        asgn.rotateAt = nextRotateIso;
+        if (prevId && prevId !== picked.id) {
+          asgn.lastRotatedAt = nowIso;
+          asgn.rotationCount = (asgn.rotationCount || 0) + 1;
+        }
+        picked.lastLeasedAt = nowIso;
+        picked.leasedToNodeId = node.nodeId;
+        picked.leasedToNodeName = node.nodeName || node.nodeId;
+        mutated = true;
+
+        const change = {
+          nodeId: node.nodeId,
+          nodeName: node.nodeName,
+          kind: 'gmail-lease',
+          action: prevId ? 'rotated' : 'assigned',
+          reason,
+          previousAccountId: prevId,
+          previousAccountEmail: prevEmail,
+          accountId: picked.id,
+          accountEmail: asgn.accountEmail,
+          effectiveCli: asgn.effectiveCli,
+          rotateAt: nextRotateIso
+        };
+        changes.push(change);
+
+        this.recordLog({
+          kind: 'worker-lease',
+          engine: asgn.effectiveCli || picked.engine || 'all',
+          target: `${node.nodeName} → ${asgn.accountEmail}`,
+          status: 'ok',
+          message: prevId
+            ? `🔄 Đổi Gmail định kỳ (${reason}): ${prevEmail || prevId} → ${asgn.accountEmail} (xoay tiếp sau ${policy.rotateIntervalHours}h)`
+            : `🟢 Cấp Gmail độc quyền cho ${node.nodeName}: ${asgn.accountEmail} (CLI: ${asgn.effectiveCli || 'auto'}, xoay sau ${policy.rotateIntervalHours}h)`
+        });
+      } else if (previousAcc && (!policy.enforceExclusiveGmailPerNode || !usedAccountIds.has(previousAcc.id))) {
+        // No other free account exists — keep current healthy account & extend rotation timer
+        usedAccountIds.add(previousAcc.id);
+        const nextRotateIso = new Date(nowMs + intervalMs).toISOString();
+        asgn.rotateAt = nextRotateIso;
+        asgn.accountEmail = previousAcc.accountEmail || previousAcc.label || '';
+        previousAcc.leasedToNodeId = node.nodeId;
+        previousAcc.leasedToNodeName = node.nodeName || node.nodeId;
+        mutated = true;
+
+        changes.push({
+          nodeId: node.nodeId,
+          nodeName: node.nodeName,
+          kind: 'gmail-lease',
+          action: 'kept-no-alternative',
+          reason: `${reason}: chỉ còn 1 Gmail rảnh nên giữ nguyên và gia hạn thêm ${policy.rotateIntervalHours}h`,
+          accountId: previousAcc.id,
+          accountEmail: asgn.accountEmail,
+          effectiveCli: asgn.effectiveCli,
+          rotateAt: nextRotateIso
+        });
+      } else {
+        // Previous account is unavailable/collided and no free account left
+        if (asgn.accountId || asgn.accountEmail) {
+          asgn.accountId = '';
+          asgn.accountEmail = '';
+          asgn.rotateAt = null;
+          mutated = true;
+        }
+        changes.push({
+          nodeId: node.nodeId,
+          nodeName: node.nodeName,
+          kind: 'gmail-lease',
+          action: 'unassigned-no-free-account',
+          reason: `${reason}: chưa có đủ tài khoản Gmail rảnh cho máy này`,
+          accountId: '',
+          accountEmail: '',
+          effectiveCli: asgn.effectiveCli
+        });
+      }
+    }
+
+    // 4. Clean stale leasedToNodeId on accounts no longer assigned to any node
+    const allAssignedPairs = new Map();
+    for (const [nid, asgn] of Object.entries(this.vault.nodeAssignments)) {
+      if (asgn?.accountId) allAssignedPairs.set(asgn.accountId, { nodeId: nid, nodeName: asgn.nodeName || nid });
+    }
+    for (const acc of this.vault.cliAccounts) {
+      const owner = allAssignedPairs.get(acc.id);
+      const nextNid = owner ? owner.nodeId : '';
+      const nextNname = owner ? owner.nodeName : '';
+      if ((acc.leasedToNodeId || '') !== nextNid || (acc.leasedToNodeName || '') !== nextNname) {
+        acc.leasedToNodeId = nextNid;
+        acc.leasedToNodeName = nextNname;
+        mutated = true;
+      }
+    }
+
+    if (mutated) {
+      this.save();
+    }
+
+    return {
+      ok: true,
+      changed: changes.length > 0,
+      changes,
+      assignments: this.getWorkerAssignmentsList(nodes)
+    };
+  }
+
+  updateWorkerPolicy(patch = {}) {
+    const prevHours = this.vault.workerPolicy?.rotateIntervalHours || DEFAULT_WORKER_POLICY.rotateIntervalHours;
+    const next = normalizeWorkerPolicy({
+      ...(this.vault.workerPolicy || DEFAULT_WORKER_POLICY),
+      ...(patch || {})
+    });
+    this.vault.workerPolicy = next;
+
+    if (next.rotateIntervalHours !== prevHours) {
+      const intervalMs = next.rotateIntervalHours * 3600 * 1000;
+      const nowMs = Date.now();
+      for (const asgn of Object.values(this.vault.nodeAssignments || {})) {
+        if (asgn && asgn.accountId) {
+          const baseMs = asgn.assignedAt ? new Date(asgn.assignedAt).getTime() : nowMs;
+          asgn.rotateAt = new Date(baseMs + intervalMs).toISOString();
+        }
+      }
+    }
+
+    this.save();
+    return this.vault.workerPolicy;
+  }
+
+  updateWorkerAssignment(nodeId, patch = {}) {
+    const nid = String(nodeId || '').trim();
+    if (!nid) throw new Error('Thiếu nodeId của máy Worker.');
+    if (!this.vault.nodeAssignments || typeof this.vault.nodeAssignments !== 'object') {
+      this.vault.nodeAssignments = {};
+    }
+
+    const existing = this.vault.nodeAssignments[nid] || {
+      nodeId: nid,
+      nodeName: String(patch.nodeName || nid),
+      platform: String(patch.platform || ''),
+      dedicatedCli: 'auto',
+      effectiveCli: '',
+      accountId: '',
+      accountEmail: '',
+      assignedAt: null,
+      rotateAt: null,
+      lastRotatedAt: null,
+      rotationCount: 0,
+      preferredApiProvider: '',
+      preferredApiId: '',
+      manualAccountLock: false,
+      availableClis: []
+    };
+
+    if (patch.nodeName !== undefined) existing.nodeName = String(patch.nodeName || nid).trim();
+    if (patch.platform !== undefined) existing.platform = String(patch.platform || '').trim();
+
+    if (patch.dedicatedCli !== undefined) {
+      const cli = String(patch.dedicatedCli || 'auto').trim().toLowerCase();
+      if (cli === 'auto' || SUPPORTED_CLI_ENGINES.includes(cli)) {
+        existing.dedicatedCli = cli;
+        if (cli !== 'auto') existing.effectiveCli = cli;
+      }
+    }
+
+    if (patch.preferredApiProvider !== undefined) {
+      existing.preferredApiProvider = String(patch.preferredApiProvider || '').trim().toLowerCase();
+    }
+    if (patch.preferredApiId !== undefined) {
+      existing.preferredApiId = String(patch.preferredApiId || '').trim();
+    }
+    if (typeof patch.manualAccountLock === 'boolean') {
+      existing.manualAccountLock = patch.manualAccountLock;
+    }
+
+    if (patch.accountId !== undefined) {
+      const nextAccId = String(patch.accountId || '').trim();
+      const prevAccId = existing.accountId || '';
+      const intervalMs = Math.max(1, Math.min(72, Number(this.vault.workerPolicy?.rotateIntervalHours) || 6)) * 3600 * 1000;
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+
+      if (!nextAccId) {
+        if (prevAccId) {
+          const oldAcc = this.vault.cliAccounts.find((a) => a.id === prevAccId);
+          if (oldAcc && oldAcc.leasedToNodeId === nid) {
+            oldAcc.leasedToNodeId = '';
+            oldAcc.leasedToNodeName = '';
+          }
+        }
+        existing.accountId = '';
+        existing.accountEmail = '';
+        existing.rotateAt = null;
+      } else {
+        const targetAcc = this.vault.cliAccounts.find((a) => a.id === nextAccId);
+        if (!targetAcc) throw new Error(`Không tìm thấy tài khoản CLI/Gmail: ${nextAccId}`);
+
+        // Enforce exclusive Gmail lease across nodes by unassigning any other node holding this account
+        if (this.vault.workerPolicy?.enforceExclusiveGmailPerNode !== false) {
+          for (const [otherId, otherAsgn] of Object.entries(this.vault.nodeAssignments)) {
+            if (otherId !== nid && otherAsgn && otherAsgn.accountId === nextAccId) {
+              otherAsgn.accountId = '';
+              otherAsgn.accountEmail = '';
+              otherAsgn.rotateAt = null;
+              this.recordLog({
+                kind: 'worker-lease',
+                engine: existing.effectiveCli || targetAcc.engine || 'all',
+                target: `${otherAsgn.nodeName || otherId} → ${existing.nodeName}`,
+                status: 'ok',
+                message: `🔀 Chuyển độc quyền Gmail ${targetAcc.accountEmail || targetAcc.label} từ ${otherAsgn.nodeName || otherId} sang ${existing.nodeName} (tránh 2 máy chạy cùng 1 Gmail)`
+              });
+            }
+          }
+        }
+
+        if (prevAccId && prevAccId !== nextAccId) {
+          const oldAcc = this.vault.cliAccounts.find((a) => a.id === prevAccId);
+          if (oldAcc && oldAcc.leasedToNodeId === nid) {
+            oldAcc.leasedToNodeId = '';
+            oldAcc.leasedToNodeName = '';
+          }
+          existing.lastRotatedAt = nowIso;
+          existing.rotationCount = (existing.rotationCount || 0) + 1;
+        }
+
+        existing.accountId = targetAcc.id;
+        existing.accountEmail = targetAcc.accountEmail || targetAcc.label || '';
+        existing.assignedAt = nowIso;
+        existing.rotateAt = new Date(nowMs + intervalMs).toISOString();
+        targetAcc.lastLeasedAt = nowIso;
+        targetAcc.leasedToNodeId = nid;
+        targetAcc.leasedToNodeName = existing.nodeName || nid;
+      }
+    }
+
+    this.vault.nodeAssignments[nid] = existing;
+    this.save();
+    return this.getWorkerAssignmentsList().find((x) => x.nodeId === nid) || existing;
+  }
+
+  applyRemoteWorkerLease(leasePayload = {}) {
+    if (!leasePayload || typeof leasePayload !== 'object') {
+      throw new Error('Payload worker lease không hợp lệ.');
+    }
+    const nid = String(leasePayload.nodeId || '').trim();
+    const cleanLease = {
+      nodeId: nid,
+      nodeName: String(leasePayload.nodeName || nid),
+      platform: String(leasePayload.platform || ''),
+      dedicatedCli: String(leasePayload.dedicatedCli || 'auto'),
+      effectiveCli: String(leasePayload.effectiveCli || (leasePayload.dedicatedCli && leasePayload.dedicatedCli !== 'auto' ? leasePayload.dedicatedCli : '')),
+      accountId: String(leasePayload.accountId || ''),
+      accountEmail: String(leasePayload.accountEmail || ''),
+      assignedAt: leasePayload.assignedAt || null,
+      rotateAt: leasePayload.rotateAt || null,
+      lastRotatedAt: leasePayload.lastRotatedAt || null,
+      rotationCount: Math.max(0, Number(leasePayload.rotationCount) || 0),
+      preferredApiProvider: String(leasePayload.preferredApiProvider || '').toLowerCase(),
+      preferredApiId: String(leasePayload.preferredApiId || ''),
+      manualAccountLock: Boolean(leasePayload.manualAccountLock),
+      syncedAt: new Date().toISOString()
+    };
+
+    this.vault.activeLocalLease = cleanLease;
+    if (nid) {
+      this.vault.nodeAssignments[nid] = {
+        ...(this.vault.nodeAssignments[nid] || {}),
+        ...cleanLease
+      };
+    }
+
+    if (leasePayload.workerPolicy && typeof leasePayload.workerPolicy === 'object') {
+      this.vault.workerPolicy = normalizeWorkerPolicy({
+        ...(this.vault.workerPolicy || DEFAULT_WORKER_POLICY),
+        ...leasePayload.workerPolicy
+      });
+    }
+    if (leasePayload.cliModelMode && VALID_CLI_MODEL_MODES.has(String(leasePayload.cliModelMode))) {
+      this.vault.workerPolicy.cliModelMode = String(leasePayload.cliModelMode);
+    }
+    if (leasePayload.cliModelPools && typeof leasePayload.cliModelPools === 'object') {
+      for (const eng of SUPPORTED_CLI_ENGINES) {
+        if (leasePayload.cliModelPools[eng]) {
+          this.vault.cliModelPools[eng] = normalizeCliModelPool(eng, leasePayload.cliModelPools[eng]);
+        }
+      }
+    }
+
+    this.save();
+    this.recordLog({
+      kind: 'worker-lease-sync',
+      engine: cleanLease.effectiveCli || 'auto',
+      target: `${cleanLease.nodeName || nid || 'local-worker'} (${cleanLease.accountEmail || 'no-gmail'})`,
+      status: 'ok',
+      message: `📡 Nhận đồng bộ cấu hình Worker từ Hub: CLI=${cleanLease.effectiveCli || cleanLease.dedicatedCli}, Gmail=${cleanLease.accountEmail || 'auto'}, API=${cleanLease.preferredApiProvider || 'shared'}`
+    });
+
+    return { ok: true, activeLocalLease: this.vault.activeLocalLease };
+  }
+
+  updateCliModelPool(engine, patch = {}) {
+    const eng = String(engine || '').trim().toLowerCase();
+    if (!SUPPORTED_CLI_ENGINES.includes(eng)) {
+      throw new Error(`CLI không hỗ trợ cấu hình model: ${engine}`);
+    }
+    if (!this.vault.cliModelPools || typeof this.vault.cliModelPools !== 'object') {
+      this.vault.cliModelPools = cloneDefaultCliModelPools();
+    }
+    const prev = normalizeCliModelPool(eng, this.vault.cliModelPools[eng]);
+    const nextModels = patch.models !== undefined ? parseModelListInput(patch.models) : prev.models;
+    const merged = normalizeCliModelPool(eng, {
+      ...prev,
+      ...(patch || {}),
+      models: nextModels.length > 0 ? nextModels : prev.models
+    });
+    this.vault.cliModelPools[eng] = merged;
+    this.save();
+    return merged;
+  }
+
+  pickCliModelForTask({ engine, instruction = '', categoryOverride = '', excludeModels = [], modeOverride = '' } = {}) {
+    const eng = String(engine || '').trim().toLowerCase();
+    const pool = this.vault.cliModelPools?.[eng];
+    const policy = this.vault.workerPolicy || DEFAULT_WORKER_POLICY;
+    const category = categoryOverride || classifyTaskCategory(instruction);
+
+    if (!policy.autoRotateCliModels || !pool || pool.enabled === false) {
+      return { model: '', fallbackModels: [], category, mode: 'disabled', reason: 'disabled' };
+    }
+
+    const mode = VALID_CLI_MODEL_MODES.has(modeOverride)
+      ? modeOverride
+      : (VALID_CLI_MODEL_MODES.has(policy.cliModelMode) ? policy.cliModelMode : 'auto_smart');
+
+    const excludeSet = new Set((excludeModels || []).map((m) => String(m || '').trim()).filter(Boolean));
+    const allModels = [];
+    const pushUnique = (m) => {
+      const clean = String(m || '').trim();
+      if (clean && !allModels.includes(clean)) allModels.push(clean);
+    };
+    for (const m of (pool.models || [])) pushUnique(m);
+    pushUnique(pool.saver);
+    pushUnique(pool.fast);
+    pushUnique(pool.coding);
+    pushUnique(pool.reasoning);
+
+    const pickFirstAllowed = (ordered) => {
+      for (const m of ordered) {
+        const clean = String(m || '').trim();
+        if (clean && !excludeSet.has(clean)) return clean;
+      }
+      return '';
+    };
+
+    let chosen = '';
+    if (mode === 'token_saver') {
+      chosen = pickFirstAllowed([pool.saver, pool.fast, ...allModels]);
+    } else if (mode === 'quality_first') {
+      if (category === 'reasoning' || category === 'vision') {
+        chosen = pickFirstAllowed([pool.reasoning, pool.coding, ...allModels]);
+      } else if (category === 'coding') {
+        chosen = pickFirstAllowed([pool.coding, pool.reasoning, ...allModels]);
+      } else {
+        chosen = pickFirstAllowed([pool.reasoning, pool.coding, pool.fast, ...allModels]);
+      }
+    } else if (mode === 'round_robin') {
+      const rrList = (pool.models && pool.models.length > 0 ? pool.models : allModels).filter((m) => m && !excludeSet.has(m));
+      if (rrList.length > 0) {
+        const idx = (pool.rrCursor || 0) % rrList.length;
+        pool.rrCursor = (idx + 1) % rrList.length;
+        chosen = rrList[idx];
+      }
+    } else {
+      // auto_smart (default): fast_chat -> saver/fast, coding -> coding, reasoning/vision -> reasoning
+      if (category === 'fast_chat') {
+        chosen = pickFirstAllowed([pool.saver, pool.fast, ...allModels]);
+      } else if (category === 'coding') {
+        chosen = pickFirstAllowed([pool.coding, pool.fast, ...allModels]);
+      } else {
+        chosen = pickFirstAllowed([pool.reasoning, pool.coding, ...allModels]);
+      }
+    }
+
+    const fallbackModels = allModels.filter((m) => m !== chosen && !excludeSet.has(m));
+    if (chosen) {
+      pool.lastModel = chosen;
+      if (mode === 'round_robin') {
+        this.save();
+      }
+    }
+
+    return {
+      model: chosen || '',
+      fallbackModels,
+      category,
+      mode,
+      reason: `${mode}:${category}`
+    };
+  }
+
+  // =========================================================
+  // Smart Selector: Pick next External API Provider (Multi-Token + Worker Affinity!)
+  // =========================================================
+  selectNextApiProvider({ preferredId = null, preferredProvider = '', workerNodeId = '', meshOnly = false, excludeIds = [] } = {}) {
+    const now = Date.now();
+    const nid = String(workerNodeId || '').trim();
+    const assignment =
+      (nid && this.vault.nodeAssignments?.[nid]) ||
+      (this.vault.activeLocalLease && (!nid || this.vault.activeLocalLease.nodeId === nid) ? this.vault.activeLocalLease : null);
+
+    const effectivePreferredId = String(preferredId || assignment?.preferredApiId || '').trim();
+    const effectivePreferredProvider = String(preferredProvider || assignment?.preferredApiProvider || '').trim().toLowerCase();
+
     const candidates = this.vault.apiProviders.filter((p) => {
       if (p.enabled === false) return false;
       if (meshOnly && p.shareWithMesh === false) return false;
@@ -1579,41 +2466,99 @@ export class AiPoolManager {
       if (p.provider !== 'custom' && !decryptSecret(p.apiKeyEnc)) return false;
       const cd = p.stats?.cooldownUntil ? new Date(p.stats.cooldownUntil).getTime() : 0;
       if (cd > now) return false;
+      // Strict worker isolation: tokens explicitly pinned to another worker stay reserved for that worker
+      const pinnedNode = String(p.assignedNodeId || '').trim();
+      if (pinnedNode && nid && pinnedNode !== nid) return false;
       return true;
     });
 
     if (candidates.length === 0) return null;
-    if (preferredId) {
-      const exact = candidates.find((p) => p.id === preferredId);
-      if (exact) return exact;
+
+    if (!this.vault.rotation.rrBucketCursors || typeof this.vault.rotation.rrBucketCursors !== 'object') {
+      this.vault.rotation.rrBucketCursors = {};
     }
 
     const strategy = this.vault.rotation.strategy || 'round-robin';
-    if (strategy === 'priority-failover') {
-      candidates.sort((a, b) => (a.priority ?? 10) - (b.priority ?? 10));
-      return candidates[0];
+    const pickFromBucket = (bucket, bucketKey) => {
+      if (!bucket || bucket.length === 0) return null;
+      if (strategy === 'priority-failover') {
+        const sorted = [...bucket].sort((a, b) => (a.priority ?? 10) - (b.priority ?? 10));
+        return sorted[0];
+      }
+      if (strategy === 'least-used') {
+        const sorted = [...bucket].sort((a, b) => (a.stats?.requests || 0) - (b.stats?.requests || 0));
+        return sorted[0];
+      }
+      const cur = this.vault.rotation.rrBucketCursors[bucketKey] || 0;
+      const idx = cur % bucket.length;
+      this.vault.rotation.rrBucketCursors[bucketKey] = (idx + 1) % Math.max(1, bucket.length);
+      this.vault.rotation.rrApiCursor = (this.vault.rotation.rrApiCursor || 0) + 1;
+      return bucket[idx];
+    };
+
+    // Tier 1: Exact preferredId
+    if (effectivePreferredId) {
+      const exact = candidates.find((p) => p.id === effectivePreferredId);
+      if (exact) return exact;
     }
-    if (strategy === 'least-used') {
-      candidates.sort((a, b) => (a.stats?.requests || 0) - (b.stats?.requests || 0));
-      return candidates[0];
+
+    const isShared = (p) => !String(p.assignedNodeId || '').trim();
+    const isDedicatedForWorker = (p) => Boolean(nid && String(p.assignedNodeId || '').trim() === nid);
+    const matchesPrefProvider = (p) => Boolean(effectivePreferredProvider && String(p.provider || '').toLowerCase() === effectivePreferredProvider);
+
+    // Tier 2: Dedicated tokens assigned to this worker matching preferredProvider
+    if (nid && effectivePreferredProvider) {
+      const b2 = candidates.filter((p) => isDedicatedForWorker(p) && matchesPrefProvider(p));
+      if (b2.length > 0) return pickFromBucket(b2, `node:${nid}:prov:${effectivePreferredProvider}`);
     }
-    // round-robin
-    const idx = (this.vault.rotation.rrApiCursor || 0) % candidates.length;
-    this.vault.rotation.rrApiCursor = (idx + 1) % Math.max(1, candidates.length);
-    return candidates[idx];
+
+    // Tier 3: Dedicated tokens assigned to this worker (any provider)
+    if (nid) {
+      const b3 = candidates.filter(isDedicatedForWorker);
+      if (b3.length > 0) return pickFromBucket(b3, `node:${nid}:any`);
+    }
+
+    // Tier 4: Shared tokens matching preferredProvider (e.g. Kimi #1 -> Kimi #2 -> Kimi #3!)
+    if (effectivePreferredProvider) {
+      const b4 = candidates.filter((p) => isShared(p) && matchesPrefProvider(p));
+      if (b4.length > 0) return pickFromBucket(b4, `shared:prov:${effectivePreferredProvider}`);
+    }
+
+    // Tier 5: Remaining shared tokens (failover across shared pool)
+    const b5 = candidates.filter(isShared);
+    if (b5.length > 0) return pickFromBucket(b5, 'shared:any');
+
+    // Tier 6: Fallback if workerNodeId was empty and only worker-assigned tokens exist
+    if (!nid) {
+      return pickFromBucket(candidates, 'global:any');
+    }
+
+    return null;
   }
 
   // =========================================================
   // Execute Chat Completion against External API Pool (with Automatic Failover & Rotation!)
   // =========================================================
-  async callExternalApi({ messages = [], prompt = '', model = '', providerId = '', meshRequest = false, temperature = 0.2 } = {}) {
+  async callExternalApi({
+    messages = [],
+    prompt = '',
+    model = '',
+    providerId = '',
+    preferredProvider = '',
+    workerNodeId = '',
+    meshRequest = false,
+    temperature = 0.2
+  } = {}) {
     const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: String(prompt || '') }];
     const triedIds = [];
     let lastErr = null;
+    const workerTag = workerNodeId ? ` [${workerNodeId}]` : '';
 
     for (let attempt = 0; attempt < Math.max(1, this.vault.apiProviders.length); attempt++) {
       const prov = this.selectNextApiProvider({
         preferredId: attempt === 0 ? providerId : '',
+        preferredProvider,
+        workerNodeId,
         meshOnly: meshRequest,
         excludeIds: triedIds
       });
@@ -1660,7 +2605,7 @@ export class AiPoolManager {
           reply = (data.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
           estTokens = (data.usage?.input_tokens || 0) + (data.usage?.output_tokens || 0);
         } else {
-          // OpenAI-compatible (OpenAI, Gemini OpenAI endpoint, OpenRouter, Groq, DeepSeek, Custom)
+          // OpenAI-compatible (OpenAI, Gemini OpenAI endpoint, OpenRouter, Groq, DeepSeek, Kimi, Grok, Custom)
           const endpoint = prov.baseUrl.endsWith('/chat/completions')
             ? prov.baseUrl
             : `${prov.baseUrl}/chat/completions`;
@@ -1695,11 +2640,13 @@ export class AiPoolManager {
         this.recordLog({
           kind: 'external-api',
           engine: prov.provider,
-          target: `${prov.name} (${useModel})`,
+          target: `${prov.name} (${useModel})${workerTag}`,
           status: 'ok',
           durationMs: Date.now() - startedAt,
           estTokens,
-          message: meshRequest ? 'Phục vụ máy khác trong mạng' : 'Gọi API thành công'
+          message: meshRequest
+            ? `Phục vụ máy Worker${workerTag || ' trong mạng'}`
+            : `Gọi API thành công${workerTag}`
         });
 
         return {
@@ -1727,9 +2674,9 @@ export class AiPoolManager {
         this.recordLog({
           kind: 'external-api',
           engine: prov.provider,
-          target: `${prov.name} (${useModel})`,
+          target: `${prov.name} (${useModel})${workerTag}`,
           status: 'failover',
-          message: `Chuyển xoay vòng do lỗi: ${prov.stats.lastError}`
+          message: `Chuyển xoay vòng${workerTag} do lỗi: ${prov.stats.lastError}`
         });
       }
     }
@@ -1747,7 +2694,7 @@ export class AiPoolManager {
   selectAccountForEngine(engine, excludeIds = []) {
     const now = Date.now();
     const candidates = this.vault.cliAccounts.filter((a) => {
-      if ((a.engine !== engine && a.engine !== 'all') || a.enabled === false) return false;
+      if ((a.engine !== engine && a.engine !== 'all' && !normalizeAccountPlatforms(a)[engine]) || a.enabled === false) return false;
       if (excludeIds.includes(a.id)) return false;
       const cd = a.stats?.cooldownUntil ? new Date(a.stats.cooldownUntil).getTime() : 0;
       return cd <= now;
@@ -1771,12 +2718,34 @@ export class AiPoolManager {
 
   /**
    * Build an ordered rotation plan of CLI candidates:
-   * - If `engine === 'auto-rotate'`: rotates across installed CLIs (`cliOrder`) & their configured accounts!
-   * - If a specific CLI (`claude`, `gemini`, `codex`, `agy`, `opencode`) is chosen: rotates across its configured accounts first, then default system profile!
+   * - Respects per-machine dedicated CLI, exclusive Gmail lease (no two machines on same Gmail),
+   *   and automatic CLI model rotation (token-saving / task-fit).
    */
-  buildCliRotationPlan({ requestedEngine = 'auto-rotate', availableClis = [] } = {}) {
+  buildCliRotationPlan({ requestedEngine = 'auto-rotate', availableClis = [], nodeId = '', instruction = '' } = {}) {
     const installedSet = new Set(availableClis);
     const plan = [];
+    const now = Date.now();
+    const nid = String(nodeId || '').trim();
+    const policy = this.vault.workerPolicy || DEFAULT_WORKER_POLICY;
+    const assignment =
+      (nid && this.vault.nodeAssignments?.[nid]) ||
+      (this.vault.activeLocalLease && (!nid || this.vault.activeLocalLease.nodeId === nid) ? this.vault.activeLocalLease : null);
+
+    // Collect accounts & CLIs exclusively held by OTHER machines so we never collide!
+    const otherNodeLeasedAccountIds = new Set();
+    const otherNodeDedicatedClis = new Set();
+    for (const [otherId, asgn] of Object.entries(this.vault.nodeAssignments || {})) {
+      if (!asgn || (nid && otherId === nid)) continue;
+      if (policy.enforceExclusiveGmailPerNode !== false && asgn.accountId) {
+        otherNodeLeasedAccountIds.add(asgn.accountId);
+      }
+      if (policy.enforceExclusiveCliPerNode !== false) {
+        const otherCli = (asgn.dedicatedCli && asgn.dedicatedCli !== 'auto') ? asgn.dedicatedCli : asgn.effectiveCli;
+        if (otherCli && SUPPORTED_CLI_ENGINES.includes(otherCli)) {
+          otherNodeDedicatedClis.add(otherCli);
+        }
+      }
+    }
 
     let engineOrder = [];
     if (requestedEngine === 'auto-rotate') {
@@ -1784,39 +2753,98 @@ export class AiPoolManager {
         (e) => installedSet.size === 0 || installedSet.has(e)
       );
       const list = configuredOrder.length > 0 ? configuredOrder : [...installedSet].filter((e) => SUPPORTED_CLI_ENGINES.includes(e));
+
+      const workerDedicatedCli =
+        assignment?.dedicatedCli && assignment.dedicatedCli !== 'auto'
+          ? assignment.dedicatedCli
+          : (assignment?.effectiveCli || '');
+
       if (list.length > 0) {
-        const strategy = this.vault.rotation.strategy || 'round-robin';
-        if (strategy === 'round-robin') {
-          const startIdx = (this.vault.rotation.rrCliCursor || 0) % list.length;
-          this.vault.rotation.rrCliCursor = (startIdx + 1) % list.length;
-          engineOrder = [...list.slice(startIdx), ...list.slice(0, startIdx)];
+        if (workerDedicatedCli && list.includes(workerDedicatedCli)) {
+          const rest = list.filter((e) => e !== workerDedicatedCli);
+          const nonCollidingRest = rest.filter((e) => !otherNodeDedicatedClis.has(e));
+          const collidingRest = rest.filter((e) => otherNodeDedicatedClis.has(e));
+          engineOrder = [workerDedicatedCli, ...nonCollidingRest, ...collidingRest];
         } else {
-          engineOrder = [...list];
+          const nonColliding = list.filter((e) => !otherNodeDedicatedClis.has(e));
+          const colliding = list.filter((e) => otherNodeDedicatedClis.has(e));
+          const primaryList = nonColliding.length > 0 ? nonColliding : list;
+          const strategy = this.vault.rotation.strategy || 'round-robin';
+          let orderedPrimary = [...primaryList];
+          if (strategy === 'round-robin' && primaryList.length > 1) {
+            const startIdx = (this.vault.rotation.rrCliCursor || 0) % primaryList.length;
+            this.vault.rotation.rrCliCursor = (startIdx + 1) % primaryList.length;
+            orderedPrimary = [...primaryList.slice(startIdx), ...primaryList.slice(0, startIdx)];
+          }
+          engineOrder = nonColliding.length > 0 ? [...orderedPrimary, ...colliding] : orderedPrimary;
         }
       }
     } else if (SUPPORTED_CLI_ENGINES.includes(requestedEngine)) {
       engineOrder = [requestedEngine];
     }
 
-    // For each engine in rotation order:
-    // In Safe Anti-Ban mode, pick AT MOST 1 primary account per CLI engine to avoid same-vendor multi-account BAN!
-    // (When user explicitly disables safeAntiBan, all enabled accounts of that engine are included in rotation.)
     const safeAntiBan = this.vault.rotation.safeAntiBan !== false;
     for (const eng of engineOrder) {
-      const usedAccIds = [];
-      let picked = this.selectAccountForEngine(eng, usedAccIds);
-      if (picked) {
-        if (safeAntiBan) {
-          plan.push({ engine: eng, account: picked });
-        } else {
+      const modelPick = this.pickCliModelForTask({ engine: eng, instruction });
+      const attachModel = (account) => {
+        const overrideModel = String(account?.modelOverride || '').trim();
+        const primaryModel = overrideModel || modelPick.model || '';
+        const fallbacks = [];
+        if (overrideModel && modelPick.model && modelPick.model !== overrideModel) {
+          fallbacks.push(modelPick.model);
+        }
+        for (const fm of (modelPick.fallbackModels || [])) {
+          if (fm && fm !== primaryModel && !fallbacks.includes(fm)) fallbacks.push(fm);
+        }
+        return {
+          engine: eng,
+          account,
+          model: primaryModel,
+          fallbackModels: fallbacks,
+          modelMeta: modelPick
+        };
+      };
+
+      const excludeBase = [...otherNodeLeasedAccountIds];
+      let leasedAcc = null;
+      if (assignment?.accountId) {
+        const candidate = this.vault.cliAccounts.find((a) => a.id === assignment.accountId);
+        if (candidate && candidate.enabled !== false && !otherNodeLeasedAccountIds.has(candidate.id)) {
+          const cd = candidate.stats?.cooldownUntil ? new Date(candidate.stats.cooldownUntil).getTime() : 0;
+          const matchesEng = candidate.engine === 'all' || candidate.engine === eng || normalizeAccountPlatforms(candidate)[eng];
+          if (cd <= now && matchesEng) {
+            leasedAcc = candidate;
+          }
+        }
+      }
+
+      if (leasedAcc) {
+        plan.push(attachModel(leasedAcc));
+        if (!safeAntiBan) {
+          const usedAccIds = [...excludeBase, leasedAcc.id];
+          let picked = this.selectAccountForEngine(eng, usedAccIds);
           while (picked) {
             usedAccIds.push(picked.id);
-            plan.push({ engine: eng, account: picked });
+            plan.push(attachModel(picked));
             picked = this.selectAccountForEngine(eng, usedAccIds);
           }
         }
       } else {
-        plan.push({ engine: eng, account: null });
+        const usedAccIds = [...excludeBase];
+        let picked = this.selectAccountForEngine(eng, usedAccIds);
+        if (picked) {
+          if (safeAntiBan) {
+            plan.push(attachModel(picked));
+          } else {
+            while (picked) {
+              usedAccIds.push(picked.id);
+              plan.push(attachModel(picked));
+              picked = this.selectAccountForEngine(eng, usedAccIds);
+            }
+          }
+        } else {
+          plan.push(attachModel(null));
+        }
       }
     }
 

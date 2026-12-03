@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="manifest" href="/manifest.json" />
-  <title>TunLink AI Swarm — Trò chuyện &amp; Điều phối AI</title>
+  <title>TunLink AI Swarm — Trò chuyện &amp; Điều phối AI Toàn màn hình</title>
   <link rel="stylesheet" href="/chat.css" />
 </head>
 <body>
@@ -26,16 +26,19 @@
     </div>
   </div>
 
-  <!-- Main Web/Mobile AI Swarm Chat Layout (Menu Sidebar Left + Chat Right) -->
+  <!-- Fullscreen 3-Column AI Swarm Chat Workspace (Left Menu + Center Full Chat + Right Customizable Module Dock) -->
   <div id="chat-view" class="chat-shell hidden">
-    <!-- Mobile Backdrop for Left Menu Drawer -->
+    <!-- Mobile/Overlay Backdrop -->
     <div id="menu-backdrop" class="menu-backdrop hidden"></div>
 
-    <!-- Left-Side Menu Panel (Always on the left on Desktop; Slide-in from left on Mobile) -->
+    <!-- Left-Side Menu Panel -->
     <aside id="chat-menu-aside" class="chat-menu-aside" aria-label="Menu điều khiển trò chuyện">
       <div class="menu-aside-head">
         <strong>📌 Menu điều khiển</strong>
-        <button type="button" id="btn-close-menu" class="btn btn-xs btn-ghost mobile-menu-btn">✕ Đóng</button>
+        <div class="menu-head-btns">
+          <button type="button" id="btn-collapse-left" class="btn btn-xs btn-ghost desktop-only-btn" title="Thu gọn menu trái">◀</button>
+          <button type="button" id="btn-close-menu" class="btn btn-xs btn-ghost mobile-menu-btn">✕ Đóng</button>
+        </div>
       </div>
 
       <div class="menu-group">
@@ -43,6 +46,26 @@
           <span class="mi-ic">🏠</span>
           <span class="mi-txt">Quay về trang chủ</span>
         </a>
+      </div>
+
+      <div class="menu-group">
+        <div class="menu-group-label">Không gian làm việc</div>
+        <button type="button" id="btn-menu-right-dock" class="menu-item menu-item-accent active-item">
+          <span class="mi-ic">🧩</span>
+          <span class="mi-txt">Cột Module phải: Đang mở</span>
+        </button>
+        <button type="button" id="btn-menu-module-picker" class="menu-item">
+          <span class="mi-ic">➕</span>
+          <span class="mi-txt">Tùy chỉnh Module cột phải</span>
+        </button>
+        <button type="button" id="btn-menu-daily-new" class="menu-item">
+          <span class="mi-ic">📅</span>
+          <span class="mi-txt">Tạo Daily Task mới</span>
+        </button>
+        <button type="button" id="btn-menu-fullscreen" class="menu-item">
+          <span class="mi-ic">⛶</span>
+          <span class="mi-txt">Toàn màn hình trình duyệt</span>
+        </button>
       </div>
 
       <div class="menu-group">
@@ -63,7 +86,7 @@
 
       <div class="menu-group">
         <div class="menu-group-label">Cài đặt &amp; Giám sát</div>
-        <button type="button" id="btn-toggle-cfg" class="menu-item menu-item-accent">
+        <button type="button" id="btn-toggle-cfg" class="menu-item">
           <span class="mi-ic">⚙️</span>
           <span class="mi-txt">Cài đặt AI &amp; Ngữ cảnh</span>
         </button>
@@ -95,24 +118,27 @@
       </div>
     </aside>
 
-    <!-- Primary Chat Column (Right of Left Menu) -->
+    <!-- Primary Center Fullscreen Chat Column -->
     <div class="chat-main">
       <header class="chat-header">
         <div class="hdr-left">
-          <button type="button" id="btn-open-menu" class="btn btn-xs btn-accent mobile-menu-btn" title="Mở bảng Menu bên trái">☰ Menu</button>
+          <button type="button" id="btn-open-menu" class="btn btn-xs btn-accent" title="Ẩn / Hiện bảng Menu bên trái">☰ Menu</button>
           <div class="dot"></div>
-          <div>
+          <div class="hdr-title-wrap">
             <div class="hdr-title">TunLink AI Swarm</div>
             <div id="hdr-sub" class="hdr-sub">Đang tải danh sách máy AI...</div>
           </div>
         </div>
         <div class="hdr-right">
-          <a href="/" class="btn btn-xs btn-home-top" title="Quay về giao diện trang chủ chính">🏠 Trang chủ</a>
           <span id="ctx-badge" class="ctx-badge" title="Bấm để mở cài đặt số lượng ngữ cảnh">📏 Ngữ cảnh: Tự động</span>
+          <span id="dt-header-badge" class="ctx-badge dt-hdr-pill" title="Trạng thái bộ lập lịch Daily Task">📅 Daily: 0 bật</span>
+          <button type="button" id="btn-fullscreen-toggle" class="btn btn-xs btn-ghost" title="Bật / Tắt toàn màn hình trình duyệt">⛶ Full</button>
+          <button type="button" id="btn-toggle-right-dock" class="btn btn-xs btn-accent" title="Ẩn / Hiện cột Module bên phải">🧩 Module <span id="right-dock-count-badge" class="mini-count">3</span></button>
+          <a href="/" class="btn btn-xs btn-home-top" title="Quay về giao diện trang chủ chính">🏠 Trang chủ</a>
         </div>
       </header>
 
-      <!-- Latest Updates Bar (Always shows the newest updates at a glance!) -->
+      <!-- Latest Updates Bar -->
       <section id="latest-updates-strip" class="latest-strip">
         <div class="latest-strip-row">
           <div class="latest-strip-main" id="latest-strip-summary">
@@ -126,7 +152,7 @@
         <div id="latest-updates-list" class="latest-updates-list hidden"></div>
       </section>
 
-      <!-- Live AI Activity Matrix Strip (Auto-shows while AI works, toggleable anytime!) -->
+      <!-- Live AI Activity Matrix Strip -->
       <section id="chat-matrix-drawer" class="chat-matrix-drawer hidden">
         <div class="chat-matrix-head">
           <strong>🗺️ Ma trận hoạt động AI trực tiếp</strong>
@@ -274,6 +300,418 @@
           <button type="submit" id="btn-send" class="btn btn-primary send-btn">Gửi tin</button>
         </form>
       </footer>
+    </div>
+
+    <!-- Draggable Resize Handle for Right Module Column -->
+    <div id="right-dock-resizer" class="right-dock-resizer" title="Kéo để thay đổi độ rộng cột Module phải"></div>
+
+    <!-- Right Customizable Module Column -->
+    <aside id="chat-right-dock" class="chat-right-dock" aria-label="Cột Module tùy chỉnh bên phải">
+      <div class="dock-toolbar">
+        <div class="dock-toolbar-title">
+          <strong>🧩 Module tùy chọn</strong>
+          <span class="hdr-sub">Kéo ⠿ để sắp xếp</span>
+        </div>
+        <div class="dock-toolbar-actions">
+          <button type="button" id="btn-open-chat-mod-picker" class="btn btn-xs btn-primary" title="Thêm hoặc gỡ module hiển thị ở cột phải">➕ Module</button>
+          <button type="button" id="btn-close-right-dock" class="btn btn-xs btn-ghost" title="Thu gọn cột phải">▶</button>
+        </div>
+      </div>
+
+      <div id="chat-dock-modules" class="dock-modules-list">
+        <!-- MODULE 1: Daily Task & Automated AI Workflow (Pinned by default) -->
+        <section class="dock-mod" data-mod-id="mod-daily-task" draggable="true">
+          <div class="dock-mod-head">
+            <div class="dock-mod-title">
+              <span class="dock-drag" title="Kéo để đổi vị trí">⠿</span>
+              <strong>📅 Daily Task AI</strong>
+              <span id="dt-master-pill" class="pill pill-done">Bật</span>
+            </div>
+            <div class="dock-mod-btns">
+              <button type="button" id="btn-dt-new" class="mod-icon-btn accent" title="Tạo Daily Task mới">＋</button>
+              <button type="button" id="btn-dt-tick" class="mod-icon-btn" title="Đánh giá & kiểm tra điều kiện ngay">🔄</button>
+              <button type="button" class="mod-icon-btn mod-up" title="Lên trên">▲</button>
+              <button type="button" class="mod-icon-btn mod-down" title="Xuống dưới">▼</button>
+              <button type="button" class="mod-icon-btn mod-fold" title="Thu gọn / Mở rộng">−</button>
+              <button type="button" class="mod-icon-btn mod-remove" title="Gỡ khỏi cột phải">✕</button>
+            </div>
+          </div>
+          <div class="dock-mod-body">
+            <!-- Master Scheduler Status Bar -->
+            <div class="dt-status-bar">
+              <label class="dt-switch-label" title="Bật/tắt toàn bộ lịch tự động Daily Task">
+                <input type="checkbox" id="chk-dt-master" checked />
+                <span>Tự động chạy</span>
+              </label>
+              <span id="dt-idle-status" class="dt-idle-chip">🕒 Đang đồng bộ...</span>
+            </div>
+
+            <!-- Inner Sub-tabs -->
+            <div class="dt-tabs">
+              <button type="button" class="dt-tab active" data-dt-tab="tasks">📋 Nhiệm vụ (<span id="dt-count-tasks">0</span>)</button>
+              <button type="button" class="dt-tab" data-dt-tab="events">📥 Tín hiệu (<span id="dt-count-events">0</span>)</button>
+              <button type="button" class="dt-tab" data-dt-tab="runs">⚡ Lịch sử (<span id="dt-count-runs">0</span>)</button>
+            </div>
+
+            <!-- Tab 1: Task List -->
+            <div id="dt-pane-tasks" class="dt-pane">
+              <div id="dt-task-list" class="dt-list">
+                <div class="dock-empty">Đang tải danh sách Daily Task...</div>
+              </div>
+              <button type="button" id="btn-dt-add-bottom" class="btn btn-xs btn-primary btn-full mt-6">➕ Thêm Daily Task theo Prompt của bạn</button>
+            </div>
+
+            <!-- Tab 2: Worker / External Fix Trigger Events -->
+            <div id="dt-pane-events" class="dt-pane hidden">
+              <form id="dt-event-form" class="dt-event-form">
+                <div class="dt-ev-row">
+                  <select id="dt-ev-kind" title="Loại hoàn cảnh kích hoạt">
+                    <option value="worker_request">🤖 Yêu cầu mới từ Worker</option>
+                    <option value="external_fix">🔧 Bên khác yêu cầu sửa lỗi</option>
+                  </select>
+                  <input id="dt-ev-source" type="text" placeholder="Nguồn (vd: Ubuntu-Worker, Telegram...)" />
+                </div>
+                <input id="dt-ev-title" type="text" placeholder="Tiêu đề ngắn yêu cầu cần xử lý..." required />
+                <textarea id="dt-ev-detail" rows="2" placeholder="Chi tiết lỗi / yêu cầu cần sửa để Daily Task tự tiếp nhận..."></textarea>
+                <button type="submit" class="btn btn-xs btn-accent btn-full">🚀 Gửi tín hiệu &amp; kích hoạt Daily Task phù hợp</button>
+              </form>
+              <div id="dt-events-list" class="dt-list mt-6"></div>
+            </div>
+
+            <!-- Tab 3: Execution History -->
+            <div id="dt-pane-runs" class="dt-pane hidden">
+              <div id="dt-runs-list" class="dt-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- MODULE 2: Live Workers & Machines Status (Pinned by default) -->
+        <section class="dock-mod" data-mod-id="mod-live-workers" draggable="true">
+          <div class="dock-mod-head">
+            <div class="dock-mod-title">
+              <span class="dock-drag" title="Kéo để đổi vị trí">⠿</span>
+              <strong>🖥️ Máy &amp; Worker trực tiếp</strong>
+              <span id="dock-workers-pill" class="pill pill-done">0 máy</span>
+            </div>
+            <div class="dock-mod-btns">
+              <button type="button" class="mod-icon-btn mod-up" title="Lên trên">▲</button>
+              <button type="button" class="mod-icon-btn mod-down" title="Xuống dưới">▼</button>
+              <button type="button" class="mod-icon-btn mod-fold" title="Thu gọn / Mở rộng">−</button>
+              <button type="button" class="mod-icon-btn mod-remove" title="Gỡ khỏi cột phải">✕</button>
+            </div>
+          </div>
+          <div class="dock-mod-body">
+            <div id="dock-workers-list" class="dock-workers-list">
+              <div class="dock-empty">Đang tải danh sách máy...</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- MODULE 3: Quick Prompts & Custom Templates (Pinned by default) -->
+        <section class="dock-mod" data-mod-id="mod-quick-prompts" draggable="true">
+          <div class="dock-mod-head">
+            <div class="dock-mod-title">
+              <span class="dock-drag" title="Kéo để đổi vị trí">⠿</span>
+              <strong>⚡ Prompt nhanh &amp; Mẫu lệnh</strong>
+            </div>
+            <div class="dock-mod-btns">
+              <button type="button" id="btn-qp-toggle-add" class="mod-icon-btn accent" title="Thêm mẫu prompt mới">＋</button>
+              <button type="button" class="mod-icon-btn mod-up" title="Lên trên">▲</button>
+              <button type="button" class="mod-icon-btn mod-down" title="Xuống dưới">▼</button>
+              <button type="button" class="mod-icon-btn mod-fold" title="Thu gọn / Mở rộng">−</button>
+              <button type="button" class="mod-icon-btn mod-remove" title="Gỡ khỏi cột phải">✕</button>
+            </div>
+          </div>
+          <div class="dock-mod-body">
+            <form id="qp-add-form" class="dt-event-form hidden">
+              <input id="qp-new-title" type="text" placeholder="Tên mẫu prompt (vd: Rà soát bug cuối ngày)" required />
+              <textarea id="qp-new-text" rows="2" placeholder="Nội dung prompt muốn gọi nhanh..." required></textarea>
+              <button type="submit" class="btn btn-xs btn-primary btn-full">💾 Lưu mẫu prompt</button>
+            </form>
+            <div id="dock-quick-prompts" class="qp-list"></div>
+          </div>
+        </section>
+
+        <!-- MODULE 4: Docked Live AI Activity Matrix -->
+        <section class="dock-mod" data-mod-id="mod-live-matrix" draggable="true">
+          <div class="dock-mod-head">
+            <div class="dock-mod-title">
+              <span class="dock-drag" title="Kéo để đổi vị trí">⠿</span>
+              <strong>🗺️ Ma trận Hoạt động AI</strong>
+              <span id="dock-matrix-pill" class="pill pill-done">Sẵn sàng</span>
+            </div>
+            <div class="dock-mod-btns">
+              <button type="button" class="mod-icon-btn mod-up" title="Lên trên">▲</button>
+              <button type="button" class="mod-icon-btn mod-down" title="Xuống dưới">▼</button>
+              <button type="button" class="mod-icon-btn mod-fold" title="Thu gọn / Mở rộng">−</button>
+              <button type="button" class="mod-icon-btn mod-remove" title="Gỡ khỏi cột phải">✕</button>
+            </div>
+          </div>
+          <div class="dock-mod-body">
+            <div id="dock-matrix-flows" class="dt-list">
+              <div class="dock-empty">Chưa có luồng xử lý nào đang chạy.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- MODULE 5: AI Bus & Incoming Fix / Worker Requests -->
+        <section class="dock-mod" data-mod-id="mod-ai-bus" draggable="true">
+          <div class="dock-mod-head">
+            <div class="dock-mod-title">
+              <span class="dock-drag" title="Kéo để đổi vị trí">⠿</span>
+              <strong>📡 AI Bus &amp; Yêu cầu sửa</strong>
+              <span id="dock-bus-pill" class="pill pill-done">0</span>
+            </div>
+            <div class="dock-mod-btns">
+              <button type="button" class="mod-icon-btn mod-up" title="Lên trên">▲</button>
+              <button type="button" class="mod-icon-btn mod-down" title="Xuống dưới">▼</button>
+              <button type="button" class="mod-icon-btn mod-fold" title="Thu gọn / Mở rộng">−</button>
+              <button type="button" class="mod-icon-btn mod-remove" title="Gỡ khỏi cột phải">✕</button>
+            </div>
+          </div>
+          <div class="dock-mod-body">
+            <form id="dock-bus-form" class="dt-event-form">
+              <div class="dt-ev-row">
+                <select id="dock-bus-channel">
+                  <option value="worker">🤖 worker</option>
+                  <option value="fix">🔧 fix</option>
+                  <option value="handoff">🤝 handoff</option>
+                  <option value="general">💬 general</option>
+                </select>
+                <input id="dock-bus-from" type="text" placeholder="Người gửi (vd: worker-1)" />
+              </div>
+              <div class="dt-ev-row">
+                <input id="dock-bus-msg" type="text" placeholder="Gửi yêu cầu lên AI Bus..." required />
+                <button type="submit" class="btn btn-xs btn-primary">Gửi</button>
+              </div>
+            </form>
+            <div id="dock-bus-list" class="dt-list mt-6"></div>
+          </div>
+        </section>
+
+        <!-- MODULE 6: AI Worklog & Jobs -->
+        <section class="dock-mod" data-mod-id="mod-worklog" draggable="true">
+          <div class="dock-mod-head">
+            <div class="dock-mod-title">
+              <span class="dock-drag" title="Kéo để đổi vị trí">⠿</span>
+              <strong>📋 Nhật ký Công việc AI</strong>
+            </div>
+            <div class="dock-mod-btns">
+              <button type="button" class="mod-icon-btn mod-up" title="Lên trên">▲</button>
+              <button type="button" class="mod-icon-btn mod-down" title="Xuống dưới">▼</button>
+              <button type="button" class="mod-icon-btn mod-fold" title="Thu gọn / Mở rộng">−</button>
+              <button type="button" class="mod-icon-btn mod-remove" title="Gỡ khỏi cột phải">✕</button>
+            </div>
+          </div>
+          <div class="dock-mod-body">
+            <div id="dock-worklog-list" class="dt-list">
+              <div class="dock-empty">Chưa có nhật ký công việc.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- MODULE 7: Workflow Scratchpad -->
+        <section class="dock-mod" data-mod-id="mod-scratchpad" draggable="true">
+          <div class="dock-mod-head">
+            <div class="dock-mod-title">
+              <span class="dock-drag" title="Kéo để đổi vị trí">⠿</span>
+              <strong>📝 Ghi chú &amp; Prompt nháp</strong>
+            </div>
+            <div class="dock-mod-btns">
+              <button type="button" class="mod-icon-btn mod-up" title="Lên trên">▲</button>
+              <button type="button" class="mod-icon-btn mod-down" title="Xuống dưới">▼</button>
+              <button type="button" class="mod-icon-btn mod-fold" title="Thu gọn / Mở rộng">−</button>
+              <button type="button" class="mod-icon-btn mod-remove" title="Gỡ khỏi cột phải">✕</button>
+            </div>
+          </div>
+          <div class="dock-mod-body">
+            <textarea id="dock-scratchpad-input" class="scratchpad-area" rows="5" placeholder="Viết ghi chú workflow, danh sách việc hoặc prompt nháp tại đây (tự động lưu)..."></textarea>
+            <div class="scratchpad-actions mt-6">
+              <button type="button" id="btn-scratch-to-chat" class="btn btn-xs btn-primary">🚀 Đưa vào Chat</button>
+              <button type="button" id="btn-scratch-to-daily" class="btn btn-xs btn-accent">📅 Tạo Daily Task</button>
+              <button type="button" id="btn-scratch-clear" class="btn btn-xs btn-ghost">🧹 Xóa</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div id="dock-empty-notice" class="dock-empty-notice hidden">
+        <p>Chưa gắn module nào vào cột phải.</p>
+        <button type="button" id="btn-dock-empty-add" class="btn btn-xs btn-primary">➕ Chọn Module để gắn</button>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Modal 1: Right Column Module Picker -->
+  <div id="chat-mod-picker-modal" class="chat-modal hidden" role="dialog" aria-modal="true" aria-label="Tùy chỉnh Module cột phải">
+    <div class="chat-modal-card">
+      <div class="chat-modal-head">
+        <strong>🧩 Tùy chỉnh Module cột phải</strong>
+        <button type="button" id="btn-close-mod-picker" class="btn btn-xs btn-ghost">✕</button>
+      </div>
+      <p class="hdr-sub" style="margin:0 0 10px;">Bật hoặc tắt các module bạn muốn gắn ở cột phải màn hình Chat AI. Bạn có thể kéo biểu tượng <strong>⠿</strong> để sắp xếp lại thứ tự.</p>
+      <div id="chat-mod-picker-list" class="mod-picker-list"></div>
+      <div class="chat-modal-foot">
+        <button type="button" id="btn-reset-dock-mods" class="btn btn-xs btn-ghost">↺ Khôi phục mặc định</button>
+        <button type="button" id="btn-done-mod-picker" class="btn btn-xs btn-primary">✅ Hoàn tất</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 2: Create / Edit Daily Task -->
+  <div id="daily-task-modal" class="chat-modal hidden" role="dialog" aria-modal="true" aria-label="Thiết lập Daily Task">
+    <div class="chat-modal-card chat-modal-wide">
+      <div class="chat-modal-head">
+        <strong id="dt-modal-title">📅 Tạo Daily Task mới</strong>
+        <button type="button" id="btn-close-dt-modal" class="btn btn-xs btn-ghost">✕</button>
+      </div>
+      <form id="dt-task-form" class="dt-form">
+        <input type="hidden" id="dt-f-id" value="" />
+
+        <div class="dt-form-grid-2">
+          <label class="cfg-field">
+            <span>Tên Daily Task *</span>
+            <input id="dt-f-title" type="text" placeholder="Ví dụ: Rà soát tối ưu code khi máy rảnh" required />
+          </label>
+          <label class="cfg-field">
+            <span>Độ ưu tiên</span>
+            <select id="dt-f-priority">
+              <option value="high">🔥 Cao (chạy trước)</option>
+              <option value="normal" selected>⚖️ Bình thường</option>
+              <option value="low">🪶 Thấp (chạy bổ sung khi rảnh)</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="cfg-field">
+          <span>✍️ Prompt tùy chỉnh của người dùng *</span>
+          <textarea id="dt-f-prompt" rows="4" placeholder="Nhập prompt bạn muốn AI tự thực hiện khi thỏa điều kiện... Ví dụ: Kiểm tra toàn bộ tiến độ dự án hiện tại, rà soát lỗi cú pháp hoặc cải thiện UX rồi báo cáo ngắn gọn." required></textarea>
+          <div class="dt-var-chips">
+            <span class="hdr-sub">Chèn nhanh biến ngữ cảnh:</span>
+            <button type="button" class="dt-var-chip" data-var="{{idle_nodes}}">{{idle_nodes}}</button>
+            <button type="button" class="dt-var-chip" data-var="{{event_source}}">{{event_source}}</button>
+            <button type="button" class="dt-var-chip" data-var="{{event_title}}">{{event_title}}</button>
+            <button type="button" class="dt-var-chip" data-var="{{event_detail}}">{{event_detail}}</button>
+            <button type="button" class="dt-var-chip" data-var="{{time}}">{{time}}</button>
+          </div>
+        </label>
+
+        <!-- Active Time Window -->
+        <div class="dt-form-box">
+          <div class="dt-box-head">
+            <strong>🕒 Khung giờ hoạt động (từ mấy giờ đến mấy giờ)</strong>
+            <div class="dt-preset-row">
+              <button type="button" class="dt-preset-btn" data-start="08:00" data-end="22:00">08:00–22:00</button>
+              <button type="button" class="dt-preset-btn" data-start="08:00" data-end="18:00">Hành chính</button>
+              <button type="button" class="dt-preset-btn" data-start="22:00" data-end="06:00">Qua đêm</button>
+              <button type="button" class="dt-preset-btn" data-start="00:00" data-end="00:00">24/7</button>
+            </div>
+          </div>
+          <div class="dt-form-grid-2 mt-6">
+            <label class="cfg-field">
+              <span>Bắt đầu từ giờ</span>
+              <input id="dt-f-start" type="time" value="08:00" required />
+            </label>
+            <label class="cfg-field">
+              <span>Kết thúc lúc</span>
+              <input id="dt-f-end" type="time" value="22:00" required />
+            </label>
+          </div>
+          <div class="dt-days-row mt-6" id="dt-f-days">
+            <label class="dt-day-chip"><input type="checkbox" value="1" checked /><span>T2</span></label>
+            <label class="dt-day-chip"><input type="checkbox" value="2" checked /><span>T3</span></label>
+            <label class="dt-day-chip"><input type="checkbox" value="3" checked /><span>T4</span></label>
+            <label class="dt-day-chip"><input type="checkbox" value="4" checked /><span>T5</span></label>
+            <label class="dt-day-chip"><input type="checkbox" value="5" checked /><span>T6</span></label>
+            <label class="dt-day-chip"><input type="checkbox" value="6" checked /><span>T7</span></label>
+            <label class="dt-day-chip"><input type="checkbox" value="0" checked /><span>CN</span></label>
+          </div>
+        </div>
+
+        <!-- Trigger Conditions -->
+        <div class="dt-form-box">
+          <strong>🎯 Hoàn cảnh tự động kích hoạt (chọn 1 hoặc nhiều)</strong>
+          <div class="dt-cond-grid mt-6">
+            <label class="dt-cond-card">
+              <input type="checkbox" name="dt-cond" value="machines_idle" checked />
+              <div>
+                <strong>💤 Các máy đang rảnh</strong>
+                <div class="hdr-sub">Tự chạy khi các máy AI không có việc quá số phút rảnh.</div>
+              </div>
+            </label>
+            <label class="dt-cond-card">
+              <input type="checkbox" name="dt-cond" value="worker_request" />
+              <div>
+                <strong>🤖 Có yêu cầu mới từ Worker</strong>
+                <div class="hdr-sub">Chạy ngay khi Worker gửi yêu cầu / bàn giao qua AI Bus.</div>
+              </div>
+            </label>
+            <label class="dt-cond-card">
+              <input type="checkbox" name="dt-cond" value="external_fix" />
+              <div>
+                <strong>🔧 Bên khác yêu cầu sửa lỗi</strong>
+                <div class="hdr-sub">Chạy khi có lỗi mới, báo sửa từ Telegram/Discord/External.</div>
+              </div>
+            </label>
+            <label class="dt-cond-card">
+              <input type="checkbox" name="dt-cond" value="schedule_interval" />
+              <div>
+                <strong>⏱️ Định kỳ trong khung giờ</strong>
+                <div class="hdr-sub">Chạy đều theo chu kỳ giãn cách trong khung giờ cho phép.</div>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <!-- Rate Control & Routing -->
+        <div class="dt-form-grid-3">
+          <label class="cfg-field">
+            <span>Rảnh bao lâu thì chạy (phút)</span>
+            <input id="dt-f-idle-min" type="number" min="1" max="240" value="5" />
+          </label>
+          <label class="cfg-field">
+            <span>Giãn cách giữa 2 lần (phút)</span>
+            <input id="dt-f-cooldown" type="number" min="1" max="1440" value="60" />
+          </label>
+          <label class="cfg-field">
+            <span>Tối đa lượt / ngày (0 = vô hạn)</span>
+            <input id="dt-f-max-day" type="number" min="0" max="200" value="6" />
+          </label>
+        </div>
+
+        <div class="dt-form-grid-3">
+          <label class="cfg-field">
+            <span>Chế độ thực thi</span>
+            <select id="dt-f-mode">
+              <option value="auto" selected>✨ Tự động điều phối</option>
+              <option value="swarm">🤖 Swarm đa máy</option>
+              <option value="direct">💬 Trực tiếp 1-1</option>
+            </select>
+          </label>
+          <label class="cfg-field">
+            <span>Máy ưu tiên</span>
+            <select id="dt-f-node">
+              <option value="">✨ Tự động chọn máy rảnh</option>
+            </select>
+          </label>
+          <label class="cfg-field">
+            <span>Dự án đích (tuỳ chọn)</span>
+            <select id="dt-f-project">
+              <option value="">💬 Không gắn dự án</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="dt-switch-label">
+          <input type="checkbox" id="dt-f-enabled" checked />
+          <span>Kích hoạt Daily Task này ngay sau khi lưu</span>
+        </label>
+
+        <div class="chat-modal-foot">
+          <button type="button" id="btn-cancel-dt-modal" class="btn btn-xs btn-ghost">Hủy</button>
+          <button type="submit" id="btn-save-dt-modal" class="btn btn-xs btn-primary">💾 Lưu Daily Task</button>
+        </div>
+      </form>
     </div>
   </div>
 

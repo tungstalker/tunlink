@@ -148,95 +148,144 @@ export function extractJsonObject(text) {
   }
 }
 
+const CLI_MODEL_FLAG_ERROR_RE = /unknown option|unrecognized (option|argument)|unexpected argument.*(--model|-m)|invalid option/i;
+const CLI_RATE_LIMIT_RE = /(429|rate[ _-]?limit|too many requests|quota[ _-]?exceeded|usage[ _-]?limit|credit balance|insufficient[ _-]?quota|limit reached|overloaded|exhausted|billing|try again in|token limit|out of credits|exceeded your current quota)/i;
+
 // Run ANY external AI Coding CLI: agy | claude | opencode | codex | gemini
-// Supports optional `customEnv` for multi-account isolated profiles & API key rotation!
-export async function runCliAgent({ engine, instruction, cwd, continueLast = false, timeoutMs = 300000, customEnv = null }) {
-  const env = customEnv || getEnhancedEnv();
+// Supports optional `customEnv` for multi-account isolated profiles & `model` for automatic CLI model rotation!
+export async function runCliAgent({
+  engine,
+  instruction,
+  cwd,
+  continueLast = false,
+  timeoutMs = 300000,
+  customEnv = null,
+  model = ''
+}) {
+  const useModel = String(model || '').trim();
+  const baseEnv = customEnv ? { ...customEnv } : { ...getEnhancedEnv() };
+  if (useModel) {
+    baseEnv.TUNLINK_CLI_MODEL = useModel;
+    if (engine === 'agy') baseEnv.AGY_MODEL = useModel;
+  }
   const isWin = process.platform === 'win32';
-  let bin = engine;
-  let args = [];
 
-  if (engine === 'agy') {
-    bin = isWin ? 'agy.cmd' : 'agy';
-    args = ['-p', instruction, '--mode', 'accept-edits', '--output-format', 'text'];
-    if (continueLast) args.unshift('-c');
-  } else if (engine === 'claude') {
-    bin = isWin ? 'claude.cmd' : 'claude';
-    args = ['-p', instruction, '--dangerously-skip-permissions'];
-    if (continueLast) args.unshift('--continue');
-  } else if (engine === 'opencode') {
-    bin = isWin ? 'opencode.cmd' : 'opencode';
-    args = ['run', instruction];
-  } else if (engine === 'codex') {
-    bin = isWin ? 'codex.cmd' : 'codex';
-    args = ['exec', instruction];
-  } else if (engine === 'gemini') {
-    bin = isWin ? 'gemini.cmd' : 'gemini';
-    args = ['-p', instruction, '--yolo'];
-  } else if (engine === 'openclaw') {
-    bin = isWin ? 'openclaw.cmd' : 'openclaw';
-    args = ['agent', '--message', instruction];
-  } else if (engine === 'hermes') {
-    bin = isWin ? 'hermes.exe' : 'hermes';
-    args = ['chat', '-q', instruction];
-  } else {
-    throw new Error(`Engine CLI không hỗ trợ: ${engine}`);
-  }
-
-  try {
-    const { stdout, stderr } = await execFileAsync(bin, args, {
-      cwd,
-      timeout: timeoutMs,
-      maxBuffer: 8 * 1024 * 1024,
-      windowsHide: true,
-      env
-    });
-    return {
-      exitCode: 0,
-      output: (stdout || '').trim() || (stderr || '').trim() || `${engine} đã hoàn thành tác vụ.`,
-      logs: stderr ? [stderr.trim()] : []
-    };
-  } catch (err) {
-    // Fallback on Windows when .cmd isn't resolved directly
-    if (isWin && err.code === 'ENOENT') {
-      const safeInstr = instruction.replace(/"/g, '\\"');
-      let fullCmd = `${engine} "${safeInstr}"`;
-      if (engine === 'agy') fullCmd = `agy ${continueLast ? '-c ' : ''}-p "${safeInstr}" --mode accept-edits --output-format text`;
-      else if (engine === 'claude') fullCmd = `claude ${continueLast ? '--continue ' : ''}-p "${safeInstr}" --dangerously-skip-permissions`;
-      else if (engine === 'opencode') fullCmd = `opencode run "${safeInstr}"`;
-      else if (engine === 'codex') fullCmd = `codex exec "${safeInstr}"`;
-      else if (engine === 'gemini') fullCmd = `gemini -p "${safeInstr}" --yolo`;
-      try {
-        const { stdout, stderr } = await execAsync(fullCmd, {
-          cwd,
-          timeout: timeoutMs,
-          maxBuffer: 4 * 1024 * 1024,
-          windowsHide: true,
-          env
-        });
-        return {
-          exitCode: 0,
-          output: (stdout || stderr || `${engine} đã hoàn thành.`).trim(),
-          logs: stderr ? [stderr.trim()] : []
-        };
-      } catch (shErr) {
-        return {
-          exitCode: typeof shErr.code === 'number' ? shErr.code : 1,
-          output: (shErr.stdout || shErr.stderr || shErr.message || `Lỗi chạy ${engine}`).trim(),
-          logs: shErr.stderr ? [shErr.stderr.trim()] : []
-        };
-      }
+  const buildCommand = (includeModelFlag) => {
+    const withModel = Boolean(includeModelFlag && useModel);
+    let bin = engine;
+    let args = [];
+    if (engine === 'agy') {
+      bin = isWin ? 'agy.cmd' : 'agy';
+      args = ['-p', instruction, '--mode', 'accept-edits', '--output-format', 'text'];
+      if (withModel) args.push('--model', useModel);
+      if (continueLast) args.unshift('-c');
+    } else if (engine === 'claude') {
+      bin = isWin ? 'claude.cmd' : 'claude';
+      args = ['-p', instruction, '--dangerously-skip-permissions'];
+      if (withModel) args.push('--model', useModel);
+      if (continueLast) args.unshift('--continue');
+    } else if (engine === 'opencode') {
+      bin = isWin ? 'opencode.cmd' : 'opencode';
+      args = withModel ? ['run', '-m', useModel, instruction] : ['run', instruction];
+    } else if (engine === 'codex') {
+      bin = isWin ? 'codex.cmd' : 'codex';
+      args = withModel ? ['exec', '-m', useModel, instruction] : ['exec', instruction];
+    } else if (engine === 'gemini') {
+      bin = isWin ? 'gemini.cmd' : 'gemini';
+      args = withModel ? ['-m', useModel, '-p', instruction, '--yolo'] : ['-p', instruction, '--yolo'];
+    } else if (engine === 'openclaw') {
+      bin = isWin ? 'openclaw.cmd' : 'openclaw';
+      args = ['agent', '--message', instruction];
+    } else if (engine === 'hermes') {
+      bin = isWin ? 'hermes.exe' : 'hermes';
+      args = ['chat', '-q', instruction];
+    } else {
+      throw new Error(`Engine CLI không hỗ trợ: ${engine}`);
     }
-    return {
-      exitCode: typeof err.code === 'number' ? err.code : 1,
-      output: (err.stdout || err.stderr || err.message || `Lỗi chạy ${engine}`).trim(),
-      logs: err.stderr ? [err.stderr.trim()] : []
-    };
+    return { bin, args };
+  };
+
+  const execOnce = async (includeModelFlag) => {
+    const { bin, args } = buildCommand(includeModelFlag);
+    const withModel = Boolean(includeModelFlag && useModel);
+    try {
+      const { stdout, stderr } = await execFileAsync(bin, args, {
+        cwd,
+        timeout: timeoutMs,
+        maxBuffer: 8 * 1024 * 1024,
+        windowsHide: true,
+        env: baseEnv
+      });
+      return {
+        exitCode: 0,
+        output: (stdout || '').trim() || (stderr || '').trim() || `${engine} đã hoàn thành tác vụ.`,
+        logs: stderr ? [stderr.trim()] : []
+      };
+    } catch (err) {
+      // Fallback on Windows when .cmd isn't resolved directly
+      if (isWin && err.code === 'ENOENT') {
+        const safeInstr = instruction.replace(/"/g, '\\"');
+        const safeModel = useModel.replace(/"/g, '\\"');
+        let fullCmd = `${engine} "${safeInstr}"`;
+        if (engine === 'agy') {
+          fullCmd = `agy ${continueLast ? '-c ' : ''}-p "${safeInstr}" --mode accept-edits --output-format text${withModel ? ` --model "${safeModel}"` : ''}`;
+        } else if (engine === 'claude') {
+          fullCmd = `claude ${continueLast ? '--continue ' : ''}-p "${safeInstr}" --dangerously-skip-permissions${withModel ? ` --model "${safeModel}"` : ''}`;
+        } else if (engine === 'opencode') {
+          fullCmd = withModel ? `opencode run -m "${safeModel}" "${safeInstr}"` : `opencode run "${safeInstr}"`;
+        } else if (engine === 'codex') {
+          fullCmd = withModel ? `codex exec -m "${safeModel}" "${safeInstr}"` : `codex exec "${safeInstr}"`;
+        } else if (engine === 'gemini') {
+          fullCmd = withModel ? `gemini -m "${safeModel}" -p "${safeInstr}" --yolo` : `gemini -p "${safeInstr}" --yolo`;
+        }
+        try {
+          const { stdout, stderr } = await execAsync(fullCmd, {
+            cwd,
+            timeout: timeoutMs,
+            maxBuffer: 4 * 1024 * 1024,
+            windowsHide: true,
+            env: baseEnv
+          });
+          return {
+            exitCode: 0,
+            output: (stdout || stderr || `${engine} đã hoàn thành.`).trim(),
+            logs: stderr ? [stderr.trim()] : []
+          };
+        } catch (shErr) {
+          return {
+            exitCode: typeof shErr.code === 'number' ? shErr.code : 1,
+            output: (shErr.stdout || shErr.stderr || shErr.message || `Lỗi chạy ${engine}`).trim(),
+            logs: shErr.stderr ? [shErr.stderr.trim()] : []
+          };
+        }
+      }
+      return {
+        exitCode: typeof err.code === 'number' ? err.code : 1,
+        output: (err.stdout || err.stderr || err.message || `Lỗi chạy ${engine}`).trim(),
+        logs: err.stderr ? [err.stderr.trim()] : []
+      };
+    }
+  };
+
+  const firstRes = await execOnce(Boolean(useModel));
+  if (useModel && firstRes.exitCode !== 0) {
+    const combined = `${firstRes.output || ''}\n${(firstRes.logs || []).join('\n')}`;
+    if (CLI_MODEL_FLAG_ERROR_RE.test(combined)) {
+      const retryRes = await execOnce(false);
+      return {
+        ...retryRes,
+        logs: [
+          `ℹ️ ${engine} phiên bản hiện tại không nhận cờ model "${useModel}" → tự động chạy lại với TUNLINK_CLI_MODEL env`,
+          ...(retryRes.logs || [])
+        ]
+      };
+    }
   }
+  return firstRes;
 }
 
 /**
- * Run CLI agent with automatic multi-account & multi-CLI rotation + rate-limit failover!
+ * Run CLI agent with automatic multi-account, per-worker dedicated CLI, & CLI model rotation + rate-limit failover!
  */
 export async function runCliWithRotation({
   requestedEngine = 'auto-rotate',
@@ -245,68 +294,109 @@ export async function runCliWithRotation({
   continueLast = false,
   timeoutMs = 300000,
   aiPool = null,
-  availableClis = []
+  availableClis = [],
+  nodeId = ''
 }) {
   const logs = [];
   if (!aiPool) {
     const eng = requestedEngine === 'auto-rotate' ? (availableClis[0] || 'gemini') : requestedEngine;
     const res = await runCliAgent({ engine: eng, instruction, cwd, continueLast, timeoutMs });
-    return { ...res, usedEngine: eng, usedAccount: null };
+    return { ...res, usedEngine: eng, usedAccount: null, model: '', rotationNote: `${eng} [mặc định]` };
   }
 
-  const plan = aiPool.buildCliRotationPlan({ requestedEngine, availableClis });
+  const plan = aiPool.buildCliRotationPlan({ requestedEngine, availableClis, nodeId, instruction });
   if (plan.length === 0) {
     return {
       exitCode: 1,
       output: 'Không có phần mềm CLI nào khả dụng để xoay vòng trên máy này.',
       logs: ['Không có CLI khả dụng trong hàng xoay vòng.'],
       usedEngine: requestedEngine,
-      usedAccount: null
+      usedAccount: null,
+      model: '',
+      rotationNote: `${requestedEngine} [không khả dụng]`
     };
   }
 
   let lastRes = null;
   for (const step of plan) {
-    const label = step.account ? `${step.engine} [${step.account.label}]` : `${step.engine} [mặc định]`;
-    logs.push(`🔄 Xoay vòng thử: ${label}`);
-    const t0 = Date.now();
+    const accountTag = step.account ? (step.account.accountEmail || step.account.label) : 'mặc định';
+    const baseLabel = `${step.engine} [${accountTag}]`;
+    const candidateModels = step.model
+      ? [step.model, ...(Array.isArray(step.fallbackModels) ? step.fallbackModels.slice(0, 1) : [])]
+      : [''];
     const customEnv = step.account ? aiPool.buildAccountEnv(step.account) : null;
-    const res = await runCliAgent({
-      engine: step.engine,
-      instruction,
-      cwd,
-      continueLast: continueLast && !step.account,
-      timeoutMs,
-      customEnv
-    });
-    const dur = Date.now() - t0;
-    const combinedText = `${res.output || ''}\n${(res.logs || []).join('\n')}`;
-    const ok = res.exitCode === 0 && !/not recognized|command not found|ENOENT/i.test(combinedText);
-    const { hitLimit } = aiPool.reportCliResult({
-      engine: step.engine,
-      accountId: step.account?.id || null,
-      ok,
-      output: combinedText,
-      durationMs: dur
-    });
 
-    if (ok) {
-      logs.push(`✅ Thành công với ${label} (${(dur / 1000).toFixed(1)}s)`);
-      return {
-        exitCode: 0,
-        output: res.output,
-        logs: [...logs, ...(res.logs || [])],
-        usedEngine: step.engine,
-        usedAccount: step.account?.label || null
-      };
+    let stepSucceeded = false;
+    let finalCombinedText = '';
+    let finalDur = 0;
+
+    for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {
+      const tryModel = candidateModels[mIdx] || '';
+      const label = tryModel ? `${baseLabel} [${tryModel}]` : baseLabel;
+      logs.push(`🔄 Xoay vòng thử: ${label}`);
+      const t0 = Date.now();
+      const res = await runCliAgent({
+        engine: step.engine,
+        instruction,
+        cwd,
+        continueLast: continueLast && !step.account,
+        timeoutMs,
+        customEnv,
+        model: tryModel
+      });
+      const dur = Date.now() - t0;
+      const combinedText = `${res.output || ''}\n${(res.logs || []).join('\n')}`;
+      const ok = res.exitCode === 0 && !/not recognized|command not found|ENOENT/i.test(combinedText);
+      finalCombinedText = combinedText;
+      finalDur = dur;
+      lastRes = res;
+
+      if (ok) {
+        aiPool.reportCliResult({
+          engine: step.engine,
+          accountId: step.account?.id || null,
+          ok: true,
+          output: combinedText,
+          durationMs: dur
+        });
+        const rotationNote = tryModel ? `${baseLabel} [${tryModel}]` : baseLabel;
+        logs.push(`✅ Thành công với ${rotationNote} (${(dur / 1000).toFixed(1)}s)`);
+        stepSucceeded = true;
+        return {
+          exitCode: 0,
+          output: res.output,
+          logs: [...logs, ...(res.logs || [])],
+          usedEngine: step.engine,
+          usedAccount: step.account?.label || null,
+          model: tryModel,
+          rotationNote
+        };
+      }
+
+      const rateLimited = CLI_RATE_LIMIT_RE.test(combinedText);
+      const nextModel = candidateModels[mIdx + 1];
+      if (rateLimited && nextModel) {
+        logs.push(`⏳ ${label} chạm giới hạn model → xoay sang model dự phòng [${nextModel}] trước khi đổi tài khoản`);
+        continue;
+      }
+      // Non-rate-limit error or no fallback model left on this step -> break to report failure on step
+      break;
     }
 
-    lastRes = res;
-    logs.push(
-      hitLimit
-        ? `⏳ ${label} chạm giới hạn token/quota → đưa vào cooldown & chuyển sang mục kế tiếp`
-        : `⚠️ ${label} lỗi (exit=${res.exitCode}) → thử phương án kế tiếp`
-    );
+    if (!stepSucceeded) {
+      const { hitLimit } = aiPool.reportCliResult({
+        engine: step.engine,
+        accountId: step.account?.id || null,
+        ok: false,
+        output: finalCombinedText,
+        durationMs: finalDur
+      });
+      logs.push(
+        hitLimit
+          ? `⏳ ${baseLabel} chạm giới hạn token/quota → đưa vào cooldown & chuyển sang mục kế tiếp`
+          : `⚠️ ${baseLabel} lỗi (exit=${lastRes?.exitCode ?? 1}) → thử phương án kế tiếp`
+      );
+    }
   }
 
   return {
@@ -314,7 +404,9 @@ export async function runCliWithRotation({
     output: lastRes?.output || 'Tất cả CLI/tài khoản trong vòng xoay đều thất bại hoặc hết hạn mức.',
     logs,
     usedEngine: requestedEngine,
-    usedAccount: null
+    usedAccount: null,
+    model: '',
+    rotationNote: `${requestedEngine} [thất bại]`
   };
 }
 
@@ -452,9 +544,11 @@ export async function runIsolatedWorkerSubtask({
   config,
   aiPool = null,
   availableClis = [],
-  callExternalApiFn = null
+  callExternalApiFn = null,
+  nodeId = ''
 }) {
   const startedAt = Date.now();
+  const effectiveNodeId = String(nodeId || config?.nodeId || '').trim();
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-worker-'));
 
   try {
@@ -523,8 +617,8 @@ export async function runIsolatedWorkerSubtask({
       }
       await runApiWorkerPrompt(async (msgs) => {
         const r = callExternalApiFn
-          ? await callExternalApiFn({ messages: msgs, model })
-          : await aiPool.callExternalApi({ messages: msgs, model });
+          ? await callExternalApiFn({ messages: msgs, model, workerNodeId: effectiveNodeId })
+          : await aiPool.callExternalApi({ messages: msgs, model, workerNodeId: effectiveNodeId });
         resolvedModel = `${r.providerName || r.provider}: ${r.model}`;
         logs.push(`☁️ External API: ${resolvedModel} (~${r.estTokens || 0} tok)`);
         return r.reply;
@@ -547,12 +641,16 @@ export async function runIsolatedWorkerSubtask({
         cwd: stageDir,
         timeoutMs: 300000,
         aiPool,
-        availableClis
+        availableClis,
+        nodeId: effectiveNodeId
       });
       exitCode = cliRes.exitCode;
       output = cliRes.output;
       logs.push(...(cliRes.logs || []));
-      resolvedModel = cliRes.usedAccount ? `${cliRes.usedEngine} (${cliRes.usedAccount})` : (cliRes.usedEngine || engine);
+      resolvedModel = cliRes.rotationNote
+        || (cliRes.usedAccount
+          ? `${cliRes.usedEngine} (${cliRes.usedAccount})${cliRes.model ? ` [${cliRes.model}]` : ''}`
+          : `${cliRes.usedEngine || engine}${cliRes.model ? ` [${cliRes.model}]` : ''}`);
 
       // Seamless fallback to External API if all CLIs hit quota/unavailable and fallback is enabled!
       if (exitCode !== 0 && aiPool?.vault?.rotation?.fallbackToExternalApi && (callExternalApiFn || aiPool.getPublicState().activeApiCount > 0)) {
@@ -560,8 +658,8 @@ export async function runIsolatedWorkerSubtask({
           logs.push('☁️ Tất cả CLI bận/hết quota → tự động chuyển sang External API Pool...');
           await runApiWorkerPrompt(async (msgs) => {
             const r = callExternalApiFn
-              ? await callExternalApiFn({ messages: msgs, model })
-              : await aiPool.callExternalApi({ messages: msgs, model });
+              ? await callExternalApiFn({ messages: msgs, model, workerNodeId: effectiveNodeId })
+              : await aiPool.callExternalApi({ messages: msgs, model, workerNodeId: effectiveNodeId });
             resolvedModel = `Fallback API: ${r.providerName || r.provider} (${r.model})`;
             return r.reply;
           });
@@ -616,21 +714,24 @@ export async function executeTaskLocally({
   config,
   aiPool = null,
   availableClis = [],
-  callExternalApiFn = null
+  callExternalApiFn = null,
+  nodeId = ''
 }) {
   const projectRoot = project?.path || os.homedir();
   if (!fs.existsSync(projectRoot)) {
     throw new Error(`Thư mục không tồn tại: ${projectRoot}`);
   }
 
+  const effectiveNodeId = String(nodeId || config?.nodeId || '').trim();
   const startedAt = Date.now();
   let result = { output: '', logs: [], modifiedFiles: [], exitCode: 0 };
 
   if (engine === 'external-api') {
     const r = callExternalApiFn
-      ? await callExternalApiFn({ prompt: instruction, model })
-      : await aiPool.callExternalApi({ prompt: instruction, model });
+      ? await callExternalApiFn({ prompt: instruction, model, workerNodeId: effectiveNodeId })
+      : await aiPool.callExternalApi({ prompt: instruction, model, workerNodeId: effectiveNodeId });
     result.output = r.reply;
+    result.model = `${r.providerName || r.provider}: ${r.model}`;
     result.logs = [`☁️ External API: ${r.providerName || r.provider} (${r.model}) • ~${r.estTokens || 0} tok`];
   } else if (engine === 'auto-rotate' || ['agy', 'claude', 'opencode', 'codex', 'gemini'].includes(engine)) {
     const cliRes = await runCliWithRotation({
@@ -639,19 +740,23 @@ export async function executeTaskLocally({
       cwd: projectRoot,
       continueLast,
       aiPool,
-      availableClis
+      availableClis,
+      nodeId: effectiveNodeId
     });
     result.exitCode = cliRes.exitCode;
     result.output = cliRes.output;
     result.logs = cliRes.logs;
+    result.model = cliRes.model || '';
+    result.rotationNote = cliRes.rotationNote || '';
 
     if (result.exitCode !== 0 && aiPool?.vault?.rotation?.fallbackToExternalApi && (callExternalApiFn || aiPool.getPublicState().activeApiCount > 0)) {
       try {
         const r = callExternalApiFn
-          ? await callExternalApiFn({ prompt: instruction, model })
-          : await aiPool.callExternalApi({ prompt: instruction, model });
+          ? await callExternalApiFn({ prompt: instruction, model, workerNodeId: effectiveNodeId })
+          : await aiPool.callExternalApi({ prompt: instruction, model, workerNodeId: effectiveNodeId });
         result.exitCode = 0;
         result.output = r.reply;
+        result.model = `Fallback API: ${r.providerName || r.provider} (${r.model})`;
         result.logs.push(`☁️ Đã tự động chuyển sang External API: ${r.providerName || r.provider} (${r.model})`);
       } catch {}
     }
