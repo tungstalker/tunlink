@@ -16,63 +16,425 @@ import { runShell, extractJsonObject } from './executor.mjs';
 const execFileAsync = promisify(execFile);
 
 // =========================================================
-// 1B. Dynamic Task-Based Local Model Matcher (Auto-Switch Model!)
+// 1B. Dynamic Task-Based Local Model Matcher (Benchmark-Aware + Mesh Rotation!)
 // =========================================================
+const VALID_TASK_CATEGORIES = new Set(['vision', 'coding', 'reasoning', 'fast_chat']);
+const CATEGORY_LABELS_VI = {
+  coding: 'lập trình/code',
+  reasoning: 'phân tích sâu/suy luận',
+  vision: 'xử lý hình ảnh',
+  fast_chat: 'chat nhanh'
+};
+
 export function classifyTaskCategory(instruction = '') {
   const lower = String(instruction || '').toLowerCase();
-  if (/(ảnh|hình|screenshot|chụp màn hình|nhìn màn hình|ocr|vision|đọc ảnh)/i.test(lower)) return 'vision';
-  if (/(code|lập trình|fix bug|sửa lỗi|script|python|javascript|node|rust|kotlin|html|css|sql|refactor|function|api|patch|json)/i.test(lower)) return 'coding';
-  if (/(phân tích sâu|kiến trúc|kế hoạch|so sánh|toán|logic|tối ưu|chiến lược|giải thích chi tiết|nghiên cứu)/i.test(lower)) return 'reasoning';
+  if (
+    /(ảnh|hình|screenshot|chụp màn hình|nhìn màn hình|ocr|vision|đọc ảnh|xem ảnh|nhận diện ảnh|phân tích ảnh|biểu đồ ảnh|multimodal|\bimage\b|\bphoto\b|\bpicture\b|\bdiagram\b)/i.test(
+      lower
+    )
+  ) {
+    return 'vision';
+  }
+  if (
+    /(code|lập trình|fix bug|sửa lỗi|debug|script|python|javascript|typescript|node|rust|kotlin|java\b|golang|c\+\+|html|css|sql|refactor|function|class\b|component|endpoint|api\b|patch|json|regex|git\b|docker|bash|powershell|unit test|test case|viết hàm|tối ưu code|review code)/i.test(
+      lower
+    )
+  ) {
+    return 'coding';
+  }
+  if (
+    /(phân tích sâu|kiến trúc|kế hoạch|so sánh|toán|logic|tối ưu|chiến lược|giải thích chi tiết|nghiên cứu|chứng minh|suy luận|đánh giá|thiết kế hệ thống|roadmap|benchmark|trade-?off|architecture|algorithm|\bmath\b|\bprove\b|deep dive|reasoning|analyze|complex)/i.test(
+      lower
+    )
+  ) {
+    return 'reasoning';
+  }
   return 'fast_chat';
 }
 
-export function pickBestModelForTask(instruction = '', availableModels = [], activeModel = '') {
-  const models = Array.isArray(availableModels) ? availableModels.filter(Boolean) : [];
-  const category = classifyTaskCategory(instruction);
-  if (models.length === 0) {
-    return { category, recommendedModel: activeModel || '', shouldSwitch: false, reason: 'Không có model Ollama nào' };
-  }
-  if (models.length === 1) {
-    return { category, recommendedModel: models[0], shouldSwitch: false, reason: `Chỉ có 1 model (${models[0]})` };
+function lookupBenchmarkEntry(benchmarkMap, modelName) {
+  if (!benchmarkMap || !modelName) return null;
+  const target = String(modelName).trim();
+  const targetLower = target.toLowerCase();
+
+  if (benchmarkMap instanceof Map) {
+    if (benchmarkMap.has(target)) return benchmarkMap.get(target);
+    for (const [k, v] of benchmarkMap.entries()) {
+      if (String(k).toLowerCase() === targetLower) return v;
+    }
+    return null;
   }
 
-  const scoreModel = (nameRaw) => {
-    const n = String(nameRaw || '').toLowerCase();
-    let score = 10;
-    if (category === 'vision') {
-      if (/(vl|vision|llava|minicpm-v|pixtral|bakllava|moondream)/i.test(n)) score += 60;
-      else if (/gemma3/i.test(n)) score += 25;
-    } else if (category === 'coding') {
-      if (/(coder|codestral|devstral|starcoder|codellama|deepseek-coder|qwen2\.5-coder|qwen3-coder)/i.test(n)) score += 60;
-      else if (/(qwen3|qwen2\.5|deepseek|claude|llama3\.3|mistral)/i.test(n)) score += 30;
-    } else if (category === 'reasoning') {
-      if (/(r1|qwq|think|reason|deepseek-r1|qwen3|phi4|llama3\.3)/i.test(n)) score += 55;
-      else if (/(14b|24b|27b|32b|70b|72b)/i.test(n)) score += 25;
-    } else {
-      // fast_chat
-      if (/(mini|flash|small|lite|inkling|3b|4b|7b|8b|9b)/i.test(n)) score += 45;
-      else if (/(qwen3|gemma|llama3\.2|phi)/i.test(n)) score += 25;
+  if (typeof benchmarkMap === 'object') {
+    if (benchmarkMap[target]) return benchmarkMap[target];
+    for (const [k, v] of Object.entries(benchmarkMap)) {
+      if (String(k).toLowerCase() === targetLower) return v;
     }
-    // Slight tie-breaker favoring already-loaded model so we don't churn VRAM needlessly
-    if (activeModel && n === String(activeModel).toLowerCase()) score += 8;
-    return score;
-  };
+  }
+  return null;
+}
+
+function computeModelPriorScore(nameRaw, category) {
+  const n = String(nameRaw || '').toLowerCase();
+  let score = 40;
+  if (category === 'vision') {
+    if (/(vl|vision|llava|minicpm-v|pixtral|bakllava|moondream|qwen2\.5-vl|qwen2-vl|llama3\.2-vision)/i.test(n)) {
+      score += 48;
+    } else if (/(gemma3|gemma-3|inkling|mistral-small3\.1)/i.test(n)) {
+      score += 24;
+    } else {
+      score -= 15;
+    }
+  } else if (category === 'coding') {
+    if (/(coder|codestral|devstral|starcoder|codellama|deepseek-coder|qwen2\.5-coder|qwen3-coder)/i.test(n)) {
+      score += 46;
+    } else if (/(qwen3|qwen2\.5|deepseek|claude|llama3\.3|mistral|phi4|gemma3)/i.test(n)) {
+      score += 24;
+    }
+    if (/(14b|24b|27b|32b)/i.test(n)) score += 6;
+  } else if (category === 'reasoning') {
+    if (/(r1|qwq|think|reason|deepseek-r1|qwen3|phi4|llama3\.3|o1|o3)/i.test(n)) {
+      score += 44;
+    } else if (/(qwen2\.5|gemma3|mistral)/i.test(n)) {
+      score += 16;
+    }
+    if (/(14b|24b|27b|32b|70b|72b)/i.test(n)) score += 14;
+  } else {
+    // fast_chat
+    if (/(mini|flash|small|lite|inkling|1b|1\.5b|2b|3b|4b|7b|8b|9b)/i.test(n)) {
+      score += 38;
+    } else if (/(qwen3|qwen2\.5|gemma|llama3\.2|phi)/i.test(n)) {
+      score += 20;
+    }
+    if (/(70b|72b|32b)/i.test(n)) score -= 12;
+  }
+  return Math.max(10, Math.min(95, score));
+}
+
+function computeBenchmarkWeightedScore(bench, category, rotationMode) {
+  const quality = Number(bench?.qualityScore) || Number(bench?.efficiencyScore) || 0;
+  const speed = Number(bench?.speedScore) || 0;
+  const resource = Number(bench?.resourceScore) || 0;
+  const rawCat = Number(bench?.categoryScores?.[category]) || 0;
+
+  let categoryOrQuality = quality;
+  if (category === 'vision') {
+    categoryOrQuality = rawCat > 0 ? rawCat : Math.min(35, quality * 0.45);
+  } else if (rawCat > 0) {
+    categoryOrQuality = rawCat * 0.65 + quality * 0.35;
+  }
+
+  if (rotationMode === 'speed_first') {
+    return 0.65 * speed + 0.25 * categoryOrQuality + 0.10 * resource;
+  }
+  if (rotationMode === 'quality_first') {
+    return 0.75 * categoryOrQuality + 0.15 * speed + 0.10 * resource;
+  }
+  if (rotationMode === 'resource_saver') {
+    return 0.55 * resource + 0.25 * speed + 0.20 * categoryOrQuality;
+  }
+  // auto_smart (default)
+  return 0.55 * categoryOrQuality + 0.30 * speed + 0.15 * resource;
+}
+
+export function pickBestModelForTask(instruction = '', availableModels = [], activeModel = '', options = {}) {
+  const {
+    benchmarkMap = null,
+    rotationMode = 'auto_smart',
+    categoryOverride = ''
+  } = options && typeof options === 'object' ? options : {};
+
+  const models = (Array.isArray(availableModels) ? availableModels : [])
+    .map((m) => (typeof m === 'string' ? m.trim() : String(m?.name || '').trim()))
+    .filter(Boolean);
+
+  const category = VALID_TASK_CATEGORIES.has(categoryOverride)
+    ? categoryOverride
+    : classifyTaskCategory(instruction);
+  const mode = ['auto_smart', 'speed_first', 'quality_first', 'resource_saver', 'manual'].includes(rotationMode)
+    ? rotationMode
+    : 'auto_smart';
+  const catLabel = CATEGORY_LABELS_VI[category] || category;
+
+  if (models.length === 0) {
+    return {
+      category,
+      recommendedModel: activeModel || '',
+      shouldSwitch: false,
+      score: 0,
+      reason: 'Không có model Ollama nào',
+      candidates: []
+    };
+  }
+
+  const activeLower = String(activeModel || '').trim().toLowerCase();
+  let anyBenchmarked = false;
 
   const ranked = models
-    .map((m) => ({ name: m, score: scoreModel(m) }))
-    .sort((a, b) => b.score - a.score);
-  const best = ranked[0];
-  const currentEntry = ranked.find((r) => activeModel && r.name.toLowerCase() === String(activeModel).toLowerCase());
-  const shouldSwitch = Boolean(best && (!currentEntry || best.score - currentEntry.score >= 15) && best.name !== activeModel);
+    .map((name) => {
+      const priorScore = computeModelPriorScore(name, category);
+      const bench = lookupBenchmarkEntry(benchmarkMap, name);
+      const hasBenchmark = Boolean(
+        bench &&
+          (Number(bench.efficiencyScore) > 0 ||
+            Number(bench.qualityScore) > 0 ||
+            Number(bench.speedScore) > 0)
+      );
+      if (hasBenchmark) anyBenchmarked = true;
 
-  const labelMap = { coding: 'lập trình/code', reasoning: 'phân tích sâu', vision: 'xử lý hình ảnh', fast_chat: 'chat nhanh' };
+      let score = priorScore;
+      let benchScore = 0;
+      if (hasBenchmark) {
+        benchScore = computeBenchmarkWeightedScore(bench, category, mode);
+        score = benchScore * 0.75 + priorScore * 0.25;
+      }
+
+      const isActive = Boolean(activeLower && name.toLowerCase() === activeLower);
+      if (isActive) {
+        // Small tie-breaker for already-loaded model to avoid pointless VRAM thrashing
+        score += mode === 'auto_smart' ? 6 : 4;
+      }
+
+      return {
+        name,
+        score: Math.round(score * 10) / 10,
+        priorScore,
+        benchScore: Math.round(benchScore * 10) / 10,
+        hasBenchmark,
+        isActive,
+        efficiencyScore: Number(bench?.efficiencyScore) || 0,
+        qualityScore: Number(bench?.qualityScore) || 0,
+        speedScore: Number(bench?.speedScore) || 0,
+        resourceScore: Number(bench?.resourceScore) || 0,
+        tokensPerSec: Number(bench?.tokensPerSec) || 0,
+        ttftMs: Number(bench?.ttftMs) || 0,
+        grade: bench?.grade || '',
+        categoryScore: Number(bench?.categoryScores?.[category]) || 0
+      };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  const best = ranked[0];
+  const currentEntry = ranked.find((r) => r.isActive);
+
+  if (models.length === 1) {
+    return {
+      category,
+      recommendedModel: best.name,
+      shouldSwitch: false,
+      score: best.score,
+      reason: `Chỉ có 1 model (${best.name})`,
+      candidates: ranked
+    };
+  }
+
+  if (mode === 'manual') {
+    return {
+      category,
+      recommendedModel: activeModel || best.name,
+      shouldSwitch: false,
+      score: currentEntry ? currentEntry.score : best.score,
+      reason: `Chế độ thủ công — giữ model ${activeModel || best.name}`,
+      candidates: ranked
+    };
+  }
+
+  const switchMargin = anyBenchmarked ? 8 : 12;
+  const shouldSwitch = Boolean(
+    best &&
+      (!currentEntry || best.score - currentEntry.score >= switchMargin) &&
+      best.name.toLowerCase() !== activeLower
+  );
+
+  const benchTag = best.hasBenchmark
+    ? ` • ${best.efficiencyScore}đ, ${best.tokensPerSec} tok/s`
+    : '';
+  const reason = shouldSwitch
+    ? `Tự đổi model sang ${best.name} (tối ưu ${catLabel}${benchTag})`
+    : `Giữ model ${activeModel || best.name} (phù hợp ${catLabel}${currentEntry?.hasBenchmark ? ` • ${currentEntry.efficiencyScore}đ` : ''})`;
+
   return {
     category,
     recommendedModel: best.name,
     shouldSwitch,
-    reason: shouldSwitch
-      ? `Tự đổi model sang ${best.name} (tối ưu cho tác vụ ${labelMap[category]})`
-      : `Giữ model ${activeModel || best.name} (phù hợp tác vụ ${labelMap[category]})`
+    score: best.score,
+    reason,
+    candidates: ranked
+  };
+}
+
+function resolveMeshBenchmark(benchmarkLookup, nodeId, modelName) {
+  if (!benchmarkLookup || !nodeId || !modelName) return null;
+  if (typeof benchmarkLookup === 'function') {
+    return benchmarkLookup(nodeId, modelName) || null;
+  }
+  const key = `${nodeId}::${modelName}`;
+  const keyLower = key.toLowerCase();
+  if (benchmarkLookup instanceof Map) {
+    if (benchmarkLookup.has(key)) return benchmarkLookup.get(key);
+    for (const [k, v] of benchmarkLookup.entries()) {
+      if (String(k).toLowerCase() === keyLower) return v;
+    }
+    return null;
+  }
+  if (typeof benchmarkLookup === 'object') {
+    if (benchmarkLookup[key]) return benchmarkLookup[key];
+    for (const [k, v] of Object.entries(benchmarkLookup)) {
+      if (String(k).toLowerCase() === keyLower) return v;
+    }
+  }
+  return null;
+}
+
+export function selectBestLocalModelAcrossMesh({
+  instruction = '',
+  categoryOverride = '',
+  roster = [],
+  benchmarkLookup = null,
+  rotation = {}
+} = {}) {
+  const category = VALID_TASK_CATEGORIES.has(categoryOverride)
+    ? categoryOverride
+    : classifyTaskCategory(instruction);
+  const catLabel = CATEGORY_LABELS_VI[category] || category;
+  const mode = ['auto_smart', 'speed_first', 'quality_first', 'resource_saver', 'manual'].includes(rotation?.mode)
+    ? rotation.mode
+    : 'auto_smart';
+  const allowCrossNode = rotation?.allowCrossNode !== false;
+
+  let desktopOllamaNodes = (Array.isArray(roster) ? roster : []).filter(
+    (n) =>
+      n &&
+      n.deviceType !== 'mobile' &&
+      n.platform !== 'android' &&
+      n.ollamaAvailable &&
+      Array.isArray(n.models) &&
+      n.models.length > 0
+  );
+
+  if (!allowCrossNode) {
+    const selfOnly = desktopOllamaNodes.filter((n) => n.isSelf);
+    if (selfOnly.length > 0) desktopOllamaNodes = selfOnly;
+  }
+
+  if (desktopOllamaNodes.length === 0) {
+    return { category, recommended: null, candidates: [] };
+  }
+
+  // Build scored candidates across every eligible Ollama node in the mesh
+  const candidates = [];
+  for (const node of desktopOllamaNodes) {
+    const perNodeBench = new Map();
+    for (const m of node.models) {
+      const mName = typeof m === 'string' ? m : m?.name;
+      if (!mName) continue;
+      const b = resolveMeshBenchmark(benchmarkLookup, node.nodeId, mName);
+      if (b) perNodeBench.set(mName, b);
+    }
+
+    const picked = pickBestModelForTask(instruction, node.models, node.activeModel || '', {
+      benchmarkMap: perNodeBench,
+      rotationMode: mode,
+      categoryOverride: category
+    });
+
+    const isBusy = Boolean(node.busy);
+    const vramBonus = (Number(node.vramGb) || 0) >= 12 ? 4 : (Number(node.vramGb) || 0) >= 8 ? 2 : 0;
+    const localityBonus = node.isSelf ? 2 : 0;
+    const busyPenalty = isBusy ? -12 : 0;
+
+    for (const c of picked.candidates || []) {
+      const totalScore = Math.round((c.score + vramBonus + localityBonus + busyPenalty) * 10) / 10;
+      const currentModel = node.activeModel || '';
+      const shouldSwitch =
+        mode !== 'manual' &&
+        Boolean(c.name && c.name.toLowerCase() !== String(currentModel).toLowerCase());
+      const detailParts = [];
+      if (c.hasBenchmark) {
+        detailParts.push(`${c.efficiencyScore}đ`);
+        if (c.tokensPerSec > 0) detailParts.push(`${c.tokensPerSec} tok/s`);
+      } else {
+        detailParts.push(`ước lượng ${Math.round(c.priorScore)}đ`);
+      }
+      if (isBusy) detailParts.push('máy đang bận');
+
+      candidates.push({
+        nodeId: node.nodeId,
+        nodeName: node.nodeName,
+        isSelf: Boolean(node.isSelf),
+        busy: isBusy,
+        vramGb: Number(node.vramGb) || 0,
+        model: c.name,
+        currentModel,
+        shouldSwitch,
+        score: totalScore,
+        hasBenchmark: c.hasBenchmark,
+        efficiencyScore: c.efficiencyScore,
+        tokensPerSec: c.tokensPerSec,
+        grade: c.grade,
+        pinned: false,
+        reason: `${node.nodeName} • ${c.name} tối ưu ${catLabel} (${detailParts.join(', ')})`
+      });
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+
+  // Respect explicit task override pin (`nodeId::model` or `model`) if online & installed
+  const overrideRaw = String(rotation?.taskOverrides?.[category] || '').trim();
+  if (overrideRaw) {
+    let pinnedNodeId = '';
+    let pinnedModel = overrideRaw;
+    if (overrideRaw.includes('::')) {
+      const idx = overrideRaw.indexOf('::');
+      pinnedNodeId = overrideRaw.slice(0, idx).trim();
+      pinnedModel = overrideRaw.slice(idx + 2).trim();
+    }
+    const matchedPin = candidates.find(
+      (c) =>
+        (!pinnedNodeId || c.nodeId === pinnedNodeId) &&
+        c.model.toLowerCase() === pinnedModel.toLowerCase()
+    );
+    if (matchedPin) {
+      const pinnedRec = {
+        ...matchedPin,
+        pinned: true,
+        shouldSwitch:
+          mode !== 'manual' &&
+          matchedPin.model.toLowerCase() !== String(matchedPin.currentModel || '').toLowerCase(),
+        reason: `Đã ghim cố định cho tác vụ ${catLabel}: ${matchedPin.nodeName} • ${matchedPin.model}`
+      };
+      return {
+        category,
+        recommended: pinnedRec,
+        candidates: [pinnedRec, ...candidates.filter((c) => c !== matchedPin)].slice(0, 20)
+      };
+    }
+  }
+
+  const best = candidates[0] || null;
+  const recommended = best
+    ? {
+        nodeId: best.nodeId,
+        nodeName: best.nodeName,
+        model: best.model,
+        score: best.score,
+        reason: best.reason,
+        currentModel: best.currentModel,
+        shouldSwitch: mode === 'manual' ? false : best.shouldSwitch,
+        hasBenchmark: best.hasBenchmark,
+        efficiencyScore: best.efficiencyScore,
+        tokensPerSec: best.tokensPerSec,
+        grade: best.grade,
+        busy: best.busy,
+        pinned: false
+      }
+    : null;
+
+  return {
+    category,
+    recommended,
+    candidates: candidates.slice(0, 20)
   };
 }
 
