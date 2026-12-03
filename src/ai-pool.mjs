@@ -764,6 +764,7 @@ export class AiPoolManager {
         workerPolicy: normalizeWorkerPolicy(raw.workerPolicy || {}),
         nodeAssignments,
         cliModelPools: mergedPools,
+        accountCliModels: raw.accountCliModels && typeof raw.accountCliModels === 'object' ? raw.accountCliModels : {},
         activeLocalLease: raw.activeLocalLease && typeof raw.activeLocalLease === 'object' ? raw.activeLocalLease : null,
         apiProviders: Array.isArray(raw.apiProviders) ? raw.apiProviders : [],
         cliAccounts: Array.isArray(raw.cliAccounts) ? raw.cliAccounts : [],

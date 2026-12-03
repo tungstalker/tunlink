@@ -5,6 +5,11 @@ import crypto from 'node:crypto';
 import { exec, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { getEnhancedEnv } from './ai-models.mjs';
+import {
+  isInvalidModelError,
+  parseAvailableModelsFromOutput,
+  classifyModelTiers
+} from './model-catalog.mjs';
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
@@ -160,18 +165,15 @@ export async function runCliAgent({
   continueLast = false,
   timeoutMs = 300000,
   customEnv = null,
-  model = ''
+  model = '',
+  onInvalidModel = null
 }) {
-  const useModel = String(model || '').trim();
-  const baseEnv = customEnv ? { ...customEnv } : { ...getEnhancedEnv() };
-  if (useModel) {
-    baseEnv.TUNLINK_CLI_MODEL = useModel;
-    if (engine === 'agy') baseEnv.AGY_MODEL = useModel;
-  }
+  const initialModel = String(model || '').trim();
   const isWin = process.platform === 'win32';
 
-  const buildCommand = (includeModelFlag) => {
-    const withModel = Boolean(includeModelFlag && useModel);
+  const buildCommand = (overrideModel) => {
+    const useModel = String(overrideModel || '').trim();
+    const withModel = Boolean(useModel);
     let bin = engine;
     let args = [];
     if (engine === 'agy') {
@@ -202,22 +204,30 @@ export async function runCliAgent({
     } else {
       throw new Error(`Engine CLI không hỗ trợ: ${engine}`);
     }
-    return { bin, args };
+    return { bin, args, useModel, withModel };
   };
 
-  const execOnce = async (includeModelFlag) => {
-    const { bin, args } = buildCommand(includeModelFlag);
-    const withModel = Boolean(includeModelFlag && useModel);
+  const execOnce = async (overrideModel) => {
+    const { bin, args, useModel, withModel } = buildCommand(overrideModel);
+    const runEnv = customEnv ? { ...customEnv } : { ...getEnhancedEnv() };
+    if (useModel) {
+      runEnv.TUNLINK_CLI_MODEL = useModel;
+      if (engine === 'agy') runEnv.AGY_MODEL = useModel;
+    } else {
+      delete runEnv.TUNLINK_CLI_MODEL;
+      if (engine === 'agy') delete runEnv.AGY_MODEL;
+    }
     try {
       const { stdout, stderr } = await execFileAsync(bin, args, {
         cwd,
         timeout: timeoutMs,
         maxBuffer: 8 * 1024 * 1024,
         windowsHide: true,
-        env: baseEnv
+        env: runEnv
       });
       return {
         exitCode: 0,
+        usedModel: useModel,
         output: (stdout || '').trim() || (stderr || '').trim() || `${engine} đã hoàn thành tác vụ.`,
         logs: stderr ? [stderr.trim()] : []
       };
@@ -244,16 +254,18 @@ export async function runCliAgent({
             timeout: timeoutMs,
             maxBuffer: 4 * 1024 * 1024,
             windowsHide: true,
-            env: baseEnv
+            env: runEnv
           });
           return {
             exitCode: 0,
+            usedModel: useModel,
             output: (stdout || stderr || `${engine} đã hoàn thành.`).trim(),
             logs: stderr ? [stderr.trim()] : []
           };
         } catch (shErr) {
           return {
             exitCode: typeof shErr.code === 'number' ? shErr.code : 1,
+            usedModel: useModel,
             output: (shErr.stdout || shErr.stderr || shErr.message || `Lỗi chạy ${engine}`).trim(),
             logs: shErr.stderr ? [shErr.stderr.trim()] : []
           };
@@ -261,21 +273,67 @@ export async function runCliAgent({
       }
       return {
         exitCode: typeof err.code === 'number' ? err.code : 1,
+        usedModel: useModel,
         output: (err.stdout || err.stderr || err.message || `Lỗi chạy ${engine}`).trim(),
         logs: err.stderr ? [err.stderr.trim()] : []
       };
     }
   };
 
-  const firstRes = await execOnce(Boolean(useModel));
-  if (useModel && firstRes.exitCode !== 0) {
+  const firstRes = await execOnce(initialModel);
+  if (initialModel && firstRes.exitCode !== 0) {
     const combined = `${firstRes.output || ''}\n${(firstRes.logs || []).join('\n')}`;
+
+    // Case A: CLI rejected an obsolete / invalid / retired model (e.g. agy "invalid model selection ... Available models: ...")
+    if (isInvalidModelError(combined)) {
+      const discovered = parseAvailableModelsFromOutput(combined);
+      const tiers = classifyModelTiers(discovered);
+      let replacement = '';
+      if (typeof onInvalidModel === 'function') {
+        try {
+          const healed = onInvalidModel({
+            engine,
+            failedModel: initialModel,
+            discoveredModels: discovered,
+            tiers,
+            errorOutput: combined
+          });
+          if (healed?.replacementModel) replacement = healed.replacementModel;
+        } catch {}
+      }
+      if (!replacement && discovered.length > 0) {
+        replacement = [tiers.coding, tiers.fast, discovered[0]].find((m) => m && m !== initialModel) || '';
+      }
+
+      // Retry with freshly discovered valid model, or fall back to CLI's built-in default (no --model flag)
+      const retryRes = await execOnce(replacement);
+      if (retryRes.exitCode === 0 || !replacement) {
+        return {
+          ...retryRes,
+          logs: [
+            `🔧 Model "${initialModel}" đã lỗi thời/không hợp lệ trên ${engine}${discovered.length ? ` (phát hiện ${discovered.length} model sống)` : ''} → tự động chuyển sang ${replacement ? `"${replacement}"` : 'model mặc định của CLI'}`,
+            ...(retryRes.logs || [])
+          ]
+        };
+      }
+      // If discovered replacement also failed, final safety retry with no --model flag
+      const defRes = await execOnce('');
+      return {
+        ...defRes,
+        logs: [
+          `🔧 Model "${initialModel}" & "${replacement}" không hợp lệ → chạy lại với model mặc định của ${engine}`,
+          ...(defRes.logs || [])
+        ]
+      };
+    }
+
+    // Case B: CLI version does not accept --model / -m flag syntax
     if (CLI_MODEL_FLAG_ERROR_RE.test(combined)) {
-      const retryRes = await execOnce(false);
+      const retryRes = await execOnce('');
       return {
         ...retryRes,
         logs: [
-          `ℹ️ ${engine} phiên bản hiện tại không nhận cờ model "${useModel}" → tự động chạy lại với TUNLINK_CLI_MODEL env`,
+          `ℹ️ ${engine} phiên bản hiện tại không nhận cờ model "${initialModel}" → tự động chạy lại với cấu hình mặc định`,
           ...(retryRes.logs || [])
         ]
       };
@@ -342,7 +400,36 @@ export async function runCliWithRotation({
         continueLast: continueLast && !step.account,
         timeoutMs,
         customEnv,
-        model: tryModel
+        model: tryModel,
+        onInvalidModel: ({ failedModel, discoveredModels, tiers, errorOutput }) => {
+          const accKey = step.account?.accountEmail || step.account?.id || 'default';
+          const accLabel = step.account?.label || accKey;
+          const accEmail = step.account?.accountEmail || '';
+          const cat = aiPool?.modelCatalog;
+          if (cat && typeof cat.recordRuntimeModelError === 'function') {
+            return cat.recordRuntimeModelError({
+              nodeId: nodeId || '',
+              app: step.engine,
+              accountKey: accKey,
+              accountLabel: accLabel,
+              accountEmail: accEmail,
+              failedModel,
+              errorOutput
+            });
+          }
+          if (aiPool && typeof aiPool.applyDiscoveredCliModels === 'function') {
+            aiPool.applyDiscoveredCliModels({
+              engine: step.engine,
+              models: discoveredModels,
+              tiers,
+              deprecated: failedModel ? [failedModel] : [],
+              nodeId: nodeId || '',
+              accountKey: accKey,
+              accountEmail: accEmail
+            });
+          }
+          return { replacementModel: tiers?.coding || tiers?.fast || discoveredModels[0] || '' };
+        }
       });
       const dur = Date.now() - t0;
       const combinedText = `${res.output || ''}\n${(res.logs || []).join('\n')}`;
