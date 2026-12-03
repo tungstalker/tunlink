@@ -828,16 +828,19 @@ export class AiPoolManager {
       apiProviders.filter((p) => p.enabled && p.risk?.level === 'high').length +
       cliAccounts.filter((a) => a.enabled && a.risk?.level === 'high').length;
 
+    const nodeAssignments = this.getWorkerAssignmentsList();
+    const nodeAssignmentsMap = Object.fromEntries(nodeAssignments.map((item) => [item.nodeId, { ...item }]));
+
     return {
       presets: API_PROVIDER_PRESETS,
       supportedClis: SUPPORTED_CLI_ENGINES,
       rotation: this.vault.rotation,
-      workerPolicy: this.vault.workerPolicy,
-      nodeAssignments: this.getWorkerAssignmentsList(),
-      nodeAssignmentsMap: this.vault.nodeAssignments,
+      workerPolicy: { ...(this.vault.workerPolicy || DEFAULT_WORKER_POLICY) },
+      nodeAssignments,
+      nodeAssignmentsMap,
       cliModelPools: this.vault.cliModelPools,
       cliModelDefaults: CLI_MODEL_DEFAULTS,
-      activeLocalLease: this.vault.activeLocalLease || null,
+      activeLocalLease: this.vault.activeLocalLease ? { ...this.vault.activeLocalLease } : null,
       providerGroups,
       apiProviders,
       cliAccounts,

@@ -160,7 +160,7 @@ describe('TunLink v5.3.0 — Per-Worker CLI, Timed Gmail Rotation (5-10h), CLI M
     });
     assert.equal(kimiRes.ok, true);
     assert.equal(kimiRes.count, 3, 'Should add 3 unique Kimi/Kiwi tokens and skip 1 duplicate');
-    assert.equal(kimiRes.skipped, 1);
+    assert.equal(Array.isArray(kimiRes.skipped) ? kimiRes.skipped.length : kimiRes.skipped, 1);
 
     const grokRes = pool.upsertManyApiTokens({
       provider: 'grok',
@@ -184,7 +184,7 @@ describe('TunLink v5.3.0 — Per-Worker CLI, Timed Gmail Rotation (5-10h), CLI M
     assert.equal(kimiGroup.total, 3);
     assert.equal(kimiGroup.active, 3);
     for (const p of pub.apiProviders.filter((x) => x.provider === 'kimi' || x.provider === 'grok')) {
-      assert.equal(p.riskLevel, 'low', `Multi-token ${p.provider} must be low risk`);
+      assert.equal(p.risk?.level, 'low', `Multi-token ${p.provider} must be low risk`);
     }
 
     // Worker preferences: Win -> kimi, Ubuntu -> grok (note: Ubuntu also has pinned DeepSeek)
@@ -229,8 +229,9 @@ describe('TunLink v5.3.0 — Per-Worker CLI, Timed Gmail Rotation (5-10h), CLI M
       preferredApiProvider: 'kimi',
       workerPolicy: { cliModelMode: 'token_saver', rotateIntervalHours: 8 }
     });
-    assert.equal(applied.effectiveCli, 'codex');
-    assert.equal(applied.preferredApiProvider, 'kimi');
+    assert.equal(applied.ok, true);
+    assert.equal(applied.activeLocalLease.effectiveCli, 'codex');
+    assert.equal(applied.activeLocalLease.preferredApiProvider, 'kimi');
     const pub = pool.getPublicState();
     assert.equal(pub.activeLocalLease.accountEmail, 'remote.lease@gmail.com');
     assert.equal(pub.workerPolicy.cliModelMode, 'token_saver');
