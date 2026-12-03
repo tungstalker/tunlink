@@ -671,20 +671,73 @@ html, body {
 }
 .jump-latest-btn {
   position: absolute;
-  bottom: 12px;
-  right: 16px;
+  bottom: 14px;
+  right: 18px;
   z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   border: 1px solid rgba(59, 130, 246, 0.65);
-  background: rgba(15, 23, 42, 0.94);
+  background: rgba(15, 23, 42, 0.95);
   color: #e0f2fe;
-  padding: 7px 13px;
+  padding: 8px 14px;
   border-radius: 999px;
-  font-size: 0.79rem;
+  font-size: 0.8rem;
   font-weight: 700;
   cursor: pointer;
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
+  transition: transform 0.15s ease, background 0.18s ease, border-color 0.18s ease;
 }
-.jump-latest-btn.has-new { background: #2563eb; color: #fff; border-color: #93c5fd; }
+.jump-latest-btn:hover {
+  transform: translateY(-2px);
+  background: rgba(30, 41, 59, 0.98);
+  border-color: rgba(96, 165, 250, 0.9);
+}
+.jump-latest-btn.has-new {
+  background: rgba(6, 78, 59, 0.95);
+  color: #ecfdf5;
+  border-color: rgba(52, 211, 153, 0.85);
+  box-shadow: 0 8px 26px rgba(16, 185, 129, 0.35);
+}
+.jump-unread-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.8);
+  animation: unread-green-pulse 1.6s infinite;
+  flex-shrink: 0;
+}
+
+/* Green Unread Dot on AI Messages (auto-fades once scrolled over / read) */
+.unread-ai-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.78);
+  animation: unread-green-pulse 1.6s infinite;
+  margin-right: 6px;
+  vertical-align: middle;
+  transition: opacity 0.35s ease, transform 0.35s ease;
+  flex-shrink: 0;
+}
+.unread-ai-dot.fade-out {
+  opacity: 0;
+  transform: scale(0.35);
+  animation: none;
+}
+@keyframes unread-green-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.75); }
+  70% { box-shadow: 0 0 0 7px rgba(34, 197, 94, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+}
+.msg.assistant.is-unread .bubble {
+  border-left: 3px solid #22c55e;
+  box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.18);
+  transition: border-color 0.35s ease, box-shadow 0.35s ease;
+}
 
 .msg {
   max-width: 92%;

@@ -82,10 +82,6 @@
           <span class="mi-ic">🔇</span>
           <span class="mi-txt">Tự đọc phản hồi AI: Đang tắt</span>
         </button>
-        <button type="button" id="btn-sort-order" class="menu-item">
-          <span class="mi-ic">⬇️</span>
-          <span class="mi-txt">Tin mới nhất ở dưới cùng</span>
-        </button>
       </div>
 
       <div class="menu-group">
@@ -293,7 +289,10 @@
 
       <div class="stream-wrap">
         <main id="chat-stream" class="chat-stream"></main>
-        <button type="button" id="btn-jump-latest" class="jump-latest-btn hidden">⬇️ Xem cập nhật mới nhất</button>
+        <button type="button" id="btn-jump-latest" class="jump-latest-btn hidden" title="Kéo xuống dưới cùng để đọc tin nhắn mới nhất">
+          <span class="jump-unread-dot hidden" id="jump-unread-dot"></span>
+          <span id="jump-latest-label">⬇️ Tin mới nhất</span>
+        </button>
       </div>
 
       <footer class="composer-wrap">

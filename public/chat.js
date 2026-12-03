@@ -12,10 +12,51 @@ let activeDailyTab = 'tasks';
 let activeConversationId = '';
 let expandedWorkspaceKeys = new Set(['']);
 
-// Scroll & Display Order State
+// Scroll & Messenger-Style Unread AI Tracking State
 let initialScrollDone = false;
 let pinnedToLatest = true;
-let newestFirst = localStorage.getItem('tunlink_chat_newest_first') === '1';
+const READ_AI_STORAGE_KEY = 'tunlink_chat_read_ai_v1';
+let readAiVersions = {};
+let readAiInitialized = false;
+let unreadObserver = null;
+const pendingReadTimers = new Map();
+
+function loadReadAiVersions() {
+  try {
+    const raw = localStorage.getItem(READ_AI_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        readAiVersions = parsed;
+        readAiInitialized = true;
+        return;
+      }
+    }
+  } catch {}
+  readAiVersions = {};
+  readAiInitialized = false;
+}
+
+function saveReadAiVersions() {
+  try {
+    const entries = Object.entries(readAiVersions);
+    if (entries.length > 500) {
+      readAiVersions = Object.fromEntries(entries.slice(-500));
+    }
+    localStorage.setItem(READ_AI_STORAGE_KEY, JSON.stringify(readAiVersions));
+  } catch {}
+}
+
+function getAiMessageVersionKey(m) {
+  return `${m.updatedAt || m.createdAt || ''}:${String(m.text || '').length}:${m.meta?.status || ''}`;
+}
+
+function isAiMessageUnread(m) {
+  if (!m || m.role === 'user') return false;
+  return readAiVersions[m.id] !== getAiMessageVersionKey(m);
+}
+
+loadReadAiVersions();
 
 // Voice STT + TTS State
 const SpeechRecCtor = window.SpeechRecognition || window.webkitSpeechRecognition || null;
@@ -316,50 +357,141 @@ function updateVoiceUi() {
   });
 }
 
-function updateSortButtonUi() {
-  const btn = document.getElementById('btn-sort-order');
-  if (!btn) return;
-  btn.classList.toggle('active-item', newestFirst);
-  setMenuItemLabel(
-    btn,
-    newestFirst ? '⬆️' : '⬇️',
-    newestFirst ? 'Tin mới nhất ở trên cùng' : 'Tin mới nhất ở dưới cùng'
-  );
+function updateJumpLatestButton() {
+  const stream = document.getElementById('chat-stream');
+  const jumpBtn = document.getElementById('btn-jump-latest');
+  const dotEl = document.getElementById('jump-unread-dot');
+  const lblEl = document.getElementById('jump-latest-label');
+  if (!stream || !jumpBtn) return;
+
+  const distFromBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight;
+  const atBottom = distFromBottom < 80;
+  pinnedToLatest = atBottom;
+
+  const messages = chatState?.messages || [];
+  const unreadCount = messages.filter((m) => isAiMessageUnread(m)).length;
+
+  const shouldShow = !atBottom || unreadCount > 0;
+  jumpBtn.classList.toggle('hidden', !shouldShow);
+  jumpBtn.classList.toggle('has-new', unreadCount > 0);
+  if (dotEl) dotEl.classList.toggle('hidden', unreadCount === 0);
+  if (lblEl) {
+    lblEl.textContent = unreadCount > 0
+      ? `⬇️ ${unreadCount} tin AI chưa đọc`
+      : '⬇️ Tin mới nhất';
+  }
+}
+
+function markAiMessageRead(msgId, versionKey, el = null) {
+  if (!msgId || !versionKey) return;
+  if (readAiVersions[msgId] === versionKey) return;
+
+  readAiVersions[msgId] = versionKey;
+  readAiInitialized = true;
+  saveReadAiVersions();
+
+  const card = el || document.querySelector(`.msg.assistant[data-msg-id="${CSS.escape(msgId)}"]`);
+  if (card) {
+    const dot = card.querySelector('.unread-ai-dot');
+    if (dot) {
+      dot.classList.add('fade-out');
+      setTimeout(() => dot.remove(), 360);
+    }
+    card.classList.remove('is-unread');
+  }
+  updateJumpLatestButton();
+}
+
+function scheduleMarkVisibleAiRead(card, delayMs = 650) {
+  if (!card || !card.classList.contains('is-unread')) return;
+  if (document.visibilityState !== 'visible') return;
+  const msgId = card.dataset.msgId;
+  const versionKey = card.dataset.verKey;
+  if (!msgId || !versionKey) return;
+  if (pendingReadTimers.has(msgId)) return;
+
+  const timer = setTimeout(() => {
+    pendingReadTimers.delete(msgId);
+    if (document.visibilityState !== 'visible') return;
+    markAiMessageRead(msgId, versionKey, card);
+  }, delayMs);
+  pendingReadTimers.set(msgId, timer);
+}
+
+function checkScrolledPastUnreadMessages() {
+  const stream = document.getElementById('chat-stream');
+  if (!stream || document.visibilityState !== 'visible') return;
+  const streamRect = stream.getBoundingClientRect();
+  stream.querySelectorAll('.msg.assistant.is-unread[data-msg-id]').forEach((card) => {
+    const rect = card.getBoundingClientRect();
+    // Visible inside chat viewport OR already scrolled past above the bottom edge
+    const isVisible = rect.top < streamRect.bottom - 16 && rect.bottom > streamRect.top + 16;
+    const scrolledPast = rect.bottom <= streamRect.bottom;
+    if (isVisible || scrolledPast) {
+      scheduleMarkVisibleAiRead(card, scrolledPast && !isVisible ? 150 : 650);
+    }
+  });
+}
+
+function observeUnreadAiMessages() {
+  const stream = document.getElementById('chat-stream');
+  if (!stream) return;
+
+  if (unreadObserver) {
+    try { unreadObserver.disconnect(); } catch {}
+    unreadObserver = null;
+  }
+
+  const unreadEls = stream.querySelectorAll('.msg.assistant.is-unread[data-msg-id]');
+  if (unreadEls.length === 0) return;
+
+  if (typeof IntersectionObserver === 'function') {
+    unreadObserver = new IntersectionObserver((entries) => {
+      if (document.visibilityState !== 'visible') return;
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          scheduleMarkVisibleAiRead(entry.target, 650);
+        }
+      }
+    }, { root: stream, threshold: 0.25 });
+
+    unreadEls.forEach((el) => unreadObserver.observe(el));
+  }
+  checkScrolledPastUnreadMessages();
 }
 
 function scrollToLatest(smooth = false) {
   const stream = document.getElementById('chat-stream');
-  const jumpBtn = document.getElementById('btn-jump-latest');
   if (!stream) return;
   pinnedToLatest = true;
-  if (jumpBtn) {
-    jumpBtn.classList.add('hidden');
-    jumpBtn.classList.remove('has-new');
-    jumpBtn.textContent = newestFirst ? '⬆️ Lên cập nhật mới nhất' : '⬇️ Xem cập nhật mới nhất';
-  }
   requestAnimationFrame(() => {
-    const targetTop = newestFirst ? 0 : stream.scrollHeight;
+    const targetTop = stream.scrollHeight;
     if (smooth && typeof stream.scrollTo === 'function') {
       stream.scrollTo({ top: targetTop, behavior: 'smooth' });
     } else {
       stream.scrollTop = targetTop;
     }
+    setTimeout(() => {
+      updateJumpLatestButton();
+      checkScrolledPastUnreadMessages();
+    }, smooth ? 320 : 60);
   });
 }
 
 function initScrollWatcher() {
   const stream = document.getElementById('chat-stream');
-  const jumpBtn = document.getElementById('btn-jump-latest');
   if (!stream) return;
   stream.addEventListener('scroll', () => {
-    const atLatest = newestFirst
-      ? stream.scrollTop < 90
-      : (stream.scrollHeight - stream.scrollTop - stream.clientHeight < 90);
-    pinnedToLatest = atLatest;
-    if (jumpBtn) {
-      jumpBtn.classList.toggle('hidden', atLatest);
-      if (atLatest) jumpBtn.classList.remove('has-new');
+    updateJumpLatestButton();
+    checkScrolledPastUnreadMessages();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      checkScrolledPastUnreadMessages();
     }
+  });
+  window.addEventListener('focus', () => {
+    checkScrolledPastUnreadMessages();
   });
 }
 
@@ -371,7 +503,6 @@ async function init() {
   if (rateSel) rateSel.value = String(voiceRate);
   if (autoSel) autoSel.value = voiceAutoSend ? '1' : '0';
   updateVoiceUi();
-  updateSortButtonUi();
   initScrollWatcher();
 
   if (hasTts && typeof window.speechSynthesis.onvoiceschanged !== 'undefined') {
@@ -630,17 +761,6 @@ document.getElementById('btn-jump-latest')?.addEventListener('click', () => {
   scrollToLatest(true);
 });
 
-document.getElementById('btn-sort-order')?.addEventListener('click', () => {
-  newestFirst = !newestFirst;
-  localStorage.setItem('tunlink_chat_newest_first', newestFirst ? '1' : '0');
-  updateSortButtonUi();
-  lastMsgFingerprint = '';
-  if (chatState) renderMessages(chatState.messages || [], chatState.jobs || []);
-  scrollToLatest(false);
-  closeMobileMenu();
-  showToast(newestFirst ? '⬆️ Đã chuyển: Tin mới nhất hiển thị ở trên cùng' : '⬇️ Đã chuyển: Tin mới nhất hiển thị ở dưới cùng');
-});
-
 function renderChatMatrix(mat) {
   if (!mat) return;
   const drawer = document.getElementById('chat-matrix-drawer');
@@ -760,7 +880,6 @@ function renderRosterControls(roster, leadAi) {
 function renderMessages(messages, jobs) {
   const jobMap = new Map(jobs.map((j) => [j.id, j]));
   const fp = JSON.stringify({
-    order: newestFirst,
     m: messages.map((x) => [x.id, x.text, x.updatedAt || x.createdAt, x.meta?.status]),
     j: jobs.slice(0, 12).map((j) => [
       j.id, j.status, j.finishedAt, j.planSummary, j.error,
@@ -768,12 +887,20 @@ function renderMessages(messages, jobs) {
     ])
   });
   if (fp === lastMsgFingerprint) return;
-  const hadPrevious = Boolean(lastMsgFingerprint);
   lastMsgFingerprint = fp;
 
   const stream = document.getElementById('chat-stream');
-  const jumpBtn = document.getElementById('btn-jump-latest');
   const shouldStick = !initialScrollDone || pinnedToLatest;
+
+  // On very first visit ever, mark old history (except the latest AI reply) as read so old chat isn't full of green dots
+  if (!readAiInitialized && messages.length > 0) {
+    const aiMsgs = messages.filter((m) => m.role !== 'user');
+    for (let i = 0; i < Math.max(0, aiMsgs.length - 1); i++) {
+      readAiVersions[aiMsgs[i].id] = getAiMessageVersionKey(aiMsgs[i]);
+    }
+    readAiInitialized = true;
+    saveReadAiVersions();
+  }
 
   if (messages.length === 0) {
     const activeProj = getActiveWorkspaceProject();
@@ -787,13 +914,14 @@ function renderMessages(messages, jobs) {
         <div class="bubble">${introHtml}</div>
       </div>`;
     initialScrollDone = true;
+    updateJumpLatestButton();
     return;
   }
 
-  const ordered = newestFirst ? [...messages].reverse() : messages;
+  // Always chronological Messenger-style: oldest on top -> newest at the bottom!
   const latestMsgId = messages[messages.length - 1]?.id;
 
-  stream.innerHTML = ordered.map((m) => {
+  stream.innerHTML = messages.map((m) => {
     const job = m.jobId ? jobMap.get(m.jobId) : null;
     let jobHtml = '';
     if (job && job.subtasks && job.subtasks.length > 0) {
@@ -828,15 +956,21 @@ function renderMessages(messages, jobs) {
 
     const displayTime = formatTime(m.updatedAt || m.createdAt);
     const isLatest = m.id === latestMsgId;
-    const latestTag = isLatest ? ' • 🆕 Cập nhật mới nhất' : '';
-    const speakBtn = m.role !== 'user' && hasTts
+    const latestTag = isLatest ? ' • 🆕 Mới nhất' : '';
+    const isAssistant = m.role !== 'user';
+    const unread = isAssistant && isAiMessageUnread(m);
+    const verKey = isAssistant ? getAiMessageVersionKey(m) : '';
+    const unreadDotHtml = unread
+      ? '<span class="unread-ai-dot" title="Tin nhắn mới từ AI chưa đọc — lướt qua đọc sẽ tự ẩn"></span>'
+      : '';
+    const speakBtn = isAssistant && hasTts
       ? `<button type="button" class="msg-speak-btn ${isSpeaking && speakingMsgId === m.id ? 'speaking' : ''}" data-msg-id="${esc(m.id)}" onclick="toggleSpeakMsg('${esc(m.id)}')">${isSpeaking && speakingMsgId === m.id ? '⏹️ Dừng đọc' : '🔊 Nghe đọc'}</button>`
       : '';
 
     return `
-      <div class="msg ${m.role === 'user' ? 'user' : 'assistant'}" data-msg-id="${esc(m.id)}">
+      <div class="msg ${m.role === 'user' ? 'user' : 'assistant'}${unread ? ' is-unread' : ''}" data-msg-id="${esc(m.id)}" data-ver-key="${esc(verKey)}">
         <div class="msg-meta-row">
-          <span class="msg-meta">${esc(m.sender)} • ${esc(displayTime)}${latestTag}</span>
+          <span class="msg-meta">${unreadDotHtml}${esc(m.sender)} • ${esc(displayTime)}${latestTag}</span>
           ${speakBtn}
         </div>
         <div class="bubble">${esc(m.text)}</div>
@@ -847,11 +981,9 @@ function renderMessages(messages, jobs) {
   if (shouldStick) {
     scrollToLatest(false);
     initialScrollDone = true;
-  } else if (hadPrevious && jumpBtn) {
-    jumpBtn.classList.remove('hidden');
-    jumpBtn.classList.add('has-new');
-    jumpBtn.textContent = newestFirst ? '⬆️ Có cập nhật mới!' : '⬇️ Có cập nhật mới!';
   }
+  updateJumpLatestButton();
+  observeUnreadAiMessages();
 }
 
 window.toggleSpeakMsg = function (msgId) {
