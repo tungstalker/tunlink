@@ -1206,7 +1206,48 @@ const DEFAULT_QUICK_PROMPTS = [
   }
 ];
 
-function getDefaultDockConfig() {
+const CHAT_DOCK_WS_STORAGE_KEY = 'tunlink_chat_right_dock_by_ws_v2';
+const CHAT_QP_WS_PREFIX = 'tunlink_chat_qp_ws_v2:';
+const CHAT_SCRATCH_WS_PREFIX = 'tunlink_chat_scratch_ws_v2:';
+const CHAT_CONV_BY_WS_KEY = 'tunlink_chat_conv_by_ws_v1';
+
+function getActiveWorkspaceKey() {
+  const ap = getActiveWorkspaceProject();
+  return ap ? `${ap.hostNodeId}:${ap.projectId}` : '';
+}
+
+function getSavedConvMap() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(CHAT_CONV_BY_WS_KEY) || '{}');
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveActiveConversationForWorkspace(wsKey, convId) {
+  try {
+    const map = getSavedConvMap();
+    if (convId) map[wsKey || '__global__'] = convId;
+    else delete map[wsKey || '__global__'];
+    localStorage.setItem(CHAT_CONV_BY_WS_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+function getSavedConversationForWorkspace(wsKey) {
+  const map = getSavedConvMap();
+  return map[wsKey || '__global__'] || '';
+}
+
+function getDefaultDockConfig(isProject = false) {
+  if (isProject) {
+    return {
+      activeIds: ['mod-daily-task', 'mod-live-workers', 'mod-quick-prompts', 'mod-scratchpad'],
+      foldedIds: [],
+      collapsed: false,
+      width: 390
+    };
+  }
   return {
     activeIds: CHAT_MODULE_CATALOG.filter((m) => m.defaultOn).map((m) => m.id),
     foldedIds: [],
@@ -1215,28 +1256,75 @@ function getDefaultDockConfig() {
   };
 }
 
-function loadDockConfig() {
+function loadAllDockConfigs() {
   try {
-    const raw = JSON.parse(localStorage.getItem(CHAT_DOCK_STORAGE_KEY) || 'null');
-    if (!raw || !Array.isArray(raw.activeIds)) return getDefaultDockConfig();
-    const validIds = new Set(CHAT_MODULE_CATALOG.map((m) => m.id));
-    return {
-      activeIds: [...new Set(raw.activeIds.filter((id) => validIds.has(id)))],
-      foldedIds: Array.isArray(raw.foldedIds) ? raw.foldedIds.filter((id) => validIds.has(id)) : [],
-      collapsed: Boolean(raw.collapsed),
-      width: Math.max(290, Math.min(620, Number(raw.width) || 390))
-    };
+    const raw = JSON.parse(localStorage.getItem(CHAT_DOCK_WS_STORAGE_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
   } catch {
-    return getDefaultDockConfig();
+    return {};
   }
 }
 
-let dockConfig = loadDockConfig();
+function loadDockConfig(wsKey = '') {
+  const validIds = new Set(CHAT_MODULE_CATALOG.map((m) => m.id));
+  const map = loadAllDockConfigs();
+  const key = wsKey || '__global__';
+  const raw = map[key];
+  if (!raw || !Array.isArray(raw.activeIds)) {
+    return getDefaultDockConfig(Boolean(wsKey));
+  }
+  return {
+    activeIds: [...new Set(raw.activeIds.filter((id) => validIds.has(id)))],
+    foldedIds: Array.isArray(raw.foldedIds) ? raw.foldedIds.filter((id) => validIds.has(id)) : [],
+    collapsed: Boolean(raw.collapsed),
+    width: Math.max(290, Math.min(620, Number(raw.width) || 390))
+  };
+}
+
+let currentDockWorkspaceKey = '__init__';
+let dockConfig = loadDockConfig('');
 
 function saveDockConfig() {
   try {
-    localStorage.setItem(CHAT_DOCK_STORAGE_KEY, JSON.stringify(dockConfig));
+    const wsKey = currentDockWorkspaceKey === '__init__' ? '' : currentDockWorkspaceKey;
+    const map = loadAllDockConfigs();
+    map[wsKey || '__global__'] = dockConfig;
+    localStorage.setItem(CHAT_DOCK_WS_STORAGE_KEY, JSON.stringify(map));
   } catch {}
+}
+
+function syncRightDockToWorkspace() {
+  const activeProj = getActiveWorkspaceProject();
+  const wsKey = activeProj ? `${activeProj.hostNodeId}:${activeProj.projectId}` : '';
+
+  const subEl = document.getElementById('dock-scope-subtitle');
+  if (subEl) {
+    subEl.classList.toggle('is-project', Boolean(activeProj));
+    subEl.textContent = activeProj
+      ? `📁 Riêng dự án: ${activeProj.projectName}`
+      : '🖥️ Chế độ theo Máy (Ngoài dự án)';
+    subEl.title = activeProj
+      ? `Cột Module phải đang tải riêng theo dự án ${activeProj.projectName} (${activeProj.hostNodeName})`
+      : 'Cột Module phải đang ở chế độ ngoài dự án (theo máy)';
+  }
+
+  if (wsKey !== currentDockWorkspaceKey) {
+    currentDockWorkspaceKey = wsKey;
+    dockConfig = loadDockConfig(wsKey);
+    applyDockLayout();
+
+    // Reload per-project Scratchpad & Quick Prompts cleanly!
+    const scratchEl = document.getElementById('dock-scratchpad-input');
+    if (scratchEl) {
+      scratchEl.value = localStorage.getItem(`${CHAT_SCRATCH_WS_PREFIX}${wsKey || '__global__'}`) || '';
+      scratchEl.placeholder = activeProj
+        ? `Ghi chú riêng cho dự án "${activeProj.projectName}" (tự động lưu riêng theo dự án)...`
+        : 'Viết ghi chú workflow theo máy hoặc prompt nháp tại đây (tự động lưu)...';
+    }
+    renderQuickPromptsModule();
+    lastDailyFingerprint = '';
+    lastDockAuxFingerprint = '';
+  }
 }
 
 function applyDockLayout() {
@@ -1523,12 +1611,16 @@ function initDockInteractions() {
     saveDockConfig();
   });
 
-  // Scratchpad auto-save & quick actions
+  // Scratchpad auto-save & quick actions (isolated per Project / Workspace!)
   const scratchEl = document.getElementById('dock-scratchpad-input');
   if (scratchEl) {
-    scratchEl.value = localStorage.getItem(CHAT_SCRATCH_STORAGE_KEY) || '';
+    const initKey = getActiveWorkspaceKey() || '__global__';
+    scratchEl.value = localStorage.getItem(`${CHAT_SCRATCH_WS_PREFIX}${initKey}`) || '';
     scratchEl.addEventListener('input', () => {
-      try { localStorage.setItem(CHAT_SCRATCH_STORAGE_KEY, scratchEl.value); } catch {}
+      try {
+        const wsKey = getActiveWorkspaceKey() || '__global__';
+        localStorage.setItem(`${CHAT_SCRATCH_WS_PREFIX}${wsKey}`, scratchEl.value);
+      } catch {}
     });
   }
   document.getElementById('btn-scratch-to-chat')?.addEventListener('click', () => {
@@ -1544,7 +1636,8 @@ function initDockInteractions() {
   document.getElementById('btn-scratch-clear')?.addEventListener('click', () => {
     if (!scratchEl) return;
     scratchEl.value = '';
-    localStorage.setItem(CHAT_SCRATCH_STORAGE_KEY, '');
+    const wsKey = getActiveWorkspaceKey() || '__global__';
+    localStorage.setItem(`${CHAT_SCRATCH_WS_PREFIX}${wsKey}`, '');
   });
 
   // Quick prompts custom list
@@ -1573,8 +1666,9 @@ function initDockInteractions() {
     const channel = document.getElementById('dock-bus-channel')?.value || 'worker';
     const from = document.getElementById('dock-bus-from')?.value.trim() || 'chat-user';
     const msgInput = document.getElementById('dock-bus-msg');
-    const content = msgInput?.value.trim() || '';
-    if (!content) return;
+    const activeProj = getActiveWorkspaceProject();
+    const content = activeProj ? `[${activeProj.projectName}] ${rawContent}` : rawContent;
+    if (!rawContent) return;
     try {
       const res = await fetch('/api/chat/bus', {
         method: 'POST',
@@ -1595,16 +1689,37 @@ function initDockInteractions() {
   });
 }
 
-function loadQuickPrompts() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(CHAT_QP_STORAGE_KEY) || 'null');
-    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-  } catch {}
+function getDefaultPromptsForWorkspace(activeProj) {
+  if (activeProj) {
+    return [
+      {
+        id: 'qp-proj-overview',
+        title: `📂 Quét cấu trúc dự án ${activeProj.projectName}`,
+        text: `Đọc cấu trúc thư mục dự án "${activeProj.projectName}" (${activeProj.projectPath}), tóm tắt kiến trúc hiện tại và các đầu việc cần ưu tiên.`
+      },
+      {
+        id: 'qp-proj-review',
+        title: '🔍 Soát bug & kiểm thử dự án',
+        text: `Kiểm tra lỗi cú pháp, bug tiềm ẩn và chạy kiểm thử cho riêng dự án "${activeProj.projectName}", sau đó báo cáo ngắn gọn.`
+      }
+    ];
+  }
   return [...DEFAULT_QUICK_PROMPTS];
 }
 
+function loadQuickPrompts() {
+  const activeProj = getActiveWorkspaceProject();
+  const wsKey = activeProj ? `${activeProj.hostNodeId}:${activeProj.projectId}` : '__global__';
+  try {
+    const parsed = JSON.parse(localStorage.getItem(`${CHAT_QP_WS_PREFIX}${wsKey}`) || 'null');
+    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+  } catch {}
+  return getDefaultPromptsForWorkspace(activeProj);
+}
+
 function saveQuickPrompts(list) {
-  try { localStorage.setItem(CHAT_QP_STORAGE_KEY, JSON.stringify(list)); } catch {}
+  const wsKey = getActiveWorkspaceKey() || '__global__';
+  try { localStorage.setItem(`${CHAT_QP_WS_PREFIX}${wsKey}`, JSON.stringify(list)); } catch {}
 }
 
 function renderQuickPromptsModule() {
@@ -1652,7 +1767,7 @@ const CONDITION_LABELS = {
   schedule_interval: '⏱️ Định kỳ'
 };
 
-let activeDailyFilter = 'all'; // all | current_project | machines
+let activeDailyFilter = 'scoped'; // scoped (strictly current project or machine mode) | all
 
 function getActiveWorkspaceProject() {
   const sel = document.getElementById('sel-project');
@@ -1740,24 +1855,32 @@ function renderDailyTasksModule(dt) {
       : `⚡ Đang bận (${st.idleNodeCount}/${st.onlineNodeCount} rảnh) • ${st.nowTime || ''}`;
   }
 
+  const scopedBtn = document.getElementById('btn-dt-filter-scoped');
+  if (scopedBtn) {
+    scopedBtn.textContent = activeProj ? `📁 Chỉ ${activeProj.projectName}` : '🖥️ Chỉ theo Máy';
+  }
+
   const allTasks = dt.tasks || [];
   const tasks = allTasks.filter((t) => {
-    if (activeDailyFilter === 'current_project') {
-      if (!activeProj) return Boolean(t.projectId);
-      return t.projectId === activeProj.projectId && (!t.hostNodeId || t.hostNodeId === activeProj.hostNodeId);
-    }
-    if (activeDailyFilter === 'machines') {
+    if (activeDailyFilter === 'scoped') {
+      if (activeProj) {
+        return t.projectId === activeProj.projectId && (!t.hostNodeId || t.hostNodeId === activeProj.hostNodeId);
+      }
       return !t.projectId;
     }
     return true;
   });
+  const scopedTaskIds = new Set(tasks.map((t) => t.id));
   const events = dt.events || [];
-  const runs = dt.runs || [];
+  const allRuns = dt.runs || [];
+  const runs = activeDailyFilter === 'scoped'
+    ? allRuns.filter((r) => scopedTaskIds.has(r.taskId) || (activeProj ? r.projectName === activeProj.projectName : !r.projectName))
+    : allRuns;
 
   const cT = document.getElementById('dt-count-tasks');
   const cE = document.getElementById('dt-count-events');
   const cR = document.getElementById('dt-count-runs');
-  if (cT) cT.textContent = String(allTasks.length);
+  if (cT) cT.textContent = String(tasks.length);
   if (cE) cE.textContent = String(events.length);
   if (cR) cR.textContent = String(runs.length);
 
@@ -1765,9 +1888,11 @@ function renderDailyTasksModule(dt) {
   const listEl = document.getElementById('dt-task-list');
   if (listEl) {
     if (tasks.length === 0) {
-      const emptyHint = activeDailyFilter === 'current_project'
-        ? (activeProj ? `Chưa có Daily Task nào gán riêng cho dự án "${esc(activeProj.projectName)}".` : 'Hãy chọn 1 dự án ở cột trái để lọc theo dự án đang mở.')
-        : (activeDailyFilter === 'machines' ? 'Chưa có Daily Task nào ở chế độ theo máy.' : 'Chưa có Daily Task nào. Bấm <strong>➕ Thêm Daily Task</strong> để tạo!');
+      const emptyHint = activeDailyFilter === 'scoped'
+        ? (activeProj
+          ? `Chưa có Daily Task nào cho riêng dự án <strong>${esc(activeProj.projectName)}</strong>. Bấm <strong>➕ Thêm Daily Task</strong> để tạo riêng cho dự án này!`
+          : 'Chưa có Daily Task nào ở chế độ theo Máy. Bấm <strong>➕ Thêm Daily Task</strong> để tạo!')
+        : 'Chưa có Daily Task nào. Bấm <strong>➕ Thêm Daily Task</strong> để tạo!';
       listEl.innerHTML = `<div class="dock-empty">${emptyHint}</div>`;
     } else {
       const roster = chatState?.roster || [];
@@ -2331,8 +2456,21 @@ function renderDockAuxModules(state) {
   const issues = state.openIssues || [];
   const wlog = state.worklog || [];
 
+  const activeProj = getActiveWorkspaceProject();
+  const scopedRoster = activeProj
+    ? roster.filter((r) => r.nodeId === activeProj.hostNodeId)
+    : roster;
+  const projMatchText = (txt) => {
+    if (!activeProj) return true;
+    const hay = String(txt || '').toLowerCase();
+    return hay.includes(activeProj.projectName.toLowerCase())
+      || hay.includes(activeProj.projectId.toLowerCase())
+      || (activeProj.hostNodeName && hay.includes(activeProj.hostNodeName.toLowerCase()));
+  };
+
   const fp = JSON.stringify({
-    r: roster.map((x) => [x.nodeId, x.activeModel, x.ollamaAvailable, x.clis?.length || 0]),
+    ap: activeProj ? `${activeProj.hostNodeId}:${activeProj.projectId}` : '',
+    r: scopedRoster.map((x) => [x.nodeId, x.activeModel, x.ollamaAvailable, x.clis?.length || 0]),
     m: [(mat.activeCount || 0), (mat.nodes || []).map((n) => [n.nodeId, n.state, n.actionLabel]), (mat.flows || []).slice(0, 6).map((f) => [f.id, f.status])],
     b: bus.slice(0, 10).map((x) => x.id),
     i: issues.slice(0, 6).map((x) => [x.id, x.count]),
@@ -2341,29 +2479,30 @@ function renderDockAuxModules(state) {
   if (fp === lastDockAuxFingerprint) return;
   lastDockAuxFingerprint = fp;
 
-  // 1. Live Workers Module
+  // 1. Live Workers Module (strictly scoped to Project Host Machine when a Project is open!)
   const workerPill = document.getElementById('dock-workers-pill');
   const workersList = document.getElementById('dock-workers-list');
   const matNodeMap = new Map((mat.nodes || []).map((n) => [n.nodeId, n]));
   if (workerPill) {
-    const idleCnt = roster.filter((r) => matNodeMap.get(r.nodeId)?.state !== 'running').length;
-    workerPill.textContent = `${idleCnt}/${roster.length} rảnh`;
+    const idleCnt = scopedRoster.filter((r) => matNodeMap.get(r.nodeId)?.state !== 'running').length;
+    workerPill.textContent = activeProj ? `★ Máy dự án` : `${idleCnt}/${scopedRoster.length} rảnh`;
     workerPill.className = `pill ${idleCnt > 0 ? 'pill-done' : 'pill-run'}`;
   }
   if (workersList) {
-    if (roster.length === 0) {
-      workersList.innerHTML = `<div class="dock-empty">Chưa phát hiện máy AI trực tuyến.</div>`;
+    if (scopedRoster.length === 0) {
+      workersList.innerHTML = `<div class="dock-empty">${activeProj ? `Máy chứa dự án (${esc(activeProj.hostNodeName)}) hiện đang offline.` : 'Chưa phát hiện máy AI trực tuyến.'}</div>`;
     } else {
-      workersList.innerHTML = roster.map((r) => {
+      workersList.innerHTML = scopedRoster.map((r) => {
         const mn = matNodeMap.get(r.nodeId);
         const running = mn?.state === 'running';
         const icon = r.deviceType === 'mobile' || r.platform === 'android' ? '📱' : (r.platform === 'linux' ? '🐧' : '💻');
         return `
           <div class="dock-worker-card ${running ? 'running' : ''}">
             <div class="dock-worker-top">
-              <strong>${icon} ${esc(r.nodeName)}</strong>
+              <strong>${icon} ${esc(r.nodeName)}${activeProj ? ' ★' : ''}</strong>
               <span class="pill ${running ? 'pill-run' : 'pill-done'}">${running ? '⚡ Đang chạy' : '🟢 Đang rảnh'}</span>
             </div>
+            ${activeProj ? `<div class="hdr-sub" style="color:#6ee7b7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">📁 ${esc(activeProj.projectPath || activeProj.projectName)}</div>` : ''}
             <div class="dock-worker-sub">
               <span>🧠 ${esc(r.activeModel || (r.clis?.[0] ? `CLI: ${r.clis.join(', ')}` : 'Sẵn sàng'))}</span>
               <span>${r.vramGb ? `${r.vramGb}GB VRAM` : esc(r.gpu || '')}</span>
@@ -2379,31 +2518,36 @@ function renderDockAuxModules(state) {
     }
   }
 
-  // 2. Docked Live Matrix Module
+  // 2. Docked Live Matrix Module (scoped to project host when inside a project)
   const dockMatPill = document.getElementById('dock-matrix-pill');
   const dockMatFlows = document.getElementById('dock-matrix-flows');
+  const scopedFlows = activeProj
+    ? (mat.flows || []).filter((f) => f.fromNodeId === activeProj.hostNodeId || f.toNodeId === activeProj.hostNodeId).slice(0, 8)
+    : (mat.flows || []).slice(0, 8);
+  const runningScopedCount = scopedFlows.filter((f) => f.status === 'running').length;
   if (dockMatPill) {
-    dockMatPill.textContent = mat.activeCount > 0 ? `⚡ ${mat.activeCount} luồng` : '🟢 Sẵn sàng';
-    dockMatPill.className = `pill ${mat.activeCount > 0 ? 'pill-run' : 'pill-done'}`;
+    dockMatPill.textContent = runningScopedCount > 0 ? `⚡ ${runningScopedCount} luồng` : '🟢 Sẵn sàng';
+    dockMatPill.className = `pill ${runningScopedCount > 0 ? 'pill-run' : 'pill-done'}`;
   }
   if (dockMatFlows) {
-    const flows = (mat.flows || []).slice(0, 8);
-    dockMatFlows.innerHTML = flows.length === 0
-      ? `<div class="dock-empty">Hiện chưa có luồng xử lý nào.</div>`
-      : flows.map((f) => `
+    dockMatFlows.innerHTML = scopedFlows.length === 0
+      ? `<div class="dock-empty">${activeProj ? `Chưa có luồng xử lý nào trên máy dự án "${esc(activeProj.projectName)}".` : 'Hiện chưa có luồng xử lý nào.'}</div>`
+      : scopedFlows.map((f) => `
           <div class="cm-flow ${f.status === 'running' ? 'running' : ''}">
             <span>${esc(f.icon || '⚡')} <strong>${esc(f.fromNodeName)}</strong> → <strong>${esc(f.toNodeName)}</strong>: ${esc(f.actionLabel)}</span>
             <span>${f.status === 'running' ? '⏳' : (f.status === 'error' ? '❌' : '✅')}</span>
           </div>`).join('');
   }
 
-  // 3. AI Bus & Open Fix Issues Module
+  // 3. AI Bus & Open Fix Issues Module (scoped to project when open)
   const busPill = document.getElementById('dock-bus-pill');
   const busList = document.getElementById('dock-bus-list');
-  if (busPill) busPill.textContent = String(bus.length + issues.length);
+  const scopedIssues = activeProj ? issues.filter((iss) => projMatchText(`${iss.title} ${iss.detail} ${iss.fileHint}`)) : issues;
+  const scopedBus = activeProj ? bus.filter((m) => projMatchText(`${m.from} ${m.to} ${m.content}`)) : bus;
+  if (busPill) busPill.textContent = String(scopedBus.length + scopedIssues.length);
   if (busList) {
     const rows = [];
-    for (const iss of issues.slice(0, 5)) {
+    for (const iss of scopedIssues.slice(0, 5)) {
       rows.push(`
         <div class="dt-card" style="border-color:rgba(245,158,11,0.45);">
           <div class="dt-card-top">
@@ -2413,7 +2557,7 @@ function renderDockAuxModules(state) {
           <div class="hdr-sub">Nguồn: ${esc(iss.source)} • ${esc(formatTime(iss.lastSeenAt || iss.createdAt))}</div>
         </div>`);
     }
-    for (const m of bus.slice(0, 10)) {
+    for (const m of scopedBus.slice(0, 10)) {
       rows.push(`
         <div class="dt-card">
           <div class="dt-card-top">
@@ -2424,15 +2568,18 @@ function renderDockAuxModules(state) {
           <div class="hdr-sub">${esc(formatTime(m.createdAt))}</div>
         </div>`);
     }
-    busList.innerHTML = rows.length > 0 ? rows.join('') : `<div class="dock-empty">Chưa có tin AI Bus hay yêu cầu sửa nào.</div>`;
+    busList.innerHTML = rows.length > 0
+      ? rows.join('')
+      : `<div class="dock-empty">${activeProj ? `Chưa có tin AI Bus / lỗi riêng của dự án "${esc(activeProj.projectName)}".` : 'Chưa có tin AI Bus hay yêu cầu sửa nào.'}</div>`;
   }
 
-  // 4. AI Worklog Module
+  // 4. AI Worklog Module (scoped to project when open)
   const wlogEl = document.getElementById('dock-worklog-list');
+  const scopedWlog = activeProj ? wlog.filter((w) => projMatchText(`${w.title} ${w.summary} ${w.actor} ${w.nodeName}`)) : wlog;
   if (wlogEl) {
-    wlogEl.innerHTML = wlog.length === 0
-      ? `<div class="dock-empty">Chưa có nhật ký công việc nào.</div>`
-      : wlog.slice(0, 12).map((w) => `
+    wlogEl.innerHTML = scopedWlog.length === 0
+      ? `<div class="dock-empty">${activeProj ? `Chưa có nhật ký công việc riêng cho dự án "${esc(activeProj.projectName)}".` : 'Chưa có nhật ký công việc nào.'}</div>`
+      : scopedWlog.slice(0, 12).map((w) => `
           <div class="dt-card">
             <div class="dt-card-top">
               <span class="dt-card-title">${esc(w.title || w.actor || 'Công việc AI')}</span>
