@@ -4921,11 +4921,11 @@ function updateQchatVoiceBtns() {
   const ttsBtn = document.getElementById('btn-qchat-tts');
   if (micBtn) {
     micBtn.classList.toggle('btn-mic-listening', qchatListening);
-    micBtn.textContent = qchatListening ? '⏹️' : '🎙️';
+    micBtn.textContent = qchatListening ? '⏹️ Dừng' : '🎙️ Nói';
   }
   if (ttsBtn) {
-    ttsBtn.textContent = qchatAutoTts ? '🔊' : '🔇';
-    ttsBtn.title = qchatAutoTts ? 'Đang bật tự đọc phản hồi AI' : 'Bấm để bật AI tự đọc câu trả lời';
+    ttsBtn.textContent = qchatAutoTts ? '🔊 Tự đọc' : '🔇 Tắt đọc';
+    ttsBtn.title = qchatAutoTts ? 'Đang bật tự động đọc phản hồi AI' : 'Bấm để bật AI tự động đọc câu trả lời';
   }
 }
 
@@ -4948,7 +4948,7 @@ function renderQuickChat() {
     const loaded = Number(meshData.contextConfig.loadedContextLength) || 0;
     const autoOpt = ctxSel.querySelector('option[value="0"]');
     if (autoOpt) {
-      autoOpt.textContent = loaded ? `📏 Ctx: Auto (${Math.round(loaded / 1024)}K)` : '📏 Ctx: Auto (Ollama)';
+      autoOpt.textContent = loaded ? `📏 Ngữ cảnh: Tự động (${loaded.toLocaleString('en-US')} token)` : '📏 Ngữ cảnh: Tự động (Ollama)';
     }
   }
 

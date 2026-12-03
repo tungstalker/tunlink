@@ -1,0 +1,2794 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import https from 'node:https';
+import { Transform } from 'node:stream';
+import { DATA_DIR, ROOT_DIR, ensureDataDir } from './config.mjs';
+import { getLiveTelemetry } from './control.mjs';
+import {
+  getOllamaDetails,
+  showOllamaModel,
+  deleteOllamaModel,
+  startPullOllamaModel,
+  getPullProgress,
+  streamBenchmarkOllamaChat,
+  inspectLocalOllamaModelBlobs,
+  checkOllamaBlobExists,
+  pushStreamToOllamaBlob,
+  createOllamaModelFromBlobs
+} from './ai-models.mjs';
+import {
+  classifyTaskCategory,
+  pickBestModelForTask,
+  selectBestLocalModelAcrossMesh
+} from './autonomous-router.mjs';
+
+export const MODEL_LAB_STATE_PATH = path.join(DATA_DIR, 'model-lab.state.json');
+
+const MAX_BENCHMARK_HISTORY = 100;
+const MAX_ROTATION_HISTORY = 50;
+const MAX_MEMORY_JOBS = 30;
+const VALID_PROFILES = ['quick', 'standard', 'full'];
+const VALID_ROTATION_MODES = ['auto_smart', 'speed_first', 'quality_first', 'resource_saver', 'manual'];
+const TASK_CATEGORIES = ['fast_chat', 'coding', 'reasoning', 'vision'];
+
+export const CURATED_MODELS = [
+  // Small / Ultra-Fast (<= 4GB)
+  {
+    name: 'qwen2.5:1.5b',
+    category: 'small',
+    categories: ['small', 'fast_chat'],
+    parameterSize: '1.5B',
+    sizeGb: 1.0,
+    minVramGb: 2,
+    description: 'Siêu nhẹ, chạy mượt cả trên CPU/RAM yếu, phản hồi tức thì.',
+    tags: ['fast', 'tiny', 'vietnamese', 'cpu']
+  },
+  {
+    name: 'qwen2.5-coder:1.5b',
+    category: 'coding',
+    categories: ['small', 'coding'],
+    parameterSize: '1.5B',
+    sizeGb: 1.0,
+    minVramGb: 2,
+    description: 'Model code siêu gọn, phù hợp autocomplete & máy RAM thấp.',
+    tags: ['coding', 'tiny', 'fast']
+  },
+  {
+    name: 'llama3.2:3b',
+    category: 'fast_chat',
+    categories: ['small', 'fast_chat'],
+    parameterSize: '3B',
+    sizeGb: 2.0,
+    minVramGb: 4,
+    description: 'Llama 3.2 3B cân bằng tốc độ & chat đa dụng, hợp GPU 4GB.',
+    tags: ['fast', 'chat', 'meta', 'small']
+  },
+  {
+    name: 'qwen2.5:3b',
+    category: 'fast_chat',
+    categories: ['small', 'fast_chat'],
+    parameterSize: '3B',
+    sizeGb: 1.9,
+    minVramGb: 4,
+    description: 'Hỗ trợ tiếng Việt tốt, rất nhanh cho chat và tóm tắt.',
+    tags: ['vietnamese', 'fast', 'small']
+  },
+  {
+    name: 'qwen3:4b',
+    category: 'fast_chat',
+    categories: ['small', 'fast_chat', 'reasoning'],
+    parameterSize: '4B',
+    sizeGb: 2.6,
+    minVramGb: 4,
+    description: 'Qwen3 4B thế hệ mới, hỗ trợ suy luận gọn & tiếng Việt tự nhiên.',
+    tags: ['qwen3', 'vietnamese', 'fast', 'thinking']
+  },
+  {
+    name: 'gemma3:4b',
+    category: 'vision',
+    categories: ['small', 'fast_chat', 'vision'],
+    parameterSize: '4B',
+    sizeGb: 3.3,
+    minVramGb: 6,
+    description: 'Google Gemma 3 4B đa phương thức (hỗ trợ đọc ảnh + chat nhanh).',
+    tags: ['google', 'vision', 'multimodal', 'fast']
+  },
+  {
+    name: 'phi4-mini',
+    category: 'reasoning',
+    categories: ['small', 'fast_chat', 'reasoning'],
+    parameterSize: '3.8B',
+    sizeGb: 2.5,
+    minVramGb: 4,
+    description: 'Microsoft Phi-4 Mini mạnh về logic/toán gọn trên GPU 4-6GB.',
+    tags: ['microsoft', 'reasoning', 'small']
+  },
+  {
+    name: 'moondream',
+    category: 'vision',
+    categories: ['small', 'vision'],
+    parameterSize: '1.8B',
+    sizeGb: 1.7,
+    minVramGb: 3,
+    description: 'Model đọc ảnh cực nhẹ, chạy nhanh cho OCR & mô tả ảnh.',
+    tags: ['vision', 'ocr', 'tiny']
+  },
+  // Mid-range 7B–9B (6–8GB VRAM)
+  {
+    name: 'qwen2.5-coder:7b',
+    category: 'coding',
+    categories: ['coding'],
+    parameterSize: '7B',
+    sizeGb: 4.7,
+    minVramGb: 6,
+    description: 'Vua lập trình tầm trung 7B, viết JS/Python/Rust/SQL cực chuẩn.',
+    tags: ['coding', 'qwen', 'recommended', 'js', 'python']
+  },
+  {
+    name: 'qwen3:8b',
+    category: 'fast_chat',
+    categories: ['fast_chat', 'coding', 'reasoning'],
+    parameterSize: '8B',
+    sizeGb: 5.2,
+    minVramGb: 8,
+    description: 'Qwen3 8B toàn diện: tiếng Việt rất mượt, code tốt & suy luận chắc.',
+    tags: ['qwen3', 'vietnamese', 'all-rounder', 'recommended']
+  },
+  {
+    name: 'llama3.1:8b',
+    category: 'fast_chat',
+    categories: ['fast_chat'],
+    parameterSize: '8B',
+    sizeGb: 4.9,
+    minVramGb: 8,
+    description: 'Llama 3.1 8B ổn định, hỗ trợ tool calling & context rộng.',
+    tags: ['meta', 'chat', 'tools']
+  },
+  {
+    name: 'deepseek-r1:7b',
+    category: 'reasoning',
+    categories: ['reasoning', 'coding'],
+    parameterSize: '7B',
+    sizeGb: 4.7,
+    minVramGb: 6,
+    description: 'DeepSeek-R1 7B chuyên suy luận chuỗi tư duy (CoT) & toán logic.',
+    tags: ['deepseek', 'reasoning', 'math', 'thinking']
+  },
+  {
+    name: 'deepseek-r1:8b',
+    category: 'reasoning',
+    categories: ['reasoning'],
+    parameterSize: '8B',
+    sizeGb: 4.9,
+    minVramGb: 8,
+    description: 'DeepSeek-R1 distill Llama 8B, phân tích logic sắc bén.',
+    tags: ['deepseek', 'reasoning', 'thinking']
+  },
+  {
+    name: 'qwen2.5vl:7b',
+    category: 'vision',
+    categories: ['vision'],
+    parameterSize: '7B',
+    sizeGb: 6.0,
+    minVramGb: 8,
+    description: 'Qwen2.5-VL 7B đọc ảnh, bảng biểu, OCR tiếng Việt/Anh xuất sắc.',
+    tags: ['vision', 'ocr', 'qwen', 'recommended']
+  },
+  {
+    name: 'minicpm-v:8b',
+    category: 'vision',
+    categories: ['vision'],
+    parameterSize: '8B',
+    sizeGb: 5.5,
+    minVramGb: 8,
+    description: 'MiniCPM-V 8B nhận diện ảnh màn hình & tài liệu chất lượng cao.',
+    tags: ['vision', 'screenshot', 'ocr']
+  },
+  {
+    name: 'llava:7b',
+    category: 'vision',
+    categories: ['vision'],
+    parameterSize: '7B',
+    sizeGb: 4.7,
+    minVramGb: 6,
+    description: 'LLaVA 7B phổ biến, tương thích rộng cho phân tích hình ảnh.',
+    tags: ['vision', 'multimodal']
+  },
+  {
+    name: 'mistral:7b',
+    category: 'fast_chat',
+    categories: ['fast_chat'],
+    parameterSize: '7B',
+    sizeGb: 4.1,
+    minVramGb: 6,
+    description: 'Mistral 7B tốc độ cao, trả lời rõ ràng & bám sát chỉ dẫn.',
+    tags: ['mistral', 'fast', 'chat']
+  },
+  // High-capability 12B–16B (10–16GB VRAM)
+  {
+    name: 'gemma3:12b',
+    category: 'vision',
+    categories: ['vision', 'fast_chat', 'reasoning'],
+    parameterSize: '12B',
+    sizeGb: 8.1,
+    minVramGb: 12,
+    description: 'Gemma 3 12B cực mạnh đa phương thức (văn bản + hình ảnh), tối ưu GPU 12GB.',
+    tags: ['google', 'vision', '12gb-vram', 'recommended']
+  },
+  {
+    name: 'qwen2.5-coder:14b',
+    category: 'coding',
+    categories: ['coding', 'reasoning'],
+    parameterSize: '14B',
+    sizeGb: 9.0,
+    minVramGb: 12,
+    description: 'Model viết code 14B chất lượng cao, refactor & debug cực chuẩn.',
+    tags: ['coding', '12gb-vram', 'recommended']
+  },
+  {
+    name: 'qwen3:14b',
+    category: 'reasoning',
+    categories: ['reasoning', 'coding', 'fast_chat'],
+    parameterSize: '14B',
+    sizeGb: 9.3,
+    minVramGb: 12,
+    description: 'Qwen3 14B xuất sắc cho suy luận phức tạp, lập kế hoạch & tiếng Việt.',
+    tags: ['qwen3', 'reasoning', 'vietnamese', '12gb-vram', 'recommended']
+  },
+  {
+    name: 'deepseek-r1:14b',
+    category: 'reasoning',
+    categories: ['reasoning', 'coding'],
+    parameterSize: '14B',
+    sizeGb: 9.0,
+    minVramGb: 12,
+    description: 'DeepSeek-R1 14B phân tích kiến trúc, thuật toán và toán học mạnh.',
+    tags: ['deepseek', 'reasoning', '12gb-vram']
+  },
+  {
+    name: 'phi4:14b',
+    category: 'reasoning',
+    categories: ['reasoning', 'coding'],
+    parameterSize: '14B',
+    sizeGb: 9.1,
+    minVramGb: 12,
+    description: 'Microsoft Phi-4 14B vượt trội về STEM, toán & suy luận chặt chẽ.',
+    tags: ['microsoft', 'reasoning', 'math', '12gb-vram']
+  },
+  {
+    name: 'llama3.2-vision:11b',
+    category: 'vision',
+    categories: ['vision'],
+    parameterSize: '11B',
+    sizeGb: 7.9,
+    minVramGb: 12,
+    description: 'Llama 3.2 Vision 11B đọc biểu đồ, ảnh chụp và suy luận thị giác.',
+    tags: ['meta', 'vision', '12gb-vram']
+  },
+  // Heavy / Workstation 24B–32B (16–24GB+ VRAM)
+  {
+    name: 'devstral:24b',
+    category: 'coding',
+    categories: ['coding'],
+    parameterSize: '24B',
+    sizeGb: 14.3,
+    minVramGb: 16,
+    description: 'Mistral Devstral 24B chuyên tác vụ Software Engineering Agent.',
+    tags: ['coding', 'agent', 'mistral', 'workstation']
+  },
+  {
+    name: 'qwen2.5-coder:32b',
+    category: 'coding',
+    categories: ['coding', 'reasoning'],
+    parameterSize: '32B',
+    sizeGb: 19.8,
+    minVramGb: 24,
+    description: 'Đỉnh cao lập trình cục bộ 32B cho máy GPU 24GB VRAM hoặc RAM lớn.',
+    tags: ['coding', 'workstation', 'heavy']
+  },
+  {
+    name: 'qwen3:32b',
+    category: 'reasoning',
+    categories: ['reasoning', 'coding'],
+    parameterSize: '32B',
+    sizeGb: 20.2,
+    minVramGb: 24,
+    description: 'Qwen3 32B cấp độ flagship cục bộ cho kiến trúc & phân tích sâu.',
+    tags: ['qwen3', 'reasoning', 'workstation', 'heavy']
+  },
+  {
+    name: 'gemma3:27b',
+    category: 'reasoning',
+    categories: ['reasoning', 'vision'],
+    parameterSize: '27B',
+    sizeGb: 17.4,
+    minVramGb: 20,
+    description: 'Gemma 3 27B đa phương thức cao cấp cho GPU 24GB.',
+    tags: ['google', 'vision', 'workstation', 'heavy']
+  }
+];
+
+export const BENCHMARK_PROFILES = {
+  quick: {
+    id: 'quick',
+    label: 'Nhanh (~15–30s)',
+    prompts: ['fast_chat', 'coding', 'reasoning'],
+    numPredict: { fast_chat: 140, coding: 180, reasoning: 160 }
+  },
+  standard: {
+    id: 'standard',
+    label: 'Tiêu chuẩn (~30–60s)',
+    prompts: ['fast_chat', 'coding', 'reasoning'],
+    numPredict: { fast_chat: 220, coding: 260, reasoning: 240 }
+  },
+  full: {
+    id: 'full',
+    label: 'Toàn diện (~1–2 phút)',
+    prompts: ['fast_chat', 'coding', 'reasoning', 'json_extraction'],
+    numPredict: { fast_chat: 260, coding: 320, reasoning: 280, json_extraction: 260 }
+  }
+};
+
+// =========================================================
+// Deterministic Prompt Evaluators (Zero External Judge!)
+// =========================================================
+function stripThinkBlocks(text) {
+  return String(text || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .trim();
+}
+
+function tryExtractJsonObjects(text) {
+  const results = [];
+  const cleaned = String(text || '').trim();
+  if (!cleaned) return results;
+
+  // Try direct parse first
+  try {
+    const direct = JSON.parse(cleaned);
+    if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
+      results.push(direct);
+    }
+  } catch {}
+
+  // Try code-fenced JSON blocks
+  const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let m;
+  while ((m = fenceRe.exec(cleaned)) !== null) {
+    try {
+      const parsed = JSON.parse(m[1].trim());
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        results.push(parsed);
+      }
+    } catch {}
+  }
+
+  // Regex fallback for inline `{...}` objects
+  const braceRe = /\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/g;
+  while ((m = braceRe.exec(cleaned)) !== null) {
+    try {
+      const parsed = JSON.parse(m[0]);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        results.push(parsed);
+      }
+    } catch {}
+  }
+  return results;
+}
+
+function hasSevereRepetition(text) {
+  const s = String(text || '').trim();
+  if (s.length < 80) return false;
+  // Detect obvious 4x consecutive repeated 12+ char chunk
+  return /(.{12,60})\1{3,}/.test(s);
+}
+
+const BENCHMARK_CASES = {
+  fast_chat: {
+    id: 'fast_chat',
+    label: 'Chat tiếng Việt nhanh',
+    system: 'Bạn là trợ lý AI súc tích. Trả lời trực tiếp vào trọng tâm, không giải thích dài dòng.',
+    user: 'Hãy viết đúng 3 gạch đầu dòng ngắn gọn bằng tiếng Việt giải thích lợi ích của việc chạy AI cục bộ (Local AI) về bảo mật và tốc độ.',
+    evaluate(content, thinking) {
+      const answer = stripThinkBlocks(content);
+      if (!answer) {
+        return {
+          score: thinking ? 18 : 0,
+          notes: thinking ? 'Chỉ sinh thinking, chưa ra câu trả lời cuối' : 'Phản hồi rỗng'
+        };
+      }
+      let score = 0;
+      const notes = [];
+      const hasVi = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i.test(answer);
+      if (hasVi) {
+        score += 30;
+      } else {
+        notes.push('thiếu dấu tiếng Việt');
+      }
+
+      const bulletMatches = answer.match(/^\s*(?:[-*•+]|\d+[.)])\s+\S/gm) || [];
+      const nonEmptyLines = answer.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const count = Math.max(bulletMatches.length, nonEmptyLines.length >= 3 ? 3 : nonEmptyLines.length);
+      if (bulletMatches.length >= 3) {
+        score += 35;
+      } else if (count >= 3) {
+        score += 28;
+      } else if (count === 2) {
+        score += 18;
+        notes.push('chỉ có 2 ý');
+      } else {
+        score += 8;
+        notes.push('chưa đủ 3 gạch đầu dòng');
+      }
+
+      if (/(bảo mật|riêng tư|cục bộ|offline|dữ liệu|nội bộ|không gửi|privacy)/i.test(answer)) {
+        score += 15;
+      } else {
+        notes.push('thiếu ý bảo mật');
+      }
+
+      if (/(tốc độ|nhanh|độ trễ|phản hồi|không phụ thuộc mạng|latency|speed)/i.test(answer)) {
+        score += 10;
+      } else {
+        notes.push('thiếu ý tốc độ');
+      }
+
+      const cleanLen = answer.length >= 50 && answer.length <= 1600 && !hasSevereRepetition(answer);
+      if (cleanLen) {
+        score += 10;
+      } else {
+        notes.push(hasSevereRepetition(answer) ? 'lặp chữ' : 'độ dài chưa hợp lý');
+      }
+
+      return {
+        score: Math.max(0, Math.min(100, score)),
+        notes: notes.length ? notes.join(', ') : 'Đạt chuẩn 3 ý tiếng Việt rõ ràng'
+      };
+    }
+  },
+  coding: {
+    id: 'coding',
+    label: 'Lập trình JavaScript',
+    system: 'Bạn là kỹ sư phần mềm. Trả lời bằng mã nguồn JavaScript sạch, chính xác, không giải thích dài.',
+    user: 'Viết hàm JavaScript tên `isPrime(n)` kiểm tra số nguyên tố, xử lý `n <= 1`, `n === 2` và số chẵn. Chỉ trả về code.',
+    evaluate(content, thinking) {
+      const answer = stripThinkBlocks(content) || stripThinkBlocks(thinking);
+      if (!answer) return { score: 0, notes: 'Phản hồi rỗng' };
+
+      const fence = answer.match(/```(?:js|javascript|ts|typescript)?\s*([\s\S]*?)```/i);
+      const code = fence ? fence[1].trim() : answer;
+
+      let score = 0;
+      const notes = [];
+
+      if (/\bfunction\s+isPrime\s*\(|\b(?:const|let|var)\s+isPrime\s*=\s*(?:\([^)]*\)|[a-zA-Z_$]\w*)\s*=>/.test(code)) {
+        score += 25;
+      } else if (/isPrime/.test(code)) {
+        score += 12;
+        notes.push('khai báo hàm chưa chuẩn');
+      } else {
+        notes.push('thiếu hàm isPrime');
+      }
+
+      if (/(n\s*<=\s*1|n\s*<\s*2|1\s*>=\s*n|2\s*>\s*n)/.test(code)) {
+        score += 20;
+      } else {
+        notes.push('chưa xử lý n <= 1');
+      }
+
+      if (/(n\s*===?\s*2|n\s*%\s*2\s*===?\s*0|n\s*<=\s*3)/.test(code)) {
+        score += 15;
+      } else {
+        notes.push('chưa tối ưu n === 2 / số chẵn');
+      }
+
+      if (/\b(?:for|while)\s*\(/.test(code) && /%/.test(code)) {
+        score += 20;
+      } else {
+        notes.push('thiếu vòng lặp hoặc phép chia lấy dư %');
+      }
+
+      if (/\breturn\s+true\b/.test(code) && /\breturn\s+false\b/.test(code)) {
+        score += 15;
+      } else if (/\breturn\b/.test(code)) {
+        score += 7;
+        notes.push('thiếu return true/false rõ ràng');
+      } else {
+        notes.push('thiếu return');
+      }
+
+      const openBraces = (code.match(/\{/g) || []).length;
+      const closeBraces = (code.match(/\}/g) || []).length;
+      if (openBraces > 0 && openBraces === closeBraces && !hasSevereRepetition(code)) {
+        score += 5;
+      } else {
+        notes.push('ngoặc code không cân');
+      }
+
+      return {
+        score: Math.max(0, Math.min(100, score)),
+        notes: notes.length ? notes.join(', ') : 'Code isPrime(n) đúng cấu trúc & edge-case'
+      };
+    }
+  },
+  reasoning: {
+    id: 'reasoning',
+    label: 'Suy luận toán & JSON',
+    system: 'Bạn là chuyên gia suy luận chính xác. Chỉ xuất DUY NHẤT một đối tượng JSON hợp lệ, không kèm giải thích ngoài JSON.',
+    user: 'Một máy chủ có 3 GPU với dung lượng VRAM lần lượt là 12GB, 4GB và 8GB. Model A cần 5.5GB VRAM, Model B cần 7.2GB VRAM. Tính tổng VRAM máy chủ (totalVram), kiểm tra Model A có vừa trên GPU 12GB không (fitsOnGpu12), và tính VRAM còn trống trên GPU 12GB sau khi nạp Model A (remainingAfterA). Chỉ trả về DUY NHẤT JSON dạng {"totalVram":<số>,"fitsOnGpu12":<true/false>,"remainingAfterA":<số>}.',
+    evaluate(content, thinking) {
+      const answer = stripThinkBlocks(content);
+      const fallbackText = answer || stripThinkBlocks(thinking);
+      if (!fallbackText) return { score: 0, notes: 'Phản hồi rỗng' };
+
+      const objs = tryExtractJsonObjects(answer);
+      const picked =
+        objs.find((o) => 'totalVram' in o || 'remainingAfterA' in o || 'fitsOnGpu12' in o) ||
+        objs[0] ||
+        null;
+
+      if (picked) {
+        let score = 25; // valid JSON
+        const notes = [];
+        const total = Number(picked.totalVram);
+        if (Math.abs(total - 24) < 0.01) score += 25;
+        else notes.push(`totalVram=${picked.totalVram} (đúng: 24)`);
+
+        if (picked.fitsOnGpu12 === true) score += 25;
+        else if (String(picked.fitsOnGpu12).toLowerCase() === 'true') {
+          score += 15;
+          notes.push('fitsOnGpu12 nên là boolean');
+        } else {
+          notes.push(`fitsOnGpu12=${picked.fitsOnGpu12} (đúng: true)`);
+        }
+
+        const rem = Number(picked.remainingAfterA);
+        if (Math.abs(rem - 6.5) < 0.01) score += 25;
+        else notes.push(`remainingAfterA=${picked.remainingAfterA} (đúng: 6.5)`);
+
+        return {
+          score: Math.max(0, Math.min(100, score)),
+          notes: notes.length ? notes.join(', ') : 'JSON chính xác tuyệt đối (24, true, 6.5)'
+        };
+      }
+
+      // Partial credit if model answered in prose without strict JSON
+      let partial = 0;
+      if (/\b24\b/.test(fallbackText)) partial += 15;
+      if (/\b6\.5\b/.test(fallbackText)) partial += 15;
+      if (/\btrue\b|có vừa|đủ vram/i.test(fallbackText)) partial += 10;
+      return {
+        score: Math.min(40, partial),
+        notes: 'Không trả đúng định dạng JSON'
+      };
+    }
+  },
+  json_extraction: {
+    id: 'json_extraction',
+    label: 'Trích xuất cấu trúc JSON',
+    system: 'Chỉ xuất DUY NHẤT một đối tượng JSON hợp lệ theo đúng các khóa yêu cầu.',
+    user: 'Trích xuất dữ liệu từ đoạn sau thành JSON gồm 4 khóa: node (string), gpu (string), vramGb (number), modelsCount (number). Đoạn văn: "Máy chủ Ubuntu-GPU-01 trang bị card RTX 4060 Ti dung lượng 16 GB VRAM và đang cài sẵn 3 mô hình Ollama."',
+    evaluate(content, thinking) {
+      const answer = stripThinkBlocks(content) || stripThinkBlocks(thinking);
+      if (!answer) return { score: 0, notes: 'Phản hồi rỗng' };
+
+      const objs = tryExtractJsonObjects(answer);
+      const picked = objs.find((o) => 'node' in o || 'gpu' in o || 'vramGb' in o) || objs[0] || null;
+      if (!picked) return { score: 10, notes: 'Không parse được JSON' };
+
+      let score = 20;
+      const notes = [];
+      if (/ubuntu-gpu-01/i.test(String(picked.node || ''))) score += 20;
+      else notes.push('sai trường node');
+
+      if (/4060/i.test(String(picked.gpu || ''))) score += 20;
+      else notes.push('sai trường gpu');
+
+      if (Math.abs(Number(picked.vramGb) - 16) < 0.01) score += 20;
+      else notes.push('sai vramGb');
+
+      if (Number(picked.modelsCount) === 3) score += 20;
+      else notes.push('sai modelsCount');
+
+      return {
+        score: Math.max(0, Math.min(100, score)),
+        notes: notes.length ? notes.join(', ') : 'Trích xuất JSON chuẩn 4/4 trường'
+      };
+    }
+  }
+};
+
+function computeSpeedScore(avgTokensPerSec, avgWarmTtftMs) {
+  const tps = Number(avgTokensPerSec) || 0;
+  if (tps <= 0) return 0;
+  // Smooth log curve: 5 tok/s ~35, 15 tok/s ~63, 30 tok/s ~82, 60+ tok/s ~98-100
+  let score = 19.5 * Math.log2(tps + 0.8) - 14.5;
+  const warmTtft = Number(avgWarmTtftMs) || 0;
+  if (warmTtft > 5000) score -= 10;
+  else if (warmTtft > 2500) score -= 5;
+  else if (warmTtft > 1200) score -= 2;
+  else if (warmTtft > 0 && warmTtft < 400) score += 3;
+  return Math.max(5, Math.min(100, Math.round(score)));
+}
+
+function computeResourceScore({ vramGb, sizeGb, machineVramGb, machineRamGb, maxLoadMs }) {
+  const loadedSize = Number(sizeGb) || Number(vramGb) || 0;
+  const usedVram = Number(vramGb) || 0;
+  const gpuCap = Number(machineVramGb) || 0;
+  const ramCap = Number(machineRamGb) || 0;
+  const loadMs = Number(maxLoadMs) || 0;
+
+  let vramFitLabel = '100% GPU';
+  let score = 75;
+
+  if (gpuCap > 0) {
+    const vramRatio = loadedSize > 0 ? usedVram / loadedSize : 0;
+    if (usedVram > 0 && vramRatio >= 0.9 && usedVram <= gpuCap * 0.98) {
+      vramFitLabel = '100% GPU';
+      const fillRatio = Math.min(1, usedVram / gpuCap);
+      score = Math.round(96 - fillRatio * 24);
+    } else if (usedVram > 0 && vramRatio >= 0.4) {
+      vramFitLabel = 'GPU + RAM';
+      score = Math.round(52 + vramRatio * 22);
+    } else if (usedVram === 0 && loadedSize > 0) {
+      const ramRatio = ramCap > 0 ? loadedSize / ramCap : 0.5;
+      if (ramRatio > 0.78) {
+        vramFitLabel = 'Rất nặng';
+        score = 26;
+      } else {
+        vramFitLabel = 'Chạy RAM/CPU';
+        score = Math.round(56 - ramRatio * 26);
+      }
+    } else if (loadedSize > 0) {
+      vramFitLabel = 'Rất nặng';
+      score = 32;
+    }
+  } else {
+    // CPU / RAM only machine
+    const ramRatio = ramCap > 0 && loadedSize > 0 ? loadedSize / ramCap : 0.35;
+    if (ramRatio > 0.75) {
+      vramFitLabel = 'Rất nặng';
+      score = 26;
+    } else {
+      vramFitLabel = 'Chạy RAM/CPU';
+      score = Math.max(36, Math.min(82, Math.round(80 - ramRatio * 45)));
+    }
+  }
+
+  if (loadMs > 30000) score -= 15;
+  else if (loadMs > 15000) score -= 8;
+  else if (loadMs > 8000) score -= 3;
+
+  return {
+    resourceScore: Math.max(5, Math.min(100, Math.round(score))),
+    vramFitLabel
+  };
+}
+
+function scoreToGrade(score) {
+  if (score >= 88) return 'S';
+  if (score >= 78) return 'A';
+  if (score >= 66) return 'B';
+  if (score >= 52) return 'C';
+  return 'D';
+}
+
+function buildVietnameseVerdict({ grade, efficiencyScore, tokensPerSec, vramFitLabel, qualityScore }) {
+  if (grade === 'S') {
+    return `Hạng S (${efficiencyScore}đ) — ${tokensPerSec} tok/s, ${vramFitLabel}, chất lượng ${qualityScore}đ. Xuất sắc làm model chủ lực trên máy này.`;
+  }
+  if (grade === 'A') {
+    return `Hạng A (${efficiencyScore}đ) — ${tokensPerSec} tok/s, ${vramFitLabel}, chất lượng ${qualityScore}đ. Rất hiệu quả và ổn định.`;
+  }
+  if (grade === 'B') {
+    return `Hạng B (${efficiencyScore}đ) — ${tokensPerSec} tok/s, ${vramFitLabel}. Dùng tốt cho tác vụ chuyên biệt.`;
+  }
+  if (grade === 'C') {
+    return `Hạng C (${efficiencyScore}đ) — ${tokensPerSec} tok/s, ${vramFitLabel}. Trung bình, nên cân nhắc model nhẹ/tối ưu hơn.`;
+  }
+  return `Hạng D (${efficiencyScore}đ) — ${tokensPerSec} tok/s, ${vramFitLabel}. Chưa phù hợp phần cứng máy này, nên thay bằng model khác hoặc chuyển sang máy VRAM cao hơn.`;
+}
+
+function hasVisionSupport(modelName, capabilities = []) {
+  if (Array.isArray(capabilities) && capabilities.some((c) => /vision|image/i.test(String(c)))) {
+    return true;
+  }
+  return /(vl|vision|llava|minicpm-v|pixtral|bakllava|moondream|gemma3|gemma-3|inkling)/i.test(String(modelName || ''));
+}
+
+export async function runLocalBenchmark({
+  ollamaUrl,
+  model,
+  profile = 'quick',
+  nodeId = '',
+  nodeName = '',
+  gpuVramGb = 0,
+  ramTotalGb = 0,
+  onStep = null
+} = {}) {
+  const targetModel = String(model || '').trim();
+  if (!targetModel) throw new Error('Thiếu tên model cần benchmark.');
+
+  const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+  const profKey = VALID_PROFILES.includes(profile) ? profile : 'quick';
+  const prof = BENCHMARK_PROFILES[profKey];
+  const startedAt = new Date().toISOString();
+  const benchStartMs = Date.now();
+
+  const tests = [];
+  let liveTelemetry = null;
+  let ollamaSnapshot = null;
+
+  for (let i = 0; i < prof.prompts.length; i++) {
+    const caseKey = prof.prompts[i];
+    const testCase = BENCHMARK_CASES[caseKey];
+    if (!testCase) continue;
+
+    if (typeof onStep === 'function') {
+      try {
+        onStep({
+          stepIndex: i + 1,
+          totalSteps: prof.prompts.length,
+          caseId: caseKey,
+          label: testCase.label,
+          model: targetModel
+        });
+      } catch {}
+    }
+
+    const numPredict = prof.numPredict[caseKey] || 180;
+    try {
+      const r = await streamBenchmarkOllamaChat(base, {
+        model: targetModel,
+        messages: [
+          { role: 'system', content: testCase.system },
+          { role: 'user', content: testCase.user }
+        ],
+        options: { temperature: 0.1, num_predict: numPredict },
+        timeoutMs: 150000
+      });
+      const evalRes = testCase.evaluate(r.content, r.thinking);
+      tests.push({
+        id: caseKey,
+        label: testCase.label,
+        ok: true,
+        qualityScore: evalRes.score,
+        notes: evalRes.notes,
+        tokensPerSec: r.tokensPerSec,
+        promptTokensPerSec: r.promptTokensPerSec,
+        ttftMs: r.ttftMs,
+        warmTtftMs: r.warmTtftMs,
+        loadMs: r.loadMs,
+        wallMs: r.wallMs,
+        evalCount: r.evalCount,
+        preview: stripThinkBlocks(r.content).slice(0, 220)
+      });
+
+      // Capture live VRAM & GPU telemetry while the model is hot in memory!
+      if (i === 0 || i === prof.prompts.length - 1) {
+        const [tel, oll] = await Promise.all([
+          getLiveTelemetry().catch(() => null),
+          getOllamaDetails(base).catch(() => null)
+        ]);
+        if (tel) liveTelemetry = tel;
+        if (oll) ollamaSnapshot = oll;
+      }
+    } catch (err) {
+      tests.push({
+        id: caseKey,
+        label: testCase.label,
+        ok: false,
+        qualityScore: 0,
+        notes: `Lỗi: ${err.message}`,
+        tokensPerSec: 0,
+        promptTokensPerSec: 0,
+        ttftMs: 0,
+        warmTtftMs: 0,
+        loadMs: 0,
+        wallMs: 0,
+        evalCount: 0,
+        error: err.message
+      });
+    }
+  }
+
+  const succeeded = tests.filter((t) => t.ok);
+  if (succeeded.length === 0) {
+    const firstErr = tests[0]?.error || 'Không chạy được benchmark trên Ollama.';
+    throw new Error(`Benchmark model "${targetModel}" thất bại: ${firstErr}`);
+  }
+
+  const showInfo = await showOllamaModel(base, targetModel).catch(() => null);
+  const capabilities = Array.isArray(showInfo?.capabilities) ? showInfo.capabilities : [];
+
+  const normMatch = (a, b) => {
+    const al = String(a || '').toLowerCase();
+    const bl = String(b || '').toLowerCase();
+    return al === bl || al === `${bl}:latest` || `${al}:latest` === bl;
+  };
+  const loadedEntry = (ollamaSnapshot?.loadedModels || []).find((m) => normMatch(m.name, targetModel)) || null;
+  const tagEntry = (ollamaSnapshot?.models || []).find((m) => normMatch(m.name, targetModel)) || null;
+
+  const vramGb = loadedEntry?.vramGb || tagEntry?.vramGb || 0;
+  const sizeGb = loadedEntry?.sizeGb || tagEntry?.sizeGb || 0;
+  const contextLength = loadedEntry?.contextLength || tagEntry?.contextLength || tagEntry?.maxContext || 0;
+
+  const machineVramGb = liveTelemetry?.gpu?.vramTotalGb || Number(gpuVramGb) || 0;
+  const machineRamGb = liveTelemetry?.ramTotalGb || Number(ramTotalGb) || 0;
+
+  const tpsList = succeeded.map((t) => t.tokensPerSec).filter((v) => v > 0);
+  const tokensPerSec =
+    tpsList.length > 0
+      ? Math.round((tpsList.reduce((a, b) => a + b, 0) / tpsList.length) * 10) / 10
+      : 0;
+
+  const promptTpsList = succeeded.map((t) => t.promptTokensPerSec).filter((v) => v > 0);
+  const promptTokensPerSec =
+    promptTpsList.length > 0
+      ? Math.round((promptTpsList.reduce((a, b) => a + b, 0) / promptTpsList.length) * 10) / 10
+      : 0;
+
+  const ttftMs = Math.round(succeeded.reduce((a, b) => a + (b.ttftMs || 0), 0) / succeeded.length);
+  const warmSubset = succeeded.length > 1 ? succeeded.slice(1) : succeeded;
+  const warmTtftMs = Math.round(
+    warmSubset.reduce((a, b) => a + (b.warmTtftMs || 0), 0) / warmSubset.length
+  );
+  const loadMs = Math.max(0, ...succeeded.map((t) => t.loadMs || 0));
+
+  const qualityScore = Math.round(tests.reduce((a, b) => a + (b.qualityScore || 0), 0) / tests.length);
+  const speedScore = computeSpeedScore(tokensPerSec, warmTtftMs);
+  const { resourceScore, vramFitLabel } = computeResourceScore({
+    vramGb,
+    sizeGb,
+    machineVramGb,
+    machineRamGb,
+    maxLoadMs: loadMs
+  });
+
+  const efficiencyScore = Math.round(qualityScore * 0.45 + speedScore * 0.35 + resourceScore * 0.20);
+  const grade = scoreToGrade(efficiencyScore);
+
+  const testById = new Map(tests.map((t) => [t.id, t]));
+  const fastChatQ = testById.get('fast_chat')?.qualityScore ?? qualityScore;
+  const codingQ = testById.get('coding')?.qualityScore ?? qualityScore;
+  const reasoningQ = testById.get('reasoning')?.qualityScore ?? qualityScore;
+  const isVision = hasVisionSupport(targetModel, capabilities);
+
+  const categoryScores = {
+    fast_chat: Math.round(fastChatQ * 0.6 + speedScore * 0.4),
+    coding: Math.round(codingQ * 0.75 + speedScore * 0.25),
+    reasoning: Math.round(reasoningQ * 0.8 + speedScore * 0.2),
+    vision: isVision ? Math.round(qualityScore * 0.7 + speedScore * 0.3) : 0
+  };
+
+  const verdict = buildVietnameseVerdict({
+    grade,
+    efficiencyScore,
+    tokensPerSec,
+    vramFitLabel,
+    qualityScore
+  });
+
+  return {
+    ok: true,
+    id: `benchrec-${crypto.randomBytes(4).toString('hex')}`,
+    nodeId,
+    nodeName,
+    model: targetModel,
+    profile: profKey,
+    tokensPerSec,
+    promptTokensPerSec,
+    ttftMs,
+    warmTtftMs,
+    loadMs,
+    durationMs: Math.max(1, Date.now() - benchStartMs),
+    speedScore,
+    qualityScore,
+    resourceScore,
+    efficiencyScore,
+    grade,
+    vramFitLabel,
+    categoryScores,
+    verdict,
+    capabilities,
+    modelMeta: {
+      sizeGb,
+      vramGb,
+      contextLength,
+      family: tagEntry?.family || showInfo?.details?.family || '',
+      parameterSize: tagEntry?.parameterSize || showInfo?.details?.parameter_size || '',
+      quantization: tagEntry?.quantization || showInfo?.details?.quantization_level || ''
+    },
+    telemetry: {
+      gpuName: liveTelemetry?.gpu?.name || '',
+      gpuUtilPercent: liveTelemetry?.gpu?.utilPercent || 0,
+      gpuTempC: liveTelemetry?.gpu?.tempC || 0,
+      gpuVramTotalGb: machineVramGb,
+      ramTotalGb: machineRamGb,
+      ramPercent: liveTelemetry?.ramPercent || 0,
+      cpuPercent: liveTelemetry?.cpuPercent || 0
+    },
+    tests,
+    startedAt,
+    benchmarkedAt: new Date().toISOString()
+  };
+}
+
+// =========================================================
+// Native Streaming Helpers for Peer-to-Peer Blob Transfer
+// =========================================================
+function openRemoteBlobReadStream(baseUrl, authHeaders, digest) {
+  const url = new URL(`${String(baseUrl).replace(/\/+$/, '')}/api/peer-ai/model-lab/export-blob`);
+  url.searchParams.set('digest', digest);
+  const client = url.protocol === 'https:' ? https : http;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const req = client.request(
+      {
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port || (url.protocol === 'https:' ? 443 : 80),
+        path: `${url.pathname}${url.search}`,
+        method: 'GET',
+        headers: { ...(authHeaders || {}) }
+      },
+      (res) => {
+        if (res.statusCode === 200) {
+          settled = true;
+          resolve({
+            stream: res,
+            contentLength: Number(res.headers['content-length']) || 0
+          });
+          return;
+        }
+        const chunks = [];
+        let len = 0;
+        res.on('data', (c) => {
+          if (len < 4096) {
+            chunks.push(c);
+            len += c.length;
+          }
+        });
+        res.on('end', () => {
+          if (settled) return;
+          settled = true;
+          const errTxt = Buffer.concat(chunks).toString('utf8').slice(0, 260);
+          reject(new Error(`Máy nguồn từ chối xuất blob ${digest.slice(0, 19)} (HTTP ${res.statusCode}): ${errTxt}`));
+        });
+      }
+    );
+    req.setTimeout(0);
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(`Lỗi kết nối đọc blob từ máy nguồn: ${err.message}`));
+    });
+    req.end();
+  });
+}
+
+function pushStreamToRemotePeerBlob(baseUrl, authHeaders, digest, readableStream, contentLength = 0) {
+  const url = new URL(`${String(baseUrl).replace(/\/+$/, '')}/api/peer-ai/model-lab/receive-blob`);
+  url.searchParams.set('digest', digest);
+  const client = url.protocol === 'https:' ? https : http;
+
+  const headers = {
+    ...(authHeaders || {}),
+    'Content-Type': 'application/octet-stream'
+  };
+  const lenNum = Number(contentLength);
+  if (Number.isFinite(lenNum) && lenNum > 0) {
+    headers['Content-Length'] = String(Math.floor(lenNum));
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(val);
+    };
+
+    const req = client.request(
+      {
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port || (url.protocol === 'https:' ? 443 : 80),
+        path: `${url.pathname}${url.search}`,
+        method: 'POST',
+        headers
+      },
+      (res) => {
+        const chunks = [];
+        let collected = 0;
+        res.on('data', (c) => {
+          if (collected < 4096) {
+            chunks.push(c);
+            collected += c.length;
+          }
+        });
+        res.on('end', () => {
+          const status = res.statusCode || 0;
+          const bodyStr = Buffer.concat(chunks).toString('utf8').slice(0, 300);
+          if (status === 200 || status === 201) {
+            finish(null, { ok: true, status });
+          } else {
+            finish(new Error(`Máy đích từ chối nhận blob ${digest.slice(0, 19)} (HTTP ${status}): ${bodyStr}`));
+          }
+        });
+        res.on('error', (err) => {
+          finish(new Error(`Lỗi nhận phản hồi blob từ máy đích: ${err.message}`));
+        });
+      }
+    );
+
+    req.setTimeout(0);
+
+    req.on('error', (err) => {
+      try { readableStream.destroy(); } catch {}
+      finish(new Error(`Lỗi truyền blob tới máy đích: ${err.message}`));
+    });
+
+    readableStream.on('error', (err) => {
+      try { req.destroy(err); } catch {}
+      finish(new Error(`Lỗi luồng đọc khi truyền blob: ${err.message}`));
+    });
+
+    readableStream.pipe(req);
+  });
+}
+
+// =========================================================
+// Online Model Search Helpers (Graceful Offline Fallback)
+// =========================================================
+async function searchOllamaRegistryOnline(query) {
+  try {
+    const res = await fetch(`https://ollama.com/search?q=${encodeURIComponent(query)}`, {
+      headers: { 'User-Agent': 'Mozilla/5.0 TunLink-ModelLab/5.1' },
+      signal: AbortSignal.timeout(4000)
+    });
+    if (!res.ok) return { ok: false, items: [] };
+    const html = await res.text();
+    const items = [];
+    const seen = new Set();
+
+    // Extract library model links + nearby description text
+    const cardRe = /href="\/library\/([a-z0-9][a-z0-9._-]{0,60})"[\s\S]{0,900}?(?:<p[^>]*>([\s\S]*?)<\/p>)?/gi;
+    let m;
+    while ((m = cardRe.exec(html)) !== null && items.length < 10) {
+      const slug = String(m[1] || '').trim().toLowerCase();
+      if (!slug || seen.has(slug)) continue;
+      seen.add(slug);
+      const rawDesc = String(m[2] || '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&amp;/g, '&')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 180);
+      items.push({
+        name: slug,
+        source: 'ollama.com',
+        category: inferCatalogCategory(slug, rawDesc),
+        categories: [inferCatalogCategory(slug, rawDesc)],
+        parameterSize: '',
+        sizeGb: 0,
+        minVramGb: 0,
+        description: rawDesc || `Model cộng đồng trên Ollama Library (${slug})`,
+        tags: ['ollama.com']
+      });
+    }
+    return { ok: true, items };
+  } catch {
+    return { ok: false, items: [] };
+  }
+}
+
+async function searchHuggingFaceGgufOnline(query) {
+  try {
+    const url = `https://huggingface.co/api/models?search=${encodeURIComponent(query)}&filter=gguf&sort=downloads&direction=-1&limit=8`;
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json', 'User-Agent': 'TunLink-ModelLab/5.1' },
+      signal: AbortSignal.timeout(4000)
+    });
+    if (!res.ok) return { ok: false, items: [] };
+    const list = await res.json();
+    if (!Array.isArray(list)) return { ok: false, items: [] };
+
+    const items = list
+      .filter((m) => m && m.id && typeof m.id === 'string')
+      .map((m) => {
+        const pullName = `hf.co/${m.id}`;
+        const downloads = Number(m.downloads) || 0;
+        const likes = Number(m.likes) || 0;
+        const cat = inferCatalogCategory(m.id, (m.tags || []).join(' '));
+        return {
+          name: pullName,
+          source: 'huggingface',
+          category: cat,
+          categories: [cat],
+          parameterSize: extractParamHint(m.id),
+          sizeGb: 0,
+          minVramGb: 0,
+          downloads,
+          likes,
+          description: `GGUF Hugging Face (${downloads.toLocaleString('en-US')} lượt tải${likes ? `, ${likes} ♥` : ''}) — Pull trực tiếp bằng Ollama`,
+          tags: ['hf.co', 'gguf']
+        };
+      });
+    return { ok: true, items };
+  } catch {
+    return { ok: false, items: [] };
+  }
+}
+
+function inferCatalogCategory(name, desc = '') {
+  const s = `${name} ${desc}`.toLowerCase();
+  if (/(vl|vision|llava|minicpm-v|moondream|pixtral|multimodal|ocr)/i.test(s)) return 'vision';
+  if (/(coder|codestral|devstral|starcoder|codellama|code)/i.test(s)) return 'coding';
+  if (/(r1|qwq|reason|think|phi4|math)/i.test(s)) return 'reasoning';
+  if (/(1b|1\.5b|2b|3b|4b|mini|tiny|small|nano)/i.test(s)) return 'small';
+  return 'fast_chat';
+}
+
+function extractParamHint(str) {
+  const m = String(str || '').match(/\b(\d+(?:\.\d+)?[bB])\b/);
+  return m ? m[1].toUpperCase() : '';
+}
+
+function estimateHardwareCompatibility(sizeGb, minVramGb, targetNode) {
+  if (!targetNode) return { status: 'unknown', label: 'Chưa chọn máy' };
+  const sz = Number(sizeGb) || 0;
+  const needVram = Number(minVramGb) || (sz > 0 ? Math.ceil(sz * 1.25) : 0);
+  if (sz <= 0 && needVram <= 0) {
+    return { status: 'unknown', label: 'Chưa rõ kích thước' };
+  }
+
+  const nodeVram = Number(targetNode.gpu?.vramGb ?? targetNode.vramGb) || 0;
+  const nodeRam = Number(targetNode.ram?.totalGb ?? targetNode.ramGb) || 0;
+
+  if (nodeVram > 0 && needVram <= nodeVram) {
+    return { status: 'optimal', label: `Tối ưu 100% GPU (${nodeVram}GB VRAM)` };
+  }
+  if (nodeVram > 0 && sz > 0 && sz <= nodeVram + nodeRam * 0.45) {
+    return { status: 'partial', label: `GPU + RAM (${nodeVram}GB VRAM + RAM)` };
+  }
+  if (nodeVram === 0 && sz > 0 && sz <= Math.min(4.5, nodeRam * 0.45)) {
+    return { status: 'optimal', label: `Chạy tốt trên RAM (${nodeRam}GB)` };
+  }
+  if (sz > 0 && nodeRam > 0 && sz <= nodeRam * 0.65) {
+    return { status: 'partial', label: `Chạy RAM/CPU (${nodeRam}GB RAM)` };
+  }
+  return { status: 'heavy', label: `Rất nặng cho máy này (cần ~${needVram || Math.ceil(sz * 1.3)}GB)` };
+}
+
+// =========================================================
+// State Persistence (Atomic-Safe JSON)
+// =========================================================
+function createDefaultState() {
+  return {
+    settings: {
+      maxModelsPerNode: 3,
+      autoPrune: true,
+      defaultBenchmarkProfile: 'quick'
+    },
+    rotation: {
+      enabled: true,
+      mode: 'auto_smart',
+      allowCrossNode: true,
+      taskOverrides: {
+        fast_chat: '',
+        coding: '',
+        reasoning: '',
+        vision: ''
+      },
+      history: []
+    },
+    modelMeta: {},
+    benchmarks: {},
+    benchmarksHistory: []
+  };
+}
+
+function loadState() {
+  ensureDataDir();
+  const def = createDefaultState();
+  if (!fs.existsSync(MODEL_LAB_STATE_PATH)) return def;
+  try {
+    const raw = fs.readFileSync(MODEL_LAB_STATE_PATH, 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
+    return {
+      settings: {
+        maxModelsPerNode: Math.max(1, Math.min(12, Number(parsed?.settings?.maxModelsPerNode) || 3)),
+        autoPrune: typeof parsed?.settings?.autoPrune === 'boolean' ? parsed.settings.autoPrune : true,
+        defaultBenchmarkProfile: VALID_PROFILES.includes(parsed?.settings?.defaultBenchmarkProfile)
+          ? parsed.settings.defaultBenchmarkProfile
+          : 'quick'
+      },
+      rotation: {
+        enabled: typeof parsed?.rotation?.enabled === 'boolean' ? parsed.rotation.enabled : true,
+        mode: VALID_ROTATION_MODES.includes(parsed?.rotation?.mode) ? parsed.rotation.mode : 'auto_smart',
+        allowCrossNode:
+          typeof parsed?.rotation?.allowCrossNode === 'boolean' ? parsed.rotation.allowCrossNode : true,
+        taskOverrides: {
+          fast_chat: String(parsed?.rotation?.taskOverrides?.fast_chat || ''),
+          coding: String(parsed?.rotation?.taskOverrides?.coding || ''),
+          reasoning: String(parsed?.rotation?.taskOverrides?.reasoning || ''),
+          vision: String(parsed?.rotation?.taskOverrides?.vision || '')
+        },
+        history: Array.isArray(parsed?.rotation?.history)
+          ? parsed.rotation.history.slice(0, MAX_ROTATION_HISTORY)
+          : []
+      },
+      modelMeta:
+        parsed?.modelMeta && typeof parsed.modelMeta === 'object' && !Array.isArray(parsed.modelMeta)
+          ? parsed.modelMeta
+          : {},
+      benchmarks:
+        parsed?.benchmarks && typeof parsed.benchmarks === 'object' && !Array.isArray(parsed.benchmarks)
+          ? parsed.benchmarks
+          : {},
+      benchmarksHistory: Array.isArray(parsed?.benchmarksHistory)
+        ? parsed.benchmarksHistory.slice(0, MAX_BENCHMARK_HISTORY)
+        : []
+    };
+  } catch {
+    return def;
+  }
+}
+
+function saveStateAtomic(state) {
+  ensureDataDir();
+  const json = JSON.stringify(state, null, 2);
+  const tmpPath = `${MODEL_LAB_STATE_PATH}.tmp-${process.pid}-${Date.now()}`;
+  try {
+    fs.writeFileSync(tmpPath, json, 'utf8');
+    fs.renameSync(tmpPath, MODEL_LAB_STATE_PATH);
+  } catch {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    fs.writeFileSync(MODEL_LAB_STATE_PATH, json, 'utf8');
+  }
+}
+
+// =========================================================
+// ModelLabManager Class
+// =========================================================
+export class ModelLabManager {
+  constructor({
+    getConfig,
+    getLinkedNodes,
+    resolveTarget,
+    peerFetch,
+    peerAuthHeaders,
+    switchNodeModel = null,
+    matrix = null,
+    worklog = null
+  }) {
+    this.getConfig = getConfig;
+    this.getLinkedNodes = getLinkedNodes;
+    this.resolveTarget = resolveTarget;
+    this.peerFetch = peerFetch;
+    this.peerAuthHeaders = peerAuthHeaders;
+    this.switchNodeModel = switchNodeModel;
+    this.matrix = matrix;
+    this.worklog = worklog;
+
+    this.state = loadState();
+    this.benchmarkJobs = new Map(); // jobId -> job
+    this.transferJobs = new Map(); // jobId -> job
+    this.remotePullWatchers = new Map(); // key -> status
+  }
+
+  _save() {
+    saveStateAtomic(this.state);
+  }
+
+  _modelKey(nodeId, model) {
+    return `${String(nodeId || '').trim()}::${String(model || '').trim()}`;
+  }
+
+  _getExtraModelDirs() {
+    const dirs = [path.resolve(ROOT_DIR, '..', 'OllamaModels')];
+    if (process.env.OLLAMA_MODELS) dirs.unshift(process.env.OLLAMA_MODELS);
+    return dirs;
+  }
+
+  _trimJobMap(map) {
+    if (map.size <= MAX_MEMORY_JOBS) return;
+    const entries = Array.from(map.entries());
+    const finished = entries.filter(([, j]) => j.status === 'done' || j.status === 'error');
+    for (const [id] of finished.slice(0, Math.max(0, map.size - MAX_MEMORY_JOBS))) {
+      map.delete(id);
+    }
+  }
+
+  _buildRosterFromNodes(nodes) {
+    return (nodes || [])
+      .filter((n) => n && n.online)
+      .map((n) => ({
+        nodeId: n.nodeId,
+        nodeName: n.nodeName,
+        isSelf: Boolean(n.isSelf),
+        platform: n.platform,
+        deviceType: n.deviceType || (n.platform === 'android' ? 'mobile' : 'desktop'),
+        busy: Boolean(n.busy),
+        gpu: n.gpu?.name || 'CPU',
+        vramGb: Number(n.gpu?.vramGb) || 0,
+        ramGb: Number(n.ram?.totalGb) || 0,
+        ollamaAvailable: Boolean(n.ollama?.available),
+        activeModel:
+          n.activeModel ||
+          n.ollama?.loadedModels?.[0]?.name ||
+          n.ollama?.models?.[0]?.name ||
+          '',
+        models: (n.ollama?.models || []).map((m) => m.name)
+      }));
+  }
+
+  // ---------------------------------------------------------
+  // Settings & Rotation Config
+  // ---------------------------------------------------------
+  getSettings() {
+    return { ...this.state.settings };
+  }
+
+  updateSettings(patch = {}) {
+    if (patch.maxModelsPerNode !== undefined) {
+      const n = Number(patch.maxModelsPerNode);
+      if (Number.isFinite(n)) {
+        this.state.settings.maxModelsPerNode = Math.max(1, Math.min(12, Math.round(n)));
+      }
+    }
+    if (typeof patch.autoPrune === 'boolean') {
+      this.state.settings.autoPrune = patch.autoPrune;
+    }
+    if (typeof patch.defaultBenchmarkProfile === 'string' && VALID_PROFILES.includes(patch.defaultBenchmarkProfile)) {
+      this.state.settings.defaultBenchmarkProfile = patch.defaultBenchmarkProfile;
+    }
+    this._save();
+    return this.getSettings();
+  }
+
+  getRotationConfig() {
+    return {
+      ...this.state.rotation,
+      taskOverrides: { ...this.state.rotation.taskOverrides },
+      history: this.state.rotation.history.slice(0, MAX_ROTATION_HISTORY)
+    };
+  }
+
+  updateRotationConfig(patch = {}) {
+    if (typeof patch.enabled === 'boolean') {
+      this.state.rotation.enabled = patch.enabled;
+    }
+    if (typeof patch.mode === 'string' && VALID_ROTATION_MODES.includes(patch.mode)) {
+      this.state.rotation.mode = patch.mode;
+    }
+    if (typeof patch.allowCrossNode === 'boolean') {
+      this.state.rotation.allowCrossNode = patch.allowCrossNode;
+    }
+    if (patch.taskOverrides && typeof patch.taskOverrides === 'object') {
+      for (const cat of TASK_CATEGORIES) {
+        if (typeof patch.taskOverrides[cat] === 'string') {
+          this.state.rotation.taskOverrides[cat] = patch.taskOverrides[cat].trim();
+        }
+      }
+    }
+    this._save();
+    return this.getRotationConfig();
+  }
+
+  recordRotation(entry = {}) {
+    const rec = {
+      id: `rot-${crypto.randomBytes(4).toString('hex')}`,
+      category: String(entry.category || 'fast_chat'),
+      nodeId: String(entry.nodeId || ''),
+      nodeName: String(entry.nodeName || ''),
+      fromModel: String(entry.fromModel || ''),
+      toModel: String(entry.toModel || entry.model || ''),
+      mode: String(entry.mode || this.state.rotation.mode || 'auto_smart'),
+      reason: String(entry.reason || '').slice(0, 220),
+      trigger: String(entry.trigger || 'auto'),
+      at: new Date().toISOString()
+    };
+    this.state.rotation.history.unshift(rec);
+    if (this.state.rotation.history.length > MAX_ROTATION_HISTORY) {
+      this.state.rotation.history = this.state.rotation.history.slice(0, MAX_ROTATION_HISTORY);
+    }
+    this._save();
+    return rec;
+  }
+
+  // ---------------------------------------------------------
+  // Model Metadata & Lock / Unlock
+  // ---------------------------------------------------------
+  getModelMeta(nodeId, model) {
+    const key = this._modelKey(nodeId, model);
+    return this.state.modelMeta[key] ? { ...this.state.modelMeta[key] } : null;
+  }
+
+  setModelLock(nodeId, model, locked, { source } = {}) {
+    const nId = String(nodeId || '').trim();
+    const mod = String(model || '').trim();
+    if (!nId || !mod) throw new Error('Thiếu nodeId hoặc tên model để khóa/mở khóa.');
+
+    const key = this._modelKey(nId, mod);
+    const existing = this.state.modelMeta[key];
+    const now = new Date().toISOString();
+    const isLocked = Boolean(locked);
+
+    const updated = {
+      nodeId: nId,
+      model: mod,
+      locked: isLocked,
+      source: source || existing?.source || (isLocked ? 'user_request' : 'preinstalled'),
+      lockedAt: isLocked ? (existing?.locked ? existing.lockedAt : now) : null,
+      installedAt: existing?.installedAt || now,
+      updatedAt: now
+    };
+    this.state.modelMeta[key] = updated;
+    this._save();
+    return { ...updated };
+  }
+
+  getBenchmarkRecord(nodeId, model) {
+    const key = this._modelKey(nodeId, model);
+    return this.state.benchmarks[key] || null;
+  }
+
+  // ---------------------------------------------------------
+  // Top-N Quota Policy Evaluation & Enforcement
+  // ---------------------------------------------------------
+  _computeHardwareFitPrior(modelObj, nodeProfile) {
+    const name = String(modelObj?.name || '').toLowerCase();
+    const sizeGb = Number(modelObj?.sizeGb) || 0;
+    const nodeVram = Number(nodeProfile?.gpu?.vramGb) || 0;
+    const nodeRam = Number(nodeProfile?.ram?.totalGb) || 0;
+
+    let score = 38;
+    if (nodeVram > 0 && sizeGb > 0) {
+      if (sizeGb <= nodeVram * 0.88) score += 16;
+      else if (sizeGb <= nodeVram * 1.15) score += 8;
+      else if (sizeGb > nodeVram * 2) score -= 12;
+    } else if (nodeRam > 0 && sizeGb > 0) {
+      if (sizeGb <= nodeRam * 0.35) score += 12;
+      else if (sizeGb > nodeRam * 0.7) score -= 12;
+    }
+    if (/(qwen3|qwen2\.5-coder|gemma3|deepseek-r1|llama3\.2|phi4|inkling)/i.test(name)) {
+      score += 6;
+    }
+    // Cap unbenchmarked prior at 60 so verified benchmarked models rank above untested guesses
+    return Math.max(15, Math.min(60, Math.round(score)));
+  }
+
+  _inferModelSpecialty(name) {
+    const n = String(name || '').toLowerCase();
+    if (/(vl|vision|llava|minicpm-v|pixtral|moondream)/i.test(n)) return 'vision';
+    if (/(coder|codestral|devstral|starcoder|codellama)/i.test(n)) return 'coding';
+    if (/(r1|qwq|reason|think)/i.test(n)) return 'reasoning';
+    return 'general';
+  }
+
+  evaluateNodeQuota(nodeProfile) {
+    const maxModels = this.state.settings.maxModelsPerNode || 3;
+    const nodeId = nodeProfile?.nodeId || '';
+    const rawModels = Array.isArray(nodeProfile?.ollama?.models) ? nodeProfile.ollama.models : [];
+
+    // Count specialty diversity so the sole coding or vision specialist gets a tiny +5 tie-breaker when >maxModels
+    const specialtyCounts = {};
+    for (const m of rawModels) {
+      const sp = this._inferModelSpecialty(m.name);
+      specialtyCounts[sp] = (specialtyCounts[sp] || 0) + 1;
+    }
+
+    const enriched = rawModels.map((m) => {
+      const key = this._modelKey(nodeId, m.name);
+      const meta = this.state.modelMeta[key] || null;
+      const bench = this.state.benchmarks[key] || null;
+      const locked = Boolean(meta?.locked);
+      const source = meta?.source || 'preinstalled';
+      const benchScore = Number(bench?.efficiencyScore) || 0;
+      const priorScore = this._computeHardwareFitPrior(m, nodeProfile);
+      const sp = this._inferModelSpecialty(m.name);
+      const diversityBonus =
+        rawModels.length > maxModels && sp !== 'general' && specialtyCounts[sp] === 1 ? 5 : 0;
+
+      const rankingScore =
+        benchScore > 0 ? Math.min(105, benchScore + diversityBonus) : Math.min(65, priorScore + diversityBonus);
+
+      return {
+        name: m.name,
+        sizeGb: Number(m.sizeGb) || 0,
+        family: m.family || bench?.modelMeta?.family || '',
+        parameterSize: m.parameterSize || bench?.modelMeta?.parameterSize || '',
+        quantization: m.quantization || bench?.modelMeta?.quantization || '',
+        maxContext: Number(m.maxContext) || 0,
+        loaded: Boolean(m.loaded),
+        vramGb: Number(m.vramGb) || bench?.modelMeta?.vramGb || 0,
+        contextLength: Number(m.contextLength) || bench?.modelMeta?.contextLength || 0,
+        locked,
+        source,
+        lockedAt: meta?.lockedAt || null,
+        benchmarked: benchScore > 0,
+        benchmark: bench,
+        specialty: sp,
+        rankingScore,
+        rank: 0,
+        quotaStatus: 'top_keep',
+        aiDecision: 'keep',
+        aiReason: ''
+      };
+    });
+
+    const lockedModels = enriched.filter((m) => m.locked);
+    const unlockedModels = enriched
+      .filter((m) => !m.locked)
+      .sort((a, b) => {
+        if (b.rankingScore !== a.rankingScore) return b.rankingScore - a.rankingScore;
+        if (b.benchmarked !== a.benchmarked) return Number(b.benchmarked) - Number(a.benchmarked);
+        return Number(b.loaded) - Number(a.loaded);
+      });
+
+    for (const m of lockedModels) {
+      m.quotaStatus = 'locked_keep';
+      m.aiDecision = 'locked';
+      m.aiReason = 'Đã khóa bởi người dùng — AI không được xóa';
+    }
+
+    const remainingSlots = Math.max(0, maxModels - lockedModels.length);
+    unlockedModels.forEach((m, idx) => {
+      const rank = idx + 1;
+      m.rank = rank;
+      const scoreText = m.benchmarked
+        ? `${m.benchmark.efficiencyScore}đ • ${m.benchmark.tokensPerSec} tok/s`
+        : `ước lượng ${m.rankingScore}đ — chưa benchmark`;
+      if (idx < remainingSlots) {
+        m.quotaStatus = 'top_keep';
+        m.aiDecision = 'keep';
+        m.aiReason = `Top #${rank} hiệu quả trên máy này (${scoreText})`;
+      } else {
+        m.quotaStatus = 'evict_candidate';
+        m.aiDecision = 'evict';
+        m.aiReason = `Ngoài Top ${maxModels} hiệu quả (${scoreText}) — AI đề xuất xóa để tối ưu dung lượng`;
+      }
+    });
+
+    // Display order: locked first, then top_keep by rank, then evict_candidate
+    const orderWeight = { locked_keep: 0, top_keep: 1, evict_candidate: 2 };
+    enriched.sort((a, b) => {
+      if (orderWeight[a.quotaStatus] !== orderWeight[b.quotaStatus]) {
+        return orderWeight[a.quotaStatus] - orderWeight[b.quotaStatus];
+      }
+      return b.rankingScore - a.rankingScore;
+    });
+
+    const evictCount = unlockedModels.filter((m) => m.quotaStatus === 'evict_candidate').length;
+    const keepCount = lockedModels.length + Math.min(remainingSlots, unlockedModels.length);
+    let warning = '';
+    if (lockedModels.length > maxModels) {
+      warning = `Có ${lockedModels.length} model đang bị khóa, vượt hạn mức ${maxModels} model/máy. AI vẫn giữ nguyên tất cả model đã khóa.`;
+    } else if (lockedModels.length >= maxModels && evictCount > 0) {
+      warning = `Đã khóa đủ ${lockedModels.length}/${maxModels} slot; ${evictCount} model chưa khóa nằm trong danh sách đề xuất dọn dẹp.`;
+    }
+
+    return {
+      nodeId,
+      nodeName: nodeProfile?.nodeName || nodeId,
+      isSelf: Boolean(nodeProfile?.isSelf),
+      online: Boolean(nodeProfile?.online),
+      platform: nodeProfile?.platform || 'unknown',
+      gpu: nodeProfile?.gpu || { name: 'CPU', vramGb: 0 },
+      vramGb: Number(nodeProfile?.gpu?.vramGb) || 0,
+      ramGb: Number(nodeProfile?.ram?.totalGb) || 0,
+      ollamaAvailable: Boolean(nodeProfile?.ollama?.available),
+      activeModel:
+        nodeProfile?.activeModel ||
+        nodeProfile?.ollama?.loadedModels?.[0]?.name ||
+        rawModels[0]?.name ||
+        '',
+      busy: Boolean(nodeProfile?.busy),
+      maxModels,
+      installedCount: enriched.length,
+      lockedCount: lockedModels.length,
+      keepCount,
+      evictCount,
+      overQuota: evictCount > 0,
+      warning,
+      pulls: Array.isArray(nodeProfile?.ollama?.pulls) ? nodeProfile.ollama.pulls : [],
+      models: enriched
+    };
+  }
+
+  async deleteModelOnNode({ nodeId, model, forceBypassLock = false } = {}) {
+    const cfg = this.getConfig();
+    const targetNodeId = String(nodeId || cfg.nodeId || '').trim();
+    const targetModel = String(model || '').trim();
+    if (!targetModel) throw new Error('Thiếu tên model cần xóa.');
+
+    const resolved = this.resolveTarget(targetNodeId, null);
+    if (!resolved) throw new Error(`Không tìm thấy máy "${targetNodeId}".`);
+    const resolvedId = resolved.isSelf ? cfg.nodeId : resolved.node.nodeId;
+    const resolvedName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
+
+    const meta = this.getModelMeta(resolvedId, targetModel);
+    if (!forceBypassLock && meta?.locked) {
+      const err = new Error(`Model "${targetModel}" trên ${resolvedName} đang được KHÓA. Hãy mở khóa trước khi xóa.`);
+      err.statusCode = 409;
+      err.code = 'MODEL_LOCKED';
+      throw err;
+    }
+
+    if (resolved.isSelf) {
+      await deleteOllamaModel(cfg.ollamaUrl, targetModel);
+    } else {
+      if (!resolved.node?.online) {
+        throw new Error(`Máy "${resolvedName}" hiện đang offline, không thể xóa model.`);
+      }
+      const res = await this.peerFetch(resolved, '/api/peer-ai/model-lab/delete-model', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: targetModel }),
+        signal: AbortSignal.timeout(45000)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Xóa model "${targetModel}" trên ${resolvedName} thất bại (HTTP ${res.status})`);
+      }
+    }
+
+    // Remove active metadata & active benchmark slot, keeping benchmarksHistory intact for comparison!
+    const key = this._modelKey(resolvedId, targetModel);
+    delete this.state.modelMeta[key];
+    delete this.state.benchmarks[key];
+    this._save();
+
+    return { ok: true, nodeId: resolvedId, nodeName: resolvedName, deleted: targetModel };
+  }
+
+  async enforceQuotaOnNode({ nodeId, dryRun = false } = {}) {
+    const cfg = this.getConfig();
+    const targetNodeId = String(nodeId || cfg.nodeId || '').trim();
+    const nodes = await this.getLinkedNodes();
+    const node = nodes.find((n) => n.nodeId === targetNodeId || n.nodeName === targetNodeId);
+    if (!node) throw new Error(`Không tìm thấy máy "${targetNodeId}".`);
+    if (!node.online) throw new Error(`Máy "${node.nodeName}" hiện đang offline.`);
+
+    const evaluation = this.evaluateNodeQuota(node);
+    const candidates = evaluation.models.filter((m) => m.quotaStatus === 'evict_candidate' && !m.locked);
+
+    if (dryRun) {
+      return {
+        ok: true,
+        dryRun: true,
+        nodeId: node.nodeId,
+        nodeName: node.nodeName,
+        maxModels: evaluation.maxModels,
+        wouldDelete: candidates.map((c) => ({
+          model: c.name,
+          sizeGb: c.sizeGb,
+          rankingScore: c.rankingScore,
+          reason: c.aiReason
+        })),
+        evaluation
+      };
+    }
+
+    const deleted = [];
+    const failed = [];
+    let freedGb = 0;
+
+    for (const c of candidates) {
+      try {
+        await this.deleteModelOnNode({
+          nodeId: node.nodeId,
+          model: c.name,
+          forceBypassLock: false
+        });
+        deleted.push({ model: c.name, sizeGb: c.sizeGb, reason: c.aiReason });
+        freedGb += Number(c.sizeGb) || 0;
+      } catch (err) {
+        failed.push({ model: c.name, error: err.message });
+      }
+    }
+
+    freedGb = Math.round(freedGb * 10) / 10;
+
+    if (deleted.length > 0) {
+      try {
+        this.matrix?.recordInstant({
+          fromNodeId: cfg.nodeId,
+          fromNodeName: cfg.nodeName,
+          toNodeId: node.nodeId,
+          toNodeName: node.nodeName,
+          actionType: 'verify',
+          actionLabel: `Dọn Top-${evaluation.maxModels} Model Lab`,
+          engine: 'model-lab',
+          model: deleted.map((d) => d.model).join(', '),
+          detail: `Đã xóa ${deleted.length} model ngoài Top ${evaluation.maxModels} (~${freedGb} GB)`
+        });
+      } catch {}
+      try {
+        this.worklog?.addReport({
+          nodeId: node.nodeId,
+          nodeName: node.nodeName,
+          agent: 'Model Lab Quota',
+          engine: 'model-lab',
+          model: deleted.map((d) => d.model).join(', '),
+          title: `Dọn hạn mức Top-${evaluation.maxModels} trên ${node.nodeName}`,
+          report: `Đã giữ lại ${evaluation.keepCount} model tốt nhất/đã khóa và xóa ${deleted.length} model dư thừa (giải phóng ~${freedGb} GB): ${deleted.map((d) => d.model).join(', ')}`,
+          status: failed.length > 0 ? 'warning' : 'done',
+          source: 'model-lab'
+        });
+      } catch {}
+    }
+
+    return {
+      ok: true,
+      dryRun: false,
+      nodeId: node.nodeId,
+      nodeName: node.nodeName,
+      deleted,
+      failed,
+      freedGb,
+      evaluation
+    };
+  }
+
+  // ---------------------------------------------------------
+  // Multi-Node Benchmark Orchestrator
+  // ---------------------------------------------------------
+  async startBenchmarkJob({
+    nodeId = '',
+    model = '',
+    scope = 'single',
+    profile = '',
+    autoEnforceQuota = false
+  } = {}) {
+    const cfg = this.getConfig();
+    const profKey = VALID_PROFILES.includes(profile)
+      ? profile
+      : this.state.settings.defaultBenchmarkProfile || 'quick';
+    const cleanScope = ['single', 'node', 'cluster'].includes(scope) ? scope : 'single';
+
+    const nodes = await this.getLinkedNodes();
+    const desktopOllama = nodes.filter(
+      (n) =>
+        n.online &&
+        n.deviceType !== 'mobile' &&
+        n.platform !== 'android' &&
+        n.ollama?.available &&
+        (n.ollama.models?.length || 0) > 0
+    );
+
+    const targets = [];
+    if (cleanScope === 'cluster') {
+      for (const n of desktopOllama) {
+        for (const m of n.ollama.models) {
+          targets.push({ node: n, model: m.name });
+        }
+      }
+    } else if (cleanScope === 'node') {
+      const targetId = String(nodeId || cfg.nodeId).trim();
+      const n = desktopOllama.find((x) => x.nodeId === targetId || x.nodeName === targetId);
+      if (!n) throw new Error(`Máy "${targetId}" chưa bật Ollama hoặc không có model nào.`);
+      for (const m of n.ollama.models) {
+        targets.push({ node: n, model: m.name });
+      }
+    } else {
+      const targetId = String(nodeId || cfg.nodeId).trim();
+      const n = desktopOllama.find((x) => x.nodeId === targetId || x.nodeName === targetId);
+      if (!n) throw new Error(`Máy "${targetId}" chưa bật Ollama hoặc không online.`);
+      const targetModel = String(model || n.activeModel || n.ollama.models[0]?.name || '').trim();
+      if (!targetModel) throw new Error('Thiếu tên model cần benchmark.');
+      targets.push({ node: n, model: targetModel });
+    }
+
+    if (targets.length === 0) {
+      throw new Error('Không tìm thấy model Ollama nào đang online để chạy benchmark.');
+    }
+
+    const jobId = `bench-${crypto.randomBytes(4).toString('hex')}`;
+    const job = {
+      id: jobId,
+      status: 'running',
+      scope: cleanScope,
+      profile: profKey,
+      autoEnforceQuota: Boolean(autoEnforceQuota),
+      totalTargets: targets.length,
+      completedTargets: 0,
+      progressPercent: 0,
+      currentTarget: null,
+      results: [],
+      errors: [],
+      startedAt: new Date().toISOString(),
+      finishedAt: null
+    };
+    this.benchmarkJobs.set(jobId, job);
+    this._trimJobMap(this.benchmarkJobs);
+
+    // Run asynchronously so UI receives live progress
+    (async () => {
+      const touchedNodes = new Set();
+      try {
+        for (let i = 0; i < targets.length; i++) {
+          const { node, model: mName } = targets[i];
+          touchedNodes.add(node.nodeId);
+          job.currentTarget = {
+            nodeId: node.nodeId,
+            nodeName: node.nodeName,
+            model: mName,
+            step: `Đang benchmark (${i + 1}/${targets.length})`
+          };
+
+          const flowId = this.matrix?.beginFlow({
+            fromNodeId: cfg.nodeId,
+            fromNodeName: cfg.nodeName,
+            toNodeId: node.nodeId,
+            toNodeName: node.nodeName,
+            actionType: 'verify',
+            actionLabel: `Benchmark ${mName} (${profKey})`,
+            engine: 'model-lab',
+            model: mName,
+            detail: `Đo tốc độ, chất lượng & VRAM trên ${node.nodeName}`
+          });
+
+          try {
+            let record;
+            if (node.isSelf) {
+              record = await runLocalBenchmark({
+                ollamaUrl: cfg.ollamaUrl,
+                model: mName,
+                profile: profKey,
+                nodeId: node.nodeId,
+                nodeName: node.nodeName,
+                gpuVramGb: node.gpu?.vramGb || 0,
+                ramTotalGb: node.ram?.totalGb || 0,
+                onStep: (st) => {
+                  job.currentTarget = {
+                    nodeId: node.nodeId,
+                    nodeName: node.nodeName,
+                    model: mName,
+                    step: `${st.label} (${st.stepIndex}/${st.totalSteps})`
+                  };
+                }
+              });
+            } else {
+              const resolved = this.resolveTarget(node.nodeId, null);
+              if (!resolved) throw new Error(`Không định tuyến được tới máy ${node.nodeName}`);
+              const res = await this.peerFetch(resolved, '/api/peer-ai/model-lab/benchmark-local', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ model: mName, profile: profKey }),
+                signal: AbortSignal.timeout(360000)
+              });
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok || !data.ok) {
+                throw new Error(data.error || `Peer ${node.nodeName} benchmark lỗi HTTP ${res.status}`);
+              }
+              record = {
+                ...data,
+                nodeId: node.nodeId,
+                nodeName: node.nodeName,
+                model: mName
+              };
+            }
+
+            const key = this._modelKey(node.nodeId, mName);
+            this.state.benchmarks[key] = record;
+            this.state.benchmarksHistory.unshift(record);
+            if (this.state.benchmarksHistory.length > MAX_BENCHMARK_HISTORY) {
+              this.state.benchmarksHistory = this.state.benchmarksHistory.slice(0, MAX_BENCHMARK_HISTORY);
+            }
+            this._save();
+
+            job.results.push({
+              nodeId: node.nodeId,
+              nodeName: node.nodeName,
+              model: mName,
+              efficiencyScore: record.efficiencyScore,
+              qualityScore: record.qualityScore,
+              speedScore: record.speedScore,
+              resourceScore: record.resourceScore,
+              tokensPerSec: record.tokensPerSec,
+              ttftMs: record.ttftMs,
+              grade: record.grade,
+              vramFitLabel: record.vramFitLabel
+            });
+
+            this.matrix?.endFlow(flowId, {
+              status: 'done',
+              model: mName,
+              detail: `Hạng ${record.grade} (${record.efficiencyScore}đ) • ${record.tokensPerSec} tok/s • ${record.vramFitLabel}`
+            });
+          } catch (err) {
+            job.errors.push({ nodeId: node.nodeId, nodeName: node.nodeName, model: mName, error: err.message });
+            this.matrix?.endFlow(flowId, { status: 'error', detail: err.message });
+          }
+
+          job.completedTargets = i + 1;
+          job.progressPercent = Math.round(((i + 1) / targets.length) * 100);
+        }
+
+        if (job.autoEnforceQuota) {
+          for (const nId of touchedNodes) {
+            await this.enforceQuotaOnNode({ nodeId: nId, dryRun: false }).catch(() => {});
+          }
+        }
+
+        job.currentTarget = null;
+        job.status = job.results.length > 0 ? 'done' : 'error';
+        job.finishedAt = new Date().toISOString();
+
+        try {
+          const topSummary = job.results
+            .slice()
+            .sort((a, b) => b.efficiencyScore - a.efficiencyScore)
+            .slice(0, 5)
+            .map((r) => `${r.nodeName}/${r.model}: ${r.grade} (${r.efficiencyScore}đ, ${r.tokensPerSec} tok/s)`)
+            .join(' | ');
+          this.worklog?.addReport({
+            nodeId: cfg.nodeId,
+            nodeName: cfg.nodeName,
+            agent: 'Model Lab Benchmark',
+            engine: 'model-lab',
+            model: job.results[0]?.model || '',
+            title: `Benchmark ${cleanScope} (${job.results.length}/${targets.length} model, profile=${profKey})`,
+            report: topSummary || job.errors.map((e) => `${e.model}: ${e.error}`).join('; '),
+            status: job.errors.length > 0 && job.results.length === 0 ? 'error' : 'done',
+            durationMs: Math.max(0, Date.now() - new Date(job.startedAt).getTime()),
+            source: 'model-lab'
+          });
+        } catch {}
+      } catch (err) {
+        job.status = 'error';
+        job.errors.push({ error: err.message });
+        job.finishedAt = new Date().toISOString();
+      }
+    })();
+
+    return { ok: true, job };
+  }
+
+  // ---------------------------------------------------------
+  // Search Catalog (Curated + Ollama.com + HuggingFace GGUF) & On-Demand Pull
+  // ---------------------------------------------------------
+  async searchModels({ query = '', category = 'all', targetNodeId = '', targetNode = null } = {}) {
+    const q = String(query || '').trim();
+    const qLower = q.toLowerCase();
+    const cat = String(category || 'all').trim().toLowerCase();
+
+    const nodes = await this.getLinkedNodes().catch(() => []);
+    const resolvedTargetNode =
+      targetNode ||
+      (targetNodeId
+        ? nodes.find((n) => n.nodeId === targetNodeId || n.nodeName === targetNodeId)
+        : nodes.find((n) => n.isSelf)) ||
+      null;
+
+    // Build installed lookup across all online nodes
+    const installedByModel = new Map(); // lowerName -> [{ nodeId, nodeName }]
+    for (const n of nodes) {
+      for (const m of n.ollama?.models || []) {
+        const key = String(m.name || '').toLowerCase();
+        if (!installedByModel.has(key)) installedByModel.set(key, []);
+        installedByModel.get(key).push({ nodeId: n.nodeId, nodeName: n.nodeName });
+        // Also index base slug without `:latest`
+        if (key.endsWith(':latest')) {
+          const baseKey = key.slice(0, -':latest'.length);
+          if (!installedByModel.has(baseKey)) installedByModel.set(baseKey, []);
+          installedByModel.get(baseKey).push({ nodeId: n.nodeId, nodeName: n.nodeName });
+        }
+      }
+    }
+
+    // 1. Filter curated catalog
+    const curatedMatches = CURATED_MODELS.filter((item) => {
+      const catOk =
+        cat === 'all' ||
+        item.category === cat ||
+        (Array.isArray(item.categories) && item.categories.includes(cat));
+      if (!catOk) return false;
+      if (!qLower) return true;
+      const hay = `${item.name} ${item.description} ${item.parameterSize} ${(item.tags || []).join(' ')}`.toLowerCase();
+      return hay.includes(qLower);
+    }).map((item) => ({ ...item, source: 'curated' }));
+
+    // 2. Parallel online search when user types a query (4s timeout, never fails offline!)
+    let onlineMeta = { ollama: false, huggingface: false };
+    let onlineItems = [];
+    if (q.length >= 2) {
+      const [ollRes, hfRes] = await Promise.all([
+        searchOllamaRegistryOnline(q),
+        searchHuggingFaceGgufOnline(q)
+      ]);
+      onlineMeta = { ollama: ollRes.ok, huggingface: hfRes.ok };
+      onlineItems = [...ollRes.items, ...hfRes.items].filter((item) => {
+        if (cat === 'all') return true;
+        return item.category === cat || (Array.isArray(item.categories) && item.categories.includes(cat));
+      });
+    }
+
+    // 3. Deduplicate by model name (curated takes priority)
+    const seen = new Set();
+    const merged = [];
+    for (const item of [...curatedMatches, ...onlineItems]) {
+      const key = String(item.name || '').toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+
+      const installedOnNodes =
+        installedByModel.get(key) || installedByModel.get(`${key}:latest`) || [];
+      const compat = estimateHardwareCompatibility(item.sizeGb, item.minVramGb, resolvedTargetNode);
+
+      merged.push({
+        ...item,
+        installedOnNodes,
+        installedOnTarget: Boolean(
+          resolvedTargetNode && installedOnNodes.some((x) => x.nodeId === resolvedTargetNode.nodeId)
+        ),
+        compatibility: compat.status,
+        compatibilityLabel: compat.label
+      });
+    }
+
+    return {
+      ok: true,
+      query: q,
+      category: cat,
+      targetNode: resolvedTargetNode
+        ? {
+            nodeId: resolvedTargetNode.nodeId,
+            nodeName: resolvedTargetNode.nodeName,
+            vramGb: Number(resolvedTargetNode.gpu?.vramGb) || 0,
+            ramGb: Number(resolvedTargetNode.ram?.totalGb) || 0
+          }
+        : null,
+      onlineSources: onlineMeta,
+      results: merged
+    };
+  }
+
+  async pullModelOnDemand({
+    targetNodeId = '',
+    model,
+    lockOnDownload = true,
+    autoBenchmark = false,
+    benchmarkProfile = ''
+  } = {}) {
+    const cfg = this.getConfig();
+    const targetModel = String(model || '').trim();
+    if (!targetModel) throw new Error('Thiếu tên model cần tải (vd: qwen3:8b hoặc hf.co/...).');
+
+    const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
+    if (!resolved) throw new Error(`Không tìm thấy máy đích "${targetNodeId}".`);
+
+    const resolvedId = resolved.isSelf ? cfg.nodeId : resolved.node.nodeId;
+    const resolvedName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
+    const profKey = VALID_PROFILES.includes(benchmarkProfile)
+      ? benchmarkProfile
+      : this.state.settings.defaultBenchmarkProfile || 'quick';
+
+    // Immediately lock if requested so auto-prune never deletes user-requested downloads!
+    if (lockOnDownload !== false) {
+      this.setModelLock(resolvedId, targetModel, true, { source: 'user_request' });
+    }
+
+    if (resolved.isSelf) {
+      const out = startPullOllamaModel(cfg.ollamaUrl, targetModel, {
+        onComplete: (pullState) => {
+          if (pullState?.status === 'success' && autoBenchmark) {
+            this.startBenchmarkJob({
+              nodeId: resolvedId,
+              model: targetModel,
+              scope: 'single',
+              profile: profKey,
+              autoEnforceQuota: false
+            }).catch(() => {});
+          }
+        }
+      });
+      return {
+        ok: true,
+        targetNodeId: resolvedId,
+        targetNodeName: resolvedName,
+        model: targetModel,
+        locked: lockOnDownload !== false,
+        autoBenchmark: Boolean(autoBenchmark),
+        pull: out.pull
+      };
+    }
+
+    if (!resolved.node?.online) {
+      throw new Error(`Máy "${resolvedName}" hiện đang offline, không thể tải model.`);
+    }
+
+    const res = await this.peerFetch(resolved, '/api/peer-ai/pull-model', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: targetModel }),
+      signal: AbortSignal.timeout(20000)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Không gửi được lệnh tải model sang ${resolvedName} (HTTP ${res.status})`);
+    }
+
+    if (autoBenchmark) {
+      this._watchRemotePullForBenchmark({
+        resolved,
+        nodeId: resolvedId,
+        nodeName: resolvedName,
+        model: targetModel,
+        profile: profKey
+      });
+    }
+
+    return {
+      ok: true,
+      targetNodeId: resolvedId,
+      targetNodeName: resolvedName,
+      model: targetModel,
+      locked: lockOnDownload !== false,
+      autoBenchmark: Boolean(autoBenchmark),
+      pull: data.pull || { model: targetModel, status: 'starting', percent: 0 }
+    };
+  }
+
+  _watchRemotePullForBenchmark({ resolved, nodeId, nodeName, model, profile }) {
+    const watchKey = this._modelKey(nodeId, model);
+    if (this.remotePullWatchers.has(watchKey)) return;
+
+    const watcher = {
+      nodeId,
+      nodeName,
+      model,
+      status: 'watching',
+      startedAt: Date.now()
+    };
+    this.remotePullWatchers.set(watchKey, watcher);
+
+    const maxWaitMs = 30 * 60 * 1000; // 30 minutes max
+    const intervalMs = 8000;
+
+    (async () => {
+      try {
+        while (Date.now() - watcher.startedAt < maxWaitMs) {
+          await new Promise((r) => setTimeout(r, intervalMs));
+          try {
+            const res = await this.peerFetch(resolved, '/api/node/profile', {
+              signal: AbortSignal.timeout(6000)
+            });
+            if (!res.ok) continue;
+            const prof = await res.json().catch(() => null);
+            if (!prof?.ollama) continue;
+
+            const activePull = (prof.ollama.pulls || []).find(
+              (p) => String(p.model || '').toLowerCase() === model.toLowerCase()
+            );
+            if (activePull?.status === 'error') {
+              watcher.status = 'error';
+              return;
+            }
+            const installed = (prof.ollama.models || []).some((m) => {
+              const ml = String(m.name || '').toLowerCase();
+              const tl = model.toLowerCase();
+              return ml === tl || ml === `${tl}:latest` || `${ml}:latest` === tl;
+            });
+
+            if (installed && (!activePull || activePull.status === 'success')) {
+              watcher.status = 'benchmarking';
+              await this.startBenchmarkJob({
+                nodeId,
+                model,
+                scope: 'single',
+                profile,
+                autoEnforceQuota: false
+              });
+              watcher.status = 'done';
+              return;
+            }
+          } catch {}
+        }
+      } finally {
+        this.remotePullWatchers.delete(watchKey);
+      }
+    })();
+  }
+
+  // ---------------------------------------------------------
+  // Peer-to-Peer Model Transfer (Local<->Remote & Remote<->Remote)
+  // ---------------------------------------------------------
+  async startTransferJob({
+    sourceNodeId,
+    targetNodeId,
+    model,
+    targetModelName = '',
+    lockOnTarget = true,
+    autoBenchmark = false,
+    autoEnforceQuota = false,
+    benchmarkProfile = ''
+  } = {}) {
+    const cfg = this.getConfig();
+    const srcIdInput = String(sourceNodeId || cfg.nodeId || '').trim();
+    const dstIdInput = String(targetNodeId || '').trim();
+    const srcModel = String(model || '').trim();
+    const dstModel = String(targetModelName || srcModel).trim();
+
+    if (!srcModel) throw new Error('Thiếu tên model cần chuyển.');
+    if (!dstIdInput) throw new Error('Thiếu máy đích để nhận model.');
+
+    const srcResolved = this.resolveTarget(srcIdInput, null);
+    const dstResolved = this.resolveTarget(dstIdInput, null);
+    if (!srcResolved) throw new Error(`Không tìm thấy máy nguồn "${srcIdInput}".`);
+    if (!dstResolved) throw new Error(`Không tìm thấy máy đích "${dstIdInput}".`);
+
+    const resolvedSrcId = srcResolved.isSelf ? cfg.nodeId : srcResolved.node.nodeId;
+    const resolvedSrcName = srcResolved.isSelf ? cfg.nodeName : srcResolved.node.nodeName;
+    const resolvedDstId = dstResolved.isSelf ? cfg.nodeId : dstResolved.node.nodeId;
+    const resolvedDstName = dstResolved.isSelf ? cfg.nodeName : dstResolved.node.nodeName;
+
+    if (resolvedSrcId === resolvedDstId) {
+      throw new Error('Máy nguồn và máy đích phải là hai máy khác nhau.');
+    }
+    if (!srcResolved.isSelf && (!srcResolved.node?.online || !/^https?:\/\//i.test(srcResolved.baseUrl || ''))) {
+      throw new Error(`Máy nguồn "${resolvedSrcName}" cần online và có địa chỉ HTTP/LAN trực tiếp để stream model P2P.`);
+    }
+    if (!dstResolved.isSelf && (!dstResolved.node?.online || !/^https?:\/\//i.test(dstResolved.baseUrl || ''))) {
+      throw new Error(`Máy đích "${resolvedDstName}" cần online và có địa chỉ HTTP/LAN trực tiếp để nhận model P2P.`);
+    }
+
+    const jobId = `xfer-${crypto.randomBytes(4).toString('hex')}`;
+    const profKey = VALID_PROFILES.includes(benchmarkProfile)
+      ? benchmarkProfile
+      : this.state.settings.defaultBenchmarkProfile || 'quick';
+
+    const job = {
+      id: jobId,
+      status: 'inspecting',
+      sourceNodeId: resolvedSrcId,
+      sourceNodeName: resolvedSrcName,
+      targetNodeId: resolvedDstId,
+      targetNodeName: resolvedDstName,
+      model: srcModel,
+      targetModel: dstModel,
+      lockOnTarget: Boolean(lockOnTarget),
+      autoBenchmark: Boolean(autoBenchmark),
+      autoEnforceQuota: Boolean(autoEnforceQuota),
+      totalBytes: 0,
+      transferredBytes: 0,
+      percent: 0,
+      speedMBps: 0,
+      totalBlobs: 0,
+      completedBlobs: 0,
+      skippedBlobs: 0,
+      currentBlob: '',
+      message: `Đang kiểm tra manifest & blobs của "${srcModel}" trên ${resolvedSrcName}...`,
+      error: null,
+      startedAt: new Date().toISOString(),
+      finishedAt: null
+    };
+    this.transferJobs.set(jobId, job);
+    this._trimJobMap(this.transferJobs);
+
+    const flowId = this.matrix?.beginFlow({
+      fromNodeId: resolvedSrcId,
+      fromNodeName: resolvedSrcName,
+      toNodeId: resolvedDstId,
+      toNodeName: resolvedDstName,
+      actionType: 'send-file',
+      actionLabel: `Chuyển P2P model ${srcModel}`,
+      engine: 'model-lab',
+      model: dstModel,
+      detail: `${resolvedSrcName} → ${resolvedDstName}`
+    });
+
+    (async () => {
+      const transferStartAt = Date.now();
+      let streamedBytesActual = 0;
+
+      try {
+        // 1. Inspect source blobs
+        let inspectInfo;
+        if (srcResolved.isSelf) {
+          inspectInfo = await inspectLocalOllamaModelBlobs(
+            cfg.ollamaUrl,
+            srcModel,
+            this._getExtraModelDirs()
+          );
+        } else {
+          const r = await this.peerFetch(
+            srcResolved,
+            `/api/peer-ai/model-lab/inspect-model?model=${encodeURIComponent(srcModel)}`,
+            { signal: AbortSignal.timeout(30000) }
+          );
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok || !Array.isArray(data.blobs)) {
+            throw new Error(data.error || `Không đọc được danh sách blob từ ${resolvedSrcName} (HTTP ${r.status})`);
+          }
+          inspectInfo = data;
+        }
+
+        const blobs = Array.isArray(inspectInfo.blobs) ? inspectInfo.blobs : [];
+        if (blobs.length === 0) {
+          throw new Error(`Model "${srcModel}" không có file blob khả dụng trên ${resolvedSrcName}.`);
+        }
+
+        job.totalBlobs = blobs.length;
+        job.totalBytes =
+          Number(inspectInfo.totalBytes) || blobs.reduce((sum, b) => sum + (Number(b.size) || 0), 0);
+        job.status = 'transferring';
+
+        const filesMap = {};
+
+        // 2. Deduplicate & stream each blob directly without buffering in RAM!
+        for (let i = 0; i < blobs.length; i++) {
+          const blob = blobs[i];
+          const digest = String(blob.digest || '').trim().toLowerCase();
+          const blobSize = Number(blob.size) || 0;
+          filesMap[blob.fileName] = digest;
+          job.currentBlob = `${blob.fileName} (${i + 1}/${blobs.length})`;
+          job.message = `Đang kiểm tra blob ${i + 1}/${blobs.length}: ${blob.fileName}...`;
+
+          // Check if target already has this blob digest
+          let exists = false;
+          if (dstResolved.isSelf) {
+            exists = await checkOllamaBlobExists(cfg.ollamaUrl, digest);
+          } else {
+            const exRes = await this.peerFetch(dstResolved, '/api/peer-ai/model-lab/blob-exists', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ digest }),
+              signal: AbortSignal.timeout(15000)
+            });
+            const exData = await exRes.json().catch(() => ({}));
+            exists = Boolean(exRes.ok && exData.exists);
+          }
+
+          if (exists) {
+            job.skippedBlobs += 1;
+            job.completedBlobs += 1;
+            job.transferredBytes += blobSize;
+            job.percent =
+              job.totalBytes > 0
+                ? Math.min(99, Math.round((job.transferredBytes / job.totalBytes) * 100))
+                : Math.round(((i + 1) / blobs.length) * 95);
+            job.message = `Bỏ qua blob đã có sẵn trên máy đích (${blob.fileName})`;
+            continue;
+          }
+
+          job.message = `Đang truyền trực tiếp ${blob.fileName} (${(blobSize / 1024 / 1024 / 1024).toFixed(2)} GB)...`;
+
+          // Open source stream (file stream if local, HTTP stream if remote)
+          let sourceStream;
+          let streamLength = blobSize;
+          if (srcResolved.isSelf) {
+            if (!blob.filePath || !fs.existsSync(blob.filePath)) {
+              throw new Error(`Không tìm thấy file blob cục bộ: ${blob.digest}`);
+            }
+            sourceStream = fs.createReadStream(blob.filePath, { highWaterMark: 256 * 1024 });
+          } else {
+            const remoteSrc = await openRemoteBlobReadStream(
+              srcResolved.baseUrl,
+              this.peerAuthHeaders(srcResolved.peer),
+              digest
+            );
+            sourceStream = remoteSrc.stream;
+            if (!streamLength && remoteSrc.contentLength > 0) {
+              streamLength = remoteSrc.contentLength;
+            }
+          }
+
+          // Byte-counting passthrough Transform updating progress every ~300ms
+          let lastTickAt = Date.now();
+          let pendingBytes = 0;
+          const flushMetrics = () => {
+            if (pendingBytes > 0) {
+              job.transferredBytes += pendingBytes;
+              streamedBytesActual += pendingBytes;
+              pendingBytes = 0;
+            }
+            if (job.totalBytes > 0) {
+              job.percent = Math.min(99, Math.round((job.transferredBytes / job.totalBytes) * 100));
+            }
+            const elapsedSec = Math.max(0.2, (Date.now() - transferStartAt) / 1000);
+            job.speedMBps = Math.round((streamedBytesActual / 1024 / 1024 / elapsedSec) * 10) / 10;
+            this.matrix?.updateFlow(flowId, {
+              detail: `${job.percent}% • ${job.speedMBps} MB/s (${blob.fileName})`
+            });
+          };
+
+          const meter = new Transform({
+            transform(chunk, _enc, cb) {
+              pendingBytes += chunk.length;
+              const now = Date.now();
+              if (now - lastTickAt >= 300) {
+                lastTickAt = now;
+                flushMetrics();
+              }
+              cb(null, chunk);
+            },
+            flush(cb) {
+              flushMetrics();
+              cb();
+            }
+          });
+
+          sourceStream.on('error', (err) => {
+            meter.destroy(err);
+          });
+          sourceStream.pipe(meter);
+
+          if (dstResolved.isSelf) {
+            await pushStreamToOllamaBlob(cfg.ollamaUrl, digest, meter, streamLength);
+          } else {
+            await pushStreamToRemotePeerBlob(
+              dstResolved.baseUrl,
+              this.peerAuthHeaders(dstResolved.peer),
+              digest,
+              meter,
+              streamLength
+            );
+          }
+
+          job.completedBlobs += 1;
+        }
+
+        // 3. Finalize model registration on target Ollama
+        job.status = 'finalizing';
+        job.percent = 99;
+        job.message = `Đang đăng ký model "${dstModel}" vào Ollama trên ${resolvedDstName}...`;
+
+        const finalizePayload = {
+          model: dstModel,
+          files: filesMap,
+          template: inspectInfo.template || '',
+          system: inspectInfo.system || '',
+          parameters: inspectInfo.parameters || {},
+          license: inspectInfo.license || ''
+        };
+
+        if (dstResolved.isSelf) {
+          await createOllamaModelFromBlobs(cfg.ollamaUrl, finalizePayload);
+        } else {
+          const finRes = await this.peerFetch(dstResolved, '/api/peer-ai/model-lab/finalize-model', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(finalizePayload),
+            signal: AbortSignal.timeout(300000)
+          });
+          const finData = await finRes.json().catch(() => ({}));
+          if (!finRes.ok || !finData.ok) {
+            throw new Error(finData.error || `Đăng ký model trên ${resolvedDstName} thất bại (HTTP ${finRes.status})`);
+          }
+        }
+
+        // 4. Apply target lock metadata
+        this.setModelLock(resolvedDstId, dstModel, Boolean(lockOnTarget), {
+          source: 'p2p_transfer'
+        });
+
+        // 5. Optional auto-benchmark & quota enforcement
+        if (autoBenchmark) {
+          job.status = 'benchmarking';
+          job.message = `Đã chuyển xong! Đang tự động benchmark "${dstModel}" trên ${resolvedDstName}...`;
+          this.startBenchmarkJob({
+            nodeId: resolvedDstId,
+            model: dstModel,
+            scope: 'single',
+            profile: profKey,
+            autoEnforceQuota: Boolean(autoEnforceQuota)
+          }).catch(() => {});
+        } else if (autoEnforceQuota) {
+          this.enforceQuotaOnNode({ nodeId: resolvedDstId, dryRun: false }).catch(() => {});
+        }
+
+        job.status = 'done';
+        job.percent = 100;
+        job.message = `Đã chuyển thành công "${dstModel}" từ ${resolvedSrcName} sang ${resolvedDstName}${job.skippedBlobs > 0 ? ` (tái sử dụng ${job.skippedBlobs} blob)` : ''}!`;
+        job.finishedAt = new Date().toISOString();
+
+        this.matrix?.endFlow(flowId, {
+          status: 'done',
+          model: dstModel,
+          detail: `${(job.totalBytes / 1024 / 1024 / 1024).toFixed(2)} GB @ ${job.speedMBps} MB/s`
+        });
+
+        try {
+          this.worklog?.addReport({
+            nodeId: resolvedDstId,
+            nodeName: resolvedDstName,
+            agent: 'Model Lab P2P Transfer',
+            engine: 'model-lab',
+            model: dstModel,
+            title: `Chuyển model P2P: ${srcModel} (${resolvedSrcName} → ${resolvedDstName})`,
+            report: `${job.message} Tổng ${(job.totalBytes / 1024 / 1024 / 1024).toFixed(2)} GB, tốc độ TB ${job.speedMBps} MB/s.`,
+            status: 'done',
+            durationMs: Math.max(0, Date.now() - transferStartAt),
+            source: 'model-lab'
+          });
+        } catch {}
+      } catch (err) {
+        job.status = 'error';
+        job.error = err.message || 'Lỗi chuyển model P2P';
+        job.message = `Thất bại: ${job.error}`;
+        job.finishedAt = new Date().toISOString();
+        this.matrix?.endFlow(flowId, { status: 'error', detail: job.error });
+      }
+    })();
+
+    return { ok: true, job };
+  }
+
+  // ---------------------------------------------------------
+  // Dynamic Rotation Recommendation, Apply & Swarm Integration
+  // ---------------------------------------------------------
+  async recommendRotation({ instruction = '', category = '', nodeId = '' } = {}) {
+    const nodes = await this.getLinkedNodes();
+    const roster = this._buildRosterFromNodes(nodes);
+    const mode = this.state.rotation.mode || 'auto_smart';
+
+    if (nodeId) {
+      const node = roster.find((n) => n.nodeId === nodeId || n.nodeName === nodeId);
+      if (!node || !node.ollamaAvailable) {
+        return {
+          ok: true,
+          category: category || classifyTaskCategory(instruction),
+          mode,
+          recommendation: null,
+          candidates: []
+        };
+      }
+      const perNodeBench = new Map();
+      for (const m of node.models) {
+        const b = this.getBenchmarkRecord(node.nodeId, m);
+        if (b) perNodeBench.set(m, b);
+      }
+      const picked = pickBestModelForTask(instruction, node.models, node.activeModel, {
+        benchmarkMap: perNodeBench,
+        rotationMode: mode,
+        categoryOverride: category
+      });
+      return {
+        ok: true,
+        category: picked.category,
+        mode,
+        recommendation: {
+          nodeId: node.nodeId,
+          nodeName: node.nodeName,
+          model: picked.recommendedModel,
+          currentModel: node.activeModel,
+          shouldSwitch: picked.shouldSwitch,
+          score: picked.score,
+          reason: picked.reason
+        },
+        candidates: picked.candidates.map((c) => ({
+          nodeId: node.nodeId,
+          nodeName: node.nodeName,
+          model: c.name,
+          score: c.score,
+          hasBenchmark: c.hasBenchmark,
+          efficiencyScore: c.efficiencyScore,
+          tokensPerSec: c.tokensPerSec
+        }))
+      };
+    }
+
+    const res = selectBestLocalModelAcrossMesh({
+      instruction,
+      categoryOverride: category,
+      roster,
+      benchmarkLookup: (nId, m) => this.getBenchmarkRecord(nId, m),
+      rotation: this.state.rotation
+    });
+
+    return {
+      ok: true,
+      category: res.category,
+      mode,
+      recommendation: res.recommended,
+      candidates: res.candidates
+    };
+  }
+
+  async applyRotation({ instruction = '', category = '', nodeId = '', model = '' } = {}) {
+    const recRes = await this.recommendRotation({ instruction, category, nodeId });
+    const targetNodeId = String(nodeId || recRes.recommendation?.nodeId || '').trim();
+    const targetModel = String(model || recRes.recommendation?.model || '').trim();
+    const targetNodeName = recRes.recommendation?.nodeName || targetNodeId;
+    const fromModel = recRes.recommendation?.currentModel || '';
+
+    if (!targetNodeId || !targetModel) {
+      throw new Error('Không tìm thấy máy/model phù hợp để xoay vòng.');
+    }
+    if (!this.switchNodeModel) {
+      throw new Error('Hàm switchNodeModel chưa được cấu hình trong ModelLabManager.');
+    }
+
+    const switchResult = await this.switchNodeModel({ targetNodeId, model: targetModel });
+    const entry = this.recordRotation({
+      category: recRes.category,
+      nodeId: targetNodeId,
+      nodeName: targetNodeName,
+      fromModel,
+      toModel: targetModel,
+      mode: this.state.rotation.mode,
+      reason: recRes.recommendation?.reason || `Chuyển model thủ công sang ${targetModel}`,
+      trigger: model ? 'manual' : 'apply-recommended'
+    });
+
+    return {
+      ok: true,
+      nodeId: targetNodeId,
+      nodeName: targetNodeName,
+      model: targetModel,
+      category: recRes.category,
+      reason: entry.reason,
+      rotationEntry: entry,
+      switchResult
+    };
+  }
+
+  // Synchronous fast selector called directly by SwarmOrchestrator before executing local-ai tasks!
+  selectOptimalLocalModelForTask({ instruction = '', roster = [], preferredNodeId = '' } = {}) {
+    if (!this.state.rotation.enabled || this.state.rotation.mode === 'manual') {
+      return {
+        enabled: false,
+        mode: this.state.rotation.mode,
+        category: classifyTaskCategory(instruction),
+        shouldSwitch: false,
+        recommended: null,
+        candidates: []
+      };
+    }
+
+    let eligibleRoster = Array.isArray(roster) ? roster : [];
+    if (preferredNodeId && !this.state.rotation.allowCrossNode) {
+      const onlyPref = eligibleRoster.filter((r) => r.nodeId === preferredNodeId);
+      if (onlyPref.length > 0) eligibleRoster = onlyPref;
+    }
+
+    const meshPick = selectBestLocalModelAcrossMesh({
+      instruction,
+      roster: eligibleRoster,
+      benchmarkLookup: (nId, m) => this.getBenchmarkRecord(nId, m),
+      rotation: this.state.rotation
+    });
+
+    return {
+      enabled: true,
+      mode: this.state.rotation.mode,
+      category: meshPick.category,
+      shouldSwitch: Boolean(meshPick.recommended?.shouldSwitch),
+      recommended: meshPick.recommended,
+      candidates: meshPick.candidates
+    };
+  }
+
+  // ---------------------------------------------------------
+  // Overview, Comparison Matrix & Live Jobs Snapshot
+  // ---------------------------------------------------------
+  getJobsStatus() {
+    const benchmarks = Array.from(this.benchmarkJobs.values()).sort(
+      (a, b) => Date.parse(b.startedAt || 0) - Date.parse(a.startedAt || 0)
+    );
+    const transfers = Array.from(this.transferJobs.values()).sort(
+      (a, b) => Date.parse(b.startedAt || 0) - Date.parse(a.startedAt || 0)
+    );
+    return {
+      ok: true,
+      benchmarks,
+      transfers,
+      pulls: getPullProgress()
+    };
+  }
+
+  async getOverview() {
+    const allNodes = await this.getLinkedNodes();
+    const desktopNodes = allNodes.filter(
+      (n) => n && n.deviceType !== 'mobile' && n.platform !== 'android'
+    );
+
+    const evaluatedNodes = desktopNodes.map((n) => this.evaluateNodeQuota(n));
+
+    // Build cross-machine comparison matrix grouped by model name
+    const matrixMap = new Map(); // modelName -> entry
+    const ensureRow = (modelName) => {
+      if (!matrixMap.has(modelName)) {
+        matrixMap.set(modelName, {
+          model: modelName,
+          bestNodeId: '',
+          bestNodeName: '',
+          bestEfficiencyScore: 0,
+          bestTokensPerSec: 0,
+          bestGrade: '',
+          installedCount: 0,
+          benchmarkedCount: 0,
+          nodes: {}
+        });
+      }
+      return matrixMap.get(modelName);
+    };
+
+    for (const nodeEval of evaluatedNodes) {
+      for (const m of nodeEval.models) {
+        const row = ensureRow(m.name);
+        row.installedCount += 1;
+        const b = m.benchmark;
+        if (m.benchmarked && b) {
+          row.benchmarkedCount += 1;
+          if (
+            b.efficiencyScore > row.bestEfficiencyScore ||
+            (b.efficiencyScore === row.bestEfficiencyScore && (b.tokensPerSec || 0) > row.bestTokensPerSec)
+          ) {
+            row.bestNodeId = nodeEval.nodeId;
+            row.bestNodeName = nodeEval.nodeName;
+            row.bestEfficiencyScore = b.efficiencyScore;
+            row.bestTokensPerSec = b.tokensPerSec || 0;
+            row.bestGrade = b.grade || '';
+          }
+        }
+        row.nodes[nodeEval.nodeId] = {
+          nodeId: nodeEval.nodeId,
+          nodeName: nodeEval.nodeName,
+          installed: true,
+          loaded: m.loaded,
+          locked: m.locked,
+          quotaStatus: m.quotaStatus,
+          sizeGb: m.sizeGb,
+          vramGb: m.vramGb,
+          benchmarked: m.benchmarked,
+          efficiencyScore: b?.efficiencyScore || 0,
+          qualityScore: b?.qualityScore || 0,
+          speedScore: b?.speedScore || 0,
+          resourceScore: b?.resourceScore || 0,
+          tokensPerSec: b?.tokensPerSec || 0,
+          ttftMs: b?.ttftMs || 0,
+          grade: b?.grade || '',
+          vramFitLabel: b?.vramFitLabel || '',
+          benchmarkedAt: b?.benchmarkedAt || null
+        };
+      }
+    }
+
+    const comparisonMatrix = Array.from(matrixMap.values()).sort((a, b) => {
+      if (b.bestEfficiencyScore !== a.bestEfficiencyScore) {
+        return b.bestEfficiencyScore - a.bestEfficiencyScore;
+      }
+      if (b.installedCount !== a.installedCount) {
+        return b.installedCount - a.installedCount;
+      }
+      return a.model.localeCompare(b.model);
+    });
+
+    // Build live task recommendations across all 4 categories
+    const roster = this._buildRosterFromNodes(allNodes);
+    const taskRecommendations = {};
+    for (const cat of TASK_CATEGORIES) {
+      const picked = selectBestLocalModelAcrossMesh({
+        categoryOverride: cat,
+        roster,
+        benchmarkLookup: (nId, m) => this.getBenchmarkRecord(nId, m),
+        rotation: this.state.rotation
+      });
+      taskRecommendations[cat] = picked.recommended || null;
+    }
+
+    return {
+      ok: true,
+      settings: this.getSettings(),
+      rotation: this.getRotationConfig(),
+      taskRecommendations,
+      nodes: evaluatedNodes,
+      comparisonMatrix,
+      jobs: this.getJobsStatus(),
+      benchmarksHistory: this.state.benchmarksHistory.slice(0, 50)
+    };
+  }
+}
