@@ -162,7 +162,7 @@ import {
   configureAutoLogin
 } from './machine-setup.mjs';
 
-let APP_VERSION = '5.11.39';
+let APP_VERSION = '5.11.40';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -1370,10 +1370,16 @@ async function getLinkedNodes() {
   return [{ ...local, isSelf: true, online: true, paired: true, routeType: 'self', source: 'self' }, ...trusted];
 }
 
-async function findBestAiHub(swarmId = '') {
+async function findBestAiHub(swarmId = '', peerScopeNodeId = '') {
   const allNodes = await getLinkedNodes();
-  const targetSwarmId = String(swarmId || '').trim() || getActiveSwarmId(config);
-  const nodes = allNodes.filter((n) => isNodeInSwarm(config, n.nodeId, targetSwarmId));
+  let nodes;
+  if (peerScopeNodeId) {
+    const shared = sharedSwarmIds(config, peerScopeNodeId);
+    nodes = allNodes.filter((n) => n.isSelf || shared.some((sid) => isNodeInSwarm(config, n.nodeId, sid)));
+  } else {
+    const targetSwarmId = String(swarmId || '').trim() || getActiveSwarmId(config);
+    nodes = allNodes.filter((n) => isNodeInSwarm(config, n.nodeId, targetSwarmId));
+  }
   const candidates = nodes
     .filter((n) => n.online && n.ollama?.available && (n.ollama.models?.length || 0) > 0)
     .sort((a, b) => (b.aiScore || 0) - (a.aiScore || 0));
@@ -5037,6 +5043,7 @@ async function handleRequest(req, res) {
                 httpPort = Number(u.port) || 48788;
               } catch {}
             }
+            const prevAutoSwarmIds = preservePeerSwarmIds(resolvedNodeId, ownSwarmId(config));
             config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== resolvedNodeId);
             config.trustedPeers[resolvedNodeId] = {
               nodeId: resolvedNodeId,
@@ -5047,8 +5054,11 @@ async function handleRequest(req, res) {
               remoteUrl: cleanRemote,
               platform: data.targetPlatform || 'unknown',
               sharedSecret,
-              pairedAt: new Date().toISOString()
+              pairedAt: new Date().toISOString(),
+              swarmIds: prevAutoSwarmIds
             };
+            tagPeerSwarm(config, resolvedNodeId, ownSwarmId(config));
+            ensureSwarmState(config);
             saveConfig(config);
             pairing.clearNodeRequests(resolvedNodeId);
             await discovery.syncAll();
@@ -5130,6 +5140,7 @@ async function handleRequest(req, res) {
                 } catch {}
               }
 
+              const prevApproveSwarmIds = preservePeerSwarmIds(inc.fromNodeId, ownSwarmId(config));
               config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== inc.fromNodeId);
               config.trustedPeers[inc.fromNodeId] = {
                 nodeId: inc.fromNodeId,
@@ -5140,8 +5151,11 @@ async function handleRequest(req, res) {
                 remoteUrl: peerRemoteUrl,
                 platform: inc.fromPlatform,
                 sharedSecret,
-                pairedAt: new Date().toISOString()
+                pairedAt: new Date().toISOString(),
+                swarmIds: prevApproveSwarmIds
               };
+              tagPeerSwarm(config, inc.fromNodeId, ownSwarmId(config));
+              ensureSwarmState(config);
               saveConfig(config);
               pairing.deleteIncoming(reqId);
               await discovery.syncAll();
@@ -5231,6 +5245,8 @@ async function handleRequest(req, res) {
         }
         pairing.clearNodeRequests(nodeId);
         discovery.removeNode(nodeId);
+        ensureSwarmState(config);
+        syncNodeSlots(config, saveConfig);
         saveConfig(config);
         return sendJson(res, 200, { ok: true, removed: nodeId, hidden: Boolean(hide || hideMutual) });
       }
@@ -6590,8 +6606,12 @@ async function handleRequest(req, res) {
 
       // === UNRESTRICTED INTER-AI COLLABORATION BUS (For Antigravity, Claude, OpenCode, NOD, Codex, Gemini!) ===
       if (req.method === 'GET' && pathname === '/api/ai-bus/roster') {
-        const nodes = await getLinkedNodes();
+        ensureSwarmState(config);
+        const requestedSwarmId = String(url.searchParams.get('swarmId') || '').trim();
+        const targetSwarmId = (requestedSwarmId && config.swarms?.[requestedSwarmId]) ? requestedSwarmId : getActiveSwarmId(config);
+        const nodes = (await getLinkedNodes()).filter((n) => isNodeInSwarm(config, n.nodeId, targetSwarmId));
         return sendJson(res, 200, {
+          swarmId: targetSwarmId,
           leadAi: config.leadAi,
           roster: buildAiRoster(nodes)
         });
@@ -6623,6 +6643,7 @@ async function handleRequest(req, res) {
           leadAi: body.leadAi || config.leadAi,
           hostNodeId: body.hostNodeId || '',
           projectId: body.projectId || '',
+          swarmId: body.swarmId || '',
           sender: body.from || 'AI Agent'
         });
         return sendJson(res, 200, result);
@@ -7115,11 +7136,23 @@ async function handleRequest(req, res) {
         return sendJson(res, out.ok ? 200 : 500, out);
       }
 
-      // Authenticated Node Profile (with HMAC nonce proof against spoofing)
+      // Authenticated Node Profile (with HMAC nonce proof against spoofing & per-Swarm slot isolation)
       if (req.method === 'GET' && pathname === '/api/node/profile') {
         const profile = await getLocalProfile();
         profile.controlAclSupported = true;
         profile.callerControlAllowed = auth.isLocal ? true : isPeerControlAllowed(config, auth.peerNodeId);
+        if (!auth.isLocal && auth.peerNodeId) {
+          const ownId = ownSwarmId(config);
+          if (isNodeInSwarm(config, auth.peerNodeId, ownId)) {
+            const ownSlotInfo = getOwnSwarmSlotsForPeer();
+            profile.nodeSlots = ownSlotInfo.nodeSlots;
+            profile.nodeSlotsUpdatedAt = ownSlotInfo.nodeSlotsUpdatedAt;
+          } else {
+            profile.nodeSlots = {};
+            profile.nodeSlotsAuthority = false;
+            profile.nodeSlotsUpdatedAt = 0;
+          }
+        }
         const extra = {};
         const nonce = url.searchParams.get('nonce');
         if (nonce && auth.peer?.sharedSecret) {
@@ -7140,6 +7173,8 @@ async function handleRequest(req, res) {
           }
           pairing.clearNodeRequests(auth.peerNodeId);
           discovery.removeNode(auth.peerNodeId);
+          ensureSwarmState(config);
+          syncNodeSlots(config, saveConfig);
           saveConfig(config);
         }
         return sendJson(res, 200, { ok: true });
@@ -7252,7 +7287,9 @@ async function handleRequest(req, res) {
         try {
           const localProf = await getLocalProfile();
           const availableClis = Object.values(localProf.agents || {}).filter((a) => a && a.available).map((a) => a.id);
-          const aiHub = engine === 'local-ai' ? await findBestAiHub() : null;
+          const aiHub = engine === 'local-ai'
+            ? await findBestAiHub('', auth.isLocal ? '' : auth.peerNodeId)
+            : null;
           if (aiHub?.model) matrix.updateFlow(execFlowId, { model: aiHub.model });
           const execRes = await executeTaskLocally({
             project,
