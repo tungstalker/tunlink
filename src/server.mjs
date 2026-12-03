@@ -124,6 +124,17 @@ import {
   resolveClientSlotHint,
   proxyPeerSlotRequest
 } from './slots.mjs';
+import {
+  ensureControlAclConfig,
+  isPeerControlAllowed,
+  checkRequestControlPermission,
+  grantPeerControl,
+  revokePeerControl,
+  rotateControlPin,
+  verifyControlPinAndGrant,
+  listControlPermissions,
+  isControlProtectedPeerPath
+} from './control-acl.mjs';
 import { AgentTunnelManager } from './agent-tunnel.mjs';
 import {
   normalizePlatform,
@@ -135,7 +146,7 @@ import {
   configureAutoLogin
 } from './machine-setup.mjs';
 
-let APP_VERSION = '5.11.2';
+let APP_VERSION = '5.11.3';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -762,6 +773,17 @@ function getWebAuthContext(req, currentPath = '') {
   ) {
     const peerAuth = authenticatePeer(req);
     if (peerAuth.ok && !peerAuth.isLocal) {
+      const perm = checkRequestControlPermission(config, req, peerAuth);
+      if (!perm.allowed) {
+        return {
+          ok: false,
+          isLocal: false,
+          authMethod: 'peer-portal',
+          controlDenied: true,
+          peerNodeId: peerAuth.peerNodeId,
+          peer: peerAuth.peer
+        };
+      }
       return { ok: true, isLocal: false, authMethod: 'peer-portal', device: null, deviceId: null, peerNodeId: peerAuth.peerNodeId };
     }
   }
@@ -942,8 +964,102 @@ async function pollOutgoingClaims() {
   }
 }
 
+async function claimSingleOutgoingJoin(outJoin) {
+  if (!outJoin || !outJoin.hubUrl) return { status: 'pending' };
+  if (outJoin.status === 'rejected') {
+    return { status: 'rejected', error: outJoin.error || 'Chủ Swarm đã từ chối yêu cầu gia nhập.' };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await fetch(`${outJoin.hubUrl}/api/swarm/join-claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reqId: outJoin.reqId,
+        fromNodeId: config.nodeId,
+        halfSecretA: outJoin.halfSecretA
+      }),
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    if (!res.ok) return { status: 'pending' };
+    const data = await res.json();
+    if (data.status === 'rejected') {
+      outJoin.status = 'rejected';
+      outJoin.error = 'Chủ Swarm đã từ chối yêu cầu gia nhập.';
+      pairing.persist();
+      return { status: 'rejected', error: outJoin.error };
+    }
+    if (data.status === 'not_found') {
+      return { status: 'not_found' };
+    }
+    if (data.status !== 'approved' || !data.halfSecretB) {
+      return { status: 'pending' };
+    }
+
+    const sharedSecret = deriveSharedSecret(outJoin.halfSecretA, data.halfSecretB, config.nodeId, outJoin.hubNodeId);
+    const proof = computeNonceProof(sharedSecret, outJoin.reqId);
+
+    const finRes = await fetch(`${outJoin.hubUrl}/api/swarm/join-finalize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reqId: outJoin.reqId,
+        fromNodeId: config.nodeId,
+        proof
+      })
+    });
+    if (!finRes.ok) return { status: 'pending' };
+
+    const isTargetLan = isPrivateLanUrl(outJoin.hubUrl);
+    const hubRemoteUrl = data.targetPublicUrl
+      ? normalizeEndpointUrl(data.targetPublicUrl)
+      : (!isTargetLan ? outJoin.hubUrl : '');
+    const hubLanUrl = isTargetLan ? outJoin.hubUrl : '';
+
+    config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== outJoin.hubNodeId);
+    config.trustedPeers[outJoin.hubNodeId] = {
+      nodeId: outJoin.hubNodeId,
+      nodeName: data.targetNodeName || outJoin.hubNodeName,
+      lanIp: isTargetLan ? new URL(outJoin.hubUrl).hostname : '',
+      httpPort: isTargetLan ? (Number(new URL(outJoin.hubUrl).port) || 48788) : 443,
+      lanUrl: hubLanUrl,
+      remoteUrl: hubRemoteUrl,
+      platform: data.targetPlatform || 'unknown',
+      sharedSecret,
+      pairedAt: new Date().toISOString()
+    };
+    revokePeerControl(config, outJoin.hubNodeId);
+    saveConfig(config);
+    pairing.deleteJoinOutgoing(outJoin.reqId);
+    setTimeout(() => discovery.syncAll(), 500);
+    return {
+      status: 'joined',
+      hubNodeId: outJoin.hubNodeId,
+      hubNodeName: data.targetNodeName || outJoin.hubNodeName
+    };
+  } catch {
+    clearTimeout(timer);
+    return { status: 'pending' };
+  }
+}
+
+async function pollOutgoingJoinRequests() {
+  const list = pairing.getAllJoinOutgoing();
+  for (const outJoin of list) {
+    if (!outJoin.hubUrl || outJoin.status === 'rejected') continue;
+    try {
+      await claimSingleOutgoingJoin(outJoin);
+    } catch {
+      // retry next tick
+    }
+  }
+}
+
 const claimPoller = setInterval(() => {
   pollOutgoingClaims().catch(() => {});
+  pollOutgoingJoinRequests().catch(() => {});
 }, 2500);
 
 function sendJson(res, status, data, extraHeaders = {}) {
@@ -952,7 +1068,7 @@ function sendJson(res, status, data, extraHeaders = {}) {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Private-Network': 'true',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
     ...extraHeaders
   });
@@ -1186,7 +1302,7 @@ async function handleRequest(req, res) {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Private-Network': 'true',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
       'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS'
     });
     return res.end();
@@ -1257,8 +1373,10 @@ async function handleRequest(req, res) {
           const chunks = [];
           for await (const ch of req) chunks.push(ch);
           const rawBody = chunks.length > 0 ? Buffer.concat(chunks).toString('utf8') : undefined;
+          const originNodeHdr = req.headers['x-tunlink-origin-node'] || req.headers['x-tunlink-node'];
           const wsHeaders = {
             ...(req.headers['content-type'] ? { 'Content-Type': req.headers['content-type'] } : {}),
+            ...(originNodeHdr ? { 'x-tunlink-origin-node': String(originNodeHdr).trim() } : {}),
             ...(extraHeaders || {})
           };
           const wsRes = await agentTunnel.fetchLike(targetNodeId, `${slotMatch.restPath}${url.search || ''}`, {
