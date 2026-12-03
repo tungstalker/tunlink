@@ -711,7 +711,8 @@ function renderRosterControls(roster, leadAi) {
   }
 
   const projSel = document.getElementById('sel-project');
-  const prevProj = projSel.value;
+  const savedProjStr = localStorage.getItem('tunlink_chat_active_project_v1') || '';
+  const prevProj = projSel.value || savedProjStr;
   const projOpts = ['<option value="">💬 Hỏi đáp và điều phối tự do (không gắn dự án)</option>'];
   for (const r of roster) {
     for (const p of r.projects || []) {
@@ -721,7 +722,11 @@ function renderRosterControls(roster, leadAi) {
   projSel.innerHTML = projOpts.join('');
   if (prevProj && Array.from(projSel.options).some((o) => o.value === prevProj)) {
     projSel.value = prevProj;
+  } else {
+    projSel.value = '';
   }
+  renderSidebarProjects(roster);
+  updateActiveWorkspaceBadge();
 
   const machEl = document.getElementById('mobile-machines');
   machEl.innerHTML = roster.map((r) => {
@@ -1615,7 +1620,7 @@ window.deleteQuickPrompt = function (id) {
 };
 
 // =====================================================================
-// DAILY TASK MODULE UI & API CONTROLLER
+// DAILY TASK MODULE UI & API CONTROLLER (Project Scope & Machine Ticks)
 // =====================================================================
 const CONDITION_LABELS = {
   machines_idle: '💤 Máy rảnh',
@@ -1624,15 +1629,63 @@ const CONDITION_LABELS = {
   schedule_interval: '⏱️ Định kỳ'
 };
 
+let activeDailyFilter = 'all'; // all | current_project | machines
+
+function getActiveWorkspaceProject() {
+  const sel = document.getElementById('sel-project');
+  if (!sel || !sel.value) return null;
+  try {
+    const parsed = JSON.parse(sel.value);
+    if (!parsed?.projectId) return null;
+    const roster = chatState?.roster || [];
+    const host = roster.find((r) => r.nodeId === parsed.hostNodeId);
+    const proj = host?.projects?.find((p) => p.id === parsed.projectId);
+    return {
+      hostNodeId: parsed.hostNodeId,
+      hostNodeName: host?.nodeName || parsed.hostNodeId,
+      projectId: parsed.projectId,
+      projectName: proj?.name || parsed.projectId,
+      projectPath: proj?.path || ''
+    };
+  } catch {
+    return null;
+  }
+}
+
+function getActiveSelectedNodeId() {
+  try {
+    const leadVal = document.getElementById('sel-lead-ai')?.value;
+    if (leadVal) {
+      const parsed = JSON.parse(leadVal);
+      if (parsed?.nodeId && parsed.nodeId !== '__auto__') return parsed.nodeId;
+    }
+  } catch {}
+  return chatState?.selfNodeId || '';
+}
+
+function getDesktopComputersFromRoster() {
+  const roster = chatState?.roster || [];
+  return roster.filter((r) => r.deviceType !== 'mobile' && r.platform !== 'android');
+}
+
 function renderDailyTasksModule(dt) {
   if (!dt) return;
+  const activeProj = getActiveWorkspaceProject();
+  const computers = getDesktopComputersFromRoster();
   const fp = JSON.stringify({
     tab: activeDailyTab,
+    flt: activeDailyFilter,
+    ap: activeProj ? `${activeProj.hostNodeId}:${activeProj.projectId}` : '',
+    comp: computers.map((c) => [c.nodeId, c.nodeName]),
     s: dt.settings,
     st: dt.status,
-    t: (dt.tasks || []).map((x) => [x.id, x.enabled, x.title, x.startTime, x.endTime, x.inActiveWindow, x.lastStatus, x.runsToday, x.readinessText, x.updatedAt]),
+    t: (dt.tasks || []).map((x) => [
+      x.id, x.enabled, x.title, x.scope, x.projectId, x.hostNodeId,
+      x.targetNodeIds, x.startTime, x.endTime, x.inActiveWindow,
+      x.lastStatus, x.runsToday, x.readinessText, x.updatedAt
+    ]),
     e: (dt.events || []).slice(0, 10).map((x) => [x.id, x.handledByTaskIds?.length || 0]),
-    r: (dt.runs || []).slice(0, 12).map((x) => [x.id, x.status, x.finishedAt])
+    r: (dt.runs || []).slice(0, 12).map((x) => [x.id, x.status, x.finishedAt, x.targetNodeName])
   });
   if (fp === lastDailyFingerprint) return;
   lastDailyFingerprint = fp;
@@ -1664,14 +1717,24 @@ function renderDailyTasksModule(dt) {
       : `⚡ Đang bận (${st.idleNodeCount}/${st.onlineNodeCount} rảnh) • ${st.nowTime || ''}`;
   }
 
-  const tasks = dt.tasks || [];
+  const allTasks = dt.tasks || [];
+  const tasks = allTasks.filter((t) => {
+    if (activeDailyFilter === 'current_project') {
+      if (!activeProj) return Boolean(t.projectId);
+      return t.projectId === activeProj.projectId && (!t.hostNodeId || t.hostNodeId === activeProj.hostNodeId);
+    }
+    if (activeDailyFilter === 'machines') {
+      return !t.projectId;
+    }
+    return true;
+  });
   const events = dt.events || [];
   const runs = dt.runs || [];
 
   const cT = document.getElementById('dt-count-tasks');
   const cE = document.getElementById('dt-count-events');
   const cR = document.getElementById('dt-count-runs');
-  if (cT) cT.textContent = String(tasks.length);
+  if (cT) cT.textContent = String(allTasks.length);
   if (cE) cE.textContent = String(events.length);
   if (cR) cR.textContent = String(runs.length);
 
@@ -1679,13 +1742,53 @@ function renderDailyTasksModule(dt) {
   const listEl = document.getElementById('dt-task-list');
   if (listEl) {
     if (tasks.length === 0) {
-      listEl.innerHTML = `<div class="dock-empty">Chưa có Daily Task nào. Bấm <strong>➕ Thêm Daily Task</strong> để tạo prompt tự chạy!</div>`;
+      const emptyHint = activeDailyFilter === 'current_project'
+        ? (activeProj ? `Chưa có Daily Task nào gán riêng cho dự án "${esc(activeProj.projectName)}".` : 'Hãy chọn 1 dự án ở cột trái để lọc theo dự án đang mở.')
+        : (activeDailyFilter === 'machines' ? 'Chưa có Daily Task nào ở chế độ theo máy.' : 'Chưa có Daily Task nào. Bấm <strong>➕ Thêm Daily Task</strong> để tạo!');
+      listEl.innerHTML = `<div class="dock-empty">${emptyHint}</div>`;
     } else {
+      const roster = chatState?.roster || [];
+      const allComputers = computers.length > 0 ? computers : roster;
       listEl.innerHTML = tasks.map((t) => {
         const winLabel = t.startTime === t.endTime ? '24/7' : `${t.startTime}–${t.endTime}`;
         const condChips = (t.conditions || []).map((c) => `<span class="dt-chip cond">${esc(CONDITION_LABELS[c] || c)}</span>`).join('');
         const capLabel = t.maxRunsPerDay > 0 ? `${t.runsToday || 0}/${t.maxRunsPerDay} hôm nay` : `${t.runsToday || 0} lượt`;
         const statusCls = t.lastStatus === 'running' ? 'running' : (t.enabled ? 'enabled' : '');
+
+        let scopeHtml = '';
+        if (t.projectId) {
+          const hostObj = roster.find((r) => r.nodeId === t.hostNodeId);
+          const projObj = hostObj?.projects?.find((p) => p.id === t.projectId);
+          const pName = projObj?.name || t.projectName || t.projectId;
+          const hName = hostObj?.nodeName || t.hostNodeName || '';
+          const pPath = projObj?.path || t.projectPath || '';
+          scopeHtml = `
+            <div class="dt-scope-banner project" title="${esc(pPath || pName)}">
+              <span>📁 Chỉ dự án: <strong>${esc(pName)}</strong>${hName ? ` (${esc(hName)})` : ''}</span>
+            </div>`;
+        } else {
+          const ticked = Array.isArray(t.targetNodeIds) ? t.targetNodeIds : (t.targetNodeId ? [t.targetNodeId] : []);
+          const ticksHtml = allComputers.length > 0
+            ? allComputers.map((n) => {
+                const ic = n.platform === 'linux' ? '🐧' : (n.platform === 'darwin' ? '🍎' : '💻');
+                const checked = ticked.includes(n.nodeId);
+                return `
+                  <label class="dt-mach-tick" title="Tick để chạy Daily Task này trên máy ${esc(n.nodeName)}">
+                    <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleTaskMachineTick('${esc(t.id)}', '${esc(n.nodeId)}', this.checked)" />
+                    <span>${ic} ${esc(n.nodeName)}</span>
+                  </label>`;
+              }).join('')
+            : `<span class="hdr-sub">Chưa có máy nào trực tuyến</span>`;
+          scopeHtml = `
+            <div class="dt-machine-ticks-box">
+              <div class="dt-machine-ticks-head">
+                <span>🖥️ Máy chạy task này:</span>
+                <span>${ticked.length > 0 ? `${ticked.length} máy đã tick` : 'Mặc định: máy đang chọn'}</span>
+              </div>
+              <div class="dt-machine-ticks-row">${ticksHtml}</div>
+            </div>`;
+        }
+
         return `
           <div class="dt-card ${statusCls}">
             <div class="dt-card-top">
@@ -1697,6 +1800,7 @@ function renderDailyTasksModule(dt) {
                 ${t.lastStatus === 'running' ? '⚡ Đang chạy' : (t.enabled ? 'Đang bật' : 'Tắt')}
               </span>
             </div>
+            ${scopeHtml}
             <div class="dt-meta-chips">
               <span class="dt-chip ${t.inActiveWindow ? 'in-window' : ''}">🕒 ${esc(winLabel)}</span>
               ${condChips}
@@ -1749,13 +1853,14 @@ function renderDailyTasksModule(dt) {
       runsEl.innerHTML = runs.slice(0, 20).map((r) => {
         const pillCls = r.status === 'done' ? 'pill-done' : (r.status === 'error' ? 'pill-err' : 'pill-run');
         const stTxt = r.status === 'done' ? '✅ Xong' : (r.status === 'error' ? '❌ Lỗi' : '⏳ Chạy');
+        const targetTag = r.projectName ? `📁 ${r.projectName}` : (r.targetNodeName ? `🖥️ ${r.targetNodeName}` : '');
         return `
           <div class="dt-card">
             <div class="dt-card-top">
               <span class="dt-card-title">${esc(r.taskTitle)}</span>
               <span class="pill ${pillCls}">${stTxt}</span>
             </div>
-            <div class="hdr-sub">${esc(r.triggerLabel || r.triggerType)} • ${esc(formatTime(r.startedAt))}</div>
+            <div class="hdr-sub">${targetTag ? `${esc(targetTag)} • ` : ''}${esc(r.triggerLabel || r.triggerType)} • ${esc(formatTime(r.startedAt))}</div>
             ${r.summary ? `<div class="dt-prompt-preview">${esc(r.summary)}</div>` : ''}
           </div>`;
       }).join('');
@@ -1763,30 +1868,63 @@ function renderDailyTasksModule(dt) {
   }
 }
 
-function populateDailyTaskModalSelectors(selectedNodeId = '', selectedHostNodeId = '', selectedProjectId = '') {
+function updateDailyScopeModalUi() {
+  const isProj = Boolean(document.getElementById('dt-scope-project')?.checked);
+  document.getElementById('dt-scope-project-box')?.classList.toggle('hidden', !isProj);
+  document.getElementById('dt-scope-machines-box')?.classList.toggle('hidden', isProj);
+}
+
+function populateDailyTaskModalSelectors(selectedNodeIds = [], selectedHostNodeId = '', selectedProjectId = '') {
   const roster = chatState?.roster || [];
-  const nodeSel = document.getElementById('dt-f-node');
-  if (nodeSel) {
-    const opts = ['<option value="">✨ Tự động chọn máy rảnh</option>'];
-    for (const r of roster) {
-      opts.push(`<option value="${esc(r.nodeId)}">${esc(r.nodeName)} (${esc(r.gpu || r.platform)})</option>`);
+  const computers = getDesktopComputersFromRoster();
+  const listNodes = computers.length > 0 ? computers : roster;
+
+  // Populate multi-machine checkboxes
+  const machBox = document.getElementById('dt-f-machines-list');
+  if (machBox) {
+    const picked = new Set(Array.isArray(selectedNodeIds) ? selectedNodeIds : []);
+    if (listNodes.length === 0) {
+      machBox.innerHTML = `<span class="hdr-sub">Chưa phát hiện máy trực tuyến.</span>`;
+    } else {
+      machBox.innerHTML = listNodes.map((r) => {
+        const ic = r.platform === 'linux' ? '🐧' : (r.platform === 'darwin' ? '🍎' : '💻');
+        return `
+          <label class="dt-mach-tick">
+            <input type="checkbox" name="dt-target-node" value="${esc(r.nodeId)}" ${picked.has(r.nodeId) ? 'checked' : ''} />
+            <span>${ic} ${esc(r.nodeName)}</span>
+          </label>`;
+      }).join('');
     }
-    nodeSel.innerHTML = opts.join('');
-    nodeSel.value = selectedNodeId || '';
   }
 
+  // Populate project selector
   const projSel = document.getElementById('dt-f-project');
   if (projSel) {
-    const opts = ['<option value="">💬 Không gắn dự án</option>'];
+    const opts = ['<option value="">— Chọn dự án cần gán —</option>'];
     for (const r of roster) {
       for (const p of r.projects || []) {
-        const val = JSON.stringify({ hostNodeId: r.nodeId, projectId: p.id });
-        opts.push(`<option value="${esc(val)}">📁 ${esc(r.nodeName)} / ${esc(p.name)}</option>`);
+        const val = JSON.stringify({
+          hostNodeId: r.nodeId,
+          hostNodeName: r.nodeName,
+          projectId: p.id,
+          projectName: p.name,
+          projectPath: p.path
+        });
+        opts.push(`<option value="${esc(val)}">📁 ${esc(r.nodeName)} / ${esc(p.name)} (${esc(p.path)})</option>`);
       }
     }
     projSel.innerHTML = opts.join('');
     if (selectedHostNodeId && selectedProjectId) {
-      projSel.value = JSON.stringify({ hostNodeId: selectedHostNodeId, projectId: selectedProjectId });
+      const matchOpt = Array.from(projSel.options).find((o) => {
+        if (!o.value) return false;
+        try {
+          const p = JSON.parse(o.value);
+          return p.hostNodeId === selectedHostNodeId && p.projectId === selectedProjectId;
+        } catch {
+          return false;
+        }
+      });
+      projSel.value = matchOpt ? matchOpt.value : '';
     } else {
       projSel.value = '';
     }
@@ -1794,6 +1932,9 @@ function populateDailyTaskModalSelectors(selectedNodeId = '', selectedHostNodeId
 }
 
 function openDailyTaskModal(task = null, prefillPrompt = '') {
+  const activeProj = getActiveWorkspaceProject();
+  const activeNode = getActiveSelectedNodeId();
+
   document.getElementById('dt-modal-title').textContent = task ? `✏️ Sửa Daily Task: ${task.title}` : '📅 Tạo Daily Task mới';
   document.getElementById('dt-f-id').value = task?.id || '';
   document.getElementById('dt-f-title').value = task?.title || '';
@@ -1817,7 +1958,21 @@ function openDailyTaskModal(task = null, prefillPrompt = '') {
     chk.checked = conds.includes(chk.value);
   });
 
-  populateDailyTaskModalSelectors(task?.targetNodeId || '', task?.hostNodeId || '', task?.projectId || '');
+  // Determine default scope: existing task scope OR currently open Chat project OR active machine
+  const useProjectScope = task ? Boolean(task.projectId) : Boolean(activeProj);
+  const hostId = task ? (task.hostNodeId || '') : (activeProj?.hostNodeId || '');
+  const projId = task ? (task.projectId || '') : (activeProj?.projectId || '');
+  const tickedMachines = task
+    ? (Array.isArray(task.targetNodeIds) ? task.targetNodeIds : (task.targetNodeId ? [task.targetNodeId] : []))
+    : (activeNode ? [activeNode] : []);
+
+  const rProj = document.getElementById('dt-scope-project');
+  const rMach = document.getElementById('dt-scope-machines');
+  if (rProj) rProj.checked = useProjectScope;
+  if (rMach) rMach.checked = !useProjectScope;
+
+  populateDailyTaskModalSelectors(tickedMachines, hostId, projId);
+  updateDailyScopeModalUi();
   document.getElementById('daily-task-modal')?.classList.remove('hidden');
   closeMobileMenu();
 }
@@ -1825,6 +1980,33 @@ function openDailyTaskModal(task = null, prefillPrompt = '') {
 function closeDailyTaskModal() {
   document.getElementById('daily-task-modal')?.classList.add('hidden');
 }
+
+window.toggleTaskMachineTick = async function (taskId, nodeId, checked) {
+  const task = (chatState?.dailyTasks?.tasks || []).find((t) => t.id === taskId);
+  if (!task) return;
+  const current = new Set(Array.isArray(task.targetNodeIds) ? task.targetNodeIds : (task.targetNodeId ? [task.targetNodeId] : []));
+  if (checked) current.add(nodeId);
+  else current.delete(nodeId);
+  const nextList = Array.from(current);
+
+  try {
+    const res = await fetch('/api/chat/daily-tasks/machines', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: taskId, targetNodeIds: nextList })
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không cập nhật được máy chạy task'}`);
+    lastDailyFingerprint = '';
+    if (data.dailyTasks && chatState) {
+      chatState.dailyTasks = data.dailyTasks;
+      renderDailyTasksModule(data.dailyTasks);
+    }
+    showToast(nextList.length > 0 ? `✅ Đã gán ${nextList.length} máy chạy Daily Task!` : 'ℹ️ Chưa tick máy cụ thể — sẽ chạy trên máy đang chọn.');
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
 
 window.editDailyTask = function (id) {
   const task = (chatState?.dailyTasks?.tasks || []).find((t) => t.id === id);
@@ -1858,13 +2040,14 @@ window.runDailyTaskNow = async function (id) {
     const res = await fetch('/api/chat/daily-tasks/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id })
+      body: JSON.stringify({ id, activeNodeId: getActiveSelectedNodeId() })
     });
     const data = await res.json();
     if (!res.ok || data.ok === false) return showToast(`❌ ${data.error || 'Không chạy được Daily Task'}`);
     lastDailyFingerprint = '';
     lastMsgFingerprint = '';
-    showToast('🚀 Đã gửi Daily Task vào luồng xử lý AI!');
+    const cnt = data.dispatchedCount || 1;
+    showToast(cnt > 1 ? `🚀 Đã gửi Daily Task tới ${cnt} máy đã tick!` : '🚀 Đã gửi Daily Task vào luồng xử lý AI!');
     fetchChatState();
   } catch (err) {
     showToast(`❌ ${err.message}`);
@@ -1900,6 +2083,29 @@ function initDailyTaskControls() {
   document.getElementById('btn-cancel-dt-modal')?.addEventListener('click', closeDailyTaskModal);
   document.getElementById('daily-task-modal')?.addEventListener('click', (e) => {
     if (e.target.id === 'daily-task-modal') closeDailyTaskModal();
+  });
+
+  // Scope radio toggles inside Daily Task modal
+  document.getElementById('dt-scope-project')?.addEventListener('change', updateDailyScopeModalUi);
+  document.getElementById('dt-scope-machines')?.addEventListener('change', updateDailyScopeModalUi);
+  document.getElementById('btn-dt-tick-all')?.addEventListener('click', () => {
+    document.querySelectorAll('input[name="dt-target-node"]').forEach((el) => { el.checked = true; });
+  });
+  document.getElementById('btn-dt-tick-none')?.addEventListener('click', () => {
+    document.querySelectorAll('input[name="dt-target-node"]').forEach((el) => { el.checked = false; });
+  });
+  document.getElementById('btn-dt-create-project')?.addEventListener('click', () => {
+    openProjectBrowserModal({ returnToDailyTaskModal: true });
+  });
+
+  // Daily Task scope filter bar
+  document.querySelectorAll('.dt-filter-btn[data-dt-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeDailyFilter = btn.dataset.dtFilter || 'all';
+      document.querySelectorAll('.dt-filter-btn[data-dt-filter]').forEach((b) => b.classList.toggle('active', b === btn));
+      lastDailyFingerprint = '';
+      if (chatState?.dailyTasks) renderDailyTasksModule(chatState.dailyTasks);
+    });
   });
 
   document.getElementById('dt-header-badge')?.addEventListener('click', () => {
@@ -1955,7 +2161,7 @@ function initDailyTaskControls() {
   });
 
   // Time range quick presets inside modal
-  document.querySelectorAll('.dt-preset-btn').forEach((btn) => {
+  document.querySelectorAll('.dt-preset-btn[data-start]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const st = document.getElementById('dt-f-start');
       const en = document.getElementById('dt-f-end');
@@ -1986,22 +2192,38 @@ function initDailyTaskControls() {
       return showToast('⚠️ Hãy chọn ít nhất 1 hoàn cảnh kích hoạt cho Daily Task!');
     }
     const daysOfWeek = Array.from(document.querySelectorAll('#dt-f-days input[type="checkbox"]:checked')).map((el) => Number(el.value));
+    const scope = document.getElementById('dt-scope-project')?.checked ? 'project' : 'machines';
+
     let hostNodeId = '';
+    let hostNodeName = '';
     let projectId = '';
-    try {
+    let projectName = '';
+    let projectPath = '';
+    let targetNodeIds = [];
+
+    if (scope === 'project') {
       const projVal = document.getElementById('dt-f-project')?.value;
-      if (projVal) {
+      if (!projVal) {
+        return showToast('⚠️ Vui lòng chọn Dự án cần gán (hoặc bấm ➕ Tạo Project mới).');
+      }
+      try {
         const parsed = JSON.parse(projVal);
         hostNodeId = parsed.hostNodeId || '';
+        hostNodeName = parsed.hostNodeName || '';
         projectId = parsed.projectId || '';
-      }
-    } catch {}
+        projectName = parsed.projectName || '';
+        projectPath = parsed.projectPath || '';
+      } catch {}
+    } else {
+      targetNodeIds = Array.from(document.querySelectorAll('input[name="dt-target-node"]:checked')).map((el) => el.value);
+    }
 
     const payload = {
       id: document.getElementById('dt-f-id')?.value || undefined,
       title: document.getElementById('dt-f-title')?.value.trim(),
       priority: document.getElementById('dt-f-priority')?.value || 'normal',
       prompt: document.getElementById('dt-f-prompt')?.value.trim(),
+      scope,
       startTime: document.getElementById('dt-f-start')?.value || '08:00',
       endTime: document.getElementById('dt-f-end')?.value || '22:00',
       daysOfWeek,
@@ -2010,9 +2232,12 @@ function initDailyTaskControls() {
       cooldownMin: Number(document.getElementById('dt-f-cooldown')?.value || 60),
       maxRunsPerDay: Number(document.getElementById('dt-f-max-day')?.value ?? 6),
       mode: document.getElementById('dt-f-mode')?.value || 'auto',
-      targetNodeId: document.getElementById('dt-f-node')?.value || '',
+      targetNodeIds,
       hostNodeId,
+      hostNodeName,
       projectId,
+      projectName,
+      projectPath,
       enabled: Boolean(document.getElementById('dt-f-enabled')?.checked)
     };
 
@@ -2030,7 +2255,9 @@ function initDailyTaskControls() {
         chatState.dailyTasks = data.dailyTasks;
         renderDailyTasksModule(data.dailyTasks);
       }
-      showToast('✅ Đã lưu Daily Task thành công!');
+      showToast(scope === 'project'
+        ? `✅ Đã lưu Daily Task riêng cho dự án "${projectName}"!`
+        : '✅ Đã lưu Daily Task theo máy! Bạn có thể tick thêm/bớt máy ngay trên thẻ.');
     } catch (err) {
       showToast(`❌ ${err.message}`);
     }
@@ -2199,6 +2426,396 @@ window.focusWorkerPrompt = function (nodeName) {
   showToast(`💬 Nhập lệnh giao riêng cho máy ${nodeName}`);
 };
 
+// =====================================================================
+// ANTIGRAVITY-STYLE PROJECTS WORKSPACE & USB/SSD FOLDER BROWSER
+// =====================================================================
+const projBrowserState = {
+  nodeId: '',
+  currentPath: '',
+  parentPath: null,
+  nameEditedManually: false,
+  returnToDailyTaskModal: false
+};
+
+function updateActiveWorkspaceBadge() {
+  const pill = document.getElementById('active-workspace-pill');
+  if (!pill) return;
+  const activeProj = getActiveWorkspaceProject();
+  if (activeProj) {
+    pill.classList.add('is-project');
+    pill.textContent = `📁 ${activeProj.projectName} (${activeProj.hostNodeName})`;
+    pill.title = `Dự án đang mở: ${activeProj.projectName} • ${activeProj.projectPath || ''}\nBấm để tạo Project mới`;
+  } else {
+    pill.classList.remove('is-project');
+    const nodeId = getActiveSelectedNodeId();
+    const nodeObj = (chatState?.roster || []).find((r) => r.nodeId === nodeId);
+    const label = nodeObj?.nodeName || chatState?.nodeName || 'Tự động';
+    pill.textContent = `🖥️ Máy: ${label}`;
+    pill.title = 'Không gắn dự án — Daily Task ngoài dự án sẽ chạy cho máy đang chọn.\nBấm để tạo Project mới';
+  }
+}
+
+function renderSidebarProjects(roster) {
+  const listEl = document.getElementById('sidebar-projects-list');
+  if (!listEl) return;
+  const activeProj = getActiveWorkspaceProject();
+  const isNoProj = !activeProj;
+
+  const rows = [
+    `<div class="sb-proj-item ${isNoProj ? 'active' : ''}" onclick="selectWorkspaceProject('', '')">
+      <div class="sb-proj-main">
+        <div class="sb-proj-name">🖥️ Theo máy (Không chọn dự án)</div>
+        <div class="sb-proj-path">Chạy việc cấp máy, cập nhật phần mềm...</div>
+      </div>
+    </div>`
+  ];
+
+  for (const r of roster || []) {
+    const ic = r.platform === 'linux' ? '🐧' : (r.platform === 'darwin' ? '🍎' : '💻');
+    for (const p of r.projects || []) {
+      const isAct = activeProj && activeProj.hostNodeId === r.nodeId && activeProj.projectId === p.id;
+      rows.push(`
+        <div class="sb-proj-item ${isAct ? 'active' : ''}" onclick="selectWorkspaceProject('${esc(r.nodeId)}', '${esc(p.id)}')" title="${esc(p.path)}">
+          <div class="sb-proj-main">
+            <div class="sb-proj-name">📁 ${esc(p.name)}</div>
+            <div class="sb-proj-path">${ic} ${esc(r.nodeName)} • ${esc(p.path)}</div>
+          </div>
+          <button type="button" class="sb-proj-del" title="Gỡ Project khỏi danh sách" onclick="event.stopPropagation(); deleteWorkspaceProject('${esc(r.nodeId)}', '${esc(p.id)}', '${esc(p.name)}')">✕</button>
+        </div>`);
+    }
+  }
+  listEl.innerHTML = rows.join('');
+}
+
+window.selectWorkspaceProject = function (hostNodeId, projectId) {
+  const sel = document.getElementById('sel-project');
+  if (sel) {
+    const val = hostNodeId && projectId ? JSON.stringify({ hostNodeId, projectId }) : '';
+    sel.value = val;
+    try { localStorage.setItem('tunlink_chat_active_project_v1', val); } catch {}
+  }
+  if (chatState) {
+    renderSidebarProjects(chatState.roster || []);
+    updateActiveWorkspaceBadge();
+    lastDailyFingerprint = '';
+    if (chatState.dailyTasks) renderDailyTasksModule(chatState.dailyTasks);
+  }
+  closeMobileMenu();
+  const ap = getActiveWorkspaceProject();
+  showToast(ap ? `📁 Đã mở dự án: ${ap.projectName} (${ap.hostNodeName})` : '🖥️ Đã chuyển ra ngoài dự án (chế độ theo máy).');
+};
+
+window.deleteWorkspaceProject = async function (targetNodeId, projectId, projectName) {
+  if (!confirm(`Gỡ dự án "${projectName}" khỏi danh sách? (Thư mục gốc trên máy vẫn được giữ nguyên)`)) return;
+  try {
+    const res = await fetch('/api/chat/projects/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId, projectId })
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không xóa được dự án'}`);
+    const ap = getActiveWorkspaceProject();
+    if (ap && ap.hostNodeId === targetNodeId && ap.projectId === projectId) {
+      localStorage.removeItem('tunlink_chat_active_project_v1');
+      const sel = document.getElementById('sel-project');
+      if (sel) sel.value = '';
+    }
+    lastRosterFingerprint = '';
+    lastDailyFingerprint = '';
+    showToast(`🗑️ Đã gỡ dự án "${projectName}".`);
+    fetchChatState();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+function renderProjectBrowserNodes() {
+  const el = document.getElementById('proj-node-pills');
+  if (!el) return;
+  const computers = getDesktopComputersFromRoster();
+  const list = computers.length > 0 ? computers : (chatState?.roster || []);
+  if (list.length === 0) {
+    el.innerHTML = `<span class="hdr-sub">Chưa có máy vi tính nào trực tuyến.</span>`;
+    return;
+  }
+  if (!projBrowserState.nodeId || !list.some((n) => n.nodeId === projBrowserState.nodeId)) {
+    projBrowserState.nodeId = chatState?.selfNodeId || list[0].nodeId;
+  }
+  el.innerHTML = list.map((n) => {
+    const ic = n.platform === 'linux' ? '🐧' : (n.platform === 'darwin' ? '🍎' : '💻');
+    const act = n.nodeId === projBrowserState.nodeId;
+    return `
+      <button type="button" class="proj-node-pill ${act ? 'active' : ''}" onclick="selectProjectBrowserNode('${esc(n.nodeId)}')">
+        <span>${ic} ${esc(n.nodeName)}</span>
+        <span class="hdr-sub">${n.isSelf ? '(Máy này)' : esc(n.platform || '')}</span>
+      </button>`;
+  }).join('');
+}
+
+window.selectProjectBrowserNode = function (nodeId) {
+  projBrowserState.nodeId = nodeId;
+  projBrowserState.currentPath = '';
+  projBrowserState.parentPath = null;
+  projBrowserState.nameEditedManually = false;
+  renderProjectBrowserNodes();
+  loadProjectBrowserDir('', { refresh: true });
+};
+
+function guessFolderNameFromPath(p) {
+  const clean = String(p || '').replace(/[\\/]+$/, '');
+  if (!clean) return '';
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  const last = parts[parts.length - 1] || '';
+  return last.replace(/:$/, '');
+}
+
+async function loadProjectBrowserDir(dirPath = '', { refresh = false } = {}) {
+  const entriesEl = document.getElementById('proj-dir-entries');
+  const extEl = document.getElementById('proj-external-drives');
+  const rootsEl = document.getElementById('proj-standard-roots');
+  const extCount = document.getElementById('proj-ext-count');
+  const pathInp = document.getElementById('proj-path-input');
+  const nameInp = document.getElementById('proj-name-input');
+  const upBtn = document.getElementById('btn-proj-up');
+
+  if (!projBrowserState.nodeId) return;
+  if (entriesEl) entriesEl.innerHTML = `<div class="dock-empty">⏳ Đang đọc thư mục &amp; thiết bị lưu trữ trên máy...</div>`;
+
+  try {
+    const qs = new URLSearchParams({ nodeId: projBrowserState.nodeId });
+    if (dirPath) qs.set('path', dirPath);
+    if (refresh) qs.set('refresh', '1');
+    const res = await fetch(`/api/chat/fs/list?${qs.toString()}`);
+    const data = await res.json();
+    if (!res.ok) {
+      if (entriesEl) entriesEl.innerHTML = `<div class="dock-empty">❌ ${esc(data.error || 'Không mở được thư mục')}</div>`;
+      return;
+    }
+
+    projBrowserState.currentPath = data.currentPath || '';
+    projBrowserState.parentPath = data.parentPath || null;
+    if (pathInp) pathInp.value = projBrowserState.currentPath;
+    if (upBtn) upBtn.disabled = !projBrowserState.parentPath;
+
+    if (nameInp && !projBrowserState.nameEditedManually) {
+      nameInp.value = guessFolderNameFromPath(projBrowserState.currentPath);
+    }
+
+    const roots = Array.isArray(data.roots) ? data.roots : [];
+    const externals = Array.isArray(data.externalDrives)
+      ? data.externalDrives
+      : roots.filter((r) => r.isExternal);
+    const standardRoots = roots.filter((r) => !r.isExternal);
+
+    if (extCount) {
+      extCount.textContent = externals.length > 0
+        ? `Phát hiện ${externals.length} thiết bị gắn rời (USB / SSD / NAS)`
+        : 'Chưa thấy USB / SSD gắn rời — cắm thiết bị rồi bấm Quét lại';
+    }
+    if (extEl) {
+      extEl.innerHTML = externals.length > 0
+        ? externals.map((d) => `
+            <button type="button" class="proj-drive-chip external" data-browse-path="${esc(d.path)}" title="${esc(d.path)}">
+              ${esc(d.label)}
+            </button>`).join('')
+        : `<span class="hdr-sub" style="font-size:0.73rem;">💡 Hỗ trợ tự nhận USB, SSD/HDD gắn rời (Windows / Ubuntu / macOS) và ổ mạng.</span>`;
+    }
+    if (rootsEl) {
+      rootsEl.innerHTML = standardRoots.map((r) => `
+        <button type="button" class="proj-drive-chip" data-browse-path="${esc(r.path)}" title="${esc(r.path)}">
+          ${esc(r.label)}
+        </button>`).join('');
+    }
+
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    if (entriesEl) {
+      if (entries.length === 0) {
+        entriesEl.innerHTML = `<div class="dock-empty">Thư mục này đang trống — bạn có thể chọn luôn làm Project hoặc tạo thư mục con mới!</div>`;
+      } else {
+        entriesEl.innerHTML = entries.map((item) => {
+          if (item.isDirectory) {
+            return `
+              <div class="proj-dir-row is-dir" data-browse-path="${esc(item.path)}">
+                <span>📁 <strong>${esc(item.name)}</strong></span>
+                <span class="hdr-sub">Mở →</span>
+              </div>`;
+          }
+          return `
+            <div class="proj-dir-row is-file">
+              <span>📄 ${esc(item.name)}</span>
+              <span>${item.size ? `${(item.size / 1024).toFixed(1)} KB` : ''}</span>
+            </div>`;
+        }).join('');
+      }
+    }
+  } catch (err) {
+    if (entriesEl) entriesEl.innerHTML = `<div class="dock-empty">❌ Lỗi kết nối: ${esc(err.message)}</div>`;
+  }
+}
+
+function openProjectBrowserModal({ returnToDailyTaskModal = false } = {}) {
+  projBrowserState.returnToDailyTaskModal = Boolean(returnToDailyTaskModal);
+  projBrowserState.nameEditedManually = false;
+  document.getElementById('proj-desc-input').value = '';
+  document.getElementById('proj-create-missing').checked = false;
+  renderProjectBrowserNodes();
+  document.getElementById('project-browser-modal')?.classList.remove('hidden');
+  closeMobileMenu();
+  loadProjectBrowserDir('', { refresh: true });
+}
+
+function closeProjectBrowserModal() {
+  document.getElementById('project-browser-modal')?.classList.add('hidden');
+}
+
+function initProjectWorkspaceControls() {
+  document.getElementById('btn-open-project-modal')?.addEventListener('click', () => openProjectBrowserModal());
+  document.getElementById('active-workspace-pill')?.addEventListener('click', () => openProjectBrowserModal());
+  document.getElementById('btn-close-proj-modal')?.addEventListener('click', closeProjectBrowserModal);
+  document.getElementById('btn-cancel-proj-modal')?.addEventListener('click', closeProjectBrowserModal);
+  document.getElementById('project-browser-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'project-browser-modal') closeProjectBrowserModal();
+  });
+
+  // Sync manual changes on #sel-project in Settings drawer
+  document.getElementById('sel-project')?.addEventListener('change', (e) => {
+    try { localStorage.setItem('tunlink_chat_active_project_v1', e.target.value || ''); } catch {}
+    if (chatState) {
+      renderSidebarProjects(chatState.roster || []);
+      updateActiveWorkspaceBadge();
+      lastDailyFingerprint = '';
+      if (chatState.dailyTasks) renderDailyTasksModule(chatState.dailyTasks);
+    }
+  });
+  document.getElementById('sel-lead-ai')?.addEventListener('change', () => {
+    updateActiveWorkspaceBadge();
+  });
+
+  document.getElementById('proj-name-input')?.addEventListener('input', () => {
+    projBrowserState.nameEditedManually = true;
+  });
+
+  document.getElementById('btn-proj-refresh-drives')?.addEventListener('click', () => {
+    showToast('🔄 Đang quét lại USB, SSD gắn rời & ổ đĩa...');
+    loadProjectBrowserDir(projBrowserState.currentPath, { refresh: true });
+  });
+
+  document.getElementById('btn-proj-up')?.addEventListener('click', () => {
+    if (projBrowserState.parentPath) {
+      projBrowserState.nameEditedManually = false;
+      loadProjectBrowserDir(projBrowserState.parentPath);
+    }
+  });
+
+  document.getElementById('btn-proj-go')?.addEventListener('click', () => {
+    const p = document.getElementById('proj-path-input')?.value.trim() || '';
+    projBrowserState.nameEditedManually = false;
+    loadProjectBrowserDir(p);
+  });
+
+  document.getElementById('proj-path-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const p = e.target.value.trim();
+      projBrowserState.nameEditedManually = false;
+      loadProjectBrowserDir(p);
+    }
+  });
+
+  // Click delegation for drives, roots & directory entries
+  const modalBody = document.querySelector('#project-browser-modal .proj-modal-body');
+  modalBody?.addEventListener('click', (e) => {
+    const target = e.target.closest('[data-browse-path]');
+    if (!target) return;
+    const nextPath = target.dataset.browsePath || '';
+    if (!nextPath) return;
+    projBrowserState.nameEditedManually = false;
+    loadProjectBrowserDir(nextPath);
+  });
+
+  // Create new folder right on target machine / USB / SSD
+  document.getElementById('btn-proj-mkdir')?.addEventListener('click', async () => {
+    const folderName = prompt('Nhập tên thư mục mới muốn tạo trong thư mục hiện tại:');
+    if (!folderName || !folderName.trim()) return;
+    try {
+      const res = await fetch('/api/chat/fs/mkdir', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetNodeId: projBrowserState.nodeId,
+          parentPath: projBrowserState.currentPath,
+          name: folderName.trim()
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return showToast(`❌ ${data.error || 'Không tạo được thư mục'}`);
+      projBrowserState.nameEditedManually = false;
+      showToast(`📁 Đã tạo thư mục: ${data.name}`);
+      loadProjectBrowserDir(data.path);
+    } catch (err) {
+      showToast(`❌ ${err.message}`);
+    }
+  });
+
+  // Submit Create Project
+  document.getElementById('proj-create-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = document.getElementById('proj-name-input')?.value.trim();
+    const projPath = document.getElementById('proj-path-input')?.value.trim();
+    const description = document.getElementById('proj-desc-input')?.value.trim();
+    const createIfMissing = Boolean(document.getElementById('proj-create-missing')?.checked);
+    if (!name || !projPath) {
+      return showToast('⚠️ Hãy chọn thư mục và nhập tên Project.');
+    }
+    try {
+      const res = await fetch('/api/chat/projects/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetNodeId: projBrowserState.nodeId,
+          name,
+          path: projPath,
+          description,
+          createIfMissing
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return showToast(`❌ ${data.error || 'Không tạo được Project'}`);
+
+      closeProjectBrowserModal();
+      const createdProj = data.project;
+      const hostNodeId = data.hostNodeId || projBrowserState.nodeId;
+      const projVal = JSON.stringify({ hostNodeId, projectId: createdProj.id });
+      try { localStorage.setItem('tunlink_chat_active_project_v1', projVal); } catch {}
+
+      lastRosterFingerprint = '';
+      lastDailyFingerprint = '';
+      await fetchChatState();
+
+      // Ensure newly created project is selected cleanly
+      const sel = document.getElementById('sel-project');
+      if (sel) sel.value = projVal;
+      if (chatState) {
+        renderSidebarProjects(chatState.roster || []);
+        updateActiveWorkspaceBadge();
+      }
+
+      if (projBrowserState.returnToDailyTaskModal) {
+        populateDailyTaskModalSelectors([], hostNodeId, createdProj.id);
+        const rProj = document.getElementById('dt-scope-project');
+        if (rProj) rProj.checked = true;
+        updateDailyScopeModalUi();
+      }
+
+      showToast(`✅ Đã tạo & mở Project "${createdProj.name}"!`);
+    } catch (err) {
+      showToast(`❌ ${err.message}`);
+    }
+  });
+}
+
 initDockInteractions();
 initDailyTaskControls();
+initProjectWorkspaceControls();
 init();

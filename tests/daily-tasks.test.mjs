@@ -233,3 +233,123 @@ test('DailyTaskManager reacts to worker_request and external_fix events', async 
   const res2 = await mgr.tick();
   assert.equal(res2.triggered.length, 0);
 });
+
+test('DailyTaskManager separates project-scoped tasks from multi-machine ticked tasks', async () => {
+  const fakeNow = new Date(2026, 11, 7, 15, 0, 0);
+  const submitted = [];
+  const fakeJobs = new Map();
+
+  const fakeSwarm = {
+    getJobs: () => Array.from(fakeJobs.values()),
+    getJob: (id) => fakeJobs.get(id) || null,
+    getBusMessages: () => [],
+    submitChatRequest: async (req) => {
+      const id = `job-scope-${submitted.length + 1}`;
+      const job = { id, status: 'running', startedAt: fakeNow.toISOString(), finishedAt: null };
+      fakeJobs.set(id, job);
+      submitted.push({ id, req });
+      return { ok: true, job };
+    }
+  };
+  const fakeMatrix = {
+    getSnapshot: () => ({ activeCount: 0, nodes: [] })
+  };
+
+  const nodes = [
+    {
+      nodeId: 'pc-win',
+      nodeName: 'Tung-PC',
+      online: true,
+      platform: 'win32',
+      projects: [{ id: 'proj-usb', name: 'USB-App', path: 'E:\\USB-App' }]
+    },
+    {
+      nodeId: 'pc-linux',
+      nodeName: 'Ubuntu-24',
+      online: true,
+      platform: 'linux',
+      projects: []
+    }
+  ];
+
+  const storagePath = makeTempFile('daily-scope.json');
+  const mgr = new DailyTaskManager({
+    storagePath,
+    getLinkedNodes: async () => nodes,
+    swarm: fakeSwarm,
+    matrix: fakeMatrix,
+    nowProvider: () => fakeNow
+  });
+
+  // 1. Project-scoped Daily Task
+  const projTask = mgr.saveTask({
+    title: 'Rà soát riêng dự án USB-App',
+    prompt: 'Kiểm tra dự án {{project_name}} tại {{project_path}}.',
+    scope: 'project',
+    hostNodeId: 'pc-win',
+    projectId: 'proj-usb',
+    projectName: 'USB-App',
+    projectPath: 'E:\\USB-App',
+    conditions: ['schedule_interval']
+  });
+  assert.equal(projTask.scope, 'project');
+
+  const pRes = await mgr.runTaskNow(projTask.id);
+  assert.equal(pRes.ok, true);
+  assert.equal(pRes.dispatchedCount, 1);
+  assert.equal(submitted[0].req.projectId, 'proj-usb');
+  assert.equal(submitted[0].req.hostNodeId, 'pc-win');
+  assert.match(submitted[0].req.text, /CHỈ DÀNH RIÊNG CHO DỰ ÁN "USB-App"/);
+  assert.match(submitted[0].req.text, /E:\\USB-App/);
+
+  // 2. Machine-scoped Daily Task (tick 2 machines after creating!)
+  const machTask = mgr.saveTask({
+    title: 'Cập nhật phần mềm trên máy',
+    prompt: 'Cập nhật gói phần mềm trên máy {{target_node}}.',
+    scope: 'machines',
+    conditions: ['schedule_interval']
+  });
+  mgr.setTaskMachines(machTask.id, ['pc-win', 'pc-linux']);
+
+  const mRes = await mgr.runTaskNow(machTask.id);
+  assert.equal(mRes.ok, true);
+  assert.equal(mRes.dispatchedCount, 2);
+  assert.equal(submitted.length, 3);
+  assert.equal(submitted[1].req.projectId, '');
+  assert.equal(submitted[1].req.leadAi.nodeId, 'pc-win');
+  assert.match(submitted[1].req.text, /Tung-PC/);
+  assert.equal(submitted[2].req.projectId, '');
+  assert.equal(submitted[2].req.leadAi.nodeId, 'pc-linux');
+  assert.match(submitted[2].req.text, /Ubuntu-24/);
+
+  // Task stays running until BOTH dispatched machine jobs finish
+  mgr.onSwarmJobFinished({ id: 'job-scope-2', status: 'done', finalSummary: 'Win updated' });
+  let stateNow = mgr.getPublicState().tasks.find((t) => t.id === machTask.id);
+  assert.equal(stateNow.lastStatus, 'running');
+
+  mgr.onSwarmJobFinished({ id: 'job-scope-3', status: 'done', finalSummary: 'Linux updated' });
+  stateNow = mgr.getPublicState().tasks.find((t) => t.id === machTask.id);
+  assert.equal(stateNow.lastStatus, 'done');
+
+  // 3. Unticked machine task falls back to activeNodeId (currently selected machine)
+  const fallbackTask = mgr.saveTask({
+    title: 'Dọn file tạm máy đang chọn',
+    prompt: 'Dọn file tạm cho {{target_node}}.',
+    scope: 'machines',
+    targetNodeIds: [],
+    conditions: ['schedule_interval']
+  });
+  const fRes = await mgr.runTaskNow(fallbackTask.id, { activeNodeId: 'pc-linux' });
+  assert.equal(fRes.ok, true);
+  assert.equal(submitted[3].req.leadAi.nodeId, 'pc-linux');
+  assert.match(submitted[3].req.text, /Ubuntu-24/);
+});
+
+test('explorer listDirectory surfaces roots and externalDrives array cleanly', async () => {
+  const { listDirectory } = await import('../src/explorer.mjs');
+  const listing = listDirectory(os.tmpdir(), { refreshDrives: true });
+  assert.ok(Array.isArray(listing.roots));
+  assert.ok(listing.roots.length > 0);
+  assert.ok(Array.isArray(listing.externalDrives));
+  assert.ok(typeof listing.currentPath === 'string' && listing.currentPath.length > 0);
+});
