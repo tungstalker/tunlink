@@ -808,7 +808,7 @@ function renderAll() {
       const lanText = n.lanIp ? `${escapeHtml(n.lanIp)}:${n.httpPort}` : (n.activeUrl || 'Remote');
 
       return `
-        <div class="node-item ${n.online ? '' : 'offline'}">
+        <div class="node-item ${n.online ? '' : 'offline'} ${isOtherSwarm ? 'node-other-swarm' : ''}">
           <div class="node-top">
             <span class="node-title">${slotBadge} ${escapeHtml(n.nodeName)}</span>
             ${statusPill}
@@ -817,7 +817,7 @@ function renderAll() {
             LAN: <code>${lanText}</code>${macLine}${n.online ? ` • RAM: ${n.ram?.totalGb || 0} GB` : ''}${slotLinkLine}${remoteLine}<br/>
             ${n.online ? `GPU: ${escapeHtml(n.gpu?.name || 'CPU')} (${n.gpu?.vramGb || 0} GB VRAM)` : 'Máy đang tắt — bấm ⚡ Bật máy (Wake-on-LAN) để đánh thức'}
           </div>
-          <div>${selfTag}${osTag}${lockTag}${tsTag}${rdTag}${agyTag}${models}</div>
+          <div>${selfTag}${osTag}${otherSwarmTag}${swarmBadges}${lockTag}${tsTag}${rdTag}${agyTag}${models}</div>
           ${peerButtons}
         </div>`;
     })
@@ -3553,6 +3553,10 @@ document.getElementById('swarm-form').addEventListener('submit', async (e) => {
   try { leadAi = JSON.parse(document.getElementById('swarm-lead-select').value); } catch {}
   let proj = { hostNodeId: '', projectId: '' };
   try { proj = JSON.parse(document.getElementById('swarm-project-select').value || '{}'); } catch {}
+  const swarmSelEl = document.getElementById('swarm-target-swarm-select');
+  const swarmId = (swarmSelEl && !document.getElementById('swarm-target-swarm-wrap')?.classList.contains('hidden'))
+    ? (swarmSelEl.value || '')
+    : (getActiveSwarmIdUi() || '');
 
   const btn = document.getElementById('btn-run-swarm');
   btn.disabled = true;
@@ -3560,7 +3564,7 @@ document.getElementById('swarm-form').addEventListener('submit', async (e) => {
     const res = await fetch('/api/chat/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, mode, leadAi, hostNodeId: proj.hostNodeId || '', projectId: proj.projectId || '', sender: 'Bạn (PC)' })
+      body: JSON.stringify({ text, mode, leadAi, hostNodeId: proj.hostNodeId || '', projectId: proj.projectId || '', swarmId, sender: 'Bạn (PC)' })
     });
     const data = await res.json();
     if (!res.ok) return showToast(`❌ ${data.error}`);
@@ -6642,6 +6646,7 @@ const SIDE_MODULES_CATALOG = [
   { id: 'mod-worklog', icon: '📋', title: 'Log công việc & Báo cáo AI', desc: 'Nơi tập trung báo cáo cá nhân của mọi AI sau khi làm xong.' },
   { id: 'mod-pair-pass', icon: '🔐', title: 'Mã PIN & Quyền Điều khiển', desc: 'Mã PIN điều khiển, danh sách máy được phép điều khiển, QR điện thoại & cài đặt máy.' },
   { id: 'mod-discovered', icon: '📡', title: 'Tìm & Kết nối máy mới', desc: 'Phát hiện máy chung LAN / Domain và kết nối bằng bàn phím số ảo.' },
+  { id: 'mod-swarms', icon: '🐝', title: 'Swarm của tôi', desc: 'Danh sách Swarm đã tham gia, chuyển Swarm hoạt động, đổi tên hoặc rời Swarm.' },
   { id: 'mod-nodes', icon: '🖥️', title: 'Máy đã liên kết', desc: 'Danh sách các máy trong cụm và nút thao tác nhanh.' },
   { id: 'mod-remote', icon: '🌐', title: 'Domain cố định & Cloudflare', desc: 'Thiết lập tên miền truy cập từ xa và Quick Tunnel.' },
   { id: 'mod-projects', icon: '📁', title: 'Dự án trên máy này', desc: 'Quản lý danh sách thư mục dự án cục bộ cho AI truy cập.' }
@@ -6698,7 +6703,11 @@ function applySidebarLayout(visibleIds) {
   for (const id of visibleIds) {
     const el = allEls.get(id);
     if (el) {
-      el.classList.remove('hidden');
+      if (id === 'mod-swarms' && !hasMultiSwarmData()) {
+        el.classList.add('hidden');
+      } else {
+        el.classList.remove('hidden');
+      }
       container.appendChild(el);
     }
   }
@@ -7144,6 +7153,10 @@ async function submitQuickChat(e) {
   const leadVal = document.getElementById('qchat-lead-select')?.value || '';
   const mode = document.getElementById('qchat-mode-select')?.value || 'swarm';
   const projVal = document.getElementById('qchat-project-select')?.value || '';
+  const qSwarmSel = document.getElementById('qchat-swarm-select');
+  const swarmId = (qSwarmSel && !document.getElementById('qchat-swarm-bar')?.classList.contains('hidden'))
+    ? (qSwarmSel.value || '')
+    : (getActiveSwarmIdUi() || '');
   const [nodeId, engine, model] = leadVal ? leadVal.split('|') : ['', '', ''];
   const [hostNodeId, projectId] = projVal ? projVal.split('|') : ['', ''];
 
@@ -7159,6 +7172,7 @@ async function submitQuickChat(e) {
         leadAi: nodeId ? { nodeId, engine: engine || 'local-ai', model: model || '' } : undefined,
         hostNodeId,
         projectId,
+        swarmId,
         sender: 'Bạn (Chat nhanh)'
       })
     });
