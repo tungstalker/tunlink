@@ -136,6 +136,21 @@ import {
   isControlProtectedPeerPath,
   isTrustedPortalOriginValue
 } from './control-acl.mjs';
+import {
+  ownSwarmId,
+  ensureSwarmState,
+  addMemberSwarm,
+  tagPeerSwarm,
+  getPeerSwarmIds,
+  getActiveSwarmId,
+  setActiveSwarm,
+  isNodeInSwarm,
+  getSwarmMemberIds,
+  sharedSwarmIds,
+  leaveSwarm,
+  renameSwarm,
+  listSwarmViews
+} from './swarm-membership.mjs';
 import { AgentTunnelManager, DesktopOutboundTunnelClient } from './agent-tunnel.mjs';
 import {
   normalizePlatform,
@@ -147,7 +162,7 @@ import {
   configureAutoLogin
 } from './machine-setup.mjs';
 
-let APP_VERSION = '5.11.35';
+let APP_VERSION = '5.11.36';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -265,6 +280,68 @@ function getLocalBeacon() {
     macAddress: macInfo.macAddress,
     macAddresses: macInfo.macAddresses,
     broadcastIp: macInfo.broadcastIp
+  };
+}
+
+function preservePeerSwarmIds(nodeId, addSwarmId = '') {
+  const prev = Array.isArray(config.trustedPeers?.[nodeId]?.swarmIds)
+    ? [...config.trustedPeers[nodeId].swarmIds]
+    : [];
+  if (addSwarmId && !prev.includes(addSwarmId)) prev.push(addSwarmId);
+  return prev;
+}
+
+async function buildSwarmMembershipsPayload(existingNodes = null) {
+  ensureSwarmState(config);
+  const nodes = existingNodes || await getLinkedNodes();
+  return {
+    ok: true,
+    selfNodeId: config.nodeId,
+    activeSwarmId: getActiveSwarmId(config),
+    swarms: listSwarmViews(config, nodes)
+  };
+}
+
+function getOwnSwarmSlotsForPeer() {
+  ensureSwarmState(config);
+  const ownId = ownSwarmId(config);
+  const activeId = getActiveSwarmId(config);
+  if (activeId === ownId) {
+    const { slotToNode } = syncNodeSlots(config, saveConfig);
+    return {
+      nodeSlots: slotToNode,
+      nodeSlotsUpdatedAt: Number(config.nodeSlotsUpdatedAt || 0)
+    };
+  }
+  const ownSw = config.swarms?.[ownId];
+  const validIds = getSwarmMemberIds(config, ownId);
+  const cleanSlots = {};
+  const seen = new Set();
+  for (const [k, nid] of Object.entries(ownSw?.nodeSlots || {})) {
+    const num = Number(k);
+    if (Number.isInteger(num) && num >= 1 && num <= 99 && validIds.has(nid) && !seen.has(nid)) {
+      cleanSlots[String(num)] = nid;
+      seen.add(nid);
+    }
+  }
+  const nextFree = () => {
+    let n = 1;
+    while (cleanSlots[String(n)]) n++;
+    return String(n);
+  };
+  if (validIds.has(config.nodeId) && !seen.has(config.nodeId)) {
+    cleanSlots[!cleanSlots['1'] ? '1' : nextFree()] = config.nodeId;
+    seen.add(config.nodeId);
+  }
+  for (const pid of validIds) {
+    if (!seen.has(pid)) {
+      cleanSlots[nextFree()] = pid;
+      seen.add(pid);
+    }
+  }
+  return {
+    nodeSlots: cleanSlots,
+    nodeSlotsUpdatedAt: Number(ownSw?.nodeSlotsUpdatedAt || 0)
   };
 }
 
@@ -954,6 +1031,7 @@ async function pollOutgoingClaims() {
       if (!finRes.ok) continue;
 
       const isTargetLan = isPrivateLanUrl(outReq.targetUrl);
+      const prevSwarmIds = preservePeerSwarmIds(outReq.targetNodeId, ownSwarmId(config));
       config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== outReq.targetNodeId);
       config.trustedPeers[outReq.targetNodeId] = {
         nodeId: outReq.targetNodeId,
@@ -964,8 +1042,11 @@ async function pollOutgoingClaims() {
         remoteUrl: outReq.targetRemoteUrl || data.targetPublicUrl || (!isTargetLan ? outReq.targetUrl : ''),
         platform: data.targetPlatform || 'unknown',
         sharedSecret,
-        pairedAt: new Date().toISOString()
+        pairedAt: new Date().toISOString(),
+        swarmIds: prevSwarmIds
       };
+      tagPeerSwarm(config, outReq.targetNodeId, ownSwarmId(config));
+      ensureSwarmState(config);
       saveConfig(config);
       pairing.deleteOutgoing(outReq.reqId);
       discovery.syncAll();
@@ -1029,6 +1110,8 @@ async function claimSingleOutgoingJoin(outJoin) {
       : (!isTargetLan ? outJoin.hubUrl : '');
     const hubLanUrl = isTargetLan ? outJoin.hubUrl : '';
 
+    const memberSwarmId = `swarm-${outJoin.hubNodeId}`;
+    const prevJoinSwarmIds = preservePeerSwarmIds(outJoin.hubNodeId, memberSwarmId);
     config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== outJoin.hubNodeId);
     config.trustedPeers[outJoin.hubNodeId] = {
       nodeId: outJoin.hubNodeId,
@@ -1039,8 +1122,14 @@ async function claimSingleOutgoingJoin(outJoin) {
       remoteUrl: hubRemoteUrl,
       platform: data.targetPlatform || 'unknown',
       sharedSecret,
-      pairedAt: new Date().toISOString()
+      pairedAt: new Date().toISOString(),
+      swarmIds: prevJoinSwarmIds
     };
+    addMemberSwarm(config, {
+      hubNodeId: outJoin.hubNodeId,
+      hubNodeName: data.targetNodeName || outJoin.hubNodeName
+    });
+    ensureSwarmState(config);
     revokePeerControl(config, outJoin.hubNodeId);
     saveConfig(config);
     pairing.deleteJoinOutgoing(outJoin.reqId);
