@@ -178,8 +178,9 @@ import {
   buildOpenAiError,
   buildIntegrationSnippets
 } from './external-api.mjs';
+import { CustomizationManager } from './customizations.mjs';
 
-let APP_VERSION = '5.16.13';
+let APP_VERSION = '5.16.14';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -769,6 +770,17 @@ swarm.setSwarmAlliance(swarmAlliance);
 const externalApi = new ExternalApiManager({
   dataDir: DATA_DIR,
   getConfig: () => config
+});
+
+const customizations = new CustomizationManager({
+  dataDir: DATA_DIR,
+  callAiFn: async (promptText) =>
+    swarm.callNodeAi({
+      targetNodeId: config.leadAi?.nodeId || config.nodeId,
+      engine: config.leadAi?.engine || 'local-ai',
+      model: config.leadAi?.model || config.activeModel || '',
+      prompt: promptText
+    })
 });
 
 const remoteScreenPulseMap = new Map();
@@ -3993,6 +4005,8 @@ async function handleRequest(req, res) {
 
     if (
       webPortalRoutes.has(pathname) ||
+      pathname === '/api/customizations' ||
+      pathname.startsWith('/api/customizations/') ||
       pathname.startsWith('/api/projects/') ||
       pathname.startsWith('/api/files/download/') ||
       pathname.startsWith('/api/mesh/bridge/note/') ||
@@ -4928,6 +4942,76 @@ async function handleRequest(req, res) {
             nodeName: m?.nodeName || config.nodeName
           })
         });
+      }
+
+      // =========================================================
+      // 2.1C. CUSTOMIZATION STUDIO & SANDBOXED EXTENSIONS (/api/customizations*)
+      // =========================================================
+      if (pathname === '/api/customizations' || pathname.startsWith('/api/customizations/')) {
+        const sendCustomErr = (err) =>
+          sendJson(res, err?.statusCode || 400, {
+            ok: false,
+            blocked: Array.isArray(err?.violations) && err.violations.length > 0,
+            code: err?.code || 'CUSTOMIZATION_ERROR',
+            error: err?.message || 'Lỗi xử lý Tùy biến.',
+            violations: Array.isArray(err?.violations) ? err.violations : []
+          });
+
+        if (req.method === 'GET' && pathname === '/api/customizations') {
+          return sendJson(res, 200, customizations.getPublicState());
+        }
+        try {
+          if (req.method === 'POST' && pathname === '/api/customizations/toggle') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, customizations.setEnabled(body.enabled));
+          }
+          if (req.method === 'POST' && pathname === '/api/customizations/branding') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, customizations.updateBrandingAndCss(body));
+          }
+          if (req.method === 'POST' && pathname === '/api/customizations/plugins') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, customizations.upsertPlugin(body));
+          }
+          if (req.method === 'POST' && pathname === '/api/customizations/plugins/install-template') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, customizations.installTemplate(body.templateId));
+          }
+          if (req.method === 'DELETE' && pathname.startsWith('/api/customizations/plugins/')) {
+            const pluginId = decodeURIComponent(pathname.slice('/api/customizations/plugins/'.length));
+            return sendJson(res, 200, customizations.deletePlugin(pluginId));
+          }
+          if (req.method === 'POST' && pathname === '/api/customizations/actions') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, customizations.upsertQuickAction(body));
+          }
+          if (req.method === 'DELETE' && pathname.startsWith('/api/customizations/actions/')) {
+            const actionId = decodeURIComponent(pathname.slice('/api/customizations/actions/'.length));
+            return sendJson(res, 200, customizations.deleteQuickAction(actionId));
+          }
+          if (req.method === 'POST' && pathname === '/api/customizations/validate') {
+            const body = await readJsonBody(req);
+            const check = customizations.validateDraft(body);
+            return sendJson(res, 200, {
+              ok: check.ok,
+              blocked: !check.ok,
+              violations: check.violations || []
+            });
+          }
+          if (req.method === 'POST' && pathname === '/api/customizations/ai-build') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, await customizations.buildPluginWithAi(body));
+          }
+          if (req.method === 'POST' && pathname === '/api/customizations/import') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, customizations.importBundle(body));
+          }
+          if (req.method === 'POST' && pathname === '/api/customizations/reset') {
+            return sendJson(res, 200, customizations.resetAll());
+          }
+        } catch (err) {
+          return sendCustomErr(err);
+        }
       }
 
       if (req.method === 'POST' && pathname === '/api/ai-pool/quota-graph/probe') {
@@ -9127,6 +9211,7 @@ async function handleRequest(req, res) {
             .replace(/href="\/alliance\.css(?:\?[^"]*)?"/g, `href="/alliance.css?v=${verOf('alliance.css')}"`)
             .replace(/href="\/model-lab\.css(?:\?[^"]*)?"/g, `href="/model-lab.css?v=${verOf('model-lab.css')}"`)
             .replace(/href="\/ext-api\.css(?:\?[^"]*)?"/g, `href="/ext-api.css?v=${verOf('ext-api.css')}"`)
+            .replace(/href="\/customizations\.css(?:\?[^"]*)?"/g, `href="/customizations.css?v=${verOf('customizations.css')}"`)
             .replace(/href="\/topology-flow\.css(?:\?[^"]*)?"/g, `href="/topology-flow.css?v=${verOf('topology-flow.css')}"`)
             .replace(/href="\/theme\.css(?:\?[^"]*)?"/g, `href="/theme.css?v=${verOf('theme.css')}"`)
             .replace(/src="\/i18n\.js(?:\?[^"]*)?"/g, `src="/i18n.js?v=${verOf('i18n.js')}"`)
@@ -9137,6 +9222,7 @@ async function handleRequest(req, res) {
             .replace(/src="\/app\.js(?:\?[^"]*)?"/g, `src="/app.js?v=${verOf('app.js')}"`)
             .replace(/src="\/ext-api\.js(?:\?[^"]*)?"/g, `src="/ext-api.js?v=${verOf('ext-api.js')}"`)
             .replace(/src="\/model-lab\.js(?:\?[^"]*)?"/g, `src="/model-lab.js?v=${verOf('model-lab.js')}"`)
+            .replace(/src="\/customizations\.js(?:\?[^"]*)?"/g, `src="/customizations.js?v=${verOf('customizations.js')}"`)
             .replace(/href="\/chat\.css(?:\?[^"]*)?"/g, `href="/chat.css?v=${verOf('chat.css')}"`)
             .replace(/src="\/chat\.js(?:\?[^"]*)?"/g, `src="/chat.js?v=${verOf('chat.js')}"`);
           res.writeHead(200, headers);
@@ -9214,6 +9300,8 @@ async function handleRequest(req, res) {
         ['/chat.css', 'chat.css'],
         ['/ext-api.css', 'ext-api.css'],
         ['/ext-api.js', 'ext-api.js'],
+        ['/customizations.css', 'customizations.css'],
+        ['/customizations.js', 'customizations.js'],
         ['/topology-flow.css', 'topology-flow.css'],
         ['/topology-flow.js', 'topology-flow.js'],
         ['/theme.css', 'theme.css'],
