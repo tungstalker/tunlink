@@ -150,7 +150,27 @@ function cleanTextForSpeech(raw) {
     .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 1400);
+    .slice(0, 8000);
+}
+
+// Chrome/Android TTS silently stops long utterances after ~15s → split into short sentence chunks.
+function splitSpeechChunks(text, maxLen = 220) {
+  const parts = String(text || '').match(/[^.!?;:\n。！？]+[.!?;:。！？]*\s*/g) || [String(text || '')];
+  const chunks = [];
+  let cur = '';
+  for (const raw of parts) {
+    let p = raw;
+    while (p.length > maxLen) {
+      const cutAt = p.lastIndexOf(' ', maxLen) > 40 ? p.lastIndexOf(' ', maxLen) : maxLen;
+      if (cur.trim()) { chunks.push(cur.trim()); cur = ''; }
+      chunks.push(p.slice(0, cutAt).trim());
+      p = p.slice(cutAt);
+    }
+    if ((cur + p).length > maxLen && cur.trim()) { chunks.push(cur.trim()); cur = ''; }
+    cur += p;
+  }
+  if (cur.trim()) chunks.push(cur.trim());
+  return chunks.filter(Boolean);
 }
 
 function pickBestVoice(lang) {
@@ -184,37 +204,46 @@ function speakText(rawText, msgId = null, onDone = null) {
   }
   stopSpeaking();
 
-  const utter = new SpeechSynthesisUtterance(clean);
-  utter.lang = voiceLang;
-  utter.rate = Math.max(0.7, Math.min(1.6, Number(voiceRate) || 1.0));
+  const chunks = splitSpeechChunks(clean);
+  const rate = Math.max(0.7, Math.min(1.6, Number(voiceRate) || 1.0));
   const best = pickBestVoice(voiceLang);
-  if (best) utter.voice = best;
+  const session = Symbol('tts');
+  speakText._session = session;
 
   isSpeaking = true;
   speakingMsgId = msgId;
   updateVoiceUi();
 
-  utter.onend = () => {
-    isSpeaking = false;
-    speakingMsgId = null;
-    updateVoiceUi();
-    if (onDone) onDone();
-  };
-  utter.onerror = () => {
+  const finish = () => {
+    if (speakText._session !== session) return;
+    speakText._session = null;
     isSpeaking = false;
     speakingMsgId = null;
     updateVoiceUi();
     if (onDone) onDone();
   };
 
-  try {
-    window.speechSynthesis.speak(utter);
-  } catch {
-    isSpeaking = false;
-    speakingMsgId = null;
-    updateVoiceUi();
-    if (onDone) onDone();
-  }
+  let idx = 0;
+  const speakNext = () => {
+    if (speakText._session !== session || !isSpeaking) return;
+    if (idx >= chunks.length) { finish(); return; }
+    const utter = new SpeechSynthesisUtterance(chunks[idx++]);
+    utter.lang = voiceLang;
+    utter.rate = rate;
+    if (best) utter.voice = best;
+    utter.onend = speakNext;
+    utter.onerror = (ev) => {
+      // 'interrupted'/'canceled' = user pressed stop → end session; other errors → skip chunk.
+      if (ev?.error === 'interrupted' || ev?.error === 'canceled') finish();
+      else speakNext();
+    };
+    try {
+      window.speechSynthesis.speak(utter);
+    } catch {
+      finish();
+    }
+  };
+  speakNext();
 }
 
 function stopListening() {
