@@ -3375,6 +3375,69 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   margin-top: 2px;
 }
 
+.mset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 10px;
+}
+.mset-group {
+  background: rgba(17, 25, 40, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mset-group-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #e2e8f0;
+}
+.mset-brightness-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+.mset-brightness-row input[type="range"] {
+  flex: 1;
+  min-width: 110px;
+  accent-color: #3b82f6;
+}
+.mset-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mset-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.1);
+}
+.mset-state-lbl {
+  font-size: 0.76rem;
+  color: #cbd5e1;
+  font-weight: 600;
+}
+.mset-state-lbl.is-safe {
+  color: #6ee7b7;
+}
+.mset-state-lbl.is-warn {
+  color: #fcd34d;
+}
+
 /* Software Download Center Modal (v5.11.0) */
 #download-tunlink-modal,
 #software-download-modal,

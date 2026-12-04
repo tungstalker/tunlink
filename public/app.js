@@ -3143,18 +3143,36 @@ document.getElementById('btn-rd-autopass')?.addEventListener('click', async () =
 
 document.getElementById('btn-rd-install').addEventListener('click', async () => {
   const btn = document.getElementById('btn-rd-install');
-  if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang tải...'; }
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang tải & cài...'; }
   showToast('⬇️ Đang tự tải bộ cài RustDesk chính chủ từ GitHub Releases...');
   try {
-    const res = await slotApiFetch('/api/integrations/rustdesk', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'install' })
-    });
-    const data = await res.json();
-    showToast(data.ok ? `⬇️ ${data.message}` : `💡 ${data.error}`);
+    const postInstall = async (sudoPassword = '') => {
+      const res = await slotApiFetch('/api/integrations/rustdesk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'install', sudoPassword })
+      });
+      const data = await res.json().catch(() => ({}));
+      return { res, data };
+    };
+    let { res, data } = await postInstall('');
+    if (data?.needsSudoPassword) {
+      const pw = prompt('Máy Ubuntu/Linux cần mật khẩu sudo để cài RustDesk:');
+      if (!pw) {
+        showToast('Đã hủy cài đặt RustDesk.');
+        return;
+      }
+      ({ res, data } = await postInstall(pw));
+    }
+    if (!res.ok || data.ok === false) {
+      showToast(`❌ ${data.error || 'Cài đặt RustDesk thất bại.'}`);
+    } else {
+      showToast(`🦀 ${data.message}`);
+    }
     focusedSlotSettings = null;
     fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = '⬇️ Tự tải & Cài'; }
   }
@@ -9524,7 +9542,11 @@ function getOsBadgeIcon(platform) {
 async function loadMachineSetupPanel(nodeId) {
   const targetId = nodeId || document.getElementById('ctrl-target-node')?.value;
   if (!targetId) return;
-  await Promise.all([loadMachineSoftware(targetId), loadMachineAutoLogin(targetId)]);
+  await Promise.all([
+    loadMachineSoftware(targetId),
+    loadMachineAutoLogin(targetId),
+    loadMachineSettings(targetId)
+  ]);
 }
 
 async function loadMachineSoftware(nodeId) {
@@ -9747,6 +9769,183 @@ document.getElementById('btn-msw-install-all')?.addEventListener('click', (e) =>
   const label = node?.nodeName || nodeId;
   if (!confirm(`Cài tất cả các phần mềm thiết yếu còn thiếu trên máy "${label}"?`)) return;
   triggerMachineSoftwareInstall('all-essentials', e.currentTarget);
+});
+
+window.installSingleMachineSoftware = async function (nodeId, pkgId) {
+  const sel = document.getElementById('ctrl-target-node');
+  if (sel && nodeId && sel.value !== nodeId) sel.value = nodeId;
+  await triggerMachineSoftwareInstall(pkgId, null);
+  if (typeof loadMachineReadiness === 'function') {
+    loadMachineReadiness(nodeId || sel?.value);
+  }
+};
+
+function renderMachineSettings(data) {
+  const box = document.getElementById('machine-settings-box');
+  const pill = document.getElementById('mset-summary-pill');
+  const brightBadge = document.getElementById('mset-brightness-badge');
+  const brightRange = document.getElementById('mset-brightness-range');
+  const sleepLbl = document.getElementById('mset-sleep-state');
+  const shutLbl = document.getElementById('mset-shutdown-state');
+  const scrLbl = document.getElementById('mset-screen-state');
+  const lidLbl = document.getElementById('mset-lid-state');
+  const planLbl = document.getElementById('mset-plan-state');
+  if (!box || !pill) return;
+
+  if (!data || data.offline) {
+    pill.className = 'pill pill-off';
+    pill.textContent = data?.offline ? 'Máy Offline' : 'Chưa có dữ liệu';
+    return;
+  }
+  if (data.unsupported) {
+    pill.className = 'pill pill-off';
+    pill.textContent = 'Không áp dụng (Mobile)';
+    return;
+  }
+  if (data.peerNeedsUpdate) {
+    pill.className = 'pill pill-busy';
+    pill.textContent = 'Cần cập nhật máy đích';
+    return;
+  }
+
+  const sleepOff = Boolean(data.autoSleep?.disabled);
+  const shutOff = Boolean(data.autoShutdown?.disabled);
+  const scrOff = Boolean(data.autoScreenOff?.disabled);
+  const lidOff = Boolean(data.lidAction?.ignoreOnLidClose);
+
+  if (sleepOff && shutOff && (!data.lidAction?.supported || lidOff)) {
+    pill.className = 'pill pill-ok';
+    pill.textContent = '⚡ Treo máy 24/7 (Đã tắt Sleep/Shutdown)';
+  } else {
+    pill.className = 'pill pill-blue';
+    pill.textContent = `${getOsBadgeIcon(data.platform)} Đã kết nối cài đặt`;
+  }
+
+  if (brightBadge) {
+    if (data.brightness?.supported && typeof data.brightness?.percent === 'number') {
+      brightBadge.textContent = `☀️ ${data.brightness.percent}%`;
+      brightBadge.classList.remove('hidden');
+      if (brightRange) brightRange.value = String(data.brightness.percent);
+    } else {
+      brightBadge.classList.add('hidden');
+    }
+  }
+
+  if (sleepLbl) {
+    const txt = data.autoSleep?.supported
+      ? (sleepOff ? '✅ Đã tắt Auto Sleep (Never)' : `⚠️ Đang bật (${data.autoSleep.acMinutes ?? '?'}p AC)`)
+      : 'Auto Sleep: Chưa rõ';
+    sleepLbl.textContent = `Auto Sleep: ${txt}`;
+    sleepLbl.className = `mset-state-lbl ${sleepOff ? 'is-safe' : 'is-warn'}`;
+  }
+  if (shutLbl) {
+    const txt = data.autoShutdown?.supported
+      ? (shutOff ? '✅ Đã tắt Auto Hibernate/Shutdown' : `⚠️ Hibernate sau ${data.autoShutdown.hibernateAcMinutes ?? '?'}p`)
+      : 'Auto Shutdown: Sẵn sàng hủy';
+    shutLbl.textContent = `Auto Shutdown: ${txt}`;
+    shutLbl.className = `mset-state-lbl ${shutOff ? 'is-safe' : 'is-warn'}`;
+  }
+  if (scrLbl) {
+    const txt = data.autoScreenOff?.supported
+      ? (scrOff ? '✅ Không tự tắt màn hình' : `⏱️ Tắt sau ${data.autoScreenOff.acMinutes ?? '?'}p`)
+      : 'Tự tắt màn hình: --';
+    scrLbl.textContent = `Tự tắt MH: ${txt}`;
+    scrLbl.className = `mset-state-lbl ${scrOff ? 'is-safe' : ''}`;
+  }
+  if (lidLbl) {
+    const txt = data.lidAction?.supported
+      ? (lidOff ? '✅ Không Sleep khi gập máy' : '⚠️ Đang Sleep khi gập máy')
+      : 'Không có nắp gập (Desktop)';
+    lidLbl.textContent = `Gập máy: ${txt}`;
+    lidLbl.className = `mset-state-lbl ${lidOff ? 'is-safe' : (data.lidAction?.supported ? 'is-warn' : '')}`;
+  }
+  if (planLbl) {
+    const pMap = { high_performance: '🚀 Hiệu năng cao', balanced: '⚖️ Cân bằng', power_saver: '🌱 Tiết kiệm pin' };
+    planLbl.textContent = `Nguồn: ${data.powerPlan?.supported ? (pMap[data.powerPlan.current] || data.powerPlan.current) : 'Mặc định OS'}`;
+  }
+}
+
+async function loadMachineSettings(nodeId) {
+  const targetId = nodeId || document.getElementById('ctrl-target-node')?.value;
+  const pill = document.getElementById('mset-summary-pill');
+  const statusEl = document.getElementById('mset-status-msg');
+  if (!targetId || !pill) return;
+  pill.className = 'pill pill-off';
+  pill.textContent = 'Đang kiểm tra...';
+  if (statusEl) { statusEl.classList.add('hidden'); statusEl.textContent = ''; }
+  try {
+    const res = await fetch(`/api/mesh/machine/settings?nodeId=${encodeURIComponent(targetId)}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
+        pill.className = 'pill pill-busy';
+        pill.textContent = '🔒 Cần cấp quyền ĐK';
+        return;
+      }
+      pill.textContent = 'Không đọc được';
+      return;
+    }
+    renderMachineSettings(data);
+  } catch {
+    pill.textContent = 'Lỗi kết nối';
+  }
+}
+
+window.sendMachineSetting = async function (action, value = null) {
+  const targetNodeId = document.getElementById('ctrl-target-node')?.value;
+  const statusEl = document.getElementById('mset-status-msg');
+  if (!targetNodeId || !action) return;
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === targetNodeId);
+  const label = node?.nodeName || targetNodeId;
+
+  if (statusEl) {
+    statusEl.textContent = '⏳ Đang áp dụng cài đặt lên máy...';
+    statusEl.classList.remove('hidden');
+  }
+  try {
+    const res = await fetch('/api/mesh/machine/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId, action, value })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      if (handleControlPermissionError(res, data, targetNodeId, label, () => window.sendMachineSetting(action, value))) {
+        return;
+      }
+      const errMsg = data.error || 'Không thực hiện được cài đặt.';
+      if (statusEl) { statusEl.textContent = `❌ ${errMsg}`; statusEl.classList.remove('hidden'); }
+      showToast(`❌ ${errMsg}`);
+      return;
+    }
+    if (data.settings) {
+      renderMachineSettings(data.settings);
+    } else if (typeof data.brightnessPercent === 'number') {
+      const brightBadge = document.getElementById('mset-brightness-badge');
+      const brightRange = document.getElementById('mset-brightness-range');
+      if (brightBadge) {
+        brightBadge.textContent = `☀️ ${data.brightnessPercent}%`;
+        brightBadge.classList.remove('hidden');
+      }
+      if (brightRange) brightRange.value = String(data.brightnessPercent);
+    }
+    const okMsg = data.message || `Đã cập nhật cài đặt trên ${label}!`;
+    if (statusEl) { statusEl.textContent = `✅ ${okMsg}`; statusEl.classList.remove('hidden'); }
+    showToast(`⚙️ ${okMsg}`);
+  } catch (err) {
+    if (statusEl) { statusEl.textContent = `❌ ${err.message}`; statusEl.classList.remove('hidden'); }
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+document.getElementById('btn-mset-refresh')?.addEventListener('click', () => {
+  loadMachineSettings();
+  showToast('🔄 Đã làm mới cài đặt màn hình & nguồn máy!');
+});
+
+document.getElementById('btn-mset-brightness-apply')?.addEventListener('click', () => {
+  const val = Number(document.getElementById('mset-brightness-range')?.value || 80);
+  window.sendMachineSetting('brightness_set', val);
 });
 
 function toggleAutoLoginForm(forceOpen = null) {
