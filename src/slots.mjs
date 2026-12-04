@@ -64,7 +64,8 @@ const ALLOWED_PORTAL_SLOT_EXACT = new Set([
 const ALLOWED_PORTAL_SLOT_PREFIXES = [
   '/api/projects/',
   '/api/ecosystem/',
-  '/api/mesh/machine/'
+  '/api/mesh/machine/',
+  '/api/ext-api/'
 ];
 
 export function isAllowedGatewayApiPath(apiPath) {
@@ -454,8 +455,8 @@ export function resolveClientSlotHint({
   return null;
 }
 
-// Stream HTTP/HTTPS proxy from Hub /<slot>/api/... -> Peer baseUrl/api/...
-export function proxyPeerSlotRequest({ req, res, targetBaseUrl, targetApiPath, search = '', clientIp = '', extraHeaders = null }) {
+// Stream HTTP/HTTPS proxy from Hub /<slot>/api/... or /<slot>/v1/... -> Peer baseUrl
+export function proxyPeerSlotRequest({ req, res, targetBaseUrl, targetApiPath, search = '', clientIp = '', extraHeaders = null, stripInternalHeaders = false }) {
   return new Promise((resolve) => {
     try {
       const cleanBase = String(targetBaseUrl || '').replace(/\/+$/, '');
@@ -467,6 +468,13 @@ export function proxyPeerSlotRequest({ req, res, targetBaseUrl, targetApiPath, s
       delete headers.host;
       delete headers.connection;
       delete headers.cookie; // Never leak Hub browser cookies to downstream peer
+      if (stripInternalHeaders) {
+        for (const hKey of Object.keys(headers)) {
+          if (hKey.toLowerCase().startsWith('x-tunlink-')) {
+            delete headers[hKey];
+          }
+        }
+      }
       headers.host = fullTarget.host;
       const prevXff = req.headers['x-forwarded-for'];
       headers['x-forwarded-for'] = prevXff ? `${prevXff}, ${clientIp || 'gateway'}` : (clientIp || 'gateway');

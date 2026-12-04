@@ -17,6 +17,7 @@ const FORBIDDEN_PATH_PATTERNS = [
   { re: /(^|\/)pairing\.pending\.json$/i, reason: 'Token ghép đôi đang chờ' },
   { re: /(^|\/)initial-web-password\.txt$/i, reason: 'Mật khẩu web khởi tạo' },
   { re: /(^|\/)ai-pool\.(vault\.json|key)$/i, reason: 'Kho lưu trữ API Key & Tài khoản AI mã hóa' },
+  { re: /(^|\/)external-api\.(vault\.json|key)$/i, reason: 'Kho lưu trữ External API Gateway keys cục bộ' },
   { re: /(^|\/)cloud-hub\.(vault\.json|key)$/i, reason: 'Kho lưu trữ Cloud Drive (Google Drive / OneDrive / GitHub) mã hóa' },
   { re: /(^|\/)ecosystem\.(vault\.json|key)$/i, reason: 'Kho cấu hình & API Key các Agent/Phần mềm (NOD/Unsloth/OpenClaw/Hermes)' },
   { re: /(^|\/)chat-bridge\.(vault\.json|key)$/i, reason: 'Kho Bot Token Telegram & Discord Chat Bridge mã hóa' },

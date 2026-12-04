@@ -446,7 +446,7 @@ export class EcosystemManager {
         aiBusRosterUrl: `${baseUrl}/api/ai-bus/roster`,
         cloudApiUrl: `${baseUrl}/api/cloud/state`,
         openClawSkill: `# TunLink Multi-Machine Swarm Bridge\n- Roster: GET ${baseUrl}/api/ai-bus/roster\n- Dispatch Swarm Task: POST ${baseUrl}/api/ai-bus/ask {"from":"openclaw","instruction":"<task>","mode":"swarm"}\n- Cloud Drives & Backup: GET ${baseUrl}/api/cloud/state`,
-        hermesInstruction: `You are connected to TunLink Hub at ${baseUrl}. Use POST ${baseUrl}/api/ai-bus/ask with JSON {"from":"hermes","instruction":"...","mode":"swarm"} to delegate work to any PC in the TunLink cluster, or POST ${baseUrl}/api/cloud/backup/create to back up this device.`
+        hermesInstruction: `# TunLink OpenAI-Compatible Gateway for Hermes Agent (~/.hermes/config.yaml)\nmodel:\n  provider: custom\n  default: swarm/auto\n  base_url: ${baseUrl}/v1\n  api_key: "<CREATE_KEY_IN_TUNLINK_EXTERNAL_API_TAB>"\n  api_mode: "chat_completions"\n\n# Or local AI Bus inside Hub: POST ${baseUrl}/api/ai-bus/ask {"from":"hermes","instruction":"...","mode":"swarm"}`
       },
       dispatchLog: this.vault.dispatchLog.slice(0, 20)
     };

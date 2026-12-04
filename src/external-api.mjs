@@ -1,0 +1,1150 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
+import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { isNodeInSwarm, getActiveSwarmId } from './swarm-membership.mjs';
+import { runCliWithRotation } from './executor.mjs';
+
+function sha256Hex(text) {
+  return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
+}
+
+function todayIsoDate() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function estimateTextTokens(text) {
+  const s = String(text || '');
+  if (!s) return 0;
+  return Math.max(1, Math.ceil(s.length / 4));
+}
+
+function estimateMessagesTokens(messages) {
+  if (!Array.isArray(messages)) return 0;
+  let chars = 0;
+  for (const m of messages) {
+    if (!m) continue;
+    if (typeof m.content === 'string') chars += m.content.length;
+    else if (Array.isArray(m.content)) {
+      for (const part of m.content) {
+        if (typeof part?.text === 'string') chars += part.text.length;
+      }
+    }
+    if (Array.isArray(m.tool_calls)) chars += JSON.stringify(m.tool_calls).length;
+  }
+  return Math.max(1, Math.ceil(chars / 4));
+}
+
+function maskKeySecret(secret) {
+  const s = String(secret || '');
+  if (s.length <= 16) return `${s.slice(0, 8)}...`;
+  return `${s.slice(0, 14)}...${s.slice(-4)}`;
+}
+
+export function buildOpenAiError(status, message, type = 'invalid_request_error', code = null) {
+  return {
+    status,
+    body: {
+      error: {
+        message: String(message || 'Unknown error'),
+        type,
+        param: null,
+        code
+      }
+    }
+  };
+}
+
+export function matchesAllowedModels(allowedModels, requestedModel) {
+  const list = Array.isArray(allowedModels)
+    ? allowedModels.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+  if (list.length === 0 || list.includes('*')) return true;
+  const target = String(requestedModel || '').trim();
+  if (!target) return false;
+  for (const pat of list) {
+    if (pat === target) return true;
+    if (pat.endsWith('*')) {
+      const prefix = pat.slice(0, -1);
+      if (target.startsWith(prefix)) return true;
+    }
+  }
+  return false;
+}
+
+export function writeSyntheticSse(res, { id, model, content, finishReason = 'stop', headers = {} }) {
+  const cid = id || `chatcmpl-${crypto.randomBytes(8).toString('hex')}`;
+  const created = Math.floor(Date.now() / 1000);
+  const text = String(content || '');
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    'Connection': 'keep-alive',
+    'Access-Control-Allow-Origin': '*',
+    ...headers
+  });
+
+  const roleChunk = {
+    id: cid,
+    object: 'chat.completion.chunk',
+    created,
+    model,
+    choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }]
+  };
+  res.write(`data: ${JSON.stringify(roleChunk)}\n\n`);
+
+  if (text) {
+    const step = 480;
+    for (let i = 0; i < text.length; i += step) {
+      const part = text.slice(i, i + step);
+      const chunk = {
+        id: cid,
+        object: 'chat.completion.chunk',
+        created,
+        model,
+        choices: [{ index: 0, delta: { content: part }, finish_reason: null }]
+      };
+      res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+    }
+  }
+
+  const endChunk = {
+    id: cid,
+    object: 'chat.completion.chunk',
+    created,
+    model,
+    choices: [{ index: 0, delta: {}, finish_reason: finishReason }]
+  };
+  res.write(`data: ${JSON.stringify(endChunk)}\n\n`);
+  res.write('data: [DONE]\n\n');
+  res.end();
+}
+
+export function buildIntegrationSnippets({
+  baseUrl = 'http://127.0.0.1:48788/v1',
+  apiKey = '<YOUR_API_KEY>',
+  model = 'swarm/auto',
+  scopeType = 'swarm',
+  nodeName = 'TunLink'
+} = {}) {
+  const cleanBase = String(baseUrl || 'http://127.0.0.1:48788/v1').replace(/\/+$/, '');
+  const cleanKey = String(apiKey || '<YOUR_API_KEY>').trim() || '<YOUR_API_KEY>';
+  const cleanModel = String(model || (scopeType === 'swarm' ? 'swarm/auto' : 'auto')).trim();
+
+  const hermesYaml = [
+    `# ~/.hermes/config.yaml — TunLink (${scopeType === 'swarm' ? 'Swarm Gateway' : nodeName})`,
+    `model:`,
+    `  provider: custom`,
+    `  default: ${cleanModel}`,
+    `  base_url: ${cleanBase}`,
+    `  api_key: "${cleanKey}"`,
+    `  api_mode: "chat_completions"`
+  ].join('\n');
+
+  const curl = [
+    `curl -X POST "${cleanBase}/chat/completions" \\`,
+    `  -H "Authorization: Bearer ${cleanKey}" \\`,
+    `  -H "Content-Type: application/json" \\`,
+    `  -d '{"model":"${cleanModel}","messages":[{"role":"user","content":"Xin chào từ bên ngoài!"}]}'`
+  ].join('\n');
+
+  const python = [
+    `from openai import OpenAI`,
+    ``,
+    `client = OpenAI(base_url="${cleanBase}", api_key="${cleanKey}")`,
+    `resp = client.chat.completions.create(`,
+    `    model="${cleanModel}",`,
+    `    messages=[{"role": "user", "content": "Hello from Python!"}]`,
+    `)`,
+    `print(resp.choices[0].message.content)`
+  ].join('\n');
+
+  const nodejs = [
+    `const res = await fetch("${cleanBase}/chat/completions", {`,
+    `  method: "POST",`,
+    `  headers: {`,
+    `    "Authorization": "Bearer ${cleanKey}",`,
+    `    "Content-Type": "application/json"`,
+    `  },`,
+    `  body: JSON.stringify({`,
+    `    model: "${cleanModel}",`,
+    `    messages: [{ role: "user", content: "Hello from Node.js!" }]`,
+    `  })`,
+    `});`,
+    `const data = await res.json();`,
+    `console.log(data.choices?.[0]?.message?.content);`
+  ].join('\n');
+
+  return {
+    baseUrl: cleanBase,
+    model: cleanModel,
+    hermesYaml,
+    curl,
+    python,
+    nodejs
+  };
+}
+
+function normalizeMessagesToPrompt(messages = []) {
+  return (messages || [])
+    .map((m) => {
+      const role = String(m?.role || 'user').toUpperCase();
+      const content = typeof m?.content === 'string'
+        ? m.content
+        : Array.isArray(m?.content)
+        ? m.content.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n')
+        : JSON.stringify(m?.content || '');
+      return `${role}: ${content}`;
+    })
+    .join('\n\n');
+}
+
+export class ExternalApiManager {
+  constructor({ dataDir = DATA_DIR, getConfig = null } = {}) {
+    this.dataDir = dataDir || DATA_DIR;
+    this.vaultPath = path.join(this.dataDir, 'external-api.vault.json');
+    this.getConfig = getConfig;
+    this.rpmBuckets = new Map(); // keyId -> number[] timestamps within 60s
+    this.vault = this.load();
+  }
+
+  defaultVault() {
+    return {
+      version: 1,
+      settings: {
+        enabled: true,
+        defaultRpm: 60,
+        defaultDailyReq: 1000,
+        defaultDailyTokens: 0
+      },
+      keys: [],
+      recentLogs: []
+    };
+  }
+
+  load() {
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    if (!fs.existsSync(this.vaultPath)) {
+      const init = this.defaultVault();
+      fs.writeFileSync(this.vaultPath, JSON.stringify(init, null, 2), { encoding: 'utf8', mode: 0o600 });
+      return init;
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.vaultPath, 'utf8'));
+      const def = this.defaultVault();
+      return {
+        version: 1,
+        settings: { ...def.settings, ...(parsed.settings || {}) },
+        keys: Array.isArray(parsed.keys) ? parsed.keys : [],
+        recentLogs: Array.isArray(parsed.recentLogs) ? parsed.recentLogs : []
+      };
+    } catch {
+      return this.defaultVault();
+    }
+  }
+
+  save() {
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    this.vault.recentLogs = (this.vault.recentLogs || []).slice(0, 80);
+    fs.writeFileSync(this.vaultPath, JSON.stringify(this.vault, null, 2), { encoding: 'utf8', mode: 0o600 });
+  }
+
+  generateKeySecret(scopeType = 'machine') {
+    const prefix = scopeType === 'swarm' ? 'sk-tl-swarm-' : 'sk-tl-node-';
+    return `${prefix}${crypto.randomBytes(24).toString('base64url')}`;
+  }
+
+  extractBearerKey(req) {
+    const auth = String(req?.headers?.authorization || '').trim();
+    if (/^Bearer\s+/i.test(auth)) {
+      return auth.replace(/^Bearer\s+/i, '').trim();
+    }
+    const xApiKey = String(req?.headers?.['x-api-key'] || '').trim();
+    if (xApiKey) return xApiKey;
+    return '';
+  }
+
+  ensureTodayCounters(key) {
+    key.stats = key.stats || {
+      requests: 0,
+      success: 0,
+      errors: 0,
+      estPromptTokens: 0,
+      estCompletionTokens: 0,
+      todayDate: todayIsoDate(),
+      todayRequests: 0,
+      todayTokens: 0,
+      lastUsedAt: null,
+      lastIp: '',
+      lastUserAgent: '',
+      lastModel: '',
+      lastError: ''
+    };
+    const today = todayIsoDate();
+    if (key.stats.todayDate !== today) {
+      key.stats.todayDate = today;
+      key.stats.todayRequests = 0;
+      key.stats.todayTokens = 0;
+    }
+  }
+
+  sanitizeKeyForUi(key, extra = {}) {
+    this.ensureTodayCounters(key);
+    return {
+      id: key.id,
+      name: key.name,
+      scopeType: key.scopeType,
+      targetNodeId: key.targetNodeId || '',
+      targetNodeName: key.targetNodeName || '',
+      swarmId: key.swarmId || '',
+      hostedOn: key.hostedOn || 'local',
+      keyPrefix: key.keyPrefix,
+      enabled: key.enabled !== false,
+      createdAt: key.createdAt,
+      expiresAt: key.expiresAt || null,
+      note: key.note || '',
+      allowLocalAi: key.allowLocalAi !== false,
+      allowApiPool: Boolean(key.allowApiPool),
+      allowCliPool: Boolean(key.allowCliPool),
+      allowSwarmOrchestrate: Boolean(key.allowSwarmOrchestrate),
+      allowedModels: Array.isArray(key.allowedModels) ? key.allowedModels : [],
+      rpmLimit: Number(key.rpmLimit) || 0,
+      dailyReqLimit: Number(key.dailyReqLimit) || 0,
+      dailyTokenLimit: Number(key.dailyTokenLimit) || 0,
+      stats: { ...key.stats },
+      ...extra
+    };
+  }
+
+  getSettings() {
+    return { ...this.vault.settings };
+  }
+
+  updateSettings(patch = {}) {
+    if (typeof patch.enabled === 'boolean') this.vault.settings.enabled = patch.enabled;
+    if (patch.defaultRpm !== undefined) {
+      this.vault.settings.defaultRpm = Math.max(0, Math.min(6000, Number(patch.defaultRpm) || 0));
+    }
+    if (patch.defaultDailyReq !== undefined) {
+      this.vault.settings.defaultDailyReq = Math.max(0, Math.min(1000000, Number(patch.defaultDailyReq) || 0));
+    }
+    if (patch.defaultDailyTokens !== undefined) {
+      this.vault.settings.defaultDailyTokens = Math.max(0, Math.min(100000000, Number(patch.defaultDailyTokens) || 0));
+    }
+    this.save();
+    return this.getSettings();
+  }
+
+  createKey(opts = {}) {
+    const cfg = this.getConfig ? this.getConfig() : {};
+    const scopeType = opts.scopeType === 'swarm' ? 'swarm' : 'machine';
+    const name = String(opts.name || '').trim() || (scopeType === 'swarm' ? 'Swarm API Key' : 'Machine API Key');
+    const secret = this.generateKeySecret(scopeType);
+    const keyHash = sha256Hex(secret);
+    const keyPrefix = maskKeySecret(secret);
+
+    let expiresAt = null;
+    if (opts.expiresAt) {
+      const ts = Date.parse(opts.expiresAt);
+      if (Number.isFinite(ts) && ts > Date.now()) {
+        expiresAt = new Date(ts).toISOString();
+      }
+    } else if (Number(opts.expiresInDays) > 0) {
+      expiresAt = new Date(Date.now() + Number(opts.expiresInDays) * 86400000).toISOString();
+    }
+
+    const allowedModels = Array.isArray(opts.allowedModels)
+      ? opts.allowedModels.map((m) => String(m || '').trim()).filter(Boolean)
+      : typeof opts.allowedModels === 'string'
+      ? opts.allowedModels.split(/[\n,]+/).map((m) => m.trim()).filter(Boolean)
+      : [];
+
+    const item = {
+      id: `extk-${crypto.randomBytes(5).toString('hex')}`,
+      name: name.slice(0, 80),
+      scopeType,
+      targetNodeId: scopeType === 'machine' ? String(opts.targetNodeId || cfg.nodeId || '').trim() : '',
+      targetNodeName: scopeType === 'machine' ? String(opts.targetNodeName || cfg.nodeName || '').trim() : '',
+      swarmId: String(opts.swarmId || getActiveSwarmId(cfg) || '').trim(),
+      hostedOn: opts.hostedOn === 'hub-proxy' ? 'hub-proxy' : 'local',
+      keyHash,
+      keyPrefix,
+      enabled: opts.enabled !== false,
+      createdAt: new Date().toISOString(),
+      expiresAt,
+      note: String(opts.note || '').trim().slice(0, 200),
+      allowLocalAi: opts.allowLocalAi !== false,
+      allowApiPool: Boolean(opts.allowApiPool),
+      allowCliPool: Boolean(opts.allowCliPool),
+      allowSwarmOrchestrate: scopeType === 'swarm' ? Boolean(opts.allowSwarmOrchestrate) : Boolean(opts.allowSwarmOrchestrate),
+      allowedModels,
+      rpmLimit: opts.rpmLimit !== undefined ? Math.max(0, Number(opts.rpmLimit) || 0) : Number(this.vault.settings.defaultRpm || 60),
+      dailyReqLimit: opts.dailyReqLimit !== undefined ? Math.max(0, Number(opts.dailyReqLimit) || 0) : Number(this.vault.settings.defaultDailyReq || 1000),
+      dailyTokenLimit: opts.dailyTokenLimit !== undefined ? Math.max(0, Number(opts.dailyTokenLimit) || 0) : Number(this.vault.settings.defaultDailyTokens || 0),
+      stats: {
+        requests: 0,
+        success: 0,
+        errors: 0,
+        estPromptTokens: 0,
+        estCompletionTokens: 0,
+        todayDate: todayIsoDate(),
+        todayRequests: 0,
+        todayTokens: 0,
+        lastUsedAt: null,
+        lastIp: '',
+        lastUserAgent: '',
+        lastModel: '',
+        lastError: ''
+      }
+    };
+
+    this.vault.keys.unshift(item);
+    this.save();
+    return {
+      key: this.sanitizeKeyForUi(item),
+      secret
+    };
+  }
+
+  getKeyById(id) {
+    return this.vault.keys.find((k) => k.id === id) || null;
+  }
+
+  toggleKey(id, enabled) {
+    const item = this.getKeyById(id);
+    if (!item) throw new Error('Không tìm thấy API Key.');
+    item.enabled = typeof enabled === 'boolean' ? enabled : !(item.enabled !== false);
+    this.save();
+    return this.sanitizeKeyForUi(item);
+  }
+
+  rotateKey(id) {
+    const item = this.getKeyById(id);
+    if (!item) throw new Error('Không tìm thấy API Key.');
+    const secret = this.generateKeySecret(item.scopeType);
+    item.keyHash = sha256Hex(secret);
+    item.keyPrefix = maskKeySecret(secret);
+    item.rotatedAt = new Date().toISOString();
+    this.rpmBuckets.delete(item.id);
+    this.save();
+    return {
+      key: this.sanitizeKeyForUi(item),
+      secret
+    };
+  }
+
+  deleteKey(id) {
+    const before = this.vault.keys.length;
+    this.vault.keys = this.vault.keys.filter((k) => k.id !== id);
+    this.rpmBuckets.delete(id);
+    if (this.vault.keys.length === before) throw new Error('Không tìm thấy API Key.');
+    this.save();
+    return { ok: true, deletedId: id };
+  }
+
+  getPublicState(endpoints = {}) {
+    return {
+      settings: this.getSettings(),
+      endpoints,
+      keys: this.vault.keys.map((k) => this.sanitizeKeyForUi(k)),
+      recentLogs: this.vault.recentLogs.slice(0, 40)
+    };
+  }
+
+  authenticateRequest(req, clientIp = '') {
+    if (!this.vault.settings.enabled) {
+      return {
+        ok: false,
+        status: 503,
+        type: 'service_unavailable',
+        code: 'GATEWAY_DISABLED',
+        error: 'TunLink External API Gateway đang tạm tắt trên máy này.'
+      };
+    }
+
+    const token = this.extractBearerKey(req);
+    if (!token) {
+      return {
+        ok: false,
+        status: 401,
+        type: 'authentication_error',
+        code: 'MISSING_API_KEY',
+        error: 'Thiếu API Key (Authorization: Bearer sk-tl-... hoặc x-api-key).'
+      };
+    }
+
+    const incomingBuf = Buffer.from(sha256Hex(token), 'hex');
+    let matched = null;
+    for (const k of this.vault.keys) {
+      if (!k?.keyHash || k.keyHash.length !== 64) continue;
+      const storedBuf = Buffer.from(k.keyHash, 'hex');
+      if (storedBuf.length === incomingBuf.length && crypto.timingSafeEqual(storedBuf, incomingBuf)) {
+        matched = k;
+        break;
+      }
+    }
+
+    if (!matched) {
+      return {
+        ok: false,
+        status: 401,
+        type: 'authentication_error',
+        code: 'INVALID_API_KEY',
+        error: 'API Key không hợp lệ hoặc đã bị thu hồi.'
+      };
+    }
+
+    if (matched.enabled === false) {
+      return {
+        ok: false,
+        status: 403,
+        type: 'permission_error',
+        code: 'API_KEY_DISABLED',
+        error: 'API Key này đang bị tạm khóa.'
+      };
+    }
+
+    if (matched.expiresAt && Date.parse(matched.expiresAt) <= Date.now()) {
+      return {
+        ok: false,
+        status: 403,
+        type: 'permission_error',
+        code: 'API_KEY_EXPIRED',
+        error: 'API Key đã hết hạn sử dụng.'
+      };
+    }
+
+    this.ensureTodayCounters(matched);
+
+    // Sliding 60s RPM check
+    const now = Date.now();
+    const rpmLimit = Number(matched.rpmLimit) || 0;
+    let bucket = (this.rpmBuckets.get(matched.id) || []).filter((ts) => now - ts < 60000);
+    if (rpmLimit > 0 && bucket.length >= rpmLimit) {
+      const oldest = bucket[0] || now;
+      const retryAfterSec = Math.max(1, Math.ceil((60000 - (now - oldest)) / 1000));
+      return {
+        ok: false,
+        status: 429,
+        type: 'rate_limit_error',
+        code: 'RPM_LIMIT_EXCEEDED',
+        retryAfterSec,
+        error: `Vượt giới hạn ${rpmLimit} request/phút. Thử lại sau ${retryAfterSec}s.`
+      };
+    }
+    bucket.push(now);
+    this.rpmBuckets.set(matched.id, bucket);
+
+    // Daily request quota
+    const dailyReqLimit = Number(matched.dailyReqLimit) || 0;
+    if (dailyReqLimit > 0 && matched.stats.todayRequests >= dailyReqLimit) {
+      return {
+        ok: false,
+        status: 429,
+        type: 'rate_limit_error',
+        code: 'DAILY_REQUEST_LIMIT_EXCEEDED',
+        retryAfterSec: 60,
+        error: `Đã đạt hạn mức ${dailyReqLimit} lượt gọi trong ngày.`
+      };
+    }
+
+    // Daily token quota
+    const dailyTokenLimit = Number(matched.dailyTokenLimit) || 0;
+    if (dailyTokenLimit > 0 && matched.stats.todayTokens >= dailyTokenLimit) {
+      return {
+        ok: false,
+        status: 429,
+        type: 'rate_limit_error',
+        code: 'DAILY_TOKEN_LIMIT_EXCEEDED',
+        retryAfterSec: 60,
+        error: `Đã đạt hạn mức ${dailyTokenLimit} token trong ngày.`
+      };
+    }
+
+    return {
+      ok: true,
+      key: matched,
+      quota: {
+        rpmRemaining: rpmLimit > 0 ? Math.max(0, rpmLimit - bucket.length) : null,
+        dailyReqRemaining: dailyReqLimit > 0 ? Math.max(0, dailyReqLimit - matched.stats.todayRequests) : null,
+        dailyTokenRemaining: dailyTokenLimit > 0 ? Math.max(0, dailyTokenLimit - matched.stats.todayTokens) : null
+      }
+    };
+  }
+
+  recordUsage(key, { model = '', promptTokens = 0, completionTokens = 0, status = 200, ok = true, clientIp = '', userAgent = '', servedBy = '', latencyMs = 0, error = '' }) {
+    this.ensureTodayCounters(key);
+    const totalTok = Math.max(0, Number(promptTokens) || 0) + Math.max(0, Number(completionTokens) || 0);
+    key.stats.requests += 1;
+    key.stats.todayRequests += 1;
+    if (ok) key.stats.success += 1;
+    else key.stats.errors += 1;
+    key.stats.estPromptTokens += Math.max(0, Number(promptTokens) || 0);
+    key.stats.estCompletionTokens += Math.max(0, Number(completionTokens) || 0);
+    key.stats.todayTokens += totalTok;
+    key.stats.lastUsedAt = new Date().toISOString();
+    key.stats.lastIp = String(clientIp || '');
+    key.stats.lastUserAgent = String(userAgent || '').slice(0, 80);
+    if (model) key.stats.lastModel = String(model);
+    key.stats.lastError = ok ? '' : String(error || '').slice(0, 180);
+
+    this.vault.recentLogs.unshift({
+      id: `extlog-${crypto.randomBytes(4).toString('hex')}`,
+      at: key.stats.lastUsedAt,
+      keyId: key.id,
+      keyName: key.name,
+      scopeType: key.scopeType,
+      model: String(model || ''),
+      servedBy: String(servedBy || ''),
+      status,
+      ok,
+      tokens: totalTok,
+      latencyMs: Math.round(Number(latencyMs) || 0),
+      ip: String(clientIp || ''),
+      error: ok ? '' : String(error || '').slice(0, 140)
+    });
+    this.save();
+  }
+
+  getEligibleNodesForKey(key, { config, linkedNodes = [] }) {
+    if (key.scopeType === 'machine') {
+      const targetId = key.targetNodeId || config.nodeId;
+      return linkedNodes.filter((n) => n && n.nodeId === targetId && n.online);
+    }
+    const targetSwarmId = key.swarmId || getActiveSwarmId(config);
+    return linkedNodes.filter((n) => n && n.online && (!targetSwarmId || isNodeInSwarm(config, n.nodeId, targetSwarmId)));
+  }
+
+  listModelsForKey(key, { config, linkedNodes = [], nodeToSlot = {}, aiPoolState = null }) {
+    const eligibleNodes = this.getEligibleNodesForKey(key, { config, linkedNodes });
+    const models = [];
+    const seen = new Set();
+    const pushModel = (id, ownedBy, extra = {}) => {
+      if (!id || seen.has(id)) return;
+      if (!matchesAllowedModels(key.allowedModels, id)) return;
+      seen.add(id);
+      models.push({
+        id,
+        object: 'model',
+        created: Math.floor(Date.parse(key.createdAt || Date.now()) / 1000) || Math.floor(Date.now() / 1000),
+        owned_by: ownedBy,
+        ...extra
+      });
+    };
+
+    if (key.scopeType === 'swarm') {
+      if (key.allowLocalAi !== false || key.allowApiPool) {
+        pushModel('swarm/auto', 'tunlink-swarm');
+        pushModel('swarm/fast', 'tunlink-swarm');
+        pushModel('swarm/coding', 'tunlink-swarm');
+      }
+      if (key.allowSwarmOrchestrate) {
+        pushModel('swarm/orchestrate', 'tunlink-swarm');
+      }
+    } else {
+      pushModel('auto', key.targetNodeName || 'tunlink-node');
+      pushModel('machine/auto', key.targetNodeName || 'tunlink-node');
+    }
+
+    if (key.allowLocalAi !== false) {
+      for (const node of eligibleNodes) {
+        if (!node.ollama?.available) continue;
+        const slotNum = nodeToSlot[node.nodeId] || (node.isSelf ? 1 : '');
+        for (const m of node.ollama.models || []) {
+          if (!m?.name) continue;
+          pushModel(m.name, node.nodeName || node.nodeId);
+          if (key.scopeType === 'swarm' && slotNum) {
+            pushModel(`node/${slotNum}/${m.name}`, node.nodeName || node.nodeId);
+          }
+        }
+      }
+    }
+
+    if (key.allowApiPool) {
+      pushModel('api/auto', 'tunlink-api-pool');
+      const providers = Array.isArray(aiPoolState?.apiProviders) ? aiPoolState.apiProviders : [];
+      for (const p of providers) {
+        if (p?.enabled !== false && p?.model) {
+          pushModel(`api/${p.provider}/${p.model}`, `api-pool:${p.provider}`);
+        }
+      }
+    }
+
+    if (key.allowCliPool) {
+      pushModel('cli/auto', 'tunlink-cli-pool');
+    }
+
+    return {
+      object: 'list',
+      data: models
+    };
+  }
+
+  resolveLocalModelTarget({ key, requestedModel, config, linkedNodes = [], nodeToSlot = {}, modelLab = null }) {
+    const eligible = this.getEligibleNodesForKey(key, { config, linkedNodes })
+      .filter((n) => n.ollama?.available && Array.isArray(n.ollama.models) && n.ollama.models.length > 0);
+    if (eligible.length === 0) return null;
+
+    const req = String(requestedModel || '').trim();
+    const scoreNode = (n) => {
+      const vram = Number(n.gpu?.vramGb || 0);
+      const aiScore = Number(n.aiScore || 0);
+      const busyPenalty = n.busy ? -500 : 0;
+      const loadedBonus = (n.ollama?.loadedModels?.length || 0) > 0 ? 120 : 0;
+      return aiScore + vram * 40 + loadedBonus + busyPenalty;
+    };
+
+    // Explicit node/<slot>/<model> route
+    const nodeSlotMatch = /^node\/(\d+)\/(.+)$/i.exec(req);
+    if (nodeSlotMatch) {
+      const slotStr = nodeSlotMatch[1];
+      const exactModel = nodeSlotMatch[2].trim();
+      const targetNode = eligible.find((n) => String(nodeToSlot[n.nodeId] || (n.isSelf ? '1' : '')) === slotStr);
+      if (!targetNode) return null;
+      const foundModel = targetNode.ollama.models.find((m) => m.name === exactModel) || targetNode.ollama.models.find((m) => m.name.startsWith(exactModel));
+      if (!foundModel) return null;
+      return { node: targetNode, model: foundModel.name };
+    }
+
+    // Concrete model name (e.g. qwen2.5:14b)
+    const isVirtual = !req || req === 'auto' || req === 'machine/auto' || req === 'swarm/auto' || req === 'swarm/fast' || req === 'swarm/coding';
+    if (!isVirtual) {
+      const sorted = [...eligible].sort((a, b) => scoreNode(b) - scoreNode(a));
+      for (const n of sorted) {
+        const exact = n.ollama.models.find((m) => m.name === req);
+        if (exact) return { node: n, model: exact.name };
+      }
+      for (const n of sorted) {
+        const pref = n.ollama.models.find((m) => m.name.startsWith(req));
+        if (pref) return { node: n, model: pref.name };
+      }
+      return null;
+    }
+
+    // Virtual auto / swarm/fast / swarm/coding selection
+    if (modelLab && typeof modelLab.selectBestModel === 'function') {
+      try {
+        const taskType = req === 'swarm/coding' ? 'coding' : req === 'swarm/fast' ? 'fast_chat' : 'chat';
+        const picked = modelLab.selectBestModel({
+          taskType,
+          eligibleNodeIds: eligible.map((n) => n.nodeId)
+        });
+        if (picked?.nodeId && picked?.model) {
+          const pickedNode = eligible.find((n) => n.nodeId === picked.nodeId);
+          if (pickedNode) return { node: pickedNode, model: picked.model };
+        }
+      } catch {}
+    }
+
+    const sortedNodes = [...eligible].sort((a, b) => scoreNode(b) - scoreNode(a));
+    const bestNode = sortedNodes[0];
+    const allModels = bestNode.ollama.models.map((m) => m.name);
+
+    let chosenModel = bestNode.activeModel || bestNode.ollama.loadedModels?.[0]?.name || allModels[0];
+    if (req === 'swarm/coding') {
+      chosenModel = allModels.find((m) => /coder|codellama|deepseek-coder|qwen2\.5-coder|qwen3/i.test(m)) || chosenModel;
+    } else if (req === 'swarm/fast') {
+      chosenModel = allModels.find((m) => /:([1-8]b|mini|flash|small|0\.5b|1\.5b|3b|7b|8b)/i.test(m)) || allModels[allModels.length - 1] || chosenModel;
+    }
+
+    return { node: bestNode, model: chosenModel };
+  }
+
+  async handleStatusForKey(key, context) {
+    const models = this.listModelsForKey(key, context);
+    const eligible = this.getEligibleNodesForKey(key, context);
+    return {
+      ok: true,
+      gateway: 'TunLink External API',
+      scopeType: key.scopeType,
+      keyId: key.id,
+      keyName: key.name,
+      targetNodeName: key.scopeType === 'machine' ? (key.targetNodeName || context.config.nodeName) : null,
+      permissions: {
+        localAi: key.allowLocalAi !== false,
+        apiPool: Boolean(key.allowApiPool),
+        cliPool: Boolean(key.allowCliPool),
+        swarmOrchestrate: Boolean(key.allowSwarmOrchestrate)
+      },
+      quota: {
+        rpmLimit: key.rpmLimit,
+        dailyReqLimit: key.dailyReqLimit,
+        dailyTokenLimit: key.dailyTokenLimit,
+        todayRequests: key.stats?.todayRequests || 0,
+        todayTokens: key.stats?.todayTokens || 0
+      },
+      onlineNodesCount: eligible.length,
+      modelsCount: models.data.length,
+      models: models.data.map((m) => m.id)
+    };
+  }
+
+  async handleChatCompletions({ key, body, req, res, clientIp = '', deps }) {
+    const startedAt = Date.now();
+    const userAgent = String(req?.headers?.['user-agent'] || '');
+    const messages = Array.isArray(body?.messages) ? body.messages : [];
+    if (messages.length === 0) {
+      const err = buildOpenAiError(400, 'Field "messages" must be a non-empty array.');
+      res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      return res.end(JSON.stringify(err.body));
+    }
+
+    const defaultModel = key.scopeType === 'swarm' ? 'swarm/auto' : 'auto';
+    const requestedModel = String(body?.model || defaultModel).trim() || defaultModel;
+    const isStream = Boolean(body?.stream);
+    const promptTokensEst = estimateMessagesTokens(messages);
+
+    if (!matchesAllowedModels(key.allowedModels, requestedModel)) {
+      const err = buildOpenAiError(403, `Model "${requestedModel}" is not in this API key's allowedModels whitelist.`, 'permission_error', 'MODEL_NOT_ALLOWED');
+      this.recordUsage(key, { model: requestedModel, promptTokens: promptTokensEst, status: 403, ok: false, clientIp, userAgent, error: err.body.error.message });
+      res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      return res.end(JSON.stringify(err.body));
+    }
+
+    const { config, linkedNodes, nodeToSlot, modelLab, matrix, callMeshExternalApi, peerFetch, findLinkedTarget, peerAuthHeaders, aiPool, swarm } = deps;
+
+    const sendOpenAiJsonReply = (replyText, usedModel, servedBy, extraUsage = null) => {
+      const completionTokens = extraUsage?.completion_tokens ?? estimateTextTokens(replyText);
+      const promptTokens = extraUsage?.prompt_tokens ?? promptTokensEst;
+      this.recordUsage(key, {
+        model: usedModel,
+        promptTokens,
+        completionTokens,
+        status: 200,
+        ok: true,
+        clientIp,
+        userAgent,
+        servedBy,
+        latencyMs: Date.now() - startedAt
+      });
+      if (isStream) {
+        return writeSyntheticSse(res, {
+          model: usedModel,
+          content: replyText,
+          headers: {
+            'X-TunLink-Served-By': servedBy,
+            'X-TunLink-Scope': key.scopeType
+          }
+        });
+      }
+      const payload = {
+        id: `chatcmpl-${crypto.randomBytes(8).toString('hex')}`,
+        object: 'chat.completion',
+        created: Math.floor(Date.now() / 1000),
+        model: usedModel,
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant', content: String(replyText || '') },
+            finish_reason: 'stop'
+          }
+        ],
+        usage: {
+          prompt_tokens: promptTokens,
+          completion_tokens: completionTokens,
+          total_tokens: promptTokens + completionTokens
+        }
+      };
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+        'X-TunLink-Served-By': servedBy,
+        'X-TunLink-Scope': key.scopeType
+      });
+      return res.end(JSON.stringify(payload));
+    };
+
+    try {
+      // 1. Swarm Orchestration route (`swarm/orchestrate`)
+      if (requestedModel === 'swarm/orchestrate') {
+        if (!key.allowSwarmOrchestrate) {
+          const err = buildOpenAiError(403, 'API key does not have permission for swarm/orchestrate.', 'permission_error', 'ORCHESTRATE_FORBIDDEN');
+          this.recordUsage(key, { model: requestedModel, promptTokens: promptTokensEst, status: 403, ok: false, clientIp, userAgent, error: err.body.error.message });
+          res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify(err.body));
+        }
+        const promptText = normalizeMessagesToPrompt(messages);
+        if (typeof deps.runSwarmOrchestrate === 'function') {
+          const out = await deps.runSwarmOrchestrate({ prompt: promptText, key, messages });
+          return sendOpenAiJsonReply(out?.reply || '', 'swarm/orchestrate', out?.servedBy || 'Swarm');
+        }
+        const bestTarget = this.resolveLocalModelTarget({ key, requestedModel: 'swarm/auto', config, linkedNodes, nodeToSlot, modelLab });
+        if (!bestTarget) throw new Error('Không có máy Swarm nào đang sẵn sàng để điều phối.');
+        const out = await swarm.callNodeAi({
+          targetNodeId: bestTarget.node.nodeId,
+          engine: 'local-ai',
+          model: bestTarget.model,
+          messages
+        });
+        return sendOpenAiJsonReply(out?.reply || '', `swarm/orchestrate (${out.model})`, out?.nodeName || 'Swarm');
+      }
+
+      // 2. CLI Pool route (`cli/...`)
+      if (requestedModel.startsWith('cli/')) {
+        if (!key.allowCliPool) {
+          const err = buildOpenAiError(403, 'API key does not have permission for cli/* models.', 'permission_error', 'CLI_POOL_FORBIDDEN');
+          this.recordUsage(key, { model: requestedModel, promptTokens: promptTokensEst, status: 403, ok: false, clientIp, userAgent, error: err.body.error.message });
+          res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify(err.body));
+        }
+        const reqEng = requestedModel.slice('cli/'.length).trim() || 'auto-rotate';
+        const localProf = linkedNodes.find((n) => n.isSelf);
+        const availableClis = Object.values(localProf?.agents || {}).filter((a) => a && a.available).map((a) => a.id);
+        const sandboxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-extapi-'));
+        try {
+          const promptText = normalizeMessagesToPrompt(messages);
+          const out = await runCliWithRotation({
+            requestedEngine: reqEng === 'auto' ? 'auto-rotate' : reqEng,
+            instruction: promptText,
+            cwd: sandboxDir,
+            timeoutMs: 180000,
+            aiPool,
+            availableClis,
+            nodeId: config.nodeId
+          });
+          if (out.exitCode !== 0 && !out.output) {
+            throw new Error('CLI agent execution failed.');
+          }
+          return sendOpenAiJsonReply(out.output || '', `cli/${out.usedEngine || reqEng}`, config.nodeName);
+        } finally {
+          try { fs.rmSync(sandboxDir, { recursive: true, force: true }); } catch {}
+        }
+      }
+
+      // 3. External API Pool route (`api/...`) or fallback when local AI unavailable
+      const callViaApiPool = async (modelSpec) => {
+        if (!key.allowApiPool) {
+          throw Object.assign(new Error('API key does not have permission for External API Pool.'), { statusCode: 403, code: 'API_POOL_FORBIDDEN' });
+        }
+        let preferredProvider = '';
+        let explicitModel = '';
+        if (modelSpec && modelSpec !== 'api/auto' && modelSpec.startsWith('api/')) {
+          const rest = modelSpec.slice('api/'.length);
+          const slash = rest.indexOf('/');
+          if (slash > 0) {
+            preferredProvider = rest.slice(0, slash);
+            explicitModel = rest.slice(slash + 1);
+          } else {
+            explicitModel = rest;
+          }
+        }
+        const out = await callMeshExternalApi({
+          messages,
+          model: explicitModel,
+          preferredProvider,
+          targetNodeId: key.scopeType === 'machine' ? (key.targetNodeId || config.nodeId) : ''
+        });
+        return sendOpenAiJsonReply(out.reply || '', out.model || modelSpec, out.servedByNodeName || 'API Pool', {
+          prompt_tokens: promptTokensEst,
+          completion_tokens: out.estTokens ? Math.max(1, out.estTokens - promptTokensEst) : estimateTextTokens(out.reply || '')
+        });
+      };
+
+      if (requestedModel.startsWith('api/')) {
+        return await callViaApiPool(requestedModel);
+      }
+
+      // 4. Local AI / Swarm Node Ollama OpenAI-Compatible Routing (supports tools + native SSE streaming!)
+      if (key.allowLocalAi === false) {
+        if (key.allowApiPool) return await callViaApiPool('api/auto');
+        const err = buildOpenAiError(403, 'Local AI access is disabled on this API key.', 'permission_error', 'LOCAL_AI_FORBIDDEN');
+        this.recordUsage(key, { model: requestedModel, promptTokens: promptTokensEst, status: 403, ok: false, clientIp, userAgent, error: err.body.error.message });
+        res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        return res.end(JSON.stringify(err.body));
+      }
+
+      const resolvedTarget = this.resolveLocalModelTarget({ key, requestedModel, config, linkedNodes, nodeToSlot, modelLab });
+      if (!resolvedTarget) {
+        if (key.allowApiPool && ['auto', 'machine/auto', 'swarm/auto', 'swarm/fast', 'swarm/coding'].includes(requestedModel)) {
+          return await callViaApiPool('api/auto');
+        }
+        const err = buildOpenAiError(404, `Model "${requestedModel}" is not available on any online eligible machine.`, 'invalid_request_error', 'MODEL_NOT_FOUND');
+        this.recordUsage(key, { model: requestedModel, promptTokens: promptTokensEst, status: 404, ok: false, clientIp, userAgent, error: err.body.error.message });
+        res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        return res.end(JSON.stringify(err.body));
+      }
+
+      const targetNode = resolvedTarget.node;
+      const targetModel = resolvedTarget.model;
+
+      const forwardPayload = {
+        ...body,
+        model: targetModel,
+        messages,
+        stream: isStream
+      };
+
+      const flowId = matrix?.beginFlow?.({
+        fromNodeId: '__external_client__',
+        fromNodeName: `API: ${key.name}`,
+        toNodeId: targetNode.nodeId,
+        toNodeName: targetNode.nodeName || targetNode.nodeId,
+        actionType: 'ext-api',
+        actionLabel: `External API (${key.scopeType})`,
+        engine: 'local-ai',
+        model: targetModel,
+        detail: `${messages.length} msgs${isStream ? ' • stream' : ''}`
+      });
+
+      const handleUpstreamResponse = async (upstream) => {
+        if (!upstream.ok) {
+          const errTxt = await upstream.text().catch(() => '');
+          let parsedErr = errTxt;
+          try { parsedErr = JSON.parse(errTxt)?.error?.message || errTxt; } catch {}
+          throw Object.assign(new Error(parsedErr || `Upstream Ollama HTTP ${upstream.status}`), { statusCode: upstream.status >= 400 ? upstream.status : 502 });
+        }
+
+        if (isStream) {
+          const ct = String(upstream.headers?.get?.('content-type') || '');
+          if (ct.includes('text/event-stream') && upstream.body) {
+            res.writeHead(200, {
+              'Content-Type': 'text/event-stream; charset=utf-8',
+              'Cache-Control': 'no-cache, no-transform',
+              'Connection': 'keep-alive',
+              'Access-Control-Allow-Origin': '*',
+              'X-TunLink-Served-By': targetNode.nodeName || targetNode.nodeId,
+              'X-TunLink-Model': targetModel,
+              'X-TunLink-Scope': key.scopeType
+            });
+
+            let streamedChars = 0;
+            const nodeStream = Readable.fromWeb(upstream.body);
+            nodeStream.on('data', (chunk) => {
+              streamedChars += chunk.length;
+              if (!res.writableEnded) res.write(chunk);
+            });
+            nodeStream.on('end', () => {
+              if (!res.writableEnded) res.end();
+              const compTok = Math.max(1, Math.ceil(streamedChars / 14));
+              this.recordUsage(key, {
+                model: targetModel,
+                promptTokens: promptTokensEst,
+                completionTokens: compTok,
+                status: 200,
+                ok: true,
+                clientIp,
+                userAgent,
+                servedBy: targetNode.nodeName || targetNode.nodeId,
+                latencyMs: Date.now() - startedAt
+              });
+              if (flowId) matrix.endFlow(flowId, { status: 'done', model: targetModel, detail: `SSE ~${compTok} tok` });
+            });
+            nodeStream.on('error', (streamErr) => {
+              if (!res.writableEnded) res.end();
+              if (flowId) matrix.endFlow(flowId, { status: 'error', detail: streamErr.message });
+            });
+            req?.on?.('close', () => {
+              try { nodeStream.destroy(); } catch {}
+            });
+            return;
+          }
+
+          // Buffered fallback (e.g. over WebSocket tunnel) -> convert to SSE chunks
+          const jsonText = await upstream.text();
+          let data = {};
+          try { data = JSON.parse(jsonText); } catch {}
+          const msg = data?.choices?.[0]?.message?.content || '';
+          if (flowId) matrix.endFlow(flowId, { status: 'done', model: targetModel, detail: 'SSE via WS tunnel' });
+          return sendOpenAiJsonReply(msg, data?.model || targetModel, targetNode.nodeName || targetNode.nodeId, data?.usage || null);
+        }
+
+        // Non-streaming JSON pass-through (preserves tool_calls, usage, finish_reason)
+        const rawText = await upstream.text();
+        let data = {};
+        try { data = JSON.parse(rawText); } catch {
+          throw new Error(`Invalid JSON from upstream Ollama: ${rawText.slice(0, 120)}`);
+        }
+        const compTok = Number(data?.usage?.completion_tokens || estimateTextTokens(data?.choices?.[0]?.message?.content || ''));
+        const promptTok = Number(data?.usage?.prompt_tokens || promptTokensEst);
+        this.recordUsage(key, {
+          model: data?.model || targetModel,
+          promptTokens: promptTok,
+          completionTokens: compTok,
+          status: 200,
+          ok: true,
+          clientIp,
+          userAgent,
+          servedBy: targetNode.nodeName || targetNode.nodeId,
+          latencyMs: Date.now() - startedAt
+        });
+        if (flowId) matrix.endFlow(flowId, { status: 'done', model: targetModel, detail: `${promptTok + compTok} tok` });
+
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Access-Control-Allow-Origin': '*',
+          'X-TunLink-Served-By': targetNode.nodeName || targetNode.nodeId,
+          'X-TunLink-Model': data?.model || targetModel,
+          'X-TunLink-Scope': key.scopeType
+        });
+        return res.end(JSON.stringify(data));
+      };
+
+      try {
+        if (targetNode.isSelf) {
+          const base = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+          const upstream = await fetch(`${base}/v1/chat/completions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(forwardPayload),
+            signal: AbortSignal.timeout(180000)
+          });
+          return await handleUpstreamResponse(upstream);
+        }
+
+        const resolved = findLinkedTarget(targetNode.nodeId, null);
+        if (!resolved || resolved.isSelf) {
+          throw new Error(`Máy ${targetNode.nodeName || targetNode.nodeId} không khả dụng.`);
+        }
+
+        // Prefer direct HTTP fetch for streaming SSE; fall back to peerFetch (agent-ws) when needed
+        if (resolved.baseUrl && !resolved.baseUrl.startsWith('agent-ws://') && targetNode.routeType !== 'agent-ws') {
+          try {
+            const upstream = await fetch(`${resolved.baseUrl}/api/ai/v1/chat/completions`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...peerAuthHeaders(resolved.peer)
+              },
+              body: JSON.stringify(forwardPayload),
+              signal: AbortSignal.timeout(180000)
+            });
+            return await handleUpstreamResponse(upstream);
+          } catch (httpErr) {
+            if (!peerFetch) throw httpErr;
+          }
+        }
+
+        // Buffered WS tunnel fallback (disable stream on upstream so WS JSON transport succeeds cleanly)
+        const wsUpstream = await peerFetch(resolved, '/api/ai/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...forwardPayload, stream: false }),
+          signal: AbortSignal.timeout(180000)
+        });
+        return await handleUpstreamResponse(wsUpstream);
+      } catch (innerErr) {
+        if (flowId) matrix?.endFlow?.(flowId, { status: 'error', detail: innerErr.message });
+        throw innerErr;
+      }
+    } catch (err) {
+      const code = err.statusCode || 502;
+      this.recordUsage(key, {
+        model: requestedModel,
+        promptTokens: promptTokensEst,
+        status: code,
+        ok: false,
+        clientIp,
+        userAgent,
+        error: err.message
+      });
+      const apiErr = buildOpenAiError(code, err.message || 'External API execution failed.', code === 403 ? 'permission_error' : 'api_error', err.code || 'UPSTREAM_ERROR');
+      if (!res.headersSent) {
+        res.writeHead(apiErr.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        return res.end(JSON.stringify(apiErr.body));
+      }
+      if (!res.writableEnded) res.end();
+    }
+  }
+}
