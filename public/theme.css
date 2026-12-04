@@ -432,16 +432,24 @@ textarea:focus {
     gap: 12px;
     overflow-x: hidden;
   }
+  .side-modules-container {
+    min-width: 0;
+    max-width: 100%;
+  }
   .side-module {
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
     overflow: hidden;
   }
   .side-mod-head {
     flex-wrap: wrap;
     gap: 6px;
+    max-width: 100%;
   }
   .side-mod-title-group {
     min-width: 0;
-    flex: 1 1 130px;
+    flex: 1 1 120px;
   }
   .side-mod-title-group h2 {
     font-size: 0.9rem;
@@ -452,10 +460,28 @@ textarea:focus {
   }
   .side-mod-controls {
     gap: 3px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: 100%;
+    min-width: 0;
   }
   .mod-icon-btn {
     width: 22px;
     height: 22px;
+  }
+  .side-matrix-nodes,
+  .side-matrix-flows-wrap,
+  .side-mnode,
+  .side-mflow,
+  .quick-chat-bar {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .control-acl-row {
+    flex-wrap: wrap;
+  }
+  .control-acl-info {
+    min-width: 140px;
   }
 }
 @media (min-width: 1280px) {
