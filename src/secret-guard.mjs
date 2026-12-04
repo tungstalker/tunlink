@@ -69,6 +69,16 @@ export function checkPathAllowed(relPath) {
   return { allowed: true };
 }
 
+export function checkTextForSecrets(text = '') {
+  const src = String(text || '');
+  for (const rule of SECRET_CONTENT_PATTERNS) {
+    if (rule.re.test(src)) {
+      return { ok: false, secretName: rule.name };
+    }
+  }
+  return { ok: true, secretName: null };
+}
+
 export async function auditStagedChanges(repoDir = ROOT_DIR, gitBinOverride = null) {
   const gitBin = gitBinOverride || (await findGitBinary());
   if (!gitBin) return { ok: false, violations: ['Không tìm thấy Git binary để kiểm tra bảo mật.'] };

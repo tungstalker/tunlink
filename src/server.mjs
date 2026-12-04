@@ -179,9 +179,13 @@ import {
   buildIntegrationSnippets
 } from './external-api.mjs';
 import { CustomizationManager } from './customizations.mjs';
+import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.6';
+let APP_VERSION = '5.17.7';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
+const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
+  ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
+  : path.join(ROOT_DIR, 'docs', 'USER_GUIDE.md');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
 let cachedMobileApkMeta = null;
@@ -4007,6 +4011,8 @@ async function handleRequest(req, res) {
       webPortalRoutes.has(pathname) ||
       pathname === '/api/customizations' ||
       pathname.startsWith('/api/customizations/') ||
+      pathname === '/api/guide' ||
+      pathname.startsWith('/api/guide/') ||
       pathname.startsWith('/api/projects/') ||
       pathname.startsWith('/api/files/download/') ||
       pathname.startsWith('/api/mesh/bridge/note/') ||
@@ -5011,6 +5017,108 @@ async function handleRequest(req, res) {
           }
         } catch (err) {
           return sendCustomErr(err);
+        }
+      }
+
+      // =========================================================
+      // 2.1D. USER GUIDE & LOCAL AI DOC WRITER (/api/guide*)
+      // =========================================================
+      if (pathname === '/api/guide' || pathname.startsWith('/api/guide/')) {
+        const readGuideState = () => {
+          const exists = fs.existsSync(GUIDE_FILE_PATH);
+          const content = exists ? fs.readFileSync(GUIDE_FILE_PATH, 'utf8') : '';
+          const stat = exists ? fs.statSync(GUIDE_FILE_PATH) : null;
+          return {
+            ok: true,
+            path: 'docs/USER_GUIDE.md',
+            content,
+            exists,
+            updatedAt: stat ? stat.mtime.toISOString() : null,
+            sizeBytes: Buffer.byteLength(content, 'utf8'),
+            defaultModel: config.leadAi?.model || config.activeModel || ''
+          };
+        };
+
+        const writeGuideAtomically = (text) => {
+          const dir = path.dirname(GUIDE_FILE_PATH);
+          if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+          const tmpFile = `${GUIDE_FILE_PATH}.tmp-${process.pid}-${Date.now()}`;
+          fs.writeFileSync(tmpFile, text, 'utf8');
+          fs.renameSync(tmpFile, GUIDE_FILE_PATH);
+        };
+
+        if (req.method === 'GET' && pathname === '/api/guide') {
+          return sendJson(res, 200, readGuideState());
+        }
+
+        if ((req.method === 'PUT' || req.method === 'POST') && pathname === '/api/guide') {
+          const body = await readJsonBody(req);
+          if (typeof body.content !== 'string') {
+            return sendJson(res, 400, { ok: false, error: 'Thiếu trường content (chuỗi Markdown).' });
+          }
+          if (Buffer.byteLength(body.content, 'utf8') > 512 * 1024) {
+            return sendJson(res, 400, { ok: false, error: 'Nội dung hướng dẫn vượt quá giới hạn 512 KB.' });
+          }
+          const secretCheck = checkTextForSecrets(body.content);
+          if (!secretCheck.ok) {
+            return sendJson(res, 400, {
+              ok: false,
+              code: 'SECRET_DETECTED',
+              error: `Phát hiện thông tin nhạy cảm (${secretCheck.secretName}) trong tài liệu — đã chặn lưu để bảo vệ hệ thống.`
+            });
+          }
+          writeGuideAtomically(body.content);
+          return sendJson(res, 200, readGuideState());
+        }
+
+        if (req.method === 'POST' && pathname === '/api/guide/generate') {
+          const body = await readJsonBody(req);
+          const customPrompt = String(body.prompt || '').trim();
+          const requestedModel = String(body.model || config.leadAi?.model || config.activeModel || '').trim();
+          const builtPrompt = [
+            'Bạn là trợ lý kỹ thuật viết tài liệu cho phần mềm TunLink v5 (Cổng Website Đa Máy, Điều khiển từ xa, AI Swarm, Workflow, Test Local AI Model, Liên minh Swarm, API ngoài /v1, Cloud Backup & Tùy biến Studio).',
+            'Hãy viết tài liệu Markdown tiếng Việt rõ ràng, dễ hiểu, có mục lục/tiêu đề chuẩn (##, ###), bảng hoặc ví dụ lệnh thực tế.',
+            'TUYỆT ĐỐI KHÔNG bịa hay chèn bất kỳ API key, mật khẩu, mã PIN hay secret thật nào.',
+            '',
+            customPrompt || 'Hãy viết toàn bộ Hướng dẫn sử dụng từ A-Z và mô tả chi tiết từng tính năng của TunLink.'
+          ].join('\n');
+
+          try {
+            const aiRes = await swarm.callNodeAi({
+              targetNodeId: config.leadAi?.nodeId || config.nodeId,
+              engine: 'local-ai',
+              model: requestedModel,
+              prompt: builtPrompt
+            });
+            const draft = String(typeof aiRes === 'string' ? aiRes : (aiRes?.reply || aiRes?.text || '')).trim();
+            if (!draft) {
+              return sendJson(res, 503, { ok: false, error: 'Local AI chưa trả về nội dung.' });
+            }
+            const secretCheck = checkTextForSecrets(draft);
+            if (!secretCheck.ok) {
+              return sendJson(res, 400, {
+                ok: false,
+                code: 'SECRET_DETECTED',
+                error: `Bản nháp AI chứa chuỗi nhạy cảm (${secretCheck.secretName}) nên không thể lưu.`
+              });
+            }
+            const autoSave = Boolean(body.autoSave);
+            if (autoSave) {
+              writeGuideAtomically(draft);
+            }
+            return sendJson(res, 200, {
+              ok: true,
+              draft,
+              saved: autoSave,
+              modelUsed: aiRes?.model || requestedModel || 'local-ai',
+              state: autoSave ? readGuideState() : null
+            });
+          } catch (err) {
+            return sendJson(res, 503, {
+              ok: false,
+              error: err?.message || 'Không gọi được Local AI trên node hiện tại.'
+            });
+          }
         }
       }
 
@@ -9212,6 +9320,7 @@ async function handleRequest(req, res) {
             .replace(/href="\/model-lab\.css(?:\?[^"]*)?"/g, `href="/model-lab.css?v=${verOf('model-lab.css')}"`)
             .replace(/href="\/ext-api\.css(?:\?[^"]*)?"/g, `href="/ext-api.css?v=${verOf('ext-api.css')}"`)
             .replace(/href="\/customizations\.css(?:\?[^"]*)?"/g, `href="/customizations.css?v=${verOf('customizations.css')}"`)
+            .replace(/href="\/guide\.css(?:\?[^"]*)?"/g, `href="/guide.css?v=${verOf('guide.css')}"`)
             .replace(/href="\/topology-flow\.css(?:\?[^"]*)?"/g, `href="/topology-flow.css?v=${verOf('topology-flow.css')}"`)
             .replace(/href="\/theme\.css(?:\?[^"]*)?"/g, `href="/theme.css?v=${verOf('theme.css')}"`)
             .replace(/src="\/i18n\.js(?:\?[^"]*)?"/g, `src="/i18n.js?v=${verOf('i18n.js')}"`)
@@ -9223,6 +9332,7 @@ async function handleRequest(req, res) {
             .replace(/src="\/ext-api\.js(?:\?[^"]*)?"/g, `src="/ext-api.js?v=${verOf('ext-api.js')}"`)
             .replace(/src="\/model-lab\.js(?:\?[^"]*)?"/g, `src="/model-lab.js?v=${verOf('model-lab.js')}"`)
             .replace(/src="\/customizations\.js(?:\?[^"]*)?"/g, `src="/customizations.js?v=${verOf('customizations.js')}"`)
+            .replace(/src="\/guide\.js(?:\?[^"]*)?"/g, `src="/guide.js?v=${verOf('guide.js')}"`)
             .replace(/href="\/chat\.css(?:\?[^"]*)?"/g, `href="/chat.css?v=${verOf('chat.css')}"`)
             .replace(/src="\/chat\.js(?:\?[^"]*)?"/g, `src="/chat.js?v=${verOf('chat.js')}"`);
           res.writeHead(200, headers);
@@ -9302,6 +9412,8 @@ async function handleRequest(req, res) {
         ['/ext-api.js', 'ext-api.js'],
         ['/customizations.css', 'customizations.css'],
         ['/customizations.js', 'customizations.js'],
+        ['/guide.css', 'guide.css'],
+        ['/guide.js', 'guide.js'],
         ['/topology-flow.css', 'topology-flow.css'],
         ['/topology-flow.js', 'topology-flow.js'],
         ['/theme.css', 'theme.css'],

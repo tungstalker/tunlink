@@ -1,4 +1,4 @@
-# ⚡ TunLink v5.17.6 — Personal Multi-Machine AI Swarm, Blockchain Swarm Alliance & Remote Portal
+# ⚡ TunLink v5.17.7 — Personal Multi-Machine AI Swarm, Blockchain Swarm Alliance & Remote Portal
 
 <p align="center">
   <strong>Turn all your PCs, GPUs, Servers &amp; Android Phones into ONE Private AI Swarm + Remote Web Portal — and optionally join a Tamper-Proof Global AI Swarm Alliance or Zero-Token Private Friend Network.</strong>
