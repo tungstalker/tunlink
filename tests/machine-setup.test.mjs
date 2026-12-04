@@ -180,4 +180,7 @@ test('app.js defines installSingleMachineSoftware and sendMachineSetting handler
   assert.match(indexHtml, /sendMachineSetting\('disable_auto_sleep'\)/);
   assert.match(indexHtml, /sendMachineSetting\('disable_auto_shutdown'\)/);
   assert.match(indexHtml, /sendMachineSetting\('lid_ignore'\)/);
+  const serverMjs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+  assert.match(serverMjs, /\/api\/mesh\/machine\/settings/);
+  assert.match(serverMjs, /\/api\/machine\/settings/);
 });
