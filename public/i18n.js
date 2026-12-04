@@ -148,6 +148,19 @@
     ['📋 Copy API Key', '📋 Copy API Key'],
     ['Thu hồi', 'Revoke'],
 
+    // Homepage + 9Router-Style Live Electric Topology Graph
+    ['⚡ Bản đồ Luồng Điện Hệ thống (Live Topology)', '⚡ Live System Electric Topology'],
+    ['⊡ Vừa khung', '⊡ Fit View'],
+    ['↺ Xếp lại', '↺ Reset Layout'],
+    ['⚡ Giật điện thử', '⚡ Test Spark'],
+    ['⤢ Mở rộng', '⤢ Expand'],
+    ['⤡ Thu gọn', '⤡ Collapse'],
+    ['Local LLM đang chạy', 'Running Local LLM'],
+    ['Điều khiển / Remote', 'Control & Remote'],
+    ['API ra thế giới (/v1) & Cloud', 'World API (/v1) & Cloud'],
+    ['Swarm & Liên minh', 'Swarm & Alliance'],
+    ['🖥️ Các máy trong cụm (Điều khiển & Remote)', '🖥️ Cluster Machines (Control & Remote)'],
+
     // Login Download / Join Swarm Gate & Zero-Trust Control ACL (v5.11.0)
     ['Thiết bị này', 'This Device'],
     ['Chưa có TunLink trên máy này?', 'TunLink not installed on this device?'],

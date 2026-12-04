@@ -31,6 +31,7 @@
   <link rel="stylesheet" href="/model-lab.css" />
   <link rel="stylesheet" href="/alliance.css" />
   <link rel="stylesheet" href="/ext-api.css" />
+  <link rel="stylesheet" href="/topology-flow.css" />
   <link rel="stylesheet" href="/theme.css" />
 </head>
 <body>
@@ -42,7 +43,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.16.2</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.16.3</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -145,7 +146,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.16.2</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.16.3</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -218,8 +219,8 @@
         <aside class="left-sidebar" id="left-sidebar">
           <div class="sidebar-section-label">TÍNH NĂNG CHÍNH</div>
           <nav class="workspace-tabs" id="workspace-tabs">
+            <button type="button" class="tab-btn active" data-tab="tab-control"><span class="nav-ic">🏠</span><span>Trang chủ</span></button>
             <a href="/chat" class="tab-btn tab-btn-chat" title="Mở giao diện Chat AI toàn màn hình"><span class="nav-ic">💬</span><span>Chat AI</span></a>
-            <button type="button" class="tab-btn active" data-tab="tab-control"><span class="nav-ic">🎮</span><span>Điều khiển &amp; Remote</span></button>
             <button type="button" class="tab-btn" data-tab="tab-ai"><span class="nav-ic">🧠</span><span>AI Swarm &amp; Model</span></button>
             <button type="button" class="tab-btn" data-tab="tab-workflow"><span class="nav-ic">🔀</span><span>Workflow</span><span id="nav-workflow-badge" class="nav-badge hidden">0</span></button>
             <button type="button" class="tab-btn" data-tab="tab-alliance"><span class="nav-ic">🤝</span><span>Liên minh Swarm</span></button>
@@ -249,13 +250,55 @@
         <!-- Center Primary Column: Unified Tabbed Cockpit -->
         <div class="col-main" id="col-main">
 
-          <!-- TAB 1: Homepage Machine Tiles Overview + Click-to-Control & Remote -->
+          <!-- TAB 1: Homepage (9Router-Style Live Electric Topology + Machine Tiles Overview + Click-to-Control & Remote) -->
           <div id="tab-control" class="tab-pane active">
-            <!-- VIEW A: Clean Machine Overview Tiles (Default Homepage View) -->
+            <!-- VIEW A-1: Interactive 9Router-Style Live Electric Topology Canvas -->
+            <section id="home-topology-card" class="card topo-card">
+              <div class="topo-header">
+                <div class="topo-title-wrap">
+                  <div class="topo-title-row">
+                    <h2>⚡ Bản đồ Luồng Điện Hệ thống (Live Topology)</h2>
+                    <span id="topo-live-pill" class="pill pill-ok">🟢 Sẵn sàng • Kéo thả &amp; Zoom</span>
+                  </div>
+                  <span class="muted small-text">Kéo thả các máy, cuộn chuột / chụm tay để zoom — xem trực tiếp Local LLM đang chạy, máy đang điều khiển nhau, API ra thế giới &amp; Swarm</span>
+                </div>
+                <div class="topo-controls">
+                  <div class="topo-zoom-group" role="group" aria-label="Zoom">
+                    <button type="button" id="btn-topo-zoom-out" class="topo-zoom-btn" title="Thu nhỏ">−</button>
+                    <span id="topo-zoom-pct" class="topo-zoom-pct">100%</span>
+                    <button type="button" id="btn-topo-zoom-in" class="topo-zoom-btn" title="Phóng to">+</button>
+                  </div>
+                  <button type="button" id="btn-topo-fit" class="btn btn-ghost btn-xs" title="Căn vừa khung nhìn">⊡ Vừa khung</button>
+                  <button type="button" id="btn-topo-reset" class="btn btn-ghost btn-xs" title="Sắp xếp lại vị trí mặc định">↺ Xếp lại</button>
+                  <button type="button" id="btn-topo-spark" class="btn btn-secondary btn-xs topo-btn-spark" title="Bắn xung giật điện minh họa toàn mạng">⚡ Giật điện thử</button>
+                  <button type="button" id="btn-topo-expand" class="btn btn-ghost btn-xs" title="Mở rộng toàn màn hình">⤢ Mở rộng</button>
+                </div>
+              </div>
+
+              <div id="topo-stage" class="topo-stage" aria-label="Bản đồ tương tác mạng TunLink">
+                <div id="topo-viewport" class="topo-viewport">
+                  <svg id="topo-svg" class="topo-svg" width="1400" height="760"></svg>
+                  <div id="topo-nodes-layer" class="topo-nodes-layer"></div>
+                </div>
+                <div id="topo-inspector" class="topo-inspector hidden"></div>
+              </div>
+
+              <div class="topo-legend">
+                <div class="topo-legend-items">
+                  <span class="topo-leg-dot"><span class="topo-leg-swatch" style="background:#22d3ee;"></span>Local LLM đang chạy</span>
+                  <span class="topo-leg-dot"><span class="topo-leg-swatch" style="background:#fbbf24;"></span>Điều khiển / Remote</span>
+                  <span class="topo-leg-dot"><span class="topo-leg-swatch" style="background:#a78bfa;"></span>API ra thế giới (/v1) &amp; Cloud</span>
+                  <span class="topo-leg-dot"><span class="topo-leg-swatch" style="background:#34d399;"></span>Swarm &amp; Liên minh</span>
+                </div>
+                <span class="topo-legend-hint">💡 Bấm node để xem chi tiết • Bấm đúp máy để Điều khiển &amp; Remote</span>
+              </div>
+            </section>
+
+            <!-- VIEW A-2: Clean Machine Overview Tiles (Homepage Machine Cards) -->
             <section id="home-machines-overview" class="card home-overview-card">
               <div class="card-head">
                 <div>
-                  <h2>🖥️ Tổng quan các máy trong cụm</h2>
+                  <h2>🖥️ Các máy trong cụm (Điều khiển &amp; Remote)</h2>
                   <span class="muted small-text">Xem nhanh CPU, RAM, VGA, Ổ cứng trống &amp; nhiệt độ — bấm vào ô máy bất kỳ để Điều khiển &amp; Remote</span>
                 </div>
                 <div class="btn-group">
@@ -3002,27 +3045,26 @@
       </main>
     </div>
 
-    <!-- Mobile Fixed Bottom Navigation Bar (App-like feel on Phones!) -->
     <nav class="mobile-bottom-nav" id="mobile-bottom-nav">
-      <button type="button" class="mob-nav-btn active" data-mob-view="fleet">
-        <span class="mob-ic">🖥️</span>
-        <span>Máy</span>
+      <button type="button" class="mob-nav-btn active" data-mob-view="tab-control">
+        <span class="mob-ic">🏠</span>
+        <span>Trang chủ</span>
+      </button>
+      <button type="button" class="mob-nav-btn" data-mob-view="fleet">
+        <span class="mob-ic">🧩</span>
+        <span>Module</span>
       </button>
       <button type="button" class="mob-nav-btn" data-mob-view="tab-ai">
         <span class="mob-ic">🧠</span>
         <span>AI Swarm</span>
       </button>
-      <button type="button" class="mob-nav-btn" data-mob-view="tab-control">
-        <span class="mob-ic">🎮</span>
-        <span>Remote</span>
-      </button>
-      <button type="button" class="mob-nav-btn" data-mob-view="tab-explorer">
-        <span class="mob-ic">🗂️</span>
-        <span>File</span>
+      <button type="button" class="mob-nav-btn" data-mob-view="tab-aipool">
+        <span class="mob-ic">🔑</span>
+        <span>API</span>
       </button>
       <button type="button" class="mob-nav-btn" data-mob-view="tab-security">
-        <span class="mob-ic">🔐</span>
-        <span>Bảo mật</span>
+        <span class="mob-ic">⚙️</span>
+        <span>Cài đặt</span>
       </button>
     </nav>
   </div>
@@ -3449,7 +3491,7 @@
     <div class="rdp-dialog download-modal-dialog">
       <div class="editor-head">
         <div style="min-width:0;">
-          <strong>⬇️ Tải &amp; Cài đặt TunLink v5.15.0</strong>
+          <strong>⬇️ Tải &amp; Cài đặt TunLink v5.16.2</strong>
           <div class="proj-path">Tải về máy này để tự động kết nối và gia nhập Swarm nhanh chóng</div>
         </div>
         <button type="button" id="btn-download-modal-close" class="btn btn-danger-xs">✖ Đóng</button>
@@ -3502,6 +3544,7 @@
   <script src="/i18n.js"></script>
   <script src="/theme.js"></script>
   <script src="/qr.js"></script>
+  <script src="/topology-flow.js"></script>
   <script src="/app.js"></script>
   <script src="/ext-api.js"></script>
   <script src="/model-lab.js"></script>
