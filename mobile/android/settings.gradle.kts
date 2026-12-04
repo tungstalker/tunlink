@@ -1,16 +1,1 @@
-pluginManagement {
-    repositories {
-        google()
-        mavenCentral()
-        gradlePluginPortal()
-    }
-}
-dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories {
-        google()
-        mavenCentral()
-    }
-}
-rootProject.name = "TunLinkMobile"
-include(":app")
+Tệp cấu hình cho các tập tin cấu hình của ứng dụng Android của TunLink. Nó xác định các tập tin cấu hình cần thiết cho ứng dụng Android của TunLink.
