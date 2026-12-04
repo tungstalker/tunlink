@@ -1656,6 +1656,10 @@ document.getElementById('btn-test-remote').addEventListener('click', async () =>
   }
 });
 
+document.getElementById('btn-header-guide')?.addEventListener('click', () => {
+  switchWorkspaceTab('tab-guide');
+});
+
 document.getElementById('btn-check-update').addEventListener('click', async () => {
   const btn = document.getElementById('btn-check-update');
   btn.disabled = true;
@@ -2290,6 +2294,9 @@ function switchWorkspaceTab(tabId) {
   }
   if (tabId === 'tab-customize' && window.TunLinkCustomizations && typeof window.TunLinkCustomizations.onTabShown === 'function') {
     window.TunLinkCustomizations.onTabShown();
+  }
+  if (tabId === 'tab-guide' && window.TunLinkGuide && typeof window.TunLinkGuide.onTabShown === 'function') {
+    window.TunLinkGuide.onTabShown();
   }
 }
 window.switchWorkspaceTab = switchWorkspaceTab;

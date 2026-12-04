@@ -33,6 +33,7 @@
   <link rel="stylesheet" href="/ext-api.css" />
   <link rel="stylesheet" href="/topology-flow.css" />
   <link rel="stylesheet" href="/customizations.css" />
+  <link rel="stylesheet" href="/guide.css" />
   <link rel="stylesheet" href="/theme.css" />
 </head>
 <body>
@@ -44,7 +45,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.8</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.9</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -147,7 +148,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.8</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.9</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -176,6 +177,7 @@
           </div>
           <button type="button" id="update-pill" class="pill pill-idle desktop-only clickable-pill" title="Bấm để mở Cài đặt Tự động cập nhật & Rollback phiên bản GitHub">Auto-Update: Bật</button>
           <button type="button" class="theme-toggle-btn" id="btn-header-theme-toggle" data-theme-toggle data-theme-compact="1" data-no-i18n></button>
+          <button type="button" id="btn-header-guide" class="btn btn-ghost btn-sm" title="Mở Hướng dẫn sử dụng &amp; Mô tả tính năng">📖 <span class="desktop-only">Hướng dẫn</span></button>
           <button id="btn-check-update" class="btn btn-ghost btn-sm">🔄 Cập nhật</button>
           <button id="btn-web-logout" class="btn btn-danger-xs hidden" title="Đăng xuất thiết bị này">🚪 <span class="desktop-only">Đăng xuất</span></button>
         </div>
@@ -234,6 +236,7 @@
             <button type="button" class="tab-btn" data-tab="tab-terminal"><span class="nav-ic">💻</span><span>Terminal</span></button>
             <button type="button" class="tab-btn" data-tab="tab-bridge"><span class="nav-ic">📦</span><span>Ghi chú &amp; Gửi File</span></button>
             <button type="button" class="tab-btn" data-tab="tab-customize"><span class="nav-ic">🎨</span><span>Tùy biến</span></button>
+            <button type="button" class="tab-btn" data-tab="tab-guide"><span class="nav-ic">📖</span><span>Hướng dẫn sử dụng</span></button>
             <button type="button" class="tab-btn" data-tab="tab-security"><span class="nav-ic">⚙️</span><span>Cài đặt &amp; Bảo mật</span></button>
             <button type="button" class="tab-btn" id="btn-sidebar-download-sw"><span class="nav-ic">⬇️</span><span>Tải phần mềm</span></button>
             <button type="button" class="tab-btn tab-btn-mobile" id="btn-sidebar-mobile-app"><span class="nav-ic">📱</span><span>Tải App Mobile</span></button>
@@ -1464,6 +1467,11 @@
 
           <div id="tab-custom-plugin-view" class="tab-pane hidden">
             <div id="custom-plugin-view-root"></div>
+          </div>
+
+          <!-- TAB 5.6: USER GUIDE & FEATURE DOCS -->
+          <div id="tab-guide" class="tab-pane hidden">
+            <div id="guide-root"></div>
           </div>
 
           <!-- TAB 6: SECURITY, TRUSTED DEVICES, CHANGE PASSWORD & /1 /2 /3 SLOTS -->
@@ -3569,5 +3577,6 @@
   <script src="/model-lab.js"></script>
   <script src="/alliance.js"></script>
   <script src="/customizations.js"></script>
+  <script src="/guide.js"></script>
 </body>
 </html>
