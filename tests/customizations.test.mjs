@@ -235,7 +235,8 @@ test('HTTP API: /api/customizations endpoints enforce security shield and serve 
       TUNLINK_DATA_DIR: dir,
       TUNLINK_PORT: String(port),
       TUNLINK_DISCOVERY_PORT: String(discoveryPort),
-      TUNLINK_DISABLE_LAN_DISCOVERY: '1'
+      TUNLINK_DISABLE_LAN_DISCOVERY: '1',
+      TUNLINK_DISABLE_AUTOUPDATE: '1'
     },
     stdio: ['ignore', 'pipe', 'pipe']
   });
