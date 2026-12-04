@@ -90,6 +90,15 @@ function esc(str) {
     .replace(/"/g, '&quot;');
 }
 
+function escJsAttr(str) {
+  return esc(
+    String(str ?? '')
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, "\\'")
+      .replace(/\r?\n/g, ' ')
+  );
+}
+
 function formatTime(iso) {
   if (!iso) return '';
   try {
@@ -723,6 +732,26 @@ document.getElementById('btn-close-menu')?.addEventListener('click', () => {
   closeMobileMenu();
 });
 document.getElementById('menu-backdrop')?.addEventListener('click', closeMobileMenu);
+
+// Reliable Back-to-Home navigation & Escape key modal dismissal
+document.addEventListener('click', (e) => {
+  const homeAnchor = e.target?.closest?.('a[href="/"], a[href^="/?"]');
+  if (!homeAnchor) return;
+  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+  if (homeAnchor.getAttribute('target') === '_blank') return;
+  e.preventDefault();
+  window.location.assign(homeAnchor.getAttribute('href') || '/');
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  const projModal = document.getElementById('project-browser-modal');
+  const dtModal = document.getElementById('daily-task-modal');
+  const modModal = document.getElementById('chat-mod-picker-modal');
+  if (projModal && !projModal.classList.contains('hidden')) closeProjectBrowserModal();
+  if (dtModal && !dtModal.classList.contains('hidden')) closeDailyTaskModal();
+  if (modModal && !modModal.classList.contains('hidden')) closeModulePickerModal();
+});
 
 document.getElementById('btn-toggle-matrix')?.addEventListener('click', () => {
   const drawer = document.getElementById('chat-matrix-drawer');
@@ -1597,11 +1626,6 @@ function initDockInteractions() {
   }
 
   applyDockLayout();
-
-  document.getElementById('btn-collapse-left')?.addEventListener('click', () => {
-    document.getElementById('chat-view')?.classList.add('left-collapsed');
-    localStorage.setItem('tunlink_chat_left_collapsed', '1');
-  });
 
   document.getElementById('btn-toggle-right-dock')?.addEventListener('click', () => toggleRightDock());
   document.getElementById('btn-close-right-dock')?.addEventListener('click', () => toggleRightDock(false));
@@ -2931,21 +2955,21 @@ function renderWorkspaceTree(roster, conversations = []) {
       const countTxt = `${c.messageCount || 0} tin`;
       const timeTxt = formatTime(c.updatedAt || c.createdAt);
       return `
-        <div class="ws-h2-conv ${isAct ? 'active' : ''}" onclick="selectConversation('${esc(c.id)}', '${esc(hostNodeId)}', '${esc(projectId)}')" title="${esc(c.title)}">
+        <div class="ws-h2-conv ${isAct ? 'active' : ''}" onclick="selectConversation('${escJsAttr(c.id)}', '${escJsAttr(hostNodeId)}', '${escJsAttr(projectId)}')" title="${esc(c.title)}">
           <div class="ws-h2-conv-main">
             <div class="ws-h2-conv-title">💬 ${esc(c.title)}</div>
             <div class="ws-h2-conv-meta">${esc(countTxt)}${timeTxt ? ` • ${esc(timeTxt)}` : ''}</div>
           </div>
           <div class="ws-h2-conv-btns">
-            <button type="button" class="sb-proj-del" title="Đổi tên hội thoại" onclick="event.stopPropagation(); renameConversationPrompt('${esc(c.id)}', '${esc(c.title)}')">✏️</button>
-            <button type="button" class="sb-proj-del" title="Xóa hội thoại này" onclick="event.stopPropagation(); deleteConversationItem('${esc(c.id)}', '${esc(c.title)}')">🗑️</button>
+            <button type="button" class="sb-proj-del" title="Đổi tên hội thoại" onclick="event.stopPropagation(); renameConversationPrompt('${escJsAttr(c.id)}', '${escJsAttr(c.title)}')">✏️</button>
+            <button type="button" class="sb-proj-del" title="Xóa hội thoại này" onclick="event.stopPropagation(); deleteConversationItem('${escJsAttr(c.id)}', '${escJsAttr(c.title)}')">🗑️</button>
           </div>
         </div>`;
     }).join('');
 
     return `
       <div class="ws-h2-branch">
-        <button type="button" class="ws-h2-new-btn" onclick="createNewConversation('${esc(hostNodeId)}', '${esc(projectId)}')">
+        <button type="button" class="ws-h2-new-btn" onclick="createNewConversation('${escJsAttr(hostNodeId)}', '${escJsAttr(projectId)}')">
           <span>＋</span>
           <span>Hội thoại mới</span>
         </button>
@@ -2984,17 +3008,17 @@ function renderWorkspaceTree(roster, conversations = []) {
       const cCount = (byWs.get(wsKey) || []).length;
       groups.push(`
         <div class="ws-h1-group">
-          <div class="ws-h1 ${isAct ? 'active' : ''}" onclick="selectWorkspaceProject('${esc(r.nodeId)}', '${esc(p.id)}')" title="${esc(p.path)}">
+          <div class="ws-h1 ${isAct ? 'active' : ''}" onclick="selectWorkspaceProject('${escJsAttr(r.nodeId)}', '${escJsAttr(p.id)}')" title="${esc(p.path)}">
             <div class="ws-h1-left">
-              <span class="ws-h1-chev" onclick="event.stopPropagation(); toggleWorkspaceBranch('${esc(wsKey)}')">${isExp ? '▾' : '▸'}</span>
+              <span class="ws-h1-chev" onclick="event.stopPropagation(); toggleWorkspaceBranch('${escJsAttr(wsKey)}')">${isExp ? '▾' : '▸'}</span>
               <div class="ws-h1-text">
                 <div class="ws-h1-title">📁 ${esc(p.name)}</div>
                 <div class="ws-h1-sub">${ic} ${esc(r.nodeName)} • ${cCount} hội thoại</div>
               </div>
             </div>
             <div class="ws-h1-actions">
-              <button type="button" class="sb-proj-del" title="Tạo hội thoại mới trong dự án này" onclick="event.stopPropagation(); createNewConversation('${esc(r.nodeId)}', '${esc(p.id)}')">＋</button>
-              <button type="button" class="sb-proj-del" title="Gỡ Project khỏi danh sách" onclick="event.stopPropagation(); deleteWorkspaceProject('${esc(r.nodeId)}', '${esc(p.id)}', '${esc(p.name)}')">✕</button>
+              <button type="button" class="sb-proj-del" title="Tạo hội thoại mới trong dự án này" onclick="event.stopPropagation(); createNewConversation('${escJsAttr(r.nodeId)}', '${escJsAttr(p.id)}')">＋</button>
+              <button type="button" class="sb-proj-del" title="Gỡ Project khỏi danh sách" onclick="event.stopPropagation(); deleteWorkspaceProject('${escJsAttr(r.nodeId)}', '${escJsAttr(p.id)}', '${escJsAttr(p.name)}')">✕</button>
             </div>
           </div>
           ${isExp ? renderH2Branch(wsKey, r.nodeId, p.id) : ''}
@@ -3376,6 +3400,9 @@ function initProjectWorkspaceControls() {
     toggleWorkspacePanel();
   });
   document.getElementById('btn-hdr-new-conv')?.addEventListener('click', () => {
+    freeChatAllianceOverride = null;
+    lastProjAllyFp = '';
+    if (typeof syncProjectAllianceBar === 'function') syncProjectAllianceBar();
     const ap = getActiveWorkspaceProject();
     createNewConversation(ap?.hostNodeId || '', ap?.projectId || '');
   });
@@ -3778,13 +3805,11 @@ function initProjectAllianceControls() {
   const projSel = document.getElementById('sel-project');
   const resetBtn = document.getElementById('btn-proj-ally-reset');
   const saveDefBtn = document.getElementById('btn-save-chat-ally-def');
-  const newConvBtn = document.getElementById('btn-hdr-new-conv');
   if (chk) chk.addEventListener('change', () => saveProjectAllianceBarSelection());
   if (sel) sel.addEventListener('change', () => saveProjectAllianceBarSelection());
   if (projSel) projSel.addEventListener('change', () => { lastProjAllyFp = ''; syncProjectAllianceBar(); });
   if (resetBtn) resetBtn.addEventListener('click', () => resetProjectAllianceToDefault());
   if (saveDefBtn) saveDefBtn.addEventListener('click', () => saveChatAllianceDefaultsFromDrawer());
-  if (newConvBtn) newConvBtn.addEventListener('click', () => { freeChatAllianceOverride = null; lastProjAllyFp = ''; syncProjectAllianceBar(); });
 }
 
 initDockInteractions();

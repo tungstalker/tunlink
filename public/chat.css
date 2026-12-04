@@ -570,15 +570,18 @@ html, body {
 
 /* Settings Drawer */
 .config-drawer {
+  position: relative;
+  z-index: 4;
   background: var(--panel-3);
   border-bottom: 1px solid var(--border);
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: 58dvh;
+  max-height: 44dvh;
   overflow-y: auto;
   flex-shrink: 0;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
 }
 .cfg-drawer-top {
   display: flex;

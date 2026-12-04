@@ -335,6 +335,15 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function escapeJsAttr(str) {
+  return escapeHtml(
+    String(str ?? '')
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, "\\'")
+      .replace(/\r?\n/g, ' ')
+  );
+}
+
 function formatBytes(bytes) {
   const n = Number(bytes) || 0;
   if (n < 1024) return `${n} B`;
@@ -424,11 +433,11 @@ function renderPending(pending) {
               : `Máy này đã nhập đúng mật khẩu của bạn. Nhập mật khẩu của <strong>${escapeHtml(r.fromNodeName)}</strong> để xác nhận liên kết 2 chiều:`
           }</span>
         </div>
-        <form class="pending-actions" onsubmit="approvePairing(event, '${escapeHtml(r.reqId)}')">
+        <form class="pending-actions" onsubmit="approvePairing(event, '${escapeJsAttr(r.reqId)}')">
           <input id="approve-pw-${escapeHtml(r.reqId)}" type="text" inputmode="numeric" placeholder="Mã số của ${escapeHtml(r.fromNodeName)}" required />
-          <button type="button" class="btn btn-secondary btn-xs" onclick="openPairKeypadModal('approve', { reqId: '${escapeHtml(r.reqId)}', fromNodeName: '${escapeHtml(r.fromNodeName)}' })">🔢 Phím số ảo</button>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="openPairKeypadModal('approve', { reqId: '${escapeJsAttr(r.reqId)}', fromNodeName: '${escapeJsAttr(r.fromNodeName)}' })">🔢 Phím số ảo</button>
           <button type="submit" class="btn btn-primary btn-xs">✅ Xác nhận</button>
-          <button type="button" class="btn btn-danger-xs" onclick="rejectPairing('${escapeHtml(r.reqId)}')">❌ Từ chối</button>
+          <button type="button" class="btn btn-danger-xs" onclick="rejectPairing('${escapeJsAttr(r.reqId)}')">❌ Từ chối</button>
         </form>
       </div>`
     )
@@ -781,8 +790,8 @@ function renderAll() {
         ? `<span class="pill pill-busy">Đang chạy...</span>`
         : `<span class="pill pill-idle">Online</span>`;
 
-      const safeNodeId = escapeHtml(n.nodeId).replace(/'/g, "\\'");
-      const safeNodeName = escapeHtml(n.nodeName).replace(/'/g, "\\'");
+      const safeNodeId = escapeJsAttr(n.nodeId);
+      const safeNodeName = escapeJsAttr(n.nodeName);
       const unlockPeerBtn = !n.isSelf && n.online && n.canControl === false
         ? `<button type="button" class="btn btn-accent btn-xs" onclick="openPairKeypadModal('control-unlock', { targetNodeId: '${safeNodeId}', targetNodeName: '${safeNodeName}' })">🔑 Xin cấp quyền truy cập</button>`
         : '';
@@ -790,31 +799,31 @@ function renderAll() {
       const peerButtons = n.isSelf
         ? `
           <div class="node-actions">
-            <button type="button" class="btn btn-secondary btn-xs" onclick="openRemoteDesktop('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🖥️ Màn hình</button>
-            <button type="button" class="btn btn-ghost btn-xs" onclick="openExplorerFor('${escapeHtml(n.nodeId)}')">🗂️ File</button>
-            <button type="button" class="btn btn-ghost btn-xs" onclick="openTerminalFor('${escapeHtml(n.nodeId)}')">💻 Terminal</button>
+            <button type="button" class="btn btn-secondary btn-xs" onclick="openRemoteDesktop('${safeNodeId}', '${safeNodeName}')">🖥️ Màn hình</button>
+            <button type="button" class="btn btn-ghost btn-xs" onclick="openExplorerFor('${safeNodeId}')">🗂️ File</button>
+            <button type="button" class="btn btn-ghost btn-xs" onclick="openTerminalFor('${safeNodeId}')">💻 Terminal</button>
           </div>`
         : n.online
         ? `
           <div class="node-actions">
             ${unlockPeerBtn}
-            <button type="button" class="btn btn-primary btn-xs" onclick="openRemoteDesktop('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🖥️ Remote</button>
-            ${n.platform !== 'android' ? `<button type="button" class="btn btn-accent btn-xs" onclick="openRdpModal('${escapeHtml(n.nodeId)}')">⚡ RDP</button>` : ''}
-            ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="launchRustDeskPeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🦀 RustDesk</button>` : ''}
-            ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="openCrossDeskModal('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">💠 CrossDesk</button>` : ''}
-            <button type="button" class="btn btn-secondary btn-xs" onclick="openExplorerFor('${escapeHtml(n.nodeId)}')">🗂️ File</button>
-            ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="openTerminalFor('${escapeHtml(n.nodeId)}')">💻 Term</button>` : ''}
-            <button type="button" class="btn btn-ghost btn-xs" onclick="focusControlNode('${escapeHtml(n.nodeId)}')" title="Điều khiển">🎮</button>
-            ${n.platform !== 'android' ? `<button type="button" class="btn btn-ghost btn-xs" onclick="editPeerRemote('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(n.remoteUrl || '')}')" title="Domain">🌐</button>` : ''}
-            <button type="button" class="btn btn-warn-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', false)" title="Gỡ liên kết">🔓</button>
-            <button type="button" class="btn btn-danger-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', true)" title="Xóa & Ẩn">🚫</button>
+            <button type="button" class="btn btn-primary btn-xs" onclick="openRemoteDesktop('${safeNodeId}', '${safeNodeName}')">🖥️ Remote</button>
+            ${n.platform !== 'android' ? `<button type="button" class="btn btn-accent btn-xs" onclick="openRdpModal('${safeNodeId}')">⚡ RDP</button>` : ''}
+            ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="launchRustDeskPeer('${safeNodeId}', '${safeNodeName}')">🦀 RustDesk</button>` : ''}
+            ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="openCrossDeskModal('${safeNodeId}', '${safeNodeName}')">💠 CrossDesk</button>` : ''}
+            <button type="button" class="btn btn-secondary btn-xs" onclick="openExplorerFor('${safeNodeId}')">🗂️ File</button>
+            ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="openTerminalFor('${safeNodeId}')">💻 Term</button>` : ''}
+            <button type="button" class="btn btn-ghost btn-xs" onclick="focusControlNode('${safeNodeId}')" title="Điều khiển">🎮</button>
+            ${n.platform !== 'android' ? `<button type="button" class="btn btn-ghost btn-xs" onclick="editPeerRemote('${safeNodeId}', '${safeNodeName}', '${escapeJsAttr(n.remoteUrl || '')}')" title="Domain">🌐</button>` : ''}
+            <button type="button" class="btn btn-warn-xs" onclick="removePeer('${safeNodeId}', '${safeNodeName}', false)" title="Gỡ liên kết">🔓</button>
+            <button type="button" class="btn btn-danger-xs" onclick="removePeer('${safeNodeId}', '${safeNodeName}', true)" title="Xóa & Ẩn">🚫</button>
           </div>`
         : `
           <div class="node-actions">
-            <button type="button" class="btn btn-accent btn-xs" onclick="wakePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(n.macAddress || '')}')">⚡ Bật máy (Wake-on-LAN)</button>
-            <button type="button" class="btn btn-ghost btn-xs" onclick="editPeerMac('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(n.macAddress || '')}')">🖧 MAC</button>
-            <button type="button" class="btn btn-ghost btn-xs" onclick="editPeerRemote('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(n.remoteUrl || '')}')">🌐 Domain</button>
-            <button type="button" class="btn btn-warn-xs" onclick="removePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', false)">🔓 Gỡ</button>
+            <button type="button" class="btn btn-accent btn-xs" onclick="wakePeer('${safeNodeId}', '${safeNodeName}', '${escapeJsAttr(n.macAddress || '')}')">⚡ Bật máy (Wake-on-LAN)</button>
+            <button type="button" class="btn btn-ghost btn-xs" onclick="editPeerMac('${safeNodeId}', '${safeNodeName}', '${escapeJsAttr(n.macAddress || '')}')">🖧 MAC</button>
+            <button type="button" class="btn btn-ghost btn-xs" onclick="editPeerRemote('${safeNodeId}', '${safeNodeName}', '${escapeJsAttr(n.remoteUrl || '')}')">🌐 Domain</button>
+            <button type="button" class="btn btn-warn-xs" onclick="removePeer('${safeNodeId}', '${safeNodeName}', false)">🔓 Gỡ</button>
           </div>`;
 
       const remoteLine = n.remoteUrl ? `<br/>Domain: <code>${escapeHtml(n.remoteUrl)}</code>` : '';
@@ -1107,8 +1116,8 @@ function renderAll() {
           </div>
           <div class="btn-group">
             <a class="btn btn-xs btn-secondary" href="/api/files/download/${encodeURIComponent(f.name)}">⬇ Tải</a>
-            <button type="button" class="btn btn-xs btn-ghost" onclick="copyText('${escapeHtml(f.path.replace(/\\/g, '\\\\'))}', 'Đã copy đường dẫn file!')">📋 Path</button>
-            <button type="button" class="btn btn-danger-xs" onclick="deleteInboxFile('${escapeHtml(f.name)}')">Xoá</button>
+            <button type="button" class="btn btn-xs btn-ghost" onclick="copyText('${escapeJsAttr(f.path)}', 'Đã copy đường dẫn file!')">📋 Path</button>
+            <button type="button" class="btn btn-danger-xs" onclick="deleteInboxFile('${escapeJsAttr(f.name)}')">Xoá</button>
           </div>
         </div>`
       )
@@ -2278,6 +2287,18 @@ document.querySelectorAll('.tab-btn[data-tab]').forEach((btn) => {
   btn.addEventListener('click', () => switchWorkspaceTab(btn.dataset.tab));
 });
 
+// Reliable cross-page navigation for "💬 Chat AI" (desktop sidebar, mobile bottom nav, quick chat ↗, topology inspector)
+document.addEventListener('click', (e) => {
+  const chatAnchor = e.target?.closest?.('a[href="/chat"], a.tab-btn-chat, a.mob-nav-chat');
+  if (!chatAnchor) return;
+  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+  if (chatAnchor.getAttribute('target') === '_blank') return;
+  e.preventDefault();
+  const slotNum = Number(activeSlotNum);
+  const targetUrl = Number.isInteger(slotNum) && slotNum >= 1 ? `/${slotNum}/chat` : '/chat';
+  window.location.assign(targetUrl);
+});
+
 // ==========================================
 // Full Remote File Explorer
 // ==========================================
@@ -2319,7 +2340,7 @@ async function loadExplorerDir(dirPath) {
     document.getElementById('exp-roots').innerHTML = (data.roots || [])
       .map(
         (r) =>
-          `<button type="button" class="chip-btn" onclick="browseExplorerPath('${escapeHtml(r.path.replace(/\\/g, '\\\\'))}')">${escapeHtml(r.label)}</button>`
+          `<button type="button" class="chip-btn" onclick="browseExplorerPath('${escapeJsAttr(r.path)}')">${escapeHtml(r.label)}</button>`
       )
       .join('');
 
@@ -2330,7 +2351,8 @@ async function loadExplorerDir(dirPath) {
     }
     listEl.innerHTML = entries
       .map((item) => {
-        const safePath = escapeHtml(item.path.replace(/\\/g, '\\\\'));
+        const safePath = escapeJsAttr(item.path);
+        const safeItemName = escapeJsAttr(item.name);
         const icon = item.isDirectory ? '📁' : '📄';
         const meta = item.isDirectory ? 'Thư mục' : formatBytes(item.size);
         const actions = item.isDirectory
@@ -2348,8 +2370,8 @@ async function loadExplorerDir(dirPath) {
             </div>
             <div class="btn-group">
               ${actions}
-              <button type="button" class="btn btn-xs btn-ghost" onclick="renameRemoteEntry('${safePath}', '${escapeHtml(item.name)}')">Đổi tên</button>
-              <button type="button" class="btn btn-danger-xs" onclick="deleteRemoteEntry('${safePath}', '${escapeHtml(item.name)}')">Xoá</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="renameRemoteEntry('${safePath}', '${safeItemName}')">Đổi tên</button>
+              <button type="button" class="btn btn-danger-xs" onclick="deleteRemoteEntry('${safePath}', '${safeItemName}')">Xoá</button>
             </div>
           </div>`;
       })
@@ -4428,8 +4450,8 @@ function renderWebPortalV5() {
                 </div>
               </div>
               <div class="btn-group">
-                <button type="button" class="btn btn-xs btn-ghost" onclick="renameTrustedDevice('${escapeHtml(d.id)}', '${escapeHtml(d.name)}')">✏️ Tên</button>
-                <button type="button" class="btn btn-danger-xs" onclick="revokeTrustedDevice('${escapeHtml(d.id)}', '${escapeHtml(d.name)}')">🗑️ Xóa quyền</button>
+                <button type="button" class="btn btn-xs btn-ghost" onclick="renameTrustedDevice('${escapeJsAttr(d.id)}', '${escapeJsAttr(d.name)}')">✏️ Tên</button>
+                <button type="button" class="btn btn-danger-xs" onclick="revokeTrustedDevice('${escapeJsAttr(d.id)}', '${escapeJsAttr(d.name)}')">🗑️ Xóa quyền</button>
               </div>
             </div>`;
         })
@@ -4911,6 +4933,11 @@ document.getElementById('btn-open-mobile-qr')?.addEventListener('click', openMob
 document.getElementById('btn-mobile-qr-close')?.addEventListener('click', () => {
   document.getElementById('mobile-qr-modal')?.classList.add('hidden');
 });
+document.getElementById('mobile-qr-modal')?.addEventListener('click', (e) => {
+  if (e.target?.id === 'mobile-qr-modal') {
+    document.getElementById('mobile-qr-modal')?.classList.add('hidden');
+  }
+});
 document.getElementById('btn-mobile-qr-regen')?.addEventListener('click', generateMobileQrInvite);
 document.getElementById('chk-mobile-qr-multi')?.addEventListener('change', generateMobileQrInvite);
 document.getElementById('btn-mobile-qr-copy')?.addEventListener('click', () => {
@@ -4982,8 +5009,24 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   const swModal = document.getElementById('software-download-modal');
   const dlModal = document.getElementById('download-tunlink-modal');
+  const qrModal = document.getElementById('mobile-qr-modal');
+  const modPickerModal = document.getElementById('module-picker-modal');
+  const joinSwarmModal = document.getElementById('join-swarm-modal');
+  const rdpModal = document.getElementById('rdp-modal');
+  const cdModal = document.getElementById('crossdesk-modal');
+  const keypadModal = document.getElementById('pair-keypad-modal');
+  const editorModal = document.getElementById('editor-modal');
+  const remoteModal = document.getElementById('remote-modal');
   if (swModal && !swModal.classList.contains('hidden')) closeSoftwareDownloadModal();
   if (dlModal && !dlModal.classList.contains('hidden')) closeDownloadTunLinkModal();
+  if (qrModal && !qrModal.classList.contains('hidden')) qrModal.classList.add('hidden');
+  if (modPickerModal && !modPickerModal.classList.contains('hidden')) closeModulePickerModal();
+  if (joinSwarmModal && !joinSwarmModal.classList.contains('hidden')) closeJoinSwarmModal();
+  if (rdpModal && !rdpModal.classList.contains('hidden')) rdpModal.classList.add('hidden');
+  if (cdModal && !cdModal.classList.contains('hidden')) cdModal.classList.add('hidden');
+  if (keypadModal && !keypadModal.classList.contains('hidden')) closePairKeypadModal();
+  if (editorModal && !editorModal.classList.contains('hidden')) editorModal.classList.add('hidden');
+  if (remoteModal && !remoteModal.classList.contains('hidden')) closeRemoteDesktop();
 });
 document.getElementById('btn-sw-copy-linux')?.addEventListener('click', () => {
   const txt = document.getElementById('sw-dl-linux-cmd')?.textContent?.trim();
@@ -8222,10 +8265,10 @@ async function browseCloudCurrent(driveIdOverride = '', pathOverride = null) {
       </div>
       <div class="btn-group">
         ${ent.isDirectory
-          ? `<button type="button" class="btn btn-xs btn-secondary" onclick="selectAndBrowseCloudDrive('${escapeHtml(driveId)}', '${escapeHtml(ent.path)}')">📂 Mở</button>`
-          : `<button type="button" class="btn btn-xs btn-secondary" onclick="readCloudFileToEditor('${escapeHtml(driveId)}', '${escapeHtml(ent.path)}', '${escapeHtml(ent.id || '')}')">👁️ Đọc / Sửa</button>`}
+          ? `<button type="button" class="btn btn-xs btn-secondary" onclick="selectAndBrowseCloudDrive('${escapeJsAttr(driveId)}', '${escapeJsAttr(ent.path)}')">📂 Mở</button>`
+          : `<button type="button" class="btn btn-xs btn-secondary" onclick="readCloudFileToEditor('${escapeJsAttr(driveId)}', '${escapeJsAttr(ent.path)}', '${escapeJsAttr(ent.id || '')}')">👁️ Đọc / Sửa</button>`}
         ${ent.webViewLink ? `<a class="btn btn-xs btn-ghost" href="${escapeHtml(ent.webViewLink)}" target="_blank" rel="noopener">🌐 Web</a>` : ''}
-        <button type="button" class="btn btn-danger-xs" onclick="deleteCloudFileEntry('${escapeHtml(driveId)}', '${escapeHtml(ent.path)}', '${escapeHtml(ent.id || '')}')">Xoá</button>
+        <button type="button" class="btn btn-danger-xs" onclick="deleteCloudFileEntry('${escapeJsAttr(driveId)}', '${escapeJsAttr(ent.path)}', '${escapeJsAttr(ent.id || '')}')">Xoá</button>
       </div>
     </div>`).join('');
 }
@@ -10597,6 +10640,23 @@ async function loadAllianceDefaultSettings() {
   } catch {}
 }
 window.loadAllianceDefaultSettings = loadAllianceDefaultSettings;
+
+document.getElementById('btn-request-control-access')?.addEventListener('click', () => {
+  const nodeId = document.getElementById('ctrl-target-node')?.value || currentHomeControlNodeId;
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  if (node && typeof openPairKeypadModal === 'function') {
+    openPairKeypadModal('control-unlock', {
+      targetNodeId: node.nodeId,
+      targetNodeName: node.nodeName || node.nodeId,
+      onUnlocked: () => {
+        if (typeof loadTelemetryForTarget === 'function') loadTelemetryForTarget().catch(() => {});
+        fetchMesh();
+      }
+    });
+  } else {
+    showToast('⚠️ Hãy chọn máy cần cấp quyền trước.');
+  }
+});
 
 document.getElementById('btn-save-ally-defaults')?.addEventListener('click', async () => {
   const chk = document.getElementById('set-ally-default-enabled');

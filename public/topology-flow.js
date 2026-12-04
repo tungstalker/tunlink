@@ -31,6 +31,7 @@
     pinchState: null, // { dist, centerX, centerY, origScale, origX, origY }
     pointers: new Map(),
     lastStructureKey: '',
+    lastInspectorHtml: '',
     lastBoltTick: 0,
     rafId: null,
     autoFittedOnce: false
@@ -637,7 +638,10 @@
     const node = state.nodes.find((n) => n.id === state.selectedNodeId);
     if (!node) {
       box.classList.add('hidden');
-      box.innerHTML = '';
+      if (state.lastInspectorHtml !== '') {
+        box.innerHTML = '';
+        state.lastInspectorHtml = '';
+      }
       return;
     }
 
@@ -656,13 +660,17 @@
       actionsHtml = `<button type="button" class="btn btn-xs btn-primary" data-topo-act="swarmchat">🐝 Mở AI Swarm</button>`;
     }
 
-    box.innerHTML = `
+    const nextHtml = `
       <div class="topo-insp-head">
         <strong>${esc(node.title)}</strong>
         <button type="button" class="btn btn-xs btn-ghost" id="btn-topo-close-insp">✖</button>
       </div>
       <div class="topo-insp-meta">${esc(node.meta?.detail || node.subText || '')}</div>
       <div class="topo-insp-actions">${actionsHtml}</div>`;
+    if (nextHtml !== state.lastInspectorHtml) {
+      box.innerHTML = nextHtml;
+      state.lastInspectorHtml = nextHtml;
+    }
     box.classList.remove('hidden');
   }
 

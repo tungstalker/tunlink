@@ -705,6 +705,19 @@ textarea:focus {
     padding: 5px 8px;
     font-size: 0.74rem;
   }
+  .theme-segmented {
+    display: flex;
+    width: 100%;
+    max-width: 100%;
+  }
+  .theme-seg-btn {
+    padding: 7px 6px;
+    font-size: 0.78rem;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 
 /* Mobile Chat Responsive Refinements */
@@ -853,14 +866,15 @@ html[data-theme="light"] .left-sidebar .tab-btn.active {
 }
 html[data-theme="light"] .left-sidebar .tab-btn-chat,
 html[data-theme="light"] .left-sidebar .tab-btn-mobile {
-  color: var(--primary-ink);
-  background: var(--primary-soft);
-  border-color: var(--primary-border);
+  color: var(--text);
+  background: transparent;
+  border-color: transparent;
 }
 html[data-theme="light"] .left-sidebar .tab-btn-chat:hover,
 html[data-theme="light"] .left-sidebar .tab-btn-mobile:hover {
-  background: rgba(37, 99, 235, 0.16);
-  color: var(--primary-hover);
+  background: var(--primary-soft);
+  color: var(--primary-ink);
+  border-color: var(--primary-border);
 }
 html[data-theme="light"] .sidebar-link-btn {
   color: var(--text-soft);
@@ -1287,6 +1301,66 @@ html[data-theme="light"] .keypad-dialog {
   border-color: var(--border-strong);
   color: var(--text);
   box-shadow: var(--shadow-lg);
+}
+html[data-theme="light"] .editor-head {
+  background: var(--surface-subtle);
+  color: var(--text-strong);
+  border-bottom-color: var(--border);
+}
+html[data-theme="light"] .editor-head strong {
+  color: var(--text-strong);
+}
+html[data-theme="light"] .module-picker-item {
+  background: var(--panel);
+  border-color: var(--border);
+  color: var(--text);
+}
+html[data-theme="light"] .module-picker-item.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+html[data-theme="light"] .module-picker-info strong {
+  color: var(--text-strong);
+}
+html[data-theme="light"] .qr-uri-box {
+  background: var(--panel-2) !important;
+  color: var(--text-strong) !important;
+  border-color: var(--border) !important;
+}
+html[data-theme="light"] .mobile-step-card {
+  background: var(--surface-subtle);
+  border-color: var(--border);
+  color: var(--text);
+}
+html[data-theme="light"] .sw-dl-os-banner {
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+  color: var(--primary-ink);
+}
+html[data-theme="light"] .sw-dl-card.is-recommended {
+  background: linear-gradient(160deg, var(--accent-soft), var(--panel));
+  border-color: var(--accent-border);
+}
+html[data-theme="light"] .sw-dl-rec-badge {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+}
+html[data-theme="light"] .ap-worker-policy-bar {
+  background: var(--surface-subtle);
+  border-color: var(--border);
+  color: var(--text);
+}
+html[data-theme="light"] .note-body {
+  color: var(--text);
+}
+html[data-theme="light"] .machine-setup-panel,
+html[data-theme="light"] .msw-card {
+  background: var(--surface-subtle);
+  border-color: var(--border);
+  color: var(--text);
+}
+html[data-theme="light"] .msw-name {
+  color: var(--text-strong);
 }
 html[data-theme="light"] .keypad-display-wrap input {
   background: var(--panel-2);
@@ -1761,4 +1835,19 @@ html[data-theme="light"] .proj-ally-shield {
   color: var(--accent-ink);
   background: var(--accent-soft);
   border-color: var(--accent-border);
+}
+html[data-theme="light"] .proj-path-bar input {
+  background: var(--panel);
+  color: var(--text-strong);
+  border-color: var(--border);
+}
+html[data-theme="light"] .proj-drive-chip {
+  background: var(--panel);
+  color: var(--text);
+  border-color: var(--border);
+}
+html[data-theme="light"] .proj-drive-chip:hover {
+  background: var(--primary-soft);
+  color: var(--primary-ink);
+  border-color: var(--primary-border);
 }

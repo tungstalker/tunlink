@@ -1116,7 +1116,17 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   align-items: flex-start;
   gap: 10px;
   min-width: 0;
+  flex: 1 1 220px;
+}
+.device-info > div {
+  min-width: 0;
   flex: 1;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.device-row .btn-group {
+  flex-shrink: 0;
+  flex-wrap: wrap;
 }
 .device-icon {
   font-size: 1.45rem;
@@ -2243,12 +2253,20 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   margin-top: 6px;
+}
+#qchat-status {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .qchat-foot-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-left: auto;
   gap: 5px;
 }
 .qchat-latest-bar {
@@ -3302,6 +3320,7 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .msw-title {
