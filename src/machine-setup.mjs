@@ -9,10 +9,12 @@ import { ROOT_DIR } from './config.mjs';
 import {
   findRustDeskBinary,
   installRustDeskOnThisMachine,
+  fetchLatestRustDeskAsset,
   findTailscaleBinary
 } from './integrations.mjs';
 import { findGitBinary } from './updater.mjs';
 import { getEnhancedEnv } from './ai-models.mjs';
+import { clearCachedPythonBinary } from './control.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -298,27 +300,99 @@ async function commandExists(bin, args = ['--version'], timeout = 3000) {
   }
 }
 
-async function findPythonWithPillow() {
-  const candidates = process.platform === 'win32' ? [['python'], ['py', '-3']] : [['python3'], ['python']];
-  for (const parts of candidates) {
-    const [bin, ...prefix] = parts;
+function isWindowsStorePythonStub(exePath) {
+  return process.platform === 'win32' && /\\Microsoft\\WindowsApps\\python/i.test(String(exePath || ''));
+}
+
+function getWindowsPythonCandidates() {
+  const candidates = [];
+  const seen = new Set();
+  const add = (bin, prefix = []) => {
+    const clean = String(bin || '').trim();
+    if (!clean || isWindowsStorePythonStub(clean)) return;
+    const key = `${clean.toLowerCase()}|${prefix.join(' ')}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({ bin: clean, prefix });
+  };
+
+  const scanPythonRoot = (root) => {
+    if (!root || !fs.existsSync(root)) return;
     try {
-      const { stdout } = await execFileAsync(bin, [...prefix, '-c', 'import PIL; print("OK")'], {
-        timeout: 4000,
-        windowsHide: true,
-        env: getEnhancedEnv()
-      });
-      if (String(stdout || '').includes('OK')) {
-        return { installed: true, bin: parts.join(' '), hasPillow: true };
+      const dirs = fs.readdirSync(root)
+        .filter((d) => /^Python3\d+$/i.test(d))
+        .sort()
+        .reverse();
+      for (const d of dirs) {
+        const exe = path.join(root, d, 'python.exe');
+        if (fs.existsSync(exe)) add(exe, []);
       }
+    } catch {}
+  };
+
+  scanPythonRoot(path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Python'));
+  scanPythonRoot(process.env.ProgramFiles || 'C:\\Program Files');
+  scanPythonRoot(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)');
+  scanPythonRoot('C:\\');
+
+  const launcherLocal = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Python', 'Launcher', 'py.exe');
+  if (fs.existsSync(launcherLocal)) add(launcherLocal, ['-3']);
+  const launcherWin = path.join(process.env.SystemRoot || 'C:\\Windows', 'py.exe');
+  if (fs.existsSync(launcherWin)) add(launcherWin, ['-3']);
+
+  add('python', []);
+  add('py', ['-3']);
+  return candidates;
+}
+
+async function findPythonWithPillow() {
+  const env = getEnhancedEnv();
+  const candidates = process.platform === 'win32'
+    ? getWindowsPythonCandidates()
+    : [{ bin: 'python3', prefix: [] }, { bin: 'python', prefix: [] }];
+
+  let firstPython = null;
+  for (const { bin, prefix } of candidates) {
+    try {
+      const { stdout } = await execFileAsync(
+        bin,
+        [...prefix, '-c', 'import sys, PIL.Image; print(sys.executable)'],
+        { timeout: 5000, windowsHide: true, env }
+      );
+      const exePath = String(stdout || '').trim().split(/\r?\n/)[0]?.trim() || bin;
+      if (isWindowsStorePythonStub(exePath)) continue;
+      return {
+        installed: true,
+        bin: [bin, ...prefix].join(' '),
+        exePath,
+        prefixArgs: prefix,
+        hasPillow: true,
+        hasPython: true
+      };
     } catch {
-      try {
-        await execFileAsync(bin, [...prefix, '--version'], { timeout: 3000, windowsHide: true, env: getEnhancedEnv() });
-        return { installed: false, bin: parts.join(' '), hasPillow: false, hasPython: true };
-      } catch {}
+      if (!firstPython) {
+        try {
+          const { stdout } = await execFileAsync(
+            bin,
+            [...prefix, '-c', 'import sys; print(sys.executable)'],
+            { timeout: 4000, windowsHide: true, env }
+          );
+          const exePath = String(stdout || '').trim().split(/\r?\n/)[0]?.trim() || '';
+          if (exePath && !isWindowsStorePythonStub(exePath)) {
+            firstPython = {
+              installed: false,
+              bin: [bin, ...prefix].join(' '),
+              exePath,
+              prefixArgs: prefix,
+              hasPillow: false,
+              hasPython: true
+            };
+          }
+        } catch {}
+      }
     }
   }
-  return { installed: false, bin: '', hasPillow: false, hasPython: false };
+  return firstPython || { installed: false, bin: '', exePath: '', prefixArgs: [], hasPillow: false, hasPython: false };
 }
 
 async function detectCloudflared() {
@@ -744,31 +818,110 @@ export async function installMachineSoftware({ id, sudoPassword = '' } = {}) {
     };
 
     if (pkgId === 'python-pillow') {
-      const py = await findPythonWithPillow();
+      let py = await findPythonWithPillow();
       if (py.installed) {
-        return { ok: true, alreadyInstalled: true, message: `Python + Pillow đã cài sẵn (${py.bin})!` };
+        clearCachedPythonBinary();
+        return { ok: true, alreadyInstalled: true, message: `Python + Pillow đã cài sẵn (${py.exePath || py.bin})!` };
       }
-      const ps = `
-$pyBin = Get-Command python -ErrorAction SilentlyContinue
-if (-not $pyBin) { $pyBin = Get-Command py -ErrorAction SilentlyContinue }
-if (-not $pyBin) {
-  if (Get-Command winget -ErrorAction SilentlyContinue) {
-    winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements --silent
-  } else {
-    throw "Chưa có winget trên máy Windows này. Hãy tải Python 3 từ https://python.org"
-  }
-  $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
-}
-if (Get-Command python -ErrorAction SilentlyContinue) {
-  python -m pip install --upgrade pillow
-} elseif (Get-Command py -ErrorAction SilentlyContinue) {
-  py -3 -m pip install --upgrade pillow
-} else {
-  throw "Đã cài Python, hãy mở lại TunLink rồi bấm cài Pillow lần nữa."
-}
-`;
-      await runWindowsPowerShell(ps, { requireAdmin: false, timeoutMs: 240000 });
-      return { ok: true, message: 'Đã cài đặt Python 3 + Pillow thành công! Remote Web Windows đã sẵn sàng.' };
+
+      const installErrors = [];
+      if (!py.hasPython) {
+        // 1. Try winget first if available
+        try {
+          const wingetPs = [
+            'if (Get-Command winget -ErrorAction SilentlyContinue) {',
+            '  winget install -e --id Python.Python.3.12 --source winget --accept-package-agreements --accept-source-agreements --silent --disable-interactivity | Out-Null;',
+            '  exit $LASTEXITCODE',
+            '} else { exit 127 }'
+          ].join(' ');
+          await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', wingetPs], {
+            timeout: 240000,
+            windowsHide: true
+          });
+        } catch (wErr) {
+          installErrors.push(`winget: ${(wErr.stderr || wErr.message || '').trim().slice(0, 160)}`);
+        }
+        py = await findPythonWithPillow();
+      }
+
+      // 2. Direct fallback from python.org if winget missing or failed
+      if (!py.hasPython) {
+        const pyArch = process.arch === 'arm64' ? 'arm64' : 'amd64';
+        const dlDir = path.join(os.tmpdir(), 'tunlink-installers');
+        fs.mkdirSync(dlDir, { recursive: true });
+        let pyInstallerPath = '';
+        try {
+          for (const ver of ['3.12.10', '3.12.9', '3.12.8']) {
+            const url = `https://www.python.org/ftp/python/${ver}/python-${ver}-${pyArch}.exe`;
+            try {
+              const dlRes = await fetch(url, {
+                redirect: 'follow',
+                headers: { 'User-Agent': 'TunLink-Installer' },
+                signal: AbortSignal.timeout(120000)
+              });
+              if (!dlRes.ok) continue;
+              const buf = Buffer.from(await dlRes.arrayBuffer());
+              if (buf.length < 10 * 1024 * 1024) continue;
+              pyInstallerPath = path.join(dlDir, `python-${ver}-${pyArch}.exe`);
+              fs.writeFileSync(pyInstallerPath, buf);
+              break;
+            } catch (dlErr) {
+              installErrors.push(`python.org ${ver}: ${dlErr.message}`);
+            }
+          }
+          if (!pyInstallerPath) {
+            throw new Error(`Không tải được bộ cài Python 3.12 từ python.org (${installErrors.join(' | ') || 'lỗi mạng'}).`);
+          }
+          await execFileAsync(
+            pyInstallerPath,
+            ['/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_pip=1', 'Include_test=0', 'Shortcuts=0'],
+            { timeout: 240000, windowsHide: true }
+          );
+        } finally {
+          if (pyInstallerPath) {
+            try { if (fs.existsSync(pyInstallerPath)) fs.unlinkSync(pyInstallerPath); } catch {}
+          }
+        }
+        py = await findPythonWithPillow();
+      }
+
+      if (!py.hasPython || !py.exePath) {
+        throw new Error(
+          `Không cài được Python 3 trên Windows${installErrors.length ? ` (${installErrors.join(' | ')})` : ''}. Hãy tải Python 3.12 tại https://www.python.org/downloads/ (tích "Add Python to PATH").`
+        );
+      }
+
+      // 3. Ensure pip & install Pillow using the exact real python executable path
+      const env = getEnhancedEnv();
+      const runPy = (args, timeout = 180000) =>
+        execFileAsync(py.exePath, args, { timeout, windowsHide: true, env, maxBuffer: 4 * 1024 * 1024 });
+
+      try {
+        await runPy(['-m', 'pip', '--version'], 15000);
+      } catch {
+        await runPy(['-m', 'ensurepip', '--upgrade'], 90000).catch(() => {});
+      }
+
+      try {
+        await runPy(['-m', 'pip', 'install', '--upgrade', '--no-input', 'pillow'], 180000);
+      } catch (pipErr) {
+        const msg = `${pipErr.stderr || ''}\n${pipErr.message || ''}`;
+        if (/Access is denied|PermissionError|WinError 5/i.test(msg)) {
+          await runPy(['-m', 'pip', 'install', '--user', '--upgrade', '--no-input', 'pillow'], 180000);
+        } else {
+          throw new Error(`Cài thư viện Pillow thất bại: ${msg.trim().slice(0, 320)}`);
+        }
+      }
+
+      const verify = await findPythonWithPillow();
+      if (!verify.installed) {
+        throw new Error('Đã cài Python nhưng kiểm tra `import PIL` vẫn lỗi. Hãy thử bấm Cài lại hoặc khởi động lại TunLink.');
+      }
+      clearCachedPythonBinary();
+      return {
+        ok: true,
+        message: `Đã cài đặt Python 3 + Pillow thành công (${verify.exePath})! Remote Web Windows đã sẵn sàng.`
+      };
     }
 
     if (wingetMap[pkgId]) {
@@ -821,26 +974,27 @@ winget install -e --id ${target.wingetId} --accept-package-agreements --accept-s
     }
 
     if (pkgId === 'rustdesk') {
-      const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
-      const relRes = await fetch('https://api.github.com/repos/rustdesk/rustdesk/releases/latest', {
-        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'TunLink-Installer' }
-      });
-      if (!relRes.ok) throw new Error(`Không tải được danh sách bản RustDesk (HTTP ${relRes.status}).`);
-      const rel = await relRes.json();
-      const assets = Array.isArray(rel.assets) ? rel.assets : [];
-      const asset =
-        assets.find((a) => new RegExp(`rustdesk-.*-${arch}\\.deb$`, 'i').test(a.name)) ||
-        assets.find((a) => /x86_64\.deb$/i.test(a.name));
-      if (!asset?.browser_download_url) throw new Error('Không tìm thấy file RustDesk .deb phù hợp.');
-
+      const asset = await fetchLatestRustDeskAsset('linux');
       const debPath = path.join(os.tmpdir(), `tunlink-${asset.name.replace(/[^a-zA-Z0-9._-]/g, '')}`);
-      const dlRes = await fetch(asset.browser_download_url, { headers: { 'User-Agent': 'TunLink-Installer' } });
+      const dlRes = await fetch(asset.url, {
+        redirect: 'follow',
+        headers: { 'User-Agent': 'TunLink-Installer' },
+        signal: AbortSignal.timeout(120000)
+      });
       if (!dlRes.ok) throw new Error(`Tải RustDesk .deb thất bại (HTTP ${dlRes.status}).`);
-      fs.writeFileSync(debPath, Buffer.from(await dlRes.arrayBuffer()));
+      const buf = Buffer.from(await dlRes.arrayBuffer());
+      if (buf.length < 5 * 1024 * 1024) {
+        throw new Error(`File RustDesk .deb không hợp lệ (${(buf.length / 1024).toFixed(0)} KB).`);
+      }
+      fs.writeFileSync(debPath, buf);
       try {
-        const r = await runLinuxAdminShell(`DEBIAN_FRONTEND=noninteractive apt-get install -y "${debPath}"`, sudoPassword, 180000);
+        const r = await runLinuxAdminShell(
+          `DEBIAN_FRONTEND=noninteractive apt-get install -y "${debPath}" || (DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y "${debPath}")`,
+          sudoPassword,
+          180000
+        );
         if (!r.ok) return r;
-        return { ok: true, message: `Đã tải và cài xong RustDesk ${rel.tag_name || ''} trên Ubuntu!` };
+        return { ok: true, message: `Đã tải và cài xong RustDesk ${asset.tag || ''} trên Ubuntu!` };
       } finally {
         try { fs.unlinkSync(debPath); } catch {}
       }
@@ -1236,28 +1390,27 @@ export async function getSwarmReadinessReport() {
   });
 
   if (platform === 'win32') {
-    const py = byId.get('python3');
-    const pil = byId.get('pillow');
+    const pyPil = byId.get('python-pillow');
     const hasNativeFallback = true; // TunLink có fallback PowerShell .NET built-in trên Windows
     items.push({
       id: 'remote-screen',
       name: 'Remote Desktop Engine (Python + Pillow / .NET)',
       category: 'required',
-      installed: Boolean((py?.installed && pil?.installed) || hasNativeFallback),
-      detail: py?.installed && pil?.installed
+      installed: Boolean(pyPil?.installed || hasNativeFallback),
+      detail: pyPil?.installed
         ? 'Python 3 + Pillow tốc độ cao (60fps worker)'
         : 'Đang dùng Windows .NET fallback (khuyên cài thêm Python + Pillow để mượt hơn)',
-      recommendedInstallId: !py?.installed ? 'python3' : (!pil?.installed ? 'pillow' : '')
+      recommendedInstallId: pyPil?.installed ? '' : 'python-pillow'
     });
   } else if (platform === 'linux') {
-    const x11 = byId.get('x11_remote');
+    const tools = byId.get('remote-tools');
     items.push({
       id: 'remote-screen',
       name: 'Remote Desktop (scrot + xdotool)',
       category: 'required',
-      installed: Boolean(x11?.installed),
-      detail: x11?.installed ? 'Đã cài scrot / xdotool' : 'Thiếu scrot / xdotool cho Remote Web',
-      recommendedInstallId: 'x11_remote'
+      installed: Boolean(tools?.installed),
+      detail: tools?.installed ? 'Đã cài scrot / xdotool / python3-pil' : (tools?.detail || 'Thiếu scrot / xdotool cho Remote Web'),
+      recommendedInstallId: tools?.installed ? '' : 'remote-tools'
     });
   } else {
     items.push({
