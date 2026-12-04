@@ -51,10 +51,6 @@ test('getEssentialSoftwareCatalog returns distinct OS-tailored software sets', (
   assert.ok(win.some((i) => i.id === 'python-pillow'), 'Windows catalog includes Python + Pillow');
   assert.ok(win.some((i) => i.id === 'rustdesk'), 'Windows catalog includes RustDesk');
   assert.ok(win.some((i) => i.id === 'crossdesk'), 'Windows catalog includes CrossDesk');
-  assert.ok(win.some((i) => i.id === 'cli-claude'), 'Windows catalog includes Claude Code CLI');
-  assert.ok(win.some((i) => i.id === 'cli-opencode'), 'Windows catalog includes OpenCode CLI');
-  assert.ok(win.some((i) => i.id === 'cli-openclaw'), 'Windows catalog includes OpenClaw Agent');
-  assert.ok(win.some((i) => i.id === 'cli-hermes'), 'Windows catalog includes Hermes Agent');
   assert.ok(win.some((i) => i.id === 'tailscale'), 'Windows catalog includes Tailscale');
   assert.ok(win.some((i) => i.id === 'tunlink-autostart'), 'Windows catalog includes TunLink Auto-Start');
 

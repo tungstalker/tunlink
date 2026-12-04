@@ -1,4 +1,4 @@
-# ⚡ TunLink v5.13.133 — Personal Multi-Machine AI Swarm, Blockchain Swarm Alliance & Remote Portal
+# ⚡ TunLink v5.13.134 — Personal Multi-Machine AI Swarm, Blockchain Swarm Alliance & Remote Portal
 
 <p align="center">
   <strong>Turn all your PCs, GPUs, Servers &amp; Android Phones into ONE Private AI Swarm + Remote Web Portal — and optionally join a Tamper-Proof Global AI Swarm Alliance or Zero-Token Private Friend Network.</strong>
@@ -65,7 +65,7 @@ npm start
 
 ## ✨ What's New in TunLink v5.13.0
 
-- **🔀 Hardware-Aware AI Swarm Workflow Tab (`workflow-engine.mjs`)**: Added a dedicated **Workflow** menu tab to inspect active DAG Waves live, monitor Local AI workers & Daily Task idle triggers, view the **CLI & AI Quota Graph** (so AIs auto-avoid exhausted CLIs and prioritize free Local GPUs), and customize per-project execution presets (`hardware-optimal`, `parallel-gpu-swarm`, `low-vram-sequential`, `code-review-verify`, `hybrid-local-cloud`, `research-synthesis`), GPU/VRAM/thermal concurrency limits, zero-conflict file locks, stage node/engine pins, review & verify stages, and live retry/stop controls.
+- **🔀 Hardware-Aware AI Swarm Workflow Tab (`workflow-engine.mjs`)**: Added a dedicated **Workflow** menu tab to inspect active DAG Waves live and customize per-project execution presets (`hardware-optimal`, `parallel-gpu-swarm`, `low-vram-sequential`, `code-review-verify`, `hybrid-local-cloud`, `research-synthesis`), GPU/VRAM/thermal concurrency limits, zero-conflict file locks, stage node/engine pins, review & verify stages, and live retry/stop controls.
 - **🪟 Native Windows `.exe` Installer & System Tray App (`TunLink-Setup.exe`)**: Built standalone native Windows `.exe` installers (`TunLink-Setup.exe`, `TunLink.exe`, `TunLink-Uninstall.exe`) with no `.bat` required — auto-detects and installs Node.js, Git, Python+Pillow, configures Firewall & auto-start, launches immediately into the System Tray, and adds a Swarm Readiness check per machine.
 - **🧹 Streamlined Header & Link-First Discovery**: Kept only Swarm Switcher, Update, and Logout in the top header; removed the quick machine switcher strip and default UDP LAN scanning (link/login first).
 - **🛡️ Remote Desktop, File Bridge & ACL Hardening**: Added built-in PowerShell `.NET` screen/input fallback on Windows, Reverse WebSocket file transfer support (`agent-ws://`), Control ACL enforcement when writing files into remote project folders, and **CrossDesk (`github.com/kunkundi/crossdesk`)** integration (1-click auto-install, Desktop App, Web Client `web.crossdesk.cn` & Direct IP `:52888`) alongside RustDesk, RDP/VNC, and Remote Web.
@@ -86,7 +86,7 @@ npm start
 
 ## ✨ What's New in TunLink v5.10.0
 
-- **🧰 OS-Aware 1-Click Essential Software & AI CLI Installer (Control & Remote)**: Click any linked machine in **Control & Remote** to see tailored 1-click software & AI CLI install buttons (`Antigravity`, `OpenCode`, `Claude Code`, `Codex`, `Gemini`, `OpenClaw`, `Hermes`, `NOD`) automatically matched to that machine's OS (Windows `winget`/`npm`/`pip`, Ubuntu/Linux `apt`/`npm`/script, macOS `brew`/`npm`) — quickly install essential runtimes, AI CLIs, and remote tools on any remote PC with zero manual typing.
+- **🧰 OS-Aware 1-Click Essential Software Installer (Control & Remote)**: Click any linked machine in **Control & Remote** to see tailored 1-click software install buttons automatically matched to that machine's OS (Windows `winget`, Ubuntu/Linux `apt`, macOS `brew`) — quickly install essential runtimes, remote tools, browsers, and dev utilities on any remote PC with zero manual typing.
 - **🔓 Remote Auto-Login on Boot (Unattended Reboot & Reconnect)**: Enter a machine's OS username & password right inside **Control & Remote** to configure **Auto-Login on Boot** (Windows Winlogon / Ubuntu GDM3, LightDM, SDDM). After any remote reboot or power restore, the machine automatically logs straight into its Desktop session and launches TunLink so Remote Web, RDP, and AI Swarm come back online unattended.
 - **⚡ 1-Click All-in-One Windows Installer & Uninstaller (`Install-TunLink.bat` / `Uninstall-TunLink.bat`) + `uninstall-tunlink.sh`**: Automatic UAC Administrator elevation, zero manual firewall/task setup, and clean full uninstall on both Windows and Ubuntu/Linux.
 - **🛡️ Hardened Read-Only GitHub Repository Policy**: Automated PR blocker (`lock-contributions.yml`), `CODEOWNERS`, `SECURITY.md`, and `CONTRIBUTING.md` ensure every official file comes exclusively from `@tungstalker`.

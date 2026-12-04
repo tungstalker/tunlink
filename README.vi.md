@@ -1,4 +1,4 @@
-# TunLink v5.13.133 — Cổng Website Đa Máy (`/1` `/2` `/3`), Điều Khiển Từ Xa & Liên Minh AI Swarm
+# TunLink v5.13.134 — Cổng Website Đa Máy (`/1` `/2` `/3`), Điều Khiển Từ Xa & Liên Minh AI Swarm
 
 > 🌐 **Language:** [English (`README.md`)](./README.md) | **🇻🇳 Tiếng Việt (`README.vi.md`)**
 
@@ -45,7 +45,7 @@ bash setup-ubuntu.sh
 
 ## ✨ Điểm Mới Trên TunLink v5.13.0
 
-- **🔀 Mục `Workflow` Mới, Biểu Đồ Quota CLI & Bộ Điều Phối DAG Tối Ưu Phần Cứng**: Theo dõi trực tiếp từng Wave khi chat giao việc AI Swarm, xem **Biểu đồ Quota CLI & AI** (`Antigravity`, `OpenCode`, `Claude`, `Codex`, `Gemini`, `OpenClaw`, `Hermes`, `NOD`, `Local AI`) để AI tự tránh CLI cạn quota và ưu tiên GPU cục bộ đang rảnh, kèm bảng chẩn đoán **Local AI Workers & Daily Tasks**, tùy chỉnh preset theo dự án, giới hạn luồng theo VRAM/nhiệt độ, khóa file chống xung đột và nút Dừng / Thử lại sang máy khác.
+- **🔀 Mục `Workflow` Mới & Bộ Điều Phối DAG Tối Ưu Phần Cứng**: Theo dõi trực tiếp từng Wave khi chat giao việc AI Swarm, tùy chỉnh preset theo từng dự án (tối ưu phần cứng tự động, song song đa GPU, tiết kiệm VRAM, Code → Review → Test, Hybrid Local + Cloud), giới hạn luồng theo VRAM/nhiệt độ, khóa file chống xung đột và nút Dừng / Thử lại sang máy khác.
 - **🪟 Bộ Cài Đặt `.exe` Chuẩn Windows (`TunLink-Setup.exe` — Không Cần `.bat`)**: Cài đặt như phần mềm Windows bình thường, tự cài Node.js/Git/Python+Pillow, mở Firewall, chạy khay hệ thống (`TunLink.exe`) ngay sau khi cài, kèm trình kiểm tra phần mềm sẵn sàng vào Swarm trên từng máy.
 - **🧹 Tinh Gọn Header & Tắt Quét LAN Mặc Định**: Header chỉ giữ lại Đổi Swarm, Cập nhật và Đăng xuất; bỏ thanh chuyển máy nhanh và bỏ quét mạng LAN tự do (kết nối qua Link & đăng nhập).
 - **🛡️ Gia Cố Remote Desktop, Truyền File & Phân Quyền**: Bổ sung fallback chụp màn hình/chuột phím bằng PowerShell `.NET` trên Windows, hỗ trợ gửi/nhận file qua Reverse WebSocket Tunnel (`agent-ws://`) và siết chặt Control ACL khi ghi file vào thư mục dự án.
@@ -76,7 +76,7 @@ bash setup-ubuntu.sh
 ## 🔥 Tính Năng Nổi Bật
 
 - **🖥️ Bộ Công Cụ Điều Khiển Máy Tính Từ Xa Toàn Diện (Điều Khiển & Remote)**:
-  - **Cài phần mềm & AI CLI 1-Click theo đúng OS** (`Antigravity`, `OpenCode`, `Claude Code`, `Codex`, `Gemini`, `OpenClaw`, `Hermes`, `NOD`), **Tự động đăng nhập khi khởi động máy (Auto-Login on Boot)**, **Remote Desktop 60 FPS**, **RustDesk 1-Click**, **CrossDesk (`github.com/kunkundi/crossdesk` — App Desktop, Web Client & Direct IP `:52888`)**, **Tailscale VPN**, **Điều khiển màn hình ngay trên trình duyệt**, **File Explorer**, **Terminal từ xa**, **Wake-on-LAN** & **Đồng bộ Clipboard 2 chiều**.
+  - **Cài phần mềm 1-Click theo đúng OS**, **Tự động đăng nhập khi khởi động máy (Auto-Login on Boot)**, **Remote Desktop 60 FPS**, **RustDesk 1-Click**, **CrossDesk (`github.com/kunkundi/crossdesk` — App Desktop, Web Client & Direct IP `:52888`)**, **Tailscale VPN**, **Điều khiển màn hình ngay trên trình duyệt**, **File Explorer**, **Terminal từ xa**, **Wake-on-LAN** & **Đồng bộ Clipboard 2 chiều**.
 - **🌐 Giao diện Song ngữ Tiếng Việt & English (1-Click chuyển đổi)**:
   - Nút chuyển ngôn ngữ **🌐 VI → EN** ngay trên màn hình đăng nhập, thanh tiêu đề Dashboard, Chat AI (`/chat`) và mục **⚙️ Cài đặt & Bảo mật** — đổi ngôn ngữ tức thì không cần tải lại trang.
 - **🤝 Liên minh Swarm Toàn Cầu (Swarm Alliance) & Sổ Cái Token Blockchain chống giả mạo**:

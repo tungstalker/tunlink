@@ -279,11 +279,8 @@ test('SwarmOrchestrator.submitChatRequest scopes roster strictly to requested sw
     }
   ];
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-swarm-iso-'));
-  try {
   const seenRosters = [];
   const orchestrator = new SwarmOrchestrator({
-    dataDir: tmpDir,
     getConfig: () => cfg,
     getLinkedNodes: async () => allNodes,
     resolveTarget: () => null,
@@ -321,9 +318,6 @@ test('SwarmOrchestrator.submitChatRequest scopes roster strictly to requested sw
     { swarmId: ownId, nodeIds: ['node-own-peer', 'node-self'] },
     { swarmId: swB.swarmId, nodeIds: ['node-hub-b', 'node-self'] }
   ]);
-  } finally {
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
-  }
 });
 
 test('Live HTTP smoke: /api/swarm/memberships*, /api/mesh/nodes, and /api/node/profile isolation', async () => {
