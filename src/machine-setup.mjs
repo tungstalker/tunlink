@@ -956,6 +956,203 @@ X-GNOME-Autostart-enabled=true
   };
 }
 
+async function runNpmGlobalInstall(pkgNames = [], sudoPassword = '') {
+  const env = getEnhancedEnv();
+  const list = Array.isArray(pkgNames) ? pkgNames : [pkgNames];
+  const errors = [];
+
+  for (const pkg of list) {
+    if (!pkg) continue;
+    try {
+      if (process.platform === 'win32') {
+        await execFileAsync('cmd.exe', ['/d', '/s', '/c', `npm install -g ${pkg}`], {
+          timeout: 240000,
+          windowsHide: true,
+          env
+        });
+      } else {
+        await execFileAsync('npm', ['install', '-g', pkg], {
+          timeout: 240000,
+          env
+        });
+      }
+      return { ok: true, pkg };
+    } catch (err) {
+      const msg = `${err.stderr || ''}\n${err.message || ''}`;
+      if (process.platform === 'linux' && /EACCES|permission denied/i.test(msg)) {
+        const adm = await runLinuxAdminShell(`npm install -g "${pkg}"`, sudoPassword, 240000).catch((e) => ({ ok: false, error: e.message }));
+        if (adm.ok || adm.needsSudoPassword) return { ...adm, pkg };
+        errors.push(adm.error || msg.slice(0, 180));
+      } else {
+        errors.push(`${pkg}: ${msg.trim().slice(0, 180)}`);
+      }
+    }
+  }
+  return { ok: false, error: errors.join(' | ') || 'Không cài được qua npm.' };
+}
+
+async function runShellInstallScript(cmd, timeoutMs = 240000) {
+  const env = getEnhancedEnv();
+  if (process.platform === 'win32') {
+    await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', cmd], {
+      timeout: timeoutMs,
+      windowsHide: true,
+      env
+    });
+  } else {
+    await execFileAsync('/bin/bash', ['-lc', cmd], {
+      timeout: timeoutMs,
+      env
+    });
+  }
+}
+
+export async function installAiCliOnThisMachine(pkgId, { sudoPassword = '' } = {}) {
+  const cliMap = {
+    'cli-claude': { cliId: 'claude', label: 'Claude Code CLI', npm: ['@anthropic-ai/claude-code'], winPs: 'irm https://claude.ai/install.ps1 | iex', unixSh: 'curl -fsSL https://claude.ai/install.sh | bash' },
+    'cli-opencode': { cliId: 'opencode', label: 'OpenCode CLI', npm: ['@opencode/cli', 'opencode-ai'], unixSh: 'curl -fsSL https://opencode.ai/v2/install | bash' },
+    'cli-codex': { cliId: 'codex', label: 'Codex CLI', npm: ['@openai/codex'] },
+    'cli-gemini': { cliId: 'gemini', label: 'Gemini CLI', npm: ['@google/gemini-cli'] },
+    'cli-openclaw': { cliId: 'openclaw', label: 'OpenClaw Agent', npm: ['openclaw'] },
+    'cli-hermes': { cliId: 'hermes', label: 'Hermes Agent', pip: 'hermes-agent', winPs: 'iex (irm https://hermes-agent.nousresearch.com/install.ps1)', unixSh: 'curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash' },
+    'cli-agy': { cliId: 'agy', label: 'Antigravity CLI' },
+    'app-nod': { cliId: 'nod', label: 'NOD AI Desktop' }
+  };
+
+  const spec = cliMap[pkgId];
+  if (!spec) throw new Error(`Không hỗ trợ cài AI CLI "${pkgId}".`);
+
+  // Check if already installed first
+  if (pkgId === 'app-nod') {
+    const nod = detectNodInstallation();
+    if (nod.installed) {
+      return { ok: true, alreadyInstalled: true, detail: nod.detail, message: `NOD AI đã có sẵn (${nod.detail})!` };
+    }
+    return {
+      ok: false,
+      error: 'Chưa phát hiện NOD AI Desktop (nod) trong PATH hoặc thư mục workspace. Hãy cài NOD AI Desktop hoặc đặt Start-NOD-AI.ps1 cạnh thư mục TunLink.'
+    };
+  }
+
+  clearCliDetectCache();
+  const existing = await detectAllAiClis(true).catch(() => ({}));
+  if (existing?.[spec.cliId]?.available) {
+    return {
+      ok: true,
+      alreadyInstalled: true,
+      detail: existing[spec.cliId].path || '',
+      message: `${spec.label} đã được cài sẵn (${existing[spec.cliId].version || 'installed'})!`
+    };
+  }
+
+  if (pkgId === 'cli-agy') {
+    if (process.platform === 'win32') {
+      try {
+        await execFileAsync('powershell.exe', [
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-Command',
+          'if (Get-Command winget -ErrorAction SilentlyContinue) { winget install -e --id Google.Antigravity --accept-package-agreements --accept-source-agreements --silent --disable-interactivity | Out-Null; exit $LASTEXITCODE } else { exit 127 }'
+        ], { timeout: 240000, windowsHide: true });
+        clearCliDetectCache();
+        const after = await detectAllAiClis(true).catch(() => ({}));
+        if (after?.agy?.available) {
+          return { ok: true, message: `Đã cài xong Antigravity CLI (${after.agy.version || 'installed'})!` };
+        }
+      } catch {}
+    }
+    return {
+      ok: false,
+      downloadUrl: 'https://antigravity.google/download',
+      error: 'Antigravity (agy) cần cài bộ cài đặt chính thức từ https://antigravity.google/download trên máy đích (mở trình duyệt hoặc tải bản phù hợp OS rồi bấm Quét lại).'
+    };
+  }
+
+  // Hermes Agent: official install script -> pip fallback
+  if (pkgId === 'cli-hermes') {
+    const errs = [];
+    if (process.platform !== 'win32' && spec.unixSh) {
+      try {
+        await runShellInstallScript(spec.unixSh, 240000);
+      } catch (e) {
+        errs.push((e.stderr || e.message || '').trim().slice(0, 180));
+      }
+    } else if (process.platform === 'win32') {
+      try {
+        await execFileAsync('python', ['-m', 'pip', 'install', '--upgrade', 'hermes-agent'], { timeout: 240000, windowsHide: true, env: getEnhancedEnv() });
+      } catch (e) {
+        errs.push((e.stderr || e.message || '').trim().slice(0, 180));
+        try {
+          await runShellInstallScript(spec.winPs, 240000);
+        } catch (e2) {
+          errs.push((e2.stderr || e2.message || '').trim().slice(0, 180));
+        }
+      }
+    }
+    clearCliDetectCache();
+    const afterHermes = await detectAllAiClis(true).catch(() => ({}));
+    if (afterHermes?.hermes?.available) {
+      return { ok: true, message: `Đã cài xong Hermes Agent (${afterHermes.hermes.version || 'installed'})!` };
+    }
+    if (process.platform !== 'win32') {
+      try {
+        await execFileAsync('python3', ['-m', 'pip', 'install', '--user', '--upgrade', 'hermes-agent'], { timeout: 240000, env: getEnhancedEnv() });
+      } catch (e3) {
+        errs.push((e3.stderr || e3.message || '').trim().slice(0, 180));
+      }
+      clearCliDetectCache();
+      const afterPip = await detectAllAiClis(true).catch(() => ({}));
+      if (afterPip?.hermes?.available) {
+        return { ok: true, message: `Đã cài xong Hermes Agent (${afterPip.hermes.version || 'installed'})!` };
+      }
+    }
+    return { ok: false, error: `Cài Hermes Agent thất bại: ${errs.filter(Boolean).join(' | ') || 'Kiểm tra Python/pip hoặc curl trên máy đích.'}` };
+  }
+
+  // Unix official script first for OpenCode if available, else npm global install
+  if (pkgId === 'cli-opencode' && process.platform !== 'win32' && spec.unixSh) {
+    try {
+      await runShellInstallScript(spec.unixSh, 240000);
+      clearCliDetectCache();
+      const afterSh = await detectAllAiClis(true).catch(() => ({}));
+      if (afterSh?.opencode?.available) {
+        return { ok: true, message: `Đã cài xong OpenCode CLI (${afterSh.opencode.version || 'installed'})!` };
+      }
+    } catch {}
+  }
+
+  const npmRes = await runNpmGlobalInstall(spec.npm || [], sudoPassword);
+  if (npmRes.needsSudoPassword) return npmRes;
+  if (!npmRes.ok) {
+    // Fallback to official script for Claude Code if npm failed
+    if (pkgId === 'cli-claude') {
+      try {
+        await runShellInstallScript(process.platform === 'win32' ? spec.winPs : spec.unixSh, 240000);
+        clearCliDetectCache();
+        const afterSh = await detectAllAiClis(true).catch(() => ({}));
+        if (afterSh?.claude?.available) {
+          return { ok: true, message: `Đã cài xong Claude Code CLI (${afterSh.claude.version || 'installed'})!` };
+        }
+      } catch {}
+    }
+    return {
+      ok: false,
+      error: `Cài ${spec.label} thất bại: ${npmRes.error}. Đảm bảo máy đích đã cài Node.js/npm.`
+    };
+  }
+
+  clearCliDetectCache();
+  const verified = await detectAllAiClis(true).catch(() => ({}));
+  const cliOut = verified?.[spec.cliId];
+  return {
+    ok: true,
+    message: cliOut?.available
+      ? `Đã cài xong ${spec.label} (${cliOut.version || 'installed'})!`
+      : `Đã chạy cài đặt ${spec.label} (${npmRes.pkg}) thành công! Bấm 🔄 Quét lại nếu chưa thấy phiên bản.`
+  };
+}
+
 export async function installMachineSoftware({ id, sudoPassword = '' } = {}) {
   const pkgId = String(id || '').trim().toLowerCase();
   if (!pkgId) throw new Error('Thiếu mã phần mềm cần cài đặt.');
