@@ -62,37 +62,96 @@ function getDynamicPythonDirs() {
   return dirs;
 }
 
-export function getEnhancedEnv() {
-  const env = { ...process.env };
-  const sep = process.platform === 'win32' ? ';' : ':';
-  const extras =
-    process.platform === 'win32'
-      ? [
-          path.join(os.homedir(), '.local', 'bin'),
-          path.join(os.homedir(), '.opencode', 'bin'),
-          path.join(os.homedir(), '.hermes', 'bin'),
-          path.join(os.homedir(), '.cargo', 'bin'),
-          path.join(process.env.APPDATA || '', 'npm'),
-          path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Antigravity', 'bin'),
-          path.join(process.env.LOCALAPPDATA || '', 'Programs', 'nod'),
-          path.join(process.env.LOCALAPPDATA || '', 'nod'),
-          ...getDynamicPythonDirs(),
-          ...getDynamicOllamaDirs()
-        ]
-      : [
-          path.join(os.homedir(), '.local', 'bin'),
-          path.join(os.homedir(), '.opencode', 'bin'),
-          path.join(os.homedir(), '.hermes', 'bin'),
-          path.join(os.homedir(), '.cargo', 'bin'),
-          path.join(os.homedir(), '.npm-global', 'bin'),
-          '/snap/bin',
-          '/usr/local/bin',
-          '/usr/bin'
-        ];
-  const cur = env.PATH || '';
-  const merged = [...extras.filter((p) => p && !cur.includes(p)), cur].filter(Boolean).join(sep);
-  env.PATH = merged;
+export function getEnhancedEnv(baseEnv = process.env) {
+  const env = { ...baseEnv };
+  const isWin = process.platform === 'win32';
+  const sep = isWin ? ';' : ':';
+  const userExtras = isWin
+    ? [
+        path.join(os.homedir(), '.local', 'bin'),
+        path.join(os.homedir(), '.opencode', 'bin'),
+        path.join(os.homedir(), '.hermes', 'bin'),
+        path.join(os.homedir(), '.cargo', 'bin'),
+        path.join(env.APPDATA || process.env.APPDATA || '', 'npm'),
+        path.join(env.LOCALAPPDATA || process.env.LOCALAPPDATA || '', 'Programs', 'Antigravity', 'bin'),
+        path.join(env.LOCALAPPDATA || process.env.LOCALAPPDATA || '', 'Programs', 'nod'),
+        path.join(env.LOCALAPPDATA || process.env.LOCALAPPDATA || '', 'nod'),
+        ...getDynamicPythonDirs(),
+        ...getDynamicOllamaDirs()
+      ]
+    : [
+        path.join(os.homedir(), '.local', 'bin'),
+        path.join(os.homedir(), '.opencode', 'bin'),
+        path.join(os.homedir(), '.hermes', 'bin'),
+        path.join(os.homedir(), '.cargo', 'bin'),
+        path.join(os.homedir(), '.npm-global', 'bin')
+      ];
+
+  const systemRoot = env.SystemRoot || env.WINDIR || process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  const systemFallbacks = isWin
+    ? [
+        path.dirname(process.execPath),
+        path.join(env.ProgramFiles || process.env.ProgramFiles || 'C:\\Program Files', 'nodejs'),
+        path.join(systemRoot, 'System32'),
+        systemRoot,
+        path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0')
+      ]
+    : [
+        path.dirname(process.execPath),
+        '/snap/bin',
+        '/usr/local/bin',
+        '/usr/bin'
+      ];
+
+  // Collect all case-insensitive PATH keys (Windows commonly uses `Path`) and strip duplicates
+  const existingEntries = [];
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === 'path') {
+      const val = String(env[key] || '');
+      if (val) existingEntries.push(...val.split(sep));
+      delete env[key];
+    }
+  }
+
+  const seen = new Set();
+  const mergedList = [];
+  for (const rawEntry of [...userExtras, ...existingEntries, ...systemFallbacks]) {
+    const entry = String(rawEntry || '').trim();
+    if (!entry) continue;
+    const norm = isWin ? entry.toLowerCase() : entry;
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    mergedList.push(entry);
+  }
+
+  env.PATH = mergedList.join(sep);
   return env;
+}
+
+export function resolveWindowsCmd() {
+  if (process.platform !== 'win32') return 'cmd.exe';
+  const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  const candidates = [
+    process.env.ComSpec,
+    process.env.COMSPEC,
+    path.join(systemRoot, 'System32', 'cmd.exe')
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+    } catch {}
+  }
+  return 'cmd.exe';
+}
+
+export function resolveWindowsPowerShell() {
+  if (process.platform !== 'win32') return 'powershell.exe';
+  const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  const candidate = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  try {
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+  } catch {}
+  return 'powershell.exe';
 }
 
 export const AI_CLI_DEFS = [
@@ -134,7 +193,7 @@ async function checkSingleCli(def, env) {
   try {
     const isBatch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(foundPath);
     const { stdout } = isBatch
-      ? await execFileAsync('cmd.exe', ['/d', '/s', '/c', `"${foundPath}" ${def.versionArgs.join(' ')}`], {
+      ? await execFileAsync(resolveWindowsCmd(), ['/d', '/s', '/c', `"${foundPath}" ${def.versionArgs.join(' ')}`], {
           timeout: 2500,
           windowsHide: true,
           env

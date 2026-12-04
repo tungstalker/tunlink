@@ -4,7 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { getEnhancedEnv, resolveWindowsCmd, resolveWindowsPowerShell } from '../src/ai-models.mjs';
 import { getEssentialSoftwareCatalog, getAiCliCatalogItems } from '../src/machine-setup.mjs';
+
+const execFileAsync = promisify(execFile);
 import { computeCliQuotaGraph } from '../src/ai-pool.mjs';
 import { selectSmartComputeStrategy } from '../src/autonomous-router.mjs';
 import { SwarmOrchestrator } from '../src/swarm.mjs';
@@ -231,4 +236,38 @@ test('Frontend HTML & app.js expose AI CLI filter, Quota Graph, and Workflow Loc
   assert.match(appJs, /function renderCliQuotaGraph\(/);
   assert.match(appJs, /function renderWorkflowLocalAndDaily\(/);
   assert.match(appJs, /\/api\/ai-pool\/quota-graph\/probe/);
+});
+
+test('getEnhancedEnv merges mixed-case Path without duplicates and resolves Windows cmd.exe cleanly', async () => {
+  const sep = process.platform === 'win32' ? ';' : ':';
+  const sampleExisting = process.platform === 'win32' ? 'C:\\CustomTools\\bin;C:\\Windows\\System32' : '/custom/tools/bin:/usr/bin';
+  const mergedEnv = getEnhancedEnv({
+    Path: sampleExisting,
+    SystemRoot: 'C:\\Windows'
+  });
+
+  const pathKeys = Object.keys(mergedEnv).filter((k) => k.toLowerCase() === 'path');
+  assert.deepEqual(pathKeys, ['PATH']);
+
+  const entries = mergedEnv.PATH.split(sep).filter(Boolean);
+  assert.ok(entries.includes(path.dirname(process.execPath)));
+  assert.ok(
+    entries.some((p) => (process.platform === 'win32' ? p.toLowerCase() === 'c:\\customtools\\bin' : p === '/custom/tools/bin')),
+    'preserves original Path entries'
+  );
+
+  if (process.platform === 'win32') {
+    assert.ok(entries.some((p) => p.toLowerCase().includes('\\system32')));
+    const cmdExe = resolveWindowsCmd();
+    const psExe = resolveWindowsPowerShell();
+    assert.ok(fs.existsSync(cmdExe), `resolveWindowsCmd() exists: ${cmdExe}`);
+    assert.ok(fs.existsSync(psExe), `resolveWindowsPowerShell() exists: ${psExe}`);
+
+    const realEnv = getEnhancedEnv();
+    const { stdout } = await execFileAsync(cmdExe, ['/d', '/s', '/c', 'echo', 'ok'], {
+      env: realEnv,
+      windowsHide: true
+    });
+    assert.match(stdout.trim(), /ok/i);
+  }
 });

@@ -16,7 +16,13 @@ import {
   findTailscaleBinary
 } from './integrations.mjs';
 import { findGitBinary } from './updater.mjs';
-import { getEnhancedEnv, detectAllAiClis, clearCliDetectCache } from './ai-models.mjs';
+import {
+  getEnhancedEnv,
+  resolveWindowsCmd,
+  resolveWindowsPowerShell,
+  detectAllAiClis,
+  clearCliDetectCache
+} from './ai-models.mjs';
 import { clearCachedPythonBinary } from './control.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -965,7 +971,7 @@ async function runNpmGlobalInstall(pkgNames = [], sudoPassword = '') {
     if (!pkg) continue;
     try {
       if (process.platform === 'win32') {
-        await execFileAsync('cmd.exe', ['/d', '/s', '/c', `npm install -g ${pkg}`], {
+        await execFileAsync(resolveWindowsCmd(), ['/d', '/s', '/c', 'npm', 'install', '-g', pkg], {
           timeout: 240000,
           windowsHide: true,
           env
@@ -994,7 +1000,7 @@ async function runNpmGlobalInstall(pkgNames = [], sudoPassword = '') {
 async function runShellInstallScript(cmd, timeoutMs = 240000) {
   const env = getEnhancedEnv();
   if (process.platform === 'win32') {
-    await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', cmd], {
+    await execFileAsync(resolveWindowsPowerShell(), ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', cmd], {
       timeout: timeoutMs,
       windowsHide: true,
       env
@@ -1048,13 +1054,13 @@ export async function installAiCliOnThisMachine(pkgId, { sudoPassword = '' } = {
   if (pkgId === 'cli-agy') {
     if (process.platform === 'win32') {
       try {
-        await execFileAsync('powershell.exe', [
+        await execFileAsync(resolveWindowsPowerShell(), [
           '-NoProfile',
           '-ExecutionPolicy',
           'Bypass',
           '-Command',
           'if (Get-Command winget -ErrorAction SilentlyContinue) { winget install -e --id Google.Antigravity --accept-package-agreements --accept-source-agreements --silent --disable-interactivity | Out-Null; exit $LASTEXITCODE } else { exit 127 }'
-        ], { timeout: 240000, windowsHide: true });
+        ], { timeout: 240000, windowsHide: true, env: getEnhancedEnv() });
         clearCliDetectCache();
         const after = await detectAllAiClis(true).catch(() => ({}));
         if (after?.agy?.available) {
