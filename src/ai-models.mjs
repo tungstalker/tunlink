@@ -34,6 +34,34 @@ function getDynamicOllamaDirs() {
   return dirs.filter(Boolean);
 }
 
+function getDynamicPythonDirs() {
+  if (process.platform !== 'win32') return [];
+  const dirs = [];
+  const roots = [
+    path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Python'),
+    path.join(process.env.ProgramFiles || 'C:\\Program Files'),
+    'C:\\'
+  ];
+  for (const root of roots) {
+    if (!root || !fs.existsSync(root)) continue;
+    try {
+      const entries = fs.readdirSync(root)
+        .filter((d) => /^Python3\d+$/i.test(d))
+        .sort()
+        .reverse();
+      for (const d of entries) {
+        const pyDir = path.join(root, d);
+        if (fs.existsSync(path.join(pyDir, 'python.exe'))) {
+          dirs.push(pyDir, path.join(pyDir, 'Scripts'));
+        }
+      }
+    } catch {}
+  }
+  const launcherDir = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Python', 'Launcher');
+  if (fs.existsSync(path.join(launcherDir, 'py.exe'))) dirs.push(launcherDir);
+  return dirs;
+}
+
 export function getEnhancedEnv() {
   const env = { ...process.env };
   const sep = process.platform === 'win32' ? ';' : ':';
@@ -43,6 +71,7 @@ export function getEnhancedEnv() {
           path.join(os.homedir(), '.local', 'bin'),
           path.join(process.env.APPDATA || '', 'npm'),
           path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Antigravity', 'bin'),
+          ...getDynamicPythonDirs(),
           ...getDynamicOllamaDirs()
         ]
       : [

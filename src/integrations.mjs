@@ -127,13 +127,25 @@ export async function findRustDeskBinary(force = false) {
     return 'rustdesk';
   } catch {}
 
-  // Fallback on Windows: inspect any running rustdesk.exe process path (e.g. portable exe)
+  // Fallback on Windows: inspect running rustdesk.exe process path or Uninstall registry
   if (process.platform === 'win32') {
     try {
+      const psCmd = [
+        '$p = Get-Process rustdesk -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1 -ExpandProperty Path;',
+        'if (-not $p) {',
+        '  $regs = @("HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*","HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*","HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*");',
+        '  $app = Get-ItemProperty $regs -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "*RustDesk*" } | Select-Object -First 1;',
+        '  if ($app) {',
+        '    if ($app.InstallLocation -and (Test-Path (Join-Path $app.InstallLocation "rustdesk.exe"))) { $p = Join-Path $app.InstallLocation "rustdesk.exe" }',
+        '    elseif ($app.DisplayIcon -and (Test-Path ($app.DisplayIcon -replace ",.*$","" -replace \'"\',""))) { $p = ($app.DisplayIcon -replace ",.*$","" -replace \'"\',"") }',
+        '  }',
+        '}',
+        'if ($p) { Write-Output $p }'
+      ].join(' ');
       const { stdout } = await execFileAsync(
         'powershell.exe',
-        ['-NoProfile', '-Command', '(Get-Process rustdesk -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1 -ExpandProperty Path)'],
-        { timeout: 3500, windowsHide: true }
+        ['-NoProfile', '-Command', psCmd],
+        { timeout: 4500, windowsHide: true }
       );
       const procPath = (stdout || '').trim();
       if (procPath && fs.existsSync(procPath)) {
@@ -286,34 +298,58 @@ export async function launchRustDeskConnect({ targetId = '', directHost = '', pa
   return { ok: true, target, usedPassword: Boolean(password) };
 }
 
-async function fetchLatestRustDeskAsset() {
-  const res = await fetch('https://api.github.com/repos/rustdesk/rustdesk/releases/latest', {
-    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'TunLink-Installer' }
-  });
-  if (!res.ok) throw new Error(`Không tải được thông tin bản RustDesk mới nhất (HTTP ${res.status}).`);
-  const rel = await res.json();
-  const assets = Array.isArray(rel.assets) ? rel.assets : [];
+export async function fetchLatestRustDeskAsset(targetPlatform = process.platform) {
   const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
 
-  let asset = null;
-  if (process.platform === 'win32') {
-    asset =
-      assets.find((a) => new RegExp(`rustdesk-.*-${arch}\\.exe$`, 'i').test(a.name)) ||
-      assets.find((a) => /rustdesk-.*x86_64.*\.exe$/i.test(a.name)) ||
-      assets.find((a) => /\.exe$/i.test(a.name) && !/portable/i.test(a.name));
-  } else if (process.platform === 'darwin') {
-    asset =
-      assets.find((a) => new RegExp(`rustdesk-.*-${arch}\\.dmg$`, 'i').test(a.name)) ||
-      assets.find((a) => /\.dmg$/i.test(a.name));
-  } else {
-    asset =
-      assets.find((a) => new RegExp(`rustdesk-.*-${arch}\\.deb$`, 'i').test(a.name)) ||
-      assets.find((a) => /x86_64\.deb$/i.test(a.name));
+  // Primary: GitHub Releases API
+  try {
+    const res = await fetch('https://api.github.com/repos/rustdesk/rustdesk/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'TunLink-Installer' },
+      signal: AbortSignal.timeout(12000)
+    });
+    if (res.ok) {
+      const rel = await res.json();
+      const assets = Array.isArray(rel.assets) ? rel.assets : [];
+      let asset = null;
+      if (targetPlatform === 'win32') {
+        asset =
+          assets.find((a) => new RegExp(`rustdesk-.*-${arch}\\.exe$`, 'i').test(a.name)) ||
+          assets.find((a) => /rustdesk-.*x86_64.*\.exe$/i.test(a.name)) ||
+          assets.find((a) => /\.exe$/i.test(a.name) && !/portable/i.test(a.name));
+      } else if (targetPlatform === 'darwin') {
+        asset =
+          assets.find((a) => new RegExp(`rustdesk-.*-${arch}\\.dmg$`, 'i').test(a.name)) ||
+          assets.find((a) => /\.dmg$/i.test(a.name));
+      } else {
+        asset =
+          assets.find((a) => new RegExp(`rustdesk-.*-${arch}\\.deb$`, 'i').test(a.name)) ||
+          assets.find((a) => /x86_64\.deb$/i.test(a.name));
+      }
+      if (asset?.browser_download_url) {
+        return { tag: rel.tag_name || 'latest', name: asset.name, url: asset.browser_download_url };
+      }
+    }
+  } catch {}
+
+  // Fallback: Resolve tag via HTML redirect (avoids GitHub REST API 60/hr rate limit!)
+  const redirRes = await fetch('https://github.com/rustdesk/rustdesk/releases/latest', {
+    redirect: 'follow',
+    headers: { 'User-Agent': 'TunLink-Installer' },
+    signal: AbortSignal.timeout(12000)
+  });
+  const tagMatch = String(redirRes.url || '').match(/\/releases\/tag\/([^/?#]+)/i);
+  const tag = tagMatch?.[1]?.trim();
+  if (!tag) {
+    throw new Error(`Không lấy được phiên bản RustDesk mới nhất từ GitHub (HTTP ${redirRes.status}).`);
   }
-  if (!asset?.browser_download_url) {
-    throw new Error('Không tìm thấy file cài đặt RustDesk phù hợp trên GitHub Releases.');
-  }
-  return { tag: rel.tag_name || 'latest', name: asset.name, url: asset.browser_download_url };
+  const cleanVer = tag.replace(/^v/i, '');
+  const ext = targetPlatform === 'win32' ? 'exe' : targetPlatform === 'darwin' ? 'dmg' : 'deb';
+  const fileName = `rustdesk-${cleanVer}-${arch}.${ext}`;
+  return {
+    tag,
+    name: fileName,
+    url: `https://github.com/rustdesk/rustdesk/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(fileName)}`
+  };
 }
 
 export async function installRustDeskOnThisMachine() {
@@ -329,40 +365,99 @@ export async function installRustDeskOnThisMachine() {
   }
 
   if (process.platform === 'win32') {
+    const errors = [];
+    let installerPath = '';
     try {
-      // Download official RustDesk .exe installer directly from GitHub Releases (works even WITHOUT winget!)
-      const asset = await fetchLatestRustDeskAsset();
+      // 1. Download official RustDesk .exe installer from GitHub Releases
+      const asset = await fetchLatestRustDeskAsset('win32');
       const dlDir = path.join(os.tmpdir(), 'tunlink-installers');
       fs.mkdirSync(dlDir, { recursive: true });
-      const installerPath = path.join(dlDir, asset.name);
+      installerPath = path.join(dlDir, asset.name.replace(/[^a-zA-Z0-9._-]/g, ''));
 
-      const dlRes = await fetch(asset.url, { headers: { 'User-Agent': 'TunLink-Installer' } });
+      const dlRes = await fetch(asset.url, {
+        redirect: 'follow',
+        headers: { 'User-Agent': 'TunLink-Installer' },
+        signal: AbortSignal.timeout(120000)
+      });
       if (!dlRes.ok) throw new Error(`Tải RustDesk thất bại (HTTP ${dlRes.status}).`);
       const buf = Buffer.from(await dlRes.arrayBuffer());
+      if (buf.length < 5 * 1024 * 1024) {
+        throw new Error(`File tải về không hợp lệ (${(buf.length / 1024).toFixed(0)} KB).`);
+      }
       fs.writeFileSync(installerPath, buf);
 
-      // Run official silent install (or GUI install if user cancels UAC)
+      // 2. Run official silent install and AWAIT completion
       const escaped = installerPath.replace(/'/g, "''");
-      const psScript = `try { Start-Process -FilePath '${escaped}' -ArgumentList '--silent-install' -Verb RunAs -Wait } catch { Start-Process -FilePath '${escaped}' }`;
-      spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psScript], {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true
-      }).unref();
+      const psScript = [
+        '$ErrorActionPreference = "Stop";',
+        '$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator);',
+        `if ($isAdmin) { $p = Start-Process -FilePath '${escaped}' -ArgumentList '--silent-install' -Wait -PassThru -WindowStyle Hidden }`,
+        `else { $p = Start-Process -FilePath '${escaped}' -ArgumentList '--silent-install' -Verb RunAs -Wait -PassThru -WindowStyle Hidden };`,
+        'if ($p -and $p.ExitCode -ne 0) { throw ("Bộ cài RustDesk trả về mã lỗi " + $p.ExitCode) }'
+      ].join(' ');
 
-      cachedRustDeskBin = { at: 0, bin: undefined };
-      cachedRustDeskStatus = { at: 0, data: null };
-      return {
-        ok: true,
-        version: asset.tag,
-        installerPath,
-        message: `Đã tự tải xong RustDesk ${asset.tag} (${(buf.length / 1024 / 1024).toFixed(1)} MB) và khởi chạy cài đặt! Bấm "Yes" ở hộp thoại UAC (nếu hiện), chờ vài giây rồi bấm "🔄 Quét ID".`
-      };
+      try {
+        await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript], {
+          timeout: 180000,
+          windowsHide: true
+        });
+      } catch (psErr) {
+        const msg = String(psErr.stderr || psErr.message || '');
+        if (/canceled by the user|The operation was canceled/i.test(msg)) {
+          errors.push('Người dùng đã hủy hộp thoại cấp quyền Administrator (UAC)');
+        } else {
+          errors.push(msg.trim().slice(0, 260) || 'Lỗi chạy bộ cài --silent-install');
+        }
+      }
+
+      // Poll up to 12s because RustDesk --silent-install finalizes service/files asynchronously
+      let installedBin = null;
+      for (let i = 0; i < 24; i++) {
+        installedBin = await findRustDeskBinary(true);
+        if (installedBin) break;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+
+      // 3. Fallback via winget if GitHub --silent-install failed
+      if (!installedBin) {
+        try {
+          const wingetPs = [
+            'if (Get-Command winget -ErrorAction SilentlyContinue) {',
+            '  winget install -e --id RustDesk.RustDesk --source winget --accept-package-agreements --accept-source-agreements --silent --disable-interactivity | Out-Null;',
+            '  exit $LASTEXITCODE',
+            '} else { exit 127 }'
+          ].join(' ');
+          await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', wingetPs], {
+            timeout: 180000,
+            windowsHide: true
+          });
+          installedBin = await findRustDeskBinary(true);
+        } catch (wErr) {
+          errors.push(`winget fallback: ${(wErr.stderr || wErr.message || '').trim().slice(0, 180)}`);
+        }
+      }
+
+      if (installedBin) {
+        cachedRustDeskBin = { at: 0, bin: undefined };
+        cachedRustDeskStatus = { at: 0, data: null };
+        return {
+          ok: true,
+          version: asset.tag,
+          binPath: installedBin,
+          message: `Đã tải và cài xong RustDesk ${asset.tag} tại ${installedBin}! Bấm "🔄 Quét ID" nếu chưa thấy ID hiện lên.`
+        };
+      }
+
+      throw new Error(errors.filter(Boolean).join(' | ') || 'Không tìm thấy rustdesk.exe sau khi chạy bộ cài.');
     } catch (err) {
       return {
         ok: false,
-        error: `Tự tải RustDesk lỗi: ${err.message}. Tải thủ công tại https://github.com/rustdesk/rustdesk/releases/latest`
+        error: `Cài RustDesk trên Windows thất bại: ${err.message}. Thử chạy TunLink với quyền Administrator hoặc tải thủ công tại https://github.com/rustdesk/rustdesk/releases/latest`
       };
+    } finally {
+      if (installerPath) {
+        try { if (fs.existsSync(installerPath)) fs.unlinkSync(installerPath); } catch {}
+      }
     }
   }
 
