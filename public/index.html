@@ -32,6 +32,7 @@
   <link rel="stylesheet" href="/alliance.css" />
   <link rel="stylesheet" href="/ext-api.css" />
   <link rel="stylesheet" href="/topology-flow.css" />
+  <link rel="stylesheet" href="/customizations.css" />
   <link rel="stylesheet" href="/theme.css" />
 </head>
 <body>
@@ -43,7 +44,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.16.16</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.0</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -146,7 +147,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.16.16</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.0</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -232,10 +233,13 @@
             <button type="button" class="tab-btn" data-tab="tab-explorer"><span class="nav-ic">🗂️</span><span>Duyệt File</span></button>
             <button type="button" class="tab-btn" data-tab="tab-terminal"><span class="nav-ic">💻</span><span>Terminal</span></button>
             <button type="button" class="tab-btn" data-tab="tab-bridge"><span class="nav-ic">📦</span><span>Ghi chú &amp; Gửi File</span></button>
+            <button type="button" class="tab-btn" data-tab="tab-customize"><span class="nav-ic">🎨</span><span>Tùy biến</span></button>
             <button type="button" class="tab-btn" data-tab="tab-security"><span class="nav-ic">⚙️</span><span>Cài đặt &amp; Bảo mật</span></button>
             <button type="button" class="tab-btn" id="btn-sidebar-download-sw"><span class="nav-ic">⬇️</span><span>Tải phần mềm</span></button>
             <button type="button" class="tab-btn tab-btn-mobile" id="btn-sidebar-mobile-app"><span class="nav-ic">📱</span><span>Tải App Mobile</span></button>
           </nav>
+
+          <div id="custom-sidebar-tabs-wrap" class="custom-sidebar-tabs-wrap hidden"></div>
 
           <div class="sidebar-divider desktop-wide-only"></div>
           <div class="sidebar-section-label desktop-wide-only">TRUY CẬP NHANH</div>
@@ -315,6 +319,9 @@
                 <p class="muted">Đang tải danh sách máy &amp; thông số phần cứng...</p>
               </div>
             </section>
+
+            <div id="custom-quick-actions-bar" class="custom-qa-bar hidden"></div>
+            <div id="home-custom-widgets-slot" class="custom-home-widgets-slot hidden"></div>
 
             <!-- VIEW B: Focused Machine Control & Remote Panel (Opens when clicking any Machine Tile) -->
             <div id="home-machine-detail" class="home-machine-detail hidden">
@@ -1448,6 +1455,15 @@
                 <div id="files-history" class="files-list mt-8"></div>
               </details>
             </section>
+          </div>
+
+          <!-- TAB 5.5: CUSTOMIZATION STUDIO & SANDBOXED PLUGIN VIEW -->
+          <div id="tab-customize" class="tab-pane hidden">
+            <div id="customize-root"></div>
+          </div>
+
+          <div id="tab-custom-plugin-view" class="tab-pane hidden">
+            <div id="custom-plugin-view-root"></div>
           </div>
 
           <!-- TAB 6: SECURITY, TRUSTED DEVICES, CHANGE PASSWORD & /1 /2 /3 SLOTS -->
@@ -3494,7 +3510,7 @@
     <div class="rdp-dialog download-modal-dialog">
       <div class="editor-head">
         <div style="min-width:0;">
-          <strong>⬇️ Tải &amp; Cài đặt TunLink v5.16.10</strong>
+          <strong>⬇️ Tải &amp; Cài đặt TunLink v5.17.0</strong>
           <div class="proj-path">Tải về máy này để tự động kết nối và gia nhập Swarm nhanh chóng</div>
         </div>
         <button type="button" id="btn-download-modal-close" class="btn btn-danger-xs">✖ Đóng</button>
@@ -3552,5 +3568,6 @@
   <script src="/ext-api.js"></script>
   <script src="/model-lab.js"></script>
   <script src="/alliance.js"></script>
+  <script src="/customizations.js"></script>
 </body>
 </html>
