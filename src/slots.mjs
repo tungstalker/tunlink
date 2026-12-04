@@ -57,6 +57,7 @@ const ALLOWED_PORTAL_SLOT_EXACT = new Set([
   '/api/watchdog/apps',
   '/api/integrations/rdp-creds',
   '/api/integrations/rustdesk',
+  '/api/integrations/crossdesk',
   '/api/integrations/tailscale'
 ]);
 

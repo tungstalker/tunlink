@@ -459,7 +459,7 @@ export function analyzePromptIntent(instruction = '') {
 
   const wantsAndroid = /(điện thoại|android|mobile|phone|trên máy điện thoại|mở app trên đt|zalo trên đt|thông báo điện thoại|pin điện thoại|chụp màn hình đt|vuốt màn hình)/i.test(lower);
   const wantsBrowser = /(trình duyệt|browser|mở web|mở trang|mở link|https?:\/\/|tìm trên google|tìm kiếm trên mạng|youtube|facebook|shopee|tiktok|tra cứu web|lên web|mở chrome|mở edge)/i.test(lower);
-  const wantsDesktopControl = /(điều khiển máy|mở phần mềm|mở ứng dụng|chụp màn hình|bấm chuột|click|gõ phím|tắt tiếng|tăng âm|giảm âm|khóa màn hình|clipboard|khởi động|mở nod|mở unsloth|mở rustdesk|mở vscode|mở notepad|mở máy tính)/i.test(lower);
+  const wantsDesktopControl = /(điều khiển máy|mở phần mềm|mở ứng dụng|chụp màn hình|bấm chuột|click|gõ phím|tắt tiếng|tăng âm|giảm âm|khóa màn hình|clipboard|khởi động|mở nod|mở unsloth|mở rustdesk|mở crossdesk|mở vscode|mở notepad|mở máy tính)/i.test(lower);
   const wantsCloudBackup = /(google drive|gg drive|onedrive|backup thiết bị|sao lưu thiết bị|khôi phục backup|github issue|github gist|tạo gist|đọc gmail|gửi gmail)/i.test(lower);
   const wantsCodeOrDeepWork = /(viết code|lập trình|sửa lỗi|fix bug|refactor|kiến trúc|phân tích sâu|triển khai|tạo tính năng|review code|tối ưu hiệu năng|thiết kế hệ thống|tài liệu chi tiết|dịch thuật dài)/i.test(lower);
   const wantsLocalPrivacy = /(nội bộ|local ai|ollama|không gửi lên mạng|riêng tư|offline|mật khẩu|nhạy cảm)/i.test(lower);
@@ -650,6 +650,7 @@ function launchDesktopAppLocal(appQuery = '') {
       taskmgr: 'taskmgr',
       settings: 'ms-settings:',
       rustdesk: 'C:\\Program Files\\RustDesk\\rustdesk.exe',
+      crossdesk: 'C:\\Program Files\\CrossDesk\\CrossDesk.exe',
       unsloth: 'D:\\Unsloth\\unsloth-studio.exe',
       nod: `${process.env.LOCALAPPDATA || ''}\\Programs\\nod\\nod.exe`
     };
@@ -807,7 +808,7 @@ export async function runComputerControlSequence({ actions = [], instruction = '
       '- {"action":"open_url","url":"https://..."}',
       '- {"action":"browser_search","query":"từ khóa","searchEngine":"google|youtube|github"}',
       '- {"action":"fetch_web","url":"https://..."}',
-      '- {"action":"launch_app","app":"chrome|edge|notepad|vscode|nod|unsloth|rustdesk|..."}',
+      '- {"action":"launch_app","app":"chrome|edge|notepad|vscode|nod|unsloth|rustdesk|crossdesk|..."}',
       '- {"action":"click","x":0.5,"y":0.5} (tọa độ chuẩn hóa 0..1)',
       '- {"action":"type","text":"nội dung cần gõ"}',
       '- {"action":"key","key":"enter|escape|tab|ctrl+l|ctrl+t|..."}',
@@ -834,8 +835,8 @@ export async function runComputerControlSequence({ actions = [], instruction = '
     } else if (/(tìm|search|google)/i.test(instruction)) {
       const q = instruction.replace(/^(hãy\s+)?(lên\s+mạng\s+|mở\s+trình\s+duyệt\s+)?(tìm(\s+kiếm)?|google|search)\s*/i, '').trim() || instruction;
       steps = [{ action: 'browser_search', query: q, searchEngine: 'google' }];
-    } else if (/mở\s+(nod|unsloth|chrome|edge|notepad|vscode|rustdesk|calc)/i.test(instruction)) {
-      const m = instruction.match(/mở\s+(nod|unsloth|chrome|edge|notepad|vscode|rustdesk|calc)/i);
+    } else if (/mở\s+(nod|unsloth|chrome|edge|notepad|vscode|rustdesk|crossdesk|calc)/i.test(instruction)) {
+      const m = instruction.match(/mở\s+(nod|unsloth|chrome|edge|notepad|vscode|rustdesk|crossdesk|calc)/i);
       steps = [{ action: 'launch_app', app: m[1] }];
     }
   }

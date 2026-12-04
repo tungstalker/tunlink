@@ -2,7 +2,7 @@ import os from 'node:os';
 import net from 'node:net';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { detectRustDesk, detectTailscale } from './integrations.mjs';
+import { detectRustDesk, detectCrossDesk, detectTailscale } from './integrations.mjs';
 import { detectAllAiClis, getOllamaDetails } from './ai-models.mjs';
 import { getCachedLiveSnapshot } from './control.mjs';
 
@@ -195,13 +195,14 @@ export async function detectOllama(ollamaUrl) {
 }
 
 export async function getSystemProfile(config, busyState) {
-  const [gpu, agents, ollama, rdpPortOpen, vncPortOpen, rustdesk, tailscale, telemetry] = await Promise.all([
+  const [gpu, agents, ollama, rdpPortOpen, vncPortOpen, rustdesk, crossdesk, tailscale, telemetry] = await Promise.all([
     detectGpu(),
     detectAllAiClis(),
     getOllamaDetails(config.ollamaUrl),
     checkLocalPortOpen(3389, 350),
     checkLocalPortOpen(5900, 350),
     detectRustDesk(config),
+    detectCrossDesk(config),
     detectTailscale(),
     getCachedLiveSnapshot(4500)
   ]);
@@ -242,6 +243,13 @@ export async function getSystemProfile(config, busyState) {
       installed: rustdesk.installed,
       id: rustdesk.id || '',
       hasPassword: rustdesk.hasPassword
+    },
+    crossdesk: {
+      installed: crossdesk.installed,
+      id: crossdesk.id || '',
+      hasPassword: crossdesk.hasPassword,
+      directPort: crossdesk.directPort || 52888,
+      webUrl: crossdesk.webUrl || 'https://web.crossdesk.cn/'
     },
     tailscale: {
       installed: tailscale.installed,

@@ -1600,7 +1600,8 @@ export class CloudHubManager {
         peersCount: Object.keys(cfg.trustedPeers || {}).length,
         macs: nodeProfile?.macs || [],
         tailscaleIp: nodeProfile?.tailscale?.selfIp || '',
-        rustdeskId: cfg.rustdesk?.id || ''
+        rustdeskId: cfg.rustdesk?.id || '',
+        crossdeskId: cfg.crossdesk?.id || ''
       },
       files: filesMap
     };

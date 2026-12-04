@@ -24,6 +24,12 @@ export const APP_WATCH_PRESETS = [
     checkUrl: ''
   },
   {
+    name: 'CrossDesk Remote',
+    processName: process.platform === 'win32' ? 'CrossDesk' : 'crossdesk',
+    startCommand: process.platform === 'win32' ? '"C:\\Program Files\\CrossDesk\\CrossDesk.exe"' : 'crossdesk',
+    checkUrl: ''
+  },
+  {
     name: 'Cloudflared Tunnel',
     processName: 'cloudflared',
     startCommand: '',

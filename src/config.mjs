@@ -155,6 +155,33 @@ export function loadConfig() {
         parsed.rustdesk = { id: '', password: '' };
         changed = true;
       }
+      if (!parsed.crossdesk || typeof parsed.crossdesk !== 'object') {
+        parsed.crossdesk = {
+          id: '',
+          password: '',
+          directPort: 52888,
+          serverHost: '',
+          serverPort: 9099,
+          webUrl: 'https://web.crossdesk.cn/'
+        };
+        changed = true;
+      } else {
+        if (typeof parsed.crossdesk.id !== 'string') { parsed.crossdesk.id = ''; changed = true; }
+        if (typeof parsed.crossdesk.password !== 'string') { parsed.crossdesk.password = ''; changed = true; }
+        if (!Number.isFinite(Number(parsed.crossdesk.directPort)) || Number(parsed.crossdesk.directPort) < 1) {
+          parsed.crossdesk.directPort = 52888;
+          changed = true;
+        }
+        if (typeof parsed.crossdesk.serverHost !== 'string') { parsed.crossdesk.serverHost = ''; changed = true; }
+        if (!Number.isFinite(Number(parsed.crossdesk.serverPort)) || Number(parsed.crossdesk.serverPort) < 1) {
+          parsed.crossdesk.serverPort = 9099;
+          changed = true;
+        }
+        if (typeof parsed.crossdesk.webUrl !== 'string' || !parsed.crossdesk.webUrl.trim()) {
+          parsed.crossdesk.webUrl = 'https://web.crossdesk.cn/';
+          changed = true;
+        }
+      }
       if (typeof parsed.publicUrl !== 'string') { parsed.publicUrl = ''; changed = true; }
       if (typeof parsed.tunnelMode !== 'string') { parsed.tunnelMode = 'manual'; changed = true; } // manual | named | config | quick
       if (typeof parsed.cfTunnelToken !== 'string') { parsed.cfTunnelToken = ''; changed = true; }
@@ -256,6 +283,7 @@ export function loadConfig() {
     clipboardSync: false,
     rdpCredentials: { username: os.userInfo().username || '', password: '', port: os.platform() === 'darwin' ? 5900 : 3389 },
     rustdesk: { id: '', password: '' },
+    crossdesk: { id: '', password: '', directPort: 52888, serverHost: '', serverPort: 9099, webUrl: 'https://web.crossdesk.cn/' },
     publicUrl: process.env.TUNLINK_PUBLIC_URL ? normalizeEndpointUrl(process.env.TUNLINK_PUBLIC_URL) : '',
     tunnelMode: 'manual',
     cfTunnelToken: '',

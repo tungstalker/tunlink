@@ -290,6 +290,14 @@ export class MeshDiscovery {
             peer.rustdeskId = prof.rustdesk.id;
             configDirty = true;
           }
+          if (prof.crossdesk?.id && peer.crossdeskId !== prof.crossdesk.id) {
+            peer.crossdeskId = prof.crossdesk.id;
+            configDirty = true;
+          }
+          if (prof.crossdesk?.directPort && peer.crossdeskDirectPort !== prof.crossdesk.directPort) {
+            peer.crossdeskDirectPort = prof.crossdesk.directPort;
+            configDirty = true;
+          }
 
           // Adopt canonical cluster /1 /2 /3 slot ordering ONLY per member Swarm from its Hub
           if (prof.nodeSlots && typeof prof.nodeSlots === 'object') {
@@ -332,6 +340,8 @@ export class MeshDiscovery {
             broadcastIp: peer.broadcastIp || prof.broadcastIp || '',
             tailscaleIp: peer.tailscaleIp || prof.tailscale?.selfIp || '',
             rustdeskId: peer.rustdeskId || prof.rustdesk?.id || '',
+            crossdeskId: peer.crossdeskId || prof.crossdesk?.id || '',
+            crossdeskDirectPort: peer.crossdeskDirectPort || prof.crossdesk?.directPort || 52888,
             lanUrl: peer.lanUrl || profLanUrl,
             remoteUrl: peer.remoteUrl || profRemoteUrl,
             activeUrl: cand.url,

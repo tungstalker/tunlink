@@ -54,7 +54,8 @@ const SECRET_CONTENT_PATTERNS = [
   { name: 'TunLink cfTunnelToken', re: /"cfTunnelToken"\s*:\s*"[^"]{16,}"/ },
   { name: 'TunLink webAuth Hash', re: /"(tokenHash|hash)"\s*:\s*"[a-fA-F0-9]{64,}"/ },
   { name: 'TunLink pairPassword', re: /"pairPassword"\s*:\s*"[A-Z0-9]{4}-[A-Z0-9]{4}"/ },
-  { name: 'RDP/RustDesk Saved Password', re: /"(rdpCredentials|savedRdp)"[^}\n]*"password"\s*:\s*"[^"]{2,}"/ }
+  { name: 'RDP/RustDesk/CrossDesk Saved Password', re: /"(rdpCredentials|savedRdp|rustdesk|crossdesk)"[^}\n]*"password"\s*:\s*"[^"]{2,}"/ },
+  { name: 'Peer Saved Remote Password', re: /"(savedRustDeskPassword|savedCrossDeskPassword)"\s*:\s*"[^"]{2,}"/ }
 ];
 
 export function checkPathAllowed(relPath) {

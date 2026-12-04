@@ -9,6 +9,8 @@ const execFileAsync = promisify(execFile);
 
 let cachedRustDeskBin = { at: 0, bin: undefined };
 let cachedRustDeskStatus = { at: 0, data: null };
+let cachedCrossDeskBin = { at: 0, bin: undefined };
+let cachedCrossDeskStatus = { at: 0, data: null };
 let cachedTailscaleBin = { at: 0, bin: undefined };
 let cachedTailscaleStatus = { at: 0, data: null };
 
@@ -465,6 +467,519 @@ export async function installRustDeskOnThisMachine() {
     return { ok: false, error: 'Trên macOS hãy chạy trong Terminal: brew install --cask rustdesk (hoặc tải tại https://github.com/rustdesk/rustdesk/releases/latest)' };
   }
   return { ok: false, error: 'Trên Ubuntu hãy tải bản .deb mới nhất tại https://github.com/rustdesk/rustdesk/releases/latest rồi chạy: sudo apt install -y ./rustdesk-*.deb' };
+}
+
+// =========================================================
+// 1B. CrossDesk Integration (github.com/kunkundi/crossdesk)
+// =========================================================
+const CROSSDESK_DEFAULT_WEB_URL = 'https://web.crossdesk.cn/';
+
+export function normalizeCrossDeskWebUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return CROSSDESK_DEFAULT_WEB_URL;
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+  } catch {}
+  return CROSSDESK_DEFAULT_WEB_URL;
+}
+
+export function parseCrossDeskConfigIni(raw) {
+  const result = {
+    ipDirectEnabled: true,
+    ipDirectOnly: false,
+    selfHosted: false,
+    serverHost: '',
+    serverPort: 9099,
+    directPort: 52888
+  };
+  const text = String(raw || '');
+  if (!text) return result;
+  const parseBool = (val, fallback) => {
+    const v = String(val || '').trim().toLowerCase();
+    if (v === 'true' || v === '1' || v === 'yes' || v === 'on') return true;
+    if (v === 'false' || v === '0' || v === 'no' || v === 'off') return false;
+    return fallback;
+  };
+  for (const line of text.split(/\r?\n/)) {
+    const clean = line.trim();
+    if (!clean || clean.startsWith('#') || clean.startsWith(';') || clean.startsWith('[')) continue;
+    const eqIdx = clean.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = clean.slice(0, eqIdx).trim().toLowerCase();
+    const val = clean.slice(eqIdx + 1).trim().replace(/^['"]|['"]$/g, '');
+    if (key === 'enable_ip_direct') result.ipDirectEnabled = parseBool(val, true);
+    else if (key === 'ip_direct_only') result.ipDirectOnly = parseBool(val, false);
+    else if (key === 'enable_self_hosted') result.selfHosted = parseBool(val, false);
+    else if (key === 'signal_server_host') result.serverHost = val;
+    else if (key === 'signal_server_port') {
+      const p = Number(val);
+      if (Number.isInteger(p) && p >= 1 && p <= 65535) result.serverPort = p;
+    } else if (key === 'direct_port' || key === 'lan_port') {
+      const p = Number(val);
+      if (Number.isInteger(p) && p >= 1 && p <= 65535) result.directPort = p;
+    }
+  }
+  return result;
+}
+
+export function parseCrossDeskBinaryCache(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 28) return { id: '' };
+  try {
+    const magic = buf.readUInt32LE(0);
+    const version = buf.readUInt32LE(4);
+    if (magic !== 0x33444358 || version !== 3) return { id: '' };
+    const slice = buf.subarray(8, 25);
+    const nulIdx = slice.indexOf(0);
+    const raw = slice.subarray(0, nulIdx >= 0 ? nulIdx : slice.length).toString('utf8').trim();
+    if (!raw) return { id: '' };
+    const idPart = raw.split('@')[0].trim();
+    if (/^\d{6,12}$/.test(idPart)) {
+      return { id: idPart };
+    }
+  } catch {}
+  return { id: '' };
+}
+
+export function selectCrossDeskReleaseAsset(assets, targetPlatform = process.platform, targetArch = process.arch) {
+  const list = Array.isArray(assets) ? assets : [];
+  if (targetPlatform === 'win32') {
+    return (
+      list.find((a) => /^crossdesk-win-x64-.*\.exe$/i.test(a.name)) ||
+      list.find((a) => /\.exe$/i.test(a.name) && !/portable/i.test(a.name) && !/\.zip$/i.test(a.name)) ||
+      null
+    );
+  }
+  if (targetPlatform === 'darwin') {
+    const macArch = targetArch === 'arm64' ? 'arm64' : 'x64';
+    return (
+      list.find((a) => new RegExp(`^crossdesk-macos-${macArch}-.*\\.pkg$`, 'i').test(a.name)) ||
+      list.find((a) => /\.pkg$/i.test(a.name)) ||
+      null
+    );
+  }
+  if (targetPlatform === 'android') {
+    return (
+      list.find((a) => /^crossdesk-android-.*\.apk$/i.test(a.name)) ||
+      list.find((a) => /\.apk$/i.test(a.name)) ||
+      null
+    );
+  }
+  const debArch = targetArch === 'arm64' ? 'arm64' : 'amd64';
+  return (
+    list.find((a) => new RegExp(`^crossdesk-linux-${debArch}-.*\\.deb$`, 'i').test(a.name)) ||
+    list.find((a) => /^crossdesk-linux-.*\.deb$/i.test(a.name) && !/virtual-desktop-xfce/i.test(a.name)) ||
+    null
+  );
+}
+
+function getCrossDeskDataDirs(binPath = '') {
+  const dirs = [];
+  if (process.platform === 'win32') {
+    if (process.env.LOCALAPPDATA) {
+      dirs.push(path.join(process.env.LOCALAPPDATA, 'CrossDesk', 'cache'));
+      dirs.push(path.join(process.env.LOCALAPPDATA, 'CrossDesk'));
+    }
+    if (process.env.APPDATA) dirs.push(path.join(process.env.APPDATA, 'CrossDesk'));
+    dirs.push('C:\\ProgramData\\CrossDeskUnattended');
+  } else if (process.platform === 'darwin') {
+    const xdgCache = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
+    const xdgCfg = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+    dirs.push(path.join(xdgCache, 'CrossDesk'), path.join(xdgCfg, 'CrossDesk'));
+  } else {
+    const xdgCache = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
+    const xdgCfg = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+    dirs.push(
+      path.join(xdgCache, 'CrossDesk'),
+      path.join(xdgCfg, 'CrossDesk'),
+      '/root/.cache/CrossDesk',
+      '/root/.config/CrossDesk'
+    );
+  }
+  if (binPath && binPath !== 'crossdesk') {
+    try {
+      dirs.push(path.join(path.dirname(binPath), 'data'));
+    } catch {}
+  }
+  return Array.from(new Set(dirs));
+}
+
+export async function findCrossDeskBinary(force = false) {
+  const now = Date.now();
+  if (!force && cachedCrossDeskBin.bin !== undefined) {
+    if (cachedCrossDeskBin.bin && (cachedCrossDeskBin.bin === 'crossdesk' || fs.existsSync(cachedCrossDeskBin.bin))) {
+      return cachedCrossDeskBin.bin;
+    }
+    if (!cachedCrossDeskBin.bin && now - cachedCrossDeskBin.at < 10000) {
+      return null;
+    }
+  }
+
+  const candidates = [];
+  if (process.platform === 'win32') {
+    const localApp = process.env.LOCALAPPDATA || '';
+    const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    const progFiles86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+    candidates.push(
+      path.join(progFiles, 'CrossDesk', 'CrossDesk.exe'),
+      path.join(progFiles, 'CrossDesk', 'crossdesk.exe'),
+      path.join(progFiles86, 'CrossDesk', 'CrossDesk.exe'),
+      path.join(localApp, 'CrossDesk', 'CrossDesk.exe'),
+      path.join(localApp, 'Programs', 'CrossDesk', 'CrossDesk.exe')
+    );
+  } else if (process.platform === 'darwin') {
+    candidates.push(
+      '/Applications/CrossDesk.app/Contents/MacOS/CrossDesk',
+      '/Applications/CrossDesk.app/Contents/MacOS/crossdesk',
+      '/usr/local/bin/crossdesk'
+    );
+  } else {
+    candidates.push('/usr/bin/crossdesk', '/usr/local/bin/crossdesk');
+  }
+
+  for (const bin of candidates) {
+    try {
+      if (fs.existsSync(bin) && fs.statSync(bin).isFile()) {
+        cachedCrossDeskBin = { at: now, bin };
+        return bin;
+      }
+    } catch {}
+  }
+
+  if (process.platform !== 'win32') {
+    try {
+      const { stdout } = await execFileAsync('which', ['crossdesk'], { timeout: 2500 });
+      const resolved = String(stdout || '').trim().split(/\r?\n/)[0]?.trim();
+      if (resolved && fs.existsSync(resolved)) {
+        cachedCrossDeskBin = { at: now, bin: resolved };
+        return resolved;
+      }
+    } catch {}
+  } else {
+    try {
+      const psCmd = [
+        '$p = Get-Process CrossDesk -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1 -ExpandProperty Path;',
+        'if (-not $p) {',
+        '  $hkcu = (Get-ItemProperty "HKCU:\\Software\\CrossDesk" -ErrorAction SilentlyContinue).InstallDir;',
+        '  if ($hkcu) {',
+        '    if (Test-Path (Join-Path $hkcu "CrossDesk.exe")) { $p = Join-Path $hkcu "CrossDesk.exe" }',
+        '    elseif (Test-Path (Join-Path $hkcu "crossdesk.exe")) { $p = Join-Path $hkcu "crossdesk.exe" }',
+        '  }',
+        '}',
+        'if (-not $p) {',
+        '  $regs = @("HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*","HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*","HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*");',
+        '  $app = Get-ItemProperty $regs -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "*CrossDesk*" } | Select-Object -First 1;',
+        '  if ($app) {',
+        '    if ($app.InstallLocation -and (Test-Path (Join-Path $app.InstallLocation "CrossDesk.exe"))) { $p = Join-Path $app.InstallLocation "CrossDesk.exe" }',
+        '    elseif ($app.InstallLocation -and (Test-Path (Join-Path $app.InstallLocation "crossdesk.exe"))) { $p = Join-Path $app.InstallLocation "crossdesk.exe" }',
+        '    elseif ($app.DisplayIcon -and (Test-Path ($app.DisplayIcon -replace ",.*$","" -replace \'"\',""))) { $p = ($app.DisplayIcon -replace ",.*$","" -replace \'"\',"") }',
+        '  }',
+        '}',
+        'if ($p) { Write-Output $p }'
+      ].join(' ');
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-Command', psCmd],
+        { timeout: 4500, windowsHide: true }
+      );
+      const procPath = (stdout || '').trim();
+      if (procPath && fs.existsSync(procPath)) {
+        cachedCrossDeskBin = { at: now, bin: procPath };
+        return procPath;
+      }
+    } catch {}
+  }
+
+  cachedCrossDeskBin = { at: now, bin: null };
+  return null;
+}
+
+export function inspectCrossDeskLocalData(binPath = '') {
+  const dirs = getCrossDeskDataDirs(binPath);
+  let id = '';
+  let configPath = '';
+  let iniParsed = parseCrossDeskConfigIni('');
+  let hasIni = false;
+
+  for (const dir of dirs) {
+    try {
+      const iniPath = path.join(dir, 'config.ini');
+      if (!hasIni && fs.existsSync(iniPath) && fs.statSync(iniPath).isFile()) {
+        configPath = iniPath;
+        iniParsed = parseCrossDeskConfigIni(fs.readFileSync(iniPath, 'utf8'));
+        hasIni = true;
+      }
+      if (!id) {
+        const sharedJson = path.join(dir, 'shared-identity.json');
+        if (fs.existsSync(sharedJson) && fs.statSync(sharedJson).isFile()) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(sharedJson, 'utf8'));
+            const cand = String(parsed?.user_id || parsed?.device_id || parsed?.client_id || '').trim().split('@')[0];
+            if (/^\d{6,12}$/.test(cand)) id = cand;
+          } catch {}
+        }
+      }
+      if (!id && fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+        for (const entry of fs.readdirSync(dir)) {
+          if (!/\.(dat|bin|cache)$/i.test(entry) && entry !== 'cache') continue;
+          const fp = path.join(dir, entry);
+          try {
+            const st = fs.statSync(fp);
+            if (!st.isFile() || st.size < 28 || st.size > 4096) continue;
+            const parsedCache = parseCrossDeskBinaryCache(fs.readFileSync(fp));
+            if (parsedCache.id) {
+              id = parsedCache.id;
+              break;
+            }
+          } catch {}
+        }
+      }
+    } catch {}
+  }
+
+  return {
+    id,
+    configPath,
+    ...iniParsed
+  };
+}
+
+export async function detectCrossDesk(config, force = false) {
+  const now = Date.now();
+  const ttlMs = cachedCrossDeskStatus.data?.installed && cachedCrossDeskStatus.data?.id ? 20000 : 5000;
+  if (!force && cachedCrossDeskStatus.data && now - cachedCrossDeskStatus.at < ttlMs) {
+    return {
+      ...cachedCrossDeskStatus.data,
+      id: String(config?.crossdesk?.id || cachedCrossDeskStatus.data.id || '').trim(),
+      hasPassword: Boolean(config?.crossdesk?.password),
+      directPort: Number(config?.crossdesk?.directPort || cachedCrossDeskStatus.data.directPort || 52888),
+      serverHost: config?.crossdesk?.serverHost || cachedCrossDeskStatus.data.serverHost || '',
+      serverPort: Number(config?.crossdesk?.serverPort || cachedCrossDeskStatus.data.serverPort || 9099),
+      webUrl: normalizeCrossDeskWebUrl(config?.crossdesk?.webUrl)
+    };
+  }
+
+  const bin = await findCrossDeskBinary(force);
+  const localInfo = inspectCrossDeskLocalData(bin || '');
+  const detectedId = String(config?.crossdesk?.id || localInfo.id || '').trim();
+  const directPort = Number(config?.crossdesk?.directPort || localInfo.directPort || 52888);
+  const serverHost = String(config?.crossdesk?.serverHost || localInfo.serverHost || '').trim();
+  const serverPort = Number(config?.crossdesk?.serverPort || localInfo.serverPort || 9099);
+  const webUrl = normalizeCrossDeskWebUrl(config?.crossdesk?.webUrl);
+
+  const data = {
+    installed: Boolean(bin),
+    binPath: bin || null,
+    id: detectedId,
+    hasPassword: Boolean(config?.crossdesk?.password),
+    directPort: Number.isInteger(directPort) && directPort >= 1 && directPort <= 65535 ? directPort : 52888,
+    serverHost,
+    serverPort: Number.isInteger(serverPort) && serverPort >= 1 && serverPort <= 65535 ? serverPort : 9099,
+    selfHosted: Boolean(serverHost || localInfo.selfHosted),
+    ipDirectEnabled: localInfo.ipDirectEnabled !== false,
+    webUrl,
+    passwordHint: config?.crossdesk?.password
+      ? 'Đã lưu mật khẩu CrossDesk trong TunLink (dùng cho kết nối nhanh / Web Client).'
+      : 'Mở CrossDesk trên máy này để lấy ID 9 số và mật khẩu 6 ký tự, sau đó nhập vào đây rồi Lưu (hỗ trợ cả Web Client web.crossdesk.cn & Direct IP :52888).',
+    installCmd:
+      process.platform === 'win32'
+        ? 'Tự tải bộ cài .exe chính chủ từ github.com/kunkundi/crossdesk/releases'
+        : process.platform === 'darwin'
+        ? 'Tải gói .pkg từ https://github.com/kunkundi/crossdesk/releases/latest'
+        : 'Tải .deb từ https://github.com/kunkundi/crossdesk/releases/latest rồi chạy: sudo apt install -y ./crossdesk-*.deb',
+    downloadUrl: 'https://github.com/kunkundi/crossdesk/releases/latest',
+    repoUrl: 'https://github.com/kunkundi/crossdesk'
+  };
+  cachedCrossDeskStatus = { at: now, data };
+  return data;
+}
+
+export async function fetchLatestCrossDeskAsset(targetPlatform = process.platform) {
+  try {
+    const res = await fetch('https://api.github.com/repos/kunkundi/crossdesk/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'TunLink-Installer' },
+      signal: AbortSignal.timeout(12000)
+    });
+    if (res.ok) {
+      const rel = await res.json();
+      const asset = selectCrossDeskReleaseAsset(rel.assets, targetPlatform, process.arch);
+      if (asset?.browser_download_url) {
+        return { tag: rel.tag_name || 'latest', name: asset.name, url: asset.browser_download_url };
+      }
+    }
+  } catch {}
+
+  // Fallback: Resolve tag via HTML redirect (KEEP v prefix, e.g. v1.7.8-1-20261201!)
+  const redirRes = await fetch('https://github.com/kunkundi/crossdesk/releases/latest', {
+    redirect: 'follow',
+    headers: { 'User-Agent': 'TunLink-Installer' },
+    signal: AbortSignal.timeout(12000)
+  });
+  const tagMatch = String(redirRes.url || '').match(/\/releases\/tag\/([^/?#]+)/i);
+  const tag = tagMatch?.[1]?.trim();
+  if (!tag) {
+    throw new Error(`Không lấy được phiên bản CrossDesk mới nhất từ GitHub (HTTP ${redirRes.status}).`);
+  }
+
+  let fileName = '';
+  if (targetPlatform === 'win32') {
+    fileName = `crossdesk-win-x64-${tag}.exe`;
+  } else if (targetPlatform === 'darwin') {
+    const macArch = process.arch === 'arm64' ? 'arm64' : 'x64';
+    fileName = `crossdesk-macos-${macArch}-${tag}.pkg`;
+  } else if (targetPlatform === 'android') {
+    fileName = `crossdesk-android-arm64-${tag}.apk`;
+  } else {
+    const debArch = process.arch === 'arm64' ? 'arm64' : 'amd64';
+    fileName = `crossdesk-linux-${debArch}-${tag}.deb`;
+  }
+
+  return {
+    tag,
+    name: fileName,
+    url: `https://github.com/kunkundi/crossdesk/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(fileName)}`
+  };
+}
+
+export async function installCrossDeskOnThisMachine() {
+  const existingBin = await findCrossDeskBinary(true);
+  if (existingBin) {
+    cachedCrossDeskStatus = { at: 0, data: null };
+    return {
+      ok: true,
+      alreadyInstalled: true,
+      binPath: existingBin,
+      message: `CrossDesk đã được cài sẵn tại ${existingBin}! TunLink đã quét lại tự động.`
+    };
+  }
+
+  if (process.platform === 'win32') {
+    const errors = [];
+    let installerPath = '';
+    try {
+      const asset = await fetchLatestCrossDeskAsset('win32');
+      const dlDir = path.join(os.tmpdir(), 'tunlink-installers');
+      fs.mkdirSync(dlDir, { recursive: true });
+      installerPath = path.join(dlDir, asset.name.replace(/[^a-zA-Z0-9._-]/g, ''));
+
+      const dlRes = await fetch(asset.url, {
+        redirect: 'follow',
+        headers: { 'User-Agent': 'TunLink-Installer' },
+        signal: AbortSignal.timeout(120000)
+      });
+      if (!dlRes.ok) throw new Error(`Tải CrossDesk thất bại (HTTP ${dlRes.status}).`);
+      const buf = Buffer.from(await dlRes.arrayBuffer());
+      if (buf.length < 5 * 1024 * 1024) {
+        throw new Error(`File tải về không hợp lệ (${(buf.length / 1024).toFixed(0)} KB).`);
+      }
+      fs.writeFileSync(installerPath, buf);
+
+      // NSIS silent install switch /S
+      const escaped = installerPath.replace(/'/g, "''");
+      const psScript = [
+        '$ErrorActionPreference = "Stop";',
+        '$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator);',
+        `if ($isAdmin) { $p = Start-Process -FilePath '${escaped}' -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden }`,
+        `else { $p = Start-Process -FilePath '${escaped}' -ArgumentList '/S' -Verb RunAs -Wait -PassThru -WindowStyle Hidden };`,
+        'if ($p -and $p.ExitCode -ne 0) { throw ("Bộ cài CrossDesk trả về mã lỗi " + $p.ExitCode) }'
+      ].join(' ');
+
+      try {
+        await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript], {
+          timeout: 180000,
+          windowsHide: true
+        });
+      } catch (psErr) {
+        const msg = String(psErr.stderr || psErr.message || '');
+        if (/canceled by the user|The operation was canceled/i.test(msg)) {
+          errors.push('Người dùng đã hủy hộp thoại cấp quyền Administrator (UAC)');
+        } else {
+          errors.push(msg.trim().slice(0, 260) || 'Lỗi chạy bộ cài NSIS /S');
+        }
+      }
+
+      let installedBin = null;
+      for (let i = 0; i < 30; i++) {
+        installedBin = await findCrossDeskBinary(true);
+        if (installedBin) break;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+
+      if (installedBin) {
+        cachedCrossDeskBin = { at: 0, bin: undefined };
+        cachedCrossDeskStatus = { at: 0, data: null };
+        return {
+          ok: true,
+          version: asset.tag,
+          binPath: installedBin,
+          message: `Đã tải và cài xong CrossDesk ${asset.tag} tại ${installedBin}! Mở app để lấy ID 9 số và nhập vào TunLink.`
+        };
+      }
+
+      throw new Error(errors.filter(Boolean).join(' | ') || 'Không tìm thấy CrossDesk.exe sau khi chạy bộ cài.');
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Cài CrossDesk trên Windows thất bại: ${err.message}. Thử chạy TunLink với quyền Administrator hoặc tải thủ công tại https://github.com/kunkundi/crossdesk/releases/latest`
+      };
+    } finally {
+      if (installerPath) {
+        try { if (fs.existsSync(installerPath)) fs.unlinkSync(installerPath); } catch {}
+      }
+    }
+  }
+
+  if (process.platform === 'darwin') {
+    return { ok: false, error: 'Trên macOS hãy tải gói .pkg từ https://github.com/kunkundi/crossdesk/releases/latest (hoặc dùng nút Cài phần mềm).' };
+  }
+  return { ok: false, error: 'Trên Ubuntu hãy dùng trung tâm "📦 Cài phần mềm" hoặc tải gói .deb tại https://github.com/kunkundi/crossdesk/releases/latest rồi chạy: sudo apt install -y ./crossdesk-*.deb' };
+}
+
+export async function launchCrossDeskApp({
+  targetId = '',
+  directHost = '',
+  directPort = 52888,
+  password = '',
+  mode = 'desktop',
+  webUrl = CROSSDESK_DEFAULT_WEB_URL
+} = {}) {
+  const cleanWebUrl = normalizeCrossDeskWebUrl(webUrl);
+  const cleanPort = Number(directPort) || 52888;
+  const cleanHost = String(directHost || '').trim();
+  const directAddress = cleanHost ? `${cleanHost}:${cleanPort}` : '';
+  const cleanTargetId = String(targetId || '').trim();
+
+  if (mode === 'web') {
+    return {
+      ok: true,
+      mode: 'web',
+      launched: false,
+      webUrl: cleanWebUrl,
+      targetId: cleanTargetId,
+      directAddress,
+      usedPassword: Boolean(password)
+    };
+  }
+
+  const bin = await findCrossDeskBinary(true);
+  if (!bin) {
+    throw new Error('Máy này chưa cài CrossDesk. Bấm "⬇️ Tự tải & Cài" hoặc dùng nút "🌐 Mở CrossDesk Web" ngay trên trình duyệt!');
+  }
+
+  const env = process.platform === 'linux' ? linuxGuiEnv() : process.env;
+  spawn(bin, [], { detached: true, stdio: 'ignore', env }).unref();
+  return {
+    ok: true,
+    mode: 'desktop',
+    launched: true,
+    binPath: bin,
+    targetId: cleanTargetId,
+    directAddress,
+    webUrl: cleanWebUrl,
+    usedPassword: Boolean(password)
+  };
 }
 
 // =========================================================
