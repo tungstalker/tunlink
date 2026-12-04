@@ -390,6 +390,9 @@ async function fetchMesh() {
     if (typeof window.onAllianceMeshUpdated === 'function') {
       try { window.onAllianceMeshUpdated(meshData.nodes || [], meshData); } catch {}
     }
+    if (window.TunLinkCustomizations && typeof window.TunLinkCustomizations.onMeshUpdated === 'function') {
+      try { window.TunLinkCustomizations.onMeshUpdated(meshData); } catch {}
+    }
   } catch {
     // ignore transient poll error
   }
@@ -2237,6 +2240,11 @@ function switchWorkspaceTab(tabId) {
   document.querySelectorAll('.tab-btn[data-tab]').forEach((b) => {
     b.classList.toggle('active', b.dataset.tab === tabId);
   });
+  if (tabId !== 'tab-custom-plugin-view') {
+    document.querySelectorAll('#custom-sidebar-tabs-wrap .custom-tab-btn').forEach((b) => {
+      b.classList.remove('active');
+    });
+  }
   document.querySelectorAll('#col-main > .tab-pane, #col-main > .tab-panel').forEach((p) => {
     const active = p.id === tabId;
     p.classList.toggle('active', active);
@@ -2279,6 +2287,9 @@ function switchWorkspaceTab(tabId) {
   }
   if (tabId === 'tab-security' && typeof window.loadAllianceDefaultSettings === 'function') {
     window.loadAllianceDefaultSettings();
+  }
+  if (tabId === 'tab-customize' && window.TunLinkCustomizations && typeof window.TunLinkCustomizations.onTabShown === 'function') {
+    window.TunLinkCustomizations.onTabShown();
   }
 }
 window.switchWorkspaceTab = switchWorkspaceTab;
@@ -4059,6 +4070,9 @@ function showWebShell(sess) {
     domPill.textContent = hostLabel;
   }
   fetchMesh();
+  if (window.TunLinkCustomizations && typeof window.TunLinkCustomizations.load === 'function') {
+    window.TunLinkCustomizations.load(false);
+  }
   refreshLocalBrowserIdentityAndPin().catch(() => {});
   clearInterval(meshPollTimer);
   meshPollTimer = setInterval(fetchMesh, 3000);
