@@ -9,8 +9,14 @@ import {
   getEssentialSoftwareCatalog,
   buildGdmAutologinConfig,
   detectMachineSoftwareStatus,
-  getAutoLoginStatus
+  getAutoLoginStatus,
+  getSwarmReadinessReport
 } from '../src/machine-setup.mjs';
+import {
+  MACHINE_SETTING_ACTIONS,
+  getMachineSettingsStatus,
+  executeMachineSettingAction
+} from '../src/control.mjs';
 import { isAllowedGatewayApiPath, isAllowedPortalSlotApiPath } from '../src/slots.mjs';
 import { isVirtualLanInterface } from '../src/system.mjs';
 
@@ -114,4 +120,64 @@ test('isVirtualLanInterface filters out Windows Hotspot 192.168.137.x & Wi-Fi Di
   assert.equal(isVirtualLanInterface('Tailscale', '100.111.176.66'), true);
   assert.equal(isVirtualLanInterface('Wi-Fi', '192.168.34.161'), false);
   assert.equal(isVirtualLanInterface('Ethernet', '192.168.1.50'), false);
+});
+
+test('getSwarmReadinessReport uses valid catalog install IDs and never stale python3/pillow/x11_remote', async () => {
+  const report = await getSwarmReadinessReport();
+  assert.equal(report.ok, true);
+  assert.ok(Array.isArray(report.items));
+  const validIds = new Set(getEssentialSoftwareCatalog(process.platform).map((i) => i.id));
+  for (const item of report.items) {
+    if (item.recommendedInstallId) {
+      assert.ok(validIds.has(item.recommendedInstallId), `Invalid recommendedInstallId: ${item.recommendedInstallId}`);
+    }
+  }
+});
+
+test('machine display/power/lid settings status, slot whitelists, and action validation work', async () => {
+  assert.equal(isAllowedGatewayApiPath('/api/machine/settings'), true);
+  assert.equal(isAllowedPortalSlotApiPath('/api/mesh/machine/settings'), true);
+
+  for (const act of [
+    'screen_off',
+    'screen_on',
+    'brightness_up',
+    'brightness_down',
+    'brightness_max',
+    'brightness_set',
+    'disable_auto_sleep',
+    'enable_auto_sleep',
+    'disable_auto_screen_off',
+    'enable_auto_screen_off',
+    'disable_auto_shutdown',
+    'enable_auto_shutdown',
+    'lid_ignore',
+    'lid_sleep',
+    'power_plan_performance',
+    'power_plan_balanced',
+    'always_on_mode'
+  ]) {
+    assert.ok(MACHINE_SETTING_ACTIONS.has(act), `Missing action ${act}`);
+  }
+
+  const status = await getMachineSettingsStatus();
+  assert.equal(status.ok, true);
+  assert.ok(status.autoSleep && typeof status.autoSleep.disabled === 'boolean');
+  assert.ok(status.autoShutdown && typeof status.autoShutdown.disabled === 'boolean');
+  assert.ok(status.lidAction && typeof status.lidAction.ignoreOnLidClose === 'boolean');
+
+  await assert.rejects(() => executeMachineSettingAction('invalid_unknown_setting'), /không hỗ trợ/i);
+});
+
+test('app.js defines installSingleMachineSoftware and sendMachineSetting handlers', () => {
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+  assert.match(appJs, /window\.installSingleMachineSoftware\s*=/);
+  assert.match(appJs, /window\.sendMachineSetting\s*=/);
+  const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
+  assert.match(indexHtml, /id="machine-settings-box"/);
+  assert.match(indexHtml, /sendMachineSetting\('screen_off'\)/);
+  assert.match(indexHtml, /sendMachineSetting\('brightness_up'\)/);
+  assert.match(indexHtml, /sendMachineSetting\('disable_auto_sleep'\)/);
+  assert.match(indexHtml, /sendMachineSetting\('disable_auto_shutdown'\)/);
+  assert.match(indexHtml, /sendMachineSetting\('lid_ignore'\)/);
 });
