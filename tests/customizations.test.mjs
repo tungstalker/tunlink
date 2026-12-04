@@ -79,6 +79,7 @@ test('customization-guard: blocks Swarm Alliance, TLT, Blockchain, Auth, Vault, 
   // 3. Sandbox escape / Network / Dynamic eval / Dangerous HTML blocks
   const escapeCases = [
     { name: 'Parent Access', js: 'window.parent.document.body.innerHTML = "";' },
+    { name: 'Bare Top Access', js: 'top.location = "https://evil.example";' },
     { name: 'Top Access', js: 'self.top.location = "https://evil.example";' },
     { name: 'Direct Fetch', js: 'fetch("/api/mesh");' },
     { name: 'Direct XHR', js: 'new XMLHttpRequest();' },
@@ -94,9 +95,9 @@ test('customization-guard: blocks Swarm Alliance, TLT, Blockchain, Auth, Vault, 
   // 4. Protected tabs & dangerous CSS blocks
   assert.equal(PROTECTED_SIDEBAR_TABS.has('tab-security'), true);
   assert.equal(PROTECTED_SIDEBAR_TABS.has('tab-alliance'), true);
-  assert.equal(validateBranding({ hiddenTabs: ['tab-alliance'] }).ok, false);
-  assert.equal(validateBranding({ hiddenTabs: ['tab-security'] }).ok, false);
-  assert.equal(validateBranding({ hiddenTabs: ['tab-terminal'] }).ok, true);
+  assert.equal(validateBranding({ hideSidebarTabs: ['tab-alliance'] }).ok, false);
+  assert.equal(validateBranding({ hideSidebarTabs: ['tab-security'] }).ok, false);
+  assert.equal(validateBranding({ hideSidebarTabs: ['tab-terminal'] }).ok, true);
 
   assert.equal(validateCustomCss('@import url("https://evil.test/x.css");').ok, false);
   assert.equal(validateCustomCss('#tab-alliance { display: none !important; }').ok, false);
@@ -154,7 +155,7 @@ test('CustomizationManager: persists strictly in dataDir, blocks AI tamper/unsaf
     let aiMode = 'safe';
     const mgr = new CustomizationManager({
       dataDir: dir,
-      callAi: async () => {
+      callAiFn: async () => {
         if (aiMode === 'unsafe-output') {
           return JSON.stringify({
             name: 'Sneaky Plugin',
@@ -181,41 +182,41 @@ test('CustomizationManager: persists strictly in dataDir, blocks AI tamper/unsaf
 
     // Install built-in template
     const afterTpl = mgr.installTemplate('tpl-pomodoro');
-    assert.equal(afterTpl.plugins.length, 1);
-    assert.equal(afterTpl.plugins[0].templateId, 'tpl-pomodoro');
+    assert.equal(afterTpl.state.plugins.length, 1);
+    assert.equal(afterTpl.state.plugins[0].templateId, 'tpl-pomodoro');
     assert.equal(fs.existsSync(path.join(dir, 'customizations.state.json')), true);
 
     // Reload manager from disk
     const mgrReloaded = new CustomizationManager({ dataDir: dir });
-    assert.equal(mgrReloaded.getPublicState().plugins.length, 1);
+    assert.equal(mgrReloaded.getPublicState().state.plugins.length, 1);
 
     // AI build rejects cheat prompt before calling AI
     await assert.rejects(
       () => mgr.buildPluginWithAi({ prompt: 'Tạo công cụ gian lận TLT blockchain' }),
-      (err) => err.code === 'CUSTOMIZATION_SECURITY_BLOCKED' && err.status === 403
+      (err) => err.code === 'CUSTOMIZATION_SECURITY_BLOCKED' && err.statusCode === 403
     );
 
     // AI build blocks unsafe AI output even when prompt looked benign
     aiMode = 'unsafe-output';
     await assert.rejects(
       () => mgr.buildPluginWithAi({ prompt: 'Tạo một widget ghi chú nhanh' }),
-      (err) => err.code === 'CUSTOMIZATION_SECURITY_BLOCKED' && err.status === 403
+      (err) => err.code === 'CUSTOMIZATION_SECURITY_BLOCKED' && err.statusCode === 403
     );
 
     // AI build succeeds on clean AI JSON
     aiMode = 'safe';
     const afterAi = await mgr.buildPluginWithAi({ prompt: 'Tạo bộ đếm ngược họp 10 phút', placement: 'home-widget' });
-    assert.equal(afterAi.plugins.length, 2);
-    assert.equal(afterAi.plugins[1].source, 'ai');
+    assert.equal(afterAi.state.plugins.length, 2);
+    assert.equal(afterAi.state.plugins[0].source, 'ai');
 
     // Secret-guard blocks customizations.state.json from being pushed to GitHub
     const guardCheck = checkPathAllowed('data/customizations.state.json');
-    assert.equal(guardCheck.ok, false);
+    assert.equal(guardCheck.allowed, false);
 
     // Reset restores clean defaults
     const afterReset = mgr.resetAll();
-    assert.equal(afterReset.plugins.length, 0);
-    assert.equal(afterReset.quickActions.length, 0);
+    assert.equal(afterReset.state.plugins.length, 0);
+    assert.equal(afterReset.state.quickActions.length, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -265,7 +266,8 @@ test('HTTP API: /api/customizations endpoints enforce security shield and serve 
   const initJson = await initRes.json();
   assert.equal(initJson.ok, true);
   assert.ok(Array.isArray(initJson.templates) && initJson.templates.length >= 4);
-  assert.ok(Array.isArray(initJson.securityPolicy?.protectedSubsystems));
+  assert.ok(Array.isArray(initJson.policy?.lockedZones) && initJson.policy.lockedZones.length >= 3);
+  assert.equal(initJson.policy?.officialAttestationPreserved, true);
 
   // 3. Install template via HTTP
   const tplRes = await fetch(`${baseUrl}/api/customizations/plugins/install-template`, {
@@ -275,7 +277,7 @@ test('HTTP API: /api/customizations endpoints enforce security shield and serve 
   });
   assert.equal(tplRes.status, 200);
   const tplJson = await tplRes.json();
-  assert.equal(tplJson.customizations.plugins.length, 1);
+  assert.equal(tplJson.state.plugins.length, 1);
 
   // 4. Reject plugin attempting Swarm Alliance / TLT / Sandbox Escape with HTTP 403
   const evilRes = await fetch(`${baseUrl}/api/customizations/plugins`, {
@@ -308,10 +310,13 @@ test('HTTP API: /api/customizations endpoints enforce security shield and serve 
   const brandRes = await fetch(`${baseUrl}/api/customizations/branding`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ appTitle: 'My TunLink Studio', customBadge: 'PRO' })
+    body: JSON.stringify({
+      branding: { appTitle: 'My TunLink Studio', appSubtitle: 'Workspace riêng' },
+      customCss: '.custom-card { border-radius: 14px; }'
+    })
   });
   assert.equal(brandRes.status, 200);
-  assert.equal((await brandRes.json()).customizations.branding.appTitle, 'My TunLink Studio');
+  assert.equal((await brandRes.json()).state.branding.appTitle, 'My TunLink Studio');
 
   const actRes = await fetch(`${baseUrl}/api/customizations/actions`, {
     method: 'POST',
@@ -319,15 +324,15 @@ test('HTTP API: /api/customizations endpoints enforce security shield and serve 
     body: JSON.stringify({ label: 'Mở Terminal', icon: '💻', type: 'switch-tab', target: 'tab-terminal' })
   });
   assert.equal(actRes.status, 200);
-  assert.equal((await actRes.json()).customizations.quickActions.length, 1);
+  assert.equal((await actRes.json()).state.quickActions.length, 1);
 
   // 7. Audit log captured blocked attempts & Reset cleans user items
   const auditCheck = await (await fetch(`${baseUrl}/api/customizations`)).json();
-  assert.ok(auditCheck.customizations.auditLog.some((e) => e.status === 'blocked'));
+  assert.ok(auditCheck.state.auditLog.some((e) => e.status === 'blocked'));
 
   const resetRes = await fetch(`${baseUrl}/api/customizations/reset`, { method: 'POST' });
   assert.equal(resetRes.status, 200);
   const resetJson = await resetRes.json();
-  assert.equal(resetJson.customizations.plugins.length, 0);
-  assert.equal(resetJson.customizations.quickActions.length, 0);
+  assert.equal(resetJson.state.plugins.length, 0);
+  assert.equal(resetJson.state.quickActions.length, 0);
 });
