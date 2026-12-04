@@ -681,7 +681,7 @@ export class WorkflowEngine {
     return this.getProfile(cleanKey);
   }
 
-  getOverview({ nodes = [], jobs = [], activeSwarmId = '' } = {}) {
+  getOverview({ nodes = [], jobs = [], activeSwarmId = '', quotaGraph = null, dailyTasksState = null, liveMatrix = null } = {}) {
     const globalProfile = this.getGlobalProfile();
     const projects = [];
     for (const n of nodes || []) {
@@ -716,6 +716,31 @@ export class WorkflowEngine {
     const activeJobs = allJobs.filter((j) => j && ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(j.status));
     const recentJobs = allJobs.slice(0, 20);
 
+    const matrixMap = new Map(((liveMatrix && liveMatrix.nodes) || []).map((m) => [m.nodeId, m]));
+    const localAiNodes = (nodes || [])
+      .filter((n) => n && n.platform !== 'android' && n.deviceType !== 'mobile')
+      .map((n) => {
+        const mx = matrixMap.get(n.nodeId);
+        const hw = extractNodeHardwareStats(n);
+        const clis = Object.values(n.agents || {}).filter((a) => a && a.available).map((a) => a.id);
+        const activeModel = n.activeModel || n.ollama?.loadedModels?.[0]?.name || n.ollama?.models?.[0]?.name || '';
+        return {
+          nodeId: n.nodeId,
+          nodeName: n.nodeName || n.nodeId,
+          online: Boolean(n.online),
+          gpu: n.gpu?.name || 'CPU',
+          vramGb: hw.vramTotal,
+          freeVramGb: hw.freeVramGb,
+          ramGb: hw.ramTotal,
+          ollamaAvailable: Boolean(n.ollama?.available),
+          modelsCount: (n.ollama?.models || []).length,
+          activeModel,
+          clis,
+          state: !n.online ? 'offline' : (mx?.state || (n.busy ? 'running' : 'idle')),
+          actionLabel: mx?.actionLabel || (n.online ? 'Đang rảnh — Chờ lệnh' : 'Offline')
+        };
+      });
+
     return {
       ok: true,
       activeSwarmId,
@@ -726,7 +751,10 @@ export class WorkflowEngine {
       projects,
       hardwareRecommendation: generateHardwareRecommendation(nodes),
       activeJobs,
-      recentJobs
+      recentJobs,
+      localAiNodes,
+      quotaGraph,
+      dailyTasksState
     };
   }
 }

@@ -157,7 +157,12 @@ export async function verifyHostProject(config, projectId, verifyCommand = '') {
 }
 
 export class SwarmOrchestrator {
-  constructor({ getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null, workflowEngine = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null, workflowEngine = null }) {
+    this.dataDir = dataDir || DATA_DIR;
+    this.chatPath = path.join(this.dataDir, 'chat.messages.json');
+    this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
+    this.jobsPath = path.join(this.dataDir, 'swarm.jobs.json');
+    this.busPath = path.join(this.dataDir, 'aibus.messages.json');
     this.getConfig = getConfig;
     this.getLinkedNodes = getLinkedNodes;
     this.resolveTarget = resolveTarget;
@@ -176,11 +181,62 @@ export class SwarmOrchestrator {
     this.worklog = worklog;
     this.workflowEngine = workflowEngine;
     this.cancelledJobs = new Set();
-    this.chatMessages = loadJsonArray(CHAT_PATH);
-    this.conversations = loadJsonArray(CONVERSATIONS_PATH);
-    this.jobs = loadJsonArray(JOBS_PATH);
-    this.busMessages = loadJsonArray(BUS_PATH);
+    this.activeJobIds = new Set();
+    this.chatMessages = loadJsonArray(this.chatPath);
+    this.conversations = loadJsonArray(this.conversationsPath);
+    this.jobs = loadJsonArray(this.jobsPath);
+    this.busMessages = loadJsonArray(this.busPath);
     this._ensureDefaultConversation();
+    this._reconcileInterruptedJobs();
+  }
+
+  isJobActiveInMemory(jobId) {
+    return this.activeJobIds.has(jobId);
+  }
+
+  _reconcileInterruptedJobs() {
+    const activeStatuses = new Set(['planning', 'running', 'reviewing', 'syncing', 'verifying']);
+    const nowIso = new Date().toISOString();
+    let changed = false;
+    for (const job of this.jobs) {
+      if (!job || !activeStatuses.has(job.status) || this.activeJobIds.has(job.id)) continue;
+      job.status = 'error';
+      job.error = job.error || 'Bị gián đoạn do khởi động lại máy chủ TunLink';
+      job.finishedAt = job.finishedAt || nowIso;
+      for (const sub of job.subtasks || []) {
+        if (sub && (sub.status === 'pending' || sub.status === 'running')) {
+          sub.status = 'error';
+          sub.error = sub.error || 'Bị gián đoạn do khởi động lại';
+        }
+      }
+      this._setWorkflowStage(job, 'done', 'error', 'Interrupted');
+      changed = true;
+    }
+    if (changed) this.saveJobs();
+  }
+
+  reapStaleJobs(maxAgeMs = 20 * 60 * 1000) {
+    const activeStatuses = new Set(['planning', 'running', 'reviewing', 'syncing', 'verifying']);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    let reaped = 0;
+    for (const job of this.jobs) {
+      if (!job || !activeStatuses.has(job.status)) continue;
+      const inMem = this.activeJobIds.has(job.id);
+      const startedMs = new Date(job.startedAt || 0).getTime();
+      const timedOut = Number.isFinite(startedMs) && startedMs > 0 && nowMs - startedMs > maxAgeMs;
+      if (!inMem || timedOut) {
+        job.status = 'error';
+        job.error = timedOut ? 'Quá thời gian xử lý (auto-reaped)' : 'Phiên job không còn chạy trong bộ nhớ';
+        job.finishedAt = nowIso;
+        this.activeJobIds.delete(job.id);
+        this._setWorkflowStage(job, 'done', 'error', 'Timeout/Stale');
+        try { this.onJobFinished?.(job); } catch {}
+        reaped++;
+      }
+    }
+    if (reaped > 0) this.saveJobs();
+    return reaped;
   }
 
   _setWorkflowStage(job, stageId, status, detail = '') {
@@ -308,7 +364,7 @@ export class SwarmOrchestrator {
         dirty = true;
       }
     }
-    if (dirty) saveJsonArray(CHAT_PATH, this.chatMessages, 800);
+    if (dirty) saveJsonArray(this.chatPath, this.chatMessages, 800);
 
     if (!this.conversations.some((c) => c.id === DEFAULT_CONVERSATION_ID) && (this.conversations.length === 0 || this.chatMessages.some((m) => m.conversationId === DEFAULT_CONVERSATION_ID))) {
       const now = new Date().toISOString();
@@ -321,7 +377,7 @@ export class SwarmOrchestrator {
         createdAt: now,
         updatedAt: now
       });
-      saveJsonArray(CONVERSATIONS_PATH, this.conversations, 200);
+      saveJsonArray(this.conversationsPath, this.conversations, 200);
     }
   }
 
@@ -360,7 +416,7 @@ export class SwarmOrchestrator {
       updatedAt: now
     };
     this.conversations.unshift(conv);
-    saveJsonArray(CONVERSATIONS_PATH, this.conversations, 200);
+    saveJsonArray(this.conversationsPath, this.conversations, 200);
     return { ...conv, messageCount: 0, preview: '' };
   }
 
@@ -371,7 +427,7 @@ export class SwarmOrchestrator {
     if (!clean) throw new Error('Tên hội thoại không được để trống.');
     conv.title = clean;
     conv.updatedAt = new Date().toISOString();
-    saveJsonArray(CONVERSATIONS_PATH, this.conversations, 200);
+    saveJsonArray(this.conversationsPath, this.conversations, 200);
     return conv;
   }
 
@@ -380,8 +436,8 @@ export class SwarmOrchestrator {
     if (idx === -1) throw new Error('Không tìm thấy hội thoại.');
     const [removed] = this.conversations.splice(idx, 1);
     this.chatMessages = this.chatMessages.filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) !== conversationId);
-    saveJsonArray(CONVERSATIONS_PATH, this.conversations, 200);
-    saveJsonArray(CHAT_PATH, this.chatMessages, 800);
+    saveJsonArray(this.conversationsPath, this.conversations, 200);
+    saveJsonArray(this.chatPath, this.chatMessages, 800);
     return removed;
   }
 
@@ -408,11 +464,11 @@ export class SwarmOrchestrator {
   clearChatHistory(conversationId = '') {
     if (conversationId) {
       this.chatMessages = this.chatMessages.filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) !== conversationId);
-      saveJsonArray(CHAT_PATH, this.chatMessages, 800);
+      saveJsonArray(this.chatPath, this.chatMessages, 800);
       return;
     }
     this.chatMessages = [];
-    saveJsonArray(CHAT_PATH, this.chatMessages, 800);
+    saveJsonArray(this.chatPath, this.chatMessages, 800);
   }
 
   clearAllLogs() {
@@ -424,9 +480,9 @@ export class SwarmOrchestrator {
     this.chatMessages = [];
     this.jobs = [];
     this.busMessages = [];
-    saveJsonArray(CHAT_PATH, [], 200);
-    saveJsonArray(JOBS_PATH, [], 60);
-    saveJsonArray(BUS_PATH, [], 200);
+    saveJsonArray(this.chatPath, [], 200);
+    saveJsonArray(this.jobsPath, [], 60);
+    saveJsonArray(this.busPath, [], 200);
     return counts;
   }
 
@@ -443,9 +499,9 @@ export class SwarmOrchestrator {
     this.chatMessages = this.chatMessages.filter((m) => keep(m, 'createdAt'));
     this.jobs = this.jobs.filter((j) => keep(j, 'startedAt'));
     this.busMessages = this.busMessages.filter((b) => keep(b, 'createdAt'));
-    if (this.chatMessages.length !== beforeChat) saveJsonArray(CHAT_PATH, this.chatMessages, 200);
-    if (this.jobs.length !== beforeJobs) saveJsonArray(JOBS_PATH, this.jobs, 60);
-    if (this.busMessages.length !== beforeBus) saveJsonArray(BUS_PATH, this.busMessages, 200);
+    if (this.chatMessages.length !== beforeChat) saveJsonArray(this.chatPath, this.chatMessages, 200);
+    if (this.jobs.length !== beforeJobs) saveJsonArray(this.jobsPath, this.jobs, 60);
+    if (this.busMessages.length !== beforeBus) saveJsonArray(this.busPath, this.busMessages, 200);
     return {
       chat: beforeChat - this.chatMessages.length,
       jobs: beforeJobs - this.jobs.length,
@@ -476,7 +532,7 @@ export class SwarmOrchestrator {
       createdAt: new Date().toISOString()
     };
     this.busMessages.unshift(entry);
-    saveJsonArray(BUS_PATH, this.busMessages, 200);
+    saveJsonArray(this.busPath, this.busMessages, 200);
     return entry;
   }
 
@@ -498,11 +554,11 @@ export class SwarmOrchestrator {
     if (this.chatMessages.length > 800) {
       this.chatMessages = this.chatMessages.slice(-800);
     }
-    saveJsonArray(CHAT_PATH, this.chatMessages, 800);
+    saveJsonArray(this.chatPath, this.chatMessages, 800);
     const conv = this.conversations.find((c) => c.id === convId);
     if (conv) {
       conv.updatedAt = now;
-      saveJsonArray(CONVERSATIONS_PATH, this.conversations, 200);
+      saveJsonArray(this.conversationsPath, this.conversations, 200);
     }
     return entry;
   }
@@ -511,7 +567,7 @@ export class SwarmOrchestrator {
     const msg = this.chatMessages.find((m) => m.jobId === jobId && m.role === 'assistant');
     if (msg) {
       Object.assign(msg, patch, { updatedAt: new Date().toISOString() });
-      saveJsonArray(CHAT_PATH, this.chatMessages, 800);
+      saveJsonArray(this.chatPath, this.chatMessages, 800);
     }
   }
 
@@ -565,7 +621,7 @@ export class SwarmOrchestrator {
   }
 
   saveJobs() {
-    saveJsonArray(JOBS_PATH, this.jobs, 60);
+    saveJsonArray(this.jobsPath, this.jobs, 60);
   }
 
   // Call a specific node's AI (External API, Auto-Rotate CLI/Account, Local AI, or specific CLI) — works local OR across peer!
@@ -921,12 +977,17 @@ export class SwarmOrchestrator {
       ? allNodes.filter((n) => n && isNodeInSwarm(cfg, n.nodeId, targetSwarmId))
       : allNodes;
     const roster = buildAiRoster(nodes);
+    const previewProjectKey = (hostNodeId && projectId) ? makeWorkspaceKey(hostNodeId, projectId) : '__global__';
+    const previewWf = this.workflowEngine
+      ? this.workflowEngine.getProfile(previewProjectKey)
+      : buildDefaultWorkflowProfile('hardware-optimal', previewProjectKey);
     const effectivePreferred = mode === 'auto' ? null : (leadAi || this.getConfig().leadAi);
     const smart = selectSmartComputeStrategy({
       instruction: cleanText,
       roster,
       aiPool: this.aiPool,
-      preferredLead: effectivePreferred
+      preferredLead: effectivePreferred,
+      workflowPolicy: workflowOverride?.hardwarePolicy || previewWf?.hardwarePolicy || null
     });
     const chosenLead = smart.leadAi || this.pickDefaultLeadAi(roster, effectivePreferred);
     if (!chosenLead) {
@@ -1037,7 +1098,7 @@ export class SwarmOrchestrator {
         .slice(0, 52);
       if (autoTitle) {
         activeConv.title = autoTitle;
-        saveJsonArray(CONVERSATIONS_PATH, this.conversations, 200);
+        saveJsonArray(this.conversationsPath, this.conversations, 200);
       }
     }
 
@@ -1164,18 +1225,24 @@ export class SwarmOrchestrator {
     });
 
     // Run asynchronously so Mobile & Web UI receive live streaming status updates!
-    this.executeJobAsync(job, roster, nodes).catch((err) => {
-      if (this.cancelledJobs.has(job.id) || job.status === 'cancelled') return;
-      job.status = 'error';
-      job.error = err.message || 'Lỗi điều phối AI';
-      job.finishedAt = new Date().toISOString();
-      this._setWorkflowStage(job, 'done', 'error', job.error);
-      this.saveJobs();
-      this.updateChatByJobId(jobId, {
-        text: `❌ Lỗi: ${job.error}`,
-        meta: { status: 'error' }
+    this.activeJobIds.add(job.id);
+    this.executeJobAsync(job, roster, nodes)
+      .catch((err) => {
+        if (this.cancelledJobs.has(job.id) || job.status === 'cancelled') return;
+        job.status = 'error';
+        job.error = err.message || 'Lỗi điều phối AI';
+        job.finishedAt = new Date().toISOString();
+        this._setWorkflowStage(job, 'done', 'error', job.error);
+        this.saveJobs();
+        this.updateChatByJobId(jobId, {
+          text: `❌ Lỗi: ${job.error}`,
+          meta: { status: 'error' }
+        });
+        try { this.onJobFinished?.(job); } catch {}
+      })
+      .finally(() => {
+        this.activeJobIds.delete(job.id);
       });
-    });
 
     return { ok: true, userMsg, assistantMsg, job, conversation: activeConv };
   }
@@ -1337,6 +1404,12 @@ export class SwarmOrchestrator {
       }
     }
     const cloudHint = this.cloudHub ? this.cloudHub.getSummaryForAiPrompt() : '';
+    const quotaGraph = this.aiPool && typeof this.aiPool.buildCliQuotaGraph === 'function'
+      ? this.aiPool.buildCliQuotaGraph({ nodes: rawNodes || roster, ecosystemState: ecoState })
+      : null;
+    const quotaHint = this.aiPool && typeof this.aiPool.getQuotaSummaryForAiPrompt === 'function'
+      ? this.aiPool.getQuotaSummaryForAiPrompt({ nodes: rawNodes || roster, ecosystemState: ecoState })
+      : '';
 
     const plannerSystem = [
       'Bạn là AI Điều phối trưởng TỰ ĐỘNG (Autonomous Lead Orchestrator) của hệ sinh thái TunLink (PC + Điện thoại Android + Trình duyệt + Cloud + Agents).',
@@ -1344,8 +1417,8 @@ export class SwarmOrchestrator {
       '',
       'Quy tắc chọn engine thông minh:',
       '1. Câu hỏi trò chuyện đơn giản không cần thao tác thiết bị → trả về JSON: {"mode":"answer_only","directReply":"câu trả lời tiếng Việt chi tiết"}',
-      '2. Tác vụ nhanh, riêng tư, miễn phí → dùng engine="local-ai" trên máy có GPU/Ollama.',
-      '3. Tác vụ suy luận sâu / code lớn / nhiều bước → dùng engine="external-api" (nếu có) hoặc engine="auto-rotate" (xoay vòng CLI/API để tiết kiệm token & tránh hết hạn mức).',
+      '2. Tác vụ nhanh, riêng tư, miễn phí, Daily Task hoặc khi máy có GPU/Ollama đang rảnh → ưu tiên dùng engine="local-ai" để tận dụng Local AI GPU không tốn quota.',
+      '3. Tác vụ suy luận sâu / code lớn / nhiều bước → kiểm tra Bảng Quota CLI trước! Dùng engine="auto-rotate" hoặc CLI còn nhiều quota nhất; tuyệt đối TRÁNH CLI đang 0% quota / cooldown.',
       '4. Mở web, tìm kiếm trên trình duyệt, mở phần mềm PC, bấm chuột/gõ phím, chụp màn hình, xem cấu hình/tiến trình, chỉnh âm lượng/clipboard → dùng engine="computer-control" kèm mảng "actions" cụ thể (open_url, browser_search, fetch_web, launch_app, click, type, key, clipboard_get, clipboard_set, telemetry, processes, screenshot, power, shell).',
       '5. Bất kỳ việc nào cần làm trên ĐIỆN THOẠI ANDROID (mở app, đọc thông báo, vuốt/bấm màn hình, mở link trên ĐT, dùng môi trường Android) → dùng engine="android-agent" và chọn nodeId của máy [📱 ANDROID] đang online.',
       '6. Việc chuyên biệt cho phần mềm/Agent ngoài (NOD, Unsloth, OpenClaw, Hermes hoặc Agent tùy chỉnh) → dùng engine="ecosystem:<id>".',
@@ -1426,6 +1499,7 @@ export class SwarmOrchestrator {
       wf.customInstructions ? `Chỉ dẫn riêng của dự án:\n${wf.customInstructions}` : '',
       `\nChiến lược gợi ý tự động: ${job.routingReason || 'Tự động chọn'} (worker gợi ý: ${job.recommendedWorkerEngine || 'local-ai'})`,
       `\nDanh sách máy tính & điện thoại Android đang online:\n${rosterSummary}`,
+      quotaHint ? `\n${quotaHint}` : '',
       catalogHint ? `\n${catalogHint}` : '',
       ecoLines.length > 0 ? `\nPhần mềm AI & Agents liên kết sẵn:\n${ecoLines.join('\n')}` : '',
       cloudHint ? `\n${cloudHint}` : '',
@@ -1512,6 +1586,15 @@ export class SwarmOrchestrator {
     const hwNodeById = new Map(hwNodeList.map((n) => [n.nodeId, n]));
     const activeLoadByNode = {};
     const hwPolicy = wf.hardwarePolicy || {};
+    const quotaById = new Map((quotaGraph?.items || []).map((it) => [it.id, it]));
+    const stagesCfg = Array.isArray(wf.stagesConfig) ? wf.stagesConfig : [];
+    const findStagePin = (role) => {
+      const r = String(role || '').toLowerCase();
+      if (r.includes('research')) return stagesCfg.find((st) => st.id === 'researcher');
+      if (r.includes('review')) return stagesCfg.find((st) => st.id === 'reviewer');
+      if (r.includes('test') || r.includes('verify')) return stagesCfg.find((st) => st.id === 'tester');
+      return stagesCfg.find((st) => st.id === 'coder');
+    };
 
     job.planSummary = plan.planSummary || `Đã chia thành ${plan.subtasks.length} công việc con.`;
     job.subtasks = plan.subtasks.slice(0, 10).map((s, idx) => {
@@ -1519,6 +1602,33 @@ export class SwarmOrchestrator {
       let targetNode = roster.find((r) => r.nodeId === s.targetNodeId) || selfNode || roster[0];
       let hwScore = null;
       let hwReason = '';
+
+      // Apply user-configured stage pin (if enabled and set)
+      const stagePin = findStagePin(s.role);
+      if (stagePin?.enabled) {
+        if (stagePin.preferredNodeId && stagePin.preferredNodeId !== 'auto') {
+          const pinnedNode = roster.find((r) => r.nodeId === stagePin.preferredNodeId);
+          if (pinnedNode) targetNode = pinnedNode;
+        }
+        if (stagePin.preferredEngine && stagePin.preferredEngine !== 'auto') {
+          eng = stagePin.preferredEngine;
+        }
+      }
+
+      // Quota guard for CLI engines: avoid exhausted CLIs (<= 5% or all accounts in cooldown)
+      if (['agy', 'opencode', 'claude', 'codex', 'gemini', 'openclaw', 'hermes'].includes(eng)) {
+        const qInfo = quotaById.get(eng);
+        if (qInfo && (qInfo.status === 'exhausted' || qInfo.remainingPct <= 5)) {
+          const bestHealthyCli = (quotaGraph?.items || []).find((x) => x.kind === 'cli' && x.installed && x.status !== 'exhausted' && x.remainingPct > 5);
+          if (bestHealthyCli) {
+            hwReason = `${eng} hết quota → chuyển ${bestHealthyCli.id} (${bestHealthyCli.remainingPct}%)`;
+            eng = bestHealthyCli.id;
+          } else if (desktopNodes.some((d) => d.ollamaAvailable)) {
+            hwReason = `${eng} hết quota → chuyển Local AI`;
+            eng = 'local-ai';
+          }
+        }
+      }
 
       if (eng === 'android-agent') {
         if (targetNode.deviceType !== 'mobile' && targetNode.platform !== 'android' && androidNodes.length > 0) {

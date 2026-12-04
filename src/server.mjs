@@ -99,6 +99,8 @@ import {
   launchRdpWithCredentials
 } from './integrations.mjs';
 import {
+  detectAllAiClis,
+  clearCliDetectCache,
   getOllamaDetails,
   switchOllamaModel,
   unloadOllamaModel,
@@ -172,7 +174,7 @@ import {
 } from './machine-setup.mjs';
 import { WorkflowEngine } from './workflow-engine.mjs';
 
-let APP_VERSION = '5.13.130';
+let APP_VERSION = '5.13.131';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -3611,6 +3613,8 @@ async function handleRequest(req, res) {
       '/api/ai-pool/worker-assignments',
       '/api/ai-pool/worker-rotate',
       '/api/ai-pool/cli-models',
+      '/api/ai-pool/quota-graph',
+      '/api/ai-pool/quota-graph/probe',
       '/api/watchdog/status',
       '/api/watchdog/settings',
       '/api/watchdog/scan',
@@ -3860,7 +3864,10 @@ async function handleRequest(req, res) {
           history: history.slice(0, 30),
           updater: updater.getState(),
           autoPush: autoPush.getState(),
-          aiPool: aiPool.getPublicState(),
+          aiPool: {
+            ...aiPool.getPublicState(),
+            quotaGraph: aiPool.buildCliQuotaGraph({ nodes: activeSwarmNodes, ecosystemState: await ecosystem.getPublicState().catch(() => null) })
+          },
           cloudHub: await cloudHub.getPublicState(),
           ecosystem: await ecosystem.getPublicState(),
           chatBridge: chatBridge.getPublicState(),
@@ -4244,6 +4251,36 @@ async function handleRequest(req, res) {
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
         }
+      }
+
+      if (req.method === 'GET' && pathname === '/api/ai-pool/quota-graph') {
+        ensureSwarmState(config);
+        const activeSwarmId = getActiveSwarmId(config);
+        const allNodes = await getLinkedNodes();
+        const activeNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId));
+        const ecoState = await ecosystem.getPublicState().catch(() => null);
+        return sendJson(res, 200, {
+          ok: true,
+          quotaGraph: aiPool.buildCliQuotaGraph({ nodes: activeNodes, ecosystemState: ecoState })
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-pool/quota-graph/probe') {
+        clearCliDetectCache();
+        await Promise.all([
+          detectAllAiClis(true).catch(() => null),
+          aiPool.probeAllCliQuotas().catch(() => null)
+        ]);
+        ensureSwarmState(config);
+        const activeSwarmId = getActiveSwarmId(config);
+        const allNodes = await getLinkedNodes();
+        const activeNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId));
+        const ecoState = await ecosystem.getPublicState(true).catch(() => null);
+        return sendJson(res, 200, {
+          ok: true,
+          quotaGraph: aiPool.buildCliQuotaGraph({ nodes: activeNodes, ecosystemState: ecoState }),
+          aiPool: aiPool.getPublicState()
+        });
       }
 
       // =========================================================
@@ -4921,12 +4958,20 @@ async function handleRequest(req, res) {
       if (req.method === 'GET' && pathname === '/api/workflows/overview') {
         ensureSwarmState(config);
         const activeSwarmId = getActiveSwarmId(config);
-        const allNodes = await getLinkedNodes();
+        const [allNodes, ecoState] = await Promise.all([
+          getLinkedNodes(),
+          ecosystem.getPublicState().catch(() => null)
+        ]);
         const activeNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId));
+        const quotaGraph = aiPool.buildCliQuotaGraph({ nodes: activeNodes, ecosystemState: ecoState });
+        const liveMatrix = matrix.getSnapshot(activeNodes, aiPool.getPublicState());
         return sendJson(res, 200, workflowEngine.getOverview({
           nodes: activeNodes,
           jobs: swarm.getJobs(25),
-          activeSwarmId
+          activeSwarmId,
+          quotaGraph,
+          dailyTasksState: dailyTasks.getPublicState(),
+          liveMatrix
         }));
       }
 

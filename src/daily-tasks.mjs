@@ -443,7 +443,18 @@ export class DailyTaskManager {
         tasks,
         events: Array.isArray(parsed.events) ? parsed.events.slice(0, 60) : [],
         processedEventIds: Array.isArray(parsed.processedEventIds) ? parsed.processedEventIds.slice(-300) : [],
-        runs: Array.isArray(parsed.runs) ? parsed.runs.slice(0, 80) : []
+        runs: Array.isArray(parsed.runs)
+          ? parsed.runs.slice(0, 80).map((r) => (
+              r && r.status === 'running'
+                ? {
+                    ...r,
+                    status: 'error',
+                    finishedAt: r.finishedAt || new Date().toISOString(),
+                    summary: r.summary === 'Đang gửi vào luồng xử lý AI...' ? 'Bị gián đoạn do khởi động lại máy chủ TunLink' : r.summary
+                  }
+                : r
+            ))
+          : []
       };
       if (addedBuiltIn) this._writeState(loaded);
       return loaded;
@@ -819,12 +830,22 @@ export class DailyTaskManager {
 
   async _computeClusterStatus() {
     const nowMs = this._now().getTime();
+    if (this.swarm && typeof this.swarm.reapStaleJobs === 'function') {
+      try { this.swarm.reapStaleJobs(); } catch {}
+    }
     const nodes = await Promise.resolve(this.getLinkedNodes()).catch(() => []);
     const liveMatrix = this.matrix && typeof this.matrix.getSnapshot === 'function'
       ? this.matrix.getSnapshot(nodes, this.aiPool?.getPublicState?.() || null)
       : { activeCount: 0, nodes: [] };
     const jobs = this.swarm && typeof this.swarm.getJobs === 'function' ? this.swarm.getJobs(15) : [];
-    const activeJobs = jobs.filter((j) => j.status === 'running' || j.status === 'planning');
+    const activeJobs = jobs.filter((j) => {
+      if (!j || !['running', 'planning', 'reviewing', 'syncing', 'verifying'].includes(j.status)) return false;
+      if (typeof this.swarm?.isJobActiveInMemory === 'function') {
+        return this.swarm.isJobActiveInMemory(j.id);
+      }
+      const ageMs = nowMs - new Date(j.startedAt || 0).getTime();
+      return !Number.isFinite(ageMs) || ageMs < 20 * 60 * 1000;
+    });
     const busy = activeJobs.length > 0 || (liveMatrix.activeCount || 0) > 0;
 
     if (busy) {
@@ -1356,13 +1377,30 @@ export class DailyTaskManager {
         pendingWorkerEvents: pendingEvents.filter((e) => e.kind === 'worker_request').length,
         pendingExternalEvents: pendingEvents.filter((e) => e.kind === 'external_fix').length
       },
-      tasks: this.state.tasks.map((t) => ({
-        ...t,
-        scope: t.projectId ? 'project' : 'machines',
-        targetNodeIds: t.projectId ? [] : normalizeNodeIdList(t.targetNodeIds, t.targetNodeId),
-        inActiveWindow: isWithinActiveWindow(t, now),
-        readinessText: this._describeTaskReadiness(t, now)
-      })),
+      tasks: this.state.tasks.map((t) => {
+        const conds = normalizeConditionList(t.conditions);
+        const neededIdle = Math.max(1, Number(t.idleMinutes) || Number(this.state.settings.idleGraceMin) || 5);
+        const readinessText = this._describeTaskReadiness(t, now);
+        let diagnosticReason = readinessText;
+        if (t.enabled && conds.includes('machines_idle') && readinessText.startsWith('Đang canh:')) {
+          const idleNow = Number(this.lastClusterStatus.idleForMin) || 0;
+          if (!this.lastClusterStatus.isClusterIdle) {
+            diagnosticReason = 'Chờ cụm máy hết bận';
+          } else if (idleNow < neededIdle) {
+            diagnosticReason = `Đang đếm giờ rảnh (${idleNow}/${neededIdle} phút)`;
+          } else {
+            diagnosticReason = `Đủ điều kiện chạy (rảnh ${idleNow}p ≥ ${neededIdle}p)`;
+          }
+        }
+        return {
+          ...t,
+          scope: t.projectId ? 'project' : 'machines',
+          targetNodeIds: t.projectId ? [] : normalizeNodeIdList(t.targetNodeIds, t.targetNodeId),
+          inActiveWindow: isWithinActiveWindow(t, now),
+          readinessText,
+          diagnosticReason
+        };
+      }),
       runs: (this.state.runs || []).slice(0, 30),
       events: (this.state.events || []).slice(0, 20)
     };
