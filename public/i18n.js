@@ -119,6 +119,18 @@
     ['✨ Tạo mật khẩu ngay', '✨ Create Password Now'],
     ['⚠️ Chưa tạo mật khẩu bảo vệ Website', '⚠️ Web Access Password Not Set Yet'],
 
+    // Theme, Day/Night & Font Scale Settings
+    ['🎨 Giao diện Ngày / Đêm & Cỡ chữ', '🎨 Day / Night Theme & Font Size'],
+    ['Tùy chỉnh chế độ Sáng (Ngày) / Tối (Đêm) / Theo hệ thống và độ thoáng cỡ chữ cho PC & Điện thoại.', 'Customize Day (Light), Night (Dark), or System Auto theme and font density for PC & Mobile.'],
+    ['Chế độ màu (Theme)', 'Color Mode (Theme)'],
+    ['☀️ Ngày (Sáng)', '☀️ Day (Light)'],
+    ['🌙 Đêm (Tối)', '🌙 Night (Dark)'],
+    ['🖥️ Tự động', '🖥️ System Auto'],
+    ['Cỡ chữ & mật độ (Font Scale)', 'Font Size & Density'],
+    ['Nhỏ gọn', 'Compact'],
+    ['Tiêu chuẩn', 'Standard'],
+    ['Lớn rõ', 'Comfortable'],
+
     // Login Download / Join Swarm Gate & Zero-Trust Control ACL (v5.11.0)
     ['Thiết bị này', 'This Device'],
     ['Chưa có TunLink trên máy này?', 'TunLink not installed on this device?'],

@@ -867,7 +867,7 @@
 
             <div class="mlab-quota-box">
               <div class="mlab-quota-top">
-                <span>📊 Hạn mức lưu trữ: <strong style="color:${overQuota ? '#fca5a5' : '#6ee7b7'}">${total} / ${maxM} model</strong>${overQuota ? ` <span class="pill pill-busy" style="margin-left:4px;">Vượt +${total - maxM}</span>` : ''}</span>
+                <span>📊 Hạn mức lưu trữ: <strong style="color:${overQuota ? 'var(--danger-ink)' : 'var(--accent-ink)'}">${total} / ${maxM} model</strong>${overQuota ? ` <span class="pill pill-busy" style="margin-left:4px;">Vượt +${total - maxM}</span>` : ''}</span>
                 <div class="mlab-quota-badges">
                   <span class="mlab-chip mlab-chip-locked">🔒 ${lockedCnt} khóa</span>
                   <span class="mlab-chip mlab-chip-unlocked">🔓 ${unlockedCnt} AI quản lý</span>
@@ -1158,7 +1158,7 @@
       const mainRow = `
         <tr class="${r.isBest ? 'is-winner' : ''}">
           <td>
-            <div style="font-family:Consolas,monospace;font-weight:700;color:#f1f5f9;">${esc(r.model)}</div>
+            <div style="font-family:var(--font-mono);font-weight:700;color:var(--text-strong);">${esc(r.model)}</div>
             ${r.testedAt ? `<div class="muted" style="font-size:0.71rem;">${esc(fmtTime(r.testedAt))}${r.profile ? ` • ${esc(r.profile)}` : ''}</div>` : ''}
           </td>
           <td>
@@ -1747,7 +1747,7 @@
             <div class="mlab-history-row">
               <div>
                 <span class="tag tag-blue">${esc(taskLabel)}</span>
-                <span class="muted">${esc(fromText)}</span> → <strong style="color:#6ee7b7;">${esc(toText)}</strong>
+                <span class="muted">${esc(fromText)}</span> → <strong style="color:var(--accent-ink);">${esc(toText)}</strong>
                 ${h.reason ? `<div class="muted" style="font-size:0.73rem;margin-top:2px;">${esc(h.reason)}</div>` : ''}
               </div>
               <div class="btn-group">
@@ -2140,7 +2140,7 @@
         resBox.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <span>${applyNow ? '⚡ <strong>Đã xoay &amp; áp dụng:</strong>' : '🎯 <strong>AI đề xuất:</strong>'} <span class="tag tag-blue">${taskDef ? `${taskDef.icon} ${esc(taskDef.label)}` : esc(taskType)}</span></span>
-            <strong style="color:#6ee7b7;">${esc(rec.nodeName || findNodeName(state.nodes, rec.nodeId))} • ${esc(rec.model || '(Chưa có model)')}</strong>
+            <strong style="color:var(--accent-ink);">${esc(rec.nodeName || findNodeName(state.nodes, rec.nodeId))} • ${esc(rec.model || '(Chưa có model)')}</strong>
           </div>
           ${rec.reason || data.reason ? `<div class="muted mt-6" style="font-size:0.78rem;">💡 ${esc(rec.reason || data.reason)}</div>` : ''}
           ${candsHtml}`;

@@ -1424,8 +1424,8 @@ function renderControlAclList() {
       ? 'mặc định cũ'
       : 'chủ máy';
     const statusHtml = p.allowed
-      ? `<span style="color:#6ee7b7;">✅ Được phép điều khiển</span> <span class="muted">(${grantedText})</span>`
-      : `<span style="color:#fcd34d;">🔒 Đang khóa (chỉ AI/Inbox)</span>`;
+      ? `<span style="color:var(--accent-ink);">✅ Được phép điều khiển</span> <span class="muted">(${grantedText})</span>`
+      : `<span style="color:var(--warn-ink);">🔒 Đang khóa (chỉ AI/Inbox)</span>`;
     const btnHtml = p.allowed
       ? `<button type="button" class="btn btn-warn-xs" onclick="revokeControlAccess('${safeId}', '${safeName}')">🔒 Thu hồi</button>`
       : `<button type="button" class="btn btn-accent btn-xs" onclick="grantControlAccess('${safeId}', '${safeName}')">✅ Cấp quyền</button>`;
@@ -3738,7 +3738,7 @@ function renderMobileChatAndSwarm() {
               <div class="hist-instr">${escapeHtml(j.instruction)}</div>
               ${j.planSummary ? `<div class="proj-path">📋 ${escapeHtml(j.planSummary)}</div>` : ''}
               ${subs}
-              ${j.appliedFiles?.length ? `<div class="proj-path" style="color:#6ee7b7">📦 Đã đồng bộ về Host: ${escapeHtml(j.appliedFiles.join(', '))}</div>` : ''}
+              ${j.appliedFiles?.length ? `<div class="proj-path" style="color:var(--accent-ink);">📦 Đã đồng bộ về Host: ${escapeHtml(j.appliedFiles.join(', '))}</div>` : ''}
               ${j.finalSummary ? `<div class="hist-out mt-8">${escapeHtml(j.finalSummary.slice(0, 500))}</div>` : ''}
             </div>`;
         })
@@ -4859,7 +4859,7 @@ async function generateMobileQrInvite() {
     if (apkQrBox && window.TunLinkQR) {
       apkQrBox.innerHTML = data.apkAvailable
         ? window.TunLinkQR.toSvg(bestApkUrl, 168)
-        : '<span style="color:#b45309;text-align:center;padding:8px;">Chưa build file APK</span>';
+        : '<span style="color:var(--warn-ink);text-align:center;padding:8px;">Chưa build file APK</span>';
     }
     if (apkDlBtn) {
       apkDlBtn.href = bestApkUrl;
@@ -4875,7 +4875,7 @@ async function generateMobileQrInvite() {
         }
         apkLinksEl.innerHTML = parts.join('<br/>');
       } else {
-        apkLinksEl.innerHTML = '<span style="color:#f59e0b">Chưa tìm thấy <code>mobile/dist/tunlink-agent.apk</code>. Chạy <code>mobile/Build-APK.ps1</code> để đóng gói.</span>';
+        apkLinksEl.innerHTML = '<span style="color:var(--warn-ink);">Chưa tìm thấy <code>mobile/dist/tunlink-agent.apk</code>. Chạy <code>mobile/Build-APK.ps1</code> để đóng gói.</span>';
       }
     }
     if (metaEl) {
@@ -4883,7 +4883,7 @@ async function generateMobileQrInvite() {
       metaEl.textContent = `Hết hạn lúc ${exp} • ${multiUse ? 'Tối đa 25 máy' : 'Dùng 1 lần'} • LAN: ${data.lanBase}${data.pubBase ? ` • Domain: ${data.pubBase}` : ''}`;
     }
   } catch (err) {
-    if (svgBox) svgBox.innerHTML = `<span style="color:#dc2626">${escapeHtml(err.message)}</span>`;
+    if (svgBox) svgBox.innerHTML = `<span style="color:var(--danger-ink);">${escapeHtml(err.message)}</span>`;
   }
 }
 
@@ -5515,7 +5515,7 @@ function renderAiPool(force = false) {
               </div>
               <div class="proj-path">Model: <code>${escapeHtml(p.model)}</code> • Key: <code>${escapeHtml(p.keyPreview || 'Chưa có')}</code> • ${p.stats?.requests || 0} lượt (~${p.stats?.estTokens || 0} tok)</div>
               ${riskWarn}
-              ${p.stats?.lastError ? `<div class="small-text" style="color:#f87171;">⚠️ ${escapeHtml(p.stats.lastError)}</div>` : ''}
+              ${p.stats?.lastError ? `<div class="small-text" style="color:var(--danger-ink);">⚠️ ${escapeHtml(p.stats.lastError)}</div>` : ''}
             </div>
             <div class="btn-group">
               <button type="button" class="btn btn-xs btn-secondary" onclick="testAiProvider('${escapeHtml(p.id)}')">🧪 Test</button>
@@ -5582,7 +5582,7 @@ function renderAiPool(force = false) {
               <div class="proj-path">${a.hasApiKey ? `Token/Key: <code>${escapeHtml(a.keyPreview)}</code>` : `Profile riêng: <code>${escapeHtml(a.profileDir)}</code>`} • ${a.stats?.runs || 0} lượt (${a.stats?.rateLimits || 0} lần hết quota)</div>
               ${integStrip}
               ${riskWarn}
-              ${a.stats?.lastError ? `<div class="small-text" style="color:#f87171;">⚠️ ${escapeHtml(a.stats.lastError)}</div>` : ''}
+              ${a.stats?.lastError ? `<div class="small-text" style="color:var(--danger-ink);">⚠️ ${escapeHtml(a.stats.lastError)}</div>` : ''}
             </div>
             <div class="btn-group">
               ${a.accountEmail ? `<button type="button" class="btn btn-xs btn-accent" onclick="openCloudLinkForGmail('${escapeHtml(a.id)}', '${escapeHtml(a.accountEmail)}')">☁️ Drive &amp; Kênh</button>` : ''}
@@ -6274,7 +6274,7 @@ function renderWatchdog() {
               ${badge}
             </div>
             <div class="proj-path">${escapeHtml(r.meta)}</div>
-            ${r.issues.length > 0 ? `<div class="small-text" style="color:#f59e0b;">⚠️ ${escapeHtml(r.issues.join(' • '))}</div>` : ''}
+            ${r.issues.length > 0 ? `<div class="small-text" style="color:var(--warn-ink);">⚠️ ${escapeHtml(r.issues.join(' • '))}</div>` : ''}
           </div>
           ${r.isMobile ? '' : `
           <div class="btn-group">
@@ -7963,7 +7963,7 @@ function renderCloudHub() {
               ${c.notifyBackup ? '<span class="pill pill-idle">🛡️ Báo Backup</span>' : ''}
               ${c.notifyWatchdog ? '<span class="pill pill-idle">🐕 Báo Watchdog</span>' : ''}
             </div>
-            <div class="proj-path">${c.config?.username ? `User: <code>${escapeHtml(c.config.username)}</code> • ` : ''}${c.config?.defaultRepo ? `Repo: <code>${escapeHtml(c.config.defaultRepo)}</code> • ` : ''}${c.config?.email ? `Email: <code>${escapeHtml(c.config.email)}</code> • ` : ''}${c.config?.chatId ? `ChatID: <code>${escapeHtml(c.config.chatId)}</code> • ` : ''}${c.config?.hostPreview ? `Host: <code>${escapeHtml(c.config.hostPreview)}</code> • ` : ''}Đã gọi ${c.stats?.calls || 0} lần${c.stats?.lastError ? ` • <span style="color:#f87171;">⚠️ ${escapeHtml(c.stats.lastError)}</span>` : ''}</div>
+            <div class="proj-path">${c.config?.username ? `User: <code>${escapeHtml(c.config.username)}</code> • ` : ''}${c.config?.defaultRepo ? `Repo: <code>${escapeHtml(c.config.defaultRepo)}</code> • ` : ''}${c.config?.email ? `Email: <code>${escapeHtml(c.config.email)}</code> • ` : ''}${c.config?.chatId ? `ChatID: <code>${escapeHtml(c.config.chatId)}</code> • ` : ''}${c.config?.hostPreview ? `Host: <code>${escapeHtml(c.config.hostPreview)}</code> • ` : ''}Đã gọi ${c.stats?.calls || 0} lần${c.stats?.lastError ? ` • <span style="color:var(--danger-ink);">⚠️ ${escapeHtml(c.stats.lastError)}</span>` : ''}</div>
           </div>
           <div class="btn-group">
             <button type="button" class="btn btn-xs btn-secondary" onclick="testCloudChannel('${escapeHtml(c.id)}')">🧪 Test</button>
@@ -8188,7 +8188,7 @@ async function browseCloudCurrent(driveIdOverride = '', pathOverride = null) {
   const res = await fetch(`/api/cloud/browse?driveId=${encodeURIComponent(driveId)}&path=${encodeURIComponent(folder)}`);
   const data = await res.json();
   if (!res.ok) {
-    if (listEl) listEl.innerHTML = `<p class="small-text" style="color:#f87171;">❌ ${escapeHtml(data.error || 'Không mở được thư mục Cloud')}</p>`;
+    if (listEl) listEl.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(data.error || 'Không mở được thư mục Cloud')}</p>`;
     return;
   }
 
@@ -8477,7 +8477,7 @@ window.inspectGitHubRepos = async function (channelId) {
   const res = await fetch(`/api/cloud/github/repos?channelId=${encodeURIComponent(channelId)}`);
   const data = await res.json();
   if (!res.ok) {
-    box.innerHTML = `<p class="small-text" style="color:#f87171;">❌ ${escapeHtml(data.error)}</p>`;
+    box.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(data.error)}</p>`;
     return;
   }
   box.innerHTML = `<div class="small-text" style="margin-bottom:6px;"><strong>🐙 GitHub Repositories (${(data.repos || []).length}):</strong></div>` +
@@ -8499,7 +8499,7 @@ window.inspectGmailInbox = async function (channelId) {
   const res = await fetch(`/api/cloud/gmail/messages?channelId=${encodeURIComponent(channelId)}&max=10`);
   const data = await res.json();
   if (!res.ok) {
-    box.innerHTML = `<p class="small-text" style="color:#f87171;">❌ ${escapeHtml(data.error)}</p>`;
+    box.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(data.error)}</p>`;
     return;
   }
   box.innerHTML = `<div class="small-text" style="margin-bottom:6px;"><strong>📧 Gmail (${escapeHtml(data.email || '')}) — 10 thư gần nhất:</strong></div>` +
@@ -8855,7 +8855,7 @@ document.getElementById('eco-dispatch-form')?.addEventListener('submit', async (
       document.getElementById('eco-dispatch-prompt').value = '';
       showToast(`✅ ${data.agentName} đã phản hồi!`);
     } else {
-      outBox.innerHTML = `<p class="small-text" style="color:#f87171;">❌ ${escapeHtml(data.error || 'Agent lỗi')}</p>`;
+      outBox.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(data.error || 'Agent lỗi')}</p>`;
     }
   } finally {
     if (btn) btn.disabled = false;
@@ -9055,7 +9055,7 @@ function renderSelfEvolve() {
             ${iss.publishedCommit ? `<span class="pill pill-ok">GitHub ${escapeHtml(iss.publishedCommit)}${iss.publishedVersion ? ` (v${escapeHtml(iss.publishedVersion)})` : ''}</span>` : ''}
           </div>
           ${iss.fixSummary ? `<div class="proj-path">💡 <strong>AI đã xử lý:</strong> ${escapeHtml(iss.fixSummary)}${iss.modifiedFiles?.length ? ` • Files: <code>${escapeHtml(iss.modifiedFiles.join(', '))}</code>` : ''}</div>` : ''}
-          ${iss.lastError ? `<div class="small-text" style="color:#f87171;">⚠️ ${escapeHtml(iss.lastError)}</div>` : ''}
+          ${iss.lastError ? `<div class="small-text" style="color:var(--danger-ink);">⚠️ ${escapeHtml(iss.lastError)}</div>` : ''}
         </div>
         <div class="btn-group" style="flex-wrap:wrap;">
           <button type="button" class="btn btn-xs btn-primary" ${busy ? 'disabled' : ''} onclick="runSelfEvolveFix('${escapeHtml(iss.id)}', true)">🛠️ AI Sửa → Test → Publish</button>

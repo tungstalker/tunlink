@@ -2655,7 +2655,7 @@ function renderDockAuxModules(state) {
               <strong>${icon} ${esc(r.nodeName)}${activeProj ? ' ★' : ''}</strong>
               <span class="pill ${running ? 'pill-run' : 'pill-done'}">${running ? '⚡ Đang chạy' : '🟢 Đang rảnh'}</span>
             </div>
-            ${activeProj ? `<div class="hdr-sub" style="color:#6ee7b7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">📁 ${esc(activeProj.projectPath || activeProj.projectName)}</div>` : ''}
+            ${activeProj ? `<div class="hdr-sub" style="color:var(--accent-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">📁 ${esc(activeProj.projectPath || activeProj.projectName)}</div>` : ''}
             <div class="dock-worker-sub">
               <span>🧠 ${esc(r.activeModel || (r.clis?.[0] ? `CLI: ${r.clis.join(', ')}` : 'Sẵn sàng'))}</span>
               <span>${r.vramGb ? `${r.vramGb}GB VRAM` : esc(r.gpu || '')}</span>
@@ -2775,7 +2775,7 @@ function renderModelCatalogModule(cat) {
     const accTxt = e.accountEmail ? `${e.accountLabel} (${e.accountEmail})` : e.accountLabel;
     const liveChips = (e.models || []).slice(0, 8).map((m) => `<span class="dt-chip in-window">${esc(m)}</span>`).join('');
     const moreCnt = Math.max(0, (e.models || []).length - 8);
-    const depChips = (e.deprecated || []).slice(0, 4).map((m) => `<span class="dt-chip" style="color:#fca5a5;border-color:rgba(239,68,68,0.45);text-decoration:line-through;" title="Đã khai tử / không hợp lệ">${esc(m)}</span>`).join('');
+    const depChips = (e.deprecated || []).slice(0, 4).map((m) => `<span class="dt-chip" style="color:var(--danger-ink);border-color:var(--danger-border);text-decoration:line-through;" title="Đã khai tử / không hợp lệ">${esc(m)}</span>`).join('');
     return `
       <div class="dt-card ${e.models?.length ? 'enabled' : ''}">
         <div class="dt-card-top">
@@ -2787,7 +2787,7 @@ function renderModelCatalogModule(cat) {
           ${liveChips}${moreCnt > 0 ? `<span class="dt-chip">+${moreCnt} nữa</span>` : ''}
           ${depChips}
         </div>
-        ${e.error && !e.models?.length ? `<div class="hdr-sub" style="color:#fca5a5;">⚠️ ${esc(e.error)}</div>` : ''}
+        ${e.error && !e.models?.length ? `<div class="hdr-sub" style="color:var(--danger-ink);">⚠️ ${esc(e.error)}</div>` : ''}
       </div>`;
   }).join('');
 }

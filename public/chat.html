@@ -3,18 +3,39 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0f172a" />
+  <meta name="theme-color" content="#090d16" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <script>
+    (function () {
+      try {
+        var p = localStorage.getItem('tunlink_theme_v1') || 'dark';
+        var r = (p === 'light' || p === 'dark') ? p : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        var s = localStorage.getItem('tunlink_font_scale_v1') || 'normal';
+        var d = document.documentElement;
+        d.dataset.theme = r;
+        d.dataset.themePref = p;
+        d.dataset.fontScale = (s === 'compact' || s === 'normal' || s === 'comfortable') ? s : 'normal';
+        d.style.colorScheme = r;
+        var m = document.querySelector('meta[name="theme-color"]');
+        if (m) m.setAttribute('content', r === 'light' ? '#f3f6fb' : '#090d16');
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" />
   <link rel="manifest" href="/manifest.json" />
   <title>TunLink AI Swarm — Trò chuyện &amp; Điều phối AI Toàn màn hình</title>
   <link rel="stylesheet" href="/chat.css" />
+  <link rel="stylesheet" href="/theme.css" />
 </head>
 <body>
   <!-- Login Screen (for Phone / Remote Access) -->
   <div id="login-view" class="login-wrap hidden">
     <div class="login-card">
-      <div style="display:flex;justify-content:flex-end;margin-bottom:6px;">
+      <div style="display:flex;justify-content:flex-end;align-items:center;gap:6px;margin-bottom:6px;">
+        <button type="button" class="theme-toggle-btn" data-theme-toggle data-theme-compact="1" data-no-i18n></button>
         <button type="button" class="btn btn-xs btn-ghost" data-lang-toggle data-no-i18n>🌐 VI → EN</button>
       </div>
       <div class="login-logo">🤖</div>
@@ -24,7 +45,7 @@
         <input id="pin-input" class="pin-input" type="password" placeholder="Nhập mật khẩu hoặc mã PIN..." autocomplete="current-password" required />
         <button type="submit" id="btn-login" class="btn btn-primary btn-full">🔓 Mở khóa Trò chuyện AI</button>
       </form>
-      <div style="margin-top:12px"><a href="/" style="color:#93c5fd;font-size:0.85rem;text-decoration:none">← Về trang quản trị chính</a></div>
+      <div style="margin-top:12px"><a href="/" style="color:var(--primary-ink);font-size:0.85rem;text-decoration:none">← Về trang quản trị chính</a></div>
       <div id="login-err" class="err-text"></div>
     </div>
   </div>
@@ -82,6 +103,7 @@
           <span class="mi-ic">🔇</span>
           <span class="mi-txt">Tự đọc phản hồi AI: Đang tắt</span>
         </button>
+        <button type="button" id="btn-menu-theme-toggle" class="menu-item" data-theme-toggle data-no-i18n></button>
       </div>
 
       <div class="menu-group">
@@ -151,7 +173,8 @@
           <span id="dt-header-badge" class="ctx-badge dt-hdr-pill" title="Trạng thái bộ lập lịch Daily Task">📅 Daily: 0 bật</span>
           <button type="button" id="btn-fullscreen-toggle" class="btn btn-xs btn-ghost" title="Bật / Tắt toàn màn hình trình duyệt">⛶ Full</button>
           <button type="button" id="btn-toggle-right-dock" class="btn btn-xs btn-accent" title="Ẩn / Hiện cột Module bên phải">🧩 Module <span id="right-dock-count-badge" class="mini-count">3</span></button>
-          <button type="button" class="btn btn-xs btn-ghost" data-lang-toggle data-no-i18n title="Switch Vietnamese / English">🌐 VI → EN</button>
+          <button type="button" class="theme-toggle-btn" id="btn-chat-theme-toggle" data-theme-toggle data-theme-compact="1" data-no-i18n></button>
+          <button type="button" class="btn btn-xs btn-ghost chat-hdr-lang" data-lang-toggle data-no-i18n title="Switch Vietnamese / English">🌐 VI → EN</button>
           <a href="/" class="btn btn-xs btn-home-top" title="Quay về giao diện trang chủ chính">🏠 Trang chủ</a>
         </div>
       </header>
@@ -916,6 +939,7 @@
 
   <div id="toast" class="toast hidden"></div>
   <script src="/i18n.js"></script>
+  <script src="/theme.js"></script>
   <script src="/chat.js"></script>
 </body>
 </html>
