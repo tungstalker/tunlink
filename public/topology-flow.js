@@ -735,10 +735,10 @@
       maxY = Math.max(maxY, p.y + 72);
     }
 
-    const pad = 34;
+    const pad = 24;
     const contentW = Math.max(200, maxX - minX + pad * 2);
     const contentH = Math.max(180, maxY - minY + pad * 2);
-    const scale = Math.max(0.32, Math.min(1.15, Math.min(rect.width / contentW, rect.height / contentH)));
+    const scale = Math.max(0.20, Math.min(1.15, Math.min(rect.width / contentW, rect.height / contentH)));
 
     state.transform.scale = scale;
     state.transform.x = (rect.width - (maxX - minX) * scale) / 2 - minX * scale;
@@ -753,7 +753,7 @@
     const cx = clientX !== null ? clientX - rect.left : rect.width / 2;
     const cy = clientY !== null ? clientY - rect.top : rect.height / 2;
     const oldScale = state.transform.scale;
-    const newScale = Math.max(0.28, Math.min(2.2, oldScale * factor));
+    const newScale = Math.max(0.20, Math.min(2.2, oldScale * factor));
     const worldX = (cx - state.transform.x) / oldScale;
     const worldY = (cy - state.transform.y) / oldScale;
     state.transform.scale = newScale;
@@ -870,7 +870,7 @@
         const pts = Array.from(state.pointers.values());
         const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
         const ratio = dist / state.pinchState.dist;
-        const newScale = Math.max(0.28, Math.min(2.2, state.pinchState.origScale * ratio));
+        const newScale = Math.max(0.20, Math.min(2.2, state.pinchState.origScale * ratio));
         const rect = stage.getBoundingClientRect();
         const cx = state.pinchState.centerX - rect.left;
         const cy = state.pinchState.centerY - rect.top;
