@@ -185,6 +185,7 @@ test('SwarmOrchestrator executes DAG waves with handoff context and auto-retries
     ];
 
     const orchestrator = new SwarmOrchestrator({
+      dataDir: tmpDir,
       getConfig: () => cfg,
       getLinkedNodes: async () => nodes,
       resolveTarget: () => null,
