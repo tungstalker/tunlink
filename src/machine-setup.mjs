@@ -10,6 +10,9 @@ import {
   findRustDeskBinary,
   installRustDeskOnThisMachine,
   fetchLatestRustDeskAsset,
+  findCrossDeskBinary,
+  installCrossDeskOnThisMachine,
+  fetchLatestCrossDeskAsset,
   findTailscaleBinary
 } from './integrations.mjs';
 import { findGitBinary } from './updater.mjs';
@@ -68,6 +71,16 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         requiresAdmin: true,
         description: 'Điều khiển màn hình 60fps siêu mượt xuyên NAT/Internet 1-chạm.',
         commandHint: 'GitHub Releases .exe (--silent-install)'
+      },
+      {
+        id: 'crossdesk',
+        name: 'CrossDesk Remote (kunkundi)',
+        icon: '💠',
+        category: 'remote',
+        essential: false,
+        requiresAdmin: true,
+        description: 'Kênh điều khiển máy tính mã nguồn mở (MiniRTC), hỗ trợ Web Client & Direct IP :52888.',
+        commandHint: 'GitHub Releases kunkundi/crossdesk .exe (/S)'
       },
       {
         id: 'tailscale',
@@ -145,6 +158,16 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         commandHint: 'GitHub Releases .deb && sudo apt-get install -y ./rustdesk.deb'
       },
       {
+        id: 'crossdesk',
+        name: 'CrossDesk Remote (.deb)',
+        icon: '💠',
+        category: 'remote',
+        essential: false,
+        requiresAdmin: true,
+        description: 'Tự tải gói .deb từ github.com/kunkundi/crossdesk — hỗ trợ GUI, Headless & Web Client.',
+        commandHint: 'GitHub Releases .deb && sudo apt-get install -y ./crossdesk.deb'
+      },
+      {
         id: 'tailscale',
         name: 'Tailscale VPN Mesh',
         icon: '🛡️',
@@ -210,6 +233,16 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         commandHint: 'brew install --cask rustdesk'
       },
       {
+        id: 'crossdesk',
+        name: 'CrossDesk Remote (.pkg)',
+        icon: '💠',
+        category: 'remote',
+        essential: false,
+        requiresAdmin: true,
+        description: 'Điều khiển màn hình macOS siêu nhẹ (hỗ trợ Web Client & Direct IP).',
+        commandHint: 'GitHub Releases kunkundi/crossdesk .pkg'
+      },
+      {
         id: 'tailscale',
         name: 'Tailscale VPN Mesh',
         icon: '🛡️',
@@ -273,6 +306,16 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
       requiresAdmin: false,
       description: 'Mở trang tải RustDesk APK chính thức trên thiết bị Android.',
       commandHint: 'https://github.com/rustdesk/rustdesk/releases/latest'
+    },
+    {
+      id: 'android-crossdesk',
+      name: 'CrossDesk Remote (Android)',
+      icon: '💠',
+      category: 'remote',
+      essential: false,
+      requiresAdmin: false,
+      description: 'Mở trang tải CrossDesk APK chính thức (kunkundi/crossdesk) trên thiết bị Android.',
+      commandHint: 'https://github.com/kunkundi/crossdesk/releases/latest'
     }
   ];
 }
@@ -474,8 +517,9 @@ export async function detectMachineSoftwareStatus() {
   const platform = normalizePlatform(process.platform);
   const catalog = getEssentialSoftwareCatalog(platform);
 
-  const [rustdeskBin, tailscaleBin, gitBin, ollamaPort, ollamaCmd, cf, autoStart, pyInfo, linuxTools] = await Promise.all([
+  const [rustdeskBin, crossdeskBin, tailscaleBin, gitBin, ollamaPort, ollamaCmd, cf, autoStart, pyInfo, linuxTools] = await Promise.all([
     findRustDeskBinary(true).catch(() => null),
+    findCrossDeskBinary(true).catch(() => null),
     findTailscaleBinary(true).catch(() => null),
     findGitBinary().catch(() => null),
     probeTcpPort(11434),
@@ -488,6 +532,7 @@ export async function detectMachineSoftwareStatus() {
 
   const statusMap = {
     rustdesk: { installed: Boolean(rustdeskBin), detail: rustdeskBin || '' },
+    crossdesk: { installed: Boolean(crossdeskBin), detail: crossdeskBin || '' },
     tailscale: { installed: Boolean(tailscaleBin), detail: tailscaleBin || '' },
     git: { installed: Boolean(gitBin), detail: gitBin || '' },
     ollama: { installed: Boolean(ollamaPort || ollamaCmd), detail: ollamaPort ? 'Đang chạy (:11434)' : ollamaCmd ? 'Đã cài' : '' },
@@ -809,6 +854,9 @@ export async function installMachineSoftware({ id, sudoPassword = '' } = {}) {
     if (pkgId === 'rustdesk') {
       return installRustDeskOnThisMachine();
     }
+    if (pkgId === 'crossdesk') {
+      return installCrossDeskOnThisMachine();
+    }
 
     const wingetMap = {
       tailscale: { wingetId: 'Tailscale.Tailscale', label: 'Tailscale VPN', admin: true },
@@ -1000,6 +1048,37 @@ winget install -e --id ${target.wingetId} --accept-package-agreements --accept-s
       }
     }
 
+    if (pkgId === 'crossdesk') {
+      const existing = await findCrossDeskBinary(true);
+      if (existing) {
+        return { ok: true, alreadyInstalled: true, binPath: existing, message: `CrossDesk đã được cài sẵn tại ${existing}!` };
+      }
+      const asset = await fetchLatestCrossDeskAsset('linux');
+      const debPath = path.join(os.tmpdir(), `tunlink-${asset.name.replace(/[^a-zA-Z0-9._-]/g, '')}`);
+      const dlRes = await fetch(asset.url, {
+        redirect: 'follow',
+        headers: { 'User-Agent': 'TunLink-Installer' },
+        signal: AbortSignal.timeout(120000)
+      });
+      if (!dlRes.ok) throw new Error(`Tải CrossDesk .deb thất bại (HTTP ${dlRes.status}).`);
+      const buf = Buffer.from(await dlRes.arrayBuffer());
+      if (buf.length < 5 * 1024 * 1024) {
+        throw new Error(`File CrossDesk .deb không hợp lệ (${(buf.length / 1024).toFixed(0)} KB).`);
+      }
+      fs.writeFileSync(debPath, buf);
+      try {
+        const r = await runLinuxAdminShell(
+          `DEBIAN_FRONTEND=noninteractive apt-get install -y "${debPath}" || (DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y "${debPath}")`,
+          sudoPassword,
+          180000
+        );
+        if (!r.ok) return r;
+        return { ok: true, version: asset.tag, message: `Đã tải và cài xong CrossDesk ${asset.tag || ''} trên Ubuntu!` };
+      } finally {
+        try { fs.unlinkSync(debPath); } catch {}
+      }
+    }
+
     if (pkgId === 'cloudflared') {
       const arch = process.arch === 'arm64' ? 'arm64' : 'amd64';
       const debUrl = `https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${arch}.deb`;
@@ -1021,6 +1100,32 @@ winget install -e --id ${target.wingetId} --accept-package-agreements --accept-s
 
   // MACOS INSTALLERS
   if (process.platform === 'darwin') {
+    if (pkgId === 'crossdesk') {
+      const existing = await findCrossDeskBinary(true);
+      if (existing) {
+        return { ok: true, alreadyInstalled: true, binPath: existing, message: `CrossDesk đã được cài sẵn tại ${existing}!` };
+      }
+      const asset = await fetchLatestCrossDeskAsset('darwin');
+      const pkgPath = path.join(os.tmpdir(), `tunlink-${asset.name.replace(/[^a-zA-Z0-9._-]/g, '')}`);
+      const dlRes = await fetch(asset.url, {
+        redirect: 'follow',
+        headers: { 'User-Agent': 'TunLink-Installer' },
+        signal: AbortSignal.timeout(120000)
+      });
+      if (!dlRes.ok) throw new Error(`Tải CrossDesk .pkg thất bại (HTTP ${dlRes.status}).`);
+      const buf = Buffer.from(await dlRes.arrayBuffer());
+      if (buf.length < 5 * 1024 * 1024) {
+        throw new Error(`File CrossDesk .pkg không hợp lệ (${(buf.length / 1024).toFixed(0)} KB).`);
+      }
+      fs.writeFileSync(pkgPath, buf);
+      spawn('open', [pkgPath], { detached: true, stdio: 'ignore' }).unref();
+      return {
+        ok: true,
+        version: asset.tag,
+        message: `Đã tải CrossDesk ${asset.tag} và mở trình cài đặt macOS (.pkg). Hãy bấm Tiếp tục trong cửa sổ cài đặt!`
+      };
+    }
+
     const brewMap = {
       rustdesk: ['install', '--cask', 'rustdesk'],
       tailscale: ['install', '--cask', 'tailscale'],

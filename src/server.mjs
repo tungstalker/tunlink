@@ -89,6 +89,10 @@ import {
   applyLocalRustDeskPassword,
   launchRustDeskConnect,
   installRustDeskOnThisMachine,
+  detectCrossDesk,
+  launchCrossDeskApp,
+  installCrossDeskOnThisMachine,
+  normalizeCrossDeskWebUrl,
   detectTailscale,
   controlTailscale,
   applyLocalRdpCredentials,
@@ -168,7 +172,7 @@ import {
 } from './machine-setup.mjs';
 import { WorkflowEngine } from './workflow-engine.mjs';
 
-let APP_VERSION = '5.13.124';
+let APP_VERSION = '5.13.125';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -3636,8 +3640,10 @@ async function handleRequest(req, res) {
       '/api/mesh/remote/input',
       '/api/mesh/remote/rdp',
       '/api/mesh/remote/rustdesk',
+      '/api/mesh/remote/crossdesk',
       '/api/integrations/rdp-creds',
       '/api/integrations/rustdesk',
+      '/api/integrations/crossdesk',
       '/api/integrations/tailscale',
       '/api/mesh/sync',
       '/api/mesh/fs/list',
@@ -3737,10 +3743,16 @@ async function handleRequest(req, res) {
 
       // Per-machine settings snapshot (used directly or via /<slot>/api/node/settings-snapshot so /2 edits Machine #2!)
       if (req.method === 'GET' && pathname === '/api/node/settings-snapshot') {
-        const [localRustDesk, localTailscale] = await Promise.all([
+        const [localRustDesk, localCrossDesk, localTailscale] = await Promise.all([
           detectRustDesk(config),
+          detectCrossDesk(config),
           detectTailscale()
         ]);
+        if (localCrossDesk?.id && !config.crossdesk?.id) {
+          config.crossdesk = config.crossdesk || { id: '', password: '', directPort: 52888, serverHost: '', serverPort: 9099, webUrl: 'https://web.crossdesk.cn/' };
+          config.crossdesk.id = localCrossDesk.id;
+          saveConfig(config);
+        }
         const { nodeToSlot } = syncNodeSlots(config, saveConfig);
         const allowPin = canExposeOwnPin(req);
         return sendJson(res, 200, {
@@ -3769,6 +3781,7 @@ async function handleRequest(req, res) {
               port: config.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389)
             },
             rustdesk: localRustDesk,
+            crossdesk: localCrossDesk,
             tailscale: localTailscale
           }
         }, allowPin ? buildPinCorsHeaders(req) : {});
@@ -3778,17 +3791,25 @@ async function handleRequest(req, res) {
       if (req.method === 'GET' && pathname === '/api/mesh/nodes') {
         ensureSwarmState(config);
         const activeSwarmId = getActiveSwarmId(config);
-        const [rawNodes, aiHub, localRustDesk, localTailscale] = await Promise.all([
+        const [rawNodes, aiHub, localRustDesk, localCrossDesk, localTailscale] = await Promise.all([
           getLinkedNodes(),
           findBestAiHub(activeSwarmId),
           detectRustDesk(config),
+          detectCrossDesk(config),
           detectTailscale()
         ]);
+        let cfgDirty = false;
         if (localRustDesk?.id && !config.rustdesk?.id) {
           config.rustdesk = config.rustdesk || { id: '', password: '' };
           config.rustdesk.id = localRustDesk.id;
-          saveConfig(config);
+          cfgDirty = true;
         }
+        if (localCrossDesk?.id && !config.crossdesk?.id) {
+          config.crossdesk = config.crossdesk || { id: '', password: '', directPort: 52888, serverHost: '', serverPort: 9099, webUrl: 'https://web.crossdesk.cn/' };
+          config.crossdesk.id = localCrossDesk.id;
+          cfgDirty = true;
+        }
+        if (cfgDirty) saveConfig(config);
         const { slotToNode, nodeToSlot } = syncNodeSlots(config, saveConfig);
         const activePublicBase = tunnel.getActivePublicUrl();
         const lanBase = `http://${getPrimaryLanIp()}:${config.httpPort}`;
@@ -3896,6 +3917,7 @@ async function handleRequest(req, res) {
               port: config.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389)
             },
             rustdesk: localRustDesk,
+            crossdesk: localCrossDesk,
             tailscale: localTailscale
           }
         }, allowPin ? buildPinCorsHeaders(req) : {});
@@ -5586,7 +5608,8 @@ async function handleRequest(req, res) {
         if (peerPlatform === 'android') {
           const androidUrls = {
             'android-tailscale': 'https://play.google.com/store/apps/details?id=com.tailscale.ipn',
-            'android-rustdesk': 'https://github.com/rustdesk/rustdesk/releases/latest'
+            'android-rustdesk': 'https://github.com/rustdesk/rustdesk/releases/latest',
+            'android-crossdesk': 'https://github.com/kunkundi/crossdesk/releases/latest'
           };
           const targetUrl = androidUrls[String(body.id || '').toLowerCase()];
           if (!targetUrl) return sendJson(res, 400, { error: 'Mã ứng dụng Android không hợp lệ.' });
@@ -6204,6 +6227,188 @@ async function handleRequest(req, res) {
 
         const result = await launchRustDeskConnect({ targetId, directHost, password });
         return sendJson(res, 200, { ...result, nodeName: node?.nodeName || peer?.nodeName });
+      }
+
+      // CrossDesk: save ID/password/directPort/webUrl, rescan, launch local OR install
+      if (req.method === 'POST' && pathname === '/api/integrations/crossdesk') {
+        const body = await readJsonBody(req);
+        config.crossdesk = config.crossdesk || {
+          id: '',
+          password: '',
+          directPort: 52888,
+          serverHost: '',
+          serverPort: 9099,
+          webUrl: 'https://web.crossdesk.cn/'
+        };
+        if (body.action === 'install') {
+          const out = await installMachineSoftware({ id: 'crossdesk', sudoPassword: body.sudoPassword || '' });
+          const cd = await detectCrossDesk(config, true);
+          if (cd.id && !config.crossdesk.id) {
+            config.crossdesk.id = cd.id;
+            saveConfig(config);
+          }
+          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, { ...out, crossdesk: cd });
+        }
+        if (body.action === 'detect' || body.action === 'rescan') {
+          const cd = await detectCrossDesk(config, true);
+          if (cd.id && !config.crossdesk.id) {
+            config.crossdesk.id = cd.id;
+            saveConfig(config);
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            crossdesk: cd,
+            message: cd.installed
+              ? (cd.id ? `Đã nhận diện CrossDesk ID: ${cd.id}` : 'Đã thấy CrossDesk! Mở app để lấy ID 9 số và nhập vào TunLink.')
+              : 'Chưa thấy CrossDesk trên máy này.'
+          });
+        }
+        if (body.action === 'launch-local') {
+          const launched = await launchCrossDeskApp({ mode: 'desktop', webUrl: config.crossdesk.webUrl });
+          return sendJson(res, 200, {
+            ...launched,
+            message: 'Đã mở ứng dụng CrossDesk trên máy này!',
+            crossdesk: await detectCrossDesk(config, true)
+          });
+        }
+
+        if (typeof body.id === 'string') config.crossdesk.id = body.id.trim();
+        if (typeof body.password === 'string') {
+          if (body.password === '__CLEAR__') {
+            config.crossdesk.password = '';
+          } else if (body.password.trim()) {
+            config.crossdesk.password = body.password.trim();
+          }
+        }
+        if (body.directPort !== undefined) {
+          const port = Number(body.directPort);
+          if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+            config.crossdesk.directPort = port;
+          }
+        }
+        if (typeof body.serverHost === 'string') {
+          config.crossdesk.serverHost = body.serverHost.trim();
+        }
+        if (body.serverPort !== undefined) {
+          const sp = Number(body.serverPort);
+          if (Number.isInteger(sp) && sp >= 1 && sp <= 65535) {
+            config.crossdesk.serverPort = sp;
+          }
+        }
+        if (typeof body.webUrl === 'string') {
+          config.crossdesk.webUrl = normalizeCrossDeskWebUrl(body.webUrl);
+        }
+        const cd = await detectCrossDesk(config, true);
+        if (cd.id && !config.crossdesk.id) config.crossdesk.id = cd.id;
+        saveConfig(config);
+        return sendJson(res, 200, {
+          ok: true,
+          message: 'Đã lưu cấu hình CrossDesk!',
+          crossdesk: await detectCrossDesk(config, true)
+        });
+      }
+
+      // CrossDesk peer connection info / Web Client / Desktop App launch
+      if (req.method === 'POST' && pathname === '/api/mesh/remote/crossdesk') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId, null);
+        if (!resolved || resolved.isSelf) {
+          return sendJson(res, 400, { error: 'Hãy chọn một máy đã liên kết khác để kết nối CrossDesk.' });
+        }
+        const { node, peer, baseUrl } = resolved;
+        let targetId = (body.targetId && String(body.targetId).trim()) || node?.crossdesk?.id || peer?.crossdeskId || '';
+        let password = typeof body.password === 'string' && body.password !== '' ? body.password : (peer?.savedCrossDeskPassword || '');
+        let directPort = Number(body.directPort) || node?.crossdesk?.directPort || peer?.crossdeskDirectPort || 52888;
+        let webUrl = normalizeCrossDeskWebUrl(body.webUrl || node?.crossdesk?.webUrl || config.crossdesk?.webUrl);
+        const directHost = node?.routeType === 'tailscale' && node?.tailscaleIp
+          ? node.tailscaleIp
+          : (node?.lanIp || peer?.lanIp || node?.tailscaleIp || peer?.tailscaleIp || '');
+
+        // Zero-Trust Control ACL check on remote machine when peer supports Control ACL
+        if (node?.online && node?.controlAclSupported && node?.callerControlAllowed === false) {
+          try {
+            const aclRes = await peerFetch(resolved, '/api/control-acl/status');
+            if (aclRes.ok) {
+              const aclData = await aclRes.json().catch(() => ({}));
+              if (aclData.allowed === false) {
+                return sendJson(res, 403, {
+                  ok: false,
+                  code: 'CONTROL_PERMISSION_REQUIRED',
+                  targetNodeId: node.nodeId,
+                  targetNodeName: node.nodeName || peer?.nodeName || node.nodeId,
+                  error: `Máy "${node.nodeName || peer?.nodeName || node.nodeId}" chưa cấp quyền điều khiển cho máy này. Hãy bấm "Xin cấp quyền truy cập" và nhập Mã PIN điều khiển của máy đó.`
+                });
+              }
+            }
+          } catch {}
+        }
+
+        if ((!targetId || !password) && baseUrl && node?.online) {
+          try {
+            const credRes = await fetch(`${baseUrl}/api/integrations/peer-creds`, { headers: peerAuthHeaders(peer) });
+            if (credRes.status === 403) {
+              return sendJson(res, 403, await credRes.json().catch(() => ({})));
+            }
+            if (credRes.ok) {
+              const creds = await credRes.json();
+              if (!targetId && creds.crossdesk?.id) targetId = creds.crossdesk.id;
+              if (!password && creds.crossdesk?.password) password = creds.crossdesk.password;
+              if (!body.directPort && creds.crossdesk?.directPort) directPort = Number(creds.crossdesk.directPort) || directPort;
+              if (!body.webUrl && creds.crossdesk?.webUrl) webUrl = normalizeCrossDeskWebUrl(creds.crossdesk.webUrl);
+            }
+          } catch {}
+        }
+
+        if (body.saveForPeer && peer) {
+          if (targetId) peer.crossdeskId = targetId;
+          if (typeof body.password === 'string') {
+            peer.savedCrossDeskPassword = body.password.trim();
+            password = peer.savedCrossDeskPassword;
+          } else if (password) {
+            peer.savedCrossDeskPassword = password;
+          }
+          if (directPort >= 1 && directPort <= 65535) peer.crossdeskDirectPort = directPort;
+          saveConfig(config);
+        }
+
+        const directAddress = directHost ? `${directHost}:${directPort}` : '';
+        const localCd = await detectCrossDesk(config);
+        const mode = String(body.mode || 'desktop').toLowerCase();
+        const nodeName = node?.nodeName || peer?.nodeName || resolved.nodeId;
+
+        if (mode === 'info' || mode === 'web') {
+          return sendJson(res, 200, {
+            ok: true,
+            mode,
+            nodeName,
+            platform: node?.platform || peer?.platform || '',
+            targetId,
+            password,
+            hasPassword: Boolean(password),
+            directHost,
+            directPort,
+            directAddress,
+            webUrl,
+            localInstalled: localCd.installed
+          });
+        }
+
+        const result = await launchCrossDeskApp({
+          targetId,
+          directHost,
+          directPort,
+          password,
+          mode: 'desktop',
+          webUrl
+        });
+        return sendJson(res, 200, {
+          ...result,
+          nodeName,
+          password,
+          directHost,
+          directPort,
+          localInstalled: true
+        });
       }
 
       // Tailscale control (up / down / install / scan tailnet for TunLink peers!)
@@ -7793,12 +7998,18 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, await bridge.receiveClipboard(body.text, fromName));
       }
 
-      // Trusted Peer Credentials Exchange (for 1-click Auto-Login RDP & RustDesk!)
+      // Trusted Peer Credentials Exchange (for 1-click Auto-Login RDP, RustDesk & CrossDesk!)
       if (req.method === 'GET' && pathname === '/api/integrations/peer-creds') {
-        const rd = await detectRustDesk(config);
+        const [rd, cd] = await Promise.all([detectRustDesk(config), detectCrossDesk(config)]);
         return sendJson(res, 200, {
           rdp: config.rdpCredentials || { username: os.userInfo().username || '', password: '', port: os.platform() === 'darwin' ? 5900 : 3389 },
-          rustdesk: { id: config.rustdesk?.id || rd.id || '', password: config.rustdesk?.password || '' }
+          rustdesk: { id: config.rustdesk?.id || rd.id || '', password: config.rustdesk?.password || '' },
+          crossdesk: {
+            id: config.crossdesk?.id || cd.id || '',
+            password: config.crossdesk?.password || '',
+            directPort: Number(config.crossdesk?.directPort) || cd.directPort || 52888,
+            webUrl: normalizeCrossDeskWebUrl(config.crossdesk?.webUrl || cd.webUrl)
+          }
         });
       }
 
