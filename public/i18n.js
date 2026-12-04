@@ -131,6 +131,23 @@
     ['Tiêu chuẩn', 'Standard'],
     ['Lớn rõ', 'Comfortable'],
 
+    // External API Gateway (Per-Machine & Swarm /v1 + Hermes)
+    ['🔌 Cấp API', '🔌 Issue API'],
+    ['🔌 Cấp API cho Hermes', '🔌 Issue API for Hermes'],
+    ['🌐 Cấp API Ra Ngoài (Gateway / Hermes)', '🌐 Outbound API Gateway (Hermes / 3rd-Party)'],
+    ['☁️ Kho API Vào (Pool)', '☁️ Inbound API Pool'],
+    ['🤖 Worker & CLI', '🤖 Workers & CLI'],
+    ['📋 Tất cả', '📋 All'],
+    ['⏸ Tạm tắt Gateway', '⏸ Pause Gateway'],
+    ['▶ Bật Gateway', '▶ Enable Gateway'],
+    ['🔑 Tạo Key Swarm', '🔑 Create Swarm Key'],
+    ['🔑 Cấp Key', '🔑 Issue Key'],
+    ['🖥️ Cấp cho Từng Máy', '🖥️ Per-Machine Scope'],
+    ['🐝 Cấp cho Toàn Swarm', '🐝 Whole-Swarm Scope'],
+    ['🔑 Tạo API Key & Lấy cấu hình Hermes', '🔑 Create API Key & Get Hermes Config'],
+    ['📋 Copy API Key', '📋 Copy API Key'],
+    ['Thu hồi', 'Revoke'],
+
     // Login Download / Join Swarm Gate & Zero-Trust Control ACL (v5.11.0)
     ['Thiết bị này', 'This Device'],
     ['Chưa có TunLink trên máy này?', 'TunLink not installed on this device?'],

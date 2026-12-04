@@ -2255,6 +2255,9 @@ function switchWorkspaceTab(tabId) {
   if (tabId === 'tab-workflow' && typeof loadWorkflowOverview === 'function') {
     loadWorkflowOverview(true);
   }
+  if (tabId === 'tab-aipool' && window.TunLinkExtApi && typeof window.TunLinkExtApi.loadCluster === 'function') {
+    window.TunLinkExtApi.loadCluster();
+  }
   if (tabId === 'tab-security' && typeof window.loadAllianceDefaultSettings === 'function') {
     window.loadAllianceDefaultSettings();
   }
@@ -8589,6 +8592,7 @@ function renderEcosystemPanel() {
             ${b.canLaunch ? `<button type="button" class="btn btn-xs btn-primary" onclick="launchEcoApp('${escapeHtml(b.id)}')">▶ Mở</button>` : ''}
             ${!b.installed && b.id !== 'nod' ? `<button type="button" class="btn btn-xs btn-secondary" onclick="installEcoApp('${escapeHtml(b.id)}')">⬇️ Cài</button>` : ''}
             <button type="button" class="btn btn-xs btn-ghost" onclick="configureEcoBuiltin('${escapeHtml(b.id)}', '${escapeHtml(b.endpointUrl || '')}', '${escapeHtml(b.model || '')}')">⚙️ Cấu hình</button>
+            ${b.id === 'hermes' ? `<button type="button" class="btn btn-xs btn-primary" onclick="window.TunLinkExtApi?.openForSwarm?.()">🔌 Cấp API cho Hermes</button>` : ''}
             <button type="button" class="btn btn-xs btn-accent" onclick="copyEcoBridgeSnippet('${escapeHtml(b.id)}')">📋 Bridge</button>
           </div>
         </div>`;
@@ -9804,6 +9808,12 @@ document.getElementById('btn-detail-terminal')?.addEventListener('click', () => 
 document.getElementById('btn-detail-explorer')?.addEventListener('click', () => {
   const nodeId = document.getElementById('ctrl-target-node')?.value;
   if (nodeId) window.openExplorerFor(nodeId);
+});
+document.getElementById('btn-detail-ext-api')?.addEventListener('click', () => {
+  const nodeId = document.getElementById('ctrl-target-node')?.value || activeHomeDetailNodeId;
+  if (window.TunLinkExtApi && typeof window.TunLinkExtApi.openForMachine === 'function') {
+    window.TunLinkExtApi.openForMachine(nodeId);
+  }
 });
 document.getElementById('ctrl-target-node')?.addEventListener('change', (e) => {
   if (activeHomeDetailNodeId) {
