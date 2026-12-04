@@ -30,6 +30,7 @@
   <link rel="stylesheet" href="/style.css" />
   <link rel="stylesheet" href="/model-lab.css" />
   <link rel="stylesheet" href="/alliance.css" />
+  <link rel="stylesheet" href="/ext-api.css" />
   <link rel="stylesheet" href="/theme.css" />
 </head>
 <body>
@@ -41,7 +42,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.14.5</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.15.1</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -144,7 +145,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.14.5</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.15.1</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -297,6 +298,7 @@
                     <button type="button" id="btn-open-crossdesk" class="btn btn-secondary btn-xs">💠 CrossDesk</button>
                     <button type="button" id="btn-detail-terminal" class="btn btn-ghost btn-xs">💻 Terminal</button>
                     <button type="button" id="btn-detail-explorer" class="btn btn-ghost btn-xs">🗂️ File</button>
+                    <button type="button" id="btn-detail-ext-api" class="btn btn-accent btn-xs">🔌 Cấp API</button>
                     <button type="button" id="btn-detail-software" class="btn btn-secondary btn-xs">📦 Cài phần mềm</button>
                     <button type="button" id="btn-refresh-telemetry" class="btn btn-ghost btn-xs">🔄 Thông số</button>
                   </div>
@@ -1701,7 +1703,31 @@
 
           <!-- ==================== TAB: EXTERNAL API POOL & CLI ACCOUNT ROTATION ==================== -->
           <div id="tab-aipool" class="tab-pane hidden">
-            <section class="card">
+            <div class="extapi-subnav" role="tablist" aria-label="Chế độ API Pool & External Gateway">
+              <button type="button" class="extapi-subnav-btn active" data-aipool-subview="all">📋 Tất cả</button>
+              <button type="button" class="extapi-subnav-btn" data-aipool-subview="gateway">🌐 Cấp API Ra Ngoài (Gateway / Hermes)</button>
+              <button type="button" class="extapi-subnav-btn" data-aipool-subview="pool">☁️ Kho API Vào (Pool)</button>
+              <button type="button" class="extapi-subnav-btn" data-aipool-subview="workers">🤖 Worker &amp; CLI</button>
+            </div>
+
+            <section id="ext-api-gateway-section" class="card extapi-card">
+              <div class="card-head">
+                <div>
+                  <h2>🌐 Cấp API Ra Ngoài — Từng Máy &amp; Toàn Swarm (OpenAI <code>/v1</code> + Hermes Agent)</h2>
+                  <span class="muted small-text">Mỗi máy trong Swarm (<code>/&lt;slot&gt;/v1</code> hoặc IP trực tiếp) và Toàn Swarm (<code>/v1</code>) đều cấp được API Key riêng cho Hermes Agent, OpenClaw, Cursor, Python/JS SDK hoặc bên thứ 3.</span>
+                </div>
+                <div class="extapi-head-actions">
+                  <span id="extapi-status-pill" class="pill pill-idle">Đang tải...</span>
+                  <button type="button" id="btn-extapi-master-toggle" class="btn btn-xs btn-warn-xs">⏸ Tạm tắt Gateway</button>
+                  <button type="button" id="btn-extapi-refresh" class="btn btn-xs btn-ghost">🔄 Làm mới</button>
+                </div>
+              </div>
+              <div id="extapi-root">
+                <p class="muted small-text">Đang tải danh sách Endpoint &amp; API Keys của cụm máy...</p>
+              </div>
+            </section>
+
+            <section id="aipool-in-providers-card" class="card mt-12">
               <div class="card-head">
                 <h2>☁️ Kho API Bên Ngoài (Dùng chung cho cả mạng • Không tốn RAM/GPU)</h2>
                 <span id="aipool-api-pill" class="pill pill-idle">0 API sẵn sàng</span>
@@ -1810,7 +1836,7 @@
               </div>
             </section>
 
-            <section class="card mt-12" id="aipool-worker-section">
+            <section id="aipool-worker-card" class="card mt-12">
               <div class="card-head">
                 <h2>🖥️ Tự động Phân bổ CLI, Gmail (5–10h) &amp; API theo từng Máy Worker</h2>
                 <span id="ap-worker-summary-pill" class="pill pill-idle">Đang tải máy Worker...</span>
@@ -1872,7 +1898,7 @@
               </details>
             </section>
 
-            <section class="card mt-12">
+            <section id="aipool-cli-card" class="card mt-12">
               <div class="card-head">
                 <h2>🔄 Xoay vòng CLI &amp; Quản lý nhiều Tài khoản AI (Tiết kiệm Token)</h2>
                 <div class="btn-group">
@@ -1970,7 +1996,7 @@
               <div id="aipool-accounts-list" class="files-list mt-12"></div>
             </section>
 
-            <section class="card mt-12">
+            <section id="aipool-log-card" class="card mt-12">
               <div class="card-head">
                 <h2>📜 Nhật ký xoay vòng CLI &amp; gọi API gần đây</h2>
                 <span class="muted small-text">Tự động cập nhật</span>
@@ -3423,7 +3449,7 @@
     <div class="rdp-dialog download-modal-dialog">
       <div class="editor-head">
         <div style="min-width:0;">
-          <strong>⬇️ Tải &amp; Cài đặt TunLink v5.14.0</strong>
+          <strong>⬇️ Tải &amp; Cài đặt TunLink v5.15.0</strong>
           <div class="proj-path">Tải về máy này để tự động kết nối và gia nhập Swarm nhanh chóng</div>
         </div>
         <button type="button" id="btn-download-modal-close" class="btn btn-danger-xs">✖ Đóng</button>
@@ -3477,6 +3503,7 @@
   <script src="/theme.js"></script>
   <script src="/qr.js"></script>
   <script src="/app.js"></script>
+  <script src="/ext-api.js"></script>
   <script src="/model-lab.js"></script>
   <script src="/alliance.js"></script>
 </body>
