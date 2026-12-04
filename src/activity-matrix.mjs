@@ -5,6 +5,10 @@ export const ACTION_META = {
   'fetch-data': { icon: '📥', label: 'Lấy data / Đọc file', color: 'cyan' },
   'ai-work': { icon: '⚙️', label: 'Xử lý AI / Viết code', color: 'indigo' },
   'api-call': { icon: '☁️', label: 'Gọi / Nhận External API', color: 'purple' },
+  'ext-api': { icon: '🌍', label: 'Luồng External API ra thế giới', color: 'purple' },
+  'local-llm': { icon: '🦙', label: 'Chạy Local LLM (Ollama)', color: 'cyan' },
+  'remote-control': { icon: '🎮', label: 'Điều khiển / Remote máy', color: 'amber' },
+  'swarm-alliance': { icon: '🤝', label: 'Chạy cho Liên minh / Swarm', color: 'emerald' },
   'cli-rotate': { icon: '🔄', label: 'Xoay vòng CLI / Tài khoản', color: 'teal' },
   'send-file': { icon: '📤', label: 'Gửi file / Đồng bộ patch', color: 'amber' },
   'mobile-act': { icon: '📱', label: 'Điều khiển Android Agent', color: 'emerald' },
@@ -131,7 +135,7 @@ export class ActivityMatrix {
     });
   }
 
-  getSnapshot(linkedNodes = [], aiPoolPublic = null) {
+  getSnapshot(linkedNodes = [], aiPoolPublic = null, extras = null) {
     const now = Date.now();
     const runningFlows = this.flows.filter((f) => f.status === 'running');
     const activeByNode = new Map();
@@ -146,10 +150,16 @@ export class ActivityMatrix {
       const isRecentFresh = recent && now - new Date(recent.updatedAt).getTime() < 90000;
       const current = running || (isRecentFresh ? recent : null);
 
+      const loadedModels = Array.isArray(n.ollama?.loadedModels)
+        ? n.ollama.loadedModels.map((m) => ({ name: m.name, vramGb: Number(m.vramGb || 0) }))
+        : [];
+      const installedModels = Array.isArray(n.ollama?.models)
+        ? n.ollama.models.map((m) => m.name)
+        : [];
       const defaultModel =
+        loadedModels[0]?.name ||
         n.activeModel ||
-        n.ollama?.loadedModels?.[0]?.name ||
-        n.ollama?.models?.[0]?.name ||
+        installedModels[0] ||
         (n.platform === 'android' ? 'Android Agent (Rust)' : '');
       const clis = Object.values(n.agents || {}).filter((a) => a && a.available).map((a) => a.id);
 
@@ -164,13 +174,18 @@ export class ActivityMatrix {
         gpu: n.gpu?.name || 'CPU',
         vramGb: n.gpu?.vramGb || 0,
         ramGb: n.ram?.totalGb || 0,
+        slot: extras?.nodeToSlot?.[n.nodeId] || (n.isSelf ? 1 : null),
+        swarmIds: Array.isArray(n.swarmIds) ? n.swarmIds : [],
+        ollamaAvailable: Boolean(n.ollama?.available),
+        loadedModels,
+        installedModels,
         clis,
         activeModel: current?.model || defaultModel || (clis[0] ? `CLI: ${clis[0]}` : 'Sẵn sàng'),
         activeEngine: current?.engine || (n.ollama?.available ? 'local-ai' : (clis[0] || (n.platform === 'android' ? 'android-agent' : 'idle'))),
         state: !n.online ? 'offline' : (running ? 'running' : (current?.status === 'error' ? 'error' : (current ? 'recent' : 'idle'))),
-        actionIcon: current?.icon || (n.online ? '💤' : '🔌'),
-        actionLabel: current?.actionLabel || (n.online ? 'Đang rảnh — Chờ lệnh' : 'Đang offline'),
-        actionColor: current?.color || 'idle',
+        actionIcon: current?.icon || (loadedModels.length > 0 ? '🦙' : (n.online ? '💤' : '🔌')),
+        actionLabel: current?.actionLabel || (loadedModels.length > 0 ? `Local LLM chạy: ${loadedModels[0].name}` : (n.online ? 'Đang rảnh — Chờ lệnh' : 'Đang offline')),
+        actionColor: current?.color || (loadedModels.length > 0 ? 'cyan' : 'idle'),
         detail: current?.detail || '',
         peerName: current?.peerName || '',
         busy: Boolean(n.busy || running),
@@ -210,6 +225,38 @@ export class ActivityMatrix {
       });
     }
 
+    // Include virtual World / External /v1 Gateway client node when configured or active
+    const worldRunning = activeByNode.get('__external_client__') || null;
+    const worldRecent = this.nodeLastActivity.get('__external_client__') || null;
+    const worldFresh = worldRecent && now - new Date(worldRecent.updatedAt).getTime() < 120000 ? worldRecent : null;
+    const wg = extras?.worldGateway || null;
+    if (wg || worldRunning || worldFresh) {
+      const cur = worldRunning || worldFresh;
+      matrixNodes.push({
+        nodeId: '__external_client__',
+        nodeName: 'World API (/v1 & Hermes)',
+        isSelf: false,
+        online: Boolean(wg?.enabled !== false),
+        platform: 'world',
+        deviceType: 'world',
+        icon: '🌍',
+        gpu: 'OpenAI /v1',
+        vramGb: 0,
+        ramGb: 0,
+        clis: [],
+        activeModel: cur?.model || `${wg?.activeKeysCount || 0} key hoạt động`,
+        activeEngine: 'ext-api',
+        state: worldRunning ? 'running' : (cur?.status === 'error' ? 'error' : (cur ? 'recent' : 'idle')),
+        actionIcon: cur?.icon || '🌍',
+        actionLabel: cur?.actionLabel || (wg?.publicUrl ? 'Mở cổng Internet /v1' : 'Cổng /v1 nội bộ & Hermes'),
+        actionColor: 'purple',
+        detail: cur?.detail || '',
+        peerName: cur?.peerName || '',
+        busy: Boolean(worldRunning),
+        updatedAt: cur?.updatedAt || null
+      });
+    }
+
     const flowsOut = this.flows.slice(0, 24).map((f) => ({
       ...f,
       liveDurationMs: f.status === 'running' ? Math.max(0, now - new Date(f.startedAt).getTime()) : f.durationMs
@@ -222,7 +269,16 @@ export class ActivityMatrix {
           ? `🔵 Đang chạy ${runningFlows.length} luồng hoạt động AI trong cụm`
           : '🟢 Cụm đang rảnh — Sẵn sàng nhận lệnh AI',
       nodes: matrixNodes,
-      flows: flowsOut
+      flows: flowsOut,
+      ...(extras ? {
+        topologyMeta: {
+          activeSwarmId: extras.activeSwarmId || '',
+          activeSwarmName: extras.activeSwarmName || '',
+          swarms: Array.isArray(extras.swarms) ? extras.swarms : [],
+          allianceJoined: Boolean(extras.allianceJoined),
+          worldGateway: wg
+        }
+      } : {})
     };
   }
 }
