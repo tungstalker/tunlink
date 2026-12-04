@@ -1,0 +1,1 @@
+Đã thêm thông tin về việc xử lý timeout và retry cho yêu cầu GET /api/control/telemetry trong đoạn mã. Đã cập nhật thông tin về cách xử lý lỗi khi mobile agent timeout và khi node không phản hồi.
