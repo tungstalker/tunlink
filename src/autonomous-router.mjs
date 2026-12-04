@@ -486,7 +486,7 @@ export function analyzePromptIntent(instruction = '') {
   };
 }
 
-export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = null, preferredLead = null }) {
+export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = null, preferredLead = null, workflowPolicy = null }) {
   const intent = analyzePromptIntent(instruction);
   const poolState = aiPool ? aiPool.getPublicState() : null;
   const activeApis = (poolState?.apiProviders || []).filter((p) => p.enabled && !p.inCooldown && p.hasKey);
@@ -497,6 +497,26 @@ export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = 
     .sort((a, b) => (b.vramGb || 0) - (a.vramGb || 0));
   const cliNodes = desktopNodes.filter((r) => (r.clis?.length || 0) > 0);
   const selfNode = desktopNodes.find((r) => r.isSelf) || desktopNodes[0] || roster[0];
+
+  const quotaGraph = aiPool && typeof aiPool.buildCliQuotaGraph === 'function'
+    ? aiPool.buildCliQuotaGraph({ nodes: roster })
+    : null;
+  const quotaById = new Map((quotaGraph?.items || []).map((it) => [it.id, it]));
+  const isHealthyCli = (cliId) => {
+    const q = quotaById.get(cliId);
+    if (!q) return true;
+    return q.status !== 'exhausted' && q.remainingPct > 5;
+  };
+  const pickBestCliForNode = (node) => {
+    const healthy = (node?.clis || []).filter((c) => isHealthyCli(c));
+    if (healthy.length === 0) return '';
+    healthy.sort((a, b) => (quotaById.get(b)?.remainingPct ?? 100) - (quotaById.get(a)?.remainingPct ?? 100));
+    return healthy[0];
+  };
+  const healthyCliNodes = cliNodes
+    .map((n) => ({ node: n, bestCli: pickBestCliForNode(n) }))
+    .filter((x) => Boolean(x.bestCli))
+    .sort((a, b) => (quotaById.get(b.bestCli)?.remainingPct ?? 100) - (quotaById.get(a.bestCli)?.remainingPct ?? 100));
 
   // Respect explicit user choice if they pinned a specific non-auto lead
   if (preferredLead?.nodeId && preferredLead.nodeId !== '__auto__' && preferredLead.engine && preferredLead.engine !== 'auto-smart') {
@@ -518,6 +538,7 @@ export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = 
 
   const bestLocal = ollamaNodes[0] || null;
   const localStrong = Boolean(bestLocal && ((bestLocal.vramGb || 0) >= 8 || (bestLocal.ramGb || 0) >= 16));
+  const preferExternal = Boolean(poolState?.rotation?.preferExternalApiOverLocal || workflowPolicy?.mode === 'cloud-first');
 
   // Case 1: Strict local privacy requested -> ALWAYS Local AI if available
   if (intent.wantsLocalPrivacy && bestLocal) {
@@ -534,8 +555,23 @@ export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = 
     };
   }
 
-  // Case 2: Explicit API/Rotate request OR Heavy reasoning/coding when APIs or multiple CLIs exist
-  if ((intent.wantsApiOrRotate || intent.isLongOrComplex) && (activeApis.length > 0 || activeCliAccounts.length >= 2 || cliNodes.length > 0)) {
+  // Case 1B: Strong Local GPU available and user did NOT explicitly request External API / Cloud-First -> keep Local AI busy!
+  if (bestLocal && localStrong && !intent.wantsApiOrRotate && !preferExternal) {
+    return {
+      intent,
+      leadAi: {
+        nodeId: bestLocal.nodeId,
+        nodeName: bestLocal.nodeName,
+        engine: 'local-ai',
+        model: bestLocal.activeModel || bestLocal.models[0]
+      },
+      reason: `Ưu tiên Local AI GPU (${bestLocal.nodeName} • ${bestLocal.activeModel || bestLocal.models[0]}, ${bestLocal.vramGb}GB VRAM) miễn phí & sẵn sàng`,
+      recommendedWorkerEngine: 'local-ai'
+    };
+  }
+
+  // Case 2: Explicit API/Rotate request, cloud-first policy, OR heavy reasoning when local GPU is weak/unavailable
+  if ((intent.wantsApiOrRotate || preferExternal || (intent.isLongOrComplex && !localStrong)) && (activeApis.length > 0 || activeCliAccounts.length >= 2 || healthyCliNodes.length > 0)) {
     // Prefer External API Pool for fast JSON planning if available, and auto-rotate for heavy CLI execution
     if (activeApis.length > 0 && selfNode) {
       return {
@@ -549,20 +585,21 @@ export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = 
         reason: activeApis.length >= 2
           ? `Tác vụ phức tạp → Dùng & xoay vòng ${activeApis.length} External API (${activeApis[0].name})`
           : `Tác vụ phức tạp → Dùng External API (${activeApis[0].name} • ${activeApis[0].model})`,
-        recommendedWorkerEngine: activeCliAccounts.length > 0 || cliNodes.length > 0 ? 'auto-rotate' : 'external-api'
+        recommendedWorkerEngine: (activeCliAccounts.length > 0 || healthyCliNodes.length > 0) ? 'auto-rotate' : 'external-api'
       };
     }
-    if (cliNodes.length > 0) {
-      const n = cliNodes[0];
+    if (healthyCliNodes.length > 0) {
+      const { node: n, bestCli } = healthyCliNodes[0];
+      const qPct = quotaById.get(bestCli)?.remainingPct;
       return {
         intent,
         leadAi: {
           nodeId: n.nodeId,
           nodeName: n.nodeName,
           engine: 'auto-rotate',
-          model: 'Auto-Rotate CLI'
+          model: bestCli
         },
-        reason: `Tự xoay vòng CLI (${n.clis.join('/')}) để tiết kiệm token & tránh giới hạn`,
+        reason: `Tự xoay vòng CLI (${bestCli}${typeof qPct === 'number' ? ` còn ${qPct}% quota` : ''}) để tiết kiệm token & tránh giới hạn`,
         recommendedWorkerEngine: 'auto-rotate'
       };
     }
@@ -585,7 +622,7 @@ export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = 
     };
   }
 
-  // Case 4: No Local Ollama -> fallback to External API Pool -> Auto-Rotate CLI
+  // Case 4: No Local Ollama -> fallback to External API Pool -> Auto-Rotate CLI (healthy quota)
   if (activeApis.length > 0 && selfNode) {
     return {
       intent,
@@ -600,17 +637,17 @@ export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = 
     };
   }
 
-  if (cliNodes.length > 0) {
-    const n = cliNodes[0];
+  if (healthyCliNodes.length > 0) {
+    const { node: n, bestCli } = healthyCliNodes[0];
     return {
       intent,
       leadAi: {
         nodeId: n.nodeId,
         nodeName: n.nodeName,
         engine: 'auto-rotate',
-        model: n.clis[0]
+        model: bestCli
       },
-      reason: `Dùng xoay vòng CLI (${n.clis.join(', ')}) trên ${n.nodeName}`,
+      reason: `Dùng xoay vòng CLI (${bestCli}) trên ${n.nodeName}`,
       recommendedWorkerEngine: 'auto-rotate'
     };
   }

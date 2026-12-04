@@ -16,7 +16,7 @@ import {
   findTailscaleBinary
 } from './integrations.mjs';
 import { findGitBinary } from './updater.mjs';
-import { getEnhancedEnv } from './ai-models.mjs';
+import { getEnhancedEnv, detectAllAiClis, clearCliDetectCache } from './ai-models.mjs';
 import { clearCachedPythonBinary } from './control.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -37,8 +37,97 @@ export function getPlatformDisplayLabel(rawPlatform) {
   return 'Ubuntu / Linux';
 }
 
+export function getAiCliCatalogItems(rawPlatform = process.platform) {
+  const platform = normalizePlatform(rawPlatform);
+  if (platform === 'android') return [];
+  const isWin = platform === 'win32';
+  return [
+    {
+      id: 'cli-agy',
+      name: 'Antigravity CLI (agy)',
+      icon: '🚀',
+      category: 'ai-cli',
+      essential: false,
+      requiresAdmin: false,
+      description: 'Google Antigravity IDE & CLI (agy) điều phối code đa tác vụ bằng Gemini 4 / Claude.',
+      commandHint: isWin ? 'https://antigravity.google/download' : 'https://antigravity.google/download'
+    },
+    {
+      id: 'cli-opencode',
+      name: 'OpenCode CLI (opencode)',
+      icon: '⚡',
+      category: 'ai-cli',
+      essential: false,
+      requiresAdmin: false,
+      description: 'Agent lập trình mã nguồn mở đa model trên Terminal (npm @opencode/cli hoặc opencode.ai).',
+      commandHint: isWin ? 'npm install -g @opencode/cli' : 'curl -fsSL https://opencode.ai/v2/install | bash'
+    },
+    {
+      id: 'cli-claude',
+      name: 'Claude Code (claude)',
+      icon: '🟠',
+      category: 'ai-cli',
+      essential: false,
+      requiresAdmin: false,
+      description: 'Anthropic Claude Code CLI — lập trình, refactor & debug trực tiếp trên repo.',
+      commandHint: 'npm install -g @anthropic-ai/claude-code'
+    },
+    {
+      id: 'cli-codex',
+      name: 'Codex CLI (codex)',
+      icon: '🟢',
+      category: 'ai-cli',
+      essential: false,
+      requiresAdmin: false,
+      description: 'OpenAI Codex CLI (o3 / o4-mini / GPT-4.1) cho tác vụ code tự động.',
+      commandHint: 'npm install -g @openai/codex'
+    },
+    {
+      id: 'cli-gemini',
+      name: 'Gemini CLI (gemini)',
+      icon: '💎',
+      category: 'ai-cli',
+      essential: false,
+      requiresAdmin: false,
+      description: 'Google Gemini CLI chính chủ hỗ trợ tài khoản Google miễn phí/Pro/Ultra.',
+      commandHint: 'npm install -g @google/gemini-cli'
+    },
+    {
+      id: 'cli-openclaw',
+      name: 'OpenClaw Agent (openclaw)',
+      icon: '🦞',
+      category: 'ai-cli',
+      essential: false,
+      requiresAdmin: false,
+      description: 'OpenClaw Autonomous Agent CLI & Gateway tích hợp thẳng vào AI Swarm.',
+      commandHint: 'npm install -g openclaw'
+    },
+    {
+      id: 'cli-hermes',
+      name: 'Hermes Agent (hermes)',
+      icon: '🪽',
+      category: 'ai-cli',
+      essential: false,
+      requiresAdmin: false,
+      description: 'Nous Research Hermes Agent CLI — agent tự hành suy luận & chạy công cụ.',
+      commandHint: isWin ? 'pip install hermes-agent' : 'curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash'
+    },
+    {
+      id: 'app-nod',
+      name: 'NOD AI Desktop (nod)',
+      icon: '🧠',
+      category: 'ai-cli',
+      essential: false,
+      requiresAdmin: false,
+      description: 'Ứng dụng NOD AI Desktop & cầu nối điều phối Local AI trong hệ sinh thái TunLink.',
+      commandHint: isWin ? 'NOD Desktop / Start-NOD-AI.ps1' : '/usr/local/bin/nod'
+    }
+  ];
+}
+
 export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
   const platform = normalizePlatform(rawPlatform);
+  const aiCliItems = getAiCliCatalogItems(platform);
 
   if (platform === 'win32') {
     return [
@@ -121,7 +210,8 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         requiresAdmin: false,
         description: 'Chạy AI cục bộ miễn phí trên GPU/CPU và tham gia mạng AI Swarm.',
         commandHint: 'winget install -e --id Ollama.Ollama'
-      }
+      },
+      ...aiCliItems
     ];
   }
 
@@ -206,7 +296,8 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         requiresAdmin: true,
         description: 'Chạy AI cục bộ trên GPU NVIDIA/CPU Ubuntu miễn phí.',
         commandHint: 'curl -fsSL https://ollama.com/install.sh | sh'
-      }
+      },
+      ...aiCliItems
     ];
   }
 
@@ -281,7 +372,8 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         requiresAdmin: false,
         description: 'Chạy mô hình AI cục bộ tối ưu Apple Silicon.',
         commandHint: 'brew install --cask ollama'
-      }
+      },
+      ...aiCliItems
     ];
   }
 
@@ -513,11 +605,43 @@ async function detectLinuxRemoteTools() {
   };
 }
 
+function detectNodInstallation() {
+  const localApp = process.env.LOCALAPPDATA || '';
+  const parentWorkspace = path.resolve(ROOT_DIR, '..');
+  const candidates = process.platform === 'win32'
+    ? [
+        path.join(localApp, 'Programs', 'nod', 'nod.exe'),
+        path.join(localApp, 'nod', 'nod.exe'),
+        'C:\\Program Files\\nod\\nod.exe',
+        path.join(parentWorkspace, 'Start-NOD-AI.ps1')
+      ]
+    : process.platform === 'darwin'
+    ? ['/Applications/NOD.app/Contents/MacOS/NOD', '/Applications/nod.app/Contents/MacOS/nod', '/usr/local/bin/nod']
+    : ['/usr/bin/nod', '/usr/local/bin/nod', path.join(os.homedir(), '.local', 'bin', 'nod')];
+
+  for (const p of candidates) {
+    try {
+      if (p && fs.existsSync(p)) return { installed: true, detail: p };
+    } catch {}
+  }
+  const env = getEnhancedEnv();
+  const sep = process.platform === 'win32' ? ';' : ':';
+  for (const dir of String(env.PATH || '').split(sep).filter(Boolean)) {
+    for (const ext of process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : ['']) {
+      const fp = path.join(dir, `nod${ext}`);
+      try {
+        if (fs.existsSync(fp) && fs.statSync(fp).isFile()) return { installed: true, detail: fp };
+      } catch {}
+    }
+  }
+  return { installed: false, detail: '' };
+}
+
 export async function detectMachineSoftwareStatus() {
   const platform = normalizePlatform(process.platform);
   const catalog = getEssentialSoftwareCatalog(platform);
 
-  const [rustdeskBin, crossdeskBin, tailscaleBin, gitBin, ollamaPort, ollamaCmd, cf, autoStart, pyInfo, linuxTools] = await Promise.all([
+  const [rustdeskBin, crossdeskBin, tailscaleBin, gitBin, ollamaPort, ollamaCmd, cf, autoStart, pyInfo, linuxTools, aiClis] = await Promise.all([
     findRustDeskBinary(true).catch(() => null),
     findCrossDeskBinary(true).catch(() => null),
     findTailscaleBinary(true).catch(() => null),
@@ -527,8 +651,17 @@ export async function detectMachineSoftwareStatus() {
     detectCloudflared(),
     detectTunLinkAutoStart(),
     platform === 'win32' ? findPythonWithPillow() : Promise.resolve(null),
-    platform === 'linux' ? detectLinuxRemoteTools() : Promise.resolve(null)
+    platform === 'linux' ? detectLinuxRemoteTools() : Promise.resolve(null),
+    detectAllAiClis(true).catch(() => ({}))
   ]);
+
+  const nodInfo = detectNodInstallation();
+  const cliStatus = (id) => {
+    const info = aiClis?.[id];
+    if (!info?.available) return { installed: false, detail: '' };
+    const parts = [info.version && info.version !== 'installed' ? info.version : '', info.path || ''].filter(Boolean);
+    return { installed: true, detail: parts.join(' • ') || 'Đã cài' };
+  };
 
   const statusMap = {
     rustdesk: { installed: Boolean(rustdeskBin), detail: rustdeskBin || '' },
@@ -544,7 +677,15 @@ export async function detectMachineSoftwareStatus() {
           detail: pyInfo.installed ? `${pyInfo.bin} + Pillow` : pyInfo.hasPython ? 'Có Python, thiếu Pillow' : ''
         }
       : { installed: false, detail: '' },
-    'remote-tools': linuxTools || { installed: false, detail: '' }
+    'remote-tools': linuxTools || { installed: false, detail: '' },
+    'cli-agy': cliStatus('agy'),
+    'cli-opencode': cliStatus('opencode'),
+    'cli-claude': cliStatus('claude'),
+    'cli-codex': cliStatus('codex'),
+    'cli-gemini': cliStatus('gemini'),
+    'cli-openclaw': cliStatus('openclaw'),
+    'cli-hermes': cliStatus('hermes'),
+    'app-nod': nodInfo
   };
 
   const items = catalog.map((item) => {
@@ -847,6 +988,11 @@ export async function installMachineSoftware({ id, sudoPassword = '' } = {}) {
 
   if (pkgId === 'tunlink-autostart') {
     return setupTunLinkAutoStartLocally({ sudoPassword });
+  }
+
+  // Cross-Platform AI CLI & Agent Installers (Windows / Linux / macOS)
+  if (pkgId.startsWith('cli-') || pkgId === 'app-nod') {
+    return installAiCliOnThisMachine(pkgId, { sudoPassword });
   }
 
   // WINDOWS INSTALLERS

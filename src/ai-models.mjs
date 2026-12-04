@@ -69,13 +69,21 @@ export function getEnhancedEnv() {
     process.platform === 'win32'
       ? [
           path.join(os.homedir(), '.local', 'bin'),
+          path.join(os.homedir(), '.opencode', 'bin'),
+          path.join(os.homedir(), '.hermes', 'bin'),
+          path.join(os.homedir(), '.cargo', 'bin'),
           path.join(process.env.APPDATA || '', 'npm'),
           path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Antigravity', 'bin'),
+          path.join(process.env.LOCALAPPDATA || '', 'Programs', 'nod'),
+          path.join(process.env.LOCALAPPDATA || '', 'nod'),
           ...getDynamicPythonDirs(),
           ...getDynamicOllamaDirs()
         ]
       : [
           path.join(os.homedir(), '.local', 'bin'),
+          path.join(os.homedir(), '.opencode', 'bin'),
+          path.join(os.homedir(), '.hermes', 'bin'),
+          path.join(os.homedir(), '.cargo', 'bin'),
           path.join(os.homedir(), '.npm-global', 'bin'),
           '/snap/bin',
           '/usr/local/bin',
@@ -87,7 +95,7 @@ export function getEnhancedEnv() {
   return env;
 }
 
-const AI_CLI_DEFS = [
+export const AI_CLI_DEFS = [
   { id: 'agy', label: 'Antigravity CLI', cmd: 'agy', versionArgs: ['--version'] },
   { id: 'claude', label: 'Claude Code', cmd: 'claude', versionArgs: ['--version'] },
   { id: 'opencode', label: 'OpenCode', cmd: 'opencode', versionArgs: ['--version'] },
@@ -96,6 +104,10 @@ const AI_CLI_DEFS = [
   { id: 'openclaw', label: 'OpenClaw Agent', cmd: 'openclaw', versionArgs: ['--version'] },
   { id: 'hermes', label: 'Hermes Agent', cmd: 'hermes', versionArgs: ['--version'] }
 ];
+
+export function clearCliDetectCache() {
+  cachedClis = { at: 0, data: null };
+}
 
 function findExecutableInPath(cmd, env) {
   const sep = process.platform === 'win32' ? ';' : ':';

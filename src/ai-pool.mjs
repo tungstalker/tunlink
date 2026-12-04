@@ -626,6 +626,270 @@ function defaultVaultState() {
   };
 }
 
+export function computeCliQuotaGraph({
+  cliAccounts = [],
+  apiProviders = [],
+  nodes = [],
+  ecosystemState = null,
+  nowMs = Date.now()
+} = {}) {
+  const CLI_META = [
+    { id: 'agy', label: 'Antigravity (agy)', icon: '🚀' },
+    { id: 'opencode', label: 'OpenCode', icon: '⚡' },
+    { id: 'claude', label: 'Claude Code', icon: '🟠' },
+    { id: 'codex', label: 'Codex CLI', icon: '🟢' },
+    { id: 'gemini', label: 'Gemini CLI', icon: '💎' },
+    { id: 'openclaw', label: 'OpenClaw', icon: '🦞' },
+    { id: 'hermes', label: 'Hermes Agent', icon: '🪽' }
+  ];
+
+  const onlineNodes = (Array.isArray(nodes) ? nodes : []).filter((n) => n && n.online);
+  const desktopNodes = onlineNodes.filter((n) => n.platform !== 'android' && n.deviceType !== 'mobile');
+  const ollamaNodes = desktopNodes
+    .filter((n) => Boolean(n.ollama?.available) && ((n.ollama?.models?.length || 0) > 0 || Boolean(n.activeModel)))
+    .map((n) => ({
+      nodeId: n.nodeId,
+      nodeName: n.nodeName || n.nodeId,
+      model: n.activeModel || n.ollama?.loadedModels?.[0]?.name || n.ollama?.models?.[0]?.name || '',
+      vramGb: Number(n.gpu?.vramGb || 0),
+      busy: Boolean(n.busy)
+    }));
+
+  const ecoBuiltins = new Map((ecosystemState?.builtins || []).map((b) => [String(b.id || '').toLowerCase(), b]));
+  const items = [];
+
+  // 1. Local AI (Ollama GPU) — always unlimited & 0-token cost when online
+  items.push({
+    id: 'local-ai',
+    kind: 'local',
+    label: 'Local AI (Ollama GPU)',
+    icon: '🖥️',
+    installed: ollamaNodes.length > 0,
+    installedNodes: ollamaNodes.map((n) => ({ nodeId: n.nodeId, nodeName: n.nodeName, detail: n.model })),
+    accountCount: ollamaNodes.length,
+    activeAccountCount: ollamaNodes.length,
+    cooldownAccountCount: 0,
+    minCooldownSecLeft: 0,
+    dailyLimitTokens: 0,
+    usedTokensToday: 0,
+    remainingTokens: 0,
+    remainingPct: ollamaNodes.length > 0 ? 100 : 0,
+    unlimited: true,
+    estimated: false,
+    status: ollamaNodes.length > 0 ? 'healthy' : 'not_installed',
+    recommendedForAi: ollamaNodes.length > 0,
+    allocationScore: ollamaNodes.length > 0 ? 95 : 0,
+    detail: ollamaNodes.length > 0
+      ? `${ollamaNodes.length} máy GPU sẵn sàng (${ollamaNodes.map((n) => `${n.nodeName}${n.model ? `: ${n.model}` : ''}`).join(', ')})`
+      : 'Chưa có máy nào bật Ollama Local AI'
+  });
+
+  // 2. Tracked AI CLIs (Antigravity, OpenCode, Claude, Codex, Gemini, OpenClaw, Hermes)
+  const enabledCliAccounts = (Array.isArray(cliAccounts) ? cliAccounts : []).filter((a) => a && a.enabled !== false);
+  for (const meta of CLI_META) {
+    const installedOnNodes = [];
+    for (const n of desktopNodes) {
+      const ag = n.agents?.[meta.id];
+      if (ag?.available) {
+        installedOnNodes.push({ nodeId: n.nodeId, nodeName: n.nodeName || n.nodeId, version: ag.version || 'installed' });
+      }
+    }
+    const eco = ecoBuiltins.get(meta.id);
+    if (installedOnNodes.length === 0 && (eco?.installed || eco?.running || eco?.gatewayOnline)) {
+      installedOnNodes.push({ nodeId: 'local', nodeName: 'Hub', version: eco.running ? 'running' : 'installed' });
+    }
+
+    const matchedAccs = enabledCliAccounts.filter((a) => {
+      if (String(a.engine || '').toLowerCase() === meta.id) return true;
+      const plats = a.platforms || normalizeAccountPlatforms(a);
+      return Boolean(plats[meta.id]);
+    });
+
+    const installed = installedOnNodes.length > 0;
+    let remainingPct = 0;
+    let dailyLimitTokens = 0;
+    let usedTokensToday = 0;
+    let remainingTokens = 0;
+    let cooldownCount = 0;
+    let minCooldownSecLeft = 0;
+    let estimated = false;
+
+    if (matchedAccs.length > 0) {
+      for (const acc of matchedAccs) {
+        const q = acc.quota || normalizeQuota(acc);
+        const cooldownMs = acc.stats?.cooldownUntil
+          ? Math.max(0, new Date(acc.stats.cooldownUntil).getTime() - nowMs)
+          : (Number(acc.cooldownSecLeft) > 0 ? Number(acc.cooldownSecLeft) * 1000 : 0);
+        const inCooldown = Boolean(acc.inCooldown || cooldownMs > 0);
+        const limit = Math.max(1000, Number(q.dailyLimitTokens) || 50000);
+        const used = Math.max(0, Number(q.usedTokensToday) || 0);
+        const pct = inCooldown ? 0 : Math.max(0, Math.min(100, Number(q.remainingPct ?? 100)));
+        const rem = inCooldown ? 0 : Math.round((limit * pct) / 100);
+        dailyLimitTokens += limit;
+        usedTokensToday += Math.min(limit, used);
+        remainingTokens += rem;
+        if (inCooldown) {
+          cooldownCount++;
+          const secLeft = Math.ceil(cooldownMs / 1000);
+          if (secLeft > 0 && (minCooldownSecLeft === 0 || secLeft < minCooldownSecLeft)) {
+            minCooldownSecLeft = secLeft;
+          }
+        }
+      }
+      remainingPct = dailyLimitTokens > 0 ? Math.max(0, Math.min(100, Math.round((remainingTokens / dailyLimitTokens) * 100))) : 0;
+    } else if (installed) {
+      remainingPct = 100;
+      estimated = true;
+    }
+
+    const activeAccountCount = Math.max(0, matchedAccs.length - cooldownCount);
+    let status = 'not_installed';
+    if (installed || matchedAccs.length > 0) {
+      if ((matchedAccs.length > 0 && activeAccountCount === 0) || remainingPct < 15) status = 'exhausted';
+      else if (remainingPct < 50) status = 'low';
+      else status = 'healthy';
+    }
+
+    const recommendedForAi = installed && status !== 'exhausted';
+    const allocationScore = !installed || status === 'exhausted'
+      ? 0
+      : Math.round(remainingPct * 0.8 + (matchedAccs.length > 0 ? 15 : 8) + Math.min(10, installedOnNodes.length * 4));
+
+    const detailParts = [];
+    if (installed) {
+      detailParts.push(`Đã cài trên ${installedOnNodes.map((x) => x.nodeName).join(', ')}`);
+    } else {
+      detailParts.push('Chưa cài CLI trên máy online');
+    }
+    if (matchedAccs.length > 0) {
+      detailParts.push(`${activeAccountCount}/${matchedAccs.length} TK sẵn sàng`);
+      if (cooldownCount > 0 && minCooldownSecLeft > 0) {
+        detailParts.push(`hồi sau ~${Math.ceil(minCooldownSecLeft / 60)}p`);
+      }
+    } else if (installed) {
+      detailParts.push('Phiên mặc định (chưa gắn TK xoay vòng)');
+    }
+
+    items.push({
+      id: meta.id,
+      kind: 'cli',
+      label: meta.label,
+      icon: meta.icon,
+      installed,
+      installedNodes: installedOnNodes,
+      accountCount: matchedAccs.length,
+      activeAccountCount,
+      cooldownAccountCount: cooldownCount,
+      minCooldownSecLeft,
+      dailyLimitTokens,
+      usedTokensToday,
+      remainingTokens,
+      remainingPct,
+      unlimited: false,
+      estimated,
+      status,
+      recommendedForAi,
+      allocationScore,
+      detail: detailParts.join(' • ')
+    });
+  }
+
+  // 3. NOD AI Desktop
+  const nodEco = ecoBuiltins.get('nod');
+  const nodInstalled = Boolean(nodEco?.installed || nodEco?.running);
+  items.push({
+    id: 'nod',
+    kind: 'app',
+    label: 'NOD AI Desktop',
+    icon: '🧠',
+    installed: nodInstalled,
+    installedNodes: nodInstalled ? [{ nodeId: 'local', nodeName: 'Hub', version: nodEco?.running ? 'running' : 'installed' }] : [],
+    accountCount: nodInstalled ? 1 : 0,
+    activeAccountCount: nodInstalled ? 1 : 0,
+    cooldownAccountCount: 0,
+    minCooldownSecLeft: 0,
+    dailyLimitTokens: 0,
+    usedTokensToday: 0,
+    remainingTokens: 0,
+    remainingPct: nodInstalled ? 100 : 0,
+    unlimited: true,
+    estimated: false,
+    status: nodInstalled ? 'healthy' : 'not_installed',
+    recommendedForAi: nodInstalled,
+    allocationScore: nodInstalled ? 85 : 0,
+    detail: nodInstalled ? (nodEco?.running ? 'Đang chạy trên máy chủ' : 'Đã cài sẵn (không giới hạn token cục bộ)') : 'Chưa phát hiện NOD Desktop'
+  });
+
+  // 4. External API Pool aggregate
+  const enabledApis = (Array.isArray(apiProviders) ? apiProviders : []).filter((p) => p && p.enabled !== false && (p.hasKey || p.apiKeyEnc || p.provider === 'custom'));
+  let apiActive = 0;
+  let apiCooldown = 0;
+  let apiMinCd = 0;
+  for (const p of enabledApis) {
+    const cdMs = p.stats?.cooldownUntil ? Math.max(0, new Date(p.stats.cooldownUntil).getTime() - nowMs) : (Number(p.cooldownSecLeft) > 0 ? Number(p.cooldownSecLeft) * 1000 : 0);
+    if (p.inCooldown || cdMs > 0) {
+      apiCooldown++;
+      const sec = Math.ceil(cdMs / 1000);
+      if (sec > 0 && (apiMinCd === 0 || sec < apiMinCd)) apiMinCd = sec;
+    } else {
+      apiActive++;
+    }
+  }
+  const apiPct = enabledApis.length > 0 ? Math.round((apiActive / enabledApis.length) * 100) : 0;
+  const apiStatus = enabledApis.length === 0 ? 'not_installed' : (apiActive === 0 ? 'exhausted' : (apiPct < 50 ? 'low' : 'healthy'));
+  items.push({
+    id: 'external-api',
+    kind: 'api',
+    label: 'External API Pool',
+    icon: '☁️',
+    installed: enabledApis.length > 0,
+    installedNodes: enabledApis.length > 0 ? [{ nodeId: '__external_api__', nodeName: 'Cloud Pool' }] : [],
+    accountCount: enabledApis.length,
+    activeAccountCount: apiActive,
+    cooldownAccountCount: apiCooldown,
+    minCooldownSecLeft: apiMinCd,
+    dailyLimitTokens: 0,
+    usedTokensToday: 0,
+    remainingTokens: 0,
+    remainingPct: apiPct,
+    unlimited: false,
+    estimated: true,
+    status: apiStatus,
+    recommendedForAi: apiActive > 0,
+    allocationScore: apiActive > 0 ? Math.round(apiPct * 0.75 + Math.min(15, apiActive * 3)) : 0,
+    detail: enabledApis.length > 0 ? `${apiActive}/${enabledApis.length} API Token sẵn sàng` : 'Chưa cấu hình External API Token'
+  });
+
+  // Sort: Local AI first, then CLIs by allocationScore desc, then apps/api
+  const kindOrder = { local: 0, cli: 1, app: 2, api: 3 };
+  items.sort((a, b) => {
+    const ka = kindOrder[a.kind] ?? 9;
+    const kb = kindOrder[b.kind] ?? 9;
+    if (ka !== kb) return ka - kb;
+    if (b.allocationScore !== a.allocationScore) return b.allocationScore - a.allocationScore;
+    return b.remainingPct - a.remainingPct;
+  });
+
+  const cliItems = items.filter((x) => x.kind === 'cli');
+  const bestCli = cliItems.find((x) => x.recommendedForAi) || null;
+  const bestItem = items.find((x) => x.recommendedForAi) || null;
+
+  return {
+    generatedAt: new Date(nowMs).toISOString(),
+    summary: {
+      totalTracked: items.length,
+      healthyCount: items.filter((x) => x.status === 'healthy').length,
+      lowCount: items.filter((x) => x.status === 'low').length,
+      exhaustedCount: items.filter((x) => x.status === 'exhausted').length,
+      notInstalledCount: items.filter((x) => x.status === 'not_installed').length,
+      localAiAvailable: ollamaNodes.length > 0,
+      bestCliId: bestCli?.id || '',
+      bestEngine: bestItem?.id || ''
+    },
+    items
+  };
+}
+
 export class AiPoolManager {
   constructor({ getExtraEnv = null, modelCatalog = null } = {}) {
     this.getExtraEnv = getExtraEnv;
@@ -930,6 +1194,48 @@ export class AiPoolManager {
       activeAccountCount: cliAccounts.filter((a) => a.enabled && !a.inCooldown).length,
       rotationLog: this.vault.rotationLog.slice(0, 30)
     };
+  }
+
+  buildCliQuotaGraph({ nodes = [], ecosystemState = null } = {}) {
+    const pub = this.getPublicState();
+    return computeCliQuotaGraph({
+      cliAccounts: pub.cliAccounts,
+      apiProviders: pub.apiProviders,
+      nodes,
+      ecosystemState
+    });
+  }
+
+  getQuotaSummaryForAiPrompt({ nodes = [], ecosystemState = null } = {}) {
+    const graph = this.buildCliQuotaGraph({ nodes, ecosystemState });
+    const lines = [
+      '=== BẢNG QUOTA CLI & NGUỒN AI HIỆN TẠI (Bắt buộc kiểm tra trước khi phân bổ việc) ==='
+    ];
+    for (const item of graph.items) {
+      if (!item.installed && item.kind !== 'local') continue;
+      const pctText = item.unlimited ? '∞ (Không giới hạn)' : `${item.remainingPct}%`;
+      const warn = item.status === 'exhausted' ? ' [⛔ HẾT QUOTA / COOLDOWN — TRÁNH DÙNG]' : (item.status === 'low' ? ' [⚠️ SẮP HẾT]' : ' [✅ SẴN SÀNG]');
+      lines.push(`- ${item.id} (${item.label}): ${pctText}${warn} — ${item.detail}`);
+    }
+    if (graph.summary.bestCliId) {
+      lines.push(`-> CLI còn nhiều quota nhất: "${graph.summary.bestCliId}". Nếu Local GPU đang rảnh, ưu tiên engine="local-ai" trước cho tác vụ phân tích/code cục bộ/daily task.`);
+    }
+    return lines.join('\n');
+  }
+
+  async probeAllCliQuotas() {
+    const enabled = (this.vault.cliAccounts || []).filter((a) => a && a.enabled !== false);
+    const probed = [];
+    for (const acc of enabled) {
+      try {
+        const res = await Promise.race([
+          this.probeAccountTierAndQuota(acc.id),
+          new Promise((resolve) => setTimeout(() => resolve(null), 5000))
+        ]);
+        if (res?.ok) probed.push(acc.id);
+      } catch {}
+    }
+    return { ok: true, probedCount: probed.length };
   }
 
   getMeshSummary() {
@@ -2506,21 +2812,30 @@ export class AiPoolManager {
     if (liveModels) {
       for (const m of liveModels) excludeSet.delete(m);
     }
+    // Guard Antigravity CLI (agy): raw Google API IDs like gemini-2.5-pro are invalid for agy CLI!
+    const isInvalidForEngine = (m) => {
+      if (!m) return true;
+      if (eng === 'agy' && /^gemini-[12]\./i.test(m)) return true;
+      return false;
+    };
     const allModels = [];
     const pushUnique = (m) => {
       const clean = String(m || '').trim();
-      if (clean && !allModels.includes(clean)) allModels.push(clean);
+      if (clean && !isInvalidForEngine(clean) && !allModels.includes(clean)) allModels.push(clean);
     };
     for (const m of (pool.models || [])) pushUnique(m);
     pushUnique(pool.saver);
     pushUnique(pool.fast);
     pushUnique(pool.coding);
     pushUnique(pool.reasoning);
+    if (eng === 'agy' && allModels.length === 0) {
+      for (const m of CLI_MODEL_DEFAULTS.agy.models) pushUnique(m);
+    }
 
     const pickFirstAllowed = (ordered) => {
       for (const m of ordered) {
         const clean = String(m || '').trim();
-        if (clean && !excludeSet.has(clean)) return clean;
+        if (clean && !isInvalidForEngine(clean) && !excludeSet.has(clean)) return clean;
       }
       return '';
     };
