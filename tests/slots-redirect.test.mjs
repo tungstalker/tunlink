@@ -195,6 +195,7 @@ test('isAllowedPortalSlotApiPath permits per-machine settings and blocks sensiti
   assert.equal(isAllowedPortalSlotApiPath('/api/watchdog/settings'), true);
   assert.equal(isAllowedPortalSlotApiPath('/api/projects/my-proj'), true);
   assert.equal(isAllowedPortalSlotApiPath('/api/integrations/rustdesk'), true);
+  assert.equal(isAllowedPortalSlotApiPath('/api/integrations/crossdesk'), true);
 
   // Strictly blocked from peer-portal proxy
   assert.equal(isAllowedPortalSlotApiPath('/api/auth/localhost-reset/request'), false);

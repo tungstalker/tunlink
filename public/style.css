@@ -3437,6 +3437,26 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 .mset-state-lbl.is-warn {
   color: #fcd34d;
 }
+.mset-opt-btn {
+  opacity: 0.72;
+  transition: all 0.16s ease;
+}
+.mset-opt-btn:hover {
+  opacity: 0.95;
+}
+.mset-opt-btn.is-active {
+  opacity: 1;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.34), rgba(59, 130, 246, 0.34));
+  border-color: rgba(52, 211, 153, 0.85);
+  color: #ecfdf5;
+  font-weight: 700;
+  box-shadow: 0 0 12px rgba(16, 185, 129, 0.28);
+}
+.mset-btn-247.is-active {
+  background: linear-gradient(135deg, #10b981, #2563eb);
+  border-color: rgba(110, 231, 183, 0.85);
+  box-shadow: 0 0 14px rgba(16, 185, 129, 0.35);
+}
 
 /* Software Download Center Modal (v5.11.0) */
 #download-tunlink-modal,

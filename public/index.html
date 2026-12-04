@@ -21,7 +21,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.13.126</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.13.127</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <button type="button" class="btn btn-ghost btn-xs" style="margin-left:auto;" data-lang-toggle data-no-i18n>🌐 VI → EN</button>
@@ -121,7 +121,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.13.126</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.13.127</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -327,7 +327,7 @@
                       <span id="mset-summary-pill" class="pill pill-off">Đang kiểm tra...</span>
                     </div>
                     <div class="btn-group">
-                      <button type="button" class="btn btn-primary btn-xs" onclick="sendMachineSetting('always_on_mode')">⚡ Treo máy 24/7 (Chống tắt/ngủ/gập)</button>
+                      <button type="button" id="btn-mset-always-on" class="btn btn-primary btn-xs mset-btn-247" onclick="sendMachineSetting('always_on_mode')">⚡ Treo máy 24/7 (Chống tắt/ngủ/gập)</button>
                       <button type="button" id="btn-mset-refresh" class="btn btn-ghost btn-xs">🔄 Làm mới</button>
                     </div>
                   </div>
@@ -338,15 +338,16 @@
                         <span id="mset-brightness-badge" class="pill pill-blue hidden">--%</span>
                       </div>
                       <div class="ctrl-actions">
-                        <button type="button" class="btn btn-xs btn-secondary" onclick="sendMachineSetting('screen_off')">🌑 Tắt màn hình</button>
-                        <button type="button" class="btn btn-xs btn-ghost" onclick="sendMachineSetting('screen_on')">💡 Bật màn hình</button>
+                        <button type="button" id="btn-mset-display-off" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('screen_off')">🌑 Tắt màn hình</button>
+                        <button type="button" id="btn-mset-display-on" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('screen_on')">💡 Bật màn hình</button>
                         <button type="button" class="btn btn-xs btn-ghost" onclick="sendMachineSetting('brightness_down')">🔅 -15% Sáng</button>
                         <button type="button" class="btn btn-xs btn-ghost" onclick="sendMachineSetting('brightness_up')">🔆 +15% Sáng</button>
-                        <button type="button" class="btn btn-xs btn-accent" onclick="sendMachineSetting('brightness_max')">☀️ Sáng 100%</button>
+                        <button type="button" class="btn btn-xs btn-secondary" onclick="sendMachineSetting('brightness_max')">☀️ Sáng 100%</button>
                       </div>
                       <div class="mset-brightness-row">
                         <span class="muted small-text">Mức sáng:</span>
                         <input id="mset-brightness-range" type="range" min="10" max="100" step="5" value="80" />
+                        <span id="mset-brightness-val" class="muted small-text" style="min-width:34px;text-align:right;">80%</span>
                         <button type="button" id="btn-mset-brightness-apply" class="btn btn-xs btn-secondary">Áp dụng</button>
                       </div>
                     </div>
@@ -359,36 +360,36 @@
                         <div class="mset-toggle-row">
                           <span id="mset-sleep-state" class="mset-state-lbl">Auto Sleep: --</span>
                           <div class="btn-group">
-                            <button type="button" id="btn-mset-sleep-off" class="btn btn-xs btn-accent" onclick="sendMachineSetting('disable_auto_sleep')">🚫 Tắt Auto Sleep</button>
-                            <button type="button" id="btn-mset-sleep-on" class="btn btn-xs btn-ghost" onclick="sendMachineSetting('enable_auto_sleep')">💤 Bật Sleep</button>
+                            <button type="button" id="btn-mset-sleep-off" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('disable_auto_sleep')">🚫 Tắt Auto Sleep</button>
+                            <button type="button" id="btn-mset-sleep-on" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('enable_auto_sleep')">💤 Bật Sleep</button>
                           </div>
                         </div>
                         <div class="mset-toggle-row">
                           <span id="mset-shutdown-state" class="mset-state-lbl">Auto Shutdown / Hibernate: --</span>
                           <div class="btn-group">
-                            <button type="button" id="btn-mset-shutdown-off" class="btn btn-xs btn-accent" onclick="sendMachineSetting('disable_auto_shutdown')">🛑 Tắt Auto Shutdown</button>
-                            <button type="button" id="btn-mset-shutdown-on" class="btn btn-xs btn-ghost" onclick="sendMachineSetting('enable_auto_shutdown')">⏱️ Bật Hibernate</button>
+                            <button type="button" id="btn-mset-shutdown-off" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('disable_auto_shutdown')">🛑 Tắt Auto Shutdown</button>
+                            <button type="button" id="btn-mset-shutdown-on" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('enable_auto_shutdown')">⏱️ Bật Hibernate</button>
                           </div>
                         </div>
                         <div class="mset-toggle-row">
                           <span id="mset-screen-state" class="mset-state-lbl">Tự tắt màn hình: --</span>
                           <div class="btn-group">
-                            <button type="button" id="btn-mset-screen-off" class="btn btn-xs btn-secondary" onclick="sendMachineSetting('disable_auto_screen_off')">🖥️ Không tự tắt MH</button>
-                            <button type="button" id="btn-mset-screen-on" class="btn btn-xs btn-ghost" onclick="sendMachineSetting('enable_auto_screen_off')">⏱️ Tắt sau 15p</button>
+                            <button type="button" id="btn-mset-screen-off" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('disable_auto_screen_off')">🖥️ Không tự tắt MH</button>
+                            <button type="button" id="btn-mset-screen-on" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('enable_auto_screen_off')">⏱️ Tắt sau 15p</button>
                           </div>
                         </div>
                         <div class="mset-toggle-row">
                           <span id="mset-lid-state" class="mset-state-lbl">Sleep khi gập máy: --</span>
                           <div class="btn-group">
-                            <button type="button" id="btn-mset-lid-ignore" class="btn btn-xs btn-accent" onclick="sendMachineSetting('lid_ignore')">💻 Không Sleep khi gập</button>
-                            <button type="button" id="btn-mset-lid-sleep" class="btn btn-xs btn-ghost" onclick="sendMachineSetting('lid_sleep')">😴 Sleep khi gập</button>
+                            <button type="button" id="btn-mset-lid-ignore" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('lid_ignore')">💻 Không Sleep khi gập</button>
+                            <button type="button" id="btn-mset-lid-sleep" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('lid_sleep')">😴 Sleep khi gập</button>
                           </div>
                         </div>
                         <div class="mset-toggle-row">
                           <span id="mset-plan-state" class="mset-state-lbl">Chế độ nguồn: --</span>
                           <div class="btn-group">
-                            <button type="button" id="btn-mset-plan-perf" class="btn btn-xs btn-secondary" onclick="sendMachineSetting('power_plan_performance')">🚀 Hiệu năng cao</button>
-                            <button type="button" id="btn-mset-plan-bal" class="btn btn-xs btn-ghost" onclick="sendMachineSetting('power_plan_balanced')">⚖️ Cân bằng</button>
+                            <button type="button" id="btn-mset-plan-perf" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('power_plan_performance')">🚀 Hiệu năng cao</button>
+                            <button type="button" id="btn-mset-plan-bal" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('power_plan_balanced')">⚖️ Cân bằng</button>
                           </div>
                         </div>
                       </div>

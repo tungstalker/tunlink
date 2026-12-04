@@ -764,6 +764,7 @@ function renderAll() {
       const osTag = `<span class="tag">${platformBadge(n.platform)}</span>`;
       const tsTag = n.tailscaleIp || n.tailscale?.selfIp ? `<span class="tag tag-blue">TS: ${escapeHtml(n.tailscaleIp || n.tailscale?.selfIp)}</span>` : '';
       const rdTag = n.rustdeskId || n.rustdesk?.id ? `<span class="tag">🦀 ${escapeHtml(n.rustdeskId || n.rustdesk?.id)}</span>` : '';
+      const cdTag = n.crossdeskId || n.crossdesk?.id ? `<span class="tag">💠 ${escapeHtml(n.crossdeskId || n.crossdesk?.id)}</span>` : '';
       const lockTag = !n.isSelf && n.online && n.canControl === false
         ? `<span class="tag tag-lock">🔒 Chưa có quyền ĐK</span>`
         : '';
@@ -796,6 +797,7 @@ function renderAll() {
             <button type="button" class="btn btn-primary btn-xs" onclick="openRemoteDesktop('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🖥️ Remote</button>
             ${n.platform !== 'android' ? `<button type="button" class="btn btn-accent btn-xs" onclick="openRdpModal('${escapeHtml(n.nodeId)}')">⚡ RDP</button>` : ''}
             ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="launchRustDeskPeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">🦀 RustDesk</button>` : ''}
+            ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="openCrossDeskModal('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}')">💠 CrossDesk</button>` : ''}
             <button type="button" class="btn btn-secondary btn-xs" onclick="openExplorerFor('${escapeHtml(n.nodeId)}')">🗂️ File</button>
             ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="openTerminalFor('${escapeHtml(n.nodeId)}')">💻 Term</button>` : ''}
             <button type="button" class="btn btn-ghost btn-xs" onclick="focusControlNode('${escapeHtml(n.nodeId)}')" title="Điều khiển">🎮</button>
@@ -831,7 +833,7 @@ function renderAll() {
             LAN: <code>${lanText}</code>${macLine}${n.online ? ` • RAM: ${n.ram?.totalGb || 0} GB` : ''}${slotLinkLine}${remoteLine}<br/>
             ${n.online ? `GPU: ${escapeHtml(n.gpu?.name || 'CPU')} (${n.gpu?.vramGb || 0} GB VRAM)` : 'Máy đang tắt — bấm ⚡ Bật máy (Wake-on-LAN) để đánh thức'}
           </div>
-          <div>${selfTag}${osTag}${otherSwarmTag}${swarmBadges}${lockTag}${tsTag}${rdTag}${agyTag}${models}</div>
+          <div>${selfTag}${osTag}${otherSwarmTag}${swarmBadges}${lockTag}${tsTag}${rdTag}${cdTag}${agyTag}${models}</div>
           ${peerButtons}
         </div>`;
     })
@@ -961,6 +963,40 @@ function renderAll() {
         rdHint.textContent = rd.hasPassword
           ? `✅ ${rd.passwordHint} Các máy đã liên kết có thể bấm "🦀 RustDesk" để vào thẳng 1 chạm!`
           : `💡 ${rd.passwordHint}`;
+      }
+    }
+
+    const cd = integ.crossdesk;
+    const cdPill = document.getElementById('cd-status-pill');
+    const cdIdInp = document.getElementById('input-cd-id');
+    const cdPortInp = document.getElementById('input-cd-port');
+    const cdHint = document.getElementById('cd-pass-hint');
+    const cdInstallBtn = document.getElementById('btn-cd-install');
+    const cdWebLink = document.getElementById('link-cd-web');
+    if (cd && cdPill) {
+      if (cd.installed) {
+        cdPill.className = cd.id && cd.hasPassword ? 'pill pill-ok' : 'pill pill-idle';
+        const idTxt = cd.id ? `ID: ${cd.id}` : 'Đã cài (chưa nhập ID)';
+        cdPill.textContent = cd.hasPassword ? `✅ ${idTxt} • 🔐 Đã lưu Pass` : `${idTxt} • Cổng :${cd.directPort || 52888}`;
+        if (cdInstallBtn) cdInstallBtn.classList.add('hidden');
+      } else {
+        cdPill.className = 'pill pill-off';
+        cdPill.textContent = 'Chưa cài';
+        if (cdInstallBtn) cdInstallBtn.classList.remove('hidden');
+      }
+      if (cdIdInp && document.activeElement !== cdIdInp && !cdIdInp.value && cd.id) {
+        cdIdInp.value = cd.id;
+      }
+      if (cdPortInp && document.activeElement !== cdPortInp && cd.directPort) {
+        cdPortInp.value = String(cd.directPort);
+      }
+      if (cdWebLink && cd.webUrl) {
+        cdWebLink.href = cd.webUrl;
+      }
+      if (cdHint && cd.passwordHint) {
+        cdHint.textContent = cd.hasPassword
+          ? `✅ ${cd.passwordHint} Các máy đã liên kết có thể bấm "💠 CrossDesk" để mở App hoặc Web Client!`
+          : `💡 ${cd.passwordHint}`;
       }
     }
 
@@ -3076,6 +3112,169 @@ document.getElementById('btn-open-rustdesk').addEventListener('click', () => {
   launchRustDeskPeer(node.nodeId, node.nodeName);
 });
 
+let crossdeskModalState = {
+  nodeId: null,
+  nodeName: '',
+  directPort: 52888,
+  webUrl: 'https://web.crossdesk.cn/'
+};
+
+window.openCrossDeskModal = async function (nodeId, nodeName) {
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  if (!node || node.isSelf) return showToast('Hãy chọn một máy đã liên kết khác để kết nối CrossDesk.');
+  if (node.online && node.canControl === false) {
+    openPairKeypadModal('control-unlock', {
+      targetNodeId: node.nodeId,
+      targetNodeName: node.nodeName,
+      onUnlocked: () => window.openCrossDeskModal(node.nodeId, node.nodeName)
+    });
+    return;
+  }
+
+  crossdeskModalState.nodeId = node.nodeId;
+  crossdeskModalState.nodeName = nodeName || node.nodeName || node.nodeId;
+
+  const titleEl = document.getElementById('cd-modal-title');
+  const idInp = document.getElementById('cd-target-id');
+  const passInp = document.getElementById('cd-target-pass');
+  const addrInp = document.getElementById('cd-direct-addr');
+  const hintEl = document.getElementById('cd-modal-hint');
+  const modalInstallBtn = document.getElementById('btn-cd-modal-install');
+  const modal = document.getElementById('crossdesk-modal');
+
+  if (titleEl) titleEl.textContent = `💠 CrossDesk Remote → ${crossdeskModalState.nodeName} (${platformBadge(node.platform)})`;
+  if (passInp) passInp.type = 'password';
+  if (idInp) idInp.value = node?.crossdesk?.id || node?.crossdeskId || '';
+  if (passInp) passInp.value = '';
+  const fallbackPort = node?.crossdesk?.directPort || node?.crossdeskDirectPort || 52888;
+  const fallbackIp = node.routeType === 'tailscale' && node.tailscaleIp ? node.tailscaleIp : (node.lanIp || node.tailscaleIp || '');
+  if (addrInp) addrInp.value = fallbackIp ? `${fallbackIp}:${fallbackPort}` : '';
+  if (hintEl) hintEl.textContent = '⏳ Đang đồng bộ thông tin CrossDesk từ máy đích...';
+  if (modal) modal.classList.remove('hidden');
+
+  try {
+    const res = await fetch('/api/mesh/remote/crossdesk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: node.nodeId, mode: 'info' })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (handleControlPermissionError(res, data, node.nodeId, crossdeskModalState.nodeName, () => window.openCrossDeskModal(node.nodeId, nodeName))) {
+        modal?.classList.add('hidden');
+        return;
+      }
+      if (hintEl) hintEl.textContent = `⚠️ ${data.error || 'Không lấy được thông tin CrossDesk từ máy đích.'}`;
+      return;
+    }
+    crossdeskModalState.directPort = Number(data.directPort) || 52888;
+    crossdeskModalState.webUrl = data.webUrl || 'https://web.crossdesk.cn/';
+    if (idInp && data.targetId) idInp.value = data.targetId;
+    if (passInp && data.password) passInp.value = data.password;
+    if (addrInp && data.directAddress) addrInp.value = data.directAddress;
+    if (modalInstallBtn) {
+      if (data.localInstalled) modalInstallBtn.classList.add('hidden');
+      else modalInstallBtn.classList.remove('hidden');
+    }
+    if (hintEl) {
+      hintEl.textContent = data.targetId
+        ? `✅ Đã sẵn sàng! Bấm "💠 Mở App CrossDesk" hoặc "🌐 Mở CrossDesk Web" (TunLink tự copy sẵn ID vào Clipboard).`
+        : '💡 Máy đích chưa khai báo CrossDesk ID 9 số — bạn có thể nhập ID thủ công hoặc dùng Direct IP bên trên.';
+    }
+  } catch (err) {
+    if (hintEl) hintEl.textContent = `⚠️ ${err.message}`;
+  }
+};
+
+document.getElementById('btn-open-crossdesk')?.addEventListener('click', () => {
+  const nodeId = document.getElementById('ctrl-target-node').value;
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  if (!node || node.isSelf) return showToast('Hãy chọn một máy đã liên kết khác.');
+  openCrossDeskModal(node.nodeId, node.nodeName);
+});
+
+document.getElementById('btn-cd-modal-close')?.addEventListener('click', () => {
+  document.getElementById('crossdesk-modal')?.classList.add('hidden');
+});
+
+document.getElementById('btn-cd-toggle-pass')?.addEventListener('click', () => {
+  const inp = document.getElementById('cd-target-pass');
+  if (!inp) return;
+  inp.type = inp.type === 'password' ? 'text' : 'password';
+});
+
+document.getElementById('btn-cd-copy-id')?.addEventListener('click', () => {
+  const val = document.getElementById('cd-target-id')?.value.trim();
+  if (!val) return showToast('Chưa có CrossDesk ID để copy.');
+  copyText(val, `Đã copy CrossDesk ID: ${val}`);
+});
+
+document.getElementById('btn-cd-copy-pass')?.addEventListener('click', () => {
+  const val = document.getElementById('cd-target-pass')?.value;
+  if (!val) return showToast('Chưa có mật khẩu CrossDesk để copy.');
+  copyText(val, 'Đã copy mật khẩu CrossDesk!');
+});
+
+document.getElementById('btn-cd-copy-ip')?.addEventListener('click', () => {
+  const val = document.getElementById('cd-direct-addr')?.value.trim();
+  if (!val) return showToast('Chưa có địa chỉ Direct IP.');
+  copyText(val, `Đã copy Direct IP: ${val}`);
+});
+
+async function submitCrossDeskConnect(mode) {
+  if (!crossdeskModalState.nodeId) return;
+  const targetId = document.getElementById('cd-target-id')?.value.trim() || '';
+  const password = document.getElementById('cd-target-pass')?.value || '';
+  const addrRaw = document.getElementById('cd-direct-addr')?.value.trim() || '';
+  const portMatch = addrRaw.match(/:(\d{1,5})$/);
+  const directPort = portMatch ? Number(portMatch[1]) : (crossdeskModalState.directPort || 52888);
+  const saveForPeer = document.getElementById('cd-save-peer')?.checked !== false;
+
+  const res = await fetch('/api/mesh/remote/crossdesk', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      targetNodeId: crossdeskModalState.nodeId,
+      targetId,
+      password,
+      directPort,
+      saveForPeer,
+      mode
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (handleControlPermissionError(res, data, crossdeskModalState.nodeId, crossdeskModalState.nodeName, () => submitCrossDeskConnect(mode))) return;
+    return showToast(`❌ ${data.error || 'Không thể kết nối CrossDesk.'}`);
+  }
+
+  const clipTarget = data.targetId || data.directAddress || '';
+  if (clipTarget && navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(clipTarget).catch(() => {});
+  }
+
+  if (mode === 'web') {
+    window.open(data.webUrl || crossdeskModalState.webUrl || 'https://web.crossdesk.cn/', '_blank', 'noopener');
+    showToast(`🌐 Đã mở CrossDesk Web${clipTarget ? ` (đã copy ${clipTarget})` : ''}!`);
+  } else {
+    showToast(`💠 Đã mở App CrossDesk tới ${data.nodeName}${clipTarget ? ` (đã copy ${clipTarget})` : ''}!`);
+  }
+  fetchMesh();
+}
+
+document.getElementById('cd-connect-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  await submitCrossDeskConnect('desktop');
+});
+
+document.getElementById('btn-cd-launch-web')?.addEventListener('click', async () => {
+  await submitCrossDeskConnect('web');
+});
+
+document.getElementById('btn-cd-modal-install')?.addEventListener('click', async () => {
+  document.getElementById('btn-cd-install')?.click();
+});
+
 document.getElementById('local-rdp-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const username = document.getElementById('local-rdp-user').value.trim();
@@ -3175,6 +3374,92 @@ document.getElementById('btn-rd-install').addEventListener('click', async () => 
     showToast(`❌ ${err.message}`);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = '⬇️ Tự tải & Cài'; }
+  }
+});
+
+document.getElementById('crossdesk-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = document.getElementById('input-cd-id').value.trim();
+  const password = document.getElementById('input-cd-pass').value;
+  const directPort = Number(document.getElementById('input-cd-port')?.value) || 52888;
+  const res = await slotApiFetch('/api/integrations/crossdesk', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, password, directPort })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  document.getElementById('input-cd-pass').value = '';
+  showToast(`💠 ${data.message || `Đã lưu cấu hình CrossDesk (ID: ${data.crossdesk?.id || 'đã lưu'})!`}`);
+  focusedSlotSettings = null;
+  fetchMesh();
+});
+
+document.getElementById('btn-cd-rescan')?.addEventListener('click', async () => {
+  const res = await slotApiFetch('/api/integrations/crossdesk', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'detect' })
+  });
+  const data = await res.json();
+  if (res.ok && data.crossdesk?.id) {
+    const inp = document.getElementById('input-cd-id');
+    if (inp) inp.value = data.crossdesk.id;
+  }
+  showToast(data.ok ? `💠 ${data.message}` : `❌ ${data.error}`);
+  focusedSlotSettings = null;
+  fetchMesh();
+});
+
+document.getElementById('btn-cd-launch')?.addEventListener('click', async () => {
+  const res = await slotApiFetch('/api/integrations/crossdesk', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'launch-local' })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return showToast(`❌ ${data.error || 'Chưa cài CrossDesk trên máy này.'}`);
+  showToast(`💠 ${data.message || 'Đã mở CrossDesk!'}`);
+});
+
+document.getElementById('btn-cd-install')?.addEventListener('click', async () => {
+  const btn = document.getElementById('btn-cd-install');
+  const modalBtn = document.getElementById('btn-cd-modal-install');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang tải & cài...'; }
+  if (modalBtn) { modalBtn.disabled = true; modalBtn.textContent = '⏳ Đang tải & cài...'; }
+  showToast('⬇️ Đang tự tải bộ cài CrossDesk chính chủ từ github.com/kunkundi/crossdesk...');
+  try {
+    const postInstall = async (sudoPassword = '') => {
+      const res = await slotApiFetch('/api/integrations/crossdesk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'install', sudoPassword })
+      });
+      const data = await res.json().catch(() => ({}));
+      return { res, data };
+    };
+    let { res, data } = await postInstall('');
+    if (data?.needsSudoPassword) {
+      const pw = prompt('Máy Ubuntu/Linux cần mật khẩu sudo để cài CrossDesk:');
+      if (!pw) {
+        showToast('Đã hủy cài đặt CrossDesk.');
+        return;
+      }
+      ({ res, data } = await postInstall(pw));
+    }
+    if (!res.ok || data.ok === false) {
+      showToast(`❌ ${data.error || 'Cài đặt CrossDesk thất bại.'}`);
+    } else {
+      showToast(`💠 ${data.message}`);
+      if (modalBtn && data.crossdesk?.installed) modalBtn.classList.add('hidden');
+    }
+    focusedSlotSettings = null;
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '⬇️ Tự tải & Cài'; }
+    if (modalBtn) { modalBtn.disabled = false; modalBtn.textContent = '⬇️ Tự tải & Cài CrossDesk'; }
   }
 });
 
@@ -9780,31 +10065,123 @@ window.installSingleMachineSoftware = async function (nodeId, pkgId) {
   }
 };
 
-function renderMachineSettings(data) {
-  const box = document.getElementById('machine-settings-box');
-  const pill = document.getElementById('mset-summary-pill');
-  const brightBadge = document.getElementById('mset-brightness-badge');
-  const brightRange = document.getElementById('mset-brightness-range');
+function setMsetPairActive(activeId, inactiveId) {
+  const activeEl = activeId ? document.getElementById(activeId) : null;
+  const inactiveEl = inactiveId ? document.getElementById(inactiveId) : null;
+  if (activeEl) {
+    activeEl.classList.add('is-active');
+    activeEl.setAttribute('aria-pressed', 'true');
+  }
+  if (inactiveEl) {
+    inactiveEl.classList.remove('is-active');
+    inactiveEl.setAttribute('aria-pressed', 'false');
+  }
+}
+
+function clearAllMsetActiveHighlights() {
+  setMsetPairActive(null, 'btn-mset-sleep-off');
+  setMsetPairActive(null, 'btn-mset-sleep-on');
+  setMsetPairActive(null, 'btn-mset-shutdown-off');
+  setMsetPairActive(null, 'btn-mset-shutdown-on');
+  setMsetPairActive(null, 'btn-mset-screen-off');
+  setMsetPairActive(null, 'btn-mset-screen-on');
+  setMsetPairActive(null, 'btn-mset-lid-ignore');
+  setMsetPairActive(null, 'btn-mset-lid-sleep');
+  setMsetPairActive(null, 'btn-mset-plan-perf');
+  setMsetPairActive(null, 'btn-mset-plan-bal');
+  setMsetPairActive(null, 'btn-mset-display-off');
+  setMsetPairActive(null, 'btn-mset-display-on');
+  document.getElementById('btn-mset-always-on')?.classList.remove('is-active');
+}
+
+function applyOptimisticMachineSettingUi(action) {
   const sleepLbl = document.getElementById('mset-sleep-state');
   const shutLbl = document.getElementById('mset-shutdown-state');
   const scrLbl = document.getElementById('mset-screen-state');
   const lidLbl = document.getElementById('mset-lid-state');
   const planLbl = document.getElementById('mset-plan-state');
+  const alwaysBtn = document.getElementById('btn-mset-always-on');
+
+  if (action === 'screen_off') {
+    setMsetPairActive('btn-mset-display-off', 'btn-mset-display-on');
+  } else if (action === 'screen_on') {
+    setMsetPairActive('btn-mset-display-on', 'btn-mset-display-off');
+  } else if (action === 'disable_auto_sleep') {
+    setMsetPairActive('btn-mset-sleep-off', 'btn-mset-sleep-on');
+    if (sleepLbl) { sleepLbl.textContent = 'Auto Sleep: ✅ Đã tắt (Never)'; sleepLbl.className = 'mset-state-lbl is-safe'; }
+  } else if (action === 'enable_auto_sleep') {
+    setMsetPairActive('btn-mset-sleep-on', 'btn-mset-sleep-off');
+    alwaysBtn?.classList.remove('is-active');
+    if (sleepLbl) { sleepLbl.textContent = 'Auto Sleep: ⚠️ Đang bật (30p/15p)'; sleepLbl.className = 'mset-state-lbl is-warn'; }
+  } else if (action === 'disable_auto_shutdown') {
+    setMsetPairActive('btn-mset-shutdown-off', 'btn-mset-shutdown-on');
+    if (shutLbl) { shutLbl.textContent = 'Auto Shutdown: ✅ Đã tắt Auto Hibernate'; shutLbl.className = 'mset-state-lbl is-safe'; }
+  } else if (action === 'enable_auto_shutdown') {
+    setMsetPairActive('btn-mset-shutdown-on', 'btn-mset-shutdown-off');
+    alwaysBtn?.classList.remove('is-active');
+    if (shutLbl) { shutLbl.textContent = 'Auto Shutdown: ⚠️ Hibernate sau 60p'; shutLbl.className = 'mset-state-lbl is-warn'; }
+  } else if (action === 'disable_auto_screen_off') {
+    setMsetPairActive('btn-mset-screen-off', 'btn-mset-screen-on');
+    if (scrLbl) { scrLbl.textContent = 'Tự tắt MH: ✅ Không tự tắt màn hình'; scrLbl.className = 'mset-state-lbl is-safe'; }
+  } else if (action === 'enable_auto_screen_off') {
+    setMsetPairActive('btn-mset-screen-on', 'btn-mset-screen-off');
+    if (scrLbl) { scrLbl.textContent = 'Tự tắt MH: ⏱️ Tắt sau 15p'; scrLbl.className = 'mset-state-lbl is-warn'; }
+  } else if (action === 'lid_ignore') {
+    setMsetPairActive('btn-mset-lid-ignore', 'btn-mset-lid-sleep');
+    if (lidLbl) { lidLbl.textContent = 'Gập máy: ✅ Không Sleep khi gập'; lidLbl.className = 'mset-state-lbl is-safe'; }
+  } else if (action === 'lid_sleep') {
+    setMsetPairActive('btn-mset-lid-sleep', 'btn-mset-lid-ignore');
+    alwaysBtn?.classList.remove('is-active');
+    if (lidLbl) { lidLbl.textContent = 'Gập máy: ⚠️ Sleep khi gập'; lidLbl.className = 'mset-state-lbl is-warn'; }
+  } else if (action === 'power_plan_performance') {
+    setMsetPairActive('btn-mset-plan-perf', 'btn-mset-plan-bal');
+    if (planLbl) planLbl.textContent = 'Nguồn: 🚀 Hiệu năng cao';
+  } else if (action === 'power_plan_balanced') {
+    setMsetPairActive('btn-mset-plan-bal', 'btn-mset-plan-perf');
+    if (planLbl) planLbl.textContent = 'Nguồn: ⚖️ Cân bằng';
+  } else if (action === 'always_on_mode') {
+    setMsetPairActive('btn-mset-sleep-off', 'btn-mset-sleep-on');
+    setMsetPairActive('btn-mset-shutdown-off', 'btn-mset-shutdown-on');
+    setMsetPairActive('btn-mset-screen-off', 'btn-mset-screen-on');
+    setMsetPairActive('btn-mset-lid-ignore', 'btn-mset-lid-sleep');
+    alwaysBtn?.classList.add('is-active');
+    if (sleepLbl) { sleepLbl.textContent = 'Auto Sleep: ✅ Đã tắt (Never)'; sleepLbl.className = 'mset-state-lbl is-safe'; }
+    if (shutLbl) { shutLbl.textContent = 'Auto Shutdown: ✅ Đã tắt Auto Hibernate'; shutLbl.className = 'mset-state-lbl is-safe'; }
+    if (scrLbl) { scrLbl.textContent = 'Tự tắt MH: ✅ Không tự tắt màn hình'; scrLbl.className = 'mset-state-lbl is-safe'; }
+    if (lidLbl) { lidLbl.textContent = 'Gập máy: ✅ Không Sleep khi gập'; lidLbl.className = 'mset-state-lbl is-safe'; }
+  }
+}
+
+function renderMachineSettings(data) {
+  const box = document.getElementById('machine-settings-box');
+  const pill = document.getElementById('mset-summary-pill');
+  const brightBadge = document.getElementById('mset-brightness-badge');
+  const brightRange = document.getElementById('mset-brightness-range');
+  const brightValEl = document.getElementById('mset-brightness-val');
+  const sleepLbl = document.getElementById('mset-sleep-state');
+  const shutLbl = document.getElementById('mset-shutdown-state');
+  const scrLbl = document.getElementById('mset-screen-state');
+  const lidLbl = document.getElementById('mset-lid-state');
+  const planLbl = document.getElementById('mset-plan-state');
+  const alwaysBtn = document.getElementById('btn-mset-always-on');
   if (!box || !pill) return;
 
   if (!data || data.offline) {
     pill.className = 'pill pill-off';
     pill.textContent = data?.offline ? 'Máy Offline' : 'Chưa có dữ liệu';
+    clearAllMsetActiveHighlights();
     return;
   }
   if (data.unsupported) {
     pill.className = 'pill pill-off';
     pill.textContent = 'Không áp dụng (Mobile)';
+    clearAllMsetActiveHighlights();
     return;
   }
   if (data.peerNeedsUpdate) {
-    pill.className = 'pill pill-busy';
-    pill.textContent = 'Cần cập nhật máy đích';
+    pill.className = 'pill pill-blue';
+    pill.textContent = `${getOsBadgeIcon(data.platform)} Sẵn sàng (Chế độ tương thích)`;
+    clearAllMsetActiveHighlights();
     return;
   }
 
@@ -9812,20 +10189,23 @@ function renderMachineSettings(data) {
   const shutOff = Boolean(data.autoShutdown?.disabled);
   const scrOff = Boolean(data.autoScreenOff?.disabled);
   const lidOff = Boolean(data.lidAction?.ignoreOnLidClose);
+  const isAlwaysOn = sleepOff && shutOff && (!data.lidAction?.supported || lidOff);
 
-  if (sleepOff && shutOff && (!data.lidAction?.supported || lidOff)) {
+  if (isAlwaysOn) {
     pill.className = 'pill pill-ok';
     pill.textContent = '⚡ Treo máy 24/7 (Đã tắt Sleep/Shutdown)';
   } else {
     pill.className = 'pill pill-blue';
     pill.textContent = `${getOsBadgeIcon(data.platform)} Đã kết nối cài đặt`;
   }
+  if (alwaysBtn) alwaysBtn.classList.toggle('is-active', isAlwaysOn);
 
   if (brightBadge) {
     if (data.brightness?.supported && typeof data.brightness?.percent === 'number') {
       brightBadge.textContent = `☀️ ${data.brightness.percent}%`;
       brightBadge.classList.remove('hidden');
       if (brightRange) brightRange.value = String(data.brightness.percent);
+      if (brightValEl) brightValEl.textContent = `${data.brightness.percent}%`;
     } else {
       brightBadge.classList.add('hidden');
     }
@@ -9834,23 +10214,32 @@ function renderMachineSettings(data) {
   if (sleepLbl) {
     const txt = data.autoSleep?.supported
       ? (sleepOff ? '✅ Đã tắt Auto Sleep (Never)' : `⚠️ Đang bật (${data.autoSleep.acMinutes ?? '?'}p AC)`)
-      : 'Auto Sleep: Chưa rõ';
+      : 'Chưa rõ';
     sleepLbl.textContent = `Auto Sleep: ${txt}`;
     sleepLbl.className = `mset-state-lbl ${sleepOff ? 'is-safe' : 'is-warn'}`;
+    if (data.autoSleep?.supported) {
+      setMsetPairActive(sleepOff ? 'btn-mset-sleep-off' : 'btn-mset-sleep-on', sleepOff ? 'btn-mset-sleep-on' : 'btn-mset-sleep-off');
+    }
   }
   if (shutLbl) {
     const txt = data.autoShutdown?.supported
       ? (shutOff ? '✅ Đã tắt Auto Hibernate/Shutdown' : `⚠️ Hibernate sau ${data.autoShutdown.hibernateAcMinutes ?? '?'}p`)
-      : 'Auto Shutdown: Sẵn sàng hủy';
+      : 'Sẵn sàng hủy';
     shutLbl.textContent = `Auto Shutdown: ${txt}`;
     shutLbl.className = `mset-state-lbl ${shutOff ? 'is-safe' : 'is-warn'}`;
+    if (data.autoShutdown?.supported) {
+      setMsetPairActive(shutOff ? 'btn-mset-shutdown-off' : 'btn-mset-shutdown-on', shutOff ? 'btn-mset-shutdown-on' : 'btn-mset-shutdown-off');
+    }
   }
   if (scrLbl) {
     const txt = data.autoScreenOff?.supported
       ? (scrOff ? '✅ Không tự tắt màn hình' : `⏱️ Tắt sau ${data.autoScreenOff.acMinutes ?? '?'}p`)
-      : 'Tự tắt màn hình: --';
+      : '--';
     scrLbl.textContent = `Tự tắt MH: ${txt}`;
-    scrLbl.className = `mset-state-lbl ${scrOff ? 'is-safe' : ''}`;
+    scrLbl.className = `mset-state-lbl ${scrOff ? 'is-safe' : (data.autoScreenOff?.supported ? 'is-warn' : '')}`;
+    if (data.autoScreenOff?.supported) {
+      setMsetPairActive(scrOff ? 'btn-mset-screen-off' : 'btn-mset-screen-on', scrOff ? 'btn-mset-screen-on' : 'btn-mset-screen-off');
+    }
   }
   if (lidLbl) {
     const txt = data.lidAction?.supported
@@ -9858,10 +10247,26 @@ function renderMachineSettings(data) {
       : 'Không có nắp gập (Desktop)';
     lidLbl.textContent = `Gập máy: ${txt}`;
     lidLbl.className = `mset-state-lbl ${lidOff ? 'is-safe' : (data.lidAction?.supported ? 'is-warn' : '')}`;
+    if (data.lidAction?.supported) {
+      setMsetPairActive(lidOff ? 'btn-mset-lid-ignore' : 'btn-mset-lid-sleep', lidOff ? 'btn-mset-lid-sleep' : 'btn-mset-lid-ignore');
+    } else {
+      setMsetPairActive(null, 'btn-mset-lid-ignore');
+      setMsetPairActive(null, 'btn-mset-lid-sleep');
+    }
   }
   if (planLbl) {
     const pMap = { high_performance: '🚀 Hiệu năng cao', balanced: '⚖️ Cân bằng', power_saver: '🌱 Tiết kiệm pin' };
     planLbl.textContent = `Nguồn: ${data.powerPlan?.supported ? (pMap[data.powerPlan.current] || data.powerPlan.current) : 'Mặc định OS'}`;
+    if (data.powerPlan?.supported) {
+      if (data.powerPlan.current === 'high_performance') {
+        setMsetPairActive('btn-mset-plan-perf', 'btn-mset-plan-bal');
+      } else if (data.powerPlan.current === 'balanced') {
+        setMsetPairActive('btn-mset-plan-bal', 'btn-mset-plan-perf');
+      } else {
+        setMsetPairActive(null, 'btn-mset-plan-perf');
+        setMsetPairActive(null, 'btn-mset-plan-bal');
+      }
+    }
   }
 }
 
@@ -9920,14 +10325,20 @@ window.sendMachineSetting = async function (action, value = null) {
     }
     if (data.settings) {
       renderMachineSettings(data.settings);
-    } else if (typeof data.brightnessPercent === 'number') {
+      if (action === 'screen_off' || action === 'screen_on') applyOptimisticMachineSettingUi(action);
+    } else {
+      applyOptimisticMachineSettingUi(action);
+    }
+    if (typeof data.brightnessPercent === 'number') {
       const brightBadge = document.getElementById('mset-brightness-badge');
       const brightRange = document.getElementById('mset-brightness-range');
+      const brightValEl = document.getElementById('mset-brightness-val');
       if (brightBadge) {
         brightBadge.textContent = `☀️ ${data.brightnessPercent}%`;
         brightBadge.classList.remove('hidden');
       }
       if (brightRange) brightRange.value = String(data.brightnessPercent);
+      if (brightValEl) brightValEl.textContent = `${data.brightnessPercent}%`;
     }
     const okMsg = data.message || `Đã cập nhật cài đặt trên ${label}!`;
     if (statusEl) { statusEl.textContent = `✅ ${okMsg}`; statusEl.classList.remove('hidden'); }
@@ -9937,6 +10348,11 @@ window.sendMachineSetting = async function (action, value = null) {
     showToast(`❌ ${err.message}`);
   }
 };
+
+document.getElementById('mset-brightness-range')?.addEventListener('input', (e) => {
+  const valEl = document.getElementById('mset-brightness-val');
+  if (valEl) valEl.textContent = `${e.target.value}%`;
+});
 
 document.getElementById('btn-mset-refresh')?.addEventListener('click', () => {
   loadMachineSettings();

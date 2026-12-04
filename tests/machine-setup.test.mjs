@@ -50,18 +50,22 @@ test('getEssentialSoftwareCatalog returns distinct OS-tailored software sets', (
 
   assert.ok(win.some((i) => i.id === 'python-pillow'), 'Windows catalog includes Python + Pillow');
   assert.ok(win.some((i) => i.id === 'rustdesk'), 'Windows catalog includes RustDesk');
+  assert.ok(win.some((i) => i.id === 'crossdesk'), 'Windows catalog includes CrossDesk');
   assert.ok(win.some((i) => i.id === 'tailscale'), 'Windows catalog includes Tailscale');
   assert.ok(win.some((i) => i.id === 'tunlink-autostart'), 'Windows catalog includes TunLink Auto-Start');
 
   assert.ok(lin.some((i) => i.id === 'remote-tools'), 'Linux catalog includes scrot/xdotool/xclip remote-tools');
   assert.ok(!lin.some((i) => i.id === 'python-pillow'), 'Linux catalog does not show Windows python-pillow item');
   assert.ok(lin.some((i) => i.id === 'rustdesk'), 'Linux catalog includes RustDesk .deb');
+  assert.ok(lin.some((i) => i.id === 'crossdesk'), 'Linux catalog includes CrossDesk .deb');
 
   assert.ok(mac.some((i) => i.id === 'tunlink-autostart'), 'macOS catalog includes LaunchAgent auto-start');
+  assert.ok(mac.some((i) => i.id === 'crossdesk'), 'macOS catalog includes CrossDesk .pkg');
   assert.ok(mac.every((i) => !i.id.startsWith('android-')));
 
   assert.ok(andr.some((i) => i.id === 'android-tailscale'));
   assert.ok(andr.some((i) => i.id === 'android-rustdesk'));
+  assert.ok(andr.some((i) => i.id === 'android-crossdesk'));
 });
 
 test('buildGdmAutologinConfig cleanly enables and disables GDM3 automatic login', () => {
@@ -176,6 +180,10 @@ test('app.js defines installSingleMachineSoftware and sendMachineSetting handler
   const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
   assert.match(appJs, /window\.installSingleMachineSoftware\s*=/);
   assert.match(appJs, /window\.sendMachineSetting\s*=/);
+  assert.match(appJs, /function\s+setMsetPairActive\s*\(/);
+  assert.match(appJs, /function\s+applyOptimisticMachineSettingUi\s*\(/);
+  const styleCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'style.css'), 'utf8');
+  assert.match(styleCss, /\.mset-opt-btn\.is-active\s*\{/);
   const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
   assert.match(indexHtml, /id="machine-settings-box"/);
   assert.match(indexHtml, /sendMachineSetting\('screen_off'\)/);
@@ -195,6 +203,11 @@ test('buildRemoteMachineSettingCommand builds valid fallback commands for older 
   assert.ok(linOn && linOn.command.includes('xset dpms force on'));
   const winAlways = buildRemoteMachineSettingCommand('win32', 'always_on_mode');
   assert.ok(winAlways && winAlways.command.includes('EncodedCommand'));
+  for (const act of MACHINE_SETTING_ACTIONS) {
+    const cmdObj = buildRemoteMachineSettingCommand('win32', act, 80);
+    assert.ok(cmdObj && cmdObj.command, `Missing win32 command for ${act}`);
+    assert.ok(cmdObj.command.length < 7000, `Command too long for cmd.exe (${cmdObj.command.length} chars) on ${act}`);
+  }
   assert.equal(buildRemoteMachineSettingCommand('win32', 'unknown'), null);
 });
 

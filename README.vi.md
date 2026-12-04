@@ -1,4 +1,4 @@
-# TunLink v5.13.126 — Cổng Website Đa Máy (`/1` `/2` `/3`), Điều Khiển Từ Xa & Liên Minh AI Swarm
+# TunLink v5.13.127 — Cổng Website Đa Máy (`/1` `/2` `/3`), Điều Khiển Từ Xa & Liên Minh AI Swarm
 
 > 🌐 **Language:** [English (`README.md`)](./README.md) | **🇻🇳 Tiếng Việt (`README.vi.md`)**
 
@@ -76,7 +76,7 @@ bash setup-ubuntu.sh
 ## 🔥 Tính Năng Nổi Bật
 
 - **🖥️ Bộ Công Cụ Điều Khiển Máy Tính Từ Xa Toàn Diện (Điều Khiển & Remote)**:
-  - **Cài phần mềm 1-Click theo đúng OS**, **Tự động đăng nhập khi khởi động máy (Auto-Login on Boot)**, **Remote Desktop 60 FPS**, **RustDesk 1-Click**, **Tailscale VPN**, **Điều khiển màn hình ngay trên trình duyệt**, **File Explorer**, **Terminal từ xa**, **Wake-on-LAN** & **Đồng bộ Clipboard 2 chiều**.
+  - **Cài phần mềm 1-Click theo đúng OS**, **Tự động đăng nhập khi khởi động máy (Auto-Login on Boot)**, **Remote Desktop 60 FPS**, **RustDesk 1-Click**, **CrossDesk (`github.com/kunkundi/crossdesk` — App Desktop, Web Client & Direct IP `:52888`)**, **Tailscale VPN**, **Điều khiển màn hình ngay trên trình duyệt**, **File Explorer**, **Terminal từ xa**, **Wake-on-LAN** & **Đồng bộ Clipboard 2 chiều**.
 - **🌐 Giao diện Song ngữ Tiếng Việt & English (1-Click chuyển đổi)**:
   - Nút chuyển ngôn ngữ **🌐 VI → EN** ngay trên màn hình đăng nhập, thanh tiêu đề Dashboard, Chat AI (`/chat`) và mục **⚙️ Cài đặt & Bảo mật** — đổi ngôn ngữ tức thì không cần tải lại trang.
 - **🤝 Liên minh Swarm Toàn Cầu (Swarm Alliance) & Sổ Cái Token Blockchain chống giả mạo**:

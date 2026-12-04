@@ -1,4 +1,4 @@
-# ⚡ TunLink v5.13.126 — Personal Multi-Machine AI Swarm, Blockchain Swarm Alliance & Remote Portal
+# ⚡ TunLink v5.13.127 — Personal Multi-Machine AI Swarm, Blockchain Swarm Alliance & Remote Portal
 
 <p align="center">
   <strong>Turn all your PCs, GPUs, Servers &amp; Android Phones into ONE Private AI Swarm + Remote Web Portal — and optionally join a Tamper-Proof Global AI Swarm Alliance or Zero-Token Private Friend Network.</strong>
@@ -68,7 +68,7 @@ npm start
 - **🔀 Hardware-Aware AI Swarm Workflow Tab (`workflow-engine.mjs`)**: Added a dedicated **Workflow** menu tab to inspect active DAG Waves live and customize per-project execution presets (`hardware-optimal`, `parallel-gpu-swarm`, `low-vram-sequential`, `code-review-verify`, `hybrid-local-cloud`, `research-synthesis`), GPU/VRAM/thermal concurrency limits, zero-conflict file locks, stage node/engine pins, review & verify stages, and live retry/stop controls.
 - **🪟 Native Windows `.exe` Installer & System Tray App (`TunLink-Setup.exe`)**: Built standalone native Windows `.exe` installers (`TunLink-Setup.exe`, `TunLink.exe`, `TunLink-Uninstall.exe`) with no `.bat` required — auto-detects and installs Node.js, Git, Python+Pillow, configures Firewall & auto-start, launches immediately into the System Tray, and adds a Swarm Readiness check per machine.
 - **🧹 Streamlined Header & Link-First Discovery**: Kept only Swarm Switcher, Update, and Logout in the top header; removed the quick machine switcher strip and default UDP LAN scanning (link/login first).
-- **🛡️ Remote Desktop, File Bridge & ACL Hardening**: Added built-in PowerShell `.NET` screen/input fallback on Windows, Reverse WebSocket file transfer support (`agent-ws://`), and Control ACL enforcement when writing files into remote project folders.
+- **🛡️ Remote Desktop, File Bridge & ACL Hardening**: Added built-in PowerShell `.NET` screen/input fallback on Windows, Reverse WebSocket file transfer support (`agent-ws://`), Control ACL enforcement when writing files into remote project folders, and **CrossDesk (`github.com/kunkundi/crossdesk`)** integration (1-click auto-install, Desktop App, Web Client `web.crossdesk.cn` & Direct IP `:52888`) alongside RustDesk, RDP/VNC, and Remote Web.
 
 ## ✨ What's New in TunLink v5.12.0
 
