@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -15,8 +16,10 @@ import {
 import {
   MACHINE_SETTING_ACTIONS,
   getMachineSettingsStatus,
-  executeMachineSettingAction
+  executeMachineSettingAction,
+  buildRemoteMachineSettingCommand
 } from '../src/control.mjs';
+import { AutoUpdater } from '../src/updater.mjs';
 import { isAllowedGatewayApiPath, isAllowedPortalSlotApiPath } from '../src/slots.mjs';
 import { isVirtualLanInterface } from '../src/system.mjs';
 
@@ -180,4 +183,40 @@ test('app.js defines installSingleMachineSoftware and sendMachineSetting handler
   assert.match(indexHtml, /sendMachineSetting\('disable_auto_sleep'\)/);
   assert.match(indexHtml, /sendMachineSetting\('disable_auto_shutdown'\)/);
   assert.match(indexHtml, /sendMachineSetting\('lid_ignore'\)/);
+  const serverMjs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+  assert.match(serverMjs, /\/api\/mesh\/machine\/settings/);
+  assert.match(serverMjs, /\/api\/machine\/settings/);
+});
+
+test('buildRemoteMachineSettingCommand builds valid fallback commands for older peers', () => {
+  const winOn = buildRemoteMachineSettingCommand('win32', 'screen_on');
+  assert.ok(winOn && winOn.command.includes('EncodedCommand'));
+  const linOn = buildRemoteMachineSettingCommand('linux', 'screen_on');
+  assert.ok(linOn && linOn.command.includes('xset dpms force on'));
+  const winAlways = buildRemoteMachineSettingCommand('win32', 'always_on_mode');
+  assert.ok(winAlways && winAlways.command.includes('EncodedCommand'));
+  assert.equal(buildRemoteMachineSettingCommand('win32', 'unknown'), null);
+});
+
+test('AutoUpdater skips auto-overwrite on Publisher source machine with TunLink-GitHub mirror', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-pub-guard-'));
+  try {
+    const repoDir = path.join(tmpRoot, 'TunLink');
+    const pubDir = path.join(tmpRoot, 'TunLink-GitHub');
+    fs.mkdirSync(path.join(repoDir, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(pubDir, '.git'), { recursive: true });
+
+    const updater = new AutoUpdater({
+      getConfig: () => ({ autoPush: true, autoUpdate: true }),
+      isBusy: () => false,
+      repoDir
+    });
+    assert.equal(updater._isPublisherSourceMachine(), true);
+    assert.equal(await updater._isPullOnlyRuntime('git'), false);
+    const applyRes = await updater.applyUpdateNow({ forceApply: false });
+    assert.equal(applyRes.ok, true);
+    assert.equal(applyRes.skippedPublisher, true);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

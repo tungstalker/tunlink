@@ -78,7 +78,11 @@ import {
   openUrlOnMachine,
   captureScreenJpeg,
   sendRemoteInput,
-  stopRemoteWorkers
+  stopRemoteWorkers,
+  MACHINE_SETTING_ACTIONS,
+  getMachineSettingsStatus,
+  executeMachineSettingAction,
+  buildRemoteMachineSettingCommand
 } from './control.mjs';
 import {
   detectRustDesk,
@@ -164,7 +168,7 @@ import {
 } from './machine-setup.mjs';
 import { WorkflowEngine } from './workflow-engine.mjs';
 
-let APP_VERSION = '5.13.121';
+let APP_VERSION = '5.13.122';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -1466,6 +1470,9 @@ async function handleLocalControlAction(body) {
   const act = String(body.action || '').toLowerCase();
   if (['lock', 'sleep', 'restart', 'shutdown', 'cancel_shutdown'].includes(act)) {
     return executePowerAction(act);
+  }
+  if (MACHINE_SETTING_ACTIONS.has(act)) {
+    return executeMachineSettingAction(act, body.value ?? null);
   }
   if (act === 'clipboard_get') return getClipboardText();
   if (act === 'clipboard_set') return setClipboardText(body.value || '');
@@ -3624,6 +3631,7 @@ async function handleRequest(req, res) {
       '/api/mesh/machine/software',
       '/api/mesh/machine/software/install',
       '/api/mesh/machine/autologin',
+      '/api/mesh/machine/settings',
       '/api/mesh/remote/screen',
       '/api/mesh/remote/input',
       '/api/mesh/remote/rdp',
@@ -5690,6 +5698,102 @@ async function handleRequest(req, res) {
         return sendJson(res, remoteRes.status, data);
       }
 
+      // Inspect & Apply Machine Display / Power / Lid Settings on Local or Remote Machine
+      if (req.method === 'GET' && pathname === '/api/mesh/machine/settings') {
+        const nodeId = url.searchParams.get('nodeId') || config.nodeId;
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          return sendJson(res, 200, await getMachineSettingsStatus());
+        }
+        const peerPlatform = normalizePlatform(resolved.node.platform);
+        if (peerPlatform === 'android' || !resolved.node.online) {
+          return sendJson(res, 200, {
+            ok: true,
+            offline: !resolved.node.online,
+            platform: peerPlatform,
+            unsupported: peerPlatform === 'android'
+          });
+        }
+        try {
+          const remoteRes = await peerFetch(resolved, '/api/machine/settings');
+          if (remoteRes.ok) {
+            return sendJson(res, 200, await remoteRes.json());
+          }
+          if (remoteRes.status === 404) {
+            return sendJson(res, 200, { ok: true, peerNeedsUpdate: true, platform: peerPlatform });
+          }
+          const errData = await safeParseJsonResponse(remoteRes);
+          return sendJson(res, remoteRes.status, errData);
+        } catch (err) {
+          return sendJson(res, 502, { error: `Lỗi kết nối máy đích: ${err.message}` });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/machine/settings') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          const out = await executeMachineSettingAction(body.action, body.value ?? null);
+          return sendJson(res, 200, out);
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/machine/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: body.action, value: body.value ?? null })
+        });
+        if (remoteRes.status === 404) {
+          const peerPlatform = normalizePlatform(resolved.node.platform);
+          const fallback = buildRemoteMachineSettingCommand(peerPlatform, body.action, body.value ?? null);
+          if (fallback) {
+            const termRes = await peerFetch(resolved, '/api/terminal/exec', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ sessionId: 'tunlink-mset', command: fallback.command })
+            });
+            const termData = await safeParseJsonResponse(termRes);
+            if (!termRes.ok) {
+              return sendJson(res, termRes.status, termData);
+            }
+            const outText = String(termData.stdout || '').trim();
+            if (termData.exitCode === 0) {
+              if (outText === 'UNSUPPORTED') {
+                return sendJson(res, 400, {
+                  ok: false,
+                  error: 'Màn hình máy đích không hỗ trợ chỉnh độ sáng phần mềm (WMI/DDC-CI).'
+                });
+              }
+              const pctMatch = outText.match(/^(?:WMI|DDC)\|(\d+)/m);
+              if (pctMatch) {
+                const pct = Number(pctMatch[1]);
+                return sendJson(res, 200, {
+                  ok: true,
+                  fallback: 'terminal',
+                  brightnessPercent: pct,
+                  message: `Đã chỉnh độ sáng màn hình thành ${pct}%.`
+                });
+              }
+              return sendJson(res, 200, {
+                ok: true,
+                fallback: 'terminal',
+                message: fallback.successMessage
+              });
+            }
+            return sendJson(res, 400, {
+              ok: false,
+              error: String(termData.stderr || termData.error || 'Thực thi cài đặt trên máy đích thất bại.').trim().slice(0, 320)
+            });
+          }
+          return sendJson(res, 400, {
+            ok: false,
+            error: `Máy "${resolved.node.nodeName}" chưa hỗ trợ thao tác "${body.action}" hoặc cần cập nhật TunLink.`
+          });
+        }
+        return sendJson(res, remoteRes.status, await safeParseJsonResponse(remoteRes));
+      }
+
       // Live Remote Desktop Screen Frame (JPEG)
       if (req.method === 'GET' && pathname === '/api/mesh/remote/screen') {
         const nodeId = url.searchParams.get('nodeId') || config.nodeId;
@@ -5987,13 +6091,15 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/integrations/rustdesk') {
         const body = await readJsonBody(req);
         if (body.action === 'install') {
-          const out = await installRustDeskOnThisMachine();
+          const out = process.platform === 'win32'
+            ? await installRustDeskOnThisMachine()
+            : await installMachineSoftware({ id: 'rustdesk', sudoPassword: body.sudoPassword || '' });
           const rd = await detectRustDesk(config, true);
           if (rd.id && !config.rustdesk.id) {
             config.rustdesk.id = rd.id;
             saveConfig(config);
           }
-          return sendJson(res, 200, { ...out, rustdesk: rd });
+          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, { ...out, rustdesk: rd });
         }
         if (body.action === 'detect' || body.action === 'rescan') {
           const rd = await detectRustDesk(config, true);
@@ -7595,6 +7701,13 @@ async function handleRequest(req, res) {
           sudoPassword: body.sudoPassword || ''
         });
         return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+      }
+      if (req.method === 'GET' && pathname === '/api/machine/settings') {
+        return sendJson(res, 200, await getMachineSettingsStatus());
+      }
+      if (req.method === 'POST' && pathname === '/api/machine/settings') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, await executeMachineSettingAction(body.action, body.value ?? null));
       }
 
       // Remote Desktop Screen Capture & Input on THIS machine
