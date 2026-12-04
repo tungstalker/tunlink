@@ -1115,11 +1115,11 @@ export async function getMachineSettingsStatus() {
   };
 }
 
-async function setWindowsBrightness({ mode, value = null }) {
+function buildWindowsBrightnessPsScript({ mode, value = null }) {
   const delta = mode === 'up' ? 15 : mode === 'down' ? -15 : 0;
   const targetVal = mode === 'max' ? 100 : mode === 'min' ? 10 : mode === 'set' ? Math.max(0, Math.min(100, Number(value) || 50)) : -1;
 
-  const ps = `
+  return `
 $ErrorActionPreference = "Stop"
 $wmi = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($wmi) {
@@ -1178,6 +1178,10 @@ if ($res -ge 0) {
   Write-Output "UNSUPPORTED"
 }
 `;
+}
+
+async function setWindowsBrightness({ mode, value = null }) {
+  const ps = buildWindowsBrightnessPsScript({ mode, value });
   const { stdout } = await runPowerShellCommand(ps, 10000);
   const out = String(stdout || '').trim();
   if (out.startsWith('WMI|') || out.startsWith('DDC|')) {
@@ -1352,4 +1356,169 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
   }
 
   throw new Error(`Hệ điều hành ${process.platform} chưa hỗ trợ thao tác "${act}".`);
+}
+
+export function buildRemoteMachineSettingCommand(rawPlatform, action, value = null) {
+  const act = String(action || '').toLowerCase().trim();
+  if (!MACHINE_SETTING_ACTIONS.has(act)) return null;
+
+  const p = String(rawPlatform || '').toLowerCase().trim();
+  const platform = p === 'win32' || p === 'windows'
+    ? 'win32'
+    : p === 'darwin' || p === 'macos' || p === 'mac'
+    ? 'darwin'
+    : 'linux';
+
+  if (platform === 'win32') {
+    const map = {
+      screen_off: {
+        ps: `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class MonCtrl { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam); }'; [MonCtrl]::PostMessage([IntPtr](-1), 0x0112, [IntPtr]0xF170, [IntPtr]2) | Out-Null`,
+        successMessage: 'Đã gửi lệnh tắt màn hình Windows.'
+      },
+      screen_on: {
+        ps: `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class MonCtrl { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam); [DllImport("user32.dll")] public static extern void mouse_event(int f, int dx, int dy, int d, int e); }'; [MonCtrl]::PostMessage([IntPtr](-1), 0x0112, [IntPtr]0xF170, [IntPtr](-1)) | Out-Null; [MonCtrl]::mouse_event(1, 0, 0, 0, 0)`,
+        successMessage: 'Đã bật / đánh thức màn hình Windows.'
+      },
+      brightness_up: {
+        ps: buildWindowsBrightnessPsScript({ mode: 'up' }),
+        successMessage: 'Đã tăng độ sáng màn hình Windows.'
+      },
+      brightness_down: {
+        ps: buildWindowsBrightnessPsScript({ mode: 'down' }),
+        successMessage: 'Đã giảm độ sáng màn hình Windows.'
+      },
+      brightness_max: {
+        ps: buildWindowsBrightnessPsScript({ mode: 'max' }),
+        successMessage: 'Đã đặt độ sáng màn hình Windows 100%.'
+      },
+      brightness_min: {
+        ps: buildWindowsBrightnessPsScript({ mode: 'min' }),
+        successMessage: 'Đã giảm độ sáng màn hình Windows.'
+      },
+      brightness_set: {
+        ps: buildWindowsBrightnessPsScript({ mode: 'set', value }),
+        successMessage: `Đã chỉnh độ sáng màn hình Windows.`
+      },
+      disable_auto_sleep: {
+        ps: 'powercfg /change standby-timeout-ac 0; powercfg /change standby-timeout-dc 0',
+        successMessage: 'Đã tắt Auto Sleep trên Windows (AC & Pin = Never).'
+      },
+      enable_auto_sleep: {
+        ps: 'powercfg /change standby-timeout-ac 30; powercfg /change standby-timeout-dc 15',
+        successMessage: 'Đã bật lại Auto Sleep (30 phút AC / 15 phút Pin).'
+      },
+      disable_auto_screen_off: {
+        ps: 'powercfg /change monitor-timeout-ac 0; powercfg /change monitor-timeout-dc 0',
+        successMessage: 'Đã tắt tự động tắt màn hình (Monitor Timeout = Never).'
+      },
+      enable_auto_screen_off: {
+        ps: 'powercfg /change monitor-timeout-ac 15; powercfg /change monitor-timeout-dc 10',
+        successMessage: 'Đã bật lại tự động tắt màn hình (15 phút AC / 10 phút Pin).'
+      },
+      disable_auto_shutdown: {
+        ps: 'shutdown.exe /a 2>$null; powercfg /change hibernate-timeout-ac 0; powercfg /change hibernate-timeout-dc 0',
+        successMessage: 'Đã hủy hẹn giờ Shutdown (nếu có) & tắt Auto Hibernate/Shutdown!'
+      },
+      enable_auto_shutdown: {
+        ps: 'powercfg /change hibernate-timeout-ac 60; powercfg /change hibernate-timeout-dc 30',
+        successMessage: 'Đã bật lại Auto Hibernate sau 60 phút AC / 30 phút Pin.'
+      },
+      lid_ignore: {
+        ps: 'powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0; powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0; powercfg /setactive SCHEME_CURRENT',
+        successMessage: 'Đã tắt Sleep khi gập máy (Lid Close = Do Nothing)!'
+      },
+      lid_sleep: {
+        ps: 'powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1; powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1; powercfg /setactive SCHEME_CURRENT',
+        successMessage: 'Đã bật lại Sleep khi gập máy.'
+      },
+      power_plan_performance: {
+        ps: 'powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c',
+        successMessage: 'Đã chuyển sang chế độ Hiệu năng cao (High Performance).'
+      },
+      power_plan_balanced: {
+        ps: 'powercfg /setactive 381b4222-f694-41f0-9685-ff5bb260df2e',
+        successMessage: 'Đã chuyển sang chế độ Cân bằng (Balanced).'
+      },
+      always_on_mode: {
+        ps: 'shutdown.exe /a 2>$null; powercfg /change standby-timeout-ac 0; powercfg /change standby-timeout-dc 0; powercfg /change hibernate-timeout-ac 0; powercfg /change hibernate-timeout-dc 0; powercfg /change monitor-timeout-ac 0; powercfg /change monitor-timeout-dc 0; powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0; powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0; powercfg /setactive SCHEME_CURRENT',
+        successMessage: '⚡ Đã bật Chế độ Treo máy 24/7 (tắt Auto Sleep, Auto Hibernate, tắt màn hình & không Sleep khi gập máy)!'
+      }
+    };
+    const item = map[act];
+    if (!item) return null;
+    const encoded = Buffer.from(item.ps, 'utf16le').toString('base64');
+    return {
+      command: `powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encoded}`,
+      successMessage: item.successMessage
+    };
+  }
+
+  if (platform === 'linux') {
+    const envPrefix = 'DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"';
+    const bArg = act === 'brightness_up'
+      ? '+15%'
+      : act === 'brightness_down'
+      ? '15%-'
+      : act === 'brightness_max'
+      ? '100%'
+      : act === 'brightness_min'
+      ? '10%'
+      : `${Math.max(5, Math.min(100, Number(value) || 50))}%`;
+    const map = {
+      screen_off: {
+        cmd: `${envPrefix} sh -c 'xset dpms force off || busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 1 || true'`,
+        successMessage: 'Đã tắt màn hình Linux/Ubuntu.'
+      },
+      screen_on: {
+        cmd: `${envPrefix} sh -c 'xset dpms force on && xset s reset || true'`,
+        successMessage: 'Đã bật / đánh thức màn hình Linux/Ubuntu.'
+      },
+      brightness_up: { cmd: `brightnessctl set "${bArg}"`, successMessage: `Đã chỉnh độ sáng màn hình Ubuntu (${bArg}).` },
+      brightness_down: { cmd: `brightnessctl set "${bArg}"`, successMessage: `Đã chỉnh độ sáng màn hình Ubuntu (${bArg}).` },
+      brightness_max: { cmd: `brightnessctl set "${bArg}"`, successMessage: `Đã chỉnh độ sáng màn hình Ubuntu (${bArg}).` },
+      brightness_min: { cmd: `brightnessctl set "${bArg}"`, successMessage: `Đã chỉnh độ sáng màn hình Ubuntu (${bArg}).` },
+      brightness_set: { cmd: `brightnessctl set "${bArg}"`, successMessage: `Đã chỉnh độ sáng màn hình Ubuntu (${bArg}).` },
+      disable_auto_sleep: {
+        cmd: `${envPrefix} sh -c "gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing'"`,
+        successMessage: 'Đã tắt Auto Sleep trên Ubuntu (AC & Battery = Nothing).'
+      },
+      enable_auto_sleep: {
+        cmd: `${envPrefix} sh -c "gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'suspend'; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'suspend'"`,
+        successMessage: 'Đã bật lại Auto Sleep (Suspend) trên Ubuntu.'
+      },
+      disable_auto_screen_off: {
+        cmd: `${envPrefix} sh -c 'gsettings set org.gnome.desktop.session idle-delay 0; xset s off -dpms 2>/dev/null || true'`,
+        successMessage: 'Đã tắt tự động tắt màn hình trên Ubuntu.'
+      },
+      enable_auto_screen_off: {
+        cmd: `${envPrefix} sh -c 'gsettings set org.gnome.desktop.session idle-delay 900; xset +dpms 2>/dev/null || true'`,
+        successMessage: 'Đã bật lại tự động tắt màn hình Ubuntu (15 phút).'
+      },
+      disable_auto_shutdown: {
+        cmd: `${envPrefix} sh -c 'shutdown -c 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type "nothing" 2>/dev/null || true'`,
+        successMessage: 'Đã hủy hẹn giờ tắt máy & tắt Auto Sleep trên Ubuntu!'
+      },
+      lid_ignore: {
+        cmd: `${envPrefix} sh -c "gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'nothing'"`,
+        successMessage: 'Đã tắt Sleep khi gập máy trong GNOME Ubuntu!'
+      },
+      lid_sleep: {
+        cmd: `${envPrefix} sh -c "gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'suspend'; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'suspend'"`,
+        successMessage: 'Đã bật lại Sleep khi gập máy trên Ubuntu.'
+      },
+      always_on_mode: {
+        cmd: `${envPrefix} sh -c "shutdown -c 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'nothing'; gsettings set org.gnome.desktop.session idle-delay 0; xset s off -dpms 2>/dev/null || true"`,
+        successMessage: '⚡ Đã bật Chế độ Treo máy 24/7 trên Ubuntu!'
+      }
+    };
+    const item = map[act];
+    return item ? { command: item.cmd, successMessage: item.successMessage } : null;
+  }
+
+  if (platform === 'darwin') {
+    if (act === 'screen_off') return { command: 'pmset displaysleepnow', successMessage: 'Đã tắt màn hình macOS.' };
+    if (act === 'screen_on') return { command: 'caffeinate -u -t 2', successMessage: 'Đã đánh thức màn hình macOS.' };
+  }
+
+  return null;
 }

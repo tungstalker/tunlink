@@ -184,7 +184,27 @@ export class AutoUpdater {
     return { branch, detached };
   }
 
+  _isPublisherSourceMachine() {
+    const cfg = typeof this.getConfig === 'function' ? (this.getConfig() || {}) : {};
+    if (cfg.autoPush !== true) return false;
+    const parentDir = path.dirname(this.repoDir);
+    const repoName = path.basename(this.repoDir);
+    const candidates = [
+      cfg.autoPushDir,
+      path.join(parentDir, 'TunLink-GitHub'),
+      path.join(parentDir, `${repoName}-GitHub`)
+    ].filter(Boolean);
+    for (const dir of candidates) {
+      try {
+        if (path.resolve(dir).toLowerCase() === path.resolve(this.repoDir).toLowerCase()) continue;
+        if (fs.existsSync(path.join(dir, '.git'))) return true;
+      } catch {}
+    }
+    return false;
+  }
+
   async _isPullOnlyRuntime(gitBin) {
+    if (this._isPublisherSourceMachine()) return false;
     try {
       const pushUrlRes = await runGit(gitBin, ['remote', 'get-url', '--push', 'origin'], this.repoDir);
       return /PUSH_DISABLED/i.test(pushUrlRes.stdout || '');
@@ -491,6 +511,14 @@ export class AutoUpdater {
   }
 
   async applyUpdateNow({ forceApply = false, skipRestart = false } = {}) {
+    if (!forceApply && this._isPublisherSourceMachine()) {
+      this.state.status = 'up-to-date';
+      return {
+        ok: true,
+        skippedPublisher: true,
+        message: 'Máy đang bật Auto-Push nguồn (TunLink-GitHub) — bỏ qua tự ghi đè cục bộ.'
+      };
+    }
     if (this.isBusy()) {
       this.pendingApply = true;
       return { ok: false, deferred: true, message: 'Máy đang chạy tác vụ, sẽ tự cập nhật ngay khi chạy xong.' };
@@ -576,6 +604,9 @@ export class AutoUpdater {
 
   async checkAndMaybeUpdate({ forceApply = false, trigger = 'manual' } = {}) {
     const info = await this.checkForUpdates();
+    if (!forceApply && this._isPublisherSourceMachine()) {
+      return { ok: true, updated: false, skippedPublisher: true, state: info };
+    }
     if (!info.available && !info.detached) {
       return { ok: true, updated: false, state: info };
     }
