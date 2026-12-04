@@ -430,6 +430,32 @@ textarea:focus {
   .col-main,
   .col-side {
     gap: 12px;
+    overflow-x: hidden;
+  }
+  .side-module {
+    overflow: hidden;
+  }
+  .side-mod-head {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .side-mod-title-group {
+    min-width: 0;
+    flex: 1 1 130px;
+  }
+  .side-mod-title-group h2 {
+    font-size: 0.9rem;
+  }
+  .side-mod-head .pill {
+    font-size: 0.69rem;
+    padding: 2px 7px;
+  }
+  .side-mod-controls {
+    gap: 3px;
+  }
+  .mod-icon-btn {
+    width: 22px;
+    height: 22px;
   }
 }
 @media (min-width: 1280px) {
@@ -445,10 +471,40 @@ textarea:focus {
   }
 }
 
-/* Chat Typography & Bubble Readability (PC + Mobile) */
+/* Chat Header, Typography & Bubble Readability (PC + Mobile) */
 .chat-header {
-  min-height: 52px;
-  padding: 8px 14px;
+  min-height: 50px;
+  padding: 7px 12px;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+}
+.hdr-left {
+  flex: 1 1 190px;
+  min-width: 0;
+  overflow: hidden;
+  gap: 7px;
+}
+.hdr-left > .btn,
+.hdr-left > .dot {
+  flex-shrink: 0;
+}
+.hdr-title-wrap {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.hdr-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hdr-right {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
+  max-width: 100%;
+  gap: 5px;
 }
 .chat-stream {
   gap: 14px;
@@ -472,17 +528,41 @@ textarea:focus {
    5. MOBILE & TABLET LAYOUT OVERHAUL (<= 919px / 820px / 600px / 520px)
    --------------------------------------------------------------------- */
 @media (max-width: 919px) {
+  html,
+  body {
+    overflow-x: clip;
+    max-width: 100%;
+  }
+  .site-shell {
+    overflow-x: clip;
+    max-width: 100%;
+  }
   .app {
     padding: 10px 12px calc(86px + env(safe-area-inset-bottom));
+    max-width: 100%;
+    overflow-x: clip;
   }
   .main-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
     gap: 12px;
+    max-width: 100%;
   }
-  /* CRITICAL FIX: Override style.css wrap-wall so mobile tabs stay a sleek 1-row carousel */
+  /* CRITICAL FIX: Constrain grid children to minmax(0,1fr) so tabs & cards never push page wider than viewport */
+  .left-sidebar,
+  .col-main,
+  .col-side,
+  .tab-pane,
+  .card,
+  .home-overview-card {
+    min-width: 0;
+    max-width: 100%;
+  }
   .left-sidebar {
+    width: 100%;
     padding: 6px 8px;
     border-radius: 14px;
     box-shadow: var(--shadow-sm);
+    overflow: hidden;
   }
   .left-sidebar .sidebar-section-label {
     display: none;
@@ -490,6 +570,9 @@ textarea:focus {
   .left-sidebar .workspace-tabs {
     display: flex !important;
     flex-wrap: nowrap !important;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
     overflow-x: auto;
     overflow-y: hidden;
     -webkit-overflow-scrolling: touch;
@@ -517,6 +600,13 @@ textarea:focus {
   .stat-card {
     padding: 10px 12px;
   }
+  .matrix-node,
+  .matrix-flow-row,
+  .side-mnode,
+  .side-mflow {
+    min-width: 0;
+    max-width: 100%;
+  }
 }
 
 @media (max-width: 820px) {
@@ -540,13 +630,28 @@ textarea:focus {
   }
 }
 
+@media (max-width: 560px) {
+  .home-machines-grid,
+  .matrix-nodes-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 540px) {
+  .header-inner {
+    padding: 7px 10px;
+    gap: 6px;
+  }
+  .brand {
+    gap: 8px;
+  }
   .brand h1 {
-    font-size: 1.08rem;
+    font-size: 1.04rem;
+    gap: 5px;
   }
   .badge-ver {
-    font-size: 0.68rem;
-    padding: 2px 6px;
+    font-size: 0.66rem;
+    padding: 1px 5px;
   }
   .header-domain-pill {
     display: none;
@@ -555,20 +660,21 @@ textarea:focus {
     display: none;
   }
   .theme-toggle-btn {
-    padding: 6px 9px;
+    padding: 5px 8px;
+    min-height: 30px;
   }
   .swarm-switcher-btn {
-    max-width: 112px;
-    padding: 5px 8px;
+    max-width: 96px;
+    padding: 4px 7px;
   }
   .swarm-switcher-name {
-    max-width: 62px;
+    max-width: 48px;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   #btn-check-update {
-    padding: 6px 9px;
-    font-size: 0.76rem;
+    padding: 5px 8px;
+    font-size: 0.74rem;
   }
 }
 
@@ -579,6 +685,7 @@ textarea:focus {
     gap: 6px;
   }
   .hdr-left {
+    flex: 1 1 160px;
     gap: 6px;
   }
   .hdr-right {
@@ -600,6 +707,18 @@ textarea:focus {
 }
 
 @media (max-width: 600px) {
+  .chat-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .hdr-left {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+  .hdr-right {
+    width: 100%;
+    justify-content: flex-start;
+  }
   [data-lang-toggle].chat-hdr-lang {
     display: none;
   }
@@ -943,9 +1062,13 @@ html[data-theme="light"] .hmc-metric-val,
 html[data-theme="light"] .ap-worker-rot-meta {
   color: var(--text);
 }
+html[data-theme="light"] .hmc-bar,
 html[data-theme="light"] .hmc-bar-track,
 html[data-theme="light"] .worklog-bar {
   background: rgba(15, 23, 42, 0.09);
+}
+html[data-theme="light"] .hmc-foot {
+  border-top-color: var(--border);
 }
 html[data-theme="light"] .hmc-temp {
   background: var(--accent-soft);
@@ -961,6 +1084,124 @@ html[data-theme="light"] .hmc-temp.hot {
 }
 html[data-theme="light"] .hmc-cta {
   color: var(--primary-ink);
+}
+
+/* Right Dock, Live Matrix, Quick Chat & Control ACL Light Mode */
+html[data-theme="light"] .side-dock-toolbar {
+  background: var(--panel);
+  border-color: var(--primary-border);
+  box-shadow: var(--shadow-sm);
+}
+html[data-theme="light"] .side-dock-title strong {
+  color: var(--text-strong);
+}
+html[data-theme="light"] .side-empty-dock {
+  border-color: var(--border-strong);
+  color: var(--muted);
+}
+html[data-theme="light"] .mod-drag-handle {
+  color: var(--muted);
+}
+html[data-theme="light"] .mod-drag-handle:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+html[data-theme="light"] .side-module .mod-icon-btn {
+  background: var(--panel-2);
+  border-color: var(--border);
+  color: var(--muted);
+}
+html[data-theme="light"] .side-module .mod-icon-btn:hover {
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+  color: var(--primary-ink);
+}
+html[data-theme="light"] .side-module .mod-remove-btn:hover {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+  color: var(--danger-ink);
+}
+html[data-theme="light"] .side-mnode,
+html[data-theme="light"] .matrix-node,
+html[data-theme="light"] .cli-tag-section,
+html[data-theme="light"] .control-acl-section {
+  background: var(--surface-subtle);
+  border-color: var(--border);
+  color: var(--text);
+}
+html[data-theme="light"] .side-mnode-name,
+html[data-theme="light"] .matrix-node-name,
+html[data-theme="light"] .matrix-flow-endpoint,
+html[data-theme="light"] .control-acl-head {
+  color: var(--text-strong);
+}
+html[data-theme="light"] .side-mnode-meta,
+html[data-theme="light"] .matrix-model-tag,
+html[data-theme="light"] .cli-drag-rank {
+  color: var(--primary-ink);
+}
+html[data-theme="light"] .matrix-model-tag,
+html[data-theme="light"] .cli-drag-rank {
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+}
+html[data-theme="light"] .side-mnode-act,
+html[data-theme="light"] .matrix-action-label,
+html[data-theme="light"] .matrix-flow-badge,
+html[data-theme="light"] .acl-rel-state,
+html[data-theme="light"] .risk-reasons-list {
+  color: var(--text);
+}
+html[data-theme="light"] .matrix-action-box,
+html[data-theme="light"] .matrix-flows-wrap,
+html[data-theme="light"] .side-mflow,
+html[data-theme="light"] .qchat-messages {
+  background: var(--panel-2);
+  border-color: var(--border);
+}
+html[data-theme="light"] .side-mflow {
+  border-left-color: var(--border-strong);
+}
+html[data-theme="light"] .side-mflow-text {
+  color: var(--text);
+}
+html[data-theme="light"] .matrix-flow-row,
+html[data-theme="light"] .cli-drag-tag,
+html[data-theme="light"] .qchat-msg.role-assistant {
+  background: var(--panel);
+  border-color: var(--border);
+  color: var(--text);
+}
+html[data-theme="light"] .matrix-flow-row.is-running,
+html[data-theme="light"] .qchat-msg.role-user,
+html[data-theme="light"] .qchat-latest-bar {
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+  color: var(--text);
+}
+html[data-theme="light"] .qchat-latest-pill {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+html[data-theme="light"] .qchat-latest-text {
+  color: var(--text-soft);
+}
+html[data-theme="light"] .tag-lock,
+html[data-theme="light"] .risk-rec-box {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+  border-color: var(--warn-border);
+}
+html[data-theme="light"] .tag-ok {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border-color: var(--accent-border);
+}
+html[data-theme="light"] .risk-inline-warn {
+  color: var(--danger-ink);
+}
+html[data-theme="light"] .risk-inline-warn.medium {
+  color: var(--warn-ink);
 }
 
 html[data-theme="light"] .ap-bulk-box,

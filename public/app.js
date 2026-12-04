@@ -638,7 +638,7 @@ function renderAll() {
       if (upd.pinnedVersion?.commit || upd.detached) {
         pinBanner.classList.remove('hidden');
         pinBanner.innerHTML = `
-          <span>↩️ Bạn đang chạy bản Rollback <strong>${esc(upd.pinnedVersion?.version || upd.currentCommit || '')}</strong> (${esc(upd.currentCommit || '')}). Auto-Update đã tự tạm tắt để giữ nguyên phiên bản này.</span>
+          <span>↩️ Bạn đang chạy bản Rollback <strong>${escapeHtml(upd.pinnedVersion?.version || upd.currentCommit || '')}</strong> (${escapeHtml(upd.currentCommit || '')}). Auto-Update đã tự tạm tắt để giữ nguyên phiên bản này.</span>
           <button type="button" class="btn btn-primary btn-xs" onclick="document.getElementById('btn-settings-update-latest')?.click()">⬆️ Quay lại bản mới nhất</button>`;
       } else {
         pinBanner.classList.add('hidden');
@@ -1751,26 +1751,26 @@ function renderGitHubVersionsList() {
   listEl.innerHTML = filtered.map((v) => {
     const dt = v.date ? new Date(v.date).toLocaleString('vi-VN') : '';
     const verBadge = v.version
-      ? `<span class="pill pill-blue">${esc(v.version)}</span>`
-      : `<span class="pill pill-idle">${esc(v.shortSha)}</span>`;
+      ? `<span class="pill pill-blue">${escapeHtml(v.version)}</span>`
+      : `<span class="pill pill-idle">${escapeHtml(v.shortSha)}</span>`;
     const curBadge = v.isCurrent ? `<span class="pill pill-ok">✅ Đang chạy</span>` : '';
     const latestBadge = v.isLatest ? `<span class="pill pill-blue">🆕 Mới nhất</span>` : '';
     const actionBtn = v.isCurrent
       ? `<span class="muted small-text">Phiên bản hiện tại</span>`
       : (v.isLatest
-          ? `<button type="button" class="btn btn-primary btn-xs" onclick="rollbackToGitHubVersion('${esc(v.sha)}', '${esc(v.version || v.shortSha)}', true)">⬆️ Lên bản mới nhất</button>`
-          : `<button type="button" class="btn btn-warn-xs" onclick="rollbackToGitHubVersion('${esc(v.sha)}', '${esc(v.version || v.shortSha)}', false)">↩️ Rollback bản này</button>`);
+          ? `<button type="button" class="btn btn-primary btn-xs" onclick="rollbackToGitHubVersion('${escapeHtml(v.sha)}', '${escapeHtml(v.version || v.shortSha)}', true)">⬆️ Lên bản mới nhất</button>`
+          : `<button type="button" class="btn btn-warn-xs" onclick="rollbackToGitHubVersion('${escapeHtml(v.sha)}', '${escapeHtml(v.version || v.shortSha)}', false)">↩️ Rollback bản này</button>`);
     return `
       <div class="gh-ver-row ${v.isCurrent ? 'is-current' : ''}">
         <div class="gh-ver-info">
           <div class="gh-ver-top">
             ${verBadge}
-            <code class="gh-ver-sha">${esc(v.shortSha)}</code>
+            <code class="gh-ver-sha">${escapeHtml(v.shortSha)}</code>
             ${curBadge}
             ${latestBadge}
-            <span class="muted small-text">${esc(dt)}</span>
+            <span class="muted small-text">${escapeHtml(dt)}</span>
           </div>
-          <div class="gh-ver-msg">${esc(v.message || '(Không có mô tả commit)')}</div>
+          <div class="gh-ver-msg">${escapeHtml(v.message || '(Không có mô tả commit)')}</div>
         </div>
         <div class="gh-ver-act">${actionBtn}</div>
       </div>`;
@@ -1786,13 +1786,13 @@ async function loadGitHubVersions(refresh = true) {
     const res = await slotApiFetch(`/api/update/versions?limit=60&refresh=${refresh ? '1' : '0'}`);
     const data = await res.json();
     if (!res.ok || !data.ok) {
-      if (listEl) listEl.innerHTML = `<p class="muted small-text">⚠️ ${esc(data.error || 'Không tải được lịch sử GitHub.')}</p>`;
+      if (listEl) listEl.innerHTML = `<p class="muted small-text">⚠️ ${escapeHtml(data.error || 'Không tải được lịch sử GitHub.')}</p>`;
       return;
     }
     cachedGhVersions = data.versions || [];
     renderGitHubVersionsList();
   } catch (err) {
-    if (listEl) listEl.innerHTML = `<p class="muted small-text">❌ Lỗi kết nối: ${esc(err.message)}</p>`;
+    if (listEl) listEl.innerHTML = `<p class="muted small-text">❌ Lỗi kết nối: ${escapeHtml(err.message)}</p>`;
   } finally {
     if (btn) btn.disabled = false;
   }
