@@ -6,6 +6,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { getEnhancedEnv } from './ai-models.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -439,15 +440,62 @@ export async function openUrlOnMachine(rawUrl) {
 // 3. Remote Desktop Engine (Windows Python Worker + Linux X11/Wayland)
 // =========================================================
 let cachedPython = null;
+export function clearCachedPythonBinary() {
+  cachedPython = null;
+}
+
+function getRealWindowsPythonList() {
+  const list = [];
+  const seen = new Set();
+  const add = (bin, prefix = []) => {
+    const clean = String(bin || '').trim();
+    if (!clean || /\\Microsoft\\WindowsApps\\python/i.test(clean)) return;
+    const key = `${clean.toLowerCase()}|${prefix.join(' ')}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    list.push({ bin: clean, prefix });
+  };
+  const roots = [
+    path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Python'),
+    process.env.ProgramFiles || 'C:\\Program Files',
+    process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)',
+    'C:\\'
+  ];
+  for (const root of roots) {
+    if (!root || !fs.existsSync(root)) continue;
+    try {
+      const dirs = fs.readdirSync(root).filter((d) => /^Python3\d+$/i.test(d)).sort().reverse();
+      for (const d of dirs) {
+        const exe = path.join(root, d, 'python.exe');
+        if (fs.existsSync(exe)) add(exe, []);
+      }
+    } catch {}
+  }
+  const launcherLocal = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Python', 'Launcher', 'py.exe');
+  if (fs.existsSync(launcherLocal)) add(launcherLocal, ['-3']);
+  add('python', []);
+  add('py', ['-3']);
+  return list;
+}
+
 async function findPythonBinary() {
   if (cachedPython) return cachedPython;
-  const candidates = ['python', 'py'];
-  for (const bin of candidates) {
+  const env = getEnhancedEnv();
+  const candidates = process.platform === 'win32'
+    ? getRealWindowsPythonList()
+    : [{ bin: 'python3', prefix: [] }, { bin: 'python', prefix: [] }];
+
+  for (const { bin, prefix } of candidates) {
     try {
-      const args = bin === 'py' ? ['-3', '--version'] : ['--version'];
-      await execFileAsync(bin, args, { timeout: 3000, windowsHide: true });
-      cachedPython = bin;
-      return bin;
+      const { stdout } = await execFileAsync(
+        bin,
+        [...prefix, '-c', 'import sys, PIL.Image; print(sys.executable)'],
+        { timeout: 4000, windowsHide: true, env }
+      );
+      const exe = String(stdout || '').trim().split(/\r?\n/)[0]?.trim() || bin;
+      if (process.platform === 'win32' && /\\Microsoft\\WindowsApps\\python/i.test(exe)) continue;
+      cachedPython = { bin: exe, prefix: [] };
+      return cachedPython;
     } catch {}
   }
   return null;
@@ -469,14 +517,15 @@ class WindowsRemoteWorker {
       this.resetIdleTimer();
       return;
     }
-    const pyBin = await findPythonBinary();
-    if (!pyBin) {
+    const pyFound = await findPythonBinary();
+    if (!pyFound) {
       throw new Error('Windows Remote Desktop cần Python 3 + Pillow (pip install pillow).');
     }
-    const args = pyBin === 'py' ? ['-3', '-u', this.scriptPath] : ['-u', this.scriptPath];
-    this.proc = spawn(pyBin, args, {
+    const args = [...(pyFound.prefix || []), '-u', this.scriptPath];
+    this.proc = spawn(pyFound.bin, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true
+      windowsHide: true,
+      env: getEnhancedEnv()
     });
     this.stderrBuf = '';
     this.proc.stderr.on('data', (chunk) => {
@@ -849,4 +898,458 @@ export async function sendRemoteInput(payload) {
     }
   }
   return linuxRemoteInput(payload);
+}
+
+// =========================================================
+// 4. Machine Display, Brightness, Power & Lid Settings
+// =========================================================
+export const MACHINE_SETTING_ACTIONS = new Set([
+  'screen_off',
+  'screen_on',
+  'brightness_up',
+  'brightness_down',
+  'brightness_max',
+  'brightness_min',
+  'brightness_set',
+  'disable_auto_sleep',
+  'enable_auto_sleep',
+  'disable_auto_screen_off',
+  'enable_auto_screen_off',
+  'disable_auto_shutdown',
+  'enable_auto_shutdown',
+  'lid_ignore',
+  'lid_sleep',
+  'power_plan_performance',
+  'power_plan_balanced',
+  'always_on_mode'
+]);
+
+function parsePowercfgIndices(raw) {
+  const acMatch = String(raw || '').match(/Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)/i);
+  const dcMatch = String(raw || '').match(/Current DC Power Setting Index:\s*0x([0-9a-fA-F]+)/i);
+  return {
+    ac: acMatch ? parseInt(acMatch[1], 16) : null,
+    dc: dcMatch ? parseInt(dcMatch[1], 16) : null
+  };
+}
+
+async function runPowerShellCommand(psScript, timeout = 8000) {
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+  return execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+    { timeout, windowsHide: true }
+  );
+}
+
+async function getWindowsMachineSettingsStatus() {
+  const ps = [
+    '$ErrorActionPreference = "SilentlyContinue";',
+    '$b = $null;',
+    '$wmi = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness | Select-Object -First 1;',
+    'if ($wmi) { $b = [int]$wmi.CurrentBrightness }',
+    '$scheme = (powercfg /getactivescheme) -join " ";',
+    '$sleepQ = (powercfg /query SCHEME_CURRENT SUB_SLEEP STANDBYIDLE) -join "`n";',
+    '$hibQ = (powercfg /query SCHEME_CURRENT SUB_SLEEP HIBERNATEIDLE) -join "`n";',
+    '$vidQ = (powercfg /query SCHEME_CURRENT SUB_VIDEO VIDEOIDLE) -join "`n";',
+    '$lidQ = (powercfg /query SCHEME_CURRENT SUB_BUTTONS LIDACTION) -join "`n";',
+    '@{ brightness = $b; scheme = $scheme; sleepQ = $sleepQ; hibQ = $hibQ; vidQ = $vidQ; lidQ = $lidQ } | ConvertTo-Json -Compress'
+  ].join(' ');
+
+  let parsed = {};
+  try {
+    const { stdout } = await runPowerShellCommand(ps, 6000);
+    parsed = JSON.parse(String(stdout || '{}').trim() || '{}');
+  } catch {}
+
+  const sleepIdx = parsePowercfgIndices(parsed.sleepQ);
+  const hibIdx = parsePowercfgIndices(parsed.hibQ);
+  const vidIdx = parsePowercfgIndices(parsed.vidQ);
+  const lidIdx = parsePowercfgIndices(parsed.lidQ);
+  const hasLid = lidIdx.ac !== null || lidIdx.dc !== null;
+  const schemeText = String(parsed.scheme || '');
+  const plan = /8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c/i.test(schemeText)
+    ? 'high_performance'
+    : /a1841308-3541-4fab-bc81-f71556f20b4a/i.test(schemeText)
+    ? 'power_saver'
+    : 'balanced';
+
+  return {
+    ok: true,
+    platform: 'win32',
+    brightness: {
+      supported: typeof parsed.brightness === 'number',
+      percent: typeof parsed.brightness === 'number' ? parsed.brightness : null
+    },
+    autoSleep: {
+      supported: sleepIdx.ac !== null,
+      disabled: sleepIdx.ac === 0 && (sleepIdx.dc === null || sleepIdx.dc === 0),
+      acMinutes: sleepIdx.ac != null ? Math.round(sleepIdx.ac / 60) : null,
+      dcMinutes: sleepIdx.dc != null ? Math.round(sleepIdx.dc / 60) : null
+    },
+    autoScreenOff: {
+      supported: vidIdx.ac !== null,
+      disabled: vidIdx.ac === 0 && (vidIdx.dc === null || vidIdx.dc === 0),
+      acMinutes: vidIdx.ac != null ? Math.round(vidIdx.ac / 60) : null,
+      dcMinutes: vidIdx.dc != null ? Math.round(vidIdx.dc / 60) : null
+    },
+    autoShutdown: {
+      supported: hibIdx.ac !== null,
+      disabled: hibIdx.ac === 0 && (hibIdx.dc === null || hibIdx.dc === 0),
+      hibernateAcMinutes: hibIdx.ac != null ? Math.round(hibIdx.ac / 60) : null,
+      hibernateDcMinutes: hibIdx.dc != null ? Math.round(hibIdx.dc / 60) : null
+    },
+    lidAction: {
+      supported: hasLid,
+      ignoreOnLidClose: hasLid ? (lidIdx.ac === 0 && (lidIdx.dc === null || lidIdx.dc === 0)) : false,
+      acAction: lidIdx.ac,
+      dcAction: lidIdx.dc
+    },
+    powerPlan: {
+      supported: Boolean(schemeText),
+      current: plan
+    }
+  };
+}
+
+async function getLinuxMachineSettingsStatus() {
+  const env = linuxGuiEnv();
+  let brightnessPercent = null;
+  let brightnessSupported = false;
+  try {
+    const { stdout } = await execFileAsync('sh', ['-c', 'brightnessctl -m 2>/dev/null || true'], { timeout: 2500 });
+    const m = String(stdout || '').match(/,(\d+)%,/);
+    if (m) {
+      brightnessPercent = Number(m[1]);
+      brightnessSupported = true;
+    }
+  } catch {}
+  if (!brightnessSupported) {
+    try {
+      const base = '/sys/class/backlight';
+      if (fs.existsSync(base)) {
+        const dev = fs.readdirSync(base)[0];
+        if (dev) {
+          const cur = Number(fs.readFileSync(path.join(base, dev, 'brightness'), 'utf8').trim());
+          const max = Number(fs.readFileSync(path.join(base, dev, 'max_brightness'), 'utf8').trim());
+          if (max > 0) {
+            brightnessPercent = Math.round((cur / max) * 100);
+            brightnessSupported = true;
+          }
+        }
+      }
+    } catch {}
+  }
+
+  let sleepAcType = '';
+  let idleDelay = null;
+  let lidAc = '';
+  try {
+    const { stdout } = await execFileAsync(
+      'sh',
+      [
+        '-c',
+        'echo "SLEEP=$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 2>/dev/null || true)"; ' +
+        'echo "IDLE=$(gsettings get org.gnome.desktop.session idle-delay 2>/dev/null || true)"; ' +
+        'echo "LID=$(gsettings get org.gnome.settings-daemon.plugins.power lid-close-ac-action 2>/dev/null || true)"'
+      ],
+      { env, timeout: 3000 }
+    );
+    const sMatch = stdout.match(/SLEEP='?([^'\r\n]+)'?/);
+    if (sMatch) sleepAcType = sMatch[1].trim();
+    const iMatch = stdout.match(/IDLE=(?:uint32\s+)?(\d+)/);
+    if (iMatch) idleDelay = Number(iMatch[1]);
+    const lMatch = stdout.match(/LID='?([^'\r\n]+)'?/);
+    if (lMatch) lidAc = lMatch[1].trim();
+  } catch {}
+
+  let hasBattery = false;
+  try {
+    hasBattery = fs.existsSync('/sys/class/power_supply/BAT0') || fs.existsSync('/sys/class/power_supply/BAT1');
+  } catch {}
+
+  return {
+    ok: true,
+    platform: 'linux',
+    brightness: { supported: brightnessSupported, percent: brightnessPercent },
+    autoSleep: {
+      supported: Boolean(sleepAcType),
+      disabled: sleepAcType === 'nothing',
+      acMinutes: sleepAcType === 'nothing' ? 0 : null,
+      dcMinutes: null
+    },
+    autoScreenOff: {
+      supported: idleDelay !== null,
+      disabled: idleDelay === 0,
+      acMinutes: idleDelay !== null ? Math.round(idleDelay / 60) : null,
+      dcMinutes: null
+    },
+    autoShutdown: {
+      supported: true,
+      disabled: sleepAcType === 'nothing',
+      hibernateAcMinutes: 0,
+      hibernateDcMinutes: 0
+    },
+    lidAction: {
+      supported: hasBattery || Boolean(lidAc),
+      ignoreOnLidClose: lidAc === 'nothing',
+      acAction: lidAc,
+      dcAction: lidAc
+    },
+    powerPlan: { supported: false, current: 'balanced' }
+  };
+}
+
+export async function getMachineSettingsStatus() {
+  if (process.platform === 'win32') return getWindowsMachineSettingsStatus();
+  if (process.platform === 'linux') return getLinuxMachineSettingsStatus();
+  return {
+    ok: true,
+    platform: process.platform,
+    brightness: { supported: false, percent: null },
+    autoSleep: { supported: true, disabled: false },
+    autoScreenOff: { supported: true, disabled: false },
+    autoShutdown: { supported: true, disabled: false },
+    lidAction: { supported: false, ignoreOnLidClose: false },
+    powerPlan: { supported: false, current: 'balanced' }
+  };
+}
+
+async function setWindowsBrightness({ mode, value = null }) {
+  const delta = mode === 'up' ? 15 : mode === 'down' ? -15 : 0;
+  const targetVal = mode === 'max' ? 100 : mode === 'min' ? 10 : mode === 'set' ? Math.max(0, Math.min(100, Number(value) || 50)) : -1;
+
+  const ps = `
+$ErrorActionPreference = "Stop"
+$wmi = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($wmi) {
+  $cur = [int]$wmi.CurrentBrightness
+  $target = if (${targetVal} -ge 0) { [int]${targetVal} } else { [Math]::Max(5, [Math]::Min(100, $cur + (${delta}))) }
+  $m = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop | Select-Object -First 1
+  $m.WmiSetBrightness(1, [byte]$target) | Out-Null
+  Write-Output ("WMI|" + $target)
+  exit 0
+}
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class DdcBrightness {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+  public struct PHYSICAL_MONITOR {
+    public IntPtr hPhysicalMonitor;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+    public string szPhysicalMonitorDescription;
+  }
+  public delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, IntPtr lprcMonitor, IntPtr dwData);
+  [DllImport("user32.dll")] public static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+  [DllImport("dxva2.dll", SetLastError = true)] public static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr hMonitor, out uint pdwNumberOfPhysicalMonitors);
+  [DllImport("dxva2.dll", SetLastError = true)] public static extern bool GetPhysicalMonitorsFromHMONITOR(IntPtr hMonitor, uint dwPhysicalMonitorArraySize, [Out] PHYSICAL_MONITOR[] pPhysicalMonitorArray);
+  [DllImport("dxva2.dll", SetLastError = true)] public static extern bool DestroyPhysicalMonitors(uint dwPhysicalMonitorArraySize, PHYSICAL_MONITOR[] pPhysicalMonitorArray);
+  [DllImport("dxva2.dll", SetLastError = true)] public static extern bool GetMonitorBrightness(IntPtr hMonitor, out uint pdwMin, out uint pdwCur, out uint pdwMax);
+  [DllImport("dxva2.dll", SetLastError = true)] public static extern bool SetMonitorBrightness(IntPtr hMonitor, uint dwNewBrightness);
+  public static int Adjust(int targetPct, int deltaPct) {
+    int applied = -1;
+    EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (hMon, hdc, rc, data) => {
+      uint count = 0;
+      if (!GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, out count) || count == 0) return true;
+      var arr = new PHYSICAL_MONITOR[count];
+      if (GetPhysicalMonitorsFromHMONITOR(hMon, count, arr)) {
+        foreach (var pm in arr) {
+          uint mn, cur, mx;
+          if (GetMonitorBrightness(pm.hPhysicalMonitor, out mn, out cur, out mx) && mx > mn) {
+            int curPct = (int)Math.Round(((cur - mn) * 100.0) / (mx - mn));
+            int nextPct = targetPct >= 0 ? targetPct : Math.Max(0, Math.Min(100, curPct + deltaPct));
+            uint rawVal = (uint)Math.Round(mn + (mx - mn) * (nextPct / 100.0));
+            if (SetMonitorBrightness(pm.hPhysicalMonitor, rawVal)) applied = nextPct;
+          }
+        }
+        DestroyPhysicalMonitors(count, arr);
+      }
+      return true;
+    }, IntPtr.Zero);
+    return applied;
+  }
+}
+"@
+$res = [DdcBrightness]::Adjust(${targetVal}, ${delta})
+if ($res -ge 0) {
+  Write-Output ("DDC|" + $res)
+} else {
+  Write-Output "UNSUPPORTED"
+}
+`;
+  const { stdout } = await runPowerShellCommand(ps, 10000);
+  const out = String(stdout || '').trim();
+  if (out.startsWith('WMI|') || out.startsWith('DDC|')) {
+    const pct = Number(out.split('|')[1]);
+    return { ok: true, brightnessPercent: pct, message: `Đã chỉnh độ sáng màn hình thành ${pct}%.` };
+  }
+  throw new Error('Màn hình này không hỗ trợ chỉnh độ sáng phần mềm (WMI/DDC-CI). Chỉ hỗ trợ laptop hoặc màn hình ngoài có bật DDC/CI.');
+}
+
+export async function executeMachineSettingAction(action, value = null) {
+  const act = String(action || '').toLowerCase().trim();
+  if (!MACHINE_SETTING_ACTIONS.has(act)) {
+    throw new Error(`Thao tác cài đặt máy không hỗ trợ: ${action}`);
+  }
+
+  if (process.platform === 'win32') {
+    if (act === 'screen_off') {
+      const ps = `
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class MonCtrl { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam); }'
+[MonCtrl]::PostMessage([IntPtr](-1), 0x0112, [IntPtr]0xF170, [IntPtr]2) | Out-Null
+`;
+      await runPowerShellCommand(ps, 6000);
+      return { ok: true, message: 'Đã gửi lệnh tắt màn hình Windows.' };
+    }
+    if (act === 'screen_on') {
+      const ps = `
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class MonCtrl { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam); [DllImport("user32.dll")] public static extern void mouse_event(int f, int dx, int dy, int d, int e); }'
+[MonCtrl]::PostMessage([IntPtr](-1), 0x0112, [IntPtr]0xF170, [IntPtr](-1)) | Out-Null
+[MonCtrl]::mouse_event(1, 0, 0, 0, 0)
+`;
+      await runPowerShellCommand(ps, 6000);
+      return { ok: true, message: 'Đã bật / đánh thức màn hình Windows.' };
+    }
+    if (act === 'brightness_up') return setWindowsBrightness({ mode: 'up' });
+    if (act === 'brightness_down') return setWindowsBrightness({ mode: 'down' });
+    if (act === 'brightness_max') return setWindowsBrightness({ mode: 'max' });
+    if (act === 'brightness_min') return setWindowsBrightness({ mode: 'min' });
+    if (act === 'brightness_set') return setWindowsBrightness({ mode: 'set', value });
+
+    if (act === 'disable_auto_sleep') {
+      await runPowerShellCommand('powercfg /change standby-timeout-ac 0; powercfg /change standby-timeout-dc 0');
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt Auto Sleep trên Windows (AC & Pin = Never).' };
+    }
+    if (act === 'enable_auto_sleep') {
+      await runPowerShellCommand('powercfg /change standby-timeout-ac 30; powercfg /change standby-timeout-dc 15');
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại Auto Sleep (30 phút cắm sạc / 15 phút dùng pin).' };
+    }
+    if (act === 'disable_auto_screen_off') {
+      await runPowerShellCommand('powercfg /change monitor-timeout-ac 0; powercfg /change monitor-timeout-dc 0');
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt tự động tắt màn hình (Monitor Timeout = Never).' };
+    }
+    if (act === 'enable_auto_screen_off') {
+      await runPowerShellCommand('powercfg /change monitor-timeout-ac 15; powercfg /change monitor-timeout-dc 10');
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại tự động tắt màn hình (15 phút AC / 10 phút Pin).' };
+    }
+    if (act === 'disable_auto_shutdown') {
+      await execFileAsync('shutdown.exe', ['/a'], { windowsHide: true }).catch(() => {});
+      await runPowerShellCommand('powercfg /change hibernate-timeout-ac 0; powercfg /change hibernate-timeout-dc 0');
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã hủy hẹn giờ Shutdown (nếu có) & tắt Auto Hibernate/Shutdown!' };
+    }
+    if (act === 'enable_auto_shutdown') {
+      await runPowerShellCommand('powercfg /change hibernate-timeout-ac 60; powercfg /change hibernate-timeout-dc 30');
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại Auto Hibernate sau 60 phút AC / 30 phút Pin.' };
+    }
+    if (act === 'lid_ignore') {
+      await runPowerShellCommand('powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0; powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0; powercfg /setactive SCHEME_CURRENT');
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt Sleep khi gập máy (Lid Close = Do Nothing)!' };
+    }
+    if (act === 'lid_sleep') {
+      await runPowerShellCommand('powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1; powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1; powercfg /setactive SCHEME_CURRENT');
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại Sleep khi gập máy.' };
+    }
+    if (act === 'power_plan_performance') {
+      await runPowerShellCommand('powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c');
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã chuyển sang chế độ Hiệu năng cao (High Performance).' };
+    }
+    if (act === 'power_plan_balanced') {
+      await runPowerShellCommand('powercfg /setactive 381b4222-f694-41f0-9685-ff5bb260df2e');
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã chuyển sang chế độ Cân bằng (Balanced).' };
+    }
+    if (act === 'always_on_mode') {
+      await execFileAsync('shutdown.exe', ['/a'], { windowsHide: true }).catch(() => {});
+      await runPowerShellCommand([
+        'powercfg /change standby-timeout-ac 0;',
+        'powercfg /change standby-timeout-dc 0;',
+        'powercfg /change hibernate-timeout-ac 0;',
+        'powercfg /change hibernate-timeout-dc 0;',
+        'powercfg /change monitor-timeout-ac 0;',
+        'powercfg /change monitor-timeout-dc 0;',
+        'powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0;',
+        'powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0;',
+        'powercfg /setactive SCHEME_CURRENT'
+      ].join(' '));
+      return { ok: true, settings: await getMachineSettingsStatus(), message: '⚡ Đã bật Chế độ Treo máy 24/7 (tắt Auto Sleep, Auto Hibernate, tắt màn hình & không Sleep khi gập máy)!' };
+    }
+  }
+
+  if (process.platform === 'linux') {
+    const env = linuxGuiEnv();
+    if (act === 'screen_off') {
+      await execFileAsync('sh', ['-c', 'xset dpms force off || busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 1 || true'], { env, timeout: 4000 });
+      return { ok: true, message: 'Đã tắt màn hình Linux/Ubuntu.' };
+    }
+    if (act === 'screen_on') {
+      await execFileAsync('sh', ['-c', 'xset dpms force on && xset s reset || true'], { env, timeout: 4000 });
+      return { ok: true, message: 'Đã bật / đánh thức màn hình Linux/Ubuntu.' };
+    }
+    if (act.startsWith('brightness_')) {
+      const arg = act === 'brightness_up'
+        ? '+15%'
+        : act === 'brightness_down'
+        ? '15%-'
+        : act === 'brightness_max'
+        ? '100%'
+        : act === 'brightness_min'
+        ? '10%'
+        : `${Math.max(5, Math.min(100, Number(value) || 50))}%`;
+      const cmd = `if command -v brightnessctl >/dev/null 2>&1; then brightnessctl set "${arg}"; else echo "__NO_BRIGHTNESS__" >&2; exit 127; fi`;
+      try {
+        await execFileAsync('sh', ['-c', cmd], { env, timeout: 4000 });
+        return { ok: true, settings: await getMachineSettingsStatus(), message: `Đã chỉnh độ sáng màn hình Ubuntu (${arg}).` };
+      } catch (err) {
+        if (String(err.stderr || '').includes('__NO_BRIGHTNESS__')) {
+          throw new Error('Ubuntu chưa cài brightnessctl hoặc là màn hình desktop ngoài. Cài nhanh: sudo apt install -y brightnessctl');
+        }
+        throw err;
+      }
+    }
+    if (act === 'disable_auto_sleep') {
+      await execFileAsync('sh', ['-c', "gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing'"], { env, timeout: 4000 });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt Auto Sleep trên Ubuntu (AC & Battery = Nothing).' };
+    }
+    if (act === 'enable_auto_sleep') {
+      await execFileAsync('sh', ['-c', "gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'suspend'; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'suspend'"], { env, timeout: 4000 });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại Auto Sleep (Suspend) trên Ubuntu.' };
+    }
+    if (act === 'disable_auto_screen_off') {
+      await execFileAsync('sh', ['-c', 'gsettings set org.gnome.desktop.session idle-delay 0; xset s off -dpms 2>/dev/null || true'], { env, timeout: 4000 });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt tự động tắt màn hình trên Ubuntu.' };
+    }
+    if (act === 'enable_auto_screen_off') {
+      await execFileAsync('sh', ['-c', 'gsettings set org.gnome.desktop.session idle-delay 900; xset +dpms 2>/dev/null || true'], { env, timeout: 4000 });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại tự động tắt màn hình Ubuntu (15 phút).' };
+    }
+    if (act === 'disable_auto_shutdown') {
+      await execFileAsync('sh', ['-c', 'shutdown -c 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type "nothing" 2>/dev/null || true'], { env, timeout: 4000 });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã hủy hẹn giờ tắt máy & tắt Auto Sleep trên Ubuntu!' };
+    }
+    if (act === 'lid_ignore') {
+      await execFileAsync('sh', ['-c', "gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'nothing'"], { env, timeout: 4000 });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt Sleep khi gập máy trong GNOME Ubuntu!' };
+    }
+    if (act === 'lid_sleep') {
+      await execFileAsync('sh', ['-c', "gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'suspend'; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'suspend'"], { env, timeout: 4000 });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại Sleep khi gập máy trên Ubuntu.' };
+    }
+    if (act === 'always_on_mode') {
+      await execFileAsync('sh', ['-c', "shutdown -c 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'nothing'; gsettings set org.gnome.desktop.session idle-delay 0; xset s off -dpms 2>/dev/null || true"], { env, timeout: 5000 });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: '⚡ Đã bật Chế độ Treo máy 24/7 trên Ubuntu!' };
+    }
+  }
+
+  if (process.platform === 'darwin') {
+    if (act === 'screen_off') {
+      await execFileAsync('pmset', ['displaysleepnow'], { timeout: 4000 });
+      return { ok: true, message: 'Đã tắt màn hình macOS.' };
+    }
+    if (act === 'screen_on') {
+      await execFileAsync('caffeinate', ['-u', '-t', '2'], { timeout: 4000 });
+      return { ok: true, message: 'Đã đánh thức màn hình macOS.' };
+    }
+  }
+
+  throw new Error(`Hệ điều hành ${process.platform} chưa hỗ trợ thao tác "${act}".`);
 }
