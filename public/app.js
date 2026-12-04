@@ -5436,6 +5436,9 @@ function renderAiPool(force = false) {
   syncProviderNodeSelect(pool);
   renderProviderGroupsBar(pool);
   renderWorkerAllocation(pool, force);
+  if (pool.quotaGraph) {
+    renderCliQuotaGraph(document.getElementById('ap-quota-graph'), document.getElementById('ap-quota-summary'), pool.quotaGraph);
+  }
 
   // Sync rotation settings form without clobbering active typing
   const rot = pool.rotation || {};
@@ -9834,6 +9837,60 @@ async function loadMachineSetupPanel(nodeId) {
   ]);
 }
 
+let lastMachineSoftwareData = null;
+let currentMachineSoftwareFilter = 'all';
+
+function renderMachineSoftwareItems() {
+  const grid = document.getElementById('msw-grid');
+  const data = lastMachineSoftwareData;
+  if (!grid || !data) return;
+
+  const allItems = Array.isArray(data.items) ? data.items : [];
+  const filtered = allItems.filter((item) => {
+    if (currentMachineSoftwareFilter === 'ai-cli') return item.category === 'ai-cli';
+    if (currentMachineSoftwareFilter === 'core') return item.category !== 'ai-cli';
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    grid.innerHTML = '<span class="muted small-text">Không có gói phần mềm nào trong mục lọc này.</span>';
+    return;
+  }
+
+  grid.innerHTML = filtered.map((item) => {
+    const installed = Boolean(item.installed);
+    const btnText = data.platform === 'android'
+      ? '🔗 Mở link tải'
+      : installed
+        ? '🔁 Cài lại'
+        : '⬇️ Cài đặt';
+    const btnClass = installed ? 'btn btn-ghost btn-xs' : 'btn btn-primary btn-xs';
+    const catTag = item.category === 'ai-cli' ? '<span class="msw-cli-tag">🤖 AI CLI</span>' : '';
+    return `
+      <div class="msw-card ${installed ? 'is-installed' : ''}">
+        <div class="msw-card-top">
+          <div class="msw-title">
+            <span class="msw-icon">${escapeHtml(item.icon || '📦')}</span>
+            <div>
+              <div class="msw-name">${escapeHtml(item.name)}</div>
+              <div class="msw-badge-row">
+                <span class="pill ${installed ? 'pill-ok' : 'pill-off'}">${installed ? '✅ Đã cài' : '⚪ Chưa cài'}</span>
+                ${item.essential ? '<span class="msw-ess-tag">Thiết yếu</span>' : ''}
+                ${catTag}
+              </div>
+            </div>
+          </div>
+          <button type="button" class="${btnClass}" data-msw-install="${escapeHtml(item.id)}" ${data.offline ? 'disabled' : ''} title="${escapeHtml(item.commandHint || '')}">
+            ${btnText}
+          </button>
+        </div>
+        <div class="msw-desc">${escapeHtml(item.description || '')}</div>
+        ${item.detail ? `<div class="msw-detail">${escapeHtml(item.detail)}</div>` : ''}
+      </div>
+    `;
+  }).join('');
+}
+
 async function loadMachineSoftware(nodeId) {
   const targetId = nodeId || document.getElementById('ctrl-target-node')?.value;
   const grid = document.getElementById('msw-grid');
@@ -9842,7 +9899,7 @@ async function loadMachineSoftware(nodeId) {
   const allBtn = document.getElementById('btn-msw-install-all');
   if (!grid || !targetId) return;
 
-  grid.innerHTML = '<span class="muted small-text">Đang quét phần mềm theo hệ điều hành của máy...</span>';
+  grid.innerHTML = '<span class="muted small-text">Đang quét phần mềm &amp; AI CLI theo hệ điều hành của máy...</span>';
   if (statusEl) { statusEl.classList.add('hidden'); statusEl.textContent = ''; }
 
   try {
@@ -9868,7 +9925,8 @@ async function loadMachineSoftware(nodeId) {
       return;
     }
 
-    currentMachineSetupPlatform = data.platform || '';
+    lastMachineSoftwareData = data;
+    currentMachineSoftwarePlatform = data.platform || '';
     if (osPill) {
       osPill.className = `pill ${data.offline ? 'pill-off' : 'pill-blue'}`;
       osPill.textContent = `${getOsBadgeIcon(data.platform)} ${data.osLabel || data.platform || 'OS'}${data.offline ? ' (Offline)' : ''}`;
@@ -9886,36 +9944,7 @@ async function loadMachineSoftware(nodeId) {
       return;
     }
 
-    grid.innerHTML = items.map((item) => {
-      const installed = Boolean(item.installed);
-      const btnText = data.platform === 'android'
-        ? '🔗 Mở link tải'
-        : installed
-          ? '🔁 Cài lại'
-          : '⬇️ Cài đặt';
-      const btnClass = installed ? 'btn btn-ghost btn-xs' : 'btn btn-primary btn-xs';
-      return `
-        <div class="msw-card ${installed ? 'is-installed' : ''}">
-          <div class="msw-card-top">
-            <div class="msw-title">
-              <span class="msw-icon">${escapeHtml(item.icon || '📦')}</span>
-              <div>
-                <div class="msw-name">${escapeHtml(item.name)}</div>
-                <div class="msw-badge-row">
-                  <span class="pill ${installed ? 'pill-ok' : 'pill-off'}">${installed ? '✅ Đã cài' : '⚪ Chưa cài'}</span>
-                  ${item.essential ? '<span class="msw-ess-tag">Thiết yếu</span>' : ''}
-                </div>
-              </div>
-            </div>
-            <button type="button" class="${btnClass}" data-msw-install="${escapeHtml(item.id)}" ${data.offline ? 'disabled' : ''} title="${escapeHtml(item.commandHint || '')}">
-              ${btnText}
-            </button>
-          </div>
-          <div class="msw-desc">${escapeHtml(item.description || '')}</div>
-          ${item.detail ? `<div class="msw-detail">${escapeHtml(item.detail)}</div>` : ''}
-        </div>
-      `;
-    }).join('');
+    renderMachineSoftwareItems();
 
     if (data.peerNeedsUpdate && statusEl) {
       statusEl.textContent = '⚠️ Máy đích đang chạy bản TunLink cũ hơn v5.10.0 — hãy cập nhật máy đích trước để quét & cài 1 chạm từ xa.';
@@ -9925,6 +9954,19 @@ async function loadMachineSoftware(nodeId) {
     grid.innerHTML = `<span class="muted small-text">⚠️ Lỗi quét phần mềm: ${escapeHtml(err.message)}</span>`;
   }
 }
+
+document.getElementById('msw-filter-bar')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-msw-filter]');
+  if (!btn) return;
+  currentMachineSoftwareFilter = btn.dataset.mswFilter || 'all';
+  document.querySelectorAll('#msw-filter-bar .msw-filter-btn').forEach((b) => {
+    const active = b === btn;
+    b.classList.toggle('is-active', active);
+    b.classList.toggle('btn-primary', active);
+    b.classList.toggle('btn-ghost', !active);
+  });
+  renderMachineSoftwareItems();
+});
 
 async function triggerMachineSoftwareInstall(pkgId, btnEl = null) {
   const targetNodeId = document.getElementById('ctrl-target-node')?.value;
@@ -11077,6 +11119,120 @@ function getSelectedWorkflowProfile() {
   return { ...base, projectKey: wfSelectedProjectKey, isCustomOverride: false };
 }
 
+function renderCliQuotaGraph(containerEl, summaryPillEl, graphData) {
+  if (!containerEl) return;
+  const items = Array.isArray(graphData?.items) ? graphData.items : [];
+  const s = graphData?.summary || {};
+  if (summaryPillEl) {
+    summaryPillEl.className = `pill ${s.healthyCount > 0 ? 'pill-ok' : 'pill-idle'}`;
+    summaryPillEl.textContent = `${s.healthyCount || 0} khỏe • ${s.lowCount || 0} thấp • ${s.exhaustedCount || 0} cạn${s.bestCliId ? ` • ⭐ ${s.bestCliId}` : ''}`;
+  }
+  if (items.length === 0) {
+    containerEl.innerHTML = '<p class="muted small-text">Chưa có dữ liệu Quota CLI.</p>';
+    return;
+  }
+  const fmtTok = (n) => {
+    const v = Number(n) || 0;
+    if (v >= 1000000) return `${(v / 1000000).toFixed(1)}M`;
+    if (v >= 1000) return `${Math.round(v / 1000)}K`;
+    return String(v);
+  };
+  containerEl.innerHTML = items.map((it) => {
+    const pct = Math.max(0, Math.min(100, Number(it.remainingPct) || 0));
+    const fillCls = it.status === 'healthy' ? 'is-healthy' : (it.status === 'low' ? 'is-low' : (it.status === 'exhausted' ? 'is-exhausted' : 'is-none'));
+    const statusBadge = it.status === 'healthy'
+      ? (it.recommendedForAi ? '<span class="pill pill-ok">⭐ Ưu tiên AI</span>' : '<span class="pill pill-ok">✅ Sẵn sàng</span>')
+      : it.status === 'low'
+      ? '<span class="pill pill-busy">⚠️ Sắp cạn</span>'
+      : it.status === 'exhausted'
+      ? '<span class="pill pill-err">⛔ Tạm tránh</span>'
+      : '<span class="pill pill-off">⚪ Chưa cài</span>';
+    const pctLabel = it.unlimited
+      ? '∞ 100%'
+      : it.status === 'not_installed'
+      ? '0%'
+      : `${pct}%${it.estimated ? ' (ước tính)' : ''}`;
+    const tokLine = !it.unlimited && it.dailyLimitTokens > 0
+      ? ` • Còn ~${fmtTok(it.remainingTokens)}/${fmtTok(it.dailyLimitTokens)} tok`
+      : '';
+    const nodesHtml = (it.installedNodes || []).slice(0, 3).map((n) => `<span class="tag">${escapeHtml(n.nodeName)}</span>`).join('');
+    return `
+      <div class="quota-row ${fillCls}">
+        <div class="quota-row-head">
+          <div class="quota-row-title">
+            <span>${escapeHtml(it.icon || '🤖')}</span>
+            <strong>${escapeHtml(it.label)}</strong>
+            ${nodesHtml}
+          </div>
+          <div class="quota-row-meta">
+            <span class="quota-pct-num">${escapeHtml(pctLabel)}${escapeHtml(tokLine)}</span>
+            ${statusBadge}
+          </div>
+        </div>
+        <div class="quota-bar-track">
+          <div class="quota-bar-fill ${fillCls}" style="width:${pct}%"></div>
+        </div>
+        <div class="quota-row-detail muted small-text">${escapeHtml(it.detail || '')}</div>
+      </div>`;
+  }).join('');
+}
+
+function renderWorkflowLocalAndDaily() {
+  if (!wfOverviewData) return;
+  const localGrid = document.getElementById('wf-local-ai-grid');
+  const dailyList = document.getElementById('wf-daily-diag');
+  const clusterSummary = document.getElementById('wf-daily-cluster-summary');
+
+  if (localGrid) {
+    const locals = Array.isArray(wfOverviewData.localAiNodes) ? wfOverviewData.localAiNodes : [];
+    if (locals.length === 0) {
+      localGrid.innerHTML = '<span class="muted small-text">Chưa có máy tính nào đang online.</span>';
+    } else {
+      localGrid.innerHTML = locals.map((n) => {
+        const stCls = !n.online ? 'pill-off' : (n.state === 'running' ? 'pill-busy' : (n.ollamaAvailable ? 'pill-ok' : 'pill-idle'));
+        const stText = !n.online ? 'Offline' : (n.state === 'running' ? '⚡ Đang chạy' : (n.ollamaAvailable ? '🟢 Sẵn sàng' : '⚪ Chưa bật Ollama'));
+        return `
+          <div class="wf-local-card">
+            <div class="wf-local-top">
+              <strong>🖥️ ${escapeHtml(n.nodeName)}</strong>
+              <span class="pill ${stCls}">${stText}</span>
+            </div>
+            <div class="muted small-text">
+              GPU: ${escapeHtml(n.gpu)} (${n.vramGb || 0}GB VRAM) • ${n.modelsCount || 0} model${n.activeModel ? ` • <code>${escapeHtml(n.activeModel)}</code>` : ''}
+            </div>
+            <div class="muted small-text">${escapeHtml(n.actionLabel || '')}</div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  const dt = wfOverviewData.dailyTasksState;
+  if (clusterSummary && dt?.status) {
+    const s = dt.status;
+    clusterSummary.textContent = s.isClusterIdle
+      ? `💤 Cụm đang rảnh ${s.idleForMin || 0} phút (${s.idleNodeCount}/${s.onlineNodeCount} máy) • Đang bật ${s.enabledCount}/${s.totalCount} Daily Task`
+      : `⚡ Cụm đang bận (${s.runningDailyCount || 0} Daily Task chạy) • Đang bật ${s.enabledCount}/${s.totalCount} Daily Task`;
+  }
+  if (dailyList) {
+    const tasks = (dt?.tasks || []).filter((t) => t.enabled);
+    if (tasks.length === 0) {
+      dailyList.innerHTML = '<span class="muted small-text">Chưa có Daily Task nào đang bật. Bật trong tab Chat AI → 📅 Daily Tasks.</span>';
+    } else {
+      dailyList.innerHTML = tasks.slice(0, 6).map((t) => {
+        const cls = t.lastStatus === 'running' ? 'pill-busy' : (t.lastStatus === 'error' ? 'pill-err' : 'pill-idle');
+        return `
+          <div class="wf-daily-row">
+            <div class="wf-daily-top">
+              <strong>${escapeHtml(t.title)}</strong>
+              <span class="pill ${cls}">${escapeHtml(t.diagnosticReason || t.readinessText || t.lastStatus)}</span>
+            </div>
+            <div class="muted small-text">Hôm nay: ${t.runsToday || 0}/${t.maxRunsPerDay || '∞'} lượt • Khung ${escapeHtml(t.startTime)}–${escapeHtml(t.endTime)} • Chờ rảnh ${t.idleMinutes || 5}p</div>
+          </div>`;
+      }).join('');
+    }
+  }
+}
+
 function renderWorkflowTab() {
   if (!wfOverviewData) return;
 
@@ -11093,6 +11249,11 @@ function renderWorkflowTab() {
       </div>
       <div class="wf-hw-summary">${escapeHtml(rec.summary || '')}</div>`;
   }
+
+  if (wfOverviewData.quotaGraph) {
+    renderCliQuotaGraph(document.getElementById('wf-quota-graph'), document.getElementById('wf-quota-summary'), wfOverviewData.quotaGraph);
+  }
+  renderWorkflowLocalAndDaily();
 
   // 2. Project Selector
   const projSel = document.getElementById('wf-project-select');
@@ -11362,6 +11523,48 @@ window.retryWorkflowSubtask = async function (jobId, subtaskId) {
 function initWorkflowTabListeners() {
   document.getElementById('wf-btn-refresh')?.addEventListener('click', () => loadWorkflowOverview(true));
   document.getElementById('wf-btn-auto-optimize')?.addEventListener('click', () => window.applyWorkflowPreset('auto-optimize'));
+
+  const runQuotaProbe = async (btn) => {
+    const orig = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang quét...'; }
+    try {
+      const res = await fetch('/api/ai-pool/quota-graph/probe', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return showToast(`❌ ${data.error || 'Không quét được Quota CLI.'}`);
+      if (data.quotaGraph) {
+        renderCliQuotaGraph(document.getElementById('wf-quota-graph'), document.getElementById('wf-quota-summary'), data.quotaGraph);
+        renderCliQuotaGraph(document.getElementById('ap-quota-graph'), document.getElementById('ap-quota-summary'), data.quotaGraph);
+      }
+      showToast('📊 Đã quét & cập nhật Quota CLI toàn cụm!');
+      await loadWorkflowOverview(true);
+      fetchMesh();
+    } catch (err) {
+      showToast(`❌ ${err.message}`);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = orig; }
+    }
+  };
+  document.getElementById('btn-wf-probe-quota')?.addEventListener('click', (e) => runQuotaProbe(e.currentTarget));
+  document.getElementById('btn-ap-probe-quota')?.addEventListener('click', (e) => runQuotaProbe(e.currentTarget));
+
+  document.getElementById('btn-wf-trigger-daily')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang quét...';
+    try {
+      const res = await fetch('/api/chat/daily-tasks/tick', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi kích hoạt Daily Task.'}`);
+      const count = data.tickResult?.triggered?.length || 0;
+      showToast(count > 0 ? `⚡ Đã kích hoạt ${count} Daily Task cho các máy rảnh!` : 'ℹ️ Đã kiểm tra xong — hiện chưa có Daily Task nào tới điều kiện chạy.');
+      await loadWorkflowOverview(true);
+      fetchMesh();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  });
   document.getElementById('wf-readiness-pill')?.addEventListener('click', () => {
     refreshWorkflowReadinessPill();
     if (meshData?.selfNodeId) {

@@ -4342,3 +4342,89 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
     grid-template-columns: 1fr;
   }
 }
+
+/* AI CLI Installer Filter + Quota Graph + Workflow Local AI & Daily Task Diagnostics */
+.msw-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.msw-cli-tag {
+  font-size: 0.7rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+.quota-graph-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.quota-row {
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(15, 23, 42, 0.48);
+}
+.quota-row-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.quota-row-title, .quota-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.quota-pct-num {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text);
+}
+.quota-bar-track {
+  width: 100%;
+  height: 8px;
+  margin: 6px 0 4px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+}
+.quota-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.35s ease;
+}
+.quota-bar-fill.is-healthy { background: linear-gradient(90deg, #10b981, #34d399); }
+.quota-bar-fill.is-low { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
+.quota-bar-fill.is-exhausted { background: linear-gradient(90deg, #ef4444, #f87171); }
+.quota-bar-fill.is-none { background: rgba(148, 163, 184, 0.35); }
+.wf-local-daily-split {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+.wf-local-grid, .wf-daily-diag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wf-local-card, .wf-daily-row {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(15, 23, 42, 0.45);
+}
+.wf-local-top, .wf-daily-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 3px;
+}

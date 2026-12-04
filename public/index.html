@@ -21,7 +21,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.13.131</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.13.132</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <button type="button" class="btn btn-ghost btn-xs" style="margin-left:auto;" data-lang-toggle data-no-i18n>🌐 VI → EN</button>
@@ -121,7 +121,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.13.131</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.13.132</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -406,11 +406,11 @@
                   <span id="clip-sync-status" class="muted"></span>
                 </div>
 
-                <!-- OS-Aware Essential Software Installer (Auto-adapts to Selected Machine OS) -->
+                <!-- OS-Aware Essential Software & AI CLI Installer (Auto-adapts to Selected Machine OS) -->
                 <div id="machine-software-box" class="machine-setup-panel mt-12">
                   <div class="card-head" style="margin-bottom:6px;">
                     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                      <strong>📦 Cài phần mềm cần thiết theo hệ điều hành</strong>
+                      <strong>📦 Cài Phần mềm &amp; AI CLI theo hệ điều hành</strong>
                       <span id="msw-os-pill" class="pill pill-blue">Đang quét...</span>
                     </div>
                     <div class="btn-group">
@@ -419,10 +419,15 @@
                     </div>
                   </div>
                   <p class="muted small-text" style="margin:0 0 8px;">
-                    Danh sách nút cài tự động thay đổi theo đúng hệ điều hành của máy đang chọn (Windows / Ubuntu-Linux / macOS / Android). Bấm để cài trực tiếp lên máy đó.
+                    Kiểm tra &amp; cài trực tiếp phần mềm từ xa và các AI CLI (<strong>Antigravity, OpenCode, Claude Code, Codex, Gemini, OpenClaw, Hermes, NOD</strong>) lên máy đang chọn.
                   </p>
+                  <div id="msw-filter-bar" class="msw-filter-bar">
+                    <button type="button" class="btn btn-primary btn-xs msw-filter-btn is-active" data-msw-filter="all">Tất cả</button>
+                    <button type="button" class="btn btn-ghost btn-xs msw-filter-btn" data-msw-filter="ai-cli">🤖 AI CLI &amp; Agents</button>
+                    <button type="button" class="btn btn-ghost btn-xs msw-filter-btn" data-msw-filter="core">🖥️ Hệ thống &amp; Remote</button>
+                  </div>
                   <div id="msw-grid" class="msw-grid">
-                    <span class="muted small-text">Đang kiểm tra các phần mềm đã cài trên máy...</span>
+                    <span class="muted small-text">Đang kiểm tra các phần mềm &amp; AI CLI đã cài trên máy...</span>
                   </div>
                   <div id="msw-status-msg" class="muted small-text mt-8 hidden"></div>
                 </div>
@@ -767,6 +772,44 @@
                 <button type="submit" id="wf-quick-run-btn" class="btn btn-primary btn-xs">🚀 Chạy Workflow</button>
                 <a href="/chat" class="btn btn-secondary btn-xs">💬 Mở Chat AI</a>
               </form>
+            </section>
+
+            <section id="wf-quota-card" class="card mt-12">
+              <div class="card-head">
+                <div>
+                  <h2>📊 Biểu đồ Quota CLI &amp; AI (Tự động phân bổ cho AI)</h2>
+                  <span class="muted small-text">Hiển thị phần trăm hạn mức còn lại của từng CLI &amp; Local AI để bộ điều phối tự né CLI cạn quota</span>
+                </div>
+                <div class="btn-group">
+                  <span id="wf-quota-summary" class="pill pill-idle">Đang tải...</span>
+                  <button type="button" id="btn-wf-probe-quota" class="btn btn-secondary btn-xs">🔄 Quét Quota</button>
+                </div>
+              </div>
+              <div id="wf-quota-graph" class="quota-graph-list mt-10">
+                <p class="muted small-text">Đang đo hạn mức CLI &amp; Local AI...</p>
+              </div>
+            </section>
+
+            <section id="wf-local-daily-card" class="card mt-12">
+              <div class="card-head">
+                <div>
+                  <h2>🤖 Trạng thái Local AI Workers &amp; Daily Tasks</h2>
+                  <span id="wf-daily-cluster-summary" class="muted small-text">Đang kiểm tra trạng thái rảnh/bận và lịch Daily Task...</span>
+                </div>
+                <div class="btn-group">
+                  <button type="button" id="btn-wf-trigger-daily" class="btn btn-accent btn-xs">⚡ Quét &amp; Kích hoạt Daily Task ngay</button>
+                </div>
+              </div>
+              <div class="wf-local-daily-split mt-10">
+                <div>
+                  <h3 class="small-text" style="margin:0 0 6px;">🖥️ Local AI Workers (Ollama GPU)</h3>
+                  <div id="wf-local-ai-grid" class="wf-local-grid"></div>
+                </div>
+                <div>
+                  <h3 class="small-text" style="margin:0 0 6px;">📅 Daily Tasks &amp; Chẩn đoán kích hoạt</h3>
+                  <div id="wf-daily-diag" class="wf-daily-diag-list"></div>
+                </div>
+              </div>
             </section>
 
             <section class="card mt-12">
@@ -1696,6 +1739,22 @@
 
               <div id="ap-provider-groups-bar" class="ap-provider-groups-bar mt-12 hidden"></div>
               <div id="aipool-providers-list" class="files-list mt-12"></div>
+            </section>
+
+            <section id="aipool-quota-card" class="card mt-12">
+              <div class="card-head">
+                <div>
+                  <h2>📊 Biểu đồ Quota CLI &amp; AI Toàn Cụm</h2>
+                  <span class="muted small-text">AI tự đọc biểu đồ này để ưu tiên Local AI hoặc CLI còn nhiều quota nhất (Antigravity, OpenCode, Claude, Codex, Gemini, OpenClaw, Hermes)</span>
+                </div>
+                <div class="btn-group">
+                  <span id="ap-quota-summary" class="pill pill-idle">Đang tải...</span>
+                  <button type="button" id="btn-ap-probe-quota" class="btn btn-secondary btn-xs">🔄 Quét &amp; Cập nhật Quota</button>
+                </div>
+              </div>
+              <div id="ap-quota-graph" class="quota-graph-list mt-10">
+                <p class="muted small-text">Đang tổng hợp Quota CLI...</p>
+              </div>
             </section>
 
             <section class="card mt-12" id="aipool-worker-section">
