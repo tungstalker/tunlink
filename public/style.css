@@ -1194,7 +1194,7 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
     bottom: 0;
     z-index: 1400;
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(6, 1fr);
     background: rgba(13, 18, 30, 0.94);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
@@ -1216,6 +1216,7 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
     border-radius: 10px;
     cursor: pointer;
     min-height: 46px;
+    text-decoration: none;
   }
   .mob-nav-btn .mob-ic { font-size: 1.15rem; line-height: 1; }
   .mob-nav-btn.active {

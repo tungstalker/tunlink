@@ -644,11 +644,14 @@ textarea:focus {
     gap: 6px;
   }
   .mobile-bottom-nav {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     box-shadow: 0 -6px 24px rgba(2, 6, 23, 0.2);
   }
   .mob-nav-btn {
     min-height: 48px;
-    font-size: 0.72rem;
+    font-size: 0.69rem;
+    min-width: 0;
+    text-decoration: none;
   }
   .card {
     padding: 14px;
