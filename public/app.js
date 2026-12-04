@@ -1660,6 +1660,20 @@ document.getElementById('btn-header-guide')?.addEventListener('click', () => {
   switchWorkspaceTab('tab-guide');
 });
 
+// Reliable submit-button activation across desktop browsers, mobile webviews & PWA shells
+document.addEventListener('click', (e) => {
+  const submitBtn = e.target?.closest?.('button[type="submit"], input[type="submit"]');
+  if (!submitBtn || submitBtn.disabled) return;
+  const form = submitBtn.form || submitBtn.closest('form');
+  if (!form) return;
+  e.preventDefault();
+  if (typeof form.requestSubmit === 'function') {
+    form.requestSubmit(submitBtn);
+  } else {
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  }
+});
+
 document.getElementById('btn-check-update').addEventListener('click', async () => {
   const btn = document.getElementById('btn-check-update');
   btn.disabled = true;

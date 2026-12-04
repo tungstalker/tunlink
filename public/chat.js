@@ -743,6 +743,20 @@ document.addEventListener('click', (e) => {
   window.location.assign(homeAnchor.getAttribute('href') || '/');
 });
 
+// Reliable submit-button activation across desktop browsers, mobile webviews & PWA shells
+document.addEventListener('click', (e) => {
+  const submitBtn = e.target?.closest?.('button[type="submit"], input[type="submit"]');
+  if (!submitBtn || submitBtn.disabled) return;
+  const form = submitBtn.form || submitBtn.closest('form');
+  if (!form) return;
+  e.preventDefault();
+  if (typeof form.requestSubmit === 'function') {
+    form.requestSubmit(submitBtn);
+  } else {
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  }
+});
+
 window.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   const projModal = document.getElementById('project-browser-modal');
@@ -1241,17 +1255,20 @@ chatInput.addEventListener('keydown', (e) => {
 
 async function submitChatMessage(rawText, { fromVoice = false } = {}) {
   const text = String(rawText || '').trim();
-  if (!text) return;
+  if (!text) {
+    chatInput?.focus();
+    return;
+  }
 
   const btn = document.getElementById('btn-send');
-  const mode = document.getElementById('sel-mode').value;
+  const mode = document.getElementById('sel-mode')?.value || 'swarm';
   let leadAi = null;
-  try { leadAi = JSON.parse(document.getElementById('sel-lead-ai').value); } catch {}
+  try { leadAi = JSON.parse(document.getElementById('sel-lead-ai')?.value || 'null'); } catch {}
   let proj = { hostNodeId: '', projectId: '' };
-  try { proj = JSON.parse(document.getElementById('sel-project').value || '{}'); } catch {}
+  try { proj = JSON.parse(document.getElementById('sel-project')?.value || '{}'); } catch {}
   const allyChoice = getCurrentProjectAllianceSelection();
 
-  btn.disabled = true;
+  if (btn) btn.disabled = true;
   chatInput.value = '';
   pinnedToLatest = true;
   try {
@@ -1273,9 +1290,12 @@ async function submitChatMessage(rawText, { fromVoice = false } = {}) {
           : undefined
       })
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      showToast(`❌ ${data.error}`);
+      if (res.status === 401 && typeof showLogin === 'function') {
+        showLogin(data.error || 'Phiên đăng nhập đã hết hạn, vui lòng mở khóa lại.');
+      }
+      showToast(`❌ ${data.error || `Lỗi gửi tin (HTTP ${res.status})`}`);
       chatInput.value = text;
       return;
     }
@@ -1292,8 +1312,11 @@ async function submitChatMessage(rawText, { fromVoice = false } = {}) {
     lastWorkspaceTreeFingerprint = '';
     await fetchChatState();
     scrollToLatest(true);
+  } catch (err) {
+    chatInput.value = text;
+    showToast(`❌ Không gửi được tin nhắn: ${err?.message || 'Lỗi kết nối máy chủ'}`);
   } finally {
-    btn.disabled = false;
+    if (btn) btn.disabled = false;
   }
 }
 
