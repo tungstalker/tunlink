@@ -173,8 +173,13 @@ import {
   getSwarmReadinessReport
 } from './machine-setup.mjs';
 import { WorkflowEngine } from './workflow-engine.mjs';
+import {
+  ExternalApiManager,
+  buildOpenAiError,
+  buildIntegrationSnippets
+} from './external-api.mjs';
 
-let APP_VERSION = '5.14.5';
+let APP_VERSION = '5.15.0';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -760,6 +765,74 @@ const swarmAlliance = new SwarmAllianceManager({
   }
 });
 swarm.setSwarmAlliance(swarmAlliance);
+
+const externalApi = new ExternalApiManager({
+  dataDir: DATA_DIR,
+  getConfig: () => config
+});
+
+function resolvePreferredGatewayOrigins(req = null) {
+  const port = config.httpPort || 48788;
+  const localOrigin = `http://127.0.0.1:${port}`;
+  const lanIp = getPrimaryLanIp();
+  const lanOrigin = lanIp ? `http://${lanIp}:${port}` : localOrigin;
+  let publicOrigin = String(tunnel.getActivePublicUrl() || '').replace(/\/+$/, '');
+  if (!publicOrigin && req?.headers?.host) {
+    const rawHost = String(req.headers.host).trim();
+    const isLocalHost = /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(rawHost);
+    if (!isLocalHost) {
+      const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() || (req.socket?.encrypted ? 'https' : 'http');
+      publicOrigin = `${proto}://${rawHost}`;
+    }
+  }
+  const preferredOrigin = publicOrigin || lanOrigin || localOrigin;
+  return { localOrigin, lanOrigin, publicOrigin, preferredOrigin };
+}
+
+async function buildExternalApiEndpoints(req = null) {
+  const { slotToNode, nodeToSlot } = syncNodeSlots(config, saveConfig);
+  const { localOrigin, lanOrigin, publicOrigin, preferredOrigin } = resolvePreferredGatewayOrigins(req);
+  const activeSwarmId = getActiveSwarmId(config);
+  const allNodes = await getLinkedNodes();
+  const swarmNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId));
+
+  const machines = swarmNodes.map((n) => {
+    const slot = nodeToSlot[n.nodeId] || (n.isSelf ? 1 : null);
+    const peerCfg = n.isSelf ? null : config.trustedPeers?.[n.nodeId];
+    const directOrigin = n.isSelf
+      ? lanOrigin
+      : getPeerBaseUrl(n, peerCfg);
+    const directV1 = directOrigin && !directOrigin.startsWith('agent-ws://') ? `${directOrigin}/v1` : '';
+    const hubSlotV1 = slot ? `${preferredOrigin}/${slot}/v1` : '';
+    const publicSlotV1 = publicOrigin && slot ? `${publicOrigin}/${slot}/v1` : '';
+    return {
+      nodeId: n.nodeId,
+      nodeName: n.nodeName || n.nodeId,
+      slot,
+      isSelf: Boolean(n.isSelf),
+      online: Boolean(n.online),
+      platform: n.platform || '',
+      gpu: n.gpu?.name || 'CPU',
+      vramGb: Number(n.gpu?.vramGb || 0),
+      models: (n.ollama?.models || []).map((m) => m.name),
+      modelsCount: (n.ollama?.models || []).length,
+      directV1Url: directV1,
+      hubSlotV1Url: hubSlotV1,
+      publicSlotV1Url: publicSlotV1,
+      preferredV1Url: publicSlotV1 || directV1 || hubSlotV1 || `${preferredOrigin}/v1`
+    };
+  });
+
+  return {
+    localV1Url: `${localOrigin}/v1`,
+    lanV1Url: `${lanOrigin}/v1`,
+    publicV1Url: publicOrigin ? `${publicOrigin}/v1` : '',
+    swarmV1Url: `${preferredOrigin}/v1`,
+    slotToNode,
+    nodeToSlot,
+    machines
+  };
+}
 
 function getStorageStats() {
   const files = {
@@ -1789,8 +1862,8 @@ async function handleRequest(req, res) {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Private-Network': 'true',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
-      'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS'
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
+      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS'
     });
     return res.end();
   }
@@ -1898,6 +1971,64 @@ async function handleRequest(req, res) {
     }
 
     // =========================================================
+    // 0.5. PER-MACHINE EXTERNAL API SLOT GATEWAY (/<slot>/v1/* -> Machine #1, #2, #3...)
+    //      Allows 3rd-party tools & Hermes Agent to target any machine via https://domain/<slot>/v1
+    //      using that machine's own API Key (zero cookies / zero internal headers leaked).
+    // =========================================================
+    if (slotMatch && (slotMatch.restPath === '/v1' || slotMatch.restPath.startsWith('/v1/'))) {
+      const { slotToNode } = syncNodeSlots(config, saveConfig);
+      const targetNodeId = slotToNode[slotMatch.slotStr];
+      if (!targetNodeId) {
+        const err = buildOpenAiError(404, `Machine slot /${slotMatch.slot} does not exist.`, 'invalid_request_error', 'SLOT_NOT_FOUND');
+        res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        return res.end(JSON.stringify(err.body));
+      }
+      if (targetNodeId === config.nodeId) {
+        pathname = slotMatch.restPath;
+      } else {
+        const resolved = findLinkedTarget(targetNodeId, null);
+        const hasWs = Boolean(agentTunnel.hasSession(targetNodeId));
+        if (!resolved || resolved.isSelf || !resolved.node?.online || (!resolved.baseUrl && !hasWs)) {
+          const err = buildOpenAiError(503, `Machine #${slotMatch.slot} is currently offline.`, 'service_unavailable', 'MACHINE_OFFLINE');
+          res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify(err.body));
+        }
+
+        if ((!resolved.baseUrl || resolved.baseUrl.startsWith('agent-ws://') || resolved.node?.routeType === 'agent-ws') && hasWs) {
+          const chunks = [];
+          for await (const ch of req) chunks.push(ch);
+          const rawBody = chunks.length > 0 ? Buffer.concat(chunks).toString('utf8') : undefined;
+          const wsHeaders = {};
+          if (req.headers['content-type']) wsHeaders['Content-Type'] = req.headers['content-type'];
+          if (req.headers.authorization) wsHeaders.Authorization = req.headers.authorization;
+          if (req.headers['x-api-key']) wsHeaders['X-API-Key'] = req.headers['x-api-key'];
+          const wsRes = await agentTunnel.fetchLike(targetNodeId, `${slotMatch.restPath}${url.search || ''}`, {
+            method: req.method,
+            headers: wsHeaders,
+            body: rawBody
+          });
+          const wsText = await wsRes.text();
+          res.writeHead(wsRes.status || 200, {
+            'Content-Type': wsRes.headers?.get?.('content-type') || 'application/json; charset=utf-8',
+            'Access-Control-Allow-Origin': '*'
+          });
+          return res.end(wsText);
+        }
+
+        await proxyPeerSlotRequest({
+          req,
+          res,
+          targetBaseUrl: resolved.baseUrl,
+          targetApiPath: slotMatch.restPath,
+          search: url.search || '',
+          clientIp,
+          stripInternalHeaders: true
+        });
+        return;
+      }
+    }
+
+    // =========================================================
     // 1. PUBLIC ENDPOINTS (Minimal info + Mutual Pairing Handshake)
     // =========================================================
     if (req.method === 'GET' && pathname === '/api/health') {
@@ -1958,6 +2089,129 @@ async function handleRequest(req, res) {
           error: err.message || 'Lỗi xử lý giao thức Liên minh Swarm.'
         });
       }
+    }
+
+    // =========================================================
+    // 1.08. EXTERNAL API GATEWAY (OpenAI-Compatible /v1/* + Hermes Agent & 3rd-Party Access)
+    //       Authenticated strictly via scoped Bearer sk-tl-... / x-api-key.
+    //       NEVER grants access to internal /api/* administration endpoints.
+    // =========================================================
+    if (pathname === '/v1' || pathname.startsWith('/v1/')) {
+      const extAuth = externalApi.authenticateRequest(req, clientIp);
+      if (!extAuth.ok) {
+        const err = buildOpenAiError(extAuth.status || 401, extAuth.error, extAuth.type || 'authentication_error', extAuth.code);
+        const hdrs = {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Access-Control-Allow-Origin': '*'
+        };
+        if (extAuth.retryAfterSec) hdrs['Retry-After'] = String(extAuth.retryAfterSec);
+        res.writeHead(err.status, hdrs);
+        return res.end(JSON.stringify(err.body));
+      }
+
+      const extKey = extAuth.key;
+      const allNodes = await getLinkedNodes();
+      const { nodeToSlot } = syncNodeSlots(config, saveConfig);
+      const extCtx = {
+        config,
+        linkedNodes: allNodes,
+        nodeToSlot,
+        aiPoolState: aiPool.getPublicState(),
+        modelLab
+      };
+
+      if (req.method === 'GET' && (pathname === '/v1' || pathname === '/v1/status' || pathname === '/v1/swarm/info')) {
+        const statusData = await externalApi.handleStatusForKey(extKey, extCtx);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        return res.end(JSON.stringify(statusData));
+      }
+
+      if (req.method === 'GET' && pathname === '/v1/models') {
+        const list = externalApi.listModelsForKey(extKey, extCtx);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        return res.end(JSON.stringify(list));
+      }
+
+      if (req.method === 'POST' && pathname === '/v1/chat/completions') {
+        let body = {};
+        try {
+          body = await readJsonBody(req);
+        } catch (parseErr) {
+          const err = buildOpenAiError(400, `Invalid JSON body: ${parseErr.message}`);
+          res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify(err.body));
+        }
+        return await externalApi.handleChatCompletions({
+          key: extKey,
+          body,
+          req,
+          res,
+          clientIp,
+          deps: {
+            ...extCtx,
+            matrix,
+            callMeshExternalApi,
+            peerFetch,
+            findLinkedTarget,
+            peerAuthHeaders,
+            aiPool,
+            swarm
+          }
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/v1/swarm/tasks') {
+        if (!extKey.allowSwarmOrchestrate) {
+          const err = buildOpenAiError(403, 'API key does not have allowSwarmOrchestrate permission.', 'permission_error', 'ORCHESTRATE_FORBIDDEN');
+          res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify(err.body));
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const instruction = String(body.instruction || body.prompt || body.text || '').trim();
+        if (!instruction) {
+          const err = buildOpenAiError(400, 'Field "instruction" (or "prompt") is required.');
+          res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify(err.body));
+        }
+        const job = await swarm.submitChatRequest({
+          text: instruction,
+          mode: body.mode === 'direct' ? 'direct' : 'swarm',
+          swarmId: extKey.swarmId || getActiveSwarmId(config),
+          sender: `API:${extKey.name}`
+        });
+        externalApi.recordUsage(extKey, {
+          model: 'swarm/tasks',
+          promptTokens: Math.max(1, Math.ceil(instruction.length / 4)),
+          status: 200,
+          ok: true,
+          clientIp,
+          userAgent: req.headers['user-agent'] || '',
+          servedBy: config.nodeName
+        });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        return res.end(JSON.stringify({ ok: true, jobId: job.jobId, status: job.status || 'queued', job }));
+      }
+
+      if (req.method === 'GET' && pathname.startsWith('/v1/swarm/tasks/')) {
+        if (!extKey.allowSwarmOrchestrate) {
+          const err = buildOpenAiError(403, 'API key does not have allowSwarmOrchestrate permission.', 'permission_error', 'ORCHESTRATE_FORBIDDEN');
+          res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify(err.body));
+        }
+        const jobId = decodeURIComponent(pathname.slice('/v1/swarm/tasks/'.length));
+        const job = swarm.getJob(jobId);
+        if (!job) {
+          const err = buildOpenAiError(404, `Swarm task "${jobId}" not found.`, 'invalid_request_error', 'TASK_NOT_FOUND');
+          res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify(err.body));
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        return res.end(JSON.stringify({ ok: true, job }));
+      }
+
+      const notFound = buildOpenAiError(404, `Unknown External API endpoint: ${req.method} ${pathname}`, 'invalid_request_error', 'ENDPOINT_NOT_FOUND');
+      res.writeHead(notFound.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      return res.end(JSON.stringify(notFound.body));
     }
 
     // Lightweight nodeId -> slot lookup so secondary machines opening Hub's "/" can immediately redirect to /2, /3...
@@ -3615,6 +3869,11 @@ async function handleRequest(req, res) {
       '/api/ai-pool/cli-models',
       '/api/ai-pool/quota-graph',
       '/api/ai-pool/quota-graph/probe',
+      '/api/ext-api/state',
+      '/api/ext-api/cluster',
+      '/api/ext-api/settings',
+      '/api/ext-api/keys',
+      '/api/ext-api/snippets',
       '/api/watchdog/status',
       '/api/watchdog/settings',
       '/api/watchdog/scan',
@@ -3703,6 +3962,7 @@ async function handleRequest(req, res) {
       pathname.startsWith('/api/mesh/bridge/note/') ||
       pathname.startsWith('/api/ai-pool/providers/') ||
       pathname.startsWith('/api/ai-pool/accounts/') ||
+      pathname.startsWith('/api/ext-api/') ||
       pathname.startsWith('/api/cloud/') ||
       pathname.startsWith('/api/ecosystem/') ||
       pathname.startsWith('/api/chat-bridge/') ||
@@ -4262,6 +4522,375 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, {
           ok: true,
           quotaGraph: aiPool.buildCliQuotaGraph({ nodes: activeNodes, ecosystemState: ecoState })
+        });
+      }
+
+      // =========================================================
+      // 2.1B. EXTERNAL API GATEWAY MANAGEMENT (/api/ext-api/*)
+      // =========================================================
+      if (req.method === 'GET' && pathname === '/api/ext-api/state') {
+        const endpoints = await buildExternalApiEndpoints(req);
+        return sendJson(res, 200, {
+          ok: true,
+          nodeId: config.nodeId,
+          nodeName: config.nodeName,
+          ...externalApi.getPublicState(endpoints)
+        });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/ext-api/cluster') {
+        const endpoints = await buildExternalApiEndpoints(req);
+        const localState = externalApi.getPublicState(endpoints);
+        const remoteStates = {};
+        const peerErrors = {};
+
+        await Promise.all(
+          endpoints.machines
+            .filter((m) => !m.isSelf && m.online)
+            .map(async (m) => {
+              try {
+                const resolved = findLinkedTarget(m.nodeId, null);
+                if (!resolved || resolved.isSelf) return;
+                const r = await peerFetch(resolved, '/api/ext-api/state', {
+                  headers: { 'x-tunlink-portal-proxy': '1' },
+                  signal: AbortSignal.timeout(4500)
+                });
+                const d = await r.json().catch(() => null);
+                if (r.ok && d && Array.isArray(d.keys)) {
+                  remoteStates[m.nodeId] = d;
+                } else {
+                  peerErrors[m.nodeId] = d?.error || `HTTP ${r.status}`;
+                }
+              } catch (err) {
+                peerErrors[m.nodeId] = err.message || 'Unreachable';
+              }
+            })
+        );
+
+        const combinedKeys = [
+          ...localState.keys.map((k) => ({
+            ...k,
+            ownerNodeId: config.nodeId,
+            ownerNodeName: config.nodeName
+          }))
+        ];
+        for (const [peerId, st] of Object.entries(remoteStates)) {
+          const machineMeta = endpoints.machines.find((m) => m.nodeId === peerId);
+          for (const k of st.keys || []) {
+            combinedKeys.push({
+              ...k,
+              ownerNodeId: peerId,
+              ownerNodeName: machineMeta?.nodeName || st.nodeName || peerId
+            });
+          }
+        }
+
+        const machineStates = {};
+        machineStates[config.nodeId] = {
+          nodeId: config.nodeId,
+          nodeName: config.nodeName,
+          settings: localState.settings,
+          keysCount: localState.keys.length,
+          nativeSupported: true
+        };
+        for (const m of endpoints.machines) {
+          if (m.isSelf) continue;
+          const rs = remoteStates[m.nodeId];
+          machineStates[m.nodeId] = {
+            nodeId: m.nodeId,
+            nodeName: m.nodeName,
+            settings: rs?.settings || null,
+            keysCount: rs?.keys?.length || 0,
+            nativeSupported: Boolean(rs),
+            error: peerErrors[m.nodeId] || ''
+          };
+        }
+
+        return sendJson(res, 200, {
+          ok: true,
+          hubNodeId: config.nodeId,
+          hubNodeName: config.nodeName,
+          settings: localState.settings,
+          endpoints,
+          machineStates,
+          keys: combinedKeys,
+          recentLogs: localState.recentLogs
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ext-api/settings') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const targetNodeId = String(body.targetNodeId || '').trim();
+        if (targetNodeId && targetNodeId !== config.nodeId) {
+          const resolved = findLinkedTarget(targetNodeId, null);
+          if (!resolved || resolved.isSelf || !resolved.node?.online) {
+            return sendJson(res, 503, { ok: false, error: 'Máy đích hiện đang offline.' });
+          }
+          const r = await peerFetch(resolved, '/api/ext-api/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-tunlink-portal-proxy': '1' },
+            body: JSON.stringify({ ...body, targetNodeId: '' })
+          });
+          const data = await r.json().catch(() => ({}));
+          return sendJson(res, r.status, data);
+        }
+        const settings = externalApi.updateSettings(body);
+        return sendJson(res, 200, { ok: true, settings });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ext-api/keys') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const scopeType = body.scopeType === 'swarm' ? 'swarm' : 'machine';
+        const targetNodeId = scopeType === 'machine' ? String(body.targetNodeId || config.nodeId).trim() : config.nodeId;
+        const endpoints = await buildExternalApiEndpoints(req);
+        const targetMachine = endpoints.machines.find((m) => m.nodeId === targetNodeId);
+
+        if (scopeType === 'machine' && targetNodeId !== config.nodeId) {
+          const resolved = findLinkedTarget(targetNodeId, null);
+          if (resolved && !resolved.isSelf && resolved.node?.online) {
+            try {
+              const r = await peerFetch(resolved, '/api/ext-api/keys', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'x-tunlink-portal-proxy': '1' },
+                body: JSON.stringify({
+                  ...body,
+                  scopeType: 'machine',
+                  targetNodeId,
+                  targetNodeName: targetMachine?.nodeName || resolved.node?.nodeName || targetNodeId
+                }),
+                signal: AbortSignal.timeout(8000)
+              });
+              const d = await r.json().catch(() => null);
+              if (r.ok && d?.ok && d?.secret) {
+                const useBase = targetMachine?.preferredV1Url || endpoints.swarmV1Url;
+                const defaultModel = targetMachine?.models?.[0] || 'auto';
+                return sendJson(res, 200, {
+                  ...d,
+                  ownerNodeId: targetNodeId,
+                  ownerNodeName: targetMachine?.nodeName || targetNodeId,
+                  snippets: buildIntegrationSnippets({
+                    baseUrl: useBase,
+                    apiKey: d.secret,
+                    model: defaultModel,
+                    scopeType: 'machine',
+                    nodeName: targetMachine?.nodeName || targetNodeId
+                  })
+                });
+              }
+              if (body.fallbackToHubProxy === false) {
+                return sendJson(res, r.status || 502, { ok: false, error: d?.error || 'Không tạo được API Key trực tiếp trên máy đích.' });
+              }
+            } catch {}
+          }
+          // Fallback: host machine-pinned key on Hub proxy (routes via Hub to targetNodeId)
+          const created = externalApi.createKey({
+            ...body,
+            scopeType: 'machine',
+            targetNodeId,
+            targetNodeName: targetMachine?.nodeName || targetNodeId,
+            hostedOn: 'hub-proxy'
+          });
+          const useBase = targetMachine?.hubSlotV1Url || endpoints.swarmV1Url;
+          return sendJson(res, 200, {
+            ok: true,
+            hostedOn: 'hub-proxy',
+            ownerNodeId: config.nodeId,
+            ownerNodeName: config.nodeName,
+            ...created,
+            snippets: buildIntegrationSnippets({
+              baseUrl: endpoints.swarmV1Url,
+              apiKey: created.secret,
+              model: targetMachine?.models?.[0] || 'auto',
+              scopeType: 'machine',
+              nodeName: `${targetMachine?.nodeName || targetNodeId} (via Hub)`
+            }),
+            hubSlotV1Url: useBase
+          });
+        }
+
+        const created = externalApi.createKey({
+          ...body,
+          scopeType,
+          targetNodeId: scopeType === 'machine' ? config.nodeId : '',
+          targetNodeName: scopeType === 'machine' ? config.nodeName : '',
+          swarmId: body.swarmId || getActiveSwarmId(config),
+          hostedOn: 'local'
+        });
+        const useBase = scopeType === 'swarm'
+          ? endpoints.swarmV1Url
+          : (targetMachine?.preferredV1Url || endpoints.swarmV1Url);
+        const defaultModel = scopeType === 'swarm'
+          ? 'swarm/auto'
+          : (targetMachine?.models?.[0] || 'auto');
+
+        return sendJson(res, 200, {
+          ok: true,
+          hostedOn: 'local',
+          ownerNodeId: config.nodeId,
+          ownerNodeName: config.nodeName,
+          ...created,
+          snippets: buildIntegrationSnippets({
+            baseUrl: useBase,
+            apiKey: created.secret,
+            model: defaultModel,
+            scopeType,
+            nodeName: scopeType === 'swarm' ? 'Swarm' : config.nodeName
+          })
+        });
+      }
+
+      if (req.method === 'POST' && pathname.startsWith('/api/ext-api/keys/') && pathname.endsWith('/toggle')) {
+        const id = decodeURIComponent(pathname.slice('/api/ext-api/keys/'.length, -'/toggle'.length));
+        const body = await readJsonBody(req).catch(() => ({}));
+        const ownerNodeId = String(body.ownerNodeId || '').trim();
+        if (ownerNodeId && ownerNodeId !== config.nodeId) {
+          const resolved = findLinkedTarget(ownerNodeId, null);
+          if (!resolved || resolved.isSelf || !resolved.node?.online) {
+            return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+          }
+          const r = await peerFetch(resolved, `/api/ext-api/keys/${encodeURIComponent(id)}/toggle`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-tunlink-portal-proxy': '1' },
+            body: JSON.stringify({ enabled: body.enabled })
+          });
+          return sendJson(res, r.status, await r.json().catch(() => ({})));
+        }
+        try {
+          const key = externalApi.toggleKey(id, body.enabled);
+          return sendJson(res, 200, { ok: true, key });
+        } catch (err) {
+          return sendJson(res, 404, { ok: false, error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname.startsWith('/api/ext-api/keys/') && pathname.endsWith('/rotate')) {
+        const id = decodeURIComponent(pathname.slice('/api/ext-api/keys/'.length, -'/rotate'.length));
+        const body = await readJsonBody(req).catch(() => ({}));
+        const ownerNodeId = String(body.ownerNodeId || '').trim();
+        const endpoints = await buildExternalApiEndpoints(req);
+        if (ownerNodeId && ownerNodeId !== config.nodeId) {
+          const resolved = findLinkedTarget(ownerNodeId, null);
+          if (!resolved || resolved.isSelf || !resolved.node?.online) {
+            return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+          }
+          const r = await peerFetch(resolved, `/api/ext-api/keys/${encodeURIComponent(id)}/rotate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-tunlink-portal-proxy': '1' },
+            body: JSON.stringify({})
+          });
+          const d = await r.json().catch(() => ({}));
+          if (r.ok && d.secret) {
+            const m = endpoints.machines.find((x) => x.nodeId === ownerNodeId);
+            d.snippets = buildIntegrationSnippets({
+              baseUrl: m?.preferredV1Url || endpoints.swarmV1Url,
+              apiKey: d.secret,
+              model: m?.models?.[0] || 'auto',
+              scopeType: 'machine',
+              nodeName: m?.nodeName || ownerNodeId
+            });
+          }
+          return sendJson(res, r.status, d);
+        }
+        try {
+          const out = externalApi.rotateKey(id);
+          const m = out.key.scopeType === 'machine'
+            ? endpoints.machines.find((x) => x.nodeId === out.key.targetNodeId)
+            : null;
+          const useBase = out.key.scopeType === 'swarm' || out.key.hostedOn === 'hub-proxy'
+            ? endpoints.swarmV1Url
+            : (m?.preferredV1Url || endpoints.swarmV1Url);
+          return sendJson(res, 200, {
+            ok: true,
+            ...out,
+            snippets: buildIntegrationSnippets({
+              baseUrl: useBase,
+              apiKey: out.secret,
+              model: out.key.scopeType === 'swarm' ? 'swarm/auto' : (m?.models?.[0] || 'auto'),
+              scopeType: out.key.scopeType,
+              nodeName: m?.nodeName || out.key.targetNodeName || config.nodeName
+            })
+          });
+        } catch (err) {
+          return sendJson(res, 404, { ok: false, error: err.message });
+        }
+      }
+
+      if (req.method === 'DELETE' && pathname.startsWith('/api/ext-api/keys/')) {
+        const id = decodeURIComponent(pathname.slice('/api/ext-api/keys/'.length));
+        const ownerNodeId = String(url.searchParams.get('ownerNodeId') || '').trim();
+        if (ownerNodeId && ownerNodeId !== config.nodeId) {
+          const resolved = findLinkedTarget(ownerNodeId, null);
+          if (!resolved || resolved.isSelf || !resolved.node?.online) {
+            return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+          }
+          const r = await peerFetch(resolved, `/api/ext-api/keys/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+            headers: { 'x-tunlink-portal-proxy': '1' }
+          });
+          return sendJson(res, r.status, await r.json().catch(() => ({})));
+        }
+        try {
+          return sendJson(res, 200, externalApi.deleteKey(id));
+        } catch (err) {
+          return sendJson(res, 404, { ok: false, error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname.startsWith('/api/ext-api/keys/') && pathname.endsWith('/test')) {
+        const id = decodeURIComponent(pathname.slice('/api/ext-api/keys/'.length, -'/test'.length));
+        const body = await readJsonBody(req).catch(() => ({}));
+        const ownerNodeId = String(body.ownerNodeId || '').trim();
+        if (ownerNodeId && ownerNodeId !== config.nodeId) {
+          const resolved = findLinkedTarget(ownerNodeId, null);
+          if (!resolved || resolved.isSelf || !resolved.node?.online) {
+            return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+          }
+          const r = await peerFetch(resolved, `/api/ext-api/keys/${encodeURIComponent(id)}/test`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-tunlink-portal-proxy': '1' },
+            body: JSON.stringify({})
+          });
+          return sendJson(res, r.status, await r.json().catch(() => ({})));
+        }
+        const key = externalApi.getKeyById(id);
+        if (!key) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy API Key.' });
+        const t0 = Date.now();
+        const allNodes = await getLinkedNodes();
+        const { nodeToSlot } = syncNodeSlots(config, saveConfig);
+        const list = externalApi.listModelsForKey(key, {
+          config,
+          linkedNodes: allNodes,
+          nodeToSlot,
+          aiPoolState: aiPool.getPublicState()
+        });
+        const eligible = externalApi.getEligibleNodesForKey(key, { config, linkedNodes: allNodes });
+        return sendJson(res, 200, {
+          ok: true,
+          latencyMs: Date.now() - t0,
+          eligibleNodesCount: eligible.length,
+          modelsCount: list.data.length,
+          sampleModels: list.data.slice(0, 8).map((m) => m.id)
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ext-api/snippets') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const endpoints = await buildExternalApiEndpoints(req);
+        const scopeType = body.scopeType === 'machine' ? 'machine' : 'swarm';
+        const m = scopeType === 'machine'
+          ? endpoints.machines.find((x) => x.nodeId === body.targetNodeId)
+          : null;
+        const baseUrl = body.baseUrl || (scopeType === 'swarm' ? endpoints.swarmV1Url : (m?.preferredV1Url || endpoints.swarmV1Url));
+        const model = body.model || (scopeType === 'swarm' ? 'swarm/auto' : (m?.models?.[0] || 'auto'));
+        return sendJson(res, 200, {
+          ok: true,
+          snippets: buildIntegrationSnippets({
+            baseUrl,
+            apiKey: body.apiKey || '<YOUR_API_KEY>',
+            model,
+            scopeType,
+            nodeName: m?.nodeName || config.nodeName
+          })
         });
       }
 
@@ -8322,19 +8951,38 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, result);
       }
 
-      // Shared Local AI Proxy
+      // Shared Local AI Proxy (supports SSE / NDJSON streaming pass-through!)
       if (pathname.startsWith('/api/ai/')) {
         const subPath = pathname.slice('/api/ai'.length);
         const targetUrl = `${config.ollamaUrl}${subPath}`;
-        const rawBody = req.method === 'POST' ? JSON.stringify(await readJsonBody(req)) : undefined;
+        let parsedBody = null;
+        let rawBody;
+        if (req.method === 'POST') {
+          parsedBody = await readJsonBody(req);
+          rawBody = JSON.stringify(parsedBody);
+        }
         const upstream = await fetch(targetUrl, {
           method: req.method,
           headers: { 'Content-Type': 'application/json' },
           body: rawBody
         });
+        const ct = String(upstream.headers.get('content-type') || 'application/json');
+        const wantsStream = Boolean(parsedBody?.stream) || ct.includes('text/event-stream') || ct.includes('application/x-ndjson');
+        if (wantsStream && upstream.ok && upstream.body) {
+          res.writeHead(upstream.status, {
+            'Content-Type': ct,
+            'Cache-Control': 'no-cache, no-transform',
+            'Access-Control-Allow-Origin': '*'
+          });
+          const nodeStream = Readable.fromWeb(upstream.body);
+          req.on('close', () => {
+            try { nodeStream.destroy(); } catch {}
+          });
+          return nodeStream.pipe(res);
+        }
         const text = await upstream.text();
         res.writeHead(upstream.status, {
-          'Content-Type': upstream.headers.get('content-type') || 'application/json',
+          'Content-Type': ct,
           'Access-Control-Allow-Origin': '*'
         });
         return res.end(text);
@@ -8372,12 +9020,14 @@ async function handleRequest(req, res) {
             .replace(/href="\/style\.css(?:\?[^"]*)?"/g, `href="/style.css?v=${verOf('style.css')}"`)
             .replace(/href="\/alliance\.css(?:\?[^"]*)?"/g, `href="/alliance.css?v=${verOf('alliance.css')}"`)
             .replace(/href="\/model-lab\.css(?:\?[^"]*)?"/g, `href="/model-lab.css?v=${verOf('model-lab.css')}"`)
+            .replace(/href="\/ext-api\.css(?:\?[^"]*)?"/g, `href="/ext-api.css?v=${verOf('ext-api.css')}"`)
             .replace(/href="\/theme\.css(?:\?[^"]*)?"/g, `href="/theme.css?v=${verOf('theme.css')}"`)
             .replace(/src="\/i18n\.js(?:\?[^"]*)?"/g, `src="/i18n.js?v=${verOf('i18n.js')}"`)
             .replace(/src="\/theme\.js(?:\?[^"]*)?"/g, `src="/theme.js?v=${verOf('theme.js')}"`)
             .replace(/src="\/qr\.js(?:\?[^"]*)?"/g, `src="/qr.js?v=${verOf('qr.js')}"`)
             .replace(/src="\/alliance\.js(?:\?[^"]*)?"/g, `src="/alliance.js?v=${verOf('alliance.js')}"`)
             .replace(/src="\/app\.js(?:\?[^"]*)?"/g, `src="/app.js?v=${verOf('app.js')}"`)
+            .replace(/src="\/ext-api\.js(?:\?[^"]*)?"/g, `src="/ext-api.js?v=${verOf('ext-api.js')}"`)
             .replace(/src="\/model-lab\.js(?:\?[^"]*)?"/g, `src="/model-lab.js?v=${verOf('model-lab.js')}"`)
             .replace(/href="\/chat\.css(?:\?[^"]*)?"/g, `href="/chat.css?v=${verOf('chat.css')}"`)
             .replace(/src="\/chat\.js(?:\?[^"]*)?"/g, `src="/chat.js?v=${verOf('chat.js')}"`);
@@ -8454,6 +9104,8 @@ async function handleRequest(req, res) {
         ['/chat.html', 'chat.html'],
         ['/chat.js', 'chat.js'],
         ['/chat.css', 'chat.css'],
+        ['/ext-api.css', 'ext-api.css'],
+        ['/ext-api.js', 'ext-api.js'],
         ['/theme.css', 'theme.css'],
         ['/theme.js', 'theme.js'],
         ['/manifest.json', 'manifest.json']
