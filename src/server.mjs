@@ -179,7 +179,7 @@ import {
   buildIntegrationSnippets
 } from './external-api.mjs';
 
-let APP_VERSION = '5.15.4';
+let APP_VERSION = '5.16.1';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MOBILE_APK_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(ROOT_DIR, 'mobile', 'dist', 'version.json');
@@ -770,6 +770,42 @@ const externalApi = new ExternalApiManager({
   dataDir: DATA_DIR,
   getConfig: () => config
 });
+
+const remoteScreenPulseMap = new Map();
+
+function buildMatrixExtras(nodes = []) {
+  const { nodeToSlot } = syncNodeSlots(config, null);
+  const activeSwarmId = getActiveSwarmId(config);
+  const swarms = listSwarmViews(config, nodes);
+  const activeSwarm = swarms.find((s) => s.swarmId === activeSwarmId) || swarms[0] || null;
+  const extState = externalApi.getPublicState();
+  const extKeys = extState.keys || [];
+  let allianceJoined = false;
+  try {
+    allianceJoined = Boolean(swarmAlliance.state?.joined);
+  } catch {}
+  return {
+    nodeToSlot,
+    activeSwarmId,
+    activeSwarmName: activeSwarm?.name || `Swarm của ${config.nodeName}`,
+    swarms: swarms.map((s) => ({
+      swarmId: s.swarmId,
+      name: s.name,
+      role: s.role,
+      active: s.swarmId === activeSwarmId,
+      onlineCount: s.onlineCount,
+      memberCount: s.memberCount
+    })),
+    allianceJoined,
+    worldGateway: {
+      enabled: extState.settings?.enabled !== false,
+      keysCount: extKeys.length,
+      activeKeysCount: extKeys.filter((k) => k.enabled !== false).length,
+      todayRequests: extKeys.reduce((acc, k) => acc + (k.stats?.todayRequests || 0), 0),
+      publicUrl: tunnel.getActivePublicUrl() || ''
+    }
+  };
+}
 
 function resolvePreferredGatewayOrigins(req = null) {
   const port = config.httpPort || 48788;
@@ -3383,7 +3419,7 @@ async function handleRequest(req, res) {
           jobs: swarm.getJobs(25),
           busMessages: swarm.getBusMessages(30),
           latestUpdates: swarm.getLatestUpdates(12),
-          liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState()),
+          liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes)),
           chatBridge: chatBridge.getPublicState(),
           dailyTasks: dailyTasks.getPublicState(),
           modelCatalog: modelCatalog.getPublicState(),
@@ -4134,7 +4170,7 @@ async function handleRequest(req, res) {
           selfEvolve: selfEvolve.getPublicState(),
           autoModelSwitch: config.autoModelSwitch !== false,
           watchdog: watchdog.getState(),
-          liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState()),
+          liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes)),
           worklog: worklog.list({ limit: 80 }),
           storage: getStorageStats(),
           sidebarModules: config.sidebarModules || null,
@@ -5316,12 +5352,12 @@ async function handleRequest(req, res) {
       }
       if (req.method === 'GET' && pathname === '/api/matrix') {
         const nodes = await getLinkedNodes();
-        return sendJson(res, 200, matrix.getSnapshot(nodes, aiPool.getPublicState()));
+        return sendJson(res, 200, matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes)));
       }
       if (req.method === 'POST' && pathname === '/api/matrix/clear') {
         matrix.clearHistory();
         const nodes = await getLinkedNodes();
-        return sendJson(res, 200, { ok: true, liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState()) });
+        return sendJson(res, 200, { ok: true, liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes)) });
       }
 
       // === CENTRALIZED AI WORK LOG ===
@@ -6198,17 +6234,36 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
-        if (resolved.isSelf) {
-          const result = await handleLocalControlAction(body);
-          return sendJson(res, 200, result);
-        }
-        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await peerFetch(resolved, '/api/control/exec', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
+        const ctrlFlowId = matrix.beginFlow({
+          fromNodeId: config.nodeId,
+          fromNodeName: config.nodeName,
+          toNodeId: resolved.node?.nodeId || config.nodeId,
+          toNodeName: resolved.node?.nodeName || config.nodeName,
+          actionType: 'remote-control',
+          actionLabel: `🎮 Điều khiển: ${body.action || 'action'}`,
+          detail: body.url || body.text || body.pid || ''
         });
-        return sendJson(res, remoteRes.status, await remoteRes.json());
+        try {
+          if (resolved.isSelf) {
+            const result = await handleLocalControlAction(body);
+            matrix.endFlow(ctrlFlowId, { status: 'done' });
+            return sendJson(res, 200, result);
+          }
+          if (!resolved.node.online) {
+            matrix.endFlow(ctrlFlowId, { status: 'error', detail: 'Offline' });
+            return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+          }
+          const remoteRes = await peerFetch(resolved, '/api/control/exec', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+          matrix.endFlow(ctrlFlowId, { status: remoteRes.ok ? 'done' : 'error' });
+          return sendJson(res, remoteRes.status, await remoteRes.json());
+        } catch (err) {
+          matrix.endFlow(ctrlFlowId, { status: 'error', detail: err.message });
+          throw err;
+        }
       }
 
       // OS-Aware Essential Software Catalog & Status for Any Machine in the Mesh
@@ -6512,6 +6567,19 @@ async function handleRequest(req, res) {
         }
 
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const lastPulse = remoteScreenPulseMap.get(nodeId) || 0;
+        if (Date.now() - lastPulse > 4000) {
+          remoteScreenPulseMap.set(nodeId, Date.now());
+          matrix.recordInstant({
+            fromNodeId: config.nodeId,
+            fromNodeName: config.nodeName,
+            toNodeId: resolved.node.nodeId || nodeId,
+            toNodeName: resolved.node.nodeName || nodeId,
+            actionType: 'remote-control',
+            actionLabel: '🖥️ Remote màn hình 60fps',
+            detail: `${maxWidth}px q=${quality}`
+          });
+        }
         const remoteRes = await peerFetch(
           resolved,
           `/api/remote/screen?quality=${encodeURIComponent(quality)}&maxWidth=${encodeURIComponent(maxWidth)}`
@@ -7243,16 +7311,36 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
-        if (resolved.isSelf) {
-          return sendJson(res, 200, await runTerminalCommand(body));
-        }
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/terminal/exec`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
-          body: JSON.stringify({ sessionId: body.sessionId, command: body.command, cwd: body.cwd })
+        const termFlowId = matrix.beginFlow({
+          fromNodeId: config.nodeId,
+          fromNodeName: config.nodeName,
+          toNodeId: resolved.node?.nodeId || config.nodeId,
+          toNodeName: resolved.node?.nodeName || config.nodeName,
+          actionType: 'remote-control',
+          actionLabel: '💻 Terminal từ xa',
+          detail: String(body.command || '').slice(0, 80)
         });
-        return sendJson(res, remoteRes.status, await remoteRes.json());
+        try {
+          if (resolved.isSelf) {
+            const out = await runTerminalCommand(body);
+            matrix.endFlow(termFlowId, { status: 'done' });
+            return sendJson(res, 200, out);
+          }
+          if (!resolved.node.online || !resolved.baseUrl) {
+            matrix.endFlow(termFlowId, { status: 'error', detail: 'Offline' });
+            return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+          }
+          const remoteRes = await fetch(`${resolved.baseUrl}/api/terminal/exec`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+            body: JSON.stringify({ sessionId: body.sessionId, command: body.command, cwd: body.cwd })
+          });
+          matrix.endFlow(termFlowId, { status: remoteRes.ok ? 'done' : 'error' });
+          return sendJson(res, remoteRes.status, await remoteRes.json());
+        } catch (err) {
+          matrix.endFlow(termFlowId, { status: 'error', detail: err.message });
+          throw err;
+        }
       }
 
       // === SHARED NOTES & AUTO CLIPBOARD SYNC ===
@@ -7949,6 +8037,15 @@ async function handleRequest(req, res) {
 
         const { node, peer, baseUrl } = resolved;
         if (!node.online) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
+        matrix.recordInstant({
+          fromNodeId: config.nodeId,
+          fromNodeName: config.nodeName,
+          toNodeId: node.nodeId,
+          toNodeName: node.nodeName,
+          actionType: 'send-file',
+          actionLabel: '📤 Gửi File sang máy',
+          detail: fileName
+        });
 
         const isWs = !baseUrl || baseUrl.startsWith('agent-ws://') || node.routeType === 'agent-ws' || agentTunnel.hasSession(node.nodeId);
         let remoteRes;
@@ -8024,6 +8121,15 @@ async function handleRequest(req, res) {
         }
         const { node, peer, baseUrl } = resolved;
         if (!node.online) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
+        matrix.recordInstant({
+          fromNodeId: config.nodeId,
+          fromNodeName: config.nodeName,
+          toNodeId: node.nodeId,
+          toNodeName: node.nodeName,
+          actionType: 'send-file',
+          actionLabel: '📤 Gửi File sang máy',
+          detail: fileName
+        });
 
         const fileName = path.basename(localPath);
         const useWs = !baseUrl || baseUrl.startsWith('agent-ws://') || node.routeType === 'agent-ws';
@@ -9021,11 +9127,13 @@ async function handleRequest(req, res) {
             .replace(/href="\/alliance\.css(?:\?[^"]*)?"/g, `href="/alliance.css?v=${verOf('alliance.css')}"`)
             .replace(/href="\/model-lab\.css(?:\?[^"]*)?"/g, `href="/model-lab.css?v=${verOf('model-lab.css')}"`)
             .replace(/href="\/ext-api\.css(?:\?[^"]*)?"/g, `href="/ext-api.css?v=${verOf('ext-api.css')}"`)
+            .replace(/href="\/topology-flow\.css(?:\?[^"]*)?"/g, `href="/topology-flow.css?v=${verOf('topology-flow.css')}"`)
             .replace(/href="\/theme\.css(?:\?[^"]*)?"/g, `href="/theme.css?v=${verOf('theme.css')}"`)
             .replace(/src="\/i18n\.js(?:\?[^"]*)?"/g, `src="/i18n.js?v=${verOf('i18n.js')}"`)
             .replace(/src="\/theme\.js(?:\?[^"]*)?"/g, `src="/theme.js?v=${verOf('theme.js')}"`)
             .replace(/src="\/qr\.js(?:\?[^"]*)?"/g, `src="/qr.js?v=${verOf('qr.js')}"`)
             .replace(/src="\/alliance\.js(?:\?[^"]*)?"/g, `src="/alliance.js?v=${verOf('alliance.js')}"`)
+            .replace(/src="\/topology-flow\.js(?:\?[^"]*)?"/g, `src="/topology-flow.js?v=${verOf('topology-flow.js')}"`)
             .replace(/src="\/app\.js(?:\?[^"]*)?"/g, `src="/app.js?v=${verOf('app.js')}"`)
             .replace(/src="\/ext-api\.js(?:\?[^"]*)?"/g, `src="/ext-api.js?v=${verOf('ext-api.js')}"`)
             .replace(/src="\/model-lab\.js(?:\?[^"]*)?"/g, `src="/model-lab.js?v=${verOf('model-lab.js')}"`)
@@ -9106,6 +9214,8 @@ async function handleRequest(req, res) {
         ['/chat.css', 'chat.css'],
         ['/ext-api.css', 'ext-api.css'],
         ['/ext-api.js', 'ext-api.js'],
+        ['/topology-flow.css', 'topology-flow.css'],
+        ['/topology-flow.js', 'topology-flow.js'],
         ['/theme.css', 'theme.css'],
         ['/theme.js', 'theme.js'],
         ['/manifest.json', 'manifest.json']
