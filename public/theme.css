@@ -1362,6 +1362,32 @@ html[data-theme="light"] .msw-card {
 html[data-theme="light"] .msw-name {
   color: var(--text-strong);
 }
+html[data-theme="light"] .mset-group {
+  background: var(--panel);
+  border-color: var(--border);
+  color: var(--text);
+}
+html[data-theme="light"] .mset-group-title {
+  color: var(--text-strong);
+}
+html[data-theme="light"] .mset-toggle-row {
+  background: var(--surface-subtle);
+  border-color: var(--border);
+}
+html[data-theme="light"] .mset-state-lbl {
+  color: var(--text);
+}
+html[data-theme="light"] .mset-state-lbl.is-safe {
+  color: var(--accent-ink);
+}
+html[data-theme="light"] .mset-state-lbl.is-warn {
+  color: var(--warn-ink);
+}
+html[data-theme="light"] .mset-opt-btn.is-active {
+  background: linear-gradient(135deg, var(--accent-soft), var(--primary-soft));
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
 html[data-theme="light"] .keypad-display-wrap input {
   background: var(--panel-2);
   color: var(--text-strong);
