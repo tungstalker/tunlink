@@ -543,6 +543,10 @@ function renderAll() {
   // Multi-Swarm switcher, "Swarm của tôi" panel, filter toggles & job selectors
   renderMultiSwarmUI();
 
+  if (window.TunLinkTopology && typeof window.TunLinkTopology.update === 'function') {
+    window.TunLinkTopology.update(meshData, meshData.liveMatrix || null);
+  }
+
   // Stats
   document.getElementById('stat-nodes').textContent = `${onlineNodes.length}/${visibleNodes.length}`;
   const activeWfCount = Number(meshData.workflowsSummary?.activeCount ?? (meshData.swarm?.jobs || []).filter((j) => j && ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(j.status)).length);
@@ -2254,6 +2258,12 @@ function switchWorkspaceTab(tabId) {
   }
   if (tabId === 'tab-workflow' && typeof loadWorkflowOverview === 'function') {
     loadWorkflowOverview(true);
+  }
+  if (tabId === 'tab-control' && window.TunLinkTopology) {
+    requestAnimationFrame(() => {
+      window.TunLinkTopology.ensureAnimationLoop?.();
+      window.TunLinkTopology.fitView?.();
+    });
   }
   if (tabId === 'tab-aipool' && window.TunLinkExtApi && typeof window.TunLinkExtApi.loadCluster === 'function') {
     window.TunLinkExtApi.loadCluster();
@@ -4241,8 +4251,8 @@ async function bootWebPortal() {
   const initial = parseInitialSlotFromUrl();
   activeSlotNum = initial.slot;
   if (window.innerWidth <= 820) {
-    document.body.classList.toggle('mob-view-workspace', Boolean(activeSlotNum));
-    document.body.classList.toggle('mob-view-fleet', !activeSlotNum);
+    document.body.classList.add('mob-view-workspace');
+    document.body.classList.remove('mob-view-fleet');
   }
 
   try {
@@ -4818,11 +4828,11 @@ document.querySelectorAll('.mob-nav-btn').forEach((btn) => {
 document.getElementById('brand-home-link')?.addEventListener('click', (e) => {
   e.preventDefault();
   selectMachineSlot(null);
-  if (window.innerWidth <= 820) {
-    document.body.classList.remove('mob-view-workspace');
-    document.body.classList.add('mob-view-fleet');
-    document.querySelectorAll('.mob-nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.mobView === 'fleet'));
+  if (typeof window.closeHomeMachineControl === 'function') {
+    window.closeHomeMachineControl();
   }
+  switchWorkspaceTab('tab-control');
+  document.querySelectorAll('.mob-nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.mobView === 'tab-control'));
 });
 
 window.addEventListener('popstate', () => {
@@ -6524,8 +6534,11 @@ function renderAiMatrix(mat) {
     }
   }
 
-  // Also render compact Live System Activity Matrix in Right Sidebar Module
+  // Also render compact Live System Activity Matrix in Right Sidebar Module + 9Router Topology Graph
   renderSideAiMatrix(mat);
+  if (window.TunLinkTopology && typeof window.TunLinkTopology.update === 'function') {
+    window.TunLinkTopology.update(meshData, mat);
+  }
 
   // Adaptive fast polling (1.5s) while any AI flow is actively running!
   if (mat.activeCount > 0 && !matrixFastTimer) {
@@ -9756,10 +9769,12 @@ function updateHomeDetailHeader(nodeId) {
 window.openHomeMachineControl = function (nodeId) {
   if (!nodeId) return;
   activeHomeDetailNodeId = nodeId;
+  const topoEl = document.getElementById('home-topology-card');
   const overviewEl = document.getElementById('home-machines-overview');
   const detailEl = document.getElementById('home-machine-detail');
   const sel = document.getElementById('ctrl-target-node');
   if (sel) sel.value = nodeId;
+  if (topoEl) topoEl.classList.add('hidden');
   if (overviewEl) overviewEl.classList.add('hidden');
   if (detailEl) detailEl.classList.remove('hidden');
   updateHomeDetailHeader(nodeId);
@@ -9774,10 +9789,17 @@ window.closeHomeMachineControl = function () {
   isRenamingMachine = false;
   renamingNodeId = '';
   document.getElementById('home-rename-form')?.classList.add('hidden');
+  const topoEl = document.getElementById('home-topology-card');
   const overviewEl = document.getElementById('home-machines-overview');
   const detailEl = document.getElementById('home-machine-detail');
   if (detailEl) detailEl.classList.add('hidden');
+  if (topoEl) topoEl.classList.remove('hidden');
   if (overviewEl) overviewEl.classList.remove('hidden');
+  if (window.TunLinkTopology) {
+    requestAnimationFrame(() => {
+      window.TunLinkTopology.ensureAnimationLoop?.();
+    });
+  }
 };
 
 document.getElementById('home-machines-grid')?.addEventListener('click', (e) => {

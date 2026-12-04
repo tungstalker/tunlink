@@ -1,0 +1,536 @@
+/* =====================================================================
+   TunLink 9Router-Style Live Electric Topology Graph (.topo-*)
+   Supports Drag & Drop Nodes, Pan, Wheel/Pinch Zoom, Electric Lightning,
+   and Dual Night ("Obsidian") & Day ("Porcelain") Themes.
+   ===================================================================== */
+
+.topo-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px !important;
+  border-color: var(--primary-border);
+  overflow: hidden;
+}
+
+.topo-card.is-expanded {
+  position: fixed;
+  inset: 14px;
+  z-index: 2400;
+  margin: 0 !important;
+  max-height: none;
+  box-shadow: var(--shadow-lg, 0 24px 60px rgba(0, 0, 0, 0.72));
+}
+
+.topo-card.is-expanded .topo-stage {
+  height: calc(100dvh - 155px);
+  min-height: 460px;
+}
+
+.topo-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.topo-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.topo-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.topo-title-row h2 {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 700;
+}
+
+.topo-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.topo-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.topo-zoom-btn {
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  line-height: 1.2;
+}
+
+.topo-zoom-btn:hover {
+  background: var(--primary-soft);
+  color: var(--primary-ink);
+}
+
+.topo-zoom-pct {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.74rem;
+  color: var(--muted);
+  padding: 0 5px;
+  min-width: 42px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.topo-btn-spark.is-sparking {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.28), rgba(59, 130, 246, 0.26));
+  border-color: rgba(251, 191, 36, 0.7);
+  color: var(--warn-ink, #fcd34d);
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.35);
+}
+
+/* Interactive Dot-Grid Canvas Stage */
+.topo-stage {
+  position: relative;
+  width: 100%;
+  height: 410px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background-color: #0b0f19;
+  background-image:
+    radial-gradient(circle at 50% 48%, rgba(59, 130, 246, 0.09) 0%, transparent 62%),
+    radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px);
+  background-size: 100% 100%, 22px 22px;
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+  cursor: grab;
+}
+
+.topo-stage.is-panning {
+  cursor: grabbing;
+}
+
+html[data-theme="light"] .topo-stage {
+  background-color: #f6f8fc;
+  background-image:
+    radial-gradient(circle at 50% 48%, rgba(37, 99, 235, 0.06) 0%, transparent 62%),
+    radial-gradient(rgba(15, 23, 42, 0.12) 1px, transparent 1px);
+}
+
+/* Transformed Pan/Zoom World */
+.topo-viewport {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1400px;
+  height: 760px;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.topo-svg {
+  position: absolute;
+  inset: 0;
+  width: 1400px;
+  height: 760px;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.topo-nodes-layer {
+  position: absolute;
+  inset: 0;
+  width: 1400px;
+  height: 760px;
+  pointer-events: none;
+}
+
+/* SVG Cable & Lightning Styles */
+.topo-edge-idle {
+  fill: none;
+  stroke: rgba(148, 163, 184, 0.26);
+  stroke-width: 1.6;
+  stroke-dasharray: 5 5;
+}
+
+html[data-theme="light"] .topo-edge-idle {
+  stroke: rgba(15, 23, 42, 0.2);
+}
+
+.topo-edge-glow {
+  fill: none;
+  stroke-width: 7;
+  stroke-linecap: round;
+  opacity: 0.28;
+}
+
+.topo-edge-core {
+  fill: none;
+  stroke-width: 2.3;
+  stroke-linecap: round;
+  stroke-dasharray: 10 7;
+  animation: topoDashFlow 1.05s linear infinite;
+}
+
+@keyframes topoDashFlow {
+  from { stroke-dashoffset: 34; }
+  to { stroke-dashoffset: 0; }
+}
+
+.topo-edge-bolt {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.96;
+  filter: drop-shadow(0 0 5px currentColor);
+}
+
+.topo-edge-orb {
+  filter: drop-shadow(0 0 6px currentColor);
+}
+
+.topo-edge-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.69rem;
+  font-weight: 700;
+  white-space: nowrap;
+  background: rgba(15, 23, 42, 0.92);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  box-shadow: 0 3px 10px rgba(2, 6, 23, 0.45);
+  z-index: 6;
+}
+
+html[data-theme="light"] .topo-edge-label {
+  background: rgba(255, 255, 255, 0.95);
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.16);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.1);
+}
+
+/* 9Router-Inspired Draggable Nodes */
+.topo-node {
+  position: absolute;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 176px;
+  max-width: 236px;
+  padding: 9px 11px;
+  border-radius: 13px;
+  background: rgba(20, 26, 40, 0.94);
+  border: 1.5px solid rgba(148, 163, 184, 0.24);
+  color: #f1f5f9;
+  box-shadow: 0 8px 22px rgba(2, 6, 23, 0.45);
+  cursor: grab;
+  transition: box-shadow 0.2s ease, border-color 0.2s ease, opacity 0.2s ease;
+  z-index: 8;
+}
+
+html[data-theme="light"] .topo-node {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.1);
+}
+
+.topo-node:hover {
+  z-index: 14;
+  border-color: rgba(96, 165, 250, 0.72);
+}
+
+.topo-node.is-dragging {
+  cursor: grabbing;
+  z-index: 20;
+  box-shadow: 0 14px 32px rgba(59, 130, 246, 0.35);
+}
+
+.topo-node.is-offline {
+  opacity: 0.54;
+  filter: grayscale(0.35);
+}
+
+.topo-node.is-selected {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* Center 9Router-style Golden Hub Node */
+.topo-node-hub {
+  min-width: 196px;
+  border-color: rgba(251, 191, 36, 0.75);
+  background: linear-gradient(155deg, rgba(45, 36, 18, 0.95), rgba(20, 26, 40, 0.96));
+  box-shadow: 0 0 26px rgba(245, 158, 11, 0.34), 0 8px 24px rgba(2, 6, 23, 0.5);
+}
+
+html[data-theme="light"] .topo-node-hub {
+  background: linear-gradient(155deg, #fffbeb, #ffffff);
+  border-color: rgba(217, 119, 6, 0.72);
+  box-shadow: 0 0 22px rgba(245, 158, 11, 0.22), 0 8px 20px rgba(15, 23, 42, 0.1);
+}
+
+/* Active Electric Glow Variants */
+.topo-node.is-electric.tone-amber {
+  border-color: rgba(251, 191, 36, 0.92);
+  box-shadow: 0 0 24px rgba(245, 158, 11, 0.42), 0 0 0 1px rgba(251, 191, 36, 0.35);
+}
+.topo-node.is-electric.tone-cyan {
+  border-color: rgba(34, 211, 238, 0.9);
+  box-shadow: 0 0 22px rgba(6, 182, 212, 0.38), 0 0 0 1px rgba(34, 211, 238, 0.32);
+}
+.topo-node.is-electric.tone-emerald {
+  border-color: rgba(52, 211, 153, 0.9);
+  box-shadow: 0 0 22px rgba(16, 185, 129, 0.38), 0 0 0 1px rgba(52, 211, 153, 0.32);
+}
+.topo-node.is-electric.tone-purple {
+  border-color: rgba(167, 139, 250, 0.92);
+  box-shadow: 0 0 22px rgba(139, 92, 246, 0.4), 0 0 0 1px rgba(167, 139, 250, 0.34);
+}
+.topo-node.is-electric.tone-blue {
+  border-color: rgba(96, 165, 250, 0.92);
+  box-shadow: 0 0 22px rgba(59, 130, 246, 0.4), 0 0 0 1px rgba(96, 165, 250, 0.34);
+}
+
+/* Compact Local LLM Chip Node (like NVIDIA NIM in 9Router) */
+.topo-node-llm {
+  min-width: 162px;
+  max-width: 215px;
+  padding: 7px 10px;
+  border-radius: 11px;
+}
+
+.topo-node-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.topo-icon-badge {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-weight: 800;
+  font-size: 0.78rem;
+  color: #ffffff;
+}
+
+.topo-icon-hub { background: linear-gradient(135deg, #f97316, #eab308); }
+.topo-icon-win { background: linear-gradient(135deg, #2563eb, #0284c7); }
+.topo-icon-linux { background: linear-gradient(135deg, #059669, #10b981); }
+.topo-icon-mac { background: linear-gradient(135deg, #475569, #1e293b); }
+.topo-icon-android { background: linear-gradient(135deg, #16a34a, #22c55e); }
+.topo-icon-llm { background: linear-gradient(135deg, #0891b2, #06b6d4); }
+.topo-icon-world { background: linear-gradient(135deg, #7c3aed, #6366f1); }
+.topo-icon-cloud { background: linear-gradient(135deg, #4f46e5, #0ea5e9); }
+.topo-icon-swarm { background: linear-gradient(135deg, #10b981, #059669); }
+
+.topo-node-title {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-display, inherit);
+  font-size: 0.83rem;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topo-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #090d16;
+  font-size: 0.71rem;
+  font-weight: 800;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.topo-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #64748b;
+  flex-shrink: 0;
+}
+
+.topo-status-dot.on {
+  background: #22c55e;
+  box-shadow: 0 0 8px #22c55e;
+}
+
+.topo-status-dot.hot {
+  background: #38bdf8;
+  box-shadow: 0 0 10px #38bdf8;
+  animation: topoDotPulse 1.2s infinite;
+}
+
+@keyframes topoDotPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.72; }
+}
+
+.topo-sub-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 7px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  background: rgba(148, 163, 184, 0.12);
+  color: #cbd5e1;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html[data-theme="light"] .topo-sub-pill {
+  background: #f1f5f9;
+  color: #334155;
+}
+
+.topo-sub-pill.is-running {
+  background: rgba(6, 182, 212, 0.18);
+  color: #67e8f9;
+  border: 1px solid rgba(34, 211, 238, 0.35);
+}
+
+html[data-theme="light"] .topo-sub-pill.is-running {
+  background: rgba(8, 145, 178, 0.12);
+  color: #0e7490;
+  border-color: rgba(8, 145, 178, 0.32);
+}
+
+.topo-sub-pill.is-ctrl {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fde68a;
+}
+
+html[data-theme="light"] .topo-sub-pill.is-ctrl {
+  background: rgba(217, 119, 6, 0.12);
+  color: #b45309;
+}
+
+/* Floating Node Inspector Overlay inside Stage */
+.topo-inspector {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 25;
+  width: min(330px, calc(100% - 24px));
+  background: rgba(15, 23, 42, 0.95);
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  border-radius: 13px;
+  padding: 11px 13px;
+  color: #f1f5f9;
+  box-shadow: 0 14px 32px rgba(2, 6, 23, 0.65);
+  backdrop-filter: blur(12px);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+html[data-theme="light"] .topo-inspector {
+  background: rgba(255, 255, 255, 0.97);
+  border-color: var(--primary-border);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+}
+
+.topo-insp-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.topo-insp-meta {
+  font-size: 0.76rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.topo-insp-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Bottom Legend Strip */
+.topo-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.topo-legend-items {
+  display: flex;
+  align-items: center;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
+.topo-leg-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.topo-leg-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+@media (max-width: 680px) {
+  .topo-stage {
+    height: 330px;
+  }
+  .topo-card {
+    padding: 12px !important;
+  }
+  .topo-legend-hint {
+    display: none;
+  }
+}
