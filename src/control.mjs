@@ -1119,65 +1119,7 @@ function buildWindowsBrightnessPsScript({ mode, value = null }) {
   const delta = mode === 'up' ? 15 : mode === 'down' ? -15 : 0;
   const targetVal = mode === 'max' ? 100 : mode === 'min' ? 10 : mode === 'set' ? Math.max(0, Math.min(100, Number(value) || 50)) : -1;
 
-  return `
-$ErrorActionPreference = "Stop"
-$wmi = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($wmi) {
-  $cur = [int]$wmi.CurrentBrightness
-  $target = if (${targetVal} -ge 0) { [int]${targetVal} } else { [Math]::Max(5, [Math]::Min(100, $cur + (${delta}))) }
-  $m = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop | Select-Object -First 1
-  $m.WmiSetBrightness(1, [byte]$target) | Out-Null
-  Write-Output ("WMI|" + $target)
-  exit 0
-}
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public class DdcBrightness {
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
-  public struct PHYSICAL_MONITOR {
-    public IntPtr hPhysicalMonitor;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
-    public string szPhysicalMonitorDescription;
-  }
-  public delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, IntPtr lprcMonitor, IntPtr dwData);
-  [DllImport("user32.dll")] public static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
-  [DllImport("dxva2.dll", SetLastError = true)] public static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr hMonitor, out uint pdwNumberOfPhysicalMonitors);
-  [DllImport("dxva2.dll", SetLastError = true)] public static extern bool GetPhysicalMonitorsFromHMONITOR(IntPtr hMonitor, uint dwPhysicalMonitorArraySize, [Out] PHYSICAL_MONITOR[] pPhysicalMonitorArray);
-  [DllImport("dxva2.dll", SetLastError = true)] public static extern bool DestroyPhysicalMonitors(uint dwPhysicalMonitorArraySize, PHYSICAL_MONITOR[] pPhysicalMonitorArray);
-  [DllImport("dxva2.dll", SetLastError = true)] public static extern bool GetMonitorBrightness(IntPtr hMonitor, out uint pdwMin, out uint pdwCur, out uint pdwMax);
-  [DllImport("dxva2.dll", SetLastError = true)] public static extern bool SetMonitorBrightness(IntPtr hMonitor, uint dwNewBrightness);
-  public static int Adjust(int targetPct, int deltaPct) {
-    int applied = -1;
-    EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (hMon, hdc, rc, data) => {
-      uint count = 0;
-      if (!GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, out count) || count == 0) return true;
-      var arr = new PHYSICAL_MONITOR[count];
-      if (GetPhysicalMonitorsFromHMONITOR(hMon, count, arr)) {
-        foreach (var pm in arr) {
-          uint mn, cur, mx;
-          if (GetMonitorBrightness(pm.hPhysicalMonitor, out mn, out cur, out mx) && mx > mn) {
-            int curPct = (int)Math.Round(((cur - mn) * 100.0) / (mx - mn));
-            int nextPct = targetPct >= 0 ? targetPct : Math.Max(0, Math.Min(100, curPct + deltaPct));
-            uint rawVal = (uint)Math.Round(mn + (mx - mn) * (nextPct / 100.0));
-            if (SetMonitorBrightness(pm.hPhysicalMonitor, rawVal)) applied = nextPct;
-          }
-        }
-        DestroyPhysicalMonitors(count, arr);
-      }
-      return true;
-    }, IntPtr.Zero);
-    return applied;
-  }
-}
-"@
-$res = [DdcBrightness]::Adjust(${targetVal}, ${delta})
-if ($res -ge 0) {
-  Write-Output ("DDC|" + $res)
-} else {
-  Write-Output "UNSUPPORTED"
-}
-`;
+  return `$ErrorActionPreference="Stop";$w=Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue|Select -First 1;if($w){$t=if(${targetVal} -ge 0){${targetVal}}else{[Math]::Max(5,[Math]::Min(100,[int]$w.CurrentBrightness+(${delta})))};(Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods|Select -First 1).WmiSetBrightness(1,[byte]$t)|Out-Null;"WMI|$t";exit 0};Add-Type 'using System;using System.Runtime.InteropServices;public class DB{[StructLayout(LayoutKind.Sequential,CharSet=CharSet.Auto)]public struct PM{public IntPtr h;[MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)]public string s;}public delegate bool EP(IntPtr m,IntPtr d,IntPtr r,IntPtr p);[DllImport("user32.dll")]public static extern bool EnumDisplayMonitors(IntPtr h,IntPtr c,EP f,IntPtr p);[DllImport("dxva2.dll")]public static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr m,out uint n);[DllImport("dxva2.dll")]public static extern bool GetPhysicalMonitorsFromHMONITOR(IntPtr m,uint n,[Out]PM[] a);[DllImport("dxva2.dll")]public static extern bool DestroyPhysicalMonitors(uint n,PM[] a);[DllImport("dxva2.dll")]public static extern bool GetMonitorBrightness(IntPtr m,out uint mn,out uint c,out uint mx);[DllImport("dxva2.dll")]public static extern bool SetMonitorBrightness(IntPtr m,uint v);public static int Adj(int tp,int dp){int ap=-1;EnumDisplayMonitors(IntPtr.Zero,IntPtr.Zero,(hm,dc,rc,dt)=>{uint cnt=0;if(!GetNumberOfPhysicalMonitorsFromHMONITOR(hm,out cnt)||cnt==0)return true;var a=new PM[cnt];if(GetPhysicalMonitorsFromHMONITOR(hm,cnt,a)){foreach(var pm in a){uint mn,cu,mx;if(GetMonitorBrightness(pm.h,out mn,out cu,out mx)&&mx>mn){int cp=(int)Math.Round(((cu-mn)*100.0)/(mx-mn));int np=tp>=0?tp:Math.Max(0,Math.Min(100,cp+dp));uint rv=(uint)Math.Round(mn+(mx-mn)*(np/100.0));if(SetMonitorBrightness(pm.h,rv))ap=np;}}DestroyPhysicalMonitors(cnt,a);}return true;},IntPtr.Zero);return ap;}}';$r=[DB]::Adj(${targetVal},${delta});if($r -ge 0){"DDC|$r"}else{"UNSUPPORTED"}`;
 }
 
 async function setWindowsBrightness({ mode, value = null }) {
