@@ -2012,16 +2012,34 @@ export class SwarmOrchestrator {
     }
 
     // 6. Final Summary
+    // Previously every subtask output was hard-cut at 450 chars → Local AI answers looked like they
+    // "stopped mid-sentence". Now: a single answer-only subtask is shown in FULL; multi-subtask jobs
+    // get a generous per-subtask budget with an explicit "rút gọn" marker.
     const lines = [`✅ **Hoàn thành điều phối (${wf.presetName} • ${waves.length} Wave):** ${job.planSummary}`, ''];
+    const subCount = job.subtasks.length;
+    const perSubLimit = subCount <= 1 ? 60000 : Math.max(1500, Math.floor(12000 / subCount));
+    const quoteOutput = (text, limit) => {
+      const str = String(text || '').trim();
+      const cut = str.length > limit
+        ? `${str.slice(0, limit).trimEnd()}…\n\n*(Đã rút gọn ${str.length - limit} ký tự — xem đầy đủ trong chi tiết job)*`
+        : str;
+      return `> ${cut.replace(/\n/g, '\n> ')}`;
+    };
     for (const sub of job.subtasks) {
       const icon = sub.status === 'done' ? '✅' : '❌';
       const filesTag = sub.modifiedFiles.length > 0 ? ` — Đã cập nhật: \`${sub.modifiedFiles.join(', ')}\`` : '';
       const retryTag = sub.retriedFrom ? ` *(đã tự chuyển từ ${sub.retriedFrom})*` : '';
       lines.push(`${icon} **[W${sub.waveIndex || 1}] ${sub.title}** (*${sub.targetNodeName} • ${sub.model || sub.engine}*)${retryTag}${filesTag}`);
-      if (sub.output) lines.push(`> ${sub.output.slice(0, 450).replace(/\n/g, '\n> ')}`);
+      if (sub.output) {
+        if (subCount === 1 && sub.status === 'done' && sub.modifiedFiles.length === 0) {
+          lines.push('', String(sub.output).trim());
+        } else {
+          lines.push(quoteOutput(sub.output, perSubLimit));
+        }
+      }
     }
     if (job.reviewSummary) {
-      lines.push('', `🛡️ **Kết quả Review:**\n> ${job.reviewSummary.slice(0, 700).replace(/\n/g, '\n> ')}`);
+      lines.push('', `🛡️ **Kết quả Review:**\n${quoteOutput(job.reviewSummary, 1500)}`);
     }
     if (job.appliedFiles.length > 0) {
       lines.push('', `📦 **Đã đồng bộ ${job.appliedFiles.length} file về dự án host (${job.projectName}):** \`${job.appliedFiles.join(', ')}\``);

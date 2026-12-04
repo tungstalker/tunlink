@@ -105,9 +105,24 @@ export async function callOllamaChat(aiEndpoint, authHeaders, model, messages, o
     modelOpts.num_ctx = Math.round(reqCtx);
   }
 
+  // Streaming mode (NDJSON): avoids undici's fixed 300s headersTimeout/bodyTimeout that silently
+  // killed long Local AI generations ("chạy 1 chút rồi ngưng"). Timeout is now IDLE-based: it only
+  // fires when Ollama sends nothing for `idleTimeoutMs` (model loading / stuck), plus a generous hard cap.
   const controller = new AbortController();
-  const timeoutMs = Math.max(15000, Number(options.timeoutMs) || 300000);
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const idleTimeoutMs = Math.max(15000, Number(options.idleTimeoutMs) || Number(options.timeoutMs) || 300000);
+  const totalTimeoutMs = Math.max(idleTimeoutMs, Number(options.totalTimeoutMs) || 30 * 60 * 1000);
+  let abortReason = '';
+  let idleTimer = null;
+  const armIdle = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { abortReason = 'idle'; controller.abort(); }, idleTimeoutMs);
+  };
+  const totalTimer = setTimeout(() => { abortReason = 'total'; controller.abort(); }, totalTimeoutMs);
+  const cleanup = () => { clearTimeout(idleTimer); clearTimeout(totalTimer); };
+  const timeoutLabel = () => (abortReason === 'total'
+    ? `Vượt giới hạn tổng ${Math.round(totalTimeoutMs / 60000)} phút`
+    : `Không nhận được dữ liệu trong ${Math.round(idleTimeoutMs / 1000)}s`);
+  armIdle();
 
   let res;
   try {
@@ -118,25 +133,94 @@ export async function callOllamaChat(aiEndpoint, authHeaders, model, messages, o
       body: JSON.stringify({
         model,
         messages,
-        stream: false,
+        stream: true,
         options: modelOpts
       })
     });
   } catch (err) {
-    clearTimeout(timer);
+    cleanup();
     const detail = err?.name === 'AbortError'
-      ? `Quá thời gian chờ (${Math.round(timeoutMs / 1000)}s)`
+      ? `Quá thời gian chờ (${timeoutLabel()})`
       : (err?.cause?.code || err?.cause?.message || err?.message || 'fetch failed');
     throw new Error(`Không kết nối được AI (${aiEndpoint}): ${detail}`);
   }
-  clearTimeout(timer);
 
   if (!res.ok) {
-    const text = await res.text();
+    cleanup();
+    const text = await res.text().catch(() => '');
     throw new Error(`AI Hub error (${res.status}): ${text.slice(0, 300)}`);
   }
-  const data = await res.json();
-  return data.message?.content || data.choices?.[0]?.message?.content || '';
+
+  const ct = String(res.headers.get('content-type') || '');
+  // Some proxies/peers may still answer with a single JSON body (non-stream) → handle gracefully.
+  if (!res.body || (ct.includes('application/json') && !ct.includes('ndjson'))) {
+    try {
+      const data = await res.json();
+      return finalizeOllamaReply(
+        data.message?.content || data.choices?.[0]?.message?.content || '',
+        data.message?.thinking || '',
+        data.done_reason || ''
+      );
+    } finally {
+      cleanup();
+    }
+  }
+
+  let content = '';
+  let thinking = '';
+  let doneReason = '';
+  let buffer = '';
+  const decoder = new TextDecoder();
+  const handleLine = (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let obj;
+    try { obj = JSON.parse(trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed); } catch { return; }
+    if (obj?.error) throw new Error(`AI Hub error: ${String(obj.error).slice(0, 300)}`);
+    if (obj?.message?.content) content += obj.message.content;
+    if (obj?.message?.thinking) thinking += obj.message.thinking;
+    if (obj?.done) doneReason = obj.done_reason || doneReason || 'stop';
+  };
+  try {
+    for await (const chunk of res.body) {
+      armIdle();
+      buffer += decoder.decode(chunk, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf('\n')) !== -1) {
+        handleLine(buffer.slice(0, idx));
+        buffer = buffer.slice(idx + 1);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer) handleLine(buffer);
+  } catch (err) {
+    cleanup();
+    if (err?.name === 'AbortError' || abortReason) {
+      // Keep partial answer instead of throwing it away.
+      if (content.trim()) {
+        return `${content.trim()}\n\n⚠️ *(Local AI bị ngắt giữa chừng: ${timeoutLabel()} — câu trả lời có thể chưa đầy đủ)*`;
+      }
+      throw new Error(`Không kết nối được AI (${aiEndpoint}): Quá thời gian chờ (${timeoutLabel()})`);
+    }
+    if (content.trim() && !String(err?.message || '').startsWith('AI Hub error')) {
+      return `${content.trim()}\n\n⚠️ *(Kết nối tới Local AI bị đứt giữa chừng: ${err?.cause?.code || err?.message || 'stream error'})*`;
+    }
+    throw err;
+  }
+  cleanup();
+  return finalizeOllamaReply(content, thinking, doneReason);
+}
+
+function finalizeOllamaReply(content, thinking, doneReason) {
+  let out = String(content || '');
+  // Thinking models (qwen3, deepseek-r1...) may spend the whole budget on <think> → empty content.
+  if (!out.trim() && String(thinking || '').trim()) {
+    out = String(thinking).trim();
+  }
+  if (doneReason === 'length') {
+    out = `${out.trimEnd()}\n\n⚠️ *(Local AI dừng vì hết ngữ cảnh/num_ctx — hãy tăng "num_ctx" trong cài đặt Chat hoặc giảm số tin nhắn nhớ ngữ cảnh)*`;
+  }
+  return out;
 }
 
 export function extractJsonObject(text) {
