@@ -5005,7 +5005,7 @@ document.getElementById('software-download-modal')?.addEventListener('click', (e
     showToast(`⬇️ Đang tải ${fileName}... (nếu trình duyệt hỏi Keep/Giữ lại hãy chọn Giữ lại)`);
   }
 });
-document.addEventListener('keydown', (e) => {
+window.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   const swModal = document.getElementById('software-download-modal');
   const dlModal = document.getElementById('download-tunlink-modal');
@@ -5027,7 +5027,7 @@ document.addEventListener('keydown', (e) => {
   if (keypadModal && !keypadModal.classList.contains('hidden')) closePairKeypadModal();
   if (editorModal && !editorModal.classList.contains('hidden')) editorModal.classList.add('hidden');
   if (remoteModal && !remoteModal.classList.contains('hidden')) closeRemoteDesktop();
-});
+}, true);
 document.getElementById('btn-sw-copy-linux')?.addEventListener('click', () => {
   const txt = document.getElementById('sw-dl-linux-cmd')?.textContent?.trim();
   if (!txt) return;

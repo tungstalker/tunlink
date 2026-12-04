@@ -743,7 +743,7 @@ document.addEventListener('click', (e) => {
   window.location.assign(homeAnchor.getAttribute('href') || '/');
 });
 
-document.addEventListener('keydown', (e) => {
+window.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   const projModal = document.getElementById('project-browser-modal');
   const dtModal = document.getElementById('daily-task-modal');
@@ -751,7 +751,7 @@ document.addEventListener('keydown', (e) => {
   if (projModal && !projModal.classList.contains('hidden')) closeProjectBrowserModal();
   if (dtModal && !dtModal.classList.contains('hidden')) closeDailyTaskModal();
   if (modModal && !modModal.classList.contains('hidden')) closeModulePickerModal();
-});
+}, true);
 
 document.getElementById('btn-toggle-matrix')?.addEventListener('click', () => {
   const drawer = document.getElementById('chat-matrix-drawer');
