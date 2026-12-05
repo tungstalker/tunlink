@@ -2600,6 +2600,14 @@ async function handleRequest(req, res) {
       const peerLanUrl = observedLanIp ? `http://${observedLanIp}:${Number(httpPort) || 48788}` : '';
 
       const prevInviteSwarmIds = preservePeerSwarmIds(nodeId, ownSwarmId(config));
+      if (String(deviceType || '') !== 'browser') {
+        for (const [oldId, oldPeer] of Object.entries(config.trustedPeers || {})) {
+          if (oldPeer?.deviceType === 'browser' && (!platform || oldPeer.platform === platform)) {
+            delete config.trustedPeers[oldId];
+            discovery.trustedProfiles.delete(oldId);
+          }
+        }
+      }
       config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== nodeId);
       config.trustedPeers[nodeId] = {
         nodeId,

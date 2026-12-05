@@ -4415,6 +4415,12 @@ document.getElementById('btn-login-join-swarm')?.addEventListener('click', () =>
 
 window.addEventListener('message', (ev) => {
   if (ev.data?.type === 'tunlink-swarm-joined') {
+    try { localStorage.removeItem('tunlink_browser_node_id'); } catch {}
+    if (typeof browserHeartbeatTimer !== 'undefined' && browserHeartbeatTimer) {
+      clearInterval(browserHeartbeatTimer);
+      browserHeartbeatTimer = null;
+      activeBrowserNodeId = '';
+    }
     showToast('🎉 Máy này đã gia nhập Swarm thành công!');
     detectLoginGateSwarmState(lastLoginSession);
   }
