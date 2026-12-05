@@ -4,6 +4,8 @@ import crypto from 'node:crypto';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
 
 export const DAILY_TASKS_PATH = path.join(DATA_DIR, 'daily-tasks.json');
+export const TRASH_RETENTION_DAYS = 7;
+export const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
 export const VALID_CONDITIONS = [
   'machines_idle',
@@ -413,6 +415,7 @@ export class DailyTaskManager {
         idleGraceMin: 5
       },
       tasks: createStarterTasks(),
+      trash: [],
       events: [],
       processedEventIds: [],
       runs: []
@@ -438,9 +441,33 @@ export class DailyTaskManager {
         tasks.unshift(createModelCatalogDailyTask());
         addedBuiltIn = true;
       }
+      const nowMs = this._now().getTime();
+      const rawTrash = Array.isArray(parsed.trash) ? parsed.trash : [];
+      const trash = [];
+      let purgedExpired = false;
+      for (const item of rawTrash.slice(0, 100)) {
+        if (!item) continue;
+        const deletedAt = item.deletedAt || new Date(nowMs).toISOString();
+        const delMs = new Date(deletedAt).getTime() || nowMs;
+        const expiresAt = item.expiresAt || new Date(delMs + TRASH_RETENTION_MS).toISOString();
+        const expMs = new Date(expiresAt).getTime() || (delMs + TRASH_RETENTION_MS);
+        if (expMs <= nowMs) {
+          purgedExpired = true;
+          continue;
+        }
+        const sanitized = this._sanitizeLoadedTask(item);
+        trash.push({
+          ...sanitized,
+          enabled: false,
+          wasEnabled: Boolean(item.wasEnabled),
+          deletedAt,
+          expiresAt
+        });
+      }
       const loaded = {
         settings: { ...def.settings, ...(parsed.settings || {}) },
         tasks,
+        trash,
         events: Array.isArray(parsed.events) ? parsed.events.slice(0, 60) : [],
         processedEventIds: Array.isArray(parsed.processedEventIds) ? parsed.processedEventIds.slice(-300) : [],
         runs: Array.isArray(parsed.runs)
@@ -469,7 +496,7 @@ export class DailyTaskManager {
             })
           : []
       };
-      if (addedBuiltIn) this._writeState(loaded);
+      if (addedBuiltIn || purgedExpired) this._writeState(loaded);
       return loaded;
     } catch {
       return this.defaultState();
@@ -529,10 +556,27 @@ export class DailyTaskManager {
   }
 
   save() {
+    this.state.trash = (this.state.trash || []).slice(0, 100);
     this.state.events = (this.state.events || []).slice(0, 60);
     this.state.processedEventIds = (this.state.processedEventIds || []).slice(-300);
     this.state.runs = (this.state.runs || []).slice(0, 300);
     this._writeState(this.state);
+  }
+
+  purgeExpiredTrash(now = this._now()) {
+    const nowMs = (now instanceof Date ? now : new Date(now)).getTime();
+    const current = Array.isArray(this.state.trash) ? this.state.trash : [];
+    const kept = current.filter((item) => {
+      if (!item) return false;
+      const expMs = new Date(item.expiresAt || 0).getTime();
+      return expMs > nowMs;
+    });
+    const removed = current.length - kept.length;
+    if (removed > 0) {
+      this.state.trash = kept;
+      this.save();
+    }
+    return removed;
   }
 
   start() {
@@ -707,8 +751,53 @@ export class DailyTaskManager {
     const [removed] = this.state.tasks.splice(idx, 1);
     this.runningTaskIds.delete(id);
     this.runningJobsByTask.delete(id);
+    const now = this._now();
+    const trashed = {
+      ...removed,
+      wasEnabled: Boolean(removed.enabled),
+      enabled: false,
+      lastStatus: removed.lastStatus === 'running' ? 'idle' : removed.lastStatus,
+      deletedAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + TRASH_RETENTION_MS).toISOString(),
+      updatedAt: now.toISOString()
+    };
+    if (!Array.isArray(this.state.trash)) this.state.trash = [];
+    this.state.trash = this.state.trash.filter((t) => t.id !== trashed.id);
+    this.state.trash.unshift(trashed);
     this.save();
-    return removed;
+    return trashed;
+  }
+
+  restoreTask(id) {
+    if (!Array.isArray(this.state.trash)) this.state.trash = [];
+    const idx = this.state.trash.findIndex((t) => t.id === id);
+    if (idx === -1) throw new Error('Không tìm thấy Daily Task trong Thùng rác.');
+    const [item] = this.state.trash.splice(idx, 1);
+    const restored = { ...item };
+    const wasEnabled = Boolean(restored.wasEnabled);
+    delete restored.deletedAt;
+    delete restored.expiresAt;
+    delete restored.wasEnabled;
+    restored.enabled = wasEnabled;
+    restored.updatedAt = this._now().toISOString();
+    this.state.tasks = this.state.tasks.filter((t) => t.id !== restored.id);
+    this.state.tasks.unshift(restored);
+    this.save();
+    return restored;
+  }
+
+  purgeTrashTask(id = '') {
+    if (!Array.isArray(this.state.trash)) this.state.trash = [];
+    const wantedId = String(id || '').trim();
+    const before = this.state.trash.length;
+    if (!wantedId) {
+      this.state.trash = [];
+    } else {
+      this.state.trash = this.state.trash.filter((t) => t.id !== wantedId);
+    }
+    const removedCount = before - this.state.trash.length;
+    if (removedCount > 0) this.save();
+    return removedCount;
   }
 
   reportEvent({
@@ -1244,6 +1333,7 @@ export class DailyTaskManager {
     const triggered = [];
 
     try {
+      this.purgeExpiredTrash();
       this._syncStaleRunningTasks();
       const cluster = await this._computeClusterStatus();
       const now = this._now();
@@ -1563,8 +1653,19 @@ export class DailyTaskManager {
 
   getPublicState() {
     const now = this._now();
+    this.purgeExpiredTrash(now);
+    const nowMs = now.getTime();
     const processed = new Set(this.state.processedEventIds || []);
     const pendingEvents = (this.state.events || []).filter((e) => !processed.has(e.id));
+    const trashList = (Array.isArray(this.state.trash) ? this.state.trash : []).map((t) => {
+      const expMs = new Date(t.expiresAt || 0).getTime();
+      const remMs = Math.max(0, expMs - nowMs);
+      return {
+        ...t,
+        remainingHours: Math.max(0, Math.ceil(remMs / 3600000)),
+        remainingDays: Math.max(0, Math.ceil(remMs / 86400000))
+      };
+    });
 
     return {
       settings: { ...this.state.settings },
@@ -1579,6 +1680,8 @@ export class DailyTaskManager {
         runningDailyCount: this.runningTaskIds.size,
         enabledCount: this.state.tasks.filter((t) => t.enabled).length,
         totalCount: this.state.tasks.length,
+        trashCount: trashList.length,
+        trashRetentionDays: TRASH_RETENTION_DAYS,
         pendingWorkerEvents: pendingEvents.filter((e) => e.kind === 'worker_request').length,
         pendingExternalEvents: pendingEvents.filter((e) => e.kind === 'external_fix').length
       },
@@ -1606,6 +1709,7 @@ export class DailyTaskManager {
           diagnosticReason
         };
       }),
+      trash: trashList,
       runs: (this.state.runs || []).slice(0, 50),
       events: (this.state.events || []).slice(0, 20)
     };

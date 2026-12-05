@@ -397,18 +397,35 @@
   font-weight: 600;
 }
 
-/* Daily Task Create/Edit Modal inside Main Portal */
+/* Daily Task Create/Edit & Log Modals inside Main Portal */
 .dtp-modal-card {
   max-width: 780px;
   width: min(94vw, 780px);
   max-height: 90vh;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .dtp-form {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  padding: 16px 18px;
+  overflow-y: auto;
+}
+
+.dtp-tlm-body {
+  padding: 14px 18px;
+  overflow-y: auto;
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dtp-trash-item {
+  border-left-color: var(--danger, #ef4444);
 }
 
 .dtp-form-grid-2 {

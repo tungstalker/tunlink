@@ -25,6 +25,7 @@
     worklogEntries: [],
     dailyState: null,
     dailyLogsState: null,
+    activeLogModalTaskId: '',
     worklogLoaded: false,
     dailyLoaded: false
   };
@@ -386,7 +387,7 @@
               </div>
             </div>
             <span class="pill ${t.enabled ? (isRunning ? 'pill-busy' : 'pill-ok') : 'pill-off'}">
-              ${isRunning ? '⚡ Đang chạy' : (t.enabled ? '🟢 Đang bật' : '⏸️ Đang tắt')}
+              ${isRunning ? '⚡ Đang chạy' : (t.enabled ? '🟢 Đang bật' : '⏸️ Tạm ngưng')}
             </span>
           </div>
 
@@ -407,11 +408,14 @@
           <div class="dtp-task-foot">
             <div class="btn-group">
               <button type="button" class="btn btn-accent btn-xs" ${isRunning ? 'disabled' : ''} onclick="TunLinkWorklogDaily.runTask('${escAttr(t.id)}')">▶ Chạy ngay</button>
-              <button type="button" class="btn btn-secondary btn-xs" onclick="TunLinkWorklogDaily.filterDailyLogsByTask('${escAttr(t.id)}')">📊 Xem Log</button>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="TunLinkWorklogDaily.openTaskLogsModal('${escAttr(t.id)}')">📊 Xem Log</button>
+              ${t.enabled
+                ? `<button type="button" class="btn btn-warn-xs btn-xs" onclick="TunLinkWorklogDaily.toggleTask('${escAttr(t.id)}', false)">⏸️ Tạm ngưng</button>`
+                : `<button type="button" class="btn btn-primary btn-xs" onclick="TunLinkWorklogDaily.toggleTask('${escAttr(t.id)}', true)">▶️ Tiếp tục</button>`}
             </div>
             <div class="btn-group">
               <button type="button" class="btn btn-ghost btn-xs" onclick="TunLinkWorklogDaily.editTask('${escAttr(t.id)}')">✏️ Sửa</button>
-              <button type="button" class="btn btn-ghost btn-xs" title="Xóa Daily Task" onclick="TunLinkWorklogDaily.deleteTask('${escAttr(t.id)}')">🗑️</button>
+              <button type="button" class="btn btn-ghost btn-xs" title="Chuyển vào Thùng rác (giữ 7 ngày)" onclick="TunLinkWorklogDaily.deleteTask('${escAttr(t.id)}')">🗑️ Xóa</button>
             </div>
           </div>
         </article>`;
@@ -550,6 +554,113 @@
     }).join('');
   }
 
+  function renderDailyTrash() {
+    const trash = Array.isArray(state.dailyState?.trash) ? state.dailyState.trash : [];
+    const btn = document.getElementById('btn-dtp-toggle-trash');
+    const listEl = document.getElementById('dtp-trash-list');
+    if (btn) {
+      btn.textContent = `🗑️ Thùng rác (${trash.length})`;
+    }
+    if (!listEl) return;
+    if (trash.length === 0) {
+      listEl.innerHTML = '<p class="muted small-text">Thùng rác đang trống. Khi bạn xóa một Daily Task, tác vụ đó sẽ được lưu tại đây 7 ngày để khôi phục nếu cần.</p>';
+      return;
+    }
+    listEl.innerHTML = trash.map((t) => {
+      const remDays = Number(t.remainingDays) || 0;
+      const remLabel = remDays > 0 ? `⏳ Còn ${remDays} ngày` : '⏳ Sắp tự xóa';
+      return `
+        <article class="wld-entry dtp-trash-item">
+          <div class="wld-entry-head">
+            <div class="wld-entry-title-wrap">
+              <span class="pill pill-off">🗑️ Đã xóa</span>
+              <span class="wld-entry-title">${esc(t.title)}</span>
+              <span class="dtp-chip">${esc(remLabel)}</span>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-accent btn-xs" onclick="TunLinkWorklogDaily.restoreTask('${escAttr(t.id)}')">♻️ Khôi phục</button>
+              <button type="button" class="btn btn-danger btn-xs" onclick="TunLinkWorklogDaily.purgeTrashTask('${escAttr(t.id)}')">🗑️ Xóa vĩnh viễn</button>
+            </div>
+          </div>
+          <div class="wld-entry-meta">
+            <span>🕒 Đã xóa lúc: ${esc(fmtDateTime(t.deletedAt))}</span>
+            <span>⏰ Tự xóa vĩnh viễn: ${esc(fmtDateTime(t.expiresAt))}</span>
+            <span>🕒 Khung giờ: ${esc(t.startTime)}–${esc(t.endTime)}</span>
+          </div>
+          ${t.prompt ? `<div class="dtp-task-prompt">${esc(t.prompt)}</div>` : ''}
+        </article>`;
+    }).join('');
+  }
+
+  function renderTaskLogsModalBody(taskId) {
+    const titleEl = document.getElementById('dtp-tlm-title');
+    const subEl = document.getElementById('dtp-tlm-sub');
+    const bodyEl = document.getElementById('dtp-tlm-body');
+    if (!bodyEl) return;
+
+    const tasks = state.dailyState?.tasks || [];
+    const task = tasks.find((t) => t.id === taskId) || (state.dailyState?.trash || []).find((t) => t.id === taskId);
+    const logs = (state.dailyLogsState?.logs || []).filter((r) => r.taskId === taskId);
+    const todayKey = state.dailyLogsState?.todayKey || localDateKey();
+    const todayLogs = logs.filter((r) => r.dateKey === todayKey);
+    const doneCnt = logs.filter((r) => r.status === 'done').length;
+    const errCnt = logs.filter((r) => r.status === 'error' || r.status === 'warning').length;
+
+    if (titleEl) titleEl.textContent = `📊 Log: ${task?.title || taskId}`;
+    if (subEl) subEl.textContent = `Tổng ${logs.length} bản ghi • Hôm nay: ${todayLogs.length} • ✅ ${doneCnt} hoàn thành • ⚠️/❌ ${errCnt} lỗi/cảnh báo`;
+
+    if (logs.length === 0) {
+      bodyEl.innerHTML = `
+        <p class="muted small-text">Chưa có log báo cáo nào cho Daily Task <strong>${esc(task?.title || taskId)}</strong>.</p>
+        <p class="muted small-text">Bạn có thể bấm <strong>📝 Ghi báo cáo</strong> ở góc trên hoặc chạy thử tác vụ này để bắt đầu ghi nhận log hàng ngày.</p>
+      `;
+      return;
+    }
+
+    bodyEl.innerHTML = logs.map((r) => {
+      const st = STATUS_META[r.status || 'done'] || STATUS_META.done;
+      const dur = fmtDuration(r.durationMs);
+      const bodyText = (r.report && r.report !== r.summary) ? r.report : (r.summary || r.report || '');
+      return `
+        <article class="wld-entry status-${esc(r.status || 'done')}">
+          <div class="wld-entry-head">
+            <div class="wld-entry-title-wrap">
+              <span class="pill ${st.pill}">${st.icon} ${esc(st.label)}</span>
+              ${r.dateKey ? `<span class="dtp-chip">📅 ${esc(r.dateKey)}</span>` : ''}
+              <span class="muted small-text">${esc(r.triggerLabel || '📅 Daily Task')}</span>
+            </div>
+            <button type="button" class="btn btn-ghost btn-xs" title="Xóa log này" onclick="TunLinkWorklogDaily.deleteDailyLog('${escAttr(r.id)}')">🗑️</button>
+          </div>
+          <div class="wld-entry-meta">
+            ${r.targetNodeName ? `<span>🖥️ ${esc(r.targetNodeName)}</span>` : ''}
+            ${r.projectName ? `<span>📁 ${esc(r.projectName)}</span>` : ''}
+            <span>🕒 ${esc(fmtDateTime(r.startedAt))}${r.finishedAt ? ` → ${esc(fmtDateTime(r.finishedAt))}` : ''}${dur ? ` • ⏱️ ${esc(dur)}` : ''}</span>
+          </div>
+          ${r.triggerDetail ? `<div class="muted small-text">↳ ${esc(r.triggerDetail)}</div>` : ''}
+          ${bodyText ? `<div class="wld-entry-body">${esc(bodyText)}</div>` : ''}
+        </article>`;
+    }).join('');
+  }
+
+  async function openTaskLogsModal(taskId) {
+    state.activeLogModalTaskId = String(taskId || '').trim();
+    const filterSel = document.getElementById('dtp-log-filter-task');
+    if (filterSel && state.activeLogModalTaskId) {
+      filterSel.value = state.activeLogModalTaskId;
+      renderDailyLogsSection();
+    }
+    if (!state.dailyLogsState) {
+      await loadDailyTasksPage();
+    }
+    renderTaskLogsModalBody(state.activeLogModalTaskId);
+    document.getElementById('dtp-task-logs-modal')?.classList.remove('hidden');
+  }
+
+  function closeTaskLogsModal() {
+    state.activeLogModalTaskId = '';
+    document.getElementById('dtp-task-logs-modal')?.classList.add('hidden');
+  }
+
   async function loadDailyTasksPage() {
     try {
       const [dt, logsState] = await Promise.all([
@@ -562,7 +673,11 @@
       updateDailyNavBadge(dt);
       renderDailyKpis(dt, logsState);
       renderDailyTasksOverview();
+      renderDailyTrash();
       renderDailyLogsSection();
+      if (state.activeLogModalTaskId) {
+        renderTaskLogsModalBody(state.activeLogModalTaskId);
+      }
     } catch (err) {
       const grid = document.getElementById('dtp-tasks-grid');
       if (grid) grid.innerHTML = `<p class="muted small-text">❌ Không tải được Daily Tasks: ${esc(err.message)}</p>`;
@@ -580,7 +695,7 @@
       updateDailyNavBadge(state.dailyState);
       renderDailyKpis(state.dailyState, state.dailyLogsState);
       renderDailyTasksOverview();
-      toast(enabled ? '🟢 Đã bật Daily Task.' : '⏸️ Đã tắt Daily Task.');
+      toast(enabled ? '▶️ Đã tiếp tục Daily Task.' : '⏸️ Đã tạm ngưng Daily Task.');
     } catch (err) {
       toast(`❌ ${err.message}`);
       loadDailyTasksPage();
@@ -605,14 +720,46 @@
 
   async function deleteTask(id) {
     const task = (state.dailyState?.tasks || []).find((t) => t.id === id);
-    if (!confirm(`Xóa Daily Task "${task?.title || id}"?`)) return;
+    if (!confirm(`Chuyển Daily Task "${task?.title || id}" vào Thùng rác?\n(Có thể khôi phục trong 7 ngày trước khi tự động xóa vĩnh viễn.)`)) return;
     try {
       const data = await apiJson('/api/chat/daily-tasks/delete', {
         method: 'POST',
         body: JSON.stringify({ id })
       });
       state.dailyState = data.dailyTasks || state.dailyState;
-      toast('🗑️ Đã xóa Daily Task.');
+      toast('🗑️ Đã chuyển Daily Task vào Thùng rác (tự xóa sau 7 ngày).');
+      await loadDailyTasksPage();
+    } catch (err) {
+      toast(`❌ ${err.message}`);
+    }
+  }
+
+  async function restoreTask(id) {
+    try {
+      const data = await apiJson('/api/chat/daily-tasks/trash/restore', {
+        method: 'POST',
+        body: JSON.stringify({ id })
+      });
+      state.dailyState = data.dailyTasks || state.dailyState;
+      toast('♻️ Đã khôi phục Daily Task từ Thùng rác!');
+      await loadDailyTasksPage();
+    } catch (err) {
+      toast(`❌ ${err.message}`);
+    }
+  }
+
+  async function purgeTrashTask(id = '') {
+    const msg = id
+      ? 'Xóa vĩnh viễn Daily Task này khỏi Thùng rác? Hành động này không thể hoàn tác.'
+      : 'Dọn sạch toàn bộ Thùng rác Daily Task? Hành động này không thể hoàn tác.';
+    if (!confirm(msg)) return;
+    try {
+      const data = await apiJson('/api/chat/daily-tasks/trash/purge', {
+        method: 'POST',
+        body: JSON.stringify({ id })
+      });
+      state.dailyState = data.dailyTasks || state.dailyState;
+      toast(id ? '🗑️ Đã xóa vĩnh viễn Daily Task.' : `🧹 Đã dọn sạch ${Number(data.removedCount) || 0} mục trong Thùng rác.`);
       await loadDailyTasksPage();
     } catch (err) {
       toast(`❌ ${err.message}`);
@@ -627,6 +774,9 @@
       state.dailyLogsState = data.logsState || state.dailyLogsState;
       renderDailyKpis(state.dailyState, state.dailyLogsState);
       renderDailyLogsSection();
+      if (state.activeLogModalTaskId) {
+        renderTaskLogsModalBody(state.activeLogModalTaskId);
+      }
       toast('🗑️ Đã xóa log Daily Task.');
     } catch (err) {
       toast(`❌ ${err.message}`);
@@ -1047,6 +1197,54 @@
         toast(`❌ ${err.message}`);
       }
     });
+
+    // Trash section controls
+    document.getElementById('btn-dtp-toggle-trash')?.addEventListener('click', () => {
+      const sec = document.getElementById('dtp-trash-section');
+      if (!sec) return;
+      const willShow = sec.classList.contains('hidden');
+      sec.classList.toggle('hidden', !willShow);
+      renderDailyTrash();
+      if (willShow) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    document.getElementById('btn-dtp-close-trash')?.addEventListener('click', () => {
+      document.getElementById('dtp-trash-section')?.classList.add('hidden');
+    });
+    document.getElementById('btn-dtp-empty-trash')?.addEventListener('click', () => purgeTrashTask(''));
+
+    // Per-Task Log modal controls
+    document.getElementById('btn-close-dtp-tlm')?.addEventListener('click', closeTaskLogsModal);
+    document.getElementById('dtp-task-logs-modal')?.addEventListener('click', (e) => {
+      if (e.target.id === 'dtp-task-logs-modal') closeTaskLogsModal();
+    });
+    document.getElementById('btn-dtp-tlm-jump')?.addEventListener('click', () => {
+      const id = state.activeLogModalTaskId;
+      closeTaskLogsModal();
+      filterDailyLogsByTask(id);
+    });
+    document.getElementById('btn-dtp-tlm-add')?.addEventListener('click', () => {
+      const id = state.activeLogModalTaskId;
+      closeTaskLogsModal();
+      const form = document.getElementById('dtp-log-report-form');
+      if (form) form.classList.remove('hidden');
+      const sel = document.getElementById('dtp-lr-task');
+      if (sel && id) sel.value = id;
+      document.getElementById('dtp-logs-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      document.getElementById('dtp-lr-summary')?.focus();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      const tlm = document.getElementById('dtp-task-logs-modal');
+      if (tlm && !tlm.classList.contains('hidden')) {
+        closeTaskLogsModal();
+        return;
+      }
+      const tm = document.getElementById('dtp-task-modal');
+      if (tm && !tm.classList.contains('hidden')) {
+        closeDailyTaskModal();
+      }
+    });
   }
 
   bindEvents();
@@ -1057,12 +1255,25 @@
     loadWorklogPage,
     loadDailyTasksPage,
     openDailyTaskModal,
+    openTaskLogsModal,
+    closeTaskLogsModal,
     filterDailyLogsByTask,
     toggleTask,
     runTask,
     editTask,
     deleteTask,
+    restoreTask,
+    purgeTrashTask,
     deleteDailyLog,
     deleteWorklogEntry
   };
+
+  // Auto-initialize immediately if user opened /daily or /worklog directly (before this script loaded)
+  const dailyPane = document.getElementById('tab-daily-tasks');
+  const worklogPane = document.getElementById('tab-worklog');
+  if (dailyPane && !dailyPane.classList.contains('hidden')) {
+    onTabShown('tab-daily-tasks');
+  } else if (worklogPane && !worklogPane.classList.contains('hidden')) {
+    onTabShown('tab-worklog');
+  }
 })();

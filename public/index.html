@@ -2924,6 +2924,7 @@
                   </label>
                   <button type="button" id="btn-dtp-tick" class="btn btn-accent btn-xs">⚡ Quét &amp; Chạy ngay</button>
                   <button type="button" id="btn-dtp-create" class="btn btn-primary btn-xs">➕ Tạo Daily Task</button>
+                  <button type="button" id="btn-dtp-toggle-trash" class="btn btn-ghost btn-xs">🗑️ Thùng rác (0)</button>
                   <button type="button" id="btn-dtp-refresh" class="btn btn-secondary btn-xs">🔄 Làm mới</button>
                 </div>
               </div>
@@ -2954,6 +2955,22 @@
               </div>
               <div id="dtp-tasks-grid" class="dtp-tasks-grid mt-10">
                 <p class="muted small-text">Đang tải Daily Tasks...</p>
+              </div>
+            </section>
+
+            <section id="dtp-trash-section" class="card mt-12 hidden">
+              <div class="card-head">
+                <div>
+                  <h2>🗑️ Thùng rác Daily Task (Tự xóa sau 7 ngày)</h2>
+                  <span class="muted small-text">Các Daily Task đã xóa được giữ lại trong 7 ngày để bạn khôi phục bất cứ lúc nào, sau đó hệ thống sẽ tự động xóa vĩnh viễn.</span>
+                </div>
+                <div class="wld-head-actions">
+                  <button type="button" id="btn-dtp-empty-trash" class="btn btn-danger btn-xs">🧹 Dọn sạch thùng rác</button>
+                  <button type="button" id="btn-dtp-close-trash" class="btn btn-ghost btn-xs">✕ Đóng</button>
+                </div>
+              </div>
+              <div id="dtp-trash-list" class="wld-feed mt-10">
+                <p class="muted small-text">Thùng rác đang trống.</p>
               </div>
             </section>
 
@@ -4023,13 +4040,13 @@
   </div>
 
   <!-- Create / Edit Daily Task Modal (for dedicated Daily Task page) -->
-  <div id="dtp-task-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Thiết lập Daily Task">
-    <div class="modal-card dtp-modal-card">
-      <div class="modal-head">
+  <div id="dtp-task-modal" class="editor-modal hidden" style="z-index:2750;" role="dialog" aria-modal="true" aria-label="Thiết lập Daily Task">
+    <div class="rdp-dialog dtp-modal-card">
+      <div class="editor-head">
         <strong id="dtp-modal-title">📅 Tạo Daily Task mới</strong>
         <button type="button" id="btn-close-dtp-modal" class="btn btn-xs btn-ghost">✕</button>
       </div>
-      <form id="dtp-task-form" class="dtp-form mt-8">
+      <form id="dtp-task-form" class="dtp-form">
         <input type="hidden" id="dtp-f-id" value="" />
 
         <div class="dtp-form-grid-2">
@@ -4191,6 +4208,26 @@
           <button type="submit" id="btn-save-dtp-modal" class="btn btn-xs btn-primary">💾 Lưu Daily Task</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Daily Task Per-Task Log Popup Modal -->
+  <div id="dtp-task-logs-modal" class="editor-modal hidden" style="z-index:2760;" role="dialog" aria-modal="true" aria-label="Log báo cáo Daily Task">
+    <div class="rdp-dialog dtp-modal-card">
+      <div class="editor-head">
+        <div style="min-width:0;">
+          <strong id="dtp-tlm-title">📊 Log báo cáo Daily Task</strong>
+          <div id="dtp-tlm-sub" class="proj-path">Tổng hợp lịch sử chạy &amp; báo cáo tình trạng hàng ngày</div>
+        </div>
+        <div class="btn-group">
+          <button type="button" id="btn-dtp-tlm-add" class="btn btn-xs btn-accent">📝 Ghi báo cáo</button>
+          <button type="button" id="btn-dtp-tlm-jump" class="btn btn-xs btn-secondary">⬇️ Bảng Log đầy đủ</button>
+          <button type="button" id="btn-close-dtp-tlm" class="btn btn-xs btn-ghost">✕</button>
+        </div>
+      </div>
+      <div id="dtp-tlm-body" class="dtp-tlm-body">
+        <p class="muted small-text">Đang tải log...</p>
+      </div>
     </div>
   </div>
 

@@ -3957,6 +3957,22 @@ async function handleRequest(req, res) {
         }
       }
 
+      if (req.method === 'POST' && pathname === '/api/chat/daily-tasks/trash/restore') {
+        const body = await readJsonBody(req);
+        try {
+          const task = dailyTasks.restoreTask(body.id);
+          return sendJson(res, 200, { ok: true, task, dailyTasks: dailyTasks.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 404, { error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/daily-tasks/trash/purge') {
+        const body = await readJsonBody(req);
+        const removedCount = dailyTasks.purgeTrashTask(body?.id || '');
+        return sendJson(res, 200, { ok: true, removedCount, dailyTasks: dailyTasks.getPublicState() });
+      }
+
       if (req.method === 'POST' && pathname === '/api/chat/daily-tasks/machines') {
         const body = await readJsonBody(req);
         try {
