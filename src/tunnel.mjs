@@ -42,6 +42,7 @@ export class TunnelManager {
     this.quickUrl = '';
     this.lastError = null;
     this.cloudflaredAvailable = false;
+    this.registered = false;
   }
 
   async init() {
@@ -76,6 +77,7 @@ export class TunnelManager {
       quickUrl: this.quickUrl || '',
       activePublicUrl: this.getActivePublicUrl(),
       hasCfToken: Boolean(cfg.cfTunnelToken),
+      registered: this.registered,
       lastError: this.lastError
     };
   }
@@ -86,11 +88,118 @@ export class TunnelManager {
       this.proc = null;
     }
     this.quickUrl = '';
+    this.registered = false;
     this.status = 'idle';
     this.mode = 'manual';
   }
 
-  async startNamedTunnel(token) {
+  async stopExternalCloudflared({ excludePid = null } = {}) {
+    const ownPid = Number(excludePid ?? this.proc?.pid ?? 0) || 0;
+    const stoppedPids = [];
+
+    if (process.platform === 'win32') {
+      await execFileAsync('sc', ['stop', 'cloudflared'], { timeout: 4000, windowsHide: true }).catch(() => {});
+      await execFileAsync('sc', ['config', 'cloudflared', 'start=', 'disabled'], { timeout: 4000, windowsHide: true }).catch(() => {});
+      try {
+        const { stdout } = await execFileAsync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-Command',
+            "Get-CimInstance Win32_Process -Filter \"Name='cloudflared.exe'\" | Select-Object -ExpandProperty ProcessId"
+          ],
+          { timeout: 4000, windowsHide: true }
+        );
+        const pids = String(stdout || '')
+          .split(/\r?\n/)
+          .map((s) => Number(s.trim()))
+          .filter((p) => Number.isInteger(p) && p > 0 && p !== ownPid);
+        for (const pid of pids) {
+          try {
+            process.kill(pid, 'SIGTERM');
+            stoppedPids.push(pid);
+          } catch {}
+        }
+      } catch {}
+      return { ok: true, stoppedPids };
+    }
+
+    await execFileAsync('systemctl', ['stop', 'cloudflared'], { timeout: 4000 }).catch(() => {});
+    await execFileAsync('systemctl', ['disable', 'cloudflared'], { timeout: 4000 }).catch(() => {});
+    try {
+      const { stdout } = await execFileAsync('pgrep', ['-x', 'cloudflared'], { timeout: 3000 });
+      const pids = String(stdout || '')
+        .split(/\r?\n/)
+        .map((s) => Number(s.trim()))
+        .filter((p) => Number.isInteger(p) && p > 0 && p !== ownPid);
+      for (const pid of pids) {
+        try {
+          process.kill(pid, 'SIGTERM');
+          stoppedPids.push(pid);
+        } catch {}
+      }
+    } catch {}
+    return { ok: true, stoppedPids };
+  }
+
+  attachTunnelProcess(child, waitForRegisteredMs = 0, fallbackWaitMs = 1500) {
+    this.proc = child;
+    this.registered = false;
+
+    let settleWait = null;
+    const onOutput = (chunk) => {
+      const text = chunk.toString('utf8');
+      if (/Registered tunnel connection/i.test(text)) {
+        this.registered = true;
+        this.status = 'running';
+        this.lastError = null;
+        if (settleWait) settleWait();
+      } else if (/Connected/i.test(text)) {
+        this.status = 'running';
+        this.lastError = null;
+      }
+      if (/error|failed|invalid/i.test(text) && this.status !== 'running') {
+        this.lastError = text.trim().slice(-200);
+      }
+    };
+    child.stdout.on('data', onOutput);
+    child.stderr.on('data', onOutput);
+    child.on('exit', (code) => {
+      if (this.proc === child) {
+        this.proc = null;
+        this.registered = false;
+        if (code !== 0 && code !== null) {
+          this.status = 'error';
+          this.lastError = this.lastError || `cloudflared thoát với mã ${code}`;
+        } else {
+          this.status = 'idle';
+        }
+      }
+      if (settleWait) settleWait();
+    });
+
+    const targetWait = waitForRegisteredMs > 0 ? waitForRegisteredMs : fallbackWaitMs;
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        settleWait = null;
+        if (this.proc === child && this.status === 'starting') {
+          this.status = 'running';
+        }
+        resolve(this.getState());
+      };
+      settleWait = finish;
+      const timer = setTimeout(finish, targetWait);
+      if (this.registered || this.proc !== child) {
+        finish();
+      }
+    });
+  }
+
+  async startNamedTunnel(token, { waitForRegisteredMs = 0 } = {}) {
     this.stop();
     const bin = await findCloudflared();
     this.cloudflaredAvailable = Boolean(bin);
@@ -115,41 +224,10 @@ export class TunnelManager {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
     });
-    this.proc = child;
-
-    const onOutput = (chunk) => {
-      const text = chunk.toString('utf8');
-      if (/Registered tunnel connection/i.test(text) || /Connected/i.test(text)) {
-        this.status = 'running';
-        this.lastError = null;
-      }
-      if (/error|failed|invalid/i.test(text) && this.status !== 'running') {
-        this.lastError = text.trim().slice(-200);
-      }
-    };
-    child.stdout.on('data', onOutput);
-    child.stderr.on('data', onOutput);
-    child.on('exit', (code) => {
-      if (this.proc === child) {
-        this.proc = null;
-        if (code !== 0 && code !== null) {
-          this.status = 'error';
-          this.lastError = this.lastError || `cloudflared thoát với mã ${code}`;
-        } else {
-          this.status = 'idle';
-        }
-      }
-    });
-
-    // Wait briefly to catch immediate invalid token errors
-    await new Promise((r) => setTimeout(r, 1500));
-    if (this.proc === child && this.status === 'starting') {
-      this.status = 'running';
-    }
-    return this.getState();
+    return this.attachTunnelProcess(child, waitForRegisteredMs, 1500);
   }
 
-  async startConfigTunnel({ configPath, tunnelName }) {
+  async startConfigTunnel({ configPath, tunnelName, waitForRegisteredMs = 0 }) {
     this.stop();
     const bin = await findCloudflared();
     this.cloudflaredAvailable = Boolean(bin);
@@ -176,37 +254,7 @@ export class TunnelManager {
         windowsHide: true
       }
     );
-    this.proc = child;
-
-    const onOutput = (chunk) => {
-      const text = chunk.toString('utf8');
-      if (/Registered tunnel connection/i.test(text) || /Connected/i.test(text)) {
-        this.status = 'running';
-        this.lastError = null;
-      }
-      if (/error|failed|invalid/i.test(text) && this.status !== 'running') {
-        this.lastError = text.trim().slice(-200);
-      }
-    };
-    child.stdout.on('data', onOutput);
-    child.stderr.on('data', onOutput);
-    child.on('exit', (code) => {
-      if (this.proc === child) {
-        this.proc = null;
-        if (code !== 0 && code !== null) {
-          this.status = 'error';
-          this.lastError = this.lastError || `cloudflared thoát với mã ${code}`;
-        } else {
-          this.status = 'idle';
-        }
-      }
-    });
-
-    await new Promise((r) => setTimeout(r, 1800));
-    if (this.proc === child && this.status === 'starting') {
-      this.status = 'running';
-    }
-    return this.getState();
+    return this.attachTunnelProcess(child, waitForRegisteredMs, 1800);
   }
 
   async waitUntilReachable(url, maxWaitMs = 20000) {

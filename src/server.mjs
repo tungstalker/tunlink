@@ -182,7 +182,7 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.32';
+let APP_VERSION = '5.17.33';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
@@ -6223,7 +6223,7 @@ async function handleRequest(req, res) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(takeoverPayload),
-          timeoutMs: 25000
+          timeoutMs: 35000
         });
         const remoteData = await remoteRes.json().catch(() => ({}));
         if (!remoteRes.ok) {
@@ -6235,7 +6235,6 @@ async function handleRequest(req, res) {
         }
 
         if (mode === 'named' || mode === 'config') {
-          tunnel.stop();
           config.cfTunnelToken = '';
           config.cfTunnelConfig = '';
           config.cfTunnelName = '';
@@ -6254,10 +6253,18 @@ async function handleRequest(req, res) {
         ensureSwarmState(config);
         syncNodeSlots(config, saveConfig);
         saveConfig(config);
-        setTimeout(() => {
-          discovery.syncAll();
-          desktopTunnelClient.syncPeers();
-        }, 600);
+
+        const cutoverDelayMs = 2500;
+        setTimeout(async () => {
+          try {
+            if (mode === 'named' || mode === 'config') {
+              tunnel.stop();
+              await tunnel.stopExternalCloudflared().catch(() => {});
+            }
+            discovery.syncAll();
+            desktopTunnelClient.syncPeers();
+          } catch {}
+        }, cutoverDelayMs);
 
         return sendJson(res, 200, {
           ok: true,
@@ -6266,6 +6273,8 @@ async function handleRequest(req, res) {
           publicUrl: resolvedPublicUrl,
           tunnelMode: mode,
           tunnelTransferred: mode !== 'manual',
+          registered: Boolean(remoteData.registered),
+          cutoverDelayMs,
           targetLanUrl: resolved.node.lanUrl || ''
         });
       }
@@ -9672,15 +9681,18 @@ async function handleRequest(req, res) {
         }
         const mode = String(body.tunnelMode || 'manual').trim().toLowerCase();
 
+        let tunnelRegistered = false;
         if (mode === 'named') {
           const tok = String(body.cfTunnelToken || '').trim();
           if (!tok) {
             return sendJson(res, 400, { ok: false, error: 'Thiếu Cloudflare Tunnel Token để khởi chạy trên máy đích.' });
           }
+          await tunnel.stopExternalCloudflared().catch(() => {});
           if (nextPublicUrl) config.publicUrl = nextPublicUrl;
           config.tunnelMode = 'named';
           config.cfTunnelToken = tok;
-          const st = await tunnel.startNamedTunnel(tok);
+          const st = await tunnel.startNamedTunnel(tok, { waitForRegisteredMs: 12000 });
+          tunnelRegistered = Boolean(st.registered);
           if (st.status !== 'running') {
             tunnel.stop();
             restoreSnapshot();
@@ -9702,11 +9714,13 @@ async function handleRequest(req, res) {
           } catch (err) {
             return sendJson(res, 400, { ok: false, error: err.message });
           }
+          await tunnel.stopExternalCloudflared().catch(() => {});
           if (nextPublicUrl) config.publicUrl = nextPublicUrl;
           config.tunnelMode = 'config';
           config.cfTunnelConfig = installed.configPath;
           config.cfTunnelName = installed.tunnelName;
-          const st = await tunnel.startConfigTunnel({ configPath: installed.configPath, tunnelName: installed.tunnelName });
+          const st = await tunnel.startConfigTunnel({ configPath: installed.configPath, tunnelName: installed.tunnelName, waitForRegisteredMs: 12000 });
+          tunnelRegistered = Boolean(st.registered);
           if (st.status !== 'running') {
             tunnel.stop();
             restoreSnapshot();
@@ -9744,6 +9758,7 @@ async function handleRequest(req, res) {
           hostNodeId: config.nodeId,
           hostNodeName: config.nodeName,
           publicUrl: config.publicUrl || '',
+          registered: tunnelRegistered,
           tunnelState: tunnel.getState()
         });
       }

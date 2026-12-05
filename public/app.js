@@ -10991,7 +10991,7 @@ window.transferSwarmHostToNode = async function (nodeId, nodeName = '') {
   const prevText = btn ? btn.textContent : '';
   if (btn) {
     btn.disabled = true;
-    btn.textContent = `⏳ Đang dời Host sang ${label}...`;
+    btn.textContent = `⏳ [1/3] Đang bật Tunnel & bàn giao sang ${label}...`;
   }
 
   try {
@@ -11028,18 +11028,43 @@ window.transferSwarmHostToNode = async function (nodeId, nodeName = '') {
     }
 
     const nextUrl = data.publicUrl || data.targetLanUrl || '';
-    showToast(`👑 Đã dời Host làm chủ Swarm sang "${data.newHostName || label}" thành công!${nextUrl ? ` (${nextUrl})` : ''}`);
     const box = document.getElementById('home-host-transfer-box');
     if (box) box.dataset.renderKey = '';
     lastHomeGridFp = '';
-    await fetchMesh();
-    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
 
     if (data.tunnelTransferred && data.publicUrl && window.location.origin === data.publicUrl) {
-      setTimeout(() => {
-        window.location.reload();
-      }, 2500);
+      if (btn) btn.textContent = `⏳ [2/3] Đang chờ ${data.newHostName || label} tiếp nhận domain...`;
+      showToast(`⏳ Đã bật Tunnel trên "${data.newHostName || label}". Đang chuyển mạch không gián đoạn...`);
+
+      let cutoverConfirmed = false;
+      for (let attempt = 0; attempt < 15; attempt++) {
+        await new Promise((r) => setTimeout(r, 1500));
+        try {
+          const hRes = await fetch('/api/health', { cache: 'no-store' });
+          if (hRes.ok) {
+            const hData = await hRes.json().catch(() => null);
+            if (hData && hData.nodeId === cleanId) {
+              cutoverConfirmed = true;
+              break;
+            }
+          }
+        } catch {}
+      }
+
+      if (cutoverConfirmed) {
+        if (btn) btn.textContent = `✅ [3/3] ${data.newHostName || label} đã tiếp nhận Host!`;
+        showToast(`✅ ${data.newHostName || label} đã tiếp nhận Host thành công! Đang tải lại giao diện...`);
+        setTimeout(() => window.location.reload(), 600);
+        return;
+      }
+
+      showToast(`👑 Đã dời Host sang "${data.newHostName || label}"! Nếu trang chưa tự chuyển, mở: ${nextUrl}`);
+    } else {
+      showToast(`👑 Đã dời Host làm chủ Swarm sang "${data.newHostName || label}" thành công!${nextUrl ? ` (${nextUrl})` : ''}`);
     }
+
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
   } catch (err) {
     showToast(`❌ Lỗi khi dời Host: ${err.message}`);
   } finally {
