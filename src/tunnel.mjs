@@ -93,28 +93,44 @@ export class TunnelManager {
     this.mode = 'manual';
   }
 
-  async stopExternalCloudflared({ excludePid = null } = {}) {
+  async stopExternalCloudflared({ excludePid = null, matchToken = '', matchConfigName = '' } = {}) {
     const ownPid = Number(excludePid ?? this.proc?.pid ?? 0) || 0;
+    const cleanToken = String(matchToken || '').trim();
+    const cleanConfigName = String(matchConfigName || '').trim();
     const stoppedPids = [];
 
+    // Only clean up orphaned cloudflared processes that explicitly belong to TunLink's own token or config!
+    // Never touch system services or tunnels belonging to other projects (e.g. ksna.site).
+    if (!cleanToken && !cleanConfigName) {
+      return { ok: true, stoppedPids };
+    }
+
+    const matchesTunLink = (cmdLine) => {
+      const cmd = String(cmdLine || '');
+      if (!cmd) return false;
+      if (cleanToken && cmd.includes(cleanToken)) return true;
+      if (cleanConfigName && cmd.includes(cleanConfigName)) return true;
+      return false;
+    };
+
     if (process.platform === 'win32') {
-      await execFileAsync('sc', ['stop', 'cloudflared'], { timeout: 4000, windowsHide: true }).catch(() => {});
-      await execFileAsync('sc', ['config', 'cloudflared', 'start=', 'disabled'], { timeout: 4000, windowsHide: true }).catch(() => {});
       try {
         const { stdout } = await execFileAsync(
           'powershell.exe',
           [
             '-NoProfile',
             '-Command',
-            "Get-CimInstance Win32_Process -Filter \"Name='cloudflared.exe'\" | Select-Object -ExpandProperty ProcessId"
+            "Get-CimInstance Win32_Process -Filter \"Name='cloudflared.exe'\" | ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }"
           ],
           { timeout: 4000, windowsHide: true }
         );
-        const pids = String(stdout || '')
-          .split(/\r?\n/)
-          .map((s) => Number(s.trim()))
-          .filter((p) => Number.isInteger(p) && p > 0 && p !== ownPid);
-        for (const pid of pids) {
+        for (const line of String(stdout || '').split(/\r?\n/)) {
+          const sep = line.indexOf('|');
+          if (sep <= 0) continue;
+          const pid = Number(line.slice(0, sep).trim());
+          const cmd = line.slice(sep + 1);
+          if (!Number.isInteger(pid) || pid <= 0 || pid === ownPid) continue;
+          if (!matchesTunLink(cmd)) continue;
           try {
             process.kill(pid, 'SIGTERM');
             stoppedPids.push(pid);
@@ -124,15 +140,15 @@ export class TunnelManager {
       return { ok: true, stoppedPids };
     }
 
-    await execFileAsync('systemctl', ['stop', 'cloudflared'], { timeout: 4000 }).catch(() => {});
-    await execFileAsync('systemctl', ['disable', 'cloudflared'], { timeout: 4000 }).catch(() => {});
     try {
-      const { stdout } = await execFileAsync('pgrep', ['-x', 'cloudflared'], { timeout: 3000 });
-      const pids = String(stdout || '')
-        .split(/\r?\n/)
-        .map((s) => Number(s.trim()))
-        .filter((p) => Number.isInteger(p) && p > 0 && p !== ownPid);
-      for (const pid of pids) {
+      const { stdout } = await execFileAsync('pgrep', ['-af', 'cloudflared'], { timeout: 3000 });
+      for (const line of String(stdout || '').split(/\r?\n/)) {
+        const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+        if (!m) continue;
+        const pid = Number(m[1]);
+        const cmd = m[2] || '';
+        if (!Number.isInteger(pid) || pid <= 0 || pid === ownPid) continue;
+        if (!matchesTunLink(cmd)) continue;
         try {
           process.kill(pid, 'SIGTERM');
           stoppedPids.push(pid);

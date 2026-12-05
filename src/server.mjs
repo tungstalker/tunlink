@@ -182,7 +182,7 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.35';
+let APP_VERSION = '5.17.36';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
@@ -1794,7 +1794,10 @@ async function executeHostTransferOut({ targetNodeId, publicUrl, cfTunnelToken }
     try {
       if (mode === 'named' || mode === 'config') {
         tunnel.stop();
-        await tunnel.stopExternalCloudflared().catch(() => {});
+        await tunnel.stopExternalCloudflared({
+          matchToken: mode === 'named' ? resolvedToken : '',
+          matchConfigName: mode === 'config' ? 'tunlink-host-config.yml' : ''
+        }).catch(() => {});
       }
       discovery.syncAll();
       desktopTunnelClient.syncPeers();
@@ -9835,7 +9838,7 @@ async function handleRequest(req, res) {
           if (!tok) {
             return sendJson(res, 400, { ok: false, error: 'Thiếu Cloudflare Tunnel Token để khởi chạy trên máy đích.' });
           }
-          await tunnel.stopExternalCloudflared().catch(() => {});
+          await tunnel.stopExternalCloudflared({ matchToken: tok }).catch(() => {});
           if (nextPublicUrl) config.publicUrl = nextPublicUrl;
           config.tunnelMode = 'named';
           config.cfTunnelToken = tok;
@@ -9862,7 +9865,7 @@ async function handleRequest(req, res) {
           } catch (err) {
             return sendJson(res, 400, { ok: false, error: err.message });
           }
-          await tunnel.stopExternalCloudflared().catch(() => {});
+          await tunnel.stopExternalCloudflared({ matchConfigName: 'tunlink-host-config.yml' }).catch(() => {});
           if (nextPublicUrl) config.publicUrl = nextPublicUrl;
           config.tunnelMode = 'config';
           config.cfTunnelConfig = installed.configPath;
