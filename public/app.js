@@ -10931,17 +10931,17 @@ function renderHomeHostTransferBox(node) {
     ? ''
     : `
       <div class="host-transfer-form">
-        <label>
-          <span class="muted">Domain công khai giữ nguyên (tùy chọn)</span>
+        <div class="host-transfer-field">
+          <label for="host-transfer-domain" class="muted">Domain công khai giữ nguyên (tùy chọn)</label>
           <input id="host-transfer-domain" type="text" placeholder="VD: https://tunlink.example.com" value="${escapeHtml(defaultDomain)}" />
-        </label>
-        <label>
-          <span class="muted">Cloudflare Tunnel Token cho máy mới (tùy chọn)</span>
+        </div>
+        <div class="host-transfer-field">
+          <label for="host-transfer-token" class="muted">Cloudflare Tunnel Token cho máy mới (tùy chọn)</label>
           <div style="display:flex;gap:6px;align-items:center;">
             <input id="host-transfer-token" type="password" autocomplete="off" placeholder="Dán eyJh... nếu muốn máy đích tự chạy Tunnel 24/24" style="flex:1;min-width:0;" />
-            <a href="https://one.dash.cloudflare.com/?to=/:account/networks/tunnels" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs" style="white-space:nowrap;" title="Mở Cloudflare Zero Trust → Tunnels → Configure → copy chuỗi eyJh...">🔑 Lấy Token ↗</a>
+            <a href="https://one.dash.cloudflare.com/?to=/:account/networks/tunnels" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs" style="white-space:nowrap;text-decoration:none;" onclick="event.stopPropagation();" title="Mở Cloudflare Zero Trust → Tunnels → Configure → copy chuỗi eyJh...">🔑 Lấy Token ↗</a>
           </div>
-        </label>
+        </div>
       </div>`;
 
   box.innerHTML = `

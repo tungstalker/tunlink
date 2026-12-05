@@ -4572,7 +4572,7 @@ html[data-theme="light"] .host-transfer-panel {
   gap: 10px;
   margin-top: 10px;
 }
-.host-transfer-form label {
+.host-transfer-form .host-transfer-field {
   display: flex;
   flex-direction: column;
   gap: 4px;
