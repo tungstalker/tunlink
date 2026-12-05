@@ -215,10 +215,10 @@ async function probeLocalTunLinkAgent(ports = [48788]) {
   const uniquePorts = Array.from(new Set((Array.isArray(ports) && ports.length ? ports : [48788]).map((p) => Number(p) || 48788)));
   const candidates = [];
   for (const p of uniquePorts) {
-    candidates.push(`http://127.0.0.1:${p}/api/health`);
+    candidates.push(`http://localhost:${p}/api/health`);
   }
-  if (uniquePorts.length > 0) {
-    candidates.push(`http://localhost:${uniquePorts[0]}/api/health`);
+  for (const p of uniquePorts) {
+    candidates.push(`http://127.0.0.1:${p}/api/health`);
   }
 
   for (const endpoint of candidates) {
@@ -4248,6 +4248,7 @@ function showWebShell(sess) {
     domPill.textContent = hostLabel;
   }
   fetchMesh();
+  refreshLocalBrowserIdentityAndPin(true);
   if (window.TunLinkCustomizations && typeof window.TunLinkCustomizations.load === 'function') {
     window.TunLinkCustomizations.load(false);
   }
@@ -9959,6 +9960,56 @@ window.rotateHomeCardPin = async function (nodeId, nodeName = '') {
   }
 };
 
+window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hubNodeName = '') {
+  const info = getVerifiedOwnPinInfo(localNodeId);
+  if (!info?.localBaseUrl) {
+    return showToast('🔒 Không kết nối được TunLink cục bộ trên máy này (http://localhost:48788).');
+  }
+  try {
+    const res = await fetch(`${info.localBaseUrl}/api/control-acl/grant`, {
+      method: 'POST',
+      mode: 'cors',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId: hubNodeId, nodeName: hubNodeName })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không cấp được quyền điều khiển.'}`);
+    showToast(`✅ Đã cấp quyền cho ${hubNodeName || hubNodeId} điều khiển máy này!`);
+    focusedSlotSettings = null;
+    lastControlAclFp = '';
+    lastHomeGridFp = '';
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối máy cục bộ: ${err.message}`);
+  }
+};
+
+window.revokeHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hubNodeName = '') {
+  const info = getVerifiedOwnPinInfo(localNodeId);
+  if (!info?.localBaseUrl) {
+    return showToast('🔒 Không kết nối được TunLink cục bộ trên máy này (http://localhost:48788).');
+  }
+  try {
+    const res = await fetch(`${info.localBaseUrl}/api/control-acl/revoke`, {
+      method: 'POST',
+      mode: 'cors',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId: hubNodeId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không thu hồi được quyền điều khiển.'}`);
+    showToast(`🔒 Đã thu hồi quyền của ${hubNodeName || hubNodeId} trên máy này.`);
+    focusedSlotSettings = null;
+    lastControlAclFp = '';
+    lastHomeGridFp = '';
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối máy cục bộ: ${err.message}`);
+  }
+};
+
 function renderHomeMachineTiles(nodes) {
   const grid = document.getElementById('home-machines-grid');
   const summaryEl = document.getElementById('home-machines-summary');
@@ -10086,24 +10137,27 @@ function renderHomeMachineTiles(nodes) {
 
     const tags = [];
     if (m.isSelf) tags.push('<span class="tag tag-blue">Máy này</span>');
-    else if (m.online) {
-      tags.push(m.routeType === 'lan' ? '<span class="tag">🏠 LAN</span>' : '<span class="tag">🌐 Internet</span>');
-      tags.push(
-        m.canControl
-          ? '<span class="tag tag-ok">🎮 Điều khiển được</span>'
-          : '<span class="tag tag-lock">🔒 Cần Mã PIN</span>'
-      );
-      tags.push(
-        m.allowsInboundControl
-          ? '<span class="tag tag-ok">🤝 Cho phép máy kia</span>'
-          : '<span class="tag">🛡️ Chưa cấp quyền máy kia</span>'
-      );
-    } else {
-      tags.push(
-        m.allowsInboundControl
-          ? '<span class="tag tag-ok">🤝 Cho phép máy kia</span>'
-          : '<span class="tag">🛡️ Chưa cấp quyền máy kia</span>'
-      );
+    else {
+      if (m.ownPin) tags.push('<span class="tag tag-blue">📍 Máy bạn đang ngồi</span>');
+      if (m.online) {
+        tags.push(m.routeType === 'lan' ? '<span class="tag">🏠 LAN</span>' : '<span class="tag">🌐 Internet</span>');
+        tags.push(
+          m.canControl
+            ? '<span class="tag tag-ok">🎮 Điều khiển được</span>'
+            : '<span class="tag tag-lock">🔒 Cần Mã PIN</span>'
+        );
+        tags.push(
+          m.allowsInboundControl
+            ? '<span class="tag tag-ok">🤝 Cho phép máy kia</span>'
+            : '<span class="tag">🛡️ Chưa cấp quyền máy kia</span>'
+        );
+      } else {
+        tags.push(
+          m.allowsInboundControl
+            ? '<span class="tag tag-ok">🤝 Cho phép máy kia</span>'
+            : '<span class="tag">🛡️ Chưa cấp quyền máy kia</span>'
+        );
+      }
     }
     if (m.ollamaAvailable && m.activeModel) {
       tags.push(`<span class="tag">🧠 ${escapeHtml(m.activeModel)}</span>`);
@@ -10148,8 +10202,21 @@ function renderHomeMachineTiles(nodes) {
 
     let aclBarHtml = '';
     if (!m.isSelf && m.deviceType !== 'browser') {
+      const safeSelfIdJs = escapeJsAttr(meshData?.selfNodeId || '');
+      const safeSelfNameJs = escapeJsAttr(meshData?.self?.nodeName || 'máy chủ');
+      const isPhysicalPeerHere = Boolean(m.ownPin);
       const outboundHtml = !m.online
         ? `<div class="hmc-acl-row"><span class="hmc-acl-label">${selfNameEsc} → ${peerNameEsc}: <strong>⚫ Offline</strong></span></div>`
+        : isPhysicalPeerHere
+        ? (m.canControl
+          ? `<div class="hmc-acl-row">
+              <span class="hmc-acl-label">🎮 <strong>${selfNameEsc}</strong> đang ĐK máy này</span>
+              <button type="button" class="btn btn-warn-xs btn-xs" onclick="revokeHubControlOnLocalAgent('${safeNodeIdJs}', '${safeSelfIdJs}', '${safeSelfNameJs}')">🔒 Thu hồi quyền</button>
+            </div>`
+          : `<div class="hmc-acl-row">
+              <span class="hmc-acl-label">🛡️ ${selfNameEsc} chưa ĐK máy này</span>
+              <button type="button" class="btn btn-accent btn-xs" onclick="grantHubControlOnLocalAgent('${safeNodeIdJs}', '${safeSelfIdJs}', '${safeSelfNameJs}')">✅ Cấp quyền cho ${selfNameEsc}</button>
+            </div>`)
         : m.canControl
         ? `<div class="hmc-acl-row">
             <span class="hmc-acl-label">🎮 <strong>${selfNameEsc}</strong> đang ĐK ${peerNameEsc}</span>
@@ -10486,6 +10553,9 @@ function updateHomeDetailHeader(nodeId) {
           </div>
         </div>`;
 
+    const safeSelfIdAttr = escapeJsAttr(selfNode.nodeId || '');
+    const safeSelfNameAttr = escapeJsAttr(selfNode.nodeName || 'Máy này');
+    const isPhysicalPeerSelf = Boolean(verifiedPin?.localBaseUrl);
     const outboundRow = !node.online
       ? `<div class="acl-rel-row is-offline">
           <div class="acl-rel-info">
@@ -10493,6 +10563,26 @@ function updateHomeDetailHeader(nodeId) {
             <span class="acl-rel-state">⚫ <strong>${peerNameEsc}</strong> hiện đang Offline</span>
           </div>
         </div>`
+      : isPhysicalPeerSelf
+      ? (outboundAllowed
+        ? `<div class="acl-rel-row is-allowed">
+            <div class="acl-rel-info">
+              <span class="acl-rel-dir">${selfNameEsc} → ${peerNameEsc}</span>
+              <span class="acl-rel-state">✅ <strong>${selfNameEsc}</strong> đang có quyền điều khiển máy này (<strong>${peerNameEsc}</strong>)</span>
+            </div>
+            <div class="acl-rel-actions">
+              <button type="button" class="btn btn-warn-xs btn-xs" onclick="revokeHubControlOnLocalAgent('${safeId}', '${safeSelfIdAttr}', '${safeSelfNameAttr}')">🔒 Thu hồi quyền của ${selfNameEsc}</button>
+            </div>
+          </div>`
+        : `<div class="acl-rel-row is-locked">
+            <div class="acl-rel-info">
+              <span class="acl-rel-dir">${selfNameEsc} → ${peerNameEsc}</span>
+              <span class="acl-rel-state">🛡️ Bạn đang ngồi trên <strong>${peerNameEsc}</strong> — bấm nút bên phải để cấp quyền cho <strong>${selfNameEsc}</strong> điều khiển máy này ngay</span>
+            </div>
+            <div class="acl-rel-actions">
+              <button type="button" class="btn btn-accent btn-xs" onclick="grantHubControlOnLocalAgent('${safeId}', '${safeSelfIdAttr}', '${safeSelfNameAttr}')">✅ Cấp quyền cho ${selfNameEsc} (không cần PIN)</button>
+            </div>
+          </div>`)
       : outboundAllowed
       ? `<div class="acl-rel-row is-allowed">
           <div class="acl-rel-info">
