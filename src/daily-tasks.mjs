@@ -444,16 +444,29 @@ export class DailyTaskManager {
         events: Array.isArray(parsed.events) ? parsed.events.slice(0, 60) : [],
         processedEventIds: Array.isArray(parsed.processedEventIds) ? parsed.processedEventIds.slice(-300) : [],
         runs: Array.isArray(parsed.runs)
-          ? parsed.runs.slice(0, 80).map((r) => (
-              r && r.status === 'running'
-                ? {
-                    ...r,
-                    status: 'error',
-                    finishedAt: r.finishedAt || new Date().toISOString(),
-                    summary: r.summary === 'Đang gửi vào luồng xử lý AI...' ? 'Bị gián đoạn do khởi động lại máy chủ TunLink' : r.summary
-                  }
-                : r
-            ))
+          ? parsed.runs.slice(0, 300).map((r) => {
+              if (!r) return r;
+              const isInterrupted = r.status === 'running';
+              const finishedAt = isInterrupted ? (r.finishedAt || new Date().toISOString()) : (r.finishedAt || null);
+              const startedAt = r.startedAt || finishedAt || new Date().toISOString();
+              const summary = isInterrupted && r.summary === 'Đang gửi vào luồng xử lý AI...'
+                ? 'Bị gián đoạn do khởi động lại máy chủ TunLink'
+                : String(r.summary || '');
+              const durationMs = Number(r.durationMs) || (startedAt && finishedAt
+                ? Math.max(0, new Date(finishedAt).getTime() - new Date(startedAt).getTime())
+                : 0);
+              return {
+                ...r,
+                status: isInterrupted ? 'error' : (r.status || 'done'),
+                startedAt,
+                finishedAt,
+                dateKey: r.dateKey || formatLocalDateKey(startedAt || new Date()),
+                durationMs,
+                summary,
+                report: String(r.report || summary || '').slice(0, 4000),
+                source: r.source || (r.triggerType === 'manual' ? 'manual' : 'auto')
+              };
+            })
           : []
       };
       if (addedBuiltIn) this._writeState(loaded);
@@ -518,7 +531,7 @@ export class DailyTaskManager {
   save() {
     this.state.events = (this.state.events || []).slice(0, 60);
     this.state.processedEventIds = (this.state.processedEventIds || []).slice(-300);
-    this.state.runs = (this.state.runs || []).slice(0, 80);
+    this.state.runs = (this.state.runs || []).slice(0, 300);
     this._writeState(this.state);
   }
 
@@ -966,9 +979,13 @@ export class DailyTaskManager {
       triggerDetail: String(triggerDetail || event?.title || '').slice(0, 220),
       jobId: null,
       status: 'running',
+      dateKey: formatLocalDateKey(now),
       startedAt: now.toISOString(),
       finishedAt: null,
-      summary: 'Đang gửi vào luồng xử lý AI...'
+      durationMs: 0,
+      summary: 'Đang gửi vào luồng xử lý AI...',
+      report: '',
+      source: triggerType === 'manual' ? 'manual' : 'auto'
     };
 
     this.state.runs.unshift(runEntry);
@@ -991,26 +1008,22 @@ export class DailyTaskManager {
         if (!this.runningJobsByTask.has(task.id)) this.runningJobsByTask.set(task.id, new Set());
         this.runningJobsByTask.get(task.id).add(jobId);
       } else {
+        const fin = this._now();
         runEntry.status = 'done';
-        runEntry.finishedAt = this._now().toISOString();
+        runEntry.finishedAt = fin.toISOString();
+        runEntry.durationMs = Math.max(0, fin.getTime() - now.getTime());
         runEntry.summary = 'Đã gửi yêu cầu thành công.';
-      }
-
-      if (this.worklog && typeof this.worklog.add === 'function') {
-        this.worklog.add({
-          category: 'daily-task',
-          actor: `📅 Daily Task${scopeSuffix}`,
-          title: `Chạy Daily Task: ${task.title}`,
-          summary: `${triggerLabel}${triggerDetail ? ` — ${triggerDetail}` : ''}`,
-          status: 'running'
-        });
+        runEntry.report = runEntry.summary;
       }
 
       return { ok: true, run: runEntry, job: result?.job || null };
     } catch (err) {
+      const fin = this._now();
       runEntry.status = 'error';
-      runEntry.finishedAt = this._now().toISOString();
+      runEntry.finishedAt = fin.toISOString();
+      runEntry.durationMs = Math.max(0, fin.getTime() - now.getTime());
       runEntry.summary = err.message || 'Lỗi khi chạy Daily Task.';
+      runEntry.report = runEntry.summary;
       return { ok: false, error: err.message, run: runEntry };
     }
   }
@@ -1045,9 +1058,13 @@ export class DailyTaskManager {
         triggerDetail: String(triggerDetail || '').slice(0, 220),
         jobId: null,
         status: 'running',
+        dateKey: formatLocalDateKey(now),
         startedAt: now.toISOString(),
         finishedAt: null,
-        summary: 'Đang quét danh mục Model AI sống trên tất cả ứng dụng & tài khoản...'
+        durationMs: 0,
+        summary: 'Đang quét danh mục Model AI sống trên tất cả ứng dụng & tài khoản...',
+        report: '',
+        source: triggerType === 'manual' ? 'manual' : 'auto'
       };
       this.runningTaskIds.add(task.id);
       task.lastRunAt = now.toISOString();
@@ -1062,16 +1079,20 @@ export class DailyTaskManager {
       try {
         const res = await this.modelCatalog.refreshAll({ includePeers: true, reason: `daily-task:${triggerType}` });
         const summary = res?.summary || (res?.ok ? 'Đã cập nhật danh mục Model AI sống.' : (res?.error || 'Không quét được danh mục model.'));
+        const fin = this._now();
         runEntry.status = res?.ok ? 'done' : 'error';
-        runEntry.finishedAt = this._now().toISOString();
+        runEntry.finishedAt = fin.toISOString();
+        runEntry.durationMs = Math.max(0, fin.getTime() - now.getTime());
         runEntry.summary = summary;
+        const catalogSummary = res?.ok ? (this.modelCatalog.getPromptSummaryForAgents(20) || '') : '';
+        runEntry.report = `${summary}${catalogSummary ? `\n\n${catalogSummary}` : ''}`.slice(0, 4000);
         task.lastStatus = runEntry.status;
         task.lastOutputPreview = summary.slice(0, 320);
         this.runningTaskIds.delete(task.id);
         this.save();
 
         if (res?.ok && this.swarm && typeof this.swarm.appendChat === 'function') {
-          const agentPrompt = this.modelCatalog.getPromptSummaryForAgents(20);
+          const agentPrompt = catalogSummary || this.modelCatalog.getPromptSummaryForAgents(20);
           this.swarm.appendChat({
             role: 'assistant',
             sender: '🧠 Daily Task • Cập nhật Model AI',
@@ -1081,9 +1102,12 @@ export class DailyTaskManager {
         }
         return { ok: Boolean(res?.ok), dispatchedCount: 1, run: runEntry, runs: [runEntry], error: res?.ok ? undefined : summary };
       } catch (err) {
+        const fin = this._now();
         runEntry.status = 'error';
-        runEntry.finishedAt = this._now().toISOString();
+        runEntry.finishedAt = fin.toISOString();
+        runEntry.durationMs = Math.max(0, fin.getTime() - now.getTime());
         runEntry.summary = err.message || 'Lỗi quét danh mục model.';
+        runEntry.report = runEntry.summary;
         task.lastStatus = 'error';
         task.lastOutputPreview = runEntry.summary.slice(0, 300);
         this.runningTaskIds.delete(task.id);
@@ -1183,7 +1207,8 @@ export class DailyTaskManager {
       : this.state.runs.find((r) => r.jobId === job.id);
 
     const finalStatus = job.status === 'error' ? 'error' : 'done';
-    const preview = String(job.finalSummary || job.error || 'Đã hoàn thành').trim().slice(0, 320);
+    const fullReport = String(job.finalSummary || job.error || 'Đã hoàn thành').trim().slice(0, 4000);
+    const preview = fullReport.slice(0, 320);
 
     this.jobToRun.delete(job.id);
     const tracked = this.runningJobsByTask.get(task.id);
@@ -1205,7 +1230,10 @@ export class DailyTaskManager {
     if (run) {
       run.status = finalStatus;
       run.finishedAt = job.finishedAt || this._now().toISOString();
+      run.durationMs = run.startedAt ? Math.max(0, new Date(run.finishedAt).getTime() - new Date(run.startedAt).getTime()) : 0;
       run.summary = preview;
+      run.report = fullReport;
+      run.dateKey = run.dateKey || formatLocalDateKey(run.startedAt || run.finishedAt);
     }
     this.save();
   }
@@ -1356,6 +1384,183 @@ export class DailyTaskManager {
     return `Đang canh: ${labels.join(' • ')}`;
   }
 
+  _normalizeRunEntry(r) {
+    if (!r) return null;
+    const startedAt = r.startedAt || r.finishedAt || this._now().toISOString();
+    const finishedAt = r.finishedAt || null;
+    const durationMs = Number(r.durationMs) || (startedAt && finishedAt
+      ? Math.max(0, new Date(finishedAt).getTime() - new Date(startedAt).getTime())
+      : 0);
+    const summary = String(r.summary || '').trim();
+    const report = String(r.report || summary || '').slice(0, 4000);
+    return {
+      ...r,
+      dateKey: r.dateKey || formatLocalDateKey(startedAt),
+      startedAt,
+      finishedAt,
+      durationMs,
+      summary,
+      report,
+      source: r.source || (r.triggerType === 'report' ? 'report' : (r.triggerType === 'manual' ? 'manual' : 'auto'))
+    };
+  }
+
+  _computeLogStats(list) {
+    const out = { total: 0, done: 0, running: 0, warning: 0, error: 0, info: 0, totalDurationMs: 0 };
+    for (const r of list || []) {
+      out.total += 1;
+      const st = String(r.status || 'done');
+      if (st === 'done') out.done += 1;
+      else if (st === 'running') out.running += 1;
+      else if (st === 'warning') out.warning += 1;
+      else if (st === 'error') out.error += 1;
+      else if (st === 'info') out.info += 1;
+      out.totalDurationMs += Number(r.durationMs) || 0;
+    }
+    return out;
+  }
+
+  listLogs({ taskId = '', date = '', status = '', q = '', limit = 150 } = {}) {
+    const now = this._now();
+    const todayKey = formatLocalDateKey(now);
+    const normalized = (this.state.runs || []).map((r) => this._normalizeRunEntry(r)).filter(Boolean);
+    const availableDateSet = new Set([todayKey]);
+    for (const r of normalized) {
+      if (r.dateKey) availableDateSet.add(r.dateKey);
+    }
+    const availableDates = [...availableDateSet].sort((a, b) => b.localeCompare(a));
+
+    const wantedTaskId = String(taskId || '').trim();
+    const rawDate = String(date || '').trim();
+    const selectedDate = rawDate === 'today' ? todayKey : rawDate;
+    const wantedStatus = String(status || '').trim();
+    const query = String(q || '').trim().toLowerCase();
+
+    const filtered = normalized.filter((r) => {
+      if (wantedTaskId && r.taskId !== wantedTaskId) return false;
+      if (selectedDate && r.dateKey !== selectedDate) return false;
+      if (wantedStatus && r.status !== wantedStatus) return false;
+      if (query) {
+        const hay = [
+          r.taskTitle,
+          r.summary,
+          r.report,
+          r.targetNodeName,
+          r.projectName,
+          r.triggerLabel,
+          r.triggerDetail
+        ].filter(Boolean).join(' ').toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
+      return true;
+    });
+
+    const todayAll = normalized.filter((r) => r.dateKey === todayKey);
+    const capped = Math.max(1, Math.min(300, Number(limit) || 150));
+
+    return {
+      ok: true,
+      todayKey,
+      selectedDate,
+      availableDates,
+      summary: this._computeLogStats(filtered),
+      todaySummary: this._computeLogStats(todayAll),
+      total: filtered.length,
+      logs: filtered.slice(0, capped)
+    };
+  }
+
+  addManualLog({
+    taskId = '',
+    taskTitle = '',
+    status = 'done',
+    summary = '',
+    report = '',
+    targetNodeName = '',
+    projectName = '',
+    dateKey = '',
+    source = 'report'
+  } = {}) {
+    const cleanSummary = String(summary || '').trim();
+    const cleanReport = String(report || '').trim();
+    if (!cleanSummary && !cleanReport) {
+      throw new Error('Nội dung báo cáo Daily Task không được để trống.');
+    }
+
+    const now = this._now();
+    const nowIso = now.toISOString();
+    const task = taskId ? this.state.tasks.find((t) => t.id === taskId) : null;
+    const resolvedStatus = ['done', 'warning', 'error', 'info'].includes(status) ? status : 'done';
+    const resolvedTitle = String(taskTitle || task?.title || 'Báo cáo Daily Task hàng ngày').trim().slice(0, 140);
+    const resolvedSummary = (cleanSummary || cleanReport.split('\n')[0] || resolvedTitle).slice(0, 360);
+    const resolvedReport = (cleanReport || cleanSummary).slice(0, 4000);
+    const resolvedDate = /^\d{4}-\d{2}-\d{2}$/.test(String(dateKey || '').trim())
+      ? String(dateKey).trim()
+      : formatLocalDateKey(now);
+
+    const entry = {
+      id: `drun-${crypto.randomBytes(4).toString('hex')}`,
+      taskId: task?.id || String(taskId || ''),
+      taskTitle: resolvedTitle,
+      scope: task?.projectId ? 'project' : 'machines',
+      projectName: String(projectName || task?.projectName || '').slice(0, 100),
+      targetNodeId: task?.hostNodeId || task?.targetNodeId || '',
+      targetNodeName: String(targetNodeName || task?.hostNodeName || (task?.targetNodeIds?.length ? `${task.targetNodeIds.length} máy` : 'Thủ công')).slice(0, 100),
+      triggerType: 'report',
+      triggerLabel: '📝 Báo cáo hàng ngày',
+      triggerDetail: 'Ghi nhận tình trạng công việc Daily Task',
+      jobId: null,
+      status: resolvedStatus,
+      dateKey: resolvedDate,
+      startedAt: nowIso,
+      finishedAt: nowIso,
+      durationMs: 0,
+      summary: resolvedSummary,
+      report: resolvedReport,
+      source: String(source || 'report').slice(0, 32)
+    };
+
+    this.state.runs.unshift(entry);
+    if (task) {
+      task.lastOutputPreview = resolvedSummary.slice(0, 320);
+      task.updatedAt = nowIso;
+    }
+    this.save();
+    return entry;
+  }
+
+  deleteLog(runId) {
+    const targetId = String(runId || '').trim();
+    if (!targetId) return false;
+    const before = (this.state.runs || []).length;
+    this.state.runs = (this.state.runs || []).filter((r) => r.id !== targetId);
+    if (this.state.runs.length !== before) {
+      this.save();
+      return true;
+    }
+    return false;
+  }
+
+  clearLogs({ taskId = '', date = '' } = {}) {
+    const wantedTaskId = String(taskId || '').trim();
+    const rawDate = String(date || '').trim();
+    const wantedDate = rawDate === 'today' ? formatLocalDateKey(this._now()) : rawDate;
+    const before = (this.state.runs || []).length;
+    if (!wantedTaskId && !wantedDate) {
+      this.state.runs = [];
+    } else {
+      this.state.runs = (this.state.runs || []).filter((r) => {
+        const rDate = r.dateKey || formatLocalDateKey(r.startedAt || new Date());
+        const matchTask = wantedTaskId ? r.taskId === wantedTaskId : true;
+        const matchDate = wantedDate ? rDate === wantedDate : true;
+        return !(matchTask && matchDate);
+      });
+    }
+    const removed = before - this.state.runs.length;
+    if (removed > 0) this.save();
+    return removed;
+  }
+
   getPublicState() {
     const now = this._now();
     const processed = new Set(this.state.processedEventIds || []);
@@ -1401,7 +1606,7 @@ export class DailyTaskManager {
           diagnosticReason
         };
       }),
-      runs: (this.state.runs || []).slice(0, 30),
+      runs: (this.state.runs || []).slice(0, 50),
       events: (this.state.events || []).slice(0, 20)
     };
   }

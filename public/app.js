@@ -39,6 +39,8 @@ const TAB_TO_SLUG = {
   'tab-control': '',
   'tab-ai': 'ai',
   'tab-workflow': 'workflow',
+  'tab-daily-tasks': 'daily',
+  'tab-worklog': 'worklog',
   'tab-alliance': 'alliance',
   'tab-model-lab': 'models',
   'tab-aipool': 'aipool',
@@ -61,6 +63,11 @@ const SLUG_TO_TAB = {
   swarm: 'tab-ai',
   workflow: 'tab-workflow',
   workflows: 'tab-workflow',
+  daily: 'tab-daily-tasks',
+  'daily-tasks': 'tab-daily-tasks',
+  dailytasks: 'tab-daily-tasks',
+  worklog: 'tab-worklog',
+  worklogs: 'tab-worklog',
   alliance: 'tab-alliance',
   models: 'tab-model-lab',
   bench: 'tab-model-lab',
@@ -111,6 +118,10 @@ function getFocusedSlotNode() {
   if (!activeSlotNum || !meshData?.nodes) return null;
   return meshData.nodes.find((n) => n.slot === activeSlotNum) || null;
 }
+
+window.getTunLinkMeshData = function () {
+  return meshData;
+};
 
 function getSelfNodeName() {
   const selfNode = (meshData?.nodes || []).find((n) => n.isSelf);
@@ -1301,6 +1312,9 @@ function renderAll() {
   renderAiMatrix(meshData.liveMatrix);
   renderQuickChat();
   renderWorklog();
+  if (window.TunLinkWorklogDaily && typeof window.TunLinkWorklogDaily.onMeshUpdated === 'function') {
+    window.TunLinkWorklogDaily.onMeshUpdated(meshData);
+  }
   renderStorageSettings();
   syncSidebarModulesFromServer(meshData.sidebarModules);
 }
@@ -2438,6 +2452,9 @@ function switchWorkspaceTab(tabId, { pushHistory = true } = {}) {
   }
   if (tabId === 'tab-workflow' && typeof loadWorkflowOverview === 'function') {
     loadWorkflowOverview(true);
+  }
+  if (window.TunLinkWorklogDaily && typeof window.TunLinkWorklogDaily.onTabShown === 'function') {
+    window.TunLinkWorklogDaily.onTabShown(tabId);
   }
   if (tabId === 'tab-control' && window.TunLinkTopology) {
     requestAnimationFrame(() => {
@@ -7645,7 +7662,7 @@ const SIDE_MODULES_CATALOG = [
   { id: 'mod-remote', icon: '🌐', title: 'Domain cố định & Cloudflare', desc: 'Thiết lập tên miền truy cập từ xa và Quick Tunnel.' },
   { id: 'mod-projects', icon: '📁', title: 'Dự án trên máy này', desc: 'Quản lý danh sách thư mục dự án cục bộ cho AI truy cập.' }
 ];
-const DEFAULT_SIDE_MODULES = SIDE_MODULES_CATALOG.map((m) => m.id);
+const DEFAULT_SIDE_MODULES = SIDE_MODULES_CATALOG.map((m) => m.id).filter((id) => id !== 'mod-worklog');
 let activeSideModules = [];
 let sidebarSyncedFromServer = false;
 

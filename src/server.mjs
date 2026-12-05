@@ -4001,6 +4001,55 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, tickResult, dailyTasks: dailyTasks.getPublicState() });
       }
 
+      if (req.method === 'GET' && pathname === '/api/chat/daily-tasks/logs') {
+        const taskId = url.searchParams.get('taskId') || '';
+        const date = url.searchParams.get('date') || '';
+        const status = url.searchParams.get('status') || '';
+        const q = url.searchParams.get('q') || '';
+        const limit = Number(url.searchParams.get('limit') || 150);
+        return sendJson(res, 200, dailyTasks.listLogs({ taskId, date, status, q, limit }));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/daily-tasks/logs/report') {
+        const body = await readJsonBody(req);
+        try {
+          const log = dailyTasks.addManualLog(body);
+          return sendJson(res, 200, {
+            ok: true,
+            log,
+            logsState: dailyTasks.listLogs({ limit: 150 }),
+            dailyTasks: dailyTasks.getPublicState()
+          });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message || 'Không lưu được báo cáo Daily Task.' });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/daily-tasks/logs/clear') {
+        const body = await readJsonBody(req);
+        const removed = dailyTasks.clearLogs({
+          taskId: body?.taskId || '',
+          date: body?.date || ''
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          removed,
+          logsState: dailyTasks.listLogs({ limit: 150 }),
+          dailyTasks: dailyTasks.getPublicState()
+        });
+      }
+
+      if (req.method === 'DELETE' && pathname.startsWith('/api/chat/daily-tasks/logs/')) {
+        const id = decodeURIComponent(pathname.slice('/api/chat/daily-tasks/logs/'.length));
+        const deleted = dailyTasks.deleteLog(id);
+        return sendJson(res, 200, {
+          ok: true,
+          deleted,
+          logsState: dailyTasks.listLogs({ limit: 150 }),
+          dailyTasks: dailyTasks.getPublicState()
+        });
+      }
+
       // Live AI Model Catalog (per App/CLI/API & Logged-in Account across all nodes)
       if (req.method === 'GET' && pathname === '/api/chat/model-catalog') {
         return sendJson(res, 200, modelCatalog.getPublicState());
@@ -9868,10 +9917,11 @@ async function handleRequest(req, res) {
 
       // SPA tab permalinks (/ai, /workflow, /alliance, /models, /security, ...)
       const SPA_TAB_SLUGS = new Set([
-        'home', 'control', 'ai', 'swarm', 'workflow', 'workflows', 'alliance',
-        'models', 'bench', 'model-lab', 'aipool', 'cloud', 'ecosystem',
-        'watchdog', 'explorer', 'files', 'terminal', 'term', 'bridge',
-        'customize', 'guide', 'security'
+        'home', 'control', 'ai', 'swarm', 'workflow', 'workflows',
+        'daily', 'daily-tasks', 'dailytasks', 'worklog', 'worklogs',
+        'alliance', 'models', 'bench', 'model-lab', 'aipool', 'cloud',
+        'ecosystem', 'watchdog', 'explorer', 'files', 'terminal', 'term',
+        'bridge', 'customize', 'guide', 'security'
       ]);
       const rootSlug = pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
       if (rootSlug && !rootSlug.includes('/') && SPA_TAB_SLUGS.has(rootSlug)) {

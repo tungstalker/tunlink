@@ -35,6 +35,7 @@
   <link rel="stylesheet" href="/customizations.css" />
   <link rel="stylesheet" href="/guide.css" />
   <link rel="stylesheet" href="/theme.css" />
+  <link rel="stylesheet" href="/worklog-daily.css" />
 </head>
 <body>
   <!-- =========================================================
@@ -250,6 +251,8 @@
             <a href="/chat" class="tab-btn tab-btn-chat" title="Mở giao diện Chat AI toàn màn hình"><span class="nav-ic">💬</span><span>Chat AI</span></a>
             <a href="/ai" class="tab-btn" data-tab="tab-ai" data-slug="ai"><span class="nav-ic">🧠</span><span>AI Swarm &amp; Model</span></a>
             <a href="/workflow" class="tab-btn" data-tab="tab-workflow" data-slug="workflow"><span class="nav-ic">🔀</span><span>Workflow</span><span id="nav-workflow-badge" class="nav-badge hidden">0</span></a>
+            <a href="/daily" class="tab-btn" data-tab="tab-daily-tasks" data-slug="daily"><span class="nav-ic">📅</span><span>Daily Task</span><span id="nav-daily-badge" class="nav-badge hidden">0</span></a>
+            <a href="/worklog" class="tab-btn" data-tab="tab-worklog" data-slug="worklog"><span class="nav-ic">📋</span><span>Log công việc</span><span id="nav-worklog-badge" class="nav-badge hidden">0</span></a>
             <a href="/alliance" class="tab-btn" data-tab="tab-alliance" data-slug="alliance"><span class="nav-ic">🤝</span><span>Liên minh Swarm</span></a>
             <a href="/models" class="tab-btn" data-tab="tab-model-lab" data-slug="models"><span class="nav-ic">🧪</span><span>Test Local AI Model</span></a>
             <a href="/aipool" class="tab-btn" data-tab="tab-aipool" data-slug="aipool"><span class="nav-ic">🔑</span><span>API &amp; Xoay vòng AI</span></a>
@@ -902,6 +905,7 @@
                 </div>
                 <div class="btn-group">
                   <button type="button" id="btn-wf-trigger-daily" class="btn btn-accent btn-xs">⚡ Quét &amp; Kích hoạt Daily Task ngay</button>
+                  <button type="button" class="btn btn-secondary btn-xs" onclick="switchWorkspaceTab('tab-daily-tasks')">📅 Mở trang Daily Task →</button>
                 </div>
               </div>
               <div class="wf-local-daily-split mt-10">
@@ -2902,6 +2906,212 @@
               <div id="wd-incidents-list" class="files-list"></div>
             </section>
           </div>
+
+          <!-- TAB: Dedicated Daily Tasks Overview & Daily Status Report Log -->
+          <div id="tab-daily-tasks" class="tab-pane hidden">
+            <section class="card">
+              <div class="wld-page-head">
+                <div class="wld-page-title-block">
+                  <h2>📅 Daily Task &amp; Tổng hợp công việc hàng ngày</h2>
+                  <p class="wld-page-sub">
+                    Quản lý các tác vụ AI tự động hàng ngày theo dự án hoặc theo máy, kèm theo <strong>Log báo cáo riêng của Daily Task</strong> để theo dõi tình trạng xử lý mỗi ngày.
+                  </p>
+                </div>
+                <div class="wld-head-actions">
+                  <label class="dtp-master-switch" title="Bật / tắt bộ lập lịch Daily Task tự động">
+                    <input type="checkbox" id="dtp-scheduler-toggle" checked />
+                    <span>Tự động lập lịch</span>
+                  </label>
+                  <button type="button" id="btn-dtp-tick" class="btn btn-accent btn-xs">⚡ Quét &amp; Chạy ngay</button>
+                  <button type="button" id="btn-dtp-create" class="btn btn-primary btn-xs">➕ Tạo Daily Task</button>
+                  <button type="button" id="btn-dtp-refresh" class="btn btn-secondary btn-xs">🔄 Làm mới</button>
+                </div>
+              </div>
+
+              <div id="dtp-kpi-grid" class="wld-kpi-grid mt-12"></div>
+            </section>
+
+            <section class="card mt-12">
+              <div class="card-head">
+                <div>
+                  <h2>🗂️ Danh sách Daily Tasks</h2>
+                  <span id="dtp-tasks-count-label" class="muted small-text">Đang tải danh sách công việc hàng ngày...</span>
+                </div>
+                <div class="wld-toolbar">
+                  <input id="dtp-search" type="search" class="wld-toolbar-search" placeholder="Tìm tên Daily Task, prompt, dự án, máy..." />
+                  <select id="dtp-filter-scope" title="Lọc theo phạm vi">
+                    <option value="">Mọi phạm vi</option>
+                    <option value="machines">🖥️ Theo Máy</option>
+                    <option value="project">📁 Theo Dự án</option>
+                  </select>
+                  <select id="dtp-filter-state" title="Lọc theo trạng thái bật/tắt">
+                    <option value="">Tất cả trạng thái</option>
+                    <option value="enabled">🟢 Đang bật</option>
+                    <option value="running">⚡ Đang chạy</option>
+                    <option value="disabled">⏸️ Đang tắt</option>
+                  </select>
+                </div>
+              </div>
+              <div id="dtp-tasks-grid" class="dtp-tasks-grid mt-10">
+                <p class="muted small-text">Đang tải Daily Tasks...</p>
+              </div>
+            </section>
+
+            <section id="dtp-logs-section" class="card mt-12">
+              <div class="card-head">
+                <div>
+                  <h2>📊 Log báo cáo tình trạng Daily Task (Log riêng)</h2>
+                  <span class="muted small-text">Ghi nhận riêng lịch sử thực thi &amp; báo cáo tình trạng hàng ngày của từng Daily Task (tách biệt với Log công việc chung).</span>
+                </div>
+                <div class="wld-head-actions">
+                  <span id="dtp-log-active-task-chip" class="dtp-active-filter-chip hidden"></span>
+                  <button type="button" id="btn-dtp-toggle-report-form" class="btn btn-primary btn-xs">📝 Ghi báo cáo ngày</button>
+                  <button type="button" id="btn-dtp-clear-logs" class="btn btn-ghost btn-xs">🗑️ Xóa log</button>
+                </div>
+              </div>
+
+              <form id="dtp-log-report-form" class="card-sub mt-10 hidden" style="padding:12px;border-radius:11px;border:1px solid var(--border);background:var(--panel-2);">
+                <div class="wld-form-grid">
+                  <label class="wld-field">
+                    <span>Thuộc Daily Task</span>
+                    <select id="dtp-lr-task">
+                      <option value="">— Báo cáo tổng hợp / Chung —</option>
+                    </select>
+                  </label>
+                  <label class="wld-field">
+                    <span>Tình trạng</span>
+                    <select id="dtp-lr-status">
+                      <option value="done">✅ Hoàn thành</option>
+                      <option value="info">ℹ️ Tiến độ / Ghi chú</option>
+                      <option value="warning">⚠️ Cảnh báo / Chậm tiến độ</option>
+                      <option value="error">❌ Gặp lỗi</option>
+                    </select>
+                  </label>
+                  <label class="wld-field">
+                    <span>Tóm tắt ngắn</span>
+                    <input id="dtp-lr-summary" type="text" placeholder="Ví dụ: Đã quét xong 12 file và kiểm tra build OK" />
+                  </label>
+                </div>
+                <label class="wld-field mt-8">
+                  <span>Nội dung báo cáo chi tiết *</span>
+                  <textarea id="dtp-lr-report" rows="3" placeholder="Ghi lại kết quả thực hiện, vấn đề phát sinh hoặc kế hoạch tiếp theo trong ngày..." required></textarea>
+                </label>
+                <div class="form-footer mt-8">
+                  <button type="button" id="btn-dtp-cancel-report-form" class="btn btn-ghost btn-xs">Đóng</button>
+                  <button type="submit" class="btn btn-accent btn-xs">📨 Lưu vào Log Daily Task</button>
+                </div>
+              </form>
+
+              <div class="wld-toolbar mt-10">
+                <select id="dtp-log-filter-date-mode" title="Lọc theo ngày">
+                  <option value="all" selected>📅 Tất cả các ngày</option>
+                  <option value="today">📌 Hôm nay</option>
+                  <option value="custom">🗓️ Chọn ngày cụ thể</option>
+                </select>
+                <input id="dtp-log-filter-date" type="date" class="hidden" title="Chọn ngày báo cáo" />
+                <select id="dtp-log-filter-task" title="Lọc theo Daily Task">
+                  <option value="">Tất cả Daily Tasks</option>
+                </select>
+                <select id="dtp-log-filter-status" title="Lọc theo trạng thái">
+                  <option value="">Mọi tình trạng</option>
+                  <option value="done">✅ Hoàn thành</option>
+                  <option value="running">⚡ Đang chạy</option>
+                  <option value="warning">⚠️ Cảnh báo</option>
+                  <option value="error">❌ Lỗi</option>
+                  <option value="info">ℹ️ Ghi chú</option>
+                </select>
+                <input id="dtp-log-search" type="search" class="wld-toolbar-search" placeholder="Tìm trong báo cáo Daily Task..." />
+              </div>
+
+              <div id="dtp-log-day-summary" class="dtp-log-summary-bar mt-10"></div>
+              <div id="dtp-logs-list" class="wld-feed mt-10">
+                <p class="muted small-text">Đang tải Log báo cáo Daily Task...</p>
+              </div>
+            </section>
+          </div>
+
+          <!-- TAB: Dedicated Centralized AI Worklog Page -->
+          <div id="tab-worklog" class="tab-pane hidden">
+            <section class="card">
+              <div class="wld-page-head">
+                <div class="wld-page-title-block">
+                  <h2>📋 Log công việc AI</h2>
+                  <p class="wld-page-sub">
+                    Trang theo dõi tập trung toàn bộ báo cáo kết quả công việc từ các AI &amp; máy trong Swarm (đồng bộ qua <code>/api/worklog/report</code>).
+                  </p>
+                </div>
+                <div class="wld-head-actions">
+                  <button type="button" id="btn-wlp-refresh" class="btn btn-secondary btn-xs">🔄 Làm mới</button>
+                  <button type="button" id="btn-wlp-toggle-form" class="btn btn-primary btn-xs">➕ Ghi báo cáo</button>
+                  <button type="button" id="btn-wlp-settings" class="btn btn-ghost btn-xs">⚙️ Dọn dẹp 7/14/30 ngày</button>
+                  <button type="button" id="btn-wlp-clear" class="btn btn-danger btn-xs">🗑️ Xóa tất cả</button>
+                </div>
+              </div>
+
+              <div id="wlp-kpi-grid" class="wld-kpi-grid mt-12"></div>
+            </section>
+
+            <section id="wlp-add-card" class="card mt-12 hidden">
+              <div class="card-head">
+                <h2>✍️ Ghi báo cáo mới vào Log công việc chung</h2>
+                <button type="button" id="btn-wlp-close-form" class="btn btn-ghost btn-xs">✕</button>
+              </div>
+              <form id="wlp-add-form" class="mt-8">
+                <div class="wld-form-grid">
+                  <label class="wld-field">
+                    <span>Tiêu đề công việc *</span>
+                    <input id="wlp-add-title" type="text" placeholder="Ví dụ: Hoàn tất tối ưu UI & API..." required />
+                  </label>
+                  <label class="wld-field">
+                    <span>Trạng thái</span>
+                    <select id="wlp-add-status">
+                      <option value="done">✅ Hoàn thành</option>
+                      <option value="info">ℹ️ Ghi chú</option>
+                      <option value="warning">⚠️ Cảnh báo</option>
+                      <option value="error">❌ Lỗi</option>
+                    </select>
+                  </label>
+                  <label class="wld-field">
+                    <span>Dự án (tùy chọn)</span>
+                    <input id="wlp-add-project" type="text" placeholder="Ví dụ: TunLink" />
+                  </label>
+                </div>
+                <label class="wld-field mt-8">
+                  <span>Nội dung báo cáo *</span>
+                  <textarea id="wlp-add-report" rows="3" placeholder="Mô tả chi tiết kết quả, file đã sửa hoặc lưu ý..." required></textarea>
+                </label>
+                <div class="form-footer mt-8">
+                  <button type="submit" class="btn btn-accent btn-xs">📨 Lưu vào Log công việc</button>
+                </div>
+              </form>
+            </section>
+
+            <section class="card mt-12">
+              <div class="wld-toolbar">
+                <input id="wlp-search" type="search" class="wld-toolbar-search" placeholder="Tìm theo tiêu đề, nội dung, file, agent, dự án..." />
+                <select id="wlp-filter-node" title="Lọc theo máy / AI">
+                  <option value="">Tất cả máy &amp; AI</option>
+                </select>
+                <select id="wlp-filter-status" title="Lọc theo trạng thái">
+                  <option value="">Mọi trạng thái</option>
+                  <option value="done">✅ Hoàn thành</option>
+                  <option value="warning">⚠️ Cảnh báo</option>
+                  <option value="error">❌ Lỗi</option>
+                  <option value="info">ℹ️ Ghi chú</option>
+                </select>
+                <select id="wlp-filter-range" title="Khoảng thời gian">
+                  <option value="all" selected>🕒 Tất cả thời gian</option>
+                  <option value="today">📌 Hôm nay</option>
+                  <option value="7d">📅 7 ngày qua</option>
+                  <option value="30d">🗓️ 30 ngày qua</option>
+                </select>
+              </div>
+
+              <div id="wlp-list" class="wld-feed mt-12">
+                <p class="muted small-text">Đang tải Log công việc...</p>
+              </div>
+            </section>
+          </div>
         </div>
 
         <!-- Right / Modular Dock Column: Drag-and-Drop Reorderable, Add/Remove Modules -->
@@ -3007,6 +3217,7 @@
                 </div>
                 <div class="side-mod-controls">
                   <span id="worklog-count-pill" class="pill pill-blue">0</span>
+                  <button type="button" class="mod-icon-btn" title="Mở trang Log công việc đầy đủ" onclick="switchWorkspaceTab('tab-worklog')">↗</button>
                   <button type="button" id="btn-worklog-settings" class="mod-icon-btn" title="Cài đặt dọn dẹp bộ nhớ (7/14/30 ngày)">⚙️</button>
                   <button type="button" id="btn-worklog-clear" class="mod-icon-btn" title="Xóa toàn bộ Log công việc">🗑️</button>
                   <button type="button" class="mod-icon-btn mod-move-up" title="Di chuyển lên">▲</button>
@@ -3811,6 +4022,178 @@
     </div>
   </div>
 
+  <!-- Create / Edit Daily Task Modal (for dedicated Daily Task page) -->
+  <div id="dtp-task-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Thiết lập Daily Task">
+    <div class="modal-card dtp-modal-card">
+      <div class="modal-head">
+        <strong id="dtp-modal-title">📅 Tạo Daily Task mới</strong>
+        <button type="button" id="btn-close-dtp-modal" class="btn btn-xs btn-ghost">✕</button>
+      </div>
+      <form id="dtp-task-form" class="dtp-form mt-8">
+        <input type="hidden" id="dtp-f-id" value="" />
+
+        <div class="dtp-form-grid-2">
+          <label class="wld-field">
+            <span>Tên Daily Task *</span>
+            <input id="dtp-f-title" type="text" placeholder="Ví dụ: Rà soát tiến độ &amp; tối ưu code cuối ngày" required />
+          </label>
+          <label class="wld-field">
+            <span>Độ ưu tiên</span>
+            <select id="dtp-f-priority">
+              <option value="high">🔥 Cao (chạy trước)</option>
+              <option value="normal" selected>⚖️ Bình thường</option>
+              <option value="low">🪶 Thấp (chạy bổ sung khi rảnh)</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="wld-field">
+          <span>✍️ Nội dung công việc (Prompt cho AI) *</span>
+          <textarea id="dtp-f-prompt" rows="4" placeholder="Mô tả việc AI tự làm mỗi ngày... Ví dụ: Kiểm tra toàn bộ log, rà soát lỗi build và báo cáo tình trạng công việc trong ngày." required></textarea>
+        </label>
+
+        <div class="dtp-form-box">
+          <strong>📌 Phạm vi thực thi</strong>
+          <div class="dtp-cond-grid mt-6">
+            <label class="dtp-cond-card">
+              <input type="radio" name="dtp-scope" value="project" id="dtp-scope-project" />
+              <div>
+                <strong>📁 Gán vào Dự án</strong>
+                <div class="muted small-text">Chỉ thực hiện trong đúng thư mục dự án được chọn.</div>
+              </div>
+            </label>
+            <label class="dtp-cond-card">
+              <input type="radio" name="dtp-scope" value="machines" id="dtp-scope-machines" checked />
+              <div>
+                <strong>🖥️ Theo Máy</strong>
+                <div class="muted small-text">Chạy riêng cho các máy được tick bên dưới.</div>
+              </div>
+            </label>
+          </div>
+
+          <div id="dtp-scope-project-box" class="mt-8 hidden">
+            <select id="dtp-f-project" style="width:100%;">
+              <option value="">— Chọn dự án cần gán —</option>
+            </select>
+          </div>
+
+          <div id="dtp-scope-machines-box" class="mt-8">
+            <div class="dtp-box-head">
+              <span class="muted small-text">Tick máy chạy Daily Task (để trống = tự chọn máy phù hợp):</span>
+              <div class="dtp-preset-row">
+                <button type="button" class="dtp-preset-btn" id="btn-dtp-tick-all">Chọn tất cả</button>
+                <button type="button" class="dtp-preset-btn" id="btn-dtp-tick-none">Bỏ chọn</button>
+              </div>
+            </div>
+            <div id="dtp-f-machines-list" class="dtp-machines-grid mt-6"></div>
+          </div>
+        </div>
+
+        <div class="dtp-form-box">
+          <div class="dtp-box-head">
+            <strong>🕒 Khung giờ hoạt động</strong>
+            <div class="dtp-preset-row">
+              <button type="button" class="dtp-preset-btn dtp-time-preset" data-start="08:00" data-end="22:00">08:00–22:00</button>
+              <button type="button" class="dtp-preset-btn dtp-time-preset" data-start="08:00" data-end="18:00">Hành chính</button>
+              <button type="button" class="dtp-preset-btn dtp-time-preset" data-start="22:00" data-end="06:00">Qua đêm</button>
+              <button type="button" class="dtp-preset-btn dtp-time-preset" data-start="00:00" data-end="00:00">24/7</button>
+            </div>
+          </div>
+          <div class="dtp-form-grid-2 mt-6">
+            <label class="wld-field">
+              <span>Bắt đầu từ giờ</span>
+              <input id="dtp-f-start" type="time" value="08:00" required />
+            </label>
+            <label class="wld-field">
+              <span>Kết thúc lúc</span>
+              <input id="dtp-f-end" type="time" value="22:00" required />
+            </label>
+          </div>
+          <div class="dtp-days-row mt-8" id="dtp-f-days">
+            <label class="dtp-day-chip"><input type="checkbox" value="1" checked /><span>T2</span></label>
+            <label class="dtp-day-chip"><input type="checkbox" value="2" checked /><span>T3</span></label>
+            <label class="dtp-day-chip"><input type="checkbox" value="3" checked /><span>T4</span></label>
+            <label class="dtp-day-chip"><input type="checkbox" value="4" checked /><span>T5</span></label>
+            <label class="dtp-day-chip"><input type="checkbox" value="5" checked /><span>T6</span></label>
+            <label class="dtp-day-chip"><input type="checkbox" value="6" checked /><span>T7</span></label>
+            <label class="dtp-day-chip"><input type="checkbox" value="0" checked /><span>CN</span></label>
+          </div>
+        </div>
+
+        <div class="dtp-form-box">
+          <strong>🎯 Điều kiện tự động kích hoạt</strong>
+          <div class="dtp-cond-grid mt-6">
+            <label class="dtp-cond-card">
+              <input type="checkbox" name="dtp-cond" value="machines_idle" checked />
+              <div>
+                <strong>💤 Các máy đang rảnh</strong>
+                <div class="muted small-text">Chạy khi máy không có việc quá số phút rảnh.</div>
+              </div>
+            </label>
+            <label class="dtp-cond-card">
+              <input type="checkbox" name="dtp-cond" value="worker_request" />
+              <div>
+                <strong>🤖 Có yêu cầu mới từ Worker</strong>
+                <div class="muted small-text">Chạy khi Worker gửi bàn giao / hỏi qua AI Bus.</div>
+              </div>
+            </label>
+            <label class="dtp-cond-card">
+              <input type="checkbox" name="dtp-cond" value="external_fix" />
+              <div>
+                <strong>🔧 Yêu cầu sửa lỗi bên ngoài</strong>
+                <div class="muted small-text">Chạy khi có lỗi / yêu cầu sửa từ kênh ngoài.</div>
+              </div>
+            </label>
+            <label class="dtp-cond-card">
+              <input type="checkbox" name="dtp-cond" value="schedule_interval" />
+              <div>
+                <strong>⏱️ Định kỳ trong khung giờ</strong>
+                <div class="muted small-text">Chạy đều đặn theo chu kỳ giãn cách.</div>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <div class="dtp-form-grid-3">
+          <label class="wld-field">
+            <span>Chờ rảnh (phút)</span>
+            <input id="dtp-f-idle-min" type="number" min="1" max="240" value="5" />
+          </label>
+          <label class="wld-field">
+            <span>Giãn cách (phút)</span>
+            <input id="dtp-f-cooldown" type="number" min="1" max="1440" value="60" />
+          </label>
+          <label class="wld-field">
+            <span>Tối đa lượt / ngày (0 = vô hạn)</span>
+            <input id="dtp-f-max-day" type="number" min="0" max="200" value="6" />
+          </label>
+        </div>
+
+        <div class="dtp-form-grid-2">
+          <label class="wld-field">
+            <span>Chế độ thực thi</span>
+            <select id="dtp-f-mode">
+              <option value="auto" selected>✨ Tự động điều phối</option>
+              <option value="swarm">🤖 Swarm đa máy</option>
+              <option value="direct">💬 Trực tiếp 1-1</option>
+            </select>
+          </label>
+          <label class="wld-field" style="justify-content:flex-end;">
+            <span class="checkbox-inline" style="padding:8px 0;">
+              <input type="checkbox" id="dtp-f-enabled" checked />
+              <span>Kích hoạt Daily Task ngay sau khi lưu</span>
+            </span>
+          </label>
+        </div>
+
+        <div class="form-footer mt-8">
+          <button type="button" id="btn-cancel-dtp-modal" class="btn btn-xs btn-ghost">Hủy</button>
+          <button type="submit" id="btn-save-dtp-modal" class="btn btn-xs btn-primary">💾 Lưu Daily Task</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script src="/i18n.js"></script>
   <script src="/theme.js"></script>
   <script src="/qr.js"></script>
@@ -3821,5 +4204,6 @@
   <script src="/alliance.js"></script>
   <script src="/customizations.js"></script>
   <script src="/guide.js"></script>
+  <script src="/worklog-daily.js"></script>
 </body>
 </html>
