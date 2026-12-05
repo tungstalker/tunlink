@@ -771,12 +771,12 @@
           </div>
           <div class="dt-form-grid-2 mt-6">
             <label class="cfg-field">
-              <span>Bắt đầu từ giờ</span>
-              <input id="dt-f-start" type="time" value="08:00" required />
+              <span>Bắt đầu từ giờ (24h)</span>
+              <input id="dt-f-start" type="text" inputmode="numeric" maxlength="5" placeholder="08:00" value="08:00" data-time-24h="true" data-time-label="Giờ bắt đầu (24 giờ)" autocomplete="off" required />
             </label>
             <label class="cfg-field">
-              <span>Kết thúc lúc</span>
-              <input id="dt-f-end" type="time" value="22:00" required />
+              <span>Kết thúc lúc (24h)</span>
+              <input id="dt-f-end" type="text" inputmode="numeric" maxlength="5" placeholder="22:00" value="22:00" data-time-24h="true" data-time-label="Giờ kết thúc (24 giờ)" autocomplete="off" required />
             </label>
           </div>
           <div class="dt-days-row mt-6" id="dt-f-days">
@@ -940,6 +940,7 @@
   <div id="toast" class="toast hidden"></div>
   <script src="/i18n.js"></script>
   <script src="/theme.js"></script>
+  <script src="/time-picker-24h.js"></script>
   <script src="/chat.js"></script>
 </body>
 </html>

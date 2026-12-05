@@ -4118,12 +4118,12 @@
           </div>
           <div class="dtp-form-grid-2 mt-6">
             <label class="wld-field">
-              <span>Bắt đầu từ giờ</span>
-              <input id="dtp-f-start" type="time" value="08:00" required />
+              <span>Bắt đầu từ giờ (24h)</span>
+              <input id="dtp-f-start" type="text" inputmode="numeric" maxlength="5" placeholder="08:00" value="08:00" data-time-24h="true" data-time-label="Giờ bắt đầu (24 giờ)" autocomplete="off" required />
             </label>
             <label class="wld-field">
-              <span>Kết thúc lúc</span>
-              <input id="dtp-f-end" type="time" value="22:00" required />
+              <span>Kết thúc lúc (24h)</span>
+              <input id="dtp-f-end" type="text" inputmode="numeric" maxlength="5" placeholder="22:00" value="22:00" data-time-24h="true" data-time-label="Giờ kết thúc (24 giờ)" autocomplete="off" required />
             </label>
           </div>
           <div class="dtp-days-row mt-8" id="dtp-f-days">
@@ -4195,11 +4195,9 @@
               <option value="direct">💬 Trực tiếp 1-1</option>
             </select>
           </label>
-          <label class="wld-field" style="justify-content:flex-end;">
-            <span class="checkbox-inline" style="padding:8px 0;">
-              <input type="checkbox" id="dtp-f-enabled" checked />
-              <span>Kích hoạt Daily Task ngay sau khi lưu</span>
-            </span>
+          <label class="dtp-cond-card dtp-inline-toggle">
+            <input type="checkbox" id="dtp-f-enabled" checked />
+            <span><strong>Kích hoạt Daily Task ngay sau khi lưu</strong></span>
           </label>
         </div>
 
@@ -4241,6 +4239,7 @@
   <script src="/alliance.js"></script>
   <script src="/customizations.js"></script>
   <script src="/guide.js"></script>
+  <script src="/time-picker-24h.js"></script>
   <script src="/worklog-daily.js"></script>
 </body>
 </html>

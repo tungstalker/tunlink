@@ -793,14 +793,24 @@
   }
 
   // Create / Edit Modal
+  function syncFormCheckStates() {
+    const form = document.getElementById('dtp-task-form');
+    if (!form) return;
+    form.querySelectorAll('.dtp-cond-card, .dtp-day-chip, .dtp-mach-tick').forEach((lbl) => {
+      const inp = lbl.querySelector('input[type="checkbox"], input[type="radio"]');
+      if (inp) lbl.classList.toggle('is-checked', Boolean(inp.checked));
+    });
+  }
+
   function updateModalScopeUi() {
     const isProj = Boolean(document.getElementById('dtp-scope-project')?.checked);
     document.getElementById('dtp-scope-project-box')?.classList.toggle('hidden', !isProj);
     document.getElementById('dtp-scope-machines-box')?.classList.toggle('hidden', isProj);
+    syncFormCheckStates();
   }
 
-  function populateModalSelectors(selectedNodeIds = [], selectedHostNodeId = '', selectedProjectId = '') {
-    const nodes = getMeshNodes();
+  function populateModalSelectors(selectedNodeIds = [], selectedHostNodeId = '', selectedProjectId = '', nodesOverride = null) {
+    const nodes = Array.isArray(nodesOverride) && nodesOverride.length > 0 ? nodesOverride : getMeshNodes();
     const computers = nodes.filter((n) => n.deviceType !== 'browser' && n.platform !== 'android');
     const machList = computers.length > 0 ? computers : nodes;
 
@@ -852,14 +862,15 @@
     }
   }
 
-  function openDailyTaskModal(task = null) {
+  async function openDailyTaskModal(task = null) {
+    const normTime = (v, fb) => (window.TunLinkTimePicker24h ? window.TunLinkTimePicker24h.normalize(v, fb) : (v || fb));
     document.getElementById('dtp-modal-title').textContent = task ? `✏️ Sửa Daily Task: ${task.title}` : '📅 Tạo Daily Task mới';
     document.getElementById('dtp-f-id').value = task?.id || '';
     document.getElementById('dtp-f-title').value = task?.title || '';
     document.getElementById('dtp-f-priority').value = task?.priority || 'normal';
     document.getElementById('dtp-f-prompt').value = task?.prompt || '';
-    document.getElementById('dtp-f-start').value = task?.startTime || '08:00';
-    document.getElementById('dtp-f-end').value = task?.endTime || '22:00';
+    document.getElementById('dtp-f-start').value = normTime(task?.startTime, '08:00');
+    document.getElementById('dtp-f-end').value = normTime(task?.endTime, '22:00');
     document.getElementById('dtp-f-idle-min').value = String(task?.idleMinutes ?? 5);
     document.getElementById('dtp-f-cooldown').value = String(task?.cooldownMin ?? 60);
     document.getElementById('dtp-f-max-day').value = String(task?.maxRunsPerDay ?? 6);
@@ -885,8 +896,21 @@
     const ticked = Array.isArray(task?.targetNodeIds)
       ? task.targetNodeIds
       : (task?.targetNodeId ? [task.targetNodeId] : []);
-    populateModalSelectors(ticked, task?.hostNodeId || '', task?.projectId || '');
+
+    let nodes = getMeshNodes();
+    if (nodes.length === 0) {
+      try {
+        const res = await apiJson('/api/mesh/nodes');
+        if (Array.isArray(res?.nodes)) nodes = res.nodes;
+      } catch {}
+    }
+
+    populateModalSelectors(ticked, task?.hostNodeId || '', task?.projectId || '', nodes);
     updateModalScopeUi();
+    syncFormCheckStates();
+    if (window.TunLinkTimePicker24h) {
+      window.TunLinkTimePicker24h.enhance(document.getElementById('dtp-task-modal'));
+    }
     document.getElementById('dtp-task-modal')?.classList.remove('hidden');
   }
 
@@ -1117,11 +1141,19 @@
     });
     document.getElementById('dtp-scope-project')?.addEventListener('change', updateModalScopeUi);
     document.getElementById('dtp-scope-machines')?.addEventListener('change', updateModalScopeUi);
+    document.getElementById('dtp-task-form')?.addEventListener('change', (e) => {
+      if (e.target && (e.target.type === 'checkbox' || e.target.type === 'radio')) {
+        if (e.target.name === 'dtp-scope') updateModalScopeUi();
+        else syncFormCheckStates();
+      }
+    });
     document.getElementById('btn-dtp-tick-all')?.addEventListener('click', () => {
       document.querySelectorAll('input[name="dtp-target-node"]').forEach((c) => { c.checked = true; });
+      syncFormCheckStates();
     });
     document.getElementById('btn-dtp-tick-none')?.addEventListener('click', () => {
       document.querySelectorAll('input[name="dtp-target-node"]').forEach((c) => { c.checked = false; });
+      syncFormCheckStates();
     });
     document.querySelectorAll('.dtp-time-preset').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1173,8 +1205,12 @@
         hostNodeId: isProj ? (projectInfo?.hostNodeId || '') : '',
         hostNodeName: isProj ? (projectInfo?.hostNodeName || '') : '',
         targetNodeIds,
-        startTime: document.getElementById('dtp-f-start')?.value || '08:00',
-        endTime: document.getElementById('dtp-f-end')?.value || '22:00',
+        startTime: window.TunLinkTimePicker24h
+          ? window.TunLinkTimePicker24h.normalize(document.getElementById('dtp-f-start')?.value, '08:00')
+          : (document.getElementById('dtp-f-start')?.value || '08:00'),
+        endTime: window.TunLinkTimePicker24h
+          ? window.TunLinkTimePicker24h.normalize(document.getElementById('dtp-f-end')?.value, '22:00')
+          : (document.getElementById('dtp-f-end')?.value || '22:00'),
         daysOfWeek: daysOfWeek.length > 0 ? daysOfWeek : [0, 1, 2, 3, 4, 5, 6],
         conditions: conditions.length > 0 ? conditions : ['machines_idle'],
         idleMinutes: Number(document.getElementById('dtp-f-idle-min')?.value) || 5,
