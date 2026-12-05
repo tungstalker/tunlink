@@ -45,7 +45,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.20</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.21</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -87,6 +87,17 @@
         <div id="login-hint-bar" class="login-hint-bar hidden">
           <button type="button" id="btn-show-pw-hint" class="btn-hint-link">💡 Xem gợi ý mật khẩu</button>
           <div id="login-hint-display" class="login-hint-box hidden"></div>
+        </div>
+
+        <div id="login-2fa-wrap" class="hidden" style="margin-bottom:10px;">
+          <label>
+            <span>🔐 Mã xác thực 2 bước (6 số Google Authenticator hoặc mã khôi phục)</span>
+            <input id="login-2fa-code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="VD: 123456 hoặc ABCD-EFGH" maxlength="16" />
+          </label>
+          <div style="margin-top:6px;display:flex;justify-content:space-between;align-items:center;">
+            <span class="muted small-text">Mở app Authenticator trên điện thoại để lấy mã 6 số.</span>
+            <button type="button" id="btn-login-2fa-back" class="btn btn-ghost btn-xs">← Đổi mật khẩu</button>
+          </div>
         </div>
 
         <label class="checkbox-inline login-remember">
@@ -148,7 +159,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.20</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.21</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -175,6 +186,7 @@
               </div>
             </div>
           </div>
+          <button type="button" id="btn-header-quick-join-swarm" class="btn btn-accent btn-sm" title="Gia nhập máy hiện tại vào Swarm này (1-Click)">🤝 <span>Join Swarm</span></button>
           <button type="button" id="update-pill" class="pill pill-idle desktop-only clickable-pill" title="Bấm để mở Cài đặt Tự động cập nhật & Rollback phiên bản GitHub">Auto-Update: Bật</button>
           <button type="button" class="theme-toggle-btn" id="btn-header-theme-toggle" data-theme-toggle data-theme-compact="1" data-no-i18n></button>
           <button type="button" id="btn-header-guide" class="btn btn-ghost btn-sm" title="Mở Hướng dẫn sử dụng &amp; Mô tả tính năng">📖 <span class="desktop-only">Hướng dẫn</span></button>
@@ -192,6 +204,18 @@
           <span class="muted">Hãy vào mục <strong>🔐 Bảo mật & Thiết bị</strong> (hoặc mở domain lần đầu trên điện thoại) để tạo mật khẩu truy cập.</span>
         </div>
         <button type="button" class="btn btn-primary btn-xs" onclick="switchWorkspaceTab('tab-security')">✨ Tạo mật khẩu ngay</button>
+      </section>
+
+      <!-- Remote Join Swarm Banner (shown on non-localhost when visitor's machine is not yet in this Swarm) -->
+      <section id="remote-join-swarm-banner" class="pending-card hidden mb-14">
+        <div class="pending-info">
+          <strong id="remote-join-swarm-title">🤝 Gia nhập máy này vào Swarm</strong>
+          <span id="remote-join-swarm-desc" class="muted">Bạn đang truy cập từ xa. Bấm nút bên phải để kết nối máy hiện tại (Ubuntu/Windows/Mac) vào Swarm này.</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button type="button" id="btn-banner-join-swarm-now" class="btn btn-accent btn-sm">🤝 Join Swarm ngay</button>
+          <button type="button" id="btn-banner-join-swarm-dismiss" class="btn btn-ghost btn-xs" title="Ẩn thông báo này">✕</button>
+        </div>
       </section>
 
       <!-- Incoming & Outgoing Pairing Banners -->
@@ -222,22 +246,22 @@
         <aside class="left-sidebar" id="left-sidebar">
           <div class="sidebar-section-label">TÍNH NĂNG CHÍNH</div>
           <nav class="workspace-tabs" id="workspace-tabs">
-            <button type="button" class="tab-btn active" data-tab="tab-control"><span class="nav-ic">🏠</span><span>Trang chủ</span></button>
+            <a href="/" class="tab-btn active" data-tab="tab-control" data-slug=""><span class="nav-ic">🏠</span><span>Trang chủ</span></a>
             <a href="/chat" class="tab-btn tab-btn-chat" title="Mở giao diện Chat AI toàn màn hình"><span class="nav-ic">💬</span><span>Chat AI</span></a>
-            <button type="button" class="tab-btn" data-tab="tab-ai"><span class="nav-ic">🧠</span><span>AI Swarm &amp; Model</span></button>
-            <button type="button" class="tab-btn" data-tab="tab-workflow"><span class="nav-ic">🔀</span><span>Workflow</span><span id="nav-workflow-badge" class="nav-badge hidden">0</span></button>
-            <button type="button" class="tab-btn" data-tab="tab-alliance"><span class="nav-ic">🤝</span><span>Liên minh Swarm</span></button>
-            <button type="button" class="tab-btn" data-tab="tab-model-lab"><span class="nav-ic">🧪</span><span>Test Local AI Model</span></button>
-            <button type="button" class="tab-btn" data-tab="tab-aipool"><span class="nav-ic">🔑</span><span>API &amp; Xoay vòng AI</span></button>
-            <button type="button" class="tab-btn" data-tab="tab-cloud"><span class="nav-ic">☁️</span><span>Cloud, Backup &amp; Kênh</span></button>
-            <button type="button" class="tab-btn" data-tab="tab-ecosystem"><span class="nav-ic">🔌</span><span>App, Agent &amp; Bot Chat</span></button>
-            <button type="button" class="tab-btn" data-tab="tab-watchdog"><span class="nav-ic">🐕</span><span>Watchdog &amp; Tự sửa</span></button>
-            <button type="button" class="tab-btn" data-tab="tab-explorer"><span class="nav-ic">🗂️</span><span>Duyệt File</span></button>
-            <button type="button" class="tab-btn" data-tab="tab-terminal"><span class="nav-ic">💻</span><span>Terminal</span></button>
-            <button type="button" class="tab-btn" data-tab="tab-bridge"><span class="nav-ic">📦</span><span>Ghi chú &amp; Gửi File</span></button>
-            <button type="button" class="tab-btn" data-tab="tab-customize"><span class="nav-ic">🎨</span><span>Tùy biến</span></button>
-            <button type="button" class="tab-btn" data-tab="tab-guide"><span class="nav-ic">📖</span><span>Hướng dẫn sử dụng</span></button>
-            <button type="button" class="tab-btn" data-tab="tab-security"><span class="nav-ic">⚙️</span><span>Cài đặt &amp; Bảo mật</span></button>
+            <a href="/ai" class="tab-btn" data-tab="tab-ai" data-slug="ai"><span class="nav-ic">🧠</span><span>AI Swarm &amp; Model</span></a>
+            <a href="/workflow" class="tab-btn" data-tab="tab-workflow" data-slug="workflow"><span class="nav-ic">🔀</span><span>Workflow</span><span id="nav-workflow-badge" class="nav-badge hidden">0</span></a>
+            <a href="/alliance" class="tab-btn" data-tab="tab-alliance" data-slug="alliance"><span class="nav-ic">🤝</span><span>Liên minh Swarm</span></a>
+            <a href="/models" class="tab-btn" data-tab="tab-model-lab" data-slug="models"><span class="nav-ic">🧪</span><span>Test Local AI Model</span></a>
+            <a href="/aipool" class="tab-btn" data-tab="tab-aipool" data-slug="aipool"><span class="nav-ic">🔑</span><span>API &amp; Xoay vòng AI</span></a>
+            <a href="/cloud" class="tab-btn" data-tab="tab-cloud" data-slug="cloud"><span class="nav-ic">☁️</span><span>Cloud, Backup &amp; Kênh</span></a>
+            <a href="/ecosystem" class="tab-btn" data-tab="tab-ecosystem" data-slug="ecosystem"><span class="nav-ic">🔌</span><span>App, Agent &amp; Bot Chat</span></a>
+            <a href="/watchdog" class="tab-btn" data-tab="tab-watchdog" data-slug="watchdog"><span class="nav-ic">🐕</span><span>Watchdog &amp; Tự sửa</span></a>
+            <a href="/explorer" class="tab-btn" data-tab="tab-explorer" data-slug="explorer"><span class="nav-ic">🗂️</span><span>Duyệt File</span></a>
+            <a href="/terminal" class="tab-btn" data-tab="tab-terminal" data-slug="terminal"><span class="nav-ic">💻</span><span>Terminal</span></a>
+            <a href="/bridge" class="tab-btn" data-tab="tab-bridge" data-slug="bridge"><span class="nav-ic">📦</span><span>Ghi chú &amp; Gửi File</span></a>
+            <a href="/customize" class="tab-btn" data-tab="tab-customize" data-slug="customize"><span class="nav-ic">🎨</span><span>Tùy biến</span></a>
+            <a href="/guide" class="tab-btn" data-tab="tab-guide" data-slug="guide"><span class="nav-ic">📖</span><span>Hướng dẫn sử dụng</span></a>
+            <a href="/security" class="tab-btn" data-tab="tab-security" data-slug="security"><span class="nav-ic">⚙️</span><span>Cài đặt &amp; Bảo mật</span></a>
             <button type="button" class="tab-btn" id="btn-sidebar-download-sw"><span class="nav-ic">⬇️</span><span>Tải phần mềm</span></button>
             <button type="button" class="tab-btn tab-btn-mobile" id="btn-sidebar-mobile-app"><span class="nav-ic">📱</span><span>Tải App Mobile</span></button>
           </nav>
@@ -1697,6 +1721,143 @@
                     <button type="submit" id="btn-confirm-human-reset" class="btn btn-primary btn-xs">🔐 Xác nhận mã & Đặt mật khẩu mới</button>
                   </div>
                 </form>
+              </div>
+            </section>
+
+            <!-- 2-Factor Authentication (TOTP Authenticator App) Card -->
+            <section id="sec-2fa-card" class="card mt-12">
+              <div class="card-head">
+                <div>
+                  <h2>🔐 Xác thực 2 bước (2FA — Authenticator App)</h2>
+                  <span class="muted small-text">Bảo vệ đăng nhập bằng mã 6 số từ Google Authenticator, Authy hoặc Bitwarden (hoạt động cả khi mất mạng / chỉ dùng LAN) kèm 8 mã khôi phục dự phòng.</span>
+                </div>
+                <span id="sec-2fa-pill" class="pill pill-off">Chưa bật</span>
+              </div>
+
+              <div id="sec-2fa-disabled-panel" class="mt-12">
+                <button type="button" id="btn-2fa-start-setup" class="btn btn-accent btn-sm">🛡️ Bật xác thực 2 bước (2FA)</button>
+                <div id="sec-2fa-setup-box" class="hidden mt-12" style="padding:14px;border:1px solid var(--border);border-radius:12px;background:var(--panel-2);">
+                  <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:center;">
+                    <div id="sec-2fa-qr-box" style="background:#fff;padding:8px;border-radius:10px;line-height:0;"></div>
+                    <div style="flex:1;min-width:220px;">
+                      <p class="small-text" style="margin:0 0 8px;"><strong>Bước 1:</strong> Mở ứng dụng Authenticator trên điện thoại và quét mã QR bên cạnh (hoặc nhập mã thủ công):</p>
+                      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+                        <code id="sec-2fa-secret-text" style="font-size:0.9rem;padding:4px 8px;border-radius:6px;background:var(--panel);"></code>
+                        <button type="button" id="btn-2fa-copy-secret" class="btn btn-ghost btn-xs">📋 Copy Secret</button>
+                      </div>
+                      <p class="small-text" style="margin:0 0 6px;"><strong>Bước 2:</strong> Nhập mã 6 số đang hiển thị trên app để kích hoạt:</p>
+                      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                        <input id="input-2fa-setup-code" type="text" inputmode="numeric" placeholder="VD: 123456" maxlength="10" style="width:150px;" />
+                        <button type="button" id="btn-2fa-confirm-setup" class="btn btn-primary btn-xs">✅ Xác nhận &amp; Kích hoạt</button>
+                        <button type="button" id="btn-2fa-cancel-setup" class="btn btn-ghost btn-xs">Hủy</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div id="sec-2fa-recovery-box" class="hidden mt-12" style="padding:14px;border:1px solid rgba(245,158,11,0.45);border-radius:12px;background:rgba(245,158,11,0.08);">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <strong>⚠️ Lưu ngay 8 mã khôi phục dự phòng (mỗi mã dùng 1 lần nếu mất điện thoại)</strong>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <button type="button" id="btn-2fa-copy-recovery" class="btn btn-secondary btn-xs">📋 Copy tất cả mã khôi phục</button>
+                    <button type="button" id="btn-2fa-download-recovery" class="btn btn-primary btn-xs">⬇️ Tải file .txt</button>
+                  </div>
+                </div>
+                <div id="sec-2fa-recovery-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:10px;"></div>
+              </div>
+
+              <div id="sec-2fa-enabled-panel" class="hidden mt-12">
+                <p id="sec-2fa-enabled-meta" class="muted small-text"></p>
+                <div class="form-row mt-8">
+                  <label>
+                    <span>Mật khẩu hiện tại *</span>
+                    <input id="input-2fa-manage-pw" type="password" placeholder="Nhập mật khẩu TunLink..." autocomplete="current-password" />
+                  </label>
+                  <label>
+                    <span id="lbl-2fa-manage-code">Mã 2FA 6 số (hoặc mã khôi phục)</span>
+                    <input id="input-2fa-manage-code" type="text" inputmode="numeric" placeholder="VD: 123456" maxlength="16" />
+                  </label>
+                </div>
+                <div class="btn-group mt-8" style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" id="btn-2fa-regen-recovery" class="btn btn-secondary btn-xs">🔄 Tạo lại 8 mã khôi phục</button>
+                  <button type="button" id="btn-2fa-disable" class="btn btn-danger-xs">🔓 Tắt 2FA</button>
+                </div>
+              </div>
+            </section>
+
+            <!-- Swarm Invite Codes & Pairing Password Card -->
+            <section id="sec-swarm-invite-card" class="card mt-12">
+              <div class="card-head">
+                <div>
+                  <h2>🤝 Mã mời gia nhập Swarm (Invite Code &amp; Link)</h2>
+                  <span class="muted small-text">Tạo mã mời 1 lần hoặc nhiều lần để máy Ubuntu / Windows / Mac / Điện thoại gia nhập trực tiếp vào Swarm này mà không cần chờ duyệt tay.</span>
+                </div>
+                <span id="sec-invite-count-pill" class="pill pill-blue">0 mã đang mở</span>
+              </div>
+
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-top:10px;">
+                <div class="small-text">
+                  <span>🔑 <strong>Mã ghép đôi LAN cố định:</strong></span>
+                  <code id="sec-pair-password-code" style="font-size:0.95rem;padding:2px 8px;border-radius:6px;background:var(--panel);margin-left:6px;">---</code>
+                </div>
+                <button type="button" id="btn-sec-copy-pair-pw" class="btn btn-ghost btn-xs">📋 Copy mã ghép đôi</button>
+              </div>
+
+              <div class="form-row mt-12" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;align-items:end;">
+                <label>
+                  <span>Nhãn ghi chú (tuỳ chọn)</span>
+                  <input id="input-sec-invite-label" type="text" placeholder="VD: Máy Ubuntu, Laptop phụ..." maxlength="60" />
+                </label>
+                <label>
+                  <span>Thời hạn mã mời</span>
+                  <select id="sel-sec-invite-ttl">
+                    <option value="20" selected>20 phút</option>
+                    <option value="120">2 giờ</option>
+                    <option value="1440">24 giờ</option>
+                    <option value="10080">7 ngày</option>
+                  </select>
+                </label>
+                <label class="checkbox-inline" style="padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--panel-2);">
+                  <input type="checkbox" id="chk-sec-invite-multi" />
+                  <span>Dùng cho nhiều máy</span>
+                </label>
+                <div>
+                  <button type="button" id="btn-sec-create-invite" class="btn btn-accent btn-sm" style="width:100%;">✨ Tạo mã mời mới</button>
+                </div>
+              </div>
+
+              <div id="sec-invite-created-box" class="hidden mt-12" style="padding:14px;border:1px solid rgba(16,185,129,0.4);border-radius:12px;background:rgba(16,185,129,0.08);">
+                <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;">
+                  <div id="sec-invite-qr-box" style="background:#fff;padding:6px;border-radius:10px;line-height:0;"></div>
+                  <div style="flex:1;min-width:220px;">
+                    <div class="small-text" style="margin-bottom:6px;"><strong>🎫 Mã mời:</strong></div>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                      <code id="sec-invite-token-text" style="font-size:0.9rem;padding:4px 8px;border-radius:6px;background:var(--panel);word-break:break-all;"></code>
+                      <button type="button" id="btn-sec-copy-invite-token" class="btn btn-secondary btn-xs">📋 Copy mã mời</button>
+                    </div>
+                    <div class="small-text" style="margin-bottom:6px;"><strong>🔗 Link mở trên máy muốn gia nhập:</strong></div>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                      <code id="sec-invite-link-text" style="font-size:0.8rem;padding:4px 8px;border-radius:6px;background:var(--panel);word-break:break-all;"></code>
+                      <button type="button" id="btn-sec-copy-invite-link" class="btn btn-primary btn-xs">🔗 Copy link gia nhập</button>
+                    </div>
+                    <div class="small-text" style="margin-bottom:6px;"><strong>🐧 Lệnh 1 dòng trên Ubuntu / Linux / macOS (không cần mở trình duyệt cục bộ):</strong></div>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <code id="sec-invite-cli-text" style="font-size:0.8rem;padding:4px 8px;border-radius:6px;background:var(--panel);word-break:break-all;"></code>
+                      <button type="button" id="btn-sec-copy-invite-cli" class="btn btn-accent btn-xs">📋 Copy lệnh Ubuntu</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="mt-12">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+                  <strong class="small-text">📜 Danh sách mã mời đang hiệu lực</strong>
+                  <button type="button" id="btn-sec-refresh-invites" class="btn btn-ghost btn-xs">🔄 Làm mới</button>
+                </div>
+                <div id="sec-invites-list" class="files-list">
+                  <p class="muted small-text">Chưa có mã mời nào đang hoạt động.</p>
+                </div>
               </div>
             </section>
 
@@ -3550,15 +3711,97 @@
         </div>
         <button type="button" id="btn-join-swarm-modal-close" class="btn btn-danger-xs">✖ Đóng</button>
       </div>
-      <form id="join-swarm-modal-form" class="task-form mt-12">
+
+      <div class="download-os-tabs mt-12" id="join-mode-tabs" role="tablist">
+        <button type="button" class="download-os-tab active" data-join-mode="cli">⚡ Lệnh 1 dòng (Khuyên dùng)</button>
+        <button type="button" class="download-os-tab" data-join-mode="direct">🌐 Ghép qua IP / Tailscale</button>
+        <button type="button" class="download-os-tab" data-join-mode="local">💻 Popup localhost</button>
+      </div>
+
+      <!-- Mode 1: 1-Line CLI Join (No 127.0.0.1 browser access required!) -->
+      <div id="join-mode-cli" class="task-form mt-12">
+        <p class="muted small-text" style="margin:0 0 10px;">
+          Dùng khi truy cập qua domain (<code>https://...</code>) và trình duyệt không kết nối được tới <code>127.0.0.1:48788</code>. Lệnh dưới tự bật TunLink Agent (nếu tắt) và gia nhập thẳng vào Swarm này:
+        </p>
+        <div style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <strong class="small-text">🐧 Ubuntu / Linux / macOS (Terminal)</strong>
+            <button type="button" id="btn-join-cli-copy-sh" class="btn btn-accent btn-xs">📋 Copy lệnh Ubuntu/Mac</button>
+          </div>
+          <code id="join-cli-sh-code" style="display:block;font-size:0.8rem;padding:6px 8px;border-radius:6px;background:var(--panel);word-break:break-all;">Đang tạo mã mời...</code>
+        </div>
+        <div style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <strong class="small-text">🪟 Windows (PowerShell)</strong>
+            <button type="button" id="btn-join-cli-copy-ps1" class="btn btn-secondary btn-xs">📋 Copy lệnh Windows</button>
+          </div>
+          <code id="join-cli-ps1-code" style="display:block;font-size:0.8rem;padding:6px 8px;border-radius:6px;background:var(--panel);word-break:break-all;">Đang tạo mã mời...</code>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span id="join-cli-meta" class="muted small-text"></span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" id="btn-join-cli-regen" class="btn btn-ghost btn-xs">🔄 Tạo mã mời mới</button>
+            <button type="button" id="btn-join-cli-goto-sec" class="btn btn-ghost btn-xs">⚙️ Quản lý mã mời</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Mode 2: Server-to-Server Direct Pair by LAN/Tailscale IP or Domain -->
+      <form id="join-mode-direct" class="task-form mt-12 hidden">
+        <p class="muted small-text" style="margin:0 0 10px;">
+          Máy chủ Swarm hiện tại sẽ chủ động gọi thẳng tới địa chỉ LAN / Tailscale / Domain của máy kia để ghép đôi (không cần trình duyệt gọi <code>127.0.0.1</code>).
+        </p>
+        <label class="full-width">
+          <span>Địa chỉ máy muốn thêm (IP LAN, IP Tailscale hoặc Domain) *</span>
+          <input id="join-direct-target-url" type="text" placeholder="VD: 192.168.34.105:48788 hoặc http://100.x.y.z:48788" autocomplete="off" required />
+        </label>
+        <label class="full-width mt-8">
+          <span>Mã ghép đôi (Pair Password) của máy đó *</span>
+          <input id="join-direct-target-pw" type="text" placeholder="VD: 123-456 (xem ở màn hình TunLink của máy đó)" autocomplete="off" required />
+        </label>
+        <div id="join-direct-error" class="login-error hidden mt-8"></div>
+        <div class="form-footer mt-12">
+          <button type="button" class="btn btn-ghost btn-xs" onclick="closeJoinSwarmModal()">Đóng</button>
+          <button type="submit" id="btn-join-direct-submit" class="btn btn-accent btn-xs">🔗 Ghép đôi ngay</button>
+        </div>
+      </form>
+
+      <!-- Mode 3: Localhost Browser Popup -->
+      <form id="join-swarm-modal-form" class="task-form mt-12 hidden">
+        <div id="join-swarm-agent-status" class="login-slot-badge hidden" style="margin-bottom:10px;"></div>
         <label class="full-width">
           <span>Địa chỉ máy chủ Swarm (Hub Domain hoặc IP:48788)</span>
           <input id="join-swarm-hub-url" type="text" placeholder="VD: https://swarm-b.yourdomain.com hoặc http://192.168.1.50:48788" autocomplete="off" required />
         </label>
         <label class="full-width mt-8">
-          <span>Mã mời (tuỳ chọn — bỏ trống để xin Chủ Swarm duyệt trực tiếp)</span>
+          <span style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span>Mã mời (tuỳ chọn — bỏ trống để xin Chủ Swarm duyệt trực tiếp)</span>
+            <button type="button" id="btn-join-modal-goto-invite" class="btn btn-ghost btn-xs">🔑 Lấy / tạo mã mời trong Cài đặt</button>
+          </span>
           <input id="join-swarm-invite" type="text" placeholder="Dán mã mời nếu Chủ Swarm đã cung cấp..." autocomplete="off" />
         </label>
+        <label id="join-swarm-local-port-wrap" class="full-width mt-8 hidden">
+          <span>Cổng TunLink đang chạy trên máy hiện tại (mặc định 48788)</span>
+          <input id="join-swarm-local-port" type="number" min="1024" max="65535" value="48788" />
+        </label>
+        <div id="join-swarm-fallback-box" class="hidden mt-8" style="padding:12px;border:1px solid rgba(245,158,11,0.45);border-radius:10px;background:rgba(245,158,11,0.08);">
+          <div class="small-text" style="margin-bottom:6px;">
+            <strong>⚠️ Trình duyệt không kết nối được TunLink cục bộ tại <code id="join-swarm-local-origin-label">http://127.0.0.1:48788</code></strong>
+          </div>
+          <p class="muted small-text" style="margin:0 0 8px;">
+            Nguyên nhân thường gặp: máy hiện tại (Ubuntu/Windows/Mac) <strong>chưa chạy TunLink Agent</strong>, hoặc trình duyệt chặn kết nối từ HTTPS xuống HTTP cục bộ.
+          </p>
+          <div class="small-text" style="margin-bottom:8px;">
+            Trên Ubuntu, hãy mở Terminal chạy: <code>cd ~/TunLink &&amp; bash start-tunlink.sh</code> (hoặc <code>node src/launcher.mjs</code>), hoặc copy link sau mở trực tiếp trên trình duyệt máy đó:
+          </div>
+          <code id="join-swarm-direct-url" style="display:block;font-size:0.78rem;padding:6px 8px;border-radius:6px;background:var(--panel);word-break:break-all;margin-bottom:8px;"></code>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" id="btn-join-modal-copy-url" class="btn btn-secondary btn-xs">📋 Copy link mở cục bộ</button>
+            <button type="button" id="btn-join-modal-reprobe" class="btn btn-ghost btn-xs">🔄 Kiểm tra lại</button>
+            <button type="button" id="btn-join-modal-download" class="btn btn-ghost btn-xs">⬇️ Tải / Cài TunLink</button>
+            <button type="button" id="btn-join-modal-force-open" class="btn btn-accent btn-xs">🚀 Vẫn thử mở popup</button>
+          </div>
+        </div>
         <div id="join-swarm-modal-error" class="login-error hidden mt-8"></div>
         <div class="form-footer mt-12">
           <button type="button" id="btn-join-swarm-modal-cancel" class="btn btn-ghost btn-xs">Hủy</button>

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ROOT_DIR } from './config.mjs';
-import { findGitBinary } from './updater.mjs';
+import { findGitBinary, verifyRepoJsSyntax } from './updater.mjs';
 import { checkPathAllowed, auditStagedChanges } from './secret-guard.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -637,6 +637,21 @@ export class AutoPushManager {
             ok: false,
             blocked: true,
             violations: audit.violations,
+            error: this.state.lastError,
+            state: this.getState()
+          };
+        }
+
+        // LAYER 3 SYNTAX GUARD: Never push broken JS/MJS syntax to GitHub!
+        const syn = await verifyRepoJsSyntax(publishDir);
+        if (!syn.ok) {
+          await runGit(gitBin, ['reset', 'HEAD', '--quiet'], publishDir).catch(() => {});
+          this.state.status = 'blocked-syntax';
+          this.state.lastError = `🛡️ ĐÃ CHẶN AUTO-PUSH vì phát hiện lỗi cú pháp JS/MJS trong ${syn.file}: ${syn.error}`;
+          console.error('[TunLink Auto-Push]', this.state.lastError);
+          return {
+            ok: false,
+            blocked: true,
             error: this.state.lastError,
             state: this.getState()
           };

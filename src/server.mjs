@@ -124,7 +124,7 @@ import {
 } from './swarm.mjs';
 import { runIsolatedWorkerSubtask, runCliAgent } from './executor.mjs';
 import { SwarmAllianceManager } from './alliance.mjs';
-import { WebAuthManager, parseCookies } from './auth.mjs';
+import { WebAuthManager, parseCookies, parseUserAgent } from './auth.mjs';
 import {
   syncNodeSlots,
   assignNodeSlot,
@@ -181,7 +181,7 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.20';
+let APP_VERSION = '5.17.21';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
@@ -1657,8 +1657,8 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-function renderJoinSwarmHtml({ hubUrl, hubName, hubNodeId, invite, uiNonce, localNodeName, localNodeId }) {
-  const payloadJson = JSON.stringify({ hubUrl, hubName, hubNodeId, invite, uiNonce, localNodeName, localNodeId }).replace(/</g, '\\u003c');
+function renderJoinSwarmHtml({ hubUrl, hubName, hubNodeId, invite, uiNonce, localNodeName, localNodeId, auto = false }) {
+  const payloadJson = JSON.stringify({ hubUrl, hubName, hubNodeId, invite, uiNonce, localNodeName, localNodeId, auto: Boolean(auto) }).replace(/</g, '\\u003c');
   return `<!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -1887,6 +1887,10 @@ function renderJoinSwarmHtml({ hubUrl, hubName, hubNodeId, invite, uiNonce, loca
         btn.disabled = false;
       }
     });
+
+    if (DATA.auto && DATA.invite && DATA.hubUrl) {
+      setTimeout(() => btn.click(), 120);
+    }
   </script>
 </body>
 </html>`;
@@ -2860,6 +2864,127 @@ async function handleRequest(req, res) {
     // =========================================================
     // 1.2. LOCALHOST-ONLY SWARM JOIN CONFIRMATION FLOW
     // =========================================================
+    if (req.method === 'GET' && (pathname === '/join.sh' || pathname === '/join.ps1')) {
+      const rawInvite = String(url.searchParams.get('invite') || '').trim();
+      if (!/^[a-zA-Z0-9_-]{6,128}$/.test(rawInvite)) {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end(
+          pathname === '/join.sh'
+            ? 'echo "Loi: Thieu hoac sai ma moi (?invite=...)" >&2; exit 1\n'
+            : 'Write-Error "Loi: Thieu hoac sai ma moi (?invite=...)"; exit 1\r\n'
+        );
+      }
+      const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      const safeHost = /^[a-zA-Z0-9._:-]+$/.test(rawHost) ? rawHost : '';
+      const activePub = tunnel.getActivePublicUrl();
+      let hubUrl = activePub || '';
+      if (!hubUrl && safeHost) {
+        const isLocalOrLanHost = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/i.test(safeHost);
+        hubUrl = `${isLocalOrLanHost ? 'http' : 'https'}://${safeHost}`;
+      }
+      if (!hubUrl) {
+        hubUrl = `http://${getPrimaryLanIp()}:${config.httpPort}`;
+      }
+
+      if (pathname === '/join.sh') {
+        const sh = [
+          '#!/usr/bin/env bash',
+          'set -e',
+          `HUB_URL=${JSON.stringify(hubUrl)}`,
+          `INVITE_TOKEN=${JSON.stringify(rawInvite)}`,
+          'LOCAL_PORT="${TUNLINK_PORT:-48788}"',
+          'LOCAL_BASE="http://127.0.0.1:${LOCAL_PORT}"',
+          '',
+          'if ! curl -sf "${LOCAL_BASE}/api/health" >/dev/null 2>&1; then',
+          '  echo ">>> TunLink Agent chua chay tren may nay. Dang tim va khoi dong..."',
+          '  FOUND_DIR=""',
+          '  for d in "$PWD" "$HOME/TunLink" "$HOME/tunlink" "/opt/tunlink" "$HOME/NOD AI/TunLink"; do',
+          '    if [ -f "$d/src/launcher.mjs" ]; then FOUND_DIR="$d"; break; fi',
+          '  done',
+          '  if [ -z "$FOUND_DIR" ]; then',
+          '    echo "Loi: Khong tim thay TunLink tren may nay (~/TunLink/src/launcher.mjs)." >&2',
+          '    echo "Hay cai hoac chay TunLink truoc, roi chay lai lenh nay." >&2',
+          '    exit 1',
+          '  fi',
+          '  cd "$FOUND_DIR"',
+          '  nohup node src/launcher.mjs >/tmp/tunlink-agent.log 2>&1 &',
+          '  for i in $(seq 1 24); do',
+          '    if curl -sf "${LOCAL_BASE}/api/health" >/dev/null 2>&1; then break; fi',
+          '    sleep 0.5',
+          '  done',
+          '  if ! curl -sf "${LOCAL_BASE}/api/health" >/dev/null 2>&1; then',
+          '    echo "Loi: Khong khoi dong duoc TunLink Agent. Xem log: /tmp/tunlink-agent.log" >&2',
+          '    exit 1',
+          '  fi',
+          'fi',
+          '',
+          'echo ">>> Dang lay phien cuc bo tu ${LOCAL_BASE}/join-swarm..."',
+          'JOIN_HTML="$(curl -sf "${LOCAL_BASE}/join-swarm")"',
+          'UI_NONCE="$(printf "%s" "$JOIN_HTML" | node -e \'const fs=require("fs");const s=fs.readFileSync(0,"utf8");const m=s.match(/"uiNonce":"([^"]+)"/);if(m)process.stdout.write(m[1]);\')"',
+          'if [ -z "$UI_NONCE" ]; then',
+          '  echo "Loi: Khong lay duoc uiNonce tu ${LOCAL_BASE}/join-swarm" >&2',
+          '  exit 1',
+          'fi',
+          '',
+          'echo ">>> Dang gia nhap Swarm ${HUB_URL}..."',
+          'PAYLOAD="$(HUB_URL="$HUB_URL" INVITE_TOKEN="$INVITE_TOKEN" UI_NONCE="$UI_NONCE" node -e \'process.stdout.write(JSON.stringify({hubUrl:process.env.HUB_URL,invite:process.env.INVITE_TOKEN,uiNonce:process.env.UI_NONCE}))\')"',
+          'RESP="$(curl -s -w "\\n%{http_code}" -X POST "${LOCAL_BASE}/api/swarm/local-join" -H "Content-Type: application/json" -d "$PAYLOAD")"',
+          'HTTP_CODE="$(printf "%s" "$RESP" | tail -n1)"',
+          'BODY="$(printf "%s" "$RESP" | sed "$ d")"',
+          'if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ]; then',
+          '  echo "✅ Thanh cong! May nay da gia nhap Swarm (${HUB_URL})."',
+          '  echo "$BODY"',
+          'else',
+          '  echo "❌ Gia nhap that bai (HTTP $HTTP_CODE): $BODY" >&2',
+          '  exit 1',
+          'fi',
+          ''
+        ].join('\n');
+        res.writeHead(200, {
+          'Content-Type': 'text/x-shellscript; charset=utf-8',
+          'Cache-Control': 'no-cache, no-store, must-revalidate'
+        });
+        return res.end(sh);
+      }
+
+      const ps1 = [
+        '$ErrorActionPreference = "Stop"',
+        `$hubUrl = ${JSON.stringify(hubUrl)}`,
+        `$invite = ${JSON.stringify(rawInvite)}`,
+        '$localPort = if ($env:TUNLINK_PORT) { $env:TUNLINK_PORT } else { "48788" }',
+        '$localBase = "http://127.0.0.1:$localPort"',
+        '',
+        '$healthy = $false',
+        'try { $null = Invoke-RestMethod -Uri "$localBase/api/health" -TimeoutSec 2; $healthy = $true } catch {}',
+        'if (-not $healthy) {',
+        '  Write-Host ">>> TunLink Agent chua chay. Dang tim va khoi dong..."',
+        '  $candidates = @($PWD.Path, "D:\\NOD AI\\TunLink", "$env:USERPROFILE\\TunLink", "$env:LOCALAPPDATA\\TunLink")',
+        '  $found = $candidates | Where-Object { Test-Path (Join-Path $_ "src\\launcher.mjs") } | Select-Object -First 1',
+        '  if (-not $found) { Write-Error "Khong tim thay TunLink (src\\launcher.mjs) tren may nay."; exit 1 }',
+        '  Start-Process -FilePath "node" -ArgumentList "src\\launcher.mjs" -WorkingDirectory $found -WindowStyle Hidden',
+        '  for ($i = 0; $i -lt 24; $i++) {',
+        '    Start-Sleep -Milliseconds 500',
+        '    try { $null = Invoke-RestMethod -Uri "$localBase/api/health" -TimeoutSec 1; $healthy = $true; break } catch {}',
+        '  }',
+        '  if (-not $healthy) { Write-Error "Khong khoi dong duoc TunLink Agent tren cong $localPort."; exit 1 }',
+        '}',
+        '',
+        '$html = (Invoke-WebRequest -Uri "$localBase/join-swarm" -UseBasicParsing).Content',
+        'if ($html -notmatch \'"uiNonce":"([^"]+)"\') { Write-Error "Khong lay duoc uiNonce tu /join-swarm"; exit 1 }',
+        '$uiNonce = $Matches[1]',
+        '$payload = @{ hubUrl = $hubUrl; invite = $invite; uiNonce = $uiNonce } | ConvertTo-Json',
+        '$res = Invoke-RestMethod -Method Post -Uri "$localBase/api/swarm/local-join" -ContentType "application/json" -Body $payload',
+        'Write-Host "✅ Thanh cong! May nay da gia nhap Swarm ($hubUrl)."',
+        '$res | ConvertTo-Json -Compress',
+        ''
+      ].join('\r\n');
+      res.writeHead(200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate'
+      });
+      return res.end(ps1);
+    }
+
     if (req.method === 'GET' && pathname === '/join-swarm') {
       if (!isLocalRequest(req)) {
         return sendJson(res, 403, { error: 'Trang xác nhận gia nhập Swarm chỉ mở được trực tiếp trên localhost.' });
@@ -2869,6 +2994,7 @@ async function handleRequest(req, res) {
       const hubName = String(url.searchParams.get('hubName') || '').trim();
       const hubNodeId = String(url.searchParams.get('hubNodeId') || '').trim();
       const invite = String(url.searchParams.get('invite') || '').trim();
+      const auto = url.searchParams.get('auto') === '1';
       const html = renderJoinSwarmHtml({
         hubUrl,
         hubName,
@@ -2876,7 +3002,8 @@ async function handleRequest(req, res) {
         invite,
         uiNonce,
         localNodeName: config.nodeName,
-        localNodeId: config.nodeId
+        localNodeId: config.nodeId,
+        auto
       });
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
@@ -3164,6 +3291,7 @@ async function handleRequest(req, res) {
         authenticated: ctx.ok,
         needsPasswordSetup: webAuth.needsPasswordSetup(),
         hasPasswordHint: webAuth.hasPasswordHint(),
+        totpEnabled: webAuth.isTotpEnabled(),
         isLocal: ctx.isLocal,
         localUiNonce: ctx.isLocal ? webAuth.mintLocalUiNonce() : null,
         authMethod: ctx.authMethod,
@@ -3243,6 +3371,48 @@ async function handleRequest(req, res) {
         return sendJson(res, 401, { error: 'Mật khẩu truy cập không đúng!' });
       }
       pairing.clearFailures(clientIp);
+
+      if (webAuth.isTotpEnabled()) {
+        if (body.totpCode) {
+          const ver = webAuth.verifyTotpOrRecovery(body.totpCode);
+          if (!ver.ok) {
+            pairing.recordFailure(clientIp);
+            return sendJson(res, 401, { error: 'Mã xác thực 2 bước (2FA) không đúng!' });
+          }
+          const { cookieHeader, device } = webAuth.createTrustedDevice(req, {
+            deviceName: body.deviceName || '',
+            remember: body.remember !== false,
+            clientIp
+          });
+          return sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              authenticated: true,
+              device,
+              nodeName: config.nodeName,
+              usedRecoveryCode: ver.method === 'recovery',
+              recoveryRemaining: ver.recoveryRemaining
+            },
+            { 'Set-Cookie': cookieHeader }
+          );
+        }
+        const { challengeToken, expiresInSec } = webAuth.createLogin2faChallenge({
+          remember: body.remember !== false,
+          deviceName: body.deviceName || '',
+          clientIp
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          authenticated: false,
+          requires2fa: true,
+          challengeToken,
+          expiresInSec,
+          nodeName: config.nodeName
+        });
+      }
+
       const { cookieHeader, device } = webAuth.createTrustedDevice(req, {
         deviceName: body.deviceName || '',
         remember: body.remember !== false,
@@ -3252,6 +3422,41 @@ async function handleRequest(req, res) {
         res,
         200,
         { ok: true, authenticated: true, device, nodeName: config.nodeName },
+        { 'Set-Cookie': cookieHeader }
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/login-2fa') {
+      const rate = pairing.checkRateLimit(clientIp);
+      if (!rate.allowed) {
+        return sendJson(res, 429, { error: `Thử quá nhiều lần. Vui lòng thử lại sau ${rate.retrySec} giây.` });
+      }
+      const body = await readJsonBody(req);
+      const res2fa = webAuth.verifyLogin2faChallenge({
+        challengeToken: body.challengeToken,
+        code: body.code
+      });
+      if (!res2fa.ok) {
+        pairing.recordFailure(clientIp);
+        return sendJson(res, res2fa.status || 401, { error: res2fa.error });
+      }
+      pairing.clearFailures(clientIp);
+      const { cookieHeader, device } = webAuth.createTrustedDevice(req, {
+        deviceName: res2fa.deviceName || '',
+        remember: res2fa.remember !== false,
+        clientIp
+      });
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          authenticated: true,
+          device,
+          nodeName: config.nodeName,
+          usedRecoveryCode: res2fa.method === 'recovery',
+          recoveryRemaining: res2fa.recoveryRemaining
+        },
         { 'Set-Cookie': cookieHeader }
       );
     }
@@ -3324,6 +3529,40 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/auth/update-hint') {
         const body = await readJsonBody(req);
         return sendJson(res, 200, webAuth.updatePasswordHint(body.hint || ''));
+      }
+
+      // 2FA (TOTP Authenticator) management endpoints
+      if (req.method === 'GET' && pathname === '/api/auth/2fa/status') {
+        return sendJson(res, 200, { ok: true, ...webAuth.getTotpStatus() });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/2fa/setup') {
+        return sendJson(res, 200, webAuth.startTotpSetup({ nodeName: config.nodeName }));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/2fa/verify-setup') {
+        const body = await readJsonBody(req);
+        const result = webAuth.confirmTotpSetup({ code: body.code });
+        return sendJson(res, result.ok ? 200 : (result.status || 400), result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/2fa/disable') {
+        const body = await readJsonBody(req);
+        const result = webAuth.disableTotp({
+          password: body.password,
+          code: body.code,
+          isLocal: ctx.isLocal
+        });
+        return sendJson(res, result.ok ? 200 : (result.status || 400), result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/2fa/recovery-codes') {
+        const body = await readJsonBody(req);
+        const result = webAuth.regenerateRecoveryCodes({
+          password: body.password,
+          code: body.code
+        });
+        return sendJson(res, result.ok ? 200 : (result.status || 400), result);
       }
 
       // ANTI-AI LOCALHOST-ONLY PASSWORD RESET (No old password needed, but REQUIRES physical OS Desktop Dialog!)
@@ -3894,6 +4133,8 @@ async function handleRequest(req, res) {
       '/api/pair/invite-create',
       '/api/pair/invites',
       '/api/pair/invite-revoke',
+      '/api/swarm/browser-join',
+      '/api/swarm/browser-heartbeat',
       '/api/mesh/mobile/state',
       '/api/mesh/mobile/act',
       '/api/mesh/mobile/apps',
@@ -4209,6 +4450,7 @@ async function handleRequest(req, res) {
             needsPasswordSetup: webAuth.needsPasswordSetup(),
             hasPasswordHint: webAuth.hasPasswordHint(),
             passwordHint: webAuth.getPasswordHint(),
+            totp: webAuth.getTotpStatus(),
             currentDeviceId: webCtx.deviceId,
             currentDeviceName: webCtx.device?.name || (webCtx.isLocal ? 'Máy chủ cục bộ (localhost)' : ''),
             isDefaultPassword: false,
@@ -6867,6 +7109,86 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: pairing.revokeInvite(body.token) });
       }
 
+      // === 1-CLICK BROWSER NODE JOIN & HEARTBEAT (Works without local 127.0.0.1:48788 agent!) ===
+      if (req.method === 'POST' && pathname === '/api/swarm/browser-join') {
+        const body = await readJsonBody(req);
+        const uaRaw = String(req.headers['user-agent'] || body.userAgent || '');
+        const uaInfo = parseUserAgent(uaRaw);
+        const rawId = String(body.browserNodeId || '').trim();
+        const nodeId = /^br-[a-f0-9]{8,24}$/.test(rawId)
+          ? rawId
+          : `br-${crypto.createHash('sha256').update(String(webCtx.deviceId || `${clientIp}|${uaRaw}`)).digest('hex').slice(0, 10)}`;
+
+        const platformMap = {
+          Linux: 'linux',
+          Windows: 'win32',
+          macOS: 'darwin',
+          Android: 'android',
+          iPhone: 'ios',
+          iPad: 'ios'
+        };
+        const resolvedPlatform = String(body.platform || platformMap[uaInfo.os] || 'web').slice(0, 32);
+        const cleanName = String(body.nodeName || uaInfo.defaultName || 'Web Browser').trim().slice(0, 60);
+        const targetSwarmId = getActiveSwarmId(config) || ownSwarmId(config);
+        const prevSwarmIds = preservePeerSwarmIds(nodeId, targetSwarmId);
+        const nowMs = Date.now();
+        const existingPeer = config.trustedPeers[nodeId];
+
+        config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== nodeId);
+        config.trustedPeers[nodeId] = {
+          ...(existingPeer || {}),
+          nodeId,
+          nodeName: cleanName,
+          defaultName: cleanName,
+          lanIp: clientIp || existingPeer?.lanIp || '',
+          httpPort: 0,
+          lanUrl: '',
+          remoteUrl: '',
+          platform: resolvedPlatform,
+          deviceType: 'browser',
+          arch: 'browser',
+          capabilities: ['web-portal', 'chat', 'files'],
+          sharedSecret: existingPeer?.sharedSecret || crypto.randomBytes(32).toString('hex'),
+          pairedAt: existingPeer?.pairedAt || new Date(nowMs).toISOString(),
+          lastHeartbeatAt: nowMs,
+          swarmIds: prevSwarmIds
+        };
+        tagPeerSwarm(config, nodeId, targetSwarmId);
+        ensureSwarmState(config);
+        const { nodeToSlot } = syncNodeSlots(config, saveConfig);
+        saveConfig(config);
+        await discovery.syncAll();
+
+        return sendJson(res, 200, {
+          ok: true,
+          joined: true,
+          nodeId,
+          nodeName: cleanName,
+          platform: resolvedPlatform,
+          deviceType: 'browser',
+          slot: nodeToSlot[nodeId] || null
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/swarm/browser-heartbeat') {
+        const body = await readJsonBody(req);
+        const nodeId = String(body.nodeId || '').trim();
+        const peer = nodeId ? config.trustedPeers?.[nodeId] : null;
+        if (!peer || peer.deviceType !== 'browser') {
+          return sendJson(res, 404, { ok: false, error: 'Browser node not found' });
+        }
+        const nowMs = Date.now();
+        peer.lastHeartbeatAt = nowMs;
+        const prof = discovery.trustedProfiles.get(nodeId);
+        if (prof) {
+          prof.online = true;
+          prof.lastSync = nowMs;
+          prof.routeType = 'browser';
+          prof.source = 'browser-node';
+        }
+        return sendJson(res, 200, { ok: true, online: true, nodeId });
+      }
+
       // === MOBILE AGENT AI TOOL PROXIES (/api/mesh/mobile/*) ===
       if (req.method === 'GET' && pathname === '/api/mesh/mobile/state') {
         const nodeId = url.searchParams.get('nodeId') || '';
@@ -9464,6 +9786,18 @@ async function handleRequest(req, res) {
           ? path.join(PUBLIC_DIR, 'chat.html')
           : path.join(PUBLIC_DIR, 'index.html');
         return serveStaticAsset(htmlFile);
+      }
+
+      // SPA tab permalinks (/ai, /workflow, /alliance, /models, /security, ...)
+      const SPA_TAB_SLUGS = new Set([
+        'home', 'control', 'ai', 'swarm', 'workflow', 'workflows', 'alliance',
+        'models', 'bench', 'model-lab', 'aipool', 'cloud', 'ecosystem',
+        'watchdog', 'explorer', 'files', 'terminal', 'term', 'bridge',
+        'customize', 'guide', 'security'
+      ]);
+      const rootSlug = pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+      if (rootSlug && !rootSlug.includes('/') && SPA_TAB_SLUGS.has(rootSlug)) {
+        return serveStaticAsset(path.join(PUBLIC_DIR, 'index.html'));
       }
 
       // Static frontend assets (/ -> index.html, /style.css, /app.js, etc.)

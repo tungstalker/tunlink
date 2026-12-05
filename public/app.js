@@ -5,6 +5,22 @@ let lastDiscoveredFingerprint = '';
 let activeSlotNum = null;
 let meshPollTimer = null;
 let lastSecurityFp = '';
+let pending2faChallengeToken = '';
+let lastTotpRecoveryCodes = [];
+
+function resetLogin2faState() {
+  pending2faChallengeToken = '';
+  document.getElementById('login-2fa-wrap')?.classList.add('hidden');
+  const codeInp = document.getElementById('login-2fa-code');
+  if (codeInp) codeInp.value = '';
+  const pwInp = document.getElementById('login-password');
+  if (pwInp) {
+    pwInp.required = true;
+    pwInp.closest('label')?.classList.remove('hidden');
+  }
+  const btn = document.getElementById('btn-web-login');
+  if (btn) btn.textContent = loginNeedsSetup ? '✨ Tạo mật khẩu & Lưu thiết bị' : '🔓 Đăng nhập';
+}
 let slotAppliedOnce = false;
 let focusedSlotSettings = null; // { slot, nodeId, nodeName, data, error, unsupported, fetchedAt }
 let lastRenderedSettingsNodeId = '';
@@ -19,10 +35,76 @@ let editingSwarmId = '';
 let lastActiveSwarmIdForSelects = '';
 let lastSwarmsUiFp = '';
 
+const TAB_TO_SLUG = {
+  'tab-control': '',
+  'tab-ai': 'ai',
+  'tab-workflow': 'workflow',
+  'tab-alliance': 'alliance',
+  'tab-model-lab': 'models',
+  'tab-aipool': 'aipool',
+  'tab-cloud': 'cloud',
+  'tab-ecosystem': 'ecosystem',
+  'tab-watchdog': 'watchdog',
+  'tab-explorer': 'explorer',
+  'tab-terminal': 'terminal',
+  'tab-bridge': 'bridge',
+  'tab-customize': 'customize',
+  'tab-guide': 'guide',
+  'tab-security': 'security'
+};
+
+const SLUG_TO_TAB = {
+  '': 'tab-control',
+  home: 'tab-control',
+  control: 'tab-control',
+  ai: 'tab-ai',
+  swarm: 'tab-ai',
+  workflow: 'tab-workflow',
+  workflows: 'tab-workflow',
+  alliance: 'tab-alliance',
+  models: 'tab-model-lab',
+  bench: 'tab-model-lab',
+  'model-lab': 'tab-model-lab',
+  aipool: 'tab-aipool',
+  cloud: 'tab-cloud',
+  ecosystem: 'tab-ecosystem',
+  watchdog: 'tab-watchdog',
+  explorer: 'tab-explorer',
+  files: 'tab-explorer',
+  terminal: 'tab-terminal',
+  term: 'tab-terminal',
+  bridge: 'tab-bridge',
+  customize: 'tab-customize',
+  guide: 'tab-guide',
+  security: 'tab-security'
+};
+
+function getPermalinkPathForTab(tabId, slotNum = activeSlotNum) {
+  const slug = Object.prototype.hasOwnProperty.call(TAB_TO_SLUG, tabId) ? TAB_TO_SLUG[tabId] : '';
+  if (slotNum && Number(slotNum) >= 1) {
+    return slug ? `/${Number(slotNum)}/${slug}` : `/${Number(slotNum)}`;
+  }
+  return slug ? `/${slug}` : '/';
+}
+
+function syncSidebarPermalinkHrefs() {
+  document.querySelectorAll('#workspace-tabs .tab-btn[data-tab]').forEach((el) => {
+    if (el.tagName !== 'A') return;
+    const tabId = el.dataset.tab;
+    el.setAttribute('href', getPermalinkPathForTab(tabId, activeSlotNum));
+  });
+}
+
 function parseInitialSlotFromUrl() {
-  const m = /^\/(\d+)(?:\/([a-z-]+))?/.exec(window.location.pathname || '');
-  if (!m) return { slot: null, sub: '' };
-  return { slot: Number(m[1]), sub: m[2] || '' };
+  const p = window.location.pathname || '/';
+  const mSlot = /^\/(\d+)(?:\/([a-z-]+))?\/?$/i.exec(p);
+  if (mSlot) return { slot: Number(mSlot[1]), sub: String(mSlot[2] || '').toLowerCase() };
+  const mRoot = /^\/([a-z-]+)\/?$/i.exec(p);
+  if (mRoot) {
+    const slug = mRoot[1].toLowerCase();
+    if (SLUG_TO_TAB[slug]) return { slot: null, sub: slug };
+  }
+  return { slot: null, sub: '' };
 }
 
 function getFocusedSlotNode() {
@@ -228,6 +310,7 @@ async function refreshLocalBrowserIdentityAndPin(force = false) {
         clearTimeout(timer);
       }
       renderPairPasswordDisplay();
+      updateRemoteJoinSwarmBanner();
       if (typeof activeHomeDetailNodeId === 'string' && activeHomeDetailNodeId) {
         updateHomeDetailHeader(activeHomeDetailNodeId);
       }
@@ -261,6 +344,7 @@ function applyAutoRedirectSlot(slotNum, nodeName = '') {
   const num = Number(slotNum);
   if (!Number.isInteger(num) || num < 2) return false;
   activeSlotNum = num;
+  syncSidebarPermalinkHrefs();
   const targetPath = `/${num}${window.location.hash || ''}`;
   if (window.location.pathname !== `/${num}`) {
     history.replaceState({ slot: num, autoRedirected: true }, '', targetPath);
@@ -554,6 +638,7 @@ function renderAll() {
 
   // Multi-Swarm switcher, "Swarm của tôi" panel, filter toggles & job selectors
   renderMultiSwarmUI();
+  updateRemoteJoinSwarmBanner();
 
   if (window.TunLinkTopology && typeof window.TunLinkTopology.update === 'function') {
     window.TunLinkTopology.update(meshData, meshData.liveMatrix || null);
@@ -2251,10 +2336,18 @@ window.openTerminalFor = function (nodeId) {
   document.getElementById('term-input')?.focus();
 };
 
-function switchWorkspaceTab(tabId) {
+function switchWorkspaceTab(tabId, { pushHistory = true } = {}) {
   if (!tabId) return;
   const targetPane = document.getElementById(tabId);
   if (!targetPane) return;
+  if (pushHistory && Object.prototype.hasOwnProperty.call(TAB_TO_SLUG, tabId)) {
+    const nextPath = getPermalinkPathForTab(tabId, activeSlotNum);
+    if (window.location.pathname !== nextPath) {
+      try {
+        window.history.pushState({ tabId, slot: activeSlotNum }, '', `${nextPath}${window.location.hash || ''}`);
+      } catch {}
+    }
+  }
   document.querySelectorAll('.tab-btn[data-tab]').forEach((b) => {
     b.classList.toggle('active', b.dataset.tab === tabId);
   });
@@ -2303,8 +2396,13 @@ function switchWorkspaceTab(tabId) {
   if (tabId === 'tab-aipool' && window.TunLinkExtApi && typeof window.TunLinkExtApi.loadCluster === 'function') {
     window.TunLinkExtApi.loadCluster();
   }
-  if (tabId === 'tab-security' && typeof window.loadAllianceDefaultSettings === 'function') {
-    window.loadAllianceDefaultSettings();
+  if (tabId === 'tab-security') {
+    if (typeof window.loadAllianceDefaultSettings === 'function') {
+      window.loadAllianceDefaultSettings();
+    }
+    if (typeof loadSecSwarmInvites === 'function') {
+      loadSecSwarmInvites();
+    }
   }
   if (tabId === 'tab-customize' && window.TunLinkCustomizations && typeof window.TunLinkCustomizations.onTabShown === 'function') {
     window.TunLinkCustomizations.onTabShown();
@@ -2316,7 +2414,24 @@ function switchWorkspaceTab(tabId) {
 window.switchWorkspaceTab = switchWorkspaceTab;
 
 document.querySelectorAll('.tab-btn[data-tab]').forEach((btn) => {
-  btn.addEventListener('click', () => switchWorkspaceTab(btn.dataset.tab));
+  btn.addEventListener('click', (e) => {
+    if (btn.tagName === 'A' && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0)) {
+      return;
+    }
+    e.preventDefault();
+    switchWorkspaceTab(btn.dataset.tab, { pushHistory: true });
+  });
+});
+
+window.addEventListener('popstate', () => {
+  const parsed = parseInitialSlotFromUrl();
+  activeSlotNum = parsed.slot || null;
+  syncSidebarPermalinkHrefs();
+  const urlTabParam = new URLSearchParams(window.location.search).get('tab');
+  const nextTabId = (urlTabParam && document.getElementById(urlTabParam))
+    ? urlTabParam
+    : (SLUG_TO_TAB[parsed.sub] || 'tab-control');
+  switchWorkspaceTab(nextTabId, { pushHistory: false });
 });
 
 // Reliable cross-page navigation for "💬 Chat AI" (desktop sidebar, mobile bottom nav, quick chat ↗, topology inspector)
@@ -4051,6 +4166,7 @@ function applyLoginGateMode(needsSetup, hasHint = false) {
 function showWebLoginGate(errMsg = '', needsSetup = null, hasHint = null) {
   clearInterval(meshPollTimer);
   meshPollTimer = null;
+  resetLogin2faState();
   document.getElementById('web-shell')?.classList.add('hidden');
   document.getElementById('web-login-gate')?.classList.remove('hidden');
   if (needsSetup !== null) {
@@ -4396,18 +4512,17 @@ function renderSlotBarAndBanner() {
 function renderWebPortalV5() {
   if (!meshData) return;
 
-  // Apply initial URL slot (/1, /2, /3) once after first mesh load
+  // Apply initial URL slot (/1, /2, /3) & permalink sub-tab once after first mesh load
   if (!slotAppliedOnce && activeSlotNum) {
     slotAppliedOnce = true;
+    syncSidebarPermalinkHrefs();
     const focused = (meshData.nodes || []).find((n) => n.slot === activeSlotNum);
     if (focused) {
       applySlotFocusToControls(focused);
       const { sub } = parseInitialSlotFromUrl();
-      if (sub === 'files' || sub === 'explorer') switchWorkspaceTab('tab-explorer');
-      else if (sub === 'terminal' || sub === 'term') switchWorkspaceTab('tab-terminal');
-      else if (sub === 'ai' || sub === 'swarm') switchWorkspaceTab('tab-ai');
-      else if (sub === 'models' || sub === 'bench' || sub === 'model-lab') switchWorkspaceTab('tab-model-lab');
-      else if (sub === 'security') switchWorkspaceTab('tab-security');
+      if (sub && SLUG_TO_TAB[sub]) {
+        switchWorkspaceTab(SLUG_TO_TAB[sub], { pushHistory: false });
+      }
     }
   }
 
@@ -4417,6 +4532,13 @@ function renderWebPortalV5() {
     const pub = meshData.remote?.activePublicUrl;
     domPill.textContent = pub ? pub.replace(/^https?:\/\//, '') : window.location.host;
   }
+
+  try {
+    const savedBrId = localStorage.getItem('tunlink_browser_node_id');
+    if (savedBrId && (meshData.nodes || []).some((n) => n?.nodeId === savedBrId)) {
+      startBrowserNodeHeartbeat(savedBrId);
+    }
+  } catch {}
 
   // Update slot bar & focused machine banner
   renderSlotBarAndBanner();
@@ -4449,6 +4571,34 @@ function renderWebPortalV5() {
   if (humanResetPanel) {
     // ONLY show Localhost Anti-AI Human-Presence Reset when on localhost AND password already exists!
     humanResetPanel.classList.toggle('hidden', !(wa.isLocal && !needsSetup));
+  }
+
+  // 2FA (TOTP) Security Card state
+  const totp = wa.totp || { enabled: false, enabledAt: null, recoveryRemaining: 0 };
+  const totpPill = document.getElementById('sec-2fa-pill');
+  const totpDisabledPanel = document.getElementById('sec-2fa-disabled-panel');
+  const totpEnabledPanel = document.getElementById('sec-2fa-enabled-panel');
+  const totpEnabledMeta = document.getElementById('sec-2fa-enabled-meta');
+  const totpManageCodeLbl = document.getElementById('lbl-2fa-manage-code');
+  if (totpPill) {
+    totpPill.textContent = totp.enabled ? '🛡️ Đã bật 2FA' : 'Chưa bật';
+    totpPill.className = `pill ${totp.enabled ? 'pill-ok' : 'pill-off'}`;
+  }
+  if (totpDisabledPanel) totpDisabledPanel.classList.toggle('hidden', Boolean(totp.enabled));
+  if (totpEnabledPanel) totpEnabledPanel.classList.toggle('hidden', !totp.enabled);
+  if (totpEnabledMeta && totp.enabled) {
+    const enabledAtStr = totp.enabledAt ? new Date(totp.enabledAt).toLocaleString('vi-VN') : '';
+    totpEnabledMeta.textContent = `Đã kích hoạt${enabledAtStr ? ` từ ${enabledAtStr}` : ''} • Còn ${Number(totp.recoveryRemaining || 0)}/8 mã khôi phục dự phòng chưa sử dụng.`;
+  }
+  if (totpManageCodeLbl) {
+    totpManageCodeLbl.textContent = wa.isLocal
+      ? 'Mã 2FA 6 số (bắt buộc để tạo lại mã khôi phục; tuỳ chọn khi tắt tại localhost)'
+      : 'Mã 2FA 6 số (hoặc mã khôi phục) *';
+  }
+
+  const pairPwEl = document.getElementById('sec-pair-password-code');
+  if (pairPwEl && meshData?.pairPassword) {
+    pairPwEl.textContent = meshData.pairPassword;
   }
 
   const fp = JSON.stringify({
@@ -4549,17 +4699,89 @@ document.getElementById('btn-show-pw-hint')?.addEventListener('click', async () 
   }
 });
 
+document.getElementById('btn-login-2fa-back')?.addEventListener('click', () => {
+  resetLogin2faState();
+  document.getElementById('login-error')?.classList.add('hidden');
+  if (loginHasHint) document.getElementById('login-hint-bar')?.classList.remove('hidden');
+  setTimeout(() => document.getElementById('login-password')?.focus(), 40);
+});
+
 document.getElementById('web-login-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
+  const errEl = document.getElementById('login-error');
+  const btn = document.getElementById('btn-web-login');
+  errEl.classList.add('hidden');
+
+  if (pending2faChallengeToken) {
+    const code = document.getElementById('login-2fa-code')?.value.trim() || '';
+    if (!code) {
+      errEl.textContent = 'Vui lòng nhập mã 6 số từ ứng dụng Authenticator hoặc mã khôi phục.';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/auth/login-2fa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeToken: pending2faChallengeToken, code })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.error || 'Mã 2FA không đúng!';
+        errEl.classList.remove('hidden');
+        if (/hết hạn|quá 5 lần|không tồn tại/i.test(String(data.error || ''))) {
+          resetLogin2faState();
+        }
+        return;
+      }
+      const localAgentToJoin = loginLocalAgent;
+      const shouldJoinAfterLogin = Boolean(localAgentToJoin?.localBaseUrl && document.getElementById('login-join-with-login')?.checked);
+      resetLogin2faState();
+      document.getElementById('login-password').value = '';
+      showWebShell({ authenticated: true, isLocal: false, authMethod: 'device' });
+      showToast(
+        data.usedRecoveryCode
+          ? `✅ Đã đăng nhập bằng mã khôi phục (còn ${data.recoveryRemaining ?? 0} mã).`
+          : `✅ Đã đăng nhập 2FA (${data.device?.name || 'Thiết bị mới'})!`
+      );
+      if (shouldJoinAfterLogin) {
+        try {
+          const invRes = await fetch('/api/pair/invite-create', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ttlMinutes: 5,
+              multiUse: false,
+              label: `Login-Join: ${localAgentToJoin.nodeName}`
+            })
+          });
+          if (invRes.ok) {
+            const invData = await invRes.json();
+            const tok = invData.invite?.token || invData.token || invData.inviteToken || '';
+            if (tok) {
+              const joinUrl = `${localAgentToJoin.localBaseUrl}/join-swarm?hubUrl=${encodeURIComponent(window.location.origin)}&hubName=${encodeURIComponent(data.nodeName || lastLoginSession?.nodeName || '')}&hubNodeId=${encodeURIComponent(lastLoginSession?.nodeId || '')}&invite=${encodeURIComponent(tok)}`;
+              const pop = window.open(joinUrl, 'tunlinkJoinSwarm', 'width=520,height=640');
+              if (!pop) window.open(joinUrl, '_blank');
+            }
+          }
+        } catch {}
+      }
+    } catch (err) {
+      errEl.textContent = `Lỗi kết nối: ${err.message}`;
+      errEl.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+    }
+    return;
+  }
+
   const password = document.getElementById('login-password').value;
   const confirmPassword = document.getElementById('login-password-confirm')?.value || '';
   const hint = document.getElementById('login-hint-input')?.value.trim() || '';
   const deviceName = document.getElementById('login-device-name')?.value.trim() || '';
   const remember = document.getElementById('login-remember').checked;
-  const errEl = document.getElementById('login-error');
-  const btn = document.getElementById('btn-web-login');
 
-  errEl.classList.add('hidden');
   if (loginNeedsSetup) {
     if (password.length < 6) {
       errEl.textContent = 'Mật khẩu mới phải có tối thiểu 6 ký tự.';
@@ -4594,6 +4816,23 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
       errEl.classList.remove('hidden');
       return;
     }
+    if (data.requires2fa && data.challengeToken) {
+      pending2faChallengeToken = data.challengeToken;
+      const pwInp = document.getElementById('login-password');
+      if (pwInp) {
+        pwInp.required = false;
+        pwInp.closest('label')?.classList.add('hidden');
+      }
+      document.getElementById('login-hint-bar')?.classList.add('hidden');
+      document.getElementById('login-2fa-wrap')?.classList.remove('hidden');
+      const codeInp = document.getElementById('login-2fa-code');
+      if (codeInp) {
+        codeInp.value = '';
+        setTimeout(() => codeInp.focus(), 40);
+      }
+      btn.textContent = '🔐 Xác nhận mã 2FA';
+      return;
+    }
     document.getElementById('login-password').value = '';
     if (document.getElementById('login-password-confirm')) {
       document.getElementById('login-password-confirm').value = '';
@@ -4623,7 +4862,7 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
         });
         if (invRes.ok) {
           const invData = await invRes.json();
-          const tok = invData.token || invData.inviteToken || '';
+          const tok = invData.invite?.token || invData.token || invData.inviteToken || '';
           if (tok) {
             const joinUrl = `${localAgentToJoin.localBaseUrl}/join-swarm?hubUrl=${encodeURIComponent(window.location.origin)}&hubName=${encodeURIComponent(data.nodeName || lastLoginSession?.nodeName || '')}&hubNodeId=${encodeURIComponent(lastLoginSession?.nodeId || '')}&invite=${encodeURIComponent(tok)}`;
             const pop = window.open(joinUrl, 'tunlinkJoinSwarm', 'width=520,height=640');
@@ -4845,6 +5084,339 @@ document.getElementById('btn-copy-init-pw')?.addEventListener('click', () => {
   if (!pw) return;
   navigator.clipboard.writeText(pw);
   showToast('📋 Đã copy mật khẩu khởi tạo!');
+});
+
+function renderTotpRecoveryCodes(codes = []) {
+  lastTotpRecoveryCodes = Array.isArray(codes) ? codes : [];
+  const box = document.getElementById('sec-2fa-recovery-box');
+  const grid = document.getElementById('sec-2fa-recovery-grid');
+  if (!box || !grid) return;
+  if (!lastTotpRecoveryCodes.length) {
+    box.classList.add('hidden');
+    grid.innerHTML = '';
+    return;
+  }
+  grid.innerHTML = lastTotpRecoveryCodes
+    .map((c) => `<code style="padding:6px 8px;border-radius:6px;background:var(--panel);text-align:center;font-size:0.86rem;">${escapeHtml(c)}</code>`)
+    .join('');
+  box.classList.remove('hidden');
+}
+
+document.getElementById('btn-2fa-start-setup')?.addEventListener('click', async () => {
+  const btn = document.getElementById('btn-2fa-start-setup');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/auth/2fa/setup', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok || !data.ok) return showToast(`❌ ${data.error || 'Không thể khởi tạo 2FA'}`);
+    const qrBox = document.getElementById('sec-2fa-qr-box');
+    const secText = document.getElementById('sec-2fa-secret-text');
+    const setupBox = document.getElementById('sec-2fa-setup-box');
+    if (qrBox) {
+      qrBox.innerHTML = window.TunLinkQR?.toSvg ? window.TunLinkQR.toSvg(data.otpauthUri, 190) : '';
+    }
+    if (secText) secText.textContent = data.secret || '';
+    setupBox?.classList.remove('hidden');
+    document.getElementById('input-2fa-setup-code')?.focus();
+  } catch (err) {
+    showToast(`❌ Lỗi khởi tạo 2FA: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('btn-2fa-copy-secret')?.addEventListener('click', () => {
+  const sec = document.getElementById('sec-2fa-secret-text')?.textContent?.trim();
+  if (!sec) return;
+  navigator.clipboard.writeText(sec);
+  showToast('📋 Đã copy khóa Secret 2FA!');
+});
+
+document.getElementById('btn-2fa-cancel-setup')?.addEventListener('click', () => {
+  document.getElementById('sec-2fa-setup-box')?.classList.add('hidden');
+  const inp = document.getElementById('input-2fa-setup-code');
+  if (inp) inp.value = '';
+});
+
+document.getElementById('btn-2fa-confirm-setup')?.addEventListener('click', async () => {
+  const code = document.getElementById('input-2fa-setup-code')?.value.trim() || '';
+  if (!code) return showToast('⚠️ Nhập mã 6 số từ ứng dụng Authenticator.');
+  const btn = document.getElementById('btn-2fa-confirm-setup');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/auth/2fa/verify-setup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) return showToast(`❌ ${data.error || 'Mã 2FA không đúng!'}`);
+    document.getElementById('sec-2fa-setup-box')?.classList.add('hidden');
+    const inp = document.getElementById('input-2fa-setup-code');
+    if (inp) inp.value = '';
+    renderTotpRecoveryCodes(data.recoveryCodes || []);
+    showToast('🛡️ Đã bật xác thực 2 bước (2FA)! Hãy lưu lại 8 mã khôi phục.');
+    lastSecurityFp = '';
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi xác nhận 2FA: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('btn-2fa-copy-recovery')?.addEventListener('click', () => {
+  if (!lastTotpRecoveryCodes.length) return;
+  navigator.clipboard.writeText(lastTotpRecoveryCodes.join('\n'));
+  showToast('📋 Đã copy tất cả 8 mã khôi phục!');
+});
+
+document.getElementById('btn-2fa-download-recovery')?.addEventListener('click', () => {
+  if (!lastTotpRecoveryCodes.length) return;
+  const nodeName = String(meshData?.self?.nodeName || window.location.hostname || 'TunLink')
+    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'TunLink';
+  const now = new Date();
+  const dateStr = now.toISOString().slice(0, 10);
+  const content = [
+    '====================================================',
+    '  TUNLINK 2FA - MÃ KHÔI PHỤC DỰ PHÒNG (RECOVERY CODES)',
+    '====================================================',
+    `Máy chủ   : ${meshData?.self?.nodeName || window.location.host}`,
+    `Địa chỉ   : ${window.location.origin}`,
+    `Ngày tạo  : ${now.toLocaleString('vi-VN')}`,
+    '',
+    'Lưu ý quan trọng:',
+    '- Mỗi mã dưới đây CHỈ DÙNG ĐƯỢC 1 LẦN nếu bạn mất điện thoại / app Authenticator.',
+    '- Hãy lưu file này ở nơi an toàn (Cloud Drive có mật khẩu, trình quản lý mật khẩu...).',
+    '',
+    ...lastTotpRecoveryCodes.map((c, idx) => `${idx + 1}. ${c}`),
+    ''
+  ].join('\r\n');
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `tunlink-2fa-recovery-codes-${nodeName}-${dateStr}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast('⬇️ Đã tải file 8 mã khôi phục (.txt)!');
+});
+
+document.getElementById('btn-2fa-regen-recovery')?.addEventListener('click', async () => {
+  const password = document.getElementById('input-2fa-manage-pw')?.value || '';
+  const code = document.getElementById('input-2fa-manage-code')?.value.trim() || '';
+  if (!password || !code) {
+    return showToast('⚠️ Nhập mật khẩu hiện tại và mã 2FA 6 số để tạo lại mã khôi phục.');
+  }
+  const btn = document.getElementById('btn-2fa-regen-recovery');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/auth/2fa/recovery-codes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password, code })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) return showToast(`❌ ${data.error || 'Không thể tạo lại mã khôi phục'}`);
+    renderTotpRecoveryCodes(data.recoveryCodes || []);
+    showToast('🔄 Đã tạo 8 mã khôi phục mới (các mã cũ đã bị hủy).');
+    lastSecurityFp = '';
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('btn-2fa-disable')?.addEventListener('click', async () => {
+  const password = document.getElementById('input-2fa-manage-pw')?.value || '';
+  const code = document.getElementById('input-2fa-manage-code')?.value.trim() || '';
+  if (!password) return showToast('⚠️ Vui lòng nhập mật khẩu hiện tại để tắt 2FA.');
+  if (!confirm('Tắt xác thực 2 bước (2FA)? Sau khi tắt, chỉ cần mật khẩu để đăng nhập.')) return;
+  const btn = document.getElementById('btn-2fa-disable');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/auth/2fa/disable', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password, code })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) return showToast(`❌ ${data.error || 'Không thể tắt 2FA'}`);
+    document.getElementById('input-2fa-manage-pw').value = '';
+    document.getElementById('input-2fa-manage-code').value = '';
+    renderTotpRecoveryCodes([]);
+    showToast('🔓 Đã tắt xác thực 2 bước (2FA).');
+    lastSecurityFp = '';
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// Swarm Invite Codes & Pairing Password Management (Security Tab)
+let lastCreatedSecSwarmInvite = null;
+
+async function loadSecSwarmInvites() {
+  const listEl = document.getElementById('sec-invites-list');
+  const pillEl = document.getElementById('sec-invite-count-pill');
+  if (!listEl) return;
+  try {
+    const res = await fetch('/api/pair/invites');
+    if (!res.ok) return;
+    const data = await res.json();
+    const invites = Array.isArray(data.invites) ? data.invites : [];
+    const active = invites.filter((i) => !i.expired && (i.usedCount || 0) < (i.maxUses || 1));
+    if (pillEl) {
+      pillEl.textContent = `${active.length} mã đang mở`;
+      pillEl.className = `pill ${active.length > 0 ? 'pill-ok' : 'pill-blue'}`;
+    }
+    if (invites.length === 0) {
+      listEl.innerHTML = '<p class="muted small-text">Chưa có mã mời nào đang hoạt động. Bấm <strong>✨ Tạo mã mời mới</strong> ở trên để tạo mã cho máy mới.</p>';
+      return;
+    }
+    const hubOrigin = meshData?.remote?.activePublicUrl || window.location.origin;
+    listEl.innerHTML = invites
+      .map((inv) => {
+        const expStr = inv.expiresAt ? new Date(inv.expiresAt).toLocaleString('vi-VN') : '';
+        const usesStr = `${inv.usedCount || 0}/${inv.maxUses || 1} lượt`;
+        const statusPill = inv.expired
+          ? '<span class="pill pill-off">Hết hạn</span>'
+          : ((inv.usedCount || 0) >= (inv.maxUses || 1)
+            ? '<span class="pill pill-idle">Đã dùng hết</span>'
+            : '<span class="pill pill-ok">Còn hiệu lực</span>');
+        return `
+          <div class="device-row">
+            <div class="device-info">
+              <span class="device-icon">🎫</span>
+              <div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <strong>${escapeHtml(inv.label || 'Swarm Invite')}</strong>
+                  ${statusPill}
+                  <span class="tag">${escapeHtml(usesStr)}</span>
+                </div>
+                <div class="device-meta">
+                  Mã: <code>${escapeHtml(inv.token)}</code> • Hết hạn: ${escapeHtml(expStr)}
+                </div>
+              </div>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-xs btn-secondary" onclick="copySwarmInviteToken('${escapeJsAttr(inv.token)}')">📋 Mã</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="copySwarmInviteLink('${escapeJsAttr(inv.token)}', '${escapeJsAttr(hubOrigin)}')">🔗 Link</button>
+              <button type="button" class="btn btn-xs btn-danger-xs" onclick="revokeSwarmInvite('${escapeJsAttr(inv.token)}')">🗑️ Thu hồi</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  } catch {}
+}
+
+window.copySwarmInviteToken = function (token) {
+  if (!token) return;
+  navigator.clipboard.writeText(token);
+  showToast('📋 Đã copy mã mời Swarm!');
+};
+
+window.copySwarmInviteLink = function (token, hubOrigin = '') {
+  if (!token) return;
+  const hub = hubOrigin || meshData?.remote?.activePublicUrl || window.location.origin;
+  const link = `http://127.0.0.1:48788/join-swarm?hubUrl=${encodeURIComponent(hub)}&invite=${encodeURIComponent(token)}`;
+  navigator.clipboard.writeText(link);
+  showToast('🔗 Đã copy link gia nhập Swarm (mở trên trình duyệt máy muốn nối)!');
+};
+
+window.revokeSwarmInvite = async function (token) {
+  if (!token || !confirm('Thu hồi mã mời này?')) return;
+  try {
+    const res = await fetch('/api/pair/invite-revoke', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token })
+    });
+    if (!res.ok) return showToast('❌ Không thu hồi được mã mời.');
+    showToast('🗑️ Đã thu hồi mã mời Swarm.');
+    loadSecSwarmInvites();
+  } catch (err) {
+    showToast(`❌ Lỗi: ${err.message}`);
+  }
+};
+
+document.getElementById('btn-sec-copy-pair-pw')?.addEventListener('click', () => {
+  const pw = meshData?.pairPassword || document.getElementById('sec-pair-password-code')?.textContent?.trim();
+  if (!pw || pw === '---') return;
+  navigator.clipboard.writeText(pw);
+  showToast('📋 Đã copy mã ghép đôi LAN!');
+});
+
+document.getElementById('btn-sec-refresh-invites')?.addEventListener('click', loadSecSwarmInvites);
+
+document.getElementById('btn-sec-create-invite')?.addEventListener('click', async () => {
+  const label = document.getElementById('input-sec-invite-label')?.value.trim() || 'Swarm Member';
+  const ttlMinutes = Number(document.getElementById('sel-sec-invite-ttl')?.value) || 20;
+  const multiUse = Boolean(document.getElementById('chk-sec-invite-multi')?.checked);
+  const btn = document.getElementById('btn-sec-create-invite');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/pair/invite-create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label, ttlMinutes, multiUse, maxUses: multiUse ? 25 : 1 })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok || !data.invite?.token) {
+      return showToast(`❌ ${data.error || 'Không thể tạo mã mời Swarm'}`);
+    }
+    const token = data.invite.token;
+    const hub = data.pubBase || meshData?.remote?.activePublicUrl || window.location.origin;
+    const localJoinLink = `http://127.0.0.1:48788/join-swarm?hubUrl=${encodeURIComponent(hub)}&invite=${encodeURIComponent(token)}`;
+    const cliShCmd = `curl -sSL "${hub}/join.sh?invite=${token}" | bash`;
+    lastCreatedSecSwarmInvite = { token, localJoinLink, cliShCmd, joinUri: data.joinUri || '' };
+
+    const box = document.getElementById('sec-invite-created-box');
+    const tokEl = document.getElementById('sec-invite-token-text');
+    const linkEl = document.getElementById('sec-invite-link-text');
+    const cliEl = document.getElementById('sec-invite-cli-text');
+    const qrEl = document.getElementById('sec-invite-qr-box');
+    if (tokEl) tokEl.textContent = token;
+    if (linkEl) linkEl.textContent = localJoinLink;
+    if (cliEl) cliEl.textContent = cliShCmd;
+    if (qrEl) qrEl.innerHTML = window.TunLinkQR?.toSvg ? window.TunLinkQR.toSvg(data.joinUri || localJoinLink, 150) : '';
+    box?.classList.remove('hidden');
+    showToast('✨ Đã tạo mã mời Swarm mới!');
+    loadSecSwarmInvites();
+  } catch (err) {
+    showToast(`❌ Lỗi tạo mã mời: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('btn-sec-copy-invite-token')?.addEventListener('click', () => {
+  const tok = lastCreatedSecSwarmInvite?.token || document.getElementById('sec-invite-token-text')?.textContent?.trim();
+  if (!tok) return;
+  navigator.clipboard.writeText(tok);
+  showToast('📋 Đã copy mã mời Swarm!');
+});
+
+document.getElementById('btn-sec-copy-invite-link')?.addEventListener('click', () => {
+  const link = lastCreatedSecSwarmInvite?.localJoinLink || document.getElementById('sec-invite-link-text')?.textContent?.trim();
+  if (!link) return;
+  navigator.clipboard.writeText(link);
+  showToast('🔗 Đã copy link gia nhập Swarm!');
+});
+
+document.getElementById('btn-sec-copy-invite-cli')?.addEventListener('click', () => {
+  const cmd = lastCreatedSecSwarmInvite?.cliShCmd || document.getElementById('sec-invite-cli-text')?.textContent?.trim();
+  if (!cmd) return;
+  navigator.clipboard.writeText(cmd);
+  showToast('📋 Đã copy lệnh Ubuntu/Mac!');
 });
 
 window.assignMachineSlot = async function (nodeId, currentSlot) {
@@ -11056,24 +11628,333 @@ async function confirmLeaveSwarm(swarmId, swarmName) {
   }
 }
 
-function openJoinSwarmModal() {
+function updateRemoteJoinSwarmBanner() {
+  const banner = document.getElementById('remote-join-swarm-banner');
+  if (!banner) return;
+  try {
+    if (sessionStorage.getItem('tunlink_dismiss_remote_join_banner') === '1') {
+      banner.classList.add('hidden');
+      return;
+    }
+  } catch {}
+  const host = window.location.hostname;
+  const isLocalOrigin = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  if (isLocalOrigin) {
+    banner.classList.add('hidden');
+    return;
+  }
+  const detectedAgent = localBrowserAgent || loginLocalAgent;
+  if (detectedAgent?.nodeId) {
+    const isSelf = detectedAgent.nodeId === meshData?.selfNodeId;
+    const isInMesh = (meshData?.nodes || []).some((n) => n?.nodeId === detectedAgent.nodeId);
+    if (isSelf || isInMesh) {
+      banner.classList.add('hidden');
+      return;
+    }
+  }
+  try {
+    const savedBrId = localStorage.getItem('tunlink_browser_node_id');
+    if (savedBrId && (meshData?.nodes || []).some((n) => n?.nodeId === savedBrId)) {
+      banner.classList.add('hidden');
+      return;
+    }
+  } catch {}
+  const titleEl = document.getElementById('remote-join-swarm-title');
+  const descEl = document.getElementById('remote-join-swarm-desc');
+  const hubLabel = meshData?.self?.nodeName || window.location.host;
+  if (detectedAgent?.nodeName) {
+    if (titleEl) titleEl.textContent = `🤝 Phát hiện máy ${detectedAgent.nodeName} chưa vào Swarm`;
+    if (descEl) descEl.textContent = `Bấm nút bên phải để gia nhập máy này vào Swarm "${hubLabel}" chỉ với 1 click.`;
+  } else {
+    if (titleEl) titleEl.textContent = '🤝 Gia nhập máy này vào Swarm';
+    if (descEl) descEl.textContent = `Bạn đang truy cập từ xa. Bấm nút bên phải để kết nối máy hiện tại (Ubuntu/Windows/Mac) vào Swarm "${hubLabel}".`;
+  }
+  banner.classList.remove('hidden');
+}
+
+let browserHeartbeatTimer = null;
+let activeBrowserNodeId = '';
+
+function startBrowserNodeHeartbeat(nodeId) {
+  const id = String(nodeId || '').trim();
+  if (!id) return;
+  if (activeBrowserNodeId === id && browserHeartbeatTimer) return;
+  activeBrowserNodeId = id;
+  if (browserHeartbeatTimer) clearInterval(browserHeartbeatTimer);
+  const beat = () => {
+    fetch('/api/swarm/browser-heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId: id })
+    }).catch(() => {});
+  };
+  browserHeartbeatTimer = setInterval(beat, 30000);
+}
+
+async function triggerQuickJoinCurrentSwarm() {
+  const host = window.location.hostname;
+  const isLocalOrigin = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  if (!isLocalOrigin) {
+    const detectedAgent = localBrowserAgent || loginLocalAgent;
+    if (detectedAgent?.localBaseUrl && detectedAgent.nodeId !== meshData?.selfNodeId) {
+      const hubUrl = window.location.origin;
+      const hubName = meshData?.self?.nodeName || lastLoginSession?.nodeName || window.location.host;
+      const hubNodeId = meshData?.selfNodeId || lastLoginSession?.nodeId || '';
+      const pop = window.open('about:blank', 'tunlinkJoinSwarm', 'width=520,height=620');
+      let tok = '';
+      try {
+        const invRes = await fetch('/api/pair/invite-create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ttlMinutes: 5, multiUse: false, label: '1-Click Join' })
+        });
+        if (invRes.ok) {
+          const invData = await invRes.json();
+          tok = invData.invite?.token || invData.token || '';
+        }
+      } catch {}
+      const qs = new URLSearchParams({ hubUrl, hubName, hubNodeId });
+      if (tok) {
+        qs.set('invite', tok);
+        qs.set('auto', '1');
+      }
+      const joinUrl = `${detectedAgent.localBaseUrl}/join-swarm?${qs.toString()}`;
+      if (pop && !pop.closed) {
+        pop.location.href = joinUrl;
+      } else {
+        window.open(joinUrl, '_blank');
+      }
+      showToast('🤝 Đang tự động gia nhập Swarm...');
+      return;
+    }
+
+    // Fallback when 127.0.0.1:48788 Desktop Agent is not running/reachable:
+    // Register this machine directly via Browser Node 1-Click Join (zero popup, zero terminal!)
+    const headerBtn = document.getElementById('btn-header-quick-join-swarm');
+    const bannerBtn = document.getElementById('btn-banner-join-swarm-now');
+    if (headerBtn) headerBtn.disabled = true;
+    if (bannerBtn) bannerBtn.disabled = true;
+    try {
+      let existingId = '';
+      try { existingId = localStorage.getItem('tunlink_browser_node_id') || ''; } catch {}
+      const res = await fetch('/api/swarm/browser-join', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ browserNodeId: existingId })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast(`❌ ${data.error || 'Không thể gia nhập Swarm.'}`);
+        return;
+      }
+      try { localStorage.setItem('tunlink_browser_node_id', data.nodeId); } catch {}
+      startBrowserNodeHeartbeat(data.nodeId);
+      document.getElementById('remote-join-swarm-banner')?.classList.add('hidden');
+      showToast(`🎉 Đã gia nhập "${data.nodeName}" vào Swarm thành công (1-Click)!`);
+      lastHomeGridFp = '';
+      await fetchMesh();
+    } catch (err) {
+      showToast(`❌ Lỗi kết nối: ${err.message}`);
+    } finally {
+      if (headerBtn) headerBtn.disabled = false;
+      if (bannerBtn) bannerBtn.disabled = false;
+    }
+    return;
+  }
+  openJoinSwarmModal();
+}
+
+let joinModalProbedAgent = null;
+
+function buildJoinModalTargetInfo() {
+  const rawHubUrl = String(document.getElementById('join-swarm-hub-url')?.value || '').trim();
+  const invite = String(document.getElementById('join-swarm-invite')?.value || '').trim();
+  const portVal = Number(document.getElementById('join-swarm-local-port')?.value) || 48788;
+  const host = window.location.hostname;
+  const isLocalOrigin = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  const normalizedHub = !rawHubUrl
+    ? ''
+    : (/^https?:\/\//i.test(rawHubUrl)
+      ? rawHubUrl.replace(/\/+$/, '')
+      : (/^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?/i.test(rawHubUrl) ? `http://${rawHubUrl.replace(/\/+$/, '')}` : `https://${rawHubUrl.replace(/\/+$/, '')}`));
+  const localBase = isLocalOrigin
+    ? window.location.origin
+    : (joinModalProbedAgent?.localBaseUrl || `http://127.0.0.1:${portVal}`);
+  const qs = new URLSearchParams();
+  if (normalizedHub) qs.set('hubUrl', normalizedHub);
+  if (invite) qs.set('invite', invite);
+  return {
+    isLocalOrigin,
+    portVal,
+    localBase,
+    normalizedHub,
+    joinUrl: `${localBase}/join-swarm?${qs.toString()}`
+  };
+}
+
+function refreshJoinModalDirectUrlPreview() {
+  const info = buildJoinModalTargetInfo();
+  const urlEl = document.getElementById('join-swarm-direct-url');
+  const originLbl = document.getElementById('join-swarm-local-origin-label');
+  if (urlEl) urlEl.textContent = info.joinUrl;
+  if (originLbl) originLbl.textContent = info.localBase;
+  return info;
+}
+
+async function probeJoinModalLocalAgent() {
+  const statusEl = document.getElementById('join-swarm-agent-status');
+  const fallbackEl = document.getElementById('join-swarm-fallback-box');
+  const portWrap = document.getElementById('join-swarm-local-port-wrap');
+  const host = window.location.hostname;
+  const isLocalOrigin = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+
+  if (isLocalOrigin) {
+    joinModalProbedAgent = null;
+    statusEl?.classList.add('hidden');
+    fallbackEl?.classList.add('hidden');
+    portWrap?.classList.add('hidden');
+    return null;
+  }
+
+  portWrap?.classList.remove('hidden');
+  const portVal = Number(document.getElementById('join-swarm-local-port')?.value) || 48788;
+  if (statusEl) {
+    statusEl.textContent = `🔍 Đang kiểm tra TunLink Agent trên máy hiện tại (cổng ${portVal})...`;
+    statusEl.classList.remove('hidden');
+  }
+  const agent = await probeLocalTunLinkAgent([portVal]);
+  joinModalProbedAgent = agent || null;
+  refreshJoinModalDirectUrlPreview();
+
+  if (agent) {
+    if (statusEl) {
+      statusEl.textContent = `✅ Đã phát hiện máy "${agent.nodeName || agent.nodeId}" đang chạy TunLink tại ${agent.localBaseUrl}`;
+      statusEl.classList.remove('hidden');
+    }
+    fallbackEl?.classList.add('hidden');
+  } else {
+    if (statusEl) {
+      statusEl.textContent = `⚠️ Không kết nối được tới http://127.0.0.1:${portVal} trên máy bạn đang ngồi.`;
+      statusEl.classList.remove('hidden');
+    }
+    fallbackEl?.classList.remove('hidden');
+  }
+  return agent;
+}
+
+let joinCliInviteCache = null;
+
+function switchJoinModalMode(mode = 'cli') {
+  document.querySelectorAll('#join-mode-tabs .download-os-tab[data-join-mode]').forEach((t) => {
+    t.classList.toggle('active', t.dataset.joinMode === mode);
+  });
+  document.getElementById('join-mode-cli')?.classList.toggle('hidden', mode !== 'cli');
+  document.getElementById('join-mode-direct')?.classList.toggle('hidden', mode !== 'direct');
+  document.getElementById('join-swarm-modal-form')?.classList.toggle('hidden', mode !== 'local');
+  if (mode === 'cli') {
+    ensureJoinModalCliInvite(false);
+  } else if (mode === 'local') {
+    refreshJoinModalDirectUrlPreview();
+    probeJoinModalLocalAgent();
+  }
+}
+
+async function ensureJoinModalCliInvite(forceNew = false, prefillInvite = '') {
+  const shEl = document.getElementById('join-cli-sh-code');
+  const ps1El = document.getElementById('join-cli-ps1-code');
+  const metaEl = document.getElementById('join-cli-meta');
+  if (!shEl || !ps1El) return;
+
+  const hubDefault = meshData?.remote?.activePublicUrl || window.location.origin;
+  const applyCommands = (token, hubUrl, expStr = '') => {
+    const cleanHub = String(hubUrl || hubDefault).replace(/\/+$/, '');
+    shEl.textContent = `curl -sSL "${cleanHub}/join.sh?invite=${token}" | bash`;
+    ps1El.textContent = `irm "${cleanHub}/join.ps1?invite=${token}" | iex`;
+    if (metaEl) {
+      metaEl.textContent = expStr
+        ? `Mã: ${token} • Hiệu lực tới ${expStr}`
+        : `Mã: ${token}`;
+    }
+  };
+
+  if (prefillInvite) {
+    joinCliInviteCache = { token: prefillInvite, hubUrl: hubDefault, expiresAt: '' };
+    applyCommands(prefillInvite, hubDefault);
+    return;
+  }
+
+  if (!forceNew && joinCliInviteCache?.token) {
+    applyCommands(joinCliInviteCache.token, joinCliInviteCache.hubUrl, joinCliInviteCache.expStr);
+    return;
+  }
+
+  shEl.textContent = 'Đang tạo mã mời...';
+  ps1El.textContent = 'Đang tạo mã mời...';
+  if (metaEl) metaEl.textContent = '';
+
+  try {
+    const res = await fetch('/api/pair/invite-create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: '1-Line Join', ttlMinutes: 20, multiUse: true, maxUses: 10 })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok || !data.invite?.token) {
+      shEl.textContent = `❌ ${data.error || 'Hãy đăng nhập TunLink để tạo mã mời.'}`;
+      ps1El.textContent = shEl.textContent;
+      return;
+    }
+    const token = data.invite.token;
+    const hub = data.pubBase || hubDefault;
+    const expStr = data.invite.expiresAt ? new Date(data.invite.expiresAt).toLocaleTimeString('vi-VN') : '';
+    joinCliInviteCache = { token, hubUrl: hub, expStr };
+    applyCommands(token, hub, expStr);
+  } catch (err) {
+    shEl.textContent = `❌ Lỗi tạo mã mời: ${err.message}`;
+    ps1El.textContent = shEl.textContent;
+  }
+}
+
+function openJoinSwarmModal(prefillHubUrl = '', prefillInvite = '') {
   closeHeaderSwarmMenu();
   const modal = document.getElementById('join-swarm-modal');
   const errEl = document.getElementById('join-swarm-modal-error');
+  const directErrEl = document.getElementById('join-direct-error');
   const urlInp = document.getElementById('join-swarm-hub-url');
   const invInp = document.getElementById('join-swarm-invite');
+  const fallbackEl = document.getElementById('join-swarm-fallback-box');
   if (errEl) {
     errEl.textContent = '';
     errEl.classList.add('hidden');
   }
-  if (invInp) invInp.value = '';
+  if (directErrEl) {
+    directErrEl.textContent = '';
+    directErrEl.classList.add('hidden');
+  }
+  fallbackEl?.classList.add('hidden');
+  const host = window.location.hostname;
+  const isLocalOrigin = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  if (urlInp) {
+    if (prefillHubUrl) {
+      urlInp.value = prefillHubUrl;
+    } else if (!isLocalOrigin && !urlInp.value) {
+      urlInp.value = window.location.origin;
+    }
+  }
+  if (invInp) invInp.value = prefillInvite || '';
   modal?.classList.remove('hidden');
-  setTimeout(() => urlInp?.focus(), 40);
+
+  if (prefillInvite) {
+    ensureJoinModalCliInvite(false, prefillInvite);
+  }
+  const hasLocalAgent = isLocalOrigin || Boolean((localBrowserAgent || loginLocalAgent)?.localBaseUrl);
+  switchJoinModalMode(hasLocalAgent ? 'local' : 'cli');
 }
 
 function closeJoinSwarmModal() {
   document.getElementById('join-swarm-modal')?.classList.add('hidden');
 }
+window.closeJoinSwarmModal = closeJoinSwarmModal;
 
 function initMultiSwarmListeners() {
   document.getElementById('btn-header-swarm-toggle')?.addEventListener('click', (e) => {
@@ -11092,8 +11973,14 @@ function initMultiSwarmListeners() {
     }
   });
 
-  document.getElementById('btn-header-swarm-join')?.addEventListener('click', openJoinSwarmModal);
-  document.getElementById('btn-join-another-swarm')?.addEventListener('click', openJoinSwarmModal);
+  document.getElementById('btn-header-swarm-join')?.addEventListener('click', () => openJoinSwarmModal());
+  document.getElementById('btn-join-another-swarm')?.addEventListener('click', () => openJoinSwarmModal());
+  document.getElementById('btn-header-quick-join-swarm')?.addEventListener('click', triggerQuickJoinCurrentSwarm);
+  document.getElementById('btn-banner-join-swarm-now')?.addEventListener('click', triggerQuickJoinCurrentSwarm);
+  document.getElementById('btn-banner-join-swarm-dismiss')?.addEventListener('click', () => {
+    try { sessionStorage.setItem('tunlink_dismiss_remote_join_banner', '1'); } catch {}
+    document.getElementById('remote-join-swarm-banner')?.classList.add('hidden');
+  });
   document.getElementById('btn-header-swarm-manage')?.addEventListener('click', () => {
     closeHeaderSwarmMenu();
     const panel = document.getElementById('my-swarms-panel');
@@ -11121,11 +12008,119 @@ function initMultiSwarmListeners() {
     if (e.target.id === 'join-swarm-modal') closeJoinSwarmModal();
   });
 
-  document.getElementById('join-swarm-modal-form')?.addEventListener('submit', (e) => {
+  document.getElementById('join-mode-tabs')?.addEventListener('click', (e) => {
+    const tab = e.target.closest('.download-os-tab[data-join-mode]');
+    if (tab) switchJoinModalMode(tab.dataset.joinMode);
+  });
+
+  document.getElementById('btn-join-cli-copy-sh')?.addEventListener('click', () => {
+    const cmd = document.getElementById('join-cli-sh-code')?.textContent?.trim();
+    if (!cmd || cmd.startsWith('Đang') || cmd.startsWith('❌')) return;
+    navigator.clipboard.writeText(cmd);
+    showToast('📋 Đã copy lệnh 1 dòng cho Ubuntu / Mac!');
+  });
+
+  document.getElementById('btn-join-cli-copy-ps1')?.addEventListener('click', () => {
+    const cmd = document.getElementById('join-cli-ps1-code')?.textContent?.trim();
+    if (!cmd || cmd.startsWith('Đang') || cmd.startsWith('❌')) return;
+    navigator.clipboard.writeText(cmd);
+    showToast('📋 Đã copy lệnh 1 dòng cho Windows PowerShell!');
+  });
+
+  document.getElementById('btn-join-cli-regen')?.addEventListener('click', () => {
+    ensureJoinModalCliInvite(true);
+  });
+
+  document.getElementById('btn-join-cli-goto-sec')?.addEventListener('click', () => {
+    closeJoinSwarmModal();
+    switchWorkspaceTab('tab-security');
+    setTimeout(() => {
+      document.getElementById('sec-swarm-invite-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+  });
+
+  document.getElementById('join-mode-direct')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('join-direct-error');
+    const btn = document.getElementById('btn-join-direct-submit');
+    const targetUrl = String(document.getElementById('join-direct-target-url')?.value || '').trim();
+    const targetPassword = String(document.getElementById('join-direct-target-pw')?.value || '').trim();
+    errEl?.classList.add('hidden');
+    if (!targetUrl || !targetPassword) {
+      if (errEl) {
+        errEl.textContent = 'Vui lòng nhập đủ địa chỉ IP/Domain và Mã ghép đôi của máy kia.';
+        errEl.classList.remove('hidden');
+      }
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/pair/initiate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetUrl, targetPassword })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (errEl) {
+          errEl.textContent = data.error || 'Không ghép đôi được tới địa chỉ đó.';
+          errEl.classList.remove('hidden');
+        }
+        return;
+      }
+      closeJoinSwarmModal();
+      showToast(data.paired ? '🎉 Đã ghép đôi & thêm máy vào Swarm thành công!' : '📨 Đã gửi yêu cầu ghép đôi tới máy đích!');
+      fetchMesh();
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = `Lỗi kết nối: ${err.message}`;
+        errEl.classList.remove('hidden');
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('join-swarm-hub-url')?.addEventListener('input', refreshJoinModalDirectUrlPreview);
+  document.getElementById('join-swarm-invite')?.addEventListener('input', refreshJoinModalDirectUrlPreview);
+  document.getElementById('join-swarm-local-port')?.addEventListener('input', refreshJoinModalDirectUrlPreview);
+
+  document.getElementById('btn-join-modal-goto-invite')?.addEventListener('click', () => {
+    closeJoinSwarmModal();
+    switchWorkspaceTab('tab-security');
+    setTimeout(() => {
+      document.getElementById('sec-swarm-invite-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+  });
+
+  document.getElementById('btn-join-modal-copy-url')?.addEventListener('click', () => {
+    const info = refreshJoinModalDirectUrlPreview();
+    navigator.clipboard.writeText(info.joinUrl);
+    showToast('📋 Đã copy link mở trực tiếp trên máy cần nối!');
+  });
+
+  document.getElementById('btn-join-modal-reprobe')?.addEventListener('click', () => {
+    probeJoinModalLocalAgent();
+  });
+
+  document.getElementById('btn-join-modal-download')?.addEventListener('click', () => {
+    closeJoinSwarmModal();
+    if (typeof openDownloadTunLinkModal === 'function') openDownloadTunLinkModal();
+  });
+
+  document.getElementById('btn-join-modal-force-open')?.addEventListener('click', () => {
+    const info = refreshJoinModalDirectUrlPreview();
+    if (!info.normalizedHub) {
+      return showToast('⚠️ Nhập địa chỉ máy chủ Swarm trước.');
+    }
+    const pop = window.open(info.joinUrl, 'tunlinkJoinSwarm', 'width=540,height=660');
+    if (!pop) window.open(info.joinUrl, '_blank');
+  });
+
+  document.getElementById('join-swarm-modal-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const errEl = document.getElementById('join-swarm-modal-error');
     const rawHubUrl = String(document.getElementById('join-swarm-hub-url')?.value || '').trim();
-    const invite = String(document.getElementById('join-swarm-invite')?.value || '').trim();
     if (!rawHubUrl) {
       if (errEl) {
         errEl.textContent = 'Vui lòng nhập địa chỉ máy chủ Swarm đích (Domain hoặc IP:48788).';
@@ -11133,20 +12128,26 @@ function initMultiSwarmListeners() {
       }
       return;
     }
-    const normalizedHub = /^https?:\/\//i.test(rawHubUrl)
-      ? rawHubUrl.replace(/\/+$/, '')
-      : (/^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?/i.test(rawHubUrl) ? `http://${rawHubUrl.replace(/\/+$/, '')}` : `https://${rawHubUrl.replace(/\/+$/, '')}`);
+    errEl?.classList.add('hidden');
+    const info = refreshJoinModalDirectUrlPreview();
 
-    const host = window.location.hostname;
-    const isLocalOrigin = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
-    const localBase = isLocalOrigin ? window.location.origin : (loginLocalAgent?.localBaseUrl || 'http://127.0.0.1:48788');
-    const qs = new URLSearchParams({ hubUrl: normalizedHub });
-    if (invite) qs.set('invite', invite);
-    const joinUrl = `${localBase}/join-swarm?${qs.toString()}`;
-    const pop = window.open(joinUrl, 'tunlinkJoinSwarm', 'width=540,height=660');
+    if (!info.isLocalOrigin && !joinModalProbedAgent) {
+      const rechecked = await probeJoinModalLocalAgent();
+      if (!rechecked) {
+        document.getElementById('join-swarm-fallback-box')?.classList.remove('hidden');
+        if (errEl) {
+          errEl.textContent = `Máy bạn đang ngồi chưa chạy TunLink Agent ở cổng ${info.portVal} (hoặc trình duyệt chặn HTTP cục bộ). Hãy bật TunLink trên máy đó hoặc dùng link bên trên.`;
+          errEl.classList.remove('hidden');
+        }
+        return;
+      }
+    }
+
+    const finalInfo = refreshJoinModalDirectUrlPreview();
+    const pop = window.open(finalInfo.joinUrl, 'tunlinkJoinSwarm', 'width=540,height=660');
     if (!pop) {
       if (errEl) {
-        errEl.textContent = `Trình duyệt chặn popup. Hãy mở trực tiếp: ${joinUrl}`;
+        errEl.textContent = `Trình duyệt chặn popup. Hãy mở trực tiếp: ${finalInfo.joinUrl}`;
         errEl.classList.remove('hidden');
       }
       return;
@@ -11801,18 +12802,22 @@ function initWorkflowTabListeners() {
   });
 }
 
-// Initialize modular sidebar & enforce clean initial tab isolation (supports ?tab=... deep-links!)
+// Initialize modular sidebar & enforce clean initial tab isolation (supports permalink slugs & ?tab=... deep-links!)
 initWorkflowTabListeners();
 initMultiSwarmListeners();
 initModularRightSidebar();
-const urlTabParam = new URLSearchParams(window.location.search).get('tab');
-const initialTabId = urlTabParam && document.getElementById(urlTabParam) ? urlTabParam : 'tab-control';
-document.querySelectorAll('#col-main > .tab-pane, #col-main > .tab-panel').forEach((p) => {
-  const active = p.id === initialTabId;
-  p.classList.toggle('active', active);
-  p.classList.toggle('hidden', !active);
+const urlParamsInit = new URLSearchParams(window.location.search);
+const urlTabParam = urlParamsInit.get('tab');
+const initialUrlParsed = parseInitialSlotFromUrl();
+activeSlotNum = initialUrlParsed.slot || null;
+syncSidebarPermalinkHrefs();
+const initialTabId = (urlTabParam && document.getElementById(urlTabParam))
+  ? urlTabParam
+  : (SLUG_TO_TAB[initialUrlParsed.sub] || 'tab-control');
+switchWorkspaceTab(initialTabId, { pushHistory: false });
+bootWebPortal().then(() => {
+  const joinInv = urlParamsInit.get('joinInvite');
+  if (joinInv) {
+    openJoinSwarmModal(window.location.origin, joinInv);
+  }
 });
-document.querySelectorAll('#workspace-tabs .tab-btn[data-tab]').forEach((b) => {
-  b.classList.toggle('active', b.dataset.tab === initialTabId);
-});
-bootWebPortal();

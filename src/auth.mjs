@@ -50,6 +50,99 @@ function sanitizeHint(raw) {
   return String(raw || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 140);
 }
 
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+function base32Encode(buf) {
+  const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  let bits = 0;
+  let value = 0;
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    value = (value << 8) | bytes[i];
+    bits += 8;
+    while (bits >= 5) {
+      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) {
+    out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  }
+  return out;
+}
+
+function base32Decode(str) {
+  const clean = String(str || '').toUpperCase().replace(/[\s\-=]+/g, '');
+  let bits = 0;
+  let value = 0;
+  const out = [];
+  for (let i = 0; i < clean.length; i++) {
+    const idx = BASE32_ALPHABET.indexOf(clean[i]);
+    if (idx === -1) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
+}
+
+function generateTotpSecret() {
+  return base32Encode(crypto.randomBytes(20));
+}
+
+export function computeTotpAtCounter(secretBase32, counter) {
+  const key = base32Decode(secretBase32);
+  const msg = Buffer.alloc(8);
+  const bigCounter = BigInt(counter);
+  msg.writeBigUInt64BE(bigCounter >= 0n ? bigCounter : 0n, 0);
+  const digest = crypto.createHmac('sha1', key).update(msg).digest();
+  const offset = digest[digest.length - 1] & 0x0f;
+  const binary =
+    ((digest[offset] & 0x7f) << 24) |
+    ((digest[offset + 1] & 0xff) << 16) |
+    ((digest[offset + 2] & 0xff) << 8) |
+    (digest[offset + 3] & 0xff);
+  return String(binary % 1000000).padStart(6, '0');
+}
+
+export function verifyTotpCode(secretBase32, rawCode, windowSteps = 1) {
+  const normalized = String(rawCode || '').replace(/\D+/g, '');
+  if (normalized.length !== 6 || !secretBase32) return false;
+  const currentStep = Math.floor(Date.now() / 1000 / 30);
+  const actualBuf = Buffer.from(normalized, 'utf8');
+  for (let delta = -windowSteps; delta <= windowSteps; delta++) {
+    const expected = computeTotpAtCounter(secretBase32, currentStep + delta);
+    const expectedBuf = Buffer.from(expected, 'utf8');
+    if (actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildTotpOtpAuthUri({ secret, accountName = 'TunLink', issuer = 'TunLink' }) {
+  const iss = String(issuer || 'TunLink').trim() || 'TunLink';
+  const acc = String(accountName || 'TunLink').trim() || 'TunLink';
+  return `otpauth://totp/${encodeURIComponent(iss)}:${encodeURIComponent(acc)}?secret=${encodeURIComponent(secret)}&issuer=${encodeURIComponent(iss)}&algorithm=SHA1&digits=6&period=30`;
+}
+
+function generateRecoveryCodes(count = 8) {
+  const codes = [];
+  for (let i = 0; i < count; i++) {
+    const bytes = crypto.randomBytes(8);
+    let code = '';
+    for (let j = 0; j < 8; j++) {
+      code += HUMAN_CODE_ALPHABET[bytes[j] % HUMAN_CODE_ALPHABET.length];
+      if (j === 3) code += '-';
+    }
+    codes.push(code);
+  }
+  return codes;
+}
+
 // Launch an Out-of-Band Native OS Desktop Dialog showing the one-time Human Confirmation Code.
 // CRITICAL SECURITY: The code is passed ONLY via child process env vars — NEVER in CLI args,
 // NEVER written to disk, NEVER logged to stdout/stderr, NEVER returned in HTTP responses!
@@ -231,6 +324,8 @@ export class WebAuthManager {
     this.humanResetChallenges = new Map(); // challengeId -> { codeHash, expiresAt, attempts, uiToken }
     this.lastHumanPopupAt = 0;
     this.browserUiNonces = new Map(); // nonce -> expiresAt (minted for localhost browser UI)
+    this.pending2faLogins = new Map(); // challengeToken -> { remember, deviceName, clientIp, expiresAt, attempts }
+    this.pendingTotpSetup = null; // { secret, createdAt, expiresAt }
     this.ensureWebAuthInitialized();
   }
 
@@ -414,7 +509,8 @@ export class WebAuthManager {
       initialized: true,
       isDefault: false,
       createdAt: cfg.webAuth?.createdAt || now,
-      updatedAt: now
+      updatedAt: now,
+      ...(cfg.webAuth?.totp ? { totp: cfg.webAuth.totp } : {})
     };
     this.saveConfig(cfg);
     try {
@@ -490,7 +586,8 @@ export class WebAuthManager {
       initialized: true,
       isDefault: false,
       createdAt: cfg.webAuth?.createdAt || now,
-      updatedAt: now
+      updatedAt: now,
+      ...(cfg.webAuth?.totp ? { totp: cfg.webAuth.totp } : {})
     };
     this.saveConfig(cfg);
     this.initialPasswordGenerated = null;
@@ -507,6 +604,195 @@ export class WebAuthManager {
     }
 
     return { ok: true, revokedCount, hint: cfg.webAuth.hint, updatedAt: now };
+  }
+
+  isTotpEnabled() {
+    const t = this.getConfig().webAuth?.totp;
+    return Boolean(t?.enabled && t?.secret);
+  }
+
+  getTotpStatus() {
+    const t = this.getConfig().webAuth?.totp;
+    const enabled = Boolean(t?.enabled && t?.secret);
+    return {
+      enabled,
+      enabledAt: enabled ? (t.enabledAt || null) : null,
+      recoveryRemaining: enabled && Array.isArray(t.recoveryHashes) ? t.recoveryHashes.length : 0
+    };
+  }
+
+  startTotpSetup({ nodeName = 'TunLink' } = {}) {
+    const secret = generateTotpSecret();
+    const now = Date.now();
+    this.pendingTotpSetup = {
+      secret,
+      createdAt: now,
+      expiresAt: now + 10 * 60 * 1000
+    };
+    return {
+      ok: true,
+      secret,
+      otpauthUri: buildTotpOtpAuthUri({
+        secret,
+        accountName: nodeName || 'TunLink',
+        issuer: 'TunLink'
+      }),
+      expiresInSec: 600
+    };
+  }
+
+  confirmTotpSetup({ code }) {
+    if (!this.pendingTotpSetup || Date.now() > this.pendingTotpSetup.expiresAt) {
+      this.pendingTotpSetup = null;
+      return {
+        ok: false,
+        status: 400,
+        error: 'Phiên thiết lập 2FA đã hết hạn. Vui lòng bấm Bật 2FA lại để tạo mã QR mới.'
+      };
+    }
+    if (!verifyTotpCode(this.pendingTotpSetup.secret, code)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Mã 6 số không đúng hoặc đã hết hạn. Hãy kiểm tra đồng hồ điện thoại và nhập lại.'
+      };
+    }
+
+    const recoveryCodes = generateRecoveryCodes(8);
+    const recoveryHashes = recoveryCodes.map((c) => hashPasswordScrypt(normalizeHumanCode(c)));
+    const cfg = this.getConfig();
+    if (!cfg.webAuth || typeof cfg.webAuth !== 'object') {
+      cfg.webAuth = { salt: '', hash: '', hint: '', initialized: false, isDefault: false, updatedAt: null };
+    }
+    cfg.webAuth.totp = {
+      enabled: true,
+      secret: this.pendingTotpSetup.secret,
+      enabledAt: new Date().toISOString(),
+      recoveryHashes
+    };
+    this.saveConfig(cfg);
+    this.pendingTotpSetup = null;
+
+    return {
+      ok: true,
+      recoveryCodes,
+      status: this.getTotpStatus()
+    };
+  }
+
+  verifyTotpOrRecovery(rawCode) {
+    if (!this.isTotpEnabled()) return { ok: false };
+    const cfg = this.getConfig();
+    const totp = cfg.webAuth.totp;
+    if (verifyTotpCode(totp.secret, rawCode)) {
+      return { ok: true, method: 'totp' };
+    }
+    const norm = normalizeHumanCode(rawCode);
+    if (norm.length >= 6 && Array.isArray(totp.recoveryHashes)) {
+      for (let i = 0; i < totp.recoveryHashes.length; i++) {
+        if (verifyPasswordScrypt(norm, totp.recoveryHashes[i])) {
+          totp.recoveryHashes.splice(i, 1);
+          this.saveConfig(cfg);
+          return {
+            ok: true,
+            method: 'recovery',
+            recoveryRemaining: totp.recoveryHashes.length
+          };
+        }
+      }
+    }
+    return { ok: false };
+  }
+
+  disableTotp({ password, code = '', isLocal = false }) {
+    if (!this.isTotpEnabled()) {
+      return { ok: true, status: this.getTotpStatus() };
+    }
+    if (!this.needsPasswordSetup() && !this.verifyWebPassword(password)) {
+      return { ok: false, status: 401, error: 'Mật khẩu hiện tại không đúng!' };
+    }
+    if (!isLocal || String(code || '').trim()) {
+      const ver = this.verifyTotpOrRecovery(code);
+      if (!ver.ok) {
+        return { ok: false, status: 401, error: 'Mã 2FA hoặc mã khôi phục không đúng!' };
+      }
+    }
+    const cfg = this.getConfig();
+    cfg.webAuth.totp = {
+      enabled: false,
+      secret: '',
+      enabledAt: null,
+      recoveryHashes: []
+    };
+    this.saveConfig(cfg);
+    this.pending2faLogins.clear();
+    return { ok: true, status: this.getTotpStatus() };
+  }
+
+  regenerateRecoveryCodes({ password, code }) {
+    if (!this.isTotpEnabled()) {
+      return { ok: false, status: 400, error: 'Xác thực 2 bước (2FA) chưa được bật.' };
+    }
+    if (!this.needsPasswordSetup() && !this.verifyWebPassword(password)) {
+      return { ok: false, status: 401, error: 'Mật khẩu hiện tại không đúng!' };
+    }
+    const cfg = this.getConfig();
+    if (!verifyTotpCode(cfg.webAuth.totp.secret, code)) {
+      return { ok: false, status: 401, error: 'Mã xác thực 2FA 6 số không đúng!' };
+    }
+    const recoveryCodes = generateRecoveryCodes(8);
+    cfg.webAuth.totp.recoveryHashes = recoveryCodes.map((c) => hashPasswordScrypt(normalizeHumanCode(c)));
+    this.saveConfig(cfg);
+    return {
+      ok: true,
+      recoveryCodes,
+      status: this.getTotpStatus()
+    };
+  }
+
+  createLogin2faChallenge({ remember = true, deviceName = '', clientIp = '' } = {}) {
+    const now = Date.now();
+    for (const [tok, ch] of this.pending2faLogins.entries()) {
+      if (ch.expiresAt < now) this.pending2faLogins.delete(tok);
+    }
+    const challengeToken = `mfa-${crypto.randomBytes(20).toString('hex')}`;
+    this.pending2faLogins.set(challengeToken, {
+      remember: Boolean(remember),
+      deviceName: String(deviceName || ''),
+      clientIp: String(clientIp || ''),
+      expiresAt: now + 5 * 60 * 1000,
+      attempts: 0
+    });
+    return { challengeToken, expiresInSec: 300 };
+  }
+
+  verifyLogin2faChallenge({ challengeToken, code }) {
+    const tok = String(challengeToken || '');
+    const ch = this.pending2faLogins.get(tok);
+    if (!ch) {
+      return { ok: false, status: 401, error: 'Phiên xác thực 2 bước không tồn tại hoặc đã hết hạn. Vui lòng đăng nhập lại.' };
+    }
+    if (Date.now() > ch.expiresAt) {
+      this.pending2faLogins.delete(tok);
+      return { ok: false, status: 401, error: 'Mã phiên 2FA đã hết hạn (5 phút). Vui lòng đăng nhập lại.' };
+    }
+    const ver = this.verifyTotpOrRecovery(code);
+    if (!ver.ok) {
+      ch.attempts += 1;
+      if (ch.attempts >= 5) {
+        this.pending2faLogins.delete(tok);
+        return { ok: false, status: 401, error: 'Nhập sai mã 2FA quá 5 lần. Vui lòng đăng nhập lại từ đầu.' };
+      }
+      return { ok: false, status: 401, error: `Mã 2FA không đúng (còn ${5 - ch.attempts} lần thử).` };
+    }
+    this.pending2faLogins.delete(tok);
+    return {
+      ok: true,
+      remember: ch.remember,
+      deviceName: ch.deviceName,
+      method: ver.method,
+      recoveryRemaining: ver.recoveryRemaining
+    };
   }
 
   createTrustedDevice(req, { deviceName = '', remember = true, clientIp = '' } = {}) {

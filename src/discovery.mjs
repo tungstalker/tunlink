@@ -175,6 +175,37 @@ export class MeshDiscovery {
     for (const [peerId, peer] of Object.entries(trusted)) {
       if (this.isBlocked(peerId)) continue;
 
+      if (peer.deviceType === 'browser') {
+        const lastHb = Number(peer.lastHeartbeatAt || 0);
+        const isOnline = lastHb > 0 && (Date.now() - lastHb) < 90000;
+        const prev = this.trustedProfiles.get(peerId);
+        this.trustedProfiles.set(peerId, {
+          ...(prev || {}),
+          nodeId: peer.nodeId,
+          nodeName: peer.nodeName || peer.nodeId,
+          defaultName: peer.defaultName || peer.nodeName || '',
+          platform: peer.platform || 'web',
+          deviceType: 'browser',
+          arch: peer.arch || 'browser',
+          lanIp: peer.lanIp || '',
+          httpPort: 0,
+          lanUrl: '',
+          remoteUrl: '',
+          activeUrl: `browser://${peerId}`,
+          routeType: isOnline ? 'browser' : 'offline',
+          paired: true,
+          pairedAt: peer.pairedAt,
+          online: isOnline,
+          lastSync: lastHb || Date.now(),
+          projects: [],
+          ollama: { available: false, models: [] },
+          gpu: { name: 'Web Browser Node', vramGb: 0 },
+          ram: { totalGb: 0, freeGb: 0 },
+          source: isOnline ? 'browser-node' : 'offline'
+        });
+        continue;
+      }
+
       const discovered = this.discovered.get(peerId);
       const candidates = [];
       const seen = new Set();

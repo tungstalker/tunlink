@@ -24,6 +24,39 @@ export function isValidGitRef(ref) {
   return true;
 }
 
+export async function verifyRepoJsSyntax(repoDir) {
+  const filesToCheck = [];
+  const srcDir = path.join(repoDir, 'src');
+  if (fs.existsSync(srcDir)) {
+    try {
+      for (const name of fs.readdirSync(srcDir)) {
+        if (name.endsWith('.mjs') || name.endsWith('.js')) {
+          filesToCheck.push({ rel: `src/${name}`, full: path.join(srcDir, name) });
+        }
+      }
+    } catch {}
+  }
+  const appJs = path.join(repoDir, 'public', 'app.js');
+  if (fs.existsSync(appJs)) {
+    filesToCheck.push({ rel: 'public/app.js', full: appJs });
+  }
+  for (const item of filesToCheck) {
+    try {
+      await execFileAsync(process.execPath, ['--check', item.full], {
+        windowsHide: true,
+        timeout: 15000
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        file: item.rel,
+        error: String(err.stderr || err.message || 'SyntaxError').trim().slice(0, 240)
+      };
+    }
+  }
+  return { ok: true, checkedCount: filesToCheck.length };
+}
+
 export async function findGitBinary() {
   if (cachedGitBin) return cachedGitBin;
 
@@ -531,6 +564,7 @@ export class AutoUpdater {
     try {
       const { branch, detached } = await this._resolveBranch(gitBin);
       this.state.branch = branch;
+      const prevHeadFull = (await runGit(gitBin, ['rev-parse', 'HEAD'], this.repoDir)).stdout;
       await runGit(gitBin, ['-c', 'credential.helper=', 'fetch', 'origin', branch, '--tags', '--quiet'], this.repoDir, 25000);
 
       const isPullOnlyRuntime = await this._isPullOnlyRuntime(gitBin);
@@ -568,6 +602,17 @@ export class AutoUpdater {
       }
 
       this._restoreExecPermissions();
+
+      // SYNTAX GUARD: Never restart into a broken/corrupted JS/MJS commit!
+      const syn = await verifyRepoJsSyntax(this.repoDir);
+      if (!syn.ok) {
+        await runGit(gitBin, ['reset', '--hard', prevHeadFull], this.repoDir, 30000).catch(() => {});
+        this._restoreExecPermissions();
+        this.state.status = 'error';
+        this.state.lastError = `🛡️ Đã chặn bản cập nhật lỗi cú pháp (${syn.file}) và tự hoàn tác về bản ổn định!`;
+        console.error('[TunLink Updater]', this.state.lastError, syn.error);
+        return { ok: false, blockedSyntax: true, error: this.state.lastError };
+      }
 
       // Clear pinned rollback state once back on latest main
       const cfg = this.getConfig();
