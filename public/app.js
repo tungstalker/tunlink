@@ -10201,7 +10201,30 @@ function renderHomeMachineTiles(nodes) {
       : '';
 
     let aclBarHtml = '';
-    if (!m.isSelf && m.deviceType !== 'browser') {
+    if (m.isSelf) {
+      const peerNodes = normalized.filter((p) => !p.isSelf && p.deviceType !== 'browser');
+      if (peerNodes.length > 0) {
+        const inboundRows = peerNodes
+          .map((p) => {
+            const pIdJs = escapeJsAttr(p.nodeId);
+            const pNameJs = escapeJsAttr(p.nodeName);
+            const pNameEsc = escapeHtml(p.nodeName);
+            if (p.allowsInboundControl) {
+              return `<div class="hmc-acl-row">
+                  <span class="hmc-acl-label">🤝 <strong>${pNameEsc}</strong> được ĐK ${selfNameEsc}</span>
+                  <button type="button" class="btn btn-warn-xs btn-xs" onclick="revokeInboundControlQuick('${pIdJs}', '${pNameJs}')">🔒 Thu hồi</button>
+                </div>`;
+            }
+            const btnLbl = m.canGrantSelfWithoutPin ? `✅ Cấp quyền cho ${pNameEsc}` : `🔑 Nhập PIN ${selfNameEsc}`;
+            return `<div class="hmc-acl-row">
+                <span class="hmc-acl-label">🛡️ <strong>${pNameEsc}</strong> chưa ĐK ${selfNameEsc}</span>
+                <button type="button" class="btn btn-accent btn-xs" onclick="grantInboundControlQuick('${pIdJs}', '${pNameJs}')">${btnLbl}</button>
+              </div>`;
+          })
+          .join('');
+        aclBarHtml = `<div class="hmc-acl-bar" onclick="event.stopPropagation()">${inboundRows}</div>`;
+      }
+    } else if (m.deviceType !== 'browser') {
       const safeSelfIdJs = escapeJsAttr(meshData?.selfNodeId || '');
       const safeSelfNameJs = escapeJsAttr(meshData?.self?.nodeName || 'máy chủ');
       const isPhysicalPeerHere = Boolean(m.ownPin);
@@ -10210,11 +10233,11 @@ function renderHomeMachineTiles(nodes) {
         : isPhysicalPeerHere
         ? (m.canControl
           ? `<div class="hmc-acl-row">
-              <span class="hmc-acl-label">🎮 <strong>${selfNameEsc}</strong> đang ĐK máy này</span>
-              <button type="button" class="btn btn-warn-xs btn-xs" onclick="revokeHubControlOnLocalAgent('${safeNodeIdJs}', '${safeSelfIdJs}', '${safeSelfNameJs}')">🔒 Thu hồi quyền</button>
+              <span class="hmc-acl-label">🎮 <strong>${selfNameEsc}</strong> được ĐK ${peerNameEsc}</span>
+              <button type="button" class="btn btn-warn-xs btn-xs" onclick="revokeHubControlOnLocalAgent('${safeNodeIdJs}', '${safeSelfIdJs}', '${safeSelfNameJs}')">🔒 Thu hồi</button>
             </div>`
           : `<div class="hmc-acl-row">
-              <span class="hmc-acl-label">🛡️ ${selfNameEsc} chưa ĐK máy này</span>
+              <span class="hmc-acl-label">🛡️ <strong>${selfNameEsc}</strong> chưa ĐK ${peerNameEsc}</span>
               <button type="button" class="btn btn-accent btn-xs" onclick="grantHubControlOnLocalAgent('${safeNodeIdJs}', '${safeSelfIdJs}', '${safeSelfNameJs}')">✅ Cấp quyền cho ${selfNameEsc}</button>
             </div>`)
         : m.canControl
@@ -10223,22 +10246,11 @@ function renderHomeMachineTiles(nodes) {
             <button type="button" class="btn btn-ghost btn-xs" onclick="relinquishOutboundControl('${safeNodeIdJs}', '${safeNodeNameJs}')">🔒 Bỏ quyền</button>
           </div>`
         : `<div class="hmc-acl-row">
-            <span class="hmc-acl-label">🔒 Chưa mở ĐK ${peerNameEsc}</span>
+            <span class="hmc-acl-label">🔒 <strong>${selfNameEsc}</strong> chưa mở ĐK ${peerNameEsc}</span>
             <button type="button" class="btn btn-primary btn-xs" onclick="unlockRemoteControlWithPin('${safeNodeIdJs}', '${safeNodeNameJs}')">🔑 Nhập PIN ĐK</button>
           </div>`;
 
-      const inboundBtnLabel = m.canGrantSelfWithoutPin ? '✅ Cấp quyền ĐK' : `🔑 PIN ${selfNameEsc}`;
-      const inboundHtml = m.allowsInboundControl
-        ? `<div class="hmc-acl-row">
-            <span class="hmc-acl-label">🤝 <strong>${peerNameEsc}</strong> được ĐK ${selfNameEsc}</span>
-            <button type="button" class="btn btn-warn-xs btn-xs" onclick="revokeInboundControlQuick('${safeNodeIdJs}', '${safeNodeNameJs}')">🔒 Thu hồi</button>
-          </div>`
-        : `<div class="hmc-acl-row">
-            <span class="hmc-acl-label">🛡️ ${peerNameEsc} chưa ĐK ${selfNameEsc}</span>
-            <button type="button" class="btn btn-accent btn-xs" onclick="grantInboundControlQuick('${safeNodeIdJs}', '${safeNodeNameJs}')">${inboundBtnLabel}</button>
-          </div>`;
-
-      aclBarHtml = `<div class="hmc-acl-bar" onclick="event.stopPropagation()">${outboundHtml}${inboundHtml}</div>`;
+      aclBarHtml = `<div class="hmc-acl-bar" onclick="event.stopPropagation()">${outboundHtml}</div>`;
     }
 
     const cardCls = ['home-machine-card', !m.online ? 'is-offline' : '', m.busy ? 'is-busy' : '', isOtherSwarmTile ? 'is-other-swarm' : ''].filter(Boolean).join(' ');
