@@ -182,7 +182,7 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.29';
+let APP_VERSION = '5.17.30';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)

@@ -10939,7 +10939,7 @@ function renderHomeHostTransferBox(node) {
           <label for="host-transfer-token" class="muted">Cloudflare Tunnel Token cho máy mới (tùy chọn)</label>
           <div style="display:flex;gap:6px;align-items:center;">
             <input id="host-transfer-token" type="password" autocomplete="off" placeholder="Dán eyJh... nếu muốn máy đích tự chạy Tunnel 24/24" style="flex:1;min-width:0;" />
-            <a href="https://one.dash.cloudflare.com/?to=/:account/networks/tunnels" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs" style="white-space:nowrap;text-decoration:none;" onclick="event.stopPropagation();" title="Mở Cloudflare Zero Trust → Tunnels → Configure → copy chuỗi eyJh...">🔑 Lấy Token ↗</a>
+            <a href="https://one.dash.cloudflare.com/?to=/:account/networks/connectors" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs" style="white-space:nowrap;text-decoration:none;" onclick="event.stopPropagation();" title="Mở Cloudflare Zero Trust → Networks → Connectors → Configure → copy chuỗi eyJh...">🔑 Lấy Token ↗</a>
           </div>
         </div>
       </div>`;
