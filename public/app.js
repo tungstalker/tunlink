@@ -10127,6 +10127,14 @@ function getViewerNode(nodesList = []) {
   return list.find((n) => n.isSelf) || list[0] || null;
 }
 
+function getSwarmHostNodeId() {
+  if (meshData?.swarmHostNodeId) return String(meshData.swarmHostNodeId);
+  const activeId = typeof getActiveSwarmIdUi === 'function' ? getActiveSwarmIdUi() : '';
+  const activeSw = (typeof getSwarmsList === 'function' ? getSwarmsList() : []).find((s) => s.swarmId === activeId);
+  if (activeSw?.hubNodeId) return String(activeSw.hubNodeId);
+  return String(meshData?.selfNodeId || '');
+}
+
 function renderHomeMachineTiles(nodes) {
   const grid = document.getElementById('home-machines-grid');
   const summaryEl = document.getElementById('home-machines-summary');
@@ -10223,9 +10231,11 @@ function renderHomeMachineTiles(nodes) {
     ? localBrowserOwnPin.permissions
     : [];
 
+  const swarmHostId = getSwarmHostNodeId();
   const fp = JSON.stringify({
     activeSlotNum,
     viewerId,
+    swarmHostId,
     localPerms,
     activeSwarm: getActiveSwarmIdUi(),
     showAll: showAllSwarmNodes,
@@ -10284,8 +10294,8 @@ function renderHomeMachineTiles(nodes) {
       : (m.isSelf ? Boolean(viewerNode?.allowsInboundControl) : null);
 
     const tags = [];
-    if (m.isSelf) {
-      tags.push(`<span class="tag tag-blue">🏠 ${escapeHtml(m.nodeName)} (Hub)</span>`);
+    if (m.nodeId === swarmHostId) {
+      tags.push(`<span class="tag tag-blue">👑 ${escapeHtml(m.nodeName)} (Host)</span>`);
     }
     if (!isViewerCard && !m.isSelf && activeSlotNum && m.slot === activeSlotNum) {
       tags.push(`<span class="tag tag-blue">🎯 Cổng /${m.slot} (${escapeHtml(m.nodeName)})</span>`);
@@ -10874,17 +10884,21 @@ function renderHomeHostTransferBox(node) {
   const hostPublicUrl = String(tunnelInfo.publicUrl || '').trim();
   const hasStoredTunnel = Boolean(tunnelInfo.hasCfToken || tunnelInfo.hasCfConfig);
   const nodeNameEsc = escapeHtml(node.nodeName || node.nodeId);
+  const swarmHostId = getSwarmHostNodeId();
 
-  if (node.isSelf) {
+  if (node.nodeId === swarmHostId) {
     const modeLabel = tunnelInfo.tunnelMode === 'named'
       ? 'Cloudflare Named Tunnel (Token)'
       : tunnelInfo.tunnelMode === 'config'
       ? 'Cloudflare Tunnel (Config)'
+      : tunnelInfo.tunnelMode === 'remote-host'
+      ? 'Đang chạy trên máy Host'
       : 'Thủ công / LAN';
     const domainHtml = hostPublicUrl
       ? `<code>${escapeHtml(hostPublicUrl)}</code>`
       : '<span class="muted">Chưa gắn domain cố định</span>';
     box.dataset.nodeId = node.nodeId;
+    box.dataset.renderKey = `${node.nodeId}|isHost|${hostPublicUrl}|${modeLabel}`;
     box.innerHTML = `
       <div class="host-transfer-head">
         <div>
@@ -10920,7 +10934,7 @@ function renderHomeHostTransferBox(node) {
   const safeIdJs = escapeJsAttr(node.nodeId);
   const safeNameJs = escapeJsAttr(node.nodeName || node.nodeId);
 
-  const renderKey = `${node.nodeId}|${node.online ? 1 : 0}|${hasStoredTunnel ? 1 : 0}|${defaultDomain}|${tunnelInfo.tunnelMode || ''}`;
+  const renderKey = `${node.nodeId}|host:${swarmHostId}|${node.online ? 1 : 0}|${hasStoredTunnel ? 1 : 0}|${defaultDomain}|${tunnelInfo.tunnelMode || ''}`;
   if (box.dataset.renderKey === renderKey && !box.classList.contains('hidden')) {
     return;
   }

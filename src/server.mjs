@@ -182,7 +182,7 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.33';
+let APP_VERSION = '5.17.34';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
@@ -1677,6 +1677,142 @@ function installCloudflaredBundle({ tunnelName, configYml, credentialsJson, cred
   const cfgDest = path.join(cfDir, 'tunlink-host-config.yml');
   fs.writeFileSync(cfgDest, nextYml, 'utf8');
   return { configPath: cfgDest, tunnelName: cleanName };
+}
+
+function resolveSwarmHostNodeId(cfg, activeSwarmId, nodes = []) {
+  if (!cfg || !cfg.nodeId) return '';
+  const sw = cfg.swarms?.[activeSwarmId];
+  if (sw && sw.role === 'member' && sw.hubNodeId && sw.hubNodeId !== cfg.nodeId) {
+    return sw.hubNodeId;
+  }
+  const selfIsAuthority = Boolean(
+    cfg.slotAuthority === true ||
+    cfg.tunnelMode === 'named' ||
+    cfg.tunnelMode === 'config' ||
+    (cfg.publicUrl && !String(cfg.publicUrl).includes('.trycloudflare.com'))
+  );
+  if (!selfIsAuthority && Array.isArray(nodes)) {
+    const authPeers = nodes.filter(
+      (n) =>
+        n &&
+        !n.isSelf &&
+        n.nodeId &&
+        (n.nodeSlotsAuthority === true || (n.publicUrl && !String(n.publicUrl).includes('.trycloudflare.com')))
+    );
+    if (authPeers.length === 1) {
+      return authPeers[0].nodeId;
+    }
+    const domainPeer = authPeers.find((n) => n.publicUrl && !String(n.publicUrl).includes('.trycloudflare.com'));
+    if (domainPeer) return domainPeer.nodeId;
+  }
+  return cfg.nodeId;
+}
+
+async function executeHostTransferOut({ targetNodeId, publicUrl, cfTunnelToken }) {
+  const resolved = findLinkedTarget(targetNodeId, null);
+  if (!resolved || resolved.isSelf) {
+    return { status: 400, body: { ok: false, error: 'Hãy chọn một máy khác trong Swarm để dời Host.' } };
+  }
+  const targetPlatform = String(resolved.node.platform || resolved.peer?.platform || '').toLowerCase();
+  const targetDeviceType = String(resolved.node.deviceType || resolved.peer?.deviceType || '').toLowerCase();
+  if (targetDeviceType === 'browser' || targetPlatform === 'android' || targetPlatform === 'ios') {
+    return { status: 400, body: { ok: false, error: 'Chỉ có thể dời Host sang máy tính Desktop/Server (Windows, Linux, macOS).' } };
+  }
+  if (!resolved.node.online) {
+    return { status: 503, body: { ok: false, error: `Máy "${resolved.node.nodeName || targetNodeId}" đang Offline. Hãy mở máy đó trước khi dời Host.` } };
+  }
+
+  const activePub = tunnel.getActivePublicUrl();
+  const fallbackPub = activePub && !String(activePub).includes('.trycloudflare.com') ? activePub : '';
+  const rawPublic = String(publicUrl ?? (config.publicUrl || fallbackPub)).trim();
+  let resolvedPublicUrl = '';
+  if (rawPublic) {
+    try {
+      resolvedPublicUrl = normalizeEndpointUrl(rawPublic);
+    } catch {
+      return { status: 400, body: { ok: false, error: 'Domain công khai (publicUrl) không hợp lệ.' } };
+    }
+  }
+
+  const resolvedToken = String(cfTunnelToken || config.cfTunnelToken || '').trim();
+  const bundle = !resolvedToken ? extractCloudflaredBundle(config) : null;
+  const mode = resolvedToken ? 'named' : (bundle ? 'config' : 'manual');
+
+  const takeoverPayload = {
+    publicUrl: resolvedPublicUrl,
+    tunnelMode: mode,
+    cfTunnelToken: mode === 'named' ? resolvedToken : '',
+    cfTunnelName: mode === 'config' ? bundle.tunnelName : '',
+    cfTunnelConfigYml: mode === 'config' ? bundle.configYml : '',
+    cfCredentialsJson: mode === 'config' ? bundle.credentialsJson : '',
+    cfCredentialsFilename: mode === 'config' ? bundle.credentialsFilename : '',
+    previousHostNodeId: config.nodeId
+  };
+
+  const remoteRes = await peerFetch(resolved, '/api/remote/host-takeover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(takeoverPayload),
+    timeoutMs: 35000
+  });
+  const remoteData = await remoteRes.json().catch(() => ({}));
+  if (!remoteRes.ok) {
+    return {
+      status: remoteRes.status,
+      body: {
+        ...remoteData,
+        ok: false,
+        error: remoteData.error || `Máy đích "${resolved.node.nodeName || targetNodeId}" từ chối tiếp quản Host.`
+      }
+    };
+  }
+
+  if (mode === 'named' || mode === 'config') {
+    config.cfTunnelToken = '';
+    config.cfTunnelConfig = '';
+    config.cfTunnelName = '';
+  }
+  config.tunnelMode = 'manual';
+  config.publicUrl = '';
+  config.slotAuthority = false;
+  if (resolvedPublicUrl && config.trustedPeers?.[targetNodeId]) {
+    config.trustedPeers[targetNodeId].remoteUrl = resolvedPublicUrl;
+  }
+  addMemberSwarm(config, {
+    hubNodeId: targetNodeId,
+    hubNodeName: resolved.node.nodeName || targetNodeId
+  });
+  setActiveSwarm(config, `swarm-${targetNodeId}`);
+  ensureSwarmState(config);
+  syncNodeSlots(config, saveConfig);
+  saveConfig(config);
+
+  const cutoverDelayMs = 2500;
+  setTimeout(async () => {
+    try {
+      if (mode === 'named' || mode === 'config') {
+        tunnel.stop();
+        await tunnel.stopExternalCloudflared().catch(() => {});
+      }
+      discovery.syncAll();
+      desktopTunnelClient.syncPeers();
+    } catch {}
+  }, cutoverDelayMs);
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      newHostNodeId: targetNodeId,
+      newHostName: resolved.node.nodeName || targetNodeId,
+      publicUrl: resolvedPublicUrl,
+      tunnelMode: mode,
+      tunnelTransferred: mode !== 'manual',
+      registered: Boolean(remoteData.registered),
+      cutoverDelayMs,
+      targetLanUrl: resolved.node.lanUrl || ''
+    }
+  };
 }
 
 function findLinkedTarget(targetNodeId, projectId) {
@@ -4581,6 +4717,9 @@ async function handleRequest(req, res) {
 
         const activeSwarmNodes = nodes.filter((n) => n.inActiveSwarm);
         const swarms = listSwarmViews(config, nodes);
+        const swarmHostNodeId = resolveSwarmHostNodeId(config, activeSwarmId, activeSwarmNodes);
+        const hostPeerNode = swarmHostNodeId !== config.nodeId ? nodes.find((n) => n.nodeId === swarmHostNodeId) : null;
+        const hostPeerCfg = swarmHostNodeId !== config.nodeId ? config.trustedPeers?.[swarmHostNodeId] : null;
         const viewerHint = resolveClientSlotHint({
           config,
           trustedNodes: rawNodes,
@@ -4596,15 +4735,24 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, {
           version: APP_VERSION,
           selfNodeId: config.nodeId,
+          swarmHostNodeId,
           viewerHintNodeId: viewerHint?.nodeId || '',
           viewerHintReason: viewerHint?.reason || '',
-          hostTunnelInfo: {
-            publicUrl: config.publicUrl || '',
-            tunnelMode: config.tunnelMode || 'manual',
-            hasCfToken: Boolean(config.cfTunnelToken),
-            hasCfConfig: Boolean(config.tunnelMode === 'config' && config.cfTunnelConfig && config.cfTunnelName),
-            status: tunnel.getState().status
-          },
+          hostTunnelInfo: swarmHostNodeId === config.nodeId
+            ? {
+                publicUrl: config.publicUrl || '',
+                tunnelMode: config.tunnelMode || 'manual',
+                hasCfToken: Boolean(config.cfTunnelToken),
+                hasCfConfig: Boolean(config.tunnelMode === 'config' && config.cfTunnelConfig && config.cfTunnelName),
+                status: tunnel.getState().status
+              }
+            : {
+                publicUrl: hostPeerCfg?.remoteUrl || hostPeerNode?.publicUrl || '',
+                tunnelMode: 'remote-host',
+                hasCfToken: false,
+                hasCfConfig: false,
+                status: hostPeerNode?.online ? 'running' : 'idle'
+              },
           activeSwarmId,
           swarms,
           pinVisible: allowPin,
@@ -6179,104 +6327,68 @@ async function handleRequest(req, res) {
         if (!targetNodeId) {
           return sendJson(res, 400, { ok: false, error: 'Thiếu targetNodeId của máy nhận Host.' });
         }
-        const resolved = findLinkedTarget(targetNodeId, null);
-        if (!resolved || resolved.isSelf) {
-          return sendJson(res, 400, { ok: false, error: 'Hãy chọn một máy khác trong Swarm để dời Host.' });
-        }
-        const targetPlatform = String(resolved.node.platform || resolved.peer?.platform || '').toLowerCase();
-        const targetDeviceType = String(resolved.node.deviceType || resolved.peer?.deviceType || '').toLowerCase();
-        if (targetDeviceType === 'browser' || targetPlatform === 'android' || targetPlatform === 'ios') {
-          return sendJson(res, 400, { ok: false, error: 'Chỉ có thể dời Host sang máy tính Desktop/Server (Windows, Linux, macOS).' });
-        }
-        if (!resolved.node.online) {
-          return sendJson(res, 503, { ok: false, error: `Máy "${resolved.node.nodeName || targetNodeId}" đang Offline. Hãy mở máy đó trước khi dời Host.` });
+
+        const activeSwarmId = getActiveSwarmId(config);
+        const linkedNow = await getLinkedNodes();
+        const currentHostId = resolveSwarmHostNodeId(config, activeSwarmId, linkedNow);
+        if (targetNodeId === currentHostId) {
+          return sendJson(res, 400, { ok: false, error: 'Máy này hiện đã là Host của Swarm rồi.' });
         }
 
-        const activePub = tunnel.getActivePublicUrl();
-        const fallbackPub = activePub && !String(activePub).includes('.trycloudflare.com') ? activePub : '';
-        const rawPublic = String(body?.publicUrl ?? (config.publicUrl || fallbackPub)).trim();
-        let resolvedPublicUrl = '';
-        if (rawPublic) {
-          try {
-            resolvedPublicUrl = normalizeEndpointUrl(rawPublic);
-          } catch {
-            return sendJson(res, 400, { ok: false, error: 'Domain công khai (publicUrl) không hợp lệ.' });
-          }
+        if (currentHostId === config.nodeId) {
+          const out = await executeHostTransferOut({
+            targetNodeId,
+            publicUrl: body?.publicUrl,
+            cfTunnelToken: body?.cfTunnelToken
+          });
+          return sendJson(res, out.status, out.body);
         }
 
-        const resolvedToken = String(body?.cfTunnelToken || config.cfTunnelToken || '').trim();
-        const bundle = !resolvedToken ? extractCloudflaredBundle(config) : null;
-        const mode = resolvedToken ? 'named' : (bundle ? 'config' : 'manual');
-
-        const takeoverPayload = {
-          publicUrl: resolvedPublicUrl,
-          tunnelMode: mode,
-          cfTunnelToken: mode === 'named' ? resolvedToken : '',
-          cfTunnelName: mode === 'config' ? bundle.tunnelName : '',
-          cfTunnelConfigYml: mode === 'config' ? bundle.configYml : '',
-          cfCredentialsJson: mode === 'config' ? bundle.credentialsJson : '',
-          cfCredentialsFilename: mode === 'config' ? bundle.credentialsFilename : '',
-          previousHostNodeId: config.nodeId
-        };
-
-        const remoteRes = await peerFetch(resolved, '/api/remote/host-takeover', {
+        const hostResolved = findLinkedTarget(currentHostId, null);
+        if (!hostResolved || !hostResolved.node?.online) {
+          return sendJson(res, 503, {
+            ok: false,
+            error: `Host hiện tại (${hostResolved?.node?.nodeName || currentHostId}) đang Offline nên chưa thể bàn giao Host tự động.`
+          });
+        }
+        const handoverRes = await peerFetch(hostResolved, '/api/remote/host-handover', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(takeoverPayload),
-          timeoutMs: 35000
+          body: JSON.stringify({
+            targetNodeId,
+            publicUrl: body?.publicUrl,
+            cfTunnelToken: body?.cfTunnelToken
+          }),
+          timeoutMs: 40000
         });
-        const remoteData = await remoteRes.json().catch(() => ({}));
-        if (!remoteRes.ok) {
-          return sendJson(res, remoteRes.status, {
-            ...remoteData,
+        if (handoverRes.status === 404) {
+          return sendJson(res, 502, {
             ok: false,
-            error: remoteData.error || `Máy đích "${resolved.node.nodeName || targetNodeId}" từ chối tiếp quản Host.`
+            error: `Máy Host "${hostResolved.node.nodeName}" đang chạy bản cũ chưa hỗ trợ dời Host từ xa. Hãy cập nhật máy Host lên bản mới nhất hoặc thao tác dời Host từ máy Host.`
+          });
+        }
+        const handoverData = await handoverRes.json().catch(() => ({}));
+        if (!handoverRes.ok || !handoverData.ok) {
+          return sendJson(res, handoverRes.status, {
+            ...handoverData,
+            ok: false,
+            error: handoverData.error || 'Không thể dời Host từ máy Host hiện tại.'
           });
         }
 
-        if (mode === 'named' || mode === 'config') {
-          config.cfTunnelToken = '';
-          config.cfTunnelConfig = '';
-          config.cfTunnelName = '';
+        if (targetNodeId !== config.nodeId && config.trustedPeers?.[targetNodeId]) {
+          const targetName = handoverData.newHostName || config.trustedPeers[targetNodeId].nodeName || targetNodeId;
+          if (handoverData.publicUrl) {
+            config.trustedPeers[targetNodeId].remoteUrl = handoverData.publicUrl;
+          }
+          addMemberSwarm(config, { hubNodeId: targetNodeId, hubNodeName: targetName });
+          setActiveSwarm(config, `swarm-${targetNodeId}`);
+          ensureSwarmState(config);
+          syncNodeSlots(config, saveConfig);
+          saveConfig(config);
         }
-        config.tunnelMode = 'manual';
-        config.publicUrl = '';
-        config.slotAuthority = false;
-        if (resolvedPublicUrl && config.trustedPeers?.[targetNodeId]) {
-          config.trustedPeers[targetNodeId].remoteUrl = resolvedPublicUrl;
-        }
-        addMemberSwarm(config, {
-          hubNodeId: targetNodeId,
-          hubNodeName: resolved.node.nodeName || targetNodeId
-        });
-        setActiveSwarm(config, `swarm-${targetNodeId}`);
-        ensureSwarmState(config);
-        syncNodeSlots(config, saveConfig);
-        saveConfig(config);
 
-        const cutoverDelayMs = 2500;
-        setTimeout(async () => {
-          try {
-            if (mode === 'named' || mode === 'config') {
-              tunnel.stop();
-              await tunnel.stopExternalCloudflared().catch(() => {});
-            }
-            discovery.syncAll();
-            desktopTunnelClient.syncPeers();
-          } catch {}
-        }, cutoverDelayMs);
-
-        return sendJson(res, 200, {
-          ok: true,
-          newHostNodeId: targetNodeId,
-          newHostName: resolved.node.nodeName || targetNodeId,
-          publicUrl: resolvedPublicUrl,
-          tunnelMode: mode,
-          tunnelTransferred: mode !== 'manual',
-          registered: Boolean(remoteData.registered),
-          cutoverDelayMs,
-          targetLanUrl: resolved.node.lanUrl || ''
-        });
+        return sendJson(res, 200, handoverData);
       }
 
       if (req.method === 'POST' && pathname === '/api/swarm/memberships/active') {
@@ -9761,6 +9873,20 @@ async function handleRequest(req, res) {
           registered: tunnelRegistered,
           tunnelState: tunnel.getState()
         });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/remote/host-handover') {
+        const body = await readJsonBody(req);
+        const targetNodeId = String(body?.targetNodeId || auth.peerNodeId || '').trim();
+        if (!targetNodeId) {
+          return sendJson(res, 400, { ok: false, error: 'Thiếu targetNodeId của máy nhận Host.' });
+        }
+        const out = await executeHostTransferOut({
+          targetNodeId,
+          publicUrl: body?.publicUrl,
+          cfTunnelToken: body?.cfTunnelToken
+        });
+        return sendJson(res, out.status, out.body);
       }
 
       // === PEER-AUTHENTICATED AI MODEL CONTROL & SWARM WORKER/HOST ENDPOINTS ===
