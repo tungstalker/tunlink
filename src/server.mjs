@@ -1484,6 +1484,9 @@ function authenticatePeer(req) {
   if (!senderId || !auth.startsWith('Bearer ')) {
     return { ok: false, code: 'UNPAIRED', error: 'Thiếu thông tin xác thực TunLink peer.' };
   }
+  if (senderId === config.nodeId) {
+    return { ok: false, code: 'SELF_LOOPBACK', error: 'Yêu cầu đang trỏ ngược về chính máy này (URL/domain bị trùng).' };
+  }
   if (isBlocked(senderId)) {
     return { ok: false, code: 'UNPAIRED', error: 'Máy này đã bị chặn hoặc gỡ liên kết.' };
   }
@@ -3137,7 +3140,12 @@ async function handleRequest(req, res) {
           const sharedSecret = deriveSharedSecret(halfSecretA, data.halfSecretB, config.nodeId, data.hubNodeId);
           const hubIsLan = isPrivateLanUrl(hubUrl);
           const hubLanUrl = data.hubLanUrl || (hubIsLan ? hubUrl : '');
-          const hubRemoteUrl = data.hubPublicUrl ? normalizeEndpointUrl(data.hubPublicUrl) : (!hubIsLan ? hubUrl : '');
+          const reportedHubPublic = data.hubPublicUrl ? normalizeEndpointUrl(data.hubPublicUrl) : '';
+          const hubIsCustomDomain = !hubIsLan && !hubUrl.includes('.trycloudflare.com');
+          const reportedIsQuickTunnel = reportedHubPublic.includes('.trycloudflare.com');
+          const hubRemoteUrl = hubIsCustomDomain && (!reportedHubPublic || reportedIsQuickTunnel)
+            ? hubUrl
+            : (reportedHubPublic || (!hubIsLan ? hubUrl : ''));
           let lanIp = '';
           let httpPort = 48788;
           if (hubLanUrl) {
@@ -3169,7 +3177,10 @@ async function handleRequest(req, res) {
           ensureSwarmState(config);
           revokePeerControl(config, data.hubNodeId);
           saveConfig(config);
-          setTimeout(() => discovery.syncAll(), 500);
+          setTimeout(() => {
+            discovery.syncAll();
+            desktopTunnelClient.syncPeers();
+          }, 500);
           return sendJson(res, 200, {
             ok: true,
             joined: true,
@@ -8939,7 +8950,7 @@ async function handleRequest(req, res) {
         ? peerAuth
         : (webAuthFallback.ok ? { ok: true, isLocal: true, peerNodeId: config.nodeId, peer: null } : peerAuth);
       if (!auth.ok) {
-        return sendJson(res, 401, { error: auth.error, code: auth.code });
+        return sendJson(res, 401, { error: auth.error, code: auth.code, responderNodeId: config.nodeId });
       }
 
       if (!auth.isLocal && isControlProtectedPeerPath(pathname, req.method, url.searchParams, req.headers)) {

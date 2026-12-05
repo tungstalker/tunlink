@@ -5,6 +5,15 @@ import { normalizeEndpointUrl, isPrivateLanUrl } from './config.mjs';
 import { adoptCanonicalNodeSlots, adoptSwarmNodeSlots } from './slots.mjs';
 import { ensureSwarmState } from './swarm-membership.mjs';
 
+function safeNormalizeUrl(raw) {
+  if (!raw) return '';
+  try {
+    return normalizeEndpointUrl(raw);
+  } catch {
+    return '';
+  }
+}
+
 export class MeshDiscovery {
   constructor(getConfig, getLocalBeacon, onConfigChanged, agentTunnel = null) {
     this.getConfig = getConfig;
@@ -151,7 +160,14 @@ export class MeshDiscovery {
       if (res.status === 401) {
         let data = {};
         try { data = await res.json(); } catch {}
-        return { status: 'unpaired', code: data.code || 'UNAUTHORIZED' };
+        const responderNodeId = String(data.responderNodeId || '').trim();
+        if (data.code === 'SELF_LOOPBACK' || (responderNodeId && responderNodeId === selfNodeId)) {
+          return { status: 'self-loopback', responderNodeId };
+        }
+        if (responderNodeId && peer?.nodeId && responderNodeId !== peer.nodeId) {
+          return { status: 'wrong-peer', responderNodeId };
+        }
+        return { status: 'unpaired', code: data.code || 'UNAUTHORIZED', responderNodeId };
       }
       if (!res.ok) return { status: 'error' };
       const proof = res.headers.get('x-tunlink-proof') || '';
@@ -233,7 +249,24 @@ export class MeshDiscovery {
       for (const cand of candidates) {
         const result = await this.probePeerProfile(cand.url, peer, cfg.nodeId, cand.timeoutMs);
 
+        if (result.status === 'self-loopback' || result.status === 'wrong-peer') {
+          if (cand.routeType === 'remote' && peer.remoteUrl === cand.url) {
+            peer.remoteUrl = '';
+            configDirty = true;
+          }
+          continue;
+        }
+
         if (result.status === 'unpaired' && result.code === 'UNPAIRED') {
+          if (!result.responderNodeId && cand.routeType === 'remote') {
+            continue;
+          }
+          if (this.agentTunnel && this.agentTunnel.hasSession(peerId)) {
+            continue;
+          }
+          if (result.responderNodeId && result.responderNodeId !== peerId) {
+            continue;
+          }
           // Grace period: never auto-delete a freshly paired peer while the other side is still saving its config!
           const pairedAtMs = peer.pairedAt ? Date.parse(peer.pairedAt) : 0;
           const ageMs = pairedAtMs ? Date.now() - pairedAtMs : Infinity;
@@ -258,7 +291,11 @@ export class MeshDiscovery {
           this.unpairedStrikes.delete(peerId);
           const prof = result.profile;
           const profLanUrl = prof.lanIp ? `http://${prof.lanIp}:${prof.httpPort || 48788}` : '';
-          const profRemoteUrl = prof.publicUrl ? normalizeEndpointUrl(prof.publicUrl) : '';
+          const profRemoteUrl = safeNormalizeUrl(prof.publicUrl);
+          const selfPublicNorm = safeNormalizeUrl(cfg.publicUrl);
+          const currentRemoteNorm = safeNormalizeUrl(peer.remoteUrl);
+          const currentIsCustomDomain = Boolean(currentRemoteNorm && !currentRemoteNorm.includes('.trycloudflare.com'));
+          const profIsQuickTunnel = Boolean(profRemoteUrl && profRemoteUrl.includes('.trycloudflare.com'));
 
           if (cand.routeType === 'lan' && peer.lanUrl !== cand.url) {
             peer.lanUrl = cand.url;
@@ -275,10 +312,20 @@ export class MeshDiscovery {
             configDirty = true;
           }
 
-          if (profRemoteUrl && peer.remoteUrl !== profRemoteUrl) {
+          if (
+            profRemoteUrl &&
+            profRemoteUrl !== selfPublicNorm &&
+            !(currentIsCustomDomain && profIsQuickTunnel) &&
+            peer.remoteUrl !== profRemoteUrl
+          ) {
             peer.remoteUrl = profRemoteUrl;
             configDirty = true;
-          } else if (cand.routeType === 'remote' && !peer.remoteUrl) {
+          } else if (
+            cand.routeType === 'remote' &&
+            cand.url !== selfPublicNorm &&
+            !cand.url.includes('.trycloudflare.com') &&
+            peer.remoteUrl !== cand.url
+          ) {
             peer.remoteUrl = cand.url;
             configDirty = true;
           }

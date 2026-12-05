@@ -536,6 +536,32 @@ export class DesktopOutboundTunnelClient {
     }
   }
 
+  getPeerCandidates(peer, cfg) {
+    if (!peer) return [];
+    const selfPublic = String(cfg?.publicUrl || '').trim().replace(/\/+$/, '');
+    const out = [];
+    const seen = new Set();
+    const add = (raw) => {
+      const clean = String(raw || '').trim().replace(/\/+$/, '');
+      if (!/^https?:\/\//i.test(clean) || seen.has(clean)) return;
+      seen.add(clean);
+      out.push(clean);
+    };
+
+    const remote = String(peer.remoteUrl || '').trim().replace(/\/+$/, '');
+    if (remote && (!selfPublic || remote !== selfPublic)) {
+      add(remote);
+    }
+    if (peer.tailscaleIp) {
+      add(`http://${peer.tailscaleIp}:${peer.httpPort || 48788}`);
+    }
+    const lan = peer.lanUrl || (peer.lanIp ? `http://${peer.lanIp}:${peer.httpPort || 48788}` : '');
+    if (lan) {
+      add(lan);
+    }
+    return out;
+  }
+
   syncPeers() {
     if (this.stopped || typeof globalThis.WebSocket !== 'function') return;
     const cfg = this.getConfig ? this.getConfig() : null;
@@ -545,41 +571,54 @@ export class DesktopOutboundTunnelClient {
 
     for (const peerId of Array.from(this.connections.keys())) {
       const p = trusted[peerId];
-      if (!p || blocked.has(peerId) || !p.remoteUrl || !p.sharedSecret) {
+      const candidates = !p || blocked.has(peerId) || !p.sharedSecret ? [] : this.getPeerCandidates(p, cfg);
+      if (candidates.length === 0) {
         this.closeConnection(peerId, this.connections.get(peerId));
       }
     }
 
     for (const [peerId, peer] of Object.entries(trusted)) {
       if (blocked.has(peerId) || !peer?.sharedSecret) continue;
-      const targetBase = String(peer.remoteUrl || '').trim();
-      if (!/^https?:\/\//i.test(targetBase)) continue;
+      const candidates = this.getPeerCandidates(peer, cfg);
+      if (candidates.length === 0) continue;
+      const key = candidates.join('|');
       const existing = this.connections.get(peerId);
-      if (existing && existing.targetBase === targetBase && (existing.ws || existing.reconnectTimer)) {
+      if (existing && existing.candidatesKey === key && (existing.ws || existing.reconnectTimer)) {
         continue;
       }
       if (existing) this.closeConnection(peerId, existing);
-      this.connectToPeer(peerId, targetBase, peer.sharedSecret);
+      this.connectToPeer(peerId, candidates, peer.sharedSecret, 0);
     }
   }
 
-  connectToPeer(peerId, targetBase, sharedSecret) {
+  connectToPeer(peerId, candidates, sharedSecret, candIndex = 0, prevSt = null) {
     if (this.stopped || typeof globalThis.WebSocket !== 'function') return;
     const cfg = this.getConfig();
-    if (!cfg?.nodeId) return;
+    if (!cfg?.nodeId || !Array.isArray(candidates) || candidates.length === 0) return;
 
+    const safeIdx = ((candIndex % candidates.length) + candidates.length) % candidates.length;
+    const targetBase = candidates[safeIdx];
     const wsBase = targetBase.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://').replace(/\/+$/, '');
     const wsUrl = `${wsBase}/api/agent/ws?nodeId=${encodeURIComponent(cfg.nodeId)}&secret=${encodeURIComponent(sharedSecret)}`;
 
-    const st = {
+    const st = prevSt || {
       peerId,
+      candidates,
+      candidatesKey: candidates.join('|'),
+      candIndex: safeIdx,
       targetBase,
+      openedOnce: false,
       ws: null,
       backoffMs: 5000,
       reconnectTimer: null,
       pingTimer: null,
       profileTimer: null
     };
+    st.candidates = candidates;
+    st.candidatesKey = candidates.join('|');
+    st.candIndex = safeIdx;
+    st.targetBase = targetBase;
+    st.openedOnce = false;
     this.connections.set(peerId, st);
 
     let ws;
@@ -608,6 +647,7 @@ export class DesktopOutboundTunnelClient {
     };
 
     ws.addEventListener('open', () => {
+      st.openedOnce = true;
       st.backoffMs = 5000;
       sendProfile();
       st.pingTimer = setInterval(() => {
@@ -691,12 +731,16 @@ export class DesktopOutboundTunnelClient {
 
   scheduleReconnect(peerId, st, sharedSecret) {
     if (this.stopped || st.reconnectTimer) return;
-    const wait = st.backoffMs;
+    const hasMultiple = Array.isArray(st.candidates) && st.candidates.length > 1;
+    const nextIdx = !st.openedOnce && hasMultiple
+      ? (st.candIndex + 1) % st.candidates.length
+      : st.candIndex;
+    const wait = !st.openedOnce && hasMultiple ? 1000 : st.backoffMs;
     st.backoffMs = Math.min(20000, Math.round(st.backoffMs * 1.5));
     st.reconnectTimer = setTimeout(() => {
       st.reconnectTimer = null;
       if (!this.stopped && this.connections.get(peerId) === st) {
-        this.connectToPeer(peerId, st.targetBase, sharedSecret);
+        this.connectToPeer(peerId, st.candidates, sharedSecret, nextIdx, st);
       }
     }, wait);
     if (typeof st.reconnectTimer.unref === 'function') st.reconnectTimer.unref();
