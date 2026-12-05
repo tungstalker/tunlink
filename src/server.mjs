@@ -182,7 +182,7 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.23';
+let APP_VERSION = '5.17.24';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
@@ -3021,6 +3021,45 @@ async function handleRequest(req, res) {
         'Cache-Control': 'no-cache, no-store, must-revalidate'
       });
       return res.end(html);
+    }
+
+    if (req.method === 'GET' && pathname === '/grant-control') {
+      if (!isLocalRequest(req)) {
+        return sendJson(res, 403, { error: 'Trang xem PIN & cấp quyền chỉ mở được trực tiếp trên localhost của máy đó.' });
+      }
+      const mode = String(url.searchParams.get('mode') || 'acl').trim();
+      const action = String(url.searchParams.get('action') || 'grant').trim();
+      const peerNodeId = String(url.searchParams.get('peerNodeId') || '').trim();
+      const peerNodeName = String(url.searchParams.get('peerNodeName') || peerNodeId || 'Máy chủ Hub').trim();
+      const expectedNodeId = String(url.searchParams.get('expectedNodeId') || '').trim();
+      const escHtml = (v) => String(v || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+      if (expectedNodeId && expectedNodeId !== config.nodeId) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache, no-store, must-revalidate' });
+        return res.end(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><title>Sai máy cục bộ • TunLink</title></head><body style="background:#0b0f19;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;"><div style="max-width:440px;padding:24px;border-radius:16px;background:#111827;border:1px solid #7f1d1d;text-align:center;"><h3 style="color:#f87171;margin:0 0 10px;">⚠️ Bạn đang ngồi trên ${escHtml(config.nodeName)}</h3><p style="margin:0 0 16px;color:#cbd5e1;font-size:14px;">Bạn không phải đang ngồi trên máy đích nên không thể xem PIN hoặc cấp quyền trực tiếp hộ máy khác.</p><button onclick="window.close()" style="padding:8px 18px;border-radius:8px;border:none;background:#334155;color:#fff;cursor:pointer;">Đóng</button></div></body></html>`);
+      }
+
+      if (mode === 'pin') {
+        const pinPayload = JSON.stringify({ pin: config.controlPin || config.pairPassword || '', nodeName: config.nodeName }).replace(/</g, '\\u003c');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache, no-store, must-revalidate' });
+        return res.end(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>PIN của ${escHtml(config.nodeName)} • TunLink</title></head><body style="background:#070b14;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;"><div style="width:92%;max-width:400px;padding:22px;border-radius:16px;background:#0f172a;border:1px solid rgba(56,189,248,0.35);text-align:center;"><h3 style="margin:0 0 8px;">🔐 Mã PIN của ${escHtml(config.nodeName)}</h3><p style="margin:0 0 14px;color:#94a3b8;font-size:13px;">Chỉ hiển thị trực tiếp trên chính máy ${escHtml(config.nodeName)}</p><div style="font-size:28px;font-weight:800;letter-spacing:3px;padding:12px;border-radius:10px;background:#020617;color:#38bdf8;margin-bottom:14px;" id="pinVal"></div><div style="display:flex;gap:8px;justify-content:center;"><button id="btnCopy" style="padding:9px 16px;border-radius:8px;border:none;background:#2563eb;color:#fff;font-weight:600;cursor:pointer;">📋 Copy PIN</button><button onclick="window.close()" style="padding:9px 16px;border-radius:8px;border:1px solid #334155;background:transparent;color:#cbd5e1;cursor:pointer;">Đóng</button></div><div id="msg" style="margin-top:10px;font-size:12px;color:#34d399;"></div></div><script>const D=${pinPayload};document.getElementById('pinVal').textContent=D.pin;document.getElementById('btnCopy').onclick=()=>{navigator.clipboard.writeText(D.pin);document.getElementById('msg').textContent='✅ Đã copy Mã PIN của '+D.nodeName+'!';};</script></body></html>`);
+      }
+
+      if (!peerNodeId || peerNodeId === config.nodeId || !config.trustedPeers?.[peerNodeId]) {
+        res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache, no-store, must-revalidate' });
+        return res.end(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><title>Lỗi • TunLink</title></head><body style="background:#070b14;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;"><div style="max-width:420px;padding:22px;border-radius:16px;background:#0f172a;border:1px solid #7f1d1d;text-align:center;"><h3 style="color:#f87171;margin:0 0 10px;">❌ Máy chưa liên kết với ${escHtml(config.nodeName)}</h3><button onclick="window.close()" style="padding:8px 18px;border-radius:8px;border:none;background:#334155;color:#fff;cursor:pointer;">Đóng</button></div></body></html>`);
+      }
+
+      const isRevoke = action === 'revoke';
+      const aclPayload = JSON.stringify({
+        endpoint: isRevoke ? '/api/control-acl/revoke' : '/api/control-acl/grant',
+        peerNodeId,
+        peerNodeName,
+        localNodeName: config.nodeName,
+        isRevoke
+      }).replace(/</g, '\\u003c');
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache, no-store, must-revalidate' });
+      return res.end(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Phân quyền • ${escHtml(config.nodeName)}</title></head><body style="background:#070b14;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;"><div style="width:92%;max-width:420px;padding:24px;border-radius:16px;background:#0f172a;border:1px solid rgba(52,211,153,0.35);text-align:center;"><h3 style="margin:0 0 10px;">${isRevoke ? '🔒 Thu hồi quyền' : '✅ Cấp quyền điều khiển'}</h3><p id="st" style="margin:0 0 16px;color:#cbd5e1;font-size:14px;">Đang xử lý trên ${escHtml(config.nodeName)}...</p><button onclick="window.close()" style="padding:8px 18px;border-radius:8px;border:1px solid #334155;background:transparent;color:#cbd5e1;cursor:pointer;">Đóng</button></div><script>const D=${aclPayload};(async()=>{const st=document.getElementById('st');try{const r=await fetch(D.endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nodeId:D.peerNodeId,nodeName:D.peerNodeName})});const j=await r.json().catch(()=>({}));if(!r.ok){st.style.color='#f87171';st.textContent='❌ '+(j.error||'Thao tác thất bại');return;}st.style.color='#34d399';st.textContent=D.isRevoke?'🔒 Đã thu hồi quyền của '+D.peerNodeName+' trên '+D.localNodeName+'!':'✅ Đã cấp quyền cho '+D.peerNodeName+' điều khiển '+D.localNodeName+'!';if(window.opener){window.opener.postMessage({type:'tunlink-acl-updated'},'*');}setTimeout(()=>window.close(),900);}catch(e){st.style.color='#f87171';st.textContent='❌ '+e.message;}})();</script></body></html>`);
     }
 
     if (req.method === 'POST' && pathname === '/api/swarm/local-join') {

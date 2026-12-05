@@ -112,6 +112,11 @@ function getFocusedSlotNode() {
   return meshData.nodes.find((n) => n.slot === activeSlotNum) || null;
 }
 
+function getSelfNodeName() {
+  const selfNode = (meshData?.nodes || []).find((n) => n.isSelf);
+  return selfNode?.nodeName || meshData?.self?.nodeName || 'Hub';
+}
+
 function isRemoteSlotFocused() {
   const focused = getFocusedSlotNode();
   return Boolean(focused && !focused.isSelf);
@@ -215,19 +220,17 @@ async function probeLocalTunLinkAgent(ports = [48788]) {
   const uniquePorts = Array.from(new Set((Array.isArray(ports) && ports.length ? ports : [48788]).map((p) => Number(p) || 48788)));
   const candidates = [];
   for (const p of uniquePorts) {
+    candidates.push(`http://127.0.0.1:${p}/api/health`);
     candidates.push(`http://localhost:${p}/api/health`);
   }
-  for (const p of uniquePorts) {
-    candidates.push(`http://127.0.0.1:${p}/api/health`);
-  }
 
-  for (const endpoint of candidates) {
+  const probeOne = async (endpoint) => {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 750);
+    const timer = setTimeout(() => ctrl.abort(), 2500);
     try {
       const res = await fetch(endpoint, { mode: 'cors', cache: 'no-store', signal: ctrl.signal });
       clearTimeout(timer);
-      if (!res.ok) continue;
+      if (!res.ok) throw new Error('not ok');
       const data = await res.json();
       if (data && data.app === 'TunLink' && data.nodeId) {
         let localPort = 48788;
@@ -238,11 +241,18 @@ async function probeLocalTunLinkAgent(ports = [48788]) {
           localPort
         };
       }
-    } catch {
+      throw new Error('invalid payload');
+    } catch (err) {
       clearTimeout(timer);
+      throw err;
     }
+  };
+
+  try {
+    return await Promise.any(candidates.map((ep) => probeOne(ep)));
+  } catch {
+    return null;
   }
-  return null;
 }
 
 let localBrowserAgent = null;
@@ -1125,7 +1135,7 @@ function renderAll() {
   wolRelay.innerHTML = onlinePeers
     .map(
       (n) =>
-        `<option value="${escapeHtml(n.nodeId)}">${n.isSelf ? `Gửi trực tiếp từ máy này (${escapeHtml(n.nodeName)})` : `Gửi qua máy trung gian: ${escapeHtml(n.nodeName)}${n.platform === 'android' ? ' 📱' : ''}`}</option>`
+        `<option value="${escapeHtml(n.nodeId)}">${n.isSelf ? `Gửi trực tiếp từ ${escapeHtml(n.nodeName)} (Hub)` : `Gửi qua máy trung gian: ${escapeHtml(n.nodeName)}${n.platform === 'android' ? ' 📱' : ''}`}</option>`
     )
     .join('');
   if (prevRelay && onlinePeers.some((n) => n.nodeId === prevRelay)) {
@@ -1149,7 +1159,7 @@ function renderAll() {
           return `
             <div class="file-item">
               <div>
-                <strong>${escapeHtml(n.nodeName)}${n.isSelf ? ' (Máy này)' : ''}</strong> ${statusBadge}
+                <strong>${escapeHtml(n.nodeName)}${n.isSelf ? ' (Hub)' : ''}</strong> ${statusBadge}
                 <div class="proj-path">${macBadge}</div>
               </div>
               <div class="btn-group">
@@ -1168,7 +1178,7 @@ function renderAll() {
   selNode.innerHTML = nodes
     .map(
       (n) =>
-        `<option value="${escapeHtml(n.nodeId)}" ${n.online ? '' : 'disabled'}>${escapeHtml(n.nodeName)}${n.isSelf ? ' (Máy này)' : ''}${n.online ? '' : ' [Offline]'}</option>`
+        `<option value="${escapeHtml(n.nodeId)}" ${n.online ? '' : 'disabled'}>${escapeHtml(n.nodeName)}${n.isSelf ? ' (Hub)' : ''}${n.online ? '' : ' [Offline]'}</option>`
     )
     .join('');
   if (prevNode && nodes.some((n) => n.nodeId === prevNode)) {
@@ -1184,7 +1194,7 @@ function renderAll() {
   fileNode.innerHTML = fileTargets
     .map(
       (n) =>
-        `<option value="${escapeHtml(n.nodeId)}" ${n.online ? '' : 'disabled'}>${escapeHtml(n.nodeName)}${n.isSelf ? ' (Máy này)' : ''}${n.online ? '' : ' [Offline]'}</option>`
+        `<option value="${escapeHtml(n.nodeId)}" ${n.online ? '' : 'disabled'}>${escapeHtml(n.nodeName)}${n.isSelf ? ' (Hub)' : ''}${n.online ? '' : ' [Offline]'}</option>`
     )
     .join('');
   if (prevFileNode && fileTargets.some((n) => n.nodeId === prevFileNode)) {
@@ -4463,8 +4473,16 @@ window.addEventListener('message', (ev) => {
       browserHeartbeatTimer = null;
       activeBrowserNodeId = '';
     }
-    showToast('🎉 Máy này đã gia nhập Swarm thành công!');
+    showToast('🎉 Máy đã gia nhập Swarm thành công!');
     detectLoginGateSwarmState(lastLoginSession);
+  }
+  if (ev.data?.type === 'tunlink-acl-updated') {
+    focusedSlotSettings = null;
+    lastControlAclFp = '';
+    lastHomeGridFp = '';
+    showToast('✅ Đã cập nhật quyền điều khiển thành công!');
+    fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
   }
 });
 
@@ -9960,10 +9978,27 @@ window.rotateHomeCardPin = async function (nodeId, nodeName = '') {
   }
 };
 
+window.openLocalPinPopup = function (expectedNodeId = '') {
+  const qs = new URLSearchParams({ mode: 'pin' });
+  if (expectedNodeId) qs.set('expectedNodeId', expectedNodeId);
+  const url = `http://127.0.0.1:48788/grant-control?${qs.toString()}`;
+  const pop = window.open(url, 'tunlinkLocalPin', 'width=440,height=320');
+  if (!pop) window.open(url, '_blank');
+};
+
 window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hubNodeName = '') {
   const info = getVerifiedOwnPinInfo(localNodeId);
   if (!info?.localBaseUrl) {
-    return showToast('🔒 Không kết nối được TunLink cục bộ trên máy này (http://localhost:48788).');
+    const qs = new URLSearchParams({
+      action: 'grant',
+      expectedNodeId: localNodeId || '',
+      peerNodeId: hubNodeId || '',
+      peerNodeName: hubNodeName || 'Hub'
+    });
+    const url = `http://127.0.0.1:48788/grant-control?${qs.toString()}`;
+    const pop = window.open(url, 'tunlinkGrantAcl', 'width=460,height=340');
+    if (!pop) window.open(url, '_blank');
+    return;
   }
   try {
     const res = await fetch(`${info.localBaseUrl}/api/control-acl/grant`, {
@@ -9974,7 +10009,7 @@ window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hub
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return showToast(`❌ ${data.error || 'Không cấp được quyền điều khiển.'}`);
-    showToast(`✅ Đã cấp quyền cho ${hubNodeName || hubNodeId} điều khiển máy này!`);
+    showToast(`✅ Đã cấp quyền cho ${hubNodeName || hubNodeId} điều khiển ${info.nodeName || 'máy'}!`);
     focusedSlotSettings = null;
     lastControlAclFp = '';
     lastHomeGridFp = '';
@@ -9988,7 +10023,16 @@ window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hub
 window.revokeHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hubNodeName = '') {
   const info = getVerifiedOwnPinInfo(localNodeId);
   if (!info?.localBaseUrl) {
-    return showToast('🔒 Không kết nối được TunLink cục bộ trên máy này (http://localhost:48788).');
+    const qs = new URLSearchParams({
+      action: 'revoke',
+      expectedNodeId: localNodeId || '',
+      peerNodeId: hubNodeId || '',
+      peerNodeName: hubNodeName || 'Hub'
+    });
+    const url = `http://127.0.0.1:48788/grant-control?${qs.toString()}`;
+    const pop = window.open(url, 'tunlinkGrantAcl', 'width=460,height=340');
+    if (!pop) window.open(url, '_blank');
+    return;
   }
   try {
     const res = await fetch(`${info.localBaseUrl}/api/control-acl/revoke`, {
@@ -9999,7 +10043,7 @@ window.revokeHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hu
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return showToast(`❌ ${data.error || 'Không thu hồi được quyền điều khiển.'}`);
-    showToast(`🔒 Đã thu hồi quyền của ${hubNodeName || hubNodeId} trên máy này.`);
+    showToast(`🔒 Đã thu hồi quyền của ${hubNodeName || hubNodeId} trên ${info.nodeName || 'máy'}.`);
     focusedSlotSettings = null;
     lastControlAclFp = '';
     lastHomeGridFp = '';
@@ -10059,6 +10103,7 @@ function renderHomeMachineTiles(nodes) {
       nodeId: n.nodeId,
       nodeName: n.nodeName || n.nodeId,
       defaultName: n.defaultName || '',
+      slot: n.slot || null,
       deviceType: n.deviceType || '',
       isSelf: Boolean(n.isSelf),
       online: Boolean(n.online),
@@ -10094,7 +10139,7 @@ function renderHomeMachineTiles(nodes) {
     };
   });
 
-  const fp = JSON.stringify({ activeSwarm: getActiveSwarmIdUi(), showAll: showAllSwarmNodes, swarmNames: getSwarmsList().map((s) => `${s.swarmId}:${s.name}`), normalized });
+  const fp = JSON.stringify({ activeSlotNum, activeSwarm: getActiveSwarmIdUi(), showAll: showAllSwarmNodes, swarmNames: getSwarmsList().map((s) => `${s.swarmId}:${s.name}`), normalized });
   if (fp === lastHomeGridFp) return;
   lastHomeGridFp = fp;
 
@@ -10136,26 +10181,29 @@ function renderHomeMachineTiles(nodes) {
     const diskUsedPct = m.primaryDisk ? m.primaryDisk.usedPercent : 0;
 
     const tags = [];
-    if (m.isSelf) tags.push('<span class="tag tag-blue">Máy này</span>');
-    else {
-      if (m.ownPin) tags.push('<span class="tag tag-blue">📍 Máy bạn đang ngồi</span>');
+    const isFocusedRemoteSlot = Boolean(!m.isSelf && activeSlotNum && m.slot === activeSlotNum);
+    if (m.isSelf) {
+      tags.push(`<span class="tag tag-blue">🏠 ${escapeHtml(m.nodeName)} (Hub)</span>`);
+    } else {
+      if (m.ownPin) tags.push(`<span class="tag tag-blue">📍 Đang ngồi trên ${escapeHtml(m.nodeName)}</span>`);
+      else if (isFocusedRemoteSlot) tags.push(`<span class="tag tag-blue">🎯 Cổng /${m.slot} (${escapeHtml(m.nodeName)})</span>`);
       if (m.online) {
         tags.push(m.routeType === 'lan' ? '<span class="tag">🏠 LAN</span>' : '<span class="tag">🌐 Internet</span>');
         tags.push(
           m.canControl
-            ? '<span class="tag tag-ok">🎮 Điều khiển được</span>'
+            ? `<span class="tag tag-ok">🎮 ${escapeHtml(getSelfNodeName())} ĐK được</span>`
             : '<span class="tag tag-lock">🔒 Cần Mã PIN</span>'
         );
         tags.push(
           m.allowsInboundControl
-            ? '<span class="tag tag-ok">🤝 Cho phép máy kia</span>'
-            : '<span class="tag">🛡️ Chưa cấp quyền máy kia</span>'
+            ? `<span class="tag tag-ok">🤝 Đã cấp quyền ĐK ${escapeHtml(getSelfNodeName())}</span>`
+            : `<span class="tag">🛡️ Chưa ĐK ${escapeHtml(getSelfNodeName())}</span>`
         );
       } else {
         tags.push(
           m.allowsInboundControl
-            ? '<span class="tag tag-ok">🤝 Cho phép máy kia</span>'
-            : '<span class="tag">🛡️ Chưa cấp quyền máy kia</span>'
+            ? `<span class="tag tag-ok">🤝 Đã cấp quyền ĐK ${escapeHtml(getSelfNodeName())}</span>`
+            : `<span class="tag">🛡️ Chưa ĐK ${escapeHtml(getSelfNodeName())}</span>`
         );
       }
     }
@@ -10183,13 +10231,14 @@ function renderHomeMachineTiles(nodes) {
 
     const safeNodeIdJs = escapeJsAttr(m.nodeId);
     const safeNodeNameJs = escapeJsAttr(m.nodeName);
-    const selfNameEsc = escapeHtml(meshData?.self?.nodeName || 'máy này');
+    const selfNodeName = getSelfNodeName();
+    const selfNameEsc = escapeHtml(selfNodeName);
     const peerNameEsc = escapeHtml(m.nodeName);
 
     const pinBarHtml = m.ownPin
       ? `<div class="hmc-pin-bar" onclick="event.stopPropagation()">
           <div class="hmc-pin-left">
-            <span>🔐 PIN máy này:</span>
+            <span>🔐 PIN ${peerNameEsc}:</span>
             <code class="hmc-pin-code">${m.pinRevealed ? escapeHtml(m.ownPin) : '•••-•••'}</code>
           </div>
           <div class="hmc-pin-actions">
@@ -10198,7 +10247,17 @@ function renderHomeMachineTiles(nodes) {
             <button type="button" class="btn btn-ghost btn-xs" onclick="rotateHomeCardPin('${safeNodeIdJs}', '${safeNodeNameJs}')">🔄</button>
           </div>
         </div>`
-      : '';
+      : (isFocusedRemoteSlot
+        ? `<div class="hmc-pin-bar" onclick="event.stopPropagation()">
+            <div class="hmc-pin-left">
+              <span>🔐 PIN ${peerNameEsc}:</span>
+              <code class="hmc-pin-code">•••-•••</code>
+            </div>
+            <div class="hmc-pin-actions">
+              <button type="button" class="btn btn-secondary btn-xs" onclick="openLocalPinPopup('${safeNodeIdJs}')">👁️ Xem PIN ${peerNameEsc}</button>
+            </div>
+          </div>`
+        : '');
 
     let aclBarHtml = '';
     if (m.isSelf) {
@@ -10226,11 +10285,11 @@ function renderHomeMachineTiles(nodes) {
       }
     } else if (m.deviceType !== 'browser') {
       const safeSelfIdJs = escapeJsAttr(meshData?.selfNodeId || '');
-      const safeSelfNameJs = escapeJsAttr(meshData?.self?.nodeName || 'máy chủ');
-      const isPhysicalPeerHere = Boolean(m.ownPin);
+      const safeSelfNameJs = escapeJsAttr(selfNodeName);
+      const isPhysicalOrFocusedHere = Boolean(m.ownPin || isFocusedRemoteSlot);
       const outboundHtml = !m.online
         ? `<div class="hmc-acl-row"><span class="hmc-acl-label">${selfNameEsc} → ${peerNameEsc}: <strong>⚫ Offline</strong></span></div>`
-        : isPhysicalPeerHere
+        : isPhysicalOrFocusedHere
         ? (m.canControl
           ? `<div class="hmc-acl-row">
               <span class="hmc-acl-label">🎮 <strong>${selfNameEsc}</strong> được ĐK ${peerNameEsc}</span>
@@ -10238,7 +10297,10 @@ function renderHomeMachineTiles(nodes) {
             </div>`
           : `<div class="hmc-acl-row">
               <span class="hmc-acl-label">🛡️ <strong>${selfNameEsc}</strong> chưa ĐK ${peerNameEsc}</span>
-              <button type="button" class="btn btn-accent btn-xs" onclick="grantHubControlOnLocalAgent('${safeNodeIdJs}', '${safeSelfIdJs}', '${safeSelfNameJs}')">✅ Cấp quyền cho ${selfNameEsc}</button>
+              <div class="btn-group">
+                <button type="button" class="btn btn-accent btn-xs" onclick="grantHubControlOnLocalAgent('${safeNodeIdJs}', '${safeSelfIdJs}', '${safeSelfNameJs}')">✅ Cấp quyền cho ${selfNameEsc}</button>
+                ${!m.ownPin ? `<button type="button" class="btn btn-ghost btn-xs" onclick="unlockRemoteControlWithPin('${safeNodeIdJs}', '${safeNodeNameJs}')">🔑 PIN</button>` : ''}
+              </div>
             </div>`)
         : m.canControl
         ? `<div class="hmc-acl-row">
@@ -10530,13 +10592,17 @@ function updateHomeDetailHeader(nodeId) {
     nodeId: meshData?.selfNodeId || '',
     nodeName: 'Máy này'
   };
-  const selfNameEsc = escapeHtml(selfNode.nodeName || 'Máy này');
+  const selfNameEsc = escapeHtml(selfNode.nodeName || getSelfNodeName());
   const verifiedPin = getVerifiedOwnPinInfo(node.nodeId);
   const pinCode = verifiedPin?.pin || '';
   const pinSafe = escapeHtml(pinCode).replace(/'/g, "\\'");
+  const targetEsc = escapeHtml(node.nodeName || node.nodeId);
+  const isFocusedPeerSlot = Boolean(!node.isSelf && activeSlotNum && node.slot === activeSlotNum);
   const ownPinBadgeHtml = pinCode
-    ? `<div class="btn-group"><span class="pill pill-blue">🔑 Mã PIN máy này: <code>${escapeHtml(pinCode)}</code></span><button type="button" class="btn btn-ghost btn-xs" onclick="copyText('${pinSafe}', '📋 Đã copy Mã PIN của máy này!')">📋 Copy PIN</button></div>`
-    : '';
+    ? `<div class="btn-group"><span class="pill pill-blue">🔑 Mã PIN ${targetEsc}: <code>${escapeHtml(pinCode)}</code></span><button type="button" class="btn btn-ghost btn-xs" onclick="copyText('${pinSafe}', '📋 Đã copy Mã PIN của ${escapeJsAttr(node.nodeName)}!')">📋 Copy PIN</button></div>`
+    : (isFocusedPeerSlot
+      ? `<div class="btn-group"><button type="button" class="btn btn-secondary btn-xs" onclick="openLocalPinPopup('${escapeJsAttr(node.nodeId)}')">👁️ Xem PIN ${targetEsc}</button></div>`
+      : '');
 
   if (!node.isSelf) {
     const peerNameEsc = escapeHtml(node.nodeName || node.nodeId);
@@ -10561,13 +10627,13 @@ function updateHomeDetailHeader(nodeId) {
             <span class="acl-rel-state">🛡️ <strong>${peerNameEsc}</strong> chưa có quyền điều khiển <strong>${selfNameEsc}</strong> (chỉ AI / Inbox)</span>
           </div>
           <div class="acl-rel-actions">
-            <button type="button" class="btn btn-accent btn-xs" onclick="grantInboundControlQuick('${safeId}', '${safeName}')">${isPhysicallyOnHostNode(meshData?.selfNodeId) ? '✅ Cấp quyền (không cần PIN)' : `🔑 Nhập PIN ${selfNameEsc} để cấp quyền`}</button>
+            <button type="button" class="btn btn-accent btn-xs" onclick="grantInboundControlQuick('${safeId}', '${safeName}')">${isPhysicallyOnHostNode(meshData?.selfNodeId) ? `✅ Cấp quyền cho ${peerNameEsc}` : `🔑 Nhập PIN ${selfNameEsc} để cấp quyền`}</button>
           </div>
         </div>`;
 
     const safeSelfIdAttr = escapeJsAttr(selfNode.nodeId || '');
-    const safeSelfNameAttr = escapeJsAttr(selfNode.nodeName || 'Máy này');
-    const isPhysicalPeerSelf = Boolean(verifiedPin?.localBaseUrl);
+    const safeSelfNameAttr = escapeJsAttr(selfNode.nodeName || getSelfNodeName());
+    const isPhysicalPeerSelf = Boolean(verifiedPin?.localBaseUrl || isFocusedPeerSlot);
     const outboundRow = !node.online
       ? `<div class="acl-rel-row is-offline">
           <div class="acl-rel-info">
