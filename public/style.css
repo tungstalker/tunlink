@@ -4448,3 +4448,63 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   flex-wrap: wrap;
   margin-bottom: 3px;
 }
+
+/* Homepage Machine Card Inline PIN & 2-Way Control ACL Bars */
+.hmc-pin-bar,
+.hmc-acl-bar {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: default;
+}
+.hmc-pin-bar {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-color: rgba(59, 130, 246, 0.35);
+}
+.hmc-pin-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+}
+.hmc-pin-code {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--panel);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  font-size: 0.84rem;
+}
+.hmc-pin-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.hmc-acl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.76rem;
+}
+.hmc-acl-label {
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.hmc-acl-label strong {
+  color: var(--text);
+}

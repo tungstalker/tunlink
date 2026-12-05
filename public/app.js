@@ -311,6 +311,10 @@ async function refreshLocalBrowserIdentityAndPin(force = false) {
       }
       renderPairPasswordDisplay();
       updateRemoteJoinSwarmBanner();
+      if (meshData?.nodes) {
+        lastHomeGridFp = '';
+        renderHomeMachineTiles(meshData.nodes);
+      }
       if (typeof activeHomeDetailNodeId === 'string' && activeHomeDetailNodeId) {
         updateHomeDetailHeader(activeHomeDetailNodeId);
       }
@@ -9909,6 +9913,52 @@ function schedulePeerTelemetryFallback(node) {
     });
 }
 
+const revealedHomeCardPins = new Set();
+
+window.toggleHomeCardPin = function (nodeId) {
+  const id = String(nodeId || '').trim();
+  if (!id) return;
+  if (revealedHomeCardPins.has(id)) revealedHomeCardPins.delete(id);
+  else revealedHomeCardPins.add(id);
+  lastHomeGridFp = '';
+  if (meshData?.nodes) renderHomeMachineTiles(meshData.nodes);
+};
+
+window.copyHomeCardPin = function (nodeId) {
+  const pin = getVerifiedOwnPinInfo(nodeId)?.pin || '';
+  if (!pin) return showToast('🔒 Chỉ copy được Mã PIN khi đang ngồi trực tiếp trên máy này.');
+  navigator.clipboard.writeText(pin);
+  showToast('📋 Đã copy Mã PIN máy này!');
+};
+
+window.rotateHomeCardPin = async function (nodeId, nodeName = '') {
+  const info = getVerifiedOwnPinInfo(nodeId);
+  if (!info) return showToast('🔒 Chỉ đổi được Mã PIN khi đang ngồi trực tiếp trên máy này.');
+  const raw = prompt(
+    `Đổi Mã PIN cho "${nodeName || nodeId}"?\n• Nhập 4-12 chữ số để đặt PIN riêng\n• Hoặc để trống rồi bấm OK để tạo ngẫu nhiên 6 số:`,
+    ''
+  );
+  if (raw === null) return;
+  const endpoint = info.localBaseUrl ? `${info.localBaseUrl}/api/control-acl/pin` : '/api/control-acl/pin';
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      mode: info.localBaseUrl ? 'cors' : 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customPin: raw.trim() })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không đổi được Mã PIN.'}`);
+    revealedHomeCardPins.add(String(nodeId || '').trim());
+    await refreshLocalBrowserIdentityAndPin(true);
+    lastHomeGridFp = '';
+    fetchMesh();
+    showToast(`🔄 Đã cập nhật Mã PIN mới: ${data.pin || ''}`);
+  } catch (err) {
+    showToast(`❌ Lỗi đổi PIN: ${err.message}`);
+  }
+};
+
 function renderHomeMachineTiles(nodes) {
   const grid = document.getElementById('home-machines-grid');
   const summaryEl = document.getElementById('home-machines-summary');
@@ -9951,15 +10001,22 @@ function renderHomeMachineTiles(nodes) {
     const uptimeSec = t?.uptimeSec ?? n.uptimeSec ?? 0;
     const battery = t?.battery || n.battery || null;
 
+    const ownPinInfo = getVerifiedOwnPinInfo(n.nodeId);
+    const ownPin = ownPinInfo?.pin || '';
+
     return {
       nodeId: n.nodeId,
       nodeName: n.nodeName || n.nodeId,
       defaultName: n.defaultName || '',
+      deviceType: n.deviceType || '',
       isSelf: Boolean(n.isSelf),
       online: Boolean(n.online),
       busy: Boolean(n.busy),
       canControl: n.isSelf ? true : (n.canControl !== false),
       allowsInboundControl: n.isSelf ? true : Boolean(n.allowsInboundControl),
+      canGrantSelfWithoutPin: isPhysicallyOnHostNode(meshData?.selfNodeId),
+      ownPin,
+      pinRevealed: Boolean(ownPin && revealedHomeCardPins.has(n.nodeId)),
       swarmIds: Array.isArray(n.swarmIds) ? n.swarmIds : [],
       inActiveSwarm: n.isSelf ? true : (n.inActiveSwarm !== false),
       platform: n.platform || '',
@@ -10070,6 +10127,53 @@ function renderHomeMachineTiles(nodes) {
       tags.push(tileSwarmBadges);
     }
 
+    const safeNodeIdJs = escapeJsAttr(m.nodeId);
+    const safeNodeNameJs = escapeJsAttr(m.nodeName);
+    const selfNameEsc = escapeHtml(meshData?.self?.nodeName || 'máy này');
+    const peerNameEsc = escapeHtml(m.nodeName);
+
+    const pinBarHtml = m.ownPin
+      ? `<div class="hmc-pin-bar" onclick="event.stopPropagation()">
+          <div class="hmc-pin-left">
+            <span>🔐 PIN máy này:</span>
+            <code class="hmc-pin-code">${m.pinRevealed ? escapeHtml(m.ownPin) : '•••-•••'}</code>
+          </div>
+          <div class="hmc-pin-actions">
+            <button type="button" class="btn btn-ghost btn-xs" onclick="toggleHomeCardPin('${safeNodeIdJs}')">${m.pinRevealed ? '🙈 Ẩn' : '👁️ Hiện'}</button>
+            <button type="button" class="btn btn-secondary btn-xs" onclick="copyHomeCardPin('${safeNodeIdJs}')">📋</button>
+            <button type="button" class="btn btn-ghost btn-xs" onclick="rotateHomeCardPin('${safeNodeIdJs}', '${safeNodeNameJs}')">🔄</button>
+          </div>
+        </div>`
+      : '';
+
+    let aclBarHtml = '';
+    if (!m.isSelf && m.deviceType !== 'browser') {
+      const outboundHtml = !m.online
+        ? `<div class="hmc-acl-row"><span class="hmc-acl-label">${selfNameEsc} → ${peerNameEsc}: <strong>⚫ Offline</strong></span></div>`
+        : m.canControl
+        ? `<div class="hmc-acl-row">
+            <span class="hmc-acl-label">🎮 <strong>${selfNameEsc}</strong> đang ĐK ${peerNameEsc}</span>
+            <button type="button" class="btn btn-ghost btn-xs" onclick="relinquishOutboundControl('${safeNodeIdJs}', '${safeNodeNameJs}')">🔒 Bỏ quyền</button>
+          </div>`
+        : `<div class="hmc-acl-row">
+            <span class="hmc-acl-label">🔒 Chưa mở ĐK ${peerNameEsc}</span>
+            <button type="button" class="btn btn-primary btn-xs" onclick="unlockRemoteControlWithPin('${safeNodeIdJs}', '${safeNodeNameJs}')">🔑 Nhập PIN ĐK</button>
+          </div>`;
+
+      const inboundBtnLabel = m.canGrantSelfWithoutPin ? '✅ Cấp quyền ĐK' : `🔑 PIN ${selfNameEsc}`;
+      const inboundHtml = m.allowsInboundControl
+        ? `<div class="hmc-acl-row">
+            <span class="hmc-acl-label">🤝 <strong>${peerNameEsc}</strong> được ĐK ${selfNameEsc}</span>
+            <button type="button" class="btn btn-warn-xs btn-xs" onclick="revokeInboundControlQuick('${safeNodeIdJs}', '${safeNodeNameJs}')">🔒 Thu hồi</button>
+          </div>`
+        : `<div class="hmc-acl-row">
+            <span class="hmc-acl-label">🛡️ ${peerNameEsc} chưa ĐK ${selfNameEsc}</span>
+            <button type="button" class="btn btn-accent btn-xs" onclick="grantInboundControlQuick('${safeNodeIdJs}', '${safeNodeNameJs}')">${inboundBtnLabel}</button>
+          </div>`;
+
+      aclBarHtml = `<div class="hmc-acl-bar" onclick="event.stopPropagation()">${outboundHtml}${inboundHtml}</div>`;
+    }
+
     const cardCls = ['home-machine-card', !m.online ? 'is-offline' : '', m.busy ? 'is-busy' : '', isOtherSwarmTile ? 'is-other-swarm' : ''].filter(Boolean).join(' ');
     return `
       <div class="${cardCls}" data-home-node-id="${escapeHtml(m.nodeId)}" role="button" tabindex="0" title="Bấm để Điều khiển & Remote ${escapeHtml(m.nodeName)}">
@@ -10118,6 +10222,9 @@ function renderHomeMachineTiles(nodes) {
             <div class="hmc-bar"><div class="hmc-bar-fill ${homeBarClass(diskUsedPct)}" style="width:${m.primaryDisk ? diskUsedPct : 0}%"></div></div>
           </div>
         </div>
+
+        ${pinBarHtml}
+        ${aclBarHtml}
 
         <div class="hmc-foot">
           <div class="hmc-tags">${tags.join('')}</div>
@@ -10495,12 +10602,14 @@ window.closeHomeMachineControl = function () {
 };
 
 document.getElementById('home-machines-grid')?.addEventListener('click', (e) => {
+  if (e.target.closest('button, a, input, .hmc-pin-bar, .hmc-acl-bar')) return;
   const card = e.target.closest('.home-machine-card[data-home-node-id]');
   if (!card) return;
   const nodeId = card.dataset.homeNodeId;
   if (nodeId) window.openHomeMachineControl(nodeId);
 });
 document.getElementById('home-machines-grid')?.addEventListener('keydown', (e) => {
+  if (e.target.closest('button, a, input, .hmc-pin-bar, .hmc-acl-bar')) return;
   if (e.key !== 'Enter' && e.key !== ' ') return;
   const card = e.target.closest('.home-machine-card[data-home-node-id]');
   if (!card) return;

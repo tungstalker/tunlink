@@ -37,25 +37,57 @@ async function measureCpuPercent() {
 }
 
 async function getGpuTelemetry() {
-  try {
-    const { stdout } = await execFileAsync(
-      'nvidia-smi',
-      ['--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total', '--format=csv,noheader,nounits'],
-      { timeout: 2500, windowsHide: true }
-    );
-    const line = stdout.trim().split(/\r?\n/)[0];
-    if (!line) return null;
-    const [name, util, temp, usedMb, totalMb] = line.split(',').map((s) => s.trim());
-    return {
-      name,
-      utilPercent: Number(util) || 0,
-      tempC: Number(temp) || 0,
-      vramUsedGb: Math.round(((Number(usedMb) || 0) / 1024) * 10) / 10,
-      vramTotalGb: Math.round(((Number(totalMb) || 0) / 1024) * 10) / 10
-    };
-  } catch {
-    return null;
+  const smiBins = process.platform === 'win32'
+    ? ['nvidia-smi']
+    : ['nvidia-smi', '/usr/bin/nvidia-smi', '/usr/local/bin/nvidia-smi', '/opt/nvidia/bin/nvidia-smi'];
+
+  for (const bin of smiBins) {
+    try {
+      const { stdout } = await execFileAsync(
+        bin,
+        ['--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total', '--format=csv,noheader,nounits'],
+        { timeout: 2500, windowsHide: true }
+      );
+      const line = stdout.trim().split(/\r?\n/)[0];
+      if (!line) continue;
+      const [name, util, temp, usedMb, totalMb] = line.split(',').map((s) => s.trim());
+      return {
+        name,
+        utilPercent: Number(util) || 0,
+        tempC: Number(temp) || 0,
+        vramUsedGb: Math.round(((Number(usedMb) || 0) / 1024) * 10) / 10,
+        vramTotalGb: Math.round(((Number(totalMb) || 0) / 1024) * 10) / 10
+      };
+    } catch {}
   }
+
+  if (process.platform === 'linux' && fs.existsSync('/sys/class/drm')) {
+    try {
+      for (const entry of fs.readdirSync('/sys/class/drm')) {
+        if (!/^card\d+$/.test(entry)) continue;
+        const dev = `/sys/class/drm/${entry}/device`;
+        const totalPath = `${dev}/mem_info_vram_total`;
+        if (!fs.existsSync(totalPath)) continue;
+        const totalBytes = Number(fs.readFileSync(totalPath, 'utf8').trim()) || 0;
+        if (totalBytes <= 0) continue;
+        const usedBytes = fs.existsSync(`${dev}/mem_info_vram_used`)
+          ? Number(fs.readFileSync(`${dev}/mem_info_vram_used`, 'utf8').trim()) || 0
+          : 0;
+        const busyPct = fs.existsSync(`${dev}/gpu_busy_percent`)
+          ? Number(fs.readFileSync(`${dev}/gpu_busy_percent`, 'utf8').trim()) || 0
+          : 0;
+        return {
+          name: '',
+          utilPercent: busyPct,
+          tempC: null,
+          vramUsedGb: Math.round((usedBytes / (1024 ** 3)) * 10) / 10,
+          vramTotalGb: Math.round((totalBytes / (1024 ** 3)) * 10) / 10
+        };
+      }
+    } catch {}
+  }
+
+  return null;
 }
 
 async function getBatteryInfo() {
