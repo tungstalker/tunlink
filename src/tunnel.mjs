@@ -109,7 +109,9 @@ export class TunnelManager {
     this.status = 'starting';
     this.lastError = null;
 
-    const child = spawn(bin, ['tunnel', '--no-autoupdate', '--protocol', 'http2', 'run', '--token', token.trim()], {
+    const cfg = this.getConfig();
+    const localTarget = `http://127.0.0.1:${cfg.httpPort || 48788}`;
+    const child = spawn(bin, ['tunnel', '--no-autoupdate', '--protocol', 'http2', 'run', '--token', token.trim(), '--url', localTarget], {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
     });
