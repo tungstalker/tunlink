@@ -5,9 +5,9 @@
     loading: false,
     cluster: null,
     scopeFilter: 'all', // all | swarm | machine
-    formScope: 'machine', // machine | swarm
+    formScope: 'swarm', // machine | swarm
     selectedMachineId: '',
-    activeReveal: null, // { secret, key, snippets, activeTab: 'hermesYaml' }
+    activeReveal: null, // { secret, key, snippets, activeTab: 'nodAi' }
     loadedOnce: false
   };
 
@@ -71,12 +71,13 @@
     const swarmCard = `
       <div class="extapi-endpoint-card is-swarm">
         <div class="extapi-ep-top">
-          <span class="extapi-ep-title">🐝 Toàn Swarm Gateway (Auto-Route &amp; Hermes)</span>
+          <span class="extapi-ep-title">🐝 Toàn Swarm Gateway (NOD AI / Multi-Machine / Hermes)</span>
           <span class="pill pill-ok">${machines.filter((m) => m.online).length}/${machines.length} máy online</span>
         </div>
         <div class="extapi-url-row">
           <code class="extapi-url-code" title="${esc(eps.swarmV1Url || '')}">${esc(eps.swarmV1Url || '')}</code>
           <button type="button" class="btn btn-xs btn-secondary" data-extapi-copy="${esc(eps.swarmV1Url || '')}" data-extapi-copy-label="Swarm Base URL">📋</button>
+          <button type="button" class="btn btn-xs btn-primary" id="btn-extapi-quick-nodai">⚡ Tạo nhanh Key NOD AI</button>
           <button type="button" class="btn btn-xs btn-accent" data-extapi-preset-scope="swarm">🔑 Tạo Key Swarm</button>
         </div>
         <div class="extapi-ep-meta">
@@ -116,8 +117,9 @@
     const rev = state.activeReveal;
     if (!rev) return '';
     const snips = rev.snippets || {};
-    const tab = rev.activeTab || 'hermesYaml';
+    const tab = rev.activeTab || (snips.nodAi ? 'nodAi' : 'hermesYaml');
     const tabLabels = [
+      ['nodAi', '🚀 NOD AI (Đa máy)'],
       ['hermesYaml', '🐢 Hermes Agent (config.yaml)'],
       ['curl', '⚡ cURL'],
       ['python', '🐍 Python OpenAI SDK'],
@@ -172,7 +174,7 @@
         <div class="form-row">
           <label>
             <span>Tên gợi nhớ (App / Agent / Đối tác)</span>
-            <input id="extapi-f-name" type="text" placeholder="${isSwarm ? 'VD: Hermes Agent Toàn Swarm' : 'VD: Hermes trên PC GPU / Cursor'}" required />
+            <input id="extapi-f-name" type="text" placeholder="${isSwarm ? 'VD: NOD AI Swarm / Hermes Toàn Swarm' : 'VD: Hermes trên PC GPU / Cursor'}" required />
           </label>
           ${!isSwarm ? `
             <label>
@@ -269,6 +271,7 @@
                 <div class="extapi-key-top">
                   <strong>${isSwarm ? '🐝' : '🖥️'} ${esc(k.name)}</strong>
                   <span class="pill ${isSwarm ? 'pill-ok' : 'pill-blue'}">${isSwarm ? 'Toàn Swarm' : `Máy: ${esc(k.targetNodeName || k.ownerNodeName)}`}</span>
+                  ${k.syncedNodesCount > 1 ? `<span class="pill pill-blue" title="Key đã đồng bộ hash SHA-256 trên ${k.syncedNodesCount} máy">🔄 Đồng bộ ${k.syncedNodesCount} máy</span>` : ''}
                   <span class="pill ${k.enabled === false ? 'pill-off' : 'pill-idle'}">${k.enabled === false ? '⏸ Đang khóa' : '🟢 Hoạt động'}</span>
                   ${k.hostedOn === 'hub-proxy' ? '<span class="pill pill-busy" title="Key được quản lý qua Hub Proxy">Hub Proxy</span>' : ''}
                   <code>${esc(k.keyPrefix)}</code>
@@ -393,6 +396,41 @@
         return;
       }
 
+      if (e.target.closest('#btn-extapi-quick-nodai')) {
+        const quickBtn = e.target.closest('#btn-extapi-quick-nodai');
+        if (quickBtn) quickBtn.disabled = true;
+        try {
+          const out = await apiJson('/api/ext-api/keys', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              scopeType: 'swarm',
+              name: 'NOD AI Swarm',
+              rpmLimit: 120,
+              dailyReqLimit: 0,
+              allowLocalAi: true,
+              allowApiPool: true,
+              allowCliPool: false,
+              allowSwarmOrchestrate: true
+            })
+          });
+          state.activeReveal = {
+            key: out.key,
+            secret: out.secret,
+            snippets: out.snippets,
+            activeTab: 'nodAi'
+          };
+          await loadCluster();
+          document.getElementById('extapi-reveal-box')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          toast(`✅ Đã tạo Swarm API Key cho NOD AI${out.syncedPeersCount ? ` (đã đồng bộ ${out.syncedPeersCount} máy)` : ''}!`);
+        } catch (err) {
+          toast(`❌ ${err.message}`);
+        } finally {
+          if (quickBtn) quickBtn.disabled = false;
+        }
+        return;
+      }
+
       const presetScope = e.target.closest('[data-extapi-preset-scope]');
       if (presetScope) {
         state.formScope = presetScope.getAttribute('data-extapi-preset-scope') === 'swarm' ? 'swarm' : 'machine';
@@ -455,7 +493,7 @@
           key: k,
           secret: '',
           snippets: res.snippets,
-          activeTab: 'hermesYaml'
+          activeTab: k.scopeType === 'swarm' ? 'nodAi' : 'hermesYaml'
         };
         render();
         document.getElementById('extapi-reveal-box')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -511,7 +549,7 @@
           key: out.key,
           secret: out.secret,
           snippets: out.snippets,
-          activeTab: 'hermesYaml'
+          activeTab: out.key?.scopeType === 'swarm' ? 'nodAi' : 'hermesYaml'
         };
         await loadCluster();
         toast('🔄 Đã cấp khóa mới thành công!');
@@ -562,10 +600,10 @@
           key: out.key,
           secret: out.secret,
           snippets: out.snippets,
-          activeTab: 'hermesYaml'
+          activeTab: out.key?.scopeType === 'swarm' ? 'nodAi' : 'hermesYaml'
         };
         await loadCluster();
-        toast('✅ Đã tạo API Key mới! Hãy copy key và cấu hình ở bên trên.');
+        toast(`✅ Đã tạo API Key mới${out.syncedPeersCount ? ` (đã đồng bộ ${out.syncedPeersCount} máy Swarm)` : ''}! Hãy copy key và cấu hình ở bên trên.`);
       } catch (err) {
         toast(`❌ ${err.message}`);
       } finally {

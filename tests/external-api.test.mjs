@@ -99,6 +99,9 @@ test('buildIntegrationSnippets generates valid Hermes Agent config.yaml and SDK 
     scopeType: 'machine',
     nodeName: 'Ubuntu-GPU'
   });
+  assert.ok(snips.nodAi.includes('Base URL'));
+  assert.ok(snips.nodAi.includes('API Key'));
+  assert.ok(snips.nodAi.includes('https://hub.example.com/2/v1'));
   assert.ok(snips.hermesYaml.includes('provider: custom'));
   assert.ok(snips.hermesYaml.includes('default: qwen2.5:14b'));
   assert.ok(snips.hermesYaml.includes('base_url: https://hub.example.com/2/v1'));
@@ -310,4 +313,179 @@ test('Live HTTP OpenAI-compatible Gateway: /v1/models, /v1/chat/completions (too
   assert.equal(stJson.scopeType, 'swarm');
   assert.ok(stJson.quota.todayRequests >= 1);
   assert.equal(JSON.stringify(stJson).includes(swarmSecret), false);
+});
+
+test('Multi-machine Swarm load balancing & automatic failover across nodes', async (t) => {
+  const dir = makeTmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // Node 1 fails with HTTP 503 when failNode1 is true; Node 2 succeeds
+  let failNode1 = false;
+  const mockSelfOllama = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    if (failNode1) {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: { message: 'Overloaded GPU 1' } }));
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      id: 'chatcmpl-n1',
+      object: 'chat.completion',
+      model: 'qwen4:35b-a3b',
+      choices: [{ index: 0, message: { role: 'assistant', content: 'From Node 1' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 }
+    }));
+  });
+
+  const mockPeer2 = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      id: 'chatcmpl-n2',
+      object: 'chat.completion',
+      model: 'qwen2.5:14b',
+      choices: [{ index: 0, message: { role: 'assistant', content: 'From Node 2' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 }
+    }));
+  });
+
+  await new Promise((r) => mockSelfOllama.listen(0, '127.0.0.1', r));
+  await new Promise((r) => mockPeer2.listen(0, '127.0.0.1', r));
+  t.after(() => {
+    mockSelfOllama.close();
+    mockPeer2.close();
+  });
+
+  const n1Port = mockSelfOllama.address().port;
+  const n2Port = mockPeer2.address().port;
+  const cfg = {
+    nodeId: 'node-1',
+    nodeName: 'PC-GPU',
+    ollamaUrl: `http://127.0.0.1:${n1Port}`,
+    activeSwarmId: 'sw-1',
+    trustedPeers: { 'node-2': { nodeId: 'node-2', nodeName: 'Ubuntu-Box', swarmIds: ['sw-1'] } },
+    swarms: { 'sw-1': { swarmId: 'sw-1', hubNodeId: 'node-1', role: 'owner' } }
+  };
+  const linkedNodes = [
+    {
+      nodeId: 'node-1',
+      nodeName: 'PC-GPU',
+      isSelf: true,
+      online: true,
+      aiScore: 100,
+      gpu: { name: 'RTX 3080', vramGb: 12 },
+      ollama: { available: true, models: [{ name: 'qwen4:35b-a3b' }] }
+    },
+    {
+      nodeId: 'node-2',
+      nodeName: 'Ubuntu-Box',
+      isSelf: false,
+      online: true,
+      aiScore: 60,
+      gpu: { name: 'CPU/GPU', vramGb: 8 },
+      ollama: { available: true, models: [{ name: 'qwen2.5:14b' }] }
+    }
+  ];
+  const nodeToSlot = { 'node-1': 1, 'node-2': 2 };
+
+  const mgr = new ExternalApiManager({ dataDir: dir, getConfig: () => cfg });
+  const { key, secret } = mgr.createKey({ name: 'NOD AI Swarm', scopeType: 'swarm', allowLocalAi: true });
+
+  // 1. Concurrent load balancing: normally picks node-1 (higher VRAM/score), but when node-1 has 1 in-flight, picks node-2
+  const idleFirst = mgr.resolveLocalModelTarget({ key, requestedModel: 'swarm/auto', config: cfg, linkedNodes, nodeToSlot });
+  assert.equal(idleFirst.node.nodeId, 'node-1');
+
+  mgr.trackNodeInFlight('node-1', 1);
+  const busySpillover = mgr.resolveLocalModelTarget({ key, requestedModel: 'swarm/auto', config: cfg, linkedNodes, nodeToSlot });
+  assert.equal(busySpillover.node.nodeId, 'node-2');
+  mgr.trackNodeInFlight('node-1', -1);
+  assert.equal(mgr.getInFlightCount('node-1'), 0);
+
+  // 2. Automatic failover: node-1 returns 503 -> transparently fails over to node-2
+  const gwServer = http.createServer(async (req, res) => {
+    const auth = mgr.authenticateRequest(req, '127.0.0.1');
+    if (!auth.ok) {
+      res.writeHead(auth.status, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: { message: auth.error } }));
+    }
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return mgr.handleChatCompletions({
+      key: auth.key,
+      body,
+      req,
+      res,
+      clientIp: '127.0.0.1',
+      deps: {
+        config: cfg,
+        linkedNodes,
+        nodeToSlot,
+        modelLab: null,
+        matrix: null,
+        aiPool: null,
+        swarm: null,
+        findLinkedTarget: (nodeId) => ({
+          isSelf: false,
+          node: linkedNodes.find((n) => n.nodeId === nodeId),
+          peer: {},
+          baseUrl: `http://127.0.0.1:${n2Port}`
+        }),
+        peerAuthHeaders: () => ({})
+      }
+    });
+  });
+
+  await new Promise((r) => gwServer.listen(0, '127.0.0.1', r));
+  t.after(() => gwServer.close());
+  const gwBase = `http://127.0.0.1:${gwServer.address().port}`;
+
+  failNode1 = true;
+  const failoverRes = await fetch(`${gwBase}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'swarm/auto', messages: [{ role: 'user', content: 'Hi failover' }] })
+  });
+  assert.equal(failoverRes.status, 200);
+  assert.equal(failoverRes.headers.get('x-tunlink-served-by'), 'Ubuntu-Box');
+  const failoverJson = await failoverRes.json();
+  assert.equal(failoverJson.choices[0].message.content, 'From Node 2');
+});
+
+test('Swarm key hash-only sync across nodes (exportKeyRecordForSync / upsertSyncedKey / deleteSyncedKey)', () => {
+  const dirA = makeTmpDir();
+  const dirB = makeTmpDir();
+  try {
+    const cfgA = { nodeId: 'node-a', nodeName: 'Node-A', activeSwarmId: 'sw-sync' };
+    const cfgB = { nodeId: 'node-b', nodeName: 'Node-B', activeSwarmId: 'sw-sync' };
+    const mgrA = new ExternalApiManager({ dataDir: dirA, getConfig: () => cfgA });
+    const mgrB = new ExternalApiManager({ dataDir: dirB, getConfig: () => cfgB });
+
+    const { key, secret } = mgrA.createKey({ name: 'NOD AI Sync', scopeType: 'swarm', allowSwarmOrchestrate: true });
+    const syncRecord = mgrA.exportKeyRecordForSync(key.id);
+    assert.ok(syncRecord);
+    assert.equal(syncRecord.scopeType, 'swarm');
+    assert.equal(JSON.stringify(syncRecord).includes(secret), false);
+
+    // Manager B imports only SHA-256 hash record and authenticates the exact same secret
+    mgrB.upsertSyncedKey(syncRecord);
+    const authOnB = mgrB.authenticateRequest({ headers: { authorization: `Bearer ${secret}` } });
+    assert.equal(authOnB.ok, true);
+    assert.equal(authOnB.key.id, key.id);
+
+    // Vault on disk in B must NEVER contain raw secret
+    const rawVaultB = fs.readFileSync(path.join(dirB, 'external-api.vault.json'), 'utf8');
+    assert.equal(rawVaultB.includes(secret), false);
+
+    // Delete synced key revokes access on B
+    mgrB.deleteSyncedKey(key.id);
+    const afterDelete = mgrB.authenticateRequest({ headers: { authorization: `Bearer ${secret}` } });
+    assert.equal(afterDelete.ok, false);
+    assert.equal(afterDelete.status, 401);
+  } finally {
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
+  }
 });

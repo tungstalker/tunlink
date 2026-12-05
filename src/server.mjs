@@ -182,7 +182,7 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.36';
+let APP_VERSION = '5.17.37';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
@@ -4492,6 +4492,7 @@ async function handleRequest(req, res) {
       '/api/ext-api/settings',
       '/api/ext-api/keys',
       '/api/ext-api/snippets',
+      '/api/ext-api/sync-key',
       '/api/watchdog/status',
       '/api/watchdog/settings',
       '/api/watchdog/scan',
@@ -5182,6 +5183,45 @@ async function handleRequest(req, res) {
       // =========================================================
       // 2.1B. EXTERNAL API GATEWAY MANAGEMENT (/api/ext-api/*)
       // =========================================================
+      const syncSwarmKeyToPeers = async (action, payload = {}) => {
+        const activeSwarmId = getActiveSwarmId(config);
+        const allNodes = await getLinkedNodes();
+        const peers = allNodes.filter((n) => !n.isSelf && n.online && (!activeSwarmId || isNodeInSwarm(config, n.nodeId, activeSwarmId)));
+        if (peers.length === 0) return { syncedCount: 0, attemptedCount: 0 };
+        const results = await Promise.allSettled(
+          peers.map(async (p) => {
+            const resolved = findLinkedTarget(p.nodeId, null);
+            if (!resolved || resolved.isSelf) return false;
+            const r = await peerFetch(resolved, '/api/ext-api/sync-key', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'x-tunlink-portal-proxy': '1' },
+              body: JSON.stringify({ action, ...payload }),
+              signal: AbortSignal.timeout(5000)
+            });
+            return r.ok;
+          })
+        );
+        const syncedCount = results.filter((x) => x.status === 'fulfilled' && x.value === true).length;
+        return { syncedCount, attemptedCount: peers.length };
+      };
+
+      if (req.method === 'POST' && pathname === '/api/ext-api/sync-key') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const action = String(body.action || '').trim();
+        try {
+          if (action === 'upsert') {
+            const key = externalApi.upsertSyncedKey(body.record);
+            return sendJson(res, 200, { ok: true, action, key });
+          }
+          if (action === 'delete') {
+            return sendJson(res, 200, externalApi.deleteSyncedKey(body.keyId || body.id));
+          }
+          return sendJson(res, 400, { ok: false, error: 'Unsupported sync-key action.' });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+
       if (req.method === 'GET' && pathname === '/api/ext-api/state') {
         const endpoints = await buildExternalApiEndpoints(req);
         return sendJson(res, 200, {
@@ -5221,7 +5261,7 @@ async function handleRequest(req, res) {
             })
         );
 
-        const combinedKeys = [
+        const rawCombinedKeys = [
           ...localState.keys.map((k) => ({
             ...k,
             ownerNodeId: config.nodeId,
@@ -5231,13 +5271,25 @@ async function handleRequest(req, res) {
         for (const [peerId, st] of Object.entries(remoteStates)) {
           const machineMeta = endpoints.machines.find((m) => m.nodeId === peerId);
           for (const k of st.keys || []) {
-            combinedKeys.push({
+            rawCombinedKeys.push({
               ...k,
               ownerNodeId: peerId,
               ownerNodeName: machineMeta?.nodeName || st.nodeName || peerId
             });
           }
         }
+
+        // Deduplicate keys by id (preferring local node first) & count synced nodes for Swarm keys
+        const keyMap = new Map();
+        for (const item of rawCombinedKeys) {
+          const existing = keyMap.get(item.id);
+          if (!existing) {
+            keyMap.set(item.id, { ...item, syncedNodesCount: 1 });
+          } else {
+            existing.syncedNodesCount = (existing.syncedNodesCount || 1) + 1;
+          }
+        }
+        const combinedKeys = Array.from(keyMap.values());
 
         const machineStates = {};
         machineStates[config.nodeId] = {
@@ -5370,6 +5422,14 @@ async function handleRequest(req, res) {
           swarmId: body.swarmId || getActiveSwarmId(config),
           hostedOn: 'local'
         });
+        let syncedPeersCount = 0;
+        if (scopeType === 'swarm') {
+          const rec = externalApi.exportKeyRecordForSync(created.key.id);
+          if (rec) {
+            const syncRes = await syncSwarmKeyToPeers('upsert', { record: rec });
+            syncedPeersCount = syncRes.syncedCount;
+          }
+        }
         const useBase = scopeType === 'swarm'
           ? endpoints.swarmV1Url
           : (targetMachine?.preferredV1Url || endpoints.swarmV1Url);
@@ -5382,6 +5442,7 @@ async function handleRequest(req, res) {
           hostedOn: 'local',
           ownerNodeId: config.nodeId,
           ownerNodeName: config.nodeName,
+          syncedPeersCount,
           ...created,
           snippets: buildIntegrationSnippets({
             baseUrl: useBase,
@@ -5411,6 +5472,10 @@ async function handleRequest(req, res) {
         }
         try {
           const key = externalApi.toggleKey(id, body.enabled);
+          if (key.scopeType === 'swarm') {
+            const rec = externalApi.exportKeyRecordForSync(id);
+            if (rec) await syncSwarmKeyToPeers('upsert', { record: rec });
+          }
           return sendJson(res, 200, { ok: true, key });
         } catch (err) {
           return sendJson(res, 404, { ok: false, error: err.message });
@@ -5447,6 +5512,10 @@ async function handleRequest(req, res) {
         }
         try {
           const out = externalApi.rotateKey(id);
+          if (out.key.scopeType === 'swarm') {
+            const rec = externalApi.exportKeyRecordForSync(id);
+            if (rec) await syncSwarmKeyToPeers('upsert', { record: rec });
+          }
           const m = out.key.scopeType === 'machine'
             ? endpoints.machines.find((x) => x.nodeId === out.key.targetNodeId)
             : null;
@@ -5484,7 +5553,12 @@ async function handleRequest(req, res) {
           return sendJson(res, r.status, await r.json().catch(() => ({})));
         }
         try {
-          return sendJson(res, 200, externalApi.deleteKey(id));
+          const existingKey = externalApi.getKeyById(id);
+          const delOut = externalApi.deleteKey(id);
+          if (existingKey?.scopeType === 'swarm') {
+            await syncSwarmKeyToPeers('delete', { keyId: id });
+          }
+          return sendJson(res, 200, delOut);
         } catch (err) {
           return sendJson(res, 404, { ok: false, error: err.message });
         }
