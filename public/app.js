@@ -10719,9 +10719,13 @@ function updateHomeDetailHeader(nodeId) {
   const pinSafe = escapeHtml(pinCode).replace(/'/g, "\\'");
   const targetEsc = escapeHtml(node.nodeName || node.nodeId);
   const isFocusedPeerSlot = Boolean(!node.isSelf && activeSlotNum && node.slot === activeSlotNum);
+  const isLocalAgentNode = Boolean(
+    !node.isSelf && (localBrowserAgent?.nodeId === node.nodeId || loginLocalAgent?.nodeId === node.nodeId)
+  );
+  const isPhysicalPeerHere = Boolean(!node.isSelf && (verifiedPin?.localBaseUrl || isFocusedPeerSlot || isLocalAgentNode));
   const ownPinBadgeHtml = pinCode
     ? `<div class="btn-group"><span class="pill pill-blue">🔑 Mã PIN ${targetEsc}: <code>${escapeHtml(pinCode)}</code></span><button type="button" class="btn btn-ghost btn-xs" onclick="copyText('${pinSafe}', '📋 Đã copy Mã PIN của ${escapeJsAttr(node.nodeName)}!')">📋 Copy PIN</button></div>`
-    : (isFocusedPeerSlot
+    : (isPhysicalPeerHere
       ? `<div class="btn-group"><button type="button" class="btn btn-secondary btn-xs" onclick="openLocalPinPopup('${escapeJsAttr(node.nodeId)}')">👁️ Xem PIN ${targetEsc}</button></div>`
       : '');
 
@@ -10754,7 +10758,7 @@ function updateHomeDetailHeader(nodeId) {
 
     const safeSelfIdAttr = escapeJsAttr(selfNode.nodeId || '');
     const safeSelfNameAttr = escapeJsAttr(selfNode.nodeName || getSelfNodeName());
-    const isPhysicalPeerSelf = Boolean(verifiedPin?.localBaseUrl || isFocusedPeerSlot);
+    const isPhysicalPeerSelf = isPhysicalPeerHere;
     const outboundRow = !node.online
       ? `<div class="acl-rel-row is-offline">
           <div class="acl-rel-info">
@@ -10939,7 +10943,7 @@ function renderHomeHostTransferBox(node) {
           <label for="host-transfer-token" class="muted">Cloudflare Tunnel Token cho máy mới (tùy chọn)</label>
           <div style="display:flex;gap:6px;align-items:center;">
             <input id="host-transfer-token" type="password" autocomplete="off" placeholder="Dán eyJh... nếu muốn máy đích tự chạy Tunnel 24/24" style="flex:1;min-width:0;" />
-            <a href="https://one.dash.cloudflare.com/?to=/:account/networks/connectors" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs" style="white-space:nowrap;text-decoration:none;" onclick="event.stopPropagation();" title="Mở Cloudflare Zero Trust → Networks → Connectors → Configure → copy chuỗi eyJh...">🔑 Lấy Token ↗</a>
+            <a href="https://dash.cloudflare.com/?to=/:account/tunnels" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs" style="white-space:nowrap;text-decoration:none;" onclick="event.stopPropagation();" title="Mở Cloudflare Tunnels → chọn Tunnel → Configure → copy chuỗi eyJh...">🔑 Lấy Token ↗</a>
           </div>
         </div>
       </div>`;
@@ -11002,8 +11006,20 @@ window.transferSwarmHostToNode = async function (nodeId, nodeName = '') {
     });
     const data = await res.json().catch(() => ({}));
     if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
-      showToast(`🔑 Cần cấp quyền điều khiển trên "${label}" trước khi dời Host.`);
-      unlockRemoteControlWithPin(cleanId, label);
+      const targetSlotNode = (meshData?.nodes || []).find((n) => n.nodeId === cleanId);
+      const isPhysicalTarget = Boolean(
+        localBrowserOwnPin?.nodeId === cleanId ||
+        localBrowserAgent?.nodeId === cleanId ||
+        loginLocalAgent?.nodeId === cleanId ||
+        (activeSlotNum && targetSlotNode && Number(targetSlotNode.slot) === Number(activeSlotNum))
+      );
+      if (isPhysicalTarget) {
+        showToast('🛡️ Bạn đang ngồi trên chính máy này — mở xác nhận cấp quyền 1-Click (không cần PIN), sau đó bấm Dời Host lại.');
+        await grantHubControlOnLocalAgent(cleanId, meshData?.selfNodeId || '', getSelfNodeName());
+      } else {
+        showToast(`🔑 Cần cấp quyền điều khiển trên "${label}" trước khi dời Host.`);
+        unlockRemoteControlWithPin(cleanId, label);
+      }
       return;
     }
     if (!res.ok || !data.ok) {
