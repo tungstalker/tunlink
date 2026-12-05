@@ -182,7 +182,7 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.25';
+let APP_VERSION = '5.17.26';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
@@ -4523,11 +4523,23 @@ async function handleRequest(req, res) {
 
         const activeSwarmNodes = nodes.filter((n) => n.inActiveSwarm);
         const swarms = listSwarmViews(config, nodes);
+        const viewerHint = resolveClientSlotHint({
+          config,
+          trustedNodes: rawNodes,
+          clientIp,
+          directRemoteIp,
+          isLocal: isLocalRequest(req),
+          userAgent: req.headers['user-agent'] || '',
+          secChUaPlatform: req.headers['sec-ch-ua-platform'] || '',
+          localPlatform: os.platform()
+        });
 
         const allowPin = canExposeOwnPin(req);
         return sendJson(res, 200, {
           version: APP_VERSION,
           selfNodeId: config.nodeId,
+          viewerHintNodeId: viewerHint?.nodeId || '',
+          viewerHintReason: viewerHint?.reason || '',
           activeSwarmId,
           swarms,
           pinVisible: allowPin,

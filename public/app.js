@@ -291,6 +291,9 @@ async function refreshLocalBrowserIdentityAndPin(force = false) {
   if (!force && localBrowserOwnPin && (Date.now() - localBrowserOwnPin.fetchedAt) < 15000) {
     return localBrowserOwnPin;
   }
+  if (!force && !localBrowserOwnPin && localBrowserAgent?.nodeId && (Date.now() - (localBrowserAgent.probedAt || 0)) < 15000) {
+    return null;
+  }
   if (!force && localBrowserPinProbePromise) {
     return localBrowserPinProbePromise;
   }
@@ -406,6 +409,7 @@ async function maybeAutoRedirectSecondaryMachine(sess) {
   if (!sess?.isLocal) {
     const localAgent = await probeLocalTunLinkAgent(sess?.probePorts || [48788]);
     if (localAgent && localAgent.nodeId) {
+      localBrowserAgent = { ...localAgent, probedAt: Date.now() };
       if (localAgent.nodeId === sess?.nodeId && (!sess?.selfSlot || sess.selfSlot === 1)) {
         return false; // Explicitly confirmed this browser is on Hub Machine #1
       }
@@ -10080,15 +10084,45 @@ window.revokeHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hu
   }
 };
 
+function detectBrowserOsPlatform() {
+  const ua = String(navigator.userAgent || '').toLowerCase();
+  if (/android/.test(ua)) return 'android';
+  if (/windows/.test(ua)) return 'win32';
+  if ((/macintosh|mac os x/.test(ua)) && !/iphone|ipad|ipod/.test(ua)) return 'darwin';
+  if (/linux|x11/.test(ua) && !/android/.test(ua)) return 'linux';
+  return '';
+}
+
 function getViewerNode(nodesList = []) {
   const list = Array.isArray(nodesList) ? nodesList : [];
   if (localBrowserOwnPin?.nodeId) {
     const detected = list.find((n) => n.nodeId === localBrowserOwnPin.nodeId);
     if (detected) return detected;
   }
+  if (localBrowserAgent?.nodeId) {
+    const detected = list.find((n) => n.nodeId === localBrowserAgent.nodeId);
+    if (detected) return detected;
+  }
+  if (loginLocalAgent?.nodeId) {
+    const detected = list.find((n) => n.nodeId === loginLocalAgent.nodeId);
+    if (detected) return detected;
+  }
   if (activeSlotNum) {
     const slotted = list.find((n) => Number(n.slot) === Number(activeSlotNum));
     if (slotted) return slotted;
+  }
+  if (meshData?.viewerHintNodeId) {
+    const hinted = list.find((n) => n.nodeId === meshData.viewerHintNodeId);
+    if (hinted) return hinted;
+  }
+  const host = window.location.hostname;
+  const isLocalOrigin = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  if (!isLocalOrigin) {
+    const browserPlatform = detectBrowserOsPlatform();
+    if (browserPlatform) {
+      const osMatches = list.filter((n) => n.deviceType !== 'browser' && n.platform === browserPlatform);
+      if (osMatches.length === 1) return osMatches[0];
+    }
   }
   return list.find((n) => n.isSelf) || list[0] || null;
 }
@@ -10310,7 +10344,7 @@ function renderHomeMachineTiles(nodes) {
               <button type="button" class="btn btn-ghost btn-xs" onclick="rotateHomeCardPin('${safeNodeIdJs}', '${safeNodeNameJs}')">🔄</button>
             </div>
           </div>`
-        : (!viewerIsHub && activeSlotNum && m.slot === activeSlotNum
+        : (!viewerIsHub
           ? `<div class="hmc-pin-bar" onclick="event.stopPropagation()">
               <div class="hmc-pin-left">
                 <span>🔐 PIN ${peerNameEsc}:</span>
