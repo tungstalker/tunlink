@@ -11652,16 +11652,28 @@ function updateRemoteJoinSwarmBanner() {
       return;
     }
   }
-  try {
-    const savedBrId = localStorage.getItem('tunlink_browser_node_id');
-    if (savedBrId && (meshData?.nodes || []).some((n) => n?.nodeId === savedBrId)) {
-      banner.classList.add('hidden');
-      return;
-    }
-  } catch {}
   const titleEl = document.getElementById('remote-join-swarm-title');
   const descEl = document.getElementById('remote-join-swarm-desc');
+  const actionBtn = document.getElementById('btn-banner-join-swarm-now');
   const hubLabel = meshData?.self?.nodeName || window.location.host;
+
+  let browserOnlyNode = null;
+  try {
+    const savedBrId = localStorage.getItem('tunlink_browser_node_id');
+    if (savedBrId) {
+      browserOnlyNode = (meshData?.nodes || []).find((n) => n?.nodeId === savedBrId && n?.deviceType === 'browser') || null;
+    }
+  } catch {}
+
+  if (browserOnlyNode) {
+    if (titleEl) titleEl.textContent = '⚡ Đang kết nối dạng Trình duyệt — Nâng cấp lên Full Agent để share VGA / RAM / CPU / Ollama';
+    if (descEl) descEl.textContent = 'Trình duyệt chỉ hỗ trợ Chat & File. Sau khi mở ứng dụng TunLink trên máy này, bấm nút bên phải để tự động nâng cấp lên Full Desktop Agent.';
+    if (actionBtn) actionBtn.textContent = '⚡ Nâng cấp Full Agent (1-Click)';
+    banner.classList.remove('hidden');
+    return;
+  }
+
+  if (actionBtn) actionBtn.textContent = '🤝 Join Swarm ngay';
   if (detectedAgent?.nodeName) {
     if (titleEl) titleEl.textContent = `🤝 Phát hiện máy ${detectedAgent.nodeName} chưa vào Swarm`;
     if (descEl) descEl.textContent = `Bấm nút bên phải để gia nhập máy này vào Swarm "${hubLabel}" chỉ với 1 click.`;
@@ -11696,7 +11708,14 @@ async function triggerQuickJoinCurrentSwarm() {
   const isLocalOrigin = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
   if (!isLocalOrigin) {
     const detectedAgent = localBrowserAgent || loginLocalAgent;
-    if (detectedAgent?.localBaseUrl && detectedAgent.nodeId !== meshData?.selfNodeId) {
+    let existingId = '';
+    try { existingId = localStorage.getItem('tunlink_browser_node_id') || ''; } catch {}
+    const alreadyJoinedAsBrowser = Boolean(
+      existingId && (meshData?.nodes || []).some((n) => n?.nodeId === existingId && n?.deviceType === 'browser')
+    );
+
+    if ((detectedAgent?.localBaseUrl && detectedAgent.nodeId !== meshData?.selfNodeId) || alreadyJoinedAsBrowser) {
+      const localBase = detectedAgent?.localBaseUrl || 'http://127.0.0.1:48788';
       const hubUrl = window.location.origin;
       const hubName = meshData?.self?.nodeName || lastLoginSession?.nodeName || window.location.host;
       const hubNodeId = meshData?.selfNodeId || lastLoginSession?.nodeId || '';
@@ -11706,7 +11725,7 @@ async function triggerQuickJoinCurrentSwarm() {
         const invRes = await fetch('/api/pair/invite-create', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ttlMinutes: 5, multiUse: false, label: '1-Click Join' })
+          body: JSON.stringify({ ttlMinutes: 5, multiUse: false, label: '1-Click Full Agent' })
         });
         if (invRes.ok) {
           const invData = await invRes.json();
@@ -11718,13 +11737,13 @@ async function triggerQuickJoinCurrentSwarm() {
         qs.set('invite', tok);
         qs.set('auto', '1');
       }
-      const joinUrl = `${detectedAgent.localBaseUrl}/join-swarm?${qs.toString()}`;
+      const joinUrl = `${localBase}/join-swarm?${qs.toString()}`;
       if (pop && !pop.closed) {
         pop.location.href = joinUrl;
       } else {
         window.open(joinUrl, '_blank');
       }
-      showToast('🤝 Đang tự động gia nhập Swarm...');
+      showToast('⚡ Đang kết nối Full Desktop Agent vào Swarm...');
       return;
     }
 
@@ -11735,8 +11754,6 @@ async function triggerQuickJoinCurrentSwarm() {
     if (headerBtn) headerBtn.disabled = true;
     if (bannerBtn) bannerBtn.disabled = true;
     try {
-      let existingId = '';
-      try { existingId = localStorage.getItem('tunlink_browser_node_id') || ''; } catch {}
       const res = await fetch('/api/swarm/browser-join', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
