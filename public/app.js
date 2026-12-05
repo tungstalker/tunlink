@@ -11022,14 +11022,27 @@ window.transferSwarmHostToNode = async function (nodeId, nodeName = '') {
     if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
       const targetSlotNode = (meshData?.nodes || []).find((n) => n.nodeId === cleanId);
       const isPhysicalTarget = Boolean(
+        cleanId === meshData?.selfNodeId ||
         localBrowserOwnPin?.nodeId === cleanId ||
         localBrowserAgent?.nodeId === cleanId ||
         loginLocalAgent?.nodeId === cleanId ||
         (activeSlotNum && targetSlotNode && Number(targetSlotNode.slot) === Number(activeSlotNum))
       );
-      if (isPhysicalTarget) {
-        showToast('🛡️ Bạn đang ngồi trên chính máy này — mở xác nhận cấp quyền 1-Click (không cần PIN), sau đó bấm Dời Host lại.');
-        await grantHubControlOnLocalAgent(cleanId, meshData?.selfNodeId || '', getSelfNodeName());
+      const currentHostId = getSwarmHostNodeId();
+      const peerToGrantId =
+        (data?.requiredPeerNodeId && data.requiredPeerNodeId !== cleanId ? data.requiredPeerNodeId : '') ||
+        (currentHostId && currentHostId !== cleanId ? currentHostId : '') ||
+        (meshData?.selfNodeId && meshData.selfNodeId !== cleanId ? meshData.selfNodeId : '');
+      const peerToGrantNode = (meshData?.nodes || []).find((n) => n.nodeId === peerToGrantId);
+      const peerToGrantName = peerToGrantNode?.nodeName || peerToGrantId || 'Host';
+
+      if (isPhysicalTarget && peerToGrantId) {
+        showToast(`🛡️ Bạn đang ngồi trên chính máy này — cấp quyền 1-Click cho ${peerToGrantName} (không cần PIN), sau đó bấm Dời Host lại.`);
+        if (cleanId === meshData?.selfNodeId) {
+          await grantInboundControlQuick(peerToGrantId, peerToGrantName);
+        } else {
+          await grantHubControlOnLocalAgent(cleanId, peerToGrantId, peerToGrantName);
+        }
       } else {
         showToast(`🔑 Cần cấp quyền điều khiển trên "${label}" trước khi dời Host.`);
         unlockRemoteControlWithPin(cleanId, label);

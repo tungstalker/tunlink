@@ -182,7 +182,7 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.34';
+let APP_VERSION = '5.17.35';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
@@ -1707,6 +1707,8 @@ function resolveSwarmHostNodeId(cfg, activeSwarmId, nodes = []) {
   }
   return cfg.nodeId;
 }
+
+let pendingSelfHostTakeover = null;
 
 async function executeHostTransferOut({ targetNodeId, publicUrl, cfTunnelToken }) {
   const resolved = findLinkedTarget(targetNodeId, null);
@@ -6351,17 +6353,35 @@ async function handleRequest(req, res) {
             error: `Host hiện tại (${hostResolved?.node?.nodeName || currentHostId}) đang Offline nên chưa thể bàn giao Host tự động.`
           });
         }
-        const handoverRes = await peerFetch(hostResolved, '/api/remote/host-handover', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            targetNodeId,
-            publicUrl: body?.publicUrl,
-            cfTunnelToken: body?.cfTunnelToken
-          }),
-          timeoutMs: 40000
-        });
+        const isPullingToSelf = targetNodeId === config.nodeId;
+        if (isPullingToSelf) {
+          pendingSelfHostTakeover = {
+            fromHostId: currentHostId,
+            expiresAt: Date.now() + 60000
+          };
+        }
+        let handoverRes;
+        try {
+          handoverRes = await peerFetch(hostResolved, '/api/remote/host-handover', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              targetNodeId,
+              publicUrl: body?.publicUrl,
+              cfTunnelToken: body?.cfTunnelToken
+            }),
+            timeoutMs: 40000
+          });
+        } catch (err) {
+          if (isPullingToSelf && pendingSelfHostTakeover?.fromHostId === currentHostId) {
+            pendingSelfHostTakeover = null;
+          }
+          throw err;
+        }
         if (handoverRes.status === 404) {
+          if (isPullingToSelf && pendingSelfHostTakeover?.fromHostId === currentHostId) {
+            pendingSelfHostTakeover = null;
+          }
           return sendJson(res, 502, {
             ok: false,
             error: `Máy Host "${hostResolved.node.nodeName}" đang chạy bản cũ chưa hỗ trợ dời Host từ xa. Hãy cập nhật máy Host lên bản mới nhất hoặc thao tác dời Host từ máy Host.`
@@ -6369,11 +6389,17 @@ async function handleRequest(req, res) {
         }
         const handoverData = await handoverRes.json().catch(() => ({}));
         if (!handoverRes.ok || !handoverData.ok) {
+          if (isPullingToSelf && pendingSelfHostTakeover?.fromHostId === currentHostId) {
+            pendingSelfHostTakeover = null;
+          }
           return sendJson(res, handoverRes.status, {
             ...handoverData,
             ok: false,
             error: handoverData.error || 'Không thể dời Host từ máy Host hiện tại.'
           });
+        }
+        if (isPullingToSelf && pendingSelfHostTakeover?.fromHostId === currentHostId) {
+          pendingSelfHostTakeover = null;
         }
 
         if (targetNodeId !== config.nodeId && config.trustedPeers?.[targetNodeId]) {
@@ -9249,15 +9275,25 @@ async function handleRequest(req, res) {
       }
 
       if (!auth.isLocal && isControlProtectedPeerPath(pathname, req.method, url.searchParams, req.headers)) {
-        const perm = checkRequestControlPermission(config, req, auth);
-        if (!perm.allowed) {
-          return sendJson(res, 403, {
-            ok: false,
-            code: 'CONTROL_PERMISSION_REQUIRED',
-            targetNodeId: config.nodeId,
-            targetNodeName: config.nodeName,
-            error: `Máy "${config.nodeName}" chưa cấp quyền điều khiển cho máy này. Hãy bấm "Xin cấp quyền truy cập" và nhập Mã PIN điều khiển của máy đó.`
-          });
+        const isAuthorizedSelfTakeover =
+          pathname === '/api/remote/host-takeover' &&
+          pendingSelfHostTakeover &&
+          pendingSelfHostTakeover.fromHostId === auth.peerNodeId &&
+          Date.now() <= pendingSelfHostTakeover.expiresAt;
+        if (isAuthorizedSelfTakeover) {
+          pendingSelfHostTakeover = null;
+        } else {
+          const perm = checkRequestControlPermission(config, req, auth);
+          if (!perm.allowed) {
+            return sendJson(res, 403, {
+              ok: false,
+              code: 'CONTROL_PERMISSION_REQUIRED',
+              targetNodeId: config.nodeId,
+              targetNodeName: config.nodeName,
+              requiredPeerNodeId: auth.peerNodeId || '',
+              error: `Máy "${config.nodeName}" chưa cấp quyền điều khiển cho máy này. Hãy bấm "Xin cấp quyền truy cập" và nhập Mã PIN điều khiển của máy đó.`
+            });
+          }
         }
       }
 
