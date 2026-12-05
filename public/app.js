@@ -10236,12 +10236,8 @@ function renderHomeMachineTiles(nodes) {
     if (m.isSelf) {
       tags.push(`<span class="tag tag-blue">🏠 ${escapeHtml(m.nodeName)} (Hub)</span>`);
     }
-    if (isViewerCard) {
-      tags.push(`<span class="tag tag-blue">📍 Đang dùng ${escapeHtml(m.nodeName)}</span>`);
-    } else if (!m.isSelf) {
-      if (activeSlotNum && m.slot === activeSlotNum) {
-        tags.push(`<span class="tag tag-blue">🎯 Cổng /${m.slot} (${escapeHtml(m.nodeName)})</span>`);
-      }
+    if (!isViewerCard && !m.isSelf && activeSlotNum && m.slot === activeSlotNum) {
+      tags.push(`<span class="tag tag-blue">🎯 Cổng /${m.slot} (${escapeHtml(m.nodeName)})</span>`);
     }
     if (!isViewerCard && m.deviceType !== 'browser') {
       if (m.online) {
@@ -10385,9 +10381,10 @@ function renderHomeMachineTiles(nodes) {
       aclBarHtml = `<div class="hmc-acl-bar" onclick="event.stopPropagation()">${row1Html}${row2Html}</div>`;
     }
 
-    const cardCls = ['home-machine-card', !m.online ? 'is-offline' : '', m.busy ? 'is-busy' : '', isOtherSwarmTile ? 'is-other-swarm' : ''].filter(Boolean).join(' ');
+    const cardCls = ['home-machine-card', isViewerCard ? 'is-current-machine' : '', !m.online ? 'is-offline' : '', m.busy ? 'is-busy' : '', isOtherSwarmTile ? 'is-other-swarm' : ''].filter(Boolean).join(' ');
     return `
       <div class="${cardCls}" data-home-node-id="${escapeHtml(m.nodeId)}" role="button" tabindex="0" title="Bấm để Điều khiển & Remote ${escapeHtml(m.nodeName)}">
+        ${isViewerCard ? '<div class="hmc-viewer-banner"><span class="hmc-viewer-dot"></span><span>Máy đang dùng</span></div>' : ''}
         <div class="hmc-top">
           <div class="hmc-title-wrap">
             <span class="hmc-icon">${osIcon}</span>
