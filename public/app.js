@@ -10706,6 +10706,7 @@ function updateHomeDetailHeader(nodeId) {
 
   // Keep legacy single-direction banner hidden because 2-way panel handles both directions cleanly
   if (accessBanner) accessBanner.classList.add('hidden');
+  renderHomeHostTransferBox(node);
   if (!relBox) return;
 
   const selfNode = nodes.find((n) => n.isSelf) || {
@@ -10852,6 +10853,183 @@ function updateHomeDetailHeader(nodeId) {
     <div class="acl-rel-list">${peerRows}</div>`;
   relBox.classList.remove('hidden');
 }
+
+function renderHomeHostTransferBox(node) {
+  const box = document.getElementById('home-host-transfer-box');
+  if (!box || !node) return;
+
+  const platform = String(node.platform || '').toLowerCase();
+  const deviceType = String(node.deviceType || '').toLowerCase();
+  if (deviceType === 'browser' || platform === 'android' || platform === 'ios') {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+
+  const tunnelInfo = meshData?.hostTunnelInfo || {};
+  const hostPublicUrl = String(tunnelInfo.publicUrl || '').trim();
+  const hasStoredTunnel = Boolean(tunnelInfo.hasCfToken || tunnelInfo.hasCfConfig);
+  const nodeNameEsc = escapeHtml(node.nodeName || node.nodeId);
+
+  if (node.isSelf) {
+    const modeLabel = tunnelInfo.tunnelMode === 'named'
+      ? 'Cloudflare Named Tunnel (Token)'
+      : tunnelInfo.tunnelMode === 'config'
+      ? 'Cloudflare Tunnel (Config)'
+      : 'Thủ công / LAN';
+    const domainHtml = hostPublicUrl
+      ? `<code>${escapeHtml(hostPublicUrl)}</code>`
+      : '<span class="muted">Chưa gắn domain cố định</span>';
+    box.dataset.nodeId = node.nodeId;
+    box.innerHTML = `
+      <div class="host-transfer-head">
+        <div>
+          <div class="host-transfer-title">
+            <strong>👑 ${nodeNameEsc} đang là Host làm chủ Swarm</strong>
+            <span class="pill pill-ok">Host hiện tại</span>
+          </div>
+          <p class="muted small-text" style="margin:6px 0 0;">
+            Domain công khai: ${domainHtml} • Chế độ Tunnel: <strong>${escapeHtml(modeLabel)}</strong>.
+            Để dời Host (và chuyển domain 24/24) sang máy khác, quay lại Trang chủ và bấm vào máy đích rồi chọn nút dời Host ở cuối trang.
+          </p>
+        </div>
+      </div>`;
+    box.classList.remove('hidden');
+    return;
+  }
+
+  // Avoid wiping user input while typing in domain/token fields for the same machine
+  if (
+    box.dataset.nodeId === node.nodeId &&
+    box.contains(document.activeElement) &&
+    (document.activeElement.id === 'host-transfer-domain' || document.activeElement.id === 'host-transfer-token')
+  ) {
+    return;
+  }
+
+  const originFallback = !['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname) &&
+    !window.location.hostname.endsWith('.trycloudflare.com') &&
+    !/^\d{1,3}(\.\d{1,3}){3}$/.test(window.location.hostname)
+    ? window.location.origin
+    : '';
+  const defaultDomain = hostPublicUrl || originFallback;
+  const safeIdJs = escapeJsAttr(node.nodeId);
+  const safeNameJs = escapeJsAttr(node.nodeName || node.nodeId);
+
+  const renderKey = `${node.nodeId}|${node.online ? 1 : 0}|${hasStoredTunnel ? 1 : 0}|${defaultDomain}|${tunnelInfo.tunnelMode || ''}`;
+  if (box.dataset.renderKey === renderKey && !box.classList.contains('hidden')) {
+    return;
+  }
+  box.dataset.nodeId = node.nodeId;
+  box.dataset.renderKey = renderKey;
+
+  const tunnelStatusBadge = hasStoredTunnel
+    ? `<span class="pill pill-ok">✅ Đã có cấu hình Cloudflare Tunnel — Tự động chuyển sang ${nodeNameEsc} (1-Click)</span>`
+    : `<span class="pill pill-blue">🌐 Chưa lưu Tunnel Token trên Host cũ — có thể nhập Token để ${nodeNameEsc} chạy 24/24</span>`;
+
+  const optionalInputsHtml = hasStoredTunnel
+    ? ''
+    : `
+      <div class="host-transfer-form">
+        <label>
+          <span class="muted">Domain công khai giữ nguyên (tùy chọn)</span>
+          <input id="host-transfer-domain" type="text" placeholder="VD: https://tunlink.example.com" value="${escapeHtml(defaultDomain)}" />
+        </label>
+        <label>
+          <span class="muted">Cloudflare Tunnel Token cho máy mới (tùy chọn)</span>
+          <input id="host-transfer-token" type="password" autocomplete="off" placeholder="Dán eyJh... nếu muốn máy đích tự chạy Tunnel 24/24" />
+        </label>
+      </div>`;
+
+  box.innerHTML = `
+    <div class="host-transfer-head">
+      <div>
+        <div class="host-transfer-title">
+          <strong>👑 Dời Host làm chủ Swarm về ${nodeNameEsc}</strong>
+          ${tunnelStatusBadge}
+        </div>
+        <p class="muted small-text" style="margin:6px 0 0;">
+          Chuyển quyền Host, quyền quản lý Slot (/1, /2...) và Cloudflare Tunnel sang <strong>${nodeNameEsc}</strong> để chạy 24/24 mà không mất truy cập khi tắt máy hiện tại.
+        </p>
+      </div>
+    </div>
+    ${optionalInputsHtml}
+    <div class="host-transfer-actions">
+      <span class="muted small-text">${node.online ? `🟢 ${nodeNameEsc} đang Online và sẵn sàng tiếp quản Host.` : `⚫ ${nodeNameEsc} đang Offline — cần bật máy trước khi dời Host.`}</span>
+      <button type="button" id="btn-transfer-host-now" class="btn btn-accent btn-sm" ${!node.online ? 'disabled' : ''} onclick="transferSwarmHostToNode('${safeIdJs}', '${safeNameJs}')">
+        👑 Dời Host về ${nodeNameEsc}
+      </button>
+    </div>`;
+  box.classList.remove('hidden');
+}
+
+window.transferSwarmHostToNode = async function (nodeId, nodeName = '') {
+  const cleanId = String(nodeId || '').trim();
+  const label = nodeName || cleanId;
+  if (!cleanId) return;
+
+  const domainInput = document.getElementById('host-transfer-domain');
+  const tokenInput = document.getElementById('host-transfer-token');
+  const publicUrl = domainInput ? String(domainInput.value || '').trim() : undefined;
+  const cfTunnelToken = tokenInput ? String(tokenInput.value || '').trim() : undefined;
+
+  const confirmed = window.confirm(
+    `Dời quyền Host làm chủ Swarm sang máy "${label}"?\n\n` +
+    `• "${label}" sẽ tiếp quản vai trò Host (cổng /1) và Cloudflare Tunnel (nếu có).\n` +
+    `• Máy hiện tại sẽ chuyển thành máy thành viên để bạn có thể tắt máy mà không mất truy cập.`
+  );
+  if (!confirmed) return;
+
+  const btn = document.getElementById('btn-transfer-host-now');
+  const prevText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = `⏳ Đang dời Host sang ${label}...`;
+  }
+
+  try {
+    const payload = { targetNodeId: cleanId };
+    if (typeof publicUrl === 'string') payload.publicUrl = publicUrl;
+    if (typeof cfTunnelToken === 'string' && cfTunnelToken) payload.cfTunnelToken = cfTunnelToken;
+
+    const res = await fetch('/api/swarm/transfer-host', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
+      showToast(`🔑 Cần cấp quyền điều khiển trên "${label}" trước khi dời Host.`);
+      unlockRemoteControlWithPin(cleanId, label);
+      return;
+    }
+    if (!res.ok || !data.ok) {
+      showToast(`❌ ${data.error || `Không dời được Host sang ${label}.`}`);
+      return;
+    }
+
+    const nextUrl = data.publicUrl || data.targetLanUrl || '';
+    showToast(`👑 Đã dời Host làm chủ Swarm sang "${data.newHostName || label}" thành công!${nextUrl ? ` (${nextUrl})` : ''}`);
+    const box = document.getElementById('home-host-transfer-box');
+    if (box) box.dataset.renderKey = '';
+    lastHomeGridFp = '';
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+
+    if (data.tunnelTransferred && data.publicUrl && window.location.origin === data.publicUrl) {
+      setTimeout(() => {
+        window.location.reload();
+      }, 2500);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi khi dời Host: ${err.message}`);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText || `👑 Dời Host về ${label}`;
+    }
+  }
+};
 
 window.openHomeMachineControl = function (nodeId) {
   if (!nodeId) return;
