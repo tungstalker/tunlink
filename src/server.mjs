@@ -141,6 +141,7 @@ import {
   grantPeerControl,
   revokePeerControl,
   rotateControlPin,
+  verifyControlPin,
   verifyControlPinAndGrant,
   listControlPermissions,
   isControlProtectedPeerPath,
@@ -181,7 +182,7 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.21';
+let APP_VERSION = '5.17.22';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
@@ -1421,8 +1422,10 @@ function isPinSensitivePath(pathname) {
   return (
     p === '/api/control-acl' ||
     p === '/api/control-acl/pin' ||
+    p === '/api/control-acl/grant' ||
+    p === '/api/control-acl/revoke' ||
     p === '/api/pair/regenerate' ||
-    /^\/\d+\/api\/(control-acl(\/pin)?|pair\/regenerate)$/.test(p)
+    /^\/\d+\/api\/(control-acl(\/(pin|grant|revoke))?|pair\/regenerate)$/.test(p)
   );
 }
 
@@ -6184,24 +6187,52 @@ async function handleRequest(req, res) {
       }
 
       if (req.method === 'POST' && pathname === '/api/control-acl/grant') {
+        const pinCors = buildPinCorsHeaders(req);
+        if (req.headers.origin && !isTrustedPortalOrigin(req)) {
+          return sendJson(res, 403, { error: 'Origin không được phép cấp quyền điều khiển.' }, pinCors);
+        }
         const body = await readJsonBody(req);
+        const isPhysicalHost = canExposeOwnPin(req);
+        if (!isPhysicalHost) {
+          const rate = pairing.checkRateLimit(clientIp);
+          if (!rate.allowed) {
+            return sendJson(res, 429, {
+              ok: false,
+              error: `Nhập sai Mã PIN quá nhiều lần. Vui lòng thử lại sau ${rate.retrySec} giây.`
+            }, pinCors);
+          }
+          const suppliedPin = String(body.pin || '').trim();
+          if (!suppliedPin || !verifyControlPin(suppliedPin, config.controlPin)) {
+            pairing.recordFailure(clientIp);
+            return sendJson(res, 403, {
+              ok: false,
+              code: 'HOST_LOCAL_OR_PIN_REQUIRED',
+              error: `Chỉ khi ngồi trực tiếp trên ${config.nodeName} (localhost) mới được cấp quyền không cần PIN! Từ máy khác bắt buộc phải nhập Mã PIN của ${config.nodeName}.`
+            }, pinCors);
+          }
+          pairing.clearFailures(clientIp);
+        }
         const result = grantPeerControl(config, {
           nodeId: body.nodeId,
           nodeName: body.nodeName || '',
-          grantedBy: 'owner'
+          grantedBy: isPhysicalHost ? 'owner' : 'pin'
         });
         if (!result.ok) {
-          return sendJson(res, 400, { error: result.error });
+          return sendJson(res, 400, { error: result.error }, pinCors);
         }
         saveConfig(config);
         return sendJson(res, 200, {
           ok: true,
           entry: result.entry,
           permissions: listControlPermissions(config, discovery.getTrustedNodes())
-        });
+        }, pinCors);
       }
 
       if (req.method === 'POST' && pathname === '/api/control-acl/revoke') {
+        const pinCors = buildPinCorsHeaders(req);
+        if (req.headers.origin && !isTrustedPortalOrigin(req)) {
+          return sendJson(res, 403, { error: 'Origin không được phép thu hồi quyền điều khiển.' }, pinCors);
+        }
         const body = await readJsonBody(req);
         const result = revokePeerControl(config, body.nodeId);
         saveConfig(config);
@@ -6209,7 +6240,7 @@ async function handleRequest(req, res) {
           ok: true,
           removed: result.removed,
           permissions: listControlPermissions(config, discovery.getTrustedNodes())
-        });
+        }, pinCors);
       }
 
       if (req.method === 'POST' && pathname === '/api/mesh/control-acl/unlock') {

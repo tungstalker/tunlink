@@ -1503,7 +1503,9 @@ function renderControlAclList() {
     countEl.className = `pill ${allowedCount > 0 ? 'pill-idle' : 'pill-off'}`;
   }
 
-  const fp = JSON.stringify({ slot: focused?.slot || 1, perms });
+  const targetHostId = focused?.nodeId || meshData?.selfNodeId;
+  const canGrantWithoutPin = isPhysicallyOnHostNode(targetHostId);
+  const fp = JSON.stringify({ slot: focused?.slot || 1, canGrantWithoutPin, perms });
   if (fp === lastControlAclFp) return;
   lastControlAclFp = fp;
 
@@ -1527,9 +1529,10 @@ function renderControlAclList() {
     const statusHtml = p.allowed
       ? `<span style="color:var(--accent-ink);">✅ Được phép điều khiển</span> <span class="muted">(${grantedText})</span>`
       : `<span style="color:var(--warn-ink);">🔒 Đang khóa (chỉ AI/Inbox)</span>`;
+    const grantBtnText = canGrantWithoutPin ? '✅ Cấp quyền' : '🔑 Nhập PIN cấp quyền';
     const btnHtml = p.allowed
       ? `<button type="button" class="btn btn-warn-xs" onclick="revokeControlAccess('${safeId}', '${safeName}')">🔒 Thu hồi</button>`
-      : `<button type="button" class="btn btn-accent btn-xs" onclick="grantControlAccess('${safeId}', '${safeName}')">✅ Cấp quyền</button>`;
+      : `<button type="button" class="btn btn-accent btn-xs" onclick="grantControlAccess('${safeId}', '${safeName}')">${grantBtnText}</button>`;
 
     return `
       <div class="control-acl-row ${p.allowed ? 'is-allowed' : 'is-locked'}">
@@ -1542,13 +1545,47 @@ function renderControlAclList() {
   }).join('');
 }
 
-window.grantControlAccess = async function (nodeId, nodeName = '') {
-  try {
-    const res = await slotApiFetch('/api/control-acl/grant', {
+function isPhysicallyOnHostNode(targetNodeId = meshData?.selfNodeId) {
+  const id = String(targetNodeId || '').trim();
+  if (!id) return false;
+  if (id === meshData?.selfNodeId && meshData?.pinVisible === true) return true;
+  return Boolean(getVerifiedOwnPinInfo(id));
+}
+
+async function postGrantControlAcl(targetHostId, targetHostName, peerNodeId, peerNodeName, useSlotProxy = false) {
+  const ownPinInfo = getVerifiedOwnPinInfo(targetHostId);
+  const isDirectLocal = Boolean(targetHostId === meshData?.selfNodeId && meshData?.pinVisible === true);
+  if (isDirectLocal) {
+    return await (useSlotProxy ? slotApiFetch : fetch)('/api/control-acl/grant', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nodeId, nodeName })
+      body: JSON.stringify({ nodeId: peerNodeId, nodeName: peerNodeName })
     });
+  }
+  if (ownPinInfo?.localBaseUrl) {
+    return await fetch(`${ownPinInfo.localBaseUrl}/api/control-acl/grant`, {
+      method: 'POST',
+      mode: 'cors',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId: peerNodeId, nodeName: peerNodeName })
+    });
+  }
+  const pin = prompt(`Nhập Mã PIN của máy "${targetHostName || targetHostId}" để cấp quyền cho "${peerNodeName || peerNodeId}" điều khiển:`);
+  if (!pin || !pin.trim()) return null;
+  return await (useSlotProxy ? slotApiFetch : fetch)('/api/control-acl/grant', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nodeId: peerNodeId, nodeName: peerNodeName, pin: pin.trim() })
+  });
+}
+
+window.grantControlAccess = async function (nodeId, nodeName = '') {
+  try {
+    const focused = getFocusedSlotNode();
+    const targetHostId = focused?.nodeId || meshData?.selfNodeId;
+    const targetHostName = focused?.nodeName || meshData?.self?.nodeName || targetHostId;
+    const res = await postGrantControlAcl(targetHostId, targetHostName, nodeId, nodeName, true);
+    if (!res) return;
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return showToast(`❌ ${data.error || 'Không cấp được quyền điều khiển.'}`);
     showToast(`✅ Đã cấp quyền điều khiển cho ${nodeName || nodeId}!`);
@@ -10177,14 +10214,13 @@ document.getElementById('home-rename-form')?.addEventListener('submit', async (e
 
 window.grantInboundControlQuick = async function (nodeId, nodeName = '') {
   try {
-    const res = await fetch('/api/control-acl/grant', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nodeId, nodeName })
-    });
+    const targetHostId = meshData?.selfNodeId;
+    const targetHostName = meshData?.self?.nodeName || targetHostId;
+    const res = await postGrantControlAcl(targetHostId, targetHostName, nodeId, nodeName, false);
+    if (!res) return;
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return showToast(`❌ ${data.error || 'Không cấp được quyền điều khiển.'}`);
-    showToast(`✅ Đã cấp quyền cho ${nodeName || nodeId} điều khiển máy này (không cần PIN)!`);
+    showToast(`✅ Đã cấp quyền cho ${nodeName || nodeId} điều khiển ${targetHostName}!`);
     focusedSlotSettings = null;
     lastControlAclFp = '';
     lastHomeGridFp = '';
@@ -10339,7 +10375,7 @@ function updateHomeDetailHeader(nodeId) {
             <span class="acl-rel-state">🛡️ <strong>${peerNameEsc}</strong> chưa có quyền điều khiển <strong>${selfNameEsc}</strong> (chỉ AI / Inbox)</span>
           </div>
           <div class="acl-rel-actions">
-            <button type="button" class="btn btn-accent btn-xs" onclick="grantInboundControlQuick('${safeId}', '${safeName}')">✅ Cấp quyền (không cần PIN)</button>
+            <button type="button" class="btn btn-accent btn-xs" onclick="grantInboundControlQuick('${safeId}', '${safeName}')">${isPhysicallyOnHostNode(meshData?.selfNodeId) ? '✅ Cấp quyền (không cần PIN)' : `🔑 Nhập PIN ${selfNameEsc} để cấp quyền`}</button>
           </div>
         </div>`;
 
@@ -10373,7 +10409,7 @@ function updateHomeDetailHeader(nodeId) {
     relBox.innerHTML = `
       <div class="acl-rel-head">
         <strong>🔐 Trạng thái quyền điều khiển 2 chiều giữa 2 máy</strong>
-        <span class="muted small-text">Cấp/Thu hồi quyền trên máy này không cần PIN • Chỉ cần PIN khi mở khóa máy khác từ xa</span>
+        <span class="muted small-text">Cấp quyền không cần PIN chỉ khả dụng khi ngồi trực tiếp trên chính máy đó • Từ xa cần nhập Mã PIN</span>
         ${ownPinBadgeHtml}
       </div>
       <div class="acl-rel-list">${inboundRow}${outboundRow}</div>`;
@@ -10399,7 +10435,7 @@ function updateHomeDetailHeader(nodeId) {
           : `<button type="button" class="btn btn-primary btn-xs" onclick="unlockRemoteControlWithPin('${safeId}', '${safeName}')">🔑 Nhập PIN của ${pName}</button>`;
         const inBtn = inbound
           ? `<button type="button" class="btn btn-warn-xs btn-xs" onclick="revokeInboundControlQuick('${safeId}', '${safeName}')">🔒 Thu hồi quyền</button>`
-          : `<button type="button" class="btn btn-accent btn-xs" onclick="grantInboundControlQuick('${safeId}', '${safeName}')">✅ Cấp quyền (không cần PIN)</button>`;
+          : `<button type="button" class="btn btn-accent btn-xs" onclick="grantInboundControlQuick('${safeId}', '${safeName}')">${isPhysicallyOnHostNode(meshData?.selfNodeId) ? '✅ Cấp quyền (không cần PIN)' : `🔑 Nhập PIN ${selfNameEsc} để cấp quyền`}</button>`;
         return `
           <div class="acl-rel-row ${inbound ? 'is-allowed' : 'is-locked'}">
             <div class="acl-rel-info">
