@@ -49,20 +49,33 @@ function linuxGuiEnv() {
 // =========================================================
 function getRustDeskConfigPaths() {
   const paths = [];
+  const fileNames = ['RustDesk.toml', 'RustDesk2.toml'];
+  const pushDir = (dir) => {
+    if (!dir) return;
+    for (const fn of fileNames) paths.push(path.join(dir, fn));
+  };
   if (process.platform === 'win32') {
-    if (process.env.APPDATA) paths.push(path.join(process.env.APPDATA, 'RustDesk', 'config', 'RustDesk.toml'));
-    if (process.env.LOCALAPPDATA) paths.push(path.join(process.env.LOCALAPPDATA, 'RustDesk', 'config', 'RustDesk.toml'));
-    paths.push('C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Roaming\\RustDesk\\config\\RustDesk.toml');
-    paths.push('C:\\ProgramData\\RustDesk\\config\\RustDesk.toml');
+    if (process.env.APPDATA) pushDir(path.join(process.env.APPDATA, 'RustDesk', 'config'));
+    if (process.env.LOCALAPPDATA) pushDir(path.join(process.env.LOCALAPPDATA, 'RustDesk', 'config'));
+    pushDir('C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Roaming\\RustDesk\\config');
+    pushDir('C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Roaming\\RustDesk\\config');
+    pushDir('C:\\ProgramData\\RustDesk\\config');
+    const userHomeCfg = path.join(os.homedir(), 'AppData', 'Roaming', 'RustDesk', 'config');
+    pushDir(userHomeCfg);
+    try {
+      const curUser = String(os.userInfo().username || '').trim();
+      if (curUser) {
+        pushDir(path.join('C:\\Users', curUser, 'AppData', 'Roaming', 'RustDesk', 'config'));
+      }
+    } catch {}
   } else if (process.platform === 'darwin') {
-    paths.push(path.join(os.homedir(), 'Library', 'Preferences', 'com.carriez.RustDesk', 'RustDesk.toml'));
+    pushDir(path.join(os.homedir(), 'Library', 'Preferences', 'com.carriez.RustDesk'));
   } else {
-    paths.push(
-      path.join(os.homedir(), '.config', 'rustdesk', 'RustDesk.toml'),
-      '/root/.config/rustdesk/RustDesk.toml'
-    );
+    pushDir(path.join(os.homedir(), '.config', 'rustdesk'));
+    pushDir(path.join(os.homedir(), '.var', 'app', 'com.rustdesk.RustDesk', 'config', 'rustdesk'));
+    pushDir('/root/.config/rustdesk');
   }
-  return paths;
+  return Array.from(new Set(paths));
 }
 
 function inspectRustDeskToml() {
@@ -85,12 +98,12 @@ function inspectRustDeskToml() {
 
 export async function findRustDeskBinary(force = false) {
   const now = Date.now();
-  // Never cache a missing binary forever! Re-scan after 10s so manual/auto installs are detected immediately.
+  // Keep missing-binary scan lightweight (45s TTL) while force=true rescans immediately on install/rescan.
   if (!force && cachedRustDeskBin.bin !== undefined) {
     if (cachedRustDeskBin.bin && (cachedRustDeskBin.bin === 'rustdesk' || fs.existsSync(cachedRustDeskBin.bin))) {
       return cachedRustDeskBin.bin;
     }
-    if (!cachedRustDeskBin.bin && now - cachedRustDeskBin.at < 10000) {
+    if (!cachedRustDeskBin.bin && now - cachedRustDeskBin.at < 45000) {
       return null;
     }
   }
@@ -100,16 +113,27 @@ export async function findRustDeskBinary(force = false) {
     const localApp = process.env.LOCALAPPDATA || '';
     const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
     const progFiles86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+    const userHome = os.homedir();
     candidates.push(
       path.join(progFiles, 'RustDesk', 'rustdesk.exe'),
       path.join(progFiles86, 'RustDesk', 'rustdesk.exe'),
       path.join(localApp, 'RustDesk', 'rustdesk.exe'),
-      path.join(localApp, 'Programs', 'RustDesk', 'rustdesk.exe')
+      path.join(localApp, 'Programs', 'RustDesk', 'rustdesk.exe'),
+      path.join(localApp, 'Microsoft', 'WinGet', 'Links', 'rustdesk.exe'),
+      path.join(userHome, 'scoop', 'apps', 'rustdesk', 'current', 'rustdesk.exe'),
+      'C:\\ProgramData\\chocolatey\\bin\\rustdesk.exe'
     );
   } else if (process.platform === 'darwin') {
     candidates.push('/Applications/RustDesk.app/Contents/MacOS/RustDesk');
   } else {
-    candidates.push('/usr/bin/rustdesk', '/usr/local/bin/rustdesk');
+    candidates.push(
+      '/usr/bin/rustdesk',
+      '/usr/local/bin/rustdesk',
+      '/snap/bin/rustdesk',
+      path.join(os.homedir(), '.local', 'bin', 'rustdesk'),
+      '/var/lib/flatpak/exports/bin/com.rustdesk.RustDesk',
+      path.join(os.homedir(), '.local', 'share', 'flatpak', 'exports', 'bin', 'com.rustdesk.RustDesk')
+    );
   }
 
   // Fast check explicit paths on disk first (avoids slow GUI --version spawn on Windows!)
@@ -612,7 +636,7 @@ export async function findCrossDeskBinary(force = false) {
     if (cachedCrossDeskBin.bin && (cachedCrossDeskBin.bin === 'crossdesk' || fs.existsSync(cachedCrossDeskBin.bin))) {
       return cachedCrossDeskBin.bin;
     }
-    if (!cachedCrossDeskBin.bin && now - cachedCrossDeskBin.at < 10000) {
+    if (!cachedCrossDeskBin.bin && now - cachedCrossDeskBin.at < 45000) {
       return null;
     }
   }
@@ -627,7 +651,8 @@ export async function findCrossDeskBinary(force = false) {
       path.join(progFiles, 'CrossDesk', 'crossdesk.exe'),
       path.join(progFiles86, 'CrossDesk', 'CrossDesk.exe'),
       path.join(localApp, 'CrossDesk', 'CrossDesk.exe'),
-      path.join(localApp, 'Programs', 'CrossDesk', 'CrossDesk.exe')
+      path.join(localApp, 'Programs', 'CrossDesk', 'CrossDesk.exe'),
+      path.join(localApp, 'Microsoft', 'WinGet', 'Links', 'crossdesk.exe')
     );
   } else if (process.platform === 'darwin') {
     candidates.push(
@@ -636,7 +661,7 @@ export async function findCrossDeskBinary(force = false) {
       '/usr/local/bin/crossdesk'
     );
   } else {
-    candidates.push('/usr/bin/crossdesk', '/usr/local/bin/crossdesk');
+    candidates.push('/usr/bin/crossdesk', '/usr/local/bin/crossdesk', path.join(os.homedir(), '.local', 'bin', 'crossdesk'));
   }
 
   for (const bin of candidates) {
@@ -991,7 +1016,7 @@ export async function findTailscaleBinary(force = false) {
     if (cachedTailscaleBin.bin && (cachedTailscaleBin.bin === 'tailscale' || fs.existsSync(cachedTailscaleBin.bin))) {
       return cachedTailscaleBin.bin;
     }
-    if (!cachedTailscaleBin.bin && now - cachedTailscaleBin.at < 15000) {
+    if (!cachedTailscaleBin.bin && now - cachedTailscaleBin.at < 45000) {
       return null;
     }
   }
@@ -1299,4 +1324,27 @@ export async function launchRdpWithCredentials({
   } catch {}
 
   throw new Error('Ubuntu chưa cài Remmina hoặc FreeRDP. Cài nhanh: sudo apt install -y freerdp2-x11 remmina');
+}
+
+/**
+ * Generate portable .rdp connection content so any browser client OS can launch Remote Desktop cleanly.
+ */
+export function buildRdpFileContent({ host, port = 3389, username = '', targetPlatform = '' }) {
+  const cleanHost = String(host || '').trim().replace(/[^a-zA-Z0-9._:-]/g, '');
+  const cleanPort = Number(port) || (targetPlatform === 'darwin' ? 5900 : 3389);
+  const cleanUser = String(username || '').trim();
+  if (!cleanHost) throw new Error('Thiếu địa chỉ IP hoặc Tailscale IP của máy đích.');
+  const lines = [
+    `full address:s:${cleanHost}:${cleanPort}`,
+    'screen mode id:i:2',
+    'smart sizing:i:1',
+    'dynamic resolution:i:1',
+    'redirectclipboard:i:1',
+    'authentication level:i:2',
+    'enablecredsspsupport:i:1',
+    'negotiate security layer:i:1',
+    cleanUser ? `username:s:${cleanUser}` : '',
+    'prompt for credentials:i:1'
+  ].filter(Boolean);
+  return lines.join('\r\n') + '\r\n';
 }

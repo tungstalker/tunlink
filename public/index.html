@@ -46,7 +46,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.38</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.39</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -160,7 +160,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.38</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.39</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -371,6 +371,7 @@
                       <button type="submit" id="btn-home-rename-save" class="btn btn-primary btn-xs">💾 Lưu</button>
                       <button type="button" id="btn-home-rename-cancel" class="btn btn-ghost btn-xs" title="Hủy">✖</button>
                     </form>
+                    <select id="home-detail-model-select" class="home-detail-model-select hidden" title="Đổi nhanh model AI (1 chạm)"></select>
                   </div>
                   <div class="btn-group">
                     <button type="button" id="btn-open-remote" class="btn btn-primary btn-xs">🖥️ Remote Web</button>
@@ -755,6 +756,14 @@
               <div id="ai-fleet-list" class="nodes-list">
                 <p class="muted">Đang tải danh sách AI trên các máy...</p>
               </div>
+              <datalist id="pull-model-suggestions">
+                <option value="qwen3:8b"></option>
+                <option value="qwen2.5-coder:7b"></option>
+                <option value="qwen2.5-coder:14b"></option>
+                <option value="deepseek-r1:8b"></option>
+                <option value="gemma3:4b"></option>
+                <option value="llama3.2:3b"></option>
+              </datalist>
             </section>
 
             <section class="card mt-12">
@@ -3611,7 +3620,10 @@
         </label>
         <div class="form-footer mt-8">
           <span id="rdp-cred-hint" class="muted"></span>
-          <button type="submit" id="btn-rdp-launch" class="btn btn-primary">🚀 Kết nối Remote Desktop ngay</button>
+          <div class="btn-group">
+            <button type="button" id="btn-rdp-download-file" class="btn btn-secondary" title="Tải file .rdp để tự mở Remote Desktop từ bất kỳ thiết bị nào">⬇️ Tải .rdp</button>
+            <button type="submit" id="btn-rdp-launch" class="btn btn-primary">🚀 Kết nối Remote Desktop ngay</button>
+          </div>
         </div>
       </form>
     </div>
@@ -3704,6 +3716,8 @@
           <option value="82|1600">Nét (82% • 1600px)</option>
         </select>
         <button type="button" id="btn-remote-rdp" class="btn btn-xs btn-accent">⚡ RDP 60 FPS</button>
+        <button type="button" id="btn-remote-rustdesk" class="btn btn-xs btn-secondary">🦀 RustDesk</button>
+        <button type="button" id="btn-remote-crossdesk" class="btn btn-xs btn-secondary">💠 CrossDesk</button>
         <button type="button" id="btn-remote-clip-send" class="btn btn-xs btn-secondary">📋 Gửi Clip</button>
         <button type="button" id="btn-remote-clip-get" class="btn btn-xs btn-ghost">📥 Lấy Clip</button>
         <button type="button" id="btn-remote-snap" class="btn btn-xs btn-ghost">📸 Ảnh</button>
@@ -3714,7 +3728,15 @@
 
     <div id="remote-stage" class="remote-stage" tabindex="0">
       <img id="remote-img" alt="Remote screen" draggable="false" />
-      <div id="remote-overlay-msg" class="remote-overlay-msg hidden"></div>
+      <div id="remote-overlay-msg" class="remote-overlay-msg hidden">
+        <div id="remote-overlay-text"></div>
+        <div id="remote-overlay-actions" class="remote-overlay-actions hidden">
+          <button type="button" id="btn-overlay-rdp" class="btn btn-xs btn-accent">⚡ Mở RDP 60 FPS</button>
+          <button type="button" id="btn-overlay-rdp-file" class="btn btn-xs btn-secondary">⬇️ Tải file .rdp</button>
+          <button type="button" id="btn-overlay-rustdesk" class="btn btn-xs btn-secondary">🦀 Mở RustDesk</button>
+          <button type="button" id="btn-overlay-crossdesk" class="btn btn-xs btn-secondary">💠 Mở CrossDesk</button>
+        </div>
+      </div>
     </div>
 
     <div class="remote-footer">

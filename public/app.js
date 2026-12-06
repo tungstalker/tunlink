@@ -486,45 +486,70 @@ async function readJsonResponseSafe(res, fallback = {}) {
   }
 }
 
+let meshFetchInFlight = null;
+let meshNextPollAt = 0;
+
+function scheduleMeshPoll(delayMs = null) {
+  clearTimeout(meshPollTimer);
+  meshPollTimer = null;
+  if (!meshData && document.getElementById('web-shell')?.classList.contains('hidden')) return;
+  if (document.hidden) return;
+  const activeCount = Number(meshData?.liveMatrix?.activeCount) || 0;
+  const waitMs = delayMs !== null ? delayMs : (activeCount > 0 ? 2200 : 4000);
+  meshNextPollAt = Date.now() + waitMs;
+  meshPollTimer = setTimeout(() => {
+    fetchMesh();
+  }, waitMs);
+}
+
 async function fetchMesh() {
-  try {
-    const res = await fetch('/api/mesh/nodes');
-    if (res.status === 401) {
-      showWebLoginGate('🔒 Phiên thiết bị đã hết hạn hoặc bị thu hồi. Vui lòng nhập mật khẩu để đăng nhập lại.');
-      return;
+  if (meshFetchInFlight) return meshFetchInFlight;
+  meshFetchInFlight = (async () => {
+    try {
+      const res = await fetch('/api/mesh/nodes');
+      if (res.status === 401) {
+        clearTimeout(meshPollTimer);
+        meshPollTimer = null;
+        showWebLoginGate('🔒 Phiên thiết bị đã hết hạn hoặc bị thu hồi. Vui lòng nhập mật khẩu để đăng nhập lại.');
+        return;
+      }
+      if (!res.ok) return;
+      const parsed = await readJsonResponseSafe(res, null);
+      if (!parsed || typeof parsed !== 'object') return;
+      meshData = parsed;
+      if (Array.isArray(meshData.swarms)) {
+        swarmMembershipsFallback = null;
+      } else if (!swarmFallbackAttempted) {
+        fetchSwarmMembershipsFallback();
+      }
+      if (isRemoteSlotFocused()) {
+        await syncFocusedSlotSettings(false);
+      } else {
+        focusedSlotSettings = null;
+      }
+      renderAll();
+      if (pendingAutoRedirectToast) {
+        const msg = pendingAutoRedirectToast;
+        pendingAutoRedirectToast = '';
+        showToast(msg);
+      }
+      if (typeof window.onModelLabMeshUpdated === 'function') {
+        try { window.onModelLabMeshUpdated(meshData.nodes || [], meshData); } catch {}
+      }
+      if (typeof window.onAllianceMeshUpdated === 'function') {
+        try { window.onAllianceMeshUpdated(meshData.nodes || [], meshData); } catch {}
+      }
+      if (window.TunLinkCustomizations && typeof window.TunLinkCustomizations.onMeshUpdated === 'function') {
+        try { window.TunLinkCustomizations.onMeshUpdated(meshData); } catch {}
+      }
+    } catch {
+      // ignore transient poll error
+    } finally {
+      meshFetchInFlight = null;
+      scheduleMeshPoll();
     }
-    if (!res.ok) return;
-    const parsed = await readJsonResponseSafe(res, null);
-    if (!parsed || typeof parsed !== 'object') return;
-    meshData = parsed;
-    if (Array.isArray(meshData.swarms)) {
-      swarmMembershipsFallback = null;
-    } else if (!swarmFallbackAttempted) {
-      fetchSwarmMembershipsFallback();
-    }
-    if (isRemoteSlotFocused()) {
-      await syncFocusedSlotSettings(false);
-    } else {
-      focusedSlotSettings = null;
-    }
-    renderAll();
-    if (pendingAutoRedirectToast) {
-      const msg = pendingAutoRedirectToast;
-      pendingAutoRedirectToast = '';
-      showToast(msg);
-    }
-    if (typeof window.onModelLabMeshUpdated === 'function') {
-      try { window.onModelLabMeshUpdated(meshData.nodes || [], meshData); } catch {}
-    }
-    if (typeof window.onAllianceMeshUpdated === 'function') {
-      try { window.onAllianceMeshUpdated(meshData.nodes || [], meshData); } catch {}
-    }
-    if (window.TunLinkCustomizations && typeof window.TunLinkCustomizations.onMeshUpdated === 'function') {
-      try { window.TunLinkCustomizations.onMeshUpdated(meshData); } catch {}
-    }
-  } catch {
-    // ignore transient poll error
-  }
+  })();
+  return meshFetchInFlight;
 }
 
 function renderPending(pending) {
@@ -3082,6 +3107,7 @@ window.openRemoteDesktop = function (nodeId, nodeName) {
   remoteState.nodeName = nodeName;
   document.getElementById('remote-title').textContent = `🖥️ Remote Desktop — ${nodeName}`;
   document.getElementById('remote-meta').textContent = 'Đang kết nối...';
+  document.getElementById('remote-img')?.classList.add('hidden');
   document.getElementById('remote-overlay-msg').classList.add('hidden');
   document.getElementById('remote-modal').classList.remove('hidden');
   document.getElementById('remote-stage').focus();
@@ -3121,16 +3147,42 @@ async function scheduleRemoteFrame(immediate = false) {
           return;
         }
         const ov = document.getElementById('remote-overlay-msg');
-        ov.textContent = `⚠️ ${err.error || 'Không thể lấy hình ảnh màn hình'}`;
-        ov.classList.remove('hidden');
+        const ovTxt = document.getElementById('remote-overlay-text');
+        const ovActs = document.getElementById('remote-overlay-actions');
+        const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === remoteState.nodeId);
+        if (ovTxt) {
+          ovTxt.textContent = `⚠️ ${err.error || 'Không thể lấy hình ảnh màn hình'}`;
+        } else if (ov) {
+          ov.textContent = `⚠️ ${err.error || 'Không thể lấy hình ảnh màn hình'}`;
+        }
+        if (ovActs) {
+          ovActs.classList.toggle('hidden', targetNode?.platform === 'android');
+        }
+        document.getElementById('remote-img')?.classList.add('hidden');
+        ov?.classList.remove('hidden');
         document.getElementById('remote-meta').textContent = 'Lỗi kết nối';
       } else {
-        document.getElementById('remote-overlay-msg').classList.add('hidden');
+        const resCt = String(res.headers.get('content-type') || '').toLowerCase();
+        const blob = await res.blob();
+        if (!resCt.startsWith('image/') || blob.size < 32) {
+          const ov = document.getElementById('remote-overlay-msg');
+          const ovTxt = document.getElementById('remote-overlay-text');
+          const ovActs = document.getElementById('remote-overlay-actions');
+          const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === remoteState.nodeId);
+          if (ovTxt) ovTxt.textContent = '⚠️ Máy đích chưa trả về khung hình ảnh hợp lệ. Thử dùng RDP / RustDesk / CrossDesk bên dưới.';
+          if (ovActs) ovActs.classList.toggle('hidden', targetNode?.platform === 'android');
+          document.getElementById('remote-img')?.classList.add('hidden');
+          ov?.classList.remove('hidden');
+          document.getElementById('remote-meta').textContent = 'Không có tín hiệu hình ảnh';
+          return;
+        }
+        document.getElementById('remote-overlay-msg')?.classList.add('hidden');
+        document.getElementById('remote-overlay-actions')?.classList.add('hidden');
         remoteState.width = Number(res.headers.get('x-screen-width')) || 1920;
         remoteState.height = Number(res.headers.get('x-screen-height')) || 1080;
-        const blob = await res.blob();
         const url = URL.createObjectURL(blob);
         const img = document.getElementById('remote-img');
+        img.classList.remove('hidden');
         img.src = url;
         if (remoteState.lastBlobUrl) URL.revokeObjectURL(remoteState.lastBlobUrl);
         remoteState.lastBlobUrl = url;
@@ -3280,10 +3332,28 @@ document.getElementById('btn-remote-full').addEventListener('click', () => {
 // ==========================================
 let rdpModalNodeId = null;
 
+function triggerRustDeskUri(uri) {
+  if (!uri) return false;
+  try {
+    const a = document.createElement('a');
+    a.href = uri;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 window.openRdpModal = function (nodeId) {
   const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
-  if (!node || node.isSelf) return showToast('Hãy chọn một máy đã liên kết khác để kết nối RDP.');
-  if (node.online && node.canControl === false) {
+  if (!node) return showToast('Không tìm thấy máy này trong mạng.');
+  if (isViewingOnSameNode(node.nodeId)) {
+    return showToast('Bạn đang ngồi trực tiếp trên máy này rồi — chọn máy khác để mở RDP.');
+  }
+  if (!node.isSelf && node.online && node.canControl === false) {
     openPairKeypadModal('control-unlock', {
       targetNodeId: node.nodeId,
       targetNodeName: node.nodeName,
@@ -3303,15 +3373,30 @@ window.openRdpModal = function (nodeId) {
   document.getElementById('rdp-pass').value = '';
   document.getElementById('rdp-apply-target').checked = node.platform === 'linux';
   document.getElementById('rdp-cred-hint').textContent = node.rdp?.hasPassword
-    ? '✅ Máy đích đã có sẵn tài khoản RDP — bấm Kết nối ngay (hoặc nhập mới để đổi).'
+    ? '✅ Máy đích đã có sẵn tài khoản RDP — bấm Kết nối (hoặc Tải .rdp nếu đang xem từ máy/điện thoại khác).'
     : node.platform === 'linux'
     ? '💡 Nhập tài khoản & mật khẩu bất kỳ + giữ dấu tích "Cấp lên máy đích" để tự cấp tài khoản Ubuntu RDP!'
-    : '💡 Nhập tài khoản & mật khẩu máy đích để tự động đăng nhập (được lưu cho lần sau).';
+    : '💡 Nhập tài khoản & mật khẩu máy đích để tự động đăng nhập (hoặc bấm Tải .rdp để tự mở trên máy này).';
   document.getElementById('rdp-modal').classList.remove('hidden');
 };
 
 document.getElementById('btn-rdp-close').addEventListener('click', () => {
   document.getElementById('rdp-modal').classList.add('hidden');
+});
+
+document.getElementById('btn-rdp-download-file')?.addEventListener('click', () => {
+  if (!rdpModalNodeId) return;
+  const host = document.getElementById('rdp-host')?.value.trim() || '';
+  const port = document.getElementById('rdp-port')?.value.trim() || '3389';
+  const username = document.getElementById('rdp-user')?.value.trim() || '';
+  const dlUrl = `/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(rdpModalNodeId)}&host=${encodeURIComponent(host)}&port=${encodeURIComponent(port)}&username=${encodeURIComponent(username)}`;
+  const a = document.createElement('a');
+  a.href = dlUrl;
+  a.download = `tunlink-remote-${rdpModalNodeId}.rdp`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  showToast('⬇️ Đã tải file .rdp — mở file để kết nối Remote Desktop 60 FPS!');
 });
 
 document.getElementById('rdp-connect-form').addEventListener('submit', async (e) => {
@@ -3343,6 +3428,19 @@ document.getElementById('rdp-connect-form').addEventListener('submit', async (e)
       }
       return showToast(`❌ ${data.error}`);
     }
+    if (data.clientSideOnly && data.rdpFileUrl) {
+      const a = document.createElement('a');
+      a.href = data.rdpFileUrl;
+      a.download = `tunlink-${data.nodeName || 'remote'}.rdp`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      document.getElementById('rdp-modal').classList.add('hidden');
+      const extra = data.provisionedMsg ? ` • ${data.provisionedMsg}` : '';
+      showToast(`⬇️ Đã tải file .rdp tới ${data.nodeName} (${data.target})${extra} — bấm mở file để kết nối!`);
+      fetchMesh();
+      return;
+    }
     document.getElementById('rdp-modal').classList.add('hidden');
     const extra = data.provisionedMsg ? ` • ${data.provisionedMsg}` : '';
     showToast(`⚡ Đã mở ${data.client} tới ${data.nodeName} (${data.target})${data.autoLogin ? ' [Tự đăng nhập]' : ''}${extra}`);
@@ -3354,16 +3452,31 @@ document.getElementById('rdp-connect-form').addEventListener('submit', async (e)
 
 window.launchRustDeskPeer = async function (nodeId, nodeName) {
   const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  if (isViewingOnSameNode(nodeId)) {
+    return showToast('Bạn đang ngồi trực tiếp trên máy này rồi — hãy chọn máy khác để remote bằng RustDesk.');
+  }
   let targetId = node?.rustdesk?.id || node?.rustdeskId || '';
+  const viewerOnHost = isViewingOnSameNode(meshData?.selfNodeId);
   const res = await fetch('/api/mesh/remote/rustdesk', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId: nodeId, targetId })
+    body: JSON.stringify({ targetNodeId: nodeId, targetId, allowUriFallback: true, clientSideOnly: !viewerOnHost })
   });
   const data = await res.json();
   if (!res.ok) {
     if (handleControlPermissionError(res, data, nodeId, nodeName || node?.nodeName || '', () => window.launchRustDeskPeer(nodeId, nodeName))) return;
     return showToast(`❌ ${data.error}`);
+  }
+  if (data.password && navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(data.password).catch(() => {});
+  } else if (data.targetId && navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(data.targetId).catch(() => {});
+  }
+  if (data.clientSideOnly) {
+    if (data.uri) triggerRustDeskUri(data.uri);
+    const clipInfo = data.password ? ' (đã copy sẵn mật khẩu)' : (data.targetId ? ' (đã copy ID)' : '');
+    showToast(`🦀 Đang mở RustDesk tới ${nodeName || data.nodeName} (${data.target})${clipInfo}!`);
+    return;
   }
   showToast(`🦀 Đã mở RustDesk kết nối tới ${nodeName || data.nodeName} (${data.target})!`);
 };
@@ -3374,6 +3487,50 @@ document.getElementById('btn-remote-rdp').addEventListener('click', () => {
   openRdpModal(remoteState.nodeId);
 });
 
+document.getElementById('btn-remote-rustdesk')?.addEventListener('click', () => {
+  if (!remoteState.nodeId) return;
+  const nid = remoteState.nodeId;
+  const nname = remoteState.nodeName;
+  closeRemoteDesktop();
+  launchRustDeskPeer(nid, nname);
+});
+
+document.getElementById('btn-remote-crossdesk')?.addEventListener('click', () => {
+  if (!remoteState.nodeId) return;
+  const nid = remoteState.nodeId;
+  const nname = remoteState.nodeName;
+  closeRemoteDesktop();
+  openCrossDeskModal(nid, nname);
+});
+
+document.getElementById('btn-overlay-rdp')?.addEventListener('click', () => {
+  if (!remoteState.nodeId) return;
+  const nid = remoteState.nodeId;
+  closeRemoteDesktop();
+  openRdpModal(nid);
+});
+
+document.getElementById('btn-overlay-rdp-file')?.addEventListener('click', () => {
+  if (!remoteState.nodeId) return;
+  window.open(`/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(remoteState.nodeId)}`, '_blank', 'noopener');
+});
+
+document.getElementById('btn-overlay-rustdesk')?.addEventListener('click', () => {
+  if (!remoteState.nodeId) return;
+  const nid = remoteState.nodeId;
+  const nname = remoteState.nodeName;
+  closeRemoteDesktop();
+  launchRustDeskPeer(nid, nname);
+});
+
+document.getElementById('btn-overlay-crossdesk')?.addEventListener('click', () => {
+  if (!remoteState.nodeId) return;
+  const nid = remoteState.nodeId;
+  const nname = remoteState.nodeName;
+  closeRemoteDesktop();
+  openCrossDeskModal(nid, nname);
+});
+
 document.getElementById('btn-open-rdp').addEventListener('click', () => {
   const nodeId = document.getElementById('ctrl-target-node').value;
   openRdpModal(nodeId);
@@ -3382,7 +3539,7 @@ document.getElementById('btn-open-rdp').addEventListener('click', () => {
 document.getElementById('btn-open-rustdesk').addEventListener('click', () => {
   const nodeId = document.getElementById('ctrl-target-node').value;
   const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
-  if (!node || node.isSelf) return showToast('Hãy chọn một máy đã liên kết khác.');
+  if (!node) return showToast('Hãy chọn một máy hợp lệ.');
   launchRustDeskPeer(node.nodeId, node.nodeName);
 });
 
@@ -3395,8 +3552,9 @@ let crossdeskModalState = {
 
 window.openCrossDeskModal = async function (nodeId, nodeName) {
   const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
-  if (!node || node.isSelf) return showToast('Hãy chọn một máy đã liên kết khác để kết nối CrossDesk.');
-  if (node.online && node.canControl === false) {
+  if (!node) return showToast('Không tìm thấy máy này để kết nối CrossDesk.');
+  if (isViewingOnSameNode(node.nodeId)) return showToast('Bạn đang ngồi trực tiếp trên máy này rồi — chọn máy khác để remote bằng CrossDesk.');
+  if (!node.isSelf && node.online && node.canControl === false) {
     openPairKeypadModal('control-unlock', {
       targetNodeId: node.nodeId,
       targetNodeName: node.nodeName,
@@ -3463,7 +3621,7 @@ window.openCrossDeskModal = async function (nodeId, nodeName) {
 document.getElementById('btn-open-crossdesk')?.addEventListener('click', () => {
   const nodeId = document.getElementById('ctrl-target-node').value;
   const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
-  if (!node || node.isSelf) return showToast('Hãy chọn một máy đã liên kết khác.');
+  if (!node) return showToast('Hãy chọn một máy hợp lệ.');
   openCrossDeskModal(node.nodeId, node.nodeName);
 });
 
@@ -3901,19 +4059,31 @@ function renderMobileChatAndSwarm() {
             .map(([v, lbl]) => `<option value="${v}" ${r.aiRole === v ? 'selected' : ''}>${lbl}</option>`)
             .join('');
 
+          const safeNodeIdAttr = escapeJsAttr(r.nodeId);
+          const safeNodeNameAttr = escapeJsAttr(r.nodeName);
+          const modelChipsHtml = (r.models || []).length > 0
+            ? `<div class="fleet-model-chips">${(r.models || []).map((m) => `<button type="button" class="btn btn-xs ${m === r.activeModel ? 'btn-primary is-active' : 'btn-ghost'}" onclick="switchNodeModel('${safeNodeIdAttr}', '${escapeJsAttr(m)}')">${m === r.activeModel ? '★ ' : ''}${escapeHtml(m)}</button>`).join('')}</div>`
+            : '';
+
           const modelSection = r.ollamaAvailable
             ? `
               <div class="pair-inline-form">
-                <select id="fleet-model-${escapeHtml(r.nodeId)}" style="flex:1">
+                <select id="fleet-model-${escapeHtml(r.nodeId)}" style="flex:1" onchange="switchNodeModel('${safeNodeIdAttr}', this.value, { selectEl: this })">
                   ${(r.models || []).map((m) => `<option value="${escapeHtml(m)}" ${m === r.activeModel ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('') || '<option value="">Chưa có model</option>'}
                 </select>
-                <button type="button" class="btn btn-primary btn-xs" onclick="switchNodeModel('${escapeHtml(r.nodeId)}')">🔄 Chuyển & Nạp</button>
-                <button type="button" class="btn btn-ghost btn-xs" onclick="unloadNodeModel('${escapeHtml(r.nodeId)}')">🧹 Xả VRAM</button>
-                <button type="button" class="btn btn-secondary btn-xs" onclick="pullNodeModel('${escapeHtml(r.nodeId)}', '${escapeHtml(r.nodeName)}')">⬇️ Tải model</button>
-              </div>`
+                <button type="button" class="btn btn-primary btn-xs" onclick="switchNodeModel('${safeNodeIdAttr}')">🔄 Nạp</button>
+                <button type="button" class="btn btn-ghost btn-xs" onclick="unloadNodeModel('${safeNodeIdAttr}')">🧹 Xả VRAM</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="pullNodeModel('${safeNodeIdAttr}', '${safeNodeNameAttr}')">⬇️ Tải model</button>
+              </div>
+              ${modelChipsHtml}
+              <form id="pull-box-${escapeHtml(r.nodeId)}" class="pair-inline-form hidden mt-6" onsubmit="event.preventDefault(); submitPullNodeModel('${safeNodeIdAttr}', '${safeNodeNameAttr}')">
+                <input id="pull-input-${escapeHtml(r.nodeId)}" type="text" list="pull-model-suggestions" placeholder="Tên model Ollama (vd: qwen2.5-coder:7b, qwen3:8b, gemma3:4b)..." style="flex:1" />
+                <button type="submit" class="btn btn-primary btn-xs">⬇️ Bắt đầu tải</button>
+                <button type="button" class="btn btn-ghost btn-xs" onclick="hidePullNodeModel('${safeNodeIdAttr}')">✖</button>
+              </form>`
             : `
               <div class="node-actions">
-                <button type="button" class="btn btn-accent btn-xs" onclick="startNodeOllama('${escapeHtml(r.nodeId)}')">▶ Bật Ollama trên ${escapeHtml(r.nodeName)}</button>
+                <button type="button" class="btn btn-accent btn-xs" onclick="startNodeOllama('${safeNodeIdAttr}')">▶ Bật Ollama trên ${escapeHtml(r.nodeName)}</button>
               </div>`;
 
           return `
@@ -4041,21 +4211,39 @@ function renderMobileChatAndSwarm() {
   }
 }
 
-window.switchNodeModel = async function (nodeId) {
-  const sel = document.getElementById(`fleet-model-${nodeId}`);
-  const model = sel ? sel.value : '';
+window.switchNodeModel = async function (nodeId, explicitModel = '', opts = {}) {
+  const sel = opts.selectEl || document.getElementById(`fleet-model-${nodeId}`);
+  const model = String(explicitModel || (sel ? sel.value : '') || '').trim();
   if (!model) return showToast('Máy này chưa có model nào. Bấm "⬇️ Tải model" trước.');
+  const targetSel = document.getElementById(`fleet-model-${nodeId}`);
+  if (targetSel && targetSel.value !== model) targetSel.value = model;
+  if (sel) sel.disabled = true;
   showToast(`⏳ Đang chuyển & nạp model ${model} vào VRAM...`);
-  const res = await fetch('/api/ai-control/switch-model', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId: nodeId, model, preload: true, unloadOthers: true })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  showToast(`✅ Đã chuyển sang model ${model}!`);
-  lastAiFleetFp = '';
-  fetchMesh();
+  try {
+    const res = await fetch('/api/ai-control/switch-model', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        targetNodeId: nodeId,
+        model,
+        preload: true,
+        unloadOthers: true,
+        syncLeadAi: opts.syncLeadAi === true
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.error}`);
+    showToast(`✅ Đã chuyển sang model ${model}!`);
+    lastAiFleetFp = '';
+    lastHomeGridFp = '';
+    lastQchatSelectFp = '';
+    await fetchMesh();
+    if (activeHomeDetailNodeId === nodeId) updateHomeDetailHeader(nodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (sel) sel.disabled = false;
+  }
 };
 
 window.unloadNodeModel = async function (nodeId) {
@@ -4068,20 +4256,43 @@ window.unloadNodeModel = async function (nodeId) {
   if (!res.ok) return showToast(`❌ ${data.error}`);
   showToast(`🧹 Đã xả VRAM (${(data.unloaded || []).join(', ') || 'trống'})!`);
   lastAiFleetFp = '';
+  lastHomeGridFp = '';
   fetchMesh();
 };
 
-window.pullNodeModel = async function (nodeId, nodeName) {
-  const model = prompt(`Nhập tên model Ollama cần tải về máy "${nodeName}" (vd: qwen2.5-coder:7b, llama3.2, deepseek-r1:8b):`);
-  if (!model || !model.trim()) return;
+window.hidePullNodeModel = function (nodeId) {
+  document.getElementById(`pull-box-${nodeId}`)?.classList.add('hidden');
+};
+
+window.submitPullNodeModel = async function (nodeId, nodeName, presetModel = '') {
+  const inp = document.getElementById(`pull-input-${nodeId}`);
+  const model = String(presetModel || inp?.value || '').trim();
+  if (!model) return showToast('Vui lòng nhập tên model cần tải (vd: qwen3:8b).');
   const res = await fetch('/api/ai-control/pull-model', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId: nodeId, model: model.trim() })
+    body: JSON.stringify({ targetNodeId: nodeId, model })
   });
   const data = await res.json();
   if (!res.ok) return showToast(`❌ ${data.error}`);
-  showToast(`⬇️ Đang tải model "${model.trim()}" về ${nodeName} ở chế độ nền...`);
+  if (inp) inp.value = '';
+  document.getElementById(`pull-box-${nodeId}`)?.classList.add('hidden');
+  showToast(`⬇️ Đang tải model "${model}" về ${nodeName} ở chế độ nền...`);
+};
+
+window.pullNodeModel = async function (nodeId, nodeName) {
+  const box = document.getElementById(`pull-box-${nodeId}`);
+  if (box) {
+    const willShow = box.classList.contains('hidden');
+    box.classList.toggle('hidden', !willShow);
+    if (willShow) {
+      document.getElementById(`pull-input-${nodeId}`)?.focus();
+    }
+    return;
+  }
+  const model = prompt(`Nhập tên model Ollama cần tải về máy "${nodeName}" (vd: qwen2.5-coder:7b, llama3.2, deepseek-r1:8b):`);
+  if (!model || !model.trim()) return;
+  await window.submitPullNodeModel(nodeId, nodeName, model.trim());
 };
 
 window.startNodeOllama = async function (nodeId) {
@@ -4304,8 +4515,7 @@ function showWebShell(sess) {
     window.TunLinkCustomizations.load(false);
   }
   refreshLocalBrowserIdentityAndPin().catch(() => {});
-  clearInterval(meshPollTimer);
-  meshPollTimer = setInterval(fetchMesh, 3000);
+  scheduleMeshPoll();
 }
 
 function detectClientPlatform() {
@@ -7297,9 +7507,10 @@ function renderAiMatrix(mat) {
     window.TunLinkTopology.update(meshData, mat);
   }
 
-  // Adaptive fast polling (1.5s) while any AI flow is actively running!
+  // Adaptive fast polling (1.5s) while any AI flow is actively running in foreground!
   if (mat.activeCount > 0 && !matrixFastTimer) {
     matrixFastTimer = setInterval(async () => {
+      if (document.hidden) return;
       try {
         const res = await fetch('/api/matrix');
         if (!res.ok) return;
@@ -8012,14 +8223,15 @@ function renderQuickChat() {
   }
 
   const roster = meshData.swarm?.roster || [];
-  const selectFp = JSON.stringify(roster.map((r) => ({ id: r.nodeId, m: r.models, c: r.clis, p: r.projects })));
+  const selectFp = JSON.stringify(roster.map((r) => ({ id: r.nodeId, a: r.activeModel, m: r.models, c: r.clis, p: r.projects })));
   if (selectFp !== lastQchatSelectFp && document.activeElement !== leadSel && document.activeElement !== projSel) {
     lastQchatSelectFp = selectFp;
     const prevLead = leadSel.value;
     const leadOpts = ['<option value="__auto__|auto-smart|">✨ Tự chọn AI tối ưu nhất</option>'];
     for (const r of roster) {
       for (const m of (r.models || [])) {
-        leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|local-ai|${escapeHtml(m)}">🧠 ${escapeHtml(r.nodeName)} • ${escapeHtml(m)}</option>`);
+        const isLoaded = m === r.activeModel ? ' ★' : '';
+        leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|local-ai|${escapeHtml(m)}">🧠 ${escapeHtml(r.nodeName)} • ${escapeHtml(m)}${isLoaded}</option>`);
       }
       if ((r.engines || []).includes('external-api')) {
         leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|external-api|auto">☁️ ${escapeHtml(r.nodeName)} • External API</option>`);
@@ -8090,6 +8302,27 @@ function renderQuickChat() {
     qchatLastSpokenFp = spFp;
   }
 }
+
+document.getElementById('qchat-lead-select')?.addEventListener('change', async (e) => {
+  const val = String(e.target.value || '');
+  if (!val) return;
+  const [nodeId, engine, model] = val.split('|');
+  try {
+    await fetch('/api/chat/lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId, engine, model })
+    });
+    if (engine === 'local-ai' && nodeId && nodeId !== '__auto__' && model) {
+      const rNode = (meshData?.swarm?.roster || []).find((r) => r.nodeId === nodeId);
+      if (rNode && rNode.ollamaAvailable && rNode.activeModel !== model) {
+        await window.switchNodeModel(nodeId, model, { selectEl: e.target, syncLeadAi: true });
+        return;
+      }
+    }
+    showToast(`🧠 Đã chọn AI chính: ${model || engine}`);
+  } catch {}
+});
 
 document.getElementById('qchat-ctx-select')?.addEventListener('change', async (e) => {
   const numCtx = Number(e.target.value) || 0;
@@ -10193,6 +10426,12 @@ function getViewerNode(nodesList = []) {
   return list.find((n) => n.isSelf) || list[0] || null;
 }
 
+function isViewingOnSameNode(nodeId) {
+  if (!nodeId) return false;
+  const viewer = getViewerNode(meshData?.nodes || []);
+  return Boolean(viewer && viewer.nodeId === nodeId);
+}
+
 function getSwarmHostNodeId() {
   if (meshData?.swarmHostNodeId) return String(meshData.swarmHostNodeId);
   const activeId = typeof getActiveSwarmIdUi === 'function' ? getActiveSwarmIdUi() : '';
@@ -10266,7 +10505,13 @@ function renderHomeMachineTiles(nodes) {
       isMobile,
       routeType: n.routeType || (n.isSelf ? 'self' : ''),
       activeModel: n.activeModel || n.ollama?.loadedModels?.[0]?.name || '',
+      models: (n.ollama?.models || []).map((om) => om.name).filter(Boolean),
       ollamaAvailable: Boolean(n.ollama?.available),
+      rdpAvailable: Boolean(n.rdp?.available),
+      rustdeskInstalled: Boolean(n.rustdesk?.installed),
+      rustdeskId: n.rustdesk?.id || n.rustdeskId || '',
+      crossdeskInstalled: Boolean(n.crossdesk?.installed),
+      crossdeskId: n.crossdesk?.id || n.crossdeskId || '',
       cpuPct,
       cpuCores,
       cpuTemp,
@@ -10384,6 +10629,15 @@ function renderHomeMachineTiles(nodes) {
     if (m.ollamaAvailable && m.activeModel) {
       tags.push(`<span class="tag">🧠 ${escapeHtml(m.activeModel)}</span>`);
     }
+    if (m.rustdeskInstalled || m.rustdeskId) {
+      tags.push(`<span class="tag">🦀 RustDesk${m.rustdeskId ? `: ${escapeHtml(m.rustdeskId)}` : ''}</span>`);
+    }
+    if (m.crossdeskInstalled || m.crossdeskId) {
+      tags.push(`<span class="tag">💠 CrossDesk${m.crossdeskId ? `: ${escapeHtml(m.crossdeskId)}` : ''}</span>`);
+    }
+    if (m.rdpAvailable) {
+      tags.push('<span class="tag">⚡ RDP Sẵn sàng</span>');
+    }
     if (m.uptimeSec > 0 && m.online) {
       tags.push(`<span class="tag">⏱️ ${escapeHtml(formatUptime(m.uptimeSec))}</span>`);
     }
@@ -10406,6 +10660,24 @@ function renderHomeMachineTiles(nodes) {
     const safeNodeIdJs = escapeJsAttr(m.nodeId);
     const safeNodeNameJs = escapeJsAttr(m.nodeName);
     const peerNameEsc = escapeHtml(m.nodeName);
+
+    const modelQuickBarHtml = (m.online && m.ollamaAvailable && (m.models || []).length > 0)
+      ? `<div class="hmc-model-row" onclick="event.stopPropagation()">
+          <span class="hmc-model-lbl">🧠 Model AI:</span>
+          <select class="hmc-model-select" aria-label="Đổi nhanh model AI trên ${peerNameEsc}" title="Đổi ngay mô hình Ollama (1 chạm)" onchange="switchNodeModel('${safeNodeIdJs}', this.value, { selectEl: this, syncLeadAi: ${Boolean(m.isSelf || m.nodeId === meshData?.swarm?.leadAi?.nodeId)} })">
+            ${(m.models || []).map((mod) => `<option value="${escapeHtml(mod)}" ${mod === m.activeModel ? 'selected' : ''}>${escapeHtml(mod)}</option>`).join('')}
+          </select>
+        </div>`
+      : '';
+
+    const remoteQuickBarHtml = (m.online && !isViewerCard && m.deviceType !== 'browser')
+      ? `<div class="hmc-remote-row" onclick="event.stopPropagation()">
+          <button type="button" class="btn btn-primary btn-xs" onclick="openRemoteDesktop('${safeNodeIdJs}', '${safeNodeNameJs}')">🖥️ Remote Web</button>
+          ${!m.isMobile ? `<button type="button" class="btn btn-accent btn-xs" onclick="openRdpModal('${safeNodeIdJs}')" title="${m.rdpAvailable ? 'RDP sẵn sàng (60 FPS)' : 'Kết nối RDP / tải file .rdp'}">⚡ RDP</button>` : ''}
+          ${!m.isMobile ? `<button type="button" class="btn btn-secondary btn-xs" onclick="launchRustDeskPeer('${safeNodeIdJs}', '${safeNodeNameJs}')" title="${m.rustdeskId ? `RustDesk ID: ${escapeHtml(m.rustdeskId)}` : 'Mở RustDesk'}">🦀 RustDesk</button>` : ''}
+          ${!m.isMobile ? `<button type="button" class="btn btn-secondary btn-xs" onclick="openCrossDeskModal('${safeNodeIdJs}', '${safeNodeNameJs}')" title="${m.crossdeskId ? `CrossDesk ID: ${escapeHtml(m.crossdeskId)}` : 'Mở CrossDesk'}">💠 CrossDesk</button>` : ''}
+        </div>`
+      : '';
 
     const pinBarHtml = isViewerCard
       ? (m.ownPin
@@ -10558,6 +10830,8 @@ function renderHomeMachineTiles(nodes) {
           </div>
         </div>
 
+        ${modelQuickBarHtml}
+        ${remoteQuickBarHtml}
         ${pinBarHtml}
         ${aclBarHtml}
 
@@ -10778,6 +11052,28 @@ function updateHomeDetailHeader(nodeId) {
   if (renameBtn) {
     renameBtn.classList.toggle('hidden', !canRenameThisMachine || isRenamingMachine);
     renameBtn.onclick = canRenameThisMachine ? () => openInlineMachineRename(node) : null;
+  }
+
+  const detailModelSel = document.getElementById('home-detail-model-select');
+  if (detailModelSel) {
+    const models = (node.ollama?.models || []).map((om) => om.name).filter(Boolean);
+    if (node.online && node.ollama?.available && models.length > 0) {
+      const curActive = node.activeModel || node.ollama?.loadedModels?.[0]?.name || models[0];
+      if (document.activeElement !== detailModelSel) {
+        detailModelSel.innerHTML = models.map((mod) => `<option value="${escapeHtml(mod)}" ${mod === curActive ? 'selected' : ''}>🧠 ${escapeHtml(mod)}</option>`).join('');
+      }
+      detailModelSel.dataset.nodeId = node.nodeId;
+      detailModelSel.classList.remove('hidden');
+      detailModelSel.onchange = () => {
+        window.switchNodeModel(node.nodeId, detailModelSel.value, {
+          selectEl: detailModelSel,
+          syncLeadAi: Boolean(node.isSelf || node.nodeId === meshData?.swarm?.leadAi?.nodeId)
+        });
+      };
+    } else {
+      detailModelSel.classList.add('hidden');
+      detailModelSel.onchange = null;
+    }
   }
 
   // Keep legacy single-direction banner hidden because 2-way panel handles both directions cleanly
@@ -11205,14 +11501,14 @@ window.closeHomeMachineControl = function () {
 };
 
 document.getElementById('home-machines-grid')?.addEventListener('click', (e) => {
-  if (e.target.closest('button, a, input, .hmc-pin-bar, .hmc-acl-bar')) return;
+  if (e.target.closest('button, a, input, select, label, .hmc-pin-bar, .hmc-acl-bar, .hmc-model-row, .hmc-remote-row')) return;
   const card = e.target.closest('.home-machine-card[data-home-node-id]');
   if (!card) return;
   const nodeId = card.dataset.homeNodeId;
   if (nodeId) window.openHomeMachineControl(nodeId);
 });
 document.getElementById('home-machines-grid')?.addEventListener('keydown', (e) => {
-  if (e.target.closest('button, a, input, .hmc-pin-bar, .hmc-acl-bar')) return;
+  if (e.target.closest('button, a, input, select, label, .hmc-pin-bar, .hmc-acl-bar, .hmc-model-row, .hmc-remote-row')) return;
   if (e.key !== 'Enter' && e.key !== ' ') return;
   const card = e.target.closest('.home-machine-card[data-home-node-id]');
   if (!card) return;
@@ -13572,6 +13868,16 @@ function initWorkflowTabListeners() {
     }
   });
 }
+
+// Smart tab-visibility wakeup so background tabs pause polling and resume immediately when visible
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(meshPollTimer);
+    meshPollTimer = null;
+  } else if (!document.getElementById('web-shell')?.classList.contains('hidden')) {
+    fetchMesh();
+  }
+});
 
 // Initialize modular sidebar & enforce clean initial tab isolation (supports permalink slugs & ?tab=... deep-links!)
 initWorkflowTabListeners();

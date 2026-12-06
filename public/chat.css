@@ -1630,18 +1630,19 @@ html, body {
 /* Toast */
 .toast {
   position: fixed;
-  top: 62px;
+  bottom: 84px;
+  top: auto;
   left: 50%;
   transform: translateX(-50%);
-  background: #1e293b;
-  border: 1px solid rgba(59, 130, 246, 0.55);
-  color: #fff;
+  background: var(--panel);
+  border: 1px solid var(--primary-border);
+  color: var(--text-strong);
   padding: 9px 16px;
   border-radius: 10px;
   font-size: 0.84rem;
   z-index: 200;
   max-width: 92vw;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  box-shadow: var(--shadow-lg);
 }
 
 /* Compact Live AI Matrix Strip inside /chat */

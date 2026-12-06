@@ -1355,11 +1355,18 @@
   function startPoll() {
     stopPoll();
     state.pollTimer = setInterval(() => {
+      if (document.hidden) return;
       if (state.activeTabId === 'tab-daily-tasks') loadDailyTasksPage();
       else if (state.activeTabId === 'tab-worklog') loadWorklogPage();
       else if (state.activeTabId === 'tab-audit') loadAuditPage(false);
     }, 15000);
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && ['tab-worklog', 'tab-daily-tasks', 'tab-audit'].includes(state.activeTabId)) {
+      onTabShown(state.activeTabId);
+    }
+  });
 
   function stopPoll() {
     if (state.pollTimer) {

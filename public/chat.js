@@ -563,6 +563,20 @@ async function init() {
   }
 }
 
+let chatFetchInFlight = null;
+
+function scheduleChatPoll() {
+  clearTimeout(pollTimer);
+  pollTimer = null;
+  if (document.hidden) return;
+  if (document.getElementById('chat-view')?.classList.contains('hidden')) return;
+  const activeJobs = Number(chatState?.liveMatrix?.activeCount) || 0;
+  const delay = activeJobs > 0 ? 2200 : 4200;
+  pollTimer = setTimeout(() => {
+    fetchChatState();
+  }, delay);
+}
+
 function showChatView() {
   document.getElementById('login-view').classList.add('hidden');
   document.getElementById('chat-view').classList.remove('hidden');
@@ -570,25 +584,32 @@ function showChatView() {
     document.getElementById('btn-logout')?.classList.remove('hidden');
   }
   fetchChatState();
-  clearInterval(pollTimer);
-  pollTimer = setInterval(fetchChatState, 2200);
 }
 
 async function fetchChatState() {
-  try {
-    const qs = activeConversationId ? `?conversationId=${encodeURIComponent(activeConversationId)}` : '';
-    const res = await fetch(`/api/chat/state${qs}`);
-    if (res.status === 401) {
-      clearInterval(pollTimer);
-      document.getElementById('chat-view').classList.add('hidden');
-      document.getElementById('login-view').classList.remove('hidden');
-      return;
+  if (chatFetchInFlight) return chatFetchInFlight;
+  chatFetchInFlight = (async () => {
+    try {
+      const qs = activeConversationId ? `?conversationId=${encodeURIComponent(activeConversationId)}` : '';
+      const res = await fetch(`/api/chat/state${qs}`);
+      if (res.status === 401) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+        document.getElementById('chat-view').classList.add('hidden');
+        document.getElementById('login-view').classList.remove('hidden');
+        return;
+      }
+      if (!res.ok) return;
+      chatState = await res.json();
+      syncActiveConversationWithState();
+      renderState();
+    } catch {
+    } finally {
+      chatFetchInFlight = null;
+      scheduleChatPoll();
     }
-    if (!res.ok) return;
-    chatState = await res.json();
-    syncActiveConversationWithState();
-    renderState();
-  } catch {}
+  })();
+  return chatFetchInFlight;
 }
 
 function renderState() {
@@ -883,37 +904,66 @@ function renderRosterControls(roster, leadAi) {
   lastRosterFingerprint = fp;
 
   const leadSel = document.getElementById('sel-lead-ai');
+  const hdrModelSel = document.getElementById('hdr-quick-model');
   const prevLead = leadSel.value;
   const autoOpt = {
     val: JSON.stringify({ nodeId: '__auto__', engine: 'auto-smart', model: '' }),
-    label: '✨ Tự động chọn trợ lý AI tối ưu nhất'
+    label: '✨ Tự động chọn trợ lý AI tối ưu nhất',
+    shortLabel: '✨ AI: Tự động'
   };
   const leadOptions = [autoOpt];
   for (const r of roster) {
     if (Array.isArray(r.engines) && r.engines.includes('external-api')) {
-      leadOptions.push({ val: JSON.stringify({ nodeId: r.nodeId, engine: 'external-api', model: '' }), label: `☁️ ${r.nodeName} • Dịch vụ API đám mây (không tốn tài nguyên máy)` });
+      leadOptions.push({
+        val: JSON.stringify({ nodeId: r.nodeId, engine: 'external-api', model: '' }),
+        label: `☁️ ${r.nodeName} • Dịch vụ API đám mây (không tốn tài nguyên máy)`,
+        shortLabel: `☁️ ${r.nodeName} • Cloud API`
+      });
     }
     if (Array.isArray(r.engines) && r.engines.includes('auto-rotate')) {
-      leadOptions.push({ val: JSON.stringify({ nodeId: r.nodeId, engine: 'auto-rotate', model: 'auto-rotate' }), label: `🔄 ${r.nodeName} • Tự động xoay vòng công cụ AI & tài khoản` });
+      leadOptions.push({
+        val: JSON.stringify({ nodeId: r.nodeId, engine: 'auto-rotate', model: 'auto-rotate' }),
+        label: `🔄 ${r.nodeName} • Tự động xoay vòng công cụ AI & tài khoản`,
+        shortLabel: `🔄 ${r.nodeName} • Auto-Rotate`
+      });
     }
     if (r.ollamaAvailable) {
       for (const m of r.models) {
-        leadOptions.push({ val: JSON.stringify({ nodeId: r.nodeId, engine: 'local-ai', model: m }), label: `🧠 ${r.nodeName} • Mô hình Ollama: ${m}${m === r.activeModel ? ' ★' : ''}` });
+        const star = m === r.activeModel ? ' ★' : '';
+        leadOptions.push({
+          val: JSON.stringify({ nodeId: r.nodeId, engine: 'local-ai', model: m }),
+          label: `🧠 ${r.nodeName} • Mô hình Ollama: ${m}${star}`,
+          shortLabel: `🧠 ${r.nodeName}: ${m}${star}`
+        });
       }
     }
     for (const cli of r.clis) {
-      leadOptions.push({ val: JSON.stringify({ nodeId: r.nodeId, engine: cli, model: cli }), label: `⚡ ${r.nodeName} • Công cụ dòng lệnh: ${cli.toUpperCase()}` });
+      leadOptions.push({
+        val: JSON.stringify({ nodeId: r.nodeId, engine: cli, model: cli }),
+        label: `⚡ ${r.nodeName} • Công cụ dòng lệnh: ${cli.toUpperCase()}`,
+        shortLabel: `⚡ ${r.nodeName}: ${cli.toUpperCase()}`
+      });
     }
   }
-  leadSel.innerHTML = leadOptions.map((o) => `<option value="${esc(o.val)}">${esc(o.label)}</option>`).join('');
+  if (document.activeElement !== leadSel) {
+    leadSel.innerHTML = leadOptions.map((o) => `<option value="${esc(o.val)}">${esc(o.label)}</option>`).join('');
+  }
+  if (hdrModelSel && document.activeElement !== hdrModelSel) {
+    hdrModelSel.innerHTML = leadOptions.map((o) => `<option value="${esc(o.val)}">${esc(o.shortLabel)}</option>`).join('');
+  }
+  let selectedVal = '';
   if (prevLead && leadOptions.some((o) => o.val === prevLead)) {
-    leadSel.value = prevLead;
+    selectedVal = prevLead;
   } else if (leadAi?.nodeId) {
     const match = leadOptions.find((o) => {
       const p = JSON.parse(o.val);
       return p.nodeId === leadAi.nodeId && p.engine === leadAi.engine && (!leadAi.model || p.model === leadAi.model);
     });
-    if (match) leadSel.value = match.val;
+    if (match) selectedVal = match.val;
+  }
+  if (selectedVal) {
+    if (document.activeElement !== leadSel) leadSel.value = selectedVal;
+    if (hdrModelSel && document.activeElement !== hdrModelSel) hdrModelSel.value = selectedVal;
   }
 
   const projSel = document.getElementById('sel-project');
@@ -950,7 +1000,7 @@ function renderRosterControls(roster, leadAi) {
       <div class="machine-row">
         <div><strong>${esc(r.nodeName)}</strong> <span class="hdr-sub">(Bộ nhớ đồ họa ${r.vramGb}GB${esc(cliBadges)})</span></div>
         <div style="display:flex;gap:6px;align-items:center;">
-          <select id="m-sel-${esc(r.nodeId)}">${opts || '<option value="">Chưa có mô hình</option>'}</select>
+          <select id="m-sel-${esc(r.nodeId)}" onchange="switchModelOn('${esc(r.nodeId)}', this.value)">${opts || '<option value="">Chưa có mô hình</option>'}</select>
           <button type="button" class="btn btn-xs btn-primary" onclick="switchModelOn('${esc(r.nodeId)}')">Đổi mô hình</button>
         </div>
       </div>`;
@@ -1082,10 +1132,11 @@ window.fillPrompt = function (txt) {
   inp.focus();
 };
 
-window.switchModelOn = async function (nodeId) {
+window.switchModelOn = async function (nodeId, explicitModel = '') {
   const sel = document.getElementById(`m-sel-${nodeId}`);
-  const model = sel ? sel.value : '';
+  const model = String(explicitModel || (sel ? sel.value : '') || '').trim();
   if (!model) return;
+  if (sel && sel.value !== model) sel.value = model;
   showToast(`⏳ Đang nạp mô hình ${model}...`);
   const res = await fetch('/api/chat/switch-model', {
     method: 'POST',
@@ -1261,17 +1312,57 @@ document.getElementById('btn-clear-chat')?.addEventListener('click', async () =>
   fetchChatState();
 });
 
-document.getElementById('sel-lead-ai').addEventListener('change', async (e) => {
-  if (!e.target.value) return;
+async function handleLeadOrModelSelectChange(rawVal, sourceEl = null) {
+  if (!rawVal) return;
   try {
-    const lead = JSON.parse(e.target.value);
+    const lead = JSON.parse(rawVal);
+    const leadSel = document.getElementById('sel-lead-ai');
+    const hdrModelSel = document.getElementById('hdr-quick-model');
+    if (leadSel && sourceEl !== leadSel) leadSel.value = rawVal;
+    if (hdrModelSel && sourceEl !== hdrModelSel) hdrModelSel.value = rawVal;
+
     await fetch('/api/chat/lead', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(lead)
     });
+
+    if (lead.engine === 'local-ai' && lead.nodeId && lead.nodeId !== '__auto__' && lead.model) {
+      const rNode = (chatState?.roster || []).find((r) => r.nodeId === lead.nodeId);
+      if (rNode && rNode.ollamaAvailable && rNode.activeModel !== lead.model) {
+        if (sourceEl) sourceEl.disabled = true;
+        showToast(`⏳ Đang nạp model ${lead.model} trên ${rNode.nodeName}...`);
+        try {
+          const swRes = await fetch('/api/chat/switch-model', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ targetNodeId: lead.nodeId, model: lead.model, preload: true, unloadOthers: true, syncLeadAi: true })
+          });
+          const swData = await swRes.json().catch(() => ({}));
+          if (!swRes.ok) {
+            showToast(`❌ ${swData.error || 'Không chuyển được model.'}`);
+            return;
+          }
+          showToast(`✅ Đã chuyển sang model ${lead.model} (${rNode.nodeName})!`);
+          lastRosterFingerprint = '';
+          lastCtxFingerprint = '';
+          fetchChatState();
+          return;
+        } finally {
+          if (sourceEl) sourceEl.disabled = false;
+        }
+      }
+    }
     showToast(`🧠 Đã chọn trợ lý AI điều phối chính: ${lead.model || lead.engine}`);
   } catch {}
+}
+
+document.getElementById('sel-lead-ai').addEventListener('change', (e) => {
+  handleLeadOrModelSelectChange(e.target.value, e.target);
+});
+
+document.getElementById('hdr-quick-model')?.addEventListener('change', (e) => {
+  handleLeadOrModelSelectChange(e.target.value, e.target);
 });
 
 const chatInput = document.getElementById('chat-input');
@@ -3863,6 +3954,15 @@ function initProjectAllianceControls() {
   if (resetBtn) resetBtn.addEventListener('click', () => resetProjectAllianceToDefault());
   if (saveDefBtn) saveDefBtn.addEventListener('click', () => saveChatAllianceDefaultsFromDrawer());
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  } else if (!document.getElementById('chat-view')?.classList.contains('hidden')) {
+    fetchChatState();
+  }
+});
 
 initDockInteractions();
 initDailyTaskControls();

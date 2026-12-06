@@ -21,7 +21,7 @@ import {
   normalizeEndpointUrl,
   isPrivateLanUrl
 } from './config.mjs';
-import { getSystemProfile, getPrimaryLanIp, getPhysicalMacInfo } from './system.mjs';
+import { getSystemProfile, getPrimaryLanIp, getPhysicalMacInfo, invalidateSystemProfileCache } from './system.mjs';
 import { MeshDiscovery } from './discovery.mjs';
 import {
   PairingManager,
@@ -97,7 +97,8 @@ import {
   detectTailscale,
   controlTailscale,
   applyLocalRdpCredentials,
-  launchRdpWithCredentials
+  launchRdpWithCredentials,
+  buildRdpFileContent
 } from './integrations.mjs';
 import {
   detectAllAiClis,
@@ -183,7 +184,7 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.38';
+let APP_VERSION = '5.17.39';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
@@ -617,12 +618,13 @@ const switchNodeModelShared = async ({ targetNodeId, model }) => {
     config.activeModel = model;
     config.defaultModel = model;
     saveConfig(config);
+    invalidateSystemProfileCache();
     return out;
   }
   const r = await peerFetch(resolved, '/api/peer-ai/switch-model', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, preload: true, unloadOthers: true })
+    body: JSON.stringify({ model, preload: true, unloadOthers: true, numCtx: Number(config.ollamaNumCtx) || 0 })
   });
   if (!r.ok) throw new Error(`Đổi model trên ${resolved.node.nodeName} thất bại (${r.status})`);
   await discovery.pollTrustedPeers().catch(() => {});
@@ -888,7 +890,24 @@ async function buildExternalApiEndpoints(req = null) {
   };
 }
 
-function getStorageStats() {
+let cachedStorageStats = { at: 0, data: null };
+
+function getStorageStats(force = false) {
+  const now = Date.now();
+  if (!force && cachedStorageStats.data && now - cachedStorageStats.at < 5000) {
+    return {
+      ...cachedStorageStats.data,
+      counts: {
+        worklog: worklog.entries.length,
+        tasks: history.length,
+        filesLog: filesLog.length,
+        chat: swarm.chatMessages.length,
+        jobs: swarm.jobs.length,
+        bus: swarm.busMessages.length,
+        notes: bridge.notes.length
+      }
+    };
+  }
   const files = {
     worklog: WORKLOG_PATH,
     tasks: HISTORY_PATH,
@@ -905,7 +924,7 @@ function getStorageStats() {
     sizes[k] = sz;
     totalBytes += sz;
   }
-  return {
+  const stats = {
     totalBytes,
     sizes,
     counts: {
@@ -923,10 +942,12 @@ function getStorageStats() {
       lastCleanupAt: config.logRetention?.lastCleanupAt || null
     }
   };
+  cachedStorageStats = { at: now, data: stats };
+  return stats;
 }
 
 function runStorageCleanup({ mode = 'retention', days = null } = {}) {
-  const beforeStats = getStorageStats();
+  const beforeStats = getStorageStats(true);
   const removed = { worklog: 0, tasks: 0, filesLog: 0, chat: 0, jobs: 0, bus: 0, notes: 0 };
 
   if (mode === 'clear-worklog') {
@@ -980,7 +1001,7 @@ function runStorageCleanup({ mode = 'retention', days = null } = {}) {
   };
   saveConfig(config);
 
-  const afterStats = getStorageStats();
+  const afterStats = getStorageStats(true);
   const freedBytes = Math.max(0, beforeStats.totalBytes - afterStats.totalBytes);
   const totalRemoved = Object.values(removed).reduce((a, b) => a + b, 0);
   return { ok: true, mode, removed, totalRemoved, freedBytes, storage: afterStats };
@@ -1576,8 +1597,8 @@ async function getLinkedNodes() {
   return [{ ...local, isSelf: true, online: true, paired: true, routeType: 'self', source: 'self' }, ...trusted];
 }
 
-async function findBestAiHub(swarmId = '', peerScopeNodeId = '') {
-  const allNodes = await getLinkedNodes();
+async function findBestAiHub(swarmId = '', peerScopeNodeId = '', existingNodes = null) {
+  const allNodes = Array.isArray(existingNodes) ? existingNodes : await getLinkedNodes();
   let nodes;
   if (peerScopeNodeId) {
     const shared = sharedSwarmIds(config, peerScopeNodeId);
@@ -4128,18 +4149,28 @@ async function handleRequest(req, res) {
           });
           config.activeModel = body.model;
           config.defaultModel = body.model;
+          if (body.syncLeadAi) {
+            config.leadAi = { nodeId: config.nodeId, engine: 'local-ai', model: body.model };
+          }
           saveConfig(config);
-          return sendJson(res, 200, out);
+          invalidateSystemProfileCache();
+          return sendJson(res, 200, { ...out, nodeId: config.nodeId, leadAi: config.leadAi });
         }
         if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
         const remoteRes = await fetch(`${resolved.baseUrl}/api/peer-ai/switch-model`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
-          body: JSON.stringify(body)
+          body: JSON.stringify({ ...body, numCtx: Number(body.numCtx ?? config.ollamaNumCtx) || 0 })
         });
         const data = await remoteRes.json();
-        if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
-        return sendJson(res, remoteRes.status, data);
+        if (remoteRes.ok) {
+          if (body.syncLeadAi) {
+            config.leadAi = { nodeId: resolved.node.nodeId, engine: 'local-ai', model: body.model };
+            saveConfig(config);
+          }
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, { ...data, nodeId: resolved.node.nodeId, leadAi: config.leadAi });
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/start-ollama') {
@@ -4558,6 +4589,7 @@ async function handleRequest(req, res) {
       '/api/mesh/remote/screen',
       '/api/mesh/remote/input',
       '/api/mesh/remote/rdp',
+      '/api/mesh/remote/rdp-file',
       '/api/mesh/remote/rustdesk',
       '/api/mesh/remote/crossdesk',
       '/api/integrations/rdp-creds',
@@ -4715,12 +4747,14 @@ async function handleRequest(req, res) {
       if (req.method === 'GET' && pathname === '/api/mesh/nodes') {
         ensureSwarmState(config);
         const activeSwarmId = getActiveSwarmId(config);
-        const [rawNodes, aiHub, localRustDesk, localCrossDesk, localTailscale] = await Promise.all([
-          getLinkedNodes(),
-          findBestAiHub(activeSwarmId),
+        const rawNodes = await getLinkedNodes();
+        const [aiHub, localRustDesk, localCrossDesk, localTailscale, cloudHubState, ecosystemState] = await Promise.all([
+          findBestAiHub(activeSwarmId, '', rawNodes),
           detectRustDesk(config),
           detectCrossDesk(config),
-          detectTailscale()
+          detectTailscale(),
+          cloudHub.getPublicState(),
+          ecosystem.getPublicState().catch(() => null)
         ]);
         let cfgDirty = false;
         if (localRustDesk?.id && !config.rustdesk?.id) {
@@ -4817,10 +4851,10 @@ async function handleRequest(req, res) {
           autoPush: autoPush.getState(),
           aiPool: {
             ...aiPool.getPublicState(),
-            quotaGraph: aiPool.buildCliQuotaGraph({ nodes: activeSwarmNodes, ecosystemState: await ecosystem.getPublicState().catch(() => null) })
+            quotaGraph: aiPool.buildCliQuotaGraph({ nodes: activeSwarmNodes, ecosystemState })
           },
-          cloudHub: await cloudHub.getPublicState(),
-          ecosystem: await ecosystem.getPublicState(),
+          cloudHub: cloudHubState,
+          ecosystem: ecosystemState,
           chatBridge: chatBridge.getPublicState(),
           selfEvolve: selfEvolve.getPublicState(),
           autoModelSwitch: config.autoModelSwitch !== false,
@@ -7747,9 +7781,20 @@ async function handleRequest(req, res) {
             error: err.error || 'Không chụp được màn hình máy đích.'
           });
         }
+        const remoteCt = String(remoteRes.headers.get('content-type') || '').toLowerCase();
         const buf = Buffer.from(await remoteRes.arrayBuffer());
+        if (!remoteCt.startsWith('image/') || buf.length < 32) {
+          let errMsg = 'Máy đích chưa hỗ trợ hoặc chưa bật chụp màn hình Remote Web.';
+          if (remoteCt.includes('json')) {
+            try {
+              const jErr = JSON.parse(buf.toString('utf8'));
+              if (jErr?.error) errMsg = jErr.error;
+            } catch {}
+          }
+          return sendJson(res, 502, { error: errMsg });
+        }
         res.writeHead(200, {
-          'Content-Type': 'image/jpeg',
+          'Content-Type': remoteCt.split(';')[0] || 'image/jpeg',
           'Content-Length': buf.length,
           'Cache-Control': 'no-store',
           'X-Screen-Width': remoteRes.headers.get('x-screen-width') || '1080',
@@ -7964,28 +8009,84 @@ async function handleRequest(req, res) {
         return sendJson(res, remoteRes.status, await remoteRes.json());
       }
 
+      // Download portable .rdp connection file (works for ANY OS / remote browser viewer / Hub / peer!)
+      if (req.method === 'GET' && pathname === '/api/mesh/remote/rdp-file') {
+        const nodeId = url.searchParams.get('nodeId') || config.nodeId;
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        const { node, peer } = resolved;
+        const targetPlatform = node?.platform || peer?.platform || os.platform();
+        if (!resolved.isSelf && node?.online && node?.controlAclSupported && node?.callerControlAllowed === false) {
+          try {
+            const aclRes = await peerFetch(resolved, '/api/control-acl/status');
+            if (aclRes.ok) {
+              const aclData = await aclRes.json().catch(() => ({}));
+              if (aclData.allowed === false) {
+                return sendJson(res, 403, {
+                  ok: false,
+                  code: 'CONTROL_PERMISSION_REQUIRED',
+                  targetNodeId: node.nodeId,
+                  targetNodeName: node.nodeName || peer?.nodeName || node.nodeId,
+                  error: `Máy "${node.nodeName || peer?.nodeName || node.nodeId}" chưa cấp quyền điều khiển cho máy này.`
+                });
+              }
+            }
+          } catch {}
+        }
+        const defaultHost = resolved.isSelf
+          ? (getPrimaryLanIp() || '127.0.0.1')
+          : (node?.routeType === 'tailscale' && (node.tailscaleIp || peer?.tailscaleIp)
+            ? (node.tailscaleIp || peer.tailscaleIp)
+            : (node?.lanIp || peer?.lanIp || node?.tailscaleIp || peer?.tailscaleIp || ''));
+        const host = String(url.searchParams.get('host') || defaultHost || '').trim();
+        const port = Number(url.searchParams.get('port')) || node?.rdp?.port || (resolved.isSelf ? config.rdpCredentials?.port : 0) || (targetPlatform === 'darwin' ? 5900 : 3389);
+        const username = String(
+          url.searchParams.get('username') ||
+          peer?.savedRdp?.username ||
+          node?.rdp?.username ||
+          node?.osUser ||
+          (resolved.isSelf ? config.rdpCredentials?.username || os.userInfo().username : '') ||
+          ''
+        ).trim();
+        const rdpText = buildRdpFileContent({ host, port, username, targetPlatform });
+        const targetNodeName = node?.nodeName || peer?.nodeName || resolved.nodeName || nodeId;
+        const safeFileName = sanitizeFileName(`tunlink-${targetNodeName}.rdp`);
+        res.writeHead(200, {
+          'Content-Type': 'application/x-rdp; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${safeFileName}"`,
+          'Cache-Control': 'no-store'
+        });
+        return res.end(rdpText);
+      }
+
       // Launch native 60 FPS RDP / Screen Sharing with auto-login credentials (Windows / Ubuntu / macOS!)
       if (req.method === 'POST' && pathname === '/api/mesh/remote/rdp') {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId, null);
-        if (!resolved || resolved.isSelf) {
-          return sendJson(res, 400, { error: 'Hãy chọn một máy đã liên kết khác để mở RDP.' });
+        if (!resolved) {
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích để mở RDP.' });
+        }
+        const localViewer = isLocalRequest(req);
+        const mode = String(body.mode || '').toLowerCase();
+        if (resolved.isSelf && localViewer && mode !== 'info' && mode !== 'file') {
+          return sendJson(res, 400, { error: 'Bạn đang ngồi trực tiếp trên máy này rồi — không cần mở RDP vào chính mình.' });
         }
         const { node, peer, baseUrl } = resolved;
-        const targetPlatform = node?.platform || peer?.platform || '';
+        const targetPlatform = node?.platform || peer?.platform || os.platform();
 
         // Prefer LAN IP when on LAN, otherwise Tailscale VPN IP!
-        const defaultHost =
-          node?.routeType === 'tailscale' && (node.tailscaleIp || peer?.tailscaleIp)
+        const defaultHost = resolved.isSelf
+          ? (getPrimaryLanIp() || node?.lanIp || node?.tailscaleIp || '')
+          : (node?.routeType === 'tailscale' && (node.tailscaleIp || peer?.tailscaleIp)
             ? (node.tailscaleIp || peer.tailscaleIp)
-            : (node?.lanIp || peer?.lanIp || node?.tailscaleIp || peer?.tailscaleIp || '');
+            : (node?.lanIp || peer?.lanIp || node?.tailscaleIp || peer?.tailscaleIp || ''));
         const host = (body.host && String(body.host).trim()) || defaultHost;
         let port = Number(body.port) || node?.rdp?.port || (targetPlatform === 'darwin' ? 5900 : 3389);
         let username = typeof body.username === 'string' ? body.username.trim() : '';
         let password = typeof body.password === 'string' ? body.password : '';
 
         // Zero-Trust Control ACL check on remote machine when peer supports Control ACL
-        if (node?.online && node?.controlAclSupported && node?.callerControlAllowed === false) {
+        if (!resolved.isSelf && node?.online && node?.controlAclSupported && node?.callerControlAllowed === false) {
           try {
             const aclRes = await peerFetch(resolved, '/api/control-acl/status');
             if (aclRes.ok) {
@@ -8005,40 +8106,52 @@ async function handleRequest(req, res) {
 
         // Option A: Provision/apply new RDP username & password directly on the remote target machine (e.g. Ubuntu grdctl!)
         let provisionedMsg = '';
-        if (body.applyOnTarget && username && password && baseUrl) {
-          try {
-            const provRes = await fetch(`${baseUrl}/api/integrations/peer-rdp-creds`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(peer) },
-              body: JSON.stringify({ username, password, port })
-            });
-            const provData = await provRes.json().catch(() => ({}));
-            if (provRes.status === 403) {
-              return sendJson(res, 403, provData);
-            }
-            if (provRes.ok && provData.message) provisionedMsg = provData.message;
-          } catch {}
+        if (body.applyOnTarget && username && password) {
+          if (resolved.isSelf) {
+            config.rdpCredentials = { username, password, port };
+            saveConfig(config);
+            const applied = await applyLocalRdpCredentials({ username, password, port });
+            if (applied?.message) provisionedMsg = applied.message;
+          } else if (baseUrl) {
+            try {
+              const provRes = await fetch(`${baseUrl}/api/integrations/peer-rdp-creds`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(peer) },
+                body: JSON.stringify({ username, password, port })
+              });
+              const provData = await provRes.json().catch(() => ({}));
+              if (provRes.status === 403) {
+                return sendJson(res, 403, provData);
+              }
+              if (provRes.ok && provData.message) provisionedMsg = provData.message;
+            } catch {}
+          }
         }
 
         // Option B: If user didn't type credentials, fetch saved credentials from peer (or local saved override)
         if (!username || !password) {
-          if (peer?.savedRdp?.username) username = username || peer.savedRdp.username;
-          if (peer?.savedRdp?.password) password = password || peer.savedRdp.password;
-          if ((!username || !password) && baseUrl && node?.online) {
-            try {
-              const credRes = await fetch(`${baseUrl}/api/integrations/peer-creds`, {
-                headers: peerAuthHeaders(peer)
-              });
-              if (credRes.status === 403) {
-                return sendJson(res, 403, await credRes.json().catch(() => ({})));
-              }
-              if (credRes.ok) {
-                const creds = await credRes.json();
-                if (!username && creds.rdp?.username) username = creds.rdp.username;
-                if (!password && creds.rdp?.password) password = creds.rdp.password;
-                if (!body.port && creds.rdp?.port) port = creds.rdp.port;
-              }
-            } catch {}
+          if (resolved.isSelf) {
+            if (!username) username = config.rdpCredentials?.username || os.userInfo().username || '';
+            if (!password) password = config.rdpCredentials?.password || '';
+          } else {
+            if (peer?.savedRdp?.username) username = username || peer.savedRdp.username;
+            if (peer?.savedRdp?.password) password = password || peer.savedRdp.password;
+            if ((!username || !password) && baseUrl && node?.online) {
+              try {
+                const credRes = await fetch(`${baseUrl}/api/integrations/peer-creds`, {
+                  headers: peerAuthHeaders(peer)
+                });
+                if (credRes.status === 403) {
+                  return sendJson(res, 403, await credRes.json().catch(() => ({})));
+                }
+                if (credRes.ok) {
+                  const creds = await credRes.json();
+                  if (!username && creds.rdp?.username) username = creds.rdp.username;
+                  if (!password && creds.rdp?.password) password = creds.rdp.password;
+                  if (!body.port && creds.rdp?.port) port = creds.rdp.port;
+                }
+              } catch {}
+            }
           }
         }
 
@@ -8047,9 +8160,27 @@ async function handleRequest(req, res) {
           saveConfig(config);
         }
 
+        const rdpFileUrl = `/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(node?.nodeId || body.targetNodeId)}&host=${encodeURIComponent(host)}&port=${encodeURIComponent(String(port))}&username=${encodeURIComponent(username)}`;
+        if (resolved.isSelf || !localViewer || mode === 'file' || mode === 'info') {
+          return sendJson(res, 200, {
+            ok: true,
+            clientSideOnly: true,
+            client: '.rdp',
+            target: `${host}:${port}`,
+            host,
+            port,
+            username,
+            autoLogin: false,
+            rdpFileUrl,
+            nodeName: node?.nodeName || peer?.nodeName || config.nodeName,
+            provisionedMsg
+          });
+        }
+
         const result = await launchRdpWithCredentials({ host, port, username, password, targetPlatform });
         return sendJson(res, 200, {
           ...result,
+          rdpFileUrl,
           nodeName: node?.nodeName || peer?.nodeName,
           username,
           provisionedMsg
@@ -8151,20 +8282,31 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, message: applyMsg, rustdesk: await detectRustDesk(config, true) });
       }
 
-      // Launch RustDesk connecting to a linked peer
+      // Launch RustDesk connecting to a linked peer (or return client URI/creds for remote viewers)
       if (req.method === 'POST' && pathname === '/api/mesh/remote/rustdesk') {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId, null);
-        if (!resolved || resolved.isSelf) {
-          return sendJson(res, 400, { error: 'Hãy chọn một máy đã liên kết khác để kết nối RustDesk.' });
+        if (!resolved) {
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích để kết nối RustDesk.' });
+        }
+        const localViewer = isLocalRequest(req);
+        if (resolved.isSelf && localViewer && !body.clientSideOnly) {
+          return sendJson(res, 400, { error: 'Bạn đang ngồi trực tiếp trên máy này rồi — không cần mở RustDesk tự kết nối chính mình.' });
         }
         const { node, peer, baseUrl } = resolved;
-        let targetId = (body.targetId && String(body.targetId).trim()) || node?.rustdesk?.id || peer?.rustdeskId || '';
-        let password = typeof body.password === 'string' ? body.password : (peer?.savedRustDeskPassword || '');
-        const directHost = node?.lanIp || peer?.lanIp || node?.tailscaleIp || peer?.tailscaleIp || '';
+        const localRd = resolved.isSelf ? await detectRustDesk(config) : null;
+        let targetId = resolved.isSelf
+          ? ((body.targetId && String(body.targetId).trim()) || config.rustdesk?.id || localRd?.id || '')
+          : ((body.targetId && String(body.targetId).trim()) || node?.rustdesk?.id || peer?.rustdeskId || '');
+        let password = resolved.isSelf
+          ? (typeof body.password === 'string' && body.password ? body.password : (config.rustdesk?.password || ''))
+          : (typeof body.password === 'string' ? body.password : (peer?.savedRustDeskPassword || ''));
+        const directHost = resolved.isSelf
+          ? (getPrimaryLanIp() || node?.lanIp || node?.tailscaleIp || '')
+          : (node?.lanIp || peer?.lanIp || node?.tailscaleIp || peer?.tailscaleIp || '');
 
         // Zero-Trust Control ACL check on remote machine when peer supports Control ACL
-        if (node?.online && node?.controlAclSupported && node?.callerControlAllowed === false) {
+        if (!resolved.isSelf && node?.online && node?.controlAclSupported && node?.callerControlAllowed === false) {
           try {
             const aclRes = await peerFetch(resolved, '/api/control-acl/status');
             if (aclRes.ok) {
@@ -8182,7 +8324,7 @@ async function handleRequest(req, res) {
           } catch {}
         }
 
-        if ((!targetId || !password) && baseUrl && node?.online) {
+        if (!resolved.isSelf && (!targetId || !password) && baseUrl && node?.online) {
           try {
             const credRes = await fetch(`${baseUrl}/api/integrations/peer-creds`, { headers: peerAuthHeaders(peer) });
             if (credRes.status === 403) {
@@ -8202,8 +8344,51 @@ async function handleRequest(req, res) {
           saveConfig(config);
         }
 
-        const result = await launchRustDeskConnect({ targetId, directHost, password });
-        return sendJson(res, 200, { ...result, nodeName: node?.nodeName || peer?.nodeName });
+        const uriTarget = targetId || directHost;
+        const rustdeskUri = targetId ? `rustdesk://connection/new/${targetId}` : '';
+        if (resolved.isSelf || !localViewer || body.clientSideOnly) {
+          if (!uriTarget) {
+            return sendJson(res, 400, { error: 'Máy đích chưa có RustDesk ID hoặc IP để kết nối.' });
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            clientSideOnly: true,
+            target: uriTarget,
+            targetId,
+            password,
+            directHost,
+            usedPassword: Boolean(password),
+            uri: rustdeskUri,
+            nodeName: node?.nodeName || peer?.nodeName || config.nodeName
+          });
+        }
+
+        try {
+          const result = await launchRustDeskConnect({ targetId, directHost, password });
+          return sendJson(res, 200, {
+            ...result,
+            targetId,
+            password,
+            uri: rustdeskUri,
+            nodeName: node?.nodeName || peer?.nodeName
+          });
+        } catch (err) {
+          // If client still has targetId, let UI fall back to rustdesk:// URI cleanly instead of dead-ending when possible.
+          if (targetId && body.allowUriFallback) {
+            return sendJson(res, 200, {
+              ok: true,
+              clientSideOnly: true,
+              serverLaunchError: err.message,
+              target: uriTarget,
+              targetId,
+              password,
+              usedPassword: Boolean(password),
+              uri: rustdeskUri,
+              nodeName: node?.nodeName || peer?.nodeName
+            });
+          }
+          return sendJson(res, 400, { error: err.message, targetId, uri: rustdeskUri });
+        }
       }
 
       // CrossDesk: save ID/password/directPort/webUrl, rescan, launch local OR install
@@ -8289,20 +8474,34 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/mesh/remote/crossdesk') {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId, null);
-        if (!resolved || resolved.isSelf) {
-          return sendJson(res, 400, { error: 'Hãy chọn một máy đã liên kết khác để kết nối CrossDesk.' });
+        if (!resolved) {
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích để kết nối CrossDesk.' });
+        }
+        const localViewer = isLocalRequest(req);
+        const reqMode = String(body.mode || 'desktop').toLowerCase();
+        if (resolved.isSelf && localViewer && reqMode === 'desktop' && !body.clientSideOnly) {
+          return sendJson(res, 400, { error: 'Bạn đang ngồi trực tiếp trên máy này rồi — dùng mode Web hoặc kết nối từ máy khác.' });
         }
         const { node, peer, baseUrl } = resolved;
-        let targetId = (body.targetId && String(body.targetId).trim()) || node?.crossdesk?.id || peer?.crossdeskId || '';
-        let password = typeof body.password === 'string' && body.password !== '' ? body.password : (peer?.savedCrossDeskPassword || '');
-        let directPort = Number(body.directPort) || node?.crossdesk?.directPort || peer?.crossdeskDirectPort || 52888;
+        const localTargetCd = resolved.isSelf ? await detectCrossDesk(config) : null;
+        let targetId = resolved.isSelf
+          ? ((body.targetId && String(body.targetId).trim()) || config.crossdesk?.id || localTargetCd?.id || '')
+          : ((body.targetId && String(body.targetId).trim()) || node?.crossdesk?.id || peer?.crossdeskId || '');
+        let password = resolved.isSelf
+          ? (typeof body.password === 'string' && body.password !== '' ? body.password : (config.crossdesk?.password || ''))
+          : (typeof body.password === 'string' && body.password !== '' ? body.password : (peer?.savedCrossDeskPassword || ''));
+        let directPort = resolved.isSelf
+          ? (Number(body.directPort) || config.crossdesk?.directPort || localTargetCd?.directPort || 52888)
+          : (Number(body.directPort) || node?.crossdesk?.directPort || peer?.crossdeskDirectPort || 52888);
         let webUrl = normalizeCrossDeskWebUrl(body.webUrl || node?.crossdesk?.webUrl || config.crossdesk?.webUrl);
-        const directHost = node?.routeType === 'tailscale' && node?.tailscaleIp
-          ? node.tailscaleIp
-          : (node?.lanIp || peer?.lanIp || node?.tailscaleIp || peer?.tailscaleIp || '');
+        const directHost = resolved.isSelf
+          ? (getPrimaryLanIp() || node?.lanIp || node?.tailscaleIp || '')
+          : (node?.routeType === 'tailscale' && node?.tailscaleIp
+            ? node.tailscaleIp
+            : (node?.lanIp || peer?.lanIp || node?.tailscaleIp || peer?.tailscaleIp || ''));
 
         // Zero-Trust Control ACL check on remote machine when peer supports Control ACL
-        if (node?.online && node?.controlAclSupported && node?.callerControlAllowed === false) {
+        if (!resolved.isSelf && node?.online && node?.controlAclSupported && node?.callerControlAllowed === false) {
           try {
             const aclRes = await peerFetch(resolved, '/api/control-acl/status');
             if (aclRes.ok) {
@@ -8320,7 +8519,7 @@ async function handleRequest(req, res) {
           } catch {}
         }
 
-        if ((!targetId || !password) && baseUrl && node?.online) {
+        if (!resolved.isSelf && (!targetId || !password) && baseUrl && node?.online) {
           try {
             const credRes = await fetch(`${baseUrl}/api/integrations/peer-creds`, { headers: peerAuthHeaders(peer) });
             if (credRes.status === 403) {
@@ -8349,16 +8548,17 @@ async function handleRequest(req, res) {
         }
 
         const directAddress = directHost ? `${directHost}:${directPort}` : '';
-        const localCd = await detectCrossDesk(config);
-        const mode = String(body.mode || 'desktop').toLowerCase();
-        const nodeName = node?.nodeName || peer?.nodeName || resolved.nodeId;
+        const localCd = localTargetCd || await detectCrossDesk(config);
+        const mode = reqMode;
+        const nodeName = node?.nodeName || peer?.nodeName || resolved.nodeId || config.nodeName;
 
-        if (mode === 'info' || mode === 'web') {
+        if (mode === 'info' || mode === 'web' || resolved.isSelf || !localViewer || body.clientSideOnly) {
           return sendJson(res, 200, {
             ok: true,
-            mode,
+            mode: (resolved.isSelf || !localViewer || body.clientSideOnly) && mode === 'desktop' ? 'web' : mode,
+            clientSideOnly: resolved.isSelf || !localViewer || Boolean(body.clientSideOnly),
             nodeName,
-            platform: node?.platform || peer?.platform || '',
+            platform: node?.platform || peer?.platform || os.platform(),
             targetId,
             password,
             hasPassword: Boolean(password),
@@ -8630,25 +8830,39 @@ async function handleRequest(req, res) {
           });
           config.activeModel = body.model;
           config.defaultModel = body.model;
+          if (body.syncLeadAi) {
+            config.leadAi = { nodeId: config.nodeId, engine: 'local-ai', model: body.model };
+          }
           saveConfig(config);
-          return sendJson(res, 200, out);
+          invalidateSystemProfileCache();
+          return sendJson(res, 200, { ...out, nodeId: config.nodeId, leadAi: config.leadAi });
         }
         if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
         const remoteRes = await fetch(`${resolved.baseUrl}/api/peer-ai/switch-model`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
-          body: JSON.stringify(body)
+          body: JSON.stringify({ ...body, numCtx: Number(body.numCtx ?? config.ollamaNumCtx) || 0 })
         });
         const data = await remoteRes.json();
-        if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
-        return sendJson(res, remoteRes.status, data);
+        if (remoteRes.ok) {
+          if (body.syncLeadAi) {
+            config.leadAi = { nodeId: resolved.node.nodeId, engine: 'local-ai', model: body.model };
+            saveConfig(config);
+          }
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, { ...data, nodeId: resolved.node.nodeId, leadAi: config.leadAi });
       }
 
       if (req.method === 'POST' && pathname === '/api/ai-control/unload-model') {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
-        if (resolved.isSelf) return sendJson(res, 200, await unloadOllamaModel(config.ollamaUrl, body.model));
+        if (resolved.isSelf) {
+          const out = await unloadOllamaModel(config.ollamaUrl, body.model);
+          invalidateSystemProfileCache();
+          return sendJson(res, 200, out);
+        }
         if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
         const remoteRes = await fetch(`${resolved.baseUrl}/api/peer-ai/unload-model`, {
           method: 'POST',
@@ -10177,17 +10391,21 @@ async function handleRequest(req, res) {
         const out = await switchOllamaModel(config.ollamaUrl, {
           model: body.model,
           preload: body.preload !== false,
-          unloadOthers: body.unloadOthers !== false
+          unloadOthers: body.unloadOthers !== false,
+          numCtx: Number(body.numCtx ?? config.ollamaNumCtx) || 0
         });
         config.activeModel = body.model;
         config.defaultModel = body.model;
         saveConfig(config);
+        invalidateSystemProfileCache();
         return sendJson(res, 200, out);
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/unload-model') {
         const body = await readJsonBody(req);
-        return sendJson(res, 200, await unloadOllamaModel(config.ollamaUrl, body.model));
+        const out = await unloadOllamaModel(config.ollamaUrl, body.model);
+        invalidateSystemProfileCache();
+        return sendJson(res, 200, out);
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/pull-model') {

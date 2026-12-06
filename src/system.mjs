@@ -11,6 +11,13 @@ const execFileAsync = promisify(execFile);
 
 let cachedGpu = null;
 let cachedAgy = null;
+let cachedSystemProfile = { at: 0, nodeId: '', data: null };
+let systemProfileInFlight = null;
+
+/** Clear cached system profile so model switches, integrations, or config edits reflect immediately. */
+export function invalidateSystemProfileCache() {
+  cachedSystemProfile = { at: 0, nodeId: '', data: null };
+}
 
 function checkLocalPortOpen(port, timeoutMs = 400) {
   return new Promise((resolve) => {
@@ -385,97 +392,135 @@ export async function detectOllama(ollamaUrl) {
   }
 }
 
-export async function getSystemProfile(config, busyState) {
-  const [gpu, agents, ollama, rdpPortOpen, vncPortOpen, rustdesk, crossdesk, tailscale, telemetry] = await Promise.all([
-    detectGpu(),
-    detectAllAiClis(),
-    getOllamaDetails(config.ollamaUrl),
-    checkLocalPortOpen(3389, 350),
-    checkLocalPortOpen(5900, 350),
-    detectRustDesk(config),
-    detectCrossDesk(config),
-    detectTailscale(),
-    getCachedLiveSnapshot(4500)
-  ]);
+export async function getSystemProfile(config, busyState, { force = false } = {}) {
+  const now = Date.now();
+  const nodeId = String(config?.nodeId || '');
+  if (
+    !force &&
+    cachedSystemProfile.data &&
+    cachedSystemProfile.nodeId === nodeId &&
+    now - cachedSystemProfile.at < 1800
+  ) {
+    return {
+      ...cachedSystemProfile.data,
+      nodeName: config.nodeName,
+      aiRole: config.aiRole || 'auto',
+      activeModel:
+        config.activeModel ||
+        cachedSystemProfile.data.ollama?.loadedModels?.[0]?.name ||
+        cachedSystemProfile.data.ollama?.models?.[0]?.name ||
+        config.defaultModel ||
+        '',
+      projects: config.projects || [],
+      busy: Boolean(busyState.busy),
+      currentTask: busyState.currentTask || null,
+      updatedAt: new Date().toISOString()
+    };
+  }
+  if (!force && systemProfileInFlight) {
+    return systemProfileInFlight;
+  }
 
-  const totalMemGb = Math.round((os.totalmem() / 1024 / 1024 / 1024) * 10) / 10;
-  const freeMemGb = Math.round((os.freemem() / 1024 / 1024 / 1024) * 10) / 10;
-  const cpus = os.cpus();
-  const primaryLan = getPrimaryLanInfo();
-  const rdpPort = config?.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389);
-  const activeModel =
-    config.activeModel ||
-    ollama.loadedModels?.[0]?.name ||
-    ollama.models?.[0]?.name ||
-    config.defaultModel ||
-    '';
+  systemProfileInFlight = (async () => {
+    const [gpu, agents, ollama, rdpPortOpen, vncPortOpen, rustdesk, crossdesk, tailscale, telemetry] = await Promise.all([
+      detectGpu(),
+      detectAllAiClis(),
+      getOllamaDetails(config.ollamaUrl),
+      checkLocalPortOpen(3389, 350),
+      checkLocalPortOpen(5900, 350),
+      detectRustDesk(config),
+      detectCrossDesk(config),
+      detectTailscale(),
+      getCachedLiveSnapshot(4500)
+    ]);
 
-  return {
-    nodeId: config.nodeId,
-    nodeName: config.nodeName,
-    defaultName: config.defaultNodeName || os.hostname(),
-    platform: os.platform(),
-    arch: os.arch(),
-    osUser: os.userInfo().username || '',
-    sessionType: process.platform === 'linux' ? (process.env.XDG_SESSION_TYPE || (process.env.WAYLAND_DISPLAY ? 'wayland' : 'x11')) : os.platform(),
-    aiRole: config.aiRole || 'auto',
-    activeModel,
-    agents,
-    agy: agents.agy || { available: false, version: null },
-    rdp: {
-      available: rdpPortOpen || (os.platform() === 'darwin' && vncPortOpen),
-      port: rdpPort,
-      rdp3389: rdpPortOpen,
-      vnc5900: vncPortOpen,
-      username: config?.rdpCredentials?.username || os.userInfo().username || '',
-      hasPassword: Boolean(config?.rdpCredentials?.password)
-    },
-    rustdesk: {
-      installed: rustdesk.installed,
-      id: rustdesk.id || '',
-      hasPassword: rustdesk.hasPassword
-    },
-    crossdesk: {
-      installed: crossdesk.installed,
-      id: crossdesk.id || '',
-      hasPassword: crossdesk.hasPassword,
-      directPort: crossdesk.directPort || 52888,
-      webUrl: crossdesk.webUrl || 'https://web.crossdesk.cn/'
-    },
-    tailscale: {
-      installed: tailscale.installed,
-      running: tailscale.running,
-      selfIp: tailscale.selfIp || '',
-      dnsName: tailscale.dnsName || ''
-    },
-    lanIp: primaryLan.address,
-    macAddress: primaryLan.mac || config.selfMacAddress || '',
-    macAddresses: Array.from(new Set([
-      ...(getPhysicalMacInfo().macAddresses || []),
-      ...(Array.isArray(config.selfMacAddresses) ? config.selfMacAddresses : []),
-      ...(config.selfMacAddress ? [config.selfMacAddress] : [])
-    ].filter(Boolean))),
-    broadcastIp: primaryLan.broadcast || config.selfBroadcastIp || '255.255.255.255',
-    allIps: getLanAddresses().map((i) => i.address),
-    httpPort: config.httpPort,
-    uptimeSec: Math.round(os.uptime()),
-    cpu: {
-      model: cpus[0]?.model?.trim() || 'Unknown CPU',
-      cores: cpus.length
-    },
-    ram: {
-      totalGb: totalMemGb,
-      freeGb: freeMemGb,
-      usedGb: Math.round((totalMemGb - freeMemGb) * 10) / 10
-    },
-    gpu,
-    telemetry,
-    disk: telemetry?.disk || null,
-    ollama,
-    projects: config.projects || [],
-    busy: Boolean(busyState.busy),
-    currentTask: busyState.currentTask || null,
-    aiScore: (gpu.vramGb || 0) * 10 + (ollama.available ? 50 : 0) + Math.min(totalMemGb, 128) * 0.5,
-    updatedAt: new Date().toISOString()
-  };
+    const totalMemGb = Math.round((os.totalmem() / 1024 / 1024 / 1024) * 10) / 10;
+    const freeMemGb = Math.round((os.freemem() / 1024 / 1024 / 1024) * 10) / 10;
+    const cpus = os.cpus();
+    const primaryLan = getPrimaryLanInfo();
+    const rdpPort = config?.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389);
+    const activeModel =
+      config.activeModel ||
+      ollama.loadedModels?.[0]?.name ||
+      ollama.models?.[0]?.name ||
+      config.defaultModel ||
+      '';
+
+    const profile = {
+      nodeId: config.nodeId,
+      nodeName: config.nodeName,
+      defaultName: config.defaultNodeName || os.hostname(),
+      platform: os.platform(),
+      arch: os.arch(),
+      osUser: os.userInfo().username || '',
+      sessionType: process.platform === 'linux' ? (process.env.XDG_SESSION_TYPE || (process.env.WAYLAND_DISPLAY ? 'wayland' : 'x11')) : os.platform(),
+      aiRole: config.aiRole || 'auto',
+      activeModel,
+      agents,
+      agy: agents.agy || { available: false, version: null },
+      rdp: {
+        available: rdpPortOpen || (os.platform() === 'darwin' && vncPortOpen),
+        port: rdpPort,
+        rdp3389: rdpPortOpen,
+        vnc5900: vncPortOpen,
+        username: config?.rdpCredentials?.username || os.userInfo().username || '',
+        hasPassword: Boolean(config?.rdpCredentials?.password)
+      },
+      rustdesk: {
+        installed: rustdesk.installed,
+        id: rustdesk.id || '',
+        hasPassword: rustdesk.hasPassword
+      },
+      crossdesk: {
+        installed: crossdesk.installed,
+        id: crossdesk.id || '',
+        hasPassword: crossdesk.hasPassword,
+        directPort: crossdesk.directPort || 52888,
+        webUrl: crossdesk.webUrl || 'https://web.crossdesk.cn/'
+      },
+      tailscale: {
+        installed: tailscale.installed,
+        running: tailscale.running,
+        selfIp: tailscale.selfIp || '',
+        dnsName: tailscale.dnsName || ''
+      },
+      lanIp: primaryLan.address,
+      macAddress: primaryLan.mac || config.selfMacAddress || '',
+      macAddresses: Array.from(new Set([
+        ...(getPhysicalMacInfo().macAddresses || []),
+        ...(Array.isArray(config.selfMacAddresses) ? config.selfMacAddresses : []),
+        ...(config.selfMacAddress ? [config.selfMacAddress] : [])
+      ].filter(Boolean))),
+      broadcastIp: primaryLan.broadcast || config.selfBroadcastIp || '255.255.255.255',
+      allIps: getLanAddresses().map((i) => i.address),
+      httpPort: config.httpPort,
+      uptimeSec: Math.round(os.uptime()),
+      cpu: {
+        model: cpus[0]?.model?.trim() || 'Unknown CPU',
+        cores: cpus.length
+      },
+      ram: {
+        totalGb: totalMemGb,
+        freeGb: freeMemGb,
+        usedGb: Math.round((totalMemGb - freeMemGb) * 10) / 10
+      },
+      gpu,
+      telemetry,
+      disk: telemetry?.disk || null,
+      ollama,
+      projects: config.projects || [],
+      busy: Boolean(busyState.busy),
+      currentTask: busyState.currentTask || null,
+      aiScore: (gpu.vramGb || 0) * 10 + (ollama.available ? 50 : 0) + Math.min(totalMemGb, 128) * 0.5,
+      updatedAt: new Date().toISOString()
+    };
+    cachedSystemProfile = { at: Date.now(), nodeId, data: profile };
+    return profile;
+  })();
+
+  try {
+    return await systemProfileInFlight;
+  } finally {
+    systemProfileInFlight = null;
+  }
 }
