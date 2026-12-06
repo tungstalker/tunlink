@@ -455,7 +455,10 @@ export async function openRdpClient(host, port = 3389) {
 }
 
 export async function openUrlOnMachine(rawUrl) {
-  const clean = String(rawUrl || '').trim();
+  let clean = String(rawUrl || '').trim();
+  if (/^(localhost|127\.0\.0\.1|[\w.-]+\.[a-z]{2,})(:\d+)?(\/|$)/i.test(clean) && !/^[a-z][a-z0-9+.-]*:/i.test(clean)) {
+    clean = `http://${clean}`;
+  }
   if (!/^https?:\/\//i.test(clean)) {
     throw new Error('Chỉ hỗ trợ mở liên kết http:// hoặc https://');
   }

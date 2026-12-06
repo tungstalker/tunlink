@@ -46,7 +46,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.37</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.38</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -160,7 +160,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.37</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.38</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -253,6 +253,7 @@
             <a href="/workflow" class="tab-btn" data-tab="tab-workflow" data-slug="workflow"><span class="nav-ic">🔀</span><span>Workflow</span><span id="nav-workflow-badge" class="nav-badge hidden">0</span></a>
             <a href="/daily" class="tab-btn" data-tab="tab-daily-tasks" data-slug="daily"><span class="nav-ic">📅</span><span>Daily Task</span><span id="nav-daily-badge" class="nav-badge hidden">0</span></a>
             <a href="/worklog" class="tab-btn" data-tab="tab-worklog" data-slug="worklog"><span class="nav-ic">📋</span><span>Log công việc</span><span id="nav-worklog-badge" class="nav-badge hidden">0</span></a>
+            <a href="/audit" class="tab-btn" data-tab="tab-audit" data-slug="audit"><span class="nav-ic">🩺</span><span>Kiểm chứng AI</span><span id="nav-audit-badge" class="nav-badge hidden">0</span></a>
             <a href="/alliance" class="tab-btn" data-tab="tab-alliance" data-slug="alliance"><span class="nav-ic">🤝</span><span>Liên minh Swarm</span></a>
             <a href="/models" class="tab-btn" data-tab="tab-model-lab" data-slug="models"><span class="nav-ic">🧪</span><span>Test Local AI Model</span></a>
             <a href="/aipool" class="tab-btn" data-tab="tab-aipool" data-slug="aipool"><span class="nav-ic">🔑</span><span>API &amp; Xoay vòng AI</span></a>
@@ -3025,6 +3026,7 @@
                 <select id="dtp-log-filter-date-mode" title="Lọc theo ngày">
                   <option value="all" selected>📅 Tất cả các ngày</option>
                   <option value="today">📌 Hôm nay</option>
+                  <option value="yesterday">⏪ Hôm qua (Hôm trước)</option>
                   <option value="custom">🗓️ Chọn ngày cụ thể</option>
                 </select>
                 <input id="dtp-log-filter-date" type="date" class="hidden" title="Chọn ngày báo cáo" />
@@ -3033,10 +3035,12 @@
                 </select>
                 <select id="dtp-log-filter-status" title="Lọc theo trạng thái">
                   <option value="">Mọi tình trạng</option>
+                  <option value="issues">⚠️❌ Lỗi &amp; Cảnh báo</option>
+                  <option value="anomaly">🩺 Bất thường ẩn trong log</option>
                   <option value="done">✅ Hoàn thành</option>
                   <option value="running">⚡ Đang chạy</option>
-                  <option value="warning">⚠️ Cảnh báo</option>
-                  <option value="error">❌ Lỗi</option>
+                  <option value="warning">⚠️ Chỉ Cảnh báo</option>
+                  <option value="error">❌ Chỉ Lỗi</option>
                   <option value="info">ℹ️ Ghi chú</option>
                 </select>
                 <input id="dtp-log-search" type="search" class="wld-toolbar-search" placeholder="Tìm trong báo cáo Daily Task..." />
@@ -3060,6 +3064,7 @@
                   </p>
                 </div>
                 <div class="wld-head-actions">
+                  <button type="button" id="btn-wlp-open-audit" class="btn btn-secondary btn-xs">🩺 Kiểm chứng AI</button>
                   <button type="button" id="btn-wlp-refresh" class="btn btn-secondary btn-xs">🔄 Làm mới</button>
                   <button type="button" id="btn-wlp-toggle-form" class="btn btn-primary btn-xs">➕ Ghi báo cáo</button>
                   <button type="button" id="btn-wlp-settings" class="btn btn-ghost btn-xs">⚙️ Dọn dẹp 7/14/30 ngày</button>
@@ -3068,6 +3073,7 @@
               </div>
 
               <div id="wlp-kpi-grid" class="wld-kpi-grid mt-12"></div>
+              <div id="wlp-anomaly-banner" class="wld-audit-banner mt-12 hidden"></div>
             </section>
 
             <section id="wlp-add-card" class="card mt-12 hidden">
@@ -3113,22 +3119,95 @@
                 </select>
                 <select id="wlp-filter-status" title="Lọc theo trạng thái">
                   <option value="">Mọi trạng thái</option>
+                  <option value="issues">⚠️❌ Lỗi &amp; Cảnh báo</option>
+                  <option value="anomaly">🩺 Bất thường ẩn trong log Đã xong</option>
+                  <option value="error">❌ Chỉ Lỗi (error)</option>
+                  <option value="warning">⚠️ Chỉ Cảnh báo (warning)</option>
                   <option value="done">✅ Hoàn thành</option>
-                  <option value="warning">⚠️ Cảnh báo</option>
-                  <option value="error">❌ Lỗi</option>
                   <option value="info">ℹ️ Ghi chú</option>
                 </select>
                 <select id="wlp-filter-range" title="Khoảng thời gian">
                   <option value="all" selected>🕒 Tất cả thời gian</option>
                   <option value="today">📌 Hôm nay</option>
+                  <option value="yesterday">⏪ Hôm qua (Hôm trước)</option>
                   <option value="7d">📅 7 ngày qua</option>
                   <option value="30d">🗓️ 30 ngày qua</option>
+                  <option value="custom">🗓️ Chọn ngày cụ thể</option>
                 </select>
+                <input id="wlp-filter-date" type="date" class="hidden" title="Chọn ngày log công việc" />
               </div>
+
+              <div id="wlp-filter-summary" class="dtp-log-summary-bar mt-10"></div>
 
               <div id="wlp-list" class="wld-feed mt-12">
                 <p class="muted small-text">Đang tải Log công việc...</p>
               </div>
+            </section>
+          </div>
+
+          <!-- TAB: Dedicated AI Log Anomaly Audit & Verification Page (/audit) -->
+          <div id="tab-audit" class="tab-pane hidden">
+            <section class="card">
+              <div class="wld-page-head">
+                <div class="wld-page-title-block">
+                  <h2>🩺 Kiểm chứng bất thường Log công việc (AI Audit &amp; Retest)</h2>
+                  <p class="wld-page-sub">
+                    Tổng hợp tự động các dấu hiệu lỗi, cảnh báo và bất thường ẩn từ <code>worklog</code>, <code>daily-tasks</code>, <code>swarm</code>, <code>self-evolve</code> &amp; <code>watchdog</code> để AI xem, xác minh lỗi thật, sửa dứt điểm và chạy retest.
+                  </p>
+                </div>
+                <div class="wld-head-actions">
+                  <button type="button" id="btn-audit-rescan" class="btn btn-secondary btn-xs">🔄 Quét lại log</button>
+                  <button type="button" id="btn-audit-retest" class="btn btn-accent btn-xs">🧪 Chạy Retest hệ thống</button>
+                  <button type="button" id="btn-audit-copy-md" class="btn btn-primary btn-xs">📋 Copy Markdown cho AI</button>
+                  <button type="button" id="btn-audit-back-worklog" class="btn btn-ghost btn-xs">⬅️ Log công việc</button>
+                </div>
+              </div>
+
+              <div id="audit-kpi-grid" class="wld-kpi-grid mt-12"></div>
+            </section>
+
+            <section id="audit-retest-card" class="card mt-12 hidden">
+              <div class="card-head">
+                <h2>🧪 Kết quả Kiểm chứng &amp; Retest tự động</h2>
+                <span id="audit-retest-pill" class="pill pill-blue">Chưa chạy</span>
+              </div>
+              <div id="audit-retest-body" class="mt-8"></div>
+            </section>
+
+            <section class="card mt-12">
+              <div class="wld-toolbar">
+                <input id="audit-search" type="search" class="wld-toolbar-search" placeholder="Tìm theo lỗi, file nguồn, máy, nội dung log..." />
+                <select id="audit-filter-category" title="Phân loại bất thường">
+                  <option value="">Mọi phân loại</option>
+                  <option value="code-bug">🐞 Lỗi mã nguồn (code-bug)</option>
+                  <option value="misclassified-log">🏷️ Gắn nhầm trạng thái</option>
+                  <option value="env-config">⚙️ Cấu hình / Môi trường</option>
+                  <option value="model-quota">⏳ Quota / Model</option>
+                </select>
+                <select id="audit-filter-status" title="Trạng thái kiểm chứng">
+                  <option value="">Mọi trạng thái xác minh</option>
+                  <option value="unverified">🔍 Chưa kiểm chứng</option>
+                  <option value="verified_bug">🐞 Xác nhận lỗi thật</option>
+                  <option value="fixed_retested">✅ Đã sửa &amp; Retest đạt</option>
+                  <option value="env_issue">⚙️ Lỗi môi trường / Ngoài code</option>
+                  <option value="false_positive">↩️ Báo nhầm / Bỏ qua</option>
+                </select>
+              </div>
+
+              <div id="audit-findings-list" class="wld-feed mt-12">
+                <p class="muted small-text">Đang quét bất thường trong log công việc...</p>
+              </div>
+            </section>
+
+            <section class="card mt-12">
+              <div class="card-head">
+                <div>
+                  <h2>📄 Bản tóm tắt chuẩn Markdown cho AI đọc &amp; kiểm chứng</h2>
+                  <span class="muted small-text">Endpoint API trực tiếp: <code>GET /api/worklog/audit?format=markdown</code></span>
+                </div>
+                <button type="button" id="btn-audit-toggle-md" class="btn btn-secondary btn-xs">👁️ Hiện / Ẩn Markdown</button>
+              </div>
+              <pre id="audit-markdown-preview" class="audit-md-pre mt-10 hidden"></pre>
             </section>
           </div>
         </div>
@@ -3250,8 +3329,11 @@
                 </select>
                 <select id="worklog-filter-status" title="Lọc theo trạng thái">
                   <option value="">Mọi trạng thái</option>
-                  <option value="done">✅ Hoàn thành</option>
+                  <option value="issues">⚠️❌ Lỗi &amp; Cảnh báo</option>
+                  <option value="anomaly">🩺 Bất thường ẩn</option>
                   <option value="error">❌ Lỗi</option>
+                  <option value="warning">⚠️ Cảnh báo</option>
+                  <option value="done">✅ Hoàn thành</option>
                   <option value="info">ℹ️ Ghi chú</option>
                 </select>
               </div>

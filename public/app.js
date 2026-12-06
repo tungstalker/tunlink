@@ -41,6 +41,7 @@ const TAB_TO_SLUG = {
   'tab-workflow': 'workflow',
   'tab-daily-tasks': 'daily',
   'tab-worklog': 'worklog',
+  'tab-audit': 'audit',
   'tab-alliance': 'alliance',
   'tab-model-lab': 'models',
   'tab-aipool': 'aipool',
@@ -68,6 +69,8 @@ const SLUG_TO_TAB = {
   dailytasks: 'tab-daily-tasks',
   worklog: 'tab-worklog',
   worklogs: 'tab-worklog',
+  audit: 'tab-audit',
+  'worklog-audit': 'tab-audit',
   alliance: 'tab-alliance',
   models: 'tab-model-lab',
   bench: 'tab-model-lab',
@@ -473,6 +476,16 @@ function platformBadge(platform) {
   return `💻 ${platform || 'OS'}`;
 }
 
+async function readJsonResponseSafe(res, fallback = {}) {
+  try {
+    const raw = await res.text();
+    if (!raw || !raw.trim()) return fallback;
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
 async function fetchMesh() {
   try {
     const res = await fetch('/api/mesh/nodes');
@@ -481,7 +494,9 @@ async function fetchMesh() {
       return;
     }
     if (!res.ok) return;
-    meshData = await res.json();
+    const parsed = await readJsonResponseSafe(res, null);
+    if (!parsed || typeof parsed !== 'object') return;
+    meshData = parsed;
     if (Array.isArray(meshData.swarms)) {
       swarmMembershipsFallback = null;
     } else if (!swarmFallbackAttempted) {
@@ -2932,9 +2947,13 @@ async function loadTelemetry() {
   strip.innerHTML = '<span class="muted">Đang đo thông số trực tiếp...</span>';
   try {
     const res = await fetch(`/api/mesh/telemetry?nodeId=${encodeURIComponent(nodeId)}`);
-    const data = await res.json();
+    const data = await readJsonResponseSafe(res, { error: `Phản hồi không hợp lệ (HTTP ${res.status})` });
     if (!res.ok) {
       strip.innerHTML = `<span class="muted">⚠️ ${escapeHtml(data.error || 'Không lấy được thông số')}</span>`;
+      return;
+    }
+    if (data.unsupported) {
+      strip.innerHTML = `<span class="tele-chip">🌐 ${escapeHtml(data.message || 'Thiết bị trình duyệt web')}</span>`;
       return;
     }
     const chips = [
@@ -8221,6 +8240,7 @@ document.getElementById('qchat-input')?.addEventListener('keydown', (e) => {
 // CENTRALIZED AI WORK LOG MODULE (Right Sidebar)
 // =========================================================
 let lastWorklogFp = '';
+let sidebarWorklogQueryCache = { key: '', at: 0, entries: null, inflight: false };
 
 function renderWorklog() {
   if (!meshData) return;
@@ -8230,13 +8250,15 @@ function renderWorklog() {
   const statusFilter = document.getElementById('worklog-filter-status');
   if (!listEl) return;
 
-  const entries = meshData.worklog || [];
-  if (countPill) countPill.textContent = String(entries.length);
+  const baseEntries = meshData.worklog || [];
+  const totalAll = meshData.worklogSummary?.totalAll ?? baseEntries.length;
+  if (countPill) countPill.textContent = String(totalAll);
 
   // Populate machine filter dropdown dynamically without breaking selection
   if (nodeFilter && document.activeElement !== nodeFilter) {
     const prev = nodeFilter.value;
-    const nodeNames = Array.from(new Set(entries.map((e) => e.nodeName).filter(Boolean)));
+    const summaryNodes = Array.isArray(meshData.worklogSummary?.nodes) ? meshData.worklogSummary.nodes : [];
+    const nodeNames = Array.from(new Set([...summaryNodes, ...baseEntries.map((e) => e.nodeName)].filter(Boolean)));
     nodeFilter.innerHTML = [
       '<option value="">Tất cả máy &amp; AI</option>',
       ...nodeNames.map((name) => `<option value="${escapeHtml(name)}">🖥️ ${escapeHtml(name)}</option>`)
@@ -8246,13 +8268,49 @@ function renderWorklog() {
 
   const selNode = nodeFilter?.value || '';
   const selStatus = statusFilter?.value || '';
-  const filtered = entries.filter((e) => {
+  const queryKey = `${selNode}|${selStatus}`;
+
+  let sourceEntries = baseEntries;
+  if (selStatus || selNode) {
+    const cacheValid = sidebarWorklogQueryCache.key === queryKey
+      && Array.isArray(sidebarWorklogQueryCache.entries)
+      && (Date.now() - sidebarWorklogQueryCache.at < 15000);
+    if (cacheValid) {
+      sourceEntries = sidebarWorklogQueryCache.entries;
+    } else if (!sidebarWorklogQueryCache.inflight) {
+      sidebarWorklogQueryCache.inflight = true;
+      const qs = new URLSearchParams({ limit: '60', nodeId: selNode, status: selStatus });
+      fetch(`/api/worklog?${qs.toString()}`, { cache: 'no-store' })
+        .then((r) => (r.ok ? readJsonResponseSafe(r, null) : null))
+        .then((d) => {
+          sidebarWorklogQueryCache = {
+            key: queryKey,
+            at: Date.now(),
+            entries: Array.isArray(d?.entries) ? d.entries : baseEntries,
+            inflight: false
+          };
+          lastWorklogFp = '';
+          renderWorklog();
+        })
+        .catch(() => {
+          sidebarWorklogQueryCache.inflight = false;
+        });
+    }
+  }
+
+  const filtered = sourceEntries.filter((e) => {
     if (selNode && e.nodeName !== selNode) return false;
+    if (selStatus === 'issues') {
+      return e.status === 'error' || e.status === 'warning' || Boolean(e.health?.hasAnomaly);
+    }
+    if (selStatus === 'anomaly') {
+      return Boolean(e.health?.hasAnomaly);
+    }
     if (selStatus && e.status !== selStatus) return false;
     return true;
   });
 
-  const fp = JSON.stringify({ selNode, selStatus, ids: filtered.slice(0, 50).map((e) => e.id) });
+  const fp = JSON.stringify({ selNode, selStatus, count: filtered.length, ids: filtered.slice(0, 50).map((e) => e.id) });
   if (fp === lastWorklogFp) return;
   lastWorklogFp = fp;
 
@@ -8295,8 +8353,16 @@ window.deleteWorklogEntry = async function (id) {
   }
 };
 
-document.getElementById('worklog-filter-node')?.addEventListener('change', () => { lastWorklogFp = ''; renderWorklog(); });
-document.getElementById('worklog-filter-status')?.addEventListener('change', () => { lastWorklogFp = ''; renderWorklog(); });
+document.getElementById('worklog-filter-node')?.addEventListener('change', () => {
+  sidebarWorklogQueryCache = { key: '', at: 0, entries: null, inflight: false };
+  lastWorklogFp = '';
+  renderWorklog();
+});
+document.getElementById('worklog-filter-status')?.addEventListener('change', () => {
+  sidebarWorklogQueryCache = { key: '', at: 0, entries: null, inflight: false };
+  lastWorklogFp = '';
+  renderWorklog();
+});
 
 document.getElementById('btn-worklog-clear')?.addEventListener('click', async () => {
   if (!confirm('Xóa toàn bộ Log công việc AI để giải phóng bộ nhớ?')) return;

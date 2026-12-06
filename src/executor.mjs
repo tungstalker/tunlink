@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import vm from 'node:vm';
 import crypto from 'node:crypto';
-import { exec, execFile } from 'node:child_process';
+import { exec, execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { getEnhancedEnv } from './ai-models.mjs';
 import {
@@ -26,6 +27,76 @@ export function safeResolve(projectRoot, relPath) {
     throw new Error(`Path escapes project root: ${relPath}`);
   }
   return full;
+}
+
+const BOGUS_PATCH_PATH_RE = /^(đường\/dẫn|path\/to\/|example\/)/i;
+const BOGUS_PATCH_FILE_RE = /(^|\/)file_bị_lỗi\.js$/i;
+const PLACEHOLDER_CONTENT_RE = /^(TOÀN BỘ nội dung file mới|Nội dung mới hoặc đã chỉnh sửa|<mã nguồn hoàn chỉnh>|<full updated)/im;
+const MISSING_TOOL_OUTPUT_RE = /không có công cụ đọc\/?ghi|không có quyền đọc trực tiếp|không thể truy cập thực tế|no output produced|run ended with no output|không có kết quả.*được đính kèm|không có dữ liệu kết quả kiểm tra thật/i;
+
+export function hasPlaceholderOrMissingTool(text = '') {
+  const s = String(text || '').trim();
+  if (!s) return true;
+  if (MISSING_TOOL_OUTPUT_RE.test(s)) return true;
+  if (/^(TOÀN BỘ nội dung|Nội dung mới hoặc đã chỉnh sửa)/i.test(s)) return true;
+  return false;
+}
+
+export function validateWorkerPatch(relPath, content, existingContent = null) {
+  const clean = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '').trim();
+  if (!clean) return { ok: false, reason: 'Đường dẫn file trống.' };
+  if (BOGUS_PATCH_PATH_RE.test(clean) || BOGUS_PATCH_FILE_RE.test(clean)) {
+    return { ok: false, reason: `Từ chối đường dẫn giả/mẫu: ${clean}` };
+  }
+  if (typeof content !== 'string') {
+    return { ok: false, reason: `Nội dung patch không phải chuỗi cho ${clean}` };
+  }
+  const trimmed = content.trim();
+  if (!trimmed && /\.(js|mjs|cjs|ts|json|html|css|md)$/i.test(clean)) {
+    return { ok: false, reason: `Từ chối ghi nội dung rỗng vào ${clean}` };
+  }
+  if (PLACEHOLDER_CONTENT_RE.test(trimmed) || (trimmed.length < 240 && /(TOÀN BỘ nội dung file mới|Nội dung mới hoặc đã chỉnh sửa)/i.test(trimmed))) {
+    return { ok: false, reason: `Phát hiện nội dung mẫu/placeholder trong patch cho ${clean}` };
+  }
+  if (
+    typeof existingContent === 'string' &&
+    existingContent.length > 250 &&
+    trimmed.length < 140 &&
+    trimmed.length < existingContent.length * 0.25
+  ) {
+    return { ok: false, reason: `Patch rút ngắn bất thường file ${clean} (${existingContent.length} → ${trimmed.length} ký tự)` };
+  }
+  if (/\.json$/i.test(clean)) {
+    try {
+      JSON.parse(content);
+    } catch (err) {
+      return { ok: false, reason: `Patch JSON không hợp lệ (${clean}): ${err.message}` };
+    }
+  }
+  if (/\.(mjs|js|cjs)$/i.test(clean)) {
+    const looksEsm = /^\s*(import|export)\b/m.test(content) || /\.mjs$/i.test(clean);
+    if (!looksEsm) {
+      try {
+        new vm.Script(content, { filename: clean });
+        return { ok: true };
+      } catch {
+        // Fall through to ESM syntax check below in case .js file uses ESM syntax
+      }
+    }
+    try {
+      execFileSync(process.execPath, ['--input-type=module', '--check'], {
+        input: content,
+        encoding: 'utf8',
+        stdio: ['pipe', 'pipe', 'pipe'],
+        timeout: 5000,
+        windowsHide: true
+      });
+    } catch (err) {
+      const msg = String(err?.stderr || err?.message || 'SyntaxError').split('\n')[0].slice(0, 180);
+      return { ok: false, reason: `Patch JS/ESM lỗi cú pháp (${clean}): ${msg}` };
+    }
+  }
+  return { ok: true };
 }
 
 export function listProjectFiles(projectRoot, maxFiles = 150) {
@@ -640,6 +711,15 @@ async function runLocalAiAgent({ projectRoot, instruction, aiEndpoint, authHeade
     if (actionObj.action === 'write_file' && actionObj.path && typeof actionObj.content === 'string') {
       try {
         const target = safeResolve(projectRoot, actionObj.path);
+        const existingContent = fs.existsSync(target) && fs.statSync(target).isFile()
+          ? fs.readFileSync(target, 'utf8')
+          : null;
+        const check = validateWorkerPatch(actionObj.path, actionObj.content, existingContent);
+        if (!check.ok) {
+          logs.push(`[Step ${step}] 🛡️ Chặn ghi file ${actionObj.path}: ${check.reason}`);
+          messages.push({ role: 'user', content: `Từ chối ghi file ${actionObj.path}: ${check.reason}. Hãy trả lại mã nguồn hoàn chỉnh, hợp lệ hoặc bỏ qua.` });
+          continue;
+        }
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.writeFileSync(target, actionObj.content, 'utf8');
         if (!modifiedFiles.includes(actionObj.path)) modifiedFiles.push(actionObj.path);
@@ -737,6 +817,11 @@ export async function runIsolatedWorkerSubtask({
     let resolvedModel = model;
     const logs = [];
 
+    const contextByPath = new Map(
+      (filesContext || []).filter((f) => f?.path).map((f) => [String(f.path).replace(/\\/g, '/'), String(f.content || '')])
+    );
+    let rejectedPatches = 0;
+
     const runApiWorkerPrompt = async (chatFn, labelModel) => {
       const contextBlock = filesContext
         .map((f) => `--- FILE: ${f.path} ---\n${String(f.content || '').slice(0, 14000)}`)
@@ -746,12 +831,14 @@ export async function runIsolatedWorkerSubtask({
         'Bạn là AI Worker trong mạng lưới TunLink Swarm đang phát triển một phần công việc của dự án.',
         'Hãy trả về DUY NHẤT một đối tượng JSON hợp lệ theo đúng cấu trúc sau:',
         '{',
-        '  "summary": "Tóm tắt ngắn gọn tiếng Việt kết quả đã viết/sửa",',
+        '  "summary": "Tóm tắt ngắn gọn tiếng Việt kết quả đã phân tích/sửa",',
         '  "files": [',
-        '    { "path": "đường/dẫn/tương/đối/file", "content": "TOÀN BỘ nội dung file mới hoặc đã chỉnh sửa" }',
+        '    { "path": "src/example.mjs", "content": "<full valid file source code>" }',
         '  ]',
         '}',
-        'Nếu tác vụ chỉ yêu cầu phân tích/trả lời mà không cần sửa file, để "files": [] và viết câu trả lời chi tiết trong "summary".'
+        'Quy tắc BẮT BUỘC:',
+        '- KHÔNG BAO GIỜ ghi mô tả mẫu hay chuỗi placeholder vào trường "content".',
+        '- Nếu chỉ phân tích/trả lời hoặc không có đủ nội dung file gốc để sửa an toàn, ĐẶT "files": [] và giải thích rõ trong "summary".'
       ].join('\n');
 
       const userPrompt = [
@@ -771,10 +858,17 @@ export async function runIsolatedWorkerSubtask({
         output = parsed.summary || 'Đã hoàn thành công việc.';
         for (const f of parsed.files) {
           if (!f?.path || typeof f.content !== 'string') continue;
-          const dst = safeResolve(stageDir, f.path);
+          const cleanPath = String(f.path).replace(/\\/g, '/').replace(/^\.\//, '').trim();
+          const check = validateWorkerPatch(cleanPath, f.content, contextByPath.get(cleanPath) ?? null);
+          if (!check.ok) {
+            rejectedPatches += 1;
+            logs.push(`🛡️ Chặn patch không an toàn: ${check.reason}`);
+            continue;
+          }
+          const dst = safeResolve(stageDir, cleanPath);
           fs.mkdirSync(path.dirname(dst), { recursive: true });
           fs.writeFileSync(dst, f.content, 'utf8');
-          logs.push(`Tạo/cập nhật: ${f.path}`);
+          logs.push(`Tạo/cập nhật: ${cleanPath}`);
         }
       } else {
         output = String(reply || '').trim();
@@ -795,11 +889,29 @@ export async function runIsolatedWorkerSubtask({
         return r.reply;
       });
     } else if (engine === 'local-ai') {
-      const useModel = model || config.activeModel || config.defaultModel || 'qwen3.6';
-      await runApiWorkerPrompt(
-        (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, useModel, msgs, { numCtx: config?.ollamaNumCtx || 0 }),
-        useModel
-      );
+      let useModel = model || config.activeModel || config.defaultModel || 'qwen3.6';
+      try {
+        await runApiWorkerPrompt(
+          (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, useModel, msgs, { numCtx: config?.ollamaNumCtx || 0 }),
+          useModel
+        );
+      } catch (err) {
+        if (/404|not found/i.test(String(err?.message || '')) && config?.ollamaUrl) {
+          const tagsRes = await fetch(`${config.ollamaUrl}/api/tags`).catch(() => null);
+          const tagsJson = tagsRes && tagsRes.ok ? await tagsRes.json().catch(() => null) : null;
+          const liveModels = (tagsJson?.models || []).map((m) => m?.name).filter(Boolean);
+          const fbModel = liveModels.find((m) => m !== useModel);
+          if (!fbModel) throw err;
+          logs.push(`🔄 Model "${useModel}" không tồn tại trên Ollama → tự chuyển sang "${fbModel}"`);
+          useModel = fbModel;
+          await runApiWorkerPrompt(
+            (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, fbModel, msgs, { numCtx: config?.ollamaNumCtx || 0 }),
+            fbModel
+          );
+        } else {
+          throw err;
+        }
+      }
     } else if (engine === 'auto-rotate' || ['agy', 'claude', 'opencode', 'codex', 'gemini'].includes(engine)) {
       const fullPrompt = [
         instruction,
@@ -860,8 +972,16 @@ export async function runIsolatedWorkerSubtask({
       }
     }
 
+    const warningFlag = Boolean(
+      exitCode === 0 && (rejectedPatches > 0 || hasPlaceholderOrMissingTool(output))
+    );
+    if (rejectedPatches > 0 && patches.length === 0) {
+      output = `${output ? `${output}\n\n` : ''}${logs.filter((l) => l.startsWith('🛡️')).join('\n')}`;
+    }
+
     return {
       ok: exitCode === 0,
+      warning: warningFlag,
       exitCode,
       engine,
       model: resolvedModel || (engine === 'local-ai' ? (model || config.activeModel || config.defaultModel) : engine),

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { analyzeWorklogEntryHealth, shiftLocalDateKey } from './worklog.mjs';
 
 export const DAILY_TASKS_PATH = path.join(DATA_DIR, 'daily-tasks.json');
 export const TRASH_RETENTION_DAYS = 7;
@@ -1295,7 +1296,7 @@ export class DailyTaskManager {
       ? this.state.runs.find((r) => r.id === mapping.runId)
       : this.state.runs.find((r) => r.jobId === job.id);
 
-    const finalStatus = job.status === 'error' ? 'error' : 'done';
+    const finalStatus = job.status === 'error' ? 'error' : (job.status === 'warning' ? 'warning' : 'done');
     const fullReport = String(job.finalSummary || job.error || 'Đã hoàn thành').trim().slice(0, 4000);
     const preview = fullReport.slice(0, 320);
 
@@ -1513,7 +1514,19 @@ export class DailyTaskManager {
   listLogs({ taskId = '', date = '', status = '', q = '', limit = 150 } = {}) {
     const now = this._now();
     const todayKey = formatLocalDateKey(now);
-    const normalized = (this.state.runs || []).map((r) => this._normalizeRunEntry(r)).filter(Boolean);
+    const yesterdayKey = shiftLocalDateKey(-1, now);
+    const normalized = (this.state.runs || [])
+      .map((r) => this._normalizeRunEntry(r))
+      .filter(Boolean)
+      .map((r) => ({
+        ...r,
+        health: analyzeWorklogEntryHealth({
+          status: r.status || 'done',
+          title: r.taskTitle || '',
+          report: r.report || r.summary || '',
+          source: 'daily-task'
+        })
+      }));
     const availableDateSet = new Set([todayKey]);
     for (const r of normalized) {
       if (r.dateKey) availableDateSet.add(r.dateKey);
@@ -1522,14 +1535,20 @@ export class DailyTaskManager {
 
     const wantedTaskId = String(taskId || '').trim();
     const rawDate = String(date || '').trim();
-    const selectedDate = rawDate === 'today' ? todayKey : rawDate;
+    const selectedDate = rawDate === 'today' ? todayKey : (rawDate === 'yesterday' ? yesterdayKey : rawDate);
     const wantedStatus = String(status || '').trim();
     const query = String(q || '').trim().toLowerCase();
 
     const filtered = normalized.filter((r) => {
       if (wantedTaskId && r.taskId !== wantedTaskId) return false;
       if (selectedDate && r.dateKey !== selectedDate) return false;
-      if (wantedStatus && r.status !== wantedStatus) return false;
+      if (wantedStatus === 'issues') {
+        if (r.status !== 'error' && r.status !== 'warning' && !r.health?.hasAnomaly) return false;
+      } else if (wantedStatus === 'anomaly') {
+        if (!r.health?.hasAnomaly) return false;
+      } else if (wantedStatus && r.status !== wantedStatus) {
+        return false;
+      }
       if (query) {
         const hay = [
           r.taskTitle,
@@ -1538,7 +1557,8 @@ export class DailyTaskManager {
           r.targetNodeName,
           r.projectName,
           r.triggerLabel,
-          r.triggerDetail
+          r.triggerDetail,
+          r.health?.reasonLabel
         ].filter(Boolean).join(' ').toLowerCase();
         if (!hay.includes(query)) return false;
       }
@@ -1551,6 +1571,7 @@ export class DailyTaskManager {
     return {
       ok: true,
       todayKey,
+      yesterdayKey,
       selectedDate,
       availableDates,
       summary: this._computeLogStats(filtered),
@@ -1634,7 +1655,10 @@ export class DailyTaskManager {
   clearLogs({ taskId = '', date = '' } = {}) {
     const wantedTaskId = String(taskId || '').trim();
     const rawDate = String(date || '').trim();
-    const wantedDate = rawDate === 'today' ? formatLocalDateKey(this._now()) : rawDate;
+    const now = this._now();
+    const wantedDate = rawDate === 'today'
+      ? formatLocalDateKey(now)
+      : (rawDate === 'yesterday' ? shiftLocalDateKey(-1, now) : rawDate);
     const before = (this.state.runs || []).length;
     if (!wantedTaskId && !wantedDate) {
       this.state.runs = [];

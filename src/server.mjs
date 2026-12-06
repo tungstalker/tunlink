@@ -65,7 +65,8 @@ import { DailyTaskManager } from './daily-tasks.mjs';
 import { ModelCatalogManager } from './model-catalog.mjs';
 import { MeshWatchdog } from './watchdog.mjs';
 import { ActivityMatrix } from './activity-matrix.mjs';
-import { WorkLogManager, WORKLOG_PATH, getFileSizeSafe } from './worklog.mjs';
+import { WorkLogManager, WORKLOG_PATH, MAX_WORKLOG_ENTRIES, getFileSizeSafe } from './worklog.mjs';
+import { LogAuditor } from './log-auditor.mjs';
 import { TunnelManager } from './tunnel.mjs';
 import { sendWakeOnLan, sendWakeOnLanMany, normalizeMac } from './wol.mjs';
 import {
@@ -182,7 +183,7 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.37';
+let APP_VERSION = '5.17.38';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
@@ -589,7 +590,7 @@ const worklog = new WorkLogManager({
   getOnlinePeers: () =>
     discovery
       .getTrustedNodes()
-      .filter((n) => n.online && config.trustedPeers?.[n.nodeId])
+      .filter((n) => n.online && n.deviceType !== 'browser' && config.trustedPeers?.[n.nodeId])
       .map((n) => {
         const peer = config.trustedPeers[n.nodeId];
         return { node: n, peer, baseUrl: getPeerBaseUrl(n, peer) };
@@ -1097,6 +1098,16 @@ const watchdog = new MeshWatchdog({
   }
 });
 
+const logAuditor = new LogAuditor({
+  dataDir: DATA_DIR,
+  rootDir: ROOT_DIR,
+  worklog,
+  dailyTasks: () => dailyTasks,
+  swarm,
+  selfEvolve,
+  watchdog
+});
+
 const updater = new AutoUpdater({
   getConfig: () => config,
   saveConfig,
@@ -1511,6 +1522,26 @@ function peerAuthHeaders(peer) {
 function getPeerBaseUrl(node, peer) {
   const url = node?.activeUrl || peer?.remoteUrl || peer?.lanUrl || (peer?.lanIp ? `http://${peer.lanIp}:${peer.httpPort || 48788}` : '');
   return String(url || '').replace(/\/+$/, '');
+}
+
+async function parseRemoteJsonSafe(res, fallbackError = 'Phản hồi không hợp lệ từ máy đích.') {
+  try {
+    const raw = await res.text();
+    if (!raw || !raw.trim()) return {};
+    return JSON.parse(raw);
+  } catch {
+    return { error: fallbackError };
+  }
+}
+
+function isBrowserBridgeNode(resolved) {
+  const n = resolved?.node;
+  if (!n) return false;
+  return Boolean(
+    n.deviceType === 'browser' ||
+    String(n.nodeId || '').startsWith('br-') ||
+    (!Number(n.httpPort) && n.routeType === 'browser')
+  );
 }
 
 async function peerFetch(resolved, apiPath, options = {}) {
@@ -3938,6 +3969,7 @@ async function handleRequest(req, res) {
           dailyTasks: dailyTasks.getPublicState(),
           modelCatalog: modelCatalog.getPublicState(),
           worklog: (worklog.entries || []).slice(0, 18),
+          worklogSummary: worklog.getSummary(),
           openIssues: (selfEvolve?.getPublicState?.()?.issues || []).filter((i) => i.status === 'open').slice(0, 12),
           alliance: {
             joined: Boolean(swarmAlliance.state.joined),
@@ -4503,6 +4535,11 @@ async function handleRequest(req, res) {
       '/api/worklog',
       '/api/worklog/report',
       '/api/worklog/clear',
+      '/api/worklog/audit',
+      '/api/worklog/audit/scan',
+      '/api/worklog/audit/verify',
+      '/api/worklog/audit/retest',
+      '/api/worklog/audit/dispatch',
       '/api/storage/stats',
       '/api/storage/cleanup',
       '/api/storage/retention',
@@ -4790,6 +4827,7 @@ async function handleRequest(req, res) {
           watchdog: watchdog.getState(),
           liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes)),
           worklog: worklog.list({ limit: 80 }),
+          worklogSummary: worklog.getSummary(),
           storage: getStorageStats(),
           sidebarModules: config.sidebarModules || null,
           chatMessages: swarm.getChatHistory(25),
@@ -6226,10 +6264,117 @@ async function handleRequest(req, res) {
 
       // === CENTRALIZED AI WORK LOG ===
       if (req.method === 'GET' && pathname === '/api/worklog') {
-        const limit = Number(url.searchParams.get('limit') || 80);
+        const limit = Number(url.searchParams.get('limit') || MAX_WORKLOG_ENTRIES);
         const nodeId = url.searchParams.get('nodeId') || '';
         const status = url.searchParams.get('status') || '';
-        return sendJson(res, 200, { ok: true, entries: worklog.list({ limit, nodeId, status }) });
+        const range = url.searchParams.get('range') || '';
+        const date = url.searchParams.get('date') || '';
+        const q = url.searchParams.get('q') || '';
+        const data = worklog.listWithMeta({ limit, nodeId, status, range, date, q });
+        return sendJson(res, 200, { ok: true, ...data });
+      }
+      if (req.method === 'GET' && pathname === '/api/worklog/audit') {
+        const format = String(url.searchParams.get('format') || 'json').toLowerCase();
+        const auditor = new LogAuditor({
+          dataDir: DATA_DIR,
+          rootDir: ROOT_DIR,
+          worklog,
+          dailyTasks,
+          swarm,
+          selfEvolve,
+          watchdog
+        });
+        const report = auditor.scan();
+        if (format === 'markdown' || format === 'md') {
+          const md = auditor.toMarkdown(report);
+          res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Cache-Control': 'no-store' });
+          return res.end(md);
+        }
+        return sendJson(res, 200, { ...report, markdown: auditor.toMarkdown(report) });
+      }
+      if (req.method === 'POST' && pathname === '/api/worklog/audit/scan') {
+        const auditor = new LogAuditor({
+          dataDir: DATA_DIR,
+          rootDir: ROOT_DIR,
+          worklog,
+          dailyTasks,
+          swarm,
+          selfEvolve,
+          watchdog
+        });
+        const report = auditor.scan();
+        return sendJson(res, 200, { ...report, markdown: auditor.toMarkdown(report) });
+      }
+      if (req.method === 'POST' && pathname === '/api/worklog/audit/verify') {
+        const body = await readJsonBody(req);
+        const auditor = new LogAuditor({
+          dataDir: DATA_DIR,
+          rootDir: ROOT_DIR,
+          worklog,
+          dailyTasks,
+          swarm,
+          selfEvolve,
+          watchdog
+        });
+        const saved = auditor.verifyFinding(body.findingId || body.id, {
+          status: body.status || 'verified_bug',
+          note: body.note || '',
+          verifiedBy: body.verifiedBy || 'AI Auditor'
+        });
+        const report = auditor.scan();
+        return sendJson(res, 200, { ok: true, saved, ...report, markdown: auditor.toMarkdown(report) });
+      }
+      if (req.method === 'POST' && pathname === '/api/worklog/audit/retest') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const auditor = new LogAuditor({
+          dataDir: DATA_DIR,
+          rootDir: ROOT_DIR,
+          worklog,
+          dailyTasks,
+          swarm,
+          selfEvolve,
+          watchdog
+        });
+        const retest = await auditor.runRetest(body.findingId || '');
+        const report = auditor.scan();
+        return sendJson(res, 200, { ok: true, retest, ...report, markdown: auditor.toMarkdown(report) });
+      }
+      if (req.method === 'POST' && pathname === '/api/worklog/audit/dispatch') {
+        const body = await readJsonBody(req);
+        const auditor = new LogAuditor({
+          dataDir: DATA_DIR,
+          rootDir: ROOT_DIR,
+          worklog,
+          dailyTasks,
+          swarm,
+          selfEvolve,
+          watchdog
+        });
+        const report = auditor.scan();
+        const finding = body.findingId
+          ? report.findings.find((f) => f.id === body.findingId)
+          : null;
+        const targetPrompt = finding
+          ? [
+              `Kiểm chứng & sửa dứt điểm bất thường trong log TunLink:`,
+              `- Vấn đề: ${finding.title}`,
+              `- Nguyên nhân nghi ngờ: ${finding.suspectedCause}`,
+              `- File liên quan: ${(finding.sourceFiles || []).join(', ') || 'TunLink'}`,
+              `- Số lần gặp: ${finding.occurrences}`,
+              `- Mẫu log:`,
+              ...(finding.samples || []).slice(0, 3).map((s) => `  * [${s.sourceType}/${s.status}] ${s.title}: ${s.snippet}`),
+              '',
+              'Hãy kiểm tra mã nguồn thực tế xem đây là lỗi thật hay do môi trường; nếu lỗi thật thì sửa dứt điểm rồi chạy kiểm tra lại (retest) và báo cáo kết quả.'
+            ].join('\n')
+          : auditor.toMarkdown(report);
+        const resJob = await swarm.submitChatRequest({
+          text: targetPrompt,
+          mode: body.mode || 'auto',
+          hostNodeId: config.nodeId,
+          projectId: (config.projects || [])[0]?.id || '',
+          sender: '🩺 Log Auditor'
+        });
+        return sendJson(res, 200, { ok: true, job: resJob?.job || null, prompt: targetPrompt });
       }
       if (req.method === 'POST' && pathname === '/api/worklog/report') {
         const body = await readJsonBody(req);
@@ -6248,16 +6393,16 @@ async function handleRequest(req, res) {
           source: body.source || 'ai-report',
           broadcast: body.broadcast !== false
         });
-        return sendJson(res, 200, { ok: true, entry, entries: worklog.list({ limit: 80 }) });
+        return sendJson(res, 200, { ok: true, entry, entries: worklog.list({ limit: 80 }), summary: worklog.getSummary() });
       }
       if (req.method === 'POST' && pathname === '/api/worklog/clear') {
         const cleared = worklog.clearAll();
-        return sendJson(res, 200, { ok: true, cleared, entries: [], storage: getStorageStats() });
+        return sendJson(res, 200, { ok: true, cleared, entries: [], summary: worklog.getSummary(), storage: getStorageStats() });
       }
       if (req.method === 'DELETE' && pathname.startsWith('/api/worklog/')) {
         const id = decodeURIComponent(pathname.slice('/api/worklog/'.length));
         const deleted = worklog.deleteReport(id);
-        return sendJson(res, 200, { ok: true, deleted, entries: worklog.list({ limit: 80 }), storage: getStorageStats() });
+        return sendJson(res, 200, { ok: true, deleted, entries: worklog.list({ limit: 80 }), summary: worklog.getSummary(), storage: getStorageStats() });
       }
 
       // === STORAGE MEMORY CLEANUP & AUTO-RETENTION (7 / 14 / 30 DAYS) ===
@@ -7197,9 +7342,24 @@ async function handleRequest(req, res) {
         if (resolved.isSelf) {
           return sendJson(res, 200, await getLiveTelemetry());
         }
+        if (isBrowserBridgeNode(resolved) && !agentTunnel.hasSession(resolved.node?.nodeId)) {
+          return sendJson(res, 200, {
+            unsupported: true,
+            isBrowserNode: true,
+            nodeId: resolved.node?.nodeId || nodeId,
+            nodeName: resolved.node?.nodeName || 'Web Browser',
+            platform: resolved.node?.platform || 'web',
+            message: 'Nút trình duyệt Web không cung cấp thông số phần cứng trực tiếp.'
+          });
+        }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await peerFetch(resolved, '/api/control/telemetry');
-        return sendJson(res, remoteRes.status, await remoteRes.json());
+        try {
+          const remoteRes = await peerFetch(resolved, '/api/control/telemetry');
+          const data = await parseRemoteJsonSafe(remoteRes, 'Không đọc được thông số từ máy đích.');
+          return sendJson(res, remoteRes.status, data);
+        } catch (err) {
+          return sendJson(res, 502, { error: `Không kết nối được telemetry tới ${resolved.node?.nodeName || nodeId}: ${err.message}` });
+        }
       }
 
       // Top Processes list
@@ -7210,9 +7370,17 @@ async function handleRequest(req, res) {
         if (resolved.isSelf) {
           return sendJson(res, 200, { processes: await getTopProcesses(15) });
         }
+        if (isBrowserBridgeNode(resolved) && !agentTunnel.hasSession(resolved.node?.nodeId)) {
+          return sendJson(res, 200, { processes: [], unsupported: true, isBrowserNode: true });
+        }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await peerFetch(resolved, '/api/control/processes');
-        return sendJson(res, remoteRes.status, await remoteRes.json());
+        try {
+          const remoteRes = await peerFetch(resolved, '/api/control/processes');
+          const data = await parseRemoteJsonSafe(remoteRes, 'Không đọc được danh sách tiến trình từ máy đích.');
+          return sendJson(res, remoteRes.status, data);
+        } catch (err) {
+          return sendJson(res, 502, { error: `Không lấy được tiến trình từ ${resolved.node?.nodeName || nodeId}: ${err.message}` });
+        }
       }
 
       // Execute System Control Action (Power / Clipboard / Volume / Open URL / Kill Process)
@@ -7245,10 +7413,11 @@ async function handleRequest(req, res) {
             body: JSON.stringify(body)
           });
           matrix.endFlow(ctrlFlowId, { status: remoteRes.ok ? 'done' : 'error' });
-          return sendJson(res, remoteRes.status, await remoteRes.json());
+          const data = await parseRemoteJsonSafe(remoteRes, 'Phản hồi điều khiển không hợp lệ từ máy đích.');
+          return sendJson(res, remoteRes.status, data);
         } catch (err) {
           matrix.endFlow(ctrlFlowId, { status: 'error', detail: err.message });
-          throw err;
+          return sendJson(res, 502, { error: `Điều khiển máy đích thất bại: ${err.message}` });
         }
       }
 
@@ -10477,6 +10646,7 @@ async function handleRequest(req, res) {
       const SPA_TAB_SLUGS = new Set([
         'home', 'control', 'ai', 'swarm', 'workflow', 'workflows',
         'daily', 'daily-tasks', 'dailytasks', 'worklog', 'worklogs',
+        'audit', 'worklog-audit',
         'alliance', 'models', 'bench', 'model-lab', 'aipool', 'cloud',
         'ecosystem', 'watchdog', 'explorer', 'files', 'terminal', 'term',
         'bridge', 'customize', 'guide', 'security'

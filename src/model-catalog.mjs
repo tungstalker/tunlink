@@ -867,13 +867,15 @@ export class ModelCatalogManager {
       this.state.updatedAt = histItem.at;
       this.save();
 
-      if (this.worklog && typeof this.worklog.add === 'function') {
-        this.worklog.add({
-          category: 'model-catalog',
-          actor: '🧠 Model Catalog',
+      if (this.worklog && typeof this.worklog.addReport === 'function') {
+        this.worklog.addReport({
+          agent: 'Model Catalog',
+          engine: 'model-catalog',
           title: 'Cập nhật danh mục Model AI sống (Toàn bộ App & Tài khoản)',
-          summary: `Đã kiểm tra ${allEntries.length} nguồn (${totalModels} model khả dụng, ${deprecatedCount} model bị loại/khai tử).`,
-          status: 'done'
+          report: `Đã kiểm tra ${allEntries.length} nguồn (${totalModels} model khả dụng, ${deprecatedCount} model bị loại/khai tử).`,
+          status: 'done',
+          source: 'model-catalog',
+          broadcast: false
         });
       }
 

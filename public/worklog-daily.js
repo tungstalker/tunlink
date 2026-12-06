@@ -15,7 +15,7 @@
     done: { icon: '✅', label: 'Hoàn thành', pill: 'pill-ok' },
     running: { icon: '⚡', label: 'Đang chạy', pill: 'pill-busy' },
     warning: { icon: '⚠️', label: 'Cảnh báo', pill: 'pill-warn' },
-    error: { icon: '❌', label: 'Lỗi', pill: 'pill-off' },
+    error: { icon: '❌', label: 'Lỗi', pill: 'pill-danger' },
     info: { icon: 'ℹ️', label: 'Ghi chú', pill: 'pill-blue' }
   };
 
@@ -23,9 +23,13 @@
     activeTabId: '',
     pollTimer: null,
     worklogEntries: [],
+    worklogSummary: null,
+    worklogLastSyncKey: '',
     dailyState: null,
     dailyLogsState: null,
     activeLogModalTaskId: '',
+    auditData: null,
+    auditLoaded: false,
     worklogLoaded: false,
     dailyLoaded: false
   };
@@ -80,10 +84,18 @@
 
   function localDateKey(d = new Date()) {
     const dt = d instanceof Date ? d : new Date(d);
+    if (!Number.isFinite(dt.getTime())) return '';
     const y = dt.getFullYear();
     const m = String(dt.getMonth() + 1).padStart(2, '0');
     const day = String(dt.getDate()).padStart(2, '0');
     return `${y}-${m}-${day}`;
+  }
+
+  function shiftDateKey(offsetDays = 0, base = new Date()) {
+    const dt = base instanceof Date ? new Date(base.getTime()) : new Date(base);
+    if (!Number.isFinite(dt.getTime())) return '';
+    dt.setDate(dt.getDate() + Number(offsetDays || 0));
+    return localDateKey(dt);
   }
 
   async function apiJson(url, opts = {}) {
@@ -95,7 +107,15 @@
         ...(opts.headers || {})
       }
     });
-    const data = await res.json().catch(() => ({}));
+    const raw = await res.text().catch(() => '');
+    let data = {};
+    if (raw && raw.trim()) {
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        data = { error: `Phản hồi không hợp lệ (HTTP ${res.status})` };
+      }
+    }
     if (!res.ok) {
       throw new Error(data.error || `HTTP ${res.status}`);
     }
@@ -118,42 +138,109 @@
     badge.classList.toggle('hidden', n <= 0);
   }
 
-  function renderWorklogKpis(entries) {
+  function updateAuditNavBadge(count) {
+    const badge = document.getElementById('nav-audit-badge');
+    if (!badge) return;
+    const n = Number(count) || 0;
+    badge.textContent = n > 99 ? '99+' : String(n);
+    badge.classList.toggle('hidden', n <= 0);
+  }
+
+  function setWorklogQuickFilter({ status = '', range = '', date = '' } = {}) {
+    const statusEl = document.getElementById('wlp-filter-status');
+    const rangeEl = document.getElementById('wlp-filter-range');
+    const dateEl = document.getElementById('wlp-filter-date');
+    if (statusEl && status !== undefined) statusEl.value = status;
+    if (rangeEl && range !== undefined) rangeEl.value = range;
+    if (dateEl && date !== undefined) dateEl.value = date;
+    renderWorklogPage();
+  }
+
+  function renderWorklogKpis(entries, summary = null) {
     const grid = document.getElementById('wlp-kpi-grid');
+    const banner = document.getElementById('wlp-anomaly-banner');
     if (!grid) return;
-    const today = localDateKey();
+
+    const today = summary?.todayKey || localDateKey();
+    const yesterday = summary?.yesterdayKey || shiftDateKey(-1);
     let todayCount = 0;
+    let yesterdayCount = 0;
     let doneCount = 0;
-    let issueCount = 0;
+    let errorCount = 0;
+    let warningCount = 0;
+    let anomalyCount = 0;
 
     for (const e of entries) {
-      if (e.createdAt && localDateKey(e.createdAt) === today) todayCount += 1;
+      const dk = e.createdAt ? localDateKey(e.createdAt) : '';
+      if (dk === today) todayCount += 1;
+      else if (dk === yesterday) yesterdayCount += 1;
       if (e.status === 'done' || !e.status) doneCount += 1;
-      if (e.status === 'error' || e.status === 'warning') issueCount += 1;
+      if (e.status === 'error') errorCount += 1;
+      if (e.status === 'warning') warningCount += 1;
+      if (e.health?.hasAnomaly) anomalyCount += 1;
     }
 
+    const totalAll = summary?.totalAll ?? entries.length;
+    if (summary) {
+      todayCount = summary.todayCount ?? todayCount;
+      yesterdayCount = summary.yesterdayCount ?? yesterdayCount;
+      doneCount = summary.done ?? doneCount;
+      errorCount = summary.error ?? errorCount;
+      warningCount = summary.warning ?? warningCount;
+      anomalyCount = summary.anomalyCount ?? anomalyCount;
+    }
+    const issueCount = summary?.issuesCount ?? (errorCount + warningCount + anomalyCount);
+    const activeStatus = document.getElementById('wlp-filter-status')?.value || '';
+    const activeRange = document.getElementById('wlp-filter-range')?.value || 'all';
+
+    updateAuditNavBadge(issueCount);
+
     grid.innerHTML = `
-      <div class="wld-kpi-card is-primary">
+      <div class="wld-kpi-card is-primary is-clickable ${!activeStatus && activeRange === 'all' ? 'is-selected' : ''}" onclick="TunLinkWorklogDaily.setWorklogQuickFilter({status:'', range:'all'})" title="Bấm để xem tất cả báo cáo">
         <span class="wld-kpi-label">📋 Tổng báo cáo</span>
-        <span class="wld-kpi-val">${entries.length}</span>
+        <span class="wld-kpi-val">${totalAll}</span>
         <span class="wld-kpi-sub">Đã đồng bộ toàn cụm</span>
       </div>
-      <div class="wld-kpi-card">
-        <span class="wld-kpi-label">📌 Ghi nhận hôm nay</span>
+      <div class="wld-kpi-card is-clickable ${activeRange === 'today' ? 'is-selected' : ''}" onclick="TunLinkWorklogDaily.setWorklogQuickFilter({range:'today'})" title="Bấm để lọc hôm nay">
+        <span class="wld-kpi-label">📌 Hôm nay</span>
         <span class="wld-kpi-val">${todayCount}</span>
         <span class="wld-kpi-sub">${esc(today)}</span>
       </div>
-      <div class="wld-kpi-card is-ok">
+      <div class="wld-kpi-card is-clickable ${activeRange === 'yesterday' ? 'is-selected' : ''}" onclick="TunLinkWorklogDaily.setWorklogQuickFilter({range:'yesterday'})" title="Bấm để lọc hôm qua">
+        <span class="wld-kpi-label">⏪ Hôm qua</span>
+        <span class="wld-kpi-val">${yesterdayCount}</span>
+        <span class="wld-kpi-sub">${esc(yesterday)}</span>
+      </div>
+      <div class="wld-kpi-card is-ok is-clickable ${activeStatus === 'done' ? 'is-selected' : ''}" onclick="TunLinkWorklogDaily.setWorklogQuickFilter({status:'done'})" title="Bấm để lọc mục Hoàn thành">
         <span class="wld-kpi-label">✅ Hoàn thành</span>
         <span class="wld-kpi-val">${doneCount}</span>
         <span class="wld-kpi-sub">Tác vụ kết thúc tốt</span>
       </div>
-      <div class="wld-kpi-card ${issueCount > 0 ? 'is-warn' : ''}">
+      <div class="wld-kpi-card ${issueCount > 0 ? 'is-warn' : ''} is-clickable ${activeStatus === 'issues' || activeStatus === 'error' || activeStatus === 'warning' || activeStatus === 'anomaly' ? 'is-selected' : ''}" onclick="TunLinkWorklogDaily.setWorklogQuickFilter({status:'issues'})" title="Bấm để lọc mọi Lỗi, Cảnh báo & Bất thường ẩn">
         <span class="wld-kpi-label">⚠️ Lỗi / Cảnh báo</span>
         <span class="wld-kpi-val">${issueCount}</span>
-        <span class="wld-kpi-sub">${issueCount > 0 ? 'Cần kiểm tra lại' : 'Không có lỗi'}</span>
+        <span class="wld-kpi-sub">${errorCount} lỗi • ${warningCount} cảnh báo${anomalyCount > 0 ? ` • ${anomalyCount} ẩn` : ''}</span>
       </div>
     `;
+
+    if (banner) {
+      if (issueCount > 0 || anomalyCount > 0) {
+        banner.classList.remove('hidden');
+        banner.innerHTML = `
+          <div>
+            <strong>🩺 Phát hiện ${issueCount} mục bất thường trong Log</strong>
+            <span class="muted"> (${errorCount} lỗi rõ, ${warningCount} cảnh báo${anomalyCount > 0 ? `, ${anomalyCount} bất thường ẩn trong log Đã xong` : ''}). Bấm để lọc ngay hoặc mở trang AI kiểm chứng &amp; retest.</span>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-secondary btn-xs" onclick="TunLinkWorklogDaily.setWorklogQuickFilter({status:'issues'})">🔍 Lọc Lỗi &amp; Cảnh báo</button>
+            <button type="button" class="btn btn-primary btn-xs" onclick="TunLinkWorklogDaily.openAuditTab()">🩺 Mở trang Kiểm chứng AI</button>
+          </div>
+        `;
+      } else {
+        banner.classList.add('hidden');
+        banner.innerHTML = '';
+      }
+    }
   }
 
   function populateWorklogNodeSelect(entries) {
@@ -170,26 +257,39 @@
 
   function renderWorklogPage() {
     const listEl = document.getElementById('wlp-list');
+    const summaryBar = document.getElementById('wlp-filter-summary');
     if (!listEl) return;
 
     const entries = state.worklogEntries || [];
-    updateWorklogNavBadge(entries.length);
-    renderWorklogKpis(entries);
+    const summary = state.worklogSummary || null;
+    updateWorklogNavBadge(summary?.totalAll ?? entries.length);
+    renderWorklogKpis(entries, summary);
     populateWorklogNodeSelect(entries);
 
     const search = String(document.getElementById('wlp-search')?.value || '').trim().toLowerCase();
     const nodeVal = document.getElementById('wlp-filter-node')?.value || '';
     const statusVal = document.getElementById('wlp-filter-status')?.value || '';
     const rangeVal = document.getElementById('wlp-filter-range')?.value || 'all';
+    const customDateEl = document.getElementById('wlp-filter-date');
+    if (customDateEl) {
+      customDateEl.classList.toggle('hidden', rangeVal !== 'custom');
+      if (rangeVal === 'custom' && !customDateEl.value) {
+        customDateEl.value = summary?.yesterdayKey || shiftDateKey(-1);
+      }
+    }
+    const customDateVal = rangeVal === 'custom' ? (customDateEl?.value || '') : '';
 
-    const todayKey = localDateKey();
+    const todayKey = summary?.todayKey || localDateKey();
+    const yesterdayKey = summary?.yesterdayKey || shiftDateKey(-1);
     const nowMs = Date.now();
-    const filtered = entries.filter((e) => {
+
+    const matchesTimeAndNode = (e) => {
       if (nodeVal && e.nodeName !== nodeVal) return false;
-      if (statusVal && e.status !== statusVal) return false;
-      if (rangeVal === 'today') {
-        if (!e.createdAt || localDateKey(e.createdAt) !== todayKey) return false;
-      } else if (rangeVal === '7d') {
+      const dk = e.createdAt ? localDateKey(e.createdAt) : '';
+      if (rangeVal === 'today' && dk !== todayKey) return false;
+      if (rangeVal === 'yesterday' && dk !== yesterdayKey) return false;
+      if (rangeVal === 'custom' && customDateVal && dk !== customDateVal) return false;
+      if (rangeVal === '7d') {
         const ts = e.createdAt ? new Date(e.createdAt).getTime() : 0;
         if (!ts || nowMs - ts > 7 * 86400000) return false;
       } else if (rangeVal === '30d') {
@@ -205,15 +305,69 @@
           e.model,
           e.engine,
           e.projectName,
+          e.source,
+          e.health?.reasonLabel,
           ...(Array.isArray(e.modifiedFiles) ? e.modifiedFiles : [])
         ].filter(Boolean).join(' ').toLowerCase();
         if (!hay.includes(search)) return false;
       }
       return true;
+    };
+
+    const inScope = entries.filter(matchesTimeAndNode);
+    const filtered = inScope.filter((e) => {
+      const st = e.status || 'done';
+      if (statusVal === 'issues') return st === 'error' || st === 'warning' || Boolean(e.health?.hasAnomaly);
+      if (statusVal === 'anomaly') return Boolean(e.health?.hasAnomaly);
+      if (statusVal) return st === statusVal;
+      return true;
     });
 
+    if (summaryBar) {
+      let cDone = 0; let cWarn = 0; let cErr = 0; let cInfo = 0; let cAnom = 0;
+      for (const e of filtered) {
+        const st = e.status || 'done';
+        if (st === 'error') cErr += 1;
+        else if (st === 'warning') cWarn += 1;
+        else if (st === 'info') cInfo += 1;
+        else cDone += 1;
+        if (e.health?.hasAnomaly) cAnom += 1;
+      }
+      const rangeLabel = rangeVal === 'today'
+        ? `Hôm nay (${todayKey})`
+        : (rangeVal === 'yesterday'
+          ? `Hôm qua (${yesterdayKey})`
+          : (rangeVal === 'custom' && customDateVal ? `Ngày ${customDateVal}` : 'Phạm vi đang chọn'));
+      const isFiltered = Boolean(search || nodeVal || statusVal || rangeVal !== 'all');
+      summaryBar.innerHTML = `
+        <div><strong>📊 ${esc(rangeLabel)}:</strong> Hiển thị ${filtered.length}/${entries.length} bản ghi</div>
+        <div class="dtp-log-summary-pills">
+          <span class="pill pill-ok">✅ ${cDone}</span>
+          <span class="pill pill-warn">⚠️ ${cWarn}</span>
+          <span class="pill pill-danger">❌ ${cErr}</span>
+          ${cAnom > 0 ? `<span class="pill pill-warn">🩺 ${cAnom} ẩn</span>` : ''}
+          ${cInfo > 0 ? `<span class="pill pill-blue">ℹ️ ${cInfo}</span>` : ''}
+          ${isFiltered ? `<button type="button" class="btn btn-ghost btn-xs" onclick="TunLinkWorklogDaily.setWorklogQuickFilter({status:'', range:'all'})">🔄 Đặt lại</button>` : ''}
+        </div>
+      `;
+    }
+
     if (filtered.length === 0) {
-      listEl.innerHTML = '<p class="muted small-text">Chưa có bản ghi Log công việc nào phù hợp bộ lọc. Khi AI hoàn tất công việc (hoặc gửi báo cáo qua <code>POST /api/worklog/report</code>), báo cáo sẽ xuất hiện tại đây.</p>';
+      const scopeIssuesCount = inScope.filter((e) => e.status === 'error' || e.status === 'warning' || e.health?.hasAnomaly).length;
+      const scopeErrCount = inScope.filter((e) => e.status === 'error').length;
+      const scopeWarnCount = inScope.filter((e) => e.status === 'warning').length;
+      if (statusVal === 'warning' && scopeIssuesCount > 0) {
+        listEl.innerHTML = `
+          <div class="wld-audit-banner">
+            <div>
+              <strong>ℹ️ Không có mục gắn nhãn riêng <code>warning</code> trong khoảng thời gian này</strong>, nhưng có <strong>${scopeIssuesCount} mục lỗi / bất thường</strong> (${scopeErrCount} lỗi ❌, ${scopeIssuesCount - scopeErrCount - scopeWarnCount} bất thường ẩn 🩺).
+            </div>
+            <button type="button" class="btn btn-primary btn-xs" onclick="TunLinkWorklogDaily.setWorklogQuickFilter({status:'issues'})">🔍 Hiện tất cả Lỗi &amp; Cảnh báo</button>
+          </div>
+        `;
+      } else {
+        listEl.innerHTML = '<p class="muted small-text">Chưa có bản ghi Log công việc nào phù hợp bộ lọc. Khi AI hoàn tất công việc (hoặc gửi báo cáo qua <code>POST /api/worklog/report</code>), báo cáo sẽ xuất hiện tại đây.</p>';
+      }
       return;
     }
 
@@ -221,17 +375,26 @@
       const st = STATUS_META[e.status || 'done'] || STATUS_META.done;
       const when = fmtDateTime(e.createdAt);
       const dur = fmtDuration(e.durationMs);
+      const hasAnom = Boolean(e.health?.hasAnomaly);
       const filesHtml = Array.isArray(e.modifiedFiles) && e.modifiedFiles.length > 0
         ? `<div class="wld-entry-files">${e.modifiedFiles.map((f) => `<code>${esc(f)}</code>`).join('')}</div>`
         : '';
+      const anomHtml = hasAnom
+        ? `<div class="wld-anomaly-note">🩺 Bất thường phát hiện: ${esc(e.health.reasonLabel || 'Cần kiểm chứng lại')}</div>`
+        : '';
+      const showVerifyBtn = hasAnom || e.status === 'error' || e.status === 'warning';
       return `
-        <article class="wld-entry status-${esc(e.status || 'done')}">
+        <article class="wld-entry status-${esc(e.status || 'done')} ${hasAnom ? 'has-anomaly' : ''}">
           <div class="wld-entry-head">
             <div class="wld-entry-title-wrap">
               <span class="pill ${st.pill}">${st.icon} ${esc(st.label)}</span>
+              ${hasAnom ? '<span class="pill pill-warn">🩺 Bất thường ẩn</span>' : ''}
               <span class="wld-entry-title">${esc(e.title)}</span>
             </div>
-            <button type="button" class="btn btn-ghost btn-xs" title="Xóa log này" onclick="TunLinkWorklogDaily.deleteWorklogEntry('${escAttr(e.id)}')">🗑️</button>
+            <div class="btn-group">
+              ${showVerifyBtn ? `<button type="button" class="btn btn-secondary btn-xs" title="Mở trang AI Kiểm chứng" onclick="TunLinkWorklogDaily.openAuditTab()">🩺 Kiểm chứng</button>` : ''}
+              <button type="button" class="btn btn-ghost btn-xs" title="Xóa log này" onclick="TunLinkWorklogDaily.deleteWorklogEntry('${escAttr(e.id)}')">🗑️</button>
+            </div>
           </div>
           <div class="wld-entry-meta">
             <span>🖥️ <strong>${esc(e.nodeName || 'Node')}</strong></span>
@@ -240,6 +403,7 @@
             <span>🕒 ${esc(when)}${dur ? ` • ⏱️ ${esc(dur)}` : ''}</span>
             ${e.source ? `<span>📌 ${esc(e.source)}</span>` : ''}
           </div>
+          ${anomHtml}
           ${e.report ? `<div class="wld-entry-body">${esc(e.report)}</div>` : ''}
           ${filesHtml}
         </article>`;
@@ -248,8 +412,9 @@
 
   async function loadWorklogPage() {
     try {
-      const data = await apiJson('/api/worklog?limit=200');
+      const data = await apiJson('/api/worklog?limit=500');
       state.worklogEntries = Array.isArray(data.entries) ? data.entries : [];
+      state.worklogSummary = data.summary || null;
       state.worklogLoaded = true;
       renderWorklogPage();
     } catch (err) {
@@ -482,7 +647,9 @@
 
     const wantedDate = dateMode === 'today'
       ? (ls?.todayKey || localDateKey())
-      : (dateMode === 'custom' ? (customDateEl?.value || '') : '');
+      : (dateMode === 'yesterday'
+        ? (ls?.yesterdayKey || shiftDateKey(-1))
+        : (dateMode === 'custom' ? (customDateEl?.value || '') : ''));
     const wantedTask = document.getElementById('dtp-log-filter-task')?.value || '';
     const wantedStatus = document.getElementById('dtp-log-filter-status')?.value || '';
     const search = String(document.getElementById('dtp-log-search')?.value || '').trim().toLowerCase();
@@ -491,9 +658,15 @@
     const filtered = allLogs.filter((r) => {
       if (wantedDate && r.dateKey !== wantedDate) return false;
       if (wantedTask && r.taskId !== wantedTask) return false;
-      if (wantedStatus && r.status !== wantedStatus) return false;
+      if (wantedStatus === 'issues') {
+        if (r.status !== 'error' && r.status !== 'warning' && !r.health?.hasAnomaly) return false;
+      } else if (wantedStatus === 'anomaly') {
+        if (!r.health?.hasAnomaly) return false;
+      } else if (wantedStatus && r.status !== wantedStatus) {
+        return false;
+      }
       if (search) {
-        const hay = [r.taskTitle, r.summary, r.report, r.targetNodeName, r.projectName, r.triggerLabel, r.triggerDetail].filter(Boolean).join(' ').toLowerCase();
+        const hay = [r.taskTitle, r.summary, r.report, r.targetNodeName, r.projectName, r.triggerLabel, r.triggerDetail, r.health?.reasonLabel].filter(Boolean).join(' ').toLowerCase();
         if (!hay.includes(search)) return false;
       }
       return true;
@@ -514,8 +687,8 @@
         <div class="dtp-log-summary-pills">
           <span class="pill pill-ok">✅ ${cDone}</span>
           ${cRun > 0 ? `<span class="pill pill-busy">⚡ ${cRun}</span>` : ''}
-          ${cWarn > 0 ? `<span class="pill pill-warn">⚠️ ${cWarn}</span>` : ''}
-          <span class="pill ${cErr > 0 ? 'pill-off' : 'pill-idle'}">❌ ${cErr}</span>
+          <span class="pill pill-warn">⚠️ ${cWarn}</span>
+          <span class="pill ${cErr > 0 ? 'pill-danger' : 'pill-idle'}">❌ ${cErr}</span>
           ${cInfo > 0 ? `<span class="pill pill-blue">ℹ️ ${cInfo}</span>` : ''}
         </div>
       `;
@@ -529,14 +702,16 @@
     listEl.innerHTML = filtered.map((r) => {
       const st = STATUS_META[r.status || 'done'] || STATUS_META.done;
       const dur = fmtDuration(r.durationMs);
+      const hasAnom = Boolean(r.health?.hasAnomaly);
       const bodyText = (r.report && r.report !== r.summary)
         ? r.report
         : (r.summary || r.report || '');
       return `
-        <article class="wld-entry status-${esc(r.status || 'done')}">
+        <article class="wld-entry status-${esc(r.status || 'done')} ${hasAnom ? 'has-anomaly' : ''}">
           <div class="wld-entry-head">
             <div class="wld-entry-title-wrap">
               <span class="pill ${st.pill}">${st.icon} ${esc(st.label)}</span>
+              ${hasAnom ? '<span class="pill pill-warn">🩺 Bất thường ẩn</span>' : ''}
               <span class="wld-entry-title">${esc(r.taskTitle || 'Daily Task')}</span>
               ${r.dateKey ? `<span class="dtp-chip">📅 ${esc(r.dateKey)}</span>` : ''}
             </div>
@@ -548,6 +723,7 @@
             ${r.projectName ? `<span>📁 ${esc(r.projectName)}</span>` : ''}
             <span>🕒 Bắt đầu: ${esc(fmtDateTime(r.startedAt))}${r.finishedAt ? ` • Xong: ${esc(fmtDateTime(r.finishedAt))}` : ''}${dur ? ` • ⏱️ ${esc(dur)}` : ''}</span>
           </div>
+          ${hasAnom ? `<div class="wld-anomaly-note">🩺 ${esc(r.health.reasonLabel)}</div>` : ''}
           ${r.triggerDetail ? `<div class="muted small-text">↳ Ngữ cảnh kích hoạt: ${esc(r.triggerDetail)}</div>` : ''}
           ${bodyText ? `<div class="wld-entry-body">${esc(bodyText)}</div>` : ''}
         </article>`;
@@ -925,6 +1101,255 @@
   }
 
   // =========================================================================
+  // 2B. AI LOG ANOMALY AUDIT & VERIFICATION PAGE (/audit)
+  // =========================================================================
+  const AUDIT_STATUS_META = {
+    unverified: { label: '🔍 Chưa kiểm chứng', pill: 'pill-warn' },
+    verified_bug: { label: '🐞 Lỗi thật (đã xác nhận)', pill: 'pill-danger' },
+    fixed_retested: { label: '✅ Đã sửa & Retest đạt', pill: 'pill-ok' },
+    env_issue: { label: '⚙️ Môi trường / Quota', pill: 'pill-blue' },
+    false_positive: { label: '↩️ Bỏ qua', pill: 'pill-off' }
+  };
+
+  const AUDIT_CATEGORY_LABELS = {
+    'code-bug': '🐞 Lỗi mã nguồn',
+    'misclassified-log': '🏷️ Gắn nhầm trạng thái',
+    'env-config': '⚙️ Cấu hình môi trường',
+    'model-quota': '⏳ Quota / Model'
+  };
+
+  function openAuditTab() {
+    if (typeof window.switchWorkspaceTab === 'function') {
+      window.switchWorkspaceTab('tab-audit', { pushHistory: true });
+    }
+  }
+
+  function renderAuditPage() {
+    const data = state.auditData;
+    const kpiGrid = document.getElementById('audit-kpi-grid');
+    const retestCard = document.getElementById('audit-retest-card');
+    const retestPill = document.getElementById('audit-retest-pill');
+    const retestBody = document.getElementById('audit-retest-body');
+    const listEl = document.getElementById('audit-findings-list');
+    const mdPre = document.getElementById('audit-markdown-preview');
+    if (!data || !kpiGrid || !listEl) return;
+
+    const s = data.summary || {};
+    const openCount = Number(s.unverifiedCount) || 0;
+    updateAuditNavBadge(openCount);
+
+    kpiGrid.innerHTML = `
+      <div class="wld-kpi-card is-primary">
+        <span class="wld-kpi-label">🔎 Bản ghi đã quét</span>
+        <span class="wld-kpi-val">${s.totalRecordsScanned || 0}</span>
+        <span class="wld-kpi-sub">Worklog + Daily + Swarm + Evolve</span>
+      </div>
+      <div class="wld-kpi-card ${(s.totalAbnormalRecords || 0) > 0 ? 'is-warn' : ''}">
+        <span class="wld-kpi-label">⚠️ Bất thường phát hiện</span>
+        <span class="wld-kpi-val">${s.totalAbnormalRecords || 0}</span>
+        <span class="wld-kpi-sub">${s.explicitErrorWarningCount || 0} lỗi rõ • ${s.hiddenInDoneCount || 0} ẩn trong done</span>
+      </div>
+      <div class="wld-kpi-card">
+        <span class="wld-kpi-label">⏪ Hôm qua / 📌 Hôm nay</span>
+        <span class="wld-kpi-val">${s.yesterdayAbnormalCount || 0} / ${s.todayAbnormalCount || 0}</span>
+        <span class="wld-kpi-sub">${esc(s.yesterdayKey || '')} • ${esc(s.todayKey || '')}</span>
+      </div>
+      <div class="wld-kpi-card is-ok">
+        <span class="wld-kpi-label">✅ Đã sửa &amp; Retest đạt</span>
+        <span class="wld-kpi-val">${s.fixedRetestedCount || 0} / ${s.codeBugsCount || 0}</span>
+        <span class="wld-kpi-sub">Nhóm lỗi mã nguồn</span>
+      </div>
+    `;
+
+    if (retestCard && retestBody) {
+      const rt = data.lastRetestResult;
+      if (rt && Array.isArray(rt.checks)) {
+        retestCard.classList.remove('hidden');
+        if (retestPill) {
+          retestPill.className = `pill ${rt.ok ? 'pill-ok' : 'pill-danger'}`;
+          retestPill.textContent = rt.ok
+            ? `✅ Đạt ${rt.passedCount}/${rt.totalChecks} (${fmtDateTime(rt.checkedAt)})`
+            : `❌ Lỗi ${rt.passedCount}/${rt.totalChecks}`;
+        }
+        retestBody.innerHTML = `<div class="audit-retest-grid">${rt.checks.map((c) => `
+          <div class="audit-retest-row">
+            <div><strong>${c.ok ? '✅' : '❌'} ${esc(c.name)}</strong></div>
+            <div class="muted small-text">${esc(c.detail)}</div>
+          </div>
+        `).join('')}</div>`;
+      } else {
+        retestCard.classList.add('hidden');
+      }
+    }
+
+    if (mdPre) {
+      mdPre.textContent = data.markdown || '';
+    }
+
+    const q = String(document.getElementById('audit-search')?.value || '').trim().toLowerCase();
+    const catVal = document.getElementById('audit-filter-category')?.value || '';
+    const stVal = document.getElementById('audit-filter-status')?.value || '';
+
+    const findings = (data.findings || []).filter((f) => {
+      if (catVal && f.category !== catVal) return false;
+      if (stVal && f.verificationStatus !== stVal) return false;
+      if (q) {
+        const hay = [
+          f.title,
+          f.suspectedCause,
+          f.recommendedFix,
+          ...(f.sourceFiles || []),
+          ...(f.nodes || []),
+          ...(f.samples || []).map((sm) => `${sm.title} ${sm.snippet}`)
+        ].filter(Boolean).join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (findings.length === 0) {
+      listEl.innerHTML = '<p class="muted small-text">✅ Không có nhóm bất thường nào phù hợp bộ lọc hiện tại.</p>';
+      return;
+    }
+
+    listEl.innerHTML = findings.map((f) => {
+      const stMeta = AUDIT_STATUS_META[f.verificationStatus] || AUDIT_STATUS_META.unverified;
+      const sevPill = f.severity === 'critical' || f.severity === 'high' ? 'pill-danger' : (f.severity === 'medium' ? 'pill-warn' : 'pill-blue');
+      const catLabel = AUDIT_CATEGORY_LABELS[f.category] || f.category;
+      const filesHtml = (f.sourceFiles || []).length > 0
+        ? `<div class="wld-entry-files">${f.sourceFiles.map((sf) => `<code>${esc(sf)}</code>`).join('')}</div>`
+        : '';
+      const probe = f.codeProbe;
+      const probeHtml = probe && f.category === 'code-bug'
+        ? `<div class="audit-probe-line ${probe.verifiedInCode ? 'is-ok' : ''}">${probe.verifiedInCode ? '🛡️ Kiểm tra mã nguồn:' : '⚠️ Kiểm tra mã nguồn:'} ${esc(probe.detail)}</div>`
+        : '';
+      const samplesHtml = (f.samples || []).length > 0
+        ? `<details class="mt-4">
+            <summary class="muted clickable small-text">🔎 Xem ${f.samples.length} mẫu log bằng chứng (gần nhất: ${esc(fmtDateTime(f.lastSeenAt))})</summary>
+            <div class="audit-samples-list">
+              ${f.samples.map((sm) => `
+                <div class="audit-sample-item">
+                  <strong>[${esc(sm.sourceType)} • ${esc(sm.status)}]</strong> ${esc(fmtDateTime(sm.createdAt))} • 🖥️ ${esc(sm.nodeName || 'Node')} — <em>${esc(sm.title)}</em>
+                  ${sm.anomalyReason ? `<div class="muted">↳ ${esc(sm.anomalyReason)}</div>` : ''}
+                  <div class="muted">${esc(sm.snippet)}</div>
+                </div>
+              `).join('')}
+            </div>
+          </details>`
+        : '';
+
+      return `
+        <article class="audit-finding-card sev-${esc(f.severity)} ${f.verificationStatus === 'fixed_retested' ? 'is-fixed' : ''}">
+          <div class="wld-entry-head">
+            <div class="wld-entry-title-wrap">
+              <span class="pill ${sevPill}">${esc(String(f.severity).toUpperCase())}</span>
+              <span class="pill ${stMeta.pill}">${esc(stMeta.label)}</span>
+              <span class="dtp-chip">${esc(catLabel)}</span>
+              <span class="wld-entry-title">${esc(f.title)}</span>
+            </div>
+            <span class="dtp-chip">📊 ${f.occurrences} lượt (Hôm qua: ${f.yesterdayCount} • Hôm nay: ${f.todayCount})</span>
+          </div>
+          <div class="wld-entry-meta">
+            <span>🖥️ Máy: <strong>${esc((f.nodes || []).join(', ') || 'Hub')}</strong></span>
+            <span>📂 Nguồn: ${esc((f.sources || []).join(', '))}</span>
+            <span>🕒 Gần nhất: ${esc(fmtDateTime(f.lastSeenAt))}</span>
+          </div>
+          <div class="audit-detail-grid">
+            <div><strong>🔍 Nguyên nhân nghi ngờ:</strong><br/>${esc(f.suspectedCause)}</div>
+            <div><strong>🛠️ Hướng xử lý dứt điểm:</strong><br/>${esc(f.recommendedFix)}</div>
+          </div>
+          ${probeHtml}
+          ${filesHtml}
+          ${f.verificationNote ? `<div class="muted small-text">📝 Ghi chú xác minh (${esc(f.verifiedBy || 'AI')}): ${esc(f.verificationNote)}</div>` : ''}
+          ${samplesHtml}
+          <div class="dtp-task-foot">
+            <div class="btn-group">
+              <button type="button" class="btn btn-accent btn-xs" onclick="TunLinkWorklogDaily.runAuditRetest('${escAttr(f.id)}')">🧪 Retest mục này</button>
+              <button type="button" class="btn btn-primary btn-xs" onclick="TunLinkWorklogDaily.dispatchAuditFinding('${escAttr(f.id)}')">🤖 Giao AI kiểm chứng &amp; sửa</button>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-secondary btn-xs" onclick="TunLinkWorklogDaily.verifyAuditFinding('${escAttr(f.id)}', 'fixed_retested')">✅ Đã sửa &amp; OK</button>
+              <button type="button" class="btn btn-ghost btn-xs" onclick="TunLinkWorklogDaily.verifyAuditFinding('${escAttr(f.id)}', 'verified_bug')">🐞 Lỗi thật</button>
+              <button type="button" class="btn btn-ghost btn-xs" onclick="TunLinkWorklogDaily.verifyAuditFinding('${escAttr(f.id)}', 'env_issue')">⚙️ Môi trường</button>
+              <button type="button" class="btn btn-ghost btn-xs" onclick="TunLinkWorklogDaily.verifyAuditFinding('${escAttr(f.id)}', 'false_positive')">↩️ Bỏ qua</button>
+            </div>
+          </div>
+        </article>
+      `;
+    }).join('');
+  }
+
+  async function loadAuditPage(forceScan = false) {
+    try {
+      const data = await apiJson(forceScan ? '/api/worklog/audit/scan' : '/api/worklog/audit', forceScan ? { method: 'POST', body: '{}' } : {});
+      state.auditData = data;
+      state.auditLoaded = true;
+      renderAuditPage();
+    } catch (err) {
+      const listEl = document.getElementById('audit-findings-list');
+      if (listEl) listEl.innerHTML = `<p class="muted small-text">❌ Không tải được trang Kiểm chứng AI: ${esc(err.message)}</p>`;
+    }
+  }
+
+  async function runAuditRetest(findingId = '') {
+    try {
+      toast('🧪 Đang chạy kiểm tra cú pháp, JSON & xác minh bản vá...');
+      const data = await apiJson('/api/worklog/audit/retest', {
+        method: 'POST',
+        body: JSON.stringify({ findingId })
+      });
+      state.auditData = data;
+      renderAuditPage();
+      const rt = data.retest;
+      toast(rt?.ok
+        ? `✅ Retest ĐẠT (${rt.passedCount}/${rt.totalChecks} bài kiểm tra)!`
+        : `⚠️ Retest hoàn tất: ${rt?.passedCount || 0}/${rt?.totalChecks || 0} đạt.`);
+    } catch (err) {
+      toast(`❌ ${err.message}`);
+    }
+  }
+
+  async function verifyAuditFinding(findingId, status) {
+    try {
+      const data = await apiJson('/api/worklog/audit/verify', {
+        method: 'POST',
+        body: JSON.stringify({ findingId, status })
+      });
+      state.auditData = data;
+      renderAuditPage();
+      toast('✅ Đã cập nhật trạng thái kiểm chứng.');
+    } catch (err) {
+      toast(`❌ ${err.message}`);
+    }
+  }
+
+  async function dispatchAuditFinding(findingId) {
+    try {
+      toast('🤖 Đang gửi yêu cầu AI Swarm kiểm chứng & sửa...');
+      const data = await apiJson('/api/worklog/audit/dispatch', {
+        method: 'POST',
+        body: JSON.stringify({ findingId })
+      });
+      toast(`🚀 Đã tạo job kiểm chứng AI (${data.job?.id || 'swarm'})! Theo dõi kết quả trong Chat / Workflow.`);
+    } catch (err) {
+      toast(`❌ ${err.message}`);
+    }
+  }
+
+  async function copyAuditMarkdown() {
+    const md = state.auditData?.markdown || '';
+    if (!md) return;
+    try {
+      await navigator.clipboard.writeText(md);
+      toast('📋 Đã copy báo cáo chuẩn Markdown để dán cho AI kiểm chứng!');
+    } catch {
+      const pre = document.getElementById('audit-markdown-preview');
+      if (pre) pre.classList.remove('hidden');
+      toast('ℹ️ Hãy copy trực tiếp trong khung Markdown bên dưới.');
+    }
+  }
+
+  // =========================================================================
   // 3. EVENT WIRING & TAB LIFECYCLE
   // =========================================================================
   function startPoll() {
@@ -932,7 +1357,8 @@
     state.pollTimer = setInterval(() => {
       if (state.activeTabId === 'tab-daily-tasks') loadDailyTasksPage();
       else if (state.activeTabId === 'tab-worklog') loadWorklogPage();
-    }, 12000);
+      else if (state.activeTabId === 'tab-audit') loadAuditPage(false);
+    }, 15000);
   }
 
   function stopPoll() {
@@ -950,17 +1376,27 @@
     } else if (tabId === 'tab-daily-tasks') {
       loadDailyTasksPage();
       startPoll();
+    } else if (tabId === 'tab-audit') {
+      loadAuditPage(true);
+      startPoll();
     } else {
       stopPoll();
     }
   }
 
   function onMeshUpdated(mesh) {
-    if (Array.isArray(mesh?.worklog)) {
-      updateWorklogNavBadge(mesh.worklog.length);
-      if (state.activeTabId === 'tab-worklog') {
+    const totalAll = mesh?.worklogSummary?.totalAll ?? (Array.isArray(mesh?.worklog) ? mesh.worklog.length : null);
+    if (totalAll !== null) {
+      updateWorklogNavBadge(totalAll);
+      const topId = Array.isArray(mesh?.worklog) && mesh.worklog[0] ? mesh.worklog[0].id : '';
+      const syncKey = `${totalAll}:${topId}`;
+      if (state.activeTabId === 'tab-worklog' && syncKey !== state.worklogLastSyncKey) {
+        state.worklogLastSyncKey = syncKey;
         loadWorklogPage();
       }
+    }
+    if (mesh?.worklogSummary && typeof mesh.worklogSummary.issuesCount === 'number' && !state.auditLoaded) {
+      updateAuditNavBadge(mesh.worklogSummary.issuesCount);
     }
     if (state.activeTabId === 'tab-daily-tasks' && state.dailyState) {
       renderDailyTasksOverview();
@@ -969,6 +1405,7 @@
 
   function bindEvents() {
     // Worklog page events
+    document.getElementById('btn-wlp-open-audit')?.addEventListener('click', openAuditTab);
     document.getElementById('btn-wlp-refresh')?.addEventListener('click', loadWorklogPage);
     document.getElementById('btn-wlp-toggle-form')?.addEventListener('click', () => {
       document.getElementById('wlp-add-card')?.classList.toggle('hidden');
@@ -993,9 +1430,24 @@
         toast(`❌ ${err.message}`);
       }
     });
-    ['wlp-search', 'wlp-filter-node', 'wlp-filter-status', 'wlp-filter-range'].forEach((id) => {
+    ['wlp-search', 'wlp-filter-node', 'wlp-filter-status', 'wlp-filter-range', 'wlp-filter-date'].forEach((id) => {
       const el = document.getElementById(id);
       el?.addEventListener(id === 'wlp-search' ? 'input' : 'change', renderWorklogPage);
+    });
+
+    // Audit page events
+    document.getElementById('btn-audit-rescan')?.addEventListener('click', () => loadAuditPage(true));
+    document.getElementById('btn-audit-retest')?.addEventListener('click', () => runAuditRetest(''));
+    document.getElementById('btn-audit-copy-md')?.addEventListener('click', copyAuditMarkdown);
+    document.getElementById('btn-audit-back-worklog')?.addEventListener('click', () => {
+      if (typeof window.switchWorkspaceTab === 'function') window.switchWorkspaceTab('tab-worklog', { pushHistory: true });
+    });
+    document.getElementById('btn-audit-toggle-md')?.addEventListener('click', () => {
+      document.getElementById('audit-markdown-preview')?.classList.toggle('hidden');
+    });
+    ['audit-search', 'audit-filter-category', 'audit-filter-status'].forEach((id) => {
+      const el = document.getElementById(id);
+      el?.addEventListener(id === 'audit-search' ? 'input' : 'change', renderAuditPage);
     });
     document.getElementById('wlp-add-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1290,6 +1742,13 @@
     onMeshUpdated,
     loadWorklogPage,
     loadDailyTasksPage,
+    loadAuditPage,
+    openAuditTab,
+    setWorklogQuickFilter,
+    runAuditRetest,
+    verifyAuditFinding,
+    dispatchAuditFinding,
+    copyAuditMarkdown,
     openDailyTaskModal,
     openTaskLogsModal,
     closeTaskLogsModal,
@@ -1304,12 +1763,15 @@
     deleteWorklogEntry
   };
 
-  // Auto-initialize immediately if user opened /daily or /worklog directly (before this script loaded)
+  // Auto-initialize immediately if user opened /daily, /worklog, or /audit directly (before this script loaded)
   const dailyPane = document.getElementById('tab-daily-tasks');
   const worklogPane = document.getElementById('tab-worklog');
+  const auditPane = document.getElementById('tab-audit');
   if (dailyPane && !dailyPane.classList.contains('hidden')) {
     onTabShown('tab-daily-tasks');
   } else if (worklogPane && !worklogPane.classList.contains('hidden')) {
     onTabShown('tab-worklog');
+  } else if (auditPane && !auditPane.classList.contains('hidden')) {
+    onTabShown('tab-audit');
   }
 })();

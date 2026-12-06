@@ -28,18 +28,15 @@ const CATEGORY_LABELS_VI = {
 
 export function classifyTaskCategory(instruction = '') {
   const lower = String(instruction || '').toLowerCase();
+  const isCodeOrProjectCheck = /(code|lập trình|fix bug|sửa lỗi|debug|script|python|javascript|typescript|node|rust|kotlin|java\b|golang|c\+\+|html|css|sql|refactor|function|class\b|component|endpoint|api\b|patch|json|regex|git\b|docker|bash|powershell|unit test|test case|viết hàm|tối ưu code|review code|kiểm tra dự án|giao diện dự án|dev server)/i.test(lower);
+  const explicitVisionInspection = /(đọc ảnh|xem ảnh|nhận diện ảnh|phân tích ảnh|ocr|multimodal|\bimage\b|\bphoto\b|\bpicture\b|\bdiagram\b|nhìn màn hình)/i.test(lower);
   if (
-    /(ảnh|hình|screenshot|chụp màn hình|nhìn màn hình|ocr|vision|đọc ảnh|xem ảnh|nhận diện ảnh|phân tích ảnh|biểu đồ ảnh|multimodal|\bimage\b|\bphoto\b|\bpicture\b|\bdiagram\b)/i.test(
-      lower
-    )
+    explicitVisionInspection ||
+    (!isCodeOrProjectCheck && /(ảnh|hình|screenshot|chụp màn hình|vision|biểu đồ ảnh)/i.test(lower))
   ) {
     return 'vision';
   }
-  if (
-    /(code|lập trình|fix bug|sửa lỗi|debug|script|python|javascript|typescript|node|rust|kotlin|java\b|golang|c\+\+|html|css|sql|refactor|function|class\b|component|endpoint|api\b|patch|json|regex|git\b|docker|bash|powershell|unit test|test case|viết hàm|tối ưu code|review code)/i.test(
-      lower
-    )
-  ) {
+  if (isCodeOrProjectCheck) {
     return 'coding';
   }
   if (
@@ -883,12 +880,14 @@ export async function runComputerControlSequence({ actions = [], instruction = '
   }
 
   const logs = [];
+  let allOk = true;
   for (const step of steps.slice(0, 6)) {
     const r = await executeLocalComputerAction(step, { ecosystem });
+    allOk = allOk && (r?.ok !== false);
     logs.push(r.output);
     await new Promise((res) => setTimeout(res, 350));
   }
-  return { ok: true, output: logs.join('\n') };
+  return { ok: allOk, output: logs.join('\n') };
 }
 
 // =========================================================
