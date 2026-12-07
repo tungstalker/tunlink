@@ -186,7 +186,7 @@ import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 import { getMachineHardwareId, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 
-let APP_VERSION = '5.17.48';
+let APP_VERSION = '5.17.49';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -11473,16 +11473,46 @@ async function handleRequest(req, res) {
       navigator.clipboard && navigator.clipboard.writeText(t.trim());
       showDlToast('📋 Đã copy: ' + t.trim());
     }
-    document.addEventListener('click', function(e) {
+    document.addEventListener('click', async function(e) {
       var a = e.target && e.target.closest ? e.target.closest('a[download]') : null;
       if (!a) return;
+      var href = a.getAttribute('href') || '';
+      if (!href || /^https?:\/\//i.test(href)) return;
+      e.preventDefault();
       var fname = a.getAttribute('download') || 'TunLink';
+      var fullUrl = new URL(href, location.origin).href;
       if (window.__TUNLINK_DESKTOP__ && typeof window.__TUNLINK_DESKTOP__.downloadFile === 'function') {
-        e.preventDefault();
-        window.__TUNLINK_DESKTOP__.downloadFile(new URL(a.getAttribute('href'), location.origin).href, fname);
+        window.__TUNLINK_DESKTOP__.downloadFile(fullUrl, fname);
         showDlToast('⬇️ Đang tải ' + fname + ' vào thư mục Downloads...');
-      } else {
-        showDlToast('⬇️ Đang tải ' + fname + '...');
+        return;
+      }
+      if (a.dataset.downloading === '1') return;
+      var origHtml = a.innerHTML;
+      a.dataset.downloading = '1';
+      a.textContent = '⏳ Đang tải...';
+      showDlToast('⬇️ Đang tải ' + fname + '...');
+      try {
+        var res = await fetch(fullUrl, { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        var blob = await res.blob();
+        if (!blob || blob.size === 0) throw new Error('Empty');
+        var blobUrl = URL.createObjectURL(blob);
+        var tmp = document.createElement('a');
+        tmp.href = blobUrl;
+        tmp.download = fname;
+        tmp.style.display = 'none';
+        document.body.appendChild(tmp);
+        tmp.click();
+        tmp.remove();
+        setTimeout(function(){ URL.revokeObjectURL(blobUrl); }, 60000);
+        a.innerHTML = '✅ Đã tải ' + fname;
+        showDlToast('✅ Đã tải xong ' + fname + ' (' + Math.max(1, Math.round(blob.size / 1024)) + ' KB)!');
+        setTimeout(function(){ a.innerHTML = origHtml; }, 2500);
+      } catch (err) {
+        a.innerHTML = origHtml;
+        location.assign(fullUrl);
+      } finally {
+        delete a.dataset.downloading;
       }
     });
   </script>

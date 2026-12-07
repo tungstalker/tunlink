@@ -217,8 +217,12 @@ textarea:focus-visible,
   outline-offset: 2px;
 }
 
-a { color: var(--primary-ink); }
-a:hover { color: var(--primary); }
+a:not(.btn) { color: var(--primary-ink); }
+a:not(.btn):hover { color: var(--primary); }
+a.btn-primary, a.btn-primary:hover, a.btn-primary:focus-visible { color: #ffffff; }
+a.btn-secondary, a.btn-secondary:hover { color: #bfdbfe; }
+a.btn-accent, a.btn-accent:hover { color: #6ee7b7; }
+a.btn-ghost, a.btn-ghost:hover { color: var(--text); }
 
 /* ---------------------------------------------------------------------
    3. DAY / NIGHT SWITCHER & APPEARANCE SETTINGS UI

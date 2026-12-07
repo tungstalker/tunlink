@@ -5935,30 +5935,162 @@ function closeSoftwareDownloadModal() {
   document.getElementById('software-download-modal')?.classList.add('hidden');
 }
 
-function handleNativeOrBrowserDownloadClick(e) {
-  const dlLink = e.target?.closest?.('a[href^="/download/"]');
-  if (!dlLink) return;
-  const rawHref = dlLink.getAttribute('href') || '';
-  if (rawHref === '/download' || rawHref === '/download/') return;
-  const fileName = dlLink.getAttribute('download') || rawHref.split('/').pop() || 'TunLink';
+window.openSoftwareDownloadModal = openSoftwareDownloadModal;
+
+async function triggerRealInstallerDownload(fullUrl, fileName, triggerEl = null) {
   if (window.__TUNLINK_DESKTOP__?.downloadFile) {
-    e.preventDefault();
-    const fullUrl = new URL(rawHref, window.location.origin).href;
     window.__TUNLINK_DESKTOP__.downloadFile(fullUrl, fileName);
     showToast(`⬇️ Đang tải ${fileName} vào thư mục Downloads...`);
     return;
   }
-  showToast(`⬇️ Đang tải ${fileName}... (nếu trình duyệt hỏi Keep/Giữ lại hãy chọn Giữ lại)`);
+  if (triggerEl?.dataset?.downloading === '1') return;
+  const origHtml = triggerEl ? triggerEl.innerHTML : '';
+  if (triggerEl) {
+    triggerEl.dataset.downloading = '1';
+    triggerEl.textContent = '⏳ Đang tải...';
+  }
+  showToast(`⬇️ Đang tải ${fileName}...`);
+  try {
+    const res = await fetch(fullUrl, { cache: 'no-store', credentials: 'same-origin' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    if (!blob || blob.size === 0) throw new Error('File rỗng');
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = fileName;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    const kb = Math.max(1, Math.round(blob.size / 1024));
+    showToast(`✅ Đã tải xong ${fileName} (${kb} KB)!`);
+  } catch {
+    showToast(`⚠️ Đang chuyển hướng tải trực tiếp ${fileName}...`);
+    window.location.assign(fullUrl);
+  } finally {
+    if (triggerEl) {
+      delete triggerEl.dataset.downloading;
+      if (origHtml) triggerEl.innerHTML = origHtml;
+    }
+  }
+}
+window.triggerRealInstallerDownload = triggerRealInstallerDownload;
+
+function handleNativeOrBrowserDownloadClick(e) {
+  const dlLink = e.target?.closest?.('a[href*="/download/"], a[href="/api/mobile/apk"]');
+  if (!dlLink) return;
+  const rawHref = dlLink.getAttribute('href') || '';
+  if (!rawHref || rawHref === '/download' || rawHref === '/download/') return;
+  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  const fullUrl = new URL(rawHref, window.location.origin).href;
+  const fallbackName = rawHref.endsWith('/windows')
+    ? 'TunLink-Setup.exe'
+    : (rawHref.endsWith('/desktop') ? 'TunLink-Desktop.exe' : (rawHref.split('/').pop() || 'TunLink'));
+  const fileName = dlLink.getAttribute('download') || fallbackName;
+  triggerRealInstallerDownload(fullUrl, fileName, dlLink);
 }
 
-document.getElementById('btn-menu-download-sw')?.addEventListener('click', openSoftwareDownloadModal);
-document.getElementById('btn-sidebar-download-sw')?.addEventListener('click', (e) => {
-  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-  e.preventDefault();
-  openSoftwareDownloadModal();
+function initGlobalModalClickHardening() {
+  if (window.__tunlinkModalHardeningBound) return;
+  window.__tunlinkModalHardeningBound = true;
+
+  let backdropDownTarget = null;
+  let pendingTick = null;
+
+  document.addEventListener('pointerdown', (e) => {
+    const t = e.target;
+    if (t?.classList?.contains('editor-modal') || t?.classList?.contains('modal-backdrop')) {
+      backdropDownTarget = t;
+    } else {
+      backdropDownTarget = null;
+    }
+
+    if (e.button !== 0) return;
+    if (t?.closest?.('button, a, select, textarea')) return;
+    if (t?.tagName === 'INPUT' && t.type !== 'checkbox' && t.type !== 'radio') return;
+
+    const label = t?.closest?.('label');
+    const inp = (t?.tagName === 'INPUT' && (t.type === 'checkbox' || t.type === 'radio'))
+      ? t
+      : label?.querySelector?.('input[type="checkbox"], input[type="radio"]');
+    if (!inp || inp.disabled) return;
+
+    pendingTick = {
+      inp,
+      label,
+      beforeChecked: Boolean(inp.checked),
+      x: e.clientX,
+      y: e.clientY
+    };
+  }, true);
+
+  document.addEventListener('pointerup', (e) => {
+    const snap = pendingTick;
+    pendingTick = null;
+    if (!snap) return;
+    if (e.button !== 0) return;
+    if (Math.hypot(e.clientX - snap.x, e.clientY - snap.y) > 24) return;
+    const t = e.target;
+    if (t?.closest?.('button, a, select, textarea')) return;
+    const sameTarget = t === snap.inp || (snap.label && t?.closest?.('label') === snap.label);
+    if (!sameTarget || snap.inp.disabled) return;
+
+    setTimeout(() => {
+      if (snap.inp.type === 'radio') {
+        if (!snap.beforeChecked && !snap.inp.checked) {
+          snap.inp.checked = true;
+          snap.inp.dispatchEvent(new Event('input', { bubbles: true }));
+          snap.inp.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      } else if (snap.inp.checked === snap.beforeChecked) {
+        snap.inp.checked = !snap.beforeChecked;
+        snap.inp.dispatchEvent(new Event('input', { bubbles: true }));
+        snap.inp.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }, 30);
+  }, true);
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== ' ' && e.code !== 'Space') return;
+    const el = document.activeElement;
+    if (!el || el.tagName !== 'INPUT' || (el.type !== 'checkbox' && el.type !== 'radio') || el.disabled) return;
+    const before = Boolean(el.checked);
+    setTimeout(() => {
+      if (el.type === 'radio') {
+        if (!before && !el.checked) {
+          el.checked = true;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      } else if (el.checked === before) {
+        el.checked = !before;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }, 30);
+  }, true);
+
+  document.addEventListener('click', (e) => {
+    const t = e.target;
+    if ((t?.classList?.contains('editor-modal') || t?.classList?.contains('modal-backdrop')) && backdropDownTarget !== t) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      backdropDownTarget = null;
+      return;
+    }
+    backdropDownTarget = null;
+    handleNativeOrBrowserDownloadClick(e);
+  }, true);
+}
+
+document.addEventListener('click', (e) => {
+  if (e.target?.closest?.('#btn-menu-download-sw, #btn-home-download-sw, #btn-login-download-sw')) {
+    openSoftwareDownloadModal();
+  }
 });
-document.getElementById('btn-home-download-sw')?.addEventListener('click', openSoftwareDownloadModal);
-document.getElementById('btn-login-download-sw')?.addEventListener('click', openSoftwareDownloadModal);
 document.getElementById('btn-sw-copy-permalink')?.addEventListener('click', () => {
   const txt = document.getElementById('sw-dl-permalink-url')?.textContent?.trim();
   if (!txt) return;
@@ -5968,10 +6100,6 @@ document.getElementById('btn-sw-copy-permalink')?.addEventListener('click', () =
 document.getElementById('btn-sw-dl-close')?.addEventListener('click', closeSoftwareDownloadModal);
 document.getElementById('software-download-modal')?.addEventListener('click', (e) => {
   if (e.target?.id === 'software-download-modal') closeSoftwareDownloadModal();
-  handleNativeOrBrowserDownloadClick(e);
-});
-document.getElementById('download-tunlink-modal')?.addEventListener('click', (e) => {
-  handleNativeOrBrowserDownloadClick(e);
 });
 window.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
@@ -15363,6 +15491,7 @@ function initDesktopNativeBridge() {
 }
 
 // Initialize modular sidebar & enforce clean initial tab isolation (supports permalink slugs & ?tab=... deep-links!)
+initGlobalModalClickHardening();
 initDesktopNativeBridge();
 initWorkflowTabListeners();
 initMultiSwarmListeners();

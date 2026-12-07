@@ -234,7 +234,26 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   gap: 12px;
   flex-wrap: wrap;
 }
-.checkbox-inline { flex-direction: row; align-items: center; gap: 8px; cursor: pointer; }
+.checkbox-inline {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.checkbox-inline input[type="checkbox"],
+.checkbox-inline input[type="radio"] {
+  width: 17px;
+  height: 17px;
+  min-width: 17px;
+  min-height: 17px;
+  flex-shrink: 0;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--primary, #3b82f6);
+}
 
 .btn {
   border: none;
@@ -749,11 +768,29 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   position: fixed;
   inset: 0;
   background: rgba(5, 8, 17, 0.82);
-  z-index: 1600;
+  z-index: 2700;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.editor-modal.hidden,
+.modal-backdrop.hidden,
+.remote-modal.hidden {
+  display: none !important;
+  pointer-events: none !important;
+}
+.editor-modal > .rdp-dialog,
+.editor-modal > .editor-dialog,
+.editor-modal > .keypad-dialog,
+.modal-backdrop > .modal-dialog {
+  position: relative;
+  z-index: 2;
+  max-height: calc(100dvh - 36px);
+  overflow-y: auto;
+  pointer-events: auto;
 }
 .editor-dialog {
   width: min(960px, 100%);
