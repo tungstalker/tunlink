@@ -37,6 +37,7 @@ const FORBIDDEN_PATH_PATTERNS = [
   { re: /(^|\/)google-services\.json$/i, reason: 'Cấu hình bí mật Firebase/Google' },
   { re: /(^|\/)[^/]*credentials[^/]*\.json$/i, reason: 'File chứng thực credentials' },
   { re: /(^|\/)mobile\/(rust\/target|android\/\.gradle|android\/build|android\/app\/build|android\/app\/src\/main\/jniLibs|dist)(\/|$)/i, reason: 'Thư mục build/cache nặng của Mobile' },
+  { re: /(^|\/)desktop\/src-tauri\/target(\/|$)/i, reason: 'Thư mục build/cache nặng của Desktop Rust' },
   { re: /\.(apk|aab|so|exe|dll|bak|log)$/i, reason: 'File nhị phân / log / backup cục bộ' },
   { re: /\.corrupt/i, reason: 'File backup cấu hình hỏng' },
   { re: /(^|\/)(Thumbs\.db|\.DS_Store)$/i, reason: 'File rác hệ điều hành' }
@@ -62,7 +63,9 @@ const SECRET_CONTENT_PATTERNS = [
 const ALLOWED_INSTALLER_BINARIES = new Set([
   'installer/windows/dist/TunLink-Setup.exe',
   'installer/windows/dist/TunLink-Uninstall.exe',
-  'installer/windows/dist/TunLink.exe'
+  'installer/windows/dist/TunLink.exe',
+  'desktop/dist/TunLink-Desktop.exe',
+  'desktop/dist/WebView2Loader.dll'
 ]);
 
 export function checkPathAllowed(relPath) {

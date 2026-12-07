@@ -186,7 +186,7 @@ import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 import { getMachineHardwareId, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 
-let APP_VERSION = '5.17.45';
+let APP_VERSION = '5.17.46';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -11329,6 +11329,8 @@ async function handleRequest(req, res) {
       // Public 1-Click Installer & Uninstaller Downloads (Windows EXE/BAT / Ubuntu-Linux)
       const installerFiles = new Map([
         ['/download/TunLink-Setup.exe', path.join('installer', 'windows', 'dist', 'TunLink-Setup.exe')],
+        ['/download/TunLink-Desktop.exe', path.join('desktop', 'dist', 'TunLink-Desktop.exe')],
+        ['/download/WebView2Loader.dll', path.join('desktop', 'dist', 'WebView2Loader.dll')],
         ['/download/TunLink.exe', path.join('installer', 'windows', 'dist', 'TunLink.exe')],
         ['/download/TunLink-Uninstall.exe', path.join('installer', 'windows', 'dist', 'TunLink-Uninstall.exe')],
         ['/download/Install-TunLink.bat', 'Install-TunLink.bat'],

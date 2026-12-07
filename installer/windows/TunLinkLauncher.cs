@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("TunLink Desktop Launcher")]
 [assembly: AssemblyProduct("TunLink")]
-[assembly: AssemblyVersion("5.13.0.0")]
+[assembly: AssemblyVersion("5.17.46.0")]
 
 namespace TunLinkDesktop
 {
@@ -43,13 +43,14 @@ namespace TunLinkDesktop
 
                 if (!createdNew)
                 {
+                    _appDir = ResolveAppDirectory();
                     if (!string.IsNullOrEmpty(joinHubUrl))
                     {
-                        OpenUrl(string.Format("http://127.0.0.1:{0}/join-swarm?hubUrl={1}", _port, Uri.EscapeDataString(joinHubUrl)));
+                        OpenNativeApp(string.Format("http://127.0.0.1:{0}/join-swarm?hubUrl={1}", _port, Uri.EscapeDataString(joinHubUrl)));
                     }
                     else
                     {
-                        OpenUrl(string.Format("http://127.0.0.1:{0}", _port));
+                        OpenNativeApp(string.Format("http://127.0.0.1:{0}", _port));
                     }
                     return;
                 }
@@ -81,11 +82,11 @@ namespace TunLinkDesktop
                         WaitForHealth(18000);
                         if (!string.IsNullOrEmpty(joinHubUrl))
                         {
-                            OpenUrl(string.Format("http://127.0.0.1:{0}/join-swarm?hubUrl={1}", _port, Uri.EscapeDataString(joinHubUrl)));
+                            OpenNativeApp(string.Format("http://127.0.0.1:{0}/join-swarm?hubUrl={1}", _port, Uri.EscapeDataString(joinHubUrl)));
                         }
                         else
                         {
-                            OpenUrl(string.Format("http://127.0.0.1:{0}", _port));
+                            OpenNativeApp(string.Format("http://127.0.0.1:{0}", _port));
                         }
                     });
                     opener.IsBackground = true;
@@ -171,8 +172,9 @@ namespace TunLinkDesktop
         private static void SetupTrayIcon()
         {
             var menu = new ContextMenuStrip();
-            menu.Items.Add("🌐 Mở TunLink Dashboard (localhost:48788)", null, delegate { OpenUrl(string.Format("http://127.0.0.1:{0}", _port)); });
-            menu.Items.Add("🔍 Kiểm tra sẵn sàng Swarm", null, delegate { OpenUrl(string.Format("http://127.0.0.1:{0}/?tab=tab-workflow", _port)); });
+            menu.Items.Add("🖥️ Mở TunLink (App độc lập)", null, delegate { OpenNativeApp(string.Format("http://127.0.0.1:{0}", _port)); });
+            menu.Items.Add("🔍 Kiểm tra sẵn sàng Swarm", null, delegate { OpenNativeApp(string.Format("http://127.0.0.1:{0}/?tab=tab-workflow", _port)); });
+            menu.Items.Add("🌍 Mở trên Trình duyệt ngoài", null, delegate { OpenUrl(string.Format("http://127.0.0.1:{0}", _port)); });
             menu.Items.Add("🔄 Khởi động lại TunLink", null, delegate { RestartNodeProcess(); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("🚪 Thoát TunLink", null, delegate
@@ -182,11 +184,18 @@ namespace TunLinkDesktop
             });
 
             _trayIcon = new NotifyIcon();
-            _trayIcon.Icon = SystemIcons.Application;
+            try
+            {
+                _trayIcon.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
+            }
+            catch
+            {
+                _trayIcon.Icon = SystemIcons.Application;
+            }
             _trayIcon.Text = "TunLink AI Swarm & Remote Portal";
             _trayIcon.ContextMenuStrip = menu;
             _trayIcon.Visible = true;
-            _trayIcon.DoubleClick += delegate { OpenUrl(string.Format("http://127.0.0.1:{0}", _port)); };
+            _trayIcon.DoubleClick += delegate { OpenNativeApp(string.Format("http://127.0.0.1:{0}", _port)); };
         }
 
         private static void RestartNodeProcess()
@@ -219,6 +228,41 @@ namespace TunLinkDesktop
                 Thread.Sleep(450);
             }
             return false;
+        }
+
+        private static string FindDesktopAppExe()
+        {
+            var candidates = new string[]
+            {
+                string.IsNullOrEmpty(_appDir) ? "" : Path.Combine(_appDir, "TunLink-Desktop.exe"),
+                string.IsNullOrEmpty(_appDir) ? "" : Path.Combine(_appDir, "desktop", "dist", "TunLink-Desktop.exe"),
+                Path.Combine(AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'), "TunLink-Desktop.exe")
+            };
+            foreach (string c in candidates)
+            {
+                if (!string.IsNullOrEmpty(c) && File.Exists(c)) return c;
+            }
+            return null;
+        }
+
+        private static void OpenNativeApp(string url)
+        {
+            try
+            {
+                string desktopExe = FindDesktopAppExe();
+                if (!string.IsNullOrEmpty(desktopExe))
+                {
+                    var psi = new ProcessStartInfo();
+                    psi.FileName = desktopExe;
+                    psi.Arguments = string.Format("--url \"{0}\"", url);
+                    psi.WorkingDirectory = Path.GetDirectoryName(desktopExe);
+                    psi.UseShellExecute = true;
+                    Process.Start(psi);
+                    return;
+                }
+            }
+            catch { }
+            OpenUrl(url);
         }
 
         private static void OpenUrl(string url)

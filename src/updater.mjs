@@ -577,12 +577,21 @@ export class AutoUpdater {
       } else if (hasDirtyTracked) {
         let matchesRemote = false;
         try {
-          await runGit(gitBin, ['diff', '--ignore-cr-at-eol', '--quiet', `origin/${branch}`], this.repoDir);
+          await runGit(gitBin, ['-c', 'core.fileMode=false', 'diff', '--ignore-cr-at-eol', '--quiet', `origin/${branch}`], this.repoDir);
           matchesRemote = true;
         } catch {}
 
-        // Pull-Only runtime (Ubuntu/User PC), manual click, or zero-diff working tree -> sync cleanly (data/ is gitignored!)
-        if (forceApply || matchesRemote || isPullOnlyRuntime) {
+        let onlyMetadataDirty = false;
+        if (!matchesRemote) {
+          try {
+            await runGit(gitBin, ['-c', 'core.fileMode=false', 'diff', '--ignore-cr-at-eol', '--quiet', 'HEAD'], this.repoDir);
+            await runGit(gitBin, ['-c', 'core.fileMode=false', 'diff', '--cached', '--ignore-cr-at-eol', '--quiet', 'HEAD'], this.repoDir);
+            onlyMetadataDirty = true;
+          } catch {}
+        }
+
+        // Pull-Only runtime (Ubuntu/User PC), manual click, or metadata-only/zero-diff working tree -> sync cleanly (data/ is gitignored!)
+        if (forceApply || matchesRemote || isPullOnlyRuntime || onlyMetadataDirty) {
           await runGit(gitBin, ['reset', '--hard', `origin/${branch}`], this.repoDir, 30000);
         } else {
           this.state.status = 'dirty';
@@ -591,7 +600,7 @@ export class AutoUpdater {
         }
       } else {
         try {
-          await runGit(gitBin, ['-c', 'credential.helper=', 'pull', '--ff-only', 'origin', branch], this.repoDir, 30000);
+          await runGit(gitBin, ['-c', 'credential.helper=', '-c', 'core.fileMode=false', 'pull', '--ff-only', 'origin', branch], this.repoDir, 30000);
         } catch (pullErr) {
           if (forceApply || isPullOnlyRuntime) {
             await runGit(gitBin, ['reset', '--hard', `origin/${branch}`], this.repoDir, 30000);

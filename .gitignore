@@ -51,6 +51,7 @@ mobile/android/app/build/
 mobile/android/local.properties
 mobile/android/app/src/main/jniLibs/
 mobile/dist/
+desktop/src-tauri/target/
 *.apk
 *.aab
 *.so
