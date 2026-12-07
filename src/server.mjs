@@ -186,7 +186,7 @@ import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 import { getMachineHardwareId, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 
-let APP_VERSION = '5.17.47';
+let APP_VERSION = '5.17.48';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -11326,8 +11326,11 @@ async function handleRequest(req, res) {
         return fs.createReadStream(filePath).pipe(res);
       };
 
-      // Public 1-Click Installer & Uninstaller Downloads (Windows EXE/BAT / Ubuntu-Linux)
+      // Public 1-Click Installer & Uninstaller Downloads + Permalink Center (/download, /download/windows, /download/desktop, /download/linux)
       const installerFiles = new Map([
+        ['/download/windows', path.join('installer', 'windows', 'dist', 'TunLink-Setup.exe')],
+        ['/download/desktop', path.join('desktop', 'dist', 'TunLink-Desktop.exe')],
+        ['/download/windows-uninstall', path.join('installer', 'windows', 'dist', 'TunLink-Uninstall.exe')],
         ['/download/TunLink-Setup.exe', path.join('installer', 'windows', 'dist', 'TunLink-Setup.exe')],
         ['/download/TunLink-Desktop.exe', path.join('desktop', 'dist', 'TunLink-Desktop.exe')],
         ['/download/WebView2Loader.dll', path.join('desktop', 'dist', 'WebView2Loader.dll')],
@@ -11339,7 +11342,160 @@ async function handleRequest(req, res) {
         ['/download/uninstall-tunlink.sh', 'uninstall-tunlink.sh']
       ]);
       const dlSlotMatch = parseSlotRoute(pathname);
-      const downloadPath = dlSlotMatch && dlSlotMatch.restPath.startsWith('/download/') ? dlSlotMatch.restPath : pathname;
+      const rawDlPath = dlSlotMatch && (dlSlotMatch.restPath === '/download' || dlSlotMatch.restPath.startsWith('/download/'))
+        ? dlSlotMatch.restPath
+        : pathname;
+      const downloadPath = rawDlPath.length > 1 ? rawDlPath.replace(/\/+$/, '') : rawDlPath;
+
+      if (downloadPath === '/download' || downloadPath === '/downloads' || downloadPath === '/tai-phan-mem') {
+        const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+        const proto = forwardedProto === 'https' || req.socket?.encrypted ? 'https' : 'http';
+        const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || `127.0.0.1:${PORT}`).split(',')[0].trim();
+        const safeHost = rawHost.replace(/[^a-zA-Z0-9.:[\]-]/g, '') || `127.0.0.1:${PORT}`;
+        const publicOrigin = `${proto}://${safeHost}`;
+        const fmtSize = (rel) => {
+          try {
+            const st = fs.statSync(path.join(ROOT_DIR, rel));
+            return `${(st.size / 1024).toFixed(0)} KB`;
+          } catch {
+            return 'GitHub';
+          }
+        };
+        const setupSize = fmtSize(path.join('installer', 'windows', 'dist', 'TunLink-Setup.exe'));
+        const desktopSize = fmtSize(path.join('desktop', 'dist', 'TunLink-Desktop.exe'));
+        const dlHtml = `<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tải TunLink Desktop v${APP_VERSION} — Permalink Chính Thức</title>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml" />
+  <style>
+    :root { color-scheme: dark; --bg:#0b1120; --card:#111827; --card2:#0f172a; --border:#1e293b; --blue:#2563eb; --green:#10b981; --text:#f8fafc; --muted:#94a3b8; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:"Segoe UI",system-ui,-apple-system,sans-serif; background:radial-gradient(circle at top right, rgba(37,99,235,0.16), transparent 48%), var(--bg); color:var(--text); padding:28px 18px; }
+    .wrap { max-width:960px; margin:0 auto; }
+    .head { display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; margin-bottom:20px; }
+    .brand { display:flex; align-items:center; gap:14px; }
+    .brand h1 { margin:0; font-size:22px; }
+    .ver { display:inline-block; background:rgba(16,185,129,0.16); color:var(--green); border:1px solid rgba(16,185,129,0.4); border-radius:999px; padding:2px 10px; font-size:12px; font-weight:700; margin-left:8px; }
+    .sub { margin:4px 0 0; color:var(--muted); font-size:13px; }
+    .perma-box { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:14px 16px; margin-bottom:18px; }
+    .perma-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:8px; }
+    .perma-row code { background:var(--card2); border:1px solid var(--border); border-radius:8px; padding:6px 10px; font-size:12.5px; color:#7dd3fc; word-break:break-all; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:14px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:18px; display:flex; flex-direction:column; gap:10px; }
+    .card h2 { margin:0; font-size:16px; }
+    .card p { margin:0; color:var(--muted); font-size:13px; line-height:1.45; }
+    .btns { display:flex; gap:8px; flex-wrap:wrap; margin-top:4px; }
+    a.btn, button.btn { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--border); border-radius:10px; padding:9px 13px; font-size:13px; font-weight:600; text-decoration:none; cursor:pointer; color:#fff; background:#1e293b; }
+    a.btn-primary { background:var(--blue); border-color:var(--blue); }
+    a.btn-green { background:#059669; border-color:#059669; }
+    a.btn:hover, button.btn:hover { opacity:0.92; }
+    .cmd { display:flex; align-items:center; justify-content:space-between; gap:8px; background:var(--card2); border:1px solid var(--border); border-radius:10px; padding:8px 10px; }
+    .cmd code { font-size:12px; color:#e2e8f0; word-break:break-all; }
+    #dl-toast { position:fixed; bottom:18px; right:18px; background:#0f172a; border:1px solid var(--green); color:#f8fafc; padding:10px 14px; border-radius:10px; font-size:13px; display:none; box-shadow:0 12px 30px rgba(0,0,0,0.4); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="head">
+      <div class="brand">
+        <img src="/logo.svg" width="44" height="44" alt="TunLink" />
+        <div>
+          <h1>TunLink Desktop &amp; Swarm <span class="ver">v${APP_VERSION}</span></h1>
+          <p class="sub">Trang tải chính thức &amp; Permalink cố định — tải thẳng về máy không cần đăng nhập.</p>
+        </div>
+      </div>
+      <a class="btn" href="/">⬅️ Về Portal</a>
+    </div>
+
+    <div class="perma-box">
+      <strong>🔗 Permalink cố định:</strong>
+      <div class="perma-row">
+        <code id="p-hub">${publicOrigin}/download</code>
+        <button type="button" class="btn" onclick="copyPerma('p-hub')">📋 Copy</button>
+        <code id="p-win">${publicOrigin}/download/windows</code>
+        <button type="button" class="btn" onclick="copyPerma('p-win')">📋 Copy Windows</button>
+        <code id="p-desk">${publicOrigin}/download/desktop</code>
+        <button type="button" class="btn" onclick="copyPerma('p-desk')">📋 Copy Desktop EXE</button>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2>🪟 Windows (App Desktop Độc lập)</h2>
+        <p>Bộ cài <strong>TunLink-Setup.exe</strong> tự cài Node.js, Git (Auto-Update), WebView2 Runtime, Cloudflared (Tunnel) &amp; chạy cửa sổ Desktop riêng (không cần Chrome/Edge).</p>
+        <div class="btns">
+          <a class="btn btn-primary" href="/download/windows" download="TunLink-Setup.exe">⬇️ Tải TunLink-Setup.exe (${setupSize})</a>
+          <a class="btn btn-green" href="/download/desktop" download="TunLink-Desktop.exe">🖥️ Tải TunLink-Desktop.exe (${desktopSize})</a>
+          <a class="btn" href="/download/windows-uninstall" download="TunLink-Uninstall.exe">🗑️ Gỡ cài đặt (.exe)</a>
+          <a class="btn" href="/download/Install-TunLink.bat" download="Install-TunLink.bat">📄 Bản .bat</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>🐧 Ubuntu / Linux</h2>
+        <p>Chạy 1 dòng trong Terminal để tự cài Node.js, Git, systemd &amp; mở cổng Firewall:</p>
+        <div class="cmd">
+          <code id="p-linux">curl -fsSL ${publicOrigin}/download/linux | bash</code>
+          <button type="button" class="btn" onclick="copyPerma('p-linux')">📋 Copy</button>
+        </div>
+        <div class="btns">
+          <a class="btn" href="/download/setup-ubuntu.sh" download="setup-ubuntu.sh">⬇️ Tải setup-ubuntu.sh</a>
+          <a class="btn" href="/download/uninstall-tunlink.sh" download="uninstall-tunlink.sh">🗑️ uninstall-tunlink.sh</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>📱 Android &amp; macOS</h2>
+        <p>Cài Agent Android (.apk) hoặc clone mã nguồn chính thức trên macOS:</p>
+        <div class="btns">
+          <a class="btn btn-primary" href="/api/mobile/apk" download="TunLink-Agent.apk">📱 Tải TunLink APK</a>
+          <a class="btn" href="https://github.com/tungstalker/tunlink/archive/refs/heads/main.zip" target="_blank" rel="noopener">📦 Tải ZIP từ GitHub</a>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="dl-toast"></div>
+  <script>
+    function showDlToast(msg) {
+      var el = document.getElementById('dl-toast');
+      if (!el) return;
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(window.__dlTimer);
+      window.__dlTimer = setTimeout(function(){ el.style.display = 'none'; }, 5000);
+    }
+    function copyPerma(id) {
+      var t = (document.getElementById(id) || {}).textContent || '';
+      if (!t) return;
+      navigator.clipboard && navigator.clipboard.writeText(t.trim());
+      showDlToast('📋 Đã copy: ' + t.trim());
+    }
+    document.addEventListener('click', function(e) {
+      var a = e.target && e.target.closest ? e.target.closest('a[download]') : null;
+      if (!a) return;
+      var fname = a.getAttribute('download') || 'TunLink';
+      if (window.__TUNLINK_DESKTOP__ && typeof window.__TUNLINK_DESKTOP__.downloadFile === 'function') {
+        e.preventDefault();
+        window.__TUNLINK_DESKTOP__.downloadFile(new URL(a.getAttribute('href'), location.origin).href, fname);
+        showDlToast('⬇️ Đang tải ' + fname + ' vào thư mục Downloads...');
+      } else {
+        showDlToast('⬇️ Đang tải ' + fname + '...');
+      }
+    });
+  </script>
+</body>
+</html>`;
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'CDN-Cache-Control': 'no-store'
+        });
+        return req.method === 'HEAD' ? res.end() : res.end(dlHtml);
+      }
+
       if (installerFiles.has(downloadPath)) {
         const relFile = installerFiles.get(downloadPath);
         const fname = path.basename(relFile);
@@ -11365,7 +11521,7 @@ async function handleRequest(req, res) {
         });
         return res.end();
       }
-      if (downloadPath === '/download/install-ubuntu.sh') {
+      if (downloadPath === '/download/install-ubuntu.sh' || downloadPath === '/download/linux') {
         const script = [
           '#!/usr/bin/env bash',
           'set -euo pipefail',

@@ -8,7 +8,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("TunLink Uninstaller")]
 [assembly: AssemblyProduct("TunLink")]
-[assembly: AssemblyVersion("5.17.47.0")]
+[assembly: AssemblyVersion("5.17.48.0")]
 
 namespace TunLinkDesktop
 {

@@ -12,7 +12,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("TunLink Desktop Windows Setup")]
 [assembly: AssemblyProduct("TunLink")]
-[assembly: AssemblyVersion("5.17.47.0")]
+[assembly: AssemblyVersion("5.17.48.0")]
 
 namespace TunLinkDesktop
 {
@@ -43,7 +43,7 @@ namespace TunLinkDesktop
         public SetupWizardForm(string joinUrl)
         {
             _initialJoinUrl = joinUrl ?? "";
-            Text = "Cài đặt TunLink Desktop v5.17.47 — Phần mềm Độc lập Windows";
+            Text = "Cài đặt TunLink Desktop v5.17.48 — Phần mềm Độc lập Windows";
             Size = new Size(670, 600);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -53,7 +53,7 @@ namespace TunLinkDesktop
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             var lblHeader = new Label();
-            lblHeader.Text = "TunLink Desktop v5.17.47 — Cài đặt Phần mềm Độc lập";
+            lblHeader.Text = "TunLink Desktop v5.17.48 — Cài đặt Phần mềm Độc lập";
             lblHeader.Font = new Font("Segoe UI", 13f, FontStyle.Bold);
             lblHeader.ForeColor = Color.FromArgb(56, 189, 248);
             lblHeader.Location = new Point(20, 14);
@@ -588,7 +588,7 @@ namespace TunLinkDesktop
             {
                 _btnClose.Enabled = true;
                 MessageBox.Show(
-                    "Cài đặt TunLink Desktop v5.17.47 thành công!\nPhần mềm đang chạy độc lập với biểu tượng ở khay hệ thống & tự động cập nhật từ GitHub.",
+                    "Cài đặt TunLink Desktop v5.17.48 thành công!\nPhần mềm đang chạy độc lập với biểu tượng ở khay hệ thống & tự động cập nhật từ GitHub.",
                     "TunLink Desktop Setup",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information
@@ -718,7 +718,7 @@ namespace TunLinkDesktop
                 {
                     if (key == null) return;
                     key.SetValue("DisplayName", "TunLink Desktop — Multi-Machine AI Swarm & Remote Portal");
-                    key.SetValue("DisplayVersion", "5.17.47");
+                    key.SetValue("DisplayVersion", "5.17.48");
                     key.SetValue("Publisher", "TunLink");
                     key.SetValue("InstallLocation", targetDir);
                     key.SetValue("DisplayIcon", displayIcon);

@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("TunLink Desktop Launcher")]
 [assembly: AssemblyProduct("TunLink")]
-[assembly: AssemblyVersion("5.17.47.0")]
+[assembly: AssemblyVersion("5.17.48.0")]
 
 namespace TunLinkDesktop
 {

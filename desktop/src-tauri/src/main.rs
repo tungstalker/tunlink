@@ -42,12 +42,29 @@ const DESKTOP_BRIDGE_TEMPLATE: &str = r#"
     launchRdp(host, port) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389 }); },
     openLocalFolder(path) { return post({ cmd: 'open_local_folder', path: String(path || '') }); },
     openTerminal(cwd) { return post({ cmd: 'open_terminal', cwd: String(cwd || '') }); },
+    downloadFile(url, fileName) { return post({ cmd: 'download_file', url: String(url || ''), path: String(fileName || '') }); },
     checkUpdateNow() { return post({ cmd: 'check_update_now' }); },
     toggleAlwaysOnTop() { return post({ cmd: 'toggle_always_on_top' }); },
     openHubPicker() { return post({ cmd: 'open_hub_picker' }); },
     navigatePath(path) { return post({ cmd: 'navigate_path', path: String(path || '/') }); },
     openExternal(url) { return post({ cmd: 'open_external_url', url: String(url || '') }); }
   };
+  document.addEventListener('click', (e) => {
+    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    const rawHref = a.getAttribute('href') || '';
+    if (!rawHref) return;
+    try {
+      const u = new URL(rawHref, window.location.origin);
+      const p = u.pathname;
+      const isPublicDownload = /^(\/\d+)?\/download\/.+/i.test(p) || /^(\/\d+)?\/api\/mobile\/apk$/i.test(p);
+      if (!isPublicDownload) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const fileName = a.getAttribute('download') || p.split('/').filter(Boolean).pop() || '';
+      post({ cmd: 'download_file', url: u.href, path: fileName });
+    } catch {}
+  }, true);
   let initialVer = null;
   setInterval(async () => {
     try {
@@ -277,6 +294,8 @@ enum UserEvent {
     Ipc(String),
     SelfUpdateAvailable(PathBuf),
     UpdateResult(String),
+    DownloadStatus(String),
+    DownloadDone(PathBuf),
 }
 
 struct AppState {
@@ -624,6 +643,159 @@ fn open_local_terminal(cwd_str: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn resolve_downloads_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Downloads");
+    #[cfg(not(target_os = "windows"))]
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Downloads");
+    let _ = std::fs::create_dir_all(&base);
+    base
+}
+
+fn sanitize_download_name(raw: &str, url_str: &str) -> String {
+    let tail = Url::parse(url_str)
+        .ok()
+        .and_then(|u| {
+            u.path_segments()
+                .and_then(|segs| segs.filter(|s| !s.is_empty()).last().map(|s| s.to_string()))
+        })
+        .unwrap_or_default();
+
+    let mut chosen = raw.trim().to_string();
+    if chosen.is_empty() {
+        chosen = match tail.to_ascii_lowercase().as_str() {
+            "windows" => "TunLink-Setup.exe".to_string(),
+            "desktop" => "TunLink-Desktop.exe".to_string(),
+            "windows-uninstall" => "TunLink-Uninstall.exe".to_string(),
+            "linux" => "install-ubuntu.sh".to_string(),
+            "apk" => "TunLink-Agent.apk".to_string(),
+            _ if !tail.is_empty() => tail,
+            _ => "TunLink-Download.bin".to_string(),
+        };
+    }
+
+    let safe: String = chosen
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = safe.trim_matches('.').to_string();
+    if trimmed.is_empty() {
+        "TunLink-Download.bin".to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn unique_download_path(dir: &Path, filename: &str) -> PathBuf {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let p = Path::new(filename);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("TunLink");
+    let ext = p.extension().and_then(|e| e.to_str());
+    for i in 1..200 {
+        let next_name = match ext {
+            Some(e) if !e.is_empty() => format!("{} ({}).{}", stem, i, e),
+            _ => format!("{} ({})", stem, i),
+        };
+        let next = dir.join(next_name);
+        if !next.exists() {
+            return next;
+        }
+    }
+    candidate
+}
+
+fn reveal_in_explorer(path: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let arg = format!("/select,{}", path.to_string_lossy());
+        let _ = Command::new("explorer.exe").arg(arg).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg("-R").arg(path).spawn();
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        if let Some(parent) = path.parent() {
+            let _ = Command::new("xdg-open").arg(parent).spawn();
+        }
+    }
+}
+
+fn native_download_file(url_str: &str, filename_hint: &str) -> Result<PathBuf, String> {
+    let clean_url = url_str.trim();
+    if !clean_url.starts_with("http://") && !clean_url.starts_with("https://") {
+        return Err("URL tải xuống không hợp lệ.".to_string());
+    }
+    let dl_dir = resolve_downloads_dir();
+    let safe_name = sanitize_download_name(filename_hint, clean_url);
+    let dest = unique_download_path(&dl_dir, &safe_name);
+
+    let curl_bin = if cfg!(target_os = "windows") {
+        "curl.exe"
+    } else {
+        "curl"
+    };
+    let mut cmd = Command::new(curl_bin);
+    cmd.args([
+        "-fsSL",
+        "--retry",
+        "2",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "120",
+        "-o",
+    ])
+    .arg(&dest)
+    .arg(clean_url)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped());
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Không chạy được curl để tải file: {}", e))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&dest);
+        let err_msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err_msg.is_empty() {
+            format!("Tải xuống thất bại (mã {:?})", out.status.code())
+        } else {
+            err_msg
+        });
+    }
+    let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    if size == 0 {
+        let _ = std::fs::remove_file(&dest);
+        return Err("File tải về bị rỗng (0 bytes).".to_string());
+    }
+    Ok(dest)
+}
+
 fn start_node_supervisor(state: Arc<AppState>, app_dir: PathBuf) {
     std::thread::spawn(move || {
         let node_exe = find_node_exe();
@@ -909,6 +1081,8 @@ fn main() {
     let init_bridge_js = DESKTOP_BRIDGE_TEMPLATE.replace("__APP_VERSION__", APP_VERSION);
     let mut web_context = WebContext::new(resolve_webview_data_dir());
     let ipc_proxy = event_loop.create_proxy();
+    let dl_start_proxy = event_loop.create_proxy();
+    let dl_done_proxy = event_loop.create_proxy();
     let state_for_newwin = state.clone();
     let webview = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_background_color((11, 15, 25, 255))
@@ -930,6 +1104,32 @@ fn main() {
             }
             let _ = open_in_os_browser(&url_str);
             NewWindowResponse::Deny
+        })
+        .with_download_started_handler(move |uri, path| {
+            let suggested = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            let safe_name = sanitize_download_name(suggested, &uri);
+            let dest = unique_download_path(&resolve_downloads_dir(), &safe_name);
+            *path = dest;
+            let _ = dl_start_proxy.send_event(UserEvent::DownloadStatus(format!(
+                "⬇️ Đang tải {} vào Downloads...",
+                safe_name
+            )));
+            true
+        })
+        .with_download_completed_handler(move |uri, path, success| {
+            if success {
+                if let Some(dest) = path {
+                    let _ = dl_done_proxy.send_event(UserEvent::DownloadDone(dest));
+                    return;
+                }
+            }
+            let _ = dl_done_proxy.send_event(UserEvent::DownloadStatus(format!(
+                "❌ Tải xuống không thành công ({}).",
+                uri
+            )));
         })
         .with_ipc_handler(move |req| {
             let _ = ipc_proxy.send_event(UserEvent::Ipc(req.into_body()));
@@ -1023,13 +1223,28 @@ fn main() {
                 let _ = cmd.spawn();
                 *control_flow = ControlFlow::Exit;
             }
-            Event::UserEvent(UserEvent::UpdateResult(msg)) => {
+            Event::UserEvent(UserEvent::UpdateResult(msg))
+            | Event::UserEvent(UserEvent::DownloadStatus(msg)) => {
                 if let Ok(json) = serde_json::to_string(&msg) {
                     let _ = webview.evaluate_script(&format!(
                         "window.__onDesktopUpdateResult && window.__onDesktopUpdateResult({});",
                         json
                     ));
                 }
+            }
+            Event::UserEvent(UserEvent::DownloadDone(dest)) => {
+                let fname = dest
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("file");
+                let msg = format!("✅ Đã tải xong: {} → thư mục Downloads", fname);
+                if let Ok(json) = serde_json::to_string(&msg) {
+                    let _ = webview.evaluate_script(&format!(
+                        "window.__onDesktopUpdateResult && window.__onDesktopUpdateResult({});",
+                        json
+                    ));
+                }
+                reveal_in_explorer(&dest);
             }
             Event::UserEvent(UserEvent::Ipc(body)) => {
                 if let Ok(msg) = serde_json::from_str::<IpcMessage>(&body) {
@@ -1112,6 +1327,29 @@ fn main() {
                         }
                         "open_terminal" => {
                             let _ = open_local_terminal(msg.cwd.as_deref().unwrap_or(""));
+                        }
+                        "download_file" => {
+                            if let Some(url_str) = msg.url {
+                                let hint = msg.path.unwrap_or_default();
+                                let display_name = sanitize_download_name(&hint, &url_str);
+                                let tx = update_proxy.clone();
+                                std::thread::spawn(move || {
+                                    let _ = tx.send_event(UserEvent::DownloadStatus(format!(
+                                        "⬇️ Đang tải {} vào Downloads...",
+                                        display_name
+                                    )));
+                                    match native_download_file(&url_str, &hint) {
+                                        Ok(dest) => {
+                                            let _ = tx.send_event(UserEvent::DownloadDone(dest));
+                                        }
+                                        Err(e) => {
+                                            let _ = tx.send_event(UserEvent::DownloadStatus(
+                                                format!("❌ Lỗi tải {}: {}", display_name, e),
+                                            ));
+                                        }
+                                    }
+                                });
+                            }
                         }
                         "check_update_now" => {
                             let p_port = state.local_port;

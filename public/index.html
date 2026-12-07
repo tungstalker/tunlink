@@ -48,7 +48,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.47</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.48</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -162,7 +162,7 @@
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="32" height="32" />
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.47</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.48</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -272,7 +272,7 @@
             <a href="/customize" class="tab-btn" data-tab="tab-customize" data-slug="customize"><span class="nav-ic">🎨</span><span>Tùy biến</span></a>
             <a href="/guide" class="tab-btn" data-tab="tab-guide" data-slug="guide"><span class="nav-ic">📖</span><span>Hướng dẫn sử dụng</span></a>
             <a href="/security" class="tab-btn" data-tab="tab-security" data-slug="security"><span class="nav-ic">⚙️</span><span>Cài đặt &amp; Bảo mật</span></a>
-            <button type="button" class="tab-btn" id="btn-sidebar-download-sw"><span class="nav-ic">⬇️</span><span>Tải phần mềm</span></button>
+            <a href="/download" class="tab-btn" id="btn-sidebar-download-sw"><span class="nav-ic">⬇️</span><span>Tải phần mềm</span></a>
             <button type="button" class="tab-btn tab-btn-mobile" id="btn-sidebar-mobile-app"><span class="nav-ic">📱</span><span>Tải App Mobile</span></button>
           </nav>
 
@@ -4204,6 +4204,14 @@
         🔍 Đang nhận diện hệ điều hành của trình duyệt này...
       </div>
 
+      <div id="sw-dl-permalink-bar" class="sw-dl-cmd-box mt-8">
+        <code id="sw-dl-permalink-url">https://tunlink.ksna.site/download</code>
+        <div class="btn-group" style="gap:6px;">
+          <button type="button" id="btn-sw-copy-permalink" class="btn btn-secondary btn-xs">📋 Copy Permalink</button>
+          <a href="/download" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">🔗 Mở trang /download</a>
+        </div>
+      </div>
+
       <div class="sw-dl-grid mt-12">
         <div class="sw-dl-card" data-sw-os="windows">
           <div class="sw-dl-card-head">
@@ -4214,9 +4222,9 @@
             Bộ cài đặt <strong>App Desktop Windows độc lập (.exe)</strong> (không cần trình duyệt web): tự cài Node.js, Git (Auto-Update), WebView2 Runtime, Cloudflared (Tunnel), mở Firewall, tạo Shortcut &amp; chạy trực tiếp phần mềm TunLink Desktop.
           </p>
           <div class="btn-group mt-8" style="flex-wrap:wrap;">
-            <a href="/download/TunLink-Setup.exe" download="TunLink-Setup.exe" class="btn btn-primary btn-xs">⬇️ Tải TunLink-Setup.exe (Bộ cài App Desktop Windows)</a>
-            <a href="/download/TunLink-Desktop.exe" download="TunLink-Desktop.exe" class="btn btn-secondary btn-xs">🖥️ Tải TunLink-Desktop.exe (App chạy thẳng)</a>
-            <a href="/download/TunLink-Uninstall.exe" download="TunLink-Uninstall.exe" class="btn btn-ghost btn-xs">🗑️ Gỡ cài đặt (.exe)</a>
+            <a href="/download/windows" download="TunLink-Setup.exe" class="btn btn-primary btn-xs">⬇️ Tải TunLink-Setup.exe (Bộ cài App Desktop Windows)</a>
+            <a href="/download/desktop" download="TunLink-Desktop.exe" class="btn btn-secondary btn-xs">🖥️ Tải TunLink-Desktop.exe (App chạy thẳng)</a>
+            <a href="/download/windows-uninstall" download="TunLink-Uninstall.exe" class="btn btn-ghost btn-xs">🗑️ Gỡ cài đặt (.exe)</a>
             <a href="/download/Install-TunLink.bat" download="Install-TunLink.bat" class="btn btn-ghost btn-xs">📄 Bản .bat dự phòng</a>
           </div>
           <div class="muted small-text mt-8">
@@ -4233,7 +4241,7 @@
             Chạy 1 dòng lệnh trong Terminal để tự tải TunLink, cài Node.js 20, công cụ Remote (<code>scrot/xdotool/xclip</code>), mở UFW &amp; bật <code>systemd</code> tự chạy:
           </p>
           <div class="sw-dl-cmd-box mt-8">
-            <code id="sw-dl-linux-cmd">curl -fsSL http://localhost:48788/download/install-ubuntu.sh | bash</code>
+            <code id="sw-dl-linux-cmd">curl -fsSL http://localhost:48788/download/linux | bash</code>
             <button type="button" id="btn-sw-copy-linux" class="btn btn-secondary btn-xs">📋 Copy</button>
           </div>
           <div class="btn-group mt-8" style="flex-wrap:wrap;">
