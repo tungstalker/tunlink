@@ -185,7 +185,7 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.41';
+let APP_VERSION = '5.17.42';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
@@ -11233,7 +11233,7 @@ async function handleRequest(req, res) {
     //    Send strict no-cache + Cloudflare CDN-Cache-Control: no-store + dynamic ?v=<mtime>
     //    so remote Cloudflare domains NEVER serve stale CSS/JS after updates.
     // =========================================================
-    if (req.method === 'GET') {
+    if (req.method === 'GET' || req.method === 'HEAD') {
       const serveStaticAsset = (filePath) => {
         const ext = path.extname(filePath).toLowerCase();
         const headers = {
@@ -11274,9 +11274,10 @@ async function handleRequest(req, res) {
             .replace(/href="\/chat\.css(?:\?[^"]*)?"/g, `href="/chat.css?v=${verOf('chat.css')}"`)
             .replace(/src="\/chat\.js(?:\?[^"]*)?"/g, `src="/chat.js?v=${verOf('chat.js')}"`);
           res.writeHead(200, headers);
-          return res.end(html);
+          return req.method === 'HEAD' ? res.end() : res.end(html);
         }
         res.writeHead(200, headers);
+        if (req.method === 'HEAD') return res.end();
         return fs.createReadStream(filePath).pipe(res);
       };
 
@@ -11290,8 +11291,10 @@ async function handleRequest(req, res) {
         ['/download/setup-ubuntu.sh', 'setup-ubuntu.sh'],
         ['/download/uninstall-tunlink.sh', 'uninstall-tunlink.sh']
       ]);
-      if (installerFiles.has(pathname)) {
-        const relFile = installerFiles.get(pathname);
+      const dlSlotMatch = parseSlotRoute(pathname);
+      const downloadPath = dlSlotMatch && dlSlotMatch.restPath.startsWith('/download/') ? dlSlotMatch.restPath : pathname;
+      if (installerFiles.has(downloadPath)) {
+        const relFile = installerFiles.get(downloadPath);
         const fname = path.basename(relFile);
         const fpath = path.join(ROOT_DIR, relFile);
         if (fs.existsSync(fpath)) {
@@ -11300,13 +11303,22 @@ async function handleRequest(req, res) {
             'Content-Type': 'application/octet-stream',
             'Content-Disposition': `attachment; filename="${fname}"`,
             'Content-Length': stat.size,
+            'Accept-Ranges': 'bytes',
+            'X-Content-Type-Options': 'nosniff',
             'Cache-Control': 'no-store',
             'CDN-Cache-Control': 'no-store'
           });
-          return fs.createReadStream(fpath).pipe(res);
+          return req.method === 'HEAD' ? res.end() : fs.createReadStream(fpath).pipe(res);
         }
+        const rawGithubUrl = `https://raw.githubusercontent.com/tungstalker/tunlink/main/${relFile.replace(/\\/g, '/')}`;
+        res.writeHead(302, {
+          Location: rawGithubUrl,
+          'Cache-Control': 'no-store',
+          'CDN-Cache-Control': 'no-store'
+        });
+        return res.end();
       }
-      if (pathname === '/download/install-ubuntu.sh') {
+      if (downloadPath === '/download/install-ubuntu.sh') {
         const script = [
           '#!/usr/bin/env bash',
           'set -euo pipefail',

@@ -59,8 +59,17 @@ const SECRET_CONTENT_PATTERNS = [
   { name: 'Peer Saved Remote Password', re: /"(savedRustDeskPassword|savedCrossDeskPassword)"\s*:\s*"[^"]{2,}"/ }
 ];
 
+const ALLOWED_INSTALLER_BINARIES = new Set([
+  'installer/windows/dist/TunLink-Setup.exe',
+  'installer/windows/dist/TunLink-Uninstall.exe',
+  'installer/windows/dist/TunLink.exe'
+]);
+
 export function checkPathAllowed(relPath) {
   const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  if (ALLOWED_INSTALLER_BINARIES.has(norm)) {
+    return { allowed: true };
+  }
   for (const rule of FORBIDDEN_PATH_PATTERNS) {
     if (rule.re.test(norm)) {
       return { allowed: false, reason: `${norm}: ${rule.reason}` };
