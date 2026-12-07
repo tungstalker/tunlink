@@ -397,7 +397,25 @@
     ['💾 Lưu Workflow dự án', '💾 Save Project Workflow'],
     ['↩️ Khôi phục mặc định', '↩️ Reset to Default'],
     ['Workflow đang chạy', 'Running Workflows'],
-    ['⬇️ Tải TunLink-Setup.exe (Chuẩn Windows)', '⬇️ Download TunLink-Setup.exe (Windows Installer)']
+    ['⬇️ Tải TunLink-Setup.exe (Chuẩn Windows)', '⬇️ Download TunLink-Setup.exe (Windows Installer)'],
+    ['🔍 Tìm hội thoại, dự án...', '🔍 Search chats, projects...'],
+    ['Tất cả', 'All'],
+    ['⭐ Sao', '⭐ Starred'],
+    ['📦 Lưu trữ', '📦 Archived'],
+    ['Thu gọn', 'Show less'],
+    ['📌 Ghim lên đầu', '📌 Pin to top'],
+    ['📌 Bỏ ghim', '📌 Unpin'],
+    ['⭐ Đánh dấu sao', '⭐ Star'],
+    ['⭐ Bỏ dấu sao', '⭐ Unstar'],
+    ['✏️ Đổi tên', '✏️ Rename'],
+    ['✨ Tự đặt tiêu đề AI', '✨ Auto-title with AI'],
+    ['📁 Chuyển sang dự án...', '📁 Move to project...'],
+    ['📋 Sao chép hội thoại', '📋 Copy transcript'],
+    ['⬇️ Xuất file Markdown', '⬇️ Export Markdown'],
+    ['📤 Khôi phục', '📤 Unarchive'],
+    ['🗑️ Xóa hội thoại', '🗑️ Delete conversation'],
+    ['📁 Chuyển hội thoại sang dự án', '📁 Move conversation to project'],
+    ['Chọn dự án đích để di chuyển hội thoại này:', 'Choose destination project for this conversation:']
   ]);
 
   // Pattern-based translations for dynamic / parameterized strings
@@ -430,7 +448,8 @@
     [/^📤 Gửi nhờ$/, '📤 Sent'],
     [/^📥 Nhận giúp$/, '📥 Helped'],
     [/^Chưa có tác vụ Liên minh nào\.?$/, 'No Alliance jobs yet.'],
-    [/^Chưa có mạng lưới nhóm bạn riêng nào\..*$/, 'No private friend groups yet. Create a new group or paste an invite code to connect with friends!']
+    [/^Chưa có mạng lưới nhóm bạn riêng nào\..*$/, 'No private friend groups yet. Create a new group or paste an invite code to connect with friends!'],
+    [/^Hiển thị thêm \((\d+)\)$/, 'Show more ($1)']
   ];
 
   const origTextMap = new WeakMap();

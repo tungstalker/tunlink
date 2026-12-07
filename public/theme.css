@@ -1628,6 +1628,86 @@ html[data-theme="light"] .ws-h2-conv.active {
   border-color: var(--primary-border);
   color: var(--primary-ink);
 }
+html[data-theme="light"] .ws-filter-bar {
+  background: var(--panel);
+  border-bottom-color: var(--border);
+}
+html[data-theme="light"] .ws-conv-search {
+  background: var(--panel-2);
+  color: var(--text);
+  border-color: var(--border);
+}
+html[data-theme="light"] .ws-filter-pill {
+  background: var(--panel-2);
+  color: var(--muted);
+  border-color: var(--border);
+}
+html[data-theme="light"] .ws-filter-pill:hover {
+  color: var(--text);
+}
+html[data-theme="light"] .ws-filter-pill.active {
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+  color: var(--primary-ink);
+}
+html[data-theme="light"] .ws-conv-more-btn {
+  color: var(--muted);
+}
+html[data-theme="light"] .ws-conv-more-btn:hover,
+html[data-theme="light"] .ws-h2-conv.menu-open .ws-conv-more-btn {
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--text-strong);
+}
+html[data-theme="light"] .ws-h2-show-more {
+  color: var(--muted);
+  border-color: var(--border);
+}
+html[data-theme="light"] .ws-h2-show-more:hover {
+  background: var(--panel);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+html[data-theme="light"] .ws-conv-inline-input {
+  background: #ffffff;
+  color: var(--text-strong);
+  border-color: var(--primary);
+}
+html[data-theme="light"] .conv-popover {
+  background: #ffffff;
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-lg);
+}
+html[data-theme="light"] .conv-pop-item {
+  color: var(--text);
+}
+html[data-theme="light"] .conv-pop-item:hover {
+  background: var(--primary-soft);
+  color: var(--primary-ink);
+}
+html[data-theme="light"] .conv-pop-sep {
+  background: var(--border);
+}
+html[data-theme="light"] .conv-pop-item.conv-pop-danger {
+  color: var(--danger-ink);
+}
+html[data-theme="light"] .conv-pop-item.conv-pop-danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+html[data-theme="light"] .conv-move-item {
+  background: var(--panel-2);
+  color: var(--text);
+  border-color: var(--border);
+}
+html[data-theme="light"] .conv-move-item:hover {
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+}
+html[data-theme="light"] .conv-move-item.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
 
 html[data-theme="light"] .menu-item {
   background: var(--surface-subtle);

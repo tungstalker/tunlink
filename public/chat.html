@@ -155,6 +155,14 @@
           <button type="button" id="btn-collapse-ws" class="btn btn-xs btn-ghost" title="Thu gọn bảng Dự án & Hội thoại">◀</button>
         </div>
       </div>
+      <div class="ws-filter-bar">
+        <input id="ws-conv-search" class="ws-conv-search" type="search" placeholder="🔍 Tìm hội thoại, dự án..." autocomplete="off" />
+        <div class="ws-filter-pills" role="tablist" aria-label="Lọc hội thoại">
+          <button type="button" class="ws-filter-pill active" data-conv-filter="all">Tất cả</button>
+          <button type="button" class="ws-filter-pill" data-conv-filter="starred">⭐ Sao</button>
+          <button type="button" class="ws-filter-pill" data-conv-filter="archived">📦 Lưu trữ <span id="ws-archived-count" class="ws-filter-cnt hidden">0</span></button>
+        </div>
+      </div>
       <div id="workspace-tree-list" class="workspace-tree-list">
         <div class="dock-empty">Đang tải danh sách dự án &amp; hội thoại...</div>
       </div>
@@ -952,6 +960,24 @@
       </div>
     </div>
   </div>
+
+  <!-- Modal 4: Move Conversation to Another Project -->
+  <div id="conv-move-modal" class="chat-modal hidden" role="dialog" aria-modal="true" aria-label="Chuyển hội thoại sang dự án">
+    <div class="chat-modal-card">
+      <div class="chat-modal-head">
+        <strong>📁 Chuyển hội thoại sang dự án</strong>
+        <button type="button" id="btn-close-move-modal" class="btn btn-xs btn-ghost">✕</button>
+      </div>
+      <p id="conv-move-subtitle" class="hdr-sub" style="margin:0 0 10px;">Chọn dự án đích để di chuyển hội thoại này:</p>
+      <div id="conv-move-list" class="conv-move-list"></div>
+      <div class="chat-modal-foot">
+        <button type="button" id="btn-cancel-move-modal" class="btn btn-xs btn-ghost">Hủy</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Antigravity-Style Floating 3-Dots Conversation Action Menu -->
+  <div id="conv-action-popover" class="conv-popover hidden" role="menu" aria-label="Tùy chọn hội thoại"></div>
 
   <div id="toast" class="toast hidden"></div>
   <script src="/i18n.js"></script>

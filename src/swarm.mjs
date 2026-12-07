@@ -40,6 +40,115 @@ export function makeWorkspaceKey(hostNodeId = '', projectId = '') {
   return h && p ? `${h}:${p}` : '';
 }
 
+const GENERIC_CONV_TITLES = new Set([
+  '',
+  'hội thoại mới',
+  'hoi thoai moi',
+  'hội thoại chung',
+  'hoi thoai chung',
+  'new conversation',
+  'new chat'
+]);
+
+const LOW_INFO_PHRASES = new Set([
+  'xin chao', 'xin chào', 'chao', 'chào', 'chao ban', 'chào bạn', 'chao em', 'chào em',
+  'chao ai', 'chào ai', 'hello', 'hi', 'hey', 'alo', 'test', 'testing', 'ping',
+  'ok', 'oke', 'okay', 'uh', 'uhm', 'ừ', 'ừm', 'vâng', 'dạ', 'cam on', 'cảm ơn',
+  'thank you', 'thanks', 'thử', 'thu', 'check'
+]);
+
+function clampAtWordBoundary(text, maxLen = 56) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  if (s.length <= maxLen) return s;
+  const slice = s.slice(0, maxLen).trimEnd();
+  const lastSpace = slice.lastIndexOf(' ');
+  const cut = lastSpace >= Math.floor(maxLen * 0.45) ? slice.slice(0, lastSpace).trimEnd() : slice;
+  return `${cut}…`;
+}
+
+export function isGenericConversationTitle(title) {
+  const norm = String(title || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  return GENERIC_CONV_TITLES.has(norm);
+}
+
+export function isLowInfoTitle(title) {
+  const raw = String(title || '').replace(/\s+/g, ' ').trim();
+  if (!raw || isGenericConversationTitle(raw)) return true;
+  if (/^-\s*hoàn cảnh kích hoạt\s*:/i.test(raw)) return true;
+  const stripped = raw
+    .toLowerCase()
+    .replace(/^[\s"'`~*#>\[\]().,!?:;…-]+|[\s"'`~*#>\[\]().,!?:;…-]+$/g, '')
+    .replace(/\s+/g, ' ');
+  if (!stripped || stripped.length <= 2) return true;
+  return LOW_INFO_PHRASES.has(stripped);
+}
+
+export function buildCleanHeuristicTitle(rawText, { maxLen = 56 } = {}) {
+  const src = String(rawText || '').trim();
+  if (!src) return '';
+
+  const dailyMatch = src.match(/^\[Daily Task[^\]]*?["“]([^"”]+)["”]/i);
+  if (dailyMatch && dailyMatch[1]) {
+    const taskTitle = dailyMatch[1].replace(/\s+/g, ' ').trim();
+    if (taskTitle) return clampAtWordBoundary(`📅 ${taskTitle}`, maxLen);
+  }
+
+  const lines = src
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !/^\[Daily Task[^\]]*\]$/i.test(l) && !/^-\s*(Hoàn cảnh kích hoạt|Thời gian|Phạm vi)\s*:/i.test(l));
+
+  let candidate = (lines[0] || src)
+    .replace(/^\[Daily Task[^\]]*\]\s*/i, '')
+    .replace(/^#+\s+/, '')
+    .replace(/^>\s+/, '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/[*_~]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const withoutUrls = candidate.replace(/https?:\/\/\S+/gi, ' ').replace(/\s+/g, ' ').trim();
+  if (withoutUrls && withoutUrls.length >= 4) {
+    candidate = withoutUrls;
+  }
+
+  const withoutGreeting = candidate
+    .replace(/^(?:xin\s+)?(?:chào|hello|hi|hey|alo)(?:\s+(?:bạn|em|anh|chị|ai|bot|trợ lý))?[\s,!.:;-]+/i, '')
+    .trim();
+  if (withoutGreeting && withoutGreeting.length >= 4) {
+    candidate = withoutGreeting;
+  }
+
+  return clampAtWordBoundary(candidate, maxLen);
+}
+
+export function sanitizeGeneratedTitle(rawText, { maxLen = 60 } = {}) {
+  const raw = String(rawText || '').trim();
+  if (!raw) return '';
+  if (/^\s*[\[{]/.test(raw) || /^\s*(❌|Lỗi\s*:|Error\s*:)/i.test(raw)) return '';
+
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return '';
+
+  let line = lines[0]
+    .replace(/^(?:tiêu đề|chủ đề|tên hội thoại|tóm tắt|title|topic)\s*[:：-]\s*/i, '')
+    .replace(/^#+\s+/, '')
+    .replace(/^[-*•]\s+/, '')
+    .replace(/[*_`]+/g, '')
+    .replace(/^["'“”‘’]+|["'“”‘’]+$/g, '')
+    .replace(/[.。!！]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!line || /^\s*[\[{]/.test(line) || /^(❌|lỗi\b|error\b)/i.test(line)) return '';
+  return clampAtWordBoundary(line, maxLen);
+}
+
 function loadJsonArray(filePath) {
   ensureDataDir();
   if (!fs.existsSync(filePath)) return [];
@@ -194,11 +303,13 @@ export class SwarmOrchestrator {
     this.workflowEngine = workflowEngine;
     this.cancelledJobs = new Set();
     this.activeJobIds = new Set();
+    this.autoTitlingConvIds = new Set();
     this.chatMessages = loadJsonArray(this.chatPath);
     this.conversations = loadJsonArray(this.conversationsPath);
     this.jobs = loadJsonArray(this.jobsPath);
     this.busMessages = loadJsonArray(this.busPath);
     this._ensureDefaultConversation();
+    this._normalizeAndGroupConversations();
     this._reconcileInterruptedJobs();
   }
 
@@ -394,7 +505,160 @@ export class SwarmOrchestrator {
     }
   }
 
-  getConversations({ workspaceKey = null } = {}) {
+  _normalizeAndGroupConversations() {
+    let convsDirty = false;
+    let msgsDirty = false;
+
+    const parseWsKey = (wsKey) => {
+      const s = String(wsKey || '').trim();
+      if (!s) return { hostNodeId: '', projectId: '' };
+      const idx = s.indexOf(':');
+      if (idx <= 0 || idx === s.length - 1) return { hostNodeId: '', projectId: '' };
+      return { hostNodeId: s.slice(0, idx), projectId: s.slice(idx + 1) };
+    };
+
+    for (const c of this.conversations) {
+      if (!c) continue;
+      let cleanHost = String(c.hostNodeId || '').trim();
+      let cleanProj = String(c.projectId || '').trim();
+      let wsKey = makeWorkspaceKey(cleanHost, cleanProj);
+
+      if (!wsKey && c.workspaceKey) {
+        const parsed = parseWsKey(c.workspaceKey);
+        if (parsed.hostNodeId && parsed.projectId) {
+          cleanHost = parsed.hostNodeId;
+          cleanProj = parsed.projectId;
+          wsKey = makeWorkspaceKey(cleanHost, cleanProj);
+          convsDirty = true;
+        }
+      }
+
+      if (c.workspaceKey !== wsKey || c.hostNodeId !== (cleanProj ? cleanHost : '') || c.projectId !== cleanProj) {
+        c.workspaceKey = wsKey;
+        c.hostNodeId = cleanProj ? cleanHost : '';
+        c.projectId = cleanProj;
+        convsDirty = true;
+      }
+
+      const defaults = [
+        ['pinned', Boolean(c.pinned)],
+        ['pinnedAt', c.pinned ? (c.pinnedAt || c.updatedAt || c.createdAt || null) : null],
+        ['starred', Boolean(c.starred)],
+        ['archived', Boolean(c.archived)],
+        ['archivedAt', c.archived ? (c.archivedAt || c.updatedAt || null) : null],
+        ['titleLockedByUser', Boolean(c.titleLockedByUser)],
+        ['titleSource', c.titleSource || 'default'],
+        ['projectName', String(c.projectName || '')],
+        ['nodeName', String(c.nodeName || '')]
+      ];
+      for (const [k, v] of defaults) {
+        if (c[k] !== v) {
+          c[k] = v;
+          convsDirty = true;
+        }
+      }
+    }
+
+    // Bind non-default ungrouped conversations if all their project-tagged messages belong to one project
+    for (const c of this.conversations) {
+      if (!c || c.id === DEFAULT_CONVERSATION_ID || c.workspaceKey) continue;
+      const taggedKeys = new Set();
+      for (const m of this.chatMessages) {
+        if ((m.conversationId || DEFAULT_CONVERSATION_ID) !== c.id) continue;
+        const wk = makeWorkspaceKey(m.meta?.hostNodeId, m.meta?.projectId);
+        if (wk) taggedKeys.add(wk);
+      }
+      if (taggedKeys.size === 1) {
+        const [onlyKey] = Array.from(taggedKeys);
+        const parsed = parseWsKey(onlyKey);
+        if (parsed.hostNodeId && parsed.projectId) {
+          c.hostNodeId = parsed.hostNodeId;
+          c.projectId = parsed.projectId;
+          c.workspaceKey = onlyKey;
+          convsDirty = true;
+        }
+      }
+    }
+
+    // Partition legacy conv-default messages that carry meta.hostNodeId + meta.projectId into per-project conversations
+    const legacyBuckets = new Map();
+    for (const m of this.chatMessages) {
+      if ((m.conversationId || DEFAULT_CONVERSATION_ID) !== DEFAULT_CONVERSATION_ID) continue;
+      const wk = makeWorkspaceKey(m.meta?.hostNodeId, m.meta?.projectId);
+      if (!wk) continue;
+      if (!legacyBuckets.has(wk)) legacyBuckets.set(wk, []);
+      legacyBuckets.get(wk).push(m);
+    }
+
+    for (const [wk, bucketMsgs] of legacyBuckets.entries()) {
+      const parsed = parseWsKey(wk);
+      if (!parsed.hostNodeId || !parsed.projectId) continue;
+
+      let targetConv = this.conversations.find((c) => c.workspaceKey === wk && !c.archived);
+      if (!targetConv) {
+        targetConv = this.conversations.find((c) => c.workspaceKey === wk);
+      }
+      if (!targetConv) {
+        const firstSubstantive = bucketMsgs.find((m) => m.role === 'user' && !isLowInfoTitle(buildCleanHeuristicTitle(m.text)))
+          || bucketMsgs.find((m) => m.role === 'user');
+        const derivedTitle = firstSubstantive ? buildCleanHeuristicTitle(firstSubstantive.text) : '';
+        const firstAt = bucketMsgs[0]?.createdAt || new Date().toISOString();
+        const lastAt = bucketMsgs[bucketMsgs.length - 1]?.updatedAt || bucketMsgs[bucketMsgs.length - 1]?.createdAt || firstAt;
+        targetConv = {
+          id: `conv-${crypto.randomBytes(5).toString('hex')}`,
+          title: derivedTitle || `Dự án ${parsed.projectId}`,
+          workspaceKey: wk,
+          hostNodeId: parsed.hostNodeId,
+          projectId: parsed.projectId,
+          projectName: '',
+          nodeName: '',
+          pinned: false,
+          pinnedAt: null,
+          starred: false,
+          archived: false,
+          archivedAt: null,
+          titleLockedByUser: false,
+          titleSource: derivedTitle ? 'auto-heuristic' : 'default',
+          createdAt: firstAt,
+          updatedAt: lastAt
+        };
+        this.conversations.unshift(targetConv);
+        convsDirty = true;
+      }
+
+      for (const m of bucketMsgs) {
+        m.conversationId = targetConv.id;
+        msgsDirty = true;
+      }
+      const lastMsgAt = bucketMsgs[bucketMsgs.length - 1]?.updatedAt || bucketMsgs[bucketMsgs.length - 1]?.createdAt;
+      if (lastMsgAt && new Date(lastMsgAt).getTime() > new Date(targetConv.updatedAt || 0).getTime()) {
+        targetConv.updatedAt = lastMsgAt;
+        convsDirty = true;
+      }
+    }
+
+    // Repair broken Daily Task wrapper titles or empty generic titles that already have messages
+    for (const c of this.conversations) {
+      if (!c || c.titleLockedByUser) continue;
+      const isBrokenDaily = /^-\s*hoàn cảnh kích hoạt\s*:/i.test(String(c.title || '').trim());
+      if (!isBrokenDaily && !isGenericConversationTitle(c.title)) continue;
+      const convUsers = this.chatMessages.filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) === c.id && m.role === 'user');
+      if (convUsers.length === 0) continue;
+      const bestMsg = convUsers.find((m) => !isLowInfoTitle(buildCleanHeuristicTitle(m.text))) || convUsers[0];
+      const repaired = buildCleanHeuristicTitle(bestMsg?.text || '');
+      if (repaired && repaired !== c.title) {
+        c.title = repaired;
+        c.titleSource = 'auto-heuristic';
+        c.titleUpdatedAt = new Date().toISOString();
+        convsDirty = true;
+      }
+    }
+
+    if (convsDirty) saveJsonArray(this.conversationsPath, this.conversations, 200);
+    if (msgsDirty) saveJsonArray(this.chatPath, this.chatMessages, 800);
+  }
+
+  getConversations({ workspaceKey = null, includeArchived = true } = {}) {
     const counts = new Map();
     const previews = new Map();
     for (const m of this.chatMessages) {
@@ -404,27 +668,53 @@ export class SwarmOrchestrator {
     }
     const list = (this.conversations || [])
       .filter((c) => workspaceKey === null || (c.workspaceKey || '') === workspaceKey)
+      .filter((c) => includeArchived || !c.archived)
       .map((c) => ({
         ...c,
         workspaceKey: c.workspaceKey || makeWorkspaceKey(c.hostNodeId, c.projectId),
+        pinned: Boolean(c.pinned),
+        pinnedAt: c.pinned ? (c.pinnedAt || c.updatedAt || c.createdAt || null) : null,
+        starred: Boolean(c.starred),
+        archived: Boolean(c.archived),
+        archivedAt: c.archived ? (c.archivedAt || null) : null,
+        titleLockedByUser: Boolean(c.titleLockedByUser),
+        titleSource: c.titleSource || 'default',
+        projectName: c.projectName || '',
+        nodeName: c.nodeName || '',
         messageCount: counts.get(c.id) || 0,
         preview: previews.get(c.id) || ''
       }))
-      .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0).getTime() - new Date(a.updatedAt || a.createdAt || 0).getTime());
+      .sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        const ta = new Date((a.pinned ? a.pinnedAt : null) || a.updatedAt || a.createdAt || 0).getTime();
+        const tb = new Date((b.pinned ? b.pinnedAt : null) || b.updatedAt || b.createdAt || 0).getTime();
+        return tb - ta;
+      });
     return list;
   }
 
-  createConversation({ hostNodeId = '', projectId = '', title = '' } = {}) {
+  createConversation({ hostNodeId = '', projectId = '', title = '', projectName = '', nodeName = '' } = {}) {
     const now = new Date().toISOString();
     const cleanHost = String(hostNodeId || '').trim();
     const cleanProj = String(projectId || '').trim();
     const workspaceKey = makeWorkspaceKey(cleanHost, cleanProj);
+    const cleanTitle = String(title || '').trim().slice(0, 90);
+    const isCustomTitle = Boolean(cleanTitle && !isGenericConversationTitle(cleanTitle));
     const conv = {
       id: `conv-${crypto.randomBytes(5).toString('hex')}`,
-      title: String(title || '').trim().slice(0, 90) || 'Hội thoại mới',
+      title: cleanTitle || 'Hội thoại mới',
       workspaceKey,
       hostNodeId: cleanProj ? cleanHost : '',
       projectId: cleanProj,
+      projectName: cleanProj ? String(projectName || '').trim() : '',
+      nodeName: cleanProj ? String(nodeName || '').trim() : '',
+      pinned: false,
+      pinnedAt: null,
+      starred: false,
+      archived: false,
+      archivedAt: null,
+      titleLockedByUser: false,
+      titleSource: isCustomTitle ? 'manual' : 'default',
       createdAt: now,
       updatedAt: now
     };
@@ -433,15 +723,226 @@ export class SwarmOrchestrator {
     return { ...conv, messageCount: 0, preview: '' };
   }
 
-  renameConversation(conversationId, title) {
+  renameConversation(conversationId, title, { manual = true } = {}) {
     const conv = this.conversations.find((c) => c.id === conversationId);
     if (!conv) throw new Error('Không tìm thấy hội thoại.');
     const clean = String(title || '').trim().slice(0, 90);
     if (!clean) throw new Error('Tên hội thoại không được để trống.');
+    const now = new Date().toISOString();
     conv.title = clean;
+    conv.titleLockedByUser = Boolean(manual);
+    conv.titleSource = manual ? 'manual' : (conv.titleSource || 'auto-ai');
+    conv.titleUpdatedAt = now;
+    conv.updatedAt = now;
+    saveJsonArray(this.conversationsPath, this.conversations, 200);
+    return conv;
+  }
+
+  updateConversationMeta(conversationId, patch = {}) {
+    const conv = this.conversations.find((c) => c.id === conversationId);
+    if (!conv) throw new Error('Không tìm thấy hội thoại.');
+    const now = new Date().toISOString();
+    if (typeof patch.pinned === 'boolean') {
+      conv.pinned = patch.pinned;
+      conv.pinnedAt = patch.pinned ? now : null;
+    }
+    if (typeof patch.starred === 'boolean') {
+      conv.starred = patch.starred;
+    }
+    if (typeof patch.archived === 'boolean') {
+      conv.archived = patch.archived;
+      conv.archivedAt = patch.archived ? now : null;
+    }
+    if (typeof patch.title === 'string' && patch.title.trim()) {
+      conv.title = patch.title.trim().slice(0, 90);
+      conv.titleLockedByUser = true;
+      conv.titleSource = 'manual';
+      conv.titleUpdatedAt = now;
+      conv.updatedAt = now;
+    }
+    saveJsonArray(this.conversationsPath, this.conversations, 200);
+    return conv;
+  }
+
+  moveConversation(conversationId, { hostNodeId = '', projectId = '', projectName = '', nodeName = '' } = {}) {
+    const conv = this.conversations.find((c) => c.id === conversationId);
+    if (!conv) throw new Error('Không tìm thấy hội thoại.');
+    const cleanHost = String(hostNodeId || '').trim();
+    const cleanProj = String(projectId || '').trim();
+    const wsKey = makeWorkspaceKey(cleanHost, cleanProj);
+    conv.hostNodeId = cleanProj ? cleanHost : '';
+    conv.projectId = cleanProj;
+    conv.workspaceKey = wsKey;
+    conv.projectName = cleanProj ? String(projectName || '').trim() : '';
+    conv.nodeName = cleanProj ? String(nodeName || '').trim() : '';
     conv.updatedAt = new Date().toISOString();
     saveJsonArray(this.conversationsPath, this.conversations, 200);
     return conv;
+  }
+
+  exportConversationMarkdown(conversationId) {
+    const conv = this.conversations.find((c) => c.id === conversationId);
+    if (!conv) throw new Error('Không tìm thấy hội thoại.');
+    const msgs = this.chatMessages.filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) === conversationId);
+    const projectLabel = conv.projectName || conv.projectId || 'Ngoài dự án (Theo máy)';
+    const lines = [
+      `# ${conv.title || 'Hội thoại TunLink'}`,
+      '',
+      `- **Dự án:** ${projectLabel}${conv.nodeName ? ` (${conv.nodeName})` : ''}`,
+      `- **ID:** \`${conv.id}\``,
+      `- **Cập nhật:** ${conv.updatedAt || conv.createdAt || ''}`,
+      `- **Số tin nhắn:** ${msgs.length}`,
+      '',
+      '---',
+      ''
+    ];
+    for (const m of msgs) {
+      const roleLabel = m.role === 'user' ? `👤 ${m.sender || 'Bạn'}` : `🤖 ${m.sender || 'AI'}`;
+      const ts = m.createdAt ? ` *(${m.createdAt})*` : '';
+      lines.push(`### ${roleLabel}${ts}`, '', String(m.text || '').trim(), '');
+    }
+    const slug = String(conv.title || 'hoi-thoai')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || conv.id;
+    return {
+      ok: true,
+      id: conv.id,
+      title: conv.title,
+      filename: `${slug}.md`,
+      messageCount: msgs.length,
+      markdown: lines.join('\n')
+    };
+  }
+
+  _pickTitleAiTarget(preferredLead = null, roster = null) {
+    const list = Array.isArray(roster) ? roster : [];
+    const usable = (cand) => {
+      if (!cand || !cand.nodeId) return false;
+      if (cand.engine === 'external-api' || cand.engine === 'local-ai') return true;
+      return ['agy', 'claude', 'codex', 'gemini', 'opencode'].includes(cand.engine);
+    };
+    if (preferredLead && preferredLead.nodeId && preferredLead.nodeId !== '__auto__' && usable(preferredLead)) {
+      return preferredLead;
+    }
+    const localSelf = list.find((r) => r.isSelf && r.ollamaAvailable && r.models?.length > 0);
+    if (localSelf) {
+      return { nodeId: localSelf.nodeId, engine: 'local-ai', model: localSelf.activeModel || localSelf.models[0] };
+    }
+    const anyLocal = list.find((r) => r.ollamaAvailable && r.models?.length > 0);
+    if (anyLocal) {
+      return { nodeId: anyLocal.nodeId, engine: 'local-ai', model: anyLocal.activeModel || anyLocal.models[0] };
+    }
+    const anyExt = list.find((r) => Array.isArray(r.engines) && r.engines.includes('external-api'));
+    if (anyExt) {
+      return { nodeId: anyExt.nodeId, engine: 'external-api', model: '' };
+    }
+    const anyCli = list.find((r) => Array.isArray(r.clis) && r.clis.length > 0);
+    if (anyCli) {
+      return { nodeId: anyCli.nodeId, engine: anyCli.clis[0], model: anyCli.clis[0] };
+    }
+    return null;
+  }
+
+  async autoTitleConversation(conversationId, { leadAi = null, roster = null, force = false } = {}) {
+    const conv = this.conversations.find((c) => c.id === conversationId);
+    if (!conv) {
+      if (force) throw new Error('Không tìm thấy hội thoại.');
+      return null;
+    }
+    if (!force && conv.titleLockedByUser) return conv;
+    if (this.autoTitlingConvIds.has(conversationId)) return conv;
+
+    const convMsgs = this.chatMessages.filter(
+      (m) => (m.conversationId || DEFAULT_CONVERSATION_ID) === conversationId && (m.role === 'user' || m.role === 'assistant') && m.meta?.status !== 'error'
+    );
+    const userMsgs = convMsgs.filter((m) => m.role === 'user');
+    if (userMsgs.length === 0) return conv;
+
+    const sinceLastUpdate = userMsgs.length - (Number(conv.titleUpdatedMsgCount) || 0);
+    const needsAiTitle = force
+      || conv.titleSource !== 'auto-ai'
+      || isLowInfoTitle(conv.title)
+      || (userMsgs.length >= 2 && sinceLastUpdate >= 3);
+    if (!needsAiTitle) return conv;
+
+    this.autoTitlingConvIds.add(conversationId);
+    try {
+      let resolvedRoster = roster;
+      if (!resolvedRoster && typeof this.getLinkedNodes === 'function') {
+        try {
+          const nodes = await this.getLinkedNodes();
+          resolvedRoster = buildAiRoster(nodes);
+        } catch {
+          resolvedRoster = [];
+        }
+      }
+
+      const target = this._pickTitleAiTarget(leadAi, resolvedRoster);
+      let nextTitle = '';
+      let aiSucceeded = false;
+
+      if (target) {
+        const firstUser = userMsgs[0];
+        const recentSlice = convMsgs.slice(-4);
+        const excerpt = [firstUser, ...recentSlice.filter((m) => m.id !== firstUser.id)]
+          .map((m) => `${m.role === 'user' ? 'Người dùng' : 'AI'}: ${String(m.text || '').replace(/\s+/g, ' ').trim().slice(0, 260)}`)
+          .join('\n');
+
+        const aiPromise = this.callNodeAi({
+          targetNodeId: target.nodeId,
+          engine: target.engine,
+          model: target.model || '',
+          messages: [
+            {
+              role: 'system',
+              content: 'Bạn là trợ lý đặt tiêu đề ngắn cho lịch sử trò chuyện. Hãy đọc đoạn hội thoại và đặt ĐÚNG 1 tiêu đề tiếng Việt ngắn gọn (4 đến 9 từ, tối đa 56 ký tự) mô tả đúng vấn đề hoặc chủ đề chính đang trao đổi. Chỉ trả về đúng dòng tiêu đề, không dấu ngoặc kép, không giải thích, không dấu chấm cuối câu.'
+            },
+            {
+              role: 'user',
+              content: `Đặt tiêu đề ngắn cho cuộc trò chuyện sau:\n\n${excerpt}`
+            }
+          ]
+        }).catch(() => null);
+
+        const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 20000));
+        const resp = await Promise.race([aiPromise, timeoutPromise]);
+        const cleaned = sanitizeGeneratedTitle(resp?.reply || '', { maxLen: 60 });
+        if (cleaned && !isLowInfoTitle(cleaned)) {
+          nextTitle = cleaned;
+          aiSucceeded = true;
+        }
+      }
+
+      if (!nextTitle) {
+        const substantive = [...userMsgs].reverse().find((m) => !isLowInfoTitle(buildCleanHeuristicTitle(m.text)))
+          || userMsgs[userMsgs.length - 1];
+        const fallback = buildCleanHeuristicTitle(substantive?.text || '', { maxLen: 56 });
+        if (fallback && (!isLowInfoTitle(fallback) || isGenericConversationTitle(conv.title))) {
+          nextTitle = fallback;
+        }
+      }
+
+      if (nextTitle) {
+        conv.title = nextTitle;
+        conv.titleSource = aiSucceeded ? 'auto-ai' : 'auto-heuristic';
+        conv.titleUpdatedAt = new Date().toISOString();
+        conv.titleUpdatedMsgCount = userMsgs.length;
+        if (force) conv.titleLockedByUser = false;
+        saveJsonArray(this.conversationsPath, this.conversations, 200);
+      }
+      return conv;
+    } finally {
+      this.autoTitlingConvIds.delete(conversationId);
+    }
+  }
+
+  scheduleAutoTitleConversation(conversationId, opts = {}) {
+    if (!conversationId) return;
+    this.autoTitleConversation(conversationId, opts).catch(() => {});
   }
 
   deleteConversation(conversationId) {
@@ -454,17 +955,18 @@ export class SwarmOrchestrator {
     return removed;
   }
 
-  resolveOrCreateConversation({ conversationId = '', hostNodeId = '', projectId = '' } = {}) {
+  resolveOrCreateConversation({ conversationId = '', hostNodeId = '', projectId = '', projectName = '', nodeName = '' } = {}) {
     if (conversationId) {
       const existing = this.conversations.find((c) => c.id === conversationId);
       if (existing) return existing;
     }
     const wsKey = makeWorkspaceKey(hostNodeId, projectId);
-    const latestInWs = this.getConversations({ workspaceKey: wsKey })[0];
+    const latestInWs = this.getConversations({ workspaceKey: wsKey, includeArchived: false })[0]
+      || this.getConversations({ workspaceKey: wsKey })[0];
     if (latestInWs) {
       return this.conversations.find((c) => c.id === latestInWs.id) || latestInWs;
     }
-    return this.createConversation({ hostNodeId, projectId, title: wsKey ? 'Hội thoại mới' : 'Hội thoại chung' });
+    return this.createConversation({ hostNodeId, projectId, projectName, nodeName, title: wsKey ? 'Hội thoại mới' : 'Hội thoại chung' });
   }
 
   getChatHistory(limit = 60, conversationId = '') {
@@ -1147,21 +1649,65 @@ export class SwarmOrchestrator {
     }
     const finalRoutingReason = `${smart.reason}${autoSwitchNote}`;
 
-    // Resolve or create isolated conversation thread for this Project / Workspace
-    const activeConv = this.resolveOrCreateConversation({ conversationId, hostNodeId, projectId });
-    const activeConvId = activeConv.id;
-    const isGenericTitle = !activeConv.title || activeConv.title === 'Hội thoại mới' || activeConv.title === 'Hội thoại chung';
-    const existingCountInConv = this.chatMessages.filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) === activeConvId && m.role === 'user').length;
-    if (isGenericTitle && existingCountInConv === 0) {
-      const autoTitle = cleanText
-        .replace(/^\[Daily Task[^\]]*\]\s*/i, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 52);
-      if (autoTitle) {
-        activeConv.title = autoTitle;
-        saveJsonArray(this.conversationsPath, this.conversations, 200);
+    let resolvedHostId = hostNodeId || '';
+    let resolvedProjectId = projectId || '';
+    let resolvedProjectName = '';
+    let resolvedProjectShortName = '';
+    let resolvedNodeName = '';
+    let resolvedProjectPath = '';
+
+    // Locate project metadata early so conversation records cache human-readable project & node names
+    if (projectId) {
+      const searchNodes = allNodes.length > 0 ? allNodes : roster;
+      for (const n of searchNodes) {
+        const found = (n.projects || []).find((p) => p.id === projectId || p.name === projectId);
+        if (found && (!hostNodeId || hostNodeId === n.nodeId)) {
+          resolvedHostId = n.nodeId;
+          resolvedProjectId = found.id;
+          resolvedNodeName = n.nodeName || '';
+          resolvedProjectShortName = found.name || found.id;
+          resolvedProjectName = `${n.nodeName} / ${found.name}`;
+          resolvedProjectPath = found.path || '';
+          break;
+        }
       }
+    }
+
+    // Resolve or create isolated conversation thread for this Project / Workspace
+    const activeConv = this.resolveOrCreateConversation({
+      conversationId,
+      hostNodeId: resolvedHostId,
+      projectId: resolvedProjectId,
+      projectName: resolvedProjectShortName,
+      nodeName: resolvedNodeName
+    });
+    const activeConvId = activeConv.id;
+    let convMetaDirty = false;
+    if (resolvedProjectShortName && !activeConv.projectName) {
+      activeConv.projectName = resolvedProjectShortName;
+      convMetaDirty = true;
+    }
+    if (resolvedNodeName && !activeConv.nodeName) {
+      activeConv.nodeName = resolvedNodeName;
+      convMetaDirty = true;
+    }
+
+    const existingCountInConv = this.chatMessages.filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) === activeConvId && m.role === 'user').length;
+    if (!activeConv.titleLockedByUser) {
+      const candidateTitle = buildCleanHeuristicTitle(cleanText, { maxLen: 56 });
+      const shouldSetInstant = candidateTitle && (
+        (existingCountInConv === 0 && isGenericConversationTitle(activeConv.title))
+        || (isLowInfoTitle(activeConv.title) && !isLowInfoTitle(candidateTitle))
+      );
+      if (shouldSetInstant && candidateTitle !== activeConv.title) {
+        activeConv.title = candidateTitle;
+        activeConv.titleSource = 'auto-heuristic';
+        activeConv.titleUpdatedAt = new Date().toISOString();
+        convMetaDirty = true;
+      }
+    }
+    if (convMetaDirty) {
+      saveJsonArray(this.conversationsPath, this.conversations, 200);
     }
 
     // Record user message in chat (scoped strictly to activeConvId)
@@ -1170,28 +1716,10 @@ export class SwarmOrchestrator {
       role: 'user',
       sender,
       text: cleanText,
-      meta: { mode, leadAi: chosenLead, routingReason: finalRoutingReason, hostNodeId, projectId, swarmId: targetSwarmId }
+      meta: { mode, leadAi: chosenLead, routingReason: finalRoutingReason, hostNodeId: resolvedHostId, projectId: resolvedProjectId, swarmId: targetSwarmId }
     });
 
     const jobId = `swarm-${crypto.randomBytes(5).toString('hex')}`;
-    let resolvedHostId = hostNodeId || '';
-    let resolvedProjectId = projectId || '';
-    let resolvedProjectName = '';
-    let resolvedProjectPath = '';
-
-    // Locate project metadata if projectId given
-    if (projectId) {
-      for (const n of roster) {
-        const found = n.projects.find((p) => p.id === projectId || p.name === projectId);
-        if (found && (!hostNodeId || hostNodeId === n.nodeId)) {
-          resolvedHostId = n.nodeId;
-          resolvedProjectId = found.id;
-          resolvedProjectName = `${n.nodeName} / ${found.name}`;
-          resolvedProjectPath = found.path || '';
-          break;
-        }
-      }
-    }
 
     const projectKey = (resolvedHostId && resolvedProjectId)
       ? makeWorkspaceKey(resolvedHostId, resolvedProjectId)
@@ -1408,6 +1936,7 @@ export class SwarmOrchestrator {
           job.finishedAt = new Date().toISOString();
           this.saveJobs();
           this.updateChatByJobId(job.id, { text: finalText, meta: { status: 'done', allianceReport: allyRes } });
+          this.scheduleAutoTitleConversation(job.conversationId, { leadAi: job.leadAi, roster });
           try { this.onJobFinished?.(job); } catch {}
           return;
         }
@@ -1524,6 +2053,7 @@ export class SwarmOrchestrator {
       this._setWorkflowStage(job, 'done', 'done');
       this.saveJobs();
       this.updateChatByJobId(job.id, { text: finalReply, meta: { status: 'done' } });
+      this.scheduleAutoTitleConversation(job.conversationId, { leadAi: job.leadAi, roster });
       try { this.onJobFinished?.(job); } catch {}
       try {
         this.worklog?.addReport({
@@ -1786,6 +2316,7 @@ export class SwarmOrchestrator {
       this._setWorkflowStage(job, 'done', finalSt);
       this.saveJobs();
       this.updateChatByJobId(job.id, { text: job.finalSummary, meta: { status: finalSt } });
+      this.scheduleAutoTitleConversation(job.conversationId, { leadAi: job.leadAi, roster });
       try { this.onJobFinished?.(job); } catch {}
       return;
     }
@@ -2320,6 +2851,7 @@ export class SwarmOrchestrator {
       text: job.finalSummary,
       meta: { status: job.status, appliedFiles: job.appliedFiles }
     });
+    this.scheduleAutoTitleConversation(job.conversationId, { leadAi: job.leadAi, roster });
     try { this.onJobFinished?.(job); } catch {}
     try {
       this.worklog?.addReport({

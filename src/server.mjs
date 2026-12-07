@@ -186,7 +186,7 @@ import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 import { getMachineHardwareId, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 
-let APP_VERSION = '5.17.50';
+let APP_VERSION = '5.17.51';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -4153,6 +4153,21 @@ async function handleRequest(req, res) {
         const selfNode = nodes.find((n) => n.isSelf);
         const loadedCtx = Number(selfNode?.ollama?.loadedModels?.[0]?.contextLength) || 0;
         const reqConvId = url.searchParams.get('conversationId') || '';
+        const projectCatalog = [];
+        for (const n of nodes) {
+          for (const p of n.projects || []) {
+            projectCatalog.push({
+              workspaceKey: `${n.nodeId}:${p.id}`,
+              hostNodeId: n.nodeId,
+              nodeName: n.nodeName || n.nodeId,
+              platform: n.platform || 'win32',
+              online: Boolean(n.online),
+              projectId: p.id,
+              projectName: p.name || p.id,
+              projectPath: p.path || ''
+            });
+          }
+        }
         return sendJson(res, 200, {
           version: APP_VERSION,
           selfNodeId: config.nodeId,
@@ -4164,6 +4179,7 @@ async function handleRequest(req, res) {
             loadedContextLength: loadedCtx
           },
           roster: buildAiRoster(nodes),
+          projectCatalog,
           activeConversationId: reqConvId || null,
           conversations: swarm.getConversations(),
           messages: swarm.getChatHistory(80, reqConvId),
@@ -4221,6 +4237,8 @@ async function handleRequest(req, res) {
         const conv = swarm.createConversation({
           hostNodeId: body.hostNodeId || '',
           projectId: body.projectId || '',
+          projectName: body.projectName || '',
+          nodeName: body.nodeName || '',
           title: body.title || ''
         });
         return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations() });
@@ -4241,6 +4259,56 @@ async function handleRequest(req, res) {
         try {
           const removed = swarm.deleteConversation(body.conversationId);
           return sendJson(res, 200, { ok: true, removed, conversations: swarm.getConversations() });
+        } catch (err) {
+          return sendJson(res, 404, { error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/conversations/update') {
+        const body = await readJsonBody(req);
+        try {
+          const conv = swarm.updateConversationMeta(body.conversationId, body);
+          return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/conversations/move') {
+        const body = await readJsonBody(req);
+        try {
+          const conv = swarm.moveConversation(body.conversationId, {
+            hostNodeId: body.hostNodeId || '',
+            projectId: body.projectId || '',
+            projectName: body.projectName || '',
+            nodeName: body.nodeName || ''
+          });
+          return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/conversations/auto-title') {
+        const body = await readJsonBody(req);
+        try {
+          const nodes = await getLinkedNodes();
+          const conv = await swarm.autoTitleConversation(body.conversationId, {
+            leadAi: config.leadAi,
+            roster: buildAiRoster(nodes),
+            force: true
+          });
+          return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+
+      if (req.method === 'GET' && pathname === '/api/chat/conversations/export') {
+        const convId = url.searchParams.get('conversationId') || '';
+        try {
+          const exported = swarm.exportConversationMarkdown(convId);
+          return sendJson(res, 200, exported);
         } catch (err) {
           return sendJson(res, 404, { error: err.message });
         }
