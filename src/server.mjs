@@ -186,7 +186,7 @@ import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 import { getMachineHardwareId, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 
-let APP_VERSION = '5.17.46';
+let APP_VERSION = '5.17.47';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH

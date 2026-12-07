@@ -48,7 +48,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.46</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.47</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -162,7 +162,7 @@
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="32" height="32" />
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.46</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.47</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -194,6 +194,10 @@
           <button type="button" class="theme-toggle-btn" id="btn-header-theme-toggle" data-theme-toggle data-theme-compact="1" data-no-i18n></button>
           <button type="button" id="btn-header-guide" class="btn btn-ghost btn-sm" title="Mở Hướng dẫn sử dụng &amp; Mô tả tính năng">📖 <span class="desktop-only">Hướng dẫn</span></button>
           <button id="btn-check-update" class="btn btn-ghost btn-sm">🔄 Cập nhật</button>
+          <div id="desktop-native-controls" class="desktop-native-controls hidden">
+            <button type="button" id="btn-desktop-pin" class="btn btn-ghost btn-sm" title="Ghim cửa sổ TunLink luôn nổi trên cùng">📌</button>
+            <button type="button" id="btn-desktop-hub" class="btn btn-ghost btn-sm" title="Đổi Hub / Kết nối máy khác">🔀 <span class="desktop-only">Hub</span></button>
+          </div>
           <button id="btn-web-logout" class="btn btn-danger-xs hidden" title="Đăng xuất thiết bị này">🚪 <span class="desktop-only">Đăng xuất</span></button>
         </div>
       </div>
@@ -4207,16 +4211,16 @@
             <span class="sw-dl-rec-badge hidden">⭐ Khuyên dùng cho máy này</span>
           </div>
           <p class="muted small-text">
-            Bộ cài đặt <strong>.exe chuẩn Windows</strong> (không cần file .bat): tự cài phần mềm cần thiết (Node.js, Git, Python+Pillow), mở Firewall, tạo Shortcut/khay hệ thống &amp; chạy TunLink ngay.
+            Bộ cài đặt <strong>App Desktop Windows độc lập (.exe)</strong> (không cần trình duyệt web): tự cài Node.js, Git (Auto-Update), WebView2 Runtime, Cloudflared (Tunnel), mở Firewall, tạo Shortcut &amp; chạy trực tiếp phần mềm TunLink Desktop.
           </p>
           <div class="btn-group mt-8" style="flex-wrap:wrap;">
-            <a href="/download/TunLink-Setup.exe" download="TunLink-Setup.exe" class="btn btn-primary btn-xs">⬇️ Tải TunLink-Setup.exe (Chuẩn Windows)</a>
-            <a href="/download/TunLink-Desktop.exe" download="TunLink-Desktop.exe" class="btn btn-secondary btn-xs">🖥️ Tải TunLink-Desktop.exe (App độc lập)</a>
+            <a href="/download/TunLink-Setup.exe" download="TunLink-Setup.exe" class="btn btn-primary btn-xs">⬇️ Tải TunLink-Setup.exe (Bộ cài App Desktop Windows)</a>
+            <a href="/download/TunLink-Desktop.exe" download="TunLink-Desktop.exe" class="btn btn-secondary btn-xs">🖥️ Tải TunLink-Desktop.exe (App chạy thẳng)</a>
             <a href="/download/TunLink-Uninstall.exe" download="TunLink-Uninstall.exe" class="btn btn-ghost btn-xs">🗑️ Gỡ cài đặt (.exe)</a>
             <a href="/download/Install-TunLink.bat" download="Install-TunLink.bat" class="btn btn-ghost btn-xs">📄 Bản .bat dự phòng</a>
           </div>
           <div class="muted small-text mt-8">
-            1. Mở <code>TunLink-Setup.exe</code> → 2. Chọn <strong>Cài đặt &amp; Khởi chạy ngay</strong> → 3. TunLink tự chạy ở khay hệ thống &amp; sẵn sàng gia nhập Swarm!
+            1. Chạy <code>TunLink-Setup.exe</code> → 2. Chọn <strong>Cài đặt &amp; Khởi chạy ngay</strong> → 3. Phần mềm TunLink Desktop tự mở cửa sổ riêng &amp; tự động cập nhật từ GitHub!
           </div>
         </div>
 

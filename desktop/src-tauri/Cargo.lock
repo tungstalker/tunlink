@@ -2216,7 +2216,7 @@ dependencies = [
 
 [[package]]
 name = "tunlink-desktop"
-version = "5.17.46"
+version = "5.17.47"
 dependencies = [
  "png",
  "serde",

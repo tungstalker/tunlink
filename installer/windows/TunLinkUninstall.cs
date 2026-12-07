@@ -8,7 +8,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("TunLink Uninstaller")]
 [assembly: AssemblyProduct("TunLink")]
-[assembly: AssemblyVersion("5.13.0.0")]
+[assembly: AssemblyVersion("5.17.47.0")]
 
 namespace TunLinkDesktop
 {
@@ -87,8 +87,12 @@ namespace TunLinkDesktop
             _lblStatus.Text = "Đang dừng TunLink và dọn dẹp hệ thống...";
             Application.DoEvents();
 
+            RunQuiet("taskkill.exe", "/F /IM TunLink-Desktop.exe /T");
             RunQuiet("taskkill.exe", "/F /IM TunLink.exe /T");
             RunQuiet("powershell.exe", "-NoProfile -Command \"Get-CimInstance Win32_Process -Filter \\\"Name='node.exe'\\\" | Where-Object { $_.CommandLine -like '*tunlink*' -or $_.CommandLine -like '*launcher.mjs*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\"");
+
+            string appRuntimeDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TunLink", "app-runtime");
+            try { if (Directory.Exists(appRuntimeDir)) Directory.Delete(appRuntimeDir, true); } catch { }
 
             RunQuiet("schtasks.exe", "/Delete /TN \"TunLink\" /F");
             RunQuiet("netsh.exe", "advfirewall firewall delete rule name=\"TunLink HTTP (LAN)\"");

@@ -3429,6 +3429,16 @@ document.getElementById('rdp-connect-form').addEventListener('submit', async (e)
       return showToast(`❌ ${data.error}`);
     }
     if (data.clientSideOnly && data.rdpFileUrl) {
+      const targetHost = document.getElementById('rdp-host')?.value.trim() || '';
+      const targetPort = Number(document.getElementById('rdp-port')?.value) || 3389;
+      if (window.__TUNLINK_DESKTOP__?.launchRdp && targetHost) {
+        window.__TUNLINK_DESKTOP__.launchRdp(targetHost, targetPort);
+        document.getElementById('rdp-modal').classList.add('hidden');
+        const extra = data.provisionedMsg ? ` • ${data.provisionedMsg}` : '';
+        showToast(`⚡ Đã mở Remote Desktop (mstsc) tới ${data.nodeName} (${data.target})${extra}`);
+        fetchMesh();
+        return;
+      }
       const a = document.createElement('a');
       a.href = data.rdpFileUrl;
       a.download = `tunlink-${data.nodeName || 'remote'}.rdp`;
@@ -15293,7 +15303,33 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+function initDesktopNativeBridge() {
+  const bridge = window.__TUNLINK_DESKTOP__;
+  if (!bridge || !bridge.isDesktop) return;
+  const wrap = document.getElementById('desktop-native-controls');
+  if (wrap) wrap.classList.remove('hidden');
+
+  const btnPin = document.getElementById('btn-desktop-pin');
+  const btnHub = document.getElementById('btn-desktop-hub');
+
+  btnPin?.addEventListener('click', () => bridge.toggleAlwaysOnTop());
+  btnHub?.addEventListener('click', () => bridge.openHubPicker());
+
+  window.__onDesktopAlwaysOnTop = (pinned) => {
+    if (btnPin) {
+      btnPin.classList.toggle('desktop-pin-active', Boolean(pinned));
+      btnPin.title = pinned ? 'Bỏ ghim cửa sổ TunLink' : 'Ghim cửa sổ TunLink luôn nổi trên cùng';
+    }
+    showToast(pinned ? '📌 Đã ghim cửa sổ TunLink luôn nổi trên cùng' : '📌 Đã bỏ ghim cửa sổ');
+  };
+
+  window.__onDesktopUpdateResult = (msg) => {
+    if (msg) showToast(`🔄 ${msg}`);
+  };
+}
+
 // Initialize modular sidebar & enforce clean initial tab isolation (supports permalink slugs & ?tab=... deep-links!)
+initDesktopNativeBridge();
 initWorkflowTabListeners();
 initMultiSwarmListeners();
 initModularRightSidebar();

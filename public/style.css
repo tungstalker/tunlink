@@ -4785,3 +4785,13 @@ html[data-theme="light"] .nas-progress-wrap {
   word-break: break-all;
   color: var(--text);
 }
+.desktop-native-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.btn.desktop-pin-active {
+  border-color: rgba(16, 185, 129, 0.75);
+  background: rgba(16, 185, 129, 0.16);
+  color: #10b981;
+}

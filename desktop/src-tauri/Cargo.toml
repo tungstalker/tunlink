@@ -1,6 +1,6 @@
 [package]
 name = "tunlink-desktop"
-version = "5.17.46"
+version = "5.17.47"
 description = "TunLink Desktop — Native WebView2 Portal (Tauri/Wry), System Tray & Node Supervisor"
 edition = "2021"
 

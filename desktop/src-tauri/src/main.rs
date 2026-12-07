@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
@@ -17,12 +17,54 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon as TrayIconImg, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use url::Url;
 use wry::http::Response;
-use wry::WebViewBuilder;
+use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
 const DEFAULT_PORT: u16 = 48788;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const WINDOW_TITLE: &str = "TunLink — Multi-PC & AI Swarm Portal";
 const LAUNCHER_HTML: &str = include_str!("../../ui/index.html");
+
+const DESKTOP_BRIDGE_TEMPLATE: &str = r#"
+(function() {
+  if (window.location.hostname === 'tunlink.localhost' || window.location.protocol === 'tunlink:') return;
+  const post = (payload) => {
+    try {
+      if (window.ipc && typeof window.ipc.postMessage === 'function') {
+        window.ipc.postMessage(JSON.stringify(payload));
+        return true;
+      }
+    } catch {}
+    return false;
+  };
+  window.__TUNLINK_DESKTOP__ = {
+    isDesktop: true,
+    version: "__APP_VERSION__",
+    launchRdp(host, port) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389 }); },
+    openLocalFolder(path) { return post({ cmd: 'open_local_folder', path: String(path || '') }); },
+    openTerminal(cwd) { return post({ cmd: 'open_terminal', cwd: String(cwd || '') }); },
+    checkUpdateNow() { return post({ cmd: 'check_update_now' }); },
+    toggleAlwaysOnTop() { return post({ cmd: 'toggle_always_on_top' }); },
+    openHubPicker() { return post({ cmd: 'open_hub_picker' }); },
+    navigatePath(path) { return post({ cmd: 'navigate_path', path: String(path || '/') }); },
+    openExternal(url) { return post({ cmd: 'open_external_url', url: String(url || '') }); }
+  };
+  let initialVer = null;
+  setInterval(async () => {
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.version) {
+        if (!initialVer) initialVer = data.version;
+        else if (initialVer !== data.version) {
+          initialVer = data.version;
+          window.location.reload();
+        }
+      }
+    } catch {}
+  }, 30000);
+})();
+"#;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -71,31 +113,40 @@ impl Drop for SingleInstanceGuard {
     }
 }
 
-fn ensure_single_instance() -> Option<SingleInstanceGuard> {
+fn ensure_single_instance(wait_relaunch: bool) -> Option<SingleInstanceGuard> {
     #[cfg(target_os = "windows")]
     {
         let mutex_name = to_wide_null("Global\\TunLinkDesktopWindowMutex");
-        unsafe {
-            let handle = CreateMutexW(std::ptr::null(), 1, mutex_name.as_ptr());
-            let err = GetLastError();
-            if err == ERROR_ALREADY_EXISTS || (handle == 0 && err == ERROR_ACCESS_DENIED) {
-                if handle != 0 {
-                    let _ = CloseHandle(handle);
+        let max_attempts = if wait_relaunch { 25 } else { 1 };
+        for attempt in 0..max_attempts {
+            unsafe {
+                let handle = CreateMutexW(std::ptr::null(), 1, mutex_name.as_ptr());
+                let err = GetLastError();
+                if err == ERROR_ALREADY_EXISTS || (handle == 0 && err == ERROR_ACCESS_DENIED) {
+                    if handle != 0 {
+                        let _ = CloseHandle(handle);
+                    }
+                    if attempt + 1 < max_attempts {
+                        std::thread::sleep(Duration::from_millis(200));
+                        continue;
+                    }
+                    let title_w = to_wide_null(WINDOW_TITLE);
+                    let hwnd = FindWindowW(std::ptr::null(), title_w.as_ptr());
+                    if hwnd != 0 {
+                        let _ = ShowWindow(hwnd, SW_SHOW);
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                        let _ = SetForegroundWindow(hwnd);
+                    }
+                    return None;
                 }
-                let title_w = to_wide_null(WINDOW_TITLE);
-                let hwnd = FindWindowW(std::ptr::null(), title_w.as_ptr());
-                if hwnd != 0 {
-                    let _ = ShowWindow(hwnd, SW_SHOW);
-                    let _ = ShowWindow(hwnd, SW_RESTORE);
-                    let _ = SetForegroundWindow(hwnd);
-                }
-                return None;
+                return Some(SingleInstanceGuard { handle });
             }
-            Some(SingleInstanceGuard { handle })
         }
+        None
     }
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = wait_relaunch;
         Some(SingleInstanceGuard {})
     }
 }
@@ -116,10 +167,116 @@ fn resolve_webview_data_dir() -> Option<PathBuf> {
     base
 }
 
+fn file_fingerprint(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Some(format!("{}-{}", meta.len(), mtime))
+}
+
+#[cfg(target_os = "windows")]
+fn try_stage_and_relaunch_runtime(cli: &CliOptions, resolved_app_dir: Option<&PathBuf>) -> bool {
+    if cli.self_test || cli.runtime_copy {
+        return false;
+    }
+    let Ok(cur_exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(local_app) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
+        return false;
+    };
+    let runtime_root = local_app.join("TunLink").join("app-runtime");
+    let cur_norm = cur_exe.to_string_lossy().to_lowercase();
+    let root_norm = runtime_root.to_string_lossy().to_lowercase();
+    if cur_norm.starts_with(&root_norm) {
+        return false;
+    }
+
+    let Some(fp) = file_fingerprint(&cur_exe) else {
+        return false;
+    };
+    let stage_dir = runtime_root.join(&fp);
+    if std::fs::create_dir_all(&stage_dir).is_err() {
+        return false;
+    }
+
+    let exe_name = cur_exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("TunLink-Desktop.exe");
+    let staged_exe = stage_dir.join(exe_name);
+    let src_len = std::fs::metadata(&cur_exe).map(|m| m.len()).unwrap_or(0);
+    let dst_len = std::fs::metadata(&staged_exe).map(|m| m.len()).unwrap_or(0);
+    if !staged_exe.is_file() || src_len != dst_len {
+        if std::fs::copy(&cur_exe, &staged_exe).is_err() {
+            return false;
+        }
+    }
+
+    if let Some(src_dir) = cur_exe.parent() {
+        let src_dll = src_dir.join("WebView2Loader.dll");
+        let dst_dll = stage_dir.join("WebView2Loader.dll");
+        if src_dll.is_file() {
+            let s_len = std::fs::metadata(&src_dll).map(|m| m.len()).unwrap_or(0);
+            let d_len = std::fs::metadata(&dst_dll).map(|m| m.len()).unwrap_or(0);
+            if !dst_dll.is_file() || s_len != d_len {
+                let _ = std::fs::copy(&src_dll, &dst_dll);
+            }
+        }
+    }
+
+    // Best-effort cleanup of stale older staged directories
+    if let Ok(entries) = std::fs::read_dir(&runtime_root) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() && p != stage_dir {
+                let _ = std::fs::remove_dir_all(&p);
+            }
+        }
+    }
+
+    let mut cmd = Command::new(&staged_exe);
+    cmd.current_dir(&stage_dir)
+        .arg("--runtime-copy")
+        .arg("--source-exe")
+        .arg(&cur_exe);
+    if let Some(dir) = resolved_app_dir {
+        cmd.arg("--app-dir").arg(dir);
+    }
+    if cli.minimized {
+        cmd.arg("--minimized");
+    }
+    if cli.wait_relaunch {
+        cmd.arg("--wait-relaunch");
+    }
+    if let Some(ref j) = cli.join_hub {
+        cmd.arg("--join").arg(j);
+    }
+    if let Some(ref u) = cli.direct_url {
+        cmd.arg("--url").arg(u);
+    }
+
+    cmd.spawn().is_ok()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn try_stage_and_relaunch_runtime(_cli: &CliOptions, _resolved_app_dir: Option<&PathBuf>) -> bool {
+    false
+}
+
 enum UserEvent {
     Tray(TrayIconEvent),
     Menu(MenuEvent),
     Ipc(String),
+    SelfUpdateAvailable(PathBuf),
+    UpdateResult(String),
 }
 
 struct AppState {
@@ -131,6 +288,7 @@ struct AppState {
     active_base_url: Mutex<String>,
     picker_requested: AtomicBool,
     on_launcher: AtomicBool,
+    always_on_top: AtomicBool,
     exiting: AtomicBool,
     child_proc: Mutex<Option<Child>>,
     last_error: Mutex<Option<String>>,
@@ -156,6 +314,10 @@ struct IpcMessage {
     cmd: String,
     url: Option<String>,
     clear_picker: Option<bool>,
+    host: Option<String>,
+    port: Option<u16>,
+    path: Option<String>,
+    cwd: Option<String>,
 }
 
 fn decode_png_rgba(bytes: &[u8]) -> (Vec<u8>, u32, u32) {
@@ -167,10 +329,19 @@ fn decode_png_rgba(bytes: &[u8]) -> (Vec<u8>, u32, u32) {
     (buf, info.width, info.height)
 }
 
-fn resolve_tunlink_dir() -> Option<PathBuf> {
+fn is_valid_app_dir(dir: &Path) -> bool {
+    dir.join("src").join("launcher.mjs").is_file()
+}
+
+fn resolve_tunlink_dir(cli_app_dir: Option<&PathBuf>) -> Option<PathBuf> {
+    if let Some(dir) = cli_app_dir {
+        if is_valid_app_dir(dir) {
+            return Some(dir.clone());
+        }
+    }
     if let Some(env_dir) = std::env::var_os("TUNLINK_DIR") {
         let p = PathBuf::from(env_dir);
-        if p.join("src").join("launcher.mjs").is_file() {
+        if is_valid_app_dir(&p) {
             return Some(p);
         }
     }
@@ -178,7 +349,7 @@ fn resolve_tunlink_dir() -> Option<PathBuf> {
         let mut cur = exe.parent().map(|p| p.to_path_buf());
         for _ in 0..5 {
             if let Some(dir) = cur {
-                if dir.join("src").join("launcher.mjs").is_file() {
+                if is_valid_app_dir(&dir) {
                     return Some(dir);
                 }
                 cur = dir.parent().map(|p| p.to_path_buf());
@@ -191,12 +362,39 @@ fn resolve_tunlink_dir() -> Option<PathBuf> {
         let mut cur = Some(cwd);
         for _ in 0..4 {
             if let Some(dir) = cur {
-                if dir.join("src").join("launcher.mjs").is_file() {
+                if is_valid_app_dir(&dir) {
                     return Some(dir);
                 }
                 cur = dir.parent().map(|p| p.to_path_buf());
             } else {
                 break;
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let inst_file = Path::new(&local).join("TunLink").join("instance.json");
+            if let Ok(raw) = std::fs::read_to_string(&inst_file) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(data_dir) = val.get("canonicalDataDir").and_then(|v| v.as_str()) {
+                        if let Some(parent) = Path::new(data_dir).parent() {
+                            if is_valid_app_dir(parent) {
+                                return Some(parent.to_path_buf());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let d_default = PathBuf::from(r"D:\TunLink");
+        if is_valid_app_dir(&d_default) {
+            return Some(d_default);
+        }
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            let pf_dir = Path::new(&pf).join("TunLink");
+            if is_valid_app_dir(&pf_dir) {
+                return Some(pf_dir);
             }
         }
     }
@@ -254,6 +452,41 @@ fn probe_local_health(port: u16) -> bool {
     head.starts_with("HTTP/1.") && head.contains(" 200 ")
 }
 
+fn trigger_local_update_check(port: u16) -> String {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(2000)) else {
+        return "Không kết nối được TunLink Server cục bộ (127.0.0.1:48788).".to_string();
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(25)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let body = "{\"apply\":true}";
+    let req = format!(
+        "POST /api/update/check HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        port,
+        body.len(),
+        body
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return "Không gửi được yêu cầu kiểm tra cập nhật.".to_string();
+    }
+    let mut resp = String::new();
+    let _ = stream.read_to_string(&mut resp);
+    if let Some((_, json_part)) = resp.split_once("\r\n\r\n") {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_part.trim()) {
+            if let Some(msg) = val.get("message").and_then(|v| v.as_str()) {
+                return msg.to_string();
+            }
+            if val.get("updated").and_then(|v| v.as_bool()) == Some(false) {
+                return "TunLink đang ở phiên bản mới nhất trên GitHub.".to_string();
+            }
+            if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
+                return format!("Lỗi cập nhật: {}", err);
+            }
+        }
+    }
+    "Đã kiểm tra cập nhật GitHub.".to_string()
+}
+
 fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for b in input.as_bytes() {
@@ -301,6 +534,92 @@ fn open_in_os_browser(url: &str) -> Result<(), String> {
             .arg(url)
             .spawn()
             .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn is_safe_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+}
+
+fn launch_native_rdp(host: &str, port: u16) -> Result<(), String> {
+    let clean_host = host.trim();
+    if !is_safe_host(clean_host) || port == 0 {
+        return Err("Địa chỉ hoặc cổng RDP không hợp lệ.".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let target = if port == 3389 {
+            format!("/v:{}", clean_host)
+        } else {
+            format!("/v:{}:{}", clean_host, port)
+        };
+        Command::new("mstsc.exe")
+            .arg(target)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (clean_host, port);
+    }
+    Ok(())
+}
+
+fn open_local_folder(path_str: &str) -> Result<(), String> {
+    let p = Path::new(path_str.trim());
+    if !p.exists() {
+        return Err("Đường dẫn không tồn tại trên máy.".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer.exe")
+            .arg(p)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg(p).spawn().map_err(|e| e.to_string())?;
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        Command::new("xdg-open").arg(p).spawn().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn open_local_terminal(cwd_str: &str) -> Result<(), String> {
+    let cwd = if cwd_str.trim().is_empty() {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    } else {
+        PathBuf::from(cwd_str.trim())
+    };
+    if !cwd.is_dir() {
+        return Err("Thư mục mở terminal không hợp lệ.".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if Command::new("wt.exe").arg("-d").arg(&cwd).spawn().is_ok() {
+            return Ok(());
+        }
+        let escaped = cwd.to_string_lossy().replace('\'', "''");
+        Command::new("powershell.exe")
+            .args([
+                "-NoExit",
+                "-Command",
+                &format!("Set-Location -LiteralPath '{}'", escaped),
+            ])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = cwd;
     }
     Ok(())
 }
@@ -375,6 +694,36 @@ fn start_node_supervisor(state: Arc<AppState>, app_dir: PathBuf) {
     });
 }
 
+fn start_self_update_watcher(
+    state: Arc<AppState>,
+    source_exe: PathBuf,
+    proxy: tao::event_loop::EventLoopProxy<UserEvent>,
+) {
+    std::thread::spawn(move || {
+        let Some(initial_fp) = file_fingerprint(&source_exe) else {
+            return;
+        };
+        while !state.exiting.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_secs(15));
+            if state.exiting.load(Ordering::SeqCst) {
+                break;
+            }
+            if let Some(new_fp) = file_fingerprint(&source_exe) {
+                if new_fp != initial_fp {
+                    let size = std::fs::metadata(&source_exe).map(|m| m.len()).unwrap_or(0);
+                    if size > 100_000 {
+                        std::thread::sleep(Duration::from_millis(1500));
+                        if file_fingerprint(&source_exe).as_deref() == Some(new_fp.as_str()) {
+                            let _ = proxy.send_event(UserEvent::SelfUpdateAvailable(source_exe.clone()));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
 fn stop_managed_child(state: &AppState) {
     if let Ok(mut guard) = state.child_proc.lock() {
         if let Some(mut child) = guard.take() {
@@ -387,6 +736,10 @@ fn stop_managed_child(state: &AppState) {
 struct CliOptions {
     self_test: bool,
     minimized: bool,
+    runtime_copy: bool,
+    wait_relaunch: bool,
+    source_exe: Option<PathBuf>,
+    app_dir: Option<PathBuf>,
     join_hub: Option<String>,
     direct_url: Option<String>,
 }
@@ -396,6 +749,10 @@ fn parse_cli_args() -> CliOptions {
     let mut opts = CliOptions {
         self_test: false,
         minimized: false,
+        runtime_copy: false,
+        wait_relaunch: false,
+        source_exe: None,
+        app_dir: None,
         join_hub: None,
         direct_url: None,
     };
@@ -406,6 +763,16 @@ fn parse_cli_args() -> CliOptions {
             opts.self_test = true;
         } else if a == "--minimized" || a == "--tray" {
             opts.minimized = true;
+        } else if a == "--runtime-copy" {
+            opts.runtime_copy = true;
+        } else if a == "--wait-relaunch" {
+            opts.wait_relaunch = true;
+        } else if a == "--source-exe" && i + 1 < args.len() {
+            opts.source_exe = Some(PathBuf::from(args[i + 1].trim()));
+            i += 1;
+        } else if a == "--app-dir" && i + 1 < args.len() {
+            opts.app_dir = Some(PathBuf::from(args[i + 1].trim()));
+            i += 1;
         } else if a == "--join" && i + 1 < args.len() {
             opts.join_hub = Some(args[i + 1].trim().to_string());
             i += 1;
@@ -437,7 +804,7 @@ fn build_boot_state(state: &AppState) -> BootStateResponse {
 
 fn main() {
     let cli = parse_cli_args();
-    let app_dir = resolve_tunlink_dir();
+    let app_dir = resolve_tunlink_dir(cli.app_dir.as_ref());
     let already_running = probe_local_health(DEFAULT_PORT);
 
     if cli.self_test {
@@ -457,9 +824,14 @@ fn main() {
         return;
     }
 
-    let Some(_instance_guard) = ensure_single_instance() else {
+    if try_stage_and_relaunch_runtime(&cli, app_dir.as_ref()) {
         return;
-    };
+    }
+
+    let mut instance_guard = ensure_single_instance(cli.wait_relaunch);
+    if instance_guard.is_none() {
+        return;
+    }
 
     let server_mode = if already_running {
         "attached".to_string()
@@ -490,6 +862,7 @@ fn main() {
         active_base_url: Mutex::new(default_base),
         picker_requested: AtomicBool::new(false),
         on_launcher: AtomicBool::new(true),
+        always_on_top: AtomicBool::new(false),
         exiting: AtomicBool::new(false),
         child_proc: Mutex::new(None),
         last_error: Mutex::new(None),
@@ -511,6 +884,10 @@ fn main() {
         let _ = proxy_menu.send_event(UserEvent::Menu(ev));
     })));
 
+    if let Some(ref src_exe) = cli.source_exe {
+        start_self_update_watcher(state.clone(), src_exe.clone(), event_loop.create_proxy());
+    }
+
     let (win_rgba, win_w, win_h) = decode_png_rgba(include_bytes!("../icons/128x128.png"));
     let win_icon = WindowIcon::from_rgba(win_rgba, win_w, win_h).ok();
 
@@ -529,16 +906,30 @@ fn main() {
         "tunlink://localhost/"
     };
 
-    let mut web_context = wry::WebContext::new(resolve_webview_data_dir());
+    let init_bridge_js = DESKTOP_BRIDGE_TEMPLATE.replace("__APP_VERSION__", APP_VERSION);
+    let mut web_context = WebContext::new(resolve_webview_data_dir());
     let ipc_proxy = event_loop.create_proxy();
+    let state_for_newwin = state.clone();
     let webview = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_background_color((11, 15, 25, 255))
         .with_devtools(true)
+        .with_initialization_script(init_bridge_js)
         .with_custom_protocol("tunlink".into(), |_id, _req| {
             Response::builder()
                 .header("Content-Type", "text/html; charset=utf-8")
                 .body(Cow::Borrowed(LAUNCHER_HTML.as_bytes()))
                 .unwrap()
+        })
+        .with_new_window_req_handler(move |url_str, _features| {
+            if let Ok(parsed) = Url::parse(&url_str) {
+                let req_origin = extract_origin(&parsed);
+                let active_origin = state_for_newwin.active_base_url.lock().unwrap().clone();
+                if req_origin == active_origin {
+                    return NewWindowResponse::Allow;
+                }
+            }
+            let _ = open_in_os_browser(&url_str);
+            NewWindowResponse::Deny
         })
         .with_ipc_handler(move |req| {
             let _ = ipc_proxy.send_event(UserEvent::Ipc(req.into_body()));
@@ -547,21 +938,29 @@ fn main() {
         .build(&window)
         .expect("failed to build WebView");
 
-    let open_dash = MenuItem::with_id("open_dashboard", "🌐 Mở TunLink Dashboard", true, None);
-    let open_chat = MenuItem::with_id("open_chat", "💬 Mở Chat AI Swarm (/chat)", true, None);
-    let open_picker = MenuItem::with_id("open_picker", "⚙️ Đổi Hub / Cài đặt kết nối", true, None);
-    let open_browser = MenuItem::with_id("open_browser", "🌍 Mở trên Trình duyệt ngoài", true, None);
-    let restart_srv = MenuItem::with_id("restart_server", "🔄 Khởi động lại TunLink Server", true, None);
-    let sep = PredefinedMenuItem::separator();
+    let open_dash = MenuItem::with_id("open_dashboard", "🖥️ Mở TunLink Desktop", true, None);
+    let open_tunnels = MenuItem::with_id("open_tunnels", "🌐 Quản lý Tunnel & Bảo mật", true, None);
+    let open_nas = MenuItem::with_id("open_nas", "☁️ Ổ đĩa NAS & Cloud", true, None);
+    let open_chat = MenuItem::with_id("open_chat", "💬 Chat AI Swarm", true, None);
+    let sep1 = PredefinedMenuItem::separator();
+    let check_upd = MenuItem::with_id("check_update", "🔄 Kiểm tra & Cập nhật tự động", true, None);
+    let toggle_pin = MenuItem::with_id("toggle_pin", "📌 Ghim cửa sổ luôn nổi", true, None);
+    let open_picker = MenuItem::with_id("open_picker", "⚙️ Đổi Hub / Máy điều khiển", true, None);
+    let restart_srv = MenuItem::with_id("restart_server", "♻️ Khởi động lại TunLink Core", true, None);
+    let sep2 = PredefinedMenuItem::separator();
     let quit_item = MenuItem::with_id("quit", "🚪 Thoát TunLink", true, None);
 
     let tray_menu = Menu::with_items(&[
         &open_dash,
+        &open_tunnels,
+        &open_nas,
         &open_chat,
+        &sep1,
+        &check_upd,
+        &toggle_pin,
         &open_picker,
-        &open_browser,
         &restart_srv,
-        &sep,
+        &sep2,
         &quit_item,
     ])
     .expect("failed to build tray menu");
@@ -585,6 +984,8 @@ fn main() {
         win.set_focus();
     };
 
+    let update_proxy = event_loop.create_proxy();
+
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -600,6 +1001,35 @@ fn main() {
                 ..
             })) => {
                 restore_window(&window);
+            }
+            Event::UserEvent(UserEvent::SelfUpdateAvailable(new_exe_path)) => {
+                let was_visible = window.is_visible();
+                let active_base = state.active_base_url.lock().unwrap().clone();
+                state.exiting.store(true, Ordering::SeqCst);
+                drop(instance_guard.take());
+                drop(tray_icon_holder.take());
+
+                let mut cmd = Command::new(&new_exe_path);
+                if let Some(dir) = new_exe_path.parent() {
+                    cmd.current_dir(dir);
+                }
+                cmd.arg("--wait-relaunch");
+                if !was_visible {
+                    cmd.arg("--minimized");
+                }
+                if !active_base.starts_with("http://127.0.0.1:") {
+                    cmd.arg("--url").arg(&active_base);
+                }
+                let _ = cmd.spawn();
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::UpdateResult(msg)) => {
+                if let Ok(json) = serde_json::to_string(&msg) {
+                    let _ = webview.evaluate_script(&format!(
+                        "window.__onDesktopUpdateResult && window.__onDesktopUpdateResult({});",
+                        json
+                    ));
+                }
             }
             Event::UserEvent(UserEvent::Ipc(body)) => {
                 if let Ok(msg) = serde_json::from_str::<IpcMessage>(&body) {
@@ -643,6 +1073,54 @@ fn main() {
                                 }
                             }
                         }
+                        "navigate_path" => {
+                            let suffix = msg.path.unwrap_or_else(|| "/".to_string());
+                            let clean_suffix = if suffix.starts_with('/') {
+                                suffix
+                            } else {
+                                format!("/{}", suffix)
+                            };
+                            let base = state.active_base_url.lock().unwrap().clone();
+                            let target = format!("{}{}", base.trim_end_matches('/'), clean_suffix);
+                            state.picker_requested.store(false, Ordering::SeqCst);
+                            state.on_launcher.store(false, Ordering::SeqCst);
+                            let _ = webview.load_url(&target);
+                        }
+                        "open_hub_picker" => {
+                            state.picker_requested.store(true, Ordering::SeqCst);
+                            state.on_launcher.store(true, Ordering::SeqCst);
+                            let _ = webview.load_url(launcher_url);
+                        }
+                        "toggle_always_on_top" => {
+                            let next = !state.always_on_top.load(Ordering::SeqCst);
+                            state.always_on_top.store(next, Ordering::SeqCst);
+                            window.set_always_on_top(next);
+                            let _ = webview.evaluate_script(&format!(
+                                "window.__onDesktopAlwaysOnTop && window.__onDesktopAlwaysOnTop({});",
+                                next
+                            ));
+                        }
+                        "launch_rdp" => {
+                            if let Some(h) = msg.host {
+                                let _ = launch_native_rdp(&h, msg.port.unwrap_or(3389));
+                            }
+                        }
+                        "open_local_folder" => {
+                            if let Some(p) = msg.path {
+                                let _ = open_local_folder(&p);
+                            }
+                        }
+                        "open_terminal" => {
+                            let _ = open_local_terminal(msg.cwd.as_deref().unwrap_or(""));
+                        }
+                        "check_update_now" => {
+                            let p_port = state.local_port;
+                            let tx = update_proxy.clone();
+                            std::thread::spawn(move || {
+                                let res = trigger_local_update_check(p_port);
+                                let _ = tx.send_event(UserEvent::UpdateResult(res));
+                            });
+                        }
                         "open_external_url" => {
                             if let Some(u) = msg.url {
                                 let _ = open_in_os_browser(u.trim());
@@ -666,23 +1144,43 @@ fn main() {
                             let _ = webview.load_url(&target);
                         }
                     }
-                    "open_chat" => {
+                    "open_tunnels" | "open_nas" | "open_chat" => {
                         restore_window(&window);
+                        let route = match menu_ev.id.0.as_str() {
+                            "open_tunnels" => "/security",
+                            "open_nas" => "/cloud",
+                            _ => "/chat",
+                        };
                         let base = state.active_base_url.lock().unwrap().clone();
-                        let target = format!("{}/chat", base.trim_end_matches('/'));
+                        let target = format!("{}{}", base.trim_end_matches('/'), route);
                         state.picker_requested.store(false, Ordering::SeqCst);
                         state.on_launcher.store(false, Ordering::SeqCst);
                         let _ = webview.load_url(&target);
+                    }
+                    "check_update" => {
+                        restore_window(&window);
+                        let p_port = state.local_port;
+                        let tx = update_proxy.clone();
+                        std::thread::spawn(move || {
+                            let res = trigger_local_update_check(p_port);
+                            let _ = tx.send_event(UserEvent::UpdateResult(res));
+                        });
+                    }
+                    "toggle_pin" => {
+                        restore_window(&window);
+                        let next = !state.always_on_top.load(Ordering::SeqCst);
+                        state.always_on_top.store(next, Ordering::SeqCst);
+                        window.set_always_on_top(next);
+                        let _ = webview.evaluate_script(&format!(
+                            "window.__onDesktopAlwaysOnTop && window.__onDesktopAlwaysOnTop({});",
+                            next
+                        ));
                     }
                     "open_picker" => {
                         state.picker_requested.store(true, Ordering::SeqCst);
                         state.on_launcher.store(true, Ordering::SeqCst);
                         restore_window(&window);
                         let _ = webview.load_url(launcher_url);
-                    }
-                    "open_browser" => {
-                        let base = state.active_base_url.lock().unwrap().clone();
-                        let _ = open_in_os_browser(&base);
                     }
                     "restart_server" => {
                         if state.server_mode == "managed" {
