@@ -4,6 +4,7 @@ import { computeNonceProof, verifySecret } from './pairing.mjs';
 import { normalizeEndpointUrl, isPrivateLanUrl } from './config.mjs';
 import { adoptCanonicalNodeSlots, adoptSwarmNodeSlots } from './slots.mjs';
 import { ensureSwarmState } from './swarm-membership.mjs';
+import { reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 
 function safeNormalizeUrl(raw) {
   if (!raw) return '';
@@ -348,19 +349,45 @@ export class MeshDiscovery {
             peer.platform = prof.platform;
             configDirty = true;
           }
+          if (prof.machineId && peer.machineId !== prof.machineId) {
+            peer.machineId = prof.machineId;
+            configDirty = true;
+          }
           if (prof.macAddress && peer.macAddress !== prof.macAddress) {
             peer.macAddress = prof.macAddress;
             configDirty = true;
           }
-          const incomingMacs = Array.from(new Set([
+          const incomingMacs = normalizeMacList([
             ...(Array.isArray(peer.macAddresses) ? peer.macAddresses : []),
             ...(peer.macAddress ? [peer.macAddress] : []),
             ...(Array.isArray(prof.macAddresses) ? prof.macAddresses : []),
             ...(prof.macAddress ? [prof.macAddress] : [])
-          ].filter(Boolean)));
+          ]);
           if (incomingMacs.length > (peer.macAddresses?.length || 0)) {
             peer.macAddresses = incomingMacs;
             configDirty = true;
+          }
+          const dedup = reconcileDuplicatePeerByHardware(
+            cfg,
+            peerId,
+            {
+              machineId: peer.machineId || prof.machineId || '',
+              macAddresses: peer.macAddresses,
+              platform: peer.platform,
+              deviceType: peer.deviceType || prof.deviceType || ''
+            },
+            {
+              isPeerActive: (id) => Boolean(this.trustedProfiles.get(id)?.online || this.agentTunnel?.hasSession(id)),
+              onRemovedPeer: (oldId) => {
+                this.trustedProfiles.delete(oldId);
+                this.unpairedStrikes.delete(oldId);
+                this.offlineStrikes.delete(oldId);
+              }
+            }
+          );
+          if (dedup.merged) {
+            configDirty = true;
+            console.log(`[TunLink Discovery] Đã tự gộp máy trùng phần cứng (${dedup.reason}): ${dedup.oldNodeId} -> ${dedup.newNodeId}`);
           }
           if (prof.broadcastIp && peer.broadcastIp !== prof.broadcastIp) {
             peer.broadcastIp = prof.broadcastIp;
@@ -459,6 +486,42 @@ export class MeshDiscovery {
           }
           if (wsProf.platform && peer.platform !== wsProf.platform) {
             peer.platform = wsProf.platform;
+            configDirty = true;
+          }
+          if (wsProf.machineId && peer.machineId !== wsProf.machineId) {
+            peer.machineId = wsProf.machineId;
+            configDirty = true;
+          }
+          const wsMacs = normalizeMacList([
+            ...(Array.isArray(peer.macAddresses) ? peer.macAddresses : []),
+            peer.macAddress,
+            ...(Array.isArray(wsProf.macAddresses) ? wsProf.macAddresses : []),
+            wsProf.macAddress
+          ]);
+          if (wsMacs.length > (peer.macAddresses?.length || 0)) {
+            peer.macAddresses = wsMacs;
+            if (!peer.macAddress) peer.macAddress = wsMacs[0];
+            configDirty = true;
+          }
+          const wsDedup = reconcileDuplicatePeerByHardware(
+            cfg,
+            peerId,
+            {
+              machineId: peer.machineId || wsProf.machineId || '',
+              macAddresses: peer.macAddresses,
+              platform: peer.platform,
+              deviceType: peer.deviceType || wsProf.deviceType || ''
+            },
+            {
+              isPeerActive: (id) => Boolean(this.trustedProfiles.get(id)?.online || this.agentTunnel?.hasSession(id)),
+              onRemovedPeer: (oldId) => {
+                this.trustedProfiles.delete(oldId);
+                this.unpairedStrikes.delete(oldId);
+                this.offlineStrikes.delete(oldId);
+              }
+            }
+          );
+          if (wsDedup.merged) {
             configDirty = true;
           }
           if (wsProf.lanIp && peer.lanIp !== wsProf.lanIp) {

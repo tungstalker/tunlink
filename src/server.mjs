@@ -184,8 +184,9 @@ import {
 } from './external-api.mjs';
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
+import { getMachineHardwareId, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 
-let APP_VERSION = '5.17.44';
+let APP_VERSION = '5.17.45';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -269,8 +270,14 @@ function syncSelfMacToConfig() {
     config.selfMacAddresses = merged;
     dirty = true;
   }
+  const hwId = getMachineHardwareId();
+  if (hwId && config.machineId !== hwId) {
+    config.machineId = hwId;
+    dirty = true;
+  }
   if (dirty) saveConfig(config);
   return {
+    machineId: config.machineId || hwId,
     macAddress: config.selfMacAddress || info.macAddress || '',
     macAddresses: config.selfMacAddresses || info.macAddresses || [],
     broadcastIp: config.selfBroadcastIp || info.broadcastIp || '255.255.255.255'
@@ -310,6 +317,7 @@ function getLocalBeacon() {
   return {
     nodeId: config.nodeId,
     nodeName: config.nodeName,
+    machineId: macInfo.machineId,
     platform: os.platform(),
     arch: os.arch(),
     lanIp: getPrimaryLanIp(),
@@ -433,6 +441,39 @@ const agentTunnel = new AgentTunnelManager({
         peer.macAddress = profile.macAddress;
         dirty = true;
       }
+      if (profile.machineId && peer.machineId !== profile.machineId) {
+        peer.machineId = profile.machineId;
+        dirty = true;
+      }
+      const mergedWsMacs = normalizeMacList([
+        ...(Array.isArray(peer.macAddresses) ? peer.macAddresses : []),
+        peer.macAddress,
+        ...(Array.isArray(profile.macAddresses) ? profile.macAddresses : []),
+        profile.macAddress
+      ]);
+      if (mergedWsMacs.length > (peer.macAddresses?.length || 0)) {
+        peer.macAddresses = mergedWsMacs;
+        dirty = true;
+      }
+      const dedup = reconcileDuplicatePeerByHardware(
+        config,
+        nodeId,
+        {
+          machineId: peer.machineId || profile.machineId || '',
+          macAddresses: peer.macAddresses,
+          platform: peer.platform,
+          deviceType: peer.deviceType || profile.deviceType || ''
+        },
+        {
+          isPeerActive: (id) => Boolean(discovery?.trustedProfiles?.get(id)?.online || agentTunnel.hasSession(id)),
+          onRemovedPeer: (oldId) => {
+            discovery?.trustedProfiles?.delete(oldId);
+            discovery?.unpairedStrikes?.delete(oldId);
+            discovery?.offlineStrikes?.delete(oldId);
+          }
+        }
+      );
+      if (dedup.merged) dirty = true;
       if (dirty) saveConfig(config);
     }
   }
@@ -11501,6 +11542,15 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
       'utf8'
     );
   } catch {}
+  recordCanonicalInstance({
+    dataDir: DATA_DIR,
+    rootDir: ROOT_DIR,
+    nodeId: config.nodeId,
+    nodeName: config.nodeName,
+    machineId: config.machineId || getMachineHardwareId(),
+    macAddresses: config.selfMacAddresses || [],
+    trustedPeersCount: Object.keys(config.trustedPeers || {}).length
+  });
   discovery.start();
   desktopTunnelClient.start();
   bridge.start();

@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { detectRustDesk, detectCrossDesk, detectTailscale } from './integrations.mjs';
 import { detectAllAiClis, getOllamaDetails } from './ai-models.mjs';
 import { getCachedLiveSnapshot } from './control.mjs';
+import { getMachineHardwareId } from './machine-identity.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -485,6 +486,7 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
         dnsName: tailscale.dnsName || ''
       },
       lanIp: primaryLan.address,
+      machineId: getMachineHardwareId(),
       macAddress: primaryLan.mac || config.selfMacAddress || '',
       macAddresses: Array.from(new Set([
         ...(getPhysicalMacInfo().macAddresses || []),

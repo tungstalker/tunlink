@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { ensureControlAclConfig } from './control-acl.mjs';
 import { ensureSwarmState } from './swarm-membership.mjs';
+import { maybeInheritCanonicalData } from './machine-identity.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -92,6 +93,15 @@ export function ensureDataDir(config) {
 export function loadConfig() {
   ensureDataDir();
   const defaultInbox = path.join(DATA_DIR, 'inbox');
+
+  if (!fs.existsSync(CONFIG_PATH)) {
+    try {
+      const inh = maybeInheritCanonicalData({ dataDir: DATA_DIR, rootDir: ROOT_DIR });
+      if (inh?.inherited) {
+        console.log(`[TunLink Identity] Đã kế thừa dữ liệu gốc (${inh.nodeId}) từ "${inh.fromDataDir}" sang "${DATA_DIR}".`);
+      }
+    } catch {}
+  }
 
   if (fs.existsSync(CONFIG_PATH)) {
     try {
