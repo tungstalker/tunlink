@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MeshDiscovery } from '../src/discovery.mjs';
 import { computeNonceProof } from '../src/pairing.mjs';
+import { DesktopOutboundTunnelClient } from '../src/agent-tunnel.mjs';
 
 function makeDiscoveryFixture(overrides = {}) {
   const cfg = {
@@ -184,5 +185,165 @@ test('trycloudflare quick tunnel does not overwrite custom domain remoteUrl and 
     assert.equal(cfg.trustedPeers['node-self-url-peer'].remoteUrl, '');
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+test('transient poll timeouts keep peer online with reconnecting=true during grace window and recover on next OK', async () => {
+  const { cfg, discovery } = makeDiscoveryFixture({
+    trustedPeers: {
+      'node-worker': {
+        nodeId: 'node-worker',
+        nodeName: 'Worker-PC',
+        lanIp: '10.0.0.10',
+        httpPort: 48788,
+        lanUrl: 'http://10.0.0.10:48788',
+        remoteUrl: '',
+        sharedSecret: 'secret-worker-123',
+        pairedAt: '2026-01-01T00:00:00.000Z',
+        swarmIds: ['swarm-node-hub']
+      }
+    }
+  });
+
+  const origFetch = globalThis.fetch;
+  let shouldFail = false;
+  globalThis.fetch = async (urlStr) => {
+    if (shouldFail) throw new Error('ETIMEDOUT');
+    const u = new URL(urlStr);
+    const nonce = u.searchParams.get('nonce') || '';
+    const proof = computeNonceProof('secret-worker-123', nonce);
+    return new Response(
+      JSON.stringify({ nodeId: 'node-worker', nodeName: 'Worker-PC', lanIp: '10.0.0.10', httpPort: 48788 }),
+      { status: 200, headers: { 'content-type': 'application/json', 'x-tunlink-proof': proof } }
+    );
+  };
+
+  try {
+    await discovery.pollTrustedPeers();
+    assert.equal(discovery.trustedProfiles.get('node-worker').online, true);
+
+    shouldFail = true;
+    await discovery.pollTrustedPeers(); // strike 1
+    assert.equal(discovery.trustedProfiles.get('node-worker').online, true);
+    assert.equal(discovery.trustedProfiles.get('node-worker').reconnecting, true);
+
+    await discovery.pollTrustedPeers(); // strike 2
+    assert.equal(discovery.trustedProfiles.get('node-worker').online, true);
+    assert.equal(discovery.trustedProfiles.get('node-worker').reconnecting, true);
+
+    await discovery.pollTrustedPeers(); // strike 3 -> offline
+    assert.equal(discovery.trustedProfiles.get('node-worker').online, false);
+    assert.equal(discovery.trustedProfiles.get('node-worker').offlineReason, 'UNREACHABLE');
+
+    // Recovers cleanly and resets offlineStrikes
+    shouldFail = false;
+    await discovery.pollTrustedPeers();
+    assert.equal(discovery.trustedProfiles.get('node-worker').online, true);
+    assert.equal(discovery.trustedProfiles.get('node-worker').reconnecting, false);
+    assert.equal(discovery.offlineStrikes.get('node-worker') || 0, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('wrong-peer on LAN/remote flags PORT_CONFLICT_WRONG_NODE without deleting peer', async () => {
+  const { cfg, discovery } = makeDiscoveryFixture({
+    trustedPeers: {
+      'node-worker': {
+        nodeId: 'node-worker',
+        nodeName: 'Worker-PC',
+        lanIp: '192.168.1.50',
+        httpPort: 48788,
+        lanUrl: 'http://192.168.1.50:48788',
+        remoteUrl: '',
+        sharedSecret: 'secret-worker-123',
+        pairedAt: '2026-01-01T00:00:00.000Z',
+        swarmIds: ['swarm-node-hub']
+      }
+    }
+  });
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(
+    JSON.stringify({ code: 'UNPAIRED', responderNodeId: 'node-impostor-999' }),
+    { status: 401, headers: { 'content-type': 'application/json' } }
+  );
+  try {
+    await discovery.pollTrustedPeers();
+    assert.ok(cfg.trustedPeers['node-worker']);
+    const prof = discovery.trustedProfiles.get('node-worker');
+    assert.equal(prof.online, false);
+    assert.equal(prof.offlineReason, 'PORT_CONFLICT_WRONG_NODE');
+    assert.equal(prof.conflictNodeId, 'node-impostor-999');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('DesktopOutboundTunnelClient zombie WebSocket watchdog closes silent socket and reconnects', async () => {
+  const origWs = globalThis.WebSocket;
+  const createdSockets = [];
+  class FakeWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.listeners = new Map();
+      this.sent = [];
+      this.closedCount = 0;
+      createdSockets.push(this);
+      setTimeout(() => {
+        this.readyState = 1;
+        this.emit('open', {});
+      }, 5);
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    emit(type, ev) {
+      for (const fn of this.listeners.get(type) || []) fn(ev);
+    }
+    send(data) {
+      this.sent.push(data);
+    }
+    close() {
+      this.closedCount += 1;
+      this.readyState = 3;
+      this.emit('close', {});
+    }
+  }
+  globalThis.WebSocket = FakeWebSocket;
+
+  const cfg = {
+    nodeId: 'node-worker',
+    nodeName: 'Worker-PC',
+    trustedPeers: {
+      'node-hub': {
+        nodeId: 'node-hub',
+        sharedSecret: 'secret-hub-123',
+        lanUrl: 'http://127.0.0.1:48788'
+      }
+    }
+  };
+  const client = new DesktopOutboundTunnelClient({
+    getConfig: () => cfg,
+    pingIntervalMs: 30,
+    pongTimeoutMs: 70
+  });
+
+  try {
+    client.syncPeers();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(createdSockets.length, 1);
+
+    // Wait > pongTimeoutMs without sending any pong -> zombie watchdog closes first socket and schedules reconnect
+    await new Promise((r) => setTimeout(r, 140));
+    assert.ok(createdSockets[0].closedCount >= 1, 'Silent zombie WebSocket should be closed by watchdog');
+
+    // Wait for reconnect timer (1500ms) -> second WebSocket should be opened automatically
+    await new Promise((r) => setTimeout(r, 1650));
+    assert.ok(createdSockets.length >= 2, `Expected reconnect WebSocket, got ${createdSockets.length}`);
+  } finally {
+    client.stop();
+    globalThis.WebSocket = origWs;
   }
 });

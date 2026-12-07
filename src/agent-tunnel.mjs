@@ -473,10 +473,12 @@ export class AgentTunnelManager {
 // Allows newly joined PCs without a public tunnel to connect outbound to Hub's /api/agent/ws!
 // =========================================================
 export class DesktopOutboundTunnelClient {
-  constructor({ getConfig, getLocalProfile, isPeerAllowed } = {}) {
+  constructor({ getConfig, getLocalProfile, isPeerAllowed, pingIntervalMs = 20000, pongTimeoutMs = 60000 } = {}) {
     this.getConfig = getConfig;
     this.getLocalProfile = getLocalProfile;
     this.isPeerAllowed = isPeerAllowed;
+    this.pingIntervalMs = Math.max(20, Number(pingIntervalMs) || 20000);
+    this.pongTimeoutMs = Math.max(50, Number(pongTimeoutMs) || 60000);
     this.connections = new Map(); // peerNodeId -> state
     this.scanTimer = null;
     this.stopped = false;
@@ -608,8 +610,9 @@ export class DesktopOutboundTunnelClient {
       candIndex: safeIdx,
       targetBase,
       openedOnce: false,
+      lastRxAt: 0,
       ws: null,
-      backoffMs: 5000,
+      backoffMs: 2000,
       reconnectTimer: null,
       pingTimer: null,
       profileTimer: null
@@ -622,6 +625,20 @@ export class DesktopOutboundTunnelClient {
     this.connections.set(peerId, st);
 
     let ws;
+    let closed = false;
+    const onClosed = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(st.pingTimer);
+      clearInterval(st.profileTimer);
+      st.pingTimer = null;
+      st.profileTimer = null;
+      st.ws = null;
+      if (!this.stopped && this.connections.get(peerId) === st) {
+        this.scheduleReconnect(peerId, st, sharedSecret);
+      }
+    };
+
     try {
       ws = new globalThis.WebSocket(wsUrl);
       st.ws = ws;
@@ -648,26 +665,37 @@ export class DesktopOutboundTunnelClient {
 
     ws.addEventListener('open', () => {
       st.openedOnce = true;
-      st.backoffMs = 5000;
+      st.lastRxAt = Date.now();
+      st.backoffMs = 2000;
       sendProfile();
       st.pingTimer = setInterval(() => {
-        if (ws.readyState === 1) {
-          try { ws.send(JSON.stringify({ type: 'ping', ts: Date.now() })); } catch {}
+        if (closed || st.ws !== ws) return;
+        const now = Date.now();
+        if (st.lastRxAt && now - st.lastRxAt > this.pongTimeoutMs) {
+          console.warn(`[TunLink TunnelClient] Phát hiện WebSocket treo im lặng với ${peerId} (${Math.round((now - st.lastRxAt) / 1000)}s), tự kết nối lại...`);
+          st.backoffMs = 1500;
+          try { ws.close(); } catch {}
+          onClosed();
+          return;
         }
-      }, 25000);
+        if (ws.readyState === 1) {
+          try { ws.send(JSON.stringify({ type: 'ping', ts: now })); } catch {}
+        }
+      }, this.pingIntervalMs);
       st.profileTimer = setInterval(sendProfile, 20000);
       if (typeof st.pingTimer.unref === 'function') st.pingTimer.unref();
       if (typeof st.profileTimer.unref === 'function') st.profileTimer.unref();
     });
 
     ws.addEventListener('message', async (ev) => {
+      st.lastRxAt = Date.now();
       let msg;
       try {
         msg = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data || ''));
       } catch {
         return;
       }
-      if (!msg || msg.type !== 'req' || !msg.id) return;
+      if (!msg || msg.type === 'pong' || msg.type !== 'req' || !msg.id) return;
 
       const port = cfg.httpPort || 48788;
       const reqPath = String(msg.path || '/');
@@ -717,14 +745,6 @@ export class DesktopOutboundTunnelClient {
       }
     });
 
-    const onClosed = () => {
-      clearInterval(st.pingTimer);
-      clearInterval(st.profileTimer);
-      st.ws = null;
-      if (!this.stopped && this.connections.get(peerId) === st) {
-        this.scheduleReconnect(peerId, st, sharedSecret);
-      }
-    };
     ws.addEventListener('close', onClosed);
     ws.addEventListener('error', () => {});
   }
@@ -736,7 +756,7 @@ export class DesktopOutboundTunnelClient {
       ? (st.candIndex + 1) % st.candidates.length
       : st.candIndex;
     const wait = !st.openedOnce && hasMultiple ? 1000 : st.backoffMs;
-    st.backoffMs = Math.min(20000, Math.round(st.backoffMs * 1.5));
+    st.backoffMs = Math.min(12000, Math.round(st.backoffMs * 1.5));
     st.reconnectTimer = setTimeout(() => {
       st.reconnectTimer = null;
       if (!this.stopped && this.connections.get(peerId) === st) {

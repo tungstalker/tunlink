@@ -23,6 +23,7 @@ export class MeshDiscovery {
     this.discovered = new Map(); // nodeId -> { nodeId, nodeName, platform, arch, lanIp, httpPort, endpointUrl, publicUrl, lastSeen, source }
     this.trustedProfiles = new Map(); // nodeId -> { ...fullProfile, activeUrl, routeType, online, lastSync }
     this.unpairedStrikes = new Map(); // nodeId -> consecutive 401 UNPAIRED count
+    this.offlineStrikes = new Map(); // nodeId -> consecutive unreachable poll count
     this.socket = null;
     this.broadcastTimer = null;
     this.pollTimer = null;
@@ -234,22 +235,26 @@ export class MeshDiscovery {
       };
 
       // Priority 1: Live LAN discovery URL (fastest, gigabit LAN)
-      if (discovered?.endpointUrl) addCand(discovered.endpointUrl, 'lan', 2500);
+      if (discovered?.endpointUrl) addCand(discovered.endpointUrl, 'lan', 3500);
       // Priority 2: Stored LAN URL
       const storedLan = peer.lanUrl || (peer.lanIp ? `http://${peer.lanIp}:${peer.httpPort || 48788}` : '');
-      if (storedLan) addCand(storedLan, isPrivateLanUrl(storedLan) ? 'lan' : 'remote', 2800);
+      if (storedLan) addCand(storedLan, isPrivateLanUrl(storedLan) ? 'lan' : 'remote', 3500);
       // Priority 3: Tailscale WireGuard VPN Mesh IP (encrypted direct P2P across Internet!)
-      if (peer.tailscaleIp) addCand(`http://${peer.tailscaleIp}:${peer.httpPort || 48788}`, 'tailscale', 2800);
+      if (peer.tailscaleIp) addCand(`http://${peer.tailscaleIp}:${peer.httpPort || 48788}`, 'tailscale', 3500);
       // Priority 4: Stored Remote Custom Domain / Tunnel URL (works over Internet!)
       if (peer.remoteUrl) addCand(peer.remoteUrl, 'remote', 5000);
       // Priority 5: Public URL advertised in LAN beacon (if any)
       if (discovered?.publicUrl) addCand(discovered.publicUrl, 'remote', 5000);
 
       let synced = false;
+      let wrongPeerResponder = '';
       for (const cand of candidates) {
         const result = await this.probePeerProfile(cand.url, peer, cfg.nodeId, cand.timeoutMs);
 
         if (result.status === 'self-loopback' || result.status === 'wrong-peer') {
+          if (result.status === 'wrong-peer' && result.responderNodeId) {
+            wrongPeerResponder = result.responderNodeId;
+          }
           if (cand.routeType === 'remote' && peer.remoteUrl === cand.url) {
             peer.remoteUrl = '';
             configDirty = true;
@@ -289,6 +294,7 @@ export class MeshDiscovery {
 
         if (result.status === 'ok' && result.profile) {
           this.unpairedStrikes.delete(peerId);
+          this.offlineStrikes.delete(peerId);
           const prof = result.profile;
           const profLanUrl = prof.lanIp ? `http://${prof.lanIp}:${prof.httpPort || 48788}` : '';
           const profRemoteUrl = safeNormalizeUrl(prof.publicUrl);
@@ -427,6 +433,9 @@ export class MeshDiscovery {
             paired: true,
             pairedAt: peer.pairedAt,
             online: true,
+            reconnecting: false,
+            offlineReason: '',
+            conflictNodeId: '',
             lastSync: Date.now(),
             source: cand.routeType === 'tailscale' ? 'tailscale-vpn' : cand.routeType === 'remote' ? 'internet-domain' : 'lan-paired'
           });
@@ -438,6 +447,7 @@ export class MeshDiscovery {
       if (!synced) {
         // Fallback: Check if peer is actively connected via Reverse WebSocket Agent Tunnel (e.g. Android on 4G/NAT!)
         if (this.agentTunnel && this.agentTunnel.hasSession(peerId)) {
+          this.offlineStrikes.delete(peerId);
           const wsProf = this.agentTunnel.getProfile(peerId) || {};
           if (wsProf.nodeName && peer.nodeName !== wsProf.nodeName) {
             peer.nodeName = wsProf.nodeName;
@@ -474,6 +484,9 @@ export class MeshDiscovery {
             paired: true,
             pairedAt: peer.pairedAt,
             online: true,
+            reconnecting: false,
+            offlineReason: '',
+            conflictNodeId: '',
             lastSync: Date.now(),
             source: isMobileWs ? 'mobile-tunnel' : 'desktop-tunnel'
           });
@@ -483,30 +496,52 @@ export class MeshDiscovery {
 
       if (!synced) {
         const prev = this.trustedProfiles.get(peerId);
-        this.trustedProfiles.set(peerId, {
-          ...(prev || {}),
-          nodeId: peer.nodeId,
-          nodeName: peer.nodeName,
-          defaultName: peer.defaultName || prev?.defaultName || '',
-          platform: peer.platform || prev?.platform || 'unknown',
-          lanIp: peer.lanIp || '',
-          httpPort: peer.httpPort || 48788,
-          macAddress: peer.macAddress || prev?.macAddress || '',
-          macAddresses: peer.macAddresses || prev?.macAddresses || (peer.macAddress ? [peer.macAddress] : []),
-          broadcastIp: peer.broadcastIp || prev?.broadcastIp || '',
-          lanUrl: peer.lanUrl || '',
-          remoteUrl: peer.remoteUrl || '',
-          activeUrl: peer.remoteUrl || peer.lanUrl || '',
-          routeType: 'offline',
-          paired: true,
-          pairedAt: peer.pairedAt,
-          online: false,
-          projects: prev?.projects || [],
-          ollama: prev?.ollama || { available: false, models: [] },
-          gpu: prev?.gpu || { name: 'Offline', vramGb: 0 },
-          ram: prev?.ram || { totalGb: 0, freeGb: 0 },
-          source: 'offline'
-        });
+        const strikes = (this.offlineStrikes.get(peerId) || 0) + 1;
+        this.offlineStrikes.set(peerId, strikes);
+        const inGrace =
+          !wrongPeerResponder &&
+          prev?.online === true &&
+          prev.lastSync &&
+          Date.now() - prev.lastSync < 18000 &&
+          strikes < 3;
+
+        if (inGrace) {
+          this.trustedProfiles.set(peerId, {
+            ...prev,
+            online: true,
+            reconnecting: true,
+            offlineReason: '',
+            conflictNodeId: ''
+          });
+        } else {
+          this.trustedProfiles.set(peerId, {
+            ...(prev || {}),
+            nodeId: peer.nodeId,
+            nodeName: peer.nodeName,
+            defaultName: peer.defaultName || prev?.defaultName || '',
+            platform: peer.platform || prev?.platform || 'unknown',
+            lanIp: peer.lanIp || '',
+            httpPort: peer.httpPort || 48788,
+            macAddress: peer.macAddress || prev?.macAddress || '',
+            macAddresses: peer.macAddresses || prev?.macAddresses || (peer.macAddress ? [peer.macAddress] : []),
+            broadcastIp: peer.broadcastIp || prev?.broadcastIp || '',
+            lanUrl: peer.lanUrl || '',
+            remoteUrl: peer.remoteUrl || '',
+            activeUrl: peer.remoteUrl || peer.lanUrl || '',
+            routeType: 'offline',
+            paired: true,
+            pairedAt: peer.pairedAt,
+            online: false,
+            reconnecting: false,
+            offlineReason: wrongPeerResponder ? 'PORT_CONFLICT_WRONG_NODE' : 'UNREACHABLE',
+            conflictNodeId: wrongPeerResponder || '',
+            projects: prev?.projects || [],
+            ollama: prev?.ollama || { available: false, models: [] },
+            gpu: prev?.gpu || { name: 'Offline', vramGb: 0 },
+            ram: prev?.ram || { totalGb: 0, freeGb: 0 },
+            source: 'offline'
+          });
+        }
       }
     }
 

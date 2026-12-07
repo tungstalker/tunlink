@@ -185,7 +185,8 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.43';
+let APP_VERSION = '5.17.44';
+const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
@@ -11466,8 +11467,40 @@ server.requestTimeout = 0;
 server.on('upgrade', (req, socket, head) => {
   agentTunnel.handleUpgrade(req, socket, head);
 });
+server.on('error', async (err) => {
+  if (err && err.code === 'EADDRINUSE') {
+    let ownerMsg = '';
+    try {
+      const r = await fetch(`http://127.0.0.1:${config.httpPort}/api/health`, {
+        signal: AbortSignal.timeout(1500)
+      });
+      if (r.ok) {
+        const info = await r.json();
+        ownerMsg = ` (đang giữ bởi ${info.nodeName || 'TunLink'} / ${info.nodeId || '?'} v${info.version || '?'})`;
+      }
+    } catch {}
+    console.error(`[TunLink] ⚠️ Xung đột cổng ${config.httpPort}${ownerMsg}. Đảm bảo chỉ chạy 1 bản TunLink trên máy này! Thư mục hiện tại: ${ROOT_DIR}`);
+    process.exit(PORT_CONFLICT_CODE);
+  }
+  console.error('[TunLink] Lỗi HTTP Server:', err);
+  process.exit(1);
+});
 
 server.listen(config.httpPort, '0.0.0.0', async () => {
+  try {
+    fs.writeFileSync(
+      path.join(os.tmpdir(), `tunlink-port-${config.httpPort}.json`),
+      JSON.stringify({
+        pid: process.pid,
+        nodeId: config.nodeId,
+        nodeName: config.nodeName,
+        rootDir: ROOT_DIR,
+        httpPort: config.httpPort,
+        startedAt: new Date().toISOString()
+      }, null, 2),
+      'utf8'
+    );
+  } catch {}
   discovery.start();
   desktopTunnelClient.start();
   bridge.start();
