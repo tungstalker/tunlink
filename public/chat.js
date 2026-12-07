@@ -129,11 +129,62 @@ function setMenuItemLabel(el, icon, text) {
   if (tx) tx.textContent = text;
 }
 
+window.tunlinkCopyText = async function (text) {
+  const clean = String(text ?? '');
+  if (!clean) return false;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(clean);
+      return true;
+    }
+  } catch {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = clean;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+};
+
+window.__onDesktopUpdateResult = (msg) => {
+  if (msg) showToast(String(msg));
+};
+
+function syncChatDrawerMenuLabels() {
+  const shell = document.getElementById('chat-view');
+  const wsBtn = document.getElementById('btn-menu-ws-panel');
+  if (wsBtn) {
+    const isOpen = window.innerWidth <= 980
+      ? Boolean(document.getElementById('chat-workspace-aside')?.classList.contains('mobile-open'))
+      : !shell?.classList.contains('ws-collapsed');
+    wsBtn.classList.toggle('active-item', isOpen);
+    setMenuItemLabel(wsBtn, '📁', isOpen ? 'Bảng Dự án & Hội thoại: Mở' : 'Bảng Dự án & Hội thoại: Ẩn');
+  }
+  const dockBtn = document.getElementById('btn-menu-right-dock');
+  if (dockBtn) {
+    const isOpen = window.innerWidth <= 1120
+      ? Boolean(document.getElementById('chat-right-dock')?.classList.contains('mobile-open'))
+      : !dockConfig.collapsed;
+    dockBtn.classList.toggle('active-item', isOpen);
+    setMenuItemLabel(dockBtn, '🧩', isOpen ? 'Cột Module phải: Đang mở' : 'Cột Module phải: Đã thu gọn');
+  }
+}
+
 function closeMobileMenu() {
   document.getElementById('chat-menu-aside')?.classList.remove('open');
   document.getElementById('chat-workspace-aside')?.classList.remove('mobile-open');
   document.getElementById('chat-right-dock')?.classList.remove('mobile-open');
   document.getElementById('menu-backdrop')?.classList.add('hidden');
+  syncChatDrawerMenuLabels();
 }
 
 function openMobileMenu() {
@@ -143,9 +194,11 @@ function openMobileMenu() {
     localStorage.setItem('tunlink_chat_left_collapsed', collapsed ? '1' : '0');
     return;
   }
+  document.getElementById('chat-workspace-aside')?.classList.remove('mobile-open');
   document.getElementById('chat-right-dock')?.classList.remove('mobile-open');
   document.getElementById('chat-menu-aside')?.classList.add('open');
   document.getElementById('menu-backdrop')?.classList.remove('hidden');
+  syncChatDrawerMenuLabels();
 }
 
 function cleanTextForSpeech(raw) {
@@ -808,15 +861,18 @@ document.getElementById('btn-close-menu')?.addEventListener('click', () => {
 });
 document.getElementById('menu-backdrop')?.addEventListener('click', closeMobileMenu);
 
-// Reliable Back-to-Home navigation & Escape key modal dismissal
+// Reliable internal navigation (/ , /download, /?tab=..., /chat) across browsers, webviews & PWA shells
 document.addEventListener('click', (e) => {
-  const homeAnchor = e.target?.closest?.('a[href="/"], a[href^="/?"]');
-  if (!homeAnchor) return;
+  const navAnchor = e.target?.closest?.('a[href="/"], a[href^="/?"], a[href="/download"], a[href^="/download"], a[href^="/chat"]');
+  if (!navAnchor) return;
   if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-  if (homeAnchor.getAttribute('target') === '_blank') return;
+  if (navAnchor.getAttribute('target') === '_blank' || navAnchor.hasAttribute('download')) return;
+  const href = navAnchor.getAttribute('href') || '/';
   e.preventDefault();
-  window.location.assign(homeAnchor.getAttribute('href') || '/');
-});
+  e.stopPropagation();
+  closeMobileMenu();
+  window.location.assign(href);
+}, true);
 
 // Reliable submit-button activation across desktop browsers, mobile webviews & PWA shells
 document.addEventListener('click', (e) => {
@@ -836,21 +892,49 @@ window.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (openConvMenuId) closeConvActionMenu();
   if (inlineRenamingConvId) cancelInlineRenameConversation();
+  const lacModal = document.getElementById('local-autoconfig-modal');
   const projModal = document.getElementById('project-browser-modal');
   const dtModal = document.getElementById('daily-task-modal');
   const modModal = document.getElementById('chat-mod-picker-modal');
   const moveModal = document.getElementById('conv-move-modal');
+  if (lacModal && !lacModal.classList.contains('hidden')) closeLocalAutoConfigModal();
   if (projModal && !projModal.classList.contains('hidden')) closeProjectBrowserModal();
   if (dtModal && !dtModal.classList.contains('hidden')) closeDailyTaskModal();
   if (modModal && !modModal.classList.contains('hidden')) closeModulePickerModal();
   if (moveModal && !moveModal.classList.contains('hidden')) closeMoveConversationModal();
+  const cfgDrawer = document.getElementById('config-drawer');
+  if (cfgDrawer && !cfgDrawer.classList.contains('hidden')) {
+    cfgDrawer.classList.add('hidden');
+    document.getElementById('btn-toggle-cfg')?.classList.remove('active-item');
+  }
+  const matDrawer = document.getElementById('chat-matrix-drawer');
+  if (matDrawer && !matDrawer.classList.contains('hidden')) {
+    matDrawer.classList.add('hidden');
+    document.getElementById('btn-toggle-matrix')?.classList.remove('active-item');
+  }
+  if (
+    document.getElementById('chat-menu-aside')?.classList.contains('open') ||
+    document.getElementById('chat-workspace-aside')?.classList.contains('mobile-open') ||
+    document.getElementById('chat-right-dock')?.classList.contains('mobile-open')
+  ) {
+    closeMobileMenu();
+  }
 }, true);
 
 document.getElementById('btn-toggle-matrix')?.addEventListener('click', () => {
   const drawer = document.getElementById('chat-matrix-drawer');
   const hidden = drawer?.classList.toggle('hidden');
   document.getElementById('btn-toggle-matrix')?.classList.toggle('active-item', !hidden);
+  if (!hidden) {
+    document.getElementById('config-drawer')?.classList.add('hidden');
+    document.getElementById('btn-toggle-cfg')?.classList.remove('active-item');
+  }
   closeMobileMenu();
+});
+
+document.getElementById('btn-close-matrix')?.addEventListener('click', () => {
+  document.getElementById('chat-matrix-drawer')?.classList.add('hidden');
+  document.getElementById('btn-toggle-matrix')?.classList.remove('active-item');
 });
 
 document.getElementById('btn-expand-updates')?.addEventListener('click', () => {
@@ -866,6 +950,8 @@ document.getElementById('latest-strip-summary')?.addEventListener('click', () =>
 });
 
 function openSettingsDrawer() {
+  document.getElementById('chat-matrix-drawer')?.classList.add('hidden');
+  document.getElementById('btn-toggle-matrix')?.classList.remove('active-item');
   document.getElementById('config-drawer')?.classList.remove('hidden');
   document.getElementById('btn-toggle-cfg')?.classList.add('active-item');
   closeMobileMenu();
@@ -1358,6 +1444,10 @@ document.getElementById('btn-toggle-cfg')?.addEventListener('click', () => {
   const drawer = document.getElementById('config-drawer');
   const hidden = drawer?.classList.toggle('hidden');
   document.getElementById('btn-toggle-cfg')?.classList.toggle('active-item', !hidden);
+  if (!hidden) {
+    document.getElementById('chat-matrix-drawer')?.classList.add('hidden');
+    document.getElementById('btn-toggle-matrix')?.classList.remove('active-item');
+  }
   closeMobileMenu();
 });
 
@@ -1771,13 +1861,16 @@ function toggleRightDock(forceState = null) {
   if (isNarrow) {
     const willOpen = forceState !== null ? Boolean(forceState) : !dockEl?.classList.contains('mobile-open');
     document.getElementById('chat-menu-aside')?.classList.remove('open');
+    document.getElementById('chat-workspace-aside')?.classList.remove('mobile-open');
     dockEl?.classList.toggle('mobile-open', willOpen);
     backdrop?.classList.toggle('hidden', !willOpen);
+    syncChatDrawerMenuLabels();
     return;
   }
   dockConfig.collapsed = forceState !== null ? !forceState : !dockConfig.collapsed;
   saveDockConfig();
   applyDockLayout();
+  syncChatDrawerMenuLabels();
 }
 
 function renderModulePickerModal() {
@@ -2950,7 +3043,7 @@ function renderDockAuxModules(state) {
               <span>${esc(mn?.actionLabel || 'Chờ lệnh mới')}</span>
               ${!r.ollamaAvailable && r.deviceType !== 'mobile'
                 ? `<button type="button" class="btn btn-xs btn-accent" style="padding:2px 7px;font-size:0.69rem;" onclick="startOllamaOn('${esc(r.nodeId)}')">▶ Bật Ollama</button>`
-                : `<button type="button" class="btn btn-xs btn-ghost" style="padding:2px 7px;font-size:0.69rem;" onclick="focusWorkerPrompt('${esc(r.nodeName)}')">💬 Giao việc</button>`}
+                : `<button type="button" class="btn btn-xs btn-ghost" style="padding:2px 7px;font-size:0.69rem;" onclick="focusWorkerPrompt('${escJsAttr(r.nodeName)}')">💬 Giao việc</button>`}
             </div>
           </div>`;
       }).join('');
@@ -3645,18 +3738,8 @@ window.copyConversationMarkdown = async function (convId) {
     const res = await fetch(`/api/chat/conversations/export?conversationId=${encodeURIComponent(convId)}`);
     const data = await res.json();
     if (!res.ok) return showToast(`❌ ${data.error || 'Không sao chép được'}`);
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(data.markdown || '');
-    } else {
-      const ta = document.createElement('textarea');
-      ta.value = data.markdown || '';
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-    }
+    const ok = await window.tunlinkCopyText(data.markdown || '');
+    if (!ok) return showToast('❌ Trình duyệt chặn copy tự động, hãy dùng Xuất Markdown.');
     showToast(`📋 Đã sao chép toàn bộ hội thoại (${data.messageCount || 0} tin nhắn)!`);
   } catch (err) {
     showToast(`❌ ${err.message}`);
@@ -4106,17 +4189,14 @@ function toggleWorkspacePanel(forceState = null) {
     document.getElementById('chat-right-dock')?.classList.remove('mobile-open');
     wsAside?.classList.toggle('mobile-open', willOpen);
     backdrop?.classList.toggle('hidden', !willOpen);
+    syncChatDrawerMenuLabels();
     return;
   }
   const shell = document.getElementById('chat-view');
   const collapsed = forceState !== null ? !forceState : !shell?.classList.contains('ws-collapsed');
   shell?.classList.toggle('ws-collapsed', collapsed);
   localStorage.setItem('tunlink_chat_ws_collapsed', collapsed ? '1' : '0');
-  const menuBtn = document.getElementById('btn-menu-ws-panel');
-  if (menuBtn) {
-    menuBtn.classList.toggle('active-item', !collapsed);
-    setMenuItemLabel(menuBtn, '📁', collapsed ? 'Bảng Dự án & Hội thoại: Ẩn' : 'Bảng Dự án & Hội thoại: Mở');
-  }
+  syncChatDrawerMenuLabels();
 }
 
 function initProjectWorkspaceControls() {
@@ -4959,12 +5039,8 @@ function initLocalAutoConfigControls() {
   document.getElementById('btn-lac-copy-url')?.addEventListener('click', async () => {
     const url = (document.getElementById('lac-live-url-code')?.textContent || '').trim();
     if (!url) return;
-    try {
-      await navigator.clipboard.writeText(url);
-      showToast(`📋 Đã copy link: ${url}`);
-    } catch {
-      showToast('❌ Không thể copy vào clipboard.');
-    }
+    const ok = await window.tunlinkCopyText(url);
+    showToast(ok ? `📋 Đã copy link: ${url}` : '❌ Không thể copy vào clipboard.');
   });
   document.getElementById('local-autoconfig-modal')?.addEventListener('click', (e) => {
     if (e.target === e.currentTarget) closeLocalAutoConfigModal();

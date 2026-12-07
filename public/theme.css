@@ -217,8 +217,8 @@ textarea:focus-visible,
   outline-offset: 2px;
 }
 
-a:not(.btn) { color: var(--primary-ink); }
-a:not(.btn):hover { color: var(--primary); }
+a:not(.btn):not(.tab-btn):not(.menu-item):not(.mob-nav-btn) { color: var(--primary-ink); }
+a:not(.btn):not(.tab-btn):not(.menu-item):not(.mob-nav-btn):hover { color: var(--primary); }
 a.btn-primary, a.btn-primary:hover, a.btn-primary:focus-visible { color: #ffffff; }
 a.btn-secondary, a.btn-secondary:hover { color: #bfdbfe; }
 a.btn-accent, a.btn-accent:hover { color: #6ee7b7; }

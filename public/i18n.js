@@ -425,7 +425,14 @@
     ['🧠 Phân tích & Xem kế hoạch', '🧠 Analyze & Preview Plan'],
     ['⚡ Phân tích & Cài đặt tự động ngay', '⚡ Analyze & Auto-Configure Now'],
     ['📋 Kế hoạch cấu hình chi tiết', '📋 Detailed Setup Plan'],
-    ['✅ Áp dụng các bước đã chọn', '✅ Apply Selected Steps']
+    ['✅ Áp dụng các bước đã chọn', '✅ Apply Selected Steps'],
+    ['📁 Dự án', '📁 Projects'],
+    ['AI: Tự động', 'AI: Auto'],
+    ['Thu gọn ▲', 'Collapse ▲'],
+    ['💬 Về Chat AI', '💬 Back to AI Chat'],
+    ['Bảng Dự án & Hội thoại: Ẩn', 'Projects & Chats Panel: Hidden'],
+    ['Cột Module phải: Đã thu gọn', 'Right Module Column: Collapsed'],
+    ['＋ Thêm Module', '＋ Add Module']
   ]);
 
   // Pattern-based translations for dynamic / parameterized strings

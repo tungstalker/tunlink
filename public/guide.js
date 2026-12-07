@@ -449,10 +449,10 @@
 
     root.querySelector('#btn-guide-copy')?.addEventListener('click', async () => {
       const text = state.mode === 'edit' ? state.draftText : (state.doc.content || '');
-      try {
-        await navigator.clipboard.writeText(text);
+      const ok = window.tunlinkCopyText ? await window.tunlinkCopyText(text) : false;
+      if (ok) {
         notify('📋 Đã copy nội dung Markdown hướng dẫn!');
-      } catch {
+      } else {
         state.banner = { type: 'info', text: 'Hãy chọn văn bản trong chế độ Chỉnh sửa để copy thủ công.' };
         render();
       }
@@ -480,12 +480,8 @@
 
     root.querySelector('#btn-guide-copy-ai-prompt')?.addEventListener('click', async () => {
       const fullCmd = `Hãy đọc toàn bộ dự án TunLink (README.md, package.json, src/, public/) và viết hướng dẫn sử dụng + mô tả đầy đủ tính năng lưu vào docs/USER_GUIDE.md:\n\n${state.aiPrompt}`;
-      try {
-        await navigator.clipboard.writeText(fullCmd);
-        notify('📋 Đã copy lệnh viết hướng dẫn cho AI!');
-      } catch {
-        notify('Không thể copy tự động trên trình duyệt này.');
-      }
+      const ok = window.tunlinkCopyText ? await window.tunlinkCopyText(fullCmd) : false;
+      notify(ok ? '📋 Đã copy lệnh viết hướng dẫn cho AI!' : 'Không thể copy tự động trên trình duyệt này.');
     });
 
     root.querySelector('#btn-guide-send-chat')?.addEventListener('click', () => {

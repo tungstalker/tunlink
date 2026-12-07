@@ -1,0 +1,58 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isAllowedPortalSlotApiPath } from '../src/slots.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(__dirname, '..');
+
+test('AI Chat reliably navigates /download, defines Desktop feedback hook, and handles Escape & HTTP clipboard', () => {
+  const chatHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'chat.html'), 'utf8');
+  const chatJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'chat.js'), 'utf8');
+  const chatCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'chat.css'), 'utf8');
+
+  assert.match(chatHtml, /href="\/download"[^>]*id="btn-menu-download-sw"/);
+  assert.match(chatHtml, /id="btn-close-matrix"/);
+
+  assert.match(chatJs, /a\[href="\/download"\]/);
+  assert.match(chatJs, /window\.__onDesktopUpdateResult/);
+  assert.match(chatJs, /window\.tunlinkCopyText/);
+  assert.match(chatJs, /local-autoconfig-modal/);
+  assert.match(chatJs, /btn-close-matrix/);
+
+  assert.match(chatCss, /\.hdr-right\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(chatCss, /max-width:\s*92vw/);
+  assert.match(chatCss, /overflow-y:\s*auto\s*!important/);
+});
+
+test('Dashboard overlays, z-index, hover contrast, LAN copy, and clean HTML hygiene are enforced', () => {
+  const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
+  const styleCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'style.css'), 'utf8');
+  const themeCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'theme.css'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+
+  assert.doesNotMatch(indexHtml, /ksna\.site/i, 'index.html must not contain hardcoded personal domain');
+  assert.doesNotMatch(indexHtml, /v5\.17\.13/i, 'index.html must not contain stale version label');
+  assert.match(indexHtml, /type="button"\s+id="btn-check-update"/);
+  assert.match(indexHtml, /type="button"\s+id="btn-web-logout"/);
+
+  assert.match(styleCss, /\.modal-backdrop\s*\{[^}]*position:\s*fixed/s);
+  assert.match(styleCss, /\.modal-dialog\s*\{[^}]*background:\s*var\(--panel\)/s);
+  const remoteZ = styleCss.match(/\.remote-modal\s*\{[^}]*z-index:\s*(\d+)/s);
+  assert.ok(remoteZ && Number(remoteZ[1]) > 2400, '.remote-modal z-index must exceed .topo-card.is-expanded (2400)');
+
+  assert.match(themeCss, /a:not\(\.btn\):not\(\.tab-btn\):not\(\.menu-item\):not\(\.mob-nav-btn\):hover/);
+
+  assert.match(appJs, /window\.tunlinkCopyText\s*=/);
+  assert.match(appJs, /document\.querySelectorAll\('\.mob-nav-btn\[data-mob-view\]'\)/);
+  assert.match(appJs, /dlMenuLink\.getAttribute\('target'\)\s*!==\s*'_blank'/);
+  assert.match(appJs, /risk-warning-modal/);
+});
+
+test('Portal slot API whitelist includes /api/update/versions, /api/update/rollback, and /api/pair/regenerate', () => {
+  assert.equal(isAllowedPortalSlotApiPath('/api/update/versions'), true);
+  assert.equal(isAllowedPortalSlotApiPath('/api/update/rollback'), true);
+  assert.equal(isAllowedPortalSlotApiPath('/api/pair/regenerate'), true);
+});

@@ -1339,10 +1339,10 @@
   async function copyAuditMarkdown() {
     const md = state.auditData?.markdown || '';
     if (!md) return;
-    try {
-      await navigator.clipboard.writeText(md);
+    const ok = window.tunlinkCopyText ? await window.tunlinkCopyText(md) : false;
+    if (ok) {
       toast('📋 Đã copy báo cáo chuẩn Markdown để dán cho AI kiểm chứng!');
-    } catch {
+    } else {
       const pre = document.getElementById('audit-markdown-preview');
       if (pre) pre.classList.remove('hidden');
       toast('ℹ️ Hãy copy trực tiếp trong khung Markdown bên dưới.');

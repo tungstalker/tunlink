@@ -98,6 +98,7 @@ html, body {
 .chat-main {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -680,7 +681,7 @@ html, body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 10px;
+  gap: 8px 10px;
   padding: 9px 14px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
@@ -688,10 +689,11 @@ html, body {
   top: 0;
   z-index: 20;
   flex-shrink: 0;
+  flex-wrap: wrap;
 }
-.hdr-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.hdr-left { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1 1 220px; }
 .hdr-title-wrap { min-width: 0; }
-.hdr-right { display: flex; align-items: center; gap: 7px; flex-shrink: 0; flex-wrap: nowrap; }
+.hdr-right { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .dot {
   width: 10px;
   height: 10px;
@@ -1891,12 +1893,14 @@ html, body {
 
 /* Compact Live AI Matrix Strip inside /chat */
 .chat-matrix-drawer {
-  background: rgba(11, 18, 34, 0.96);
-  border-bottom: 1px solid rgba(59, 130, 246, 0.3);
+  background: var(--panel-3);
+  border-bottom: 1px solid var(--border);
   padding: 9px 14px;
   display: flex;
   flex-direction: column;
   gap: 7px;
+  max-height: 44dvh;
+  overflow-y: auto;
   flex-shrink: 0;
 }
 .chat-matrix-drawer.hidden { display: none; }
@@ -1954,7 +1958,8 @@ html, body {
     top: 0;
     right: 0;
     bottom: 0;
-    width: min(410px, 92vw);
+    width: min(var(--right-dock-width, 390px), 92vw);
+    max-width: 92vw;
     box-shadow: -12px 0 36px rgba(0, 0, 0, 0.65);
     border-left: 1px solid rgba(59, 130, 246, 0.35);
     transform: translateX(100%);
@@ -1963,7 +1968,8 @@ html, body {
     pointer-events: auto !important;
   }
   .chat-shell.right-collapsed .chat-right-dock {
-    width: min(410px, 92vw);
+    width: min(var(--right-dock-width, 390px), 92vw);
+    max-width: 92vw;
     transform: translateX(100%);
   }
   .chat-right-dock.mobile-open {
@@ -2013,6 +2019,7 @@ html, body {
   .chat-shell.left-collapsed .chat-menu-aside {
     width: min(300px, 84vw);
     padding: 11px 10px;
+    overflow-y: auto !important;
   }
   .chat-menu-aside.open { transform: translateX(0); }
   .ctx-badge { display: none; }

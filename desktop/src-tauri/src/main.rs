@@ -57,7 +57,7 @@ const DESKTOP_BRIDGE_TEMPLATE: &str = r#"
     try {
       const u = new URL(rawHref, window.location.origin);
       const p = u.pathname;
-      const isPublicDownload = /^(\/\d+)?\/download\/.+/i.test(p) || /^(\/\d+)?\/api\/mobile\/apk$/i.test(p);
+      const isPublicDownload = /^(\/\d+)?\/download\/.+/i.test(p) || /^(\/\d+)?\/api\/mobile\/apk$/i.test(p) || /^(\/\d+)?\/tunlink-agent\.apk$/i.test(p);
       if (!isPublicDownload) return;
       e.preventDefault();
       e.stopPropagation();
@@ -754,6 +754,8 @@ fn native_download_file(url_str: &str, filename_hint: &str) -> Result<PathBuf, S
         "curl"
     };
     let mut cmd = Command::new(curl_bin);
+    #[cfg(target_os = "windows")]
+    cmd.arg("--ssl-no-revoke");
     cmd.args([
         "-fsSL",
         "--retry",

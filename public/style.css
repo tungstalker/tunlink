@@ -511,7 +511,7 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   position: fixed;
   inset: 0;
   background: #050811;
-  z-index: 1500;
+  z-index: 2650;
   display: flex;
   flex-direction: column;
 }
@@ -775,6 +775,28 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   padding: 20px;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2700;
+  background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.modal-dialog {
+  width: min(560px, 100%);
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  border-radius: 16px;
+  padding: 18px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
 }
 .editor-modal.hidden,
 .modal-backdrop.hidden,

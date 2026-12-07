@@ -26,10 +26,12 @@
   }
 
   async function copyText(text, label = 'Nội dung') {
-    try {
-      await navigator.clipboard.writeText(String(text || ''));
+    const ok = window.tunlinkCopyText
+      ? await window.tunlinkCopyText(String(text || ''))
+      : false;
+    if (ok) {
       toast(`📋 Đã copy ${label}!`);
-    } catch {
+    } else {
       window.prompt(`Copy ${label}:`, String(text || ''));
     }
   }

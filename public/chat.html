@@ -69,7 +69,7 @@
           <span class="mi-ic">🏠</span>
           <span class="mi-txt">Quay về trang chủ</span>
         </a>
-        <a href="/download" class="menu-item menu-link">
+        <a href="/download" id="btn-menu-download-sw" class="menu-item menu-link">
           <span class="mi-ic">⬇️</span>
           <span class="mi-txt">Tải phần mềm</span>
         </a>
@@ -216,7 +216,10 @@
       <section id="chat-matrix-drawer" class="chat-matrix-drawer hidden">
         <div class="chat-matrix-head">
           <strong>🗺️ Ma trận hoạt động AI trực tiếp</strong>
-          <span id="chat-matrix-pill" class="pill pill-done">🟢 Sẵn sàng</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span id="chat-matrix-pill" class="pill pill-done">🟢 Sẵn sàng</span>
+            <button type="button" id="btn-close-matrix" class="btn btn-xs btn-ghost">Thu gọn ▲</button>
+          </div>
         </div>
         <div id="chat-matrix-nodes" class="chat-matrix-nodes"></div>
         <div id="chat-matrix-flows" class="chat-matrix-flows"></div>

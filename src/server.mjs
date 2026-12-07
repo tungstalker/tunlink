@@ -193,7 +193,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.17.52';
+let APP_VERSION = '5.17.53';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -11526,12 +11526,15 @@ async function handleRequest(req, res) {
             .replace(/href="\/customizations\.css(?:\?[^"]*)?"/g, `href="/customizations.css?v=${verOf('customizations.css')}"`)
             .replace(/href="\/guide\.css(?:\?[^"]*)?"/g, `href="/guide.css?v=${verOf('guide.css')}"`)
             .replace(/href="\/topology-flow\.css(?:\?[^"]*)?"/g, `href="/topology-flow.css?v=${verOf('topology-flow.css')}"`)
+            .replace(/href="\/worklog-daily\.css(?:\?[^"]*)?"/g, `href="/worklog-daily.css?v=${verOf('worklog-daily.css')}"`)
             .replace(/href="\/theme\.css(?:\?[^"]*)?"/g, `href="/theme.css?v=${verOf('theme.css')}"`)
             .replace(/src="\/i18n\.js(?:\?[^"]*)?"/g, `src="/i18n.js?v=${verOf('i18n.js')}"`)
             .replace(/src="\/theme\.js(?:\?[^"]*)?"/g, `src="/theme.js?v=${verOf('theme.js')}"`)
+            .replace(/src="\/time-picker-24h\.js(?:\?[^"]*)?"/g, `src="/time-picker-24h.js?v=${verOf('time-picker-24h.js')}"`)
             .replace(/src="\/qr\.js(?:\?[^"]*)?"/g, `src="/qr.js?v=${verOf('qr.js')}"`)
             .replace(/src="\/alliance\.js(?:\?[^"]*)?"/g, `src="/alliance.js?v=${verOf('alliance.js')}"`)
             .replace(/src="\/topology-flow\.js(?:\?[^"]*)?"/g, `src="/topology-flow.js?v=${verOf('topology-flow.js')}"`)
+            .replace(/src="\/worklog-daily\.js(?:\?[^"]*)?"/g, `src="/worklog-daily.js?v=${verOf('worklog-daily.js')}"`)
             .replace(/src="\/app\.js(?:\?[^"]*)?"/g, `src="/app.js?v=${verOf('app.js')}"`)
             .replace(/src="\/ext-api\.js(?:\?[^"]*)?"/g, `src="/ext-api.js?v=${verOf('ext-api.js')}"`)
             .replace(/src="\/model-lab\.js(?:\?[^"]*)?"/g, `src="/model-lab.js?v=${verOf('model-lab.js')}"`)
@@ -11586,6 +11589,11 @@ async function handleRequest(req, res) {
         };
         const setupSize = fmtSize(path.join('installer', 'windows', 'dist', 'TunLink-Setup.exe'));
         const desktopSize = fmtSize(path.join('desktop', 'dist', 'TunLink-Desktop.exe'));
+        const hasApk = fs.existsSync(MOBILE_APK_PATH);
+        const apkSize = hasApk ? fmtSize(path.join('mobile', 'dist', 'tunlink-agent.apk')) : '';
+        const apkBtnHtml = hasApk
+          ? `<a class="btn btn-primary" href="/api/mobile/apk" download="TunLink-Agent.apk">📱 Tải TunLink APK (${apkSize})</a>`
+          : `<a class="btn btn-primary" href="https://github.com/tungstalker/tunlink/releases" target="_blank" rel="noopener">📱 Tải APK từ GitHub Releases ↗</a>`;
         const dlHtml = `<!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -11599,6 +11607,7 @@ async function handleRequest(req, res) {
     body { margin:0; font-family:"Segoe UI",system-ui,-apple-system,sans-serif; background:radial-gradient(circle at top right, rgba(37,99,235,0.16), transparent 48%), var(--bg); color:var(--text); padding:28px 18px; }
     .wrap { max-width:960px; margin:0 auto; }
     .head { display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; margin-bottom:20px; }
+    .head-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
     .brand { display:flex; align-items:center; gap:14px; }
     .brand h1 { margin:0; font-size:22px; }
     .ver { display:inline-block; background:rgba(16,185,129,0.16); color:var(--green); border:1px solid rgba(16,185,129,0.4); border-radius:999px; padding:2px 10px; font-size:12px; font-weight:700; margin-left:8px; }
@@ -11611,13 +11620,14 @@ async function handleRequest(req, res) {
     .card h2 { margin:0; font-size:16px; }
     .card p { margin:0; color:var(--muted); font-size:13px; line-height:1.45; }
     .btns { display:flex; gap:8px; flex-wrap:wrap; margin-top:4px; }
-    a.btn, button.btn { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--border); border-radius:10px; padding:9px 13px; font-size:13px; font-weight:600; text-decoration:none; cursor:pointer; color:#fff; background:#1e293b; }
+    a.btn, button.btn { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--border); border-radius:10px; padding:9px 13px; font-size:13px; font-weight:600; text-decoration:none; cursor:pointer; color:#fff; background:#1e293b; white-space:nowrap; }
     a.btn-primary { background:var(--blue); border-color:var(--blue); }
     a.btn-green { background:#059669; border-color:#059669; }
     a.btn:hover, button.btn:hover { opacity:0.92; }
     .cmd { display:flex; align-items:center; justify-content:space-between; gap:8px; background:var(--card2); border:1px solid var(--border); border-radius:10px; padding:8px 10px; }
-    .cmd code { font-size:12px; color:#e2e8f0; word-break:break-all; }
-    #dl-toast { position:fixed; bottom:18px; right:18px; background:#0f172a; border:1px solid var(--green); color:#f8fafc; padding:10px 14px; border-radius:10px; font-size:13px; display:none; box-shadow:0 12px 30px rgba(0,0,0,0.4); }
+    .cmd code { font-size:12px; color:#e2e8f0; word-break:break-all; min-width:0; }
+    .cmd button.btn { flex-shrink:0; white-space:nowrap; }
+    #dl-toast { position:fixed; bottom:18px; right:18px; background:#0f172a; border:1px solid var(--green); color:#f8fafc; padding:10px 14px; border-radius:10px; font-size:13px; display:none; box-shadow:0 12px 30px rgba(0,0,0,0.4); z-index:999; max-width:min(420px, calc(100vw - 36px)); }
   </style>
 </head>
 <body>
@@ -11630,7 +11640,10 @@ async function handleRequest(req, res) {
           <p class="sub">Trang tải chính thức &amp; Permalink cố định — tải thẳng về máy không cần đăng nhập.</p>
         </div>
       </div>
-      <a class="btn" href="/">⬅️ Về Portal</a>
+      <div class="head-actions">
+        <a class="btn btn-primary" href="/chat">💬 Về Chat AI</a>
+        <a class="btn" href="/">⬅️ Về Portal</a>
+      </div>
     </div>
 
     <div class="perma-box">
@@ -11672,9 +11685,9 @@ async function handleRequest(req, res) {
 
       <div class="card">
         <h2>📱 Android &amp; macOS</h2>
-        <p>Cài Agent Android (.apk) hoặc clone mã nguồn chính thức trên macOS:</p>
+        <p>${hasApk ? 'Cài Agent Android (.apk) hoặc clone mã nguồn chính thức trên macOS:' : 'Chưa build sẵn APK trên máy chủ này — hãy tải từ GitHub Releases hoặc tải mã nguồn ZIP:'}</p>
         <div class="btns">
-          <a class="btn btn-primary" href="/api/mobile/apk" download="TunLink-Agent.apk">📱 Tải TunLink APK</a>
+          ${apkBtnHtml}
           <a class="btn" href="https://github.com/tungstalker/tunlink/archive/refs/heads/main.zip" target="_blank" rel="noopener">📦 Tải ZIP từ GitHub</a>
         </div>
       </div>
@@ -11690,11 +11703,31 @@ async function handleRequest(req, res) {
       clearTimeout(window.__dlTimer);
       window.__dlTimer = setTimeout(function(){ el.style.display = 'none'; }, 5000);
     }
-    function copyPerma(id) {
-      var t = (document.getElementById(id) || {}).textContent || '';
+    window.__onDesktopUpdateResult = showDlToast;
+    async function copyPerma(id) {
+      var t = ((document.getElementById(id) || {}).textContent || '').trim();
       if (!t) return;
-      navigator.clipboard && navigator.clipboard.writeText(t.trim());
-      showDlToast('📋 Đã copy: ' + t.trim());
+      var copied = false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(t);
+          copied = true;
+        }
+      } catch (e) {}
+      if (!copied) {
+        try {
+          var ta = document.createElement('textarea');
+          ta.value = t;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          copied = document.execCommand('copy');
+          ta.remove();
+        } catch (e2) {}
+      }
+      showDlToast(copied ? ('📋 Đã copy: ' + t) : '⚠️ Trình duyệt chặn copy tự động, hãy bôi đen link để copy.');
     }
     document.addEventListener('click', async function(e) {
       var a = e.target && e.target.closest ? e.target.closest('a[download]') : null;
@@ -11716,7 +11749,15 @@ async function handleRequest(req, res) {
       showDlToast('⬇️ Đang tải ' + fname + '...');
       try {
         var res = await fetch(fullUrl, { cache: 'no-store' });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
+        if (!res.ok) {
+          var errMsg = 'HTTP ' + res.status;
+          try {
+            var errJson = await res.json();
+            if (errJson && errJson.error) errMsg = errJson.error;
+          } catch (je) {}
+          showDlToast('❌ ' + errMsg);
+          return;
+        }
         var blob = await res.blob();
         if (!blob || blob.size === 0) throw new Error('Empty');
         var blobUrl = URL.createObjectURL(blob);
@@ -11736,6 +11777,7 @@ async function handleRequest(req, res) {
         location.assign(fullUrl);
       } finally {
         delete a.dataset.downloading;
+        if (a.textContent === '⏳ Đang tải...') a.innerHTML = origHtml;
       }
     });
   </script>

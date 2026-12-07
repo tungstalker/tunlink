@@ -68,6 +68,12 @@ test('Public /download permalink center and binary installer permalinks', async 
       assert.match(html, /\/download\/windows/);
       assert.match(html, /\/download\/desktop/);
       assert.match(html, /TunLink-Setup\.exe/);
+      assert.match(html, /href="\/chat"/);
+      assert.match(html, /window\.__onDesktopUpdateResult/);
+      const hasApk = fs.existsSync(path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk'));
+      if (!hasApk) {
+        assert.doesNotMatch(html, /href="\/api\/mobile\/apk"[^>]*download="TunLink-Agent\.apk"/i);
+      }
       const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
       assert.ok(scriptMatch, `${pagePath} should include inline script`);
       assert.doesNotThrow(() => new Function(scriptMatch[1]), `${pagePath} inline script must parse without syntax errors`);

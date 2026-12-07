@@ -366,11 +366,13 @@ ${cleanHtml}
         window.switchWorkspaceTab(act.target);
       }
     } else if (act.type === 'copy-text') {
-      if (navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(act.target).then(() => toast(`📋 Đã copy "${act.label}"!`));
-      } else {
-        window.prompt('Copy:', act.target);
-      }
+      (window.tunlinkCopyText ? window.tunlinkCopyText(act.target) : Promise.resolve(false)).then((ok) => {
+        if (ok) {
+          toast(`📋 Đã copy "${act.label}"!`);
+        } else {
+          window.prompt('Copy:', act.target);
+        }
+      });
     } else if (act.type === 'open-plugin') {
       openPluginTab(act.target);
     }

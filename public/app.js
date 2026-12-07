@@ -989,7 +989,7 @@ function renderAll() {
         ? `<span class="node-slot-tag" title="Đường dẫn trực tiếp /${n.slot}">/${n.slot}</span>`
         : '';
       const slotLinkLine = n.slotUrl
-        ? `<br/>Link nhanh: <code>${escapeHtml(n.slotUrl)}</code> <button type="button" class="btn btn-ghost btn-xs" style="padding:1px 6px;font-size:0.7rem" onclick="copyText('${escapeHtml(n.slotUrl)}', 'Đã copy link máy /${n.slot}!')">📋</button>`
+        ? `<br/>Link nhanh: <code>${escapeHtml(n.slotUrl)}</code> <button type="button" class="btn btn-ghost btn-xs" style="padding:1px 6px;font-size:0.7rem" onclick="copyText('${escapeJsAttr(n.slotUrl)}', 'Đã copy link máy /${n.slot}!')">📋</button>`
         : '';
       const macLine = n.macAddress ? ` • MAC: <code>${escapeHtml(n.macAddress)}</code>` : '';
       const lanText = n.lanIp ? `${escapeHtml(n.lanIp)}:${n.httpPort}` : (n.activeUrl || 'Remote');
@@ -1219,8 +1219,8 @@ function renderAll() {
                 <div class="proj-path">${macBadge}</div>
               </div>
               <div class="btn-group">
-                <button type="button" class="btn btn-accent btn-xs" onclick="wakePeer('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(mac)}')">⚡ Bật máy</button>
-                ${!n.isSelf ? `<button type="button" class="btn btn-ghost btn-xs" onclick="editPeerMac('${escapeHtml(n.nodeId)}', '${escapeHtml(n.nodeName)}', '${escapeHtml(mac)}')" title="Sửa MAC thủ công">🖧</button>` : ''}
+                <button type="button" class="btn btn-accent btn-xs" onclick="wakePeer('${escapeJsAttr(n.nodeId)}', '${escapeJsAttr(n.nodeName)}', '${escapeJsAttr(mac)}')">⚡ Bật máy</button>
+                ${!n.isSelf ? `<button type="button" class="btn btn-ghost btn-xs" onclick="editPeerMac('${escapeJsAttr(n.nodeId)}', '${escapeJsAttr(n.nodeName)}', '${escapeJsAttr(mac)}')" title="Sửa MAC thủ công">🖧</button>` : ''}
               </div>
             </div>`;
         })
@@ -1730,9 +1730,36 @@ window.unblockPeer = async function (nodeId) {
   fetchMesh();
 };
 
+window.tunlinkCopyText = async function (text) {
+  const clean = String(text ?? '');
+  if (!clean) return false;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(clean);
+      return true;
+    }
+  } catch {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = clean;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+};
+
 window.copyText = function (text, toastMsg) {
-  navigator.clipboard.writeText(text);
-  showToast(toastMsg || 'Đã copy!');
+  window.tunlinkCopyText(text).then((ok) => {
+    showToast(ok ? (toastMsg || 'Đã copy!') : '⚠️ Trình duyệt chặn copy tự động.');
+  });
 };
 
 window.deleteProject = async function (id) {
@@ -1821,11 +1848,11 @@ document.getElementById('btn-stop-tunnel').addEventListener('click', async () =>
   fetchMesh();
 });
 
-document.getElementById('btn-copy-remote').addEventListener('click', () => {
+document.getElementById('btn-copy-remote').addEventListener('click', async () => {
   const u = getEffectiveSettingsSource()?.remote?.activePublicUrl;
   if (!u) return;
-  navigator.clipboard.writeText(u);
-  showToast(`Đã copy địa chỉ từ xa: ${u}`);
+  const ok = await window.tunlinkCopyText(u);
+  showToast(ok ? `Đã copy địa chỉ từ xa: ${u}` : '⚠️ Không thể copy địa chỉ từ xa.');
 });
 
 document.getElementById('btn-test-remote').addEventListener('click', async () => {
@@ -2129,15 +2156,19 @@ async function rotateVerifiedOwnPin(customPassword = '') {
   });
 }
 
-document.getElementById('btn-copy-pass').addEventListener('click', () => {
+document.getElementById('btn-copy-pass').addEventListener('click', async () => {
   const targetNodeId = getFocusedSlotNode()?.nodeId || meshData?.selfNodeId || '';
   const pw = getVerifiedOwnPinInfo(targetNodeId)?.pin;
   if (!pw) return;
-  navigator.clipboard.writeText(pw);
+  const ok = await window.tunlinkCopyText(pw);
   const focused = getFocusedSlotNode();
-  showToast(focused && !focused.isSelf
-    ? `Đã copy Mã PIN điều khiển của Máy /${focused.slot} (${focused.nodeName})!`
-    : 'Đã copy Mã PIN điều khiển của máy này!');
+  showToast(
+    !ok
+      ? '⚠️ Trình duyệt chặn copy tự động.'
+      : (focused && !focused.isSelf
+        ? `Đã copy Mã PIN điều khiển của Máy /${focused.slot} (${focused.nodeName})!`
+        : 'Đã copy Mã PIN điều khiển của máy này!')
+  );
 });
 
 document.getElementById('btn-regen-pass').addEventListener('click', async () => {
@@ -2545,6 +2576,9 @@ window.addEventListener('popstate', () => {
     ? urlTabParam
     : (SLUG_TO_TAB[parsed.sub] || 'tab-control');
   switchWorkspaceTab(nextTabId, { pushHistory: false });
+  if (typeof selectMachineSlot === 'function') {
+    selectMachineSlot(parsed.slot, false);
+  }
 });
 
 // Reliable cross-page navigation for "💬 Chat AI" (desktop sidebar, mobile bottom nav, quick chat ↗, topology inspector)
@@ -2893,11 +2927,11 @@ function renderSharedNotes(notes) {
     .join('');
 }
 
-window.copyNoteById = function (id) {
+window.copyNoteById = async function (id) {
   const found = (meshData?.bridge?.notes || []).find((n) => n.id === id);
   if (!found) return;
-  navigator.clipboard.writeText(found.text);
-  showToast('📋 Đã copy ghi chú vào Clipboard!');
+  const ok = await window.tunlinkCopyText(found.text);
+  showToast(ok ? '📋 Đã copy ghi chú vào Clipboard!' : '⚠️ Không thể copy ghi chú.');
 };
 
 window.deleteSharedNote = async function (id) {
@@ -3064,10 +3098,10 @@ window.pullClipboardFromTarget = async function (overrideNodeId = null) {
     if (handleControlPermissionError(res, data, targetNodeId, '', () => window.pullClipboardFromTarget(overrideNodeId))) return;
     return showToast(`❌ ${data.error}`);
   }
-  try {
-    await navigator.clipboard.writeText(data.text || '');
+  const ok = await window.tunlinkCopyText(data.text || '');
+  if (ok) {
     showToast(`📥 Đã chép Clipboard máy kia về máy này (${(data.text || '').length} ký tự)!`);
-  } catch {
+  } else {
     prompt('Nội dung Clipboard từ máy kia (Ctrl+C để copy):', data.text || '');
   }
 };
@@ -3477,10 +3511,10 @@ window.launchRustDeskPeer = async function (nodeId, nodeName) {
     if (handleControlPermissionError(res, data, nodeId, nodeName || node?.nodeName || '', () => window.launchRustDeskPeer(nodeId, nodeName))) return;
     return showToast(`❌ ${data.error}`);
   }
-  if (data.password && navigator.clipboard?.writeText) {
-    navigator.clipboard.writeText(data.password).catch(() => {});
-  } else if (data.targetId && navigator.clipboard?.writeText) {
-    navigator.clipboard.writeText(data.targetId).catch(() => {});
+  if (data.password) {
+    window.tunlinkCopyText(data.password);
+  } else if (data.targetId) {
+    window.tunlinkCopyText(data.targetId);
   }
   if (data.clientSideOnly) {
     if (data.uri) triggerRustDeskUri(data.uri);
@@ -3691,8 +3725,8 @@ async function submitCrossDeskConnect(mode) {
   }
 
   const clipTarget = data.targetId || data.directAddress || '';
-  if (clipTarget && navigator.clipboard?.writeText) {
-    navigator.clipboard.writeText(clipTarget).catch(() => {});
+  if (clipTarget) {
+    window.tunlinkCopyText(clipTarget);
   }
 
   if (mode === 'web') {
@@ -3989,7 +4023,7 @@ document.getElementById('btn-load-procs').addEventListener('click', async () => 
           <strong>${escapeHtml(p.name)}</strong> <span class="muted">(PID ${p.pid})</span>
           <div class="proj-path">RAM: ${p.memMb} MB${p.title ? ` • ${escapeHtml(p.title.slice(0, 60))}` : ''}</div>
         </div>
-        <button type="button" class="btn btn-danger-xs" onclick="killRemoteProcess(${p.pid}, '${escapeHtml(p.name)}')">Dừng</button>
+        <button type="button" class="btn btn-danger-xs" onclick="killRemoteProcess(${p.pid}, '${escapeJsAttr(p.name)}')">Dừng</button>
       </div>`
     )
     .join('');
@@ -4035,7 +4069,7 @@ function renderMobileChatAndSwarm() {
               <div class="proj-path"><code>${escapeHtml(l.url)}</code></div>
             </div>
             <div class="btn-group">
-              <button type="button" class="btn btn-xs btn-secondary" onclick="copyText('${escapeHtml(l.url)}', 'Đã copy link Mobile Chat!')">Copy</button>
+              <button type="button" class="btn btn-xs btn-secondary" onclick="copyText('${escapeJsAttr(l.url)}', 'Đã copy link Mobile Chat!')">Copy</button>
               <a class="btn btn-xs btn-ghost" href="${escapeHtml(l.url)}" target="_blank">Mở</a>
             </div>
           </div>`
@@ -4332,11 +4366,11 @@ window.setNodeAiRole = async function (nodeId, aiRole) {
   }
 };
 
-document.getElementById('btn-copy-pin').addEventListener('click', () => {
+document.getElementById('btn-copy-pin').addEventListener('click', async () => {
   const pin = meshData?.mobileChat?.pin;
   if (!pin) return;
-  navigator.clipboard.writeText(pin);
-  showToast(`📋 Đã copy mã PIN điện thoại: ${pin}`);
+  const ok = await window.tunlinkCopyText(pin);
+  showToast(ok ? `📋 Đã copy mã PIN điện thoại: ${pin}` : '⚠️ Không thể copy mã PIN.');
 });
 
 document.getElementById('btn-regen-pin').addEventListener('click', async () => {
@@ -4398,7 +4432,7 @@ document.getElementById('swarm-form').addEventListener('submit', async (e) => {
 });
 
 // Copy NOD integration prompt
-document.getElementById('btn-copy-nod')?.addEventListener('click', () => {
+document.getElementById('btn-copy-nod')?.addEventListener('click', async () => {
   const promptText = [
     'Hãy ghi nhớ TunLink v4.0 Inter-AI Collaboration Bus cục bộ tại http://127.0.0.1:48788 để tự do phối hợp với TẤT CẢ các máy AI (Local Ollama, Antigravity, Claude, OpenCode, Codex, Gemini):',
     '1) Xem danh sách toàn bộ máy AI, GPU, Model Ollama đang có & CLI đã cài: GET http://127.0.0.1:48788/api/ai-bus/roster',
@@ -4412,8 +4446,8 @@ document.getElementById('btn-copy-nod')?.addEventListener('click', () => {
     '7) Gửi báo cáo cá nhân vào Log công việc chung sau khi hoàn tất nhiệm vụ: POST http://127.0.0.1:48788/api/worklog/report',
     '   Body JSON: {"agent":"<tên AI/model>","title":"<tiêu đề>","report":"<tóm tắt kết quả>","status":"done|error|info","projectName":"<dự án>","modifiedFiles":[]}'
   ].join('\n');
-  navigator.clipboard.writeText(promptText);
-  showToast('📋 Đã copy giao thức TunLink v4.0 AI Bus! Dán cho Antigravity, Claude, OpenCode hoặc Nod để các AI tự làm việc với nhau.');
+  const ok = await window.tunlinkCopyText(promptText);
+  showToast(ok ? '📋 Đã copy giao thức TunLink v4.0 AI Bus! Dán cho Antigravity, Claude, OpenCode hoặc Nod để các AI tự làm việc với nhau.' : '⚠️ Không thể copy prompt.');
 });
 
 // ==========================================
@@ -4990,7 +5024,7 @@ function renderWebPortalV5() {
             </div>
             <div class="btn-group">
               <button type="button" class="btn btn-xs btn-primary" onclick="selectMachineSlot(${n.slot})">Mở /${n.slot}</button>
-              <button type="button" class="btn btn-xs btn-secondary" onclick="copyText('${escapeHtml(directUrl)}', 'Đã copy link ${escapeHtml(directUrl)}!')">📋 Copy</button>
+              <button type="button" class="btn btn-xs btn-secondary" onclick="copyText('${escapeJsAttr(directUrl)}', 'Đã copy link ${escapeJsAttr(directUrl)}!')">📋 Copy</button>
               <button type="button" class="btn btn-xs btn-ghost" onclick="assignMachineSlot('${escapeHtml(n.nodeId)}', ${n.slot || 1})">🔢 Đổi số</button>
             </div>
           </div>`;
@@ -5411,11 +5445,11 @@ document.getElementById('localhost-reset-confirm-form')?.addEventListener('submi
   }
 });
 
-document.getElementById('btn-copy-init-pw')?.addEventListener('click', () => {
+document.getElementById('btn-copy-init-pw')?.addEventListener('click', async () => {
   const pw = meshData?.webAuth?.initialPasswordHint;
   if (!pw) return;
-  navigator.clipboard.writeText(pw);
-  showToast('📋 Đã copy mật khẩu khởi tạo!');
+  const ok = await window.tunlinkCopyText(pw);
+  showToast(ok ? '📋 Đã copy mật khẩu khởi tạo!' : '⚠️ Không thể copy mật khẩu.');
 });
 
 function renderTotpRecoveryCodes(codes = []) {
@@ -5457,11 +5491,11 @@ document.getElementById('btn-2fa-start-setup')?.addEventListener('click', async 
   }
 });
 
-document.getElementById('btn-2fa-copy-secret')?.addEventListener('click', () => {
+document.getElementById('btn-2fa-copy-secret')?.addEventListener('click', async () => {
   const sec = document.getElementById('sec-2fa-secret-text')?.textContent?.trim();
   if (!sec) return;
-  navigator.clipboard.writeText(sec);
-  showToast('📋 Đã copy khóa Secret 2FA!');
+  const ok = await window.tunlinkCopyText(sec);
+  showToast(ok ? '📋 Đã copy khóa Secret 2FA!' : '⚠️ Không thể copy khóa Secret 2FA.');
 });
 
 document.getElementById('btn-2fa-cancel-setup')?.addEventListener('click', () => {
@@ -5497,10 +5531,10 @@ document.getElementById('btn-2fa-confirm-setup')?.addEventListener('click', asyn
   }
 });
 
-document.getElementById('btn-2fa-copy-recovery')?.addEventListener('click', () => {
+document.getElementById('btn-2fa-copy-recovery')?.addEventListener('click', async () => {
   if (!lastTotpRecoveryCodes.length) return;
-  navigator.clipboard.writeText(lastTotpRecoveryCodes.join('\n'));
-  showToast('📋 Đã copy tất cả 8 mã khôi phục!');
+  const ok = await window.tunlinkCopyText(lastTotpRecoveryCodes.join('\n'));
+  showToast(ok ? '📋 Đã copy tất cả 8 mã khôi phục!' : '⚠️ Không thể copy mã khôi phục.');
 });
 
 document.getElementById('btn-2fa-download-recovery')?.addEventListener('click', () => {
@@ -5650,18 +5684,18 @@ async function loadSecSwarmInvites() {
   } catch {}
 }
 
-window.copySwarmInviteToken = function (token) {
+window.copySwarmInviteToken = async function (token) {
   if (!token) return;
-  navigator.clipboard.writeText(token);
-  showToast('📋 Đã copy mã mời Swarm!');
+  const ok = await window.tunlinkCopyText(token);
+  showToast(ok ? '📋 Đã copy mã mời Swarm!' : '⚠️ Không thể copy mã mời.');
 };
 
-window.copySwarmInviteLink = function (token, hubOrigin = '') {
+window.copySwarmInviteLink = async function (token, hubOrigin = '') {
   if (!token) return;
   const hub = hubOrigin || meshData?.remote?.activePublicUrl || window.location.origin;
   const link = `http://127.0.0.1:48788/join-swarm?hubUrl=${encodeURIComponent(hub)}&invite=${encodeURIComponent(token)}`;
-  navigator.clipboard.writeText(link);
-  showToast('🔗 Đã copy link gia nhập Swarm (mở trên trình duyệt máy muốn nối)!');
+  const ok = await window.tunlinkCopyText(link);
+  showToast(ok ? '🔗 Đã copy link gia nhập Swarm (mở trên trình duyệt máy muốn nối)!' : '⚠️ Không thể copy link.');
 };
 
 window.revokeSwarmInvite = async function (token) {
@@ -5680,11 +5714,11 @@ window.revokeSwarmInvite = async function (token) {
   }
 };
 
-document.getElementById('btn-sec-copy-pair-pw')?.addEventListener('click', () => {
+document.getElementById('btn-sec-copy-pair-pw')?.addEventListener('click', async () => {
   const pw = meshData?.pairPassword || document.getElementById('sec-pair-password-code')?.textContent?.trim();
   if (!pw || pw === '---') return;
-  navigator.clipboard.writeText(pw);
-  showToast('📋 Đã copy mã ghép đôi LAN!');
+  const ok = await window.tunlinkCopyText(pw);
+  showToast(ok ? '📋 Đã copy mã ghép đôi LAN!' : '⚠️ Không thể copy mã ghép đôi.');
 });
 
 document.getElementById('btn-sec-refresh-invites')?.addEventListener('click', loadSecSwarmInvites);
@@ -5730,25 +5764,25 @@ document.getElementById('btn-sec-create-invite')?.addEventListener('click', asyn
   }
 });
 
-document.getElementById('btn-sec-copy-invite-token')?.addEventListener('click', () => {
+document.getElementById('btn-sec-copy-invite-token')?.addEventListener('click', async () => {
   const tok = lastCreatedSecSwarmInvite?.token || document.getElementById('sec-invite-token-text')?.textContent?.trim();
   if (!tok) return;
-  navigator.clipboard.writeText(tok);
-  showToast('📋 Đã copy mã mời Swarm!');
+  const ok = await window.tunlinkCopyText(tok);
+  showToast(ok ? '📋 Đã copy mã mời Swarm!' : '⚠️ Không thể copy mã mời.');
 });
 
-document.getElementById('btn-sec-copy-invite-link')?.addEventListener('click', () => {
+document.getElementById('btn-sec-copy-invite-link')?.addEventListener('click', async () => {
   const link = lastCreatedSecSwarmInvite?.localJoinLink || document.getElementById('sec-invite-link-text')?.textContent?.trim();
   if (!link) return;
-  navigator.clipboard.writeText(link);
-  showToast('🔗 Đã copy link gia nhập Swarm!');
+  const ok = await window.tunlinkCopyText(link);
+  showToast(ok ? '🔗 Đã copy link gia nhập Swarm!' : '⚠️ Không thể copy link.');
 });
 
-document.getElementById('btn-sec-copy-invite-cli')?.addEventListener('click', () => {
+document.getElementById('btn-sec-copy-invite-cli')?.addEventListener('click', async () => {
   const cmd = lastCreatedSecSwarmInvite?.cliShCmd || document.getElementById('sec-invite-cli-text')?.textContent?.trim();
   if (!cmd) return;
-  navigator.clipboard.writeText(cmd);
-  showToast('📋 Đã copy lệnh Ubuntu/Mac!');
+  const ok = await window.tunlinkCopyText(cmd);
+  showToast(ok ? '📋 Đã copy lệnh Ubuntu/Mac!' : '⚠️ Không thể copy lệnh.');
 });
 
 window.assignMachineSlot = async function (nodeId, currentSlot) {
@@ -5771,9 +5805,10 @@ window.assignMachineSlot = async function (nodeId, currentSlot) {
 };
 
 // Mobile Bottom Nav Switching
-document.querySelectorAll('.mob-nav-btn').forEach((btn) => {
+document.querySelectorAll('.mob-nav-btn[data-mob-view]').forEach((btn) => {
   btn.addEventListener('click', () => {
     const view = btn.dataset.mobView;
+    if (!view) return;
     document.querySelectorAll('.mob-nav-btn').forEach((b) => b.classList.toggle('active', b === btn));
     if (view === 'fleet') {
       document.body.classList.remove('mob-view-workspace');
@@ -5794,11 +5829,6 @@ document.getElementById('brand-home-link')?.addEventListener('click', (e) => {
   }
   switchWorkspaceTab('tab-control');
   document.querySelectorAll('.mob-nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.mobView === 'tab-control'));
-});
-
-window.addEventListener('popstate', () => {
-  const parsed = parseInitialSlotFromUrl();
-  selectMachineSlot(parsed.slot, false);
 });
 
 // Mobile Agent Download, QR Connect & Guide Modal
@@ -5833,7 +5863,7 @@ async function generateMobileQrInvite() {
     if (apkQrBox && window.TunLinkQR) {
       apkQrBox.innerHTML = data.apkAvailable
         ? window.TunLinkQR.toSvg(bestApkUrl, 168)
-        : '<span style="color:var(--warn-ink);text-align:center;padding:8px;">Chưa build file APK</span>';
+        : '<span style="color:#b45309;font-weight:600;text-align:center;padding:8px;">Chưa build file APK</span>';
     }
     if (apkDlBtn) {
       apkDlBtn.href = bestApkUrl;
@@ -5879,15 +5909,15 @@ document.getElementById('mobile-qr-modal')?.addEventListener('click', (e) => {
 });
 document.getElementById('btn-mobile-qr-regen')?.addEventListener('click', generateMobileQrInvite);
 document.getElementById('chk-mobile-qr-multi')?.addEventListener('change', generateMobileQrInvite);
-document.getElementById('btn-mobile-qr-copy')?.addEventListener('click', () => {
+document.getElementById('btn-mobile-qr-copy')?.addEventListener('click', async () => {
   if (!currentMobileJoinUri) return;
-  navigator.clipboard.writeText(currentMobileJoinUri);
-  showToast('📋 Đã copy Link kết nối TunLink Mobile!');
+  const ok = await window.tunlinkCopyText(currentMobileJoinUri);
+  showToast(ok ? '📋 Đã copy Link kết nối TunLink Mobile!' : '⚠️ Không thể copy link.');
 });
-document.getElementById('btn-mobile-apk-copy')?.addEventListener('click', () => {
+document.getElementById('btn-mobile-apk-copy')?.addEventListener('click', async () => {
   if (!currentMobileApkUrl) return;
-  navigator.clipboard.writeText(currentMobileApkUrl);
-  showToast(`📋 Đã copy link tải APK: ${currentMobileApkUrl}`);
+  const ok = await window.tunlinkCopyText(currentMobileApkUrl);
+  showToast(ok ? `📋 Đã copy link tải APK: ${currentMobileApkUrl}` : '⚠️ Không thể copy link tải APK.');
 });
 
 function detectClientOs() {
@@ -5952,7 +5982,15 @@ async function triggerRealInstallerDownload(fullUrl, fileName, triggerEl = null)
   showToast(`⬇️ Đang tải ${fileName}...`);
   try {
     const res = await fetch(fullUrl, { cache: 'no-store', credentials: 'same-origin' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      let errMsg = `HTTP ${res.status}`;
+      try {
+        const errJson = await res.json();
+        if (errJson?.error) errMsg = errJson.error;
+      } catch {}
+      showToast(`❌ ${errMsg}`);
+      return;
+    }
     const blob = await res.blob();
     if (!blob || blob.size === 0) throw new Error('File rỗng');
     const blobUrl = URL.createObjectURL(blob);
@@ -5979,7 +6017,7 @@ async function triggerRealInstallerDownload(fullUrl, fileName, triggerEl = null)
 window.triggerRealInstallerDownload = triggerRealInstallerDownload;
 
 function handleNativeOrBrowserDownloadClick(e) {
-  const dlLink = e.target?.closest?.('a[href*="/download/"], a[href="/api/mobile/apk"]');
+  const dlLink = e.target?.closest?.('a[href*="/download/"], a[href*="/api/mobile/apk"], a[href*="/tunlink-agent.apk"]');
   if (!dlLink) return;
   const rawHref = dlLink.getAttribute('href') || '';
   if (!rawHref || rawHref === '/download' || rawHref === '/download/') return;
@@ -6018,13 +6056,16 @@ function initGlobalModalClickHardening() {
       : label?.querySelector?.('input[type="checkbox"], input[type="radio"]');
     if (!inp || inp.disabled) return;
 
-    pendingTick = {
+    const tick = {
       inp,
       label,
       beforeChecked: Boolean(inp.checked),
+      sawNativeChange: false,
       x: e.clientX,
       y: e.clientY
     };
+    inp.addEventListener('change', () => { tick.sawNativeChange = true; }, { once: true });
+    pendingTick = tick;
   }, true);
 
   document.addEventListener('pointerup', (e) => {
@@ -6039,6 +6080,7 @@ function initGlobalModalClickHardening() {
     if (!sameTarget || snap.inp.disabled) return;
 
     setTimeout(() => {
+      if (snap.sawNativeChange) return;
       if (snap.inp.type === 'radio') {
         if (!snap.beforeChecked && !snap.inp.checked) {
           snap.inp.checked = true;
@@ -6058,7 +6100,10 @@ function initGlobalModalClickHardening() {
     const el = document.activeElement;
     if (!el || el.tagName !== 'INPUT' || (el.type !== 'checkbox' && el.type !== 'radio') || el.disabled) return;
     const before = Boolean(el.checked);
+    let sawChange = false;
+    el.addEventListener('change', () => { sawChange = true; }, { once: true });
     setTimeout(() => {
+      if (sawChange) return;
       if (el.type === 'radio') {
         if (!before && !el.checked) {
           el.checked = true;
@@ -6083,7 +6128,16 @@ function initGlobalModalClickHardening() {
     }
     backdropDownTarget = null;
     const dlMenuLink = t?.closest?.('#btn-sidebar-download-sw, a[href="/download"]');
-    if (dlMenuLink && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+    if (
+      dlMenuLink &&
+      dlMenuLink.getAttribute('target') !== '_blank' &&
+      !e.defaultPrevented &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.shiftKey &&
+      !e.altKey &&
+      e.button === 0
+    ) {
       e.preventDefault();
       e.stopPropagation();
       window.location.assign('/download');
@@ -6094,19 +6148,25 @@ function initGlobalModalClickHardening() {
 }
 
 document.addEventListener('click', (e) => {
-  if (e.target?.closest?.('#btn-menu-download-sw, #btn-home-download-sw, #btn-login-download-sw')) {
+  if (e.target?.closest?.('#btn-home-download-sw')) {
     openSoftwareDownloadModal();
   }
 });
-document.getElementById('btn-sw-copy-permalink')?.addEventListener('click', () => {
+document.getElementById('btn-sw-copy-permalink')?.addEventListener('click', async () => {
   const txt = document.getElementById('sw-dl-permalink-url')?.textContent?.trim();
   if (!txt) return;
-  navigator.clipboard?.writeText(txt);
-  showToast(`📋 Đã copy Permalink: ${txt}`);
+  const ok = await window.tunlinkCopyText(txt);
+  showToast(ok ? `📋 Đã copy Permalink: ${txt}` : '⚠️ Không thể copy Permalink.');
 });
 document.getElementById('btn-sw-dl-close')?.addEventListener('click', closeSoftwareDownloadModal);
 document.getElementById('software-download-modal')?.addEventListener('click', (e) => {
   if (e.target?.id === 'software-download-modal') closeSoftwareDownloadModal();
+});
+document.getElementById('risk-warning-modal')?.addEventListener('click', (e) => {
+  if (e.target?.id === 'risk-warning-modal') {
+    pendingRiskItem = null;
+    e.currentTarget.classList.add('hidden');
+  }
 });
 window.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
@@ -6120,6 +6180,8 @@ window.addEventListener('keydown', (e) => {
   const keypadModal = document.getElementById('pair-keypad-modal');
   const editorModal = document.getElementById('editor-modal');
   const remoteModal = document.getElementById('remote-modal');
+  const riskModal = document.getElementById('risk-warning-modal');
+  const swarmMenu = document.getElementById('header-swarm-menu');
   if (swModal && !swModal.classList.contains('hidden')) closeSoftwareDownloadModal();
   if (dlModal && !dlModal.classList.contains('hidden')) closeDownloadTunLinkModal();
   if (qrModal && !qrModal.classList.contains('hidden')) qrModal.classList.add('hidden');
@@ -6130,18 +6192,23 @@ window.addEventListener('keydown', (e) => {
   if (keypadModal && !keypadModal.classList.contains('hidden')) closePairKeypadModal();
   if (editorModal && !editorModal.classList.contains('hidden')) editorModal.classList.add('hidden');
   if (remoteModal && !remoteModal.classList.contains('hidden')) closeRemoteDesktop();
+  if (riskModal && !riskModal.classList.contains('hidden')) {
+    pendingRiskItem = null;
+    riskModal.classList.add('hidden');
+  }
+  if (swarmMenu && !swarmMenu.classList.contains('hidden')) swarmMenu.classList.add('hidden');
 }, true);
-document.getElementById('btn-sw-copy-linux')?.addEventListener('click', () => {
+document.getElementById('btn-sw-copy-linux')?.addEventListener('click', async () => {
   const txt = document.getElementById('sw-dl-linux-cmd')?.textContent?.trim();
   if (!txt) return;
-  navigator.clipboard.writeText(txt);
-  showToast('📋 Đã copy lệnh cài đặt TunLink cho Ubuntu/Linux!');
+  const ok = await window.tunlinkCopyText(txt);
+  showToast(ok ? '📋 Đã copy lệnh cài đặt TunLink cho Ubuntu/Linux!' : '⚠️ Không thể copy lệnh.');
 });
-document.getElementById('btn-sw-copy-mac')?.addEventListener('click', () => {
+document.getElementById('btn-sw-copy-mac')?.addEventListener('click', async () => {
   const txt = document.getElementById('sw-dl-mac-cmd')?.textContent?.trim();
   if (!txt) return;
-  navigator.clipboard.writeText(txt);
-  showToast('📋 Đã copy lệnh cài đặt TunLink cho macOS!');
+  const ok = await window.tunlinkCopyText(txt);
+  showToast(ok ? '📋 Đã copy lệnh cài đặt TunLink cho macOS!' : '⚠️ Không thể copy lệnh.');
 });
 document.getElementById('btn-sw-open-mobile-apk')?.addEventListener('click', () => {
   closeSoftwareDownloadModal();
@@ -6744,9 +6811,9 @@ function renderAiPool(force = false) {
               ${a.stats?.lastError ? `<div class="small-text" style="color:var(--danger-ink);">⚠️ ${escapeHtml(a.stats.lastError)}</div>` : ''}
             </div>
             <div class="btn-group">
-              ${a.accountEmail ? `<button type="button" class="btn btn-xs btn-accent" onclick="openCloudLinkForGmail('${escapeHtml(a.id)}', '${escapeHtml(a.accountEmail)}')">☁️ Drive &amp; Kênh</button>` : ''}
-              <button type="button" class="btn btn-xs btn-primary" onclick="loginCliAccount('${escapeHtml(a.id)}')" title="Mở Setup/Login và tự Test với CLI, Google Drive, GitHub">⚙️ Tự Setup &amp; Login</button>
-              <button type="button" class="btn btn-xs btn-secondary" onclick="changeCliAccountPassword('${escapeHtml(a.id)}', '${escapeHtml(displayEmail)}')">🔑 Đổi mật khẩu</button>
+              ${a.accountEmail ? `<button type="button" class="btn btn-xs btn-accent" onclick="openCloudLinkForGmail('${escapeJsAttr(a.id)}', '${escapeJsAttr(a.accountEmail)}')">☁️ Drive &amp; Kênh</button>` : ''}
+              <button type="button" class="btn btn-xs btn-primary" onclick="loginCliAccount('${escapeJsAttr(a.id)}')" title="Mở Setup/Login và tự Test với CLI, Google Drive, GitHub">⚙️ Tự Setup &amp; Login</button>
+              <button type="button" class="btn btn-xs btn-secondary" onclick="changeCliAccountPassword('${escapeJsAttr(a.id)}', '${escapeJsAttr(displayEmail)}')">🔑 Đổi mật khẩu</button>
               <button type="button" class="btn btn-xs btn-ghost" onclick="toggleCliAccount('${escapeHtml(a.id)}', ${!a.enabled})">${a.enabled ? '⏸ Tạm ngưng' : '▶ Bật lại'}</button>
               <button type="button" class="btn btn-danger-xs" onclick="deleteCliAccount('${escapeHtml(a.id)}')">Xoá</button>
             </div>
@@ -9134,7 +9201,7 @@ function renderCloudHub() {
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
             ${gmails.map((g) => `
               <button type="button" class="btn btn-xs ${g.driveConnected ? 'btn-secondary' : 'btn-primary'}"
-                onclick="connectGoogleDriveForGmail('${escapeHtml(g.id)}', '${escapeHtml(g.email)}')">
+                onclick="connectGoogleDriveForGmail('${escapeJsAttr(g.id)}', '${escapeJsAttr(g.email)}')">
                 ${g.driveConnected ? '🟢 Đã gắn Drive:' : '➕ Gắn Drive + Gmail:'} ${escapeHtml(g.email)}
               </button>`).join('')}
           </div>
@@ -10602,10 +10669,10 @@ window.revealNasSpaceToken = async function (spaceId) {
   const res = await fetch(`/api/cloud/nas/spaces/${encodeURIComponent(spaceId)}/reveal-token`, { method: 'POST' });
   const data = await res.json();
   if (!res.ok) return showToast(`❌ ${data.error}`);
-  try {
-    await navigator.clipboard.writeText(data.token);
+  const ok = await window.tunlinkCopyText(data.token);
+  if (ok) {
     showToast(`📋 Đã copy NAS Token vào clipboard! (API: ${data.apiBaseUrl})`);
-  } catch {
+  } else {
     prompt(`Token NAS riêng cho phân vùng (${data.rootRelPath}):`, data.token);
   }
 };
@@ -10618,7 +10685,7 @@ window.rotateNasSpaceToken = async function (spaceId) {
     if (meshData) meshData.cloudHub = data.cloudHub;
     lastCloudHubFp = '';
     renderCloudHub();
-    try { await navigator.clipboard.writeText(data.token); } catch {}
+    await window.tunlinkCopyText(data.token);
     showToast('🔑 Đã xoay vòng Token mới & copy vào clipboard!');
   } else {
     showToast(`❌ ${data.error}`);
@@ -10783,10 +10850,10 @@ async function refreshNasDropsList(force = false) {
 }
 
 window.copyTextValue = async function (txt, msg = 'Đã copy!') {
-  try {
-    await navigator.clipboard.writeText(String(txt || ''));
+  const ok = await window.tunlinkCopyText(String(txt || ''));
+  if (ok) {
     showToast(`📋 ${msg}`);
-  } catch {
+  } else {
     prompt('Copy nội dung:', String(txt || ''));
   }
 };
@@ -11242,7 +11309,7 @@ function renderEcosystemPanel() {
           <div class="btn-group" style="flex-wrap:wrap;">
             ${b.canLaunch ? `<button type="button" class="btn btn-xs btn-primary" onclick="launchEcoApp('${escapeHtml(b.id)}')">▶ Mở</button>` : ''}
             ${!b.installed && b.id !== 'nod' ? `<button type="button" class="btn btn-xs btn-secondary" onclick="installEcoApp('${escapeHtml(b.id)}')">⬇️ Cài</button>` : ''}
-            <button type="button" class="btn btn-xs btn-ghost" onclick="configureEcoBuiltin('${escapeHtml(b.id)}', '${escapeHtml(b.endpointUrl || '')}', '${escapeHtml(b.model || '')}')">⚙️ Cấu hình</button>
+            <button type="button" class="btn btn-xs btn-ghost" onclick="configureEcoBuiltin('${escapeJsAttr(b.id)}', '${escapeJsAttr(b.endpointUrl || '')}', '${escapeJsAttr(b.model || '')}')">⚙️ Cấu hình</button>
             ${b.id === 'hermes' ? `<button type="button" class="btn btn-xs btn-primary" onclick="window.TunLinkExtApi?.openForSwarm?.()">🔌 Cấp API cho Hermes</button>` : ''}
             <button type="button" class="btn btn-xs btn-accent" onclick="copyEcoBridgeSnippet('${escapeHtml(b.id)}')">📋 Bridge</button>
           </div>
@@ -11435,10 +11502,10 @@ window.copyEcoBridgeSnippet = async function (id) {
     : id === 'hermes'
     ? snips.hermesInstruction
     : `TunLink AI Bus API:\n- Roster: ${snips.aiBusRosterUrl}\n- Ask Swarm: POST ${snips.aiBusAskUrl} {"from":"${id}","instruction":"...","mode":"swarm"}\n- Cloud Hub: ${snips.cloudApiUrl}`;
-  try {
-    await navigator.clipboard.writeText(text);
+  const ok = await window.tunlinkCopyText(text);
+  if (ok) {
     showToast(`📋 Đã copy cấu hình cầu nối TunLink cho ${id.toUpperCase()}! Dán vào skill/prompt của ${id.toUpperCase()} để nó điều khiển cụm máy TunLink.`);
-  } catch {
+  } else {
     prompt('Copy đoạn cấu hình cầu nối TunLink:', text);
   }
 };
@@ -11865,11 +11932,11 @@ window.toggleHomeCardPin = function (nodeId) {
   if (meshData?.nodes) renderHomeMachineTiles(meshData.nodes);
 };
 
-window.copyHomeCardPin = function (nodeId) {
+window.copyHomeCardPin = async function (nodeId) {
   const pin = getVerifiedOwnPinInfo(nodeId)?.pin || '';
   if (!pin) return showToast('🔒 Chỉ copy được Mã PIN khi đang ngồi trực tiếp trên máy này.');
-  navigator.clipboard.writeText(pin);
-  showToast('📋 Đã copy Mã PIN máy này!');
+  const ok = await window.tunlinkCopyText(pin);
+  showToast(ok ? '📋 Đã copy Mã PIN máy này!' : '⚠️ Không thể copy Mã PIN.');
 };
 
 window.rotateHomeCardPin = async function (nodeId, nodeName = '') {
@@ -14681,18 +14748,18 @@ function initMultiSwarmListeners() {
     if (tab) switchJoinModalMode(tab.dataset.joinMode);
   });
 
-  document.getElementById('btn-join-cli-copy-sh')?.addEventListener('click', () => {
+  document.getElementById('btn-join-cli-copy-sh')?.addEventListener('click', async () => {
     const cmd = document.getElementById('join-cli-sh-code')?.textContent?.trim();
     if (!cmd || cmd.startsWith('Đang') || cmd.startsWith('❌')) return;
-    navigator.clipboard.writeText(cmd);
-    showToast('📋 Đã copy lệnh 1 dòng cho Ubuntu / Mac!');
+    const ok = await window.tunlinkCopyText(cmd);
+    showToast(ok ? '📋 Đã copy lệnh 1 dòng cho Ubuntu / Mac!' : '⚠️ Không thể copy lệnh.');
   });
 
-  document.getElementById('btn-join-cli-copy-ps1')?.addEventListener('click', () => {
+  document.getElementById('btn-join-cli-copy-ps1')?.addEventListener('click', async () => {
     const cmd = document.getElementById('join-cli-ps1-code')?.textContent?.trim();
     if (!cmd || cmd.startsWith('Đang') || cmd.startsWith('❌')) return;
-    navigator.clipboard.writeText(cmd);
-    showToast('📋 Đã copy lệnh 1 dòng cho Windows PowerShell!');
+    const ok = await window.tunlinkCopyText(cmd);
+    showToast(ok ? '📋 Đã copy lệnh 1 dòng cho Windows PowerShell!' : '⚠️ Không thể copy lệnh.');
   });
 
   document.getElementById('btn-join-cli-regen')?.addEventListener('click', () => {
@@ -14761,10 +14828,10 @@ function initMultiSwarmListeners() {
     }, 80);
   });
 
-  document.getElementById('btn-join-modal-copy-url')?.addEventListener('click', () => {
+  document.getElementById('btn-join-modal-copy-url')?.addEventListener('click', async () => {
     const info = refreshJoinModalDirectUrlPreview();
-    navigator.clipboard.writeText(info.joinUrl);
-    showToast('📋 Đã copy link mở trực tiếp trên máy cần nối!');
+    const ok = await window.tunlinkCopyText(info.joinUrl);
+    showToast(ok ? '📋 Đã copy link mở trực tiếp trên máy cần nối!' : '⚠️ Không thể copy link.');
   });
 
   document.getElementById('btn-join-modal-reprobe')?.addEventListener('click', () => {
