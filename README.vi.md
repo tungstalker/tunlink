@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="public/logo.svg" width="88" height="88" alt="TunLink Logo" />
+</p>
+
 # TunLink v5.17.20 — Cổng Website Đa Máy (`/1` `/2` `/3`), Điều Khiển Từ Xa & Liên Minh AI Swarm
 
 > 🌐 **Language:** [English (`README.md`)](./README.md) | **🇻🇳 Tiếng Việt (`README.vi.md`)**

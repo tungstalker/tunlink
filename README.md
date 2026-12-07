@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="public/logo.svg" width="88" height="88" alt="TunLink Logo" />
+</p>
+
 # ⚡ TunLink v5.17.20 — Personal Multi-Machine AI Swarm, Blockchain Swarm Alliance & Remote Portal
 
 <p align="center">

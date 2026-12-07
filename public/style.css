@@ -48,7 +48,13 @@ body {
   margin-bottom: 18px;
 }
 
-.brand { display: flex; align-items: center; gap: 14px; }
+.brand { display: flex; align-items: center; gap: 12px; }
+.brand-logo-mark {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  display: block;
+}
 .logo-dot {
   width: 16px;
   height: 16px;
@@ -854,21 +860,20 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   margin-bottom: 18px;
 }
 .logo-orb {
-  width: 44px;
-  height: 44px;
-  border-radius: 14px;
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
   flex-shrink: 0;
-  background: linear-gradient(135deg, #3b82f6 0%, #10b981 100%);
-  box-shadow: 0 0 28px rgba(59, 130, 246, 0.5);
-  position: relative;
-}
-.logo-orb::after {
-  content: '⚡';
-  position: absolute;
-  inset: 0;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
   display: grid;
   place-items: center;
-  font-size: 1.25rem;
+  position: relative;
+}
+.logo-orb img {
+  display: block;
+  width: 36px;
+  height: 36px;
 }
 .login-brand h1 {
   margin: 0;
@@ -1165,6 +1170,7 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   .desktop-only { display: none !important; }
   .header-inner { padding: 10px 14px 8px; }
   .brand h1 { font-size: 1.18rem; }
+  .brand-logo-mark { width: 28px; height: 28px; }
   .slot-switcher-bar { padding: 7px 14px; }
   .app {
     padding: 12px 12px calc(86px + env(safe-area-inset-bottom));

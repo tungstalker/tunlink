@@ -185,7 +185,7 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.42';
+let APP_VERSION = '5.17.43';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
@@ -242,7 +242,8 @@ const MIME_TYPES = {
   '.js': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
-  '.png': 'image/png'
+  '.png': 'image/png',
+  '.ico': 'image/x-icon'
 };
 
 let config = loadConfig();
@@ -11272,7 +11273,9 @@ async function handleRequest(req, res) {
             .replace(/src="\/customizations\.js(?:\?[^"]*)?"/g, `src="/customizations.js?v=${verOf('customizations.js')}"`)
             .replace(/src="\/guide\.js(?:\?[^"]*)?"/g, `src="/guide.js?v=${verOf('guide.js')}"`)
             .replace(/href="\/chat\.css(?:\?[^"]*)?"/g, `href="/chat.css?v=${verOf('chat.css')}"`)
-            .replace(/src="\/chat\.js(?:\?[^"]*)?"/g, `src="/chat.js?v=${verOf('chat.js')}"`);
+            .replace(/src="\/chat\.js(?:\?[^"]*)?"/g, `src="/chat.js?v=${verOf('chat.js')}"`)
+            .replace(/href="\/logo\.svg(?:\?[^"]*)?"/g, `href="/logo.svg?v=${verOf('logo.svg')}"`)
+            .replace(/src="\/logo\.svg(?:\?[^"]*)?"/g, `src="/logo.svg?v=${verOf('logo.svg')}"`);
           res.writeHead(200, headers);
           return req.method === 'HEAD' ? res.end() : res.end(html);
         }
@@ -11368,7 +11371,9 @@ async function handleRequest(req, res) {
         ['/topology-flow.js', 'topology-flow.js'],
         ['/theme.css', 'theme.css'],
         ['/theme.js', 'theme.js'],
-        ['/manifest.json', 'manifest.json']
+        ['/manifest.json', 'manifest.json'],
+        ['/logo.svg', 'logo.svg'],
+        ['/favicon.ico', 'logo.svg']
       ]);
       if (mobileShortcuts.has(pathname)) {
         const targetFile = path.join(PUBLIC_DIR, mobileShortcuts.get(pathname));
