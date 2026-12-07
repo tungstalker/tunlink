@@ -184,7 +184,7 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.39';
+let APP_VERSION = '5.17.40';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
@@ -584,6 +584,45 @@ async function syncWorkerLeasesToPeers(assignments = [], linkedNodes = null, onl
     })
   );
   return { syncedNodes };
+}
+
+// Push encrypted WebDAV NAS drive configs to online peers in the active Swarm.
+// Each peer's password payload is encrypted with AES-256-GCM derived from that peer's pair token.
+async function syncNasConfigToPeers(onlyNodeId = '') {
+  const nodes = await getLinkedNodes();
+  const syncedNodes = [];
+  const skippedNodes = [];
+  const failedNodes = [];
+
+  await Promise.all(
+    nodes.map(async (peerNode) => {
+      if (!peerNode?.nodeId || peerNode.nodeId === config.nodeId || peerNode.isSelf) return;
+      if (onlyNodeId && peerNode.nodeId !== onlyNodeId) return;
+      if (!peerNode.online || peerNode.deviceType === 'mobile' || peerNode.platform === 'android' || peerNode.deviceType === 'browser') {
+        return;
+      }
+      const peerCfg = config.trustedPeers?.[peerNode.nodeId];
+      if (!peerCfg?.token) {
+        skippedNodes.push(peerNode.nodeId);
+        return;
+      }
+      const resolved = { isSelf: false, node: peerNode, peer: peerCfg, baseUrl: getPeerBaseUrl(peerNode, peerCfg) };
+      try {
+        const payload = cloudHub.exportSwarmNasSyncPayload(peerCfg.token);
+        const res = await peerFetch(resolved, '/api/peer-ai/nas/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(10000)
+        });
+        if (res.ok) syncedNodes.push(peerNode.nodeName || peerNode.nodeId);
+        else failedNodes.push(peerNode.nodeName || peerNode.nodeId);
+      } catch {
+        failedNodes.push(peerNode.nodeName || peerNode.nodeId);
+      }
+    })
+  );
+  return { ok: true, syncedNodes, skippedNodes, failedNodes };
 }
 
 const worklog = new WorkLogManager({
@@ -3989,6 +4028,7 @@ async function handleRequest(req, res) {
           chatBridge: chatBridge.getPublicState(),
           dailyTasks: dailyTasks.getPublicState(),
           modelCatalog: modelCatalog.getPublicState(),
+          nasDrops: await cloudHub.listNasDropFolders().catch(() => ({ hasNas: false, folders: [] })),
           worklog: (worklog.entries || []).slice(0, 18),
           worklogSummary: worklog.getSummary(),
           openIssues: (selfEvolve?.getPublicState?.()?.issues || []).filter((i) => i.status === 'open').slice(0, 12),
@@ -4068,6 +4108,7 @@ async function handleRequest(req, res) {
           leadAi: body.leadAi || config.leadAi,
           hostNodeId: body.hostNodeId || '',
           projectId: body.projectId || '',
+          nasFolder: body.nasFolder || '',
           conversationId: body.conversationId || '',
           swarmId: body.swarmId || '',
           requestAlliance: Boolean(body.requestAlliance),
@@ -4495,6 +4536,53 @@ async function handleRequest(req, res) {
         const safeMsg = String(err.message || 'OAuth lỗi').replace(/[<>&"]/g, '');
         res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
         return res.end(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><title>TunLink OAuth Error</title></head><body style="background:#0b0f19;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;"><div style="max-width:480px;padding:28px;border-radius:16px;background:#111827;border:1px solid #7f1d1d;text-align:center;"><h2 style="color:#f87171;margin:0 0 10px;">❌ Kết nối Cloud chưa thành công</h2><p style="margin:0 0 18px;color:#fecaca;">${safeMsg}</p><a href="/" style="display:inline-block;padding:10px 18px;border-radius:10px;background:#2563eb;color:#fff;text-decoration:none;">Quay về TunLink</a></div></body></html>`);
+      }
+    }
+
+    // =========================================================
+    // 1.95 SCOPED LOCAL AI NAS SANDBOX ENDPOINTS (/api/nas-ai/*)
+    //      Authenticated strictly by per-AI cryptographic bearer token (tlnas_...)
+    // =========================================================
+    if (pathname.startsWith('/api/nas-ai/')) {
+      const authHdr = String(req.headers.authorization || '').trim();
+      const bearer = /^Bearer\s+(.+)$/i.test(authHdr) ? authHdr.replace(/^Bearer\s+/i, '').trim() : '';
+      const nasToken = String(req.headers['x-tunlink-nas-token'] || bearer || '').trim();
+      const spaceCtx = cloudHub.resolveSpaceByToken(nasToken);
+      if (!spaceCtx) {
+        return sendJson(res, 401, { ok: false, code: 'NAS_UNAUTHORIZED', error: 'Thiếu hoặc sai Token kho NAS của Local AI.' });
+      }
+      try {
+        if (req.method === 'GET' && pathname === '/api/nas-ai/info') {
+          return sendJson(res, 200, await cloudHub.executeScopedAiNasOp(spaceCtx, 'info'));
+        }
+        if (req.method === 'GET' && pathname === '/api/nas-ai/browse') {
+          const area = url.searchParams.get('area') || 'private';
+          const folder = url.searchParams.get('path') || '';
+          return sendJson(res, 200, await cloudHub.executeScopedAiNasOp(spaceCtx, 'browse', { area, path: folder }));
+        }
+        if (req.method === 'POST' && pathname === '/api/nas-ai/read') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, await cloudHub.executeScopedAiNasOp(spaceCtx, 'read', body));
+        }
+        if (req.method === 'POST' && pathname === '/api/nas-ai/write') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, await cloudHub.executeScopedAiNasOp(spaceCtx, 'write', body));
+        }
+        if (req.method === 'POST' && pathname === '/api/nas-ai/append') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, await cloudHub.executeScopedAiNasOp(spaceCtx, 'append', body));
+        }
+        if (req.method === 'POST' && pathname === '/api/nas-ai/mkdir') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, await cloudHub.executeScopedAiNasOp(spaceCtx, 'mkdir', body));
+        }
+        if (req.method === 'POST' && pathname === '/api/nas-ai/delete') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, await cloudHub.executeScopedAiNasOp(spaceCtx, 'delete', body));
+        }
+        return sendJson(res, 404, { ok: false, error: 'NAS AI endpoint không tồn tại.' });
+      } catch (err) {
+        return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'NAS_ERROR', error: err.message });
       }
     }
 
@@ -5882,6 +5970,230 @@ async function handleRequest(req, res) {
           quotaGraph: aiPool.buildCliQuotaGraph({ nodes: activeNodes, ecosystemState: ecoState }),
           aiPool: aiPool.getPublicState()
         });
+      }
+
+      // =========================================================
+      // WebDAV NAS & Isolated Per-Local-AI Storage (/api/cloud/nas/*)
+      // =========================================================
+      if (req.method === 'POST' && pathname === '/api/cloud/nas/drives') {
+        const body = await readJsonBody(req);
+        try {
+          const drive = cloudHub.upsertNasDrive(body);
+          let swarmSync = null;
+          if (body.syncNow) {
+            swarmSync = await syncNasConfigToPeers().catch(() => null);
+          }
+          return sendJson(res, 200, { ok: true, drive, swarmSync, cloudHub: await cloudHub.getPublicState() });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/nas/test') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const result = await cloudHub.testNasDrive(body.driveId ? body.driveId : body);
+          return sendJson(res, 200, { ...result, cloudHub: await cloudHub.getPublicState() });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, error: err.message, cloudHub: await cloudHub.getPublicState() });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/nas/sync-swarm') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await syncNasConfigToPeers(body.nodeId || '');
+        return sendJson(res, 200, { ...out, cloudHub: await cloudHub.getPublicState() });
+      }
+      if (req.method === 'GET' && pathname === '/api/cloud/nas/spaces') {
+        const nodes = await getLinkedNodes();
+        const candidates = [];
+        for (const n of nodes) {
+          if (n.deviceType === 'mobile' || n.platform === 'android' || n.deviceType === 'browser') continue;
+          const models = (n.ollama?.models || []).map((m) => m?.name).filter(Boolean);
+          for (const mod of models) {
+            candidates.push({
+              nodeId: n.nodeId,
+              nodeName: n.nodeName,
+              engine: 'local-ai',
+              model: mod,
+              agentLabel: mod
+            });
+          }
+        }
+        const ecoState = await ecosystem.getPublicState().catch(() => null);
+        for (const b of ecoState?.builtins || []) {
+          if (b.installed || b.running) {
+            candidates.push({
+              nodeId: config.nodeId,
+              nodeName: config.nodeName,
+              engine: `ecosystem:${b.id}`,
+              model: '',
+              agentLabel: b.name || b.id
+            });
+          }
+        }
+        for (const c of ecoState?.customAgents || []) {
+          if (c.enabled !== false) {
+            candidates.push({
+              nodeId: config.nodeId,
+              nodeName: config.nodeName,
+              engine: `ecosystem:${c.id}`,
+              model: '',
+              agentLabel: c.name || c.id
+            });
+          }
+        }
+        const st = await cloudHub.getPublicState();
+        return sendJson(res, 200, { ok: true, spaces: st.nasSpaces || [], candidates, cloudHub: st });
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/nas/spaces/auto-provision') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const nodes = await getLinkedNodes();
+          const ecoState = await ecosystem.getPublicState().catch(() => null);
+          const createdSpaces = [];
+          const targetNodes = body.localOnly
+            ? nodes.filter((n) => n.isSelf)
+            : nodes.filter((n) => n.deviceType !== 'mobile' && n.platform !== 'android' && n.deviceType !== 'browser');
+
+          for (const n of targetNodes) {
+            const models = (n.ollama?.models || []).map((m) => m?.name).filter(Boolean);
+            for (const mod of models) {
+              const resSp = await cloudHub.ensureLocalAiSpace({
+                driveId: body.driveId || '',
+                nodeId: n.nodeId,
+                nodeName: n.nodeName,
+                engine: 'local-ai',
+                model: mod,
+                scope: body.scope || '',
+                createFoldersOnNas: body.createFoldersOnNas !== false
+              });
+              createdSpaces.push(resSp.space.id);
+            }
+          }
+          for (const b of ecoState?.builtins || []) {
+            if (b.installed || b.running) {
+              const resSp = await cloudHub.ensureLocalAiSpace({
+                driveId: body.driveId || '',
+                nodeId: config.nodeId,
+                nodeName: config.nodeName,
+                engine: `ecosystem:${b.id}`,
+                agentLabel: b.name || b.id,
+                scope: body.scope || '',
+                createFoldersOnNas: body.createFoldersOnNas !== false
+              });
+              createdSpaces.push(resSp.space.id);
+            }
+          }
+          return sendJson(res, 200, { ok: true, count: createdSpaces.length, cloudHub: await cloudHub.getPublicState() });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/nas/spaces') {
+        const body = await readJsonBody(req);
+        try {
+          let out;
+          if (body.id) {
+            out = cloudHub.updateLocalAiSpace(body.id, body);
+          } else {
+            out = await cloudHub.ensureLocalAiSpace({
+              ...body,
+              createFoldersOnNas: body.createFoldersOnNas !== false
+            });
+          }
+          return sendJson(res, 200, { ok: true, spaceId: out.space?.id, rawToken: out.rawToken || out.rotatedToken || '', cloudHub: await cloudHub.getPublicState() });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+        }
+      }
+      if (pathname.startsWith('/api/cloud/nas/spaces/')) {
+        const rest = pathname.slice('/api/cloud/nas/spaces/'.length);
+        const parts = rest.split('/').filter(Boolean);
+        const spaceId = decodeURIComponent(parts[0] || '');
+        const action = parts[1] || '';
+        try {
+          if (req.method === 'DELETE' && !action) {
+            const delRemote = url.searchParams.get('deleteRemote') === '1';
+            const out = await cloudHub.deleteLocalAiSpace(spaceId, { deleteRemote });
+            return sendJson(res, 200, { ...out, cloudHub: await cloudHub.getPublicState() });
+          }
+          if (req.method === 'POST' && action === 'rotate-token') {
+            const out = cloudHub.updateLocalAiSpace(spaceId, { rotateToken: true });
+            return sendJson(res, 200, { ok: true, spaceId, token: out.rotatedToken, cloudHub: await cloudHub.getPublicState() });
+          }
+          if (req.method === 'POST' && action === 'reveal-token') {
+            return sendJson(res, 200, cloudHub.revealLocalAiSpaceToken(spaceId));
+          }
+          const space = (cloudHub.vault.nasSpaces || []).find((sp) => sp.id === spaceId);
+          if (!space) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy phân vùng NAS.' });
+          const drive = cloudHub.vault.drives.find((d) => d.id === space.driveId && d.kind === 'nas-webdav');
+          if (!drive) return sendJson(res, 404, { ok: false, error: 'Ổ NAS của phân vùng này không tồn tại.' });
+
+          if (req.method === 'GET' && action === 'browse') {
+            const area = url.searchParams.get('area') || 'private';
+            const folder = url.searchParams.get('path') || '';
+            return sendJson(res, 200, await cloudHub.executeScopedAiNasOp({ space, drive }, 'browse', { area, path: folder }));
+          }
+          if (req.method === 'POST' && ['read', 'write', 'mkdir', 'delete'].includes(action)) {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, await cloudHub.executeScopedAiNasOp({ space, drive }, action, body));
+          }
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'NAS_ERROR', error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/nas/upload/init') {
+        const body = await readJsonBody(req);
+        try {
+          return sendJson(res, 200, cloudHub.initNasChunkUpload(body));
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/nas/upload/chunk') {
+        const uploadId = url.searchParams.get('uploadId') || '';
+        const chunkIndex = url.searchParams.get('index') || '0';
+        try {
+          const out = await cloudHub.writeNasUploadChunk(uploadId, chunkIndex, req);
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/nas/upload/complete') {
+        const body = await readJsonBody(req);
+        try {
+          const out = await cloudHub.completeNasChunkUpload(body.uploadId);
+          return sendJson(res, 200, { ...out, cloudHub: await cloudHub.getPublicState() });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/nas/upload/abort') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        return sendJson(res, 200, cloudHub.abortNasChunkUpload(body.uploadId));
+      }
+      if (req.method === 'GET' && pathname === '/api/cloud/nas/drops') {
+        const driveId = url.searchParams.get('driveId') || '';
+        const force = url.searchParams.get('refresh') === '1';
+        const drops = await cloudHub.listNasDropFolders({ driveId, force }).catch((err) => ({ ok: false, hasNas: false, folders: [], error: err.message }));
+        const internetUrl = tunnel.getActivePublicUrl() || config.publicUrl || '';
+        const lanUrl = `http://${getPrimaryLanIp()}:${config.httpPort}`;
+        return sendJson(res, 200, {
+          ...drops,
+          internetUrl,
+          lanUrl,
+          tunnelOnline: Boolean(tunnel.getActivePublicUrl() || config.publicUrl)
+        });
+      }
+      if (req.method === 'DELETE' && pathname.startsWith('/api/cloud/nas/drops/')) {
+        const folderName = decodeURIComponent(pathname.slice('/api/cloud/nas/drops/'.length));
+        const driveId = url.searchParams.get('driveId') || '';
+        try {
+          const out = await cloudHub.deleteNasDropFolder(folderName, { driveId });
+          return sendJson(res, 200, { ...out, cloudHub: await cloudHub.getPublicState() });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+        }
       }
 
       // =========================================================
@@ -10479,6 +10791,35 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, lease: applied });
       }
 
+      // Swarm Peer NAS Sync Receiver (Hub -> Remote Worker: WebDAV NAS config encrypted with peer token)
+      if (req.method === 'POST' && pathname === '/api/peer-ai/nas/sync') {
+        const body = await readJsonBody(req);
+        const peerRec = config.trustedPeers?.[auth.peerNodeId];
+        const applied = cloudHub.applySwarmNasSyncPayload(body, {
+          peerToken: peerRec?.token || '',
+          fromNodeId: auth.peerNodeId || body.fromNodeId || '',
+          fromNodeName: peerRec?.nodeName || body.fromNodeName || ''
+        });
+        const localProf = await getLocalProfile().catch(() => null);
+        const localModels = (localProf?.ollama?.models || []).map((m) => m?.name).filter(Boolean);
+        for (const drv of applied.drives || []) {
+          if (drv.autoProvisionSpaces === false) continue;
+          for (const mod of localModels) {
+            try {
+              cloudHub.ensureLocalAiSpace({
+                driveId: drv.id,
+                nodeId: config.nodeId,
+                nodeName: config.nodeName,
+                engine: 'local-ai',
+                model: mod,
+                createFoldersOnNas: false
+              });
+            } catch {}
+          }
+        }
+        return sendJson(res, 200, { ok: true, appliedCount: applied.appliedCount });
+      }
+
       // === PEER-AUTHENTICATED MODEL LAB RPCs (Remote Benchmark, Delete & P2P Blob Streaming!) ===
       if (req.method === 'POST' && pathname === '/api/peer-ai/model-lab/benchmark-local') {
         const body = await readJsonBody(req);
@@ -10626,6 +10967,8 @@ async function handleRequest(req, res) {
           model: body.model || '',
           config,
           aiPool,
+          cloudHub,
+          nasTaskDir: body.nasTaskDir || '',
           availableClis,
           nodeId: config.nodeId,
           callExternalApiFn: callMeshExternalApi

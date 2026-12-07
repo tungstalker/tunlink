@@ -6,17 +6,44 @@ import zlib from 'node:zlib';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR, CONFIG_PATH, ensureDataDir } from './config.mjs';
+import {
+  normalizeWebdavUrl,
+  normalizeWebdavBasePath,
+  sanitizeNasRelPath,
+  sanitizeNasSlug,
+  deriveAgentKey,
+  buildIsolatedSpaceRoot,
+  normalizeSpaceScope,
+  resolveScopedNasPath,
+  testWebdavConnection,
+  webdavEnsureDir,
+  webdavList,
+  webdavReadFile,
+  webdavWriteFile,
+  webdavWriteStream,
+  webdavDownloadToFile,
+  webdavListRecursive,
+  webdavDelete,
+  extractNasFolderCandidatesFromText,
+  encryptForPeer,
+  decryptFromPeer,
+  makeNasError
+} from './nas-webdav.mjs';
 
 const execFileAsync = promisify(execFile);
 
 const VAULT_PATH = path.join(DATA_DIR, 'cloud-hub.vault.json');
 const VAULT_KEY_PATH = path.join(DATA_DIR, 'cloud-hub.key');
 export const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
+export const NAS_UPLOADS_DIR = path.join(DATA_DIR, 'nas-uploads');
+export const NAS_WORK_DIR = path.join(DATA_DIR, 'nas-work');
 
 const DEFAULT_AI_FOLDER = 'TunLink-AI-Space';
 const DEFAULT_BACKUP_FOLDER = 'TunLink-Backups';
 const MAX_CLOUD_READ_BYTES = 1024 * 1024; // 1 MB text read cap
 const MAX_CLOUD_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB upload cap
+const DEFAULT_NAS_CHUNK_SIZE = 8 * 1024 * 1024; // 8 MB chunks (safe under Cloudflare 100 MB cap)
+const TEXT_EXT_RE = /\.(txt|md|markdown|json|jsonl|yaml|yml|toml|ini|conf|cfg|env|csv|tsv|xml|html|htm|css|scss|js|mjs|cjs|ts|tsx|jsx|py|sh|bash|ps1|bat|cmd|sql|log|rst|tex|go|rs|java|kt|c|h|cpp|hpp|cs|rb|php|vue|svelte)$/i;
 
 // =========================================================
 // Encryption Helpers (AES-256-GCM local vault + passphrase)
@@ -237,6 +264,8 @@ export class CloudHubManager {
     this.getNodeProfile = getNodeProfile;
     this.vault = this.load();
     this.pendingOAuth = new Map(); // state -> { provider, verifier, redirectUri, driveName, emailHint, linkedAccountId, scopesMode, expiresAt }
+    this.nasUploadSessions = new Map(); // uploadId -> { ... }
+    this._nasDropsCache = new Map(); // driveId -> { at, data }
     this.backupTimer = null;
     this.syncDetectedLocalDrives();
   }
@@ -249,6 +278,8 @@ export class CloudHubManager {
         onedrive: { clientId: '', clientSecretEnc: '', tenant: 'common' }
       },
       drives: [],
+      nasSpaces: [],
+      nasDropFolders: [],
       channels: [],
       backupPolicy: {
         enabled: false,
@@ -287,6 +318,8 @@ export class CloudHubManager {
           onedrive: { ...def.oauthApps.onedrive, ...(parsed.oauthApps?.onedrive || {}) }
         },
         drives: Array.isArray(parsed.drives) ? parsed.drives : [],
+        nasSpaces: Array.isArray(parsed.nasSpaces) ? parsed.nasSpaces : [],
+        nasDropFolders: Array.isArray(parsed.nasDropFolders) ? parsed.nasDropFolders : [],
         channels: Array.isArray(parsed.channels) ? parsed.channels : [],
         backupPolicy: { ...def.backupPolicy, ...(parsed.backupPolicy || {}) },
         backups: Array.isArray(parsed.backups) ? parsed.backups : [],
@@ -410,32 +443,91 @@ export class CloudHubManager {
           tenant: this.vault.oauthApps.onedrive?.tenant || 'common'
         }
       },
-      drives: this.vault.drives.map((d) => ({
-        id: d.id,
-        kind: d.kind,
-        provider: d.provider || d.kind,
-        name: d.name,
-        icon: d.icon || (d.kind === 'google-drive' ? '🟢' : d.kind === 'onedrive' ? '☁️' : d.kind === 'rclone' ? '🔗' : '📁'),
-        email: d.email || '',
-        linkedAccountId: d.linkedAccountId || '',
-        rootPath: d.rootPath || '',
-        rcloneRemote: d.rcloneRemote || '',
-        aiFolder: d.aiFolder || DEFAULT_AI_FOLDER,
-        backupFolder: d.backupFolder || DEFAULT_BACKUP_FOLDER,
-        scopes: d.scopes || [],
-        allowAiReadWrite: d.allowAiReadWrite !== false,
-        useForBackup: d.useForBackup !== false,
-        enabled: d.enabled !== false,
-        autoDetected: Boolean(d.autoDetected),
-        connected:
-          d.kind === 'local-cloud'
-            ? Boolean(d.rootPath && fs.existsSync(d.rootPath))
-            : d.kind === 'rclone'
-            ? Boolean(d.rcloneRemote)
-            : Boolean(d.refreshTokenEnc || d.accessTokenEnc),
-        hasGmailScope: Array.isArray(d.scopes) && d.scopes.some((s) => /gmail/i.test(s)),
-        stats: d.stats || {}
-      })),
+      drives: this.vault.drives.map((d) => {
+        const base = {
+          id: d.id,
+          kind: d.kind,
+          provider: d.provider || d.kind,
+          name: d.name,
+          icon:
+            d.icon ||
+            (d.kind === 'google-drive'
+              ? '🟢'
+              : d.kind === 'onedrive'
+              ? '☁️'
+              : d.kind === 'rclone'
+              ? '🔗'
+              : d.kind === 'nas-webdav'
+              ? '🗄️'
+              : '📁'),
+          email: d.email || '',
+          linkedAccountId: d.linkedAccountId || '',
+          rootPath: d.rootPath || '',
+          rcloneRemote: d.rcloneRemote || '',
+          aiFolder: d.aiFolder || DEFAULT_AI_FOLDER,
+          backupFolder: d.backupFolder || DEFAULT_BACKUP_FOLDER,
+          scopes: d.scopes || [],
+          allowAiReadWrite: d.allowAiReadWrite !== false,
+          useForBackup: d.useForBackup !== false,
+          enabled: d.enabled !== false,
+          autoDetected: Boolean(d.autoDetected),
+          connected:
+            d.kind === 'local-cloud'
+              ? Boolean(d.rootPath && fs.existsSync(d.rootPath))
+              : d.kind === 'rclone'
+              ? Boolean(d.rcloneRemote)
+              : d.kind === 'nas-webdav'
+              ? Boolean(d.webdavUrl && d.lastTestOk !== false)
+              : Boolean(d.refreshTokenEnc || d.accessTokenEnc),
+          hasGmailScope: Array.isArray(d.scopes) && d.scopes.some((s) => /gmail/i.test(s)),
+          stats: d.stats || {}
+        };
+        if (d.kind === 'nas-webdav') {
+          Object.assign(base, {
+            syncId: d.syncId || d.id,
+            webdavUrl: d.webdavUrl || '',
+            webdavBasePath: d.webdavBasePath || '',
+            username: d.username || '',
+            hasPassword: Boolean(d.passwordEnc),
+            allowInsecureTls: Boolean(d.allowInsecureTls),
+            nasIsolationMode: d.nasIsolationMode || 'per-ai',
+            defaultSpaceScope: normalizeSpaceScope(d.defaultSpaceScope || 'private'),
+            autoProvisionSpaces: d.autoProvisionSpaces !== false,
+            syncToSwarm: d.syncToSwarm !== false,
+            syncedFromNodeId: d.syncedFromNodeId || '',
+            syncedFromNodeName: d.syncedFromNodeName || '',
+            syncedAt: d.syncedAt || null,
+            lastTestAt: d.lastTestAt || null,
+            lastTestOk: d.lastTestOk !== undefined ? Boolean(d.lastTestOk) : null,
+            lastTestLatencyMs: d.lastTestLatencyMs || null,
+            lastTestError: d.lastTestError || ''
+          });
+        }
+        return base;
+      }),
+      nasSpaces: (this.vault.nasSpaces || []).map((sp) => {
+        const drv = this.vault.drives.find((d) => d.id === sp.driveId);
+        return {
+          id: sp.id,
+          driveId: sp.driveId,
+          driveName: drv?.name || sp.driveName || 'NAS WebDAV',
+          driveEnabled: Boolean(drv && drv.enabled !== false),
+          nodeId: sp.nodeId || '',
+          nodeName: sp.nodeName || '',
+          agentKey: sp.agentKey || '',
+          agentLabel: sp.agentLabel || sp.model || sp.agentKey || '',
+          engine: sp.engine || 'local-ai',
+          model: sp.model || '',
+          rootRelPath: sp.rootRelPath || '',
+          scope: normalizeSpaceScope(sp.scope || 'private'),
+          quotaMb: Number(sp.quotaMb) || 0,
+          enabled: sp.enabled !== false,
+          tokenPreview: sp.accessTokenEnc ? maskSecret(decryptSecret(sp.accessTokenEnc)) : '',
+          createdAt: sp.createdAt || null,
+          stats: sp.stats || { reads: 0, writes: 0, bytesWritten: 0, lastAccessAt: null, lastError: null }
+        };
+      }),
+      nasDropFolders: Array.isArray(this.vault.nasDropFolders) ? this.vault.nasDropFolders.slice(0, 60) : [],
       channels: this.vault.channels.map((c) => ({
         id: c.id,
         kind: c.kind,
@@ -481,20 +573,76 @@ export class CloudHubManager {
     };
   }
 
-  getSummaryForAiPrompt() {
+  getNasPromptHint(context = null) {
+    const activeNas = this.vault.drives.filter(
+      (d) => d.kind === 'nas-webdav' && d.enabled !== false && d.allowAiReadWrite !== false && d.webdavUrl
+    );
+    if (activeNas.length === 0) return '';
+
+    const cfg = this.getConfig ? this.getConfig() : {};
+    const nodeId = context?.nodeId || cfg.nodeId || '';
+    const nodeName = context?.nodeName || cfg.nodeName || os.hostname();
+    const engine = context?.engine || 'local-ai';
+    const model = context?.model || cfg.activeModel || cfg.defaultModel || '';
+    const primaryNas = activeNas[0];
+
+    let space = this.findLocalAiSpace({ driveId: primaryNas.id, nodeId, engine, model });
+    if (!space && primaryNas.autoProvisionSpaces !== false && nodeId) {
+      try {
+        const res = this.ensureLocalAiSpace({
+          driveId: primaryNas.id,
+          nodeId,
+          nodeName,
+          engine,
+          model,
+          createFoldersOnNas: false
+        });
+        space = res.space;
+      } catch {}
+    }
+    if (!space || space.enabled === false) return '';
+
+    const port = cfg.httpPort || 48788;
+    const scope = normalizeSpaceScope(space.scope);
+    const lines = [
+      `## Kho lưu trữ NAS riêng biệt của bạn (${space.agentLabel} trên ${space.nodeName}):`,
+      `- Phân vùng cách ly (Sandbox): \`${space.rootRelPath}\` trên NAS "${primaryNas.name}".`,
+      '- Cấu trúc thư mục riêng: `workspace/` (tệp làm việc), `memory/` (ghi nhớ dài hạn), `outputs/` (kết quả xuất ra).',
+      scope === 'private'
+        ? '- Quyền truy cập: CHỈ kho riêng của bạn (cách ly hoàn toàn với các AI khác).'
+        : scope === 'private+shared-ro'
+        ? '- Quyền truy cập: Kho riêng (đọc/ghi) + thư mục `shared/` (CHỈ ĐỌC).'
+        : '- Quyền truy cập: Kho riêng (đọc/ghi) + thư mục `shared/` (đọc/ghi chung Swarm).',
+      `- API NAS riêng (nếu chạy script/shell): http://127.0.0.1:${port}/api/nas-ai/{info,browse,read,write,append,mkdir,delete} (dùng header \`Authorization: Bearer $TUNLINK_NAS_TOKEN\`).`,
+      '- Hoặc khi trả lời trực tiếp, bạn có thể đính kèm block lệnh để TunLink tự thực thi vào đúng kho NAS riêng của bạn:',
+      '```nas-action',
+      '{"op":"write","area":"private","path":"memory/notes.md","content":"Nội dung cần lưu"}',
+      '```',
+      '  (`op` hợp lệ: `list`, `read`, `write`, `append`, `mkdir`, `delete`; `area`: `"private"` hoặc `"shared"`).'
+    ];
+    return lines.join('\n');
+  }
+
+  getSummaryForAiPrompt(context = null) {
     const activeDrives = this.vault.drives.filter((d) => d.enabled !== false && d.allowAiReadWrite !== false);
     const activeChannels = this.vault.channels.filter((c) => c.enabled !== false && c.allowAiUse !== false);
-    if (activeDrives.length === 0 && activeChannels.length === 0) return '';
+    const nasHint = this.getNasPromptHint(context);
+    if (activeDrives.length === 0 && activeChannels.length === 0 && !nasHint) return '';
 
     const port = this.getConfig ? (this.getConfig().httpPort || 48788) : 48788;
     const lines = [
-      '## TunLink Cloud Hub & Channels (Available for AI Data, Backups & Workflows):',
+      '## TunLink Cloud Hub, NAS & Channels (Available for AI Data, Backups & Workflows):',
       `- Local Cloud Hub API: http://127.0.0.1:${port}/api/cloud (browse/read/write/mkdir/sync-file/backup/channels)`
     ];
     if (activeDrives.length > 0) {
-      lines.push('- Connected Cloud Drives (AI Read/Write enabled):');
+      lines.push('- Connected Cloud / NAS Drives (AI Read/Write enabled):');
       for (const d of activeDrives.slice(0, 6)) {
-        const loc = d.kind === 'local-cloud' ? `localPath="${path.join(d.rootPath, d.aiFolder || DEFAULT_AI_FOLDER)}"` : `driveId="${d.id}" (${d.kind}${d.email ? `, ${d.email}` : ''})`;
+        const loc =
+          d.kind === 'local-cloud'
+            ? `localPath="${path.join(d.rootPath, d.aiFolder || DEFAULT_AI_FOLDER)}"`
+            : d.kind === 'nas-webdav'
+            ? `nasDriveId="${d.id}" (WebDAV NAS: ${d.webdavUrl})`
+            : `driveId="${d.id}" (${d.kind}${d.email ? `, ${d.email}` : ''})`;
         lines.push(`  • ${d.name}: ${loc}`);
       }
     }
@@ -504,11 +652,15 @@ export class CloudHubManager {
         lines.push(`  • ${c.name} [${c.kind}] (channelId="${c.id}"${c.config?.defaultRepo ? `, repo="${c.config.defaultRepo}"` : ''})`);
       }
     }
+    if (nasHint) {
+      lines.push('', nasHint);
+    }
     return lines.join('\n');
   }
 
-  buildAiCloudEnv() {
-    const port = this.getConfig ? (this.getConfig().httpPort || 48788) : 48788;
+  buildAiCloudEnv(context = null) {
+    const cfg = this.getConfig ? this.getConfig() : {};
+    const port = cfg.httpPort || 48788;
     const activeDrives = this.vault.drives.filter((d) => d.enabled !== false && d.allowAiReadWrite !== false);
     const localCloud = activeDrives.find((d) => d.kind === 'local-cloud' && d.rootPath && fs.existsSync(d.rootPath));
     const gdriveLocal = activeDrives.find((d) => d.kind === 'local-cloud' && d.provider === 'google-drive' && d.rootPath && fs.existsSync(d.rootPath));
@@ -528,6 +680,35 @@ export class CloudHubManager {
         }))
       )
     };
+
+    const primaryNas = activeDrives.find((d) => d.kind === 'nas-webdav' && d.webdavUrl);
+    if (primaryNas) {
+      const nodeId = context?.nodeId || cfg.nodeId || '';
+      const nodeName = context?.nodeName || cfg.nodeName || os.hostname();
+      const engine = context?.engine || 'local-ai';
+      const model = context?.model || cfg.activeModel || cfg.defaultModel || '';
+      let space = this.findLocalAiSpace({ driveId: primaryNas.id, nodeId, engine, model });
+      if (!space && primaryNas.autoProvisionSpaces !== false && nodeId) {
+        try {
+          space = this.ensureLocalAiSpace({
+            driveId: primaryNas.id,
+            nodeId,
+            nodeName,
+            engine,
+            model,
+            createFoldersOnNas: false
+          }).space;
+        } catch {}
+      }
+      if (space && space.enabled !== false) {
+        const tok = decryptSecret(space.accessTokenEnc);
+        env.TUNLINK_NAS_API = `http://127.0.0.1:${port}/api/nas-ai`;
+        if (tok) env.TUNLINK_NAS_TOKEN = tok;
+        env.TUNLINK_NAS_SPACE_ID = space.id;
+        env.TUNLINK_NAS_SPACE_ROOT = space.rootRelPath;
+        env.TUNLINK_NAS_SCOPE = normalizeSpaceScope(space.scope);
+      }
+    }
 
     if (localCloud) {
       env.TUNLINK_AI_CLOUD_DIR = path.join(localCloud.rootPath, localCloud.aiFolder || DEFAULT_AI_FOLDER);
@@ -1008,6 +1189,7 @@ export class CloudHubManager {
 
   deleteDrive(id) {
     this.vault.drives = this.vault.drives.filter((d) => d.id !== id);
+    this.vault.nasSpaces = (this.vault.nasSpaces || []).filter((sp) => sp.driveId !== id);
     this.save();
   }
 
@@ -1206,6 +1388,27 @@ export class CloudHubManager {
       return { ok: true, driveId: drive.id, driveName: drive.name, kind: drive.kind, currentPath: cleanRel, entries };
     }
 
+    if (drive.kind === 'nas-webdav') {
+      const cfg = this.getNasDriveConfig(drive);
+      let entries;
+      try {
+        entries = await webdavList(cfg, cleanRel);
+      } catch (err) {
+        if (err.code === 'NAS_NOT_FOUND' && (cleanRel === drive.aiFolder || cleanRel === drive.backupFolder)) {
+          await webdavEnsureDir(cfg, cleanRel);
+          entries = [];
+        } else {
+          throw err;
+        }
+      }
+      drive.stats.reads = (drive.stats.reads || 0) + 1;
+      drive.stats.lastSyncAt = new Date().toISOString();
+      drive.lastTestOk = true;
+      drive.lastTestError = '';
+      this.save();
+      return { ok: true, driveId: drive.id, driveName: drive.name, kind: drive.kind, currentPath: cleanRel, entries: entries.slice(0, 300) };
+    }
+
     throw new Error(`Không hỗ trợ loại ổ: ${drive.kind}`);
   }
 
@@ -1244,6 +1447,10 @@ export class CloudHubManager {
       const rc = await detectRclone();
       if (!rc.bin) throw new Error('Chưa cài rclone.');
       await execFileAsync(rc.bin, ['mkdir', `${drive.rcloneRemote}${cleanRel}`], { timeout: 15000, windowsHide: true });
+      return { ok: true, path: cleanRel };
+    }
+    if (drive.kind === 'nas-webdav') {
+      await webdavEnsureDir(this.getNasDriveConfig(drive), cleanRel);
       return { ok: true, path: cleanRel };
     }
     throw new Error(`Không hỗ trợ loại ổ: ${drive.kind}`);
@@ -1328,6 +1535,15 @@ export class CloudHubManager {
       this.save();
       if (asBuffer) return { ok: true, name: path.basename(cleanRel), size: buf.length, buffer: buf };
       return { ok: true, path: cleanRel, name: path.basename(cleanRel), size: buf.length, content: buf.toString('utf8') };
+    }
+
+    if (drive.kind === 'nas-webdav') {
+      const maxBytes = asBuffer ? MAX_CLOUD_UPLOAD_BYTES : MAX_CLOUD_READ_BYTES;
+      const out = await webdavReadFile(this.getNasDriveConfig(drive), cleanRel, { asBuffer, maxBytes });
+      drive.stats.reads = (drive.stats.reads || 0) + 1;
+      drive.stats.lastSyncAt = new Date().toISOString();
+      this.save();
+      return { ...out, path: cleanRel };
     }
 
     throw new Error(`Không hỗ trợ loại ổ: ${drive.kind}`);
@@ -1436,6 +1652,14 @@ export class CloudHubManager {
       return { ok: true, driveId: drive.id, path: cleanRel, size: buf.length };
     }
 
+    if (drive.kind === 'nas-webdav') {
+      await webdavWriteFile(this.getNasDriveConfig(drive), cleanRel, buf, { mimeType });
+      drive.stats.writes = (drive.stats.writes || 0) + 1;
+      drive.stats.lastSyncAt = new Date().toISOString();
+      this.save();
+      return { ok: true, driveId: drive.id, path: cleanRel, size: buf.length };
+    }
+
     throw new Error(`Không hỗ trợ loại ổ: ${drive.kind}`);
   }
 
@@ -1474,7 +1698,1145 @@ export class CloudHubManager {
       await execFileAsync(rc.bin, ['deletefile', `${drive.rcloneRemote}${cleanRel}`], { timeout: 20000, windowsHide: true });
       return { ok: true, deleted: cleanRel };
     }
+    if (drive.kind === 'nas-webdav') {
+      return webdavDelete(this.getNasDriveConfig(drive), cleanRel);
+    }
     throw new Error(`Không hỗ trợ loại ổ: ${drive.kind}`);
+  }
+
+  // =========================================================
+  // WebDAV NAS Drives, Isolated Per-Local-AI Spaces & Swarm Sync
+  // =========================================================
+  getNasDriveConfig(drive) {
+    return {
+      url: drive.webdavUrl,
+      basePath: drive.webdavBasePath || '',
+      username: drive.username || '',
+      password: decryptSecret(drive.passwordEnc || ''),
+      allowInsecureTls: Boolean(drive.allowInsecureTls)
+    };
+  }
+
+  upsertNasDrive(payload = {}) {
+    const existing = payload.id
+      ? this.vault.drives.find((d) => d.id === payload.id && d.kind === 'nas-webdav')
+      : null;
+
+    const webdavUrl = normalizeWebdavUrl(payload.webdavUrl !== undefined ? payload.webdavUrl : existing?.webdavUrl);
+    const webdavBasePath = normalizeWebdavBasePath(
+      payload.webdavBasePath !== undefined ? payload.webdavBasePath : existing?.webdavBasePath || ''
+    );
+    const username = payload.username !== undefined ? String(payload.username || '').trim() : (existing?.username || '');
+    const rawPassword = typeof payload.password === 'string' ? payload.password : '';
+    const passwordEnc = rawPassword ? encryptSecret(rawPassword) : (existing?.passwordEnc || '');
+
+    const id = existing?.id || `drv-nas-${crypto.randomBytes(4).toString('hex')}`;
+    const syncId = String(payload.syncId || existing?.syncId || id).trim();
+    const rec = {
+      id,
+      syncId,
+      kind: 'nas-webdav',
+      provider: String(payload.provider || existing?.provider || 'webdav').toLowerCase(),
+      name: String(payload.name || existing?.name || `NAS WebDAV (${new URL(webdavUrl).hostname})`).trim(),
+      icon: '🗄️',
+      email: '',
+      linkedAccountId: '',
+      webdavUrl,
+      webdavBasePath,
+      username,
+      passwordEnc,
+      allowInsecureTls:
+        payload.allowInsecureTls !== undefined ? Boolean(payload.allowInsecureTls) : Boolean(existing?.allowInsecureTls),
+      aiFolder: payload.aiFolder
+        ? sanitizeSegment(payload.aiFolder)
+        : (existing?.aiFolder || DEFAULT_AI_FOLDER),
+      backupFolder: payload.backupFolder
+        ? sanitizeSegment(payload.backupFolder)
+        : (existing?.backupFolder || DEFAULT_BACKUP_FOLDER),
+      nasIsolationMode: 'per-ai',
+      defaultSpaceScope: normalizeSpaceScope(payload.defaultSpaceScope || existing?.defaultSpaceScope || 'private'),
+      autoProvisionSpaces:
+        payload.autoProvisionSpaces !== undefined
+          ? Boolean(payload.autoProvisionSpaces)
+          : existing
+          ? existing.autoProvisionSpaces !== false
+          : true,
+      syncToSwarm:
+        payload.syncToSwarm !== undefined
+          ? Boolean(payload.syncToSwarm)
+          : existing
+          ? existing.syncToSwarm !== false
+          : true,
+      allowAiReadWrite:
+        payload.allowAiReadWrite !== undefined
+          ? Boolean(payload.allowAiReadWrite)
+          : existing
+          ? existing.allowAiReadWrite !== false
+          : true,
+      useForBackup:
+        payload.useForBackup !== undefined
+          ? Boolean(payload.useForBackup)
+          : existing
+          ? existing.useForBackup !== false
+          : true,
+      enabled:
+        payload.enabled !== undefined ? Boolean(payload.enabled) : existing ? existing.enabled !== false : true,
+      autoDetected: false,
+      syncedFromNodeId: payload.syncedFromNodeId || existing?.syncedFromNodeId || '',
+      syncedFromNodeName: payload.syncedFromNodeName || existing?.syncedFromNodeName || '',
+      syncedAt: payload.syncedAt || existing?.syncedAt || null,
+      lastTestAt: existing?.lastTestAt || null,
+      lastTestOk: existing?.lastTestOk !== undefined ? existing.lastTestOk : null,
+      lastTestLatencyMs: existing?.lastTestLatencyMs || null,
+      lastTestError: existing?.lastTestError || '',
+      createdAt: existing?.createdAt || new Date().toISOString(),
+      stats: existing?.stats || { reads: 0, writes: 0, backups: 0, lastSyncAt: null, lastError: null }
+    };
+
+    if (existing) Object.assign(existing, rec);
+    else this.vault.drives.unshift(rec);
+    this.save();
+    this.recordActivity({
+      kind: 'nas-save',
+      target: rec.name,
+      status: 'ok',
+      message: `Đã lưu kho NAS WebDAV: ${rec.webdavUrl}${rec.webdavBasePath ? `/${rec.webdavBasePath}` : ''}`
+    });
+    return rec;
+  }
+
+  async testNasDrive(payloadOrId = {}) {
+    let drive = null;
+    let cfg = null;
+
+    if (typeof payloadOrId === 'string') {
+      drive = this.vault.drives.find((d) => d.id === payloadOrId && d.kind === 'nas-webdav');
+      if (!drive) throw makeNasError(`Không tìm thấy ổ NAS: ${payloadOrId}`, 'NAS_NOT_FOUND', 404);
+      cfg = this.getNasDriveConfig(drive);
+    } else if (payloadOrId && payloadOrId.driveId && !payloadOrId.webdavUrl) {
+      drive = this.vault.drives.find((d) => d.id === payloadOrId.driveId && d.kind === 'nas-webdav');
+      if (!drive) throw makeNasError(`Không tìm thấy ổ NAS: ${payloadOrId.driveId}`, 'NAS_NOT_FOUND', 404);
+      cfg = this.getNasDriveConfig(drive);
+    } else {
+      drive = payloadOrId?.id
+        ? this.vault.drives.find((d) => d.id === payloadOrId.id && d.kind === 'nas-webdav')
+        : null;
+      const existingPass = drive ? decryptSecret(drive.passwordEnc || '') : '';
+      cfg = {
+        url: normalizeWebdavUrl(payloadOrId?.webdavUrl || drive?.webdavUrl),
+        basePath: normalizeWebdavBasePath(
+          payloadOrId?.webdavBasePath !== undefined ? payloadOrId.webdavBasePath : drive?.webdavBasePath || ''
+        ),
+        username: String(payloadOrId?.username ?? drive?.username ?? '').trim(),
+        password: payloadOrId?.password ? String(payloadOrId.password) : existingPass,
+        allowInsecureTls:
+          payloadOrId?.allowInsecureTls !== undefined
+            ? Boolean(payloadOrId.allowInsecureTls)
+            : Boolean(drive?.allowInsecureTls)
+      };
+    }
+
+    try {
+      const res = await testWebdavConnection(cfg);
+      if (drive) {
+        drive.lastTestAt = new Date().toISOString();
+        drive.lastTestOk = true;
+        drive.lastTestLatencyMs = res.latencyMs;
+        drive.lastTestError = '';
+        this.save();
+      }
+      return res;
+    } catch (err) {
+      if (drive) {
+        drive.lastTestAt = new Date().toISOString();
+        drive.lastTestOk = false;
+        drive.lastTestError = err.message;
+        this.save();
+      }
+      throw err;
+    }
+  }
+
+  findLocalAiSpace({ driveId = '', nodeId = '', engine = 'local-ai', model = '', agentKey = '' } = {}) {
+    const spaces = this.vault.nasSpaces || [];
+    const resolvedAgentKey = deriveAgentKey({ engine, model, agentKey });
+    return (
+      spaces.find(
+        (sp) =>
+          (!driveId || sp.driveId === driveId) &&
+          (!nodeId || sp.nodeId === nodeId) &&
+          sp.agentKey === resolvedAgentKey
+      ) || null
+    );
+  }
+
+  async ensureLocalAiSpaceFoldersOnNas(space, drive) {
+    const cfg = this.getNasDriveConfig(drive);
+    await webdavEnsureDir(cfg, `${space.rootRelPath}/memory`);
+    await webdavEnsureDir(cfg, `${space.rootRelPath}/workspace`);
+    await webdavEnsureDir(cfg, `${space.rootRelPath}/outputs`);
+    const scope = normalizeSpaceScope(space.scope);
+    if (scope !== 'private') {
+      const aiFolder = sanitizeNasRelPath(drive.aiFolder || DEFAULT_AI_FOLDER) || DEFAULT_AI_FOLDER;
+      await webdavEnsureDir(cfg, `${aiFolder}/shared`);
+    }
+  }
+
+  ensureLocalAiSpace({
+    driveId = '',
+    nodeId = '',
+    nodeName = '',
+    agentKey = '',
+    agentLabel = '',
+    engine = 'local-ai',
+    model = '',
+    scope = '',
+    quotaMb = 0,
+    createFoldersOnNas = false
+  } = {}) {
+    if (!Array.isArray(this.vault.nasSpaces)) this.vault.nasSpaces = [];
+
+    const drive = driveId
+      ? this.vault.drives.find((d) => d.id === driveId && d.kind === 'nas-webdav')
+      : this.vault.drives.find((d) => d.kind === 'nas-webdav' && d.enabled !== false && d.allowAiReadWrite !== false);
+    if (!drive) {
+      throw makeNasError('Chưa có ổ NAS WebDAV nào đang bật cho AI.', 'NAS_NOT_FOUND', 404);
+    }
+
+    const cfg = this.getConfig ? this.getConfig() : {};
+    const finalNodeId = String(nodeId || cfg.nodeId || 'local').trim();
+    const finalNodeName = String(nodeName || cfg.nodeName || os.hostname()).trim();
+    const finalEngine = String(engine || 'local-ai').trim();
+    const finalModel = String(model || '').trim();
+    const finalAgentKey = deriveAgentKey({ engine: finalEngine, model: finalModel, agentKey });
+    const finalLabel = String(agentLabel || finalModel || finalAgentKey).trim();
+    const rootRelPath = buildIsolatedSpaceRoot({
+      aiFolder: drive.aiFolder || DEFAULT_AI_FOLDER,
+      nodeId: finalNodeId,
+      nodeName: finalNodeName,
+      agentKey: finalAgentKey
+    });
+
+    let space = this.vault.nasSpaces.find(
+      (sp) => sp.driveId === drive.id && sp.nodeId === finalNodeId && sp.agentKey === finalAgentKey
+    );
+
+    let created = false;
+    let rawToken = '';
+    if (!space) {
+      created = true;
+      rawToken = `tlnas_${crypto.randomBytes(32).toString('hex')}`;
+      space = {
+        id: `nassp-${crypto.randomBytes(4).toString('hex')}`,
+        driveId: drive.id,
+        driveName: drive.name,
+        nodeId: finalNodeId,
+        nodeName: finalNodeName,
+        agentKey: finalAgentKey,
+        agentLabel: finalLabel,
+        engine: finalEngine,
+        model: finalModel,
+        rootRelPath,
+        scope: normalizeSpaceScope(scope || drive.defaultSpaceScope || 'private'),
+        quotaMb: Math.max(0, Number(quotaMb) || 0),
+        enabled: true,
+        accessTokenEnc: encryptSecret(rawToken),
+        createdAt: new Date().toISOString(),
+        stats: { reads: 0, writes: 0, bytesWritten: 0, lastAccessAt: null, lastError: null }
+      };
+      this.vault.nasSpaces.unshift(space);
+      this.save();
+      this.recordActivity({
+        kind: 'nas-space-create',
+        target: `${finalNodeName} / ${finalLabel}`,
+        status: 'ok',
+        message: `Cấp kho NAS riêng (${space.scope}): ${rootRelPath}`
+      });
+    } else if (scope || quotaMb !== undefined) {
+      let updated = false;
+      if (scope) {
+        const nextScope = normalizeSpaceScope(scope);
+        if (space.scope !== nextScope) {
+          space.scope = nextScope;
+          updated = true;
+        }
+      }
+      if (agentLabel && space.agentLabel !== finalLabel) {
+        space.agentLabel = finalLabel;
+        updated = true;
+      }
+      if (updated) this.save();
+    }
+
+    if (createFoldersOnNas) {
+      // Returns a promise callers can await when explicit provisioning is requested
+      return this.ensureLocalAiSpaceFoldersOnNas(space, drive).then(() => ({
+        ok: true,
+        created,
+        space,
+        drive,
+        rawToken: created ? rawToken : ''
+      }));
+    }
+
+    return {
+      ok: true,
+      created,
+      space,
+      drive,
+      rawToken: created ? rawToken : ''
+    };
+  }
+
+  updateLocalAiSpace(spaceId, patch = {}) {
+    const space = (this.vault.nasSpaces || []).find((sp) => sp.id === spaceId);
+    if (!space) throw makeNasError(`Không tìm thấy phân vùng NAS: ${spaceId}`, 'NAS_SPACE_NOT_FOUND', 404);
+
+    if (typeof patch.scope === 'string') space.scope = normalizeSpaceScope(patch.scope);
+    if (typeof patch.enabled === 'boolean') space.enabled = patch.enabled;
+    if (patch.quotaMb !== undefined) space.quotaMb = Math.max(0, Number(patch.quotaMb) || 0);
+    if (typeof patch.agentLabel === 'string' && patch.agentLabel.trim()) {
+      space.agentLabel = patch.agentLabel.trim().slice(0, 100);
+    }
+
+    let rotatedToken = '';
+    if (patch.rotateToken) {
+      rotatedToken = `tlnas_${crypto.randomBytes(32).toString('hex')}`;
+      space.accessTokenEnc = encryptSecret(rotatedToken);
+      this.recordActivity({
+        kind: 'nas-token-rotate',
+        target: `${space.nodeName} / ${space.agentLabel}`,
+        status: 'ok',
+        message: 'Đã xoay vòng token truy cập kho NAS riêng của Local AI.'
+      });
+    }
+    this.save();
+    return { ok: true, space, rotatedToken };
+  }
+
+  revealLocalAiSpaceToken(spaceId) {
+    const space = (this.vault.nasSpaces || []).find((sp) => sp.id === spaceId);
+    if (!space) throw makeNasError(`Không tìm thấy phân vùng NAS: ${spaceId}`, 'NAS_SPACE_NOT_FOUND', 404);
+    const token = decryptSecret(space.accessTokenEnc);
+    const port = this.getConfig ? (this.getConfig().httpPort || 48788) : 48788;
+    return {
+      ok: true,
+      spaceId: space.id,
+      token,
+      apiBaseUrl: `http://127.0.0.1:${port}/api/nas-ai`,
+      rootRelPath: space.rootRelPath,
+      scope: normalizeSpaceScope(space.scope)
+    };
+  }
+
+  async deleteLocalAiSpace(spaceId, { deleteRemote = false } = {}) {
+    const space = (this.vault.nasSpaces || []).find((sp) => sp.id === spaceId);
+    if (!space) throw makeNasError(`Không tìm thấy phân vùng NAS: ${spaceId}`, 'NAS_SPACE_NOT_FOUND', 404);
+    if (deleteRemote) {
+      const drive = this.vault.drives.find((d) => d.id === space.driveId && d.kind === 'nas-webdav');
+      if (drive && space.rootRelPath) {
+        await webdavDelete(this.getNasDriveConfig(drive), space.rootRelPath).catch(() => {});
+      }
+    }
+    this.vault.nasSpaces = (this.vault.nasSpaces || []).filter((sp) => sp.id !== spaceId);
+    this.save();
+    return { ok: true, deletedId: spaceId };
+  }
+
+  resolveSpaceByToken(rawToken) {
+    const candidate = String(rawToken || '').trim();
+    if (!candidate) return null;
+    const candBuf = Buffer.from(candidate, 'utf8');
+
+    for (const space of this.vault.nasSpaces || []) {
+      if (!space.accessTokenEnc) continue;
+      const actual = decryptSecret(space.accessTokenEnc);
+      if (!actual) continue;
+      const actualBuf = Buffer.from(actual, 'utf8');
+      if (candBuf.length !== actualBuf.length) continue;
+      if (!crypto.timingSafeEqual(candBuf, actualBuf)) continue;
+
+      if (space.enabled === false) return null;
+      const drive = this.vault.drives.find((d) => d.id === space.driveId && d.kind === 'nas-webdav');
+      if (!drive || drive.enabled === false || drive.allowAiReadWrite === false) return null;
+      return { space, drive };
+    }
+    return null;
+  }
+
+  async executeScopedAiNasOp(spaceOrToken, op, params = {}) {
+    let ctx = null;
+    if (typeof spaceOrToken === 'string') {
+      ctx = this.resolveSpaceByToken(spaceOrToken);
+      if (!ctx) throw makeNasError('Token NAS không hợp lệ hoặc đã bị thu hồi.', 'NAS_UNAUTHORIZED', 401);
+    } else if (spaceOrToken && spaceOrToken.space) {
+      const drive =
+        spaceOrToken.drive ||
+        this.vault.drives.find((d) => d.id === spaceOrToken.space.driveId && d.kind === 'nas-webdav');
+      ctx = { space: spaceOrToken.space, drive };
+    } else if (spaceOrToken && spaceOrToken.id && spaceOrToken.rootRelPath) {
+      const drive = this.vault.drives.find((d) => d.id === spaceOrToken.driveId && d.kind === 'nas-webdav');
+      ctx = { space: spaceOrToken, drive };
+    }
+    if (!ctx || !ctx.space || !ctx.drive) {
+      throw makeNasError('Không xác định được phân vùng NAS hợp lệ.', 'NAS_UNAUTHORIZED', 401);
+    }
+
+    const { space, drive } = ctx;
+    const operation = String(op || 'info').toLowerCase();
+    const area = String(params.area || 'private').toLowerCase() === 'shared' ? 'shared' : 'private';
+    const rawRel = params.path !== undefined ? params.path : params.relPath || '';
+    const isWriteOp = ['write', 'append', 'mkdir', 'delete'].includes(operation);
+
+    if (operation === 'info') {
+      return {
+        ok: true,
+        spaceId: space.id,
+        nodeId: space.nodeId,
+        nodeName: space.nodeName,
+        agentKey: space.agentKey,
+        agentLabel: space.agentLabel,
+        rootRelPath: space.rootRelPath,
+        scope: normalizeSpaceScope(space.scope),
+        quotaMb: Number(space.quotaMb) || 0,
+        stats: space.stats || {}
+      };
+    }
+
+    const resolved = resolveScopedNasPath({
+      space,
+      drive,
+      area,
+      relPath: rawRel,
+      write: isWriteOp
+    });
+    const nasCfg = this.getNasDriveConfig(drive);
+    space.stats = space.stats || { reads: 0, writes: 0, bytesWritten: 0, lastAccessAt: null, lastError: null };
+    drive.stats = drive.stats || { reads: 0, writes: 0, backups: 0 };
+
+    try {
+      if (operation === 'browse' || operation === 'list') {
+        let entries;
+        try {
+          entries = await webdavList(nasCfg, resolved.fullRelPath, { baseRelPrefix: resolved.rootPrefix });
+        } catch (err) {
+          if (err.code === 'NAS_NOT_FOUND' && !resolved.relPath) {
+            if (resolved.area === 'private') {
+              await this.ensureLocalAiSpaceFoldersOnNas(space, drive);
+            } else {
+              await webdavEnsureDir(nasCfg, resolved.rootPrefix);
+            }
+            entries = await webdavList(nasCfg, resolved.fullRelPath, { baseRelPrefix: resolved.rootPrefix }).catch(() => []);
+          } else {
+            throw err;
+          }
+        }
+        space.stats.reads = (space.stats.reads || 0) + 1;
+        space.stats.lastAccessAt = new Date().toISOString();
+        space.stats.lastError = null;
+        drive.stats.reads = (drive.stats.reads || 0) + 1;
+        drive.stats.lastSyncAt = space.stats.lastAccessAt;
+        this.save();
+        return {
+          ok: true,
+          spaceId: space.id,
+          area: resolved.area,
+          currentPath: resolved.relPath,
+          entries: entries.slice(0, 300)
+        };
+      }
+
+      if (operation === 'mkdir') {
+        if (!resolved.relPath) throw makeNasError('Thiếu tên thư mục cần tạo.', 'NAS_INVALID_PATH', 400);
+        await webdavEnsureDir(nasCfg, resolved.fullRelPath);
+        space.stats.writes = (space.stats.writes || 0) + 1;
+        space.stats.lastAccessAt = new Date().toISOString();
+        space.stats.lastError = null;
+        this.save();
+        return { ok: true, spaceId: space.id, area: resolved.area, path: resolved.relPath };
+      }
+
+      if (operation === 'read') {
+        if (!resolved.relPath) throw makeNasError('Thiếu đường dẫn file cần đọc.', 'NAS_INVALID_PATH', 400);
+        const maxBytes = params.asBuffer ? MAX_CLOUD_UPLOAD_BYTES : MAX_CLOUD_READ_BYTES;
+        const out = await webdavReadFile(nasCfg, resolved.fullRelPath, { asBuffer: Boolean(params.asBuffer), maxBytes });
+        space.stats.reads = (space.stats.reads || 0) + 1;
+        space.stats.lastAccessAt = new Date().toISOString();
+        space.stats.lastError = null;
+        drive.stats.reads = (drive.stats.reads || 0) + 1;
+        drive.stats.lastSyncAt = space.stats.lastAccessAt;
+        this.save();
+        return { ...out, spaceId: space.id, area: resolved.area, path: resolved.relPath };
+      }
+
+      if (operation === 'write' || operation === 'append') {
+        if (!resolved.relPath) throw makeNasError('Thiếu đường dẫn file cần ghi.', 'NAS_INVALID_PATH', 400);
+        let buf = params.contentBase64
+          ? Buffer.from(String(params.contentBase64), 'base64')
+          : Buffer.from(String(params.content ?? ''), 'utf8');
+
+        if (operation === 'append') {
+          let prev = '';
+          try {
+            const cur = await webdavReadFile(nasCfg, resolved.fullRelPath, { asBuffer: false, maxBytes: MAX_CLOUD_READ_BYTES });
+            prev = cur.content || '';
+          } catch (err) {
+            if (err.code !== 'NAS_NOT_FOUND') throw err;
+          }
+          const added = buf.toString('utf8');
+          const joined = prev ? `${prev.replace(/\n$/, '')}\n${added}` : added;
+          buf = Buffer.from(joined, 'utf8');
+        }
+
+        if (buf.length > MAX_CLOUD_UPLOAD_BYTES) {
+          throw makeNasError(`File vượt quá giới hạn ${Math.round(MAX_CLOUD_UPLOAD_BYTES / 1024 / 1024)} MB.`, 'NAS_SIZE_LIMIT', 413);
+        }
+        const quotaBytes = (Number(space.quotaMb) || 0) * 1024 * 1024;
+        if (quotaBytes > 0 && (space.stats.bytesWritten || 0) + buf.length > quotaBytes) {
+          throw makeNasError(`Phân vùng NAS đã vượt hạn mức ${space.quotaMb} MB.`, 'NAS_QUOTA_EXCEEDED', 413);
+        }
+
+        await webdavWriteFile(nasCfg, resolved.fullRelPath, buf, {
+          mimeType: params.mimeType || 'text/plain; charset=utf-8'
+        });
+        space.stats.writes = (space.stats.writes || 0) + 1;
+        space.stats.bytesWritten = (space.stats.bytesWritten || 0) + buf.length;
+        space.stats.lastAccessAt = new Date().toISOString();
+        space.stats.lastError = null;
+        drive.stats.writes = (drive.stats.writes || 0) + 1;
+        drive.stats.lastSyncAt = space.stats.lastAccessAt;
+        this.save();
+        return {
+          ok: true,
+          spaceId: space.id,
+          area: resolved.area,
+          path: resolved.relPath,
+          size: buf.length,
+          op: operation
+        };
+      }
+
+      if (operation === 'delete') {
+        if (!resolved.relPath) {
+          throw makeNasError('Không thể xóa thư mục gốc phân vùng của Local AI.', 'NAS_SANDBOX_VIOLATION', 403);
+        }
+        const out = await webdavDelete(nasCfg, resolved.fullRelPath);
+        space.stats.writes = (space.stats.writes || 0) + 1;
+        space.stats.lastAccessAt = new Date().toISOString();
+        space.stats.lastError = null;
+        this.save();
+        return { ...out, spaceId: space.id, area: resolved.area, path: resolved.relPath };
+      }
+
+      throw makeNasError(`Không hỗ trợ thao tác NAS: ${operation}`, 'NAS_INVALID_OP', 400);
+    } catch (err) {
+      space.stats.lastError = err.message;
+      this.save();
+      throw err;
+    }
+  }
+
+  exportSwarmNasSyncPayload(peerToken) {
+    const cfg = this.getConfig ? this.getConfig() : {};
+    const nasDrives = this.vault.drives
+      .filter((d) => d.kind === 'nas-webdav' && d.enabled !== false && d.syncToSwarm !== false && d.webdavUrl)
+      .map((d) => ({
+        syncId: d.syncId || d.id,
+        provider: d.provider || 'webdav',
+        name: d.name,
+        webdavUrl: d.webdavUrl,
+        webdavBasePath: d.webdavBasePath || '',
+        username: d.username || '',
+        passwordPeerEnc: d.passwordEnc ? encryptForPeer(decryptSecret(d.passwordEnc), peerToken) : '',
+        allowInsecureTls: Boolean(d.allowInsecureTls),
+        aiFolder: d.aiFolder || DEFAULT_AI_FOLDER,
+        backupFolder: d.backupFolder || DEFAULT_BACKUP_FOLDER,
+        defaultSpaceScope: normalizeSpaceScope(d.defaultSpaceScope || 'private'),
+        autoProvisionSpaces: d.autoProvisionSpaces !== false,
+        allowAiReadWrite: d.allowAiReadWrite !== false,
+        useForBackup: d.useForBackup !== false,
+        enabled: d.enabled !== false
+      }));
+
+    return {
+      version: 1,
+      fromNodeId: cfg.nodeId || '',
+      fromNodeName: cfg.nodeName || os.hostname(),
+      syncedAt: new Date().toISOString(),
+      drives: nasDrives
+    };
+  }
+
+  applySwarmNasSyncPayload(payload = {}, { peerToken = '', fromNodeId = '', fromNodeName = '' } = {}) {
+    const incoming = Array.isArray(payload.drives) ? payload.drives : [];
+    const applied = [];
+
+    for (const item of incoming) {
+      if (!item?.webdavUrl) continue;
+      let cleanUrl;
+      let cleanBase;
+      try {
+        cleanUrl = normalizeWebdavUrl(item.webdavUrl);
+        cleanBase = normalizeWebdavBasePath(item.webdavBasePath || '');
+      } catch {
+        continue;
+      }
+
+      const plainPass = item.passwordPeerEnc && peerToken ? decryptFromPeer(item.passwordPeerEnc, peerToken) : '';
+      const existing = this.vault.drives.find(
+        (d) =>
+          d.kind === 'nas-webdav' &&
+          ((item.syncId && d.syncId === item.syncId) ||
+            (d.webdavUrl === cleanUrl && (d.webdavBasePath || '') === cleanBase))
+      );
+
+      const saved = this.upsertNasDrive({
+        id: existing?.id,
+        syncId: item.syncId || existing?.syncId,
+        provider: item.provider || 'webdav',
+        name: item.name,
+        webdavUrl: cleanUrl,
+        webdavBasePath: cleanBase,
+        username: item.username || '',
+        password: plainPass || undefined,
+        allowInsecureTls: Boolean(item.allowInsecureTls),
+        aiFolder: item.aiFolder || DEFAULT_AI_FOLDER,
+        backupFolder: item.backupFolder || DEFAULT_BACKUP_FOLDER,
+        defaultSpaceScope: item.defaultSpaceScope || 'private',
+        autoProvisionSpaces: item.autoProvisionSpaces !== false,
+        syncToSwarm: true,
+        allowAiReadWrite: item.allowAiReadWrite !== false,
+        useForBackup: item.useForBackup !== false,
+        enabled: item.enabled !== false,
+        syncedFromNodeId: fromNodeId || payload.fromNodeId || '',
+        syncedFromNodeName: fromNodeName || payload.fromNodeName || '',
+        syncedAt: payload.syncedAt || new Date().toISOString()
+      });
+      applied.push(saved);
+    }
+
+    return { ok: true, appliedCount: applied.length, drives: applied };
+  }
+
+  // =========================================================
+  // Resumable Internet Chunked Upload & Folder Auto-Hydration for AI
+  // =========================================================
+  _getActiveNasDrive(driveId = '') {
+    const drives = this.vault.drives || [];
+    if (driveId) {
+      const d = drives.find((x) => x.id === driveId && x.kind === 'nas-webdav');
+      if (!d) throw makeNasError(`Không tìm thấy ổ NAS: ${driveId}`, 'NAS_NOT_FOUND', 404);
+      if (d.enabled === false) throw makeNasError(`Ổ NAS "${d.name}" đang tạm tắt.`, 'NAS_DRIVE_DISABLED', 403);
+      return d;
+    }
+    const d = drives.find((x) => x.kind === 'nas-webdav' && x.enabled !== false && x.webdavUrl);
+    if (!d) throw makeNasError('Chưa có ổ NAS WebDAV nào đang hoạt động.', 'NAS_NOT_FOUND', 404);
+    return d;
+  }
+
+  _pruneStaleNasUploadSessions() {
+    const cutoff = Date.now() - 12 * 3600 * 1000;
+    for (const [id, sess] of this.nasUploadSessions.entries()) {
+      if ((sess.updatedAt || sess.createdAt || 0) < cutoff) {
+        this.nasUploadSessions.delete(id);
+        if (sess.stageDir) {
+          try { fs.rmSync(sess.stageDir, { recursive: true, force: true }); } catch {}
+        }
+      }
+    }
+  }
+
+  initNasChunkUpload({
+    driveId = '',
+    folderName = '',
+    relFilePath = '',
+    fileName = 'file.bin',
+    totalSize = 0,
+    totalChunks = 1,
+    chunkSize = DEFAULT_NAS_CHUNK_SIZE,
+    mimeType = 'application/octet-stream'
+  } = {}) {
+    this._pruneStaleNasUploadSessions();
+    const drive = this._getActiveNasDrive(driveId);
+    const cleanFolder = sanitizeNasSlug(folderName || `drop-${Date.now()}`, `drop-${Date.now()}`);
+    const cleanRelFile = sanitizeNasRelPath(relFilePath || fileName, { rejectTraversal: true });
+    if (!cleanRelFile) throw makeNasError('Thiếu tên file hoặc đường dẫn tương đối.', 'NAS_INVALID_PATH', 400);
+
+    const aiFolder = sanitizeNasRelPath(drive.aiFolder || DEFAULT_AI_FOLDER) || DEFAULT_AI_FOLDER;
+    const targetNasPath = `${aiFolder}/drops/${cleanFolder}/${cleanRelFile}`;
+    const safeChunkSize = Math.max(256 * 1024, Math.min(32 * 1024 * 1024, Number(chunkSize) || DEFAULT_NAS_CHUNK_SIZE));
+    const safeTotalSize = Math.max(0, Number(totalSize) || 0);
+    const safeTotalChunks = safeTotalSize === 0 ? 1 : Math.max(1, Number(totalChunks) || Math.ceil(safeTotalSize / safeChunkSize));
+
+    const uploadId = `nup-${crypto.randomBytes(6).toString('hex')}`;
+    const stageDir = path.join(NAS_UPLOADS_DIR, uploadId);
+    const partPath = path.join(stageDir, 'part.bin');
+    fs.mkdirSync(stageDir, { recursive: true });
+    fs.writeFileSync(partPath, Buffer.alloc(0));
+
+    const session = {
+      uploadId,
+      driveId: drive.id,
+      driveName: drive.name,
+      folderName: cleanFolder,
+      relFilePath: cleanRelFile,
+      targetNasPath,
+      mimeType: String(mimeType || 'application/octet-stream'),
+      totalSize: safeTotalSize,
+      totalChunks: safeTotalChunks,
+      chunkSize: safeChunkSize,
+      receivedChunks: new Set(),
+      receivedBytes: 0,
+      stageDir,
+      partPath,
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    };
+    this.nasUploadSessions.set(uploadId, session);
+
+    return {
+      ok: true,
+      uploadId,
+      driveId: drive.id,
+      folderName: cleanFolder,
+      relFilePath: cleanRelFile,
+      targetNasPath,
+      chunkSize: safeChunkSize,
+      totalChunks: safeTotalChunks
+    };
+  }
+
+  async writeNasUploadChunk(uploadId, chunkIndexRaw, readableStream, { maxChunkBytes = 40 * 1024 * 1024 } = {}) {
+    const session = this.nasUploadSessions.get(String(uploadId || '').trim());
+    if (!session) throw makeNasError('Phiên upload NAS không tồn tại hoặc đã hết hạn.', 'NAS_UPLOAD_NOT_FOUND', 404);
+
+    const chunkIndex = Number(chunkIndexRaw);
+    if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= session.totalChunks) {
+      throw makeNasError(`Chỉ số chunk không hợp lệ: ${chunkIndexRaw}`, 'NAS_INVALID_CHUNK', 400);
+    }
+
+    const baseOffset = chunkIndex * session.chunkSize;
+    let writtenInChunk = 0;
+    const fh = await fs.promises.open(session.partPath, 'r+');
+    try {
+      for await (const rawChunk of readableStream) {
+        const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+        if (writtenInChunk + buf.length > maxChunkBytes) {
+          throw makeNasError(`Chunk vượt quá giới hạn ${Math.round(maxChunkBytes / 1024 / 1024)} MB.`, 'NAS_SIZE_LIMIT', 413);
+        }
+        if (buf.length > 0) {
+          await fh.write(buf, 0, buf.length, baseOffset + writtenInChunk);
+          writtenInChunk += buf.length;
+        }
+      }
+    } finally {
+      await fh.close();
+    }
+
+    if (!session.receivedChunks.has(chunkIndex)) {
+      session.receivedChunks.add(chunkIndex);
+      session.receivedBytes += writtenInChunk;
+    }
+    session.updatedAt = Date.now();
+
+    return {
+      ok: true,
+      uploadId: session.uploadId,
+      chunkIndex,
+      chunkBytes: writtenInChunk,
+      receivedChunksCount: session.receivedChunks.size,
+      totalChunks: session.totalChunks,
+      receivedBytes: session.receivedBytes
+    };
+  }
+
+  async completeNasChunkUpload(uploadId) {
+    const id = String(uploadId || '').trim();
+    const session = this.nasUploadSessions.get(id);
+    if (!session) throw makeNasError('Phiên upload NAS không tồn tại hoặc đã hoàn tất.', 'NAS_UPLOAD_NOT_FOUND', 404);
+
+    const drive = this._getActiveNasDrive(session.driveId);
+    const nasCfg = this.getNasDriveConfig(drive);
+
+    if (!fs.existsSync(session.partPath)) {
+      throw makeNasError('Không tìm thấy file staging trên máy chủ.', 'NAS_IO_ERROR', 500);
+    }
+
+    const statSize = fs.statSync(session.partPath).size;
+    await webdavWriteStream(nasCfg, session.targetNasPath, session.partPath, {
+      mimeType: session.mimeType
+    });
+
+    this.nasUploadSessions.delete(id);
+    try { fs.rmSync(session.stageDir, { recursive: true, force: true }); } catch {}
+
+    // Record / update Drop Folder metadata
+    if (!Array.isArray(this.vault.nasDropFolders)) this.vault.nasDropFolders = [];
+    const aiFolder = sanitizeNasRelPath(drive.aiFolder || DEFAULT_AI_FOLDER) || DEFAULT_AI_FOLDER;
+    const folderNasPath = `${aiFolder}/drops/${session.folderName}`;
+    let meta = this.vault.nasDropFolders.find((f) => f.driveId === drive.id && f.folderName === session.folderName);
+    if (!meta) {
+      meta = {
+        folderName: session.folderName,
+        driveId: drive.id,
+        driveName: drive.name,
+        nasPath: folderNasPath,
+        fileCount: 0,
+        totalBytes: 0,
+        lastUploadAt: new Date().toISOString()
+      };
+      this.vault.nasDropFolders.unshift(meta);
+    }
+    meta.fileCount = (meta.fileCount || 0) + 1;
+    meta.totalBytes = (meta.totalBytes || 0) + statSize;
+    meta.lastUploadAt = new Date().toISOString();
+    this.vault.nasDropFolders = this.vault.nasDropFolders.slice(0, 60);
+
+    drive.stats = drive.stats || { reads: 0, writes: 0, backups: 0 };
+    drive.stats.writes = (drive.stats.writes || 0) + 1;
+    drive.stats.lastSyncAt = new Date().toISOString();
+    this._nasDropsCache.delete(drive.id);
+    this.save();
+
+    this.recordActivity({
+      kind: 'nas-drop-upload',
+      target: `${session.folderName}/${session.relFilePath}`,
+      status: 'ok',
+      message: `Đã đẩy file (${(statSize / (1024 * 1024)).toFixed(2)} MB) lên NAS: ${session.targetNasPath}`
+    });
+
+    return {
+      ok: true,
+      driveId: drive.id,
+      folderName: session.folderName,
+      relFilePath: session.relFilePath,
+      nasPath: session.targetNasPath,
+      folderNasPath,
+      size: statSize,
+      promptExample: `Làm việc với folder ${session.folderName} trên NAS: `
+    };
+  }
+
+  abortNasChunkUpload(uploadId) {
+    const id = String(uploadId || '').trim();
+    const session = this.nasUploadSessions.get(id);
+    if (session) {
+      this.nasUploadSessions.delete(id);
+      try { fs.rmSync(session.stageDir, { recursive: true, force: true }); } catch {}
+    }
+    return { ok: true, aborted: Boolean(session) };
+  }
+
+  async listNasDropFolders({ driveId = '', force = false } = {}) {
+    const activeDrives = (this.vault.drives || []).filter(
+      (d) => d.kind === 'nas-webdav' && d.enabled !== false && d.webdavUrl && (!driveId || d.id === driveId)
+    );
+    if (activeDrives.length === 0) {
+      return { ok: true, hasNas: false, folders: [] };
+    }
+    const drive = activeDrives[0];
+    const cached = this._nasDropsCache.get(drive.id);
+    if (!force && cached && Date.now() - cached.at < 20000) {
+      return cached.data;
+    }
+
+    const aiFolder = sanitizeNasRelPath(drive.aiFolder || DEFAULT_AI_FOLDER) || DEFAULT_AI_FOLDER;
+    const dropsRoot = `${aiFolder}/drops`;
+    const cfg = this.getNasDriveConfig(drive);
+    let remoteDirs = [];
+    try {
+      const entries = await webdavList(cfg, dropsRoot, { baseRelPrefix: dropsRoot });
+      remoteDirs = entries.filter((e) => e.isDirectory);
+    } catch (err) {
+      if (err.code !== 'NAS_NOT_FOUND') {
+        // Return cached/vault metadata even if NAS is momentarily unreachable
+        const fallback = (this.vault.nasDropFolders || [])
+          .filter((f) => f.driveId === drive.id)
+          .map((f) => ({
+            name: f.folderName,
+            nasPath: f.nasPath,
+            driveId: drive.id,
+            driveName: drive.name,
+            fileCount: f.fileCount || 0,
+            totalBytes: f.totalBytes || 0,
+            lastUploadAt: f.lastUploadAt || '',
+            offlineFallback: true
+          }));
+        return { ok: true, hasNas: true, driveId: drive.id, driveName: drive.name, dropsRoot, folders: fallback, warning: err.message };
+      }
+    }
+
+    const vaultMetaByName = new Map(
+      (this.vault.nasDropFolders || [])
+        .filter((f) => f.driveId === drive.id)
+        .map((f) => [f.folderName.toLowerCase(), f])
+    );
+
+    const folders = remoteDirs.map((dir) => {
+      const meta = vaultMetaByName.get(dir.name.toLowerCase());
+      return {
+        name: dir.name,
+        nasPath: `${dropsRoot}/${dir.name}`,
+        driveId: drive.id,
+        driveName: drive.name,
+        modifiedAt: dir.modifiedAt || meta?.lastUploadAt || '',
+        fileCount: meta?.fileCount || 0,
+        totalBytes: meta?.totalBytes || 0,
+        lastUploadAt: meta?.lastUploadAt || dir.modifiedAt || ''
+      };
+    });
+
+    const out = { ok: true, hasNas: true, driveId: drive.id, driveName: drive.name, dropsRoot, folders };
+    this._nasDropsCache.set(drive.id, { at: Date.now(), data: out });
+    return out;
+  }
+
+  async deleteNasDropFolder(folderName, { driveId = '' } = {}) {
+    const drive = this._getActiveNasDrive(driveId);
+    const cleanName = sanitizeNasRelPath(folderName, { rejectTraversal: true });
+    if (!cleanName || cleanName.includes('/')) {
+      throw makeNasError('Tên Drop Folder không hợp lệ.', 'NAS_INVALID_PATH', 400);
+    }
+    const aiFolder = sanitizeNasRelPath(drive.aiFolder || DEFAULT_AI_FOLDER) || DEFAULT_AI_FOLDER;
+    const fullPath = `${aiFolder}/drops/${cleanName}`;
+    await webdavDelete(this.getNasDriveConfig(drive), fullPath);
+    this.vault.nasDropFolders = (this.vault.nasDropFolders || []).filter(
+      (f) => !(f.driveId === drive.id && f.folderName.toLowerCase() === cleanName.toLowerCase())
+    );
+    this._nasDropsCache.delete(drive.id);
+    this.save();
+    return { ok: true, deleted: fullPath };
+  }
+
+  async resolveNasFolderFromPrompt(instruction = '', { explicitFolder = '', driveId = '' } = {}) {
+    const activeDrives = (this.vault.drives || []).filter(
+      (d) => d.kind === 'nas-webdav' && d.enabled !== false && d.allowAiReadWrite !== false && d.webdavUrl && (!driveId || d.id === driveId)
+    );
+    if (activeDrives.length === 0) return null;
+
+    const drive = activeDrives[0];
+    const cfg = this.getNasDriveConfig(drive);
+    const aiFolder = sanitizeNasRelPath(drive.aiFolder || DEFAULT_AI_FOLDER) || DEFAULT_AI_FOLDER;
+
+    const candidates = [];
+    const seen = new Set();
+    const addCand = (raw) => {
+      const c = String(raw || '').trim().replace(/^\/+|\/+$/g, '');
+      if (!c) return;
+      try {
+        const clean = sanitizeNasRelPath(c, { rejectTraversal: true });
+        if (!clean || seen.has(clean.toLowerCase())) return;
+        seen.add(clean.toLowerCase());
+        candidates.push(clean);
+      } catch {}
+    };
+
+    if (explicitFolder) addCand(explicitFolder);
+    for (const c of extractNasFolderCandidatesFromText(instruction)) addCand(c);
+
+    // Also match against known drop folder names if mentioned anywhere in prompt
+    const dropsInfo = await this.listNasDropFolders({ driveId: drive.id }).catch(() => ({ folders: [] }));
+    const dropFolders = dropsInfo?.folders || [];
+    const lowerInstr = String(instruction || '').toLowerCase();
+    for (const df of dropFolders) {
+      if (df.name && df.name.length >= 3 && lowerInstr.includes(df.name.toLowerCase())) {
+        addCand(df.name);
+      }
+    }
+
+    if (candidates.length === 0) return null;
+
+    for (const cand of candidates) {
+      const exactDropMatch = dropFolders.find((df) => df.name.toLowerCase() === cand.toLowerCase());
+      const probePaths = [];
+      if (exactDropMatch) probePaths.push(exactDropMatch.nasPath);
+      probePaths.push(`${aiFolder}/drops/${cand}`);
+      probePaths.push(`${aiFolder}/shared/${cand}`);
+      probePaths.push(`${aiFolder}/${cand}`);
+      probePaths.push(cand);
+
+      const tried = new Set();
+      for (const nasPath of probePaths) {
+        if (tried.has(nasPath)) continue;
+        tried.add(nasPath);
+        try {
+          const entries = await webdavList(cfg, nasPath, { baseRelPrefix: nasPath });
+          return {
+            ok: true,
+            drive,
+            folderName: cand.split('/').pop() || cand,
+            nasFolderPath: nasPath,
+            entries
+          };
+        } catch {
+          // continue probing next candidate path
+        }
+      }
+    }
+
+    return null;
+  }
+
+  async hydrateNasFolderForAiTask({
+    drive,
+    folderName,
+    nasFolderPath,
+    jobId = '',
+    maxTextFiles = 24,
+    maxTextTotalBytes = 180 * 1024,
+    maxSingleTextBytes = 512 * 1024,
+    maxBinaryDownloadBytes = 512 * 1024 * 1024
+  } = {}) {
+    const nasDrive = typeof drive === 'string' ? this._getActiveNasDrive(drive) : drive;
+    const cfg = this.getNasDriveConfig(nasDrive);
+    const items = await webdavListRecursive(cfg, nasFolderPath, { maxDepth: 4, maxFiles: 150 });
+
+    const safeJob = sanitizeNasSlug(jobId || `task-${Date.now()}`, 'task');
+    const safeFolder = sanitizeNasSlug(folderName || 'nas-folder', 'nas-folder');
+    const localDir = path.join(NAS_WORK_DIR, safeJob, safeFolder);
+    fs.mkdirSync(localDir, { recursive: true });
+
+    const tree = [];
+    const filesContext = [];
+    const manifest = [];
+    const skippedLargeFiles = [];
+    let totalBytes = 0;
+    let totalTextBytes = 0;
+    let downloadedCount = 0;
+
+    for (const item of items) {
+      if (item.isDirectory) {
+        tree.push(`${item.relPath}/`);
+        fs.mkdirSync(path.join(localDir, ...item.relPath.split('/')), { recursive: true });
+        continue;
+      }
+      tree.push(item.relPath);
+      totalBytes += item.size;
+      const localPath = path.join(localDir, ...item.relPath.split('/'));
+
+      if (item.size > maxBinaryDownloadBytes) {
+        skippedLargeFiles.push({ relPath: item.relPath, size: item.size });
+        manifest.push({
+          relPath: item.relPath,
+          size: item.size,
+          downloaded: false,
+          reason: `File > ${Math.round(maxBinaryDownloadBytes / 1024 / 1024)} MB (truy cập trực tiếp trên NAS: ${item.fullRelPath})`
+        });
+        continue;
+      }
+
+      try {
+        await webdavDownloadToFile(cfg, item.fullRelPath, localPath, { maxBytes: maxBinaryDownloadBytes });
+        downloadedCount += 1;
+        let loadedAsText = false;
+        if (
+          TEXT_EXT_RE.test(item.name) &&
+          item.size <= maxSingleTextBytes &&
+          filesContext.length < maxTextFiles &&
+          totalTextBytes < maxTextTotalBytes
+        ) {
+          const buf = fs.readFileSync(localPath);
+          if (!buf.subarray(0, 2048).includes(0)) {
+            const sliceMax = Math.min(buf.length, maxTextTotalBytes - totalTextBytes);
+            const content = buf.subarray(0, sliceMax).toString('utf8');
+            filesContext.push({ path: item.relPath, content });
+            totalTextBytes += sliceMax;
+            loadedAsText = true;
+          }
+        }
+        manifest.push({
+          relPath: item.relPath,
+          size: item.size,
+          downloaded: true,
+          localPath,
+          loadedAsText
+        });
+      } catch (err) {
+        manifest.push({
+          relPath: item.relPath,
+          size: item.size,
+          downloaded: false,
+          reason: err.message
+        });
+      }
+    }
+
+    nasDrive.stats = nasDrive.stats || { reads: 0, writes: 0, backups: 0 };
+    nasDrive.stats.reads = (nasDrive.stats.reads || 0) + 1;
+    nasDrive.stats.lastSyncAt = new Date().toISOString();
+    this.save();
+
+    return {
+      ok: true,
+      driveId: nasDrive.id,
+      driveName: nasDrive.name,
+      folderName,
+      nasFolderPath,
+      localDir,
+      tree,
+      filesContext,
+      manifest,
+      totalFiles: manifest.length,
+      totalBytes,
+      downloadedCount,
+      skippedLargeFiles
+    };
+  }
+
+  async uploadNasTaskOutputs({ driveId = '', nasFolderPath = '', patches = [], localOutputDir = '', space = null } = {}) {
+    const drive = this._getActiveNasDrive(driveId);
+    const cfg = this.getNasDriveConfig(drive);
+    const cleanRoot = sanitizeNasRelPath(nasFolderPath, { rejectTraversal: true });
+    if (!cleanRoot) throw makeNasError('Thiếu đường dẫn nasFolderPath.', 'NAS_INVALID_PATH', 400);
+
+    const nasOutputRoot = `${cleanRoot}/_ai-output`;
+    const uploadedFiles = [];
+
+    for (const p of patches || []) {
+      if (!p?.path || typeof p.content !== 'string') continue;
+      let cleanRel;
+      try {
+        cleanRel = sanitizeNasRelPath(p.path, { rejectTraversal: true });
+      } catch {
+        continue;
+      }
+      if (!cleanRel) continue;
+      const targetPath = `${nasOutputRoot}/${cleanRel}`;
+      await webdavWriteFile(cfg, targetPath, p.content, { mimeType: 'text/plain; charset=utf-8' });
+      uploadedFiles.push(cleanRel);
+    }
+
+    if (localOutputDir && fs.existsSync(localOutputDir)) {
+      const walkLocal = async (dir, relBase = '') => {
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, ent.name);
+          const rel = relBase ? `${relBase}/${ent.name}` : ent.name;
+          if (ent.isDirectory()) {
+            await walkLocal(full, rel);
+          } else if (!uploadedFiles.includes(rel)) {
+            await webdavWriteStream(cfg, `${nasOutputRoot}/${rel}`, full);
+            uploadedFiles.push(rel);
+          }
+        }
+      };
+      await walkLocal(localOutputDir);
+    }
+
+    if (space && space.enabled !== false && patches?.length > 0) {
+      const folderSlug = sanitizeNasSlug(cleanRoot.split('/').pop() || 'task', 'task');
+      for (const p of patches.slice(0, 10)) {
+        if (!p?.path || typeof p.content !== 'string') continue;
+        try {
+          await this.executeScopedAiNasOp({ space, drive }, 'write', {
+            area: 'private',
+            path: `outputs/${folderSlug}/${p.path}`,
+            content: p.content
+          });
+        } catch {}
+      }
+    }
+
+    return { ok: true, nasOutputPath: nasOutputRoot, uploadedFiles };
   }
 
   async syncLocalFileWithDrive({ direction = 'upload', driveId, localPath, remotePath, caller = 'user' }) {

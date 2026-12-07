@@ -26,6 +26,7 @@ import {
   scoreNodeForSubtask,
   buildExecutionWaves
 } from './workflow-engine.mjs';
+import { extractNasActionsFromReply } from './nas-webdav.mjs';
 
 const CHAT_PATH = path.join(DATA_DIR, 'chat.messages.json');
 const CONVERSATIONS_PATH = path.join(DATA_DIR, 'chat.conversations.json');
@@ -837,7 +838,7 @@ export class SwarmOrchestrator {
     return res.json();
   }
 
-  async dispatchWorkerSubtask({ targetNodeId, engine, model, instruction, projectTree, filesContext, targetFiles, actions = null, leadAi = null }) {
+  async dispatchWorkerSubtask({ targetNodeId, engine, model, instruction, projectTree, filesContext, targetFiles, actions = null, leadAi = null, nasTaskDir = '' }) {
     const cfg = this.getConfig();
     const startedAt = Date.now();
     const eng = String(engine || 'local-ai').trim();
@@ -972,6 +973,8 @@ export class SwarmOrchestrator {
         model,
         config: cfg,
         aiPool: this.aiPool,
+        cloudHub: this.cloudHub,
+        nasTaskDir,
         availableClis: selfClis,
         nodeId: resolvedNodeId,
         callExternalApiFn: this.callMeshExternalApi
@@ -987,7 +990,7 @@ export class SwarmOrchestrator {
     const res = await fetcher('/api/swarm/worker-run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ instruction, projectTree, filesContext, targetFiles, engine: effectiveEng, model })
+      body: JSON.stringify({ instruction, projectTree, filesContext, targetFiles, engine: effectiveEng, model, nasTaskDir })
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `Worker ${resolved.node.nodeName} gặp lỗi.`);
@@ -1019,7 +1022,7 @@ export class SwarmOrchestrator {
   }
 
   // Main Entry: Start a Chat / Auto-Swarm Job (returns immediately with jobId, runs async with live updates!)
-  async submitChatRequest({ text, mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '', workflowOverride = null }) {
+  async submitChatRequest({ text, mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', nasFolder = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '', workflowOverride = null }) {
     const cleanText = String(text || '').trim();
     if (!cleanText) throw new Error('Vui lòng nhập nội dung yêu cầu.');
 
@@ -1232,6 +1235,9 @@ export class SwarmOrchestrator {
       projectId: resolvedProjectId,
       projectName: resolvedProjectName,
       projectPath: resolvedProjectPath,
+      nasFolder: String(nasFolder || '').trim(),
+      nasContext: null,
+      nasOutputInfo: null,
       workflow: {
         projectKey,
         presetId: wfMerged.presetId || 'hardware-optimal',
@@ -1327,6 +1333,55 @@ export class SwarmOrchestrator {
       cancelled: false
     };
 
+    // 0. Auto-resolve & hydrate NAS Folder if user named a folder or picked one in Chat!
+    let nasHydrated = null;
+    if (this.cloudHub && typeof this.cloudHub.resolveNasFolderFromPrompt === 'function') {
+      try {
+        const matched = await this.cloudHub.resolveNasFolderFromPrompt(job.instruction, { explicitFolder: job.nasFolder || '' });
+        if (matched) {
+          this.updateChatByJobId(job.id, {
+            text: `🗄️ Đang lấy dữ liệu từ thư mục NAS \`${matched.folderName}\` (\`${matched.nasFolderPath}\`) cho AI...`,
+            meta: { status: job.status }
+          });
+          nasHydrated = await this.cloudHub.hydrateNasFolderForAiTask({
+            drive: matched.drive,
+            folderName: matched.folderName,
+            nasFolderPath: matched.nasFolderPath,
+            jobId: job.id
+          });
+          job.nasContext = {
+            driveId: nasHydrated.driveId,
+            driveName: nasHydrated.driveName,
+            folderName: nasHydrated.folderName,
+            nasFolderPath: nasHydrated.nasFolderPath,
+            localDir: nasHydrated.localDir,
+            totalFiles: nasHydrated.totalFiles,
+            totalBytes: nasHydrated.totalBytes,
+            downloadedCount: nasHydrated.downloadedCount
+          };
+          this.saveJobs();
+        }
+      } catch (err) {
+        this.postBusMessage({ from: 'orchestrator', content: `⚠️ Không thể tải folder NAS: ${err.message}` });
+      }
+    }
+
+    const buildNasContextPromptBlock = (hyd) => {
+      if (!hyd) return '';
+      const manifestLines = (hyd.manifest || []).slice(0, 60).map((m) =>
+        `- ${m.relPath} (${(m.size / 1024).toFixed(1)} KB${m.downloaded ? `, local: ${m.localPath}` : `, chưa tải: ${m.reason || ''}`})`
+      );
+      const textBlocks = (hyd.filesContext || []).map((f) =>
+        `--- NAS FILE: ${f.path} ---\n${String(f.content || '').slice(0, 12000)}`
+      );
+      return [
+        `## Dữ liệu từ thư mục NAS "${hyd.folderName}" (${hyd.nasFolderPath} trên ${hyd.driveName}):`,
+        `- Tổng số file: ${hyd.totalFiles} • Thư mục đã tải sẵn cục bộ: \`${hyd.localDir}\``,
+        manifestLines.length > 0 ? `- Danh sách file:\n${manifestLines.join('\n')}` : '',
+        textBlocks.length > 0 ? `\nNội dung các file văn bản/code trong folder:\n${textBlocks.join('\n\n')}` : ''
+      ].filter(Boolean).join('\n');
+    };
+
     // 1. Direct Chat Mode (fast 1-on-1 reply from chosen AI — isolated to job.conversationId!)
     if (job.mode === 'direct') {
       this._setWorkflowStage(job, 'execute', 'running');
@@ -1365,7 +1420,18 @@ export class SwarmOrchestrator {
         .slice(-historyWindow)
         .map((m) => ({ role: m.role, content: String(m.text || '').slice(0, 4000) }));
 
-      const cloudHint = this.cloudHub ? this.cloudHub.getSummaryForAiPrompt() : '';
+      const cloudHint = this.cloudHub
+        ? this.cloudHub.getSummaryForAiPrompt({
+            nodeId: job.leadAi.nodeId,
+            nodeName: job.leadAi.nodeName,
+            engine: job.leadAi.engine,
+            model: job.leadAi.model
+          })
+        : '';
+      const nasPromptBlock = buildNasContextPromptBlock(nasHydrated);
+      const directUserPrompt = nasPromptBlock
+        ? `${job.instruction}\n\n${nasPromptBlock}`
+        : job.instruction;
       const res = await this.callNodeAi({
         targetNodeId: job.leadAi.nodeId,
         engine: job.leadAi.engine,
@@ -1377,10 +1443,79 @@ export class SwarmOrchestrator {
           },
           ...recentContext
         ],
-        prompt: job.instruction
+        prompt: directUserPrompt
       });
 
-      const finalReply = allianceFallbackNote + res.reply;
+      let replyText = res.reply;
+      if (this.cloudHub && (res.engine || job.leadAi.engine) === 'local-ai') {
+        const nasActions = extractNasActionsFromReply(replyText, 5);
+        if (nasActions.length > 0) {
+          try {
+            const ensured = this.cloudHub.ensureLocalAiSpace({
+              nodeId: res.nodeId || job.leadAi.nodeId,
+              nodeName: res.nodeName || job.leadAi.nodeName,
+              engine: 'local-ai',
+              model: res.model || job.leadAi.model,
+              createFoldersOnNas: false
+            });
+            const nasLogs = [];
+            const readResults = [];
+            for (const act of nasActions) {
+              try {
+                const nasOut = await this.cloudHub.executeScopedAiNasOp(
+                  { space: ensured.space, drive: ensured.drive },
+                  act.op,
+                  act
+                );
+                if (act.op === 'read') {
+                  readResults.push({ path: act.path, area: act.area, content: String(nasOut.content || '').slice(0, 8000) });
+                  nasLogs.push(`- 🗄️ NAS [${ensured.space.agentLabel}]: đã đọc \`${act.area}:${act.path}\` (${nasOut.size || 0} B)`);
+                } else if (act.op === 'list') {
+                  const listPreview = (nasOut.entries || []).slice(0, 40).map((e) => `${e.isDirectory ? '[DIR]' : '[FILE]'} ${e.path}`).join('\n');
+                  readResults.push({ path: act.path || '/', area: act.area, entries: listPreview });
+                  nasLogs.push(`- 🗄️ NAS [${ensured.space.agentLabel}]: đã liệt kê \`${act.area}:${act.path || '/'}\` (${(nasOut.entries || []).length} mục)`);
+                } else {
+                  nasLogs.push(`- 🗄️ NAS [${ensured.space.agentLabel}]: ${act.op} \`${act.area}:${act.path}\` ✅`);
+                }
+              } catch (nasErr) {
+                nasLogs.push(`- ⚠️ NAS [${ensured.space.agentLabel}] chặn/lỗi (${act.op} \`${act.path || ''}\`): ${nasErr.message}`);
+              }
+            }
+            if (readResults.length > 0) {
+              const followUp = await this.callNodeAi({
+                targetNodeId: res.nodeId || job.leadAi.nodeId,
+                engine: 'local-ai',
+                model: res.model || job.leadAi.model,
+                messages: [
+                  {
+                    role: 'system',
+                    content: `Bạn là trợ lý AI của TunLink trên ${res.nodeName || job.leadAi.nodeName}. Dựa vào dữ liệu vừa đọc từ kho NAS riêng của bạn để trả lời người dùng ngắn gọn bằng tiếng Việt (không cần xuất lại block nas-action trừ khi cần ghi mới).`
+                  },
+                  ...recentContext,
+                  { role: 'user', content: job.instruction },
+                  {
+                    role: 'user',
+                    content: `Kết quả từ kho NAS riêng (${ensured.space.rootRelPath}):\n${readResults
+                      .map((r) => (r.content !== undefined ? `--- ${r.area}:${r.path} ---\n${r.content}` : `--- LIST ${r.area}:${r.path} ---\n${r.entries || '(trống)'}`))
+                      .join('\n\n')}`
+                  }
+                ]
+              }).catch(() => null);
+              if (followUp?.reply) {
+                replyText = followUp.reply;
+              }
+            }
+            if (nasLogs.length > 0) {
+              replyText = `${replyText}\n\n${nasLogs.join('\n')}`;
+            }
+          } catch {}
+        }
+      }
+
+      const nasBadge = nasHydrated
+        ? `> 🗄️ **NAS Folder:** \`${nasHydrated.nasFolderPath}\` (${nasHydrated.totalFiles} file đã nạp)\n\n`
+        : '';
+      const finalReply = allianceFallbackNote + nasBadge + replyText;
       job.status = 'done';
       job.finalSummary = finalReply;
       job.finishedAt = new Date().toISOString();
@@ -1432,6 +1567,8 @@ export class SwarmOrchestrator {
         this.matrix?.endFlow(treeFlow, { status: 'error', detail: err.message });
         this.postBusMessage({ from: 'orchestrator', content: `Cảnh báo đọc cây dự án: ${err.message}` });
       }
+    } else if (nasHydrated?.tree?.length > 0) {
+      projectTree = nasHydrated.tree;
     }
 
     const rosterSummary = roster
@@ -1462,7 +1599,14 @@ export class SwarmOrchestrator {
         }
       }
     }
-    const cloudHint = this.cloudHub ? this.cloudHub.getSummaryForAiPrompt() : '';
+    const cloudHint = this.cloudHub
+      ? this.cloudHub.getSummaryForAiPrompt({
+          nodeId: job.leadAi.nodeId,
+          nodeName: job.leadAi.nodeName,
+          engine: job.leadAi.engine,
+          model: job.leadAi.model
+        })
+      : '';
     const quotaGraph = this.aiPool && typeof this.aiPool.buildCliQuotaGraph === 'function'
       ? this.aiPool.buildCliQuotaGraph({ nodes: rawNodes || roster, ecosystemState: ecoState })
       : null;
@@ -1562,6 +1706,7 @@ export class SwarmOrchestrator {
       catalogHint ? `\n${catalogHint}` : '',
       ecoLines.length > 0 ? `\nPhần mềm AI & Agents liên kết sẵn:\n${ecoLines.join('\n')}` : '',
       cloudHint ? `\n${cloudHint}` : '',
+      nasHydrated ? `\n${buildNasContextPromptBlock(nasHydrated)}` : '',
       allianceAdvisoryHint,
       job.projectName
         ? `\nDự án đích đang host tại: ${job.projectName} (hostNodeId=${job.hostNodeId}, projectId=${job.projectId})\nCấu trúc file dự án:\n${projectTree.slice(0, 120).join('\n')}`
@@ -1879,6 +2024,18 @@ export class SwarmOrchestrator {
                 filesContext = await this.hostReadFiles(job.hostNodeId, job.projectId, contextPaths);
                 this.matrix?.endFlow(readFlow, { status: 'done', detail: `Đã nhận ${filesContext.length} file` });
               }
+              if (nasHydrated?.filesContext?.length > 0) {
+                const existing = new Set(filesContext.map((f) => f.path));
+                const fromNas = contextPaths.length > 0
+                  ? nasHydrated.filesContext.filter((nf) => contextPaths.includes(nf.path))
+                  : nasHydrated.filesContext.slice(0, 12);
+                for (const nf of (fromNas.length > 0 ? fromNas : nasHydrated.filesContext.slice(0, 8))) {
+                  if (!existing.has(nf.path)) {
+                    filesContext.push(nf);
+                    existing.add(nf.path);
+                  }
+                }
+              }
 
               workerFlow = this.matrix?.beginFlow({
                 fromNodeId: job.leadAi.nodeId,
@@ -1901,7 +2058,8 @@ export class SwarmOrchestrator {
                 filesContext,
                 targetFiles: sub.targetFiles,
                 actions: sub.actions || null,
-                leadAi: job.leadAi
+                leadAi: job.leadAi,
+                nasTaskDir: nasHydrated?.localDir || ''
               });
 
               sub.output = workerRes.output || '(Hoàn tất)';
@@ -2038,7 +2196,7 @@ export class SwarmOrchestrator {
       this._setWorkflowStage(job, 'review', 'skipped');
     }
 
-    // 4. Sync all produced code/files straight back to the Host Project!
+    // 4. Sync all produced code/files straight back to the Host Project and/or NAS _ai-output!
     if (job.hostNodeId && job.projectId && allPatches.length > 0) {
       job.status = 'syncing';
       this._setWorkflowStage(job, 'sync', 'running', `${allPatches.length} file`);
@@ -2062,6 +2220,22 @@ export class SwarmOrchestrator {
       this._setWorkflowStage(job, 'sync', 'done', `${job.appliedFiles.length} file`);
     } else {
       this._setWorkflowStage(job, 'sync', 'skipped');
+    }
+
+    if (nasHydrated && allPatches.length > 0 && this.cloudHub && typeof this.cloudHub.uploadNasTaskOutputs === 'function') {
+      try {
+        const upRes = await this.cloudHub.uploadNasTaskOutputs({
+          driveId: nasHydrated.driveId,
+          nasFolderPath: nasHydrated.nasFolderPath,
+          patches: allPatches
+        });
+        job.nasOutputInfo = upRes;
+        if (this._setWorkflowStage) {
+          this._setWorkflowStage(job, 'sync', 'done', `${upRes.uploadedFiles.length} file → NAS`);
+        }
+      } catch (err) {
+        this.postBusMessage({ from: 'orchestrator', content: `⚠️ Không thể đẩy kết quả lên NAS: ${err.message}` });
+      }
     }
 
     // 5. Optional Verification Command on Host Machine
@@ -2127,6 +2301,11 @@ export class SwarmOrchestrator {
     }
     if (job.appliedFiles.length > 0) {
       lines.push('', `📦 **Đã đồng bộ ${job.appliedFiles.length} file về dự án host (${job.projectName}):** \`${job.appliedFiles.join(', ')}\``);
+    }
+    if (job.nasOutputInfo?.uploadedFiles?.length > 0) {
+      lines.push('', `🗄️ **Đã lưu ${job.nasOutputInfo.uploadedFiles.length} file kết quả lên NAS (\`${job.nasOutputInfo.nasOutputPath}\`):** \`${job.nasOutputInfo.uploadedFiles.join(', ')}\``);
+    } else if (job.nasContext?.nasFolderPath) {
+      lines.push('', `🗄️ **Nguồn NAS đã xử lý:** \`${job.nasContext.nasFolderPath}\` (${job.nasContext.totalFiles} file)`);
     }
     if (job.verifyOutput) {
       lines.push('', `🧪 **Kiểm tra:**\n\`\`\`\n${job.verifyOutput.slice(0, 800)}\n\`\`\``);

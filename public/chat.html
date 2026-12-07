@@ -384,6 +384,15 @@
           <span id="proj-ally-shield-pill" class="proj-ally-shield" title="Tự động ẩn API Key, Password, Token, đường dẫn máy cục bộ; cấm máy ngoài đọc file hoặc chạy Shell trên dự án của bạn.">🛡️ Tự ẩn bí mật • Cấm Shell/File</span>
         </div>
 
+        <!-- Optional NAS Drop Folder Context Picker -->
+        <div id="chat-nas-folder-bar" class="chat-nas-bar hidden">
+          <span class="chat-nas-label">🗄️ NAS Folder:</span>
+          <select id="sel-chat-nas-folder" class="chat-nas-select" title="Chọn sẵn thư mục trên NAS hoặc chỉ cần gõ tên folder vào tin nhắn">
+            <option value="">✨ Tự nhận tên folder NAS từ tin nhắn (vd: folder bao-cao-q4)</option>
+          </select>
+          <a href="/?tab=tab-cloud#nas-dropzone" class="btn btn-xs btn-ghost" title="Tải file dung lượng lớn qua Internet lên NAS">📤 Gửi file lớn lên NAS</a>
+        </div>
+
         <form id="chat-form" class="composer">
           <button type="button" id="btn-mic" class="btn mic-btn" title="Bấm để nói chuyện bằng giọng nói">🎙️ Nói</button>
           <textarea id="chat-input" rows="1" placeholder="Nhập yêu cầu hoặc bấm nút Nói để trò chuyện bằng giọng nói với AI..."></textarea>

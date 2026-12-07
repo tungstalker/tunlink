@@ -4586,3 +4586,114 @@ html[data-theme="light"] .host-transfer-panel {
   flex-wrap: wrap;
   margin-top: 10px;
 }
+
+/* WebDAV NAS & Per-Local-AI Isolated Storage */
+.nas-subcard {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+.nas-subcard h3 {
+  margin: 0;
+  font-size: 0.98rem;
+}
+.nas-space-card {
+  border-left: 3px solid var(--primary);
+}
+.nas-scope-banner {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.08);
+}
+html[data-theme="light"] .nas-scope-banner {
+  border-color: rgba(37, 99, 235, 0.3);
+  background: rgba(219, 234, 254, 0.55);
+}
+.nas-test-banner {
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 0.85rem;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+}
+.nas-test-banner.is-ok {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.12);
+}
+.nas-test-banner.is-err {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.12);
+}
+html[data-theme="light"] .nas-test-banner {
+  background: rgba(241, 245, 249, 0.85);
+}
+html[data-theme="light"] .nas-test-banner.is-ok {
+  background: rgba(209, 250, 229, 0.75);
+}
+html[data-theme="light"] .nas-test-banner.is-err {
+  background: rgba(254, 226, 226, 0.75);
+}
+.nas-internet-bar {
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.08);
+}
+html[data-theme="light"] .nas-internet-bar {
+  border-color: rgba(5, 150, 105, 0.3);
+  background: rgba(209, 250, 229, 0.55);
+}
+.nas-dropzone {
+  border: 2px dashed var(--border);
+  border-radius: 12px;
+  padding: 18px 14px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  background: var(--panel-2);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.nas-dropzone.is-dragover {
+  border-color: var(--primary);
+  background: rgba(59, 130, 246, 0.1);
+}
+.nas-dropzone-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+html[data-theme="light"] .nas-dropzone {
+  background: rgba(241, 245, 249, 0.7);
+}
+.nas-progress-wrap {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+}
+html[data-theme="light"] .nas-progress-wrap {
+  background: rgba(248, 250, 252, 0.9);
+}
+.nas-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.nas-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.25);
+  overflow: hidden;
+}
+.nas-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--primary), var(--accent));
+  transition: width 0.15s ease;
+}

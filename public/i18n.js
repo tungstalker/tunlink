@@ -18,7 +18,7 @@
     ['Liên minh Swarm', 'Swarm Alliance'],
     ['Test Local AI Model', 'Local AI Model Lab'],
     ['API & Xoay vòng AI', 'API Pool & AI Rotation'],
-    ['Cloud, Backup & Kênh', 'Cloud, Backup & Channels'],
+    ['NAS, Cloud & Backup', 'NAS, Cloud & Backup'],
     ['App, Agent & Bot Chat', 'Apps, Agents & Chat Bots'],
     ['Watchdog & Tự sửa', 'Watchdog & Self-Evolve'],
     ['Duyệt File', 'File Explorer'],
@@ -358,6 +358,23 @@
 
     // Multi-Swarm Memberships
     ['🐝 Swarm của tôi', '🐝 My Swarms'],
+
+    // WebDAV NAS & Isolated Per-Local-AI Storage
+    ['🗄️ Kho lưu trữ NAS (WebDAV) riêng biệt cho từng Local AI', '🗄️ WebDAV NAS Storage Isolated Per Local AI'],
+    ['✨ Tự cấp kho cho Local AI', '✨ Auto-Provision Local AIs'],
+    ['🔁 Đồng bộ NAS sang Swarm', '🔁 Sync NAS to Swarm'],
+    ['➕ Kết nối / Chỉnh sửa NAS WebDAV (Synology, QNAP, Nextcloud, TrueNAS)', '➕ Connect / Edit WebDAV NAS (Synology, QNAP, Nextcloud, TrueNAS)'],
+    ['🧪 Test WebDAV', '🧪 Test WebDAV'],
+    ['💾 Lưu NAS WebDAV', '💾 Save WebDAV NAS'],
+    ['🔒 Phân vùng cách ly cho từng Local AI (Máy × Model / Agent)', '🔒 Isolated Storage Spaces Per Local AI (Node × Model / Agent)'],
+    ['➕ Tạo kho AI cách ly', '➕ Create Isolated AI Space'],
+    ['Tất cả máy trong Swarm', 'All Swarm Machines'],
+    ['📤 Gửi File Lớn / Thư mục qua Internet về NAS (Drop Folder cho AI)', '📤 Upload Large Files / Folders via Internet to NAS (AI Drop Folder)'],
+    ['🔄 Làm mới Drop Folders', '🔄 Refresh Drop Folders'],
+    ['📄 Chọn File lớn', '📄 Select Large Files'],
+    ['📁 Chọn cả Thư mục', '📁 Select Entire Folder'],
+    ['🚀 Bắt đầu đẩy lên NAS', '🚀 Start Upload to NAS'],
+    ['📤 Gửi file lớn lên NAS', '📤 Upload Large Files to NAS'],
     ['+ Tham gia Swarm khác', '+ Join Another Swarm'],
     ['⚙️ Quản lý', '⚙️ Manage'],
     ['Hiện máy của mọi Swarm', 'Show machines from all Swarms'],

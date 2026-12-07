@@ -46,7 +46,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.39</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.40</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -160,7 +160,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.39</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.40</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -257,7 +257,7 @@
             <a href="/alliance" class="tab-btn" data-tab="tab-alliance" data-slug="alliance"><span class="nav-ic">🤝</span><span>Liên minh Swarm</span></a>
             <a href="/models" class="tab-btn" data-tab="tab-model-lab" data-slug="models"><span class="nav-ic">🧪</span><span>Test Local AI Model</span></a>
             <a href="/aipool" class="tab-btn" data-tab="tab-aipool" data-slug="aipool"><span class="nav-ic">🔑</span><span>API &amp; Xoay vòng AI</span></a>
-            <a href="/cloud" class="tab-btn" data-tab="tab-cloud" data-slug="cloud"><span class="nav-ic">☁️</span><span>Cloud, Backup &amp; Kênh</span></a>
+            <a href="/cloud" class="tab-btn" data-tab="tab-cloud" data-slug="cloud"><span class="nav-ic">☁️</span><span>NAS, Cloud &amp; Backup</span></a>
             <a href="/ecosystem" class="tab-btn" data-tab="tab-ecosystem" data-slug="ecosystem"><span class="nav-ic">🔌</span><span>App, Agent &amp; Bot Chat</span></a>
             <a href="/watchdog" class="tab-btn" data-tab="tab-watchdog" data-slug="watchdog"><span class="nav-ic">🐕</span><span>Watchdog &amp; Tự sửa</span></a>
             <a href="/explorer" class="tab-btn" data-tab="tab-explorer" data-slug="explorer"><span class="nav-ic">🗂️</span><span>Duyệt File</span></a>
@@ -2251,8 +2251,198 @@
 
           <!-- ==================== TAB: CLOUD HUB, AI DRIVES, BACKUP & CHANNELS ==================== -->
           <div id="tab-cloud" class="tab-pane hidden">
+            <!-- 0. WebDAV NAS & Isolated Per-Local-AI Storage -->
+            <section class="card" id="nas-hub-card">
+              <div class="card-head">
+                <h2>🗄️ Kho lưu trữ NAS (WebDAV) riêng biệt cho từng Local AI</h2>
+                <div class="btn-group">
+                  <span id="nas-drives-pill" class="pill pill-idle">0 NAS</span>
+                  <span id="nas-spaces-pill" class="pill pill-idle">0 kho AI</span>
+                  <button type="button" id="btn-nas-autoprovision" class="btn btn-accent btn-xs">✨ Tự cấp kho cho Local AI</button>
+                  <button type="button" id="btn-nas-sync-swarm" class="btn btn-secondary btn-xs">🔁 Đồng bộ NAS sang Swarm</button>
+                </div>
+              </div>
+              <p class="muted small-text">
+                Kết nối NAS qua <strong>WebDAV (HTTP/HTTPS)</strong> (Synology, QNAP, Nextcloud, TrueNAS, WebDAV LAN/Internet). Mỗi <strong>Local AI (Máy × Model/Agent)</strong> được cấp <strong>1 phân vùng sandbox &amp; Token riêng biệt</strong> (<code>workspace/</code>, <code>memory/</code>, <code>outputs/</code>), khóa chặt không đọc chéo kho AI khác và tùy chọn quyền <code>shared/</code>.
+              </p>
+
+              <details class="mt-12" id="nas-add-details">
+                <summary class="muted clickable small-text">➕ Kết nối / Chỉnh sửa NAS WebDAV (Synology, QNAP, Nextcloud, TrueNAS)</summary>
+                <form id="nas-drive-form" class="task-form mt-8">
+                  <input type="hidden" id="nas-edit-id" value="" />
+                  <div class="form-row">
+                    <label>
+                      <span>Loại NAS Preset</span>
+                      <select id="nas-preset">
+                        <option value="synology">🖥️ Synology DSM WebDAV (5005 HTTP / 5006 HTTPS)</option>
+                        <option value="qnap">📦 QNAP WebDAV (/share/...)</option>
+                        <option value="nextcloud">☁️ Nextcloud / OwnCloud (/remote.php/dav/files/user)</option>
+                        <option value="truenas">🗄️ TrueNAS / Standard WebDAV</option>
+                        <option value="webdav">🌐 WebDAV tùy chỉnh (HTTP/HTTPS)</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>Tên hiển thị NAS</span>
+                      <input id="nas-name" type="text" placeholder="VD: NAS Synology Văn phòng" required />
+                    </label>
+                    <label>
+                      <span>WebDAV URL (HTTP / HTTPS)</span>
+                      <input id="nas-url" type="url" placeholder="https://nas.local:5006 hoặc http://192.168.1.50:5005" required />
+                    </label>
+                  </div>
+                  <div class="form-row">
+                    <label>
+                      <span>Thư mục gốc trên WebDAV (Base Path — tùy chọn)</span>
+                      <input id="nas-base-path" type="text" placeholder="VD: TunLinkNAS hoặc remote.php/dav/files/admin" />
+                    </label>
+                    <label>
+                      <span>Tài khoản WebDAV</span>
+                      <input id="nas-username" type="text" placeholder="admin / ai-storage" autocomplete="username" />
+                    </label>
+                    <label>
+                      <span>Mật khẩu WebDAV (Mã hóa AES-256-GCM)</span>
+                      <input id="nas-password" type="password" placeholder="Để trống nếu giữ nguyên khi sửa" autocomplete="current-password" />
+                    </label>
+                  </div>
+                  <div class="form-row">
+                    <label>
+                      <span>Chế độ mặc định khi cấp kho cho Local AI</span>
+                      <select id="nas-default-scope">
+                        <option value="private">🔒 Riêng tư tuyệt đối (chỉ đọc/ghi kho riêng)</option>
+                        <option value="private+shared-ro">👁️ Kho riêng + ĐỌC thư mục shared/</option>
+                        <option value="private+shared-rw">🤝 Kho riêng + ĐỌC/GHI thư mục shared/</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>Thư mục gốc AI trên NAS</span>
+                      <input id="nas-ai-folder" type="text" value="TunLink-AI-Space" placeholder="TunLink-AI-Space" />
+                    </label>
+                    <label>
+                      <span>Thư mục Backup trên NAS</span>
+                      <input id="nas-backup-folder" type="text" value="TunLink-Backups" placeholder="TunLink-Backups" />
+                    </label>
+                  </div>
+                  <div class="form-footer">
+                    <div style="display:flex;gap:14px;flex-wrap:wrap;">
+                      <label class="checkbox-inline"><input type="checkbox" id="nas-insecure-tls" /><span>🔓 Bỏ kiểm tra SSL tự ký (HTTPS LAN)</span></label>
+                      <label class="checkbox-inline"><input type="checkbox" id="nas-auto-provision" checked /><span>🤖 Tự cấp kho khi Local AI chạy</span></label>
+                      <label class="checkbox-inline"><input type="checkbox" id="nas-sync-swarm" checked /><span>🔁 Cho phép đồng bộ sang Swarm</span></label>
+                      <label class="checkbox-inline"><input type="checkbox" id="nas-use-backup" checked /><span>🛡️ Dùng làm ổ Backup</span></label>
+                    </div>
+                    <div class="btn-group">
+                      <button type="button" id="btn-nas-cancel-edit" class="btn btn-ghost btn-xs hidden">Hủy sửa</button>
+                      <button type="button" id="btn-nas-test-form" class="btn btn-secondary btn-xs">🧪 Test WebDAV</button>
+                      <button type="submit" class="btn btn-primary btn-xs">💾 Lưu NAS WebDAV</button>
+                    </div>
+                  </div>
+                  <div id="nas-test-result" class="nas-test-banner hidden mt-8"></div>
+                </form>
+              </details>
+
+              <div id="nas-drives-list" class="files-list mt-12"></div>
+
+              <div class="nas-subcard mt-12">
+                <div class="card-head">
+                  <h3>🔒 Phân vùng cách ly cho từng Local AI (Máy × Model / Agent)</h3>
+                  <select id="nas-space-filter-node" style="width:auto;">
+                    <option value="">Tất cả máy trong Swarm</option>
+                  </select>
+                </div>
+                <form id="nas-add-space-form" class="task-form mt-8">
+                  <div class="form-row">
+                    <label>
+                      <span>Ổ NAS WebDAV</span>
+                      <select id="nas-space-drive"></select>
+                    </label>
+                    <label>
+                      <span>Máy chạy Local AI (Node)</span>
+                      <select id="nas-space-node"></select>
+                    </label>
+                    <label>
+                      <span>Model / Agent (vd: qwen3.6, ecosystem:nod)</span>
+                      <input id="nas-space-agent" list="nas-space-agent-datalist" type="text" placeholder="qwen3.6 hoặc tên Agent" required />
+                      <datalist id="nas-space-agent-datalist"></datalist>
+                    </label>
+                  </div>
+                  <div class="form-row">
+                    <label>
+                      <span>Quyền thư mục chung (shared/)</span>
+                      <select id="nas-space-scope">
+                        <option value="private">🔒 Chỉ kho riêng (private)</option>
+                        <option value="private+shared-ro">👁️ Kho riêng + Đọc shared/</option>
+                        <option value="private+shared-rw">🤝 Kho riêng + Đọc/Ghi shared/</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>Hạn mức ghi (MB, 0 = không giới hạn)</span>
+                      <input id="nas-space-quota" type="number" min="0" value="0" placeholder="0" />
+                    </label>
+                    <label>
+                      <span>&nbsp;</span>
+                      <button type="submit" class="btn btn-primary btn-xs">➕ Tạo kho AI cách ly</button>
+                    </label>
+                  </div>
+                </form>
+                <div id="nas-spaces-list" class="files-list mt-12"></div>
+              </div>
+
+              <!-- 0B. Internet Large-File Chunked Uploader to NAS Drop Folder -->
+              <div class="nas-subcard mt-12" id="nas-drop-upload-card">
+                <div class="card-head">
+                  <h3>📤 Gửi File Lớn / Thư mục qua Internet về NAS (Drop Folder cho AI)</h3>
+                  <button type="button" id="btn-nas-refresh-drops" class="btn btn-ghost btn-xs">🔄 Làm mới Drop Folders</button>
+                </div>
+                <p class="muted small-text">
+                  Tải file dung lượng lớn (nhiều trăm MB – nhiều GB) hoặc cả thư mục từ máy ngoài qua Internet về NAS bằng luồng cắt mảnh <strong>8 MB/chunk</strong> (tự thử lại nếu rớt mạng, vượt giới hạn 100 MB của Cloudflare). Sau khi lên NAS, bạn chỉ cần nhắn tên thư mục trong <strong>Chat AI</strong> (vd: <code>Làm việc với folder bao-cao-thang-12</code>) là các AI tự tải xuống và xử lý!
+                </p>
+
+                <div id="nas-internet-info" class="nas-internet-bar mt-8"></div>
+
+                <div class="form-row mt-8">
+                  <label>
+                    <span>Ổ NAS đích</span>
+                    <select id="nas-upload-drive"></select>
+                  </label>
+                  <label>
+                    <span>Tên thư mục lưu trên NAS (Drop Folder) *</span>
+                    <input id="nas-upload-folder" type="text" placeholder="VD: bao-cao-thang-12 (không dấu, dễ gọi cho AI)" />
+                  </label>
+                </div>
+
+                <div id="nas-dropzone" class="nas-dropzone mt-8">
+                  <div class="nas-dropzone-text">
+                    <strong>📦 Kéo thả file lớn hoặc cả thư mục vào đây</strong>
+                    <span class="muted small-text" id="nas-selected-files-label">Chưa chọn file nào. Hỗ trợ gửi nhiều file hoặc toàn bộ thư mục cùng lúc.</span>
+                  </div>
+                  <div class="btn-group" style="flex-wrap:wrap;justify-content:center;">
+                    <input id="nas-file-input" type="file" multiple class="hidden" />
+                    <input id="nas-folder-input" type="file" webkitdirectory directory multiple class="hidden" />
+                    <button type="button" id="btn-nas-pick-files" class="btn btn-secondary btn-xs">📄 Chọn File lớn</button>
+                    <button type="button" id="btn-nas-pick-folder" class="btn btn-secondary btn-xs">📁 Chọn cả Thư mục</button>
+                    <button type="button" id="btn-nas-start-upload" class="btn btn-primary btn-xs">🚀 Bắt đầu đẩy lên NAS</button>
+                    <button type="button" id="btn-nas-cancel-upload" class="btn btn-danger-xs hidden">✖ Hủy</button>
+                  </div>
+                </div>
+
+                <div id="nas-upload-progress-wrap" class="nas-progress-wrap hidden mt-8">
+                  <div class="nas-progress-head">
+                    <span id="nas-upload-status-text" class="small-text">Đang chuẩn bị...</span>
+                    <span id="nas-upload-speed-text" class="small-text muted">0 MB/s</span>
+                  </div>
+                  <div class="nas-progress-track">
+                    <div id="nas-upload-progress-bar" class="nas-progress-fill" style="width:0%"></div>
+                  </div>
+                </div>
+
+                <div class="mt-12">
+                  <div class="small-text muted" style="margin-bottom:6px;"><strong>📂 Các Drop Folder sẵn sàng trên NAS (gọi tên trong Chat để AI tự lấy):</strong></div>
+                  <div id="nas-drops-list" class="files-list"></div>
+                </div>
+              </div>
+            </section>
+
             <!-- 1. Cloud Drives (Google Drive, OneDrive, Local Synced Cloud, rclone) -->
-            <section class="card">
+            <section class="card mt-12">
               <div class="card-head">
                 <h2>☁️ Kho Ổ đĩa Cloud cho AI (Google Drive, OneDrive, Dropbox, rclone)</h2>
                 <div class="btn-group">
@@ -2378,6 +2568,7 @@
                   <button type="button" id="btn-cloud-mkdir" class="btn btn-ghost btn-xs">📁 Tạo thư mục</button>
                 </div>
               </div>
+              <div id="cloud-browser-scope-banner" class="nas-scope-banner hidden mt-8"></div>
               <div class="form-row mt-8">
                 <label>
                   <span>Chọn ổ Cloud</span>

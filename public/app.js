@@ -8772,6 +8772,36 @@ let lastCloudHubFp = '';
 let cloudSelectedDriveId = '';
 let cloudCurrentPath = '';
 let pendingGmailLinkAccountId = '';
+let nasActiveSpaceId = '';
+let nasActiveSpaceArea = 'private';
+
+const NAS_PRESETS = {
+  synology: {
+    url: 'https://nas.local:5006',
+    basePath: '',
+    hint: 'https://nas.local:5006 hoặc http://192.168.1.50:5005'
+  },
+  qnap: {
+    url: 'https://nas.local:5001',
+    basePath: 'WebDAV',
+    hint: 'https://nas.local:5001 (Base Path: tên Shared Folder)'
+  },
+  nextcloud: {
+    url: 'https://cloud.example.com',
+    basePath: 'remote.php/dav/files/username',
+    hint: 'https://cloud.example.com (Base Path: remote.php/dav/files/<user>)'
+  },
+  truenas: {
+    url: 'http://192.168.1.60:8080',
+    basePath: '',
+    hint: 'http://truenas.local:8080 hoặc https://truenas.local:8081'
+  },
+  webdav: {
+    url: '',
+    basePath: '',
+    hint: 'https://nas-host:port/webdav'
+  }
+};
 
 function updateCloudChannelFormLabels() {
   const kind = document.getElementById('cloud-ch-kind')?.value || 'github';
@@ -8834,6 +8864,9 @@ function renderCloudHub() {
   const fp = JSON.stringify({
     oauth: hub.oauthApps,
     drives: hub.drives,
+    nasSpaces: hub.nasSpaces || [],
+    nodesFp: (meshData?.nodes || []).map((n) => `${n.nodeId}:${n.nodeName}:${(n.ollama?.models || []).length}`),
+    spaceFilter: document.getElementById('nas-space-filter-node')?.value || '',
     channels: hub.channels,
     backupPolicy: hub.backupPolicy,
     backups: hub.backups,
@@ -8917,13 +8950,14 @@ function renderCloudHub() {
     }
   }
 
-  // Drives list
+  // Drives list (Cloud & Local Synced & rclone — NAS WebDAV is rendered in its dedicated section above)
+  const cloudOnlyDrives = drives.filter((d) => d.kind !== 'nas-webdav');
   const drivesList = document.getElementById('cloud-drives-list');
   if (drivesList) {
-    if (drives.length === 0) {
+    if (cloudOnlyDrives.length === 0) {
       drivesList.innerHTML = '<p class="muted small-text">Chưa có ổ Cloud nào. Bấm "🟢 Đăng nhập Google Drive + Gmail", "☁️ Đăng nhập OneDrive API" hoặc gắn thư mục Google Drive / OneDrive trên máy!</p>';
     } else {
-      drivesList.innerHTML = drives.map((d) => {
+      drivesList.innerHTML = cloudOnlyDrives.map((d) => {
         const loc = d.kind === 'local-cloud' ? d.rootPath : (d.kind === 'rclone' ? d.rcloneRemote : (d.email || d.kind));
         return `
           <div class="file-item">
@@ -8940,7 +8974,7 @@ function renderCloudHub() {
               <div class="proj-path"><code>${escapeHtml(loc)}</code> • Kho AI: <code>${escapeHtml(d.aiFolder || 'TunLink-AI-Space')}</code> • Đọc ${d.stats?.reads || 0} / Ghi ${d.stats?.writes || 0} / Backup ${d.stats?.backups || 0}</div>
             </div>
             <div class="btn-group">
-              <button type="button" class="btn btn-xs btn-accent" onclick="selectAndBrowseCloudDrive('${escapeHtml(d.id)}', '${escapeHtml(d.aiFolder || 'TunLink-AI-Space')}')">📂 Duyệt AI Space</button>
+              <button type="button" class="btn btn-xs btn-accent" onclick="selectAndBrowseCloudDrive('${escapeJsAttr(d.id)}', '${escapeJsAttr(d.aiFolder || 'TunLink-AI-Space')}')">📂 Duyệt AI Space</button>
               <button type="button" class="btn btn-xs btn-ghost" onclick="toggleCloudDriveFlag('${escapeHtml(d.id)}', 'allowAiReadWrite', ${!d.allowAiReadWrite})">${d.allowAiReadWrite ? '🤖 Tắt AI' : '🤖 Bật AI'}</button>
               <button type="button" class="btn btn-xs btn-ghost" onclick="toggleCloudDriveFlag('${escapeHtml(d.id)}', 'useForBackup', ${!d.useForBackup})">${d.useForBackup ? '🛡️ Tắt Bak' : '🛡️ Bật Bak'}</button>
               <button type="button" class="btn btn-danger-xs" onclick="deleteCloudDrive('${escapeHtml(d.id)}')">Xoá</button>
@@ -8949,6 +8983,8 @@ function renderCloudHub() {
       }).join('');
     }
   }
+
+  renderNasHub(hub);
 
   // Cloud Browser Drive dropdown
   const browserSel = document.getElementById('cloud-browser-drive');
@@ -9224,9 +9260,13 @@ window.deleteCloudDrive = async function (driveId) {
 };
 
 async function browseCloudCurrent(driveIdOverride = '', pathOverride = null) {
+  if (nasActiveSpaceId) {
+    return browseNasSpace(nasActiveSpaceId, nasActiveSpaceArea, pathOverride !== null ? pathOverride : (document.getElementById('cloud-browser-path')?.value.trim() || ''));
+  }
+  updateCloudScopeBanner();
   const driveId = driveIdOverride || document.getElementById('cloud-browser-drive')?.value || cloudSelectedDriveId;
   if (!driveId) {
-    showToast('⚠️ Hãy chọn hoặc gắn ít nhất 1 ổ Cloud trước.');
+    showToast('⚠️ Hãy chọn hoặc gắn ít nhất 1 ổ Cloud / NAS trước.');
     return;
   }
   cloudSelectedDriveId = driveId;
@@ -9236,12 +9276,12 @@ async function browseCloudCurrent(driveIdOverride = '', pathOverride = null) {
   if (pathInp) pathInp.value = folder;
 
   const listEl = document.getElementById('cloud-browser-list');
-  if (listEl) listEl.innerHTML = '<p class="muted small-text">⏳ Đang tải danh sách file trên Cloud...</p>';
+  if (listEl) listEl.innerHTML = '<p class="muted small-text">⏳ Đang tải danh sách file...</p>';
 
   const res = await fetch(`/api/cloud/browse?driveId=${encodeURIComponent(driveId)}&path=${encodeURIComponent(folder)}`);
   const data = await res.json();
   if (!res.ok) {
-    if (listEl) listEl.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(data.error || 'Không mở được thư mục Cloud')}</p>`;
+    if (listEl) listEl.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(data.error || 'Không mở được thư mục Cloud/NAS')}</p>`;
     return;
   }
 
@@ -9268,16 +9308,25 @@ async function browseCloudCurrent(driveIdOverride = '', pathOverride = null) {
 }
 
 window.selectAndBrowseCloudDrive = function (driveId, folderPath = '') {
+  nasActiveSpaceId = '';
+  nasActiveSpaceArea = 'private';
+  updateCloudScopeBanner();
   const sel = document.getElementById('cloud-browser-drive');
   if (sel) sel.value = driveId;
   browseCloudCurrent(driveId, folderPath);
 };
 
 window.readCloudFileToEditor = async function (driveId, relPath, fileId) {
-  const res = await fetch('/api/cloud/read', {
+  const endpoint = nasActiveSpaceId
+    ? `/api/cloud/nas/spaces/${encodeURIComponent(nasActiveSpaceId)}/read`
+    : '/api/cloud/read';
+  const payload = nasActiveSpaceId
+    ? { area: nasActiveSpaceArea, path: relPath }
+    : { driveId, path: relPath, fileId };
+  const res = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ driveId, path: relPath, fileId })
+    body: JSON.stringify(payload)
   });
   const data = await res.json();
   if (!res.ok) return showToast(`❌ ${data.error}`);
@@ -9290,11 +9339,17 @@ window.readCloudFileToEditor = async function (driveId, relPath, fileId) {
 };
 
 window.deleteCloudFileEntry = async function (driveId, relPath, fileId) {
-  if (!confirm(`Xóa "${relPath}" trên ổ Cloud?`)) return;
-  const res = await fetch('/api/cloud/delete', {
+  if (!confirm(`Xóa "${relPath}"?`)) return;
+  const endpoint = nasActiveSpaceId
+    ? `/api/cloud/nas/spaces/${encodeURIComponent(nasActiveSpaceId)}/delete`
+    : '/api/cloud/delete';
+  const payload = nasActiveSpaceId
+    ? { area: nasActiveSpaceArea, path: relPath }
+    : { driveId, path: relPath, fileId };
+  const res = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ driveId, path: relPath, fileId })
+    body: JSON.stringify(payload)
   });
   const data = await res.json();
   if (res.ok) {
@@ -9307,10 +9362,15 @@ window.deleteCloudFileEntry = async function (driveId, relPath, fileId) {
 
 document.getElementById('btn-cloud-browse')?.addEventListener('click', () => browseCloudCurrent());
 document.getElementById('btn-cloud-jump-ai')?.addEventListener('click', () => {
+  if (nasActiveSpaceId) {
+    return browseNasSpace(nasActiveSpaceId, 'private', 'workspace');
+  }
   const d = (meshData?.cloudHub?.drives || []).find((x) => x.id === document.getElementById('cloud-browser-drive')?.value);
   browseCloudCurrent('', d?.aiFolder || 'TunLink-AI-Space');
 });
 document.getElementById('btn-cloud-jump-bak')?.addEventListener('click', () => {
+  nasActiveSpaceId = '';
+  updateCloudScopeBanner();
   const d = (meshData?.cloudHub?.drives || []).find((x) => x.id === document.getElementById('cloud-browser-drive')?.value);
   browseCloudCurrent('', d?.backupFolder || 'TunLink-Backups');
 });
@@ -9320,12 +9380,29 @@ document.getElementById('btn-cloud-up')?.addEventListener('click', () => {
   browseCloudCurrent('', parent);
 });
 document.getElementById('btn-cloud-mkdir')?.addEventListener('click', async () => {
-  const driveId = document.getElementById('cloud-browser-drive')?.value;
-  if (!driveId) return showToast('⚠️ Chọn ổ Cloud trước.');
-  const name = prompt('Tên thư mục mới trên Cloud:');
+  const name = prompt('Tên thư mục mới:');
   if (!name) return;
   const cur = (document.getElementById('cloud-browser-path')?.value || '').trim();
   const full = cur ? `${cur}/${name}` : name;
+
+  if (nasActiveSpaceId) {
+    const res = await fetch(`/api/cloud/nas/spaces/${encodeURIComponent(nasActiveSpaceId)}/mkdir`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ area: nasActiveSpaceArea, path: full })
+    });
+    const data = await res.json();
+    if (res.ok) {
+      showToast(`📁 Đã tạo thư mục ${full}`);
+      browseNasSpace(nasActiveSpaceId, nasActiveSpaceArea, cur);
+    } else {
+      showToast(`❌ ${data.error}`);
+    }
+    return;
+  }
+
+  const driveId = document.getElementById('cloud-browser-drive')?.value;
+  if (!driveId) return showToast('⚠️ Chọn ổ Cloud / NAS trước.');
   const res = await fetch('/api/cloud/mkdir', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -9342,10 +9419,27 @@ document.getElementById('btn-cloud-mkdir')?.addEventListener('click', async () =
 
 document.getElementById('cloud-write-file-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const driveId = document.getElementById('cloud-browser-drive')?.value;
-  if (!driveId) return showToast('⚠️ Hãy chọn ổ Cloud trước.');
   const relPath = document.getElementById('cloud-write-path').value.trim();
   const content = document.getElementById('cloud-write-content').value;
+
+  if (nasActiveSpaceId) {
+    const res = await fetch(`/api/cloud/nas/spaces/${encodeURIComponent(nasActiveSpaceId)}/write`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ area: nasActiveSpaceArea, path: relPath, content })
+    });
+    const data = await res.json();
+    if (res.ok) {
+      showToast(`✅ Đã ghi "${relPath}" vào kho NAS (${formatBytes(data.size || 0)})!`);
+      browseNasSpace(nasActiveSpaceId, nasActiveSpaceArea, cloudCurrentPath);
+    } else {
+      showToast(`❌ ${data.error}`);
+    }
+    return;
+  }
+
+  const driveId = document.getElementById('cloud-browser-drive')?.value;
+  if (!driveId) return showToast('⚠️ Hãy chọn ổ Cloud / NAS trước.');
   const res = await fetch('/api/cloud/write', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -9353,12 +9447,852 @@ document.getElementById('cloud-write-file-form')?.addEventListener('submit', asy
   });
   const data = await res.json();
   if (res.ok) {
-    showToast(`✅ Đã ghi "${relPath}" lên Cloud (${formatBytes(data.size || 0)})!`);
+    showToast(`✅ Đã ghi "${relPath}" lên Cloud/NAS (${formatBytes(data.size || 0)})!`);
     browseCloudCurrent(driveId, cloudCurrentPath);
   } else {
     showToast(`❌ ${data.error}`);
   }
 });
+
+// =========================================================
+// WebDAV NAS & Isolated Per-Local-AI Spaces UI Logic
+// =========================================================
+function updateCloudScopeBanner() {
+  const banner = document.getElementById('cloud-browser-scope-banner');
+  if (!banner) return;
+  if (!nasActiveSpaceId) {
+    banner.classList.add('hidden');
+    banner.innerHTML = '';
+    return;
+  }
+  const sp = (meshData?.cloudHub?.nasSpaces || []).find((x) => x.id === nasActiveSpaceId);
+  if (!sp) {
+    nasActiveSpaceId = '';
+    banner.classList.add('hidden');
+    banner.innerHTML = '';
+    return;
+  }
+  const allowShared = sp.scope && sp.scope !== 'private';
+  banner.classList.remove('hidden');
+  banner.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;width:100%;">
+      <div class="small-text">
+        <strong>🔒 Sandbox AI:</strong> <code>${escapeHtml(sp.nodeName)} / ${escapeHtml(sp.agentLabel)}</code>
+        • Vùng: <span class="pill pill-blue">${nasActiveSpaceArea === 'shared' ? '🤝 shared/' : '🔐 private/'}</span>
+        <span class="muted">(${escapeHtml(sp.rootRelPath)})</span>
+      </div>
+      <div class="btn-group">
+        <button type="button" class="btn btn-xs ${nasActiveSpaceArea === 'private' ? 'btn-primary' : 'btn-ghost'}" onclick="browseNasSpace('${escapeJsAttr(sp.id)}', 'private', 'workspace')">💼 workspace/</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="browseNasSpace('${escapeJsAttr(sp.id)}', 'private', 'memory')">🧠 memory/</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="browseNasSpace('${escapeJsAttr(sp.id)}', 'private', 'outputs')">📤 outputs/</button>
+        ${allowShared ? `<button type="button" class="btn btn-xs ${nasActiveSpaceArea === 'shared' ? 'btn-primary' : 'btn-secondary'}" onclick="browseNasSpace('${escapeJsAttr(sp.id)}', 'shared', '')">🤝 shared/</button>` : ''}
+        <button type="button" class="btn btn-xs btn-ghost" onclick="exitNasSpaceBrowse()">↩️ Thoát Sandbox</button>
+      </div>
+    </div>`;
+}
+
+window.exitNasSpaceBrowse = function () {
+  nasActiveSpaceId = '';
+  nasActiveSpaceArea = 'private';
+  updateCloudScopeBanner();
+  browseCloudCurrent('', '');
+};
+
+window.browseNasSpace = async function (spaceId, area = 'private', relPath = '') {
+  nasActiveSpaceId = spaceId;
+  nasActiveSpaceArea = area === 'shared' ? 'shared' : 'private';
+  cloudCurrentPath = relPath;
+  const pathInp = document.getElementById('cloud-browser-path');
+  if (pathInp) pathInp.value = relPath;
+  updateCloudScopeBanner();
+
+  const listEl = document.getElementById('cloud-browser-list');
+  if (listEl) listEl.innerHTML = '<p class="muted small-text">⏳ Đang duyệt kho NAS riêng của Local AI...</p>';
+
+  const res = await fetch(
+    `/api/cloud/nas/spaces/${encodeURIComponent(spaceId)}/browse?area=${encodeURIComponent(nasActiveSpaceArea)}&path=${encodeURIComponent(relPath)}`
+  );
+  const data = await res.json();
+  if (!res.ok) {
+    if (listEl) listEl.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(data.error || 'Không mở được phân vùng NAS')}</p>`;
+    return;
+  }
+
+  const entries = data.entries || [];
+  if (entries.length === 0) {
+    listEl.innerHTML = `<p class="muted small-text">Thư mục <code>/${escapeHtml(data.currentPath || '')}</code> trong kho AI đang trống. AI hoặc bạn có thể ghi dữ liệu vào đây ngay!</p>`;
+    return;
+  }
+
+  listEl.innerHTML = entries.map((ent) => `
+    <div class="file-item">
+      <div style="min-width:0;">
+        <strong>${ent.isDirectory ? '📁' : '📄'} ${escapeHtml(ent.name)}</strong>
+        <div class="proj-path"><code>${escapeHtml(ent.path)}</code>${ent.isDirectory ? ' • Thư mục' : ` • ${formatBytes(ent.size || 0)}`}${ent.modifiedAt ? ` • ${new Date(ent.modifiedAt).toLocaleString('vi-VN')}` : ''}</div>
+      </div>
+      <div class="btn-group">
+        ${ent.isDirectory
+          ? `<button type="button" class="btn btn-xs btn-secondary" onclick="browseNasSpace('${escapeJsAttr(spaceId)}', '${escapeJsAttr(nasActiveSpaceArea)}', '${escapeJsAttr(ent.path)}')">📂 Mở</button>`
+          : `<button type="button" class="btn btn-xs btn-secondary" onclick="readCloudFileToEditor('', '${escapeJsAttr(ent.path)}', '')">👁️ Đọc / Sửa</button>`}
+        <button type="button" class="btn btn-danger-xs" onclick="deleteCloudFileEntry('', '${escapeJsAttr(ent.path)}', '')">Xoá</button>
+      </div>
+    </div>`).join('');
+};
+
+function renderNasHub(hub) {
+  const allDrives = hub.drives || [];
+  const nasDrives = allDrives.filter((d) => d.kind === 'nas-webdav');
+  const spaces = hub.nasSpaces || [];
+
+  const drvPill = document.getElementById('nas-drives-pill');
+  if (drvPill) {
+    const readyCount = nasDrives.filter((d) => d.enabled && d.connected).length;
+    drvPill.textContent = `${readyCount}/${nasDrives.length} NAS`;
+    drvPill.className = `pill ${readyCount > 0 ? 'pill-ok' : 'pill-idle'}`;
+  }
+  const spPill = document.getElementById('nas-spaces-pill');
+  if (spPill) {
+    spPill.textContent = `${spaces.filter((s) => s.enabled).length} kho AI`;
+    spPill.className = `pill ${spaces.length > 0 ? 'pill-ok' : 'pill-idle'}`;
+  }
+
+  const drvListEl = document.getElementById('nas-drives-list');
+  if (drvListEl) {
+    if (nasDrives.length === 0) {
+      drvListEl.innerHTML = '<p class="muted small-text">Chưa kết nối NAS WebDAV nào. Mở mục "➕ Kết nối / Chỉnh sửa NAS WebDAV" ở trên để gắn Synology / QNAP / Nextcloud / TrueNAS.</p>';
+    } else {
+      drvListEl.innerHTML = nasDrives.map((d) => {
+        const testBadge =
+          d.lastTestOk === true
+            ? `<span class="pill pill-ok">🟢 OK (${d.lastTestLatencyMs || 0}ms)</span>`
+            : d.lastTestOk === false
+            ? `<span class="pill pill-err" title="${escapeHtml(d.lastTestError || '')}">⚠️ Lỗi kết nối</span>`
+            : '<span class="pill pill-idle">⏳ Chưa test</span>';
+        const syncBadge = d.syncedFromNodeName
+          ? `<span class="pill pill-blue">🔁 Từ ${escapeHtml(d.syncedFromNodeName)}</span>`
+          : '';
+        return `
+          <div class="file-item">
+            <div style="min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>🗄️ ${escapeHtml(d.name)}</strong>
+                <span class="pill pill-blue">${escapeHtml(d.provider || 'webdav')}</span>
+                ${testBadge}
+                ${d.allowAiReadWrite ? '<span class="pill pill-idle">🤖 Cách ly từng AI</span>' : '<span class="pill pill-off">🔒 Chặn AI</span>'}
+                ${d.syncToSwarm ? '<span class="pill pill-idle">🔁 Sync Swarm</span>' : ''}
+                ${syncBadge}
+              </div>
+              <div class="proj-path"><code>${escapeHtml(d.webdavUrl)}${d.webdavBasePath ? `/${escapeHtml(d.webdavBasePath)}` : ''}</code> • User: <code>${escapeHtml(d.username || '(anonymous)')}</code> • Đọc ${d.stats?.reads || 0} / Ghi ${d.stats?.writes || 0}</div>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-xs btn-secondary" onclick="testSavedNasDrive('${escapeJsAttr(d.id)}')">🧪 Test</button>
+              <button type="button" class="btn btn-xs btn-accent" onclick="selectAndBrowseCloudDrive('${escapeJsAttr(d.id)}', '${escapeJsAttr(d.aiFolder || 'TunLink-AI-Space')}')">📂 Duyệt gốc</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="editNasDrive('${escapeJsAttr(d.id)}')">✏️ Sửa</button>
+              <button type="button" class="btn btn-danger-xs" onclick="deleteCloudDrive('${escapeJsAttr(d.id)}')">Xoá</button>
+            </div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  // Populate Space Provisioning & Drop Upload drive dropdowns
+  const spDriveSel = document.getElementById('nas-space-drive');
+  if (spDriveSel) {
+    const prev = spDriveSel.value;
+    spDriveSel.innerHTML =
+      nasDrives.length === 0
+        ? '<option value="">(Chưa có ổ NAS)</option>'
+        : nasDrives.map((d) => `<option value="${escapeHtml(d.id)}">🗄️ ${escapeHtml(d.name)}</option>`).join('');
+    if (prev && nasDrives.some((d) => d.id === prev)) spDriveSel.value = prev;
+  }
+  const upDriveSel = document.getElementById('nas-upload-drive');
+  if (upDriveSel) {
+    const prev = upDriveSel.value;
+    upDriveSel.innerHTML =
+      nasDrives.length === 0
+        ? '<option value="">(Chưa có ổ NAS)</option>'
+        : nasDrives.map((d) => `<option value="${escapeHtml(d.id)}">🗄️ ${escapeHtml(d.name)}</option>`).join('');
+    if (prev && nasDrives.some((d) => d.id === prev)) upDriveSel.value = prev;
+  }
+
+  const desktopNodes = (meshData?.nodes || []).filter(
+    (n) => n.deviceType !== 'mobile' && n.platform !== 'android' && n.deviceType !== 'browser'
+  );
+  const spNodeSel = document.getElementById('nas-space-node');
+  if (spNodeSel) {
+    const prev = spNodeSel.value;
+    spNodeSel.innerHTML = desktopNodes
+      .map((n) => `<option value="${escapeHtml(n.nodeId)}">${n.isSelf ? '🏠 ' : '💻 '}${escapeHtml(n.nodeName)}</option>`)
+      .join('');
+    if (prev && desktopNodes.some((n) => n.nodeId === prev)) spNodeSel.value = prev;
+  }
+
+  const filterSel = document.getElementById('nas-space-filter-node');
+  if (filterSel) {
+    const prev = filterSel.value;
+    const nodeMap = new Map();
+    for (const n of desktopNodes) nodeMap.set(n.nodeId, n.nodeName);
+    for (const sp of spaces) {
+      if (sp.nodeId && !nodeMap.has(sp.nodeId)) nodeMap.set(sp.nodeId, sp.nodeName || sp.nodeId);
+    }
+    filterSel.innerHTML =
+      '<option value="">Tất cả máy trong Swarm</option>' +
+      Array.from(nodeMap.entries())
+        .map(([id, name]) => `<option value="${escapeHtml(id)}">${escapeHtml(name)}</option>`)
+        .join('');
+    if (prev && (prev === '' || nodeMap.has(prev))) filterSel.value = prev;
+  }
+
+  const datalistEl = document.getElementById('nas-space-agent-datalist');
+  if (datalistEl) {
+    const opts = new Set();
+    for (const n of desktopNodes) {
+      for (const m of n.ollama?.models || []) {
+        if (m?.name) opts.add(m.name);
+      }
+    }
+    for (const b of meshData?.ecosystem?.builtins || []) {
+      if (b?.id) opts.add(`ecosystem:${b.id}`);
+    }
+    datalistEl.innerHTML = Array.from(opts)
+      .map((v) => `<option value="${escapeHtml(v)}"></option>`)
+      .join('');
+  }
+
+  // Render isolated Local AI spaces list
+  const spListEl = document.getElementById('nas-spaces-list');
+  if (spListEl) {
+    const filterNode = document.getElementById('nas-space-filter-node')?.value || '';
+    const filtered = filterNode ? spaces.filter((s) => s.nodeId === filterNode) : spaces;
+    if (filtered.length === 0) {
+      spListEl.innerHTML =
+        '<p class="muted small-text">Chưa có phân vùng riêng nào. Bấm "✨ Tự cấp kho cho Local AI" hoặc tạo phân vùng thủ công ở form trên.</p>';
+    } else {
+      const scopeLabel = {
+        private: '🔒 Riêng tư tuyệt đối',
+        'private+shared-ro': '👁️ Riêng + Đọc shared/',
+        'private+shared-rw': '🤝 Riêng + Đọc/Ghi shared/'
+      };
+      spListEl.innerHTML = filtered.map((sp) => `
+        <div class="file-item nas-space-card">
+          <div style="min-width:0;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <strong>🤖 ${escapeHtml(sp.agentLabel || sp.model || sp.agentKey)}</strong>
+              <span class="pill pill-blue">💻 ${escapeHtml(sp.nodeName || sp.nodeId)}</span>
+              <span class="pill ${sp.scope === 'private' ? 'pill-ok' : 'pill-idle'}">${scopeLabel[sp.scope] || escapeHtml(sp.scope)}</span>
+              ${sp.enabled ? '' : '<span class="pill pill-off">⏸ Đã khóa</span>'}
+              ${sp.quotaMb > 0 ? `<span class="pill pill-idle">${sp.quotaMb} MB max</span>` : ''}
+            </div>
+            <div class="proj-path">
+              NAS: <strong>${escapeHtml(sp.driveName)}</strong> • Thư mục: <code>${escapeHtml(sp.rootRelPath)}</code> • Token: <code>${escapeHtml(sp.tokenPreview || 'tlnas_****')}</code> • Đọc ${sp.stats?.reads || 0} / Ghi ${sp.stats?.writes || 0}
+            </div>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-xs btn-accent" onclick="browseNasSpace('${escapeJsAttr(sp.id)}', 'private', '')">📂 Duyệt kho</button>
+            <button type="button" class="btn btn-xs btn-secondary" onclick="revealNasSpaceToken('${escapeJsAttr(sp.id)}')">📋 Copy Token</button>
+            <button type="button" class="btn btn-xs btn-ghost" onclick="cycleNasSpaceScope('${escapeJsAttr(sp.id)}', '${escapeJsAttr(sp.scope)}')">🔀 Đổi Shared</button>
+            <button type="button" class="btn btn-xs btn-ghost" onclick="rotateNasSpaceToken('${escapeJsAttr(sp.id)}')">🔑 Đổi Token</button>
+            <button type="button" class="btn btn-danger-xs" onclick="deleteNasSpace('${escapeJsAttr(sp.id)}')">Xoá</button>
+          </div>
+        </div>`).join('');
+    }
+  }
+  updateCloudScopeBanner();
+  refreshNasDropsList(false);
+}
+
+document.getElementById('nas-preset')?.addEventListener('change', (e) => {
+  const preset = NAS_PRESETS[e.target.value];
+  if (!preset) return;
+  const urlInp = document.getElementById('nas-url');
+  const baseInp = document.getElementById('nas-base-path');
+  if (urlInp) urlInp.placeholder = preset.hint;
+  if (baseInp && !document.getElementById('nas-edit-id')?.value && preset.basePath !== undefined) {
+    baseInp.value = preset.basePath;
+  }
+});
+
+document.getElementById('nas-space-filter-node')?.addEventListener('change', () => {
+  lastCloudHubFp = '';
+  renderCloudHub();
+});
+
+function readNasFormPayload() {
+  const editId = document.getElementById('nas-edit-id')?.value.trim() || '';
+  return {
+    id: editId || undefined,
+    provider: document.getElementById('nas-preset')?.value || 'webdav',
+    name: document.getElementById('nas-name')?.value.trim() || '',
+    webdavUrl: document.getElementById('nas-url')?.value.trim() || '',
+    webdavBasePath: document.getElementById('nas-base-path')?.value.trim() || '',
+    username: document.getElementById('nas-username')?.value.trim() || '',
+    password: document.getElementById('nas-password')?.value || '',
+    defaultSpaceScope: document.getElementById('nas-default-scope')?.value || 'private',
+    aiFolder: document.getElementById('nas-ai-folder')?.value.trim() || 'TunLink-AI-Space',
+    backupFolder: document.getElementById('nas-backup-folder')?.value.trim() || 'TunLink-Backups',
+    allowInsecureTls: Boolean(document.getElementById('nas-insecure-tls')?.checked),
+    autoProvisionSpaces: Boolean(document.getElementById('nas-auto-provision')?.checked),
+    syncToSwarm: Boolean(document.getElementById('nas-sync-swarm')?.checked),
+    useForBackup: Boolean(document.getElementById('nas-use-backup')?.checked)
+  };
+}
+
+function resetNasForm() {
+  const form = document.getElementById('nas-drive-form');
+  if (form) form.reset();
+  const editId = document.getElementById('nas-edit-id');
+  if (editId) editId.value = '';
+  document.getElementById('btn-nas-cancel-edit')?.classList.add('hidden');
+  document.getElementById('nas-test-result')?.classList.add('hidden');
+}
+
+document.getElementById('btn-nas-cancel-edit')?.addEventListener('click', resetNasForm);
+
+window.editNasDrive = function (driveId) {
+  const d = (meshData?.cloudHub?.drives || []).find((x) => x.id === driveId && x.kind === 'nas-webdav');
+  if (!d) return;
+  const det = document.getElementById('nas-add-details');
+  if (det) det.open = true;
+  document.getElementById('nas-edit-id').value = d.id;
+  document.getElementById('nas-preset').value = NAS_PRESETS[d.provider] ? d.provider : 'webdav';
+  document.getElementById('nas-name').value = d.name || '';
+  document.getElementById('nas-url').value = d.webdavUrl || '';
+  document.getElementById('nas-base-path').value = d.webdavBasePath || '';
+  document.getElementById('nas-username').value = d.username || '';
+  document.getElementById('nas-password').value = '';
+  document.getElementById('nas-default-scope').value = d.defaultSpaceScope || 'private';
+  document.getElementById('nas-ai-folder').value = d.aiFolder || 'TunLink-AI-Space';
+  document.getElementById('nas-backup-folder').value = d.backupFolder || 'TunLink-Backups';
+  document.getElementById('nas-insecure-tls').checked = Boolean(d.allowInsecureTls);
+  document.getElementById('nas-auto-provision').checked = d.autoProvisionSpaces !== false;
+  document.getElementById('nas-sync-swarm').checked = d.syncToSwarm !== false;
+  document.getElementById('nas-use-backup').checked = d.useForBackup !== false;
+  document.getElementById('btn-nas-cancel-edit')?.classList.remove('hidden');
+  showToast(`✏️ Đang chỉnh sửa NAS "${d.name}" (để trống mật khẩu nếu giữ nguyên).`);
+};
+
+document.getElementById('btn-nas-test-form')?.addEventListener('click', async () => {
+  const box = document.getElementById('nas-test-result');
+  if (box) {
+    box.className = 'nas-test-banner mt-8';
+    box.textContent = '⏳ Đang kiểm tra kết nối WebDAV NAS...';
+  }
+  const res = await fetch('/api/cloud/nas/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(readNasFormPayload())
+  });
+  const data = await res.json();
+  if (res.ok && data.ok) {
+    if (box) {
+      box.className = 'nas-test-banner is-ok mt-8';
+      box.textContent = `✅ Kết nối WebDAV thành công! HTTP ${data.status} • ${data.latencyMs}ms${data.serverHeader ? ` • Server: ${data.serverHeader}` : ''}`;
+    }
+  } else if (box) {
+    box.className = 'nas-test-banner is-err mt-8';
+    box.textContent = `❌ ${data.error || 'Kết nối NAS thất bại'}`;
+  }
+});
+
+window.testSavedNasDrive = async function (driveId) {
+  showToast('⏳ Đang kiểm tra kết nối WebDAV NAS...');
+  const res = await fetch('/api/cloud/nas/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ driveId })
+  });
+  const data = await res.json();
+  if (data.cloudHub && meshData) {
+    meshData.cloudHub = data.cloudHub;
+    lastCloudHubFp = '';
+    renderCloudHub();
+  }
+  showToast(res.ok ? `✅ NAS sẵn sàng (${data.latencyMs}ms)!` : `❌ ${data.error}`);
+};
+
+document.getElementById('nas-drive-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const payload = readNasFormPayload();
+  const res = await fetch('/api/cloud/nas/drives', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.cloudHub = data.cloudHub;
+    lastCloudHubFp = '';
+    renderCloudHub();
+    resetNasForm();
+    const det = document.getElementById('nas-add-details');
+    if (det) det.open = false;
+    showToast(`✅ Đã lưu kho NAS "${data.drive?.name || payload.name}"!`);
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+});
+
+document.getElementById('btn-nas-autoprovision')?.addEventListener('click', async () => {
+  const driveId = document.getElementById('nas-space-drive')?.value || '';
+  const scope = document.getElementById('nas-space-scope')?.value || '';
+  showToast('⏳ Đang tạo thư mục & phân vùng NAS riêng cho các Local AI...');
+  const res = await fetch('/api/cloud/nas/spaces/auto-provision', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ driveId, scope, createFoldersOnNas: true })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.cloudHub = data.cloudHub;
+    lastCloudHubFp = '';
+    renderCloudHub();
+    showToast(`✨ Đã cấp/đồng bộ ${data.count || 0} kho NAS riêng biệt cho các Local AI!`);
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+});
+
+document.getElementById('btn-nas-sync-swarm')?.addEventListener('click', async () => {
+  showToast('🔁 Đang đồng bộ cấu hình NAS (mã hóa theo peer) sang các máy Swarm...');
+  const res = await fetch('/api/cloud/nas/sync-swarm', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({})
+  });
+  const data = await res.json();
+  if (res.ok) {
+    const okCount = (data.syncedNodes || []).length;
+    const failCount = (data.failedNodes || []).length;
+    showToast(
+      okCount > 0
+        ? `✅ Đã đồng bộ NAS sang ${okCount} máy Swarm (${data.syncedNodes.join(', ')})${failCount ? ` • ${failCount} máy lỗi` : ''}!`
+        : 'ℹ️ Chưa có máy Swarm khác đang online để đồng bộ.'
+    );
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+});
+
+document.getElementById('nas-add-space-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const driveId = document.getElementById('nas-space-drive')?.value || '';
+  const nodeSel = document.getElementById('nas-space-node');
+  const nodeId = nodeSel?.value || '';
+  const nodeName = nodeSel?.options[nodeSel.selectedIndex]?.textContent?.replace(/^[🏠💻]\s*/, '') || nodeId;
+  const rawAgent = document.getElementById('nas-space-agent')?.value.trim() || '';
+  if (!driveId) return showToast('⚠️ Hãy kết nối ít nhất 1 ổ NAS WebDAV trước.');
+  if (!rawAgent) return showToast('⚠️ Nhập tên Model hoặc Agent.');
+
+  const isEco = rawAgent.startsWith('ecosystem:');
+  const payload = {
+    driveId,
+    nodeId,
+    nodeName,
+    engine: isEco ? rawAgent : 'local-ai',
+    model: isEco ? '' : rawAgent,
+    agentLabel: rawAgent,
+    scope: document.getElementById('nas-space-scope')?.value || 'private',
+    quotaMb: Number(document.getElementById('nas-space-quota')?.value || 0),
+    createFoldersOnNas: true
+  };
+  const res = await fetch('/api/cloud/nas/spaces', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.cloudHub = data.cloudHub;
+    lastCloudHubFp = '';
+    renderCloudHub();
+    document.getElementById('nas-space-agent').value = '';
+    showToast(`🔒 Đã cấp kho NAS riêng biệt cho "${rawAgent}"!`);
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+});
+
+window.cycleNasSpaceScope = async function (spaceId, currentScope) {
+  const order = ['private', 'private+shared-ro', 'private+shared-rw'];
+  const nextScope = order[(order.indexOf(currentScope) + 1) % order.length];
+  const res = await fetch('/api/cloud/nas/spaces', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: spaceId, scope: nextScope })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.cloudHub = data.cloudHub;
+    lastCloudHubFp = '';
+    renderCloudHub();
+    showToast(`🔀 Đã chuyển quyền kho sang: ${nextScope}`);
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+};
+
+window.revealNasSpaceToken = async function (spaceId) {
+  const res = await fetch(`/api/cloud/nas/spaces/${encodeURIComponent(spaceId)}/reveal-token`, { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok) return showToast(`❌ ${data.error}`);
+  try {
+    await navigator.clipboard.writeText(data.token);
+    showToast(`📋 Đã copy NAS Token vào clipboard! (API: ${data.apiBaseUrl})`);
+  } catch {
+    prompt(`Token NAS riêng cho phân vùng (${data.rootRelPath}):`, data.token);
+  }
+};
+
+window.rotateNasSpaceToken = async function (spaceId) {
+  if (!confirm('Đổi Token mới cho kho AI này? Token cũ sẽ bị vô hiệu hóa ngay lập tức.')) return;
+  const res = await fetch(`/api/cloud/nas/spaces/${encodeURIComponent(spaceId)}/rotate-token`, { method: 'POST' });
+  const data = await res.json();
+  if (res.ok) {
+    if (meshData) meshData.cloudHub = data.cloudHub;
+    lastCloudHubFp = '';
+    renderCloudHub();
+    try { await navigator.clipboard.writeText(data.token); } catch {}
+    showToast('🔑 Đã xoay vòng Token mới & copy vào clipboard!');
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+};
+
+window.deleteNasSpace = async function (spaceId) {
+  const delFiles = confirm('Xóa phân vùng NAS này khỏi TunLink?\nBấm OK để xóa đăng ký (file trên NAS giữ nguyên).');
+  if (!delFiles) return;
+  const res = await fetch(`/api/cloud/nas/spaces/${encodeURIComponent(spaceId)}`, { method: 'DELETE' });
+  const data = await res.json();
+  if (res.ok) {
+    if (nasActiveSpaceId === spaceId) exitNasSpaceBrowse();
+    if (meshData) meshData.cloudHub = data.cloudHub;
+    lastCloudHubFp = '';
+    renderCloudHub();
+    showToast('🗑️ Đã xóa phân vùng NAS.');
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+};
+
+// =========================================================
+// Internet Large-File Chunked Uploader to NAS Drop Folder
+// =========================================================
+const NAS_UPLOAD_CHUNK_SIZE = 8 * 1024 * 1024; // 8 MB chunks (safe under Cloudflare 100 MB limit)
+let nasQueuedFiles = [];
+let nasUploadAbortCtrl = null;
+let lastNasDropsFetchAt = 0;
+
+function updateNasSelectedFilesLabel() {
+  const lbl = document.getElementById('nas-selected-files-label');
+  if (!lbl) return;
+  if (nasQueuedFiles.length === 0) {
+    lbl.textContent = 'Chưa chọn file nào. Hỗ trợ gửi nhiều file hoặc toàn bộ thư mục cùng lúc.';
+    return;
+  }
+  const totalBytes = nasQueuedFiles.reduce((acc, item) => acc + (item.file?.size || 0), 0);
+  lbl.textContent = `Đã chọn ${nasQueuedFiles.length} file (${formatBytes(totalBytes)}) — sẵn sàng đẩy lên NAS.`;
+}
+
+function setNasQueuedFiles(fileList, defaultFolder = '') {
+  const items = [];
+  let inferredFolder = defaultFolder;
+  for (const f of Array.from(fileList || [])) {
+    if (!f) continue;
+    let relPath = f.webkitRelativePath || f.relativePath || f.name;
+    if (f.webkitRelativePath && f.webkitRelativePath.includes('/')) {
+      const parts = f.webkitRelativePath.split('/');
+      if (!inferredFolder) inferredFolder = parts[0];
+      relPath = parts.slice(1).join('/') || f.name;
+    }
+    items.push({ file: f, relPath });
+  }
+  nasQueuedFiles = items;
+  const folderInp = document.getElementById('nas-upload-folder');
+  if (folderInp && !folderInp.value.trim() && inferredFolder) {
+    folderInp.value = inferredFolder.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+  }
+  updateNasSelectedFilesLabel();
+}
+
+async function readDroppedEntries(dataTransfer) {
+  const dtItems = dataTransfer?.items ? Array.from(dataTransfer.items) : [];
+  const entries = dtItems.map((it) => (typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry() : null)).filter(Boolean);
+  if (entries.length === 0) {
+    setNasQueuedFiles(dataTransfer?.files || []);
+    return;
+  }
+  const out = [];
+  let rootFolder = '';
+  const walkEntry = async (entry, relPrefix = '') => {
+    if (entry.isFile) {
+      const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+      out.push({ file, relPath: relPrefix ? `${relPrefix}/${file.name}` : file.name });
+    } else if (entry.isDirectory) {
+      if (!rootFolder) rootFolder = entry.name;
+      const reader = entry.createReader();
+      const readAll = async () => {
+        const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+        if (!batch || batch.length === 0) return;
+        for (const child of batch) {
+          const nextPrefix = relPrefix ? `${relPrefix}/${entry.name}` : (entry.name === rootFolder ? '' : entry.name);
+          await walkEntry(child, nextPrefix);
+        }
+        await readAll();
+      };
+      await readAll();
+    }
+  };
+  for (const ent of entries) {
+    await walkEntry(ent, '');
+  }
+  nasQueuedFiles = out;
+  const folderInp = document.getElementById('nas-upload-folder');
+  if (folderInp && !folderInp.value.trim() && rootFolder) {
+    folderInp.value = rootFolder.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+  }
+  updateNasSelectedFilesLabel();
+}
+
+async function refreshNasDropsList(force = false) {
+  if (!force && Date.now() - lastNasDropsFetchAt < 8000) return;
+  lastNasDropsFetchAt = Date.now();
+  const driveId = document.getElementById('nas-upload-drive')?.value || '';
+  const res = await fetch(`/api/cloud/nas/drops?driveId=${encodeURIComponent(driveId)}${force ? '&refresh=1' : ''}`).catch(() => null);
+  if (!res || !res.ok) return;
+  const data = await res.json();
+
+  const inetEl = document.getElementById('nas-internet-info');
+  if (inetEl) {
+    if (data.internetUrl) {
+      inetEl.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;width:100%;">
+          <div class="small-text">
+            <strong>🌐 Cổng gửi file qua Internet đang bật:</strong>
+            <a href="${escapeHtml(data.internetUrl)}" target="_blank" rel="noopener"><code>${escapeHtml(data.internetUrl)}</code></a>
+            <span class="muted">(LAN: <code>${escapeHtml(data.lanUrl || '')}</code>)</span>
+          </div>
+          <button type="button" class="btn btn-xs btn-secondary" onclick="copyTextValue('${escapeJsAttr(data.internetUrl)}', 'Đã copy link Internet upload về NAS!')">📋 Copy link Internet</button>
+        </div>`;
+    } else {
+      inetEl.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;width:100%;">
+          <div class="small-text">
+            <strong>🏠 Hiện đang dùng mạng LAN</strong> (<code>${escapeHtml(data.lanUrl || '')}</code>) — muốn gửi file lớn từ ngoài Internet về NAS, bật <strong>Cloudflare Tunnel</strong> trong Cài đặt.
+          </div>
+          <button type="button" class="btn btn-xs btn-accent" onclick="switchWorkspaceTab('tab-security')">⚙️ Bật Cloudflare Tunnel</button>
+        </div>`;
+    }
+  }
+
+  const listEl = document.getElementById('nas-drops-list');
+  if (!listEl) return;
+  const folders = data.folders || [];
+  if (!data.hasNas) {
+    listEl.innerHTML = '<p class="muted small-text">Hãy kết nối ít nhất 1 ổ NAS WebDAV ở trên trước.</p>';
+    return;
+  }
+  if (folders.length === 0) {
+    listEl.innerHTML = '<p class="muted small-text">Chưa có Drop Folder nào trên NAS. Chọn file/thư mục ở trên để đẩy lên ngay!</p>';
+    return;
+  }
+
+  listEl.innerHTML = folders.map((f) => `
+    <div class="file-item">
+      <div style="min-width:0;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <strong>📦 ${escapeHtml(f.name)}</strong>
+          <span class="pill pill-blue">${escapeHtml(f.driveName || 'NAS')}</span>
+          ${f.fileCount ? `<span class="pill pill-ok">${f.fileCount} file • ${formatBytes(f.totalBytes || 0)}</span>` : ''}
+        </div>
+        <div class="proj-path">Đường dẫn NAS: <code>${escapeHtml(f.nasPath)}</code>${f.lastUploadAt ? ` • ${new Date(f.lastUploadAt).toLocaleString('vi-VN')}` : ''} • Chat: <code>Làm việc với folder ${escapeHtml(f.name)}</code></div>
+      </div>
+      <div class="btn-group">
+        <a class="btn btn-xs btn-primary" href="/chat?nasFolder=${encodeURIComponent(f.name)}">💬 Mở Chat giao AI</a>
+        <button type="button" class="btn btn-xs btn-secondary" onclick="copyTextValue('${escapeJsAttr(f.name)}', 'Đã copy tên folder NAS!')">📋 Copy tên</button>
+        <button type="button" class="btn btn-xs btn-accent" onclick="selectAndBrowseCloudDrive('${escapeJsAttr(f.driveId || '')}', '${escapeJsAttr(f.nasPath || '')}')">📂 Duyệt</button>
+        <button type="button" class="btn btn-danger-xs" onclick="deleteNasDropFolderUi('${escapeJsAttr(f.name)}', '${escapeJsAttr(f.driveId || '')}')">Xoá</button>
+      </div>
+    </div>`).join('');
+}
+
+window.copyTextValue = async function (txt, msg = 'Đã copy!') {
+  try {
+    await navigator.clipboard.writeText(String(txt || ''));
+    showToast(`📋 ${msg}`);
+  } catch {
+    prompt('Copy nội dung:', String(txt || ''));
+  }
+};
+
+window.deleteNasDropFolderUi = async function (folderName, driveId = '') {
+  if (!confirm(`Xóa Drop Folder "${folderName}" và toàn bộ file bên trong trên NAS?`)) return;
+  const res = await fetch(`/api/cloud/nas/drops/${encodeURIComponent(folderName)}?driveId=${encodeURIComponent(driveId)}`, { method: 'DELETE' });
+  const data = await res.json();
+  if (res.ok) {
+    showToast(`🗑️ Đã xóa folder NAS "${folderName}".`);
+    refreshNasDropsList(true);
+  } else {
+    showToast(`❌ ${data.error}`);
+  }
+};
+
+async function uploadFilesToNasChunked() {
+  if (nasQueuedFiles.length === 0) {
+    return showToast('⚠️ Hãy chọn file hoặc thư mục cần gửi lên NAS trước.');
+  }
+  const driveId = document.getElementById('nas-upload-drive')?.value || '';
+  if (!driveId) return showToast('⚠️ Hãy kết nối ít nhất 1 ổ NAS WebDAV trước.');
+
+  const folderInp = document.getElementById('nas-upload-folder');
+  const folderName = (folderInp?.value.trim() || `drop-${Date.now()}`).replace(/\s+/g, '-');
+  if (folderInp) folderInp.value = folderName;
+
+  const progWrap = document.getElementById('nas-upload-progress-wrap');
+  const statusEl = document.getElementById('nas-upload-status-text');
+  const speedEl = document.getElementById('nas-upload-speed-text');
+  const barEl = document.getElementById('nas-upload-progress-bar');
+  const startBtn = document.getElementById('btn-nas-start-upload');
+  const cancelBtn = document.getElementById('btn-nas-cancel-upload');
+
+  nasUploadAbortCtrl = new AbortController();
+  const signal = nasUploadAbortCtrl.signal;
+  if (progWrap) progWrap.classList.remove('hidden');
+  if (startBtn) startBtn.disabled = true;
+  if (cancelBtn) cancelBtn.classList.remove('hidden');
+
+  const grandTotal = nasQueuedFiles.reduce((acc, x) => acc + (x.file?.size || 0), 0);
+  let grandUploaded = 0;
+  const startedAt = Date.now();
+  let activeUploadId = '';
+
+  try {
+    for (let fi = 0; fi < nasQueuedFiles.length; fi++) {
+      const { file, relPath } = nasQueuedFiles[fi];
+      const totalChunks = file.size === 0 ? 1 : Math.ceil(file.size / NAS_UPLOAD_CHUNK_SIZE);
+
+      if (statusEl) statusEl.textContent = `[${fi + 1}/${nasQueuedFiles.length}] Khởi tạo: ${relPath}...`;
+      const initRes = await fetch('/api/cloud/nas/upload/init', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          driveId,
+          folderName,
+          relFilePath: relPath,
+          fileName: file.name,
+          totalSize: file.size,
+          totalChunks,
+          chunkSize: NAS_UPLOAD_CHUNK_SIZE,
+          mimeType: file.type || 'application/octet-stream'
+        }),
+        signal
+      });
+      const initData = await initRes.json();
+      if (!initRes.ok) throw new Error(initData.error || 'Khởi tạo upload NAS thất bại.');
+      activeUploadId = initData.uploadId;
+
+      for (let ci = 0; ci < totalChunks; ci++) {
+        const start = ci * NAS_UPLOAD_CHUNK_SIZE;
+        const end = Math.min(file.size, start + NAS_UPLOAD_CHUNK_SIZE);
+        const blob = file.slice(start, end);
+
+        let chunkOk = false;
+        let lastErr = null;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          if (signal.aborted) throw new Error('Đã hủy tải lên NAS.');
+          try {
+            const pct = grandTotal > 0 ? Math.min(99, Math.round((grandUploaded / grandTotal) * 100)) : 50;
+            if (barEl) barEl.style.width = `${pct}%`;
+            if (statusEl) {
+              statusEl.textContent = `[${fi + 1}/${nasQueuedFiles.length}] ${relPath} • mảnh ${ci + 1}/${totalChunks}${attempt > 1 ? ` (thử lại ${attempt}/3)` : ''}...`;
+            }
+            const chunkRes = await fetch(
+              `/api/cloud/nas/upload/chunk?uploadId=${encodeURIComponent(activeUploadId)}&index=${ci}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/octet-stream' },
+                body: blob,
+                signal
+              }
+            );
+            const chunkData = await chunkRes.json().catch(() => ({}));
+            if (!chunkRes.ok) throw new Error(chunkData.error || `HTTP ${chunkRes.status}`);
+            chunkOk = true;
+            break;
+          } catch (err) {
+            lastErr = err;
+            if (signal.aborted) throw err;
+            await new Promise((r) => setTimeout(r, attempt * 1000));
+          }
+        }
+        if (!chunkOk) throw lastErr || new Error('Lỗi gửi mảnh dữ liệu.');
+
+        grandUploaded += (end - start);
+        const elapsedSec = Math.max(0.2, (Date.now() - startedAt) / 1000);
+        const speedMb = (grandUploaded / (1024 * 1024)) / elapsedSec;
+        const pct = grandTotal > 0 ? Math.min(99, Math.round((grandUploaded / grandTotal) * 100)) : 99;
+        if (barEl) barEl.style.width = `${pct}%`;
+        if (speedEl) speedEl.textContent = `${formatBytes(grandUploaded)} / ${formatBytes(grandTotal)} • ${speedMb.toFixed(1)} MB/s`;
+      }
+
+      if (statusEl) statusEl.textContent = `[${fi + 1}/${nasQueuedFiles.length}] Đang đẩy "${relPath}" sang NAS WebDAV...`;
+      const compRes = await fetch('/api/cloud/nas/upload/complete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uploadId: activeUploadId }),
+        signal
+      });
+      const compData = await compRes.json();
+      if (!compRes.ok) throw new Error(compData.error || 'Đẩy file lên NAS thất bại.');
+      activeUploadId = '';
+      if (compData.cloudHub && meshData) meshData.cloudHub = compData.cloudHub;
+    }
+
+    if (barEl) barEl.style.width = '100%';
+    if (statusEl) statusEl.textContent = `✅ Hoàn tất! Đã đẩy ${nasQueuedFiles.length} file vào folder "${folderName}" trên NAS.`;
+    nasQueuedFiles = [];
+    updateNasSelectedFilesLabel();
+    lastCloudHubFp = '';
+    renderCloudHub();
+    refreshNasDropsList(true);
+    showToast(`✅ Đã tải xong lên NAS folder "${folderName}"! Giờ chỉ cần nhắn tên folder này cho AI.`);
+  } catch (err) {
+    if (activeUploadId) {
+      fetch('/api/cloud/nas/upload/abort', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uploadId: activeUploadId })
+      }).catch(() => {});
+    }
+    if (statusEl) statusEl.textContent = `❌ ${err.message}`;
+    showToast(`❌ ${err.message}`);
+  } finally {
+    nasUploadAbortCtrl = null;
+    if (startBtn) startBtn.disabled = false;
+    if (cancelBtn) cancelBtn.classList.add('hidden');
+  }
+}
+
+document.getElementById('btn-nas-refresh-drops')?.addEventListener('click', () => refreshNasDropsList(true));
+document.getElementById('btn-nas-pick-files')?.addEventListener('click', () => document.getElementById('nas-file-input')?.click());
+document.getElementById('btn-nas-pick-folder')?.addEventListener('click', () => document.getElementById('nas-folder-input')?.click());
+document.getElementById('nas-file-input')?.addEventListener('change', (e) => setNasQueuedFiles(e.target.files));
+document.getElementById('nas-folder-input')?.addEventListener('change', (e) => setNasQueuedFiles(e.target.files));
+document.getElementById('btn-nas-start-upload')?.addEventListener('click', uploadFilesToNasChunked);
+document.getElementById('btn-nas-cancel-upload')?.addEventListener('click', () => nasUploadAbortCtrl?.abort());
+
+const nasDropzoneEl = document.getElementById('nas-dropzone');
+if (nasDropzoneEl) {
+  nasDropzoneEl.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    nasDropzoneEl.classList.add('is-dragover');
+  });
+  nasDropzoneEl.addEventListener('dragleave', () => nasDropzoneEl.classList.remove('is-dragover'));
+  nasDropzoneEl.addEventListener('drop', (e) => {
+    e.preventDefault();
+    nasDropzoneEl.classList.remove('is-dragover');
+    readDroppedEntries(e.dataTransfer);
+  });
+}
 
 // Device Backup & Restore
 document.getElementById('cloud-backup-now-form')?.addEventListener('submit', async (e) => {

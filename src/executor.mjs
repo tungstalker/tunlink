@@ -11,6 +11,7 @@ import {
   parseAvailableModelsFromOutput,
   classifyModelTiers
 } from './model-catalog.mjs';
+import { extractNasActionsFromReply } from './nas-webdav.mjs';
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
@@ -145,8 +146,8 @@ export async function getGitSnapshot(projectRoot) {
   }
 }
 
-export async function runShell(command, cwd, timeoutMs = 120000) {
-  const env = getEnhancedEnv();
+export async function runShell(command, cwd, timeoutMs = 120000, extraEnv = null) {
+  const env = extraEnv ? { ...getEnhancedEnv(), ...extraEnv } : getEnhancedEnv();
   try {
     const { stdout, stderr } = await execAsync(command, {
       cwd,
@@ -794,6 +795,8 @@ export async function runIsolatedWorkerSubtask({
   model = '',
   config,
   aiPool = null,
+  cloudHub = null,
+  nasTaskDir = '',
   availableClis = [],
   callExternalApiFn = null,
   nodeId = ''
@@ -822,7 +825,7 @@ export async function runIsolatedWorkerSubtask({
     );
     let rejectedPatches = 0;
 
-    const runApiWorkerPrompt = async (chatFn, labelModel) => {
+    const runApiWorkerPrompt = async (chatFn, labelModel, nasHint = '') => {
       const contextBlock = filesContext
         .map((f) => `--- FILE: ${f.path} ---\n${String(f.content || '').slice(0, 14000)}`)
         .join('\n\n');
@@ -835,17 +838,20 @@ export async function runIsolatedWorkerSubtask({
         '  "files": [',
         '    { "path": "src/example.mjs", "content": "<full valid file source code>" }',
         '  ]',
+        nasHint ? '  ,"nasActions": [{ "op": "write|read|append|list|mkdir|delete", "area": "private|shared", "path": "workspace/note.md", "content": "..." }]' : '',
         '}',
         'Quy tắc BẮT BUỘC:',
         '- KHÔNG BAO GIỜ ghi mô tả mẫu hay chuỗi placeholder vào trường "content".',
         '- Nếu chỉ phân tích/trả lời hoặc không có đủ nội dung file gốc để sửa an toàn, ĐẶT "files": [] và giải thích rõ trong "summary".'
-      ].join('\n');
+      ].filter(Boolean).join('\n');
 
       const userPrompt = [
         `Nhiệm vụ được giao:\n${instruction}`,
         targetFiles.length > 0 ? `File mục tiêu cần tạo/sửa:\n${targetFiles.join('\n')}` : '',
         projectTree.length > 0 ? `Cấu trúc thư mục dự án host:\n${projectTree.slice(0, 120).join('\n')}` : '',
-        contextBlock ? `Nội dung các file liên quan:\n${contextBlock}` : ''
+        nasTaskDir ? `Thư mục dữ liệu NAS đã tải sẵn cục bộ: ${nasTaskDir}` : '',
+        contextBlock ? `Nội dung các file liên quan:\n${contextBlock}` : '',
+        nasHint ? nasHint : ''
       ].filter(Boolean).join('\n\n');
 
       const reply = await chatFn([
@@ -873,6 +879,39 @@ export async function runIsolatedWorkerSubtask({
       } else {
         output = String(reply || '').trim();
       }
+
+      if (cloudHub && engine === 'local-ai') {
+        const rawActions = [];
+        if (parsed && Array.isArray(parsed.nasActions)) {
+          for (const item of parsed.nasActions.slice(0, 5)) {
+            if (item && typeof item === 'object' && item.op) rawActions.push(item);
+          }
+        }
+        if (rawActions.length === 0) {
+          rawActions.push(...extractNasActionsFromReply(reply, 5));
+        }
+        if (rawActions.length > 0) {
+          try {
+            const activeModelName = labelModel || model || config?.activeModel || config?.defaultModel || '';
+            const ensured = cloudHub.ensureLocalAiSpace({
+              nodeId: effectiveNodeId,
+              nodeName: config?.nodeName || os.hostname(),
+              engine: 'local-ai',
+              model: activeModelName,
+              createFoldersOnNas: false
+            });
+            for (const act of rawActions) {
+              try {
+                const res = await cloudHub.executeScopedAiNasOp({ space: ensured.space, drive: ensured.drive }, act.op, act);
+                logs.push(`🗄️ NAS [${ensured.space.agentLabel}]: ${act.op} ${act.area || 'private'}:${act.path || '/'} (${res.size !== undefined ? `${res.size}B` : 'ok'})`);
+              } catch (nasErr) {
+                logs.push(`⚠️ NAS [${ensured.space.agentLabel}] chặn/lỗi (${act.op} ${act.path || ''}): ${nasErr.message}`);
+              }
+            }
+          } catch {}
+        }
+      }
+
       if (labelModel) resolvedModel = labelModel;
     };
 
@@ -890,10 +929,20 @@ export async function runIsolatedWorkerSubtask({
       });
     } else if (engine === 'local-ai') {
       let useModel = model || config.activeModel || config.defaultModel || 'qwen3.6';
+      const getNasHintForModel = (modName) =>
+        cloudHub && typeof cloudHub.getNasPromptHint === 'function'
+          ? cloudHub.getNasPromptHint({
+              nodeId: effectiveNodeId,
+              nodeName: config?.nodeName || os.hostname(),
+              engine: 'local-ai',
+              model: modName
+            })
+          : '';
       try {
         await runApiWorkerPrompt(
           (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, useModel, msgs, { numCtx: config?.ollamaNumCtx || 0 }),
-          useModel
+          useModel,
+          getNasHintForModel(useModel)
         );
       } catch (err) {
         if (/404|not found/i.test(String(err?.message || '')) && config?.ollamaUrl) {
@@ -906,7 +955,8 @@ export async function runIsolatedWorkerSubtask({
           useModel = fbModel;
           await runApiWorkerPrompt(
             (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, fbModel, msgs, { numCtx: config?.ollamaNumCtx || 0 }),
-            fbModel
+            fbModel,
+            getNasHintForModel(fbModel)
           );
         } else {
           throw err;
@@ -916,6 +966,7 @@ export async function runIsolatedWorkerSubtask({
       const fullPrompt = [
         instruction,
         targetFiles.length > 0 ? `\nFile mục tiêu: ${targetFiles.join(', ')}` : '',
+        nasTaskDir ? `\nThư mục file NAS đã tải sẵn cục bộ (có thể đọc/xử lý trực tiếp): ${nasTaskDir}` : '',
         projectTree.length > 0 ? `\nCấu trúc tổng thể dự án host:\n${projectTree.slice(0, 80).join('\n')}` : ''
       ].join('\n');
       const cliRes = await runCliWithRotation({
@@ -952,7 +1003,12 @@ export async function runIsolatedWorkerSubtask({
         }
       }
     } else {
-      const shRes = await runShell(instruction, stageDir, 120000);
+      const shRes = await runShell(
+        instruction,
+        stageDir,
+        120000,
+        nasTaskDir ? { TUNLINK_NAS_TASK_DIR: nasTaskDir } : null
+      );
       exitCode = shRes.exitCode;
       output = [shRes.stdout, shRes.stderr].filter(Boolean).join('\n--- STDERR ---\n') || '(Không có output)';
     }

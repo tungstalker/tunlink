@@ -628,6 +628,7 @@ function renderState() {
   renderChatMatrix(chatState.liveMatrix);
   renderDailyTasksModule(chatState.dailyTasks);
   renderDockAuxModules(chatState);
+  renderChatNasFolderBar(chatState.nasDrops);
   syncProjectAllianceBar();
   checkVoiceReplyCompletion(chatState.messages || [], chatState.jobs || []);
 
@@ -1005,6 +1006,31 @@ function renderRosterControls(roster, leadAi) {
         </div>
       </div>`;
   }).join('');
+}
+
+function renderChatNasFolderBar(nasDrops) {
+  const bar = document.getElementById('chat-nas-folder-bar');
+  const sel = document.getElementById('sel-chat-nas-folder');
+  if (!bar || !sel) return;
+  if (!nasDrops?.hasNas) {
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+  const urlNas = new URLSearchParams(window.location.search).get('nasFolder') || '';
+  const prev = sel.value || urlNas;
+  const folders = nasDrops.folders || [];
+  const opts = ['<option value="">✨ Tự nhận tên folder NAS từ tin nhắn (vd: folder bao-cao-q4)</option>'];
+  for (const f of folders) {
+    opts.push(`<option value="${esc(f.name)}">📦 ${esc(f.name)} (${esc(f.nasPath)})</option>`);
+  }
+  if (urlNas && !folders.some((f) => f.name === urlNas)) {
+    opts.push(`<option value="${esc(urlNas)}">📦 ${esc(urlNas)}</option>`);
+  }
+  sel.innerHTML = opts.join('');
+  if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+    sel.value = prev;
+  }
 }
 
 function renderMessages(messages, jobs) {
@@ -1386,6 +1412,7 @@ async function submitChatMessage(rawText, { fromVoice = false } = {}) {
   try { leadAi = JSON.parse(document.getElementById('sel-lead-ai')?.value || 'null'); } catch {}
   let proj = { hostNodeId: '', projectId: '' };
   try { proj = JSON.parse(document.getElementById('sel-project')?.value || '{}'); } catch {}
+  const nasFolder = document.getElementById('sel-chat-nas-folder')?.value || '';
   const allyChoice = getCurrentProjectAllianceSelection();
 
   if (btn) btn.disabled = true;
@@ -1401,6 +1428,7 @@ async function submitChatMessage(rawText, { fromVoice = false } = {}) {
         leadAi,
         hostNodeId: proj.hostNodeId || '',
         projectId: proj.projectId || '',
+        nasFolder,
         conversationId: activeConversationId || '',
         requestAlliance: allyChoice.enabled,
         allianceScope: allyChoice.scope,
