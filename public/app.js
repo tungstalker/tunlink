@@ -8640,6 +8640,14 @@ async function submitQuickChat(e) {
   }
 }
 
+document.getElementById('btn-qchat-autoconfig')?.addEventListener('click', () => {
+  const draft = (document.getElementById('qchat-input')?.value || '').trim();
+  try {
+    if (draft) sessionStorage.setItem('tunlink_lac_draft_idea', draft);
+  } catch {}
+  window.location.href = '/chat?autoconfig=1';
+});
+
 document.getElementById('qchat-form')?.addEventListener('submit', submitQuickChat);
 document.getElementById('qchat-input')?.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) {

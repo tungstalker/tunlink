@@ -589,8 +589,25 @@ function showChatView() {
   document.getElementById('chat-view').classList.remove('hidden');
   if (!isLocalClient) {
     document.getElementById('btn-logout')?.classList.remove('hidden');
+    document.getElementById('btn-local-autoconfig')?.classList.add('is-remote-locked');
+    document.getElementById('btn-menu-local-autoconfig')?.classList.add('is-remote-locked');
+  } else {
+    document.getElementById('btn-local-autoconfig')?.classList.remove('is-remote-locked');
+    document.getElementById('btn-menu-local-autoconfig')?.classList.remove('is-remote-locked');
   }
   fetchChatState();
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autoconfig') === '1') {
+      const cleanUrl = window.location.pathname + window.location.hash;
+      window.history.replaceState({}, '', cleanUrl);
+      if (isLocalClient) {
+        setTimeout(() => openLocalAutoConfigModal(), 120);
+      } else {
+        showToast('🔒 Tự động cài đặt TunLink chỉ chạy trực tiếp trên máy local (localhost).');
+      }
+    }
+  } catch {}
 }
 
 async function fetchChatState() {
@@ -4576,8 +4593,387 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+// =====================================================================
+// LOCAL AUTO-CONFIGURATOR (SETTINGS + CLOUDFLARE + 24/24 ONLINE)
+// =====================================================================
+let lacStatusData = null;
+let lacCurrentPlan = null;
+let lacLastResults = null;
+let lacBusy = false;
+
+function renderLacStatusGrid(snapshot) {
+  const grid = document.getElementById('lac-status-grid');
+  const badge = document.getElementById('lac-readiness-badge');
+  const sudoWrap = document.getElementById('lac-sudo-wrap');
+  if (!grid || !snapshot) return;
+
+  if (badge) {
+    const score = Number(snapshot.readinessScore) || 0;
+    badge.textContent = `Sẵn sàng 24/24: ${score}%`;
+    badge.className = `pill ${score >= 80 ? 'pill-done' : score >= 40 ? 'pill-warn' : 'pill-err'}`;
+  }
+  if (sudoWrap) {
+    sudoWrap.classList.toggle('hidden', snapshot.platform !== 'linux');
+  }
+
+  const cl = snapshot.checklist || {};
+  const entries = [
+    cl.alwaysOn247,
+    cl.autoStartFirewall,
+    cl.cloudflareTunnel,
+    cl.watchdog247,
+    cl.localAiOllama
+  ].filter(Boolean);
+
+  grid.innerHTML = entries
+    .map(
+      (item) => `
+      <div class="lac-status-chip ${item.ok ? 'is-ok' : 'is-warn'}">
+        <div class="lac-status-chip-top">
+          <span>${esc(item.label)}</span>
+          <span>${item.ok ? '✅' : '⚠️'}</span>
+        </div>
+        <div class="lac-status-chip-sub">${esc(item.detail || '')}</div>
+      </div>`
+    )
+    .join('');
+
+  const liveUrl = snapshot?.cloudflare?.activePublicUrl || snapshot?.cloudflare?.publicUrl || '';
+  updateLacLiveUrlBox(liveUrl);
+}
+
+function updateLacLiveUrlBox(url) {
+  const box = document.getElementById('lac-live-url-box');
+  const codeEl = document.getElementById('lac-live-url-code');
+  const openEl = document.getElementById('btn-lac-open-url');
+  if (!box || !codeEl || !openEl) return;
+  const clean = String(url || '').trim();
+  if (!clean) {
+    box.classList.add('hidden');
+    return;
+  }
+  codeEl.textContent = clean;
+  openEl.href = clean;
+  box.classList.remove('hidden');
+}
+
+function renderLacPresets(presets = []) {
+  const row = document.getElementById('lac-presets-row');
+  if (!row) return;
+  row.innerHTML = presets
+    .map(
+      (p) =>
+        `<button type="button" class="lac-preset-chip" data-preset-id="${esc(p.id)}" title="${esc(p.desc || '')}">${esc(p.icon || '⚡')} ${esc(p.title)}</button>`
+    )
+    .join('');
+
+  row.querySelectorAll('.lac-preset-chip').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pid = btn.getAttribute('data-preset-id');
+      const found = presets.find((p) => p.id === pid);
+      if (!found) return;
+      row.querySelectorAll('.lac-preset-chip').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      const ideaEl = document.getElementById('lac-idea-input');
+      if (ideaEl) {
+        ideaEl.value = found.idea;
+        ideaEl.focus();
+      }
+      if (pid === 'online-247-domain') {
+        const adv = document.getElementById('lac-advanced-details');
+        if (adv) adv.open = true;
+      }
+    });
+  });
+}
+
+function renderLacPlanAndResults() {
+  const panel = document.getElementById('lac-plan-panel');
+  const summaryEl = document.getElementById('lac-plan-summary');
+  const badgeEl = document.getElementById('lac-planner-badge');
+  const countEl = document.getElementById('lac-plan-count');
+  const noticesEl = document.getElementById('lac-plan-notices');
+  const listEl = document.getElementById('lac-steps-list');
+  const applyBtn = document.getElementById('btn-lac-apply');
+  if (!panel || !listEl) return;
+
+  if (!lacCurrentPlan) {
+    panel.classList.add('hidden');
+    return;
+  }
+
+  panel.classList.remove('hidden');
+  const steps = Array.isArray(lacCurrentPlan.steps) ? lacCurrentPlan.steps : [];
+  if (summaryEl) {
+    summaryEl.textContent = lacCurrentPlan.summary || `Kế hoạch gồm ${steps.length} bước.`;
+  }
+  if (badgeEl) {
+    badgeEl.textContent = lacCurrentPlan.plannerSource === 'ai' ? '🧠 AI + Bộ kiểm tra an toàn' : '⚡ Bộ phân tích cục bộ';
+  }
+  if (countEl) {
+    const activeCount = steps.filter((s) => s.enabled !== false).length;
+    countEl.textContent = `${activeCount}/${steps.length} bước`;
+  }
+
+  const notices = [
+    ...(Array.isArray(lacCurrentPlan.warnings) ? lacCurrentPlan.warnings.map((w) => `⚠️ ${w}`) : []),
+    ...(Array.isArray(lacCurrentPlan.questions) ? lacCurrentPlan.questions.map((q) => `💡 ${q}`) : [])
+  ];
+  if (noticesEl) {
+    if (notices.length > 0) {
+      noticesEl.innerHTML = notices.map((n) => `<div>${esc(n)}</div>`).join('');
+      noticesEl.classList.remove('hidden');
+    } else {
+      noticesEl.innerHTML = '';
+      noticesEl.classList.add('hidden');
+    }
+  }
+
+  const resById = new Map((lacLastResults || []).map((r) => [r.id, r]));
+  listEl.innerHTML = steps
+    .map((s, idx) => {
+      const res = resById.get(s.id);
+      const stCls = res ? `status-${res.status}` : '';
+      const riskLabel = s.risk === 'admin' ? '🛡️ Quyền Admin/Sudo' : s.risk === 'browser' ? '🌐 Mở trình duyệt' : '⚡ Tự động';
+      const riskCls = s.risk === 'admin' ? 'risk-admin' : s.risk === 'browser' ? 'risk-browser' : '';
+      const resIcon = res?.status === 'done' ? '✅' : res?.status === 'warning' ? '⚠️' : res?.status === 'error' ? '❌' : '';
+      return `
+        <div class="lac-step-card ${stCls}">
+          <input type="checkbox" class="lac-step-check" data-step-idx="${idx}" ${s.enabled !== false ? 'checked' : ''} ${lacBusy ? 'disabled' : ''} />
+          <div class="lac-step-main">
+            <div class="lac-step-title-row">
+              <span class="lac-step-title">${resIcon ? `${resIcon} ` : ''}${esc(s.title)}</span>
+              <span class="lac-step-risk ${riskCls}">${riskLabel}</span>
+            </div>
+            <div class="lac-step-reason">${esc(s.reason || s.action)}</div>
+            ${res ? `<div class="lac-step-result">${esc(res.message || '')}</div>` : ''}
+          </div>
+        </div>`;
+    })
+    .join('');
+
+  listEl.querySelectorAll('.lac-step-check').forEach((chk) => {
+    chk.addEventListener('change', () => {
+      const i = Number(chk.getAttribute('data-step-idx'));
+      if (lacCurrentPlan?.steps?.[i]) {
+        lacCurrentPlan.steps[i].enabled = chk.checked;
+        const activeCount = lacCurrentPlan.steps.filter((x) => x.enabled !== false).length;
+        if (countEl) countEl.textContent = `${activeCount}/${lacCurrentPlan.steps.length} bước`;
+      }
+    });
+  });
+
+  if (applyBtn) {
+    applyBtn.disabled = lacBusy || steps.filter((s) => s.enabled !== false).length === 0;
+  }
+}
+
+function setLacBusy(busy, label = '') {
+  lacBusy = busy;
+  const btnPlan = document.getElementById('btn-lac-plan');
+  const btnAuto = document.getElementById('btn-lac-autopilot');
+  const btnApply = document.getElementById('btn-lac-apply');
+  const btnRefresh = document.getElementById('btn-lac-refresh');
+  if (btnPlan) btnPlan.disabled = busy;
+  if (btnAuto) {
+    btnAuto.disabled = busy;
+    btnAuto.textContent = busy && label === 'autopilot' ? '⏳ Đang phân tích & cài đặt...' : '⚡ Phân tích & Cài đặt tự động ngay';
+  }
+  if (btnApply) {
+    btnApply.disabled = busy;
+    btnApply.textContent = busy && label === 'apply' ? '⏳ Đang áp dụng cấu hình...' : '✅ Áp dụng các bước đã chọn';
+  }
+  if (btnRefresh) btnRefresh.disabled = busy;
+}
+
+async function refreshLocalAutoConfigStatus() {
+  const res = await fetch('/api/chat/local-autoconfig/status');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  lacStatusData = data;
+  renderLacStatusGrid(data.snapshot);
+  renderLacPresets(data.presets || []);
+  return data;
+}
+
+async function openLocalAutoConfigModal() {
+  if (!isLocalClient) {
+    showToast('🔒 Tự động cài đặt TunLink chỉ khả dụng trực tiếp trên máy cục bộ (localhost) để bảo vệ hệ thống.');
+    return;
+  }
+  const modal = document.getElementById('local-autoconfig-modal');
+  if (!modal) return;
+  modal.classList.remove('hidden');
+
+  // Close mobile left menu drawer if open
+  document.getElementById('chat-menu-aside')?.classList.remove('open');
+  document.getElementById('menu-backdrop')?.classList.add('hidden');
+
+  const ideaEl = document.getElementById('lac-idea-input');
+  if (ideaEl && !ideaEl.value.trim()) {
+    let draft = '';
+    try {
+      draft = sessionStorage.getItem('tunlink_lac_draft_idea') || '';
+      if (draft) sessionStorage.removeItem('tunlink_lac_draft_idea');
+    } catch {}
+    if (!draft && chatInput?.value?.trim()) {
+      draft = chatInput.value.trim();
+    }
+    if (draft) ideaEl.value = draft;
+  }
+
+  try {
+    await refreshLocalAutoConfigStatus();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+  ideaEl?.focus();
+}
+
+function closeLocalAutoConfigModal() {
+  document.getElementById('local-autoconfig-modal')?.classList.add('hidden');
+}
+
+async function generateLacPlanOnly() {
+  const idea = (document.getElementById('lac-idea-input')?.value || '').trim();
+  const customDomain = (document.getElementById('lac-domain-input')?.value || '').trim();
+  const cfTunnelToken = (document.getElementById('lac-token-input')?.value || '').trim();
+  if (!idea && !customDomain && !cfTunnelToken) {
+    showToast('💡 Hãy nhập ý tưởng của bạn hoặc chọn 1 mẫu gợi ý ở trên.');
+    document.getElementById('lac-idea-input')?.focus();
+    return null;
+  }
+
+  setLacBusy(true, 'plan');
+  try {
+    const res = await fetch('/api/chat/local-autoconfig/plan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idea, customDomain, cfTunnelToken, useAi: true })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.plan) {
+      throw new Error(data.error || 'Không lập được kế hoạch cấu hình.');
+    }
+    lacCurrentPlan = data.plan;
+    lacLastResults = null;
+    if (data.snapshot) renderLacStatusGrid(data.snapshot);
+    renderLacPlanAndResults();
+    return data.plan;
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+    return null;
+  } finally {
+    setLacBusy(false);
+    renderLacPlanAndResults();
+  }
+}
+
+async function applyLacSteps({ autopilot = false } = {}) {
+  const idea = (document.getElementById('lac-idea-input')?.value || '').trim();
+  const customDomain = (document.getElementById('lac-domain-input')?.value || '').trim();
+  const cfTunnelToken = (document.getElementById('lac-token-input')?.value || '').trim();
+  const sudoPassword = (document.getElementById('lac-sudo-input')?.value || '').trim();
+  const postToChat = document.getElementById('lac-post-chat')?.checked !== false;
+
+  if (autopilot && !idea && !customDomain && !cfTunnelToken) {
+    showToast('💡 Hãy nhập ý tưởng của bạn hoặc chọn 1 mẫu gợi ý trước khi chạy tự động.');
+    document.getElementById('lac-idea-input')?.focus();
+    return;
+  }
+
+  setLacBusy(true, autopilot ? 'autopilot' : 'apply');
+  try {
+    if (autopilot) {
+      const planRes = await fetch('/api/chat/local-autoconfig/plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idea, customDomain, cfTunnelToken, useAi: true })
+      });
+      const planData = await planRes.json().catch(() => ({}));
+      if (!planRes.ok || !planData.plan) {
+        throw new Error(planData.error || 'Không lập được kế hoạch cấu hình.');
+      }
+      lacCurrentPlan = planData.plan;
+      lacLastResults = null;
+      if (planData.snapshot) renderLacStatusGrid(planData.snapshot);
+      renderLacPlanAndResults();
+    }
+
+    const res = await fetch('/api/chat/local-autoconfig/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idea,
+        steps: lacCurrentPlan?.steps || [],
+        customDomain,
+        cfTunnelToken,
+        sudoPassword,
+        postToChat,
+        conversationId: activeConversationId || ''
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+
+    lacLastResults = data.results || [];
+    if (data.snapshot) renderLacStatusGrid(data.snapshot);
+    updateLacLiveUrlBox(data.livePublicUrl || '');
+    showToast(
+      data.errorCount === 0
+        ? `✅ Đã cài đặt xong (${data.doneCount} bước hoàn tất${data.livePublicUrl ? ` • ${data.livePublicUrl}` : ''})!`
+        : `⚠️ Đã chạy xong với ${data.errorCount} lỗi / ${data.warningCount} lưu ý.`
+    );
+
+    if (postToChat) {
+      lastMsgFingerprint = '';
+      lastUpdatesFingerprint = '';
+      await fetchChatState();
+      scrollToLatest(true);
+    }
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    setLacBusy(false);
+    renderLacPlanAndResults();
+  }
+}
+
+function initLocalAutoConfigControls() {
+  document.getElementById('btn-local-autoconfig')?.addEventListener('click', () => openLocalAutoConfigModal());
+  document.getElementById('btn-menu-local-autoconfig')?.addEventListener('click', () => openLocalAutoConfigModal());
+  document.getElementById('btn-close-lac-modal')?.addEventListener('click', () => closeLocalAutoConfigModal());
+  document.getElementById('btn-lac-cancel')?.addEventListener('click', () => closeLocalAutoConfigModal());
+  document.getElementById('btn-lac-refresh')?.addEventListener('click', () => {
+    refreshLocalAutoConfigStatus()
+      .then(() => showToast('🔄 Đã cập nhật trạng thái máy local!'))
+      .catch((err) => showToast(`❌ ${err.message}`));
+  });
+  document.getElementById('btn-lac-plan')?.addEventListener('click', () => generateLacPlanOnly());
+  document.getElementById('btn-lac-autopilot')?.addEventListener('click', () => applyLacSteps({ autopilot: true }));
+  document.getElementById('btn-lac-apply')?.addEventListener('click', () => applyLacSteps({ autopilot: false }));
+  document.getElementById('btn-lac-copy-url')?.addEventListener('click', async () => {
+    const url = (document.getElementById('lac-live-url-code')?.textContent || '').trim();
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast(`📋 Đã copy link: ${url}`);
+    } catch {
+      showToast('❌ Không thể copy vào clipboard.');
+    }
+  });
+  document.getElementById('local-autoconfig-modal')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeLocalAutoConfigModal();
+  });
+}
+
 initDockInteractions();
 initDailyTaskControls();
 initProjectWorkspaceControls();
 initProjectAllianceControls();
+initLocalAutoConfigControls();
 init();

@@ -415,7 +415,17 @@
     ['📤 Khôi phục', '📤 Unarchive'],
     ['🗑️ Xóa hội thoại', '🗑️ Delete conversation'],
     ['📁 Chuyển hội thoại sang dự án', '📁 Move conversation to project'],
-    ['Chọn dự án đích để di chuyển hội thoại này:', 'Choose destination project for this conversation:']
+    ['Chọn dự án đích để di chuyển hội thoại này:', 'Choose destination project for this conversation:'],
+    ['🛠️ Tự cài đặt', '🛠️ Auto-Setup'],
+    ['🛠️ Tự cài đặt TunLink (Local 24/24)', '🛠️ Auto-Setup TunLink (Local 24/24)'],
+    ['🛠️ Tự động Cài đặt TunLink & Online 24/24 (Máy Local)', '🛠️ TunLink Auto-Setup & 24/24 Online (Local Machine)'],
+    ['🔄 Quét lại', '🔄 Rescan'],
+    ['⚡ Gợi ý cấu hình nhanh 1 chạm', '⚡ 1-Click Quick Setup Presets'],
+    ['💡 Ý tưởng cấu hình của bạn *', '💡 Your setup idea *'],
+    ['🧠 Phân tích & Xem kế hoạch', '🧠 Analyze & Preview Plan'],
+    ['⚡ Phân tích & Cài đặt tự động ngay', '⚡ Analyze & Auto-Configure Now'],
+    ['📋 Kế hoạch cấu hình chi tiết', '📋 Detailed Setup Plan'],
+    ['✅ Áp dụng các bước đã chọn', '✅ Apply Selected Steps']
   ]);
 
   // Pattern-based translations for dynamic / parameterized strings

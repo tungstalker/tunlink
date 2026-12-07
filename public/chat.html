@@ -118,6 +118,10 @@
           <span class="mi-ic">⚙️</span>
           <span class="mi-txt">Cài đặt AI &amp; Ngữ cảnh</span>
         </button>
+        <button type="button" id="btn-menu-local-autoconfig" class="menu-item menu-item-accent">
+          <span class="mi-ic">🛠️</span>
+          <span class="mi-txt">Tự cài đặt TunLink (Local 24/24)</span>
+        </button>
         <button type="button" id="btn-toggle-matrix" class="menu-item">
           <span class="mi-ic">🗺️</span>
           <span class="mi-txt">Ma trận hoạt động AI</span>
@@ -409,6 +413,7 @@
 
         <form id="chat-form" class="composer">
           <button type="button" id="btn-mic" class="btn mic-btn" title="Bấm để nói chuyện bằng giọng nói">🎙️ Nói</button>
+          <button type="button" id="btn-local-autoconfig" class="btn autoconfig-btn" title="Để máy local tự động cài đặt toàn bộ Settings, Cloudflare Tunnel &amp; Online 24/24 theo ý tưởng của bạn">🛠️ Tự cài đặt</button>
           <textarea id="chat-input" rows="1" placeholder="Nhập yêu cầu hoặc bấm nút Nói để trò chuyện bằng giọng nói với AI..."></textarea>
           <button type="submit" id="btn-send" class="btn btn-primary send-btn">Gửi tin</button>
         </form>
@@ -972,6 +977,110 @@
       <div id="conv-move-list" class="conv-move-list"></div>
       <div class="chat-modal-foot">
         <button type="button" id="btn-cancel-move-modal" class="btn btn-xs btn-ghost">Hủy</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 5: Local Machine Auto-Configurator (Settings + Cloudflare + 24/24 Online Readiness) -->
+  <div id="local-autoconfig-modal" class="chat-modal hidden" role="dialog" aria-modal="true" aria-label="Tự động Cài đặt TunLink &amp; Online 24/24">
+    <div class="chat-modal-card chat-modal-xl">
+      <div class="chat-modal-head">
+        <div class="lac-head-title">
+          <strong>🛠️ Tự động Cài đặt TunLink &amp; Online 24/24 (Máy Local)</strong>
+          <span id="lac-readiness-badge" class="pill pill-done">Đang kiểm tra...</span>
+        </div>
+        <div class="lac-head-actions">
+          <button type="button" id="btn-lac-refresh" class="btn btn-xs btn-ghost" title="Quét lại trạng thái máy local">🔄 Quét lại</button>
+          <button type="button" id="btn-close-lac-modal" class="btn btn-xs btn-ghost">✕</button>
+        </div>
+      </div>
+
+      <div class="lac-modal-body">
+        <p class="hdr-sub" style="margin:0;">
+          Chỉ cần nói ý tưởng của bạn (bằng tiếng Việt hoặc tiếng Anh), máy local sẽ tự động lập kế hoạch &amp; cấu hình toàn bộ <strong>Settings TunLink</strong>, chế độ <strong>Treo máy 24/7</strong>, <strong>Watchdog</strong> và <strong>Cloudflare Tunnel</strong> để mọi thứ sẵn sàng online 24/24.
+        </p>
+
+        <!-- Live 5-Item Readiness Strip -->
+        <div id="lac-status-grid" class="lac-status-grid">
+          <div class="dock-empty">Đang kiểm tra trạng thái máy local...</div>
+        </div>
+
+        <!-- 1-Click Idea Presets -->
+        <div class="dt-form-box">
+          <div class="dt-box-head">
+            <strong>⚡ Gợi ý cấu hình nhanh 1 chạm</strong>
+            <span class="hdr-sub">Chọn mẫu hoặc tự mô tả bên dưới</span>
+          </div>
+          <div id="lac-presets-row" class="lac-presets-row mt-6"></div>
+        </div>
+
+        <!-- Natural-Language Idea Form -->
+        <div class="dt-form-box">
+          <label class="cfg-field">
+            <span>💡 Ý tưởng cấu hình của bạn *</span>
+            <textarea id="lac-idea-input" class="lac-idea-input" rows="3" placeholder="Ví dụ: Cài đặt toàn bộ thông số để máy này online 24/24 qua Cloudflare, tự khởi chạy cùng Windows, bật Watchdog tự sửa lỗi, ngữ cảnh 32768 token..."></textarea>
+          </label>
+
+          <details class="lac-advanced-box mt-6" id="lac-advanced-details">
+            <summary class="lac-advanced-summary">🌐 Tùy chọn Domain / Token Cloudflare &amp; quyền hệ thống (tùy chọn)</summary>
+            <div class="dt-form-grid-2 mt-6">
+              <label class="cfg-field">
+                <span>Tên miền Cloudflare cố định (tùy chọn)</span>
+                <input id="lac-domain-input" type="text" placeholder="Ví dụ: tunlink.yourdomain.com" autocomplete="off" />
+              </label>
+              <label class="cfg-field">
+                <span style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                  <span>Cloudflare Tunnel Token (tùy chọn)</span>
+                  <a href="https://dash.cloudflare.com/?to=/:account/tunnels" target="_blank" rel="noopener noreferrer" class="lac-cf-link">🔑 Lấy Token ↗</a>
+                </span>
+                <input id="lac-token-input" type="password" placeholder="eyJ... (luôn được che khi gửi cho AI)" autocomplete="off" />
+              </label>
+            </div>
+            <label id="lac-sudo-wrap" class="cfg-field mt-6 hidden">
+              <span>Mật khẩu sudo Ubuntu/Linux (chỉ dùng tại máy local nếu cần cài gói/autostart)</span>
+              <input id="lac-sudo-input" type="password" placeholder="Nhập mật khẩu sudo nếu Ubuntu yêu cầu..." autocomplete="off" />
+            </label>
+            <label class="dt-switch-label mt-6">
+              <input type="checkbox" id="lac-post-chat" checked />
+              <span>Gửi báo cáo kết quả vào khung Chat AI sau khi cài đặt xong</span>
+            </label>
+          </details>
+
+          <div class="lac-primary-actions mt-6">
+            <button type="button" id="btn-lac-plan" class="btn btn-xs btn-ghost">🧠 Phân tích &amp; Xem kế hoạch</button>
+            <button type="button" id="btn-lac-autopilot" class="btn btn-xs btn-primary">⚡ Phân tích &amp; Cài đặt tự động ngay</button>
+          </div>
+        </div>
+
+        <!-- Plan Preview & Execution Results -->
+        <div id="lac-plan-panel" class="dt-form-box hidden">
+          <div class="dt-box-head">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong>📋 Kế hoạch cấu hình chi tiết</strong>
+              <span id="lac-planner-badge" class="pill pill-done">Bộ phân tích cục bộ</span>
+            </div>
+            <span id="lac-plan-count" class="hdr-sub">0 bước</span>
+          </div>
+          <p id="lac-plan-summary" class="lac-plan-summary mt-6"></p>
+          <div id="lac-plan-notices" class="lac-plan-notices hidden"></div>
+          <div id="lac-steps-list" class="lac-steps-list mt-6"></div>
+
+          <div id="lac-live-url-box" class="lac-live-url-box hidden mt-6">
+            <div class="lac-live-url-main">
+              <span>🌐 Link Online 24/24:</span>
+              <code id="lac-live-url-code"></code>
+            </div>
+            <div class="lac-live-url-btns">
+              <button type="button" id="btn-lac-copy-url" class="btn btn-xs btn-ghost">📋 Copy</button>
+              <a id="btn-lac-open-url" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-accent" style="text-decoration:none;">↗ Mở link</a>
+            </div>
+          </div>
+
+          <div class="chat-modal-foot">
+            <button type="button" id="btn-lac-cancel" class="btn btn-xs btn-ghost">Đóng</button>
+            <button type="button" id="btn-lac-apply" class="btn btn-xs btn-primary">✅ Áp dụng các bước đã chọn</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>

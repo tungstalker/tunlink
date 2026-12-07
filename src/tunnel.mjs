@@ -1,15 +1,26 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { ROOT_DIR } from './config.mjs';
 
 const execFileAsync = promisify(execFile);
 
 let cachedCloudflared = null;
 
+export function clearCloudflaredCache() {
+  cachedCloudflared = null;
+}
+
 export async function findCloudflared() {
   if (cachedCloudflared) return cachedCloudflared;
-  const candidates = ['cloudflared'];
+  const localBinName = process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared';
+  const candidates = [
+    path.join(ROOT_DIR, 'data', 'bin', localBinName),
+    path.join(ROOT_DIR, '.cloudflared', localBinName),
+    'cloudflared'
+  ];
   if (process.platform === 'win32') {
     candidates.push(
       'C:\\Program Files (x86)\\cloudflared\\cloudflared.exe',
@@ -31,6 +42,140 @@ export async function findCloudflared() {
     }
   }
   return null;
+}
+
+function parseCloudflaredTunnelList(stdout) {
+  const lines = String(stdout || '')
+    .split(/\r?\n/)
+    .filter((l) => !/^\s*\{"level":/i.test(l));
+  const raw = lines.join('\n');
+  const idx = raw.indexOf('[');
+  if (idx < 0) return [];
+  try {
+    const parsed = JSON.parse(raw.slice(idx));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function setupCloudflareNamedDomain({
+  domain,
+  tunnelName = 'tunlink-hub',
+  httpPort = 48788,
+  allowInteractiveLogin = true
+} = {}) {
+  const cleanDomain = String(domain || '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/.*$/, '')
+    .replace(/:\d+$/, '')
+    .toLowerCase();
+
+  if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/i.test(cleanDomain)) {
+    throw new Error(`Tên miền Cloudflare không hợp lệ: "${domain || ''}"`);
+  }
+
+  const cleanTunnelName = String(tunnelName || 'tunlink-hub').trim();
+  if (!/^[a-z0-9][a-z0-9_-]{1,48}$/i.test(cleanTunnelName)) {
+    throw new Error(`Tên Cloudflare Tunnel không hợp lệ: "${tunnelName}"`);
+  }
+
+  const portNum = Math.max(1, Math.min(65535, Math.round(Number(httpPort) || 48788)));
+  const bin = await findCloudflared();
+  if (!bin) {
+    throw new Error('Chưa cài cloudflared trên máy này.');
+  }
+
+  const cfDir = path.join(os.homedir(), '.cloudflared');
+  if (!fs.existsSync(cfDir)) {
+    fs.mkdirSync(cfDir, { recursive: true });
+  }
+  const certPath = path.join(cfDir, 'cert.pem');
+
+  if (!fs.existsSync(certPath)) {
+    if (allowInteractiveLogin) {
+      try {
+        await execFileAsync(bin, ['tunnel', 'login'], { timeout: 120000, windowsHide: false });
+      } catch {
+        // User may still be finishing browser auth or closed window
+      }
+    }
+    if (!fs.existsSync(certPath)) {
+      return {
+        ok: false,
+        needsCloudflareLogin: true,
+        domain: cleanDomain,
+        tunnelName: cleanTunnelName,
+        message: 'Chưa hoàn tất đăng nhập Cloudflare trên trình duyệt (thiếu cert.pem). Hãy bấm Authorize trên trình duyệt vừa mở rồi thử lại.'
+      };
+    }
+  }
+
+  const listTunnels = async () => {
+    try {
+      const { stdout } = await execFileAsync(bin, ['tunnel', 'list', '--output', 'json'], {
+        timeout: 20000,
+        windowsHide: true
+      });
+      return parseCloudflaredTunnelList(stdout);
+    } catch {
+      return [];
+    }
+  };
+
+  const findActiveNamed = (list) =>
+    list.find(
+      (t) =>
+        t &&
+        String(t.name || '').toLowerCase() === cleanTunnelName.toLowerCase() &&
+        (!t.deleted_at || String(t.deleted_at).startsWith('0001-'))
+    );
+
+  let existing = findActiveNamed(await listTunnels());
+  if (!existing) {
+    await execFileAsync(bin, ['tunnel', 'create', cleanTunnelName], {
+      timeout: 30000,
+      windowsHide: true
+    });
+    existing = findActiveNamed(await listTunnels());
+  }
+
+  if (!existing?.id) {
+    throw new Error(`Không tìm thấy ID tunnel "${cleanTunnelName}" sau khi tạo trên Cloudflare.`);
+  }
+
+  const tunnelId = String(existing.id).trim();
+  const credFile = path.join(cfDir, `${tunnelId}.json`);
+  if (!fs.existsSync(credFile)) {
+    throw new Error(`Không tìm thấy file thông tin xác thực tunnel: ${credFile}`);
+  }
+
+  await execFileAsync(bin, ['tunnel', 'route', 'dns', '--overwrite-dns', cleanTunnelName, cleanDomain], {
+    timeout: 30000,
+    windowsHide: true
+  });
+
+  const configPath = path.join(cfDir, 'tunlink-config.yml');
+  const yaml = [
+    `tunnel: ${tunnelId}`,
+    `credentials-file: ${credFile}`,
+    'ingress:',
+    `  - hostname: ${cleanDomain}`,
+    `    service: http://127.0.0.1:${portNum}`,
+    '  - service: http_status:404',
+    ''
+  ].join('\n');
+  fs.writeFileSync(configPath, yaml, 'utf8');
+
+  return {
+    ok: true,
+    domain: cleanDomain,
+    publicUrl: `https://${cleanDomain}`,
+    tunnelName: cleanTunnelName,
+    tunnelId,
+    configPath
+  };
 }
 
 export class TunnelManager {

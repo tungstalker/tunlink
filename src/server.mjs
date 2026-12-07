@@ -68,7 +68,7 @@ import { MeshWatchdog } from './watchdog.mjs';
 import { ActivityMatrix } from './activity-matrix.mjs';
 import { WorkLogManager, WORKLOG_PATH, MAX_WORKLOG_ENTRIES, getFileSizeSafe } from './worklog.mjs';
 import { LogAuditor } from './log-auditor.mjs';
-import { TunnelManager } from './tunnel.mjs';
+import { TunnelManager, clearCloudflaredCache, setupCloudflareNamedDomain } from './tunnel.mjs';
 import { sendWakeOnLan, sendWakeOnLanMany, normalizeMac } from './wol.mjs';
 import {
   getLiveTelemetry,
@@ -185,8 +185,15 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 import { getMachineHardwareId, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
+import {
+  collectLocalAutoConfigSnapshot,
+  generateLocalAutoConfigPlan,
+  applyLocalAutoConfigPlan,
+  LOCAL_AUTOCONFIG_PRESETS,
+  redactSecretsForPlanning
+} from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.17.51';
+let APP_VERSION = '5.17.52';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -4170,6 +4177,7 @@ async function handleRequest(req, res) {
         }
         return sendJson(res, 200, {
           version: APP_VERSION,
+          isLocal: isLocalRequest(req),
           selfNodeId: config.nodeId,
           nodeName: config.nodeName,
           leadAi: config.leadAi,
@@ -4730,6 +4738,152 @@ async function handleRequest(req, res) {
         if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
         return sendJson(res, remoteRes.status, data);
       }
+
+      // Strictly Local-Only AI Auto-Configurator (Settings, OS 24/24 Always-On & Cloudflare Tunnel)
+      if (
+        pathname === '/api/chat/local-autoconfig/status' ||
+        pathname === '/api/chat/local-autoconfig/plan' ||
+        pathname === '/api/chat/local-autoconfig/apply'
+      ) {
+        if (!isLocalRequest(req)) {
+          return sendJson(res, 403, {
+            error: 'Tính năng Tự động Cài đặt TunLink chỉ khả dụng trực tiếp trên máy cục bộ (localhost) để đảm bảo an toàn hệ thống.'
+          });
+        }
+
+        const getLocalAutoConfigDeps = () => ({
+          config,
+          saveConfig,
+          tunnel,
+          discovery,
+          updater,
+          autoPush,
+          watchdog,
+          dailyTasks,
+          swarmAlliance,
+          desktopTunnelClient,
+          startLocalOllama,
+          switchOllamaModel,
+          invalidateSystemProfileCache,
+          installMachineSoftware,
+          executeMachineSettingAction,
+          setupCloudflareNamedDomain,
+          clearCloudflaredCache,
+          getAppVersion: () => APP_VERSION
+        });
+
+        const buildLocalAiPlannerFn = async () => {
+          try {
+            const nodes = await getLinkedNodes();
+            const roster = buildAiRoster(nodes);
+            const chosen = swarm.pickDefaultLeadAi(roster, config.leadAi);
+            if (!chosen) return null;
+            return async ({ systemPrompt, prompt }) =>
+              swarm.callNodeAi({
+                targetNodeId: chosen.nodeId,
+                engine: chosen.engine,
+                model: chosen.model,
+                messages: [{ role: 'system', content: systemPrompt }],
+                prompt
+              });
+          } catch {
+            return null;
+          }
+        };
+
+        if (req.method === 'GET' && pathname === '/api/chat/local-autoconfig/status') {
+          const snapshot = await collectLocalAutoConfigSnapshot(getLocalAutoConfigDeps());
+          return sendJson(res, 200, {
+            ok: true,
+            isLocal: true,
+            presets: LOCAL_AUTOCONFIG_PRESETS,
+            snapshot
+          });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/chat/local-autoconfig/plan') {
+          const body = await readJsonBody(req).catch(() => ({}));
+          const preset = body.presetId
+            ? LOCAL_AUTOCONFIG_PRESETS.find((p) => p.id === body.presetId)
+            : null;
+          const idea = String(body.idea || preset?.idea || '').trim();
+          const deps = getLocalAutoConfigDeps();
+          const snapshot = await collectLocalAutoConfigSnapshot(deps);
+          const aiCallFn = body.useAi === false ? null : await buildLocalAiPlannerFn();
+          const plan = await generateLocalAutoConfigPlan({
+            idea,
+            snapshot,
+            aiCallFn,
+            overrides: {
+              customDomain: body.customDomain || '',
+              cfTunnelToken: body.cfTunnelToken || ''
+            },
+            useAi: body.useAi !== false
+          });
+          return sendJson(res, 200, { ok: true, plan, snapshot });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/chat/local-autoconfig/apply') {
+          const body = await readJsonBody(req).catch(() => ({}));
+          const deps = getLocalAutoConfigDeps();
+          const { sanitizedIdea, secrets } = redactSecretsForPlanning(body.idea || '', {
+            cfTunnelToken: body.cfTunnelToken || ''
+          });
+
+          let stepsToRun = Array.isArray(body.steps) ? body.steps : null;
+          if (!stepsToRun || stepsToRun.length === 0) {
+            const snapshot = await collectLocalAutoConfigSnapshot(deps);
+            const aiCallFn = body.useAi === false ? null : await buildLocalAiPlannerFn();
+            const generated = await generateLocalAutoConfigPlan({
+              idea: body.idea || '',
+              snapshot,
+              aiCallFn,
+              overrides: {
+                customDomain: body.customDomain || '',
+                cfTunnelToken: secrets.cfTunnelToken || body.cfTunnelToken || ''
+              },
+              useAi: body.useAi !== false
+            });
+            stepsToRun = generated.steps;
+          }
+
+          const result = await applyLocalAutoConfigPlan({
+            steps: stepsToRun,
+            deps,
+            secrets,
+            sudoPassword: body.sudoPassword || ''
+          });
+
+          if (body.postToChat !== false) {
+            try {
+              const targetConv = swarm.resolveOrCreateConversation({
+                conversationId: String(body.conversationId || '').trim()
+              });
+              const convId = targetConv.id;
+              if (sanitizedIdea) {
+                swarm.appendChat({
+                  conversationId: convId,
+                  role: 'user',
+                  sender: 'Bạn (Tự cài đặt Local)',
+                  text: `🛠️ Tự cài đặt TunLink theo ý tưởng: ${sanitizedIdea}`
+                });
+              }
+              swarm.appendChat({
+                conversationId: convId,
+                role: 'assistant',
+                sender: `🛠️ TunLink Auto-Config (${config.nodeName})`,
+                text: result.chatSummaryMarkdown,
+                meta: {
+                  status: result.ok ? 'done' : 'warning',
+                  livePublicUrl: result.livePublicUrl || ''
+                }
+              });
+            } catch {}
+          }
+
+          return sendJson(res, 200, { ok: result.ok, ...result });
+        }
+      }
     }
 
     // =========================================================
@@ -5113,6 +5267,7 @@ async function handleRequest(req, res) {
         const allowPin = canExposeOwnPin(req);
         return sendJson(res, 200, {
           version: APP_VERSION,
+          isLocal: isLocalRequest(req),
           selfNodeId: config.nodeId,
           swarmHostNodeId,
           viewerHintNodeId: viewerHint?.nodeId || '',
