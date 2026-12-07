@@ -186,7 +186,7 @@ import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 import { getMachineHardwareId, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 
-let APP_VERSION = '5.17.49';
+let APP_VERSION = '5.17.50';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -11477,7 +11477,7 @@ async function handleRequest(req, res) {
       var a = e.target && e.target.closest ? e.target.closest('a[download]') : null;
       if (!a) return;
       var href = a.getAttribute('href') || '';
-      if (!href || /^https?:\/\//i.test(href)) return;
+      if (!href || new RegExp('^https?:', 'i').test(href)) return;
       e.preventDefault();
       var fname = a.getAttribute('download') || 'TunLink';
       var fullUrl = new URL(href, location.origin).href;

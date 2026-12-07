@@ -6082,6 +6082,13 @@ function initGlobalModalClickHardening() {
       return;
     }
     backdropDownTarget = null;
+    const dlMenuLink = t?.closest?.('#btn-sidebar-download-sw, a[href="/download"]');
+    if (dlMenuLink && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      window.location.assign('/download');
+      return;
+    }
     handleNativeOrBrowserDownloadClick(e);
   }, true);
 }

@@ -68,6 +68,9 @@ test('Public /download permalink center and binary installer permalinks', async 
       assert.match(html, /\/download\/windows/);
       assert.match(html, /\/download\/desktop/);
       assert.match(html, /TunLink-Setup\.exe/);
+      const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+      assert.ok(scriptMatch, `${pagePath} should include inline script`);
+      assert.doesNotThrow(() => new Function(scriptMatch[1]), `${pagePath} inline script must parse without syntax errors`);
     }
 
     const headWin = await fetch(`${baseUrl}/download/windows`, { method: 'HEAD' });
