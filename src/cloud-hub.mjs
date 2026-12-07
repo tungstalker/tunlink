@@ -132,7 +132,8 @@ function safeJoinInside(rootDir, relPath = '') {
   const absRoot = path.resolve(rootDir);
   const cleanRel = sanitizeRelPath(relPath);
   const full = cleanRel ? path.resolve(absRoot, ...cleanRel.split('/')) : absRoot;
-  if (full !== absRoot && !full.startsWith(absRoot + path.sep)) {
+  const rootPrefix = absRoot.endsWith(path.sep) ? absRoot : absRoot + path.sep;
+  if (full !== absRoot && !full.startsWith(rootPrefix)) {
     throw new Error('Đường dẫn vượt ra ngoài ổ Cloud được cấp phép.');
   }
   return full;
@@ -280,6 +281,7 @@ export class CloudHubManager {
       drives: [],
       nasSpaces: [],
       nasDropFolders: [],
+      nasHostShares: [],
       channels: [],
       backupPolicy: {
         enabled: false,
@@ -320,6 +322,7 @@ export class CloudHubManager {
         drives: Array.isArray(parsed.drives) ? parsed.drives : [],
         nasSpaces: Array.isArray(parsed.nasSpaces) ? parsed.nasSpaces : [],
         nasDropFolders: Array.isArray(parsed.nasDropFolders) ? parsed.nasDropFolders : [],
+        nasHostShares: Array.isArray(parsed.nasHostShares) ? parsed.nasHostShares : [],
         channels: Array.isArray(parsed.channels) ? parsed.channels : [],
         backupPolicy: { ...def.backupPolicy, ...(parsed.backupPolicy || {}) },
         backups: Array.isArray(parsed.backups) ? parsed.backups : [],
@@ -336,6 +339,14 @@ export class CloudHubManager {
     this.vault.activityLog = (this.vault.activityLog || []).slice(0, 80);
     this.vault.backups = (this.vault.backups || []).slice(0, 60);
     fs.writeFileSync(VAULT_PATH, JSON.stringify(this.vault, null, 2), { encoding: 'utf8', mode: 0o600 });
+  }
+
+  encryptVaultSecret(plain) {
+    return encryptSecret(plain);
+  }
+
+  decryptVaultSecret(stored) {
+    return decryptSecret(stored);
   }
 
   recordActivity(entry) {
@@ -494,6 +505,8 @@ export class CloudHubManager {
             defaultSpaceScope: normalizeSpaceScope(d.defaultSpaceScope || 'private'),
             autoProvisionSpaces: d.autoProvisionSpaces !== false,
             syncToSwarm: d.syncToSwarm !== false,
+            localHostShareId: d.localHostShareId || '',
+            hostNodeName: d.hostNodeName || '',
             syncedFromNodeId: d.syncedFromNodeId || '',
             syncedFromNodeName: d.syncedFromNodeName || '',
             syncedAt: d.syncedAt || null,
@@ -528,6 +541,16 @@ export class CloudHubManager {
         };
       }),
       nasDropFolders: Array.isArray(this.vault.nasDropFolders) ? this.vault.nasDropFolders.slice(0, 60) : [],
+      nasHostSharesCount: Array.isArray(this.vault.nasHostShares) ? this.vault.nasHostShares.length : 0,
+      nasHostShares: (this.vault.nasHostShares || []).map((sh) => ({
+        id: sh.id,
+        slug: sh.slug,
+        name: sh.name,
+        rootPath: sh.rootPath,
+        enabled: sh.enabled !== false,
+        readOnly: Boolean(sh.readOnly),
+        linkedDriveId: sh.linkedDriveId || ''
+      })),
       channels: this.vault.channels.map((c) => ({
         id: c.id,
         kind: c.kind,
@@ -1708,6 +1731,19 @@ export class CloudHubManager {
   // WebDAV NAS Drives, Isolated Per-Local-AI Spaces & Swarm Sync
   // =========================================================
   getNasDriveConfig(drive) {
+    if (drive?.localHostShareId) {
+      const share = (this.vault.nasHostShares || []).find((s) => s.id === drive.localHostShareId);
+      if (share) {
+        const port = this.getConfig ? (Number(this.getConfig().httpPort) || 48788) : 48788;
+        return {
+          url: `http://127.0.0.1:${port}/dav/${encodeURIComponent(share.slug)}`,
+          basePath: '',
+          username: share.username || drive.username || '',
+          password: decryptSecret(share.passwordEnc || drive.passwordEnc || ''),
+          allowInsecureTls: false
+        };
+      }
+    }
     return {
       url: drive.webdavUrl,
       basePath: drive.webdavBasePath || '',
@@ -1782,6 +1818,8 @@ export class CloudHubManager {
       enabled:
         payload.enabled !== undefined ? Boolean(payload.enabled) : existing ? existing.enabled !== false : true,
       autoDetected: false,
+      localHostShareId: payload.localHostShareId !== undefined ? String(payload.localHostShareId || '') : (existing?.localHostShareId || ''),
+      hostNodeName: payload.hostNodeName !== undefined ? String(payload.hostNodeName || '') : (existing?.hostNodeName || ''),
       syncedFromNodeId: payload.syncedFromNodeId || existing?.syncedFromNodeId || '',
       syncedFromNodeName: payload.syncedFromNodeName || existing?.syncedFromNodeName || '',
       syncedAt: payload.syncedAt || existing?.syncedAt || null,
@@ -2236,27 +2274,47 @@ export class CloudHubManager {
     }
   }
 
-  exportSwarmNasSyncPayload(peerToken) {
+  exportSwarmNasSyncPayload(peerToken, { lanIp = '', publicUrl = '' } = {}) {
     const cfg = this.getConfig ? this.getConfig() : {};
+    const port = Number(cfg.httpPort) || 48788;
     const nasDrives = this.vault.drives
-      .filter((d) => d.kind === 'nas-webdav' && d.enabled !== false && d.syncToSwarm !== false && d.webdavUrl)
-      .map((d) => ({
-        syncId: d.syncId || d.id,
-        provider: d.provider || 'webdav',
-        name: d.name,
-        webdavUrl: d.webdavUrl,
-        webdavBasePath: d.webdavBasePath || '',
-        username: d.username || '',
-        passwordPeerEnc: d.passwordEnc ? encryptForPeer(decryptSecret(d.passwordEnc), peerToken) : '',
-        allowInsecureTls: Boolean(d.allowInsecureTls),
-        aiFolder: d.aiFolder || DEFAULT_AI_FOLDER,
-        backupFolder: d.backupFolder || DEFAULT_BACKUP_FOLDER,
-        defaultSpaceScope: normalizeSpaceScope(d.defaultSpaceScope || 'private'),
-        autoProvisionSpaces: d.autoProvisionSpaces !== false,
-        allowAiReadWrite: d.allowAiReadWrite !== false,
-        useForBackup: d.useForBackup !== false,
-        enabled: d.enabled !== false
-      }));
+      .filter((d) => {
+        if (d.kind !== 'nas-webdav' || d.enabled === false || d.syncToSwarm === false || !d.webdavUrl) return false;
+        if (d.localHostShareId) {
+          const share = (this.vault.nasHostShares || []).find((s) => s.id === d.localHostShareId);
+          if (share && share.enabled === false) return false;
+        }
+        return true;
+      })
+      .map((d) => {
+        const hostShare = d.localHostShareId
+          ? (this.vault.nasHostShares || []).find((s) => s.id === d.localHostShareId)
+          : null;
+        let webdavUrl = d.webdavUrl;
+        if (hostShare && lanIp) {
+          webdavUrl = `http://${lanIp}:${port}/dav/${encodeURIComponent(hostShare.slug)}`;
+        } else if (hostShare && publicUrl) {
+          webdavUrl = `${String(publicUrl).replace(/\/+$/, '')}/dav/${encodeURIComponent(hostShare.slug)}`;
+        }
+        const plainPass = decryptSecret(hostShare?.passwordEnc || d.passwordEnc || '');
+        return {
+          syncId: d.syncId || d.id,
+          provider: d.provider || 'webdav',
+          name: d.name,
+          webdavUrl,
+          webdavBasePath: d.webdavBasePath || '',
+          username: hostShare?.username || d.username || '',
+          passwordPeerEnc: plainPass ? encryptForPeer(plainPass, peerToken) : '',
+          allowInsecureTls: Boolean(d.allowInsecureTls),
+          aiFolder: d.aiFolder || DEFAULT_AI_FOLDER,
+          backupFolder: d.backupFolder || DEFAULT_BACKUP_FOLDER,
+          defaultSpaceScope: normalizeSpaceScope(d.defaultSpaceScope || 'private'),
+          autoProvisionSpaces: d.autoProvisionSpaces !== false,
+          allowAiReadWrite: d.allowAiReadWrite !== false,
+          useForBackup: d.useForBackup !== false,
+          enabled: d.enabled !== false
+        };
+      });
 
     return {
       version: 1,

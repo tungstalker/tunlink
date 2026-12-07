@@ -57,6 +57,7 @@ import { AutoUpdater } from './updater.mjs';
 import { AutoPushManager } from './auto-push.mjs';
 import { AiPoolManager } from './ai-pool.mjs';
 import { CloudHubManager } from './cloud-hub.mjs';
+import { LocalNasHost } from './nas-host.mjs';
 import { EcosystemManager } from './ecosystem.mjs';
 import { ChatBridgeManager } from './chat-bridge.mjs';
 import { runComputerControlSequence } from './autonomous-router.mjs';
@@ -184,7 +185,7 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
-let APP_VERSION = '5.17.40';
+let APP_VERSION = '5.17.41';
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
@@ -289,6 +290,16 @@ cloudHub = new CloudHubManager({
   saveConfig,
   getAiPool: () => aiPool,
   getNodeProfile: () => getLocalProfile()
+});
+const nasHost = new LocalNasHost({
+  cloudHub,
+  getConfig: () => config,
+  getPrimaryLanIp,
+  getPublicUrl: () => tunnel.getActivePublicUrl() || config.publicUrl || '',
+  getSelfSlot: () => {
+    const { nodeToSlot } = syncNodeSlots(config, null);
+    return nodeToSlot[config.nodeId] || 1;
+  }
 });
 const matrix = new ActivityMatrix();
 
@@ -608,7 +619,10 @@ async function syncNasConfigToPeers(onlyNodeId = '') {
       }
       const resolved = { isSelf: false, node: peerNode, peer: peerCfg, baseUrl: getPeerBaseUrl(peerNode, peerCfg) };
       try {
-        const payload = cloudHub.exportSwarmNasSyncPayload(peerCfg.token);
+        const payload = cloudHub.exportSwarmNasSyncPayload(peerCfg.token, {
+          lanIp: getPrimaryLanIp(),
+          publicUrl: tunnel.getActivePublicUrl() || config.publicUrl || ''
+        });
         const res = await peerFetch(resolved, '/api/peer-ai/nas/sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2192,6 +2206,95 @@ function renderJoinSwarmHtml({ hubUrl, hubName, hubNodeId, invite, uiNonce, loca
 }
 
 async function handleRequest(req, res) {
+  const rawReqUrl = String(req.url || '/');
+  const qIdx = rawReqUrl.indexOf('?');
+  const rawReqPath = qIdx >= 0 ? rawReqUrl.slice(0, qIdx) : rawReqUrl;
+  const preSearch = qIdx >= 0 ? rawReqUrl.slice(qIdx) : '';
+  let prePathname = rawReqPath;
+  if (!rawReqPath.startsWith('/dav') && !/^\/\d+\/dav(?:\/|$)/.test(rawReqPath)) {
+    try {
+      const preUrl = new URL(rawReqUrl, `http://${req.headers.host || 'localhost'}`);
+      prePathname = preUrl.pathname;
+    } catch {}
+  }
+
+  if (prePathname === '/dav' || prePathname.startsWith('/dav/')) {
+    return await nasHost.handleWebdavRequest(req, res, prePathname);
+  }
+  const preDavSlot = parseSlotRoute(prePathname);
+  if (preDavSlot && (preDavSlot.restPath === '/dav' || preDavSlot.restPath.startsWith('/dav/'))) {
+    const { slotToNode } = syncNodeSlots(config, saveConfig);
+    const targetNodeId = slotToNode[preDavSlot.slotStr];
+    if (!targetNodeId) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end(`Chưa có máy nào ở vị trí /${preDavSlot.slot}.`);
+    }
+    if (targetNodeId === config.nodeId) {
+      return await nasHost.handleWebdavRequest(req, res, preDavSlot.restPath, { davPrefix: `/${preDavSlot.slotStr}` });
+    }
+    const resolved = findLinkedTarget(targetNodeId, null);
+    const hasWs = Boolean(agentTunnel.hasSession(targetNodeId));
+    if (!resolved || resolved.isSelf || !resolved.node?.online || (!resolved.baseUrl && !hasWs)) {
+      res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end(`Máy #${preDavSlot.slot} hiện đang offline.`);
+    }
+    let rewrittenDest = '';
+    if (req.headers.destination) {
+      try {
+        const rawDest = String(req.headers.destination);
+        const isAbs = /^https?:\/\//i.test(rawDest);
+        const destUrl = isAbs ? new URL(rawDest) : null;
+        const origPath = destUrl ? destUrl.pathname : rawDest;
+        const slotPrefix = `/${preDavSlot.slotStr}`;
+        if (origPath.startsWith(`${slotPrefix}/dav`)) {
+          const stripped = origPath.slice(slotPrefix.length);
+          rewrittenDest = destUrl ? `${destUrl.origin}${stripped}${destUrl.search}` : stripped;
+        }
+      } catch {}
+    }
+    const extraDavHeaders = {
+      'x-tunlink-dav-prefix': `/${preDavSlot.slotStr}`,
+      ...(rewrittenDest ? { destination: rewrittenDest } : {})
+    };
+    if ((!resolved.baseUrl || resolved.baseUrl.startsWith('agent-ws://') || resolved.node?.routeType === 'agent-ws') && hasWs) {
+      const chunks = [];
+      for await (const ch of req) chunks.push(ch);
+      const rawBuf = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
+      const wsHeaders = {
+        ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}),
+        ...(req.headers.depth !== undefined ? { depth: String(req.headers.depth) } : {}),
+        ...(req.headers['content-type'] ? { 'content-type': req.headers['content-type'] } : {}),
+        ...(req.headers.range ? { range: req.headers.range } : {}),
+        ...(req.headers.overwrite ? { overwrite: req.headers.overwrite } : {}),
+        ...(req.headers['lock-token'] ? { 'lock-token': req.headers['lock-token'] } : {}),
+        ...(rewrittenDest ? { destination: rewrittenDest } : req.headers.destination ? { destination: req.headers.destination } : {}),
+        'x-tunlink-dav-prefix': `/${preDavSlot.slotStr}`
+      };
+      const wsRes = await agentTunnel.fetchLike(targetNodeId, `${preDavSlot.restPath}${preSearch}`, {
+        method: req.method,
+        headers: wsHeaders,
+        body: rawBuf,
+        timeoutMs: 180000
+      });
+      const outHdrs = {};
+      if (wsRes.headers && typeof wsRes.headers.forEach === 'function') {
+        wsRes.headers.forEach((v, k) => { outHdrs[k] = v; });
+      }
+      res.writeHead(wsRes.status || 200, outHdrs);
+      const outBuf = Buffer.from(await wsRes.arrayBuffer());
+      return res.end(outBuf);
+    }
+    return await proxyPeerSlotRequest({
+      req,
+      res,
+      targetBaseUrl: resolved.baseUrl,
+      targetApiPath: preDavSlot.restPath,
+      search: preSearch,
+      clientIp: getClientIp(req),
+      extraHeaders: extraDavHeaders
+    });
+  }
+
   if (req.method === 'OPTIONS') {
     let optPath = '';
     try {
@@ -5970,6 +6073,104 @@ async function handleRequest(req, res) {
           quotaGraph: aiPool.buildCliQuotaGraph({ nodes: activeNodes, ecosystemState: ecoState }),
           aiPool: aiPool.getPublicState()
         });
+      }
+
+      // =========================================================
+      // Built-in Local Disk / Partition WebDAV NAS Host (/api/cloud/nas/host/*)
+      // =========================================================
+      if (req.method === 'GET' && pathname === '/api/cloud/nas/host/disks') {
+        const refresh = url.searchParams.get('refresh') === '1';
+        const { nodeToSlot } = syncNodeSlots(config, null);
+        const baseUrls = nasHost.getShareBaseUrls();
+        return sendJson(res, 200, {
+          ok: true,
+          nodeId: config.nodeId,
+          nodeName: config.nodeName || os.hostname(),
+          platform: process.platform,
+          slot: nodeToSlot[config.nodeId] || 1,
+          ...baseUrls,
+          disks: nasHost.scanLocalDisks({ refresh }),
+          shares: nasHost.listShares()
+        });
+      }
+      if (req.method === 'GET' && pathname === '/api/cloud/nas/host/shares') {
+        const { nodeToSlot } = syncNodeSlots(config, null);
+        const baseUrls = nasHost.getShareBaseUrls();
+        return sendJson(res, 200, {
+          ok: true,
+          nodeId: config.nodeId,
+          nodeName: config.nodeName || os.hostname(),
+          slot: nodeToSlot[config.nodeId] || 1,
+          ...baseUrls,
+          shares: nasHost.listShares()
+        });
+      }
+      if (req.method === 'POST' && pathname === '/api/cloud/nas/host/shares') {
+        const body = await readJsonBody(req);
+        try {
+          const out = nasHost.upsertShare(body);
+          let swarmSync = null;
+          if (body.syncNow !== false && out.drive?.syncToSwarm !== false) {
+            swarmSync = await syncNasConfigToPeers().catch(() => null);
+          }
+          return sendJson(res, 200, {
+            ...out,
+            swarmSync,
+            shares: nasHost.listShares(),
+            disks: nasHost.scanLocalDisks(),
+            cloudHub: await cloudHub.getPublicState()
+          });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'NAS_ERROR', error: err.message });
+        }
+      }
+      if (pathname.startsWith('/api/cloud/nas/host/shares/')) {
+        const rest = pathname.slice('/api/cloud/nas/host/shares/'.length);
+        const parts = rest.split('/').filter(Boolean);
+        const shareId = decodeURIComponent(parts[0] || '');
+        const action = parts[1] || '';
+        try {
+          if (req.method === 'DELETE' && !action) {
+            const removeHubDrive = url.searchParams.get('removeHubDrive') !== '0';
+            const out = nasHost.deleteShare(shareId, { removeHubDrive });
+            return sendJson(res, 200, {
+              ...out,
+              shares: nasHost.listShares(),
+              disks: nasHost.scanLocalDisks(),
+              cloudHub: await cloudHub.getPublicState()
+            });
+          }
+          if (req.method === 'POST' && action === 'toggle') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = nasHost.toggleShare(shareId, body);
+            return sendJson(res, 200, {
+              ...out,
+              shares: nasHost.listShares(),
+              disks: nasHost.scanLocalDisks(),
+              cloudHub: await cloudHub.getPublicState()
+            });
+          }
+          if (req.method === 'POST' && action === 'reveal-credentials') {
+            return sendJson(res, 200, nasHost.revealCredentials(shareId));
+          }
+          if (req.method === 'POST' && action === 'rotate-password') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = nasHost.rotatePassword(shareId, body.password || '');
+            let swarmSync = null;
+            if (out.share?.syncToSwarm !== false) {
+              swarmSync = await syncNasConfigToPeers().catch(() => null);
+            }
+            return sendJson(res, 200, {
+              ...out,
+              swarmSync,
+              shares: nasHost.listShares(),
+              cloudHub: await cloudHub.getPublicState()
+            });
+          }
+          return sendJson(res, 404, { ok: false, error: 'NAS host endpoint không tồn tại.' });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'NAS_ERROR', error: err.message });
+        }
       }
 
       // =========================================================

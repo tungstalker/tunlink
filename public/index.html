@@ -46,7 +46,7 @@
       <div class="login-brand">
         <div class="logo-orb"></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.40</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.41</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -160,7 +160,7 @@
           <div class="logo-dot"></div>
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.40</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.41</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -2266,6 +2266,72 @@
                 Kết nối NAS qua <strong>WebDAV (HTTP/HTTPS)</strong> (Synology, QNAP, Nextcloud, TrueNAS, WebDAV LAN/Internet). Mỗi <strong>Local AI (Máy × Model/Agent)</strong> được cấp <strong>1 phân vùng sandbox &amp; Token riêng biệt</strong> (<code>workspace/</code>, <code>memory/</code>, <code>outputs/</code>), khóa chặt không đọc chéo kho AI khác và tùy chọn quyền <code>shared/</code>.
               </p>
 
+              <!-- 0A. Built-in Local Disk / Partition -> NAS Host (Any Machine) -->
+              <div class="nas-subcard mt-12" id="nas-host-section">
+                <div class="card-head">
+                  <h3>💽 Biến Ổ cứng / Phân vùng thành Ổ NAS (Trên bất kỳ máy nào)</h3>
+                  <div class="btn-group">
+                    <span id="nas-host-count-pill" class="pill pill-idle">0 ổ đang phát NAS</span>
+                    <select id="nas-host-target-node" style="width:auto;" aria-label="Chọn máy để quét ổ cứng"></select>
+                    <button type="button" id="btn-nas-host-refresh" class="btn btn-ghost btn-xs">🔄 Quét ổ đĩa</button>
+                  </div>
+                </div>
+                <p class="muted small-text">
+                  Chọn bất kỳ máy nào trong mạng để biến <strong>1 ổ cứng vật lý</strong> (vd: <code>F:\</code> NAS 2TB), <strong>1 phân vùng</strong>, hoặc <strong>1 thư mục bất kỳ</strong> thành <strong>Ổ NAS WebDAV độc lập</strong>. Các máy Windows / macOS / Linux / Điện thoại và Local AI có thể truy cập riêng biệt mà không ảnh hưởng tới các ổ đĩa khác.
+                </p>
+
+                <div id="nas-host-disks-grid" class="nas-disk-grid mt-8"></div>
+
+                <details class="mt-12" id="nas-host-custom-details">
+                  <summary class="muted clickable small-text">⚙️ Tùy chỉnh ổ cứng / phân vùng / thư mục thành NAS (Đặt tên, Slug, Tài khoản, Chỉ đọc)</summary>
+                  <form id="nas-host-form" class="task-form mt-8">
+                    <input type="hidden" id="nas-host-edit-id" value="" />
+                    <div class="form-row">
+                      <label>
+                        <span>Đường dẫn ổ đĩa / phân vùng / thư mục gốc *</span>
+                        <input id="nas-host-root-path" type="text" placeholder="VD: F:\ hoặc D:\NAS-Shared hoặc /mnt/nas2tb" required />
+                      </label>
+                      <label>
+                        <span>Tên hiển thị ổ NAS *</span>
+                        <input id="nas-host-name" type="text" placeholder="VD: NAS 2TB (F:)" required />
+                      </label>
+                      <label>
+                        <span>Định danh URL (/dav/&lt;slug&gt;)</span>
+                        <input id="nas-host-slug" type="text" placeholder="VD: f-nas-2tb (tự tạo nếu để trống)" />
+                      </label>
+                    </div>
+                    <div class="form-row">
+                      <label>
+                        <span>Tài khoản WebDAV</span>
+                        <input id="nas-host-username" type="text" value="tunlink" placeholder="tunlink" autocomplete="username" />
+                      </label>
+                      <label>
+                        <span>Mật khẩu WebDAV (tự sinh mạnh nếu để trống)</span>
+                        <input id="nas-host-password" type="password" placeholder="Để trống để tự tạo hoặc giữ nguyên khi sửa" autocomplete="new-password" />
+                      </label>
+                      <label style="justify-content:flex-end;">
+                        <span class="muted small-text">Chế độ quyền</span>
+                        <label class="checkbox-inline"><input type="checkbox" id="nas-host-readonly" /><span>👁️ Chỉ đọc (Read-Only)</span></label>
+                      </label>
+                    </div>
+                    <div class="form-footer">
+                      <div style="display:flex;gap:14px;flex-wrap:wrap;">
+                        <label class="checkbox-inline"><input type="checkbox" id="nas-host-register-hub" checked /><span>🗄️ Tự gắn vào TunLink Cloud &amp; AI</span></label>
+                        <label class="checkbox-inline"><input type="checkbox" id="nas-host-sync-swarm" checked /><span>🔁 Đồng bộ sang Swarm</span></label>
+                        <label class="checkbox-inline"><input type="checkbox" id="nas-host-use-backup" checked /><span>🛡️ Dùng làm ổ Backup</span></label>
+                      </div>
+                      <div class="btn-group">
+                        <button type="button" id="btn-nas-host-cancel" class="btn btn-ghost btn-xs hidden">Hủy sửa</button>
+                        <button type="submit" class="btn btn-primary btn-xs">💽 Lưu &amp; Bật ổ NAS</button>
+                      </div>
+                    </div>
+                  </form>
+                </details>
+
+                <div id="nas-host-shares-list" class="files-list mt-12"></div>
+                <div id="nas-host-mount-box" class="nas-mount-box hidden mt-8"></div>
+              </div>
+
               <details class="mt-12" id="nas-add-details">
                 <summary class="muted clickable small-text">➕ Kết nối / Chỉnh sửa NAS WebDAV (Synology, QNAP, Nextcloud, TrueNAS)</summary>
                 <form id="nas-drive-form" class="task-form mt-8">
@@ -2278,6 +2344,7 @@
                         <option value="qnap">📦 QNAP WebDAV (/share/...)</option>
                         <option value="nextcloud">☁️ Nextcloud / OwnCloud (/remote.php/dav/files/user)</option>
                         <option value="truenas">🗄️ TrueNAS / Standard WebDAV</option>
+                        <option value="tunlink-nas">💽 TunLink Local Disk NAS (/dav/...)</option>
                         <option value="webdav">🌐 WebDAV tùy chỉnh (HTTP/HTTPS)</option>
                       </select>
                     </label>

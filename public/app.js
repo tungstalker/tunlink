@@ -8796,6 +8796,11 @@ const NAS_PRESETS = {
     basePath: '',
     hint: 'http://truenas.local:8080 hoặc https://truenas.local:8081'
   },
+  'tunlink-nas': {
+    url: 'http://192.168.1.50:48788/dav/f-nas-2tb',
+    basePath: '',
+    hint: 'http://<IP-máy-TunLink>:48788/dav/<slug-ổ-đĩa>'
+  },
   webdav: {
     url: '',
     basePath: '',
@@ -9698,8 +9703,483 @@ function renderNasHub(hub) {
     }
   }
   updateCloudScopeBanner();
+  syncNasHostNodeDropdown();
+  loadNasHostState(false);
   refreshNasDropsList(false);
 }
+
+// =========================================================
+// Built-in Local Disk / Partition -> NAS Host UI (Multi-Machine)
+// =========================================================
+let nasHostState = {
+  nodeId: '',
+  nodeName: '',
+  platform: '',
+  slot: 1,
+  disks: [],
+  shares: [],
+  lanBaseUrl: '',
+  internetBaseUrl: '',
+  slotBaseUrl: '',
+  loading: false,
+  error: '',
+  fetchedAt: 0,
+  fetchedNodeId: ''
+};
+
+function getNasHostDesktopNodes() {
+  return (meshData?.nodes || []).filter(
+    (n) => n.deviceType !== 'mobile' && n.platform !== 'android' && n.deviceType !== 'browser'
+  );
+}
+
+function getNasHostSelectedNode() {
+  const nodes = getNasHostDesktopNodes();
+  const sel = document.getElementById('nas-host-target-node');
+  const chosenId = sel?.value || '';
+  return nodes.find((n) => n.nodeId === chosenId) || nodes.find((n) => n.isSelf) || nodes[0] || null;
+}
+
+function getNasHostApiPrefix(nodeId = '') {
+  const nodes = getNasHostDesktopNodes();
+  const target = nodeId ? nodes.find((n) => n.nodeId === nodeId) : getNasHostSelectedNode();
+  if (!target || target.isSelf) return '';
+  if (!target.slot) return '';
+  return `/${target.slot}`;
+}
+
+function syncNasHostNodeDropdown() {
+  const sel = document.getElementById('nas-host-target-node');
+  if (!sel) return;
+  const nodes = getNasHostDesktopNodes();
+  if (nodes.length === 0) return;
+  const prev = sel.value;
+  sel.innerHTML = nodes
+    .map((n) => {
+      const slotTag = n.slot ? `/${n.slot} ` : '';
+      const offlineTag = n.online === false ? ' [Offline]' : '';
+      return `<option value="${escapeHtml(n.nodeId)}">${n.isSelf ? '🏠 ' : '💻 '}${slotTag}${escapeHtml(n.nodeName)}${offlineTag}</option>`;
+    })
+    .join('');
+  if (prev && nodes.some((n) => n.nodeId === prev)) {
+    sel.value = prev;
+  } else {
+    const selfNode = nodes.find((n) => n.isSelf);
+    if (selfNode) sel.value = selfNode.nodeId;
+  }
+}
+
+async function loadNasHostState(force = false) {
+  syncNasHostNodeDropdown();
+  const targetNode = getNasHostSelectedNode();
+  const targetNodeId = targetNode?.nodeId || '';
+  if (
+    !force &&
+    nasHostState.fetchedNodeId === targetNodeId &&
+    Date.now() - nasHostState.fetchedAt < 10000
+  ) {
+    renderNasHostSection();
+    return;
+  }
+  if (targetNode && !targetNode.isSelf && targetNode.online === false) {
+    nasHostState = {
+      ...nasHostState,
+      nodeId: targetNode.nodeId,
+      nodeName: targetNode.nodeName,
+      disks: [],
+      shares: [],
+      loading: false,
+      error: `Máy "${targetNode.nodeName}" hiện đang Offline — không thể quét ổ đĩa từ xa.`,
+      fetchedAt: Date.now(),
+      fetchedNodeId: targetNodeId
+    };
+    renderNasHostSection();
+    return;
+  }
+
+  nasHostState.loading = true;
+  nasHostState.error = '';
+  renderNasHostSection();
+
+  const prefix = getNasHostApiPrefix(targetNodeId);
+  try {
+    const res = await fetch(`${prefix}/api/cloud/nas/host/disks${force ? '?refresh=1' : ''}`);
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    nasHostState = {
+      nodeId: data.nodeId || targetNodeId,
+      nodeName: data.nodeName || targetNode?.nodeName || '',
+      platform: data.platform || targetNode?.platform || '',
+      slot: data.slot || targetNode?.slot || 1,
+      disks: Array.isArray(data.disks) ? data.disks : [],
+      shares: Array.isArray(data.shares) ? data.shares : [],
+      lanBaseUrl: data.lanBaseUrl || '',
+      internetBaseUrl: data.internetBaseUrl || '',
+      slotBaseUrl: data.slotBaseUrl || '',
+      loading: false,
+      error: '',
+      fetchedAt: Date.now(),
+      fetchedNodeId: targetNodeId
+    };
+  } catch (err) {
+    nasHostState = {
+      ...nasHostState,
+      loading: false,
+      error: `Không tải được danh sách ổ đĩa: ${err.message}`,
+      fetchedAt: Date.now(),
+      fetchedNodeId: targetNodeId
+    };
+  }
+  renderNasHostSection();
+}
+
+function renderNasHostSection() {
+  const pillEl = document.getElementById('nas-host-count-pill');
+  const disksEl = document.getElementById('nas-host-disks-grid');
+  const sharesEl = document.getElementById('nas-host-shares-list');
+  const shares = nasHostState.shares || [];
+  const disks = nasHostState.disks || [];
+
+  if (pillEl) {
+    const activeCount = shares.filter((s) => s.enabled !== false && s.online !== false).length;
+    pillEl.textContent = `${activeCount}/${shares.length} ổ đang phát NAS`;
+    pillEl.className = `pill ${activeCount > 0 ? 'pill-ok' : 'pill-idle'}`;
+  }
+
+  if (disksEl) {
+    if (nasHostState.loading && disks.length === 0) {
+      disksEl.innerHTML = '<p class="muted small-text">⏳ Đang quét các ổ cứng &amp; phân vùng...</p>';
+    } else if (nasHostState.error) {
+      disksEl.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">⚠️ ${escapeHtml(nasHostState.error)}</p>`;
+    } else if (disks.length === 0) {
+      disksEl.innerHTML = '<p class="muted small-text">Chưa phát hiện ổ đĩa nào. Bấm "🔄 Quét ổ đĩa" hoặc nhập đường dẫn phân vùng/thư mục tùy chỉnh bên dưới.</p>';
+    } else {
+      disksEl.innerHTML = disks.map((d) => {
+        const pct = Math.min(100, Math.max(0, Number(d.usedPercent) || 0));
+        const sizeLabel = d.sizeGb > 0 ? `Còn trống ${d.freeGb} GB / ${d.sizeGb} GB` : 'Đang gắn';
+        const kindTag = d.isExternal ? '🔌 Gắn rời / USB' : (d.fileSystem || 'Ổ cứng');
+        const btnLabel = d.alreadyShared ? '✅ Đang phát NAS' : '⚡ Bật NAS ngay';
+        return `
+          <div class="nas-disk-card ${d.alreadyShared ? 'is-shared' : ''}">
+            <div>
+              <div class="nas-disk-head">
+                <div class="nas-disk-title">${escapeHtml(d.shortLabel || d.label || d.path)}</div>
+                <span class="pill ${d.alreadyShared ? 'pill-ok' : 'pill-idle'}">${d.alreadyShared ? 'NAS ON' : escapeHtml(kindTag)}</span>
+              </div>
+              <div class="nas-disk-meta"><code>${escapeHtml(d.path)}</code> • ${escapeHtml(sizeLabel)}</div>
+              ${d.sizeGb > 0 ? `
+                <div class="nas-disk-bar" title="Đã dùng ${pct}%">
+                  <div class="nas-disk-bar-fill ${pct >= 90 ? 'is-warn' : ''}" style="width:${pct}%"></div>
+                </div>` : ''}
+            </div>
+            <div class="btn-group">
+              ${d.alreadyShared
+                ? `<button type="button" class="btn btn-xs btn-secondary" onclick="showNasHostMountGuide('${escapeJsAttr(d.shareId)}')">🔗 Địa chỉ Mount</button>
+                   <button type="button" class="btn btn-xs btn-ghost" onclick="editNasHostShare('${escapeJsAttr(d.shareId)}')">✏️ Sửa</button>`
+                : `<button type="button" class="btn btn-xs btn-primary" onclick="quickShareDiskAsNas('${escapeJsAttr(d.path)}', '${escapeJsAttr(d.suggestedName || d.shortLabel || d.path)}', '${escapeJsAttr(d.suggestedSlug || '')}')">${btnLabel}</button>
+                   <button type="button" class="btn btn-xs btn-ghost" onclick="prefillNasHostForm('${escapeJsAttr(d.path)}', '${escapeJsAttr(d.suggestedName || '')}', '${escapeJsAttr(d.suggestedSlug || '')}')">⚙️ Tùy chỉnh</button>`}
+            </div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  if (sharesEl) {
+    if (shares.length === 0) {
+      sharesEl.innerHTML = '<p class="muted small-text">Chưa có ổ cứng / phân vùng nào đang chia sẻ NAS trên máy này. Bấm "⚡ Bật NAS ngay" trên bất kỳ ổ đĩa nào ở trên!</p>';
+    } else {
+      sharesEl.innerHTML = shares.map((s) => {
+        const statusPill = !s.enabled
+          ? '<span class="pill pill-off">⏸ Đã tạm tắt</span>'
+          : s.online === false
+          ? '<span class="pill pill-err">⚠️ Chưa gắn ổ</span>'
+          : '<span class="pill pill-ok">🟢 Đang phát NAS</span>';
+        const modePill = s.readOnly
+          ? '<span class="pill pill-warn">👁️ Chỉ đọc</span>'
+          : '<span class="pill pill-blue">✍️ Đọc/Ghi</span>';
+        const capInfo = s.sizeGb > 0 ? ` • Trống ${s.freeGb}/${s.sizeGb} GB` : '';
+        return `
+          <div class="file-item nas-space-card">
+            <div style="min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>💽 ${escapeHtml(s.name)}</strong>
+                ${statusPill}
+                ${modePill}
+                <span class="pill pill-idle">/dav/${escapeHtml(s.slug)}</span>
+              </div>
+              <div class="proj-path">
+                Gốc: <code>${escapeHtml(s.rootPath)}</code>${escapeHtml(capInfo)} • LAN: <code>${escapeHtml(s.lanUrl)}</code> • User: <code>${escapeHtml(s.username)}</code> • Yêu cầu: ${s.stats?.requests || 0}
+              </div>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-xs btn-accent" onclick="showNasHostMountGuide('${escapeJsAttr(s.id)}')">🔗 Kết nối / Mount</button>
+              <button type="button" class="btn btn-xs btn-secondary" onclick="toggleNasHostShare('${escapeJsAttr(s.id)}', { enabled: ${!s.enabled} })">${s.enabled ? '⏸ Tắt' : '▶️ Bật'}</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="toggleNasHostShare('${escapeJsAttr(s.id)}', { readOnly: ${!s.readOnly} })">${s.readOnly ? '✍️ Mở Ghi' : '👁️ Chỉ đọc'}</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="editNasHostShare('${escapeJsAttr(s.id)}')">✏️ Sửa</button>
+              <button type="button" class="btn btn-danger-xs" onclick="deleteNasHostShare('${escapeJsAttr(s.id)}')">Tắt chia sẻ</button>
+            </div>
+          </div>`;
+      }).join('');
+    }
+  }
+}
+
+function resetNasHostForm() {
+  const form = document.getElementById('nas-host-form');
+  if (form) form.reset();
+  const editId = document.getElementById('nas-host-edit-id');
+  if (editId) editId.value = '';
+  const userInp = document.getElementById('nas-host-username');
+  if (userInp) userInp.value = 'tunlink';
+  document.getElementById('btn-nas-host-cancel')?.classList.add('hidden');
+}
+
+document.getElementById('btn-nas-host-cancel')?.addEventListener('click', resetNasHostForm);
+document.getElementById('btn-nas-host-refresh')?.addEventListener('click', () => loadNasHostState(true));
+document.getElementById('nas-host-target-node')?.addEventListener('change', () => {
+  document.getElementById('nas-host-mount-box')?.classList.add('hidden');
+  resetNasHostForm();
+  loadNasHostState(false);
+});
+
+window.prefillNasHostForm = function (rootPath, suggestedName, suggestedSlug) {
+  const det = document.getElementById('nas-host-custom-details');
+  if (det) det.open = true;
+  resetNasHostForm();
+  document.getElementById('nas-host-root-path').value = rootPath || '';
+  document.getElementById('nas-host-name').value = suggestedName || '';
+  document.getElementById('nas-host-slug').value = suggestedSlug || '';
+  document.getElementById('nas-host-root-path')?.focus();
+};
+
+window.editNasHostShare = function (shareId) {
+  const share = (nasHostState.shares || []).find((s) => s.id === shareId);
+  if (!share) return;
+  const det = document.getElementById('nas-host-custom-details');
+  if (det) det.open = true;
+  document.getElementById('nas-host-edit-id').value = share.id;
+  document.getElementById('nas-host-root-path').value = share.rootPath || '';
+  document.getElementById('nas-host-name').value = share.name || '';
+  document.getElementById('nas-host-slug').value = share.slug || '';
+  document.getElementById('nas-host-username').value = share.username || 'tunlink';
+  document.getElementById('nas-host-password').value = '';
+  document.getElementById('nas-host-readonly').checked = Boolean(share.readOnly);
+  document.getElementById('nas-host-register-hub').checked = share.autoRegisterHub !== false;
+  document.getElementById('nas-host-sync-swarm').checked = share.syncToSwarm !== false;
+  document.getElementById('nas-host-use-backup').checked = share.useForBackup !== false;
+  document.getElementById('btn-nas-host-cancel')?.classList.remove('hidden');
+  showToast(`✏️ Đang sửa ổ NAS "${share.name}" (để trống mật khẩu nếu giữ nguyên).`);
+};
+
+async function submitNasHostSharePayload(payload) {
+  const targetNode = getNasHostSelectedNode();
+  const targetNodeId = targetNode?.nodeId || '';
+  const prefix = getNasHostApiPrefix(targetNodeId);
+  const res = await fetch(`${prefix}/api/cloud/nas/host/shares`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+
+  // If sharing a disk on a remote Swarm peer, also register it into this Hub's CloudHub
+  if (targetNode && !targetNode.isSelf && payload.autoRegisterHub !== false && data.share) {
+    const credRes = await fetch(`${prefix}/api/cloud/nas/host/shares/${encodeURIComponent(data.share.id)}/reveal-credentials`, {
+      method: 'POST'
+    }).catch(() => null);
+    const cred = credRes && credRes.ok ? await credRes.json() : null;
+    if (cred?.lanUrl) {
+      const hubRegRes = await fetch('/api/cloud/nas/drives', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          syncId: `sync-${data.share.id}`,
+          provider: 'tunlink-nas',
+          name: `${data.share.name} (${targetNode.nodeName})`,
+          webdavUrl: cred.lanUrl,
+          webdavBasePath: '',
+          username: cred.username,
+          password: cred.password,
+          syncToSwarm: payload.syncToSwarm !== false,
+          useForBackup: payload.useForBackup !== false,
+          allowAiReadWrite: !payload.readOnly,
+          localHostShareId: '',
+          hostNodeName: targetNode.nodeName,
+          syncNow: payload.syncToSwarm !== false
+        })
+      }).catch(() => null);
+      if (hubRegRes && hubRegRes.ok) {
+        const hubRegData = await hubRegRes.json();
+        if (meshData && hubRegData.cloudHub) meshData.cloudHub = hubRegData.cloudHub;
+      }
+    }
+  } else if (meshData && data.cloudHub) {
+    meshData.cloudHub = data.cloudHub;
+  }
+
+  nasHostState.shares = data.shares || nasHostState.shares;
+  nasHostState.disks = data.disks || nasHostState.disks;
+  lastCloudHubFp = '';
+  renderCloudHub();
+  renderNasHostSection();
+  return data;
+}
+
+window.quickShareDiskAsNas = async function (rootPath, suggestedName, suggestedSlug) {
+  showToast(`⏳ Đang biến "${rootPath}" thành ổ NAS WebDAV độc lập...`);
+  try {
+    const data = await submitNasHostSharePayload({
+      rootPath,
+      name: suggestedName,
+      slug: suggestedSlug,
+      autoRegisterHub: true,
+      syncToSwarm: true,
+      useForBackup: true
+    });
+    showToast(`✅ Đã bật ổ NAS "${data.share?.name}"! Có thể gắn vào Windows / macOS / Swarm ngay.`);
+    if (data.share?.id) showNasHostMountGuide(data.share.id);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+document.getElementById('nas-host-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const editId = document.getElementById('nas-host-edit-id')?.value.trim() || '';
+  const payload = {
+    id: editId || undefined,
+    rootPath: document.getElementById('nas-host-root-path')?.value.trim() || '',
+    name: document.getElementById('nas-host-name')?.value.trim() || '',
+    slug: document.getElementById('nas-host-slug')?.value.trim() || '',
+    username: document.getElementById('nas-host-username')?.value.trim() || 'tunlink',
+    password: document.getElementById('nas-host-password')?.value || '',
+    readOnly: Boolean(document.getElementById('nas-host-readonly')?.checked),
+    autoRegisterHub: Boolean(document.getElementById('nas-host-register-hub')?.checked),
+    syncToSwarm: Boolean(document.getElementById('nas-host-sync-swarm')?.checked),
+    useForBackup: Boolean(document.getElementById('nas-host-use-backup')?.checked)
+  };
+  try {
+    const data = await submitNasHostSharePayload(payload);
+    resetNasHostForm();
+    const det = document.getElementById('nas-host-custom-details');
+    if (det) det.open = false;
+    showToast(`✅ Đã lưu & bật ổ NAS "${data.share?.name}"!`);
+    if (data.share?.id) showNasHostMountGuide(data.share.id);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+});
+
+window.toggleNasHostShare = async function (shareId, patch) {
+  const prefix = getNasHostApiPrefix();
+  const res = await fetch(`${prefix}/api/cloud/nas/host/shares/${encodeURIComponent(shareId)}/toggle`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch || {})
+  });
+  const data = await res.json();
+  if (res.ok && data.ok) {
+    nasHostState.shares = data.shares || nasHostState.shares;
+    nasHostState.disks = data.disks || nasHostState.disks;
+    if (meshData && data.cloudHub && !prefix) meshData.cloudHub = data.cloudHub;
+    lastCloudHubFp = '';
+    renderCloudHub();
+    renderNasHostSection();
+    showToast(`✅ Đã cập nhật trạng thái ổ NAS "${data.share?.name}".`);
+  } else {
+    showToast(`❌ ${data.error || 'Lỗi cập nhật'}`);
+  }
+};
+
+window.showNasHostMountGuide = async function (shareId) {
+  const box = document.getElementById('nas-host-mount-box');
+  if (!box) return;
+  box.classList.remove('hidden');
+  box.innerHTML = '<p class="muted small-text">⏳ Đang lấy thông tin kết nối WebDAV...</p>';
+
+  const prefix = getNasHostApiPrefix();
+  const res = await fetch(`${prefix}/api/cloud/nas/host/shares/${encodeURIComponent(shareId)}/reveal-credentials`, {
+    method: 'POST'
+  });
+  const c = await res.json();
+  if (!res.ok || !c.ok) {
+    box.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(c.error || 'Không lấy được thông tin kết nối')}</p>`;
+    return;
+  }
+
+  box.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+      <strong>🔗 Hướng dẫn gắn (Mount) ổ NAS: ${escapeHtml(c.name)}</strong>
+      <div class="btn-group">
+        <button type="button" class="btn btn-xs btn-ghost" onclick="rotateNasHostPassword('${escapeJsAttr(c.shareId)}')">🔑 Đổi mật khẩu</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="document.getElementById('nas-host-mount-box').classList.add('hidden')">✖ Đóng</button>
+      </div>
+    </div>
+    <div class="nas-mount-cmd">
+      <div class="small-text"><strong>URL LAN:</strong> <code>${escapeHtml(c.lanUrl)}</code> • User: <code>${escapeHtml(c.username)}</code> • Pass: <code>${escapeHtml(c.password)}</code></div>
+      <div class="btn-group">
+        <button type="button" class="btn btn-xs btn-secondary" onclick="copyTextValue('${escapeJsAttr(c.lanUrl)}', 'Đã copy WebDAV URL LAN!')">📋 Copy URL</button>
+        <button type="button" class="btn btn-xs btn-secondary" onclick="copyTextValue('${escapeJsAttr(c.password)}', 'Đã copy mật khẩu WebDAV!')">📋 Copy Pass</button>
+      </div>
+    </div>
+    ${c.internetUrl ? `
+    <div class="nas-mount-cmd">
+      <div class="small-text"><strong>URL Internet (Cloudflare Tunnel):</strong> <code>${escapeHtml(c.internetUrl)}</code></div>
+      <button type="button" class="btn btn-xs btn-secondary" onclick="copyTextValue('${escapeJsAttr(c.internetUrl)}', 'Đã copy WebDAV URL Internet!')">📋 Copy Internet URL</button>
+    </div>` : ''}
+    <div class="nas-mount-cmd">
+      <div class="small-text"><strong>🪟 Windows (Map Network Drive / CMD):</strong> <code>${escapeHtml(c.windowsCmd)}</code></div>
+      <button type="button" class="btn btn-xs btn-ghost" onclick="copyTextValue('${escapeJsAttr(c.windowsCmd)}', 'Đã copy lệnh net use Windows!')">📋 Copy lệnh</button>
+    </div>
+    <div class="nas-mount-cmd">
+      <div class="small-text"><strong>🍎 macOS Finder (Cmd+K) / Linux (rclone):</strong> <code>${escapeHtml(c.linuxCmd)}</code></div>
+      <button type="button" class="btn btn-xs btn-ghost" onclick="copyTextValue('${escapeJsAttr(c.linuxCmd)}', 'Đã copy lệnh rclone Linux/macOS!')">📋 Copy lệnh</button>
+    </div>
+  `;
+};
+
+window.rotateNasHostPassword = async function (shareId) {
+  if (!confirm('Đổi mật khẩu truy cập WebDAV mới cho ổ NAS này? Các máy Swarm đang online sẽ tự đồng bộ mật khẩu mới.')) return;
+  const prefix = getNasHostApiPrefix();
+  const res = await fetch(`${prefix}/api/cloud/nas/host/shares/${encodeURIComponent(shareId)}/rotate-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({})
+  });
+  const data = await res.json();
+  if (res.ok && data.ok) {
+    nasHostState.shares = data.shares || nasHostState.shares;
+    renderNasHostSection();
+    showToast('🔑 Đã đổi mật khẩu WebDAV mới!');
+    showNasHostMountGuide(shareId);
+  } else {
+    showToast(`❌ ${data.error || 'Lỗi đổi mật khẩu'}`);
+  }
+};
+
+window.deleteNasHostShare = async function (shareId) {
+  if (!confirm('Tắt chia sẻ NAS cho ổ đĩa này?\n(Dữ liệu thật trên ổ cứng vẫn được giữ nguyên 100%, không xóa file nào).')) return;
+  const prefix = getNasHostApiPrefix();
+  const res = await fetch(`${prefix}/api/cloud/nas/host/shares/${encodeURIComponent(shareId)}`, { method: 'DELETE' });
+  const data = await res.json();
+  if (res.ok && data.ok) {
+    nasHostState.shares = data.shares || [];
+    nasHostState.disks = data.disks || [];
+    if (meshData && data.cloudHub && !prefix) meshData.cloudHub = data.cloudHub;
+    document.getElementById('nas-host-mount-box')?.classList.add('hidden');
+    lastCloudHubFp = '';
+    renderCloudHub();
+    renderNasHostSection();
+    showToast('🗑️ Đã tắt chia sẻ NAS (dữ liệu ổ cứng giữ nguyên).');
+  } else {
+    showToast(`❌ ${data.error || 'Lỗi tắt chia sẻ'}`);
+  }
+};
 
 document.getElementById('nas-preset')?.addEventListener('change', (e) => {
   const preset = NAS_PRESETS[e.target.value];
