@@ -220,7 +220,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.14';
+let APP_VERSION = '5.18.15';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -271,6 +271,54 @@ function getMobileApkVersionMeta() {
   };
   cachedMobileApkMeta = { _mtime: stat.mtimeMs, _metaMtime: metaMtime, data };
   return data;
+}
+
+let cachedSwarmApkFallback = { checkedAt: 0, result: null };
+
+async function resolveSwarmMobileApkMeta() {
+  const localMeta = getMobileApkVersionMeta();
+  if (localMeta.apkAvailable) {
+    return { meta: localMeta, source: 'local', peerResolved: null };
+  }
+  const now = Date.now();
+  if (cachedSwarmApkFallback.result && now - cachedSwarmApkFallback.checkedAt < 30000) {
+    return cachedSwarmApkFallback.result;
+  }
+  try {
+    const peers = discovery
+      .getTrustedNodes()
+      .filter((n) => n && n.online && n.platform !== 'android' && n.deviceType !== 'mobile');
+    for (const p of peers) {
+      const resolved = findLinkedTarget(p.nodeId, null);
+      if (!resolved || resolved.isSelf) continue;
+      try {
+        const res = await peerFetch(resolved, '/api/mobile/version', {
+          method: 'GET',
+          signal: AbortSignal.timeout(2500)
+        });
+        if (!res || !res.ok) continue;
+        const peerMeta = await res.json().catch(() => null);
+        if (peerMeta?.apkAvailable) {
+          const out = {
+            meta: {
+              ...peerMeta,
+              ok: true,
+              apkAvailable: true,
+              apkUrl: '/tunlink-agent.apk',
+              relayedFrom: p.nodeName || p.nodeId
+            },
+            source: 'peer',
+            peerResolved: resolved
+          };
+          cachedSwarmApkFallback = { checkedAt: now, result: out };
+          return out;
+        }
+      } catch {}
+    }
+  } catch {}
+  const miss = { meta: localMeta, source: 'none', peerResolved: null };
+  cachedSwarmApkFallback = { checkedAt: now, result: miss };
+  return miss;
 }
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -3818,25 +3866,48 @@ async function handleRequest(req, res) {
       });
     }
 
-    // Expose built Mobile APK version metadata for Android in-app Auto-Updater
+    // Expose built Mobile APK version metadata for Android in-app Auto-Updater (with Swarm peer fallback)
     if (req.method === 'GET' && pathname === '/api/mobile/version') {
-      return sendJson(res, 200, getMobileApkVersionMeta());
+      const apkInfo = await resolveSwarmMobileApkMeta();
+      return sendJson(res, 200, apkInfo.meta);
     }
 
-    // Serve built TunLink Mobile Android APK directly over LAN/WAN for easy QR sideloading!
+    // Serve built TunLink Mobile Android APK directly over LAN/WAN (or relay from Swarm peer if not local)
     if ((req.method === 'GET' || req.method === 'HEAD') && (pathname === '/api/mobile/apk' || pathname === '/tunlink-agent.apk')) {
-      if (!fs.existsSync(MOBILE_APK_PATH)) {
-        return sendJson(res, 404, { error: 'Chưa có file tunlink-agent.apk. Hãy build bản Android trước.' });
+      const apkInfo = await resolveSwarmMobileApkMeta();
+      if (apkInfo.source === 'local' && fs.existsSync(MOBILE_APK_PATH)) {
+        const stat = fs.statSync(MOBILE_APK_PATH);
+        res.writeHead(200, {
+          'Content-Type': 'application/vnd.android.package-archive',
+          'Content-Length': stat.size,
+          'Content-Disposition': 'attachment; filename="tunlink-agent.apk"',
+          'Cache-Control': 'no-store'
+        });
+        if (req.method === 'HEAD') return res.end();
+        return fs.createReadStream(MOBILE_APK_PATH).pipe(res);
       }
-      const stat = fs.statSync(MOBILE_APK_PATH);
-      res.writeHead(200, {
-        'Content-Type': 'application/vnd.android.package-archive',
-        'Content-Length': stat.size,
-        'Content-Disposition': 'attachment; filename="tunlink-agent.apk"',
-        'Cache-Control': 'no-store'
-      });
-      if (req.method === 'HEAD') return res.end();
-      return fs.createReadStream(MOBILE_APK_PATH).pipe(res);
+      if (apkInfo.source === 'peer' && apkInfo.peerResolved) {
+        try {
+          const remoteRes = await peerFetch(apkInfo.peerResolved, '/api/mobile/apk', { method: req.method });
+          if (remoteRes && remoteRes.ok) {
+            const hdrs = {
+              'Content-Type': 'application/vnd.android.package-archive',
+              'Content-Disposition': 'attachment; filename="tunlink-agent.apk"',
+              'Cache-Control': 'no-store'
+            };
+            const cLen = remoteRes.headers?.get?.('content-length') || apkInfo.meta?.sizeBytes;
+            if (cLen) hdrs['Content-Length'] = String(cLen);
+            res.writeHead(200, hdrs);
+            if (req.method === 'HEAD') return res.end();
+            if (remoteRes.body) {
+              return Readable.fromWeb(remoteRes.body).pipe(res);
+            }
+            const buf = Buffer.from(await remoteRes.arrayBuffer());
+            return res.end(buf);
+          }
+        } catch {}
+      }
+      return sendJson(res, 404, { error: 'Chưa có file tunlink-agent.apk. Hãy build bản Android trước.' });
     }
 
     // =========================================================
@@ -9826,6 +9897,7 @@ async function handleRequest(req, res) {
         const joinUri = `tunlink://join?${q.toString()}`;
         const apkLanUrl = `${lanBase}/tunlink-agent.apk`;
         const apkPublicUrl = pubBase ? `${pubBase}/tunlink-agent.apk` : '';
+        const apkInfo = await resolveSwarmMobileApkMeta();
         return sendJson(res, 200, {
           ok: true,
           invite: {
@@ -9839,16 +9911,17 @@ async function handleRequest(req, res) {
           lanBase,
           tsBase,
           pubBase,
-          apkAvailable: fs.existsSync(MOBILE_APK_PATH),
+          apkAvailable: Boolean(apkInfo.meta?.apkAvailable),
           apkLanUrl,
           apkPublicUrl
         });
       }
 
       if (req.method === 'GET' && pathname === '/api/pair/invites') {
+        const apkInfo = await resolveSwarmMobileApkMeta();
         return sendJson(res, 200, {
           invites: pairing.listInvites(),
-          apkAvailable: fs.existsSync(MOBILE_APK_PATH)
+          apkAvailable: Boolean(apkInfo.meta?.apkAvailable)
         });
       }
 
@@ -13105,8 +13178,11 @@ async function handleRequest(req, res) {
         };
         const setupSize = fmtSize(path.join('installer', 'windows', 'dist', 'TunLink-Setup.exe'));
         const desktopSize = fmtSize(path.join('desktop', 'dist', 'TunLink-Desktop.exe'));
-        const hasApk = fs.existsSync(MOBILE_APK_PATH);
-        const apkSize = hasApk ? fmtSize(path.join('mobile', 'dist', 'tunlink-agent.apk')) : '';
+        const apkInfo = await resolveSwarmMobileApkMeta();
+        const hasApk = Boolean(apkInfo.meta?.apkAvailable);
+        const apkSize = hasApk
+          ? (apkInfo.meta?.sizeBytes ? `${(apkInfo.meta.sizeBytes / 1024).toFixed(0)} KB` : fmtSize(path.join('mobile', 'dist', 'tunlink-agent.apk')))
+          : '';
         const apkBtnHtml = hasApk
           ? `<a class="btn btn-primary" href="/api/mobile/apk" download="TunLink-Agent.apk">📱 Tải TunLink APK (${apkSize})</a>`
           : `<a class="btn btn-primary" href="https://github.com/tungstalker/tunlink/releases" target="_blank" rel="noopener">📱 Tải APK từ GitHub Releases ↗</a>`;

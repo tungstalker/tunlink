@@ -901,33 +901,71 @@ export async function runAndroidAutonomousTask({
   instruction = '',
   actions = null,
   callAiBrain = null,
-  maxSteps = 6
+  maxSteps = 12,
+  includeScreenshot = false
 }) {
   if (!resolved || !peerFetch) throw new Error('Không tìm thấy thiết bị Android đích.');
   const phoneName = resolved.node?.nodeName || 'Android';
+  const stepsLimit = Math.min(20, Math.max(1, Number(maxSteps) || 12));
 
   // Direct structured actions fast-path
   if (Array.isArray(actions) && actions.length > 0) {
     const res = await peerFetch(resolved, '/api/mobile/act', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ actions })
+      body: JSON.stringify({ actions, returnState: true })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `Android trả lỗi HTTP ${res.status}`);
-    return { ok: true, output: `📱 Đã thực thi ${actions.length} thao tác trên ${phoneName}: ${JSON.stringify(data).slice(0, 500)}` };
+    return {
+      ok: true,
+      output: `📱 Đã thực thi ${actions.length} thao tác trên ${phoneName}: ${JSON.stringify(data).slice(0, 800)}`,
+      steps: actions.map((a, idx) => `B${idx + 1}: ${a.action || 'act'}`),
+      finalPackage: data.state?.packageName || ''
+    };
   }
 
   const lower = String(instruction || '').toLowerCase();
 
-  // Fast-path queries (Notifications / Apps list / Direct URL)
+  // Fast-path queries (Notifications / Apps list / Logcat / Explicit shell)
+  if (/(logcat|crash log|xem log android|nhật ký android)/i.test(lower) && !/(mở|bấm|cài)/i.test(lower)) {
+    const r = await peerFetch(resolved, '/api/mobile/logcat?lines=80');
+    const data = await r.json().catch(() => ({}));
+    const text = String(data.text || '').trim();
+    return {
+      ok: r.ok !== false,
+      output: text
+        ? `📱 **Logcat gần đây trên ${phoneName} (${data.count || 0} dòng):**\n\`\`\`\n${text.slice(0, 3500)}\n\`\`\``
+        : `📱 ${phoneName}: Không có logcat phù hợp.`,
+      steps: ['logcat'],
+      finalPackage: ''
+    };
+  }
+
+  const shellMatch = String(instruction || '').match(/^(?:shell|sh|adb shell|chạy lệnh shell)\s*[:\-]\s*(.+)$/is);
+  if (shellMatch && shellMatch[1]?.trim()) {
+    const cmdText = shellMatch[1].trim();
+    const r = await peerFetch(resolved, '/api/mobile/shell', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: cmdText, timeoutSec: 30 })
+    });
+    const data = await r.json().catch(() => ({}));
+    return {
+      ok: Boolean(data.ok),
+      output: `📱 **Shell trên ${phoneName}** (exit ${data.exitCode ?? '?'}):\n${data.output || data.error || '(Không có output)'}`,
+      steps: [`shell(${cmdText})`],
+      finalPackage: ''
+    };
+  }
+
   if (/(thông báo|notification|tin nhắn mới trên đt)/i.test(lower) && !/(trả lời|gửi|mở|bấm)/i.test(lower)) {
     const r = await peerFetch(resolved, '/api/mobile/notifications');
     const data = await r.json().catch(() => ({}));
     const list = data.notifications || data.items || [];
-    if (list.length === 0) return { ok: true, output: `📱 ${phoneName}: Hiện không có thông báo nào.` };
+    if (list.length === 0) return { ok: true, output: `📱 ${phoneName}: Hiện không có thông báo nào.`, steps: ['notifications'], finalPackage: '' };
     const lines = list.slice(0, 12).map((n) => `- **${n.app || n.packageName || 'App'}**: ${n.title || ''} — ${n.text || ''}`);
-    return { ok: true, output: `📱 **Thông báo gần đây trên ${phoneName}:**\n${lines.join('\n')}` };
+    return { ok: true, output: `📱 **Thông báo gần đây trên ${phoneName}:**\n${lines.join('\n')}`, steps: ['notifications'], finalPackage: '' };
   }
 
   if (/(danh sách app|ứng dụng đã cài|có app gì)/i.test(lower)) {
@@ -935,35 +973,50 @@ export async function runAndroidAutonomousTask({
     const data = await r.json().catch(() => ({}));
     const apps = data.apps || [];
     const lines = apps.slice(0, 30).map((a) => `- ${a.label || a.name} (\`${a.packageName || a.pkg}\`)`);
-    return { ok: true, output: `📱 **Ứng dụng trên ${phoneName} (${apps.length} app):**\n${lines.join('\n')}` };
+    return { ok: true, output: `📱 **Ứng dụng trên ${phoneName} (${apps.length} app):**\n${lines.join('\n')}`, steps: ['apps'], finalPackage: '' };
   }
 
   // Multi-step Observe -> Think -> Act loop driven by TunLink's Smart AI Brain!
   const history = [];
-  for (let step = 1; step <= maxSteps; step++) {
-    const stRes = await peerFetch(resolved, '/api/mobile/state?screenshot=0');
+  let finalPackage = '';
+  for (let step = 1; step <= stepsLimit; step++) {
+    const ssFlag = includeScreenshot ? '1' : '0';
+    const stRes = await peerFetch(resolved, `/api/mobile/state?screenshot=${ssFlag}`);
     if (!stRes.ok) {
       throw new Error(`Không đọc được trạng thái UI của ${phoneName} (HTTP ${stRes.status}). Hãy đảm bảo đã bật TunLink Accessibility Service trên điện thoại.`);
     }
     const uiState = await stRes.json().catch(() => ({}));
-    const compactTree = JSON.stringify(uiState).slice(0, 5000);
+    finalPackage = uiState.packageName || finalPackage;
+    const { screenshotBase64: _ss, ...treeWithoutB64 } = uiState || {};
+    const compactTree = JSON.stringify(treeWithoutB64).slice(0, 8000);
 
     if (!callAiBrain) {
-      return { ok: true, output: `📱 Trạng thái hiện tại của ${phoneName}:\n${compactTree.slice(0, 1200)}` };
+      return {
+        ok: true,
+        output: `📱 Trạng thái hiện tại của ${phoneName}:\n${compactTree.slice(0, 1500)}`,
+        steps: history,
+        finalPackage
+      };
     }
 
     const stepPrompt = [
-      `Bạn đang điều khiển điện thoại Android "${phoneName}" (bước ${step}/${maxSteps}).`,
+      `Bạn đang điều khiển điện thoại Android "${phoneName}" (bước ${step}/${stepsLimit}).`,
       `Mục tiêu của người dùng: ${instruction}`,
       history.length > 0 ? `Các bước đã làm:\n${history.join('\n')}` : '',
       `Cây UI hiện tại trên màn hình Android:\n${compactTree}`,
       '',
       'Hãy trả về DUY NHẤT 1 JSON lệnh tiếp theo:',
-      '- Mở app: {"action":"open_app","query":"tên app hoặc package"}',
+      '- Mở app: {"action":"open_app","packageName":"tên app hoặc package"}',
+      '- Mở Intent/Activity/Deep-link: {"action":"open_intent","intentAction":"android.intent.action.VIEW","uri":"...","packageName":"..."}',
       '- Mở link web: {"action":"open_url","url":"https://..."}',
       '- Bấm phần tử theo id trên cây UI: {"action":"tap_id","id":5}',
       '- Bấm tọa độ chuẩn hóa 0..1: {"action":"tap_xy","nx":0.5,"ny":0.5}',
       '- Nhập chữ vào ô (kèm id nếu có): {"action":"input_text","id":3,"text":"nội dung"}',
+      '- Xóa chữ trong ô nhập liệu: {"action":"clear_text","id":3}',
+      '- Cuộn tìm chữ trên màn hình: {"action":"scroll_to_text","text":"nội dung","maxSwipes":5}',
+      '- Chờ UI xuất hiện: {"action":"wait_for","text":"...","timeoutMs":5000}',
+      '- Kiểm tra UI (assert): {"action":"assert_ui","text":"..."}',
+      '- Đọc clipboard: {"action":"get_clipboard"}',
       '- Vuốt màn hình: {"action":"swipe","nx1":0.5,"ny1":0.8,"nx2":0.5,"ny2":0.2,"durationMs":350}',
       '- Phím hệ thống: {"action":"press_key","key":"home|back|recents|notifications|enter"}',
       '- Hoàn tất nhiệm vụ: {"action":"done","summary":"Tóm tắt kết quả bằng tiếng Việt"}'
@@ -972,14 +1025,25 @@ export async function runAndroidAutonomousTask({
     const aiResp = await callAiBrain(stepPrompt);
     const cmd = extractJsonObject(aiResp.reply || '');
     if (!cmd || !cmd.action) {
-      return { ok: true, output: `📱 ${phoneName} — AI dừng ở bước ${step}: ${(aiResp.reply || '').slice(0, 500)}` };
+      return {
+        ok: true,
+        output: `📱 ${phoneName} — AI dừng ở bước ${step}: ${(aiResp.reply || '').slice(0, 500)}`,
+        steps: history,
+        finalPackage
+      };
     }
 
     const actName = String(cmd.action).toLowerCase();
+    if (actName === 'open_app') {
+      const pkg = cmd.packageName || cmd.package || cmd.query || '';
+      if (pkg) cmd.packageName = pkg;
+    }
     if (actName === 'done') {
       return {
         ok: true,
-        output: `📱 **${phoneName}** (hoàn tất sau ${step} bước): ${cmd.summary || 'Đã xong!'}\n${history.length ? `Các bước: ${history.join(' → ')}` : ''}`
+        output: `📱 **${phoneName}** (hoàn tất sau ${step} bước): ${cmd.summary || 'Đã xong!'}\n${history.length ? `Các bước: ${history.join(' → ')}` : ''}`,
+        steps: history,
+        finalPackage
       };
     }
 
@@ -989,12 +1053,14 @@ export async function runAndroidAutonomousTask({
       body: JSON.stringify(cmd)
     });
     const actData = await actRes.json().catch(() => ({}));
-    history.push(`B${step}: ${actName}(${cmd.query || cmd.url || cmd.text || cmd.key || cmd.id || ''}) -> ${actRes.ok ? 'OK' : (actData.error || actRes.status)}`);
+    history.push(`B${step}: ${actName}(${cmd.packageName || cmd.query || cmd.url || cmd.uri || cmd.text || cmd.key || cmd.id || ''}) -> ${actRes.ok ? 'OK' : (actData.error || actRes.status)}`);
     await new Promise((r) => setTimeout(r, 900));
   }
 
   return {
     ok: true,
-    output: `📱 Đã thực hiện ${maxSteps} bước trên ${phoneName}:\n${history.join('\n')}`
+    output: `📱 Đã thực hiện ${stepsLimit} bước trên ${phoneName}:\n${history.join('\n')}`,
+    steps: history,
+    finalPackage
   };
 }

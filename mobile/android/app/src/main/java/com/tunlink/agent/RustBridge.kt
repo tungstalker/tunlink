@@ -2,9 +2,11 @@ package com.tunlink.agent
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
@@ -13,8 +15,14 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStreamReader
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.concurrent.CountDownLatch
@@ -83,6 +91,8 @@ object RustBridge {
                 "mobile_act" -> handleMobileAct(ctx, payload)
                 "apps" -> listLaunchableApps(ctx)
                 "notifications" -> NotificationBridgeService.getRecentJson()
+                "logcat" -> readLogcat(payload)
+                "install_apk" -> installApkFromPath(ctx, payload.optString("path", ""))
                 "control" -> handleControl(ctx, payload)
                 else -> JSONObject().put("ok", false).put("error", "Unknown platform action: $action")
             }
@@ -153,7 +163,7 @@ object RustBridge {
     private fun buildTelemetry(ctx: Context): JSONObject {
         return JSONObject().apply {
             put("ok", true)
-            put("cpuPercent", 10)
+            put("cpuPercent", -1)
             put("cpuCores", Runtime.getRuntime().availableProcessors())
             put("battery", readBatteryJson(ctx))
             put("accessibilityEnabled", TunLinkAccessibilityService.isRunning())
@@ -237,17 +247,34 @@ object RustBridge {
     }
 
     private fun handleMobileAct(ctx: Context, payload: JSONObject): JSONObject {
+        val returnState = payload.optBoolean("returnState", false)
+        val stopOnError = payload.optBoolean("stopOnError", false)
         val batch = payload.optJSONArray("actions")
-        if (batch != null) {
+        val out = if (batch != null) {
             val results = JSONArray()
+            var allOk = true
             for (i in 0 until batch.length()) {
                 val item = batch.optJSONObject(i) ?: continue
-                results.put(executeSingleMobileAct(ctx, item))
+                val stepRes = executeSingleMobileAct(ctx, item)
+                results.put(stepRes)
+                if (!stepRes.optBoolean("ok", false)) {
+                    allOk = false
+                    if (stopOnError) break
+                }
                 Thread.sleep(250)
             }
-            return JSONObject().put("ok", true).put("results", results)
+            JSONObject().put("ok", allOk).put("results", results)
+        } else {
+            executeSingleMobileAct(ctx, payload)
         }
-        return executeSingleMobileAct(ctx, payload)
+        if (returnState) {
+            Thread.sleep(250)
+            val acc = TunLinkAccessibilityService.instance
+            if (acc != null) {
+                out.put("state", acc.dumpCompactUiTree())
+            }
+        }
+        return out
     }
 
     private fun executeSingleMobileAct(ctx: Context, payload: JSONObject): JSONObject {
@@ -258,7 +285,7 @@ object RustBridge {
                 return JSONObject().put("ok", true)
             }
             "wait" -> {
-                val ms = payload.optLong("ms", 800L).coerceIn(100L, 10000L)
+                val ms = payload.optLong("ms", 800L).coerceIn(100L, 15000L)
                 Thread.sleep(ms)
                 return JSONObject().put("ok", true).put("waitedMs", ms)
             }
@@ -279,13 +306,25 @@ object RustBridge {
                 return JSONObject().put("ok", false).put("error", "Invalid URL")
             }
             "open_app" -> {
-                val query = payload.optString("package", payload.optString("query", "")).trim()
+                val query = payload.optString(
+                    "packageName",
+                    payload.optString("package", payload.optString("query", ""))
+                ).trim()
                 return launchAppByQuery(ctx, query)
+            }
+            "open_intent" -> {
+                return launchCustomIntent(ctx, payload)
             }
             "clipboard_set" -> {
                 val txt = payload.optString("text", "")
                 setClipboardSync(ctx, txt)
                 return JSONObject().put("ok", true)
+            }
+            "get_clipboard" -> {
+                return JSONObject().put("ok", true).put("text", getClipboardSync(ctx))
+            }
+            "install_apk" -> {
+                return installApkFromPath(ctx, payload.optString("path", ""))
             }
         }
 
@@ -293,6 +332,89 @@ object RustBridge {
             ?: return JSONObject().put("ok", false).put("error", "Chưa bật quyền Trợ năng (AccessibilityService).")
 
         wakeScreen(ctx)
+        when (act) {
+            "wait_for", "assert_ui" -> {
+                val defaultTimeout = if (act == "assert_ui") 1000L else 5000L
+                val timeoutMs = payload.optLong("timeoutMs", defaultTimeout).coerceIn(200L, 15000L)
+                val absent = payload.optBoolean("absent", false)
+                val qText = payload.optString("text", "").takeIf { it.isNotBlank() }
+                val qDesc = payload.optString("desc", "").takeIf { it.isNotBlank() }
+                val qRes = payload.optString("res", "").takeIf { it.isNotBlank() }
+                val qPkg = payload.optString("packageName", payload.optString("package", "")).takeIf { it.isNotBlank() }
+                val t0 = System.currentTimeMillis()
+                var lastMatch: JSONObject? = null
+                while (true) {
+                    lastMatch = acc.findNodeMatch(qText, qDesc, qRes, qPkg)
+                    val satisfied = if (absent) lastMatch == null else lastMatch != null
+                    if (satisfied) {
+                        val elapsed = System.currentTimeMillis() - t0
+                        return JSONObject().apply {
+                            put("ok", true)
+                            put("action", act)
+                            put("matched", lastMatch != null)
+                            put("absent", absent)
+                            put("elapsedMs", elapsed)
+                            if (lastMatch != null) {
+                                put("packageName", lastMatch.optString("packageName", ""))
+                                put("node", lastMatch.optJSONObject("node") ?: JSONObject())
+                            }
+                        }
+                    }
+                    if (System.currentTimeMillis() - t0 >= timeoutMs) {
+                        val elapsed = System.currentTimeMillis() - t0
+                        return JSONObject().apply {
+                            put("ok", false)
+                            put("action", act)
+                            put("matched", lastMatch != null)
+                            put("absent", absent)
+                            put("elapsedMs", elapsed)
+                            put("error", if (absent) "Phần tử vẫn còn hiển thị sau ${elapsed}ms" else "Không tìm thấy UI khớp sau ${elapsed}ms")
+                        }
+                    }
+                    Thread.sleep(250)
+                }
+            }
+            "scroll_to_text" -> {
+                val qText = payload.optString("text", "").takeIf { it.isNotBlank() }
+                val qDesc = payload.optString("desc", "").takeIf { it.isNotBlank() }
+                val qRes = payload.optString("res", "").takeIf { it.isNotBlank() }
+                val maxSwipes = payload.optInt("maxSwipes", 5).coerceIn(1, 12)
+                val dir = payload.optString("direction", "up").lowercase()
+                val initial = acc.findNodeMatch(qText, qDesc, qRes, null)
+                if (initial != null) {
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("action", act)
+                        .put("found", true)
+                        .put("swipes", 0)
+                        .put("node", initial.optJSONObject("node") ?: JSONObject())
+                }
+                for (i in 1..maxSwipes) {
+                    if (dir == "down") {
+                        acc.swipeNormalized(0.5, 0.25, 0.5, 0.78, 360L)
+                    } else {
+                        acc.swipeNormalized(0.5, 0.78, 0.5, 0.25, 360L)
+                    }
+                    Thread.sleep(450)
+                    val found = acc.findNodeMatch(qText, qDesc, qRes, null)
+                    if (found != null) {
+                        return JSONObject()
+                            .put("ok", true)
+                            .put("action", act)
+                            .put("found", true)
+                            .put("swipes", i)
+                            .put("node", found.optJSONObject("node") ?: JSONObject())
+                    }
+                }
+                return JSONObject()
+                    .put("ok", false)
+                    .put("action", act)
+                    .put("found", false)
+                    .put("swipes", maxSwipes)
+                    .put("error", "Không tìm thấy phần tử sau $maxSwipes lần cuộn")
+            }
+        }
+
         val ok = when (act) {
             "tap_id" -> acc.tapNodeId(payload.optInt("id", -1))
             "tap_xy" -> acc.tapNormalized(payload.optDouble("nx", 0.5), payload.optDouble("ny", 0.5), 65L)
@@ -308,10 +430,136 @@ object RustBridge {
                 val id = if (payload.has("id")) payload.optInt("id", -1).takeIf { it > 0 } else null
                 acc.inputText(payload.optString("text", ""), id)
             }
+            "clear_text" -> {
+                val id = if (payload.has("id")) payload.optInt("id", -1).takeIf { it > 0 } else null
+                acc.clearText(id)
+            }
             "press_key" -> acc.performKey(payload.optString("key", "home"))
             else -> false
         }
         return JSONObject().put("ok", ok).put("action", act)
+    }
+
+    private fun launchCustomIntent(ctx: Context, payload: JSONObject): JSONObject {
+        val actionStr = payload.optString("intentAction", payload.optString("actionName", Intent.ACTION_VIEW)).trim()
+        val uriStr = payload.optString("uri", payload.optString("data", "")).trim()
+        val pkgStr = payload.optString("packageName", payload.optString("package", "")).trim()
+        val compStr = payload.optString("component", "").trim()
+
+        val intent = Intent(if (actionStr.isNotEmpty()) actionStr else Intent.ACTION_VIEW).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (uriStr.isNotEmpty()) data = Uri.parse(uriStr)
+            if (pkgStr.isNotEmpty()) setPackage(pkgStr)
+            if (compStr.isNotEmpty()) {
+                val cn = ComponentName.unflattenFromString(compStr)
+                if (cn != null) component = cn
+            }
+            val extras = payload.optJSONObject("extras")
+            if (extras != null) {
+                val keys = extras.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    when (val v = extras.opt(k)) {
+                        is String -> putExtra(k, v)
+                        is Boolean -> putExtra(k, v)
+                        is Int -> putExtra(k, v)
+                        is Long -> putExtra(k, v)
+                        is Double -> putExtra(k, v)
+                    }
+                }
+            }
+        }
+        return try {
+            ctx.startActivity(intent)
+            JSONObject().put("ok", true).put("action", "open_intent").put("intentAction", intent.action ?: "")
+        } catch (t: Throwable) {
+            JSONObject().put("ok", false).put("action", "open_intent").put("error", t.message ?: t.toString())
+        }
+    }
+
+    private fun readLogcat(payload: JSONObject): JSONObject {
+        val lines = payload.optInt("lines", 80).coerceIn(10, 300)
+        val filter = payload.optString("filter", "").trim().lowercase()
+        return try {
+            val proc = Runtime.getRuntime().exec(arrayOf("/system/bin/logcat", "-d", "-t", lines.toString()))
+            val outLines = ArrayList<String>()
+            BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
+                var line: String?
+                while (br.readLine().also { line = it } != null) {
+                    val l = line ?: continue
+                    if (filter.isEmpty() || l.lowercase().contains(filter)) {
+                        outLines.add(l)
+                    }
+                }
+            }
+            proc.waitFor()
+            JSONObject().apply {
+                put("ok", true)
+                put("count", outLines.size)
+                put("text", outLines.joinToString("\n"))
+            }
+        } catch (t: Throwable) {
+            JSONObject().put("ok", false).put("error", t.message ?: t.toString())
+        }
+    }
+
+    private fun installApkFromPath(ctx: Context, rawPath: String): JSONObject {
+        val cleanPath = rawPath.trim()
+        if (cleanPath.isEmpty()) {
+            return JSONObject().put("ok", false).put("error", "Thiếu đường dẫn file APK.")
+        }
+        val srcFile = File(cleanPath)
+        if (!srcFile.exists() || !srcFile.isFile || srcFile.length() < 1024L) {
+            return JSONObject().put("ok", false).put("error", "Không tìm thấy file APK hợp lệ tại: $cleanPath")
+        }
+        try {
+            FileInputStream(srcFile).use { fis ->
+                val hdr = ByteArray(2)
+                if (fis.read(hdr) != 2 || hdr[0] != 0x50.toByte() || hdr[1] != 0x4B.toByte()) {
+                    return JSONObject().put("ok", false).put("error", "File không đúng định dạng APK (ZIP header PK không hợp lệ).")
+                }
+            }
+        } catch (t: Throwable) {
+            return JSONObject().put("ok", false).put("error", "Lỗi đọc file APK: ${t.message}")
+        }
+
+        if (!AppUpdater.canInstallPackages(ctx)) {
+            AppUpdater.openInstallPermissionSettings(ctx)
+            return JSONObject().put("ok", false).put("error", "Chưa cấp quyền 'Cài đặt ứng dụng không xác định' cho TunLink Agent.")
+        }
+
+        val updatesDir = File(ctx.cacheDir, "updates").apply { mkdirs() }
+        val targetFile = if (srcFile.parentFile?.absolutePath == updatesDir.absolutePath) {
+            srcFile
+        } else {
+            val dest = File(updatesDir, "test-install.apk")
+            FileInputStream(srcFile).use { input ->
+                FileOutputStream(dest).use { output ->
+                    input.copyTo(output)
+                }
+            }
+            dest
+        }
+
+        @Suppress("DEPRECATION")
+        val pkgInfo = ctx.packageManager.getPackageArchiveInfo(targetFile.absolutePath, PackageManager.GET_META_DATA)
+        val pkgName = pkgInfo?.packageName ?: ""
+        val verName = pkgInfo?.versionName ?: ""
+
+        val contentUri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", targetFile)
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(contentUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        ctx.startActivity(installIntent)
+
+        return JSONObject().apply {
+            put("ok", true)
+            put("packageName", pkgName)
+            put("versionName", verName)
+            put("path", targetFile.absolutePath)
+            put("message", "Đã mở trình cài đặt Android cho APK test.")
+        }
     }
 
     private fun launchAppByQuery(ctx: Context, query: String): JSONObject {

@@ -49,7 +49,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.18.14</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.18.15</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -163,7 +163,7 @@
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="32" height="32" />
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.18.14</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.18.15</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -190,17 +190,21 @@
               </div>
             </div>
           </div>
-          <button type="button" id="btn-header-quick-join-swarm" class="btn btn-accent btn-sm" title="Gia nhập máy hiện tại vào Swarm này (1-Click)">🤝 <span>Join Swarm</span></button>
+          <button type="button" id="btn-header-quick-join-swarm" class="btn btn-accent btn-sm mob-hide-header" title="Gia nhập máy hiện tại vào Swarm này (1-Click)">🤝 <span>Join Swarm</span></button>
           <button type="button" id="update-pill" class="pill pill-idle desktop-only clickable-pill" title="Bấm để mở Cài đặt Tự động cập nhật & Rollback phiên bản GitHub">Auto-Update: Bật</button>
           <button type="button" class="theme-toggle-btn" id="btn-header-theme-toggle" data-theme-toggle data-theme-compact="1" data-no-i18n></button>
-          <button type="button" id="btn-header-guide" class="btn btn-ghost btn-sm" title="Mở Hướng dẫn sử dụng &amp; Mô tả tính năng">📖 <span class="desktop-only">Hướng dẫn</span></button>
+          <button type="button" id="btn-header-guide" class="btn btn-ghost btn-sm mob-hide-header" title="Mở Hướng dẫn sử dụng &amp; Mô tả tính năng">📖 <span class="desktop-only">Hướng dẫn</span></button>
           <button type="button" id="btn-header-toggle-side" class="btn btn-ghost btn-sm desktop-only" title="Thu gọn / Mở rộng Bảng Module Phải" aria-pressed="false">🧩 <span class="desktop-only">Ẩn Module</span></button>
-          <button type="button" id="btn-check-update" class="btn btn-ghost btn-sm">🔄 Cập nhật</button>
+          <button type="button" id="btn-check-update" class="btn btn-ghost btn-sm mob-hide-header">🔄 Cập nhật</button>
           <div id="desktop-native-controls" class="desktop-native-controls hidden">
             <button type="button" id="btn-desktop-pin" class="btn btn-ghost btn-sm" title="Ghim cửa sổ TunLink luôn nổi trên cùng">📌</button>
             <button type="button" id="btn-desktop-hub" class="btn btn-ghost btn-sm" title="Đổi Hub / Kết nối máy khác">🔀 <span class="desktop-only">Hub</span></button>
           </div>
           <button type="button" id="btn-web-logout" class="btn btn-danger-xs hidden" title="Đăng xuất thiết bị này">🚪 <span class="desktop-only">Đăng xuất</span></button>
+          <button type="button" id="btn-mobile-menu-toggle" class="btn mob-menu-trigger" aria-label="Mở menu đầy đủ tính năng" aria-controls="mobile-all-menu-drawer" aria-expanded="false">
+            <span class="mob-menu-ic">☰</span>
+            <span>Menu</span>
+          </button>
         </div>
       </div>
     </header>
@@ -249,6 +253,18 @@
           <strong id="stat-aihub" class="stat-val stat-small">Đang kiểm tra...</strong>
         </div>
       </section>
+
+      <!-- Mobile Quick Strip (Visible <= 919px: Active Tab + Live Sync + Download + All Menu) -->
+      <div id="mobile-quick-strip" class="mobile-quick-strip" aria-label="Thanh truy cập nhanh trên điện thoại">
+        <div class="mob-strip-left">
+          <strong id="mob-active-tab-label" class="mob-strip-title">🏠 Trang chủ</strong>
+          <span id="mob-sync-badge" class="pill pill-ok mob-strip-sync">🟢 Đồng bộ</span>
+        </div>
+        <div class="mob-strip-actions">
+          <a href="/download" id="btn-mob-strip-download" class="btn btn-accent btn-xs">⬇️ Tải phần mềm</a>
+          <button type="button" id="btn-mob-strip-menu" class="btn btn-primary btn-xs">☰ Tất cả</button>
+        </div>
+      </div>
 
       <main class="main-grid" id="main-grid">
         <!-- Left Sticky Navigation Sidebar -->
@@ -3860,23 +3876,96 @@
         <span class="mob-ic">💬</span>
         <span>Chat AI</span>
       </a>
-      <button type="button" class="mob-nav-btn" data-mob-view="fleet">
-        <span class="mob-ic">🧩</span>
-        <span>Module</span>
-      </button>
       <button type="button" class="mob-nav-btn" data-mob-view="tab-ai">
         <span class="mob-ic">🧠</span>
         <span>AI Swarm</span>
       </button>
-      <button type="button" class="mob-nav-btn" data-mob-view="tab-aipool">
-        <span class="mob-ic">🔑</span>
-        <span>API</span>
+      <button type="button" class="mob-nav-btn" data-mob-view="fleet">
+        <span class="mob-ic">🧩</span>
+        <span>Module</span>
       </button>
       <button type="button" class="mob-nav-btn" data-mob-view="tab-security">
         <span class="mob-ic">⚙️</span>
         <span>Cài đặt</span>
       </button>
+      <button type="button" class="mob-nav-btn" id="btn-mob-nav-menu" aria-label="Mở menu đầy đủ">
+        <span class="mob-ic">☰</span>
+        <span>Menu</span>
+      </button>
     </nav>
+
+    <!-- Full Slide-Over Mobile Menu Drawer (All Features, Downloads, Machines & Live Sync) -->
+    <div id="mobile-all-menu-backdrop" class="mobile-all-menu-backdrop hidden" aria-hidden="true"></div>
+    <aside id="mobile-all-menu-drawer" class="mobile-all-menu-drawer hidden" aria-label="Menu đầy đủ tính năng" aria-hidden="true">
+      <div class="mob-drawer-head">
+        <div class="mob-drawer-brand">
+          <img src="/logo.svg" alt="TunLink" width="28" height="28" />
+          <div style="min-width:0;">
+            <strong>TunLink Menu</strong>
+            <div id="mob-drawer-sync-status" class="mob-drawer-sync-sub">🟢 Đang đồng bộ Swarm...</div>
+          </div>
+        </div>
+        <button type="button" id="btn-mobile-menu-close" class="btn btn-danger-xs" aria-label="Đóng menu">✕ Đóng</button>
+      </div>
+
+      <div class="mob-drawer-search-wrap">
+        <input type="search" id="mob-drawer-search" class="mob-drawer-search" placeholder="🔍 Tìm tính năng (tải phần mềm, AI, file, remote...)" autocomplete="off" />
+      </div>
+
+      <div class="mob-drawer-body">
+        <section class="mob-drawer-section">
+          <div class="mob-drawer-sec-title">🚀 TẢI PHẦN MỀM &amp; ĐỒNG BỘ</div>
+          <div class="mob-drawer-tiles">
+            <a href="/download" id="btn-drawer-download-sw" class="mob-drawer-tile tile-accent">
+              <span class="tile-ic">⬇️</span>
+              <span class="tile-title">Tải phần mềm</span>
+              <span class="tile-sub">Win • Mac • Linux • APK</span>
+            </a>
+            <button type="button" id="btn-drawer-mobile-app" class="mob-drawer-tile tile-blue">
+              <span class="tile-ic">📱</span>
+              <span class="tile-title">Tải App Mobile</span>
+              <span class="tile-sub">APK &amp; Mã QR 1-chạm</span>
+            </button>
+            <button type="button" id="btn-drawer-join-swarm" class="mob-drawer-tile tile-emerald">
+              <span class="tile-ic">🤝</span>
+              <span class="tile-title">Join Swarm Web</span>
+              <span class="tile-sub" id="mob-drawer-webnode-sub">Đồng bộ không cần APK</span>
+            </button>
+            <button type="button" id="btn-drawer-sync-now" class="mob-drawer-tile tile-purple">
+              <span class="tile-ic">🔄</span>
+              <span class="tile-title">Đồng bộ ngay</span>
+              <span class="tile-sub" id="mob-drawer-last-sync">Cập nhật Swarm &amp; Clip</span>
+            </button>
+          </div>
+        </section>
+
+        <section class="mob-drawer-section">
+          <div class="mob-drawer-sec-title">🖥️ ĐIỀU KHIỂN NHANH MÁY TRONG SWARM</div>
+          <div id="mob-drawer-machines-list" class="mob-drawer-machines">
+            <div class="muted small-text">Đang tải danh sách máy...</div>
+          </div>
+        </section>
+
+        <section class="mob-drawer-section">
+          <div class="mob-drawer-sec-title">🧭 TẤT CẢ TÍNH NĂNG</div>
+          <div id="mob-drawer-nav-grid" class="mob-drawer-nav-grid"></div>
+        </section>
+
+        <section class="mob-drawer-section">
+          <div class="mob-drawer-sec-title">⚡ HỆ THỐNG &amp; TRUY CẬP NHANH</div>
+          <div class="mob-drawer-sys-grid">
+            <button type="button" id="btn-drawer-open-fleet" class="mob-sys-btn"><span>🧩</span><span>Bảng Module (Fleet)</span></button>
+            <button type="button" class="mob-sys-btn" data-theme-toggle data-no-i18n></button>
+            <button type="button" id="btn-drawer-join-other-swarm" class="mob-sys-btn"><span>🤝</span><span>Tham gia Swarm khác</span></button>
+            <button type="button" id="btn-drawer-check-update" class="mob-sys-btn"><span>🔄</span><span>Cập nhật GitHub</span></button>
+            <button type="button" id="btn-drawer-copy-nod" class="mob-sys-btn"><span>📋</span><span>Copy AI Bus</span></button>
+            <button type="button" id="btn-drawer-sync-clip" class="mob-sys-btn"><span>📎</span><span>Đồng bộ Clipboard</span></button>
+            <button type="button" id="btn-drawer-guide" class="mob-sys-btn"><span>📖</span><span>Hướng dẫn</span></button>
+            <button type="button" id="btn-drawer-logout" class="mob-sys-btn mob-sys-danger hidden"><span>🚪</span><span>Đăng xuất</span></button>
+          </div>
+        </section>
+      </div>
+    </aside>
   </div>
 
   <!-- RDP / Screen Sharing Auto-Login Modal -->
@@ -4059,6 +4148,10 @@
         <button type="button" class="btn btn-xs btn-ghost" onclick="sendRemoteHotkey('ctrl+c')">Ctrl+C</button>
         <button type="button" class="btn btn-xs btn-ghost" onclick="sendRemoteHotkey('ctrl+v')">Ctrl+V</button>
         <button type="button" class="btn btn-xs btn-ghost" onclick="sendRemoteHotkey('ctrl+shift+esc')">TaskMgr</button>
+        <button type="button" id="btn-remote-touch-mode" class="btn btn-xs btn-primary" title="Chuyển chế độ cảm ứng trên điện thoại">👆 Chạm: Click</button>
+        <button type="button" class="btn btn-xs btn-ghost" title="Cuộn lên" onclick="postRemoteInput({ cmd: 'wheel', delta: 240 })">⬆️ Cuộn</button>
+        <button type="button" class="btn btn-xs btn-ghost" title="Cuộn xuống" onclick="postRemoteInput({ cmd: 'wheel', delta: -240 })">⬇️ Cuộn</button>
+        <button type="button" class="btn btn-xs btn-ghost" title="Chuột phải ở giữa màn hình" onclick="postRemoteInput({ cmd: 'click', button: 'right', nx: 0.5, ny: 0.5 })">🖱️ Chuột phải</button>
         <span style="opacity:0.4;margin:0 4px;">|</span>
         <button type="button" class="btn btn-xs btn-secondary" title="Android Back" onclick="sendRemoteHotkey('back')">◀ Back</button>
         <button type="button" class="btn btn-xs btn-secondary" title="Android Home" onclick="sendRemoteHotkey('home')">⬤ Home</button>

@@ -858,6 +858,9 @@ function renderAll() {
   // Multi-Swarm switcher, "Swarm của tôi" panel, filter toggles & job selectors
   renderMultiSwarmUI();
   updateRemoteJoinSwarmBanner();
+  if (typeof window.onMobileSyncMeshUpdated === 'function') {
+    try { window.onMobileSyncMeshUpdated(visibleNodes, meshData); } catch {}
+  }
 
   if (window.TunLinkTopology && typeof window.TunLinkTopology.update === 'function') {
     window.TunLinkTopology.update(meshData, meshData.liveMatrix || null);
@@ -2747,6 +2750,15 @@ function switchWorkspaceTab(tabId, { pushHistory = true } = {}) {
       (view === 'tab-ai' && (tabId === 'tab-model-lab' || tabId === 'tab-alliance'));
     b.classList.toggle('active', matched);
   });
+  document.querySelectorAll('#mob-drawer-nav-grid .mob-drawer-nav-item[data-tab]').forEach((item) => {
+    item.classList.toggle('active', item.dataset.tab === tabId);
+  });
+  const mobStripLabel = document.getElementById('mob-active-tab-label');
+  if (mobStripLabel) {
+    const srcBtn = document.querySelector(`.workspace-tabs .tab-btn[data-tab="${tabId}"]`);
+    const txt = srcBtn ? srcBtn.textContent.replace(/\s+/g, ' ').trim() : '';
+    if (txt) mobStripLabel.textContent = txt;
+  }
   if (tabId === 'tab-explorer' && !explorerState.loaded) {
     loadExplorerDir('');
   }
@@ -3631,6 +3643,172 @@ remoteImg.addEventListener('contextmenu', (e) => {
 remoteImg.addEventListener('wheel', (e) => {
   e.preventDefault();
   postRemoteInput({ cmd: 'wheel', delta: e.deltaY > 0 ? -120 : 120 });
+}, { passive: false });
+
+// Full Mobile Touch Support for Web Remote Desktop (Tap, Long-Press Right-Click, Drag/Swipe, 2-Finger Scroll)
+let remoteTouchMode = 'click'; // 'click' | 'scroll'
+const touchModeBtn = document.getElementById('btn-remote-touch-mode');
+if (touchModeBtn) {
+  touchModeBtn.addEventListener('click', () => {
+    remoteTouchMode = remoteTouchMode === 'click' ? 'scroll' : 'click';
+    touchModeBtn.textContent = remoteTouchMode === 'scroll' ? '📜 Chạm: Cuộn' : '👆 Chạm: Click';
+    touchModeBtn.classList.toggle('btn-accent', remoteTouchMode === 'scroll');
+    touchModeBtn.classList.toggle('btn-primary', remoteTouchMode !== 'scroll');
+    showToast(remoteTouchMode === 'scroll'
+      ? '📜 Chế độ Cuộn: vuốt 1 ngón để cuộn trang PC'
+      : '👆 Chế độ Click: chạm=click, giữ 0.5s=chuột phải, kéo=kéo thả');
+  });
+}
+
+function showRemoteTapRipple(clientX, clientY, isRight = false) {
+  try {
+    const dot = document.createElement('div');
+    dot.className = `remote-tap-ripple${isRight ? ' is-right' : ''}`;
+    dot.style.left = `${clientX}px`;
+    dot.style.top = `${clientY}px`;
+    document.body.appendChild(dot);
+    setTimeout(() => dot.remove(), 450);
+  } catch {}
+}
+
+let remoteTouchState = {
+  active: false,
+  twoFinger: false,
+  startX: 0,
+  startY: 0,
+  lastX: 0,
+  lastY: 0,
+  moved: false,
+  longPressFired: false,
+  lastSendAt: 0,
+  longTimer: null
+};
+
+remoteImg.addEventListener('touchstart', (e) => {
+  if (!remoteState.open) return;
+  e.preventDefault();
+  clearTimeout(remoteTouchState.longTimer);
+  if (e.touches.length >= 2) {
+    remoteTouchState.active = true;
+    remoteTouchState.twoFinger = true;
+    remoteTouchState.lastY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+    remoteTouchState.lastSendAt = 0;
+    return;
+  }
+  const t = e.touches[0];
+  if (!t) return;
+  remoteTouchState = {
+    active: true,
+    twoFinger: false,
+    startX: t.clientX,
+    startY: t.clientY,
+    lastX: t.clientX,
+    lastY: t.clientY,
+    moved: false,
+    longPressFired: false,
+    lastSendAt: 0,
+    longTimer: null
+  };
+  if (remoteTouchMode === 'click') {
+    remoteTouchState.longTimer = setTimeout(() => {
+      if (!remoteTouchState.active || remoteTouchState.moved || remoteTouchState.twoFinger) return;
+      remoteTouchState.longPressFired = true;
+      const c = getNormalizedCoords({ clientX: remoteTouchState.startX, clientY: remoteTouchState.startY });
+      if (c) {
+        postRemoteInput({ cmd: 'click', button: 'right', ...c });
+        showRemoteTapRipple(remoteTouchState.startX, remoteTouchState.startY, true);
+        try { navigator.vibrate?.(25); } catch {}
+      }
+    }, 520);
+  }
+}, { passive: false });
+
+remoteImg.addEventListener('touchmove', (e) => {
+  if (!remoteTouchState.active || !remoteState.open) return;
+  e.preventDefault();
+  const now = performance.now();
+  if (remoteTouchState.twoFinger || e.touches.length >= 2) {
+    remoteTouchState.twoFinger = true;
+    clearTimeout(remoteTouchState.longTimer);
+    const avgY = e.touches.length >= 2
+      ? (e.touches[0].clientY + e.touches[1].clientY) / 2
+      : e.touches[0].clientY;
+    const dy = avgY - remoteTouchState.lastY;
+    if (Math.abs(dy) >= 6 && now - remoteTouchState.lastSendAt > 55) {
+      remoteTouchState.lastSendAt = now;
+      remoteTouchState.lastY = avgY;
+      postRemoteInput({ cmd: 'wheel', delta: Math.round(dy * 3) });
+    }
+    return;
+  }
+  const t = e.touches[0];
+  if (!t) return;
+  if (remoteTouchMode === 'scroll') {
+    const dy = t.clientY - remoteTouchState.lastY;
+    if (Math.abs(dy) >= 6 && now - remoteTouchState.lastSendAt > 55) {
+      remoteTouchState.lastSendAt = now;
+      remoteTouchState.lastY = t.clientY;
+      remoteTouchState.moved = true;
+      postRemoteInput({ cmd: 'wheel', delta: Math.round(dy * 3) });
+    }
+    return;
+  }
+  const dist = Math.hypot(t.clientX - remoteTouchState.startX, t.clientY - remoteTouchState.startY);
+  const c = getNormalizedCoords(t);
+  if (!c) return;
+  if (!remoteTouchState.moved && dist >= 10) {
+    remoteTouchState.moved = true;
+    clearTimeout(remoteTouchState.longTimer);
+    const sc = getNormalizedCoords({ clientX: remoteTouchState.startX, clientY: remoteTouchState.startY });
+    if (sc) postRemoteInput({ cmd: 'mousedown', button: 'left', ...sc });
+  }
+  if (remoteTouchState.moved && now - remoteTouchState.lastSendAt > 45) {
+    remoteTouchState.lastSendAt = now;
+    remoteTouchState.lastX = t.clientX;
+    remoteTouchState.lastY = t.clientY;
+    postRemoteInput({ cmd: 'move', ...c });
+  }
+}, { passive: false });
+
+function finishRemoteTouch(e) {
+  if (!remoteTouchState.active) return;
+  clearTimeout(remoteTouchState.longTimer);
+  const wasTwoFinger = remoteTouchState.twoFinger;
+  const wasMoved = remoteTouchState.moved;
+  const wasLong = remoteTouchState.longPressFired;
+  const sx = remoteTouchState.startX;
+  const sy = remoteTouchState.startY;
+  remoteTouchState.active = false;
+  remoteTouchState.twoFinger = false;
+  remoteTouchState.moved = false;
+  remoteTouchState.longPressFired = false;
+  if (wasTwoFinger || wasLong) return;
+  const t = e.changedTouches?.[0];
+  const cx = t ? t.clientX : sx;
+  const cy = t ? t.clientY : sy;
+  const c = getNormalizedCoords({ clientX: cx, clientY: cy });
+  if (!c) return;
+  if (remoteTouchMode === 'scroll') {
+    if (!wasMoved) {
+      postRemoteInput({ cmd: 'click', button: 'left', ...c });
+      showRemoteTapRipple(cx, cy, false);
+    }
+    return;
+  }
+  if (wasMoved) {
+    postRemoteInput({ cmd: 'mouseup', button: 'left', ...c });
+  } else {
+    postRemoteInput({ cmd: 'click', button: 'left', ...c });
+    showRemoteTapRipple(cx, cy, false);
+  }
+}
+
+remoteImg.addEventListener('touchend', finishRemoteTouch, { passive: false });
+remoteImg.addEventListener('touchcancel', () => {
+  clearTimeout(remoteTouchState.longTimer);
+  remoteTouchState.active = false;
+  remoteTouchState.twoFinger = false;
+  remoteTouchState.moved = false;
 }, { passive: false });
 
 document.getElementById('remote-stage').addEventListener('keydown', (e) => {
@@ -4907,8 +5085,13 @@ function showWebShell(sess) {
   document.getElementById('web-login-gate')?.classList.add('hidden');
   document.getElementById('web-shell')?.classList.remove('hidden');
   const logoutBtn = document.getElementById('btn-web-logout');
+  const isLocalNoLogout = Boolean(sess?.isLocal && sess?.authMethod === 'localhost');
   if (logoutBtn) {
-    logoutBtn.classList.toggle('hidden', Boolean(sess?.isLocal && sess?.authMethod === 'localhost'));
+    logoutBtn.classList.toggle('hidden', isLocalNoLogout);
+  }
+  const drawerLogoutBtn = document.getElementById('btn-drawer-logout');
+  if (drawerLogoutBtn) {
+    drawerLogoutBtn.classList.toggle('hidden', isLocalNoLogout);
   }
   const domPill = document.getElementById('header-domain-pill');
   if (domPill) {
@@ -6263,6 +6446,7 @@ async function generateMobileQrInvite() {
 }
 
 function openMobileAppModal() {
+  window.closeMobileMenuDrawer?.();
   document.getElementById('mobile-qr-modal')?.classList.remove('hidden');
   generateMobileQrInvite();
 }
@@ -6302,6 +6486,7 @@ function detectClientOs() {
 }
 
 function openSoftwareDownloadModal() {
+  window.closeMobileMenuDrawer?.();
   const modal = document.getElementById('software-download-modal');
   if (!modal) return;
   const osKey = detectClientOs();
@@ -16520,12 +16705,345 @@ function initDesktopNativeBridge() {
   };
 }
 
+// =========================================================
+// MOBILE FULL MENU DRAWER & REAL-TIME MULTI-DEVICE SYNC
+// =========================================================
+let tunlinkSyncChannel = null;
+try {
+  if (typeof BroadcastChannel === 'function') {
+    tunlinkSyncChannel = new BroadcastChannel('tunlink-sync-v1');
+  }
+} catch {}
+
+function broadcastTunLinkSync(type, detail = {}) {
+  const msg = { type, detail, at: Date.now() };
+  try { tunlinkSyncChannel?.postMessage(msg); } catch {}
+  try { localStorage.setItem('tunlink_sync_ping', JSON.stringify(msg)); } catch {}
+}
+
+function normalizeSearchVi(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function syncMobileDrawerNav() {
+  const grid = document.getElementById('mob-drawer-nav-grid');
+  if (!grid) return;
+  const items = [];
+  document.querySelectorAll('#workspace-tabs > .tab-btn').forEach((btn) => {
+    if (btn.id === 'btn-sidebar-download-sw' || btn.id === 'btn-sidebar-mobile-app') return;
+    const tabId = btn.dataset.tab || '';
+    const href = btn.getAttribute('href') || '';
+    const icon = btn.querySelector('.nav-ic')?.textContent?.trim() || '🔹';
+    const labelSpan = Array.from(btn.querySelectorAll('span')).find((s) => !s.classList.contains('nav-ic') && !s.classList.contains('nav-badge'));
+    const label = (labelSpan?.textContent || btn.textContent || '').trim();
+    const badgeEl = btn.querySelector('.nav-badge');
+    const badgeText = badgeEl && !badgeEl.classList.contains('hidden') ? badgeEl.textContent.trim() : '';
+    const active = btn.classList.contains('active');
+    items.push({ tabId, href, icon, label, badgeText, active, customId: '' });
+  });
+  document.querySelectorAll('#custom-sidebar-tabs-wrap .custom-tab-btn').forEach((btn) => {
+    const label = btn.textContent.replace(/\s+/g, ' ').trim();
+    const active = btn.classList.contains('active');
+    const customId = btn.dataset.customTabId || btn.id || '';
+    items.push({ tabId: 'tab-custom-plugin-view', href: '', icon: '🔌', label, badgeText: '', active, customId });
+  });
+
+  grid.innerHTML = items.map((it) => `
+    <button type="button" class="mob-drawer-nav-item${it.active ? ' active' : ''}" data-tab="${escapeHtml(it.tabId)}" data-href="${escapeHtml(it.href)}" data-custom-id="${escapeHtml(it.customId)}" data-search="${escapeHtml(normalizeSearchVi(it.label))}">
+      <span class="mob-drawer-nav-item-main">
+        <span>${escapeHtml(it.icon)}</span>
+        <span>${escapeHtml(it.label)}</span>
+      </span>
+      ${it.badgeText ? `<span class="nav-badge">${escapeHtml(it.badgeText)}</span>` : ''}
+    </button>
+  `).join('');
+}
+
+function syncMobileDrawerMachines(nodes = [], data = null) {
+  const listEl = document.getElementById('mob-drawer-machines-list');
+  const onlineCount = (nodes || []).filter((n) => n && n.online).length;
+  const totalCount = (nodes || []).length;
+  const timeStr = new Date().toLocaleTimeString('vi-VN', { hour12: false });
+
+  const syncSub = document.getElementById('mob-drawer-sync-status');
+  if (syncSub) syncSub.textContent = `🟢 Đã đồng bộ • ${onlineCount}/${totalCount} máy online`;
+  const stripBadge = document.getElementById('mob-sync-badge');
+  if (stripBadge) {
+    stripBadge.textContent = `🟢 ${onlineCount}/${totalCount} máy`;
+    stripBadge.className = `pill ${onlineCount > 0 ? 'pill-ok' : 'pill-warn'} mob-strip-sync`;
+  }
+  const lastSyncEl = document.getElementById('mob-drawer-last-sync');
+  if (lastSyncEl) lastSyncEl.textContent = `Đồng bộ lúc ${timeStr}`;
+
+  let savedBrId = '';
+  try { savedBrId = localStorage.getItem('tunlink_browser_node_id') || ''; } catch {}
+  const webNodeSub = document.getElementById('mob-drawer-webnode-sub');
+  if (webNodeSub) {
+    const activeBr = savedBrId && (nodes || []).some((n) => n?.nodeId === savedBrId && n?.online);
+    webNodeSub.textContent = activeBr ? '🟢 Đang đồng bộ trên Web' : 'Đồng bộ không cần APK';
+  }
+
+  if (!listEl) return;
+  if (!nodes || nodes.length === 0) {
+    listEl.innerHTML = '<div class="muted small-text">Chưa có máy nào trong Swarm.</div>';
+    return;
+  }
+  listEl.innerHTML = nodes.map((n) => {
+    const isMob = n.platform === 'android' || n.deviceType === 'mobile';
+    const isBrowser = n.deviceType === 'browser';
+    const ic = isMob ? '📱' : isBrowser ? '🌐' : '🖥️';
+    const dot = n.online ? '🟢' : '⚪';
+    const slotTag = n.slot ? `/${n.slot}` : '';
+    const canRemote = Boolean(n.online && !isBrowser);
+    return `
+      <div class="mob-drawer-machine-row" data-search="${escapeHtml(normalizeSearchVi(`${n.nodeName} ${n.platform} ${slotTag}`))}">
+        <div class="mob-drawer-machine-info">
+          <span>${dot}</span>
+          <span>${ic}</span>
+          <div style="min-width:0;">
+            <div class="mob-drawer-machine-name">${escapeHtml(n.nodeName || n.nodeId)} ${slotTag ? `<span class="muted">${escapeHtml(slotTag)}</span>` : ''}</div>
+            <div class="mob-drawer-machine-meta">${escapeHtml(n.platform || '')}${n.activeModel ? ` • ${escapeHtml(n.activeModel)}` : ''}</div>
+          </div>
+        </div>
+        <div class="mob-drawer-machine-btns">
+          ${canRemote ? `<button type="button" class="btn btn-primary btn-xs" data-mob-remote="${escapeHtml(n.nodeId)}" data-mob-name="${escapeHtml(n.nodeName || n.nodeId)}">🖥️ Remote</button>` : ''}
+          <button type="button" class="btn btn-ghost btn-xs" data-mob-focus-slot="${escapeHtml(n.slot || '')}" data-mob-node="${escapeHtml(n.nodeId)}">Điều khiển</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+window.onMobileSyncMeshUpdated = function (visibleNodes, data) {
+  syncMobileDrawerNav();
+  syncMobileDrawerMachines(visibleNodes, data);
+};
+
+async function syncAllNow(quiet = false) {
+  let savedBrId = '';
+  try { savedBrId = localStorage.getItem('tunlink_browser_node_id') || ''; } catch {}
+  if (savedBrId) {
+    fetch('/api/swarm/browser-heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId: savedBrId })
+    }).catch(() => {});
+  }
+  await fetchMesh();
+  broadcastTunLinkSync('mesh-sync');
+  if (!quiet) {
+    const onlineCount = (meshData?.nodes || []).filter((n) => n && n.online).length;
+    showToast(`✅ Đã đồng bộ Swarm (${onlineCount} máy online)`);
+  }
+}
+
+window.openMobileMenuDrawer = function () {
+  const backdrop = document.getElementById('mobile-all-menu-backdrop');
+  const drawer = document.getElementById('mobile-all-menu-drawer');
+  const toggleBtn = document.getElementById('btn-mobile-menu-toggle');
+  if (!drawer || !backdrop) return;
+  syncMobileDrawerNav();
+  if (meshData?.nodes) syncMobileDrawerMachines(getVisibleMeshNodes(meshData.nodes), meshData);
+  backdrop.classList.remove('hidden');
+  drawer.classList.remove('hidden');
+  requestAnimationFrame(() => {
+    backdrop.classList.add('open');
+    drawer.classList.add('open');
+  });
+  drawer.setAttribute('aria-hidden', 'false');
+  backdrop.setAttribute('aria-hidden', 'false');
+  toggleBtn?.setAttribute('aria-expanded', 'true');
+  document.body.classList.add('mobile-menu-open');
+};
+
+window.closeMobileMenuDrawer = function () {
+  const backdrop = document.getElementById('mobile-all-menu-backdrop');
+  const drawer = document.getElementById('mobile-all-menu-drawer');
+  const toggleBtn = document.getElementById('btn-mobile-menu-toggle');
+  if (!drawer || !backdrop) return;
+  backdrop.classList.remove('open');
+  drawer.classList.remove('open');
+  drawer.setAttribute('aria-hidden', 'true');
+  backdrop.setAttribute('aria-hidden', 'true');
+  toggleBtn?.setAttribute('aria-expanded', 'false');
+  document.body.classList.remove('mobile-menu-open');
+  setTimeout(() => {
+    if (!drawer.classList.contains('open')) {
+      backdrop.classList.add('hidden');
+      drawer.classList.add('hidden');
+    }
+  }, 240);
+};
+
+function initMobileMenuDrawer() {
+  document.getElementById('btn-mobile-menu-toggle')?.addEventListener('click', window.openMobileMenuDrawer);
+  document.getElementById('btn-mob-strip-menu')?.addEventListener('click', window.openMobileMenuDrawer);
+  document.getElementById('btn-mob-nav-menu')?.addEventListener('click', window.openMobileMenuDrawer);
+  document.getElementById('btn-mobile-menu-close')?.addEventListener('click', window.closeMobileMenuDrawer);
+  document.getElementById('mobile-all-menu-backdrop')?.addEventListener('click', window.closeMobileMenuDrawer);
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      const drawer = document.getElementById('mobile-all-menu-drawer');
+      if (drawer && drawer.classList.contains('open')) window.closeMobileMenuDrawer();
+    }
+  });
+
+  // Search filter across features, tiles, machines, and quick system buttons
+  const searchEl = document.getElementById('mob-drawer-search');
+  searchEl?.addEventListener('input', () => {
+    const q = normalizeSearchVi(searchEl.value);
+    document.querySelectorAll('#mob-drawer-nav-grid .mob-drawer-nav-item, .mob-drawer-tiles .mob-drawer-tile, .mob-drawer-machines .mob-drawer-machine-row, .mob-drawer-sys-grid .mob-sys-btn').forEach((el) => {
+      const hay = normalizeSearchVi(el.dataset.search || el.textContent || '');
+      el.classList.toggle('hidden', Boolean(q && !hay.includes(q)));
+    });
+  });
+
+  // Delegate Feature Grid clicks
+  document.getElementById('mob-drawer-nav-grid')?.addEventListener('click', (e) => {
+    const item = e.target?.closest?.('.mob-drawer-nav-item');
+    if (!item) return;
+    const tabId = item.dataset.tab || '';
+    const href = item.dataset.href || '';
+    const customId = item.dataset.customId || '';
+    window.closeMobileMenuDrawer();
+    if (href === '/chat') {
+      window.location.href = '/chat';
+      return;
+    }
+    if (customId && tabId === 'tab-custom-plugin-view') {
+      const origCustom = Array.from(document.querySelectorAll('#custom-sidebar-tabs-wrap .custom-tab-btn'))
+        .find((b) => (b.dataset.customTabId || b.id || '') === customId);
+      origCustom?.click();
+      return;
+    }
+    if (tabId) {
+      switchWorkspaceTab(tabId);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  });
+
+  // Delegate Machine Quick Control / Remote clicks
+  document.getElementById('mob-drawer-machines-list')?.addEventListener('click', (e) => {
+    const remoteBtn = e.target?.closest?.('[data-mob-remote]');
+    if (remoteBtn) {
+      const nid = remoteBtn.dataset.mobRemote;
+      const nname = remoteBtn.dataset.mobName || nid;
+      window.closeMobileMenuDrawer();
+      if (nid) openRemoteDesktop(nid, nname);
+      return;
+    }
+    const focusBtn = e.target?.closest?.('[data-mob-node]');
+    if (focusBtn) {
+      const slot = Number(focusBtn.dataset.mobFocusSlot || 0);
+      window.closeMobileMenuDrawer();
+      if (slot > 0 && typeof selectMachineSlot === 'function') {
+        selectMachineSlot(slot);
+      }
+      switchWorkspaceTab('tab-control');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  });
+
+  // Quick Tiles & System Buttons
+  document.getElementById('btn-drawer-download-sw')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    window.closeMobileMenuDrawer();
+    openSoftwareDownloadModal();
+  });
+  document.getElementById('btn-mob-strip-download')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    openSoftwareDownloadModal();
+  });
+  document.getElementById('btn-drawer-mobile-app')?.addEventListener('click', openMobileAppModal);
+  document.getElementById('btn-drawer-join-swarm')?.addEventListener('click', async () => {
+    window.closeMobileMenuDrawer();
+    await triggerQuickJoinCurrentSwarm();
+    broadcastTunLinkSync('browser-join');
+  });
+  document.getElementById('btn-drawer-sync-now')?.addEventListener('click', () => syncAllNow(false));
+
+  document.getElementById('btn-drawer-open-fleet')?.addEventListener('click', () => {
+    window.closeMobileMenuDrawer();
+    document.body.classList.remove('mob-view-workspace');
+    document.body.classList.add('mob-view-fleet');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+  document.getElementById('btn-drawer-join-other-swarm')?.addEventListener('click', () => {
+    window.closeMobileMenuDrawer();
+    openJoinSwarmModal();
+  });
+  document.getElementById('btn-drawer-check-update')?.addEventListener('click', () => {
+    window.closeMobileMenuDrawer();
+    document.getElementById('btn-check-update')?.click();
+  });
+  document.getElementById('btn-drawer-copy-nod')?.addEventListener('click', () => {
+    window.closeMobileMenuDrawer();
+    document.getElementById('btn-copy-nod')?.click();
+  });
+  document.getElementById('btn-drawer-sync-clip')?.addEventListener('click', async () => {
+    window.closeMobileMenuDrawer();
+    const targetNodeId = document.getElementById('sel-bridge-target')?.value || getFocusedSlotNode()?.nodeId || meshData?.selfNodeId || '';
+    try {
+      const clipText = await navigator.clipboard?.readText?.().catch(() => '');
+      if (clipText) {
+        await fetch('/api/mesh/control', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetNodeId, action: 'clipboard_set', value: clipText })
+        });
+        showToast('📋 Đã đồng bộ Clipboard từ điện thoại sang máy đích!');
+      } else {
+        switchWorkspaceTab('tab-bridge');
+        showToast('📎 Đã mở mục Ghi chú & Gửi File để đồng bộ Clipboard.');
+      }
+    } catch {
+      switchWorkspaceTab('tab-bridge');
+    }
+  });
+  document.getElementById('btn-drawer-guide')?.addEventListener('click', () => {
+    window.closeMobileMenuDrawer();
+    switchWorkspaceTab('tab-guide');
+  });
+  document.getElementById('btn-drawer-logout')?.addEventListener('click', () => {
+    window.closeMobileMenuDrawer();
+    document.getElementById('btn-web-logout')?.click();
+  });
+}
+
+function initCrossDeviceLiveSync() {
+  if (tunlinkSyncChannel) {
+    tunlinkSyncChannel.onmessage = (ev) => {
+      if (ev?.data?.type) fetchMesh();
+    };
+  }
+  window.addEventListener('storage', (ev) => {
+    if (ev.key === 'tunlink_sync_ping' || ev.key === 'tunlink_theme_v1') {
+      fetchMesh();
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      syncAllNow(true);
+    }
+  });
+  window.addEventListener('online', () => {
+    syncAllNow(true);
+  });
+}
+
 // Initialize modular sidebar & enforce clean initial tab isolation (supports permalink slugs & ?tab=... deep-links!)
 initGlobalModalClickHardening();
 initDesktopNativeBridge();
 initWorkflowTabListeners();
 initMultiSwarmListeners();
 initModularRightSidebar();
+initMobileMenuDrawer();
+initCrossDeviceLiveSync();
 const urlParamsInit = new URLSearchParams(window.location.search);
 const urlTabParam = urlParamsInit.get('tab');
 const initialUrlParsed = parseInitialSlotFromUrl();

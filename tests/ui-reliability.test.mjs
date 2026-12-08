@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isAllowedPortalSlotApiPath } from '../src/slots.mjs';
+import { isAllowedPortalSlotApiPath, isAllowedGatewayApiPath } from '../src/slots.mjs';
 import { buildGuideContextForAiPrompt } from '../src/swarm.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -126,4 +126,45 @@ test('Live Topology supports StarCraft & Warhammer 40K battle themes, resize han
 
   const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
   assert.match(appJs, /tunlink_reloaded_ver/);
+});
+
+test('Mobile Web UI provides top-right menu drawer, downloads, touch remote, cross-device sync, and mobile APK slot proxy', () => {
+  const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
+  const styleCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'style.css'), 'utf8');
+  const themeCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'theme.css'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+
+  assert.match(indexHtml, /id="btn-mobile-menu-toggle"/);
+  assert.match(indexHtml, /id="mobile-all-menu-drawer"/);
+  assert.match(indexHtml, /id="mobile-quick-strip"/);
+  assert.match(indexHtml, /id="btn-drawer-download-sw"/);
+  assert.match(indexHtml, /id="btn-drawer-mobile-app"/);
+  assert.match(indexHtml, /id="btn-drawer-join-swarm"/);
+  assert.match(indexHtml, /id="btn-drawer-sync-now"/);
+  assert.match(indexHtml, /id="mob-drawer-search"/);
+  assert.match(indexHtml, /id="mob-drawer-machines-list"/);
+  assert.match(indexHtml, /id="mob-drawer-nav-grid"/);
+  assert.match(indexHtml, /id="btn-remote-touch-mode"/);
+
+  assert.match(styleCss, /\.mob-menu-trigger/);
+  assert.match(styleCss, /\.mobile-all-menu-drawer/);
+  assert.match(styleCss, /\.mobile-quick-strip/);
+  assert.match(styleCss, /touch-action:\s*none/);
+  assert.match(themeCss, /html\[data-theme="light"\]\s*\.mobile-all-menu-drawer/);
+
+  assert.match(appJs, /openMobileMenuDrawer/);
+  assert.match(appJs, /syncMobileDrawerNav/);
+  assert.match(appJs, /syncMobileDrawerMachines/);
+  assert.match(appJs, /tunlink-sync-v1/);
+  assert.match(appJs, /visibilitychange/);
+  assert.match(appJs, /syncAllNow/);
+  assert.match(appJs, /touchstart/);
+  assert.match(appJs, /touchmove/);
+  assert.match(appJs, /touchend/);
+  assert.match(appJs, /btn-remote-touch-mode/);
+
+  assert.equal(isAllowedPortalSlotApiPath('/api/mobile/version'), true);
+  assert.equal(isAllowedPortalSlotApiPath('/api/mobile/apk'), true);
+  assert.equal(isAllowedGatewayApiPath('/api/mobile/version'), true);
+  assert.equal(isAllowedGatewayApiPath('/api/mobile/apk'), true);
 });

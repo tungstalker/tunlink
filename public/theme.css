@@ -2139,3 +2139,80 @@ html[data-theme="light"] .icon-tip-btn[data-tooltip]:focus-visible::after {
   color: #ffffff;
   border-color: rgba(148, 163, 184, 0.35);
 }
+
+/* Mobile Single-Row Header, Quick Strip & Drawer Light/Dark Overrides */
+@media (max-width: 919px) {
+  .mob-hide-header {
+    display: none !important;
+  }
+  .left-sidebar {
+    display: none !important;
+  }
+  .header-inner {
+    flex-wrap: nowrap !important;
+    padding: 8px 12px !important;
+    gap: 8px !important;
+  }
+  .header-inner .top-actions {
+    flex: 0 0 auto !important;
+    flex-wrap: nowrap !important;
+    justify-content: flex-end !important;
+    margin-left: auto !important;
+    gap: 6px !important;
+  }
+  .header-domain-pill {
+    display: none !important;
+  }
+}
+
+html[data-theme="light"] .mobile-quick-strip {
+  background: var(--panel);
+  border-color: var(--border);
+}
+html[data-theme="light"] .mob-strip-title {
+  color: var(--text);
+}
+html[data-theme="light"] .mobile-all-menu-drawer {
+  background: var(--bg);
+  border-left-color: var(--border);
+}
+html[data-theme="light"] .mob-drawer-head {
+  background: var(--panel);
+  border-bottom-color: var(--border);
+}
+html[data-theme="light"] .mob-drawer-brand strong,
+html[data-theme="light"] .mob-drawer-machine-name {
+  color: var(--text);
+}
+html[data-theme="light"] .mob-drawer-sync-sub {
+  color: #059669;
+}
+html[data-theme="light"] .mob-drawer-search {
+  background: var(--panel);
+  color: var(--text);
+  border-color: var(--border);
+}
+html[data-theme="light"] .mob-drawer-tile {
+  background: var(--panel);
+  color: var(--text);
+  border-color: var(--border);
+}
+html[data-theme="light"] .mob-drawer-tile .tile-title {
+  color: var(--text);
+}
+html[data-theme="light"] .mob-drawer-tile .tile-sub,
+html[data-theme="light"] .mob-drawer-machine-meta {
+  color: var(--muted);
+}
+html[data-theme="light"] .mob-drawer-machine-row,
+html[data-theme="light"] .mob-drawer-nav-item,
+html[data-theme="light"] .mob-sys-btn {
+  background: var(--panel);
+  color: var(--text);
+  border-color: var(--border);
+}
+html[data-theme="light"] .mob-drawer-nav-item.active {
+  background: rgba(37, 99, 235, 0.12);
+  border-color: #2563eb;
+  color: #1d4ed8;
+}

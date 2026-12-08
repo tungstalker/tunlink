@@ -173,7 +173,13 @@ class TunLinkAccessibilityService : AccessibilityService() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
                 } else {
-                    focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    // Android 10 (API 29) and below: find visible clickable submit/search/send/go button first
+                    val submitBtn = findSubmitButton(root)
+                    if (submitBtn != null) {
+                        submitBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    } else {
+                        focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    }
                 }
             }
             "backspace", "del", "delete" -> {
@@ -196,6 +202,78 @@ class TunLinkAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun clearText(targetNodeId: Int? = null): Boolean {
+        if (targetNodeId != null) {
+            tapNodeId(targetNodeId)
+            Thread.sleep(200)
+        }
+        val root = rootInActiveWindow ?: return false
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: findFirstEditable(root)
+            ?: return false
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+        }
+        return focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    private fun findSubmitButton(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isVisibleToUser && node.isClickable && !node.isEditable) {
+            val text = node.text?.toString()?.lowercase() ?: ""
+            val desc = node.contentDescription?.toString()?.lowercase() ?: ""
+            val resId = node.viewIdResourceName?.substringAfterLast('/')?.lowercase() ?: ""
+            val combined = "$text $desc $resId"
+            val keywords = listOf("search", "send", "submit", "done", "go", "tìm", "gửi", "xong")
+            if (keywords.any { combined.contains(it) }) {
+                return node
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val found = findSubmitButton(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
+    }
+
+    fun findNodeMatch(text: String?, desc: String?, res: String?, pkg: String?): JSONObject? {
+        val tree = dumpCompactUiTree()
+        val activePkg = tree.optString("packageName", "")
+        if (!pkg.isNullOrBlank() && !activePkg.equals(pkg, ignoreCase = true) &&
+            !activePkg.lowercase().contains(pkg.lowercase())
+        ) {
+            return null
+        }
+        val qText = text?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()
+        val qDesc = desc?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()
+        val qRes = res?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()
+        val nodes = tree.optJSONArray("nodes") ?: return null
+        if (qText == null && qDesc == null && qRes == null) {
+            return if (!pkg.isNullOrBlank()) {
+                JSONObject().put("matched", true).put("packageName", activePkg).put("node", JSONObject())
+            } else {
+                null
+            }
+        }
+        for (i in 0 until nodes.length()) {
+            val n = nodes.optJSONObject(i) ?: continue
+            val nt = n.optString("text", "").lowercase()
+            val nd = n.optString("desc", "").lowercase()
+            val nh = n.optString("hint", "").lowercase()
+            val nr = n.optString("res", "").lowercase()
+            val hitText = qText == null || nt.contains(qText) || nd.contains(qText) || nh.contains(qText)
+            val hitDesc = qDesc == null || nd.contains(qDesc)
+            val hitRes = qRes == null || nr.contains(qRes)
+            if (hitText && hitDesc && hitRes) {
+                return JSONObject()
+                    .put("matched", true)
+                    .put("packageName", activePkg)
+                    .put("node", n)
+            }
+        }
+        return null
+    }
+
     fun dumpCompactUiTree(): JSONObject {
         val (w, h) = getScreenDimensions()
         val nodesArr = JSONArray()
@@ -211,13 +289,18 @@ class TunLinkAccessibilityService : AccessibilityService() {
             node.getBoundsInScreen(rect)
             val text = node.text?.toString()?.trim() ?: ""
             val desc = node.contentDescription?.toString()?.trim() ?: ""
+            val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                node.hintText?.toString()?.trim() ?: ""
+            } else {
+                ""
+            }
             val resId = node.viewIdResourceName?.substringAfterLast('/') ?: ""
             val cls = node.className?.toString()?.substringAfterLast('.') ?: ""
             val interactive = node.isClickable || node.isEditable || node.isCheckable || node.isScrollable
             val visible = node.isVisibleToUser && rect.width() > 4 && rect.height() > 4 &&
                 rect.right > 0 && rect.bottom > 0 && rect.left < w && rect.top < h
 
-            if (visible && (interactive || text.isNotEmpty() || desc.isNotEmpty())) {
+            if (visible && (interactive || text.isNotEmpty() || desc.isNotEmpty() || hint.isNotEmpty())) {
                 val id = nextId++
                 lastNodeBounds[id] = Rect(rect)
                 val obj = JSONObject()
@@ -225,11 +308,14 @@ class TunLinkAccessibilityService : AccessibilityService() {
                 if (cls.isNotEmpty()) obj.put("cls", cls)
                 if (text.isNotEmpty()) obj.put("text", text.take(120))
                 if (desc.isNotEmpty()) obj.put("desc", desc.take(120))
+                if (text.isEmpty() && hint.isNotEmpty()) obj.put("hint", hint.take(120))
                 if (resId.isNotEmpty()) obj.put("res", resId.take(60))
                 if (node.isClickable) obj.put("click", true)
                 if (node.isEditable) obj.put("edit", true)
                 if (node.isScrollable) obj.put("scroll", true)
                 if (node.isChecked) obj.put("checked", true)
+                if (node.isFocused) obj.put("focused", true)
+                if (!node.isEnabled) obj.put("enabled", false)
                 obj.put("cx", Math.round((rect.exactCenterX() / w) * 1000.0) / 1000.0)
                 obj.put("cy", Math.round((rect.exactCenterY() / h) * 1000.0) / 1000.0)
                 nodesArr.put(obj)

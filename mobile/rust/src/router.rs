@@ -71,6 +71,39 @@ fn read_proc_uptime_sec() -> u64 {
         .unwrap_or(0)
 }
 
+fn sample_proc_stat_cpu() -> Option<(u64, u64)> {
+    let txt = fs::read_to_string("/proc/stat").ok()?;
+    let line = txt.lines().find(|l| l.starts_with("cpu "))?;
+    let vals: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|s| s.parse::<u64>().ok())
+        .collect();
+    if vals.len() < 4 {
+        return None;
+    }
+    let total: u64 = vals.iter().sum();
+    let idle = vals[3].saturating_add(*vals.get(4).unwrap_or(&0));
+    Some((total, idle))
+}
+
+fn read_proc_cpu_percent() -> i64 {
+    let Some((t1, i1)) = sample_proc_stat_cpu() else {
+        return 0;
+    };
+    std::thread::sleep(Duration::from_millis(120));
+    let Some((t2, i2)) = sample_proc_stat_cpu() else {
+        return 0;
+    };
+    let dt = t2.saturating_sub(t1);
+    let di = i2.saturating_sub(i1);
+    if dt == 0 {
+        return 0;
+    }
+    let busy = dt.saturating_sub(di) as f64;
+    ((busy / dt as f64) * 100.0).round().clamp(0.0, 100.0) as i64
+}
+
 pub fn build_profile_json(state: &Arc<AppState>) -> Value {
     let cfg = state.config.read().unwrap().clone();
     let dev = platform_call("device_info", &json!({})).unwrap_or_else(|_| json!({}));
@@ -100,6 +133,11 @@ pub fn build_profile_json(state: &Arc<AppState>) -> Value {
         "clipboard",
         "shell",
         "notifications",
+        "android-testbed",
+        "apk-install",
+        "binary-fs",
+        "logcat",
+        "wait-assert",
     ];
     if dev
         .get("accessibilityEnabled")
@@ -125,7 +163,7 @@ pub fn build_profile_json(state: &Arc<AppState>) -> Value {
             "android-agent": {
                 "id": "android-agent",
                 "available": true,
-                "version": "tunlink-rust-0.1"
+                "version": "tunlink-rust-0.4.0"
             }
         },
         "agy": { "available": false, "version": null },
@@ -229,7 +267,7 @@ pub async fn handle_api_request(
             200,
             json!({
                 "app": "TunLink-Mobile-Rust",
-                "version": "0.1.0",
+                "version": "0.4.0-rust",
                 "status": "ok",
                 "nodeId": cfg.node_id,
                 "nodeName": cfg.node_name,
@@ -320,7 +358,15 @@ pub async fn handle_api_request(
         let (total_gb, free_gb) = read_proc_mem_gb();
         let used_gb = ((total_gb - free_gb).max(0.0) * 10.0).round() / 10.0;
         let ram_pct = ((used_gb / total_gb) * 100.0).round() as i64;
+        let proc_cpu = tokio::task::spawn_blocking(read_proc_cpu_percent)
+            .await
+            .unwrap_or(0);
         let tel = platform_call("telemetry", &json!({})).unwrap_or_else(|_| json!({}));
+        let cpu_pct = tel
+            .get("cpuPercent")
+            .and_then(|v| v.as_i64())
+            .filter(|&p| p >= 0)
+            .unwrap_or(proc_cpu);
         let cfg = state.config.read().unwrap().clone();
         return ApiResponse::json(
             200,
@@ -328,7 +374,7 @@ pub async fn handle_api_request(
                 "platform": "android",
                 "hostname": cfg.node_name,
                 "uptimeSec": read_proc_uptime_sec(),
-                "cpuPercent": tel.get("cpuPercent").and_then(|v| v.as_i64()).unwrap_or(12),
+                "cpuPercent": cpu_pct,
                 "cpuCores": tel.get("cpuCores").and_then(|v| v.as_i64()).unwrap_or(8),
                 "ramUsedGb": used_gb,
                 "ramTotalGb": total_gb,
@@ -543,6 +589,50 @@ pub async fn handle_api_request(
         };
     }
 
+    if method == "GET" && pathname == "/api/mobile/logcat" {
+        let lines = query
+            .get("lines")
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(80)
+            .clamp(10, 300);
+        let filter = query.get("filter").cloned().unwrap_or_default();
+        let res = tokio::task::spawn_blocking(move || {
+            platform_call("logcat", &json!({ "lines": lines, "filter": filter }))
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        return match res {
+            Ok(v) => ApiResponse::json(200, v),
+            Err(e) => ApiResponse::json(500, json!({ "error": e })),
+        };
+    }
+
+    if method == "POST" && pathname == "/api/mobile/shell" {
+        let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let command = payload
+            .get("command")
+            .or_else(|| payload.get("cmd"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if command.is_empty() {
+            return ApiResponse::json(400, json!({ "ok": false, "error": "Thiếu command." }));
+        }
+        let timeout_sec = payload
+            .get("timeoutSec")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(30)
+            .clamp(1, 60);
+        state.push_log(format!("Shell: {}", command.chars().take(60).collect::<String>()));
+        return run_android_shell_structured(&command, timeout_sec).await;
+    }
+
+    if method == "POST" && pathname == "/api/mobile/install-apk" {
+        let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        return handle_install_apk(&state, payload).await;
+    }
+
     // === BRIDGE CLIPBOARD & NOTES ===
     if method == "POST" && pathname == "/api/bridge/clipboard" {
         let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
@@ -653,6 +743,76 @@ fn handle_fs_request(
         };
     }
 
+    if method == "POST" && pathname == "/api/fs/upload" {
+        let query_path = query.get("path").map(|s| s.trim()).unwrap_or("");
+        let (target_path, raw_bytes): (String, Vec<u8>) = if !query_path.is_empty() {
+            (query_path.to_string(), body.to_vec())
+        } else {
+            let payload: Value = serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
+            let p = payload
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let b64 = payload
+                .get("contentBase64")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let decoded = match base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    return ApiResponse::json(
+                        400,
+                        json!({ "ok": false, "error": format!("Base64 không hợp lệ: {}", e) }),
+                    );
+                }
+            };
+            (p, decoded)
+        };
+        if target_path.is_empty() {
+            return ApiResponse::json(400, json!({ "ok": false, "error": "Thiếu đường dẫn path." }));
+        }
+        let target_pb = PathBuf::from(&target_path);
+        if let Some(parent) = target_pb.parent() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                return ApiResponse::json(400, json!({ "ok": false, "error": format!("Tạo thư mục lỗi: {}", e) }));
+            }
+        }
+        let size_bytes = raw_bytes.len();
+        return match fs::write(&target_pb, &raw_bytes) {
+            Ok(_) => ApiResponse::json(200, json!({ "ok": true, "path": target_path, "sizeBytes": size_bytes })),
+            Err(e) => ApiResponse::json(400, json!({ "ok": false, "error": format!("Ghi file lỗi: {}", e) })),
+        };
+    }
+
+    if method == "GET" && pathname == "/api/fs/download" {
+        let p = query.get("path").map(|s| s.trim()).unwrap_or("");
+        if p.is_empty() {
+            return ApiResponse::json(400, json!({ "ok": false, "error": "Thiếu tham số path." }));
+        }
+        return match fs::read(p) {
+            Ok(bytes) => {
+                let fname = Path::new(p)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("download.bin");
+                let mut hdrs = HashMap::new();
+                hdrs.insert("content-type".to_string(), "application/octet-stream".to_string());
+                hdrs.insert(
+                    "content-disposition".to_string(),
+                    format!("attachment; filename=\"{}\"", fname.replace('"', "")),
+                );
+                ApiResponse {
+                    status: 200,
+                    headers: hdrs,
+                    body: bytes,
+                }
+            }
+            Err(e) => ApiResponse::json(404, json!({ "ok": false, "error": format!("Không đọc được file: {}", e) })),
+        };
+    }
+
     if method == "POST" && pathname == "/api/fs/mkdir" {
         let payload: Value = serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
         let parent = payload.get("parentPath").and_then(|v| v.as_str()).unwrap_or("");
@@ -724,11 +884,23 @@ async fn handle_task_dispatch(
     }
     state.push_log(format!("🤖 AI giao việc [{}]: {}", engine, instruction.chars().take(60).collect::<String>()));
 
+    let max_steps = payload
+        .get("maxSteps")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(12)
+        .clamp(1, 20) as usize;
+    let model_override = payload
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
     let cfg = state.config.read().unwrap().clone();
     let result = if engine == "shell" {
         run_android_shell(&instruction).await
     } else {
-        run_android_ai_agent(&state, sender_hub_id.as_deref(), &instruction).await
+        run_android_ai_agent(&state, sender_hub_id.as_deref(), &instruction, max_steps, &model_override).await
     };
 
     {
@@ -778,6 +950,141 @@ async fn handle_task_dispatch(
     }
 }
 
+async fn run_android_shell_structured(cmd: &str, timeout_sec: u64) -> ApiResponse {
+    let out = tokio::time::timeout(
+        Duration::from_secs(timeout_sec),
+        tokio::process::Command::new("/system/bin/sh")
+            .arg("-c")
+            .arg(cmd)
+            .output(),
+    )
+    .await;
+
+    match out {
+        Err(_) => ApiResponse::json(
+            408,
+            json!({ "ok": false, "exitCode": -1, "error": format!("Lệnh shell bị timeout ({}s)", timeout_sec) }),
+        ),
+        Ok(Err(e)) => ApiResponse::json(
+            500,
+            json!({ "ok": false, "exitCode": -1, "error": format!("Không chạy được sh: {}", e) }),
+        ),
+        Ok(Ok(res)) => {
+            let exit_code = res.status.code().unwrap_or(-1);
+            let stdout = String::from_utf8_lossy(&res.stdout).trim().to_string();
+            let stderr = String::from_utf8_lossy(&res.stderr).trim().to_string();
+            let combined = [stdout.clone(), stderr.clone()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            ApiResponse::json(
+                200,
+                json!({
+                    "ok": exit_code == 0,
+                    "exitCode": exit_code,
+                    "stdout": stdout,
+                    "stderr": stderr,
+                    "output": combined
+                }),
+            )
+        }
+    }
+}
+
+async fn handle_install_apk(state: &Arc<AppState>, payload: Value) -> ApiResponse {
+    let cache_updates = state
+        .data_dir
+        .parent()
+        .unwrap_or(&state.data_dir)
+        .join("cache")
+        .join("updates");
+    if let Err(e) = fs::create_dir_all(&cache_updates) {
+        return ApiResponse::json(500, json!({ "ok": false, "error": format!("Không tạo được thư mục updates: {}", e) }));
+    }
+
+    let b64 = payload
+        .get("apkBase64")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let dl_url = payload
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let raw_path = payload
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let raw_name = payload
+        .get("filename")
+        .and_then(|v| v.as_str())
+        .unwrap_or("test-upload.apk")
+        .trim();
+    let safe_name = Path::new(raw_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("test-upload.apk");
+
+    let resolved_path = if !b64.is_empty() {
+        let bytes = match base64::engine::general_purpose::STANDARD.decode(&b64) {
+            Ok(b) => b,
+            Err(e) => {
+                return ApiResponse::json(400, json!({ "ok": false, "error": format!("apkBase64 không hợp lệ: {}", e) }));
+            }
+        };
+        let dest = cache_updates.join(safe_name);
+        if let Err(e) = fs::write(&dest, &bytes) {
+            return ApiResponse::json(500, json!({ "ok": false, "error": format!("Ghi APK lỗi: {}", e) }));
+        }
+        dest.to_string_lossy().to_string()
+    } else if dl_url.starts_with("http://") || dl_url.starts_with("https://") {
+        let client = match reqwest::Client::builder().timeout(Duration::from_secs(90)).build() {
+            Ok(c) => c,
+            Err(e) => return ApiResponse::json(500, json!({ "ok": false, "error": e.to_string() })),
+        };
+        let resp = match client.get(&dl_url).send().await {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                return ApiResponse::json(502, json!({ "ok": false, "error": format!("Tải APK thất bại: HTTP {}", r.status()) }));
+            }
+            Err(e) => return ApiResponse::json(502, json!({ "ok": false, "error": format!("Lỗi tải APK: {}", e) })),
+        };
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => return ApiResponse::json(502, json!({ "ok": false, "error": format!("Lỗi đọc APK stream: {}", e) })),
+        };
+        let dest = cache_updates.join("downloaded-test.apk");
+        if let Err(e) = fs::write(&dest, &bytes) {
+            return ApiResponse::json(500, json!({ "ok": false, "error": format!("Lưu APK tải về lỗi: {}", e) }));
+        }
+        dest.to_string_lossy().to_string()
+    } else if !raw_path.is_empty() {
+        raw_path
+    } else {
+        return ApiResponse::json(400, json!({ "ok": false, "error": "Cần cung cấp path, apkBase64 hoặc url." }));
+    };
+
+    state.push_log(format!("📦 Cài APK test: {}", resolved_path));
+    let call_payload = json!({ "path": resolved_path });
+    let res = tokio::task::spawn_blocking(move || platform_call("install_apk", &call_payload))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+    match res {
+        Ok(v) => {
+            let status = if v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false) { 200 } else { 400 };
+            ApiResponse::json(status, v)
+        }
+        Err(e) => ApiResponse::json(500, json!({ "ok": false, "error": e })),
+    }
+}
+
 async fn run_android_shell(cmd: &str) -> Result<(String, Vec<String>), String> {
     let out = tokio::time::timeout(
         Duration::from_secs(30),
@@ -822,6 +1129,8 @@ async fn run_android_ai_agent(
     state: &Arc<AppState>,
     sender_hub_id: Option<&str>,
     instruction: &str,
+    max_steps: usize,
+    model_override: &str,
 ) -> Result<(String, Vec<String>), String> {
     // Allow direct JSON action plan bypass if caller already passed structured JSON actions!
     if instruction.starts_with('{') {
@@ -858,65 +1167,104 @@ async fn run_android_ai_agent(
         .build()
         .map_err(|e| e.to_string())?;
 
-    // Discover active Ollama model on Hub
-    let tags_res = client
-        .get(format!("{}/api/ai/api/tags", hub_base.trim_end_matches('/')))
-        .header("X-TunLink-Node", &cfg.node_id)
-        .header("Authorization", format!("Bearer {}", hub.shared_secret))
-        .send()
-        .await;
-
-    let model_name = match tags_res {
-        Ok(resp) if resp.status().is_success() => {
-            let v: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-            v.get("models")
-                .and_then(|m| m.as_array())
-                .and_then(|arr| arr.first())
-                .and_then(|first| first.get("name"))
-                .and_then(|n| n.as_str())
-                .unwrap_or("qwen3.6")
-                .to_string()
+    let mut chosen_model = model_override.to_string();
+    if chosen_model.is_empty() {
+        if let Ok(prof_resp) = client
+            .get(format!("{}/api/node/profile", hub_base.trim_end_matches('/')))
+            .header("X-TunLink-Node", &cfg.node_id)
+            .header("Authorization", format!("Bearer {}", hub.shared_secret))
+            .send()
+            .await
+        {
+            if prof_resp.status().is_success() {
+                let pv: Value = prof_resp.json().await.unwrap_or_else(|_| json!({}));
+                let am = pv
+                    .get("activeModel")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        pv.get("defaultModel")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                    })
+                    .unwrap_or("");
+                if !am.is_empty() {
+                    chosen_model = am.to_string();
+                }
+            }
         }
-        _ => {
-            // Fallback: return live UI state so external caller AI (NOD/Antigravity/Claude) can inspect
-            let ui = tokio::task::spawn_blocking(|| platform_call("ui_tree", &json!({})))
-                .await
-                .map_err(|e| e.to_string())??;
-            return Ok((
-                format!(
-                    "Ollama trên Hub chưa bật nên trả về trạng thái UI hiện tại của điện thoại để AI ngoài điều khiển trực tiếp qua /api/mesh/mobile/act:\n{}",
-                    serde_json::to_string_pretty(&ui).unwrap_or_default()
-                ),
-                vec!["Hub Ollama unavailable; returned live UI tree".to_string()],
-            ));
+    }
+
+    // Fallback: discover active Ollama model on Hub
+    let model_name = if !chosen_model.is_empty() {
+        chosen_model
+    } else {
+        let tags_res = client
+            .get(format!("{}/api/ai/api/tags", hub_base.trim_end_matches('/')))
+            .header("X-TunLink-Node", &cfg.node_id)
+            .header("Authorization", format!("Bearer {}", hub.shared_secret))
+            .send()
+            .await;
+
+        match tags_res {
+            Ok(resp) if resp.status().is_success() => {
+                let v: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+                v.get("models")
+                    .and_then(|m| m.as_array())
+                    .and_then(|arr| arr.first())
+                    .and_then(|first| first.get("name"))
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("qwen3.6")
+                    .to_string()
+            }
+            _ => {
+                // Fallback: return live UI state so external caller AI (NOD/Antigravity/Claude) can inspect
+                let ui = tokio::task::spawn_blocking(|| platform_call("ui_tree", &json!({})))
+                    .await
+                    .map_err(|e| e.to_string())??;
+                return Ok((
+                    format!(
+                        "Ollama trên Hub chưa bật nên trả về trạng thái UI hiện tại của điện thoại để AI ngoài điều khiển trực tiếp qua /api/mesh/mobile/act:\n{}",
+                        serde_json::to_string_pretty(&ui).unwrap_or_default()
+                    ),
+                    vec!["Hub Ollama unavailable; returned live UI tree".to_string()],
+                ));
+            }
         }
     };
 
     let mut step_logs = Vec::new();
     let mut history_text = String::new();
 
-    for step in 1..=8 {
+    for step in 1..=max_steps {
         let ui = tokio::task::spawn_blocking(|| platform_call("ui_tree", &json!({})))
             .await
             .map_err(|e| e.to_string())??;
         let ui_compact = serde_json::to_string(&ui).unwrap_or_else(|_| "{}".to_string());
-        let ui_trimmed: String = ui_compact.chars().take(6000).collect();
+        let ui_trimmed: String = ui_compact.chars().take(8000).collect();
 
-        let sys_prompt = "Bạn là AI Mobile Agent điều khiển điện thoại Android qua TunLink. Dựa trên yêu cầu người dùng và cây giao diện UI hiện tại (mỗi phần tử có id, text, desc, bounds), hãy chọn ĐÚNG 1 hành động tiếp theo bằng JSON duy nhất:\n\
-- Mở app: {\"action\":\"open_app\",\"query\":\"tên app hoặc package\"}\n\
+        let sys_prompt = "Bạn là AI Mobile Agent điều khiển điện thoại Android qua TunLink. Dựa trên yêu cầu người dùng và cây giao diện UI hiện tại (mỗi phần tử có id, text, desc, hint, res, bounds), hãy chọn ĐÚNG 1 hành động tiếp theo bằng JSON duy nhất:\n\
+- Mở app: {\"action\":\"open_app\",\"packageName\":\"tên app hoặc package\"}\n\
+- Mở Intent/Activity/Deep-link: {\"action\":\"open_intent\",\"intentAction\":\"android.intent.action.VIEW\",\"uri\":\"...\",\"packageName\":\"...\"}\n\
 - Mở link web: {\"action\":\"open_url\",\"url\":\"https://...\"}\n\
 - Bấm phần tử theo id: {\"action\":\"tap_id\",\"id\":5}\n\
 - Bấm theo tọa độ chuẩn hóa 0..1: {\"action\":\"tap_xy\",\"nx\":0.5,\"ny\":0.5}\n\
 - Nhập chữ (tự focus ô nhập liệu theo id nếu có): {\"action\":\"input_text\",\"id\":3,\"text\":\"nội dung\"}\n\
+- Xóa sạch chữ ở ô nhập liệu: {\"action\":\"clear_text\",\"id\":3}\n\
+- Cuộn tìm chữ: {\"action\":\"scroll_to_text\",\"text\":\"nội dung\",\"maxSwipes\":5}\n\
+- Chờ/kiểm tra UI xuất hiện: {\"action\":\"wait_for\",\"text\":\"...\",\"timeoutMs\":5000}\n\
+- Kiểm tra nhanh UI (assert): {\"action\":\"assert_ui\",\"text\":\"...\"}\n\
+- Đọc clipboard: {\"action\":\"get_clipboard\"}\n\
 - Vuốt màn hình: {\"action\":\"swipe\",\"nx1\":0.5,\"ny1\":0.8,\"nx2\":0.5,\"ny2\":0.2,\"durationMs\":350}\n\
 - Bấm nút hệ thống: {\"action\":\"press_key\",\"key\":\"home|back|recents|notifications|enter\"}\n\
 - Hoàn thành nhiệm vụ: {\"action\":\"done\",\"summary\":\"Tóm tắt kết quả bằng tiếng Việt\"}\n\
 CHỈ trả về JSON hợp lệ, không giải thích dài dòng.";
 
         let user_prompt = format!(
-            "Yêu cầu: {}\nBước {}/8.\nCác bước đã làm:\n{}\n\nTrạng thái màn hình Android hiện tại:\n{}",
+            "Yêu cầu: {}\nBước {}/{}.\nCác bước đã làm:\n{}\n\nTrạng thái màn hình Android hiện tại:\n{}",
             instruction,
             step,
+            max_steps,
             if history_text.is_empty() { "(Chưa có)" } else { &history_text },
             ui_trimmed
         );
@@ -985,7 +1333,7 @@ CHỈ trả về JSON hợp lệ, không giải thích dài dòng.";
     }
 
     Ok((
-        format!("Đã thực hiện 8 bước tự động trên điện thoại:\n{}", step_logs.join("\n")),
+        format!("Đã thực hiện {} bước tự động trên điện thoại:\n{}", max_steps, step_logs.join("\n")),
         step_logs,
     ))
 }

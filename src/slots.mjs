@@ -33,7 +33,9 @@ const ALLOWED_GATEWAY_PREFIXES = [
   '/api/swarm/join-finalize',
   '/api/swarm/join-reject-notify',
   '/api/swarm/',
-  '/api/ai/'
+  '/api/ai/',
+  '/api/mobile/version',
+  '/api/mobile/apk'
 ];
 
 // Authenticated Hub Web Portal -> Peer settings & management endpoints (NEVER auth/password/localhost-reset!)
@@ -62,7 +64,9 @@ const ALLOWED_PORTAL_SLOT_EXACT = new Set([
   '/api/integrations/rdp-creds',
   '/api/integrations/rustdesk',
   '/api/integrations/crossdesk',
-  '/api/integrations/tailscale'
+  '/api/integrations/tailscale',
+  '/api/mobile/version',
+  '/api/mobile/apk'
 ]);
 
 const ALLOWED_PORTAL_SLOT_PREFIXES = [
