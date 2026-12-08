@@ -461,6 +461,7 @@ export function analyzePromptIntent(instruction = '') {
   const wantsCodeOrDeepWork = /(viết code|lập trình|sửa lỗi|fix bug|refactor|kiến trúc|phân tích sâu|triển khai|tạo tính năng|review code|tối ưu hiệu năng|thiết kế hệ thống|tài liệu chi tiết|dịch thuật dài)/i.test(lower);
   const wantsLocalPrivacy = /(nội bộ|local ai|ollama|không gửi lên mạng|riêng tư|offline|mật khẩu|nhạy cảm)/i.test(lower);
   const wantsApiOrRotate = /(dùng api|external api|xoay vòng|rotate|tiết kiệm token|claude|gemini|gpt|openai|deepseek|openrouter|groq)/i.test(lower);
+  const wantsVm = /(máy ảo|virtual machine|\bvm\b|sandbox|container|docker|multipass|kvm|cô lập|môi trường ảo)/i.test(lower);
 
   let explicitEcosystem = '';
   if (/\bopenclaw\b/i.test(lower)) explicitEcosystem = 'openclaw';
@@ -478,6 +479,7 @@ export function analyzePromptIntent(instruction = '') {
     wantsCodeOrDeepWork,
     wantsLocalPrivacy,
     wantsApiOrRotate,
+    wantsVm,
     explicitEcosystem,
     isLongOrComplex
   };

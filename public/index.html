@@ -38,6 +38,7 @@
   <link rel="stylesheet" href="/guide.css" />
   <link rel="stylesheet" href="/theme.css" />
   <link rel="stylesheet" href="/worklog-daily.css" />
+  <link rel="stylesheet" href="/vms.css" />
 </head>
 <body>
   <!-- =========================================================
@@ -48,7 +49,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.57</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.18.0</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -162,7 +163,7 @@
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="32" height="32" />
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.57</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.18.0</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -256,6 +257,7 @@
             <a href="/" class="tab-btn active" data-tab="tab-control" data-slug=""><span class="nav-ic">🏠</span><span>Trang chủ</span></a>
             <a href="/chat" class="tab-btn tab-btn-chat" title="Mở giao diện Chat AI toàn màn hình"><span class="nav-ic">💬</span><span>Chat AI</span></a>
             <a href="/ai" class="tab-btn" data-tab="tab-ai" data-slug="ai"><span class="nav-ic">🧠</span><span>AI Swarm &amp; Model</span></a>
+            <a href="/vms" class="tab-btn" data-tab="tab-vms" data-slug="vms"><span class="nav-ic">🖥️</span><span>Máy ảo</span><span id="nav-vms-badge" class="nav-badge hidden">0</span></a>
             <a href="/workflow" class="tab-btn" data-tab="tab-workflow" data-slug="workflow"><span class="nav-ic">🔀</span><span>Workflow</span><span id="nav-workflow-badge" class="nav-badge hidden">0</span></a>
             <a href="/daily" class="tab-btn" data-tab="tab-daily-tasks" data-slug="daily"><span class="nav-ic">📅</span><span>Daily Task</span><span id="nav-daily-badge" class="nav-badge hidden">0</span></a>
             <a href="/worklog" class="tab-btn" data-tab="tab-worklog" data-slug="worklog"><span class="nav-ic">📋</span><span>Log công việc</span><span id="nav-worklog-badge" class="nav-badge hidden">0</span></a>
@@ -1527,6 +1529,11 @@
           <!-- TAB 5.6: USER GUIDE & FEATURE DOCS -->
           <div id="tab-guide" class="tab-pane hidden">
             <div id="guide-root"></div>
+          </div>
+
+          <!-- TAB: VIRTUAL MACHINES & AI SANDBOXES -->
+          <div id="tab-vms" class="tab-pane hidden">
+            <div id="vms-root"></div>
           </div>
 
           <!-- TAB 6: SECURITY, TRUSTED DEVICES, CHANGE PASSWORD & /1 /2 /3 SLOTS -->
@@ -4631,6 +4638,7 @@
   <script src="/topology-flow.js"></script>
   <script src="/voice-assistant.js"></script>
   <script src="/app.js"></script>
+  <script src="/vms.js"></script>
   <script src="/ext-api.js"></script>
   <script src="/model-lab.js"></script>
   <script src="/alliance.js"></script>

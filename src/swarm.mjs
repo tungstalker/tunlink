@@ -27,6 +27,7 @@ import {
   buildExecutionWaves
 } from './workflow-engine.mjs';
 import { extractNasActionsFromReply } from './nas-webdav.mjs';
+import { buildVmSummaryForAiPrompt, extractVmActionsFromReply } from './vm-manager.mjs';
 
 const CHAT_PATH = path.join(DATA_DIR, 'chat.messages.json');
 const CONVERSATIONS_PATH = path.join(DATA_DIR, 'chat.conversations.json');
@@ -278,7 +279,7 @@ export async function verifyHostProject(config, projectId, verifyCommand = '') {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null, workflowEngine = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null, workflowEngine = null, getVmClusterOverview = null, runVmClusterOperation = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -301,6 +302,8 @@ export class SwarmOrchestrator {
     this.matrix = matrix;
     this.worklog = worklog;
     this.workflowEngine = workflowEngine;
+    this.getVmClusterOverview = getVmClusterOverview;
+    this.runVmClusterOperation = runVmClusterOperation;
     this.cancelledJobs = new Set();
     this.activeJobIds = new Set();
     this.autoTitlingConvIds = new Set();
@@ -1448,6 +1451,56 @@ export class SwarmOrchestrator {
       return { ok: true, output: data.output || 'Đã thực thi thao tác trên máy đích.', model: 'PC/Browser Control', patches: [], durationMs: Date.now() - startedAt };
     }
 
+    // 4B. Virtual Machine & AI Sandbox Agent (Docker / Multipass / KVM)
+    if (eng === 'vm-agent') {
+      if (!this.runVmClusterOperation) {
+        throw new Error('Dịch vụ Máy ảo trên TunLink chưa sẵn sàng.');
+      }
+      let vmSteps = Array.isArray(actions) ? actions : [];
+      if (vmSteps.length === 0 && instruction) {
+        const vmOverview = this.getVmClusterOverview ? await this.getVmClusterOverview().catch(() => null) : null;
+        const vmHint = buildVmSummaryForAiPrompt(vmOverview);
+        const brain = makeBrainCaller();
+        const planPrompt = [
+          'Chuyển yêu cầu sử dụng Máy ảo / Sandbox sau thành JSON mảng `actions` (tối đa 4 bước):',
+          vmHint || '',
+          'Các dạng bước hợp lệ:',
+          '- {"op":"list"}',
+          '- {"op":"create","hostNodeId":"...","name":"ten-vm","engine":"docker|multipass","template":"ubuntu-ai|node-dev|python-ai|alpine-lite"}',
+          '- {"op":"start|stop|restart","hostNodeId":"...","name":"ten-vm","engine":"docker|multipass"}',
+          '- {"op":"exec","hostNodeId":"...","name":"ten-vm","engine":"docker|multipass","command":"lệnh bash"}',
+          'Trả về DUY NHẤT JSON dạng {"actions":[...]}',
+          `Yêu cầu: ${instruction}`
+        ].filter(Boolean).join('\n');
+        const aiResp = await brain(planPrompt).catch(() => null);
+        const parsed = extractJsonObject(aiResp?.reply || '');
+        if (Array.isArray(parsed?.actions)) vmSteps = parsed.actions;
+      }
+      if (vmSteps.length === 0) {
+        vmSteps = [{ op: 'list' }];
+      }
+      const logs = [];
+      for (const step of vmSteps.slice(0, 4)) {
+        const rawOp = String(step.op || step.action || 'list').toLowerCase().replace(/^vm_/, '').trim();
+        const cleanOp = ['list', 'create', 'start', 'stop', 'restart', 'exec'].includes(rawOp) ? rawOp : 'list';
+        const out = await this.runVmClusterOperation({
+          targetNodeId: step.hostNodeId || targetNodeId || '',
+          op: cleanOp,
+          payload: step,
+          forAi: true
+        });
+        if (cleanOp === 'list') {
+          const listTxt = (out.vms || []).map((v) => `- ${v.name} (${v.engine} @ ${v.hostNodeName}): ${v.state}`).join('\n');
+          logs.push(`🖥️ Máy ảo hiện có (${(out.vms || []).length}):\n${listTxt || '(Chưa có máy ảo nào)'}`);
+        } else if (cleanOp === 'exec') {
+          logs.push(`💻 VM ${step.name || ''} (exit ${out.exitCode}):\n${[out.stdout, out.stderr].filter(Boolean).join('\n') || '(Không có output)'}`);
+        } else {
+          logs.push(out.message || `🖥️ Đã thực hiện ${cleanOp} trên máy ảo ${step.name || ''}`);
+        }
+      }
+      return { ok: true, output: logs.join('\n\n'), model: 'VM Sandbox Agent', patches: [], durationMs: Date.now() - startedAt };
+    }
+
     // 5. Standard AI Compute Workers (Local AI, External API, Auto-Rotate, CLIs, Shell)
     const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
     if (!resolved) throw new Error(`Không tìm thấy máy worker: ${targetNodeId}`);
@@ -1957,6 +2010,8 @@ export class SwarmOrchestrator {
             model: job.leadAi.model
           })
         : '';
+      const vmOverview = this.getVmClusterOverview ? await this.getVmClusterOverview().catch(() => null) : null;
+      const vmHint = buildVmSummaryForAiPrompt(vmOverview);
       const nasPromptBlock = buildNasContextPromptBlock(nasHydrated);
       const directUserPrompt = nasPromptBlock
         ? `${job.instruction}\n\n${nasPromptBlock}`
@@ -1968,7 +2023,7 @@ export class SwarmOrchestrator {
         messages: [
           {
             role: 'system',
-            content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.${cloudHint ? `\n\n${cloudHint}` : ''}`
+            content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}`
           },
           ...recentContext
         ],
@@ -1976,6 +2031,67 @@ export class SwarmOrchestrator {
       });
 
       let replyText = res.reply;
+      if (this.runVmClusterOperation) {
+        const vmActions = extractVmActionsFromReply(replyText, 4);
+        if (vmActions.length > 0) {
+          const vmLogs = [];
+          const vmOutputs = [];
+          for (const act of vmActions) {
+            try {
+              const vmOut = await this.runVmClusterOperation({
+                targetNodeId: act.hostNodeId || '',
+                op: act.op,
+                payload: act,
+                forAi: true
+              });
+              if (act.op === 'list') {
+                const summaryTxt = (vmOut.vms || [])
+                  .map((v) => `${v.name} (${v.engine} @ ${v.hostNodeName}): ${v.state}, ip=${v.ip || 'n/a'}, AI=${v.allowAiUse !== false ? 'on' : 'off'}`)
+                  .join('\n');
+                vmOutputs.push({ op: 'list', text: summaryTxt || '(Chưa có máy ảo nào)' });
+                vmLogs.push(`- 🖥️ Máy ảo (${(vmOut.vms || []).length} VM): ${vmOut.summary?.runningVms || 0} đang chạy`);
+              } else if (act.op === 'exec') {
+                const execText = [vmOut.stdout, vmOut.stderr].filter(Boolean).join('\n').slice(0, 6000) || `(exit ${vmOut.exitCode})`;
+                vmOutputs.push({ op: 'exec', name: act.name, exitCode: vmOut.exitCode, text: execText });
+                vmLogs.push(`- 💻 VM \`${act.name || 'auto'}\`: \`${act.command.slice(0, 60)}\` (exit ${vmOut.exitCode})`);
+              } else {
+                vmOutputs.push({ op: act.op, name: act.name, text: vmOut.message || 'OK' });
+                vmLogs.push(`- 🖥️ ${vmOut.message || `${act.op} ${act.name}`}`);
+              }
+            } catch (vmErr) {
+              vmOutputs.push({ op: act.op, name: act.name, error: vmErr.message });
+              vmLogs.push(`- ⚠️ VM (${act.op} \`${act.name || ''}\`): ${vmErr.message}`);
+            }
+          }
+          if (vmOutputs.length > 0) {
+            const followUpVm = await this.callNodeAi({
+              targetNodeId: res.nodeId || job.leadAi.nodeId,
+              engine: res.engine || job.leadAi.engine,
+              model: res.model || job.leadAi.model,
+              messages: [
+                {
+                  role: 'system',
+                  content: `Bạn là trợ lý AI của TunLink trên ${res.nodeName || job.leadAi.nodeName}. Dựa vào kết quả thực thi thực tế trong Máy ảo bên dưới để trả lời người dùng ngắn gọn bằng tiếng Việt (không cần xuất lại block vm-action).`
+                },
+                ...recentContext,
+                { role: 'user', content: job.instruction },
+                {
+                  role: 'user',
+                  content: `Kết quả thao tác Máy ảo:\n${vmOutputs
+                    .map((o) => o.error ? `[${o.op} ${o.name || ''}] Lỗi: ${o.error}` : `[${o.op} ${o.name || ''}]\n${o.text}`)
+                    .join('\n\n')}`
+                }
+              ]
+            }).catch(() => null);
+            if (followUpVm?.reply) {
+              replyText = followUpVm.reply;
+            }
+          }
+          if (vmLogs.length > 0) {
+            replyText = `${replyText}\n\n${vmLogs.join('\n')}`;
+          }
+        }
+      }
       if (this.cloudHub && (res.engine || job.leadAi.engine) === 'local-ai') {
         const nasActions = extractNasActionsFromReply(replyText, 5);
         if (nasActions.length > 0) {
@@ -2144,9 +2260,12 @@ export class SwarmOrchestrator {
       ? this.aiPool.getQuotaSummaryForAiPrompt({ nodes: rawNodes || roster, ecosystemState: ecoState })
       : '';
 
+    const vmOverview = this.getVmClusterOverview ? await this.getVmClusterOverview().catch(() => null) : null;
+    const vmHint = buildVmSummaryForAiPrompt(vmOverview);
+
     const plannerSystem = [
-      'Bạn là AI Điều phối trưởng TỰ ĐỘNG (Autonomous Lead Orchestrator) của hệ sinh thái TunLink (PC + Điện thoại Android + Trình duyệt + Cloud + Agents).',
-      'Nhiệm vụ: đọc yêu cầu người dùng và tự quyết định chiến lược TỐI ƯU NHẤT (dùng Local AI, External API, Xoay vòng API/CLI, Phần mềm/Agent, Điều khiển máy tính/Trình duyệt, Điện thoại Android, hay Cloud):',
+      'Bạn là AI Điều phối trưởng TỰ ĐỘNG (Autonomous Lead Orchestrator) của hệ sinh thái TunLink (PC + Điện thoại Android + Máy ảo Sandbox + Trình duyệt + Cloud + Agents).',
+      'Nhiệm vụ: đọc yêu cầu người dùng và tự quyết định chiến lược TỐI ƯU NHẤT (dùng Local AI, External API, Xoay vòng API/CLI, Máy ảo Sandbox, Phần mềm/Agent, Điều khiển máy tính/Trình duyệt, Điện thoại Android, hay Cloud):',
       '',
       'Quy tắc chọn engine thông minh:',
       '1. Câu hỏi trò chuyện đơn giản không cần thao tác thiết bị → trả về JSON: {"mode":"answer_only","directReply":"câu trả lời tiếng Việt chi tiết"}',
@@ -2156,6 +2275,7 @@ export class SwarmOrchestrator {
       '5. Bất kỳ việc nào cần làm trên ĐIỆN THOẠI ANDROID (mở app, đọc thông báo, vuốt/bấm màn hình, mở link trên ĐT, dùng môi trường Android) → dùng engine="android-agent" và chọn nodeId của máy [📱 ANDROID] đang online.',
       '6. Việc chuyên biệt cho phần mềm/Agent ngoài (NOD, Unsloth, OpenClaw, Hermes hoặc Agent tùy chỉnh) → dùng engine="ecosystem:<id>".',
       '7. Backup thiết bị lên Google Drive/OneDrive hoặc thao tác Cloud/GitHub → dùng engine="cloud-action".',
+      '8. Khi cần tạo/bật/tắt/kiểm tra máy ảo hoặc chạy thử nghiệm code/lệnh trong môi trường cô lập (sandbox/VM) → dùng engine="vm-agent" kèm mảng "actions" (op: "list"|"create"|"start"|"stop"|"restart"|"exec", hostNodeId, name, engine, template, command).',
       '',
       'Khi cần thực thi/chia việc, trả về DUY NHẤT 1 JSON hợp lệ:',
       '{',
@@ -2168,7 +2288,7 @@ export class SwarmOrchestrator {
       '      "role": "researcher | coder | reviewer | tester",',
       '      "deps": [],',
       '      "targetNodeId": "đúng nodeId trong danh sách (PC hoặc Android)",',
-      '      "engine": "local-ai | external-api | auto-rotate | computer-control | android-agent | cloud-action | ecosystem:<id> | agy | claude | codex | gemini | opencode | openclaw | hermes | shell",',
+      '      "engine": "local-ai | external-api | auto-rotate | computer-control | vm-agent | android-agent | cloud-action | ecosystem:<id> | agy | claude | codex | gemini | opencode | openclaw | hermes | shell",',
       '      "model": "tên model Ollama nếu engine=local-ai",',
       '      "actions": [{"action":"open_url","url":"https://..."}],',
       '      "readFiles": [],',
@@ -2236,6 +2356,7 @@ export class SwarmOrchestrator {
       catalogHint ? `\n${catalogHint}` : '',
       ecoLines.length > 0 ? `\nPhần mềm AI & Agents liên kết sẵn:\n${ecoLines.join('\n')}` : '',
       cloudHint ? `\n${cloudHint}` : '',
+      vmHint ? `\n${vmHint}` : '',
       nasHydrated ? `\n${buildNasContextPromptBlock(nasHydrated)}` : '',
       allianceAdvisoryHint,
       job.projectName
@@ -2377,7 +2498,7 @@ export class SwarmOrchestrator {
         if (targetNode.deviceType !== 'mobile' && targetNode.platform !== 'android' && androidNodes.length > 0) {
           targetNode = androidNodes[0];
         }
-      } else if (eng === 'computer-control' || eng === 'browser-control' || eng === 'cloud-action' || eng.startsWith('ecosystem:')) {
+      } else if (eng === 'computer-control' || eng === 'browser-control' || eng === 'vm-agent' || eng === 'cloud-action' || eng.startsWith('ecosystem:')) {
         if (targetNode.deviceType === 'mobile' || targetNode.platform === 'android') {
           targetNode = selfNode || targetNode;
         }
@@ -2635,7 +2756,7 @@ export class SwarmOrchestrator {
               break;
             } catch (err) {
               if (workerFlow) this.matrix?.endFlow(workerFlow, { status: 'error', detail: err.message });
-              const canRetry = attempt < maxRetries && sub.engine !== 'android-agent' && sub.engine !== 'computer-control';
+              const canRetry = attempt < maxRetries && sub.engine !== 'android-agent' && sub.engine !== 'computer-control' && sub.engine !== 'vm-agent';
               if (canRetry) {
                 const fallbackCands = desktopNodes
                   .filter((d) => !triedNodeIds.has(d.nodeId) && (sub.engine !== 'local-ai' || d.ollamaAvailable))

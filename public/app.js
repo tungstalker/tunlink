@@ -38,6 +38,7 @@ let lastSwarmsUiFp = '';
 const TAB_TO_SLUG = {
   'tab-control': '',
   'tab-ai': 'ai',
+  'tab-vms': 'vms',
   'tab-workflow': 'workflow',
   'tab-daily-tasks': 'daily',
   'tab-worklog': 'worklog',
@@ -62,6 +63,8 @@ const SLUG_TO_TAB = {
   control: 'tab-control',
   ai: 'tab-ai',
   swarm: 'tab-ai',
+  vms: 'tab-vms',
+  vm: 'tab-vms',
   workflow: 'tab-workflow',
   workflows: 'tab-workflow',
   daily: 'tab-daily-tasks',
@@ -514,6 +517,8 @@ async function meshOrLocalFetch(targetNodeId, {
     body: meshBody
   });
 }
+window.meshOrLocalFetch = meshOrLocalFetch;
+window.handleControlPermissionError = handleControlPermissionError;
 
 function applyAutoRedirectSlot(slotNum, nodeName = '') {
   const num = Number(slotNum);
@@ -586,6 +591,7 @@ function showToast(msg) {
   clearTimeout(window.__toastTimer);
   window.__toastTimer = setTimeout(() => el.classList.add('hidden'), 3800);
 }
+window.showToast = showToast;
 
 function escapeHtml(str) {
   return String(str || '')
@@ -2714,6 +2720,11 @@ function switchWorkspaceTab(tabId, { pushHistory = true } = {}) {
   }
   if (tabId === 'tab-guide' && window.TunLinkGuide && typeof window.TunLinkGuide.onTabShown === 'function') {
     window.TunLinkGuide.onTabShown();
+  }
+  if (tabId === 'tab-vms' && window.TunLinkVms && typeof window.TunLinkVms.onTabShown === 'function') {
+    window.TunLinkVms.onTabShown();
+  } else if (tabId !== 'tab-vms' && window.TunLinkVms && typeof window.TunLinkVms.onTabHidden === 'function') {
+    window.TunLinkVms.onTabHidden();
   }
 }
 window.switchWorkspaceTab = switchWorkspaceTab;

@@ -15,6 +15,7 @@
     ['Chat AI', 'AI Chat'],
     ['Điều khiển & Remote', 'Control & Remote'],
     ['AI Swarm & Model', 'AI Swarm & Models'],
+    ['Máy ảo', 'Virtual Machines'],
     ['Liên minh Swarm', 'Swarm Alliance'],
     ['Test Local AI Model', 'Local AI Model Lab'],
     ['API & Xoay vòng AI', 'API Pool & AI Rotation'],

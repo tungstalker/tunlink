@@ -19,6 +19,7 @@ chat-bridge.vault.json
 chat-bridge.key
 machine-admin.vault.json
 machine-admin.key
+vms.json
 backups/
 *.tlbak
 cli-profiles/

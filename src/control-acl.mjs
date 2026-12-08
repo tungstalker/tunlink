@@ -223,6 +223,7 @@ const MEMBERSHIP_EXACT_PATHS = new Set([
   '/api/control-acl/unlock',
   '/api/control-acl/status',
   '/api/machine/readiness',
+  '/api/vms/status',
   '/api/pair/unpair',
   '/api/files/list',
   '/api/bridge/note',
@@ -257,6 +258,7 @@ export function isControlProtectedPeerPath(pathname, method = 'GET', searchParam
   if (p === '/api/control/exec' || p === '/api/control/processes') return true;
   if (
     p.startsWith('/api/machine/') ||
+    p.startsWith('/api/vms/') ||
     p.startsWith('/api/remote/') ||
     p.startsWith('/api/fs/') ||
     p.startsWith('/api/terminal/') ||
@@ -328,6 +330,7 @@ export function isLocalOriginRestrictedPath(pathname) {
   }
   if (
     p.startsWith('/api/machine/') ||
+    p.startsWith('/api/vms/') ||
     p.startsWith('/api/remote/') ||
     p.startsWith('/api/fs/') ||
     p.startsWith('/api/terminal/')

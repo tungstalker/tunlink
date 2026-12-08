@@ -19,6 +19,7 @@ const ALLOWED_GATEWAY_PREFIXES = [
   '/api/wol/relay',
   '/api/control/',
   '/api/machine/',
+  '/api/vms/',
   '/api/remote/',
   '/api/fs/',
   '/api/terminal/',

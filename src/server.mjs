@@ -181,6 +181,17 @@ import {
   configureSavedOsCredentials,
   getSwarmReadinessReport
 } from './machine-setup.mjs';
+import {
+  VM_TEMPLATES,
+  detectHostVmCapabilities,
+  listLocalVms,
+  getLocalVmStatus,
+  installLocalVmEngine,
+  createLocalVm,
+  controlLocalVm,
+  execInLocalVm,
+  connectLocalVmToTunLink
+} from './vm-manager.mjs';
 import { WorkflowEngine } from './workflow-engine.mjs';
 import {
   ExternalApiManager,
@@ -198,7 +209,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.17.57';
+let APP_VERSION = '5.18.0';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -766,6 +777,275 @@ const workflowEngine = new WorkflowEngine({
   getConfig: () => config
 });
 
+async function getVmClusterOverview() {
+  const nodes = await getLinkedNodes();
+  const desktopNodes = (nodes || []).filter((n) => n && n.platform !== 'android' && n.deviceType !== 'mobile' && n.deviceType !== 'browser');
+
+  const hosts = await Promise.all(
+    desktopNodes.map(async (n) => {
+      if (n.isSelf) {
+        try {
+          const st = await getLocalVmStatus({ nodeId: config.nodeId, nodeName: config.nodeName });
+          return {
+            nodeId: config.nodeId,
+            nodeName: config.nodeName,
+            platform: os.platform(),
+            isSelf: true,
+            online: true,
+            canControl: true,
+            capabilities: st.capabilities,
+            vms: st.vms || []
+          };
+        } catch (err) {
+          return {
+            nodeId: config.nodeId,
+            nodeName: config.nodeName,
+            platform: os.platform(),
+            isSelf: true,
+            online: true,
+            canControl: true,
+            error: err.message,
+            capabilities: null,
+            vms: []
+          };
+        }
+      }
+      if (!n.online) {
+        return {
+          nodeId: n.nodeId,
+          nodeName: n.nodeName || n.nodeId,
+          platform: n.platform || 'unknown',
+          isSelf: false,
+          online: false,
+          canControl: n.controlAclSupported ? Boolean(n.callerControlAllowed) : true,
+          capabilities: null,
+          vms: []
+        };
+      }
+      const resolved = findLinkedTarget(n.nodeId, null);
+      if (!resolved || resolved.isSelf) {
+        return {
+          nodeId: n.nodeId,
+          nodeName: n.nodeName || n.nodeId,
+          platform: n.platform || 'unknown',
+          isSelf: false,
+          online: false,
+          canControl: false,
+          capabilities: null,
+          vms: []
+        };
+      }
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 3500);
+        const r = await peerFetch(resolved, '/api/vms/status', { signal: ctrl.signal });
+        clearTimeout(timer);
+        if (r.status === 404) {
+          return {
+            nodeId: n.nodeId,
+            nodeName: n.nodeName || n.nodeId,
+            platform: n.platform || 'unknown',
+            isSelf: false,
+            online: true,
+            peerNeedsUpdate: true,
+            canControl: n.controlAclSupported ? Boolean(n.callerControlAllowed) : true,
+            capabilities: null,
+            vms: []
+          };
+        }
+        const data = await r.json().catch(() => ({}));
+        return {
+          nodeId: n.nodeId,
+          nodeName: n.nodeName || n.nodeId,
+          platform: n.platform || 'unknown',
+          isSelf: false,
+          online: true,
+          canControl: n.controlAclSupported ? Boolean(n.callerControlAllowed) : true,
+          capabilities: data.capabilities || null,
+          vms: Array.isArray(data.vms) ? data.vms : []
+        };
+      } catch (err) {
+        return {
+          nodeId: n.nodeId,
+          nodeName: n.nodeName || n.nodeId,
+          platform: n.platform || 'unknown',
+          isSelf: false,
+          online: true,
+          error: err.message,
+          canControl: n.controlAclSupported ? Boolean(n.callerControlAllowed) : true,
+          capabilities: null,
+          vms: []
+        };
+      }
+    })
+  );
+
+  const vms = [];
+  for (const h of hosts) {
+    for (const vm of h.vms || []) {
+      vms.push({
+        ...vm,
+        hostNodeId: h.nodeId,
+        hostNodeName: h.nodeName,
+        hostPlatform: h.platform,
+        hostIsSelf: Boolean(h.isSelf),
+        hostOnline: Boolean(h.online)
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    hosts,
+    vms,
+    templates: Object.values(VM_TEMPLATES),
+    summary: {
+      totalHosts: hosts.length,
+      readyHosts: hosts.filter((h) => h.online && h.capabilities?.canCreateVm).length,
+      installableHosts: hosts.filter((h) => h.online && !h.capabilities?.canCreateVm && h.capabilities?.canInstallEngine).length,
+      totalVms: vms.length,
+      runningVms: vms.filter((v) => v.state === 'running').length,
+      aiEnabledVms: vms.filter((v) => v.allowAiUse !== false).length
+    }
+  };
+}
+
+async function runVmClusterOperation({ targetNodeId = '', op = 'list', payload = {}, forAi = false } = {}) {
+  const cleanOp = String(op || 'list').toLowerCase().trim();
+
+  if (cleanOp === 'list') {
+    const overview = await getVmClusterOverview();
+    return {
+      ok: true,
+      summary: overview.summary,
+      hosts: overview.hosts,
+      vms: overview.vms
+    };
+  }
+
+  let resolvedNodeId = String(targetNodeId || payload?.hostNodeId || '').trim();
+  if (forAi && !resolvedNodeId) {
+    const overview = await getVmClusterOverview();
+    if (cleanOp === 'create') {
+      const host = overview.hosts.find((h) => h.online && h.capabilities?.canCreateVm);
+      resolvedNodeId = host?.nodeId || config.nodeId;
+    } else if (payload?.name) {
+      const matchedVm = overview.vms.find((v) => v.name === payload.name && v.hostOnline);
+      resolvedNodeId = matchedVm?.hostNodeId || config.nodeId;
+    } else if (cleanOp === 'exec') {
+      const runningAiVm = overview.vms.find((v) => v.hostOnline && v.state === 'running' && v.allowAiUse !== false && v.canExec);
+      if (runningAiVm) {
+        resolvedNodeId = runningAiVm.hostNodeId;
+        payload = { ...payload, name: runningAiVm.name, engine: runningAiVm.engine };
+      } else {
+        resolvedNodeId = config.nodeId;
+      }
+    } else {
+      resolvedNodeId = config.nodeId;
+    }
+  }
+
+  const resolved = findLinkedTarget(resolvedNodeId || config.nodeId, null);
+  if (!resolved) {
+    throw new Error(`Không tìm thấy máy chủ "${resolvedNodeId}".`);
+  }
+
+  if (resolved.isSelf) {
+    if (cleanOp === 'install-engine') {
+      return installLocalVmEngine(payload.engine || 'docker', { sudoPassword: payload.sudoPassword || '' });
+    }
+    if (cleanOp === 'create') {
+      const created = await createLocalVm(payload);
+      if (payload.autoConnectTunLink && created.vm) {
+        const hostUrl = created.vm.engine === 'docker'
+          ? `http://host.docker.internal:${config.httpPort}`
+          : `http://${getPrimaryLanIp()}:${config.httpPort}`;
+        try {
+          const conn = await connectLocalVmToTunLink({
+            name: created.vm.name,
+            engine: created.vm.engine,
+            hostConfig: config,
+            pairing,
+            hostUrl
+          });
+          created.connectResult = conn;
+          created.message = `${created.message} ${conn.message || ''}`.trim();
+        } catch (connErr) {
+          created.connectError = connErr.message;
+        }
+      }
+      return created;
+    }
+    if (cleanOp === 'connect-tunlink') {
+      const hostUrl = String(payload.engine || '').toLowerCase() === 'docker'
+        ? `http://host.docker.internal:${config.httpPort}`
+        : `http://${getPrimaryLanIp()}:${config.httpPort}`;
+      return connectLocalVmToTunLink({
+        name: payload.name,
+        engine: payload.engine || 'docker',
+        hostConfig: config,
+        pairing,
+        hostUrl
+      });
+    }
+    if (cleanOp === 'exec') {
+      return execInLocalVm({
+        name: payload.name,
+        engine: payload.engine || 'docker',
+        command: payload.command,
+        timeoutMs: Number(payload.timeoutMs) || 45000,
+        forAi: Boolean(forAi)
+      });
+    }
+    return controlLocalVm({
+      name: payload.name,
+      engine: payload.engine || 'docker',
+      action: cleanOp,
+      allowAiUse: payload.allowAiUse
+    });
+  }
+
+  if (!resolved.node.online) {
+    throw new Error(`Máy "${resolved.node.nodeName}" đang offline.`);
+  }
+
+  const routeMap = {
+    'install-engine': '/api/vms/install-engine',
+    create: '/api/vms/create',
+    exec: '/api/vms/exec',
+    start: '/api/vms/action',
+    stop: '/api/vms/action',
+    restart: '/api/vms/action',
+    delete: '/api/vms/action',
+    'toggle-ai': '/api/vms/action',
+    'connect-tunlink': '/api/vms/action'
+  };
+  const targetPath = routeMap[cleanOp];
+  if (!targetPath) {
+    throw new Error(`Thao tác máy ảo "${cleanOp}" không hợp lệ.`);
+  }
+
+  const remoteBody = cleanOp === 'exec'
+    ? { ...payload, forAi: Boolean(forAi) }
+    : targetPath === '/api/vms/action'
+    ? { ...payload, action: cleanOp }
+    : payload;
+
+  const remoteRes = await peerFetch(resolved, targetPath, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(remoteBody)
+  });
+  const data = await remoteRes.json().catch(() => ({ ok: false, error: `HTTP ${remoteRes.status}` }));
+  if (!remoteRes.ok && !data.needsSudoPassword) {
+    const err = new Error(data.error || `Lỗi từ máy ${resolved.node.nodeName} (HTTP ${remoteRes.status})`);
+    err.status = remoteRes.status;
+    err.payload = data;
+    throw err;
+  }
+  return data;
+}
+
 const swarm = new SwarmOrchestrator({
   getConfig: () => config,
   getLinkedNodes: () => getLinkedNodes(),
@@ -779,6 +1059,8 @@ const swarm = new SwarmOrchestrator({
   modelLab,
   modelCatalog,
   workflowEngine,
+  getVmClusterOverview,
+  runVmClusterOperation,
   onJobFinished: (job) => {
     dailyTasks?.onSwarmJobFinished(job);
     chatBridge?.mirrorWebReply({
@@ -5167,6 +5449,11 @@ async function handleRequest(req, res) {
       '/api/mesh/machine/autologin',
       '/api/mesh/machine/credentials',
       '/api/mesh/machine/settings',
+      '/api/mesh/vms/overview',
+      '/api/mesh/vms/install-engine',
+      '/api/mesh/vms/create',
+      '/api/mesh/vms/action',
+      '/api/mesh/vms/exec',
       '/api/mesh/remote/screen',
       '/api/mesh/remote/input',
       '/api/mesh/remote/rdp',
@@ -8580,6 +8867,64 @@ async function handleRequest(req, res) {
         return sendJson(res, remoteRes.status, data);
       }
 
+      // Cluster Virtual Machines & AI Sandboxes Overview / Control
+      if (req.method === 'GET' && pathname === '/api/mesh/vms/overview') {
+        return sendJson(res, 200, await getVmClusterOverview());
+      }
+      if (req.method === 'POST' && pathname === '/api/mesh/vms/install-engine') {
+        const body = await readJsonBody(req);
+        try {
+          const out = await runVmClusterOperation({
+            targetNodeId: body.targetNodeId || config.nodeId,
+            op: 'install-engine',
+            payload: body
+          });
+          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+        } catch (err) {
+          return sendJson(res, err.status || 400, err.payload || { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/mesh/vms/create') {
+        const body = await readJsonBody(req);
+        try {
+          const out = await runVmClusterOperation({
+            targetNodeId: body.targetNodeId || config.nodeId,
+            op: 'create',
+            payload: body
+          });
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, err.status || 400, err.payload || { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/mesh/vms/action') {
+        const body = await readJsonBody(req);
+        try {
+          const out = await runVmClusterOperation({
+            targetNodeId: body.targetNodeId || config.nodeId,
+            op: body.action || 'start',
+            payload: body
+          });
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, err.status || 400, err.payload || { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/mesh/vms/exec') {
+        const body = await readJsonBody(req);
+        try {
+          const out = await runVmClusterOperation({
+            targetNodeId: body.targetNodeId || config.nodeId,
+            op: 'exec',
+            payload: body,
+            forAi: Boolean(body.forAi)
+          });
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, err.status || 400, err.payload || { ok: false, error: err.message });
+        }
+      }
+
       // Inspect & Apply Machine Display / Power / Lid Settings on Local or Remote Machine
       if (req.method === 'GET' && pathname === '/api/mesh/machine/settings') {
         const nodeId = url.searchParams.get('nodeId') || config.nodeId;
@@ -11141,6 +11486,72 @@ async function handleRequest(req, res) {
       if (req.method === 'GET' && pathname === '/api/machine/settings') {
         return sendJson(res, 200, await getMachineSettingsStatus());
       }
+      if (req.method === 'GET' && pathname === '/api/vms/status') {
+        return sendJson(res, 200, await getLocalVmStatus({ nodeId: config.nodeId, nodeName: config.nodeName }));
+      }
+      if (req.method === 'POST' && pathname === '/api/vms/install-engine') {
+        const body = await readJsonBody(req);
+        const out = await installLocalVmEngine(body.engine || 'docker', { sudoPassword: body.sudoPassword || '' });
+        return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+      }
+      if (req.method === 'POST' && pathname === '/api/vms/create') {
+        const body = await readJsonBody(req);
+        const out = await createLocalVm(body);
+        if (body.autoConnectTunLink && out.vm) {
+          const hostUrl = out.vm.engine === 'docker'
+            ? `http://host.docker.internal:${config.httpPort}`
+            : `http://${getPrimaryLanIp()}:${config.httpPort}`;
+          try {
+            const conn = await connectLocalVmToTunLink({
+              name: out.vm.name,
+              engine: out.vm.engine,
+              hostConfig: config,
+              pairing,
+              hostUrl
+            });
+            out.connectResult = conn;
+            out.message = `${out.message} ${conn.message || ''}`.trim();
+          } catch (connErr) {
+            out.connectError = connErr.message;
+          }
+        }
+        return sendJson(res, 200, out);
+      }
+      if (req.method === 'POST' && pathname === '/api/vms/action') {
+        const body = await readJsonBody(req);
+        const act = String(body.action || '').toLowerCase().trim();
+        if (act === 'connect-tunlink') {
+          const hostUrl = String(body.engine || '').toLowerCase() === 'docker'
+            ? `http://host.docker.internal:${config.httpPort}`
+            : `http://${getPrimaryLanIp()}:${config.httpPort}`;
+          const out = await connectLocalVmToTunLink({
+            name: body.name,
+            engine: body.engine || 'docker',
+            hostConfig: config,
+            pairing,
+            hostUrl
+          });
+          return sendJson(res, 200, out);
+        }
+        const out = await controlLocalVm({
+          name: body.name,
+          engine: body.engine || 'docker',
+          action: act,
+          allowAiUse: body.allowAiUse
+        });
+        return sendJson(res, 200, out);
+      }
+      if (req.method === 'POST' && pathname === '/api/vms/exec') {
+        const body = await readJsonBody(req);
+        const out = await execInLocalVm({
+          name: body.name,
+          engine: body.engine || 'docker',
+          command: body.command,
+          timeoutMs: Number(body.timeoutMs) || 45000,
+          forAi: Boolean(body.forAi)
+        });
+        return sendJson(res, 200, out);
+      }
       if (req.method === 'POST' && pathname === '/api/machine/settings') {
         const body = await readJsonBody(req);
         try {
@@ -12146,7 +12557,7 @@ async function handleRequest(req, res) {
         'daily', 'daily-tasks', 'dailytasks', 'worklog', 'worklogs',
         'audit', 'worklog-audit',
         'alliance', 'models', 'bench', 'model-lab', 'aipool', 'cloud',
-        'ecosystem', 'watchdog', 'explorer', 'files', 'terminal', 'term',
+        'ecosystem', 'watchdog', 'vms', 'vm', 'explorer', 'files', 'terminal', 'term',
         'bridge', 'customize', 'guide', 'security'
       ]);
       const rootSlug = pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
