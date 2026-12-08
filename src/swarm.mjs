@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { DATA_DIR, ensureDataDir, ROOT_DIR } from './config.mjs';
 import {
   listProjectFiles,
   safeResolve,
@@ -35,6 +35,89 @@ const CONVERSATIONS_PATH = path.join(DATA_DIR, 'chat.conversations.json');
 const JOBS_PATH = path.join(DATA_DIR, 'swarm.jobs.json');
 const BUS_PATH = path.join(DATA_DIR, 'aibus.messages.json');
 export const DEFAULT_CONVERSATION_ID = 'conv-default';
+
+let cachedGuideDoc = { path: '', mtimeMs: 0, headings: [], sections: [] };
+const GUIDE_INTENT_RE = /(tunlink|hướng dẫn|huong dan|cài đặt|cai dat|cấu hình|cau hinh|tùy chỉnh|tuy chinh|tùy biến|tuy bien|chỉnh sửa|chinh sua|tính năng|tinh nang|nút|tab|mục lục|muc luc|module|swarm|cherry studio|api key|round-robin|orchestrate|watchdog|auto.?login|auto.?update|cloudflare|nas|cloud|daily task|workflow|liên minh|lien minh|plugin|giao diện|giao dien)/i;
+
+/**
+ * Load & retrieve compact, relevant slices of `docs/USER_GUIDE.md` when a user asks TunLink's
+ * built-in Chat AI how to configure, customize, or use TunLink features. Returns '' for unrelated chat.
+ */
+export function buildGuideContextForAiPrompt(instruction = '', { guidePath = '' } = {}) {
+  const cleanInst = String(instruction || '').trim();
+  if (!cleanInst || !GUIDE_INTENT_RE.test(cleanInst)) return '';
+
+  const resolvedPath = guidePath
+    ? path.resolve(guidePath)
+    : (process.env.TUNLINK_GUIDE_PATH ? path.resolve(process.env.TUNLINK_GUIDE_PATH) : path.join(ROOT_DIR, 'docs', 'USER_GUIDE.md'));
+  if (!fs.existsSync(resolvedPath)) return '';
+
+  let stat;
+  try {
+    stat = fs.statSync(resolvedPath);
+  } catch {
+    return '';
+  }
+
+  if (cachedGuideDoc.path !== resolvedPath || cachedGuideDoc.mtimeMs !== stat.mtimeMs) {
+    try {
+      const raw = fs.readFileSync(resolvedPath, 'utf8').replace(/\r\n/g, '\n');
+      const parts = raw.split(/\n(?=##\s+)/);
+      const sections = [];
+      const headings = [];
+      for (const p of parts) {
+        const trimmed = p.trim();
+        if (!trimmed) continue;
+        const firstLine = trimmed.split('\n')[0] || '';
+        const hMatch = firstLine.match(/^##\s+(.+)/);
+        if (hMatch) {
+          headings.push(hMatch[1].trim());
+          sections.push({ title: hMatch[1].trim(), body: trimmed });
+        }
+      }
+      cachedGuideDoc = { path: resolvedPath, mtimeMs: stat.mtimeMs, headings, sections };
+    } catch {
+      return '';
+    }
+  }
+
+  const tokens = cleanInst
+    .toLowerCase()
+    .split(/[^a-z0-9\u00C0-\u024F\u1E00-\u1EFF_/-]+/i)
+    .filter((t) => t.length >= 2);
+
+  const scored = cachedGuideDoc.sections
+    .map((sec, idx) => {
+      const lower = sec.body.toLowerCase();
+      let score = 0;
+      for (const tok of tokens) {
+        if (lower.includes(tok)) {
+          score += sec.title.toLowerCase().includes(tok) ? 3 : 1;
+        }
+      }
+      return { ...sec, idx, score };
+    })
+    .sort((a, b) => (b.score - a.score) || (a.idx - b.idx));
+
+  const picked = scored.slice(0, 2);
+  const headerLines = [
+    '[NGỮ CẢNH HƯỚNG DẪN TUNLINK (docs/USER_GUIDE.md)]',
+    'Khi người dùng hỏi cách cài đặt, sử dụng hoặc muốn tùy chỉnh tính năng trên TunLink:',
+    '- Hướng dẫn chính xác tên Tab/Nút/API có thật trong TunLink (nếu tùy biến giao diện/widget/nút mới hãy nhắc tới tab 🎨 Tùy biến `/customize` dùng TunLinkSDK sandbox; nếu cấu hình hệ thống 24/7, Ollama, Auto-Login, Cloudflare hãy nhắc tới mục Auto-Config trong `/chat` hoặc tab tương ứng).',
+    '- Tuyệt đối không bịa API key, mã PIN hay secret thật.',
+    cachedGuideDoc.headings.length > 0 ? `Mục chính: ${cachedGuideDoc.headings.join(' | ')}` : ''
+  ].filter(Boolean);
+
+  let out = headerLines.join('\n');
+  for (const sec of picked) {
+    if (out.length >= 3600) break;
+    const remain = 3750 - out.length;
+    if (remain < 250) break;
+    const snippet = sec.body.length > remain ? `${sec.body.slice(0, remain - 3)}...` : sec.body;
+    out += `\n\n${snippet}`;
+  }
+  return out.slice(0, 3800);
+}
 
 export function makeWorkspaceKey(hostNodeId = '', projectId = '') {
   const h = String(hostNodeId || '').trim();
@@ -2280,6 +2363,7 @@ export class SwarmOrchestrator {
         : '';
       const vmOverview = this.getVmClusterOverview ? await this.getVmClusterOverview().catch(() => null) : null;
       const vmHint = buildVmSummaryForAiPrompt(vmOverview);
+      const guideHint = buildGuideContextForAiPrompt(job.instruction);
       const nasPromptBlock = buildNasContextPromptBlock(nasHydrated);
       const directUserPrompt = nasPromptBlock
         ? `${job.instruction}\n\n${nasPromptBlock}`
@@ -2291,7 +2375,7 @@ export class SwarmOrchestrator {
         messages: [
           {
             role: 'system',
-            content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}`
+            content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}`
           },
           ...recentContext
         ],

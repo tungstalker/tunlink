@@ -2064,6 +2064,39 @@ document.getElementById('btn-header-guide')?.addEventListener('click', () => {
   switchWorkspaceTab('tab-guide');
 });
 
+function applySideDockCollapsed(collapsed) {
+  const isCollapsed = Boolean(collapsed);
+  const grid = document.getElementById('main-grid');
+  if (grid) {
+    grid.classList.toggle('side-collapsed', isCollapsed);
+  }
+  const hdrBtn = document.getElementById('btn-header-toggle-side');
+  if (hdrBtn) {
+    hdrBtn.setAttribute('aria-pressed', isCollapsed ? 'true' : 'false');
+    hdrBtn.classList.toggle('is-active', isCollapsed);
+    hdrBtn.innerHTML = isCollapsed
+      ? '🧩 <span class="desktop-only">Hiện Module</span>'
+      : '🧩 <span class="desktop-only">Ẩn Module</span>';
+  }
+  try {
+    localStorage.setItem('tunlink_side_dock_collapsed', isCollapsed ? '1' : '0');
+  } catch {}
+}
+window.setSideDockCollapsed = applySideDockCollapsed;
+
+try {
+  applySideDockCollapsed(localStorage.getItem('tunlink_side_dock_collapsed') === '1');
+} catch {}
+
+document.getElementById('btn-header-toggle-side')?.addEventListener('click', () => {
+  const grid = document.getElementById('main-grid');
+  applySideDockCollapsed(!grid?.classList.contains('side-collapsed'));
+});
+
+document.getElementById('btn-side-dock-collapse')?.addEventListener('click', () => {
+  applySideDockCollapsed(true);
+});
+
 // Reliable submit-button activation across desktop browsers, mobile webviews & PWA shells
 document.addEventListener('click', (e) => {
   const submitBtn = e.target?.closest?.('button[type="submit"], input[type="submit"]');

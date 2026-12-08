@@ -49,7 +49,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.18.10</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.18.11</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -163,7 +163,7 @@
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="32" height="32" />
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.18.10</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.18.11</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -194,6 +194,7 @@
           <button type="button" id="update-pill" class="pill pill-idle desktop-only clickable-pill" title="Bấm để mở Cài đặt Tự động cập nhật & Rollback phiên bản GitHub">Auto-Update: Bật</button>
           <button type="button" class="theme-toggle-btn" id="btn-header-theme-toggle" data-theme-toggle data-theme-compact="1" data-no-i18n></button>
           <button type="button" id="btn-header-guide" class="btn btn-ghost btn-sm" title="Mở Hướng dẫn sử dụng &amp; Mô tả tính năng">📖 <span class="desktop-only">Hướng dẫn</span></button>
+          <button type="button" id="btn-header-toggle-side" class="btn btn-ghost btn-sm desktop-only" title="Thu gọn / Mở rộng Bảng Module Phải" aria-pressed="false">🧩 <span class="desktop-only">Ẩn Module</span></button>
           <button type="button" id="btn-check-update" class="btn btn-ghost btn-sm">🔄 Cập nhật</button>
           <div id="desktop-native-controls" class="desktop-native-controls hidden">
             <button type="button" id="btn-desktop-pin" class="btn btn-ghost btn-sm" title="Ghim cửa sổ TunLink luôn nổi trên cùng">📌</button>
@@ -3509,7 +3510,10 @@
               <strong>🧩 Bảng Module Phải</strong>
               <span class="muted small-text">Kéo ⠿ để xếp thứ tự</span>
             </div>
-            <button type="button" id="btn-open-module-picker" class="btn btn-primary btn-xs">＋ Thêm Module</button>
+            <div class="side-dock-toolbar-actions">
+              <button type="button" id="btn-side-dock-collapse" class="btn btn-ghost btn-xs" title="Thu gọn Bảng Module Phải để mở rộng màn hình chính">▶ Thu gọn</button>
+              <button type="button" id="btn-open-module-picker" class="btn btn-primary btn-xs">＋ Thêm Module</button>
+            </div>
           </div>
 
           <div id="side-modules-container" class="side-modules-container">

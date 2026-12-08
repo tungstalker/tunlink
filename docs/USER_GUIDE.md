@@ -27,6 +27,7 @@ Thanh Header luôn hiển thị ở đầu màn hình trên toàn bộ Workspace
 | Trạng thái Tự cập nhật | `Auto-Update: Bật/Tắt` | Nút pill hiển thị trạng thái tự động cập nhật từ GitHub; bấm vào để nhảy tới khu vực **Tự động cập nhật & Rollback phiên bản** trong tab Cài đặt. |
 | Đổi giao diện Sáng/Tối | `🌗 Theme Toggle` | Chuyển đổi tức thì giữa chế độ ban ngày (Light) và ban đêm (Dark). |
 | Nút Mở Hướng dẫn | `📖 Hướng dẫn` | Mở nhanh tab **Hướng dẫn sử dụng (`/guide`)** hiển thị chính tài liệu này cùng trình chỉnh sửa Markdown & Local AI viết tài liệu. |
+| Ẩn/Hiện Bảng Module Phải | `🧩 Ẩn Module` / `🧩 Hiện Module` | Thu gọn hoặc mở lại **Bảng Module Phải** (`Ma trận Hệ thống`, `Chat nhanh AI`, `Log công việc`) để màn hình chính rộng rãi hơn trên màn hình ngang nhỏ. |
 | Kiểm tra Cập nhật | `🔄 Cập nhật` | Kéo bản phát hành mới nhất từ kho chính thức GitHub (`tungstalker/tunlink`) và khởi động lại dịch vụ an toàn. |
 | Nút bản Desktop (`📌`, `🔀`) | `📌 Ghim` / `🔀 Hub` | Chỉ hiện khi chạy trong app Desktop TunLink: **📌** ghim cửa sổ luôn nổi trên cùng; **🔀 Hub** đổi Hub hoặc kết nối máy khác. |
 | Đăng xuất phiên web | `🚪 Đăng xuất` | Hiện khi đang đăng nhập từ trình duyệt bên ngoài; dùng để đăng xuất phiên cookie an toàn trên thiết bị hiện tại. |
@@ -178,7 +179,8 @@ Trung tâm biến dàn máy TunLink thành **AI Gateway chuẩn OpenAI** và qu�
 - **`💻 Terminal` (`/terminal`):** Mở shell thực thi trực tiếp trên máy đích qua giao diện Web (hỗ trợ cả LAN HTTP và WebSocket Tunnel).
 - **`📦 Ghi chú & Gửi File` (`/bridge`):** Gửi nhanh đoạn văn bản/link và kéo-thả truyền file giữa các máy + **📥 Hộp thư nhận file**.
 - **`🎨 Tùy biến` (`/customize` — Customization Studio):** Tự tạo hoặc nhờ AI tạo plugin/widget/nút thao tác nhanh chạy trong **Iframe Sandbox (`TunLinkSDK`)** kèm **`🛡️ Kiểm tra an toàn`**, **`🛟 Tạm tắt (Safe Mode)`**, **`⬇️ Xuất JSON` / `⬆️ Nhập JSON`**, **`↺ Khôi phục gốc`**, và tùy chỉnh CSS cục bộ.
-- **`📖 Hướng dẫn sử dụng` (`/guide`):** Trình xem tài liệu có **Mục lục tự động**, nút **`🤖 Kêu Local AI viết`** (gọi trực tiếp Local Ollama tự cập nhật tài liệu), **`✏️ Chỉnh sửa`**, **`🔄 Tải lại`**, **`📋 Copy`**, luôn chạy bộ lọc chống lộ secret trước khi lưu vào `docs/USER_GUIDE.md`.
+- **`📖 Hướng dẫn sử dụng` (`/guide`):** Trình xem tài liệu có **Mục lục tự động hiển thị đầy đủ tiêu đề (không cắt `...`)**, nút **`◀ Thu gọn mục lục` / `📑 Hiện mục lục`**, nút **`💬 Nhờ AI tùy chỉnh TunLink`**, **`🤖 Kêu Local AI viết`** (gọi trực tiếp Local Ollama tự cập nhật tài liệu), **`✏️ Chỉnh sửa`**, **`🔄 Tải lại`**, **`📋 Copy`**, luôn chạy bộ lọc chống lộ secret trước khi lưu vào `docs/USER_GUIDE.md`. Bên phải thanh **🧩 Bảng Module Phải** cũng có nút **`▶ Thu gọn`** (và trên Header có **`🧩 Ẩn Module`**) giúp mở rộng tối đa vùng nội dung chính.
+- **`🤖 Tự cấu hình & Tùy chỉnh TunLink trực tiếp bằng Chat AI`:** Người dùng chỉ cần mở **Chat nhanh giao việc AI** (hoặc **`/chat`**, hoặc bấm **`💬 Nhờ AI tùy chỉnh TunLink`**) và mô tả thứ mình muốn chỉnh sửa/cài đặt — Chat AI tự đọc ngữ cảnh từ `docs/USER_GUIDE.md` để hướng dẫn đúng tab/nút, kích hoạt **Auto-Config** (cấu hình 24/7, Ollama, Auto-Login, Cloudflare) hoặc tạo plugin/widget/nút thao tác riêng an toàn trong **🎨 Tùy biến (`/customize`)**.
 - **`⚙️ Cài đặt & Bảo mật` (`/security`):**
   - **🌐 Ngôn ngữ (VI/EN)**, **🎨 Giao diện Ngày/Đêm & Cỡ chữ**, **🤝 Mặc định Liên minh Swarm**.
   - **🔄 Tự động cập nhật & Rollback phiên bản GitHub:** Cho phép quay lui về phiên bản trước chỉ bằng 1 bấm nếu có sự cố.

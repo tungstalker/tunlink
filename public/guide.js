@@ -19,6 +19,13 @@
     mode: 'view', // 'view' | 'edit'
     showAiPanel: false,
     autoSaveAi: true,
+    tocCollapsed: (() => {
+      try {
+        return localStorage.getItem('tunlink_guide_toc_collapsed') === '1';
+      } catch {
+        return false;
+      }
+    })(),
     doc: {
       path: 'docs/USER_GUIDE.md',
       content: '',
@@ -358,10 +365,13 @@
              </div>
            </div>
          </section>`
-      : `<div class="guide-layout ${toc.length === 0 ? 'no-toc' : ''}">
-           ${toc.length > 0 ? `
+      : `<div class="guide-layout ${toc.length === 0 ? 'no-toc' : ''} ${state.tocCollapsed ? 'toc-collapsed' : ''}">
+           ${toc.length > 0 && !state.tocCollapsed ? `
              <aside class="card guide-toc-card">
-               <h3 class="guide-toc-title">Mục lục</h3>
+               <div class="guide-toc-head">
+                 <h3 class="guide-toc-title">Mục lục</h3>
+                 <button type="button" class="btn btn-ghost btn-xs" id="btn-guide-toc-collapse" title="Thu gọn mục lục">◀</button>
+               </div>
                <ul class="guide-toc-list">
                  ${toc.map((item) => `<li><button type="button" class="guide-toc-link lvl-${item.level}" data-guide-jump="${esc(item.id)}" title="${esc(item.text)}">${esc(item.text)}</button></li>`).join('')}
                </ul>
@@ -390,6 +400,14 @@
               </div>
             </div>
             <div class="guide-actions">
+              ${state.mode === 'view' && toc.length > 0 ? `
+                <button type="button" class="btn btn-ghost btn-xs" id="btn-guide-toggle-toc" title="Thu gọn hoặc mở lại Mục lục để đọc thoải mái hơn">
+                  ${state.tocCollapsed ? '📑 Hiện mục lục' : '◀ Thu gọn mục lục'}
+                </button>
+              ` : ''}
+              <button type="button" class="btn btn-accent btn-xs" id="btn-guide-ask-ai-config" title="Chat với AI để cài đặt &amp; tùy chỉnh TunLink dựa theo tài liệu này">
+                💬 Nhờ AI tùy chỉnh TunLink
+              </button>
               <button type="button" class="btn ${state.showAiPanel ? 'btn-accent' : 'btn-primary'} btn-xs" id="btn-guide-toggle-ai">
                 🤖 Kêu Local AI viết
               </button>
@@ -441,6 +459,31 @@
     root.querySelector('#btn-guide-cancel-edit')?.addEventListener('click', () => {
       state.mode = 'view';
       render();
+    });
+
+    const toggleToc = () => {
+      state.tocCollapsed = !state.tocCollapsed;
+      try {
+        localStorage.setItem('tunlink_guide_toc_collapsed', state.tocCollapsed ? '1' : '0');
+      } catch {}
+      render();
+    };
+    root.querySelector('#btn-guide-toggle-toc')?.addEventListener('click', toggleToc);
+    root.querySelector('#btn-guide-toc-collapse')?.addEventListener('click', toggleToc);
+
+    root.querySelector('#btn-guide-ask-ai-config')?.addEventListener('click', () => {
+      const qInput = document.getElementById('qchat-input');
+      if (qInput && window.innerWidth >= 920) {
+        if (typeof window.setSideDockCollapsed === 'function') {
+          window.setSideDockCollapsed(false);
+        }
+        qInput.value = 'Dựa theo Hướng dẫn sử dụng TunLink, hãy giúp tôi cài đặt / tùy chỉnh: ';
+        qInput.focus();
+        qInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        notify('💬 Hãy nhập tính năng bạn muốn tùy chỉnh vào ô Chat nhanh bên phải!');
+      } else {
+        window.location.href = '/chat';
+      }
     });
 
     root.querySelector('#btn-guide-reload')?.addEventListener('click', () => {

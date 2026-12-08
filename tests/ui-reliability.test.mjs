@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isAllowedPortalSlotApiPath } from '../src/slots.mjs';
+import { buildGuideContextForAiPrompt } from '../src/swarm.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -55,4 +56,35 @@ test('Portal slot API whitelist includes /api/update/versions, /api/update/rollb
   assert.equal(isAllowedPortalSlotApiPath('/api/update/versions'), true);
   assert.equal(isAllowedPortalSlotApiPath('/api/update/rollback'), true);
   assert.equal(isAllowedPortalSlotApiPath('/api/pair/regenerate'), true);
+});
+
+test('Guide TOC shows full titles without ellipsis, TOC & right module dock collapse cleanly, and Chat AI uses guide context', () => {
+  const guideCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'guide.css'), 'utf8');
+  const guideJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'guide.js'), 'utf8');
+  const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
+  const styleCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'style.css'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+
+  const tocRule = guideCss.match(/\.guide-toc-link\s*\{[^}]*\}/s)?.[0] || '';
+  assert.match(tocRule, /white-space:\s*normal/);
+  assert.doesNotMatch(tocRule, /text-overflow:\s*ellipsis/);
+  assert.doesNotMatch(tocRule, /white-space:\s*nowrap/);
+  assert.match(guideCss, /\.guide-layout\.toc-collapsed/);
+
+  assert.match(guideJs, /btn-guide-toggle-toc/);
+  assert.match(guideJs, /btn-guide-toc-collapse/);
+  assert.match(guideJs, /btn-guide-ask-ai-config/);
+  assert.match(guideJs, /tunlink_guide_toc_collapsed/);
+
+  assert.match(indexHtml, /id="btn-header-toggle-side"/);
+  assert.match(indexHtml, /id="btn-side-dock-collapse"/);
+  assert.match(styleCss, /\.main-grid\.side-collapsed/);
+  assert.match(appJs, /tunlink_side_dock_collapsed/);
+  assert.match(appJs, /window\.setSideDockCollapsed\s*=/);
+
+  assert.equal(buildGuideContextForAiPrompt('1 + 1 bằng mấy?'), '');
+  const ctx = buildGuideContextForAiPrompt('Giúp tôi cấu hình Cherry Studio và nút tùy chỉnh TunLink');
+  assert.ok(ctx.includes('USER_GUIDE.md'));
+  assert.ok(ctx.includes('Cherry Studio'));
+  assert.ok(ctx.length <= 3800);
 });
