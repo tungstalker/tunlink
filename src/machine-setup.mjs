@@ -24,6 +24,15 @@ import {
   clearCliDetectCache
 } from './ai-models.mjs';
 import { clearCachedPythonBinary } from './control.mjs';
+import {
+  getSavedOsCredentials,
+  getSavedOsCredentialsStatus,
+  saveOsCredentials,
+  clearSavedOsCredentials,
+  getEffectiveSudoPassword,
+  verifyLinuxSudoPassword,
+  runLinuxAdminCommand
+} from './machine-credentials.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -732,71 +741,50 @@ async function checkIsElevated() {
 }
 
 async function runLinuxAdminShell(command, sudoPassword = '', timeoutMs = 180000) {
-  if (typeof process.getuid === 'function' && process.getuid() === 0) {
-    const { stdout, stderr } = await execFileAsync('/bin/bash', ['-c', command], {
-      timeout: timeoutMs,
-      maxBuffer: 4 * 1024 * 1024
-    });
-    return { ok: true, stdout, stderr };
-  }
+  return runLinuxAdminCommand(command, sudoPassword, timeoutMs);
+}
 
-  // First try passwordless sudo if no password supplied
-  if (!sudoPassword) {
+function getLinuxGuiSessionEnv() {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 1000;
+  return {
+    ...process.env,
+    DISPLAY: process.env.DISPLAY || ':0',
+    DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS || `unix:path=/run/user/${uid}/bus`
+  };
+}
+
+async function disableLinuxScreenAutoLock() {
+  if (normalizePlatform(process.platform) !== 'linux') return false;
+  const env = getLinuxGuiSessionEnv();
+  const cmd = [
+    'gsettings set org.gnome.desktop.screensaver lock-enabled false 2>/dev/null || true',
+    'gsettings set org.gnome.desktop.screensaver ubuntu-lock-on-suspend false 2>/dev/null || true',
+    'gsettings set org.gnome.desktop.session idle-delay 0 2>/dev/null || true'
+  ].join('; ');
+  try {
+    await execFileAsync('/bin/bash', ['-c', cmd], { env, timeout: 5000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function detectLinuxAutoLoginExtras(username = '') {
+  const user = String(username || os.userInfo().username || '').trim();
+  let lingerEnabled = false;
+  let screenLockDisabled = false;
+  if (user) {
     try {
-      const { stdout, stderr } = await execFileAsync('sudo', ['-n', '/bin/bash', '-c', command], {
-        timeout: timeoutMs,
-        maxBuffer: 4 * 1024 * 1024
-      });
-      return { ok: true, stdout, stderr };
-    } catch (err) {
-      const msg = `${err.stderr || ''}\n${err.message || ''}`;
-      if (/password is required|a password is required|terminal is required|sudo:/i.test(msg)) {
-        return {
-          ok: false,
-          needsSudoPassword: true,
-          error: 'Máy Ubuntu/Linux cần mật khẩu sudo (mật khẩu đăng nhập máy) để cài phần mềm hoặc cấu hình hệ thống.'
-        };
-      }
-      throw err;
-    }
+      const { stdout } = await execFileAsync('loginctl', ['show-user', user, '-p', 'Linger'], { timeout: 3000 });
+      lingerEnabled = /Linger=yes/i.test(String(stdout || ''));
+    } catch {}
   }
-
-  // Pass sudo password safely over stdin (never in process argv)
-  return new Promise((resolve) => {
-    const child = spawn('sudo', ['-S', '-p', '', '/bin/bash', '-c', command], {
-      stdio: ['pipe', 'pipe', 'pipe']
-    });
-    let stdout = '';
-    let stderr = '';
-    const timer = setTimeout(() => {
-      try { child.kill('SIGTERM'); } catch {}
-      resolve({ ok: false, error: 'Quá thời gian cài đặt trên Linux.' });
-    }, timeoutMs);
-
-    child.stdout.on('data', (d) => { stdout = (stdout + d.toString('utf8')).slice(-8000); });
-    child.stderr.on('data', (d) => { stderr = (stderr + d.toString('utf8')).slice(-4000); });
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      resolve({ ok: false, error: err.message });
-    });
-    child.on('exit', (code) => {
-      clearTimeout(timer);
-      if (code === 0) {
-        resolve({ ok: true, stdout, stderr });
-      } else {
-        const wrongPass = /incorrect password|try again|authentication failure/i.test(stderr);
-        resolve({
-          ok: false,
-          needsSudoPassword: wrongPass,
-          error: wrongPass
-            ? 'Mật khẩu sudo không đúng. Vui lòng kiểm tra lại mật khẩu đăng nhập Ubuntu.'
-            : (stderr || stdout || `Lệnh kết thúc với mã lỗi ${code}`).trim().slice(0, 400)
-        });
-      }
-    });
-    child.stdin.write(`${String(sudoPassword)}\n`, 'utf8');
-    child.stdin.end();
-  });
+  try {
+    const env = getLinuxGuiSessionEnv();
+    const { stdout } = await execFileAsync('gsettings', ['get', 'org.gnome.desktop.screensaver', 'lock-enabled'], { env, timeout: 3000 });
+    screenLockDisabled = String(stdout || '').trim() === 'false';
+  } catch {}
+  return { lingerEnabled, screenLockDisabled };
 }
 
 async function runWindowsPowerShell(scriptContent, { requireAdmin = false, timeoutMs = 180000, secretPayload = null } = {}) {
@@ -947,8 +935,23 @@ X-GNOME-Autostart-enabled=true
   await execFileAsync('systemctl', ['--user', 'daemon-reload'], { timeout: 5000 }).catch(() => {});
   await execFileAsync('systemctl', ['--user', 'enable', 'tunlink.service'], { timeout: 5000 }).catch(() => {});
 
+  const currentUser = os.userInfo().username || '';
+  if (currentUser) {
+    let lingerOk = false;
+    try {
+      await execFileAsync('loginctl', ['enable-linger', currentUser], { timeout: 5000 });
+      lingerOk = true;
+    } catch {}
+    if (!lingerOk && (sudoPassword || getEffectiveSudoPassword('').password || (typeof process.getuid === 'function' && process.getuid() === 0))) {
+      const safeUser = currentUser.replace(/[^a-zA-Z0-9._-]/g, '');
+      if (safeUser) {
+        await runLinuxAdminShell(`loginctl enable-linger "${safeUser}"`, sudoPassword, 10000).catch(() => {});
+      }
+    }
+  }
+
   // Best-effort open UFW ports if admin/sudo available
-  if (sudoPassword || (typeof process.getuid === 'function' && process.getuid() === 0)) {
+  if (sudoPassword || getEffectiveSudoPassword('').password || (typeof process.getuid === 'function' && process.getuid() === 0)) {
     await runLinuxAdminShell(
       'if command -v ufw >/dev/null 2>&1 && ufw status | grep -qi "Status: active"; then ufw allow 48788/tcp comment "TunLink HTTP" && ufw allow 48787/udp comment "TunLink LAN Discovery"; fi',
       sudoPassword,
@@ -1570,11 +1573,12 @@ export async function getAutoLoginStatus() {
   const platform = normalizePlatform(process.platform);
   const autoStart = await detectTunLinkAutoStart();
   const currentUser = os.userInfo().username || '';
+  const savedCred = getSavedOsCredentialsStatus();
 
   if (platform === 'win32') {
     let enabled = false;
-    let username = currentUser;
-    let domain = os.hostname();
+    let username = currentUser || savedCred.username || '';
+    let domain = savedCred.domain || os.hostname();
     try {
       const { stdout } = await execFileAsync(
         'powershell.exe',
@@ -1601,14 +1605,17 @@ export async function getAutoLoginStatus() {
       domain,
       currentUser,
       tunlinkAutoStart: autoStart.installed,
-      autoStartDetail: autoStart.detail
+      autoStartDetail: autoStart.detail,
+      hasSavedPassword: savedCred.hasSavedPassword,
+      savedUsername: savedCred.username,
+      savedAt: savedCred.savedAt
     };
   }
 
   if (platform === 'linux') {
     const dm = detectLinuxDisplayManager();
     let enabled = false;
-    let username = currentUser;
+    let username = currentUser || savedCred.username || '';
     try {
       if ((dm.name === 'gdm3' || dm.name === 'gdm') && fs.existsSync(dm.path)) {
         const raw = fs.readFileSync(dm.path, 'utf8');
@@ -1638,6 +1645,8 @@ export async function getAutoLoginStatus() {
       }
     } catch {}
 
+    const extras = await detectLinuxAutoLoginExtras(username || currentUser);
+
     return {
       ok: true,
       supported: dm.name !== 'unknown',
@@ -1648,7 +1657,12 @@ export async function getAutoLoginStatus() {
       username,
       currentUser,
       tunlinkAutoStart: autoStart.installed,
-      autoStartDetail: autoStart.detail
+      autoStartDetail: autoStart.detail,
+      lingerEnabled: extras.lingerEnabled,
+      screenLockDisabled: extras.screenLockDisabled,
+      hasSavedPassword: savedCred.hasSavedPassword,
+      savedUsername: savedCred.username,
+      savedAt: savedCred.savedAt
     };
   }
 
@@ -1658,10 +1672,13 @@ export async function getAutoLoginStatus() {
     platform,
     osLabel: getPlatformDisplayLabel(platform),
     enabled: false,
-    username: currentUser,
+    username: currentUser || savedCred.username || '',
     currentUser,
     tunlinkAutoStart: autoStart.installed,
     autoStartDetail: autoStart.detail,
+    hasSavedPassword: savedCred.hasSavedPassword,
+    savedUsername: savedCred.username,
+    savedAt: savedCred.savedAt,
     note: platform === 'darwin'
       ? 'Trên macOS, bật Tự động đăng nhập trong System Settings → Users & Groups (yêu cầu tắt FileVault). TunLink vẫn có thể bật LaunchAgent Auto-Start.'
       : 'Thiết bị này không hỗ trợ cấu hình Auto-Login Desktop.'
@@ -1676,18 +1693,23 @@ function sanitizeOsUsername(raw) {
   return u;
 }
 
-export async function configureAutoLogin({ enabled = true, username = '', password = '', domain = '', sudoPassword = '' } = {}) {
+export async function configureAutoLogin({ enabled = true, username = '', password = '', domain = '', sudoPassword = '', savePassword = true } = {}) {
   const enableFlag = Boolean(enabled);
   const platform = normalizePlatform(process.platform);
+  const savedCred = getSavedOsCredentials();
+  const effectivePass = String(password ?? '') || (savedCred?.password || '');
+  const effectiveSudo = String(sudoPassword || password || '') || getEffectiveSudoPassword('').password;
+  const effectiveUser = String(username || '').trim() || savedCred?.username || os.userInfo().username || '';
+  const effectiveDomain = String(domain || '').trim() || savedCred?.domain || '';
 
   if (platform === 'win32') {
     if (enableFlag) {
-      const cleanUser = sanitizeOsUsername(username || os.userInfo().username);
-      const cleanPass = String(password ?? '');
+      const cleanUser = sanitizeOsUsername(effectiveUser);
+      const cleanPass = String(effectivePass ?? '');
       if (!cleanPass) {
         throw new Error('Vui lòng nhập mật khẩu đăng nhập Windows của máy đích để thiết lập Tự động đăng nhập.');
       }
-      const cleanDomain = String(domain || os.hostname() || '').trim().replace(/[\r\n\0]/g, '');
+      const cleanDomain = String(effectiveDomain || os.hostname() || '').trim().replace(/[\r\n\0]/g, '');
       const vbsPath = path.join(ROOT_DIR, 'Start-TunLink-Silent.vbs').replace(/'/g, "''");
       const rootEsc = ROOT_DIR.replace(/'/g, "''");
 
@@ -1729,11 +1751,15 @@ netsh advfirewall firewall add rule name="TunLink Discovery (LAN)" dir=in action
         secretPayload: { username: cleanUser, password: cleanPass, domain: cleanDomain }
       });
 
+      if (savePassword !== false && cleanPass) {
+        saveOsCredentials({ username: cleanUser, password: cleanPass, domain: cleanDomain });
+      }
+
       const status = await getAutoLoginStatus();
       return {
         ok: true,
         status,
-        message: `Đã bật Tự động đăng nhập Windows (${cleanUser}) + Tự khởi chạy TunLink! Khi khởi động lại, máy sẽ tự vào thẳng màn hình Desktop và chạy TunLink.`
+        message: `Đã bật Tự động đăng nhập Windows (${cleanUser}) + Tự khởi chạy TunLink${savePassword !== false ? ' + Lưu mật khẩu điều khiển mã hóa' : ''}! Khi khởi động lại, máy sẽ tự vào thẳng màn hình Desktop và chạy TunLink.`
       };
     } else {
       const ps = `
@@ -1756,8 +1782,8 @@ Remove-ItemProperty -Path $wl -Name 'DefaultPassword' -ErrorAction SilentlyConti
     if (dm.name === 'unknown') {
       throw new Error('Không tìm thấy Display Manager hỗ trợ (GDM3 / LightDM / SDDM) trên máy Linux này.');
     }
-    const cleanUser = enableFlag ? sanitizeOsUsername(username || os.userInfo().username) : '';
-    const adminPass = String(sudoPassword || password || '');
+    const cleanUser = enableFlag ? sanitizeOsUsername(effectiveUser) : '';
+    const adminPass = effectiveSudo;
 
     if (dm.name === 'gdm3' || dm.name === 'gdm') {
       const existing = fs.existsSync(dm.path) ? fs.readFileSync(dm.path, 'utf8') : '';
@@ -1803,19 +1829,26 @@ Remove-ItemProperty -Path $wl -Name 'DefaultPassword' -ErrorAction SilentlyConti
 
     if (enableFlag) {
       await setupTunLinkAutoStartLocally({ sudoPassword: adminPass });
+      await disableLinuxScreenAutoLock().catch(() => {});
+      if (savePassword !== false && effectivePass) {
+        saveOsCredentials({ username: cleanUser, password: effectivePass, domain: '' });
+      }
     }
     const status = await getAutoLoginStatus();
     return {
       ok: true,
       status,
       message: enableFlag
-        ? `Đã bật Tự động đăng nhập Ubuntu (${dm.name}, user: ${cleanUser}) + Tự khởi chạy TunLink khi vào Desktop!`
+        ? `Đã bật Tự động đăng nhập Ubuntu (${dm.name}, user: ${cleanUser}) + Tự khởi chạy TunLink + Tắt tự khóa màn hình${savePassword !== false && effectivePass ? ' + Lưu mật khẩu Sudo mã hóa' : ''}!`
         : `Đã tắt Tự động đăng nhập trên Ubuntu (${dm.name})!`
     };
   }
 
   if (platform === 'darwin') {
     await setupTunLinkAutoStartLocally();
+    if (enableFlag && savePassword !== false && effectivePass) {
+      saveOsCredentials({ username: sanitizeOsUsername(effectiveUser), password: effectivePass, domain: '' });
+    }
     const status = await getAutoLoginStatus();
     return {
       ok: true,
@@ -1825,6 +1858,78 @@ Remove-ItemProperty -Path $wl -Name 'DefaultPassword' -ErrorAction SilentlyConti
   }
 
   throw new Error(`Hệ điều hành ${platform} không hỗ trợ cấu hình Auto-Login Desktop.`);
+}
+
+/**
+ * Save, validate, or clear encrypted OS/Admin credentials on this machine.
+ */
+export async function configureSavedOsCredentials({
+  action = 'save',
+  username = '',
+  password = '',
+  domain = '',
+  enableAutoLogin = false,
+  disableScreenLock = true
+} = {}) {
+  const act = String(action || 'save').toLowerCase().trim();
+  const platform = normalizePlatform(process.platform);
+
+  if (act === 'clear') {
+    clearSavedOsCredentials();
+    return {
+      ok: true,
+      status: await getAutoLoginStatus(),
+      message: 'Đã xóa mật khẩu điều khiển đã lưu trên máy này.'
+    };
+  }
+
+  const cleanPass = String(password ?? '');
+  if (!cleanPass) {
+    return {
+      ok: false,
+      error: 'Vui lòng nhập mật khẩu hệ điều hành để lưu.'
+    };
+  }
+  const cleanUser = sanitizeOsUsername(username || os.userInfo().username || '');
+
+  if (platform === 'linux') {
+    const check = await verifyLinuxSudoPassword(cleanPass);
+    if (!check.ok) {
+      return check;
+    }
+  }
+
+  saveOsCredentials({
+    username: cleanUser,
+    password: cleanPass,
+    domain: String(domain || '').trim()
+  });
+
+  if (platform === 'linux') {
+    await setupTunLinkAutoStartLocally({ sudoPassword: cleanPass }).catch(() => {});
+    if (disableScreenLock !== false) {
+      await disableLinuxScreenAutoLock().catch(() => {});
+    }
+  }
+
+  if (enableAutoLogin) {
+    return configureAutoLogin({
+      enabled: true,
+      username: cleanUser,
+      password: cleanPass,
+      domain,
+      sudoPassword: cleanPass,
+      savePassword: true
+    });
+  }
+
+  return {
+    ok: true,
+    status: await getAutoLoginStatus(),
+    message: platform === 'linux'
+      ? `Đã xác thực & lưu mật khẩu điều khiển (Admin/Sudo) mã hóa cho ${cleanUser}, bật Auto-Start/Linger và tắt tự khóa màn hình!`
+      : `Đã lưu mật khẩu điều khiển mã hóa cho ${cleanUser} trên máy này!`
+  };
 }
 
 export async function getSwarmReadinessReport() {

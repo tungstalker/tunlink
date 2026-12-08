@@ -48,7 +48,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.54</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.55</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -162,7 +162,7 @@
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="32" height="32" />
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.54</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.55</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -422,6 +422,7 @@
 
                 <div class="ctrl-actions mt-12">
                   <button type="button" class="btn btn-xs btn-secondary" onclick="sendControlAction('lock')">🔒 Khóa</button>
+                  <button type="button" class="btn btn-xs btn-secondary" onclick="sendControlAction('unlock')">🔓 Mở khóa</button>
                   <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('sleep')">💤 Ngủ</button>
                   <button type="button" class="btn btn-xs btn-warn-xs" onclick="sendControlAction('restart', true)">🔄 Restart</button>
                   <button type="button" class="btn btn-xs btn-danger-xs" onclick="sendControlAction('shutdown', true)">⏻ Tắt máy</button>
@@ -553,6 +554,7 @@
                     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                       <strong>🔑 Tự động đăng nhập Desktop &amp; Khởi chạy TunLink khi bật máy</strong>
                       <span id="mal-status-pill" class="pill pill-off">Đang kiểm tra...</span>
+                      <span id="mal-vault-pill" class="pill pill-off hidden"></span>
                     </div>
                     <div class="btn-group">
                       <button type="button" id="btn-mal-toggle-form" class="btn btn-accent btn-xs">🔑 Thiết lập Tự động đăng nhập</button>
@@ -569,14 +571,20 @@
                       </label>
                       <label>
                         <span>Mật khẩu đăng nhập máy đích (Password)</span>
-                        <input id="mal-password" type="password" placeholder="Nhập mật khẩu đăng nhập Windows / Ubuntu..." autocomplete="new-password" required />
+                        <input id="mal-password" type="password" placeholder="Nhập mật khẩu đăng nhập Windows / Ubuntu..." autocomplete="new-password" />
                       </label>
                       <label id="mal-domain-wrap">
                         <span>Tên máy / Domain (Windows - tùy chọn)</span>
                         <input id="mal-domain" type="text" placeholder="Để trống sẽ tự lấy tên máy" autocomplete="off" />
                       </label>
+                      <label class="checkbox-inline" style="grid-column:1 / -1;font-size:0.84rem;">
+                        <input id="mal-save-password" type="checkbox" checked />
+                        <span>🔐 Lưu mật khẩu mã hóa (AES-256-GCM) trên máy đích để TunLink có sẵn quyền Admin/Sudo, tự mở khóa &amp; cài đặt không hỏi lại</span>
+                      </label>
                       <div class="mal-form-actions">
                         <button type="submit" id="btn-mal-enable" class="btn btn-primary btn-xs">✅ Bật Tự động đăng nhập + Auto-Start TunLink</button>
+                        <button type="button" id="btn-mal-save-cred" class="btn btn-accent btn-xs">💾 Lưu mật khẩu điều khiển</button>
+                        <button type="button" id="btn-mal-clear-cred" class="btn btn-ghost btn-xs hidden">🗑️ Xóa mật khẩu đã lưu</button>
                         <button type="button" id="btn-mal-disable" class="btn btn-danger-xs btn-xs">🛑 Tắt Tự động đăng nhập</button>
                       </div>
                     </form>

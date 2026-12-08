@@ -43,10 +43,10 @@ const ALLIANCE_BLOCKCHAIN_PATTERNS = [
 ];
 
 const SECURITY_AUTH_SECRET_PATTERNS = [
-  { re: /\/api\/(auth|control-acl|ext-api|ai-pool|cloud\/oauth|evolve|pair|mesh\/control-acl)\b/i, reason: 'Chặn truy cập API Xác thực, PIN, Mật khẩu hoặc Kho Key bảo mật' },
+  { re: /\/api\/(auth|control-acl|ext-api|ai-pool|cloud\/oauth|evolve|pair|mesh\/control-acl|machine\/credentials|mesh\/machine\/credentials)\b/i, reason: 'Chặn truy cập API Xác thực, PIN, Mật khẩu hoặc Kho Key bảo mật' },
   { re: /\bdocument\s*\.\s*cookie\b/i, reason: 'Chặn đọc/ghi document.cookie phiên đăng nhập' },
   { re: /\b(X-TunLink-Pin|X-API-Key|Authorization|Bearer)\b/i, reason: 'Chặn sử dụng hoặc đánh cắp Header xác thực / API Key' },
-  { re: /\b(sharedSecret|mobileSecret|pairPassword|controlPin|webAuth|tokenHash|privateKey|vault\.json|trusted\.devices\.json|pairing\.pending\.json|initial-web-password)\b/i, reason: 'Chặn đọc/ghi khóa bí mật, PIN hoặc tệp vault bảo mật' },
+  { re: /\b(sharedSecret|mobileSecret|pairPassword|controlPin|webAuth|tokenHash|privateKey|vault\.json|trusted\.devices\.json|pairing\.pending\.json|initial-web-password|machine-admin\.key)\b/i, reason: 'Chặn đọc/ghi khóa bí mật, PIN hoặc tệp vault bảo mật' },
   { re: /\b(sk-(?:proj-|ant-)?[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16})\b/, reason: 'Phát hiện chuỗi API Key / Token bí mật bị nhúng trực tiếp' },
   { re: /(#web-login-gate|\.login-gate|#pair-keypad-modal|#tab-security|#default-pw-banner|#control-acl|mod-pair-pass|\bid\s*=\s*['"]?(web-login-gate|pair-keypad-modal|tab-security|default-pw-banner|control-acl)\b)/i, reason: 'Chặn chạm DOM của cổng Đăng nhập, Mã PIN hoặc Cài đặt Bảo mật' }
 ];

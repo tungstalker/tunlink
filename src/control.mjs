@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { getEnhancedEnv } from './ai-models.mjs';
+import { runLinuxAdminCommand } from './machine-credentials.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -332,6 +333,12 @@ export async function killProcessById(rawPid) {
 export async function executePowerAction(action) {
   const act = String(action || '').toLowerCase();
   if (process.platform === 'win32') {
+    if (act === 'unlock') {
+      return {
+        ok: true,
+        message: 'Trên Windows, dùng Tự động đăng nhập khi khởi động hoặc kết nối ⚡ RDP để mở khóa phiên.'
+      };
+    }
     if (act === 'lock') {
       await execFileAsync('rundll32.exe', ['user32.dll,LockWorkStation'], { windowsHide: true });
       return { ok: true, message: 'Đã khóa màn hình Windows.' };
@@ -363,6 +370,28 @@ export async function executePowerAction(action) {
       await execFileAsync('sh', ['-c', 'loginctl lock-session || xdg-screensaver lock || gnome-screensaver-command -l'], { timeout: 4000 });
       return { ok: true, message: 'Đã khóa màn hình Linux/Ubuntu.' };
     }
+    if (act === 'unlock') {
+      let unlocked = false;
+      try {
+        await execFileAsync('sh', ['-c', 'loginctl unlock-session || loginctl unlock-sessions'], { timeout: 4000 });
+        unlocked = true;
+      } catch {}
+      if (!unlocked) {
+        const adm = await runLinuxAdminCommand('loginctl unlock-sessions', '', 8000).catch((e) => ({ ok: false, error: e.message }));
+        if (!adm.ok) {
+          if (adm.needsSudoPassword) {
+            return {
+              ok: false,
+              needsSudoPassword: true,
+              error: 'Cần lưu mật khẩu Ubuntu trên TunLink để mở khóa màn hình từ xa.'
+            };
+          }
+          return { ok: false, error: adm.error || 'Không mở khóa được màn hình Ubuntu.' };
+        }
+      }
+      execFile('sh', ['-c', 'xset dpms force on 2>/dev/null || true'], { env: linuxGuiEnv() }, () => {});
+      return { ok: true, message: '🔓 Đã gửi lệnh mở khóa màn hình Ubuntu!' };
+    }
     if (act === 'sleep') {
       setTimeout(() => {
         execFile('sh', ['-c', 'systemctl suspend'], () => {});
@@ -371,13 +400,21 @@ export async function executePowerAction(action) {
     }
     if (act === 'restart') {
       setTimeout(() => {
-        execFile('sh', ['-c', 'systemctl reboot || sudo -n reboot'], () => {});
+        execFile('sh', ['-c', 'systemctl reboot'], (err) => {
+          if (err) {
+            runLinuxAdminCommand('reboot', '', 10000).catch(() => {});
+          }
+        });
       }, 1500);
       return { ok: true, message: 'Đang gửi lệnh khởi động lại Ubuntu...' };
     }
     if (act === 'shutdown') {
       setTimeout(() => {
-        execFile('sh', ['-c', 'systemctl poweroff || sudo -n poweroff'], () => {});
+        execFile('sh', ['-c', 'systemctl poweroff'], (err) => {
+          if (err) {
+            runLinuxAdminCommand('poweroff', '', 10000).catch(() => {});
+          }
+        });
       }, 1500);
       return { ok: true, message: 'Đang gửi lệnh tắt nguồn Ubuntu...' };
     }

@@ -17,6 +17,8 @@ ecosystem.vault.json
 ecosystem.key
 chat-bridge.vault.json
 chat-bridge.key
+machine-admin.vault.json
+machine-admin.key
 backups/
 *.tlbak
 cli-profiles/

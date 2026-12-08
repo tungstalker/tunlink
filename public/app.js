@@ -13721,10 +13721,15 @@ async function triggerMachineSoftwareInstall(pkgId, btnEl = null) {
   }
 }
 
+let lastAutoLoginHasSavedPassword = false;
+
 async function loadMachineAutoLogin(nodeId) {
   const targetId = nodeId || document.getElementById('ctrl-target-node')?.value;
   const pill = document.getElementById('mal-status-pill');
+  const vaultPill = document.getElementById('mal-vault-pill');
+  const clearCredBtn = document.getElementById('btn-mal-clear-cred');
   const userInput = document.getElementById('mal-username');
+  const passInput = document.getElementById('mal-password');
   const domainInput = document.getElementById('mal-domain');
   const domainWrap = document.getElementById('mal-domain-wrap');
   const statusEl = document.getElementById('mal-status-msg');
@@ -13732,6 +13737,7 @@ async function loadMachineAutoLogin(nodeId) {
 
   pill.className = 'pill pill-off';
   pill.textContent = 'Đang kiểm tra...';
+  if (vaultPill) vaultPill.classList.add('hidden');
   if (statusEl) { statusEl.classList.add('hidden'); statusEl.textContent = ''; }
 
   try {
@@ -13750,8 +13756,27 @@ async function loadMachineAutoLogin(nodeId) {
       return;
     }
 
-    if (userInput && (data.username || data.currentUser)) {
-      userInput.value = data.username || data.currentUser || '';
+    lastAutoLoginHasSavedPassword = Boolean(data.hasSavedPassword);
+    if (vaultPill) {
+      if (data.hasSavedPassword) {
+        vaultPill.className = 'pill pill-ok';
+        vaultPill.textContent = '🔐 Đã lưu mật khẩu Admin/Sudo';
+        vaultPill.classList.remove('hidden');
+      } else {
+        vaultPill.classList.add('hidden');
+      }
+    }
+    if (clearCredBtn) {
+      clearCredBtn.classList.toggle('hidden', !data.hasSavedPassword);
+    }
+    if (passInput) {
+      passInput.placeholder = data.hasSavedPassword
+        ? 'Đã lưu sẵn mật khẩu (để trống để dùng lại, hoặc nhập mật khẩu mới)'
+        : 'Nhập mật khẩu đăng nhập Windows / Ubuntu...';
+    }
+
+    if (userInput && (data.username || data.currentUser || data.savedUsername)) {
+      userInput.value = data.username || data.savedUsername || data.currentUser || '';
     }
     if (domainWrap) {
       domainWrap.classList.toggle('hidden', data.platform !== 'win32');
@@ -13772,7 +13797,12 @@ async function loadMachineAutoLogin(nodeId) {
 
     if (data.enabled) {
       pill.className = 'pill pill-ok';
-      pill.textContent = `✅ Đang bật (${data.username || data.currentUser || 'Auto'})${data.tunlinkAutoStart ? ' + TunLink' : ''}`;
+      const extras = [
+        data.tunlinkAutoStart ? 'TunLink' : '',
+        data.lingerEnabled ? 'Linger' : '',
+        data.screenLockDisabled ? 'Không khóa MH' : ''
+      ].filter(Boolean);
+      pill.textContent = `✅ Đang bật (${data.username || data.currentUser || 'Auto'})${extras.length ? ` + ${extras.join(' + ')}` : ''}`;
     } else {
       pill.className = 'pill pill-off';
       pill.textContent = data.offline ? 'Máy Offline' : '⚪ Đang tắt';
@@ -14135,9 +14165,10 @@ document.getElementById('mal-form')?.addEventListener('submit', async (e) => {
   const username = document.getElementById('mal-username')?.value.trim() || '';
   const password = document.getElementById('mal-password')?.value || '';
   const domain = document.getElementById('mal-domain')?.value.trim() || '';
+  const savePassword = document.getElementById('mal-save-password')?.checked !== false;
   const btn = document.getElementById('btn-mal-enable');
   const statusEl = document.getElementById('mal-status-msg');
-  if (!targetNodeId || !username || !password) {
+  if (!targetNodeId || !username || (!password && !lastAutoLoginHasSavedPassword)) {
     return showToast('⚠️ Vui lòng nhập đầy đủ Username và Password của máy đích.');
   }
 
@@ -14159,7 +14190,8 @@ document.getElementById('mal-form')?.addEventListener('submit', async (e) => {
         username,
         password,
         domain,
-        sudoPassword: password
+        sudoPassword: password,
+        savePassword
       }),
       meshBody: JSON.stringify({
         targetNodeId,
@@ -14167,7 +14199,8 @@ document.getElementById('mal-form')?.addEventListener('submit', async (e) => {
         username,
         password,
         domain,
-        sudoPassword: password
+        sudoPassword: password,
+        savePassword
       })
     });
     const data = await res.json().catch(() => ({}));
@@ -14193,6 +14226,111 @@ document.getElementById('mal-form')?.addEventListener('submit', async (e) => {
     showToast(`❌ ${err.message}`);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = origText; }
+  }
+});
+
+document.getElementById('btn-mal-save-cred')?.addEventListener('click', async (e) => {
+  const targetNodeId = document.getElementById('ctrl-target-node')?.value;
+  const username = document.getElementById('mal-username')?.value.trim() || '';
+  const password = document.getElementById('mal-password')?.value || '';
+  const domain = document.getElementById('mal-domain')?.value.trim() || '';
+  const statusEl = document.getElementById('mal-status-msg');
+  if (!targetNodeId || !password) {
+    return showToast('⚠️ Nhập mật khẩu hệ điều hành vào ô Password trước khi bấm Lưu.');
+  }
+
+  const btn = e.currentTarget;
+  const origText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ Đang xác thực & lưu...';
+  try {
+    const res = await meshOrLocalFetch(targetNodeId, {
+      localPath: '/api/machine/credentials',
+      meshPath: '/api/mesh/machine/credentials',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      localBody: JSON.stringify({
+        action: 'save',
+        username,
+        password,
+        domain,
+        enableAutoLogin: false,
+        disableScreenLock: true
+      }),
+      meshBody: JSON.stringify({
+        targetNodeId,
+        action: 'save',
+        username,
+        password,
+        domain,
+        enableAutoLogin: false,
+        disableScreenLock: true
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    const pwInput = document.getElementById('mal-password');
+    if (pwInput) pwInput.value = '';
+    if (!res.ok || data.ok === false) {
+      if (handleControlPermissionError(res, data, targetNodeId, '', () => loadMachineSetupPanel(targetNodeId))) {
+        return;
+      }
+      const errMsg = data.error || 'Không lưu được mật khẩu điều khiển.';
+      if (statusEl) { statusEl.textContent = `❌ ${errMsg}`; statusEl.classList.remove('hidden'); }
+      showToast(`❌ ${errMsg}`);
+      return;
+    }
+    const okMsg = data.message || 'Đã lưu mật khẩu điều khiển mã hóa!';
+    if (statusEl) { statusEl.textContent = `✅ ${okMsg}`; statusEl.classList.remove('hidden'); }
+    showToast(`✅ ${okMsg}`);
+    await loadMachineAutoLogin(targetNodeId);
+    await loadMachineSettings(targetNodeId);
+  } catch (err) {
+    if (statusEl) { statusEl.textContent = `❌ ${err.message}`; statusEl.classList.remove('hidden'); }
+    showToast(`❌ ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origText;
+  }
+});
+
+document.getElementById('btn-mal-clear-cred')?.addEventListener('click', async (e) => {
+  const targetNodeId = document.getElementById('ctrl-target-node')?.value;
+  const statusEl = document.getElementById('mal-status-msg');
+  if (!targetNodeId) return;
+  if (!confirm('Xóa mật khẩu điều khiển (Admin/Sudo) đã lưu trên máy này?')) return;
+
+  const btn = e.currentTarget;
+  const origText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ Đang xóa...';
+  try {
+    const res = await meshOrLocalFetch(targetNodeId, {
+      localPath: '/api/machine/credentials',
+      meshPath: '/api/mesh/machine/credentials',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      localBody: JSON.stringify({ action: 'clear' }),
+      meshBody: JSON.stringify({ targetNodeId, action: 'clear' })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      if (handleControlPermissionError(res, data, targetNodeId, '', () => loadMachineSetupPanel(targetNodeId))) {
+        return;
+      }
+      const errMsg = data.error || 'Không xóa được mật khẩu đã lưu.';
+      if (statusEl) { statusEl.textContent = `❌ ${errMsg}`; statusEl.classList.remove('hidden'); }
+      showToast(`❌ ${errMsg}`);
+      return;
+    }
+    const okMsg = data.message || 'Đã xóa mật khẩu đã lưu!';
+    if (statusEl) { statusEl.textContent = `✅ ${okMsg}`; statusEl.classList.remove('hidden'); }
+    showToast(`✅ ${okMsg}`);
+    await loadMachineAutoLogin(targetNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origText;
   }
 });
 

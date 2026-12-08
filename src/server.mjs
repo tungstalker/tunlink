@@ -175,6 +175,7 @@ import {
   installMachineSoftware,
   getAutoLoginStatus,
   configureAutoLogin,
+  configureSavedOsCredentials,
   getSwarmReadinessReport
 } from './machine-setup.mjs';
 import { WorkflowEngine } from './workflow-engine.mjs';
@@ -194,7 +195,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.17.54';
+let APP_VERSION = '5.17.55';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -1791,7 +1792,7 @@ function recordFileTransfer(entry) {
 
 async function handleLocalControlAction(body) {
   const act = String(body.action || '').toLowerCase();
-  if (['lock', 'sleep', 'restart', 'shutdown', 'cancel_shutdown'].includes(act)) {
+  if (['lock', 'unlock', 'sleep', 'restart', 'shutdown', 'cancel_shutdown'].includes(act)) {
     return executePowerAction(act);
   }
   if (MACHINE_SETTING_ACTIONS.has(act)) {
@@ -5085,6 +5086,7 @@ async function handleRequest(req, res) {
       '/api/mesh/machine/software',
       '/api/mesh/machine/software/install',
       '/api/mesh/machine/autologin',
+      '/api/mesh/machine/credentials',
       '/api/mesh/machine/settings',
       '/api/mesh/remote/screen',
       '/api/mesh/remote/input',
@@ -8439,7 +8441,8 @@ async function handleRequest(req, res) {
             username: body.username || '',
             password: body.password || '',
             domain: body.domain || '',
-            sudoPassword: body.sudoPassword || ''
+            sudoPassword: body.sudoPassword || '',
+            savePassword: body.savePassword !== false
           });
           return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
         }
@@ -8452,11 +8455,47 @@ async function handleRequest(req, res) {
             username: body.username || '',
             password: body.password || '',
             domain: body.domain || '',
-            sudoPassword: body.sudoPassword || ''
+            sudoPassword: body.sudoPassword || '',
+            savePassword: body.savePassword !== false
           })
         });
         if (remoteRes.status === 404) {
           return sendJson(res, 400, { error: `Máy "${resolved.node.nodeName}" đang chạy phiên bản TunLink cũ. Hãy cập nhật máy đó lên v5.10.0 trước.` });
+        }
+        const data = await remoteRes.json().catch(() => ({}));
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/machine/credentials') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          const out = await configureSavedOsCredentials({
+            action: body.action || 'save',
+            username: body.username || '',
+            password: body.password || '',
+            domain: body.domain || '',
+            enableAutoLogin: Boolean(body.enableAutoLogin),
+            disableScreenLock: body.disableScreenLock !== false
+          });
+          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/machine/credentials', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: body.action || 'save',
+            username: body.username || '',
+            password: body.password || '',
+            domain: body.domain || '',
+            enableAutoLogin: Boolean(body.enableAutoLogin),
+            disableScreenLock: body.disableScreenLock !== false
+          })
+        });
+        if (remoteRes.status === 404) {
+          return sendJson(res, 400, { error: `Máy "${resolved.node.nodeName}" đang chạy phiên bản TunLink cũ. Hãy cập nhật máy đó lên v5.17.55 trước.` });
         }
         const data = await remoteRes.json().catch(() => ({}));
         return sendJson(res, remoteRes.status, data);
@@ -10965,7 +11004,20 @@ async function handleRequest(req, res) {
           username: body.username || '',
           password: body.password || '',
           domain: body.domain || '',
-          sudoPassword: body.sudoPassword || ''
+          sudoPassword: body.sudoPassword || '',
+          savePassword: body.savePassword !== false
+        });
+        return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+      }
+      if (req.method === 'POST' && pathname === '/api/machine/credentials') {
+        const body = await readJsonBody(req);
+        const out = await configureSavedOsCredentials({
+          action: body.action || 'save',
+          username: body.username || '',
+          password: body.password || '',
+          domain: body.domain || '',
+          enableAutoLogin: Boolean(body.enableAutoLogin),
+          disableScreenLock: body.disableScreenLock !== false
         });
         return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
       }
