@@ -4,11 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import crypto from 'node:crypto';
 import {
   ExternalApiManager,
   buildIntegrationSnippets,
   formatDailyApiKeyName,
-  matchesAllowedModels
+  matchesAllowedModels,
+  normalizeExternalV1Path
 } from '../src/external-api.mjs';
 import { checkPathAllowed } from '../src/secret-guard.mjs';
 import { isAllowedGatewayApiPath, isAllowedPortalSlotApiPath } from '../src/slots.mjs';
@@ -593,5 +595,66 @@ test('renameKey updates key name, preserves auth/secretEnc, rejects empty/unknow
   } finally {
     fs.rmSync(dirA, { recursive: true, force: true });
     fs.rmSync(dirB, { recursive: true, force: true });
+  }
+});
+
+test('Cherry Studio compatibility: normalizeExternalV1Path, flexible extractBearerKey, masked key detection, findKeyByHash & safe auth failure logging', () => {
+  assert.equal(normalizeExternalV1Path('/v1/models'), '/v1/models');
+  assert.equal(normalizeExternalV1Path('/v1/models/'), '/v1/models');
+  assert.equal(normalizeExternalV1Path('/v1//models'), '/v1/models');
+  assert.equal(normalizeExternalV1Path('/v1/v1/models'), '/v1/models');
+  assert.equal(normalizeExternalV1Path('/v1/v1/chat/completions'), '/v1/chat/completions');
+  assert.equal(normalizeExternalV1Path('/models'), '/v1/models');
+  assert.equal(normalizeExternalV1Path('/models/qwen4:35b-a3b'), '/v1/models/qwen4:35b-a3b');
+  assert.equal(normalizeExternalV1Path('/chat/completions'), '/v1/chat/completions');
+
+  const dir = makeTmpDir();
+  try {
+    const cfg = { nodeId: 'node-cherry', nodeName: 'Cherry-Host', activeSwarmId: 'sw-cherry' };
+    const mgr = new ExternalApiManager({ dataDir: dir, getConfig: () => cfg });
+    const { key, secret } = mgr.createKey({ name: 'Cherry Key', scopeType: 'swarm', clientType: 'openai' });
+
+    // Flexible header & query formats
+    assert.equal(mgr.authenticateRequest({ headers: { authorization: `Bearer Bearer ${secret}` } }).ok, true);
+    assert.equal(mgr.authenticateRequest({ headers: { authorization: `Bearer "${secret}"` } }).ok, true);
+    assert.equal(mgr.authenticateRequest({ headers: { authorization: `  ${secret}\n` } }).ok, true);
+    assert.equal(mgr.authenticateRequest({ headers: { 'x-api-key': secret } }).ok, true);
+    assert.equal(mgr.authenticateRequest({ headers: { 'api-key': secret } }).ok, true);
+    assert.equal(mgr.authenticateRequest({ headers: {}, url: `/v1/models?api_key=${encodeURIComponent(secret)}` }).ok, true);
+
+    // Masked key or template placeholder gets distinct MASKED_API_KEY error
+    const maskedRes = mgr.authenticateRequest({ headers: { authorization: `Bearer ${key.keyPrefix}` } });
+    assert.equal(maskedRes.ok, false);
+    assert.equal(maskedRes.code, 'MASKED_API_KEY');
+    const tplRes = mgr.authenticateRequest({ headers: { authorization: 'Bearer <YOUR_API_KEY>' } });
+    assert.equal(tplRes.ok, false);
+    assert.equal(tplRes.code, 'MASKED_API_KEY');
+
+    // Timing-safe hash lookup
+    const secretHash = crypto.createHash('sha256').update(secret, 'utf8').digest('hex');
+    assert.equal(mgr.findKeyByHash(secretHash)?.id, key.id);
+    assert.equal(mgr.findKeyByHash('not-a-valid-hash'), null);
+
+    // Unknown key includes keyHash so gateway can look up on peers
+    const unknownSecret = 'sk-tl-swarm-fakeUnknownToken1234567890';
+    const invalidRes = mgr.authenticateRequest({ headers: { authorization: `Bearer ${unknownSecret}` } });
+    assert.equal(invalidRes.ok, false);
+    assert.equal(invalidRes.code, 'INVALID_API_KEY');
+    assert.match(invalidRes.keyHash || '', /^[0-9a-f]{64}$/);
+
+    // recordAuthFailure never stores raw secret tokens
+    mgr.recordAuthFailure({
+      status: 401,
+      code: 'INVALID_API_KEY',
+      error: 'API Key invalid test',
+      endpoint: '/v1/models',
+      clientIp: '127.0.0.1',
+      userAgent: 'CherryStudio/1.0'
+    });
+    const vaultRaw = fs.readFileSync(path.join(dir, 'external-api.vault.json'), 'utf8');
+    assert.ok(!vaultRaw.includes(unknownSecret));
+    assert.equal(mgr.vault.recentLogs[0]?.code || mgr.vault.recentLogs[0]?.keyName, 'INVALID_API_KEY');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -19,6 +19,24 @@ export function normalizeClientType(raw) {
   return 'openai';
 }
 
+/**
+ * Normalize OpenAI-compatible External API paths from diverse clients (Cherry Studio, Cursor, etc.).
+ * Collapses repeated slashes, trailing slashes, duplicate `/v1/v1` prefixes, and maps bare
+ * `/models` or `/chat/completions` to `/v1/...`.
+ */
+export function normalizeExternalV1Path(rawPath) {
+  let clean = String(rawPath || '/').split('?')[0].replace(/\/+/g, '/');
+  if (!clean.startsWith('/')) clean = `/${clean}`;
+  if (clean.length > 1) clean = clean.replace(/\/+$/, '');
+  while (clean === '/v1/v1' || clean.startsWith('/v1/v1/')) {
+    clean = clean.slice('/v1'.length) || '/';
+  }
+  if (clean === '/models' || clean.startsWith('/models/') || clean === '/chat/completions') {
+    clean = `/v1${clean}`;
+  }
+  return clean;
+}
+
 function toLocalDayKey(dateObj) {
   const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
   if (Number.isNaN(d.getTime())) return '';
@@ -188,6 +206,7 @@ export function buildIntegrationSnippets({
   const openaiGeneric = [
     `# Chuẩn OpenAI-Compatible (/v1) — ${scopeType === 'swarm' ? 'Toàn Swarm Đa Máy' : nodeName}`,
     `# Dùng cho Cursor, Cline, Continue, OpenWebUI, Cherry Studio hoặc mọi app hỗ trợ OpenAI API`,
+    `# Lưu ý Cherry Studio: đặt API Host = ${cleanBase} (KHÔNG copy chuỗi rút gọn dạng sk-tl-...)`,
     `API Format    : OpenAI Compatible`,
     `Base URL      : ${cleanBase}`,
     `Chat Endpoint : ${cleanBase}/chat/completions`,
@@ -396,12 +415,43 @@ export class ExternalApiManager {
   }
 
   extractBearerKey(req) {
+    const cleanToken = (raw) => {
+      let s = String(raw || '').replace(/[\r\n]+/g, ' ').trim();
+      while (/^Bearer\s+/i.test(s)) {
+        s = s.replace(/^Bearer\s+/i, '').trim();
+      }
+      if (
+        (s.startsWith('"') && s.endsWith('"')) ||
+        (s.startsWith("'") && s.endsWith("'")) ||
+        (s.startsWith('`') && s.endsWith('`'))
+      ) {
+        s = s.slice(1, -1).trim();
+      }
+      return s;
+    };
+
     const auth = String(req?.headers?.authorization || '').trim();
-    if (/^Bearer\s+/i.test(auth)) {
-      return auth.replace(/^Bearer\s+/i, '').trim();
+    if (/^Bearer\s+/i.test(auth) || /^sk-tl-/i.test(auth)) {
+      const parsed = cleanToken(auth);
+      if (parsed) return parsed;
     }
-    const xApiKey = String(req?.headers?.['x-api-key'] || '').trim();
+    const xApiKey = cleanToken(req?.headers?.['x-api-key']);
     if (xApiKey) return xApiKey;
+    const apiKeyHeader = cleanToken(req?.headers?.['api-key']);
+    if (apiKeyHeader) return apiKeyHeader;
+
+    const rawUrl = String(req?.url || '').trim();
+    if (rawUrl.includes('?')) {
+      try {
+        const parsedUrl = new URL(rawUrl, 'http://localhost');
+        const queryKey = cleanToken(
+          parsedUrl.searchParams.get('api_key') || parsedUrl.searchParams.get('key')
+        );
+        if (queryKey) return queryKey;
+      } catch {
+        // Ignore malformed URL query
+      }
+    }
     return '';
   }
 
@@ -683,6 +733,23 @@ export class ExternalApiManager {
     return this.vault.keys.find((k) => k.id === id) || null;
   }
 
+  /**
+   * Timing-safe lookup by SHA-256 hex digest of an External API key.
+   */
+  findKeyByHash(keyHash) {
+    const clean = String(keyHash || '').trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(clean)) return null;
+    const incomingBuf = Buffer.from(clean, 'hex');
+    for (const k of this.vault.keys) {
+      if (!k?.keyHash || k.keyHash.length !== 64) continue;
+      const storedBuf = Buffer.from(k.keyHash, 'hex');
+      if (storedBuf.length === incomingBuf.length && crypto.timingSafeEqual(storedBuf, incomingBuf)) {
+        return k;
+      }
+    }
+    return null;
+  }
+
   toggleKey(id, enabled) {
     const item = this.getKeyById(id);
     if (!item) throw new Error('Không tìm thấy API Key.');
@@ -768,16 +835,18 @@ export class ExternalApiManager {
       };
     }
 
-    const incomingBuf = Buffer.from(sha256Hex(token), 'hex');
-    let matched = null;
-    for (const k of this.vault.keys) {
-      if (!k?.keyHash || k.keyHash.length !== 64) continue;
-      const storedBuf = Buffer.from(k.keyHash, 'hex');
-      if (storedBuf.length === incomingBuf.length && crypto.timingSafeEqual(storedBuf, incomingBuf)) {
-        matched = k;
-        break;
-      }
+    if (/^sk-tl-.*\.\.\./i.test(token) || token.includes('YOUR_API_KEY')) {
+      return {
+        ok: false,
+        status: 401,
+        type: 'authentication_error',
+        code: 'MASKED_API_KEY',
+        error: 'Bạn đang dán chuỗi API Key rút gọn/mẫu (sk-tl-... hoặc <YOUR_API_KEY>). Hãy bấm nút Copy Key đầy đủ trong TunLink.'
+      };
     }
+
+    const tokenHash = sha256Hex(token);
+    const matched = this.findKeyByHash(tokenHash);
 
     if (!matched) {
       return {
@@ -785,7 +854,8 @@ export class ExternalApiManager {
         status: 401,
         type: 'authentication_error',
         code: 'INVALID_API_KEY',
-        error: 'API Key không hợp lệ hoặc đã bị thu hồi.'
+        keyHash: tokenHash,
+        error: 'API Key không hợp lệ, chưa được đồng bộ lên máy Hub, hoặc đã bị thu hồi.'
       };
     }
 
@@ -897,6 +967,39 @@ export class ExternalApiManager {
       latencyMs: Math.round(Number(latencyMs) || 0),
       ip: String(clientIp || ''),
       error: ok ? '' : String(error || '').slice(0, 140)
+    });
+    this.save();
+  }
+
+  /**
+   * Record failed External API authentication or endpoint errors without storing plaintext keys.
+   */
+  recordAuthFailure({
+    status = 401,
+    code = 'INVALID_API_KEY',
+    error = '',
+    endpoint = '',
+    clientIp = '',
+    userAgent = '',
+    keyId = '',
+    keyName = '',
+    servedBy = ''
+  } = {}) {
+    this.vault.recentLogs.unshift({
+      id: `extlog-${crypto.randomBytes(4).toString('hex')}`,
+      at: new Date().toISOString(),
+      keyId: String(keyId || 'auth'),
+      keyName: String(keyName || code || 'AUTH_ERROR'),
+      scopeType: 'gateway',
+      model: String(endpoint || ''),
+      servedBy: String(servedBy || ''),
+      status: Number(status) || 401,
+      ok: false,
+      tokens: 0,
+      latencyMs: 0,
+      ip: String(clientIp || ''),
+      userAgent: String(userAgent || '').slice(0, 80),
+      error: String(error || code || 'Authentication failed').slice(0, 140)
     });
     this.save();
   }

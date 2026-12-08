@@ -196,7 +196,8 @@ import { WorkflowEngine } from './workflow-engine.mjs';
 import {
   ExternalApiManager,
   buildOpenAiError,
-  buildIntegrationSnippets
+  buildIntegrationSnippets,
+  normalizeExternalV1Path
 } from './external-api.mjs';
 import { CustomizationManager } from './customizations.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
@@ -209,7 +210,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.7';
+let APP_VERSION = '5.18.8';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -1173,6 +1174,117 @@ const externalApi = new ExternalApiManager({
   dataDir: DATA_DIR,
   getConfig: () => config
 });
+
+const remoteKeyRouteCache = new Map();
+
+/**
+ * Look up which online peer owns an External API key hash so keys created on a remote node
+ * (e.g. per-machine keys or unsynced keys) still work transparently on the Hub gateway.
+ */
+async function findRemoteOwnerByKeyHash(keyHash) {
+  const cleanHash = String(keyHash || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(cleanHash)) return null;
+
+  const cached = remoteKeyRouteCache.get(cleanHash);
+  if (cached && Date.now() - cached.at < 5 * 60 * 1000) {
+    const resolved = findLinkedTarget(cached.nodeId, null);
+    if (resolved?.node?.online || agentTunnel.hasSession(cached.nodeId)) {
+      return cached;
+    }
+    remoteKeyRouteCache.delete(cleanHash);
+  }
+
+  const allNodes = await getLinkedNodes().catch(() => []);
+  const peers = (Array.isArray(allNodes) ? allNodes : []).filter(
+    (n) => n && !n.isSelf && n.nodeId && (n.online || agentTunnel.hasSession(n.nodeId))
+  );
+  if (peers.length === 0) return null;
+
+  const settled = await Promise.allSettled(
+    peers.map(async (peer) => {
+      const resolved = findLinkedTarget(peer.nodeId, null);
+      if (!resolved || resolved.isSelf) return null;
+      const r = await peerFetch(resolved, '/api/peer-ai/ext-api/lookup-key-hash', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        timeoutMs: 2500,
+        body: JSON.stringify({ keyHash: cleanHash })
+      });
+      if (!r.ok) return null;
+      const d = await readJsonSafe(r);
+      if (d?.ok && d.found) {
+        return {
+          nodeId: peer.nodeId,
+          nodeName: d.ownerNodeName || peer.nodeName || peer.nodeId,
+          syncedFromPeer: Boolean(d.key?.syncedFromPeer),
+          enabled: d.key?.enabled !== false,
+          at: Date.now()
+        };
+      }
+      return null;
+    })
+  );
+
+  const hits = settled
+    .map((s) => (s.status === 'fulfilled' ? s.value : null))
+    .filter((h) => h && h.enabled);
+  const chosen = hits.find((h) => !h.syncedFromPeer) || hits[0] || null;
+  if (chosen) {
+    remoteKeyRouteCache.set(cleanHash, chosen);
+    if (remoteKeyRouteCache.size > 256) {
+      const oldestKey = remoteKeyRouteCache.keys().next().value;
+      if (oldestKey) remoteKeyRouteCache.delete(oldestKey);
+    }
+  }
+  return chosen;
+}
+
+/**
+ * Proxy an External API (/v1/*) HTTP request cleanly to another node over HTTP or WS tunnel,
+ * without leaking browser cookies or internal control headers.
+ */
+async function forwardExternalV1ToNode(targetNodeId, { req, res, v1Path, search = '', clientIp = '', extraHeaders = {} }) {
+  const resolved = findLinkedTarget(targetNodeId, null);
+  const hasWs = Boolean(agentTunnel.hasSession(targetNodeId));
+  if (!resolved || resolved.isSelf || !resolved.node?.online || (!resolved.baseUrl && !hasWs)) {
+    return false;
+  }
+
+  if ((!resolved.baseUrl || resolved.baseUrl.startsWith('agent-ws://') || resolved.node?.routeType === 'agent-ws') && hasWs) {
+    const chunks = [];
+    for await (const ch of req) chunks.push(ch);
+    const rawBody = chunks.length > 0 ? Buffer.concat(chunks).toString('utf8') : undefined;
+    const wsHeaders = { ...extraHeaders };
+    if (req.headers['content-type']) wsHeaders['Content-Type'] = req.headers['content-type'];
+    if (req.headers.authorization) wsHeaders.Authorization = req.headers.authorization;
+    if (req.headers['x-api-key']) wsHeaders['X-API-Key'] = req.headers['x-api-key'];
+    if (req.headers['api-key']) wsHeaders['api-key'] = req.headers['api-key'];
+    const wsRes = await agentTunnel.fetchLike(targetNodeId, `${v1Path}${search}`, {
+      method: req.method,
+      headers: wsHeaders,
+      body: rawBody
+    });
+    const wsText = await wsRes.text();
+    res.writeHead(wsRes.status || 200, {
+      'Content-Type': wsRes.headers?.get?.('content-type') || 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*'
+    });
+    res.end(wsText);
+    return true;
+  }
+
+  await proxyPeerSlotRequest({
+    req,
+    res,
+    targetBaseUrl: resolved.baseUrl,
+    targetApiPath: v1Path,
+    search,
+    clientIp,
+    stripInternalHeaders: true,
+    extraHeaders
+  });
+  return true;
+}
 
 const customizations = new CustomizationManager({
   dataDir: DATA_DIR,
@@ -2858,7 +2970,8 @@ async function handleRequest(req, res) {
     //      Allows 3rd-party tools & Hermes Agent to target any machine via https://domain/<slot>/v1
     //      using that machine's own API Key (zero cookies / zero internal headers leaked).
     // =========================================================
-    if (slotMatch && (slotMatch.restPath === '/v1' || slotMatch.restPath.startsWith('/v1/'))) {
+    const normSlotRest = slotMatch ? normalizeExternalV1Path(slotMatch.restPath) : '';
+    if (slotMatch && (normSlotRest === '/v1' || normSlotRest.startsWith('/v1/'))) {
       const { slotToNode } = syncNodeSlots(config, saveConfig);
       const targetNodeId = slotToNode[slotMatch.slotStr];
       if (!targetNodeId) {
@@ -2867,46 +2980,20 @@ async function handleRequest(req, res) {
         return res.end(JSON.stringify(err.body));
       }
       if (targetNodeId === config.nodeId) {
-        pathname = slotMatch.restPath;
+        pathname = normSlotRest;
       } else {
-        const resolved = findLinkedTarget(targetNodeId, null);
-        const hasWs = Boolean(agentTunnel.hasSession(targetNodeId));
-        if (!resolved || resolved.isSelf || !resolved.node?.online || (!resolved.baseUrl && !hasWs)) {
+        const forwarded = await forwardExternalV1ToNode(targetNodeId, {
+          req,
+          res,
+          v1Path: normSlotRest,
+          search: url.search || '',
+          clientIp
+        });
+        if (!forwarded) {
           const err = buildOpenAiError(503, `Machine #${slotMatch.slot} is currently offline.`, 'service_unavailable', 'MACHINE_OFFLINE');
           res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
           return res.end(JSON.stringify(err.body));
         }
-
-        if ((!resolved.baseUrl || resolved.baseUrl.startsWith('agent-ws://') || resolved.node?.routeType === 'agent-ws') && hasWs) {
-          const chunks = [];
-          for await (const ch of req) chunks.push(ch);
-          const rawBody = chunks.length > 0 ? Buffer.concat(chunks).toString('utf8') : undefined;
-          const wsHeaders = {};
-          if (req.headers['content-type']) wsHeaders['Content-Type'] = req.headers['content-type'];
-          if (req.headers.authorization) wsHeaders.Authorization = req.headers.authorization;
-          if (req.headers['x-api-key']) wsHeaders['X-API-Key'] = req.headers['x-api-key'];
-          const wsRes = await agentTunnel.fetchLike(targetNodeId, `${slotMatch.restPath}${url.search || ''}`, {
-            method: req.method,
-            headers: wsHeaders,
-            body: rawBody
-          });
-          const wsText = await wsRes.text();
-          res.writeHead(wsRes.status || 200, {
-            'Content-Type': wsRes.headers?.get?.('content-type') || 'application/json; charset=utf-8',
-            'Access-Control-Allow-Origin': '*'
-          });
-          return res.end(wsText);
-        }
-
-        await proxyPeerSlotRequest({
-          req,
-          res,
-          targetBaseUrl: resolved.baseUrl,
-          targetApiPath: slotMatch.restPath,
-          search: url.search || '',
-          clientIp,
-          stripInternalHeaders: true
-        });
         return;
       }
     }
@@ -2979,9 +3066,48 @@ async function handleRequest(req, res) {
     //       Authenticated strictly via scoped Bearer sk-tl-... / x-api-key.
     //       NEVER grants access to internal /api/* administration endpoints.
     // =========================================================
-    if (pathname === '/v1' || pathname.startsWith('/v1/')) {
+    const rawV1Candidate = normalizeExternalV1Path(pathname);
+    const hasIncomingExtKey = Boolean(externalApi.extractBearerKey(req));
+    const wantsHtmlBrowser = String(req.headers.accept || '').toLowerCase().includes('text/html');
+    const isExternalV1Request =
+      pathname === '/v1' ||
+      pathname.startsWith('/v1/') ||
+      ((rawV1Candidate === '/v1/models' ||
+        rawV1Candidate.startsWith('/v1/models/') ||
+        rawV1Candidate === '/v1/chat/completions') &&
+        hasIncomingExtKey &&
+        !wantsHtmlBrowser);
+
+    if (isExternalV1Request) {
+      const v1Path = rawV1Candidate;
       const extAuth = externalApi.authenticateRequest(req, clientIp);
       if (!extAuth.ok) {
+        if (
+          extAuth.code === 'INVALID_API_KEY' &&
+          extAuth.keyHash &&
+          !req.headers['x-tunlink-extapi-forwarded']
+        ) {
+          const remoteOwner = await findRemoteOwnerByKeyHash(extAuth.keyHash).catch(() => null);
+          if (remoteOwner?.nodeId) {
+            const proxied = await forwardExternalV1ToNode(remoteOwner.nodeId, {
+              req,
+              res,
+              v1Path,
+              search: url.search || '',
+              clientIp,
+              extraHeaders: { 'x-tunlink-extapi-forwarded': '1' }
+            }).catch(() => false);
+            if (proxied) return;
+          }
+        }
+        externalApi.recordAuthFailure({
+          status: extAuth.status || 401,
+          code: extAuth.code || 'AUTH_ERROR',
+          error: extAuth.error,
+          endpoint: v1Path,
+          clientIp,
+          userAgent: req.headers['user-agent'] || ''
+        });
         const err = buildOpenAiError(extAuth.status || 401, extAuth.error, extAuth.type || 'authentication_error', extAuth.code);
         const hdrs = {
           'Content-Type': 'application/json; charset=utf-8',
@@ -3003,19 +3129,32 @@ async function handleRequest(req, res) {
         modelLab
       };
 
-      if (req.method === 'GET' && (pathname === '/v1' || pathname === '/v1/status' || pathname === '/v1/swarm/info')) {
+      if (req.method === 'GET' && (v1Path === '/v1' || v1Path === '/v1/status' || v1Path === '/v1/swarm/info')) {
         const statusData = await externalApi.handleStatusForKey(extKey, extCtx);
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
         return res.end(JSON.stringify(statusData));
       }
 
-      if (req.method === 'GET' && pathname === '/v1/models') {
+      if (req.method === 'GET' && v1Path === '/v1/models') {
         const list = externalApi.listModelsForKey(extKey, extCtx);
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
         return res.end(JSON.stringify(list));
       }
 
-      if (req.method === 'POST' && pathname === '/v1/chat/completions') {
+      if (req.method === 'GET' && v1Path.startsWith('/v1/models/')) {
+        const requestedModelId = decodeURIComponent(v1Path.slice('/v1/models/'.length));
+        const list = externalApi.listModelsForKey(extKey, extCtx);
+        const foundModel = (list.data || []).find((m) => m.id === requestedModelId);
+        if (!foundModel) {
+          const err = buildOpenAiError(404, `Model "${requestedModelId}" not found or not permitted for this API key.`, 'invalid_request_error', 'MODEL_NOT_FOUND');
+          res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify(err.body));
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        return res.end(JSON.stringify(foundModel));
+      }
+
+      if (req.method === 'POST' && v1Path === '/v1/chat/completions') {
         let body = {};
         try {
           body = await readJsonBody(req);
@@ -3043,7 +3182,7 @@ async function handleRequest(req, res) {
         });
       }
 
-      if (req.method === 'POST' && pathname === '/v1/swarm/tasks') {
+      if (req.method === 'POST' && v1Path === '/v1/swarm/tasks') {
         if (!extKey.allowSwarmOrchestrate) {
           const err = buildOpenAiError(403, 'API key does not have allowSwarmOrchestrate permission.', 'permission_error', 'ORCHESTRATE_FORBIDDEN');
           res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
@@ -3075,13 +3214,13 @@ async function handleRequest(req, res) {
         return res.end(JSON.stringify({ ok: true, jobId: job.jobId, status: job.status || 'queued', job }));
       }
 
-      if (req.method === 'GET' && pathname.startsWith('/v1/swarm/tasks/')) {
+      if (req.method === 'GET' && v1Path.startsWith('/v1/swarm/tasks/')) {
         if (!extKey.allowSwarmOrchestrate) {
           const err = buildOpenAiError(403, 'API key does not have allowSwarmOrchestrate permission.', 'permission_error', 'ORCHESTRATE_FORBIDDEN');
           res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
           return res.end(JSON.stringify(err.body));
         }
-        const jobId = decodeURIComponent(pathname.slice('/v1/swarm/tasks/'.length));
+        const jobId = decodeURIComponent(v1Path.slice('/v1/swarm/tasks/'.length));
         const job = swarm.getJob(jobId);
         if (!job) {
           const err = buildOpenAiError(404, `Swarm task "${jobId}" not found.`, 'invalid_request_error', 'TASK_NOT_FOUND');
@@ -3092,6 +3231,16 @@ async function handleRequest(req, res) {
         return res.end(JSON.stringify({ ok: true, job }));
       }
 
+      externalApi.recordAuthFailure({
+        status: 404,
+        code: 'ENDPOINT_NOT_FOUND',
+        error: `Unknown External API endpoint: ${req.method} ${pathname}`,
+        endpoint: v1Path,
+        clientIp,
+        userAgent: req.headers['user-agent'] || '',
+        keyId: extKey.id,
+        keyName: extKey.name
+      });
       const notFound = buildOpenAiError(404, `Unknown External API endpoint: ${req.method} ${pathname}`, 'invalid_request_error', 'ENDPOINT_NOT_FOUND');
       res.writeHead(notFound.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
       return res.end(JSON.stringify(notFound.body));
@@ -6760,9 +6909,21 @@ async function handleRequest(req, res) {
           aiPoolState: aiPool.getPublicState()
         });
         const eligible = externalApi.getEligibleNodesForKey(key, { config, linkedNodes: allNodes });
+        let hasStoredSecret = false;
+        let secretVerified = null;
+        try {
+          const revealed = externalApi.revealKeySecret(id);
+          hasStoredSecret = Boolean(revealed.secret);
+          if (revealed.secret && key.keyHash) {
+            const actualHash = crypto.createHash('sha256').update(revealed.secret, 'utf8').digest('hex');
+            secretVerified = actualHash === key.keyHash;
+          }
+        } catch {}
         return sendJson(res, 200, {
           ok: true,
           latencyMs: Date.now() - t0,
+          hasStoredSecret,
+          secretVerified,
           eligibleNodesCount: eligible.length,
           modelsCount: list.data.length,
           sampleModels: list.data.slice(0, 8).map((m) => m.id)
@@ -12107,6 +12268,19 @@ async function handleRequest(req, res) {
       }
 
       // === PEER-AUTHENTICATED AI MODEL CONTROL & SWARM WORKER/HOST ENDPOINTS ===
+      if (req.method === 'POST' && pathname === '/api/peer-ai/ext-api/lookup-key-hash') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const keyHash = String(body?.keyHash || '').trim().toLowerCase();
+        const foundKey = keyHash ? externalApi.findKeyByHash(keyHash) : null;
+        return sendJson(res, 200, {
+          ok: true,
+          found: Boolean(foundKey),
+          ownerNodeId: config.nodeId,
+          ownerNodeName: config.nodeName,
+          key: foundKey ? externalApi.sanitizeKeyForUi(foundKey) : null
+        });
+      }
+
       if (req.method === 'POST' && pathname === '/api/peer-ai/switch-model') {
         const body = await readJsonBody(req);
         const out = await switchOllamaModel(config.ollamaUrl, {
