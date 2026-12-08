@@ -19,6 +19,29 @@
   let activeTtsSession = null;
   let activeTtsResumeTimer = null;
   let activeTtsWatchdog = null;
+  let consecutiveNoSpeech = 0;
+
+  let browserSttFailed = false;
+  try {
+    browserSttFailed = global.sessionStorage?.getItem('tunlink_voice_browser_stt_failed') === '1';
+  } catch {}
+
+  function setBrowserSttFailed(val) {
+    browserSttFailed = Boolean(val);
+    try {
+      if (global.sessionStorage) {
+        if (browserSttFailed) global.sessionStorage.setItem('tunlink_voice_browser_stt_failed', '1');
+        else global.sessionStorage.removeItem('tunlink_voice_browser_stt_failed');
+      }
+    } catch {}
+  }
+
+  function fetchWithBoundedTimeout(promise, ms = 1200) {
+    return Promise.race([
+      promise,
+      new Promise((resolve) => setTimeout(() => resolve(null), ms))
+    ]);
+  }
 
   function cleanTextForSpeech(raw) {
     return String(raw || '')
@@ -245,6 +268,11 @@
 
     if (onStart) onStart();
 
+    if (!cachedCapabilities) {
+      await fetchWithBoundedTimeout(fetchCapabilities(), 1500);
+      if (activeTtsSession !== session) return;
+    }
+
     const shouldTryServer = preferServerTts || voiceURI === '__server__' || (!bestVoice && cachedCapabilities?.tts?.available);
     if (shouldTryServer) {
       try {
@@ -348,13 +376,125 @@
     return `${base} ${spoken}`.trim();
   }
 
+  async function listMicrophones() {
+    if (!global.navigator?.mediaDevices?.enumerateDevices) return [];
+    try {
+      const devices = await global.navigator.mediaDevices.enumerateDevices();
+      return devices
+        .filter((d) => d && d.kind === 'audioinput')
+        .map((d, idx) => ({
+          deviceId: d.deviceId || '',
+          label: d.label || `Micro ${idx + 1}`,
+          groupId: d.groupId || ''
+        }));
+    } catch {
+      return [];
+    }
+  }
+
+  async function openMicStream(deviceId = '') {
+    const baseAudio = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true
+    };
+    const cleanId = String(deviceId || '').trim();
+    if (!cleanId) {
+      return global.navigator.mediaDevices.getUserMedia({ audio: baseAudio });
+    }
+    try {
+      return await global.navigator.mediaDevices.getUserMedia({
+        audio: { ...baseAudio, deviceId: { exact: cleanId } }
+      });
+    } catch (err) {
+      if (err?.name === 'OverconstrainedError' || err?.name === 'NotFoundError') {
+        return global.navigator.mediaDevices.getUserMedia({ audio: baseAudio });
+      }
+      throw err;
+    }
+  }
+
+  async function testMicrophone({ deviceId = '', durationMs = 2500, onLevel = null } = {}) {
+    if (!global.navigator?.mediaDevices?.getUserMedia) {
+      return { ok: false, peakRms: 0, avgRms: 0, deviceLabel: '', silent: true, error: 'Trình duyệt không hỗ trợ truy cập Micro.' };
+    }
+    let stream = null;
+    let src = null;
+    let timer = null;
+    try {
+      stream = await openMicStream(deviceId);
+    } catch (err) {
+      const denied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
+      return {
+        ok: false,
+        peakRms: 0,
+        avgRms: 0,
+        deviceLabel: '',
+        silent: true,
+        error: denied ? 'Chưa cấp quyền Micro trên trình duyệt.' : `Không mở được Micro: ${err?.message || 'Lỗi thiết bị'}`
+      };
+    }
+
+    const track = stream.getAudioTracks?.()[0];
+    const deviceLabel = track?.label || 'Micro mặc định';
+    let peakRms = 0;
+    let sumRms = 0;
+    let samples = 0;
+
+    try {
+      const Ctx = global.AudioContext || global.webkitAudioContext;
+      if (Ctx) {
+        if (!audioCtx) audioCtx = new Ctx();
+        if (audioCtx.state === 'suspended') await audioCtx.resume().catch(() => {});
+        src = audioCtx.createMediaStreamSource(stream);
+        const an = audioCtx.createAnalyser();
+        an.fftSize = 512;
+        src.connect(an);
+        const buf = new Uint8Array(an.fftSize);
+        await new Promise((resolve) => {
+          const startedAt = Date.now();
+          timer = setInterval(() => {
+            an.getByteTimeDomainData(buf);
+            let s = 0;
+            for (let i = 0; i < buf.length; i++) {
+              const v = (buf[i] - 128) / 128;
+              s += v * v;
+            }
+            const rms = Math.sqrt(s / buf.length);
+            if (rms > peakRms) peakRms = rms;
+            sumRms += rms;
+            samples += 1;
+            const norm = Math.min(1, rms > 0.002 ? Math.pow(rms * 10, 0.72) : 0);
+            if (onLevel) onLevel(norm);
+            if (Date.now() - startedAt >= durationMs) {
+              clearInterval(timer);
+              timer = null;
+              resolve();
+            }
+          }, 60);
+        });
+      } else {
+        await new Promise((r) => setTimeout(r, Math.min(durationMs, 600)));
+      }
+      const avgRms = samples > 0 ? sumRms / samples : 0;
+      const silent = peakRms < 0.0012;
+      return { ok: !silent, peakRms, avgRms, deviceLabel, silent, error: silent ? 'Không thu được tín hiệu âm thanh từ Micro.' : '' };
+    } finally {
+      if (timer) clearInterval(timer);
+      if (src) { try { src.disconnect(); } catch {} }
+      try { stream.getTracks().forEach((t) => t.stop()); } catch {}
+      if (onLevel) onLevel(0);
+    }
+  }
+
   function createSession({
     lang = 'vi-VN',
     engine = 'auto', // auto | browser | server
     autoSubmit = false,
     continuous = false,
     baseText = '',
-    vadSilenceMs = 1500,
+    deviceId = '',
+    vadSilenceMs = 1600,
     maxRecordMs = 45000,
     onStart = null,
     onInterim = null,
@@ -375,7 +515,20 @@
     let maxTimer = null;
     let analyserSrc = null;
     let analyser = null;
-    let finalTranscript = '';
+    let browserSilenceTimer = null;
+    let browserPulseTimer = null;
+
+    const cleanupBrowserTimers = () => {
+      if (browserSilenceTimer) {
+        clearTimeout(browserSilenceTimer);
+        browserSilenceTimer = null;
+      }
+      if (browserPulseTimer) {
+        clearInterval(browserPulseTimer);
+        browserPulseTimer = null;
+      }
+      if (onLevel) onLevel(0);
+    };
 
     const cleanupMedia = () => {
       if (meterTimer) {
@@ -410,13 +563,7 @@
       if (onState) onState('requesting-mic', '🎙️ Đang xin quyền Micro...');
 
       try {
-        mediaStream = await global.navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true
-          }
-        });
+        mediaStream = await openMicStream(deviceId);
       } catch (err) {
         const denied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
         const msg = denied
@@ -442,9 +589,14 @@
       let discardAudio = !commitOnStop;
       let heardSpeech = false;
       let lastSpeechAt = Date.now();
+      let maxRms = 0;
+      let noiseFloor = 0.004;
+      let noiseSum = 0;
+      let noiseSamples = 0;
+      let submitSettled = false;
       const startedAt = Date.now();
 
-      // Volume meter + optional VAD auto-stop for hands-free Voice Chat / autoSubmit
+      // Adaptive noise floor + volume meter + VAD auto-stop
       try {
         const Ctx = global.AudioContext || global.webkitAudioContext;
         if (Ctx) {
@@ -464,16 +616,24 @@
               sum += v * v;
             }
             const rms = Math.sqrt(sum / dataArr.length);
-            const norm = Math.min(1, rms * 4.5);
+            if (rms > maxRms) maxRms = rms;
+            const elapsed = Date.now() - startedAt;
+            if (elapsed <= 350) {
+              noiseSum += rms;
+              noiseSamples += 1;
+              noiseFloor = Math.max(0.0025, noiseSum / Math.max(1, noiseSamples));
+            }
+            const speechThreshold = Math.max(0.008, Math.min(0.025, noiseFloor * 2.4));
+            const norm = Math.min(1, rms > 0.002 ? Math.pow(rms * 10, 0.72) : 0);
             if (onLevel) onLevel(norm);
 
-            if (rms > 0.022) {
+            if (rms > speechThreshold) {
               heardSpeech = true;
               lastSpeechAt = Date.now();
             } else if (
               autoSubmit &&
               heardSpeech &&
-              Date.now() - startedAt > 900 &&
+              elapsed > 850 &&
               Date.now() - lastSpeechAt >= vadSilenceMs
             ) {
               if (mediaRec && mediaRec.state === 'recording') {
@@ -501,6 +661,7 @@
 
       mediaRec.onstop = async () => {
         const usedMime = mediaRec?.mimeType || mimeType || 'audio/webm';
+        const duration = Date.now() - startedAt;
         cleanupMedia();
         mediaRec = null;
         if (discardAudio) {
@@ -509,22 +670,35 @@
         }
         const blob = new Blob(audioChunks, { type: usedMime });
         audioChunks = [];
+        if (duration >= 1000 && noiseSamples > 0 && maxRms < 0.0012) {
+          if (onError) {
+            onError(
+              'Micro không có tín hiệu âm thanh (có thể đang tắt tiếng hoặc chọn sai thiết bị Micro). Hãy bấm "Thử Micro" trong Cài đặt giọng nói.',
+              'silent-mic'
+            );
+          }
+          return;
+        }
         if (blob.size < 450) {
           if (onError) onError('', 'no-speech');
           return;
         }
         if (onState) onState('transcribing', '⏳ Đang chuyển giọng nói thành chữ...');
         try {
+          const fetchOpts = {
+            method: 'POST',
+            headers: {
+              'Content-Type': usedMime,
+              'X-Voice-Lang': lang
+            },
+            body: blob
+          };
+          if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+            fetchOpts.signal = AbortSignal.timeout(45_000);
+          }
           const res = await fetch(
             `/api/chat/voice/transcribe?lang=${encodeURIComponent(lang)}&mime=${encodeURIComponent(usedMime)}`,
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': usedMime,
-                'X-Voice-Lang': lang
-              },
-              body: blob
-            }
+            fetchOpts
           );
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
@@ -537,11 +711,19 @@
             if (onError) onError('', 'no-speech');
             return;
           }
+          if (submitSettled) return;
+          submitSettled = true;
           const combined = joinTranscript(baseText, text);
           if (onFinal) onFinal(combined, text);
           if (autoSubmit && onSubmit) onSubmit(combined);
         } catch (err) {
-          if (onError) onError(`Lỗi kết nối nhận diện giọng nói: ${err?.message || 'Network'}`, 'transcribe-error');
+          const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+          if (onError) {
+            onError(
+              isTimeout ? 'Quá thời gian chờ nhận diện giọng nói trên máy chủ.' : `Lỗi kết nối nhận diện giọng nói: ${err?.message || 'Network'}`,
+              'transcribe-error'
+            );
+          }
         }
       };
 
@@ -560,85 +742,199 @@
     const startBrowserRec = () => {
       modeUsed = 'browser';
       unlockAudio();
+      const ua = String(global.navigator?.userAgent || '');
+      const isIosDevice = /iPad|iPhone|iPod/.test(ua);
       const r = new SpeechRecCtor();
       r.lang = lang;
       r.interimResults = true;
-      r.continuous = Boolean(continuous || !autoSubmit);
+      r.continuous = !isIosDevice || Boolean(continuous);
       r.maxAlternatives = 1;
       rec = r;
-      finalTranscript = '';
+
+      let finalText = '';
+      let latestInterim = '';
       let switchedToServer = false;
       let cancelRequested = false;
+      let settled = false;
+      let heardSound = false;
+      let heardSpeech = false;
+      let speechActive = false;
+
+      const canServerFallback = () => Boolean(engine === 'auto' && hasMediaRec && cachedCapabilities?.stt?.available);
+
+      const triggerServerFallback = (reason) => {
+        if (switchedToServer || cancelRequested) return;
+        switchedToServer = true;
+        setBrowserSttFailed(true);
+        cleanupBrowserTimers();
+        try { r.onend = null; r.onerror = null; r.onresult = null; r.stop(); } catch {}
+        rec = null;
+        if (onEngineFallback) onEngineFallback(reason);
+        startRecorder({ commitOnStop: true });
+      };
+
+      const startBrowserMeterPulse = () => {
+        if (browserPulseTimer || !onLevel) return;
+        onLevel(0.14);
+        browserPulseTimer = setInterval(() => {
+          if (!rec || stopped || cancelRequested) return;
+          if (speechActive) {
+            const amp = 0.42 + (Date.now() % 400) / 1000;
+            onLevel(Math.min(0.88, amp));
+          } else {
+            onLevel(0.14);
+          }
+        }, 120);
+      };
+
+      const commitAndFinish = ({ stopRec = false } = {}) => {
+        if (settled || switchedToServer || cancelRequested) return;
+        settled = true;
+        cleanupBrowserTimers();
+        const raw = `${finalText} ${latestInterim}`.trim();
+        if (stopRec && rec) {
+          try {
+            rec.onend = null;
+            rec.stop();
+          } catch {}
+          rec = null;
+        }
+        if (raw) {
+          consecutiveNoSpeech = 0;
+          const combined = joinTranscript(baseText, raw);
+          if (onFinal) onFinal(combined, raw);
+          if (autoSubmit && onSubmit) onSubmit(combined);
+        } else {
+          consecutiveNoSpeech += 1;
+          if ((heardSpeech || heardSound || consecutiveNoSpeech >= 2) && canServerFallback()) {
+            settled = false;
+            triggerServerFallback(heardSpeech || heardSound ? 'silent-browser-stt' : 'repeated-no-speech');
+            return;
+          }
+          if (!stopped && onError) onError('', 'no-speech');
+        }
+      };
+
+      const scheduleSilenceCommit = () => {
+        if (!autoSubmit) return;
+        if (browserSilenceTimer) clearTimeout(browserSilenceTimer);
+        browserSilenceTimer = setTimeout(() => {
+          const raw = `${finalText} ${latestInterim}`.trim();
+          if (raw && !settled && !cancelRequested && !switchedToServer) {
+            commitAndFinish({ stopRec: true });
+          }
+        }, vadSilenceMs);
+      };
 
       r.onstart = () => {
+        startBrowserMeterPulse();
         if (onStart) onStart('browser');
         if (onState) onState('listening', '🎙️ Đang lắng nghe giọng nói...');
       };
 
+      r.onaudiostart = () => {
+        heardSound = true;
+        startBrowserMeterPulse();
+      };
+      r.onsoundstart = () => {
+        heardSound = true;
+      };
+      r.onspeechstart = () => {
+        heardSpeech = true;
+        speechActive = true;
+        if (onLevel) onLevel(0.65);
+      };
+      r.onspeechend = () => {
+        speechActive = false;
+        if (onLevel) onLevel(0.16);
+      };
+      r.onsoundend = () => {
+        speechActive = false;
+      };
+
       r.onresult = (event) => {
-        let interim = '';
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const piece = event.results[i][0]?.transcript || '';
-          if (event.results[i].isFinal) {
-            finalTranscript += piece + ' ';
-          } else {
-            interim += piece;
-          }
+        let fin = '';
+        let intr = '';
+        for (let i = 0; i < event.results.length; i++) {
+          const resItem = event.results[i];
+          const piece = resItem?.[0]?.transcript || '';
+          if (resItem?.isFinal) fin += `${piece} `;
+          else intr += piece;
         }
-        const raw = `${finalTranscript}${interim}`.trim();
+        finalText = fin.trim();
+        latestInterim = intr.trim();
+        const raw = `${finalText} ${latestInterim}`.trim();
+        if (raw) {
+          heardSpeech = true;
+          consecutiveNoSpeech = 0;
+          scheduleSilenceCommit();
+        }
         const combined = joinTranscript(baseText, raw);
         if (onInterim) onInterim(combined, raw);
       };
 
       r.onerror = (event) => {
         const code = event?.error || 'unknown';
-        if (
-          engine === 'auto' &&
-          hasMediaRec &&
-          (code === 'network' || code === 'service-not-allowed' || code === 'language-not-supported')
-        ) {
-          switchedToServer = true;
-          try { r.onend = null; r.stop(); } catch {}
-          rec = null;
-          if (onEngineFallback) onEngineFallback(code);
-          startRecorder({ commitOnStop: true });
+        if (code === 'aborted' && cancelRequested) {
+          cleanupBrowserTimers();
           return;
         }
-        if (code === 'aborted' && cancelRequested) return;
+        const fallbackCodes = new Set(['network', 'service-not-allowed', 'language-not-supported', 'bad-grammar', 'aborted']);
+        if (fallbackCodes.has(code) && canServerFallback()) {
+          triggerServerFallback(code);
+          return;
+        }
+        cleanupBrowserTimers();
         if (code === 'not-allowed') {
           if (onError) onError('Chưa cấp quyền Micro. Hãy cho phép quyền Micro trên trình duyệt.', 'not-allowed');
           return;
         }
         if (code === 'no-speech') {
+          consecutiveNoSpeech += 1;
+          if ((heardSpeech || heardSound || consecutiveNoSpeech >= 2) && canServerFallback()) {
+            triggerServerFallback('no-speech');
+            return;
+          }
           if (onError) onError('', 'no-speech');
           return;
         }
-        if (code !== 'aborted') {
-          if (onError) onError(`Lỗi nhận diện giọng nói: ${code}`, code);
+        if (fallbackCodes.has(code)) {
+          if (onError) {
+            onError(
+              'Trình duyệt không kết nối được dịch vụ nhận diện giọng nói và máy chủ chưa có bộ STT dự phòng.',
+              'needs-stt-engine'
+            );
+          }
+          return;
         }
+        if (onError) onError(`Lỗi nhận diện giọng nói: ${code}`, code);
       };
 
       r.onend = () => {
         rec = null;
-        if (switchedToServer || cancelRequested) return;
-        const raw = finalTranscript.trim();
-        const combined = joinTranscript(baseText, raw);
-        if (raw && onFinal) onFinal(combined, raw);
-        if (raw && autoSubmit && onSubmit) {
-          onSubmit(combined);
-        } else if (!raw && !stopped) {
-          if (onError) onError('', 'no-speech');
+        if (switchedToServer || cancelRequested || settled) {
+          cleanupBrowserTimers();
+          return;
         }
+        commitAndFinish({ stopRec: false });
       };
 
       r._markCancel = () => {
         cancelRequested = true;
+        cleanupBrowserTimers();
+      };
+
+      r._flushCommit = () => {
+        commitAndFinish({ stopRec: true });
       };
 
       try {
         r.start();
       } catch (err) {
-        if (engine === 'auto' && hasMediaRec) {
+        cleanupBrowserTimers();
+        if (canServerFallback()) {
+          triggerServerFallback('start-throw');
+        } else if (engine === 'auto' && hasMediaRec) {
           startRecorder({ commitOnStop: true });
         } else if (onError) {
           onError(`Không mở được Micro: ${err?.message || ''}`, 'mic-error');
@@ -663,8 +959,14 @@
         startBrowserRec();
         return;
       }
-      // engine === 'auto'
-      if (SpeechRecCtor) {
+      // engine === 'auto': probe server capabilities briefly so Linux/Brave/blocked WebSpeech uses Server AI directly
+      await fetchWithBoundedTimeout(fetchCapabilities(), 1200);
+      if (stopped) return;
+      const serverSttAvailable = Boolean(cachedCapabilities?.stt?.available);
+      const isBrave = Boolean(global.navigator?.brave);
+      if (serverSttAvailable && hasMediaRec && (!SpeechRecCtor || browserSttFailed || isBrave)) {
+        await startRecorder({ commitOnStop: true });
+      } else if (SpeechRecCtor) {
         startBrowserRec();
       } else if (hasMediaRec) {
         await startRecorder({ commitOnStop: true });
@@ -675,10 +977,12 @@
 
     const stop = ({ commit = true } = {}) => {
       stopped = true;
+      cleanupBrowserTimers();
       if (rec) {
         try {
           if (!commit && rec._markCancel) rec._markCancel();
-          rec.stop();
+          if (commit && rec._flushCommit) rec._flushCommit();
+          else rec.stop();
         } catch {}
         rec = null;
       }
@@ -713,6 +1017,8 @@
     pickBestVoice,
     unlockAudio,
     fetchCapabilities,
+    listMicrophones,
+    testMicrophone,
     speak,
     stopSpeaking,
     createSession

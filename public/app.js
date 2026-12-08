@@ -8639,10 +8639,13 @@ let lastQchatSelectFp = '';
 let qchatAutoTts = localStorage.getItem('tunlink_qchat_tts') === '1';
 let qchatLastSpokenFp = '';
 let qchatVoiceSession = null;
+let qchatVoiceSeq = 0;
 let qchatListening = false;
+let qchatTranscribing = false;
 let qchatSpeaking = false;
 let qchatVoiceCallActive = false;
 let qchatWaitingVoiceJobId = null;
+let qchatCapsFetched = false;
 
 function qchatSpeak(raw, onDone = null) {
   const voice = window.TunLinkVoice;
@@ -8672,9 +8675,14 @@ function qchatSpeak(raw, onDone = null) {
 
 function stopQchatVoiceSession({ commit = false } = {}) {
   qchatListening = false;
-  if (qchatVoiceSession) {
-    try { qchatVoiceSession.stop({ commit }); } catch {}
+  const sess = qchatVoiceSession;
+  if (!commit) {
+    qchatVoiceSeq += 1;
     qchatVoiceSession = null;
+    qchatTranscribing = false;
+  }
+  if (sess) {
+    try { sess.stop({ commit }); } catch {}
   }
   updateQchatVoiceBtns();
 }
@@ -8689,38 +8697,51 @@ function startQchatListening({ autoSubmit = true } = {}) {
   voice.stopSpeaking?.();
   stopQchatVoiceSession({ commit: false });
 
+  const mySeq = ++qchatVoiceSeq;
   const inp = document.getElementById('qchat-input');
   const statusEl = document.getElementById('qchat-status');
   const lang = localStorage.getItem('tunlink_voice_lang') || 'vi-VN';
   const engine = localStorage.getItem('tunlink_voice_stt_engine') || 'auto';
+  const deviceId = localStorage.getItem('tunlink_voice_mic_device') || '';
 
-  qchatVoiceSession = voice.createSession({
+  const session = voice.createSession({
     lang,
     engine,
     autoSubmit,
     continuous: !autoSubmit,
     baseText: !autoSubmit && inp ? inp.value : '',
+    deviceId,
     onStart: (used) => {
+      if (mySeq !== qchatVoiceSeq) return;
       qchatListening = true;
+      qchatTranscribing = false;
       if (statusEl) statusEl.textContent = `🎙️ Đang nghe (${used === 'server' ? 'Server AI' : 'Trình duyệt'})...`;
       updateQchatVoiceBtns();
     },
     onState: (phase, detail) => {
+      if (mySeq !== qchatVoiceSeq) return;
+      qchatTranscribing = phase === 'transcribing';
       qchatListening = phase === 'listening';
       if (statusEl && detail) statusEl.textContent = detail;
       updateQchatVoiceBtns();
     },
     onInterim: (combined) => {
+      if (mySeq !== qchatVoiceSeq) return;
       if (inp && combined) inp.value = combined;
     },
     onFinal: (combined) => {
+      if (mySeq !== qchatVoiceSeq) return;
       qchatListening = false;
+      qchatTranscribing = false;
+      if (qchatVoiceSession === session) qchatVoiceSession = null;
       if (inp && combined) inp.value = combined;
       updateQchatVoiceBtns();
     },
     onSubmit: (combined) => {
+      if (mySeq !== qchatVoiceSeq) return;
       qchatListening = false;
-      qchatVoiceSession = null;
+      qchatTranscribing = false;
+      if (qchatVoiceSession === session) qchatVoiceSession = null;
       if (inp && combined) inp.value = combined;
       updateQchatVoiceBtns();
       if (String(combined || '').trim()) {
@@ -8728,21 +8749,28 @@ function startQchatListening({ autoSubmit = true } = {}) {
         submitQuickChat(null, { fromVoice: true });
       }
     },
+    onEngineFallback: () => {
+      if (mySeq !== qchatVoiceSeq) return;
+      if (statusEl) statusEl.textContent = '☁️ Tự chuyển sang ghi âm Server AI...';
+    },
     onError: (msg, code) => {
+      if (mySeq !== qchatVoiceSeq) return;
       qchatListening = false;
-      qchatVoiceSession = null;
+      qchatTranscribing = false;
+      if (qchatVoiceSession === session) qchatVoiceSession = null;
       if (code === 'no-speech') {
         if (qchatVoiceCallActive && !qchatSpeaking && !qchatWaitingVoiceJobId) {
           setTimeout(() => {
-            if (qchatVoiceCallActive && !qchatListening && !qchatSpeaking && !qchatWaitingVoiceJobId) {
+            if (mySeq === qchatVoiceSeq && qchatVoiceCallActive && !qchatListening && !qchatSpeaking && !qchatWaitingVoiceJobId) {
               startQchatListening({ autoSubmit: true });
             }
           }, 550);
-        } else if (statusEl) {
-          statusEl.textContent = 'Sẵn sàng';
+        } else {
+          if (statusEl) statusEl.textContent = 'Sẵn sàng';
+          showToast('🎙️ Chưa nghe rõ giọng nói. Hãy nói sát Micro hơn.');
         }
       } else {
-        if (code === 'not-allowed' || code === 'needs-stt-engine' || code === 'unsupported' || code === 'no-media') {
+        if (code === 'not-allowed' || code === 'needs-stt-engine' || code === 'unsupported' || code === 'no-media' || code === 'silent-mic') {
           qchatVoiceCallActive = false;
         }
         if (msg) showToast(`⚠️ ${msg}`);
@@ -8751,16 +8779,21 @@ function startQchatListening({ autoSubmit = true } = {}) {
       updateQchatVoiceBtns();
     }
   });
-  qchatVoiceSession.start();
+  qchatVoiceSession = session;
+  session.start();
 }
 
 function updateQchatVoiceBtns() {
+  if (!qchatCapsFetched && window.TunLinkVoice?.fetchCapabilities) {
+    qchatCapsFetched = true;
+    window.TunLinkVoice.fetchCapabilities().catch(() => {});
+  }
   const micBtn = document.getElementById('btn-qchat-mic');
   const voiceCallBtn = document.getElementById('btn-qchat-voice-call');
   const ttsBtn = document.getElementById('btn-qchat-tts');
   if (micBtn) {
     micBtn.classList.toggle('btn-mic-listening', qchatListening);
-    micBtn.textContent = qchatListening ? '⏹️ Dừng' : '🎙️ Nói';
+    micBtn.textContent = qchatTranscribing ? '⏳ Đang dịch' : (qchatListening ? '⏹️ Dừng' : '🎙️ Nói');
   }
   if (voiceCallBtn) {
     voiceCallBtn.classList.toggle('btn-mic-listening', qchatVoiceCallActive);

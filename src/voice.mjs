@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { getEnhancedEnv } from './ai-models.mjs';
 
@@ -74,15 +74,94 @@ async function commandCheck(bin, args = ['--version'], timeout = 2500) {
   }
 }
 
-export async function detectLocalVoiceTools({ force = false } = {}) {
+export function getVoiceVenvPaths({
+  homeDir = os.homedir(),
+  platform = process.platform,
+  env = process.env
+} = {}) {
+  const cleanHome = String(homeDir || os.homedir() || '.');
+  if (platform === 'win32') {
+    const localApp = env?.LOCALAPPDATA || path.win32.join(cleanHome, 'AppData', 'Local');
+    const venvDir = path.win32.join(localApp, 'TunLink', 'voice-venv');
+    return {
+      venvDir,
+      pythonCandidates: [
+        path.win32.join(venvDir, 'Scripts', 'python.exe'),
+        'python',
+        'py'
+      ],
+      edgeTtsCandidates: [
+        path.win32.join(venvDir, 'Scripts', 'edge-tts.exe'),
+        'edge-tts'
+      ]
+    };
+  }
+  const venvDir = path.posix.join(cleanHome, '.local', 'share', 'tunlink-voice', 'venv');
+  return {
+    venvDir,
+    pythonCandidates: [
+      path.posix.join(venvDir, 'bin', 'python'),
+      path.posix.join(venvDir, 'bin', 'python3'),
+      'python3',
+      'python'
+    ],
+    edgeTtsCandidates: [
+      path.posix.join(venvDir, 'bin', 'edge-tts'),
+      'edge-tts'
+    ]
+  };
+}
+
+export async function detectLocalVoiceTools({ force = false, customPaths = null } = {}) {
   const now = Date.now();
-  if (!force && cachedLocalVoiceTools && now - cachedLocalVoiceAt < 60_000) {
+  if (!force && !customPaths && cachedLocalVoiceTools && now - cachedLocalVoiceAt < 60_000) {
     return cachedLocalVoiceTools;
   }
-  const [hasWhisperCli, hasFasterWhisper, hasEdgeTts, hasPiper, hasEspeakNg] = await Promise.all([
+  const paths = customPaths || getVoiceVenvPaths();
+  const pyList = Array.isArray(paths.pythonCandidates) ? paths.pythonCandidates : ['python3'];
+  const edgeList = Array.isArray(paths.edgeTtsCandidates) ? paths.edgeTtsCandidates : ['edge-tts'];
+
+  let pythonBin = null;
+  let hasFasterWhisper = false;
+  for (const py of pyList) {
+    if (!py) continue;
+    // Skip checking non-existent absolute paths to avoid slow spawns
+    if (path.isAbsolute(py) && !fs.existsSync(py)) continue;
+    if (await commandCheck(py, ['-c', 'import faster_whisper'], 4000)) {
+      pythonBin = py;
+      hasFasterWhisper = true;
+      break;
+    }
+  }
+
+  let edgeTtsBin = null;
+  let edgeTtsUseModule = false;
+  let hasEdgeTts = false;
+  for (const bin of edgeList) {
+    if (!bin) continue;
+    if (path.isAbsolute(bin) && !fs.existsSync(bin)) continue;
+    if (await commandCheck(bin, ['--version'], 3500)) {
+      edgeTtsBin = bin;
+      hasEdgeTts = true;
+      break;
+    }
+  }
+  if (!hasEdgeTts) {
+    const pyCheckList = pythonBin ? [pythonBin, ...pyList.filter((p) => p !== pythonBin)] : pyList;
+    for (const py of pyCheckList) {
+      if (!py) continue;
+      if (path.isAbsolute(py) && !fs.existsSync(py)) continue;
+      if (await commandCheck(py, ['-m', 'edge_tts', '--version'], 3500)) {
+        pythonBin = pythonBin || py;
+        edgeTtsUseModule = true;
+        hasEdgeTts = true;
+        break;
+      }
+    }
+  }
+
+  const [hasWhisperCli, hasPiper, hasEspeakNg] = await Promise.all([
     commandCheck('whisper', ['--help']),
-    commandCheck('python3', ['-c', 'import faster_whisper']),
-    commandCheck('edge-tts', ['--version']),
     commandCheck('piper', ['--help']),
     commandCheck('espeak-ng', ['--version'])
   ]);
@@ -91,9 +170,12 @@ export async function detectLocalVoiceTools({ force = false } = {}) {
     hasFasterWhisper,
     hasEdgeTts,
     hasPiper,
-    hasEspeakNg
+    hasEspeakNg,
+    pythonBin,
+    edgeTtsBin,
+    edgeTtsUseModule
   };
-  cachedLocalVoiceAt = now;
+  if (!customPaths) cachedLocalVoiceAt = now;
   return cachedLocalVoiceTools;
 }
 
@@ -141,7 +223,14 @@ function classifySttProviders(apiProviders, localTools) {
     }
   }
   if (localTools?.hasFasterWhisper) {
-    stt.push({ id: 'local-faster-whisper', kind: 'local-faster-whisper', provider: 'faster-whisper', label: 'Local Faster-Whisper', model: 'base' });
+    stt.push({
+      id: 'local-faster-whisper',
+      kind: 'local-faster-whisper',
+      provider: 'faster-whisper',
+      label: 'Local Faster-Whisper',
+      model: process.env.TUNLINK_WHISPER_MODEL || 'base',
+      pythonBin: localTools.pythonBin || 'python3'
+    });
   }
   if (localTools?.hasWhisperCli) {
     stt.push({ id: 'local-whisper-cli', kind: 'local-whisper-cli', provider: 'whisper', label: 'Local Whisper CLI', model: 'base' });
@@ -167,7 +256,16 @@ function classifyTtsProviders(apiProviders, localTools) {
     }
   }
   if (localTools?.hasEdgeTts) {
-    tts.push({ id: 'local-edge-tts', kind: 'local-edge-tts', provider: 'edge-tts', label: 'Edge Neural TTS', model: 'neural' });
+    tts.push({
+      id: 'local-edge-tts',
+      kind: 'local-edge-tts',
+      provider: 'edge-tts',
+      label: 'Edge Neural TTS',
+      model: 'neural',
+      edgeTtsBin: localTools.edgeTtsBin || 'edge-tts',
+      edgeTtsUseModule: Boolean(localTools.edgeTtsUseModule),
+      pythonBin: localTools.pythonBin || 'python3'
+    });
   }
   if (localTools?.hasEspeakNg) {
     tts.push({ id: 'local-espeak-ng', kind: 'local-espeak-ng', provider: 'espeak-ng', label: 'eSpeak-NG (Offline)', model: 'espeak-ng' });
@@ -263,6 +361,196 @@ async function transcribeWithGemini(providerCfg, audioBuffer, audioMeta, langInf
     .trim();
 }
 
+const WHISPER_WORKER_SCRIPT = `
+import json, os, sys
+from faster_whisper import WhisperModel
+
+model_name = os.environ.get("TUNLINK_WHISPER_MODEL", "base") or "base"
+threads = max(1, min(8, int(os.environ.get("TUNLINK_WHISPER_THREADS", "4") or "4")))
+model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=threads)
+sys.stdout.write(json.dumps({"ready": True}) + "\\n")
+sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req_id = None
+    try:
+        req = json.loads(line)
+        req_id = req.get("id")
+        audio_path = req["path"]
+        lang = req.get("language") or "vi"
+        segs, _ = model.transcribe(
+            audio_path,
+            language=lang,
+            beam_size=1,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 450},
+            condition_on_previous_text=False
+        )
+        text = " ".join(s.text.strip() for s in segs).strip()
+        if not text:
+            segs2, _ = model.transcribe(
+                audio_path,
+                language=lang,
+                beam_size=1,
+                vad_filter=False,
+                condition_on_previous_text=False
+            )
+            text = " ".join(s.text.strip() for s in segs2).strip()
+        sys.stdout.write(json.dumps({"id": req_id, "ok": True, "text": text}) + "\\n")
+    except Exception as exc:
+        sys.stdout.write(json.dumps({"id": req_id, "ok": False, "error": str(exc)}) + "\\n")
+    sys.stdout.flush()
+`.trim();
+
+class LocalWhisperWorker {
+  constructor() {
+    this.proc = null;
+    this.pythonBin = null;
+    this.readyPromise = null;
+    this.pending = new Map();
+    this.buffer = '';
+    this.nextId = 1;
+    this.idleTimer = null;
+    this.queue = Promise.resolve();
+  }
+
+  _bumpIdle() {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => this.stop(), 10 * 60 * 1000);
+    this.idleTimer.unref?.();
+  }
+
+  stop() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    const proc = this.proc;
+    this.proc = null;
+    this.readyPromise = null;
+    this.buffer = '';
+    for (const [, p] of this.pending) {
+      clearTimeout(p.timer);
+      p.reject(new Error('Local Whisper worker stopped'));
+    }
+    this.pending.clear();
+    if (proc) {
+      try { proc.kill('SIGTERM'); } catch {}
+    }
+  }
+
+  _ensureStarted(pythonBin) {
+    if (this.proc && this.readyPromise && this.pythonBin === pythonBin) {
+      return this.readyPromise;
+    }
+    this.stop();
+    this.pythonBin = pythonBin;
+    this.readyPromise = new Promise((resolve, reject) => {
+      const proc = spawn(pythonBin, ['-u', '-c', WHISPER_WORKER_SCRIPT], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: getEnhancedEnv()
+      });
+      this.proc = proc;
+      proc.unref?.();
+      let readySettled = false;
+      const readyTimer = setTimeout(() => {
+        if (!readySettled) {
+          readySettled = true;
+          this.stop();
+          reject(new Error('Local Faster-Whisper worker startup timed out'));
+        }
+      }, 90_000);
+      readyTimer.unref?.();
+
+      let stderrTail = '';
+      proc.stderr?.on('data', (chunk) => {
+        stderrTail = (stderrTail + chunk.toString('utf8')).slice(-600);
+      });
+
+      proc.stdout?.on('data', (chunk) => {
+        this.buffer += chunk.toString('utf8');
+        let idx;
+        while ((idx = this.buffer.indexOf('\n')) !== -1) {
+          const rawLine = this.buffer.slice(0, idx).trim();
+          this.buffer = this.buffer.slice(idx + 1);
+          if (!rawLine) continue;
+          let msg;
+          try {
+            msg = JSON.parse(rawLine);
+          } catch {
+            continue;
+          }
+          if (msg.ready && !readySettled) {
+            readySettled = true;
+            clearTimeout(readyTimer);
+            resolve();
+            continue;
+          }
+          if (msg.id != null && this.pending.has(msg.id)) {
+            const p = this.pending.get(msg.id);
+            this.pending.delete(msg.id);
+            clearTimeout(p.timer);
+            if (msg.ok) p.resolve(String(msg.text || '').trim());
+            else p.reject(new Error(msg.error || 'Whisper transcribe error'));
+          }
+        }
+      });
+
+      proc.on('error', (err) => {
+        clearTimeout(readyTimer);
+        if (!readySettled) {
+          readySettled = true;
+          reject(err);
+        }
+        this.stop();
+      });
+
+      proc.on('exit', (code) => {
+        clearTimeout(readyTimer);
+        if (!readySettled) {
+          readySettled = true;
+          reject(new Error(`Faster-Whisper worker exited (${code}): ${stderrTail}`));
+        }
+        if (this.proc === proc) this.stop();
+      });
+    });
+    return this.readyPromise;
+  }
+
+  transcribe(pythonBin, audioPath, language) {
+    const run = async () => {
+      await this._ensureStarted(pythonBin);
+      this._bumpIdle();
+      const id = this.nextId++;
+      return new Promise((resolve, reject) => {
+        if (!this.proc || !this.proc.stdin?.writable) {
+          return reject(new Error('Faster-Whisper worker stdin unavailable'));
+        }
+        const timer = setTimeout(() => {
+          this.pending.delete(id);
+          reject(new Error('Faster-Whisper transcription timed out'));
+        }, 45_000);
+        timer.unref?.();
+        this.pending.set(id, { resolve, reject, timer });
+        this.proc.stdin.write(JSON.stringify({ id, path: audioPath, language }) + '\n');
+      });
+    };
+    const next = this.queue.then(run, run);
+    this.queue = next.catch(() => {});
+    return next;
+  }
+}
+
+const localWhisperWorker = new LocalWhisperWorker();
+
+export function stopLocalVoiceWorker() {
+  localWhisperWorker.stop();
+}
+
 async function transcribeWithLocalWhisper(providerCfg, audioBuffer, audioMeta, langInfo) {
   const tmpId = crypto.randomBytes(6).toString('hex');
   const tmpDir = path.join(os.tmpdir(), `tunlink-stt-${tmpId}`);
@@ -272,19 +560,29 @@ async function transcribeWithLocalWhisper(providerCfg, audioBuffer, audioMeta, l
   const env = getEnhancedEnv();
   try {
     if (providerCfg.kind === 'local-faster-whisper') {
-      const pyScript = [
-        'import sys',
-        'from faster_whisper import WhisperModel',
-        'model = WhisperModel("base", device="cpu", compute_type="int8")',
-        'segs, _ = model.transcribe(sys.argv[1], language=sys.argv[2], vad_filter=True)',
-        'print(" ".join(s.text.strip() for s in segs).strip())'
-      ].join('\n');
-      const { stdout } = await execFileAsync('python3', ['-c', pyScript, audioPath, langInfo.iso2], {
-        timeout: 90_000,
-        windowsHide: true,
-        env
-      });
-      return String(stdout || '').trim();
+      const pyBin = providerCfg.pythonBin || 'python3';
+      try {
+        return await localWhisperWorker.transcribe(pyBin, audioPath, langInfo.iso2);
+      } catch {
+        const pyScript = [
+          'import os, sys',
+          'from faster_whisper import WhisperModel',
+          'm = os.environ.get("TUNLINK_WHISPER_MODEL", "base") or "base"',
+          'model = WhisperModel(m, device="cpu", compute_type="int8")',
+          'segs, _ = model.transcribe(sys.argv[1], language=sys.argv[2], beam_size=1, vad_filter=True, vad_parameters={"min_silence_duration_ms": 450}, condition_on_previous_text=False)',
+          'txt = " ".join(s.text.strip() for s in segs).strip()',
+          'if not txt:',
+          '    segs2, _ = model.transcribe(sys.argv[1], language=sys.argv[2], beam_size=1, vad_filter=False, condition_on_previous_text=False)',
+          '    txt = " ".join(s.text.strip() for s in segs2).strip()',
+          'print(txt)'
+        ].join('\n');
+        const { stdout } = await execFileAsync(pyBin, ['-c', pyScript, audioPath, langInfo.iso2], {
+          timeout: 90_000,
+          windowsHide: true,
+          env
+        });
+        return String(stdout || '').trim();
+      }
     }
     await execFileAsync(
       'whisper',
@@ -397,15 +695,35 @@ async function synthesizeWithLocalCli(providerCfg, cleanText, langInfo, voice, r
       const edgeVoice = voice && /Neural$/i.test(voice)
         ? voice
         : (langInfo.iso2 === 'vi' ? 'vi-VN-HoaiMyNeural' : 'en-US-AriaNeural');
+      const fallbackVoice = langInfo.iso2 === 'vi' ? 'vi-VN-NamMinhNeural' : 'en-US-GuyNeural';
+      const voiceAttempts = edgeVoice === fallbackVoice ? [edgeVoice, edgeVoice] : [edgeVoice, fallbackVoice];
       const pct = Math.round(((Math.max(0.7, Math.min(1.6, Number(rate) || 1.0)) - 1) * 100));
       const rateFlag = `${pct >= 0 ? '+' : ''}${pct}%`;
-      await execFileAsync('edge-tts', ['--voice', edgeVoice, `--rate=${rateFlag}`, '--text', cleanText, '--write-media', mp3Path], {
-        timeout: 30_000,
-        windowsHide: true,
-        env
-      });
-      const buf = fs.readFileSync(mp3Path);
-      return { buffer: buf, contentType: 'audio/mpeg', provider: 'edge-tts' };
+      let lastErr = null;
+      for (const tryVoice of voiceAttempts) {
+        try {
+          if (providerCfg.edgeTtsUseModule && providerCfg.pythonBin) {
+            await execFileAsync(
+              providerCfg.pythonBin,
+              ['-m', 'edge_tts', '--voice', tryVoice, `--rate=${rateFlag}`, '--text', cleanText, '--write-media', mp3Path],
+              { timeout: 30_000, windowsHide: true, env }
+            );
+          } else {
+            await execFileAsync(
+              providerCfg.edgeTtsBin || 'edge-tts',
+              ['--voice', tryVoice, `--rate=${rateFlag}`, '--text', cleanText, '--write-media', mp3Path],
+              { timeout: 30_000, windowsHide: true, env }
+            );
+          }
+          const buf = fs.readFileSync(mp3Path);
+          if (buf.length > 0) {
+            return { buffer: buf, contentType: 'audio/mpeg', provider: 'edge-tts' };
+          }
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr || new Error('Edge Neural TTS failed after retry');
     }
     const wavPath = `${tmpFile}.wav`;
     const wpm = Math.round(165 * Math.max(0.7, Math.min(1.6, Number(rate) || 1.0)));

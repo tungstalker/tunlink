@@ -69,7 +69,7 @@ import { ActivityMatrix } from './activity-matrix.mjs';
 import { WorkLogManager, WORKLOG_PATH, MAX_WORKLOG_ENTRIES, getFileSizeSafe } from './worklog.mjs';
 import { LogAuditor } from './log-auditor.mjs';
 import { TunnelManager, clearCloudflaredCache, setupCloudflareNamedDomain } from './tunnel.mjs';
-import { getVoiceCapabilities, transcribeAudio, synthesizeSpeech, VoiceEngineError } from './voice.mjs';
+import { getVoiceCapabilities, transcribeAudio, synthesizeSpeech, stopLocalVoiceWorker, VoiceEngineError } from './voice.mjs';
 import { sendWakeOnLan, sendWakeOnLanMany, normalizeMac } from './wol.mjs';
 import {
   getLiveTelemetry,
@@ -198,7 +198,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.17.56';
+let APP_VERSION = '5.17.57';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -12298,6 +12298,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
+    try { stopLocalVoiceWorker(); } catch {}
     try { stopPowerGuard(); } catch {}
     try { tunnel.stop(); } catch {}
     process.exit(0);

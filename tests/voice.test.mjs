@@ -2,12 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import {
   cleanTextForSpeech,
+  detectLocalVoiceTools,
   getVoiceCapabilities,
+  getVoiceVenvPaths,
   normalizeAudioMime,
   normalizeVoiceLang,
+  stopLocalVoiceWorker,
   synthesizeSpeech,
   transcribeAudio,
   VoiceEngineError
@@ -157,4 +161,154 @@ test('Frontend and server wire voice-assistant.js, Voice Chat UI, and /api/chat/
   assert.match(serverMjs, /\/api\/chat\/voice\/capabilities/);
   assert.match(serverMjs, /\/api\/chat\/voice\/transcribe/);
   assert.match(serverMjs, /\/api\/chat\/voice\/tts/);
+  assert.match(serverMjs, /stopLocalVoiceWorker/);
+
+  assert.match(chatHtml, /id="sel-voice-mic-device"/);
+  assert.match(chatHtml, /id="btn-voice-test-mic"/);
+  assert.match(chatJs, /suppressMicClickUntil/);
+  assert.match(chatJs, /voiceSessionSeq/);
+  assert.match(appJs, /qchatVoiceSeq/);
+  assert.match(voiceJs, /listMicrophones/);
+  assert.match(voiceJs, /testMicrophone/);
+  assert.match(voiceJs, /silent-mic/);
+});
+
+test('getVoiceVenvPaths & detectLocalVoiceTools resolve Linux/Windows venv paths and stopLocalVoiceWorker is safe', async () => {
+  const lin = getVoiceVenvPaths({ homeDir: '/home/demo', platform: 'linux' });
+  assert.equal(lin.venvDir, '/home/demo/.local/share/tunlink-voice/venv');
+  assert.equal(lin.pythonCandidates[0], '/home/demo/.local/share/tunlink-voice/venv/bin/python');
+  assert.equal(lin.edgeTtsCandidates[0], '/home/demo/.local/share/tunlink-voice/venv/bin/edge-tts');
+
+  const win = getVoiceVenvPaths({
+    homeDir: 'C:\\Users\\Demo',
+    platform: 'win32',
+    env: { LOCALAPPDATA: 'C:\\Users\\Demo\\AppData\\Local' }
+  });
+  assert.equal(win.venvDir, 'C:\\Users\\Demo\\AppData\\Local\\TunLink\\voice-venv');
+  assert.equal(win.pythonCandidates[0], 'C:\\Users\\Demo\\AppData\\Local\\TunLink\\voice-venv\\Scripts\\python.exe');
+  assert.equal(win.edgeTtsCandidates[0], 'C:\\Users\\Demo\\AppData\\Local\\TunLink\\voice-venv\\Scripts\\edge-tts.exe');
+
+  const missing = await detectLocalVoiceTools({
+    force: true,
+    customPaths: {
+      pythonCandidates: ['/nonexistent/tunlink-venv/bin/python'],
+      edgeTtsCandidates: ['/nonexistent/tunlink-venv/bin/edge-tts']
+    }
+  });
+  assert.equal(missing.hasFasterWhisper, false);
+  assert.equal(missing.hasEdgeTts, false);
+
+  stopLocalVoiceWorker();
+});
+
+test('TunLinkVoice browser session preserves interim transcripts, sets continuous=true, and falls back to server recorder', async () => {
+  const voiceJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'voice-assistant.js'), 'utf8');
+  const recInstances = [];
+  const mediaRecInstances = [];
+  let transcribeCalls = 0;
+
+  class MockSpeechRecognition {
+    constructor() {
+      this.lang = '';
+      this.interimResults = false;
+      this.continuous = false;
+      recInstances.push(this);
+    }
+    start() {
+      if (this.onstart) this.onstart();
+    }
+    stop() {
+      if (this.onend) this.onend();
+    }
+  }
+
+  class MockMediaRecorder {
+    constructor(stream, opts = {}) {
+      this.stream = stream;
+      this.mimeType = opts.mimeType || 'audio/webm';
+      this.state = 'inactive';
+      mediaRecInstances.push(this);
+    }
+    static isTypeSupported() {
+      return true;
+    }
+    start() {
+      this.state = 'recording';
+      if (this.onstart) this.onstart();
+    }
+    stop() {
+      this.state = 'inactive';
+      if (this.ondataavailable) {
+        this.ondataavailable({ data: new Blob([new Uint8Array(900)], { type: this.mimeType }) });
+      }
+      if (this.onstop) this.onstop();
+    }
+  }
+
+  const sandbox = {
+    window: null,
+    navigator: {
+      userAgent: 'Mozilla/5.0 X11; Linux x86_64',
+      mediaDevices: {
+        getUserMedia: async () => ({ getTracks: () => [{ stop() {}, label: 'Mock Mic' }], getAudioTracks: () => [{ label: 'Mock Mic' }] }),
+        enumerateDevices: async () => [{ kind: 'audioinput', deviceId: 'm1', label: 'Mock Mic' }]
+      }
+    },
+    location: { hostname: 'localhost' },
+    isSecureContext: true,
+    SpeechRecognition: MockSpeechRecognition,
+    MediaRecorder: MockMediaRecorder,
+    Blob,
+    AbortSignal,
+    URL,
+    fetch: async (url) => {
+      if (url === '/api/chat/voice/capabilities') {
+        return new Response(JSON.stringify({ stt: { available: true, providers: [] }, tts: { available: true, providers: [] } }), { status: 200 });
+      }
+      if (String(url).startsWith('/api/chat/voice/transcribe')) {
+        transcribeCalls += 1;
+        return new Response(JSON.stringify({ ok: true, text: 'kiểm tra server whisper' }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    },
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(voiceJs, sandbox);
+
+  // 1. Browser mode: continuous must be true and interim transcript must NOT be dropped on end
+  let submitted = '';
+  const s1 = sandbox.TunLinkVoice.createSession({
+    engine: 'browser',
+    autoSubmit: true,
+    vadSilenceMs: 40,
+    onSubmit: (txt) => { submitted = txt; }
+  });
+  await s1.start();
+  assert.equal(recInstances[0].continuous, true);
+  recInstances[0].onresult({
+    results: [Object.assign([{ transcript: 'xin chào tunlink' }], { isFinal: false })]
+  });
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(submitted, 'xin chào tunlink');
+
+  // 2. Auto mode: network error on Web Speech API immediately falls back to Server AI recorder
+  let fallbackSubmitted = '';
+  const s2 = sandbox.TunLinkVoice.createSession({
+    engine: 'auto',
+    autoSubmit: true,
+    onSubmit: (txt) => { fallbackSubmitted = txt; }
+  });
+  await s2.start();
+  const r2 = recInstances[1];
+  r2.onerror({ error: 'network' });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(mediaRecInstances.length, 1);
+  mediaRecInstances[0].stop();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(transcribeCalls, 1);
+  assert.equal(fallbackSubmitted, 'kiểm tra server whisper');
 });

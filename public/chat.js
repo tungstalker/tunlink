@@ -81,11 +81,16 @@ let voiceRate = Number(localStorage.getItem('tunlink_voice_rate')) || 1.0;
 let voiceAutoSend = localStorage.getItem('tunlink_voice_autosend') !== '0';
 let voiceSttEngine = localStorage.getItem('tunlink_voice_stt_engine') || 'auto';
 let voiceTtsChoice = localStorage.getItem('tunlink_voice_tts_voice') || '__auto__';
+let voiceMicDeviceId = localStorage.getItem('tunlink_voice_mic_device') || '';
 let serverVoiceCaps = null;
 let waitingVoiceJobId = null;
 let lastSpokenMessageKey = '';
 let voiceHoldTimer = null;
 let voiceHoldTriggered = false;
+let suppressMicClickUntil = 0;
+let voiceSessionSeq = 0;
+let forceSubmitOnFinal = false;
+let micTestRunning = false;
 
 function showToast(msg) {
   const el = document.getElementById('toast');
@@ -208,11 +213,11 @@ function openMobileMenu() {
   syncChatDrawerMenuLabels();
 }
 
-function renderVoiceMeter(level = 0) {
+function renderVoiceMeter(level = 0, forceActive = false) {
   const meter = document.getElementById('voice-meter');
   if (!meter) return;
   const bars = meter.querySelectorAll('.v-bar');
-  const active = isListening && !voicePaused;
+  const active = forceActive || (isListening && !voicePaused);
   meter.classList.toggle('active', active);
   const weights = [0.55, 0.85, 1.0, 0.82, 0.52];
   bars.forEach((bar, i) => {
@@ -221,6 +226,25 @@ function renderVoiceMeter(level = 0) {
       : 18;
     bar.style.height = `${pct}%`;
   });
+}
+
+async function populateMicDevices() {
+  const micEl = document.getElementById('sel-voice-mic-device');
+  if (!micEl || !VoiceApi.listMicrophones) return;
+  try {
+    const list = await VoiceApi.listMicrophones();
+    const opts = ['<option value="">🎙️ Micro mặc định của hệ thống</option>'];
+    for (const d of list) {
+      if (!d.deviceId && !d.label) continue;
+      opts.push(`<option value="${esc(d.deviceId)}">${esc(d.label || 'Micro')}</option>`);
+    }
+    micEl.innerHTML = opts.join('');
+    if (voiceMicDeviceId && Array.from(micEl.options).some((o) => o.value === voiceMicDeviceId)) {
+      micEl.value = voiceMicDeviceId;
+    } else {
+      micEl.value = '';
+    }
+  } catch {}
 }
 
 function populateVoiceSelects() {
@@ -300,9 +324,15 @@ function speakText(rawText, msgId = null, onDone = null) {
 
 function stopListening({ commit = false } = {}) {
   isListening = false;
-  if (voiceSession) {
-    try { voiceSession.stop({ commit }); } catch {}
+  const sess = voiceSession;
+  if (!commit) {
+    voiceSessionSeq += 1;
     voiceSession = null;
+    isTranscribing = false;
+    forceSubmitOnFinal = false;
+  }
+  if (sess) {
+    try { sess.stop({ commit }); } catch {}
   }
   renderVoiceMeter(0);
   updateVoiceUi();
@@ -325,6 +355,8 @@ function startListening({ autoSubmit = false, continuous = false, append = false
   stopSpeaking();
   stopListening({ commit: false });
 
+  const mySeq = ++voiceSessionSeq;
+  forceSubmitOnFinal = false;
   const inp = document.getElementById('chat-input');
   const statusEl = document.getElementById('voice-status-text');
   const baseText = append && inp ? inp.value : '';
@@ -336,9 +368,12 @@ function startListening({ autoSubmit = false, continuous = false, append = false
     autoSubmit,
     continuous,
     baseText,
+    deviceId: voiceMicDeviceId,
     onStart: (usedEngine) => {
+      if (mySeq !== voiceSessionSeq) return;
       isListening = true;
       isTranscribing = false;
+      populateMicDevices();
       if (statusEl) {
         statusEl.textContent = voiceCallActive
           ? `🗣️ Voice Chat (${usedEngine === 'server' ? 'Server AI' : 'Trình duyệt'}): Mời bạn nói...`
@@ -347,6 +382,7 @@ function startListening({ autoSubmit = false, continuous = false, append = false
       updateVoiceUi();
     },
     onState: (phase, detail) => {
+      if (mySeq !== voiceSessionSeq) return;
       isTranscribing = phase === 'transcribing';
       if (phase === 'listening') isListening = true;
       if (phase === 'transcribing' || phase === 'idle') isListening = false;
@@ -354,6 +390,7 @@ function startListening({ autoSubmit = false, continuous = false, append = false
       updateVoiceUi();
     },
     onInterim: (combined) => {
+      if (mySeq !== voiceSessionSeq) return;
       if (inp && combined) {
         inp.value = combined;
         syncChatInputHeight();
@@ -361,37 +398,52 @@ function startListening({ autoSubmit = false, continuous = false, append = false
       if (statusEl && combined) statusEl.textContent = `🎙️ "${combined.slice(-90)}"`;
     },
     onFinal: (combined) => {
+      if (mySeq !== voiceSessionSeq) return;
       isListening = false;
       isTranscribing = false;
+      if (voiceSession === session) voiceSession = null;
       if (inp && combined) {
         inp.value = combined;
         syncChatInputHeight();
       }
+      const shouldForceSend = forceSubmitOnFinal && !autoSubmit && String(combined || '').trim();
+      forceSubmitOnFinal = false;
       updateVoiceUi();
+      if (shouldForceSend) {
+        submitChatMessage(combined, { fromVoice: true });
+      }
     },
     onSubmit: (combined) => {
+      if (mySeq !== voiceSessionSeq) return;
       isListening = false;
       isTranscribing = false;
-      voiceSession = null;
+      forceSubmitOnFinal = false;
+      if (voiceSession === session) voiceSession = null;
       const text = String(combined || inp?.value || '').trim();
       updateVoiceUi();
       if (text) {
         submitChatMessage(text, { fromVoice: true });
       }
     },
-    onLevel: (lv) => renderVoiceMeter(lv),
+    onLevel: (lv) => {
+      if (mySeq !== voiceSessionSeq) return;
+      renderVoiceMeter(lv);
+    },
     onEngineFallback: () => {
+      if (mySeq !== voiceSessionSeq) return;
       if (statusEl) statusEl.textContent = '☁️ Tự chuyển sang ghi âm Server AI...';
     },
     onError: (msg, code) => {
+      if (mySeq !== voiceSessionSeq) return;
       isListening = false;
       isTranscribing = false;
-      voiceSession = null;
+      forceSubmitOnFinal = false;
+      if (voiceSession === session) voiceSession = null;
       if (code === 'insecure-context') {
         showToast(`🔒 ${msg}`);
         return;
       }
-      if (code === 'not-allowed' || code === 'needs-stt-engine' || code === 'unsupported' || code === 'no-media') {
+      if (code === 'not-allowed' || code === 'needs-stt-engine' || code === 'unsupported' || code === 'no-media' || code === 'silent-mic') {
         if (msg) showToast(`❌ ${msg}`);
         voiceCallActive = false;
         voicePaused = false;
@@ -399,10 +451,12 @@ function startListening({ autoSubmit = false, continuous = false, append = false
         if (voiceCallActive && !voicePaused && !isSpeaking && !waitingVoiceJobId && !scheduledRetry) {
           scheduledRetry = true;
           setTimeout(() => {
-            if (voiceCallActive && !voicePaused && !isListening && !isSpeaking && !waitingVoiceJobId) {
+            if (mySeq === voiceSessionSeq && voiceCallActive && !voicePaused && !isListening && !isSpeaking && !waitingVoiceJobId) {
               startListening({ autoSubmit: true });
             }
           }, 550);
+        } else {
+          showToast('🎙️ Chưa nghe rõ giọng nói. Hãy nói sát Micro hơn hoặc thử bấm "Thử Micro".');
         }
       } else if (msg) {
         showToast(`⚠️ ${msg}`);
@@ -463,10 +517,11 @@ function updateVoiceUi() {
     stopTtsBtn.classList.toggle('hidden', !isSpeaking);
   }
   if (bar) {
-    const showBar = isListening || isTranscribing || isSpeaking || voiceCallActive || Boolean(waitingVoiceJobId);
+    const showBar = isListening || isTranscribing || isSpeaking || voiceCallActive || micTestRunning || Boolean(waitingVoiceJobId);
     bar.classList.toggle('hidden', !showBar);
     if (statusEl) {
       if (isSpeaking) statusEl.textContent = '🔊 Trợ lý AI đang đọc câu trả lời...';
+      else if (micTestRunning) statusEl.textContent = '🎙️ Đang kiểm tra Micro — hãy thử nói vài từ...';
       else if (isTranscribing) statusEl.textContent = '⏳ Đang chuyển giọng nói thành chữ...';
       else if (waitingVoiceJobId) statusEl.textContent = '🧠 Trợ lý AI đang xử lý câu hỏi của bạn...';
       else if (voiceCallActive && voicePaused) statusEl.textContent = '⏸️ Voice Chat đang tạm dừng — bấm Tiếp tục để nói';
@@ -1419,7 +1474,7 @@ if (micBtnEl) {
     if (VoiceApi.unlockAudio) VoiceApi.unlockAudio();
     voiceHoldTriggered = false;
     clearTimeout(voiceHoldTimer);
-    if (!isListening) {
+    if (!isListening && !isTranscribing) {
       voiceHoldTimer = setTimeout(() => {
         voiceHoldTriggered = true;
         startListening({ autoSubmit: true, continuous: false, append: false });
@@ -1428,24 +1483,24 @@ if (micBtnEl) {
   });
   const endHold = () => {
     clearTimeout(voiceHoldTimer);
-    if (voiceHoldTriggered && isListening) {
+    if (voiceHoldTriggered) {
+      suppressMicClickUntil = Date.now() + 450;
       voiceHoldTriggered = false;
-      stopListening({ commit: true });
+      if (isListening) {
+        stopListening({ commit: true });
+      }
     }
   };
   micBtnEl.addEventListener('pointerup', endHold);
   micBtnEl.addEventListener('pointercancel', endHold);
   micBtnEl.addEventListener('click', () => {
-    if (voiceHoldTriggered) {
+    if (Date.now() < suppressMicClickUntil || voiceHoldTriggered) {
       voiceHoldTriggered = false;
       return;
     }
+    if (isTranscribing) return;
     if (isListening) {
       stopListening({ commit: true });
-      const inp = document.getElementById('chat-input');
-      if (voiceAutoSend && inp && inp.value.trim()) {
-        submitChatMessage(inp.value.trim(), { fromVoice: true });
-      }
     } else {
       startListening({
         autoSubmit: voiceAutoSend,
@@ -1471,14 +1526,13 @@ document.getElementById('btn-tts-toggle')?.addEventListener('click', () => {
 
 document.getElementById('btn-voice-commit')?.addEventListener('click', () => {
   const inp = document.getElementById('chat-input');
-  stopListening({ commit: true });
-  if (inp && inp.value.trim() && (voiceSession === null || voiceAutoSend || voiceCallActive)) {
-    const val = inp.value.trim();
-    setTimeout(() => {
-      if (!isTranscribing && !waitingVoiceJobId && document.getElementById('chat-input')?.value.trim() === val) {
-        submitChatMessage(val, { fromVoice: true });
-      }
-    }, 120);
+  if (isListening) {
+    forceSubmitOnFinal = true;
+    stopListening({ commit: true });
+    return;
+  }
+  if (inp && inp.value.trim() && !isTranscribing && !waitingVoiceJobId) {
+    submitChatMessage(inp.value.trim(), { fromVoice: true });
   }
 });
 
@@ -1534,6 +1588,44 @@ document.getElementById('sel-voice-autosend')?.addEventListener('change', (e) =>
   voiceAutoSend = e.target.value === '1';
   localStorage.setItem('tunlink_voice_autosend', voiceAutoSend ? '1' : '0');
 });
+document.getElementById('sel-voice-mic-device')?.addEventListener('change', (e) => {
+  voiceMicDeviceId = e.target.value || '';
+  localStorage.setItem('tunlink_voice_mic_device', voiceMicDeviceId);
+});
+document.getElementById('btn-voice-test-mic')?.addEventListener('click', async () => {
+  if (!VoiceApi.testMicrophone) return;
+  if (micTestRunning) return;
+  if (isListening) stopListening({ commit: false });
+  micTestRunning = true;
+  updateVoiceUi();
+  const btn = document.getElementById('btn-voice-test-mic');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '🎙️ Đang thử (2.5s)...';
+  }
+  try {
+    const res = await VoiceApi.testMicrophone({
+      deviceId: voiceMicDeviceId,
+      durationMs: 2500,
+      onLevel: (lv) => renderVoiceMeter(lv, true)
+    });
+    await populateMicDevices();
+    if (res.ok) {
+      const pct = Math.min(100, Math.round(res.peakRms * 500));
+      showToast(`✅ Micro hoạt động tốt (${res.deviceLabel} • mức tín hiệu ${pct}%)`);
+    } else {
+      showToast(`❌ ${res.error || 'Micro chưa thu được âm thanh rõ.'}`);
+    }
+  } finally {
+    micTestRunning = false;
+    renderVoiceMeter(0, false);
+    updateVoiceUi();
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🎙️ Thử Micro';
+    }
+  }
+});
 document.getElementById('btn-voice-test-tts')?.addEventListener('click', () => {
   if (VoiceApi.unlockAudio) VoiceApi.unlockAudio();
   const sample = voiceLang === 'en-US'
@@ -1544,6 +1636,7 @@ document.getElementById('btn-voice-test-tts')?.addEventListener('click', () => {
 
 function initVoiceControls() {
   populateVoiceSelects();
+  populateMicDevices();
   if (VoiceApi.onVoicesChanged) {
     VoiceApi.onVoicesChanged(() => populateVoiceSelects());
   }

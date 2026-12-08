@@ -361,13 +361,20 @@
               </select>
             </label>
             <label class="cfg-field">
+              <span>Thiết bị Micro thu âm</span>
+              <select id="sel-voice-mic-device">
+                <option value="" selected>🎙️ Micro mặc định của hệ thống</option>
+              </select>
+            </label>
+            <label class="cfg-field">
               <span>Tự động gửi ngay sau khi nói xong</span>
               <select id="sel-voice-autosend">
                 <option value="1" selected>✅ Có (trò chuyện rảnh tay)</option>
                 <option value="0">✍️ Không (chỉ điền chữ vào ô nhập để kiểm tra trước)</option>
               </select>
             </label>
-            <div class="ctx-btn-wrap">
+            <div class="ctx-btn-wrap" style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" id="btn-voice-test-mic" class="btn btn-xs btn-ghost" title="Kiểm tra tín hiệu Micro thu âm hiện tại">🎙️ Thử Micro</button>
               <button type="button" id="btn-voice-test-tts" class="btn btn-xs btn-ghost" title="Nghe thử giọng đọc AI hiện tại">🔊 Nghe thử</button>
             </div>
           </div>
