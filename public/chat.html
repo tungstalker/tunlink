@@ -367,6 +367,13 @@
               </select>
             </label>
             <label class="cfg-field">
+              <span>AI Swarm tự sửa chính tả tiếng Việt</span>
+              <select id="sel-voice-ai-refine">
+                <option value="1" selected>✨ Bật — AI Swarm biên tập chính tả &amp; dấu câu khi bấm Stop (mặc định)</option>
+                <option value="0">⚡ Tắt — giữ nguyên chữ thô từ Micro</option>
+              </select>
+            </label>
+            <label class="cfg-field">
               <span>Tự động gửi ngay sau khi nói xong</span>
               <select id="sel-voice-autosend">
                 <option value="0" selected>✍️ Không — điền chữ vào ô chat để kiểm tra trước khi gửi (mặc định)</option>
@@ -406,6 +413,7 @@
           </div>
           <div class="voice-bar-actions">
             <button type="button" id="btn-voice-commit" class="composer-icon-btn icon-tip-btn btn-voice-stop-rec hidden" data-tooltip="Dừng nói và đưa chữ vào ô chat" title="Dừng nói và đưa chữ vào ô chat" aria-label="Dừng nói"><svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"></rect></svg></button>
+            <button type="button" id="btn-voice-undo-refine" class="composer-icon-btn icon-tip-btn hidden" data-tooltip="Khôi phục bản chữ gốc trước khi AI sửa chính tả" title="Khôi phục bản chữ gốc trước khi AI sửa chính tả" aria-label="Khôi phục bản chữ gốc">↩️</button>
             <button type="button" id="btn-voice-bargein" class="composer-icon-btn icon-tip-btn hidden" data-tooltip="Ngắt AI đọc để bạn nói tiếp" title="Ngắt AI đọc để bạn nói tiếp" aria-label="Ngắt và nói tiếp">🎙️</button>
             <button type="button" id="btn-voice-pause" class="composer-icon-btn icon-tip-btn hidden" data-tooltip="Tạm dừng lắng nghe" title="Tạm dừng lắng nghe" aria-label="Tạm dừng">⏸️</button>
             <button type="button" id="btn-voice-stop-tts" class="composer-icon-btn icon-tip-btn hidden" data-tooltip="Dừng AI đang đọc" title="Dừng AI đang đọc" aria-label="Dừng đọc">🔇</button>
@@ -451,6 +459,7 @@
               <button type="button" id="btn-mic" class="composer-icon-btn mic-btn icon-tip-btn" data-tooltip="Nói để nhập chữ (Voice-to-Text)" title="Nói để nhập chữ (Voice-to-Text)" aria-label="Nói để nhập chữ"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="21"></line><line x1="8" y1="21" x2="16" y2="21"></line></svg></button>
               <button type="button" id="btn-composer-voice-call" class="composer-icon-btn voice-call-btn icon-tip-btn" data-tooltip="Hội thoại giọng nói hai chiều với AI (Voice Chat)" title="Hội thoại giọng nói hai chiều với AI (Voice Chat)" aria-label="Voice Chat hai chiều"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="10" x2="4" y2="14"></line><line x1="9" y1="6" x2="9" y2="18"></line><line x1="14" y1="4" x2="14" y2="20"></line><line x1="19" y1="8" x2="19" y2="16"></line></svg></button>
               <button type="button" id="btn-local-autoconfig" class="composer-icon-btn autoconfig-btn icon-tip-btn" data-tooltip="Tự động cài đặt TunLink &amp; Cloudflare 24/24" title="Tự động cài đặt TunLink &amp; Cloudflare 24/24" aria-label="Tự động cài đặt">🛠️</button>
+              <button type="button" id="btn-voice-refine-now" class="composer-icon-btn voice-refine-btn icon-tip-btn hidden" data-tooltip="Nhờ AI Swarm sửa chính tả &amp; dấu câu tiếng Việt" title="Nhờ AI Swarm sửa chính tả &amp; dấu câu tiếng Việt" aria-label="Sửa chính tả tiếng Việt bằng AI">✨</button>
             </div>
             <div class="composer-tools-right">
               <span id="composer-char-hint" class="composer-char-hint hidden"></span>

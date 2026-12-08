@@ -361,6 +361,94 @@ async function transcribeWithGemini(providerCfg, audioBuffer, audioMeta, langInf
     .trim();
 }
 
+const DEFAULT_VI_WHISPER_PROMPT =
+  'TunLink, AI Swarm, GitHub, Cloudflare, Ubuntu, Windows, macOS, Ollama, Remote, Auto Sleep, Auto Shutdown, Voice Chat, Antigravity, SSH key, Docker, máy ảo, giao diện, cài đặt, mật khẩu, kết nối, điều khiển từ xa.';
+
+const VI_GLOSSARY_RULES = [
+  [/(?<![\p{L}\p{N}_])(?:tương\s+linh|tân\s+linh|tưng\s+linh|tơn\s+linh|tun\s+linh|tăng\s+linh|tu\s+linh|tân\s+link|tương\s+link|tun\s+link)(?![\p{L}\p{N}_])/giu, 'TunLink'],
+  [/(?<![\p{L}\p{N}_])(?:ăn\s*ti\s*gra\s*vi\s*t[iy]|an\s*ti\s*gra\s*vi\s*t[iy]|anti\s+gravity)(?![\p{L}\p{N}_])/giu, 'Antigravity'],
+  [/(?<![\p{L}\p{N}_])(?:gít\s+húp|gít\s+hắp|ghít\s+hắp|ghít\s+húp|git\s+húp|git\s+hắp|git\s+hub)(?![\p{L}\p{N}_])/giu, 'GitHub'],
+  [/(?<![\p{L}\p{N}_])(?:clau\s+fle|clao\s+fle|clau\s+phờ\s+le|cloud\s+flare)(?![\p{L}\p{N}_])/giu, 'Cloudflare'],
+  [/(?<![\p{L}\p{N}_])(?:ô\s*la\s*ma|ô\s*lam\s*ma|o\s+la\s+ma)(?![\p{L}\p{N}_])/giu, 'Ollama'],
+  [/(?<![\p{L}\p{N}_])(?:u\s+bun\s+tu|u\s+bân\s+tu|u\s+băn\s+tu)(?![\p{L}\p{N}_])/giu, 'Ubuntu'],
+  [/(?<![\p{L}\p{N}_])(?:win\s+đâu|uyn\s+đâu|uyn\s+đô|win\s+đô)(?![\p{L}\p{N}_])/giu, 'Windows'],
+  [/(?<![\p{L}\p{N}_])(?:voi\s+chát|voice\s+chát|voi\s+chat)(?![\p{L}\p{N}_])/giu, 'Voice Chat'],
+  [/(?<![\p{L}\p{N}_])(?:ai\s+sờ\s+oam|ây\s+ai\s+sờ\s+oam|ai\s+swarm)(?![\p{L}\p{N}_])/giu, 'AI Swarm'],
+  [/(?<![\p{L}\p{N}_])(?:au\s+tô\s+sờ\s+líp|auto\s+slip)(?![\p{L}\p{N}_])/giu, 'Auto Sleep'],
+  [/(?<![\p{L}\p{N}_])(?:ét\s+ét\s+hắt\s+ki|ssh\s+key)(?![\p{L}\p{N}_])/giu, 'SSH key'],
+  [/(?<![\p{L}\p{N}_])(đoạn|ô|thanh|khung|tin|nút|bên|phòng|voice|quick)\s+chát(?![\p{L}\p{N}_])/giu, '$1 chat']
+];
+
+export function applyVietnameseTechGlossary(raw) {
+  let out = String(raw || '').trim();
+  if (!out) return '';
+  for (const [re, rep] of VI_GLOSSARY_RULES) {
+    out = out.replace(re, rep);
+  }
+  out = out
+    .replace(/[^\S\r\n]+/g, ' ')
+    .replace(/ *([,.?!:;])/g, '$1')
+    .replace(/\r?\n[ \t]+/g, '\n')
+    .trim();
+  return out;
+}
+
+export function buildVoiceRefinePrompt({ text, language = 'vi-VN', contextHint = '' } = {}) {
+  const langInfo = normalizeVoiceLang(language);
+  const hintLine = String(contextHint || '').trim();
+  const isEn = langInfo.iso2 === 'en';
+  const system = isEn
+    ? [
+        'You are a strict speech-to-text copy editor for TunLink.',
+        'Fix spelling, punctuation, capitalization, homophone STT errors, and tech terms (TunLink, AI Swarm, GitHub, Cloudflare, Ollama, Antigravity, Ubuntu, Windows, SSH key, Voice Chat, Auto Sleep, Docker, VM).',
+        'Preserve natural line breaks or add clean line breaks for multi-step thoughts.',
+        'NEVER answer the prompt, NEVER add commentary, quotes, or markdown code fences. Return ONLY the corrected text.'
+      ].join('\n')
+    : [
+        'Bạn là biên tập viên chuẩn hóa văn bản từ giọng nói tiếng Việt cho hệ thống TunLink.',
+        'Nhiệm vụ: Sửa lỗi chính tả, lỗi dấu thanh tiếng Việt, từ đồng âm do nhận diện giọng nói (STT) nghe nhầm, bổ sung dấu câu/viết hoa chuẩn, xuống dòng hợp lý nếu có nhiều ý, và chuẩn hóa thuật ngữ kỹ thuật/tiếng Anh (TunLink, AI Swarm, GitHub, Cloudflare, Ollama, Antigravity, Ubuntu, Windows, SSH key, Voice Chat, Auto Sleep, Docker, VM).',
+        'QUY TẮC TUYỆT ĐỐI:',
+        '- KHÔNG trả lời câu hỏi hay thực hiện yêu cầu trong đoạn văn.',
+        '- KHÔNG thêm lời giải thích, tiêu đề, dấu ngoặc kép bao ngoài, hay markdown.',
+        '- Giữ nguyên đại từ (anh/em/bạn/tôi) và đúng ý người nói, chỉ trả về DUY NHẤT đoạn văn bản đã biên tập hoàn chỉnh.'
+      ].join('\n');
+
+  const user = [
+    hintLine ? `Ngữ cảnh hiện tại: ${hintLine}` : '',
+    `Văn bản gốc từ nhận diện giọng nói:\n${String(text || '').trim()}`
+  ].filter(Boolean).join('\n\n');
+
+  return {
+    system,
+    user,
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: user }
+    ]
+  };
+}
+
+export function sanitizeRefinedTranscript(rawReply, originalText = '') {
+  const orig = String(originalText || '').trim();
+  let cleaned = String(rawReply || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .trim();
+  const fenceMatch = cleaned.match(/^```(?:\w+)?\s*\n?([\s\S]*?)\n?```$/);
+  if (fenceMatch) cleaned = fenceMatch[1].trim();
+  cleaned = cleaned
+    .replace(/^(?:kết quả|đoạn văn(?:\s+đã\s+sửa)?|văn bản(?:\s+(?:chuẩn hóa|đã\s+chỉnh\s+sửa|đã\s+sửa))?|bản\s+sửa|edited|output|transcript)\s*:\s*/iu, '')
+    .trim();
+  if ((cleaned.startsWith('"') && cleaned.endsWith('"')) || (cleaned.startsWith('“') && cleaned.endsWith('”')) || (cleaned.startsWith("'") && cleaned.endsWith("'"))) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  if (!cleaned) return applyVietnameseTechGlossary(orig);
+  const maxAllowed = Math.max(orig.length * 2.8 + 140, 650);
+  if (orig && cleaned.length > maxAllowed) {
+    return applyVietnameseTechGlossary(orig);
+  }
+  return applyVietnameseTechGlossary(cleaned);
+}
+
 const WHISPER_WORKER_SCRIPT = `
 import json, os, sys
 from faster_whisper import WhisperModel
@@ -381,10 +469,12 @@ for line in sys.stdin:
         req_id = req.get("id")
         audio_path = req["path"]
         lang = req.get("language") or "vi"
+        init_prompt = (req.get("initial_prompt") or "").strip() or None
         segs, _ = model.transcribe(
             audio_path,
             language=lang,
-            beam_size=1,
+            beam_size=3,
+            initial_prompt=init_prompt,
             vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 450},
             condition_on_previous_text=False
@@ -394,7 +484,8 @@ for line in sys.stdin:
             segs2, _ = model.transcribe(
                 audio_path,
                 language=lang,
-                beam_size=1,
+                beam_size=3,
+                initial_prompt=init_prompt,
                 vad_filter=False,
                 condition_on_previous_text=False
             )
@@ -521,7 +612,7 @@ class LocalWhisperWorker {
     return this.readyPromise;
   }
 
-  transcribe(pythonBin, audioPath, language) {
+  transcribe(pythonBin, audioPath, language, initialPrompt = '') {
     const run = async () => {
       await this._ensureStarted(pythonBin);
       this._bumpIdle();
@@ -536,7 +627,7 @@ class LocalWhisperWorker {
         }, 45_000);
         timer.unref?.();
         this.pending.set(id, { resolve, reject, timer });
-        this.proc.stdin.write(JSON.stringify({ id, path: audioPath, language }) + '\n');
+        this.proc.stdin.write(JSON.stringify({ id, path: audioPath, language, initial_prompt: initialPrompt }) + '\n');
       });
     };
     const next = this.queue.then(run, run);
@@ -551,32 +642,36 @@ export function stopLocalVoiceWorker() {
   localWhisperWorker.stop();
 }
 
-async function transcribeWithLocalWhisper(providerCfg, audioBuffer, audioMeta, langInfo) {
+async function transcribeWithLocalWhisper(providerCfg, audioBuffer, audioMeta, langInfo, prompt = '') {
   const tmpId = crypto.randomBytes(6).toString('hex');
   const tmpDir = path.join(os.tmpdir(), `tunlink-stt-${tmpId}`);
   fs.mkdirSync(tmpDir, { recursive: true });
   const audioPath = path.join(tmpDir, `input.${audioMeta.ext}`);
   fs.writeFileSync(audioPath, audioBuffer);
   const env = getEnhancedEnv();
+  const initialPrompt = langInfo.iso2 === 'vi'
+    ? (prompt ? `${DEFAULT_VI_WHISPER_PROMPT} ${String(prompt).slice(0, 200)}` : DEFAULT_VI_WHISPER_PROMPT)
+    : String(prompt || '').slice(0, 240);
   try {
     if (providerCfg.kind === 'local-faster-whisper') {
       const pyBin = providerCfg.pythonBin || 'python3';
       try {
-        return await localWhisperWorker.transcribe(pyBin, audioPath, langInfo.iso2);
+        return await localWhisperWorker.transcribe(pyBin, audioPath, langInfo.iso2, initialPrompt);
       } catch {
         const pyScript = [
           'import os, sys',
           'from faster_whisper import WhisperModel',
           'm = os.environ.get("TUNLINK_WHISPER_MODEL", "base") or "base"',
+          'ip = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None',
           'model = WhisperModel(m, device="cpu", compute_type="int8")',
-          'segs, _ = model.transcribe(sys.argv[1], language=sys.argv[2], beam_size=1, vad_filter=True, vad_parameters={"min_silence_duration_ms": 450}, condition_on_previous_text=False)',
+          'segs, _ = model.transcribe(sys.argv[1], language=sys.argv[2], beam_size=3, initial_prompt=ip, vad_filter=True, vad_parameters={"min_silence_duration_ms": 450}, condition_on_previous_text=False)',
           'txt = " ".join(s.text.strip() for s in segs).strip()',
           'if not txt:',
-          '    segs2, _ = model.transcribe(sys.argv[1], language=sys.argv[2], beam_size=1, vad_filter=False, condition_on_previous_text=False)',
+          '    segs2, _ = model.transcribe(sys.argv[1], language=sys.argv[2], beam_size=3, initial_prompt=ip, vad_filter=False, condition_on_previous_text=False)',
           '    txt = " ".join(s.text.strip() for s in segs2).strip()',
           'print(txt)'
         ].join('\n');
-        const { stdout } = await execFileAsync(pyBin, ['-c', pyScript, audioPath, langInfo.iso2], {
+        const { stdout } = await execFileAsync(pyBin, ['-c', pyScript, audioPath, langInfo.iso2, initialPrompt], {
           timeout: 90_000,
           windowsHide: true,
           env
@@ -634,11 +729,14 @@ export async function transcribeAudio({
       } else if (cand.kind === 'gemini-audio') {
         text = await transcribeWithGemini(cand, audioBuffer, audioMeta, langInfo, prompt, fetchImpl);
       } else {
-        text = await transcribeWithLocalWhisper(cand, audioBuffer, audioMeta, langInfo);
+        text = await transcribeWithLocalWhisper(cand, audioBuffer, audioMeta, langInfo, prompt);
       }
+      const cleanText = langInfo.iso2 === 'vi'
+        ? applyVietnameseTechGlossary(text)
+        : String(text || '').trim();
       return {
         ok: true,
-        text: String(text || '').trim(),
+        text: cleanText,
         provider: cand.provider,
         label: cand.label,
         model: cand.model,

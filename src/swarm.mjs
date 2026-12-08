@@ -28,6 +28,7 @@ import {
 } from './workflow-engine.mjs';
 import { extractNasActionsFromReply } from './nas-webdav.mjs';
 import { buildVmSummaryForAiPrompt, extractVmActionsFromReply } from './vm-manager.mjs';
+import { applyVietnameseTechGlossary, buildVoiceRefinePrompt, sanitizeRefinedTranscript } from './voice.mjs';
 
 const CHAT_PATH = path.join(DATA_DIR, 'chat.messages.json');
 const CONVERSATIONS_PATH = path.join(DATA_DIR, 'chat.conversations.json');
@@ -946,6 +947,130 @@ export class SwarmOrchestrator {
   scheduleAutoTitleConversation(conversationId, opts = {}) {
     if (!conversationId) return;
     this.autoTitleConversation(conversationId, opts).catch(() => {});
+  }
+
+  _pickVoiceRefineTarget(preferredLead = null, roster = null) {
+    const list = Array.isArray(roster) ? roster : [];
+    const usable = (cand) => {
+      if (!cand || !cand.nodeId) return false;
+      if (cand.engine === 'external-api' || cand.engine === 'local-ai') return true;
+      return ['gemini', 'claude', 'codex', 'agy', 'opencode'].includes(cand.engine);
+    };
+    if (preferredLead && preferredLead.nodeId && preferredLead.nodeId !== '__auto__' && usable(preferredLead)) {
+      return preferredLead;
+    }
+    const anyExt = list.find((r) => Array.isArray(r.engines) && r.engines.includes('external-api'));
+    if (anyExt) {
+      return { nodeId: anyExt.nodeId, engine: 'external-api', model: '' };
+    }
+    const localSelf = list.find((r) => r.isSelf && r.ollamaAvailable && r.models?.length > 0);
+    if (localSelf) {
+      return { nodeId: localSelf.nodeId, engine: 'local-ai', model: localSelf.activeModel || localSelf.models[0] };
+    }
+    const onlineLocals = list
+      .filter((r) => r.ollamaAvailable && r.models?.length > 0)
+      .sort((a, b) => (Number(b.vramGb) || 0) - (Number(a.vramGb) || 0));
+    if (onlineLocals.length > 0) {
+      const top = onlineLocals[0];
+      return { nodeId: top.nodeId, engine: 'local-ai', model: top.activeModel || top.models[0] };
+    }
+    for (const cliId of ['gemini', 'claude', 'codex', 'agy', 'opencode']) {
+      const cliNode = list.find((r) => Array.isArray(r.clis) && r.clis.includes(cliId));
+      if (cliNode) {
+        return { nodeId: cliNode.nodeId, engine: cliId, model: cliId };
+      }
+    }
+    return null;
+  }
+
+  async refineVoiceTranscript({ text, language = 'vi-VN', leadAi = null, contextHint = '', timeoutMs = 22000 } = {}) {
+    const startedAt = Date.now();
+    const rawInput = String(text || '').trim();
+    if (!rawInput) {
+      return { ok: true, text: '', originalText: '', refined: false, usedAi: false, provider: 'none', nodeName: '', durationMs: 0 };
+    }
+    const fallbackText = /^vi/i.test(String(language || 'vi-VN')) ? applyVietnameseTechGlossary(rawInput) : rawInput;
+    const boundedTimeout = Math.max(3000, Math.min(45000, Number(timeoutMs) || 22000));
+
+    let roster = [];
+    if (typeof this.getLinkedNodes === 'function') {
+      try {
+        const nodes = await this.getLinkedNodes();
+        roster = buildAiRoster(nodes);
+      } catch {
+        roster = [];
+      }
+    }
+
+    const cfg = this.getConfig?.() || {};
+    const target = this._pickVoiceRefineTarget(leadAi || cfg.leadAi || null, roster);
+    if (!target) {
+      return {
+        ok: true,
+        text: fallbackText,
+        originalText: rawInput,
+        refined: fallbackText !== rawInput,
+        usedAi: false,
+        provider: 'glossary',
+        nodeName: '',
+        durationMs: Date.now() - startedAt
+      };
+    }
+
+    const promptObj = buildVoiceRefinePrompt({ text: fallbackText, language, contextHint });
+    let timer = null;
+    try {
+      const aiPromise = this.callNodeAi({
+        targetNodeId: target.nodeId,
+        engine: target.engine,
+        model: target.model || '',
+        messages: promptObj.messages
+      }).catch(() => null);
+
+      const timeoutPromise = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), boundedTimeout);
+        timer.unref?.();
+      });
+
+      const resp = await Promise.race([aiPromise, timeoutPromise]);
+      if (timer) clearTimeout(timer);
+      if (!resp || !resp.reply) {
+        return {
+          ok: true,
+          text: fallbackText,
+          originalText: rawInput,
+          refined: fallbackText !== rawInput,
+          usedAi: false,
+          provider: 'glossary',
+          nodeName: '',
+          durationMs: Date.now() - startedAt
+        };
+      }
+      const sanitized = sanitizeRefinedTranscript(resp.reply, fallbackText);
+      const finalOut = sanitized || fallbackText;
+      return {
+        ok: true,
+        text: finalOut,
+        originalText: rawInput,
+        refined: finalOut !== rawInput,
+        usedAi: true,
+        provider: resp.model || resp.engine || target.engine,
+        nodeName: resp.nodeName || '',
+        durationMs: Date.now() - startedAt
+      };
+    } catch {
+      if (timer) clearTimeout(timer);
+      return {
+        ok: true,
+        text: fallbackText,
+        originalText: rawInput,
+        refined: fallbackText !== rawInput,
+        usedAi: false,
+        provider: 'glossary',
+        nodeName: '',
+        durationMs: Date.now() - startedAt
+      };
+    }
   }
 
   deleteConversation(conversationId) {

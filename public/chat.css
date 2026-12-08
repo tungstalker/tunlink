@@ -1264,7 +1264,8 @@ html, body {
   border-color: #fca5a5 !important;
   box-shadow: 0 0 14px rgba(239, 68, 68, 0.52);
 }
-.mic-btn.transcribing {
+.mic-btn.transcribing,
+.voice-refine-btn.is-refining {
   background: #2563eb !important;
   color: #fff !important;
   border-color: #93c5fd !important;

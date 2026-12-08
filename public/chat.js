@@ -91,6 +91,10 @@ let suppressMicClickUntil = 0;
 let voiceSessionSeq = 0;
 let forceSubmitOnFinal = false;
 let micTestRunning = false;
+let voiceAiRefine = localStorage.getItem('tunlink_voice_ai_refine') !== '0';
+let isRefiningVoice = false;
+let lastVoiceRefineUndo = null;
+let refineSeq = 0;
 
 function showToast(msg) {
   const el = document.getElementById('toast');
@@ -251,6 +255,7 @@ function populateVoiceSelects() {
   const langEl = document.getElementById('sel-voice-lang');
   const rateEl = document.getElementById('sel-voice-rate');
   const autoEl = document.getElementById('sel-voice-autosend');
+  const aiRefineEl = document.getElementById('sel-voice-ai-refine');
   const engEl = document.getElementById('sel-voice-stt-engine');
   const ttsEl = document.getElementById('sel-voice-tts-voice');
 
@@ -260,6 +265,7 @@ function populateVoiceSelects() {
     if (Array.from(rateEl.options).some((o) => o.value === rv)) rateEl.value = rv;
   }
   if (autoEl) autoEl.value = voiceAutoSend ? '1' : '0';
+  if (aiRefineEl) aiRefineEl.value = voiceAiRefine ? '1' : '0';
   if (engEl && Array.from(engEl.options).some((o) => o.value === voiceSttEngine)) engEl.value = voiceSttEngine;
 
   if (ttsEl) {
@@ -342,6 +348,7 @@ function syncChatInputHeight() {
   const inp = document.getElementById('chat-input');
   const form = document.getElementById('chat-form');
   const hint = document.getElementById('composer-char-hint');
+  const refineBtn = document.getElementById('btn-voice-refine-now');
   if (!inp) return;
   const maxH = Math.min(360, Math.max(180, Math.round(window.innerHeight * 0.42)));
   inp.style.height = 'auto';
@@ -351,6 +358,7 @@ function syncChatInputHeight() {
   const lineCount = val ? val.split(/\r?\n/).length : 1;
   const expanded = val.includes('\n') || val.length >= 75 || inp.scrollHeight > 66;
   if (form) form.classList.toggle('is-expanded', expanded);
+  if (refineBtn) refineBtn.classList.toggle('hidden', val.trim().length < 4);
   if (hint) {
     if (expanded && val.trim()) {
       hint.textContent = `${lineCount} dòng • ${val.length} ký tự • Shift+Enter xuống dòng`;
@@ -359,6 +367,83 @@ function syncChatInputHeight() {
       hint.textContent = '';
       hint.classList.add('hidden');
     }
+  }
+}
+
+function joinVoicePrefix(prefix, spoken) {
+  const p = String(prefix || '');
+  const s = String(spoken || '').trim();
+  if (!p.trim()) return s;
+  if (!s) return p;
+  if (/\r?\n[ \t]*$/.test(p)) return `${p.replace(/[ \t]+$/, '')}${s}`;
+  return `${p.trim()} ${s}`;
+}
+
+function getRefineContextPayload() {
+  let leadAi = null;
+  try { leadAi = JSON.parse(document.getElementById('sel-lead-ai')?.value || 'null'); } catch {}
+  let proj = null;
+  try { proj = JSON.parse(document.getElementById('sel-project')?.value || 'null'); } catch {}
+  const projSel = document.getElementById('sel-project');
+  const projTitle = proj?.projectId && projSel?.selectedOptions?.[0]?.textContent
+    ? projSel.selectedOptions[0].textContent.trim()
+    : '';
+  return { leadAi, contextHint: projTitle };
+}
+
+async function runAiVoiceRefine({ prefixText = '', spokenText = '', fullDraft = false, timeoutMs = 22000 } = {}) {
+  const inp = document.getElementById('chat-input');
+  const statusEl = document.getElementById('voice-status-text');
+  const sourceText = fullDraft ? String(inp?.value || '').trim() : String(spokenText || '').trim();
+  if (!sourceText || !VoiceApi.refineTranscript) return null;
+
+  const myRefineSeq = ++refineSeq;
+  const expectedInputValue = inp ? inp.value : '';
+  const { leadAi, contextHint } = getRefineContextPayload();
+
+  isRefiningVoice = true;
+  lastVoiceRefineUndo = null;
+  updateVoiceUi();
+
+  try {
+    const res = await VoiceApi.refineTranscript(sourceText, {
+      lang: voiceLang,
+      leadAi,
+      contextHint,
+      timeoutMs
+    });
+    if (myRefineSeq !== refineSeq) return res;
+    isRefiningVoice = false;
+
+    const polishedSegment = String(res?.text || sourceText).trim();
+    const nextFullVal = fullDraft ? polishedSegment : joinVoicePrefix(prefixText, polishedSegment);
+
+    if (inp && inp.value === expectedInputValue && nextFullVal) {
+      if (nextFullVal !== expectedInputValue) {
+        lastVoiceRefineUndo = { raw: expectedInputValue, refined: nextFullVal };
+      }
+      inp.value = nextFullVal;
+      syncChatInputHeight();
+      inp.scrollTop = inp.scrollHeight;
+      try {
+        inp.focus();
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      } catch {}
+    }
+
+    if (statusEl) {
+      statusEl.textContent = res?.usedAi
+        ? `✨ AI Swarm (${res.provider || 'AI'}) đã chuẩn hóa tiếng Việt — kiểm tra rồi bấm Gửi tin`
+        : '✅ Đã đưa chữ vào ô chat — hãy kiểm tra rồi bấm Gửi tin';
+    }
+    updateVoiceUi();
+    return res;
+  } catch {
+    if (myRefineSeq === refineSeq) {
+      isRefiningVoice = false;
+      updateVoiceUi();
+    }
+    return null;
   }
 }
 
@@ -387,6 +472,8 @@ function startListening({ autoSubmit = false, continuous = false, append = false
 
   const mySeq = ++voiceSessionSeq;
   forceSubmitOnFinal = false;
+  lastVoiceRefineUndo = null;
+  isRefiningVoice = false;
   const inp = document.getElementById('chat-input');
   const statusEl = document.getElementById('voice-status-text');
   const baseText = append && inp ? inp.value : '';
@@ -428,7 +515,7 @@ function startListening({ autoSubmit = false, continuous = false, append = false
       }
       if (statusEl && combined) statusEl.textContent = `🎙️ "${combined.slice(-90)}"`;
     },
-    onFinal: (combined) => {
+    onFinal: async (combined, rawSegment = '') => {
       if (mySeq !== voiceSessionSeq) return;
       isListening = false;
       isTranscribing = false;
@@ -450,16 +537,28 @@ function startListening({ autoSubmit = false, continuous = false, append = false
       updateVoiceUi();
       if (shouldForceSend) {
         submitChatMessage(combined, { fromVoice: true });
+        return;
+      }
+      const spokenPart = String(rawSegment || combined || '').trim();
+      if (voiceAiRefine && !autoSubmit && spokenPart) {
+        await runAiVoiceRefine({ prefixText: baseText, spokenText: spokenPart, fullDraft: false });
       }
     },
-    onSubmit: (combined) => {
+    onSubmit: async (combined) => {
       if (mySeq !== voiceSessionSeq) return;
       isListening = false;
       isTranscribing = false;
       forceSubmitOnFinal = false;
       if (voiceSession === session) voiceSession = null;
-      const text = String(combined || inp?.value || '').trim();
+      let text = String(combined || inp?.value || '').trim();
       updateVoiceUi();
+      if (text && voiceAiRefine && VoiceApi.refineTranscript) {
+        const refRes = await runAiVoiceRefine({ prefixText: '', spokenText: text, fullDraft: true, timeoutMs: 6500 });
+        if (mySeq !== voiceSessionSeq) return;
+        if (refRes?.text) text = String(refRes.text).trim();
+        lastVoiceRefineUndo = null;
+        updateVoiceUi();
+      }
       if (text) {
         submitChatMessage(text, { fromVoice: true });
       }
@@ -517,6 +616,8 @@ function updateVoiceUi() {
   const statusEl = document.getElementById('voice-status-text');
   const commitBtn = document.getElementById('btn-voice-commit');
   const bargeBtn = document.getElementById('btn-voice-bargein');
+  const undoRefineBtn = document.getElementById('btn-voice-undo-refine');
+  const refineNowBtn = document.getElementById('btn-voice-refine-now');
   const pauseBtn = document.getElementById('btn-voice-pause');
   const stopTtsBtn = document.getElementById('btn-voice-stop-tts');
   const supportEl = document.getElementById('voice-support-info');
@@ -562,6 +663,19 @@ function updateVoiceUi() {
     commitBtn.classList.toggle('hidden', !isListening);
     setIconButtonMeta(commitBtn, VOICE_ICON_STOP, 'Dừng nói và đưa chữ vào ô chat', 'Dừng nói');
   }
+  if (undoRefineBtn) {
+    undoRefineBtn.classList.toggle('hidden', !lastVoiceRefineUndo || isListening || isRefiningVoice);
+  }
+  if (refineNowBtn) {
+    refineNowBtn.classList.toggle('is-refining', isRefiningVoice);
+    refineNowBtn.disabled = isRefiningVoice || isListening || isTranscribing;
+    setIconButtonMeta(
+      refineNowBtn,
+      isRefiningVoice ? VOICE_ICON_WAIT : '✨',
+      isRefiningVoice ? 'AI Swarm đang sửa chính tả tiếng Việt...' : 'Nhờ AI Swarm sửa chính tả & dấu câu tiếng Việt',
+      'Sửa chính tả tiếng Việt bằng AI'
+    );
+  }
   if (bargeBtn) bargeBtn.classList.toggle('hidden', !(isSpeaking && voiceCallActive));
   if (pauseBtn) {
     pauseBtn.classList.toggle('hidden', !voiceCallActive);
@@ -576,11 +690,12 @@ function updateVoiceUi() {
     stopTtsBtn.classList.toggle('hidden', !isSpeaking);
   }
   if (bar) {
-    const showBar = isListening || isTranscribing || isSpeaking || voiceCallActive || micTestRunning || Boolean(waitingVoiceJobId);
+    const showBar = isListening || isTranscribing || isRefiningVoice || Boolean(lastVoiceRefineUndo) || isSpeaking || voiceCallActive || micTestRunning || Boolean(waitingVoiceJobId);
     bar.classList.toggle('hidden', !showBar);
     if (statusEl) {
       if (isSpeaking) statusEl.textContent = '🔊 Trợ lý AI đang đọc câu trả lời...';
       else if (micTestRunning) statusEl.textContent = '🎙️ Đang kiểm tra Micro — hãy thử nói vài từ...';
+      else if (isRefiningVoice) statusEl.textContent = '✨ AI Swarm đang biên tập & sửa chính tả tiếng Việt...';
       else if (isTranscribing) statusEl.textContent = '⏳ Đang chuyển giọng nói thành chữ...';
       else if (waitingVoiceJobId) statusEl.textContent = '🧠 Trợ lý AI đang xử lý câu hỏi của bạn...';
       else if (voiceCallActive && voicePaused) statusEl.textContent = '⏸️ Voice Chat đang tạm dừng — bấm Tiếp tục để nói';
@@ -1610,10 +1725,29 @@ document.getElementById('btn-voice-pause')?.addEventListener('click', () => {
 });
 
 document.getElementById('btn-voice-stop-tts')?.addEventListener('click', () => stopSpeaking());
+document.getElementById('btn-voice-undo-refine')?.addEventListener('click', () => {
+  if (!lastVoiceRefineUndo) return;
+  const inp = document.getElementById('chat-input');
+  if (inp) {
+    inp.value = lastVoiceRefineUndo.raw;
+    syncChatInputHeight();
+    inp.focus();
+  }
+  lastVoiceRefineUndo = null;
+  updateVoiceUi();
+  showToast('↩️ Đã khôi phục bản chữ gốc.');
+});
+document.getElementById('btn-voice-refine-now')?.addEventListener('click', async () => {
+  if (isRefiningVoice || isListening || isTranscribing) return;
+  await runAiVoiceRefine({ fullDraft: true });
+});
 document.getElementById('btn-voice-end')?.addEventListener('click', () => {
   voiceCallActive = false;
   voicePaused = false;
   waitingVoiceJobId = null;
+  isRefiningVoice = false;
+  lastVoiceRefineUndo = null;
+  refineSeq += 1;
   stopListening({ commit: false });
   stopSpeaking();
   updateVoiceUi();
@@ -1641,6 +1775,10 @@ document.getElementById('sel-voice-rate')?.addEventListener('change', (e) => {
 document.getElementById('sel-voice-autosend')?.addEventListener('change', (e) => {
   voiceAutoSend = e.target.value === '1';
   localStorage.setItem('tunlink_voice_autosend', voiceAutoSend ? '1' : '0');
+});
+document.getElementById('sel-voice-ai-refine')?.addEventListener('change', (e) => {
+  voiceAiRefine = e.target.value !== '0';
+  localStorage.setItem('tunlink_voice_ai_refine', voiceAiRefine ? '1' : '0');
 });
 document.getElementById('sel-voice-mic-device')?.addEventListener('change', (e) => {
   voiceMicDeviceId = e.target.value || '';
@@ -1843,6 +1981,9 @@ async function submitChatMessage(rawText, { fromVoice = false } = {}) {
 
   if (btn) btn.disabled = true;
   chatInput.value = '';
+  lastVoiceRefineUndo = null;
+  isRefiningVoice = false;
+  refineSeq += 1;
   syncChatInputHeight();
   pinnedToLatest = true;
   try {

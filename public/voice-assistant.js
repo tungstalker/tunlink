@@ -1059,6 +1059,32 @@
     };
   }
 
+  async function refineTranscript(rawText, { lang = 'vi-VN', leadAi = null, contextHint = '', timeoutMs = 22000 } = {}) {
+    const clean = String(rawText || '').trim();
+    if (!clean) {
+      return { ok: true, text: '', originalText: '', refined: false, usedAi: false, provider: 'none' };
+    }
+    try {
+      const fetchOpts = {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: clean, language: lang, leadAi, contextHint, timeoutMs })
+      };
+      if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+        fetchOpts.signal = AbortSignal.timeout(Math.max(4000, Number(timeoutMs) + 2500));
+      }
+      const res = await fetch('/api/chat/voice/refine', fetchOpts);
+      if (!res.ok) {
+        return { ok: true, text: clean, originalText: clean, refined: false, usedAi: false, provider: 'none' };
+      }
+      const data = await res.json().catch(() => null);
+      if (data && typeof data.text === 'string' && data.text.trim()) {
+        return data;
+      }
+    } catch {}
+    return { ok: true, text: clean, originalText: clean, refined: false, usedAi: false, provider: 'none' };
+  }
+
   global.TunLinkVoice = {
     hasSpeechRec: Boolean(SpeechRecCtor),
     hasMediaRec,
@@ -1072,6 +1098,7 @@
     fetchCapabilities,
     listMicrophones,
     testMicrophone,
+    refineTranscript,
     speak,
     stopSpeaking,
     createSession

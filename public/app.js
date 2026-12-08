@@ -8738,12 +8738,22 @@ function startQchatListening({ autoSubmit = true } = {}) {
   const engine = localStorage.getItem('tunlink_voice_stt_engine') || 'auto';
   const deviceId = localStorage.getItem('tunlink_voice_mic_device') || '';
 
+  const basePrefix = inp ? inp.value : '';
+  const joinQchatPrefix = (p, s) => {
+    const cleanP = String(p || '');
+    const cleanS = String(s || '').trim();
+    if (!cleanP.trim()) return cleanS;
+    if (!cleanS) return cleanP;
+    if (/\r?\n[ \t]*$/.test(cleanP)) return `${cleanP.replace(/[ \t]+$/, '')}${cleanS}`;
+    return `${cleanP.trim()} ${cleanS}`;
+  };
+
   const session = voice.createSession({
     lang,
     engine,
     autoSubmit,
     continuous: !autoSubmit,
-    baseText: inp ? inp.value : '',
+    baseText: basePrefix,
     deviceId,
     onStart: (used) => {
       if (mySeq !== qchatVoiceSeq) return;
@@ -8767,7 +8777,7 @@ function startQchatListening({ autoSubmit = true } = {}) {
         inp.scrollTop = inp.scrollHeight;
       }
     },
-    onFinal: (combined) => {
+    onFinal: async (combined, rawSegment = '') => {
       if (mySeq !== qchatVoiceSeq) return;
       qchatListening = false;
       qchatTranscribing = false;
@@ -8785,15 +8795,50 @@ function startQchatListening({ autoSubmit = true } = {}) {
         }
       }
       updateQchatVoiceBtns();
+
+      const spokenPart = String(rawSegment || combined || '').trim();
+      const shouldRefine = localStorage.getItem('tunlink_voice_ai_refine') !== '0';
+      if (shouldRefine && !autoSubmit && spokenPart && voice.refineTranscript) {
+        const expectedVal = inp ? inp.value : '';
+        if (statusEl) statusEl.textContent = '✨ AI Swarm đang sửa chính tả tiếng Việt...';
+        const refRes = await voice.refineTranscript(spokenPart, { lang, timeoutMs: 22000 });
+        if (mySeq !== qchatVoiceSeq) return;
+        const nextVal = joinQchatPrefix(basePrefix, refRes?.text || spokenPart);
+        if (inp && inp.value === expectedVal && nextVal) {
+          inp.value = nextVal;
+          syncQchatInputHeight();
+          inp.scrollTop = inp.scrollHeight;
+          try {
+            inp.focus();
+            inp.setSelectionRange(inp.value.length, inp.value.length);
+          } catch {}
+        }
+        if (statusEl) {
+          statusEl.textContent = refRes?.usedAi
+            ? `✨ AI Swarm (${refRes.provider || 'AI'}) đã chuẩn hóa tiếng Việt — kiểm tra rồi bấm Giao việc`
+            : '✅ Đã điền chữ — kiểm tra rồi bấm Giao việc';
+        }
+      }
     },
-    onSubmit: (combined) => {
+    onSubmit: async (combined) => {
       if (mySeq !== qchatVoiceSeq) return;
       qchatListening = false;
       qchatTranscribing = false;
       if (qchatVoiceSession === session) qchatVoiceSession = null;
-      if (inp && combined) inp.value = combined;
+      let finalCmd = String(combined || '').trim();
+      const shouldRefine = localStorage.getItem('tunlink_voice_ai_refine') !== '0';
+      if (finalCmd && shouldRefine && voice.refineTranscript) {
+        if (statusEl) statusEl.textContent = '✨ AI Swarm đang chuẩn hóa câu lệnh...';
+        const refRes = await voice.refineTranscript(finalCmd, { lang, timeoutMs: 6500 });
+        if (mySeq !== qchatVoiceSeq) return;
+        if (refRes?.text) finalCmd = String(refRes.text).trim();
+      }
+      if (inp && finalCmd) {
+        inp.value = finalCmd;
+        syncQchatInputHeight();
+      }
       updateQchatVoiceBtns();
-      if (String(combined || '').trim()) {
+      if (finalCmd) {
         if (statusEl) statusEl.textContent = '🎙️ Đã nhận giọng nói → đang gửi AI...';
         submitQuickChat(null, { fromVoice: true });
       }

@@ -209,7 +209,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.1';
+let APP_VERSION = '5.18.2';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -4743,6 +4743,25 @@ async function handleRequest(req, res) {
             error: err?.message || 'Lỗi tổng hợp giọng nói.',
             code: err?.code || 'VOICE_TTS_ERROR',
             ...(err?.details || {})
+          });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/voice/refine') {
+        try {
+          const body = await readJsonBody(req);
+          const out = await swarm.refineVoiceTranscript({
+            text: body?.text || '',
+            language: body?.language || 'vi-VN',
+            leadAi: body?.leadAi || null,
+            contextHint: body?.contextHint || '',
+            timeoutMs: body?.timeoutMs ?? 22000
+          });
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, 500, {
+            ok: false,
+            error: err?.message || 'Lỗi biên tập văn bản giọng nói.'
           });
         }
       }

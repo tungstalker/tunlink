@@ -1,21 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import {
+  applyVietnameseTechGlossary,
+  buildVoiceRefinePrompt,
   cleanTextForSpeech,
   detectLocalVoiceTools,
   getVoiceCapabilities,
   getVoiceVenvPaths,
   normalizeAudioMime,
   normalizeVoiceLang,
+  sanitizeRefinedTranscript,
   stopLocalVoiceWorker,
   synthesizeSpeech,
   transcribeAudio,
   VoiceEngineError
 } from '../src/voice.mjs';
+import { SwarmOrchestrator } from '../src/swarm.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -185,6 +190,15 @@ test('Frontend and server wire voice-assistant.js, Voice Chat UI, and /api/chat/
   assert.match(chatJs, /syncChatInputHeight/);
   assert.match(chatJs, /\.classList\.toggle\('is-expanded'/);
   assert.match(appJs, /syncQchatInputHeight/);
+
+  // AI Swarm voice refinement contracts
+  assert.match(serverMjs, /\/api\/chat\/voice\/refine/);
+  assert.match(chatHtml, /id="sel-voice-ai-refine"/);
+  assert.match(chatHtml, /id="btn-voice-undo-refine"/);
+  assert.match(chatHtml, /id="btn-voice-refine-now"/);
+  assert.match(voiceJs, /refineTranscript/);
+  assert.match(chatJs, /runAiVoiceRefine/);
+  assert.match(appJs, /refineTranscript/);
 });
 
 test('getVoiceVenvPaths & detectLocalVoiceTools resolve Linux/Windows venv paths and stopLocalVoiceWorker is safe', async () => {
@@ -351,4 +365,60 @@ test('TunLinkVoice browser session preserves interim transcripts, sets continuou
   assert.equal(dictSubmitted, false);
   assert.equal(dictFinal, 'Dòng 1: câu thứ nhất câu thứ hai');
   assert.ok(dictInterims.includes('Dòng 1: câu thứ nhất'));
+});
+
+test('applyVietnameseTechGlossary, buildVoiceRefinePrompt, and sanitizeRefinedTranscript normalize Vietnamese speech cleanly', () => {
+  const fixed = applyVietnameseTechGlossary('tối ưu lại đoạn chát bên tương linh và chống ngủ trên u bun tu rồi đẩy lên gít húp như anti gravity');
+  assert.equal(fixed, 'tối ưu lại đoạn chat bên TunLink và chống ngủ trên Ubuntu rồi đẩy lên GitHub như Antigravity');
+
+  // Preserve real Vietnamese word "chát" when not preceded by chat-noun
+  assert.equal(applyVietnameseTechGlossary('trà xanh vị chát'), 'trà xanh vị chát');
+
+  const promptObj = buildVoiceRefinePrompt({ text: 'kiem tra tương linh', language: 'vi-VN', contextHint: 'TunLink' });
+  assert.equal(promptObj.messages.length, 2);
+  assert.match(promptObj.system, /KHÔNG trả lời câu hỏi/);
+  assert.match(promptObj.user, /Ngữ cảnh hiện tại: TunLink/);
+
+  const sanitized = sanitizeRefinedTranscript('<think>suy nghĩ...</think>\nĐoạn văn đã sửa: "Tối ưu lại đoạn chat trên tương linh và gít húp giúp anh."', 'toi uu tuong linh');
+  assert.equal(sanitized, 'Tối ưu lại đoạn chat trên TunLink và GitHub giúp anh.');
+
+  // Guard against runaway AI answers
+  const runaway = sanitizeRefinedTranscript('Chắc chắn rồi! '.repeat(80), 'kiểm tra giúp anh');
+  assert.equal(runaway, 'kiểm tra giúp anh');
+});
+
+test('SwarmOrchestrator.refineVoiceTranscript calls available Swarm AI and falls back to glossary when offline', async () => {
+  const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-refine-test-'));
+  try {
+    let aiOnline = true;
+    const orch = new SwarmOrchestrator({
+      dataDir: tmpDataDir,
+      getConfig: () => ({ nodeId: 'n1', nodeName: 'Ubuntu-Main', activeModel: 'qwen3:8b' }),
+      getLinkedNodes: async () => aiOnline
+        ? [{ nodeId: 'n1', nodeName: 'Ubuntu-Main', isSelf: true, online: true, ollama: { available: true, models: [{ name: 'qwen3:8b' }] }, agents: {} }]
+        : [{ nodeId: 'n1', nodeName: 'Ubuntu-Main', isSelf: true, online: true, ollama: { available: false, models: [] }, agents: {} }],
+      resolveTarget: () => ({ isSelf: true }),
+      peerAuthHeaders: () => ({})
+    });
+
+    orch.callNodeAi = async ({ messages }) => {
+      assert.equal(messages.length, 2);
+      return { ok: true, engine: 'local-ai', model: 'qwen3:8b', nodeName: 'Ubuntu-Main', reply: 'Tối ưu lại đoạn chat trên TunLink giúp anh.' };
+    };
+
+    const resOnline = await orch.refineVoiceTranscript({ text: 'toi uu doan chat tuong linh giup anh', language: 'vi-VN' });
+    assert.equal(resOnline.ok, true);
+    assert.equal(resOnline.usedAi, true);
+    assert.equal(resOnline.provider, 'qwen3:8b');
+    assert.equal(resOnline.text, 'Tối ưu lại đoạn chat trên TunLink giúp anh.');
+
+    aiOnline = false;
+    const resOffline = await orch.refineVoiceTranscript({ text: 'đẩy lên gít húp cho tương linh', language: 'vi-VN' });
+    assert.equal(resOffline.ok, true);
+    assert.equal(resOffline.usedAi, false);
+    assert.equal(resOffline.provider, 'glossary');
+    assert.equal(resOffline.text, 'đẩy lên GitHub cho TunLink');
+  } finally {
+    fs.rmSync(tmpDataDir, { recursive: true, force: true });
+  }
 });
