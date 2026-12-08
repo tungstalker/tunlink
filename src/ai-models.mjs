@@ -16,6 +16,128 @@ const SHA256_DIGEST_RE = /^sha256:[a-f0-9]{64}$/i;
 
 let cachedClis = { at: 0, data: null };
 const pullProgress = new Map(); // modelName -> { model, status, percent, error, startedAt, updatedAt }
+const lastKnownOllamaSnapshot = new Map(); // baseUrl -> { at, models, loadedModels }
+const OLLAMA_SNAPSHOT_TTL_MS = 5 * 60 * 1000;
+
+function normalizeOllamaBaseUrl(rawUrl) {
+  const raw = String(rawUrl || '').trim();
+  if (!raw) return 'http://127.0.0.1:11434';
+  const withProto = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+  try {
+    const u = new URL(withProto);
+    if (u.hostname === '0.0.0.0' || u.hostname === '::' || u.hostname === '[::]') {
+      u.hostname = '127.0.0.1';
+    }
+    return u.toString().replace(/\/+$/, '');
+  } catch {
+    return withProto.replace(/\/+$/, '');
+  }
+}
+
+function isLocalOllamaHostname(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '0.0.0.0' || h === '::';
+}
+
+export function getOllamaCandidateUrls(ollamaUrl) {
+  const configured = normalizeOllamaBaseUrl(ollamaUrl);
+  let parsed;
+  try {
+    parsed = new URL(configured);
+  } catch {
+    return [configured];
+  }
+  const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+  const rawInput = String(ollamaUrl || '').trim();
+  // Preserve explicit non-11434 ports (and remote hosts) strictly so probes/tests targeting closed ports never fall back to 11434
+  if ((rawInput && port !== '11434') || !isLocalOllamaHostname(parsed.hostname)) {
+    return [configured];
+  }
+
+  const candidates = [configured];
+  const add = (url) => {
+    const norm = normalizeOllamaBaseUrl(url);
+    if (norm && !candidates.includes(norm)) candidates.push(norm);
+  };
+
+  if (process.env.OLLAMA_HOST) {
+    const envNorm = normalizeOllamaBaseUrl(process.env.OLLAMA_HOST);
+    try {
+      const eu = new URL(envNorm);
+      const ep = eu.port || (eu.protocol === 'https:' ? '443' : '80');
+      if (isLocalOllamaHostname(eu.hostname) && ep === '11434') {
+        add(envNorm);
+      }
+    } catch {}
+  }
+
+  add('http://127.0.0.1:11434');
+  add('http://localhost:11434');
+  return candidates;
+}
+
+async function fetchWithTimeout(url, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function readLinuxOllamaServiceEnv() {
+  if (process.platform !== 'linux') return {};
+  const extra = {};
+  const parseAssign = (rawKey, rawVal) => {
+    const key = String(rawKey || '').trim();
+    if (!/^(OLLAMA_|LLAMA_ARG_)[A-Z0-9_]+$/.test(key)) return;
+    let val = String(rawVal || '').trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"') && val.length >= 2) ||
+      (val.startsWith("'") && val.endsWith("'") && val.length >= 2)
+    ) {
+      val = val.slice(1, -1);
+    }
+    if (val !== '') extra[key] = val;
+  };
+
+  try {
+    if (fs.existsSync('/etc/environment')) {
+      const lines = fs.readFileSync('/etc/environment', 'utf8').split(/\r?\n/);
+      for (const line of lines) {
+        const clean = line.trim();
+        if (!clean || clean.startsWith('#')) continue;
+        const m = clean.match(/^(?:export\s+)?([A-Za-z0-9_]+)\s*=\s*(.+)$/);
+        if (m) parseAssign(m[1], m[2]);
+      }
+    }
+  } catch {}
+
+  try {
+    const dropInDir = '/etc/systemd/system/ollama.service.d';
+    if (fs.existsSync(dropInDir)) {
+      const files = fs.readdirSync(dropInDir).filter((f) => f.endsWith('.conf')).sort();
+      for (const f of files) {
+        const lines = fs.readFileSync(path.join(dropInDir, f), 'utf8').split(/\r?\n/);
+        for (const line of lines) {
+          const clean = line.trim();
+          if (!clean || clean.startsWith('#') || clean.startsWith(';')) continue;
+          const m = clean.match(/^Environment\s*=\s*(.+)$/i);
+          if (!m) continue;
+          let entry = m[1].trim();
+          if (entry.startsWith('"') && entry.endsWith('"') && entry.length >= 2) {
+            entry = entry.slice(1, -1);
+          }
+          const eq = entry.indexOf('=');
+          if (eq > 0) parseAssign(entry.slice(0, eq), entry.slice(eq + 1));
+        }
+      }
+    }
+  } catch {}
+
+  return extra;
+}
 
 export function getPullProgress() {
   return Array.from(pullProgress.values());
@@ -235,59 +357,84 @@ export async function detectAllAiClis(force = false) {
 }
 
 export async function getOllamaDetails(ollamaUrl) {
-  const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-  try {
-    const c1 = new AbortController();
-    const t1 = setTimeout(() => c1.abort(), 2200);
-    const [tagsRes, psRes] = await Promise.all([
-      fetch(`${base}/api/tags`, { signal: c1.signal }),
-      fetch(`${base}/api/ps`, { signal: c1.signal }).catch(() => null)
-    ]);
-    clearTimeout(t1);
-    if (!tagsRes.ok) return { available: false, models: [], loadedModels: [] };
+  const candidates = getOllamaCandidateUrls(ollamaUrl);
+  for (const base of candidates) {
+    try {
+      const [tagsRes, psRes] = await Promise.all([
+        fetchWithTimeout(`${base}/api/tags`, 4500).catch(() => null),
+        fetchWithTimeout(`${base}/api/ps`, 2500).catch(() => null)
+      ]);
 
-    const tagsData = await tagsRes.json();
-    const psData = psRes && psRes.ok ? await psRes.json() : { models: [] };
-    const loadedMap = new Map();
-    for (const m of psData.models || []) {
-      loadedMap.set(m.name, {
-        name: m.name,
-        vramGb: Math.round(((m.size_vram || 0) / 1024 / 1024 / 1024) * 10) / 10,
-        sizeGb: Math.round(((m.size || 0) / 1024 / 1024 / 1024) * 10) / 10,
-        contextLength: Number(m.context_length) || 0,
-        expiresAt: m.expires_at || null
-      });
+      if (tagsRes && tagsRes.ok) {
+        const tagsData = await tagsRes.json();
+        const psData = psRes && psRes.ok ? await psRes.json().catch(() => ({ models: [] })) : { models: [] };
+        const loadedMap = new Map();
+        for (const m of psData.models || []) {
+          loadedMap.set(m.name, {
+            name: m.name,
+            vramGb: Math.round(((m.size_vram || 0) / 1024 / 1024 / 1024) * 10) / 10,
+            sizeGb: Math.round(((m.size || 0) / 1024 / 1024 / 1024) * 10) / 10,
+            contextLength: Number(m.context_length) || 0,
+            expiresAt: m.expires_at || null
+          });
+        }
+
+        const models = (tagsData.models || []).map((m) => {
+          const loaded = loadedMap.get(m.name);
+          return {
+            name: m.name,
+            sizeGb: Math.round(((m.size || 0) / 1024 / 1024 / 1024) * 10) / 10,
+            family: m.details?.family || '',
+            parameterSize: m.details?.parameter_size || '',
+            quantization: m.details?.quantization_level || '',
+            maxContext: Number(m.details?.context_length) || 0,
+            loaded: Boolean(loaded),
+            vramGb: loaded?.vramGb || 0,
+            contextLength: loaded?.contextLength || 0
+          };
+        });
+
+        const loadedModels = Array.from(loadedMap.values());
+        lastKnownOllamaSnapshot.set(base, {
+          at: Date.now(),
+          models,
+          loadedModels
+        });
+
+        return {
+          available: true,
+          baseUrl: base,
+          models,
+          loadedModels,
+          pulls: Array.from(pullProgress.values())
+        };
+      }
+
+      // Fallback probe: if /api/tags is busy/slow while loading a huge model, /api/version responds quickly
+      const verRes = await fetchWithTimeout(`${base}/api/version`, 1500).catch(() => null);
+      if (verRes && verRes.ok) {
+        const snap = lastKnownOllamaSnapshot.get(base);
+        const validSnap = snap && Date.now() - snap.at < OLLAMA_SNAPSHOT_TTL_MS ? snap : null;
+        return {
+          available: true,
+          busy: true,
+          baseUrl: base,
+          models: validSnap?.models || [],
+          loadedModels: validSnap?.loadedModels || [],
+          pulls: Array.from(pullProgress.values())
+        };
+      }
+    } catch {
+      // try next candidate URL
     }
-
-    const models = (tagsData.models || []).map((m) => {
-      const loaded = loadedMap.get(m.name);
-      return {
-        name: m.name,
-        sizeGb: Math.round(((m.size || 0) / 1024 / 1024 / 1024) * 10) / 10,
-        family: m.details?.family || '',
-        parameterSize: m.details?.parameter_size || '',
-        quantization: m.details?.quantization_level || '',
-        maxContext: Number(m.details?.context_length) || 0,
-        loaded: Boolean(loaded),
-        vramGb: loaded?.vramGb || 0,
-        contextLength: loaded?.contextLength || 0
-      };
-    });
-
-    return {
-      available: true,
-      models,
-      loadedModels: Array.from(loadedMap.values()),
-      pulls: Array.from(pullProgress.values())
-    };
-  } catch {
-    return {
-      available: false,
-      models: [],
-      loadedModels: [],
-      pulls: Array.from(pullProgress.values())
-    };
   }
+
+  return {
+    available: false,
+    models: [],
+    loadedModels: [],
+    pulls: Array.from(pullProgress.values())
+  };
 }
 
 export async function switchOllamaModel(ollamaUrl, { model, preload = true, unloadOthers = true, numCtx = 0 }) {
@@ -443,7 +590,12 @@ export function startPullOllamaModel(ollamaUrl, modelName, { onComplete } = {}) 
 export async function startLocalOllama(ollamaUrl) {
   const current = await getOllamaDetails(ollamaUrl);
   if (current.available) {
-    return { ok: true, alreadyRunning: true, message: 'Ollama đã đang chạy.' };
+    return {
+      ok: true,
+      alreadyRunning: true,
+      message: `Ollama đã đang chạy (${current.models.length} model sẵn sàng).`,
+      ollama: current
+    };
   }
 
   const env = getEnhancedEnv();
@@ -456,14 +608,31 @@ export async function startLocalOllama(ollamaUrl) {
       spawn('ollama', ['serve'], { detached: true, stdio: 'ignore', windowsHide: true, env }).unref();
     }
   } else {
-    // Ubuntu / Linux: try systemd service first, fallback to detached `ollama serve`
+    // Ubuntu / Linux: prefer systemd service if active/activating or startable, avoiding duplicate user instances on port 11434
+    let systemdState = '';
     try {
-      await execFileAsync('sh', ['-c', 'systemctl is-active --quiet ollama || nohup ollama serve >/tmp/tunlink-ollama.log 2>&1 &'], {
-        timeout: 4000,
-        env
-      });
-    } catch {
-      spawn('ollama', ['serve'], { detached: true, stdio: 'ignore', env }).unref();
+      const { stdout } = await execFileAsync('systemctl', ['is-active', 'ollama'], { timeout: 2500, env });
+      systemdState = String(stdout || '').trim().toLowerCase();
+    } catch (err) {
+      systemdState = String(err?.stdout || '').trim().toLowerCase();
+    }
+
+    let startedViaSystemd = systemdState === 'active' || systemdState === 'activating';
+    if (!startedViaSystemd) {
+      try {
+        await execFileAsync('sudo', ['-n', 'systemctl', 'start', 'ollama'], { timeout: 4000, env });
+        startedViaSystemd = true;
+      } catch {
+        try {
+          await execFileAsync('systemctl', ['--user', 'start', 'ollama'], { timeout: 4000, env });
+          startedViaSystemd = true;
+        } catch {}
+      }
+    }
+
+    if (!startedViaSystemd) {
+      const serviceEnv = { ...env, ...readLinuxOllamaServiceEnv() };
+      spawn('ollama', ['serve'], { detached: true, stdio: 'ignore', env: serviceEnv }).unref();
     }
   }
 

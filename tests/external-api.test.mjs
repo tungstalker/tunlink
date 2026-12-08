@@ -7,6 +7,7 @@ import http from 'node:http';
 import {
   ExternalApiManager,
   buildIntegrationSnippets,
+  formatDailyApiKeyName,
   matchesAllowedModels
 } from '../src/external-api.mjs';
 import { checkPathAllowed } from '../src/secret-guard.mjs';
@@ -487,5 +488,74 @@ test('Swarm key hash-only sync across nodes (exportKeyRecordForSync / upsertSync
   } finally {
     fs.rmSync(dirA, { recursive: true, force: true });
     fs.rmSync(dirB, { recursive: true, force: true });
+  }
+});
+
+test('Daily date/time sequence naming, AES-256-GCM secretEnc reveal/rotate, and openaiGeneric snippets', () => {
+  const dir = makeTmpDir();
+  try {
+    const fixedNow = new Date(2026, 11, 9, 0, 36, 0);
+    const firstName = formatDailyApiKeyName([], { scopeType: 'swarm', now: fixedNow });
+    assert.equal(firstName, 'API Key Swarm 09/12/2026 00:36 (#1)');
+
+    const secondName = formatDailyApiKeyName(
+      [{ name: firstName, createdAt: fixedNow.toISOString() }],
+      { scopeType: 'swarm', now: fixedNow }
+    );
+    assert.equal(secondName, 'API Key Swarm 09/12/2026 00:36 (#2)');
+
+    const machName = formatDailyApiKeyName(
+      [{ name: firstName, createdAt: fixedNow.toISOString() }],
+      { scopeType: 'machine', nodeName: 'tun-ubun-3080', now: fixedNow }
+    );
+    assert.equal(machName, 'API Key tun-ubun-3080 09/12/2026 00:36 (#2)');
+
+    const cfg = { nodeId: 'node-1', nodeName: 'tun-ubun-3080', activeSwarmId: 'sw-1' };
+    const mgr = new ExternalApiManager({ dataDir: dir, getConfig: () => cfg });
+
+    const { key, secret } = mgr.createKey({ scopeType: 'swarm', clientType: 'openai' });
+    assert.match(key.name, /^API Key Swarm \d{2}\/\d{2}\/\d{4} \d{2}:\d{2} \(#1\)$/);
+    assert.equal(key.clientType, 'openai');
+    assert.equal(key.hasStoredSecret, true);
+    assert.equal(key.secret, undefined);
+    assert.equal(key.secretEnc, undefined);
+
+    // Vault on disk must NEVER store plaintext secret, and external-api.key must exist
+    const rawVault = fs.readFileSync(path.join(dir, 'external-api.vault.json'), 'utf8');
+    assert.equal(rawVault.includes(secret), false);
+    assert.equal(fs.existsSync(path.join(dir, 'external-api.key')), true);
+
+    // revealKeySecret decrypts exact original secret
+    const revealed = mgr.revealKeySecret(key.id);
+    assert.equal(revealed.hasStoredSecret, true);
+    assert.equal(revealed.secret, secret);
+
+    // rotateKey updates encrypted secret so revealKeySecret returns the new secret
+    const rotated = mgr.rotateKey(key.id);
+    assert.notEqual(rotated.secret, secret);
+    assert.equal(mgr.revealKeySecret(key.id).secret, rotated.secret);
+
+    // Peer sync record never leaks secret or secretEnc
+    const syncRec = mgr.exportKeyRecordForSync(key.id);
+    assert.equal(syncRec.clientType, 'openai');
+    assert.equal(syncRec.secret, undefined);
+    assert.equal(syncRec.secretEnc, undefined);
+    assert.equal(JSON.stringify(syncRec).includes(rotated.secret), false);
+
+    // buildIntegrationSnippets includes openaiGeneric with real API key alongside nodAi/hermesYaml/curl/python/nodejs
+    const snips = buildIntegrationSnippets({
+      baseUrl: 'http://127.0.0.1:48788/v1',
+      apiKey: rotated.secret,
+      model: 'swarm/auto',
+      scopeType: 'swarm'
+    });
+    assert.ok(snips.openaiGeneric.includes(`API Key       : ${rotated.secret}`));
+    assert.ok(snips.nodAi.includes(rotated.secret));
+    assert.ok(snips.hermesYaml.includes(rotated.secret));
+    assert.ok(snips.curl.includes(rotated.secret));
+    assert.ok(snips.python.includes(rotated.secret));
+    assert.ok(snips.nodejs.includes(rotated.secret));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

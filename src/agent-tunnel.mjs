@@ -432,7 +432,17 @@ export class AgentTunnelManager {
         bodyBuf = Buffer.from(String(options.body), 'utf8');
       }
     }
-    const timeoutMs = Number(options.timeoutMs) || (apiPath.includes('/task') ? 180000 : 25000);
+    const defaultTimeout =
+      apiPath.includes('/task') ||
+      apiPath.includes('/switch-model') ||
+      apiPath.includes('/model-lab/benchmark-local')
+        ? 185000
+        : apiPath.includes('/start-ollama') ||
+          apiPath.includes('/unload-model') ||
+          apiPath.includes('/pull-model')
+        ? 30000
+        : 25000;
+    const timeoutMs = Number(options.timeoutMs) || defaultTimeout;
     const resp = await this.sendHttpRequest(nodeId, {
       method,
       path: apiPath,

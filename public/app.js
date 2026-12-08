@@ -1897,29 +1897,44 @@ window.unblockPeer = async function (nodeId) {
   fetchMesh();
 };
 
-window.tunlinkCopyText = async function (text) {
-  const clean = String(text ?? '');
-  if (!clean) return false;
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      await navigator.clipboard.writeText(clean);
-      return true;
-    }
-  } catch {}
+function fallbackExecCopy(clean) {
   try {
     const ta = document.createElement('textarea');
     ta.value = clean;
     ta.setAttribute('readonly', '');
     ta.style.position = 'fixed';
-    ta.style.top = '-9999px';
-    ta.style.opacity = '0';
+    ta.style.left = '0';
+    ta.style.top = '0';
+    ta.style.width = '1px';
+    ta.style.height = '1px';
+    ta.style.padding = '0';
+    ta.style.border = '0';
+    ta.style.opacity = '0.01';
     document.body.appendChild(ta);
+    ta.focus({ preventScroll: true });
     ta.select();
+    ta.setSelectionRange(0, clean.length);
     const ok = document.execCommand('copy');
     ta.remove();
     return Boolean(ok);
   } catch {
     return false;
+  }
+}
+
+window.tunlinkCopyText = async function (text) {
+  const clean = String(text ?? '');
+  if (!clean) return false;
+  // On non-HTTPS LAN origins (e.g. http://192.168.x.x:48788), navigator.clipboard is unavailable;
+  // execute execCommand synchronously right inside the user gesture before yielding microtasks.
+  if (!window.isSecureContext || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+    return fallbackExecCopy(clean);
+  }
+  try {
+    await navigator.clipboard.writeText(clean);
+    return true;
+  } catch {
+    return fallbackExecCopy(clean);
   }
 };
 
@@ -4294,6 +4309,7 @@ document.getElementById('wol-manual-form').addEventListener('submit', async (e) 
 // AI Swarm Hub, Per-Machine Model Switcher & Mobile Chat PIN
 // ==========================================
 let lastAiFleetFp = '';
+const switchingModelNodes = new Map();
 
 function renderMobileChatAndSwarm() {
   const mc = meshData?.mobileChat;
@@ -4328,7 +4344,11 @@ function renderMobileChatAndSwarm() {
   const sw = meshData?.swarm;
   if (!sw) return;
   const roster = sw.roster || [];
-  const fleetFp = JSON.stringify({ roster, leadAi: sw.leadAi });
+  const fleetFp = JSON.stringify({
+    roster,
+    leadAi: sw.leadAi,
+    switching: Array.from(switchingModelNodes.entries())
+  });
 
   if (fleetFp !== lastAiFleetFp) {
     lastAiFleetFp = fleetFp;
@@ -4352,18 +4372,27 @@ function renderMobileChatAndSwarm() {
 
           const safeNodeIdAttr = escapeJsAttr(r.nodeId);
           const safeNodeNameAttr = escapeJsAttr(r.nodeName);
-          const modelChipsHtml = (r.models || []).length > 0
-            ? `<div class="fleet-model-chips">${(r.models || []).map((m) => `<button type="button" class="btn btn-xs ${m === r.activeModel ? 'btn-primary is-active' : 'btn-ghost'}" onclick="switchNodeModel('${safeNodeIdAttr}', '${escapeJsAttr(m)}')">${m === r.activeModel ? '★ ' : ''}${escapeHtml(m)}</button>`).join('')}</div>`
+          const switchingEntry = switchingModelNodes.get(r.nodeId);
+          const isSwitching = Boolean(switchingEntry);
+          const displayActiveModel = switchingEntry?.model || r.activeModel || '';
+          const installedModels = r.models || [];
+          const hasExactMatch = installedModels.includes(displayActiveModel);
+          const modelChipsHtml = installedModels.length > 0
+            ? `<div class="fleet-model-chips">${installedModels.map((m) => `<button type="button" class="btn btn-xs ${m === displayActiveModel ? 'btn-primary is-active' : 'btn-ghost'}" ${isSwitching ? 'disabled' : ''} onclick="switchNodeModel('${safeNodeIdAttr}', '${escapeJsAttr(m)}')">${m === displayActiveModel ? '★ ' : ''}${escapeHtml(m)}</button>`).join('')}</div>`
             : '';
+
+          const selectOptsHtml = installedModels.length > 0
+            ? `${!hasExactMatch ? '<option value="" disabled selected>— Chọn model —</option>' : ''}${installedModels.map((m) => `<option value="${escapeHtml(m)}" ${m === displayActiveModel ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}`
+            : '<option value="">Chưa có model</option>';
 
           const modelSection = r.ollamaAvailable
             ? `
               <div class="pair-inline-form">
-                <select id="fleet-model-${escapeHtml(r.nodeId)}" style="flex:1" onchange="switchNodeModel('${safeNodeIdAttr}', this.value, { selectEl: this })">
-                  ${(r.models || []).map((m) => `<option value="${escapeHtml(m)}" ${m === r.activeModel ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('') || '<option value="">Chưa có model</option>'}
+                <select id="fleet-model-${escapeHtml(r.nodeId)}" style="flex:1" ${isSwitching ? 'disabled' : ''} onchange="switchNodeModel('${safeNodeIdAttr}', this.value, { selectEl: this })">
+                  ${selectOptsHtml}
                 </select>
-                <button type="button" class="btn btn-primary btn-xs" onclick="switchNodeModel('${safeNodeIdAttr}')">🔄 Nạp</button>
-                <button type="button" class="btn btn-ghost btn-xs" onclick="unloadNodeModel('${safeNodeIdAttr}')">🧹 Xả VRAM</button>
+                <button type="button" class="btn btn-primary btn-xs" ${isSwitching ? 'disabled' : ''} onclick="switchNodeModel('${safeNodeIdAttr}')">${isSwitching ? '⏳ Đang nạp...' : '🔄 Nạp'}</button>
+                <button type="button" class="btn btn-ghost btn-xs" ${isSwitching ? 'disabled' : ''} onclick="unloadNodeModel('${safeNodeIdAttr}')">🧹 Xả VRAM</button>
                 <button type="button" class="btn btn-secondary btn-xs" onclick="pullNodeModel('${safeNodeIdAttr}', '${safeNodeNameAttr}')">⬇️ Tải model</button>
               </div>
               ${modelChipsHtml}
@@ -4381,7 +4410,7 @@ function renderMobileChatAndSwarm() {
             <div class="node-item">
               <div class="node-top">
                 <span class="node-title">🤖 ${escapeHtml(r.nodeName)}</span>
-                <span class="pill ${r.ollamaAvailable ? 'pill-idle' : 'pill-off'}">${r.ollamaAvailable ? `Ollama: ${escapeHtml(r.activeModel || 'Sẵn sàng')}` : 'Ollama đang tắt'}</span>
+                <span class="pill ${r.ollamaAvailable ? 'pill-idle' : 'pill-off'}">${r.ollamaAvailable ? `Ollama: ${escapeHtml(displayActiveModel || 'Sẵn sàng')}${isSwitching ? ' (đang nạp...)' : ''}` : 'Ollama đang tắt'}</span>
               </div>
               <div class="node-meta">
                 GPU: ${escapeHtml(r.gpu)} (${r.vramGb} GB VRAM) • RAM: ${r.ramGb} GB
@@ -4507,8 +4536,15 @@ window.switchNodeModel = async function (nodeId, explicitModel = '', opts = {}) 
   const model = String(explicitModel || (sel ? sel.value : '') || '').trim();
   if (!model) return showToast('Máy này chưa có model nào. Bấm "⬇️ Tải model" trước.');
   const targetSel = document.getElementById(`fleet-model-${nodeId}`);
+  const rosterEntry = (meshData?.swarm?.roster || []).find((r) => r.nodeId === nodeId);
+  const nodeEntry = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  const prevModel = rosterEntry?.activeModel || nodeEntry?.activeModel || targetSel?.value || '';
+
   if (targetSel && targetSel.value !== model) targetSel.value = model;
   if (sel) sel.disabled = true;
+  switchingModelNodes.set(nodeId, { model, prevModel, startedAt: Date.now() });
+  lastAiFleetFp = '';
+  renderMobileChatAndSwarm();
   showToast(`⏳ Đang chuyển & nạp model ${model} vào VRAM...`);
   try {
     const res = await fetch('/api/ai-control/switch-model', {
@@ -4522,15 +4558,34 @@ window.switchNodeModel = async function (nodeId, explicitModel = '', opts = {}) 
         syncLeadAi: opts.syncLeadAi === true
       })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error}`);
+    const data = await readJsonResponseSafe(res, {});
+    if (!res.ok || data?.ok === false) {
+      switchingModelNodes.delete(nodeId);
+      if (sel && prevModel) sel.value = prevModel;
+      if (targetSel && prevModel) targetSel.value = prevModel;
+      lastAiFleetFp = '';
+      renderMobileChatAndSwarm();
+      return showToast(`❌ ${data?.error || 'Không đổi được model'}`);
+    }
+    switchingModelNodes.delete(nodeId);
+    if (rosterEntry) rosterEntry.activeModel = model;
+    if (nodeEntry) nodeEntry.activeModel = model;
+    if (opts.syncLeadAi === true && meshData?.swarm) {
+      meshData.swarm.leadAi = { nodeId, engine: 'local-ai', model };
+    }
     showToast(`✅ Đã chuyển sang model ${model}!`);
     lastAiFleetFp = '';
     lastHomeGridFp = '';
     lastQchatSelectFp = '';
+    renderMobileChatAndSwarm();
     await fetchMesh();
     if (activeHomeDetailNodeId === nodeId) updateHomeDetailHeader(nodeId);
   } catch (err) {
+    switchingModelNodes.delete(nodeId);
+    if (sel && prevModel) sel.value = prevModel;
+    if (targetSel && prevModel) targetSel.value = prevModel;
+    lastAiFleetFp = '';
+    renderMobileChatAndSwarm();
     showToast(`❌ ${err.message}`);
   } finally {
     if (sel) sel.disabled = false;
@@ -4642,6 +4697,13 @@ document.getElementById('swarm-lead-select').addEventListener('change', async (e
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(lead)
     });
+    if (lead.engine === 'local-ai' && lead.nodeId && lead.model) {
+      const rNode = (meshData?.swarm?.roster || []).find((r) => r.nodeId === lead.nodeId);
+      if (rNode && rNode.ollamaAvailable && rNode.activeModel !== lead.model) {
+        await window.switchNodeModel(lead.nodeId, lead.model, { selectEl: e.target, syncLeadAi: true });
+        return;
+      }
+    }
     showToast(`🧠 Đã đặt AI Điều phối trưởng mặc định: ${lead.model || lead.engine}`);
   } catch {}
 });

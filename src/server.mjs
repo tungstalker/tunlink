@@ -209,7 +209,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.5';
+let APP_VERSION = '5.18.6';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -738,16 +738,20 @@ const switchNodeModelShared = async ({ targetNodeId, model }) => {
     config.defaultModel = model;
     saveConfig(config);
     invalidateSystemProfileCache();
+    desktopTunnelClient.pushProfilesNow().catch(() => {});
     return out;
   }
   const r = await peerFetch(resolved, '/api/peer-ai/switch-model', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    timeoutMs: 185000,
     body: JSON.stringify({ model, preload: true, unloadOthers: true, numCtx: Number(config.ollamaNumCtx) || 0 })
   });
-  if (!r.ok) throw new Error(`Đổi model trên ${resolved.node.nodeName} thất bại (${r.status})`);
+  const data = await readJsonSafe(r);
+  if (!r.ok) throw new Error(data?.error || `Đổi model trên ${resolved.node.nodeName} thất bại (${r.status})`);
+  syncPeerProfileAfterAiControl(resolved.node.nodeId, { activeModel: model, ollama: data?.ollama });
   await discovery.pollTrustedPeers().catch(() => {});
-  return r.json();
+  return data;
 };
 
 const modelLab = new ModelLabManager({
@@ -1992,6 +1996,28 @@ function isBrowserBridgeNode(resolved) {
   );
 }
 
+async function readJsonSafe(res) {
+  try {
+    const txt = await res.text();
+    return txt && txt.trim() ? JSON.parse(txt) : {};
+  } catch {
+    return {};
+  }
+}
+
+function syncPeerProfileAfterAiControl(nodeId, patch = {}) {
+  const prof = discovery?.trustedProfiles?.get(nodeId);
+  if (!prof) return;
+  const next = { ...prof };
+  if (patch.activeModel !== undefined) next.activeModel = patch.activeModel;
+  if (patch.aiRole !== undefined) next.aiRole = patch.aiRole;
+  if (patch.ollama && typeof patch.ollama === 'object') {
+    next.ollama = { ...(prof.ollama || {}), ...patch.ollama };
+  }
+  next.lastSync = Date.now();
+  discovery.trustedProfiles.set(nodeId, next);
+}
+
 async function peerFetch(resolved, apiPath, options = {}) {
   const nodeId = resolved?.node?.nodeId || resolved?.peer?.nodeId;
   const baseUrl = resolved?.baseUrl || '';
@@ -2004,13 +2030,25 @@ async function peerFetch(resolved, apiPath, options = {}) {
   if (!baseUrl || baseUrl.startsWith('agent-ws://')) {
     throw new Error('Máy đích hiện đang offline.');
   }
+  const { timeoutMs: explicitTimeoutMs, ...restOptions } = options || {};
   const mergedHeaders = {
     ...peerAuthHeaders(resolved.peer),
-    ...(options.headers || {})
+    ...(restOptions.headers || {})
   };
-  const fetchOpts = { ...options, headers: mergedHeaders };
-  if (hasWs && !fetchOpts.signal) {
-    fetchOpts.signal = AbortSignal.timeout(apiPath.includes('/task') ? 120000 : 12000);
+  const defaultHttpTimeout =
+    apiPath.includes('/switch-model') || apiPath.includes('/model-lab/benchmark-local')
+      ? 185000
+      : apiPath.includes('/task')
+      ? 120000
+      : apiPath.includes('/start-ollama') ||
+        apiPath.includes('/unload-model') ||
+        apiPath.includes('/pull-model')
+      ? 30000
+      : 12000;
+  const effectiveTimeout = Number(explicitTimeoutMs) || defaultHttpTimeout;
+  const fetchOpts = { ...restOptions, headers: mergedHeaders };
+  if (!fetchOpts.signal && (explicitTimeoutMs || hasWs || effectiveTimeout > 12000)) {
+    fetchOpts.signal = AbortSignal.timeout(effectiveTimeout);
   }
   try {
     return await fetch(`${baseUrl}${apiPath}`, fetchOpts);
@@ -4861,16 +4899,22 @@ async function handleRequest(req, res) {
           }
           saveConfig(config);
           invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
           return sendJson(res, 200, { ...out, nodeId: config.nodeId, leadAi: config.leadAi });
         }
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/peer-ai/switch-model`, {
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/switch-model', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 185000,
           body: JSON.stringify({ ...body, numCtx: Number(body.numCtx ?? config.ollamaNumCtx) || 0 })
         });
-        const data = await remoteRes.json();
+        const data = await readJsonSafe(remoteRes);
         if (remoteRes.ok) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            activeModel: body.model,
+            ollama: data.ollama
+          });
           if (body.syncLeadAi) {
             config.leadAi = { nodeId: resolved.node.nodeId, engine: 'local-ai', model: body.model };
             saveConfig(config);
@@ -4884,15 +4928,24 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
-        if (resolved.isSelf) return sendJson(res, 200, await startLocalOllama(config.ollamaUrl));
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/peer-ai/start-ollama`, {
+        if (resolved.isSelf) {
+          const out = await startLocalOllama(config.ollamaUrl);
+          invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+          return sendJson(res, 200, out);
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/start-ollama', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 30000,
           body: '{}'
         });
-        const data = await remoteRes.json();
-        if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, { ollama: data.ollama });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
         return sendJson(res, remoteRes.status, data);
       }
 
@@ -6263,9 +6316,17 @@ async function handleRequest(req, res) {
         for (const item of rawCombinedKeys) {
           const existing = keyMap.get(item.id);
           if (!existing) {
-            keyMap.set(item.id, { ...item, syncedNodesCount: 1 });
+            keyMap.set(item.id, {
+              ...item,
+              secretOwnerNodeId: item.hasStoredSecret ? item.ownerNodeId : '',
+              syncedNodesCount: 1
+            });
           } else {
             existing.syncedNodesCount = (existing.syncedNodesCount || 1) + 1;
+            if (!existing.hasStoredSecret && item.hasStoredSecret) {
+              existing.hasStoredSecret = true;
+              existing.secretOwnerNodeId = item.ownerNodeId;
+            }
           }
         }
         const combinedKeys = Array.from(keyMap.values());
@@ -6543,6 +6604,102 @@ async function handleRequest(req, res) {
         }
       }
 
+      const revealSecretFromOnlinePeers = async (keyId, endpoints, skipNodeIds = new Set()) => {
+        for (const m of endpoints?.machines || []) {
+          if (!m || m.isSelf || !m.online || skipNodeIds.has(m.nodeId)) continue;
+          const resolved = findLinkedTarget(m.nodeId, null);
+          if (!resolved || resolved.isSelf || !resolved.node?.online) continue;
+          try {
+            const r = await peerFetch(resolved, `/api/ext-api/keys/${encodeURIComponent(keyId)}/reveal`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'x-tunlink-portal-proxy': '1' },
+              timeoutMs: 5000,
+              body: JSON.stringify({ noPeerFallback: true })
+            });
+            const d = await readJsonSafe(r);
+            if (r.ok && d?.secret) {
+              return { secret: d.secret, key: d.key || null };
+            }
+          } catch {}
+        }
+        return null;
+      };
+
+      if (req.method === 'POST' && pathname.startsWith('/api/ext-api/keys/') && pathname.endsWith('/reveal')) {
+        const id = decodeURIComponent(pathname.slice('/api/ext-api/keys/'.length, -'/reveal'.length));
+        const body = await readJsonBody(req).catch(() => ({}));
+        const ownerNodeId = String(body.ownerNodeId || '').trim();
+        const endpoints = await buildExternalApiEndpoints(req);
+        if (ownerNodeId && ownerNodeId !== config.nodeId) {
+          const resolved = findLinkedTarget(ownerNodeId, null);
+          if (!resolved || resolved.isSelf || !resolved.node?.online) {
+            return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+          }
+          const r = await peerFetch(resolved, `/api/ext-api/keys/${encodeURIComponent(id)}/reveal`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-tunlink-portal-proxy': '1' },
+            timeoutMs: 8000,
+            body: JSON.stringify({ noPeerFallback: Boolean(body.noPeerFallback) })
+          });
+          const d = await readJsonSafe(r);
+          if (r.ok && !d.secret && !body.noPeerFallback) {
+            const localRev = (() => {
+              try { return externalApi.revealKeySecret(id); } catch { return null; }
+            })();
+            const peerRev = localRev?.secret ? localRev : await revealSecretFromOnlinePeers(id, endpoints, new Set([ownerNodeId]));
+            if (peerRev?.secret) {
+              d.secret = peerRev.secret;
+              d.hasStoredSecret = true;
+            }
+          }
+          if (r.ok && d.key) {
+            const m = d.key.scopeType === 'machine'
+              ? endpoints.machines.find((x) => x.nodeId === d.key.targetNodeId || x.nodeId === ownerNodeId)
+              : null;
+            const useBase = d.key.scopeType === 'swarm' || d.key.hostedOn === 'hub-proxy'
+              ? endpoints.swarmV1Url
+              : (m?.preferredV1Url || endpoints.swarmV1Url);
+            d.snippets = buildIntegrationSnippets({
+              baseUrl: useBase,
+              apiKey: d.secret || '<YOUR_API_KEY>',
+              model: d.key.scopeType === 'swarm' ? 'swarm/auto' : (m?.models?.[0] || 'auto'),
+              scopeType: d.key.scopeType,
+              nodeName: m?.nodeName || d.key.targetNodeName || ownerNodeId
+            });
+          }
+          return sendJson(res, r.status, d);
+        }
+        try {
+          const revealed = externalApi.revealKeySecret(id);
+          if (!revealed.secret && !body.noPeerFallback) {
+            const peerRev = await revealSecretFromOnlinePeers(id, endpoints);
+            if (peerRev?.secret) {
+              revealed.secret = peerRev.secret;
+              revealed.hasStoredSecret = true;
+            }
+          }
+          const m = revealed.key.scopeType === 'machine'
+            ? endpoints.machines.find((x) => x.nodeId === revealed.key.targetNodeId)
+            : null;
+          const useBase = revealed.key.scopeType === 'swarm' || revealed.key.hostedOn === 'hub-proxy'
+            ? endpoints.swarmV1Url
+            : (m?.preferredV1Url || endpoints.swarmV1Url);
+          return sendJson(res, 200, {
+            ok: true,
+            ...revealed,
+            snippets: buildIntegrationSnippets({
+              baseUrl: useBase,
+              apiKey: revealed.secret || '<YOUR_API_KEY>',
+              model: revealed.key.scopeType === 'swarm' ? 'swarm/auto' : (m?.models?.[0] || 'auto'),
+              scopeType: revealed.key.scopeType,
+              nodeName: m?.nodeName || revealed.key.targetNodeName || config.nodeName
+            })
+          });
+        } catch (err) {
+          return sendJson(res, 404, { ok: false, error: err.message });
+        }
+      }
+
       if (req.method === 'POST' && pathname.startsWith('/api/ext-api/keys/') && pathname.endsWith('/test')) {
         const id = decodeURIComponent(pathname.slice('/api/ext-api/keys/'.length, -'/test'.length));
         const body = await readJsonBody(req).catch(() => ({}));
@@ -6583,20 +6740,69 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/ext-api/snippets') {
         const body = await readJsonBody(req).catch(() => ({}));
         const endpoints = await buildExternalApiEndpoints(req);
-        const scopeType = body.scopeType === 'machine' ? 'machine' : 'swarm';
+        const keyId = String(body.keyId || '').trim();
+        const ownerNodeId = String(body.ownerNodeId || '').trim();
+        let resolvedApiKey = String(body.apiKey || '').trim();
+        let resolvedKeyObj = null;
+
+        if ((!resolvedApiKey || resolvedApiKey === '<YOUR_API_KEY>') && keyId) {
+          const triedNodes = new Set();
+          if (ownerNodeId && ownerNodeId !== config.nodeId) {
+            triedNodes.add(ownerNodeId);
+            const resolved = findLinkedTarget(ownerNodeId, null);
+            if (resolved && !resolved.isSelf && resolved.node?.online) {
+              try {
+                const r = await peerFetch(resolved, `/api/ext-api/keys/${encodeURIComponent(keyId)}/reveal`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', 'x-tunlink-portal-proxy': '1' },
+                  timeoutMs: 6000,
+                  body: JSON.stringify({ noPeerFallback: true })
+                });
+                const d = await readJsonSafe(r);
+                if (r.ok && d.secret) {
+                  resolvedApiKey = d.secret;
+                  resolvedKeyObj = d.key || null;
+                }
+              } catch {}
+            }
+          }
+          if (!resolvedApiKey || resolvedApiKey === '<YOUR_API_KEY>') {
+            try {
+              const rev = externalApi.revealKeySecret(keyId);
+              if (rev.secret) resolvedApiKey = rev.secret;
+              if (!resolvedKeyObj) resolvedKeyObj = rev.key;
+            } catch {}
+          }
+          if (!resolvedApiKey || resolvedApiKey === '<YOUR_API_KEY>') {
+            const peerRev = await revealSecretFromOnlinePeers(keyId, endpoints, triedNodes);
+            if (peerRev?.secret) {
+              resolvedApiKey = peerRev.secret;
+              if (!resolvedKeyObj && peerRev.key) resolvedKeyObj = peerRev.key;
+            }
+          }
+        }
+
+        const scopeType = (resolvedKeyObj?.scopeType || body.scopeType) === 'machine' ? 'machine' : 'swarm';
+        const targetNodeId = resolvedKeyObj?.targetNodeId || body.targetNodeId;
         const m = scopeType === 'machine'
-          ? endpoints.machines.find((x) => x.nodeId === body.targetNodeId)
+          ? endpoints.machines.find((x) => x.nodeId === targetNodeId)
           : null;
-        const baseUrl = body.baseUrl || (scopeType === 'swarm' ? endpoints.swarmV1Url : (m?.preferredV1Url || endpoints.swarmV1Url));
+        const baseUrl = body.baseUrl || (scopeType === 'swarm' || resolvedKeyObj?.hostedOn === 'hub-proxy'
+          ? endpoints.swarmV1Url
+          : (m?.preferredV1Url || endpoints.swarmV1Url));
         const model = body.model || (scopeType === 'swarm' ? 'swarm/auto' : (m?.models?.[0] || 'auto'));
+        const finalKey = (resolvedApiKey && resolvedApiKey !== '<YOUR_API_KEY>') ? resolvedApiKey : '<YOUR_API_KEY>';
+        const hasRealSecret = finalKey !== '<YOUR_API_KEY>';
         return sendJson(res, 200, {
           ok: true,
+          secret: hasRealSecret ? finalKey : '',
+          hasStoredSecret: hasRealSecret,
           snippets: buildIntegrationSnippets({
             baseUrl,
-            apiKey: body.apiKey || '<YOUR_API_KEY>',
+            apiKey: finalKey,
             model,
             scopeType,
-            nodeName: m?.nodeName || config.nodeName
+            nodeName: m?.nodeName || resolvedKeyObj?.targetNodeName || config.nodeName
           })
         });
       }
@@ -10197,16 +10403,22 @@ async function handleRequest(req, res) {
           }
           saveConfig(config);
           invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
           return sendJson(res, 200, { ...out, nodeId: config.nodeId, leadAi: config.leadAi });
         }
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/peer-ai/switch-model`, {
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/switch-model', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 185000,
           body: JSON.stringify({ ...body, numCtx: Number(body.numCtx ?? config.ollamaNumCtx) || 0 })
         });
-        const data = await remoteRes.json();
+        const data = await readJsonSafe(remoteRes);
         if (remoteRes.ok) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            activeModel: body.model,
+            ollama: data.ollama
+          });
           if (body.syncLeadAi) {
             config.leadAi = { nodeId: resolved.node.nodeId, engine: 'local-ai', model: body.model };
             saveConfig(config);
@@ -10223,15 +10435,19 @@ async function handleRequest(req, res) {
         if (resolved.isSelf) {
           const out = await unloadOllamaModel(config.ollamaUrl, body.model);
           invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
           return sendJson(res, 200, out);
         }
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/peer-ai/unload-model`, {
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/unload-model', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 30000,
           body: JSON.stringify(body)
         });
-        return sendJson(res, remoteRes.status, await remoteRes.json());
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
+        return sendJson(res, remoteRes.status, data);
       }
 
       if (req.method === 'POST' && pathname === '/api/ai-control/pull-model') {
@@ -10239,28 +10455,38 @@ async function handleRequest(req, res) {
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
         if (resolved.isSelf) return sendJson(res, 200, startPullOllamaModel(config.ollamaUrl, body.model));
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/peer-ai/pull-model`, {
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/pull-model', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 30000,
           body: JSON.stringify(body)
         });
-        return sendJson(res, remoteRes.status, await remoteRes.json());
+        return sendJson(res, remoteRes.status, await readJsonSafe(remoteRes));
       }
 
       if (req.method === 'POST' && pathname === '/api/ai-control/start-ollama') {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
-        if (resolved.isSelf) return sendJson(res, 200, await startLocalOllama(config.ollamaUrl));
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/peer-ai/start-ollama`, {
+        if (resolved.isSelf) {
+          const out = await startLocalOllama(config.ollamaUrl);
+          invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+          return sendJson(res, 200, out);
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/start-ollama', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 30000,
           body: '{}'
         });
-        const data = await remoteRes.json();
-        if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, { ollama: data.ollama });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
         return sendJson(res, remoteRes.status, data);
       }
 
@@ -10271,16 +10497,22 @@ async function handleRequest(req, res) {
         if (resolved.isSelf) {
           config.aiRole = String(body.aiRole || 'auto').trim();
           saveConfig(config);
+          invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
           return sendJson(res, 200, { ok: true, aiRole: config.aiRole });
         }
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/peer-ai/set-role`, {
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/set-role', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 15000,
           body: JSON.stringify({ aiRole: body.aiRole })
         });
-        const data = await remoteRes.json();
-        if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, { aiRole: data.aiRole || body.aiRole });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
         return sendJson(res, remoteRes.status, data);
       }
 
@@ -10288,6 +10520,13 @@ async function handleRequest(req, res) {
       if (pathname.startsWith('/api/model-lab/')) {
         try {
           if (req.method === 'GET' && pathname === '/api/model-lab/overview') {
+            if (url.searchParams.get('refresh') === '1' || url.searchParams.get('force') === '1') {
+              invalidateSystemProfileCache();
+              await Promise.race([
+                discovery.pollTrustedPeers().catch(() => {}),
+                new Promise((r) => setTimeout(r, 3500))
+              ]);
+            }
             return sendJson(res, 200, await modelLab.getOverview());
           }
 
@@ -11848,6 +12087,7 @@ async function handleRequest(req, res) {
         config.defaultModel = body.model;
         saveConfig(config);
         invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
         return sendJson(res, 200, out);
       }
 
@@ -11855,6 +12095,7 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         const out = await unloadOllamaModel(config.ollamaUrl, body.model);
         invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
         return sendJson(res, 200, out);
       }
 
@@ -11864,13 +12105,18 @@ async function handleRequest(req, res) {
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/start-ollama') {
-        return sendJson(res, 200, await startLocalOllama(config.ollamaUrl));
+        const out = await startLocalOllama(config.ollamaUrl);
+        invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
+        return sendJson(res, 200, out);
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/set-role') {
         const body = await readJsonBody(req);
         config.aiRole = String(body.aiRole || 'auto').trim();
         saveConfig(config);
+        invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
         return sendJson(res, 200, { ok: true, aiRole: config.aiRole });
       }
 
@@ -11989,6 +12235,8 @@ async function handleRequest(req, res) {
           if (norm(config.defaultModel) === delNorm) config.defaultModel = fallback;
           saveConfig(config);
         }
+        invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
         return sendJson(res, 200, out);
       }
 

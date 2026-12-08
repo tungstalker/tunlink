@@ -1499,7 +1499,7 @@ export class ModelLabManager {
         gpu: n.gpu?.name || 'CPU',
         vramGb: Number(n.gpu?.vramGb) || 0,
         ramGb: Number(n.ram?.totalGb) || 0,
-        ollamaAvailable: Boolean(n.ollama?.available),
+        ollamaAvailable: Boolean(n.ollama?.available || (Array.isArray(n.ollama?.models) && n.ollama.models.length > 0)),
         activeModel:
           n.activeModel ||
           n.ollama?.loadedModels?.[0]?.name ||
@@ -1797,7 +1797,7 @@ export class ModelLabManager {
       gpu: nodeProfile?.gpu || { name: 'CPU', vramGb: 0 },
       vramGb: Number(nodeProfile?.gpu?.vramGb) || 0,
       ramGb: Number(nodeProfile?.ram?.totalGb) || 0,
-      ollamaAvailable: Boolean(nodeProfile?.ollama?.available),
+      ollamaAvailable: Boolean(nodeProfile?.ollama?.available || (Array.isArray(nodeProfile?.ollama?.models) && nodeProfile.ollama.models.length > 0)),
       activeModel:
         nodeProfile?.activeModel ||
         nodeProfile?.ollama?.loadedModels?.[0]?.name ||

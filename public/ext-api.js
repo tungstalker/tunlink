@@ -1,13 +1,31 @@
 (function () {
   'use strict';
 
+  const CLIENT_TYPES = {
+    openai: { label: 'OpenAI /v1 (Chung)', badge: '🌐 OpenAI /v1', defaultTab: 'openaiGeneric' },
+    nod_ai: { label: 'NOD AI (Đa máy)', badge: '🚀 NOD AI', defaultTab: 'nodAi' },
+    hermes: { label: 'Hermes Agent', badge: '🐢 Hermes Agent', defaultTab: 'hermesYaml' },
+    custom: { label: 'Ứng dụng khác', badge: '⚙️ Custom App', defaultTab: 'openaiGeneric' }
+  };
+
+  function getClientTypeMeta(raw) {
+    const key = String(raw || '').trim().toLowerCase();
+    return CLIENT_TYPES[key] || CLIENT_TYPES.openai;
+  }
+
+  function defaultTabForClientType(raw) {
+    return getClientTypeMeta(raw).defaultTab || 'openaiGeneric';
+  }
+
   const state = {
     loading: false,
     cluster: null,
     scopeFilter: 'all', // all | swarm | machine
     formScope: 'swarm', // machine | swarm
+    formClientType: 'openai',
     selectedMachineId: '',
-    activeReveal: null, // { secret, key, snippets, activeTab: 'nodAi' }
+    activeReveal: null, // { secret, key, snippets, activeTab }
+    sessionSecrets: new Map(), // keyId -> secret
     loadedOnce: false
   };
 
@@ -26,14 +44,55 @@
   }
 
   async function copyText(text, label = 'Nội dung') {
+    const clean = String(text || '');
+    if (!clean) return false;
     const ok = window.tunlinkCopyText
-      ? await window.tunlinkCopyText(String(text || ''))
+      ? await window.tunlinkCopyText(clean)
       : false;
     if (ok) {
       toast(`📋 Đã copy ${label}!`);
-    } else {
-      window.prompt(`Copy ${label}:`, String(text || ''));
+      return true;
     }
+    window.prompt(`Copy ${label}:`, clean);
+    return false;
+  }
+
+  function formatQuickKeyName(scopeType, nodeName = '') {
+    const now = new Date();
+    const dd = String(now.getDate()).padStart(2, '0');
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const yyyy = String(now.getFullYear());
+    const hh = String(now.getHours()).padStart(2, '0');
+    const min = String(now.getMinutes()).padStart(2, '0');
+    const dateDisplay = `${dd}/${mm}/${yyyy}`;
+    const timeDisplay = `${hh}:${min}`;
+    const todayLocalKey = `${yyyy}-${mm}-${dd}`;
+
+    const keys = Array.isArray(state.cluster?.keys) ? state.cluster.keys : [];
+    let sameDayCount = 0;
+    let maxSeqToday = 0;
+    const seqRe = new RegExp(`${dd}/${mm}/${yyyy}\\s+\\d{2}:\\d{2}\\s+\\(#(\\d+)\\)`);
+    for (const k of keys) {
+      if (!k) continue;
+      if (k.createdAt) {
+        const kd = new Date(k.createdAt);
+        if (!Number.isNaN(kd.getTime())) {
+          const kKey = `${kd.getFullYear()}-${String(kd.getMonth() + 1).padStart(2, '0')}-${String(kd.getDate()).padStart(2, '0')}`;
+          if (kKey === todayLocalKey) sameDayCount += 1;
+        }
+      }
+      const m = String(k.name || '').match(seqRe);
+      if (m) {
+        const n = Number(m[1]) || 0;
+        if (n > maxSeqToday) maxSeqToday = n;
+      }
+    }
+    const seq = Math.max(sameDayCount, maxSeqToday) + 1;
+    if (scopeType === 'swarm') {
+      return `API Key Swarm ${dateDisplay} ${timeDisplay} (#${seq})`;
+    }
+    const cleanNode = String(nodeName || '').trim();
+    return `API Key ${cleanNode ? `${cleanNode} ` : ''}${dateDisplay} ${timeDisplay} (#${seq})`;
   }
 
   async function apiJson(url, opts = {}) {
@@ -73,14 +132,14 @@
     const swarmCard = `
       <div class="extapi-endpoint-card is-swarm">
         <div class="extapi-ep-top">
-          <span class="extapi-ep-title">🐝 Toàn Swarm Gateway (NOD AI / Multi-Machine / Hermes)</span>
+          <span class="extapi-ep-title">🐝 Toàn Swarm Gateway (OpenAI /v1 • Đa máy)</span>
           <span class="pill pill-ok">${machines.filter((m) => m.online).length}/${machines.length} máy online</span>
         </div>
         <div class="extapi-url-row">
           <code class="extapi-url-code" title="${esc(eps.swarmV1Url || '')}">${esc(eps.swarmV1Url || '')}</code>
           <button type="button" class="btn btn-xs btn-secondary" data-extapi-copy="${esc(eps.swarmV1Url || '')}" data-extapi-copy-label="Swarm Base URL">📋</button>
-          <button type="button" class="btn btn-xs btn-primary" id="btn-extapi-quick-nodai">⚡ Tạo nhanh Key NOD AI</button>
-          <button type="button" class="btn btn-xs btn-accent" data-extapi-preset-scope="swarm">🔑 Tạo Key Swarm</button>
+          <button type="button" class="btn btn-xs btn-primary" id="btn-extapi-quick-nodai">⚡ Tạo nhanh Key</button>
+          <button type="button" class="btn btn-xs btn-accent" data-extapi-preset-scope="swarm">🔑 Tùy chỉnh Key</button>
         </div>
         <div class="extapi-ep-meta">
           <span>Model gợi ý: <code>swarm/auto</code>, <code>swarm/fast</code>, <code>swarm/coding</code></span>
@@ -102,7 +161,8 @@
           <div class="extapi-url-row">
             <code class="extapi-url-code" title="${esc(epUrl)}">${esc(epUrl)}</code>
             <button type="button" class="btn btn-xs btn-ghost" data-extapi-copy="${esc(epUrl)}" data-extapi-copy-label="URL ${esc(m.nodeName)}">📋</button>
-            <button type="button" class="btn btn-xs btn-primary" data-extapi-preset-machine="${esc(m.nodeId)}">🔑 Cấp Key</button>
+            <button type="button" class="btn btn-xs btn-primary" data-extapi-quick-machine="${esc(m.nodeId)}">⚡ Tạo nhanh</button>
+            <button type="button" class="btn btn-xs btn-secondary" data-extapi-preset-machine="${esc(m.nodeId)}">🔑 Cấp Key</button>
           </div>
           <div class="extapi-ep-meta">
             <span>${esc(m.gpu || 'CPU')}${m.vramGb ? ` (${m.vramGb}GB)` : ''}</span>
@@ -119,29 +179,42 @@
     const rev = state.activeReveal;
     if (!rev) return '';
     const snips = rev.snippets || {};
-    const tab = rev.activeTab || (snips.nodAi ? 'nodAi' : 'hermesYaml');
+    const tab = rev.activeTab || defaultTabForClientType(rev.key?.clientType);
     const tabLabels = [
-      ['nodAi', '🚀 NOD AI (Đa máy)'],
-      ['hermesYaml', '🐢 Hermes Agent (config.yaml)'],
+      ['openaiGeneric', '🌐 OpenAI /v1 (Chung)'],
       ['curl', '⚡ cURL'],
-      ['python', '🐍 Python OpenAI SDK'],
-      ['nodejs', '🟢 Node.js / JS']
+      ['python', '🐍 Python SDK'],
+      ['nodejs', '🟢 Node.js'],
+      ['nodAi', '🚀 NOD AI'],
+      ['hermesYaml', '🐢 Hermes Agent']
     ];
-    const codeText = snips[tab] || '';
+    const codeText = snips[tab] || snips.openaiGeneric || snips.nodAi || '';
+    const keyId = rev.key?.id || '';
+    const ownerNodeId = rev.key?.ownerNodeId || '';
+    const clientBadge = getClientTypeMeta(rev.key?.clientType).badge;
+
+    const secretBlock = rev.secret
+      ? `
+        <div class="extapi-secret-row">
+          <input type="text" readonly id="extapi-secret-input" class="extapi-secret-code" value="${esc(rev.secret)}" aria-label="API Key Secret" />
+          <button type="button" class="btn btn-xs btn-accent" data-extapi-copy-active-secret="1">📋 Copy API Key</button>
+        </div>`
+      : `
+        <div class="extapi-secret-row">
+          <span class="muted small-text" style="flex:1;">⚠️ Key cũ này tạo trước bản nâng cấp nên chỉ lưu mã băm <code>SHA-256</code> (không khôi phục lại chuỗi gốc được). Bấm <strong>🔄 Đổi Key ngay</strong> để cấp chuỗi mới có thể copy bất cứ lúc nào.</span>
+          ${keyId ? `<button type="button" class="btn btn-xs btn-warn-xs" data-extapi-rotate="${esc(keyId)}" data-extapi-owner="${esc(ownerNodeId)}">🔄 Đổi Key ngay</button>` : ''}
+        </div>`;
+
     return `
       <div class="extapi-reveal-box" id="extapi-reveal-box">
         <div class="extapi-reveal-head">
           <div>
-            <strong>🎉 Đã tạo API Key thành công: ${esc(rev.key?.name || '')}</strong>
-            <div class="muted small-text">⚠️ Hãy copy khóa bí mật bên dưới ngay — vì bảo mật SHA-256, khóa này chỉ hiện <strong>1 lần duy nhất</strong>!</div>
+            <strong>🔑 ${esc(rev.key?.name || 'API Key')} <span class="pill pill-blue" style="margin-left:4px;">${esc(clientBadge)}</span></strong>
+            <div class="muted small-text">${rev.secret ? '🔒 Khóa gốc được mã hóa AES-256-GCM tại máy chủ cấp key — bạn có thể bấm Copy Key hoặc </> Code bất cứ lúc nào.' : 'Bạn có thể xem cấu hình mẫu hoặc đổi sang khóa bí mật mới bên dưới.'}</div>
           </div>
           <button type="button" class="btn btn-xs btn-ghost" id="btn-extapi-close-reveal">✖ Ẩn</button>
         </div>
-        ${rev.secret ? `
-          <div class="extapi-secret-row">
-            <code class="extapi-secret-code">${esc(rev.secret)}</code>
-            <button type="button" class="btn btn-xs btn-accent" data-extapi-copy="${esc(rev.secret)}" data-extapi-copy-label="API Key">📋 Copy API Key</button>
-          </div>` : ''}
+        ${secretBlock}
         <div class="extapi-snip-tabs">
           ${tabLabels.map(([id, lbl]) => `
             <button type="button" class="extapi-snip-tab ${tab === id ? 'active' : ''}" data-extapi-sniptab="${id}">${lbl}</button>
@@ -149,7 +222,7 @@
         </div>
         <pre class="extapi-snip-pre">${esc(codeText)}</pre>
         <div class="btn-group">
-          <button type="button" class="btn btn-xs btn-primary" data-extapi-copy="${esc(codeText)}" data-extapi-copy-label="Cấu hình ${tab}">📋 Copy đoạn cấu hình này</button>
+          <button type="button" class="btn btn-xs btn-primary" data-extapi-copy-active-snippet="1">📋 Copy đoạn cấu hình này</button>
         </div>
       </div>`;
   }
@@ -163,10 +236,15 @@
         ${m.isSelf ? '🖥️' : '💻'} ${esc(m.nodeName)} ${m.slot ? `(/${m.slot})` : ''} ${m.online ? '🟢' : '⚪'}
       </option>`).join('');
 
+    const clientOpts = Object.entries(CLIENT_TYPES).map(([val, meta]) => `
+      <option value="${val}" ${val === state.formClientType ? 'selected' : ''}>${esc(meta.badge)}</option>`).join('');
+
+    const sampleName = formatQuickKeyName(isSwarm ? 'swarm' : 'machine', selectedMachine?.nodeName || '');
+
     return `
       <form id="extapi-create-form" class="extapi-form-box">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-          <strong>➕ Cấp API Key Mới (OpenAI-Compatible /v1 + Hermes Agent)</strong>
+          <strong>➕ Cấp API Key Mới (Chuẩn OpenAI /v1)</strong>
           <div class="extapi-scope-tabs" role="group" aria-label="Phạm vi cấp API">
             <button type="button" class="extapi-scope-btn ${!isSwarm ? 'active' : ''}" data-extapi-form-scope="machine">🖥️ Cấp cho Từng Máy</button>
             <button type="button" class="extapi-scope-btn ${isSwarm ? 'active' : ''}" data-extapi-form-scope="swarm">🐝 Cấp cho Toàn Swarm</button>
@@ -175,8 +253,12 @@
 
         <div class="form-row">
           <label>
-            <span>Tên gợi nhớ (App / Agent / Đối tác)</span>
-            <input id="extapi-f-name" type="text" placeholder="${isSwarm ? 'VD: NOD AI Swarm / Hermes Toàn Swarm' : 'VD: Hermes trên PC GPU / Cursor'}" required />
+            <span>Tên gợi nhớ (bỏ trống = tự đặt ngày giờ &amp; thứ tự)</span>
+            <input id="extapi-f-name" type="text" placeholder="Để trống = ${esc(sampleName)}" />
+          </label>
+          <label>
+            <span>Mục đích / Ứng dụng dùng Key</span>
+            <select id="extapi-f-client">${clientOpts}</select>
           </label>
           ${!isSwarm ? `
             <label>
@@ -187,6 +269,9 @@
               <span>Chế độ định tuyến Swarm</span>
               <input type="text" value="Tự động chọn máy mạnh / rảnh nhất trong Swarm" disabled />
             </label>`}
+        </div>
+
+        <div class="form-row">
           <label>
             <span>Giới hạn RPM (lượt/phút)</span>
             <input id="extapi-f-rpm" type="number" min="0" max="6000" value="${Number(cluster?.settings?.defaultRpm ?? 60)}" />
@@ -195,12 +280,9 @@
             <span>Hạn mức ngày (0 = không giới hạn)</span>
             <input id="extapi-f-daily" type="number" min="0" max="1000000" value="${Number(cluster?.settings?.defaultDailyReq ?? 1000)}" />
           </label>
-        </div>
-
-        <div class="form-row">
           <label>
-            <span>Giới hạn Model được phép gọi (tùy chọn, cách nhau dấu phẩy)</span>
-            <input id="extapi-f-models" type="text" placeholder="Để trống = tất cả model (hoặc vd: swarm/auto, qwen2.5*)" />
+            <span>Giới hạn Model được phép gọi (tùy chọn, dấu phẩy)</span>
+            <input id="extapi-f-models" type="text" placeholder="Để trống = tất cả model (vd: swarm/auto, qwen4*)" />
           </label>
           <label>
             <span>Hết hạn sau (ngày, 0 = vĩnh viễn)</span>
@@ -213,7 +295,7 @@
             <input type="checkbox" id="extapi-f-local" checked />
             <div>
               <strong>🧠 Cho phép Local AI (Ollama / GPU)</strong>
-              <span class="extapi-perm-desc">0 tốn tiền API ngoài, hỗ trợ Streaming + Tool Calling cho Hermes.</span>
+              <span class="extapi-perm-desc">0 tốn tiền API ngoài, hỗ trợ Streaming + Tool Calling chuẩn OpenAI.</span>
             </div>
           </label>
           <label class="extapi-perm-item">
@@ -240,8 +322,8 @@
         </div>
 
         <div class="form-footer">
-          <span class="muted small-text">🔒 Khóa lưu bằng mã băm SHA-256 (không lưu thô), hoàn toàn tách biệt với quyền quản trị hệ thống.</span>
-          <button type="submit" class="btn btn-primary">🔑 Tạo API Key &amp; Lấy cấu hình Hermes</button>
+          <span class="muted small-text">🔒 Xác thực bằng SHA-256 + lưu bản sao mã hóa AES-256-GCM cục bộ để bạn copy lại dễ dàng, tách biệt hoàn toàn với quyền quản trị.</span>
+          <button type="submit" class="btn btn-primary">🔑 Tạo API Key</button>
         </div>
       </form>`;
   }
@@ -255,9 +337,11 @@
     });
 
     const listHtml = filtered.length === 0
-      ? `<p class="muted small-text">Chưa có External API Key nào${state.scopeFilter !== 'all' ? ' trong bộ lọc này' : ''}. Tạo key ở biểu mẫu phía trên để cấp cho Hermes Agent hoặc bên thứ 3!</p>`
+      ? `<p class="muted small-text">Chưa có External API Key nào${state.scopeFilter !== 'all' ? ' trong bộ lọc này' : ''}. Tạo key ở biểu mẫu phía trên hoặc bấm "⚡ Tạo nhanh Key"!</p>`
       : filtered.map((k) => {
           const isSwarm = k.scopeType === 'swarm';
+          const clientMeta = getClientTypeMeta(k.clientType);
+          const secretOwner = k.secretOwnerNodeId || k.ownerNodeId || '';
           const perms = [
             k.allowLocalAi !== false ? '🧠 Local AI' : '',
             k.allowApiPool ? '☁️ API Pool' : '',
@@ -273,10 +357,12 @@
                 <div class="extapi-key-top">
                   <strong>${isSwarm ? '🐝' : '🖥️'} ${esc(k.name)}</strong>
                   <span class="pill ${isSwarm ? 'pill-ok' : 'pill-blue'}">${isSwarm ? 'Toàn Swarm' : `Máy: ${esc(k.targetNodeName || k.ownerNodeName)}`}</span>
+                  <span class="pill pill-blue">${esc(clientMeta.badge)}</span>
                   ${k.syncedNodesCount > 1 ? `<span class="pill pill-blue" title="Key đã đồng bộ hash SHA-256 trên ${k.syncedNodesCount} máy">🔄 Đồng bộ ${k.syncedNodesCount} máy</span>` : ''}
                   <span class="pill ${k.enabled === false ? 'pill-off' : 'pill-idle'}">${k.enabled === false ? '⏸ Đang khóa' : '🟢 Hoạt động'}</span>
                   ${k.hostedOn === 'hub-proxy' ? '<span class="pill pill-busy" title="Key được quản lý qua Hub Proxy">Hub Proxy</span>' : ''}
                   <code>${esc(k.keyPrefix)}</code>
+                  <button type="button" class="btn btn-xs btn-ghost" title="Copy nhanh API Key" data-extapi-copy-key="${esc(k.id)}" data-extapi-owner="${esc(secretOwner)}">📋</button>
                 </div>
                 <div class="extapi-key-stats">
                   <span>Quyền: ${esc(perms || 'Chỉ xem')}</span>
@@ -288,7 +374,8 @@
                 </div>
               </div>
               <div class="btn-group">
-                <button type="button" class="btn btn-xs btn-accent" data-extapi-snippets="${esc(k.id)}" data-extapi-owner="${esc(k.ownerNodeId || '')}">📋 Hermes / Code</button>
+                <button type="button" class="btn btn-xs btn-primary" data-extapi-copy-key="${esc(k.id)}" data-extapi-owner="${esc(secretOwner)}">📋 Copy Key</button>
+                <button type="button" class="btn btn-xs btn-accent" data-extapi-snippets="${esc(k.id)}" data-extapi-owner="${esc(secretOwner)}">&lt;/&gt; Code</button>
                 <button type="button" class="btn btn-xs btn-secondary" data-extapi-test="${esc(k.id)}" data-extapi-owner="${esc(k.ownerNodeId || '')}">🧪 Test</button>
                 <button type="button" class="btn btn-xs btn-ghost" data-extapi-toggle="${esc(k.id)}" data-extapi-next="${k.enabled === false ? '1' : '0'}" data-extapi-owner="${esc(k.ownerNodeId || '')}">${k.enabled === false ? '▶ Mở' : '⏸ Khóa'}</button>
                 <button type="button" class="btn btn-xs btn-warn-xs" data-extapi-rotate="${esc(k.id)}" data-extapi-owner="${esc(k.ownerNodeId || '')}">🔄 Đổi Key</button>
@@ -354,6 +441,10 @@
     ].join('');
   }
 
+  function scrollToReveal() {
+    document.getElementById('extapi-reveal-box')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
   function bindEvents() {
     document.addEventListener('click', async (e) => {
       const subBtn = e.target.closest('[data-aipool-subview]');
@@ -392,6 +483,32 @@
         return;
       }
 
+      if (e.target.id === 'extapi-secret-input') {
+        e.target.focus();
+        e.target.select();
+        return;
+      }
+
+      if (e.target.closest('[data-extapi-copy-active-secret]')) {
+        const secret = state.activeReveal?.secret || '';
+        if (!secret) return toast('⚠️ Không có khóa gốc để copy.');
+        const copied = await copyText(secret, 'API Key');
+        if (!copied) {
+          const inp = document.getElementById('extapi-secret-input');
+          if (inp) { inp.focus(); inp.select(); }
+        }
+        return;
+      }
+
+      if (e.target.closest('[data-extapi-copy-active-snippet]')) {
+        const rev = state.activeReveal;
+        if (!rev) return;
+        const tab = rev.activeTab || defaultTabForClientType(rev.key?.clientType);
+        const codeText = rev.snippets?.[tab] || rev.snippets?.openaiGeneric || '';
+        await copyText(codeText, `Cấu hình ${tab}`);
+        return;
+      }
+
       const copyBtn = e.target.closest('[data-extapi-copy]');
       if (copyBtn) {
         await copyText(copyBtn.getAttribute('data-extapi-copy'), copyBtn.getAttribute('data-extapi-copy-label') || 'URL');
@@ -402,12 +519,14 @@
         const quickBtn = e.target.closest('#btn-extapi-quick-nodai');
         if (quickBtn) quickBtn.disabled = true;
         try {
+          const autoName = formatQuickKeyName('swarm');
           const out = await apiJson('/api/ext-api/keys', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               scopeType: 'swarm',
-              name: 'NOD AI Swarm',
+              clientType: 'openai',
+              name: autoName,
               rpmLimit: 120,
               dailyReqLimit: 0,
               allowLocalAi: true,
@@ -416,19 +535,66 @@
               allowSwarmOrchestrate: true
             })
           });
+          if (out.key?.id && out.secret) {
+            state.sessionSecrets.set(out.key.id, out.secret);
+          }
           state.activeReveal = {
             key: out.key,
             secret: out.secret,
             snippets: out.snippets,
-            activeTab: 'nodAi'
+            activeTab: 'openaiGeneric'
           };
           await loadCluster();
-          document.getElementById('extapi-reveal-box')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-          toast(`✅ Đã tạo Swarm API Key cho NOD AI${out.syncedPeersCount ? ` (đã đồng bộ ${out.syncedPeersCount} máy)` : ''}!`);
+          scrollToReveal();
+          toast(`✅ Đã tạo nhanh ${out.key?.name || autoName}${out.syncedPeersCount ? ` (đã đồng bộ ${out.syncedPeersCount} máy)` : ''}!`);
         } catch (err) {
           toast(`❌ ${err.message}`);
         } finally {
           if (quickBtn) quickBtn.disabled = false;
+        }
+        return;
+      }
+
+      const quickMachBtn = e.target.closest('[data-extapi-quick-machine]');
+      if (quickMachBtn) {
+        const nodeId = quickMachBtn.getAttribute('data-extapi-quick-machine') || '';
+        const machine = (state.cluster?.endpoints?.machines || []).find((m) => m.nodeId === nodeId);
+        quickMachBtn.disabled = true;
+        try {
+          const autoName = formatQuickKeyName('machine', machine?.nodeName || '');
+          const out = await apiJson('/api/ext-api/keys', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              scopeType: 'machine',
+              clientType: 'openai',
+              targetNodeId: nodeId,
+              targetNodeName: machine?.nodeName || '',
+              name: autoName,
+              rpmLimit: Number(state.cluster?.settings?.defaultRpm ?? 60),
+              dailyReqLimit: Number(state.cluster?.settings?.defaultDailyReq ?? 1000),
+              allowLocalAi: true,
+              allowApiPool: false,
+              allowCliPool: false,
+              allowSwarmOrchestrate: false
+            })
+          });
+          if (out.key?.id && out.secret) {
+            state.sessionSecrets.set(out.key.id, out.secret);
+          }
+          state.activeReveal = {
+            key: out.key,
+            secret: out.secret,
+            snippets: out.snippets,
+            activeTab: 'openaiGeneric'
+          };
+          await loadCluster();
+          scrollToReveal();
+          toast(`✅ Đã tạo nhanh ${out.key?.name || autoName}!`);
+        } catch (err) {
+          toast(`❌ ${err.message}`);
+        } finally {
+          quickMachBtn.disabled = false;
         }
         return;
       }
@@ -477,28 +643,89 @@
         return;
       }
 
+      const copyKeyBtn = e.target.closest('[data-extapi-copy-key]');
+      if (copyKeyBtn) {
+        const keyId = copyKeyBtn.getAttribute('data-extapi-copy-key') || '';
+        const ownerNodeId = copyKeyBtn.getAttribute('data-extapi-owner') || '';
+        const k = (state.cluster?.keys || []).find((x) => x.id === keyId);
+        const cached = state.sessionSecrets.get(keyId);
+        if (cached) {
+          await copyText(cached, 'API Key');
+          return;
+        }
+        copyKeyBtn.disabled = true;
+        try {
+          const out = await apiJson(`/api/ext-api/keys/${encodeURIComponent(keyId)}/reveal`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ownerNodeId })
+          });
+          if (out.secret) {
+            state.sessionSecrets.set(keyId, out.secret);
+            state.activeReveal = {
+              key: { ...(k || {}), ...(out.key || {}), ownerNodeId },
+              secret: out.secret,
+              snippets: out.snippets || {},
+              activeTab: defaultTabForClientType(out.key?.clientType || k?.clientType)
+            };
+            render();
+            scrollToReveal();
+            await copyText(out.secret, 'API Key');
+          } else {
+            state.activeReveal = {
+              key: { ...(k || {}), ...(out.key || {}), ownerNodeId },
+              secret: '',
+              snippets: out.snippets || {},
+              activeTab: defaultTabForClientType(out.key?.clientType || k?.clientType)
+            };
+            render();
+            scrollToReveal();
+            toast('⚠️ Key cũ không lưu chuỗi gốc. Hãy bấm "🔄 Đổi Key ngay" để tạo khóa mới.');
+          }
+        } catch (err) {
+          toast(`❌ Không lấy được API Key: ${err.message}`);
+        } finally {
+          copyKeyBtn.disabled = false;
+        }
+        return;
+      }
+
       const snipBtn = e.target.closest('[data-extapi-snippets]');
       if (snipBtn) {
         const keyId = snipBtn.getAttribute('data-extapi-snippets');
+        const ownerNodeId = snipBtn.getAttribute('data-extapi-owner') || '';
         const k = (state.cluster?.keys || []).find((x) => x.id === keyId);
         if (!k) return;
-        const res = await apiJson('/api/ext-api/snippets', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            scopeType: k.scopeType,
-            targetNodeId: k.targetNodeId,
-            apiKey: '<YOUR_API_KEY>'
-          })
-        });
-        state.activeReveal = {
-          key: k,
-          secret: '',
-          snippets: res.snippets,
-          activeTab: k.scopeType === 'swarm' ? 'nodAi' : 'hermesYaml'
-        };
-        render();
-        document.getElementById('extapi-reveal-box')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        snipBtn.disabled = true;
+        try {
+          const res = await apiJson('/api/ext-api/snippets', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              keyId: k.id,
+              ownerNodeId,
+              scopeType: k.scopeType,
+              targetNodeId: k.targetNodeId,
+              apiKey: state.sessionSecrets.get(k.id) || ''
+            })
+          });
+          const resolvedSecret = res.secret || state.sessionSecrets.get(k.id) || '';
+          if (resolvedSecret) {
+            state.sessionSecrets.set(k.id, resolvedSecret);
+          }
+          state.activeReveal = {
+            key: { ...k, ownerNodeId },
+            secret: resolvedSecret,
+            snippets: res.snippets,
+            activeTab: defaultTabForClientType(k.clientType)
+          };
+          render();
+          scrollToReveal();
+        } catch (err) {
+          toast(`❌ Không tải được đoạn mã cấu hình: ${err.message}`);
+        } finally {
+          snipBtn.disabled = false;
+        }
         return;
       }
 
@@ -547,13 +774,17 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ownerNodeId })
         });
+        if (out.key?.id && out.secret) {
+          state.sessionSecrets.set(out.key.id, out.secret);
+        }
         state.activeReveal = {
-          key: out.key,
+          key: { ...(out.key || {}), ownerNodeId },
           secret: out.secret,
           snippets: out.snippets,
-          activeTab: out.key?.scopeType === 'swarm' ? 'nodAi' : 'hermesYaml'
+          activeTab: defaultTabForClientType(out.key?.clientType)
         };
         await loadCluster();
+        scrollToReveal();
         toast('🔄 Đã cấp khóa mới thành công!');
         return;
       }
@@ -565,6 +796,7 @@
         const ownerNodeId = delBtn.getAttribute('data-extapi-owner') || '';
         const qs = ownerNodeId ? `?ownerNodeId=${encodeURIComponent(ownerNodeId)}` : '';
         await apiJson(`/api/ext-api/keys/${encodeURIComponent(keyId)}${qs}`, { method: 'DELETE' });
+        state.sessionSecrets.delete(keyId);
         if (state.activeReveal?.key?.id === keyId) state.activeReveal = null;
         await loadCluster();
         toast('🗑️ Đã thu hồi API Key.');
@@ -576,10 +808,23 @@
       if (!form) return;
       e.preventDefault();
       const scopeType = state.formScope === 'swarm' ? 'swarm' : 'machine';
+      const clientType = document.getElementById('extapi-f-client')?.value || state.formClientType || 'openai';
+      state.formClientType = clientType;
+      const targetNodeId = scopeType === 'machine'
+        ? (document.getElementById('extapi-f-node')?.value || state.selectedMachineId)
+        : '';
+      const targetMachine = scopeType === 'machine'
+        ? (state.cluster?.endpoints?.machines || []).find((m) => m.nodeId === targetNodeId)
+        : null;
+      const rawName = document.getElementById('extapi-f-name')?.value?.trim() || '';
+      const resolvedName = rawName || formatQuickKeyName(scopeType, targetMachine?.nodeName || '');
+
       const payload = {
         scopeType,
-        name: document.getElementById('extapi-f-name')?.value?.trim() || '',
-        targetNodeId: scopeType === 'machine' ? (document.getElementById('extapi-f-node')?.value || state.selectedMachineId) : '',
+        clientType,
+        name: resolvedName,
+        targetNodeId,
+        targetNodeName: targetMachine?.nodeName || '',
         rpmLimit: Number(document.getElementById('extapi-f-rpm')?.value || 60),
         dailyReqLimit: Number(document.getElementById('extapi-f-daily')?.value || 1000),
         allowedModels: document.getElementById('extapi-f-models')?.value?.trim() || '',
@@ -598,14 +843,18 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
+        if (out.key?.id && out.secret) {
+          state.sessionSecrets.set(out.key.id, out.secret);
+        }
         state.activeReveal = {
           key: out.key,
           secret: out.secret,
           snippets: out.snippets,
-          activeTab: out.key?.scopeType === 'swarm' ? 'nodAi' : 'hermesYaml'
+          activeTab: defaultTabForClientType(out.key?.clientType || clientType)
         };
         await loadCluster();
-        toast(`✅ Đã tạo API Key mới${out.syncedPeersCount ? ` (đã đồng bộ ${out.syncedPeersCount} máy Swarm)` : ''}! Hãy copy key và cấu hình ở bên trên.`);
+        scrollToReveal();
+        toast(`✅ Đã tạo ${out.key?.name || 'API Key mới'}${out.syncedPeersCount ? ` (đã đồng bộ ${out.syncedPeersCount} máy Swarm)` : ''}! Hãy copy key ở phía trên.`);
       } catch (err) {
         toast(`❌ ${err.message}`);
       } finally {
@@ -616,6 +865,8 @@
     document.addEventListener('change', (e) => {
       if (e.target.id === 'extapi-f-node') {
         state.selectedMachineId = e.target.value;
+      } else if (e.target.id === 'extapi-f-client') {
+        state.formClientType = e.target.value || 'openai';
       }
     });
   }

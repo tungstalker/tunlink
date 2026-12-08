@@ -232,6 +232,12 @@
   font-weight: 700;
   color: var(--accent-ink);
   word-break: break-all;
+  border: none;
+  background: transparent;
+  outline: none;
+  width: 100%;
+  padding: 2px 0;
+  cursor: text;
 }
 
 .extapi-snip-tabs {

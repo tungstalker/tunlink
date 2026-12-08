@@ -15,6 +15,31 @@ let cachedAgy = null;
 let cachedSystemProfile = { at: 0, nodeId: '', data: null };
 let systemProfileInFlight = null;
 
+function normalizeOllamaModelTag(name) {
+  const c = String(name || '').trim().toLowerCase();
+  if (!c) return '';
+  return c.includes(':') ? c : `${c}:latest`;
+}
+
+function resolveEffectiveActiveModel(config, ollama) {
+  const installed = Array.isArray(ollama?.models) ? ollama.models : [];
+  if (ollama?.available && installed.length > 0) {
+    const wanted = normalizeOllamaModelTag(config?.activeModel);
+    if (wanted) {
+      const matched = installed.find((m) => normalizeOllamaModelTag(m.name) === wanted);
+      if (matched) return matched.name;
+    }
+    return ollama.loadedModels?.[0]?.name || installed[0].name;
+  }
+  return (
+    config?.activeModel ||
+    ollama?.loadedModels?.[0]?.name ||
+    installed[0]?.name ||
+    config?.defaultModel ||
+    ''
+  );
+}
+
 /** Clear cached system profile so model switches, integrations, or config edits reflect immediately. */
 export function invalidateSystemProfileCache() {
   cachedSystemProfile = { at: 0, nodeId: '', data: null };
@@ -406,12 +431,7 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
       ...cachedSystemProfile.data,
       nodeName: config.nodeName,
       aiRole: config.aiRole || 'auto',
-      activeModel:
-        config.activeModel ||
-        cachedSystemProfile.data.ollama?.loadedModels?.[0]?.name ||
-        cachedSystemProfile.data.ollama?.models?.[0]?.name ||
-        config.defaultModel ||
-        '',
+      activeModel: resolveEffectiveActiveModel(config, cachedSystemProfile.data.ollama),
       projects: config.projects || [],
       busy: Boolean(busyState.busy),
       currentTask: busyState.currentTask || null,
@@ -440,12 +460,7 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
     const cpus = os.cpus();
     const primaryLan = getPrimaryLanInfo();
     const rdpPort = config?.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389);
-    const activeModel =
-      config.activeModel ||
-      ollama.loadedModels?.[0]?.name ||
-      ollama.models?.[0]?.name ||
-      config.defaultModel ||
-      '';
+    const activeModel = resolveEffectiveActiveModel(config, ollama);
 
     const profile = {
       nodeId: config.nodeId,

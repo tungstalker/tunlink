@@ -570,11 +570,12 @@
     }, delay);
   }
 
-  async function refreshOverview(silent = false) {
+  async function refreshOverview(silent = false, forceRefresh = false) {
     if (state.loadingOverview) return;
     state.loadingOverview = true;
     try {
-      const data = await apiJson('/api/model-lab/overview');
+      const endpoint = forceRefresh ? '/api/model-lab/overview?refresh=1' : '/api/model-lab/overview';
+      const data = await apiJson(endpoint);
       applyOverviewData(data);
       renderAllSections();
       if (!state.searchLoadedOnce) {
@@ -840,7 +841,8 @@
         const quickActions = !node.online
           ? ''
           : !node.ollamaAvailable
-          ? `<button type="button" class="btn btn-accent btn-xs" data-action="start-ollama" data-node-id="${esc(node.nodeId)}">▶ Bật Ollama</button>`
+          ? `<button type="button" class="btn btn-accent btn-xs" data-action="start-ollama" data-node-id="${esc(node.nodeId)}">▶ Bật Ollama</button>
+             <button type="button" class="btn btn-ghost btn-xs" data-action="recheck-ollama" data-node-id="${esc(node.nodeId)}">🔄 Kiểm tra lại</button>`
           : `
             <button type="button" class="btn btn-secondary btn-xs" data-action="bench-node-all" data-node-id="${esc(node.nodeId)}" ${total === 0 ? 'disabled' : ''}>🧪 Test tất cả model máy này</button>
             <button type="button" class="btn btn-warn-xs" data-action="prune-node" data-node-id="${esc(node.nodeId)}" ${unlockedCnt === 0 ? 'disabled title="Không có model mở khóa để AI lọc"' : ''}>🧹 AI lọc Top ${maxM} máy này</button>`;
@@ -1878,10 +1880,27 @@
         method: 'POST',
         body: JSON.stringify({ targetNodeId: nodeId })
       });
+      if (data && data.ok === false) {
+        throw new Error(data.error || 'Không khởi động được Ollama');
+      }
       toast(`✅ ${data.message || `Đã bật Ollama trên ${nodeName}!`}`);
-      await refreshOverview(true);
+      await refreshOverview(true, true);
+      if (typeof window.fetchMesh === 'function') window.fetchMesh();
     } catch (err) {
       toast(`❌ Lỗi bật Ollama: ${err.message}`);
+    }
+  }
+
+  async function recheckOllama(nodeId) {
+    const nodeName = findNodeName(state.nodes, nodeId);
+    toast(`🔄 Đang kiểm tra lại trạng thái Ollama trên ${nodeName}...`);
+    await refreshOverview(false, true);
+    if (typeof window.fetchMesh === 'function') window.fetchMesh();
+    const updated = state.nodes.find((n) => n.nodeId === nodeId);
+    if (updated?.ollamaAvailable) {
+      toast(`✅ Đã phát hiện Ollama đang chạy trên ${nodeName} (${updated.models.length} model)!`);
+    } else {
+      toast(`⚠️ Chưa kết nối được Ollama trên ${nodeName}. Kiểm tra cổng 11434 hoặc bấm "▶ Bật Ollama".`);
     }
   }
 
@@ -2188,7 +2207,7 @@
     // Header refresh & quota settings
     $('mlab-btn-refresh')?.addEventListener('click', () => {
       toast('🔄 Đang làm mới dữ liệu Model Lab...');
-      refreshOverview(false);
+      refreshOverview(false, true);
     });
     $('mlab-max-models')?.addEventListener('change', saveQuotaSettings);
     $('mlab-auto-prune')?.addEventListener('change', saveQuotaSettings);
@@ -2221,6 +2240,8 @@
 
       if (action === 'start-ollama') {
         startOllama(nodeId);
+      } else if (action === 'recheck-ollama') {
+        recheckOllama(nodeId);
       } else if (action === 'bench-one') {
         const profile = $('mlab-bench-profile')?.value || 'standard';
         const autoPrune = Boolean($('mlab-bench-auto-prune')?.checked);
@@ -2382,7 +2403,7 @@
   window.onModelLabTabShown = function () {
     bindEventsOnce();
     state.visible = true;
-    refreshOverview(false).finally(() => {
+    refreshOverview(false, true).finally(() => {
       scheduleNextPoll();
     });
   };
@@ -2414,7 +2435,7 @@
   };
 
   window.ModelLabUI = {
-    refresh: () => refreshOverview(false),
+    refresh: () => refreshOverview(false, true),
     refreshJobs: () => refreshJobsOnly(),
     search: () => runModelSearch(false),
     getState: () => state

@@ -11,6 +11,58 @@ function sha256Hex(text) {
   return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
 }
 
+export function normalizeClientType(raw) {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'nod_ai' || val === 'nodai' || val === 'nod') return 'nod_ai';
+  if (val === 'hermes' || val === 'hermes_agent') return 'hermes';
+  if (val === 'custom') return 'custom';
+  return 'openai';
+}
+
+function toLocalDayKey(dateObj) {
+  const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
+  if (Number.isNaN(d.getTime())) return '';
+  const yyyy = String(d.getFullYear());
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export function formatDailyApiKeyName(existingKeys = [], { scopeType = 'swarm', nodeName = '', now = new Date() } = {}) {
+  const d = now instanceof Date ? now : new Date(now);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = String(d.getFullYear());
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  const dateDisplay = `${dd}/${mm}/${yyyy}`;
+  const timeDisplay = `${hh}:${min}`;
+  const todayLocalKey = `${yyyy}-${mm}-${dd}`;
+
+  let sameDayCount = 0;
+  let maxSeqToday = 0;
+  const seqRe = new RegExp(`${dd}/${mm}/${yyyy}\\s+\\d{2}:\\d{2}\\s+\\(#(\\d+)\\)`);
+
+  for (const k of Array.isArray(existingKeys) ? existingKeys : []) {
+    if (!k) continue;
+    if (k.createdAt && toLocalDayKey(k.createdAt) === todayLocalKey) {
+      sameDayCount += 1;
+    }
+    const m = String(k.name || '').match(seqRe);
+    if (m) {
+      const seqNum = Number(m[1]) || 0;
+      if (seqNum > maxSeqToday) maxSeqToday = seqNum;
+    }
+  }
+
+  const seq = Math.max(sameDayCount, maxSeqToday) + 1;
+  if (scopeType === 'swarm') {
+    return `API Key Swarm ${dateDisplay} ${timeDisplay} (#${seq})`;
+  }
+  const cleanNode = String(nodeName || '').trim();
+  return `API Key ${cleanNode ? `${cleanNode} ` : ''}${dateDisplay} ${timeDisplay} (#${seq})`;
+}
+
 function todayIsoDate() {
   return new Date().toISOString().slice(0, 10);
 }
@@ -133,6 +185,28 @@ export function buildIntegrationSnippets({
   const cleanKey = String(apiKey || '<YOUR_API_KEY>').trim() || '<YOUR_API_KEY>';
   const cleanModel = String(model || (scopeType === 'swarm' ? 'swarm/auto' : 'auto')).trim();
 
+  const openaiGeneric = [
+    `# Chuẩn OpenAI-Compatible (/v1) — ${scopeType === 'swarm' ? 'Toàn Swarm Đa Máy' : nodeName}`,
+    `# Dùng cho Cursor, Cline, Continue, OpenWebUI, Cherry Studio hoặc mọi app hỗ trợ OpenAI API`,
+    `API Format    : OpenAI Compatible`,
+    `Base URL      : ${cleanBase}`,
+    `Chat Endpoint : ${cleanBase}/chat/completions`,
+    `Models URL    : ${cleanBase}/models`,
+    `API Key       : ${cleanKey}`,
+    `Model         : ${cleanModel}`,
+    ...(scopeType === 'swarm'
+      ? [
+          ``,
+          `# Model điều phối Swarm gợi ý:`,
+          `#   swarm/auto        -> Tự chọn máy mạnh / rảnh nhất trong Swarm`,
+          `#   swarm/coding      -> Ưu tiên máy có model code mạnh nhất`,
+          `#   swarm/fast        -> Ưu tiên máy phản hồi nhanh`,
+          `#   swarm/orchestrate -> Điều phối đa máy qua Swarm`,
+          `#   <tên-model>       -> Gọi trực tiếp model cụ thể (vd: qwen4:35b-a3b)`
+        ]
+      : [])
+  ].join('\n');
+
   const nodAi = [
     `# NOD AI — OpenAI-Compatible Custom Provider (${scopeType === 'swarm' ? 'Toàn Swarm Đa Máy' : nodeName})`,
     `Provider Name : ${scopeType === 'swarm' ? 'TunLink Swarm' : `TunLink (${nodeName})`}`,
@@ -200,6 +274,7 @@ export function buildIntegrationSnippets({
   return {
     baseUrl: cleanBase,
     model: cleanModel,
+    openaiGeneric,
     nodAi,
     hermesYaml,
     curl,
@@ -226,10 +301,52 @@ export class ExternalApiManager {
   constructor({ dataDir = DATA_DIR, getConfig = null } = {}) {
     this.dataDir = dataDir || DATA_DIR;
     this.vaultPath = path.join(this.dataDir, 'external-api.vault.json');
+    this.vaultKeyPath = path.join(this.dataDir, 'external-api.key');
     this.getConfig = getConfig;
     this.rpmBuckets = new Map(); // keyId -> number[] timestamps within 60s
     this.inFlightByNode = new Map(); // nodeId -> active request count for load balancing
     this.vault = this.load();
+  }
+
+  getOrCreateVaultKey() {
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    if (fs.existsSync(this.vaultKeyPath)) {
+      try {
+        const hex = fs.readFileSync(this.vaultKeyPath, 'utf8').trim();
+        if (/^[a-fA-F0-9]{64}$/.test(hex)) {
+          return Buffer.from(hex, 'hex');
+        }
+      } catch {}
+    }
+    const key = crypto.randomBytes(32);
+    fs.writeFileSync(this.vaultKeyPath, key.toString('hex'), { encoding: 'utf8', mode: 0o600 });
+    return key;
+  }
+
+  encryptSecret(plain) {
+    const text = String(plain || '');
+    if (!text) return '';
+    const key = this.getOrCreateVaultKey();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const enc = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return `enc:v1:${iv.toString('hex')}:${tag.toString('hex')}:${enc.toString('hex')}`;
+  }
+
+  decryptSecret(stored) {
+    const s = String(stored || '');
+    if (!s || !s.startsWith('enc:v1:')) return '';
+    try {
+      const [, , ivHex, tagHex, dataHex] = s.split(':');
+      const key = this.getOrCreateVaultKey();
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
+      decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+      const dec = Buffer.concat([decipher.update(Buffer.from(dataHex, 'hex')), decipher.final()]);
+      return dec.toString('utf8');
+    } catch {
+      return '';
+    }
   }
 
   defaultVault() {
@@ -318,11 +435,13 @@ export class ExternalApiManager {
       id: key.id,
       name: key.name,
       scopeType: key.scopeType,
+      clientType: normalizeClientType(key.clientType),
       targetNodeId: key.targetNodeId || '',
       targetNodeName: key.targetNodeName || '',
       swarmId: key.swarmId || '',
       hostedOn: key.hostedOn || 'local',
       keyPrefix: key.keyPrefix,
+      hasStoredSecret: Boolean(key.secretEnc),
       enabled: key.enabled !== false,
       createdAt: key.createdAt,
       expiresAt: key.expiresAt || null,
@@ -362,10 +481,17 @@ export class ExternalApiManager {
   createKey(opts = {}) {
     const cfg = this.getConfig ? this.getConfig() : {};
     const scopeType = opts.scopeType === 'swarm' ? 'swarm' : 'machine';
-    const name = String(opts.name || '').trim() || (scopeType === 'swarm' ? 'Swarm API Key' : 'Machine API Key');
+    const clientType = normalizeClientType(opts.clientType);
+    const resolvedNodeName = scopeType === 'machine' ? String(opts.targetNodeName || cfg.nodeName || '').trim() : '';
+    const explicitName = !opts.autoName ? String(opts.name || '').trim() : '';
+    const name = explicitName || formatDailyApiKeyName(this.vault.keys, {
+      scopeType,
+      nodeName: resolvedNodeName
+    });
     const secret = this.generateKeySecret(scopeType);
     const keyHash = sha256Hex(secret);
     const keyPrefix = maskKeySecret(secret);
+    const secretEnc = this.encryptSecret(secret);
 
     let expiresAt = null;
     if (opts.expiresAt) {
@@ -387,12 +513,14 @@ export class ExternalApiManager {
       id: `extk-${crypto.randomBytes(5).toString('hex')}`,
       name: name.slice(0, 80),
       scopeType,
+      clientType,
       targetNodeId: scopeType === 'machine' ? String(opts.targetNodeId || cfg.nodeId || '').trim() : '',
-      targetNodeName: scopeType === 'machine' ? String(opts.targetNodeName || cfg.nodeName || '').trim() : '',
+      targetNodeName: resolvedNodeName,
       swarmId: String(opts.swarmId || getActiveSwarmId(cfg) || '').trim(),
       hostedOn: opts.hostedOn === 'hub-proxy' ? 'hub-proxy' : 'local',
       keyHash,
       keyPrefix,
+      secretEnc,
       enabled: opts.enabled !== false,
       createdAt: new Date().toISOString(),
       expiresAt,
@@ -450,6 +578,7 @@ export class ExternalApiManager {
       id: item.id,
       name: item.name,
       scopeType: 'swarm',
+      clientType: normalizeClientType(item.clientType),
       targetNodeId: '',
       targetNodeName: '',
       swarmId: item.swarmId || '',
@@ -486,6 +615,7 @@ export class ExternalApiManager {
       id,
       name: String(record.name || 'Swarm API Key').trim().slice(0, 80),
       scopeType: 'swarm',
+      clientType: normalizeClientType(record.clientType),
       targetNodeId: '',
       targetNodeName: '',
       swarmId: String(record.swarmId || '').trim(),
@@ -567,12 +697,24 @@ export class ExternalApiManager {
     const secret = this.generateKeySecret(item.scopeType);
     item.keyHash = sha256Hex(secret);
     item.keyPrefix = maskKeySecret(secret);
+    item.secretEnc = this.encryptSecret(secret);
     item.rotatedAt = new Date().toISOString();
     this.rpmBuckets.delete(item.id);
     this.save();
     return {
       key: this.sanitizeKeyForUi(item),
       secret
+    };
+  }
+
+  revealKeySecret(id) {
+    const item = this.getKeyById(id);
+    if (!item) throw new Error('Không tìm thấy API Key.');
+    const secret = item.secretEnc ? this.decryptSecret(item.secretEnc) : '';
+    return {
+      key: this.sanitizeKeyForUi(item),
+      secret,
+      hasStoredSecret: Boolean(secret)
     };
   }
 
