@@ -37,6 +37,53 @@ export function normalizeExternalV1Path(rawPath) {
   return clean;
 }
 
+export function normalizeRoutingMode(raw) {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'round-robin' || val === 'round_robin' || val === 'rr') return 'round-robin';
+  if (val === 'orchestrate' || val === 'parallel' || val === 'multi' || val === 'map-reduce') return 'orchestrate';
+  return 'auto';
+}
+
+/**
+ * Split long text into balanced overlapping chunks for multi-machine Map-Reduce processing,
+ * preferring newline/space boundaries to preserve sentences.
+ */
+export function splitTextIntoChunks(text, numChunks = 2, overlapChars = 300) {
+  const src = String(text || '');
+  const count = Math.max(1, Math.min(8, Number(numChunks) || 1));
+  if (!src.trim() || count === 1 || src.length < 400) {
+    return src.trim() ? [src] : [];
+  }
+  const chunkSize = Math.ceil(src.length / count);
+  const overlap = Math.max(0, Math.min(Math.floor(chunkSize / 3), Number(overlapChars) || 0));
+  const out = [];
+  for (let i = 0; i < count; i += 1) {
+    let start = i === 0 ? 0 : Math.max(0, i * chunkSize - overlap);
+    let end = i === count - 1 ? src.length : Math.min(src.length, (i + 1) * chunkSize);
+    if (i > 0 && start > 0) {
+      const nl = src.lastIndexOf('\n', start + 80);
+      const sp = src.lastIndexOf(' ', start + 40);
+      if (nl >= Math.max(0, start - 160)) start = nl + 1;
+      else if (sp >= Math.max(0, start - 80)) start = sp + 1;
+    }
+    if (i < count - 1 && end < src.length) {
+      const nl = src.indexOf('\n', Math.max(0, end - 80));
+      const sp = src.indexOf(' ', Math.max(0, end - 40));
+      if (nl !== -1 && nl <= end + 160) end = nl;
+      else if (sp !== -1 && sp <= end + 80) end = sp;
+    }
+    const piece = src.slice(start, end).trim();
+    if (piece) out.push(piece);
+  }
+  return out.length > 0 ? out : [src];
+}
+
+function normalizeContentToString(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) return content.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n');
+  return content == null ? '' : JSON.stringify(content);
+}
+
 function toLocalDayKey(dateObj) {
   const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
   if (Number.isNaN(d.getTime())) return '';
@@ -144,17 +191,19 @@ export function matchesAllowedModels(allowedModels, requestedModel) {
   return false;
 }
 
-export function writeSyntheticSse(res, { id, model, content, finishReason = 'stop', headers = {} }) {
+export function writeSyntheticSse(res, { id, model, content, finishReason = 'stop', headers = {}, skipHead = false }) {
   const cid = id || `chatcmpl-${crypto.randomBytes(8).toString('hex')}`;
   const created = Math.floor(Date.now() / 1000);
   const text = String(content || '');
-  res.writeHead(200, {
-    'Content-Type': 'text/event-stream; charset=utf-8',
-    'Cache-Control': 'no-cache, no-transform',
-    'Connection': 'keep-alive',
-    'Access-Control-Allow-Origin': '*',
-    ...headers
-  });
+  if (!skipHead && !res.headersSent) {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'Access-Control-Allow-Origin': '*',
+      ...headers
+    });
+  }
 
   const roleChunk = {
     id: cid,
@@ -218,9 +267,10 @@ export function buildIntegrationSnippets({
           ``,
           `# Model điều phối Swarm gợi ý:`,
           `#   swarm/auto        -> Tự chọn máy mạnh / rảnh nhất trong Swarm`,
+          `#   swarm/round-robin -> Luân phiên đều qua tất cả các máy trong Swarm`,
           `#   swarm/coding      -> Ưu tiên máy có model code mạnh nhất`,
           `#   swarm/fast        -> Ưu tiên máy phản hồi nhanh`,
-          `#   swarm/orchestrate -> Điều phối đa máy qua Swarm`,
+          `#   swarm/orchestrate -> Đa máy chạy song song & Map-Reduce mở rộng ngữ cảnh`,
           `#   <tên-model>       -> Gọi trực tiếp model cụ thể (vd: qwen4:35b-a3b)`
         ]
       : [])
@@ -238,9 +288,10 @@ export function buildIntegrationSnippets({
           ``,
           `# Model điều phối Swarm gợi ý cho NOD AI:`,
           `#   swarm/auto        -> Tự cân bằng tải & chọn máy mạnh/rảnh nhất trong Swarm`,
+          `#   swarm/round-robin -> Luân phiên đều lần lượt giữa tất cả các máy`,
           `#   swarm/coding      -> Ưu tiên máy có model code mạnh nhất`,
           `#   swarm/fast        -> Ưu tiên máy/model phản hồi nhanh`,
-          `#   swarm/orchestrate -> Điều phối đa máy qua Swarm`,
+          `#   swarm/orchestrate -> Đa máy chạy song song & Map-Reduce mở rộng ngữ cảnh`,
           `#   <tên-model>       -> Gọi trực tiếp model trên bất kỳ máy nào (vd: qwen4:35b-a3b)`
         ]
       : [])
@@ -324,6 +375,7 @@ export class ExternalApiManager {
     this.getConfig = getConfig;
     this.rpmBuckets = new Map(); // keyId -> number[] timestamps within 60s
     this.inFlightByNode = new Map(); // nodeId -> active request count for load balancing
+    this.roundRobinCursor = new Map(); // keyId -> monotonic counter for Round-Robin node rotation
     this.vault = this.load();
   }
 
@@ -489,6 +541,7 @@ export class ExternalApiManager {
       targetNodeId: key.targetNodeId || '',
       targetNodeName: key.targetNodeName || '',
       swarmId: key.swarmId || '',
+      routingMode: normalizeRoutingMode(key.routingMode),
       hostedOn: key.hostedOn || 'local',
       keyPrefix: key.keyPrefix,
       hasStoredSecret: Boolean(key.secretEnc),
@@ -567,6 +620,7 @@ export class ExternalApiManager {
       targetNodeId: scopeType === 'machine' ? String(opts.targetNodeId || cfg.nodeId || '').trim() : '',
       targetNodeName: resolvedNodeName,
       swarmId: String(opts.swarmId || getActiveSwarmId(cfg) || '').trim(),
+      routingMode: scopeType === 'swarm' ? normalizeRoutingMode(opts.routingMode) : 'auto',
       hostedOn: opts.hostedOn === 'hub-proxy' ? 'hub-proxy' : 'local',
       keyHash,
       keyPrefix,
@@ -632,6 +686,7 @@ export class ExternalApiManager {
       targetNodeId: '',
       targetNodeName: '',
       swarmId: item.swarmId || '',
+      routingMode: normalizeRoutingMode(item.routingMode),
       hostedOn: item.hostedOn || 'local',
       keyHash: item.keyHash,
       keyPrefix: item.keyPrefix,
@@ -669,6 +724,7 @@ export class ExternalApiManager {
       targetNodeId: '',
       targetNodeName: '',
       swarmId: String(record.swarmId || '').trim(),
+      routingMode: normalizeRoutingMode(record.routingMode),
       hostedOn: record.hostedOn === 'hub-proxy' ? 'hub-proxy' : 'local',
       keyHash,
       keyPrefix: String(record.keyPrefix || 'sk-tl-swarm-***').trim(),
@@ -764,6 +820,17 @@ export class ExternalApiManager {
     const item = this.getKeyById(id);
     if (!item) throw new Error('Không tìm thấy API Key.');
     item.name = cleanName;
+    this.save();
+    return this.sanitizeKeyForUi(item);
+  }
+
+  updateRoutingMode(id, routingMode) {
+    const item = this.getKeyById(id);
+    if (!item) throw new Error('Không tìm thấy API Key.');
+    item.routingMode = item.scopeType === 'swarm' ? normalizeRoutingMode(routingMode) : 'auto';
+    if (item.routingMode === 'orchestrate') {
+      item.allowSwarmOrchestrate = true;
+    }
     this.save();
     return this.sanitizeKeyForUi(item);
   }
@@ -1033,6 +1100,7 @@ export class ExternalApiManager {
     if (key.scopeType === 'swarm') {
       if (key.allowLocalAi !== false || key.allowApiPool) {
         pushModel('swarm/auto', 'tunlink-swarm');
+        pushModel('swarm/round-robin', 'tunlink-swarm');
         pushModel('swarm/fast', 'tunlink-swarm');
         pushModel('swarm/coding', 'tunlink-swarm');
       }
@@ -1108,7 +1176,7 @@ export class ExternalApiManager {
     const sortedNodes = [...eligible].sort((a, b) => scoreNode(b) - scoreNode(a));
 
     // Concrete model name (e.g. qwen2.5:14b, qwen4:35b-a3b) -> return all matching nodes sorted by load/score
-    const isVirtual = !req || req === 'auto' || req === 'machine/auto' || req === 'swarm/auto' || req === 'swarm/fast' || req === 'swarm/coding';
+    const isVirtual = !req || req === 'auto' || req === 'machine/auto' || req === 'swarm/auto' || req === 'swarm/round-robin' || req === 'swarm/fast' || req === 'swarm/coding';
     if (!isVirtual) {
       const candidates = [];
       const seenNodes = new Set();
@@ -1143,6 +1211,24 @@ export class ExternalApiManager {
 
     const candidates = sortedNodes.map((n) => ({ node: n, model: pickModelForNode(n) }));
 
+    const useRoundRobin =
+      key.scopeType === 'swarm' &&
+      (req === 'swarm/round-robin' || ((req === 'swarm/auto' || !req) && normalizeRoutingMode(key.routingMode) === 'round-robin'));
+
+    if (useRoundRobin && eligible.length > 0) {
+      const ordered = [...eligible].sort((a, b) => {
+        const sa = Number(nodeToSlot[a.nodeId] || (a.isSelf ? 1 : 999));
+        const sb = Number(nodeToSlot[b.nodeId] || (b.isSelf ? 1 : 999));
+        if (sa !== sb) return sa - sb;
+        return String(a.nodeId || '').localeCompare(String(b.nodeId || ''));
+      });
+      const cursor = this.roundRobinCursor.get(key.id) || 0;
+      const offset = cursor % ordered.length;
+      this.roundRobinCursor.set(key.id, cursor + 1);
+      const rotated = [...ordered.slice(offset), ...ordered.slice(0, offset)];
+      return rotated.map((n) => ({ node: n, model: pickModelForNode(n) }));
+    }
+
     // Prioritize Model Lab pick only when that node is currently idle (0 in-flight and not busy)
     if (modelLab && typeof modelLab.selectBestModel === 'function') {
       try {
@@ -1173,10 +1259,24 @@ export class ExternalApiManager {
   async handleStatusForKey(key, context) {
     const models = this.listModelsForKey(key, context);
     const eligible = this.getEligibleNodesForKey(key, context);
+    const nodes = eligible.map((n) => {
+      const numCtx = Number(n.ollamaNumCtx || n.ollama?.numCtx || context.config?.ollamaNumCtx || 8192);
+      return {
+        nodeId: n.nodeId,
+        nodeName: n.nodeName || n.nodeId,
+        vramGb: Number(n.gpu?.vramGb || 0),
+        numCtx,
+        modelsCount: Array.isArray(n.ollama?.models) ? n.ollama.models.length : 0
+      };
+    });
+    const effectiveSwarmContext = nodes.reduce((acc, n) => acc + n.numCtx, 0);
     return {
       ok: true,
       gateway: 'TunLink External API',
       scopeType: key.scopeType,
+      routingMode: normalizeRoutingMode(key.routingMode),
+      effectiveSwarmContext,
+      nodes,
       keyId: key.id,
       keyName: key.name,
       targetNodeName: key.scopeType === 'machine' ? (key.targetNodeName || context.config.nodeName) : null,
@@ -1196,6 +1296,196 @@ export class ExternalApiManager {
       onlineNodesCount: eligible.length,
       modelsCount: models.data.length,
       models: models.data.map((m) => m.id)
+    };
+  }
+
+  /**
+   * Multi-machine parallel orchestration (`swarm/orchestrate` or `routingMode === 'orchestrate'`).
+   * - Long contexts (>= 10,000 chars): Map-Reduce chunks in parallel across up to 4 online machines,
+   *   then synthesize on the lead node — expanding effective context across the cluster.
+   * - Standard prompts: Dispatch parallel complementary/verification passes across online machines,
+   *   then synthesize into one unified answer.
+   */
+  async runMultiNodeOrchestration({ key, messages, config, linkedNodes = [], nodeToSlot = {}, modelLab = null, matrix = null, swarm }) {
+    if (!swarm || typeof swarm.callNodeAi !== 'function') {
+      throw new Error('Bộ điều phối Swarm chưa sẵn sàng.');
+    }
+    const candidates = this.resolveLocalModelCandidates({
+      key,
+      requestedModel: 'swarm/auto',
+      config,
+      linkedNodes,
+      nodeToSlot,
+      modelLab
+    });
+    if (candidates.length === 0) {
+      throw new Error('Không có máy Swarm nào đang sẵn sàng để điều phối.');
+    }
+
+    if (candidates.length === 1) {
+      const target = candidates[0];
+      const nodeName = target.node.nodeName || target.node.nodeId;
+      this.trackNodeInFlight(target.node.nodeId, 1);
+      try {
+        const out = await swarm.callNodeAi({
+          targetNodeId: target.node.nodeId,
+          engine: 'local-ai',
+          model: target.model,
+          messages
+        });
+        return {
+          reply: out?.reply || '',
+          servedBy: out?.nodeName || nodeName,
+          model: `swarm/orchestrate (${out?.model || target.model})`,
+          nodesUsed: 1,
+          mode: 'single-node'
+        };
+      } finally {
+        this.trackNodeInFlight(target.node.nodeId, -1);
+      }
+    }
+
+    const workers = candidates.slice(0, Math.min(candidates.length, 4));
+    const lead = workers[0];
+    const systemText = messages
+      .filter((m) => m?.role === 'system')
+      .map((m) => normalizeContentToString(m.content).trim())
+      .filter(Boolean)
+      .join('\n\n');
+    const nonSystemMsgs = messages.filter((m) => m?.role !== 'system');
+    const lastUserMsg = [...nonSystemMsgs].reverse().find((m) => m?.role === 'user') || nonSystemMsgs[nonSystemMsgs.length - 1];
+    const lastUserText = normalizeContentToString(lastUserMsg?.content || '');
+    const compactTaskText = lastUserText.length > 1200
+      ? `${lastUserText.slice(0, 320)}\n... [nội dung dài đã chia đều cho các máy] ...\n${lastUserText.slice(-600)}`
+      : lastUserText;
+    const totalChars = nonSystemMsgs.reduce((acc, m) => acc + normalizeContentToString(m?.content).length, 0);
+    const isLongContext = totalChars >= 10000;
+
+    let chunks = [];
+    if (isLongContext) {
+      const contextBody = nonSystemMsgs
+        .map((m) => `${String(m?.role || 'user').toUpperCase()}: ${normalizeContentToString(m?.content)}`)
+        .join('\n\n');
+      chunks = splitTextIntoChunks(contextBody, workers.length, 400);
+    }
+
+    const activeWorkers = isLongContext ? workers.slice(0, chunks.length) : workers;
+
+    const settled = await Promise.allSettled(
+      activeWorkers.map(async (w, idx) => {
+        const nodeId = w.node.nodeId;
+        const nodeName = w.node.nodeName || nodeId;
+        const actionLabel = isLongContext
+          ? `Swarm Map-Reduce (Phần ${idx + 1}/${activeWorkers.length})`
+          : `Swarm Song song (Máy ${idx + 1}/${activeWorkers.length})`;
+        const flowId = matrix?.beginFlow?.({
+          fromNodeId: '__external_client__',
+          fromNodeName: `API: ${key.name}`,
+          toNodeId: nodeId,
+          toNodeName: nodeName,
+          actionType: 'ext-api',
+          actionLabel,
+          engine: 'local-ai',
+          model: w.model,
+          detail: isLongContext ? `${chunks[idx].length} chars` : `${messages.length} msgs`
+        });
+        this.trackNodeInFlight(nodeId, 1);
+        try {
+          let workerMessages;
+          if (isLongContext) {
+            workerMessages = [
+              ...(systemText ? [{ role: 'system', content: systemText }] : []),
+              {
+                role: 'user',
+                content: `[Đoạn dữ liệu ${idx + 1}/${chunks.length}]\n${chunks[idx]}\n\n---\nYêu cầu người dùng:\n${compactTaskText}\n\nHãy trích xuất đầy đủ các thông tin, bằng chứng hoặc phần trả lời liên quan trực tiếp đến yêu cầu từ đoạn dữ liệu trên.`
+              }
+            ];
+          } else if (idx === 0) {
+            workerMessages = messages;
+          } else {
+            const extraSys = [
+              systemText,
+              `Bạn là Máy #${idx + 1} (${nodeName}) chạy song song cùng Máy chính trong TunLink Swarm. Hãy tự kiểm tra độc lập, bổ sung góc nhìn còn thiếu hoặc chỉ ra edge case quan trọng cho câu hỏi dưới đây.`
+            ]
+              .filter(Boolean)
+              .join('\n\n');
+            workerMessages = [{ role: 'system', content: extraSys }, ...nonSystemMsgs];
+          }
+
+          const out = await swarm.callNodeAi({
+            targetNodeId: nodeId,
+            engine: 'local-ai',
+            model: w.model,
+            messages: workerMessages
+          });
+          if (flowId) matrix?.endFlow?.(flowId, { status: 'done', model: out?.model || w.model });
+          return {
+            nodeId,
+            nodeName: out?.nodeName || nodeName,
+            model: out?.model || w.model,
+            reply: String(out?.reply || '').trim()
+          };
+        } catch (err) {
+          if (flowId) matrix?.endFlow?.(flowId, { status: 'error', detail: err.message });
+          throw err;
+        } finally {
+          this.trackNodeInFlight(nodeId, -1);
+        }
+      })
+    );
+
+    const succeeded = settled
+      .filter((r) => r.status === 'fulfilled' && r.value?.reply)
+      .map((r) => r.value);
+
+    if (succeeded.length === 0) {
+      const firstErr = settled.find((r) => r.status === 'rejected')?.reason;
+      throw firstErr || new Error('Tất cả máy Swarm tham gia điều phối đều gặp lỗi.');
+    }
+
+    if (succeeded.length === 1) {
+      return {
+        reply: succeeded[0].reply,
+        servedBy: succeeded[0].nodeName,
+        model: `swarm/orchestrate (${succeeded[0].model})`,
+        nodesUsed: 1,
+        mode: isLongContext ? 'map-reduce-single' : 'parallel-single'
+      };
+    }
+
+    const partsText = succeeded
+      .map((s, idx) => `### Kết quả từ Máy ${idx + 1} (${s.nodeName} • ${s.model}):\n${s.reply}`)
+      .join('\n\n');
+
+    const synthPrompt = isLongContext
+      ? `Dưới đây là các phần trích xuất song song từ ${succeeded.length} máy trong TunLink Swarm cho cùng một ngữ cảnh dài:\n\n${partsText}\n\n---\nYêu cầu gốc của người dùng:\n${compactTaskText}\n\nHãy tổng hợp thành MỘT câu trả lời thống nhất, đầy đủ, không lặp lại và dùng đúng ngôn ngữ của người dùng.`
+      : `Dưới đây là kết quả suy luận song song từ ${succeeded.length} máy trong TunLink Swarm:\n\n${partsText}\n\n---\nYêu cầu gốc của người dùng:\n${compactTaskText}\n\nHãy tổng hợp, đối chiếu và chắt lọc thành MỘT câu trả lời hoàn chỉnh, chính xác nhất (dùng đúng ngôn ngữ của người dùng, không cần liệt kê tên máy trừ khi hữu ích).`;
+
+    let finalReply = '';
+    try {
+      this.trackNodeInFlight(lead.node.nodeId, 1);
+      const synthOut = await swarm.callNodeAi({
+        targetNodeId: lead.node.nodeId,
+        engine: 'local-ai',
+        model: lead.model,
+        messages: [
+          ...(systemText ? [{ role: 'system', content: systemText }] : []),
+          { role: 'user', content: synthPrompt }
+        ]
+      });
+      finalReply = String(synthOut?.reply || '').trim();
+    } catch {
+      finalReply = succeeded[0].reply;
+    } finally {
+      this.trackNodeInFlight(lead.node.nodeId, -1);
+    }
+
+    return {
+      reply: finalReply || succeeded[0].reply,
+      servedBy: succeeded.map((s) => s.nodeName).join(' + '),
+      model: `swarm/orchestrate (${succeeded.length} máy)`,
+      nodesUsed: succeeded.length,
+      mode: isLongContext ? 'map-reduce' : 'parallel-collab'
     };
   }
 
@@ -1223,7 +1513,7 @@ export class ExternalApiManager {
 
     const { config, linkedNodes, nodeToSlot, modelLab, matrix, callMeshExternalApi, peerFetch, findLinkedTarget, peerAuthHeaders, aiPool, swarm } = deps;
 
-    const sendOpenAiJsonReply = (replyText, usedModel, servedBy, extraUsage = null) => {
+    const sendOpenAiJsonReply = (replyText, usedModel, servedBy, extraUsage = null, extraHeaders = {}, skipStreamHead = false) => {
       const completionTokens = extraUsage?.completion_tokens ?? estimateTextTokens(replyText);
       const promptTokens = extraUsage?.prompt_tokens ?? promptTokensEst;
       this.recordUsage(key, {
@@ -1241,9 +1531,11 @@ export class ExternalApiManager {
         return writeSyntheticSse(res, {
           model: usedModel,
           content: replyText,
+          skipHead: skipStreamHead,
           headers: {
             'X-TunLink-Served-By': servedBy,
-            'X-TunLink-Scope': key.scopeType
+            'X-TunLink-Scope': key.scopeType,
+            ...extraHeaders
           }
         });
       }
@@ -1269,34 +1561,82 @@ export class ExternalApiManager {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
         'X-TunLink-Served-By': servedBy,
-        'X-TunLink-Scope': key.scopeType
+        'X-TunLink-Scope': key.scopeType,
+        ...extraHeaders
       });
       return res.end(JSON.stringify(payload));
     };
 
     try {
-      // 1. Swarm Orchestration route (`swarm/orchestrate`)
-      if (requestedModel === 'swarm/orchestrate') {
-        if (!key.allowSwarmOrchestrate) {
+      // 1. Multi-machine Swarm Orchestration (`swarm/orchestrate` or Swarm key configured with routingMode === 'orchestrate')
+      const wantsOrchestrate =
+        requestedModel === 'swarm/orchestrate' ||
+        (key.scopeType === 'swarm' &&
+          (requestedModel === 'swarm/auto' || requestedModel === 'auto') &&
+          normalizeRoutingMode(key.routingMode) === 'orchestrate' &&
+          key.allowSwarmOrchestrate !== false);
+
+      if (wantsOrchestrate) {
+        if (requestedModel === 'swarm/orchestrate' && !key.allowSwarmOrchestrate) {
           const err = buildOpenAiError(403, 'API key does not have permission for swarm/orchestrate.', 'permission_error', 'ORCHESTRATE_FORBIDDEN');
           this.recordUsage(key, { model: requestedModel, promptTokens: promptTokensEst, status: 403, ok: false, clientIp, userAgent, error: err.body.error.message });
           res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
           return res.end(JSON.stringify(err.body));
         }
-        const promptText = normalizeMessagesToPrompt(messages);
-        if (typeof deps.runSwarmOrchestrate === 'function') {
-          const out = await deps.runSwarmOrchestrate({ prompt: promptText, key, messages });
-          return sendOpenAiJsonReply(out?.reply || '', 'swarm/orchestrate', out?.servedBy || 'Swarm');
+
+        let heartbeatTimer = null;
+        let streamHeadOpened = false;
+        if (isStream && !res.headersSent) {
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            'Connection': 'keep-alive',
+            'Access-Control-Allow-Origin': '*',
+            'X-TunLink-Scope': key.scopeType
+          });
+          streamHeadOpened = true;
+          res.write(': tunlink-swarm-orchestrating\n\n');
+          heartbeatTimer = setInterval(() => {
+            if (!res.writableEnded) {
+              try { res.write(': tunlink-swarm-working\n\n'); } catch {}
+            }
+          }, 5000);
         }
-        const bestTarget = this.resolveLocalModelTarget({ key, requestedModel: 'swarm/auto', config, linkedNodes, nodeToSlot, modelLab });
-        if (!bestTarget) throw new Error('Không có máy Swarm nào đang sẵn sàng để điều phối.');
-        const out = await swarm.callNodeAi({
-          targetNodeId: bestTarget.node.nodeId,
-          engine: 'local-ai',
-          model: bestTarget.model,
-          messages
-        });
-        return sendOpenAiJsonReply(out?.reply || '', `swarm/orchestrate (${out.model})`, out?.nodeName || 'Swarm');
+
+        try {
+          let out;
+          if (typeof deps.runSwarmOrchestrate === 'function') {
+            const promptText = normalizeMessagesToPrompt(messages);
+            out = await deps.runSwarmOrchestrate({ prompt: promptText, key, messages });
+            out = {
+              reply: out?.reply || '',
+              model: 'swarm/orchestrate',
+              servedBy: out?.servedBy || 'Swarm',
+              nodesUsed: out?.nodesUsed || 1
+            };
+          } else {
+            out = await this.runMultiNodeOrchestration({
+              key,
+              messages,
+              config,
+              linkedNodes,
+              nodeToSlot,
+              modelLab,
+              matrix,
+              swarm
+            });
+          }
+          return sendOpenAiJsonReply(
+            out.reply || '',
+            out.model || 'swarm/orchestrate',
+            out.servedBy || 'Swarm',
+            null,
+            { 'X-TunLink-Swarm-Nodes': String(out.nodesUsed || 1) },
+            streamHeadOpened
+          );
+        } finally {
+          if (heartbeatTimer) clearInterval(heartbeatTimer);
+        }
       }
 
       // 2. CLI Pool route (`cli/...`)

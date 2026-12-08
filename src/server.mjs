@@ -210,7 +210,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.9';
+let APP_VERSION = '5.18.10';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -6707,6 +6707,36 @@ async function handleRequest(req, res) {
         } catch (err) {
           const status = /trống/i.test(err.message) ? 400 : 404;
           return sendJson(res, status, { ok: false, error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname.startsWith('/api/ext-api/keys/') && pathname.endsWith('/routing')) {
+        const id = decodeURIComponent(pathname.slice('/api/ext-api/keys/'.length, -'/routing'.length));
+        const body = await readJsonBody(req).catch(() => ({}));
+        const routingMode = String(body.routingMode || 'auto').trim();
+        const ownerNodeId = String(body.ownerNodeId || '').trim();
+        if (ownerNodeId && ownerNodeId !== config.nodeId) {
+          const resolved = findLinkedTarget(ownerNodeId, null);
+          if (!resolved || resolved.isSelf || !resolved.node?.online) {
+            return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+          }
+          const r = await peerFetch(resolved, `/api/ext-api/keys/${encodeURIComponent(id)}/routing`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-tunlink-portal-proxy': '1' },
+            timeoutMs: 8000,
+            body: JSON.stringify({ routingMode })
+          });
+          return sendJson(res, r.status, await readJsonSafe(r));
+        }
+        try {
+          const key = externalApi.updateRoutingMode(id, routingMode);
+          if (key.scopeType === 'swarm') {
+            const rec = externalApi.exportKeyRecordForSync(id);
+            if (rec) await syncSwarmKeyToPeers('upsert', { record: rec });
+          }
+          return sendJson(res, 200, { ok: true, key });
+        } catch (err) {
+          return sendJson(res, 404, { ok: false, error: err.message });
         }
       }
 

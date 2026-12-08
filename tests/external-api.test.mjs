@@ -10,7 +10,9 @@ import {
   buildIntegrationSnippets,
   formatDailyApiKeyName,
   matchesAllowedModels,
-  normalizeExternalV1Path
+  normalizeExternalV1Path,
+  normalizeRoutingMode,
+  splitTextIntoChunks
 } from '../src/external-api.mjs';
 import { checkPathAllowed, checkTextForSecrets } from '../src/secret-guard.mjs';
 import { isAllowedGatewayApiPath, isAllowedPortalSlotApiPath } from '../src/slots.mjs';
@@ -675,4 +677,127 @@ test('docs/USER_GUIDE.md is present, secret-free, within 512 KB, and covers UI, 
   assert.ok(content.includes('Cherry Studio'));
   assert.ok(content.includes('/v1/chat/completions'));
   assert.ok(content.includes('/api/ai-bus/'));
+});
+
+test('Swarm Round-Robin rotation, Map-Reduce chunking, updateRoutingMode sync & multi-machine orchestration', async () => {
+  assert.equal(normalizeRoutingMode('round-robin'), 'round-robin');
+  assert.equal(normalizeRoutingMode('rr'), 'round-robin');
+  assert.equal(normalizeRoutingMode('orchestrate'), 'orchestrate');
+  assert.equal(normalizeRoutingMode('unknown'), 'auto');
+
+  const longDoc = Array.from({ length: 240 }, (_, i) => `Section ${i}: Important architectural notes about node ${i % 2}.`).join('\n');
+  const chunks = splitTextIntoChunks(longDoc, 2, 200);
+  assert.equal(chunks.length, 2);
+  assert.ok(chunks[0].includes('Section 0:'));
+  assert.ok(chunks[1].includes('Section 239:'));
+
+  const dir = makeTmpDir();
+  try {
+    const cfg = {
+      nodeId: 'node-1',
+      nodeName: 'Node-1',
+      trustedPeers: { 'node-2': { nodeId: 'node-2', nodeName: 'Node-2', swarmIds: ['sw-rr'] } },
+      swarms: { 'sw-rr': { swarmId: 'sw-rr', hubNodeId: 'node-1', role: 'owner' } },
+      activeSwarmId: 'sw-rr'
+    };
+    const mgr = new ExternalApiManager({ dataDir: dir, getConfig: () => cfg });
+    const { key, secret } = mgr.createKey({ name: 'Multi-Node Key', scopeType: 'swarm', routingMode: 'round-robin' });
+    assert.equal(key.routingMode, 'round-robin');
+
+    const linkedNodes = [
+      {
+        nodeId: 'node-1',
+        nodeName: 'Node-1',
+        isSelf: true,
+        online: true,
+        gpu: { vramGb: 12 },
+        aiScore: 100,
+        ollama: { available: true, models: [{ name: 'qwen4:35b-a3b' }] }
+      },
+      {
+        nodeId: 'node-2',
+        nodeName: 'Node-2',
+        isSelf: false,
+        online: true,
+        gpu: { vramGb: 8 },
+        aiScore: 60,
+        ollama: { available: true, models: [{ name: 'qwen3:8b' }] }
+      }
+    ];
+    const nodeToSlot = { 'node-1': 1, 'node-2': 2 };
+
+    // Model list includes swarm/round-robin & effectiveSwarmContext reported in /v1/status
+    const keyObj = mgr.getKeyById(key.id);
+    const models = mgr.listModelsForKey(keyObj, { config: cfg, linkedNodes, nodeToSlot });
+    assert.ok(models.data.some((m) => m.id === 'swarm/round-robin'));
+
+    const statusObj = await mgr.handleStatusForKey(keyObj, { config: cfg, linkedNodes, nodeToSlot });
+    assert.equal(statusObj.routingMode, 'round-robin');
+    assert.equal(statusObj.effectiveSwarmContext, 16384);
+    assert.equal(statusObj.nodes.length, 2);
+
+    // Round-robin alternates Node-1 -> Node-2 -> Node-1
+    const c1 = mgr.resolveLocalModelCandidates({ key: keyObj, requestedModel: 'swarm/auto', config: cfg, linkedNodes, nodeToSlot });
+    const c2 = mgr.resolveLocalModelCandidates({ key: keyObj, requestedModel: 'swarm/auto', config: cfg, linkedNodes, nodeToSlot });
+    const c3 = mgr.resolveLocalModelCandidates({ key: keyObj, requestedModel: 'swarm/auto', config: cfg, linkedNodes, nodeToSlot });
+    assert.equal(c1[0].node.nodeId, 'node-1');
+    assert.equal(c2[0].node.nodeId, 'node-2');
+    assert.equal(c3[0].node.nodeId, 'node-1');
+
+    // Update routingMode to orchestrate enables allowSwarmOrchestrate & exports for sync
+    const updated = mgr.updateRoutingMode(key.id, 'orchestrate');
+    assert.equal(updated.routingMode, 'orchestrate');
+    assert.equal(updated.allowSwarmOrchestrate, true);
+    const syncRec = mgr.exportKeyRecordForSync(key.id);
+    assert.equal(syncRec.routingMode, 'orchestrate');
+
+    // Multi-machine orchestration: standard parallel collab + long-context Map-Reduce
+    const calledTargets = [];
+    const mockSwarm = {
+      async callNodeAi({ targetNodeId, model, messages }) {
+        calledTargets.push({ targetNodeId, model, promptLen: JSON.stringify(messages).length });
+        return {
+          ok: true,
+          nodeId: targetNodeId,
+          nodeName: targetNodeId === 'node-1' ? 'Node-1' : 'Node-2',
+          model,
+          reply: `Answer from ${targetNodeId}`
+        };
+      }
+    };
+
+    const collabOut = await mgr.runMultiNodeOrchestration({
+      key: mgr.getKeyById(key.id),
+      messages: [{ role: 'user', content: 'Compare X and Y' }],
+      config: cfg,
+      linkedNodes,
+      nodeToSlot,
+      swarm: mockSwarm
+    });
+    assert.equal(collabOut.nodesUsed, 2);
+    assert.equal(collabOut.mode, 'parallel-collab');
+    assert.ok(collabOut.servedBy.includes('Node-1') && collabOut.servedBy.includes('Node-2'));
+    assert.ok(calledTargets.some((c) => c.targetNodeId === 'node-1'));
+    assert.ok(calledTargets.some((c) => c.targetNodeId === 'node-2'));
+
+    calledTargets.length = 0;
+    const hugePrompt = 'A'.repeat(11500) + '\nSummarize this entire document.';
+    const mrOut = await mgr.runMultiNodeOrchestration({
+      key: mgr.getKeyById(key.id),
+      messages: [{ role: 'user', content: hugePrompt }],
+      config: cfg,
+      linkedNodes,
+      nodeToSlot,
+      swarm: mockSwarm
+    });
+    assert.equal(mrOut.nodesUsed, 2);
+    assert.equal(mrOut.mode, 'map-reduce');
+    assert.ok(mrOut.servedBy.includes('Node-1') && mrOut.servedBy.includes('Node-2'));
+    // In Map-Reduce, each worker received only a chunk (< 8,500 chars) rather than full 11,500+
+    assert.ok(calledTargets[0].promptLen < 9000);
+    assert.ok(calledTargets[1].promptLen < 9000);
+    void secret;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

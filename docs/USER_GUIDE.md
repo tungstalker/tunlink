@@ -133,11 +133,16 @@ Phòng thí nghiệm (**Model Lab**) đánh giá và quản lý model Ollama đa
 ### 3.9. `🔑 API & Xoay vòng AI` (`/aipool`)
 Trung tâm biến dàn máy TunLink thành **AI Gateway chuẩn OpenAI** và quản lý quota:
 - **🌐 Cấp API Ra Ngoài — Từng Máy & Toàn Swarm (Chuẩn OpenAI `/v1`):**
-  - Chọn **`🌐 Toàn Swarm`** (định tuyến đa máy `swarm/auto`, `swarm/fast`, `swarm/coding`, `swarm/orchestrate`) hoặc **`🖥️ Cấp cho Từng Máy`** (chạy qua `/<slot>/v1` hoặc key gán máy đích).
+  - Chọn **`🌐 Toàn Swarm`** (định tuyến đa máy `swarm/auto`, `swarm/round-robin`, `swarm/fast`, `swarm/coding`, `swarm/orchestrate`) hoặc **`🖥️ Cấp cho Từng Máy`** (chạy qua `/<slot>/v1` hoặc key gán máy đích).
+  - **Chế độ định tuyến Swarm (`routingMode`):** Có thể chọn ngay khi tạo Key hoặc đổi trực tiếp trên từng Key trong danh sách (`⚖️ Auto`, `🔄 Round-Robin`, `🧠 Đa máy + Mở rộng Context`):
+    - **`auto`:** Tự chọn máy khỏe / rảnh nhất và tự chuyển dự phòng khi máy kia bận hoặc lỗi.
+    - **`round-robin`:** Chia đều tuần tự từng lượt gọi sang lần lượt tất cả các máy trong Swarm.
+    - **`orchestrate`:** Chạy song song đa máy + tự động chia nhỏ ngữ cảnh dài (`Map-Reduce`) để tận dụng tổng `num_ctx` của cả dàn máy.
   - **Nút Tạo nhanh / Tạo API Key:** Tự động đặt tên chuẩn theo ngày giờ và thứ tự trong ngày (`API Key Swarm DD/MM/YYYY HH:MM (#N)`), phân biệt rõ loại ứng dụng sử dụng (**NOD AI**, **OpenAI Compatible / Cherry Studio**, **Hermes Agent**).
   - **Thao tác trên Danh sách API Key đã cấp:**
     - **`📋 Copy Key`**: Sao chép trực tiếp **API Key đầy đủ** ngay tại danh sách (lưu an toàn bằng AES-256-GCM để chủ máy bấm copy nhanh).
     - **`✏️ Đổi tên`** (biểu tượng cây bút chì cạnh tên key): Đổi tên gợi nhớ bất kỳ lúc nào (tự đồng bộ tên mới sang các máy trong Swarm).
+    - **Bộ chọn Chế độ định tuyến (`Auto` / `Round-Robin` / `Đa máy + Mở rộng Context`)**: Chuyển tức thì cách API Swarm phân phối request trên key đó.
     - **`Hermes / Code`**: Xem snippet cấu hình sẵn có API Key thật cho **NOD AI**, **OpenAI / Cherry Studio**, **Hermes (`config.yaml`)**, **cURL**, **Python**, **Node.js**.
     - **`Test`**: Kiểm tra nhanh key (`keyHash` khớp với secret, số node khả dụng, số model gọi được).
     - **`⏸ Khóa` / `▶ Mở`**, **`🔄 Xoay Key`**, **`🗑️ Xóa`**.
@@ -203,8 +208,8 @@ TunLink đã được kiểm thử thực tế với **Cherry Studio v2.2.7** v�
      - Truy cập trong mạng LAN: `http://<IP-LAN-cua-Hub>:48788/v1`
      - Trỏ thẳng vào một máy cụ thể (ví dụ máy #3): `https://<domain-cua-ban>/3/v1`
 3. Bấm **`Add`** (hoặc **`Sync models`** / **`Manage`**).
-4. Trong hộp thoại **Choose models**, bấm **`Select All`** (hoặc tick các model bạn muốn dùng như `swarm/auto`, `swarm/fast`, `swarm/coding`, `qwen4:35b-a3b`) → bấm **`Add selected models`**.
-5. Quay lại **Chat**, bấm nút chọn model ở thanh công cụ phía trên và chọn `swarm/auto` hoặc `swarm/fast` để bắt đầu trò chuyện.
+4. Trong hộp thoại **Choose models**, bấm **`Select All`** (hoặc tick các model bạn muốn dùng như `swarm/auto`, `swarm/round-robin`, `swarm/fast`, `swarm/coding`, `swarm/orchestrate`, `qwen4:35b-a3b`) → bấm **`Add selected models`**.
+5. Quay lại **Chat**, bấm nút chọn model ở thanh công cụ phía trên và chọn `swarm/auto` (hoặc `swarm/orchestrate` để chạy song song nhiều máy, `swarm/round-robin` để chia đều từng lượt sang các máy) để bắt đầu trò chuyện.
 
 ### Khắc phục nhanh nếu Cherry Studio báo `"Failed to pull models. API Key is invalid"`
 1. **Kiểm tra phiên bản máy Hub:** Đảm bảo máy Hub (máy giữ domain chính) đang chạy **TunLink v5.18.8 trở lên** để hỗ trợ chuẩn hóa đường dẫn (`/v1/v1/...`, `/models`), CORS đầy đủ cho Electron/OpenAI SDK, và tự tìm key giữa các máy qua hash SHA-256.
@@ -239,10 +244,11 @@ Hoàn toàn tương thích OpenAI REST API & SSE Streaming, tách biệt khỏi 
 #### Bảng Virtual Models điều phối thông minh:
 | Tên Model (`model`) | Hành vi định tuyến của TunLink |
 | :--- | :--- |
-| `swarm/auto` | Tự chọn máy khỏe / rảnh nhất trong Swarm phù hợp với yêu cầu. |
+| `swarm/auto` | Tự chọn máy khỏe / rảnh nhất trong Swarm phù hợp với yêu cầu (hoặc tuân theo `routingMode` đã chọn trên API Key). |
+| `swarm/round-robin` | Luân phiên đều qua từng máy trong Swarm (`Máy #1 -> Máy #2 -> Máy #1...`) để không dồn tải mãi vào một máy. |
 | `swarm/fast` | Ưu tiên máy đang sẵn model nạp sẵn trong VRAM để phản hồi nhanh nhất. |
 | `swarm/coding` | Ưu tiên máy có model chuyên code mạnh nhất (ví dụ `qwen2.5-coder`, `qwen4`...). |
-| `swarm/orchestrate` | Kích hoạt bộ điều phối đa máy (AI Swarm Orchestrator) chia nhỏ công việc. |
+| `swarm/orchestrate` | Kích hoạt chạy song song đa máy: câu ngắn chạy đa máy đối chiếu/bổ sung rồi tổng hợp; ngữ cảnh dài (`>= 10.000 ký tự`) tự động chia đoạn **Map-Reduce** gửi song song từng phần tới mỗi máy (mở rộng ngưỡng ngữ cảnh hiệu dụng tỷ lệ theo số máy, vì Ollama không gộp trực tiếp VRAM mạng LAN cho 1 model đơn lẻ). |
 | `node/<slot>/<model>` | Ép thực thi model `<model>` chính xác trên máy số `<slot>` (ví dụ `node/1/qwen4:35b-a3b`). |
 | `auto` / `machine/auto` | Dùng cho key cấp riêng 1 máy — chọn model mặc định tốt nhất của máy đó. |
 | `api/auto` / `api/<provider>/<model>` | Gọi qua Kho API Pool đám mây (yêu cầu key bật `allowApiPool`). |

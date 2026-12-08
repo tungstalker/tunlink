@@ -23,6 +23,7 @@
     scopeFilter: 'all', // all | swarm | machine
     formScope: 'swarm', // machine | swarm
     formClientType: 'openai',
+    formRoutingMode: 'auto', // auto | round-robin | orchestrate
     selectedMachineId: '',
     editingKeyId: '',
     activeReveal: null, // { secret, key, snippets, activeTab }
@@ -268,7 +269,11 @@
             </label>` : `
             <label>
               <span>Chế độ định tuyến Swarm</span>
-              <input type="text" value="Tự động chọn máy mạnh / rảnh nhất trong Swarm" disabled />
+              <select id="extapi-f-routing">
+                <option value="auto" ${state.formRoutingMode === 'auto' ? 'selected' : ''}>⚖️ Tự động chọn máy mạnh / rảnh nhất (Load Balance)</option>
+                <option value="round-robin" ${state.formRoutingMode === 'round-robin' ? 'selected' : ''}>🔄 Luân phiên đều giữa các máy (Round-Robin)</option>
+                <option value="orchestrate" ${state.formRoutingMode === 'orchestrate' ? 'selected' : ''}>🧠 Đa máy song song &amp; Mở rộng Ngữ cảnh (Map-Reduce)</option>
+              </select>
             </label>`}
         </div>
 
@@ -372,6 +377,12 @@
                   ${nameHtml}
                   <span class="pill ${isSwarm ? 'pill-ok' : 'pill-blue'}">${isSwarm ? 'Toàn Swarm' : `Máy: ${esc(k.targetNodeName || k.ownerNodeName)}`}</span>
                   <span class="pill pill-blue">${esc(clientMeta.badge)}</span>
+                  ${isSwarm ? `
+                    <select class="extapi-routing-select" data-extapi-routing-select="${esc(k.id)}" data-extapi-owner="${esc(k.ownerNodeId || '')}" title="Đổi chế độ định tuyến Swarm cho Key này">
+                      <option value="auto" ${(!k.routingMode || k.routingMode === 'auto') ? 'selected' : ''}>⚖️ Auto (Mạnh/Rảnh)</option>
+                      <option value="round-robin" ${k.routingMode === 'round-robin' ? 'selected' : ''}>🔄 Round-Robin (Chia đều)</option>
+                      <option value="orchestrate" ${k.routingMode === 'orchestrate' ? 'selected' : ''}>🧠 Đa máy + Mở rộng Context</option>
+                    </select>` : ''}
                   ${k.syncedNodesCount > 1 ? `<span class="pill pill-blue" title="Key đã đồng bộ hash SHA-256 trên ${k.syncedNodesCount} máy">🔄 Đồng bộ ${k.syncedNodesCount} máy</span>` : ''}
                   <span class="pill ${k.enabled === false ? 'pill-off' : 'pill-idle'}">${k.enabled === false ? '⏸ Đang khóa' : '🟢 Hoạt động'}</span>
                   ${k.hostedOn === 'hub-proxy' ? '<span class="pill pill-busy" title="Key được quản lý qua Hub Proxy">Hub Proxy</span>' : ''}
@@ -885,10 +896,15 @@
         : null;
       const rawName = document.getElementById('extapi-f-name')?.value?.trim() || '';
       const resolvedName = rawName || formatQuickKeyName(scopeType, targetMachine?.nodeName || '');
+      const routingMode = scopeType === 'swarm'
+        ? (document.getElementById('extapi-f-routing')?.value || state.formRoutingMode || 'auto')
+        : 'auto';
+      state.formRoutingMode = routingMode;
 
       const payload = {
         scopeType,
         clientType,
+        routingMode,
         name: resolvedName,
         targetNodeId,
         targetNodeName: targetMachine?.nodeName || '',
@@ -899,7 +915,7 @@
         allowLocalAi: Boolean(document.getElementById('extapi-f-local')?.checked),
         allowApiPool: Boolean(document.getElementById('extapi-f-apipool')?.checked),
         allowCliPool: Boolean(document.getElementById('extapi-f-clipool')?.checked),
-        allowSwarmOrchestrate: Boolean(document.getElementById('extapi-f-orchestrate')?.checked)
+        allowSwarmOrchestrate: Boolean(document.getElementById('extapi-f-orchestrate')?.checked) || routingMode === 'orchestrate'
       };
 
       const btn = form.querySelector('button[type="submit"]');
@@ -936,11 +952,38 @@
       }
     });
 
-    document.addEventListener('change', (e) => {
+    document.addEventListener('change', async (e) => {
       if (e.target.id === 'extapi-f-node') {
         state.selectedMachineId = e.target.value;
       } else if (e.target.id === 'extapi-f-client') {
         state.formClientType = e.target.value || 'openai';
+      } else if (e.target.id === 'extapi-f-routing') {
+        state.formRoutingMode = e.target.value || 'auto';
+      } else if (e.target.matches('[data-extapi-routing-select]')) {
+        const sel = e.target;
+        const keyId = sel.getAttribute('data-extapi-routing-select') || '';
+        const ownerNodeId = sel.getAttribute('data-extapi-owner') || '';
+        const routingMode = sel.value || 'auto';
+        sel.disabled = true;
+        try {
+          await apiJson(`/api/ext-api/keys/${encodeURIComponent(keyId)}/routing`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ routingMode, ownerNodeId })
+          });
+          await loadCluster();
+          const labelMap = {
+            auto: '⚖️ Tự động (Mạnh/Rảnh nhất)',
+            'round-robin': '🔄 Luân phiên đều (Round-Robin)',
+            orchestrate: '🧠 Đa máy song song & Mở rộng Context'
+          };
+          toast(`✅ Đã đổi định tuyến Key thành: ${labelMap[routingMode] || routingMode}`);
+        } catch (err) {
+          toast(`❌ Không đổi được chế độ định tuyến: ${err.message}`);
+          await loadCluster();
+        } finally {
+          sel.disabled = false;
+        }
       }
     });
   }
