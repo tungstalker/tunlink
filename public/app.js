@@ -8687,6 +8687,24 @@ function qchatSpeak(raw, onDone = null) {
 const QCHAT_ICON_MIC = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="21"></line><line x1="8" y1="21" x2="16" y2="21"></line></svg>';
 const QCHAT_ICON_STOP = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"></rect></svg>';
 const QCHAT_ICON_WAVE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="10" x2="4" y2="14"></line><line x1="9" y1="6" x2="9" y2="18"></line><line x1="14" y1="4" x2="14" y2="20"></line><line x1="19" y1="8" x2="19" y2="16"></line></svg>';
+const QCHAT_ICON_TRASH = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg>';
+const QCHAT_ICON_CHECK = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+
+let qchatClearArmed = false;
+let qchatClearTimer = null;
+
+function resetQchatClearConfirm() {
+  if (qchatClearTimer) {
+    clearTimeout(qchatClearTimer);
+    qchatClearTimer = null;
+  }
+  qchatClearArmed = false;
+  const clearBtn = document.getElementById('btn-qchat-clear');
+  if (clearBtn) {
+    clearBtn.classList.remove('is-confirming');
+    setQchatIconMeta(clearBtn, QCHAT_ICON_TRASH, 'Xóa đoạn chữ đang nhập');
+  }
+}
 
 function setQchatIconMeta(el, iconHtml, tip, aria = tip) {
   if (!el) return;
@@ -8699,12 +8717,16 @@ function setQchatIconMeta(el, iconHtml, tip, aria = tip) {
 function syncQchatInputHeight() {
   const inp = document.getElementById('qchat-input');
   const form = document.getElementById('qchat-form');
+  const clearBtn = document.getElementById('btn-qchat-clear');
   if (!inp) return;
   inp.style.height = 'auto';
   inp.style.height = `${Math.min(240, Math.max(48, inp.scrollHeight))}px`;
   const val = inp.value || '';
+  const hasDraft = val.trim().length > 0;
   const expanded = val.includes('\n') || val.length >= 65 || inp.scrollHeight > 74;
   if (form) form.classList.toggle('is-expanded', expanded);
+  if (clearBtn) clearBtn.classList.toggle('hidden', !hasDraft);
+  if (!hasDraft && qchatClearArmed) resetQchatClearConfirm();
 }
 
 function stopQchatVoiceSession({ commit = false } = {}) {
@@ -9219,6 +9241,45 @@ document.getElementById('btn-qchat-autoconfig')?.addEventListener('click', () =>
   window.location.href = '/chat?autoconfig=1';
 });
 
+document.getElementById('btn-qchat-clear')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const clearBtn = document.getElementById('btn-qchat-clear');
+  const inp = document.getElementById('qchat-input');
+  const statusEl = document.getElementById('qchat-status');
+  if (!inp || !inp.value.trim()) {
+    resetQchatClearConfirm();
+    return;
+  }
+  if (!qchatClearArmed) {
+    qchatClearArmed = true;
+    if (clearBtn) {
+      clearBtn.classList.add('is-confirming');
+      setQchatIconMeta(clearBtn, QCHAT_ICON_CHECK, 'Bấm ✓ lần nữa để xác nhận xóa (tự hủy sau 4 giây)', 'Xác nhận xóa');
+    }
+    if (qchatClearTimer) clearTimeout(qchatClearTimer);
+    qchatClearTimer = setTimeout(() => resetQchatClearConfirm(), 4000);
+    return;
+  }
+  resetQchatClearConfirm();
+  if (qchatListening || qchatTranscribing) {
+    stopQchatVoiceSession({ commit: false });
+  } else {
+    qchatVoiceSeq += 1;
+  }
+  inp.value = '';
+  syncQchatInputHeight();
+  updateQchatVoiceBtns();
+  if (statusEl) statusEl.textContent = '🗑️ Đã xóa nội dung vừa nhập';
+  try { inp.focus(); } catch {}
+});
+document.addEventListener('click', (e) => {
+  if (!qchatClearArmed) return;
+  const clearBtn = document.getElementById('btn-qchat-clear');
+  if (clearBtn && e.target !== clearBtn && !clearBtn.contains(e.target)) {
+    resetQchatClearConfirm();
+  }
+});
+
 document.getElementById('qchat-form')?.addEventListener('submit', submitQuickChat);
 const qchatInputEl = document.getElementById('qchat-input');
 qchatInputEl?.addEventListener('keydown', (e) => {
@@ -9227,7 +9288,10 @@ qchatInputEl?.addEventListener('keydown', (e) => {
     submitQuickChat();
   }
 });
-qchatInputEl?.addEventListener('input', syncQchatInputHeight);
+qchatInputEl?.addEventListener('input', () => {
+  if (qchatClearArmed) resetQchatClearConfirm();
+  syncQchatInputHeight();
+});
 qchatInputEl?.addEventListener('paste', () => setTimeout(syncQchatInputHeight, 0));
 
 // =========================================================

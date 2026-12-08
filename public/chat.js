@@ -349,16 +349,20 @@ function syncChatInputHeight() {
   const form = document.getElementById('chat-form');
   const hint = document.getElementById('composer-char-hint');
   const refineBtn = document.getElementById('btn-voice-refine-now');
+  const clearBtn = document.getElementById('btn-clear-draft');
   if (!inp) return;
   const maxH = Math.min(360, Math.max(180, Math.round(window.innerHeight * 0.42)));
   inp.style.height = 'auto';
   inp.style.height = `${Math.min(maxH, Math.max(40, inp.scrollHeight))}px`;
 
   const val = inp.value || '';
+  const hasDraft = val.trim().length > 0;
   const lineCount = val ? val.split(/\r?\n/).length : 1;
   const expanded = val.includes('\n') || val.length >= 75 || inp.scrollHeight > 66;
   if (form) form.classList.toggle('is-expanded', expanded);
   if (refineBtn) refineBtn.classList.toggle('hidden', val.trim().length < 4);
+  if (clearBtn) clearBtn.classList.toggle('hidden', !hasDraft);
+  if (!hasDraft && clearDraftArmed) resetClearDraftConfirm();
   if (hint) {
     if (expanded && val.trim()) {
       hint.textContent = `${lineCount} dòng • ${val.length} ký tự • Shift+Enter xuống dòng`;
@@ -462,6 +466,24 @@ const VOICE_ICON_MIC = '<svg viewBox="0 0 24 24" width="17" height="17" fill="no
 const VOICE_ICON_STOP = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"></rect></svg>';
 const VOICE_ICON_WAIT = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v4"></path><path d="M12 18v4"></path><path d="M4.93 4.93l2.83 2.83"></path><path d="M16.24 16.24l2.83 2.83"></path><path d="M2 12h4"></path><path d="M18 12h4"></path><path d="M4.93 19.07l2.83-2.83"></path><path d="M16.24 7.76l2.83-2.83"></path></svg>';
 const VOICE_ICON_WAVE = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="10" x2="4" y2="14"></line><line x1="9" y1="6" x2="9" y2="18"></line><line x1="14" y1="4" x2="14" y2="20"></line><line x1="19" y1="8" x2="19" y2="16"></line></svg>';
+const VOICE_ICON_TRASH = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg>';
+const VOICE_ICON_CHECK = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+
+let clearDraftArmed = false;
+let clearDraftTimer = null;
+
+function resetClearDraftConfirm() {
+  if (clearDraftTimer) {
+    clearTimeout(clearDraftTimer);
+    clearDraftTimer = null;
+  }
+  clearDraftArmed = false;
+  const clearBtn = document.getElementById('btn-clear-draft');
+  if (clearBtn) {
+    clearBtn.classList.remove('is-confirming');
+    setIconButtonMeta(clearBtn, VOICE_ICON_TRASH, 'Xóa đoạn chữ đang nhập');
+  }
+}
 
 function setIconButtonMeta(btn, iconHtml, tooltipText, ariaLabel = tooltipText) {
   if (!btn) return;
@@ -1758,6 +1780,44 @@ document.getElementById('btn-voice-refine-now')?.addEventListener('click', async
   if (isRefiningVoice || isListening || isTranscribing) return;
   await runAiVoiceRefine({ fullDraft: true });
 });
+document.getElementById('btn-clear-draft')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const clearBtn = document.getElementById('btn-clear-draft');
+  const inp = document.getElementById('chat-input');
+  if (!inp || !inp.value.trim()) {
+    resetClearDraftConfirm();
+    return;
+  }
+  if (!clearDraftArmed) {
+    clearDraftArmed = true;
+    if (clearBtn) {
+      clearBtn.classList.add('is-confirming');
+      setIconButtonMeta(clearBtn, VOICE_ICON_CHECK, 'Bấm ✓ lần nữa để xác nhận xóa (tự hủy sau 4 giây)', 'Xác nhận xóa');
+    }
+    if (clearDraftTimer) clearTimeout(clearDraftTimer);
+    clearDraftTimer = setTimeout(() => resetClearDraftConfirm(), 4000);
+    return;
+  }
+  resetClearDraftConfirm();
+  if (isListening || isTranscribing) {
+    stopListening({ commit: false });
+  }
+  refineSeq += 1;
+  isRefiningVoice = false;
+  lastVoiceRefineUndo = null;
+  inp.value = '';
+  syncChatInputHeight();
+  updateVoiceUi();
+  try { inp.focus(); } catch {}
+  showToast('🗑️ Đã xóa đoạn chữ đang nhập.');
+});
+document.addEventListener('click', (e) => {
+  if (!clearDraftArmed) return;
+  const clearBtn = document.getElementById('btn-clear-draft');
+  if (clearBtn && e.target !== clearBtn && !clearBtn.contains(e.target)) {
+    resetClearDraftConfirm();
+  }
+});
 document.getElementById('btn-voice-end')?.addEventListener('click', () => {
   voiceCallActive = false;
   voicePaused = false;
@@ -1976,7 +2036,10 @@ chatInput.addEventListener('keydown', (e) => {
     document.getElementById('chat-form').requestSubmit();
   }
 });
-chatInput.addEventListener('input', syncChatInputHeight);
+chatInput.addEventListener('input', () => {
+  if (clearDraftArmed) resetClearDraftConfirm();
+  syncChatInputHeight();
+});
 chatInput.addEventListener('paste', () => setTimeout(syncChatInputHeight, 0));
 window.addEventListener('resize', syncChatInputHeight);
 

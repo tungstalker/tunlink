@@ -2336,6 +2336,18 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   border-radius: 8px;
   position: relative;
 }
+.clear-draft-btn:hover {
+  background: rgba(239, 68, 68, 0.16) !important;
+  border-color: rgba(248, 113, 113, 0.5) !important;
+  color: #fca5a5 !important;
+}
+.clear-draft-btn.is-confirming,
+.clear-draft-btn.is-confirming:hover {
+  background: #dc2626 !important;
+  color: #fff !important;
+  border-color: #fca5a5 !important;
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.55);
+}
 .icon-tip-btn {
   position: relative;
 }

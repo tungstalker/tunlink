@@ -758,3 +758,27 @@ test('extractProjectVoiceTerms and SwarmOrchestrator.getProjectVoiceContext inje
     fs.rmSync(tmpDataDir, { recursive: true, force: true });
   }
 });
+
+test('Chat and Quick Chat expose 2-step confirm Clear Draft button (Trash -> Checkmark -> Clear)', () => {
+  const chatHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'chat.html'), 'utf8');
+  const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
+  const chatCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'chat.css'), 'utf8');
+  const styleCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'style.css'), 'utf8');
+  const chatJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'chat.js'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+
+  assert.match(chatHtml, /id="btn-clear-draft"[^>]*clear-draft-btn/);
+  assert.match(indexHtml, /id="btn-qchat-clear"[^>]*clear-draft-btn/);
+  assert.match(chatCss, /\.clear-draft-btn\.is-confirming/);
+  assert.match(styleCss, /\.clear-draft-btn\.is-confirming/);
+
+  assert.match(chatJs, /let clearDraftArmed = false;/);
+  assert.match(chatJs, /VOICE_ICON_CHECK/);
+  assert.match(chatJs, /resetClearDraftConfirm\(\)/);
+  assert.match(chatJs, /getElementById\('btn-clear-draft'\)/);
+
+  assert.match(appJs, /let qchatClearArmed = false;/);
+  assert.match(appJs, /QCHAT_ICON_CHECK/);
+  assert.match(appJs, /resetQchatClearConfirm\(\)/);
+  assert.match(appJs, /getElementById\('btn-qchat-clear'\)/);
+});

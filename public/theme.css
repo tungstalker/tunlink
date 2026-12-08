@@ -2128,6 +2128,11 @@ html[data-theme="light"] .composer-icon-btn:hover {
   color: var(--primary-ink);
   border-color: var(--primary-border);
 }
+html[data-theme="light"] .clear-draft-btn:hover {
+  background: rgba(220, 38, 38, 0.1) !important;
+  color: #b91c1c !important;
+  border-color: rgba(220, 38, 38, 0.4) !important;
+}
 html[data-theme="light"] .icon-tip-btn[data-tooltip]:hover::after,
 html[data-theme="light"] .icon-tip-btn[data-tooltip]:focus-visible::after {
   background: #1e293b;
