@@ -106,6 +106,9 @@ test('Live Topology supports StarCraft & Warhammer 40K battle themes, resize han
   assert.match(topoJs, /Terran vs Zerg/);
   assert.match(topoJs, /Space Marine vs Ork/);
   assert.match(topoJs, /buildBattleUnitSvg/);
+  assert.match(topoJs, /zergling/);
+  assert.match(topoJs, /ork-rusher/);
+  assert.match(topoJs, /midBlast/);
   // Wider satellite spacing: Machine at x=860 (~200px wide -> 1060), LLM/CLI at x=1340 (>= 280px gap)
   assert.match(topoJs, /const mx = 860;/);
   assert.match(topoJs, /defaultX:\s*1340/);
@@ -114,8 +117,13 @@ test('Live Topology supports StarCraft & Warhammer 40K battle themes, resize han
 
   assert.match(topoCss, /\.topo-theme-switcher/);
   assert.match(topoCss, /\.topo-resize-handle/);
+  assert.match(topoCss, /\.topo-muzzle-flash/);
+  assert.match(topoCss, /\.topo-shockwave/);
   assert.match(topoCss, /\[data-topo-theme="starcraft"\]/);
   assert.match(topoCss, /\[data-topo-theme="warhammer"\]/);
   assert.match(topoCss, /\.topo-proj-terran/);
   assert.match(topoCss, /\.topo-proj-ork/);
+
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+  assert.match(appJs, /tunlink_reloaded_ver/);
 });

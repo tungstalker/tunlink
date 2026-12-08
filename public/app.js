@@ -926,7 +926,27 @@ function renderAll() {
   }
 
   if (meshData.version) {
-    document.getElementById('badge-version').textContent = `v${meshData.version}`;
+    const badgeEl = document.getElementById('badge-version');
+    if (typeof window.__tunlinkInitialUiVersion !== 'string') {
+      window.__tunlinkInitialUiVersion = String(badgeEl?.textContent || '').replace(/^v/i, '').trim();
+    }
+    if (badgeEl) badgeEl.textContent = `v${meshData.version}`;
+    if (
+      window.__tunlinkInitialUiVersion &&
+      meshData.version !== window.__tunlinkInitialUiVersion &&
+      !window.__tunlinkVersionReloadScheduled
+    ) {
+      let alreadyReloadedVer = '';
+      try { alreadyReloadedVer = sessionStorage.getItem('tunlink_reloaded_ver') || ''; } catch {}
+      if (alreadyReloadedVer !== meshData.version) {
+        window.__tunlinkVersionReloadScheduled = true;
+        try { sessionStorage.setItem('tunlink_reloaded_ver', meshData.version); } catch {}
+        if (typeof showToast === 'function') {
+          showToast(`🔄 Máy chủ đã cập nhật lên v${meshData.version} — đang tự tải lại giao diện mới...`);
+        }
+        setTimeout(() => window.location.reload(), 900);
+      }
+    }
   }
   const upd = settingsSrc?.updater;
   if (upd) {

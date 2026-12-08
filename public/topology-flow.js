@@ -555,51 +555,110 @@
     };
   }
 
+  function buildSvgDefs(SVG_NS) {
+    const defs = document.createElementNS(SVG_NS, 'defs');
+    defs.innerHTML =
+      '<linearGradient id="grad-terran-armor" x1="0" y1="0" x2="1" y2="1">' +
+        '<stop offset="0%" stop-color="#60a5fa"/><stop offset="55%" stop-color="#2563eb"/><stop offset="100%" stop-color="#1e3a8a"/>' +
+      '</linearGradient>' +
+      '<linearGradient id="grad-zerg-chitin" x1="0" y1="0" x2="1" y2="1">' +
+        '<stop offset="0%" stop-color="#c084fc"/><stop offset="50%" stop-color="#7e22ce"/><stop offset="100%" stop-color="#4c1d95"/>' +
+      '</linearGradient>' +
+      '<linearGradient id="grad-marine-armor" x1="0" y1="0" x2="1" y2="1">' +
+        '<stop offset="0%" stop-color="#3b82f6"/><stop offset="55%" stop-color="#1d4ed8"/><stop offset="100%" stop-color="#172554"/>' +
+      '</linearGradient>' +
+      '<linearGradient id="grad-ork-skin" x1="0" y1="0" x2="1" y2="1">' +
+        '<stop offset="0%" stop-color="#84cc16"/><stop offset="60%" stop-color="#4d7c0f"/><stop offset="100%" stop-color="#365314"/>' +
+      '</linearGradient>' +
+      '<radialGradient id="grad-fire-blast">' +
+        '<stop offset="0%" stop-color="#ffffff"/><stop offset="35%" stop-color="#fde047"/><stop offset="70%" stop-color="#f97316"/><stop offset="100%" stop-color="rgba(220,38,38,0)"/>' +
+      '</radialGradient>' +
+      '<radialGradient id="grad-acid-blast">' +
+        '<stop offset="0%" stop-color="#ffffff"/><stop offset="40%" stop-color="#d9f99d"/><stop offset="75%" stop-color="#65a30d"/><stop offset="100%" stop-color="rgba(132,204,22,0)"/>' +
+      '</radialGradient>';
+    return defs;
+  }
+
   function buildBattleUnitSvg(SVG_NS, unitType) {
     const g = document.createElementNS(SVG_NS, 'g');
     g.setAttribute('class', 'topo-battle-unit');
     let markup = '';
     if (unitType === 'terran') {
-      // Terran Marine (CMC Power Armor + Visor + Gauss Rifle)
+      // Terran CMC-300 Marine: powered boots, backpack, curved blue shoulder pauldrons, cyan visor, C-14 Gauss Rifle + starburst muzzle flash
       markup =
-        '<circle cx="0" cy="0" r="14" fill="rgba(14,165,233,0.16)" stroke="rgba(56,189,248,0.45)" stroke-width="1"/>' +
-        '<rect x="-8" y="-4" width="13" height="13" rx="3" fill="#2563eb" stroke="#93c5fd" stroke-width="1"/>' +
-        '<circle cx="-7" cy="-3" r="5" fill="#1d4ed8" stroke="#bae6fd" stroke-width="1"/>' +
-        '<rect x="-4" y="-11" width="9" height="8" rx="3" fill="#3b82f6" stroke="#dbeafe" stroke-width="1"/>' +
-        '<rect x="0" y="-9" width="5" height="3" rx="1" fill="#38bdf8"/>' +
-        '<rect x="2" y="-1" width="14" height="3.5" rx="1" fill="#475569" stroke="#cbd5e1" stroke-width="0.7"/>' +
-        '<circle cx="16" cy="0.5" r="2.2" fill="#fde047"/>';
+        '<ellipse cx="0" cy="18" rx="14" ry="4" fill="rgba(2,6,23,0.45)"/>' +
+        '<rect x="-13" y="-6" width="6" height="14" rx="2" fill="#334155" stroke="#94a3b8" stroke-width="0.9"/>' +
+        '<rect x="-9" y="8" width="6" height="9" rx="2" fill="#1e3a8a" stroke="#60a5fa" stroke-width="0.9"/>' +
+        '<rect x="-1" y="8" width="6" height="9" rx="2" fill="#1d4ed8" stroke="#93c5fd" stroke-width="0.9"/>' +
+        '<rect x="-10" y="-7" width="16" height="16" rx="4" fill="url(#grad-terran-armor)" stroke="#93c5fd" stroke-width="1.1"/>' +
+        '<ellipse cx="-7" cy="-5" rx="7.5" ry="6" fill="url(#grad-terran-armor)" stroke="#bae6fd" stroke-width="1.2"/>' +
+        '<path d="M-11,-7 Q-7,-10 -3,-7" fill="none" stroke="#e0f2fe" stroke-width="1" opacity="0.8"/>' +
+        '<rect x="-5" y="-17" width="11" height="11" rx="4.5" fill="url(#grad-terran-armor)" stroke="#dbeafe" stroke-width="1.1"/>' +
+        '<rect x="0" y="-14" width="6.5" height="4" rx="1.5" fill="#22d3ee" stroke="#ecfeff" stroke-width="0.7"/>' +
+        '<rect x="1" y="-1" width="21" height="5" rx="1.5" fill="#475569" stroke="#cbd5e1" stroke-width="0.9"/>' +
+        '<rect x="6" y="4" width="5" height="3.5" rx="1" fill="#1e293b"/>' +
+        '<line x1="5" y1="1.5" x2="18" y2="1.5" stroke="#38bdf8" stroke-width="1"/>' +
+        '<polygon class="topo-muzzle-flash" points="22,-1 27,-6 25,0 32,1 25,3 27,8 22,3 23,1" fill="#fde047" style="color:#facc15;"/>';
     } else if (unitType === 'zerg') {
-      // Zerg Hydralisk / Zergling (Carapace spikes, glowing eyes, scythe claws)
+      // Zerg Hydralisk: segmented serpentine coil, spiked crest hood, twin scythe talons, glowing amber eyes & acid maw
       markup =
-        '<circle cx="0" cy="0" r="14" fill="rgba(132,204,22,0.14)" stroke="rgba(163,230,53,0.42)" stroke-width="1"/>' +
-        '<path d="M-9,7 Q-2,-12 9,-5 Q12,3 5,9 Z" fill="#7e22ce" stroke="#e879f9" stroke-width="1"/>' +
-        '<path d="M-11,-7 L-2,-5 L-6,1 Z" fill="#9333ea"/>' +
-        '<path d="M2,-9 L11,-12 L7,-4 Z" fill="#bef264"/>' +
-        '<circle cx="5" cy="-2" r="1.7" fill="#facc15"/>' +
-        '<circle cx="7" cy="2" r="1.4" fill="#a3e635"/>' +
-        '<path d="M8,3 L15,0 L11,6 Z" fill="#a3e635"/>';
+        '<ellipse cx="0" cy="18" rx="15" ry="4" fill="rgba(2,6,23,0.45)"/>' +
+        '<path d="M-16,12 C-12,17 -2,18 4,11 C-2,8 -10,9 -14,3 Z" fill="url(#grad-zerg-chitin)" stroke="#d8b4fe" stroke-width="0.9"/>' +
+        '<path d="M-11,9 C-14,-4 -3,-17 10,-12 C16,-9 15,-2 8,3 C10,8 4,13 -6,11 Z" fill="url(#grad-zerg-chitin)" stroke="#e879f9" stroke-width="1.1"/>' +
+        '<path d="M-10,-8 L-16,-14 L-6,-11 L-9,-18 L-1,-12 L4,-19 L7,-11" fill="#a855f7" stroke="#f0abfc" stroke-width="0.8"/>' +
+        '<path d="M4,2 L17,-4 L11,3 L19,7 L7,8 Z" fill="#d9f99d" stroke="#65a30d" stroke-width="0.9"/>' +
+        '<circle cx="7" cy="-6" r="2" fill="#facc15"/><circle cx="10" cy="-3" r="1.4" fill="#a3e635"/>' +
+        '<circle class="topo-muzzle-flash" cx="17" cy="-1" r="4" fill="#bef264" style="color:#84cc16;"/>';
+    } else if (unitType === 'zergling') {
+      // Fast Charging Zergling: hunched predator, twin wing-spikes, rapid claws
+      markup =
+        '<ellipse cx="0" cy="11" rx="11" ry="3" fill="rgba(2,6,23,0.4)"/>' +
+        '<path d="M-11,4 Q-4,-9 7,-5 Q12,-1 7,5 Q-2,7 -11,4 Z" fill="url(#grad-zerg-chitin)" stroke="#e879f9" stroke-width="1"/>' +
+        '<path d="M-4,-5 L-11,-13 L0,-8 M1,-5 L-3,-14 L5,-6" fill="#c084fc" stroke="#f5d0fe" stroke-width="0.8"/>' +
+        '<path d="M7,1 L14,-2 L9,5" fill="none" stroke="#bef264" stroke-width="1.6" stroke-linecap="round"/>' +
+        '<circle cx="7" cy="-3" r="1.5" fill="#fde047"/>';
     } else if (unitType === 'marine') {
-      // Warhammer 40K Space Marine (Ultramarine pauldrons + gold trim + Bolter)
+      // Warhammer 40K Space Marine (Ultramarine): heavy greaves, power pack, giant gold-trimmed shoulder pauldrons, Aquila crest, crimson eyes, Bolter + huge fiery flash
       markup =
-        '<circle cx="0" cy="0" r="14" fill="rgba(59,130,246,0.16)" stroke="rgba(251,191,36,0.55)" stroke-width="1.1"/>' +
-        '<rect x="-9" y="-4" width="14" height="14" rx="2.5" fill="#1d4ed8" stroke="#f59e0b" stroke-width="1.2"/>' +
-        '<rect x="-11" y="-6" width="7" height="7" rx="2" fill="#1e40af" stroke="#fbbf24" stroke-width="1.2"/>' +
-        '<rect x="-4" y="-12" width="9" height="8.5" rx="2.5" fill="#2563eb" stroke="#93c5fd" stroke-width="1"/>' +
-        '<polygon points="0,-9 4,-8 0,-7" fill="#ef4444"/>' +
-        '<rect x="2" y="-1.5" width="14" height="4.5" rx="1" fill="#1f2937" stroke="#f59e0b" stroke-width="0.8"/>' +
-        '<circle cx="17" cy="0.6" r="2.4" fill="#fb923c"/>';
+        '<ellipse cx="0" cy="19" rx="15" ry="4" fill="rgba(2,6,23,0.48)"/>' +
+        '<rect x="-15" y="-11" width="7" height="16" rx="2" fill="#1e3a8a" stroke="#fbbf24" stroke-width="1"/>' +
+        '<circle cx="-13" cy="-12" r="2.2" fill="#64748b"/>' +
+        '<rect x="-9" y="8" width="6.5" height="10" rx="2" fill="#1e40af" stroke="#fbbf24" stroke-width="1"/>' +
+        '<rect x="0" y="8" width="6.5" height="10" rx="2" fill="#1d4ed8" stroke="#fbbf24" stroke-width="1"/>' +
+        '<rect x="-10" y="-7" width="16" height="16" rx="3" fill="url(#grad-marine-armor)" stroke="#f59e0b" stroke-width="1.2"/>' +
+        '<path d="M-5,-2 L-1,1 L3,-2 L-1,2 Z" fill="#fbbf24" stroke="#fde68a" stroke-width="0.8"/>' +
+        '<path d="M-14,-8 Q-8,-14 -1,-8 L-2,1 L-13,1 Z" fill="url(#grad-marine-armor)" stroke="#fbbf24" stroke-width="1.5"/>' +
+        '<rect x="-5" y="-18" width="11" height="11" rx="3" fill="url(#grad-marine-armor)" stroke="#93c5fd" stroke-width="1.1"/>' +
+        '<polygon points="0,-14 5,-13 0,-11.5" fill="#ef4444" stroke="#fecaca" stroke-width="0.4"/>' +
+        '<rect x="1" y="-2" width="21" height="6.5" rx="1.2" fill="#111827" stroke="#fbbf24" stroke-width="1"/>' +
+        '<rect x="7" y="4.5" width="5" height="4" rx="1" fill="#374151" stroke="#9ca3af" stroke-width="0.6"/>' +
+        '<polygon class="topo-muzzle-flash" points="22,-1 29,-8 26,0 35,1 26,3 29,9 22,4 24,1" fill="#fb923c" stroke="#fef08a" stroke-width="0.7" style="color:#f97316;"/>';
+    } else if (unitType === 'ork') {
+      // Warhammer 40K Ork Shoota Boy: hulking green brute, bolted iron shoulder, horned helm, tusks, red eyes, oversized Shoota gun + Dakka flash
+      markup =
+        '<ellipse cx="0" cy="19" rx="16" ry="4" fill="rgba(2,6,23,0.48)"/>' +
+        '<rect x="-9" y="8" width="7" height="10" rx="2" fill="#3f6212" stroke="#1c1917" stroke-width="1"/>' +
+        '<rect x="0" y="8" width="7" height="10" rx="2" fill="#365314" stroke="#1c1917" stroke-width="1"/>' +
+        '<rect x="-11" y="-6" width="18" height="15" rx="4" fill="url(#grad-ork-skin)" stroke="#a3e635" stroke-width="1"/>' +
+        '<path d="M-12,-7 L-2,-9 L-3,1 L-13,0 Z" fill="#44403c" stroke="#ef4444" stroke-width="1.2"/>' +
+        '<rect x="-6" y="-17" width="12" height="11" rx="3" fill="url(#grad-ork-skin)" stroke="#bef264" stroke-width="1"/>' +
+        '<path d="M-6,-14 L4,-14 L3,-18 L-5,-18 Z" fill="#57534e" stroke="#a8a29e" stroke-width="0.8"/>' +
+        '<path d="M-5,-17 L-10,-23 L-2,-17 M2,-17 L8,-23 L5,-17" fill="#e7e5e4"/>' +
+        '<circle cx="2" cy="-12" r="1.8" fill="#ef4444"/>' +
+        '<polygon points="3,-7 6,-10 5,-6" fill="#fef3c7"/><polygon points="-1,-7 2,-10 1,-6" fill="#fef3c7"/>' +
+        '<rect x="2" y="-2" width="21" height="6" rx="1" fill="#292524" stroke="#f97316" stroke-width="1"/>' +
+        '<rect x="10" y="4" width="4" height="5" rx="0.8" fill="#78350f"/>' +
+        '<polygon class="topo-muzzle-flash" points="23,-1 30,-7 26,0 34,1 26,3 29,8 23,3" fill="#facc15" stroke="#ef4444" stroke-width="0.7" style="color:#f59e0b;"/>';
     } else {
-      // Warhammer 40K Ork Boy (Green skin, horned helm, tusks, big Shoota)
+      // Charging Ork Choppa Boy (berserker raising jagged steel Choppa axe)
       markup =
-        '<circle cx="0" cy="0" r="14" fill="rgba(239,68,68,0.15)" stroke="rgba(248,113,113,0.48)" stroke-width="1"/>' +
-        '<rect x="-8" y="-3" width="14" height="13" rx="3" fill="#3f6212" stroke="#84cc16" stroke-width="1"/>' +
-        '<rect x="-5" y="-11" width="10" height="8" rx="2.5" fill="#4d7c0f" stroke="#a3e635" stroke-width="0.9"/>' +
-        '<path d="M-4,-11 L-8,-15 L-1,-11 Z M2,-11 L6,-15 L4,-11 Z" fill="#cbd5e1"/>' +
-        '<circle cx="1" cy="-8" r="1.4" fill="#ef4444"/>' +
-        '<polygon points="3,-4 6,-6 5,-3" fill="#fef3c7"/>' +
-        '<rect x="2" y="-1" width="14" height="4" rx="1" fill="#44403c" stroke="#f97316" stroke-width="0.8"/>' +
-        '<circle cx="17" cy="1" r="2.3" fill="#facc15"/>';
+        '<ellipse cx="0" cy="13" rx="11" ry="3" fill="rgba(2,6,23,0.4)"/>' +
+        '<rect x="-8" y="-4" width="13" height="13" rx="3" fill="url(#grad-ork-skin)" stroke="#a3e635" stroke-width="1"/>' +
+        '<rect x="-4" y="-12" width="9" height="8" rx="2.5" fill="url(#grad-ork-skin)" stroke="#bef264" stroke-width="0.9"/>' +
+        '<circle cx="2" cy="-8" r="1.5" fill="#ef4444"/>' +
+        '<polygon points="3,-4 6,-7 5,-3" fill="#fef3c7"/>' +
+        '<path d="M3,-3 L12,-14 L16,-9 L10,-3 Z" fill="#94a3b8" stroke="#f8fafc" stroke-width="0.8"/>' +
+        '<rect x="0" y="-4" width="4" height="6" rx="1" fill="#78350f" transform="rotate(30 2 -1)"/>';
     }
     g.innerHTML = markup;
     return g;
@@ -682,11 +741,16 @@
     });
   }
 
-  function positionBattleUnit(unitEl, pts, t, faceForward) {
+  function positionBattleUnit(unitEl, pts, t, faceForward, offsetY = 0, scaleMul = 1, tiltDeg = 0) {
     if (!unitEl || !pts) return;
     const p = sampleCubicBezier(pts, t);
-    const scaleX = (pts.x2 >= pts.x1 ? 1 : -1) * (faceForward ? 1 : -1);
-    unitEl.setAttribute('transform', `translate(${p.x.toFixed(1)}, ${p.y.toFixed(1)}) scale(${scaleX}, 1)`);
+    const dir = (pts.x2 >= pts.x1 ? 1 : -1) * (faceForward ? 1 : -1);
+    const sx = dir * scaleMul;
+    const sy = scaleMul;
+    unitEl.setAttribute(
+      'transform',
+      `translate(${p.x.toFixed(1)}, ${(p.y + offsetY).toFixed(1)}) scale(${sx.toFixed(2)}, ${sy.toFixed(2)}) rotate(${tiltDeg.toFixed(1)})`
+    );
   }
 
   function buildLightningPolylinePoints(pts) {
@@ -716,11 +780,12 @@
       if (!fromN || !toN || !rec) continue;
       const pts = computeBezierPoints(fromN, toN, edge.curveOffset || 0);
       rec.pts = pts;
+      rec.unitScale = Math.max(0.76, Math.min(1.16, Math.hypot(pts.x2 - pts.x1, pts.y2 - pts.y1) / 240));
       if (rec.idlePath) rec.idlePath.setAttribute('d', pts.d);
       if (rec.glowPath) rec.glowPath.setAttribute('d', pts.d);
       if (rec.corePath) rec.corePath.setAttribute('d', pts.d);
-      if (rec.unitA) positionBattleUnit(rec.unitA, pts, 0.14, true);
-      if (rec.unitB) positionBattleUnit(rec.unitB, pts, 0.86, false);
+      if (rec.unitA) positionBattleUnit(rec.unitA, pts, 0.13, true, 0, rec.unitScale, 0);
+      if (rec.unitB) positionBattleUnit(rec.unitB, pts, 0.87, false, 0, rec.unitScale, 0);
       if (rec.impactA) {
         const pA = sampleCubicBezier(pts, 0.16);
         rec.impactA.setAttribute('cx', pA.x.toFixed(1));
@@ -764,6 +829,7 @@
     state.edgeEls.clear();
 
     const SVG_NS = 'http://www.w3.org/2000/svg';
+    svgEl.appendChild(buildSvgDefs(SVG_NS));
     const nodeMap = new Map(state.nodes.map((n) => [n.id, n]));
     const isBattleTheme = state.theme === 'starcraft' || state.theme === 'warhammer';
 
@@ -773,10 +839,18 @@
       if (!fromN || !toN) continue;
       const pts = computeBezierPoints(fromN, toN, edge.curveOffset || 0);
       const color = TONE_HEX[edge.tone] || TONE_HEX.blue;
+      const edgeLen = Math.hypot(pts.x2 - pts.x1, pts.y2 - pts.y1);
+      const unitScale = Math.max(0.76, Math.min(1.16, edgeLen / 240));
+      let phaseSeed = 0;
+      for (let c = 0; c < edge.id.length; c += 1) {
+        phaseSeed = ((phaseSeed * 31) + edge.id.charCodeAt(c)) % 10000;
+      }
 
       const rec = {
         edge,
         pts,
+        unitScale,
+        phaseSeed,
         idlePath: null,
         glowPath: null,
         corePath: null,
@@ -785,10 +859,14 @@
         orb2: null,
         unitA: null,
         unitB: null,
+        rusher: null,
+        midBlast: null,
         shotsA: [],
         shotsB: [],
         impactA: null,
         impactB: null,
+        shockA: null,
+        shockB: null,
         labelEl: null
       };
 
@@ -808,51 +886,134 @@
         const is40k = state.theme === 'warhammer';
         const unitA = buildBattleUnitSvg(SVG_NS, is40k ? 'marine' : 'terran');
         const unitB = buildBattleUnitSvg(SVG_NS, is40k ? 'ork' : 'zerg');
-        positionBattleUnit(unitA, pts, 0.14, true);
-        positionBattleUnit(unitB, pts, 0.86, false);
+        positionBattleUnit(unitA, pts, 0.13, true, 0, unitScale, 0);
+        positionBattleUnit(unitB, pts, 0.87, false, 0, unitScale, 0);
         svgEl.appendChild(unitA);
         svgEl.appendChild(unitB);
         rec.unitA = unitA;
         rec.unitB = unitB;
 
-        const shotCountA = is40k ? 2 : 3;
+        if (edgeLen >= 165) {
+          const rusher = buildBattleUnitSvg(SVG_NS, is40k ? 'ork-rusher' : 'zergling');
+          positionBattleUnit(rusher, pts, 0.72, false, 0, unitScale * 0.9, 0);
+          svgEl.appendChild(rusher);
+          rec.rusher = rusher;
+
+          const blastG = document.createElementNS(SVG_NS, 'g');
+          blastG.style.opacity = '0';
+          const blastFill = is40k ? 'url(#grad-fire-blast)' : 'url(#grad-acid-blast)';
+          const blastRingCol = is40k ? '#fb923c' : '#a3e635';
+          const core = document.createElementNS(SVG_NS, 'circle');
+          core.setAttribute('r', '18');
+          core.setAttribute('fill', blastFill);
+          blastG.appendChild(core);
+          const ring = document.createElementNS(SVG_NS, 'circle');
+          ring.setAttribute('class', 'topo-shockwave');
+          ring.setAttribute('r', '10');
+          ring.setAttribute('stroke', blastRingCol);
+          ring.style.color = blastRingCol;
+          blastG.appendChild(ring);
+          const shards = [];
+          for (let k = 0; k < 5; k += 1) {
+            const ang = (Math.PI * 2 * k) / 5 + 0.3;
+            const sh = document.createElementNS(SVG_NS, 'line');
+            sh.setAttribute('class', 'topo-spark-shard');
+            sh.setAttribute('stroke', is40k ? '#fde047' : '#d9f99d');
+            sh.style.color = blastRingCol;
+            sh.setAttribute('x1', (Math.cos(ang) * 4).toFixed(1));
+            sh.setAttribute('y1', (Math.sin(ang) * 4).toFixed(1));
+            sh.setAttribute('x2', (Math.cos(ang) * 18).toFixed(1));
+            sh.setAttribute('y2', (Math.sin(ang) * 18).toFixed(1));
+            blastG.appendChild(sh);
+            shards.push(sh);
+          }
+          svgEl.appendChild(blastG);
+          rec.midBlast = { g: blastG, core, ring, shards };
+        }
+
+        const shotCountA = is40k ? 3 : 4;
         for (let s = 0; s < shotCountA; s += 1) {
-          const line = document.createElementNS(SVG_NS, 'line');
-          line.setAttribute('class', is40k ? 'topo-proj-marine' : 'topo-proj-terran');
-          svgEl.appendChild(line);
-          rec.shotsA.push({ el: line, offset: s / shotCountA });
+          if (is40k) {
+            const trail = document.createElementNS(SVG_NS, 'line');
+            trail.setAttribute('class', 'topo-proj-bolter-trail');
+            const head = document.createElementNS(SVG_NS, 'circle');
+            head.setAttribute('class', 'topo-proj-bolter-core');
+            head.setAttribute('r', '3.2');
+            svgEl.appendChild(trail);
+            svgEl.appendChild(head);
+            rec.shotsA.push({ el: head, trail, offset: s / shotCountA, spread: ((s % 2) - 0.5) * 4 });
+          } else {
+            const line = document.createElementNS(SVG_NS, 'line');
+            line.setAttribute('class', 'topo-proj-terran');
+            svgEl.appendChild(line);
+            rec.shotsA.push({ el: line, trail: null, offset: s / shotCountA, spread: ((s % 3) - 1) * 3.5 });
+          }
         }
 
-        const shotCountB = is40k ? 3 : 2;
+        const shotCountB = is40k ? 4 : 3;
         for (let s = 0; s < shotCountB; s += 1) {
-          const el = document.createElementNS(SVG_NS, is40k ? 'line' : 'circle');
-          el.setAttribute('class', is40k ? 'topo-proj-ork' : 'topo-proj-zerg');
-          if (!is40k) el.setAttribute('r', '4');
-          svgEl.appendChild(el);
-          rec.shotsB.push({ el, offset: s / shotCountB });
+          if (is40k) {
+            const line = document.createElementNS(SVG_NS, 'line');
+            line.setAttribute('class', 'topo-proj-ork');
+            svgEl.appendChild(line);
+            rec.shotsB.push({ el: line, trail: null, offset: s / shotCountB, spread: ((s % 3) - 1) * 6 });
+          } else {
+            const tail = document.createElementNS(SVG_NS, 'line');
+            tail.setAttribute('class', 'topo-proj-acid-tail');
+            const el = document.createElementNS(SVG_NS, 'circle');
+            el.setAttribute('class', 'topo-proj-zerg');
+            el.setAttribute('r', '4.2');
+            svgEl.appendChild(tail);
+            svgEl.appendChild(el);
+            rec.shotsB.push({ el, trail: tail, offset: s / shotCountB, spread: ((s % 2) - 0.5) * 4 });
+          }
         }
 
-        const pA = sampleCubicBezier(pts, 0.16);
+        const pA = sampleCubicBezier(pts, 0.14);
+        const colA = is40k ? '#facc15' : '#a3e635';
         const impactA = document.createElementNS(SVG_NS, 'circle');
         impactA.setAttribute('class', 'topo-impact-burst');
         impactA.setAttribute('cx', pA.x.toFixed(1));
         impactA.setAttribute('cy', pA.y.toFixed(1));
-        impactA.setAttribute('r', '7');
-        impactA.setAttribute('fill', is40k ? '#facc15' : '#a3e635');
-        impactA.style.color = is40k ? '#facc15' : '#a3e635';
+        impactA.setAttribute('r', '10');
+        impactA.setAttribute('fill', is40k ? 'url(#grad-fire-blast)' : 'url(#grad-acid-blast)');
+        impactA.style.color = colA;
         svgEl.appendChild(impactA);
         rec.impactA = impactA;
 
-        const pB = sampleCubicBezier(pts, 0.84);
+        const shockA = document.createElementNS(SVG_NS, 'circle');
+        shockA.setAttribute('class', 'topo-shockwave');
+        shockA.setAttribute('cx', pA.x.toFixed(1));
+        shockA.setAttribute('cy', pA.y.toFixed(1));
+        shockA.setAttribute('r', '8');
+        shockA.setAttribute('stroke', colA);
+        shockA.style.color = colA;
+        shockA.style.opacity = '0';
+        svgEl.appendChild(shockA);
+        rec.shockA = shockA;
+
+        const pB = sampleCubicBezier(pts, 0.86);
+        const colB = is40k ? '#fb923c' : '#fde047';
         const impactB = document.createElementNS(SVG_NS, 'circle');
         impactB.setAttribute('class', 'topo-impact-burst');
         impactB.setAttribute('cx', pB.x.toFixed(1));
         impactB.setAttribute('cy', pB.y.toFixed(1));
-        impactB.setAttribute('r', '7');
-        impactB.setAttribute('fill', is40k ? '#fb923c' : '#fde047');
-        impactB.style.color = is40k ? '#fb923c' : '#fde047';
+        impactB.setAttribute('r', '11');
+        impactB.setAttribute('fill', 'url(#grad-fire-blast)');
+        impactB.style.color = colB;
         svgEl.appendChild(impactB);
         rec.impactB = impactB;
+
+        const shockB = document.createElementNS(SVG_NS, 'circle');
+        shockB.setAttribute('class', 'topo-shockwave');
+        shockB.setAttribute('cx', pB.x.toFixed(1));
+        shockB.setAttribute('cy', pB.y.toFixed(1));
+        shockB.setAttribute('r', '8');
+        shockB.setAttribute('stroke', colB);
+        shockB.style.color = colB;
+        shockB.style.opacity = '0';
+        svgEl.appendChild(shockB);
+        rec.shockB = shockB;
       } else {
         const glowPath = document.createElementNS(SVG_NS, 'path');
         glowPath.setAttribute('class', 'topo-edge-glow');
@@ -1011,50 +1172,177 @@
       const refreshBolt = (now - state.lastBoltTick) > 85;
       if (refreshBolt) state.lastBoltTick = now;
       const tBase = (now % 1350) / 1350;
-      const tBattleA = (now % 1150) / 1150;
-      const tBattleB = (now % 1420) / 1420;
       const isBattleTheme = state.theme === 'starcraft' || state.theme === 'warhammer';
 
       for (const rec of state.edgeEls.values()) {
         if (!rec.edge.electric || !rec.pts) continue;
         if (isBattleTheme) {
+          const seed = rec.phaseSeed || 0;
+          const localTime = now + seed * 3.7;
+          const phase = localTime / 420;
+          const unitScale = rec.unitScale || 1;
+
+          // Dynamic strafe / kite + recoil for Unit A (Terran Marine / Space Marine)
+          const tA = 0.13 + Math.sin(phase) * 0.042;
+          const firePulseA = Math.max(0, Math.sin(localTime / 65));
+          const bobA = Math.sin(phase * 2.1) * 3.5;
+          const tiltA = -firePulseA * 4.5;
+          if (rec.unitA) {
+            positionBattleUnit(rec.unitA, rec.pts, tA, true, bobA, unitScale, tiltA);
+            const flashA = rec.unitA.querySelector('.topo-muzzle-flash');
+            if (flashA) {
+              flashA.style.opacity = firePulseA > 0.35 ? '0.98' : '0.15';
+              flashA.setAttribute('transform', `scale(${(0.75 + firePulseA * 0.65).toFixed(2)})`);
+            }
+          }
+
+          // Dynamic weave / recoil for Unit B (Zerg Hydralisk / Ork Shoota Boy)
+          const tB = 0.87 - Math.cos(phase * 1.15) * 0.04;
+          const firePulseB = Math.max(0, Math.sin(localTime / 78 + 1.2));
+          const bobB = Math.cos(phase * 1.9) * 4;
+          const tiltB = -firePulseB * 5;
+          if (rec.unitB) {
+            positionBattleUnit(rec.unitB, rec.pts, tB, false, bobB, unitScale, tiltB);
+            const flashB = rec.unitB.querySelector('.topo-muzzle-flash');
+            if (flashB) {
+              flashB.style.opacity = firePulseB > 0.3 ? '0.96' : '0.2';
+              flashB.setAttribute('transform', `scale(${(0.7 + firePulseB * 0.6).toFixed(2)})`);
+            }
+          }
+
+          // Charging Zergling / Ork Choppa Boy mid-lane dash & explosive kill
+          const rushCycle = ((localTime % 2500) / 2500);
+          if (rec.rusher && rec.midBlast) {
+            const killT = 0.34;
+            if (rushCycle < 0.68) {
+              const pRush = rushCycle / 0.68;
+              const tr = 0.82 - pRush * (0.82 - killT);
+              const leapY = -Math.abs(Math.sin(pRush * Math.PI * 5)) * 8;
+              rec.rusher.style.opacity = '1';
+              positionBattleUnit(rec.rusher, rec.pts, tr, false, leapY, unitScale * 0.9, -6);
+              rec.midBlast.g.style.opacity = '0';
+            } else if (rushCycle < 0.92) {
+              const bProg = (rushCycle - 0.68) / 0.24;
+              rec.rusher.style.opacity = '0';
+              const blastPos = sampleCubicBezier(rec.pts, killT);
+              rec.midBlast.g.setAttribute('transform', `translate(${blastPos.x.toFixed(1)}, ${blastPos.y.toFixed(1)})`);
+              rec.midBlast.g.style.opacity = String((1 - bProg * 0.85).toFixed(2));
+              rec.midBlast.core.setAttribute('r', (10 + bProg * 18).toFixed(1));
+              rec.midBlast.ring.setAttribute('r', (8 + bProg * 28).toFixed(1));
+              rec.midBlast.ring.style.opacity = String((1 - bProg).toFixed(2));
+              const shardScale = (0.6 + bProg * 1.1).toFixed(2);
+              for (const sh of rec.midBlast.shards) {
+                sh.setAttribute('transform', `scale(${shardScale})`);
+              }
+            } else {
+              rec.rusher.style.opacity = '0';
+              rec.midBlast.g.style.opacity = '0';
+            }
+          }
+
+          const tBattleA = (localTime % 980) / 980;
+          const tBattleB = (localTime % 1260) / 1260;
+
           let hitB = 0;
+          let hitProgB = 0;
           for (const s of rec.shotsA) {
             const pNorm = (tBattleA + s.offset) % 1;
-            const t = 0.18 + pNorm * 0.66;
+            const t = (tA + 0.04) + pNorm * Math.max(0.15, (tB - tA - 0.06));
             const pos = sampleCubicBezier(rec.pts, t);
             const tan = sampleCubicBezierTangent(rec.pts, t);
             const len = Math.max(1, Math.hypot(tan.dx, tan.dy));
-            const ux = (tan.dx / len) * 14;
-            const uy = (tan.dy / len) * 14;
-            s.el.setAttribute('x1', (pos.x - ux * 0.5).toFixed(1));
-            s.el.setAttribute('y1', (pos.y - uy * 0.5).toFixed(1));
-            s.el.setAttribute('x2', (pos.x + ux * 0.5).toFixed(1));
-            s.el.setAttribute('y2', (pos.y + uy * 0.5).toFixed(1));
-            if (pNorm > 0.88) hitB = 0.85;
+            const nx = (-tan.dy / len) * (s.spread || 0);
+            const ny = (tan.dx / len) * (s.spread || 0);
+            const px = pos.x + nx;
+            const py = pos.y + ny;
+            if (s.el.tagName === 'circle') {
+              const ux = (tan.dx / len) * 14;
+              const uy = (tan.dy / len) * 14;
+              s.el.setAttribute('cx', px.toFixed(1));
+              s.el.setAttribute('cy', py.toFixed(1));
+              if (s.trail) {
+                s.trail.setAttribute('x1', (px - ux).toFixed(1));
+                s.trail.setAttribute('y1', (py - uy).toFixed(1));
+                s.trail.setAttribute('x2', px.toFixed(1));
+                s.trail.setAttribute('y2', py.toFixed(1));
+              }
+            } else {
+              const ux = (tan.dx / len) * 16;
+              const uy = (tan.dy / len) * 16;
+              s.el.setAttribute('x1', (px - ux * 0.5).toFixed(1));
+              s.el.setAttribute('y1', (py - uy * 0.5).toFixed(1));
+              s.el.setAttribute('x2', (px + ux * 0.5).toFixed(1));
+              s.el.setAttribute('y2', (py + uy * 0.5).toFixed(1));
+            }
+            if (pNorm > 0.85) {
+              hitB = 0.95;
+              hitProgB = (pNorm - 0.85) / 0.15;
+            }
           }
+
           let hitA = 0;
+          let hitProgA = 0;
           for (const s of rec.shotsB) {
             const pNorm = (tBattleB + s.offset) % 1;
-            const t = 0.82 - pNorm * 0.66;
+            const t = (tB - 0.04) - pNorm * Math.max(0.15, (tB - tA - 0.06));
             const pos = sampleCubicBezier(rec.pts, t);
+            const tan = sampleCubicBezierTangent(rec.pts, t);
+            const len = Math.max(1, Math.hypot(tan.dx, tan.dy));
+            const nx = (-tan.dy / len) * (s.spread || 0);
+            const ny = (tan.dx / len) * (s.spread || 0);
+            const px = pos.x + nx;
+            const py = pos.y + ny;
             if (s.el.tagName === 'circle') {
-              s.el.setAttribute('cx', pos.x.toFixed(1));
-              s.el.setAttribute('cy', pos.y.toFixed(1));
-            } else {
-              const tan = sampleCubicBezierTangent(rec.pts, t);
-              const len = Math.max(1, Math.hypot(tan.dx, tan.dy));
               const ux = (tan.dx / len) * 12;
               const uy = (tan.dy / len) * 12;
-              s.el.setAttribute('x1', (pos.x + ux * 0.5).toFixed(1));
-              s.el.setAttribute('y1', (pos.y + uy * 0.5).toFixed(1));
-              s.el.setAttribute('x2', (pos.x - ux * 0.5).toFixed(1));
-              s.el.setAttribute('y2', (pos.y - uy * 0.5).toFixed(1));
+              s.el.setAttribute('cx', px.toFixed(1));
+              s.el.setAttribute('cy', py.toFixed(1));
+              if (s.trail) {
+                s.trail.setAttribute('x1', (px + ux).toFixed(1));
+                s.trail.setAttribute('y1', (py + uy).toFixed(1));
+                s.trail.setAttribute('x2', px.toFixed(1));
+                s.trail.setAttribute('y2', py.toFixed(1));
+              }
+            } else {
+              const ux = (tan.dx / len) * 13;
+              const uy = (tan.dy / len) * 13;
+              s.el.setAttribute('x1', (px + ux * 0.5).toFixed(1));
+              s.el.setAttribute('y1', (py + uy * 0.5).toFixed(1));
+              s.el.setAttribute('x2', (px - ux * 0.5).toFixed(1));
+              s.el.setAttribute('y2', (py - uy * 0.5).toFixed(1));
             }
-            if (pNorm > 0.88) hitA = 0.85;
+            if (pNorm > 0.85) {
+              hitA = 0.92;
+              hitProgA = (pNorm - 0.85) / 0.15;
+            }
           }
-          if (rec.impactB) rec.impactB.style.opacity = String(hitB);
-          if (rec.impactA) rec.impactA.style.opacity = String(hitA);
+
+          const endPosB = sampleCubicBezier(rec.pts, tB);
+          const endPosA = sampleCubicBezier(rec.pts, tA);
+          if (rec.impactB) {
+            rec.impactB.setAttribute('cx', endPosB.x.toFixed(1));
+            rec.impactB.setAttribute('cy', endPosB.y.toFixed(1));
+            rec.impactB.style.opacity = String(hitB);
+            rec.impactB.setAttribute('r', (9 + hitProgB * 10).toFixed(1));
+          }
+          if (rec.shockB) {
+            rec.shockB.setAttribute('cx', endPosB.x.toFixed(1));
+            rec.shockB.setAttribute('cy', endPosB.y.toFixed(1));
+            rec.shockB.style.opacity = hitB > 0 ? String((1 - hitProgB * 0.85).toFixed(2)) : '0';
+            rec.shockB.setAttribute('r', (8 + hitProgB * 18).toFixed(1));
+          }
+          if (rec.impactA) {
+            rec.impactA.setAttribute('cx', endPosA.x.toFixed(1));
+            rec.impactA.setAttribute('cy', endPosA.y.toFixed(1));
+            rec.impactA.style.opacity = String(hitA);
+            rec.impactA.setAttribute('r', (8 + hitProgA * 9).toFixed(1));
+          }
+          if (rec.shockA) {
+            rec.shockA.setAttribute('cx', endPosA.x.toFixed(1));
+            rec.shockA.setAttribute('cy', endPosA.y.toFixed(1));
+            rec.shockA.style.opacity = hitA > 0 ? String((1 - hitProgA * 0.85).toFixed(2)) : '0';
+            rec.shockA.setAttribute('r', (8 + hitProgA * 16).toFixed(1));
+          }
           continue;
         }
         if (refreshBolt && rec.boltEl) {
@@ -1089,11 +1377,11 @@
       const p = getNodePos(n);
       minX = Math.min(minX, p.x);
       minY = Math.min(minY, p.y);
-      maxX = Math.max(maxX, p.x + 215);
-      maxY = Math.max(maxY, p.y + 72);
+      maxX = Math.max(maxX, p.x + 225);
+      maxY = Math.max(maxY, p.y + 84);
     }
 
-    const pad = 24;
+    const pad = 40;
     const contentW = Math.max(200, maxX - minX + pad * 2);
     const contentH = Math.max(180, maxY - minY + pad * 2);
     const scale = Math.max(0.20, Math.min(1.15, Math.min(rect.width / contentW, rect.height / contentH)));

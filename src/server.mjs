@@ -60,7 +60,17 @@ import { CloudHubManager } from './cloud-hub.mjs';
 import { LocalNasHost } from './nas-host.mjs';
 import { EcosystemManager } from './ecosystem.mjs';
 import { ChatBridgeManager } from './chat-bridge.mjs';
-import { runComputerControlSequence } from './autonomous-router.mjs';
+import { runComputerControlSequence, runAndroidAutonomousTask } from './autonomous-router.mjs';
+import {
+  ANDROID_TOOL_DEFINITIONS,
+  isAllowedMobileProxyPath,
+  isAndroidNode,
+  discoverSwarmAndroidDevices,
+  resolveAndroidTarget,
+  invokeAndroidDevice,
+  executeAndroidTool,
+  handleMcpJsonRpc
+} from './android-testbed.mjs';
 import { SelfEvolveManager } from './self-evolve.mjs';
 import { DailyTaskManager } from './daily-tasks.mjs';
 import { ModelCatalogManager } from './model-catalog.mjs';
@@ -210,7 +220,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.13';
+let APP_VERSION = '5.18.14';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -2178,6 +2188,24 @@ async function getLinkedNodes() {
   return [{ ...local, isSelf: true, online: true, paired: true, routeType: 'self', source: 'self' }, ...trusted];
 }
 
+async function buildAndroidToolCtx() {
+  const linkedNodes = await getLinkedNodes();
+  return {
+    linkedNodes,
+    findLinkedTarget,
+    peerFetch,
+    runAndroidAutonomousTask,
+    callAiBrain: async (stepPrompt) => {
+      return await swarm.callNodeAi({
+        targetNodeId: config.nodeId,
+        engine: 'local-ai',
+        model: config.activeModel || config.defaultModel || '',
+        prompt: stepPrompt
+      });
+    }
+  };
+}
+
 async function findBestAiHub(swarmId = '', peerScopeNodeId = '', existingNodes = null) {
   const allNodes = Array.isArray(existingNodes) ? existingNodes : await getLinkedNodes();
   let nodes;
@@ -3236,6 +3264,153 @@ async function handleRequest(req, res) {
         }
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
         return res.end(JSON.stringify({ ok: true, job }));
+      }
+
+      // === EXTERNAL API ANDROID TESTBED & MCP GATEWAY (/v1/mobile/*) ===
+      if (v1Path === '/v1/mobile' || v1Path.startsWith('/v1/mobile/')) {
+        if (!extKey.allowSwarmOrchestrate) {
+          const err = buildOpenAiError(403, 'API key does not have allowSwarmOrchestrate permission.', 'permission_error', 'ORCHESTRATE_FORBIDDEN');
+          res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify(err.body));
+        }
+        const sendExtJson = (statusCode, payload) => {
+          res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify(payload));
+        };
+        const ctx = await buildAndroidToolCtx();
+        const recordExtMobile = (endpoint, ok = true, status = 200) => {
+          externalApi.recordUsage(extKey, {
+            model: `mobile:${endpoint}`,
+            promptTokens: 1,
+            status,
+            ok,
+            clientIp,
+            userAgent: req.headers['user-agent'] || '',
+            servedBy: config.nodeName
+          });
+        };
+
+        if (req.method === 'GET' && v1Path === '/v1/mobile/devices') {
+          const out = await executeAndroidTool({ name: 'android_list_devices', args: {}, ctx });
+          recordExtMobile('devices', true, 200);
+          return sendExtJson(200, out);
+        }
+        if (req.method === 'GET' && v1Path === '/v1/mobile/tools') {
+          recordExtMobile('tools', true, 200);
+          return sendExtJson(200, {
+            ok: true,
+            tools: ANDROID_TOOL_DEFINITIONS,
+            mcpEndpoint: '/v1/mobile/mcp'
+          });
+        }
+        if (req.method === 'GET' && v1Path === '/v1/mobile/state') {
+          const out = await executeAndroidTool({
+            name: 'android_get_state',
+            args: {
+              nodeId: url.searchParams.get('nodeId') || '',
+              screenshot: url.searchParams.get('screenshot') === '1' || url.searchParams.get('screenshot') === 'true'
+            },
+            ctx
+          });
+          recordExtMobile('state', out.ok, out.ok ? 200 : 400);
+          return sendExtJson(out.ok ? 200 : 400, out);
+        }
+        if (req.method === 'GET' && v1Path === '/v1/mobile/screenshot') {
+          const nodeId = url.searchParams.get('nodeId') || '';
+          const quality = Number(url.searchParams.get('quality') || 60);
+          const maxWidth = Number(url.searchParams.get('maxWidth') || 720);
+          if (url.searchParams.get('format') === 'json') {
+            const out = await executeAndroidTool({ name: 'android_screenshot', args: { nodeId, quality, maxWidth }, ctx });
+            recordExtMobile('screenshot', out.ok, out.ok ? 200 : 503);
+            return sendExtJson(out.ok ? 200 : 503, out);
+          }
+          const target = await resolveAndroidTarget({ targetNodeId: nodeId, ...ctx });
+          if (!target) {
+            recordExtMobile('screenshot', false, 404);
+            return sendExtJson(404, { ok: false, error: 'Không tìm thấy thiết bị Android đang online.' });
+          }
+          const out = await invokeAndroidDevice({
+            target,
+            method: 'GET',
+            path: `/api/remote/screen?quality=${encodeURIComponent(quality)}&maxWidth=${encodeURIComponent(maxWidth)}`,
+            peerFetch,
+            rawBinary: true
+          });
+          recordExtMobile('screenshot', out.ok, out.status || 200);
+          if (!out.ok || !out.buffer?.length) {
+            return sendExtJson(out.status || 503, out.data || { ok: false, error: 'Chụp màn hình thất bại.' });
+          }
+          const hdrs = {
+            'Content-Type': out.contentType || 'image/jpeg',
+            'Cache-Control': 'no-store',
+            'Access-Control-Allow-Origin': '*'
+          };
+          if (out.headers?.['x-screen-width']) hdrs['X-Screen-Width'] = out.headers['x-screen-width'];
+          if (out.headers?.['x-screen-height']) hdrs['X-Screen-Height'] = out.headers['x-screen-height'];
+          res.writeHead(200, hdrs);
+          return res.end(out.buffer);
+        }
+        if (req.method === 'POST' && v1Path === '/v1/mobile/act') {
+          const body = await readJsonBody(req);
+          const out = await executeAndroidTool({ name: 'android_act', args: body, ctx });
+          recordExtMobile('act', out.ok, out.ok ? 200 : 400);
+          return sendExtJson(out.ok ? 200 : 400, out);
+        }
+        if (req.method === 'GET' && v1Path === '/v1/mobile/apps') {
+          const out = await executeAndroidTool({
+            name: 'android_apps',
+            args: { nodeId: url.searchParams.get('nodeId') || '' },
+            ctx
+          });
+          recordExtMobile('apps', out.ok, out.ok ? 200 : 400);
+          return sendExtJson(out.ok ? 200 : 400, out);
+        }
+        if (req.method === 'GET' && v1Path === '/v1/mobile/notifications') {
+          const out = await executeAndroidTool({
+            name: 'android_notifications',
+            args: { nodeId: url.searchParams.get('nodeId') || '' },
+            ctx
+          });
+          recordExtMobile('notifications', out.ok, out.ok ? 200 : 400);
+          return sendExtJson(out.ok ? 200 : 400, out);
+        }
+        if (req.method === 'POST' && v1Path === '/v1/mobile/shell') {
+          const body = await readJsonBody(req);
+          const out = await executeAndroidTool({ name: 'android_shell', args: body, ctx });
+          recordExtMobile('shell', out.ok, out.ok ? 200 : 400);
+          return sendExtJson(out.ok ? 200 : 400, out);
+        }
+        if (req.method === 'GET' && v1Path === '/v1/mobile/logcat') {
+          const out = await executeAndroidTool({
+            name: 'android_logcat',
+            args: {
+              nodeId: url.searchParams.get('nodeId') || '',
+              lines: Number(url.searchParams.get('lines') || 80),
+              filter: url.searchParams.get('filter') || ''
+            },
+            ctx
+          });
+          recordExtMobile('logcat', out.ok, out.ok ? 200 : 400);
+          return sendExtJson(out.ok ? 200 : 400, out);
+        }
+        if (req.method === 'POST' && v1Path === '/v1/mobile/install-apk') {
+          const body = await readJsonBody(req);
+          const out = await executeAndroidTool({ name: 'android_install_apk', args: body, ctx });
+          recordExtMobile('install-apk', out.ok, out.ok ? 200 : 400);
+          return sendExtJson(out.ok ? 200 : 400, out);
+        }
+        if (req.method === 'POST' && v1Path === '/v1/mobile/run') {
+          const body = await readJsonBody(req);
+          const out = await executeAndroidTool({ name: 'android_run_task', args: body, ctx });
+          recordExtMobile('run', out.ok, out.ok ? 200 : 400);
+          return sendExtJson(out.ok ? 200 : 400, out);
+        }
+        if (req.method === 'POST' && v1Path === '/v1/mobile/mcp') {
+          const body = await readJsonBody(req);
+          const rpcRes = await handleMcpJsonRpc({ body, ctx });
+          recordExtMobile(`mcp:${body?.method || 'rpc'}`, !rpcRes.error, 200);
+          return sendExtJson(200, rpcRes);
+        }
       }
 
       externalApi.recordAuthFailure({
@@ -5632,10 +5807,19 @@ async function handleRequest(req, res) {
       '/api/swarm/browser-join',
       '/api/swarm/browser-heartbeat',
       '/api/swarm/transfer-host',
+      '/api/mesh/mobile/devices',
+      '/api/mesh/mobile/tools',
       '/api/mesh/mobile/state',
+      '/api/mesh/mobile/screenshot',
       '/api/mesh/mobile/act',
       '/api/mesh/mobile/apps',
       '/api/mesh/mobile/notifications',
+      '/api/mesh/mobile/shell',
+      '/api/mesh/mobile/logcat',
+      '/api/mesh/mobile/install-apk',
+      '/api/mesh/mobile/upload',
+      '/api/mesh/mobile/run',
+      '/api/mesh/mobile/mcp',
       '/api/config',
       '/api/projects',
       '/api/peers/probe',
@@ -9753,58 +9937,164 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, online: true, nodeId });
       }
 
-      // === MOBILE AGENT AI TOOL PROXIES (/api/mesh/mobile/*) ===
+      // === MOBILE AGENT AI TOOL & TESTBED PROXIES (/api/mesh/mobile/*) ===
+      if (req.method === 'GET' && pathname === '/api/mesh/mobile/devices') {
+        const ctx = await buildAndroidToolCtx();
+        const devices = await discoverSwarmAndroidDevices(ctx);
+        return sendJson(res, 200, { ok: true, count: devices.length, devices });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/mesh/mobile/tools') {
+        return sendJson(res, 200, {
+          ok: true,
+          tools: ANDROID_TOOL_DEFINITIONS,
+          mcpEndpoint: '/api/mesh/mobile/mcp',
+          externalMcpEndpoint: '/v1/mobile/mcp'
+        });
+      }
+
       if (req.method === 'GET' && pathname === '/api/mesh/mobile/state') {
         const nodeId = url.searchParams.get('nodeId') || '';
         const screenshot = url.searchParams.get('screenshot') || '0';
-        const resolved = findLinkedTarget(nodeId, null);
-        if (!resolved || resolved.isSelf) return sendJson(res, 404, { error: 'Không tìm thấy thiết bị di động.' });
-        if (!resolved.node.online) return sendJson(res, 503, { error: 'Thiết bị di động đang offline.' });
-        const remoteRes = await peerFetch(resolved, `/api/mobile/state?screenshot=${encodeURIComponent(screenshot)}`);
-        return sendJson(res, remoteRes.status, await remoteRes.json());
+        const ctx = await buildAndroidToolCtx();
+        const target = await resolveAndroidTarget({ targetNodeId: nodeId, ...ctx });
+        if (!target) return sendJson(res, 404, { error: 'Không tìm thấy thiết bị di động đang online.' });
+        const out = await invokeAndroidDevice({
+          target,
+          method: 'GET',
+          path: `/api/mobile/state?screenshot=${encodeURIComponent(screenshot)}`,
+          peerFetch
+        });
+        return sendJson(res, out.status, out.data);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/mesh/mobile/screenshot') {
+        const nodeId = url.searchParams.get('nodeId') || '';
+        const quality = Number(url.searchParams.get('quality') || 60);
+        const maxWidth = Number(url.searchParams.get('maxWidth') || 720);
+        const ctx = await buildAndroidToolCtx();
+        const target = await resolveAndroidTarget({ targetNodeId: nodeId, ...ctx });
+        if (!target) return sendJson(res, 404, { error: 'Không tìm thấy thiết bị di động đang online.' });
+        const out = await invokeAndroidDevice({
+          target,
+          method: 'GET',
+          path: `/api/remote/screen?quality=${encodeURIComponent(quality)}&maxWidth=${encodeURIComponent(maxWidth)}`,
+          peerFetch,
+          rawBinary: true
+        });
+        if (!out.ok || !out.buffer?.length) {
+          return sendJson(res, out.status || 503, out.data || { error: 'Chụp màn hình Android thất bại.' });
+        }
+        const hdrs = {
+          'Content-Type': out.contentType || 'image/jpeg',
+          'Cache-Control': 'no-store'
+        };
+        if (out.headers?.['x-screen-width']) hdrs['X-Screen-Width'] = out.headers['x-screen-width'];
+        if (out.headers?.['x-screen-height']) hdrs['X-Screen-Height'] = out.headers['x-screen-height'];
+        res.writeHead(200, hdrs);
+        return res.end(out.buffer);
       }
 
       if (req.method === 'POST' && pathname === '/api/mesh/mobile/act') {
         const body = await readJsonBody(req);
-        const resolved = findLinkedTarget(body.targetNodeId || '', null);
-        if (!resolved || resolved.isSelf) return sendJson(res, 404, { error: 'Không tìm thấy thiết bị di động.' });
-        if (!resolved.node.online) return sendJson(res, 503, { error: 'Thiết bị di động đang offline.' });
+        const ctx = await buildAndroidToolCtx();
+        const target = await resolveAndroidTarget({ targetNodeId: body.targetNodeId || body.nodeId || '', ...ctx });
+        if (!target) return sendJson(res, 404, { error: 'Không tìm thấy thiết bị di động đang online.' });
         const mobFlow = matrix.beginFlow({
           fromNodeId: config.nodeId,
           fromNodeName: config.nodeName,
-          toNodeId: resolved.node.nodeId,
-          toNodeName: resolved.node.nodeName,
+          toNodeId: target.device.nodeId,
+          toNodeName: target.device.nodeName,
           actionType: 'mobile-act',
           actionLabel: `Lệnh Android: ${body.action || 'act'}`,
           engine: 'android-agent',
           model: 'Rust Mobile Agent',
-          detail: body.text || body.packageName || `${body.x ?? ''},${body.y ?? ''}`
+          detail: body.text || body.packageName || body.query || `${body.x ?? ''},${body.y ?? ''}`
         });
-        const remoteRes = await peerFetch(resolved, '/api/mobile/act', {
+        const out = await invokeAndroidDevice({
+          target,
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
+          path: '/api/mobile/act',
+          body,
+          peerFetch
         });
-        matrix.endFlow(mobFlow, { status: remoteRes.ok ? 'done' : 'error' });
-        return sendJson(res, remoteRes.status, await remoteRes.json());
+        matrix.endFlow(mobFlow, { status: out.ok ? 'done' : 'error' });
+        return sendJson(res, out.status, out.data);
       }
 
       if (req.method === 'GET' && pathname === '/api/mesh/mobile/apps') {
         const nodeId = url.searchParams.get('nodeId') || '';
-        const resolved = findLinkedTarget(nodeId, null);
-        if (!resolved || resolved.isSelf) return sendJson(res, 404, { error: 'Không tìm thấy thiết bị di động.' });
-        if (!resolved.node.online) return sendJson(res, 503, { error: 'Thiết bị di động đang offline.' });
-        const remoteRes = await peerFetch(resolved, '/api/mobile/apps');
-        return sendJson(res, remoteRes.status, await remoteRes.json());
+        const ctx = await buildAndroidToolCtx();
+        const target = await resolveAndroidTarget({ targetNodeId: nodeId, ...ctx });
+        if (!target) return sendJson(res, 404, { error: 'Không tìm thấy thiết bị di động đang online.' });
+        const out = await invokeAndroidDevice({ target, method: 'GET', path: '/api/mobile/apps', peerFetch });
+        return sendJson(res, out.status, out.data);
       }
 
       if (req.method === 'GET' && pathname === '/api/mesh/mobile/notifications') {
         const nodeId = url.searchParams.get('nodeId') || '';
-        const resolved = findLinkedTarget(nodeId, null);
-        if (!resolved || resolved.isSelf) return sendJson(res, 404, { error: 'Không tìm thấy thiết bị di động.' });
-        if (!resolved.node.online) return sendJson(res, 503, { error: 'Thiết bị di động đang offline.' });
-        const remoteRes = await peerFetch(resolved, '/api/mobile/notifications');
-        return sendJson(res, remoteRes.status, await remoteRes.json());
+        const ctx = await buildAndroidToolCtx();
+        const target = await resolveAndroidTarget({ targetNodeId: nodeId, ...ctx });
+        if (!target) return sendJson(res, 404, { error: 'Không tìm thấy thiết bị di động đang online.' });
+        const out = await invokeAndroidDevice({ target, method: 'GET', path: '/api/mobile/notifications', peerFetch });
+        return sendJson(res, out.status, out.data);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/mobile/shell') {
+        const body = await readJsonBody(req);
+        const ctx = await buildAndroidToolCtx();
+        const out = await executeAndroidTool({ name: 'android_shell', args: body, ctx });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/mesh/mobile/logcat') {
+        const ctx = await buildAndroidToolCtx();
+        const out = await executeAndroidTool({
+          name: 'android_logcat',
+          args: {
+            nodeId: url.searchParams.get('nodeId') || '',
+            lines: Number(url.searchParams.get('lines') || 80),
+            filter: url.searchParams.get('filter') || ''
+          },
+          ctx
+        });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/mobile/install-apk') {
+        const body = await readJsonBody(req);
+        const ctx = await buildAndroidToolCtx();
+        const out = await executeAndroidTool({ name: 'android_install_apk', args: body, ctx });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/mobile/upload') {
+        const body = await readJsonBody(req);
+        const ctx = await buildAndroidToolCtx();
+        const target = await resolveAndroidTarget({ targetNodeId: body.targetNodeId || body.nodeId || '', ...ctx });
+        if (!target) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy thiết bị di động đang online.' });
+        const out = await invokeAndroidDevice({
+          target,
+          method: 'POST',
+          path: '/api/fs/upload',
+          body: { path: body.path || '', contentBase64: body.contentBase64 || '' },
+          peerFetch
+        });
+        return sendJson(res, out.status, out.data);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/mobile/run') {
+        const body = await readJsonBody(req);
+        const ctx = await buildAndroidToolCtx();
+        const out = await executeAndroidTool({ name: 'android_run_task', args: body, ctx });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/mobile/mcp') {
+        const body = await readJsonBody(req);
+        const ctx = await buildAndroidToolCtx();
+        const rpcRes = await handleMcpJsonRpc({ body, ctx });
+        return sendJson(res, 200, rpcRes);
       }
 
       // Download portable .rdp connection file (works for ANY OS / remote browser viewer / Hub / peer!)
@@ -11692,6 +11982,69 @@ async function handleRequest(req, res) {
         const requester = body.requestedBy || auth.peer?.nodeName || auth.peerNodeId || 'peer';
         const out = await watchdog.executeLocalHealAction(body.action || 'auto-heal', requester);
         return sendJson(res, out.ok ? 200 : 500, out);
+      }
+
+      // Swarm Multi-Hop Mobile Discovery & Proxy (Peer-Authenticated)
+      if (req.method === 'GET' && pathname === '/api/peer/mobile/devices') {
+        const devices = discovery
+          .getTrustedNodes()
+          .filter((n) => n && isAndroidNode(n))
+          .map((n) => ({
+            nodeId: n.nodeId,
+            nodeName: n.nodeName || n.nodeId,
+            platform: n.platform || 'android',
+            deviceType: n.deviceType || 'mobile',
+            online: Boolean(n.online),
+            lanIp: n.lanIp || '',
+            capabilities: Array.isArray(n.capabilities) ? n.capabilities : [],
+            android: n.android || null,
+            telemetry: n.telemetry || null
+          }));
+        return sendJson(res, 200, { ok: true, devices });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer/mobile/proxy') {
+        const body = await readJsonBody(req);
+        const targetNodeId = String(body.targetNodeId || '').trim();
+        const proxyMethod = String(body.method || 'GET').toUpperCase();
+        const proxyPath = String(body.path || '').trim();
+        if (!targetNodeId || !isAllowedMobileProxyPath(proxyPath)) {
+          return sendJson(res, 400, { ok: false, error: 'Đích hoặc đường dẫn Mobile proxy không hợp lệ.' });
+        }
+        const resolved = findLinkedTarget(targetNodeId, null);
+        if (!resolved || resolved.isSelf || !isAndroidNode(resolved.node)) {
+          return sendJson(res, 404, { ok: false, error: 'Không tìm thấy thiết bị Android trực thuộc Hub này.' });
+        }
+        if (!resolved.node.online) {
+          return sendJson(res, 503, { ok: false, error: `Thiết bị Android "${resolved.node.nodeName}" đang offline.` });
+        }
+        const fetchOpts = { method: proxyMethod };
+        if (body.body !== undefined && proxyMethod !== 'GET' && proxyMethod !== 'HEAD') {
+          fetchOpts.headers = { 'Content-Type': 'application/json' };
+          fetchOpts.body = typeof body.body === 'string' ? body.body : JSON.stringify(body.body);
+        }
+        const remoteRes = await peerFetch(resolved, proxyPath, fetchOpts);
+        if (body.rawBinary) {
+          const ctype = remoteRes.headers?.get?.('content-type') || 'application/octet-stream';
+          const ab = await remoteRes.arrayBuffer();
+          const buf = Buffer.from(ab);
+          if (!remoteRes.ok && ctype.includes('application/json')) {
+            const errJson = JSON.parse(buf.toString('utf8') || '{}');
+            return sendJson(res, remoteRes.status, errJson);
+          }
+          const headers = {};
+          if (remoteRes.headers?.get?.('x-screen-width')) headers['x-screen-width'] = remoteRes.headers.get('x-screen-width');
+          if (remoteRes.headers?.get?.('x-screen-height')) headers['x-screen-height'] = remoteRes.headers.get('x-screen-height');
+          return sendJson(res, 200, {
+            ok: remoteRes.ok,
+            status: remoteRes.status,
+            contentType: ctype,
+            bodyBase64: buf.toString('base64'),
+            headers
+          });
+        }
+        const remoteJson = await remoteRes.json().catch(() => ({}));
+        return sendJson(res, remoteRes.status, remoteJson);
       }
 
       // Authenticated Node Profile (with HMAC nonce proof against spoofing & per-Swarm slot isolation)
