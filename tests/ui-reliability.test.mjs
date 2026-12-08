@@ -88,3 +88,27 @@ test('Guide TOC shows full titles without ellipsis, TOC & right module dock coll
   assert.ok(ctx.includes('Cherry Studio'));
   assert.ok(ctx.length <= 3800);
 });
+
+test('Live Topology supports StarCraft & Warhammer 40K battle themes, wider LLM/CLI spacing, and clean lines without duplicate labels', () => {
+  const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
+  const topoJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'topology-flow.js'), 'utf8');
+  const topoCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'topology-flow.css'), 'utf8');
+
+  assert.match(indexHtml, /id="btn-topo-theme"/);
+  assert.match(indexHtml, /id="topo-svg"[^>]*width="1680"/);
+
+  assert.match(topoJs, /TOPO_THEMES\s*=\s*\['electric',\s*'starcraft',\s*'warhammer'\]/);
+  assert.match(topoJs, /Terran vs Zerg/);
+  assert.match(topoJs, /Space Marine vs Ork/);
+  assert.match(topoJs, /buildBattleUnitSvg/);
+  // Wider satellite spacing: Machine at x=860 (~200px wide -> 1060), LLM/CLI at x=1340 (>= 280px gap)
+  assert.match(topoJs, /const mx = 860;/);
+  assert.match(topoJs, /defaultX:\s*1340/);
+  assert.match(topoJs, /id:\s*`edge-cli-\$\{n\.nodeId\}`[\s\S]*?label:\s*''/);
+  assert.match(topoJs, /id:\s*`edge-llm-\$\{n\.nodeId\}`[\s\S]*?label:\s*''/);
+
+  assert.match(topoCss, /\[data-topo-theme="starcraft"\]/);
+  assert.match(topoCss, /\[data-topo-theme="warhammer"\]/);
+  assert.match(topoCss, /\.topo-proj-terran/);
+  assert.match(topoCss, /\.topo-proj-ork/);
+});

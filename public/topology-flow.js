@@ -1,9 +1,32 @@
 (function () {
   'use strict';
 
-  const STORAGE_POS_KEY = 'tunlink_topo_pos_v1';
-  const WORLD_W = 1400;
+  const STORAGE_POS_KEY = 'tunlink_topo_pos_v2';
+  const STORAGE_THEME_KEY = 'tunlink_topo_theme_v1';
+  const WORLD_W = 1680;
   const WORLD_H = 760;
+
+  const TOPO_THEMES = ['electric', 'starcraft', 'warhammer'];
+  const THEME_META = {
+    electric: {
+      btn: '⚡ Theme: Điện giật',
+      sparkBtn: '⚡ Giật điện thử',
+      demoPill: '⚡ Đang bắn xung điện thử...',
+      activePill: (n) => `⚡ ${n} luồng đang giật điện`
+    },
+    starcraft: {
+      btn: '🛸 Theme: StarCraft',
+      sparkBtn: '🛸 Bắn thử Terran vs Zerg',
+      demoPill: '🛸 Terran vs Zerg đang giao tranh...',
+      activePill: (n) => `🛸 Terran vs Zerg • ${n} giao tranh`
+    },
+    warhammer: {
+      btn: '⚔️ Theme: Warhammer 40K',
+      sparkBtn: '⚔️ Bắn thử 40K (WAAAGH!)',
+      demoPill: '⚔️ Space Marine vs Ork (WAAAGH!)...',
+      activePill: (n) => `⚔️ 40K Marine vs Ork • ${n} giao tranh`
+    }
+  };
 
   const TONE_HEX = {
     amber: '#fbbf24',
@@ -22,6 +45,7 @@
     nodeEls: new Map(),
     edgeEls: new Map(),
     customPos: loadSavedPositions(),
+    theme: loadSavedTheme(),
     transform: { x: 24, y: 18, scale: 0.76 },
     selectedNodeId: '',
     expanded: false,
@@ -63,7 +87,25 @@
     } catch {}
   }
 
+  function loadSavedTheme() {
+    try {
+      const val = String(localStorage.getItem(STORAGE_THEME_KEY) || '').trim();
+      return TOPO_THEMES.includes(val) ? val : 'electric';
+    } catch {
+      return 'electric';
+    }
+  }
+
+  function saveTheme() {
+    try {
+      localStorage.setItem(STORAGE_THEME_KEY, state.theme);
+    } catch {}
+  }
+
   function getSvgIcon(kind) {
+    if (kind === 'cli') {
+      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>';
+    }
     if (kind === 'hub') {
       return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
     }
@@ -146,7 +188,7 @@
       online: true,
       electric: activeCount > 0 || demoActive,
       tone: 'amber',
-      defaultX: 540,
+      defaultX: 480,
       defaultY: 310,
       meta: {
         type: 'hub',
@@ -174,7 +216,7 @@
       online: wg?.enabled !== false,
       electric: worldElectric,
       tone: 'purple',
-      defaultX: 120,
+      defaultX: 80,
       defaultY: 165,
       meta: {
         type: 'world',
@@ -190,9 +232,7 @@
       to: hubId,
       electric: worldElectric || worldFlows.length > 0,
       tone: 'purple',
-      label: worldFlows[0]?.model
-        ? `🌍 /v1 → ${worldFlows[0].model}`
-        : (demoActive ? '🌍 Hermes /v1' : '')
+      label: ''
     });
 
     const apiPoolCount = mesh.aiPool?.activeApiCount || 0;
@@ -212,7 +252,7 @@
         online: apiPoolCount > 0,
         electric: cloudElectric,
         tone: 'purple',
-        defaultX: 120,
+        defaultX: 80,
         defaultY: 455,
         meta: {
           type: 'cloud',
@@ -225,7 +265,7 @@
         to: 'cloud-pool',
         electric: cloudElectric || cloudFlows.length > 0,
         tone: 'purple',
-        label: cloudFlows[0]?.model ? `☁️ ${cloudFlows[0].model}` : ''
+        label: ''
       });
     }
 
@@ -243,7 +283,7 @@
       online: true,
       electric: swarmElectric,
       tone: 'emerald',
-      defaultX: 540,
+      defaultX: 480,
       defaultY: 575,
       meta: {
         type: 'swarm',
@@ -256,7 +296,7 @@
       to: 'swarm-active',
       electric: swarmElectric,
       tone: 'emerald',
-      label: swarmFlows[0]?.actionLabel ? `🐝 ${swarmFlows[0].actionLabel}` : (demoActive ? `🐝 ${activeSwarmName}` : '')
+      label: ''
     });
 
     // 4. Right Side: Every Machine + Attached Live Local LLM Satellite Chip
@@ -329,11 +369,12 @@
         to: mTopoId,
         electric: Boolean(directHubFlow?.status === 'running') || (demoActive && n.online),
         tone: directHubFlow ? mapActionTone(directHubFlow.actionType) : (n.online ? 'emerald' : 'idle'),
-        label: directHubFlow?.actionLabel || (demoActive && !n.isSelf && n.online ? '⚡ Mesh Link' : '')
+        label: ''
       });
 
-      // Satellite Local LLM chip for every machine that has Ollama or loaded models
-      if (n.ollama?.available || installedModels.length > 0 || loadedModels.length > 0) {
+      // Satellite Local LLM chip for every machine that has Ollama or loaded models (~280px gap from machine)
+      const hasLlmChip = Boolean(n.ollama?.available || installedModels.length > 0 || loadedModels.length > 0);
+      if (hasLlmChip) {
         const llmTopoId = `llm-${n.nodeId}`;
         const vramTag = loadedModels[0]?.vramGb ? ` • ${loadedModels[0].vramGb}GB` : '';
         const llmDisplay = activeLlmName
@@ -352,7 +393,7 @@
           online: Boolean(n.online),
           electric: llmElectric,
           tone: 'cyan',
-          defaultX: 1135,
+          defaultX: 1340,
           defaultY: my,
           meta: {
             type: 'llm',
@@ -368,7 +409,41 @@
           to: llmTopoId,
           electric: llmElectric,
           tone: 'cyan',
-          label: activeLlmName ? `🦙 ${activeLlmName}` : ''
+          label: ''
+        });
+      }
+
+      // Satellite Active CLI chip when a CLI engine (Claude/Codex/Gemini/OpenCode/agy) is currently running
+      if (matN?.state === 'running' && matN.activeEngine && matN.activeEngine !== 'local-ai') {
+        const cliTopoId = `cli-${n.nodeId}`;
+        const cliDisplay = matN.activeModel || matN.actionLabel || 'Đang xử lý';
+        nodes.push({
+          id: cliTopoId,
+          kind: 'cli',
+          nodeId: n.nodeId,
+          title: `CLI (${matN.activeEngine})`,
+          iconKind: 'cli',
+          iconCls: 'topo-icon-cli',
+          subText: cliDisplay,
+          subKind: 'running',
+          online: Boolean(n.online),
+          electric: true,
+          tone: 'amber',
+          defaultX: 1340,
+          defaultY: hasLlmChip ? my + 82 : my,
+          meta: {
+            type: 'cli',
+            nodeId: n.nodeId,
+            detail: `⚡ CLI đang chạy: ${matN.activeEngine} • ${cliDisplay}`
+          }
+        });
+        edges.push({
+          id: `edge-cli-${n.nodeId}`,
+          from: mTopoId,
+          to: cliTopoId,
+          electric: true,
+          tone: 'amber',
+          label: ''
         });
       }
     });
@@ -418,9 +493,9 @@
   function computeBezierPoints(fromNode, toNode, curveOffset = 0) {
     const p1 = getNodePos(fromNode);
     const p2 = getNodePos(toNode);
-    const w1 = fromNode.kind === 'llm' ? 175 : 200;
+    const w1 = fromNode.kind === 'llm' || fromNode.kind === 'cli' ? 175 : 200;
     const h1 = 56;
-    const w2 = toNode.kind === 'llm' ? 175 : 200;
+    const w2 = toNode.kind === 'llm' || toNode.kind === 'cli' ? 175 : 200;
     const h2 = 56;
 
     const c1x = p1.x + w1 / 2;
@@ -468,6 +543,84 @@
     };
   }
 
+  function sampleCubicBezierTangent(pts, t) {
+    const u = 1 - t;
+    return {
+      dx: 3 * u * u * (pts.cp1x - pts.x1) + 6 * u * t * (pts.cp2x - pts.cp1x) + 3 * t * t * (pts.x2 - pts.cp2x),
+      dy: 3 * u * u * (pts.cp1y - pts.y1) + 6 * u * t * (pts.cp2y - pts.cp1y) + 3 * t * t * (pts.y2 - pts.cp2y)
+    };
+  }
+
+  function buildBattleUnitSvg(SVG_NS, unitType) {
+    const g = document.createElementNS(SVG_NS, 'g');
+    g.setAttribute('class', 'topo-battle-unit');
+    let markup = '';
+    if (unitType === 'terran') {
+      // Terran Marine (CMC Power Armor + Visor + Gauss Rifle)
+      markup =
+        '<circle cx="0" cy="0" r="14" fill="rgba(14,165,233,0.16)" stroke="rgba(56,189,248,0.45)" stroke-width="1"/>' +
+        '<rect x="-8" y="-4" width="13" height="13" rx="3" fill="#2563eb" stroke="#93c5fd" stroke-width="1"/>' +
+        '<circle cx="-7" cy="-3" r="5" fill="#1d4ed8" stroke="#bae6fd" stroke-width="1"/>' +
+        '<rect x="-4" y="-11" width="9" height="8" rx="3" fill="#3b82f6" stroke="#dbeafe" stroke-width="1"/>' +
+        '<rect x="0" y="-9" width="5" height="3" rx="1" fill="#38bdf8"/>' +
+        '<rect x="2" y="-1" width="14" height="3.5" rx="1" fill="#475569" stroke="#cbd5e1" stroke-width="0.7"/>' +
+        '<circle cx="16" cy="0.5" r="2.2" fill="#fde047"/>';
+    } else if (unitType === 'zerg') {
+      // Zerg Hydralisk / Zergling (Carapace spikes, glowing eyes, scythe claws)
+      markup =
+        '<circle cx="0" cy="0" r="14" fill="rgba(132,204,22,0.14)" stroke="rgba(163,230,53,0.42)" stroke-width="1"/>' +
+        '<path d="M-9,7 Q-2,-12 9,-5 Q12,3 5,9 Z" fill="#7e22ce" stroke="#e879f9" stroke-width="1"/>' +
+        '<path d="M-11,-7 L-2,-5 L-6,1 Z" fill="#9333ea"/>' +
+        '<path d="M2,-9 L11,-12 L7,-4 Z" fill="#bef264"/>' +
+        '<circle cx="5" cy="-2" r="1.7" fill="#facc15"/>' +
+        '<circle cx="7" cy="2" r="1.4" fill="#a3e635"/>' +
+        '<path d="M8,3 L15,0 L11,6 Z" fill="#a3e635"/>';
+    } else if (unitType === 'marine') {
+      // Warhammer 40K Space Marine (Ultramarine pauldrons + gold trim + Bolter)
+      markup =
+        '<circle cx="0" cy="0" r="14" fill="rgba(59,130,246,0.16)" stroke="rgba(251,191,36,0.55)" stroke-width="1.1"/>' +
+        '<rect x="-9" y="-4" width="14" height="14" rx="2.5" fill="#1d4ed8" stroke="#f59e0b" stroke-width="1.2"/>' +
+        '<rect x="-11" y="-6" width="7" height="7" rx="2" fill="#1e40af" stroke="#fbbf24" stroke-width="1.2"/>' +
+        '<rect x="-4" y="-12" width="9" height="8.5" rx="2.5" fill="#2563eb" stroke="#93c5fd" stroke-width="1"/>' +
+        '<polygon points="0,-9 4,-8 0,-7" fill="#ef4444"/>' +
+        '<rect x="2" y="-1.5" width="14" height="4.5" rx="1" fill="#1f2937" stroke="#f59e0b" stroke-width="0.8"/>' +
+        '<circle cx="17" cy="0.6" r="2.4" fill="#fb923c"/>';
+    } else {
+      // Warhammer 40K Ork Boy (Green skin, horned helm, tusks, big Shoota)
+      markup =
+        '<circle cx="0" cy="0" r="14" fill="rgba(239,68,68,0.15)" stroke="rgba(248,113,113,0.48)" stroke-width="1"/>' +
+        '<rect x="-8" y="-3" width="14" height="13" rx="3" fill="#3f6212" stroke="#84cc16" stroke-width="1"/>' +
+        '<rect x="-5" y="-11" width="10" height="8" rx="2.5" fill="#4d7c0f" stroke="#a3e635" stroke-width="0.9"/>' +
+        '<path d="M-4,-11 L-8,-15 L-1,-11 Z M2,-11 L6,-15 L4,-11 Z" fill="#cbd5e1"/>' +
+        '<circle cx="1" cy="-8" r="1.4" fill="#ef4444"/>' +
+        '<polygon points="3,-4 6,-6 5,-3" fill="#fef3c7"/>' +
+        '<rect x="2" y="-1" width="14" height="4" rx="1" fill="#44403c" stroke="#f97316" stroke-width="0.8"/>' +
+        '<circle cx="17" cy="1" r="2.3" fill="#facc15"/>';
+    }
+    g.innerHTML = markup;
+    return g;
+  }
+
+  function syncThemeUi() {
+    const meta = THEME_META[state.theme] || THEME_META.electric;
+    const stage = document.getElementById('topo-stage');
+    if (stage) stage.dataset.topoTheme = state.theme;
+    const themeBtn = document.getElementById('btn-topo-theme');
+    if (themeBtn) {
+      themeBtn.textContent = meta.btn;
+      themeBtn.setAttribute('data-theme-mode', state.theme);
+    }
+    const sparkBtn = document.getElementById('btn-topo-spark');
+    if (sparkBtn) sparkBtn.textContent = meta.sparkBtn;
+  }
+
+  function positionBattleUnit(unitEl, pts, t, faceForward) {
+    if (!unitEl || !pts) return;
+    const p = sampleCubicBezier(pts, t);
+    const scaleX = (pts.x2 >= pts.x1 ? 1 : -1) * (faceForward ? 1 : -1);
+    unitEl.setAttribute('transform', `translate(${p.x.toFixed(1)}, ${p.y.toFixed(1)}) scale(${scaleX}, 1)`);
+  }
+
   function buildLightningPolylinePoints(pts) {
     const steps = 11;
     const out = [];
@@ -498,6 +651,18 @@
       if (rec.idlePath) rec.idlePath.setAttribute('d', pts.d);
       if (rec.glowPath) rec.glowPath.setAttribute('d', pts.d);
       if (rec.corePath) rec.corePath.setAttribute('d', pts.d);
+      if (rec.unitA) positionBattleUnit(rec.unitA, pts, 0.14, true);
+      if (rec.unitB) positionBattleUnit(rec.unitB, pts, 0.86, false);
+      if (rec.impactA) {
+        const pA = sampleCubicBezier(pts, 0.16);
+        rec.impactA.setAttribute('cx', pA.x.toFixed(1));
+        rec.impactA.setAttribute('cy', pA.y.toFixed(1));
+      }
+      if (rec.impactB) {
+        const pB = sampleCubicBezier(pts, 0.84);
+        rec.impactB.setAttribute('cx', pB.x.toFixed(1));
+        rec.impactB.setAttribute('cy', pB.y.toFixed(1));
+      }
       if (rec.labelEl) {
         rec.labelEl.style.left = `${pts.midX.toFixed(1)}px`;
         rec.labelEl.style.top = `${pts.midY.toFixed(1)}px`;
@@ -511,13 +676,15 @@
     const summaryPill = document.getElementById('topo-live-pill');
     if (!svgEl || !nodesLayer) return;
 
+    syncThemeUi();
+    const themeMeta = THEME_META[state.theme] || THEME_META.electric;
     const electricEdgesCount = state.edges.filter((e) => e.electric).length;
     if (summaryPill) {
       const demo = Date.now() < state.demoSparkUntil;
       summaryPill.textContent = demo
-        ? '⚡ Đang bắn xung điện thử...'
+        ? themeMeta.demoPill
         : electricEdgesCount > 0
-        ? `⚡ ${electricEdgesCount} luồng đang giật điện`
+        ? themeMeta.activePill(electricEdgesCount)
         : '🟢 Sẵn sàng • Kéo thả & Zoom';
       summaryPill.className = `pill ${electricEdgesCount > 0 || demo ? 'pill-busy' : 'pill-ok'}`;
     }
@@ -530,6 +697,7 @@
 
     const SVG_NS = 'http://www.w3.org/2000/svg';
     const nodeMap = new Map(state.nodes.map((n) => [n.id, n]));
+    const isBattleTheme = state.theme === 'starcraft' || state.theme === 'warhammer';
 
     for (const edge of state.edges) {
       const fromN = nodeMap.get(edge.from);
@@ -538,7 +706,23 @@
       const pts = computeBezierPoints(fromN, toN, edge.curveOffset || 0);
       const color = TONE_HEX[edge.tone] || TONE_HEX.blue;
 
-      const rec = { edge, pts, idlePath: null, glowPath: null, corePath: null, boltEl: null, orb1: null, orb2: null, labelEl: null };
+      const rec = {
+        edge,
+        pts,
+        idlePath: null,
+        glowPath: null,
+        corePath: null,
+        boltEl: null,
+        orb1: null,
+        orb2: null,
+        unitA: null,
+        unitB: null,
+        shotsA: [],
+        shotsB: [],
+        impactA: null,
+        impactB: null,
+        labelEl: null
+      };
 
       if (!edge.electric) {
         const idlePath = document.createElementNS(SVG_NS, 'path');
@@ -546,6 +730,61 @@
         idlePath.setAttribute('d', pts.d);
         svgEl.appendChild(idlePath);
         rec.idlePath = idlePath;
+      } else if (isBattleTheme) {
+        const lane = document.createElementNS(SVG_NS, 'path');
+        lane.setAttribute('class', 'topo-battle-lane');
+        lane.setAttribute('d', pts.d);
+        svgEl.appendChild(lane);
+        rec.idlePath = lane;
+
+        const is40k = state.theme === 'warhammer';
+        const unitA = buildBattleUnitSvg(SVG_NS, is40k ? 'marine' : 'terran');
+        const unitB = buildBattleUnitSvg(SVG_NS, is40k ? 'ork' : 'zerg');
+        positionBattleUnit(unitA, pts, 0.14, true);
+        positionBattleUnit(unitB, pts, 0.86, false);
+        svgEl.appendChild(unitA);
+        svgEl.appendChild(unitB);
+        rec.unitA = unitA;
+        rec.unitB = unitB;
+
+        const shotCountA = is40k ? 2 : 3;
+        for (let s = 0; s < shotCountA; s += 1) {
+          const line = document.createElementNS(SVG_NS, 'line');
+          line.setAttribute('class', is40k ? 'topo-proj-marine' : 'topo-proj-terran');
+          svgEl.appendChild(line);
+          rec.shotsA.push({ el: line, offset: s / shotCountA });
+        }
+
+        const shotCountB = is40k ? 3 : 2;
+        for (let s = 0; s < shotCountB; s += 1) {
+          const el = document.createElementNS(SVG_NS, is40k ? 'line' : 'circle');
+          el.setAttribute('class', is40k ? 'topo-proj-ork' : 'topo-proj-zerg');
+          if (!is40k) el.setAttribute('r', '4');
+          svgEl.appendChild(el);
+          rec.shotsB.push({ el, offset: s / shotCountB });
+        }
+
+        const pA = sampleCubicBezier(pts, 0.16);
+        const impactA = document.createElementNS(SVG_NS, 'circle');
+        impactA.setAttribute('class', 'topo-impact-burst');
+        impactA.setAttribute('cx', pA.x.toFixed(1));
+        impactA.setAttribute('cy', pA.y.toFixed(1));
+        impactA.setAttribute('r', '7');
+        impactA.setAttribute('fill', is40k ? '#facc15' : '#a3e635');
+        impactA.style.color = is40k ? '#facc15' : '#a3e635';
+        svgEl.appendChild(impactA);
+        rec.impactA = impactA;
+
+        const pB = sampleCubicBezier(pts, 0.84);
+        const impactB = document.createElementNS(SVG_NS, 'circle');
+        impactB.setAttribute('class', 'topo-impact-burst');
+        impactB.setAttribute('cx', pB.x.toFixed(1));
+        impactB.setAttribute('cy', pB.y.toFixed(1));
+        impactB.setAttribute('r', '7');
+        impactB.setAttribute('fill', is40k ? '#fb923c' : '#fde047');
+        impactB.style.color = is40k ? '#fb923c' : '#fde047';
+        svgEl.appendChild(impactB);
+        rec.impactB = impactB;
       } else {
         const glowPath = document.createElementNS(SVG_NS, 'path');
         glowPath.setAttribute('class', 'topo-edge-glow');
@@ -646,7 +885,7 @@
     }
 
     let actionsHtml = '';
-    if (node.kind === 'machine' || node.kind === 'llm' || node.kind === 'hub') {
+    if (node.kind === 'machine' || node.kind === 'llm' || node.kind === 'cli' || node.kind === 'hub') {
       const nid = esc(node.nodeId || '');
       actionsHtml = `
         <button type="button" class="btn btn-xs btn-primary" data-topo-act="control" data-topo-target="${nid}">🎮 Điều khiển &amp; Remote</button>
@@ -704,9 +943,52 @@
       const refreshBolt = (now - state.lastBoltTick) > 85;
       if (refreshBolt) state.lastBoltTick = now;
       const tBase = (now % 1350) / 1350;
+      const tBattleA = (now % 1150) / 1150;
+      const tBattleB = (now % 1420) / 1420;
+      const isBattleTheme = state.theme === 'starcraft' || state.theme === 'warhammer';
 
       for (const rec of state.edgeEls.values()) {
         if (!rec.edge.electric || !rec.pts) continue;
+        if (isBattleTheme) {
+          let hitB = 0;
+          for (const s of rec.shotsA) {
+            const pNorm = (tBattleA + s.offset) % 1;
+            const t = 0.18 + pNorm * 0.66;
+            const pos = sampleCubicBezier(rec.pts, t);
+            const tan = sampleCubicBezierTangent(rec.pts, t);
+            const len = Math.max(1, Math.hypot(tan.dx, tan.dy));
+            const ux = (tan.dx / len) * 14;
+            const uy = (tan.dy / len) * 14;
+            s.el.setAttribute('x1', (pos.x - ux * 0.5).toFixed(1));
+            s.el.setAttribute('y1', (pos.y - uy * 0.5).toFixed(1));
+            s.el.setAttribute('x2', (pos.x + ux * 0.5).toFixed(1));
+            s.el.setAttribute('y2', (pos.y + uy * 0.5).toFixed(1));
+            if (pNorm > 0.88) hitB = 0.85;
+          }
+          let hitA = 0;
+          for (const s of rec.shotsB) {
+            const pNorm = (tBattleB + s.offset) % 1;
+            const t = 0.82 - pNorm * 0.66;
+            const pos = sampleCubicBezier(rec.pts, t);
+            if (s.el.tagName === 'circle') {
+              s.el.setAttribute('cx', pos.x.toFixed(1));
+              s.el.setAttribute('cy', pos.y.toFixed(1));
+            } else {
+              const tan = sampleCubicBezierTangent(rec.pts, t);
+              const len = Math.max(1, Math.hypot(tan.dx, tan.dy));
+              const ux = (tan.dx / len) * 12;
+              const uy = (tan.dy / len) * 12;
+              s.el.setAttribute('x1', (pos.x + ux * 0.5).toFixed(1));
+              s.el.setAttribute('y1', (pos.y + uy * 0.5).toFixed(1));
+              s.el.setAttribute('x2', (pos.x - ux * 0.5).toFixed(1));
+              s.el.setAttribute('y2', (pos.y - uy * 0.5).toFixed(1));
+            }
+            if (pNorm > 0.88) hitA = 0.85;
+          }
+          if (rec.impactB) rec.impactB.style.opacity = String(hitB);
+          if (rec.impactA) rec.impactA.style.opacity = String(hitA);
+          continue;
+        }
         if (refreshBolt && rec.boltEl) {
           rec.boltEl.setAttribute('points', buildLightningPolylinePoints(rec.pts));
         }
@@ -777,6 +1059,16 @@
     fitView();
   }
 
+  function setTheme(nextTheme) {
+    state.theme = TOPO_THEMES.includes(nextTheme) ? nextTheme : 'electric';
+    saveTheme();
+    syncThemeUi();
+    if (!state.edges.some((e) => e.electric)) {
+      state.demoSparkUntil = Date.now() + 5500;
+    }
+    refreshGraphFromState(true);
+  }
+
   function triggerDemoSpark() {
     state.demoSparkUntil = Date.now() + 6500;
     refreshGraphFromState(true);
@@ -786,6 +1078,7 @@
     if (state.dragNode || state.panState || state.pinchState) return;
     const model = buildGraphModel();
     const renderKey = JSON.stringify({
+      theme: state.theme,
       n: model.nodes.map((x) => [x.id, x.title, x.subText, x.subKind, x.electric, x.tone, x.online, x.countBadge]),
       e: model.edges.map((x) => [x.id, x.from, x.to, x.electric, x.tone, x.label]),
       sel: state.selectedNodeId
@@ -957,6 +1250,11 @@
       if (e.target.closest('#btn-topo-zoom-out')) { zoomBy(0.84); return; }
       if (e.target.closest('#btn-topo-fit')) { fitView(); return; }
       if (e.target.closest('#btn-topo-reset')) { resetLayout(); return; }
+      if (e.target.closest('#btn-topo-theme')) {
+        const idx = TOPO_THEMES.indexOf(state.theme);
+        setTheme(TOPO_THEMES[(idx + 1) % TOPO_THEMES.length]);
+        return;
+      }
       if (e.target.closest('#btn-topo-spark')) {
         triggerDemoSpark();
         return;
@@ -1005,10 +1303,12 @@
     fitView,
     resetLayout,
     triggerDemoSpark,
+    setTheme,
     ensureAnimationLoop
   };
 
   function boot() {
+    syncThemeUi();
     bindStageInteractions();
     bindToolbarAndInspector();
   }

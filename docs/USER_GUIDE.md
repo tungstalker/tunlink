@@ -45,7 +45,7 @@ Thanh Header luôn hiển thị ở đầu màn hình trên toàn bộ Workspace
 Màn hình trung tâm gồm 3 phần:
 1. **⚡ Bản đồ Luồng Điện Hệ thống (Live Topology):**
    - Sơ đồ tương tác trực quan thể hiện các máy tính, GPU/VRAM, Local LLM đang nạp, kết nối điều khiển chéo, cổng API `/v1` và Liên minh Swarm.
-   - Các nút điều khiển bản đồ: **`−`** / **`+`** (Zoom), **`⊡ Vừa khung`** (Fit), **`↺ Xếp lại`** (Reset vị trí), **`⚡ Giật điện thử`** (bắn xung minh họa luồng dữ liệu), **`⤢ Mở rộng`** (toàn màn hình).
+   - Các nút điều khiển bản đồ: **`−`** / **`+`** (Zoom), **`⊡ Vừa khung`** (Fit), **`↺ Xếp lại`** (Reset vị trí), **`⚡ Theme: Điện giật`** (chuyển hiệu ứng qua lại giữa **Điện giật**, **🛸 StarCraft — Terran vs Zerg**, và **⚔️ Warhammer 40K — Space Marine vs Ork**), **`⚡ Giật điện thử`** (bắn thử hiệu ứng toàn mạng), **`⤢ Mở rộng`** (toàn màn hình).
 2. **🖥️ Các máy trong cụm (Điều khiển & Remote):**
    - Bấm vào từng thẻ máy để mở bảng **`🎮 Điều khiển & Remote`** dành riêng cho máy đó:
      - **Điều khiển màn hình 60 FPS trực tiếp trên Web:** Xem màn hình thời gian thực, gửi click chuột/bàn phím, đồng bộ Clipboard 2 chiều, Wake-on-LAN (bật máy từ xa).

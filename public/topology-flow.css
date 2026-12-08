@@ -140,7 +140,7 @@ html[data-theme="light"] .topo-stage {
   position: absolute;
   left: 0;
   top: 0;
-  width: 1400px;
+  width: 1680px;
   height: 760px;
   transform-origin: 0 0;
   will-change: transform;
@@ -149,7 +149,7 @@ html[data-theme="light"] .topo-stage {
 .topo-svg {
   position: absolute;
   inset: 0;
-  width: 1400px;
+  width: 1680px;
   height: 760px;
   overflow: visible;
   pointer-events: none;
@@ -158,8 +158,112 @@ html[data-theme="light"] .topo-stage {
 .topo-nodes-layer {
   position: absolute;
   inset: 0;
-  width: 1400px;
+  width: 1680px;
   height: 760px;
+  pointer-events: none;
+}
+
+/* StarCraft (Terran vs Zerg) & Warhammer 40K (Space Marine vs Ork) Battle Themes */
+.topo-btn-theme[data-theme-mode="starcraft"] {
+  border-color: rgba(34, 211, 238, 0.6);
+  background: rgba(8, 145, 178, 0.16);
+  color: #67e8f9;
+}
+
+.topo-btn-theme[data-theme-mode="warhammer"] {
+  border-color: rgba(239, 68, 68, 0.62);
+  background: rgba(185, 28, 28, 0.18);
+  color: #fca5a5;
+}
+
+html[data-theme="light"] .topo-btn-theme[data-theme-mode="starcraft"] {
+  color: #0e7490;
+}
+
+html[data-theme="light"] .topo-btn-theme[data-theme-mode="warhammer"] {
+  color: #b91c1c;
+}
+
+.topo-stage[data-topo-theme="starcraft"] {
+  background-color: #07111a;
+  background-image:
+    radial-gradient(circle at 25% 30%, rgba(56, 189, 248, 0.12) 0%, transparent 55%),
+    radial-gradient(circle at 80% 70%, rgba(163, 230, 53, 0.08) 0%, transparent 52%),
+    linear-gradient(rgba(56, 189, 248, 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.07) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 34px 34px, 34px 34px;
+}
+
+.topo-stage[data-topo-theme="warhammer"] {
+  background-color: #140c0a;
+  background-image:
+    radial-gradient(circle at 24% 40%, rgba(59, 130, 246, 0.1) 0%, transparent 50%),
+    radial-gradient(circle at 78% 58%, rgba(239, 68, 68, 0.13) 0%, transparent 55%),
+    linear-gradient(rgba(217, 119, 6, 0.08) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(217, 119, 6, 0.08) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+}
+
+html[data-theme="light"] .topo-stage[data-topo-theme="starcraft"] {
+  background-color: #eef7fb;
+  background-image:
+    radial-gradient(circle at 50% 50%, rgba(14, 165, 233, 0.08) 0%, transparent 62%),
+    linear-gradient(rgba(14, 116, 144, 0.09) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(14, 116, 144, 0.09) 1px, transparent 1px);
+  background-size: 100% 100%, 34px 34px, 34px 34px;
+}
+
+html[data-theme="light"] .topo-stage[data-topo-theme="warhammer"] {
+  background-color: #faf4ee;
+  background-image:
+    radial-gradient(circle at 50% 50%, rgba(185, 28, 28, 0.07) 0%, transparent 62%),
+    linear-gradient(rgba(180, 83, 9, 0.09) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(180, 83, 9, 0.09) 1px, transparent 1px);
+  background-size: 100% 100%, 36px 36px, 36px 36px;
+}
+
+.topo-battle-lane {
+  fill: none;
+  stroke: rgba(148, 163, 184, 0.25);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 7;
+}
+
+.topo-proj-terran {
+  stroke: #fde047;
+  stroke-width: 3;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 6px #facc15);
+}
+
+.topo-proj-zerg {
+  fill: #a3e635;
+  stroke: #ecfccb;
+  stroke-width: 1;
+  filter: drop-shadow(0 0 7px #84cc16);
+}
+
+.topo-proj-marine {
+  stroke: #fb923c;
+  stroke-width: 3.4;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 7px #ef4444);
+}
+
+.topo-proj-ork {
+  stroke: #facc15;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 5px #f97316);
+}
+
+.topo-impact-burst {
+  opacity: 0;
+  pointer-events: none;
+  filter: drop-shadow(0 0 8px currentColor);
+}
+
+.topo-battle-unit {
   pointer-events: none;
 }
 
@@ -315,8 +419,9 @@ html[data-theme="light"] .topo-node-hub {
   box-shadow: 0 0 22px rgba(59, 130, 246, 0.4), 0 0 0 1px rgba(96, 165, 250, 0.34);
 }
 
-/* Compact Local LLM Chip Node (like NVIDIA NIM in 9Router) */
-.topo-node-llm {
+/* Compact Local LLM / Active CLI Satellite Chip */
+.topo-node-llm,
+.topo-node-cli {
   min-width: 162px;
   max-width: 215px;
   padding: 7px 10px;
@@ -349,6 +454,7 @@ html[data-theme="light"] .topo-node-hub {
 .topo-icon-mac { background: linear-gradient(135deg, #475569, #1e293b); }
 .topo-icon-android { background: linear-gradient(135deg, #16a34a, #22c55e); }
 .topo-icon-llm { background: linear-gradient(135deg, #0891b2, #06b6d4); }
+.topo-icon-cli { background: linear-gradient(135deg, #f59e0b, #ea580c); }
 .topo-icon-world { background: linear-gradient(135deg, #7c3aed, #6366f1); }
 .topo-icon-cloud { background: linear-gradient(135deg, #4f46e5, #0ea5e9); }
 .topo-icon-swarm { background: linear-gradient(135deg, #10b981, #059669); }
