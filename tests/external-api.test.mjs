@@ -12,7 +12,7 @@ import {
   matchesAllowedModels,
   normalizeExternalV1Path
 } from '../src/external-api.mjs';
-import { checkPathAllowed } from '../src/secret-guard.mjs';
+import { checkPathAllowed, checkTextForSecrets } from '../src/secret-guard.mjs';
 import { isAllowedGatewayApiPath, isAllowedPortalSlotApiPath } from '../src/slots.mjs';
 
 function makeTmpDir() {
@@ -657,4 +657,22 @@ test('Cherry Studio compatibility: normalizeExternalV1Path, flexible extractBear
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('docs/USER_GUIDE.md is present, secret-free, within 512 KB, and covers UI, Cherry Studio & AI API spec', () => {
+  const guidePath = path.resolve(process.cwd(), 'docs', 'USER_GUIDE.md');
+  assert.equal(fs.existsSync(guidePath), true);
+  const content = fs.readFileSync(guidePath, 'utf8');
+  const bytes = Buffer.byteLength(content, 'utf8');
+  assert.ok(bytes > 4000, 'USER_GUIDE.md should be comprehensive');
+  assert.ok(bytes <= 512 * 1024, 'USER_GUIDE.md must fit /api/guide 512 KB cap');
+
+  const secretCheck = checkTextForSecrets(content);
+  assert.equal(secretCheck.ok, true, `Secret guard triggered: ${secretCheck.secretName || ''}`);
+
+  assert.ok(content.includes('Header'));
+  assert.ok(content.includes('AI Swarm'));
+  assert.ok(content.includes('Cherry Studio'));
+  assert.ok(content.includes('/v1/chat/completions'));
+  assert.ok(content.includes('/api/ai-bus/'));
 });

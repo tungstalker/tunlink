@@ -210,7 +210,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.8';
+let APP_VERSION = '5.18.9';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -2842,12 +2842,19 @@ async function handleRequest(req, res) {
       });
       return res.end();
     }
+    const reqAllowHeaders = String(req.headers['access-control-request-headers'] || '')
+      .replace(/[\r\n]/g, '')
+      .trim();
+    const allowHeaders = reqAllowHeaders
+      ? `${reqAllowHeaders}, Content-Type, Authorization, X-API-Key, api-key`
+      : 'Content-Type, Authorization, X-API-Key, api-key, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir';
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Private-Network': 'true',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
-      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-      'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-File-Name'
+      'Access-Control-Allow-Headers': allowHeaders,
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+      'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-File-Name',
+      'Access-Control-Max-Age': '86400'
     });
     return res.end();
   }
