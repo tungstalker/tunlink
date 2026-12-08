@@ -422,3 +422,210 @@ test('SwarmOrchestrator.refineVoiceTranscript calls available Swarm AI and falls
     fs.rmSync(tmpDataDir, { recursive: true, force: true });
   }
 });
+
+test('SwarmOrchestrator.refineVoiceTranscript skips dead local Ollama lead and fails over CLI auth errors with cooldown', async () => {
+  const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-refine-failover-'));
+  try {
+    const calledEngines = [];
+    const orch = new SwarmOrchestrator({
+      dataDir: tmpDataDir,
+      getConfig: () => ({
+        nodeId: 'n1',
+        nodeName: 'Ubuntu-Main',
+        leadAi: { nodeId: 'n1', engine: 'local-ai', model: 'qwen3.6' }
+      }),
+      getLinkedNodes: async () => [
+        {
+          nodeId: 'n1',
+          nodeName: 'Ubuntu-Main',
+          isSelf: true,
+          online: true,
+          ollama: { available: false, models: [] },
+          agents: { agy: { id: 'agy', available: true }, gemini: { id: 'gemini', available: true } }
+        },
+        {
+          nodeId: 'n2',
+          nodeName: 'Worker-3080',
+          isSelf: false,
+          online: true,
+          ollama: { available: true, models: [] },
+          agents: { claude: { id: 'claude', available: false }, gemini: { id: 'gemini', available: true } }
+        }
+      ],
+      resolveTarget: () => ({ isSelf: true }),
+      peerAuthHeaders: () => ({})
+    });
+
+    const roster = [
+      { nodeId: 'n1', isSelf: true, engines: [], ollamaAvailable: false, models: [], clis: ['gemini', 'agy'] },
+      { nodeId: 'n2', isSelf: false, engines: [], ollamaAvailable: true, models: [], clis: ['gemini'] }
+    ];
+    // Dead local-ai lead (ollamaAvailable=false) is skipped; agy ranks ahead of gemini
+    const cands = orch._listVoiceRefineCandidates({ nodeId: 'n1', engine: 'local-ai', model: 'qwen3.6' }, roster);
+    assert.deepEqual(
+      cands.map((c) => `${c.nodeId}:${c.engine}`),
+      ['n1:agy', 'n1:gemini', 'n2:gemini']
+    );
+
+    // Override _listVoiceRefineCandidates? No, let's test real failover & cooldown when first CLI fails auth
+    orch._listVoiceRefineCandidates = ((orig) => (lead, r, now) => {
+      const base = orig.call(orch, lead, r, now);
+      // Put gemini first only if it is not cooled down so we prove auth error triggers failover + cooldown
+      const g = base.find((c) => c.engine === 'gemini' && c.nodeId === 'n1');
+      const a = base.find((c) => c.engine === 'agy' && c.nodeId === 'n1');
+      if (g && a) return [g, a];
+      return base;
+    })(orch._listVoiceRefineCandidates);
+
+    orch.callNodeAi = async ({ targetNodeId, engine }) => {
+      calledEngines.push(`${targetNodeId}:${engine}`);
+      if (engine === 'gemini') {
+        return { ok: false, engine: 'gemini', reply: 'Please set an Auth method in your config' };
+      }
+      return { ok: true, engine: 'agy', model: 'agy', nodeName: 'Ubuntu-Main', reply: 'Tối ưu lại đoạn chat bên TunLink giúp anh.' };
+    };
+
+    const firstRes = await orch.refineVoiceTranscript({ text: 'tối ưu đoạn chát tương linh', language: 'vi-VN' });
+    assert.equal(firstRes.usedAi, true);
+    assert.equal(firstRes.provider, 'agy');
+    assert.equal(firstRes.text, 'Tối ưu lại đoạn chat bên TunLink giúp anh.');
+    assert.deepEqual(calledEngines, ['n1:gemini', 'n1:agy']);
+
+    // Second call skips cooled-down n1:gemini directly!
+    calledEngines.length = 0;
+    const secondRes = await orch.refineVoiceTranscript({ text: 'tối ưu đoạn chát tương linh', language: 'vi-VN' });
+    assert.equal(secondRes.usedAi, true);
+    assert.deepEqual(calledEngines, ['n1:agy']);
+  } finally {
+    fs.rmSync(tmpDataDir, { recursive: true, force: true });
+  }
+});
+
+test('getVoiceCapabilities reports highAccuracy GPU Whisper and TunLinkVoice auto mode prefers server GPU with vocal audio chain', async () => {
+  const gpuCaps = await getVoiceCapabilities({
+    aiPool: mockAiPool([]),
+    localToolsOverride: {
+      hasFasterWhisper: true,
+      hasCuda: true,
+      hasWhisperCli: false,
+      hasEdgeTts: true,
+      hasPiper: false,
+      hasEspeakNg: false,
+      pythonBin: '/usr/bin/python3'
+    }
+  });
+  assert.equal(gpuCaps.stt.available, true);
+  assert.equal(gpuCaps.stt.highAccuracy, true);
+  assert.equal(gpuCaps.stt.providers[0].model, 'deepdml/faster-whisper-large-v3-turbo-ct2');
+
+  const voiceJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'voice-assistant.js'), 'utf8');
+  const recorderCalls = [];
+  const gumConstraints = [];
+  const createdFilters = [];
+  let compressorUsed = false;
+  let webSpeechStarted = false;
+
+  class MockSpeechRecognition {
+    start() { webSpeechStarted = true; }
+    stop() {}
+  }
+
+  class MockMediaRecorder {
+    constructor(stream, opts = {}) {
+      this.stream = stream;
+      this.mimeType = opts.mimeType || 'audio/webm';
+      this.audioBitsPerSecond = opts.audioBitsPerSecond || 0;
+      this.state = 'inactive';
+      recorderCalls.push(this);
+    }
+    static isTypeSupported() { return true; }
+    start() {
+      this.state = 'recording';
+      if (this.onstart) this.onstart();
+    }
+    stop() {
+      this.state = 'inactive';
+      if (this.ondataavailable) {
+        this.ondataavailable({ data: new Blob([new Uint8Array(900)], { type: this.mimeType }) });
+      }
+      if (this.onstop) this.onstop();
+    }
+  }
+
+  const processedStream = { id: 'studio-stream', getTracks: () => [], getAudioTracks: () => [{ label: 'Studio Processed' }] };
+  class MockAudioContext {
+    constructor() { this.state = 'running'; }
+    async resume() {}
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    createBiquadFilter() {
+      const f = { type: '', frequency: { value: 0 }, Q: { value: 0 }, gain: { value: 0 }, connect() {}, disconnect() {} };
+      createdFilters.push(f);
+      return f;
+    }
+    createDynamicsCompressor() {
+      compressorUsed = true;
+      return { threshold: { value: 0 }, knee: { value: 0 }, ratio: { value: 0 }, attack: { value: 0 }, release: { value: 0 }, connect() {}, disconnect() {} };
+    }
+    createMediaStreamDestination() {
+      return { stream: processedStream, disconnect() {} };
+    }
+    createAnalyser() {
+      return { fftSize: 512, getByteTimeDomainData(arr) { arr.fill(140); } };
+    }
+  }
+
+  const sandbox = {
+    window: null,
+    navigator: {
+      userAgent: 'Mozilla/5.0 X11; Linux x86_64',
+      mediaDevices: {
+        getUserMedia: async (c) => {
+          gumConstraints.push(c);
+          return { getTracks: () => [{ stop() {}, label: 'Studio Mic' }], getAudioTracks: () => [{ label: 'Studio Mic' }] };
+        },
+        enumerateDevices: async () => []
+      }
+    },
+    location: { hostname: 'localhost' },
+    isSecureContext: true,
+    AudioContext: MockAudioContext,
+    SpeechRecognition: MockSpeechRecognition,
+    MediaRecorder: MockMediaRecorder,
+    Blob,
+    AbortSignal,
+    URL,
+    fetch: async (url) => {
+      if (url === '/api/chat/voice/capabilities') {
+        return new Response(JSON.stringify({ stt: { available: true, highAccuracy: true, providers: [] }, tts: { available: true, providers: [] } }), { status: 200 });
+      }
+      if (String(url).startsWith('/api/chat/voice/transcribe')) {
+        return new Response(JSON.stringify({ ok: true, text: 'nhận diện gpu chuẩn xác' }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    },
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(voiceJs, sandbox);
+
+  let finalOut = '';
+  const sess = sandbox.TunLinkVoice.createSession({
+    engine: 'auto',
+    autoSubmit: false,
+    onFinal: (txt) => { finalOut = txt; }
+  });
+  await sess.start();
+  assert.equal(webSpeechStarted, false);
+  assert.equal(gumConstraints[0].audio.echoCancellation, false);
+  assert.equal(createdFilters.some((f) => f.type === 'highpass' && f.frequency.value === 85), true);
+  assert.equal(createdFilters.some((f) => f.type === 'peaking' && f.frequency.value === 2800 && f.gain.value === 3), true);
+  assert.equal(compressorUsed, true);
+  assert.equal(recorderCalls[0].stream, processedStream);
+  assert.equal(recorderCalls[0].audioBitsPerSecond, 128000);
+  sess.stop({ commit: true });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(finalOut, 'nhận diện gpu chuẩn xác');
+});

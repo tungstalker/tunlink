@@ -392,11 +392,13 @@
     }
   }
 
-  async function openMicStream(deviceId = '') {
+  async function openMicStream(deviceId = '', { echoCancellation = false } = {}) {
     const baseAudio = {
-      echoCancellation: true,
+      echoCancellation: Boolean(echoCancellation),
       noiseSuppression: true,
-      autoGainControl: true
+      autoGainControl: true,
+      channelCount: 1,
+      sampleRate: 48000
     };
     const cleanId = String(deviceId || '').trim();
     if (!cleanId) {
@@ -411,6 +413,76 @@
         return global.navigator.mediaDevices.getUserMedia({ audio: baseAudio });
       }
       throw err;
+    }
+  }
+
+  async function buildVocalCaptureChain(rawStream) {
+    const noopCleanup = () => {};
+    const Ctx = global.AudioContext || global.webkitAudioContext;
+    if (!Ctx || !rawStream) {
+      return { stream: rawStream, analyser: null, cleanup: noopCleanup };
+    }
+    try {
+      if (!audioCtx) audioCtx = new Ctx();
+      if (audioCtx.state === 'suspended') await audioCtx.resume().catch(() => {});
+      const srcNode = audioCtx.createMediaStreamSource(rawStream);
+      const an = typeof audioCtx.createAnalyser === 'function' ? audioCtx.createAnalyser() : null;
+      if (an) an.fftSize = 512;
+
+      const canStudioChain =
+        typeof audioCtx.createBiquadFilter === 'function' &&
+        typeof audioCtx.createDynamicsCompressor === 'function' &&
+        typeof audioCtx.createMediaStreamDestination === 'function';
+
+      if (!canStudioChain) {
+        if (an && srcNode) srcNode.connect(an);
+        return {
+          stream: rawStream,
+          analyser: an,
+          cleanup: () => {
+            try { srcNode?.disconnect(); } catch {}
+          }
+        };
+      }
+
+      const hp = audioCtx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 85;
+      hp.Q.value = 0.7;
+
+      const presence = audioCtx.createBiquadFilter();
+      presence.type = 'peaking';
+      presence.frequency.value = 2800;
+      presence.Q.value = 1.1;
+      presence.gain.value = 3.0;
+
+      const comp = audioCtx.createDynamicsCompressor();
+      comp.threshold.value = -24;
+      comp.knee.value = 12;
+      comp.ratio.value = 4;
+      comp.attack.value = 0.003;
+      comp.release.value = 0.25;
+
+      const dest = audioCtx.createMediaStreamDestination();
+      srcNode.connect(hp);
+      hp.connect(presence);
+      presence.connect(comp);
+      comp.connect(dest);
+      if (an) comp.connect(an);
+
+      return {
+        stream: dest?.stream || rawStream,
+        analyser: an,
+        cleanup: () => {
+          try { srcNode.disconnect(); } catch {}
+          try { hp.disconnect(); } catch {}
+          try { presence.disconnect(); } catch {}
+          try { comp.disconnect(); } catch {}
+          try { dest.disconnect?.(); } catch {}
+        }
+      };
+    } catch {
+      return { stream: rawStream, analyser: null, cleanup: noopCleanup };
     }
   }
 
@@ -516,6 +588,7 @@
     let maxTimer = null;
     let analyserSrc = null;
     let analyser = null;
+    let vocalCleanup = null;
     let browserSilenceTimer = null;
     let browserPulseTimer = null;
 
@@ -539,6 +612,10 @@
       if (maxTimer) {
         clearTimeout(maxTimer);
         maxTimer = null;
+      }
+      if (vocalCleanup) {
+        try { vocalCleanup(); } catch {}
+        vocalCleanup = null;
       }
       if (analyserSrc) {
         try { analyserSrc.disconnect(); } catch {}
@@ -564,7 +641,7 @@
       if (onState) onState('requesting-mic', '🎙️ Đang xin quyền Micro...');
 
       try {
-        mediaStream = await openMicStream(deviceId);
+        mediaStream = await openMicStream(deviceId, { echoCancellation: Boolean(autoSubmit) });
       } catch (err) {
         const denied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
         const msg = denied
@@ -579,12 +656,29 @@
         return;
       }
 
+      const vocalChain = await buildVocalCaptureChain(mediaStream);
+      if (stopped) {
+        vocalChain.cleanup?.();
+        cleanupMedia();
+        return;
+      }
+      vocalCleanup = vocalChain.cleanup;
+      analyser = vocalChain.analyser;
+      const recordStream = vocalChain.stream || mediaStream;
+
       const mimeType = pickRecorderMime();
       audioChunks = [];
       try {
-        mediaRec = mimeType ? new global.MediaRecorder(mediaStream, { mimeType }) : new global.MediaRecorder(mediaStream);
+        const recOpts = mimeType
+          ? { mimeType, audioBitsPerSecond: 128000 }
+          : { audioBitsPerSecond: 128000 };
+        mediaRec = new global.MediaRecorder(recordStream, recOpts);
       } catch {
-        mediaRec = new global.MediaRecorder(mediaStream);
+        try {
+          mediaRec = mimeType ? new global.MediaRecorder(recordStream, { mimeType }) : new global.MediaRecorder(recordStream);
+        } catch {
+          mediaRec = new global.MediaRecorder(recordStream);
+        }
       }
 
       let discardAudio = !commitOnStop;
@@ -599,14 +693,7 @@
 
       // Adaptive noise floor + volume meter + VAD auto-stop
       try {
-        const Ctx = global.AudioContext || global.webkitAudioContext;
-        if (Ctx) {
-          if (!audioCtx) audioCtx = new Ctx();
-          if (audioCtx.state === 'suspended') await audioCtx.resume().catch(() => {});
-          analyserSrc = audioCtx.createMediaStreamSource(mediaStream);
-          analyser = audioCtx.createAnalyser();
-          analyser.fftSize = 512;
-          analyserSrc.connect(analyser);
+        if (analyser) {
           const dataArr = new Uint8Array(analyser.fftSize);
           meterTimer = setInterval(() => {
             if (!analyser || stopped) return;
@@ -1012,12 +1099,13 @@
         startBrowserRec();
         return;
       }
-      // engine === 'auto': probe server capabilities briefly so Linux/Brave/blocked WebSpeech uses Server AI directly
+      // engine === 'auto': probe server capabilities briefly so Linux/Brave/high-accuracy Whisper GPU works automatically
       await fetchWithBoundedTimeout(fetchCapabilities(), 1200);
       if (stopped) return;
       const serverSttAvailable = Boolean(cachedCapabilities?.stt?.available);
+      const serverHighAccuracy = Boolean(cachedCapabilities?.stt?.highAccuracy);
       const isBrave = Boolean(global.navigator?.brave);
-      if (serverSttAvailable && hasMediaRec && (!SpeechRecCtor || browserSttFailed || isBrave)) {
+      if (serverSttAvailable && hasMediaRec && (!SpeechRecCtor || browserSttFailed || isBrave || (serverHighAccuracy && !autoSubmit))) {
         await startRecorder({ commitOnStop: true });
       } else if (SpeechRecCtor) {
         startBrowserRec();

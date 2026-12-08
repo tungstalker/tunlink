@@ -65,13 +65,66 @@ export function cleanTextForSpeech(raw) {
 let cachedLocalVoiceTools = null;
 let cachedLocalVoiceAt = 0;
 
-async function commandCheck(bin, args = ['--version'], timeout = 2500) {
+async function commandCheck(bin, args = ['--version'], timeout = 2500, env = getEnhancedEnv()) {
   try {
-    await execFileAsync(bin, args, { timeout, windowsHide: true, env: getEnhancedEnv() });
+    await execFileAsync(bin, args, { timeout, windowsHide: true, env });
     return true;
   } catch {
     return false;
   }
+}
+
+export function getVoiceVenvEnv(pythonBin = '', baseEnv = null) {
+  const env = baseEnv ? { ...baseEnv } : { ...getEnhancedEnv() };
+  const candidateRoots = [];
+  const cleanPy = String(pythonBin || '').trim();
+  if (cleanPy && (cleanPy.includes('/') || cleanPy.includes('\\'))) {
+    candidateRoots.push(path.dirname(path.dirname(cleanPy)));
+  }
+  const defaultVenv = getVoiceVenvPaths().venvDir;
+  if (defaultVenv && !candidateRoots.includes(defaultVenv)) {
+    candidateRoots.push(defaultVenv);
+  }
+
+  const libDirs = [];
+  for (const rootDir of candidateRoots) {
+    if (!rootDir) continue;
+    const libBase = process.platform === 'win32'
+      ? path.win32.join(rootDir, 'Lib', 'site-packages', 'nvidia')
+      : path.posix.join(rootDir, 'lib');
+    if (!fs.existsSync(libBase)) continue;
+    if (process.platform === 'win32') {
+      for (const pkg of ['cublas', 'cudnn', 'cuda_nvrtc']) {
+        const d = path.win32.join(libBase, pkg, 'bin');
+        if (fs.existsSync(d) && !libDirs.includes(d)) libDirs.push(d);
+      }
+      continue;
+    }
+    let pyDirs = [];
+    try {
+      pyDirs = fs.readdirSync(libBase).filter((n) => n.startsWith('python'));
+    } catch {
+      pyDirs = [];
+    }
+    for (const pyVer of pyDirs) {
+      for (const pkg of ['cublas', 'cudnn', 'cuda_nvrtc']) {
+        const d = path.posix.join(libBase, pyVer, 'site-packages', 'nvidia', pkg, 'lib');
+        if (fs.existsSync(d) && !libDirs.includes(d)) libDirs.push(d);
+      }
+    }
+  }
+
+  if (libDirs.length > 0) {
+    const key = process.platform === 'win32' ? 'PATH' : 'LD_LIBRARY_PATH';
+    const sep = process.platform === 'win32' ? ';' : ':';
+    const existing = String(env[key] || '')
+      .split(sep)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const merged = [...libDirs, ...existing.filter((d) => !libDirs.includes(d))];
+    env[key] = merged.join(sep);
+  }
+  return env;
 }
 
 export function getVoiceVenvPaths({
@@ -165,9 +218,19 @@ export async function detectLocalVoiceTools({ force = false, customPaths = null 
     commandCheck('piper', ['--help']),
     commandCheck('espeak-ng', ['--version'])
   ]);
+  let hasCuda = false;
+  if (hasFasterWhisper && pythonBin) {
+    hasCuda = await commandCheck(
+      pythonBin,
+      ['-c', 'import ctypes, ctranslate2; ctypes.CDLL("libcublas.so.12"); assert ctranslate2.get_cuda_device_count() > 0'],
+      4000,
+      getVoiceVenvEnv(pythonBin)
+    );
+  }
   cachedLocalVoiceTools = {
     hasWhisperCli,
     hasFasterWhisper,
+    hasCuda,
     hasEdgeTts,
     hasPiper,
     hasEspeakNg,
@@ -223,12 +286,14 @@ function classifySttProviders(apiProviders, localTools) {
     }
   }
   if (localTools?.hasFasterWhisper) {
+    const hasCuda = Boolean(localTools.hasCuda);
     stt.push({
       id: 'local-faster-whisper',
       kind: 'local-faster-whisper',
       provider: 'faster-whisper',
-      label: 'Local Faster-Whisper',
-      model: process.env.TUNLINK_WHISPER_MODEL || 'base',
+      label: hasCuda ? 'Local Faster-Whisper (GPU Large-v3-Turbo)' : 'Local Faster-Whisper',
+      model: process.env.TUNLINK_WHISPER_MODEL || (hasCuda ? 'deepdml/faster-whisper-large-v3-turbo-ct2' : 'base'),
+      device: hasCuda ? 'cuda' : 'cpu',
       pythonBin: localTools.pythonBin || 'python3'
     });
   }
@@ -278,9 +343,15 @@ export async function getVoiceCapabilities({ aiPool, localToolsOverride = null }
   const apiProviders = listAiPoolVoiceProviders(aiPool);
   const stt = classifySttProviders(apiProviders, localTools);
   const tts = classifyTtsProviders(apiProviders, localTools);
+  const highAccuracyStt = stt.some((p) => (
+    p.kind === 'openai-transcribe'
+    || p.kind === 'gemini-audio'
+    || (p.kind === 'local-faster-whisper' && (Boolean(localTools?.hasCuda) || /large|medium|turbo/i.test(String(p.model || ''))))
+  ));
   return {
     stt: {
       available: stt.length > 0,
+      highAccuracy: highAccuracyStt,
       providers: stt.map(({ id, provider, label, model }) => ({ id, provider, label, model })),
       recommended: stt[0]?.label || null
     },
@@ -450,12 +521,53 @@ export function sanitizeRefinedTranscript(rawReply, originalText = '') {
 }
 
 const WHISPER_WORKER_SCRIPT = `
-import json, os, sys
-from faster_whisper import WhisperModel
+import ctypes, json, os, sys
+import numpy as np
+from faster_whisper import WhisperModel, decode_audio
 
-model_name = os.environ.get("TUNLINK_WHISPER_MODEL", "base") or "base"
+def _cuda_ready():
+    mode = (os.environ.get("TUNLINK_WHISPER_DEVICE", "auto") or "auto").lower()
+    if mode == "cpu":
+        return False
+    try:
+        import ctranslate2
+        if ctranslate2.get_cuda_device_count() <= 0:
+            return False
+        ctypes.CDLL("libcublas.so.12")
+        return True
+    except Exception:
+        return False
+
+def _condition_audio(audio_path):
+    audio = decode_audio(audio_path, sampling_rate=16000)
+    if len(audio) == 0:
+        return audio
+    audio = audio.astype(np.float32, copy=False)
+    audio = audio - float(np.mean(audio))
+    if len(audio) > 1:
+        audio[1:] = audio[1:] - 0.97 * audio[:-1]
+    rms = float(np.sqrt(np.mean(audio * audio)))
+    if 0.0005 < rms < 0.09:
+        gain = min(14.0, 0.10 / rms)
+        audio = (np.tanh(audio * gain) * 0.95).astype(np.float32, copy=False)
+    else:
+        peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
+        if peak > 0.98:
+            audio = (audio * (0.95 / peak)).astype(np.float32, copy=False)
+    return np.ascontiguousarray(audio, dtype=np.float32)
+
+has_cuda = _cuda_ready()
+model_name = os.environ.get("TUNLINK_WHISPER_MODEL", "") or ("deepdml/faster-whisper-large-v3-turbo-ct2" if has_cuda else "base")
 threads = max(1, min(8, int(os.environ.get("TUNLINK_WHISPER_THREADS", "4") or "4")))
-model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=threads)
+try:
+    if has_cuda:
+        model = WhisperModel(model_name, device="cuda", compute_type="int8")
+    else:
+        model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=threads)
+except Exception:
+    fallback_model = os.environ.get("TUNLINK_WHISPER_MODEL", "") or "base"
+    model = WhisperModel(fallback_model, device="cpu", compute_type="int8", cpu_threads=threads)
+
 sys.stdout.write(json.dumps({"ready": True}) + "\\n")
 sys.stdout.flush()
 
@@ -467,22 +579,22 @@ for line in sys.stdin:
     try:
         req = json.loads(line)
         req_id = req.get("id")
-        audio_path = req["path"]
+        audio_input = _condition_audio(req["path"])
         lang = req.get("language") or "vi"
         init_prompt = (req.get("initial_prompt") or "").strip() or None
         segs, _ = model.transcribe(
-            audio_path,
+            audio_input,
             language=lang,
             beam_size=3,
             initial_prompt=init_prompt,
             vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 450},
+            vad_parameters={"min_silence_duration_ms": 500, "speech_pad_ms": 300},
             condition_on_previous_text=False
         )
         text = " ".join(s.text.strip() for s in segs).strip()
         if not text:
             segs2, _ = model.transcribe(
-                audio_path,
+                audio_input,
                 language=lang,
                 beam_size=3,
                 initial_prompt=init_prompt,
@@ -543,7 +655,7 @@ class LocalWhisperWorker {
       const proc = spawn(pythonBin, ['-u', '-c', WHISPER_WORKER_SCRIPT], {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
-        env: getEnhancedEnv()
+        env: getVoiceVenvEnv(pythonBin)
       });
       this.proc = proc;
       proc.unref?.();
@@ -648,26 +760,36 @@ async function transcribeWithLocalWhisper(providerCfg, audioBuffer, audioMeta, l
   fs.mkdirSync(tmpDir, { recursive: true });
   const audioPath = path.join(tmpDir, `input.${audioMeta.ext}`);
   fs.writeFileSync(audioPath, audioBuffer);
-  const env = getEnhancedEnv();
+  const pyBin = providerCfg.pythonBin || 'python3';
+  const env = providerCfg.kind === 'local-faster-whisper' ? getVoiceVenvEnv(pyBin) : getEnhancedEnv();
   const initialPrompt = langInfo.iso2 === 'vi'
     ? (prompt ? `${DEFAULT_VI_WHISPER_PROMPT} ${String(prompt).slice(0, 200)}` : DEFAULT_VI_WHISPER_PROMPT)
     : String(prompt || '').slice(0, 240);
   try {
     if (providerCfg.kind === 'local-faster-whisper') {
-      const pyBin = providerCfg.pythonBin || 'python3';
       try {
         return await localWhisperWorker.transcribe(pyBin, audioPath, langInfo.iso2, initialPrompt);
       } catch {
         const pyScript = [
-          'import os, sys',
-          'from faster_whisper import WhisperModel',
-          'm = os.environ.get("TUNLINK_WHISPER_MODEL", "base") or "base"',
+          'import os, sys, numpy as np',
+          'from faster_whisper import WhisperModel, decode_audio',
+          'dev = "cuda" if ("' + (providerCfg.device || 'cpu') + '" == "cuda") else "cpu"',
+          'm = os.environ.get("TUNLINK_WHISPER_MODEL", "") or ("deepdml/faster-whisper-large-v3-turbo-ct2" if dev == "cuda" else "base")',
           'ip = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None',
-          'model = WhisperModel(m, device="cpu", compute_type="int8")',
-          'segs, _ = model.transcribe(sys.argv[1], language=sys.argv[2], beam_size=3, initial_prompt=ip, vad_filter=True, vad_parameters={"min_silence_duration_ms": 450}, condition_on_previous_text=False)',
+          'try:',
+          '    model = WhisperModel(m, device=dev, compute_type="int8")',
+          'except Exception:',
+          '    model = WhisperModel(os.environ.get("TUNLINK_WHISPER_MODEL", "") or "base", device="cpu", compute_type="int8")',
+          'a = decode_audio(sys.argv[1], sampling_rate=16000).astype(np.float32, copy=False)',
+          'if len(a):',
+          '    a = a - float(np.mean(a))',
+          '    if len(a) > 1: a[1:] = a[1:] - 0.97 * a[:-1]',
+          '    rms = float(np.sqrt(np.mean(a * a)))',
+          '    if 0.0005 < rms < 0.09: a = (np.tanh(a * min(14.0, 0.10 / rms)) * 0.95).astype(np.float32, copy=False)',
+          'segs, _ = model.transcribe(a, language=sys.argv[2], beam_size=3, initial_prompt=ip, vad_filter=True, vad_parameters={"min_silence_duration_ms": 500, "speech_pad_ms": 300}, condition_on_previous_text=False)',
           'txt = " ".join(s.text.strip() for s in segs).strip()',
           'if not txt:',
-          '    segs2, _ = model.transcribe(sys.argv[1], language=sys.argv[2], beam_size=3, initial_prompt=ip, vad_filter=False, condition_on_previous_text=False)',
+          '    segs2, _ = model.transcribe(a, language=sys.argv[2], beam_size=3, initial_prompt=ip, vad_filter=False, condition_on_previous_text=False)',
           '    txt = " ".join(s.text.strip() for s in segs2).strip()',
           'print(txt)'
         ].join('\n');

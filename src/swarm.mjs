@@ -308,6 +308,7 @@ export class SwarmOrchestrator {
     this.cancelledJobs = new Set();
     this.activeJobIds = new Set();
     this.autoTitlingConvIds = new Set();
+    this._voiceRefineFailedUntil = new Map();
     this.chatMessages = loadJsonArray(this.chatPath);
     this.conversations = loadJsonArray(this.conversationsPath);
     this.jobs = loadJsonArray(this.jobsPath);
@@ -949,38 +950,70 @@ export class SwarmOrchestrator {
     this.autoTitleConversation(conversationId, opts).catch(() => {});
   }
 
-  _pickVoiceRefineTarget(preferredLead = null, roster = null) {
+  _isVoiceRefineErrorReply(resp) {
+    if (!resp || resp.ok === false) return true;
+    const txt = String(resp.reply || '').trim();
+    if (!txt) return true;
+    return /(?:Please set an Auth method|Invalid or expired|API key|ECONNREFUSED|Unauthorized|\b401\b|\b403\b|quota exceeded|rate limit|command failed|exited with code)/i.test(txt);
+  }
+
+  _listVoiceRefineCandidates(preferredLead = null, roster = null, now = Date.now()) {
     const list = Array.isArray(roster) ? roster : [];
-    const usable = (cand) => {
-      if (!cand || !cand.nodeId) return false;
-      if (cand.engine === 'external-api' || cand.engine === 'local-ai') return true;
-      return ['gemini', 'claude', 'codex', 'agy', 'opencode'].includes(cand.engine);
+    const failedMap = this._voiceRefineFailedUntil instanceof Map ? this._voiceRefineFailedUntil : null;
+    const allowedCli = new Set(['agy', 'claude', 'codex', 'gemini', 'opencode']);
+    const candidates = [];
+    const seen = new Set();
+
+    const pushCand = (cand) => {
+      if (!cand || !cand.nodeId || !cand.engine) return;
+      const key = `${cand.nodeId}:${cand.engine}`;
+      if (seen.has(key)) return;
+      if (failedMap && (failedMap.get(key) || 0) > now) return;
+      seen.add(key);
+      candidates.push(cand);
     };
-    if (preferredLead && preferredLead.nodeId && preferredLead.nodeId !== '__auto__' && usable(preferredLead)) {
-      return preferredLead;
+
+    const isUsableLead = (lead) => {
+      if (!lead || !lead.nodeId || lead.nodeId === '__auto__' || !lead.engine) return false;
+      const nodeInfo = list.find((r) => r.nodeId === lead.nodeId);
+      if (list.length > 0 && !nodeInfo) return false;
+      if (lead.engine === 'external-api') {
+        return !nodeInfo || (Array.isArray(nodeInfo.engines) && nodeInfo.engines.includes('external-api'));
+      }
+      if (lead.engine === 'local-ai') {
+        return !nodeInfo || (Boolean(nodeInfo.ollamaAvailable) && Array.isArray(nodeInfo.models) && nodeInfo.models.length > 0);
+      }
+      if (!allowedCli.has(lead.engine)) return false;
+      return !nodeInfo || (Array.isArray(nodeInfo.clis) && nodeInfo.clis.includes(lead.engine));
+    };
+
+    if (isUsableLead(preferredLead)) {
+      pushCand(preferredLead);
     }
-    const anyExt = list.find((r) => Array.isArray(r.engines) && r.engines.includes('external-api'));
-    if (anyExt) {
-      return { nodeId: anyExt.nodeId, engine: 'external-api', model: '' };
+    for (const r of list) {
+      if (Array.isArray(r.engines) && r.engines.includes('external-api')) {
+        pushCand({ nodeId: r.nodeId, engine: 'external-api', model: '' });
+      }
     }
     const localSelf = list.find((r) => r.isSelf && r.ollamaAvailable && r.models?.length > 0);
     if (localSelf) {
-      return { nodeId: localSelf.nodeId, engine: 'local-ai', model: localSelf.activeModel || localSelf.models[0] };
+      pushCand({ nodeId: localSelf.nodeId, engine: 'local-ai', model: localSelf.activeModel || localSelf.models[0] });
     }
     const onlineLocals = list
       .filter((r) => r.ollamaAvailable && r.models?.length > 0)
       .sort((a, b) => (Number(b.vramGb) || 0) - (Number(a.vramGb) || 0));
-    if (onlineLocals.length > 0) {
-      const top = onlineLocals[0];
-      return { nodeId: top.nodeId, engine: 'local-ai', model: top.activeModel || top.models[0] };
+    for (const top of onlineLocals) {
+      pushCand({ nodeId: top.nodeId, engine: 'local-ai', model: top.activeModel || top.models[0] });
     }
-    for (const cliId of ['gemini', 'claude', 'codex', 'agy', 'opencode']) {
-      const cliNode = list.find((r) => Array.isArray(r.clis) && r.clis.includes(cliId));
-      if (cliNode) {
-        return { nodeId: cliNode.nodeId, engine: cliId, model: cliId };
+    const orderedNodes = [...list].sort((a, b) => Number(Boolean(b.isSelf)) - Number(Boolean(a.isSelf)));
+    for (const cliId of ['agy', 'claude', 'codex', 'gemini', 'opencode']) {
+      for (const cliNode of orderedNodes) {
+        if (Array.isArray(cliNode.clis) && cliNode.clis.includes(cliId)) {
+          pushCand({ nodeId: cliNode.nodeId, engine: cliId, model: cliId });
+        }
       }
     }
-    return null;
+    return candidates;
   }
 
   async refineVoiceTranscript({ text, language = 'vi-VN', leadAi = null, contextHint = '', timeoutMs = 22000 } = {}) {
@@ -991,6 +1024,9 @@ export class SwarmOrchestrator {
     }
     const fallbackText = /^vi/i.test(String(language || 'vi-VN')) ? applyVietnameseTechGlossary(rawInput) : rawInput;
     const boundedTimeout = Math.max(3000, Math.min(45000, Number(timeoutMs) || 22000));
+    if (!(this._voiceRefineFailedUntil instanceof Map)) {
+      this._voiceRefineFailedUntil = new Map();
+    }
 
     let roster = [];
     if (typeof this.getLinkedNodes === 'function') {
@@ -1003,8 +1039,8 @@ export class SwarmOrchestrator {
     }
 
     const cfg = this.getConfig?.() || {};
-    const target = this._pickVoiceRefineTarget(leadAi || cfg.leadAi || null, roster);
-    if (!target) {
+    const candidates = this._listVoiceRefineCandidates(leadAi || cfg.leadAi || null, roster);
+    if (candidates.length === 0) {
       return {
         ok: true,
         text: fallbackText,
@@ -1018,59 +1054,60 @@ export class SwarmOrchestrator {
     }
 
     const promptObj = buildVoiceRefinePrompt({ text: fallbackText, language, contextHint });
-    let timer = null;
-    try {
-      const aiPromise = this.callNodeAi({
-        targetNodeId: target.nodeId,
-        engine: target.engine,
-        model: target.model || '',
-        messages: promptObj.messages
-      }).catch(() => null);
+    const deadlineAt = startedAt + boundedTimeout;
+    for (const target of candidates.slice(0, 2)) {
+      const remainingMs = deadlineAt - Date.now();
+      if (remainingMs < 1500) break;
+      const failKey = `${target.nodeId}:${target.engine}`;
+      let timer = null;
+      try {
+        const aiPromise = this.callNodeAi({
+          targetNodeId: target.nodeId,
+          engine: target.engine,
+          model: target.model || '',
+          messages: promptObj.messages
+        }).catch((err) => ({ ok: false, error: err?.message || 'error', reply: '' }));
 
-      const timeoutPromise = new Promise((resolve) => {
-        timer = setTimeout(() => resolve(null), boundedTimeout);
-        timer.unref?.();
-      });
+        const timeoutPromise = new Promise((resolve) => {
+          timer = setTimeout(() => resolve({ ok: false, timeout: true, reply: '' }), remainingMs);
+          timer.unref?.();
+        });
 
-      const resp = await Promise.race([aiPromise, timeoutPromise]);
-      if (timer) clearTimeout(timer);
-      if (!resp || !resp.reply) {
+        const resp = await Promise.race([aiPromise, timeoutPromise]);
+        if (timer) clearTimeout(timer);
+        if (this._isVoiceRefineErrorReply(resp)) {
+          this._voiceRefineFailedUntil.set(failKey, Date.now() + 5 * 60 * 1000);
+          continue;
+        }
+        this._voiceRefineFailedUntil.delete(failKey);
+        const sanitized = sanitizeRefinedTranscript(resp.reply, fallbackText);
+        const finalOut = sanitized || fallbackText;
         return {
           ok: true,
-          text: fallbackText,
+          text: finalOut,
           originalText: rawInput,
-          refined: fallbackText !== rawInput,
-          usedAi: false,
-          provider: 'glossary',
-          nodeName: '',
+          refined: finalOut !== rawInput,
+          usedAi: true,
+          provider: resp.model || resp.engine || target.engine,
+          nodeName: resp.nodeName || '',
           durationMs: Date.now() - startedAt
         };
+      } catch {
+        if (timer) clearTimeout(timer);
+        this._voiceRefineFailedUntil.set(failKey, Date.now() + 5 * 60 * 1000);
       }
-      const sanitized = sanitizeRefinedTranscript(resp.reply, fallbackText);
-      const finalOut = sanitized || fallbackText;
-      return {
-        ok: true,
-        text: finalOut,
-        originalText: rawInput,
-        refined: finalOut !== rawInput,
-        usedAi: true,
-        provider: resp.model || resp.engine || target.engine,
-        nodeName: resp.nodeName || '',
-        durationMs: Date.now() - startedAt
-      };
-    } catch {
-      if (timer) clearTimeout(timer);
-      return {
-        ok: true,
-        text: fallbackText,
-        originalText: rawInput,
-        refined: fallbackText !== rawInput,
-        usedAi: false,
-        provider: 'glossary',
-        nodeName: '',
-        durationMs: Date.now() - startedAt
-      };
     }
+
+    return {
+      ok: true,
+      text: fallbackText,
+      originalText: rawInput,
+      refined: fallbackText !== rawInput,
+      usedAi: false,
+      provider: 'glossary',
+      nodeName: '',
+      durationMs: Date.now() - startedAt
+    };
   }
 
   deleteConversation(conversationId) {
