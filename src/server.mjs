@@ -148,7 +148,8 @@ import {
   verifyControlPinAndGrant,
   listControlPermissions,
   isControlProtectedPeerPath,
-  isTrustedPortalOriginValue
+  isTrustedPortalOriginValue,
+  isLocalOriginRestrictedPath
 } from './control-acl.mjs';
 import {
   ownSwarmId,
@@ -193,7 +194,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.17.53';
+let APP_VERSION = '5.17.54';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -1450,8 +1451,10 @@ function sendJson(res, status, data, extraHeaders = {}) {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Private-Network': 'true',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
-    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+    'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-File-Name',
+    ...(res.__tunlinkCorsHeaders || {}),
     ...extraHeaders
   });
   res.end(body);
@@ -1539,12 +1542,40 @@ function getTrustedPortalUrls() {
   try {
     urls.push(`http://${getPrimaryLanIp()}:${config.httpPort}`);
   } catch {}
+  try {
+    const ifaces = os.networkInterfaces();
+    for (const entries of Object.values(ifaces || {})) {
+      for (const info of entries || []) {
+        if (info && info.family === 'IPv4' && !info.internal && info.address) {
+          urls.push(`http://${info.address}:${config.httpPort}`);
+        }
+      }
+    }
+  } catch {}
   for (const peer of Object.values(config.trustedPeers || {})) {
     if (!peer || isBlocked(peer.nodeId)) continue;
     if (peer.remoteUrl) urls.push(peer.remoteUrl);
     if (peer.lanUrl) urls.push(peer.lanUrl);
     if (peer.tailscaleUrl) urls.push(peer.tailscaleUrl);
+    const pPort = Number(peer.httpPort) || 48788;
+    if (peer.lanIp) urls.push(`http://${peer.lanIp}:${pPort}`);
+    if (peer.tailscaleIp) urls.push(`http://${peer.tailscaleIp}:${pPort}`);
   }
+  try {
+    const liveNodes = typeof discovery !== 'undefined' && discovery?.getTrustedNodes ? discovery.getTrustedNodes() : [];
+    for (const node of liveNodes || []) {
+      if (!node || node.isSelf || isBlocked(node.nodeId)) continue;
+      if (node.publicUrl) urls.push(node.publicUrl);
+      if (node.remoteUrl) urls.push(node.remoteUrl);
+      if (node.lanUrl) urls.push(node.lanUrl);
+      if (node.tailscaleUrl) urls.push(node.tailscaleUrl);
+      if (node.activeUrl) urls.push(node.activeUrl);
+      const nPort = Number(node.httpPort) || 48788;
+      if (node.lanIp) urls.push(`http://${node.lanIp}:${nPort}`);
+      const tsIp = node.tailscaleIp || node.tailscale?.selfIp || '';
+      if (tsIp) urls.push(`http://${tsIp}:${nPort}`);
+    }
+  } catch {}
   return urls;
 }
 
@@ -2351,23 +2382,25 @@ async function handleRequest(req, res) {
       optPath = new URL(req.url, `http://${req.headers.host || 'localhost'}`).pathname;
     } catch {}
     const reqOrigin = String(req.headers.origin || '').trim();
-    if (isPinSensitivePath(optPath)) {
+    if (isPinSensitivePath(optPath) || isLocalOriginRestrictedPath(optPath)) {
       if (reqOrigin && !isTrustedPortalOrigin(req)) {
         res.writeHead(403, { Vary: 'Origin' });
         return res.end();
       }
       res.writeHead(204, {
         ...buildPinCorsHeaders(req),
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
-        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS'
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
+        'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+        'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-File-Name'
       });
       return res.end();
     }
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Private-Network': 'true',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Project-Id, X-Sub-Dir',
-      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS'
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
+      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+      'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-File-Name'
     });
     return res.end();
   }
@@ -2376,6 +2409,17 @@ async function handleRequest(req, res) {
   let pathname = url.pathname;
   const clientIp = getClientIp(req);
   const directRemoteIp = normalizeIp(req.socket?.remoteAddress || '');
+
+  if (isLocalRequest(req) && (isPinSensitivePath(pathname) || isLocalOriginRestrictedPath(pathname))) {
+    const restrictedCors = buildPinCorsHeaders(req);
+    res.__tunlinkCorsHeaders = {
+      ...restrictedCors,
+      'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-File-Name'
+    };
+    if (req.headers.origin && !isTrustedPortalOrigin(req)) {
+      return sendJson(res, 403, { error: 'Origin không được phép truy cập điều khiển máy cục bộ.' }, restrictedCors);
+    }
+  }
 
   try {
     // =========================================================
@@ -10943,7 +10987,9 @@ async function handleRequest(req, res) {
           'Content-Length': frame.buffer.length,
           'Cache-Control': 'no-store',
           'X-Screen-Width': String(frame.width),
-          'X-Screen-Height': String(frame.height)
+          'X-Screen-Height': String(frame.height),
+          'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height',
+          ...(res.__tunlinkCorsHeaders || {})
         });
         return res.end(frame.buffer);
       }
@@ -10983,7 +11029,10 @@ async function handleRequest(req, res) {
         res.writeHead(200, {
           'Content-Type': 'application/octet-stream',
           'Content-Length': f.size,
-          'X-File-Name': encodeURIComponent(sanitizeFileName(f.name))
+          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(sanitizeFileName(f.name))}`,
+          'X-File-Name': encodeURIComponent(sanitizeFileName(f.name)),
+          'Access-Control-Expose-Headers': 'X-File-Name',
+          ...(res.__tunlinkCorsHeaders || {})
         });
         return fs.createReadStream(f.fullPath).pipe(res);
       }

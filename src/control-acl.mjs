@@ -312,3 +312,48 @@ export function isTrustedPortalOriginValue(originHeader, allowedUrls = []) {
   }
   return allowedSet.has(normalizedOrigin);
 }
+
+/**
+ * Return true for local loopback control/settings/sensitive routes that must only accept
+ * cross-origin browser requests from verified TunLink portal origins.
+ */
+export function isLocalOriginRestrictedPath(pathname) {
+  const p = String(pathname || '').replace(/^\/\d+(?=\/api\/)/, '');
+  if (!p) return false;
+  if (p === '/api/control-acl' || p.startsWith('/api/control-acl/') || p === '/api/pair/regenerate') {
+    return true;
+  }
+  if (p === '/api/control/telemetry' || p === '/api/control/exec' || p === '/api/control/processes') {
+    return true;
+  }
+  if (
+    p.startsWith('/api/machine/') ||
+    p.startsWith('/api/remote/') ||
+    p.startsWith('/api/fs/') ||
+    p.startsWith('/api/terminal/')
+  ) {
+    return true;
+  }
+  if (p === '/api/node/settings-snapshot' || p === '/api/config') {
+    return true;
+  }
+  if (p.startsWith('/api/update/') || p === '/api/autopush/now') {
+    return true;
+  }
+  if (p === '/api/projects' || p.startsWith('/api/projects/')) {
+    return true;
+  }
+  if (p.startsWith('/api/storage/') || p.startsWith('/api/watchdog/') || p.startsWith('/api/integrations/')) {
+    return true;
+  }
+  if (p === '/api/task' || p === '/api/bridge/clipboard') {
+    return true;
+  }
+  if (p.startsWith('/api/swarm/') && p !== '/api/swarm/membership' && !p.startsWith('/api/swarm/join-')) {
+    return true;
+  }
+  if (p.startsWith('/api/peer-ai/')) {
+    return true;
+  }
+  return false;
+}

@@ -168,6 +168,28 @@ async function syncFocusedSlotSettings(force = false) {
     return focusedSlotSettings.data;
   }
   try {
+    const localBase = await ensureLocalAgentBaseUrlForNode(focused.nodeId);
+    if (localBase) {
+      try {
+        const localRes = await fetch(`${localBase}/api/node/settings-snapshot`, {
+          mode: 'cors',
+          cache: 'no-store'
+        });
+        if (localRes.ok) {
+          const data = await localRes.json();
+          focusedSlotSettings = {
+            slot: focused.slot,
+            nodeId: focused.nodeId,
+            nodeName: focused.nodeName,
+            data,
+            error: '',
+            unsupported: false,
+            fetchedAt: Date.now()
+          };
+          return data;
+        }
+      } catch {}
+    }
     const res = await fetch(`/${focused.slot}/api/node/settings-snapshot`);
     if (res.ok) {
       const data = await res.json();
@@ -213,6 +235,23 @@ async function slotApiFetch(apiPath, opts = {}) {
   const focused = getFocusedSlotNode();
   if (!focused || focused.isSelf) {
     return fetch(apiPath, opts);
+  }
+  const localBase = await ensureLocalAgentBaseUrlForNode(focused.nodeId);
+  if (localBase) {
+    try {
+      const localRes = await fetch(`${localBase}${apiPath}`, {
+        ...opts,
+        mode: 'cors',
+        cache: 'no-store'
+      });
+      if (localRes.status !== 401 && localRes.status !== 403 && localRes.status !== 404) {
+        const methodUpper = String(opts?.method || 'GET').toUpperCase();
+        if (localRes.ok && methodUpper !== 'GET') {
+          fetch('/api/mesh/sync', { method: 'POST' }).catch(() => {});
+        }
+        return localRes;
+      }
+    } catch {}
   }
   if (!focused.online) {
     const msg = `Máy /${focused.slot} (${focused.nodeName}) đang Offline — đã chặn để tránh ghi nhầm cài đặt sang Máy /1.`;
@@ -294,7 +333,7 @@ async function refreshLocalBrowserIdentityAndPin(force = false) {
   if (!force && localBrowserOwnPin && (Date.now() - localBrowserOwnPin.fetchedAt) < 15000) {
     return localBrowserOwnPin;
   }
-  if (!force && !localBrowserOwnPin && localBrowserAgent?.nodeId && (Date.now() - (localBrowserAgent.probedAt || 0)) < 15000) {
+  if (!force && !localBrowserOwnPin && localBrowserAgent?.nodeId && (Date.now() - (localBrowserAgent.aclCheckedAt || 0)) < 15000) {
     return null;
   }
   if (!force && localBrowserPinProbePromise) {
@@ -308,7 +347,7 @@ async function refreshLocalBrowserIdentityAndPin(force = false) {
         localBrowserOwnPin = null;
         return null;
       }
-      localBrowserAgent = { ...agent, probedAt: Date.now() };
+      localBrowserAgent = { ...agent, probedAt: Date.now(), aclCheckedAt: Date.now() };
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 1500);
       try {
@@ -345,6 +384,14 @@ async function refreshLocalBrowserIdentityAndPin(force = false) {
       }
       if (typeof activeHomeDetailNodeId === 'string' && activeHomeDetailNodeId) {
         updateHomeDetailHeader(activeHomeDetailNodeId);
+        if (activeHomeDetailNodeId === localBrowserAgent?.nodeId) {
+          const mswTxt = document.getElementById('msw-os-pill')?.textContent || '';
+          const malTxt = document.getElementById('mal-status-pill')?.textContent || '';
+          const msetTxt = document.getElementById('mset-summary-pill')?.textContent || '';
+          if (mswTxt.includes('🔒') || malTxt.includes('🔒') || msetTxt.includes('🔒')) {
+            loadMachineSetupPanel(activeHomeDetailNodeId);
+          }
+        }
       }
       return localBrowserOwnPin;
     } finally {
@@ -370,6 +417,102 @@ function getVerifiedOwnPinInfo(targetNodeId) {
     }
   }
   return null;
+}
+
+let pendingLocalAclRetryFn = null;
+
+function getLocalAgentBaseUrlForNode(nodeId) {
+  const cleanId = String(nodeId || '').trim();
+  if (!cleanId || cleanId === meshData?.selfNodeId) return '';
+  if (localBrowserOwnPin?.nodeId === cleanId && localBrowserOwnPin?.localBaseUrl) {
+    return localBrowserOwnPin.localBaseUrl;
+  }
+  if (localBrowserAgent?.nodeId === cleanId && localBrowserAgent?.localBaseUrl) {
+    return localBrowserAgent.localBaseUrl;
+  }
+  if (loginLocalAgent?.nodeId === cleanId && loginLocalAgent?.localBaseUrl) {
+    return loginLocalAgent.localBaseUrl;
+  }
+  return '';
+}
+
+function isConfirmedPhysicalLocalNode(nodeId) {
+  const cleanId = String(nodeId || '').trim();
+  if (!cleanId) return false;
+  if (cleanId === meshData?.selfNodeId && meshData?.isLocal) return true;
+  const knownLocalId = localBrowserOwnPin?.nodeId || localBrowserAgent?.nodeId || loginLocalAgent?.nodeId || '';
+  if (knownLocalId) return knownLocalId === cleanId;
+  if (
+    meshData?.viewerHintNodeId === cleanId &&
+    (meshData?.viewerHintReason === 'peer-ip' || meshData?.viewerHintReason === 'self-secondary-slot')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isPhysicalLocalTarget(nodeId) {
+  const cleanId = String(nodeId || '').trim();
+  if (!cleanId) return false;
+  if (isConfirmedPhysicalLocalNode(cleanId)) return true;
+  const knownLocalId = localBrowserOwnPin?.nodeId || localBrowserAgent?.nodeId || loginLocalAgent?.nodeId || '';
+  if (knownLocalId) return knownLocalId === cleanId;
+  const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === cleanId);
+  if (activeSlotNum && targetNode && Number(targetNode.slot) === Number(activeSlotNum)) {
+    return true;
+  }
+  return false;
+}
+
+async function ensureLocalAgentBaseUrlForNode(nodeId) {
+  const cleanId = String(nodeId || '').trim();
+  if (!cleanId || cleanId === meshData?.selfNodeId) return '';
+  const cached = getLocalAgentBaseUrlForNode(cleanId);
+  if (cached) return cached;
+  if (localBrowserPinProbePromise) {
+    await localBrowserPinProbePromise.catch(() => null);
+    const afterWait = getLocalAgentBaseUrlForNode(cleanId);
+    if (afterWait) return afterWait;
+  }
+  if (!localBrowserAgent?.aclCheckedAt || isPhysicalLocalTarget(cleanId)) {
+    await refreshLocalBrowserIdentityAndPin(false).catch(() => null);
+  }
+  return getLocalAgentBaseUrlForNode(cleanId);
+}
+
+async function meshOrLocalFetch(targetNodeId, {
+  localPath,
+  meshPath,
+  method = 'GET',
+  headers,
+  localHeaders,
+  meshHeaders,
+  localBody,
+  meshBody
+} = {}) {
+  const cleanId = String(targetNodeId || '').trim();
+  if (cleanId && cleanId !== meshData?.selfNodeId && localPath) {
+    const localBase = await ensureLocalAgentBaseUrlForNode(cleanId);
+    if (localBase) {
+      try {
+        const localRes = await fetch(`${localBase}${localPath}`, {
+          method,
+          headers: localHeaders || headers,
+          body: localBody,
+          mode: 'cors',
+          cache: 'no-store'
+        });
+        if (localRes.status !== 401 && localRes.status !== 403 && localRes.status !== 404) {
+          return localRes;
+        }
+      } catch {}
+    }
+  }
+  return fetch(meshPath, {
+    method,
+    headers: meshHeaders || headers,
+    body: meshBody
+  });
 }
 
 function applyAutoRedirectSlot(slotNum, nodeName = '') {
@@ -936,8 +1079,11 @@ function renderAll() {
       const tsTag = n.tailscaleIp || n.tailscale?.selfIp ? `<span class="tag tag-blue">TS: ${escapeHtml(n.tailscaleIp || n.tailscale?.selfIp)}</span>` : '';
       const rdTag = n.rustdeskId || n.rustdesk?.id ? `<span class="tag">🦀 ${escapeHtml(n.rustdeskId || n.rustdesk?.id)}</span>` : '';
       const cdTag = n.crossdeskId || n.crossdesk?.id ? `<span class="tag">💠 ${escapeHtml(n.crossdeskId || n.crossdesk?.id)}</span>` : '';
+      const isPhysicalSelfPeer = !n.isSelf && isConfirmedPhysicalLocalNode(n.nodeId);
       const lockTag = !n.isSelf && n.online && n.canControl === false
-        ? `<span class="tag tag-lock">🔒 Chưa có quyền ĐK</span>`
+        ? (isPhysicalSelfPeer
+          ? `<span class="tag tag-ok">🏠 Máy đang dùng</span>`
+          : `<span class="tag tag-lock">🔒 Chưa có quyền ĐK</span>`)
         : '';
       const isOtherSwarm = multiSwarmActive && !n.isSelf && n.inActiveSwarm === false;
       const otherSwarmTag = isOtherSwarm ? `<span class="tag tag-other-swarm">Swarm khác</span>` : '';
@@ -950,7 +1096,7 @@ function renderAll() {
 
       const safeNodeId = escapeJsAttr(n.nodeId);
       const safeNodeName = escapeJsAttr(n.nodeName);
-      const unlockPeerBtn = !n.isSelf && n.online && n.canControl === false
+      const unlockPeerBtn = !n.isSelf && n.online && n.canControl === false && !isPhysicalSelfPeer
         ? `<button type="button" class="btn btn-accent btn-xs" onclick="openPairKeypadModal('control-unlock', { targetNodeId: '${safeNodeId}', targetNodeName: '${safeNodeName}' })">🔑 Xin cấp quyền truy cập</button>`
         : '';
 
@@ -1542,6 +1688,20 @@ function handleControlPermissionError(res, data, targetNodeId, targetNodeName = 
     const resolvedId = data.targetNodeId || targetNodeId || '';
     const node = (meshData?.nodes || []).find((n) => n.nodeId === resolvedId);
     const resolvedName = data.targetNodeName || targetNodeName || node?.nodeName || resolvedId || 'Máy đích';
+    if (isPhysicalLocalTarget(resolvedId)) {
+      const hubId =
+        (data?.requiredPeerNodeId && data.requiredPeerNodeId !== resolvedId ? data.requiredPeerNodeId : '') ||
+        meshData?.selfNodeId ||
+        '';
+      const hubNode = (meshData?.nodes || []).find((n) => n.nodeId === hubId);
+      const hubName = hubNode?.nodeName || getSelfNodeName() || hubId || 'Hub';
+      pendingLocalAclRetryFn = typeof retryFn === 'function' ? retryFn : null;
+      showToast(`🛡️ Bạn đang ngồi trên ${resolvedName} — cấp quyền trực tiếp không cần PIN...`);
+      if (hubId && typeof window.grantHubControlOnLocalAgent === 'function') {
+        window.grantHubControlOnLocalAgent(resolvedId, hubId, hubName, retryFn);
+      }
+      return true;
+    }
     openPairKeypadModal('control-unlock', {
       targetNodeId: resolvedId,
       targetNodeName: resolvedName,
@@ -1635,8 +1795,9 @@ async function postGrantControlAcl(targetHostId, targetHostName, peerNodeId, pee
       body: JSON.stringify({ nodeId: peerNodeId, nodeName: peerNodeName })
     });
   }
-  if (ownPinInfo?.localBaseUrl) {
-    return await fetch(`${ownPinInfo.localBaseUrl}/api/control-acl/grant`, {
+  const localBase = ownPinInfo?.localBaseUrl || await ensureLocalAgentBaseUrlForNode(targetHostId);
+  if (localBase) {
+    return await fetch(`${localBase}/api/control-acl/grant`, {
       method: 'POST',
       mode: 'cors',
       headers: { 'Content-Type': 'application/json' },
@@ -2608,18 +2769,35 @@ async function loadExplorerDir(dirPath) {
   const listEl = document.getElementById('exp-list');
   listEl.innerHTML = '<p class="muted">Đang tải thư mục...</p>';
   try {
-    const res = await fetch(`/api/mesh/fs/list?nodeId=${encodeURIComponent(nodeId)}&path=${encodeURIComponent(dirPath || '')}`);
+    const res = await meshOrLocalFetch(nodeId, {
+      localPath: `/api/fs/list?path=${encodeURIComponent(dirPath || '')}`,
+      meshPath: `/api/mesh/fs/list?nodeId=${encodeURIComponent(nodeId)}&path=${encodeURIComponent(dirPath || '')}`
+    });
     const data = await res.json();
     if (!res.ok) {
       if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
         const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
         const safeId = escapeHtml(nodeId).replace(/'/g, "\\'");
         const safeName = escapeHtml(data.targetNodeName || node?.nodeName || nodeId).replace(/'/g, "\\'");
-        listEl.innerHTML = `
-          <div class="control-access-banner">
-            <div class="control-access-msg">🔒 ${escapeHtml(data.error || 'Chưa được cấp quyền duyệt tệp trên máy này.')}</div>
-            <button type="button" class="btn btn-accent btn-xs" onclick="openPairKeypadModal('control-unlock', { targetNodeId: '${safeId}', targetNodeName: '${safeName}', onUnlocked: () => loadExplorerDir('') })">🔑 Xin cấp quyền truy cập (Nhập PIN)</button>
-          </div>`;
+        if (isPhysicalLocalTarget(nodeId)) {
+          const hubId =
+            (data?.requiredPeerNodeId && data.requiredPeerNodeId !== nodeId ? data.requiredPeerNodeId : '') ||
+            meshData?.selfNodeId ||
+            '';
+          const safeHubId = escapeJsAttr(hubId);
+          const safeHubName = escapeJsAttr(getSelfNodeName() || hubId || 'Hub');
+          listEl.innerHTML = `
+            <div class="control-access-banner">
+              <div class="control-access-msg">🛡️ Bạn đang ngồi trên chính máy "${escapeHtml(node?.nodeName || nodeId)}" — bấm 1 chạm để mở quyền duyệt tệp cục bộ (không cần PIN).</div>
+              <button type="button" class="btn btn-accent btn-xs" onclick="grantHubControlOnLocalAgent('${safeId}', '${safeHubId}', '${safeHubName}', () => loadExplorerDir(''))">✅ Cấp quyền 1-Click</button>
+            </div>`;
+        } else {
+          listEl.innerHTML = `
+            <div class="control-access-banner">
+              <div class="control-access-msg">🔒 ${escapeHtml(data.error || 'Chưa được cấp quyền duyệt tệp trên máy này.')}</div>
+              <button type="button" class="btn btn-accent btn-xs" onclick="openPairKeypadModal('control-unlock', { targetNodeId: '${safeId}', targetNodeName: '${safeName}', onUnlocked: () => loadExplorerDir('') })">🔑 Xin cấp quyền truy cập (Nhập PIN)</button>
+            </div>`;
+        }
         handleControlPermissionError(res, data, nodeId, node?.nodeName || '', () => loadExplorerDir(dirPath));
         return;
       }
@@ -2643,16 +2821,20 @@ async function loadExplorerDir(dirPath) {
       listEl.innerHTML = '<p class="muted">Thư mục trống.</p>';
       return;
     }
+    const localDlBase = getLocalAgentBaseUrlForNode(nodeId);
     listEl.innerHTML = entries
       .map((item) => {
         const safePath = escapeJsAttr(item.path);
         const safeItemName = escapeJsAttr(item.name);
         const icon = item.isDirectory ? '📁' : '📄';
         const meta = item.isDirectory ? 'Thư mục' : formatBytes(item.size);
+        const dlHref = localDlBase
+          ? `${localDlBase}/api/fs/download?path=${encodeURIComponent(item.path)}`
+          : `/api/mesh/fs/download?nodeId=${encodeURIComponent(nodeId)}&path=${encodeURIComponent(item.path)}`;
         const actions = item.isDirectory
           ? `<button type="button" class="btn btn-xs btn-secondary" onclick="browseExplorerPath('${safePath}')">Mở</button>`
           : `<button type="button" class="btn btn-xs btn-secondary" onclick="openRemoteEditor('${safePath}')">✏️ Xem/Sửa</button>
-             <a class="btn btn-xs btn-ghost" href="/api/mesh/fs/download?nodeId=${encodeURIComponent(nodeId)}&path=${encodeURIComponent(item.path)}">⬇ Tải</a>`;
+             <a class="btn btn-xs btn-ghost" href="${escapeHtml(dlHref)}">⬇ Tải</a>`;
         return `
           <div class="exp-row">
             <div class="exp-name" onclick="${item.isDirectory ? `browseExplorerPath('${safePath}')` : `openRemoteEditor('${safePath}')`}">
@@ -2682,7 +2864,10 @@ window.browseExplorerPath = function (p) {
 let editorContext = { nodeId: '', path: '' };
 window.openRemoteEditor = async function (filePath) {
   const nodeId = document.getElementById('exp-target-node').value;
-  const res = await fetch(`/api/mesh/fs/read?nodeId=${encodeURIComponent(nodeId)}&path=${encodeURIComponent(filePath)}`);
+  const res = await meshOrLocalFetch(nodeId, {
+    localPath: `/api/fs/read?path=${encodeURIComponent(filePath)}`,
+    meshPath: `/api/mesh/fs/read?nodeId=${encodeURIComponent(nodeId)}&path=${encodeURIComponent(filePath)}`
+  });
   const data = await res.json();
   if (!res.ok) return showToast(`⚠️ ${data.error}`);
   editorContext = { nodeId, path: data.path };
@@ -2697,10 +2882,13 @@ document.getElementById('btn-editor-close').addEventListener('click', () => {
 });
 document.getElementById('btn-editor-save').addEventListener('click', async () => {
   const content = document.getElementById('editor-content').value;
-  const res = await fetch('/api/mesh/fs/write', {
+  const res = await meshOrLocalFetch(editorContext.nodeId, {
+    localPath: '/api/fs/write',
+    meshPath: '/api/mesh/fs/write',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId: editorContext.nodeId, path: editorContext.path, content })
+    localBody: JSON.stringify({ path: editorContext.path, content }),
+    meshBody: JSON.stringify({ targetNodeId: editorContext.nodeId, path: editorContext.path, content })
   });
   const data = await res.json();
   if (!res.ok) return showToast(`❌ ${data.error}`);
@@ -2712,10 +2900,13 @@ window.renameRemoteEntry = async function (oldPath, currentName) {
   const newName = prompt(`Đổi tên "${currentName}" thành:`, currentName);
   if (!newName || newName.trim() === currentName) return;
   const targetNodeId = document.getElementById('exp-target-node').value;
-  const res = await fetch('/api/mesh/fs/rename', {
+  const res = await meshOrLocalFetch(targetNodeId, {
+    localPath: '/api/fs/rename',
+    meshPath: '/api/mesh/fs/rename',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId, oldPath, newName: newName.trim() })
+    localBody: JSON.stringify({ oldPath, newName: newName.trim() }),
+    meshBody: JSON.stringify({ targetNodeId, oldPath, newName: newName.trim() })
   });
   const data = await res.json();
   if (!res.ok) return showToast(`❌ ${data.error}`);
@@ -2726,10 +2917,13 @@ window.renameRemoteEntry = async function (oldPath, currentName) {
 window.deleteRemoteEntry = async function (targetPath, name) {
   if (!confirm(`Xóa vĩnh viễn "${name}" trên máy đích?`)) return;
   const targetNodeId = document.getElementById('exp-target-node').value;
-  const res = await fetch('/api/mesh/fs/delete', {
+  const res = await meshOrLocalFetch(targetNodeId, {
+    localPath: '/api/fs/delete',
+    meshPath: '/api/mesh/fs/delete',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId, path: targetPath })
+    localBody: JSON.stringify({ path: targetPath }),
+    meshBody: JSON.stringify({ targetNodeId, path: targetPath })
   });
   const data = await res.json();
   if (!res.ok) return showToast(`❌ ${data.error}`);
@@ -2749,10 +2943,13 @@ document.getElementById('btn-exp-mkdir').addEventListener('click', async () => {
   const name = prompt('Tên thư mục mới:');
   if (!name || !name.trim()) return;
   const targetNodeId = document.getElementById('exp-target-node').value;
-  const res = await fetch('/api/mesh/fs/mkdir', {
+  const res = await meshOrLocalFetch(targetNodeId, {
+    localPath: '/api/fs/mkdir',
+    meshPath: '/api/mesh/fs/mkdir',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId, parentPath: explorerState.currentPath, name: name.trim() })
+    localBody: JSON.stringify({ parentPath: explorerState.currentPath, name: name.trim() }),
+    meshBody: JSON.stringify({ targetNodeId, parentPath: explorerState.currentPath, name: name.trim() })
   });
   const data = await res.json();
   if (!res.ok) return showToast(`❌ ${data.error}`);
@@ -2768,14 +2965,21 @@ expUploadInput.addEventListener('change', async () => {
   const targetNodeId = document.getElementById('exp-target-node').value;
   for (const f of files) {
     showToast(`⬆️ Đang upload ${f.name}...`);
-    const res = await fetch('/api/mesh/fs/upload', {
+    const res = await meshOrLocalFetch(targetNodeId, {
+      localPath: '/api/fs/upload',
+      meshPath: '/api/mesh/fs/upload',
       method: 'POST',
-      headers: {
+      localHeaders: {
+        'X-Target-Dir': encodeURIComponent(explorerState.currentPath),
+        'X-File-Name': encodeURIComponent(f.name)
+      },
+      meshHeaders: {
         'X-Target-Node': encodeURIComponent(targetNodeId),
         'X-Target-Dir': encodeURIComponent(explorerState.currentPath),
         'X-File-Name': encodeURIComponent(f.name)
       },
-      body: f
+      localBody: f,
+      meshBody: f
     });
     const data = await res.json();
     if (!res.ok) showToast(`❌ Lỗi upload ${f.name}: ${data.error}`);
@@ -2808,10 +3012,17 @@ async function executeTerminalCommand(cmd) {
 
   btn.disabled = true;
   try {
-    const res = await fetch('/api/mesh/terminal/exec', {
+    const res = await meshOrLocalFetch(targetNodeId, {
+      localPath: '/api/terminal/exec',
+      meshPath: '/api/mesh/terminal/exec',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      localBody: JSON.stringify({
+        sessionId: `web-${targetNodeId}`,
+        command: cmd,
+        cwd: termCwds[targetNodeId] || ''
+      }),
+      meshBody: JSON.stringify({
         targetNodeId,
         sessionId: `web-${targetNodeId}`,
         command: cmd,
@@ -3005,7 +3216,10 @@ async function loadTelemetry() {
   const strip = document.getElementById('telemetry-strip');
   strip.innerHTML = '<span class="muted">Đang đo thông số trực tiếp...</span>';
   try {
-    const res = await fetch(`/api/mesh/telemetry?nodeId=${encodeURIComponent(nodeId)}`);
+    const res = await meshOrLocalFetch(nodeId, {
+      localPath: '/api/control/telemetry',
+      meshPath: `/api/mesh/telemetry?nodeId=${encodeURIComponent(nodeId)}`
+    });
     const data = await readJsonResponseSafe(res, { error: `Phản hồi không hợp lệ (HTTP ${res.status})` });
     if (!res.ok) {
       strip.innerHTML = `<span class="muted">⚠️ ${escapeHtml(data.error || 'Không lấy được thông số')}</span>`;
@@ -3051,10 +3265,13 @@ window.sendControlAction = async function (action, needConfirm = false) {
   const label = node?.nodeName || targetNodeId;
   if (needConfirm && !confirm(`Xác nhận gửi lệnh "${action}" tới máy "${label}"?`)) return;
 
-  const res = await fetch('/api/mesh/control', {
+  const res = await meshOrLocalFetch(targetNodeId, {
+    localPath: '/api/control/exec',
+    meshPath: '/api/mesh/control',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId, action })
+    localBody: JSON.stringify({ action }),
+    meshBody: JSON.stringify({ targetNodeId, action })
   });
   const data = await res.json();
   if (!res.ok) {
@@ -3073,10 +3290,13 @@ window.pushClipboardToTarget = async function (overrideNodeId = null) {
     text = prompt('Trình duyệt chặn đọc Clipboard tự động — dán nội dung muốn gửi sang máy kia:') || '';
   }
   if (!text) return showToast('Clipboard đang trống.');
-  const res = await fetch('/api/mesh/control', {
+  const res = await meshOrLocalFetch(targetNodeId, {
+    localPath: '/api/control/exec',
+    meshPath: '/api/mesh/control',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId, action: 'clipboard_set', value: text })
+    localBody: JSON.stringify({ action: 'clipboard_set', value: text }),
+    meshBody: JSON.stringify({ targetNodeId, action: 'clipboard_set', value: text })
   });
   const data = await res.json();
   if (!res.ok) {
@@ -3088,10 +3308,13 @@ window.pushClipboardToTarget = async function (overrideNodeId = null) {
 
 window.pullClipboardFromTarget = async function (overrideNodeId = null) {
   const targetNodeId = overrideNodeId || document.getElementById('ctrl-target-node').value;
-  const res = await fetch('/api/mesh/control', {
+  const res = await meshOrLocalFetch(targetNodeId, {
+    localPath: '/api/control/exec',
+    meshPath: '/api/mesh/control',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId, action: 'clipboard_get' })
+    localBody: JSON.stringify({ action: 'clipboard_get' }),
+    meshBody: JSON.stringify({ targetNodeId, action: 'clipboard_get' })
   });
   const data = await res.json();
   if (!res.ok) {
@@ -3109,10 +3332,13 @@ window.pullClipboardFromTarget = async function (overrideNodeId = null) {
 window.killRemoteProcess = async function (pid, name) {
   const targetNodeId = document.getElementById('ctrl-target-node').value;
   if (!confirm(`Dừng tiến trình "${name}" (PID ${pid})?`)) return;
-  const res = await fetch('/api/mesh/control', {
+  const res = await meshOrLocalFetch(targetNodeId, {
+    localPath: '/api/control/exec',
+    meshPath: '/api/mesh/control',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId, action: 'kill_process', pid })
+    localBody: JSON.stringify({ action: 'kill_process', pid }),
+    meshBody: JSON.stringify({ targetNodeId, action: 'kill_process', pid })
   });
   const data = await res.json();
   if (!res.ok) {
@@ -3167,9 +3393,10 @@ async function scheduleRemoteFrame(immediate = false) {
     const t0 = performance.now();
     try {
       const [q, mw] = (document.getElementById('remote-quality').value || '65|1280').split('|');
-      const res = await fetch(
-        `/api/mesh/remote/screen?nodeId=${encodeURIComponent(remoteState.nodeId)}&quality=${q}&maxWidth=${mw}`
-      );
+      const res = await meshOrLocalFetch(remoteState.nodeId, {
+        localPath: `/api/remote/screen?quality=${q}&maxWidth=${mw}`,
+        meshPath: `/api/mesh/remote/screen?nodeId=${encodeURIComponent(remoteState.nodeId)}&quality=${q}&maxWidth=${mw}`
+      });
       if (!res.ok) {
         let err = {};
         try { err = await res.json(); } catch {}
@@ -3235,10 +3462,13 @@ async function scheduleRemoteFrame(immediate = false) {
 async function postRemoteInput(payload) {
   if (!remoteState.open || !remoteState.nodeId) return;
   try {
-    const res = await fetch('/api/mesh/remote/input', {
+    const res = await meshOrLocalFetch(remoteState.nodeId, {
+      localPath: '/api/remote/input',
+      meshPath: '/api/mesh/remote/input',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetNodeId: remoteState.nodeId, ...payload })
+      localBody: JSON.stringify({ ...payload }),
+      meshBody: JSON.stringify({ targetNodeId: remoteState.nodeId, ...payload })
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -3989,10 +4219,13 @@ document.getElementById('btn-ctrl-open-url').addEventListener('click', async () 
   const targetNodeId = document.getElementById('ctrl-target-node').value;
   const val = document.getElementById('ctrl-open-url').value.trim();
   if (!val) return showToast('Vui lòng nhập URL cần mở (https://...)');
-  const res = await fetch('/api/mesh/control', {
+  const res = await meshOrLocalFetch(targetNodeId, {
+    localPath: '/api/control/exec',
+    meshPath: '/api/mesh/control',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId, action: 'open_url', value: val })
+    localBody: JSON.stringify({ action: 'open_url', value: val }),
+    meshBody: JSON.stringify({ targetNodeId, action: 'open_url', value: val })
   });
   const data = await res.json();
   if (!res.ok) {
@@ -4007,7 +4240,10 @@ document.getElementById('btn-load-procs').addEventListener('click', async () => 
   const nodeId = document.getElementById('ctrl-target-node').value;
   const list = document.getElementById('procs-list');
   list.innerHTML = '<p class="muted">Đang tải danh sách tiến trình...</p>';
-  const res = await fetch(`/api/mesh/processes?nodeId=${encodeURIComponent(nodeId)}`);
+  const res = await meshOrLocalFetch(nodeId, {
+    localPath: '/api/control/processes',
+    meshPath: `/api/mesh/processes?nodeId=${encodeURIComponent(nodeId)}`
+  });
   const data = await res.json();
   if (!res.ok) {
     handleControlPermissionError(res, data, nodeId, '', () => document.getElementById('btn-load-procs')?.click());
@@ -4765,7 +5001,7 @@ document.getElementById('btn-login-join-swarm')?.addEventListener('click', () =>
   if (!pop) window.open(joinUrl, '_blank');
 });
 
-window.addEventListener('message', (ev) => {
+window.addEventListener('message', async (ev) => {
   if (ev.data?.type === 'tunlink-swarm-joined') {
     try { localStorage.removeItem('tunlink_browser_node_id'); } catch {}
     if (typeof browserHeartbeatTimer !== 'undefined' && browserHeartbeatTimer) {
@@ -4781,8 +5017,17 @@ window.addEventListener('message', (ev) => {
     lastControlAclFp = '';
     lastHomeGridFp = '';
     showToast('✅ Đã cập nhật quyền điều khiển thành công!');
-    fetchMesh();
-    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+    await fetch('/api/mesh/sync', { method: 'POST' }).catch(() => {});
+    await Promise.all([fetchMesh(), refreshLocalBrowserIdentityAndPin(true)]);
+    if (activeHomeDetailNodeId) {
+      updateHomeDetailHeader(activeHomeDetailNodeId);
+      loadMachineSetupPanel(activeHomeDetailNodeId);
+    }
+    if (typeof pendingLocalAclRetryFn === 'function') {
+      const fn = pendingLocalAclRetryFn;
+      pendingLocalAclRetryFn = null;
+      try { await fn(); } catch {}
+    }
   }
 });
 
@@ -11975,23 +12220,25 @@ window.openLocalPinPopup = function (expectedNodeId = '') {
   if (!pop) window.open(url, '_blank');
 };
 
-window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hubNodeName = '') {
-  const info = getVerifiedOwnPinInfo(localNodeId);
+window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hubNodeName = '', onGranted = null) {
+  const localBase = getVerifiedOwnPinInfo(localNodeId)?.localBaseUrl || await ensureLocalAgentBaseUrlForNode(localNodeId);
   const localName = (meshData?.nodes || []).find((n) => n.nodeId === localNodeId)?.nodeName || localNodeId || 'máy';
-  if (!info?.localBaseUrl) {
+  if (!localBase) {
+    if (typeof onGranted === 'function') pendingLocalAclRetryFn = onGranted;
     const qs = new URLSearchParams({
       action: 'grant',
       expectedNodeId: localNodeId || '',
       peerNodeId: hubNodeId || '',
       peerNodeName: hubNodeName || 'Hub'
     });
-    const url = `http://127.0.0.1:48788/grant-control?${qs.toString()}`;
+    const port = localBrowserAgent?.localPort || 48788;
+    const url = `http://127.0.0.1:${port}/grant-control?${qs.toString()}`;
     const pop = window.open(url, 'tunlinkGrantAcl', 'width=460,height=340');
     if (!pop) window.open(url, '_blank');
     return;
   }
   try {
-    const res = await fetch(`${info.localBaseUrl}/api/control-acl/grant`, {
+    const res = await fetch(`${localBase}/api/control-acl/grant`, {
       method: 'POST',
       mode: 'cors',
       headers: { 'Content-Type': 'application/json' },
@@ -12006,30 +12253,36 @@ window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hub
     focusedSlotSettings = null;
     lastControlAclFp = '';
     lastHomeGridFp = '';
+    pendingLocalAclRetryFn = null;
+    await fetch('/api/mesh/sync', { method: 'POST' }).catch(() => {});
     await Promise.all([fetchMesh(), refreshLocalBrowserIdentityAndPin(true)]);
     if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+    if (typeof onGranted === 'function') {
+      try { await onGranted(); } catch {}
+    }
   } catch (err) {
     showToast(`❌ Lỗi kết nối máy cục bộ: ${err.message}`);
   }
 };
 
 window.revokeHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hubNodeName = '') {
-  const info = getVerifiedOwnPinInfo(localNodeId);
+  const localBase = getVerifiedOwnPinInfo(localNodeId)?.localBaseUrl || await ensureLocalAgentBaseUrlForNode(localNodeId);
   const localName = (meshData?.nodes || []).find((n) => n.nodeId === localNodeId)?.nodeName || localNodeId || 'máy';
-  if (!info?.localBaseUrl) {
+  if (!localBase) {
     const qs = new URLSearchParams({
       action: 'revoke',
       expectedNodeId: localNodeId || '',
       peerNodeId: hubNodeId || '',
       peerNodeName: hubNodeName || 'Hub'
     });
-    const url = `http://127.0.0.1:48788/grant-control?${qs.toString()}`;
+    const port = localBrowserAgent?.localPort || 48788;
+    const url = `http://127.0.0.1:${port}/grant-control?${qs.toString()}`;
     const pop = window.open(url, 'tunlinkGrantAcl', 'width=460,height=340');
     if (!pop) window.open(url, '_blank');
     return;
   }
   try {
-    const res = await fetch(`${info.localBaseUrl}/api/control-acl/revoke`, {
+    const res = await fetch(`${localBase}/api/control-acl/revoke`, {
       method: 'POST',
       mode: 'cors',
       headers: { 'Content-Type': 'application/json' },
@@ -12044,6 +12297,7 @@ window.revokeHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hu
     focusedSlotSettings = null;
     lastControlAclFp = '';
     lastHomeGridFp = '';
+    await fetch('/api/mesh/sync', { method: 'POST' }).catch(() => {});
     await Promise.all([fetchMesh(), refreshLocalBrowserIdentityAndPin(true)]);
     if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
   } catch (err) {
@@ -12505,7 +12759,7 @@ function renderHomeMachineTiles(nodes) {
 
         <div class="hmc-foot">
           <div class="hmc-tags">${tags.join('')}</div>
-          <span class="hmc-cta">${!m.isSelf && m.online && !m.canControl ? '🔑 Xin cấp quyền →' : '🎮 Điều khiển &amp; Remote →'}</span>
+          <span class="hmc-cta">${(isViewerCard || isConfirmedPhysicalLocalNode(m.nodeId)) ? (isViewerCard ? '🎮 Điều khiển máy này →' : '🎮 Điều khiển &amp; Remote →') : (!m.isSelf && m.online && !m.canControl ? '🔑 Xin cấp quyền →' : '🎮 Điều khiển &amp; Remote →')}</span>
         </div>
       </div>`;
   }).join('');
@@ -12567,16 +12821,35 @@ document.getElementById('home-rename-form')?.addEventListener('submit', async (e
   if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '⏳...'; }
 
   try {
-    const res = await slotApiFetch('/api/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nodeName: cleanName })
-    });
+    const targetId = renamingNodeId || activeHomeDetailNodeId || getFocusedSlotNode()?.nodeId || meshData?.selfNodeId;
+    let res;
+    if (targetId && targetId !== meshData?.selfNodeId) {
+      const localBase = await ensureLocalAgentBaseUrlForNode(targetId);
+      if (localBase) {
+        try {
+          res = await fetch(`${localBase}/api/config`, {
+            method: 'POST',
+            mode: 'cors',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ nodeName: cleanName })
+          });
+          if (res.status === 401 || res.status === 403 || res.status === 404) res = null;
+        } catch {
+          res = null;
+        }
+      }
+    }
+    if (!res) {
+      res = await slotApiFetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nodeName: cleanName })
+      });
+    }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       return showToast(`❌ ${data.error || 'Không đổi được tên máy.'}`);
     }
-    const targetId = renamingNodeId || activeHomeDetailNodeId || getFocusedSlotNode()?.nodeId || meshData?.selfNodeId;
     const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === targetId);
     if (targetNode) targetNode.nodeName = cleanName;
     const settingsInput = document.getElementById('input-node-name');
@@ -12586,6 +12859,9 @@ document.getElementById('home-rename-form')?.addEventListener('submit', async (e
     isRenamingMachine = false;
     renamingNodeId = '';
     document.getElementById('home-rename-form')?.classList.add('hidden');
+    if (targetId && targetId !== meshData?.selfNodeId) {
+      await fetch('/api/mesh/sync', { method: 'POST' }).catch(() => {});
+    }
     await fetchMesh();
     if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
     showToast(`✅ Đã đổi tên máy thành "${cleanName}"!`);
@@ -12709,7 +12985,7 @@ function updateHomeDetailHeader(nodeId) {
 
   // Show "✏️ Đổi tên máy" ONLY for the active current machine itself — NEVER for other machines!
   const activeOwnNodeId = getFocusedSlotNode()?.nodeId || meshData?.selfNodeId || '';
-  const canRenameThisMachine = Boolean(node.nodeId === activeOwnNodeId);
+  const canRenameThisMachine = Boolean(node.nodeId === activeOwnNodeId || isConfirmedPhysicalLocalNode(node.nodeId));
   if (!canRenameThisMachine && isRenamingMachine) {
     isRenamingMachine = false;
     renamingNodeId = '';
@@ -12762,7 +13038,7 @@ function updateHomeDetailHeader(nodeId) {
   const isLocalAgentNode = Boolean(
     !node.isSelf && (localBrowserAgent?.nodeId === node.nodeId || loginLocalAgent?.nodeId === node.nodeId)
   );
-  const isPhysicalPeerHere = Boolean(!node.isSelf && (verifiedPin?.localBaseUrl || isFocusedPeerSlot || isLocalAgentNode));
+  const isPhysicalPeerHere = Boolean(!node.isSelf && (verifiedPin?.localBaseUrl || isFocusedPeerSlot || isLocalAgentNode || isConfirmedPhysicalLocalNode(node.nodeId)));
   const ownPinBadgeHtml = pinCode
     ? `<div class="btn-group"><span class="pill pill-blue">🔑 Mã PIN ${targetEsc}: <code>${escapeHtml(pinCode)}</code></span><button type="button" class="btn btn-ghost btn-xs" onclick="copyText('${pinSafe}', '📋 Đã copy Mã PIN của ${escapeJsAttr(node.nodeName)}!')">📋 Copy PIN</button></div>`
     : (isPhysicalPeerHere
@@ -12820,7 +13096,7 @@ function updateHomeDetailHeader(nodeId) {
         : `<div class="acl-rel-row is-locked">
             <div class="acl-rel-info">
               <span class="acl-rel-dir">${selfNameEsc} → ${peerNameEsc}</span>
-              <span class="acl-rel-state">🛡️ Bạn đang ngồi trên <strong>${peerNameEsc}</strong> — bấm nút bên phải để cấp quyền cho <strong>${selfNameEsc}</strong> điều khiển máy này ngay</span>
+              <span class="acl-rel-state">🛡️ Bạn đang ngồi trên <strong>${peerNameEsc}</strong> — thao tác điều khiển trên máy này chạy trực tiếp không cần PIN. Có thể bấm để cấp thêm quyền từ xa cho <strong>${selfNameEsc}</strong></span>
             </div>
             <div class="acl-rel-actions">
               <button type="button" class="btn btn-accent btn-xs" onclick="grantHubControlOnLocalAgent('${safeId}', '${safeSelfIdAttr}', '${safeSelfNameAttr}')">✅ Cấp quyền cho ${selfNameEsc} (không cần PIN)</button>
@@ -13303,22 +13579,43 @@ async function loadMachineSoftware(nodeId) {
   if (statusEl) { statusEl.classList.add('hidden'); statusEl.textContent = ''; }
 
   try {
-    const res = await fetch(`/api/mesh/machine/software?nodeId=${encodeURIComponent(targetId)}`);
+    const res = await meshOrLocalFetch(targetId, {
+      localPath: '/api/machine/software',
+      meshPath: `/api/mesh/machine/software?nodeId=${encodeURIComponent(targetId)}`
+    });
     const data = await res.json();
     if (!res.ok) {
       if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
         const node = (meshData?.nodes || []).find((n) => n.nodeId === targetId);
         const safeId = escapeHtml(targetId).replace(/'/g, "\\'");
         const safeName = escapeHtml(data.targetNodeName || node?.nodeName || targetId).replace(/'/g, "\\'");
-        if (osPill) {
-          osPill.className = 'pill pill-busy';
-          osPill.textContent = '🔒 Cần Mã PIN';
+        if (isPhysicalLocalTarget(targetId)) {
+          const hubId =
+            (data?.requiredPeerNodeId && data.requiredPeerNodeId !== targetId ? data.requiredPeerNodeId : '') ||
+            meshData?.selfNodeId ||
+            '';
+          const safeHubId = escapeJsAttr(hubId);
+          const safeHubName = escapeJsAttr(getSelfNodeName() || hubId || 'Hub');
+          if (osPill) {
+            osPill.className = 'pill pill-busy';
+            osPill.textContent = '🛡️ Cần mở cục bộ';
+          }
+          grid.innerHTML = `
+            <div class="control-access-banner" style="grid-column:1 / -1;margin-bottom:0;">
+              <div class="control-access-msg">🛡️ Bạn đang ngồi trên chính máy "${escapeHtml(node?.nodeName || targetId)}" — bấm 1 chạm để cấp quyền trực tiếp (không cần PIN).</div>
+              <button type="button" class="btn btn-accent btn-xs" onclick="grantHubControlOnLocalAgent('${safeId}', '${safeHubId}', '${safeHubName}', () => loadMachineSetupPanel('${safeId}'))">✅ Cấp quyền 1-Click</button>
+            </div>`;
+        } else {
+          if (osPill) {
+            osPill.className = 'pill pill-busy';
+            osPill.textContent = '🔒 Cần Mã PIN';
+          }
+          grid.innerHTML = `
+            <div class="control-access-banner" style="grid-column:1 / -1;margin-bottom:0;">
+              <div class="control-access-msg">🔒 ${escapeHtml(data.error || 'Chưa được cấp quyền xem/cài phần mềm trên máy này.')}</div>
+              <button type="button" class="btn btn-accent btn-xs" onclick="openPairKeypadModal('control-unlock', { targetNodeId: '${safeId}', targetNodeName: '${safeName}', onUnlocked: () => loadMachineSetupPanel('${safeId}') })">🔑 Xin cấp quyền truy cập</button>
+            </div>`;
         }
-        grid.innerHTML = `
-          <div class="control-access-banner" style="grid-column:1 / -1;margin-bottom:0;">
-            <div class="control-access-msg">🔒 ${escapeHtml(data.error || 'Chưa được cấp quyền xem/cài phần mềm trên máy này.')}</div>
-            <button type="button" class="btn btn-accent btn-xs" onclick="openPairKeypadModal('control-unlock', { targetNodeId: '${safeId}', targetNodeName: '${safeName}', onUnlocked: () => loadMachineSetupPanel('${safeId}') })">🔑 Xin cấp quyền truy cập</button>
-          </div>`;
         return;
       }
       grid.innerHTML = `<span class="muted small-text">⚠️ ${escapeHtml(data.error || 'Không quét được danh sách phần mềm.')}</span>`;
@@ -13381,10 +13678,13 @@ async function triggerMachineSoftwareInstall(pkgId, btnEl = null) {
   }
 
   const doPost = async (sudoPassword = '') => {
-    const res = await fetch('/api/mesh/machine/software/install', {
+    const res = await meshOrLocalFetch(targetNodeId, {
+      localPath: '/api/machine/software/install',
+      meshPath: '/api/mesh/machine/software/install',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetNodeId, id: pkgId, sudoPassword })
+      localBody: JSON.stringify({ id: pkgId, sudoPassword }),
+      meshBody: JSON.stringify({ targetNodeId, id: pkgId, sudoPassword })
     });
     const data = await res.json().catch(() => ({}));
     return { res, data };
@@ -13435,7 +13735,10 @@ async function loadMachineAutoLogin(nodeId) {
   if (statusEl) { statusEl.classList.add('hidden'); statusEl.textContent = ''; }
 
   try {
-    const res = await fetch(`/api/mesh/machine/autologin?nodeId=${encodeURIComponent(targetId)}`);
+    const res = await meshOrLocalFetch(targetId, {
+      localPath: '/api/machine/autologin',
+      meshPath: `/api/mesh/machine/autologin?nodeId=${encodeURIComponent(targetId)}`
+    });
     const data = await res.json();
     if (!res.ok) {
       if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
@@ -13721,7 +14024,10 @@ async function loadMachineSettings(nodeId) {
   pill.textContent = 'Đang kiểm tra...';
   if (statusEl) { statusEl.classList.add('hidden'); statusEl.textContent = ''; }
   try {
-    const res = await fetch(`/api/mesh/machine/settings?nodeId=${encodeURIComponent(targetId)}`);
+    const res = await meshOrLocalFetch(targetId, {
+      localPath: '/api/machine/settings',
+      meshPath: `/api/mesh/machine/settings?nodeId=${encodeURIComponent(targetId)}`
+    });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
@@ -13750,10 +14056,13 @@ window.sendMachineSetting = async function (action, value = null) {
     statusEl.classList.remove('hidden');
   }
   try {
-    const res = await fetch('/api/mesh/machine/settings', {
+    const res = await meshOrLocalFetch(targetNodeId, {
+      localPath: '/api/machine/settings',
+      meshPath: '/api/mesh/machine/settings',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetNodeId, action, value })
+      localBody: JSON.stringify({ action, value }),
+      meshBody: JSON.stringify({ targetNodeId, action, value })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.ok === false) {
@@ -13840,10 +14149,19 @@ document.getElementById('mal-form')?.addEventListener('submit', async (e) => {
   }
 
   try {
-    const res = await fetch('/api/mesh/machine/autologin', {
+    const res = await meshOrLocalFetch(targetNodeId, {
+      localPath: '/api/machine/autologin',
+      meshPath: '/api/mesh/machine/autologin',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      localBody: JSON.stringify({
+        enabled: true,
+        username,
+        password,
+        domain,
+        sudoPassword: password
+      }),
+      meshBody: JSON.stringify({
         targetNodeId,
         enabled: true,
         username,
@@ -13890,10 +14208,13 @@ document.getElementById('btn-mal-disable')?.addEventListener('click', async (e) 
   btn.textContent = '⏳ Đang tắt...';
   try {
     const doDisable = async (sudoPassword = '') => {
-      const res = await fetch('/api/mesh/machine/autologin', {
+      const res = await meshOrLocalFetch(targetNodeId, {
+        localPath: '/api/machine/autologin',
+        meshPath: '/api/mesh/machine/autologin',
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ targetNodeId, enabled: false, sudoPassword })
+        localBody: JSON.stringify({ enabled: false, sudoPassword }),
+        meshBody: JSON.stringify({ targetNodeId, enabled: false, sudoPassword })
       });
       const data = await res.json().catch(() => ({}));
       return { res, data };
@@ -13967,19 +14288,28 @@ async function loadAllianceDefaultSettings() {
 window.loadAllianceDefaultSettings = loadAllianceDefaultSettings;
 
 document.getElementById('btn-request-control-access')?.addEventListener('click', () => {
-  const nodeId = document.getElementById('ctrl-target-node')?.value || currentHomeControlNodeId;
+  const nodeId = document.getElementById('ctrl-target-node')?.value || activeHomeDetailNodeId;
   const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
-  if (node && typeof openPairKeypadModal === 'function') {
+  if (!node) {
+    return showToast('⚠️ Hãy chọn máy cần cấp quyền trước.');
+  }
+  if (isPhysicalLocalTarget(node.nodeId)) {
+    const hubId = meshData?.selfNodeId || '';
+    const hubName = getSelfNodeName() || hubId || 'Hub';
+    return window.grantHubControlOnLocalAgent(node.nodeId, hubId, hubName, () => {
+      if (typeof loadTelemetry === 'function') loadTelemetry().catch(() => {});
+      loadMachineSetupPanel(node.nodeId);
+    });
+  }
+  if (typeof openPairKeypadModal === 'function') {
     openPairKeypadModal('control-unlock', {
       targetNodeId: node.nodeId,
       targetNodeName: node.nodeName || node.nodeId,
       onUnlocked: () => {
-        if (typeof loadTelemetryForTarget === 'function') loadTelemetryForTarget().catch(() => {});
+        if (typeof loadTelemetry === 'function') loadTelemetry().catch(() => {});
         fetchMesh();
       }
     });
-  } else {
-    showToast('⚠️ Hãy chọn máy cần cấp quyền trước.');
   }
 });
 
@@ -14914,7 +15244,10 @@ async function loadMachineReadiness(nodeId) {
   box.classList.remove('hidden');
   box.innerHTML = '<span class="muted small-text">🔍 Đang kiểm tra phần mềm sẵn sàng vào Swarm...</span>';
   try {
-    const res = await fetch(`/api/machine/readiness?nodeId=${encodeURIComponent(nodeId || '')}`);
+    const res = await meshOrLocalFetch(nodeId, {
+      localPath: '/api/machine/readiness',
+      meshPath: `/api/machine/readiness?nodeId=${encodeURIComponent(nodeId || '')}`
+    });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) {
       box.innerHTML = `<span class="muted small-text">⚠️ Chưa kiểm tra được độ sẵn sàng Swarm: ${escapeHtml(data.error || 'Offline')}</span>`;
