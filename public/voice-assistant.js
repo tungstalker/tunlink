@@ -397,8 +397,7 @@
       echoCancellation: Boolean(echoCancellation),
       noiseSuppression: true,
       autoGainControl: true,
-      channelCount: 1,
-      sampleRate: 48000
+      channelCount: 1
     };
     const cleanId = String(deviceId || '').trim();
     if (!cleanId) {
@@ -416,73 +415,29 @@
     }
   }
 
-  async function buildVocalCaptureChain(rawStream) {
+  async function createPassiveAnalyser(rawStream) {
     const noopCleanup = () => {};
     const Ctx = global.AudioContext || global.webkitAudioContext;
     if (!Ctx || !rawStream) {
-      return { stream: rawStream, analyser: null, cleanup: noopCleanup };
+      return { analyser: null, cleanup: noopCleanup };
     }
     try {
       if (!audioCtx) audioCtx = new Ctx();
       if (audioCtx.state === 'suspended') await audioCtx.resume().catch(() => {});
       const srcNode = audioCtx.createMediaStreamSource(rawStream);
       const an = typeof audioCtx.createAnalyser === 'function' ? audioCtx.createAnalyser() : null;
-      if (an) an.fftSize = 512;
-
-      const canStudioChain =
-        typeof audioCtx.createBiquadFilter === 'function' &&
-        typeof audioCtx.createDynamicsCompressor === 'function' &&
-        typeof audioCtx.createMediaStreamDestination === 'function';
-
-      if (!canStudioChain) {
-        if (an && srcNode) srcNode.connect(an);
-        return {
-          stream: rawStream,
-          analyser: an,
-          cleanup: () => {
-            try { srcNode?.disconnect(); } catch {}
-          }
-        };
+      if (an) {
+        an.fftSize = 512;
+        srcNode.connect(an);
       }
-
-      const hp = audioCtx.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.value = 85;
-      hp.Q.value = 0.7;
-
-      const presence = audioCtx.createBiquadFilter();
-      presence.type = 'peaking';
-      presence.frequency.value = 2800;
-      presence.Q.value = 1.1;
-      presence.gain.value = 3.0;
-
-      const comp = audioCtx.createDynamicsCompressor();
-      comp.threshold.value = -24;
-      comp.knee.value = 12;
-      comp.ratio.value = 4;
-      comp.attack.value = 0.003;
-      comp.release.value = 0.25;
-
-      const dest = audioCtx.createMediaStreamDestination();
-      srcNode.connect(hp);
-      hp.connect(presence);
-      presence.connect(comp);
-      comp.connect(dest);
-      if (an) comp.connect(an);
-
       return {
-        stream: dest?.stream || rawStream,
         analyser: an,
         cleanup: () => {
-          try { srcNode.disconnect(); } catch {}
-          try { hp.disconnect(); } catch {}
-          try { presence.disconnect(); } catch {}
-          try { comp.disconnect(); } catch {}
-          try { dest.disconnect?.(); } catch {}
+          try { srcNode?.disconnect(); } catch {}
         }
       };
     } catch {
-      return { stream: rawStream, analyser: null, cleanup: noopCleanup };
+      return { analyser: null, cleanup: noopCleanup };
     }
   }
 
@@ -568,6 +523,7 @@
     deviceId = '',
     vadSilenceMs = 1600,
     maxRecordMs = null,
+    projectContext = null,
     onStart = null,
     onInterim = null,
     onFinal = null,
@@ -588,9 +544,25 @@
     let maxTimer = null;
     let analyserSrc = null;
     let analyser = null;
-    let vocalCleanup = null;
+    let meterCleanup = null;
+    let shadowRec = null;
+    let shadowWatchdog = null;
+    let previewTimer = null;
+    let previewAbortCtrl = null;
     let browserSilenceTimer = null;
     let browserPulseTimer = null;
+
+    const buildTranscribeUrl = (usedMime, mode = 'final') => {
+      const parts = [
+        `lang=${encodeURIComponent(String(lang || 'vi-VN'))}`,
+        `mime=${encodeURIComponent(String(usedMime || 'audio/webm'))}`,
+        `mode=${mode === 'preview' ? 'preview' : 'final'}`
+      ];
+      if (projectContext?.hostNodeId) parts.push(`hostNodeId=${encodeURIComponent(String(projectContext.hostNodeId))}`);
+      if (projectContext?.projectId) parts.push(`projectId=${encodeURIComponent(String(projectContext.projectId))}`);
+      if (projectContext?.contextHint) parts.push(`hint=${encodeURIComponent(String(projectContext.contextHint).slice(0, 120))}`);
+      return `/api/chat/voice/transcribe?${parts.join('&')}`;
+    };
 
     const cleanupBrowserTimers = () => {
       if (browserSilenceTimer) {
@@ -604,7 +576,32 @@
       if (onLevel) onLevel(0);
     };
 
+    const cleanupPreviewAndShadow = () => {
+      if (shadowWatchdog) {
+        clearTimeout(shadowWatchdog);
+        shadowWatchdog = null;
+      }
+      if (previewTimer) {
+        clearTimeout(previewTimer);
+        previewTimer = null;
+      }
+      if (previewAbortCtrl) {
+        try { previewAbortCtrl.abort(); } catch {}
+        previewAbortCtrl = null;
+      }
+      if (shadowRec) {
+        try {
+          shadowRec.onresult = null;
+          shadowRec.onerror = null;
+          shadowRec.onend = null;
+          shadowRec.stop();
+        } catch {}
+        shadowRec = null;
+      }
+    };
+
     const cleanupMedia = () => {
+      cleanupPreviewAndShadow();
       if (meterTimer) {
         clearInterval(meterTimer);
         meterTimer = null;
@@ -613,9 +610,9 @@
         clearTimeout(maxTimer);
         maxTimer = null;
       }
-      if (vocalCleanup) {
-        try { vocalCleanup(); } catch {}
-        vocalCleanup = null;
+      if (meterCleanup) {
+        try { meterCleanup(); } catch {}
+        meterCleanup = null;
       }
       if (analyserSrc) {
         try { analyserSrc.disconnect(); } catch {}
@@ -656,15 +653,14 @@
         return;
       }
 
-      const vocalChain = await buildVocalCaptureChain(mediaStream);
+      const passiveMeter = await createPassiveAnalyser(mediaStream);
       if (stopped) {
-        vocalChain.cleanup?.();
+        passiveMeter.cleanup?.();
         cleanupMedia();
         return;
       }
-      vocalCleanup = vocalChain.cleanup;
-      analyser = vocalChain.analyser;
-      const recordStream = vocalChain.stream || mediaStream;
+      meterCleanup = passiveMeter.cleanup;
+      analyser = passiveMeter.analyser;
 
       const mimeType = pickRecorderMime();
       audioChunks = [];
@@ -672,12 +668,12 @@
         const recOpts = mimeType
           ? { mimeType, audioBitsPerSecond: 128000 }
           : { audioBitsPerSecond: 128000 };
-        mediaRec = new global.MediaRecorder(recordStream, recOpts);
+        mediaRec = new global.MediaRecorder(mediaStream, recOpts);
       } catch {
         try {
-          mediaRec = mimeType ? new global.MediaRecorder(recordStream, { mimeType }) : new global.MediaRecorder(recordStream);
+          mediaRec = mimeType ? new global.MediaRecorder(mediaStream, { mimeType }) : new global.MediaRecorder(mediaStream);
         } catch {
-          mediaRec = new global.MediaRecorder(recordStream);
+          mediaRec = new global.MediaRecorder(mediaStream);
         }
       }
 
@@ -691,7 +687,137 @@
       let submitSettled = false;
       const startedAt = Date.now();
 
-      // Adaptive noise floor + volume meter + VAD auto-stop
+      // Hybrid live-preview state (non-fatal; MediaRecorder remains source of truth)
+      let shadowFinalText = '';
+      let shadowInterim = '';
+      let shadowActive = false;
+      let shadowDisabled = false;
+      let shadowGotResult = false;
+      let previewInFlight = false;
+      let lastPreviewChunkCount = 0;
+      let lastServerPreviewText = '';
+
+      const launchShadowRec = () => {
+        if (stopped || discardAudio || shadowDisabled || !SpeechRecCtor) return;
+        try {
+          const srec = new SpeechRecCtor();
+          srec.lang = lang;
+          srec.interimResults = true;
+          srec.continuous = true;
+          shadowRec = srec;
+          shadowActive = true;
+
+          srec.onresult = (ev) => {
+            if (stopped || discardAudio || shadowRec !== srec) return;
+            shadowGotResult = true;
+            if (shadowWatchdog) {
+              clearTimeout(shadowWatchdog);
+              shadowWatchdog = null;
+            }
+            let fin = '';
+            let intm = '';
+            for (let i = 0; i < ev.results.length; i++) {
+              const r = ev.results[i];
+              const t = r?.[0]?.transcript || '';
+              if (r?.isFinal) fin += `${t} `;
+              else intm += t;
+            }
+            const cleanFin = fin.trim();
+            const cleanInt = intm.trim();
+            if (cleanFin) shadowFinalText = cleanFin;
+            shadowInterim = cleanInt;
+            const liveSeg = joinTranscript(shadowFinalText, shadowInterim);
+            if (liveSeg && onInterim) {
+              onInterim(joinTranscript(baseText, liveSeg));
+            }
+          };
+
+          srec.onerror = () => {
+            shadowDisabled = true;
+            shadowActive = false;
+            if (shadowWatchdog) {
+              clearTimeout(shadowWatchdog);
+              shadowWatchdog = null;
+            }
+            if (shadowRec === srec) {
+              try { srec.stop(); } catch {}
+              shadowRec = null;
+            }
+          };
+
+          srec.onend = () => {
+            if (shadowRec !== srec) return;
+            if (shadowInterim) {
+              shadowFinalText = joinTranscript(shadowFinalText, shadowInterim);
+              shadowInterim = '';
+            }
+            shadowRec = null;
+            if (!stopped && !discardAudio && !shadowDisabled) {
+              setTimeout(() => launchShadowRec(), 80);
+            } else {
+              shadowActive = false;
+            }
+          };
+
+          srec.start();
+        } catch {
+          shadowDisabled = true;
+          shadowActive = false;
+          shadowRec = null;
+        }
+      };
+
+      const scheduleNextPreview = (delayMs) => {
+        if (stopped || discardAudio || autoSubmit) return;
+        if (previewTimer) clearTimeout(previewTimer);
+        previewTimer = setTimeout(async () => {
+          previewTimer = null;
+          if (stopped || discardAudio) return;
+          const elapsed = Date.now() - startedAt;
+          const usedMimeNow = mediaRec?.mimeType || mimeType || 'audio/webm';
+          const canPreview =
+            (!shadowActive || shadowDisabled || !shadowGotResult) &&
+            !previewInFlight &&
+            audioChunks.length > 0 &&
+            audioChunks.length !== lastPreviewChunkCount &&
+            (heardSpeech || (elapsed >= 2000 && audioChunks.length >= 2));
+
+          if (canPreview) {
+            previewInFlight = true;
+            lastPreviewChunkCount = audioChunks.length;
+            const snapBlob = new Blob(audioChunks, { type: usedMimeNow });
+            previewAbortCtrl = typeof global.AbortController === 'function' ? new global.AbortController() : null;
+            try {
+              const pOpts = {
+                method: 'POST',
+                headers: {
+                  'Content-Type': usedMimeNow,
+                  'X-Voice-Lang': lang
+                },
+                body: snapBlob
+              };
+              if (previewAbortCtrl) pOpts.signal = previewAbortCtrl.signal;
+              const res = await fetch(buildTranscribeUrl(usedMimeNow, 'preview'), pOpts);
+              if (!stopped && !discardAudio && res.ok) {
+                const data = await res.json().catch(() => null);
+                const ptxt = String(data?.text || '').trim();
+                if (ptxt && !shadowGotResult && onInterim) {
+                  lastServerPreviewText = ptxt;
+                  onInterim(joinTranscript(baseText, ptxt));
+                }
+              }
+            } catch {} finally {
+              previewInFlight = false;
+              previewAbortCtrl = null;
+            }
+          }
+          const nextElapsed = Date.now() - startedAt;
+          const nextDelay = nextElapsed < 15000 ? 1800 : nextElapsed < 35000 ? 2800 : 4000;
+          scheduleNextPreview(nextDelay);
+        }, delayMs);
+      };
+
+      // Adaptive noise floor + passive volume meter + VAD auto-stop
       try {
         if (analyser) {
           const dataArr = new Uint8Array(analyser.fftSize);
@@ -716,6 +842,15 @@
             if (onLevel) onLevel(norm);
 
             if (rms > speechThreshold) {
+              if (!heardSpeech && shadowActive && !shadowGotResult && !shadowWatchdog) {
+                shadowWatchdog = setTimeout(() => {
+                  shadowWatchdog = null;
+                  if (!shadowGotResult) {
+                    shadowDisabled = true;
+                    shadowActive = false;
+                  }
+                }, 2800);
+              }
               heardSpeech = true;
               lastSpeechAt = Date.now();
             } else if (
@@ -744,12 +879,20 @@
 
       mediaRec.onstart = () => {
         if (onStart) onStart('server');
-        if (onState) onState('listening', '🎙️ Đang ghi âm giọng nói (Server AI)...');
+        if (onState) onState('listening', '🎙️ Đang nghe & ghi âm (GPU Whisper)...');
+        if (!autoSubmit) {
+          const isBrave = Boolean(global.navigator?.brave);
+          if (engine === 'auto' && SpeechRecCtor && !browserSttFailed && !isBrave) {
+            launchShadowRec();
+          }
+          scheduleNextPreview(1600);
+        }
       };
 
       mediaRec.onstop = async () => {
         const usedMime = mediaRec?.mimeType || mimeType || 'audio/webm';
         const duration = Date.now() - startedAt;
+        const altShadow = joinTranscript(shadowFinalText, shadowInterim).trim();
         cleanupMedia();
         mediaRec = null;
         if (discardAudio) {
@@ -767,11 +910,11 @@
           }
           return;
         }
-        if (blob.size < 450) {
+        if (blob.size < 450 && !altShadow && !lastServerPreviewText) {
           if (onError) onError('', 'no-speech');
           return;
         }
-        if (onState) onState('transcribing', '⏳ Đang chuyển giọng nói thành chữ...');
+        if (onState) onState('transcribing', '⏳ Đang chuyển giọng nói chuẩn xác bằng GPU Whisper...');
         try {
           const fetchOpts = {
             method: 'POST',
@@ -784,17 +927,23 @@
           if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
             fetchOpts.signal = AbortSignal.timeout(45_000);
           }
-          const res = await fetch(
-            `/api/chat/voice/transcribe?lang=${encodeURIComponent(lang)}&mime=${encodeURIComponent(usedMime)}`,
-            fetchOpts
-          );
+          const res = await fetch(buildTranscribeUrl(usedMime, 'final'), fetchOpts);
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
+            const recovered = altShadow || lastServerPreviewText;
+            if (recovered) {
+              if (submitSettled) return;
+              submitSettled = true;
+              const combinedFb = joinTranscript(baseText, recovered);
+              if (onFinal) onFinal(combinedFb, recovered, { altTranscript: altShadow, provider: 'preview-fallback' });
+              if (autoSubmit && onSubmit) onSubmit(combinedFb);
+              return;
+            }
             const code = data?.needsSttEngine ? 'needs-stt-engine' : 'transcribe-error';
             if (onError) onError(data?.error || `Lỗi chuyển giọng nói (HTTP ${res.status})`, code);
             return;
           }
-          const text = String(data.text || '').trim();
+          const text = String(data.text || '').trim() || lastServerPreviewText || altShadow;
           if (!text) {
             if (onError) onError('', 'no-speech');
             return;
@@ -802,9 +951,17 @@
           if (submitSettled) return;
           submitSettled = true;
           const combined = joinTranscript(baseText, text);
-          if (onFinal) onFinal(combined, text);
+          if (onFinal) onFinal(combined, text, { altTranscript: altShadow, provider: data.provider || 'server' });
           if (autoSubmit && onSubmit) onSubmit(combined);
         } catch (err) {
+          const recovered = altShadow || lastServerPreviewText;
+          if (recovered && !submitSettled) {
+            submitSettled = true;
+            const combinedFb = joinTranscript(baseText, recovered);
+            if (onFinal) onFinal(combinedFb, recovered, { altTranscript: altShadow, provider: 'preview-fallback' });
+            if (autoSubmit && onSubmit) onSubmit(combinedFb);
+            return;
+          }
           const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
           if (onError) {
             onError(
@@ -820,7 +977,7 @@
       };
 
       try {
-        mediaRec.start(250);
+        mediaRec.start(1000);
       } catch (err) {
         cleanupMedia();
         if (onError) onError(`Không bắt đầu ghi âm được: ${err?.message || ''}`, 'mic-error');
@@ -1147,7 +1304,15 @@
     };
   }
 
-  async function refineTranscript(rawText, { lang = 'vi-VN', leadAi = null, contextHint = '', timeoutMs = 22000 } = {}) {
+  async function refineTranscript(rawText, {
+    lang = 'vi-VN',
+    leadAi = null,
+    hostNodeId = '',
+    projectId = '',
+    contextHint = '',
+    altTranscript = '',
+    timeoutMs = 24000
+  } = {}) {
     const clean = String(rawText || '').trim();
     if (!clean) {
       return { ok: true, text: '', originalText: '', refined: false, usedAi: false, provider: 'none' };
@@ -1156,7 +1321,16 @@
       const fetchOpts = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: clean, language: lang, leadAi, contextHint, timeoutMs })
+        body: JSON.stringify({
+          text: clean,
+          altTranscript: String(altTranscript || '').trim(),
+          language: lang,
+          leadAi,
+          hostNodeId: String(hostNodeId || '').trim(),
+          projectId: String(projectId || '').trim(),
+          contextHint,
+          timeoutMs
+        })
       };
       if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
         fetchOpts.signal = AbortSignal.timeout(Math.max(4000, Number(timeoutMs) + 2500));

@@ -8748,6 +8748,23 @@ function startQchatListening({ autoSubmit = true } = {}) {
     return `${cleanP.trim()} ${cleanS}`;
   };
 
+  const getQchatVoiceContext = () => {
+    const leadVal = document.getElementById('qchat-lead-select')?.value || '';
+    const projSel = document.getElementById('qchat-project-select');
+    const projVal = projSel?.value || '';
+    const [nodeId, lEngine, lModel] = leadVal ? leadVal.split('|') : ['', '', ''];
+    const [hostNodeId, projectId] = projVal ? projVal.split('|') : ['', ''];
+    const contextHint = projectId && projSel?.selectedOptions?.[0]?.textContent
+      ? projSel.selectedOptions[0].textContent.trim()
+      : '';
+    return {
+      leadAi: nodeId ? { nodeId, engine: lEngine || 'local-ai', model: lModel || '' } : null,
+      hostNodeId: String(hostNodeId || '').trim(),
+      projectId: String(projectId || '').trim(),
+      contextHint
+    };
+  };
+
   const session = voice.createSession({
     lang,
     engine,
@@ -8755,6 +8772,7 @@ function startQchatListening({ autoSubmit = true } = {}) {
     continuous: !autoSubmit,
     baseText: basePrefix,
     deviceId,
+    projectContext: getQchatVoiceContext(),
     onStart: (used) => {
       if (mySeq !== qchatVoiceSeq) return;
       qchatListening = true;
@@ -8777,7 +8795,7 @@ function startQchatListening({ autoSubmit = true } = {}) {
         inp.scrollTop = inp.scrollHeight;
       }
     },
-    onFinal: async (combined, rawSegment = '') => {
+    onFinal: async (combined, rawSegment = '', meta = null) => {
       if (mySeq !== qchatVoiceSeq) return;
       qchatListening = false;
       qchatTranscribing = false;
@@ -8800,8 +8818,14 @@ function startQchatListening({ autoSubmit = true } = {}) {
       const shouldRefine = localStorage.getItem('tunlink_voice_ai_refine') !== '0';
       if (shouldRefine && !autoSubmit && spokenPart && voice.refineTranscript) {
         const expectedVal = inp ? inp.value : '';
+        const qCtx = getQchatVoiceContext();
         if (statusEl) statusEl.textContent = '✨ AI Swarm đang sửa chính tả tiếng Việt...';
-        const refRes = await voice.refineTranscript(spokenPart, { lang, timeoutMs: 22000 });
+        const refRes = await voice.refineTranscript(spokenPart, {
+          lang,
+          ...qCtx,
+          altTranscript: meta?.altTranscript || '',
+          timeoutMs: 24000
+        });
         if (mySeq !== qchatVoiceSeq) return;
         const nextVal = joinQchatPrefix(basePrefix, refRes?.text || spokenPart);
         if (inp && inp.value === expectedVal && nextVal) {
@@ -8814,13 +8838,14 @@ function startQchatListening({ autoSubmit = true } = {}) {
           } catch {}
         }
         if (statusEl) {
+          const projBadge = refRes?.usedAi && refRes?.projectName ? ` theo dự án ${refRes.projectName}` : '';
           statusEl.textContent = refRes?.usedAi
-            ? `✨ AI Swarm (${refRes.provider || 'AI'}) đã chuẩn hóa tiếng Việt — kiểm tra rồi bấm Giao việc`
+            ? `✨ AI Swarm (${refRes.provider || 'AI'}) đã chuẩn hóa tiếng Việt${projBadge} — kiểm tra rồi bấm Giao việc`
             : '✅ Đã điền chữ — kiểm tra rồi bấm Giao việc';
         }
       }
     },
-    onSubmit: async (combined) => {
+    onSubmit: async (combined, meta = null) => {
       if (mySeq !== qchatVoiceSeq) return;
       qchatListening = false;
       qchatTranscribing = false;
@@ -8829,7 +8854,12 @@ function startQchatListening({ autoSubmit = true } = {}) {
       const shouldRefine = localStorage.getItem('tunlink_voice_ai_refine') !== '0';
       if (finalCmd && shouldRefine && voice.refineTranscript) {
         if (statusEl) statusEl.textContent = '✨ AI Swarm đang chuẩn hóa câu lệnh...';
-        const refRes = await voice.refineTranscript(finalCmd, { lang, timeoutMs: 6500 });
+        const refRes = await voice.refineTranscript(finalCmd, {
+          lang,
+          ...getQchatVoiceContext(),
+          altTranscript: meta?.altTranscript || '',
+          timeoutMs: 6500
+        });
         if (mySeq !== qchatVoiceSeq) return;
         if (refRes?.text) finalCmd = String(refRes.text).trim();
       }

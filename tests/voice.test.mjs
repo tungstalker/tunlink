@@ -10,6 +10,7 @@ import {
   buildVoiceRefinePrompt,
   cleanTextForSpeech,
   detectLocalVoiceTools,
+  extractProjectVoiceTerms,
   getVoiceCapabilities,
   getVoiceVenvPaths,
   normalizeAudioMime,
@@ -377,7 +378,7 @@ test('applyVietnameseTechGlossary, buildVoiceRefinePrompt, and sanitizeRefinedTr
   const promptObj = buildVoiceRefinePrompt({ text: 'kiem tra tương linh', language: 'vi-VN', contextHint: 'TunLink' });
   assert.equal(promptObj.messages.length, 2);
   assert.match(promptObj.system, /KHÔNG trả lời câu hỏi/);
-  assert.match(promptObj.user, /Ngữ cảnh hiện tại: TunLink/);
+  assert.match(promptObj.user, /Dự án \/ ngữ cảnh hiện tại: TunLink/);
 
   const sanitized = sanitizeRefinedTranscript('<think>suy nghĩ...</think>\nĐoạn văn đã sửa: "Tối ưu lại đoạn chat trên tương linh và gít húp giúp anh."', 'toi uu tuong linh');
   assert.equal(sanitized, 'Tối ưu lại đoạn chat trên TunLink và GitHub giúp anh.');
@@ -501,7 +502,7 @@ test('SwarmOrchestrator.refineVoiceTranscript skips dead local Ollama lead and f
   }
 });
 
-test('getVoiceCapabilities reports highAccuracy GPU Whisper and TunLinkVoice auto mode prefers server GPU with vocal audio chain', async () => {
+test('getVoiceCapabilities reports highAccuracy GPU Whisper and TunLinkVoice auto mode streams live shadow/server preview with clean mic capture', async () => {
   const gpuCaps = await getVoiceCapabilities({
     aiPool: mockAiPool([]),
     localToolsOverride: {
@@ -519,15 +520,23 @@ test('getVoiceCapabilities reports highAccuracy GPU Whisper and TunLinkVoice aut
   assert.equal(gpuCaps.stt.providers[0].model, 'deepdml/faster-whisper-large-v3-turbo-ct2');
 
   const voiceJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'voice-assistant.js'), 'utf8');
+  const rawMicStream = { id: 'raw-mic', getTracks: () => [{ stop() {}, label: 'Studio Mic' }], getAudioTracks: () => [{ label: 'Studio Mic' }] };
   const recorderCalls = [];
+  const recorderStartSlices = [];
   const gumConstraints = [];
-  const createdFilters = [];
+  const transcribeUrls = [];
+  const shadowRecInstances = [];
   let compressorUsed = false;
-  let webSpeechStarted = false;
 
   class MockSpeechRecognition {
-    start() { webSpeechStarted = true; }
-    stop() {}
+    constructor() {
+      this.lang = '';
+      this.interimResults = false;
+      this.continuous = false;
+      shadowRecInstances.push(this);
+    }
+    start() { if (this.onstart) this.onstart(); }
+    stop() { if (this.onend) this.onend(); }
   }
 
   class MockMediaRecorder {
@@ -539,7 +548,8 @@ test('getVoiceCapabilities reports highAccuracy GPU Whisper and TunLinkVoice aut
       recorderCalls.push(this);
     }
     static isTypeSupported() { return true; }
-    start() {
+    start(timeslice = 0) {
+      recorderStartSlices.push(timeslice);
       this.state = 'recording';
       if (this.onstart) this.onstart();
     }
@@ -552,23 +562,11 @@ test('getVoiceCapabilities reports highAccuracy GPU Whisper and TunLinkVoice aut
     }
   }
 
-  const processedStream = { id: 'studio-stream', getTracks: () => [], getAudioTracks: () => [{ label: 'Studio Processed' }] };
   class MockAudioContext {
     constructor() { this.state = 'running'; }
     async resume() {}
     createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
-    createBiquadFilter() {
-      const f = { type: '', frequency: { value: 0 }, Q: { value: 0 }, gain: { value: 0 }, connect() {}, disconnect() {} };
-      createdFilters.push(f);
-      return f;
-    }
-    createDynamicsCompressor() {
-      compressorUsed = true;
-      return { threshold: { value: 0 }, knee: { value: 0 }, ratio: { value: 0 }, attack: { value: 0 }, release: { value: 0 }, connect() {}, disconnect() {} };
-    }
-    createMediaStreamDestination() {
-      return { stream: processedStream, disconnect() {} };
-    }
+    createDynamicsCompressor() { compressorUsed = true; return { connect() {} }; }
     createAnalyser() {
       return { fftSize: 512, getByteTimeDomainData(arr) { arr.fill(140); } };
     }
@@ -581,7 +579,7 @@ test('getVoiceCapabilities reports highAccuracy GPU Whisper and TunLinkVoice aut
       mediaDevices: {
         getUserMedia: async (c) => {
           gumConstraints.push(c);
-          return { getTracks: () => [{ stop() {}, label: 'Studio Mic' }], getAudioTracks: () => [{ label: 'Studio Mic' }] };
+          return rawMicStream;
         },
         enumerateDevices: async () => []
       }
@@ -591,6 +589,8 @@ test('getVoiceCapabilities reports highAccuracy GPU Whisper and TunLinkVoice aut
     AudioContext: MockAudioContext,
     SpeechRecognition: MockSpeechRecognition,
     MediaRecorder: MockMediaRecorder,
+    AbortController,
+    URLSearchParams,
     Blob,
     AbortSignal,
     URL,
@@ -599,7 +599,9 @@ test('getVoiceCapabilities reports highAccuracy GPU Whisper and TunLinkVoice aut
         return new Response(JSON.stringify({ stt: { available: true, highAccuracy: true, providers: [] }, tts: { available: true, providers: [] } }), { status: 200 });
       }
       if (String(url).startsWith('/api/chat/voice/transcribe')) {
-        return new Response(JSON.stringify({ ok: true, text: 'nhận diện gpu chuẩn xác' }), { status: 200 });
+        transcribeUrls.push(String(url));
+        const isPrev = String(url).includes('mode=preview');
+        return new Response(JSON.stringify({ ok: true, text: isPrev ? 'preview text' : 'kiểm tra DriverMobile trên TungProjectHotel-Admin' }), { status: 200 });
       }
       return new Response('{}', { status: 404 });
     },
@@ -611,21 +613,148 @@ test('getVoiceCapabilities reports highAccuracy GPU Whisper and TunLinkVoice aut
   sandbox.window = sandbox;
   vm.runInNewContext(voiceJs, sandbox);
 
-  let finalOut = '';
-  const sess = sandbox.TunLinkVoice.createSession({
+  // 1. Auto mode with SpeechRecognition available: shadow live onInterim + clean direct mediaStream + project query params + altTranscript on final
+  const interims1 = [];
+  let final1 = '';
+  let finalMeta1 = null;
+  const sess1 = sandbox.TunLinkVoice.createSession({
     engine: 'auto',
     autoSubmit: false,
-    onFinal: (txt) => { finalOut = txt; }
+    projectContext: { hostNodeId: 'n1', projectId: 'tungprojecthotel-admin', contextHint: 'TungProjectHotel-Admin' },
+    onInterim: (txt) => interims1.push(txt),
+    onFinal: (txt, _raw, meta) => { final1 = txt; finalMeta1 = meta; }
   });
-  await sess.start();
-  assert.equal(webSpeechStarted, false);
+  await sess1.start();
   assert.equal(gumConstraints[0].audio.echoCancellation, false);
-  assert.equal(createdFilters.some((f) => f.type === 'highpass' && f.frequency.value === 85), true);
-  assert.equal(createdFilters.some((f) => f.type === 'peaking' && f.frequency.value === 2800 && f.gain.value === 3), true);
-  assert.equal(compressorUsed, true);
-  assert.equal(recorderCalls[0].stream, processedStream);
+  assert.equal(compressorUsed, false);
+  assert.equal(recorderCalls[0].stream, rawMicStream);
   assert.equal(recorderCalls[0].audioBitsPerSecond, 128000);
-  sess.stop({ commit: true });
+  assert.equal(recorderStartSlices[0], 1000);
+  assert.equal(shadowRecInstances.length, 1);
+  shadowRecInstances[0].onresult({
+    results: [Object.assign([{ transcript: 'kiểm tra driver mobile' }], { isFinal: false })]
+  });
+  assert.equal(interims1[0], 'kiểm tra driver mobile');
+
+  sess1.stop({ commit: true });
   await new Promise((r) => setTimeout(r, 40));
-  assert.equal(finalOut, 'nhận diện gpu chuẩn xác');
+  assert.equal(final1, 'kiểm tra DriverMobile trên TungProjectHotel-Admin');
+  assert.equal(finalMeta1?.altTranscript, 'kiểm tra driver mobile');
+  assert.match(transcribeUrls[0], /mode=final/);
+  assert.match(transcribeUrls[0], /projectId=tungprojecthotel-admin/);
+
+  // 2. Brave / no Web Speech API: progressive mode=preview streams onInterim while recording, then mode=final commits
+  sandbox.navigator.brave = {};
+  const interims2 = [];
+  let final2 = '';
+  const sess2 = sandbox.TunLinkVoice.createSession({
+    engine: 'auto',
+    autoSubmit: false,
+    projectContext: { hostNodeId: 'n1', projectId: 'tungprojecthotel-admin' },
+    onInterim: (txt) => interims2.push(txt),
+    onFinal: (txt) => { final2 = txt; }
+  });
+  await sess2.start();
+  const mr2 = recorderCalls[1];
+  mr2.ondataavailable({ data: new Blob([new Uint8Array(600)], { type: 'audio/webm' }) });
+  mr2.ondataavailable({ data: new Blob([new Uint8Array(600)], { type: 'audio/webm' }) });
+  await new Promise((r) => setTimeout(r, 2100));
+  assert.ok(transcribeUrls.some((u) => u.includes('mode=preview')));
+  assert.ok(interims2.includes('preview text'));
+  sess2.stop({ commit: true });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(final2, 'kiểm tra DriverMobile trên TungProjectHotel-Admin');
+});
+
+test('extractProjectVoiceTerms and SwarmOrchestrator.getProjectVoiceContext inject active project terms and dual transcripts', async () => {
+  const projTerms = extractProjectVoiceTerms({
+    projectName: 'TungProjectHotel-Admin',
+    files: [
+      'DriverMobile/src/DriverDashboard.tsx',
+      'apps/superad/BookingCheckIn.tsx',
+      'node_modules/react/index.js',
+      '.env',
+      'src/index.ts'
+    ],
+    packageJson: {
+      name: 'hotel-admin',
+      description: 'Hotel PMS & Booking Management',
+      dependencies: { next: '15.0.0', electron: '31.0.0', prisma: '5.0.0' },
+      scripts: { 'build:desktop:superad': 'electron-builder', 'deploy:ota': 'node ota.js' }
+    },
+    readmeText: '# TungProjectHotel-Admin\n## Check-In & Check-Out API\n'
+  });
+
+  assert.equal(projTerms.projectName, 'TungProjectHotel-Admin');
+  assert.ok(projTerms.terms.includes('TungProjectHotel-Admin'));
+  assert.ok(projTerms.terms.includes('DriverMobile'));
+  assert.ok(projTerms.terms.includes('BookingCheckIn'));
+  assert.ok(projTerms.terms.includes('Next.js'));
+  assert.ok(projTerms.terms.includes('Electron'));
+  assert.equal(projTerms.terms.some((t) => t.toLowerCase().includes('.env') || t === 'index'), false);
+  assert.ok(projTerms.whisperPrompt.includes('TungProjectHotel-Admin'));
+
+  const dualPrompt = buildVoiceRefinePrompt({
+    text: 'kiểm tra driver mâu bài bên tung project hotel',
+    altTranscript: 'kiểm tra driver mobile bên tương linh',
+    language: 'vi-VN',
+    contextHint: 'TungProjectHotel-Admin',
+    projectTerms: projTerms.terms,
+    projectSummary: projTerms.summary
+  });
+  assert.match(dualPrompt.user, /Bản nhận diện chính \(GPU Whisper\)/);
+  assert.match(dualPrompt.user, /Bản nghe phụ trực tiếp/);
+  assert.match(dualPrompt.user, /DriverMobile/);
+
+  const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-proj-voice-'));
+  try {
+    const orch = new SwarmOrchestrator({
+      dataDir: tmpDataDir,
+      getConfig: () => ({ nodeId: 'n1', nodeName: 'Ubuntu-Main', activeModel: 'qwen3:8b' }),
+      getLinkedNodes: async () => [
+        { nodeId: 'n1', nodeName: 'Ubuntu-Main', isSelf: true, online: true, ollama: { available: true, models: [{ name: 'qwen3:8b' }] }, agents: {} }
+      ],
+      resolveTarget: () => ({ isSelf: true }),
+      peerAuthHeaders: () => ({})
+    });
+
+    let treeFetches = 0;
+    orch.hostGetTree = async () => {
+      treeFetches += 1;
+      return {
+        projectName: 'TungProjectHotel-Admin',
+        files: ['DriverMobile/OrderScreen.tsx', 'electron/MainWindow.ts']
+      };
+    };
+    orch.hostReadFiles = async () => [
+      { path: 'package.json', content: JSON.stringify({ name: 'hotel-admin', dependencies: { next: '15.0.0', electron: '31.0.0' } }) }
+    ];
+
+    let capturedUserPrompt = '';
+    orch.callNodeAi = async ({ messages }) => {
+      capturedUserPrompt = messages[1].content;
+      return { ok: true, engine: 'local-ai', model: 'qwen3:8b', nodeName: 'Ubuntu-Main', reply: 'Kiểm tra DriverMobile trên TungProjectHotel-Admin.' };
+    };
+
+    const res = await orch.refineVoiceTranscript({
+      text: 'kiểm tra driver mâu bài',
+      altTranscript: 'kiểm tra driver mobile',
+      hostNodeId: 'n1',
+      projectId: 'tungprojecthotel-admin'
+    });
+    assert.equal(res.usedAi, true);
+    assert.equal(res.projectName, 'TungProjectHotel-Admin');
+    assert.match(capturedUserPrompt, /DriverMobile/);
+    assert.match(capturedUserPrompt, /Bản nghe phụ trực tiếp/);
+
+    // Second call uses 5-min cache without re-fetching tree
+    await orch.refineVoiceTranscript({
+      text: 'kiểm tra electron',
+      hostNodeId: 'n1',
+      projectId: 'tungprojecthotel-admin'
+    });
+    assert.equal(treeFetches, 1);
+  } finally {
+    fs.rmSync(tmpDataDir, { recursive: true, force: true });
+  }
 });

@@ -436,7 +436,7 @@ const DEFAULT_VI_WHISPER_PROMPT =
   'TunLink, AI Swarm, GitHub, Cloudflare, Ubuntu, Windows, macOS, Ollama, Remote, Auto Sleep, Auto Shutdown, Voice Chat, Antigravity, SSH key, Docker, máy ảo, giao diện, cài đặt, mật khẩu, kết nối, điều khiển từ xa.';
 
 const VI_GLOSSARY_RULES = [
-  [/(?<![\p{L}\p{N}_])(?:tương\s+linh|tân\s+linh|tưng\s+linh|tơn\s+linh|tun\s+linh|tăng\s+linh|tu\s+linh|tân\s+link|tương\s+link|tun\s+link)(?![\p{L}\p{N}_])/giu, 'TunLink'],
+  [/(?<![\p{L}\p{N}_])(?:tương\s+linh|tân\s+linh|tưng\s+linh|tơn\s+linh|tôn\s+linh|tùn\s+linh|tún\s+linh|tùng\s+linh|tun\s+linh|tăng\s+linh|tu\s+linh|tôn\s+link|tân\s+link|tương\s+link|tun\s+link)(?![\p{L}\p{N}_])/giu, 'TunLink'],
   [/(?<![\p{L}\p{N}_])(?:ăn\s*ti\s*gra\s*vi\s*t[iy]|an\s*ti\s*gra\s*vi\s*t[iy]|anti\s+gravity)(?![\p{L}\p{N}_])/giu, 'Antigravity'],
   [/(?<![\p{L}\p{N}_])(?:gít\s+húp|gít\s+hắp|ghít\s+hắp|ghít\s+húp|git\s+húp|git\s+hắp|git\s+hub)(?![\p{L}\p{N}_])/giu, 'GitHub'],
   [/(?<![\p{L}\p{N}_])(?:clau\s+fle|clao\s+fle|clau\s+phờ\s+le|cloud\s+flare)(?![\p{L}\p{N}_])/giu, 'Cloudflare'],
@@ -464,29 +464,223 @@ export function applyVietnameseTechGlossary(raw) {
   return out;
 }
 
-export function buildVoiceRefinePrompt({ text, language = 'vi-VN', contextHint = '' } = {}) {
+const GENERIC_PROJECT_TERMS = new Set([
+  'src', 'app', 'apps', 'lib', 'libs', 'bin', 'out', 'tmp', 'temp', 'public', 'private', 'static',
+  'dist', 'build', 'coverage', 'node_modules', 'vendor', 'assets', 'styles', 'style', 'css', 'scss',
+  'img', 'images', 'fonts', 'icons', 'locales', 'i18n', 'index', 'main', 'entry', 'root', 'base',
+  'utils', 'util', 'helper', 'helpers', 'common', 'shared', 'types', 'type', 'test', 'tests', 'spec',
+  'mock', 'mocks', 'config', 'configs', 'constants', 'constant', 'readme', 'license', 'changelog',
+  'package', 'lock', 'gitignore', 'eslint', 'prettier', 'tsconfig', 'next', 'vite', 'start', 'dev',
+  'lint', 'format', 'clean', 'prepare', 'preinstall', 'postinstall', 'components', 'component',
+  'pages', 'page', 'layout', 'loading', 'error', 'not-found', 'route', 'routes', 'middleware', 'api',
+  'hooks', 'hook', 'context', 'contexts', 'store', 'stores', 'models', 'model', 'schemas', 'schema',
+  'services', 'service', 'controllers', 'controller', 'docs', 'doc', 'scripts', 'script', 'data'
+]);
+
+const DEP_TERM_MAP = [
+  ['next', 'Next.js'],
+  ['react', 'React'],
+  ['electron', 'Electron'],
+  ['prisma', 'Prisma'],
+  ['tailwindcss', 'Tailwind CSS'],
+  ['typescript', 'TypeScript'],
+  ['vite', 'Vite'],
+  ['vue', 'Vue'],
+  ['@nestjs/core', 'NestJS'],
+  ['nestjs', 'NestJS'],
+  ['express', 'Express'],
+  ['fastify', 'Fastify'],
+  ['pg', 'PostgreSQL'],
+  ['postgres', 'PostgreSQL'],
+  ['postgresql', 'PostgreSQL'],
+  ['mongoose', 'MongoDB'],
+  ['mongodb', 'MongoDB'],
+  ['redis', 'Redis'],
+  ['ioredis', 'Redis'],
+  ['socket.io', 'Socket.IO'],
+  ['tauri', 'Tauri'],
+  ['flutter', 'Flutter'],
+  ['rust', 'Rust'],
+  ['cargo', 'Rust'],
+  ['docker', 'Docker'],
+  ['android', 'Android']
+];
+
+/**
+ * Extracts domain and technical vocabulary from a project's metadata and file paths
+ * for Whisper initial_prompt and AI Swarm voice refinement.
+ */
+export function extractProjectVoiceTerms({
+  projectName = '',
+  files = [],
+  packageJson = null,
+  readmeText = '',
+  maxTerms = 45
+} = {}) {
+  const limit = Math.max(5, Math.min(80, Number(maxTerms) || 45));
+  const cleanProjectName = String(projectName || '').trim();
+  const terms = [];
+  const seenLower = new Set();
+
+  const addTerm = (raw) => {
+    const t = String(raw || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!t || t.length < 2 || t.length > 48) return;
+    if (/^\./.test(t) || /^[0-9a-f]{8,}$/i.test(t) || /^\d+$/.test(t)) return;
+    if (/secret|token|password|passwd|apikey|api_key|credential|private_key/i.test(t)) return;
+    const low = t.toLowerCase();
+    if (GENERIC_PROJECT_TERMS.has(low) || seenLower.has(low)) return;
+    seenLower.add(low);
+    terms.push(t);
+  };
+
+  if (cleanProjectName) {
+    addTerm(cleanProjectName);
+    for (const part of cleanProjectName.split(/[-_/]+/)) {
+      if (part.length >= 3) addTerm(part);
+    }
+  }
+
+  let pkgObj = packageJson;
+  if (typeof packageJson === 'string' && packageJson.trim()) {
+    try { pkgObj = JSON.parse(packageJson); } catch { pkgObj = null; }
+  }
+
+  let summary = '';
+  if (pkgObj && typeof pkgObj === 'object') {
+    if (pkgObj.name) addTerm(String(pkgObj.name).replace(/^@[^/]+\//, ''));
+    if (typeof pkgObj.description === 'string' && pkgObj.description.trim()) {
+      summary = pkgObj.description.replace(/\s+/g, ' ').trim().slice(0, 140);
+    }
+    const allDeps = Object.keys({
+      ...(pkgObj.dependencies && typeof pkgObj.dependencies === 'object' ? pkgObj.dependencies : {}),
+      ...(pkgObj.devDependencies && typeof pkgObj.devDependencies === 'object' ? pkgObj.devDependencies : {})
+    }).map((d) => d.toLowerCase());
+    for (const [depKey, label] of DEP_TERM_MAP) {
+      if (allDeps.some((d) => d === depKey || d.startsWith(`${depKey}/`) || d.includes(depKey))) {
+        addTerm(label);
+      }
+    }
+    if (pkgObj.scripts && typeof pkgObj.scripts === 'object') {
+      for (const sName of Object.keys(pkgObj.scripts)) {
+        for (const token of sName.split(/[:_-]+/)) {
+          if (token.length >= 3) addTerm(token);
+        }
+      }
+    }
+  }
+
+  const ignoredPathRe = /(?:^|\/)(?:node_modules|\.next|\.git|dist|build|coverage|\.vscode|\.cache|\.turbo)(?:\/|$)/i;
+  for (const relPath of Array.isArray(files) ? files : []) {
+    const normPath = String(relPath || '').replace(/\\/g, '/').trim();
+    if (!normPath || ignoredPathRe.test(normPath)) continue;
+    const segments = normPath.split('/').filter(Boolean);
+    if (segments.length === 0) continue;
+    if (segments.some((seg) => seg.startsWith('.'))) continue;
+    if (segments[0] && segments[0].length >= 3 && !segments[0].includes('.')) {
+      addTerm(segments[0]);
+    }
+    const leaf = segments[segments.length - 1] || '';
+    const baseName = leaf.replace(/\.[a-z0-9]{1,8}$/i, '');
+    if (baseName.length >= 3 && !/^[0-9a-f]{7,}$/i.test(baseName)) {
+      addTerm(baseName);
+    }
+    if (terms.length >= limit) break;
+  }
+
+  const readmeSnippet = String(readmeText || '').slice(0, 8192);
+  if (readmeSnippet) {
+    const lines = readmeSnippet.split(/\r?\n/);
+    for (const ln of lines) {
+      const m = ln.match(/^#{1,3}\s+(.+)$/);
+      if (!m) continue;
+      const cleanHeading = m[1]
+        .replace(/[`*_~[\]]/g, '')
+        .replace(/https?:\/\/\S+/g, '')
+        .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+        .trim();
+      if (cleanHeading && cleanHeading.length <= 45) {
+        addTerm(cleanHeading);
+        if (!summary && cleanHeading.length >= 6) summary = cleanHeading;
+      }
+      if (terms.length >= limit) break;
+    }
+  }
+
+  const trimmedTerms = terms.slice(0, limit);
+  const headPart = cleanProjectName ? `Dự án: ${cleanProjectName}.` : '';
+  let whisperPrompt = headPart;
+  if (trimmedTerms.length > 0) {
+    const prefix = headPart ? `${headPart} Thuật ngữ: ` : 'Thuật ngữ dự án: ';
+    const joined = [];
+    let curLen = prefix.length;
+    for (const term of trimmedTerms) {
+      if (term === cleanProjectName) continue;
+      const addLen = (joined.length > 0 ? 2 : 0) + term.length;
+      if (curLen + addLen > 218) break;
+      joined.push(term);
+      curLen += addLen;
+    }
+    whisperPrompt = joined.length > 0 ? `${prefix}${joined.join(', ')}.` : headPart;
+  }
+
+  return {
+    projectName: cleanProjectName,
+    terms: trimmedTerms,
+    summary,
+    whisperPrompt: whisperPrompt.slice(0, 220).trim()
+  };
+}
+
+export function buildVoiceRefinePrompt({
+  text,
+  altTranscript = '',
+  language = 'vi-VN',
+  contextHint = '',
+  projectTerms = [],
+  projectSummary = ''
+} = {}) {
   const langInfo = normalizeVoiceLang(language);
   const hintLine = String(contextHint || '').trim();
+  const cleanText = String(text || '').trim();
+  const cleanAlt = String(altTranscript || '').trim();
+  const cleanTerms = Array.isArray(projectTerms)
+    ? projectTerms.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 45)
+    : [];
+  const cleanSummary = String(projectSummary || '').trim().slice(0, 180);
+  const hasDistinctAlt = Boolean(cleanAlt && cleanAlt.toLowerCase() !== cleanText.toLowerCase());
   const isEn = langInfo.iso2 === 'en';
+
   const system = isEn
     ? [
         'You are a strict speech-to-text copy editor for TunLink.',
-        'Fix spelling, punctuation, capitalization, homophone STT errors, and tech terms (TunLink, AI Swarm, GitHub, Cloudflare, Ollama, Antigravity, Ubuntu, Windows, SSH key, Voice Chat, Auto Sleep, Docker, VM).',
+        'Fix spelling, punctuation, capitalization, homophone STT errors, and tech/project terms accurately.',
         'Preserve natural line breaks or add clean line breaks for multi-step thoughts.',
         'NEVER answer the prompt, NEVER add commentary, quotes, or markdown code fences. Return ONLY the corrected text.'
       ].join('\n')
     : [
         'Bạn là biên tập viên chuẩn hóa văn bản từ giọng nói tiếng Việt cho hệ thống TunLink.',
-        'Nhiệm vụ: Sửa lỗi chính tả, lỗi dấu thanh tiếng Việt, từ đồng âm do nhận diện giọng nói (STT) nghe nhầm, bổ sung dấu câu/viết hoa chuẩn, xuống dòng hợp lý nếu có nhiều ý, và chuẩn hóa thuật ngữ kỹ thuật/tiếng Anh (TunLink, AI Swarm, GitHub, Cloudflare, Ollama, Antigravity, Ubuntu, Windows, SSH key, Voice Chat, Auto Sleep, Docker, VM).',
+        'Nhiệm vụ: Sửa lỗi chính tả, lỗi dấu thanh tiếng Việt, từ đồng âm do nhận diện giọng nói (STT) nghe nhầm, bổ sung dấu câu/viết hoa chuẩn, xuống dòng hợp lý nếu có nhiều ý, và chuẩn hóa chính xác tên dự án/thuật ngữ kỹ thuật (TunLink, AI Swarm, GitHub, Cloudflare, Ollama, Antigravity, Ubuntu, Windows, SSH key, Voice Chat, Auto Sleep, Docker, VM và các thuật ngữ riêng của dự án đang chọn).',
+        hasDistinctAlt
+          ? 'Khi có cả bản GPU Whisper và bản nghe phụ trực tiếp, hãy đối chiếu cả hai để khôi phục đúng nhất câu nói thật của người dùng.'
+          : '',
         'QUY TẮC TUYỆT ĐỐI:',
         '- KHÔNG trả lời câu hỏi hay thực hiện yêu cầu trong đoạn văn.',
         '- KHÔNG thêm lời giải thích, tiêu đề, dấu ngoặc kép bao ngoài, hay markdown.',
         '- Giữ nguyên đại từ (anh/em/bạn/tôi) và đúng ý người nói, chỉ trả về DUY NHẤT đoạn văn bản đã biên tập hoàn chỉnh.'
-      ].join('\n');
+      ].filter(Boolean).join('\n');
 
   const user = [
-    hintLine ? `Ngữ cảnh hiện tại: ${hintLine}` : '',
-    `Văn bản gốc từ nhận diện giọng nói:\n${String(text || '').trim()}`
+    hintLine ? `Dự án / ngữ cảnh hiện tại: ${hintLine}` : '',
+    cleanSummary ? `Tóm tắt dự án: ${cleanSummary}` : '',
+    cleanTerms.length > 0
+      ? `Thuật ngữ / tên module riêng của dự án (ưu tiên chuẩn hóa đúng chính tả các từ nghe gần giống): ${cleanTerms.join(', ')}`
+      : '',
+    hasDistinctAlt
+      ? `Bản nhận diện chính (GPU Whisper):\n${cleanText}`
+      : `Văn bản gốc từ nhận diện giọng nói:\n${cleanText}`,
+    hasDistinctAlt
+      ? `Bản nghe phụ trực tiếp (tham khảo đối chiếu từ đồng âm/dấu thanh bị nghe nhầm):\n${cleanAlt}`
+      : ''
   ].filter(Boolean).join('\n\n');
 
   return {
@@ -544,16 +738,14 @@ def _condition_audio(audio_path):
         return audio
     audio = audio.astype(np.float32, copy=False)
     audio = audio - float(np.mean(audio))
-    if len(audio) > 1:
-        audio[1:] = audio[1:] - 0.97 * audio[:-1]
     rms = float(np.sqrt(np.mean(audio * audio)))
-    if 0.0005 < rms < 0.09:
-        gain = min(14.0, 0.10 / rms)
-        audio = (np.tanh(audio * gain) * 0.95).astype(np.float32, copy=False)
-    else:
-        peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
-        if peak > 0.98:
-            audio = (audio * (0.95 / peak)).astype(np.float32, copy=False)
+    peak = float(np.max(np.abs(audio)))
+    if rms > 0.0008 and peak > 0.0 and peak < 0.30:
+        gain = min(6.0, 0.08 / rms, 0.85 / peak)
+        if gain > 1.0:
+            audio = (audio * gain).astype(np.float32, copy=False)
+    elif peak > 0.99:
+        audio = (audio * (0.95 / peak)).astype(np.float32, copy=False)
     return np.ascontiguousarray(audio, dtype=np.float32)
 
 has_cuda = _cuda_ready()
@@ -582,26 +774,44 @@ for line in sys.stdin:
         audio_input = _condition_audio(req["path"])
         lang = req.get("language") or "vi"
         init_prompt = (req.get("initial_prompt") or "").strip() or None
-        segs, _ = model.transcribe(
-            audio_input,
-            language=lang,
-            beam_size=3,
-            initial_prompt=init_prompt,
-            vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 500, "speech_pad_ms": 300},
-            condition_on_previous_text=False
-        )
-        text = " ".join(s.text.strip() for s in segs).strip()
-        if not text:
-            segs2, _ = model.transcribe(
+        mode = (req.get("mode") or "final").lower()
+        if mode == "preview":
+            segs, _ = model.transcribe(
                 audio_input,
                 language=lang,
-                beam_size=3,
+                beam_size=1,
+                temperature=0.0,
                 initial_prompt=init_prompt,
-                vad_filter=False,
+                vad_filter=True,
+                vad_parameters={"threshold": 0.35, "min_silence_duration_ms": 400, "speech_pad_ms": 250},
                 condition_on_previous_text=False
             )
-            text = " ".join(s.text.strip() for s in segs2).strip()
+            text = " ".join(s.text.strip() for s in segs).strip()
+        else:
+            segs, _ = model.transcribe(
+                audio_input,
+                language=lang,
+                beam_size=5,
+                best_of=5,
+                temperature=[0.0, 0.2, 0.4],
+                initial_prompt=init_prompt,
+                vad_filter=True,
+                vad_parameters={"threshold": 0.35, "min_silence_duration_ms": 500, "speech_pad_ms": 400},
+                condition_on_previous_text=False
+            )
+            text = " ".join(s.text.strip() for s in segs).strip()
+            if not text:
+                segs2, _ = model.transcribe(
+                    audio_input,
+                    language=lang,
+                    beam_size=5,
+                    best_of=5,
+                    temperature=[0.0, 0.2, 0.4],
+                    initial_prompt=init_prompt,
+                    vad_filter=False,
+                    condition_on_previous_text=False
+                )
+                text = " ".join(s.text.strip() for s in segs2).strip()
         sys.stdout.write(json.dumps({"id": req_id, "ok": True, "text": text}) + "\\n")
     except Exception as exc:
         sys.stdout.write(json.dumps({"id": req_id, "ok": False, "error": str(exc)}) + "\\n")
@@ -724,7 +934,8 @@ class LocalWhisperWorker {
     return this.readyPromise;
   }
 
-  transcribe(pythonBin, audioPath, language, initialPrompt = '') {
+  transcribe(pythonBin, audioPath, language, initialPrompt = '', { mode = 'final' } = {}) {
+    const cleanMode = mode === 'preview' ? 'preview' : 'final';
     const run = async () => {
       await this._ensureStarted(pythonBin);
       this._bumpIdle();
@@ -739,7 +950,7 @@ class LocalWhisperWorker {
         }, 45_000);
         timer.unref?.();
         this.pending.set(id, { resolve, reject, timer });
-        this.proc.stdin.write(JSON.stringify({ id, path: audioPath, language, initial_prompt: initialPrompt }) + '\n');
+        this.proc.stdin.write(JSON.stringify({ id, path: audioPath, language, initial_prompt: initialPrompt, mode: cleanMode }) + '\n');
       });
     };
     const next = this.queue.then(run, run);
@@ -754,7 +965,7 @@ export function stopLocalVoiceWorker() {
   localWhisperWorker.stop();
 }
 
-async function transcribeWithLocalWhisper(providerCfg, audioBuffer, audioMeta, langInfo, prompt = '') {
+async function transcribeWithLocalWhisper(providerCfg, audioBuffer, audioMeta, langInfo, prompt = '', { mode = 'final' } = {}) {
   const tmpId = crypto.randomBytes(6).toString('hex');
   const tmpDir = path.join(os.tmpdir(), `tunlink-stt-${tmpId}`);
   fs.mkdirSync(tmpDir, { recursive: true });
@@ -762,14 +973,17 @@ async function transcribeWithLocalWhisper(providerCfg, audioBuffer, audioMeta, l
   fs.writeFileSync(audioPath, audioBuffer);
   const pyBin = providerCfg.pythonBin || 'python3';
   const env = providerCfg.kind === 'local-faster-whisper' ? getVoiceVenvEnv(pyBin) : getEnhancedEnv();
+  const cleanPrompt = String(prompt || '').trim();
   const initialPrompt = langInfo.iso2 === 'vi'
-    ? (prompt ? `${DEFAULT_VI_WHISPER_PROMPT} ${String(prompt).slice(0, 200)}` : DEFAULT_VI_WHISPER_PROMPT)
-    : String(prompt || '').slice(0, 240);
+    ? (cleanPrompt ? `${cleanPrompt.slice(0, 260)} ${DEFAULT_VI_WHISPER_PROMPT}`.slice(0, 380) : DEFAULT_VI_WHISPER_PROMPT)
+    : cleanPrompt.slice(0, 240);
+  const cleanMode = mode === 'preview' ? 'preview' : 'final';
   try {
     if (providerCfg.kind === 'local-faster-whisper') {
       try {
-        return await localWhisperWorker.transcribe(pyBin, audioPath, langInfo.iso2, initialPrompt);
+        return await localWhisperWorker.transcribe(pyBin, audioPath, langInfo.iso2, initialPrompt, { mode: cleanMode });
       } catch {
+        const beam = cleanMode === 'preview' ? 1 : 5;
         const pyScript = [
           'import os, sys, numpy as np',
           'from faster_whisper import WhisperModel, decode_audio',
@@ -783,13 +997,16 @@ async function transcribeWithLocalWhisper(providerCfg, audioBuffer, audioMeta, l
           'a = decode_audio(sys.argv[1], sampling_rate=16000).astype(np.float32, copy=False)',
           'if len(a):',
           '    a = a - float(np.mean(a))',
-          '    if len(a) > 1: a[1:] = a[1:] - 0.97 * a[:-1]',
           '    rms = float(np.sqrt(np.mean(a * a)))',
-          '    if 0.0005 < rms < 0.09: a = (np.tanh(a * min(14.0, 0.10 / rms)) * 0.95).astype(np.float32, copy=False)',
-          'segs, _ = model.transcribe(a, language=sys.argv[2], beam_size=3, initial_prompt=ip, vad_filter=True, vad_parameters={"min_silence_duration_ms": 500, "speech_pad_ms": 300}, condition_on_previous_text=False)',
+          '    pk = float(np.max(np.abs(a)))',
+          '    if rms > 0.0008 and 0.0 < pk < 0.30:',
+          '        g = min(6.0, 0.08 / rms, 0.85 / pk)',
+          '        if g > 1.0: a = (a * g).astype(np.float32, copy=False)',
+          '    elif pk > 0.99: a = (a * (0.95 / pk)).astype(np.float32, copy=False)',
+          `segs, _ = model.transcribe(a, language=sys.argv[2], beam_size=${beam}, initial_prompt=ip, vad_filter=True, vad_parameters={"threshold": 0.35, "min_silence_duration_ms": 500, "speech_pad_ms": 400}, condition_on_previous_text=False)`,
           'txt = " ".join(s.text.strip() for s in segs).strip()',
           'if not txt:',
-          '    segs2, _ = model.transcribe(a, language=sys.argv[2], beam_size=3, initial_prompt=ip, vad_filter=False, condition_on_previous_text=False)',
+          `    segs2, _ = model.transcribe(a, language=sys.argv[2], beam_size=${beam}, initial_prompt=ip, vad_filter=False, condition_on_previous_text=False)`,
           '    txt = " ".join(s.text.strip() for s in segs2).strip()',
           'print(txt)'
         ].join('\n');
@@ -818,6 +1035,7 @@ export async function transcribeAudio({
   mimeType = 'audio/webm',
   language = 'vi-VN',
   prompt = '',
+  mode = 'final',
   aiPool = null,
   fetchImpl = fetch,
   localToolsOverride = null
@@ -851,7 +1069,7 @@ export async function transcribeAudio({
       } else if (cand.kind === 'gemini-audio') {
         text = await transcribeWithGemini(cand, audioBuffer, audioMeta, langInfo, prompt, fetchImpl);
       } else {
-        text = await transcribeWithLocalWhisper(cand, audioBuffer, audioMeta, langInfo, prompt);
+        text = await transcribeWithLocalWhisper(cand, audioBuffer, audioMeta, langInfo, prompt, { mode });
       }
       const cleanText = langInfo.iso2 === 'vi'
         ? applyVietnameseTechGlossary(text)

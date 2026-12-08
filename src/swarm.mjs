@@ -28,7 +28,7 @@ import {
 } from './workflow-engine.mjs';
 import { extractNasActionsFromReply } from './nas-webdav.mjs';
 import { buildVmSummaryForAiPrompt, extractVmActionsFromReply } from './vm-manager.mjs';
-import { applyVietnameseTechGlossary, buildVoiceRefinePrompt, sanitizeRefinedTranscript } from './voice.mjs';
+import { applyVietnameseTechGlossary, buildVoiceRefinePrompt, extractProjectVoiceTerms, sanitizeRefinedTranscript } from './voice.mjs';
 
 const CHAT_PATH = path.join(DATA_DIR, 'chat.messages.json');
 const CONVERSATIONS_PATH = path.join(DATA_DIR, 'chat.conversations.json');
@@ -309,6 +309,7 @@ export class SwarmOrchestrator {
     this.activeJobIds = new Set();
     this.autoTitlingConvIds = new Set();
     this._voiceRefineFailedUntil = new Map();
+    this._projectVoiceCtxCache = new Map();
     this.chatMessages = loadJsonArray(this.chatPath);
     this.conversations = loadJsonArray(this.conversationsPath);
     this.jobs = loadJsonArray(this.jobsPath);
@@ -1016,17 +1017,112 @@ export class SwarmOrchestrator {
     return candidates;
   }
 
-  async refineVoiceTranscript({ text, language = 'vi-VN', leadAi = null, contextHint = '', timeoutMs = 22000 } = {}) {
+  async getProjectVoiceContext({ hostNodeId = '', projectId = '', fallbackHint = '' } = {}) {
+    const cleanProjectId = String(projectId || '').trim();
+    const cleanFallback = String(fallbackHint || '').trim();
+    if (!cleanProjectId) {
+      return {
+        projectName: '',
+        terms: [],
+        summary: '',
+        contextHint: cleanFallback,
+        whisperPrompt: cleanFallback.slice(0, 220)
+      };
+    }
+    if (!(this._projectVoiceCtxCache instanceof Map)) {
+      this._projectVoiceCtxCache = new Map();
+    }
+    const cfg = this.getConfig?.() || {};
+    const effectiveHost = String(hostNodeId || cfg.nodeId || '').trim();
+    const cacheKey = `${effectiveHost || 'local'}:${cleanProjectId}`;
+    const now = Date.now();
+    const cached = this._projectVoiceCtxCache.get(cacheKey);
+    if (cached && now - cached.fetchedAt < 300_000) {
+      return {
+        ...cached.value,
+        contextHint: cached.value.contextHint || cleanFallback || cleanProjectId
+      };
+    }
+
+    let tree = null;
+    let docFiles = [];
+    const fetchMeta = async () => {
+      try {
+        tree = typeof this.hostGetTree === 'function'
+          ? await this.hostGetTree(effectiveHost, cleanProjectId).catch(() => null)
+          : null;
+      } catch {
+        tree = null;
+      }
+      try {
+        docFiles = typeof this.hostReadFiles === 'function'
+          ? await this.hostReadFiles(effectiveHost, cleanProjectId, ['package.json', 'README.md', 'AGENTS.md']).catch(() => [])
+          : [];
+      } catch {
+        docFiles = [];
+      }
+    };
+
+    let timer = null;
+    await Promise.race([
+      fetchMeta(),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, 1500);
+        timer.unref?.();
+      })
+    ]);
+    if (timer) clearTimeout(timer);
+
+    const fileList = Array.isArray(docFiles) ? docFiles : [];
+    const pkgEntry = fileList.find((f) => String(f?.path || '').toLowerCase() === 'package.json');
+    const readmeEntry = fileList.find((f) => String(f?.path || '').toLowerCase() === 'readme.md');
+    const agentsEntry = fileList.find((f) => String(f?.path || '').toLowerCase() === 'agents.md');
+    const resolvedName = String(tree?.projectName || cleanFallback || cleanProjectId).trim();
+
+    const extracted = extractProjectVoiceTerms({
+      projectName: resolvedName,
+      files: Array.isArray(tree?.files) ? tree.files : [],
+      packageJson: pkgEntry?.content || null,
+      readmeText: [readmeEntry?.content || '', agentsEntry?.content || ''].filter(Boolean).join('\n')
+    });
+
+    const result = {
+      ...extracted,
+      contextHint: extracted.projectName || cleanFallback || cleanProjectId
+    };
+    this._projectVoiceCtxCache.set(cacheKey, { fetchedAt: now, value: result });
+    return result;
+  }
+
+  async refineVoiceTranscript({
+    text,
+    altTranscript = '',
+    language = 'vi-VN',
+    leadAi = null,
+    hostNodeId = '',
+    projectId = '',
+    contextHint = '',
+    timeoutMs = 24000
+  } = {}) {
     const startedAt = Date.now();
     const rawInput = String(text || '').trim();
     if (!rawInput) {
-      return { ok: true, text: '', originalText: '', refined: false, usedAi: false, provider: 'none', nodeName: '', durationMs: 0 };
+      return { ok: true, text: '', originalText: '', refined: false, usedAi: false, provider: 'none', nodeName: '', projectName: '', durationMs: 0 };
     }
-    const fallbackText = /^vi/i.test(String(language || 'vi-VN')) ? applyVietnameseTechGlossary(rawInput) : rawInput;
-    const boundedTimeout = Math.max(3000, Math.min(45000, Number(timeoutMs) || 22000));
+    const isVi = /^vi/i.test(String(language || 'vi-VN'));
+    const fallbackText = isVi ? applyVietnameseTechGlossary(rawInput) : rawInput;
+    const cleanAlt = String(altTranscript || '').trim();
+    const altForPrompt = cleanAlt && isVi ? applyVietnameseTechGlossary(cleanAlt) : cleanAlt;
+    const boundedTimeout = Math.max(3000, Math.min(45000, Number(timeoutMs) || 24000));
     if (!(this._voiceRefineFailedUntil instanceof Map)) {
       this._voiceRefineFailedUntil = new Map();
     }
+
+    const projCtx = await this.getProjectVoiceContext({
+      hostNodeId,
+      projectId,
+      fallbackHint: contextHint
+    }).catch(() => ({ projectName: '', terms: [], summary: '', contextHint }));
 
     let roster = [];
     if (typeof this.getLinkedNodes === 'function') {
@@ -1049,11 +1145,19 @@ export class SwarmOrchestrator {
         usedAi: false,
         provider: 'glossary',
         nodeName: '',
+        projectName: projCtx.projectName || '',
         durationMs: Date.now() - startedAt
       };
     }
 
-    const promptObj = buildVoiceRefinePrompt({ text: fallbackText, language, contextHint });
+    const promptObj = buildVoiceRefinePrompt({
+      text: fallbackText,
+      altTranscript: altForPrompt,
+      language,
+      contextHint: projCtx.contextHint || contextHint,
+      projectTerms: projCtx.terms,
+      projectSummary: projCtx.summary
+    });
     const deadlineAt = startedAt + boundedTimeout;
     for (const target of candidates.slice(0, 2)) {
       const remainingMs = deadlineAt - Date.now();
@@ -1090,6 +1194,7 @@ export class SwarmOrchestrator {
           usedAi: true,
           provider: resp.model || resp.engine || target.engine,
           nodeName: resp.nodeName || '',
+          projectName: projCtx.projectName || '',
           durationMs: Date.now() - startedAt
         };
       } catch {
@@ -1106,6 +1211,7 @@ export class SwarmOrchestrator {
       usedAi: false,
       provider: 'glossary',
       nodeName: '',
+      projectName: projCtx.projectName || '',
       durationMs: Date.now() - startedAt
     };
   }

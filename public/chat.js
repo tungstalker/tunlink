@@ -388,10 +388,15 @@ function getRefineContextPayload() {
   const projTitle = proj?.projectId && projSel?.selectedOptions?.[0]?.textContent
     ? projSel.selectedOptions[0].textContent.trim()
     : '';
-  return { leadAi, contextHint: projTitle };
+  return {
+    leadAi,
+    hostNodeId: String(proj?.hostNodeId || '').trim(),
+    projectId: String(proj?.projectId || '').trim(),
+    contextHint: projTitle
+  };
 }
 
-async function runAiVoiceRefine({ prefixText = '', spokenText = '', fullDraft = false, timeoutMs = 22000 } = {}) {
+async function runAiVoiceRefine({ prefixText = '', spokenText = '', altTranscript = '', fullDraft = false, timeoutMs = 24000 } = {}) {
   const inp = document.getElementById('chat-input');
   const statusEl = document.getElementById('voice-status-text');
   const sourceText = fullDraft ? String(inp?.value || '').trim() : String(spokenText || '').trim();
@@ -399,7 +404,7 @@ async function runAiVoiceRefine({ prefixText = '', spokenText = '', fullDraft = 
 
   const myRefineSeq = ++refineSeq;
   const expectedInputValue = inp ? inp.value : '';
-  const { leadAi, contextHint } = getRefineContextPayload();
+  const { leadAi, hostNodeId, projectId, contextHint } = getRefineContextPayload();
 
   isRefiningVoice = true;
   lastVoiceRefineUndo = null;
@@ -409,7 +414,10 @@ async function runAiVoiceRefine({ prefixText = '', spokenText = '', fullDraft = 
     const res = await VoiceApi.refineTranscript(sourceText, {
       lang: voiceLang,
       leadAi,
+      hostNodeId,
+      projectId,
       contextHint,
+      altTranscript,
       timeoutMs
     });
     if (myRefineSeq !== refineSeq) return res;
@@ -432,9 +440,12 @@ async function runAiVoiceRefine({ prefixText = '', spokenText = '', fullDraft = 
     }
 
     if (statusEl) {
-      statusEl.textContent = res?.usedAi
-        ? `✨ AI Swarm (${res.provider || 'AI'}) đã chuẩn hóa tiếng Việt — kiểm tra rồi bấm Gửi tin`
-        : '✅ Đã đưa chữ vào ô chat — hãy kiểm tra rồi bấm Gửi tin';
+      if (res?.usedAi) {
+        const projBadge = res?.projectName ? ` theo dự án ${res.projectName}` : '';
+        statusEl.textContent = `✨ AI Swarm (${res.provider || 'AI'}) đã chuẩn hóa tiếng Việt${projBadge} — kiểm tra rồi bấm Gửi tin`;
+      } else {
+        statusEl.textContent = '✅ Đã đưa chữ vào ô chat — hãy kiểm tra rồi bấm Gửi tin';
+      }
     }
     updateVoiceUi();
     return res;
@@ -486,6 +497,7 @@ function startListening({ autoSubmit = false, continuous = false, append = false
     continuous,
     baseText,
     deviceId: voiceMicDeviceId,
+    projectContext: getRefineContextPayload(),
     onStart: (usedEngine) => {
       if (mySeq !== voiceSessionSeq) return;
       isListening = true;
@@ -515,7 +527,7 @@ function startListening({ autoSubmit = false, continuous = false, append = false
       }
       if (statusEl && combined) statusEl.textContent = `🎙️ "${combined.slice(-90)}"`;
     },
-    onFinal: async (combined, rawSegment = '') => {
+    onFinal: async (combined, rawSegment = '', meta = null) => {
       if (mySeq !== voiceSessionSeq) return;
       isListening = false;
       isTranscribing = false;
@@ -541,7 +553,12 @@ function startListening({ autoSubmit = false, continuous = false, append = false
       }
       const spokenPart = String(rawSegment || combined || '').trim();
       if (voiceAiRefine && !autoSubmit && spokenPart) {
-        await runAiVoiceRefine({ prefixText: baseText, spokenText: spokenPart, fullDraft: false });
+        await runAiVoiceRefine({
+          prefixText: baseText,
+          spokenText: spokenPart,
+          altTranscript: meta?.altTranscript || '',
+          fullDraft: false
+        });
       }
     },
     onSubmit: async (combined) => {

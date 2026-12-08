@@ -209,7 +209,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.3';
+let APP_VERSION = '5.18.4';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -4693,7 +4693,10 @@ async function handleRequest(req, res) {
           let audioBuffer = null;
           let mimeType = contentType || 'audio/webm';
           let language = url.searchParams.get('lang') || req.headers['x-voice-lang'] || 'vi-VN';
-          let prompt = '';
+          let prompt = url.searchParams.get('hint') || '';
+          let hostNodeId = url.searchParams.get('hostNodeId') || '';
+          let projectId = url.searchParams.get('projectId') || '';
+          let mode = url.searchParams.get('mode') === 'preview' ? 'preview' : 'final';
           if (contentType.includes('application/json')) {
             const rawBuf = await readStreamLimited(req, 22 * 1024 * 1024);
             const body = JSON.parse(rawBuf.toString('utf8') || '{}');
@@ -4702,11 +4705,24 @@ async function handleRequest(req, res) {
             if (body.mimeType) mimeType = body.mimeType;
             if (body.language) language = body.language;
             if (body.prompt) prompt = body.prompt;
+            if (body.hostNodeId) hostNodeId = body.hostNodeId;
+            if (body.projectId) projectId = body.projectId;
+            if (body.mode === 'preview') mode = 'preview';
           } else {
             audioBuffer = await readStreamLimited(req, 16 * 1024 * 1024);
             if (url.searchParams.get('mime')) mimeType = url.searchParams.get('mime');
           }
-          const result = await transcribeAudio({ audioBuffer, mimeType, language, prompt, aiPool });
+          if (projectId && typeof swarm.getProjectVoiceContext === 'function') {
+            const pctx = await swarm.getProjectVoiceContext({
+              hostNodeId,
+              projectId,
+              fallbackHint: prompt
+            }).catch(() => null);
+            if (pctx?.whisperPrompt) {
+              prompt = [pctx.whisperPrompt, prompt].filter(Boolean).join(' ').trim();
+            }
+          }
+          const result = await transcribeAudio({ audioBuffer, mimeType, language, prompt, mode, aiPool });
           return sendJson(res, 200, result);
         } catch (err) {
           const status = err instanceof VoiceEngineError ? err.statusCode : Number(err?.statusCode) || 500;
@@ -4752,10 +4768,13 @@ async function handleRequest(req, res) {
           const body = await readJsonBody(req);
           const out = await swarm.refineVoiceTranscript({
             text: body?.text || '',
+            altTranscript: body?.altTranscript || '',
             language: body?.language || 'vi-VN',
             leadAi: body?.leadAi || null,
+            hostNodeId: body?.hostNodeId || '',
+            projectId: body?.projectId || '',
             contextHint: body?.contextHint || '',
-            timeoutMs: body?.timeoutMs ?? 22000
+            timeoutMs: body?.timeoutMs ?? 24000
           });
           return sendJson(res, 200, out);
         } catch (err) {
