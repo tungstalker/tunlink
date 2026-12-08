@@ -8684,6 +8684,29 @@ function qchatSpeak(raw, onDone = null) {
   });
 }
 
+const QCHAT_ICON_MIC = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="21"></line><line x1="8" y1="21" x2="16" y2="21"></line></svg>';
+const QCHAT_ICON_STOP = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"></rect></svg>';
+const QCHAT_ICON_WAVE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="10" x2="4" y2="14"></line><line x1="9" y1="6" x2="9" y2="18"></line><line x1="14" y1="4" x2="14" y2="20"></line><line x1="19" y1="8" x2="19" y2="16"></line></svg>';
+
+function setQchatIconMeta(el, iconHtml, tip, aria = tip) {
+  if (!el) return;
+  el.innerHTML = iconHtml;
+  el.setAttribute('data-tooltip', tip);
+  el.title = tip;
+  el.setAttribute('aria-label', aria);
+}
+
+function syncQchatInputHeight() {
+  const inp = document.getElementById('qchat-input');
+  const form = document.getElementById('qchat-form');
+  if (!inp) return;
+  inp.style.height = 'auto';
+  inp.style.height = `${Math.min(240, Math.max(48, inp.scrollHeight))}px`;
+  const val = inp.value || '';
+  const expanded = val.includes('\n') || val.length >= 65 || inp.scrollHeight > 74;
+  if (form) form.classList.toggle('is-expanded', expanded);
+}
+
 function stopQchatVoiceSession({ commit = false } = {}) {
   qchatListening = false;
   const sess = qchatVoiceSession;
@@ -8720,7 +8743,7 @@ function startQchatListening({ autoSubmit = true } = {}) {
     engine,
     autoSubmit,
     continuous: !autoSubmit,
-    baseText: !autoSubmit && inp ? inp.value : '',
+    baseText: inp ? inp.value : '',
     deviceId,
     onStart: (used) => {
       if (mySeq !== qchatVoiceSeq) return;
@@ -8738,14 +8761,29 @@ function startQchatListening({ autoSubmit = true } = {}) {
     },
     onInterim: (combined) => {
       if (mySeq !== qchatVoiceSeq) return;
-      if (inp && combined) inp.value = combined;
+      if (inp && combined) {
+        inp.value = combined;
+        syncQchatInputHeight();
+        inp.scrollTop = inp.scrollHeight;
+      }
     },
     onFinal: (combined) => {
       if (mySeq !== qchatVoiceSeq) return;
       qchatListening = false;
       qchatTranscribing = false;
       if (qchatVoiceSession === session) qchatVoiceSession = null;
-      if (inp && combined) inp.value = combined;
+      if (inp && combined) {
+        inp.value = combined;
+        syncQchatInputHeight();
+        inp.scrollTop = inp.scrollHeight;
+        if (!autoSubmit) {
+          try {
+            inp.focus();
+            inp.setSelectionRange(inp.value.length, inp.value.length);
+          } catch {}
+          if (statusEl) statusEl.textContent = '✅ Đã điền chữ — kiểm tra rồi bấm Giao việc';
+        }
+      }
       updateQchatVoiceBtns();
     },
     onSubmit: (combined) => {
@@ -8804,17 +8842,31 @@ function updateQchatVoiceBtns() {
   const ttsBtn = document.getElementById('btn-qchat-tts');
   if (micBtn) {
     micBtn.classList.toggle('btn-mic-listening', qchatListening);
-    micBtn.textContent = qchatTranscribing ? '⏳ Đang dịch' : (qchatListening ? '⏹️ Dừng' : '🎙️ Nói');
+    if (qchatTranscribing && !qchatListening) {
+      setQchatIconMeta(micBtn, '⏳', 'Đang chuyển giọng nói thành chữ...', 'Đang xử lý');
+    } else if (qchatListening) {
+      setQchatIconMeta(micBtn, QCHAT_ICON_STOP, 'Dừng nói và đưa chữ vào ô chat', 'Dừng nói');
+    } else {
+      setQchatIconMeta(micBtn, QCHAT_ICON_MIC, 'Nói để nhập chữ (Voice-to-Text)', 'Nói để nhập chữ');
+    }
   }
   if (voiceCallBtn) {
     voiceCallBtn.classList.toggle('btn-mic-listening', qchatVoiceCallActive);
-    voiceCallBtn.textContent = qchatVoiceCallActive ? '🔴 Voice' : '🗣️ Voice';
-    voiceCallBtn.title = qchatVoiceCallActive ? 'Đang bật Voice Chat — bấm để tắt' : 'Bật hội thoại giọng nói hai chiều với AI';
+    setQchatIconMeta(
+      voiceCallBtn,
+      qchatVoiceCallActive ? QCHAT_ICON_STOP : QCHAT_ICON_WAVE,
+      qchatVoiceCallActive ? 'Đang bật Voice Chat hai chiều (bấm để tắt)' : 'Hội thoại giọng nói hai chiều với AI (Voice Chat)',
+      qchatVoiceCallActive ? 'Tắt Voice Chat' : 'Bật Voice Chat'
+    );
   }
   if (ttsBtn) {
     const on = qchatAutoTts || qchatVoiceCallActive;
-    ttsBtn.textContent = on ? '🔊 Tự đọc' : '🔇 Tắt đọc';
-    ttsBtn.title = on ? 'Đang bật tự động đọc phản hồi AI' : 'Bấm để bật AI tự động đọc câu trả lời';
+    setQchatIconMeta(
+      ttsBtn,
+      on ? '🔊' : '🔇',
+      on ? 'Đang bật AI tự động đọc câu trả lời' : 'Bấm để bật AI tự động đọc câu trả lời',
+      on ? 'Tắt tự đọc' : 'Bật tự đọc'
+    );
   }
 }
 
@@ -9017,11 +9069,12 @@ document.getElementById('btn-qchat-voice-call')?.addEventListener('click', () =>
 });
 
 document.getElementById('btn-qchat-mic')?.addEventListener('click', () => {
+  if (qchatTranscribing) return;
   if (qchatListening) {
     stopQchatVoiceSession({ commit: true });
     return;
   }
-  const autoSend = localStorage.getItem('tunlink_voice_autosend') !== '0';
+  const autoSend = localStorage.getItem('tunlink_voice_autosend') === '1';
   startQchatListening({ autoSubmit: autoSend });
 });
 
@@ -9068,7 +9121,10 @@ async function submitQuickChat(e, { fromVoice = false } = {}) {
     if (fromVoice || qchatVoiceCallActive) {
       qchatWaitingVoiceJobId = data.job?.id || null;
     }
-    if (input) input.value = '';
+    if (input) {
+      input.value = '';
+      syncQchatInputHeight();
+    }
     if (statusEl) statusEl.textContent = '✅ Đã giao việc cho AI!';
     lastQchatMsgFp = '';
     fetchMesh();
@@ -9089,12 +9145,15 @@ document.getElementById('btn-qchat-autoconfig')?.addEventListener('click', () =>
 });
 
 document.getElementById('qchat-form')?.addEventListener('submit', submitQuickChat);
-document.getElementById('qchat-input')?.addEventListener('keydown', (e) => {
+const qchatInputEl = document.getElementById('qchat-input');
+qchatInputEl?.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
     submitQuickChat();
   }
 });
+qchatInputEl?.addEventListener('input', syncQchatInputHeight);
+qchatInputEl?.addEventListener('paste', () => setTimeout(syncQchatInputHeight, 0));
 
 // =========================================================
 // CENTRALIZED AI WORK LOG MODULE (Right Sidebar)

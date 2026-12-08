@@ -78,7 +78,7 @@ let voicePaused = false;
 let autoSpeakReplies = localStorage.getItem('tunlink_voice_auto_tts') === '1';
 let voiceLang = localStorage.getItem('tunlink_voice_lang') || 'vi-VN';
 let voiceRate = Number(localStorage.getItem('tunlink_voice_rate')) || 1.0;
-let voiceAutoSend = localStorage.getItem('tunlink_voice_autosend') !== '0';
+let voiceAutoSend = localStorage.getItem('tunlink_voice_autosend') === '1';
 let voiceSttEngine = localStorage.getItem('tunlink_voice_stt_engine') || 'auto';
 let voiceTtsChoice = localStorage.getItem('tunlink_voice_tts_voice') || '__auto__';
 let voiceMicDeviceId = localStorage.getItem('tunlink_voice_mic_device') || '';
@@ -340,9 +340,39 @@ function stopListening({ commit = false } = {}) {
 
 function syncChatInputHeight() {
   const inp = document.getElementById('chat-input');
+  const form = document.getElementById('chat-form');
+  const hint = document.getElementById('composer-char-hint');
   if (!inp) return;
+  const maxH = Math.min(360, Math.max(180, Math.round(window.innerHeight * 0.42)));
   inp.style.height = 'auto';
-  inp.style.height = `${Math.min(140, Math.max(40, inp.scrollHeight))}px`;
+  inp.style.height = `${Math.min(maxH, Math.max(40, inp.scrollHeight))}px`;
+
+  const val = inp.value || '';
+  const lineCount = val ? val.split(/\r?\n/).length : 1;
+  const expanded = val.includes('\n') || val.length >= 75 || inp.scrollHeight > 66;
+  if (form) form.classList.toggle('is-expanded', expanded);
+  if (hint) {
+    if (expanded && val.trim()) {
+      hint.textContent = `${lineCount} dòng • ${val.length} ký tự • Shift+Enter xuống dòng`;
+      hint.classList.remove('hidden');
+    } else {
+      hint.textContent = '';
+      hint.classList.add('hidden');
+    }
+  }
+}
+
+const VOICE_ICON_MIC = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="21"></line><line x1="8" y1="21" x2="16" y2="21"></line></svg>';
+const VOICE_ICON_STOP = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"></rect></svg>';
+const VOICE_ICON_WAIT = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v4"></path><path d="M12 18v4"></path><path d="M4.93 4.93l2.83 2.83"></path><path d="M16.24 16.24l2.83 2.83"></path><path d="M2 12h4"></path><path d="M18 12h4"></path><path d="M4.93 19.07l2.83-2.83"></path><path d="M16.24 7.76l2.83-2.83"></path></svg>';
+const VOICE_ICON_WAVE = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="10" x2="4" y2="14"></line><line x1="9" y1="6" x2="9" y2="18"></line><line x1="14" y1="4" x2="14" y2="20"></line><line x1="19" y1="8" x2="19" y2="16"></line></svg>';
+
+function setIconButtonMeta(btn, iconHtml, tooltipText, ariaLabel = tooltipText) {
+  if (!btn) return;
+  if (iconHtml !== null) btn.innerHTML = iconHtml;
+  btn.setAttribute('data-tooltip', tooltipText);
+  btn.title = tooltipText;
+  btn.setAttribute('aria-label', ariaLabel);
 }
 
 function startListening({ autoSubmit = false, continuous = false, append = false } = {}) {
@@ -394,6 +424,7 @@ function startListening({ autoSubmit = false, continuous = false, append = false
       if (inp && combined) {
         inp.value = combined;
         syncChatInputHeight();
+        inp.scrollTop = inp.scrollHeight;
       }
       if (statusEl && combined) statusEl.textContent = `🎙️ "${combined.slice(-90)}"`;
     },
@@ -405,6 +436,14 @@ function startListening({ autoSubmit = false, continuous = false, append = false
       if (inp && combined) {
         inp.value = combined;
         syncChatInputHeight();
+        inp.scrollTop = inp.scrollHeight;
+        if (!autoSubmit) {
+          try {
+            inp.focus();
+            inp.setSelectionRange(inp.value.length, inp.value.length);
+          } catch {}
+          if (statusEl) statusEl.textContent = '✅ Đã chuyển giọng nói vào ô chat — hãy kiểm tra rồi bấm Gửi tin';
+        }
       }
       const shouldForceSend = forceSubmitOnFinal && !autoSubmit && String(combined || '').trim();
       forceSubmitOnFinal = false;
@@ -484,7 +523,14 @@ function updateVoiceUi() {
 
   if (micBtn) {
     micBtn.classList.toggle('listening', isListening);
-    micBtn.textContent = isListening ? '⏹️ Dừng' : '🎙️ Nói';
+    micBtn.classList.toggle('transcribing', isTranscribing && !isListening);
+    if (isTranscribing && !isListening) {
+      setIconButtonMeta(micBtn, VOICE_ICON_WAIT, 'Đang chuyển giọng nói thành chữ...', 'Đang xử lý giọng nói');
+    } else if (isListening) {
+      setIconButtonMeta(micBtn, VOICE_ICON_STOP, 'Dừng nói và đưa chữ vào ô chat', 'Dừng nói');
+    } else {
+      setIconButtonMeta(micBtn, VOICE_ICON_MIC, 'Nói để nhập chữ (Voice-to-Text)', 'Nói để nhập chữ');
+    }
   }
   if (callBtn) {
     callBtn.classList.toggle('active', voiceCallActive);
@@ -496,7 +542,12 @@ function updateVoiceUi() {
   }
   if (composerCallBtn) {
     composerCallBtn.classList.toggle('active', voiceCallActive);
-    composerCallBtn.textContent = voiceCallActive ? '🔴 Đang Voice Chat' : '🗣️ Voice Chat';
+    setIconButtonMeta(
+      composerCallBtn,
+      voiceCallActive ? VOICE_ICON_STOP : VOICE_ICON_WAVE,
+      voiceCallActive ? 'Đang Voice Chat hai chiều (bấm để tắt)' : 'Hội thoại giọng nói hai chiều với AI (Voice Chat)',
+      voiceCallActive ? 'Tắt Voice Chat' : 'Bật Voice Chat'
+    );
   }
   if (ttsBtn) {
     const on = autoSpeakReplies || voiceCallActive;
@@ -507,11 +558,19 @@ function updateVoiceUi() {
       on ? 'Tự đọc phản hồi AI: Đang bật' : 'Tự đọc phản hồi AI: Đang tắt'
     );
   }
-  if (commitBtn) commitBtn.classList.toggle('hidden', !isListening);
+  if (commitBtn) {
+    commitBtn.classList.toggle('hidden', !isListening);
+    setIconButtonMeta(commitBtn, VOICE_ICON_STOP, 'Dừng nói và đưa chữ vào ô chat', 'Dừng nói');
+  }
   if (bargeBtn) bargeBtn.classList.toggle('hidden', !(isSpeaking && voiceCallActive));
   if (pauseBtn) {
     pauseBtn.classList.toggle('hidden', !voiceCallActive);
-    pauseBtn.textContent = voicePaused ? '▶️ Tiếp tục' : '⏸️ Tạm dừng';
+    setIconButtonMeta(
+      pauseBtn,
+      voicePaused ? '▶️' : '⏸️',
+      voicePaused ? 'Tiếp tục lắng nghe' : 'Tạm dừng lắng nghe',
+      voicePaused ? 'Tiếp tục' : 'Tạm dừng'
+    );
   }
   if (stopTtsBtn) {
     stopTtsBtn.classList.toggle('hidden', !isSpeaking);
@@ -1375,6 +1434,7 @@ window.toggleSpeakMsg = function (msgId) {
 window.fillPrompt = function (txt) {
   const inp = document.getElementById('chat-input');
   inp.value = txt;
+  syncChatInputHeight();
   inp.focus();
 };
 
@@ -1477,7 +1537,7 @@ if (micBtnEl) {
     if (!isListening && !isTranscribing) {
       voiceHoldTimer = setTimeout(() => {
         voiceHoldTriggered = true;
-        startListening({ autoSubmit: true, continuous: false, append: false });
+        startListening({ autoSubmit: voiceAutoSend, continuous: !voiceAutoSend, append: true });
       }, 360);
     }
   });
@@ -1505,7 +1565,7 @@ if (micBtnEl) {
       startListening({
         autoSubmit: voiceAutoSend,
         continuous: !voiceAutoSend,
-        append: !voiceAutoSend
+        append: true
       });
     }
   });
@@ -1525,14 +1585,8 @@ document.getElementById('btn-tts-toggle')?.addEventListener('click', () => {
 });
 
 document.getElementById('btn-voice-commit')?.addEventListener('click', () => {
-  const inp = document.getElementById('chat-input');
   if (isListening) {
-    forceSubmitOnFinal = true;
     stopListening({ commit: true });
-    return;
-  }
-  if (inp && inp.value.trim() && !isTranscribing && !waitingVoiceJobId) {
-    submitChatMessage(inp.value.trim(), { fromVoice: true });
   }
 });
 
@@ -1767,6 +1821,9 @@ chatInput.addEventListener('keydown', (e) => {
     document.getElementById('chat-form').requestSubmit();
   }
 });
+chatInput.addEventListener('input', syncChatInputHeight);
+chatInput.addEventListener('paste', () => setTimeout(syncChatInputHeight, 0));
+window.addEventListener('resize', syncChatInputHeight);
 
 async function submitChatMessage(rawText, { fromVoice = false } = {}) {
   const text = String(rawText || '').trim();
@@ -1786,6 +1843,7 @@ async function submitChatMessage(rawText, { fromVoice = false } = {}) {
 
   if (btn) btn.disabled = true;
   chatInput.value = '';
+  syncChatInputHeight();
   pinnedToLatest = true;
   try {
     const res = await fetch('/api/chat/send', {
@@ -1814,6 +1872,7 @@ async function submitChatMessage(rawText, { fromVoice = false } = {}) {
       }
       showToast(`❌ ${data.error || `Lỗi gửi tin (HTTP ${res.status})`}`);
       chatInput.value = text;
+      syncChatInputHeight();
       return;
     }
     if (data.conversation?.id) {
@@ -1831,6 +1890,7 @@ async function submitChatMessage(rawText, { fromVoice = false } = {}) {
     scrollToLatest(true);
   } catch (err) {
     chatInput.value = text;
+    syncChatInputHeight();
     showToast(`❌ Không gửi được tin nhắn: ${err?.message || 'Lỗi kết nối máy chủ'}`);
   } finally {
     if (btn) btn.disabled = false;

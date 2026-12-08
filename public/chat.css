@@ -1086,6 +1086,7 @@ html, body {
   border-top: 1px solid var(--border);
   padding: 8px 16px calc(10px + env(safe-area-inset-bottom));
   flex-shrink: 0;
+  overflow: visible;
 }
 .voice-bar {
   display: flex;
@@ -1156,15 +1157,90 @@ html, body {
   cursor: pointer;
 }
 .q-chip:hover { border-color: rgba(59, 130, 246, 0.55); color: #fff; }
-.composer { display: flex; gap: 8px; align-items: flex-end; }
-.mic-btn,
-.voice-call-btn {
-  padding: 10px 13px;
-  border-radius: 14px;
-  flex-shrink: 0;
-  font-size: 0.87rem;
+.composer {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+.composer-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  max-width: min(860px, 100%);
+  margin: 0 auto;
+  border-radius: 16px;
   border: 1px solid var(--border);
+  background: var(--panel-2);
+  padding: 10px 12px 8px;
+  overflow: visible;
+  transition: max-width 200ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+.composer-card:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.16);
+}
+.composer-card.is-expanded {
+  max-width: min(1240px, 100%);
+  box-shadow: 0 10px 28px rgba(2, 6, 23, 0.34);
+}
+.composer-card textarea {
+  width: 100%;
+  flex: none;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  color: var(--text, #fff);
+  padding: 2px 4px;
+  font-family: inherit;
+  font-size: 0.94rem;
+  line-height: 1.5;
+  min-height: 40px;
+  max-height: min(360px, 42vh);
+  overflow-y: auto;
+  resize: none;
+  outline: none;
+}
+.composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+.composer-tools-left,
+.composer-tools-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.composer-char-hint {
+  font-size: 0.72rem;
+  color: var(--muted);
   white-space: nowrap;
+}
+.composer-icon-btn {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 0.96rem;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.55);
+  color: var(--text, #e2e8f0);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
+}
+.composer-icon-btn:hover {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(96, 165, 250, 0.45);
+  color: #fff;
 }
 .voice-call-btn {
   background: rgba(139, 92, 246, 0.18);
@@ -1172,7 +1248,7 @@ html, body {
   border-color: rgba(167, 139, 250, 0.42);
 }
 .voice-call-btn:hover {
-  background: rgba(139, 92, 246, 0.3);
+  background: rgba(139, 92, 246, 0.32);
   color: #fff;
 }
 .voice-call-btn.active {
@@ -1181,27 +1257,47 @@ html, body {
   border-color: #ddd6fe;
   box-shadow: 0 0 14px rgba(139, 92, 246, 0.55);
 }
-.mic-btn.listening {
-  background: #dc2626;
-  color: #fff;
-  border-color: #fca5a5;
-  box-shadow: 0 0 14px rgba(239, 68, 68, 0.55);
+.mic-btn.listening,
+.btn-voice-stop-rec {
+  background: #dc2626 !important;
+  color: #fff !important;
+  border-color: #fca5a5 !important;
+  box-shadow: 0 0 14px rgba(239, 68, 68, 0.52);
 }
-.composer textarea {
-  flex: 1;
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  color: #fff;
-  padding: 10px 13px;
-  font-family: inherit;
-  font-size: 0.92rem;
-  resize: none;
-  max-height: 140px;
-  outline: none;
+.mic-btn.transcribing {
+  background: #2563eb !important;
+  color: #fff !important;
+  border-color: #93c5fd !important;
 }
-.composer textarea:focus { border-color: var(--primary); }
-.send-btn { padding: 11px 16px; border-radius: 14px; flex-shrink: 0; white-space: nowrap; }
+.icon-tip-btn {
+  position: relative;
+}
+.icon-tip-btn[data-tooltip]:hover::after,
+.icon-tip-btn[data-tooltip]:focus-visible::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  box-shadow: 0 6px 18px rgba(2, 6, 23, 0.55);
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 90;
+}
+.send-btn {
+  padding: 8px 15px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 
 /* ============================================================
    RIGHT CUSTOMIZABLE MODULE DOCK + RESIZER
@@ -2449,15 +2545,18 @@ html, body {
   }
 }
 @media (max-width: 600px) {
-  .composer {
-    flex-wrap: wrap;
+  .composer-card {
+    max-width: 100%;
+    padding: 8px 10px 7px;
   }
-  .composer textarea {
-    min-width: 0;
-    flex: 1 1 180px;
+  .composer-card.is-expanded {
+    max-width: 100%;
   }
-  .autoconfig-btn {
-    padding: 9px 10px;
-    font-size: 0.8rem;
+  .composer-char-hint {
+    display: none !important;
+  }
+  .composer-icon-btn {
+    width: 34px;
+    height: 34px;
   }
 }

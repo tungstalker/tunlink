@@ -369,8 +369,8 @@
             <label class="cfg-field">
               <span>Tự động gửi ngay sau khi nói xong</span>
               <select id="sel-voice-autosend">
-                <option value="1" selected>✅ Có (trò chuyện rảnh tay)</option>
-                <option value="0">✍️ Không (chỉ điền chữ vào ô nhập để kiểm tra trước)</option>
+                <option value="0" selected>✍️ Không — điền chữ vào ô chat để kiểm tra trước khi gửi (mặc định)</option>
+                <option value="1">✅ Có — tự động gửi ngay sau khi nói xong</option>
               </select>
             </label>
             <div class="ctx-btn-wrap" style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -405,11 +405,11 @@
             <span id="voice-status-text">🎙️ Đang lắng nghe bạn nói...</span>
           </div>
           <div class="voice-bar-actions">
-            <button type="button" id="btn-voice-commit" class="btn btn-xs btn-primary hidden" title="Chốt câu vừa nói và gửi ngay">⏹️ Gửi ngay</button>
-            <button type="button" id="btn-voice-bargein" class="btn btn-xs btn-accent hidden" title="Dừng AI đọc để bạn nói tiếp ngay">🎙️ Ngắt &amp; Nói tiếp</button>
-            <button type="button" id="btn-voice-pause" class="btn btn-xs btn-ghost hidden" title="Tạm dừng / Tiếp tục lắng nghe">⏸️ Tạm dừng</button>
-            <button type="button" id="btn-voice-stop-tts" class="btn btn-xs btn-ghost hidden">⏹️ Dừng AI đọc</button>
-            <button type="button" id="btn-voice-end" class="btn btn-xs btn-danger">✖ Tắt giọng nói</button>
+            <button type="button" id="btn-voice-commit" class="composer-icon-btn icon-tip-btn btn-voice-stop-rec hidden" data-tooltip="Dừng nói và đưa chữ vào ô chat" title="Dừng nói và đưa chữ vào ô chat" aria-label="Dừng nói"><svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"></rect></svg></button>
+            <button type="button" id="btn-voice-bargein" class="composer-icon-btn icon-tip-btn hidden" data-tooltip="Ngắt AI đọc để bạn nói tiếp" title="Ngắt AI đọc để bạn nói tiếp" aria-label="Ngắt và nói tiếp">🎙️</button>
+            <button type="button" id="btn-voice-pause" class="composer-icon-btn icon-tip-btn hidden" data-tooltip="Tạm dừng lắng nghe" title="Tạm dừng lắng nghe" aria-label="Tạm dừng">⏸️</button>
+            <button type="button" id="btn-voice-stop-tts" class="composer-icon-btn icon-tip-btn hidden" data-tooltip="Dừng AI đang đọc" title="Dừng AI đang đọc" aria-label="Dừng đọc">🔇</button>
+            <button type="button" id="btn-voice-end" class="composer-icon-btn icon-tip-btn btn-danger" data-tooltip="Đóng chế độ giọng nói" title="Đóng chế độ giọng nói" aria-label="Tắt giọng nói">✖</button>
           </div>
         </div>
 
@@ -444,12 +444,19 @@
           <a href="/?tab=tab-cloud#nas-dropzone" class="btn btn-xs btn-ghost" title="Tải file dung lượng lớn qua Internet lên NAS">📤 Gửi file lớn lên NAS</a>
         </div>
 
-        <form id="chat-form" class="composer">
-          <button type="button" id="btn-mic" class="btn mic-btn" title="Bấm để chuyển giọng nói thành chữ, hoặc nhấn giữ để nói và thả để gửi">🎙️ Nói</button>
-          <button type="button" id="btn-composer-voice-call" class="btn voice-call-btn" title="Bật / Tắt Hội thoại giọng nói hai chiều với AI (Voice Chat)">🗣️ Voice Chat</button>
-          <button type="button" id="btn-local-autoconfig" class="btn autoconfig-btn" title="Để máy local tự động cài đặt toàn bộ Settings, Cloudflare Tunnel &amp; Online 24/24 theo ý tưởng của bạn">🛠️ Tự cài đặt</button>
-          <textarea id="chat-input" rows="1" placeholder="Nhập yêu cầu hoặc bấm nút Nói / Voice Chat để trò chuyện bằng giọng nói với AI..."></textarea>
-          <button type="submit" id="btn-send" class="btn btn-primary send-btn">Gửi tin</button>
+        <form id="chat-form" class="composer composer-card">
+          <textarea id="chat-input" rows="1" placeholder="Nhập yêu cầu hoặc bấm micro để nói — chữ sẽ điền vào đây để bạn kiểm tra trước khi gửi..."></textarea>
+          <div class="composer-toolbar">
+            <div class="composer-tools-left">
+              <button type="button" id="btn-mic" class="composer-icon-btn mic-btn icon-tip-btn" data-tooltip="Nói để nhập chữ (Voice-to-Text)" title="Nói để nhập chữ (Voice-to-Text)" aria-label="Nói để nhập chữ"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="21"></line><line x1="8" y1="21" x2="16" y2="21"></line></svg></button>
+              <button type="button" id="btn-composer-voice-call" class="composer-icon-btn voice-call-btn icon-tip-btn" data-tooltip="Hội thoại giọng nói hai chiều với AI (Voice Chat)" title="Hội thoại giọng nói hai chiều với AI (Voice Chat)" aria-label="Voice Chat hai chiều"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="10" x2="4" y2="14"></line><line x1="9" y1="6" x2="9" y2="18"></line><line x1="14" y1="4" x2="14" y2="20"></line><line x1="19" y1="8" x2="19" y2="16"></line></svg></button>
+              <button type="button" id="btn-local-autoconfig" class="composer-icon-btn autoconfig-btn icon-tip-btn" data-tooltip="Tự động cài đặt TunLink &amp; Cloudflare 24/24" title="Tự động cài đặt TunLink &amp; Cloudflare 24/24" aria-label="Tự động cài đặt">🛠️</button>
+            </div>
+            <div class="composer-tools-right">
+              <span id="composer-char-hint" class="composer-char-hint hidden"></span>
+              <button type="submit" id="btn-send" class="btn btn-primary send-btn">Gửi tin</button>
+            </div>
+          </div>
         </form>
       </footer>
     </div>

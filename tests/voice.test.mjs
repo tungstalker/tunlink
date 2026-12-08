@@ -171,6 +171,20 @@ test('Frontend and server wire voice-assistant.js, Voice Chat UI, and /api/chat/
   assert.match(voiceJs, /listMicrophones/);
   assert.match(voiceJs, /testMicrophone/);
   assert.match(voiceJs, /silent-mic/);
+
+  // Dictation-first UX, Stop button instead of "Gửi ngay", icon-only tooltips & dual-axis composer
+  assert.match(chatHtml, /class="composer composer-card"/);
+  assert.match(chatHtml, /id="btn-voice-commit"[^>]*icon-tip-btn[^>]*data-tooltip="Dừng nói và đưa chữ vào ô chat"/);
+  assert.doesNotMatch(chatHtml, /Gửi ngay/);
+  assert.match(chatHtml, /id="btn-mic"[^>]*icon-tip-btn[^>]*data-tooltip=/);
+  assert.match(chatHtml, /id="btn-composer-voice-call"[^>]*icon-tip-btn[^>]*data-tooltip=/);
+  assert.match(indexHtml, /id="btn-qchat-mic"[^>]*qchat-icon-btn icon-tip-btn[^>]*data-tooltip=/);
+  assert.match(indexHtml, /id="btn-qchat-voice-call"[^>]*qchat-icon-btn icon-tip-btn[^>]*data-tooltip=/);
+  assert.match(indexHtml, /id="btn-qchat-tts"[^>]*qchat-icon-btn icon-tip-btn[^>]*data-tooltip=/);
+  assert.match(chatJs, /voiceAutoSend = localStorage\.getItem\('tunlink_voice_autosend'\) === '1'/);
+  assert.match(chatJs, /syncChatInputHeight/);
+  assert.match(chatJs, /\.classList\.toggle\('is-expanded'/);
+  assert.match(appJs, /syncQchatInputHeight/);
 });
 
 test('getVoiceVenvPaths & detectLocalVoiceTools resolve Linux/Windows venv paths and stopLocalVoiceWorker is safe', async () => {
@@ -311,4 +325,30 @@ test('TunLinkVoice browser session preserves interim transcripts, sets continuou
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(transcribeCalls, 1);
   assert.equal(fallbackSubmitted, 'kiểm tra server whisper');
+
+  // 3. Dictation loop mode (continuous=true, autoSubmit=false): accumulates across browser pauses and waits for Stop without auto-submitting
+  let dictFinal = '';
+  let dictSubmitted = false;
+  const dictInterims = [];
+  const s3 = sandbox.TunLinkVoice.createSession({
+    engine: 'browser',
+    autoSubmit: false,
+    continuous: true,
+    baseText: 'Dòng 1:',
+    onInterim: (txt) => dictInterims.push(txt),
+    onFinal: (txt) => { dictFinal = txt; },
+    onSubmit: () => { dictSubmitted = true; }
+  });
+  await s3.start();
+  const r3a = recInstances[2];
+  r3a.onresult({ results: [Object.assign([{ transcript: 'câu thứ nhất' }], { isFinal: true })] });
+  r3a.onend(); // simulates browser pause before user presses Stop
+  await new Promise((r) => setTimeout(r, 70));
+  assert.equal(recInstances.length, 4);
+  const r3b = recInstances[3];
+  r3b.onresult({ results: [Object.assign([{ transcript: 'câu thứ hai' }], { isFinal: false })] });
+  s3.stop({ commit: true });
+  assert.equal(dictSubmitted, false);
+  assert.equal(dictFinal, 'Dòng 1: câu thứ nhất câu thứ hai');
+  assert.ok(dictInterims.includes('Dòng 1: câu thứ nhất'));
 });
