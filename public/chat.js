@@ -65,20 +65,27 @@ function isAiMessageUnread(m) {
 
 loadReadAiVersions();
 
-// Voice STT + TTS State
-const SpeechRecCtor = window.SpeechRecognition || window.webkitSpeechRecognition || null;
-const hasTts = typeof window !== 'undefined' && 'speechSynthesis' in window;
-let recognition = null;
+// Voice STT + TTS State (powered by TunLinkVoice)
+const VoiceApi = window.TunLinkVoice || {};
+const hasTts = Boolean(VoiceApi.hasTts);
+let voiceSession = null;
 let isListening = false;
 let isSpeaking = false;
+let isTranscribing = false;
 let speakingMsgId = null;
 let voiceCallActive = false;
+let voicePaused = false;
 let autoSpeakReplies = localStorage.getItem('tunlink_voice_auto_tts') === '1';
 let voiceLang = localStorage.getItem('tunlink_voice_lang') || 'vi-VN';
 let voiceRate = Number(localStorage.getItem('tunlink_voice_rate')) || 1.0;
 let voiceAutoSend = localStorage.getItem('tunlink_voice_autosend') !== '0';
+let voiceSttEngine = localStorage.getItem('tunlink_voice_stt_engine') || 'auto';
+let voiceTtsChoice = localStorage.getItem('tunlink_voice_tts_voice') || '__auto__';
+let serverVoiceCaps = null;
 let waitingVoiceJobId = null;
 let lastSpokenMessageKey = '';
+let voiceHoldTimer = null;
+let voiceHoldTriggered = false;
 
 function showToast(msg) {
   const el = document.getElementById('toast');
@@ -201,209 +208,223 @@ function openMobileMenu() {
   syncChatDrawerMenuLabels();
 }
 
-function cleanTextForSpeech(raw) {
-  return String(raw || '')
-    .replace(/```[\s\S]*?```/g, ' (đoạn mã nguồn) ')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/https?:\/\/\S+/g, '')
-    .replace(/[*_~#>|]/g, ' ')
-    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 8000);
+function renderVoiceMeter(level = 0) {
+  const meter = document.getElementById('voice-meter');
+  if (!meter) return;
+  const bars = meter.querySelectorAll('.v-bar');
+  const active = isListening && !voicePaused;
+  meter.classList.toggle('active', active);
+  const weights = [0.55, 0.85, 1.0, 0.82, 0.52];
+  bars.forEach((bar, i) => {
+    const pct = active
+      ? Math.min(100, Math.max(18, Math.round(level * 100 * weights[i % weights.length]) + (level > 0.04 ? 14 : 0)))
+      : 18;
+    bar.style.height = `${pct}%`;
+  });
 }
 
-// Chrome/Android TTS silently stops long utterances after ~15s → split into short sentence chunks.
-function splitSpeechChunks(text, maxLen = 220) {
-  const parts = String(text || '').match(/[^.!?;:\n。！？]+[.!?;:。！？]*\s*/g) || [String(text || '')];
-  const chunks = [];
-  let cur = '';
-  for (const raw of parts) {
-    let p = raw;
-    while (p.length > maxLen) {
-      const cutAt = p.lastIndexOf(' ', maxLen) > 40 ? p.lastIndexOf(' ', maxLen) : maxLen;
-      if (cur.trim()) { chunks.push(cur.trim()); cur = ''; }
-      chunks.push(p.slice(0, cutAt).trim());
-      p = p.slice(cutAt);
-    }
-    if ((cur + p).length > maxLen && cur.trim()) { chunks.push(cur.trim()); cur = ''; }
-    cur += p;
+function populateVoiceSelects() {
+  const langEl = document.getElementById('sel-voice-lang');
+  const rateEl = document.getElementById('sel-voice-rate');
+  const autoEl = document.getElementById('sel-voice-autosend');
+  const engEl = document.getElementById('sel-voice-stt-engine');
+  const ttsEl = document.getElementById('sel-voice-tts-voice');
+
+  if (langEl && langEl.value !== voiceLang) langEl.value = voiceLang;
+  if (rateEl) {
+    const rv = String(voiceRate);
+    if (Array.from(rateEl.options).some((o) => o.value === rv)) rateEl.value = rv;
   }
-  if (cur.trim()) chunks.push(cur.trim());
-  return chunks.filter(Boolean);
-}
+  if (autoEl) autoEl.value = voiceAutoSend ? '1' : '0';
+  if (engEl && Array.from(engEl.options).some((o) => o.value === voiceSttEngine)) engEl.value = voiceSttEngine;
 
-function pickBestVoice(lang) {
-  if (!hasTts) return null;
-  const voices = window.speechSynthesis.getVoices() || [];
-  const prefix = String(lang || 'vi-VN').toLowerCase().slice(0, 2);
-  const exact = voices.find((v) => String(v.lang || '').toLowerCase() === String(lang).toLowerCase());
-  if (exact) return exact;
-  return voices.find((v) => String(v.lang || '').toLowerCase().startsWith(prefix)) || null;
+  if (ttsEl) {
+    const opts = ['<option value="__auto__">✨ Tự động chọn giọng tốt nhất</option>'];
+    if (serverVoiceCaps?.tts?.available) {
+      const provLabel = serverVoiceCaps.tts.recommended || 'Server AI TTS';
+      opts.push(`<option value="__server__">☁️ ${esc(provLabel)} (Giọng AI máy chủ)</option>`);
+    }
+    const voices = VoiceApi.getVoices ? VoiceApi.getVoices(voiceLang) : [];
+    for (const v of voices) {
+      const tag = v.localService ? 'Local' : 'Cloud';
+      opts.push(`<option value="${esc(v.voiceURI || v.name)}">${esc(v.name)} (${esc(v.lang)} • ${tag})</option>`);
+    }
+    ttsEl.innerHTML = opts.join('');
+    if (Array.from(ttsEl.options).some((o) => o.value === voiceTtsChoice)) {
+      ttsEl.value = voiceTtsChoice;
+    } else {
+      ttsEl.value = '__auto__';
+    }
+  }
 }
 
 function stopSpeaking() {
-  if (hasTts) {
-    try { window.speechSynthesis.cancel(); } catch {}
-  }
+  if (VoiceApi.stopSpeaking) VoiceApi.stopSpeaking();
   isSpeaking = false;
   speakingMsgId = null;
   updateVoiceUi();
 }
 
 function speakText(rawText, msgId = null, onDone = null) {
-  if (!hasTts) {
-    showToast('⚠️ Trình duyệt không hỗ trợ đọc giọng nói.');
+  if (!VoiceApi.speak) {
     if (onDone) onDone();
     return;
   }
-  const clean = cleanTextForSpeech(rawText);
+  const clean = VoiceApi.cleanTextForSpeech ? VoiceApi.cleanTextForSpeech(rawText) : String(rawText || '').trim();
   if (!clean) {
     if (onDone) onDone();
     return;
   }
   stopSpeaking();
-
-  const chunks = splitSpeechChunks(clean);
-  const rate = Math.max(0.7, Math.min(1.6, Number(voiceRate) || 1.0));
-  const best = pickBestVoice(voiceLang);
-  const session = Symbol('tts');
-  speakText._session = session;
-
-  isSpeaking = true;
-  speakingMsgId = msgId;
-  updateVoiceUi();
-
-  const finish = () => {
-    if (speakText._session !== session) return;
-    speakText._session = null;
-    isSpeaking = false;
-    speakingMsgId = null;
-    updateVoiceUi();
-    if (onDone) onDone();
-  };
-
-  let idx = 0;
-  const speakNext = () => {
-    if (speakText._session !== session || !isSpeaking) return;
-    if (idx >= chunks.length) { finish(); return; }
-    const utter = new SpeechSynthesisUtterance(chunks[idx++]);
-    utter.lang = voiceLang;
-    utter.rate = rate;
-    if (best) utter.voice = best;
-    utter.onend = speakNext;
-    utter.onerror = (ev) => {
-      // 'interrupted'/'canceled' = user pressed stop → end session; other errors → skip chunk.
-      if (ev?.error === 'interrupted' || ev?.error === 'canceled') finish();
-      else speakNext();
-    };
-    try {
-      window.speechSynthesis.speak(utter);
-    } catch {
-      finish();
+  VoiceApi.speak(clean, {
+    lang: voiceLang,
+    rate: voiceRate,
+    voiceURI: voiceTtsChoice,
+    preferServerTts: voiceTtsChoice === '__server__',
+    onStart: () => {
+      isSpeaking = true;
+      speakingMsgId = msgId;
+      updateVoiceUi();
+    },
+    onEnd: () => {
+      isSpeaking = false;
+      speakingMsgId = null;
+      updateVoiceUi();
+      if (onDone) onDone();
+    },
+    onError: (msg) => {
+      if (msg) showToast(`⚠️ ${msg}`);
     }
-  };
-  speakNext();
+  });
 }
 
-function stopListening() {
+function stopListening({ commit = false } = {}) {
   isListening = false;
-  if (recognition) {
-    try { recognition.onend = null; recognition.stop(); } catch {}
-    recognition = null;
+  if (voiceSession) {
+    try { voiceSession.stop({ commit }); } catch {}
+    voiceSession = null;
   }
+  renderVoiceMeter(0);
   updateVoiceUi();
 }
 
-function startListening({ autoSubmit = false } = {}) {
-  if (!SpeechRecCtor) {
-    showToast('⚠️ Trình duyệt không hỗ trợ nhận diện giọng nói. Hãy dùng trình duyệt Chrome hoặc Edge trên địa chỉ bảo mật HTTPS hoặc localhost.');
-    voiceCallActive = false;
-    updateVoiceUi();
+function syncChatInputHeight() {
+  const inp = document.getElementById('chat-input');
+  if (!inp) return;
+  inp.style.height = 'auto';
+  inp.style.height = `${Math.min(140, Math.max(40, inp.scrollHeight))}px`;
+}
+
+function startListening({ autoSubmit = false, continuous = false, append = false } = {}) {
+  if (!VoiceApi.createSession) {
+    showToast('⚠️ Bộ nhận diện giọng nói chưa sẵn sàng.');
     return;
   }
-  if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
-    showToast('🔒 Để sử dụng Micro, hãy mở trang bằng địa chỉ bảo mật HTTPS hoặc localhost.');
-  }
+  if (VoiceApi.unlockAudio) VoiceApi.unlockAudio();
 
   stopSpeaking();
-  stopListening();
+  stopListening({ commit: false });
 
-  const rec = new SpeechRecCtor();
-  rec.lang = voiceLang;
-  rec.interimResults = true;
-  rec.continuous = false;
-  rec.maxAlternatives = 1;
-  recognition = rec;
-
-  let finalTranscript = '';
   const inp = document.getElementById('chat-input');
   const statusEl = document.getElementById('voice-status-text');
+  const baseText = append && inp ? inp.value : '';
+  let scheduledRetry = false;
 
-  rec.onstart = () => {
-    isListening = true;
-    if (statusEl) statusEl.textContent = voiceCallActive ? '🗣️ Hội thoại giọng nói: Mời bạn nói...' : '🎙️ Đang lắng nghe giọng nói của bạn...';
-    updateVoiceUi();
-  };
-
-  rec.onresult = (event) => {
-    let interim = '';
-    for (let i = event.resultIndex; i < event.results.length; i++) {
-      const piece = event.results[i][0]?.transcript || '';
-      if (event.results[i].isFinal) {
-        finalTranscript += piece + ' ';
-      } else {
-        interim += piece;
+  const session = VoiceApi.createSession({
+    lang: voiceLang,
+    engine: voiceSttEngine,
+    autoSubmit,
+    continuous,
+    baseText,
+    onStart: (usedEngine) => {
+      isListening = true;
+      isTranscribing = false;
+      if (statusEl) {
+        statusEl.textContent = voiceCallActive
+          ? `🗣️ Voice Chat (${usedEngine === 'server' ? 'Server AI' : 'Trình duyệt'}): Mời bạn nói...`
+          : `🎙️ Đang nghe (${usedEngine === 'server' ? 'Server AI' : 'Trình duyệt'})...`;
       }
-    }
-    const combined = `${finalTranscript}${interim}`.trim();
-    if (inp && combined) inp.value = combined;
-    if (statusEl && combined) statusEl.textContent = `🎙️ "${combined.slice(-90)}"`;
-  };
-
-  rec.onerror = (event) => {
-    isListening = false;
-    const code = event?.error || 'unknown';
-    if (code === 'not-allowed' || code === 'service-not-allowed') {
-      showToast('❌ Chưa cấp quyền Micro. Hãy cho phép quyền Micro trên trình duyệt.');
-      voiceCallActive = false;
-    } else if (code === 'no-speech') {
-      if (voiceCallActive && !isSpeaking && !waitingVoiceJobId) {
-        setTimeout(() => { if (voiceCallActive && !isListening && !isSpeaking && !waitingVoiceJobId) startListening({ autoSubmit: true }); }, 600);
+      updateVoiceUi();
+    },
+    onState: (phase, detail) => {
+      isTranscribing = phase === 'transcribing';
+      if (phase === 'listening') isListening = true;
+      if (phase === 'transcribing' || phase === 'idle') isListening = false;
+      if (statusEl && detail) statusEl.textContent = detail;
+      updateVoiceUi();
+    },
+    onInterim: (combined) => {
+      if (inp && combined) {
+        inp.value = combined;
+        syncChatInputHeight();
       }
-    } else if (code !== 'aborted') {
-      showToast(`⚠️ Lỗi nhận diện giọng nói: ${code}`);
+      if (statusEl && combined) statusEl.textContent = `🎙️ "${combined.slice(-90)}"`;
+    },
+    onFinal: (combined) => {
+      isListening = false;
+      isTranscribing = false;
+      if (inp && combined) {
+        inp.value = combined;
+        syncChatInputHeight();
+      }
+      updateVoiceUi();
+    },
+    onSubmit: (combined) => {
+      isListening = false;
+      isTranscribing = false;
+      voiceSession = null;
+      const text = String(combined || inp?.value || '').trim();
+      updateVoiceUi();
+      if (text) {
+        submitChatMessage(text, { fromVoice: true });
+      }
+    },
+    onLevel: (lv) => renderVoiceMeter(lv),
+    onEngineFallback: () => {
+      if (statusEl) statusEl.textContent = '☁️ Tự chuyển sang ghi âm Server AI...';
+    },
+    onError: (msg, code) => {
+      isListening = false;
+      isTranscribing = false;
+      voiceSession = null;
+      if (code === 'insecure-context') {
+        showToast(`🔒 ${msg}`);
+        return;
+      }
+      if (code === 'not-allowed' || code === 'needs-stt-engine' || code === 'unsupported' || code === 'no-media') {
+        if (msg) showToast(`❌ ${msg}`);
+        voiceCallActive = false;
+        voicePaused = false;
+      } else if (code === 'no-speech') {
+        if (voiceCallActive && !voicePaused && !isSpeaking && !waitingVoiceJobId && !scheduledRetry) {
+          scheduledRetry = true;
+          setTimeout(() => {
+            if (voiceCallActive && !voicePaused && !isListening && !isSpeaking && !waitingVoiceJobId) {
+              startListening({ autoSubmit: true });
+            }
+          }, 550);
+        }
+      } else if (msg) {
+        showToast(`⚠️ ${msg}`);
+      }
+      updateVoiceUi();
     }
-    updateVoiceUi();
-  };
+  });
 
-  rec.onend = () => {
-    isListening = false;
-    recognition = null;
-    const text = (finalTranscript || inp?.value || '').trim();
-    updateVoiceUi();
-    if (text && (autoSubmit || voiceCallActive || voiceAutoSend)) {
-      submitChatMessage(text, { fromVoice: true });
-    } else if (voiceCallActive && !isSpeaking && !waitingVoiceJobId) {
-      setTimeout(() => { if (voiceCallActive && !isListening && !isSpeaking && !waitingVoiceJobId) startListening({ autoSubmit: true }); }, 700);
-    }
-  };
-
-  try {
-    rec.start();
-  } catch (err) {
-    isListening = false;
-    showToast(`❌ Không mở được Micro: ${err.message}`);
-    updateVoiceUi();
-  }
+  voiceSession = session;
+  session.start();
 }
 
 function updateVoiceUi() {
   const micBtn = document.getElementById('btn-mic');
   const callBtn = document.getElementById('btn-voice-call');
+  const composerCallBtn = document.getElementById('btn-composer-voice-call');
   const ttsBtn = document.getElementById('btn-tts-toggle');
   const bar = document.getElementById('voice-bar');
   const statusEl = document.getElementById('voice-status-text');
+  const commitBtn = document.getElementById('btn-voice-commit');
+  const bargeBtn = document.getElementById('btn-voice-bargein');
+  const pauseBtn = document.getElementById('btn-voice-pause');
   const stopTtsBtn = document.getElementById('btn-voice-stop-tts');
   const supportEl = document.getElementById('voice-support-info');
 
@@ -416,8 +437,12 @@ function updateVoiceUi() {
     setMenuItemLabel(
       callBtn,
       '🗣️',
-      voiceCallActive ? 'Đang hội thoại giọng nói (Bấm tắt)' : 'Hội thoại giọng nói với AI'
+      voiceCallActive ? 'Đang Voice Chat (Bấm tắt)' : 'Hội thoại giọng nói với AI'
     );
+  }
+  if (composerCallBtn) {
+    composerCallBtn.classList.toggle('active', voiceCallActive);
+    composerCallBtn.textContent = voiceCallActive ? '🔴 Đang Voice Chat' : '🗣️ Voice Chat';
   }
   if (ttsBtn) {
     const on = autoSpeakReplies || voiceCallActive;
@@ -428,24 +453,41 @@ function updateVoiceUi() {
       on ? 'Tự đọc phản hồi AI: Đang bật' : 'Tự đọc phản hồi AI: Đang tắt'
     );
   }
+  if (commitBtn) commitBtn.classList.toggle('hidden', !isListening);
+  if (bargeBtn) bargeBtn.classList.toggle('hidden', !(isSpeaking && voiceCallActive));
+  if (pauseBtn) {
+    pauseBtn.classList.toggle('hidden', !voiceCallActive);
+    pauseBtn.textContent = voicePaused ? '▶️ Tiếp tục' : '⏸️ Tạm dừng';
+  }
   if (stopTtsBtn) {
     stopTtsBtn.classList.toggle('hidden', !isSpeaking);
   }
   if (bar) {
-    const showBar = isListening || isSpeaking || voiceCallActive || Boolean(waitingVoiceJobId);
+    const showBar = isListening || isTranscribing || isSpeaking || voiceCallActive || Boolean(waitingVoiceJobId);
     bar.classList.toggle('hidden', !showBar);
     if (statusEl) {
       if (isSpeaking) statusEl.textContent = '🔊 Trợ lý AI đang đọc câu trả lời...';
+      else if (isTranscribing) statusEl.textContent = '⏳ Đang chuyển giọng nói thành chữ...';
       else if (waitingVoiceJobId) statusEl.textContent = '🧠 Trợ lý AI đang xử lý câu hỏi của bạn...';
+      else if (voiceCallActive && voicePaused) statusEl.textContent = '⏸️ Voice Chat đang tạm dừng — bấm Tiếp tục để nói';
       else if (isListening && !statusEl.textContent.startsWith('🎙️ "')) statusEl.textContent = '🎙️ Đang lắng nghe bạn nói...';
-      else if (voiceCallActive && !isListening) statusEl.textContent = '🗣️ Chế độ hội thoại giọng nói hai chiều đang bật';
+      else if (voiceCallActive && !isListening) statusEl.textContent = '🗣️ Voice Chat hai chiều đang bật';
     }
   }
   if (supportEl) {
-    const sttTxt = SpeechRecCtor ? 'Nhận giọng nói: Sẵn sàng' : 'Nhận giọng nói: Không hỗ trợ';
-    const ttsTxt = hasTts ? 'Đọc phản hồi: Sẵn sàng' : 'Đọc phản hồi: Không hỗ trợ';
-    const langLabel = voiceLang === 'en-US' ? 'Tiếng Anh' : 'Tiếng Việt';
-    supportEl.textContent = `${sttTxt} • ${ttsTxt} • ${langLabel}`;
+    const browserStt = VoiceApi.hasSpeechRec ? 'Trình duyệt' : 'Không WebSpeech';
+    const srvStt = serverVoiceCaps?.stt?.available
+      ? `Server AI (${serverVoiceCaps.stt.recommended})`
+      : VoiceApi.hasMediaRec
+        ? 'Micro ghi âm (chưa có STT key)'
+        : 'Không Micro';
+    const ttsTxt = serverVoiceCaps?.tts?.available
+      ? `TTS: ${serverVoiceCaps.tts.recommended} + Trình duyệt`
+      : hasTts
+        ? 'TTS: Trình duyệt'
+        : 'TTS: Tắt';
+    const langLabel = voiceLang === 'en-US' ? 'EN' : 'VI';
+    supportEl.textContent = `STT: ${browserStt} / ${srvStt} • ${ttsTxt} • ${langLabel}`;
   }
 
   document.querySelectorAll('.msg-speak-btn').forEach((btn) => {
@@ -830,12 +872,12 @@ function checkVoiceReplyCompletion(messages, jobs) {
     updateVoiceUi();
     if (autoSpeakReplies || voiceCallActive) {
       speakText(lastAssistant.text, lastAssistant.id, () => {
-        if (voiceCallActive && !isListening) {
+        if (voiceCallActive && !voicePaused && !isListening) {
           setTimeout(() => {
-            if (voiceCallActive && !isListening && !isSpeaking && !waitingVoiceJobId) {
+            if (voiceCallActive && !voicePaused && !isListening && !isSpeaking && !waitingVoiceJobId) {
               startListening({ autoSubmit: true });
             }
-          }, 450);
+          }, 420);
         }
       });
     }
@@ -1242,7 +1284,7 @@ function renderMessages(messages, jobs) {
     const unreadDotHtml = unread
       ? '<span class="unread-ai-dot" title="Tin nhắn mới từ AI chưa đọc — lướt qua đọc sẽ tự ẩn"></span>'
       : '';
-    const speakBtn = isAssistant && hasTts
+    const speakBtn = isAssistant && (hasTts || serverVoiceCaps?.tts?.available)
       ? `<button type="button" class="msg-speak-btn ${isSpeaking && speakingMsgId === m.id ? 'speaking' : ''}" data-msg-id="${esc(m.id)}" onclick="toggleSpeakMsg('${esc(m.id)}')">${isSpeaking && speakingMsgId === m.id ? '⏹️ Dừng đọc' : '🔊 Nghe đọc'}</button>`
       : '';
 
@@ -1350,33 +1392,75 @@ async function saveContextSettings(reloadModel = false) {
 document.getElementById('btn-save-ctx')?.addEventListener('click', () => saveContextSettings(false));
 document.getElementById('btn-reload-ctx')?.addEventListener('click', () => saveContextSettings(true));
 
-// Voice Controls Handlers
-document.getElementById('btn-mic')?.addEventListener('click', () => {
-  if (isListening) {
-    stopListening();
-  } else {
-    startListening({ autoSubmit: voiceAutoSend });
-  }
-});
-
-document.getElementById('btn-voice-call')?.addEventListener('click', () => {
+// Voice Controls Handlers (Dictation + Push-to-Talk + 2-Way Voice Chat)
+function toggleVoiceCall() {
+  if (VoiceApi.unlockAudio) VoiceApi.unlockAudio();
   voiceCallActive = !voiceCallActive;
+  voicePaused = false;
   closeMobileMenu();
   if (voiceCallActive) {
     autoSpeakReplies = true;
     localStorage.setItem('tunlink_voice_auto_tts', '1');
-    showToast('🗣️ Đã bật chế độ hội thoại giọng nói hai chiều với AI!');
+    showToast('🗣️ Đã bật Voice Chat hai chiều với AI!');
     startListening({ autoSubmit: true });
   } else {
     waitingVoiceJobId = null;
-    stopListening();
+    stopListening({ commit: false });
     stopSpeaking();
-    showToast('Đã tắt chế độ hội thoại giọng nói.');
+    showToast('Đã tắt Voice Chat.');
   }
   updateVoiceUi();
-});
+}
+
+const micBtnEl = document.getElementById('btn-mic');
+if (micBtnEl) {
+  micBtnEl.addEventListener('pointerdown', (e) => {
+    if (e.button && e.button !== 0) return;
+    if (VoiceApi.unlockAudio) VoiceApi.unlockAudio();
+    voiceHoldTriggered = false;
+    clearTimeout(voiceHoldTimer);
+    if (!isListening) {
+      voiceHoldTimer = setTimeout(() => {
+        voiceHoldTriggered = true;
+        startListening({ autoSubmit: true, continuous: false, append: false });
+      }, 360);
+    }
+  });
+  const endHold = () => {
+    clearTimeout(voiceHoldTimer);
+    if (voiceHoldTriggered && isListening) {
+      voiceHoldTriggered = false;
+      stopListening({ commit: true });
+    }
+  };
+  micBtnEl.addEventListener('pointerup', endHold);
+  micBtnEl.addEventListener('pointercancel', endHold);
+  micBtnEl.addEventListener('click', () => {
+    if (voiceHoldTriggered) {
+      voiceHoldTriggered = false;
+      return;
+    }
+    if (isListening) {
+      stopListening({ commit: true });
+      const inp = document.getElementById('chat-input');
+      if (voiceAutoSend && inp && inp.value.trim()) {
+        submitChatMessage(inp.value.trim(), { fromVoice: true });
+      }
+    } else {
+      startListening({
+        autoSubmit: voiceAutoSend,
+        continuous: !voiceAutoSend,
+        append: !voiceAutoSend
+      });
+    }
+  });
+}
+
+document.getElementById('btn-voice-call')?.addEventListener('click', toggleVoiceCall);
+document.getElementById('btn-composer-voice-call')?.addEventListener('click', toggleVoiceCall);
 
 document.getElementById('btn-tts-toggle')?.addEventListener('click', () => {
+  if (VoiceApi.unlockAudio) VoiceApi.unlockAudio();
   autoSpeakReplies = !autoSpeakReplies;
   localStorage.setItem('tunlink_voice_auto_tts', autoSpeakReplies ? '1' : '0');
   if (!autoSpeakReplies) stopSpeaking();
@@ -1385,19 +1469,62 @@ document.getElementById('btn-tts-toggle')?.addEventListener('click', () => {
   showToast(autoSpeakReplies ? '🔊 Đã bật tự động đọc câu trả lời của AI' : '🔇 Đã tắt tự động đọc câu trả lời');
 });
 
+document.getElementById('btn-voice-commit')?.addEventListener('click', () => {
+  const inp = document.getElementById('chat-input');
+  stopListening({ commit: true });
+  if (inp && inp.value.trim() && (voiceSession === null || voiceAutoSend || voiceCallActive)) {
+    const val = inp.value.trim();
+    setTimeout(() => {
+      if (!isTranscribing && !waitingVoiceJobId && document.getElementById('chat-input')?.value.trim() === val) {
+        submitChatMessage(val, { fromVoice: true });
+      }
+    }, 120);
+  }
+});
+
+document.getElementById('btn-voice-bargein')?.addEventListener('click', () => {
+  if (VoiceApi.unlockAudio) VoiceApi.unlockAudio();
+  stopSpeaking();
+  voicePaused = false;
+  startListening({ autoSubmit: true });
+});
+
+document.getElementById('btn-voice-pause')?.addEventListener('click', () => {
+  if (!voiceCallActive) return;
+  voicePaused = !voicePaused;
+  if (voicePaused) {
+    stopListening({ commit: false });
+    stopSpeaking();
+  } else {
+    startListening({ autoSubmit: true });
+  }
+  updateVoiceUi();
+});
+
 document.getElementById('btn-voice-stop-tts')?.addEventListener('click', () => stopSpeaking());
 document.getElementById('btn-voice-end')?.addEventListener('click', () => {
   voiceCallActive = false;
+  voicePaused = false;
   waitingVoiceJobId = null;
-  stopListening();
+  stopListening({ commit: false });
   stopSpeaking();
   updateVoiceUi();
 });
 
+document.getElementById('sel-voice-stt-engine')?.addEventListener('change', (e) => {
+  voiceSttEngine = e.target.value || 'auto';
+  localStorage.setItem('tunlink_voice_stt_engine', voiceSttEngine);
+  updateVoiceUi();
+});
 document.getElementById('sel-voice-lang')?.addEventListener('change', (e) => {
   voiceLang = e.target.value || 'vi-VN';
   localStorage.setItem('tunlink_voice_lang', voiceLang);
+  populateVoiceSelects();
   updateVoiceUi();
+});
+document.getElementById('sel-voice-tts-voice')?.addEventListener('change', (e) => {
+  voiceTtsChoice = e.target.value || '__auto__';
+  localStorage.setItem('tunlink_voice_tts_voice', voiceTtsChoice);
 });
 document.getElementById('sel-voice-rate')?.addEventListener('change', (e) => {
   voiceRate = Number(e.target.value) || 1.0;
@@ -1407,6 +1534,28 @@ document.getElementById('sel-voice-autosend')?.addEventListener('change', (e) =>
   voiceAutoSend = e.target.value === '1';
   localStorage.setItem('tunlink_voice_autosend', voiceAutoSend ? '1' : '0');
 });
+document.getElementById('btn-voice-test-tts')?.addEventListener('click', () => {
+  if (VoiceApi.unlockAudio) VoiceApi.unlockAudio();
+  const sample = voiceLang === 'en-US'
+    ? 'Hello! TunLink Voice Chat is ready to assist you.'
+    : 'Xin chào! Hệ thống hội thoại giọng nói TunLink đã sẵn sàng hỗ trợ bạn.';
+  speakText(sample, null);
+});
+
+function initVoiceControls() {
+  populateVoiceSelects();
+  if (VoiceApi.onVoicesChanged) {
+    VoiceApi.onVoicesChanged(() => populateVoiceSelects());
+  }
+  if (VoiceApi.fetchCapabilities) {
+    VoiceApi.fetchCapabilities().then((caps) => {
+      serverVoiceCaps = caps;
+      populateVoiceSelects();
+      updateVoiceUi();
+    }).catch(() => {});
+  }
+  updateVoiceUi();
+}
 
 document.getElementById('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -5052,4 +5201,5 @@ initDailyTaskControls();
 initProjectWorkspaceControls();
 initProjectAllianceControls();
 initLocalAutoConfigControls();
+initVoiceControls();
 init();

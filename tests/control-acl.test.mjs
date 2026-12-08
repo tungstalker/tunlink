@@ -258,7 +258,8 @@ test('slots.mjs permits Control ACL grant/revoke/status and blocks remote PIN vi
   assert.equal(isAllowedPortalSlotApiPath('/api/control-acl/grant'), true);
   assert.equal(isAllowedPortalSlotApiPath('/api/control-acl/revoke'), true);
   assert.equal(isAllowedPortalSlotApiPath('/api/control-acl/pin'), false);
-  assert.equal(isAllowedPortalSlotApiPath('/api/pair/regenerate'), false);
+  assert.equal(isAllowedPortalSlotApiPath('/api/control-acl/pin/rotate'), false);
+  assert.equal(isAllowedPortalSlotApiPath('/api/chat/pin'), false);
 });
 
 test('isTrustedPortalOriginValue allows loopback and configured portal origins while rejecting untrusted origins', () => {

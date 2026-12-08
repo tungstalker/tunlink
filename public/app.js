@@ -8638,45 +8638,139 @@ let lastQchatMsgFp = '';
 let lastQchatSelectFp = '';
 let qchatAutoTts = localStorage.getItem('tunlink_qchat_tts') === '1';
 let qchatLastSpokenFp = '';
-let qchatRec = null;
+let qchatVoiceSession = null;
 let qchatListening = false;
+let qchatSpeaking = false;
+let qchatVoiceCallActive = false;
+let qchatWaitingVoiceJobId = null;
 
-function qchatCleanSpeech(raw) {
-  return String(raw || '')
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/https?:\/\/\S+/g, '')
-    .replace(/[*_~#>|]/g, ' ')
-    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 900);
+function qchatSpeak(raw, onDone = null) {
+  const voice = window.TunLinkVoice;
+  if (!voice?.speak) {
+    if (onDone) onDone();
+    return;
+  }
+  const lang = localStorage.getItem('tunlink_voice_lang') || 'vi-VN';
+  const rate = Number(localStorage.getItem('tunlink_voice_rate')) || 1.0;
+  const voiceURI = localStorage.getItem('tunlink_voice_tts_voice') || '__auto__';
+  voice.speak(raw, {
+    lang,
+    rate,
+    voiceURI,
+    preferServerTts: voiceURI === '__server__',
+    onStart: () => {
+      qchatSpeaking = true;
+      updateQchatVoiceBtns();
+    },
+    onEnd: () => {
+      qchatSpeaking = false;
+      updateQchatVoiceBtns();
+      if (onDone) onDone();
+    }
+  });
 }
 
-function qchatSpeak(raw) {
-  if (!('speechSynthesis' in window)) return;
-  const txt = qchatCleanSpeech(raw);
-  if (!txt) return;
-  try {
-    window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(txt);
-    u.lang = 'vi-VN';
-    const vi = (window.speechSynthesis.getVoices() || []).find((v) => String(v.lang || '').toLowerCase().startsWith('vi'));
-    if (vi) u.voice = vi;
-    window.speechSynthesis.speak(u);
-  } catch {}
+function stopQchatVoiceSession({ commit = false } = {}) {
+  qchatListening = false;
+  if (qchatVoiceSession) {
+    try { qchatVoiceSession.stop({ commit }); } catch {}
+    qchatVoiceSession = null;
+  }
+  updateQchatVoiceBtns();
+}
+
+function startQchatListening({ autoSubmit = true } = {}) {
+  const voice = window.TunLinkVoice;
+  if (!voice?.createSession) {
+    showToast('⚠️ Bộ nhận diện giọng nói chưa sẵn sàng.');
+    return;
+  }
+  voice.unlockAudio?.();
+  voice.stopSpeaking?.();
+  stopQchatVoiceSession({ commit: false });
+
+  const inp = document.getElementById('qchat-input');
+  const statusEl = document.getElementById('qchat-status');
+  const lang = localStorage.getItem('tunlink_voice_lang') || 'vi-VN';
+  const engine = localStorage.getItem('tunlink_voice_stt_engine') || 'auto';
+
+  qchatVoiceSession = voice.createSession({
+    lang,
+    engine,
+    autoSubmit,
+    continuous: !autoSubmit,
+    baseText: !autoSubmit && inp ? inp.value : '',
+    onStart: (used) => {
+      qchatListening = true;
+      if (statusEl) statusEl.textContent = `🎙️ Đang nghe (${used === 'server' ? 'Server AI' : 'Trình duyệt'})...`;
+      updateQchatVoiceBtns();
+    },
+    onState: (phase, detail) => {
+      qchatListening = phase === 'listening';
+      if (statusEl && detail) statusEl.textContent = detail;
+      updateQchatVoiceBtns();
+    },
+    onInterim: (combined) => {
+      if (inp && combined) inp.value = combined;
+    },
+    onFinal: (combined) => {
+      qchatListening = false;
+      if (inp && combined) inp.value = combined;
+      updateQchatVoiceBtns();
+    },
+    onSubmit: (combined) => {
+      qchatListening = false;
+      qchatVoiceSession = null;
+      if (inp && combined) inp.value = combined;
+      updateQchatVoiceBtns();
+      if (String(combined || '').trim()) {
+        if (statusEl) statusEl.textContent = '🎙️ Đã nhận giọng nói → đang gửi AI...';
+        submitQuickChat(null, { fromVoice: true });
+      }
+    },
+    onError: (msg, code) => {
+      qchatListening = false;
+      qchatVoiceSession = null;
+      if (code === 'no-speech') {
+        if (qchatVoiceCallActive && !qchatSpeaking && !qchatWaitingVoiceJobId) {
+          setTimeout(() => {
+            if (qchatVoiceCallActive && !qchatListening && !qchatSpeaking && !qchatWaitingVoiceJobId) {
+              startQchatListening({ autoSubmit: true });
+            }
+          }, 550);
+        } else if (statusEl) {
+          statusEl.textContent = 'Sẵn sàng';
+        }
+      } else {
+        if (code === 'not-allowed' || code === 'needs-stt-engine' || code === 'unsupported' || code === 'no-media') {
+          qchatVoiceCallActive = false;
+        }
+        if (msg) showToast(`⚠️ ${msg}`);
+        if (statusEl) statusEl.textContent = 'Sẵn sàng';
+      }
+      updateQchatVoiceBtns();
+    }
+  });
+  qchatVoiceSession.start();
 }
 
 function updateQchatVoiceBtns() {
   const micBtn = document.getElementById('btn-qchat-mic');
+  const voiceCallBtn = document.getElementById('btn-qchat-voice-call');
   const ttsBtn = document.getElementById('btn-qchat-tts');
   if (micBtn) {
     micBtn.classList.toggle('btn-mic-listening', qchatListening);
     micBtn.textContent = qchatListening ? '⏹️ Dừng' : '🎙️ Nói';
   }
+  if (voiceCallBtn) {
+    voiceCallBtn.classList.toggle('btn-mic-listening', qchatVoiceCallActive);
+    voiceCallBtn.textContent = qchatVoiceCallActive ? '🔴 Voice' : '🗣️ Voice';
+    voiceCallBtn.title = qchatVoiceCallActive ? 'Đang bật Voice Chat — bấm để tắt' : 'Bật hội thoại giọng nói hai chiều với AI';
+  }
   if (ttsBtn) {
-    ttsBtn.textContent = qchatAutoTts ? '🔊 Tự đọc' : '🔇 Tắt đọc';
-    ttsBtn.title = qchatAutoTts ? 'Đang bật tự động đọc phản hồi AI' : 'Bấm để bật AI tự động đọc câu trả lời';
+    const on = qchatAutoTts || qchatVoiceCallActive;
+    ttsBtn.textContent = on ? '🔊 Tự đọc' : '🔇 Tắt đọc';
+    ttsBtn.title = on ? 'Đang bật tự động đọc phản hồi AI' : 'Bấm để bật AI tự động đọc câu trả lời';
   }
 }
 
@@ -8787,6 +8881,22 @@ function renderQuickChat() {
   const lastA = [...msgs].reverse().find((m) => m.role === 'assistant');
   if (lastA && (lastA.meta?.status === 'done' || lastA.meta?.status === 'error')) {
     const spFp = `${lastA.id}:${lastA.updatedAt || lastA.createdAt}`;
+    if (qchatWaitingVoiceJobId && lastA.jobId === qchatWaitingVoiceJobId) {
+      qchatWaitingVoiceJobId = null;
+      qchatLastSpokenFp = spFp;
+      if (qchatAutoTts || qchatVoiceCallActive) {
+        qchatSpeak(lastA.text, () => {
+          if (qchatVoiceCallActive && !qchatListening && !qchatWaitingVoiceJobId) {
+            setTimeout(() => {
+              if (qchatVoiceCallActive && !qchatListening && !qchatSpeaking && !qchatWaitingVoiceJobId) {
+                startQchatListening({ autoSubmit: true });
+              }
+            }, 420);
+          }
+        });
+      }
+      return;
+    }
     if (hadPrev && qchatAutoTts && qchatLastSpokenFp && qchatLastSpokenFp !== spFp) {
       qchatSpeak(lastA.text);
     }
@@ -8833,74 +8943,45 @@ document.getElementById('qchat-ctx-select')?.addEventListener('change', async (e
 });
 
 document.getElementById('btn-qchat-tts')?.addEventListener('click', () => {
+  window.TunLinkVoice?.unlockAudio?.();
   qchatAutoTts = !qchatAutoTts;
   localStorage.setItem('tunlink_qchat_tts', qchatAutoTts ? '1' : '0');
-  if (!qchatAutoTts && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+  if (!qchatAutoTts) {
+    window.TunLinkVoice?.stopSpeaking?.();
+    qchatSpeaking = false;
+  }
   updateQchatVoiceBtns();
   showToast(qchatAutoTts ? '🔊 Đã bật AI tự đọc câu trả lời' : '🔇 Đã tắt tự đọc');
 });
 
-document.getElementById('btn-qchat-mic')?.addEventListener('click', () => {
-  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SpeechRec) {
-    showToast('⚠️ Trình duyệt không hỗ trợ nhận giọng nói (dùng Chrome/Edge trên localhost hoặc HTTPS).');
-    return;
+document.getElementById('btn-qchat-voice-call')?.addEventListener('click', () => {
+  window.TunLinkVoice?.unlockAudio?.();
+  qchatVoiceCallActive = !qchatVoiceCallActive;
+  if (qchatVoiceCallActive) {
+    qchatAutoTts = true;
+    localStorage.setItem('tunlink_qchat_tts', '1');
+    showToast('🗣️ Đã bật Voice Chat nhanh với AI!');
+    startQchatListening({ autoSubmit: true });
+  } else {
+    qchatWaitingVoiceJobId = null;
+    stopQchatVoiceSession({ commit: false });
+    window.TunLinkVoice?.stopSpeaking?.();
+    qchatSpeaking = false;
+    showToast('Đã tắt Voice Chat.');
   }
-  if (qchatListening && qchatRec) {
-    try { qchatRec.stop(); } catch {}
-    qchatListening = false;
-    updateQchatVoiceBtns();
-    return;
-  }
-  const inp = document.getElementById('qchat-input');
-  const statusEl = document.getElementById('qchat-status');
-  const rec = new SpeechRec();
-  rec.lang = 'vi-VN';
-  rec.interimResults = true;
-  rec.continuous = false;
-  qchatRec = rec;
-  let finalTxt = '';
-  rec.onstart = () => {
-    qchatListening = true;
-    if (statusEl) statusEl.textContent = '🎙️ Đang nghe giọng nói...';
-    updateQchatVoiceBtns();
-  };
-  rec.onresult = (ev) => {
-    let interim = '';
-    for (let i = ev.resultIndex; i < ev.results.length; i++) {
-      const t = ev.results[i][0]?.transcript || '';
-      if (ev.results[i].isFinal) finalTxt += t + ' ';
-      else interim += t;
-    }
-    if (inp) inp.value = `${finalTxt}${interim}`.trim();
-  };
-  rec.onerror = (ev) => {
-    qchatListening = false;
-    updateQchatVoiceBtns();
-    if (ev?.error && ev.error !== 'aborted') showToast(`⚠️ Lỗi Micro: ${ev.error}`);
-  };
-  rec.onend = () => {
-    qchatListening = false;
-    qchatRec = null;
-    updateQchatVoiceBtns();
-    const spoken = (finalTxt || inp?.value || '').trim();
-    if (spoken) {
-      if (statusEl) statusEl.textContent = '🎙️ Đã nhận giọng nói → đang gửi AI...';
-      submitQuickChat();
-    } else if (statusEl) {
-      statusEl.textContent = 'Sẵn sàng';
-    }
-  };
-  try {
-    rec.start();
-  } catch (err) {
-    qchatListening = false;
-    updateQchatVoiceBtns();
-    showToast(`❌ Không mở được Micro: ${err.message}`);
-  }
+  updateQchatVoiceBtns();
 });
 
-async function submitQuickChat(e) {
+document.getElementById('btn-qchat-mic')?.addEventListener('click', () => {
+  if (qchatListening) {
+    stopQchatVoiceSession({ commit: true });
+    return;
+  }
+  const autoSend = localStorage.getItem('tunlink_voice_autosend') !== '0';
+  startQchatListening({ autoSubmit: autoSend });
+});
+
+async function submitQuickChat(e, { fromVoice = false } = {}) {
   if (e) e.preventDefault();
   const input = document.getElementById('qchat-input');
   const btn = document.getElementById('btn-qchat-send');
@@ -8931,7 +9012,7 @@ async function submitQuickChat(e) {
         hostNodeId,
         projectId,
         swarmId,
-        sender: 'Bạn (Chat nhanh)'
+        sender: fromVoice ? '🎙️ Bạn (Voice Chat nhanh)' : 'Bạn (Chat nhanh)'
       })
     });
     const data = await res.json();
@@ -8939,6 +9020,9 @@ async function submitQuickChat(e) {
       showToast(`❌ ${data.error || 'Không gửi được lệnh AI'}`);
       if (statusEl) statusEl.textContent = '⚠️ Lỗi gửi lệnh';
       return;
+    }
+    if (fromVoice || qchatVoiceCallActive) {
+      qchatWaitingVoiceJobId = data.job?.id || null;
     }
     if (input) input.value = '';
     if (statusEl) statusEl.textContent = '✅ Đã giao việc cho AI!';
@@ -13482,12 +13566,15 @@ document.getElementById('btn-detail-ext-api')?.addEventListener('click', () => {
   }
 });
 document.getElementById('ctrl-target-node')?.addEventListener('change', (e) => {
+  const nextId = e.target.value;
+  if (!nextId) return;
   if (activeHomeDetailNodeId) {
-    activeHomeDetailNodeId = e.target.value;
+    activeHomeDetailNodeId = nextId;
     updateHomeDetailHeader(activeHomeDetailNodeId);
-    loadMachineSetupPanel(activeHomeDetailNodeId);
-    if (typeof loadMachineReadiness === 'function') loadMachineReadiness(activeHomeDetailNodeId);
   }
+  loadTelemetry();
+  loadMachineSetupPanel(nextId);
+  if (typeof loadMachineReadiness === 'function') loadMachineReadiness(nextId);
 });
 
 // ==========================================
@@ -13920,10 +14007,20 @@ function applyOptimisticMachineSettingUi(action) {
     setMsetPairActive('btn-mset-screen-off', 'btn-mset-screen-on');
     setMsetPairActive('btn-mset-lid-ignore', 'btn-mset-lid-sleep');
     alwaysBtn?.classList.add('is-active');
-    if (sleepLbl) { sleepLbl.textContent = 'Auto Sleep: ✅ Đã tắt (Never)'; sleepLbl.className = 'mset-state-lbl is-safe'; }
-    if (shutLbl) { shutLbl.textContent = 'Auto Shutdown: ✅ Đã tắt Auto Hibernate'; shutLbl.className = 'mset-state-lbl is-safe'; }
-    if (scrLbl) { scrLbl.textContent = 'Tự tắt MH: ✅ Không tự tắt màn hình'; scrLbl.className = 'mset-state-lbl is-safe'; }
-    if (lidLbl) { lidLbl.textContent = 'Gập máy: ✅ Không Sleep khi gập'; lidLbl.className = 'mset-state-lbl is-safe'; }
+    document.getElementById('btn-mset-always-off')?.classList.remove('hidden');
+    if (sleepLbl) { sleepLbl.textContent = 'Auto Sleep: ✅ Đã tắt (OS Guard)'; sleepLbl.className = 'mset-state-lbl is-safe'; }
+    if (shutLbl) { shutLbl.textContent = 'Auto Shutdown: ✅ Đã tắt (OS Guard)'; shutLbl.className = 'mset-state-lbl is-safe'; }
+    if (scrLbl) { scrLbl.textContent = 'Tự tắt MH: ✅ Không tự tắt (OS Guard)'; scrLbl.className = 'mset-state-lbl is-safe'; }
+    if (lidLbl) { lidLbl.textContent = 'Gập máy: ✅ Không Sleep khi gập (OS Guard)'; lidLbl.className = 'mset-state-lbl is-safe'; }
+  } else if (action === 'disable_always_on_mode') {
+    setMsetPairActive('btn-mset-sleep-on', 'btn-mset-sleep-off');
+    setMsetPairActive('btn-mset-screen-on', 'btn-mset-screen-off');
+    setMsetPairActive('btn-mset-lid-sleep', 'btn-mset-lid-ignore');
+    alwaysBtn?.classList.remove('is-active');
+    document.getElementById('btn-mset-always-off')?.classList.add('hidden');
+    if (sleepLbl) { sleepLbl.textContent = 'Auto Sleep: ⚠️ Đang bật (30p/15p)'; sleepLbl.className = 'mset-state-lbl is-warn'; }
+    if (scrLbl) { scrLbl.textContent = 'Tự tắt MH: ⏱️ Tắt sau 15p'; scrLbl.className = 'mset-state-lbl is-warn'; }
+    if (lidLbl) { lidLbl.textContent = 'Gập máy: ⚠️ Sleep khi gập'; lidLbl.className = 'mset-state-lbl is-warn'; }
   }
 }
 
@@ -13964,16 +14061,23 @@ function renderMachineSettings(data) {
   const shutOff = Boolean(data.autoShutdown?.disabled);
   const scrOff = Boolean(data.autoScreenOff?.disabled);
   const lidOff = Boolean(data.lidAction?.ignoreOnLidClose);
+  const guardActive = Boolean(data.powerGuard?.active);
   const isAlwaysOn = sleepOff && shutOff && (!data.lidAction?.supported || lidOff);
+  const alwaysOffBtn = document.getElementById('btn-mset-always-off');
 
   if (isAlwaysOn) {
     pill.className = 'pill pill-ok';
-    pill.textContent = '⚡ Treo máy 24/7 (Đã tắt Sleep/Shutdown)';
+    pill.textContent = guardActive && data.powerGuard?.backend
+      ? `⚡ Treo máy 24/7 (OS Guard đang khóa: ${data.powerGuard.backend})`
+      : '⚡ Treo máy 24/7 (Đã tắt Sleep/Shutdown)';
   } else {
     pill.className = 'pill pill-blue';
-    pill.textContent = `${getOsBadgeIcon(data.platform)} Đã kết nối cài đặt`;
+    pill.textContent = guardActive && data.powerGuard?.backend
+      ? `${getOsBadgeIcon(data.platform)} OS Guard đang khóa (${data.powerGuard.backend})`
+      : `${getOsBadgeIcon(data.platform)} Đã kết nối cài đặt`;
   }
   if (alwaysBtn) alwaysBtn.classList.toggle('is-active', isAlwaysOn);
+  if (alwaysOffBtn) alwaysOffBtn.classList.toggle('hidden', !(isAlwaysOn || guardActive));
 
   if (brightBadge) {
     if (data.brightness?.supported && typeof data.brightness?.percent === 'number') {
@@ -13987,8 +14091,9 @@ function renderMachineSettings(data) {
   }
 
   if (sleepLbl) {
+    const guardTag = data.autoSleep?.guardActive ? ' • OS Guard' : '';
     const txt = data.autoSleep?.supported
-      ? (sleepOff ? '✅ Đã tắt Auto Sleep (Never)' : `⚠️ Đang bật (${data.autoSleep.acMinutes ?? '?'}p AC)`)
+      ? (sleepOff ? `✅ Đã tắt Auto Sleep (Never${guardTag})` : `⚠️ Đang bật (${data.autoSleep.acMinutes ?? '?'}p AC)`)
       : 'Chưa rõ';
     sleepLbl.textContent = `Auto Sleep: ${txt}`;
     sleepLbl.className = `mset-state-lbl ${sleepOff ? 'is-safe' : 'is-warn'}`;
@@ -13997,18 +14102,22 @@ function renderMachineSettings(data) {
     }
   }
   if (shutLbl) {
-    const txt = data.autoShutdown?.supported
-      ? (shutOff ? '✅ Đã tắt Auto Hibernate/Shutdown' : `⚠️ Hibernate sau ${data.autoShutdown.hibernateAcMinutes ?? '?'}p`)
+    const guardTag = data.autoShutdown?.guardActive ? ' • OS Guard' : '';
+    const txt = data.autoShutdown?.scheduled
+      ? '⏱️ Đã hẹn giờ Shutdown'
+      : data.autoShutdown?.supported
+      ? (shutOff ? `✅ Đã tắt Auto Hibernate/Shutdown${guardTag ? ` (${guardTag.slice(3)})` : ''}` : `⚠️ Hibernate sau ${data.autoShutdown.hibernateAcMinutes ?? '?'}p`)
       : 'Sẵn sàng hủy';
     shutLbl.textContent = `Auto Shutdown: ${txt}`;
-    shutLbl.className = `mset-state-lbl ${shutOff ? 'is-safe' : 'is-warn'}`;
+    shutLbl.className = `mset-state-lbl ${shutOff && !data.autoShutdown?.scheduled ? 'is-safe' : 'is-warn'}`;
     if (data.autoShutdown?.supported) {
-      setMsetPairActive(shutOff ? 'btn-mset-shutdown-off' : 'btn-mset-shutdown-on', shutOff ? 'btn-mset-shutdown-on' : 'btn-mset-shutdown-off');
+      setMsetPairActive(shutOff && !data.autoShutdown?.scheduled ? 'btn-mset-shutdown-off' : 'btn-mset-shutdown-on', shutOff && !data.autoShutdown?.scheduled ? 'btn-mset-shutdown-on' : 'btn-mset-shutdown-off');
     }
   }
   if (scrLbl) {
+    const guardTag = data.autoScreenOff?.guardActive ? ' • OS Guard' : '';
     const txt = data.autoScreenOff?.supported
-      ? (scrOff ? '✅ Không tự tắt màn hình' : `⏱️ Tắt sau ${data.autoScreenOff.acMinutes ?? '?'}p`)
+      ? (scrOff ? `✅ Không tự tắt màn hình${guardTag ? ` (${guardTag.slice(3)})` : ''}` : `⏱️ Tắt sau ${data.autoScreenOff.acMinutes ?? '?'}p`)
       : '--';
     scrLbl.textContent = `Tự tắt MH: ${txt}`;
     scrLbl.className = `mset-state-lbl ${scrOff ? 'is-safe' : (data.autoScreenOff?.supported ? 'is-warn' : '')}`;
@@ -14017,8 +14126,9 @@ function renderMachineSettings(data) {
     }
   }
   if (lidLbl) {
+    const guardTag = data.lidAction?.guardActive ? ' • OS Guard' : '';
     const txt = data.lidAction?.supported
-      ? (lidOff ? '✅ Không Sleep khi gập máy' : '⚠️ Đang Sleep khi gập máy')
+      ? (lidOff ? `✅ Không Sleep khi gập máy${guardTag ? ` (${guardTag.slice(3)})` : ''}` : '⚠️ Đang Sleep khi gập máy')
       : 'Không có nắp gập (Desktop)';
     lidLbl.textContent = `Gập máy: ${txt}`;
     lidLbl.className = `mset-state-lbl ${lidOff ? 'is-safe' : (data.lidAction?.supported ? 'is-warn' : '')}`;
@@ -14074,8 +14184,8 @@ async function loadMachineSettings(nodeId) {
   }
 }
 
-window.sendMachineSetting = async function (action, value = null) {
-  const targetNodeId = document.getElementById('ctrl-target-node')?.value;
+window.sendMachineSetting = async function (action, value = null, overrideNodeId = null) {
+  const targetNodeId = overrideNodeId || document.getElementById('ctrl-target-node')?.value;
   const statusEl = document.getElementById('mset-status-msg');
   if (!targetNodeId || !action) return;
   const node = (meshData?.nodes || []).find((n) => n.nodeId === targetNodeId);
@@ -14096,7 +14206,7 @@ window.sendMachineSetting = async function (action, value = null) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.ok === false) {
-      if (handleControlPermissionError(res, data, targetNodeId, label, () => window.sendMachineSetting(action, value))) {
+      if (handleControlPermissionError(res, data, targetNodeId, label, () => window.sendMachineSetting(action, value, overrideNodeId))) {
         return;
       }
       const errMsg = data.error || 'Không thực hiện được cài đặt.';
@@ -14129,6 +14239,16 @@ window.sendMachineSetting = async function (action, value = null) {
     showToast(`❌ ${err.message}`);
   }
 };
+
+document.getElementById('btn-remote-always-on')?.addEventListener('click', () => {
+  if (remoteState?.nodeId) window.sendMachineSetting('always_on_mode', null, remoteState.nodeId);
+});
+document.getElementById('btn-remote-lid-ignore')?.addEventListener('click', () => {
+  if (remoteState?.nodeId) window.sendMachineSetting('lid_ignore', null, remoteState.nodeId);
+});
+document.getElementById('btn-remote-screen-on')?.addEventListener('click', () => {
+  if (remoteState?.nodeId) window.sendMachineSetting('screen_on', null, remoteState.nodeId);
+});
 
 document.getElementById('mset-brightness-range')?.addEventListener('input', (e) => {
   const valEl = document.getElementById('mset-brightness-val');

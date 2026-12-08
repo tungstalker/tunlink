@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { getEnhancedEnv } from './ai-models.mjs';
 import { ROOT_DIR } from './config.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -13,28 +14,47 @@ export function clearCloudflaredCache() {
   cachedCloudflared = null;
 }
 
-export async function findCloudflared() {
-  if (cachedCloudflared) return cachedCloudflared;
-  const localBinName = process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared';
+export function getCloudflaredCandidates(
+  platform = process.platform,
+  homeDir = os.homedir(),
+  rootDir = ROOT_DIR,
+  localAppData = process.env.LOCALAPPDATA || ''
+) {
+  const pJoin = platform === 'win32' ? path.win32.join : path.posix.join;
+  const localBinName = platform === 'win32' ? 'cloudflared.exe' : 'cloudflared';
   const candidates = [
-    path.join(ROOT_DIR, 'data', 'bin', localBinName),
-    path.join(ROOT_DIR, '.cloudflared', localBinName),
+    pJoin(rootDir, 'data', 'bin', localBinName),
+    pJoin(rootDir, '.cloudflared', localBinName),
     'cloudflared'
   ];
-  if (process.platform === 'win32') {
+  if (platform === 'win32') {
     candidates.push(
       'C:\\Program Files (x86)\\cloudflared\\cloudflared.exe',
-      'C:\\Program Files\\cloudflared\\cloudflared.exe',
-      path.join(process.env.LOCALAPPDATA || '', 'cloudflared', 'cloudflared.exe')
+      'C:\\Program Files\\cloudflared\\cloudflared.exe'
     );
+    if (localAppData) {
+      candidates.push(pJoin(localAppData, 'cloudflared', 'cloudflared.exe'));
+    }
   } else {
-    candidates.push('/usr/local/bin/cloudflared', '/usr/bin/cloudflared');
+    candidates.push(
+      pJoin(homeDir, '.local', 'bin', 'cloudflared'),
+      '/usr/local/bin/cloudflared',
+      '/opt/homebrew/bin/cloudflared',
+      '/usr/bin/cloudflared'
+    );
   }
+  return [...new Set(candidates.filter(Boolean))];
+}
+
+export async function findCloudflared() {
+  if (cachedCloudflared) return cachedCloudflared;
+  const candidates = getCloudflaredCandidates();
+  const env = getEnhancedEnv();
 
   for (const bin of candidates) {
     if (bin !== 'cloudflared' && !fs.existsSync(bin)) continue;
     try {
-      await execFileAsync(bin, ['--version'], { timeout: 3000, windowsHide: true });
+      await execFileAsync(bin, ['--version'], { timeout: 3000, windowsHide: true, env });
       cachedCloudflared = bin;
       return bin;
     } catch {
@@ -194,13 +214,25 @@ export class TunnelManager {
     const bin = await findCloudflared();
     this.cloudflaredAvailable = Boolean(bin);
     const cfg = this.getConfig();
-    if (cfg.tunnelMode === 'named' && cfg.cfTunnelToken && this.cloudflaredAvailable) {
+    const needsTunnel =
+      (cfg.tunnelMode === 'named' && Boolean(cfg.cfTunnelToken)) ||
+      (cfg.tunnelMode === 'config' && Boolean(cfg.cfTunnelConfig && cfg.cfTunnelName)) ||
+      cfg.tunnelMode === 'quick';
+
+    if (needsTunnel && !this.cloudflaredAvailable) {
+      this.status = 'error';
+      this.lastError = 'Chưa tìm thấy cloudflared trên máy này.';
+      return this.getState();
+    }
+
+    if (cfg.tunnelMode === 'named' && cfg.cfTunnelToken) {
       await this.startNamedTunnel(cfg.cfTunnelToken);
-    } else if (cfg.tunnelMode === 'config' && cfg.cfTunnelConfig && cfg.cfTunnelName && this.cloudflaredAvailable) {
+    } else if (cfg.tunnelMode === 'config' && cfg.cfTunnelConfig && cfg.cfTunnelName) {
       await this.startConfigTunnel({ configPath: cfg.cfTunnelConfig, tunnelName: cfg.cfTunnelName });
-    } else if (cfg.tunnelMode === 'quick' && this.cloudflaredAvailable) {
+    } else if (cfg.tunnelMode === 'quick') {
       await this.startQuickTunnel();
     }
+    return this.getState();
   }
 
   getActivePublicUrl() {
@@ -383,7 +415,8 @@ export class TunnelManager {
     const localTarget = `http://127.0.0.1:${cfg.httpPort || 48788}`;
     const child = spawn(bin, ['tunnel', '--no-autoupdate', '--protocol', 'http2', 'run', '--token', token.trim(), '--url', localTarget], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true
+      windowsHide: true,
+      env: getEnhancedEnv()
     });
     return this.attachTunnelProcess(child, waitForRegisteredMs, 1500);
   }
@@ -412,7 +445,8 @@ export class TunnelManager {
       ['tunnel', '--no-autoupdate', '--protocol', 'http2', '--config', configPath, 'run', tunnelName],
       {
         stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true
+        windowsHide: true,
+        env: getEnhancedEnv()
       }
     );
     return this.attachTunnelProcess(child, waitForRegisteredMs, 1800);
@@ -456,7 +490,8 @@ export class TunnelManager {
 
     const child = spawn(bin, ['tunnel', '--no-autoupdate', '--protocol', 'http2', '--url', localTarget], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true
+      windowsHide: true,
+      env: getEnhancedEnv()
     });
     this.proc = child;
 

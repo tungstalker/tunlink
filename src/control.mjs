@@ -8,6 +8,9 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { getEnhancedEnv } from './ai-models.mjs';
 import { runLinuxAdminCommand } from './machine-credentials.mjs';
+import { powerGuard, restorePowerGuardOnStartup, stopPowerGuard } from './power-guard.mjs';
+
+export { restorePowerGuardOnStartup, stopPowerGuard };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -680,11 +683,15 @@ export function stopRemoteWorkers() {
 
 // Linux GUI display auto-detection (works even under systemd --user on Ubuntu 24.04!)
 function linuxGuiEnv() {
-  const env = { ...process.env };
+  const env = getEnhancedEnv(process.env);
   const uid = typeof process.getuid === 'function' ? process.getuid() : 1000;
   const runtimeDir = env.XDG_RUNTIME_DIR || `/run/user/${uid}`;
   if (fs.existsSync(runtimeDir)) {
     env.XDG_RUNTIME_DIR = runtimeDir;
+    const busSock = path.join(runtimeDir, 'bus');
+    if (!env.DBUS_SESSION_BUS_ADDRESS && fs.existsSync(busSock)) {
+      env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${busSock}`;
+    }
     if (!env.WAYLAND_DISPLAY) {
       try {
         const wl = fs.readdirSync(runtimeDir).find((f) => /^wayland-\d+$/.test(f));
@@ -993,16 +1000,38 @@ export const MACHINE_SETTING_ACTIONS = new Set([
   'lid_sleep',
   'power_plan_performance',
   'power_plan_balanced',
-  'always_on_mode'
+  'always_on_mode',
+  'disable_always_on_mode'
 ]);
 
-function parsePowercfgIndices(raw) {
-  const acMatch = String(raw || '').match(/Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)/i);
-  const dcMatch = String(raw || '').match(/Current DC Power Setting Index:\s*0x([0-9a-fA-F]+)/i);
-  return {
-    ac: acMatch ? parseInt(acMatch[1], 16) : null,
-    dc: dcMatch ? parseInt(dcMatch[1], 16) : null
-  };
+/**
+ * Parse AC and DC hex values from `powercfg /query` output (English + localized fallback).
+ */
+export function parsePowercfgIndices(raw) {
+  const text = String(raw || '');
+  const acMatch = text.match(/Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)/i);
+  const dcMatch = text.match(/Current DC Power Setting Index:\s*0x([0-9a-fA-F]+)/i);
+  if (acMatch || dcMatch) {
+    return {
+      ac: acMatch ? parseInt(acMatch[1], 16) : null,
+      dc: dcMatch ? parseInt(dcMatch[1], 16) : null
+    };
+  }
+  const hexMatches = [...text.matchAll(/:\s*0x([0-9a-fA-F]{6,8})\b/g)];
+  if (hexMatches.length >= 2) {
+    const lastTwo = hexMatches.slice(-2);
+    return {
+      ac: parseInt(lastTwo[0][1], 16),
+      dc: parseInt(lastTwo[1][1], 16)
+    };
+  }
+  if (hexMatches.length === 1) {
+    return {
+      ac: parseInt(hexMatches[0][1], 16),
+      dc: null
+    };
+  }
+  return { ac: null, dc: null };
 }
 
 async function runPowerShellCommand(psScript, timeout = 8000) {
@@ -1012,6 +1041,14 @@ async function runPowerShellCommand(psScript, timeout = 8000) {
     ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
     { timeout, windowsHide: true }
   );
+}
+
+function buildWinResilientPowercfgPs(commands = []) {
+  const safeBody = commands
+    .filter(Boolean)
+    .map((c) => `try { ${c} 2>$null | Out-Null } catch {}`)
+    .join('; ');
+  return `$ErrorActionPreference = "Continue"; ${safeBody}; try { powercfg /setactive SCHEME_CURRENT 2>$null | Out-Null } catch {}`;
 }
 
 async function getWindowsMachineSettingsStatus() {
@@ -1025,7 +1062,8 @@ async function getWindowsMachineSettingsStatus() {
     '$hibQ = (powercfg /query SCHEME_CURRENT SUB_SLEEP HIBERNATEIDLE) -join "`n";',
     '$vidQ = (powercfg /query SCHEME_CURRENT SUB_VIDEO VIDEOIDLE) -join "`n";',
     '$lidQ = (powercfg /query SCHEME_CURRENT SUB_BUTTONS LIDACTION) -join "`n";',
-    '@{ brightness = $b; scheme = $scheme; sleepQ = $sleepQ; hibQ = $hibQ; vidQ = $vidQ; lidQ = $lidQ } | ConvertTo-Json -Compress'
+    '$bat = Get-CimInstance -ClassName Win32_Battery | Select-Object -First 1;',
+    '@{ brightness = $b; scheme = $scheme; sleepQ = $sleepQ; hibQ = $hibQ; vidQ = $vidQ; lidQ = $lidQ; hasBattery = [bool]$bat } | ConvertTo-Json -Compress'
   ].join(' ');
 
   let parsed = {};
@@ -1038,13 +1076,19 @@ async function getWindowsMachineSettingsStatus() {
   const hibIdx = parsePowercfgIndices(parsed.hibQ);
   const vidIdx = parsePowercfgIndices(parsed.vidQ);
   const lidIdx = parsePowercfgIndices(parsed.lidQ);
-  const hasLid = lidIdx.ac !== null || lidIdx.dc !== null;
+  const hasLid = Boolean(parsed.hasBattery) || lidIdx.ac !== null || lidIdx.dc !== null;
   const schemeText = String(parsed.scheme || '');
   const plan = /8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c/i.test(schemeText)
     ? 'high_performance'
     : /a1841308-3541-4fab-bc81-f71556f20b4a/i.test(schemeText)
     ? 'power_saver'
     : 'balanced';
+
+  const guard = powerGuard.getStatus();
+  const osSleepOff = sleepIdx.ac === 0 && (sleepIdx.dc === null || sleepIdx.dc === 0);
+  const osScreenOff = vidIdx.ac === 0 && (vidIdx.dc === null || vidIdx.dc === 0);
+  const osHibOff = hibIdx.ac === 0 && (hibIdx.dc === null || hibIdx.dc === 0);
+  const osLidIgnore = lidIdx.ac === 0 && (lidIdx.dc === null || lidIdx.dc === 0);
 
   return {
     ok: true,
@@ -1054,34 +1098,88 @@ async function getWindowsMachineSettingsStatus() {
       percent: typeof parsed.brightness === 'number' ? parsed.brightness : null
     },
     autoSleep: {
-      supported: sleepIdx.ac !== null,
-      disabled: sleepIdx.ac === 0 && (sleepIdx.dc === null || sleepIdx.dc === 0),
+      supported: sleepIdx.ac !== null || guard.locks.includes('sleep'),
+      disabled: osSleepOff || guard.locks.includes('sleep'),
+      guardActive: guard.locks.includes('sleep'),
       acMinutes: sleepIdx.ac != null ? Math.round(sleepIdx.ac / 60) : null,
       dcMinutes: sleepIdx.dc != null ? Math.round(sleepIdx.dc / 60) : null
     },
     autoScreenOff: {
-      supported: vidIdx.ac !== null,
-      disabled: vidIdx.ac === 0 && (vidIdx.dc === null || vidIdx.dc === 0),
+      supported: vidIdx.ac !== null || guard.locks.includes('idle'),
+      disabled: osScreenOff || guard.locks.includes('idle'),
+      guardActive: guard.locks.includes('idle'),
       acMinutes: vidIdx.ac != null ? Math.round(vidIdx.ac / 60) : null,
       dcMinutes: vidIdx.dc != null ? Math.round(vidIdx.dc / 60) : null
     },
     autoShutdown: {
-      supported: hibIdx.ac !== null,
-      disabled: hibIdx.ac === 0 && (hibIdx.dc === null || hibIdx.dc === 0),
+      supported: true,
+      disabled: osHibOff || Boolean(guard.policy.disableAutoShutdown || guard.locks.includes('sleep')),
+      guardActive: Boolean(guard.policy.disableAutoShutdown || guard.locks.includes('sleep')),
+      scheduled: Boolean(guard.policy.scheduledShutdownAt),
+      scheduledAt: guard.policy.scheduledShutdownAt || null,
       hibernateAcMinutes: hibIdx.ac != null ? Math.round(hibIdx.ac / 60) : null,
       hibernateDcMinutes: hibIdx.dc != null ? Math.round(hibIdx.dc / 60) : null
     },
     lidAction: {
       supported: hasLid,
-      ignoreOnLidClose: hasLid ? (lidIdx.ac === 0 && (lidIdx.dc === null || lidIdx.dc === 0)) : false,
+      ignoreOnLidClose: hasLid ? (osLidIgnore || guard.locks.includes('handle-lid-switch')) : false,
+      guardActive: guard.locks.includes('handle-lid-switch'),
       acAction: lidIdx.ac,
       dcAction: lidIdx.dc
     },
     powerPlan: {
       supported: Boolean(schemeText),
       current: plan
-    }
+    },
+    powerGuard: guard
   };
+}
+
+function readLogindLidSetting() {
+  const files = ['/etc/systemd/logind.conf'];
+  try {
+    const dir = '/etc/systemd/logind.conf.d';
+    if (fs.existsSync(dir)) {
+      for (const f of fs.readdirSync(dir).sort()) {
+        if (f.endsWith('.conf')) files.push(path.join(dir, f));
+      }
+    }
+  } catch {}
+  let val = '';
+  for (const file of files) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+      for (const line of lines) {
+        const clean = line.replace(/#.*$/, '').trim();
+        const m = /^HandleLidSwitch\s*=\s*(\S+)/i.exec(clean);
+        if (m) val = m[1].toLowerCase();
+      }
+    } catch {}
+  }
+  return val;
+}
+
+function readLinuxScheduledShutdown() {
+  try {
+    const p = '/run/systemd/shutdown/scheduled';
+    if (!fs.existsSync(p)) return null;
+    const raw = fs.readFileSync(p, 'utf8');
+    const m = /^USEC=(\d+)/m.exec(raw);
+    if (!m) return null;
+    const ms = Math.round(Number(m[1]) / 1000);
+    return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function mapLinuxPowerProfile(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'performance') return 'high_performance';
+  if (s === 'power-saver') return 'power_saver';
+  if (s === 'balanced') return 'balanced';
+  return '';
 }
 
 async function getLinuxMachineSettingsStatus() {
@@ -1114,67 +1212,142 @@ async function getLinuxMachineSettingsStatus() {
   }
 
   let sleepAcType = '';
+  let sleepAcTimeout = null;
+  let sleepBatType = '';
   let idleDelay = null;
   let lidAc = '';
+  let powerProfileRaw = '';
   try {
     const { stdout } = await execFileAsync(
       'sh',
       [
         '-c',
         'echo "SLEEP=$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 2>/dev/null || true)"; ' +
+        'echo "SLEEPT=$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 2>/dev/null || true)"; ' +
+        'echo "SLEEPB=$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 2>/dev/null || true)"; ' +
         'echo "IDLE=$(gsettings get org.gnome.desktop.session idle-delay 2>/dev/null || true)"; ' +
-        'echo "LID=$(gsettings get org.gnome.settings-daemon.plugins.power lid-close-ac-action 2>/dev/null || true)"'
+        'echo "LID=$(gsettings get org.gnome.settings-daemon.plugins.power lid-close-ac-action 2>/dev/null || true)"; ' +
+        'echo "PROF=$(powerprofilesctl get 2>/dev/null || true)"'
       ],
       { env, timeout: 3000 }
     );
     const sMatch = stdout.match(/SLEEP='?([^'\r\n]+)'?/);
     if (sMatch) sleepAcType = sMatch[1].trim();
+    const stMatch = stdout.match(/SLEEPT=(?:int32\s+|uint32\s+)?(\d+)/);
+    if (stMatch) sleepAcTimeout = Number(stMatch[1]);
+    const sbMatch = stdout.match(/SLEEPB='?([^'\r\n]+)'?/);
+    if (sbMatch) sleepBatType = sbMatch[1].trim();
     const iMatch = stdout.match(/IDLE=(?:uint32\s+)?(\d+)/);
     if (iMatch) idleDelay = Number(iMatch[1]);
     const lMatch = stdout.match(/LID='?([^'\r\n]+)'?/);
     if (lMatch) lidAc = lMatch[1].trim();
+    const pMatch = stdout.match(/PROF=([^\r\n]+)/);
+    if (pMatch) powerProfileRaw = pMatch[1].trim();
   } catch {}
 
   let hasBattery = false;
+  let hasLidButton = false;
   try {
     hasBattery = fs.existsSync('/sys/class/power_supply/BAT0') || fs.existsSync('/sys/class/power_supply/BAT1');
+    hasLidButton = fs.existsSync('/proc/acpi/button/lid') && fs.readdirSync('/proc/acpi/button/lid').length > 0;
   } catch {}
+
+  const logindLid = readLogindLidSetting();
+  const scheduledShutdownIso = readLinuxScheduledShutdown();
+  const guard = powerGuard.getStatus();
+  const mappedPlan = mapLinuxPowerProfile(powerProfileRaw);
+
+  const sleepDisabled = sleepAcType === 'nothing' || guard.locks.includes('sleep');
+  const screenDisabled = idleDelay === 0 || guard.locks.includes('idle');
+  const lidSupported = hasLidButton || hasBattery || Boolean(lidAc) || Boolean(logindLid);
+  const lidIgnored =
+    guard.locks.includes('handle-lid-switch') ||
+    logindLid === 'ignore' ||
+    (lidAc === 'nothing' && (guard.policy.lidIgnore || !hasLidButton));
 
   return {
     ok: true,
     platform: 'linux',
     brightness: { supported: brightnessSupported, percent: brightnessPercent },
     autoSleep: {
-      supported: Boolean(sleepAcType),
-      disabled: sleepAcType === 'nothing',
-      acMinutes: sleepAcType === 'nothing' ? 0 : null,
-      dcMinutes: null
+      supported: true,
+      disabled: sleepDisabled,
+      guardActive: guard.locks.includes('sleep'),
+      acMinutes: sleepDisabled ? 0 : (sleepAcTimeout != null ? Math.round(sleepAcTimeout / 60) : null),
+      dcMinutes: sleepBatType === 'nothing' ? 0 : null
     },
     autoScreenOff: {
-      supported: idleDelay !== null,
-      disabled: idleDelay === 0,
-      acMinutes: idleDelay !== null ? Math.round(idleDelay / 60) : null,
+      supported: true,
+      disabled: screenDisabled,
+      guardActive: guard.locks.includes('idle'),
+      acMinutes: screenDisabled ? 0 : (idleDelay !== null ? Math.round(idleDelay / 60) : null),
       dcMinutes: null
     },
     autoShutdown: {
       supported: true,
-      disabled: sleepAcType === 'nothing',
-      hibernateAcMinutes: 0,
+      scheduled: Boolean(scheduledShutdownIso),
+      scheduledAt: scheduledShutdownIso,
+      disabled: !scheduledShutdownIso && (sleepAcType === 'nothing' || Boolean(guard.policy.disableAutoShutdown || guard.locks.includes('sleep'))),
+      guardActive: Boolean(guard.policy.disableAutoShutdown || guard.locks.includes('sleep')),
+      hibernateAcMinutes: sleepAcType === 'hibernate' ? Math.round((sleepAcTimeout || 3600) / 60) : 0,
       hibernateDcMinutes: 0
     },
     lidAction: {
-      supported: hasBattery || Boolean(lidAc),
-      ignoreOnLidClose: lidAc === 'nothing',
-      acAction: lidAc,
+      supported: lidSupported,
+      ignoreOnLidClose: lidIgnored,
+      guardActive: guard.locks.includes('handle-lid-switch'),
+      acAction: guard.locks.includes('handle-lid-switch') ? 'inhibit' : (logindLid || lidAc),
       dcAction: lidAc
     },
-    powerPlan: { supported: false, current: 'balanced' }
+    powerPlan: {
+      supported: Boolean(mappedPlan),
+      current: mappedPlan || 'balanced'
+    },
+    powerGuard: guard
+  };
+}
+
+function getDarwinMachineSettingsStatus() {
+  const guard = powerGuard.getStatus();
+  return {
+    ok: true,
+    platform: 'darwin',
+    brightness: { supported: false, percent: null },
+    autoSleep: {
+      supported: true,
+      disabled: guard.locks.includes('sleep'),
+      guardActive: guard.locks.includes('sleep'),
+      acMinutes: guard.locks.includes('sleep') ? 0 : null,
+      dcMinutes: null
+    },
+    autoScreenOff: {
+      supported: true,
+      disabled: guard.locks.includes('idle'),
+      guardActive: guard.locks.includes('idle'),
+      acMinutes: guard.locks.includes('idle') ? 0 : null,
+      dcMinutes: null
+    },
+    autoShutdown: {
+      supported: true,
+      disabled: Boolean(guard.policy.disableAutoShutdown || guard.locks.includes('sleep')),
+      guardActive: Boolean(guard.policy.disableAutoShutdown || guard.locks.includes('sleep')),
+      scheduled: Boolean(guard.policy.scheduledShutdownAt),
+      scheduledAt: guard.policy.scheduledShutdownAt || null
+    },
+    lidAction: {
+      supported: true,
+      ignoreOnLidClose: guard.locks.includes('handle-lid-switch'),
+      guardActive: guard.locks.includes('handle-lid-switch')
+    },
+    powerPlan: { supported: false, current: 'balanced' },
+    powerGuard: guard
   };
 }
 
 export async function getMachineSettingsStatus() {
   if (process.platform === 'win32') return getWindowsMachineSettingsStatus();
   if (process.platform === 'linux') return getLinuxMachineSettingsStatus();
+  if (process.platform === 'darwin') return getDarwinMachineSettingsStatus();
   return {
     ok: true,
     platform: process.platform,
@@ -1183,7 +1356,8 @@ export async function getMachineSettingsStatus() {
     autoScreenOff: { supported: true, disabled: false },
     autoShutdown: { supported: true, disabled: false },
     lidAction: { supported: false, ignoreOnLidClose: false },
-    powerPlan: { supported: false, current: 'balanced' }
+    powerPlan: { supported: false, current: 'balanced' },
+    powerGuard: powerGuard.getStatus()
   };
 }
 
@@ -1203,6 +1377,22 @@ async function setWindowsBrightness({ mode, value = null }) {
     return { ok: true, brightnessPercent: pct, message: `Đã chỉnh độ sáng màn hình thành ${pct}%.` };
   }
   throw new Error('Màn hình này không hỗ trợ chỉnh độ sáng phần mềm (WMI/DDC-CI). Chỉ hỗ trợ laptop hoặc màn hình ngoài có bật DDC/CI.');
+}
+
+async function tryWriteLinuxLogindLidDropin(ignore) {
+  const dropinPath = '/etc/systemd/logind.conf.d/99-tunlink-lid.conf';
+  try {
+    if (ignore) {
+      const content = '[Login]\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nHandleLidSwitchDocked=ignore\n';
+      const cmd = `sudo -n sh -c 'mkdir -p /etc/systemd/logind.conf.d && printf "%s" "${content.replace(/\n/g, '\\n')}" > ${dropinPath} && systemctl kill -s HUP systemd-logind 2>/dev/null || true'`;
+      await execFileAsync('sh', ['-c', cmd], { timeout: 4000 });
+    } else if (fs.existsSync(dropinPath)) {
+      const cmd = `sudo -n sh -c 'rm -f ${dropinPath} && systemctl kill -s HUP systemd-logind 2>/dev/null || true'`;
+      await execFileAsync('sh', ['-c', cmd], { timeout: 4000 });
+    }
+  } catch {
+    // Non-root without passwordless sudo relies on systemd-inhibit block lock (already active via powerGuard)
+  }
 }
 
 export async function executeMachineSettingAction(action, value = null) {
@@ -1236,71 +1426,152 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
     if (act === 'brightness_set') return setWindowsBrightness({ mode: 'set', value });
 
     if (act === 'disable_auto_sleep') {
-      await runPowerShellCommand('powercfg /change standby-timeout-ac 0; powercfg /change standby-timeout-dc 0');
-      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt Auto Sleep trên Windows (AC & Pin = Never).' };
+      await runPowerShellCommand(buildWinResilientPowercfgPs([
+        'powercfg /change standby-timeout-ac 0',
+        'powercfg /change standby-timeout-dc 0',
+        'powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP 7bc4a2f9-d8fc-4469-b07b-33eb785aaca0 0',
+        'powercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP 7bc4a2f9-d8fc-4469-b07b-33eb785aaca0 0'
+      ]));
+      powerGuard.applyPolicyPatch({ disableAutoSleep: true });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt Auto Sleep trên Windows (powercfg + OS Guard đang khóa).' };
     }
     if (act === 'enable_auto_sleep') {
-      await runPowerShellCommand('powercfg /change standby-timeout-ac 30; powercfg /change standby-timeout-dc 15');
+      await runPowerShellCommand(buildWinResilientPowercfgPs([
+        'powercfg /change standby-timeout-ac 30',
+        'powercfg /change standby-timeout-dc 15'
+      ]));
+      powerGuard.applyPolicyPatch({ disableAutoSleep: false, alwaysOn247: false });
       return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại Auto Sleep (30 phút cắm sạc / 15 phút dùng pin).' };
     }
     if (act === 'disable_auto_screen_off') {
-      await runPowerShellCommand('powercfg /change monitor-timeout-ac 0; powercfg /change monitor-timeout-dc 0');
-      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt tự động tắt màn hình (Monitor Timeout = Never).' };
+      await runPowerShellCommand(buildWinResilientPowercfgPs([
+        'powercfg /change monitor-timeout-ac 0',
+        'powercfg /change monitor-timeout-dc 0'
+      ]));
+      powerGuard.applyPolicyPatch({ disableAutoScreenOff: true });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt tự động tắt màn hình (Monitor Timeout = Never + OS Guard).' };
     }
     if (act === 'enable_auto_screen_off') {
-      await runPowerShellCommand('powercfg /change monitor-timeout-ac 15; powercfg /change monitor-timeout-dc 10');
+      await runPowerShellCommand(buildWinResilientPowercfgPs([
+        'powercfg /change monitor-timeout-ac 15',
+        'powercfg /change monitor-timeout-dc 10'
+      ]));
+      powerGuard.applyPolicyPatch({ disableAutoScreenOff: false, alwaysOn247: false });
       return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại tự động tắt màn hình (15 phút AC / 10 phút Pin).' };
     }
     if (act === 'disable_auto_shutdown') {
       await execFileAsync('shutdown.exe', ['/a'], { windowsHide: true }).catch(() => {});
-      await runPowerShellCommand('powercfg /change hibernate-timeout-ac 0; powercfg /change hibernate-timeout-dc 0');
-      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã hủy hẹn giờ Shutdown (nếu có) & tắt Auto Hibernate/Shutdown!' };
+      await runPowerShellCommand(buildWinResilientPowercfgPs([
+        'powercfg /change hibernate-timeout-ac 0',
+        'powercfg /change hibernate-timeout-dc 0'
+      ]));
+      powerGuard.applyPolicyPatch({ disableAutoShutdown: true, scheduledShutdownAt: null });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã hủy hẹn giờ Shutdown & tắt Auto Hibernate/Shutdown!' };
     }
     if (act === 'enable_auto_shutdown') {
-      await runPowerShellCommand('powercfg /change hibernate-timeout-ac 60; powercfg /change hibernate-timeout-dc 30');
+      const mins = Number(value);
+      if (Number.isFinite(mins) && mins >= 1) {
+        const secs = Math.round(mins) * 60;
+        await execFileAsync('shutdown.exe', ['/s', '/t', String(secs), '/c', `TunLink Auto Shutdown (${Math.round(mins)}m)`], { windowsHide: true });
+        const at = new Date(Date.now() + secs * 1000).toISOString();
+        powerGuard.applyPolicyPatch({ disableAutoShutdown: false, alwaysOn247: false, scheduledShutdownAt: at });
+        return { ok: true, settings: await getMachineSettingsStatus(), message: `Đã hẹn giờ tắt máy Windows sau ${Math.round(mins)} phút.` };
+      }
+      await runPowerShellCommand(buildWinResilientPowercfgPs([
+        'powercfg /hibernate on',
+        'powercfg /change hibernate-timeout-ac 60',
+        'powercfg /change hibernate-timeout-dc 30'
+      ]));
+      powerGuard.applyPolicyPatch({ disableAutoShutdown: false, alwaysOn247: false, scheduledShutdownAt: null });
       return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại Auto Hibernate sau 60 phút AC / 30 phút Pin.' };
     }
     if (act === 'lid_ignore') {
-      await runPowerShellCommand('powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0; powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0; powercfg /setactive SCHEME_CURRENT');
-      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt Sleep khi gập máy (Lid Close = Do Nothing)!' };
+      await runPowerShellCommand(buildWinResilientPowercfgPs([
+        'powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0',
+        'powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0'
+      ]));
+      powerGuard.applyPolicyPatch({ lidIgnore: true });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật chống Sleep khi gập máy (Lid Close = Do Nothing + OS Away-Mode Guard)!' };
     }
     if (act === 'lid_sleep') {
-      await runPowerShellCommand('powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1; powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1; powercfg /setactive SCHEME_CURRENT');
+      await runPowerShellCommand(buildWinResilientPowercfgPs([
+        'powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1',
+        'powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1'
+      ]));
+      powerGuard.applyPolicyPatch({ lidIgnore: false, alwaysOn247: false });
       return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại Sleep khi gập máy.' };
     }
     if (act === 'power_plan_performance') {
-      await runPowerShellCommand('powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c');
+      await runPowerShellCommand([
+        '$ErrorActionPreference="Continue";',
+        'powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c 2>$null;',
+        'if ($LASTEXITCODE -ne 0) {',
+        '  $dup = (powercfg /duplicatescheme 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c 2>$null) -join " ";',
+        '  if ($dup -match "([0-9a-fA-F-]{36})") { powercfg /setactive $Matches[1] 2>$null }',
+        '  else { powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 100 2>$null; powercfg /setactive SCHEME_CURRENT 2>$null }',
+        '}'
+      ].join(' '));
       return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã chuyển sang chế độ Hiệu năng cao (High Performance).' };
     }
     if (act === 'power_plan_balanced') {
-      await runPowerShellCommand('powercfg /setactive 381b4222-f694-41f0-9685-ff5bb260df2e');
+      await runPowerShellCommand(buildWinResilientPowercfgPs([
+        'powercfg /setactive 381b4222-f694-41f0-9685-ff5bb260df2e',
+        'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 5'
+      ]));
       return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã chuyển sang chế độ Cân bằng (Balanced).' };
     }
     if (act === 'always_on_mode') {
       await execFileAsync('shutdown.exe', ['/a'], { windowsHide: true }).catch(() => {});
-      await runPowerShellCommand([
-        'powercfg /change standby-timeout-ac 0;',
-        'powercfg /change standby-timeout-dc 0;',
-        'powercfg /change hibernate-timeout-ac 0;',
-        'powercfg /change hibernate-timeout-dc 0;',
-        'powercfg /change monitor-timeout-ac 0;',
-        'powercfg /change monitor-timeout-dc 0;',
-        'powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0;',
-        'powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0;',
-        'powercfg /setactive SCHEME_CURRENT'
-      ].join(' '));
-      return { ok: true, settings: await getMachineSettingsStatus(), message: '⚡ Đã bật Chế độ Treo máy 24/7 (tắt Auto Sleep, Auto Hibernate, tắt màn hình & không Sleep khi gập máy)!' };
+      await runPowerShellCommand(buildWinResilientPowercfgPs([
+        'powercfg /change standby-timeout-ac 0',
+        'powercfg /change standby-timeout-dc 0',
+        'powercfg /change hibernate-timeout-ac 0',
+        'powercfg /change hibernate-timeout-dc 0',
+        'powercfg /change monitor-timeout-ac 0',
+        'powercfg /change monitor-timeout-dc 0',
+        'powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP 7bc4a2f9-d8fc-4469-b07b-33eb785aaca0 0',
+        'powercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP 7bc4a2f9-d8fc-4469-b07b-33eb785aaca0 0',
+        'powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0',
+        'powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0'
+      ]));
+      powerGuard.applyPolicyPatch({
+        alwaysOn247: true,
+        disableAutoSleep: true,
+        disableAutoScreenOff: true,
+        disableAutoShutdown: true,
+        lidIgnore: true,
+        scheduledShutdownAt: null
+      });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: '⚡ Đã bật Chế độ Treo máy 24/7 trên Windows (powercfg + OS Guard khóa chống ngủ/tắt/gập)!' };
+    }
+    if (act === 'disable_always_on_mode') {
+      await runPowerShellCommand(buildWinResilientPowercfgPs([
+        'powercfg /change standby-timeout-ac 30',
+        'powercfg /change standby-timeout-dc 15',
+        'powercfg /change monitor-timeout-ac 15',
+        'powercfg /change monitor-timeout-dc 10',
+        'powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1',
+        'powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1'
+      ]));
+      powerGuard.applyPolicyPatch({
+        alwaysOn247: false,
+        disableAutoSleep: false,
+        disableAutoScreenOff: false,
+        disableAutoShutdown: false,
+        lidIgnore: false
+      });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt chế độ Treo máy 24/7 và khôi phục cài đặt nguồn mặc định.' };
     }
   }
 
   if (process.platform === 'linux') {
     const env = linuxGuiEnv();
     if (act === 'screen_off') {
-      await execFileAsync('sh', ['-c', 'xset dpms force off || busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 1 || true'], { env, timeout: 4000 });
+      await execFileAsync('sh', ['-c', 'xset dpms force off 2>/dev/null || busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 1 2>/dev/null || true'], { env, timeout: 4000 });
       return { ok: true, message: 'Đã tắt màn hình Linux/Ubuntu.' };
     }
     if (act === 'screen_on') {
-      await execFileAsync('sh', ['-c', 'xset dpms force on && xset s reset || true'], { env, timeout: 4000 });
+      await execFileAsync('sh', ['-c', '(xset dpms force on && xset s reset) 2>/dev/null || busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 0 2>/dev/null || true'], { env, timeout: 4000 });
       return { ok: true, message: 'Đã bật / đánh thức màn hình Linux/Ubuntu.' };
     }
     if (act.startsWith('brightness_')) {
@@ -1325,36 +1596,95 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
       }
     }
     if (act === 'disable_auto_sleep') {
-      await execFileAsync('sh', ['-c', "gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing'"], { env, timeout: 4000 });
-      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt Auto Sleep trên Ubuntu (AC & Battery = Nothing).' };
+      await execFileAsync('sh', ['-c', "gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 0 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 0 2>/dev/null || true"], { env, timeout: 4000 });
+      powerGuard.applyPolicyPatch({ disableAutoSleep: true });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt Auto Sleep trên Ubuntu (GNOME + systemd-inhibit Guard).' };
     }
     if (act === 'enable_auto_sleep') {
-      await execFileAsync('sh', ['-c', "gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'suspend'; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'suspend'"], { env, timeout: 4000 });
-      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại Auto Sleep (Suspend) trên Ubuntu.' };
+      await execFileAsync('sh', ['-c', "gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 1800 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 900 2>/dev/null || true"], { env, timeout: 4000 });
+      powerGuard.applyPolicyPatch({ disableAutoSleep: false, alwaysOn247: false });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại Auto Sleep (30p AC / 15p Pin) trên Ubuntu.' };
     }
     if (act === 'disable_auto_screen_off') {
-      await execFileAsync('sh', ['-c', 'gsettings set org.gnome.desktop.session idle-delay 0; xset s off -dpms 2>/dev/null || true'], { env, timeout: 4000 });
-      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt tự động tắt màn hình trên Ubuntu.' };
+      await execFileAsync('sh', ['-c', 'gsettings set org.gnome.desktop.session idle-delay 0 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power idle-dim false 2>/dev/null || true; xset s off -dpms 2>/dev/null || true'], { env, timeout: 4000 });
+      powerGuard.applyPolicyPatch({ disableAutoScreenOff: true });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt tự động tắt màn hình trên Ubuntu (GNOME + OS Guard).' };
     }
     if (act === 'enable_auto_screen_off') {
-      await execFileAsync('sh', ['-c', 'gsettings set org.gnome.desktop.session idle-delay 900; xset +dpms 2>/dev/null || true'], { env, timeout: 4000 });
+      await execFileAsync('sh', ['-c', 'gsettings set org.gnome.desktop.session idle-delay 900 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power idle-dim true 2>/dev/null || true; xset +dpms 2>/dev/null || true'], { env, timeout: 4000 });
+      powerGuard.applyPolicyPatch({ disableAutoScreenOff: false, alwaysOn247: false });
       return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại tự động tắt màn hình Ubuntu (15 phút).' };
     }
     if (act === 'disable_auto_shutdown') {
-      await execFileAsync('sh', ['-c', 'shutdown -c 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type "nothing" 2>/dev/null || true'], { env, timeout: 4000 });
-      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã hủy hẹn giờ tắt máy & tắt Auto Sleep trên Ubuntu!' };
+      await execFileAsync('sh', ['-c', 'shutdown -c 2>/dev/null || sudo -n shutdown -c 2>/dev/null || true; cur=$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 2>/dev/null || true); if echo "$cur" | grep -qiE "hibernate|poweroff"; then gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type "nothing" 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type "nothing" 2>/dev/null || true; fi'], { env, timeout: 4000 });
+      powerGuard.applyPolicyPatch({ disableAutoShutdown: true, scheduledShutdownAt: null });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã hủy hẹn giờ tắt máy & khóa chống Auto Shutdown trên Ubuntu!' };
+    }
+    if (act === 'enable_auto_shutdown') {
+      const mins = Number(value);
+      if (Number.isFinite(mins) && mins >= 1) {
+        const cleanMins = Math.round(mins);
+        await execFileAsync('sh', ['-c', `shutdown -h +${cleanMins} 2>/dev/null || sudo -n shutdown -h +${cleanMins}`], { env, timeout: 4000 });
+        const at = new Date(Date.now() + cleanMins * 60 * 1000).toISOString();
+        powerGuard.applyPolicyPatch({ disableAutoShutdown: false, alwaysOn247: false, scheduledShutdownAt: at });
+        return { ok: true, settings: await getMachineSettingsStatus(), message: `Đã hẹn giờ tắt máy Ubuntu sau ${cleanMins} phút.` };
+      }
+      await execFileAsync('sh', ['-c', "act='suspend'; if [ \"$(systemctl can-hibernate 2>/dev/null || true)\" = 'yes' ]; then act='hibernate'; fi; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type \"$act\" 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 3600 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type \"$act\" 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 1800 2>/dev/null || true"], { env, timeout: 4000 });
+      powerGuard.applyPolicyPatch({ disableAutoShutdown: false, alwaysOn247: false, scheduledShutdownAt: null });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại Auto Hibernate/Suspend sau 60 phút AC / 30 phút Pin trên Ubuntu.' };
     }
     if (act === 'lid_ignore') {
-      await execFileAsync('sh', ['-c', "gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'nothing'"], { env, timeout: 4000 });
-      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt Sleep khi gập máy trong GNOME Ubuntu!' };
+      await execFileAsync('sh', ['-c', "gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'nothing' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'nothing' 2>/dev/null || true"], { env, timeout: 4000 });
+      await tryWriteLinuxLogindLidDropin(true);
+      powerGuard.applyPolicyPatch({ lidIgnore: true });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã khóa chống Sleep khi gập máy trên Ubuntu (systemd-inhibit handle-lid-switch + GNOME)!' };
     }
     if (act === 'lid_sleep') {
-      await execFileAsync('sh', ['-c', "gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'suspend'; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'suspend'"], { env, timeout: 4000 });
+      powerGuard.applyPolicyPatch({ lidIgnore: false, alwaysOn247: false });
+      await tryWriteLinuxLogindLidDropin(false);
+      await execFileAsync('sh', ['-c', "gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'suspend' 2>/dev/null || true"], { env, timeout: 4000 });
       return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại Sleep khi gập máy trên Ubuntu.' };
     }
+    if (act === 'power_plan_performance') {
+      try {
+        await execFileAsync('powerprofilesctl', ['set', 'performance'], { env, timeout: 4000 });
+      } catch (err) {
+        throw new Error(`Không chuyển được sang Hiệu năng cao trên Ubuntu (cần power-profiles-daemon): ${err.message}`);
+      }
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã chuyển sang chế độ Hiệu năng cao (Performance).' };
+    }
+    if (act === 'power_plan_balanced') {
+      try {
+        await execFileAsync('powerprofilesctl', ['set', 'balanced'], { env, timeout: 4000 });
+      } catch (err) {
+        throw new Error(`Không chuyển được sang Cân bằng trên Ubuntu (cần power-profiles-daemon): ${err.message}`);
+      }
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã chuyển sang chế độ Cân bằng (Balanced).' };
+    }
     if (act === 'always_on_mode') {
-      await execFileAsync('sh', ['-c', "shutdown -c 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'nothing'; gsettings set org.gnome.desktop.session idle-delay 0; xset s off -dpms 2>/dev/null || true"], { env, timeout: 5000 });
-      return { ok: true, settings: await getMachineSettingsStatus(), message: '⚡ Đã bật Chế độ Treo máy 24/7 trên Ubuntu!' };
+      await execFileAsync('sh', ['-c', "shutdown -c 2>/dev/null || sudo -n shutdown -c 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 0 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 0 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'nothing' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'nothing' 2>/dev/null || true; gsettings set org.gnome.desktop.session idle-delay 0 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power idle-dim false 2>/dev/null || true; xset s off -dpms 2>/dev/null || true"], { env, timeout: 5000 });
+      await tryWriteLinuxLogindLidDropin(true);
+      powerGuard.applyPolicyPatch({
+        alwaysOn247: true,
+        disableAutoSleep: true,
+        disableAutoScreenOff: true,
+        disableAutoShutdown: true,
+        lidIgnore: true,
+        scheduledShutdownAt: null
+      });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: '⚡ Đã bật Chế độ Treo máy 24/7 trên Ubuntu (systemd-inhibit khóa sleep/idle/lid + GNOME)!' };
+    }
+    if (act === 'disable_always_on_mode') {
+      powerGuard.applyPolicyPatch({
+        alwaysOn247: false,
+        disableAutoSleep: false,
+        disableAutoScreenOff: false,
+        disableAutoShutdown: false,
+        lidIgnore: false
+      });
+      await tryWriteLinuxLogindLidDropin(false);
+      await execFileAsync('sh', ['-c', "gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 1800 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 900 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'suspend' 2>/dev/null || true; gsettings set org.gnome.desktop.session idle-delay 900 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power idle-dim true 2>/dev/null || true; xset +dpms 2>/dev/null || true"], { env, timeout: 5000 });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt chế độ Treo máy 24/7 và khôi phục cài đặt nguồn Ubuntu.' };
     }
   }
 
@@ -1366,6 +1696,49 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
     if (act === 'screen_on') {
       await execFileAsync('caffeinate', ['-u', '-t', '2'], { timeout: 4000 });
       return { ok: true, message: 'Đã đánh thức màn hình macOS.' };
+    }
+    if (act === 'disable_auto_sleep') {
+      powerGuard.applyPolicyPatch({ disableAutoSleep: true });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật chống Sleep trên macOS (caffeinate).' };
+    }
+    if (act === 'enable_auto_sleep') {
+      powerGuard.applyPolicyPatch({ disableAutoSleep: false, alwaysOn247: false });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt khóa chống Sleep trên macOS.' };
+    }
+    if (act === 'disable_auto_screen_off') {
+      powerGuard.applyPolicyPatch({ disableAutoScreenOff: true });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật chống tắt màn hình trên macOS (caffeinate -d).' };
+    }
+    if (act === 'enable_auto_screen_off') {
+      powerGuard.applyPolicyPatch({ disableAutoScreenOff: false, alwaysOn247: false });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt khóa giữ màn hình trên macOS.' };
+    }
+    if (act === 'disable_auto_shutdown') {
+      powerGuard.applyPolicyPatch({ disableAutoShutdown: true, scheduledShutdownAt: null });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật khóa chống tự tắt máy trên macOS.' };
+    }
+    if (act === 'enable_auto_shutdown') {
+      powerGuard.applyPolicyPatch({ disableAutoShutdown: false, alwaysOn247: false });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt khóa chống tự tắt máy trên macOS.' };
+    }
+    if (act === 'lid_ignore') {
+      powerGuard.applyPolicyPatch({ lidIgnore: true });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật caffeinate giữ macOS thức.' };
+    }
+    if (act === 'lid_sleep') {
+      powerGuard.applyPolicyPatch({ lidIgnore: false, alwaysOn247: false });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã khôi phục mặc định gập máy macOS.' };
+    }
+    if (act === 'always_on_mode') {
+      powerGuard.applyPolicyPatch({ alwaysOn247: true, disableAutoSleep: true, disableAutoScreenOff: true, disableAutoShutdown: true, lidIgnore: true });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: '⚡ Đã bật Chế độ Treo máy 24/7 trên macOS (caffeinate).' };
+    }
+    if (act === 'disable_always_on_mode') {
+      powerGuard.applyPolicyPatch({ alwaysOn247: false, disableAutoSleep: false, disableAutoScreenOff: false, disableAutoShutdown: false, lidIgnore: false });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt chế độ Treo máy 24/7 trên macOS.' };
+    }
+    if (act === 'power_plan_performance' || act === 'power_plan_balanced') {
+      return { ok: true, settings: await getMachineSettingsStatus(), message: 'macOS tự quản lý hiệu năng nguồn.' };
     }
   }
 
@@ -1384,6 +1757,7 @@ export function buildRemoteMachineSettingCommand(rawPlatform, action, value = nu
     : 'linux';
 
   if (platform === 'win32') {
+    const mins = Number(value);
     const map = {
       screen_off: {
         ps: `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class MonCtrl { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam); }'; [MonCtrl]::PostMessage([IntPtr](-1), 0x0112, [IntPtr]0xF170, [IntPtr]2) | Out-Null`,
@@ -1411,51 +1785,109 @@ export function buildRemoteMachineSettingCommand(rawPlatform, action, value = nu
       },
       brightness_set: {
         ps: buildWindowsBrightnessPsScript({ mode: 'set', value }),
-        successMessage: `Đã chỉnh độ sáng màn hình Windows.`
+        successMessage: 'Đã chỉnh độ sáng màn hình Windows.'
       },
       disable_auto_sleep: {
-        ps: 'powercfg /change standby-timeout-ac 0; powercfg /change standby-timeout-dc 0',
+        ps: buildWinResilientPowercfgPs([
+          'powercfg /change standby-timeout-ac 0',
+          'powercfg /change standby-timeout-dc 0',
+          'powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP 7bc4a2f9-d8fc-4469-b07b-33eb785aaca0 0',
+          'powercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP 7bc4a2f9-d8fc-4469-b07b-33eb785aaca0 0'
+        ]),
         successMessage: 'Đã tắt Auto Sleep trên Windows (AC & Pin = Never).'
       },
       enable_auto_sleep: {
-        ps: 'powercfg /change standby-timeout-ac 30; powercfg /change standby-timeout-dc 15',
+        ps: buildWinResilientPowercfgPs([
+          'powercfg /change standby-timeout-ac 30',
+          'powercfg /change standby-timeout-dc 15'
+        ]),
         successMessage: 'Đã bật lại Auto Sleep (30 phút AC / 15 phút Pin).'
       },
       disable_auto_screen_off: {
-        ps: 'powercfg /change monitor-timeout-ac 0; powercfg /change monitor-timeout-dc 0',
+        ps: buildWinResilientPowercfgPs([
+          'powercfg /change monitor-timeout-ac 0',
+          'powercfg /change monitor-timeout-dc 0'
+        ]),
         successMessage: 'Đã tắt tự động tắt màn hình (Monitor Timeout = Never).'
       },
       enable_auto_screen_off: {
-        ps: 'powercfg /change monitor-timeout-ac 15; powercfg /change monitor-timeout-dc 10',
+        ps: buildWinResilientPowercfgPs([
+          'powercfg /change monitor-timeout-ac 15',
+          'powercfg /change monitor-timeout-dc 10'
+        ]),
         successMessage: 'Đã bật lại tự động tắt màn hình (15 phút AC / 10 phút Pin).'
       },
       disable_auto_shutdown: {
-        ps: 'shutdown.exe /a 2>$null; powercfg /change hibernate-timeout-ac 0; powercfg /change hibernate-timeout-dc 0',
+        ps: buildWinResilientPowercfgPs([
+          'shutdown.exe /a',
+          'powercfg /change hibernate-timeout-ac 0',
+          'powercfg /change hibernate-timeout-dc 0'
+        ]),
         successMessage: 'Đã hủy hẹn giờ Shutdown (nếu có) & tắt Auto Hibernate/Shutdown!'
       },
       enable_auto_shutdown: {
-        ps: 'powercfg /change hibernate-timeout-ac 60; powercfg /change hibernate-timeout-dc 30',
-        successMessage: 'Đã bật lại Auto Hibernate sau 60 phút AC / 30 phút Pin.'
+        ps: Number.isFinite(mins) && mins >= 1
+          ? `shutdown.exe /s /t ${Math.round(mins) * 60}`
+          : buildWinResilientPowercfgPs([
+              'powercfg /hibernate on',
+              'powercfg /change hibernate-timeout-ac 60',
+              'powercfg /change hibernate-timeout-dc 30'
+            ]),
+        successMessage: Number.isFinite(mins) && mins >= 1
+          ? `Đã hẹn giờ tắt máy Windows sau ${Math.round(mins)} phút.`
+          : 'Đã bật lại Auto Hibernate sau 60 phút AC / 30 phút Pin.'
       },
       lid_ignore: {
-        ps: 'powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0; powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0; powercfg /setactive SCHEME_CURRENT',
+        ps: buildWinResilientPowercfgPs([
+          'powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0',
+          'powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0'
+        ]),
         successMessage: 'Đã tắt Sleep khi gập máy (Lid Close = Do Nothing)!'
       },
       lid_sleep: {
-        ps: 'powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1; powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1; powercfg /setactive SCHEME_CURRENT',
+        ps: buildWinResilientPowercfgPs([
+          'powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1',
+          'powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1'
+        ]),
         successMessage: 'Đã bật lại Sleep khi gập máy.'
       },
       power_plan_performance: {
-        ps: 'powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c',
+        ps: '$ErrorActionPreference="Continue"; powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c 2>$null; if($LASTEXITCODE -ne 0){ powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 100 2>$null; powercfg /setactive SCHEME_CURRENT 2>$null }',
         successMessage: 'Đã chuyển sang chế độ Hiệu năng cao (High Performance).'
       },
       power_plan_balanced: {
-        ps: 'powercfg /setactive 381b4222-f694-41f0-9685-ff5bb260df2e',
+        ps: buildWinResilientPowercfgPs([
+          'powercfg /setactive 381b4222-f694-41f0-9685-ff5bb260df2e',
+          'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 5'
+        ]),
         successMessage: 'Đã chuyển sang chế độ Cân bằng (Balanced).'
       },
       always_on_mode: {
-        ps: 'shutdown.exe /a 2>$null; powercfg /change standby-timeout-ac 0; powercfg /change standby-timeout-dc 0; powercfg /change hibernate-timeout-ac 0; powercfg /change hibernate-timeout-dc 0; powercfg /change monitor-timeout-ac 0; powercfg /change monitor-timeout-dc 0; powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0; powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0; powercfg /setactive SCHEME_CURRENT',
+        ps: buildWinResilientPowercfgPs([
+          'shutdown.exe /a',
+          'powercfg /change standby-timeout-ac 0',
+          'powercfg /change standby-timeout-dc 0',
+          'powercfg /change hibernate-timeout-ac 0',
+          'powercfg /change hibernate-timeout-dc 0',
+          'powercfg /change monitor-timeout-ac 0',
+          'powercfg /change monitor-timeout-dc 0',
+          'powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP 7bc4a2f9-d8fc-4469-b07b-33eb785aaca0 0',
+          'powercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP 7bc4a2f9-d8fc-4469-b07b-33eb785aaca0 0',
+          'powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0',
+          'powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0'
+        ]),
         successMessage: '⚡ Đã bật Chế độ Treo máy 24/7 (tắt Auto Sleep, Auto Hibernate, tắt màn hình & không Sleep khi gập máy)!'
+      },
+      disable_always_on_mode: {
+        ps: buildWinResilientPowercfgPs([
+          'powercfg /change standby-timeout-ac 30',
+          'powercfg /change standby-timeout-dc 15',
+          'powercfg /change monitor-timeout-ac 15',
+          'powercfg /change monitor-timeout-dc 10',
+          'powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1',
+          'powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1'
+        ]),
+        successMessage: 'Đã tắt chế độ Treo máy 24/7 và khôi phục cài đặt nguồn mặc định.'
       }
     };
     const item = map[act];
@@ -1468,7 +1900,7 @@ export function buildRemoteMachineSettingCommand(rawPlatform, action, value = nu
   }
 
   if (platform === 'linux') {
-    const envPrefix = 'DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"';
+    const envPrefix = 'DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus}"';
     const bArg = act === 'brightness_up'
       ? '+15%'
       : act === 'brightness_down'
@@ -1478,13 +1910,14 @@ export function buildRemoteMachineSettingCommand(rawPlatform, action, value = nu
       : act === 'brightness_min'
       ? '10%'
       : `${Math.max(5, Math.min(100, Number(value) || 50))}%`;
+    const mins = Number(value);
     const map = {
       screen_off: {
-        cmd: `${envPrefix} sh -c 'xset dpms force off || busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 1 || true'`,
+        cmd: `${envPrefix} sh -c 'xset dpms force off 2>/dev/null || busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 1 2>/dev/null || true'`,
         successMessage: 'Đã tắt màn hình Linux/Ubuntu.'
       },
       screen_on: {
-        cmd: `${envPrefix} sh -c 'xset dpms force on && xset s reset || true'`,
+        cmd: `${envPrefix} sh -c '(xset dpms force on && xset s reset) 2>/dev/null || busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 0 2>/dev/null || true'`,
         successMessage: 'Đã bật / đánh thức màn hình Linux/Ubuntu.'
       },
       brightness_up: { cmd: `brightnessctl set "${bArg}"`, successMessage: `Đã chỉnh độ sáng màn hình Ubuntu (${bArg}).` },
@@ -1493,36 +1926,56 @@ export function buildRemoteMachineSettingCommand(rawPlatform, action, value = nu
       brightness_min: { cmd: `brightnessctl set "${bArg}"`, successMessage: `Đã chỉnh độ sáng màn hình Ubuntu (${bArg}).` },
       brightness_set: { cmd: `brightnessctl set "${bArg}"`, successMessage: `Đã chỉnh độ sáng màn hình Ubuntu (${bArg}).` },
       disable_auto_sleep: {
-        cmd: `${envPrefix} sh -c "gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing'"`,
+        cmd: `${envPrefix} sh -c "gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing' 2>/dev/null || true"`,
         successMessage: 'Đã tắt Auto Sleep trên Ubuntu (AC & Battery = Nothing).'
       },
       enable_auto_sleep: {
-        cmd: `${envPrefix} sh -c "gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'suspend'; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'suspend'"`,
+        cmd: `${envPrefix} sh -c "gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'suspend' 2>/dev/null || true"`,
         successMessage: 'Đã bật lại Auto Sleep (Suspend) trên Ubuntu.'
       },
       disable_auto_screen_off: {
-        cmd: `${envPrefix} sh -c 'gsettings set org.gnome.desktop.session idle-delay 0; xset s off -dpms 2>/dev/null || true'`,
+        cmd: `${envPrefix} sh -c 'gsettings set org.gnome.desktop.session idle-delay 0 2>/dev/null || true; xset s off -dpms 2>/dev/null || true'`,
         successMessage: 'Đã tắt tự động tắt màn hình trên Ubuntu.'
       },
       enable_auto_screen_off: {
-        cmd: `${envPrefix} sh -c 'gsettings set org.gnome.desktop.session idle-delay 900; xset +dpms 2>/dev/null || true'`,
+        cmd: `${envPrefix} sh -c 'gsettings set org.gnome.desktop.session idle-delay 900 2>/dev/null || true; xset +dpms 2>/dev/null || true'`,
         successMessage: 'Đã bật lại tự động tắt màn hình Ubuntu (15 phút).'
       },
       disable_auto_shutdown: {
-        cmd: `${envPrefix} sh -c 'shutdown -c 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type "nothing" 2>/dev/null || true'`,
+        cmd: `${envPrefix} sh -c 'shutdown -c 2>/dev/null || sudo -n shutdown -c 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type "nothing" 2>/dev/null || true'`,
         successMessage: 'Đã hủy hẹn giờ tắt máy & tắt Auto Sleep trên Ubuntu!'
       },
+      enable_auto_shutdown: {
+        cmd: Number.isFinite(mins) && mins >= 1
+          ? `${envPrefix} sh -c 'shutdown -h +${Math.round(mins)} 2>/dev/null || sudo -n shutdown -h +${Math.round(mins)}'`
+          : `${envPrefix} sh -c "gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 3600 2>/dev/null || true"`,
+        successMessage: Number.isFinite(mins) && mins >= 1
+          ? `Đã hẹn giờ tắt máy Ubuntu sau ${Math.round(mins)} phút.`
+          : 'Đã bật lại Auto Suspend/Hibernate sau 60 phút trên Ubuntu.'
+      },
       lid_ignore: {
-        cmd: `${envPrefix} sh -c "gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'nothing'"`,
-        successMessage: 'Đã tắt Sleep khi gập máy trong GNOME Ubuntu!'
+        cmd: `${envPrefix} sh -c "gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'nothing' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'nothing' 2>/dev/null || true; pkill -f 'TunLink-Remote-Guard' 2>/dev/null || true; nohup systemd-inhibit --what=handle-lid-switch:sleep --who=TunLink-Remote-Guard --why='TunLink Remote Guard' --mode=block sleep infinity >/dev/null 2>&1 &"`,
+        successMessage: 'Đã tắt Sleep khi gập máy trên Ubuntu!'
       },
       lid_sleep: {
-        cmd: `${envPrefix} sh -c "gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'suspend'; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'suspend'"`,
+        cmd: `${envPrefix} sh -c "pkill -f 'TunLink-Remote-Guard' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'suspend' 2>/dev/null || true"`,
         successMessage: 'Đã bật lại Sleep khi gập máy trên Ubuntu.'
       },
+      power_plan_performance: {
+        cmd: `${envPrefix} powerprofilesctl set performance`,
+        successMessage: 'Đã chuyển sang chế độ Hiệu năng cao (Performance).'
+      },
+      power_plan_balanced: {
+        cmd: `${envPrefix} powerprofilesctl set balanced`,
+        successMessage: 'Đã chuyển sang chế độ Cân bằng (Balanced).'
+      },
       always_on_mode: {
-        cmd: `${envPrefix} sh -c "shutdown -c 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'nothing'; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'nothing'; gsettings set org.gnome.desktop.session idle-delay 0; xset s off -dpms 2>/dev/null || true"`,
+        cmd: `${envPrefix} sh -c "shutdown -c 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'nothing' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'nothing' 2>/dev/null || true; gsettings set org.gnome.desktop.session idle-delay 0 2>/dev/null || true; xset s off -dpms 2>/dev/null || true; pkill -f 'TunLink-Remote-Guard' 2>/dev/null || true; nohup systemd-inhibit --what=idle:sleep:handle-lid-switch --who=TunLink-Remote-Guard --why='TunLink Remote Guard 24/7' --mode=block sleep infinity >/dev/null 2>&1 &"`,
         successMessage: '⚡ Đã bật Chế độ Treo máy 24/7 trên Ubuntu!'
+      },
+      disable_always_on_mode: {
+        cmd: `${envPrefix} sh -c "pkill -f 'TunLink-Remote-Guard' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'suspend' 2>/dev/null || true; gsettings set org.gnome.desktop.session idle-delay 900 2>/dev/null || true; xset +dpms 2>/dev/null || true"`,
+        successMessage: 'Đã tắt chế độ Treo máy 24/7 trên Ubuntu.'
       }
     };
     const item = map[act];
@@ -1530,8 +1983,28 @@ export function buildRemoteMachineSettingCommand(rawPlatform, action, value = nu
   }
 
   if (platform === 'darwin') {
-    if (act === 'screen_off') return { command: 'pmset displaysleepnow', successMessage: 'Đã tắt màn hình macOS.' };
-    if (act === 'screen_on') return { command: 'caffeinate -u -t 2', successMessage: 'Đã đánh thức màn hình macOS.' };
+    const map = {
+      screen_off: { command: 'pmset displaysleepnow', successMessage: 'Đã tắt màn hình macOS.' },
+      screen_on: { command: 'caffeinate -u -t 2', successMessage: 'Đã đánh thức màn hình macOS.' },
+      disable_auto_sleep: { command: 'nohup caffeinate -i -s >/dev/null 2>&1 &', successMessage: 'Đã bật chống Sleep macOS.' },
+      enable_auto_sleep: { command: 'pkill -f caffeinate || true', successMessage: 'Đã tắt chống Sleep macOS.' },
+      disable_auto_screen_off: { command: 'nohup caffeinate -d >/dev/null 2>&1 &', successMessage: 'Đã giữ màn hình macOS.' },
+      enable_auto_screen_off: { command: 'pkill -f caffeinate || true', successMessage: 'Đã khôi phục tắt màn hình macOS.' },
+      disable_auto_shutdown: { command: 'nohup caffeinate -i -s >/dev/null 2>&1 &', successMessage: 'Đã khóa chống tắt máy macOS.' },
+      enable_auto_shutdown: { command: 'pkill -f caffeinate || true', successMessage: 'Đã mở lại mặc định macOS.' },
+      lid_ignore: { command: 'nohup caffeinate -i -s -m >/dev/null 2>&1 &', successMessage: 'Đã bật caffeinate macOS.' },
+      lid_sleep: { command: 'pkill -f caffeinate || true', successMessage: 'Đã khôi phục gập máy macOS.' },
+      always_on_mode: { command: 'nohup caffeinate -d -i -s -m >/dev/null 2>&1 &', successMessage: '⚡ Đã bật Chế độ Treo máy 24/7 trên macOS!' },
+      disable_always_on_mode: { command: 'pkill -f caffeinate || true', successMessage: 'Đã tắt Chế độ Treo máy 24/7 trên macOS.' },
+      power_plan_performance: { command: 'true', successMessage: 'macOS tự quản lý hiệu năng.' },
+      power_plan_balanced: { command: 'true', successMessage: 'macOS tự quản lý hiệu năng.' },
+      brightness_up: { command: 'true', successMessage: 'Đã gửi lệnh.' },
+      brightness_down: { command: 'true', successMessage: 'Đã gửi lệnh.' },
+      brightness_max: { command: 'true', successMessage: 'Đã gửi lệnh.' },
+      brightness_min: { command: 'true', successMessage: 'Đã gửi lệnh.' },
+      brightness_set: { command: 'true', successMessage: 'Đã gửi lệnh.' }
+    };
+    return map[act] || null;
   }
 
   return null;

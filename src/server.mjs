@@ -69,6 +69,7 @@ import { ActivityMatrix } from './activity-matrix.mjs';
 import { WorkLogManager, WORKLOG_PATH, MAX_WORKLOG_ENTRIES, getFileSizeSafe } from './worklog.mjs';
 import { LogAuditor } from './log-auditor.mjs';
 import { TunnelManager, clearCloudflaredCache, setupCloudflareNamedDomain } from './tunnel.mjs';
+import { getVoiceCapabilities, transcribeAudio, synthesizeSpeech, VoiceEngineError } from './voice.mjs';
 import { sendWakeOnLan, sendWakeOnLanMany, normalizeMac } from './wol.mjs';
 import {
   getLiveTelemetry,
@@ -84,7 +85,9 @@ import {
   MACHINE_SETTING_ACTIONS,
   getMachineSettingsStatus,
   executeMachineSettingAction,
-  buildRemoteMachineSettingCommand
+  buildRemoteMachineSettingCommand,
+  restorePowerGuardOnStartup,
+  stopPowerGuard
 } from './control.mjs';
 import {
   detectRustDesk,
@@ -195,7 +198,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.17.55';
+let APP_VERSION = '5.17.56';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -1206,6 +1209,13 @@ const watchdog = new MeshWatchdog({
     tunnel.stop();
     await new Promise((r) => setTimeout(r, 600));
     await tunnel.init().catch(() => {});
+    const st = tunnel.getState();
+    if (!st.cloudflaredAvailable || (st.status !== 'running' && st.status !== 'starting')) {
+      return {
+        ok: false,
+        message: st.lastError || 'Không thể khởi động lại Cloudflare Tunnel.'
+      };
+    }
     return { ok: true, message: 'Đã khởi động lại Cloudflare Tunnel.' };
   },
   restartTunLink: () => {
@@ -1716,8 +1726,12 @@ async function peerFetch(resolved, apiPath, options = {}) {
     ...peerAuthHeaders(resolved.peer),
     ...(options.headers || {})
   };
+  const fetchOpts = { ...options, headers: mergedHeaders };
+  if (hasWs && !fetchOpts.signal) {
+    fetchOpts.signal = AbortSignal.timeout(apiPath.includes('/task') ? 120000 : 12000);
+  }
   try {
-    return await fetch(`${baseUrl}${apiPath}`, { ...options, headers: mergedHeaders });
+    return await fetch(`${baseUrl}${apiPath}`, fetchOpts);
   } catch (err) {
     if (hasWs) {
       return agentTunnel.fetchLike(nodeId, apiPath, options);
@@ -4384,6 +4398,71 @@ async function handleRequest(req, res) {
           sender: body.sender || (isLocalRequest(req) ? 'Bạn (PC)' : 'Bạn (Điện thoại)')
         });
         return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/chat/voice/capabilities') {
+        const caps = await getVoiceCapabilities({ aiPool });
+        return sendJson(res, 200, caps);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/voice/transcribe') {
+        try {
+          const contentType = String(req.headers['content-type'] || '').toLowerCase();
+          let audioBuffer = null;
+          let mimeType = contentType || 'audio/webm';
+          let language = url.searchParams.get('lang') || req.headers['x-voice-lang'] || 'vi-VN';
+          let prompt = '';
+          if (contentType.includes('application/json')) {
+            const rawBuf = await readStreamLimited(req, 22 * 1024 * 1024);
+            const body = JSON.parse(rawBuf.toString('utf8') || '{}');
+            const b64 = String(body.audioBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+            audioBuffer = Buffer.from(b64, 'base64');
+            if (body.mimeType) mimeType = body.mimeType;
+            if (body.language) language = body.language;
+            if (body.prompt) prompt = body.prompt;
+          } else {
+            audioBuffer = await readStreamLimited(req, 16 * 1024 * 1024);
+            if (url.searchParams.get('mime')) mimeType = url.searchParams.get('mime');
+          }
+          const result = await transcribeAudio({ audioBuffer, mimeType, language, prompt, aiPool });
+          return sendJson(res, 200, result);
+        } catch (err) {
+          const status = err instanceof VoiceEngineError ? err.statusCode : Number(err?.statusCode) || 500;
+          return sendJson(res, status, {
+            ok: false,
+            error: err?.message || 'Lỗi nhận diện giọng nói.',
+            code: err?.code || 'VOICE_ERROR',
+            ...(err?.details || {})
+          });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/voice/tts') {
+        try {
+          const body = await readJsonBody(req);
+          const out = await synthesizeSpeech({
+            text: body?.text,
+            language: body?.language || 'vi-VN',
+            voice: body?.voice || '',
+            rate: body?.rate ?? 1.0,
+            aiPool
+          });
+          res.writeHead(200, {
+            'Content-Type': out.contentType,
+            'Content-Length': out.buffer.length,
+            'Cache-Control': 'no-store',
+            'X-TunLink-Voice-Provider': out.provider
+          });
+          return res.end(out.buffer);
+        } catch (err) {
+          const status = err instanceof VoiceEngineError ? err.statusCode : Number(err?.statusCode) || 500;
+          return sendJson(res, status, {
+            ok: false,
+            error: err?.message || 'Lỗi tổng hợp giọng nói.',
+            code: err?.code || 'VOICE_TTS_ERROR',
+            ...(err?.details || {})
+          });
+        }
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/clear') {
@@ -8538,63 +8617,101 @@ async function handleRequest(req, res) {
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
         if (resolved.isSelf) {
-          const out = await executeMachineSettingAction(body.action, body.value ?? null);
-          return sendJson(res, 200, out);
+          try {
+            const out = await executeMachineSettingAction(body.action, body.value ?? null);
+            return sendJson(res, 200, out);
+          } catch (err) {
+            return sendJson(res, 400, { ok: false, error: err?.message || 'Thực thi cài đặt thất bại.' });
+          }
         }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await peerFetch(resolved, '/api/machine/settings', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: body.action, value: body.value ?? null })
-        });
-        if (remoteRes.status === 404) {
+
+        let remoteRes;
+        try {
+          remoteRes = await peerFetch(resolved, '/api/machine/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: body.action, value: body.value ?? null })
+          });
+        } catch (err) {
+          return sendJson(res, 502, { ok: false, error: `Lỗi kết nối máy đích: ${err?.message || 'Network error'}` });
+        }
+
+        if (remoteRes.status === 401 || remoteRes.status === 403) {
+          return sendJson(res, remoteRes.status, await safeParseJsonResponse(remoteRes));
+        }
+
+        let parsedRemote = null;
+        let shouldFallbackTerminal = remoteRes.status === 404;
+        if (!shouldFallbackTerminal && remoteRes.status >= 400) {
+          parsedRemote = await safeParseJsonResponse(remoteRes);
+          const errTxt = String(parsedRemote?.error || '');
+          if (/chưa hỗ trợ thao tác|not supported|not found/i.test(errTxt)) {
+            shouldFallbackTerminal = true;
+          } else {
+            return sendJson(res, remoteRes.status, parsedRemote);
+          }
+        }
+
+        if (shouldFallbackTerminal) {
           const peerPlatform = normalizePlatform(resolved.node.platform);
           const fallback = buildRemoteMachineSettingCommand(peerPlatform, body.action, body.value ?? null);
           if (fallback) {
-            const termRes = await peerFetch(resolved, '/api/terminal/exec', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ sessionId: 'tunlink-mset', command: fallback.command })
-            });
-            const termData = await safeParseJsonResponse(termRes);
-            if (!termRes.ok) {
-              return sendJson(res, termRes.status, termData);
-            }
-            const outText = String(termData.stdout || '').trim();
-            if (termData.exitCode === 0) {
-              if (outText === 'UNSUPPORTED') {
-                return sendJson(res, 400, {
-                  ok: false,
-                  error: 'Màn hình máy đích không hỗ trợ chỉnh độ sáng phần mềm (WMI/DDC-CI).'
-                });
+            try {
+              const termRes = await peerFetch(resolved, '/api/terminal/exec', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId: 'tunlink-mset', command: fallback.command })
+              });
+              const termData = await safeParseJsonResponse(termRes);
+              if (!termRes.ok) {
+                return sendJson(res, termRes.status, termData);
               }
-              const pctMatch = outText.match(/^(?:WMI|DDC)\|(\d+)/m);
-              if (pctMatch) {
-                const pct = Number(pctMatch[1]);
+              const outText = String(termData.stdout || '').trim();
+              if (termData.exitCode === 0) {
+                if (outText === 'UNSUPPORTED') {
+                  return sendJson(res, 400, {
+                    ok: false,
+                    error: 'Màn hình máy đích không hỗ trợ chỉnh độ sáng phần mềm (WMI/DDC-CI).'
+                  });
+                }
+                const pctMatch = outText.match(/^(?:WMI|DDC)\|(\d+)/m);
+                let refreshedSettings = null;
+                try {
+                  const stRes = await peerFetch(resolved, '/api/machine/settings');
+                  if (stRes.ok) refreshedSettings = await stRes.json();
+                } catch {}
+                if (pctMatch) {
+                  const pct = Number(pctMatch[1]);
+                  return sendJson(res, 200, {
+                    ok: true,
+                    fallback: 'terminal',
+                    brightnessPercent: pct,
+                    ...(refreshedSettings ? { settings: refreshedSettings } : {}),
+                    message: `Đã chỉnh độ sáng màn hình thành ${pct}%.`
+                  });
+                }
                 return sendJson(res, 200, {
                   ok: true,
                   fallback: 'terminal',
-                  brightnessPercent: pct,
-                  message: `Đã chỉnh độ sáng màn hình thành ${pct}%.`
+                  ...(refreshedSettings ? { settings: refreshedSettings } : {}),
+                  message: fallback.successMessage
                 });
               }
-              return sendJson(res, 200, {
-                ok: true,
-                fallback: 'terminal',
-                message: fallback.successMessage
+              return sendJson(res, 400, {
+                ok: false,
+                error: String(termData.stderr || termData.error || 'Thực thi cài đặt trên máy đích thất bại.').trim().slice(0, 320)
               });
+            } catch (termErr) {
+              return sendJson(res, 502, { ok: false, error: `Lỗi thực thi cài đặt từ xa: ${termErr.message}` });
             }
-            return sendJson(res, 400, {
-              ok: false,
-              error: String(termData.stderr || termData.error || 'Thực thi cài đặt trên máy đích thất bại.').trim().slice(0, 320)
-            });
           }
           return sendJson(res, 400, {
             ok: false,
-            error: `Máy "${resolved.node.nodeName}" chưa hỗ trợ thao tác "${body.action}" hoặc cần cập nhật TunLink.`
+            error: parsedRemote?.error || `Máy "${resolved.node.nodeName}" chưa hỗ trợ thao tác "${body.action}" hoặc cần cập nhật TunLink.`
           });
         }
-        return sendJson(res, remoteRes.status, await safeParseJsonResponse(remoteRes));
+        return sendJson(res, remoteRes.status, parsedRemote || (await safeParseJsonResponse(remoteRes)));
       }
 
       // Live Remote Desktop Screen Frame (JPEG)
@@ -11026,7 +11143,11 @@ async function handleRequest(req, res) {
       }
       if (req.method === 'POST' && pathname === '/api/machine/settings') {
         const body = await readJsonBody(req);
-        return sendJson(res, 200, await executeMachineSettingAction(body.action, body.value ?? null));
+        try {
+          return sendJson(res, 200, await executeMachineSettingAction(body.action, body.value ?? null));
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Thực thi cài đặt thất bại.' });
+        }
       }
 
       // Remote Desktop Screen Capture & Input on THIS machine
@@ -11632,6 +11753,7 @@ async function handleRequest(req, res) {
             .replace(/src="\/i18n\.js(?:\?[^"]*)?"/g, `src="/i18n.js?v=${verOf('i18n.js')}"`)
             .replace(/src="\/theme\.js(?:\?[^"]*)?"/g, `src="/theme.js?v=${verOf('theme.js')}"`)
             .replace(/src="\/time-picker-24h\.js(?:\?[^"]*)?"/g, `src="/time-picker-24h.js?v=${verOf('time-picker-24h.js')}"`)
+            .replace(/src="\/voice-assistant\.js(?:\?[^"]*)?"/g, `src="/voice-assistant.js?v=${verOf('voice-assistant.js')}"`)
             .replace(/src="\/qr\.js(?:\?[^"]*)?"/g, `src="/qr.js?v=${verOf('qr.js')}"`)
             .replace(/src="\/alliance\.js(?:\?[^"]*)?"/g, `src="/alliance.js?v=${verOf('alliance.js')}"`)
             .replace(/src="\/topology-flow\.js(?:\?[^"]*)?"/g, `src="/topology-flow.js?v=${verOf('topology-flow.js')}"`)
@@ -11967,6 +12089,7 @@ async function handleRequest(req, res) {
         ['/topology-flow.js', 'topology-flow.js'],
         ['/theme.css', 'theme.css'],
         ['/theme.js', 'theme.js'],
+        ['/voice-assistant.js', 'voice-assistant.js'],
         ['/manifest.json', 'manifest.json'],
         ['/logo.svg', 'logo.svg'],
         ['/favicon.ico', 'logo.svg']
@@ -12109,6 +12232,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   desktopTunnelClient.start();
   bridge.start();
   tunnel.init().catch(() => {});
+  restorePowerGuardOnStartup().catch(() => {});
   if (process.env.TUNLINK_DISABLE_AUTOUPDATE !== '1') {
     updater.start();
   }
@@ -12171,3 +12295,11 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   console.log(`  Ollama      : ${profile.ollama.available ? profile.ollama.models.map((m) => m.name).join(', ') : 'Chưa chạy'}`);
   console.log('======================================================');
 });
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    try { stopPowerGuard(); } catch {}
+    try { tunnel.stop(); } catch {}
+    process.exit(0);
+  });
+}

@@ -326,10 +326,18 @@
         <!-- Voice Settings Strip -->
         <div class="ctx-panel">
           <div class="ctx-panel-head">
-            <strong>🎙️ Cài đặt giọng nói trò chuyện với AI</strong>
+            <strong>🎙️ Cài đặt giọng nói &amp; Voice Chat với AI</strong>
             <span id="voice-support-info" class="hdr-sub">Đang kiểm tra Micro và bộ đọc giọng nói...</span>
           </div>
           <div class="voice-cfg-row">
+            <label class="cfg-field">
+              <span>Bộ nhận diện giọng nói (Voice-to-Text)</span>
+              <select id="sel-voice-stt-engine">
+                <option value="auto" selected>✨ Tự động (Trình duyệt → Server AI)</option>
+                <option value="browser">🌐 Trình duyệt (Web Speech API)</option>
+                <option value="server">☁️ Server AI (Whisper / Gemini / Groq)</option>
+              </select>
+            </label>
             <label class="cfg-field">
               <span>Ngôn ngữ nhận diện giọng nói</span>
               <select id="sel-voice-lang">
@@ -338,9 +346,15 @@
               </select>
             </label>
             <label class="cfg-field">
+              <span>Giọng đọc phản hồi của AI</span>
+              <select id="sel-voice-tts-voice">
+                <option value="__auto__" selected>✨ Tự động chọn giọng tốt nhất</option>
+              </select>
+            </label>
+            <label class="cfg-field">
               <span>Tốc độ giọng đọc của AI</span>
               <select id="sel-voice-rate">
-                <option value="0.9">0.9x (chậm, rõ ràng)</option>
+                <option value="0.85">0.85x (chậm, rõ ràng)</option>
                 <option value="1.0" selected>1.0x (tốc độ chuẩn)</option>
                 <option value="1.15">1.15x (nhanh vừa)</option>
                 <option value="1.3">1.3x (nhanh)</option>
@@ -353,6 +367,9 @@
                 <option value="0">✍️ Không (chỉ điền chữ vào ô nhập để kiểm tra trước)</option>
               </select>
             </label>
+            <div class="ctx-btn-wrap">
+              <button type="button" id="btn-voice-test-tts" class="btn btn-xs btn-ghost" title="Nghe thử giọng đọc AI hiện tại">🔊 Nghe thử</button>
+            </div>
           </div>
         </div>
 
@@ -375,9 +392,15 @@
         <div id="voice-bar" class="voice-bar hidden">
           <div class="voice-bar-left">
             <span id="voice-pulse" class="voice-pulse"></span>
+            <div id="voice-meter" class="voice-meter" aria-hidden="true">
+              <span class="v-bar"></span><span class="v-bar"></span><span class="v-bar"></span><span class="v-bar"></span><span class="v-bar"></span>
+            </div>
             <span id="voice-status-text">🎙️ Đang lắng nghe bạn nói...</span>
           </div>
           <div class="voice-bar-actions">
+            <button type="button" id="btn-voice-commit" class="btn btn-xs btn-primary hidden" title="Chốt câu vừa nói và gửi ngay">⏹️ Gửi ngay</button>
+            <button type="button" id="btn-voice-bargein" class="btn btn-xs btn-accent hidden" title="Dừng AI đọc để bạn nói tiếp ngay">🎙️ Ngắt &amp; Nói tiếp</button>
+            <button type="button" id="btn-voice-pause" class="btn btn-xs btn-ghost hidden" title="Tạm dừng / Tiếp tục lắng nghe">⏸️ Tạm dừng</button>
             <button type="button" id="btn-voice-stop-tts" class="btn btn-xs btn-ghost hidden">⏹️ Dừng AI đọc</button>
             <button type="button" id="btn-voice-end" class="btn btn-xs btn-danger">✖ Tắt giọng nói</button>
           </div>
@@ -415,9 +438,10 @@
         </div>
 
         <form id="chat-form" class="composer">
-          <button type="button" id="btn-mic" class="btn mic-btn" title="Bấm để nói chuyện bằng giọng nói">🎙️ Nói</button>
+          <button type="button" id="btn-mic" class="btn mic-btn" title="Bấm để chuyển giọng nói thành chữ, hoặc nhấn giữ để nói và thả để gửi">🎙️ Nói</button>
+          <button type="button" id="btn-composer-voice-call" class="btn voice-call-btn" title="Bật / Tắt Hội thoại giọng nói hai chiều với AI (Voice Chat)">🗣️ Voice Chat</button>
           <button type="button" id="btn-local-autoconfig" class="btn autoconfig-btn" title="Để máy local tự động cài đặt toàn bộ Settings, Cloudflare Tunnel &amp; Online 24/24 theo ý tưởng của bạn">🛠️ Tự cài đặt</button>
-          <textarea id="chat-input" rows="1" placeholder="Nhập yêu cầu hoặc bấm nút Nói để trò chuyện bằng giọng nói với AI..."></textarea>
+          <textarea id="chat-input" rows="1" placeholder="Nhập yêu cầu hoặc bấm nút Nói / Voice Chat để trò chuyện bằng giọng nói với AI..."></textarea>
           <button type="submit" id="btn-send" class="btn btn-primary send-btn">Gửi tin</button>
         </form>
       </footer>
@@ -1095,6 +1119,7 @@
   <script src="/i18n.js"></script>
   <script src="/theme.js"></script>
   <script src="/time-picker-24h.js"></script>
+  <script src="/voice-assistant.js"></script>
   <script src="/chat.js"></script>
 </body>
 </html>

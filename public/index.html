@@ -48,7 +48,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.55</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.17.56</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -162,7 +162,7 @@
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="32" height="32" />
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.55</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.17.56</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -444,6 +444,7 @@
                     </div>
                     <div class="btn-group">
                       <button type="button" id="btn-mset-always-on" class="btn btn-primary btn-xs mset-btn-247" onclick="sendMachineSetting('always_on_mode')">⚡ Treo máy 24/7 (Chống tắt/ngủ/gập)</button>
+                      <button type="button" id="btn-mset-always-off" class="btn btn-ghost btn-xs hidden" onclick="sendMachineSetting('disable_always_on_mode')">↩️ Tắt 24/7</button>
                       <button type="button" id="btn-mset-refresh" class="btn btn-ghost btn-xs">🔄 Làm mới</button>
                     </div>
                   </div>
@@ -3579,7 +3580,8 @@
                 <div class="qchat-foot">
                   <span id="qchat-status" class="muted small-text">Sẵn sàng</span>
                   <div class="qchat-foot-actions">
-                    <button type="button" id="btn-qchat-mic" class="btn btn-secondary btn-xs" title="Nói chuyện với AI bằng giọng nói">🎙️ Nói</button>
+                    <button type="button" id="btn-qchat-mic" class="btn btn-secondary btn-xs" title="Nói chuyện với AI bằng giọng nói (chuyển giọng nói thành chữ)">🎙️ Nói</button>
+                    <button type="button" id="btn-qchat-voice-call" class="btn btn-secondary btn-xs" title="Bật / Tắt hội thoại giọng nói hai chiều với AI">🗣️ Voice</button>
                     <button type="button" id="btn-qchat-tts" class="btn btn-secondary btn-xs" title="Bật hoặc tắt tự động đọc câu trả lời AI">🔇 Tắt đọc</button>
                     <button type="button" id="btn-qchat-autoconfig" class="btn btn-accent btn-xs" title="Mở Trợ lý Tự động Cài đặt TunLink &amp; Cloudflare 24/24 trên máy local">🛠️ Tự cài đặt</button>
                     <button type="submit" id="btn-qchat-send" class="btn btn-primary btn-xs">🚀 Giao việc</button>
@@ -3991,6 +3993,9 @@
         <button type="button" id="btn-remote-rdp" class="btn btn-xs btn-accent">⚡ RDP 60 FPS</button>
         <button type="button" id="btn-remote-rustdesk" class="btn btn-xs btn-secondary">🦀 RustDesk</button>
         <button type="button" id="btn-remote-crossdesk" class="btn btn-xs btn-secondary">💠 CrossDesk</button>
+        <button type="button" id="btn-remote-always-on" class="btn btn-xs btn-primary" title="Bật chống ngủ / chống gập 24/7 trên máy đang remote">⚡ 24/7</button>
+        <button type="button" id="btn-remote-lid-ignore" class="btn btn-xs btn-secondary" title="Không ngủ khi gập màn hình trên máy đang remote">💻 Chống gập</button>
+        <button type="button" id="btn-remote-screen-on" class="btn btn-xs btn-ghost" title="Đánh thức màn hình máy đang remote">💡 Bật MH</button>
         <button type="button" id="btn-remote-clip-send" class="btn btn-xs btn-secondary">📋 Gửi Clip</button>
         <button type="button" id="btn-remote-clip-get" class="btn btn-xs btn-ghost">📥 Lấy Clip</button>
         <button type="button" id="btn-remote-snap" class="btn btn-xs btn-ghost">📸 Ảnh</button>
@@ -4624,6 +4629,7 @@
   <script src="/theme.js"></script>
   <script src="/qr.js"></script>
   <script src="/topology-flow.js"></script>
+  <script src="/voice-assistant.js"></script>
   <script src="/app.js"></script>
   <script src="/ext-api.js"></script>
   <script src="/model-lab.js"></script>

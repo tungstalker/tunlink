@@ -795,7 +795,8 @@ textarea:focus {
     padding: 8px 10px calc(10px + env(safe-area-inset-bottom));
   }
   .send-btn,
-  .mic-btn {
+  .mic-btn,
+  .voice-call-btn {
     padding: 10px 12px;
     min-height: 42px;
   }
@@ -1849,10 +1850,19 @@ html[data-theme="light"] .voice-bar {
 html[data-theme="light"] #voice-status-text {
   color: var(--purple-ink);
 }
-html[data-theme="light"] .btn-voice {
+html[data-theme="light"] .btn-voice,
+html[data-theme="light"] .voice-call-btn {
   background: var(--purple-soft);
   color: var(--purple-ink);
   border-color: var(--purple-border);
+}
+html[data-theme="light"] .voice-call-btn.active {
+  background: #7c3aed;
+  color: #ffffff;
+  border-color: #7c3aed;
+}
+html[data-theme="light"] .voice-meter .v-bar {
+  background: #7c3aed;
 }
 html[data-theme="light"] .btn-danger {
   background: var(--danger-soft);
