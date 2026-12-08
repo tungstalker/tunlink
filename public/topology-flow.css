@@ -23,8 +23,12 @@
 }
 
 .topo-card.is-expanded .topo-stage {
-  height: calc(100dvh - 155px);
+  height: calc(100dvh - 155px) !important;
   min-height: 460px;
+}
+
+.topo-card.is-expanded .topo-resize-handle {
+  display: none;
 }
 
 .topo-header {
@@ -110,7 +114,8 @@
 .topo-stage {
   position: relative;
   width: 100%;
-  height: 410px;
+  height: 460px;
+  min-height: 280px;
   border-radius: 14px;
   border: 1px solid var(--border);
   background-color: #0b0f19;
@@ -163,25 +168,93 @@ html[data-theme="light"] .topo-stage {
   pointer-events: none;
 }
 
-/* StarCraft (Terran vs Zerg) & Warhammer 40K (Space Marine vs Ork) Battle Themes */
-.topo-btn-theme[data-theme-mode="starcraft"] {
-  border-color: rgba(34, 211, 238, 0.6);
-  background: rgba(8, 145, 178, 0.16);
+/* Prominent 3-Pill Battle Theme Switcher + Vertical Drag-to-Resize Handle */
+.topo-theme-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+}
+
+.topo-theme-pill {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.16s ease;
+}
+
+.topo-theme-pill:hover {
+  color: var(--text);
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.topo-theme-pill[data-topo-theme-pick="electric"].active {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.28), rgba(59, 130, 246, 0.28));
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fde68a;
+}
+
+.topo-theme-pill[data-topo-theme-pick="starcraft"].active {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.30), rgba(132, 204, 22, 0.26));
+  border-color: rgba(56, 189, 248, 0.7);
   color: #67e8f9;
 }
 
-.topo-btn-theme[data-theme-mode="warhammer"] {
-  border-color: rgba(239, 68, 68, 0.62);
-  background: rgba(185, 28, 28, 0.18);
+.topo-theme-pill[data-topo-theme-pick="warhammer"].active {
+  background: linear-gradient(135deg, rgba(220, 38, 38, 0.32), rgba(245, 158, 11, 0.26));
+  border-color: rgba(248, 113, 113, 0.72);
   color: #fca5a5;
 }
 
-html[data-theme="light"] .topo-btn-theme[data-theme-mode="starcraft"] {
-  color: #0e7490;
+html[data-theme="light"] .topo-theme-pill[data-topo-theme-pick="electric"].active { color: #1d4ed8; }
+html[data-theme="light"] .topo-theme-pill[data-topo-theme-pick="starcraft"].active { color: #0e7490; }
+html[data-theme="light"] .topo-theme-pill[data-topo-theme-pick="warhammer"].active { color: #b91c1c; }
+
+.topo-resize-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 18px;
+  margin-top: -4px;
+  border-radius: 8px;
+  border: 1px dashed rgba(148, 163, 184, 0.25);
+  background: rgba(148, 163, 184, 0.06);
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
-html[data-theme="light"] .topo-btn-theme[data-theme-mode="warhammer"] {
-  color: #b91c1c;
+.topo-resize-handle:hover,
+.topo-resize-handle.is-resizing {
+  background: var(--primary-soft, rgba(59, 130, 246, 0.14));
+  border-color: var(--primary, rgba(59, 130, 246, 0.55));
+  color: var(--primary-ink, #93c5fd);
+}
+
+.topo-resize-grip {
+  width: 28px;
+  height: 3px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.45;
+}
+
+.topo-resize-hint {
+  white-space: nowrap;
 }
 
 .topo-stage[data-topo-theme="starcraft"] {

@@ -49,7 +49,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.18.12</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.18.13</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -163,7 +163,7 @@
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="32" height="32" />
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.18.12</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.18.13</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -314,7 +314,11 @@
                   </div>
                   <button type="button" id="btn-topo-fit" class="btn btn-ghost btn-xs" title="Căn vừa khung nhìn">⊡ Vừa khung</button>
                   <button type="button" id="btn-topo-reset" class="btn btn-ghost btn-xs" title="Sắp xếp lại vị trí mặc định">↺ Xếp lại</button>
-                  <button type="button" id="btn-topo-theme" class="btn btn-ghost btn-xs topo-btn-theme" title="Đổi hiệu ứng hiển thị: Điện giật / StarCraft (Terran vs Zerg) / Warhammer 40K (Space Marine vs Ork)">⚡ Theme: Điện giật</button>
+                  <div id="topo-theme-switcher" class="topo-theme-switcher" role="group" aria-label="Chế độ hiển thị bản đồ">
+                    <button type="button" id="btn-topo-theme-electric" class="topo-theme-pill active" data-topo-theme-pick="electric" title="Hiệu ứng tia sét cao áp" aria-pressed="true">⚡ Điện giật</button>
+                    <button type="button" id="btn-topo-theme-starcraft" class="topo-theme-pill" data-topo-theme-pick="starcraft" title="StarCraft: Terran Marine vs Zerg" aria-pressed="false">🛸 StarCraft</button>
+                    <button type="button" id="btn-topo-theme-warhammer" class="topo-theme-pill" data-topo-theme-pick="warhammer" title="Warhammer 40K: Space Marine vs Ork" aria-pressed="false">⚔️ 40K</button>
+                  </div>
                   <button type="button" id="btn-topo-spark" class="btn btn-secondary btn-xs topo-btn-spark" title="Bắn xung giật điện minh họa toàn mạng">⚡ Giật điện thử</button>
                   <button type="button" id="btn-topo-expand" class="btn btn-ghost btn-xs" title="Mở rộng toàn màn hình">⤢ Mở rộng</button>
                 </div>
@@ -326,6 +330,12 @@
                   <div id="topo-nodes-layer" class="topo-nodes-layer"></div>
                 </div>
                 <div id="topo-inspector" class="topo-inspector hidden"></div>
+              </div>
+
+              <div id="topo-resize-handle" class="topo-resize-handle" role="separator" aria-orientation="horizontal" title="Kéo lên / xuống để chỉnh chiều cao bản đồ (Nhấp đúp để về mặc định)">
+                <span class="topo-resize-grip"></span>
+                <span class="topo-resize-hint">↕ Kéo xuống để mở rộng bản đồ</span>
+                <span class="topo-resize-grip"></span>
               </div>
 
               <div class="topo-legend">

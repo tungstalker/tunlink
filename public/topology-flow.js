@@ -3,6 +3,10 @@
 
   const STORAGE_POS_KEY = 'tunlink_topo_pos_v2';
   const STORAGE_THEME_KEY = 'tunlink_topo_theme_v1';
+  const STORAGE_HEIGHT_KEY = 'tunlink_topo_height_v1';
+  const DEFAULT_STAGE_H = 460;
+  const MIN_STAGE_H = 280;
+  const MAX_STAGE_H = 980;
   const WORLD_W = 1680;
   const WORLD_H = 760;
 
@@ -605,6 +609,11 @@
     const meta = THEME_META[state.theme] || THEME_META.electric;
     const stage = document.getElementById('topo-stage');
     if (stage) stage.dataset.topoTheme = state.theme;
+    document.querySelectorAll('[data-topo-theme-pick]').forEach((pill) => {
+      const active = pill.getAttribute('data-topo-theme-pick') === state.theme;
+      pill.classList.toggle('active', active);
+      pill.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
     const themeBtn = document.getElementById('btn-topo-theme');
     if (themeBtn) {
       themeBtn.textContent = meta.btn;
@@ -612,6 +621,65 @@
     }
     const sparkBtn = document.getElementById('btn-topo-spark');
     if (sparkBtn) sparkBtn.textContent = meta.sparkBtn;
+  }
+
+  function setStageHeight(px, persist = false) {
+    const stage = document.getElementById('topo-stage');
+    if (!stage) return;
+    const clamped = Math.round(Math.max(MIN_STAGE_H, Math.min(MAX_STAGE_H, Number(px) || DEFAULT_STAGE_H)));
+    stage.style.height = `${clamped}px`;
+    if (persist) {
+      try {
+        localStorage.setItem(STORAGE_HEIGHT_KEY, String(clamped));
+      } catch {}
+    }
+    requestAnimationFrame(fitView);
+  }
+
+  function applySavedStageHeight() {
+    try {
+      const saved = Number(localStorage.getItem(STORAGE_HEIGHT_KEY) || 0);
+      if (Number.isFinite(saved) && saved >= MIN_STAGE_H && saved <= MAX_STAGE_H) {
+        setStageHeight(saved, false);
+      }
+    } catch {}
+  }
+
+  function bindResizeHandle() {
+    const handle = document.getElementById('topo-resize-handle');
+    const stage = document.getElementById('topo-stage');
+    if (!handle || !stage) return;
+    let resizing = null;
+
+    handle.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      const startH = stage.getBoundingClientRect().height || DEFAULT_STAGE_H;
+      resizing = { startY: e.clientY, startH, curH: startH };
+      handle.classList.add('is-resizing');
+      try { handle.setPointerCapture(e.pointerId); } catch {}
+    });
+
+    handle.addEventListener('pointermove', (e) => {
+      if (!resizing) return;
+      const nextH = Math.round(Math.max(MIN_STAGE_H, Math.min(MAX_STAGE_H, resizing.startH + (e.clientY - resizing.startY))));
+      resizing.curH = nextH;
+      stage.style.height = `${nextH}px`;
+    });
+
+    const endResize = () => {
+      if (!resizing) return;
+      const finalH = resizing.curH;
+      resizing = null;
+      handle.classList.remove('is-resizing');
+      setStageHeight(finalH, true);
+    };
+
+    handle.addEventListener('pointerup', endResize);
+    handle.addEventListener('pointercancel', endResize);
+    handle.addEventListener('dblclick', () => {
+      try { localStorage.removeItem(STORAGE_HEIGHT_KEY); } catch {}
+      setStageHeight(DEFAULT_STAGE_H, false);
+    });
   }
 
   function positionBattleUnit(unitEl, pts, t, faceForward) {
@@ -1250,6 +1318,11 @@
       if (e.target.closest('#btn-topo-zoom-out')) { zoomBy(0.84); return; }
       if (e.target.closest('#btn-topo-fit')) { fitView(); return; }
       if (e.target.closest('#btn-topo-reset')) { resetLayout(); return; }
+      const pickBtn = e.target.closest('[data-topo-theme-pick]');
+      if (pickBtn) {
+        setTheme(pickBtn.getAttribute('data-topo-theme-pick'));
+        return;
+      }
       if (e.target.closest('#btn-topo-theme')) {
         const idx = TOPO_THEMES.indexOf(state.theme);
         setTheme(TOPO_THEMES[(idx + 1) % TOPO_THEMES.length]);
@@ -1308,8 +1381,10 @@
   };
 
   function boot() {
+    applySavedStageHeight();
     syncThemeUi();
     bindStageInteractions();
+    bindResizeHandle();
     bindToolbarAndInspector();
   }
 
