@@ -691,6 +691,16 @@ export class ExternalApiManager {
     return this.sanitizeKeyForUi(item);
   }
 
+  renameKey(id, newName) {
+    const cleanName = String(newName || '').trim().slice(0, 80);
+    if (!cleanName) throw new Error('Tên API Key không được để trống.');
+    const item = this.getKeyById(id);
+    if (!item) throw new Error('Không tìm thấy API Key.');
+    item.name = cleanName;
+    this.save();
+    return this.sanitizeKeyForUi(item);
+  }
+
   rotateKey(id) {
     const item = this.getKeyById(id);
     if (!item) throw new Error('Không tìm thấy API Key.');

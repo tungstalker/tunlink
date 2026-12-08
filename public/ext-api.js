@@ -24,6 +24,7 @@
     formScope: 'swarm', // machine | swarm
     formClientType: 'openai',
     selectedMachineId: '',
+    editingKeyId: '',
     activeReveal: null, // { secret, key, snippets, activeTab }
     sessionSecrets: new Map(), // keyId -> secret
     loadedOnce: false
@@ -342,6 +343,7 @@
           const isSwarm = k.scopeType === 'swarm';
           const clientMeta = getClientTypeMeta(k.clientType);
           const secretOwner = k.secretOwnerNodeId || k.ownerNodeId || '';
+          const isEditing = state.editingKeyId === k.id;
           const perms = [
             k.allowLocalAi !== false ? '🧠 Local AI' : '',
             k.allowApiPool ? '☁️ API Pool' : '',
@@ -351,11 +353,23 @@
           const reqs = k.stats?.requests || 0;
           const todayReqs = k.stats?.todayRequests || 0;
           const totalTok = (k.stats?.estPromptTokens || 0) + (k.stats?.estCompletionTokens || 0);
+          const nameHtml = isEditing
+            ? `
+              <form class="extapi-rename-form" data-extapi-rename-form="${esc(k.id)}" data-extapi-owner="${esc(k.ownerNodeId || '')}">
+                <input type="text" class="extapi-rename-input" id="extapi-rename-input-${esc(k.id)}" value="${esc(k.name)}" maxlength="80" aria-label="Tên API Key mới" required />
+                <button type="submit" class="btn btn-xs btn-primary" title="Lưu tên mới">💾</button>
+                <button type="button" class="btn btn-xs btn-ghost" title="Hủy" data-extapi-cancel-rename="1">✖</button>
+              </form>`
+            : `
+              <span class="extapi-key-name-wrap">
+                <strong>${isSwarm ? '🐝' : '🖥️'} ${esc(k.name)}</strong>
+                <button type="button" class="btn btn-xs btn-ghost extapi-rename-btn" title="Đổi tên API Key" aria-label="Đổi tên API Key" data-extapi-edit-name="${esc(k.id)}">✏️</button>
+              </span>`;
           return `
             <div class="extapi-key-card ${k.enabled === false ? 'is-disabled' : ''}">
               <div class="extapi-key-info">
                 <div class="extapi-key-top">
-                  <strong>${isSwarm ? '🐝' : '🖥️'} ${esc(k.name)}</strong>
+                  ${nameHtml}
                   <span class="pill ${isSwarm ? 'pill-ok' : 'pill-blue'}">${isSwarm ? 'Toàn Swarm' : `Máy: ${esc(k.targetNodeName || k.ownerNodeName)}`}</span>
                   <span class="pill pill-blue">${esc(clientMeta.badge)}</span>
                   ${k.syncedNodesCount > 1 ? `<span class="pill pill-blue" title="Key đã đồng bộ hash SHA-256 trên ${k.syncedNodesCount} máy">🔄 Đồng bộ ${k.syncedNodesCount} máy</span>` : ''}
@@ -749,6 +763,25 @@
         return;
       }
 
+      const editNameBtn = e.target.closest('[data-extapi-edit-name]');
+      if (editNameBtn) {
+        const keyId = editNameBtn.getAttribute('data-extapi-edit-name') || '';
+        state.editingKeyId = keyId;
+        render();
+        const inp = document.getElementById(`extapi-rename-input-${keyId}`);
+        if (inp) {
+          inp.focus();
+          inp.select();
+        }
+        return;
+      }
+
+      if (e.target.closest('[data-extapi-cancel-rename]')) {
+        state.editingKeyId = '';
+        render();
+        return;
+      }
+
       const togBtn = e.target.closest('[data-extapi-toggle]');
       if (togBtn) {
         const keyId = togBtn.getAttribute('data-extapi-toggle');
@@ -804,6 +837,40 @@
     });
 
     document.addEventListener('submit', async (e) => {
+      const renameForm = e.target.closest('[data-extapi-rename-form]');
+      if (renameForm) {
+        e.preventDefault();
+        const keyId = renameForm.getAttribute('data-extapi-rename-form') || '';
+        const ownerNodeId = renameForm.getAttribute('data-extapi-owner') || '';
+        const inp = renameForm.querySelector('.extapi-rename-input');
+        const newName = String(inp?.value || '').trim();
+        if (!newName) {
+          toast('⚠️ Tên API Key không được để trống.');
+          inp?.focus();
+          return;
+        }
+        const saveBtn = renameForm.querySelector('button[type="submit"]');
+        if (saveBtn) saveBtn.disabled = true;
+        try {
+          const out = await apiJson(`/api/ext-api/keys/${encodeURIComponent(keyId)}/rename`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: newName, ownerNodeId })
+          });
+          state.editingKeyId = '';
+          if (state.activeReveal?.key?.id === keyId && out.key?.name) {
+            state.activeReveal.key.name = out.key.name;
+          }
+          await loadCluster();
+          toast(`✏️ Đã đổi tên API Key thành "${out.key?.name || newName}"!`);
+        } catch (err) {
+          toast(`❌ Không đổi được tên: ${err.message}`);
+        } finally {
+          if (saveBtn) saveBtn.disabled = false;
+        }
+        return;
+      }
+
       const form = e.target.closest('#extapi-create-form');
       if (!form) return;
       e.preventDefault();
@@ -859,6 +926,13 @@
         toast(`❌ ${err.message}`);
       } finally {
         if (btn) btn.disabled = false;
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && e.target.classList?.contains('extapi-rename-input')) {
+        state.editingKeyId = '';
+        render();
       }
     });
 

@@ -209,7 +209,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.6';
+let APP_VERSION = '5.18.7';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -6519,6 +6519,38 @@ async function handleRequest(req, res) {
           return sendJson(res, 200, { ok: true, key });
         } catch (err) {
           return sendJson(res, 404, { ok: false, error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname.startsWith('/api/ext-api/keys/') && pathname.endsWith('/rename')) {
+        const id = decodeURIComponent(pathname.slice('/api/ext-api/keys/'.length, -'/rename'.length));
+        const body = await readJsonBody(req).catch(() => ({}));
+        const newName = String(body.name || '').trim();
+        if (!newName) return sendJson(res, 400, { ok: false, error: 'Tên API Key không được để trống.' });
+        const ownerNodeId = String(body.ownerNodeId || '').trim();
+        if (ownerNodeId && ownerNodeId !== config.nodeId) {
+          const resolved = findLinkedTarget(ownerNodeId, null);
+          if (!resolved || resolved.isSelf || !resolved.node?.online) {
+            return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+          }
+          const r = await peerFetch(resolved, `/api/ext-api/keys/${encodeURIComponent(id)}/rename`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-tunlink-portal-proxy': '1' },
+            timeoutMs: 8000,
+            body: JSON.stringify({ name: newName })
+          });
+          return sendJson(res, r.status, await readJsonSafe(r));
+        }
+        try {
+          const key = externalApi.renameKey(id, newName);
+          if (key.scopeType === 'swarm') {
+            const rec = externalApi.exportKeyRecordForSync(id);
+            if (rec) await syncSwarmKeyToPeers('upsert', { record: rec });
+          }
+          return sendJson(res, 200, { ok: true, key });
+        } catch (err) {
+          const status = /trống/i.test(err.message) ? 400 : 404;
+          return sendJson(res, status, { ok: false, error: err.message });
         }
       }
 

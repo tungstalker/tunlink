@@ -559,3 +559,39 @@ test('Daily date/time sequence naming, AES-256-GCM secretEnc reveal/rotate, and 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('renameKey updates key name, preserves auth/secretEnc, rejects empty/unknown, and syncs across Swarm peers', () => {
+  const dirA = makeTmpDir();
+  const dirB = makeTmpDir();
+  try {
+    const cfgA = { nodeId: 'node-a', nodeName: 'Node-A', activeSwarmId: 'sw-rename' };
+    const cfgB = { nodeId: 'node-b', nodeName: 'Node-B', activeSwarmId: 'sw-rename' };
+    const mgrA = new ExternalApiManager({ dataDir: dirA, getConfig: () => cfgA });
+    const mgrB = new ExternalApiManager({ dataDir: dirB, getConfig: () => cfgB });
+
+    const { key, secret } = mgrA.createKey({ scopeType: 'swarm', clientType: 'openai' });
+
+    assert.throws(() => mgrA.renameKey(key.id, '   '), /không được để trống/);
+    assert.throws(() => mgrA.renameKey('extk-nonexistent', 'New Name'), /Không tìm thấy/);
+
+    const renamed = mgrA.renameKey(key.id, '  Cursor Pro Key  ');
+    assert.equal(renamed.name, 'Cursor Pro Key');
+
+    // Secret & authentication remain intact after rename
+    assert.equal(mgrA.revealKeySecret(key.id).secret, secret);
+    assert.equal(mgrA.authenticateRequest({ headers: { authorization: `Bearer ${secret}` } }).ok, true);
+
+    // Persisted to disk
+    const mgrAReloaded = new ExternalApiManager({ dataDir: dirA, getConfig: () => cfgA });
+    assert.equal(mgrAReloaded.getKeyById(key.id)?.name, 'Cursor Pro Key');
+
+    // Swarm sync propagates new name to peer
+    const rec = mgrA.exportKeyRecordForSync(key.id);
+    assert.equal(rec.name, 'Cursor Pro Key');
+    mgrB.upsertSyncedKey(rec);
+    assert.equal(mgrB.getKeyById(key.id)?.name, 'Cursor Pro Key');
+  } finally {
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
+  }
+});
