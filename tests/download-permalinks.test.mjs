@@ -77,6 +77,15 @@ test('Public /download permalink center and binary installer permalinks', async 
       const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
       assert.ok(scriptMatch, `${pagePath} should include inline script`);
       assert.doesNotThrow(() => new Function(scriptMatch[1]), `${pagePath} inline script must parse without syntax errors`);
+      assert.match(scriptMatch[1], /isMobile\s*\|\|\s*isApk/, `${pagePath} inline script should bypass blob download for mobile and APK`);
+    }
+
+    if (fs.existsSync(path.join(ROOT_DIR, 'mobile', 'dist', 'tunlink-agent.apk'))) {
+      const headApk = await fetch(`${baseUrl}/tunlink-agent.apk`, { method: 'HEAD' });
+      assert.equal(headApk.status, 200);
+      assert.match(headApk.headers.get('content-type') || '', /application\/vnd\.android\.package-archive/i);
+      assert.match(headApk.headers.get('content-disposition') || '', /attachment;\s*filename="tunlink-agent\.apk"/i);
+      assert.equal((headApk.headers.get('x-content-type-options') || '').toLowerCase(), 'nosniff');
     }
 
     const headWin = await fetch(`${baseUrl}/download/windows`, { method: 'HEAD' });

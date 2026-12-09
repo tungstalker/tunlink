@@ -220,7 +220,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.16';
+let APP_VERSION = '5.18.17';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -4004,6 +4004,7 @@ async function handleRequest(req, res) {
           'Content-Type': 'application/vnd.android.package-archive',
           'Content-Length': stat.size,
           'Content-Disposition': 'attachment; filename="tunlink-agent.apk"',
+          'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'no-store'
         });
         if (req.method === 'HEAD') return res.end();
@@ -4022,6 +4023,7 @@ async function handleRequest(req, res) {
             const hdrs = {
               'Content-Type': 'application/vnd.android.package-archive',
               'Content-Disposition': 'attachment; filename="tunlink-agent.apk"',
+              'X-Content-Type-Options': 'nosniff',
               'Cache-Control': 'no-store'
             };
             const cLen = remoteRes.headers?.get?.('content-length') || apkInfo.meta?.sizeBytes;
@@ -13337,13 +13339,22 @@ async function handleRequest(req, res) {
           : '';
         const peerLanApkUrl = peerLanBase ? `${String(peerLanBase).replace(/\/+$/, '')}/tunlink-agent.apk` : '';
         const apkBtnParts = [];
+        const dlExtAttr = (u) => {
+          try {
+            return new URL(u, publicOrigin).origin !== publicOrigin
+              ? 'target="_blank" rel="noopener"'
+              : 'download="TunLink-Agent.apk"';
+          } catch {
+            return 'target="_blank" rel="noopener"';
+          }
+        };
         if (hasApk) {
           apkBtnParts.push(`<a class="btn btn-primary" href="/api/mobile/apk" download="TunLink-Agent.apk">⬇️ Tải APK từ Host này (${apkSize})</a>`);
           if (lanApkUrl) {
-            apkBtnParts.push(`<a class="btn btn-green" href="${escapeHtml(lanApkUrl)}" download="TunLink-Agent.apk">🏠 Tải từ Host Local LAN (${escapeHtml(lanIp)})</a>`);
+            apkBtnParts.push(`<a class="btn btn-green" href="${escapeHtml(lanApkUrl)}" ${dlExtAttr(lanApkUrl)}>🏠 Tải từ Host Local LAN (${escapeHtml(lanIp)})</a>`);
           }
           if (peerLanApkUrl && peerLanApkUrl !== lanApkUrl) {
-            apkBtnParts.push(`<a class="btn btn-green" href="${escapeHtml(peerLanApkUrl)}" download="TunLink-Agent.apk">⚡ Tải LAN từ ${escapeHtml(apkInfo.meta?.relayedFrom || 'Peer')}</a>`);
+            apkBtnParts.push(`<a class="btn btn-green" href="${escapeHtml(peerLanApkUrl)}" ${dlExtAttr(peerLanApkUrl)}>⚡ Tải LAN từ ${escapeHtml(apkInfo.meta?.relayedFrom || 'Peer')}</a>`);
           }
           apkBtnParts.push(`<a class="btn" href="${GITHUB_APK_RELEASE_URL}" target="_blank" rel="noopener">🐙 Tải APK từ GitHub</a>`);
           apkBtnParts.push(`<a class="btn" href="${GITHUB_RELEASES_PAGE_URL}" target="_blank" rel="noopener">📦 GitHub Releases ↗</a>`);
@@ -13491,18 +13502,27 @@ async function handleRequest(req, res) {
       showDlToast(copied ? ('📋 Đã copy: ' + t) : '⚠️ Trình duyệt chặn copy tự động, hãy bôi đen link để copy.');
     }
     document.addEventListener('click', async function(e) {
-      var a = e.target && e.target.closest ? e.target.closest('a[download]') : null;
+      var a = e.target && e.target.closest ? e.target.closest('a[download], a[href*="/api/mobile/apk"], a[href*="/tunlink-agent.apk"]') : null;
       if (!a) return;
       var href = a.getAttribute('href') || '';
-      if (!href || new RegExp('^https?:', 'i').test(href)) return;
-      e.preventDefault();
+      if (!href) return;
       var fname = a.getAttribute('download') || 'TunLink';
-      var fullUrl = new URL(href, location.origin).href;
+      var parsed = new URL(href, location.origin);
+      var fullUrl = parsed.href;
       if (window.__TUNLINK_DESKTOP__ && typeof window.__TUNLINK_DESKTOP__.downloadFile === 'function') {
+        e.preventDefault();
         window.__TUNLINK_DESKTOP__.downloadFile(fullUrl, fname);
         showDlToast('⬇️ Đang tải ' + fname + ' vào thư mục Downloads...');
         return;
       }
+      var isCrossOrigin = parsed.origin !== location.origin;
+      var isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+      var isApk = new RegExp('\\\\.apk($|\\\\?)', 'i').test(parsed.pathname) || parsed.pathname.indexOf('/api/mobile/apk') !== -1;
+      if (isCrossOrigin || isMobile || isApk) {
+        showDlToast('⬇️ Trình duyệt đang tải ' + fname + ' — xem thanh thông báo / thư mục Downloads.');
+        return;
+      }
+      e.preventDefault();
       if (a.dataset.downloading === '1') return;
       var origHtml = a.innerHTML;
       a.dataset.downloading = '1';
