@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -37,10 +38,11 @@ async function setupTempRepos() {
   await git(authorDir, ['config', 'core.autocrlf', 'false']);
 
   fs.mkdirSync(path.join(authorDir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(authorDir, 'package.json'), JSON.stringify({ name: 'tunlink', version: '5.18.5' }, null, 2), 'utf8');
   fs.writeFileSync(path.join(authorDir, 'start-tunlink.sh'), '#!/usr/bin/env bash\necho ok\n', 'utf8');
   fs.writeFileSync(path.join(authorDir, 'src', 'app.mjs'), 'export const VERSION = 1;\n', 'utf8');
   await git(authorDir, ['add', '.']);
-  await git(authorDir, ['commit', '-m', 'init']);
+  await git(authorDir, ['commit', '-m', 'init v5.18.5']);
   await git(authorDir, ['push', '-u', 'origin', 'main']);
 
   await git(root, ['clone', '--branch', 'main', bareDir, cloneDir]);
@@ -49,9 +51,10 @@ async function setupTempRepos() {
   await git(cloneDir, ['config', 'core.autocrlf', 'false']);
 
   // Advance origin/main by one commit
+  fs.writeFileSync(path.join(authorDir, 'package.json'), JSON.stringify({ name: 'tunlink', version: '5.18.33' }, null, 2), 'utf8');
   fs.writeFileSync(path.join(authorDir, 'src', 'app.mjs'), 'export const VERSION = 2;\n', 'utf8');
   await git(authorDir, ['add', '.']);
-  await git(authorDir, ['commit', '-m', 'bump v2']);
+  await git(authorDir, ['commit', '-m', 'bump v5.18.33']);
   await git(authorDir, ['push', 'origin', 'main']);
   const latestOriginSha = await git(authorDir, ['rev-parse', '--short', 'HEAD']);
 
@@ -63,7 +66,7 @@ async function setupTempRepos() {
     repoDir: cloneDir
   });
 
-  return { root, cloneDir, latestOriginSha, updater };
+  return { root, bareDir, authorDir, cloneDir, latestOriginSha, updater };
 }
 
 describe('AutoUpdater dirty working-tree guard', () => {
@@ -111,6 +114,161 @@ describe('AutoUpdater dirty working-tree guard', () => {
       assert.equal(res.commit, latestOriginSha);
       assert.equal(fs.readFileSync(target, 'utf8'), 'export const VERSION = 2;\n');
     } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('AutoUpdater non-Git & ZIP fallback support', () => {
+  it('bootstraps non-Git installation into a Git repo without mutating data/ and without looping after update', async () => {
+    const { root, bareDir, latestOriginSha } = await setupTempRepos();
+    try {
+      const nonGitDir = path.join(root, 'non-git-install');
+      const dataDir = path.join(nonGitDir, 'data');
+      fs.mkdirSync(path.join(nonGitDir, 'src'), { recursive: true });
+      fs.mkdirSync(dataDir, { recursive: true });
+      fs.writeFileSync(path.join(nonGitDir, 'package.json'), JSON.stringify({ name: 'tunlink', version: '5.18.5' }, null, 2), 'utf8');
+      fs.writeFileSync(path.join(nonGitDir, 'src', 'app.mjs'), 'export const VERSION = 1;\n', 'utf8');
+      const cfgContent = JSON.stringify({ nodeId: 'node-thinkpad', pairPassword: 'secret-keep' }, null, 2);
+      const vaultContent = '{"key":"keep-me"}';
+      fs.writeFileSync(path.join(dataDir, 'tunlink.config.json'), cfgContent, 'utf8');
+      fs.writeFileSync(path.join(dataDir, 'secret.vault.json'), vaultContent, 'utf8');
+      fs.writeFileSync(path.join(nonGitDir, '.env'), 'SECRET_TOKEN=keep123\n', 'utf8');
+
+      const updater = new AutoUpdater({
+        getConfig: () => ({ autoUpdate: true, autoPush: false }),
+        saveConfig: () => {},
+        isBusy: () => false,
+        onBeforeRestart: async () => {},
+        repoDir: nonGitDir,
+        dataDir,
+        defaultRemoteUrl: bareDir,
+        defaultBranch: 'main',
+        getAppVersion: () => '5.18.5'
+      });
+
+      const chk1 = await updater.checkForUpdates();
+      assert.equal(chk1.available, true);
+      assert.equal(chk1.status, 'update-available');
+      assert.equal(chk1.isGitRepo, false);
+      assert.equal(fs.existsSync(path.join(nonGitDir, '.git')), false, 'checkForUpdates() must not create .git');
+
+      const upd = await updater.applyUpdateNow({ forceApply: true, skipRestart: true });
+      assert.equal(upd.ok, true);
+      assert.equal(upd.bootstrappedGit, true);
+      assert.equal(upd.commit, latestOriginSha);
+      assert.equal(fs.existsSync(path.join(nonGitDir, '.git')), true);
+      assert.equal(fs.readFileSync(path.join(nonGitDir, 'src', 'app.mjs'), 'utf8'), 'export const VERSION = 2;\n');
+      assert.equal(JSON.parse(fs.readFileSync(path.join(nonGitDir, 'package.json'), 'utf8')).version, '5.18.33');
+      assert.equal(fs.readFileSync(path.join(dataDir, 'tunlink.config.json'), 'utf8'), cfgContent);
+      assert.equal(fs.readFileSync(path.join(dataDir, 'secret.vault.json'), 'utf8'), vaultContent);
+      assert.equal(fs.readFileSync(path.join(nonGitDir, '.env'), 'utf8'), 'SECRET_TOKEN=keep123\n');
+
+      const chk2 = await updater.checkForUpdates();
+      assert.equal(chk2.available, false);
+      assert.equal(chk2.status, 'up-to-date');
+      assert.equal(chk2.isGitRepo, true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('blocks broken JS syntax during non-Git bootstrap and removes partial .git cleanly', async () => {
+    const { root, bareDir, authorDir } = await setupTempRepos();
+    try {
+      fs.writeFileSync(path.join(authorDir, 'src', 'app.mjs'), 'export const BROKEN = (;\n', 'utf8');
+      await git(authorDir, ['add', '.']);
+      await git(authorDir, ['commit', '-m', 'broken syntax commit']);
+      await git(authorDir, ['push', 'origin', 'main']);
+
+      const nonGitDir = path.join(root, 'non-git-broken');
+      const dataDir = path.join(nonGitDir, 'data');
+      fs.mkdirSync(path.join(nonGitDir, 'src'), { recursive: true });
+      fs.mkdirSync(dataDir, { recursive: true });
+      fs.writeFileSync(path.join(nonGitDir, 'package.json'), JSON.stringify({ name: 'tunlink', version: '5.18.5' }, null, 2), 'utf8');
+      fs.writeFileSync(path.join(nonGitDir, 'src', 'app.mjs'), 'export const VERSION = 1;\n', 'utf8');
+      fs.writeFileSync(path.join(dataDir, 'tunlink.config.json'), '{"nodeId":"safe"}', 'utf8');
+
+      const updater = new AutoUpdater({
+        getConfig: () => ({ autoUpdate: true, autoPush: false }),
+        saveConfig: () => {},
+        isBusy: () => false,
+        onBeforeRestart: async () => {},
+        repoDir: nonGitDir,
+        dataDir,
+        defaultRemoteUrl: bareDir,
+        defaultBranch: 'main'
+      });
+
+      const res = await updater.applyUpdateNow({ forceApply: true, skipRestart: true });
+      assert.equal(res.ok, false);
+      assert.equal(res.blockedSyntax, true);
+      assert.equal(fs.existsSync(path.join(nonGitDir, '.git')), false);
+      assert.equal(fs.readFileSync(path.join(nonGitDir, 'src', 'app.mjs'), 'utf8'), 'export const VERSION = 1;\n');
+      assert.equal(fs.readFileSync(path.join(dataDir, 'tunlink.config.json'), 'utf8'), '{"nodeId":"safe"}');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('updates non-Git installation via ZIP fallback when git binary is absent and preserves data/', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-zip-test-'));
+    let server = null;
+    try {
+      const zipStage = path.join(root, 'stage', 'tunlink-main');
+      fs.mkdirSync(path.join(zipStage, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(zipStage, 'data'), { recursive: true });
+      fs.writeFileSync(path.join(zipStage, 'package.json'), JSON.stringify({ name: 'tunlink', version: '5.18.33' }, null, 2), 'utf8');
+      fs.writeFileSync(path.join(zipStage, 'src', 'app.mjs'), 'export const VERSION = 33;\n', 'utf8');
+      fs.writeFileSync(path.join(zipStage, 'data', 'tunlink.config.json'), '{"nodeId":"should-never-overwrite"}', 'utf8');
+
+      const zipFile = path.join(root, 'main.zip');
+      await execFileAsync('python3', [
+        '-c',
+        `import zipfile, os\nzf=zipfile.ZipFile(${JSON.stringify(zipFile)},'w')\nbase=${JSON.stringify(path.join(root, 'stage'))}\nfor dp,_,fns in os.walk(base):\n for fn in fns:\n  fp=os.path.join(dp,fn)\n  zf.write(fp, os.path.relpath(fp, base))\nzf.close()`
+      ], { timeout: 15000 });
+
+      const zipBytes = fs.readFileSync(zipFile);
+      server = http.createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/zip' });
+        res.end(zipBytes);
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address();
+
+      const installDir = path.join(root, 'install');
+      const dataDir = path.join(installDir, 'data');
+      fs.mkdirSync(path.join(installDir, 'src'), { recursive: true });
+      fs.mkdirSync(dataDir, { recursive: true });
+      fs.writeFileSync(path.join(installDir, 'package.json'), JSON.stringify({ name: 'tunlink', version: '5.18.5' }, null, 2), 'utf8');
+      fs.writeFileSync(path.join(installDir, 'src', 'app.mjs'), 'export const VERSION = 5;\n', 'utf8');
+      fs.writeFileSync(path.join(dataDir, 'tunlink.config.json'), '{"nodeId":"preserve-me"}', 'utf8');
+
+      const updater = new AutoUpdater({
+        getConfig: () => ({ autoUpdate: true, autoPush: false }),
+        saveConfig: () => {},
+        isBusy: () => false,
+        onBeforeRestart: async () => {},
+        repoDir: installDir,
+        dataDir,
+        findGit: async () => null,
+        zipDownloadUrl: `http://127.0.0.1:${port}/main.zip`,
+        getAppVersion: () => '5.18.5'
+      });
+
+      const chk = await updater.checkForUpdates();
+      assert.equal(chk.available, true);
+      assert.equal(chk.updateSource, 'github-zip');
+
+      const res = await updater.applyUpdateNow({ forceApply: true, skipRestart: true });
+      assert.equal(res.ok, true);
+      assert.equal(res.source, 'github-zip');
+      assert.equal(res.version, '5.18.33');
+      assert.equal(fs.readFileSync(path.join(installDir, 'src', 'app.mjs'), 'utf8'), 'export const VERSION = 33;\n');
+      assert.equal(JSON.parse(fs.readFileSync(path.join(installDir, 'package.json'), 'utf8')).version, '5.18.33');
+      assert.equal(fs.readFileSync(path.join(dataDir, 'tunlink.config.json'), 'utf8'), '{"nodeId":"preserve-me"}');
+    } finally {
+      if (server) await new Promise((resolve) => server.close(resolve));
       fs.rmSync(root, { recursive: true, force: true });
     }
   });

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -14,10 +15,130 @@ import {
 
 const execFileAsync = promisify(execFile);
 export const UPDATE_RESTART_CODE = 75;
+export const DEFAULT_UPDATE_REPO_URL = 'https://github.com/tungstalker/tunlink.git';
+export const DEFAULT_UPDATE_BRANCH = 'main';
 
 const SAFE_GIT_REF_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{3,63}$/;
 
 let cachedGitBin = null;
+
+export function compareSemver(a, b) {
+  const parse = (v) => String(v || '').trim().replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da !== db) return da > db ? 1 : -1;
+  }
+  return 0;
+}
+
+const PROTECTED_ROOT_DIRS = new Set([
+  'data',
+  '.git',
+  'node_modules',
+  '.cloudflared',
+  'backups',
+  'cli-profiles'
+]);
+
+const PROTECTED_EXACT_NAMES = new Set([
+  'tunlink.config.json',
+  'tunlink.mobile.json',
+  'trusted.devices.json',
+  'pairing.pending.json',
+  'initial-web-password.txt',
+  'ai-pool.key',
+  'cloud-hub.key',
+  'ecosystem.key',
+  'chat-bridge.key',
+  'machine-admin.key',
+  'vms.json',
+  'watchdog.state.json',
+  'self-evolve.state.json',
+  'chat.messages.json',
+  'swarm.jobs.json',
+  'aibus.messages.json'
+]);
+
+export function isProtectedUserEntry(relPath) {
+  const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!norm) return false;
+  const parts = norm.split('/').filter(Boolean);
+  if (parts.some((seg) => PROTECTED_ROOT_DIRS.has(seg))) return true;
+  const base = parts[parts.length - 1] || '';
+  if (PROTECTED_EXACT_NAMES.has(base)) return true;
+  if (
+    base === '.env' ||
+    base.startsWith('.env.') ||
+    base.endsWith('.log') ||
+    base.endsWith('.bak') ||
+    base.includes('.corrupt') ||
+    base.endsWith('.jks') ||
+    base.endsWith('.keystore') ||
+    base.endsWith('.pem') ||
+    base.endsWith('.key') ||
+    base.endsWith('.secret') ||
+    base.endsWith('.p12') ||
+    base.endsWith('.pfx') ||
+    base.endsWith('.vault.json') ||
+    base.endsWith('.history.json') ||
+    base.endsWith('.tlbak')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function copyTreePreservingUserData(srcDir, dstDir, baseRel = '') {
+  if (!fs.existsSync(dstDir)) {
+    fs.mkdirSync(dstDir, { recursive: true });
+  }
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const rel = baseRel ? `${baseRel}/${entry.name}` : entry.name;
+    if (isProtectedUserEntry(rel)) continue;
+    const srcPath = path.join(srcDir, entry.name);
+    const dstPath = path.join(dstDir, entry.name);
+    if (entry.isDirectory()) {
+      copyTreePreservingUserData(srcPath, dstPath, rel);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, dstPath);
+    }
+  }
+}
+
+export async function extractZipArchive(zipPath, outDir) {
+  if (!fs.existsSync(outDir)) {
+    fs.mkdirSync(outDir, { recursive: true });
+  }
+  if (process.platform === 'win32') {
+    const qZip = String(zipPath).replace(/'/g, "''");
+    const qOut = String(outDir).replace(/'/g, "''");
+    await execFileAsync(
+      'powershell',
+      ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${qZip}' -DestinationPath '${qOut}' -Force`],
+      { timeout: 60000, windowsHide: true }
+    );
+    return;
+  }
+  const attempts = [
+    ['unzip', ['-q', '-o', zipPath, '-d', outDir]],
+    ['python3', ['-m', 'zipfile', '-e', zipPath, outDir]],
+    ['tar', ['-xf', zipPath, '-C', outDir]]
+  ];
+  let lastErr = null;
+  for (const [cmd, args] of attempts) {
+    try {
+      await execFileAsync(cmd, args, { timeout: 60000, windowsHide: true });
+      return;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Không giải nén được gói ZIP cập nhật.');
+}
 
 export function extractVersionFromCommit(message = '', refs = '') {
   const combined = `${refs || ''} ${message || ''}`;
@@ -143,7 +264,11 @@ export class AutoUpdater {
     dataDir = DATA_DIR,
     getHostUpdateSource = null,
     getTunnelSnapshot = null,
-    getAppVersion = null
+    getAppVersion = null,
+    defaultRemoteUrl = DEFAULT_UPDATE_REPO_URL,
+    defaultBranch = DEFAULT_UPDATE_BRANCH,
+    zipDownloadUrl = '',
+    findGit = null
   }) {
     this.getConfig = getConfig;
     this.saveConfig = saveConfig;
@@ -154,6 +279,10 @@ export class AutoUpdater {
     this.getHostUpdateSource = getHostUpdateSource;
     this.getTunnelSnapshot = getTunnelSnapshot;
     this.getAppVersion = getAppVersion;
+    this.defaultRemoteUrl = String(defaultRemoteUrl || DEFAULT_UPDATE_REPO_URL).trim();
+    this.defaultBranch = String(defaultBranch || DEFAULT_UPDATE_BRANCH).trim() || 'main';
+    this.zipDownloadUrl = String(zipDownloadUrl || '').trim();
+    this.findGit = typeof findGit === 'function' ? findGit : null;
     this.timer = null;
     this.checking = false;
     this.pendingApply = false;
@@ -162,7 +291,7 @@ export class AutoUpdater {
       available: false,
       gitFound: false,
       isGitRepo: false,
-      branch: 'main',
+      branch: this.defaultBranch,
       detached: false,
       currentCommit: null,
       remoteCommit: null,
@@ -176,6 +305,82 @@ export class AutoUpdater {
       lastCheckedAt: null,
       lastError: null
     };
+  }
+
+  async _findGit() {
+    if (this.findGit) return await this.findGit();
+    return await findGitBinary();
+  }
+
+  _readLocalPackageVersion() {
+    try {
+      const pkgPath = path.join(this.repoDir, 'package.json');
+      if (fs.existsSync(pkgPath)) {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        if (pkg?.version) return String(pkg.version).trim();
+      }
+    } catch {}
+    return typeof this.getAppVersion === 'function' ? String(this.getAppVersion() || '').trim() : '';
+  }
+
+  _getNonGitStatePath() {
+    return path.join(this.dataDir || DATA_DIR, 'non-git-update-state.json');
+  }
+
+  _readNonGitState() {
+    try {
+      const p = this._getNonGitStatePath();
+      if (fs.existsSync(p)) {
+        return JSON.parse(fs.readFileSync(p, 'utf8')) || {};
+      }
+    } catch {}
+    return {};
+  }
+
+  _writeNonGitState(stateObj) {
+    try {
+      const dir = this.dataDir || DATA_DIR;
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(this._getNonGitStatePath(), JSON.stringify(stateObj, null, 2), 'utf8');
+    } catch {}
+  }
+
+  _getZipDownloadUrl(branch = this.defaultBranch) {
+    if (this.zipDownloadUrl) return this.zipDownloadUrl;
+    const gh = parseGitHubOwnerRepo(this.defaultRemoteUrl || DEFAULT_UPDATE_REPO_URL);
+    if (!gh) return '';
+    return `https://github.com/${gh.owner}/${gh.repo}/archive/refs/heads/${encodeURIComponent(branch)}.zip`;
+  }
+
+  async _fetchRemoteNonGitMeta(branch = this.defaultBranch) {
+    const gh = parseGitHubOwnerRepo(this.defaultRemoteUrl || DEFAULT_UPDATE_REPO_URL);
+    if (!gh) return { remoteVersion: '', remoteSha: '' };
+    let remoteVersion = '';
+    let remoteSha = '';
+    try {
+      const rPkg = await fetch(
+        `https://raw.githubusercontent.com/${gh.owner}/${gh.repo}/${encodeURIComponent(branch)}/package.json`,
+        { signal: AbortSignal.timeout(6000), headers: { 'User-Agent': 'TunLink-Updater' } }
+      );
+      if (rPkg.ok) {
+        const pkg = await rPkg.json().catch(() => null);
+        if (pkg?.version) remoteVersion = String(pkg.version).trim();
+      }
+    } catch {}
+    try {
+      const rSha = await fetch(
+        `https://api.github.com/repos/${gh.owner}/${gh.repo}/commits/${encodeURIComponent(branch)}`,
+        {
+          signal: AbortSignal.timeout(5000),
+          headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'TunLink-Updater' }
+        }
+      );
+      if (rSha.ok) {
+        const commit = await rSha.json().catch(() => null);
+        if (commit?.sha) remoteSha = String(commit.sha).trim();
+      }
+    } catch {}
+    return { remoteVersion, remoteSha };
   }
 
   getState() {
@@ -192,7 +397,7 @@ export class AutoUpdater {
   }
 
   async stageLocalCache() {
-    const gitBin = await findGitBinary();
+    const gitBin = await this._findGit();
     if (!gitBin) {
       return { ok: false, available: false, error: 'Không tìm thấy Git.' };
     }
@@ -242,7 +447,7 @@ export class AutoUpdater {
 
   async _resolveBranch(gitBin) {
     let detached = false;
-    let branch = 'main';
+    let branch = this.defaultBranch || 'main';
     try {
       const bRes = await runGit(gitBin, ['rev-parse', '--abbrev-ref', 'HEAD'], this.repoDir);
       if (bRes.stdout && bRes.stdout !== 'HEAD') {
@@ -254,11 +459,11 @@ export class AutoUpdater {
           const sym = await runGit(gitBin, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], this.repoDir);
           if (sym.stdout) branch = sym.stdout.replace(/^origin\//, '');
         } catch {
-          branch = this.state.branch && this.state.branch !== 'HEAD' ? this.state.branch : 'main';
+          branch = this.state.branch && this.state.branch !== 'HEAD' ? this.state.branch : (this.defaultBranch || 'main');
         }
       }
     } catch {
-      branch = 'main';
+      branch = this.defaultBranch || 'main';
     }
     return { branch, detached };
   }
@@ -318,22 +523,123 @@ export class AutoUpdater {
     this.state.lastError = null;
 
     try {
-      const gitBin = await findGitBinary();
-      if (!gitBin) {
-        this.state.gitFound = false;
-        this.state.status = 'unsupported';
-        this.state.lastError = 'Không tìm thấy Git trên máy.';
-        return this.getState();
-      }
-      this.state.gitFound = true;
+      const gitBin = await this._findGit();
+      const hasGitDir = fs.existsSync(path.join(this.repoDir, '.git'));
+      this.state.gitFound = Boolean(gitBin);
+      this.state.isGitRepo = Boolean(gitBin && hasGitDir);
 
-      if (!fs.existsSync(path.join(this.repoDir, '.git'))) {
-        this.state.isGitRepo = false;
-        this.state.status = 'unsupported';
-        this.state.lastError = 'Thư mục không phải Git repository.';
+      // Non-Git installation or missing Git binary: check updates safely without mutating repoDir
+      if (!gitBin || !hasGitDir) {
+        if (!fs.existsSync(this.repoDir)) {
+          this.state.status = 'unsupported';
+          this.state.lastError = 'Không tìm thấy thư mục cài đặt TunLink.';
+          return this.getState();
+        }
+        const branch = this.defaultBranch || 'main';
+        const remoteUrl = this.defaultRemoteUrl || DEFAULT_UPDATE_REPO_URL;
+        const localVer = this._readLocalPackageVersion();
+        const nonGitState = this._readNonGitState();
+
+        this.state.branch = branch;
+        this.state.detached = false;
+        this.state.remoteUrl = remoteUrl;
+        this.state.currentCommit = nonGitState?.commitSha ? String(nonGitState.commitSha).slice(0, 7) : null;
+        this._pendingHostManifest = null;
+        this.state.hostSourceName = null;
+
+        // 1. Check Host Mirror first if available
+        if (typeof this.getHostUpdateSource === 'function') {
+          try {
+            const hostSrc = await this.getHostUpdateSource();
+            if (hostSrc && typeof hostSrc.fetch === 'function') {
+              const mRes = await hostSrc.fetch('/api/update/host-manifest', { timeoutMs: 4500 });
+              if (mRes?.ok) {
+                const manifest = await mRes.json().catch(() => null);
+                if (manifest?.available && manifest?.commitSha) {
+                  const hostNewerByVer = Boolean(manifest.version && localVer && compareSemver(manifest.version, localVer) > 0);
+                  const hostSameOrOlderVer = Boolean(manifest.version && localVer && compareSemver(manifest.version, localVer) <= 0);
+                  const hostNewerBySha = !hostSameOrOlderVer && (hostNewerByVer || manifest.commitSha !== nonGitState?.commitSha);
+                  if (hostNewerByVer || hostNewerBySha || (!localVer && !nonGitState?.commitSha)) {
+                    this._pendingHostManifest = { manifest, hostSrc };
+                    this.state.updateSource = 'host';
+                    this.state.hostSourceName = hostSrc.nodeName || hostSrc.nodeId || 'Host';
+                    this.state.remoteCommit = manifest.shortSha || manifest.commitSha.slice(0, 7);
+                    this.state.latestMessage = manifest.message || `Bản cache từ Host ${this.state.hostSourceName}`;
+                    this.state.behindCount = 1;
+                    this.state.available = true;
+                    this.state.status = 'update-available';
+                    this.state.lastCheckedAt = new Date().toISOString();
+                    return this.getState();
+                  }
+                }
+              }
+            }
+          } catch {}
+        }
+
+        // 2. If Git binary exists, query remote HEAD read-only via ls-remote (no repo mutation in checkForUpdates)
+        if (gitBin) {
+          let remoteSha = '';
+          const lsRes = await runGit(
+            gitBin,
+            ['-c', 'credential.helper=', 'ls-remote', remoteUrl, `refs/heads/${branch}`],
+            this.repoDir,
+            15000
+          );
+          const firstLine = String(lsRes.stdout || '').split(/\r?\n/)[0] || '';
+          remoteSha = firstLine.split(/\s+/)[0] || '';
+          if (!remoteSha) {
+            throw new Error(`Không lấy được thông tin nhánh ${branch} từ GitHub.`);
+          }
+          const { remoteVersion } = await this._fetchRemoteNonGitMeta(branch);
+          let isNewer = true;
+          if (remoteVersion && localVer) {
+            isNewer = compareSemver(remoteVersion, localVer) > 0;
+          } else if (nonGitState?.commitSha && remoteSha) {
+            isNewer = remoteSha !== nonGitState.commitSha;
+          }
+          this.state.updateSource = 'github-bootstrap';
+          this.state.remoteCommit = remoteSha.slice(0, 7);
+          this.state.latestMessage = remoteVersion
+            ? `Chuyển sang Git & cập nhật lên v${remoteVersion}`
+            : 'Chuyển bản cài rời sang Git & cập nhật từ GitHub';
+          this.state.behindCount = isNewer ? 1 : 0;
+          this.state.available = isNewer;
+          this.state.status = isNewer ? 'update-available' : 'up-to-date';
+          this.state.lastCheckedAt = new Date().toISOString();
+          return this.getState();
+        }
+
+        // 3. No Git binary at all -> ZIP fallback check
+        const zipUrl = this._getZipDownloadUrl(branch);
+        if (!zipUrl) {
+          this.state.status = 'unsupported';
+          this.state.lastError = 'Không tìm thấy Git và không có URL gói ZIP cập nhật.';
+          return this.getState();
+        }
+        const { remoteVersion, remoteSha } = await this._fetchRemoteNonGitMeta(branch);
+        let isNewer = false;
+        if (remoteVersion && localVer) {
+          isNewer = compareSemver(remoteVersion, localVer) > 0;
+        } else if (remoteSha) {
+          isNewer = remoteSha !== nonGitState?.commitSha;
+        } else if (this.zipDownloadUrl) {
+          isNewer = !(nonGitState?.zipUrl === this.zipDownloadUrl && nonGitState?.version === localVer && localVer);
+        } else {
+          throw new Error('Không kiểm tra được phiên bản mới từ GitHub.');
+        }
+
+        this.state.updateSource = 'github-zip';
+        this.state.remoteCommit = remoteSha ? remoteSha.slice(0, 7) : null;
+        this.state.latestMessage = remoteVersion
+          ? `Tải gói ZIP v${remoteVersion} từ GitHub`
+          : 'Tải bản cập nhật ZIP từ GitHub';
+        this.state.behindCount = isNewer ? 1 : 0;
+        this.state.available = isNewer;
+        this.state.status = isNewer ? 'update-available' : 'up-to-date';
+        this.state.lastCheckedAt = new Date().toISOString();
         return this.getState();
       }
-      this.state.isGitRepo = true;
 
       const { branch, detached } = await this._resolveBranch(gitBin);
       this.state.branch = branch;
@@ -418,7 +724,7 @@ export class AutoUpdater {
 
   async listAvailableVersions({ limit = 50, refresh = true } = {}) {
     const cap = Math.max(5, Math.min(100, Number(limit) || 50));
-    const gitBin = await findGitBinary();
+    const gitBin = await this._findGit();
     if (!gitBin || !fs.existsSync(path.join(this.repoDir, '.git'))) {
       return {
         ok: false,
@@ -542,7 +848,7 @@ export class AutoUpdater {
       return { ok: false, deferred: true, error: 'Máy đang bận xử lý tác vụ AI, vui lòng đợi xong rồi rollback.' };
     }
 
-    const gitBin = await findGitBinary();
+    const gitBin = await this._findGit();
     if (!gitBin || !fs.existsSync(path.join(this.repoDir, '.git'))) {
       return { ok: false, error: 'Không tìm thấy Git repository trên máy này.' };
     }
@@ -626,6 +932,298 @@ export class AutoUpdater {
     }
   }
 
+  async _applyUpdateFromZip({ skipRestart = false } = {}) {
+    const branch = this.defaultBranch || 'main';
+    const zipUrl = this._getZipDownloadUrl(branch);
+    if (!zipUrl) {
+      this.state.status = 'error';
+      this.state.lastError = 'Không tìm thấy Git và không có URL gói ZIP cập nhật.';
+      return { ok: false, error: this.state.lastError };
+    }
+
+    const prevVer = this._readLocalPackageVersion();
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-zip-upd-'));
+    try {
+      const zRes = await fetch(zipUrl, {
+        signal: AbortSignal.timeout(45000),
+        headers: { 'User-Agent': 'TunLink-Updater' }
+      });
+      if (!zRes.ok) {
+        throw new Error(`Tải gói ZIP thất bại (HTTP ${zRes.status}).`);
+      }
+      const buf = Buffer.from(await zRes.arrayBuffer());
+      const zipPath = path.join(tmpRoot, 'update.zip');
+      const extractDir = path.join(tmpRoot, 'extracted');
+      fs.writeFileSync(zipPath, buf);
+      await extractZipArchive(zipPath, extractDir);
+
+      let extractedRoot = extractDir;
+      if (!fs.existsSync(path.join(extractDir, 'package.json')) && !fs.existsSync(path.join(extractDir, 'src'))) {
+        const subEntries = fs.readdirSync(extractDir, { withFileTypes: true }).filter((e) => e.isDirectory());
+        for (const sub of subEntries) {
+          const cand = path.join(extractDir, sub.name);
+          if (fs.existsSync(path.join(cand, 'package.json')) || fs.existsSync(path.join(cand, 'src'))) {
+            extractedRoot = cand;
+            break;
+          }
+        }
+      }
+
+      if (!fs.existsSync(path.join(extractedRoot, 'package.json')) && !fs.existsSync(path.join(extractedRoot, 'src'))) {
+        throw new Error('Gói ZIP tải về không chứa cấu trúc mã nguồn TunLink hợp lệ.');
+      }
+
+      const syn = await verifyRepoJsSyntax(extractedRoot);
+      if (!syn.ok) {
+        this.state.status = 'error';
+        this.state.lastError = `🛡️ Đã chặn bản ZIP lỗi cú pháp (${syn.file}) và giữ nguyên bản ổn định!`;
+        return { ok: false, blockedSyntax: true, error: this.state.lastError };
+      }
+
+      copyTreePreservingUserData(extractedRoot, this.repoDir);
+      this._restoreExecPermissions();
+
+      const cfg = this.getConfig();
+      if (cfg && cfg.pinnedVersion) {
+        cfg.pinnedVersion = null;
+        if (typeof this.saveConfig === 'function') this.saveConfig(cfg);
+      }
+
+      const newPkgVer = this._readLocalPackageVersion() || prevVer;
+      const { remoteSha } = await this._fetchRemoteNonGitMeta(branch);
+      const commitTag = remoteSha ? remoteSha.slice(0, 7) : (this.state.remoteCommit || '');
+      this._writeNonGitState({
+        version: newPkgVer,
+        commitSha: remoteSha || '',
+        zipUrl,
+        appliedAt: new Date().toISOString()
+      });
+
+      this._pendingHostManifest = null;
+      this.state.gitFound = false;
+      this.state.isGitRepo = false;
+      this.state.updateSource = 'github-zip';
+      this.state.currentCommit = commitTag || (newPkgVer ? `v${newPkgVer}` : null);
+      this.state.detached = false;
+      this.state.behindCount = 0;
+      this.state.available = false;
+      this.state.status = skipRestart ? 'up-to-date' : 'restarting';
+      this.pendingApply = false;
+
+      if (!skipRestart) {
+        this._scheduleRestart();
+      }
+
+      return {
+        ok: true,
+        restarting: !skipRestart,
+        version: newPkgVer,
+        commit: this.state.currentCommit,
+        source: 'github-zip',
+        message: `Đã cập nhật bản v${newPkgVer || 'mới'} từ gói ZIP GitHub (giữ nguyên toàn bộ data/)! TunLink đang khởi động lại...`
+      };
+    } catch (err) {
+      this.state.status = 'error';
+      this.state.lastError = (err.stderr || err.message || 'Lỗi cập nhật ZIP').slice(0, 240);
+      return { ok: false, error: this.state.lastError };
+    } finally {
+      try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+    }
+  }
+
+  async _applyNonGitBootstrapUpdate(gitBin, { forceApply = false, skipRestart = false } = {}) {
+    if (!fs.existsSync(path.join(this.repoDir, 'package.json')) && !fs.existsSync(path.join(this.repoDir, 'src'))) {
+      this.state.status = 'error';
+      this.state.lastError = 'Thư mục đích không chứa mã nguồn TunLink hợp lệ.';
+      return { ok: false, error: this.state.lastError };
+    }
+
+    const branch = this.defaultBranch || 'main';
+    const remoteUrl = this.defaultRemoteUrl || DEFAULT_UPDATE_REPO_URL;
+    const prevVer = this._readLocalPackageVersion();
+    const incident = readSystemIncident(this.dataDir);
+    const blockedFailedSha = incident?.blockedFailedSha || '';
+    const gitDir = path.join(this.repoDir, '.git');
+    let createdGitDir = false;
+
+    const cleanupPartialGit = () => {
+      if (!createdGitDir) return;
+      try { fs.rmSync(gitDir, { recursive: true, force: true }); } catch {}
+      this.state.isGitRepo = false;
+    };
+
+    try {
+      await runGit(gitBin, ['init'], this.repoDir, 15000);
+      createdGitDir = true;
+      await runGit(gitBin, ['symbolic-ref', 'HEAD', `refs/heads/${branch}`], this.repoDir, 10000).catch(() => {});
+      await runGit(gitBin, ['config', 'core.fileMode', 'false'], this.repoDir, 10000).catch(() => {});
+      try {
+        await runGit(gitBin, ['remote', 'set-url', 'origin', remoteUrl], this.repoDir, 10000);
+      } catch {
+        await runGit(gitBin, ['remote', 'add', 'origin', remoteUrl], this.repoDir, 10000);
+      }
+
+      let targetRef = '';
+      let appliedFromHost = false;
+      const pendingHost = this._pendingHostManifest;
+      if (pendingHost?.manifest?.commitSha && pendingHost?.hostSrc?.fetch) {
+        if (!forceApply && blockedFailedSha && pendingHost.manifest.commitSha === blockedFailedSha) {
+          cleanupPartialGit();
+          this.state.status = 'error';
+          this.state.lastError = `Bỏ qua bản ${pendingHost.manifest.shortSha || ''} vì từng gây lỗi rollback trước đó.`;
+          return { ok: false, skippedBlockedSha: true, error: this.state.lastError };
+        }
+        try {
+          const bRes = await pendingHost.hostSrc.fetch('/api/update/host-bundle', { timeoutMs: 45000 });
+          if (bRes?.ok) {
+            const buf = Buffer.from(await bRes.arrayBuffer());
+            const actualSha = crypto.createHash('sha256').update(buf).digest('hex');
+            if (pendingHost.manifest.bundleSha256 && actualSha.toLowerCase() !== pendingHost.manifest.bundleSha256.toLowerCase()) {
+              throw new Error('Bundle SHA-256 từ Host không khớp.');
+            }
+            const cacheDir = getUpdateCacheDir(this.dataDir);
+            if (!fs.existsSync(cacheDir)) fs.mkdirSync(cacheDir, { recursive: true });
+            const incomingBundle = path.join(cacheDir, 'incoming-from-host.bundle');
+            fs.writeFileSync(incomingBundle, buf);
+            await runGit(gitBin, ['bundle', 'verify', incomingBundle], this.repoDir, 15000);
+            await runGit(gitBin, ['fetch', incomingBundle, `HEAD:refs/remotes/tunlink-host/${branch}`, '--tags', '--force'], this.repoDir, 30000);
+            try { fs.unlinkSync(incomingBundle); } catch {}
+            targetRef = `refs/remotes/tunlink-host/${branch}`;
+            appliedFromHost = true;
+            this.state.updateSource = 'host';
+          }
+        } catch {
+          appliedFromHost = false;
+        }
+      }
+
+      if (!appliedFromHost) {
+        this.state.updateSource = 'github-bootstrap';
+        try {
+          await runGit(gitBin, ['-c', 'credential.helper=', 'fetch', 'origin', branch, '--tags', '--quiet'], this.repoDir, 30000);
+        } catch {
+          await runGit(gitBin, ['-c', 'credential.helper=', 'fetch', '--depth', '1', 'origin', branch, '--quiet'], this.repoDir, 30000);
+        }
+        targetRef = `origin/${branch}`;
+      }
+
+      const targetSha = (await runGit(gitBin, ['rev-parse', targetRef], this.repoDir)).stdout;
+      if (!forceApply && blockedFailedSha && targetSha === blockedFailedSha) {
+        cleanupPartialGit();
+        this.state.status = 'error';
+        this.state.lastError = `Bỏ qua bản ${targetSha.slice(0, 7)} vì từng gây lỗi rollback trước đó.`;
+        return { ok: false, skippedBlockedSha: true, error: this.state.lastError };
+      }
+
+      // SYNTAX GUARD BEFORE modifying working tree in repoDir
+      const verifyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-verify-'));
+      const verifyWork = path.join(verifyRoot, 'work');
+      const verifyIdx = path.join(verifyRoot, 'index');
+      fs.mkdirSync(verifyWork, { recursive: true });
+      let syn;
+      try {
+        await execFileAsync(
+          gitBin,
+          ['--git-dir', gitDir, '--work-tree', verifyWork, 'checkout', '--force', targetSha, '--', '.'],
+          {
+            cwd: this.repoDir,
+            timeout: 30000,
+            maxBuffer: 4 * 1024 * 1024,
+            windowsHide: true,
+            env: {
+              ...process.env,
+              GIT_TERMINAL_PROMPT: '0',
+              GCM_INTERACTIVE: 'never',
+              GIT_INDEX_FILE: verifyIdx
+            }
+          }
+        );
+        syn = await verifyRepoJsSyntax(verifyWork);
+      } finally {
+        try { fs.rmSync(verifyRoot, { recursive: true, force: true }); } catch {}
+      }
+
+      if (!syn.ok) {
+        cleanupPartialGit();
+        this.state.status = 'error';
+        this.state.lastError = `🛡️ Đã chặn bản cập nhật lỗi cú pháp (${syn.file}) và giữ nguyên thư mục hiện tại!`;
+        console.error('[TunLink Updater]', this.state.lastError, syn.error);
+        return { ok: false, blockedSyntax: true, error: this.state.lastError };
+      }
+
+      // Sync tracked files while keeping untracked data/, node_modules/, .env* intact
+      await runGit(gitBin, ['reset', '--hard', targetSha], this.repoDir, 30000);
+      createdGitDir = false; // Successfully bootstrapped into a real git repo
+      this._restoreExecPermissions();
+
+      const cfg = this.getConfig();
+      if (cfg && cfg.pinnedVersion) {
+        cfg.pinnedVersion = null;
+        if (typeof this.saveConfig === 'function') this.saveConfig(cfg);
+      }
+
+      const shortSha = (await runGit(gitBin, ['rev-parse', '--short', 'HEAD'], this.repoDir)).stdout;
+      const newPkgVer = this._readLocalPackageVersion() || prevVer;
+      this._writeNonGitState({
+        version: newPkgVer,
+        commitSha: targetSha,
+        bootstrappedGit: true,
+        appliedAt: new Date().toISOString()
+      });
+
+      if (!skipRestart) {
+        const tunnelSnap = typeof this.getTunnelSnapshot === 'function' ? this.getTunnelSnapshot() : null;
+        writeUpdateTransaction(this.dataDir, {
+          id: `upd-${Date.now()}`,
+          status: 'verifying',
+          fromSha: '',
+          fromVersion: prevVer,
+          toSha: targetSha,
+          toVersion: newPkgVer,
+          source: this.state.updateSource || 'github-bootstrap',
+          hadActiveTunnel: Boolean(tunnelSnap?.hadActiveTunnel),
+          tunnelMode: tunnelSnap?.tunnelMode || 'manual',
+          publicUrl: tunnelSnap?.publicUrl || '',
+          startedAt: new Date().toISOString(),
+          bootAttempts: 0
+        });
+      }
+
+      this._pendingHostManifest = null;
+      this.state.gitFound = true;
+      this.state.isGitRepo = true;
+      this.state.branch = branch;
+      this.state.remoteUrl = remoteUrl;
+      this.state.currentCommit = shortSha;
+      this.state.remoteCommit = shortSha;
+      this.state.detached = false;
+      this.state.behindCount = 0;
+      this.state.available = false;
+      this.state.status = skipRestart ? 'up-to-date' : 'restarting';
+      this.pendingApply = false;
+
+      console.log(`[TunLink Updater] Đã liên kết Git & cập nhật lên ${shortSha} (v${newPkgVer || '?'}, giữ nguyên data/)!`);
+      if (!skipRestart) {
+        this._scheduleRestart();
+      }
+
+      return {
+        ok: true,
+        bootstrappedGit: true,
+        restarting: !skipRestart,
+        commit: shortSha,
+        version: newPkgVer,
+        source: this.state.updateSource,
+        message: `Đã liên kết Git & cập nhật lên ${shortSha} (giữ nguyên toàn bộ data/)! TunLink đang khởi động lại...`
+      };
+    } catch (err) {
+      cleanupPartialGit();
+      this.state.status = 'error';
+      this.state.lastError = (err.stderr || err.message || 'Lỗi liên kết Git & cập nhật').slice(0, 240);
+      return { ok: false, error: this.state.lastError };
+    }
+  }
+
   async applyUpdateNow({ forceApply = false, skipRestart = false } = {}) {
     if (!forceApply && this._isPublisherSourceMachine()) {
       this.state.status = 'up-to-date';
@@ -640,10 +1238,18 @@ export class AutoUpdater {
       return { ok: false, deferred: true, message: 'Máy đang chạy tác vụ, sẽ tự cập nhật ngay khi chạy xong.' };
     }
 
-    const gitBin = await findGitBinary();
-    if (!gitBin) return { ok: false, error: 'Không tìm thấy Git.' };
-
     this.state.status = 'updating';
+    this.state.lastError = null;
+    const gitBin = await this._findGit();
+    const hasGitDir = fs.existsSync(path.join(this.repoDir, '.git'));
+
+    if (!gitBin) {
+      return await this._applyUpdateFromZip({ skipRestart });
+    }
+    if (!hasGitDir) {
+      return await this._applyNonGitBootstrapUpdate(gitBin, { forceApply, skipRestart });
+    }
+
     try {
       const { branch, detached } = await this._resolveBranch(gitBin);
       this.state.branch = branch;
@@ -812,12 +1418,13 @@ export class AutoUpdater {
     }
   }
 
-  async checkAndMaybeUpdate({ forceApply = false, trigger = 'manual' } = {}) {
+  async checkAndMaybeUpdate({ forceApply = false, trigger = 'manual', skipRestart = false } = {}) {
     const info = await this.checkForUpdates();
     if (!forceApply && this._isPublisherSourceMachine()) {
       return { ok: true, updated: false, skippedPublisher: true, state: info };
     }
-    if (!info.available && !info.detached) {
+    const shouldBootstrapNonGit = Boolean(forceApply && !info.isGitRepo && info.gitFound && info.status !== 'error');
+    if (!info.available && !info.detached && !shouldBootstrapNonGit) {
       return { ok: true, updated: false, state: info };
     }
     const shouldApply = forceApply || this.getConfig().autoUpdate !== false;
@@ -825,7 +1432,7 @@ export class AutoUpdater {
       return { ok: true, updated: false, state: info };
     }
     console.log(`[TunLink Updater] Phát hiện bản mới từ GitHub (+${info.behindCount} commit, trigger=${trigger}): ${info.latestMessage || ''}`);
-    const applyRes = await this.applyUpdateNow({ forceApply });
+    const applyRes = await this.applyUpdateNow({ forceApply, skipRestart });
     return { ...applyRes, updated: Boolean(applyRes.ok), state: this.getState() };
   }
 

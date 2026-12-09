@@ -451,9 +451,14 @@ export class MeshDiscovery {
           })) {
             configDirty = true;
           }
+          if (prof.version && peer.version !== prof.version) {
+            peer.version = prof.version;
+            configDirty = true;
+          }
 
           this.trustedProfiles.set(peerId, {
             ...prof,
+            version: prof.version || peer.version || '',
             defaultName: prof.defaultName || peer.defaultName || '',
             macAddress: peer.macAddress || prof.macAddress || '',
             macAddresses: peer.macAddresses || prof.macAddresses || (peer.macAddress ? [peer.macAddress] : []),
@@ -495,6 +500,10 @@ export class MeshDiscovery {
           }
           if (wsProf.platform && peer.platform !== wsProf.platform) {
             peer.platform = wsProf.platform;
+            configDirty = true;
+          }
+          if (wsProf.version && peer.version !== wsProf.version) {
+            peer.version = wsProf.version;
             configDirty = true;
           }
           if (wsProf.machineId && peer.machineId !== wsProf.machineId) {
@@ -542,6 +551,7 @@ export class MeshDiscovery {
           const isMobileWs = resolvedPlatform === 'android';
           this.trustedProfiles.set(peerId, {
             ...wsProf,
+            version: wsProf.version || peer.version || '',
             nodeId: peer.nodeId,
             nodeName: wsProf.nodeName || peer.nodeName,
             defaultName: wsProf.defaultName || peer.defaultName || '',
@@ -590,6 +600,7 @@ export class MeshDiscovery {
             ...(prev || {}),
             nodeId: peer.nodeId,
             nodeName: peer.nodeName,
+            version: peer.version || prev?.version || '',
             defaultName: peer.defaultName || prev?.defaultName || '',
             platform: peer.platform || prev?.platform || 'unknown',
             lanIp: peer.lanIp || '',
@@ -707,6 +718,7 @@ export class MeshDiscovery {
           return {
             ...(cached || {}),
             ...wsProf,
+            version: wsProf.version || peer.version || cached?.version || '',
             nodeId: peer.nodeId,
             nodeName: wsProf.nodeName || peer.nodeName,
             defaultName: wsProf.defaultName || peer.defaultName || '',
@@ -729,6 +741,7 @@ export class MeshDiscovery {
         return {
           nodeId: peer.nodeId,
           nodeName: peer.nodeName,
+          version: peer.version || '',
           defaultName: peer.defaultName || '',
           platform: peer.platform || 'unknown',
           lanIp: peer.lanIp || '',

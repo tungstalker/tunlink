@@ -607,6 +607,8 @@ test('Structural wiring: config load order, peer-portal PIN grant, and frontend 
   const ROOT_DIR = path.resolve(import.meta.dirname, '..');
   const configMjs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'config.mjs'), 'utf8');
   const serverMjs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+  const discoveryMjs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'discovery.mjs'), 'utf8');
+  const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
 
   const swarmIdx = configMjs.indexOf('ensureSwarmState(parsed)');
@@ -616,15 +618,39 @@ test('Structural wiring: config load order, peer-portal PIN grant, and frontend 
   assert.match(serverMjs, /req\.method === 'POST' && currentPath === '\/api\/control-acl\/grant'/);
   assert.match(serverMjs, /buildOwnSwarmMembersForPeer/);
 
+  const localProfSlice = serverMjs.slice(serverMjs.indexOf('async function getLocalProfile()'), serverMjs.indexOf('const agentTunnel = new AgentTunnelManager'));
+  assert.match(localProfSlice, /version:\s*APP_VERSION/);
+  assert.match(discoveryMjs, /version:\s*prof\.version\s*\|\|\s*peer\.version/);
+
+  assert.match(appJs, /function buildLegacyNonGitRepairNodeScript\(/);
+  assert.match(appJs, /async function repairAndUpdateLegacyNonGitLocalAgent\(/);
+  assert.match(appJs, /async function updateLocalAgentWithAutoRepair\(/);
+  assert.match(appJs, /function updateVersionBadgeDisplay\(/);
+  assert.match(appJs, /window\.updateLocalViewerMachineNow\s*=\s*async/);
   assert.match(appJs, /async function grantControlOnLocalBaseWithAutoUpdate\(/);
+  const grantAutoSlice = appJs.slice(appJs.indexOf('async function grantControlOnLocalBaseWithAutoUpdate('), appJs.indexOf('window.updateLocalViewerMachineNow = async'));
+  assert.ok(grantAutoSlice.length > 0, 'grantAutoSlice must be non-empty');
+  assert.match(grantAutoSlice, /updateLocalAgentWithAutoRepair\(/);
+  const checkUpdateSlice = appJs.slice(appJs.indexOf("document.getElementById('btn-check-update').addEventListener("), appJs.indexOf('async function setAutoUpdateEnabled('));
+  assert.ok(checkUpdateSlice.length > 0, 'checkUpdateSlice must be non-empty');
+  assert.match(checkUpdateSlice, /updateLocalAgentWithAutoRepair\(/);
   const postGrantSlice = appJs.slice(appJs.indexOf('async function postGrantControlAcl('), appJs.indexOf('window.grantControlAccess ='));
   assert.match(postGrantSlice, /grantControlOnLocalBaseWithAutoUpdate\(/);
   const grantHubSlice = appJs.slice(appJs.indexOf('window.grantHubControlOnLocalAgent ='), appJs.indexOf('window.revokeHubControlOnLocalAgent ='));
   assert.match(grantHubSlice, /grantControlOnLocalBaseWithAutoUpdate\(/);
 
+  // Verify buildLegacyNonGitRepairNodeScript only emits pure ASCII and valid JS syntax so btoa() & node -e work cleanly
+  const repairFnSlice = appJs.slice(appJs.indexOf('function buildLegacyNonGitRepairNodeScript('), appJs.indexOf('async function repairAndUpdateLegacyNonGitLocalAgent('));
+  assert.equal(/[^\x00-\x7F]/.test(repairFnSlice), false, 'buildLegacyNonGitRepairNodeScript must stay pure ASCII for btoa()');
+  const generatedScript = new Function(`${repairFnSlice}\nreturn buildLegacyNonGitRepairNodeScript("node-test");`)();
+  assert.equal(/[^\x00-\x7F]/.test(generatedScript), false, 'generated repair script must be pure ASCII');
+  assert.doesNotThrow(() => new Function(generatedScript), 'generated repair script must have valid JS syntax');
+
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const appVerMatch = serverMjs.match(/(?:const|let)\s+APP_VERSION\s*=\s*'([^']+)';/);
   assert.ok(appVerMatch, 'APP_VERSION literal must exist in src/server.mjs');
   assert.equal(appVerMatch[1], pkg.version, 'src/server.mjs APP_VERSION must match package.json version');
+  assert.match(indexHtml, new RegExp(`<span id="login-version"[^>]*>v${pkg.version.replace(/\./g, '\\.')}</span>`));
+  assert.match(indexHtml, new RegExp(`<span id="badge-version"[^>]*>v${pkg.version.replace(/\./g, '\\.')}</span>`));
 });
 

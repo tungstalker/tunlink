@@ -348,9 +348,11 @@ async function refreshLocalBrowserIdentityAndPin(force = false) {
       if (!agent || !agent.localBaseUrl) {
         localBrowserAgent = null;
         localBrowserOwnPin = null;
+        if (typeof updateVersionBadgeDisplay === 'function') updateVersionBadgeDisplay();
         return null;
       }
       localBrowserAgent = { ...agent, probedAt: Date.now(), aclCheckedAt: Date.now() };
+      if (typeof updateVersionBadgeDisplay === 'function') updateVersionBadgeDisplay();
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 1500);
       try {
@@ -561,6 +563,7 @@ async function maybeAutoRedirectSecondaryMachine(sess) {
     const localAgent = await probeLocalTunLinkAgent(sess?.probePorts || [48788]);
     if (localAgent && localAgent.nodeId) {
       localBrowserAgent = { ...localAgent, probedAt: Date.now() };
+      if (typeof updateVersionBadgeDisplay === 'function') updateVersionBadgeDisplay();
       if (localAgent.nodeId === sess?.nodeId && (!sess?.selfSlot || sess.selfSlot === 1)) {
         return false; // Explicitly confirmed this browser is on Hub Machine #1
       }
@@ -583,6 +586,51 @@ async function maybeAutoRedirectSecondaryMachine(sess) {
   }
   return false;
 }
+
+function updateVersionBadgeDisplay() {
+  const badgeEl = document.getElementById('badge-version');
+  if (!badgeEl) return;
+  if (typeof window.__tunlinkInitialUiVersion !== 'string') {
+    const rawTxt = String(badgeEl.textContent || '');
+    const verMatch = rawTxt.match(/\d+\.\d+\.\d+/);
+    window.__tunlinkInitialUiVersion = verMatch ? verMatch[0] : '';
+  }
+
+  const hubVer = String(meshData?.version || '').trim();
+  const hasSeparateLocal = Boolean(
+    localBrowserAgent?.nodeId &&
+    (!meshData?.selfNodeId || localBrowserAgent.nodeId !== meshData.selfNodeId)
+  );
+  const localVer = hasSeparateLocal && localBrowserAgent?.version
+    ? String(localBrowserAgent.version).trim()
+    : '';
+  const localName = localBrowserAgent?.nodeName || localBrowserAgent?.nodeId || 'Máy này';
+
+  if (localVer && hubVer && typeof compareSemverVersions === 'function' && compareSemverVersions(localVer, hubVer) < 0) {
+    badgeEl.textContent = `v${hubVer} • Máy này: v${localVer}`;
+    badgeEl.classList.add('is-local-outdated');
+    badgeEl.title = `Hub đang ở v${hubVer}, nhưng TunLink chạy trên máy này (${localName}) vẫn đang ở v${localVer}. Bấm để cập nhật máy này.`;
+  } else if (localVer && hubVer && typeof compareSemverVersions === 'function' && compareSemverVersions(localVer, hubVer) > 0) {
+    badgeEl.textContent = `v${hubVer} • Máy này: v${localVer}`;
+    badgeEl.classList.remove('is-local-outdated');
+    badgeEl.title = `Hub: v${hubVer} • Máy này (${localName}): v${localVer}`;
+  } else if (hubVer) {
+    badgeEl.textContent = `v${hubVer}`;
+    badgeEl.classList.remove('is-local-outdated');
+    badgeEl.title = `Phiên bản TunLink: v${hubVer}`;
+  }
+}
+
+document.getElementById('badge-version')?.addEventListener('click', (e) => {
+  const badgeEl = document.getElementById('badge-version');
+  if (badgeEl?.classList.contains('is-local-outdated')) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof window.updateLocalViewerMachineNow === 'function') {
+      window.updateLocalViewerMachineNow();
+    }
+  }
+});
 
 function showToast(msg) {
   const el = document.getElementById('toast');
@@ -928,12 +976,8 @@ function renderAll() {
       : 'Đổi tên hiển thị của máy này...';
   }
 
+  updateVersionBadgeDisplay();
   if (meshData.version) {
-    const badgeEl = document.getElementById('badge-version');
-    if (typeof window.__tunlinkInitialUiVersion !== 'string') {
-      window.__tunlinkInitialUiVersion = String(badgeEl?.textContent || '').replace(/^v/i, '').trim();
-    }
-    if (badgeEl) badgeEl.textContent = `v${meshData.version}`;
     if (
       window.__tunlinkInitialUiVersion &&
       meshData.version !== window.__tunlinkInitialUiVersion &&
@@ -1830,6 +1874,396 @@ function compareSemverVersions(a, b) {
   return 0;
 }
 
+function buildLegacyNonGitRepairNodeScript(localNodeId = '') {
+  const safeTargetIdJson = JSON.stringify(String(localNodeId || '').trim());
+  return [
+    '(async () => {',
+    '  const fs = require("node:fs");',
+    '  const path = require("node:path");',
+    '  const os = require("node:os");',
+    '  const { execFileSync, spawn } = require("node:child_process");',
+    `  const targetNodeId = ${safeTargetIdJson};`,
+    '  const REPO_URL = "https://github.com/tungstalker/tunlink.git";',
+    '  const ZIP_URL = "https://github.com/tungstalker/tunlink/archive/refs/heads/main.zip";',
+    '  const HOME = os.homedir();',
+    '  function emit(obj) {',
+    '    console.log("__TL_REPAIR_JSON__" + JSON.stringify(obj));',
+    '  }',
+    '  function checkCandidate(dir) {',
+    '    if (!dir) return null;',
+    '    const resolved = path.resolve(String(dir));',
+    '    const srv = path.join(resolved, "src", "server.mjs");',
+    '    const pkgFile = path.join(resolved, "package.json");',
+    '    if (!fs.existsSync(srv) || !fs.existsSync(pkgFile)) return null;',
+    '    try {',
+    '      const pkg = JSON.parse(fs.readFileSync(pkgFile, "utf8"));',
+    '      if (!pkg || pkg.name !== "tunlink") return null;',
+    '    } catch { return null; }',
+    '    let exactMatch = false;',
+    '    if (targetNodeId) {',
+    '      const cfgFile = path.join(resolved, "data", "tunlink.config.json");',
+    '      if (fs.existsSync(cfgFile)) {',
+    '        try {',
+    '          const cfg = JSON.parse(fs.readFileSync(cfgFile, "utf8"));',
+    '          if (cfg && cfg.nodeId && cfg.nodeId !== targetNodeId) return null;',
+    '          if (cfg && cfg.nodeId === targetNodeId) exactMatch = true;',
+    '        } catch {}',
+    '      }',
+    '    }',
+    '    return { dir: resolved, exactMatch };',
+    '  }',
+    '  const candidates = [];',
+    '  const seen = new Set();',
+    '  function addCand(d) {',
+    '    if (!d) return;',
+    '    try {',
+    '      const r = path.resolve(String(d).replace(/^["\']|["\']$/g, ""));',
+    '      if (!seen.has(r)) { seen.add(r); candidates.push(r); }',
+    '    } catch {}',
+    '  }',
+    '  if (process.platform === "linux" && fs.existsSync("/proc")) {',
+    '    try {',
+    '      for (const pid of fs.readdirSync("/proc")) {',
+    '        if (!/^\\d+$/.test(pid)) continue;',
+    '        try {',
+    '          const raw = fs.readFileSync("/proc/" + pid + "/cmdline", "utf8");',
+    '          if (!raw || (!raw.includes("server.mjs") && !raw.includes("launcher.mjs"))) continue;',
+    '          let procCwd = "";',
+    '          try { procCwd = fs.readlinkSync("/proc/" + pid + "/cwd"); } catch {}',
+    '          if (procCwd) addCand(procCwd);',
+    '          for (const part of raw.split("\\0")) {',
+    '            if (part && (part.endsWith("server.mjs") || part.endsWith("launcher.mjs"))) {',
+    '              const resolvedScript = (!path.isAbsolute(part) && procCwd) ? path.resolve(procCwd, part) : part;',
+    '              addCand(path.dirname(path.dirname(resolvedScript)));',
+    '            }',
+    '          }',
+    '        } catch {}',
+    '      }',
+    '    } catch {}',
+    '  } else if (process.platform === "darwin") {',
+    '    try {',
+    '      const psOut = execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8", timeout: 4000 });',
+    '      for (const line of psOut.split(/\\r?\\n/)) {',
+    '        const m = line.match(/([^\\s]+)[\\\\/]src[\\\\/](?:server|launcher)\\.mjs/);',
+    '        if (m && m[1]) addCand(m[1]);',
+    '      }',
+    '    } catch {}',
+    '  } else if (process.platform === "win32") {',
+    '    try {',
+    '      const psOut = execFileSync("powershell", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match \'server\\\\.mjs|launcher\\\\.mjs\' } | Select-Object -ExpandProperty CommandLine"], { encoding: "utf8", timeout: 8000, windowsHide: true });',
+    '      for (const line of psOut.split(/\\r?\\n/)) {',
+    '        const m = line.match(/([A-Za-z]:[^"\\s]+?)[\\\\/]src[\\\\/](?:server|launcher)\\.mjs/i);',
+    '        if (m && m[1]) addCand(m[1]);',
+    '      }',
+    '    } catch {}',
+    '  }',
+    '  addCand(process.cwd());',
+    '  for (const rel of ["TunLink", "tunlink", "Desktop/TunLink", "Desktop/tunlink", "Documents/TunLink", "Downloads/TunLink", "Downloads/tunlink-main"]) {',
+    '    addCand(path.join(HOME, rel));',
+    '  }',
+    '  if (process.platform === "win32") {',
+    '    if (process.env.LOCALAPPDATA) addCand(path.join(process.env.LOCALAPPDATA, "TunLink"));',
+    '    addCand("C:\\\\TunLink");',
+    '  } else {',
+    '    addCand("/opt/tunlink");',
+    '    addCand("/opt/TunLink");',
+    '  }',
+    '  let repoDir = "";',
+    '  for (const c of candidates) {',
+    '    const v = checkCandidate(c);',
+    '    if (v && v.exactMatch) { repoDir = v.dir; break; }',
+    '    if (v && !repoDir) repoDir = v.dir;',
+    '  }',
+    '  if (!repoDir) {',
+    '    emit({ ok: false, error: "Cannot locate TunLink installation directory on local machine." });',
+    '    return;',
+    '  }',
+    '  function findGit() {',
+    '    const bins = ["git"];',
+    '    if (process.platform === "win32") {',
+    '      const la = process.env.LOCALAPPDATA || "";',
+    '      bins.push("C:\\\\Program Files\\\\Git\\\\cmd\\\\git.exe", "C:\\\\Program Files (x86)\\\\Git\\\\cmd\\\\git.exe", path.join(la, "Programs", "Git", "cmd", "git.exe"));',
+    '    }',
+    '    for (const b of bins) {',
+    '      if (b !== "git" && !fs.existsSync(b)) continue;',
+    '      try { execFileSync(b, ["--version"], { stdio: "ignore", timeout: 4000, windowsHide: true }); return b; } catch {}',
+    '    }',
+    '    return "";',
+    '  }',
+    '  const gitBin = findGit();',
+    '  if (gitBin) {',
+    '    const runG = (args, t) => execFileSync(gitBin, args, { cwd: repoDir, encoding: "utf8", timeout: t || 30000, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" } });',
+    '    if (!fs.existsSync(path.join(repoDir, ".git"))) {',
+    '      runG(["init"], 15000);',
+    '      try { runG(["symbolic-ref", "HEAD", "refs/heads/main"], 10000); } catch {}',
+    '    }',
+    '    try { runG(["config", "core.fileMode", "false"], 10000); } catch {}',
+    '    try { runG(["remote", "set-url", "origin", REPO_URL], 10000); } catch {',
+    '      try { runG(["remote", "add", "origin", REPO_URL], 10000); } catch {}',
+    '    }',
+    '    runG(["-c", "credential.helper=", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main", "--tags", "--quiet"], 45000);',
+    '    try { runG(["reset", "--mixed", "origin/main~1"], 20000); } catch {',
+    '      runG(["reset", "--mixed", "origin/main"], 20000);',
+    '    }',
+    '    emit({ ok: true, mode: "git-bootstrapped", repoDir, readyForNativeUpdate: true });',
+    '    return;',
+    '  }',
+    '  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tunlink-zip-"));',
+    '  try {',
+    '    const zRes = await fetch(ZIP_URL, { signal: AbortSignal.timeout(45000), headers: { "User-Agent": "TunLink-Repair" } });',
+    '    if (!zRes.ok) throw new Error("ZIP HTTP " + zRes.status);',
+    '    const zipPath = path.join(tmpRoot, "main.zip");',
+    '    const extDir = path.join(tmpRoot, "ext");',
+    '    fs.mkdirSync(extDir, { recursive: true });',
+    '    fs.writeFileSync(zipPath, Buffer.from(await zRes.arrayBuffer()));',
+    '    if (process.platform === "win32") {',
+    '      execFileSync("powershell", ["-NoProfile", "-Command", "Expand-Archive -LiteralPath \'" + zipPath.replace(/\'/g, "\'\'") + "\' -DestinationPath \'" + extDir.replace(/\'/g, "\'\'") + "\' -Force"], { timeout: 60000, windowsHide: true });',
+    '    } else {',
+    '      let unpacked = false;',
+    '      for (const [cmd, args] of [["unzip", ["-q", "-o", zipPath, "-d", extDir]], ["python3", ["-m", "zipfile", "-e", zipPath, extDir]]]) {',
+    '        try { execFileSync(cmd, args, { timeout: 60000 }); unpacked = true; break; } catch {}',
+    '      }',
+    '      if (!unpacked) throw new Error("No unzip/python3 available to extract ZIP");',
+    '    }',
+    '    let srcRoot = extDir;',
+    '    if (!fs.existsSync(path.join(extDir, "src"))) {',
+    '      for (const e of fs.readdirSync(extDir, { withFileTypes: true })) {',
+    '        if (e.isDirectory() && fs.existsSync(path.join(extDir, e.name, "src"))) {',
+    '          srcRoot = path.join(extDir, e.name); break;',
+    '        }',
+    '      }',
+    '    }',
+    '    const srcDir = path.join(srcRoot, "src");',
+    '    if (fs.existsSync(srcDir)) {',
+    '      for (const n of fs.readdirSync(srcDir)) {',
+    '        if (n.endsWith(".mjs") || n.endsWith(".js")) {',
+    '          execFileSync(process.execPath, ["--check", path.join(srcDir, n)], { timeout: 15000, windowsHide: true });',
+    '        }',
+    '      }',
+    '    }',
+    '    const pubJs = path.join(srcRoot, "public", "app.js");',
+    '    if (fs.existsSync(pubJs)) execFileSync(process.execPath, ["--check", pubJs], { timeout: 15000, windowsHide: true });',
+    '    const skipDirs = new Set(["data", ".git", "node_modules", ".cloudflared", "backups", "cli-profiles"]);',
+    '    function copySafe(s, d) {',
+    '      if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });',
+    '      for (const ent of fs.readdirSync(s, { withFileTypes: true })) {',
+    '        if (skipDirs.has(ent.name)) continue;',
+    '        if (ent.name === ".env" || ent.name.startsWith(".env.") || ent.name.endsWith(".log") || ent.name.endsWith(".bak") || ent.name.endsWith(".key") || ent.name.endsWith(".pem") || ent.name.endsWith(".jks") || ent.name.endsWith(".vault.json") || ent.name === "tunlink.config.json") continue;',
+    '        const sp = path.join(s, ent.name); const dp = path.join(d, ent.name);',
+    '        if (ent.isDirectory()) copySafe(sp, dp);',
+    '        else if (ent.isFile()) fs.copyFileSync(sp, dp);',
+    '      }',
+    '    }',
+    '    copySafe(srcRoot, repoDir);',
+    '    if (process.platform !== "win32") {',
+    '      for (const sh of ["start-tunlink.sh", "setup-ubuntu.sh", "update-tunlink.sh"]) {',
+    '        const p = path.join(repoDir, sh);',
+    '        if (fs.existsSync(p)) { try { fs.chmodSync(p, 0o755); } catch {} }',
+    '      }',
+    '    }',
+    '    let restarting = false;',
+    '    if (process.platform === "linux") {',
+    '      try {',
+    '        execFileSync("systemctl", ["--user", "is-active", "--quiet", "tunlink.service"], { timeout: 3000 });',
+    '        const ch = spawn("sh", ["-c", "sleep 1 && systemctl --user restart tunlink.service"], { detached: true, stdio: "ignore" });',
+    '        ch.unref();',
+    '        restarting = true;',
+    '      } catch {}',
+    '    }',
+    '    emit({ ok: true, mode: "zip-updated", repoDir, restarting, needsManualRestart: !restarting });',
+    '  } finally {',
+    '    try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}',
+    '  }',
+    '})().catch((err) => {',
+    '  console.log("__TL_REPAIR_JSON__" + JSON.stringify({ ok: false, error: String(err && err.message ? err.message : err) }));',
+    '});'
+  ].join('\n');
+}
+
+async function repairAndUpdateLegacyNonGitLocalAgent(localBase, localNodeId, localName) {
+  const script = buildLegacyNonGitRepairNodeScript(localNodeId);
+  const b64 = btoa(script);
+  const cmd = `node -e "eval(Buffer.from('${b64}','base64').toString())"`;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 95000);
+    const res = await fetch(`${localBase}/api/terminal/exec`, {
+      method: 'POST',
+      mode: 'cors',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'tunlink-self-repair',
+        command: cmd
+      }),
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      return { ok: false, error: txt || `HTTP ${res.status}` };
+    }
+    const data = await res.json().catch(() => ({}));
+    const stdout = String(data?.stdout || '');
+    const stderr = String(data?.stderr || '');
+    const markerIdx = stdout.lastIndexOf('__TL_REPAIR_JSON__');
+    if (markerIdx >= 0) {
+      const jsonLine = stdout.slice(markerIdx + '__TL_REPAIR_JSON__'.length).split(/\r?\n/)[0].trim();
+      try {
+        return JSON.parse(jsonLine);
+      } catch {}
+    }
+    return {
+      ok: false,
+      error: (stderr || stdout || `Không thực thi được bước chuyển đổi Git trên "${localName || localNodeId}".`).slice(0, 220)
+    };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || 'Lỗi kết nối cục bộ') };
+  }
+}
+
+async function updateLocalAgentWithAutoRepair(localBase, localNodeId, localName, { minVersion = '', targetVersion = '' } = {}) {
+  let initialHealth = null;
+  try {
+    const hCtrl = new AbortController();
+    const hTimer = setTimeout(() => hCtrl.abort(), 3000);
+    const hRes = await fetch(`${localBase}/api/health`, {
+      mode: 'cors',
+      cache: 'no-store',
+      signal: hCtrl.signal
+    });
+    clearTimeout(hTimer);
+    if (hRes.ok) initialHealth = await hRes.json().catch(() => null);
+  } catch {}
+
+  if (initialHealth?.nodeId && localNodeId && initialHealth.nodeId !== localNodeId) {
+    return {
+      ok: false,
+      error: `Cổng TunLink cục bộ đang thuộc về "${initialHealth.nodeName || initialHealth.nodeId}", không phải "${localName || localNodeId}".`
+    };
+  }
+
+  const initialVersion = String(initialHealth?.version || '').trim();
+  const displayName = localName || localNodeId || 'Máy này';
+
+  const callNativeUpdateCheck = async (timeoutMs = 30000) => {
+    let updRes = null;
+    let updData = {};
+    try {
+      const uCtrl = new AbortController();
+      const uTimer = setTimeout(() => uCtrl.abort(), timeoutMs);
+      updRes = await fetch(`${localBase}/api/update/check`, {
+        method: 'POST',
+        mode: 'cors',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apply: true }),
+        signal: uCtrl.signal
+      });
+      clearTimeout(uTimer);
+      updData = await updRes.json().catch(() => ({}));
+    } catch (uErr) {
+      updData = { error: uErr.message };
+    }
+    return { updRes, updData };
+  };
+
+  let { updRes, updData } = await callNativeUpdateCheck(30000);
+  const rawErr = String(updData?.error || updData?.state?.lastError || updData?.message || '');
+  const isNonGitUnsupported =
+    updData?.state?.status === 'unsupported' ||
+    /Thư mục không phải Git|không phải Git repository|Không tìm thấy Git/i.test(rawErr);
+
+  let repairRes = null;
+  if (isNonGitUnsupported) {
+    showToast(`🛠️ "${displayName}" đang là bản cài rời chưa có Git — đang tự liên kết GitHub & nâng cấp (giữ nguyên toàn bộ data/)...`);
+    repairRes = await repairAndUpdateLegacyNonGitLocalAgent(localBase, localNodeId, displayName);
+    if (!repairRes?.ok) {
+      return {
+        ok: false,
+        error: repairRes?.error || `Không tự chuyển đổi được bản cài rời trên "${displayName}".`,
+        initialVersion
+      };
+    }
+    if (repairRes.readyForNativeUpdate) {
+      const secondTry = await callNativeUpdateCheck(40000);
+      updRes = secondTry.updRes;
+      updData = secondTry.updData;
+    } else if (repairRes.needsManualRestart) {
+      return {
+        ok: false,
+        needsManualRestart: true,
+        repoDir: repairRes.repoDir || '',
+        initialVersion,
+        error: `Đã tải bản mới về "${displayName}" (${repairRes.repoDir || ''}) nhưng máy chưa cài Git & không chạy service tự khởi động lại. Hãy tắt và mở lại TunLink trên "${displayName}" rồi thử lại.`
+      };
+    }
+  }
+
+  const isRestarting = Boolean(updData?.restarting || repairRes?.restarting);
+  if (!isRestarting) {
+    const blocked =
+      !updRes ||
+      !updRes.ok ||
+      Boolean(
+        updData.error ||
+        updData.deferred ||
+        updData.skippedPublisher ||
+        ['dirty', 'unsupported', 'error'].includes(updData.state?.status)
+      );
+    if (blocked) {
+      const reason = updData.error || updData.message || updData.state?.lastError || (updRes ? `HTTP ${updRes.status}` : 'Không kết nối được');
+      return { ok: false, error: reason, updData, initialVersion };
+    }
+    // Already up-to-date natively (no restart needed)
+    return {
+      ok: true,
+      alreadyUpToDate: true,
+      version: initialVersion,
+      updData,
+      initialVersion
+    };
+  }
+
+  let sawDown = false;
+  for (let attempt = 0; attempt < 30; attempt++) {
+    await new Promise((r) => setTimeout(r, 1200));
+    try {
+      const pCtrl = new AbortController();
+      const pTimer = setTimeout(() => pCtrl.abort(), 2000);
+      const pRes = await fetch(`${localBase}/api/health`, {
+        mode: 'cors',
+        cache: 'no-store',
+        signal: pCtrl.signal
+      });
+      clearTimeout(pTimer);
+      if (!pRes.ok) {
+        sawDown = true;
+        continue;
+      }
+      const pHealth = await pRes.json().catch(() => null);
+      if (!pHealth?.version) continue;
+      const minOk = !minVersion || compareSemverVersions(pHealth.version, minVersion) >= 0;
+      const targetOk = !targetVersion || compareSemverVersions(pHealth.version, targetVersion) >= 0;
+      const changedOrRestarted = (initialVersion && pHealth.version !== initialVersion) || (sawDown && attempt >= 1) || !initialVersion;
+      if (minOk && (targetOk || changedOrRestarted)) {
+        if (localBrowserAgent && (!pHealth.nodeId || localBrowserAgent.nodeId === pHealth.nodeId)) {
+          localBrowserAgent.version = pHealth.version;
+        }
+        if (typeof updateVersionBadgeDisplay === 'function') updateVersionBadgeDisplay();
+        return { ok: true, updated: true, version: pHealth.version, initialVersion };
+      }
+    } catch {
+      sawDown = true;
+    }
+  }
+
+  return {
+    ok: false,
+    restartingTimedOut: true,
+    initialVersion,
+    error: `Đang khởi động lại "${displayName}" lên bản mới — hãy đợi vài giây rồi thử lại.`
+  };
+}
+
 async function grantControlOnLocalBaseWithAutoUpdate(localBase, localNodeId, localName, grantBody) {
   const postGrant = async () => {
     const res = await fetch(`${localBase}/api/control-acl/grant`, {
@@ -1881,80 +2315,30 @@ async function grantControlOnLocalBaseWithAutoUpdate(localBase, localNodeId, loc
 
   if (health?.version && compareSemverVersions(health.version, MIN_SWARM_SIBLING_ACL_VERSION) < 0) {
     showToast(`🔄 "${localName || localNodeId}" đang chạy v${health.version} (chưa hỗ trợ cấp quyền máy cùng Swarm) — đang tự động cập nhật...`);
-    let updRes = null;
-    let updData = {};
-    try {
-      const uCtrl = new AbortController();
-      const uTimer = setTimeout(() => uCtrl.abort(), 25000);
-      updRes = await fetch(`${localBase}/api/update/check`, {
-        method: 'POST',
-        mode: 'cors',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ apply: true }),
-        signal: uCtrl.signal
-      });
-      clearTimeout(uTimer);
-      updData = await updRes.json().catch(() => ({}));
-    } catch (uErr) {
-      updData = { error: uErr.message };
-    }
-
-    const blockedWithoutRestart =
-      !updRes ||
-      !updRes.ok ||
-      (!updData.restarting && (
-        updData.error ||
-        updData.deferred ||
-        updData.skippedPublisher ||
-        ['dirty', 'unsupported', 'error'].includes(updData.state?.status)
-      ));
-    if (blockedWithoutRestart) {
-      const reason = updData.error || updData.message || updData.state?.lastError || (updRes ? `HTTP ${updRes.status}` : 'Không kết nối được');
+    const updOutcome = await updateLocalAgentWithAutoRepair(
+      localBase,
+      localNodeId,
+      localName,
+      { minVersion: MIN_SWARM_SIBLING_ACL_VERSION, targetVersion: meshData?.version || '' }
+    );
+    if (updOutcome.ok && updOutcome.updated) {
+      const retry = await postGrant();
       return {
-        ok: false,
-        res: first.res,
-        data: {
-          ok: false,
-          error: `Máy "${localName || localNodeId}" đang ở v${health.version} (cần v${MIN_SWARM_SIBLING_ACL_VERSION}+) và chưa tự cập nhật được (${reason}). Hãy cập nhật TunLink trên "${localName || localNodeId}" rồi thử lại.`
-        }
+        ok: retry.res.ok,
+        res: retry.res,
+        data: retry.data,
+        autoUpdated: true,
+        updatedVersion: updOutcome.version
       };
     }
-
-    for (let attempt = 0; attempt < 25; attempt++) {
-      await new Promise((r) => setTimeout(r, 1200));
-      try {
-        const pCtrl = new AbortController();
-        const pTimer = setTimeout(() => pCtrl.abort(), 2000);
-        const pRes = await fetch(`${localBase}/api/health`, {
-          mode: 'cors',
-          cache: 'no-store',
-          signal: pCtrl.signal
-        });
-        clearTimeout(pTimer);
-        if (!pRes.ok) continue;
-        const pHealth = await pRes.json().catch(() => null);
-        if (pHealth?.version && compareSemverVersions(pHealth.version, MIN_SWARM_SIBLING_ACL_VERSION) >= 0) {
-          if (localBrowserAgent && (!pHealth.nodeId || localBrowserAgent.nodeId === pHealth.nodeId)) {
-            localBrowserAgent.version = pHealth.version;
-          }
-          const retry = await postGrant();
-          return {
-            ok: retry.res.ok,
-            res: retry.res,
-            data: retry.data,
-            autoUpdated: true,
-            updatedVersion: pHealth.version
-          };
-        }
-      } catch {}
-    }
-
     return {
       ok: false,
       res: first.res,
       data: {
         ok: false,
-        error: `Đang khởi động lại "${localName || localNodeId}" lên bản mới — hãy đợi vài giây rồi bấm Cấp quyền lại (hoặc cập nhật "${localName || localNodeId}" lên v${MIN_SWARM_SIBLING_ACL_VERSION}+).`
+        error: updOutcome.needsManualRestart || updOutcome.restartingTimedOut
+          ? updOutcome.error
+          : `Máy "${localName || localNodeId}" đang ở v${health.version} (cần v${MIN_SWARM_SIBLING_ACL_VERSION}+) và chưa tự cập nhật được (${updOutcome.error || 'Lỗi không xác định'}). Hãy cập nhật TunLink trên "${localName || localNodeId}" rồi thử lại.`
       }
     };
   }
@@ -1972,6 +2356,42 @@ async function grantControlOnLocalBaseWithAutoUpdate(localBase, localNodeId, loc
 
   return { ok: false, res: first.res, data: first.data };
 }
+
+window.updateLocalViewerMachineNow = async (btnEl = null) => {
+  if (!localBrowserAgent?.localBaseUrl || !localBrowserAgent?.nodeId) {
+    showToast('⚠️ Không tìm thấy TunLink đang chạy cục bộ trên máy này.');
+    return;
+  }
+  const prevText = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = '⏳ Đang cập nhật...';
+  }
+  const name = localBrowserAgent.nodeName || localBrowserAgent.nodeId;
+  try {
+    showToast(`🔄 Đang cập nhật "${name}" (giữ nguyên toàn bộ data/)...`);
+    const outcome = await updateLocalAgentWithAutoRepair(
+      localBrowserAgent.localBaseUrl,
+      localBrowserAgent.nodeId,
+      name,
+      { targetVersion: meshData?.version || '' }
+    );
+    if (outcome.ok && outcome.updated) {
+      showToast(`✅ Đã cập nhật "${name}" lên v${outcome.version}!`);
+    } else if (outcome.ok && outcome.alreadyUpToDate) {
+      showToast(`✅ "${name}" đã ở bản mới nhất (v${outcome.version || '?'}).`);
+    } else {
+      showToast(`⚠️ ${outcome.error}`);
+    }
+    await refreshLocalBrowserIdentityAndPin(true);
+    fetchMesh();
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = prevText;
+    }
+  }
+};
 
 async function postGrantControlAcl(targetHostId, targetHostName, peerNodeId, peerNodeName, useSlotProxy = false) {
   const ownPinInfo = getVerifiedOwnPinInfo(targetHostId);
@@ -2327,6 +2747,34 @@ document.getElementById('btn-check-update').addEventListener('click', async () =
   btn.disabled = true;
   btn.textContent = '🔄 Đang kiểm tra...';
   try {
+    const focused = typeof getFocusedSlotNode === 'function' ? getFocusedSlotNode() : null;
+    const isFocusedLocalViewer = Boolean(
+      focused &&
+      !focused.isSelf &&
+      localBrowserAgent?.nodeId === focused.nodeId &&
+      localBrowserAgent?.localBaseUrl
+    );
+    if (isFocusedLocalViewer) {
+      const targetName = localBrowserAgent.nodeName || focused.nodeName || localBrowserAgent.nodeId;
+      const outcome = await updateLocalAgentWithAutoRepair(
+        localBrowserAgent.localBaseUrl,
+        localBrowserAgent.nodeId,
+        targetName,
+        { targetVersion: meshData?.version || '' }
+      );
+      if (outcome.ok && outcome.updated) {
+        showToast(`✅ Đã cập nhật "${targetName}" lên v${outcome.version}!`);
+      } else if (outcome.ok && outcome.alreadyUpToDate) {
+        showToast(`✅ "${targetName}" đã là bản mới nhất (v${outcome.version || '?'}).`);
+      } else {
+        showToast(`⚠️ ${outcome.error}`);
+      }
+      await refreshLocalBrowserIdentityAndPin(true);
+      focusedSlotSettings = null;
+      fetchMesh();
+      return;
+    }
+
     const res = await slotApiFetch('/api/update/check', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2345,7 +2793,35 @@ document.getElementById('btn-check-update').addEventListener('click', async () =
     } else if (data.state?.status === 'unsupported') {
       showToast(`ℹ️ ${data.state.lastError}`);
     } else {
-      showToast(`✅ TunLink đã là bản mới nhất (${data.state?.currentCommit || 'main'})!`);
+      const localOutdatedOnHubView = Boolean(
+        !isRemoteSlotFocused() &&
+        localBrowserAgent?.nodeId &&
+        localBrowserAgent.nodeId !== meshData?.selfNodeId &&
+        localBrowserAgent?.localBaseUrl &&
+        localBrowserAgent?.version &&
+        meshData?.version &&
+        compareSemverVersions(localBrowserAgent.version, meshData.version) < 0
+      );
+      if (localOutdatedOnHubView) {
+        const localName = localBrowserAgent.nodeName || localBrowserAgent.nodeId;
+        showToast(`🔄 Hub đã ở v${meshData.version}, nhưng máy này (${localName}) đang ở v${localBrowserAgent.version} — đang tự động cập nhật máy này...`);
+        const localOutcome = await updateLocalAgentWithAutoRepair(
+          localBrowserAgent.localBaseUrl,
+          localBrowserAgent.nodeId,
+          localName,
+          { targetVersion: meshData.version }
+        );
+        if (localOutcome.ok && localOutcome.updated) {
+          showToast(`✅ Đã cập nhật máy này (${localName}) lên v${localOutcome.version}!`);
+        } else if (localOutcome.ok && localOutcome.alreadyUpToDate) {
+          showToast(`✅ Máy này (${localName}) đã ở bản mới nhất.`);
+        } else {
+          showToast(`⚠️ ${localOutcome.error}`);
+        }
+        await refreshLocalBrowserIdentityAndPin(true);
+      } else {
+        showToast(`✅ TunLink đã là bản mới nhất (${data.state?.currentCommit || 'main'})!`);
+      }
     }
     focusedSlotSettings = null;
     fetchMesh();
@@ -13748,11 +14224,28 @@ function renderHomeMachineTiles(nodes) {
 
     const ownPinInfo = getVerifiedOwnPinInfo(n.nodeId);
     const ownPin = ownPinInfo?.pin || '';
+    const nodeVersion = n.isSelf
+      ? String(meshData?.version || n.version || '').trim()
+      : String((localBrowserAgent?.nodeId === n.nodeId && localBrowserAgent?.version) ? localBrowserAgent.version : (n.version || '')).trim();
+    const hubVersion = String(meshData?.version || '').trim();
+    const versionOutdated = Boolean(
+      nodeVersion &&
+      hubVersion &&
+      compareSemverVersions(nodeVersion, hubVersion) < 0
+    );
+    const hasLocalUpdateBridge = Boolean(
+      !n.isSelf &&
+      localBrowserAgent?.nodeId === n.nodeId &&
+      localBrowserAgent?.localBaseUrl
+    );
 
     return {
       nodeId: n.nodeId,
       nodeName: n.nodeName || n.nodeId,
       defaultName: n.defaultName || '',
+      version: nodeVersion,
+      versionOutdated,
+      hasLocalUpdateBridge,
       slot: n.slot || null,
       deviceType: n.deviceType || '',
       isSelf: Boolean(n.isSelf),
@@ -13878,6 +14371,13 @@ function renderHomeMachineTiles(nodes) {
     if (!isViewerCard && !m.isSelf && activeSlotNum && m.slot === activeSlotNum) {
       tags.push(`<span class="tag tag-blue">🎯 Cổng /${m.slot} (${escapeHtml(m.nodeName)})</span>`);
     }
+    if (m.version) {
+      if (m.versionOutdated) {
+        tags.push(`<span class="tag tag-warn" title="Máy này đang chạy TunLink v${escapeHtml(m.version)}, cũ hơn Hub v${escapeHtml(meshData?.version || '')}">⚠️ v${escapeHtml(m.version)} (cũ)</span>`);
+      } else {
+        tags.push(`<span class="tag">🏷️ v${escapeHtml(m.version)}</span>`);
+      }
+    }
     if (!isViewerCard && m.deviceType !== 'browser') {
       if (m.online) {
         tags.push(m.routeType === 'lan' ? '<span class="tag">🏠 LAN</span>' : '<span class="tag">🌐 Internet</span>');
@@ -13943,6 +14443,13 @@ function renderHomeMachineTiles(nodes) {
           ${!m.isMobile ? `<button type="button" class="btn btn-accent btn-xs" onclick="openRdpModal('${safeNodeIdJs}')" title="${m.rdpAvailable ? 'RDP sẵn sàng (60 FPS)' : 'Kết nối RDP / tải file .rdp'}">⚡ RDP</button>` : ''}
           ${!m.isMobile ? `<button type="button" class="btn btn-secondary btn-xs" onclick="launchRustDeskPeer('${safeNodeIdJs}', '${safeNodeNameJs}')" title="${m.rustdeskId ? `RustDesk ID: ${escapeHtml(m.rustdeskId)}` : 'Mở RustDesk'}">🦀 RustDesk</button>` : ''}
           ${!m.isMobile ? `<button type="button" class="btn btn-secondary btn-xs" onclick="openCrossDeskModal('${safeNodeIdJs}', '${safeNodeNameJs}')" title="${m.crossdeskId ? `CrossDesk ID: ${escapeHtml(m.crossdeskId)}` : 'Mở CrossDesk'}">💠 CrossDesk</button>` : ''}
+        </div>`
+      : '';
+
+    const localUpdateBarHtml = (isViewerCard && m.versionOutdated && m.hasLocalUpdateBridge)
+      ? `<div class="hmc-update-bar" onclick="event.stopPropagation()">
+          <span class="hmc-update-note">⚠️ Máy này đang chạy <strong>v${escapeHtml(m.version)}</strong> (Hub: v${escapeHtml(meshData?.version || '')})</span>
+          <button type="button" class="btn btn-accent btn-xs" onclick="updateLocalViewerMachineNow(this)">⬆️ Cập nhật máy này</button>
         </div>`
       : '';
 
@@ -14101,6 +14608,7 @@ function renderHomeMachineTiles(nodes) {
 
         ${modelQuickBarHtml}
         ${remoteQuickBarHtml}
+        ${localUpdateBarHtml}
         ${pinBarHtml}
         ${aclBarHtml}
 

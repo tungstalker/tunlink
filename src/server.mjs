@@ -240,7 +240,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.32';
+let APP_VERSION = '5.18.33';
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const pkgVer = String(pkg?.version || '').trim();
@@ -656,6 +656,7 @@ async function getLocalProfile() {
   } catch {}
   return {
     ...base,
+    version: APP_VERSION,
     lanUrl: `http://${base.lanIp}:${base.httpPort}`,
     publicUrl,
     remoteUrl: publicUrl,
@@ -686,6 +687,10 @@ const agentTunnel = new AgentTunnelManager({
       }
       if (profile.platform && peer.platform !== profile.platform) {
         peer.platform = profile.platform;
+        dirty = true;
+      }
+      if (profile.version && peer.version !== profile.version) {
+        peer.version = profile.version;
         dirty = true;
       }
       if (profile.lanIp && (peer.lanIp !== profile.lanIp || String(peer.lanIp || '').startsWith('192.168.137.'))) {
