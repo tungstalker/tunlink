@@ -489,6 +489,24 @@ export class ActivityMatrix {
     }
   }
 
+  /**
+   * Ends all currently running flows associated with a given node ID (or all nodes if empty).
+   * @param {string} nodeId
+   * @param {{ status?: string, detail?: string }} options
+   * @returns {string[]}
+   */
+  endFlowsForNode(nodeId = '', { status = 'cancelled', detail = '⏹️ Đã dừng khẩn cấp theo yêu cầu' } = {}) {
+    const target = String(nodeId || '').trim();
+    const endedIds = [];
+    for (const f of this.flows) {
+      if (!f || f.status !== 'running') continue;
+      if (target && f.fromNodeId !== target && f.toNodeId !== target) continue;
+      this.endFlow(f.id, { status, detail });
+      endedIds.push(f.id);
+    }
+    return endedIds;
+  }
+
   _touchNode(nodeId, flow, role) {
     if (!nodeId) return;
     this.nodeLastActivity.set(nodeId, {
@@ -657,6 +675,7 @@ export class ActivityMatrix {
           : '🟢 Cụm đang rảnh — Sẵn sàng nhận lệnh AI',
       nodes: matrixNodes,
       flows: flowsOut,
+      activeJobs: Array.isArray(extras?.activeJobs) ? extras.activeJobs : [],
       ...(extras ? {
         topologyMeta: {
           activeSwarmId: extras.activeSwarmId || '',

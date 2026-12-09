@@ -409,3 +409,49 @@ test('User can choose preferredLocalEngine (ollama vs strata vs auto) and Home U
   assert.match(setupSh, /--no-tui/);
   assert.doesNotMatch(setupSh, /Restart=always/);
 });
+
+test('Topology inspector exposes running task info, emergency-stop button, and ActivityMatrix.endFlowsForNode stops node flows selectively', () => {
+  const mtx = new ActivityMatrix();
+  const f3080 = mtx.beginFlow({
+    fromNodeId: 'node-hub',
+    fromNodeName: 'Hub',
+    toNodeId: 'node-3080',
+    toNodeName: 'tun-ubun-3080',
+    actionLabel: 'Chat Strata',
+    detail: 'Đang trả lời user'
+  });
+  const fOther = mtx.beginFlow({
+    fromNodeId: 'node-hub',
+    fromNodeName: 'Hub',
+    toNodeId: 'node-pc',
+    toNodeName: 'Tung-PC',
+    actionLabel: 'Chat PC',
+    detail: 'Giữ nguyên'
+  });
+
+  const snapBefore = mtx.getSnapshot([], null, {
+    activeJobs: [{ id: 'job-1', status: 'running', prompt: 'Viết code', leadNodeId: 'node-3080', subtasks: [] }]
+  });
+  assert.equal(snapBefore.activeCount, 2);
+  assert.equal(snapBefore.activeJobs.length, 1);
+  assert.equal(snapBefore.activeJobs[0].id, 'job-1');
+
+  const ended = mtx.endFlowsForNode('node-3080');
+  assert.deepEqual(ended, [f3080]);
+  const snapAfter = mtx.getSnapshot([]);
+  assert.equal(snapAfter.activeCount, 1);
+  assert.equal(snapAfter.flows.find((f) => f.id === fOther)?.status, 'running');
+  assert.equal(snapAfter.flows.find((f) => f.id === f3080)?.status, 'cancelled');
+
+  const topoJs = fs.readFileSync(path.join(ROOT_DIR, 'public/topology-flow.js'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public/app.js'), 'utf8');
+  const serverJs = fs.readFileSync(path.join(ROOT_DIR, 'src/server.mjs'), 'utf8');
+
+  assert.match(topoJs, /topo-insp-task-box/);
+  assert.match(topoJs, /data-topo-act="emergency-stop"/);
+  assert.match(topoJs, /data-topo-edge-target/);
+  assert.match(appJs, /emergencyStopAndCleanNode/);
+  assert.match(appJs, /\/api\/ai-control\/emergency-stop/);
+  assert.match(serverJs, /'\/api\/ai-control\/emergency-stop'/);
+  assert.match(serverJs, /'\/api\/peer-ai\/emergency-stop'/);
+});

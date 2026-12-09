@@ -5677,6 +5677,29 @@ window.unloadNodeModel = async function (nodeId) {
   fetchMesh();
 };
 
+window.emergencyStopAndCleanNode = async function (nodeId, nodeName = '') {
+  try {
+    const res = await fetch('/api/ai-control/emergency-stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(`❌ ${data.error || 'Không thể dừng khẩn cấp máy này'}`);
+      return;
+    }
+    const stoppedCount = (data.stoppedJobs?.length || 0) + (data.endedFlows?.length || 0);
+    const label = nodeName || data.nodeName || nodeId;
+    showToast(data.message || `🛑 Đã dừng ${stoppedCount} tác vụ & dọn RAM/VRAM trên ${label}!`);
+    lastAiFleetFp = '';
+    lastHomeGridFp = '';
+    await fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi dừng khẩn cấp: ${err.message}`);
+  }
+};
+
 window.hidePullNodeModel = function (nodeId) {
   document.getElementById(`pull-box-${nodeId}`)?.classList.add('hidden');
 };

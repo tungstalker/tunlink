@@ -459,6 +459,11 @@ html[data-theme="light"] .topo-edge-label {
   box-shadow: 0 3px 10px rgba(15, 23, 42, 0.1);
 }
 
+.topo-edge-label:hover {
+  border-color: rgba(56, 189, 248, 0.75);
+  box-shadow: 0 4px 14px rgba(14, 165, 233, 0.35);
+}
+
 /* 9Router-Inspired Draggable Nodes */
 .topo-node {
   position: absolute;
@@ -705,7 +710,7 @@ html[data-theme="light"] .topo-sub-pill.is-configured {
   left: 12px;
   bottom: 12px;
   z-index: 25;
-  width: min(330px, calc(100% - 24px));
+  width: min(370px, calc(100% - 24px));
   background: rgba(15, 23, 42, 0.95);
   border: 1px solid rgba(96, 165, 250, 0.45);
   border-radius: 13px;
@@ -738,10 +743,113 @@ html[data-theme="light"] .topo-inspector {
   line-height: 1.45;
 }
 
+.topo-insp-task-box {
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 0.74rem;
+  line-height: 1.4;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(30, 41, 59, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.topo-insp-task-box.is-running {
+  border-color: rgba(248, 113, 113, 0.55);
+  background: rgba(127, 29, 29, 0.28);
+}
+
+.topo-insp-task-box.is-standby {
+  border-color: rgba(34, 211, 238, 0.42);
+  background: rgba(8, 51, 68, 0.35);
+}
+
+.topo-insp-task-box.is-idle {
+  border-color: rgba(52, 211, 153, 0.3);
+  background: rgba(6, 78, 59, 0.2);
+}
+
+.topo-insp-task-head {
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.topo-insp-task-item {
+  border-top: 1px dashed rgba(148, 163, 184, 0.25);
+  padding-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.topo-insp-task-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.topo-insp-task-line span {
+  font-size: 0.7rem;
+  color: #93c5fd;
+  white-space: nowrap;
+}
+
+.topo-insp-task-sub {
+  font-size: 0.71rem;
+  color: #cbd5e1;
+  word-break: break-word;
+}
+
+html[data-theme="light"] .topo-insp-task-box {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+}
+
+html[data-theme="light"] .topo-insp-task-box.is-running {
+  background: #fef2f2;
+  border-color: #fca5a5;
+}
+
+html[data-theme="light"] .topo-insp-task-box.is-standby {
+  background: #ecfeff;
+  border-color: #67e8f9;
+}
+
+html[data-theme="light"] .topo-insp-task-box.is-idle {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+}
+
+html[data-theme="light"] .topo-insp-task-head {
+  color: #0f172a;
+}
+
+html[data-theme="light"] .topo-insp-task-sub {
+  color: #334155;
+}
+
 .topo-insp-actions {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.topo-insp-actions .btn-danger {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fecaca;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+}
+
+.topo-insp-actions .btn-danger:hover {
+  background: rgba(239, 68, 68, 0.36);
+}
+
+html[data-theme="light"] .topo-insp-actions .btn-danger {
+  background: #fee2e2;
+  color: #b91c1c;
+  border-color: #fca5a5;
 }
 
 /* Bottom Legend Strip */

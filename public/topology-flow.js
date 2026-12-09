@@ -1223,6 +1223,12 @@
         const lbl = document.createElement('div');
         lbl.className = 'topo-edge-label';
         lbl.textContent = edge.label;
+        if (edge.to) {
+          lbl.dataset.topoEdgeTarget = edge.to;
+          lbl.style.pointerEvents = 'auto';
+          lbl.style.cursor = 'pointer';
+          lbl.title = 'Bấm để xem tác vụ đang chạy trên luồng này';
+        }
         lbl.style.left = `${pts.midX.toFixed(1)}px`;
         lbl.style.top = `${pts.midY.toFixed(1)}px`;
         nodesLayer.appendChild(lbl);
@@ -1266,6 +1272,62 @@
     ensureAnimationLoop();
   }
 
+  function formatElapsedSec(ms) {
+    const num = Math.max(0, Number(ms) || 0);
+    if (num < 1000) return '<1s';
+    const sec = Math.floor(num / 1000);
+    if (sec < 60) return `${sec}s`;
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}p ${s}s`;
+  }
+
+  function collectNodeTaskInfo(node) {
+    const targetId = node.nodeId || (node.kind === 'cloud' ? '__external_api__' : (node.kind === 'world' ? '__external_client__' : ''));
+    const allFlows = Array.isArray(state.liveMatrix?.flows) ? state.liveMatrix.flows : [];
+    const runningFlows = targetId
+      ? allFlows.filter((f) => f && f.status === 'running' && (f.fromNodeId === targetId || f.toNodeId === targetId))
+      : [];
+    const allJobs = Array.isArray(state.liveMatrix?.activeJobs) ? state.liveMatrix.activeJobs : [];
+    const activeJobs = targetId
+      ? allJobs.filter((j) => j && (j.leadNodeId === targetId || (Array.isArray(j.subtasks) && j.subtasks.some((s) => s && s.nodeId === targetId))))
+      : [];
+    const now = Date.now();
+    const recentFlow = (runningFlows.length === 0 && targetId)
+      ? allFlows.find((f) => {
+          if (!f || f.status === 'running') return false;
+          if (f.fromNodeId !== targetId && f.toNodeId !== targetId) return false;
+          const ts = new Date(f.finishedAt || f.startedAt || 0).getTime();
+          return Number.isFinite(ts) && now - ts < 120000;
+        }) || null
+      : null;
+
+    const matNode = targetId && Array.isArray(state.liveMatrix?.nodes)
+      ? state.liveMatrix.nodes.find((m) => m.nodeId === targetId)
+      : null;
+    const rawNode = targetId && Array.isArray(state.meshData?.nodes)
+      ? state.meshData.nodes.find((m) => m.nodeId === targetId)
+      : null;
+
+    let loadedSummary = '';
+    if (rawNode?.strata?.available && rawNode?.preferredLocalEngine === 'strata') {
+      const m = rawNode.strata.activeModel || matNode?.strataModels?.[0] || 'Strata AI';
+      loadedSummary = `Strata AI (${m})`;
+    } else if (Array.isArray(rawNode?.ollama?.loadedModels) && rawNode.ollama.loadedModels.length > 0 && rawNode?.preferredLocalEngine !== 'strata') {
+      loadedSummary = `Ollama (${rawNode.ollama.loadedModels.map((x) => x.name).join(', ')})`;
+    } else if (Array.isArray(matNode?.loadedModels) && matNode.loadedModels.length > 0 && rawNode?.preferredLocalEngine !== 'strata') {
+      loadedSummary = `Ollama (${matNode.loadedModels.map((x) => x.name).join(', ')})`;
+    }
+
+    return {
+      runningFlows,
+      activeJobs,
+      recentFlow,
+      loadedSummary,
+      isActiveNow: runningFlows.length > 0 || activeJobs.length > 0
+    };
+  }
+
   function renderInspector() {
     const box = document.getElementById('topo-inspector');
     if (!box) return;
@@ -1279,12 +1341,68 @@
       return;
     }
 
+    const taskInfo = collectNodeTaskInfo(node);
+    const nid = esc(node.nodeId || '');
+    const stopBtnHtml = (node.online && nid && (node.kind === 'machine' || node.kind === 'llm' || node.kind === 'cli' || node.kind === 'hub'))
+      ? `<button type="button" class="btn btn-xs btn-danger" data-topo-act="emergency-stop" data-topo-target="${nid}" data-topo-name="${esc(node.title)}" title="Dừng khẩn cấp mọi tác vụ đang chạy và giải phóng RAM/VRAM AI trên máy này">🛑 Dừng &amp; Dọn RAM</button>`
+      : '';
+
+    let taskBoxHtml = '';
+    const activeCount = taskInfo.runningFlows.length + taskInfo.activeJobs.length;
+    if (activeCount > 0) {
+      const itemsHtml = [];
+      for (const f of taskInfo.runningFlows.slice(0, 4)) {
+        const elapsed = formatElapsedSec(f.liveDurationMs ?? (f.startedAt ? Date.now() - new Date(f.startedAt).getTime() : 0));
+        const routeText = (f.fromNodeName && f.toNodeName && f.fromNodeId !== f.toNodeId)
+          ? `${f.fromNodeName} → ${f.toNodeName}`
+          : '';
+        itemsHtml.push(`
+          <div class="topo-insp-task-item">
+            <div class="topo-insp-task-line"><strong>${esc(f.icon || '⚡')} ${esc(f.actionLabel || 'Đang xử lý')}</strong><span>${esc(elapsed)}</span></div>
+            ${f.detail ? `<div class="topo-insp-task-sub">${esc(f.detail)}</div>` : ''}
+            ${(f.model || routeText) ? `<div class="topo-insp-task-sub">${esc([f.model ? `Model: ${f.model}` : '', routeText].filter(Boolean).join(' • '))}</div>` : ''}
+          </div>`);
+      }
+      for (const j of taskInfo.activeJobs.slice(0, 3)) {
+        const matchedSub = (j.subtasks || []).find((s) => s.nodeId === node.nodeId) || null;
+        const jobElapsed = j.createdAt ? formatElapsedSec(Date.now() - new Date(j.createdAt).getTime()) : '';
+        itemsHtml.push(`
+          <div class="topo-insp-task-item">
+            <div class="topo-insp-task-line"><strong>🐝 ${esc(matchedSub ? matchedSub.title : (j.prompt || 'Swarm / Chat Job'))}</strong><span>${esc(jobElapsed)}</span></div>
+            <div class="topo-insp-task-sub">${esc([`Trạng thái: ${j.status}`, (matchedSub?.model || j.leadModel) ? `Model: ${matchedSub?.model || j.leadModel}` : ''].filter(Boolean).join(' • '))}</div>
+          </div>`);
+      }
+      taskBoxHtml = `
+        <div class="topo-insp-task-box is-running">
+          <div class="topo-insp-task-head">🔴 Đang chạy tác vụ (${activeCount})</div>
+          ${itemsHtml.join('')}
+        </div>`;
+    } else if (taskInfo.loadedSummary) {
+      const recentHtml = taskInfo.recentFlow
+        ? `<div class="topo-insp-task-sub">Gần nhất: ${esc(taskInfo.recentFlow.icon || '')} ${esc(taskInfo.recentFlow.actionLabel || '')}${taskInfo.recentFlow.detail ? ` — ${esc(taskInfo.recentFlow.detail)}` : ''}</div>`
+        : '';
+      taskBoxHtml = `
+        <div class="topo-insp-task-box is-standby">
+          <div class="topo-insp-task-head">⚡ Chưa có tác vụ đang chạy — ${esc(taskInfo.loadedSummary)} đang mở sẵn ở chế độ chờ.</div>
+          ${recentHtml}
+        </div>`;
+    } else {
+      const recentHtml = taskInfo.recentFlow
+        ? `<div class="topo-insp-task-sub">Gần nhất: ${esc(taskInfo.recentFlow.icon || '')} ${esc(taskInfo.recentFlow.actionLabel || '')}${taskInfo.recentFlow.detail ? ` — ${esc(taskInfo.recentFlow.detail)}` : ''}</div>`
+        : '';
+      taskBoxHtml = `
+        <div class="topo-insp-task-box is-idle">
+          <div class="topo-insp-task-head">🟢 Đang rảnh — Không có tác vụ nào đang chạy.</div>
+          ${recentHtml}
+        </div>`;
+    }
+
     let actionsHtml = '';
     if (node.kind === 'machine' || node.kind === 'llm' || node.kind === 'cli' || node.kind === 'hub') {
-      const nid = esc(node.nodeId || '');
       actionsHtml = `
         <button type="button" class="btn btn-xs btn-primary" data-topo-act="control" data-topo-target="${nid}">🎮 Điều khiển &amp; Remote</button>
         <button type="button" class="btn btn-xs btn-accent" data-topo-act="extapi" data-topo-target="${nid}">🔌 Cấp API</button>
+        ${stopBtnHtml}
         <a href="/chat" class="btn btn-xs btn-secondary">💬 Chat AI</a>`;
     } else if (node.kind === 'api') {
       actionsHtml = `
@@ -1314,6 +1432,7 @@
         <button type="button" class="btn btn-xs btn-ghost" id="btn-topo-close-insp">✖</button>
       </div>
       <div class="topo-insp-meta">${esc(node.meta?.detail || node.subText || '')}</div>
+      ${taskBoxHtml}
       <div class="topo-insp-actions">${actionsHtml}</div>`;
     if (nextHtml !== state.lastInspectorHtml) {
       box.innerHTML = nextHtml;
@@ -1620,6 +1739,7 @@
       sel: state.selectedNodeId
     });
     if (!forceRender && renderKey === state.lastStructureKey) {
+      if (state.selectedNodeId) renderInspector();
       ensureAnimationLoop();
       return;
     }
@@ -1816,10 +1936,32 @@
         renderInspector();
         return;
       }
+      const edgeLbl = e.target.closest('.topo-edge-label[data-topo-edge-target]');
+      if (edgeLbl) {
+        const targetTopoId = edgeLbl.dataset.topoEdgeTarget || '';
+        if (targetTopoId) {
+          state.selectedNodeId = targetTopoId;
+          state.nodeEls.forEach((el, id) => el.classList.toggle('is-selected', id === state.selectedNodeId));
+          renderInspector();
+        }
+        return;
+      }
       const actBtn = e.target.closest('[data-topo-act]');
       if (!actBtn) return;
       const act = actBtn.getAttribute('data-topo-act');
       const target = actBtn.getAttribute('data-topo-target');
+      if (act === 'emergency-stop' && target) {
+        const origText = actBtn.innerHTML;
+        actBtn.disabled = true;
+        actBtn.textContent = '⏳ Đang dừng & dọn RAM...';
+        Promise.resolve(window.emergencyStopAndCleanNode?.(target, actBtn.getAttribute('data-topo-name') || ''))
+          .finally(() => {
+            actBtn.disabled = false;
+            actBtn.innerHTML = origText;
+            renderInspector();
+          });
+        return;
+      }
       if (act === 'control' && target && typeof window.openHomeMachineControl === 'function') {
         window.openHomeMachineControl(target);
       } else if (act === 'extapi' && target && window.TunLinkExtApi?.openForMachine) {

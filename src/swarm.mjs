@@ -833,6 +833,33 @@ export class SwarmOrchestrator {
     return stoppedJobIds;
   }
 
+  /**
+   * Cancels all active Swarm/Chat jobs currently assigned to a specific node ID.
+   * @param {string} nodeId
+   * @returns {string[]}
+   */
+  cancelActiveJobsForNode(nodeId = '') {
+    const targetNodeId = String(nodeId || '').trim();
+    const selfNodeId = String(this.getConfig?.()?.nodeId || '').trim();
+    const activeStatuses = new Set(['planning', 'running', 'reviewing', 'syncing', 'verifying']);
+    const stoppedJobIds = [];
+    for (const job of this.jobs) {
+      if (!job || !activeStatuses.has(job.status)) continue;
+      const matchesNode =
+        !targetNodeId ||
+        job.leadAi?.nodeId === targetNodeId ||
+        job.targetNodeId === targetNodeId ||
+        (Array.isArray(job.subtasks) && job.subtasks.some((s) => s && s.nodeId === targetNodeId && (s.status === 'running' || s.status === 'pending'))) ||
+        (selfNodeId && targetNodeId === selfNodeId && !job.leadAi?.nodeId && !(Array.isArray(job.subtasks) && job.subtasks.some((s) => s?.nodeId)));
+      if (!matchesNode) continue;
+      try {
+        this.cancelJob(job.id);
+        stoppedJobIds.push(job.id);
+      } catch {}
+    }
+    return stoppedJobIds;
+  }
+
   async retrySubtask(jobId, subtaskId, { targetNodeId = '' } = {}) {
     const job = this.getJob(jobId);
     if (!job) throw new Error('Không tìm thấy Workflow / Job.');

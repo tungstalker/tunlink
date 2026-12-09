@@ -137,6 +137,7 @@ import {
   getOllamaDetails,
   switchOllamaModel,
   unloadOllamaModel,
+  stopLocalOllama,
   startPullOllamaModel,
   startLocalOllama,
   deleteOllamaModel,
@@ -246,7 +247,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.38';
+let APP_VERSION = '5.18.39';
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const pkgVer = String(pkg?.version || '').trim();
@@ -656,6 +657,33 @@ async function syncLocalStrataInPool(strataDetails, { enabled = null } = {}) {
       });
     }
   } catch {}
+}
+
+/**
+ * Cancels all local active jobs/flows and unloads/stops Ollama + Strata to reclaim RAM/VRAM.
+ */
+async function runLocalEmergencyStopAndClean() {
+  const stoppedJobs = swarm.cancelActiveJobsForNode(config.nodeId);
+  const endedFlows = matrix.endFlowsForNode(config.nodeId);
+  const [ollamaOut, strataOut] = await Promise.all([
+    stopLocalOllama(config.ollamaUrl).catch((e) => ({ ok: false, error: e.message })),
+    stopLocalStrata(config.strataUrl || 'http://127.0.0.1:11435').catch((e) => ({ ok: false, error: e.message }))
+  ]);
+  if (!strataOut?.strata?.available) {
+    await syncLocalStrataInPool({ available: false, models: [] }, { enabled: false }).catch(() => {});
+  }
+  invalidateSystemProfileCache();
+  desktopTunnelClient.pushProfilesNow().catch(() => {});
+  return {
+    ok: true,
+    nodeId: config.nodeId,
+    nodeName: config.nodeName,
+    stoppedJobs,
+    endedFlows,
+    ollama: ollamaOut,
+    strata: strataOut,
+    message: `🛑 Đã dừng ${stoppedJobs.length + endedFlows.length} tác vụ và dọn RAM/VRAM Local AI trên ${config.nodeName}.`
+  };
 }
 
 async function getLocalProfile() {
@@ -1716,6 +1744,28 @@ function buildMatrixExtras(nodes = [], ecosystemState = null) {
     })),
     allianceJoined,
     ecosystemState,
+    activeJobs: (swarm.jobs || [])
+      .filter((j) => j && ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(j.status))
+      .slice(0, 12)
+      .map((j) => ({
+        id: j.id,
+        status: j.status,
+        prompt: String(j.prompt || '').slice(0, 180),
+        createdAt: j.createdAt || null,
+        leadNodeId: j.leadAi?.nodeId || j.leadNodeId || '',
+        leadEngine: j.leadAi?.engine || '',
+        leadModel: j.leadAi?.model || '',
+        subtasks: (j.subtasks || [])
+          .filter((s) => s && (s.status === 'running' || s.status === 'pending'))
+          .map((s) => ({
+            id: s.id,
+            title: String(s.title || s.prompt || '').slice(0, 140),
+            status: s.status,
+            nodeId: s.nodeId || '',
+            engine: s.engine || '',
+            model: s.model || ''
+          }))
+      })),
     worldGateway: {
       enabled: extState.settings?.enabled !== false,
       keysCount: extKeys.length,
@@ -2578,6 +2628,7 @@ async function peerFetch(resolved, apiPath, options = {}) {
       ? 120000
       : apiPath.includes('/start-ollama') ||
         apiPath.includes('/unload-model') ||
+        apiPath.includes('/emergency-stop') ||
         apiPath.includes('/pull-model')
       ? 30000
       : 12000;
@@ -6793,6 +6844,7 @@ async function handleRequest(req, res) {
       '/api/chat/pin',
       '/api/ai-control/switch-model',
       '/api/ai-control/unload-model',
+      '/api/ai-control/emergency-stop',
       '/api/ai-control/pull-model',
       '/api/ai-control/start-ollama',
       '/api/ai-control/start-strata',
@@ -12110,6 +12162,50 @@ async function handleRequest(req, res) {
         return sendJson(res, remoteRes.status, data);
       }
 
+      if (req.method === 'POST' && pathname === '/api/ai-control/emergency-stop') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        const targetId = resolved.node.nodeId;
+        const hubStoppedJobs = swarm.cancelActiveJobsForNode(targetId);
+        const hubEndedFlows = matrix.endFlowsForNode(targetId);
+        if (resolved.isSelf) {
+          const out = await runLocalEmergencyStopAndClean();
+          return sendJson(res, 200, {
+            ...out,
+            stoppedJobs: Array.from(new Set([...hubStoppedJobs, ...(out.stoppedJobs || [])])),
+            endedFlows: Array.from(new Set([...hubEndedFlows, ...(out.endedFlows || [])]))
+          });
+        }
+        if (!resolved.node.online) {
+          return sendJson(res, 200, {
+            ok: true,
+            offline: true,
+            nodeId: targetId,
+            nodeName: resolved.node.nodeName,
+            stoppedJobs: hubStoppedJobs,
+            endedFlows: hubEndedFlows,
+            message: 'Đã dừng các tác vụ trên Hub (máy đích đang offline).'
+          });
+        }
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/emergency-stop', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 30000,
+          body: '{}'
+        });
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
+        return sendJson(res, remoteRes.status, {
+          ok: remoteRes.ok,
+          ...data,
+          nodeId: targetId,
+          nodeName: resolved.node.nodeName,
+          stoppedJobs: Array.from(new Set([...hubStoppedJobs, ...(data?.stoppedJobs || [])])),
+          endedFlows: Array.from(new Set([...hubEndedFlows, ...(data?.endedFlows || [])]))
+        });
+      }
+
       if (req.method === 'POST' && pathname === '/api/ai-control/pull-model') {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
@@ -14129,6 +14225,11 @@ async function handleRequest(req, res) {
         const out = await unloadOllamaModel(config.ollamaUrl, body.model);
         invalidateSystemProfileCache();
         desktopTunnelClient.pushProfilesNow().catch(() => {});
+        return sendJson(res, 200, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/emergency-stop') {
+        const out = await runLocalEmergencyStopAndClean();
         return sendJson(res, 200, out);
       }
 
