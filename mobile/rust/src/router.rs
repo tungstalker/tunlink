@@ -411,12 +411,38 @@ pub async fn handle_api_request(
     }
 
     if method == "POST" && pathname == "/api/control/exec" {
-        let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
-        let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("");
+        let mut payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let action = payload
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if action == "unlock" || action == "login" {
+            let has_explicit = payload
+                .get("pin")
+                .or_else(|| payload.get("password"))
+                .and_then(|v| v.as_str())
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            if !has_explicit {
+                let (saved_pin, auto_en) = state.get_unlock_credentials();
+                if auto_en && !saved_pin.is_empty() {
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("pin".to_string(), json!(saved_pin));
+                    }
+                }
+            }
+        }
         state.push_log(format!("Control: {}", action));
-        return match platform_call("control", &payload) {
-            Ok(v) => ApiResponse::json(200, v),
-            Err(e) => ApiResponse::json(500, json!({ "error": e })),
+        let res = tokio::task::spawn_blocking(move || platform_call("control", &payload))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        return match res {
+            Ok(v) => {
+                let ok = v.get("ok").and_then(|b| b.as_bool()).unwrap_or(true);
+                ApiResponse::json(if ok { 200 } else { 400 }, v)
+            }
+            Err(e) => ApiResponse::json(500, json!({ "ok": false, "error": e })),
         };
     }
 
@@ -657,6 +683,305 @@ pub async fn handle_api_request(
     if method == "POST" && (pathname == "/api/task" || pathname == "/api/swarm/worker-run") {
         let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
         return handle_task_dispatch(state, sender_id, payload).await;
+    }
+
+    // === PC-COMPATIBLE TERMINAL, MACHINE SETTINGS, AUTO-LOGIN, CREDENTIALS & FILES ===
+    if method == "POST" && pathname == "/api/terminal/exec" {
+        let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let command = payload
+            .get("command")
+            .or_else(|| payload.get("cmd"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if command.is_empty() {
+            return ApiResponse::json(400, json!({ "ok": false, "error": "Thiếu command." }));
+        }
+        let cwd_raw = payload
+            .get("cwd")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let effective_cwd = if !cwd_raw.is_empty() && Path::new(&cwd_raw).is_dir() {
+            PathBuf::from(&cwd_raw)
+        } else {
+            default_mobile_root()
+        };
+        let cwd_str = effective_cwd.to_string_lossy().to_string();
+        let timeout_sec = payload
+            .get("timeoutSec")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(30)
+            .clamp(1, 60);
+        state.push_log(format!("Terminal: {}", command.chars().take(60).collect::<String>()));
+        return run_android_shell_in_dir(&command, Some(&effective_cwd), &cwd_str, timeout_sec).await;
+    }
+
+    if method == "GET" && pathname == "/api/machine/settings" {
+        let res = tokio::task::spawn_blocking(|| platform_call("machine_settings_get", &json!({})))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        return match res {
+            Ok(v) => ApiResponse::json(200, v),
+            Err(e) => ApiResponse::json(500, json!({ "ok": false, "error": e })),
+        };
+    }
+
+    if method == "POST" && pathname == "/api/machine/settings" {
+        let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let res = tokio::task::spawn_blocking(move || platform_call("machine_settings_set", &payload))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        return match res {
+            Ok(v) => {
+                let ok = v.get("ok").and_then(|b| b.as_bool()).unwrap_or(true);
+                ApiResponse::json(if ok { 200 } else { 400 }, v)
+            }
+            Err(e) => ApiResponse::json(500, json!({ "ok": false, "error": e })),
+        };
+    }
+
+    if method == "GET" && pathname == "/api/machine/autologin" {
+        let (pin, auto_en) = state.get_unlock_credentials();
+        let has_pw = !pin.is_empty();
+        let enabled = has_pw && auto_en;
+        let detail = if enabled {
+            "Đã lưu mã PIN/mật khẩu mở khóa màn hình Android — PC có thể bấm 🔓 Mở khóa để đăng nhập tự động."
+        } else {
+            "Nhập mã PIN/mật khẩu màn hình khóa Android để PC có thể mở khóa & đăng nhập từ xa."
+        };
+        return ApiResponse::json(
+            200,
+            json!({
+                "ok": true,
+                "supported": true,
+                "platform": "android",
+                "osLabel": "Android",
+                "enabled": enabled,
+                "hasSavedPassword": has_pw,
+                "username": "Android Keyguard",
+                "currentUser": "Android",
+                "tunlinkAutoStart": true,
+                "detail": detail
+            }),
+        );
+    }
+
+    if method == "POST" && pathname == "/api/machine/autologin" {
+        let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let enabled = payload.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+        let new_pin = payload
+            .get("password")
+            .or_else(|| payload.get("pin"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        state.set_unlock_credentials(new_pin, Some(enabled));
+        let (pin, auto_en) = state.get_unlock_credentials();
+        let has_pw = !pin.is_empty();
+        let active = has_pw && auto_en;
+        let msg = if active {
+            "✅ Đã lưu mã PIN/mật khẩu mở khóa màn hình Android!"
+        } else if !enabled {
+            "🔒 Đã tắt tự mở khóa màn hình Android từ xa."
+        } else {
+            "⚠️ Hãy nhập mã PIN hoặc mật khẩu màn hình khóa Android để lưu."
+        };
+        return ApiResponse::json(
+            200,
+            json!({
+                "ok": true,
+                "supported": true,
+                "platform": "android",
+                "enabled": active,
+                "hasSavedPassword": has_pw,
+                "username": "Android Keyguard",
+                "message": msg
+            }),
+        );
+    }
+
+    if method == "GET" && pathname == "/api/machine/credentials" {
+        let (pin, auto_en) = state.get_unlock_credentials();
+        return ApiResponse::json(
+            200,
+            json!({
+                "ok": true,
+                "platform": "android",
+                "hasSavedPassword": !pin.is_empty(),
+                "enabled": !pin.is_empty() && auto_en,
+                "username": "Android Keyguard"
+            }),
+        );
+    }
+
+    if method == "POST" && pathname == "/api/machine/credentials" {
+        let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("save");
+        if action == "clear" {
+            state.set_unlock_credentials(Some(String::new()), Some(false));
+            return ApiResponse::json(
+                200,
+                json!({
+                    "ok": true,
+                    "hasSavedPassword": false,
+                    "enabled": false,
+                    "message": "🗑️ Đã xóa mã PIN/mật khẩu mở khóa Android đã lưu."
+                }),
+            );
+        }
+        let new_pin = payload
+            .get("password")
+            .or_else(|| payload.get("pin"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if new_pin.is_empty() {
+            return ApiResponse::json(400, json!({ "ok": false, "error": "Thiếu mã PIN/mật khẩu mở khóa Android." }));
+        }
+        state.set_unlock_credentials(Some(new_pin), Some(true));
+        return ApiResponse::json(
+            200,
+            json!({
+                "ok": true,
+                "hasSavedPassword": true,
+                "enabled": true,
+                "message": "✅ Đã lưu mã PIN/mật khẩu mở khóa màn hình Android!"
+            }),
+        );
+    }
+
+    if method == "GET" && pathname == "/api/machine/software" {
+        let cfg = state.config.read().unwrap().clone();
+        return ApiResponse::json(
+            200,
+            json!({
+                "ok": true,
+                "platform": "android",
+                "osLabel": "Android",
+                "hostname": cfg.node_name,
+                "osUser": "Android",
+                "items": []
+            }),
+        );
+    }
+
+    if method == "POST" && pathname == "/api/machine/software/install" {
+        let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let url_str = payload.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if url_str.starts_with("http://") || url_str.starts_with("https://") {
+            let res = platform_call("control", &json!({ "action": "open_url", "url": url_str }));
+            return match res {
+                Ok(v) => ApiResponse::json(200, v),
+                Err(e) => ApiResponse::json(500, json!({ "ok": false, "error": e })),
+            };
+        }
+        return ApiResponse::json(
+            200,
+            json!({ "ok": true, "message": "Trên Android hãy cài ứng dụng bằng file APK hoặc Google Play." }),
+        );
+    }
+
+    if method == "GET" && pathname == "/api/machine/readiness" {
+        let info = platform_call("device_info", &json!({})).unwrap_or_else(|_| json!({}));
+        let acc = info.get("accessibilityEnabled").and_then(|v| v.as_bool()).unwrap_or(false);
+        let proj = info.get("mediaProjectionActive").and_then(|v| v.as_bool()).unwrap_or(false);
+        return ApiResponse::json(
+            200,
+            json!({
+                "ok": true,
+                "platform": "android",
+                "ready": acc && proj,
+                "accessibilityEnabled": acc,
+                "mediaProjectionActive": proj,
+                "checks": info
+            }),
+        );
+    }
+
+    if method == "GET" && pathname == "/api/control-acl/status" {
+        let cfg = state.config.read().unwrap().clone();
+        return ApiResponse::json(
+            200,
+            json!({
+                "ok": true,
+                "allowed": true,
+                "targetNodeId": cfg.node_id,
+                "targetNodeName": cfg.node_name
+            }),
+        );
+    }
+
+    if method == "POST" && (pathname == "/api/control-acl/unlock" || pathname == "/api/control-acl/relinquish") {
+        let cfg = state.config.read().unwrap().clone();
+        return ApiResponse::json(
+            200,
+            json!({
+                "ok": true,
+                "granted": true,
+                "allowed": true,
+                "targetNodeId": cfg.node_id,
+                "targetNodeName": cfg.node_name
+            }),
+        );
+    }
+
+    if method == "GET" && pathname == "/api/files/list" {
+        let inbox = default_mobile_root().join("Download").join("TunLink-Inbox");
+        let _ = fs::create_dir_all(&inbox);
+        let mut files = Vec::new();
+        if let Ok(entries) = fs::read_dir(&inbox) {
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_file() {
+                        files.push(json!({
+                            "name": entry.file_name().to_string_lossy().to_string(),
+                            "size": meta.len(),
+                            "path": entry.path().to_string_lossy().to_string()
+                        }));
+                    }
+                }
+            }
+        }
+        return ApiResponse::json(200, json!({ "ok": true, "files": files, "inboxDir": inbox.to_string_lossy() }));
+    }
+
+    if method == "POST" && pathname == "/api/files/receive" {
+        let inbox = default_mobile_root().join("Download").join("TunLink-Inbox");
+        let _ = fs::create_dir_all(&inbox);
+        let raw_name = headers
+            .get("x-file-name")
+            .map(|s| s.as_str())
+            .unwrap_or("tunlink-file.bin");
+        let decoded_name = Url::parse(&format!("http://x/?n={}", raw_name))
+            .ok()
+            .and_then(|u| u.query_pairs().find(|(k, _)| k == "n").map(|(_, v)| v.into_owned()))
+            .unwrap_or_else(|| raw_name.to_string());
+        let safe_name = Path::new(&decoded_name)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("tunlink-file.bin");
+        let dest = inbox.join(safe_name);
+        let size_bytes = body.len();
+        return match fs::write(&dest, &body) {
+            Ok(_) => ApiResponse::json(
+                200,
+                json!({
+                    "ok": true,
+                    "savedPath": dest.to_string_lossy().to_string(),
+                    "fileName": safe_name,
+                    "sizeBytes": size_bytes
+                }),
+            ),
+            Err(e) => ApiResponse::json(500, json!({ "ok": false, "error": format!("Lưu file lỗi: {}", e) })),
+        };
+    }
+
+    if method == "GET" && pathname == "/api/vms/status" {
+        return ApiResponse::json(200, json!({ "ok": true, "supported": false, "vms": [] }));
     }
 
     ApiResponse::json(404, json!({ "error": format!("Endpoint không hỗ trợ trên Android Agent: {}", pathname) }))
@@ -951,14 +1276,23 @@ async fn handle_task_dispatch(
 }
 
 async fn run_android_shell_structured(cmd: &str, timeout_sec: u64) -> ApiResponse {
-    let out = tokio::time::timeout(
-        Duration::from_secs(timeout_sec),
-        tokio::process::Command::new("/system/bin/sh")
-            .arg("-c")
-            .arg(cmd)
-            .output(),
-    )
-    .await;
+    run_android_shell_in_dir(cmd, None, "", timeout_sec).await
+}
+
+async fn run_android_shell_in_dir(
+    cmd: &str,
+    cwd: Option<&Path>,
+    cwd_str: &str,
+    timeout_sec: u64,
+) -> ApiResponse {
+    let mut command = tokio::process::Command::new("/system/bin/sh");
+    command.arg("-c").arg(cmd);
+    if let Some(dir) = cwd {
+        if dir.is_dir() {
+            command.current_dir(dir);
+        }
+    }
+    let out = tokio::time::timeout(Duration::from_secs(timeout_sec), command.output()).await;
 
     match out {
         Err(_) => ApiResponse::json(
@@ -985,7 +1319,8 @@ async fn run_android_shell_structured(cmd: &str, timeout_sec: u64) -> ApiRespons
                     "exitCode": exit_code,
                     "stdout": stdout,
                     "stderr": stderr,
-                    "output": combined
+                    "output": combined,
+                    "cwd": cwd_str
                 }),
             )
         }

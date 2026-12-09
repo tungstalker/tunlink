@@ -92,6 +92,8 @@ impl AppState {
             discovery_port: 48787,
             hubs: HashMap::new(),
             known_peers: HashMap::new(),
+            unlock_pin: String::new(),
+            auto_unlock_enabled: false,
         }
     }
 
@@ -169,6 +171,33 @@ impl AppState {
             self.tunnel_wakeup.notify_waiters();
         }
         removed
+    }
+
+    pub fn get_unlock_credentials(&self) -> (String, bool) {
+        let cfg = self.config.read().unwrap();
+        (cfg.unlock_pin.clone(), cfg.auto_unlock_enabled)
+    }
+
+    pub fn set_unlock_credentials(&self, pin: Option<String>, enabled: Option<bool>) {
+        let mut dirty = false;
+        {
+            let mut cfg = self.config.write().unwrap();
+            if let Some(p) = pin {
+                if cfg.unlock_pin != p {
+                    cfg.unlock_pin = p;
+                    dirty = true;
+                }
+            }
+            if let Some(en) = enabled {
+                if cfg.auto_unlock_enabled != en {
+                    cfg.auto_unlock_enabled = en;
+                    dirty = true;
+                }
+            }
+        }
+        if dirty {
+            self.save_config();
+        }
     }
 
     pub fn set_hub_control_allowed(&self, hub_node_id: &str, allowed: bool) {

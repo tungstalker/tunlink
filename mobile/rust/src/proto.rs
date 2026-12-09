@@ -65,6 +65,10 @@ pub struct AgentConfig {
     pub hubs: HashMap<String, TrustedHub>,
     #[serde(default)]
     pub known_peers: HashMap<String, KnownPeerMac>,
+    #[serde(default)]
+    pub unlock_pin: String,
+    #[serde(default)]
+    pub auto_unlock_enabled: bool,
 }
 
 fn default_http_port() -> u16 {

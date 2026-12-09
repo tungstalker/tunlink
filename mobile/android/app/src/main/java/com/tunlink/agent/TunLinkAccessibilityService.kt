@@ -2,6 +2,7 @@ package com.tunlink.agent
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -372,5 +373,138 @@ class TunLinkAccessibilityService : AccessibilityService() {
             return null
         }
         return resultRef.get()
+    }
+
+    fun isKeyguardLocked(): Boolean {
+        return try {
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+            km.isKeyguardLocked
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun collectVisibleNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>, depth: Int = 0) {
+        if (node == null || depth > 24 || out.size > 240) return
+        if (node.isVisibleToUser) {
+            out.add(node)
+        }
+        for (i in 0 until node.childCount) {
+            collectVisibleNodes(node.getChild(i), out, depth + 1)
+        }
+    }
+
+    fun findAndTapByLabels(labels: List<String>): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val nodes = ArrayList<AccessibilityNodeInfo>()
+        collectVisibleNodes(root, nodes)
+        val lowered = labels.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+
+        for (target in lowered) {
+            for (n in nodes) {
+                val txt = n.text?.toString()?.trim()?.lowercase() ?: ""
+                val desc = n.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+                val res = n.viewIdResourceName?.substringAfterLast('/')?.trim()?.lowercase() ?: ""
+                if (txt == target || desc == target || res == target ||
+                    txt.contains(target) || desc.contains(target)
+                ) {
+                    val rect = Rect()
+                    n.getBoundsInScreen(rect)
+                    if (rect.width() > 4 && rect.height() > 4) {
+                        if (tapPixel(rect.exactCenterX(), rect.exactCenterY(), 70L)) {
+                            return true
+                        }
+                    }
+                    if (n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private fun findKeypadDigitNode(nodes: List<AccessibilityNodeInfo>, ch: Char): AccessibilityNodeInfo? {
+        val digitStr = ch.toString()
+        val idCandidates = listOf("key$digitStr", "digit_$digitStr", "pin_pad_key_$digitStr", "num$digitStr")
+        for (n in nodes) {
+            val res = n.viewIdResourceName?.substringAfterLast('/')?.trim()?.lowercase() ?: ""
+            if (idCandidates.any { res == it || res.endsWith("_$it") }) {
+                return n
+            }
+        }
+        for (n in nodes) {
+            val txt = n.text?.toString()?.trim() ?: ""
+            val desc = n.contentDescription?.toString()?.trim() ?: ""
+            if (txt == digitStr || desc == digitStr) {
+                val rect = Rect()
+                n.getBoundsInScreen(rect)
+                if (rect.width() > 12 && rect.height() > 12) {
+                    return n
+                }
+            }
+        }
+        return null
+    }
+
+    fun enterPinOrPassword(pinOrPass: String): Boolean {
+        val secret = pinOrPass.trim()
+        if (secret.isEmpty()) return false
+        val root = rootInActiveWindow ?: return false
+
+        val editable = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findFirstEditable(root)
+        val allDigits = secret.all { it.isDigit() }
+        if (editable != null && (!allDigits || secret.length > 6)) {
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, secret)
+            }
+            if (editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                Thread.sleep(220)
+                if (!performKey("enter")) {
+                    findAndTapByLabels(listOf("ok", "done", "next", "enter", "mở khóa", "tiếp tục", "xác nhận", "key_enter"))
+                }
+                return true
+            }
+        }
+
+        if (allDigits) {
+            val nodes = ArrayList<AccessibilityNodeInfo>()
+            collectVisibleNodes(root, nodes)
+            var tapped = 0
+            for (ch in secret) {
+                val btn = findKeypadDigitNode(nodes, ch)
+                if (btn != null) {
+                    val rect = Rect()
+                    btn.getBoundsInScreen(rect)
+                    if (tapPixel(rect.exactCenterX(), rect.exactCenterY(), 60L)) {
+                        tapped++
+                    } else if (btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        tapped++
+                    }
+                    Thread.sleep(140)
+                }
+            }
+            if (tapped == secret.length) {
+                Thread.sleep(250)
+                if (isKeyguardLocked()) {
+                    findAndTapByLabels(listOf("key_enter", "ok", "done", "enter", "confirm", "xác nhận", "mở khóa"))
+                }
+                return true
+            }
+        }
+
+        if (editable != null) {
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, secret)
+            }
+            if (editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                Thread.sleep(220)
+                if (!performKey("enter")) {
+                    findAndTapByLabels(listOf("ok", "done", "next", "enter", "mở khóa", "tiếp tục"))
+                }
+                return true
+            }
+        }
+        return false
     }
 }

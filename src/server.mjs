@@ -220,7 +220,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.18';
+let APP_VERSION = '5.18.19';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -9620,11 +9620,11 @@ async function handleRequest(req, res) {
           return sendJson(res, 200, await getAutoLoginStatus());
         }
         const peerPlatform = normalizePlatform(resolved.node.platform);
-        if (peerPlatform === 'android' || !resolved.node.online) {
+        if (!resolved.node.online) {
           return sendJson(res, 200, {
             ok: true,
             supported: peerPlatform !== 'android',
-            offline: !resolved.node.online,
+            offline: true,
             platform: peerPlatform,
             osLabel: getPlatformDisplayLabel(peerPlatform),
             enabled: false,
@@ -9799,12 +9799,12 @@ async function handleRequest(req, res) {
           return sendJson(res, 200, await getMachineSettingsStatus());
         }
         const peerPlatform = normalizePlatform(resolved.node.platform);
-        if (peerPlatform === 'android' || !resolved.node.online) {
+        if (!resolved.node.online) {
           return sendJson(res, 200, {
             ok: true,
-            offline: !resolved.node.online,
+            offline: true,
             platform: peerPlatform,
-            unsupported: peerPlatform === 'android'
+            unsupported: false
           });
         }
         try {
@@ -10992,10 +10992,10 @@ async function handleRequest(req, res) {
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
         if (resolved.isSelf) return sendJson(res, 200, deleteExplorerEntry(body.path));
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/fs/delete`, {
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/fs/delete', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ path: body.path })
         });
         return sendJson(res, remoteRes.status, await remoteRes.json());
@@ -11015,9 +11015,9 @@ async function handleRequest(req, res) {
           });
           return fs.createReadStream(f.fullPath).pipe(res);
         }
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
-        const remoteRes = await fetch(`${resolved.baseUrl}/api/fs/download?path=${encodeURIComponent(filePath)}`, {
-          headers: peerAuthHeaders(resolved.peer)
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, `/api/fs/download?path=${encodeURIComponent(filePath)}`, {
+          timeoutMs: 60000
         });
         if (!remoteRes.ok) return sendJson(res, remoteRes.status, await remoteRes.json().catch(() => ({ error: 'Không tải được file' })));
         const fName = decodeURIComponent(remoteRes.headers.get('x-file-name') || path.basename(filePath));
@@ -11025,7 +11025,10 @@ async function handleRequest(req, res) {
           'Content-Type': 'application/octet-stream',
           'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(fName)}`
         });
-        return Readable.fromWeb(remoteRes.body).pipe(res);
+        if (remoteRes.body) {
+          return Readable.fromWeb(remoteRes.body).pipe(res);
+        }
+        return res.end(Buffer.from(await remoteRes.arrayBuffer()));
       }
 
       if (req.method === 'POST' && pathname === '/api/mesh/fs/upload') {
@@ -11037,7 +11040,19 @@ async function handleRequest(req, res) {
         if (resolved.isSelf) {
           return sendJson(res, 200, await saveStreamToDirectory(req, targetDir, fileName));
         }
-        if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const useWs = resolved.node.routeType === 'agent-ws' || !resolved.baseUrl || resolved.baseUrl.startsWith('agent-ws://');
+        if (useWs) {
+          const buf = await readStreamLimited(req, 11 * 1024 * 1024);
+          const targetPath = targetDir ? path.posix.join(targetDir, fileName) : `/sdcard/Download/${fileName}`;
+          const remoteRes = await peerFetch(resolved, '/api/fs/upload', {
+            method: 'POST',
+            timeoutMs: 60000,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: targetPath, contentBase64: buf.toString('base64') })
+          });
+          return sendJson(res, remoteRes.status, await remoteRes.json().catch(() => ({ ok: remoteRes.ok })));
+        }
         const remoteRes = await fetch(`${resolved.baseUrl}/api/fs/upload`, {
           method: 'POST',
           headers: {
@@ -11071,13 +11086,14 @@ async function handleRequest(req, res) {
             matrix.endFlow(termFlowId, { status: 'done' });
             return sendJson(res, 200, out);
           }
-          if (!resolved.node.online || !resolved.baseUrl) {
+          if (!resolved.node.online) {
             matrix.endFlow(termFlowId, { status: 'error', detail: 'Offline' });
             return sendJson(res, 503, { error: 'Máy đích đang offline.' });
           }
-          const remoteRes = await fetch(`${resolved.baseUrl}/api/terminal/exec`, {
+          const remoteRes = await peerFetch(resolved, '/api/terminal/exec', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(resolved.peer) },
+            timeoutMs: 65000,
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ sessionId: body.sessionId, command: body.command, cwd: body.cwd })
           });
           matrix.endFlow(termFlowId, { status: remoteRes.ok ? 'done' : 'error' });

@@ -1,5 +1,6 @@
 package com.tunlink.agent
 
+import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -14,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import org.json.JSONArray
@@ -42,6 +44,8 @@ object RustBridge {
     var onLogListener: ((String, String) -> Unit)? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var keepAwakeLock: PowerManager.WakeLock? = null
 
     external fun nativeInitAndStart(bridge: RustBridge, dataDir: String, defaultNodeName: String): String
     external fun nativeJoinInvite(uri: String): String
@@ -98,6 +102,8 @@ object RustBridge {
                 "logcat" -> readLogcat(payload)
                 "install_apk" -> installApkFromPath(ctx, payload.optString("path", ""))
                 "control" -> handleControl(ctx, payload)
+                "machine_settings_get" -> getMachineSettings(ctx)
+                "machine_settings_set" -> applyMachineSetting(ctx, payload)
                 else -> JSONObject().put("ok", false).put("error", "Unknown platform action: $action")
             }
             result.toString()
@@ -654,20 +660,237 @@ object RustBridge {
         return ref.get()
     }
 
+    private fun handleUnlockDevice(ctx: Context, pinOrPass: String): JSONObject {
+        wakeScreen(ctx)
+        Thread.sleep(450)
+        val km = ctx.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        if (!km.isKeyguardLocked) {
+            return JSONObject().put("ok", true).put("unlocked", true).put("message", "Màn hình Android đã được bật & mở khóa!")
+        }
+        val acc = TunLinkAccessibilityService.instance
+            ?: return JSONObject().put("ok", false).put("error", "Cần bật quyền Trợ năng (TunLink AI Remote Control) để vuốt & nhập PIN mở khóa Android.")
+
+        acc.swipeNormalized(0.5, 0.82, 0.5, 0.22, 320L)
+        Thread.sleep(600)
+        if (!km.isKeyguardLocked) {
+            return JSONObject().put("ok", true).put("unlocked", true).put("message", "Đã vuốt mở khóa màn hình Android!")
+        }
+        val secret = pinOrPass.trim()
+        if (secret.isEmpty()) {
+            return JSONObject()
+                .put("ok", false)
+                .put("needsPin", true)
+                .put("error", "Điện thoại có khóa PIN/mật khẩu. Hãy lưu mã PIN trong mục '🔑 Tự đăng nhập' trên PC để mở khóa tự động!")
+        }
+        acc.enterPinOrPassword(secret)
+        Thread.sleep(700)
+        val unlockedNow = !km.isKeyguardLocked
+        return if (unlockedNow) {
+            JSONObject().put("ok", true).put("unlocked", true).put("message", "🔓 Đã mở khóa & đăng nhập Android thành công!")
+        } else {
+            JSONObject().put("ok", true).put("unlocked", false).put("message", "Đã gửi PIN/mật khẩu mở khóa — hãy kiểm tra màn hình Remote nếu máy yêu cầu nhấn thêm.")
+        }
+    }
+
+    private fun tryPrivilegedPowerCommand(cmd: String): Boolean {
+        return try {
+            val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+            val exited = proc.waitFor(1500, TimeUnit.MILLISECONDS)
+            exited && proc.exitValue() == 0
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun handlePowerAction(ctx: Context, mode: String): JSONObject {
+        val isRestart = mode == "restart"
+        val shellCmd = if (isRestart) "reboot" else "reboot -p"
+        if (tryPrivilegedPowerCommand(shellCmd)) {
+            return JSONObject().put("ok", true).put(
+                "message",
+                if (isRestart) "Đang khởi động lại Android (root)..." else "Đang tắt nguồn Android (root)..."
+            )
+        }
+        val acc = TunLinkAccessibilityService.instance
+            ?: return JSONObject().put("ok", false).put("error", "Cần bật quyền Trợ năng (TunLink AI Remote Control) để mở menu nguồn Android.")
+
+        wakeScreen(ctx)
+        Thread.sleep(300)
+        if (!acc.performKey("power")) {
+            return JSONObject().put("ok", false).put("error", "Không mở được menu nguồn trên thiết bị Android này.")
+        }
+        Thread.sleep(800)
+        val labels = if (isRestart) {
+            listOf("khởi động lại", "restart", "reboot")
+        } else {
+            listOf("tắt nguồn", "power off", "shut down", "shutdown")
+        }
+        val tappedFirst = acc.findAndTapByLabels(labels)
+        if (!tappedFirst) {
+            return JSONObject().put("ok", true).put(
+                "dialogOpened",
+                true
+            ).put("message", "Đã mở menu nguồn trên Android — chạm nút nguồn trên màn hình Remote để xác nhận.")
+        }
+        Thread.sleep(650)
+        // Samsung One UI & several OEMs require a second confirmation tap on the power button/dialog
+        acc.findAndTapByLabels(labels + listOf("ok", "xác nhận", "confirm", "chạm lại để khởi động lại", "chạm lại để tắt nguồn"))
+        return JSONObject().put("ok", true).put(
+            "message",
+            if (isRestart) "🔄 Đã kích hoạt khởi động lại điện thoại Android!" else "⏻ Đã kích hoạt tắt nguồn điện thoại Android!"
+        )
+    }
+
+    private fun setKeepAwake(ctx: Context, enable: Boolean) {
+        try {
+            if (enable) {
+                if (keepAwakeLock?.isHeld != true) {
+                    val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+                    @Suppress("DEPRECATION")
+                    val wl = pm.newWakeLock(
+                        PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                        "TunLink:KeepAwake"
+                    )
+                    wl.acquire(12 * 60 * 60 * 1000L)
+                    keepAwakeLock = wl
+                }
+            } else {
+                if (keepAwakeLock?.isHeld == true) {
+                    keepAwakeLock?.release()
+                }
+                keepAwakeLock = null
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun getMachineSettings(ctx: Context): JSONObject {
+        val canWrite = Settings.System.canWrite(ctx)
+        val rawBright = try {
+            Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+        } catch (_: Throwable) {
+            128
+        }
+        val pct = ((rawBright.coerceIn(0, 255) * 100.0) / 255.0).toInt().coerceIn(0, 100)
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxVol)
+        val volPct = ((curVol * 100.0) / maxVol).toInt()
+        val keepAwake = keepAwakeLock?.isHeld == true
+
+        return JSONObject().apply {
+            put("ok", true)
+            put("platform", "android")
+            put("canWriteSettings", canWrite)
+            put("brightness", JSONObject().put("supported", true).put("percent", pct).put("needsPermission", !canWrite))
+            put("volume", JSONObject().put("percent", volPct).put("max", maxVol))
+            put("keepAwake", keepAwake)
+            put("autoSleep", JSONObject().put("supported", true).put("disabled", keepAwake))
+            put("autoScreenOff", JSONObject().put("supported", true).put("disabled", keepAwake))
+            put("autoShutdown", JSONObject().put("supported", false).put("disabled", true))
+            put("lidAction", JSONObject().put("supported", false).put("ignoreOnLidClose", false))
+            put("powerPlan", JSONObject().put("supported", false).put("current", "android"))
+        }
+    }
+
+    private fun applyMachineSetting(ctx: Context, payload: JSONObject): JSONObject {
+        val act = payload.optString("action", "").lowercase().trim()
+        when (act) {
+            "screen_on" -> {
+                wakeScreen(ctx)
+                return JSONObject().put("ok", true).put("message", "Đã bật / đánh thức màn hình Android.")
+            }
+            "screen_off", "lock" -> {
+                val ok = TunLinkAccessibilityService.instance?.performKey("lock") ?: false
+                return JSONObject().put("ok", ok).put("message", if (ok) "Đã tắt & khóa màn hình Android." else "Cần bật Trợ năng để khóa màn hình.")
+            }
+            "disable_auto_sleep", "disable_screen_off" -> {
+                setKeepAwake(ctx, true)
+                return JSONObject().put("ok", true).put("message", "Đã bật chế độ giữ sáng màn hình Android (chống tự ngủ).")
+            }
+            "enable_auto_sleep", "enable_screen_off" -> {
+                setKeepAwake(ctx, false)
+                return JSONObject().put("ok", true).put("message", "Đã tắt giữ sáng — Android sẽ tự ngủ theo cài đặt máy.")
+            }
+            "brightness_up", "brightness_down", "brightness_max", "brightness_min", "brightness_set" -> {
+                if (!Settings.System.canWrite(ctx)) {
+                    try {
+                        val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${ctx.packageName}")).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        ctx.startActivity(intent)
+                    } catch (_: Throwable) {}
+                    return JSONObject()
+                        .put("ok", false)
+                        .put("error", "Cần cấp quyền 'Thay đổi cài đặt hệ thống (Write Settings)' trên điện thoại — đã mở màn hình cấp quyền!")
+                }
+                val curRaw = Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+                val curPct = ((curRaw.coerceIn(0, 255) * 100.0) / 255.0).toInt()
+                val targetPct = when (act) {
+                    "brightness_up" -> (curPct + 15).coerceIn(5, 100)
+                    "brightness_down" -> (curPct - 15).coerceIn(5, 100)
+                    "brightness_max" -> 100
+                    "brightness_min" -> 10
+                    else -> payload.optInt("value", 50).coerceIn(1, 100)
+                }
+                val rawVal = ((targetPct * 255.0) / 100.0).toInt().coerceIn(2, 255)
+                try {
+                    Settings.System.putInt(
+                        ctx.contentResolver,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                    )
+                } catch (_: Throwable) {}
+                Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, rawVal)
+                return JSONObject()
+                    .put("ok", true)
+                    .put("brightnessPercent", targetPct)
+                    .put("message", "☀️ Đã chỉnh độ sáng Android thành $targetPct%.")
+            }
+            else -> return JSONObject().put("ok", false).put("error", "Android chưa hỗ trợ cài đặt: $act")
+        }
+    }
+
     private fun handleControl(ctx: Context, payload: JSONObject): JSONObject {
         val act = payload.optString("action", "").lowercase()
         return when (act) {
-            "wake" -> {
+            "wake", "screen_on" -> {
                 wakeScreen(ctx)
                 JSONObject().put("ok", true).put("message", "Đã đánh thức màn hình Android.")
             }
-            "lock" -> {
+            "lock", "sleep", "screen_off" -> {
                 val ok = TunLinkAccessibilityService.instance?.performKey("lock") ?: false
-                JSONObject().put("ok", ok).put("message", if (ok) "Đã khóa màn hình." else "Cần bật Trợ năng (Android 9+).")
+                JSONObject().put("ok", ok).put("message", if (ok) "Đã khóa & cho ngủ màn hình Android." else "Cần bật Trợ năng (Android 9+).")
             }
-            "volume_up" -> JSONObject().put("ok", adjustVolume(ctx, AudioManager.ADJUST_RAISE))
-            "volume_down" -> JSONObject().put("ok", adjustVolume(ctx, AudioManager.ADJUST_LOWER))
-            "volume_mute" -> JSONObject().put("ok", adjustVolume(ctx, AudioManager.ADJUST_TOGGLE_MUTE))
+            "unlock", "login" -> {
+                val pin = payload.optString("pin", payload.optString("password", ""))
+                handleUnlockDevice(ctx, pin)
+            }
+            "restart", "reboot" -> handlePowerAction(ctx, "restart")
+            "shutdown", "poweroff" -> handlePowerAction(ctx, "shutdown")
+            "cancel_shutdown" -> {
+                TunLinkAccessibilityService.instance?.performKey("back")
+                JSONObject().put("ok", true).put("message", "Đã đóng hộp thoại nguồn trên Android.")
+            }
+            "power_dialog" -> {
+                val ok = TunLinkAccessibilityService.instance?.performKey("power") ?: false
+                JSONObject().put("ok", ok).put("message", if (ok) "Đã mở hộp thoại nguồn Android." else "Cần bật Trợ năng.")
+            }
+            "home", "back", "recents", "notifications", "quick_settings" -> {
+                val ok = TunLinkAccessibilityService.instance?.performKey(act) ?: false
+                JSONObject().put("ok", ok).put("message", if (ok) "Đã gửi phím $act trên Android." else "Cần bật Trợ năng.")
+            }
+            "kill_process", "force_stop" -> {
+                val pkg = payload.optString("packageName", payload.optString("pid", "")).trim()
+                if (pkg.contains(".")) {
+                    val ok = tryPrivilegedPowerCommand("am force-stop $pkg")
+                    JSONObject().put("ok", ok).put("message", if (ok) "Đã dừng $pkg." else "Android không cho dừng ứng dụng khác nếu chưa root.")
+                } else {
+                    JSONObject().put("ok", false).put("error", "Android chỉ hỗ trợ dừng app khi có packageName và quyền root.")
+                }
+            }
+            "volume_up" -> JSONObject().put("ok", adjustVolume(ctx, AudioManager.ADJUST_RAISE)).put("message", "🔊 Đã tăng âm lượng Android.")
+            "volume_down" -> JSONObject().put("ok", adjustVolume(ctx, AudioManager.ADJUST_LOWER)).put("message", "🔉 Đã giảm âm lượng Android.")
+            "volume_mute" -> JSONObject().put("ok", adjustVolume(ctx, AudioManager.ADJUST_TOGGLE_MUTE)).put("message", "🔇 Đã bật/tắt tiếng Android.")
             "clipboard_get" -> JSONObject().put("ok", true).put("text", getClipboardSync(ctx))
             "clipboard_set" -> {
                 val txt = payload.optString("value", payload.optString("text", ""))
@@ -684,7 +907,7 @@ object RustBridge {
                 AppUpdater.toJson(ctx).put("message", "Đang kiểm tra bản cập nhật mới từ GitHub & Hub...")
             }
             "update_status" -> AppUpdater.toJson(ctx)
-            else -> JSONObject().put("ok", false).put("error", "Android không hỗ trợ lệnh nguồn: $act")
+            else -> JSONObject().put("ok", false).put("error", "Android chưa hỗ trợ lệnh: $act")
         }
     }
 }
