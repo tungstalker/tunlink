@@ -204,7 +204,7 @@
           <span id="dt-header-badge" class="ctx-badge dt-hdr-pill" title="Trạng thái bộ lập lịch Daily Task">📅 Daily: 0 bật</span>
           <button type="button" id="btn-fullscreen-toggle" class="btn btn-xs btn-ghost" title="Bật / Tắt toàn màn hình trình duyệt">⛶ Full</button>
           <button type="button" id="btn-toggle-right-dock" class="btn btn-xs btn-accent" title="Ẩn / Hiện cột Module bên phải">🧩 Module <span id="right-dock-count-badge" class="mini-count">3</span></button>
-          <button type="button" id="btn-open-skills-rules" class="btn btn-xs btn-accent" title="Cài đặt Skill và Rule cho Local AI">⚡ Skill &amp; Rule <span id="skills-rules-count-badge" class="mini-count">0</span></button>
+          <button type="button" id="btn-open-skills-rules" class="btn btn-xs btn-accent" title="Cài đặt Skill, Rule, Harness, Lưu ý &amp; Ma trận file cho dự án">🧩 Skill • Rule • Harness <span id="skills-rules-count-badge" class="mini-count">0</span></button>
           <div id="chat-ui-mode-switcher" class="ui-mode-switcher" role="group" aria-label="Chế độ Chat Easy / Advanced">
             <button type="button" id="btn-chat-mode-easy" class="ui-mode-btn" data-ui-mode="easy" title="Giao diện Chat đơn giản, chỉ hiện khung chat &amp; danh sách hội thoại">✨ <span>Easy</span></button>
             <button type="button" id="btn-chat-mode-advanced" class="ui-mode-btn active" data-ui-mode="advanced" title="Giao diện Chat đầy đủ tất cả cài đặt, sao lưu &amp; module">🛠️ <span>Advanced</span></button>
@@ -1189,24 +1189,26 @@
     </div>
   </div>
 
-  <!-- Modal 6: Local AI Skills & Rules Studio (Advanced Chat) -->
-  <div id="skills-rules-modal" class="chat-modal hidden" role="dialog" aria-modal="true" aria-label="Cài đặt Skill &amp; Rule cho Local AI">
+  <!-- Modal 6: Project Studio (Skills, Rules, Harness, User Notes & Dependency Matrix — Easy & Advanced) -->
+  <div id="skills-rules-modal" class="chat-modal hidden" role="dialog" aria-modal="true" aria-label="Cấu hình Dự án: Skill, Rule, Harness &amp; Ma trận">
     <div class="chat-modal-card chat-modal-xl">
       <div class="chat-modal-head">
         <div class="lac-head-title">
-          <strong>⚡ Skill &amp; Rule cho Local AI</strong>
+          <strong>🧩 Cấu hình Dự án: Skill • Rule • Harness • Ma trận</strong>
           <span id="sr-scope-pill" class="pill pill-done">🌐 Áp dụng toàn cục</span>
         </div>
         <button type="button" id="btn-close-skills-rules" class="btn btn-xs btn-ghost">✕</button>
       </div>
 
       <p class="hdr-sub" style="margin:0 0 8px;">
-        Cài đặt <strong>Skill</strong> (kỹ năng chuyên môn) và <strong>Rule</strong> (quy tắc bắt buộc) để Local AI tự động tuân thủ khi trả lời và lập kế hoạch.
+        Thiết lập <strong>Skill</strong>, <strong>Rule</strong>, <strong>Harness</strong>, <strong>Lưu ý người dùng</strong> &amp; xem <strong>Ma trận liên kết file</strong> — áp dụng đồng nhất cho cả <strong>Local AI (Ollama / Strata)</strong>, <strong>API</strong> và <strong>CLI</strong>.
       </p>
 
       <div class="sr-tabs" role="tablist">
         <button type="button" class="sr-tab active" data-sr-tab="skills">⚡ Skills (<span id="sr-count-skills">0</span>)</button>
         <button type="button" class="sr-tab" data-sr-tab="rules">🛡️ Rules (<span id="sr-count-rules">0</span>)</button>
+        <button type="button" class="sr-tab" data-sr-tab="harness">🧪 Harness &amp; Lưu ý</button>
+        <button type="button" class="sr-tab" data-sr-tab="matrix">🕸️ Ma trận Dự án</button>
         <button type="button" class="sr-tab" data-sr-tab="templates">📦 Kho mẫu cài nhanh</button>
       </div>
 
@@ -1309,7 +1311,71 @@
         </form>
       </div>
 
-      <!-- TAB 3: BUILTIN TEMPLATES -->
+      <!-- TAB 3: HARNESS & USER NOTES -->
+      <div id="sr-pane-harness" class="sr-pane hidden">
+        <form id="sr-harness-form" class="dt-form-box sr-form-box">
+          <div class="dt-box-head">
+            <strong>🧪 Harness kiểm chứng &amp; Lưu ý từ người dùng</strong>
+            <select id="sr-harness-scope" class="hdr-model-select" style="max-width:220px;">
+              <option value="project">📁 Chỉ dự án đang mở</option>
+              <option value="global">🌐 Toàn cục (Mọi dự án)</option>
+            </select>
+          </div>
+          <label class="cfg-field">
+            <span>📝 Lưu ý quan trọng từ người dùng (bối cảnh dự án, vùng cấm sửa, quy ước bắt buộc)</span>
+            <textarea id="sr-user-notes" rows="4" placeholder="Ví dụ: Không sửa thư mục data/. Khi đụng tới server.mjs luôn kiểm tra các route trong router chính và giữ nguyên cấu trúc ESM zero-dependency..."></textarea>
+          </label>
+          <div class="dt-form-grid-2">
+            <label class="cfg-field">
+              <span>🧪 Lệnh chạy Test (Verify Command)</span>
+              <input id="sr-harness-test" type="text" placeholder="vd: node --test tests/*.test.mjs" />
+            </label>
+            <label class="cfg-field">
+              <span>🔧 Lệnh Build / Syntax Check</span>
+              <input id="sr-harness-build" type="text" placeholder="vd: node --check src/server.mjs" />
+            </label>
+          </div>
+          <label class="cfg-field">
+            <span>🧹 Lệnh Lint / Format (tùy chọn)</span>
+            <input id="sr-harness-lint" type="text" placeholder="vd: npm run lint" />
+          </label>
+          <label class="cfg-field">
+            <span>✅ Checklist kiểm chứng bắt buộc (Harness Checklist)</span>
+            <textarea id="sr-harness-checklist" rows="3" placeholder="Ví dụ: 1. Kiểm tra file liên quan trong Ma trận. 2. Chạy node --check &amp; test. 3. Báo đúng file đã sửa &amp; kết quả chạy thực tế."></textarea>
+          </label>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;cursor:pointer;">
+              <input type="checkbox" id="sr-harness-auto-verify" checked />
+              <span>Yêu cầu Local AI, API và CLI luôn tự đối chiếu Harness trước khi báo xong</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;cursor:pointer;">
+              <input type="checkbox" id="sr-harness-include-matrix" checked />
+              <span>Tự động gửi tóm tắt Ma trận liên kết file của dự án vào prompt AI</span>
+            </label>
+          </div>
+          <div class="chat-modal-foot">
+            <button type="submit" id="btn-sr-harness-save" class="btn btn-xs btn-primary">💾 Lưu Harness &amp; Lưu ý</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- TAB 4: PROJECT DEPENDENCY MATRIX -->
+      <div id="sr-pane-matrix" class="sr-pane hidden">
+        <div class="sr-matrix-toolbar">
+          <input id="sr-matrix-search" type="search" placeholder="🔎 Lọc theo tên file (vd: server.mjs, chat.js)..." style="flex:1;min-width:170px;" />
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-xs btn-primary sr-matrix-view-btn active" data-matrix-view="table">📋 Bảng liên kết</button>
+            <button type="button" class="btn btn-xs btn-ghost sr-matrix-view-btn" data-matrix-view="grid">⊞ Lưới N×N</button>
+            <button type="button" id="btn-sr-matrix-refresh" class="btn btn-xs btn-accent">🔄 Quét lại</button>
+          </div>
+        </div>
+        <div id="sr-matrix-summary" class="sr-matrix-summary">Chọn một dự án rồi bấm Tab này để quét cấu trúc liên kết giữa các file.</div>
+        <div id="sr-matrix-content" class="sr-matrix-content">
+          <div class="dock-empty">Chưa quét ma trận liên kết file.</div>
+        </div>
+      </div>
+
+      <!-- TAB 5: BUILTIN TEMPLATES -->
       <div id="sr-pane-templates" class="sr-pane hidden">
         <div class="sr-tpl-toolbar">
           <span class="hdr-sub">Phạm vi khi bấm cài nhanh:</span>

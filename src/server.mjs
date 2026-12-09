@@ -243,6 +243,7 @@ import {
 } from './external-api.mjs';
 import { CustomizationManager } from './customizations.mjs';
 import { LocalAiSkillManager } from './local-ai-skills.mjs';
+import { analyzeProjectDependencyMatrix } from './project-matrix.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 import { getMachineHardwareId, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 import {
@@ -253,7 +254,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.42';
+let APP_VERSION = '5.18.43';
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const pkgVer = String(pkg?.version || '').trim();
@@ -6042,8 +6043,56 @@ async function handleRequest(req, res) {
             });
             return sendJson(res, 200, { ok: true, item, state: localAiSkills.getPublicState({ workspaceKey: body?.workspaceKey || '' }) });
           }
+          if (req.method === 'POST' && pathname === '/api/chat/skills-rules/profile') {
+            const body = await readJsonBody(req);
+            const wsKey = body?.workspaceKey || body?.projectKey || '';
+            const profile = localAiSkills.upsertProjectProfile(wsKey, body || {});
+            return sendJson(res, 200, { ok: true, profile, state: localAiSkills.getPublicState({ workspaceKey: wsKey }) });
+          }
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi xử lý Skill & Rule.' });
+        }
+      }
+
+      if (req.method === 'GET' && pathname === '/api/chat/project-matrix') {
+        try {
+          const hostNodeId = url.searchParams.get('hostNodeId') || config.nodeId;
+          const projectId = url.searchParams.get('projectId') || '';
+          if (!projectId) {
+            return sendJson(res, 400, { ok: false, error: 'Chưa chọn dự án để phân tích ma trận liên kết file.' });
+          }
+          const resolved = findLinkedTarget(hostNodeId, projectId);
+          if (!resolved) {
+            return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy chứa dự án.' });
+          }
+          if (resolved.isSelf) {
+            const proj = (config.projects || []).find((p) => p.id === projectId || p.name === projectId);
+            if (!proj) return sendJson(res, 404, { ok: false, error: `Không tìm thấy dự án "${projectId}".` });
+            const out = analyzeProjectDependencyMatrix(proj.path);
+            localAiSkills.updateCachedMatrixSummary(`${config.nodeId}:${proj.id}`, out.promptSummary || '');
+            return sendJson(res, 200, {
+              ok: true,
+              hostNodeId: config.nodeId,
+              hostNodeName: config.nodeName,
+              projectId: proj.id,
+              projectName: proj.name,
+              ...out
+            });
+          }
+          if (!resolved.node.online) {
+            return sendJson(res, 503, { ok: false, error: 'Máy chứa dự án đang offline.' });
+          }
+          const remoteRes = await peerFetch(resolved, `/api/swarm/project-matrix?projectId=${encodeURIComponent(projectId)}`, {
+            method: 'GET',
+            timeoutMs: 25000
+          });
+          const data = await readJsonSafe(remoteRes);
+          if (remoteRes.ok && data?.promptSummary) {
+            localAiSkills.updateCachedMatrixSummary(`${resolved.node.nodeId}:${projectId}`, data.promptSummary);
+          }
+          return sendJson(res, remoteRes.status, data);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi phân tích ma trận dự án.' });
         }
       }
 
@@ -14699,6 +14748,25 @@ async function handleRequest(req, res) {
       if (req.method === 'GET' && pathname === '/api/swarm/project-tree') {
         const projectId = url.searchParams.get('projectId') || '';
         return sendJson(res, 200, getHostProjectTree(config, projectId));
+      }
+
+      if (req.method === 'GET' && pathname === '/api/swarm/project-matrix') {
+        try {
+          const projectId = url.searchParams.get('projectId') || '';
+          const proj = (config.projects || []).find((p) => p.id === projectId || p.name === projectId);
+          if (!proj) return sendJson(res, 404, { ok: false, error: `Không tìm thấy dự án "${projectId}" trên máy này.` });
+          const out = analyzeProjectDependencyMatrix(proj.path);
+          return sendJson(res, 200, {
+            ok: true,
+            hostNodeId: config.nodeId,
+            hostNodeName: config.nodeName,
+            projectId: proj.id,
+            projectName: proj.name,
+            ...out
+          });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi quét ma trận liên kết file.' });
+        }
       }
 
       if (req.method === 'POST' && pathname === '/api/swarm/read-files') {

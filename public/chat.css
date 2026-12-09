@@ -3155,6 +3155,147 @@ html[data-theme="light"] .diff-line.diff-hunk {
   font-size: 0.82rem;
 }
 
+.sr-matrix-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sr-matrix-toolbar input[type="search"] {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(7, 11, 20, 0.85);
+  color: var(--text);
+  font-size: 0.82rem;
+}
+.sr-matrix-summary {
+  font-size: 0.8rem;
+  color: var(--muted);
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid var(--border);
+}
+.sr-matrix-table-wrap,
+.sr-matrix-grid-wrap {
+  max-height: 390px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(9, 14, 26, 0.85);
+}
+.sr-matrix-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+.sr-matrix-table th,
+.sr-matrix-table td {
+  padding: 7px 9px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  vertical-align: top;
+  text-align: left;
+}
+.sr-matrix-table th {
+  position: sticky;
+  top: 0;
+  background: rgba(15, 23, 42, 0.96);
+  z-index: 2;
+  font-weight: 700;
+}
+.sr-mx-file {
+  word-break: break-all;
+}
+.sr-mx-sub {
+  font-size: 0.71rem;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.sr-matrix-chip {
+  display: inline-block;
+  margin: 2px 4px 2px 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(30, 41, 59, 0.8);
+  color: #e2e8f0;
+  cursor: pointer;
+}
+.sr-matrix-chip.is-out {
+  border-color: rgba(56, 189, 248, 0.4);
+  color: #7dd3fc;
+}
+.sr-matrix-chip.is-in {
+  border-color: rgba(52, 211, 153, 0.4);
+  color: #6ee7b7;
+}
+.sr-matrix-chip:hover {
+  filter: brightness(1.15);
+}
+.sr-matrix-legend {
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.sr-matrix-legend span {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-weight: 700;
+}
+.sr-matrix-grid {
+  border-collapse: collapse;
+  font-size: 0.72rem;
+}
+.sr-matrix-grid th,
+.sr-matrix-grid td {
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  padding: 4px 6px;
+  text-align: center;
+  white-space: nowrap;
+}
+.sr-matrix-grid thead th {
+  position: sticky;
+  top: 0;
+  background: rgba(15, 23, 42, 0.96);
+  z-index: 2;
+}
+.sr-matrix-grid tbody th {
+  text-align: left;
+  position: sticky;
+  left: 0;
+  background: rgba(15, 23, 42, 0.96);
+  cursor: pointer;
+  z-index: 1;
+}
+.mx-out { background: rgba(14, 165, 233, 0.22); color: #7dd3fc; font-weight: 700; }
+.mx-in { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; font-weight: 700; }
+.mx-both { background: rgba(168, 85, 247, 0.26); color: #d8b4fe; font-weight: 700; }
+.mx-self { background: rgba(148, 163, 184, 0.12); color: var(--muted); }
+.mx-none { color: rgba(148, 163, 184, 0.35); }
+html[data-theme="light"] .sr-matrix-table-wrap,
+html[data-theme="light"] .sr-matrix-grid-wrap,
+html[data-theme="light"] .sr-matrix-summary {
+  background: #ffffff;
+}
+html[data-theme="light"] .sr-matrix-table th,
+html[data-theme="light"] .sr-matrix-grid thead th,
+html[data-theme="light"] .sr-matrix-grid tbody th {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+html[data-theme="light"] .sr-matrix-chip.is-out {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+html[data-theme="light"] .sr-matrix-chip.is-in {
+  background: #dcfce7;
+  color: #15803d;
+}
+
 /* =====================================================================
    Antigravity-Style Prompt Queue, Stop Button & Live Step Progress
    ===================================================================== */

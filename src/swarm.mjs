@@ -33,6 +33,7 @@ import {
   scoreNodeForSubtask,
   buildExecutionWaves
 } from './workflow-engine.mjs';
+import { analyzeProjectDependencyMatrix } from './project-matrix.mjs';
 import { extractNasActionsFromReply } from './nas-webdav.mjs';
 import { buildVmSummaryForAiPrompt, extractVmActionsFromReply } from './vm-manager.mjs';
 import { getToolsStatus as defaultGetToolsStatus, buildInstalledToolsPromptBlock } from './tool-installer.mjs';
@@ -2150,7 +2151,10 @@ export class SwarmOrchestrator {
     }
 
     // CLI Engine (agy, claude, opencode, codex, gemini)
-    const promptText = prompt || messages.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n\n');
+    const sysMsg = (messages || []).find((m) => m && m.role === 'system' && m.content)?.content || '';
+    const promptText = prompt
+      ? (sysMsg ? `${sysMsg}\n\n---\n\n${prompt}` : prompt)
+      : messages.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n\n');
     const workerRes = await this.dispatchWorkerSubtask({
       targetNodeId: resolved.isSelf ? cfg.nodeId : resolved.node.nodeId,
       engine,
@@ -3090,8 +3094,31 @@ export class SwarmOrchestrator {
     };
 
     const jobWorkspaceKey = makeWorkspaceKey(job.hostNodeId, job.projectId);
+    let matrixSummaryForPrompt = '';
+    if (this.localAiSkills && jobWorkspaceKey && jobWorkspaceKey !== '__global__' && job.projectId) {
+      try {
+        const prof = this.localAiSkills.getProjectProfile(jobWorkspaceKey);
+        if (prof.includeMatrixInPrompt && !prof.cachedMatrixSummary) {
+          const resolvedProjHost = this.resolveTarget(job.hostNodeId, job.projectId);
+          if (resolvedProjHost?.isSelf) {
+            const cfgProj = (this.getConfig?.()?.projects || []).find((p) => p.id === job.projectId || p.name === job.projectId);
+            if (cfgProj?.path && fs.existsSync(cfgProj.path)) {
+              const mx = analyzeProjectDependencyMatrix(cfgProj.path);
+              matrixSummaryForPrompt = mx.promptSummary || '';
+              if (matrixSummaryForPrompt) {
+                this.localAiSkills.updateCachedMatrixSummary(jobWorkspaceKey, matrixSummaryForPrompt);
+              }
+            }
+          }
+        }
+      } catch {}
+    }
     const skillsRulesHint = this.localAiSkills
-      ? this.localAiSkills.buildPromptContext({ instruction: job.instruction, workspaceKey: jobWorkspaceKey })
+      ? this.localAiSkills.buildPromptContext({
+          instruction: job.instruction,
+          workspaceKey: jobWorkspaceKey,
+          matrixSummary: matrixSummaryForPrompt
+        })
       : '';
 
     // 1. Direct Chat Mode (fast 1-on-1 reply from chosen AI — isolated to job.conversationId!)

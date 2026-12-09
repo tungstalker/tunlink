@@ -5243,6 +5243,8 @@ window.selectConversation = async function (convId, hostNodeId, projectId) {
 
   syncRightDockToWorkspace();
   updateActiveWorkspaceBadge();
+  projectMatrixState = null;
+  fetchSkillsRulesState();
   lastMsgFingerprint = '';
   lastWorkspaceTreeFingerprint = '';
   lastDailyFingerprint = '';
@@ -5387,6 +5389,8 @@ window.selectWorkspaceProject = async function (hostNodeId, projectId) {
   });
   syncRightDockToWorkspace();
   updateActiveWorkspaceBadge();
+  projectMatrixState = null;
+  fetchSkillsRulesState();
   lastMsgFingerprint = '';
   lastWorkspaceTreeFingerprint = '';
   lastDailyFingerprint = '';
@@ -6448,9 +6452,15 @@ init();
 let srState = {
   skills: [],
   rules: [],
+  profile: null,
+  globalProfile: null,
   templates: { skills: [], rules: [] },
   activeCounts: { skills: 0, rules: 0, total: 0 }
 };
+let projectMatrixState = null;
+let projectMatrixLoading = false;
+let projectMatrixViewMode = 'table';
+let projectMatrixFilterQuery = '';
 
 function getCurrentWorkspaceKeyForSkills() {
   const activeProj = typeof getActiveWorkspaceProject === 'function' ? getActiveWorkspaceProject() : null;
@@ -6647,15 +6657,181 @@ function renderSkillsRulesModal() {
         </div>`;
     }).join('');
   }
+
+  fillHarnessFormFromState();
+}
+
+function fillHarnessFormFromState() {
+  const wsKey = getCurrentWorkspaceKeyForSkills();
+  const scopeSel = document.getElementById('sr-harness-scope');
+  if (scopeSel && wsKey === '__global__') {
+    scopeSel.value = 'global';
+  }
+  const activeScope = scopeSel?.value || (wsKey !== '__global__' ? 'project' : 'global');
+  const prof = (activeScope === 'project' && wsKey !== '__global__')
+    ? (srState?.profile || {})
+    : (srState?.globalProfile || srState?.profile || {});
+  const h = prof.harness || {};
+
+  const notesEl = document.getElementById('sr-user-notes');
+  const testEl = document.getElementById('sr-harness-test');
+  const buildEl = document.getElementById('sr-harness-build');
+  const lintEl = document.getElementById('sr-harness-lint');
+  const chkEl = document.getElementById('sr-harness-checklist');
+  const autoEl = document.getElementById('sr-harness-auto-verify');
+  const incEl = document.getElementById('sr-harness-include-matrix');
+
+  if (notesEl) notesEl.value = prof.userNotes || '';
+  if (testEl) testEl.value = h.testCommand || '';
+  if (buildEl) buildEl.value = h.buildCommand || '';
+  if (lintEl) lintEl.value = h.lintCommand || '';
+  if (chkEl) chkEl.value = h.verifyChecklist || '';
+  if (autoEl) autoEl.checked = h.autoVerify !== false;
+  if (incEl) incEl.checked = prof.includeMatrixInPrompt !== false;
+}
+
+async function fetchProjectDependencyMatrix(force = false) {
+  const activeProj = typeof getActiveWorkspaceProject === 'function' ? getActiveWorkspaceProject() : null;
+  const sumEl = document.getElementById('sr-matrix-summary');
+  const bodyEl = document.getElementById('sr-matrix-content');
+  if (!activeProj?.hostNodeId || !activeProj?.projectId) {
+    if (sumEl) sumEl.textContent = '⚠️ Bạn chưa chọn dự án nào. Hãy chọn 1 dự án ở cột trái (hoặc tạo dự án bằng nút ➕ Dự án) để xem Ma trận liên kết file.';
+    if (bodyEl) bodyEl.innerHTML = '<div class="dock-empty">Chưa có dự án được chọn.</div>';
+    return;
+  }
+  const targetKey = `${activeProj.hostNodeId}:${activeProj.projectId}`;
+  if (!force && projectMatrixState && projectMatrixState._key === targetKey) {
+    renderProjectMatrixPane();
+    return;
+  }
+  if (projectMatrixLoading) return;
+  projectMatrixLoading = true;
+  if (sumEl) sumEl.textContent = `⏳ Đang quét liên kết giữa các file của dự án "${activeProj.projectName}"...`;
+  try {
+    const res = await fetch(`/api/chat/project-matrix?hostNodeId=${encodeURIComponent(activeProj.hostNodeId)}&projectId=${encodeURIComponent(activeProj.projectId)}`, { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Không quét được ma trận liên kết file.');
+    }
+    projectMatrixState = { ...data, _key: targetKey };
+    renderProjectMatrixPane();
+  } catch (err) {
+    if (sumEl) sumEl.textContent = `❌ ${err.message}`;
+    if (bodyEl) bodyEl.innerHTML = `<div class="dock-empty">${esc(err.message)}</div>`;
+  } finally {
+    projectMatrixLoading = false;
+  }
+}
+
+window.filterProjectMatrixByFile = function (filePath) {
+  const inp = document.getElementById('sr-matrix-search');
+  projectMatrixFilterQuery = String(filePath || '');
+  if (inp) inp.value = projectMatrixFilterQuery;
+  renderProjectMatrixPane();
+};
+
+function renderProjectMatrixPane() {
+  const sumEl = document.getElementById('sr-matrix-summary');
+  const bodyEl = document.getElementById('sr-matrix-content');
+  if (!bodyEl) return;
+  if (!projectMatrixState) {
+    bodyEl.innerHTML = '<div class="dock-empty">Chưa có dữ liệu ma trận. Bấm 🔄 Quét lại.</div>';
+    return;
+  }
+  const s = projectMatrixState.summary || {};
+  if (sumEl) {
+    sumEl.innerHTML = `📁 <strong>${esc(projectMatrixState.projectName || '')}</strong> • <strong>${s.totalFiles || 0}</strong> file • <strong>${s.totalEdges || 0}</strong> liên kết • 🌟 ${s.hubCount || 0} file trung tâm • 🏝️ ${s.orphanCount || 0} file độc lập`;
+  }
+
+  document.querySelectorAll('.sr-matrix-view-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.getAttribute('data-matrix-view') === projectMatrixViewMode);
+    btn.classList.toggle('btn-primary', btn.getAttribute('data-matrix-view') === projectMatrixViewMode);
+    btn.classList.toggle('btn-ghost', btn.getAttribute('data-matrix-view') !== projectMatrixViewMode);
+  });
+
+  if (projectMatrixViewMode === 'grid') {
+    const top = projectMatrixState.matrixTop || { labels: [], cells: [] };
+    if (!top.labels || top.labels.length === 0) {
+      bodyEl.innerHTML = '<div class="dock-empty">Chưa phát hiện liên kết import/link trực tiếp giữa các file để vẽ lưới N×N.</div>';
+      return;
+    }
+    const shortName = (p) => String(p).split('/').pop();
+    const headCols = top.labels.map((p, idx) => `<th title="${esc(p)}">${idx + 1}. ${esc(shortName(p))}</th>`).join('');
+    const rowsHtml = top.labels.map((rowPath, rIdx) => {
+      const colsHtml = (top.cells[rIdx] || []).map((val, cIdx) => {
+        if (val === -1) return '<td class="mx-self" title="Chính nó">—</td>';
+        if (val === 3) return `<td class="mx-both" title="${esc(rowPath)} ⇄ ${esc(top.labels[cIdx])}">⇄</td>`;
+        if (val === 1) return `<td class="mx-out" title="${esc(rowPath)} → gọi ${esc(top.labels[cIdx])}">→</td>`;
+        if (val === 2) return `<td class="mx-in" title="${esc(rowPath)} ← được gọi bởi ${esc(top.labels[cIdx])}">←</td>`;
+        return '<td class="mx-none">·</td>';
+      }).join('');
+      return `<tr><th title="${esc(rowPath)}" onclick="filterProjectMatrixByFile('${escJsAttr(rowPath)}')">${rIdx + 1}. ${esc(rowPath)}</th>${colsHtml}</tr>`;
+    }).join('');
+    bodyEl.innerHTML = `
+      <div class="sr-matrix-legend">Chú thích (Hàng đối chiếu với Cột): <span class="mx-out">→ Gọi tới</span> • <span class="mx-in">← Được gọi bởi</span> • <span class="mx-both">⇄ Liên kết 2 chiều</span> (Top ${top.labels.length} file kết nối nhiều nhất)</div>
+      <div class="sr-matrix-grid-wrap">
+        <table class="sr-matrix-grid">
+          <thead><tr><th>File</th>${headCols}</tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>`;
+    return;
+  }
+
+  const q = String(projectMatrixFilterQuery || '').trim().toLowerCase();
+  const files = (projectMatrixState.files || []).filter((f) => {
+    if (!q) return true;
+    return f.path.toLowerCase().includes(q)
+      || (f.imports || []).some((x) => x.toLowerCase().includes(q))
+      || (f.importedBy || []).some((x) => x.toLowerCase().includes(q));
+  });
+
+  if (files.length === 0) {
+    bodyEl.innerHTML = '<div class="dock-empty">Không có file nào khớp bộ lọc.</div>';
+    return;
+  }
+
+  const renderChips = (arr, cls) => {
+    if (!arr || arr.length === 0) return '<span class="muted">—</span>';
+    return arr.slice(0, 12).map((p) => `<button type="button" class="sr-matrix-chip ${cls}" onclick="filterProjectMatrixByFile('${escJsAttr(p)}')" title="Bấm để lọc theo ${esc(p)}">${esc(p)}</button>`).join('')
+      + (arr.length > 12 ? `<span class="muted">+${arr.length - 12}</span>` : '');
+  };
+
+  bodyEl.innerHTML = `
+    <div class="sr-matrix-table-wrap">
+      <table class="sr-matrix-table">
+        <thead>
+          <tr>
+            <th>File dự án</th>
+            <th>Gọi tới (→ Imports)</th>
+            <th>Được gọi bởi (← Dependents)</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${files.slice(0, 120).map((f) => `
+            <tr>
+              <td>
+                <div class="sr-mx-file"><strong>${esc(f.path)}</strong></div>
+                <div class="sr-mx-sub">${f.linkCount} link • ${f.sizeKb} KB${f.externalDeps?.length ? ` • pkg: ${esc(f.externalDeps.slice(0, 3).join(', '))}` : ''}</div>
+              </td>
+              <td>${renderChips(f.imports, 'is-out')}</td>
+              <td>${renderChips(f.importedBy, 'is-in')}</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`;
 }
 
 function switchSkillsRulesTab(tabName) {
   document.querySelectorAll('#skills-rules-modal .sr-tab').forEach((btn) => {
     btn.classList.toggle('active', btn.getAttribute('data-sr-tab') === tabName);
   });
-  ['skills', 'rules', 'templates'].forEach((t) => {
+  ['skills', 'rules', 'harness', 'matrix', 'templates'].forEach((t) => {
     document.getElementById(`sr-pane-${t}`)?.classList.toggle('hidden', t !== tabName);
   });
+  if (tabName === 'matrix') {
+    fetchProjectDependencyMatrix(false);
+  }
 }
 
 function openSkillsRulesModal(initialTab = 'skills') {
@@ -6810,6 +6986,44 @@ function initSkillsRulesControls() {
     btn.addEventListener('click', () => switchSkillsRulesTab(btn.getAttribute('data-sr-tab') || 'skills'));
   });
   document.getElementById('sr-tpl-scope')?.addEventListener('change', () => renderSkillsRulesModal());
+  document.getElementById('sr-harness-scope')?.addEventListener('change', () => fillHarnessFormFromState());
+  document.getElementById('sr-matrix-search')?.addEventListener('input', (e) => {
+    projectMatrixFilterQuery = e.target.value || '';
+    renderProjectMatrixPane();
+  });
+  document.querySelectorAll('.sr-matrix-view-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      projectMatrixViewMode = btn.getAttribute('data-matrix-view') || 'table';
+      renderProjectMatrixPane();
+    });
+  });
+  document.getElementById('btn-sr-matrix-refresh')?.addEventListener('click', () => fetchProjectDependencyMatrix(true));
+  document.getElementById('sr-harness-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const wsKey = getCurrentWorkspaceKeyForSkills();
+    const scope = document.getElementById('sr-harness-scope')?.value || 'global';
+    const targetKey = (scope === 'project' && wsKey !== '__global__') ? wsKey : '__global__';
+    const res = await fetch('/api/chat/skills-rules/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        workspaceKey: targetKey,
+        userNotes: document.getElementById('sr-user-notes')?.value || '',
+        includeMatrixInPrompt: document.getElementById('sr-harness-include-matrix')?.checked !== false,
+        harness: {
+          testCommand: document.getElementById('sr-harness-test')?.value || '',
+          buildCommand: document.getElementById('sr-harness-build')?.value || '',
+          lintCommand: document.getElementById('sr-harness-lint')?.value || '',
+          verifyChecklist: document.getElementById('sr-harness-checklist')?.value || '',
+          autoVerify: document.getElementById('sr-harness-auto-verify')?.checked !== false
+        }
+      })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Lưu Harness & Lưu ý thất bại'}`);
+    await fetchSkillsRulesState();
+    showToast('✅ Đã lưu Harness & Lưu ý — áp dụng cho Local AI, API và CLI!');
+  });
   document.getElementById('btn-sr-skill-reset')?.addEventListener('click', resetSkillForm);
   document.getElementById('btn-sr-rule-reset')?.addEventListener('click', resetRuleForm);
 

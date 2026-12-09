@@ -239,17 +239,96 @@ export class LocalAiSkillManager {
   _loadState() {
     try {
       if (!fs.existsSync(this.statePath)) {
-        return { skills: [], rules: [] };
+        return { skills: [], rules: [], projectProfiles: {} };
       }
       const raw = fs.readFileSync(this.statePath, 'utf8');
       const parsed = JSON.parse(raw || '{}');
       return {
         skills: Array.isArray(parsed.skills) ? parsed.skills : [],
-        rules: Array.isArray(parsed.rules) ? parsed.rules : []
+        rules: Array.isArray(parsed.rules) ? parsed.rules : [],
+        projectProfiles: parsed.projectProfiles && typeof parsed.projectProfiles === 'object' && !Array.isArray(parsed.projectProfiles)
+          ? parsed.projectProfiles
+          : {}
       };
     } catch {
-      return { skills: [], rules: [] };
+      return { skills: [], rules: [], projectProfiles: {} };
     }
+  }
+
+  _normalizeProfileKey(workspaceKey = '') {
+    const k = cleanShortText(workspaceKey, 160);
+    return !k || k === '__global__' ? '__global__' : k;
+  }
+
+  _sanitizeProfile(raw = {}, key = '__global__') {
+    const h = raw?.harness && typeof raw.harness === 'object' ? raw.harness : {};
+    return {
+      workspaceKey: key,
+      harness: {
+        testCommand: cleanShortText(h.testCommand ?? raw.testCommand ?? '', 260),
+        buildCommand: cleanShortText(h.buildCommand ?? raw.buildCommand ?? '', 260),
+        lintCommand: cleanShortText(h.lintCommand ?? raw.lintCommand ?? '', 260),
+        verifyChecklist: String(h.verifyChecklist ?? raw.verifyChecklist ?? '').trim().slice(0, 6000),
+        autoVerify: h.autoVerify !== undefined ? Boolean(h.autoVerify) : (raw.autoVerify !== undefined ? Boolean(raw.autoVerify) : true)
+      },
+      userNotes: String(raw?.userNotes ?? '').trim().slice(0, SKILL_RULE_LIMITS.maxContentChars),
+      includeMatrixInPrompt: raw?.includeMatrixInPrompt !== undefined ? Boolean(raw.includeMatrixInPrompt) : true,
+      cachedMatrixSummary: String(raw?.cachedMatrixSummary ?? '').trim().slice(0, 4096),
+      updatedAt: raw?.updatedAt || null
+    };
+  }
+
+  getProjectProfile(workspaceKey = '') {
+    if (!this.state.projectProfiles || typeof this.state.projectProfiles !== 'object') {
+      this.state.projectProfiles = {};
+    }
+    const key = this._normalizeProfileKey(workspaceKey);
+    return this._sanitizeProfile(this.state.projectProfiles[key] || {}, key);
+  }
+
+  upsertProjectProfile(workspaceKey = '', payload = {}) {
+    if (!this.state.projectProfiles || typeof this.state.projectProfiles !== 'object') {
+      this.state.projectProfiles = {};
+    }
+    const key = this._normalizeProfileKey(workspaceKey);
+    const prev = this.getProjectProfile(key);
+    const next = this._sanitizeProfile({
+      harness: {
+        ...prev.harness,
+        ...(payload.harness && typeof payload.harness === 'object' ? payload.harness : {}),
+        ...(payload.testCommand !== undefined ? { testCommand: payload.testCommand } : {}),
+        ...(payload.buildCommand !== undefined ? { buildCommand: payload.buildCommand } : {}),
+        ...(payload.lintCommand !== undefined ? { lintCommand: payload.lintCommand } : {}),
+        ...(payload.verifyChecklist !== undefined ? { verifyChecklist: payload.verifyChecklist } : {}),
+        ...(payload.autoVerify !== undefined ? { autoVerify: payload.autoVerify } : {})
+      },
+      userNotes: payload.userNotes !== undefined ? payload.userNotes : prev.userNotes,
+      includeMatrixInPrompt: payload.includeMatrixInPrompt !== undefined ? payload.includeMatrixInPrompt : prev.includeMatrixInPrompt,
+      cachedMatrixSummary: prev.cachedMatrixSummary,
+      updatedAt: new Date().toISOString()
+    }, key);
+    this.state.projectProfiles[key] = next;
+    this._saveState();
+    return next;
+  }
+
+  updateCachedMatrixSummary(workspaceKey = '', promptSummary = '') {
+    if (!this.state.projectProfiles || typeof this.state.projectProfiles !== 'object') {
+      this.state.projectProfiles = {};
+    }
+    const key = this._normalizeProfileKey(workspaceKey);
+    if (key === '__global__') return null;
+    const prev = this.getProjectProfile(key);
+    const cleanSummary = String(promptSummary || '').trim().slice(0, 4096);
+    if (prev.cachedMatrixSummary === cleanSummary) return prev;
+    const next = {
+      ...prev,
+      cachedMatrixSummary: cleanSummary,
+      updatedAt: prev.updatedAt || new Date().toISOString()
+    };
+    this.state.projectProfiles[key] = next;
+    this._saveState();
+    return next;
   }
 
   _saveState() {
@@ -270,10 +349,25 @@ export class LocalAiSkillManager {
   getPublicState({ workspaceKey = '' } = {}) {
     const activeSkills = this.state.skills.filter((s) => this._matchesScope(s, workspaceKey)).length;
     const activeRules = this.state.rules.filter((r) => this._matchesScope(r, workspaceKey)).length;
+    const profile = this.getProjectProfile(workspaceKey);
+    const globalProfile = this.getProjectProfile('__global__');
+    const hasHarness = Boolean(
+      profile.harness.testCommand ||
+      profile.harness.buildCommand ||
+      profile.harness.lintCommand ||
+      profile.harness.verifyChecklist ||
+      globalProfile.harness.testCommand ||
+      globalProfile.harness.buildCommand ||
+      globalProfile.harness.lintCommand ||
+      globalProfile.harness.verifyChecklist
+    );
+    const hasUserNotes = Boolean(profile.userNotes || globalProfile.userNotes);
     return {
       ok: true,
       skills: this.state.skills,
       rules: this.state.rules,
+      profile,
+      globalProfile,
       templates: {
         skills: BUILTIN_SKILL_TEMPLATES,
         rules: BUILTIN_RULE_TEMPLATES
@@ -281,7 +375,9 @@ export class LocalAiSkillManager {
       activeCounts: {
         skills: activeSkills,
         rules: activeRules,
-        total: activeSkills + activeRules
+        hasHarness,
+        hasUserNotes,
+        total: activeSkills + activeRules + (hasHarness ? 1 : 0) + (hasUserNotes ? 1 : 0)
       }
     };
   }
@@ -469,8 +565,8 @@ export class LocalAiSkillManager {
     });
   }
 
-  buildPromptContext({ instruction = '', workspaceKey = '', maxChars = 6000 } = {}) {
-    const cap = Math.max(400, Number(maxChars) || 6000);
+  buildPromptContext({ instruction = '', workspaceKey = '', maxChars = 7600, matrixSummary = '' } = {}) {
+    const cap = Math.max(400, Number(maxChars) || 7600);
     const lowInst = String(instruction || '').toLowerCase();
 
     const priorityRank = { always: 0, high: 1, normal: 2 };
@@ -486,16 +582,57 @@ export class LocalAiSkillManager {
       return kws.some((kw) => kw && lowInst.includes(String(kw).toLowerCase()));
     });
 
-    if (matchedRules.length === 0 && matchedSkills.length === 0) return '';
+    const normKey = this._normalizeProfileKey(workspaceKey);
+    const globalProfile = this.getProjectProfile('__global__');
+    const projProfile = normKey !== '__global__' ? this.getProjectProfile(normKey) : null;
+
+    const notesParts = [
+      globalProfile.userNotes ? `[Toàn cục]\n${globalProfile.userNotes}` : '',
+      projProfile?.userNotes ? `[Dự án hiện tại]\n${projProfile.userNotes}` : ''
+    ].filter(Boolean);
+
+    const activeHarness = {
+      testCommand: projProfile?.harness?.testCommand || globalProfile.harness.testCommand,
+      buildCommand: projProfile?.harness?.buildCommand || globalProfile.harness.buildCommand,
+      lintCommand: projProfile?.harness?.lintCommand || globalProfile.harness.lintCommand,
+      verifyChecklist: [globalProfile.harness.verifyChecklist, projProfile?.harness?.verifyChecklist].filter(Boolean).join('\n'),
+      autoVerify: projProfile ? projProfile.harness.autoVerify : globalProfile.harness.autoVerify
+    };
+    const harnessLines = [
+      activeHarness.testCommand ? `- Lệnh Test: \`${activeHarness.testCommand}\`` : '',
+      activeHarness.buildCommand ? `- Lệnh Build / Check: \`${activeHarness.buildCommand}\`` : '',
+      activeHarness.lintCommand ? `- Lệnh Lint: \`${activeHarness.lintCommand}\`` : '',
+      activeHarness.verifyChecklist ? `- Checklist kiểm chứng:\n${activeHarness.verifyChecklist}` : '',
+      (activeHarness.testCommand || activeHarness.buildCommand || activeHarness.lintCommand || activeHarness.verifyChecklist) && activeHarness.autoVerify
+        ? '- Yêu cầu: Luôn đối chiếu/kiểm chứng đầy đủ theo Harness trên (áp dụng đồng nhất cho Local AI, API và CLI) trước khi kết luận xong.'
+        : ''
+    ].filter(Boolean);
+
+    const effectiveMatrix = (projProfile ? projProfile.includeMatrixInPrompt : globalProfile.includeMatrixInPrompt)
+      ? String(matrixSummary || projProfile?.cachedMatrixSummary || '').trim()
+      : '';
+
+    if (matchedRules.length === 0 && matchedSkills.length === 0 && notesParts.length === 0 && harnessLines.length === 0 && !effectiveMatrix) {
+      return '';
+    }
 
     const sections = [];
+    if (notesParts.length > 0) {
+      sections.push(`## 📝 LƯU Ý QUAN TRỌNG TỪ NGƯỜI DÙNG (USER NOTES)\n${notesParts.join('\n\n')}`);
+    }
+    if (harnessLines.length > 0) {
+      sections.push(`## 🧪 HARNESS & QUY TRÌNH KIỂM CHỨNG\n${harnessLines.join('\n')}`);
+    }
     if (matchedRules.length > 0) {
       const ruleLines = matchedRules.map((r) => `- [${r.priority.toUpperCase()}] ${r.name}: ${r.content}`);
-      sections.push(`## 🛡️ QUY TẮC BẮT BUỘC CHO LOCAL AI (RULES)\n${ruleLines.join('\n')}`);
+      sections.push(`## 🛡️ QUY TẮC BẮT BUỘC (RULES)\n${ruleLines.join('\n')}`);
     }
     if (matchedSkills.length > 0) {
       const skillLines = matchedSkills.map((s) => `### ${s.icon || '⚡'} ${s.name}\n${s.content}`);
       sections.push(`## ⚡ KỸ NĂNG ĐANG KÍCH HOẠT (SKILLS)\n${skillLines.join('\n\n')}`);
+    }
+    if (effectiveMatrix) {
+      sections.push(`## 🕸️ MA TRẬN LIÊN KẾT FILE DỰ ÁN\n${effectiveMatrix}`);
     }
 
     const joined = sections.join('\n\n');
