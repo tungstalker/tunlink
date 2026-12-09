@@ -1228,11 +1228,13 @@ window.addEventListener('keydown', (e) => {
   if (openConvMenuId) closeConvActionMenu();
   if (inlineRenamingConvId) cancelInlineRenameConversation();
   const lacModal = document.getElementById('local-autoconfig-modal');
+  const srModal = document.getElementById('skills-rules-modal');
   const projModal = document.getElementById('project-browser-modal');
   const dtModal = document.getElementById('daily-task-modal');
   const modModal = document.getElementById('chat-mod-picker-modal');
   const moveModal = document.getElementById('conv-move-modal');
   if (lacModal && !lacModal.classList.contains('hidden')) closeLocalAutoConfigModal();
+  if (srModal && !srModal.classList.contains('hidden')) closeSkillsRulesModal();
   if (projModal && !projModal.classList.contains('hidden')) closeProjectBrowserModal();
   if (dtModal && !dtModal.classList.contains('hidden')) closeDailyTaskModal();
   if (modModal && !modModal.classList.contains('hidden')) closeModulePickerModal();
@@ -6165,5 +6167,471 @@ initDailyTaskControls();
 initProjectWorkspaceControls();
 initProjectAllianceControls();
 initLocalAutoConfigControls();
+initSkillsRulesControls();
 initVoiceControls();
 init();
+
+// =====================================================================
+// Local AI Skills & Rules Studio (Advanced Chat)
+// =====================================================================
+let srState = {
+  skills: [],
+  rules: [],
+  templates: { skills: [], rules: [] },
+  activeCounts: { skills: 0, rules: 0, total: 0 }
+};
+
+function getCurrentWorkspaceKeyForSkills() {
+  const activeProj = typeof getActiveWorkspaceProject === 'function' ? getActiveWorkspaceProject() : null;
+  if (activeProj?.hostNodeId && activeProj?.projectId) {
+    return `${activeProj.hostNodeId}:${activeProj.projectId}`;
+  }
+  return '__global__';
+}
+
+function updateSkillsRulesBadges() {
+  const badge = document.getElementById('skills-rules-count-badge');
+  const cntSkills = document.getElementById('sr-count-skills');
+  const cntRules = document.getElementById('sr-count-rules');
+  const scopePill = document.getElementById('sr-scope-pill');
+  const total = Number(srState?.activeCounts?.total) || 0;
+  if (badge) badge.textContent = String(total);
+  if (cntSkills) cntSkills.textContent = String((srState?.skills || []).length);
+  if (cntRules) cntRules.textContent = String((srState?.rules || []).length);
+  if (scopePill) {
+    const activeProj = typeof getActiveWorkspaceProject === 'function' ? getActiveWorkspaceProject() : null;
+    scopePill.textContent = activeProj?.projectName
+      ? `📁 Dự án: ${activeProj.projectName}`
+      : '🌐 Áp dụng toàn cục';
+  }
+}
+
+async function fetchSkillsRulesState() {
+  try {
+    const wsKey = getCurrentWorkspaceKeyForSkills();
+    const res = await fetch(`/api/chat/skills-rules?workspaceKey=${encodeURIComponent(wsKey)}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data && data.ok) {
+      srState = data;
+      updateSkillsRulesBadges();
+      const modal = document.getElementById('skills-rules-modal');
+      if (modal && !modal.classList.contains('hidden')) {
+        renderSkillsRulesModal();
+      }
+    }
+  } catch {}
+}
+
+function resetSkillForm() {
+  const idEl = document.getElementById('sr-skill-id');
+  const nameEl = document.getElementById('sr-skill-name');
+  const iconEl = document.getElementById('sr-skill-icon');
+  const scopeEl = document.getElementById('sr-skill-scope');
+  const trigEl = document.getElementById('sr-skill-triggers');
+  const descEl = document.getElementById('sr-skill-desc');
+  const contentEl = document.getElementById('sr-skill-content');
+  const titleEl = document.getElementById('sr-skill-form-title');
+  const resetBtn = document.getElementById('btn-sr-skill-reset');
+  if (idEl) idEl.value = '';
+  if (nameEl) nameEl.value = '';
+  if (iconEl) iconEl.value = '⚡';
+  if (scopeEl) scopeEl.value = 'global';
+  if (trigEl) trigEl.value = '';
+  if (descEl) descEl.value = '';
+  if (contentEl) contentEl.value = '';
+  if (titleEl) titleEl.textContent = '➕ Thêm Skill mới';
+  resetBtn?.classList.add('hidden');
+}
+
+function resetRuleForm() {
+  const idEl = document.getElementById('sr-rule-id');
+  const nameEl = document.getElementById('sr-rule-name');
+  const iconEl = document.getElementById('sr-rule-icon');
+  const priEl = document.getElementById('sr-rule-priority');
+  const scopeEl = document.getElementById('sr-rule-scope');
+  const contentEl = document.getElementById('sr-rule-content');
+  const titleEl = document.getElementById('sr-rule-form-title');
+  const resetBtn = document.getElementById('btn-sr-rule-reset');
+  if (idEl) idEl.value = '';
+  if (nameEl) nameEl.value = '';
+  if (iconEl) iconEl.value = '🛡️';
+  if (priEl) priEl.value = 'high';
+  if (scopeEl) scopeEl.value = 'global';
+  if (contentEl) contentEl.value = '';
+  if (titleEl) titleEl.textContent = '➕ Thêm Rule mới';
+  resetBtn?.classList.add('hidden');
+}
+
+function renderSkillsRulesModal() {
+  updateSkillsRulesBadges();
+  const skillsHost = document.getElementById('sr-skills-list');
+  const rulesHost = document.getElementById('sr-rules-list');
+  const tplSkillsHost = document.getElementById('sr-tpl-skills');
+  const tplRulesHost = document.getElementById('sr-tpl-rules');
+  const wsKey = getCurrentWorkspaceKeyForSkills();
+
+  if (skillsHost) {
+    const list = srState.skills || [];
+    if (list.length === 0) {
+      skillsHost.innerHTML = '<div class="dock-empty">Chưa có Skill nào. Tạo mới bên dưới hoặc cài nhanh từ tab <strong>📦 Kho mẫu cài nhanh</strong>.</div>';
+    } else {
+      skillsHost.innerHTML = list.map((s) => {
+        const trigLabel = (s.triggerKeywords || []).length > 0
+          ? `🎯 Từ khóa: ${esc(s.triggerKeywords.join(', '))} (hoặc /${esc(s.slug)})`
+          : '🔥 Luôn kích hoạt';
+        const scopeLabel = s.scope === 'project' ? '📁 Chỉ dự án' : '🌐 Toàn cục';
+        return `
+          <div class="sr-item-card${s.enabled ? '' : ' is-disabled'}">
+            <div class="sr-item-head">
+              <div class="sr-item-title">
+                <span>${esc(s.icon || '⚡')}</span>
+                <strong>${esc(s.name)}</strong>
+                <span class="pill ${s.enabled ? 'pill-done' : 'pill-muted'}">${s.enabled ? 'Đang bật' : 'Đã tắt'}</span>
+              </div>
+              <div class="sr-item-actions">
+                <button type="button" class="btn btn-xs btn-ghost" onclick="toggleLocalSkill('${esc(s.id)}', ${s.enabled ? 'false' : 'true'})">${s.enabled ? '⏸ Tắt' : '▶ Bật'}</button>
+                <button type="button" class="btn btn-xs btn-ghost" onclick="editLocalSkill('${esc(s.id)}')">✏️ Sửa</button>
+                <button type="button" class="btn btn-xs btn-ghost" onclick="deleteLocalSkill('${esc(s.id)}')">🗑️</button>
+              </div>
+            </div>
+            <div class="sr-item-meta">
+              <span>${scopeLabel}</span>
+              <span>•</span>
+              <span>${trigLabel}</span>
+            </div>
+            ${s.description ? `<div class="hdr-sub">${esc(s.description)}</div>` : ''}
+            <div class="sr-item-body">${esc(s.content)}</div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  if (rulesHost) {
+    const list = srState.rules || [];
+    if (list.length === 0) {
+      rulesHost.innerHTML = '<div class="dock-empty">Chưa có Rule nào. Tạo mới bên dưới hoặc cài nhanh từ tab <strong>📦 Kho mẫu cài nhanh</strong>.</div>';
+    } else {
+      rulesHost.innerHTML = list.map((r) => {
+        const priClass = r.priority === 'always' ? 'p-always' : (r.priority === 'normal' ? 'p-normal' : 'p-high');
+        const priLabel = r.priority === 'always' ? 'ALWAYS' : (r.priority === 'normal' ? 'NORMAL' : 'HIGH');
+        const scopeLabel = r.scope === 'project' ? '📁 Chỉ dự án' : '🌐 Toàn cục';
+        return `
+          <div class="sr-item-card${r.enabled ? '' : ' is-disabled'}">
+            <div class="sr-item-head">
+              <div class="sr-item-title">
+                <span>${esc(r.icon || '🛡️')}</span>
+                <strong>${esc(r.name)}</strong>
+                <span class="sr-priority-pill ${priClass}">${priLabel}</span>
+                <span class="pill ${r.enabled ? 'pill-done' : 'pill-muted'}">${r.enabled ? 'Đang bật' : 'Đã tắt'}</span>
+              </div>
+              <div class="sr-item-actions">
+                <button type="button" class="btn btn-xs btn-ghost" onclick="toggleLocalRule('${esc(r.id)}', ${r.enabled ? 'false' : 'true'})">${r.enabled ? '⏸ Tắt' : '▶ Bật'}</button>
+                <button type="button" class="btn btn-xs btn-ghost" onclick="editLocalRule('${esc(r.id)}')">✏️ Sửa</button>
+                <button type="button" class="btn btn-xs btn-ghost" onclick="deleteLocalRule('${esc(r.id)}')">🗑️</button>
+              </div>
+            </div>
+            <div class="sr-item-meta"><span>${scopeLabel}</span></div>
+            <div class="sr-item-body">${esc(r.content)}</div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  const tplScope = document.getElementById('sr-tpl-scope')?.value || 'global';
+  if (tplSkillsHost) {
+    tplSkillsHost.innerHTML = (srState.templates?.skills || []).map((t) => {
+      const installed = (srState.skills || []).some(
+        (s) => s.builtinTemplateId === t.id && (tplScope === 'global' ? s.scope === 'global' : (s.scope === 'project' && s.projectKey === wsKey))
+      );
+      return `
+        <div class="sr-tpl-card">
+          <div>
+            <strong>${esc(t.icon)} ${esc(t.name)}</strong>
+            <div class="sr-tpl-desc">${esc(t.description)}</div>
+          </div>
+          <div class="sr-tpl-foot">
+            <span class="hdr-sub">${(t.triggerKeywords || []).length ? `${t.triggerKeywords.length} từ khóa` : 'Luôn bật'}</span>
+            <button type="button" class="btn btn-xs ${installed ? 'btn-ghost' : 'btn-primary'}" onclick="installBuiltinSkillOrRule('skill', '${esc(t.id)}')">${installed ? '✅ Đã cài' : '➕ Cài ngay'}</button>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  if (tplRulesHost) {
+    tplRulesHost.innerHTML = (srState.templates?.rules || []).map((t) => {
+      const installed = (srState.rules || []).some(
+        (r) => r.builtinTemplateId === t.id && (tplScope === 'global' ? r.scope === 'global' : (r.scope === 'project' && r.projectKey === wsKey))
+      );
+      return `
+        <div class="sr-tpl-card">
+          <div>
+            <strong>${esc(t.icon)} ${esc(t.name)}</strong>
+            <div class="sr-tpl-desc">${esc(t.content)}</div>
+          </div>
+          <div class="sr-tpl-foot">
+            <span class="sr-priority-pill ${t.priority === 'always' ? 'p-always' : 'p-high'}">${esc(String(t.priority || 'high').toUpperCase())}</span>
+            <button type="button" class="btn btn-xs ${installed ? 'btn-ghost' : 'btn-primary'}" onclick="installBuiltinSkillOrRule('rule', '${esc(t.id)}')">${installed ? '✅ Đã cài' : '➕ Cài ngay'}</button>
+          </div>
+        </div>`;
+    }).join('');
+  }
+}
+
+function switchSkillsRulesTab(tabName) {
+  document.querySelectorAll('#skills-rules-modal .sr-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.getAttribute('data-sr-tab') === tabName);
+  });
+  ['skills', 'rules', 'templates'].forEach((t) => {
+    document.getElementById(`sr-pane-${t}`)?.classList.toggle('hidden', t !== tabName);
+  });
+}
+
+function openSkillsRulesModal(initialTab = 'skills') {
+  const modal = document.getElementById('skills-rules-modal');
+  if (!modal) return;
+  modal.classList.remove('hidden');
+  switchSkillsRulesTab(initialTab);
+  renderSkillsRulesModal();
+  fetchSkillsRulesState();
+}
+
+function closeSkillsRulesModal() {
+  document.getElementById('skills-rules-modal')?.classList.add('hidden');
+}
+
+window.toggleLocalSkill = async function (id, enabled) {
+  try {
+    const res = await fetch('/api/chat/skills-rules/skill/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, enabled, workspaceKey: getCurrentWorkspaceKeyForSkills() })
+    });
+    const out = await res.json();
+    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Lỗi bật/tắt Skill'}`);
+    if (out.state) srState = out.state;
+    renderSkillsRulesModal();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.editLocalSkill = function (id) {
+  const s = (srState.skills || []).find((x) => x.id === id);
+  if (!s) return;
+  document.getElementById('sr-skill-id').value = s.id;
+  document.getElementById('sr-skill-name').value = s.name;
+  document.getElementById('sr-skill-icon').value = s.icon || '⚡';
+  document.getElementById('sr-skill-scope').value = s.scope === 'project' ? 'project' : 'global';
+  document.getElementById('sr-skill-triggers').value = (s.triggerKeywords || []).join(', ');
+  document.getElementById('sr-skill-desc').value = s.description || '';
+  document.getElementById('sr-skill-content').value = s.content || '';
+  document.getElementById('sr-skill-form-title').textContent = `✏️ Sửa Skill: ${s.name}`;
+  document.getElementById('btn-sr-skill-reset')?.classList.remove('hidden');
+  document.getElementById('sr-skill-form')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+};
+
+window.deleteLocalSkill = async function (id) {
+  try {
+    const wsKey = getCurrentWorkspaceKeyForSkills();
+    const res = await fetch(`/api/chat/skills-rules/skill/${encodeURIComponent(id)}?workspaceKey=${encodeURIComponent(wsKey)}`, {
+      method: 'DELETE'
+    });
+    const out = await res.json();
+    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Không xóa được Skill'}`);
+    if (out.state) srState = out.state;
+    if (document.getElementById('sr-skill-id')?.value === id) resetSkillForm();
+    renderSkillsRulesModal();
+    showToast('🗑️ Đã xóa Skill.');
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.toggleLocalRule = async function (id, enabled) {
+  try {
+    const res = await fetch('/api/chat/skills-rules/rule/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, enabled, workspaceKey: getCurrentWorkspaceKeyForSkills() })
+    });
+    const out = await res.json();
+    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Lỗi bật/tắt Rule'}`);
+    if (out.state) srState = out.state;
+    renderSkillsRulesModal();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.editLocalRule = function (id) {
+  const r = (srState.rules || []).find((x) => x.id === id);
+  if (!r) return;
+  document.getElementById('sr-rule-id').value = r.id;
+  document.getElementById('sr-rule-name').value = r.name;
+  document.getElementById('sr-rule-icon').value = r.icon || '🛡️';
+  document.getElementById('sr-rule-priority').value = r.priority || 'high';
+  document.getElementById('sr-rule-scope').value = r.scope === 'project' ? 'project' : 'global';
+  document.getElementById('sr-rule-content').value = r.content || '';
+  document.getElementById('sr-rule-form-title').textContent = `✏️ Sửa Rule: ${r.name}`;
+  document.getElementById('btn-sr-rule-reset')?.classList.remove('hidden');
+  document.getElementById('sr-rule-form')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+};
+
+window.deleteLocalRule = async function (id) {
+  try {
+    const wsKey = getCurrentWorkspaceKeyForSkills();
+    const res = await fetch(`/api/chat/skills-rules/rule/${encodeURIComponent(id)}?workspaceKey=${encodeURIComponent(wsKey)}`, {
+      method: 'DELETE'
+    });
+    const out = await res.json();
+    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Không xóa được Rule'}`);
+    if (out.state) srState = out.state;
+    if (document.getElementById('sr-rule-id')?.value === id) resetRuleForm();
+    renderSkillsRulesModal();
+    showToast('🗑️ Đã xóa Rule.');
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.installBuiltinSkillOrRule = async function (kind, templateId) {
+  try {
+    const scope = document.getElementById('sr-tpl-scope')?.value || 'global';
+    const wsKey = getCurrentWorkspaceKeyForSkills();
+    if (scope === 'project' && wsKey === '__global__') {
+      return showToast('⚠️ Hãy chọn một Dự án đang mở trước khi cài theo phạm vi Dự án.');
+    }
+    const res = await fetch('/api/chat/skills-rules/install-template', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind,
+        templateId,
+        scope,
+        projectKey: scope === 'project' ? wsKey : '',
+        workspaceKey: wsKey
+      })
+    });
+    const out = await res.json();
+    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Không cài được mẫu'}`);
+    if (out.state) srState = out.state;
+    renderSkillsRulesModal();
+    showToast(`✅ Đã cài đặt "${out.item?.name || templateId}" cho Local AI!`);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+function initSkillsRulesControls() {
+  fetchSkillsRulesState();
+  document.getElementById('btn-open-skills-rules')?.addEventListener('click', () => openSkillsRulesModal('skills'));
+  document.getElementById('btn-menu-skills-rules')?.addEventListener('click', () => {
+    closeMobileMenu();
+    openSkillsRulesModal('skills');
+  });
+  document.getElementById('btn-close-skills-rules')?.addEventListener('click', closeSkillsRulesModal);
+  document.getElementById('skills-rules-modal')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeSkillsRulesModal();
+  });
+
+  document.querySelectorAll('#skills-rules-modal .sr-tab').forEach((btn) => {
+    btn.addEventListener('click', () => switchSkillsRulesTab(btn.getAttribute('data-sr-tab') || 'skills'));
+  });
+  document.getElementById('sr-tpl-scope')?.addEventListener('change', () => renderSkillsRulesModal());
+  document.getElementById('btn-sr-skill-reset')?.addEventListener('click', resetSkillForm);
+  document.getElementById('btn-sr-rule-reset')?.addEventListener('click', resetRuleForm);
+
+  document.getElementById('sr-skill-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const wsKey = getCurrentWorkspaceKeyForSkills();
+    const scope = document.getElementById('sr-skill-scope')?.value || 'global';
+    if (scope === 'project' && wsKey === '__global__') {
+      return showToast('⚠️ Bạn đang ở chế độ ngoài dự án — chọn phạm vi Toàn cục hoặc mở 1 Dự án.');
+    }
+    const res = await fetch('/api/chat/skills-rules/skill', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: document.getElementById('sr-skill-id')?.value || '',
+        name: document.getElementById('sr-skill-name')?.value || '',
+        icon: document.getElementById('sr-skill-icon')?.value || '⚡',
+        scope,
+        projectKey: scope === 'project' ? wsKey : '',
+        triggerKeywords: document.getElementById('sr-skill-triggers')?.value || '',
+        description: document.getElementById('sr-skill-desc')?.value || '',
+        content: document.getElementById('sr-skill-content')?.value || '',
+        workspaceKey: wsKey
+      })
+    });
+    const out = await res.json();
+    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Lưu Skill thất bại'}`);
+    if (out.state) srState = out.state;
+    resetSkillForm();
+    renderSkillsRulesModal();
+    showToast(`✅ Đã lưu Skill "${out.item?.name}"!`);
+  });
+
+  document.getElementById('sr-rule-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const wsKey = getCurrentWorkspaceKeyForSkills();
+    const scope = document.getElementById('sr-rule-scope')?.value || 'global';
+    if (scope === 'project' && wsKey === '__global__') {
+      return showToast('⚠️ Bạn đang ở chế độ ngoài dự án — chọn phạm vi Toàn cục hoặc mở 1 Dự án.');
+    }
+    const res = await fetch('/api/chat/skills-rules/rule', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: document.getElementById('sr-rule-id')?.value || '',
+        name: document.getElementById('sr-rule-name')?.value || '',
+        icon: document.getElementById('sr-rule-icon')?.value || '🛡️',
+        priority: document.getElementById('sr-rule-priority')?.value || 'high',
+        scope,
+        projectKey: scope === 'project' ? wsKey : '',
+        content: document.getElementById('sr-rule-content')?.value || '',
+        workspaceKey: wsKey
+      })
+    });
+    const out = await res.json();
+    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Lưu Rule thất bại'}`);
+    if (out.state) srState = out.state;
+    resetRuleForm();
+    renderSkillsRulesModal();
+    showToast(`✅ Đã lưu Rule "${out.item?.name}"!`);
+  });
+
+  const wireMdImport = (btnId, inputId, kind, scopeSelId) => {
+    const btn = document.getElementById(btnId);
+    const inp = document.getElementById(inputId);
+    if (!btn || !inp) return;
+    btn.addEventListener('click', () => inp.click());
+    inp.addEventListener('change', async () => {
+      const file = inp.files?.[0];
+      inp.value = '';
+      if (!file) return;
+      const content = await file.text();
+      const wsKey = getCurrentWorkspaceKeyForSkills();
+      const scope = document.getElementById(scopeSelId)?.value || 'global';
+      const res = await fetch('/api/chat/skills-rules/import-md', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind,
+          filename: file.name,
+          content,
+          scope,
+          projectKey: scope === 'project' ? wsKey : '',
+          workspaceKey: wsKey
+        })
+      });
+      const out = await res.json();
+      if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Không nạp được file .md'}`);
+      if (out.state) srState = out.state;
+      renderSkillsRulesModal();
+      showToast(`📂 Đã nhập ${kind === 'rule' ? 'Rule' : 'Skill'} "${out.item?.name}" từ ${file.name}!`);
+    });
+  };
+  wireMdImport('btn-sr-import-skill-md', 'inp-sr-import-skill-md', 'skill', 'sr-skill-scope');
+  wireMdImport('btn-sr-import-rule-md', 'inp-sr-import-rule-md', 'rule', 'sr-rule-scope');
+}

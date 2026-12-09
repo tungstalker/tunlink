@@ -227,6 +227,7 @@ import {
   normalizeExternalV1Path
 } from './external-api.mjs';
 import { CustomizationManager } from './customizations.mjs';
+import { LocalAiSkillManager } from './local-ai-skills.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 import { getMachineHardwareId, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 import {
@@ -237,7 +238,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.27';
+let APP_VERSION = '5.18.28';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -1234,6 +1235,8 @@ async function runVmClusterOperation({ targetNodeId = '', op = 'list', payload =
   return data;
 }
 
+const localAiSkills = new LocalAiSkillManager({ dataDir: DATA_DIR });
+
 const swarm = new SwarmOrchestrator({
   getConfig: () => config,
   getLinkedNodes: () => getLinkedNodes(),
@@ -1247,6 +1250,7 @@ const swarm = new SwarmOrchestrator({
   modelLab,
   modelCatalog,
   workflowEngine,
+  localAiSkills,
   getVmClusterOverview,
   runVmClusterOperation,
   onJobFinished: (job) => {
@@ -5609,6 +5613,66 @@ async function handleRequest(req, res) {
           return sendJson(res, out?.ok === false ? 404 : 200, out);
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi tải diff tệp.' });
+        }
+      }
+
+      if (pathname === '/api/chat/skills-rules' || pathname.startsWith('/api/chat/skills-rules/')) {
+        try {
+          if (req.method === 'GET' && pathname === '/api/chat/skills-rules') {
+            const workspaceKey = url.searchParams.get('workspaceKey') || '';
+            return sendJson(res, 200, localAiSkills.getPublicState({ workspaceKey }));
+          }
+          if (req.method === 'POST' && pathname === '/api/chat/skills-rules/skill') {
+            const body = await readJsonBody(req);
+            const item = localAiSkills.upsertSkill(body || {});
+            return sendJson(res, 200, { ok: true, item, state: localAiSkills.getPublicState({ workspaceKey: body?.workspaceKey || '' }) });
+          }
+          if (req.method === 'POST' && pathname === '/api/chat/skills-rules/skill/toggle') {
+            const body = await readJsonBody(req);
+            const item = localAiSkills.toggleSkill(body?.id, body?.enabled);
+            return sendJson(res, 200, { ok: true, item, state: localAiSkills.getPublicState({ workspaceKey: body?.workspaceKey || '' }) });
+          }
+          if (req.method === 'DELETE' && pathname.startsWith('/api/chat/skills-rules/skill/')) {
+            const id = decodeURIComponent(pathname.slice('/api/chat/skills-rules/skill/'.length));
+            const out = localAiSkills.deleteSkill(id);
+            return sendJson(res, 200, { ...out, state: localAiSkills.getPublicState({ workspaceKey: url.searchParams.get('workspaceKey') || '' }) });
+          }
+          if (req.method === 'POST' && pathname === '/api/chat/skills-rules/rule') {
+            const body = await readJsonBody(req);
+            const item = localAiSkills.upsertRule(body || {});
+            return sendJson(res, 200, { ok: true, item, state: localAiSkills.getPublicState({ workspaceKey: body?.workspaceKey || '' }) });
+          }
+          if (req.method === 'POST' && pathname === '/api/chat/skills-rules/rule/toggle') {
+            const body = await readJsonBody(req);
+            const item = localAiSkills.toggleRule(body?.id, body?.enabled);
+            return sendJson(res, 200, { ok: true, item, state: localAiSkills.getPublicState({ workspaceKey: body?.workspaceKey || '' }) });
+          }
+          if (req.method === 'DELETE' && pathname.startsWith('/api/chat/skills-rules/rule/')) {
+            const id = decodeURIComponent(pathname.slice('/api/chat/skills-rules/rule/'.length));
+            const out = localAiSkills.deleteRule(id);
+            return sendJson(res, 200, { ...out, state: localAiSkills.getPublicState({ workspaceKey: url.searchParams.get('workspaceKey') || '' }) });
+          }
+          if (req.method === 'POST' && pathname === '/api/chat/skills-rules/install-template') {
+            const body = await readJsonBody(req);
+            const item = localAiSkills.installTemplate(body?.kind, body?.templateId, {
+              scope: body?.scope || 'global',
+              projectKey: body?.projectKey || ''
+            });
+            return sendJson(res, 200, { ok: true, item, state: localAiSkills.getPublicState({ workspaceKey: body?.workspaceKey || '' }) });
+          }
+          if (req.method === 'POST' && pathname === '/api/chat/skills-rules/import-md') {
+            const body = await readJsonBody(req);
+            const item = localAiSkills.importMarkdown({
+              kind: body?.kind || 'skill',
+              filename: body?.filename || '',
+              content: body?.content || '',
+              scope: body?.scope || 'global',
+              projectKey: body?.projectKey || ''
+            });
+            return sendJson(res, 200, { ok: true, item, state: localAiSkills.getPublicState({ workspaceKey: body?.workspaceKey || '' }) });
+          }
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi xử lý Skill & Rule.' });
         }
       }
 

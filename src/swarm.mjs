@@ -640,7 +640,7 @@ export async function verifyHostProject(config, projectId, verifyCommand = '') {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null, workflowEngine = null, getVmClusterOverview = null, runVmClusterOperation = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, getVmClusterOverview = null, runVmClusterOperation = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -663,6 +663,7 @@ export class SwarmOrchestrator {
     this.matrix = matrix;
     this.worklog = worklog;
     this.workflowEngine = workflowEngine;
+    this.localAiSkills = localAiSkills;
     this.getVmClusterOverview = getVmClusterOverview;
     this.runVmClusterOperation = runVmClusterOperation;
     this.cancelledJobs = new Set();
@@ -2657,6 +2658,11 @@ export class SwarmOrchestrator {
       ].filter(Boolean).join('\n');
     };
 
+    const jobWorkspaceKey = makeWorkspaceKey(job.hostNodeId, job.projectId);
+    const skillsRulesHint = this.localAiSkills
+      ? this.localAiSkills.buildPromptContext({ instruction: job.instruction, workspaceKey: jobWorkspaceKey })
+      : '';
+
     // 1. Direct Chat Mode (fast 1-on-1 reply from chosen AI — isolated to job.conversationId!)
     if (job.mode === 'direct') {
       this._setWorkflowStage(job, 'execute', 'running');
@@ -2718,7 +2724,7 @@ export class SwarmOrchestrator {
         messages: [
           {
             role: 'system',
-            content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}`
+            content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}${skillsRulesHint ? `\n\n${skillsRulesHint}` : ''}`
           },
           ...recentContext
         ],
@@ -3045,6 +3051,7 @@ export class SwarmOrchestrator {
       `\nWorkflow áp dụng: ${wf.presetName} (mode=${wf.hardwarePolicy?.mode || 'auto'}, maxParallel=${wf.hardwarePolicy?.maxParallelTotal || 4}, maxPerGpu=${wf.hardwarePolicy?.maxParallelPerGpuNode || 1}, fileLocking=${wf.fileLocking !== false})`,
       wfStageHints ? `Cấu hình các bước Workflow của dự án:\n${wfStageHints}` : '',
       wf.customInstructions ? `Chỉ dẫn riêng của dự án:\n${wf.customInstructions}` : '',
+      skillsRulesHint ? `\n${skillsRulesHint}` : '',
       `\nChiến lược gợi ý tự động: ${job.routingReason || 'Tự động chọn'} (worker gợi ý: ${job.recommendedWorkerEngine || 'local-ai'})`,
       `\nDanh sách máy tính & điện thoại Android đang online:\n${rosterSummary}`,
       quotaHint ? `\n${quotaHint}` : '',
@@ -3334,6 +3341,9 @@ export class SwarmOrchestrator {
 
           // Inject handoff context from completed upstream dependencies
           let effectiveInstruction = sub.instruction;
+          if (skillsRulesHint) {
+            effectiveInstruction = `${effectiveInstruction}\n\n${skillsRulesHint.slice(0, 2400)}`;
+          }
           if (Array.isArray(sub.deps) && sub.deps.length > 0) {
             const handoffLines = [];
             for (const depId of sub.deps) {
@@ -3344,7 +3354,7 @@ export class SwarmOrchestrator {
               }
             }
             if (handoffLines.length > 0) {
-              effectiveInstruction = `${sub.instruction}\n\nNgữ cảnh bàn giao từ các bước trước:\n${handoffLines.join('\n')}`;
+              effectiveInstruction = `${effectiveInstruction}\n\nNgữ cảnh bàn giao từ các bước trước:\n${handoffLines.join('\n')}`;
             }
           }
 

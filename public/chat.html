@@ -129,6 +129,10 @@
           <span class="mi-ic">🛠️</span>
           <span class="mi-txt">Tự cài đặt TunLink (Local 24/24)</span>
         </button>
+        <button type="button" id="btn-menu-skills-rules" class="menu-item">
+          <span class="mi-ic">⚡</span>
+          <span class="mi-txt">Skill &amp; Rule cho Local AI</span>
+        </button>
         <button type="button" id="btn-toggle-matrix" class="menu-item">
           <span class="mi-ic">🗺️</span>
           <span class="mi-txt">Ma trận hoạt động AI</span>
@@ -200,6 +204,7 @@
           <span id="dt-header-badge" class="ctx-badge dt-hdr-pill" title="Trạng thái bộ lập lịch Daily Task">📅 Daily: 0 bật</span>
           <button type="button" id="btn-fullscreen-toggle" class="btn btn-xs btn-ghost" title="Bật / Tắt toàn màn hình trình duyệt">⛶ Full</button>
           <button type="button" id="btn-toggle-right-dock" class="btn btn-xs btn-accent" title="Ẩn / Hiện cột Module bên phải">🧩 Module <span id="right-dock-count-badge" class="mini-count">3</span></button>
+          <button type="button" id="btn-open-skills-rules" class="btn btn-xs btn-accent" title="Cài đặt Skill và Rule cho Local AI">⚡ Skill &amp; Rule <span id="skills-rules-count-badge" class="mini-count">0</span></button>
           <div id="chat-ui-mode-switcher" class="ui-mode-switcher" role="group" aria-label="Chế độ Chat Easy / Advanced">
             <button type="button" id="btn-chat-mode-easy" class="ui-mode-btn" data-ui-mode="easy" title="Giao diện Chat đơn giản, chỉ hiện khung chat &amp; danh sách hội thoại">✨ <span>Easy</span></button>
             <button type="button" id="btn-chat-mode-advanced" class="ui-mode-btn active" data-ui-mode="advanced" title="Giao diện Chat đầy đủ tất cả cài đặt, sao lưu &amp; module">🛠️ <span>Advanced</span></button>
@@ -1166,6 +1171,147 @@
             <button type="button" id="btn-lac-cancel" class="btn btn-xs btn-ghost">Đóng</button>
             <button type="button" id="btn-lac-apply" class="btn btn-xs btn-primary">✅ Áp dụng các bước đã chọn</button>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 6: Local AI Skills & Rules Studio (Advanced Chat) -->
+  <div id="skills-rules-modal" class="chat-modal hidden" role="dialog" aria-modal="true" aria-label="Cài đặt Skill &amp; Rule cho Local AI">
+    <div class="chat-modal-card chat-modal-xl">
+      <div class="chat-modal-head">
+        <div class="lac-head-title">
+          <strong>⚡ Skill &amp; Rule cho Local AI</strong>
+          <span id="sr-scope-pill" class="pill pill-done">🌐 Áp dụng toàn cục</span>
+        </div>
+        <button type="button" id="btn-close-skills-rules" class="btn btn-xs btn-ghost">✕</button>
+      </div>
+
+      <p class="hdr-sub" style="margin:0 0 8px;">
+        Cài đặt <strong>Skill</strong> (kỹ năng chuyên môn) và <strong>Rule</strong> (quy tắc bắt buộc) để Local AI tự động tuân thủ khi trả lời và lập kế hoạch.
+      </p>
+
+      <div class="sr-tabs" role="tablist">
+        <button type="button" class="sr-tab active" data-sr-tab="skills">⚡ Skills (<span id="sr-count-skills">0</span>)</button>
+        <button type="button" class="sr-tab" data-sr-tab="rules">🛡️ Rules (<span id="sr-count-rules">0</span>)</button>
+        <button type="button" class="sr-tab" data-sr-tab="templates">📦 Kho mẫu cài nhanh</button>
+      </div>
+
+      <!-- TAB 1: SKILLS -->
+      <div id="sr-pane-skills" class="sr-pane">
+        <div id="sr-skills-list" class="sr-items-list">
+          <div class="dock-empty">Chưa có Skill nào. Tạo mới bên dưới hoặc cài nhanh từ tab Kho mẫu.</div>
+        </div>
+
+        <form id="sr-skill-form" class="dt-form-box sr-form-box">
+          <div class="dt-box-head">
+            <strong id="sr-skill-form-title">➕ Thêm Skill mới</strong>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <input type="file" id="inp-sr-import-skill-md" accept=".md,.txt,text/markdown" class="hidden" />
+              <button type="button" id="btn-sr-import-skill-md" class="btn btn-xs btn-ghost">📂 Nạp file .md / SKILL.md</button>
+              <button type="button" id="btn-sr-skill-reset" class="btn btn-xs btn-ghost hidden">↺ Tạo mới</button>
+            </div>
+          </div>
+          <input type="hidden" id="sr-skill-id" />
+          <div class="dt-form-grid-2">
+            <label class="cfg-field">
+              <span>Tên Skill *</span>
+              <input id="sr-skill-name" type="text" placeholder="Ví dụ: Code Reviewer Chuyên sâu" required />
+            </label>
+            <label class="cfg-field">
+              <span>Biểu tượng &amp; Phạm vi</span>
+              <div style="display:flex;gap:6px;">
+                <input id="sr-skill-icon" type="text" value="⚡" maxlength="6" style="width:54px;text-align:center;" />
+                <select id="sr-skill-scope" style="flex:1;">
+                  <option value="global">🌐 Toàn cục (Mọi chat)</option>
+                  <option value="project">📁 Chỉ dự án đang mở</option>
+                </select>
+              </div>
+            </label>
+          </div>
+          <div class="dt-form-grid-2">
+            <label class="cfg-field">
+              <span>Từ khóa kích hoạt (cách nhau dấu phẩy, để trống = luôn bật)</span>
+              <input id="sr-skill-triggers" type="text" placeholder="review, bug, docker, linux..." />
+            </label>
+            <label class="cfg-field">
+              <span>Mô tả ngắn</span>
+              <input id="sr-skill-desc" type="text" placeholder="Công dụng chính của Skill..." />
+            </label>
+          </div>
+          <label class="cfg-field">
+            <span>Nội dung hướng dẫn cho Local AI *</span>
+            <textarea id="sr-skill-content" rows="4" placeholder="Nhập các bước, tiêu chuẩn hoặc phong cách xử lý mà Local AI cần làm theo..." required></textarea>
+          </label>
+          <div class="chat-modal-foot">
+            <button type="submit" id="btn-sr-skill-save" class="btn btn-xs btn-primary">💾 Lưu Skill</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- TAB 2: RULES -->
+      <div id="sr-pane-rules" class="sr-pane hidden">
+        <div id="sr-rules-list" class="sr-items-list">
+          <div class="dock-empty">Chưa có Rule nào. Tạo mới bên dưới hoặc cài nhanh từ tab Kho mẫu.</div>
+        </div>
+
+        <form id="sr-rule-form" class="dt-form-box sr-form-box">
+          <div class="dt-box-head">
+            <strong id="sr-rule-form-title">➕ Thêm Rule mới</strong>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <input type="file" id="inp-sr-import-rule-md" accept=".md,.txt,text/markdown" class="hidden" />
+              <button type="button" id="btn-sr-import-rule-md" class="btn btn-xs btn-ghost">📂 Nạp file .md</button>
+              <button type="button" id="btn-sr-rule-reset" class="btn btn-xs btn-ghost hidden">↺ Tạo mới</button>
+            </div>
+          </div>
+          <input type="hidden" id="sr-rule-id" />
+          <div class="dt-form-grid-2">
+            <label class="cfg-field">
+              <span>Tên Rule *</span>
+              <input id="sr-rule-name" type="text" placeholder="Ví dụ: Luôn trả lời tiếng Việt súc tích" required />
+            </label>
+            <label class="cfg-field">
+              <span>Mức ưu tiên &amp; Phạm vi</span>
+              <div style="display:flex;gap:6px;">
+                <input id="sr-rule-icon" type="text" value="🛡️" maxlength="6" style="width:54px;text-align:center;" />
+                <select id="sr-rule-priority" style="flex:1;">
+                  <option value="always">🔴 Bắt buộc (Always)</option>
+                  <option value="high" selected>🟠 Cao (High)</option>
+                  <option value="normal">🔵 Thường (Normal)</option>
+                </select>
+                <select id="sr-rule-scope" style="flex:1;">
+                  <option value="global">🌐 Toàn cục</option>
+                  <option value="project">📁 Dự án hiện tại</option>
+                </select>
+              </div>
+            </label>
+          </div>
+          <label class="cfg-field">
+            <span>Nội dung quy tắc (Local AI phải tuân theo) *</span>
+            <textarea id="sr-rule-content" rows="4" placeholder="Ví dụ: Không chạy lệnh xóa dữ liệu khi chưa hỏi ý kiến người dùng..." required></textarea>
+          </label>
+          <div class="chat-modal-foot">
+            <button type="submit" id="btn-sr-rule-save" class="btn btn-xs btn-primary">💾 Lưu Rule</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- TAB 3: BUILTIN TEMPLATES -->
+      <div id="sr-pane-templates" class="sr-pane hidden">
+        <div class="sr-tpl-toolbar">
+          <span class="hdr-sub">Phạm vi khi bấm cài nhanh:</span>
+          <select id="sr-tpl-scope" class="hdr-model-select" style="max-width:220px;">
+            <option value="global">🌐 Toàn cục (Mọi cuộc chat)</option>
+            <option value="project">📁 Chỉ dự án đang mở</option>
+          </select>
+        </div>
+        <div class="sr-tpl-section">
+          <strong>⚡ Mẫu Skill có sẵn cho Local AI</strong>
+          <div id="sr-tpl-skills" class="sr-tpl-grid"></div>
+        </div>
+        <div class="sr-tpl-section">
+          <strong>🛡️ Mẫu Rule có sẵn cho Local AI</strong>
+          <div id="sr-tpl-rules" class="sr-tpl-grid"></div>
         </div>
       </div>
     </div>
