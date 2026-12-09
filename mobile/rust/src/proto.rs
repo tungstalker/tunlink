@@ -69,6 +69,12 @@ pub struct AgentConfig {
     pub unlock_pin: String,
     #[serde(default)]
     pub auto_unlock_enabled: bool,
+    #[serde(default = "default_unlock_type")]
+    pub unlock_type: String,
+}
+
+fn default_unlock_type() -> String {
+    "pin".to_string()
 }
 
 fn default_http_port() -> u16 {

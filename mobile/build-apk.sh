@@ -5,8 +5,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 IMAGE_NAME="${TUNLINK_ANDROID_BUILDER_IMAGE:-tunlink-android-builder:latest}"
 
-VERSION_CODE="${1:-201}"
-VERSION_NAME="${2:-0.6.0-rust}"
+VERSION_CODE="${1:-202}"
+VERSION_NAME="${2:-0.7.0-rust}"
 
 ADB_BIN="$(command -v adb || true)"
 if [[ -z "$ADB_BIN" && -x "$HOME/.local/android-tools/platform-tools/adb" ]]; then

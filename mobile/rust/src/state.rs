@@ -94,6 +94,7 @@ impl AppState {
             known_peers: HashMap::new(),
             unlock_pin: String::new(),
             auto_unlock_enabled: false,
+            unlock_type: "pin".to_string(),
         }
     }
 
@@ -173,12 +174,22 @@ impl AppState {
         removed
     }
 
-    pub fn get_unlock_credentials(&self) -> (String, bool) {
+    pub fn get_unlock_credentials(&self) -> (String, bool, String) {
         let cfg = self.config.read().unwrap();
-        (cfg.unlock_pin.clone(), cfg.auto_unlock_enabled)
+        let ltype = if cfg.unlock_type.eq_ignore_ascii_case("pattern") {
+            "pattern".to_string()
+        } else {
+            "pin".to_string()
+        };
+        (cfg.unlock_pin.clone(), cfg.auto_unlock_enabled, ltype)
     }
 
-    pub fn set_unlock_credentials(&self, pin: Option<String>, enabled: Option<bool>) {
+    pub fn set_unlock_credentials(
+        &self,
+        pin: Option<String>,
+        enabled: Option<bool>,
+        lock_type: Option<String>,
+    ) {
         let mut dirty = false;
         {
             let mut cfg = self.config.write().unwrap();
@@ -191,6 +202,17 @@ impl AppState {
             if let Some(en) = enabled {
                 if cfg.auto_unlock_enabled != en {
                     cfg.auto_unlock_enabled = en;
+                    dirty = true;
+                }
+            }
+            if let Some(lt) = lock_type {
+                let norm = if lt.trim().eq_ignore_ascii_case("pattern") {
+                    "pattern".to_string()
+                } else {
+                    "pin".to_string()
+                };
+                if cfg.unlock_type != norm {
+                    cfg.unlock_type = norm;
                     dirty = true;
                 }
             }

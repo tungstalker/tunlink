@@ -424,12 +424,13 @@ pub async fn handle_api_request(
                 .and_then(|v| v.as_str())
                 .map(|s| !s.trim().is_empty())
                 .unwrap_or(false);
-            if !has_explicit {
-                let (saved_pin, auto_en) = state.get_unlock_credentials();
-                if auto_en && !saved_pin.is_empty() {
-                    if let Some(obj) = payload.as_object_mut() {
-                        obj.insert("pin".to_string(), json!(saved_pin));
-                    }
+            let (saved_pin, auto_en, saved_type) = state.get_unlock_credentials();
+            if let Some(obj) = payload.as_object_mut() {
+                if !has_explicit && auto_en && !saved_pin.is_empty() {
+                    obj.insert("pin".to_string(), json!(saved_pin));
+                }
+                if obj.get("lockType").and_then(|v| v.as_str()).map(|s| s.trim().is_empty()).unwrap_or(true) {
+                    obj.insert("lockType".to_string(), json!(saved_type));
                 }
             }
         }
@@ -596,12 +597,55 @@ pub async fn handle_api_request(
     }
 
     if method == "GET" && pathname == "/api/mobile/apps" {
-        let res = tokio::task::spawn_blocking(|| platform_call("apps", &json!({})))
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
+        let include_sys = query
+            .get("includeSystem")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        let res = tokio::task::spawn_blocking(move || {
+            platform_call("apps", &json!({ "includeSystem": include_sys }))
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
         return match res {
             Ok(v) => ApiResponse::json(200, v),
             Err(e) => ApiResponse::json(500, json!({ "error": e })),
+        };
+    }
+
+    if method == "POST" && pathname == "/api/mobile/uninstall-app" {
+        let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let pkg = payload.get("packageName").and_then(|v| v.as_str()).unwrap_or("");
+        state.push_log(format!("🗑️ Gỡ cài đặt app: {}", pkg));
+        let res = tokio::task::spawn_blocking(move || platform_call("uninstall_app", &payload))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        return match res {
+            Ok(v) => {
+                let ok = v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
+                ApiResponse::json(if ok { 200 } else { 400 }, v)
+            }
+            Err(e) => ApiResponse::json(500, json!({ "ok": false, "error": e })),
+        };
+    }
+
+    if method == "POST" && pathname == "/api/mobile/open-app" {
+        let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let pkg = payload
+            .get("packageName")
+            .or_else(|| payload.get("app"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let act_payload = json!({ "action": "open_app", "app": pkg });
+        let res = tokio::task::spawn_blocking(move || platform_call("mobile_act", &act_payload))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        return match res {
+            Ok(v) => {
+                let ok = v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
+                ApiResponse::json(if ok { 200 } else { 400 }, v)
+            }
+            Err(e) => ApiResponse::json(500, json!({ "ok": false, "error": e })),
         };
     }
 
@@ -744,13 +788,17 @@ pub async fn handle_api_request(
     }
 
     if method == "GET" && pathname == "/api/machine/autologin" {
-        let (pin, auto_en) = state.get_unlock_credentials();
+        let (pin, auto_en, lock_type) = state.get_unlock_credentials();
         let has_pw = !pin.is_empty();
         let enabled = has_pw && auto_en;
         let detail = if enabled {
-            "Đã lưu mã PIN/mật khẩu mở khóa màn hình Android — PC có thể bấm 🔓 Mở khóa để đăng nhập tự động."
+            if lock_type == "pattern" {
+                "Đã lưu hình vẽ Pattern mở khóa màn hình Android — PC có thể bấm 🔓 Mở khóa để tự động vẽ mở khóa."
+            } else {
+                "Đã lưu mã PIN/mật khẩu mở khóa màn hình Android — PC có thể bấm 🔓 Mở khóa để đăng nhập tự động."
+            }
         } else {
-            "Nhập mã PIN/mật khẩu màn hình khóa Android để PC có thể mở khóa & đăng nhập từ xa."
+            "Nhập mã PIN/mật khẩu hoặc vẽ hình Pattern màn hình khóa Android để PC có thể mở khóa & đăng nhập tự động 1 chạm."
         };
         return ApiResponse::json(
             200,
@@ -761,6 +809,7 @@ pub async fn handle_api_request(
                 "osLabel": "Android",
                 "enabled": enabled,
                 "hasSavedPassword": has_pw,
+                "lockType": lock_type,
                 "username": "Android Keyguard",
                 "currentUser": "Android",
                 "tunlinkAutoStart": true,
@@ -778,16 +827,25 @@ pub async fn handle_api_request(
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        state.set_unlock_credentials(new_pin, Some(enabled));
-        let (pin, auto_en) = state.get_unlock_credentials();
+        let new_type = payload
+            .get("lockType")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        state.set_unlock_credentials(new_pin, Some(enabled), new_type);
+        let (pin, auto_en, lock_type) = state.get_unlock_credentials();
         let has_pw = !pin.is_empty();
         let active = has_pw && auto_en;
         let msg = if active {
-            "✅ Đã lưu mã PIN/mật khẩu mở khóa màn hình Android!"
+            if lock_type == "pattern" {
+                "✅ Đã lưu hình vẽ Pattern mở khóa màn hình Android!"
+            } else {
+                "✅ Đã lưu mã PIN/mật khẩu mở khóa màn hình Android!"
+            }
         } else if !enabled {
             "🔒 Đã tắt tự mở khóa màn hình Android từ xa."
         } else {
-            "⚠️ Hãy nhập mã PIN hoặc mật khẩu màn hình khóa Android để lưu."
+            "⚠️ Hãy nhập mã PIN, mật khẩu hoặc vẽ Pattern màn hình khóa Android để lưu."
         };
         return ApiResponse::json(
             200,
@@ -797,6 +855,7 @@ pub async fn handle_api_request(
                 "platform": "android",
                 "enabled": active,
                 "hasSavedPassword": has_pw,
+                "lockType": lock_type,
                 "username": "Android Keyguard",
                 "message": msg
             }),
@@ -804,7 +863,7 @@ pub async fn handle_api_request(
     }
 
     if method == "GET" && pathname == "/api/machine/credentials" {
-        let (pin, auto_en) = state.get_unlock_credentials();
+        let (pin, auto_en, lock_type) = state.get_unlock_credentials();
         return ApiResponse::json(
             200,
             json!({
@@ -812,6 +871,7 @@ pub async fn handle_api_request(
                 "platform": "android",
                 "hasSavedPassword": !pin.is_empty(),
                 "enabled": !pin.is_empty() && auto_en,
+                "lockType": lock_type,
                 "username": "Android Keyguard"
             }),
         );
@@ -821,14 +881,15 @@ pub async fn handle_api_request(
         let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
         let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("save");
         if action == "clear" {
-            state.set_unlock_credentials(Some(String::new()), Some(false));
+            state.set_unlock_credentials(Some(String::new()), Some(false), Some("pin".to_string()));
             return ApiResponse::json(
                 200,
                 json!({
                     "ok": true,
                     "hasSavedPassword": false,
                     "enabled": false,
-                    "message": "🗑️ Đã xóa mã PIN/mật khẩu mở khóa Android đã lưu."
+                    "lockType": "pin",
+                    "message": "🗑️ Đã xóa mã PIN/Pattern mở khóa Android đã lưu."
                 }),
             );
         }
@@ -840,22 +901,45 @@ pub async fn handle_api_request(
             .trim()
             .to_string();
         if new_pin.is_empty() {
-            return ApiResponse::json(400, json!({ "ok": false, "error": "Thiếu mã PIN/mật khẩu mở khóa Android." }));
+            return ApiResponse::json(400, json!({ "ok": false, "error": "Thiếu mã PIN/mật khẩu hoặc Pattern mở khóa Android." }));
         }
-        state.set_unlock_credentials(Some(new_pin), Some(true));
+        let new_type = payload
+            .get("lockType")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        state.set_unlock_credentials(Some(new_pin), Some(true), new_type);
+        let (_, _, lock_type) = state.get_unlock_credentials();
         return ApiResponse::json(
             200,
             json!({
                 "ok": true,
                 "hasSavedPassword": true,
                 "enabled": true,
-                "message": "✅ Đã lưu mã PIN/mật khẩu mở khóa màn hình Android!"
+                "lockType": lock_type,
+                "message": if lock_type == "pattern" {
+                    "✅ Đã lưu hình vẽ Pattern mở khóa màn hình Android!"
+                } else {
+                    "✅ Đã lưu mã PIN/mật khẩu mở khóa màn hình Android!"
+                }
             }),
         );
     }
 
     if method == "GET" && pathname == "/api/machine/software" {
         let cfg = state.config.read().unwrap().clone();
+        let include_sys = query
+            .get("includeSystem")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        let apps_val = tokio::task::spawn_blocking(move || {
+            platform_call("apps", &json!({ "includeSystem": include_sys }))
+        })
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or_else(|| json!({ "apps": [] }));
+        let apps = apps_val.get("apps").cloned().unwrap_or_else(|| json!([]));
         return ApiResponse::json(
             200,
             json!({
@@ -864,7 +948,8 @@ pub async fn handle_api_request(
                 "osLabel": "Android",
                 "hostname": cfg.node_name,
                 "osUser": "Android",
-                "items": []
+                "apps": apps.clone(),
+                "items": apps
             }),
         );
     }
@@ -1406,8 +1491,12 @@ async fn handle_install_apk(state: &Arc<AppState>, payload: Value) -> ApiRespons
         return ApiResponse::json(400, json!({ "ok": false, "error": "Cần cung cấp path, apkBase64 hoặc url." }));
     };
 
-    state.push_log(format!("📦 Cài APK test: {}", resolved_path));
-    let call_payload = json!({ "path": resolved_path });
+    let auto_confirm = payload
+        .get("autoConfirm")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    state.push_log(format!("📦 Cài APK: {}", resolved_path));
+    let call_payload = json!({ "path": resolved_path, "autoConfirm": auto_confirm });
     let res = tokio::task::spawn_blocking(move || platform_call("install_apk", &call_payload))
         .await
         .unwrap_or_else(|e| Err(e.to_string()));

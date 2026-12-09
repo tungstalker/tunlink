@@ -220,7 +220,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.19';
+let APP_VERSION = '5.18.20';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -6022,6 +6022,8 @@ async function handleRequest(req, res) {
       '/api/mesh/mobile/shell',
       '/api/mesh/mobile/logcat',
       '/api/mesh/mobile/install-apk',
+      '/api/mesh/mobile/uninstall-app',
+      '/api/mesh/mobile/open-app',
       '/api/mesh/mobile/upload',
       '/api/mesh/mobile/run',
       '/api/mesh/mobile/mcp',
@@ -9521,16 +9523,6 @@ async function handleRequest(req, res) {
         }
         const peerPlatform = normalizePlatform(resolved.node.platform);
         const fallbackCatalog = getEssentialSoftwareCatalog(peerPlatform);
-        if (peerPlatform === 'android') {
-          return sendJson(res, 200, {
-            ok: true,
-            platform: 'android',
-            osLabel: 'Android',
-            hostname: resolved.node.nodeName || '',
-            osUser: '',
-            items: fallbackCatalog.map((i) => ({ ...i, installed: false, detail: 'Mở trang tải trên Android' }))
-          });
-        }
         if (!resolved.node.online) {
           return sendJson(res, 200, {
             ok: true,
@@ -9539,15 +9531,29 @@ async function handleRequest(req, res) {
             osLabel: getPlatformDisplayLabel(peerPlatform),
             hostname: resolved.node.nodeName || '',
             osUser: resolved.node.osUser || '',
-            items: fallbackCatalog.map((i) => ({ ...i, installed: false, detail: 'Máy đang offline' }))
+            items: peerPlatform === 'android' ? [] : fallbackCatalog.map((i) => ({ ...i, installed: false, detail: 'Máy đang offline' }))
           });
         }
         try {
-          const remoteRes = await peerFetch(resolved, '/api/machine/software');
+          const includeSys = url.searchParams.get('includeSystem') === '1' || url.searchParams.get('includeSystem') === 'true';
+          const swPath = includeSys ? '/api/machine/software?includeSystem=1' : '/api/machine/software';
+          const remoteRes = await peerFetch(resolved, swPath);
           if (remoteRes.ok) {
             return sendJson(res, 200, await remoteRes.json());
           }
           if (remoteRes.status === 404) {
+            if (peerPlatform === 'android') {
+              return sendJson(res, 200, {
+                ok: true,
+                peerNeedsUpdate: true,
+                platform: 'android',
+                osLabel: 'Android',
+                hostname: resolved.node.nodeName || '',
+                osUser: 'Android',
+                apps: [],
+                items: []
+              });
+            }
             return sendJson(res, 200, {
               ok: true,
               peerNeedsUpdate: true,
@@ -9685,6 +9691,7 @@ async function handleRequest(req, res) {
             enabled: body.enabled !== false,
             username: body.username || '',
             password: body.password || '',
+            lockType: body.lockType || '',
             domain: body.domain || '',
             sudoPassword: body.sudoPassword || '',
             savePassword: body.savePassword !== false
@@ -9720,6 +9727,7 @@ async function handleRequest(req, res) {
             action: body.action || 'save',
             username: body.username || '',
             password: body.password || '',
+            lockType: body.lockType || '',
             domain: body.domain || '',
             enableAutoLogin: Boolean(body.enableAutoLogin),
             disableScreenLock: body.disableScreenLock !== false
@@ -10246,10 +10254,16 @@ async function handleRequest(req, res) {
 
       if (req.method === 'GET' && pathname === '/api/mesh/mobile/apps') {
         const nodeId = url.searchParams.get('nodeId') || '';
+        const includeSystem = url.searchParams.get('includeSystem') || '0';
         const ctx = await buildAndroidToolCtx();
         const target = await resolveAndroidTarget({ targetNodeId: nodeId, ...ctx });
         if (!target) return sendJson(res, 404, { error: 'Không tìm thấy thiết bị di động đang online.' });
-        const out = await invokeAndroidDevice({ target, method: 'GET', path: '/api/mobile/apps', peerFetch });
+        const out = await invokeAndroidDevice({
+          target,
+          method: 'GET',
+          path: `/api/mobile/apps?includeSystem=${encodeURIComponent(includeSystem)}`,
+          peerFetch
+        });
         return sendJson(res, out.status, out.data);
       }
 
@@ -10288,6 +10302,40 @@ async function handleRequest(req, res) {
         const ctx = await buildAndroidToolCtx();
         const out = await executeAndroidTool({ name: 'android_install_apk', args: body, ctx });
         return sendJson(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/mobile/uninstall-app') {
+        const body = await readJsonBody(req);
+        const ctx = await buildAndroidToolCtx();
+        const target = await resolveAndroidTarget({ targetNodeId: body.targetNodeId || body.nodeId || '', ...ctx });
+        if (!target) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy thiết bị di động đang online.' });
+        const out = await invokeAndroidDevice({
+          target,
+          method: 'POST',
+          path: '/api/mobile/uninstall-app',
+          body: {
+            packageName: body.packageName || '',
+            autoConfirm: body.autoConfirm !== false,
+            allowSelf: Boolean(body.allowSelf)
+          },
+          peerFetch
+        });
+        return sendJson(res, out.status, out.data);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/mobile/open-app') {
+        const body = await readJsonBody(req);
+        const ctx = await buildAndroidToolCtx();
+        const target = await resolveAndroidTarget({ targetNodeId: body.targetNodeId || body.nodeId || '', ...ctx });
+        if (!target) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy thiết bị di động đang online.' });
+        const out = await invokeAndroidDevice({
+          target,
+          method: 'POST',
+          path: '/api/mobile/open-app',
+          body: { packageName: body.packageName || body.app || '' },
+          peerFetch
+        });
+        return sendJson(res, out.status, out.data);
       }
 
       if (req.method === 'POST' && pathname === '/api/mesh/mobile/upload') {

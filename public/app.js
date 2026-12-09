@@ -3367,6 +3367,11 @@ window.sendControlAction = async function (action, needConfirm = false) {
   const data = await res.json();
   if (!res.ok) {
     if (handleControlPermissionError(res, data, targetNodeId, label, () => window.sendControlAction(action, false))) return;
+    if (data?.needsPin && (action === 'unlock' || action === 'login')) {
+      toggleAutoLoginForm(true);
+      showToast('🔑 Hãy nhập & lưu Mã PIN hoặc Hình vẽ Pattern của điện thoại trước, sau đó bấm 🔓 Mở khóa!');
+      return;
+    }
     return showToast(`❌ ${data.error}`);
   }
   showToast(`✅ ${data.message || `Đã gửi lệnh ${action} tới ${label}`}`);
@@ -14277,11 +14282,73 @@ async function loadMachineSetupPanel(nodeId) {
 
 let lastMachineSoftwareData = null;
 let currentMachineSoftwareFilter = 'all';
+let androidAppSearchQuery = '';
+let androidIncludeSystemApps = false;
 
 function renderMachineSoftwareItems() {
   const grid = document.getElementById('msw-grid');
   const data = lastMachineSoftwareData;
   if (!grid || !data) return;
+
+  if (data.platform === 'android') {
+    const rawApps = Array.isArray(data.apps) ? data.apps : (Array.isArray(data.items) ? data.items : []);
+    const q = androidAppSearchQuery.trim().toLowerCase();
+    const filteredApps = rawApps.filter((a) => {
+      if (!q) return true;
+      const lbl = String(a.label || a.name || '').toLowerCase();
+      const pkg = String(a.packageName || '').toLowerCase();
+      return lbl.includes(q) || pkg.includes(q);
+    });
+    const toolbarHtml = `
+      <div style="grid-column:1 / -1;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:rgba(15,23,42,0.35);">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1 1 260px;">
+          <input id="android-app-search" type="search" value="${escapeHtml(androidAppSearchQuery)}" placeholder="🔍 Tìm tên app hoặc package trên Android..." style="max-width:280px;flex:1 1 180px;" />
+          <label class="checkbox-inline small-text">
+            <input id="chk-android-sys-apps" type="checkbox" ${androidIncludeSystemApps ? 'checked' : ''} />
+            <span>Hiện app hệ thống (${rawApps.length})</span>
+          </label>
+        </div>
+        <div class="btn-group">
+          <input id="inp-android-upload-apk" type="file" accept=".apk" class="hidden" />
+          <button type="button" id="btn-android-upload-apk" class="btn btn-primary btn-xs" ${data.offline ? 'disabled' : ''}>📦 Cài APK từ PC (tự xác nhận)</button>
+        </div>
+      </div>`;
+
+    if (filteredApps.length === 0) {
+      grid.innerHTML = toolbarHtml + `<div class="muted small-text" style="grid-column:1 / -1;padding:8px 0;">${data.peerNeedsUpdate ? '⚠️ Hãy cập nhật TunLink Mobile Agent lên v0.7.0-rust để quản lý & gỡ ứng dụng Android.' : 'Không tìm thấy ứng dụng Android nào khớp bộ lọc.'}</div>`;
+      return;
+    }
+
+    const cardsHtml = filteredApps.slice(0, 120).map((app) => {
+      const pkg = String(app.packageName || '');
+      const label = String(app.label || app.name || pkg);
+      const ver = app.versionName ? `v${escapeHtml(app.versionName)}` : '';
+      const sysTag = app.isSystem ? '<span class="pill pill-off">Hệ thống</span>' : '<span class="pill pill-ok">Đã cài</span>';
+      const selfTag = app.isSelf ? '<span class="pill pill-blue">TunLink</span>' : '';
+      return `
+        <div class="msw-card is-installed">
+          <div class="msw-card-top">
+            <div class="msw-title">
+              <span class="msw-icon">📱</span>
+              <div style="min-width:0;">
+                <div class="msw-name">${escapeHtml(label)}</div>
+                <div class="msw-badge-row">
+                  ${sysTag} ${selfTag}
+                  ${ver ? `<span class="muted small-text">${ver}</span>` : ''}
+                </div>
+              </div>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-secondary btn-xs" data-android-open="${escapeHtml(pkg)}" ${data.offline ? 'disabled' : ''}>▶️ Mở</button>
+              ${app.isSelf ? '' : `<button type="button" class="btn btn-danger-xs btn-xs" data-android-uninstall="${escapeHtml(pkg)}" data-android-label="${escapeHtml(label)}" ${data.offline ? 'disabled' : ''}>🗑️ Gỡ</button>`}
+            </div>
+          </div>
+          <div class="msw-detail" style="word-break:break-all;"><code>${escapeHtml(pkg)}</code></div>
+        </div>`;
+    }).join('');
+    grid.innerHTML = toolbarHtml + cardsHtml;
+    return;
+  }
 
   const allItems = Array.isArray(data.items) ? data.items : [];
   const filtered = allItems.filter((item) => {
@@ -14341,9 +14408,10 @@ async function loadMachineSoftware(nodeId) {
   if (statusEl) { statusEl.classList.add('hidden'); statusEl.textContent = ''; }
 
   try {
+    const swPathSuffix = androidIncludeSystemApps ? '&includeSystem=1' : '';
     const res = await meshOrLocalFetch(targetId, {
-      localPath: '/api/machine/software',
-      meshPath: `/api/mesh/machine/software?nodeId=${encodeURIComponent(targetId)}`
+      localPath: `/api/machine/software${androidIncludeSystemApps ? '?includeSystem=1' : ''}`,
+      meshPath: `/api/mesh/machine/software?nodeId=${encodeURIComponent(targetId)}${swPathSuffix}`
     });
     const data = await res.json();
     if (!res.ok) {
@@ -14391,14 +14459,18 @@ async function loadMachineSoftware(nodeId) {
       osPill.textContent = `${getOsBadgeIcon(data.platform)} ${data.osLabel || data.platform || 'OS'}${data.offline ? ' (Offline)' : ''}`;
     }
 
-    const items = Array.isArray(data.items) ? data.items : [];
+    const items = Array.isArray(data.apps) ? data.apps : (Array.isArray(data.items) ? data.items : []);
     const missingEssentials = items.filter((i) => i.essential && !i.installed).length;
     if (allBtn) {
       allBtn.disabled = Boolean(data.offline || data.platform === 'android' || missingEssentials === 0);
-      allBtn.textContent = missingEssentials === 0 ? '✅ Đủ phần mềm thiết yếu' : `⚡ Cài tất cả thiết yếu (${missingEssentials})`;
+      allBtn.textContent = data.platform === 'android'
+        ? `📱 ${items.length} ứng dụng Android`
+        : missingEssentials === 0
+          ? '✅ Đủ phần mềm thiết yếu'
+          : `⚡ Cài tất cả thiết yếu (${missingEssentials})`;
     }
 
-    if (items.length === 0) {
+    if (items.length === 0 && data.platform !== 'android') {
       grid.innerHTML = '<span class="muted small-text">Không có gói phần mềm đề xuất cho thiết bị này.</span>';
       return;
     }
@@ -14484,6 +14556,66 @@ async function triggerMachineSoftwareInstall(pkgId, btnEl = null) {
 }
 
 let lastAutoLoginHasSavedPassword = false;
+let lastAutoLoginPlatform = '';
+let currentAndroidPatternDots = [];
+
+function setAndroidLockMode(mode) {
+  const norm = mode === 'pattern' ? 'pattern' : 'pin';
+  const typeEl = document.getElementById('mal-lock-type');
+  const pinBtn = document.getElementById('btn-mal-mode-pin');
+  const patBtn = document.getElementById('btn-mal-mode-pattern');
+  const patPad = document.getElementById('mal-pattern-pad');
+  const passInput = document.getElementById('mal-password');
+  if (typeEl) typeEl.value = norm;
+  if (pinBtn) {
+    pinBtn.classList.toggle('btn-primary', norm === 'pin');
+    pinBtn.classList.toggle('btn-ghost', norm !== 'pin');
+  }
+  if (patBtn) {
+    patBtn.classList.toggle('btn-primary', norm === 'pattern');
+    patBtn.classList.toggle('btn-ghost', norm !== 'pattern');
+  }
+  if (patPad) patPad.classList.toggle('hidden', norm !== 'pattern');
+  if (passInput && lastAutoLoginPlatform === 'android') {
+    passInput.placeholder = norm === 'pattern'
+      ? 'Chuỗi Pattern 3×3 (tự điền khi bạn bấm các chấm bên trên)...'
+      : 'Nhập mã PIN hoặc mật khẩu màn hình khóa Android...';
+  }
+}
+
+function renderAndroidPatternDots() {
+  const disp = document.getElementById('mal-pattern-display');
+  const passInput = document.getElementById('mal-password');
+  const seq = currentAndroidPatternDots.join('-');
+  if (disp) disp.textContent = currentAndroidPatternDots.length ? currentAndroidPatternDots.join(' → ') : 'Chưa vẽ';
+  if (passInput && document.getElementById('mal-lock-type')?.value === 'pattern') {
+    passInput.value = seq;
+  }
+  document.querySelectorAll('#mal-pattern-pad [data-pat-dot]').forEach((btn) => {
+    const active = currentAndroidPatternDots.includes(btn.dataset.patDot);
+    btn.classList.toggle('btn-primary', active);
+    btn.classList.toggle('btn-secondary', !active);
+  });
+}
+
+document.getElementById('btn-mal-mode-pin')?.addEventListener('click', () => setAndroidLockMode('pin'));
+document.getElementById('btn-mal-mode-pattern')?.addEventListener('click', () => setAndroidLockMode('pattern'));
+document.getElementById('btn-mal-pattern-clear')?.addEventListener('click', () => {
+  currentAndroidPatternDots = [];
+  renderAndroidPatternDots();
+});
+document.getElementById('mal-pattern-pad')?.addEventListener('click', (e) => {
+  const dotBtn = e.target.closest('[data-pat-dot]');
+  if (!dotBtn) return;
+  const d = dotBtn.dataset.patDot;
+  if (d && currentAndroidPatternDots[currentAndroidPatternDots.length - 1] !== d) {
+    currentAndroidPatternDots.push(d);
+    renderAndroidPatternDots();
+  }
+});
+document.getElementById('btn-mal-android-unlock-now')?.addEventListener('click', () => {
+  window.sendControlAction('unlock', false);
+});
 
 async function loadMachineAutoLogin(nodeId) {
   const targetId = nodeId || document.getElementById('ctrl-target-node')?.value;
@@ -14519,10 +14651,28 @@ async function loadMachineAutoLogin(nodeId) {
     }
 
     lastAutoLoginHasSavedPassword = Boolean(data.hasSavedPassword);
+    lastAutoLoginPlatform = String(data.platform || '');
+    const isAndroid = lastAutoLoginPlatform === 'android';
+    const androidWrap = document.getElementById('mal-android-lock-wrap');
+    const userWrap = document.getElementById('mal-username-wrap');
+    if (androidWrap) androidWrap.classList.toggle('hidden', !isAndroid);
+    if (userWrap) userWrap.classList.toggle('hidden', isAndroid);
+    if (userInput) {
+      userInput.required = !isAndroid;
+      if (isAndroid) userInput.value = 'Android Keyguard';
+    }
+    if (isAndroid) {
+      currentAndroidPatternDots = [];
+      renderAndroidPatternDots();
+      setAndroidLockMode(data.lockType === 'pattern' ? 'pattern' : 'pin');
+    }
+
     if (vaultPill) {
       if (data.hasSavedPassword) {
         vaultPill.className = 'pill pill-ok';
-        vaultPill.textContent = '🔐 Đã lưu mật khẩu Admin/Sudo';
+        vaultPill.textContent = isAndroid
+          ? (data.lockType === 'pattern' ? '🕸️ Đã lưu Pattern mở khóa Android' : '🔐 Đã lưu PIN mở khóa Android')
+          : '🔐 Đã lưu mật khẩu Admin/Sudo';
         vaultPill.classList.remove('hidden');
       } else {
         vaultPill.classList.add('hidden');
@@ -14532,12 +14682,14 @@ async function loadMachineAutoLogin(nodeId) {
       clearCredBtn.classList.toggle('hidden', !data.hasSavedPassword);
     }
     if (passInput) {
-      passInput.placeholder = data.hasSavedPassword
-        ? 'Đã lưu sẵn mật khẩu (để trống để dùng lại, hoặc nhập mật khẩu mới)'
-        : 'Nhập mật khẩu đăng nhập Windows / Ubuntu...';
+      passInput.placeholder = isAndroid
+        ? (data.hasSavedPassword ? 'Đã lưu sẵn PIN/Pattern (nhập mới nếu muốn đổi)' : 'Nhập mã PIN hoặc mật khẩu màn hình khóa Android...')
+        : (data.hasSavedPassword
+          ? 'Đã lưu sẵn mật khẩu (để trống để dùng lại, hoặc nhập mật khẩu mới)'
+          : 'Nhập mật khẩu đăng nhập Windows / Ubuntu...');
     }
 
-    if (userInput && (data.username || data.currentUser || data.savedUsername)) {
+    if (userInput && !isAndroid && (data.username || data.currentUser || data.savedUsername)) {
       userInput.value = data.username || data.savedUsername || data.currentUser || '';
     }
     if (domainWrap) {
@@ -14545,6 +14697,14 @@ async function loadMachineAutoLogin(nodeId) {
     }
     if (domainInput && data.domain) {
       domainInput.value = data.domain;
+    }
+
+    if (isAndroid && !data.hasSavedPassword && !data.offline) {
+      document.getElementById('mal-form-wrap')?.classList.remove('hidden');
+      if (statusEl) {
+        statusEl.textContent = '⚠️ Điện thoại Android cần lưu Mã PIN hoặc Hình vẽ Pattern trước để hệ thống tự mở khóa & đăng nhập 1-chạm!';
+        statusEl.classList.remove('hidden');
+      }
     }
 
     if (!data.supported) {
@@ -14574,10 +14734,162 @@ async function loadMachineAutoLogin(nodeId) {
   }
 }
 
-document.getElementById('msw-grid')?.addEventListener('click', (e) => {
+document.getElementById('msw-grid')?.addEventListener('click', async (e) => {
+  const openBtn = e.target.closest('button[data-android-open]');
+  if (openBtn && !openBtn.disabled) {
+    const pkg = openBtn.dataset.androidOpen;
+    const targetNodeId = document.getElementById('ctrl-target-node')?.value;
+    try {
+      const res = await fetch('/api/mesh/mobile/open-app', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetNodeId, packageName: pkg })
+      });
+      const data = await res.json().catch(() => ({}));
+      showToast(res.ok && data.ok !== false ? `▶️ Đã mở ${pkg} trên Android!` : `❌ ${data.error || 'Không mở được app.'}`);
+    } catch (err) {
+      showToast(`❌ ${err.message}`);
+    }
+    return;
+  }
+
+  const uninstBtn = e.target.closest('button[data-android-uninstall]');
+  if (uninstBtn && !uninstBtn.disabled) {
+    const pkg = uninstBtn.dataset.androidUninstall;
+    const lbl = uninstBtn.dataset.androidLabel || pkg;
+    const targetNodeId = document.getElementById('ctrl-target-node')?.value;
+    if (!confirm(`Gỡ cài đặt "${lbl}" (${pkg}) khỏi điện thoại Android?`)) return;
+    uninstBtn.disabled = true;
+    try {
+      const res = await fetch('/api/mesh/mobile/uninstall-app', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetNodeId, packageName: pkg, autoConfirm: true })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok !== false) {
+        showToast(`🗑️ ${data.message || `Đã gửi lệnh gỡ ${lbl}!`}`);
+        setTimeout(() => loadMachineSoftware(targetNodeId), 2200);
+      } else {
+        showToast(`❌ ${data.error || 'Không gỡ được ứng dụng.'}`);
+      }
+    } catch (err) {
+      showToast(`❌ ${err.message}`);
+    } finally {
+      uninstBtn.disabled = false;
+    }
+    return;
+  }
+
+  if (e.target.closest('#btn-android-upload-apk')) {
+    document.getElementById('inp-android-upload-apk')?.click();
+    return;
+  }
+
   const btn = e.target.closest('button[data-msw-install]');
   if (!btn || btn.disabled) return;
   triggerMachineSoftwareInstall(btn.dataset.mswInstall, btn);
+});
+
+document.getElementById('msw-grid')?.addEventListener('input', (e) => {
+  if (e.target?.id === 'android-app-search') {
+    androidAppSearchQuery = e.target.value || '';
+    const caret = e.target.selectionStart;
+    renderMachineSoftwareItems();
+    const nextInp = document.getElementById('android-app-search');
+    if (nextInp) {
+      nextInp.focus();
+      if (typeof caret === 'number') nextInp.setSelectionRange(caret, caret);
+    }
+  }
+});
+
+document.getElementById('msw-grid')?.addEventListener('change', async (e) => {
+  if (e.target?.id === 'chk-android-sys-apps') {
+    androidIncludeSystemApps = Boolean(e.target.checked);
+    await loadMachineSoftware();
+    return;
+  }
+  if (e.target?.id === 'inp-android-upload-apk') {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const targetNodeId = document.getElementById('ctrl-target-node')?.value;
+    const statusEl = document.getElementById('msw-status-msg');
+    const showMsg = (txt) => {
+      if (statusEl) { statusEl.textContent = txt; statusEl.classList.remove('hidden'); }
+    };
+    try {
+      showMsg(`⏳ Đang đẩy ${file.name} (${Math.round(file.size / 1024)} KB) lên Android...`);
+      const ab = await file.arrayBuffer();
+      const bytes = new Uint8Array(ab);
+      const chunkSize = 512 * 1024;
+      const totalParts = Math.max(1, Math.ceil(bytes.length / chunkSize));
+      const toB64 = (u8) => {
+        let bin = '';
+        for (let i = 0; i < u8.length; i += 0x8000) {
+          bin += String.fromCharCode(...u8.subarray(i, i + 0x8000));
+        }
+        return btoa(bin);
+      };
+      if (totalParts === 1) {
+        const upRes = await fetch('/api/mesh/mobile/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetNodeId,
+            path: '/sdcard/Download/.tunlink-pc-install.apk',
+            contentBase64: toB64(bytes)
+          })
+        });
+        if (!upRes.ok) throw new Error('Upload APK thất bại');
+      } else {
+        for (let p = 0; p < totalParts; p++) {
+          showMsg(`⏳ Đang gửi phần ${p + 1}/${totalParts} của ${file.name}...`);
+          const slice = bytes.subarray(p * chunkSize, (p + 1) * chunkSize);
+          const upRes = await fetch('/api/mesh/mobile/upload', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              targetNodeId,
+              path: `/sdcard/Download/.tl_apk_${String(p).padStart(2, '0')}`,
+              contentBase64: toB64(slice)
+            })
+          });
+          if (!upRes.ok) throw new Error(`Upload phần ${p + 1} thất bại`);
+        }
+        const joinRes = await fetch('/api/mesh/mobile/shell', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetNodeId,
+            command: 'cat /sdcard/Download/.tl_apk_* > /sdcard/Download/.tunlink-pc-install.apk && rm -f /sdcard/Download/.tl_apk_*'
+          })
+        });
+        if (!joinRes.ok) throw new Error('Ghép file APK trên Android thất bại');
+      }
+      showMsg(`📦 Đang cài ${file.name} lên Android (tự xác nhận)...`);
+      const instRes = await fetch('/api/mesh/mobile/install-apk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetNodeId,
+          path: '/sdcard/Download/.tunlink-pc-install.apk',
+          autoConfirm: true
+        })
+      });
+      const instData = await instRes.json().catch(() => ({}));
+      if (!instRes.ok || instData.ok === false) {
+        throw new Error(instData.error || 'Không cài được APK.');
+      }
+      showMsg(`✅ ${instData.message || `Đã cài ${file.name}!`}`);
+      showToast(`✅ ${instData.message || `Đã kích hoạt cài ${file.name} trên Android!`}`);
+      setTimeout(() => loadMachineSoftware(targetNodeId), 4000);
+    } catch (err) {
+      showMsg(`❌ ${err.message}`);
+      showToast(`❌ ${err.message}`);
+    }
+  }
 });
 
 document.getElementById('btn-msw-refresh')?.addEventListener('click', () => {
@@ -14957,20 +15269,24 @@ document.getElementById('btn-quick-autologin')?.addEventListener('click', () => 
 document.getElementById('mal-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const targetNodeId = document.getElementById('ctrl-target-node')?.value;
-  const username = document.getElementById('mal-username')?.value.trim() || '';
+  const isAndroid = lastAutoLoginPlatform === 'android';
+  const username = document.getElementById('mal-username')?.value.trim() || (isAndroid ? 'Android Keyguard' : '');
   const password = document.getElementById('mal-password')?.value || '';
+  const lockType = isAndroid ? (document.getElementById('mal-lock-type')?.value || 'pin') : '';
   const domain = document.getElementById('mal-domain')?.value.trim() || '';
   const savePassword = document.getElementById('mal-save-password')?.checked !== false;
   const btn = document.getElementById('btn-mal-enable');
   const statusEl = document.getElementById('mal-status-msg');
-  if (!targetNodeId || !username || (!password && !lastAutoLoginHasSavedPassword)) {
-    return showToast('⚠️ Vui lòng nhập đầy đủ Username và Password của máy đích.');
+  if (!targetNodeId || (!isAndroid && !username) || (!password && !lastAutoLoginHasSavedPassword)) {
+    return showToast(isAndroid ? '⚠️ Hãy nhập Mã PIN hoặc vẽ Hình vẽ Pattern trước khi lưu.' : '⚠️ Vui lòng nhập đầy đủ Username và Password của máy đích.');
   }
 
   const origText = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang cấu hình...'; }
   if (statusEl) {
-    statusEl.textContent = '⏳ Đang thiết lập Tự động đăng nhập & Tự khởi chạy TunLink trên máy đích (Windows có thể hiện hộp thoại Admin UAC)...';
+    statusEl.textContent = isAndroid
+      ? '⏳ Đang lưu Mã PIN / Pattern mở khóa màn hình lên điện thoại Android...'
+      : '⏳ Đang thiết lập Tự động đăng nhập & Tự khởi chạy TunLink trên máy đích (Windows có thể hiện hộp thoại Admin UAC)...';
     statusEl.classList.remove('hidden');
   }
 
@@ -14984,6 +15300,7 @@ document.getElementById('mal-form')?.addEventListener('submit', async (e) => {
         enabled: true,
         username,
         password,
+        lockType,
         domain,
         sudoPassword: password,
         savePassword
@@ -14993,6 +15310,7 @@ document.getElementById('mal-form')?.addEventListener('submit', async (e) => {
         enabled: true,
         username,
         password,
+        lockType,
         domain,
         sudoPassword: password,
         savePassword
@@ -15026,12 +15344,14 @@ document.getElementById('mal-form')?.addEventListener('submit', async (e) => {
 
 document.getElementById('btn-mal-save-cred')?.addEventListener('click', async (e) => {
   const targetNodeId = document.getElementById('ctrl-target-node')?.value;
-  const username = document.getElementById('mal-username')?.value.trim() || '';
+  const isAndroid = lastAutoLoginPlatform === 'android';
+  const username = document.getElementById('mal-username')?.value.trim() || (isAndroid ? 'Android Keyguard' : '');
   const password = document.getElementById('mal-password')?.value || '';
+  const lockType = isAndroid ? (document.getElementById('mal-lock-type')?.value || 'pin') : '';
   const domain = document.getElementById('mal-domain')?.value.trim() || '';
   const statusEl = document.getElementById('mal-status-msg');
   if (!targetNodeId || !password) {
-    return showToast('⚠️ Nhập mật khẩu hệ điều hành vào ô Password trước khi bấm Lưu.');
+    return showToast(isAndroid ? '⚠️ Hãy nhập Mã PIN hoặc vẽ Hình vẽ Pattern trước khi bấm Lưu.' : '⚠️ Nhập mật khẩu hệ điều hành vào ô Password trước khi bấm Lưu.');
   }
 
   const btn = e.currentTarget;
@@ -15048,6 +15368,7 @@ document.getElementById('btn-mal-save-cred')?.addEventListener('click', async (e
         action: 'save',
         username,
         password,
+        lockType,
         domain,
         enableAutoLogin: false,
         disableScreenLock: true
@@ -15057,6 +15378,7 @@ document.getElementById('btn-mal-save-cred')?.addEventListener('click', async (e
         action: 'save',
         username,
         password,
+        lockType,
         domain,
         enableAutoLogin: false,
         disableScreenLock: true

@@ -596,7 +596,36 @@
                   </p>
                   <div id="mal-form-wrap" class="mal-form-wrap mt-10 hidden">
                     <form id="mal-form" class="mal-form-grid">
-                      <label>
+                      <div id="mal-android-lock-wrap" class="hidden" style="grid-column:1 / -1;border:1px solid var(--border);border-radius:10px;padding:10px;background:rgba(15,23,42,0.45);">
+                        <input type="hidden" id="mal-lock-type" value="pin" />
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                          <strong class="small-text">📱 Kiểu khóa màn hình Android</strong>
+                          <div class="btn-group">
+                            <button type="button" id="btn-mal-mode-pin" class="btn btn-primary btn-xs">🔢 Mã PIN / Mật khẩu</button>
+                            <button type="button" id="btn-mal-mode-pattern" class="btn btn-ghost btn-xs">🕸️ Hình vẽ Pattern (3×3)</button>
+                            <button type="button" id="btn-mal-android-unlock-now" class="btn btn-success btn-xs">🔓 Mở khóa &amp; Đăng nhập ngay (1-Click)</button>
+                          </div>
+                        </div>
+                        <div id="mal-pattern-pad" class="hidden" style="margin-top:6px;">
+                          <div class="muted small-text" style="margin-bottom:6px;">Bấm lần lượt các điểm theo thứ tự hình vẽ mở khóa trên điện thoại (1→9):</div>
+                          <div style="display:grid;grid-template-columns:repeat(3,56px);gap:8px;margin-bottom:8px;">
+                            <button type="button" class="btn btn-secondary btn-xs" data-pat-dot="1" style="height:44px;font-weight:700;">● 1</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-pat-dot="2" style="height:44px;font-weight:700;">● 2</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-pat-dot="3" style="height:44px;font-weight:700;">● 3</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-pat-dot="4" style="height:44px;font-weight:700;">● 4</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-pat-dot="5" style="height:44px;font-weight:700;">● 5</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-pat-dot="6" style="height:44px;font-weight:700;">● 6</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-pat-dot="7" style="height:44px;font-weight:700;">● 7</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-pat-dot="8" style="height:44px;font-weight:700;">● 8</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-pat-dot="9" style="height:44px;font-weight:700;">● 9</button>
+                          </div>
+                          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                            <span class="small-text">Hình đã vẽ: <strong id="mal-pattern-display">Chưa vẽ</strong></span>
+                            <button type="button" id="btn-mal-pattern-clear" class="btn btn-ghost btn-xs">🔄 Vẽ lại</button>
+                          </div>
+                        </div>
+                      </div>
+                      <label id="mal-username-wrap">
                         <span>Tên đăng nhập máy đích (Username)</span>
                         <input id="mal-username" type="text" placeholder="VD: Admin, Administrator, ubuntu..." autocomplete="off" required />
                       </label>

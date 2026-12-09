@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
@@ -97,10 +98,11 @@ object RustBridge {
                 }
                 "input" -> handleRemoteInput(ctx, payload)
                 "mobile_act" -> handleMobileAct(ctx, payload)
-                "apps" -> listLaunchableApps(ctx)
+                "apps" -> listLaunchableApps(ctx, payload)
                 "notifications" -> NotificationBridgeService.getRecentJson()
                 "logcat" -> readLogcat(payload)
-                "install_apk" -> installApkFromPath(ctx, payload.optString("path", ""))
+                "install_apk" -> installApkFromPath(ctx, payload.optString("path", ""), payload.optBoolean("autoConfirm", true))
+                "uninstall_app" -> uninstallAppByPackage(ctx, payload)
                 "control" -> handleControl(ctx, payload)
                 "machine_settings_get" -> getMachineSettings(ctx)
                 "machine_settings_set" -> applyMachineSetting(ctx, payload)
@@ -513,7 +515,36 @@ object RustBridge {
         }
     }
 
-    private fun installApkFromPath(ctx: Context, rawPath: String): JSONObject {
+    private fun startSystemDialogAutoConfirm(
+        labels: List<String>,
+        maxWaitMs: Long,
+        packageHints: List<String>,
+        tapOnce: Boolean = false
+    ) {
+        Thread {
+            val deadline = System.currentTimeMillis() + maxWaitMs
+            while (System.currentTimeMillis() < deadline) {
+                try {
+                    val acc = TunLinkAccessibilityService.instance ?: break
+                    val pkg = acc.rootInActiveWindow?.packageName?.toString()?.lowercase()
+                        ?: TunLinkAccessibilityService.currentPackage.lowercase()
+                    if (packageHints.isEmpty() || packageHints.any { pkg.contains(it) }) {
+                        if (acc.findAndTapByLabels(labels) && tapOnce) {
+                            break
+                        }
+                    }
+                    Thread.sleep(550)
+                } catch (_: Throwable) {
+                    break
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun installApkFromPath(ctx: Context, rawPath: String, autoConfirm: Boolean = true): JSONObject {
         val cleanPath = rawPath.trim()
         if (cleanPath.isEmpty()) {
             return JSONObject().put("ok", false).put("error", "Thiếu đường dẫn file APK.")
@@ -531,11 +562,6 @@ object RustBridge {
             }
         } catch (t: Throwable) {
             return JSONObject().put("ok", false).put("error", "Lỗi đọc file APK: ${t.message}")
-        }
-
-        if (!AppUpdater.canInstallPackages(ctx)) {
-            AppUpdater.openInstallPermissionSettings(ctx)
-            return JSONObject().put("ok", false).put("error", "Chưa cấp quyền 'Cài đặt ứng dụng không xác định' cho TunLink Agent.")
         }
 
         val updatesDir = File(ctx.cacheDir, "updates").apply { mkdirs() }
@@ -556,6 +582,32 @@ object RustBridge {
         val pkgName = pkgInfo?.packageName ?: ""
         val verName = pkgInfo?.versionName ?: ""
 
+        // Root fast-path: silent install without any popup
+        if (tryPrivilegedPowerCommand("pm install -r '${targetFile.absolutePath}'")) {
+            return JSONObject().apply {
+                put("ok", true)
+                put("packageName", pkgName)
+                put("versionName", verName)
+                put("path", targetFile.absolutePath)
+                put("message", "✅ Đã cài đặt ngầm thành công $pkgName (root)!")
+            }
+        }
+
+        if (!AppUpdater.canInstallPackages(ctx)) {
+            wakeScreen(ctx)
+            AppUpdater.openInstallPermissionSettings(ctx)
+            if (autoConfirm && TunLinkAccessibilityService.isRunning()) {
+                startSystemDialogAutoConfirm(
+                    labels = listOf("cho phép từ nguồn này", "allow from this source"),
+                    maxWaitMs = 5000L,
+                    packageHints = listOf("settings", "permissioncontroller"),
+                    tapOnce = true
+                )
+            }
+            return JSONObject().put("ok", false).put("error", "Đang mở cài đặt 'Cho phép cài đặt ứng dụng không xác định' trên điện thoại — hãy bật xong rồi bấm cài lại!")
+        }
+
+        wakeScreen(ctx)
         val contentUri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", targetFile)
         val installIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(contentUri, "application/vnd.android.package-archive")
@@ -563,12 +615,28 @@ object RustBridge {
         }
         ctx.startActivity(installIntent)
 
+        if (autoConfirm && TunLinkAccessibilityService.isRunning()) {
+            startSystemDialogAutoConfirm(
+                labels = listOf(
+                    "vẫn cài đặt", "install anyway",
+                    "chi tiết khác", "more details",
+                    "cài đặt", "cập nhật", "install", "update",
+                    "tiếp tục", "continue",
+                    "cho phép", "allow",
+                    "xong", "done"
+                ),
+                maxWaitMs = 18000L,
+                packageHints = listOf("packageinstaller", "vending", "permissioncontroller"),
+                tapOnce = false
+            )
+        }
+
         return JSONObject().apply {
             put("ok", true)
             put("packageName", pkgName)
             put("versionName", verName)
             put("path", targetFile.absolutePath)
-            put("message", "Đã mở trình cài đặt Android cho APK test.")
+            put("message", "📦 Đã mở trình cài đặt APK & tự động xác nhận trên Android!")
         }
     }
 
@@ -603,22 +671,76 @@ object RustBridge {
         return JSONObject().put("ok", false).put("error", "Không tìm thấy ứng dụng: $query")
     }
 
-    private fun listLaunchableApps(ctx: Context): JSONObject {
+    private fun listLaunchableApps(ctx: Context, payload: JSONObject = JSONObject()): JSONObject {
+        val includeSystem = payload.optBoolean("includeSystem", false)
         val pm = ctx.packageManager
         val mainIntent = Intent(Intent.ACTION_MAIN, null).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
-        val resolved = pm.queryIntentActivities(mainIntent, 0)
-        val arr = JSONArray()
-        val seen = HashSet<String>()
-        for (ri in resolved) {
-            val pkg = ri.activityInfo.packageName
-            if (seen.add(pkg)) {
-                arr.put(JSONObject().apply {
-                    put("packageName", pkg)
-                    put("label", ri.loadLabel(pm).toString())
-                })
+        val launchableSet = pm.queryIntentActivities(mainIntent, 0)
+            .map { it.activityInfo.packageName }
+            .toHashSet()
+        val installed = pm.getInstalledPackages(0)
+        val list = ArrayList<JSONObject>()
+        for (pi in installed) {
+            val pkg = pi.packageName ?: continue
+            val appInfo = pi.applicationInfo ?: continue
+            val isSys = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            val isLaunch = launchableSet.contains(pkg)
+            if (isSys && !includeSystem) continue
+            if (!isLaunch && isSys && !includeSystem) continue
+            val label = try {
+                appInfo.loadLabel(pm).toString().ifBlank { pkg }
+            } catch (_: Throwable) {
+                pkg
             }
+            @Suppress("DEPRECATION")
+            val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else pi.versionCode.toLong()
+            list.add(JSONObject().apply {
+                put("packageName", pkg)
+                put("label", label)
+                put("name", label)
+                put("versionName", pi.versionName ?: "")
+                put("versionCode", vCode)
+                put("isSystem", isSys)
+                put("isSelf", pkg == ctx.packageName)
+                put("launchable", isLaunch)
+            })
         }
+        list.sortWith(
+            compareBy<JSONObject> { it.optBoolean("isSystem", false) }
+                .thenBy { it.optString("label", "").lowercase() }
+        )
+        val arr = JSONArray()
+        for (item in list) arr.put(item)
         return JSONObject().put("ok", true).put("count", arr.length()).put("apps", arr)
+    }
+
+    private fun uninstallAppByPackage(ctx: Context, payload: JSONObject): JSONObject {
+        val pkg = payload.optString("packageName", payload.optString("pkg", "")).trim()
+        if (pkg.isEmpty()) {
+            return JSONObject().put("ok", false).put("error", "Thiếu packageName cần gỡ cài đặt.")
+        }
+        val allowSelf = payload.optBoolean("allowSelf", false)
+        if (pkg == ctx.packageName && !allowSelf) {
+            return JSONObject().put("ok", false).put("error", "Không thể tự gỡ chính TunLink Agent từ xa vì sẽ mất kết nối.")
+        }
+        val autoConfirm = payload.optBoolean("autoConfirm", true)
+        if (tryPrivilegedPowerCommand("pm uninstall $pkg")) {
+            return JSONObject().put("ok", true).put("packageName", pkg).put("message", "🗑️ Đã gỡ $pkg thành công (root)!")
+        }
+        wakeScreen(ctx)
+        val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        ctx.startActivity(intent)
+        if (autoConfirm && TunLinkAccessibilityService.isRunning()) {
+            startSystemDialogAutoConfirm(
+                labels = listOf("ok", "gỡ cài đặt", "uninstall", "xóa", "xác nhận"),
+                maxWaitMs = 9000L,
+                packageHints = listOf("packageinstaller", "settings"),
+                tapOnce = true
+            )
+        }
+        return JSONObject().put("ok", true).put("packageName", pkg).put("message", "🗑️ Đã mở hộp thoại gỡ $pkg & tự động xác nhận trên Android!")
     }
 
     private fun adjustVolume(ctx: Context, dir: Int): Boolean {
@@ -660,7 +782,7 @@ object RustBridge {
         return ref.get()
     }
 
-    private fun handleUnlockDevice(ctx: Context, pinOrPass: String): JSONObject {
+    private fun handleUnlockDevice(ctx: Context, pinOrPass: String, lockType: String = "pin"): JSONObject {
         wakeScreen(ctx)
         Thread.sleep(450)
         val km = ctx.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
@@ -668,7 +790,7 @@ object RustBridge {
             return JSONObject().put("ok", true).put("unlocked", true).put("message", "Màn hình Android đã được bật & mở khóa!")
         }
         val acc = TunLinkAccessibilityService.instance
-            ?: return JSONObject().put("ok", false).put("error", "Cần bật quyền Trợ năng (TunLink AI Remote Control) để vuốt & nhập PIN mở khóa Android.")
+            ?: return JSONObject().put("ok", false).put("error", "Cần bật quyền Trợ năng (TunLink AI Remote Control) để vuốt & nhập PIN/Pattern mở khóa Android.")
 
         acc.swipeNormalized(0.5, 0.82, 0.5, 0.22, 320L)
         Thread.sleep(600)
@@ -680,15 +802,19 @@ object RustBridge {
             return JSONObject()
                 .put("ok", false)
                 .put("needsPin", true)
-                .put("error", "Điện thoại có khóa PIN/mật khẩu. Hãy lưu mã PIN trong mục '🔑 Tự đăng nhập' trên PC để mở khóa tự động!")
+                .put("error", "Điện thoại có khóa PIN/Pattern. Hãy lưu mã PIN hoặc hình vẽ Pattern trong mục '🔑 Tự đăng nhập' trên PC để mở khóa tự động!")
         }
-        acc.enterPinOrPassword(secret)
-        Thread.sleep(700)
+        if (lockType.equals("pattern", ignoreCase = true)) {
+            acc.drawLockPattern(secret)
+        } else {
+            acc.enterPinOrPassword(secret)
+        }
+        Thread.sleep(750)
         val unlockedNow = !km.isKeyguardLocked
         return if (unlockedNow) {
             JSONObject().put("ok", true).put("unlocked", true).put("message", "🔓 Đã mở khóa & đăng nhập Android thành công!")
         } else {
-            JSONObject().put("ok", true).put("unlocked", false).put("message", "Đã gửi PIN/mật khẩu mở khóa — hãy kiểm tra màn hình Remote nếu máy yêu cầu nhấn thêm.")
+            JSONObject().put("ok", true).put("unlocked", false).put("message", "Đã gửi PIN/Pattern mở khóa — hãy kiểm tra màn hình Remote nếu máy yêu cầu thử lại.")
         }
     }
 
@@ -863,7 +989,8 @@ object RustBridge {
             }
             "unlock", "login" -> {
                 val pin = payload.optString("pin", payload.optString("password", ""))
-                handleUnlockDevice(ctx, pin)
+                val lockType = payload.optString("lockType", "pin")
+                handleUnlockDevice(ctx, pin, lockType)
             }
             "restart", "reboot" -> handlePowerAction(ctx, "restart")
             "shutdown", "poweroff" -> handlePowerAction(ctx, "shutdown")

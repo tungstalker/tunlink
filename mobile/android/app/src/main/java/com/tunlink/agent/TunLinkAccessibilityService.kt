@@ -507,4 +507,52 @@ class TunLinkAccessibilityService : AccessibilityService() {
         }
         return false
     }
+
+    fun drawLockPattern(patternSeq: String): Boolean {
+        val dots = patternSeq.filter { it in '1'..'9' }.map { it - '1' }
+        if (dots.size < 2) return false
+        val root = rootInActiveWindow
+        var patBounds: Rect? = null
+        if (root != null) {
+            val nodes = ArrayList<AccessibilityNodeInfo>()
+            collectVisibleNodes(root, nodes)
+            for (n in nodes) {
+                val cls = n.className?.toString()?.lowercase() ?: ""
+                val res = n.viewIdResourceName?.substringAfterLast('/')?.lowercase() ?: ""
+                if (cls.contains("lockpatternview") ||
+                    res.contains("lockpatternview") ||
+                    res.contains("lock_pattern") ||
+                    res.contains("pattern_view")
+                ) {
+                    val r = Rect()
+                    n.getBoundsInScreen(r)
+                    if (r.width() > 180 && r.height() > 180) {
+                        patBounds = r
+                        break
+                    }
+                }
+            }
+        }
+        val (w, h) = getScreenDimensions()
+        val rect = patBounds ?: run {
+            val side = Math.min(w * 0.72f, h * 0.36f).toInt()
+            val left = (w - side) / 2
+            val top = (h * 0.45f).toInt()
+            Rect(left, top, left + side, top + side)
+        }
+        val cellW = rect.width() / 3.0f
+        val cellH = rect.height() / 3.0f
+        val path = Path()
+        dots.forEachIndexed { idx, dotIdx ->
+            val col = dotIdx % 3
+            val row = dotIdx / 3
+            val x = rect.left + cellW * (col + 0.5f)
+            val y = rect.top + cellH * (row + 0.5f)
+            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        val dur = (170L * dots.size).coerceIn(480L, 2400L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGestureSync(gesture)
+    }
 }
