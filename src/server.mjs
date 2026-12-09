@@ -177,6 +177,7 @@ import {
   rotateControlPin,
   verifyControlPin,
   verifyControlPinAndGrant,
+  syncSwarmKnownPeers,
   listControlPermissions,
   isControlProtectedPeerPath,
   isTrustedPortalOriginValue,
@@ -599,6 +600,26 @@ function getOwnSwarmSlotsForPeer() {
   };
 }
 
+function buildOwnSwarmMembersForPeer(peerNodeId) {
+  const ownId = ownSwarmId(config);
+  if (!peerNodeId || !isNodeInSwarm(config, peerNodeId, ownId)) {
+    return [];
+  }
+  const liveNodes = typeof discovery !== 'undefined' && discovery?.getTrustedNodes ? discovery.getTrustedNodes() : [];
+  const liveNodesById = new Map((liveNodes || []).map((n) => [n.nodeId, n]));
+  return Object.values(config.trustedPeers || {})
+    .filter((p) => p && p.nodeId && p.deviceType !== 'browser' && isNodeInSwarm(config, p.nodeId, ownId))
+    .map((p) => {
+      const live = liveNodesById.get(p.nodeId);
+      return {
+        nodeId: p.nodeId,
+        nodeName: live?.nodeName || p.nodeName || p.nodeId,
+        platform: live?.platform || p.platform || 'unknown',
+        online: Boolean(live?.online)
+      };
+    });
+}
+
 async function getLocalProfile() {
   const base = await getSystemProfile(config, busyState);
   const publicUrl = tunnel.getActivePublicUrl();
@@ -639,6 +660,7 @@ const agentTunnel = new AgentTunnelManager({
   getConfig: () => config,
   getLocalMacInfo: () => syncSelfMacToConfig(),
   isPeerControlAllowed: (peerId) => isPeerControlAllowed(config, peerId),
+  getSwarmMembersForPeer: (peerNodeId) => buildOwnSwarmMembersForPeer(peerNodeId),
   onPeerUpdated: (nodeId, profile) => {
     const peer = config.trustedPeers?.[nodeId];
     if (peer) {
@@ -712,7 +734,14 @@ const discovery = new MeshDiscovery(
 const desktopTunnelClient = new DesktopOutboundTunnelClient({
   getConfig: () => config,
   getLocalProfile,
-  isPeerAllowed: (peerId) => isPeerControlAllowed(config, peerId)
+  isPeerAllowed: (peerId) => isPeerControlAllowed(config, peerId),
+  onHello: (peerId, msg) => {
+    if (Array.isArray(msg?.swarmMembers)) {
+      if (syncSwarmKnownPeers(config, peerId, { swarmMembers: msg.swarmMembers })) {
+        saveConfig(config);
+      }
+    }
+  }
 });
 
 const bridge = new BridgeManager({
@@ -1736,16 +1765,21 @@ function getWebAuthContext(req, currentPath = '') {
   ) {
     const peerAuth = authenticatePeer(req);
     if (peerAuth.ok && !peerAuth.isLocal) {
-      const perm = checkRequestControlPermission(config, req, peerAuth);
-      if (!perm.allowed) {
-        return {
-          ok: false,
-          isLocal: false,
-          authMethod: 'peer-portal',
-          controlDenied: true,
-          peerNodeId: peerAuth.peerNodeId,
-          peer: peerAuth.peer
-        };
+      // POST /api/control-acl/grant enforces verifyControlPin + rate limiting inside the handler
+      // (canExposeOwnPin(req) is always false when x-tunlink-portal-proxy === '1').
+      const skipControlPrecheck = req.method === 'POST' && currentPath === '/api/control-acl/grant';
+      if (!skipControlPrecheck) {
+        const perm = checkRequestControlPermission(config, req, peerAuth);
+        if (!perm.allowed) {
+          return {
+            ok: false,
+            isLocal: false,
+            authMethod: 'peer-portal',
+            controlDenied: true,
+            peerNodeId: peerAuth.peerNodeId,
+            peer: peerAuth.peer
+          };
+        }
       }
       return { ok: true, isLocal: false, authMethod: 'peer-portal', device: null, deviceId: null, peerNodeId: peerAuth.peerNodeId };
     }
@@ -9420,6 +9454,7 @@ async function handleRequest(req, res) {
         }
         saveConfig(config);
         agentTunnel.notifyControlAcl(body.nodeId, true);
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
         return sendJson(res, 200, {
           ok: true,
           entry: result.entry,
@@ -9436,6 +9471,7 @@ async function handleRequest(req, res) {
         const result = revokePeerControl(config, body.nodeId);
         saveConfig(config);
         agentTunnel.notifyControlAcl(body.nodeId, false);
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
         return sendJson(res, 200, {
           ok: true,
           removed: result.removed,
@@ -12695,6 +12731,7 @@ async function handleRequest(req, res) {
         const resRevoke = revokePeerControl(config, auth.peerNodeId);
         saveConfig(config);
         agentTunnel.notifyControlAcl(auth.peerNodeId, false);
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
         return sendJson(res, 200, {
           ok: true,
           revoked: Boolean(resRevoke.removed),
@@ -12742,6 +12779,7 @@ async function handleRequest(req, res) {
         }
         saveConfig(config);
         agentTunnel.notifyControlAcl(auth.peerNodeId, true);
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
         return sendJson(res, 200, {
           ok: true,
           granted: true,
@@ -12869,20 +12907,9 @@ async function handleRequest(req, res) {
           const ownId = ownSwarmId(config);
           if (isNodeInSwarm(config, auth.peerNodeId, ownId)) {
             const ownSlotInfo = getOwnSwarmSlotsForPeer();
-            const liveNodesById = new Map((discovery.getTrustedNodes() || []).map((n) => [n.nodeId, n]));
             profile.nodeSlots = ownSlotInfo.nodeSlots;
             profile.nodeSlotsUpdatedAt = ownSlotInfo.nodeSlotsUpdatedAt;
-            profile.swarmMembers = Object.values(config.trustedPeers || {})
-              .filter((p) => p && p.nodeId && isNodeInSwarm(config, p.nodeId, ownId))
-              .map((p) => {
-                const live = liveNodesById.get(p.nodeId);
-                return {
-                  nodeId: p.nodeId,
-                  nodeName: live?.nodeName || p.nodeName || p.nodeId,
-                  platform: live?.platform || p.platform || 'unknown',
-                  online: Boolean(live?.online)
-                };
-              });
+            profile.swarmMembers = buildOwnSwarmMembersForPeer(auth.peerNodeId);
           } else {
             profile.nodeSlots = {};
             profile.nodeSlotsAuthority = false;

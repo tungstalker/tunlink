@@ -245,8 +245,8 @@ export function loadConfig() {
         }
       }
 
-      if (ensureControlAclConfig(parsed)) changed = true;
       if (ensureSwarmState(parsed)) changed = true;
+      if (ensureControlAclConfig(parsed)) changed = true;
 
       if (process.env.TUNLINK_PORT) parsed.httpPort = HTTP_PORT;
       if (process.env.TUNLINK_DISCOVERY_PORT) parsed.discoveryPort = DISCOVERY_PORT;

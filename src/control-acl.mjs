@@ -72,6 +72,16 @@ function findKnownSwarmSibling(config, nodeId) {
       };
     }
   }
+  for (const [hubId, peer] of Object.entries(config?.trustedPeers || {})) {
+    if (!hubId || isBlockedNode(config, hubId) || !peer) continue;
+    if (peer.knownPeers && typeof peer.knownPeers === 'object' && peer.knownPeers[nodeId]) {
+      return {
+        swarmId: '',
+        hubNodeId: hubId,
+        knownPeer: peer.knownPeers[nodeId]
+      };
+    }
+  }
   return null;
 }
 
@@ -104,7 +114,7 @@ function resolveSwarmSiblingContext(config, { nodeId, viaHubNodeId = '', swarmId
     return {
       swarmId: sw?.swarmId || '',
       hubNodeId: cleanHubId,
-      knownPeer: sw?.knownPeers?.[cleanId] || null
+      knownPeer: sw?.knownPeers?.[cleanId] || config.trustedPeers[cleanHubId]?.knownPeers?.[cleanId] || null
     };
   }
 
@@ -127,7 +137,7 @@ function resolveSwarmSiblingContext(config, { nodeId, viaHubNodeId = '', swarmId
       return {
         swarmId: '',
         hubNodeId: legacyHubId,
-        knownPeer: null
+        knownPeer: config.trustedPeers[legacyHubId]?.knownPeers?.[cleanId] || null
       };
     }
   }
@@ -316,6 +326,18 @@ export function grantPeerControl(config, { nodeId, nodeName = '', platform = '',
       platform: resolvedPlatform,
       updatedAt: Date.now()
     };
+  } else if (siblingCtx.hubNodeId && config?.trustedPeers?.[siblingCtx.hubNodeId]) {
+    const hubPeer = config.trustedPeers[siblingCtx.hubNodeId];
+    if (!hubPeer.knownPeers || typeof hubPeer.knownPeers !== 'object' || Array.isArray(hubPeer.knownPeers)) {
+      hubPeer.knownPeers = {};
+    }
+    hubPeer.knownPeers[cleanId] = {
+      ...(hubPeer.knownPeers[cleanId] || {}),
+      nodeId: cleanId,
+      nodeName: resolvedName,
+      platform: resolvedPlatform,
+      updatedAt: Date.now()
+    };
   }
 
   return { ok: true, entry };
@@ -375,6 +397,99 @@ export function verifyControlPinAndGrant(config, { peerNodeId, peerNodeName = ''
   return { ok: true, granted: true, entry: granted.entry };
 }
 
+export function syncSwarmKnownPeers(config, hubPeerId, { swarmMembers = null, nodeSlots = null, nodeSlotsAuthority = false } = {}) {
+  const cleanHubId = String(hubPeerId || '').trim();
+  const hubPeer = cleanHubId ? config?.trustedPeers?.[cleanHubId] : null;
+  if (!config || !cleanHubId || !hubPeer || isBlockedNode(config, cleanHubId)) {
+    return false;
+  }
+
+  const blockedSet = new Set((config.blockedPeers || []).map((b) => b?.nodeId).filter(Boolean));
+  const memberSwarms = Object.values(config.swarms || {}).filter(
+    (sw) => sw && sw.role === 'member' && sw.hubNodeId === cleanHubId
+  );
+  let changed = false;
+
+  if (Array.isArray(swarmMembers)) {
+    const nextKnown = {};
+    for (const m of swarmMembers) {
+      const nid = String(m?.nodeId || '').trim();
+      if (!isValidPeerNodeId(nid) || nid === config.nodeId || nid === cleanHubId || blockedSet.has(nid)) continue;
+      if (String(m?.deviceType || '').toLowerCase() === 'browser') continue;
+      nextKnown[nid] = {
+        nodeId: nid,
+        nodeName: String(m?.nodeName || nid).trim(),
+        platform: String(m?.platform || 'unknown').trim() || 'unknown',
+        online: Boolean(m?.online)
+      };
+    }
+
+    if (memberSwarms.length > 0) {
+      for (const sw of memberSwarms) {
+        if (JSON.stringify(sw.knownPeers || {}) !== JSON.stringify(nextKnown)) {
+          sw.knownPeers = nextKnown;
+          changed = true;
+        }
+      }
+    } else if (Object.keys(nextKnown).length > 0 || (hubPeer.knownPeers && typeof hubPeer.knownPeers === 'object')) {
+      if (JSON.stringify(hubPeer.knownPeers || {}) !== JSON.stringify(nextKnown)) {
+        hubPeer.knownPeers = nextKnown;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  if (nodeSlots && typeof nodeSlots === 'object') {
+    const fillMissingFromSlots = (targetObj) => {
+      const prev = (targetObj && typeof targetObj === 'object' && !Array.isArray(targetObj))
+        ? { ...targetObj }
+        : {};
+      let mapChanged = false;
+      for (const rawId of Object.values(nodeSlots)) {
+        const nid = String(rawId || '').trim();
+        if (
+          !isValidPeerNodeId(nid) ||
+          nid === config.nodeId ||
+          nid === cleanHubId ||
+          config.trustedPeers?.[nid] ||
+          blockedSet.has(nid)
+        ) {
+          continue;
+        }
+        if (!prev[nid]) {
+          prev[nid] = {
+            nodeId: nid,
+            nodeName: nid,
+            platform: 'unknown',
+            online: false
+          };
+          mapChanged = true;
+        }
+      }
+      return { next: prev, mapChanged };
+    };
+
+    if (memberSwarms.length > 0) {
+      for (const sw of memberSwarms) {
+        const { next, mapChanged } = fillMissingFromSlots(sw.knownPeers);
+        if (mapChanged) {
+          sw.knownPeers = next;
+          changed = true;
+        }
+      }
+    } else if (nodeSlotsAuthority) {
+      const { next, mapChanged } = fillMissingFromSlots(hubPeer.knownPeers);
+      if (mapChanged) {
+        hubPeer.knownPeers = next;
+        changed = true;
+      }
+    }
+  }
+
+  return changed;
+}
+
 export function listControlPermissions(config, linkedNodes = []) {
   const liveById = new Map();
   for (const n of linkedNodes || []) {
@@ -414,6 +529,23 @@ export function listControlPermissions(config, linkedNodes = []) {
           online: Boolean(kp?.online),
           viaHubNodeId: sw.hubNodeId || '',
           swarmId: sw.swarmId || ''
+        });
+      }
+    }
+  }
+
+  for (const [hubId, peer] of Object.entries(config?.trustedPeers || {})) {
+    if (!hubId || isBlockedNode(config, hubId) || !peer?.knownPeers || typeof peer.knownPeers !== 'object') continue;
+    for (const [sid, kp] of Object.entries(peer.knownPeers)) {
+      if (!sid || sid === config?.nodeId || seen.has(sid) || isBlockedNode(config, sid)) continue;
+      if (!siblingCandidates.has(sid)) {
+        siblingCandidates.set(sid, {
+          nodeId: sid,
+          nodeName: kp?.nodeName || sid,
+          platform: kp?.platform || 'unknown',
+          online: Boolean(kp?.online),
+          viaHubNodeId: hubId,
+          swarmId: ''
         });
       }
     }

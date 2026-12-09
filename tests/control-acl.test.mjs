@@ -12,11 +12,14 @@ import {
   revokePeerControl,
   rotateControlPin,
   verifyControlPinAndGrant,
+  syncSwarmKnownPeers,
   listControlPermissions,
   isControlProtectedPeerPath,
   normalizeOrigin,
   isTrustedPortalOriginValue
 } from '../src/control-acl.mjs';
+import { ensureSwarmState } from '../src/swarm-membership.mjs';
+import { reconcileDuplicatePeerByHardware } from '../src/machine-identity.mjs';
 import {
   isAllowedGatewayApiPath,
   isAllowedPortalSlotApiPath
@@ -464,3 +467,159 @@ test('Swarm sibling security: unpaired host, self ID, blocked peers are rejected
   assert.equal(isPeerControlAllowed(cfg, 'node-679f1574'), false);
   assert.equal(cfg.controlAllowedPeers['node-679f1574'], undefined);
 });
+
+test('2-way paired Hub (no member swarm) syncs swarmMembers via syncSwarmKnownPeers, grants/revokes siblings, survives reload, and prunes on Hub removal', () => {
+  const cfg = {
+    nodeId: 'node-laptop-2',
+    nodeName: 'Thinkpad',
+    controlPin: '333-444',
+    pairPassword: '333-444',
+    controlAclInitialized: true,
+    controlAllowedPeers: {},
+    trustedPeers: {
+      'node-hub-main': {
+        nodeId: 'node-hub-main',
+        nodeName: 'Main-Hub',
+        platform: 'linux',
+        pairedAt: '2026-12-05T00:00:00.000Z'
+      }
+    },
+    blockedPeers: []
+  };
+  ensureSwarmState(cfg);
+  ensureControlAclConfig(cfg);
+
+  // Sync swarmMembers from Hub (including a browser node that must be excluded)
+  const synced = syncSwarmKnownPeers(cfg, 'node-hub-main', {
+    swarmMembers: [
+      { nodeId: 'node-laptop-2', nodeName: 'Thinkpad', platform: 'win32', online: true },
+      { nodeId: 'node-hub-main', nodeName: 'Main-Hub', platform: 'linux', online: true },
+      { nodeId: 'node-ubuntu-3080', nodeName: 'Tun Ubuntu-3080', platform: 'linux', online: true },
+      { nodeId: 'br-web-1', nodeName: 'Chrome Browser', platform: 'web', deviceType: 'browser', online: true }
+    ]
+  });
+  assert.equal(synced, true);
+  assert.ok(cfg.trustedPeers['node-hub-main'].knownPeers['node-ubuntu-3080']);
+  assert.equal(cfg.trustedPeers['node-hub-main'].knownPeers['br-web-1'], undefined);
+
+  // Idempotent on second sync with identical data
+  const syncedAgain = syncSwarmKnownPeers(cfg, 'node-hub-main', {
+    swarmMembers: [
+      { nodeId: 'node-ubuntu-3080', nodeName: 'Tun Ubuntu-3080', platform: 'linux', online: true },
+      { nodeId: 'br-web-1', nodeName: 'Chrome Browser', platform: 'web', deviceType: 'browser', online: true }
+    ]
+  });
+  assert.equal(syncedAgain, false);
+
+  // Listed in listControlPermissions as viaSwarm sibling
+  let perms = listControlPermissions(cfg, []);
+  const sibBefore = perms.find((p) => p.nodeId === 'node-ubuntu-3080');
+  assert.ok(sibBefore);
+  assert.equal(sibBefore.allowed, false);
+  assert.equal(sibBefore.viaSwarm, true);
+  assert.equal(sibBefore.viaHubNodeId, 'node-hub-main');
+  assert.equal(perms.find((p) => p.nodeId === 'br-web-1'), undefined);
+
+  // Grant sibling permission without member swarm
+  const g = grantPeerControl(cfg, {
+    nodeId: 'node-ubuntu-3080',
+    nodeName: 'Tun Ubuntu-3080',
+    platform: 'linux',
+    grantedBy: 'owner'
+  });
+  assert.equal(g.ok, true);
+  assert.equal(g.entry.viaSwarm, true);
+  assert.equal(g.entry.viaHubNodeId, 'node-hub-main');
+  assert.equal(isPeerControlAllowed(cfg, 'node-ubuntu-3080'), true);
+
+  // Survives ensureSwarmState + ensureControlAclConfig reload sequence
+  assert.equal(ensureSwarmState(cfg), false);
+  assert.equal(ensureControlAclConfig(cfg), false);
+  assert.equal(isPeerControlAllowed(cfg, 'node-ubuntu-3080'), true);
+
+  // Revoke keeps sibling in list with allowed=false
+  const rev = revokePeerControl(cfg, 'node-ubuntu-3080');
+  assert.equal(rev.removed, true);
+  assert.equal(isPeerControlAllowed(cfg, 'node-ubuntu-3080'), false);
+  perms = listControlPermissions(cfg, []);
+  assert.equal(perms.find((p) => p.nodeId === 'node-ubuntu-3080')?.allowed, false);
+
+  // Re-grant then remove Hub -> ensureControlAclConfig prunes orphaned entry
+  assert.equal(grantPeerControl(cfg, { nodeId: 'node-ubuntu-3080', grantedBy: 'owner' }).ok, true);
+  delete cfg.trustedPeers['node-hub-main'];
+  ensureSwarmState(cfg);
+  assert.equal(ensureControlAclConfig(cfg), true);
+  assert.equal(isPeerControlAllowed(cfg, 'node-ubuntu-3080'), false);
+  assert.equal(cfg.controlAllowedPeers['node-ubuntu-3080'], undefined);
+});
+
+test('reconcileDuplicatePeerByHardware migrates peer.knownPeers entries when merging hardware duplicates', () => {
+  const cfg = {
+    nodeId: 'node-self',
+    trustedPeers: {
+      'node-hub-1': {
+        nodeId: 'node-hub-1',
+        nodeName: 'Hub',
+        platform: 'linux',
+        knownPeers: {
+          'node-old-3080': {
+            nodeId: 'node-old-3080',
+            nodeName: 'Tun Ubuntu-3080',
+            platform: 'linux',
+            online: true
+          }
+        }
+      },
+      'node-old-3080': {
+        nodeId: 'node-old-3080',
+        nodeName: 'Tun Ubuntu-3080',
+        platform: 'linux',
+        machineId: 'hw-3080-uuid',
+        macAddresses: ['aa:bb:cc:dd:ee:01']
+      },
+      'node-new-3080': {
+        nodeId: 'node-new-3080',
+        nodeName: 'Tun Ubuntu-3080',
+        platform: 'linux',
+        machineId: 'hw-3080-uuid',
+        macAddresses: ['aa:bb:cc:dd:ee:01']
+      }
+    },
+    controlAllowedPeers: {
+      'node-old-3080': { nodeId: 'node-old-3080', nodeName: 'Tun Ubuntu-3080', viaSwarm: true, viaHubNodeId: 'node-hub-1' }
+    },
+    swarms: {},
+    nodeSlots: {}
+  };
+
+  const res = reconcileDuplicatePeerByHardware(cfg, 'node-new-3080', {
+    machineId: 'hw-3080-uuid',
+    macAddresses: ['aa:bb:cc:dd:ee:01'],
+    platform: 'linux'
+  });
+  assert.equal(res.merged, true);
+  assert.equal(cfg.trustedPeers['node-hub-1'].knownPeers['node-old-3080'], undefined);
+  assert.equal(cfg.trustedPeers['node-hub-1'].knownPeers['node-new-3080']?.nodeId, 'node-new-3080');
+  assert.equal(cfg.controlAllowedPeers['node-new-3080']?.nodeId, 'node-new-3080');
+});
+
+test('Structural wiring: config load order, peer-portal PIN grant, and frontend local auto-update fallback', () => {
+  const ROOT_DIR = path.resolve(import.meta.dirname, '..');
+  const configMjs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'config.mjs'), 'utf8');
+  const serverMjs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+
+  const swarmIdx = configMjs.indexOf('ensureSwarmState(parsed)');
+  const aclIdx = configMjs.indexOf('ensureControlAclConfig(parsed)');
+  assert.ok(swarmIdx !== -1 && aclIdx !== -1 && swarmIdx < aclIdx, 'ensureSwarmState must run before ensureControlAclConfig in src/config.mjs');
+
+  assert.match(serverMjs, /req\.method === 'POST' && currentPath === '\/api\/control-acl\/grant'/);
+  assert.match(serverMjs, /buildOwnSwarmMembersForPeer/);
+
+  assert.match(appJs, /async function grantControlOnLocalBaseWithAutoUpdate\(/);
+  const postGrantSlice = appJs.slice(appJs.indexOf('async function postGrantControlAcl('), appJs.indexOf('window.grantControlAccess ='));
+  assert.match(postGrantSlice, /grantControlOnLocalBaseWithAutoUpdate\(/);
+  const grantHubSlice = appJs.slice(appJs.indexOf('window.grantHubControlOnLocalAgent ='), appJs.indexOf('window.revokeHubControlOnLocalAgent ='));
+  assert.match(grantHubSlice, /grantControlOnLocalBaseWithAutoUpdate\(/);
+});
+

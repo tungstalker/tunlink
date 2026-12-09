@@ -165,11 +165,12 @@ class WsFrameParser {
 }
 
 export class AgentTunnelManager {
-  constructor({ getConfig, getLocalMacInfo, onPeerUpdated, isPeerControlAllowed = null }) {
+  constructor({ getConfig, getLocalMacInfo, onPeerUpdated, isPeerControlAllowed = null, getSwarmMembersForPeer = null }) {
     this.getConfig = getConfig;
     this.getLocalMacInfo = getLocalMacInfo;
     this.onPeerUpdated = onPeerUpdated;
     this.isPeerControlAllowed = isPeerControlAllowed;
+    this.getSwarmMembersForPeer = getSwarmMembersForPeer;
     this.sessions = new Map(); // nodeId -> session
     this.pingTimer = setInterval(() => this.heartbeatTick(), 20000);
   }
@@ -348,6 +349,9 @@ export class AgentTunnelManager {
           broadcastIp: p.broadcastIp || '255.255.255.255',
           controlAllowed: Boolean(controlAllowed)
         }));
+      const swarmMembers = typeof this.getSwarmMembersForPeer === 'function'
+        ? (this.getSwarmMembersForPeer(nodeId) || [])
+        : [];
       sendWsText(socket, {
         type: 'hello',
         hubNodeId: cfg.nodeId,
@@ -357,6 +361,7 @@ export class AgentTunnelManager {
         hubMacAddresses: macInfo.macAddresses || cfg.selfMacAddresses || [],
         hubBroadcastIp: macInfo.broadcastIp || cfg.selfBroadcastIp || '255.255.255.255',
         knownPeers: peerDirectory,
+        swarmMembers,
         serverTime: new Date().toISOString()
       });
     } catch {
@@ -503,10 +508,11 @@ export class AgentTunnelManager {
 // Allows newly joined PCs without a public tunnel to connect outbound to Hub's /api/agent/ws!
 // =========================================================
 export class DesktopOutboundTunnelClient {
-  constructor({ getConfig, getLocalProfile, isPeerAllowed, pingIntervalMs = 20000, pongTimeoutMs = 60000 } = {}) {
+  constructor({ getConfig, getLocalProfile, isPeerAllowed, onHello = null, pingIntervalMs = 20000, pongTimeoutMs = 60000 } = {}) {
     this.getConfig = getConfig;
     this.getLocalProfile = getLocalProfile;
     this.isPeerAllowed = isPeerAllowed;
+    this.onHello = onHello;
     this.pingIntervalMs = Math.max(20, Number(pingIntervalMs) || 20000);
     this.pongTimeoutMs = Math.max(50, Number(pongTimeoutMs) || 60000);
     this.connections = new Map(); // peerNodeId -> state
@@ -725,7 +731,14 @@ export class DesktopOutboundTunnelClient {
       } catch {
         return;
       }
-      if (!msg || msg.type === 'pong' || msg.type !== 'req' || !msg.id) return;
+      if (!msg) return;
+      if (msg.type === 'hello') {
+        if (typeof this.onHello === 'function') {
+          try { this.onHello(peerId, msg); } catch {}
+        }
+        return;
+      }
+      if (msg.type === 'pong' || msg.type !== 'req' || !msg.id) return;
 
       const port = cfg.httpPort || 48788;
       const reqPath = String(msg.path || '/');

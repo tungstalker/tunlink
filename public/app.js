@@ -1815,6 +1815,164 @@ function isPhysicallyOnHostNode(targetNodeId = meshData?.selfNodeId) {
   return Boolean(getVerifiedOwnPinInfo(id));
 }
 
+const MIN_SWARM_SIBLING_ACL_VERSION = '5.18.30';
+
+function compareSemverVersions(a, b) {
+  const parse = (v) => String(v || '').trim().replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da !== db) return da > db ? 1 : -1;
+  }
+  return 0;
+}
+
+async function grantControlOnLocalBaseWithAutoUpdate(localBase, localNodeId, localName, grantBody) {
+  const postGrant = async () => {
+    const res = await fetch(`${localBase}/api/control-acl/grant`, {
+      method: 'POST',
+      mode: 'cors',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(grantBody)
+    });
+    const data = await res.json().catch(() => ({}));
+    return { res, data };
+  };
+
+  const first = await postGrant();
+  if (first.res.ok) {
+    return { ok: true, res: first.res, data: first.data };
+  }
+
+  const errMsg = String(first.data?.error || '');
+  const isKnownMeshPeer = (meshData?.nodes || []).some(
+    (n) => n && n.nodeId === grantBody?.nodeId && n.nodeId !== localNodeId
+  );
+  if (first.res.status !== 400 || !/không tồn tại trong danh sách/i.test(errMsg) || !isKnownMeshPeer) {
+    return { ok: false, res: first.res, data: first.data };
+  }
+
+  let health = null;
+  try {
+    const hCtrl = new AbortController();
+    const hTimer = setTimeout(() => hCtrl.abort(), 3000);
+    const hRes = await fetch(`${localBase}/api/health`, {
+      mode: 'cors',
+      cache: 'no-store',
+      signal: hCtrl.signal
+    });
+    clearTimeout(hTimer);
+    if (hRes.ok) health = await hRes.json().catch(() => null);
+  } catch {}
+
+  if (health?.nodeId && localNodeId && health.nodeId !== localNodeId) {
+    return {
+      ok: false,
+      res: first.res,
+      data: {
+        ok: false,
+        error: `Cổng TunLink cục bộ đang thuộc về "${health.nodeName || health.nodeId}", không phải "${localName || localNodeId}".`
+      }
+    };
+  }
+
+  if (health?.version && compareSemverVersions(health.version, MIN_SWARM_SIBLING_ACL_VERSION) < 0) {
+    showToast(`🔄 "${localName || localNodeId}" đang chạy v${health.version} (chưa hỗ trợ cấp quyền máy cùng Swarm) — đang tự động cập nhật...`);
+    let updRes = null;
+    let updData = {};
+    try {
+      const uCtrl = new AbortController();
+      const uTimer = setTimeout(() => uCtrl.abort(), 25000);
+      updRes = await fetch(`${localBase}/api/update/check`, {
+        method: 'POST',
+        mode: 'cors',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apply: true }),
+        signal: uCtrl.signal
+      });
+      clearTimeout(uTimer);
+      updData = await updRes.json().catch(() => ({}));
+    } catch (uErr) {
+      updData = { error: uErr.message };
+    }
+
+    const blockedWithoutRestart =
+      !updRes ||
+      !updRes.ok ||
+      (!updData.restarting && (
+        updData.error ||
+        updData.deferred ||
+        updData.skippedPublisher ||
+        ['dirty', 'unsupported', 'error'].includes(updData.state?.status)
+      ));
+    if (blockedWithoutRestart) {
+      const reason = updData.error || updData.message || updData.state?.lastError || (updRes ? `HTTP ${updRes.status}` : 'Không kết nối được');
+      return {
+        ok: false,
+        res: first.res,
+        data: {
+          ok: false,
+          error: `Máy "${localName || localNodeId}" đang ở v${health.version} (cần v${MIN_SWARM_SIBLING_ACL_VERSION}+) và chưa tự cập nhật được (${reason}). Hãy cập nhật TunLink trên "${localName || localNodeId}" rồi thử lại.`
+        }
+      };
+    }
+
+    for (let attempt = 0; attempt < 25; attempt++) {
+      await new Promise((r) => setTimeout(r, 1200));
+      try {
+        const pCtrl = new AbortController();
+        const pTimer = setTimeout(() => pCtrl.abort(), 2000);
+        const pRes = await fetch(`${localBase}/api/health`, {
+          mode: 'cors',
+          cache: 'no-store',
+          signal: pCtrl.signal
+        });
+        clearTimeout(pTimer);
+        if (!pRes.ok) continue;
+        const pHealth = await pRes.json().catch(() => null);
+        if (pHealth?.version && compareSemverVersions(pHealth.version, MIN_SWARM_SIBLING_ACL_VERSION) >= 0) {
+          if (localBrowserAgent && (!pHealth.nodeId || localBrowserAgent.nodeId === pHealth.nodeId)) {
+            localBrowserAgent.version = pHealth.version;
+          }
+          const retry = await postGrant();
+          return {
+            ok: retry.res.ok,
+            res: retry.res,
+            data: retry.data,
+            autoUpdated: true,
+            updatedVersion: pHealth.version
+          };
+        }
+      } catch {}
+    }
+
+    return {
+      ok: false,
+      res: first.res,
+      data: {
+        ok: false,
+        error: `Đang khởi động lại "${localName || localNodeId}" lên bản mới — hãy đợi vài giây rồi bấm Cấp quyền lại (hoặc cập nhật "${localName || localNodeId}" lên v${MIN_SWARM_SIBLING_ACL_VERSION}+).`
+      }
+    };
+  }
+
+  if (health?.version && compareSemverVersions(health.version, MIN_SWARM_SIBLING_ACL_VERSION) >= 0) {
+    return {
+      ok: false,
+      res: first.res,
+      data: {
+        ok: false,
+        error: `Máy "${localName || localNodeId}" (v${health.version}) hiện chưa có liên kết với Hub của Swarm trong cấu hình cục bộ — hãy kiểm tra liên kết trên "${localName || localNodeId}" hoặc thử lại sau khi đồng bộ.`
+      }
+    };
+  }
+
+  return { ok: false, res: first.res, data: first.data };
+}
+
 async function postGrantControlAcl(targetHostId, targetHostName, peerNodeId, peerNodeName, useSlotProxy = false) {
   const ownPinInfo = getVerifiedOwnPinInfo(targetHostId);
   const peerObj = (meshData?.nodes || []).find((n) => n.nodeId === peerNodeId);
@@ -1837,12 +1995,14 @@ async function postGrantControlAcl(targetHostId, targetHostName, peerNodeId, pee
   }
   const localBase = ownPinInfo?.localBaseUrl || await ensureLocalAgentBaseUrlForNode(targetHostId);
   if (localBase) {
-    return await fetch(`${localBase}/api/control-acl/grant`, {
-      method: 'POST',
-      mode: 'cors',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(grantBodyBase)
-    });
+    const out = await grantControlOnLocalBaseWithAutoUpdate(localBase, targetHostId, targetHostName, grantBodyBase);
+    return {
+      ok: out.ok,
+      status: out.res?.status || (out.ok ? 200 : 400),
+      autoUpdated: Boolean(out.autoUpdated),
+      updatedVersion: out.updatedVersion || '',
+      json: async () => out.data
+    };
   }
   const pin = prompt(`Nhập Mã PIN của máy "${targetHostName || targetHostId}" để cấp quyền cho "${peerNodeName || peerNodeId}" điều khiển:`);
   if (!pin || !pin.trim()) return null;
@@ -1861,8 +2021,25 @@ window.grantControlAccess = async function (nodeId, nodeName = '') {
     const res = await postGrantControlAcl(targetHostId, targetHostName, nodeId, nodeName, true);
     if (!res) return;
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) return showToast(`❌ ${data.error || 'Không cấp được quyền điều khiển.'}`);
-    showToast(`✅ Đã cấp quyền điều khiển cho ${nodeName || nodeId}!`);
+    if (!res.ok) {
+      const errTxt = String(data.error || '');
+      if (
+        res.status === 400 &&
+        /không tồn tại trong danh sách/i.test(errTxt) &&
+        focused &&
+        !focused.isSelf &&
+        focused.version &&
+        compareSemverVersions(focused.version, MIN_SWARM_SIBLING_ACL_VERSION) < 0
+      ) {
+        return showToast(`⚠️ Máy "${targetHostName}" đang chạy v${focused.version} — hãy bấm "🔄 Cập nhật" trên máy đó lên v${MIN_SWARM_SIBLING_ACL_VERSION}+ để cấp quyền máy cùng Swarm.`);
+      }
+      return showToast(`❌ ${data.error || 'Không cấp được quyền điều khiển.'}`);
+    }
+    showToast(
+      res.autoUpdated && res.updatedVersion
+        ? `✅ Đã cập nhật ${targetHostName} lên v${res.updatedVersion} và cấp quyền điều khiển cho ${nodeName || nodeId}!`
+        : `✅ Đã cấp quyền điều khiển cho ${nodeName || nodeId}!`
+    );
     focusedSlotSettings = null;
     lastControlAclFp = '';
     lastHomeGridFp = '';
@@ -13269,24 +13446,23 @@ window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hub
     return;
   }
   try {
-    const res = await fetch(`${localBase}/api/control-acl/grant`, {
-      method: 'POST',
-      mode: 'cors',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        nodeId: hubNodeId,
-        nodeName: hubNodeName,
-        platform: peerObj?.platform || '',
-        viaHubNodeId,
-        swarmId
-      })
+    const out = await grantControlOnLocalBaseWithAutoUpdate(localBase, localNodeId, localName, {
+      nodeId: hubNodeId,
+      nodeName: hubNodeName,
+      platform: peerObj?.platform || '',
+      viaHubNodeId,
+      swarmId
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) return showToast(`❌ ${data.error || 'Không cấp được quyền điều khiển.'}`);
+    const data = out.data || {};
+    if (!out.ok) return showToast(`❌ ${data.error || 'Không cấp được quyền điều khiển.'}`);
     if (localBrowserOwnPin && localBrowserOwnPin.nodeId === localNodeId && Array.isArray(data.permissions)) {
       localBrowserOwnPin.permissions = data.permissions;
     }
-    showToast(`✅ Đã cấp quyền cho ${hubNodeName || hubNodeId} điều khiển ${localName}!`);
+    showToast(
+      out.autoUpdated && out.updatedVersion
+        ? `✅ Đã cập nhật ${localName} lên v${out.updatedVersion} và cấp quyền cho ${hubNodeName || hubNodeId}!`
+        : `✅ Đã cấp quyền cho ${hubNodeName || hubNodeId} điều khiển ${localName}!`
+    );
     focusedSlotSettings = null;
     lastControlAclFp = '';
     lastHomeGridFp = '';
@@ -14299,13 +14475,64 @@ function updateHomeDetailHeader(nodeId) {
           </div>
         </div>`;
 
+    const viewerNode = getViewerNode(nodes);
+    const viewerIsHub = Boolean(viewerNode?.isSelf);
+    let siblingInboundOnViewerRow = '';
+    if (!viewerIsHub && viewerNode && node.nodeId !== viewerNode.nodeId && node.deviceType !== 'browser') {
+      const viewerId = viewerNode.nodeId || '';
+      const viewerName = viewerNode.nodeName || getSelfNodeName();
+      const viewerNameEsc = escapeHtml(viewerName);
+      const safeViewerIdJs = escapeJsAttr(viewerId);
+      const hasLocalPerms = Boolean(localBrowserOwnPin?.nodeId === viewerId && Array.isArray(localBrowserOwnPin?.permissions));
+      const localPerms = hasLocalPerms ? localBrowserOwnPin.permissions : [];
+      const localPermEntry = localPerms.find((p) => p.nodeId === node.nodeId);
+      const xCanControlV = localPermEntry
+        ? Boolean(localPermEntry.allowed)
+        : (hasLocalPerms ? false : null);
+
+      if (xCanControlV === true) {
+        siblingInboundOnViewerRow = `<div class="acl-rel-row is-allowed">
+            <div class="acl-rel-info">
+              <span class="acl-rel-dir">${peerNameEsc} → ${viewerNameEsc} (Máy này)</span>
+              <span class="acl-rel-state">🤝 <strong>${peerNameEsc}</strong> đang có quyền điều khiển <strong>${viewerNameEsc}</strong></span>
+            </div>
+            <div class="acl-rel-actions">
+              <button type="button" class="btn btn-warn-xs btn-xs" onclick="revokeHubControlOnLocalAgent('${safeViewerIdJs}', '${safeId}', '${safeName}')">🔒 Thu hồi</button>
+            </div>
+          </div>`;
+      } else if (xCanControlV === false) {
+        siblingInboundOnViewerRow = `<div class="acl-rel-row is-locked">
+            <div class="acl-rel-info">
+              <span class="acl-rel-dir">${peerNameEsc} → ${viewerNameEsc} (Máy này)</span>
+              <span class="acl-rel-state">🛡️ <strong>${peerNameEsc}</strong> chưa có quyền điều khiển <strong>${viewerNameEsc}</strong></span>
+            </div>
+            <div class="acl-rel-actions">
+              <button type="button" class="btn btn-accent btn-xs" onclick="grantHubControlOnLocalAgent('${safeViewerIdJs}', '${safeId}', '${safeName}')">✅ Cấp quyền cho ${peerNameEsc}</button>
+            </div>
+          </div>`;
+      } else {
+        siblingInboundOnViewerRow = `<div class="acl-rel-row is-locked">
+            <div class="acl-rel-info">
+              <span class="acl-rel-dir">${peerNameEsc} → ${viewerNameEsc} (Máy này)</span>
+              <span class="acl-rel-state">🛡️ Quyền <strong>${peerNameEsc}</strong> điều khiển <strong>${viewerNameEsc}</strong></span>
+            </div>
+            <div class="acl-rel-actions">
+              <div class="btn-group">
+                <button type="button" class="btn btn-accent btn-xs" onclick="grantHubControlOnLocalAgent('${safeViewerIdJs}', '${safeId}', '${safeName}')">✅ Cấp quyền cho ${peerNameEsc}</button>
+                <button type="button" class="btn btn-ghost btn-xs" onclick="revokeHubControlOnLocalAgent('${safeViewerIdJs}', '${safeId}', '${safeName}')">🔒 Thu hồi</button>
+              </div>
+            </div>
+          </div>`;
+      }
+    }
+
     relBox.innerHTML = `
       <div class="acl-rel-head">
         <strong>🔐 Trạng thái quyền điều khiển 2 chiều giữa 2 máy</strong>
         <span class="muted small-text">Cấp quyền không cần PIN chỉ khả dụng khi ngồi trực tiếp trên chính máy đó • Từ xa cần nhập Mã PIN</span>
         ${ownPinBadgeHtml}
       </div>
-      <div class="acl-rel-list">${inboundRow}${outboundRow}</div>`;
+      <div class="acl-rel-list">${siblingInboundOnViewerRow}${inboundRow}${outboundRow}</div>`;
     relBox.classList.remove('hidden');
     return;
   }

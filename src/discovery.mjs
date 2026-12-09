@@ -5,6 +5,7 @@ import { normalizeEndpointUrl, isPrivateLanUrl } from './config.mjs';
 import { adoptCanonicalNodeSlots, adoptSwarmNodeSlots } from './slots.mjs';
 import { ensureSwarmState } from './swarm-membership.mjs';
 import { reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
+import { syncSwarmKnownPeers } from './control-acl.mjs';
 
 function safeNormalizeUrl(raw) {
   if (!raw) return '';
@@ -416,52 +417,12 @@ export class MeshDiscovery {
             const peerUpdatedAt = Number(prof.nodeSlotsUpdatedAt || 0);
             const hasMultiSwarm = Boolean(cfg.swarms && typeof cfg.swarms === 'object' && Object.keys(cfg.swarms).length > 0);
             if (hasMultiSwarm) {
-              const blockedSet = new Set((cfg.blockedPeers || []).map((b) => b?.nodeId).filter(Boolean));
               for (const sw of Object.values(cfg.swarms)) {
                 if (!sw || sw.role !== 'member' || sw.hubNodeId !== peerId) continue;
                 const swUpdatedAt = Number(sw.nodeSlotsUpdatedAt || 0);
                 if (peerIsAuthority || (peerUpdatedAt > 0 && peerUpdatedAt > swUpdatedAt)) {
                   const adopted = adoptSwarmNodeSlots(cfg, sw.swarmId, prof.nodeSlots, peerUpdatedAt, null);
                   if (adopted.changed) {
-                    configDirty = true;
-                  }
-                }
-                if (Array.isArray(prof.swarmMembers)) {
-                  const nextKnown = {};
-                  for (const m of prof.swarmMembers) {
-                    const nid = String(m?.nodeId || '').trim();
-                    if (!nid || nid === cfg.nodeId || nid === peerId || blockedSet.has(nid)) continue;
-                    nextKnown[nid] = {
-                      nodeId: nid,
-                      nodeName: String(m?.nodeName || nid).trim(),
-                      platform: String(m?.platform || 'unknown').trim() || 'unknown',
-                      online: Boolean(m?.online)
-                    };
-                  }
-                  if (JSON.stringify(sw.knownPeers || {}) !== JSON.stringify(nextKnown)) {
-                    sw.knownPeers = nextKnown;
-                    configDirty = true;
-                  }
-                } else if (prof.nodeSlots && typeof prof.nodeSlots === 'object') {
-                  const nextKnown = (sw.knownPeers && typeof sw.knownPeers === 'object' && !Array.isArray(sw.knownPeers))
-                    ? { ...sw.knownPeers }
-                    : {};
-                  let kpChanged = false;
-                  for (const rawId of Object.values(prof.nodeSlots)) {
-                    const nid = String(rawId || '').trim();
-                    if (!nid || nid === cfg.nodeId || nid === peerId || cfg.trustedPeers?.[nid] || blockedSet.has(nid)) continue;
-                    if (!nextKnown[nid]) {
-                      nextKnown[nid] = {
-                        nodeId: nid,
-                        nodeName: nid,
-                        platform: 'unknown',
-                        online: false
-                      };
-                      kpChanged = true;
-                    }
-                  }
-                  if (kpChanged) {
-                    sw.knownPeers = nextKnown;
                     configDirty = true;
                   }
                 }
@@ -481,6 +442,14 @@ export class MeshDiscovery {
                 }
               }
             }
+          }
+
+          if (syncSwarmKnownPeers(cfg, peerId, {
+            swarmMembers: Array.isArray(prof.swarmMembers) ? prof.swarmMembers : null,
+            nodeSlots: prof.nodeSlots && typeof prof.nodeSlots === 'object' ? prof.nodeSlots : null,
+            nodeSlotsAuthority: Boolean(prof.nodeSlotsAuthority)
+          })) {
+            configDirty = true;
           }
 
           this.trustedProfiles.set(peerId, {

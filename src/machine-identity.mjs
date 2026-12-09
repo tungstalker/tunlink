@@ -391,6 +391,15 @@ export function reconcileDuplicatePeerByHardware(
     }
   }
 
+  for (const peerRec of Object.values(config.trustedPeers || {})) {
+    if (peerRec && typeof peerRec === 'object' && peerRec.knownPeers && typeof peerRec.knownPeers === 'object' && oldNodeId in peerRec.knownPeers) {
+      if (!(newNodeId in peerRec.knownPeers)) {
+        peerRec.knownPeers[newNodeId] = { ...peerRec.knownPeers[oldNodeId], nodeId: newNodeId };
+      }
+      delete peerRec.knownPeers[oldNodeId];
+    }
+  }
+
   delete config.trustedPeers[oldNodeId];
   if (typeof onRemovedPeer === 'function') {
     try { onRemovedPeer(oldNodeId); } catch {}
