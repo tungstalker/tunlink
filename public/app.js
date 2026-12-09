@@ -5256,17 +5256,50 @@ function renderDownloadModalBody(osKey) {
         <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">📦 Tải ZIP từ GitHub</a>
       </div>`;
   } else {
-    const apkUrl = `${origin}/api/mobile/apk`;
+    const apkUrl = `${origin}/tunlink-agent.apk`;
+    const ghApkUrl = 'https://github.com/tungstalker/tunlink/releases/download/mobile-latest/tunlink-agent.apk';
+    const ghRelUrl = 'https://github.com/tungstalker/tunlink/releases';
     body.innerHTML = `
-      <p class="muted small-text" style="margin:0;">📱 <strong>Android (7.0+):</strong> Tải trực tiếp file APK TunLink Agent, cài đặt và mở ứng dụng để gia nhập Swarm.</p>
-      <div class="btn-group" style="flex-wrap:wrap;">
-        <a href="/api/mobile/apk" download="tunlink-agent.apk" class="btn btn-primary btn-xs">⬇️ Tải TunLink Agent APK</a>
-        <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">📦 Mã nguồn GitHub ZIP</a>
+      <p class="muted small-text" style="margin:0;">📱 <strong>Android (7.0+):</strong> Chọn tải APK trực tiếp từ Host này, qua Wi-Fi LAN nội bộ hoặc từ GitHub Releases:</p>
+      <div id="dl-modal-apk-meta" class="muted small-text" style="margin:4px 0;">Đang kiểm tra nguồn tải APK...</div>
+      <div class="btn-group" style="flex-wrap:wrap;gap:6px;">
+        <a href="/tunlink-agent.apk" download="tunlink-agent.apk" class="btn btn-primary btn-xs">⬇️ Tải APK từ Host này</a>
+        <span id="dl-modal-lan-apk-slot" style="display:inline-flex;flex-wrap:wrap;gap:6px;"></span>
+        <a href="${ghApkUrl}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">🐙 Tải APK từ GitHub</a>
+        <a href="${ghRelUrl}" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">📦 GitHub Releases ↗</a>
+        <a href="/download" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">🔗 Trang Tải Đầy Đủ</a>
+        <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">📦 Mã nguồn ZIP</a>
       </div>
       <div class="download-cmd-box">
         <code id="dl-modal-cmd">${escapeHtml(apkUrl)}</code>
         <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd').textContent, '📋 Đã copy link tải APK!')">📋 Copy</button>
       </div>`;
+    fetch('/api/mobile/version')
+      .then((r) => r.json())
+      .then((ver) => {
+        const metaEl = document.getElementById('dl-modal-apk-meta');
+        const slotEl = document.getElementById('dl-modal-lan-apk-slot');
+        if (!metaEl || !slotEl) return;
+        const btns = [];
+        if (ver?.apkAvailable) {
+          const mb = ver.sizeBytes ? `${(Number(ver.sizeBytes) / (1024 * 1024)).toFixed(1)} MB` : '~8.5 MB';
+          const srcLabel = ver.relayedFrom ? `qua Swarm từ ${ver.relayedFrom}` : 'có sẵn trên Host này';
+          metaEl.innerHTML = `✅ Đã sẵn sàng: <strong>v${escapeHtml(ver.versionName || '0.4.0-rust')}</strong> (${mb} • ${escapeHtml(srcLabel)})`;
+          if (ver.lanApkUrl) {
+            btns.push(`<a href="${escapeHtml(ver.lanApkUrl)}" download="tunlink-agent.apk" class="btn btn-success btn-xs">🏠 Tải từ Host Local (LAN)</a>`);
+          }
+          if (ver.peerLanApkUrl && ver.peerLanApkUrl !== ver.lanApkUrl) {
+            btns.push(`<a href="${escapeHtml(ver.peerLanApkUrl)}" download="tunlink-agent.apk" class="btn btn-secondary btn-xs">⚡ Tải LAN từ ${escapeHtml(ver.relayedFrom || 'Peer')}</a>`);
+          }
+        } else {
+          metaEl.innerHTML = '⚠️ Host này chưa lưu sẵn file APK — hãy bấm <strong>🐙 Tải APK từ GitHub</strong> hoặc <strong>📦 GitHub Releases ↗</strong>.';
+        }
+        slotEl.innerHTML = btns.join('');
+      })
+      .catch(() => {
+        const metaEl = document.getElementById('dl-modal-apk-meta');
+        if (metaEl) metaEl.textContent = '';
+      });
   }
 }
 
@@ -6389,9 +6422,26 @@ document.getElementById('brand-home-link')?.addEventListener('click', (e) => {
 let currentMobileJoinUri = '';
 let currentMobileApkUrl = '';
 
+function setMobileApkQrSource(url, activeBtn = null) {
+  if (!url) return;
+  currentMobileApkUrl = url;
+  const apkQrBox = document.getElementById('mobile-apk-qr-svg');
+  const apkDlBtn = document.getElementById('mobile-apk-dl-btn');
+  if (apkQrBox && window.TunLinkQR) {
+    apkQrBox.innerHTML = window.TunLinkQR.toSvg(url, 168);
+  }
+  if (apkDlBtn) {
+    apkDlBtn.href = url;
+  }
+  document.querySelectorAll('#mobile-apk-source-btns [data-apk-qr-url]').forEach((b) => {
+    b.classList.toggle('active', b === activeBtn);
+  });
+}
+
 async function generateMobileQrInvite() {
   const svgBox = document.getElementById('mobile-qr-svg');
   const apkQrBox = document.getElementById('mobile-apk-qr-svg');
+  const apkBtnsEl = document.getElementById('mobile-apk-source-btns');
   const apkLinksEl = document.getElementById('mobile-apk-links');
   const apkDlBtn = document.getElementById('mobile-apk-dl-btn');
   const uriEl = document.getElementById('mobile-qr-uri');
@@ -6407,7 +6457,12 @@ async function generateMobileQrInvite() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Không tạo được mã mời.');
     currentMobileJoinUri = data.joinUri || '';
-    const bestApkUrl = data.apkPublicUrl || data.apkLanUrl || `${window.location.origin}/tunlink-agent.apk`;
+    const ghApkUrl = data.apkGithubUrl || 'https://github.com/tungstalker/tunlink/releases/download/mobile-latest/tunlink-agent.apk';
+    const ghRelUrl = data.apkGithubReleasesUrl || 'https://github.com/tungstalker/tunlink/releases';
+    const domainOrOriginApk = data.apkPublicUrl || `${window.location.origin}/tunlink-agent.apk`;
+    const bestApkUrl = data.apkAvailable
+      ? (data.apkPublicUrl || data.apkLanUrl || domainOrOriginApk)
+      : ghApkUrl;
     currentMobileApkUrl = bestApkUrl;
 
     if (uriEl) uriEl.value = currentMobileJoinUri;
@@ -6415,26 +6470,65 @@ async function generateMobileQrInvite() {
       svgBox.innerHTML = window.TunLinkQR.toSvg(currentMobileJoinUri, 210);
     }
     if (apkQrBox && window.TunLinkQR) {
-      apkQrBox.innerHTML = data.apkAvailable
-        ? window.TunLinkQR.toSvg(bestApkUrl, 168)
-        : '<span style="color:#b45309;font-weight:600;text-align:center;padding:8px;">Chưa build file APK</span>';
+      apkQrBox.innerHTML = window.TunLinkQR.toSvg(bestApkUrl, 168);
     }
     if (apkDlBtn) {
       apkDlBtn.href = bestApkUrl;
     }
-    if (apkLinksEl) {
+
+    if (apkBtnsEl) {
+      const btnParts = [];
+      const qrChoices = [];
       if (data.apkAvailable) {
-        const parts = [];
+        btnParts.push(`<a href="/tunlink-agent.apk" download="tunlink-agent.apk" class="btn btn-primary btn-xs">⬇️ Tải từ Host này</a>`);
+        if (data.apkLanUrl) {
+          btnParts.push(`<a href="${escapeHtml(data.apkLanUrl)}" download="tunlink-agent.apk" class="btn btn-success btn-xs">🏠 Tải từ Host Local (LAN)</a>`);
+          qrChoices.push({ label: '📷 QR: Host Local', url: data.apkLanUrl });
+        }
+        if (data.apkPeerLanUrl && data.apkPeerLanUrl !== data.apkLanUrl) {
+          btnParts.push(`<a href="${escapeHtml(data.apkPeerLanUrl)}" download="tunlink-agent.apk" class="btn btn-secondary btn-xs">⚡ Tải LAN (${escapeHtml(data.apkRelayedFrom || 'Peer')})</a>`);
+          qrChoices.push({ label: `📷 QR: ${data.apkRelayedFrom || 'Peer'}`, url: data.apkPeerLanUrl });
+        }
+        if (data.apkPublicUrl) {
+          btnParts.push(`<a href="${escapeHtml(data.apkPublicUrl)}" download="tunlink-agent.apk" class="btn btn-secondary btn-xs">🌐 Tải qua Domain / 4G</a>`);
+          qrChoices.push({ label: '📷 QR: Domain', url: data.apkPublicUrl });
+        }
+      }
+      btnParts.push(`<a href="${escapeHtml(ghApkUrl)}" target="_blank" rel="noopener" class="btn ${data.apkAvailable ? 'btn-secondary' : 'btn-primary'} btn-xs">🐙 Tải APK từ GitHub</a>`);
+      btnParts.push(`<a href="${escapeHtml(ghRelUrl)}" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">📦 GitHub Releases ↗</a>`);
+      qrChoices.push({ label: '📷 QR: GitHub', url: ghApkUrl });
+
+      for (const ch of qrChoices) {
+        btnParts.push(`<button type="button" class="btn btn-ghost btn-xs" data-apk-qr-url="${escapeHtml(ch.url)}">${escapeHtml(ch.label)}</button>`);
+      }
+      apkBtnsEl.innerHTML = btnParts.join('');
+      apkBtnsEl.querySelectorAll('[data-apk-qr-url]').forEach((btn) => {
+        if (btn.dataset.apkQrUrl === bestApkUrl) btn.classList.add('active');
+        btn.addEventListener('click', () => setMobileApkQrSource(btn.dataset.apkQrUrl, btn));
+      });
+    }
+
+    if (apkLinksEl) {
+      const parts = [];
+      if (data.apkAvailable) {
+        const sizeTxt = data.apkSizeBytes ? `${(Number(data.apkSizeBytes) / (1024 * 1024)).toFixed(1)} MB` : '~8.5 MB';
+        const verTxt = data.apkVersionName ? `v${escapeHtml(data.apkVersionName)} • ` : '';
+        const srcTxt = data.apkRelayedFrom ? ` (Swarm: ${escapeHtml(data.apkRelayedFrom)})` : '';
+        parts.push(`✅ <strong>${verTxt}${sizeTxt}</strong>${srcTxt}`);
         if (data.apkPublicUrl) {
           parts.push(`🌐 Internet/4G: <a href="${escapeHtml(data.apkPublicUrl)}" target="_blank">${escapeHtml(data.apkPublicUrl)}</a>`);
         }
         if (data.apkLanUrl) {
           parts.push(`🏠 Wi-Fi LAN: <a href="${escapeHtml(data.apkLanUrl)}" target="_blank">${escapeHtml(data.apkLanUrl)}</a>`);
         }
-        apkLinksEl.innerHTML = parts.join('<br/>');
+        if (data.apkPeerLanUrl && data.apkPeerLanUrl !== data.apkLanUrl) {
+          parts.push(`⚡ Peer LAN: <a href="${escapeHtml(data.apkPeerLanUrl)}" target="_blank">${escapeHtml(data.apkPeerLanUrl)}</a>`);
+        }
       } else {
-        apkLinksEl.innerHTML = '<span style="color:var(--warn-ink);">Chưa tìm thấy <code>mobile/dist/tunlink-agent.apk</code>. Chạy <code>mobile/Build-APK.ps1</code> để đóng gói.</span>';
+        parts.push('<span style="color:var(--warn-ink);">Host này chưa lưu file APK — mã QR mặc định trỏ tới GitHub Release:</span>');
       }
+      parts.push(`🐙 GitHub Release: <a href="${escapeHtml(ghApkUrl)}" target="_blank" rel="noopener">${escapeHtml(ghApkUrl)}</a>`);
+      apkLinksEl.innerHTML = parts.join('<br/>');
     }
     if (metaEl) {
       const exp = new Date(data.invite.expiresAt).toLocaleTimeString('vi-VN');
