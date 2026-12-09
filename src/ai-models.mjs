@@ -1396,6 +1396,38 @@ export function getStrataCandidateUrls(strataUrl) {
   return candidates;
 }
 
+async function probeLinuxStrataServiceStatus() {
+  if (process.platform !== 'linux') {
+    return { serviceActive: false, starting: false, statusDetail: '' };
+  }
+  const env = getEnhancedEnv();
+  try {
+    const { stdout } = await execFileAsync('systemctl', ['--user', 'is-active', 'strata'], { timeout: 1500, env });
+    const st = String(stdout || '').trim().toLowerCase();
+    if (st !== 'active' && st !== 'activating') {
+      return { serviceActive: false, starting: false, statusDetail: '' };
+    }
+    let statusDetail = '';
+    try {
+      const { stdout: jOut } = await execFileAsync(
+        'journalctl',
+        ['--user', '-u', 'strata.service', '-n', '3', '--no-pager', '-o', 'cat'],
+        { timeout: 1500, env }
+      );
+      const lines = String(jOut || '')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length > 0) {
+        statusDetail = lines[lines.length - 1].slice(0, 180);
+      }
+    } catch {}
+    return { serviceActive: true, starting: true, statusDetail };
+  } catch {
+    return { serviceActive: false, starting: false, statusDetail: '' };
+  }
+}
+
 export async function getStrataDetails(strataUrl = DEFAULT_STRATA_URL, { apiKey = '', timeoutMs = 3500 } = {}) {
   const env = getEnhancedEnv();
   const binPath = findExecutableInPath('strata', env);
@@ -1438,6 +1470,9 @@ export async function getStrataDetails(strataUrl = DEFAULT_STRATA_URL, { apiKey 
         return {
           available: true,
           installed: true,
+          starting: false,
+          serviceActive: true,
+          statusDetail: '',
           binPath: binPath || null,
           baseUrl: base,
           apiBaseUrl: `${base}/v1`,
@@ -1453,6 +1488,9 @@ export async function getStrataDetails(strataUrl = DEFAULT_STRATA_URL, { apiKey 
         return {
           available: true,
           installed: true,
+          starting: false,
+          serviceActive: true,
+          statusDetail: '',
           binPath: binPath || null,
           baseUrl: base,
           apiBaseUrl: `${base}/v1`,
@@ -1474,6 +1512,9 @@ export async function getStrataDetails(strataUrl = DEFAULT_STRATA_URL, { apiKey 
         return {
           available: true,
           installed: true,
+          starting: false,
+          serviceActive: true,
+          statusDetail: '',
           binPath: binPath || null,
           baseUrl: base,
           apiBaseUrl: `${base}/v1`,
@@ -1487,9 +1528,20 @@ export async function getStrataDetails(strataUrl = DEFAULT_STRATA_URL, { apiKey 
     } catch {}
   }
 
+  let svc = { serviceActive: false, starting: false, statusDetail: '' };
+  try {
+    const u = new URL(candidates[0] || DEFAULT_STRATA_URL);
+    if (installed && isLocalOllamaHostname(u.hostname) && (u.port || '11435') === '11435') {
+      svc = await probeLinuxStrataServiceStatus();
+    }
+  } catch {}
+
   return {
     available: false,
     installed,
+    starting: Boolean(svc.starting),
+    serviceActive: Boolean(svc.serviceActive),
+    statusDetail: svc.statusDetail || '',
     binPath: binPath || null,
     baseUrl: candidates[0] || DEFAULT_STRATA_URL,
     apiBaseUrl: `${candidates[0] || DEFAULT_STRATA_URL}/v1`,
@@ -1507,6 +1559,14 @@ export async function startLocalStrata(strataUrl = DEFAULT_STRATA_URL) {
     return {
       ok: true,
       message: `Strata AI đang chạy tại ${current.baseUrl} (${current.models.length} model).`,
+      strata: current
+    };
+  }
+  if (current.starting) {
+    return {
+      ok: true,
+      starting: true,
+      message: `⏳ Strata đang khởi động / tải model trên nền: ${current.statusDetail || 'đang chuẩn bị...'}`,
       strata: current
     };
   }
@@ -1545,16 +1605,26 @@ export async function startLocalStrata(strataUrl = DEFAULT_STRATA_URL) {
     } catch {}
   }
 
+  let lastCheck = current;
   for (let i = 0; i < 6; i++) {
     await new Promise((r) => setTimeout(r, 700));
-    const check = await getStrataDetails(strataUrl);
-    if (check.available) {
+    lastCheck = await getStrataDetails(strataUrl);
+    if (lastCheck.available) {
       return {
         ok: true,
-        message: `Đã bật Strata AI thành công tại ${check.baseUrl}!`,
-        strata: check
+        message: `Đã bật Strata AI thành công tại ${lastCheck.baseUrl}!`,
+        strata: lastCheck
       };
     }
+  }
+
+  if (lastCheck?.starting) {
+    return {
+      ok: true,
+      starting: true,
+      message: `⏳ Strata đang tải/nạp model trên nền: ${lastCheck.statusDetail || 'vui lòng chờ hoàn tất...'}`,
+      strata: lastCheck
+    };
   }
 
   return { ok: false, error: `Đã gửi lệnh khởi động Strata nhưng chưa kết nối được tới cổng ${port}.` };

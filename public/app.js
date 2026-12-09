@@ -5532,7 +5532,11 @@ window.setNodeLocalEngine = async function (nodeId, engine, { syncLeadAi = true,
     const rtNote = Array.isArray(data.runtimeActions) && data.runtimeActions.length > 0
       ? ` (${data.runtimeActions.join(' • ')})`
       : '';
-    showToast(`✅ Đã chuyển sang ${labelMap[cleanEngine] || cleanEngine}${rtNote}!`);
+    if (cleanEngine === 'strata' && data.strata?.starting && !data.strata?.available) {
+      showToast(`⏳ Đã chuyển ưu tiên sang Strata — ${data.strata.statusDetail || 'Strata đang tải/nạp model trên nền (:11435)...'}`);
+    } else {
+      showToast(`✅ Đã chuyển sang ${labelMap[cleanEngine] || cleanEngine}${rtNote}!`);
+    }
     fetchMesh();
   } catch (err) {
     showToast(`❌ ${err.message}`);
@@ -15250,6 +15254,15 @@ function updateHomeDetailHeader(nodeId) {
           strataBtn.disabled = true;
           strataBtn.title = `Strata AI đang chạy song song tại ${node.strata?.baseUrl || ':11435'}`;
           strataBtn.onclick = null;
+        } else if (node.strata?.starting) {
+          strataBtn.textContent = '⏳ Strata đang tải/khởi động...';
+          strataBtn.className = 'btn btn-secondary btn-xs';
+          strataBtn.disabled = false;
+          strataBtn.title = node.strata.statusDetail || 'Strata đang tải hoặc nạp model trên nền (:11435)...';
+          strataBtn.onclick = () => {
+            showToast(`⏳ Strata đang chạy nền: ${node.strata?.statusDetail || 'đang tải/nạp model...'}`);
+            fetchMesh();
+          };
         } else if (strataInstalled) {
           strataBtn.textContent = '▶️ Bật Strata (:11435)';
           strataBtn.className = 'btn btn-accent btn-xs';
