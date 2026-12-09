@@ -565,6 +565,19 @@ export class LocalAiSkillManager {
     });
   }
 
+  getEffectiveHarness(workspaceKey = '') {
+    const normKey = this._normalizeProfileKey(workspaceKey);
+    const globalProfile = this.getProjectProfile('__global__');
+    const projProfile = normKey !== '__global__' ? this.getProjectProfile(normKey) : null;
+    return {
+      testCommand: projProfile?.harness?.testCommand || globalProfile.harness.testCommand || '',
+      buildCommand: projProfile?.harness?.buildCommand || globalProfile.harness.buildCommand || '',
+      lintCommand: projProfile?.harness?.lintCommand || globalProfile.harness.lintCommand || '',
+      verifyChecklist: [globalProfile.harness.verifyChecklist, projProfile?.harness?.verifyChecklist].filter(Boolean).join('\n'),
+      autoVerify: projProfile ? projProfile.harness.autoVerify !== false : globalProfile.harness.autoVerify !== false
+    };
+  }
+
   buildPromptContext({ instruction = '', workspaceKey = '', maxChars = 7600, matrixSummary = '' } = {}) {
     const cap = Math.max(400, Number(maxChars) || 7600);
     const lowInst = String(instruction || '').toLowerCase();
@@ -591,13 +604,7 @@ export class LocalAiSkillManager {
       projProfile?.userNotes ? `[Dự án hiện tại]\n${projProfile.userNotes}` : ''
     ].filter(Boolean);
 
-    const activeHarness = {
-      testCommand: projProfile?.harness?.testCommand || globalProfile.harness.testCommand,
-      buildCommand: projProfile?.harness?.buildCommand || globalProfile.harness.buildCommand,
-      lintCommand: projProfile?.harness?.lintCommand || globalProfile.harness.lintCommand,
-      verifyChecklist: [globalProfile.harness.verifyChecklist, projProfile?.harness?.verifyChecklist].filter(Boolean).join('\n'),
-      autoVerify: projProfile ? projProfile.harness.autoVerify : globalProfile.harness.autoVerify
-    };
+    const activeHarness = this.getEffectiveHarness(workspaceKey);
     const harnessLines = [
       activeHarness.testCommand ? `- Lệnh Test: \`${activeHarness.testCommand}\`` : '',
       activeHarness.buildCommand ? `- Lệnh Build / Check: \`${activeHarness.buildCommand}\`` : '',

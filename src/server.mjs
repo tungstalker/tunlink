@@ -258,7 +258,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.46';
+let APP_VERSION = '5.18.47';
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const pkgVer = String(pkg?.version || '').trim();
@@ -15267,6 +15267,10 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         const localProf = await getLocalProfile();
         const availableClis = Object.values(localProf.agents || {}).filter((a) => a && a.available).map((a) => a.id);
+        // Resolve projectPath strictly from locally registered config.projects (never accept arbitrary raw path over network)
+        const matchedProj = body.projectId
+          ? (config.projects || []).find((p) => p.id === body.projectId || p.name === body.projectId)
+          : null;
         const result = await runIsolatedWorkerSubtask({
           instruction: body.instruction,
           projectTree: body.projectTree || [],
@@ -15280,7 +15284,12 @@ async function handleRequest(req, res) {
           nasTaskDir: body.nasTaskDir || '',
           availableClis,
           nodeId: config.nodeId,
-          callExternalApiFn: callMeshExternalApi
+          callExternalApiFn: callMeshExternalApi,
+          projectPath: matchedProj?.path || '',
+          useGitWorktree: body.useGitWorktree !== false,
+          harness: body.harness || null,
+          verifyCommand: body.verifyCommand || '',
+          maxRepairRounds: body.maxRepairRounds ?? 2
         });
         return sendJson(res, 200, result);
       }

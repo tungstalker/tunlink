@@ -272,10 +272,10 @@ Khi AI Agent chạy trực tiếp trên máy thành viên hoặc thông qua môi
 ---
 
 <!-- TUNLINK_AUTO_GUIDE_START -->
-<!-- TUNLINK_AUTO_GUIDE_META:v5.18.46:a55f83c3d75e -->
-## 9. Thư viện Hướng dẫn Nhanh & Tính năng Mới (Tự động đồng bộ v5.18.46)
+<!-- TUNLINK_AUTO_GUIDE_META:v5.18.47:f193fb65ce84 -->
+## 9. Thư viện Hướng dẫn Nhanh & Tính năng Mới (Tự động đồng bộ v5.18.47)
 
-> **Tài liệu tự động cập nhật theo phiên bản `v5.18.46`:** Toàn bộ **35 mục** dưới đây được dùng chung cho nút chấm tròn **`!`** ngay cạnh từng nút/ô nhập liệu trên giao diện Web & Mobile, đồng thời là ngữ cảnh chuẩn để Chat AI (Local AI / API / CLI) hướng dẫn người dùng cài đặt đúng nút thật của phần mềm.
+> **Tài liệu tự động cập nhật theo phiên bản `v5.18.47`:** Toàn bộ **36 mục** dưới đây được dùng chung cho nút chấm tròn **`!`** ngay cạnh từng nút/ô nhập liệu trên giao diện Web & Mobile, đồng thời là ngữ cảnh chuẩn để Chat AI (Local AI / API / CLI) hướng dẫn người dùng cài đặt đúng nút thật của phần mềm.
 
 ### Tài khoản & Cấp Token
 
@@ -498,6 +498,15 @@ Khi AI Agent chạy trực tiếp trên máy thành viên hoặc thông qua môi
   1. Gõ yêu cầu cài đặt của bạn bằng tiếng Việt tự nhiên (có thể dán Cloudflare Token vào ô bảo mật nếu muốn).
   1. Xem lại kế hoạch cấu hình rồi bấm Áp dụng.
 - **Lưu ý:** Token nhạy cảm luôn được che tự động trước khi gửi cho AI lập kế hoạch.
+
+#### Phát triển code tự động: Git Worktree + Tự sửa Harness + Smart Planner
+- **Mã trợ giúp nhanh:** `dev-worktree-harness` • **Mục:** `chat`
+- **Mô tả:** Khi giao tác vụ code dự án cho Swarm / CLI (Claude, Codex, Gemini, OpenCode, agy), TunLink mở Git Worktree cô lập chứa 100% mã nguồn, tự chạy test Harness, tự gửi lỗi cho CLI sửa tối đa 2 vòng và chặn ghi đè nếu test vẫn fail.
+- **Cách cài đặt & sử dụng:**
+  1. Gắn thư mục dự án trong /chat và cấu hình lệnh Test/Build/Lint trong mục Skill, Rule & Harness.
+  1. Giao yêu cầu phát triển tính năng hoặc sửa lỗi trong khung chat — với tác vụ phức tạp, Local AI gom Ma trận dự án & Lưu ý rồi tự nâng cấp khâu Lập kế hoạch lên API/CLI mạnh.
+  1. CLI thực thi trên Git Worktree cô lập; nếu cú pháp hoặc test lỗi, hệ thống tự lặp lại tối đa 2 vòng cho CLI tự sửa rồi mới đồng bộ về nhánh chính.
+- **Lưu ý:** Nếu bạn bật chế độ Riêng tư Local, hệ thống giữ toàn bộ khâu lập kế hoạch và code hoàn toàn trên máy nội bộ.
 
 ### Hạ tầng, Tự động hóa & Góp ý
 

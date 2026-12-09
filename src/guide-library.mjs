@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 export const AUTO_GUIDE_START_MARKER = '<!-- TUNLINK_AUTO_GUIDE_START -->';
 export const AUTO_GUIDE_END_MARKER = '<!-- TUNLINK_AUTO_GUIDE_END -->';
 
-const DEFAULT_VERSION = '5.18.46';
+const DEFAULT_VERSION = '5.18.47';
 
 /**
  * Thư viện Hướng dẫn Nhanh chuẩn hóa theo phiên bản TunLink.
@@ -496,6 +496,26 @@ export const GUIDE_LIBRARY = [
     ],
     keywords: ['autoconfig', 'tu cai dat', '24/24', 'ngu canh', '32768', 'tu dong'],
     guideHeading: 'Tự cài đặt TunLink (Local 24/24) bằng ngôn ngữ tự nhiên'
+  },
+  {
+    key: 'dev-worktree-harness',
+    tab: 'chat',
+    category: 'Chat AI & Project Studio',
+    selector: '#hdr-quick-model',
+    placement: 'after',
+    title: 'Phát triển code tự động: Git Worktree + Tự sửa Harness + Smart Planner',
+    version: '5.18.47',
+    summary: 'Khi giao tác vụ code dự án cho Swarm / CLI (Claude, Codex, Gemini, OpenCode, agy), TunLink mở Git Worktree cô lập chứa 100% mã nguồn, tự chạy test Harness, tự gửi lỗi cho CLI sửa tối đa 2 vòng và chặn ghi đè nếu test vẫn fail.',
+    steps: [
+      'Bước 1: Gắn thư mục dự án trong /chat và cấu hình lệnh Test/Build/Lint trong mục Skill, Rule & Harness.',
+      'Bước 2: Giao yêu cầu phát triển tính năng hoặc sửa lỗi trong khung chat — với tác vụ phức tạp, Local AI gom Ma trận dự án & Lưu ý rồi tự nâng cấp khâu Lập kế hoạch lên API/CLI mạnh.',
+      'Bước 3: CLI thực thi trên Git Worktree cô lập; nếu cú pháp hoặc test lỗi, hệ thống tự lặp lại tối đa 2 vòng cho CLI tự sửa rồi mới đồng bộ về nhánh chính.'
+    ],
+    tips: [
+      'Nếu bạn bật chế độ Riêng tư Local, hệ thống giữ toàn bộ khâu lập kế hoạch và code hoàn toàn trên máy nội bộ.'
+    ],
+    keywords: ['git worktree', 'worktree', 'harness', 'tu sua', 'repair loop', 'smart planner', 'verify gate', 'phat trien code'],
+    guideHeading: 'Phát triển code tự động: Git Worktree + Tự sửa Harness + Smart Planner'
   },
 
   // ================= 4. HẠ TẦNG, TỰ ĐỘNG HÓA, GÓP Ý & GIAO DIỆN =================

@@ -13,6 +13,12 @@ import {
 } from './model-catalog.mjs';
 import { openUrlOnMachine, setClipboardText } from './control.mjs';
 import { extractNasActionsFromReply } from './nas-webdav.mjs';
+import {
+  createIsolatedWorktree,
+  collectWorktreeChanges,
+  runHarnessVerification,
+  buildRepairInstruction
+} from './dev-worktree.mjs';
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
@@ -863,26 +869,61 @@ export async function runIsolatedWorkerSubtask({
   nasTaskDir = '',
   availableClis = [],
   callExternalApiFn = null,
-  nodeId = ''
+  nodeId = '',
+  projectPath = '',
+  useGitWorktree = true,
+  harness = null,
+  verifyCommand = '',
+  maxRepairRounds = 2,
+  onProgress = null,
+  _cliRunner = null
 }) {
   const startedAt = Date.now();
   const effectiveNodeId = String(nodeId || config?.nodeId || '').trim();
-  const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-worker-'));
+  const isCliEngine = engine === 'auto-rotate' || ['agy', 'claude', 'opencode', 'codex', 'gemini'].includes(engine);
+  const canUseWorktree = Boolean(
+    useGitWorktree !== false &&
+      projectPath &&
+      fs.existsSync(projectPath) &&
+      fs.statSync(projectPath).isDirectory() &&
+      (isCliEngine || engine === 'local-ai' || engine === 'external-api')
+  );
+
+  let wtHandle = null;
+  let stageDir = '';
+  let workDir = '';
+  let worktreeMode = 'stage-dir';
+
+  if (canUseWorktree) {
+    wtHandle = await createIsolatedWorktree(projectPath, { label: engine, copyDirtyFiles: true });
+    workDir = wtHandle.worktreeDir;
+    worktreeMode = wtHandle.mode;
+  } else {
+    stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-worker-'));
+    workDir = stageDir;
+  }
 
   try {
-    // Materialize context files into staging directory
+    // Materialize context files (on active worktree, only fill missing files such as NAS inputs)
     for (const f of filesContext) {
       if (!f?.path || typeof f.content !== 'string') continue;
-      const dst = safeResolve(stageDir, f.path);
+      const dst = safeResolve(workDir, f.path);
+      if (wtHandle && fs.existsSync(dst)) continue;
       fs.mkdirSync(path.dirname(dst), { recursive: true });
       fs.writeFileSync(dst, f.content, 'utf8');
     }
 
-    const before = snapshotDirHashes(stageDir);
+    const before = wtHandle ? null : snapshotDirHashes(workDir);
     let output = '';
     let exitCode = 0;
     let resolvedModel = model;
     const logs = [];
+    if (wtHandle) {
+      logs.push(`🌿 Mở ${wtHandle.mode === 'git-worktree' ? 'Git Worktree cô lập' : 'Bản sao dự án đầy đủ'} (AI nhìn thấy 100% mã nguồn)`);
+      try {
+        onProgress?.(`🌿 Đang chạy trong ${wtHandle.mode === 'git-worktree' ? 'Git Worktree cô lập' : 'Bản sao dự án đầy đủ'}...`);
+      } catch {}
+    }
 
     const contextByPath = new Map(
       (filesContext || []).filter((f) => f?.path).map((f) => [String(f.path).replace(/\\/g, '/'), String(f.content || '')])
@@ -935,7 +976,7 @@ export async function runIsolatedWorkerSubtask({
             logs.push(`🛡️ Chặn patch không an toàn: ${check.reason}`);
             continue;
           }
-          const dst = safeResolve(stageDir, cleanPath);
+          const dst = safeResolve(workDir, cleanPath);
           fs.mkdirSync(path.dirname(dst), { recursive: true });
           fs.writeFileSync(dst, f.content, 'utf8');
           logs.push(`Tạo/cập nhật: ${cleanPath}`);
@@ -1073,10 +1114,10 @@ export async function runIsolatedWorkerSubtask({
         if (!escalated && canEscalate && Array.isArray(availableClis) && availableClis.length > 0 && aiPool) {
           try {
             logs.push(`🔄 Tiếp tục xoay vòng sang CLI (${availableClis.join(', ')})...`);
-            const cliEsc = await runCliWithRotation({
+            const cliEsc = await (typeof _cliRunner === 'function' ? _cliRunner : runCliWithRotation)({
               requestedEngine: 'auto-rotate',
               instruction,
-              cwd: stageDir,
+              cwd: workDir,
               timeoutMs: 300000,
               aiPool,
               availableClis,
@@ -1095,22 +1136,29 @@ export async function runIsolatedWorkerSubtask({
           throw localErr;
         }
       }
-    } else if (engine === 'auto-rotate' || ['agy', 'claude', 'opencode', 'codex', 'gemini'].includes(engine)) {
+    } else if (isCliEngine) {
+      const wtHint = wtHandle
+        ? `\nMôi trường thực thi: Bạn đang ở trong ${wtHandle.mode === 'git-worktree' ? 'Git Worktree cô lập' : 'thư mục bản sao đầy đủ'} chứa 100% mã nguồn dự án (${workDir}). Bạn có thể tự tìm kiếm/đọc mọi file liên quan, sửa trực tiếp và tự chạy kiểm tra ngay tại thư mục hiện tại.`
+        : '';
       const fullPrompt = [
         instruction,
+        wtHint,
         targetFiles.length > 0 ? `\nFile mục tiêu: ${targetFiles.join(', ')}` : '',
         nasTaskDir ? `\nThư mục file NAS đã tải sẵn cục bộ (có thể đọc/xử lý trực tiếp): ${nasTaskDir}` : '',
         projectTree.length > 0 ? `\nCấu trúc tổng thể dự án host:\n${projectTree.slice(0, 80).join('\n')}` : ''
       ].join('\n');
-      const cliRes = await runCliWithRotation({
+      const cliExecutor = typeof _cliRunner === 'function' ? _cliRunner : runCliWithRotation;
+      let lastUsedCliEngine = engine;
+      const cliRes = await cliExecutor({
         requestedEngine: engine,
         instruction: fullPrompt,
-        cwd: stageDir,
+        cwd: workDir,
         timeoutMs: 300000,
         aiPool,
         availableClis,
         nodeId: effectiveNodeId
       });
+      if (cliRes.usedEngine) lastUsedCliEngine = cliRes.usedEngine;
       exitCode = cliRes.exitCode;
       output = cliRes.output;
       logs.push(...(cliRes.logs || []));
@@ -1135,10 +1183,15 @@ export async function runIsolatedWorkerSubtask({
           logs.push(`⚠️ Fallback External API thất bại: ${fbErr.message}`);
         }
       }
+
+      // Store lastUsedCliEngine cleanly on outer scope for repair loop if needed
+      if (lastUsedCliEngine && lastUsedCliEngine !== engine) {
+        logs.push(`⚙️ CLI đã dùng: ${lastUsedCliEngine}`);
+      }
     } else {
       const shRes = await runShell(
         instruction,
-        stageDir,
+        workDir,
         120000,
         nasTaskDir ? { TUNLINK_NAS_TASK_DIR: nasTaskDir } : null
       );
@@ -1146,30 +1199,120 @@ export async function runIsolatedWorkerSubtask({
       output = [shRes.stdout, shRes.stderr].filter(Boolean).join('\n--- STDERR ---\n') || '(Không có output)';
     }
 
-    // Collect every created or changed file in stageDir to sync back to Host project!
-    const after = snapshotDirHashes(stageDir);
-    const patches = [];
-    for (const [rel, info] of after.entries()) {
-      const prev = before.get(rel);
-      if (!prev || prev.hash !== info.hash) {
+    // Collect every created or changed file in workDir to sync back to Host project!
+    let patches = [];
+    let blockedPatches = [];
+    let gitDiff = '';
+    const collectCurrentPatches = async () => {
+      if (wtHandle) {
+        const delta = await collectWorktreeChanges(wtHandle);
+        patches = delta.patches;
+        blockedPatches = delta.blockedFiles || [];
+        gitDiff = delta.gitDiff || '';
+        for (const blk of blockedPatches) {
+          logs.push(`🛡️ Chặn file nhạy cảm trong worktree: ${blk.path} (${blk.reason})`);
+        }
+        return delta;
+      }
+      const after = snapshotDirHashes(workDir);
+      const nextPatches = [];
+      for (const [rel, info] of after.entries()) {
+        const prev = before.get(rel);
+        if (!prev || prev.hash !== info.hash) {
+          try {
+            const buf = fs.readFileSync(info.full);
+            if (!buf.subarray(0, 2048).includes(0)) {
+              nextPatches.push({ path: rel, content: buf.toString('utf8') });
+            }
+          } catch {}
+        }
+      }
+      patches = nextPatches;
+      return { patches, blockedFiles: [], gitDiff: '' };
+    };
+
+    await collectCurrentPatches();
+
+    // Mandatory Harness Verify & CLI Self-Repair Loop inside isolated worktree!
+    let verification = null;
+    if (wtHandle && patches.length > 0 && harness?.autoVerify !== false) {
+      const clampedMaxRepairs = Math.max(0, Math.min(3, Number(maxRepairRounds ?? 2)));
+      try {
+        onProgress?.(`🧪 Đang chạy Harness kiểm chứng trên ${patches.length} file...`);
+      } catch {}
+      let verifyRes = await runHarnessVerification(workDir, {
+        changedFiles: patches.map((p) => p.path),
+        configuredHarness: harness,
+        explicitVerifyCmd: verifyCommand
+      });
+
+      let repairRounds = 0;
+      const cliExecutor = typeof _cliRunner === 'function' ? _cliRunner : runCliWithRotation;
+      while (!verifyRes.ok && repairRounds < clampedMaxRepairs && isCliEngine) {
+        repairRounds += 1;
+        logs.push(`🔧 Harness báo lỗi — tự gửi traceback cho CLI sửa (vòng ${repairRounds}/${clampedMaxRepairs})...`);
         try {
-          const buf = fs.readFileSync(info.full);
-          if (!buf.subarray(0, 2048).includes(0)) {
-            patches.push({ path: rel, content: buf.toString('utf8') });
-          }
+          onProgress?.(`🔧 Lỗi kiểm chứng → Tự yêu cầu CLI sửa (vòng ${repairRounds}/${clampedMaxRepairs})...`);
         } catch {}
+
+        const repairPrompt = buildRepairInstruction({
+          originalInstruction: instruction,
+          round: repairRounds,
+          maxRounds: clampedMaxRepairs,
+          changedFiles: patches.map((p) => p.path),
+          failureSummary: verifyRes.failureSummary
+        });
+
+        const repairRes = await cliExecutor({
+          requestedEngine: engine,
+          instruction: repairPrompt,
+          cwd: workDir,
+          timeoutMs: 300000,
+          aiPool,
+          availableClis,
+          nodeId: effectiveNodeId
+        });
+        if (repairRes?.output) {
+          output = `${output ? `${output}\n\n` : ''}--- 🔧 Tự sửa vòng ${repairRounds} ---\n${repairRes.output}`;
+        }
+        if (Array.isArray(repairRes?.logs)) {
+          logs.push(...repairRes.logs);
+        }
+
+        await collectCurrentPatches();
+        verifyRes = await runHarnessVerification(workDir, {
+          changedFiles: patches.map((p) => p.path),
+          configuredHarness: harness,
+          explicitVerifyCmd: verifyCommand
+        });
+      }
+
+      verification = {
+        ...verifyRes,
+        repairRounds,
+        maxRepairRounds: clampedMaxRepairs
+      };
+      if (verifyRes.ok) {
+        logs.push(`✅ Harness kiểm chứng PASS 100%${repairRounds > 0 ? ` (sau ${repairRounds} vòng tự sửa)` : ''}`);
+      } else {
+        exitCode = exitCode === 0 ? 1 : exitCode;
+        logs.push(`❌ Harness FAIL sau ${repairRounds} vòng tự sửa — chặn ghi đè lên nhánh chính!`);
       }
     }
 
+    const verifyFailed = Boolean(verification && verification.ok === false);
     const warningFlag = Boolean(
-      exitCode === 0 && (rejectedPatches > 0 || hasPlaceholderOrMissingTool(output))
+      !verifyFailed && exitCode === 0 && (rejectedPatches > 0 || blockedPatches.length > 0 || hasPlaceholderOrMissingTool(output))
     );
     if (rejectedPatches > 0 && patches.length === 0) {
       output = `${output ? `${output}\n\n` : ''}${logs.filter((l) => l.startsWith('🛡️')).join('\n')}`;
     }
+    if (verifyFailed && verification?.failureSummary) {
+      output = `${output ? `${output}\n\n` : ''}🛡️ **Verify Gate đã chặn ghi đè code lỗi:**\n${verification.failureSummary}`;
+    }
 
     return {
-      ok: exitCode === 0,
+      ok: exitCode === 0 && !verifyFailed,
       warning: warningFlag,
       exitCode,
       engine,
@@ -1177,10 +1320,20 @@ export async function runIsolatedWorkerSubtask({
       output,
       logs,
       patches,
+      blockedPatches,
+      gitDiff,
+      worktreeMode,
+      verification,
+      rejectedPatches,
       durationMs: Date.now() - startedAt
     };
   } finally {
-    try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+    if (wtHandle && typeof wtHandle.cleanup === 'function') {
+      try { await wtHandle.cleanup(); } catch {}
+    }
+    if (stageDir) {
+      try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+    }
   }
 }
 
