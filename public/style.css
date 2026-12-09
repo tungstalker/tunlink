@@ -5585,3 +5585,18 @@ html[data-theme="light"] .fb-comment.is-ai { background: #f0f9ff; }
 .fb-reply-form { display: flex; gap: 6px; margin-top: 2px; }
 .fb-reply-form input { flex: 1; padding: 5px 9px; border-radius: 8px; border: 1px solid var(--border); background: rgba(7, 11, 20, 0.65); color: var(--text); font-size: 0.78rem; }
 html[data-theme="light"] .fb-reply-form input { background: #f8fafc; }
+
+.auth-assist-banner {
+  margin-bottom: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(16, 185, 129, 0.14));
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.auth-assist-banner-main { font-size: 0.84rem; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.ap-auth-assist-panel { display: flex; flex-direction: column; gap: 6px; }

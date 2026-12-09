@@ -3586,7 +3586,7 @@ export class CloudHubManager {
     return { ok: true, id: out.id, url: out.html_url };
   }
 
-  async listRecentGmailMessages(channelId = '', maxResults = 10) {
+  async listRecentGmailMessages(channelId = '', maxResults = 10, { includeBody = false } = {}) {
     const ch = channelId
       ? this.getChannelOrThrow(channelId)
       : this.vault.channels.find((c) => c.kind === 'gmail' && c.enabled !== false);
@@ -3600,20 +3600,48 @@ export class CloudHubManager {
     const listData = await listRes.json();
     if (!listRes.ok) throw new Error(`Gmail list error: ${listData.error?.message || listRes.status}`);
 
+    const decodeGmailPayloadText = (part) => {
+      if (!part) return '';
+      if (part.body?.data && (!part.mimeType || /text\/plain/i.test(part.mimeType))) {
+        try {
+          return Buffer.from(String(part.body.data).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+        } catch {
+          return '';
+        }
+      }
+      if (Array.isArray(part.parts)) {
+        for (const sub of part.parts) {
+          const txt = decodeGmailPayloadText(sub);
+          if (txt) return txt;
+        }
+      }
+      if (part.body?.data) {
+        try {
+          return Buffer.from(String(part.body.data).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+        } catch {
+          return '';
+        }
+      }
+      return '';
+    };
+
     const messages = [];
     for (const m of (listData.messages || []).slice(0, 10)) {
-      const mRes = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(m.id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date`, {
+      const fmt = includeBody ? 'format=full' : 'format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date';
+      const mRes = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(m.id)}?${fmt}`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       if (!mRes.ok) continue;
       const md = await mRes.json();
       const hdr = (name) => (md.payload?.headers || []).find((h) => h.name.toLowerCase() === name.toLowerCase())?.value || '';
+      const body = includeBody ? String(decodeGmailPayloadText(md.payload) || md.snippet || '').slice(0, 4096) : '';
       messages.push({
         id: m.id,
         subject: hdr('Subject') || '(Không có tiêu đề)',
         from: hdr('From'),
         date: hdr('Date'),
-        snippet: md.snippet || ''
+        snippet: md.snippet || '',
+        ...(includeBody ? { body } : {})
       });
     }
     return { ok: true, email: drive.email || ch.config?.email || '', messages };

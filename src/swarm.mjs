@@ -676,6 +676,52 @@ function extractFeedbackTagsFromReply(text = '', maxItems = 3) {
   return items;
 }
 
+function extractOtpRequestsFromReply(text = '', maxItems = 2) {
+  const items = [];
+  const rx = /\[read-otp\]([\s\S]*?)\[\/read-otp\]/gi;
+  let m;
+  while ((m = rx.exec(String(text || ''))) !== null) {
+    if (items.length >= maxItems) break;
+    try {
+      const parsed = JSON.parse(m[1].trim());
+      if (parsed && (parsed.email || parsed.accountId || parsed.sender)) items.push(parsed);
+    } catch {}
+  }
+  return items;
+}
+
+function extractPhoneVerifyRequestsFromReply(text = '', maxItems = 2) {
+  const items = [];
+  const rx = /\[phone-verify\]([\s\S]*?)\[\/phone-verify\]/gi;
+  let m;
+  while ((m = rx.exec(String(text || ''))) !== null) {
+    if (items.length >= maxItems) break;
+    try {
+      const parsed = JSON.parse(m[1].trim());
+      if (parsed && (parsed.email || parsed.service || parsed.notes)) items.push(parsed);
+    } catch {}
+  }
+  return items;
+}
+
+function buildAuthOtpPromptBlock(aiPool) {
+  try {
+    const accs = (aiPool?.getPublicState()?.cliAccounts || []).filter((a) => a && a.enabled !== false && a.accountEmail);
+    if (accs.length === 0) return '';
+    const otpReady = accs.filter((a) => a.allowAiOtpRead !== false && a.hasGmailAppPassword);
+    const listStr = accs.slice(0, 8).map((a) => `${a.accountEmail}${a.hasGmailAppPassword ? ' [OTP-ready]' : ''}`).join(', ');
+    return [
+      '## 📩 HỖ TRỢ ĐĂNG NHẬP, XÁC MINH ĐIỆN THOẠI & ĐỌC MÃ OTP EMAIL',
+      `- Danh sách tài khoản đã cấp trong TunLink: ${listStr}`,
+      otpReady.length > 0
+        ? '- Khi phần mềm/CLI yêu cầu mã OTP từ Gmail, bạn có thể xuất `[read-otp]{"email":"ten@gmail.com","sender":""}[/read-otp]` để TunLink tự đọc mã OTP mới nhất.'
+        : '- Khi cần người dùng xác nhận đăng nhập trên điện thoại, xuất `[phone-verify]{"email":"ten@gmail.com","service":"Gemini CLI","verifyUrl":"","notes":"Bấm xác nhận"}[/phone-verify]` (tuyệt đối không tự vượt CAPTCHA).'
+    ].join('\n');
+  } catch {
+    return '';
+  }
+}
+
 function buildWorklogIncidentPromptBlock(worklog) {
   try {
     const entries = worklog?.list ? worklog.list({ limit: 8 }) : [];
@@ -692,7 +738,7 @@ function buildWorklogIncidentPromptBlock(worklog) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -719,6 +765,8 @@ export class SwarmOrchestrator {
     this.workflowEngine = workflowEngine;
     this.localAiSkills = localAiSkills;
     this.feedbackForum = feedbackForum;
+    this.authAssist = authAssist;
+    this.readAccountOtpFn = readAccountOtpFn;
     this.getVmClusterOverview = getVmClusterOverview;
     this.runVmClusterOperation = runVmClusterOperation;
     this.getToolsStatus = getToolsStatus || (() => defaultGetToolsStatus());
@@ -3323,6 +3371,7 @@ export class SwarmOrchestrator {
       const toolsHint = buildInstalledToolsPromptBlock(toolsStatus);
       const guideHint = buildGuideContextForAiPrompt(job.instruction);
       const incidentHint = buildWorklogIncidentPromptBlock(this.worklog);
+      const authOtpHint = buildAuthOtpPromptBlock(this.aiPool);
       const nasPromptBlock = buildNasContextPromptBlock(nasHydrated);
       this.pushJobStep(job, 'analyze', '🧠 Phân tích yêu cầu & ngữ cảnh', 'running', job.leadAi.nodeName);
       this.updateChatByJobId(job.id, {
@@ -3344,7 +3393,7 @@ export class SwarmOrchestrator {
       const directMessages = [
         {
           role: 'system',
-          content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${toolsHint ? `\n\n${toolsHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}${incidentHint ? `\n\n${incidentHint}` : ''}${skillsRulesHint ? `\n\n${skillsRulesHint}` : ''}`
+          content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${toolsHint ? `\n\n${toolsHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}${authOtpHint ? `\n\n${authOtpHint}` : ''}${incidentHint ? `\n\n${incidentHint}` : ''}${skillsRulesHint ? `\n\n${skillsRulesHint}` : ''}`
         },
         ...recentContext
       ];
@@ -3577,6 +3626,54 @@ export class SwarmOrchestrator {
             }
           } catch {}
         }
+      }
+
+      const otpReqs = extractOtpRequestsFromReply(replyText, 2);
+      if (otpReqs.length > 0 && this.readAccountOtpFn) {
+        const otpLogs = [];
+        for (const reqOtp of otpReqs) {
+          try {
+            const otpOut = await this.readAccountOtpFn({
+              accountId: reqOtp.accountId || '',
+              email: reqOtp.email || '',
+              senderFilter: reqOtp.sender || '',
+              subjectFilter: reqOtp.subject || '',
+              requestedBy: 'ai'
+            });
+            if (otpOut?.ok && otpOut.code) {
+              otpLogs.push(`- 📩 **OTP (${otpOut.email}):** \`${otpOut.code}\` (từ ${otpOut.from || otpOut.source})`);
+            } else if (otpOut?.verifyUrl) {
+              otpLogs.push(`- 🔗 **Link xác minh (${otpOut.email}):** ${otpOut.verifyUrl}`);
+            } else {
+              otpLogs.push(`- ⚠️ **Đọc OTP (${reqOtp.email || ''}):** ${otpOut?.error || 'Chưa thấy thư OTP mới'}`);
+            }
+          } catch (otpErr) {
+            otpLogs.push(`- ⚠️ **Đọc OTP:** ${otpErr.message}`);
+          }
+        }
+        replyText = replyText.replace(/\[read-otp\][\s\S]*?\[\/read-otp\]/gi, '').trim();
+        if (otpLogs.length > 0) replyText = `${replyText}\n\n${otpLogs.join('\n')}`;
+      }
+
+      const verifyReqs = extractPhoneVerifyRequestsFromReply(replyText, 2);
+      if (verifyReqs.length > 0 && this.authAssist) {
+        const vLogs = [];
+        for (const vr of verifyReqs) {
+          try {
+            const s = this.authAssist.createSession({
+              accountEmail: vr.email || '',
+              service: vr.service || res.engine || 'Local AI / API',
+              verifyUrl: vr.verifyUrl || '',
+              requestedBy: 'ai',
+              notes: vr.notes || 'Yêu cầu xác minh đăng nhập từ AI',
+              targetNodeId: job.leadAi.nodeId,
+              targetNodeName: job.leadAi.nodeName
+            });
+            vLogs.push(`- 📱 **Đã gửi yêu cầu xác minh lên Điện thoại/Web TunLink** (\`${s.id}\`) cho \`${s.accountEmail || s.service}\`.`);
+          } catch {}
+        }
+        replyText = replyText.replace(/\[phone-verify\][\s\S]*?\[\/phone-verify\]/gi, '').trim();
+        if (vLogs.length > 0) replyText = `${replyText}\n\n${vLogs.join('\n')}`;
       }
 
       const aiFeedbackItems = extractFeedbackTagsFromReply(replyText, 3);

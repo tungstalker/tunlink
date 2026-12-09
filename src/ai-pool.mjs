@@ -1351,6 +1351,12 @@ export class AiPoolManager {
         engine: a.engine,
         accountEmail: a.accountEmail || (/@/.test(a.label || '') ? a.label : ''),
         hasPassword,
+        hasGmailAppPassword: Boolean(a.gmailAppPasswordEnc),
+        imapHost: a.imapHost || 'imap.gmail.com',
+        imapPort: Number(a.imapPort || 993),
+        allowAiOtpRead: a.allowAiOtpRead !== false,
+        autoSyncToDevices: a.autoSyncToDevices !== false,
+        syncedFromHub: Boolean(a.syncedFromHub),
         hasTwoFa,
         authMode: a.authMode || 'profile-dir',
         hasApiKey: Boolean(plain),
@@ -2035,6 +2041,13 @@ export class AiPoolManager {
     const rawTwoFa = typeof payload.twoFaNote === 'string' ? payload.twoFaNote.trim() : '';
     const twoFaNoteEnc = rawTwoFa ? encryptSecret(rawTwoFa) : (existing?.twoFaNoteEnc || '');
 
+    const rawAppPass = typeof payload.gmailAppPassword === 'string' ? payload.gmailAppPassword.replace(/\s+/g, '').trim() : '';
+    const gmailAppPasswordEnc = rawAppPass ? encryptSecret(rawAppPass) : (existing?.gmailAppPasswordEnc || '');
+    const imapHost = String(payload.imapHost ?? existing?.imapHost ?? 'imap.gmail.com').trim() || 'imap.gmail.com';
+    const imapPort = Math.max(1, Math.min(65535, Number(payload.imapPort ?? existing?.imapPort ?? 993) || 993));
+    const allowAiOtpRead = payload.allowAiOtpRead !== undefined ? Boolean(payload.allowAiOtpRead) : (existing ? existing.allowAiOtpRead !== false : true);
+    const autoSyncToDevices = payload.autoSyncToDevices !== undefined ? Boolean(payload.autoSyncToDevices) : (existing ? existing.autoSyncToDevices !== false : true);
+
     const mergedPlatforms = normalizeAccountPlatforms({
       engine,
       platforms: {
@@ -2092,6 +2105,12 @@ export class AiPoolManager {
       engine,
       accountEmail: effectiveEmail,
       accountPasswordEnc,
+      gmailAppPasswordEnc,
+      imapHost,
+      imapPort,
+      allowAiOtpRead,
+      autoSyncToDevices,
+      syncedFromHub: payload.syncedFromHub !== undefined ? Boolean(payload.syncedFromHub) : Boolean(existing?.syncedFromHub),
       twoFaNoteEnc,
       authMode: rawKey || apiKeyEnc ? 'api-key' : (payload.authMode || existing?.authMode || 'profile-dir'),
       apiKeyEnc,
@@ -2559,6 +2578,117 @@ export class AiPoolManager {
       ok: true,
       account: this.getPublicState().cliAccounts.find((a) => a.id === accountId)
     };
+  }
+
+  /**
+   * Decrypts account credentials strictly for trusted server-side use (login assist / email OTP reading).
+   */
+  getAccountCredentialsForTrustedUse(accountIdOrEmail = '') {
+    const needle = String(accountIdOrEmail || '').trim().toLowerCase();
+    const acc = needle
+      ? this.vault.cliAccounts.find(
+          (a) =>
+            a &&
+            (String(a.id || '').toLowerCase() === needle ||
+              String(a.accountEmail || '').trim().toLowerCase() === needle ||
+              String(a.label || '').trim().toLowerCase() === needle)
+        )
+      : this.vault.cliAccounts.find((a) => a && a.enabled !== false && a.accountEmail);
+    if (!acc) return null;
+    return {
+      id: acc.id,
+      label: acc.label || acc.accountEmail || acc.id,
+      engine: acc.engine || 'all',
+      accountEmail: acc.accountEmail || (/@/.test(acc.label || '') ? acc.label : ''),
+      password: decryptSecret(acc.accountPasswordEnc || ''),
+      gmailAppPassword: decryptSecret(acc.gmailAppPasswordEnc || ''),
+      imapHost: acc.imapHost || 'imap.gmail.com',
+      imapPort: Number(acc.imapPort || 993),
+      twoFaNote: decryptSecret(acc.twoFaNoteEnc || ''),
+      apiKey: decryptSecret(acc.apiKeyEnc || ''),
+      profileDir: acc.profileDir || '',
+      allowAiOtpRead: acc.allowAiOtpRead !== false,
+      autoSyncToDevices: acc.autoSyncToDevices !== false
+    };
+  }
+
+  /**
+   * Encrypts sync-enabled accounts for a specific trusted peer using AES-256-GCM derived from pairToken.
+   */
+  exportSwarmAccountsSyncPayload(peerToken, { accountId = '' } = {}) {
+    const token = String(peerToken || '').trim();
+    if (!token) throw new Error('Thiếu pairToken của máy đích để mã hóa đồng bộ tài khoản.');
+    const targetAccs = (this.vault.cliAccounts || []).filter((a) => {
+      if (!a || a.enabled === false) return false;
+      if (a.autoSyncToDevices === false) return false;
+      if (accountId && a.id !== accountId) return false;
+      return Boolean(a.accountEmail || a.accountPasswordEnc || a.gmailAppPasswordEnc || a.apiKeyEnc);
+    });
+    const plainItems = targetAccs.map((a) => ({
+      id: a.id,
+      engine: a.engine || 'all',
+      accountEmail: a.accountEmail || '',
+      label: a.label || a.accountEmail || '',
+      note: a.note || '',
+      accountPassword: decryptSecret(a.accountPasswordEnc || ''),
+      gmailAppPassword: decryptSecret(a.gmailAppPasswordEnc || ''),
+      imapHost: a.imapHost || 'imap.gmail.com',
+      imapPort: Number(a.imapPort || 993),
+      twoFaNote: decryptSecret(a.twoFaNoteEnc || ''),
+      apiKey: decryptSecret(a.apiKeyEnc || ''),
+      baseUrl: a.baseUrl || '',
+      modelOverride: a.modelOverride || '',
+      platforms: normalizeAccountPlatforms(a),
+      planTier: a.planTier || 'auto',
+      allowAiOtpRead: a.allowAiOtpRead !== false,
+      autoSyncToDevices: true,
+      priority: a.priority ?? 10
+    }));
+    const key = crypto.createHash('sha256').update(`tunlink-accounts-sync:${token}`).digest();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const enc = Buffer.concat([cipher.update(JSON.stringify({ accounts: plainItems }), 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return {
+      v: 1,
+      count: plainItems.length,
+      iv: iv.toString('hex'),
+      tag: tag.toString('hex'),
+      data: enc.toString('hex')
+    };
+  }
+
+  /**
+   * Decrypts synced account bundle from Hub and stores it encrypted locally with local Vault key.
+   */
+  importSwarmAccountsSyncPayload(peerToken, payload = {}) {
+    const token = String(peerToken || '').trim();
+    if (!token || !payload?.iv || !payload?.tag || !payload?.data) {
+      throw new Error('Payload đồng bộ tài khoản không hợp lệ.');
+    }
+    const key = crypto.createHash('sha256').update(`tunlink-accounts-sync:${token}`).digest();
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(payload.iv, 'hex'));
+    decipher.setAuthTag(Buffer.from(payload.tag, 'hex'));
+    const plain = Buffer.concat([decipher.update(Buffer.from(payload.data, 'hex')), decipher.final()]).toString('utf8');
+    const parsed = JSON.parse(plain);
+    const items = Array.isArray(parsed.accounts) ? parsed.accounts : [];
+    const imported = [];
+    for (const item of items) {
+      if (!item) continue;
+      const byEmail = item.accountEmail
+        ? this.vault.cliAccounts.find((x) => x && String(x.accountEmail || '').trim().toLowerCase() === String(item.accountEmail).trim().toLowerCase())
+        : null;
+      const existingById = this.vault.cliAccounts.find((x) => x && x.id === item.id);
+      const targetId = existingById?.id || byEmail?.id || item.id;
+      const saved = this.upsertCliAccount({
+        ...item,
+        id: targetId,
+        syncedFromHub: true,
+        forceEnableGemini: Boolean(item.platforms?.gemini)
+      });
+      imported.push(saved);
+    }
+    return { ok: true, count: imported.length, accounts: imported };
   }
 
   // Test companion CLI tools, Google Drive, GitHub, OneDrive & Cloud channels to optimize companion apps!

@@ -329,6 +329,7 @@
 
         <!-- Center Primary Column: Unified Tabbed Cockpit -->
         <div class="col-main" id="col-main">
+          <div id="auth-assist-banner" class="auth-assist-banner hidden" role="status" aria-live="polite"></div>
 
           <!-- TAB 1: Homepage (9Router-Style Live Electric Topology + Machine Tiles Overview + Click-to-Control & Remote) -->
           <div id="tab-control" class="tab-pane active">
@@ -2768,12 +2769,36 @@
                     <input id="ap-acc-apikey" type="password" placeholder="Nếu có API Key riêng cho tài khoản này" />
                   </label>
                 </div>
+                <div class="form-row">
+                  <label>
+                    <span>📩 Gmail App Password 16 ký tự (để tự đọc OTP)</span>
+                    <input id="ap-acc-app-pass" type="password" placeholder="VD: abcd efgh ijkl mnop (hoặc kết nối Gmail OAuth)" />
+                  </label>
+                  <label>
+                    <span>🌐 IMAP Host (mặc định Gmail)</span>
+                    <input id="ap-acc-imap-host" type="text" value="imap.gmail.com" placeholder="imap.gmail.com" />
+                  </label>
+                  <div style="display:flex;flex-direction:column;gap:5px;justify-content:center;padding-top:12px;">
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="ap-acc-allow-otp" checked />
+                      <span>📩 Cho phép AI &amp; TunLink tự đọc Email lấy OTP</span>
+                    </label>
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="ap-acc-auto-sync" checked />
+                      <span>📲 Tự đồng bộ mã hóa sang PC / Laptop / ĐT</span>
+                    </label>
+                  </div>
+                </div>
                 <div class="form-footer">
-                  <span class="muted small-text">🔒 ID &amp; Mật khẩu được mã hóa <strong>AES-256-GCM tại máy</strong> (chặn tuyệt đối đẩy lên GitHub). Kéo thả thẻ bên dưới để đổi thứ tự ưu tiên!</span>
-                  <button type="submit" class="btn btn-primary btn-xs">➕ Thêm tài khoản AI / Gmail</button>
+                  <span class="muted small-text">🔒 ID, Mật khẩu &amp; App Password được mã hóa <strong>AES-256-GCM tại máy</strong> (chặn tuyệt đối đẩy lên GitHub) và đồng bộ mã hóa sang các máy đáng tin cậy.</span>
+                  <div class="btn-group">
+                    <button type="button" id="btn-ap-sync-accounts-devices" class="btn btn-secondary btn-xs" title="Đồng bộ mã hóa toàn bộ tài khoản tới các máy PC / Laptop / Điện thoại đang online">📲 Đồng bộ đa máy</button>
+                    <button type="submit" class="btn btn-primary btn-xs">➕ Thêm tài khoản AI / Gmail</button>
+                  </div>
                 </div>
               </form>
 
+              <div id="ap-auth-assist-panel" class="ap-auth-assist-panel mt-10 hidden"></div>
               <div id="aipool-accounts-list" class="files-list mt-12"></div>
             </section>
 

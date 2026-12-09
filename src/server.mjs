@@ -245,6 +245,8 @@ import { CustomizationManager } from './customizations.mjs';
 import { LocalAiSkillManager } from './local-ai-skills.mjs';
 import { analyzeProjectDependencyMatrix } from './project-matrix.mjs';
 import { FeedbackForumManager } from './feedback-forum.mjs';
+import { readLatestOtpForAccount } from './email-otp-reader.mjs';
+import { AuthAssistManager } from './auth-assist.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 import { getMachineHardwareId, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 import {
@@ -255,7 +257,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.44';
+let APP_VERSION = '5.18.45';
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const pkgVer = String(pkg?.version || '').trim();
@@ -1197,6 +1199,45 @@ async function syncNasConfigToPeers(onlyNodeId = '') {
   return { ok: true, syncedNodes, skippedNodes, failedNodes };
 }
 
+/**
+ * Push AES-256-GCM encrypted account credentials (Gmail / App Password / API Key / 2FA) to online trusted peers.
+ */
+async function syncAccountsToTrustedPeers({ accountId = '', onlyNodeId = '' } = {}) {
+  const nodes = await getLinkedNodes();
+  const syncedNodes = [];
+  const skippedNodes = [];
+  const failedNodes = [];
+
+  await Promise.all(
+    nodes.map(async (peerNode) => {
+      if (!peerNode?.nodeId || peerNode.nodeId === config.nodeId || peerNode.isSelf) return;
+      if (onlyNodeId && peerNode.nodeId !== onlyNodeId) return;
+      if (!peerNode.online || peerNode.deviceType === 'browser') return;
+      const peerCfg = config.trustedPeers?.[peerNode.nodeId];
+      if (!peerCfg?.token) {
+        skippedNodes.push(peerNode.nodeId);
+        return;
+      }
+      const resolved = { isSelf: false, node: peerNode, peer: peerCfg, baseUrl: getPeerBaseUrl(peerNode, peerCfg) };
+      try {
+        const payload = aiPool.exportSwarmAccountsSyncPayload(peerCfg.token, { accountId });
+        if (!payload.count) return;
+        const res = await peerFetch(resolved, '/api/peer-ai/accounts/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(10000)
+        });
+        if (res.ok) syncedNodes.push(peerNode.nodeName || peerNode.nodeId);
+        else failedNodes.push(peerNode.nodeName || peerNode.nodeId);
+      } catch {
+        failedNodes.push(peerNode.nodeName || peerNode.nodeId);
+      }
+    })
+  );
+  return { ok: true, syncedNodes, skippedNodes, failedNodes };
+}
+
 const worklog = new WorkLogManager({
   getConfig: () => config,
   getOnlinePeers: () =>
@@ -1544,6 +1585,37 @@ async function runVmClusterOperation({ targetNodeId = '', op = 'list', payload =
 
 const localAiSkills = new LocalAiSkillManager({ dataDir: DATA_DIR });
 const feedbackForum = new FeedbackForumManager({ dataDir: DATA_DIR });
+const authAssist = new AuthAssistManager();
+
+async function readAccountOtpInternal({ accountId = '', email = '', senderFilter = '', subjectFilter = '', withinMinutes = 25, requestedBy = 'user' } = {}) {
+  const creds = aiPool.getAccountCredentialsForTrustedUse(accountId || email);
+  if (!creds) {
+    return {
+      ok: false,
+      error: `Không tìm thấy tài khoản${email || accountId ? ` "${email || accountId}"` : ''} trong kho API & Xoay vòng.`
+    };
+  }
+  const out = await readLatestOtpForAccount({
+    account: creds,
+    cloudHub,
+    senderFilter,
+    subjectFilter,
+    withinMinutes,
+    requestedBy
+  });
+  try {
+    aiPool.recordLog({
+      kind: 'email-otp-read',
+      engine: creds.engine || 'gmail',
+      target: creds.accountEmail || creds.label,
+      status: out.ok ? 'ok' : 'warning',
+      message: out.ok
+        ? `📩 Đọc OTP thành công (${out.source}) từ ${out.from || 'Email'}`
+        : `⚠️ Đọc OTP chưa có kết quả: ${out.error}`
+    });
+  } catch {}
+  return out;
+}
 
 const swarm = new SwarmOrchestrator({
   getConfig: () => config,
@@ -1560,6 +1632,8 @@ const swarm = new SwarmOrchestrator({
   workflowEngine,
   localAiSkills,
   feedbackForum,
+  authAssist,
+  readAccountOtpFn: readAccountOtpInternal,
   getVmClusterOverview,
   runVmClusterOperation,
   getToolsStatus: () => getToolsStatus(),
@@ -7051,6 +7125,7 @@ async function handleRequest(req, res) {
       pathname.startsWith('/api/ai-pool/providers/') ||
       pathname.startsWith('/api/ai-pool/web-channels/') ||
       pathname.startsWith('/api/ai-pool/accounts/') ||
+      pathname.startsWith('/api/auth-assist/') ||
       pathname.startsWith('/api/ext-api/') ||
       pathname.startsWith('/api/cloud/') ||
       pathname.startsWith('/api/ecosystem/') ||
@@ -7651,6 +7726,9 @@ async function handleRequest(req, res) {
               if (rec.changed) await syncWorkerLeasesToPeers(rec.assignments, nodes);
             }
           } catch {}
+          if (account?.autoSyncToDevices !== false) {
+            syncAccountsToTrustedPeers({ accountId: account.id }).catch(() => {});
+          }
           return sendJson(res, 200, { ok: true, account, aiPool: aiPool.getPublicState() });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
@@ -7660,6 +7738,153 @@ async function handleRequest(req, res) {
         const id = decodeURIComponent(pathname.slice('/api/ai-pool/accounts/'.length));
         aiPool.deleteCliAccount(id);
         return sendJson(res, 200, { ok: true, aiPool: aiPool.getPublicState() });
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-pool/accounts/sync-devices') {
+        try {
+          const body = await readJsonBody(req).catch(() => ({}));
+          const syncOut = await syncAccountsToTrustedPeers({
+            accountId: body?.accountId || '',
+            onlyNodeId: body?.targetNodeId || ''
+          });
+          const nodes = await getLinkedNodes();
+          const rec = aiPool.reconcileWorkerLeases(nodes);
+          if (rec.changed) await syncWorkerLeasesToPeers(rec.assignments, nodes).catch(() => {});
+          return sendJson(res, 200, {
+            ok: true,
+            ...syncOut,
+            reassigned: Boolean(rec.changed),
+            aiPool: aiPool.getPublicState()
+          });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi đồng bộ tài khoản.' });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-pool/accounts/read-otp') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const out = await readAccountOtpInternal({
+            accountId: body?.accountId || '',
+            email: body?.email || '',
+            senderFilter: body?.senderFilter || '',
+            subjectFilter: body?.subjectFilter || '',
+            withinMinutes: Number(body?.withinMinutes || 25),
+            requestedBy: 'user'
+          });
+          return sendJson(res, out.ok ? 200 : 400, out);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Không đọc được mã OTP từ Email.' });
+        }
+      }
+      if (pathname === '/api/auth-assist' || pathname.startsWith('/api/auth-assist/')) {
+        try {
+          if (req.method === 'GET' && pathname === '/api/auth-assist/sessions') {
+            const includeFinished = url.searchParams.get('all') === '1';
+            return sendJson(res, 200, { ok: true, sessions: authAssist.listSessions({ includeFinished }) });
+          }
+          if (req.method === 'POST' && pathname === '/api/auth-assist/start') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const accCreds = aiPool.getAccountCredentialsForTrustedUse(body.accountId || body.email || '');
+            const allNodes = await getLinkedNodes();
+            const targetResolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+            const targetNode = targetResolved?.node || { nodeId: config.nodeId, nodeName: config.nodeName };
+            const phoneNode = allNodes.find((n) => n.online && (n.platform === 'android' || n.deviceType === 'mobile')) || null;
+
+            const session = authAssist.createSession({
+              accountId: accCreds?.id || body.accountId || '',
+              accountEmail: accCreds?.accountEmail || body.email || '',
+              targetNodeId: targetNode.nodeId,
+              targetNodeName: targetNode.nodeName,
+              service: body.service || accCreds?.engine || 'Local AI / API',
+              verifyUrl: body.verifyUrl || '',
+              phoneNodeId: phoneNode?.nodeId || '',
+              phoneNodeName: phoneNode?.nodeName || '',
+              requestedBy: 'user',
+              notes: body.notes || ''
+            });
+
+            if (accCreds?.id && body.launchCli !== false) {
+              if (!targetResolved || targetResolved.isSelf) {
+                try { aiPool.autoSetupCliAccount(accCreds.id, { targetEngine: body.targetEngine || '' }); } catch {}
+              } else if (targetNode.online) {
+                try {
+                  await syncAccountsToTrustedPeers({ accountId: accCreds.id, onlyNodeId: targetNode.nodeId });
+                  await peerFetch(targetResolved, '/api/peer-ai/login-assist', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    timeoutMs: 10000,
+                    body: JSON.stringify({ accountId: accCreds.id, email: accCreds.accountEmail, targetEngine: body.targetEngine || '' })
+                  });
+                } catch {}
+              }
+            }
+
+            if (body.verifyUrl && phoneNode) {
+              try {
+                const phonePeer = config.trustedPeers?.[phoneNode.nodeId];
+                if (phonePeer) {
+                  await peerFetch(
+                    { isSelf: false, node: phoneNode, peer: phonePeer, baseUrl: getPeerBaseUrl(phoneNode, phonePeer) },
+                    '/api/peer-control',
+                    {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      timeoutMs: 6000,
+                      body: JSON.stringify({ action: 'open_url', url: body.verifyUrl })
+                    }
+                  );
+                }
+              } catch {}
+            }
+
+            let initialOtp = null;
+            if (accCreds && (accCreds.gmailAppPassword || (cloudHub?.vault?.channels || []).some((c) => c.kind === 'gmail'))) {
+              initialOtp = await readAccountOtpInternal({ accountId: accCreds.id, requestedBy: 'user' }).catch(() => null);
+              if (initialOtp?.ok) {
+                authAssist.attachOtp(session.id, initialOtp);
+              }
+            }
+
+            return sendJson(res, 200, {
+              ok: true,
+              session: authAssist.getSession(session.id),
+              initialOtp,
+              phoneNodeName: phoneNode?.nodeName || ''
+            });
+          }
+          if (req.method === 'POST' && pathname === '/api/auth-assist/confirm') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const session = authAssist.confirmSession(body?.sessionId, {
+              approved: body?.approved !== false,
+              confirmedByNodeId: body?.nodeId || config.nodeId,
+              confirmedByNodeName: body?.nodeName || config.nodeName,
+              note: body?.note || ''
+            });
+            return sendJson(res, 200, { ok: true, session });
+          }
+          if (req.method === 'POST' && pathname === '/api/auth-assist/fetch-otp') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const session = authAssist.getSession(body?.sessionId);
+            if (!session) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy phiên xác minh.' });
+            const otpOut = await readAccountOtpInternal({
+              accountId: session.accountId,
+              email: session.accountEmail,
+              senderFilter: body?.senderFilter || '',
+              subjectFilter: body?.subjectFilter || '',
+              requestedBy: 'user'
+            });
+            if (otpOut?.ok) {
+              authAssist.attachOtp(session.id, otpOut);
+            }
+            return sendJson(res, otpOut.ok ? 200 : 400, { ...otpOut, session: authAssist.getSession(session.id) });
+          }
+          if (req.method === 'POST' && pathname === '/api/auth-assist/cancel') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const session = authAssist.cancelSession(body?.sessionId);
+            return sendJson(res, 200, { ok: true, session });
+          }
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi xử lý xác minh đăng nhập.' });
+        }
       }
       if (req.method === 'POST' && pathname.startsWith('/api/ai-pool/accounts/') && pathname.endsWith('/login')) {
         const id = decodeURIComponent(pathname.slice('/api/ai-pool/accounts/'.length, -'/login'.length));
@@ -14803,6 +15028,22 @@ async function handleRequest(req, res) {
           nodeName: body.nodeName || config.nodeName
         });
         return sendJson(res, 200, { ok: true, lease: applied });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/accounts/sync') {
+        const body = await readJsonBody(req);
+        const peerRec = config.trustedPeers?.[auth.peerNodeId];
+        const candidateToken = peerRec?.token || config.pairPassword || '';
+        const imported = aiPool.importSwarmAccountsSyncPayload(candidateToken, body);
+        return sendJson(res, 200, imported);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/login-assist') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const acc = aiPool.getAccountCredentialsForTrustedUse(body.accountId || body.email || '');
+        if (!acc) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy tài khoản đồng bộ trên máy này.' });
+        const out = aiPool.autoSetupCliAccount(acc.id, { targetEngine: body.targetEngine || '' });
+        return sendJson(res, 200, out);
       }
 
       // Swarm Peer NAS Sync Receiver (Hub -> Remote Worker: WebDAV NAS config encrypted with peer token)

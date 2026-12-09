@@ -1,0 +1,386 @@
+import tls from 'node:tls';
+
+export function decodeMimeWord(str = '') {
+  return String(str || '').replace(/=\?([^?]+)\?([BQ])\?([^?]+)\?=/gi, (_, charset, enc, payload) => {
+    try {
+      if (String(enc).toUpperCase() === 'B') {
+        return Buffer.from(payload, 'base64').toString('utf8');
+      }
+      const qp = payload
+        .replace(/_/g, ' ')
+        .replace(/=([0-9A-Fa-f]{2})/g, (__, hex) => String.fromCharCode(parseInt(hex, 16)));
+      return Buffer.from(qp, 'latin1').toString('utf8');
+    } catch {
+      return payload;
+    }
+  });
+}
+
+export function decodeTransferBody(raw = '', encoding = '') {
+  const s = String(raw || '');
+  const enc = String(encoding || '').trim().toLowerCase();
+  try {
+    if (enc === 'base64') {
+      return Buffer.from(s.replace(/\s+/g, ''), 'base64').toString('utf8');
+    }
+    if (enc === 'quoted-printable') {
+      const cleaned = s.replace(/=\r?\n/g, '');
+      const bytes = [];
+      for (let i = 0; i < cleaned.length; i++) {
+        if (cleaned[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(cleaned.slice(i + 1, i + 3))) {
+          bytes.push(parseInt(cleaned.slice(i + 1, i + 3), 16));
+          i += 2;
+        } else {
+          bytes.push(cleaned.charCodeAt(i));
+        }
+      }
+      return Buffer.from(bytes).toString('utf8');
+    }
+  } catch {}
+  return s;
+}
+
+function stripHtmlTags(raw = '') {
+  return String(raw || '')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function extractOtpFromEmailText({ subject = '', from = '', body = '', snippet = '' } = {}) {
+  const rawCombined = [subject, snippet, body].filter(Boolean).join('\n');
+  const plain = /<html|<body|<div|<p\b/i.test(rawCombined) ? stripHtmlTags(rawCombined) : rawCombined;
+
+  // Extract direct verification URL if present
+  let verifyUrl = '';
+  const urlMatches = rawCombined.match(/https?:\/\/[^\s"'<>()]+/gi) || [];
+  for (const u of urlMatches) {
+    if (/(verify|confirm|auth|signin|sign-in|activate|magic|token|otp|challenge)/i.test(u)) {
+      verifyUrl = u.replace(/[.,;!?]+$/, '');
+      break;
+    }
+  }
+
+  // Strip URLs and hex colors so numeric tokens inside query params or CSS aren't mistaken for OTPs
+  const cleanText = plain
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/#[0-9a-f]{3,8}\b/gi, ' ');
+
+  const isLikelyYear = (digits) => /^(199\d|20[0-3]\d)$/.test(digits);
+
+  // Pass 1: Google G-XXXXXX format
+  const gMatch = cleanText.match(/\bG-(\d{6})\b/i);
+  if (gMatch) {
+    return { code: gMatch[1], verifyUrl, confidence: 'high', from, subject };
+  }
+
+  // Pass 2: Explicit OTP keyword near 4-8 digit code (supports Vietnamese "Mã xác minh của bạn là: ...")
+  const ctxPatterns = [
+    /(?:mã\s*(?:xác\s*(?:minh|thực|nhận)|otp|bảo\s*mật|đăng\s*nhập)|otp(?:\s*code)?|verification\s*code|security\s*code|sign-?in\s*code|passcode|login\s*code|one-?time\s*(?:code|password)|your\s*code|verify\s*code)(?:\s+(?:của\s+bạn|tài\s+khoản|đăng\s+nhập))?\s*(?:is|là|:|-|=|\s){0,12}([0-9]{4,8})\b/i,
+    /\b([0-9]{6})\b(?=\s*(?:is\s+your\s+(?:verification|security|login|otp|confirmation)|là\s+mã))/i
+  ];
+  for (const rx of ctxPatterns) {
+    const m = cleanText.match(rx);
+    if (m && m[1] && !isLikelyYear(m[1])) {
+      return { code: m[1], verifyUrl, confidence: 'high', from, subject };
+    }
+  }
+
+  // Pass 3: Standalone 6-digit code in emails that mention verification/login in subject/body
+  if (/(otp|verify|verification|code|mã|xác\s*minh|xác\s*thực|đăng\s*nhập|sign\s*in|security)/i.test(cleanText)) {
+    const sixMatches = cleanText.match(/\b(\d{6})\b/g) || [];
+    for (const c of sixMatches) {
+      if (!isLikelyYear(c)) {
+        return { code: c, verifyUrl, confidence: 'medium', from, subject };
+      }
+    }
+    const fourToEight = cleanText.match(/\b(\d{4,8})\b/g) || [];
+    for (const c of fourToEight) {
+      if (!isLikelyYear(c)) {
+        return { code: c, verifyUrl, confidence: 'medium', from, subject };
+      }
+    }
+  }
+
+  return { code: '', verifyUrl, confidence: verifyUrl ? 'medium' : 'none', from, subject };
+}
+
+class SimpleImapClient {
+  constructor(socket) {
+    this.socket = socket;
+    this.buffer = '';
+    this.tagCounter = 0;
+    this.pending = null;
+    socket.on('data', (chunk) => {
+      this.buffer += chunk.toString('utf8');
+      this._process();
+    });
+    socket.on('error', (err) => {
+      if (this.pending) {
+        const p = this.pending;
+        this.pending = null;
+        p.reject(err);
+      }
+    });
+    socket.on('close', () => {
+      if (this.pending) {
+        const p = this.pending;
+        this.pending = null;
+        p.reject(new Error('Kết nối IMAP đã đóng.'));
+      }
+    });
+  }
+
+  _process() {
+    if (!this.pending) return;
+    if (this.pending.waitGreeting) {
+      const nl = this.buffer.indexOf('\r\n');
+      if (nl >= 0) {
+        const line = this.buffer.slice(0, nl);
+        this.buffer = this.buffer.slice(nl + 2);
+        const p = this.pending;
+        this.pending = null;
+        p.resolve(line);
+      }
+      return;
+    }
+    const { tag } = this.pending;
+    const rx = new RegExp(`(?:^|\\r\\n)${tag} (OK|NO|BAD)[^\\r\\n]*\\r\\n`, 'i');
+    const m = this.buffer.match(rx);
+    if (m) {
+      const endIdx = m.index + m[0].length;
+      const chunk = this.buffer.slice(0, endIdx);
+      this.buffer = this.buffer.slice(endIdx);
+      const p = this.pending;
+      this.pending = null;
+      if (String(m[1]).toUpperCase() !== 'OK') {
+        p.reject(new Error(`IMAP ${tag} failed: ${m[0].trim()}`));
+      } else {
+        p.resolve(chunk);
+      }
+    }
+  }
+
+  waitGreeting(timeoutMs = 10000) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending = null;
+        reject(new Error('Timeout chờ phản hồi IMAP.'));
+      }, timeoutMs);
+      this.pending = {
+        waitGreeting: true,
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); }
+      };
+      this._process();
+    });
+  }
+
+  command(cmd, timeoutMs = 12000) {
+    this.tagCounter += 1;
+    const tag = `T${this.tagCounter}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending = null;
+        reject(new Error(`Timeout lệnh IMAP (${cmd.split(' ')[0]}).`));
+      }, timeoutMs);
+      this.pending = {
+        tag,
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); }
+      };
+      this.socket.write(`${tag} ${cmd}\r\n`);
+    });
+  }
+}
+
+function quoteImapString(str) {
+  return `"${String(str || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+function parseImapFetchBlocks(rawResp = '') {
+  const blocks = rawResp.split(/\r\n\* \d+ FETCH \(/i);
+  const items = [];
+  for (const b of blocks) {
+    if (!/Subject:|From:|Date:|BODY\[TEXT\]/i.test(b)) continue;
+    const pickHdr = (name) => {
+      const m = b.match(new RegExp(`^${name}:\\s*(.+)$`, 'im'));
+      return decodeMimeWord(m ? m[1].trim() : '');
+    };
+    const subject = pickHdr('Subject') || '(Không có tiêu đề)';
+    const from = pickHdr('From');
+    const date = pickHdr('Date');
+    const cte = pickHdr('Content-Transfer-Encoding');
+    const textIdx = b.search(/BODY\[TEXT\](?:<\d+>)?\s*\{\d+\}\r\n/i);
+    let body = '';
+    if (textIdx >= 0) {
+      const after = b.slice(textIdx).replace(/^BODY\[TEXT\](?:<\d+>)?\s*\{\d+\}\r\n/i, '');
+      body = decodeTransferBody(after.slice(0, 4096), cte);
+    } else {
+      const parts = b.split(/\r\n\r\n/);
+      body = parts.length > 1 ? decodeTransferBody(parts.slice(1).join('\n\n').slice(0, 4096), cte) : '';
+    }
+    items.push({ subject, from, date, body, snippet: body.slice(0, 260) });
+  }
+  return items.reverse();
+}
+
+export async function fetchRecentEmailsViaImap({
+  host = 'imap.gmail.com',
+  port = 993,
+  email = '',
+  password = '',
+  maxMessages = 8,
+  timeoutMs = 15000
+} = {}) {
+  const cleanEmail = String(email || '').trim();
+  const cleanPass = String(password || '');
+  if (!cleanEmail || !cleanPass) {
+    throw new Error('Thiếu Email hoặc Gmail App Password để kết nối IMAP.');
+  }
+  const socket = tls.connect({
+    host: String(host || 'imap.gmail.com').trim(),
+    port: Number(port || 993),
+    servername: String(host || 'imap.gmail.com').trim(),
+    timeout: timeoutMs
+  });
+
+  const client = new SimpleImapClient(socket);
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Không kết nối được ${host}:${port}.`)), timeoutMs);
+      socket.once('secureConnect', () => { clearTimeout(timer); resolve(); });
+      socket.once('error', (err) => { clearTimeout(timer); reject(err); });
+    });
+    await client.waitGreeting(timeoutMs);
+    await client.command(`LOGIN ${quoteImapString(cleanEmail)} ${quoteImapString(cleanPass)}`, timeoutMs);
+    const exam = await client.command('EXAMINE INBOX', timeoutMs);
+    const existsMatch = exam.match(/\* (\d+) EXISTS/i);
+    const total = existsMatch ? Number(existsMatch[1]) : 0;
+    if (!total || total <= 0) {
+      await client.command('LOGOUT', 4000).catch(() => {});
+      return [];
+    }
+    const count = Math.max(1, Math.min(15, Number(maxMessages) || 8));
+    const startSeq = Math.max(1, total - count + 1);
+    const fetchRaw = await client.command(
+      `FETCH ${startSeq}:${total} (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]<0.4096>)`,
+      timeoutMs
+    );
+    await client.command('LOGOUT', 4000).catch(() => {});
+    return parseImapFetchBlocks(fetchRaw);
+  } finally {
+    try { socket.end(); } catch {}
+    try { socket.destroy(); } catch {}
+  }
+}
+
+/**
+ * Reads the latest verification OTP or confirmation link for a granted account via Gmail OAuth2 or IMAP App Password.
+ */
+export async function readLatestOtpForAccount({
+  account,
+  cloudHub = null,
+  senderFilter = '',
+  subjectFilter = '',
+  withinMinutes = 25,
+  requestedBy = 'user',
+  imapFetcher = null
+} = {}) {
+  if (!account || !account.accountEmail) {
+    throw new Error('Không tìm thấy tài khoản email để đọc mã OTP.');
+  }
+  if (requestedBy === 'ai' && account.allowAiOtpRead === false) {
+    throw new Error(`Tài khoản ${account.accountEmail} đang tắt quyền cho AI tự đọc mã OTP.`);
+  }
+
+  const cleanEmail = String(account.accountEmail).trim().toLowerCase();
+  const sFilter = String(senderFilter || '').trim().toLowerCase();
+  const subFilter = String(subjectFilter || '').trim().toLowerCase();
+  const cutoffMs = Date.now() - Math.max(1, Number(withinMinutes) || 25) * 60 * 1000;
+
+  let messages = [];
+  let source = '';
+
+  // Priority 1: CloudHub Gmail OAuth2
+  if (cloudHub && typeof cloudHub.listRecentGmailMessages === 'function') {
+    const ch = (cloudHub.vault?.channels || []).find(
+      (c) => c.kind === 'gmail' && c.enabled !== false && String(c.config?.email || '').trim().toLowerCase() === cleanEmail
+    );
+    if (ch) {
+      try {
+        const res = await cloudHub.listRecentGmailMessages(ch.id, 10, { includeBody: true });
+        if (Array.isArray(res?.messages)) {
+          messages = res.messages;
+          source = 'gmail-oauth2';
+        }
+      } catch {}
+    }
+  }
+
+  // Priority 2: Encrypted IMAP / Gmail App Password
+  if (messages.length === 0) {
+    const imapHost = String(account.imapHost || 'imap.gmail.com').trim();
+    const isGmailHost = /gmail\.com|googlemail\.com/i.test(imapHost);
+    const imapPass = account.gmailAppPassword || (!isGmailHost ? account.password : '');
+    if (imapPass) {
+      const fetcher = typeof imapFetcher === 'function' ? imapFetcher : fetchRecentEmailsViaImap;
+      messages = await fetcher({
+        host: imapHost,
+        port: Number(account.imapPort || 993),
+        email: account.accountEmail,
+        password: imapPass,
+        maxMessages: 8
+      });
+      source = isGmailHost ? 'gmail-imap' : `imap:${imapHost}`;
+    }
+  }
+
+  if (!source) {
+    return {
+      ok: false,
+      needsAppPassword: true,
+      email: account.accountEmail,
+      error: `Chưa có quyền đọc hộp thư cho ${account.accountEmail}. Hãy nhập Google App Password (16 ký tự) vào tài khoản này hoặc liên kết Gmail OAuth2 trong tab Cloud Hub.`
+    };
+  }
+
+  for (const m of messages) {
+    if (!m) continue;
+    const ts = m.date ? Date.parse(m.date) : NaN;
+    if (Number.isFinite(ts) && ts < cutoffMs) continue;
+    if (sFilter && !String(m.from || '').toLowerCase().includes(sFilter)) continue;
+    if (subFilter && !String(m.subject || '').toLowerCase().includes(subFilter)) continue;
+
+    const ext = extractOtpFromEmailText(m);
+    if (ext.code || ext.verifyUrl) {
+      return {
+        ok: true,
+        email: account.accountEmail,
+        source,
+        code: ext.code || '',
+        verifyUrl: ext.verifyUrl || '',
+        confidence: ext.confidence,
+        subject: m.subject || '',
+        from: m.from || '',
+        date: m.date || '',
+        snippet: m.snippet || '',
+        message: ext.code
+          ? `📩 Đã đọc được mã OTP ${ext.code} từ ${m.from || source}`
+          : `📩 Đã tìm thấy link xác minh từ ${m.from || source}`
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    email: account.accountEmail,
+    source,
+    checkedCount: messages.length,
+    error: `Đã quét ${messages.length} thư gần nhất của ${account.accountEmail} (${source}) nhưng chưa thấy mã OTP hoặc link xác minh mới.`
+  };
+}

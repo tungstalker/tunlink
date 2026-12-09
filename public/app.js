@@ -8459,6 +8459,8 @@ function renderAiPool(force = false) {
                 ${stBadge}
                 ${renderRiskBadge(a.risk)}
                 ${a.hasPassword ? '<span class="pill pill-idle" title="Mật khẩu đã mã hóa AES-256 cục bộ">🔐 Đã lưu Pass</span>' : ''}
+                ${a.hasGmailAppPassword ? '<span class="pill pill-ok" title="Sẵn sàng đọc mã OTP qua Gmail IMAP">📩 Sẵn sàng OTP</span>' : ''}
+                ${a.autoSyncToDevices !== false ? '<span class="pill pill-blue" title="Tự đồng bộ mã hóa sang PC / Laptop / Điện thoại">📲 Đồng bộ đa máy</span>' : ''}
                 ${a.hasTwoFa ? '<span class="pill pill-idle">🛡️ 2FA</span>' : ''}
                 ${linkedDrive ? '<span class="pill pill-ok" title="Tài khoản này đã kết nối Google Drive trong Cloud Hub">🟢 Đã gắn Drive</span>' : ''}
               </div>
@@ -8470,6 +8472,8 @@ function renderAiPool(force = false) {
             <div class="btn-group">
               ${a.accountEmail ? `<button type="button" class="btn btn-xs btn-accent" onclick="openCloudLinkForGmail('${escapeJsAttr(a.id)}', '${escapeJsAttr(a.accountEmail)}')">☁️ Drive &amp; Kênh</button>` : ''}
               <button type="button" class="btn btn-xs btn-primary" onclick="loginCliAccount('${escapeJsAttr(a.id)}')" title="Mở Setup/Login và tự Test với CLI, Google Drive, GitHub">⚙️ Tự Setup &amp; Login</button>
+              <button type="button" class="btn btn-xs btn-secondary" onclick="startAuthAssistForAccount('${escapeJsAttr(a.id)}', '${escapeJsAttr(displayEmail)}')" title="Đăng nhập trên PC/Laptop và gửi yêu cầu xác minh tới Điện thoại">📱 Xác minh qua ĐT</button>
+              <button type="button" class="btn btn-xs btn-accent" onclick="readOtpForAccount('${escapeJsAttr(a.id)}', '${escapeJsAttr(displayEmail)}')" title="Đọc mã OTP xác minh mới nhất trong hộp thư Email của tài khoản này">📩 Đọc OTP</button>
               <button type="button" class="btn btn-xs btn-secondary" onclick="changeCliAccountPassword('${escapeJsAttr(a.id)}', '${escapeJsAttr(displayEmail)}')">🔑 Đổi mật khẩu</button>
               <button type="button" class="btn btn-xs btn-ghost" onclick="toggleCliAccount('${escapeHtml(a.id)}', ${!a.enabled})">${a.enabled ? '⏸ Tạm ngưng' : '▶ Bật lại'}</button>
               <button type="button" class="btn btn-danger-xs" onclick="deleteCliAccount('${escapeHtml(a.id)}')">Xoá</button>
@@ -9288,7 +9292,11 @@ document.getElementById('aipool-account-form')?.addEventListener('submit', async
     note: noteVal,
     accountPassword: document.getElementById('ap-acc-password').value,
     twoFaNote: document.getElementById('ap-acc-twofa').value.trim(),
-    apiKey: document.getElementById('ap-acc-apikey').value.trim()
+    apiKey: document.getElementById('ap-acc-apikey').value.trim(),
+    gmailAppPassword: document.getElementById('ap-acc-app-pass')?.value.trim() || '',
+    imapHost: document.getElementById('ap-acc-imap-host')?.value.trim() || 'imap.gmail.com',
+    allowAiOtpRead: document.getElementById('ap-acc-allow-otp')?.checked !== false,
+    autoSyncToDevices: document.getElementById('ap-acc-auto-sync')?.checked !== false
   };
   const res = await fetch('/api/ai-pool/accounts', {
     method: 'POST',
@@ -9302,7 +9310,8 @@ document.getElementById('aipool-account-form')?.addEventListener('submit', async
   document.getElementById('ap-acc-password').value = '';
   document.getElementById('ap-acc-twofa').value = '';
   document.getElementById('ap-acc-apikey').value = '';
-  showToast(`✅ Đã thêm tài khoản "${data.account?.accountEmail || data.account?.label}" (${data.account?.risk?.badge || 'OK'})!`);
+  if (document.getElementById('ap-acc-app-pass')) document.getElementById('ap-acc-app-pass').value = '';
+  showToast(`✅ Đã thêm & đồng bộ mã hóa tài khoản "${data.account?.accountEmail || data.account?.label}" (${data.account?.risk?.badge || 'OK'})!`);
   fetchMesh();
   if (data.account?.risk && data.account.risk.level !== 'low') {
     openRiskWarningModal({
@@ -19760,6 +19769,183 @@ function initFeedbackForumListeners() {
   });
   fetchFeedbackForum();
 }
+
+// =====================================================================
+// CROSS-DEVICE AUTH ASSIST, PHONE VERIFICATION & EMAIL OTP READER
+// =====================================================================
+let authAssistSessionsCache = [];
+
+window.syncAccountsToAllDevices = async function () {
+  try {
+    const res = await slotApiFetch('/api/ai-pool/accounts/sync-devices', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Lỗi đồng bộ tài khoản'}`);
+    const synced = (out.syncedNodes || []).length;
+    showToast(synced > 0
+      ? `📲 Đã đồng bộ mã hóa tài khoản tới ${synced} thiết bị (${out.syncedNodes.join(', ')})!`
+      : '📲 Đã cập nhật kho tài khoản & phân bổ (hiện chưa có máy phụ khác đang online).');
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi đồng bộ tài khoản: ${err.message}`);
+  }
+};
+
+window.readOtpForAccount = async function (accountId, emailLabel = '') {
+  showToast(`📩 Đang quét hộp thư ${emailLabel || accountId} để lấy mã OTP mới nhất...`);
+  try {
+    const res = await slotApiFetch('/api/ai-pool/accounts/read-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accountId })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) {
+      showToast(`⚠️ ${out.error || 'Chưa tìm thấy mã OTP mới'}`);
+      return;
+    }
+    if (out.code) {
+      window.tunlinkCopyText?.(out.code, `📩 Mã OTP (${out.email}): ${out.code} — Đã copy!`);
+      if (!window.tunlinkCopyText) showToast(`📩 Mã OTP (${out.email}): ${out.code}`);
+    } else if (out.verifyUrl) {
+      showToast(`🔗 Link xác minh: ${out.verifyUrl}`);
+    }
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi đọc OTP: ${err.message}`);
+  }
+};
+
+window.startAuthAssistForAccount = async function (accountId, emailLabel = '') {
+  try {
+    const res = await slotApiFetch('/api/auth-assist/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accountId, email: emailLabel })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Không khởi tạo được phiên xác minh'}`);
+    showToast(`📱 Đã mở đăng nhập cho ${emailLabel || accountId} & gửi thẻ xác minh lên Điện thoại/Web!`);
+    pollAuthAssistSessions();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.confirmAuthAssistSession = async function (sessionId, approved = true) {
+  const res = await slotApiFetch('/api/auth-assist/confirm', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sessionId,
+      approved,
+      nodeId: meshData?.selfNodeId || '',
+      nodeName: meshData?.selfNodeName || ''
+    })
+  });
+  const out = await res.json().catch(() => ({}));
+  if (res.ok && out.ok) {
+    showToast(approved ? '✅ Đã bấm xác nhận đăng nhập!' : '✖ Đã từ chối phiên đăng nhập.');
+    pollAuthAssistSessions();
+  }
+};
+
+window.fetchOtpForAuthSession = async function (sessionId) {
+  showToast('📩 Đang đọc Gmail để lấy mã OTP cho phiên xác minh...');
+  const res = await slotApiFetch('/api/auth-assist/fetch-otp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionId })
+  });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok || !out.ok) {
+    showToast(`⚠️ ${out.error || 'Chưa có mã OTP mới'}`);
+  } else if (out.code) {
+    window.tunlinkCopyText?.(out.code, `📩 Đã lấy mã OTP: ${out.code} (đã copy!)`);
+  }
+  pollAuthAssistSessions();
+};
+
+window.cancelAuthAssistSession = async function (sessionId) {
+  await slotApiFetch('/api/auth-assist/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionId })
+  });
+  pollAuthAssistSessions();
+};
+
+function renderAuthAssistUi() {
+  const banner = document.getElementById('auth-assist-banner');
+  const panel = document.getElementById('ap-auth-assist-panel');
+  const active = (authAssistSessionsCache || []).filter((s) => s.status === 'waiting-phone-confirm' || s.status === 'otp-received' || s.status === 'verified');
+
+  if (banner) {
+    if (active.length === 0) {
+      banner.classList.add('hidden');
+      banner.innerHTML = '';
+    } else {
+      const s = active[0];
+      const otpPill = s.otpCode
+        ? `<button type="button" class="btn btn-xs btn-accent" onclick="window.tunlinkCopyText?.('${escapeJsAttr(s.otpCode)}', '📋 Đã copy OTP ${escapeJsAttr(s.otpCode)}!')">📩 OTP: <strong>${escapeHtml(s.otpCode)}</strong> (Copy)</button>`
+        : `<button type="button" class="btn btn-xs btn-secondary" onclick="fetchOtpForAuthSession('${escapeJsAttr(s.id)}')">📩 Lấy mã OTP Gmail</button>`;
+      const openLink = s.verifyUrl
+        ? `<a href="${escapeHtml(s.verifyUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-secondary">🌐 Mở trang xác minh</a>`
+        : '';
+      banner.innerHTML = `
+        <div class="auth-assist-banner-main">
+          <strong>📱 ${s.status === 'verified' ? '✅ Đã xác minh' : 'Yêu cầu xác minh đăng nhập'}:</strong>
+          <span><code>${escapeHtml(s.accountEmail || s.service)}</code> trên <strong>${escapeHtml(s.targetNodeName || 'PC')}</strong>${s.notes ? ` • ${escapeHtml(s.notes)}` : ''}</span>
+        </div>
+        <div class="btn-group">
+          ${s.status !== 'verified' ? `<button type="button" class="btn btn-xs btn-primary" onclick="confirmAuthAssistSession('${escapeJsAttr(s.id)}', true)">✅ Xác nhận trên ĐT / Web</button>` : ''}
+          ${otpPill}
+          ${openLink}
+          <button type="button" class="btn btn-xs btn-ghost" onclick="cancelAuthAssistSession('${escapeJsAttr(s.id)}')">✖</button>
+        </div>`;
+      banner.classList.remove('hidden');
+    }
+  }
+
+  if (panel) {
+    if (active.length === 0) {
+      panel.classList.add('hidden');
+      panel.innerHTML = '';
+    } else {
+      panel.innerHTML = active.map((s) => `
+        <div class="file-item">
+          <div>
+            <strong>📱 ${escapeHtml(s.accountEmail || s.service)}</strong> • <span class="pill">${escapeHtml(s.status)}</span>
+            <div class="proj-path">Máy: ${escapeHtml(s.targetNodeName || 'PC')}${s.otpCode ? ` • OTP: <code>${escapeHtml(s.otpCode)}</code>` : ''}</div>
+          </div>
+          <div class="btn-group">
+            ${s.status !== 'verified' ? `<button type="button" class="btn btn-xs btn-primary" onclick="confirmAuthAssistSession('${escapeJsAttr(s.id)}', true)">✅ Xác nhận</button>` : ''}
+            <button type="button" class="btn btn-xs btn-secondary" onclick="fetchOtpForAuthSession('${escapeJsAttr(s.id)}')">📩 Đọc OTP</button>
+            <button type="button" class="btn btn-xs btn-ghost" onclick="cancelAuthAssistSession('${escapeJsAttr(s.id)}')">✖</button>
+          </div>
+        </div>`).join('');
+      panel.classList.remove('hidden');
+    }
+  }
+}
+
+async function pollAuthAssistSessions() {
+  try {
+    const res = await slotApiFetch('/api/auth-assist/sessions', { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok) {
+      authAssistSessionsCache = Array.isArray(data.sessions) ? data.sessions : [];
+      renderAuthAssistUi();
+    }
+  } catch {}
+}
+
+document.getElementById('btn-ap-sync-accounts-devices')?.addEventListener('click', () => window.syncAccountsToAllDevices());
+setInterval(() => pollAuthAssistSessions(), 6000);
+pollAuthAssistSessions();
 
 // Initialize modular sidebar & enforce clean initial tab isolation (supports permalink slugs & ?tab=... deep-links!)
 initGlobalModalClickHardening();
