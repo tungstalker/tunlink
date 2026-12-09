@@ -373,6 +373,10 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     const ka = kindRank[a.kind] ?? 9;
     const kb = kindRank[b.kind] ?? 9;
     if (ka !== kb) return ka - kb;
+    if (a.kind === 'local' && b.kind === 'local') {
+      const lr = (id) => (id === 'strata-ai' ? 0 : 1);
+      if (lr(a.id) !== lr(b.id)) return lr(a.id) - lr(b.id);
+    }
     return String(a.label).localeCompare(String(b.label));
   });
 

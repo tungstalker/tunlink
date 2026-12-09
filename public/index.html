@@ -520,13 +520,16 @@
                 <div id="home-detail-engine-bar" class="home-detail-engine-bar hidden">
                   <div class="engine-switch-wrap">
                     <span class="engine-switch-lbl">⚙️ Động cơ Local AI:</span>
-                    <div id="home-detail-engine-switch" class="engine-switch-group" role="group" aria-label="Chọn động cơ Local AI (Tự động, Ollama hoặc Strata)">
-                      <button type="button" class="engine-switch-btn" data-local-engine="auto">🤖 Tự động</button>
-                      <button type="button" class="engine-switch-btn" data-local-engine="ollama">🦙 Ollama (:11434)</button>
+                    <div id="home-detail-engine-switch" class="engine-switch-group" role="group" aria-label="Chọn động cơ Local AI (Strata, Ollama hoặc Tự động)">
                       <button type="button" class="engine-switch-btn" data-local-engine="strata">⚡ Strata (:11435)</button>
+                      <button type="button" class="engine-switch-btn" data-local-engine="ollama">🦙 Ollama (:11434)</button>
+                      <button type="button" class="engine-switch-btn" data-local-engine="auto">🤖 Tự động</button>
                     </div>
                   </div>
-                  <button type="button" id="btn-detail-install-strata" class="btn btn-accent btn-xs">⚡ Cài Strata AI (:11435)</button>
+                  <div class="btn-group">
+                    <button type="button" id="btn-detail-swap-engine" class="btn btn-secondary btn-xs" title="Đảo qua lại giữa Strata (:11435) và Ollama (:11434) — tự giải phóng VRAM & chuyển phần mềm chạy trên máy">⇄ Đảo Strata ↔ Ollama</button>
+                    <button type="button" id="btn-detail-install-strata" class="btn btn-accent btn-xs">⚡ Cài Strata AI (:11435)</button>
+                  </div>
                 </div>
 
                 <div id="control-acl-relation-box" class="control-acl-relation-box hidden"></div>

@@ -18,7 +18,9 @@ const {
   getOllamaDetails,
   getStrataDetails,
   getStrataCandidateUrls,
-  benchmarkLocalEngines
+  benchmarkLocalEngines,
+  stopLocalStrata,
+  switchLocalAiRuntime
 } = await import('../src/ai-models.mjs');
 const { AiPoolManager } = await import('../src/ai-pool.mjs');
 const {
@@ -359,4 +361,12 @@ test('User can choose preferredLocalEngine (ollama vs strata vs auto) and Home U
   assert.match(serverJs, /'\/api\/ai-control\/start-strata'/);
   assert.match(serverJs, /'\/api\/peer-ai\/set-local-engine'/);
   assert.match(serverJs, /'\/api\/peer-ai\/start-strata'/);
+
+  // Swapped order: Strata appears before Ollama in engine switcher & swap button exists
+  assert.equal(typeof stopLocalStrata, 'function');
+  assert.equal(typeof switchLocalAiRuntime, 'function');
+  const strataBtnPos = html.indexOf('data-local-engine="strata"');
+  const ollamaBtnPos = html.indexOf('data-local-engine="ollama"');
+  assert.ok(strataBtnPos > 0 && ollamaBtnPos > 0 && strataBtnPos < ollamaBtnPos, 'Strata button is placed before Ollama button in UI');
+  assert.match(html, /id="btn-detail-swap-engine"/);
 });

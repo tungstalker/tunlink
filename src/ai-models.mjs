@@ -1560,6 +1560,83 @@ export async function startLocalStrata(strataUrl = DEFAULT_STRATA_URL) {
   return { ok: false, error: `Đã gửi lệnh khởi động Strata nhưng chưa kết nối được tới cổng ${port}.` };
 }
 
+export async function stopLocalStrata(strataUrl = DEFAULT_STRATA_URL) {
+  let port = '11435';
+  try {
+    port = new URL(normalizeStrataBaseUrl(strataUrl)).port || '11435';
+  } catch {}
+  const env = getEnhancedEnv();
+
+  if (process.platform === 'linux') {
+    await execFileAsync('systemctl', ['--user', 'stop', 'strata'], { timeout: 4000, env }).catch(() => {});
+    await execFileAsync('pkill', ['-f', `strata.*--port[= ]${port}`], { timeout: 2500, env }).catch(() => {});
+  } else if (process.platform === 'darwin') {
+    await execFileAsync('pkill', ['-f', `strata.*--port[= ]${port}`], { timeout: 2500, env }).catch(() => {});
+  } else if (process.platform === 'win32') {
+    await execFileAsync('taskkill', ['/IM', 'strata.exe', '/F'], { timeout: 4000, windowsHide: true, env }).catch(() => {});
+  }
+
+  await new Promise((r) => setTimeout(r, 400));
+  const after = await getStrataDetails(strataUrl).catch(() => ({ available: false, installed: false, models: [] }));
+  return {
+    ok: !after.available,
+    strata: after,
+    message: after.available
+      ? `Chưa dừng được Strata trên cổng ${port}.`
+      : `Đã dừng Strata AI (:${port}) và giải phóng VRAM.`
+  };
+}
+
+export async function switchLocalAiRuntime({
+  engine = 'auto',
+  ollamaUrl = 'http://127.0.0.1:11434',
+  strataUrl = DEFAULT_STRATA_URL
+} = {}) {
+  const target = String(engine || 'auto').trim().toLowerCase();
+  const actions = [];
+
+  if (target === 'strata') {
+    const preOllama = await getOllamaDetails(ollamaUrl).catch(() => ({ available: false, loadedModels: [] }));
+    if (preOllama.available && (preOllama.loadedModels?.length || 0) > 0) {
+      const un = await unloadOllamaModel(ollamaUrl).catch(() => null);
+      if (un?.unloaded?.length) {
+        actions.push(`Đã giải phóng VRAM Ollama (${un.unloaded.join(', ')})`);
+      }
+    }
+    const stStart = await startLocalStrata(strataUrl).catch((err) => ({ ok: false, error: err.message }));
+    if (!stStart?.ok) {
+      throw new Error(stStart?.error || 'Không khởi động được Strata AI (:11435).');
+    }
+    actions.push(`Strata AI sẵn sàng tại ${stStart.strata?.baseUrl || strataUrl}`);
+  } else if (target === 'ollama') {
+    const preStrata = await getStrataDetails(strataUrl).catch(() => ({ available: false }));
+    if (preStrata.available) {
+      const stStop = await stopLocalStrata(strataUrl).catch(() => null);
+      if (stStop?.ok) {
+        actions.push('Đã dừng Strata (:11435) để nhường VRAM cho Ollama');
+      }
+    }
+    const olStart = await startLocalOllama(ollamaUrl).catch((err) => ({ ok: false, error: err.message }));
+    if (!olStart?.ok) {
+      throw new Error(olStart?.error || 'Không khởi động được Ollama (:11434).');
+    }
+    actions.push(`Ollama sẵn sàng (${(olStart.ollama?.models || []).length} model)`);
+  }
+
+  const [ollama, strata] = await Promise.all([
+    getOllamaDetails(ollamaUrl).catch(() => ({ available: false, models: [], loadedModels: [] })),
+    getStrataDetails(strataUrl).catch(() => ({ available: false, installed: false, models: [] }))
+  ]);
+
+  return {
+    ok: true,
+    engine: target,
+    actions,
+    ollama,
+    strata
+  };
+}
+
 export async function benchmarkLocalEngines({
   ollamaUrl = 'http://127.0.0.1:11434',
   strataUrl = DEFAULT_STRATA_URL,

@@ -5507,22 +5507,32 @@ function renderMobileChatAndSwarm() {
   }
 }
 
-window.setNodeLocalEngine = async function (nodeId, engine, { syncLeadAi = true } = {}) {
+window.setNodeLocalEngine = async function (nodeId, engine, { syncLeadAi = true, manageRuntime = true } = {}) {
   const cleanEngine = String(engine || 'auto').toLowerCase();
   const labelMap = { auto: '🤖 Tự động', ollama: '🦙 Ollama (:11434)', strata: '⚡ Strata (:11435)' };
+  if (manageRuntime && (cleanEngine === 'strata' || cleanEngine === 'ollama')) {
+    showToast(`⏳ Đang chuyển phần mềm AI sang ${labelMap[cleanEngine]} (giải phóng VRAM & bật dịch vụ)...`);
+  }
   try {
     const res = await slotApiFetch('/api/ai-control/set-local-engine', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetNodeId: nodeId, engine: cleanEngine, syncLeadAi })
+      body: JSON.stringify({ targetNodeId: nodeId, engine: cleanEngine, syncLeadAi, manageRuntime })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Không đổi được động cơ Local AI');
     const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
-    if (targetNode) targetNode.preferredLocalEngine = cleanEngine;
+    if (targetNode) {
+      targetNode.preferredLocalEngine = cleanEngine;
+      if (data.ollama) targetNode.ollama = data.ollama;
+      if (data.strata) targetNode.strata = data.strata;
+    }
     if (data.leadAi && meshData?.swarm) meshData.swarm.leadAi = data.leadAi;
     updateHomeDetailHeader(nodeId);
-    showToast(`✅ Đã chuyển động cơ AI sang ${labelMap[cleanEngine] || cleanEngine}!`);
+    const rtNote = Array.isArray(data.runtimeActions) && data.runtimeActions.length > 0
+      ? ` (${data.runtimeActions.join(' • ')})`
+      : '';
+    showToast(`✅ Đã chuyển sang ${labelMap[cleanEngine] || cleanEngine}${rtNote}!`);
     fetchMesh();
   } catch (err) {
     showToast(`❌ ${err.message}`);
@@ -15198,23 +15208,39 @@ function updateHomeDetailHeader(nodeId) {
       const strataRunning = Boolean(node.strata?.available);
       const strataInstalled = Boolean(node.strata?.installed || strataRunning);
       const switchBtns = engineBarEl.querySelectorAll('.engine-switch-btn[data-local-engine]');
+      const syncLead = Boolean(node.isSelf || node.nodeId === meshData?.swarm?.leadAi?.nodeId);
       switchBtns.forEach((btn) => {
         const engVal = btn.dataset.localEngine;
         btn.classList.toggle('active', engVal === prefEngine);
         btn.onclick = () => {
-          if (engVal === 'strata' && !strataRunning) {
-            if (strataInstalled) {
-              showToast('▶️ Strata đã cài nhưng chưa chạy — bấm "▶️ Bật Strata (:11435)" ngay bên cạnh!');
-            } else {
-              showToast('⚡ Máy này chưa cài Strata — bấm "⚡ Cài Strata AI (:11435)" ngay bên cạnh để cài 1 chạm!');
-            }
+          if (engVal === 'strata' && !strataRunning && !strataInstalled) {
+            showToast('⚡ Máy này chưa cài Strata — bấm "⚡ Cài Strata AI (:11435)" ngay bên cạnh để cài 1 chạm!');
             return;
           }
           window.setNodeLocalEngine(node.nodeId, engVal, {
-            syncLeadAi: Boolean(node.isSelf || node.nodeId === meshData?.swarm?.leadAi?.nodeId)
+            manageRuntime: true,
+            syncLeadAi: syncLead
           });
         };
       });
+
+      const swapBtn = document.getElementById('btn-detail-swap-engine');
+      if (swapBtn) {
+        const nextEngine = (prefEngine === 'strata' || (prefEngine === 'auto' && strataRunning && !node.ollama?.available))
+          ? 'ollama'
+          : 'strata';
+        swapBtn.textContent = nextEngine === 'strata' ? '⇄ Đổi sang Strata' : '⇄ Đổi sang Ollama';
+        swapBtn.onclick = () => {
+          if (nextEngine === 'strata' && !strataRunning && !strataInstalled) {
+            showToast('⚡ Máy này chưa cài Strata — bấm "⚡ Cài Strata AI (:11435)" ngay bên cạnh để cài trước!');
+            return;
+          }
+          window.setNodeLocalEngine(node.nodeId, nextEngine, {
+            manageRuntime: true,
+            syncLeadAi: syncLead
+          });
+        };
+      }
 
       const strataBtn = document.getElementById('btn-detail-install-strata');
       if (strataBtn) {

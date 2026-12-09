@@ -146,7 +146,9 @@ import {
   pushStreamToOllamaBlob,
   createOllamaModelFromBlobs,
   getStrataDetails,
-  startLocalStrata
+  startLocalStrata,
+  stopLocalStrata,
+  switchLocalAiRuntime
 } from './ai-models.mjs';
 import { ModelLabManager, runLocalBenchmark } from './model-lab.mjs';
 import {
@@ -243,7 +245,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.34';
+let APP_VERSION = '5.18.35';
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const pkgVer = String(pkg?.version || '').trim();
@@ -12183,6 +12185,21 @@ async function handleRequest(req, res) {
         };
 
         if (resolved.isSelf) {
+          let rt = null;
+          if (body.manageRuntime !== false && (engine === 'strata' || engine === 'ollama')) {
+            try {
+              rt = await switchLocalAiRuntime({
+                engine,
+                ollamaUrl: config.ollamaUrl,
+                strataUrl: config.strataUrl || 'http://127.0.0.1:11435'
+              });
+              if (rt?.strata?.available) {
+                try { aiPool.syncStrataProvider(rt.strata, { nodeId: config.nodeId, shareWithMesh: true }); } catch {}
+              }
+            } catch (rtErr) {
+              return sendJson(res, 400, { ok: false, error: rtErr.message });
+            }
+          }
           config.preferredLocalEngine = engine;
           applyLeadSync(config.nodeId);
           saveConfig(config);
@@ -12192,21 +12209,28 @@ async function handleRequest(req, res) {
             ok: true,
             nodeId: config.nodeId,
             preferredLocalEngine: config.preferredLocalEngine,
-            leadAi: config.leadAi
+            leadAi: config.leadAi,
+            runtimeActions: rt?.actions || [],
+            ...(rt?.ollama ? { ollama: rt.ollama } : {}),
+            ...(rt?.strata ? { strata: rt.strata } : {})
           });
         }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
         const remoteRes = await peerFetch(resolved, '/api/peer-ai/set-local-engine', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          timeoutMs: 15000,
-          body: JSON.stringify({ engine })
+          timeoutMs: 35000,
+          body: JSON.stringify({ engine, manageRuntime: body.manageRuntime !== false })
         });
         const data = await readJsonSafe(remoteRes);
         if (remoteRes.ok) {
           applyLeadSync(resolved.node.nodeId);
           saveConfig(config);
-          syncPeerProfileAfterAiControl(resolved.node.nodeId, { preferredLocalEngine: engine });
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            preferredLocalEngine: engine,
+            ...(data.ollama ? { ollama: data.ollama } : {}),
+            ...(data.strata ? { strata: data.strata } : {})
+          });
           await discovery.pollTrustedPeers().catch(() => {});
         }
         return sendJson(res, remoteRes.status, { ...data, nodeId: resolved.node.nodeId, preferredLocalEngine: engine, leadAi: config.leadAi });
@@ -14121,11 +14145,32 @@ async function handleRequest(req, res) {
         if (!['auto', 'ollama', 'strata'].includes(engine)) {
           return sendJson(res, 400, { error: 'Động cơ không hợp lệ.' });
         }
+        let rt = null;
+        if (body.manageRuntime !== false && (engine === 'strata' || engine === 'ollama')) {
+          try {
+            rt = await switchLocalAiRuntime({
+              engine,
+              ollamaUrl: config.ollamaUrl,
+              strataUrl: config.strataUrl || 'http://127.0.0.1:11435'
+            });
+            if (rt?.strata?.available) {
+              try { aiPool.syncStrataProvider(rt.strata, { nodeId: config.nodeId, shareWithMesh: true }); } catch {}
+            }
+          } catch (rtErr) {
+            return sendJson(res, 400, { ok: false, error: rtErr.message });
+          }
+        }
         config.preferredLocalEngine = engine;
         saveConfig(config);
         invalidateSystemProfileCache();
         desktopTunnelClient.pushProfilesNow().catch(() => {});
-        return sendJson(res, 200, { ok: true, preferredLocalEngine: config.preferredLocalEngine });
+        return sendJson(res, 200, {
+          ok: true,
+          preferredLocalEngine: config.preferredLocalEngine,
+          runtimeActions: rt?.actions || [],
+          ...(rt?.ollama ? { ollama: rt.ollama } : {}),
+          ...(rt?.strata ? { strata: rt.strata } : {})
+        });
       }
 
       // Remote Project CRUD on THIS machine (authenticated peers only)
