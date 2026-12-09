@@ -172,6 +172,7 @@ import {
   isPeerControlAllowed,
   checkRequestControlPermission,
   grantPeerControl,
+  canGrantPeerControl,
   revokePeerControl,
   rotateControlPin,
   verifyControlPin,
@@ -238,7 +239,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.29';
+let APP_VERSION = '5.18.30';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -608,12 +609,26 @@ async function getLocalProfile() {
     config.tunnelMode === 'manual' ||
     (publicUrl && !String(publicUrl).includes('.trycloudflare.com'))
   );
+  let ecosystemSummary = [];
+  try {
+    const builtins = await ecosystem.detectBuiltins().catch(() => []);
+    ecosystemSummary = (builtins || []).map((b) => ({
+      id: b.id,
+      name: b.name,
+      icon: b.icon,
+      installed: Boolean(b.installed),
+      running: Boolean(b.running),
+      gatewayOnline: Boolean(b.gatewayOnline),
+      model: b.model || ''
+    }));
+  } catch {}
   return {
     ...base,
     lanUrl: `http://${base.lanIp}:${base.httpPort}`,
     publicUrl,
     remoteUrl: publicUrl,
     aiPoolSummary: aiPool.getMeshSummary(),
+    ecosystemSummary,
     nodeSlots: slotToNode,
     nodeSlotsAuthority,
     nodeSlotsUpdatedAt: Number(config.nodeSlotsUpdatedAt || 0)
@@ -1486,7 +1501,7 @@ const customizations = new CustomizationManager({
 
 const remoteScreenPulseMap = new Map();
 
-function buildMatrixExtras(nodes = []) {
+function buildMatrixExtras(nodes = [], ecosystemState = null) {
   const { nodeToSlot } = syncNodeSlots(config, null);
   const activeSwarmId = getActiveSwarmId(config);
   const swarms = listSwarmViews(config, nodes);
@@ -1510,6 +1525,7 @@ function buildMatrixExtras(nodes = []) {
       memberCount: s.memberCount
     })),
     allianceJoined,
+    ecosystemState,
     worldGateway: {
       enabled: extState.settings?.enabled !== false,
       keysCount: extKeys.length,
@@ -4632,6 +4648,8 @@ async function handleRequest(req, res) {
       const action = String(url.searchParams.get('action') || 'grant').trim();
       const peerNodeId = String(url.searchParams.get('peerNodeId') || '').trim();
       const peerNodeName = String(url.searchParams.get('peerNodeName') || peerNodeId || 'Máy chủ Hub').trim();
+      const viaHubNodeId = String(url.searchParams.get('viaHubNodeId') || url.searchParams.get('hubNodeId') || '').trim();
+      const swarmId = String(url.searchParams.get('swarmId') || '').trim();
       const expectedNodeId = String(url.searchParams.get('expectedNodeId') || '').trim();
       const escHtml = (v) => String(v || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -4646,21 +4664,26 @@ async function handleRequest(req, res) {
         return res.end(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>PIN của ${escHtml(config.nodeName)} • TunLink</title></head><body style="background:#070b14;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;"><div style="width:92%;max-width:400px;padding:22px;border-radius:16px;background:#0f172a;border:1px solid rgba(56,189,248,0.35);text-align:center;"><h3 style="margin:0 0 8px;">🔐 Mã PIN của ${escHtml(config.nodeName)}</h3><p style="margin:0 0 14px;color:#94a3b8;font-size:13px;">Chỉ hiển thị trực tiếp trên chính máy ${escHtml(config.nodeName)}</p><div style="font-size:28px;font-weight:800;letter-spacing:3px;padding:12px;border-radius:10px;background:#020617;color:#38bdf8;margin-bottom:14px;" id="pinVal"></div><div style="display:flex;gap:8px;justify-content:center;"><button id="btnCopy" style="padding:9px 16px;border-radius:8px;border:none;background:#2563eb;color:#fff;font-weight:600;cursor:pointer;">📋 Copy PIN</button><button onclick="window.close()" style="padding:9px 16px;border-radius:8px;border:1px solid #334155;background:transparent;color:#cbd5e1;cursor:pointer;">Đóng</button></div><div id="msg" style="margin-top:10px;font-size:12px;color:#34d399;"></div></div><script>const D=${pinPayload};document.getElementById('pinVal').textContent=D.pin;document.getElementById('btnCopy').onclick=()=>{navigator.clipboard.writeText(D.pin);document.getElementById('msg').textContent='✅ Đã copy Mã PIN của '+D.nodeName+'!';};</script></body></html>`);
       }
 
-      if (!peerNodeId || peerNodeId === config.nodeId || !config.trustedPeers?.[peerNodeId]) {
+      const isRevoke = action === 'revoke';
+      const canProceed = isRevoke
+        ? Boolean(peerNodeId && peerNodeId !== config.nodeId)
+        : canGrantPeerControl(config, { nodeId: peerNodeId, viaHubNodeId, swarmId, allowSwarmSibling: true });
+      if (!canProceed) {
         res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache, no-store, must-revalidate' });
         return res.end(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><title>Lỗi • TunLink</title></head><body style="background:#070b14;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;"><div style="max-width:420px;padding:22px;border-radius:16px;background:#0f172a;border:1px solid #7f1d1d;text-align:center;"><h3 style="color:#f87171;margin:0 0 10px;">❌ Máy chưa liên kết với ${escHtml(config.nodeName)}</h3><button onclick="window.close()" style="padding:8px 18px;border-radius:8px;border:none;background:#334155;color:#fff;cursor:pointer;">Đóng</button></div></body></html>`);
       }
 
-      const isRevoke = action === 'revoke';
       const aclPayload = JSON.stringify({
         endpoint: isRevoke ? '/api/control-acl/revoke' : '/api/control-acl/grant',
         peerNodeId,
         peerNodeName,
+        viaHubNodeId,
+        swarmId,
         localNodeName: config.nodeName,
         isRevoke
       }).replace(/</g, '\\u003c');
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache, no-store, must-revalidate' });
-      return res.end(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Phân quyền • ${escHtml(config.nodeName)}</title></head><body style="background:#070b14;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;"><div style="width:92%;max-width:420px;padding:24px;border-radius:16px;background:#0f172a;border:1px solid rgba(52,211,153,0.35);text-align:center;"><h3 style="margin:0 0 10px;">${isRevoke ? '🔒 Thu hồi quyền' : '✅ Cấp quyền điều khiển'}</h3><p id="st" style="margin:0 0 16px;color:#cbd5e1;font-size:14px;">Đang xử lý trên ${escHtml(config.nodeName)}...</p><button onclick="window.close()" style="padding:8px 18px;border-radius:8px;border:1px solid #334155;background:transparent;color:#cbd5e1;cursor:pointer;">Đóng</button></div><script>const D=${aclPayload};(async()=>{const st=document.getElementById('st');try{const r=await fetch(D.endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nodeId:D.peerNodeId,nodeName:D.peerNodeName})});const j=await r.json().catch(()=>({}));if(!r.ok){st.style.color='#f87171';st.textContent='❌ '+(j.error||'Thao tác thất bại');return;}st.style.color='#34d399';st.textContent=D.isRevoke?'🔒 Đã thu hồi quyền của '+D.peerNodeName+' trên '+D.localNodeName+'!':'✅ Đã cấp quyền cho '+D.peerNodeName+' điều khiển '+D.localNodeName+'!';if(window.opener){window.opener.postMessage({type:'tunlink-acl-updated'},'*');}setTimeout(()=>window.close(),900);}catch(e){st.style.color='#f87171';st.textContent='❌ '+e.message;}})();</script></body></html>`);
+      return res.end(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Phân quyền • ${escHtml(config.nodeName)}</title></head><body style="background:#070b14;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;"><div style="width:92%;max-width:420px;padding:24px;border-radius:16px;background:#0f172a;border:1px solid rgba(52,211,153,0.35);text-align:center;"><h3 style="margin:0 0 10px;">${isRevoke ? '🔒 Thu hồi quyền' : '✅ Cấp quyền điều khiển'}</h3><p id="st" style="margin:0 0 16px;color:#cbd5e1;font-size:14px;">Đang xử lý trên ${escHtml(config.nodeName)}...</p><button onclick="window.close()" style="padding:8px 18px;border-radius:8px;border:1px solid #334155;background:transparent;color:#cbd5e1;cursor:pointer;">Đóng</button></div><script>const D=${aclPayload};(async()=>{const st=document.getElementById('st');try{const r=await fetch(D.endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nodeId:D.peerNodeId,nodeName:D.peerNodeName,viaHubNodeId:D.viaHubNodeId,swarmId:D.swarmId})});const j=await r.json().catch(()=>({}));if(!r.ok){st.style.color='#f87171';st.textContent='❌ '+(j.error||'Thao tác thất bại');return;}st.style.color='#34d399';st.textContent=D.isRevoke?'🔒 Đã thu hồi quyền của '+D.peerNodeName+' trên '+D.localNodeName+'!':'✅ Đã cấp quyền cho '+D.peerNodeName+' điều khiển '+D.localNodeName+'!';if(window.opener){window.opener.postMessage({type:'tunlink-acl-updated'},'*');}setTimeout(()=>window.close(),900);}catch(e){st.style.color='#f87171';st.textContent='❌ '+e.message;}})();</script></body></html>`);
     }
 
     if (req.method === 'POST' && pathname === '/api/swarm/local-join') {
@@ -5350,7 +5373,7 @@ async function handleRequest(req, res) {
           jobs: swarm.getJobs(25),
           busMessages: swarm.getBusMessages(30),
           latestUpdates: swarm.getLatestUpdates(12),
-          liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes)),
+          liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes, await ecosystem.getPublicState().catch(() => null))),
           chatBridge: chatBridge.getPublicState(),
           dailyTasks: dailyTasks.getPublicState(),
           modelCatalog: modelCatalog.getPublicState(),
@@ -6376,6 +6399,7 @@ async function handleRequest(req, res) {
       '/api/ai-pool',
       '/api/ai-pool/providers',
       '/api/ai-pool/providers/bulk',
+      '/api/ai-pool/web-channels',
       '/api/ai-pool/accounts',
       '/api/ai-pool/rotation',
       '/api/ai-pool/reorder',
@@ -6495,6 +6519,7 @@ async function handleRequest(req, res) {
       pathname.startsWith('/api/files/download/') ||
       pathname.startsWith('/api/mesh/bridge/note/') ||
       pathname.startsWith('/api/ai-pool/providers/') ||
+      pathname.startsWith('/api/ai-pool/web-channels/') ||
       pathname.startsWith('/api/ai-pool/accounts/') ||
       pathname.startsWith('/api/ext-api/') ||
       pathname.startsWith('/api/cloud/') ||
@@ -6704,7 +6729,7 @@ async function handleRequest(req, res) {
           selfEvolve: selfEvolve.getPublicState(),
           autoModelSwitch: config.autoModelSwitch !== false,
           watchdog: watchdog.getState(),
-          liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes)),
+          liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes, ecosystemState)),
           worklog: worklog.list({ limit: 80 }),
           worklogSummary: worklog.getSummary(),
           storage: getStorageStats(),
@@ -6947,6 +6972,58 @@ async function handleRequest(req, res) {
           return sendJson(res, 200, { ...out, aiPool: aiPool.getPublicState() });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-pool/web-channels') {
+        const body = await readJsonBody(req);
+        try {
+          const channel = aiPool.upsertWebAiChannel(body);
+          return sendJson(res, 200, { ok: true, channel, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'DELETE' && pathname.startsWith('/api/ai-pool/web-channels/')) {
+        const id = decodeURIComponent(pathname.slice('/api/ai-pool/web-channels/'.length));
+        aiPool.deleteWebAiChannel(id);
+        return sendJson(res, 200, { ok: true, aiPool: aiPool.getPublicState() });
+      }
+      if (req.method === 'POST' && pathname.startsWith('/api/ai-pool/web-channels/') && pathname.endsWith('/test')) {
+        const id = decodeURIComponent(pathname.slice('/api/ai-pool/web-channels/'.length, -'/test'.length));
+        try {
+          const out = await aiPool.testWebAiChannel(id);
+          return sendJson(res, out.ok ? 200 : 502, { ...out, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 404, { ok: false, error: err.message, aiPool: aiPool.getPublicState() });
+        }
+      }
+      if (req.method === 'POST' && pathname.startsWith('/api/ai-pool/web-channels/') && pathname.endsWith('/open')) {
+        const id = decodeURIComponent(pathname.slice('/api/ai-pool/web-channels/'.length, -'/open'.length));
+        const body = await readJsonBody(req).catch(() => ({}));
+        const flowId = matrix.beginFlow({
+          fromNodeId: config.nodeId,
+          fromNodeName: config.nodeName,
+          toNodeId: config.nodeId,
+          toNodeName: config.nodeName,
+          actionType: 'web-ai',
+          actionLabel: 'Mở AI Bản Web',
+          engine: 'web-ai',
+          model: id,
+          detail: String(body.prompt || '').slice(0, 90)
+        });
+        try {
+          const out = await aiPool.callWebAiChannel({
+            channelId: id,
+            prompt: body.prompt || '',
+            workerNodeId: body.nodeId || config.nodeId,
+            openUrlFn: openUrlOnMachine,
+            setClipboardFn: setClipboardText
+          });
+          matrix.endFlow(flowId, { status: 'done', model: out.channelName, detail: out.mode });
+          return sendJson(res, 200, { ...out, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          matrix.endFlow(flowId, { status: 'error', detail: err.message });
+          return sendJson(res, 400, { ok: false, error: err.message });
         }
       }
       if (req.method === 'DELETE' && pathname.startsWith('/api/ai-pool/providers/')) {
@@ -8699,13 +8776,19 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, selfEvolve: selfEvolve.getPublicState() });
       }
       if (req.method === 'GET' && pathname === '/api/matrix') {
-        const nodes = await getLinkedNodes();
-        return sendJson(res, 200, matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes)));
+        const [nodes, ecoState] = await Promise.all([
+          getLinkedNodes(),
+          ecosystem.getPublicState().catch(() => null)
+        ]);
+        return sendJson(res, 200, matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes, ecoState)));
       }
       if (req.method === 'POST' && pathname === '/api/matrix/clear') {
         matrix.clearHistory();
-        const nodes = await getLinkedNodes();
-        return sendJson(res, 200, { ok: true, liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes)) });
+        const [nodes, ecoState] = await Promise.all([
+          getLinkedNodes(),
+          ecosystem.getPublicState().catch(() => null)
+        ]);
+        return sendJson(res, 200, { ok: true, liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes, ecoState)) });
       }
 
       // === CENTRALIZED AI WORK LOG ===
@@ -9164,6 +9247,7 @@ async function handleRequest(req, res) {
           discovery.removeNode(nodeId);
         }
         ensureSwarmState(config);
+        ensureControlAclConfig(config);
         syncNodeSlots(config, saveConfig);
         saveConfig(config);
         const payload = await buildSwarmMembershipsPayload();
@@ -9184,7 +9268,7 @@ async function handleRequest(req, res) {
         ]);
         const activeNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId));
         const quotaGraph = aiPool.buildCliQuotaGraph({ nodes: activeNodes, ecosystemState: ecoState });
-        const liveMatrix = matrix.getSnapshot(activeNodes, aiPool.getPublicState());
+        const liveMatrix = matrix.getSnapshot(activeNodes, aiPool.getPublicState(), buildMatrixExtras(activeNodes, ecoState));
         return sendJson(res, 200, workflowEngine.getOverview({
           nodes: activeNodes,
           jobs: swarm.getJobs(25),
@@ -9325,6 +9409,10 @@ async function handleRequest(req, res) {
         const result = grantPeerControl(config, {
           nodeId: body.nodeId,
           nodeName: body.nodeName || '',
+          platform: body.platform || '',
+          viaHubNodeId: body.viaHubNodeId || body.hubNodeId || '',
+          swarmId: body.swarmId || '',
+          allowSwarmSibling: true,
           grantedBy: isPhysicalHost ? 'owner' : 'pin'
         });
         if (!result.ok) {
@@ -9697,6 +9785,7 @@ async function handleRequest(req, res) {
         pairing.clearNodeRequests(nodeId);
         discovery.removeNode(nodeId);
         ensureSwarmState(config);
+        ensureControlAclConfig(config);
         syncNodeSlots(config, saveConfig);
         saveConfig(config);
         return sendJson(res, 200, { ok: true, removed: nodeId, hidden: Boolean(hide || hideMutual) });
@@ -12641,6 +12730,16 @@ async function handleRequest(req, res) {
           return sendJson(res, 401, { ok: false, error: unlockRes.error });
         }
         pairing.clearFailures(clientIp);
+        const originNodeId = String(req.headers['x-tunlink-origin-node'] || '').trim();
+        if (originNodeId && originNodeId !== config.nodeId && originNodeId !== auth.peerNodeId) {
+          grantPeerControl(config, {
+            nodeId: originNodeId,
+            nodeName: body.originNodeName || originNodeId,
+            grantedBy: 'pin',
+            viaHubNodeId: auth.peerNodeId,
+            allowSwarmSibling: true
+          });
+        }
         saveConfig(config);
         agentTunnel.notifyControlAcl(auth.peerNodeId, true);
         return sendJson(res, 200, {
@@ -12770,12 +12869,25 @@ async function handleRequest(req, res) {
           const ownId = ownSwarmId(config);
           if (isNodeInSwarm(config, auth.peerNodeId, ownId)) {
             const ownSlotInfo = getOwnSwarmSlotsForPeer();
+            const liveNodesById = new Map((discovery.getTrustedNodes() || []).map((n) => [n.nodeId, n]));
             profile.nodeSlots = ownSlotInfo.nodeSlots;
             profile.nodeSlotsUpdatedAt = ownSlotInfo.nodeSlotsUpdatedAt;
+            profile.swarmMembers = Object.values(config.trustedPeers || {})
+              .filter((p) => p && p.nodeId && isNodeInSwarm(config, p.nodeId, ownId))
+              .map((p) => {
+                const live = liveNodesById.get(p.nodeId);
+                return {
+                  nodeId: p.nodeId,
+                  nodeName: live?.nodeName || p.nodeName || p.nodeId,
+                  platform: live?.platform || p.platform || 'unknown',
+                  online: Boolean(live?.online)
+                };
+              });
           } else {
             profile.nodeSlots = {};
             profile.nodeSlotsAuthority = false;
             profile.nodeSlotsUpdatedAt = 0;
+            profile.swarmMembers = [];
           }
         }
         const extra = {};
@@ -12799,6 +12911,7 @@ async function handleRequest(req, res) {
           pairing.clearNodeRequests(auth.peerNodeId);
           discovery.removeNode(auth.peerNodeId);
           ensureSwarmState(config);
+          ensureControlAclConfig(config);
           syncNodeSlots(config, saveConfig);
           saveConfig(config);
         }

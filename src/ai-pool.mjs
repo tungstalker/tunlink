@@ -136,6 +136,51 @@ export const API_PROVIDER_PRESETS = {
   }
 };
 
+export const WEB_AI_PRESETS = {
+  'gemini-web': {
+    label: 'Google Gemini Web',
+    icon: '✨',
+    url: 'https://gemini.google.com/app',
+    provider: 'gemini'
+  },
+  'aistudio-web': {
+    label: 'Google AI Studio (Web)',
+    icon: '🧪',
+    url: 'https://aistudio.google.com/prompts/new_chat',
+    provider: 'gemini'
+  },
+  'chatgpt-web': {
+    label: 'ChatGPT Web',
+    icon: '💬',
+    url: 'https://chatgpt.com',
+    provider: 'openai'
+  },
+  'claude-web': {
+    label: 'Claude Web',
+    icon: '🟠',
+    url: 'https://claude.ai/new',
+    provider: 'anthropic'
+  },
+  'deepseek-web': {
+    label: 'DeepSeek Web',
+    icon: '🐋',
+    url: 'https://chat.deepseek.com',
+    provider: 'deepseek'
+  },
+  'perplexity-web': {
+    label: 'Perplexity Web',
+    icon: '🔍',
+    url: 'https://www.perplexity.ai',
+    provider: 'perplexity'
+  },
+  'custom-web': {
+    label: 'Custom Web AI',
+    icon: '🌐',
+    url: '',
+    provider: 'custom'
+  }
+};
+
 export const SUPPORTED_CLI_ENGINES = ['gemini', 'claude', 'codex', 'agy', 'opencode'];
 export const ACCOUNT_PLATFORMS = ['gemini', 'claude', 'codex', 'agy', 'opencode', 'otherFree'];
 
@@ -611,8 +656,11 @@ function defaultVaultState() {
       preferExternalApiOverLocal: false,
       fallbackToExternalApi: true,
       fallbackToLocalAi: true,
+      autoEscalateLocalToApi: true,
+      rotateWithWebAi: true,
       rrApiCursor: 0,
       rrCliCursor: 0,
+      rrWebAiCursor: 0,
       rrAccountCursors: {},
       rrBucketCursors: {}
     },
@@ -621,6 +669,7 @@ function defaultVaultState() {
     cliModelPools: cloneDefaultCliModelPools(),
     activeLocalLease: null,
     apiProviders: [],
+    webAiChannels: [],
     cliAccounts: [],
     rotationLog: []
   };
@@ -629,6 +678,7 @@ function defaultVaultState() {
 export function computeCliQuotaGraph({
   cliAccounts = [],
   apiProviders = [],
+  webAiChannels = [],
   nodes = [],
   ecosystemState = null,
   nowMs = Date.now()
@@ -860,8 +910,40 @@ export function computeCliQuotaGraph({
     detail: enabledApis.length > 0 ? `${apiActive}/${enabledApis.length} API Token sẵn sàng` : 'Chưa cấu hình External API Token'
   });
 
-  // Sort: Local AI first, then CLIs by allocationScore desc, then apps/api
-  const kindOrder = { local: 0, cli: 1, app: 2, api: 3 };
+  // 5. Web AI Channels ("Bản Web": Gemini Web, AI Studio, ChatGPT Web, Claude Web...)
+  const enabledWebChannels = (Array.isArray(webAiChannels) ? webAiChannels : []).filter((w) => w && w.enabled !== false);
+  const verifiedWebCount = enabledWebChannels.filter((w) => Boolean(w.verified || w.bridgeEndpoint)).length;
+  items.push({
+    id: 'web-ai',
+    kind: 'web',
+    label: 'AI Bản Web (Gemini / ChatGPT / Claude)',
+    icon: '🌐',
+    installed: enabledWebChannels.length > 0,
+    installedNodes: enabledWebChannels.map((w) => ({
+      nodeId: w.assignedNodeId || 'local',
+      nodeName: w.name || w.preset || 'Web AI',
+      version: w.verified ? 'verified' : 'configured'
+    })),
+    accountCount: enabledWebChannels.length,
+    activeAccountCount: enabledWebChannels.length,
+    cooldownAccountCount: 0,
+    minCooldownSecLeft: 0,
+    dailyLimitTokens: 0,
+    usedTokensToday: 0,
+    remainingTokens: 0,
+    remainingPct: enabledWebChannels.length > 0 ? 100 : 0,
+    unlimited: true,
+    estimated: true,
+    status: enabledWebChannels.length > 0 ? 'healthy' : 'not_installed',
+    recommendedForAi: enabledWebChannels.length > 0,
+    allocationScore: enabledWebChannels.length > 0 ? 78 : 0,
+    detail: enabledWebChannels.length > 0
+      ? `${enabledWebChannels.length} kênh Web (${verifiedWebCount} đã xác minh): ${enabledWebChannels.slice(0, 3).map((w) => w.name).join(', ')}`
+      : 'Chưa cấu hình kênh AI Bản Web (Gemini Web, ChatGPT, Claude Web...)'
+  });
+
+  // Sort: Local AI first, then CLIs by allocationScore desc, then apps/api/web
+  const kindOrder = { local: 0, cli: 1, app: 2, api: 3, web: 4 };
   items.sort((a, b) => {
     const ka = kindOrder[a.kind] ?? 9;
     const kb = kindOrder[b.kind] ?? 9;
@@ -1031,6 +1113,7 @@ export class AiPoolManager {
         accountCliModels: raw.accountCliModels && typeof raw.accountCliModels === 'object' ? raw.accountCliModels : {},
         activeLocalLease: raw.activeLocalLease && typeof raw.activeLocalLease === 'object' ? raw.activeLocalLease : null,
         apiProviders: Array.isArray(raw.apiProviders) ? raw.apiProviders : [],
+        webAiChannels: Array.isArray(raw.webAiChannels) ? raw.webAiChannels : [],
         cliAccounts: Array.isArray(raw.cliAccounts) ? raw.cliAccounts : [],
         rotationLog: Array.isArray(raw.rotationLog) ? raw.rotationLog : []
       };
@@ -1111,8 +1194,36 @@ export class AiPoolManager {
         dailyLimit: p.dailyLimit || 0,
         inCooldown,
         cooldownSecLeft: Math.ceil(cooldownMs / 1000),
+        verified: Boolean((p.stats?.success || 0) > 0 && !p.stats?.lastError),
         risk,
         stats: p.stats || { requests: 0, success: 0, errors: 0, estTokens: 0 }
+      };
+    });
+
+    const webAiChannels = (this.vault.webAiChannels || []).map((w) => {
+      const presetMeta = WEB_AI_PRESETS[w.preset] || WEB_AI_PRESETS['custom-web'];
+      const hasBridgeKey = Boolean(w.bridgeApiKeyEnc ? decryptSecret(w.bridgeApiKeyEnc) : '');
+      return {
+        id: w.id,
+        preset: w.preset || 'custom-web',
+        icon: w.icon || presetMeta.icon || '🌐',
+        name: w.name || presetMeta.label || 'Web AI',
+        url: w.url || presetMeta.url || '',
+        provider: w.provider || presetMeta.provider || 'custom',
+        bridgeEndpoint: w.bridgeEndpoint || '',
+        bridgeModel: w.bridgeModel || '',
+        hasBridge: Boolean(w.bridgeEndpoint),
+        hasBridgeKey,
+        linkedAccountId: w.linkedAccountId || '',
+        assignedNodeId: w.assignedNodeId || '',
+        notes: w.notes || '',
+        priority: w.priority ?? 10,
+        enabled: w.enabled !== false,
+        shareWithMesh: w.shareWithMesh !== false,
+        verified: Boolean(w.verified),
+        lastTestedAt: w.lastTestedAt || null,
+        lastStatus: w.lastStatus || '',
+        stats: w.stats || { runs: 0, success: 0, errors: 0, lastUsedAt: null, lastError: null }
       };
     });
 
@@ -1176,6 +1287,7 @@ export class AiPoolManager {
 
     return {
       presets: API_PROVIDER_PRESETS,
+      webAiPresets: WEB_AI_PRESETS,
       supportedClis: SUPPORTED_CLI_ENGINES,
       rotation: this.vault.rotation,
       workerPolicy: { ...(this.vault.workerPolicy || DEFAULT_WORKER_POLICY) },
@@ -1187,10 +1299,13 @@ export class AiPoolManager {
       providerGroups: Object.values(providerGroups),
       providerGroupsMap: providerGroups,
       apiProviders,
+      webAiChannels,
       cliAccounts,
       highRiskCount,
       sharedApiCount: apiProviders.filter((p) => p.enabled && p.shareWithMesh && p.hasKey).length,
       activeApiCount: apiProviders.filter((p) => p.enabled && p.hasKey && !p.inCooldown).length,
+      activeWebAiCount: webAiChannels.filter((w) => w.enabled).length,
+      verifiedWebAiCount: webAiChannels.filter((w) => w.enabled && w.verified).length,
       activeAccountCount: cliAccounts.filter((a) => a.enabled && !a.inCooldown).length,
       rotationLog: this.vault.rotationLog.slice(0, 30)
     };
@@ -1201,6 +1316,7 @@ export class AiPoolManager {
     return computeCliQuotaGraph({
       cliAccounts: pub.cliAccounts,
       apiProviders: pub.apiProviders,
+      webAiChannels: pub.webAiChannels,
       nodes,
       ecosystemState
     });
@@ -1244,13 +1360,47 @@ export class AiPoolManager {
       const cooldownMs = p.stats?.cooldownUntil ? new Date(p.stats.cooldownUntil).getTime() - now : 0;
       return p.enabled !== false && p.shareWithMesh !== false && Boolean(decryptSecret(p.apiKeyEnc)) && cooldownMs <= 0;
     });
+    const activeProviders = this.vault.apiProviders.filter((p) => {
+      const cooldownMs = p.stats?.cooldownUntil ? new Date(p.stats.cooldownUntil).getTime() - now : 0;
+      return p.enabled !== false && (Boolean(decryptSecret(p.apiKeyEnc)) || p.provider === 'custom') && cooldownMs <= 0;
+    });
     const activeAccounts = this.vault.cliAccounts.filter((a) => {
       const cooldownMs = a.stats?.cooldownUntil ? new Date(a.stats.cooldownUntil).getTime() - now : 0;
       return a.enabled !== false && cooldownMs <= 0;
     });
+    const activeWebChannels = (this.vault.webAiChannels || []).filter((w) => w && w.enabled !== false);
     return {
       sharedApiCount: sharedProviders.length,
+      activeApiCount: activeProviders.length,
       models: sharedProviders.map((p) => `${p.name} (${p.model})`).slice(0, 6),
+      configuredApis: this.vault.apiProviders
+        .filter((p) => p && p.enabled !== false)
+        .slice(0, 10)
+        .map((p) => {
+          const cdMs = p.stats?.cooldownUntil ? Math.max(0, new Date(p.stats.cooldownUntil).getTime() - now) : 0;
+          return {
+            id: p.id,
+            name: p.name,
+            provider: p.provider,
+            model: p.model,
+            assignedNodeId: p.assignedNodeId || '',
+            enabled: p.enabled !== false,
+            inCooldown: cdMs > 0,
+            verified: Boolean((p.stats?.success || 0) > 0 && !p.stats?.lastError),
+            shareWithMesh: p.shareWithMesh !== false
+          };
+        }),
+      activeWebAiCount: activeWebChannels.length,
+      webAiChannels: activeWebChannels.slice(0, 8).map((w) => ({
+        id: w.id,
+        preset: w.preset || 'custom-web',
+        name: w.name,
+        url: w.url,
+        enabled: w.enabled !== false,
+        verified: Boolean(w.verified),
+        hasBridge: Boolean(w.bridgeEndpoint),
+        assignedNodeId: w.assignedNodeId || ''
+      })),
       cliAccountCount: activeAccounts.length,
       strategy: this.vault.rotation.strategy
     };
@@ -1401,6 +1551,299 @@ export class AiPoolManager {
       }
     }
     this.save();
+  }
+
+  // =========================================================
+  // CRUD, Verification & Rotation: Web AI Channels ("Bản Web")
+  // =========================================================
+  upsertWebAiChannel(payload = {}) {
+    const presetKey = String(payload.preset || 'gemini-web').toLowerCase();
+    const preset = WEB_AI_PRESETS[presetKey] || WEB_AI_PRESETS['custom-web'];
+    const id = payload.id || `web-${crypto.randomBytes(4).toString('hex')}`;
+    if (!Array.isArray(this.vault.webAiChannels)) this.vault.webAiChannels = [];
+    const existing = this.vault.webAiChannels.find((w) => w.id === id);
+
+    const url = String(payload.url ?? existing?.url ?? preset.url ?? '').trim();
+    if (!/^https?:\/\/\S+/i.test(url)) {
+      throw new Error('URL bản Web AI phải bắt đầu bằng http:// hoặc https://');
+    }
+    const name = String(payload.name ?? existing?.name ?? preset.label ?? 'Web AI').trim();
+    const bridgeEndpoint = payload.bridgeEndpoint !== undefined
+      ? String(payload.bridgeEndpoint || '').trim().replace(/\/+$/, '')
+      : String(existing?.bridgeEndpoint || '').trim();
+    const rawBridgeKey = typeof payload.bridgeApiKey === 'string' ? payload.bridgeApiKey.trim() : '';
+    const bridgeApiKeyEnc = rawBridgeKey ? encryptSecret(rawBridgeKey) : (existing?.bridgeApiKeyEnc || '');
+
+    const record = {
+      id,
+      preset: presetKey,
+      icon: String(payload.icon ?? existing?.icon ?? preset.icon ?? '🌐'),
+      name,
+      url,
+      provider: String(payload.provider ?? existing?.provider ?? preset.provider ?? 'custom').toLowerCase(),
+      bridgeEndpoint,
+      bridgeModel: payload.bridgeModel !== undefined
+        ? String(payload.bridgeModel || '').trim()
+        : String(existing?.bridgeModel || '').trim(),
+      bridgeApiKeyEnc,
+      linkedAccountId: payload.linkedAccountId !== undefined
+        ? String(payload.linkedAccountId || '').trim()
+        : String(existing?.linkedAccountId || '').trim(),
+      assignedNodeId: payload.assignedNodeId !== undefined
+        ? String(payload.assignedNodeId || '').trim()
+        : String(existing?.assignedNodeId || '').trim(),
+      notes: payload.notes !== undefined
+        ? String(payload.notes || '').trim()
+        : String(existing?.notes || '').trim(),
+      priority: Math.max(1, Math.min(100, Number(payload.priority ?? existing?.priority ?? 10) || 10)),
+      enabled: payload.enabled !== undefined ? Boolean(payload.enabled) : (existing ? existing.enabled !== false : true),
+      shareWithMesh: payload.shareWithMesh !== undefined ? Boolean(payload.shareWithMesh) : (existing ? existing.shareWithMesh !== false : true),
+      verified: payload.verified !== undefined ? Boolean(payload.verified) : Boolean(existing?.verified),
+      lastTestedAt: existing?.lastTestedAt || null,
+      lastStatus: existing?.lastStatus || '',
+      stats: existing?.stats || { runs: 0, success: 0, errors: 0, lastUsedAt: null, lastError: null }
+    };
+
+    if (existing) {
+      Object.assign(existing, record);
+    } else {
+      this.vault.webAiChannels.push(record);
+    }
+    this.save();
+    return this.getPublicState().webAiChannels.find((w) => w.id === id);
+  }
+
+  deleteWebAiChannel(id) {
+    if (!Array.isArray(this.vault.webAiChannels)) this.vault.webAiChannels = [];
+    this.vault.webAiChannels = this.vault.webAiChannels.filter((w) => w.id !== id);
+    this.save();
+  }
+
+  async testWebAiChannel(id) {
+    const ch = (this.vault.webAiChannels || []).find((w) => w.id === id);
+    if (!ch) throw new Error('Không tìm thấy kênh Web AI.');
+
+    const targetUrl = ch.bridgeEndpoint
+      ? `${ch.bridgeEndpoint.replace(/\/+$/, '')}/models`
+      : ch.url;
+    const headers = {};
+    const bridgeKey = ch.bridgeApiKeyEnc ? decryptSecret(ch.bridgeApiKeyEnc) : '';
+    if (ch.bridgeEndpoint && bridgeKey) {
+      headers.Authorization = `Bearer ${bridgeKey}`;
+    }
+
+    let ok = false;
+    let status = 0;
+    let detail = '';
+    try {
+      let res = await fetch(targetUrl, {
+        method: ch.bridgeEndpoint ? 'GET' : 'HEAD',
+        headers,
+        redirect: 'follow',
+        signal: AbortSignal.timeout(8000)
+      }).catch(() => null);
+      if ((!res || res.status === 405) && !ch.bridgeEndpoint) {
+        res = await fetch(targetUrl, {
+          method: 'GET',
+          headers,
+          redirect: 'follow',
+          signal: AbortSignal.timeout(8000)
+        });
+      }
+      if (!res) throw new Error('Không kết nối được tới máy chủ.');
+      status = res.status;
+      ok = ch.bridgeEndpoint ? res.ok : res.status < 500;
+      detail = ok
+        ? (ch.bridgeEndpoint ? `Bridge HTTP ${res.status} sẵn sàng` : `Web AI phản hồi HTTP ${res.status} (khả dụng)`)
+        : `HTTP ${res.status}`;
+    } catch (err) {
+      ok = false;
+      detail = err.message || 'Lỗi kết nối';
+    }
+
+    ch.verified = ok;
+    ch.lastTestedAt = new Date().toISOString();
+    ch.lastStatus = detail;
+    ch.stats = ch.stats || { runs: 0, success: 0, errors: 0, lastUsedAt: null, lastError: null };
+    if (ok) ch.stats.lastError = null;
+    else ch.stats.lastError = detail;
+    this.save();
+
+    this.recordLog({
+      kind: 'web-ai',
+      engine: ch.preset || 'web-ai',
+      target: ch.name,
+      status: ok ? 'ok' : 'error',
+      message: `${ok ? '✅' : '⚠️'} Kiểm tra bản Web "${ch.name}": ${detail}`
+    });
+
+    return {
+      ok,
+      verified: ok,
+      status,
+      detail,
+      channel: this.getPublicState().webAiChannels.find((w) => w.id === id)
+    };
+  }
+
+  selectNextWebAiChannel({ preferredId = '', workerNodeId = '', bridgeOnly = false, excludeIds = [] } = {}) {
+    const list = Array.isArray(this.vault.webAiChannels) ? this.vault.webAiChannels : [];
+    const candidates = list.filter((w) => {
+      if (!w || w.enabled === false) return false;
+      if (excludeIds.includes(w.id)) return false;
+      if (bridgeOnly && !w.bridgeEndpoint) return false;
+      return true;
+    });
+    if (candidates.length === 0) return null;
+    if (preferredId) {
+      const exact = candidates.find((w) => w.id === preferredId);
+      if (exact) return exact;
+    }
+
+    const nid = String(workerNodeId || '').trim();
+    const scoped = nid ? candidates.filter((w) => w.assignedNodeId === nid) : [];
+    const shared = candidates.filter((w) => !w.assignedNodeId || w.shareWithMesh !== false);
+    const pool = scoped.length > 0 ? scoped : (shared.length > 0 ? shared : candidates);
+
+    const strategy = this.vault.rotation?.strategy || 'round-robin';
+    if (strategy === 'priority-failover') {
+      pool.sort((a, b) => (a.priority ?? 10) - (b.priority ?? 10));
+      return pool[0];
+    }
+    if (strategy === 'least-used') {
+      pool.sort((a, b) => (a.stats?.runs || 0) - (b.stats?.runs || 0));
+      return pool[0];
+    }
+    const cur = this.vault.rotation.rrWebAiCursor || 0;
+    const idx = cur % pool.length;
+    this.vault.rotation.rrWebAiCursor = (idx + 1) % Math.max(1, pool.length);
+    return pool[idx];
+  }
+
+  async callWebAiChannel({
+    messages = [],
+    prompt = '',
+    channelId = '',
+    workerNodeId = '',
+    openUrlFn = null,
+    setClipboardFn = null,
+    bridgeOnly = false,
+    temperature = 0.2
+  } = {}) {
+    const ch = this.selectNextWebAiChannel({
+      preferredId: channelId,
+      workerNodeId,
+      bridgeOnly
+    });
+    if (!ch) {
+      throw new Error(
+        bridgeOnly
+          ? 'Chưa có kênh Web AI nào cấu hình Bridge API.'
+          : 'Chưa có kênh AI Bản Web nào được bật. Hãy thêm ở tab "🔑 API & Xoay vòng AI".'
+      );
+    }
+
+    const startedAt = Date.now();
+    const promptText = String(prompt || messages?.[messages.length - 1]?.content || '').trim();
+    ch.stats = ch.stats || { runs: 0, success: 0, errors: 0, lastUsedAt: null, lastError: null };
+    ch.stats.runs += 1;
+    ch.stats.lastUsedAt = new Date().toISOString();
+
+    if (ch.bridgeEndpoint) {
+      try {
+        const endpoint = ch.bridgeEndpoint.endsWith('/chat/completions')
+          ? ch.bridgeEndpoint
+          : `${ch.bridgeEndpoint.replace(/\/+$/, '')}/chat/completions`;
+        const headers = { 'Content-Type': 'application/json' };
+        const bridgeKey = ch.bridgeApiKeyEnc ? decryptSecret(ch.bridgeApiKeyEnc) : '';
+        if (bridgeKey) headers.Authorization = `Bearer ${bridgeKey}`;
+        const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: promptText || 'Hello' }];
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model: ch.bridgeModel || ch.preset || 'default',
+            temperature,
+            messages: chatMessages
+          }),
+          signal: AbortSignal.timeout(90000)
+        });
+        const rawText = await res.text();
+        if (!res.ok) throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 260)}`);
+        const data = JSON.parse(rawText);
+        const reply = String(data.choices?.[0]?.message?.content || data.message?.content || '').trim();
+        ch.stats.success += 1;
+        ch.stats.lastError = null;
+        ch.verified = true;
+        this.save();
+        this.recordLog({
+          kind: 'web-ai',
+          engine: ch.preset || 'web-ai',
+          target: ch.name,
+          status: 'ok',
+          durationMs: Date.now() - startedAt,
+          message: `🌐 Bridge Web AI (${ch.name}) trả lời thành công`
+        });
+        return {
+          ok: true,
+          mode: 'bridge',
+          channelId: ch.id,
+          channelName: ch.name,
+          preset: ch.preset,
+          url: ch.url,
+          model: ch.bridgeModel || ch.name,
+          reply,
+          durationMs: Date.now() - startedAt
+        };
+      } catch (err) {
+        ch.stats.errors += 1;
+        ch.stats.lastError = String(err.message || err).slice(0, 220);
+        this.save();
+        this.recordLog({
+          kind: 'web-ai',
+          engine: ch.preset || 'web-ai',
+          target: ch.name,
+          status: 'error',
+          message: `⚠️ Bridge Web AI (${ch.name}) lỗi: ${ch.stats.lastError}`
+        });
+        throw err;
+      }
+    }
+
+    if (bridgeOnly) {
+      throw new Error(`Kênh Web AI "${ch.name}" chưa gắn Bridge API.`);
+    }
+
+    if (promptText && typeof setClipboardFn === 'function') {
+      try { await setClipboardFn(promptText); } catch {}
+    }
+    if (typeof openUrlFn === 'function') {
+      await openUrlFn(ch.url);
+    }
+
+    ch.stats.success += 1;
+    ch.stats.lastError = null;
+    this.save();
+    this.recordLog({
+      kind: 'web-ai',
+      engine: ch.preset || 'web-ai',
+      target: ch.name,
+      status: 'ok',
+      durationMs: Date.now() - startedAt,
+      message: `🌐 Đã mở bản Web ${ch.name} (${ch.url})`
+    });
+
+    return {
+      ok: true,
+      mode: 'web-handoff',
+      channelId: ch.id,
+      channelName: ch.name,
+      preset: ch.preset,
+      url: ch.url,
+      model: ch.name,
+      reply: `🌐 Đã mở **${ch.name}** (${ch.url}) và chép sẵn nội dung yêu cầu vào Clipboard để bạn dán (Ctrl+V) & chạy trên bản Web.`,
+      durationMs: Date.now() - startedAt
+    };
   }
 
   // =========================================================
@@ -1765,6 +2208,12 @@ export class AiPoolManager {
     }
     if (typeof patch.fallbackToLocalAi === 'boolean') {
       r.fallbackToLocalAi = patch.fallbackToLocalAi;
+    }
+    if (typeof patch.autoEscalateLocalToApi === 'boolean') {
+      r.autoEscalateLocalToApi = patch.autoEscalateLocalToApi;
+    }
+    if (typeof patch.rotateWithWebAi === 'boolean') {
+      r.rotateWithWebAi = patch.rotateWithWebAi;
     }
     this.save();
     return this.vault.rotation;

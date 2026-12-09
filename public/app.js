@@ -1817,12 +1817,22 @@ function isPhysicallyOnHostNode(targetNodeId = meshData?.selfNodeId) {
 
 async function postGrantControlAcl(targetHostId, targetHostName, peerNodeId, peerNodeName, useSlotProxy = false) {
   const ownPinInfo = getVerifiedOwnPinInfo(targetHostId);
+  const peerObj = (meshData?.nodes || []).find((n) => n.nodeId === peerNodeId);
+  const viaHubNodeId = meshData?.selfNodeId && meshData.selfNodeId !== targetHostId ? meshData.selfNodeId : '';
+  const swarmId = typeof getActiveSwarmIdUi === 'function' ? getActiveSwarmIdUi() : '';
+  const grantBodyBase = {
+    nodeId: peerNodeId,
+    nodeName: peerNodeName,
+    platform: peerObj?.platform || '',
+    viaHubNodeId,
+    swarmId
+  };
   const isDirectLocal = Boolean(targetHostId === meshData?.selfNodeId && meshData?.pinVisible === true);
   if (isDirectLocal) {
     return await (useSlotProxy ? slotApiFetch : fetch)('/api/control-acl/grant', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nodeId: peerNodeId, nodeName: peerNodeName })
+      body: JSON.stringify(grantBodyBase)
     });
   }
   const localBase = ownPinInfo?.localBaseUrl || await ensureLocalAgentBaseUrlForNode(targetHostId);
@@ -1831,7 +1841,7 @@ async function postGrantControlAcl(targetHostId, targetHostName, peerNodeId, pee
       method: 'POST',
       mode: 'cors',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nodeId: peerNodeId, nodeName: peerNodeName })
+      body: JSON.stringify(grantBodyBase)
     });
   }
   const pin = prompt(`Nhập Mã PIN của máy "${targetHostName || targetHostId}" để cấp quyền cho "${peerNodeName || peerNodeId}" điều khiển:`);
@@ -1839,7 +1849,7 @@ async function postGrantControlAcl(targetHostId, targetHostName, peerNodeId, pee
   return await (useSlotProxy ? slotApiFetch : fetch)('/api/control-acl/grant', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ nodeId: peerNodeId, nodeName: peerNodeName, pin: pin.trim() })
+    body: JSON.stringify({ ...grantBodyBase, pin: pin.trim() })
   });
 }
 
@@ -7126,21 +7136,25 @@ function getKnownWorkerNodes(pool) {
 }
 
 function syncProviderNodeSelect(pool) {
-  const sel = document.getElementById('ap-provider-node');
-  if (!sel || document.activeElement === sel) return;
   const workers = getKnownWorkerNodes(pool).filter((n) => isDesktopWorkerNode(n));
   const fp = workers.map((w) => `${w.nodeId}:${w.nodeName}:${w.platform}:${w.online}`).join('|');
-  if (sel.dataset.nodesFp === fp) return;
-  const prevVal = sel.value;
-  sel.dataset.nodesFp = fp;
-  sel.innerHTML = `<option value="">🌐 Dùng chung &amp; Xoay vòng cả cụm</option>` + workers.map((w) => {
-    const icon = workerPlatformIcon(w.platform);
-    const selfSuffix = w.isSelf ? ' (Máy này)' : (w.online ? '' : ' • Offline');
-    return `<option value="${escapeHtml(w.nodeId)}">${icon} ${escapeHtml(w.nodeName)}${selfSuffix}</option>`;
-  }).join('');
-  if (prevVal && [...sel.options].some((o) => o.value === prevVal)) {
-    sel.value = prevVal;
-  }
+  const syncTarget = (elId, defaultOptHtml) => {
+    const sel = document.getElementById(elId);
+    if (!sel || document.activeElement === sel) return;
+    if (sel.dataset.nodesFp === fp) return;
+    const prevVal = sel.value;
+    sel.dataset.nodesFp = fp;
+    sel.innerHTML = defaultOptHtml + workers.map((w) => {
+      const icon = workerPlatformIcon(w.platform);
+      const selfSuffix = w.isSelf ? ' (Máy này)' : (w.online ? '' : ' • Offline');
+      return `<option value="${escapeHtml(w.nodeId)}">${icon} ${escapeHtml(w.nodeName)}${selfSuffix}</option>`;
+    }).join('');
+    if (prevVal && [...sel.options].some((o) => o.value === prevVal)) {
+      sel.value = prevVal;
+    }
+  };
+  syncTarget('ap-provider-node', `<option value="">🌐 Dùng chung &amp; Xoay vòng cả cụm</option>`);
+  syncTarget('ap-web-node', `<option value="">🌐 Dùng chung cả cụm</option>`);
 }
 
 function renderProviderGroupsBar(pool) {
@@ -7443,6 +7457,18 @@ function renderAiPool(force = false) {
   if (fbEl && document.activeElement !== fbEl) fbEl.checked = rot.fallbackToExternalApi !== false;
   const abEl = document.getElementById('ap-rot-safe-antiban');
   if (abEl && document.activeElement !== abEl) abEl.checked = rot.safeAntiBan !== false;
+  const escEl = document.getElementById('ap-rot-auto-escalate');
+  if (escEl && document.activeElement !== escEl) escEl.checked = rot.autoEscalateLocalToApi !== false;
+  const prefApiEl = document.getElementById('ap-rot-prefer-api');
+  if (prefApiEl && document.activeElement !== prefApiEl) prefApiEl.checked = Boolean(rot.preferExternalApiOverLocal);
+  const webRotEl = document.getElementById('ap-rot-web-ai');
+  if (webRotEl && document.activeElement !== webRotEl) webRotEl.checked = rot.rotateWithWebAi !== false;
+
+  const webPill = document.getElementById('aipool-webai-pill');
+  if (webPill) {
+    webPill.textContent = `${pool.activeWebAiCount || 0} kênh Bản Web (${pool.verifiedWebAiCount || 0} đã xác minh)`;
+    webPill.className = `pill ${(pool.activeWebAiCount || 0) > 0 ? 'pill-ok' : 'pill-idle'}`;
+  }
 
   // Render Drag-and-Drop CLI Rotation Tags (Right -> Left visual priority!)
   renderCliOrderTagsRtl(rot.cliOrder || ['gemini', 'claude', 'codex', 'agy', 'opencode']);
@@ -7518,6 +7544,45 @@ function renderAiPool(force = false) {
           </div>`;
       }).join('');
       bindCardDragReorder(provEl, 'apiProviders');
+    }
+  }
+
+  // Render Web AI Channels list
+  const webEl = document.getElementById('aipool-webai-list');
+  if (webEl) {
+    const webList = pool.webAiChannels || [];
+    if (webList.length === 0) {
+      webEl.innerHTML = '<p class="muted small-text">Chưa có kênh AI Bản Web nào. Bấm nút thêm nhanh phía trên (Gemini Web, AI Studio, ChatGPT, Claude Web...) để bật xoay vòng &amp; hiển thị trên Trang chủ.</p>';
+    } else {
+      webEl.innerHTML = webList.map((w) => {
+        const assignedLabel = w.assignedNodeId ? (nodeNameById.get(w.assignedNodeId) || w.assignedNodeId) : '';
+        const scopeBadge = w.assignedNodeId
+          ? `<span class="pill pill-worker-pin">🖥️ Riêng: ${escapeHtml(assignedLabel)}</span>`
+          : '<span class="pill pill-idle">🌐 Dùng chung cụm</span>';
+        const stBadge = !w.enabled
+          ? '<span class="pill pill-off">⏸ Đang tạm ngưng</span>'
+          : (w.verified
+            ? '<span class="pill pill-ok">✅ Đã xác minh</span>'
+            : '<span class="pill pill-blue">🟢 Đã cấu hình</span>');
+        return `
+          <div class="file-item ap-item">
+            <div style="min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>${escapeHtml(w.icon || '🌐')} ${escapeHtml(w.name)}</strong>
+                ${scopeBadge}
+                ${stBadge}
+                ${w.hasBridge ? '<span class="pill pill-blue">⚡ Bridge /v1</span>' : '<span class="pill pill-idle">🌐 Mở Web + Clipboard</span>'}
+              </div>
+              <div class="proj-path">URL: <code>${escapeHtml(w.url)}</code>${w.bridgeEndpoint ? ` • Bridge: <code>${escapeHtml(w.bridgeEndpoint)}</code>` : ''}${w.lastStatus ? ` • ${escapeHtml(w.lastStatus)}` : ''}</div>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-xs btn-secondary" onclick="testWebAiChannel('${escapeHtml(w.id)}')">🧪 Test</button>
+              <button type="button" class="btn btn-xs btn-primary" onclick="openWebAiChannel('${escapeHtml(w.id)}')">🌐 Mở Web</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="toggleWebAiChannel('${escapeHtml(w.id)}', ${!w.enabled})">${w.enabled ? '⏸ Tạm ngưng' : '▶ Bật lại'}</button>
+              <button type="button" class="btn btn-danger-xs" onclick="deleteWebAiChannel('${escapeHtml(w.id)}')">Xoá</button>
+            </div>
+          </div>`;
+      }).join('');
     }
   }
 
@@ -7954,6 +8019,123 @@ window.deleteAiProvider = async (id) => {
   fetchMesh();
 };
 
+const WEB_AI_CLIENT_PRESETS = {
+  'gemini-web': { name: 'Google Gemini Web', url: 'https://gemini.google.com/app' },
+  'aistudio-web': { name: 'Google AI Studio (Web)', url: 'https://aistudio.google.com/prompts/new_chat' },
+  'chatgpt-web': { name: 'ChatGPT Web', url: 'https://chatgpt.com' },
+  'claude-web': { name: 'Claude Web', url: 'https://claude.ai/new' },
+  'deepseek-web': { name: 'DeepSeek Web', url: 'https://chat.deepseek.com' },
+  'perplexity-web': { name: 'Perplexity Web', url: 'https://www.perplexity.ai' },
+  'custom-web': { name: 'Custom Web AI', url: '' }
+};
+
+document.getElementById('ap-web-preset')?.addEventListener('change', (e) => {
+  const key = e.target.value;
+  const presets = meshData?.aiPool?.webAiPresets || WEB_AI_CLIENT_PRESETS;
+  const meta = presets[key] || WEB_AI_CLIENT_PRESETS[key];
+  if (!meta) return;
+  const nameEl = document.getElementById('ap-web-name');
+  const urlEl = document.getElementById('ap-web-url');
+  if (nameEl) nameEl.value = meta.label || meta.name || '';
+  if (urlEl) urlEl.value = meta.url || '';
+});
+
+document.getElementById('webai-preset-strip')?.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-webai-quick]');
+  if (!btn) return;
+  const preset = btn.getAttribute('data-webai-quick');
+  const presets = meshData?.aiPool?.webAiPresets || WEB_AI_CLIENT_PRESETS;
+  const meta = presets[preset] || WEB_AI_CLIENT_PRESETS[preset];
+  if (!meta || !meta.url) return;
+  const res = await fetch('/api/ai-pool/web-channels', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      preset,
+      name: meta.label || meta.name,
+      url: meta.url,
+      assignedNodeId: document.getElementById('ap-web-node')?.value || '',
+      shareWithMesh: document.getElementById('ap-web-share')?.checked !== false
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return showToast(`❌ ${data.error || 'Không thêm được kênh Web AI'}`);
+  showToast(`✅ Đã thêm ${meta.label || meta.name} vào hệ thống!`);
+  if (data.aiPool && meshData) {
+    meshData.aiPool = data.aiPool;
+    renderAiPool(true);
+  }
+  fetchMesh();
+});
+
+document.getElementById('aipool-webai-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const preset = document.getElementById('ap-web-preset')?.value || 'gemini-web';
+  const name = document.getElementById('ap-web-name')?.value.trim() || '';
+  const url = document.getElementById('ap-web-url')?.value.trim() || '';
+  const bridgeEndpoint = document.getElementById('ap-web-bridge')?.value.trim() || '';
+  const assignedNodeId = document.getElementById('ap-web-node')?.value || '';
+  const shareWithMesh = document.getElementById('ap-web-share')?.checked !== false;
+  const res = await fetch('/api/ai-pool/web-channels', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ preset, name, url, bridgeEndpoint, assignedNodeId, shareWithMesh })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi lưu kênh Web AI'}`);
+  e.target.reset();
+  showToast(`✅ Đã lưu kênh Bản Web: ${data.channel?.name || name}`);
+  if (data.aiPool && meshData) {
+    meshData.aiPool = data.aiPool;
+    renderAiPool(true);
+  }
+  fetchMesh();
+});
+
+window.testWebAiChannel = async (id) => {
+  showToast('🧪 Đang kiểm tra kết nối Bản Web...');
+  const res = await fetch(`/api/ai-pool/web-channels/${encodeURIComponent(id)}/test`, { method: 'POST' });
+  const data = await res.json().catch(() => ({}));
+  if (data.ok) {
+    showToast(`✅ ${data.detail || 'Kênh Bản Web hoạt động tốt!'}`);
+  } else {
+    showToast(`⚠️ ${data.detail || data.error || 'Không kiểm tra được kênh Bản Web'}`);
+  }
+  fetchMesh();
+};
+
+window.openWebAiChannel = async (id) => {
+  const res = await fetch(`/api/ai-pool/web-channels/${encodeURIComponent(id)}/open`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({})
+  });
+  const data = await res.json().catch(() => ({}));
+  if (data.ok) {
+    showToast(`🌐 Đã mở ${data.channelName || 'Web AI'}!`);
+    if (data.url) window.open(data.url, '_blank', 'noopener,noreferrer');
+  } else {
+    showToast(`❌ ${data.error || 'Không mở được kênh Web AI'}`);
+  }
+  fetchMesh();
+};
+
+window.toggleWebAiChannel = async (id, enabled) => {
+  await fetch('/api/ai-pool/web-channels', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, enabled })
+  });
+  fetchMesh();
+};
+
+window.deleteWebAiChannel = async (id) => {
+  if (!confirm('Xoá kênh AI Bản Web này?')) return;
+  await fetch(`/api/ai-pool/web-channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  showToast('🗑️ Đã xoá kênh AI Bản Web.');
+  fetchMesh();
+};
+
 let apDragActive = false;
 let currentCliOrderList = ['gemini', 'claude', 'codex', 'agy', 'opencode'];
 
@@ -8083,7 +8265,10 @@ document.getElementById('aipool-rotation-form')?.addEventListener('submit', asyn
       cliOrder: currentCliOrderList,
       cooldownMinutes: Number(document.getElementById('ap-rot-cooldown').value) || 30,
       safeAntiBan: document.getElementById('ap-rot-safe-antiban').checked,
-      fallbackToExternalApi: document.getElementById('ap-rot-fallback-api').checked
+      fallbackToExternalApi: document.getElementById('ap-rot-fallback-api').checked,
+      autoEscalateLocalToApi: document.getElementById('ap-rot-auto-escalate')?.checked !== false,
+      preferExternalApiOverLocal: Boolean(document.getElementById('ap-rot-prefer-api')?.checked),
+      rotateWithWebAi: document.getElementById('ap-rot-web-ai')?.checked !== false
     })
   });
   if (res.ok) {
@@ -9522,14 +9707,18 @@ function renderQuickChat() {
         const isLoaded = m === r.activeModel ? ' ★' : '';
         leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|local-ai|${escapeHtml(m)}">🧠 ${escapeHtml(r.nodeName)} • ${escapeHtml(m)}${isLoaded}</option>`);
       }
-      if ((r.engines || []).includes('external-api')) {
+      if (r.engines && r.engines.includes('external-api')) {
         leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|external-api|auto">☁️ ${escapeHtml(r.nodeName)} • External API</option>`);
+      }
+      if (r.engines && r.engines.includes('web-ai')) {
+        leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|web-ai|auto">🌐 ${escapeHtml(r.nodeName)} • AI Bản Web (Gemini / ChatGPT / Claude)</option>`);
       }
       if ((r.engines || []).includes('auto-rotate')) {
         leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|auto-rotate|auto">🔄 ${escapeHtml(r.nodeName)} • Auto-Rotate CLI</option>`);
       }
+      const cliPretty = { agy: 'Antigravity', claude: 'Claude Code', opencode: 'OpenCode', gemini: 'Gemini CLI', codex: 'Codex', openclaw: 'OpenClaw', hermes: 'Hermes' };
       for (const c of (r.clis || [])) {
-        leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|${escapeHtml(c)}|${escapeHtml(c)}">⚡ ${escapeHtml(r.nodeName)} • ${escapeHtml(c)}</option>`);
+        leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|${escapeHtml(c)}|${escapeHtml(c)}">⚡ ${escapeHtml(r.nodeName)} • ${escapeHtml(cliPretty[c] || c)}</option>`);
       }
     }
     leadSel.innerHTML = leadOpts.join('');
@@ -13060,13 +13249,18 @@ window.openLocalPinPopup = function (expectedNodeId = '') {
 window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hubNodeName = '', onGranted = null) {
   const localBase = getVerifiedOwnPinInfo(localNodeId)?.localBaseUrl || await ensureLocalAgentBaseUrlForNode(localNodeId);
   const localName = (meshData?.nodes || []).find((n) => n.nodeId === localNodeId)?.nodeName || localNodeId || 'máy';
+  const peerObj = (meshData?.nodes || []).find((n) => n.nodeId === hubNodeId);
+  const viaHubNodeId = meshData?.selfNodeId && meshData.selfNodeId !== localNodeId ? meshData.selfNodeId : '';
+  const swarmId = typeof getActiveSwarmIdUi === 'function' ? getActiveSwarmIdUi() : '';
   if (!localBase) {
     if (typeof onGranted === 'function') pendingLocalAclRetryFn = onGranted;
     const qs = new URLSearchParams({
       action: 'grant',
       expectedNodeId: localNodeId || '',
       peerNodeId: hubNodeId || '',
-      peerNodeName: hubNodeName || 'Hub'
+      peerNodeName: hubNodeName || 'Hub',
+      viaHubNodeId,
+      swarmId
     });
     const port = localBrowserAgent?.localPort || 48788;
     const url = `http://127.0.0.1:${port}/grant-control?${qs.toString()}`;
@@ -13079,7 +13273,13 @@ window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hub
       method: 'POST',
       mode: 'cors',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nodeId: hubNodeId, nodeName: hubNodeName })
+      body: JSON.stringify({
+        nodeId: hubNodeId,
+        nodeName: hubNodeName,
+        platform: peerObj?.platform || '',
+        viaHubNodeId,
+        swarmId
+      })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return showToast(`❌ ${data.error || 'Không cấp được quyền điều khiển.'}`);
@@ -13105,12 +13305,16 @@ window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hub
 window.revokeHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hubNodeName = '') {
   const localBase = getVerifiedOwnPinInfo(localNodeId)?.localBaseUrl || await ensureLocalAgentBaseUrlForNode(localNodeId);
   const localName = (meshData?.nodes || []).find((n) => n.nodeId === localNodeId)?.nodeName || localNodeId || 'máy';
+  const viaHubNodeId = meshData?.selfNodeId && meshData.selfNodeId !== localNodeId ? meshData.selfNodeId : '';
+  const swarmId = typeof getActiveSwarmIdUi === 'function' ? getActiveSwarmIdUi() : '';
   if (!localBase) {
     const qs = new URLSearchParams({
       action: 'revoke',
       expectedNodeId: localNodeId || '',
       peerNodeId: hubNodeId || '',
-      peerNodeName: hubNodeName || 'Hub'
+      peerNodeName: hubNodeName || 'Hub',
+      viaHubNodeId,
+      swarmId
     });
     const port = localBrowserAgent?.localPort || 48788;
     const url = `http://127.0.0.1:${port}/grant-control?${qs.toString()}`;
@@ -13197,6 +13401,128 @@ function getSwarmHostNodeId() {
   const activeSw = (typeof getSwarmsList === 'function' ? getSwarmsList() : []).find((s) => s.swarmId === activeId);
   if (activeSw?.hubNodeId) return String(activeSw.hubNodeId);
   return String(meshData?.selfNodeId || '');
+}
+
+function getMachineAiServices(node) {
+  if (!node) return [];
+  const matNode = (meshData?.liveMatrix?.nodes || []).find((mn) => mn.nodeId === node.nodeId);
+  if (Array.isArray(matNode?.aiServices) && matNode.aiServices.length > 0) {
+    return matNode.aiServices;
+  }
+  const list = [];
+  const loadedName = node.ollama?.loadedModels?.[0]?.name || '';
+  const firstInst = node.ollama?.models?.[0]?.name || '';
+  if (node.ollama?.available || loadedName || firstInst) {
+    list.push({
+      id: 'local-ai',
+      kind: 'local',
+      label: 'Local AI',
+      icon: '🦙',
+      detail: loadedName || node.activeModel || firstInst || 'Ollama',
+      status: loadedName ? 'active' : 'configured',
+      active: Boolean(loadedName),
+      configured: true,
+      verified: true
+    });
+  }
+  const cliLabels = { agy: 'Antigravity', claude: 'Claude Code', opencode: 'OpenCode', gemini: 'Gemini CLI', codex: 'Codex', openclaw: 'OpenClaw', hermes: 'Hermes' };
+  const cliIcons = { agy: '🚀', claude: '🟠', opencode: '⚡', gemini: '💎', codex: '🟢', openclaw: '🦞', hermes: '🪽' };
+  for (const ag of Object.values(node.agents || {})) {
+    if (!ag || !ag.available) continue;
+    const cid = String(ag.id || '').toLowerCase();
+    list.push({
+      id: cid,
+      kind: 'cli',
+      label: cliLabels[cid] || cid.toUpperCase(),
+      icon: cliIcons[cid] || '⚡',
+      detail: ag.version || 'Đã cài',
+      status: 'configured',
+      active: false,
+      configured: true,
+      verified: true
+    });
+  }
+  const pool = meshData?.aiPool;
+  const apis = (pool?.apiProviders || []).filter((p) => p && p.enabled !== false && (p.assignedNodeId === node.nodeId || (node.isSelf && (!p.assignedNodeId || p.shareWithMesh !== false))));
+  const seenProv = new Set();
+  for (const p of apis) {
+    const pk = String(p.provider || 'custom').toLowerCase();
+    if (seenProv.has(pk)) continue;
+    seenProv.add(pk);
+    list.push({
+      id: `api:${pk}`,
+      kind: 'api',
+      label: `${pk.toUpperCase()} API`,
+      icon: '☁️',
+      detail: p.model || p.name,
+      status: p.inCooldown ? 'cooldown' : 'configured',
+      active: false,
+      configured: true,
+      verified: Boolean(p.verified)
+    });
+  }
+  const webs = (pool?.webAiChannels || []).filter((w) => w && w.enabled !== false && (w.assignedNodeId === node.nodeId || (node.isSelf && (!w.assignedNodeId || w.shareWithMesh !== false))));
+  for (const w of webs) {
+    list.push({
+      id: `web:${w.id}`,
+      kind: 'web',
+      label: w.name || 'Web AI',
+      icon: w.icon || '🌐',
+      detail: w.verified ? 'Đã kiểm tra Web' : 'Bản Web',
+      url: w.url || '',
+      status: 'configured',
+      active: false,
+      configured: true,
+      verified: Boolean(w.verified)
+    });
+  }
+  if (node.isSelf && Array.isArray(meshData?.ecosystem?.builtins)) {
+    for (const b of meshData.ecosystem.builtins) {
+      if (!b || (!b.installed && !b.running && !b.gatewayOnline)) continue;
+      if (list.some((x) => x.id === b.id)) continue;
+      list.push({
+        id: `sw:${b.id}`,
+        kind: 'software',
+        label: b.name || b.id,
+        icon: b.icon || '🔌',
+        detail: b.running ? 'Đang chạy' : 'Đã cài sẵn',
+        status: b.running ? 'active' : 'configured',
+        active: Boolean(b.running),
+        configured: true,
+        verified: true
+      });
+    }
+  }
+  return list;
+}
+
+function renderMachineAiStackHtml(node, { compact = false } = {}) {
+  const services = getMachineAiServices(node);
+  const pills = services.map((svc) => {
+    const stCls = svc.status === 'active' ? 'is-active' : (svc.status === 'cooldown' ? 'is-cooldown' : 'is-configured');
+    const kindCls = `kind-${escapeHtml(svc.kind || 'software')}`;
+    const stateTag = svc.status === 'active'
+      ? '⚡ Đang dùng'
+      : (svc.status === 'cooldown' ? '⏳ Nghỉ' : '✓ Đã cấu hình');
+    const titleTip = `${svc.label}: ${stateTag}${svc.detail ? ` (${svc.detail})` : ''}`;
+    const onClick = svc.kind === 'web' && svc.url
+      ? `event.stopPropagation(); window.open('${escapeJsAttr(svc.url)}', '_blank', 'noopener,noreferrer')`
+      : svc.kind === 'software'
+      ? `event.stopPropagation(); switchWorkspaceTab('tab-ecosystem')`
+      : (svc.kind === 'api' || svc.kind === 'cli' || svc.kind === 'web')
+      ? `event.stopPropagation(); switchWorkspaceTab('tab-aipool')`
+      : `event.stopPropagation(); switchWorkspaceTab('tab-ai')`;
+    return `<button type="button" class="hmc-ai-pill ${kindCls} ${stCls}" title="${escapeHtml(titleTip)}" onclick="${onClick}">
+      <span class="hmc-ai-dot" aria-hidden="true"></span>
+      <span class="hmc-ai-lbl">${escapeHtml(svc.icon || '')} ${escapeHtml(svc.label)}</span>
+      <span class="hmc-ai-meta">${svc.status === 'active' ? 'Đang dùng' : (svc.status === 'cooldown' ? '⏳' : '✓')}</span>
+    </button>`;
+  });
+  if (!compact) {
+    pills.push(`<button type="button" class="hmc-ai-pill hmc-ai-add" title="Thêm hoặc kiểm tra API, Gemini, Bản Web, Antigravity, OpenCode..." onclick="event.stopPropagation(); switchWorkspaceTab('tab-aipool')">+ API / Web AI</button>`);
+  }
+  if (pills.length === 0) return '';
+  return `<div class="hmc-ai-stack" onclick="event.stopPropagation()">${pills.join('')}</div>`;
 }
 
 function renderHomeMachineTiles(nodes) {
@@ -13289,7 +13615,9 @@ function renderHomeMachineTiles(nodes) {
       primaryDisk,
       extraDrives: (disk?.drives || []).filter((d) => !primaryDisk || d.mount !== primaryDisk.mount),
       uptimeSec,
-      battery
+      battery,
+      aiServices: getMachineAiServices(n),
+      _rawNode: n
     };
   });
 
@@ -13356,12 +13684,13 @@ function renderHomeMachineTiles(nodes) {
     const diskUsedPct = m.primaryDisk ? m.primaryDisk.usedPercent : 0;
 
     const isViewerCard = Boolean(viewerId && m.nodeId === viewerId);
+    const hasLocalPerms = Boolean(localBrowserOwnPin?.nodeId === viewerId && Array.isArray(localBrowserOwnPin?.permissions));
     const localPermEntry = localPerms.find((p) => p.nodeId === m.nodeId);
     const xCanControlV = viewerIsHub
       ? m.allowsInboundControl
       : (localPermEntry
         ? Boolean(localPermEntry.allowed)
-        : (m.isSelf ? Boolean(viewerNode?.canControl) : null));
+        : (m.isSelf ? Boolean(viewerNode?.canControl) : (hasLocalPerms ? false : null)));
     const vCanControlX = viewerIsHub
       ? m.canControl
       : (m.isSelf ? Boolean(viewerNode?.allowsInboundControl) : null);
@@ -13543,6 +13872,7 @@ function renderHomeMachineTiles(nodes) {
     }
 
     const cardCls = ['home-machine-card', isViewerCard ? 'is-current-machine' : '', !m.online ? 'is-offline' : '', m.busy ? 'is-busy' : '', isOtherSwarmTile ? 'is-other-swarm' : ''].filter(Boolean).join(' ');
+    const aiStackHtml = renderMachineAiStackHtml(m._rawNode || m);
     return `
       <div class="${cardCls}" data-home-node-id="${escapeHtml(m.nodeId)}" role="button" tabindex="0" title="Bấm để Điều khiển & Remote ${escapeHtml(m.nodeName)}">
         ${isViewerCard ? '<div class="hmc-viewer-banner"><span class="hmc-viewer-dot"></span><span>Máy đang dùng</span></div>' : ''}
@@ -13557,6 +13887,7 @@ function renderHomeMachineTiles(nodes) {
           </div>
           ${statusPill}
         </div>
+        ${aiStackHtml}
 
         <div class="hmc-metrics">
           <div class="hmc-metric">
@@ -13808,6 +14139,12 @@ function updateHomeDetailHeader(nodeId) {
     const showDef = Boolean(node.defaultName && node.defaultName.toLowerCase() !== String(node.nodeName || '').toLowerCase());
     defNameEl.textContent = showDef ? `Tên mặc định: ${node.defaultName}` : '';
     defNameEl.classList.toggle('hidden', !showDef);
+  }
+  const detailAiStackEl = document.getElementById('home-detail-ai-stack');
+  if (detailAiStackEl) {
+    const stackHtml = renderMachineAiStackHtml(node, { compact: false });
+    detailAiStackEl.innerHTML = stackHtml;
+    detailAiStackEl.classList.toggle('hidden', !stackHtml);
   }
   if (statusEl) {
     statusEl.classList.remove('hidden', 'pill-ok', 'pill-busy', 'pill-off');

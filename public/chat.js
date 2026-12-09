@@ -1382,6 +1382,13 @@ function renderRosterControls(roster, leadAi) {
         shortLabel: `☁️ ${r.nodeName} • Cloud API`
       });
     }
+    if (Array.isArray(r.engines) && r.engines.includes('web-ai')) {
+      leadOptions.push({
+        val: JSON.stringify({ nodeId: r.nodeId, engine: 'web-ai', model: '' }),
+        label: `🌐 ${r.nodeName} • AI Bản Web (Gemini Web / ChatGPT / Claude Web)`,
+        shortLabel: `🌐 ${r.nodeName} • Web AI`
+      });
+    }
     if (Array.isArray(r.engines) && r.engines.includes('auto-rotate')) {
       leadOptions.push({
         val: JSON.stringify({ nodeId: r.nodeId, engine: 'auto-rotate', model: 'auto-rotate' }),
@@ -1399,11 +1406,13 @@ function renderRosterControls(roster, leadAi) {
         });
       }
     }
+    const cliPretty = { agy: 'Antigravity', claude: 'Claude Code', opencode: 'OpenCode', gemini: 'Gemini CLI', codex: 'Codex', openclaw: 'OpenClaw', hermes: 'Hermes' };
     for (const cli of r.clis) {
+      const cliName = cliPretty[cli] || cli.toUpperCase();
       leadOptions.push({
         val: JSON.stringify({ nodeId: r.nodeId, engine: cli, model: cli }),
-        label: `⚡ ${r.nodeName} • Công cụ dòng lệnh: ${cli.toUpperCase()}`,
-        shortLabel: `⚡ ${r.nodeName}: ${cli.toUpperCase()}`
+        label: `⚡ ${r.nodeName} • Phần mềm AI: ${cliName}`,
+        shortLabel: `⚡ ${r.nodeName}: ${cliName}`
       });
     }
   }

@@ -543,13 +543,20 @@ html[data-theme="light"] .topo-node-hub {
   box-shadow: 0 0 22px rgba(59, 130, 246, 0.4), 0 0 0 1px rgba(96, 165, 250, 0.34);
 }
 
-/* Compact Local LLM / Active CLI Satellite Chip */
+/* Compact Local LLM / Active CLI / API / Web / Software Satellite Chip */
 .topo-node-llm,
-.topo-node-cli {
+.topo-node-cli,
+.topo-node-api,
+.topo-node-web,
+.topo-node-software {
   min-width: 162px;
-  max-width: 215px;
+  max-width: 222px;
   padding: 7px 10px;
   border-radius: 11px;
+}
+
+.topo-node.is-configured {
+  border-color: rgba(34, 197, 94, 0.36);
 }
 
 .topo-node-row {
@@ -579,6 +586,9 @@ html[data-theme="light"] .topo-node-hub {
 .topo-icon-android { background: linear-gradient(135deg, #16a34a, #22c55e); }
 .topo-icon-llm { background: linear-gradient(135deg, #0891b2, #06b6d4); }
 .topo-icon-cli { background: linear-gradient(135deg, #f59e0b, #ea580c); }
+.topo-icon-api { background: linear-gradient(135deg, #7c3aed, #a855f7); }
+.topo-icon-web { background: linear-gradient(135deg, #0d9488, #06b6d4); }
+.topo-icon-software { background: linear-gradient(135deg, #059669, #10b981); }
 .topo-icon-world { background: linear-gradient(135deg, #7c3aed, #6366f1); }
 .topo-icon-cloud { background: linear-gradient(135deg, #4f46e5, #0ea5e9); }
 .topo-icon-swarm { background: linear-gradient(135deg, #10b981, #059669); }
@@ -675,6 +685,18 @@ html[data-theme="light"] .topo-sub-pill.is-running {
 html[data-theme="light"] .topo-sub-pill.is-ctrl {
   background: rgba(217, 119, 6, 0.12);
   color: #b45309;
+}
+
+.topo-sub-pill.is-configured {
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.28);
+}
+
+html[data-theme="light"] .topo-sub-pill.is-configured {
+  background: rgba(5, 150, 105, 0.1);
+  color: #047857;
+  border-color: rgba(5, 150, 105, 0.25);
 }
 
 /* Floating Node Inspector Overlay inside Stage */

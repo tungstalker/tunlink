@@ -11,6 +11,7 @@ import {
   parseAvailableModelsFromOutput,
   classifyModelTiers
 } from './model-catalog.mjs';
+import { openUrlOnMachine, setClipboardText } from './control.mjs';
 import { extractNasActionsFromReply } from './nas-webdav.mjs';
 
 const execAsync = promisify(exec);
@@ -41,6 +42,25 @@ export function hasPlaceholderOrMissingTool(text = '') {
   if (MISSING_TOOL_OUTPUT_RE.test(s)) return true;
   if (/^(TOÀN BỘ nội dung|Nội dung mới hoặc đã chỉnh sửa)/i.test(s)) return true;
   return false;
+}
+
+export function isLocalAiFailureOrInadequate(reply = '', err = null) {
+  if (err) {
+    if (err?.code === 'JOB_CANCELLED') return { inadequate: false, reason: '' };
+    return { inadequate: true, reason: err.message || 'Local AI gặp lỗi' };
+  }
+  const text = String(reply || '').trim();
+  if (!text) return { inadequate: true, reason: 'Local AI trả về kết quả rỗng' };
+  if (/hết ngữ cảnh\/num_ctx|Local AI bị ngắt giữa chừng|Kết nối tới Local AI bị đứt/i.test(text)) {
+    return { inadequate: true, reason: 'Local AI bị ngắt hoặc tràn ngữ cảnh (num_ctx)' };
+  }
+  if (/^(❌\s*)?(Lỗi|Error)\s*:/i.test(text) && text.length < 280) {
+    return { inadequate: true, reason: text.slice(0, 140) };
+  }
+  if (/(tôi không thể thực hiện tác vụ|vượt quá giới hạn ngữ cảnh|quá phức tạp để tôi xử lý|cannot complete this complex task|context length exceeded|out of memory|cuda out of memory|không đủ khả năng xử lý)/i.test(text) && text.length < 600) {
+    return { inadequate: true, reason: 'Local AI báo vượt quá khả năng xử lý' };
+  }
+  return { inadequate: false, reason: '' };
 }
 
 export function validateWorkerPatch(relPath, content, existingContent = null) {
@@ -971,6 +991,20 @@ export async function runIsolatedWorkerSubtask({
         logs.push(`☁️ External API: ${resolvedModel} (~${r.estTokens || 0} tok)`);
         return r.reply;
       });
+    } else if (engine === 'web-ai') {
+      if (!aiPool || typeof aiPool.callWebAiChannel !== 'function') {
+        throw new Error('Web AI chưa sẵn sàng.');
+      }
+      const wRes = await aiPool.callWebAiChannel({
+        prompt: instruction,
+        channelId: model || '',
+        workerNodeId: effectiveNodeId,
+        openUrlFn: openUrlOnMachine,
+        setClipboardFn: setClipboardText
+      });
+      resolvedModel = `Web AI: ${wRes.channelName}`;
+      output = wRes.reply;
+      logs.push(`🌐 ${resolvedModel} (${wRes.mode})`);
     } else if (engine === 'local-ai') {
       let useModel = model || config.activeModel || config.defaultModel || 'qwen3.6';
       const getNasHintForModel = (modName) =>
@@ -982,6 +1016,7 @@ export async function runIsolatedWorkerSubtask({
               model: modName
             })
           : '';
+      let localErr = null;
       try {
         await runApiWorkerPrompt(
           (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, useModel, msgs, { numCtx: config?.ollamaNumCtx || 0 }),
@@ -994,16 +1029,70 @@ export async function runIsolatedWorkerSubtask({
           const tagsJson = tagsRes && tagsRes.ok ? await tagsRes.json().catch(() => null) : null;
           const liveModels = (tagsJson?.models || []).map((m) => m?.name).filter(Boolean);
           const fbModel = liveModels.find((m) => m !== useModel);
-          if (!fbModel) throw err;
-          logs.push(`🔄 Model "${useModel}" không tồn tại trên Ollama → tự chuyển sang "${fbModel}"`);
-          useModel = fbModel;
-          await runApiWorkerPrompt(
-            (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, fbModel, msgs, { numCtx: config?.ollamaNumCtx || 0 }),
-            fbModel,
-            getNasHintForModel(fbModel)
-          );
+          if (fbModel) {
+            logs.push(`🔄 Model "${useModel}" không tồn tại trên Ollama → tự chuyển sang "${fbModel}"`);
+            useModel = fbModel;
+            try {
+              await runApiWorkerPrompt(
+                (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, fbModel, msgs, { numCtx: config?.ollamaNumCtx || 0 }),
+                fbModel,
+                getNasHintForModel(fbModel)
+              );
+            } catch (err2) {
+              localErr = err2;
+            }
+          } else {
+            localErr = err;
+          }
         } else {
-          throw err;
+          localErr = err;
+        }
+      }
+
+      const adequacy = isLocalAiFailureOrInadequate(output, localErr);
+      const canEscalate = Boolean(aiPool?.vault?.rotation?.autoEscalateLocalToApi !== false);
+      if (adequacy.inadequate) {
+        let escalated = false;
+        if (canEscalate && (callExternalApiFn || aiPool?.getPublicState?.().activeApiCount > 0)) {
+          try {
+            logs.push(`⚡ Local AI không xử lý được (${adequacy.reason}) → Tự động đẩy sang External API...`);
+            await runApiWorkerPrompt(async (msgs) => {
+              const r = callExternalApiFn
+                ? await callExternalApiFn({ messages: msgs, model: '', workerNodeId: effectiveNodeId })
+                : await aiPool.callExternalApi({ messages: msgs, model: '', workerNodeId: effectiveNodeId });
+              resolvedModel = `Escalated API: ${r.providerName || r.provider} (${r.model})`;
+              logs.push(`☁️ External API giải quyết xong: ${resolvedModel}`);
+              return r.reply;
+            });
+            escalated = true;
+            exitCode = 0;
+          } catch (escErr) {
+            logs.push(`⚠️ Đẩy sang External API thất bại: ${escErr.message}`);
+          }
+        }
+        if (!escalated && canEscalate && Array.isArray(availableClis) && availableClis.length > 0 && aiPool) {
+          try {
+            logs.push(`🔄 Tiếp tục xoay vòng sang CLI (${availableClis.join(', ')})...`);
+            const cliEsc = await runCliWithRotation({
+              requestedEngine: 'auto-rotate',
+              instruction,
+              cwd: stageDir,
+              timeoutMs: 300000,
+              aiPool,
+              availableClis,
+              nodeId: effectiveNodeId
+            });
+            if (cliEsc.exitCode === 0) {
+              escalated = true;
+              exitCode = 0;
+              output = cliEsc.output;
+              resolvedModel = `Escalated CLI: ${cliEsc.rotationNote || cliEsc.usedEngine}`;
+              logs.push(...(cliEsc.logs || []));
+            }
+          } catch {}
+        }
+        if (!escalated && localErr) {
+          throw localErr;
         }
       }
     } else if (engine === 'auto-rotate' || ['agy', 'claude', 'opencode', 'codex', 'gemini'].includes(engine)) {
@@ -1124,6 +1213,17 @@ export async function executeTaskLocally({
     result.output = r.reply;
     result.model = `${r.providerName || r.provider}: ${r.model}`;
     result.logs = [`☁️ External API: ${r.providerName || r.provider} (${r.model}) • ~${r.estTokens || 0} tok`];
+  } else if (engine === 'web-ai') {
+    const wRes = await aiPool.callWebAiChannel({
+      prompt: instruction,
+      channelId: model || '',
+      workerNodeId: effectiveNodeId,
+      openUrlFn: openUrlOnMachine,
+      setClipboardFn: setClipboardText
+    });
+    result.output = wRes.reply;
+    result.model = `Web AI: ${wRes.channelName}`;
+    result.logs = [`🌐 ${wRes.channelName} (${wRes.mode})`];
   } else if (engine === 'auto-rotate' || ['agy', 'claude', 'opencode', 'codex', 'gemini'].includes(engine)) {
     const cliRes = await runCliWithRotation({
       requestedEngine: engine,
@@ -1156,20 +1256,67 @@ export async function executeTaskLocally({
     result.exitCode = shRes.exitCode;
     result.output = [shRes.stdout, shRes.stderr].filter(Boolean).join('\n--- STDERR ---\n') || '(Không có output)';
   } else {
+    let localErr = null;
     if (!aiHub) {
-      throw new Error('Chưa tìm thấy máy nào đã liên kết đang chạy Ollama Local AI.');
+      localErr = new Error('Chưa tìm thấy máy nào đã liên kết đang chạy Ollama Local AI.');
+    } else {
+      const useModel = model || aiHub.model || config.activeModel || config.defaultModel || 'qwen3.6';
+      try {
+        const aiRes = await runLocalAiAgent({
+          projectRoot,
+          instruction,
+          aiEndpoint: aiHub.chatUrl,
+          authHeaders: aiHub.isRemote ? aiHub.authHeaders : null,
+          model: useModel
+        });
+        result.output = aiRes.output;
+        result.logs = aiRes.logs;
+        result.modifiedFiles = aiRes.modifiedFiles;
+      } catch (err) {
+        localErr = err;
+      }
     }
-    const useModel = model || aiHub.model || config.activeModel || config.defaultModel || 'qwen3.6';
-    const aiRes = await runLocalAiAgent({
-      projectRoot,
-      instruction,
-      aiEndpoint: aiHub.chatUrl,
-      authHeaders: aiHub.isRemote ? aiHub.authHeaders : null,
-      model: useModel
-    });
-    result.output = aiRes.output;
-    result.logs = aiRes.logs;
-    result.modifiedFiles = aiRes.modifiedFiles;
+
+    const adequacy = isLocalAiFailureOrInadequate(result.output, localErr);
+    const canEscalate = Boolean(aiPool?.vault?.rotation?.autoEscalateLocalToApi !== false);
+    if (adequacy.inadequate) {
+      let escalated = false;
+      if (canEscalate && (callExternalApiFn || aiPool?.getPublicState?.().activeApiCount > 0)) {
+        try {
+          const r = callExternalApiFn
+            ? await callExternalApiFn({ prompt: instruction, model: '', workerNodeId: effectiveNodeId })
+            : await aiPool.callExternalApi({ prompt: instruction, model: '', workerNodeId: effectiveNodeId });
+          result.exitCode = 0;
+          result.output = r.reply;
+          result.model = `Escalated API: ${r.providerName || r.provider} (${r.model})`;
+          result.logs.push(`⚡ Local AI không xử lý được (${adequacy.reason}) → Tự chuyển sang External API: ${r.providerName || r.provider} (${r.model})`);
+          escalated = true;
+        } catch {}
+      }
+      if (!escalated && canEscalate && Array.isArray(availableClis) && availableClis.length > 0 && aiPool) {
+        try {
+          const cliRes = await runCliWithRotation({
+            requestedEngine: 'auto-rotate',
+            instruction,
+            cwd: projectRoot,
+            continueLast,
+            aiPool,
+            availableClis,
+            nodeId: effectiveNodeId
+          });
+          if (cliRes.exitCode === 0) {
+            result.exitCode = 0;
+            result.output = cliRes.output;
+            result.model = `Escalated CLI: ${cliRes.rotationNote || cliRes.usedEngine}`;
+            result.logs.push(`⚡ Local AI không xử lý được → Tự chuyển sang CLI (${cliRes.usedEngine})`, ...(cliRes.logs || []));
+            escalated = true;
+          }
+        } catch {}
+      }
+      if (!escalated && localErr) {
+        throw localErr;
+      }
+    }
   }
 
   const git = project?.id === '__system__' ? { isGit: false, branch: null, status: '', diffStat: '' } : await getGitSnapshot(projectRoot);

@@ -122,6 +122,15 @@
     if (kind === 'cloud') {
       return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>';
     }
+    if (kind === 'api') {
+      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>';
+    }
+    if (kind === 'web') {
+      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
+    }
+    if (kind === 'software') {
+      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>';
+    }
     if (kind === 'swarm') {
       return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><circle cx="6" cy="17" r="2.5"/><circle cx="18" cy="17" r="2.5"/><path d="M10.8 7.2 7.2 14.8"/><path d="M13.2 7.2 16.8 14.8"/><path d="M8.5 17h7"/></svg>';
     }
@@ -303,13 +312,99 @@
       label: ''
     });
 
-    // 4. Right Side: Every Machine + Attached Live Local LLM Satellite Chip
+    // 4. Right Side: Every Machine + Attached Satellite Chips for ALL Configured & Active AI / API / Web / Software
     const machineNodes = rawNodes.slice(0, 8);
-    const machinePosCount = Math.max(1, machineNodes.length);
-    const startY = machinePosCount === 1 ? 305 : (machinePosCount === 2 ? 175 : 85);
-    const stepY = machinePosCount <= 1 ? 0 : Math.min(185, Math.floor(460 / (machinePosCount - 1)));
+    const buildFallbackServices = (n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm) => {
+      if (Array.isArray(matN?.aiServices) && matN.aiServices.length > 0) {
+        return matN.aiServices;
+      }
+      const out = [];
+      if (n.ollama?.available || installedModels.length > 0 || loadedModels.length > 0) {
+        out.push({
+          id: 'local-ai',
+          kind: 'local',
+          label: 'Local AI',
+          icon: '🦙',
+          detail: activeLlmName || installedModels[0] || 'Ollama',
+          status: hasRunningLlm ? 'active' : 'configured',
+          active: hasRunningLlm,
+          configured: true,
+          verified: true
+        });
+      }
+      const cliLabels = { agy: 'Antigravity', claude: 'Claude Code', opencode: 'OpenCode', gemini: 'Gemini CLI', codex: 'Codex', openclaw: 'OpenClaw', hermes: 'Hermes' };
+      const cliIcons = { agy: '🚀', claude: '🟠', opencode: '⚡', gemini: '💎', codex: '🟢', openclaw: '🦞', hermes: '🪽' };
+      for (const ag of Object.values(n.agents || {})) {
+        if (!ag || !ag.available) continue;
+        const cid = String(ag.id || '').toLowerCase();
+        const isRun = Boolean(matN?.state === 'running' && String(matN.activeEngine || '').toLowerCase() === cid);
+        out.push({
+          id: cid,
+          kind: 'cli',
+          label: cliLabels[cid] || cid.toUpperCase(),
+          icon: cliIcons[cid] || '⚡',
+          detail: ag.version || 'Đã cài sẵn',
+          status: isRun ? 'active' : 'configured',
+          active: isRun,
+          configured: true,
+          verified: true
+        });
+      }
+      const apis = (mesh.aiPool?.apiProviders || []).filter((p) => p && p.enabled !== false && (p.assignedNodeId === n.nodeId || (n.isSelf && (!p.assignedNodeId || p.shareWithMesh !== false))));
+      const seenProv = new Set();
+      for (const p of apis) {
+        const pk = String(p.provider || 'custom').toLowerCase();
+        if (seenProv.has(pk)) continue;
+        seenProv.add(pk);
+        out.push({
+          id: `api:${pk}`,
+          kind: 'api',
+          label: `${pk.toUpperCase()} API`,
+          icon: '☁️',
+          detail: p.model || p.name,
+          status: p.inCooldown ? 'cooldown' : 'configured',
+          active: false,
+          configured: true,
+          verified: Boolean(p.verified)
+        });
+      }
+      const webs = (mesh.aiPool?.webAiChannels || []).filter((w) => w && w.enabled !== false && (w.assignedNodeId === n.nodeId || (n.isSelf && (!w.assignedNodeId || w.shareWithMesh !== false))));
+      for (const w of webs) {
+        out.push({
+          id: `web:${w.id}`,
+          kind: 'web',
+          label: w.name || 'Web AI',
+          icon: w.icon || '🌐',
+          detail: w.verified ? 'Đã xác minh' : 'Bản Web',
+          url: w.url || '',
+          status: 'configured',
+          active: false,
+          configured: true,
+          verified: Boolean(w.verified)
+        });
+      }
+      if (n.isSelf && Array.isArray(mesh.ecosystem?.builtins)) {
+        for (const b of mesh.ecosystem.builtins) {
+          if (!b || (!b.installed && !b.running && !b.gatewayOnline)) continue;
+          if (out.some((x) => x.id === b.id)) continue;
+          out.push({
+            id: `sw:${b.id}`,
+            kind: 'software',
+            label: b.name || b.id,
+            icon: b.icon || '🔌',
+            detail: b.running ? 'Đang chạy' : 'Đã cài sẵn',
+            status: b.running ? 'active' : 'configured',
+            active: Boolean(b.running),
+            configured: true,
+            verified: true
+          });
+        }
+      }
+      return out;
+    };
 
-    machineNodes.forEach((n, idx) => {
+    // Precompute services & dynamic Y positions so machines and satellite chips never collide
+    const machinePrepared = machineNodes.map((n) => {
       const matN = matNodeById.get(n.nodeId);
       const loadedModels = Array.isArray(n.ollama?.loadedModels) && n.ollama.loadedModels.length > 0
         ? n.ollama.loadedModels
@@ -319,10 +414,21 @@
         : (Array.isArray(matN?.installedModels) ? matN.installedModels : []);
       const activeLlmName = loadedModels[0]?.name || (matN?.state === 'running' && matN?.activeEngine === 'local-ai' ? matN.activeModel : '');
       const hasRunningLlm = Boolean(loadedModels.length > 0 || (matN?.state === 'running' && matN?.activeEngine === 'local-ai'));
+      const services = buildFallbackServices(n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm);
+      const visibleSatCount = Math.min(6, services.length + (services.length > 6 ? 1 : 0));
+      // When >= 4 satellites, arrange into 2 columns (max 3 rows high) so vertical span stays compact!
+      const rowSlots = visibleSatCount >= 4 ? Math.ceil(visibleSatCount / 2) : Math.max(1, visibleSatCount);
+      const blockHeight = Math.max(110, rowSlots * 74);
+      return { n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm, services, blockHeight };
+    });
 
+    const totalStackH = machinePrepared.reduce((acc, item) => acc + item.blockHeight, 0) + Math.max(0, machinePrepared.length - 1) * 28;
+    let cursorY = machinePrepared.length === 1 ? Math.max(90, 310 - machinePrepared[0].blockHeight / 2) : Math.max(36, Math.round((WORLD_H - totalStackH) / 2));
+
+    machinePrepared.forEach(({ n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm, services, blockHeight }) => {
       const mFlows = freshFlows.filter((f) => f.fromNodeId === n.nodeId || f.toNodeId === n.nodeId);
       const isCtrlActive = mFlows.some((f) => f.status === 'running' && (f.actionType === 'remote-control' || f.actionType === 'send-file'));
-      const isAnyActive = mFlows.some((f) => f.status === 'running') || hasRunningLlm || (demoActive && n.online);
+      const isAnyActive = mFlows.some((f) => f.status === 'running') || hasRunningLlm || services.some((s) => s.status === 'active') || (demoActive && n.online);
 
       const plat = String(n.platform || '').toLowerCase();
       const iconKind = plat === 'android' || n.deviceType === 'mobile' ? 'android' : (plat === 'linux' ? 'linux' : 'desktop');
@@ -331,14 +437,20 @@
         : (plat === 'linux' ? 'topo-icon-linux' : (plat === 'darwin' ? 'topo-icon-mac' : 'topo-icon-win'));
 
       const mTopoId = `node-${n.nodeId}`;
-      const my = startY + idx * stepY;
+      const my = Math.round(cursorY + (blockHeight - 56) / 2);
       const mx = 860;
+      const blockTopY = cursorY;
+      cursorY += blockHeight + 28;
+
+      const configuredSummary = services.length > 0
+        ? `${services.filter((s) => s.status === 'active').length > 0 ? '⚡ ' : '✅ '}${services.slice(0, 3).map((s) => s.label).join(' • ')}${services.length > 3 ? ` +${services.length - 3}` : ''}`
+        : `${n.gpu?.name || 'CPU'}${n.gpu?.vramGb ? ` • ${n.gpu.vramGb}GB` : ''}`;
 
       const subText = !n.online
         ? 'Offline'
         : activeLlmName
         ? `🦙 ${activeLlmName}`
-        : (matN?.state === 'running' ? matN.actionLabel : `${n.gpu?.name || 'CPU'}${n.gpu?.vramGb ? ` • ${n.gpu.vramGb}GB` : ''}`);
+        : (matN?.state === 'running' ? matN.actionLabel : configuredSummary);
 
       nodes.push({
         id: mTopoId,
@@ -348,7 +460,7 @@
         iconKind,
         iconCls,
         subText,
-        subKind: isCtrlActive ? 'ctrl' : (hasRunningLlm || matN?.state === 'running' ? 'running' : 'idle'),
+        subKind: isCtrlActive ? 'ctrl' : (hasRunningLlm || matN?.state === 'running' || services.some((s) => s.status === 'active') ? 'running' : 'idle'),
         online: Boolean(n.online),
         electric: isAnyActive,
         tone: isCtrlActive ? 'amber' : (hasRunningLlm ? 'cyan' : (n.online ? 'emerald' : 'idle')),
@@ -360,12 +472,12 @@
           detail: [
             n.online ? '🟢 Online' : '⚪ Offline',
             `${n.gpu?.name || 'CPU'}${n.gpu?.vramGb ? ` (${n.gpu.vramGb}GB VRAM)` : ''}`,
-            activeLlmName ? `Local LLM đang chạy: ${activeLlmName}` : (installedModels[0] ? `Local LLM cài sẵn: ${installedModels.slice(0, 2).join(', ')}` : '')
+            services.length > 0 ? `AI & Phần mềm (${services.length}): ${services.map((s) => `${s.label}${s.status === 'active' ? ' ⚡' : ' ✓'}`).join(', ')}` : ''
           ].filter(Boolean).join(' • ')
         }
       });
 
-      // Connect Hub <-> Machine (except self hub-core link only glows when active; peer machines always show mesh link)
+      // Connect Hub <-> Machine
       const directHubFlow = mFlows.find((f) => (f.fromNodeId === hubRaw.nodeId && f.toNodeId === n.nodeId) || (f.fromNodeId === n.nodeId && f.toNodeId === hubRaw.nodeId));
       edges.push({
         id: `edge-hub-${n.nodeId}`,
@@ -376,80 +488,102 @@
         label: ''
       });
 
-      // Satellite Local LLM chip for every machine that has Ollama or loaded models (~280px gap from machine)
-      const hasLlmChip = Boolean(n.ollama?.available || installedModels.length > 0 || loadedModels.length > 0);
-      if (hasLlmChip) {
-        const llmTopoId = `llm-${n.nodeId}`;
-        const vramTag = loadedModels[0]?.vramGb ? ` • ${loadedModels[0].vramGb}GB` : '';
-        const llmDisplay = activeLlmName
-          ? `${activeLlmName}${vramTag}`
-          : (installedModels[0] ? `${installedModels[0]} (Chờ)` : 'Ollama sẵn sàng');
-        const llmElectric = hasRunningLlm || (demoActive && n.online);
-        nodes.push({
-          id: llmTopoId,
-          kind: 'llm',
-          nodeId: n.nodeId,
-          title: activeLlmName ? 'Local LLM (Đang chạy)' : 'Local LLM',
-          iconKind: 'llm',
-          iconCls: 'topo-icon-llm',
-          subText: llmDisplay,
-          subKind: hasRunningLlm ? 'running' : 'idle',
-          online: Boolean(n.online),
-          electric: llmElectric,
-          tone: 'cyan',
-          defaultX: 1340,
-          defaultY: my,
-          meta: {
-            type: 'llm',
-            nodeId: n.nodeId,
-            detail: activeLlmName
-              ? `⚡ Đang nạp VRAM/RAM: ${activeLlmName}${vramTag}`
-              : `Sẵn sàng ${installedModels.length} model: ${installedModels.slice(0, 4).join(', ')}`
-          }
-        });
-        edges.push({
-          id: `edge-llm-${n.nodeId}`,
-          from: mTopoId,
-          to: llmTopoId,
-          electric: llmElectric,
-          tone: 'cyan',
-          label: ''
-        });
-      }
+      // Fan out ALL configured & active AI / API / Web / Software satellites around the machine!
+      const satItems = services.length > 6
+        ? [
+            ...services.slice(0, 5),
+            {
+              id: 'more',
+              kind: 'software',
+              label: `+${services.length - 5} công cụ khác`,
+              icon: '➕',
+              detail: services.slice(5).map((s) => s.label).join(', '),
+              status: 'configured',
+              active: false,
+              configured: true,
+              verified: true
+            }
+          ]
+        : services;
 
-      // Satellite Active CLI chip when a CLI engine (Claude/Codex/Gemini/OpenCode/agy) is currently running
-      if (matN?.state === 'running' && matN.activeEngine && matN.activeEngine !== 'local-ai') {
-        const cliTopoId = `cli-${n.nodeId}`;
-        const cliDisplay = matN.activeModel || matN.actionLabel || 'Đang xử lý';
+      const SAT_ICON_CLS = {
+        llm: 'topo-icon-llm',
+        api: 'topo-icon-api',
+        web: 'topo-icon-web',
+        cli: 'topo-icon-cli',
+        software: 'topo-icon-software'
+      };
+      const useTwoCols = satItems.length >= 4;
+      const rowsPerCol = useTwoCols ? Math.ceil(satItems.length / 2) : satItems.length;
+      let usedLegacyCliEdge = false;
+
+      satItems.forEach((svc, sIdx) => {
+        const satKind = svc.kind === 'local' ? 'llm' : (svc.kind === 'api' ? 'api' : (svc.kind === 'web' ? 'web' : (svc.kind === 'cli' ? 'cli' : 'software')));
+        const satId = `sat-${n.nodeId}-${svc.id}`;
+        const satTone = satKind === 'llm' ? 'cyan' : (satKind === 'api' ? 'purple' : (satKind === 'web' ? 'cyan' : (satKind === 'cli' ? 'amber' : 'emerald')));
+        const colIdx = useTwoCols ? Math.floor(sIdx / rowsPerCol) : 0;
+        const rowIdx = useTwoCols ? (sIdx % rowsPerCol) : sIdx;
+        const satY = blockTopY + rowIdx * 72;
+
+        const isSvcActive = svc.status === 'active';
+        const isSvcCooldown = svc.status === 'cooldown';
+        const satElectric = isSvcActive || (demoActive && n.online);
+        const statusPrefix = isSvcActive ? '⚡ Đang dùng' : (isSvcCooldown ? '⏳ Cooldown' : '✅ Đã cấu hình');
+        const satSub = svc.detail ? `${statusPrefix} • ${svc.detail}` : statusPrefix;
+
         nodes.push({
-          id: cliTopoId,
-          kind: 'cli',
+          id: satId,
+          kind: satKind,
           nodeId: n.nodeId,
-          title: `CLI (${matN.activeEngine})`,
-          iconKind: 'cli',
-          iconCls: 'topo-icon-cli',
-          subText: cliDisplay,
-          subKind: 'running',
+          title: `${svc.icon ? `${svc.icon} ` : ''}${svc.label}`,
+          iconKind: satKind,
+          iconCls: SAT_ICON_CLS[satKind] || 'topo-icon-software',
+          subText: satSub,
+          subKind: isSvcActive ? 'running' : (isSvcCooldown ? 'ctrl' : 'configured'),
           online: Boolean(n.online),
-          electric: true,
-          tone: 'amber',
-          defaultX: 1340,
-          defaultY: hasLlmChip ? my + 82 : my,
+          configured: true,
+          electric: satElectric,
+          tone: satTone,
+          defaultX: 1340 + colIdx * 230,
+          defaultY: satY,
           meta: {
-            type: 'cli',
+            type: satKind,
             nodeId: n.nodeId,
-            detail: `⚡ CLI đang chạy: ${matN.activeEngine} • ${cliDisplay}`
+            url: svc.url || '',
+            detail: `${svc.label} trên ${n.nodeName}: ${statusPrefix}${svc.detail ? ` (${svc.detail})` : ''}`
           }
         });
-        edges.push({
-          id: `edge-cli-${n.nodeId}`,
-          from: mTopoId,
-          to: cliTopoId,
-          electric: true,
-          tone: 'amber',
-          label: ''
-        });
-      }
+
+        if (svc.kind === 'local') {
+          edges.push({
+            id: `edge-llm-${n.nodeId}`,
+            from: mTopoId,
+            to: satId,
+            electric: satElectric,
+            tone: satTone,
+            label: ''
+          });
+        } else if (svc.kind === 'cli' && !usedLegacyCliEdge) {
+          usedLegacyCliEdge = true;
+          edges.push({
+            id: `edge-cli-${n.nodeId}`,
+            from: mTopoId,
+            to: satId,
+            electric: satElectric,
+            tone: satTone,
+            label: ''
+          });
+        } else {
+          edges.push({
+            id: `edge-${satId}`,
+            from: mTopoId,
+            to: satId,
+            electric: satElectric,
+            tone: satTone,
+            label: ''
+          });
+        }
+      });
     });
 
     // 5. Direct Machine-to-Machine Active Control / Task Flows (avoid duplicating hub edge when identical)
@@ -497,9 +631,10 @@
   function computeBezierPoints(fromNode, toNode, curveOffset = 0) {
     const p1 = getNodePos(fromNode);
     const p2 = getNodePos(toNode);
-    const w1 = fromNode.kind === 'llm' || fromNode.kind === 'cli' ? 175 : 200;
+    const satKinds = new Set(['llm', 'cli', 'api', 'web', 'software']);
+    const w1 = satKinds.has(fromNode.kind) ? 175 : 200;
     const h1 = 56;
-    const w2 = toNode.kind === 'llm' || toNode.kind === 'cli' ? 175 : 200;
+    const w2 = satKinds.has(toNode.kind) ? 175 : 200;
     const h2 = 56;
 
     const c1x = p1.x + w1 / 2;
@@ -1075,6 +1210,7 @@
         'topo-node',
         `topo-node-${n.kind}`,
         n.electric ? `is-electric tone-${n.tone || 'blue'}` : '',
+        n.configured && !n.electric ? 'is-configured' : '',
         !n.online ? 'is-offline' : '',
         state.selectedNodeId === n.id ? 'is-selected' : ''
       ].filter(Boolean).join(' ');
@@ -1083,7 +1219,7 @@
       el.style.top = `${pos.y}px`;
 
       const dotCls = n.electric ? 'hot' : (n.online ? 'on' : '');
-      const subCls = n.subKind === 'running' ? 'is-running' : (n.subKind === 'ctrl' ? 'is-ctrl' : '');
+      const subCls = n.subKind === 'running' ? 'is-running' : (n.subKind === 'ctrl' ? 'is-ctrl' : (n.subKind === 'configured' ? 'is-configured' : ''));
       el.innerHTML = `
         <div class="topo-node-row">
           <span class="topo-icon-badge ${esc(n.iconCls)}">${getSvgIcon(n.iconKind)}</span>
@@ -1119,6 +1255,20 @@
       actionsHtml = `
         <button type="button" class="btn btn-xs btn-primary" data-topo-act="control" data-topo-target="${nid}">🎮 Điều khiển &amp; Remote</button>
         <button type="button" class="btn btn-xs btn-accent" data-topo-act="extapi" data-topo-target="${nid}">🔌 Cấp API</button>
+        <a href="/chat" class="btn btn-xs btn-secondary">💬 Chat AI</a>`;
+    } else if (node.kind === 'api') {
+      actionsHtml = `
+        <button type="button" class="btn btn-xs btn-accent" data-topo-act="aipool">🔑 Cấu hình API &amp; Xoay vòng</button>
+        <a href="/chat" class="btn btn-xs btn-secondary">💬 Chat AI</a>`;
+    } else if (node.kind === 'web') {
+      const safeUrl = node.meta?.url ? esc(node.meta.url) : '';
+      actionsHtml = `
+        ${safeUrl ? `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-primary">🌐 Mở bản Web</a>` : ''}
+        <button type="button" class="btn btn-xs btn-accent" data-topo-act="aipool">🔑 Quản lý Bản Web</button>
+        <a href="/chat" class="btn btn-xs btn-secondary">💬 Chat AI</a>`;
+    } else if (node.kind === 'software') {
+      actionsHtml = `
+        <button type="button" class="btn btn-xs btn-primary" data-topo-act="ecosystem">🔌 Mở App &amp; Agent</button>
         <a href="/chat" class="btn btn-xs btn-secondary">💬 Chat AI</a>`;
     } else if (node.kind === 'world') {
       actionsHtml = `<button type="button" class="btn btn-xs btn-accent" data-topo-act="swarmapi">🔑 Quản lý API Gateway /v1</button>`;
@@ -1648,6 +1798,8 @@
         window.TunLinkExtApi.openForSwarm();
       } else if (act === 'aipool' && typeof window.switchWorkspaceTab === 'function') {
         window.switchWorkspaceTab('tab-aipool');
+      } else if (act === 'ecosystem' && typeof window.switchWorkspaceTab === 'function') {
+        window.switchWorkspaceTab('tab-ecosystem');
       } else if (act === 'swarmchat' && typeof window.switchWorkspaceTab === 'function') {
         window.switchWorkspaceTab('tab-ai');
       }

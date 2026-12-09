@@ -1142,6 +1142,41 @@ html[data-theme="light"] .hmc-temp.hot {
 html[data-theme="light"] .hmc-cta {
   color: var(--primary-ink);
 }
+html[data-theme="light"] .hmc-ai-pill {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #1e293b;
+}
+html[data-theme="light"] .hmc-ai-pill.is-configured {
+  background: rgba(16, 185, 129, 0.1);
+  border-color: rgba(5, 150, 105, 0.35);
+  color: #065f46;
+}
+html[data-theme="light"] .hmc-ai-pill.is-active {
+  background: rgba(14, 165, 233, 0.14);
+  border-color: rgba(2, 132, 199, 0.55);
+  color: #075985;
+}
+html[data-theme="light"] .hmc-ai-pill.kind-api.is-configured {
+  background: rgba(139, 92, 246, 0.1);
+  border-color: rgba(124, 58, 237, 0.32);
+  color: #5b21b6;
+}
+html[data-theme="light"] .hmc-ai-pill.kind-web.is-configured {
+  background: rgba(20, 184, 166, 0.1);
+  border-color: rgba(13, 148, 136, 0.32);
+  color: #115e59;
+}
+html[data-theme="light"] .hmc-ai-pill.kind-cli.is-configured {
+  background: rgba(245, 158, 11, 0.11);
+  border-color: rgba(217, 119, 6, 0.34);
+  color: #92400e;
+}
+html[data-theme="light"] .hmc-ai-pill.hmc-ai-add {
+  background: rgba(37, 99, 235, 0.06);
+  border-color: rgba(37, 99, 235, 0.34);
+  color: #1d4ed8;
+}
 html[data-theme="light"] .home-machine-card.is-current-machine {
   background: linear-gradient(155deg, rgba(219, 234, 254, 0.85) 0%, rgba(239, 246, 255, 0.96) 55%, var(--panel) 100%);
   border-color: var(--primary);

@@ -11,7 +11,8 @@ import {
   getTopProcesses,
   captureScreenJpeg
 } from './control.mjs';
-import { runShell, extractJsonObject } from './executor.mjs';
+import { runShell, extractJsonObject, isLocalAiFailureOrInadequate } from './executor.mjs';
+export { isLocalAiFailureOrInadequate };
 
 const execFileAsync = promisify(execFile);
 
@@ -460,8 +461,16 @@ export function analyzePromptIntent(instruction = '') {
   const wantsCloudBackup = /(google drive|gg drive|onedrive|backup thiết bị|sao lưu thiết bị|khôi phục backup|github issue|github gist|tạo gist|đọc gmail|gửi gmail)/i.test(lower);
   const wantsCodeOrDeepWork = /(viết code|lập trình|sửa lỗi|fix bug|refactor|kiến trúc|phân tích sâu|triển khai|tạo tính năng|review code|tối ưu hiệu năng|thiết kế hệ thống|tài liệu chi tiết|dịch thuật dài)/i.test(lower);
   const wantsLocalPrivacy = /(nội bộ|local ai|ollama|không gửi lên mạng|riêng tư|offline|mật khẩu|nhạy cảm)/i.test(lower);
-  const wantsApiOrRotate = /(dùng api|external api|xoay vòng|rotate|tiết kiệm token|claude|gemini|gpt|openai|deepseek|openrouter|groq)/i.test(lower);
+  const wantsWebAi = /(bản web|web ai|gemini web|chatgpt web|claude web|ai studio|aistudio|perplexity web|deepseek web|mở gemini|dùng web ai)/i.test(lower);
+  const wantsApiOrRotate = /(dùng api|external api|xoay vòng|rotate|tiết kiệm token|claude|gemini|gpt|openai|deepseek|openrouter|groq|đẩy qua api|chuyển qua api|chuyển api|dùng api ngoài|tác vụ nặng.*api|antigravity|opencode|claude code)/i.test(lower);
   const wantsVm = /(máy ảo|virtual machine|\bvm\b|sandbox|container|docker|multipass|kvm|cô lập|môi trường ảo)/i.test(lower);
+
+  let explicitCli = '';
+  if (/\b(antigravity|agy)\b/i.test(lower)) explicitCli = 'agy';
+  else if (/\b(claude code|claude cli)\b/i.test(lower)) explicitCli = 'claude';
+  else if (/\b(opencode|open code)\b/i.test(lower)) explicitCli = 'opencode';
+  else if (/\b(gemini cli)\b/i.test(lower)) explicitCli = 'gemini';
+  else if (/\b(codex cli|\bcodex\b)\b/i.test(lower)) explicitCli = 'codex';
 
   let explicitEcosystem = '';
   if (/\bopenclaw\b/i.test(lower)) explicitEcosystem = 'openclaw';
@@ -478,18 +487,126 @@ export function analyzePromptIntent(instruction = '') {
     wantsCloudBackup,
     wantsCodeOrDeepWork,
     wantsLocalPrivacy,
+    wantsWebAi,
     wantsApiOrRotate,
     wantsVm,
+    explicitCli,
     explicitEcosystem,
     isLongOrComplex
   };
 }
 
-export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = null, preferredLead = null, workflowPolicy = null }) {
+function parseModelBillions(modelName = '') {
+  const m = String(modelName || '').toLowerCase().match(/(\d+(?:\.\d+)?)b\b/);
+  return m ? Number(m[1]) : 0;
+}
+
+export function assessTaskHeaviness(instruction = '', { localNode = null, contextLength = 0, projectFilesCount = 0 } = {}) {
+  const text = String(instruction || '');
+  const lower = text.toLowerCase();
+  const reasons = [];
+  let heavyScore = 0;
+
+  if (text.length > 2400) {
+    heavyScore += 50;
+    reasons.push(`Prompt rất dài (${text.length} ký tự)`);
+  } else if (text.length > 1200) {
+    heavyScore += 25;
+    reasons.push(`Prompt dài (${text.length} ký tự)`);
+  }
+
+  const ctxLen = Number(contextLength) || 0;
+  if (ctxLen > 24000) {
+    heavyScore += 45;
+    reasons.push(`Ngữ cảnh lớn (${ctxLen} ký tự)`);
+  } else if (ctxLen > 12000) {
+    heavyScore += 25;
+    reasons.push(`Ngữ cảnh trung bình-lớn (${ctxLen} ký tự)`);
+  }
+
+  if ((Number(projectFilesCount) || 0) > 40) {
+    heavyScore += 15;
+    reasons.push(`Dự án lớn (${projectFilesCount} file)`);
+  }
+
+  if (/(toàn bộ dự án|toàn bộ repo|toàn bộ codebase|toàn bộ mã nguồn|full.?repo|full.?codebase|rewrite|viết lại toàn bộ|migrate|di trú hệ thống|kiểm toán bảo mật|security audit|deep audit)/i.test(lower)) {
+    heavyScore += 35;
+    reasons.push('Tác vụ đa file / tái cấu trúc quy mô lớn');
+  }
+  if (/(refactor|kiến trúc|thiết kế hệ thống|phân tích sâu|tối ưu hiệu năng|giải thuật phức tạp|chứng minh|dịch thuật dài|báo cáo chi tiết)/i.test(lower)) {
+    heavyScore += 20;
+    reasons.push('Tác vụ suy luận / lập trình chuyên sâu');
+  }
+
+  const category = classifyTaskCategory(text);
+  const models = Array.isArray(localNode?.models)
+    ? localNode.models.map((m) => (typeof m === 'string' ? m : String(m?.name || ''))).filter(Boolean)
+    : [];
+  const ollamaOn = Boolean(localNode?.ollamaAvailable && models.length > 0);
+  const activeModel = String(localNode?.activeModel || models[0] || '');
+  const paramB = parseModelBillions(activeModel);
+  const vramGb = Number(localNode?.vramGb) || 0;
+  const ramGb = Number(localNode?.ramGb) || 0;
+
+  let localCapability = 'none';
+  if (ollamaOn) {
+    if ((vramGb < 8 && ramGb < 16) || (paramB > 0 && paramB <= 8 && vramGb < 12)) {
+      localCapability = 'weak';
+    } else if (vramGb >= 12 || (vramGb >= 8 && paramB >= 14)) {
+      localCapability = 'strong';
+    } else {
+      localCapability = 'medium';
+    }
+  }
+
+  const hasVisionModel = models.some((m) => /(vl|vision|llava|minicpm-v|pixtral|moondream|gemma3|gemma-3|mistral-small3\.1)/i.test(m));
+  const visionUnsupported = category === 'vision' && ollamaOn && !hasVisionModel;
+  if (visionUnsupported) {
+    reasons.push('Local AI chưa có model xử lý hình ảnh (Vision)');
+  }
+  if (ollamaOn && localNode?.busy && heavyScore >= 40) {
+    reasons.push(`Local AI (${localNode.nodeName || 'GPU'}) đang bận`);
+  }
+  if (localCapability === 'weak' && heavyScore >= 45) {
+    reasons.push(`Model/GPU cục bộ (${activeModel || 'nhỏ'}, ${vramGb}GB VRAM) không đủ tải`);
+  }
+  if (!ollamaOn) {
+    reasons.push('Không có Local AI (Ollama) khả dụng');
+  }
+
+  heavyScore = Math.min(100, heavyScore);
+  const exceedsLocalCapability = Boolean(
+    localCapability === 'none' ||
+    visionUnsupported ||
+    (Boolean(localNode?.busy) && heavyScore >= 40) ||
+    (localCapability === 'weak' && heavyScore >= 45) ||
+    heavyScore >= 80
+  );
+
+  return {
+    heavyScore,
+    category,
+    localCapability,
+    visionUnsupported,
+    exceedsLocalCapability,
+    reasons
+  };
+}
+
+export function selectSmartComputeStrategy({
+  instruction,
+  roster = [],
+  aiPool = null,
+  preferredLead = null,
+  workflowPolicy = null,
+  contextLength = 0,
+  projectFilesCount = 0
+}) {
   const intent = analyzePromptIntent(instruction);
   const poolState = aiPool ? aiPool.getPublicState() : null;
   const activeApis = (poolState?.apiProviders || []).filter((p) => p.enabled && !p.inCooldown && p.hasKey);
   const activeCliAccounts = (poolState?.cliAccounts || []).filter((a) => a.enabled && !a.inCooldown);
+  const activeWebChannels = (poolState?.webAiChannels || []).filter((w) => w.enabled);
   const desktopNodes = roster.filter((r) => r.deviceType !== 'mobile' && r.platform !== 'android');
   const ollamaNodes = desktopNodes
     .filter((r) => r.ollamaAvailable && (r.models?.length || 0) > 0)
@@ -517,12 +634,30 @@ export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = 
     .filter((x) => Boolean(x.bestCli))
     .sort((a, b) => (quotaById.get(b.bestCli)?.remainingPct ?? 100) - (quotaById.get(a.bestCli)?.remainingPct ?? 100));
 
+  const bestLocal = ollamaNodes[0] || null;
+  const localStrong = Boolean(bestLocal && ((bestLocal.vramGb || 0) >= 8 || (bestLocal.ramGb || 0) >= 16));
+  const preferExternal = Boolean(poolState?.rotation?.preferExternalApiOverLocal || workflowPolicy?.mode === 'cloud-first');
+  const autoEscalate = poolState?.rotation?.autoEscalateLocalToApi !== false;
+  const rotateWithWebAi = poolState?.rotation?.rotateWithWebAi !== false;
+
+  const heaviness = assessTaskHeaviness(instruction, {
+    localNode: bestLocal,
+    contextLength,
+    projectFilesCount
+  });
+  const escalationChain = [];
+  if (activeApis.length > 0) escalationChain.push('external-api');
+  if (healthyCliNodes.length > 0 || activeCliAccounts.length > 0) escalationChain.push('auto-rotate');
+  if (rotateWithWebAi && activeWebChannels.length > 0) escalationChain.push('web-ai');
+
   // Respect explicit user choice if they pinned a specific non-auto lead
   if (preferredLead?.nodeId && preferredLead.nodeId !== '__auto__' && preferredLead.engine && preferredLead.engine !== 'auto-smart') {
     const matched = roster.find((r) => r.nodeId === preferredLead.nodeId);
     if (matched) {
       return {
         intent,
+        heaviness,
+        escalationChain,
         leadAi: {
           nodeId: matched.nodeId,
           nodeName: matched.nodeName,
@@ -535,14 +670,49 @@ export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = 
     }
   }
 
-  const bestLocal = ollamaNodes[0] || null;
-  const localStrong = Boolean(bestLocal && ((bestLocal.vramGb || 0) >= 8 || (bestLocal.ramGb || 0) >= 16));
-  const preferExternal = Boolean(poolState?.rotation?.preferExternalApiOverLocal || workflowPolicy?.mode === 'cloud-first');
+  // Case 0A: Explicit Web AI ("bản web", Gemini Web, ChatGPT Web...)
+  if (intent.wantsWebAi && activeWebChannels.length > 0 && selfNode) {
+    return {
+      intent,
+      heaviness,
+      escalationChain,
+      leadAi: {
+        nodeId: selfNode.nodeId,
+        nodeName: selfNode.nodeName,
+        engine: 'web-ai',
+        model: activeWebChannels[0].name
+      },
+      reason: `Mở & xoay vòng AI Bản Web (${activeWebChannels[0].name}) theo yêu cầu`,
+      recommendedWorkerEngine: 'web-ai'
+    };
+  }
+
+  // Case 0B: Explicit CLI / Software request (Antigravity, Claude Code, OpenCode, Gemini CLI, Codex)
+  if (intent.explicitCli && isHealthyCli(intent.explicitCli)) {
+    const cliHost = desktopNodes.find((n) => (n.clis || []).includes(intent.explicitCli));
+    if (cliHost) {
+      return {
+        intent,
+        heaviness,
+        escalationChain,
+        leadAi: {
+          nodeId: cliHost.nodeId,
+          nodeName: cliHost.nodeName,
+          engine: intent.explicitCli,
+          model: intent.explicitCli
+        },
+        reason: `Dùng phần mềm ${intent.explicitCli.toUpperCase()} trên ${cliHost.nodeName} theo yêu cầu`,
+        recommendedWorkerEngine: intent.explicitCli
+      };
+    }
+  }
 
   // Case 1: Strict local privacy requested -> ALWAYS Local AI if available
   if (intent.wantsLocalPrivacy && bestLocal) {
     return {
       intent,
+      heaviness,
+      escalationChain,
       leadAi: {
         nodeId: bestLocal.nodeId,
         nodeName: bestLocal.nodeName,
@@ -554,10 +724,70 @@ export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = 
     };
   }
 
+  // Case 1A: Heavy Task Offload — task exceeds Local AI capability -> push to External API / CLI Rotation / Web Bridge!
+  const bridgeWebChannels = activeWebChannels.filter((w) => w.hasBridge);
+  if (
+    autoEscalate &&
+    !intent.wantsLocalPrivacy &&
+    bestLocal &&
+    heaviness.exceedsLocalCapability &&
+    (activeApis.length > 0 || healthyCliNodes.length > 0 || (rotateWithWebAi && bridgeWebChannels.length > 0))
+  ) {
+    const whyHeavy = heaviness.reasons[0] || 'Tác vụ nặng vượt khả năng Local AI';
+    if (activeApis.length > 0 && selfNode) {
+      return {
+        intent,
+        heaviness,
+        escalationChain,
+        leadAi: {
+          nodeId: selfNode.nodeId,
+          nodeName: selfNode.nodeName,
+          engine: 'external-api',
+          model: activeApis[0].model || activeApis[0].name
+        },
+        reason: `⚡ ${whyHeavy} → Tự đẩy sang External API (${activeApis[0].name})`,
+        recommendedWorkerEngine: (activeCliAccounts.length > 0 || healthyCliNodes.length > 0) ? 'auto-rotate' : 'external-api'
+      };
+    }
+    if (healthyCliNodes.length > 0) {
+      const { node: n, bestCli } = healthyCliNodes[0];
+      return {
+        intent,
+        heaviness,
+        escalationChain,
+        leadAi: {
+          nodeId: n.nodeId,
+          nodeName: n.nodeName,
+          engine: 'auto-rotate',
+          model: bestCli
+        },
+        reason: `⚡ ${whyHeavy} → Tự đẩy sang xoay vòng CLI (${bestCli})`,
+        recommendedWorkerEngine: 'auto-rotate'
+      };
+    }
+    if (rotateWithWebAi && bridgeWebChannels.length > 0 && selfNode) {
+      return {
+        intent,
+        heaviness,
+        escalationChain,
+        leadAi: {
+          nodeId: selfNode.nodeId,
+          nodeName: selfNode.nodeName,
+          engine: 'web-ai',
+          model: bridgeWebChannels[0].name
+        },
+        reason: `⚡ ${whyHeavy} → Tự đẩy sang Bản Web (${bridgeWebChannels[0].name})`,
+        recommendedWorkerEngine: 'web-ai'
+      };
+    }
+  }
+
   // Case 1B: Strong Local GPU available and user did NOT explicitly request External API / Cloud-First -> keep Local AI busy!
   if (bestLocal && localStrong && !intent.wantsApiOrRotate && !preferExternal) {
     return {
       intent,
+      heaviness,
+      escalationChain,
       leadAi: {
         nodeId: bestLocal.nodeId,
         nodeName: bestLocal.nodeName,
@@ -575,6 +805,8 @@ export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = 
     if (activeApis.length > 0 && selfNode) {
       return {
         intent,
+        heaviness,
+        escalationChain,
         leadAi: {
           nodeId: selfNode.nodeId,
           nodeName: selfNode.nodeName,
@@ -592,6 +824,8 @@ export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = 
       const qPct = quotaById.get(bestCli)?.remainingPct;
       return {
         intent,
+        heaviness,
+        escalationChain,
         leadAi: {
           nodeId: n.nodeId,
           nodeName: n.nodeName,
@@ -608,6 +842,8 @@ export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = 
   if (bestLocal) {
     return {
       intent,
+      heaviness,
+      escalationChain,
       leadAi: {
         nodeId: bestLocal.nodeId,
         nodeName: bestLocal.nodeName,
@@ -621,10 +857,12 @@ export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = 
     };
   }
 
-  // Case 4: No Local Ollama -> fallback to External API Pool -> Auto-Rotate CLI (healthy quota)
+  // Case 4: No Local Ollama -> fallback to External API Pool -> Auto-Rotate CLI (healthy quota) -> Web AI
   if (activeApis.length > 0 && selfNode) {
     return {
       intent,
+      heaviness,
+      escalationChain,
       leadAi: {
         nodeId: selfNode.nodeId,
         nodeName: selfNode.nodeName,
@@ -640,6 +878,8 @@ export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = 
     const { node: n, bestCli } = healthyCliNodes[0];
     return {
       intent,
+      heaviness,
+      escalationChain,
       leadAi: {
         nodeId: n.nodeId,
         nodeName: n.nodeName,
@@ -651,8 +891,26 @@ export function selectSmartComputeStrategy({ instruction, roster = [], aiPool = 
     };
   }
 
+  if (rotateWithWebAi && activeWebChannels.length > 0 && selfNode) {
+    return {
+      intent,
+      heaviness,
+      escalationChain,
+      leadAi: {
+        nodeId: selfNode.nodeId,
+        nodeName: selfNode.nodeName,
+        engine: 'web-ai',
+        model: activeWebChannels[0].name
+      },
+      reason: `Chưa có Local AI/API → Chuyển sang AI Bản Web (${activeWebChannels[0].name})`,
+      recommendedWorkerEngine: 'web-ai'
+    };
+  }
+
   return {
     intent,
+    heaviness,
+    escalationChain,
     leadAi: selfNode
       ? { nodeId: selfNode.nodeId, nodeName: selfNode.nodeName, engine: 'local-ai', model: '' }
       : null,

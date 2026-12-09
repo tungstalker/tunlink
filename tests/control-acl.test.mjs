@@ -8,6 +8,7 @@ import {
   isPeerControlAllowed,
   checkRequestControlPermission,
   grantPeerControl,
+  canGrantPeerControl,
   revokePeerControl,
   rotateControlPin,
   verifyControlPinAndGrant,
@@ -288,4 +289,178 @@ test('isTrustedPortalOriginValue allows loopback and configured portal origins w
   assert.equal(isTrustedPortalOriginValue('http://portal.example.com', allowed), false);
   assert.equal(isTrustedPortalOriginValue('null', allowed), false);
   assert.equal(isTrustedPortalOriginValue('javascript:alert(1)', allowed), false);
+});
+
+function makeMemberSwarmConfig() {
+  return {
+    nodeId: 'node-thinkpad-2',
+    nodeName: 'Un-Thinkpad-X1-Carbon',
+    controlPin: '222-333',
+    pairPassword: '222-333',
+    controlAclInitialized: true,
+    controlAllowedPeers: {},
+    activeSwarmId: 'swarm-node-hub-1',
+    trustedPeers: {
+      'node-hub-1': {
+        nodeId: 'node-hub-1',
+        nodeName: 'tungstalker-ubuntu24',
+        platform: 'linux',
+        pairedAt: '2026-12-01T00:00:00.000Z',
+        swarmIds: ['swarm-node-hub-1']
+      }
+    },
+    swarms: {
+      'swarm-node-hub-1': {
+        swarmId: 'swarm-node-hub-1',
+        hubNodeId: 'node-hub-1',
+        hubNodeName: 'tungstalker-ubuntu24',
+        role: 'member',
+        knownPeers: {},
+        nodeSlots: { '1': 'node-hub-1', '2': 'node-thinkpad-2' }
+      }
+    },
+    blockedPeers: []
+  };
+}
+
+test('Swarm member grants, persists, relays, lists, and revokes sibling peer permissions (Un-Thinkpad-X1-Carbon -> tun-ubun-3080)', () => {
+  const cfg = makeMemberSwarmConfig();
+
+  // Granting Hub itself first
+  const hubGrant = grantPeerControl(cfg, { nodeId: 'node-hub-1', nodeName: 'tungstalker-ubuntu24', grantedBy: 'owner' });
+  assert.equal(hubGrant.ok, true);
+
+  // Granting a sibling machine not yet in trustedPeers succeeds with viaHubNodeId / swarmId
+  assert.equal(canGrantPeerControl(cfg, {
+    nodeId: 'node-679f1574',
+    viaHubNodeId: 'node-hub-1',
+    swarmId: 'swarm-node-hub-1',
+    allowSwarmSibling: true
+  }), true);
+
+  const sibGrant = grantPeerControl(cfg, {
+    nodeId: 'node-679f1574',
+    nodeName: 'tun-ubun-3080',
+    platform: 'linux',
+    viaHubNodeId: 'node-hub-1',
+    swarmId: 'swarm-node-hub-1',
+    allowSwarmSibling: true,
+    grantedBy: 'owner'
+  });
+  assert.equal(sibGrant.ok, true);
+  assert.equal(sibGrant.entry.viaSwarm, true);
+  assert.equal(sibGrant.entry.viaHubNodeId, 'node-hub-1');
+  assert.equal(sibGrant.entry.swarmId, 'swarm-node-hub-1');
+
+  // Persists across ensureControlAclConfig (simulating restart/config reload)
+  const changedAfterRestart = ensureControlAclConfig(cfg);
+  assert.equal(changedAfterRestart, false);
+  assert.equal(isPeerControlAllowed(cfg, 'node-679f1574'), true);
+
+  // Appears in listControlPermissions with viaSwarm metadata
+  const perms = listControlPermissions(cfg, []);
+  const sibPerm = perms.find((p) => p.nodeId === 'node-679f1574');
+  assert.ok(sibPerm);
+  assert.equal(sibPerm.allowed, true);
+  assert.equal(sibPerm.viaSwarm, true);
+  assert.equal(sibPerm.nodeName, 'tun-ubun-3080');
+
+  // Relayed control via Hub is allowed when both Hub and sibling are permitted
+  const relayedAllowed = checkRequestControlPermission(
+    cfg,
+    { headers: { 'x-tunlink-origin-node': 'node-679f1574' } },
+    { isLocal: false, peerNodeId: 'node-hub-1' }
+  );
+  assert.equal(relayedAllowed.allowed, true);
+
+  // If Hub control is revoked, sibling relay is still blocked at the Hub check
+  revokePeerControl(cfg, 'node-hub-1');
+  const blockedAtHub = checkRequestControlPermission(
+    cfg,
+    { headers: { 'x-tunlink-origin-node': 'node-679f1574' } },
+    { isLocal: false, peerNodeId: 'node-hub-1' }
+  );
+  assert.equal(blockedAtHub.allowed, false);
+  assert.equal(blockedAtHub.reason, 'peer_not_allowed');
+
+  // Re-grant Hub, revoke sibling -> sibling blocked while still listed in knownPeers
+  grantPeerControl(cfg, { nodeId: 'node-hub-1', nodeName: 'tungstalker-ubuntu24', grantedBy: 'owner' });
+  const revSib = revokePeerControl(cfg, 'node-679f1574');
+  assert.equal(revSib.removed, true);
+  assert.equal(isPeerControlAllowed(cfg, 'node-679f1574'), false);
+  const blockedAtOrigin = checkRequestControlPermission(
+    cfg,
+    { headers: { 'x-tunlink-origin-node': 'node-679f1574' } },
+    { isLocal: false, peerNodeId: 'node-hub-1' }
+  );
+  assert.equal(blockedAtOrigin.allowed, false);
+  assert.equal(blockedAtOrigin.reason, 'origin_not_allowed');
+  const afterRevokePerm = listControlPermissions(cfg, []).find((p) => p.nodeId === 'node-679f1574');
+  assert.ok(afterRevokePerm);
+  assert.equal(afterRevokePerm.allowed, false);
+});
+
+test('Newly added Swarm siblings in knownPeers are listed and can be granted/revoked independently', () => {
+  const cfg = makeMemberSwarmConfig();
+  cfg.swarms['swarm-node-hub-1'].knownPeers = {
+    'node-new-4': { nodeId: 'node-new-4', nodeName: 'New-Win-4', platform: 'win32', online: true },
+    'node-new-5': { nodeId: 'node-new-5', nodeName: 'New-Mac-5', platform: 'darwin', online: false }
+  };
+
+  let perms = listControlPermissions(cfg, []);
+  const m4 = perms.find((p) => p.nodeId === 'node-new-4');
+  const m5 = perms.find((p) => p.nodeId === 'node-new-5');
+  assert.equal(m4?.allowed, false);
+  assert.equal(m4?.online, true);
+  assert.equal(m5?.allowed, false);
+  assert.equal(m5?.online, false);
+
+  // Can grant without allowSwarmSibling once present in knownPeers
+  const g4 = grantPeerControl(cfg, { nodeId: 'node-new-4', nodeName: 'New-Win-4', grantedBy: 'owner' });
+  assert.equal(g4.ok, true);
+  assert.equal(isPeerControlAllowed(cfg, 'node-new-4'), true);
+  assert.equal(isPeerControlAllowed(cfg, 'node-new-5'), false);
+
+  perms = listControlPermissions(cfg, []);
+  assert.equal(perms.find((p) => p.nodeId === 'node-new-4')?.allowed, true);
+  assert.equal(perms.find((p) => p.nodeId === 'node-new-5')?.allowed, false);
+});
+
+test('Swarm sibling security: unpaired host, self ID, blocked peers are rejected and orphaned entries prune on Hub removal', () => {
+  const unpaired = {
+    nodeId: 'node-lonely',
+    nodeName: 'Lonely',
+    controlPin: '111-222',
+    pairPassword: '111-222',
+    controlAclInitialized: true,
+    controlAllowedPeers: {},
+    trustedPeers: {},
+    blockedPeers: []
+  };
+  assert.equal(canGrantPeerControl(unpaired, { nodeId: 'node-stranger', allowSwarmSibling: true }), false);
+  const resUnpaired = grantPeerControl(unpaired, { nodeId: 'node-stranger', allowSwarmSibling: true });
+  assert.equal(resUnpaired.ok, false);
+
+  const cfg = makeMemberSwarmConfig();
+  assert.equal(grantPeerControl(cfg, { nodeId: 'node-thinkpad-2', allowSwarmSibling: true }).ok, false);
+
+  cfg.blockedPeers.push({ nodeId: 'node-bad-9', nodeName: 'Bad' });
+  assert.equal(grantPeerControl(cfg, { nodeId: 'node-bad-9', allowSwarmSibling: true }).ok, false);
+
+  // Grant sibling then remove Hub -> ensureControlAclConfig prunes orphaned sibling permission
+  const g = grantPeerControl(cfg, {
+    nodeId: 'node-679f1574',
+    nodeName: 'tun-ubun-3080',
+    viaHubNodeId: 'node-hub-1',
+    swarmId: 'swarm-node-hub-1',
+    allowSwarmSibling: true
+  });
+  assert.equal(g.ok, true);
+  delete cfg.trustedPeers['node-hub-1'];
+  delete cfg.swarms['swarm-node-hub-1'];
+
+  const pruned = ensureControlAclConfig(cfg);
+  assert.equal(pruned, true);
+  assert.equal(isPeerControlAllowed(cfg, 'node-679f1574'), false);
+  assert.equal(cfg.controlAllowedPeers['node-679f1574'], undefined);
 });

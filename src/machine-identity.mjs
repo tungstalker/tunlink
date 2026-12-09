@@ -366,15 +366,28 @@ export function reconcileDuplicatePeerByHardware(
       }
       sw.memberNodeIds = nextMembers;
     }
+    if (sw.knownPeers && typeof sw.knownPeers === 'object' && oldNodeId in sw.knownPeers) {
+      if (!(newNodeId in sw.knownPeers)) {
+        sw.knownPeers[newNodeId] = { ...sw.knownPeers[oldNodeId], nodeId: newNodeId };
+      }
+      delete sw.knownPeers[oldNodeId];
+    }
   }
 
   // Transfer Control ACL permission
   if (config.controlAllowedPeers && typeof config.controlAllowedPeers === 'object') {
     if (oldNodeId in config.controlAllowedPeers) {
       if (!(newNodeId in config.controlAllowedPeers)) {
-        config.controlAllowedPeers[newNodeId] = config.controlAllowedPeers[oldNodeId];
+        const oldAcl = config.controlAllowedPeers[oldNodeId];
+        config.controlAllowedPeers[newNodeId] =
+          oldAcl && typeof oldAcl === 'object' ? { ...oldAcl, nodeId: newNodeId } : oldAcl;
       }
       delete config.controlAllowedPeers[oldNodeId];
+    }
+    for (const aclEntry of Object.values(config.controlAllowedPeers)) {
+      if (aclEntry && typeof aclEntry === 'object' && aclEntry.viaHubNodeId === oldNodeId) {
+        aclEntry.viaHubNodeId = newNodeId;
+      }
     }
   }
 

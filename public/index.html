@@ -415,7 +415,7 @@
                     <h2>⚡ Bản đồ Luồng Điện Hệ thống (Live Topology)</h2>
                     <span id="topo-live-pill" class="pill pill-ok">🟢 Sẵn sàng • Kéo thả &amp; Zoom</span>
                   </div>
-                  <span class="muted small-text">Kéo thả các máy, cuộn chuột / chụm tay để zoom — xem trực tiếp Local LLM đang chạy, máy đang điều khiển nhau, API ra thế giới &amp; Swarm</span>
+                  <span class="muted small-text">Kéo thả các máy, cuộn chuột / chụm tay để zoom — xem trực tiếp Local LLM, Phần mềm AI (Antigravity, OpenCode, Claude, Gemini), External API &amp; Bản Web quanh từng máy</span>
                 </div>
                 <div class="topo-controls">
                   <div class="topo-zoom-group" role="group" aria-label="Zoom">
@@ -451,10 +451,10 @@
 
               <div class="topo-legend">
                 <div class="topo-legend-items">
-                  <span class="topo-leg-dot"><span class="topo-leg-swatch" style="background:#22d3ee;"></span>Local LLM đang chạy</span>
-                  <span class="topo-leg-dot"><span class="topo-leg-swatch" style="background:#fbbf24;"></span>Điều khiển / Remote</span>
-                  <span class="topo-leg-dot"><span class="topo-leg-swatch" style="background:#a78bfa;"></span>API ra thế giới (/v1) &amp; Cloud</span>
-                  <span class="topo-leg-dot"><span class="topo-leg-swatch" style="background:#34d399;"></span>Swarm &amp; Liên minh</span>
+                  <span class="topo-leg-dot"><span class="topo-leg-swatch" style="background:#22d3ee;"></span>Local LLM / Bản Web</span>
+                  <span class="topo-leg-dot"><span class="topo-leg-swatch" style="background:#fbbf24;"></span>CLI (Antigravity / OpenCode / Claude) &amp; Remote</span>
+                  <span class="topo-leg-dot"><span class="topo-leg-swatch" style="background:#a78bfa;"></span>External API &amp; Cổng /v1</span>
+                  <span class="topo-leg-dot"><span class="topo-leg-swatch" style="background:#34d399;"></span>Phần mềm AI &amp; Swarm</span>
                 </div>
                 <span class="topo-legend-hint">💡 Bấm node để xem chi tiết • Bấm đúp máy để Điều khiển &amp; Remote</span>
               </div>
@@ -516,6 +516,7 @@
                     <button type="button" id="btn-refresh-telemetry" class="btn btn-ghost btn-xs">🔄 Thông số</button>
                   </div>
                 </div>
+                <div id="home-detail-ai-stack" class="home-detail-ai-stack hidden"></div>
 
                 <div id="control-acl-relation-box" class="control-acl-relation-box hidden"></div>
 
@@ -2290,6 +2291,68 @@
               <div id="aipool-providers-list" class="files-list mt-12"></div>
             </section>
 
+            <section id="aipool-webai-card" class="card mt-12">
+              <div class="card-head">
+                <h2>🌐 Kênh AI Bản Web (Gemini Web, AI Studio, ChatGPT Web, Claude Web...)</h2>
+                <span id="aipool-webai-pill" class="pill pill-idle">0 kênh Bản Web</span>
+              </div>
+              <p class="muted small-text">
+                Cấu hình và kiểm tra các nền tảng <strong>Bản Web</strong> (hoặc gắn thêm Bridge API chuẩn OpenAI nếu có) để TunLink tự động xoay vòng, hiển thị trạng thái cấu hình trên Trang chủ và mở nhanh kèm chép prompt khi cần.
+              </p>
+              <div id="webai-preset-strip" class="webai-preset-strip mt-8">
+                <button type="button" class="btn btn-secondary btn-xs" data-webai-quick="gemini-web">✨ + Gemini Web</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-webai-quick="aistudio-web">🧪 + Google AI Studio</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-webai-quick="chatgpt-web">💬 + ChatGPT Web</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-webai-quick="claude-web">🟠 + Claude Web</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-webai-quick="deepseek-web">🐋 + DeepSeek Web</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-webai-quick="perplexity-web">🔍 + Perplexity Web</button>
+              </div>
+              <form id="aipool-webai-form" class="task-form mt-12">
+                <div class="form-row">
+                  <label>
+                    <span>Loại Bản Web</span>
+                    <select id="ap-web-preset">
+                      <option value="gemini-web">✨ Google Gemini Web</option>
+                      <option value="aistudio-web">🧪 Google AI Studio (Web)</option>
+                      <option value="chatgpt-web">💬 ChatGPT Web</option>
+                      <option value="claude-web">🟠 Claude Web</option>
+                      <option value="deepseek-web">🐋 DeepSeek Web</option>
+                      <option value="perplexity-web">🔍 Perplexity Web</option>
+                      <option value="custom-web">🌐 Custom Web AI</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Tên hiển thị *</span>
+                    <input id="ap-web-name" type="text" placeholder="VD: Gemini Web Cá nhân" required />
+                  </label>
+                  <label>
+                    <span>URL Bản Web *</span>
+                    <input id="ap-web-url" type="url" placeholder="https://gemini.google.com/app" required />
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>
+                    <span>Bridge API URL chuẩn /v1 (tùy chọn để AI gọi tự động)</span>
+                    <input id="ap-web-bridge" type="text" placeholder="http://127.0.0.1:8080/v1 (bỏ trống = mở trình duyệt + copy prompt)" />
+                  </label>
+                  <label>
+                    <span>Gán cho máy Worker (tùy chọn)</span>
+                    <select id="ap-web-node">
+                      <option value="">🌐 Dùng chung cả cụm</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-footer">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="ap-web-share" checked />
+                    <span>🌐 Chia sẻ trạng thái &amp; kênh Web cho các máy trong cụm</span>
+                  </label>
+                  <button type="submit" class="btn btn-primary btn-xs">➕ Lưu kênh Bản Web</button>
+                </div>
+              </form>
+              <div id="aipool-webai-list" class="files-list mt-12"></div>
+            </section>
+
             <section id="aipool-quota-card" class="card mt-12">
               <div class="card-head">
                 <div>
@@ -2406,6 +2469,18 @@
 
                 <div class="form-footer">
                   <div style="display:flex;flex-direction:column;gap:6px;">
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="ap-rot-auto-escalate" checked />
+                      <span>⚡ Tự đẩy tác vụ nặng sang External API / CLI khi Local AI không xử lý được hoặc quá tải</span>
+                    </label>
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="ap-rot-prefer-api" />
+                      <span>☁️ Ưu tiên External API trước Local AI (Cloud-First)</span>
+                    </label>
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="ap-rot-web-ai" checked />
+                      <span>🌐 Cho phép xoay vòng &amp; mở nhanh AI Bản Web (Gemini Web, ChatGPT, Claude Web...)</span>
+                    </label>
                     <label class="checkbox-inline">
                       <input type="checkbox" id="ap-rot-safe-antiban" checked />
                       <span>🛡️ Chế độ xoay vòng An toàn (Anti-Ban: chỉ xoay chéo giữa các hãng khác nhau, tránh xoay nhiều tài khoản cùng 1 hãng)</span>
