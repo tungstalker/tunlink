@@ -1535,6 +1535,7 @@ function renderAll() {
     window.TunLinkWorklogDaily.onMeshUpdated(meshData);
   }
   renderStorageSettings();
+  if (typeof renderIncidentAndHostCache === 'function') renderIncidentAndHostCache();
   syncSidebarModulesFromServer(meshData.sidebarModules);
 }
 
@@ -2223,6 +2224,72 @@ document.getElementById('update-pill')?.addEventListener('click', () => {
 
 document.getElementById('btn-settings-update-latest')?.addEventListener('click', () => {
   document.getElementById('btn-check-update')?.click();
+});
+
+function renderIncidentAndHostCache() {
+  const banner = document.getElementById('system-incident-banner');
+  const titleEl = document.getElementById('system-incident-title');
+  const descEl = document.getElementById('system-incident-desc');
+  const inc = meshData?.lastIncident || meshData?.updater?.lastIncident || null;
+  if (banner) {
+    if (inc && !inc.dismissed) {
+      banner.classList.remove('hidden');
+      if (titleEl) titleEl.textContent = `🛡️ ${inc.title || 'Hệ thống đã tự động Rollback để bảo vệ ổn định'}`;
+      if (descEl) {
+        const dt = inc.createdAt ? ` (${new Date(inc.createdAt).toLocaleString('vi-VN')})` : '';
+        descEl.textContent = `${inc.reason || ''}${dt}`;
+      }
+    } else {
+      banner.classList.add('hidden');
+    }
+  }
+
+  const cacheEl = document.getElementById('update-host-cache-info');
+  if (cacheEl) {
+    const hc = meshData?.hostUpdateCache || meshData?.updater?.hostMirror;
+    if (hc?.available) {
+      const mb = ((Number(hc.sizeBytes) || 0) / (1024 * 1024)).toFixed(2);
+      const shaShort = String(hc.bundleSha256 || '').slice(0, 10);
+      cacheEl.textContent = `✅ Đã cache sẵn v${hc.version || hc.shortSha} (${hc.shortSha}) • ${mb} MB • SHA-256: ${shaShort}... — Các máy Client có thể tự tải về từ Host.`;
+    } else {
+      cacheEl.textContent = 'Chưa tạo gói cache — Host sẽ tự tạo ngay sau khi khởi động/cập nhật ổn định hoặc bấm nút bên phải.';
+    }
+  }
+}
+
+document.getElementById('btn-dismiss-incident')?.addEventListener('click', async () => {
+  try {
+    await fetch('/api/system/incidents/dismiss', { method: 'POST' });
+    document.getElementById('system-incident-banner')?.classList.add('hidden');
+    if (meshData?.lastIncident) meshData.lastIncident.dismissed = true;
+    showToast('Đã đóng thông báo sự cố (bản lỗi vẫn tiếp tục được chặn tự cập nhật lại).');
+  } catch {}
+});
+
+document.getElementById('btn-stage-update-cache')?.addEventListener('click', async () => {
+  const btn = document.getElementById('btn-stage-update-cache');
+  const prev = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang đóng gói cache...';
+  }
+  try {
+    const res = await fetch('/api/update/stage-cache', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      showToast(`❌ ${data.error || 'Không tạo được gói cache.'}`);
+    } else {
+      showToast(`📦 Đã cache sẵn bản ${data.version || data.shortSha} trên máy Host cho Client tải về!`);
+      fetchMesh();
+    }
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prev || '📦 Tạo gói Cache cho Client';
+    }
+  }
 });
 
 let cachedGhVersions = [];
@@ -14084,7 +14151,7 @@ window.transferSwarmHostToNode = async function (nodeId, nodeName = '') {
   const prevText = btn ? btn.textContent : '';
   if (btn) {
     btn.disabled = true;
-    btn.textContent = `⏳ [1/3] Đang bật Tunnel & bàn giao sang ${label}...`;
+    btn.textContent = `⏳ [1/3] Đang nén data/, giải nén lên ${label} & kiểm tra Cloudflare...`;
   }
 
   try {
@@ -14129,18 +14196,26 @@ window.transferSwarmHostToNode = async function (nodeId, nodeName = '') {
       return;
     }
     if (!res.ok || !data.ok) {
-      showToast(`❌ ${data.error || `Không dời được Host sang ${label}.`}`);
+      if (data.rolledBack || data.rolledBackTarget) {
+        showToast(`🛡️ ${data.error || `Chuyển Host thất bại — đã tự động Rollback về máy Host cũ!`}`);
+        fetchMesh();
+      } else {
+        showToast(`❌ ${data.error || `Không dời được Host sang ${label}.`}`);
+      }
       return;
     }
 
+    const migInfo = data.dataMigrated?.fileCount
+      ? ` (đã nén & giải nén ${data.dataMigrated.fileCount} tệp data/)`
+      : '';
     const nextUrl = data.publicUrl || data.targetLanUrl || '';
     const box = document.getElementById('home-host-transfer-box');
     if (box) box.dataset.renderKey = '';
     lastHomeGridFp = '';
 
     if (data.tunnelTransferred && data.publicUrl && window.location.origin === data.publicUrl) {
-      if (btn) btn.textContent = `⏳ [2/3] Đang chờ ${data.newHostName || label} tiếp nhận domain...`;
-      showToast(`⏳ Đã bật Tunnel trên "${data.newHostName || label}". Đang chuyển mạch không gián đoạn...`);
+      if (btn) btn.textContent = `⏳ [2/3] Đang xác thực Cloudflare & ${data.newHostName || label}...`;
+      showToast(`⏳ Đã giải nén data & bật Tunnel trên "${data.newHostName || label}"${migInfo}. Đang xác thực ổn định...`);
 
       let cutoverConfirmed = false;
       for (let attempt = 0; attempt < 15; attempt++) {
@@ -14159,14 +14234,14 @@ window.transferSwarmHostToNode = async function (nodeId, nodeName = '') {
 
       if (cutoverConfirmed) {
         if (btn) btn.textContent = `✅ [3/3] ${data.newHostName || label} đã tiếp nhận Host!`;
-        showToast(`✅ ${data.newHostName || label} đã tiếp nhận Host thành công! Đang tải lại giao diện...`);
+        showToast(`✅ ${data.newHostName || label} đã tiếp nhận Host & Cloudflare thành công${migInfo}! Đang tải lại...`);
         setTimeout(() => window.location.reload(), 600);
         return;
       }
 
-      showToast(`👑 Đã dời Host sang "${data.newHostName || label}"! Nếu trang chưa tự chuyển, mở: ${nextUrl}`);
+      showToast(`⚠️ Chưa xác nhận được domain trên "${data.newHostName || label}". Nếu chuyển mạch lỗi, hệ thống sẽ tự Rollback về Host cũ!`);
     } else {
-      showToast(`👑 Đã dời Host làm chủ Swarm sang "${data.newHostName || label}" thành công!${nextUrl ? ` (${nextUrl})` : ''}`);
+      showToast(`✅ Đã dời Host sang "${data.newHostName || label}" thành công${migInfo}!${nextUrl ? ` (${nextUrl})` : ''}`);
     }
 
     await fetchMesh();

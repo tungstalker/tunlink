@@ -1,8 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { ROOT_DIR } from './config.mjs';
+import { ROOT_DIR, DATA_DIR } from './config.mjs';
+import {
+  stageHostUpdateBundle,
+  getHostUpdateManifest,
+  getUpdateCacheDir,
+  writeUpdateTransaction,
+  readSystemIncident
+} from './update-mirror.mjs';
 
 const execFileAsync = promisify(execFile);
 export const UPDATE_RESTART_CODE = 75;
@@ -126,15 +134,30 @@ function parseGitHubOwnerRepo(remoteUrl) {
 }
 
 export class AutoUpdater {
-  constructor({ getConfig, saveConfig = null, isBusy, onBeforeRestart, repoDir = ROOT_DIR }) {
+  constructor({
+    getConfig,
+    saveConfig = null,
+    isBusy,
+    onBeforeRestart,
+    repoDir = ROOT_DIR,
+    dataDir = DATA_DIR,
+    getHostUpdateSource = null,
+    getTunnelSnapshot = null,
+    getAppVersion = null
+  }) {
     this.getConfig = getConfig;
     this.saveConfig = saveConfig;
     this.isBusy = isBusy;
     this.onBeforeRestart = onBeforeRestart;
     this.repoDir = repoDir;
+    this.dataDir = dataDir;
+    this.getHostUpdateSource = getHostUpdateSource;
+    this.getTunnelSnapshot = getTunnelSnapshot;
+    this.getAppVersion = getAppVersion;
     this.timer = null;
     this.checking = false;
     this.pendingApply = false;
+    this._pendingHostManifest = null;
     this.state = {
       available: false,
       gitFound: false,
@@ -146,6 +169,9 @@ export class AutoUpdater {
       behindCount: 0,
       latestMessage: null,
       remoteUrl: null,
+      updateSource: 'github',
+      hostSourceName: null,
+      hostMirror: getHostUpdateManifest(this.dataDir),
       status: 'idle', // idle | checking | up-to-date | update-available | updating | rolling-back | restarting | dirty | unsupported | error
       lastCheckedAt: null,
       lastError: null
@@ -156,11 +182,31 @@ export class AutoUpdater {
     const cfg = this.getConfig() || {};
     return {
       ...this.state,
+      hostMirror: this.state.hostMirror || getHostUpdateManifest(this.dataDir),
+      lastIncident: readSystemIncident(this.dataDir),
       autoUpdate: cfg.autoUpdate !== false,
       intervalMin: Number(cfg.autoUpdateIntervalMin) || 10,
       pinnedVersion: cfg.pinnedVersion || null,
       supervised: process.env.TUNLINK_SUPERVISED === '1'
     };
+  }
+
+  async stageLocalCache() {
+    const gitBin = await findGitBinary();
+    if (!gitBin) {
+      return { ok: false, available: false, error: 'Không tìm thấy Git.' };
+    }
+    const ver = typeof this.getAppVersion === 'function' ? (this.getAppVersion() || '') : '';
+    const res = await stageHostUpdateBundle({
+      repoDir: this.repoDir,
+      dataDir: this.dataDir,
+      gitBin,
+      version: ver
+    });
+    if (res?.ok && res?.available) {
+      this.state.hostMirror = res;
+    }
+    return res;
   }
 
   start() {
@@ -299,9 +345,46 @@ export class AutoUpdater {
       } catch {}
 
       const headRes = await runGit(gitBin, ['rev-parse', '--short', 'HEAD'], this.repoDir);
+      const headFullRes = await runGit(gitBin, ['rev-parse', 'HEAD'], this.repoDir);
       this.state.currentCommit = headRes.stdout;
+      const headFull = headFullRes.stdout;
+      this._pendingHostManifest = null;
+      this.state.updateSource = 'github';
+      this.state.hostSourceName = null;
 
-      // Fetch from origin cleanly (no interactive prompt)
+      // 1. Check Host's pre-staged local update cache first (faster LAN / survives offline GitHub for Clients!)
+      if (typeof this.getHostUpdateSource === 'function') {
+        try {
+          const hostSrc = await this.getHostUpdateSource();
+          if (hostSrc && typeof hostSrc.fetch === 'function') {
+            const mRes = await hostSrc.fetch('/api/update/host-manifest', { timeoutMs: 4500 });
+            if (mRes?.ok) {
+              const manifest = await mRes.json().catch(() => null);
+              if (manifest?.available && manifest?.commitSha && manifest.commitSha !== headFull) {
+                let isAlreadyAncestor = false;
+                try {
+                  await runGit(gitBin, ['merge-base', '--is-ancestor', manifest.commitSha, 'HEAD'], this.repoDir, 5000);
+                  isAlreadyAncestor = true;
+                } catch {}
+                if (!isAlreadyAncestor) {
+                  this._pendingHostManifest = { manifest, hostSrc };
+                  this.state.updateSource = 'host';
+                  this.state.hostSourceName = hostSrc.nodeName || hostSrc.nodeId || 'Host';
+                  this.state.remoteCommit = manifest.shortSha || manifest.commitSha.slice(0, 7);
+                  this.state.latestMessage = manifest.message || `Bản cache từ Host ${this.state.hostSourceName}`;
+                  this.state.behindCount = 1;
+                  this.state.available = true;
+                  this.state.status = 'update-available';
+                  this.state.lastCheckedAt = new Date().toISOString();
+                  return this.getState();
+                }
+              }
+            }
+          }
+        } catch {}
+      }
+
+      // 2. Fetch from GitHub origin cleanly (no interactive prompt)
       await runGit(gitBin, ['-c', 'credential.helper=', 'fetch', 'origin', branch, '--tags', '--quiet'], this.repoDir, 25000);
 
       const remoteRes = await runGit(gitBin, ['rev-parse', '--short', `origin/${branch}`], this.repoDir);
@@ -565,47 +648,93 @@ export class AutoUpdater {
       const { branch, detached } = await this._resolveBranch(gitBin);
       this.state.branch = branch;
       const prevHeadFull = (await runGit(gitBin, ['rev-parse', 'HEAD'], this.repoDir)).stdout;
-      await runGit(gitBin, ['-c', 'credential.helper=', 'fetch', 'origin', branch, '--tags', '--quiet'], this.repoDir, 25000);
+      const prevVer = typeof this.getAppVersion === 'function' ? (this.getAppVersion() || '') : '';
+      const incident = readSystemIncident(this.dataDir);
+      const blockedFailedSha = incident?.blockedFailedSha || '';
 
-      const isPullOnlyRuntime = await this._isPullOnlyRuntime(gitBin);
-      const dirtyRes = await runGit(gitBin, ['status', '--porcelain', '--untracked-files=no'], this.repoDir);
-      const hasDirtyTracked = Boolean(dirtyRes.stdout);
-
-      if (detached) {
-        // Re-attach cleanly from rolled-back detached HEAD back onto origin/<branch>
-        await runGit(gitBin, ['checkout', '-B', branch, `origin/${branch}`], this.repoDir, 30000);
-      } else if (hasDirtyTracked) {
-        let matchesRemote = false;
+      let appliedFromHost = false;
+      const pendingHost = this._pendingHostManifest;
+      if (pendingHost?.manifest?.commitSha && pendingHost?.hostSrc?.fetch) {
+        if (!forceApply && blockedFailedSha && pendingHost.manifest.commitSha === blockedFailedSha) {
+          this.state.status = 'error';
+          this.state.lastError = `Bỏ qua bản ${pendingHost.manifest.shortSha || ''} vì từng gây lỗi rollback trước đó.`;
+          return { ok: false, skippedBlockedSha: true, error: this.state.lastError };
+        }
         try {
-          await runGit(gitBin, ['-c', 'core.fileMode=false', 'diff', '--ignore-cr-at-eol', '--quiet', `origin/${branch}`], this.repoDir);
-          matchesRemote = true;
-        } catch {}
+          const bRes = await pendingHost.hostSrc.fetch('/api/update/host-bundle', { timeoutMs: 45000 });
+          if (bRes?.ok) {
+            const arrBuf = await bRes.arrayBuffer();
+            const buf = Buffer.from(arrBuf);
+            const actualSha = crypto.createHash('sha256').update(buf).digest('hex');
+            if (pendingHost.manifest.bundleSha256 && actualSha.toLowerCase() !== pendingHost.manifest.bundleSha256.toLowerCase()) {
+              throw new Error('Bundle SHA-256 từ Host không khớp.');
+            }
+            const cacheDir = getUpdateCacheDir(this.dataDir);
+            if (!fs.existsSync(cacheDir)) fs.mkdirSync(cacheDir, { recursive: true });
+            const incomingBundle = path.join(cacheDir, 'incoming-from-host.bundle');
+            fs.writeFileSync(incomingBundle, buf);
+            await runGit(gitBin, ['bundle', 'verify', incomingBundle], this.repoDir, 15000);
+            await runGit(gitBin, ['fetch', incomingBundle, 'HEAD:refs/remotes/tunlink-host/main', '--tags', '--force'], this.repoDir, 30000);
+            await runGit(gitBin, ['reset', '--hard', 'refs/remotes/tunlink-host/main'], this.repoDir, 30000);
+            try { fs.unlinkSync(incomingBundle); } catch {}
+            appliedFromHost = true;
+            this.state.updateSource = 'host';
+          }
+        } catch {
+          appliedFromHost = false;
+        }
+      }
 
-        let onlyMetadataDirty = false;
-        if (!matchesRemote) {
+      if (!appliedFromHost) {
+        this.state.updateSource = 'github';
+        await runGit(gitBin, ['-c', 'credential.helper=', 'fetch', 'origin', branch, '--tags', '--quiet'], this.repoDir, 25000);
+        const targetRemoteSha = (await runGit(gitBin, ['rev-parse', `origin/${branch}`], this.repoDir)).stdout;
+        if (!forceApply && blockedFailedSha && targetRemoteSha === blockedFailedSha) {
+          this.state.status = 'error';
+          this.state.lastError = `Bỏ qua bản ${targetRemoteSha.slice(0, 7)} vì từng gây lỗi rollback trước đó.`;
+          return { ok: false, skippedBlockedSha: true, error: this.state.lastError };
+        }
+
+        const isPullOnlyRuntime = await this._isPullOnlyRuntime(gitBin);
+        const dirtyRes = await runGit(gitBin, ['status', '--porcelain', '--untracked-files=no'], this.repoDir);
+        const hasDirtyTracked = Boolean(dirtyRes.stdout);
+
+        if (detached) {
+          // Re-attach cleanly from rolled-back detached HEAD back onto origin/<branch>
+          await runGit(gitBin, ['checkout', '-B', branch, `origin/${branch}`], this.repoDir, 30000);
+        } else if (hasDirtyTracked) {
+          let matchesRemote = false;
           try {
-            await runGit(gitBin, ['-c', 'core.fileMode=false', 'diff', '--ignore-cr-at-eol', '--quiet', 'HEAD'], this.repoDir);
-            await runGit(gitBin, ['-c', 'core.fileMode=false', 'diff', '--cached', '--ignore-cr-at-eol', '--quiet', 'HEAD'], this.repoDir);
-            onlyMetadataDirty = true;
+            await runGit(gitBin, ['-c', 'core.fileMode=false', 'diff', '--ignore-cr-at-eol', '--quiet', `origin/${branch}`], this.repoDir);
+            matchesRemote = true;
           } catch {}
-        }
 
-        // Pull-Only runtime (Ubuntu/User PC), manual click, or metadata-only/zero-diff working tree -> sync cleanly (data/ is gitignored!)
-        if (forceApply || matchesRemote || isPullOnlyRuntime || onlyMetadataDirty) {
-          await runGit(gitBin, ['reset', '--hard', `origin/${branch}`], this.repoDir, 30000);
-        } else {
-          this.state.status = 'dirty';
-          this.state.lastError = 'Có chỉnh sửa cục bộ chưa đồng bộ. Hãy bấm nút "🔄 Cập nhật" để đồng bộ theo bản GitHub (không mất data cá nhân).';
-          return { ok: false, error: this.state.lastError };
-        }
-      } else {
-        try {
-          await runGit(gitBin, ['-c', 'credential.helper=', '-c', 'core.fileMode=false', 'pull', '--ff-only', 'origin', branch], this.repoDir, 30000);
-        } catch (pullErr) {
-          if (forceApply || isPullOnlyRuntime) {
+          let onlyMetadataDirty = false;
+          if (!matchesRemote) {
+            try {
+              await runGit(gitBin, ['-c', 'core.fileMode=false', 'diff', '--ignore-cr-at-eol', '--quiet', 'HEAD'], this.repoDir);
+              await runGit(gitBin, ['-c', 'core.fileMode=false', 'diff', '--cached', '--ignore-cr-at-eol', '--quiet', 'HEAD'], this.repoDir);
+              onlyMetadataDirty = true;
+            } catch {}
+          }
+
+          // Pull-Only runtime (Ubuntu/User PC), manual click, or metadata-only/zero-diff working tree -> sync cleanly (data/ is gitignored!)
+          if (forceApply || matchesRemote || isPullOnlyRuntime || onlyMetadataDirty) {
             await runGit(gitBin, ['reset', '--hard', `origin/${branch}`], this.repoDir, 30000);
           } else {
-            throw pullErr;
+            this.state.status = 'dirty';
+            this.state.lastError = 'Có chỉnh sửa cục bộ chưa đồng bộ. Hãy bấm nút "🔄 Cập nhật" để đồng bộ theo bản GitHub (không mất data cá nhân).';
+            return { ok: false, error: this.state.lastError };
+          }
+        } else {
+          try {
+            await runGit(gitBin, ['-c', 'credential.helper=', '-c', 'core.fileMode=false', 'pull', '--ff-only', 'origin', branch], this.repoDir, 30000);
+          } catch (pullErr) {
+            if (forceApply || isPullOnlyRuntime) {
+              await runGit(gitBin, ['reset', '--hard', `origin/${branch}`], this.repoDir, 30000);
+            } else {
+              throw pullErr;
+            }
           }
         }
       }
@@ -630,7 +759,33 @@ export class AutoUpdater {
         if (typeof this.saveConfig === 'function') this.saveConfig(cfg);
       }
 
+      const newHeadFull = (await runGit(gitBin, ['rev-parse', 'HEAD'], this.repoDir)).stdout;
       const newHead = await runGit(gitBin, ['rev-parse', '--short', 'HEAD'], this.repoDir);
+      let newPkgVer = prevVer;
+      try {
+        const pkg = JSON.parse(fs.readFileSync(path.join(this.repoDir, 'package.json'), 'utf8'));
+        if (pkg?.version) newPkgVer = String(pkg.version);
+      } catch {}
+
+      if (!skipRestart && prevHeadFull !== newHeadFull) {
+        const tunnelSnap = typeof this.getTunnelSnapshot === 'function' ? this.getTunnelSnapshot() : null;
+        writeUpdateTransaction(this.dataDir, {
+          id: `upd-${Date.now()}`,
+          status: 'verifying',
+          fromSha: prevHeadFull,
+          fromVersion: prevVer,
+          toSha: newHeadFull,
+          toVersion: newPkgVer,
+          source: this.state.updateSource || 'github',
+          hadActiveTunnel: Boolean(tunnelSnap?.hadActiveTunnel),
+          tunnelMode: tunnelSnap?.tunnelMode || 'manual',
+          publicUrl: tunnelSnap?.publicUrl || '',
+          startedAt: new Date().toISOString(),
+          bootAttempts: 0
+        });
+      }
+
+      this._pendingHostManifest = null;
       this.state.currentCommit = newHead.stdout;
       this.state.detached = false;
       this.state.behindCount = 0;
@@ -638,7 +793,7 @@ export class AutoUpdater {
       this.state.status = skipRestart ? 'up-to-date' : 'restarting';
       this.pendingApply = false;
 
-      console.log(`[TunLink Updater] Đã cập nhật lên commit ${newHead.stdout}! Đang khởi động lại TunLink...`);
+      console.log(`[TunLink Updater] Đã cập nhật lên commit ${newHead.stdout} (nguồn: ${this.state.updateSource})! Đang khởi động lại TunLink...`);
       if (!skipRestart) {
         this._scheduleRestart();
       }
@@ -647,7 +802,8 @@ export class AutoUpdater {
         ok: true,
         restarting: !skipRestart,
         commit: newHead.stdout,
-        message: `Đã cập nhật lên bản mới (${newHead.stdout})! TunLink đang tự khởi động lại...`
+        source: this.state.updateSource,
+        message: `Đã cập nhật lên bản mới (${newHead.stdout} từ ${this.state.updateSource === 'host' ? 'Host Cache' : 'GitHub'})! TunLink đang tự khởi động lại & kiểm tra ổn định...`
       };
     } catch (err) {
       this.state.status = 'error';

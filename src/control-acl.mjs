@@ -230,7 +230,9 @@ const MEMBERSHIP_EXACT_PATHS = new Set([
   '/api/worklog/sync',
   '/api/watchdog/ping',
   '/api/ai-pool/chat',
-  '/api/wol/relay'
+  '/api/wol/relay',
+  '/api/update/host-manifest',
+  '/api/update/host-bundle'
 ]);
 
 export function isControlProtectedPeerPath(pathname, method = 'GET', searchParams = null, headers = null) {

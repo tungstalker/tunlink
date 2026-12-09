@@ -54,6 +54,22 @@ import {
 import { runTerminalCommand } from './terminal.mjs';
 import { BridgeManager } from './bridge.mjs';
 import { AutoUpdater } from './updater.mjs';
+import {
+  getHostUpdateManifest,
+  getHostUpdateBundlePath,
+  readUpdateTransaction,
+  writeUpdateTransaction,
+  readSystemIncident,
+  recordSystemIncident,
+  dismissSystemIncident
+} from './update-mirror.mjs';
+import {
+  packDataDirectory,
+  verifyAndUnpackDataArchive,
+  createDataBackupFile,
+  restoreDataBackupFile,
+  mergeMigratedHostConfig
+} from './host-migration.mjs';
 import { AutoPushManager } from './auto-push.mjs';
 import { AiPoolManager } from './ai-pool.mjs';
 import { CloudHubManager } from './cloud-hub.mjs';
@@ -220,7 +236,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.23';
+let APP_VERSION = '5.18.24';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -1812,6 +1828,32 @@ const updater = new AutoUpdater({
   getConfig: () => config,
   saveConfig,
   isBusy: () => busyState.busy,
+  dataDir: DATA_DIR,
+  getAppVersion: () => APP_VERSION,
+  getTunnelSnapshot: () => {
+    const tState = tunnel.getState();
+    const tMode = config.tunnelMode || 'manual';
+    const hasCf = ['named', 'config', 'quick'].includes(tMode) &&
+      (tState.status === 'running' || Boolean(config.cfTunnelToken || config.cfTunnelConfig));
+    return {
+      hadActiveTunnel: Boolean(hasCf),
+      tunnelMode: tMode,
+      publicUrl: tunnel.getActivePublicUrl() || config.publicUrl || ''
+    };
+  },
+  getHostUpdateSource: async () => {
+    const activeId = getActiveSwarmId(config);
+    const linked = await getLinkedNodes();
+    const hostId = resolveSwarmHostNodeId(config, activeId, linked);
+    if (!hostId || hostId === config.nodeId) return null;
+    const hostResolved = findLinkedTarget(hostId, null);
+    if (!hostResolved || hostResolved.isSelf || !hostResolved.node?.online) return null;
+    return {
+      nodeId: hostId,
+      nodeName: hostResolved.node.nodeName || hostId,
+      fetch: (p, init = {}) => peerFetch(hostResolved, p, init)
+    };
+  },
   onBeforeRestart: async () => {
     discovery.stop();
     agentTunnel.stop();
@@ -2035,12 +2077,12 @@ function sendJson(res, status, data, extraHeaders = {}) {
   res.end(body);
 }
 
-async function readJsonBody(req) {
+async function readJsonBody(req, maxBytes = 10 * 1024 * 1024) {
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > 10 * 1024 * 1024) throw new Error('Payload too large');
+    if (total > maxBytes) throw new Error('Payload too large');
     chunks.push(chunk);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
@@ -2526,8 +2568,46 @@ function resolveSwarmHostNodeId(cfg, activeSwarmId, nodes = []) {
 }
 
 let pendingSelfHostTakeover = null;
+let pendingHostTakeoverRollback = null;
 
-async function executeHostTransferOut({ targetNodeId, publicUrl, cfTunnelToken }) {
+async function verifyTargetDirectHealth(resolvedTarget, expectedNodeId) {
+  for (let i = 0; i < 3; i++) {
+    try {
+      const hRes = await peerFetch(resolvedTarget, '/api/health', { timeoutMs: 4000 });
+      if (hRes.ok) {
+        const hData = await hRes.json().catch(() => null);
+        if (hData && hData.nodeId === expectedNodeId) {
+          return { ok: true, health: hData };
+        }
+      }
+    } catch {}
+    await new Promise((r) => setTimeout(r, 900));
+  }
+  return { ok: false };
+}
+
+async function verifyPublicUrlReachesNode(publicUrl, expectedNodeId, maxWaitMs = 20000) {
+  if (!publicUrl) return true;
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      const res = await fetch(`${publicUrl.replace(/\/+$/, '')}/api/health`, { signal: controller.signal });
+      clearTimeout(timer);
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && data.nodeId === expectedNodeId) {
+          return true;
+        }
+      }
+    } catch {}
+    await new Promise((r) => setTimeout(r, 1800));
+  }
+  return false;
+}
+
+async function executeHostTransferOut({ targetNodeId, publicUrl, cfTunnelToken, viaPublicCloudflare = false }) {
   const resolved = findLinkedTarget(targetNodeId, null);
   if (!resolved || resolved.isSelf) {
     return { status: 400, body: { ok: false, error: 'Hãy chọn một máy khác trong Swarm để dời Host.' } };
@@ -2553,11 +2633,37 @@ async function executeHostTransferOut({ targetNodeId, publicUrl, cfTunnelToken }
     }
   }
 
+  const targetName = resolved.node.nodeName || targetNodeId;
+  const migrationId = `mig-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  const prevSourceSnapshot = {
+    publicUrl: config.publicUrl || '',
+    tunnelMode: config.tunnelMode || 'manual',
+    cfTunnelToken: config.cfTunnelToken || '',
+    cfTunnelConfig: config.cfTunnelConfig || '',
+    cfTunnelName: config.cfTunnelName || '',
+    slotAuthority: Boolean(config.slotAuthority)
+  };
+  let sourceBackup = null;
+  try {
+    sourceBackup = createDataBackupFile(DATA_DIR, `pre-transfer-source-${migrationId}`);
+  } catch {}
+
+  let packedData = null;
+  try {
+    packedData = packDataDirectory(DATA_DIR);
+  } catch (err) {
+    return { status: 500, body: { ok: false, error: `Không nén được thư mục data trước khi dời Host: ${err.message}` } };
+  }
+
   const resolvedToken = String(cfTunnelToken || config.cfTunnelToken || '').trim();
   const bundle = !resolvedToken ? extractCloudflaredBundle(config) : null;
   const mode = resolvedToken ? 'named' : (bundle ? 'config' : 'manual');
 
   const takeoverPayload = {
+    migrationId,
+    dataArchiveBase64: packedData.buffer.toString('base64'),
+    dataArchiveSha256: packedData.sha256,
+    dataFileCount: packedData.fileCount,
     publicUrl: resolvedPublicUrl,
     tunnelMode: mode,
     cfTunnelToken: mode === 'named' ? resolvedToken : '',
@@ -2568,12 +2674,24 @@ async function executeHostTransferOut({ targetNodeId, publicUrl, cfTunnelToken }
     previousHostNodeId: config.nodeId
   };
 
-  const remoteRes = await peerFetch(resolved, '/api/remote/host-takeover', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(takeoverPayload),
-    timeoutMs: 35000
-  });
+  let remoteRes;
+  try {
+    remoteRes = await peerFetch(resolved, '/api/remote/host-takeover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(takeoverPayload),
+      timeoutMs: 65000
+    });
+  } catch (err) {
+    return {
+      status: 502,
+      body: {
+        ok: false,
+        error: `Lỗi gửi gói dữ liệu sang "${targetName}": ${err.message}. Máy Host cũ vẫn giữ nguyên 100%.`
+      }
+    };
+  }
+
   const remoteData = await remoteRes.json().catch(() => ({}));
   if (!remoteRes.ok) {
     return {
@@ -2581,33 +2699,65 @@ async function executeHostTransferOut({ targetNodeId, publicUrl, cfTunnelToken }
       body: {
         ...remoteData,
         ok: false,
-        error: remoteData.error || `Máy đích "${resolved.node.nodeName || targetNodeId}" từ chối tiếp quản Host.`
+        error: remoteData.error || `Máy đích "${targetName}" từ chối tiếp quản Host.`
       }
     };
   }
 
-  if (mode === 'named' || mode === 'config') {
-    config.cfTunnelToken = '';
-    config.cfTunnelConfig = '';
-    config.cfTunnelName = '';
-  }
-  config.tunnelMode = 'manual';
-  config.publicUrl = '';
-  config.slotAuthority = false;
-  if (resolvedPublicUrl && config.trustedPeers?.[targetNodeId]) {
-    config.trustedPeers[targetNodeId].remoteUrl = resolvedPublicUrl;
-  }
-  addMemberSwarm(config, {
-    hubNodeId: targetNodeId,
-    hubNodeName: resolved.node.nodeName || targetNodeId
-  });
-  setActiveSwarm(config, `swarm-${targetNodeId}`);
-  ensureSwarmState(config);
-  syncNodeSlots(config, saveConfig);
-  saveConfig(config);
+  const performRollback = async (reason) => {
+    try {
+      await peerFetch(resolved, '/api/remote/host-takeover-rollback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ migrationId }),
+        timeoutMs: 25000
+      }).catch(() => {});
 
-  const cutoverDelayMs = 2500;
-  setTimeout(async () => {
+      config.publicUrl = prevSourceSnapshot.publicUrl;
+      config.tunnelMode = prevSourceSnapshot.tunnelMode;
+      config.cfTunnelToken = prevSourceSnapshot.cfTunnelToken;
+      config.cfTunnelConfig = prevSourceSnapshot.cfTunnelConfig;
+      config.cfTunnelName = prevSourceSnapshot.cfTunnelName;
+      config.slotAuthority = prevSourceSnapshot.slotAuthority;
+      saveConfig(config);
+
+      if (prevSourceSnapshot.tunnelMode === 'named' && prevSourceSnapshot.cfTunnelToken) {
+        await tunnel.startNamedTunnel(prevSourceSnapshot.cfTunnelToken, { waitForRegisteredMs: 15000 }).catch(() => {});
+      } else if (prevSourceSnapshot.tunnelMode === 'config' && prevSourceSnapshot.cfTunnelConfig) {
+        await tunnel.startConfigTunnel({
+          configPath: prevSourceSnapshot.cfTunnelConfig,
+          tunnelName: prevSourceSnapshot.cfTunnelName,
+          waitForRegisteredMs: 15000
+        }).catch(() => {});
+      }
+
+      recordSystemIncident(DATA_DIR, {
+        type: 'host_transfer_rollback',
+        title: `Chuyển Host sang "${targetName}" thất bại — Đã tự động Rollback về máy Host cũ`,
+        reason,
+        fromVersion: APP_VERSION,
+        failedVersion: targetName,
+        sourceBackupPath: sourceBackup?.backupPath || ''
+      });
+    } catch {}
+  };
+
+  // Verify Target responds cleanly on direct LAN/peer health before cutting over Source Cloudflare!
+  const directCheck = await verifyTargetDirectHealth(resolved, targetNodeId);
+  if (!directCheck.ok) {
+    const errReason = `Máy đích "${targetName}" không vượt qua kiểm tra sức khỏe (/api/health) sau khi giải nén data.`;
+    await performRollback(errReason);
+    return {
+      status: 502,
+      body: {
+        ok: false,
+        rolledBack: true,
+        error: `${errReason} Hệ thống đã tự động Rollback an toàn về máy Host cũ!`
+      }
+    };
+  }
+
+  const finalizeCutover = async () => {
     try {
       if (mode === 'named' || mode === 'config') {
         tunnel.stop();
@@ -2616,22 +2766,108 @@ async function executeHostTransferOut({ targetNodeId, publicUrl, cfTunnelToken }
           matchConfigName: mode === 'config' ? 'tunlink-host-config.yml' : ''
         }).catch(() => {});
       }
+
+      if (resolvedPublicUrl && mode !== 'manual') {
+        const cfOk = await verifyPublicUrlReachesNode(resolvedPublicUrl, targetNodeId, 20000);
+        if (!cfOk) {
+          const cfErr = `Domain Cloudflare (${resolvedPublicUrl}) bị treo hoặc chưa trỏ về "${targetName}" sau khi chuyển mạch.`;
+          await performRollback(cfErr);
+          return { ok: false, rolledBack: true, error: `${cfErr} Đã tự động Rollback về Host cũ!` };
+        }
+      }
+
+      if (mode === 'named' || mode === 'config') {
+        config.cfTunnelToken = '';
+        config.cfTunnelConfig = '';
+        config.cfTunnelName = '';
+      }
+      config.tunnelMode = 'manual';
+      config.publicUrl = '';
+      config.slotAuthority = false;
+      if (resolvedPublicUrl && config.trustedPeers?.[targetNodeId]) {
+        config.trustedPeers[targetNodeId].remoteUrl = resolvedPublicUrl;
+      }
+      addMemberSwarm(config, {
+        hubNodeId: targetNodeId,
+        hubNodeName: targetName
+      });
+      setActiveSwarm(config, `swarm-${targetNodeId}`);
+      ensureSwarmState(config);
+      syncNodeSlots(config, saveConfig);
+      saveConfig(config);
+
+      await peerFetch(resolved, '/api/remote/host-takeover-commit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ migrationId }),
+        timeoutMs: 15000
+      }).catch(() => {});
+
       discovery.syncAll();
       desktopTunnelClient.syncPeers();
-    } catch {}
-  }, cutoverDelayMs);
+      return { ok: true, verified: true };
+    } catch (err) {
+      await performRollback(`Lỗi khi chuyển mạch Host: ${err.message}`);
+      return { ok: false, rolledBack: true, error: err.message };
+    }
+  };
+
+  if (viaPublicCloudflare && mode !== 'manual') {
+    setTimeout(() => {
+      finalizeCutover().catch(() => {});
+    }, 1500);
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        migrationId,
+        newHostNodeId: targetNodeId,
+        newHostName: targetName,
+        publicUrl: resolvedPublicUrl,
+        tunnelMode: mode,
+        tunnelTransferred: true,
+        registered: Boolean(remoteData.registered),
+        dataMigrated: {
+          fileCount: packedData.fileCount,
+          compressedBytes: packedData.compressedBytes,
+          sha256: packedData.sha256
+        },
+        cutoverDelayMs: 2500,
+        cutoverVerifying: true,
+        targetLanUrl: resolved.node.lanUrl || ''
+      }
+    };
+  }
+
+  const cutRes = await finalizeCutover();
+  if (!cutRes.ok) {
+    return {
+      status: 502,
+      body: {
+        ok: false,
+        rolledBack: Boolean(cutRes.rolledBack),
+        error: cutRes.error || 'Chuyển mạch Cloudflare thất bại — đã rollback về máy Host cũ.'
+      }
+    };
+  }
 
   return {
     status: 200,
     body: {
       ok: true,
+      migrationId,
       newHostNodeId: targetNodeId,
-      newHostName: resolved.node.nodeName || targetNodeId,
+      newHostName: targetName,
       publicUrl: resolvedPublicUrl,
       tunnelMode: mode,
       tunnelTransferred: mode !== 'manual',
       registered: Boolean(remoteData.registered),
-      cutoverDelayMs,
+      dataMigrated: {
+        fileCount: packedData.fileCount,
+        compressedBytes: packedData.compressedBytes,
+        sha256: packedData.sha256
+      },
+      cutoverDelayMs: 0,
       targetLanUrl: resolved.node.lanUrl || ''
     }
   };
@@ -6035,6 +6271,9 @@ async function handleRequest(req, res) {
       '/api/update/check',
       '/api/update/versions',
       '/api/update/rollback',
+      '/api/update/stage-cache',
+      '/api/system/incidents',
+      '/api/system/incidents/dismiss',
       '/api/autopush/now',
       '/api/autopush/status',
       '/api/ai-pool',
@@ -6355,6 +6594,8 @@ async function handleRequest(req, res) {
           filesHistory: filesLog.slice(0, 40),
           history: history.slice(0, 30),
           updater: updater.getState(),
+          hostUpdateCache: getHostUpdateManifest(DATA_DIR),
+          lastIncident: readSystemIncident(DATA_DIR),
           autoPush: autoPush.getState(),
           aiPool: {
             ...aiPool.getPublicState(),
@@ -6554,6 +6795,24 @@ async function handleRequest(req, res) {
           versionLabel: body.version || ''
         });
         return sendJson(res, result.ok ? 200 : 400, result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/update/stage-cache') {
+        const result = await updater.stageLocalCache();
+        return sendJson(res, result.ok ? 200 : 500, result);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/system/incidents') {
+        return sendJson(res, 200, {
+          ok: true,
+          incident: readSystemIncident(DATA_DIR),
+          transaction: readUpdateTransaction(DATA_DIR)
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/system/incidents/dismiss') {
+        const dismissed = dismissSystemIncident(DATA_DIR);
+        return sendJson(res, 200, { ok: true, incident: dismissed });
       }
 
       // Safe Auto-Push to GitHub (2-layer secret guard blocks account/password/data leaks!)
@@ -8650,10 +8909,16 @@ async function handleRequest(req, res) {
         }
 
         if (currentHostId === config.nodeId) {
+          const viaPublicCloudflare = Boolean(
+            req.headers['cf-ray'] ||
+            req.headers['cf-connecting-ip'] ||
+            (config.publicUrl && req.headers.host && config.publicUrl.includes(String(req.headers.host)))
+          );
           const out = await executeHostTransferOut({
             targetNodeId,
             publicUrl: body?.publicUrl,
-            cfTunnelToken: body?.cfTunnelToken
+            cfTunnelToken: body?.cfTunnelToken,
+            viaPublicCloudflare
           });
           return sendJson(res, out.status, out.body);
         }
@@ -12200,13 +12465,19 @@ async function handleRequest(req, res) {
       }
 
       if (!auth.isLocal && isControlProtectedPeerPath(pathname, req.method, url.searchParams, req.headers)) {
+        const isTakeoverRoute =
+          pathname === '/api/remote/host-takeover' ||
+          pathname === '/api/remote/host-takeover-rollback' ||
+          pathname === '/api/remote/host-takeover-commit';
         const isAuthorizedSelfTakeover =
-          pathname === '/api/remote/host-takeover' &&
+          isTakeoverRoute &&
           pendingSelfHostTakeover &&
           pendingSelfHostTakeover.fromHostId === auth.peerNodeId &&
           Date.now() <= pendingSelfHostTakeover.expiresAt;
         if (isAuthorizedSelfTakeover) {
-          pendingSelfHostTakeover = null;
+          if (pathname === '/api/remote/host-takeover-commit') {
+            pendingSelfHostTakeover = null;
+          }
         } else {
           const perm = checkRequestControlPermission(config, req, auth);
           if (!perm.allowed) {
@@ -12880,22 +13151,68 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, await applyLocalRdpCredentials({ username, password, port }));
       }
 
+      if (req.method === 'GET' && pathname === '/api/update/host-manifest') {
+        const manifest = getHostUpdateManifest(DATA_DIR);
+        return sendJson(res, 200, {
+          ...manifest,
+          hostNodeId: config.nodeId,
+          hostNodeName: config.nodeName,
+          mobileApk: getMobileApkVersionMeta()
+        });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/update/host-bundle') {
+        const bundlePath = getHostUpdateBundlePath(DATA_DIR);
+        if (!bundlePath || !fs.existsSync(bundlePath)) {
+          return sendJson(res, 404, { error: 'Host chưa tạo gói cache cập nhật.' });
+        }
+        const manifest = getHostUpdateManifest(DATA_DIR);
+        const stat = fs.statSync(bundlePath);
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': stat.size,
+          'X-TunLink-Bundle-Sha256': manifest.bundleSha256 || '',
+          'X-TunLink-Commit': manifest.commitSha || '',
+          'Cache-Control': 'no-store'
+        });
+        fs.createReadStream(bundlePath).pipe(res);
+        return;
+      }
+
       if (req.method === 'POST' && pathname === '/api/remote/host-takeover') {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, 128 * 1024 * 1024);
+        const migrationId = String(body?.migrationId || `mig-${Date.now()}`).trim();
         const prevSnapshot = {
           publicUrl: config.publicUrl || '',
           tunnelMode: config.tunnelMode || 'manual',
           cfTunnelToken: config.cfTunnelToken || '',
           cfTunnelConfig: config.cfTunnelConfig || '',
-          cfTunnelName: config.cfTunnelName || ''
+          cfTunnelName: config.cfTunnelName || '',
+          slotAuthority: Boolean(config.slotAuthority),
+          trustedPeers: structuredClone(config.trustedPeers || {}),
+          blockedPeers: structuredClone(config.blockedPeers || []),
+          nodeSlots: structuredClone(config.nodeSlots || {})
         };
-        const restoreSnapshot = () => {
+        const restoreTargetSnapshot = (backupPath) => {
+          if (backupPath && fs.existsSync(backupPath)) {
+            try { restoreDataBackupFile(backupPath, DATA_DIR); } catch {}
+          }
           config.publicUrl = prevSnapshot.publicUrl;
           config.tunnelMode = prevSnapshot.tunnelMode;
           config.cfTunnelToken = prevSnapshot.cfTunnelToken;
           config.cfTunnelConfig = prevSnapshot.cfTunnelConfig;
           config.cfTunnelName = prevSnapshot.cfTunnelName;
+          config.slotAuthority = prevSnapshot.slotAuthority;
+          config.trustedPeers = prevSnapshot.trustedPeers;
+          config.blockedPeers = prevSnapshot.blockedPeers;
+          config.nodeSlots = prevSnapshot.nodeSlots;
+          saveConfig(config);
         };
+
+        let targetBackup = null;
+        try {
+          targetBackup = createDataBackupFile(DATA_DIR, `pre-takeover-${migrationId}`);
+        } catch {}
 
         let nextPublicUrl = '';
         if (typeof body.publicUrl === 'string' && body.publicUrl.trim()) {
@@ -12905,26 +13222,50 @@ async function handleRequest(req, res) {
             return sendJson(res, 400, { ok: false, error: 'Domain công khai (publicUrl) không hợp lệ.' });
           }
         }
-        const mode = String(body.tunnelMode || 'manual').trim().toLowerCase();
 
+        const prevHostId = String(body.previousHostNodeId || auth.peerNodeId || '').trim();
+        let dataUnpacked = { fileCount: 0, sha256: '' };
+        if (typeof body.dataArchiveBase64 === 'string' && body.dataArchiveBase64.length > 0) {
+          try {
+            const archiveBuf = Buffer.from(body.dataArchiveBase64, 'base64');
+            const unpacked = verifyAndUnpackDataArchive(archiveBuf, DATA_DIR, {
+              expectedSha256: String(body.dataArchiveSha256 || '')
+            });
+            mergeMigratedHostConfig(config, unpacked.hostConfig, { prevHostNodeId: prevHostId });
+            dataUnpacked = { fileCount: unpacked.fileCount, sha256: unpacked.sha256 };
+          } catch (err) {
+            restoreTargetSnapshot(targetBackup?.backupPath);
+            return sendJson(res, 502, {
+              ok: false,
+              rolledBackTarget: true,
+              stage: 'unpack',
+              error: `Giải nén gói data từ Host thất bại: ${err.message}`
+            });
+          }
+        }
+
+        const mode = String(body.tunnelMode || 'manual').trim().toLowerCase();
         let tunnelRegistered = false;
         if (mode === 'named') {
           const tok = String(body.cfTunnelToken || '').trim();
           if (!tok) {
+            restoreTargetSnapshot(targetBackup?.backupPath);
             return sendJson(res, 400, { ok: false, error: 'Thiếu Cloudflare Tunnel Token để khởi chạy trên máy đích.' });
           }
           await tunnel.stopExternalCloudflared({ matchToken: tok }).catch(() => {});
           if (nextPublicUrl) config.publicUrl = nextPublicUrl;
           config.tunnelMode = 'named';
           config.cfTunnelToken = tok;
-          const st = await tunnel.startNamedTunnel(tok, { waitForRegisteredMs: 12000 });
+          const st = await tunnel.startNamedTunnel(tok, { waitForRegisteredMs: 18000 });
           tunnelRegistered = Boolean(st.registered);
-          if (st.status !== 'running') {
+          if (st.status !== 'running' || !st.registered) {
             tunnel.stop();
-            restoreSnapshot();
+            restoreTargetSnapshot(targetBackup?.backupPath);
             return sendJson(res, 502, {
               ok: false,
-              error: st.lastError || 'Không khởi động được Cloudflare Named Tunnel trên máy đích (kiểm tra cloudflared và token).'
+              rolledBackTarget: true,
+              stage: 'cloudflare',
+              error: st.lastError || 'Cloudflare Named Tunnel chưa đăng ký kết nối trên máy đích — đã tự hoàn tác.'
             });
           }
         } else if (mode === 'config') {
@@ -12938,21 +13279,24 @@ async function handleRequest(req, res) {
               httpPort: config.httpPort
             });
           } catch (err) {
-            return sendJson(res, 400, { ok: false, error: err.message });
+            restoreTargetSnapshot(targetBackup?.backupPath);
+            return sendJson(res, 400, { ok: false, rolledBackTarget: true, error: err.message });
           }
           await tunnel.stopExternalCloudflared({ matchConfigName: 'tunlink-host-config.yml' }).catch(() => {});
           if (nextPublicUrl) config.publicUrl = nextPublicUrl;
           config.tunnelMode = 'config';
           config.cfTunnelConfig = installed.configPath;
           config.cfTunnelName = installed.tunnelName;
-          const st = await tunnel.startConfigTunnel({ configPath: installed.configPath, tunnelName: installed.tunnelName, waitForRegisteredMs: 12000 });
+          const st = await tunnel.startConfigTunnel({ configPath: installed.configPath, tunnelName: installed.tunnelName, waitForRegisteredMs: 18000 });
           tunnelRegistered = Boolean(st.registered);
-          if (st.status !== 'running') {
+          if (st.status !== 'running' || !st.registered) {
             tunnel.stop();
-            restoreSnapshot();
+            restoreTargetSnapshot(targetBackup?.backupPath);
             return sendJson(res, 502, {
               ok: false,
-              error: st.lastError || 'Không khởi động được Cloudflare Config Tunnel trên máy đích.'
+              rolledBackTarget: true,
+              stage: 'cloudflare',
+              error: st.lastError || 'Cloudflare Config Tunnel chưa đăng ký kết nối trên máy đích — đã tự hoàn tác.'
             });
           }
         } else {
@@ -12960,7 +13304,6 @@ async function handleRequest(req, res) {
           config.tunnelMode = 'manual';
         }
 
-        const prevHostId = String(body.previousHostNodeId || auth.peerNodeId || '').trim();
         const ownId = ownSwarmId(config);
         config.slotAuthority = true;
         ensureSwarmState(config);
@@ -12976,17 +13319,65 @@ async function handleRequest(req, res) {
         config.nodeSlotsUpdatedAt = Date.now();
         syncNodeSlots(config, saveConfig);
         saveConfig(config);
+
+        pendingHostTakeoverRollback = {
+          migrationId,
+          backupPath: targetBackup?.backupPath || '',
+          prevSnapshot,
+          tunnelMode: mode,
+          cfTunnelToken: body.cfTunnelToken || '',
+          createdAt: Date.now()
+        };
+
         discovery.broadcastOnce();
         setTimeout(() => discovery.syncAll(), 300);
 
         return sendJson(res, 200, {
           ok: true,
+          migrationId,
           hostNodeId: config.nodeId,
           hostNodeName: config.nodeName,
           publicUrl: config.publicUrl || '',
           registered: tunnelRegistered,
+          dataUnpacked,
           tunnelState: tunnel.getState()
         });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/remote/host-takeover-rollback') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const pending = pendingHostTakeoverRollback;
+        tunnel.stop();
+        if (pending?.tunnelMode === 'named' && pending.cfTunnelToken) {
+          await tunnel.stopExternalCloudflared({ matchToken: pending.cfTunnelToken }).catch(() => {});
+        } else if (pending?.tunnelMode === 'config') {
+          await tunnel.stopExternalCloudflared({ matchConfigName: 'tunlink-host-config.yml' }).catch(() => {});
+        }
+        if (pending) {
+          if (pending.backupPath && fs.existsSync(pending.backupPath)) {
+            try { restoreDataBackupFile(pending.backupPath, DATA_DIR); } catch {}
+          }
+          const p = pending.prevSnapshot;
+          config.publicUrl = p.publicUrl;
+          config.tunnelMode = p.tunnelMode;
+          config.cfTunnelToken = p.cfTunnelToken;
+          config.cfTunnelConfig = p.cfTunnelConfig;
+          config.cfTunnelName = p.cfTunnelName;
+          config.slotAuthority = p.slotAuthority;
+          config.trustedPeers = p.trustedPeers;
+          config.blockedPeers = p.blockedPeers;
+          config.nodeSlots = p.nodeSlots;
+          saveConfig(config);
+          pendingHostTakeoverRollback = null;
+        }
+        return sendJson(res, 200, { ok: true, rolledBack: true, migrationId: body?.migrationId || '' });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/remote/host-takeover-commit') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        pendingHostTakeoverRollback = null;
+        updater.stageLocalCache().catch(() => {});
+        return sendJson(res, 200, { ok: true, committed: true, migrationId: body?.migrationId || '' });
       }
 
       if (req.method === 'POST' && pathname === '/api/remote/host-handover') {
@@ -13919,7 +14310,108 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   discovery.start();
   desktopTunnelClient.start();
   bridge.start();
-  tunnel.init().catch(() => {});
+
+  const verifyPendingUpdateAfterBoot = async () => {
+    const tx = readUpdateTransaction(DATA_DIR);
+    if (!tx || tx.status !== 'verifying') {
+      // Ensure Swarm Host always stages a valid local update bundle for Clients
+      setTimeout(() => {
+        const activeId = getActiveSwarmId(config);
+        const hostId = resolveSwarmHostNodeId(config, activeId, []);
+        if (hostId === config.nodeId) {
+          updater.stageLocalCache().catch(() => {});
+        }
+      }, 9000).unref();
+      return;
+    }
+
+    try {
+      // 1. Check local HTTP health
+      let localHealthy = false;
+      for (let i = 0; i < 4; i++) {
+        try {
+          const r = await fetch(`http://127.0.0.1:${config.httpPort}/api/health`);
+          if (r.ok) {
+            localHealthy = true;
+            break;
+          }
+        } catch {}
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+
+      if (!localHealthy) {
+        throw new Error('Máy chủ HTTP nội bộ không phản hồi /api/health sau cập nhật.');
+      }
+
+      // 2. If host/node had an active Cloudflare Tunnel before update, verify it did NOT hang!
+      if (tx.hadActiveTunnel && ['named', 'config', 'quick'].includes(config.tunnelMode)) {
+        const waitHealthyTunnel = async (maxMs = 16000) => {
+          const deadline = Date.now() + maxMs;
+          while (Date.now() < deadline) {
+            const st = tunnel.getState();
+            if (st.status === 'running' && (st.registered || st.activePublicUrl)) {
+              return true;
+            }
+            if (st.status === 'error') return false;
+            await new Promise((r) => setTimeout(r, 1200));
+          }
+          return false;
+        };
+
+        let tunnelOk = await waitHealthyTunnel(16000);
+        if (!tunnelOk) {
+          // One clean recovery attempt before triggering rollback
+          tunnel.stop();
+          await tunnel.stopExternalCloudflared({
+            matchToken: config.tunnelMode === 'named' ? config.cfTunnelToken : '',
+            matchConfigName: config.tunnelMode === 'config' ? 'tunlink-host-config.yml' : ''
+          }).catch(() => {});
+          await tunnel.init().catch(() => {});
+          tunnelOk = await waitHealthyTunnel(14000);
+        }
+
+        if (!tunnelOk) {
+          throw new Error(tunnel.getState().lastError || 'Cloudflare Tunnel bị treo hoặc không kết nối được sau khi cập nhật.');
+        }
+      }
+
+      tx.status = 'verified';
+      tx.verifiedAt = new Date().toISOString();
+      writeUpdateTransaction(DATA_DIR, tx);
+      console.log(`[TunLink Updater] ✅ Bản cập nhật ${tx.toVersion || tx.toSha?.slice(0, 7)} đã chạy ổn định & xác thực Tunnel xong!`);
+
+      const activeId = getActiveSwarmId(config);
+      const hostId = resolveSwarmHostNodeId(config, activeId, []);
+      if (hostId === config.nodeId) {
+        updater.stageLocalCache().catch(() => {});
+      }
+    } catch (err) {
+      const reason = `Phát hiện lỗi sau khi cập nhật lên ${tx.toVersion || tx.toSha?.slice(0, 7)}: ${err.message}`;
+      console.error(`[TunLink Updater] 🛡️ ${reason} — Đang tự động Rollback về ${tx.fromSha?.slice(0, 7)}!`);
+      tx.status = 'rolled_back';
+      tx.rolledBackAt = new Date().toISOString();
+      tx.rollbackReason = reason;
+      writeUpdateTransaction(DATA_DIR, tx);
+      recordSystemIncident(DATA_DIR, {
+        type: 'update_rollback',
+        title: 'Đã tự động Rollback do lỗi ổn định / Cloudflare sau cập nhật',
+        reason,
+        fromVersion: tx.fromVersion || '',
+        failedVersion: tx.toVersion || '',
+        failedSha: tx.toSha || '',
+        restoredSha: tx.fromSha || '',
+        blockedFailedSha: tx.toSha || ''
+      });
+      await updater.rollbackToVersion(tx.fromSha, { versionLabel: tx.fromVersion || '' }).catch(() => {});
+    }
+  };
+
+  tunnel
+    .init()
+    .catch(() => {})
+    .finally(() => {
+      verifyPendingUpdateAfterBoot().catch(() => {});
+    });
   restorePowerGuardOnStartup().catch(() => {});
   if (process.env.TUNLINK_DISABLE_AUTOUPDATE !== '1') {
     updater.start();
