@@ -168,3 +168,33 @@ test('Mobile Web UI provides top-right menu drawer, downloads, touch remote, cro
   assert.equal(isAllowedGatewayApiPath('/api/mobile/version'), true);
   assert.equal(isAllowedGatewayApiPath('/api/mobile/apk'), true);
 });
+
+test('Easy Mode vs Advanced Mode provides instant toggle, simplified dashboard, and full Advanced fallback', () => {
+  const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
+  const chatHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'chat.html'), 'utf8');
+  const easyCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'easy-mode.css'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+  const serverMjs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+
+  assert.match(easyCss, /html\[data-ui-mode="easy"\]/);
+  assert.match(easyCss, /\.ui-mode-switcher/);
+  assert.match(easyCss, /\.easy-devices-grid/);
+
+  assert.match(indexHtml, /tunlink_ui_mode_v1/);
+  assert.match(indexHtml, /href="\/easy-mode\.css"/);
+  assert.match(indexHtml, /id="ui-mode-switcher"/);
+  assert.match(indexHtml, /id="easy-home-panel"/);
+  assert.match(indexHtml, /id="card-ui-mode-settings"/);
+  assert.match(indexHtml, /id="btn-drawer-ui-mode"/);
+  assert.match(indexHtml, /data-easy="1"/);
+
+  assert.match(chatHtml, /id="btn-chat-ui-mode"/);
+  assert.match(chatHtml, /href="\/easy-mode\.css"/);
+
+  assert.match(appJs, /window\.setUiMode\s*=/);
+  assert.match(appJs, /function renderEasyHomeDevices/);
+  assert.match(appJs, /tunlink_ui_mode_v1/);
+  assert.match(appJs, /easyWakeAndUnlockAndroid/);
+
+  assert.match(serverMjs, /\/easy-mode\.css/);
+});

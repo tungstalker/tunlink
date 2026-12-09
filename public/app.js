@@ -13144,6 +13144,9 @@ function renderHomeMachineTiles(nodes) {
     summaryEl.textContent = `${onlineCnt}/${list.length} máy Online`;
     summaryEl.className = `pill ${onlineCnt > 0 ? 'pill-ok' : 'pill-off'}`;
   }
+  if (typeof renderEasyHomeDevices === 'function') {
+    renderEasyHomeDevices(nodes);
+  }
 
   for (const n of list) {
     if (!n.telemetry && n.online) schedulePeerTelemetryFallback(n);
@@ -14181,14 +14184,19 @@ window.transferSwarmHostToNode = async function (nodeId, nodeName = '') {
 window.openHomeMachineControl = function (nodeId) {
   if (!nodeId) return;
   activeHomeDetailNodeId = nodeId;
+  const easyPanel = document.getElementById('easy-home-panel');
   const topoEl = document.getElementById('home-topology-card');
   const overviewEl = document.getElementById('home-machines-overview');
   const detailEl = document.getElementById('home-machine-detail');
   const sel = document.getElementById('ctrl-target-node');
   if (sel) sel.value = nodeId;
+  if (easyPanel) easyPanel.classList.add('hidden');
   if (topoEl) topoEl.classList.add('hidden');
   if (overviewEl) overviewEl.classList.add('hidden');
   if (detailEl) detailEl.classList.remove('hidden');
+  const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  const swBox = document.getElementById('machine-software-box');
+  if (swBox) swBox.setAttribute('data-android-mode', targetNode?.platform === 'android' ? '1' : '0');
   updateHomeDetailHeader(nodeId);
   refreshLocalBrowserIdentityAndPin().catch(() => {});
   loadTelemetry();
@@ -14201,10 +14209,12 @@ window.closeHomeMachineControl = function () {
   isRenamingMachine = false;
   renamingNodeId = '';
   document.getElementById('home-rename-form')?.classList.add('hidden');
+  const easyPanel = document.getElementById('easy-home-panel');
   const topoEl = document.getElementById('home-topology-card');
   const overviewEl = document.getElementById('home-machines-overview');
   const detailEl = document.getElementById('home-machine-detail');
   if (detailEl) detailEl.classList.add('hidden');
+  if (easyPanel) easyPanel.classList.remove('hidden');
   if (topoEl) topoEl.classList.remove('hidden');
   if (overviewEl) overviewEl.classList.remove('hidden');
   if (window.TunLinkTopology) {
@@ -17222,9 +17232,11 @@ function normalizeSearchVi(str) {
 function syncMobileDrawerNav() {
   const grid = document.getElementById('mob-drawer-nav-grid');
   if (!grid) return;
+  const isEasy = typeof getUiMode === 'function' && getUiMode() === 'easy';
   const items = [];
   document.querySelectorAll('#workspace-tabs > .tab-btn').forEach((btn) => {
     if (btn.id === 'btn-sidebar-download-sw' || btn.id === 'btn-sidebar-mobile-app') return;
+    if (isEasy && btn.getAttribute('data-easy') !== '1') return;
     const tabId = btn.dataset.tab || '';
     const href = btn.getAttribute('href') || '';
     const icon = btn.querySelector('.nav-ic')?.textContent?.trim() || '🔹';
@@ -17235,12 +17247,18 @@ function syncMobileDrawerNav() {
     const active = btn.classList.contains('active');
     items.push({ tabId, href, icon, label, badgeText, active, customId: '' });
   });
-  document.querySelectorAll('#custom-sidebar-tabs-wrap .custom-tab-btn').forEach((btn) => {
-    const label = btn.textContent.replace(/\s+/g, ' ').trim();
-    const active = btn.classList.contains('active');
-    const customId = btn.dataset.customTabId || btn.id || '';
-    items.push({ tabId: 'tab-custom-plugin-view', href: '', icon: '🔌', label, badgeText: '', active, customId });
-  });
+  if (!isEasy) {
+    document.querySelectorAll('#custom-sidebar-tabs-wrap .custom-tab-btn').forEach((btn) => {
+      const label = btn.textContent.replace(/\s+/g, ' ').trim();
+      const active = btn.classList.contains('active');
+      const customId = btn.dataset.customTabId || btn.id || '';
+      items.push({ tabId: 'tab-custom-plugin-view', href: '', icon: '🔌', label, badgeText: '', active, customId });
+    });
+  }
+
+  const advBtnHtml = isEasy
+    ? `<button type="button" class="mob-drawer-nav-item" style="grid-column:1 / -1;border-style:dashed;" onclick="window.closeMobileMenuDrawer?.(); window.setUiMode?.('advanced', { notify: true });"><span class="mob-drawer-nav-item-main"><span>🛠️</span><span>Chuyển Advanced Mode (Xem tất cả tính năng)</span></span></button>`
+    : '';
 
   grid.innerHTML = items.map((it) => `
     <button type="button" class="mob-drawer-nav-item${it.active ? ' active' : ''}" data-tab="${escapeHtml(it.tabId)}" data-href="${escapeHtml(it.href)}" data-custom-id="${escapeHtml(it.customId)}" data-search="${escapeHtml(normalizeSearchVi(it.label))}">
@@ -17250,7 +17268,7 @@ function syncMobileDrawerNav() {
       </span>
       ${it.badgeText ? `<span class="nav-badge">${escapeHtml(it.badgeText)}</span>` : ''}
     </button>
-  `).join('');
+  `).join('') + advBtnHtml;
 }
 
 function syncMobileDrawerMachines(nodes = [], data = null) {
@@ -17505,13 +17523,286 @@ function initMobileMenuDrawer() {
   });
 }
 
+// =====================================================================
+// EASY MODE vs ADVANCED MODE UI CONTROLLER (v5.18.23)
+// =====================================================================
+const UI_MODE_STORAGE_KEY = 'tunlink_ui_mode_v1';
+const EASY_ALLOWED_TABS = new Set(['tab-control', 'tab-explorer', 'tab-bridge', 'tab-security']);
+let easyPinRevealed = false;
+
+function getUiMode() {
+  const ds = document.documentElement?.dataset?.uiMode;
+  if (ds === 'easy' || ds === 'advanced') return ds;
+  try {
+    return localStorage.getItem(UI_MODE_STORAGE_KEY) === 'easy' ? 'easy' : 'advanced';
+  } catch {
+    return 'advanced';
+  }
+}
+
+function updateEasyPinBarUi() {
+  const pinValEl = document.getElementById('easy-pin-value');
+  if (!pinValEl) return;
+  const selfId = meshData?.selfNodeId || '';
+  const info = typeof getVerifiedOwnPinInfo === 'function' ? getVerifiedOwnPinInfo(selfId) : null;
+  const rawPin = info?.pin || meshData?.controlPin || meshData?.pairPassword || '';
+  if (easyPinRevealed && rawPin) {
+    pinValEl.textContent = rawPin;
+  } else {
+    pinValEl.textContent = rawPin ? '•••-•••' : 'Chưa có';
+  }
+}
+
+function renderEasyHomeDevices(nodes = []) {
+  const grid = document.getElementById('easy-devices-grid');
+  const onlinePill = document.getElementById('easy-online-pill');
+  const list = typeof getVisibleMeshNodes === 'function'
+    ? getVisibleMeshNodes(Array.isArray(nodes) ? nodes : [])
+    : (Array.isArray(nodes) ? nodes : []);
+  const onlineCnt = list.filter((n) => n && n.online).length;
+
+  if (onlinePill) {
+    onlinePill.textContent = `🟢 ${onlineCnt}/${list.length} thiết bị đang bật`;
+    onlinePill.className = `pill ${onlineCnt > 0 ? 'pill-ok' : 'pill-off'}`;
+  }
+  updateEasyPinBarUi();
+
+  if (!grid) return;
+  const cardsHtml = list.map((n) => {
+    const isMob = n.platform === 'android' || n.deviceType === 'mobile';
+    const isBrowser = n.deviceType === 'browser';
+    const ic = isMob ? '📱' : isBrowser ? '🌐' : '💻';
+    const safeId = escapeJsAttr(n.nodeId);
+    const safeName = escapeJsAttr(n.nodeName || n.nodeId);
+    const safeMac = escapeJsAttr(n.macAddress || (Array.isArray(n.macAddresses) ? n.macAddresses[0] : '') || '');
+    const needPin = !n.isSelf && n.online && n.controlAclSupported && n.callerControlAllowed === false;
+
+    const t = n.telemetry || peerLiveTelemetryCache?.[n.nodeId]?.data || null;
+    const battery = t?.battery || n.battery || null;
+    const cpuPct = t && Number.isFinite(Number(t.cpuPercent)) ? `${Math.round(Number(t.cpuPercent))}% CPU` : '';
+    const ramTot = Number(t?.ramTotalGb ?? n.ram?.totalGb) || 0;
+    const osName = isMob ? 'Android' : (n.platform === 'win32' ? 'Windows' : n.platform === 'darwin' ? 'macOS' : 'Linux');
+
+    let statusText = 'Đang ngoại tuyến';
+    if (n.online) {
+      if (isMob && battery && typeof battery.percent === 'number') {
+        statusText = `Pin ${battery.percent}%${battery.charging ? ' ⚡' : ''} • ${osName}`;
+      } else if (cpuPct && ramTot > 0) {
+        statusText = `${cpuPct} • ${ramTot}GB RAM • ${osName}`;
+      } else {
+        statusText = `Đang hoạt động • ${osName}`;
+      }
+    }
+
+    let actionsHtml = '';
+    if (needPin) {
+      actionsHtml = `
+        <button type="button" class="btn btn-accent btn-xs" onclick="openPairKeypadModal('control-unlock', { targetNodeId: '${safeId}', targetNodeName: '${safeName}' })">🔑 Nhập PIN xin quyền</button>
+        <button type="button" class="btn btn-secondary btn-xs" onclick="openHomeMachineControl('${safeId}')">⚙️ Chi tiết</button>`;
+    } else if (n.online) {
+      if (isMob) {
+        actionsHtml = `
+          <button type="button" class="btn btn-primary btn-xs" onclick="openRemoteDesktop('${safeId}', '${safeName}')">📱 Xem màn hình</button>
+          <button type="button" class="btn btn-accent btn-xs" onclick="easyWakeAndUnlockAndroid('${safeId}', '${safeName}')">🔓 Mở khóa 1-Click</button>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="openHomeMachineControl('${safeId}')">⚙️ Điều khiển</button>`;
+      } else if (isBrowser) {
+        actionsHtml = `
+          <button type="button" class="btn btn-secondary btn-xs" onclick="switchWorkspaceTab('tab-bridge')">📦 Gửi File &amp; Clip</button>`;
+      } else {
+        actionsHtml = `
+          <button type="button" class="btn btn-primary btn-xs" onclick="openRemoteDesktop('${safeId}', '${safeName}')">🖥️ Xem màn hình</button>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="openExplorerFor('${safeId}')">🗂️ Mở File</button>
+          <button type="button" class="btn btn-ghost btn-xs" onclick="easyQuickControl('${safeId}', 'lock')">🔒 Khóa</button>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="openHomeMachineControl('${safeId}')">⚙️ Điều khiển</button>`;
+      }
+    } else if (!isMob && !isBrowser) {
+      actionsHtml = `
+        <button type="button" class="btn btn-accent btn-xs" onclick="wakePeer('${safeId}', '${safeName}', '${safeMac}')">⚡ Bật máy từ xa</button>`;
+    } else {
+      actionsHtml = `<span class="muted small-text">Mở TunLink trên điện thoại để kết nối lại</span>`;
+    }
+
+    return `
+      <div class="easy-device-card ${n.online ? 'is-online' : 'is-offline'}">
+        <div class="easy-dev-head">
+          <div class="easy-dev-id">
+            <div class="easy-dev-ic">${ic}</div>
+            <div style="min-width:0;">
+              <div class="easy-dev-name">${escapeHtml(n.nodeName || n.nodeId)}${n.isSelf ? ' (Máy này)' : ''}</div>
+              <div class="easy-dev-meta">${escapeHtml(statusText)}</div>
+            </div>
+          </div>
+          <span class="pill ${n.online ? 'pill-ok' : 'pill-off'}">${n.online ? '🟢 Online' : '⚪ Offline'}</span>
+        </div>
+        <div class="easy-dev-actions">${actionsHtml}</div>
+      </div>`;
+  }).join('');
+
+  const addCardHtml = `
+    <button type="button" class="easy-add-device-card" onclick="openMobileAppModal()">
+      <span style="font-size:1.7rem;">➕</span>
+      <strong style="color:var(--text-strong);">Thêm Điện thoại hoặc PC mới</strong>
+      <span class="small-text">Quét mã QR ghép điện thoại hoặc lấy link tải cho máy mới</span>
+    </button>`;
+
+  grid.innerHTML = cardsHtml + addCardHtml;
+}
+
+window.easyQuickControl = async function (targetNodeId, action) {
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === targetNodeId);
+  const label = node?.nodeName || targetNodeId;
+  try {
+    const res = await fetch('/api/mesh/control', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId, action })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (handleControlPermissionError(res, data, targetNodeId, label, () => window.easyQuickControl(targetNodeId, action))) {
+      return;
+    }
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không thực hiện được lệnh.'}`);
+    showToast(data.message || `✅ Đã gửi lệnh "${action}" tới ${label}!`);
+  } catch (err) {
+    showToast(`❌ Lỗi: ${err.message}`);
+  }
+};
+
+window.easyWakeAndUnlockAndroid = async function (targetNodeId, targetName) {
+  showToast(`⏳ Đang bật sáng & mở khóa ${targetName}...`);
+  try {
+    const res = await fetch('/api/mesh/wol', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId, unlock: true })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(`⚠️ ${data.error || 'Không mở khóa được — kiểm tra lại PIN đã lưu trong Điều khiển.'}`);
+    showToast(data.message || `🔓 Đã bật & mở khóa ${targetName}!`);
+  } catch (err) {
+    showToast(`❌ Lỗi: ${err.message}`);
+  }
+};
+
+function applyUiMode(mode, opts = {}) {
+  const next = mode === 'easy' ? 'easy' : 'advanced';
+  document.documentElement.dataset.uiMode = next;
+  if (opts.persist !== false) {
+    try { localStorage.setItem(UI_MODE_STORAGE_KEY, next); } catch {}
+    try { tunlinkSyncChannel?.postMessage({ type: 'ui_mode', mode: next }); } catch {}
+  }
+
+  document.querySelectorAll('#ui-mode-switcher [data-ui-mode]').forEach((btn) => {
+    const active = btn.dataset.uiMode === next;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+  document.querySelectorAll('#card-ui-mode-settings [data-ui-mode-card]').forEach((card) => {
+    card.classList.toggle('is-active', card.dataset.uiModeCard === next);
+  });
+
+  const drawerModeBtn = document.getElementById('btn-drawer-ui-mode');
+  if (drawerModeBtn) {
+    const ic = drawerModeBtn.querySelector('span:first-child');
+    const lbl = drawerModeBtn.querySelector('span:last-child');
+    if (ic) ic.textContent = next === 'easy' ? '✨' : '🛠️';
+    if (lbl) lbl.textContent = next === 'easy' ? 'Chế độ: Easy' : 'Chế độ: Advanced';
+  }
+
+  const subEl = document.querySelector('.brand .subtitle');
+  if (subEl) {
+    if (!subEl.dataset.advText) subEl.dataset.advText = subEl.textContent || '';
+    subEl.textContent = next === 'easy'
+      ? 'Easy Mode • Điều khiển thiết bị, Chat AI & Gửi file đơn giản'
+      : subEl.dataset.advText;
+  }
+
+  if (next === 'easy' && opts.syncTab !== false) {
+    const activePane = document.querySelector('.tab-pane:not(.hidden)');
+    if (activePane && !EASY_ALLOWED_TABS.has(activePane.id)) {
+      switchWorkspaceTab('tab-control');
+    }
+  }
+
+  syncMobileDrawerNav();
+  if (meshData?.nodes) renderEasyHomeDevices(meshData.nodes);
+
+  if (opts.notify) {
+    showToast(
+      next === 'easy'
+        ? '✨ Đã chuyển sang Easy Mode — giao diện tinh gọn, dễ dùng!'
+        : '🛠️ Đã chuyển sang Advanced Mode — hiển thị toàn bộ tính năng!'
+    );
+  }
+}
+window.setUiMode = applyUiMode;
+
+function initUiModeSwitcher() {
+  document.querySelectorAll('#ui-mode-switcher [data-ui-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => applyUiMode(btn.dataset.uiMode, { notify: true }));
+  });
+  document.querySelectorAll('#card-ui-mode-settings [data-ui-mode-card]').forEach((card) => {
+    card.addEventListener('click', () => applyUiMode(card.dataset.uiModeCard, { notify: true }));
+  });
+  document.getElementById('btn-easy-switch-adv')?.addEventListener('click', () => applyUiMode('advanced', { notify: true }));
+  document.getElementById('btn-sidebar-switch-advanced')?.addEventListener('click', () => applyUiMode('advanced', { notify: true }));
+  document.getElementById('btn-easy-detail-switch-adv')?.addEventListener('click', () => applyUiMode('advanced', { notify: true }));
+  document.getElementById('btn-drawer-ui-mode')?.addEventListener('click', () => {
+    window.closeMobileMenuDrawer?.();
+    applyUiMode(getUiMode() === 'easy' ? 'advanced' : 'easy', { notify: true });
+  });
+
+  document.getElementById('btn-easy-add-device')?.addEventListener('click', () => openMobileAppModal());
+  document.getElementById('btn-easy-qa-mobile')?.addEventListener('click', () => openMobileAppModal());
+  document.getElementById('btn-easy-qa-files')?.addEventListener('click', () => switchWorkspaceTab('tab-bridge'));
+  document.getElementById('btn-easy-qa-pin')?.addEventListener('click', () => {
+    const bar = document.getElementById('easy-pin-bar');
+    if (bar) {
+      bar.classList.toggle('hidden');
+      updateEasyPinBarUi();
+    }
+  });
+  document.getElementById('btn-easy-reveal-pin')?.addEventListener('click', () => {
+    easyPinRevealed = !easyPinRevealed;
+    updateEasyPinBarUi();
+  });
+  document.getElementById('btn-easy-copy-pin')?.addEventListener('click', () => {
+    const selfId = meshData?.selfNodeId || '';
+    const info = typeof getVerifiedOwnPinInfo === 'function' ? getVerifiedOwnPinInfo(selfId) : null;
+    const rawPin = info?.pin || meshData?.controlPin || meshData?.pairPassword || '';
+    if (rawPin) {
+      window.tunlinkCopyText(rawPin, '✅ Đã copy Mã PIN điều khiển!');
+    } else {
+      document.getElementById('btn-copy-pass')?.click();
+    }
+  });
+  document.getElementById('btn-easy-open-acl')?.addEventListener('click', () => {
+    applyUiMode('advanced', { syncTab: false });
+    switchWorkspaceTab('tab-control');
+    document.querySelector('.side-module[data-module-id="mod-pair-pass"]')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+  document.getElementById('btn-easy-refresh')?.addEventListener('click', () => {
+    syncAllNow(true);
+  });
+
+  applyUiMode(getUiMode(), { persist: false, syncTab: false, notify: false });
+}
+
 function initCrossDeviceLiveSync() {
   if (tunlinkSyncChannel) {
     tunlinkSyncChannel.onmessage = (ev) => {
+      if (ev?.data?.type === 'ui_mode' && (ev.data.mode === 'easy' || ev.data.mode === 'advanced')) {
+        applyUiMode(ev.data.mode, { persist: false, notify: false });
+        return;
+      }
       if (ev?.data?.type) fetchMesh();
     };
   }
   window.addEventListener('storage', (ev) => {
+    if (ev.key === UI_MODE_STORAGE_KEY && (ev.newValue === 'easy' || ev.newValue === 'advanced')) {
+      applyUiMode(ev.newValue, { persist: false, notify: false });
+      return;
+    }
     if (ev.key === 'tunlink_sync_ping' || ev.key === 'tunlink_theme_v1') {
       fetchMesh();
     }
@@ -17533,6 +17824,7 @@ initWorkflowTabListeners();
 initMultiSwarmListeners();
 initModularRightSidebar();
 initMobileMenuDrawer();
+initUiModeSwitcher();
 initCrossDeviceLiveSync();
 const urlParamsInit = new URLSearchParams(window.location.search);
 const urlTabParam = urlParamsInit.get('tab');

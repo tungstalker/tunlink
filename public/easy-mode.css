@@ -1,0 +1,453 @@
+/* =====================================================================
+   TunLink Easy Mode vs Advanced Mode UI Layer (v5.18.23)
+   Clean, spacious, everyday UX when html[data-ui-mode="easy"] is set,
+   preserving 100% of Advanced Mode power tools at a 1-click toggle.
+   ===================================================================== */
+
+/* ---------------------------------------------------------------------
+   1. HEADER MODE SWITCHER & SETTINGS MODE CARDS
+   --------------------------------------------------------------------- */
+.ui-mode-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--surface-subtle, rgba(15, 23, 42, 0.7));
+  border: 1px solid var(--border-strong, rgba(148, 163, 184, 0.25));
+}
+
+.ui-mode-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted, #94a3b8);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1;
+  padding: 6px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.ui-mode-btn:hover {
+  color: var(--text-strong, #f8fafc);
+}
+
+.ui-mode-btn.active[data-ui-mode="easy"] {
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.35);
+}
+
+.ui-mode-btn.active[data-ui-mode="advanced"] {
+  background: linear-gradient(135deg, #3b82f6, #2563eb);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(59, 130, 246, 0.35);
+}
+
+@media (max-width: 640px) {
+  .ui-mode-btn {
+    padding: 5px 8px;
+    font-size: 0.74rem;
+  }
+}
+
+.ui-mode-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+@media (max-width: 720px) {
+  .ui-mode-cards-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ui-mode-choice-card {
+  appearance: none;
+  text-align: left;
+  width: 100%;
+  background: var(--surface-subtle, rgba(15, 23, 42, 0.65));
+  border: 1.5px solid var(--border, rgba(148, 163, 184, 0.18));
+  border-radius: 14px;
+  padding: 14px 16px;
+  cursor: pointer;
+  color: var(--text, #e6edf7);
+  font-family: inherit;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.15s ease;
+}
+
+.ui-mode-choice-card:hover {
+  border-color: var(--primary-border, rgba(96, 165, 250, 0.5));
+  transform: translateY(-1px);
+}
+
+.ui-mode-choice-card.is-active[data-ui-mode-card="easy"] {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.12);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.35);
+}
+
+.ui-mode-choice-card.is-active[data-ui-mode-card="advanced"] {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.12);
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.35);
+}
+
+.ui-mode-choice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ui-mode-choice-head strong {
+  font-size: 0.98rem;
+}
+
+/* ---------------------------------------------------------------------
+   2. DEFAULT (ADVANCED MODE) HIDING OF EASY-ONLY ELEMENTS
+   --------------------------------------------------------------------- */
+html:not([data-ui-mode="easy"]) #easy-home-panel,
+html:not([data-ui-mode="easy"]) #btn-sidebar-switch-advanced,
+html:not([data-ui-mode="easy"]) .easy-detail-footer-tip {
+  display: none !important;
+}
+
+/* ---------------------------------------------------------------------
+   3. EASY MODE LAYOUT & SIMPLIFICATION RULES
+   --------------------------------------------------------------------- */
+html[data-ui-mode="easy"] #update-pill,
+html[data-ui-mode="easy"] #btn-header-toggle-side,
+html[data-ui-mode="easy"] #btn-header-guide,
+html[data-ui-mode="easy"] #btn-header-quick-join-swarm,
+html[data-ui-mode="easy"] #btn-check-update,
+html[data-ui-mode="easy"] .stats-bar,
+html[data-ui-mode="easy"] .col-side,
+html[data-ui-mode="easy"] #workspace-tabs > .tab-btn:not([data-easy="1"]),
+html[data-ui-mode="easy"] #custom-sidebar-tabs-wrap,
+html[data-ui-mode="easy"] #btn-copy-nod,
+html[data-ui-mode="easy"] #home-topology-card,
+html[data-ui-mode="easy"] #home-machines-overview,
+html[data-ui-mode="easy"] #custom-quick-actions-bar,
+html[data-ui-mode="easy"] #home-custom-widgets-slot,
+html[data-ui-mode="easy"] #home-machine-detail .easy-adv-only,
+html[data-ui-mode="easy"] #home-machine-detail #machine-software-box:not([data-android-mode="1"]),
+html[data-ui-mode="easy"] #chat-right-dock {
+  display: none !important;
+}
+
+html[data-ui-mode="easy"] #btn-sidebar-switch-advanced {
+  display: flex;
+  width: 100%;
+  margin-top: 8px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--primary-border, rgba(96, 165, 250, 0.45));
+  background: var(--primary-soft, rgba(59, 130, 246, 0.14));
+  color: var(--primary-ink, #93c5fd);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+html[data-ui-mode="easy"] #btn-sidebar-switch-advanced:hover {
+  background: var(--primary, #3b82f6);
+  color: #ffffff;
+  border-style: solid;
+}
+
+@media (min-width: 920px) {
+  html[data-ui-mode="easy"] .main-grid {
+    grid-template-columns: 224px minmax(0, 1fr) !important;
+  }
+}
+
+@media (max-width: 919px) {
+  html[data-ui-mode="easy"] .main-grid {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+/* ---------------------------------------------------------------------
+   4. EASY HOME PANEL (Hero + 4 Quick Tiles + Pin Strip + Device Cards)
+   --------------------------------------------------------------------- */
+.easy-home-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.easy-home-panel.hidden {
+  display: none !important;
+}
+
+.easy-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 18px 20px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(59, 130, 246, 0.14));
+  border: 1px solid rgba(16, 185, 129, 0.34);
+}
+
+.easy-hero-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.easy-hero-title-row h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.easy-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.easy-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 980px) {
+  .easy-quick-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.easy-quick-tile {
+  appearance: none;
+  text-decoration: none;
+  text-align: left;
+  border-radius: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.2));
+  background: var(--card, #131c2e);
+  color: var(--text, #e6edf7);
+  font-family: inherit;
+  cursor: pointer;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  box-shadow: var(--shadow-sm, 0 2px 8px rgba(2, 6, 23, 0.2));
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.easy-quick-tile:hover {
+  transform: translateY(-2px);
+  border-color: var(--primary-border, rgba(96, 165, 250, 0.5));
+  box-shadow: var(--shadow-card, 0 8px 22px rgba(2, 6, 23, 0.32));
+}
+
+.easy-quick-tile .eq-ic {
+  font-size: 1.55rem;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.easy-quick-tile strong {
+  display: block;
+  font-size: 0.94rem;
+  color: var(--text-strong, #f8fafc);
+  margin-bottom: 3px;
+}
+
+.easy-quick-tile span.eq-sub {
+  display: block;
+  font-size: 0.78rem;
+  color: var(--muted, #94a3b8);
+  line-height: 1.3;
+}
+
+.easy-quick-tile.tile-chat { border-color: rgba(59, 130, 246, 0.35); }
+.easy-quick-tile.tile-mobile { border-color: rgba(16, 185, 129, 0.35); }
+.easy-quick-tile.tile-bridge { border-color: rgba(139, 92, 246, 0.35); }
+.easy-quick-tile.tile-pin { border-color: rgba(245, 158, 11, 0.35); }
+
+.easy-pin-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--surface-subtle, rgba(15, 23, 42, 0.72));
+  border: 1px solid rgba(245, 158, 11, 0.36);
+}
+
+.easy-pin-code {
+  font-family: var(--font-mono, monospace);
+  font-size: 1.15rem;
+  font-weight: 800;
+  letter-spacing: 2px;
+  padding: 3px 10px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.38);
+}
+
+.easy-devices-card {
+  padding: 18px 20px;
+}
+
+.easy-devices-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.easy-device-card {
+  border-radius: 14px;
+  padding: 16px;
+  background: var(--surface-subtle, rgba(15, 23, 42, 0.7));
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.2));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: border-color 0.16s ease, transform 0.14s ease;
+}
+
+.easy-device-card.is-online {
+  border-color: rgba(16, 185, 129, 0.32);
+}
+
+.easy-device-card.is-offline {
+  opacity: 0.88;
+}
+
+.easy-device-card:hover {
+  border-color: var(--primary-border, rgba(96, 165, 250, 0.45));
+}
+
+.easy-dev-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.easy-dev-id {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.easy-dev-ic {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  background: rgba(59, 130, 246, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.35rem;
+  flex-shrink: 0;
+}
+
+.easy-dev-name {
+  font-weight: 700;
+  font-size: 0.98rem;
+  color: var(--text-strong, #f8fafc);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.easy-dev-meta {
+  font-size: 0.78rem;
+  color: var(--muted, #94a3b8);
+}
+
+.easy-dev-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.easy-dev-actions .btn {
+  flex: 1 1 auto;
+  min-width: 105px;
+  justify-content: center;
+  padding: 8px 10px;
+  font-size: 0.82rem;
+}
+
+.easy-add-device-card {
+  appearance: none;
+  border-radius: 14px;
+  padding: 20px 16px;
+  background: transparent;
+  border: 1.5px dashed var(--border-strong, rgba(148, 163, 184, 0.32));
+  color: var(--muted, #94a3b8);
+  font-family: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 6px;
+  min-height: 142px;
+  transition: border-color 0.16s ease, color 0.16s ease, background-color 0.16s ease;
+}
+
+.easy-add-device-card:hover {
+  border-color: var(--accent, #10b981);
+  color: var(--text-strong, #f8fafc);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.easy-detail-footer-tip {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--surface-subtle, rgba(15, 23, 42, 0.6));
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.2));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+}
+
+/* Light theme readability adjustments */
+html[data-theme="light"] .easy-pin-code {
+  color: #b45309;
+  background: rgba(217, 119, 6, 0.12);
+}
+
+html[data-theme="light"] .easy-quick-tile,
+html[data-theme="light"] .easy-device-card {
+  background: #ffffff;
+}

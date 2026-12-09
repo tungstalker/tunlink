@@ -12,10 +12,12 @@
         var p = localStorage.getItem('tunlink_theme_v1') || 'dark';
         var r = (p === 'light' || p === 'dark') ? p : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
         var s = localStorage.getItem('tunlink_font_scale_v1') || 'normal';
+        var um = localStorage.getItem('tunlink_ui_mode_v1');
         var d = document.documentElement;
         d.dataset.theme = r;
         d.dataset.themePref = p;
         d.dataset.fontScale = (s === 'compact' || s === 'normal' || s === 'comfortable') ? s : 'normal';
+        d.dataset.uiMode = (um === 'easy' || um === 'advanced') ? um : 'advanced';
         d.style.colorScheme = r;
         var m = document.querySelector('meta[name="theme-color"]');
         if (m) m.setAttribute('content', r === 'light' ? '#f3f6fb' : '#090d16');
@@ -31,6 +33,7 @@
   <title>TunLink AI Swarm — Trò chuyện &amp; Điều phối AI Toàn màn hình</title>
   <link rel="stylesheet" href="/chat.css" />
   <link rel="stylesheet" href="/theme.css" />
+  <link rel="stylesheet" href="/easy-mode.css" />
 </head>
 <body>
   <!-- Login Screen (for Phone / Remote Access) -->
@@ -110,6 +113,10 @@
           <span class="mi-txt">Tự đọc phản hồi AI: Đang tắt</span>
         </button>
         <button type="button" id="btn-menu-theme-toggle" class="menu-item" data-theme-toggle data-no-i18n></button>
+        <button type="button" id="btn-chat-ui-mode" class="menu-item">
+          <span class="mi-ic">✨</span>
+          <span class="mi-txt">Giao diện: Advanced Mode</span>
+        </button>
       </div>
 
       <div class="menu-group">
@@ -1145,5 +1152,31 @@
   <script src="/time-picker-24h.js"></script>
   <script src="/voice-assistant.js"></script>
   <script src="/chat.js"></script>
+  <script>
+    (function () {
+      var btn = document.getElementById('btn-chat-ui-mode');
+      if (!btn) return;
+      function syncLabel() {
+        var m = document.documentElement.dataset.uiMode === 'easy' ? 'easy' : 'advanced';
+        var ic = btn.querySelector('.mi-ic');
+        var txt = btn.querySelector('.mi-txt');
+        if (ic) ic.textContent = m === 'easy' ? '✨' : '🛠️';
+        if (txt) txt.textContent = m === 'easy' ? 'Giao diện: Easy Mode' : 'Giao diện: Advanced Mode';
+      }
+      syncLabel();
+      btn.addEventListener('click', function () {
+        var next = document.documentElement.dataset.uiMode === 'easy' ? 'advanced' : 'easy';
+        document.documentElement.dataset.uiMode = next;
+        try { localStorage.setItem('tunlink_ui_mode_v1', next); } catch (e) {}
+        syncLabel();
+      });
+      window.addEventListener('storage', function (ev) {
+        if (ev.key === 'tunlink_ui_mode_v1' && (ev.newValue === 'easy' || ev.newValue === 'advanced')) {
+          document.documentElement.dataset.uiMode = ev.newValue;
+          syncLabel();
+        }
+      });
+    })();
+  </script>
 </body>
 </html>

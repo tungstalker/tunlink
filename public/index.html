@@ -13,10 +13,12 @@
         var p = localStorage.getItem('tunlink_theme_v1') || 'dark';
         var r = (p === 'light' || p === 'dark') ? p : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
         var s = localStorage.getItem('tunlink_font_scale_v1') || 'normal';
+        var um = localStorage.getItem('tunlink_ui_mode_v1');
         var d = document.documentElement;
         d.dataset.theme = r;
         d.dataset.themePref = p;
         d.dataset.fontScale = (s === 'compact' || s === 'normal' || s === 'comfortable') ? s : 'normal';
+        d.dataset.uiMode = (um === 'easy' || um === 'advanced') ? um : 'advanced';
         d.style.colorScheme = r;
         var m = document.querySelector('meta[name="theme-color"]');
         if (m) m.setAttribute('content', r === 'light' ? '#f3f6fb' : '#090d16');
@@ -37,6 +39,7 @@
   <link rel="stylesheet" href="/customizations.css" />
   <link rel="stylesheet" href="/guide.css" />
   <link rel="stylesheet" href="/theme.css" />
+  <link rel="stylesheet" href="/easy-mode.css" />
   <link rel="stylesheet" href="/worklog-daily.css" />
   <link rel="stylesheet" href="/vms.css" />
 </head>
@@ -192,6 +195,10 @@
           </div>
           <button type="button" id="btn-header-quick-join-swarm" class="btn btn-accent btn-sm mob-hide-header" title="Gia nhập máy hiện tại vào Swarm này (1-Click)">🤝 <span>Join Swarm</span></button>
           <button type="button" id="update-pill" class="pill pill-idle desktop-only clickable-pill" title="Bấm để mở Cài đặt Tự động cập nhật & Rollback phiên bản GitHub">Auto-Update: Bật</button>
+          <div id="ui-mode-switcher" class="ui-mode-switcher" role="group" aria-label="Chế độ giao diện Easy / Advanced">
+            <button type="button" id="btn-ui-mode-easy" class="ui-mode-btn" data-ui-mode="easy" title="Giao diện đơn giản, tinh gọn cho thao tác hằng ngày">✨ <span>Easy</span></button>
+            <button type="button" id="btn-ui-mode-advanced" class="ui-mode-btn active" data-ui-mode="advanced" title="Giao diện đầy đủ tất cả tính năng chuyên sâu">🛠️ <span>Advanced</span></button>
+          </div>
           <button type="button" class="theme-toggle-btn" id="btn-header-theme-toggle" data-theme-toggle data-theme-compact="1" data-no-i18n></button>
           <button type="button" id="btn-header-guide" class="btn btn-ghost btn-sm mob-hide-header" title="Mở Hướng dẫn sử dụng &amp; Mô tả tính năng">📖 <span class="desktop-only">Hướng dẫn</span></button>
           <button type="button" id="btn-header-toggle-side" class="btn btn-ghost btn-sm desktop-only" title="Thu gọn / Mở rộng Bảng Module Phải" aria-pressed="false">🧩 <span class="desktop-only">Ẩn Module</span></button>
@@ -271,8 +278,8 @@
         <aside class="left-sidebar" id="left-sidebar">
           <div class="sidebar-section-label">TÍNH NĂNG CHÍNH</div>
           <nav class="workspace-tabs" id="workspace-tabs">
-            <a href="/" class="tab-btn active" data-tab="tab-control" data-slug=""><span class="nav-ic">🏠</span><span>Trang chủ</span></a>
-            <a href="/chat" class="tab-btn tab-btn-chat" title="Mở giao diện Chat AI toàn màn hình"><span class="nav-ic">💬</span><span>Chat AI</span></a>
+            <a href="/" class="tab-btn active" data-tab="tab-control" data-slug="" data-easy="1"><span class="nav-ic">🏠</span><span>Trang chủ</span></a>
+            <a href="/chat" class="tab-btn tab-btn-chat" data-easy="1" title="Mở giao diện Chat AI toàn màn hình"><span class="nav-ic">💬</span><span>Chat AI</span></a>
             <a href="/ai" class="tab-btn" data-tab="tab-ai" data-slug="ai"><span class="nav-ic">🧠</span><span>AI Swarm &amp; Model</span></a>
             <a href="/vms" class="tab-btn" data-tab="tab-vms" data-slug="vms"><span class="nav-ic">🖥️</span><span>Máy ảo</span><span id="nav-vms-badge" class="nav-badge hidden">0</span></a>
             <a href="/workflow" class="tab-btn" data-tab="tab-workflow" data-slug="workflow"><span class="nav-ic">🔀</span><span>Workflow</span><span id="nav-workflow-badge" class="nav-badge hidden">0</span></a>
@@ -285,15 +292,17 @@
             <a href="/cloud" class="tab-btn" data-tab="tab-cloud" data-slug="cloud"><span class="nav-ic">☁️</span><span>NAS, Cloud &amp; Backup</span></a>
             <a href="/ecosystem" class="tab-btn" data-tab="tab-ecosystem" data-slug="ecosystem"><span class="nav-ic">🔌</span><span>App, Agent &amp; Bot Chat</span></a>
             <a href="/watchdog" class="tab-btn" data-tab="tab-watchdog" data-slug="watchdog"><span class="nav-ic">🐕</span><span>Watchdog &amp; Tự sửa</span></a>
-            <a href="/explorer" class="tab-btn" data-tab="tab-explorer" data-slug="explorer"><span class="nav-ic">🗂️</span><span>Duyệt File</span></a>
+            <a href="/explorer" class="tab-btn" data-tab="tab-explorer" data-slug="explorer" data-easy="1"><span class="nav-ic">🗂️</span><span>Duyệt File</span></a>
             <a href="/terminal" class="tab-btn" data-tab="tab-terminal" data-slug="terminal"><span class="nav-ic">💻</span><span>Terminal</span></a>
-            <a href="/bridge" class="tab-btn" data-tab="tab-bridge" data-slug="bridge"><span class="nav-ic">📦</span><span>Ghi chú &amp; Gửi File</span></a>
+            <a href="/bridge" class="tab-btn" data-tab="tab-bridge" data-slug="bridge" data-easy="1"><span class="nav-ic">📦</span><span>Ghi chú &amp; Gửi File</span></a>
             <a href="/customize" class="tab-btn" data-tab="tab-customize" data-slug="customize"><span class="nav-ic">🎨</span><span>Tùy biến</span></a>
             <a href="/guide" class="tab-btn" data-tab="tab-guide" data-slug="guide"><span class="nav-ic">📖</span><span>Hướng dẫn sử dụng</span></a>
-            <a href="/security" class="tab-btn" data-tab="tab-security" data-slug="security"><span class="nav-ic">⚙️</span><span>Cài đặt &amp; Bảo mật</span></a>
-            <a href="/download" class="tab-btn" id="btn-sidebar-download-sw"><span class="nav-ic">⬇️</span><span>Tải phần mềm</span></a>
-            <button type="button" class="tab-btn tab-btn-mobile" id="btn-sidebar-mobile-app"><span class="nav-ic">📱</span><span>Tải App Mobile</span></button>
+            <a href="/security" class="tab-btn" data-tab="tab-security" data-slug="security" data-easy="1"><span class="nav-ic">⚙️</span><span>Cài đặt &amp; Bảo mật</span></a>
+            <a href="/download" class="tab-btn" id="btn-sidebar-download-sw" data-easy="1"><span class="nav-ic">⬇️</span><span>Tải phần mềm</span></a>
+            <button type="button" class="tab-btn tab-btn-mobile" id="btn-sidebar-mobile-app" data-easy="1"><span class="nav-ic">📱</span><span>Tải App Mobile</span></button>
           </nav>
+
+          <button type="button" id="btn-sidebar-switch-advanced" class="easy-sidebar-upgrade-btn">🛠️ Mở Advanced Mode</button>
 
           <div id="custom-sidebar-tabs-wrap" class="custom-sidebar-tabs-wrap hidden"></div>
 
@@ -312,6 +321,83 @@
 
           <!-- TAB 1: Homepage (9Router-Style Live Electric Topology + Machine Tiles Overview + Click-to-Control & Remote) -->
           <div id="tab-control" class="tab-pane active">
+            <!-- EASY MODE HOMEPAGE (Clean, Spacious, Everyday Controls) -->
+            <div id="easy-home-panel" class="easy-home-panel">
+              <section class="easy-hero">
+                <div>
+                  <div class="easy-hero-title-row">
+                    <h2>✨ TunLink Easy Mode</h2>
+                    <span id="easy-online-pill" class="pill pill-ok">Đang kiểm tra thiết bị...</span>
+                  </div>
+                  <p class="muted small-text" style="margin:6px 0 0;">Giao diện tinh gọn để xem màn hình, bật/khóa máy, gửi file và chat với AI chỉ với 1 chạm.</p>
+                </div>
+                <div class="easy-hero-actions">
+                  <button type="button" id="btn-easy-add-device" class="btn btn-primary btn-sm">➕ Thêm thiết bị</button>
+                  <button type="button" id="btn-easy-switch-adv" class="btn btn-ghost btn-sm">🛠️ Chuyển Advanced</button>
+                </div>
+              </section>
+
+              <div class="easy-quick-grid">
+                <a href="/chat" class="easy-quick-tile tile-chat">
+                  <span class="eq-ic">💬</span>
+                  <div>
+                    <strong>Chat với AI</strong>
+                    <span class="eq-sub">Hỏi đáp &amp; giao việc tự động</span>
+                  </div>
+                </a>
+                <button type="button" id="btn-easy-qa-mobile" class="easy-quick-tile tile-mobile">
+                  <span class="eq-ic">📱</span>
+                  <div>
+                    <strong>Kết nối Điện thoại</strong>
+                    <span class="eq-sub">Quét QR &amp; Tải APK Android</span>
+                  </div>
+                </button>
+                <button type="button" id="btn-easy-qa-files" class="easy-quick-tile tile-bridge">
+                  <span class="eq-ic">📦</span>
+                  <div>
+                    <strong>Gửi File &amp; Ghi chú</strong>
+                    <span class="eq-sub">Chuyển ảnh, tài liệu giữa các máy</span>
+                  </div>
+                </button>
+                <button type="button" id="btn-easy-qa-pin" class="easy-quick-tile tile-pin">
+                  <span class="eq-ic">🔐</span>
+                  <div>
+                    <strong>Mã PIN &amp; Cấp quyền</strong>
+                    <span class="eq-sub">Xem PIN để ghép điều khiển</span>
+                  </div>
+                </button>
+              </div>
+
+              <div id="easy-pin-bar" class="easy-pin-bar hidden">
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <strong>🔐 Mã PIN điều khiển máy này:</strong>
+                  <code id="easy-pin-value" class="easy-pin-code">•••-•••</code>
+                  <span class="muted small-text">Dùng mã này để cấp quyền từ điện thoại hoặc máy khác.</span>
+                </div>
+                <div class="btn-group">
+                  <button type="button" id="btn-easy-reveal-pin" class="btn btn-ghost btn-xs">👁️ Hiện/Ẩn</button>
+                  <button type="button" id="btn-easy-copy-pin" class="btn btn-accent btn-xs">📋 Copy PIN</button>
+                  <button type="button" id="btn-easy-open-acl" class="btn btn-secondary btn-xs">⚙️ Quản lý quyền</button>
+                </div>
+              </div>
+
+              <section id="easy-devices-section" class="card easy-devices-card">
+                <div class="card-head">
+                  <div>
+                    <h3>🖥️ Thiết bị của bạn</h3>
+                    <span class="muted small-text">Chọn nhanh thao tác thường dùng hoặc bấm Điều khiển để chỉnh thêm</span>
+                  </div>
+                  <div class="btn-group">
+                    <a href="/download" class="btn btn-ghost btn-xs">⬇️ Tải phần mềm</a>
+                    <button type="button" id="btn-easy-refresh" class="btn btn-ghost btn-xs">🔄 Làm mới</button>
+                  </div>
+                </div>
+                <div id="easy-devices-grid" class="easy-devices-grid">
+                  <p class="muted">Đang tải danh sách thiết bị...</p>
+                </div>
+              </section>
+            </div>
+
             <!-- VIEW A-1: Interactive 9Router-Style Live Electric Topology Canvas -->
             <section id="home-topology-card" class="card topo-card">
               <div class="topo-header">
@@ -411,20 +497,20 @@
                   </div>
                   <div class="btn-group">
                     <button type="button" id="btn-open-remote" class="btn btn-primary btn-xs">🖥️ Remote Web</button>
-                    <button type="button" id="btn-open-rdp" class="btn btn-accent btn-xs">⚡ RDP 60fps</button>
-                    <button type="button" id="btn-open-rustdesk" class="btn btn-secondary btn-xs">🦀 RustDesk</button>
-                    <button type="button" id="btn-open-crossdesk" class="btn btn-secondary btn-xs">💠 CrossDesk</button>
-                    <button type="button" id="btn-detail-terminal" class="btn btn-ghost btn-xs">💻 Terminal</button>
+                    <button type="button" id="btn-open-rdp" class="btn btn-accent btn-xs easy-adv-only">⚡ RDP 60fps</button>
+                    <button type="button" id="btn-open-rustdesk" class="btn btn-secondary btn-xs easy-adv-only">🦀 RustDesk</button>
+                    <button type="button" id="btn-open-crossdesk" class="btn btn-secondary btn-xs easy-adv-only">💠 CrossDesk</button>
+                    <button type="button" id="btn-detail-terminal" class="btn btn-ghost btn-xs easy-adv-only">💻 Terminal</button>
                     <button type="button" id="btn-detail-explorer" class="btn btn-ghost btn-xs">🗂️ File</button>
-                    <button type="button" id="btn-detail-ext-api" class="btn btn-accent btn-xs">🔌 Cấp API</button>
-                    <button type="button" id="btn-detail-software" class="btn btn-secondary btn-xs">📦 Cài phần mềm</button>
+                    <button type="button" id="btn-detail-ext-api" class="btn btn-accent btn-xs easy-adv-only">🔌 Cấp API</button>
+                    <button type="button" id="btn-detail-software" class="btn btn-secondary btn-xs easy-adv-only">📦 Cài phần mềm</button>
                     <button type="button" id="btn-refresh-telemetry" class="btn btn-ghost btn-xs">🔄 Thông số</button>
                   </div>
                 </div>
 
                 <div id="control-acl-relation-box" class="control-acl-relation-box hidden"></div>
 
-                <div id="machine-readiness-box" class="readiness-box hidden"></div>
+                <div id="machine-readiness-box" class="readiness-box hidden easy-adv-only"></div>
 
                 <div id="control-access-banner" class="control-access-banner hidden">
                   <div class="control-access-msg">🔒 <span id="control-access-text">Máy này chưa cấp quyền điều khiển cho máy của bạn.</span></div>
@@ -435,7 +521,7 @@
                   <span class="muted">Đang đo CPU / RAM / VGA / Ổ cứng trực tiếp...</span>
                 </div>
 
-                <div class="form-row mt-12">
+                <div class="form-row mt-12 easy-adv-only">
                   <label>
                     <span>Đổi nhanh máy đang điều khiển</span>
                     <select id="ctrl-target-node"></select>
@@ -460,8 +546,8 @@
                   <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_down')">🔉 -Âm</button>
                   <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_up')">🔊 +Âm</button>
                   <button type="button" class="btn btn-xs btn-ghost" onclick="sendControlAction('volume_mute')">🔇 Tắt tiếng</button>
-                  <button type="button" class="btn btn-xs btn-accent" onclick="pushClipboardToTarget()">📋 Gửi Clip</button>
-                  <button type="button" class="btn btn-xs btn-secondary" onclick="pullClipboardFromTarget()">📥 Lấy Clip</button>
+                  <button type="button" class="btn btn-xs btn-accent easy-adv-only" onclick="pushClipboardToTarget()">📋 Gửi Clip</button>
+                  <button type="button" class="btn btn-xs btn-secondary easy-adv-only" onclick="pullClipboardFromTarget()">📥 Lấy Clip</button>
                   <button type="button" class="btn btn-xs btn-primary" id="btn-quick-autologin">🔑 Tự đăng nhập</button>
                 </div>
 
@@ -669,7 +755,7 @@
                   <div id="mal-status-msg" class="muted small-text mt-8 hidden"></div>
                 </div>
 
-                <details class="mt-12">
+                <details class="mt-12 easy-adv-only">
                   <summary class="muted clickable">📊 Xem &amp; dừng tiến trình đang chạy (Task Manager)</summary>
                   <div class="mt-8">
                     <button type="button" id="btn-load-procs" class="btn btn-xs btn-secondary">Tải danh sách tiến trình</button>
@@ -695,7 +781,7 @@
                   </details>
                 </details>
 
-                <details class="mt-8">
+                <details class="mt-8 easy-adv-only">
                   <summary class="muted clickable">🛡️ Thiết lập nâng cao: Tailscale VPN • RustDesk • CrossDesk • RDP</summary>
                   <div class="mt-12">
                     <div class="card-head" style="margin-bottom:8px;">
@@ -779,7 +865,11 @@
                   </div>
                 </details>
 
-                <div id="home-host-transfer-box" class="machine-setup-panel host-transfer-panel mt-12 hidden"></div>
+                <div id="home-host-transfer-box" class="machine-setup-panel host-transfer-panel mt-12 hidden easy-adv-only"></div>
+                <div class="easy-detail-footer-tip">
+                  <span>💡 Đang ở <strong>Easy Mode</strong> — một số công cụ kỹ thuật nâng cao (Task Manager, RDP, Tailscale, Terminal...) được ẩn bớt cho gọn.</span>
+                  <button type="button" id="btn-easy-detail-switch-adv" class="btn btn-ghost btn-xs">🛠️ Bật Advanced Mode</button>
+                </div>
               </section>
             </div>
           </div>
@@ -1610,6 +1700,32 @@
           <!-- TAB 6: SECURITY, TRUSTED DEVICES, CHANGE PASSWORD & /1 /2 /3 SLOTS -->
           <div id="tab-security" class="tab-pane hidden">
             <div id="slot-settings-scope-banner" class="slot-focus-banner hidden"></div>
+
+            <!-- UI Complexity Switcher Card (Easy Mode vs Advanced Mode) -->
+            <section id="card-ui-mode-settings" class="card mb-12">
+              <div class="card-head">
+                <div>
+                  <h2>🎛️ Chế độ Giao diện (Easy Mode / Advanced Mode)</h2>
+                  <span class="muted small-text">Chuyển đổi nhanh giữa giao diện đơn giản cho thao tác hằng ngày và giao diện đầy đủ mọi tính năng chuyên sâu.</span>
+                </div>
+              </div>
+              <div class="ui-mode-cards-grid">
+                <button type="button" class="ui-mode-choice-card" data-ui-mode-card="easy">
+                  <div class="ui-mode-choice-head">
+                    <strong>✨ Easy Mode (Đơn giản, Dễ dùng)</strong>
+                    <span class="pill pill-ok">Gợi ý</span>
+                  </div>
+                  <span class="muted small-text">Chỉ giữ lại Trang chủ, Chat AI, Duyệt/Gửi File, Tải App, Mã PIN và các nút điều khiển 1 chạm (Xem màn hình, Mở khóa, Bật/Tắt máy).</span>
+                </button>
+                <button type="button" class="ui-mode-choice-card is-active" data-ui-mode-card="advanced">
+                  <div class="ui-mode-choice-head">
+                    <strong>🛠️ Advanced Mode (Đầy đủ tính năng)</strong>
+                    <span class="pill pill-blue">Mặc định</span>
+                  </div>
+                  <span class="muted small-text">Hiển thị toàn bộ Live Topology, AI Swarm, Máy ảo, Workflow, Daily Task, Model Lab, API Pool, Terminal, Watchdog và Module dock phải.</span>
+                </button>
+              </div>
+            </section>
 
             <!-- Interface Language Switcher Card (Vietnamese / English) -->
             <section id="card-language-settings" class="card mb-12">
@@ -3998,6 +4114,7 @@
           <div class="mob-drawer-sec-title">⚡ HỆ THỐNG &amp; TRUY CẬP NHANH</div>
           <div class="mob-drawer-sys-grid">
             <button type="button" id="btn-drawer-open-fleet" class="mob-sys-btn"><span>🧩</span><span>Bảng Module (Fleet)</span></button>
+            <button type="button" id="btn-drawer-ui-mode" class="mob-sys-btn"><span>✨</span><span>Chế độ: Advanced</span></button>
             <button type="button" class="mob-sys-btn" data-theme-toggle data-no-i18n></button>
             <button type="button" id="btn-drawer-join-other-swarm" class="mob-sys-btn"><span>🤝</span><span>Tham gia Swarm khác</span></button>
             <button type="button" id="btn-drawer-check-update" class="mob-sys-btn"><span>🔄</span><span>Cập nhật GitHub</span></button>

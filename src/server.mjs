@@ -220,7 +220,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.22';
+let APP_VERSION = '5.18.23';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -13389,6 +13389,7 @@ async function handleRequest(req, res) {
             .replace(/href="\/topology-flow\.css(?:\?[^"]*)?"/g, `href="/topology-flow.css?v=${verOf('topology-flow.css')}"`)
             .replace(/href="\/worklog-daily\.css(?:\?[^"]*)?"/g, `href="/worklog-daily.css?v=${verOf('worklog-daily.css')}"`)
             .replace(/href="\/theme\.css(?:\?[^"]*)?"/g, `href="/theme.css?v=${verOf('theme.css')}"`)
+            .replace(/href="\/easy-mode\.css(?:\?[^"]*)?"/g, `href="/easy-mode.css?v=${verOf('easy-mode.css')}"`)
             .replace(/src="\/i18n\.js(?:\?[^"]*)?"/g, `src="/i18n.js?v=${verOf('i18n.js')}"`)
             .replace(/src="\/theme\.js(?:\?[^"]*)?"/g, `src="/theme.js?v=${verOf('theme.js')}"`)
             .replace(/src="\/time-picker-24h\.js(?:\?[^"]*)?"/g, `src="/time-picker-24h.js?v=${verOf('time-picker-24h.js')}"`)
