@@ -54,6 +54,7 @@ const TAB_TO_SLUG = {
   'tab-bridge': 'bridge',
   'tab-customize': 'customize',
   'tab-guide': 'guide',
+  'tab-feedback': 'feedback',
   'tab-security': 'security'
 };
 
@@ -89,6 +90,7 @@ const SLUG_TO_TAB = {
   bridge: 'tab-bridge',
   customize: 'tab-customize',
   guide: 'tab-guide',
+  feedback: 'tab-feedback',
   security: 'tab-security',
   tools: 'tab-security'
 };
@@ -3549,6 +3551,9 @@ function switchWorkspaceTab(tabId, { pushHistory = true } = {}) {
   }
   if (tabId === 'tab-guide' && window.TunLinkGuide && typeof window.TunLinkGuide.onTabShown === 'function') {
     window.TunLinkGuide.onTabShown();
+  }
+  if (tabId === 'tab-feedback' && typeof fetchFeedbackForum === 'function') {
+    fetchFeedbackForum();
   }
   if (tabId === 'tab-vms' && window.TunLinkVms && typeof window.TunLinkVms.onTabShown === 'function') {
     window.TunLinkVms.onTabShown();
@@ -19211,7 +19216,7 @@ function initMobileMenuDrawer() {
 // EASY MODE vs ADVANCED MODE UI CONTROLLER (v5.18.23)
 // =====================================================================
 const UI_MODE_STORAGE_KEY = 'tunlink_ui_mode_v1';
-const EASY_ALLOWED_TABS = new Set(['tab-control', 'tab-explorer', 'tab-bridge', 'tab-security']);
+const EASY_ALLOWED_TABS = new Set(['tab-control', 'tab-explorer', 'tab-bridge', 'tab-feedback', 'tab-security']);
 let easyPinRevealed = false;
 
 function getUiMode() {
@@ -19501,11 +19506,267 @@ function initCrossDeviceLiveSync() {
   });
 }
 
+// =====================================================================
+// CHANNEL PROBE + SOFTWARE FEEDBACK FORUM (USERS & AI)
+// =====================================================================
+let feedbackForumState = {
+  posts: [],
+  stats: { total: 0, open: 0, testing: 0, fixed: 0, fromAi: 0, bugs: 0 },
+  category: 'all',
+  status: 'all',
+  q: ''
+};
+
+window.probeAllAiChannels = async function () {
+  try {
+    const res = await slotApiFetch('/api/ai-pool/probe-all-channels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      showToast(`❌ ${data.error || 'Không thể kiểm tra kênh AI'}`);
+      return;
+    }
+    const alerts = data.signalAlerts || [];
+    if (window.TunLinkTopology && typeof window.TunLinkTopology.update === 'function' && data.liveMatrix) {
+      window.TunLinkTopology.update(meshData, data.liveMatrix);
+    }
+    if (alerts.length > 0) {
+      showToast(`📡 Phát hiện ${alerts.length} kênh cần chú ý (đã đánh dấu đỏ trên Live Topology)!`);
+    } else {
+      showToast(`📡 Tất cả kênh AI ổn định${data.reassigned ? ' & đã tự đồng bộ phân bổ tài khoản!' : '!'}`);
+    }
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi kiểm tra kênh: ${err.message}`);
+  }
+};
+
+window.openFeedbackPrefilled = function ({ title = '', component = 'Chung', body = '', diagnosticRef = '', category = 'ai-incident' } = {}) {
+  switchWorkspaceTab('tab-feedback');
+  const titleEl = document.getElementById('fb-title');
+  const compEl = document.getElementById('fb-component');
+  const bodyEl = document.getElementById('fb-body');
+  const catEl = document.getElementById('fb-category');
+  const diagEl = document.getElementById('fb-diag-ref');
+  if (titleEl) titleEl.value = title;
+  if (compEl) compEl.value = component;
+  if (bodyEl) bodyEl.value = body;
+  if (catEl && category) catEl.value = category;
+  if (diagEl) diagEl.value = diagnosticRef || '';
+  fetchFeedbackForum();
+  requestAnimationFrame(() => titleEl?.focus());
+};
+
+async function fetchFeedbackForum() {
+  try {
+    const qs = new URLSearchParams({
+      category: feedbackForumState.category || 'all',
+      status: feedbackForumState.status || 'all',
+      q: feedbackForumState.q || ''
+    });
+    const res = await slotApiFetch(`/api/feedback?${qs.toString()}`, { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) return;
+    feedbackForumState.posts = Array.isArray(data.posts) ? data.posts : [];
+    feedbackForumState.stats = data.stats || feedbackForumState.stats;
+    renderFeedbackForum();
+  } catch {}
+}
+
+function renderFeedbackForum() {
+  const statsBar = document.getElementById('fb-stats-bar');
+  const badge = document.getElementById('nav-feedback-badge');
+  const st = feedbackForumState.stats || {};
+  const openCount = Number(st.open || 0) + Number(st.triaged || 0) + Number(st.testing || 0);
+  if (badge) {
+    badge.textContent = String(openCount);
+    badge.classList.toggle('hidden', openCount <= 0);
+  }
+  if (statsBar) {
+    statsBar.innerHTML = `
+      <span class="pill pill-blue">Tổng: ${st.total || 0}</span>
+      <span class="pill pill-busy">Đang mở: ${st.open || 0}</span>
+      <span class="pill pill-ok">Đã sửa: ${st.fixed || 0}</span>
+      <span class="pill">🤖 Từ AI Swarm: ${st.fromAi || 0}</span>
+      <span class="pill">🐛 Lỗi & Sự cố: ${st.bugs || 0}</span>`;
+  }
+
+  document.querySelectorAll('#fb-cat-pills [data-fb-cat]').forEach((btn) => {
+    const active = btn.getAttribute('data-fb-cat') === feedbackForumState.category;
+    btn.classList.toggle('btn-primary', active);
+    btn.classList.toggle('btn-ghost', !active);
+  });
+
+  const listEl = document.getElementById('fb-list');
+  if (!listEl) return;
+  const posts = feedbackForumState.posts || [];
+  if (posts.length === 0) {
+    listEl.innerHTML = '<div class="muted small-text">Chưa có bài góp ý hoặc sự cố nào khớp bộ lọc.</div>';
+    return;
+  }
+
+  const catIcons = { bug: '🐛 Bug', optimize: '⚡ Tối ưu', feature: '✨ Tính năng', 'ai-incident': '🤖 Sự cố AI' };
+  const sevCls = { critical: 'pill-off', high: 'pill-busy', medium: 'pill-blue', low: 'pill-ok' };
+  listEl.innerHTML = posts.map((p) => {
+    const comments = Array.isArray(p.comments) ? p.comments : [];
+    const commentsHtml = comments.length > 0
+      ? `<div class="fb-comments">${comments.map((c) => `
+          <div class="fb-comment ${c.authorType === 'ai' ? 'is-ai' : ''}">
+            <div class="fb-comment-meta"><strong>${c.authorType === 'ai' ? '🤖' : '👤'} ${escapeHtml(c.authorName || '')}</strong><span>${escapeHtml((c.createdAt || '').slice(0, 16).replace('T', ' '))}</span></div>
+            <div class="fb-comment-body">${escapeHtml(c.body || '')}</div>
+          </div>`).join('')}</div>`
+      : '';
+    return `
+      <article class="fb-post-card">
+        <div class="fb-post-head">
+          <div class="fb-post-badges">
+            <span class="pill">${catIcons[p.category] || p.category}</span>
+            <span class="pill ${sevCls[p.severity] || 'pill-blue'}">${escapeHtml(p.severity || 'medium')}</span>
+            <span class="pill">${escapeHtml(p.component || 'Chung')}</span>
+            ${p.occurrences > 1 ? `<span class="pill pill-busy">×${p.occurrences} lần</span>` : ''}
+          </div>
+          <div class="fb-post-actions">
+            <button type="button" class="btn btn-xs btn-ghost" onclick="voteFeedbackPost('${escapeHtml(p.id)}')">👍 ${p.votes || 0}</button>
+            <select class="hdr-model-select fb-status-sel" onchange="updateFeedbackPostStatus('${escapeHtml(p.id)}', this.value)" title="Cập nhật trạng thái xử lý">
+              ${['open', 'triaged', 'testing', 'fixed', 'closed'].map((s) => `<option value="${s}" ${p.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+            </select>
+            <button type="button" class="btn btn-xs btn-accent" onclick="aiAnalyzeFeedbackPost('${escapeHtml(p.id)}', this)">🤖 AI phân tích sửa</button>
+          </div>
+        </div>
+        <h3 class="fb-post-title">${escapeHtml(p.title)}</h3>
+        <div class="fb-post-meta">${p.authorType === 'ai' ? '🤖' : '👤'} ${escapeHtml(p.authorName || '')}${p.sourceNodeName ? ` (${escapeHtml(p.sourceNodeName)})` : ''}${p.appVersion ? ` • v${escapeHtml(p.appVersion)}` : ''} • ${escapeHtml((p.createdAt || '').slice(0, 16).replace('T', ' '))}</div>
+        <pre class="fb-post-body">${escapeHtml(p.body || '')}</pre>
+        ${p.reproSteps ? `<div class="fb-extra"><strong>Các bước tái hiện:</strong> ${escapeHtml(p.reproSteps)}</div>` : ''}
+        ${p.expectedFix ? `<div class="fb-extra"><strong>Đề xuất / Kỳ vọng:</strong> ${escapeHtml(p.expectedFix)}</div>` : ''}
+        ${commentsHtml}
+        <form class="fb-reply-form" onsubmit="return submitFeedbackComment(event, '${escapeHtml(p.id)}')">
+          <input type="text" placeholder="💬 Thêm trao đổi / kết quả test cho Developer..." required />
+          <button type="submit" class="btn btn-xs btn-secondary">Gửi</button>
+        </form>
+      </article>`;
+  }).join('');
+}
+
+window.voteFeedbackPost = async function (postId) {
+  const res = await slotApiFetch('/api/feedback/vote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ postId })
+  });
+  const out = await res.json().catch(() => ({}));
+  if (res.ok && out.ok) fetchFeedbackForum();
+};
+
+window.updateFeedbackPostStatus = async function (postId, status) {
+  const res = await slotApiFetch('/api/feedback/status', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ postId, status })
+  });
+  const out = await res.json().catch(() => ({}));
+  if (res.ok && out.ok) {
+    showToast(`✅ Đã chuyển trạng thái sang "${status}".`);
+    fetchFeedbackForum();
+  }
+};
+
+window.submitFeedbackComment = async function (ev, postId) {
+  ev.preventDefault();
+  const inp = ev.target.querySelector('input');
+  const body = String(inp?.value || '').trim();
+  if (!body) return false;
+  const res = await slotApiFetch('/api/feedback/comment', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ postId, authorType: 'user', authorName: meshData?.selfNodeName || 'Người dùng', body })
+  });
+  const out = await res.json().catch(() => ({}));
+  if (res.ok && out.ok) {
+    inp.value = '';
+    fetchFeedbackForum();
+  }
+  return false;
+};
+
+window.aiAnalyzeFeedbackPost = async function (postId, btnEl) {
+  const orig = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = '⏳ AI đang phân tích...';
+  }
+  try {
+    const res = await slotApiFetch('/api/feedback/ai-analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ postId })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) {
+      showToast(`❌ ${out.error || 'AI không thể phân tích bài này'}`);
+      return;
+    }
+    showToast('🤖 AI đã bổ sung phân tích & phương án sửa vào bài viết!');
+    fetchFeedbackForum();
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = orig;
+    }
+  }
+};
+
+function initFeedbackForumListeners() {
+  document.getElementById('btn-fb-refresh')?.addEventListener('click', () => fetchFeedbackForum());
+  document.getElementById('fb-cat-pills')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-fb-cat]');
+    if (!btn) return;
+    feedbackForumState.category = btn.getAttribute('data-fb-cat') || 'all';
+    fetchFeedbackForum();
+  });
+  document.getElementById('fb-status-filter')?.addEventListener('change', (e) => {
+    feedbackForumState.status = e.target.value || 'all';
+    fetchFeedbackForum();
+  });
+  document.getElementById('fb-search-input')?.addEventListener('input', (e) => {
+    feedbackForumState.q = e.target.value || '';
+    fetchFeedbackForum();
+  });
+  document.getElementById('fb-create-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const res = await slotApiFetch('/api/feedback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        category: document.getElementById('fb-category')?.value || 'bug',
+        severity: document.getElementById('fb-severity')?.value || 'medium',
+        component: document.getElementById('fb-component')?.value || 'Chung',
+        title: document.getElementById('fb-title')?.value || '',
+        body: document.getElementById('fb-body')?.value || '',
+        reproSteps: document.getElementById('fb-repro')?.value || '',
+        expectedFix: document.getElementById('fb-expected')?.value || '',
+        diagnosticRef: document.getElementById('fb-diag-ref')?.value || '',
+        authorType: 'user',
+        authorName: meshData?.selfNodeName || 'Người dùng'
+      })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Đăng bài thất bại'}`);
+    e.target.reset();
+    showToast('📢 Đã đăng góp ý lên Diễn đàn TunLink!');
+    fetchFeedbackForum();
+  });
+  fetchFeedbackForum();
+}
+
 // Initialize modular sidebar & enforce clean initial tab isolation (supports permalink slugs & ?tab=... deep-links!)
 initGlobalModalClickHardening();
 initDesktopNativeBridge();
 initWorkflowTabListeners();
 initMultiSwarmListeners();
+initFeedbackForumListeners();
 initModularRightSidebar();
 initMobileMenuDrawer();
 initUiModeSwitcher();

@@ -466,7 +466,8 @@ export function analyzePromptIntent(instruction = '') {
   const wantsLocalPrivacy = /(nội bộ|local ai|ollama|strata|không gửi lên mạng|riêng tư|offline|mật khẩu|nhạy cảm)/i.test(lower);
   const wantsStrata = /\b(strata|strata ai)\b/i.test(lower);
   const wantsWebAi = /(bản web|web ai|gemini web|chatgpt web|claude web|ai studio|aistudio|perplexity web|deepseek web|mở gemini|dùng web ai)/i.test(lower);
-  const wantsApiOrRotate = /(dùng api|external api|xoay vòng|rotate|tiết kiệm token|claude|gemini|gpt|openai|deepseek|openrouter|groq|đẩy qua api|chuyển qua api|chuyển api|dùng api ngoài|tác vụ nặng.*api|antigravity|opencode|claude code)/i.test(lower);
+  const wantsOnlineModel = !wantsLocalPrivacy && /(\bmodel online\b|\bonline\b|\bgọi.*\b(?:api|cli|claude|gemini|codex|openai|gpt|deepseek|grok|openrouter)\b|test kênh|kiểm tra kênh|tất cả kênh)/i.test(lower);
+  const wantsApiOrRotate = wantsOnlineModel || /(dùng api|external api|xoay vòng|rotate|tiết kiệm token|claude|gemini|gpt|openai|deepseek|openrouter|groq|đẩy qua api|chuyển qua api|chuyển api|dùng api ngoài|tác vụ nặng.*api|antigravity|opencode|claude code)/i.test(lower);
   const wantsVm = /(máy ảo|virtual machine|\bvm\b|sandbox|container|docker|multipass|kvm|cô lập|môi trường ảo)/i.test(lower);
 
   let explicitCli = '';
@@ -495,6 +496,7 @@ export function analyzePromptIntent(instruction = '') {
     wantsLocalPrivacy,
     wantsStrata,
     wantsWebAi,
+    wantsOnlineModel,
     wantsApiOrRotate,
     wantsVm,
     explicitCli,
@@ -678,6 +680,7 @@ export function selectSmartComputeStrategy({
   const intent = analyzePromptIntent(instruction);
   const poolState = aiPool ? aiPool.getPublicState() : null;
   const activeApis = (poolState?.apiProviders || []).filter((p) => p.enabled && !p.inCooldown && (p.hasKey || p.provider === 'strata' || p.provider === 'custom'));
+  const onlineApis = activeApis.filter((p) => p.provider !== 'strata');
   const activeCliAccounts = (poolState?.cliAccounts || []).filter((a) => a.enabled && !a.inCooldown);
   const activeWebChannels = (poolState?.webAiChannels || []).filter((w) => w.enabled);
   const desktopNodes = roster.filter((r) => r.deviceType !== 'mobile' && r.platform !== 'android');
@@ -724,11 +727,11 @@ export function selectSmartComputeStrategy({
     projectFilesCount
   });
   const escalationChain = [];
-  if (activeApis.length > 0) escalationChain.push('external-api');
+  if (onlineApis.length > 0) escalationChain.push('external-api');
   if (healthyCliNodes.length > 0 || activeCliAccounts.length > 0) escalationChain.push('auto-rotate');
   if (rotateWithWebAi && activeWebChannels.length > 0) escalationChain.push('web-ai');
 
-  // Respect explicit user choice if they pinned a specific non-auto lead
+  // Respect explicit user choice if they pinned a specific non-auto lead (unless user explicitly requested online models/CLIs or pinned local engine is offline)
   if (preferredLead?.nodeId && preferredLead.nodeId !== '__auto__' && preferredLead.engine && preferredLead.engine !== 'auto-smart') {
     const matched = roster.find((r) => r.nodeId === preferredLead.nodeId);
     if (matched) {
@@ -741,17 +744,53 @@ export function selectSmartComputeStrategy({
         effEngine = 'local-ai';
         effModel = matched.activeModel || matched.models?.[0] || '';
       }
+
+      if (intent.wantsOnlineModel && (effEngine === 'local-ai' || effEngine === 'strata')) {
+        if (onlineApis.length > 0 && selfNode) {
+          effEngine = 'external-api';
+          effModel = onlineApis[0].model || onlineApis[0].name;
+        } else if (healthyCliNodes.length > 0) {
+          effEngine = 'auto-rotate';
+          effModel = healthyCliNodes[0].bestCli;
+        } else if (activeWebChannels.length > 0) {
+          effEngine = 'web-ai';
+          effModel = activeWebChannels[0].name;
+        }
+      }
+
+      const pinnedLocalDead = (effEngine === 'strata' && !matched.strataAvailable) || (effEngine === 'local-ai' && !matched.ollamaAvailable);
+      if (pinnedLocalDead && !intent.wantsLocalPrivacy) {
+        if (matched.ollamaAvailable && effEngine === 'strata') {
+          effEngine = 'local-ai';
+          effModel = matched.activeModel || matched.models?.[0] || '';
+        } else if (matched.strataAvailable && effEngine === 'local-ai') {
+          effEngine = 'strata';
+          effModel = matched.strataModels?.[0] || 'auto';
+        } else if (onlineApis.length > 0 && selfNode) {
+          effEngine = 'external-api';
+          effModel = onlineApis[0].model || onlineApis[0].name;
+        } else if (healthyCliNodes.length > 0) {
+          effEngine = 'auto-rotate';
+          effModel = healthyCliNodes[0].bestCli;
+        } else if (activeWebChannels.length > 0) {
+          effEngine = 'web-ai';
+          effModel = activeWebChannels[0].name;
+        }
+      }
+
       return {
         intent,
         heaviness,
         escalationChain,
         leadAi: {
-          nodeId: matched.nodeId,
-          nodeName: matched.nodeName,
+          nodeId: (effEngine === 'auto-rotate' && healthyCliNodes[0]) ? healthyCliNodes[0].node.nodeId : matched.nodeId,
+          nodeName: (effEngine === 'auto-rotate' && healthyCliNodes[0]) ? healthyCliNodes[0].node.nodeName : matched.nodeName,
           engine: effEngine,
           model: effModel
         },
-        reason: `Dùng AI điều phối đã chọn (${matched.nodeName} • ${effEngine})`,
+        reason: pinnedLocalDead
+          ? `Kênh ${preferredLead.engine} trên ${matched.nodeName} đang tắt → tự chuyển sang ${effEngine}`
+          : `Dùng AI điều phối đã chọn (${matched.nodeName} • ${effEngine})`,
         recommendedWorkerEngine: effEngine
       };
     }
@@ -882,17 +921,15 @@ export function selectSmartComputeStrategy({
     };
   }
 
-  // Case 1A: Heavy Task Offload — task exceeds Local AI capability -> push to External API / CLI Rotation / Web Bridge!
+  // Case 1A: Heavy Task Offload or explicit Online Request -> push to Online External API / CLI Rotation / Web Bridge!
   const bridgeWebChannels = activeWebChannels.filter((w) => w.hasBridge);
   if (
-    autoEscalate &&
     !intent.wantsLocalPrivacy &&
-    bestLocal &&
-    heaviness.exceedsLocalCapability &&
-    (activeApis.length > 0 || healthyCliNodes.length > 0 || (rotateWithWebAi && bridgeWebChannels.length > 0))
+    (intent.wantsOnlineModel || (autoEscalate && bestLocal && heaviness.exceedsLocalCapability)) &&
+    (onlineApis.length > 0 || healthyCliNodes.length > 0 || (rotateWithWebAi && bridgeWebChannels.length > 0))
   ) {
-    const whyHeavy = heaviness.reasons[0] || 'Tác vụ nặng vượt khả năng Local AI';
-    if (activeApis.length > 0 && selfNode) {
+    const whyHeavy = intent.wantsOnlineModel ? 'Yêu cầu gọi model Online' : (heaviness.reasons[0] || 'Tác vụ nặng vượt khả năng Local AI');
+    if (onlineApis.length > 0 && selfNode) {
       return {
         intent,
         heaviness,
@@ -901,9 +938,9 @@ export function selectSmartComputeStrategy({
           nodeId: selfNode.nodeId,
           nodeName: selfNode.nodeName,
           engine: 'external-api',
-          model: activeApis[0].model || activeApis[0].name
+          model: onlineApis[0].model || onlineApis[0].name
         },
-        reason: `⚡ ${whyHeavy} → Tự đẩy sang External API (${activeApis[0].name})`,
+        reason: `⚡ ${whyHeavy} → Dùng External API (${onlineApis[0].name})`,
         recommendedWorkerEngine: (activeCliAccounts.length > 0 || healthyCliNodes.length > 0) ? 'auto-rotate' : 'external-api'
       };
     }
@@ -919,7 +956,7 @@ export function selectSmartComputeStrategy({
           engine: 'auto-rotate',
           model: bestCli
         },
-        reason: `⚡ ${whyHeavy} → Tự đẩy sang xoay vòng CLI (${bestCli})`,
+        reason: `⚡ ${whyHeavy} → Xoay vòng CLI Online (${bestCli})`,
         recommendedWorkerEngine: 'auto-rotate'
       };
     }
@@ -934,7 +971,7 @@ export function selectSmartComputeStrategy({
           engine: 'web-ai',
           model: bridgeWebChannels[0].name
         },
-        reason: `⚡ ${whyHeavy} → Tự đẩy sang Bản Web (${bridgeWebChannels[0].name})`,
+        reason: `⚡ ${whyHeavy} → Dùng Bản Web (${bridgeWebChannels[0].name})`,
         recommendedWorkerEngine: 'web-ai'
       };
     }

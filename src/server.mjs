@@ -244,6 +244,7 @@ import {
 import { CustomizationManager } from './customizations.mjs';
 import { LocalAiSkillManager } from './local-ai-skills.mjs';
 import { analyzeProjectDependencyMatrix } from './project-matrix.mjs';
+import { FeedbackForumManager } from './feedback-forum.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 import { getMachineHardwareId, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 import {
@@ -254,7 +255,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.43';
+let APP_VERSION = '5.18.44';
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const pkgVer = String(pkg?.version || '').trim();
@@ -1542,6 +1543,7 @@ async function runVmClusterOperation({ targetNodeId = '', op = 'list', payload =
 }
 
 const localAiSkills = new LocalAiSkillManager({ dataDir: DATA_DIR });
+const feedbackForum = new FeedbackForumManager({ dataDir: DATA_DIR });
 
 const swarm = new SwarmOrchestrator({
   getConfig: () => config,
@@ -1557,6 +1559,7 @@ const swarm = new SwarmOrchestrator({
   modelCatalog,
   workflowEngine,
   localAiSkills,
+  feedbackForum,
   getVmClusterOverview,
   runVmClusterOperation,
   getToolsStatus: () => getToolsStatus(),
@@ -1816,6 +1819,18 @@ function buildMatrixExtras(nodes = [], ecosystemState = null) {
   try {
     allianceJoined = Boolean(swarmAlliance.state?.joined);
   } catch {}
+  let quotaGraph = null;
+  try {
+    quotaGraph = aiPool.buildCliQuotaGraph({ nodes, ecosystemState });
+  } catch {}
+  let envSummary = null;
+  try {
+    const chState = cloudHub.getPublicState();
+    envSummary = {
+      nasDrives: (chState?.nasDrives || []).length,
+      vmTotal: Array.isArray(nodes) ? nodes.reduce((acc, x) => acc + Number(x?.vms?.length || 0), 0) : 0
+    };
+  } catch {}
   return {
     nodeToSlot,
     activeSwarmId,
@@ -1830,6 +1845,9 @@ function buildMatrixExtras(nodes = [], ecosystemState = null) {
     })),
     allianceJoined,
     ecosystemState,
+    quotaGraph,
+    leadAi: config.leadAi || null,
+    envSummary,
     activeJobs: (swarm.jobs || [])
       .filter((j) => j && ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(j.status))
       .slice(0, 12)
@@ -6933,6 +6951,12 @@ async function handleRequest(req, res) {
       '/api/worklog/audit/verify',
       '/api/worklog/audit/retest',
       '/api/worklog/audit/dispatch',
+      '/api/feedback',
+      '/api/feedback/comment',
+      '/api/feedback/status',
+      '/api/feedback/vote',
+      '/api/feedback/ai-analyze',
+      '/api/ai-pool/probe-all-channels',
       '/api/storage/stats',
       '/api/storage/cleanup',
       '/api/storage/retention',
@@ -8623,6 +8647,89 @@ async function handleRequest(req, res) {
         });
       }
 
+      if (req.method === 'POST' && pathname === '/api/ai-pool/probe-all-channels') {
+        try {
+          const allNodes = await getLinkedNodes();
+          const ecoState = await ecosystem.getPublicState(true).catch(() => null);
+          const rec = aiPool.reconcileWorkerLeases(allNodes);
+          if (rec.changed) {
+            await syncWorkerLeasesToPeers(rec.assignments, allNodes).catch(() => {});
+          }
+          await Promise.all([
+            detectAllAiClis(true).catch(() => null),
+            aiPool.probeAllCliQuotas().catch(() => null)
+          ]);
+          const refreshedNodes = await getLinkedNodes();
+          const poolPub = aiPool.getPublicState();
+          const qGraph = aiPool.buildCliQuotaGraph({ nodes: refreshedNodes, ecosystemState: ecoState });
+          const results = [];
+
+          for (const n of refreshedNodes) {
+            if (!n || n.deviceType === 'browser') continue;
+            if (!n.online) {
+              matrix.recordChannelSignal(n.nodeId, 'machine', {
+                status: 'no-signal',
+                error: 'Máy đang offline',
+                hint: 'Kiểm tra nguồn máy, mạng LAN hoặc dịch vụ TunLink.'
+              });
+              continue;
+            }
+            if (n.preferredLocalEngine === 'strata' && !n.strata?.available && !n.strata?.starting) {
+              matrix.recordChannelSignal(n.nodeId, 'strata-ai', {
+                status: 'no-signal',
+                error: 'Strata AI (:11435) chưa mở tín hiệu',
+                hint: 'Bấm "▶️ Bật Strata" hoặc chuyển sang Ollama / External API.'
+              });
+            } else if (n.strata?.available) {
+              matrix.recordChannelSignal(n.nodeId, 'strata-ai', { status: 'ok', engine: 'strata', model: n.strata.activeModel || 'auto' });
+            }
+            if (n.ollama?.available) {
+              matrix.recordChannelSignal(n.nodeId, 'local-ai', { status: 'ok', engine: 'local-ai', model: n.activeModel || '' });
+            } else if (n.preferredLocalEngine === 'ollama') {
+              matrix.recordChannelSignal(n.nodeId, 'local-ai', {
+                status: 'no-signal',
+                error: 'Ollama (:11434) chưa có tín hiệu',
+                hint: 'Khởi động Ollama trên máy này.'
+              });
+            }
+          }
+
+          for (const p of poolPub.apiProviders || []) {
+            if (!p || p.enabled === false) continue;
+            const targetId = p.assignedNodeId || config.nodeId;
+            if (p.inCooldown) {
+              matrix.recordChannelSignal(targetId, `api:${String(p.provider || 'custom').toLowerCase()}`, {
+                status: 'no-signal',
+                error: p.lastError || `${p.name} đang cooldown / hết quota`,
+                hint: 'Chờ hết cooldown hoặc thêm key dự phòng.'
+              });
+            } else if (p.hasKey === false && p.provider !== 'custom' && p.provider !== 'strata') {
+              matrix.recordChannelSignal(targetId, `api:${String(p.provider || 'custom').toLowerCase()}`, {
+                status: 'no-signal',
+                error: `${p.name} thiếu API Key`,
+                hint: 'Nhập API Key ở tab API & Xoay vòng.'
+              });
+            } else {
+              matrix.recordChannelSignal(targetId, `api:${String(p.provider || 'custom').toLowerCase()}`, { status: 'ok', engine: 'external-api', model: p.model });
+            }
+            results.push({ id: p.id, name: p.name, provider: p.provider, ok: !p.inCooldown && (p.hasKey || p.provider === 'strata' || p.provider === 'custom') });
+          }
+
+          const liveMatrix = matrix.getSnapshot(refreshedNodes, poolPub, buildMatrixExtras(refreshedNodes, ecoState));
+          return sendJson(res, 200, {
+            ok: true,
+            reassigned: Boolean(rec.changed),
+            assignmentsCount: (rec.assignments || []).length,
+            results,
+            quotaGraph: qGraph,
+            signalAlerts: liveMatrix.signalAlerts || [],
+            liveMatrix
+          });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi kiểm tra tín hiệu các kênh AI.' });
+        }
+      }
+
       // =========================================================
       // Built-in Local Disk / Partition WebDAV NAS Host (/api/cloud/nas/host/*)
       // =========================================================
@@ -9230,6 +9337,104 @@ async function handleRequest(req, res) {
           return sendJson(res, 200, { ...out, ecosystem: await ecosystem.getPublicState() });
         } catch (err) {
           return sendJson(res, 502, { ok: false, error: err.message, ecosystem: await ecosystem.getPublicState() });
+        }
+      }
+
+      // =========================================================
+      // Software Feedback & Bug Forum (/api/feedback/*)
+      // =========================================================
+      if (pathname === '/api/feedback' || pathname.startsWith('/api/feedback/')) {
+        try {
+          if (req.method === 'GET' && pathname === '/api/feedback') {
+            const category = url.searchParams.get('category') || '';
+            const status = url.searchParams.get('status') || '';
+            const q = url.searchParams.get('q') || '';
+            return sendJson(res, 200, {
+              ok: true,
+              posts: feedbackForum.list({ category, status, q }),
+              stats: feedbackForum.getStats()
+            });
+          }
+          if (req.method === 'GET' && pathname === '/api/feedback/export') {
+            const md = feedbackForum.exportMarkdownReport();
+            res.writeHead(200, {
+              'Content-Type': 'text/markdown; charset=utf-8',
+              'Content-Disposition': 'attachment; filename="tunlink-feedback-report.md"'
+            });
+            res.end(md);
+            return;
+          }
+          if (req.method === 'POST' && pathname === '/api/feedback') {
+            const body = await readJsonBody(req);
+            const post = feedbackForum.createPost({
+              ...body,
+              appVersion: body?.appVersion || APP_VERSION,
+              sourceNodeId: body?.sourceNodeId || config.nodeId,
+              sourceNodeName: body?.sourceNodeName || config.nodeName
+            });
+            return sendJson(res, 200, { ok: true, post, stats: feedbackForum.getStats() });
+          }
+          if (req.method === 'POST' && pathname === '/api/feedback/comment') {
+            const body = await readJsonBody(req);
+            const out = feedbackForum.addComment(body?.postId, body || {});
+            return sendJson(res, 200, { ok: true, ...out, stats: feedbackForum.getStats() });
+          }
+          if (req.method === 'POST' && pathname === '/api/feedback/status') {
+            const body = await readJsonBody(req);
+            const post = feedbackForum.updateStatus(body?.postId, body?.status);
+            return sendJson(res, 200, { ok: true, post, stats: feedbackForum.getStats() });
+          }
+          if (req.method === 'POST' && pathname === '/api/feedback/vote') {
+            const body = await readJsonBody(req);
+            const post = feedbackForum.upvote(body?.postId);
+            return sendJson(res, 200, { ok: true, post, stats: feedbackForum.getStats() });
+          }
+          if (req.method === 'POST' && pathname === '/api/feedback/ai-analyze') {
+            const body = await readJsonBody(req);
+            const post = feedbackForum.getPost(body?.postId);
+            if (!post) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy bài viết.' });
+            const recentLogs = (worklog.list({ limit: 8 }) || [])
+              .map((w) => `- [${w.status}] ${w.title} (${w.nodeName || ''}): ${String(w.error || w.report || '').slice(0, 140)}`)
+              .join('\n');
+            const aiPrompt = [
+              `Phân tích lỗi / góp ý phần mềm TunLink v${APP_VERSION} sau đây cho developer:`,
+              `- Tiêu đề: ${post.title}`,
+              `- Loại: ${post.category} | Mức độ: ${post.severity} | Thành phần: ${post.component}`,
+              `- Nội dung: ${post.body}`,
+              post.reproSteps ? `- Tái hiện: ${post.reproSteps}` : '',
+              post.expectedFix ? `- Mong muốn: ${post.expectedFix}` : '',
+              recentLogs ? `\nLog công việc gần nhất:\n${recentLogs}` : '',
+              '\nHãy trả lời ngắn gọn bằng tiếng Việt theo 3 mục: 1) Nguyên nhân khả dĩ & file cần kiểm tra, 2) Cách test xác minh, 3) Phương án sửa/tối ưu tối ưu nhất.'
+            ].filter(Boolean).join('\n');
+            let aiOut = null;
+            const tryEngines = [
+              { engine: config.leadAi?.engine || 'strata', nodeId: config.leadAi?.nodeId || config.nodeId, model: config.leadAi?.model || '' },
+              { engine: 'external-api', nodeId: config.nodeId, model: '' },
+              { engine: 'local-ai', nodeId: config.nodeId, model: config.activeModel || '' }
+            ];
+            for (const cand of tryEngines) {
+              try {
+                aiOut = await swarm.callNodeAi({ targetNodeId: cand.nodeId, engine: cand.engine, model: cand.model, prompt: aiPrompt });
+                if (aiOut?.reply) break;
+              } catch {}
+            }
+            if (!aiOut?.reply) {
+              return sendJson(res, 503, { ok: false, error: 'Hiện chưa có AI nào phản hồi để phân tích. Hãy kiểm tra Live Topology.' });
+            }
+            const added = feedbackForum.addComment(post.id, {
+              authorType: 'ai',
+              authorName: `${aiOut.model || aiOut.engine || 'AI'} (${aiOut.nodeName || config.nodeName})`,
+              body: aiOut.reply
+            });
+            return sendJson(res, 200, { ok: true, ...added, stats: feedbackForum.getStats() });
+          }
+          if (req.method === 'DELETE' && pathname.startsWith('/api/feedback/')) {
+            const id = decodeURIComponent(pathname.slice('/api/feedback/'.length));
+            const out = feedbackForum.deletePost(id);
+            return sendJson(res, 200, { ...out, stats: feedbackForum.getStats() });
+          }
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi xử lý diễn đàn góp ý.' });
         }
       }
 
@@ -15347,7 +15552,7 @@ async function handleRequest(req, res) {
         'audit', 'worklog-audit',
         'alliance', 'models', 'bench', 'model-lab', 'aipool', 'cloud',
         'ecosystem', 'watchdog', 'vms', 'vm', 'explorer', 'files', 'terminal', 'term',
-        'bridge', 'customize', 'guide', 'security', 'tools'
+        'bridge', 'customize', 'guide', 'feedback', 'security', 'tools'
       ]);
       const rootSlug = pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
       if (rootSlug && !rootSlug.includes('/') && SPA_TAB_SLUGS.has(rootSlug)) {

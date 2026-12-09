@@ -47,7 +47,7 @@ const API_VENDOR_META = {
   custom: { label: 'Custom API', icon: '☁️' }
 };
 
-export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState = null, runningFlow = null, recentActivity = null, activeFlows = [], allNodes = [] } = {}) {
+export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState = null, runningFlow = null, recentActivity = null, activeFlows = [], allNodes = [], quotaGraph = null, leadAi = null, channelSignals = null } = {}) {
   if (!node) return [];
   const services = [];
   const isSelf = Boolean(node.isSelf);
@@ -60,6 +60,16 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
   );
   const hasFlowEngine = (eng) =>
     activeEngine === eng || nodeActiveFlows.some((f) => String(f.engine || '').toLowerCase() === eng);
+  const getSig = (svcId) => {
+    if (!channelSignals || typeof channelSignals.get !== 'function') return null;
+    const rec = channelSignals.get(`${nodeId}::${svcId}`) || null;
+    if (!rec) return null;
+    if (rec.status !== 'ok' && rec.updatedAt && Date.now() - Date.parse(rec.updatedAt) > 15 * 60 * 1000) {
+      return null;
+    }
+    return rec;
+  };
+  const quotaById = new Map((quotaGraph?.items || []).map((it) => [String(it.id || '').toLowerCase(), it]));
 
   // 1. Local AI (Ollama)
   const prefEngine = String(node.preferredLocalEngine || 'auto').toLowerCase();
@@ -74,16 +84,36 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     const runningModel = loadedModels[0]?.name || (hasFlowEngine('local-ai') ? activeModel : '');
     const defaultModel = runningModel || node.activeModel || installedModels[0]?.name || 'Ollama';
     const isRunningLocal = !preferStrataOnly && Boolean(loadedModels.length > 0 || hasFlowEngine('local-ai'));
+    const recordedSig = getSig('local-ai');
+    const ollamaAvail = Boolean(node.ollama?.available);
+    const signalHealth = !ollamaAvail
+      ? {
+          status: 'no-signal',
+          error: recordedSig?.error || 'Ollama (:11434) chưa có tín hiệu phản hồi',
+          hint: recordedSig?.hint || 'Kiểm tra/bật lại Ollama ở mục Điều khiển máy hoặc đổi sang Strata / API.'
+        }
+      : (recordedSig && recordedSig.status !== 'ok'
+          ? recordedSig
+          : { status: 'ok', error: '', hint: '' });
+    const setupCompliance = prefEngine === 'ollama' && !ollamaAvail
+      ? { ok: false, label: '⚠️ Lệch tiêu chí setup', detail: 'Bạn chọn ưu tiên Ollama nhưng cổng 11434 đang mất tín hiệu.' }
+      : (prefEngine === 'strata' && isRunningLocal
+          ? { ok: false, label: '⚠️ Lệch tiêu chí setup', detail: 'Bạn chọn ưu tiên Strata nhưng Ollama đang chiếm VRAM.' }
+          : { ok: true, label: '✅ Đúng tiêu chí setup', detail: `Local Ollama sẵn sàng${leadAi?.nodeId === nodeId && leadAi?.engine === 'local-ai' ? ' (Lead AI)' : ''}` });
     services.push({
       id: 'local-ai',
       kind: 'local',
       label: 'Local AI',
       icon: '🦙',
       detail: defaultModel,
+      activeModel: runningModel || defaultModel,
+      quota: { label: 'Local Unlimited', remainingPct: 100, unlimited: true },
+      signalHealth,
+      setupCompliance,
       status: isRunningLocal ? 'active' : 'configured',
       active: isRunningLocal,
       configured: true,
-      verified: true
+      verified: ollamaAvail
     });
   }
 
@@ -98,12 +128,29 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     const strataDetail = strataOn
       ? (node.strata?.latencyMs ? `${strataModel} (${node.strata.latencyMs}ms)` : strataModel)
       : (strataStarting ? (node.strata?.statusDetail || 'Đang nạp model vào RAM/VRAM...') : 'Đã dừng (bấm để bật lại)');
+    const recordedStrataSig = getSig('strata-ai') || getSig('strata');
+    const strataSignal = (!strataOn && !strataStarting)
+      ? {
+          status: 'no-signal',
+          error: recordedStrataSig?.error || 'Strata AI (:11435) chưa bật hoặc chưa có tín hiệu',
+          hint: recordedStrataSig?.hint || 'Bấm "▶️ Bật Strata" để nạp model hoặc chuyển động cơ sang Ollama/API.'
+        }
+      : (recordedStrataSig && recordedStrataSig.status !== 'ok'
+          ? recordedStrataSig
+          : { status: 'ok', error: '', hint: '' });
+    const strataCompliance = (prefEngine === 'strata' && !strataOn && !strataStarting)
+      ? { ok: false, label: '⚠️ Lệch tiêu chí setup', detail: 'Bạn đã chọn Strata làm động cơ chính nhưng cổng 11435 đang tắt.' }
+      : { ok: true, label: '✅ Đúng tiêu chí setup', detail: strataOn ? `Strata :11435 (${strataModel})` : (strataStarting ? 'Đang nạp model...' : 'Sẵn sàng bật khi cần') };
     services.push({
       id: 'strata-ai',
       kind: 'local',
       label: 'Strata AI',
       icon: '⚡',
       detail: strataDetail,
+      activeModel: strataModel,
+      quota: { label: 'Local Unlimited', remainingPct: 100, unlimited: true },
+      signalHealth: strataSignal,
+      setupCompliance: strataCompliance,
       status: strataStatus,
       active: isRunningStrata,
       configured: true,
@@ -146,6 +193,22 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
       (leasedCli && leasedCli === cliId && (hasFlowEngine('auto-rotate') || node.busy))
     );
     const status = isActiveCli ? 'active' : (allCooldown ? 'cooldown' : 'configured');
+    const qInfo = quotaById.get(cliId) || null;
+    const activeMatchedAcc = matchedAccs.find((a) => !a.inCooldown) || matchedAccs[0] || null;
+    const recordedCliSig = getSig(cliId) || getSig('auto-rotate');
+    const remPct = qInfo?.remainingPct !== undefined ? Number(qInfo.remainingPct) : (activeMatchedAcc?.remainingPct !== undefined ? Number(activeMatchedAcc.remainingPct) : (allCooldown ? 0 : 100));
+    const cliSignal = (recordedCliSig && recordedCliSig.status !== 'ok')
+      ? recordedCliSig
+      : (allCooldown || qInfo?.status === 'exhausted'
+          ? { status: 'no-signal', error: `${meta.label} đang hết quota hoặc cooldown`, hint: 'Đợi hết cooldown hoặc thêm/xoay vòng tài khoản Gmail khác trong API & Xoay vòng.' }
+          : (cliAccounts.length > 0 && matchedAccs.length === 0 && !hasVerifiedAcc
+              ? { status: 'degraded', error: `Chưa liên kết tài khoản đăng nhập cho ${meta.label}`, hint: 'Vào API & Xoay vòng → Tự động phân bổ tài khoản.' }
+              : { status: 'ok', error: '', hint: '' }));
+    const cliCompliance = (leasedCli && leasedCli === cliId)
+      ? { ok: true, label: '✅ Đúng phân bổ tài khoản', detail: nodeAssign?.accountEmail ? `Tài khoản: ${nodeAssign.accountEmail}` : `CLI chuyên trách của máy` }
+      : (cliAccounts.length > 0 && matchedAccs.length === 0
+          ? { ok: false, label: '⚠️ Chưa gán tài khoản CLI', detail: `Máy có ${meta.label} nhưng chưa có tài khoản nào gắn cho ${cliId}.` }
+          : { ok: true, label: '✅ Đúng tiêu chí setup', detail: activeMatchedAcc?.accountEmail ? `Tài khoản: ${activeMatchedAcc.accountEmail}` : 'Sẵn sàng gọi CLI' });
 
     services.push({
       id: cliId,
@@ -155,6 +218,16 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
       detail: nodeAssign?.accountEmail && leasedCli === cliId
         ? `${nodeAssign.accountEmail}`
         : (ag.version && ag.version !== 'installed' ? ag.version : 'Đã cài sẵn'),
+      activeModel: activeMatchedAcc?.model || ag.model || meta.label,
+      quota: {
+        label: qInfo ? `${Math.round(remPct)}% (${qInfo.status || 'ok'})` : `${Math.round(remPct)}%`,
+        remainingPct: Math.max(0, Math.min(100, Math.round(remPct))),
+        usedPct: qInfo?.usedPct ?? (100 - Math.round(remPct)),
+        resetAt: qInfo?.resetAt || activeMatchedAcc?.cooldownUntil || null,
+        accountEmail: (leasedCli === cliId ? nodeAssign?.accountEmail : '') || activeMatchedAcc?.email || activeMatchedAcc?.label || ''
+      },
+      signalHealth: cliSignal,
+      setupCompliance: cliCompliance,
       status,
       active: isActiveCli,
       configured: true,
@@ -213,6 +286,20 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     const isApiActive = matchesActiveModel || (apiFlowActive && groupedApis.size === 1);
     const modelPreview = readyItems[0]?.model || grp.items[0]?.model || '';
     const countTag = grp.items.length > 1 ? ` (${grp.items.length})` : '';
+    const readyPct = grp.items.length > 0 ? Math.round((readyItems.length / grp.items.length) * 100) : 0;
+    const firstErr = grp.items.find((x) => x.lastError)?.lastError || '';
+    const recordedApiSig = getSig(`api:${provKey}`) || getSig('external-api');
+    const missingKey = grp.items.every((x) => x.hasKey === false && x.provider !== 'custom' && x.provider !== 'strata');
+    const apiSignal = (recordedApiSig && recordedApiSig.status !== 'ok')
+      ? recordedApiSig
+      : (missingKey
+          ? { status: 'no-signal', error: `${meta.label} chưa nhập API Key`, hint: 'Vào API & Xoay vòng để nhập API Key hợp lệ.' }
+          : (allCd
+              ? { status: 'no-signal', error: firstErr || `${meta.label} đang hết quota / cooldown`, hint: 'Đợi hết cooldown hoặc thêm key dự phòng để xoay vòng.' }
+              : { status: 'ok', error: '', hint: '' }));
+    const apiCompliance = (missingKey || allCd)
+      ? { ok: false, label: '⚠️ Kênh API đang gián đoạn', detail: apiSignal.error }
+      : { ok: true, label: '✅ Đúng tiêu chí setup', detail: `${readyItems.length}/${grp.items.length} key sẵn sàng` };
 
     services.push({
       id: `api:${provKey}`,
@@ -220,6 +307,14 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
       label: `${meta.label}${countTag}`,
       icon: meta.icon,
       detail: modelPreview || `${readyItems.length}/${grp.items.length} key`,
+      activeModel: modelPreview || meta.label,
+      quota: {
+        label: `${readyItems.length}/${grp.items.length} key (${readyPct}%)`,
+        remainingPct: readyPct,
+        todayRequests: grp.items.reduce((acc, x) => acc + Number(x.stats?.todayRequests || 0), 0)
+      },
+      signalHealth: apiSignal,
+      setupCompliance: apiCompliance,
       status: isApiActive ? 'active' : (allCd ? 'cooldown' : 'configured'),
       active: isApiActive,
       configured: true,
@@ -275,12 +370,19 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
         nodeActiveFlows.some((f) => f.actionType === 'api-call' && (f.fromNodeId === nodeId || f.toNodeId === nodeId))
       );
 
+      const sharedPct = sharedItems.length > 0 ? Math.round((readyShared.length / sharedItems.length) * 100) : 0;
       services.push({
         id: 'api:hub-shared',
         kind: 'api-shared',
         label: 'API dùng chung từ Hub',
         icon: '☁️',
         detail: `${hubLabel}: ${provDetail}${sharedCount > 1 ? ` +${sharedCount - 1}` : ''}`,
+        activeModel: previewItem?.model || provTitle,
+        quota: { label: `${readyShared.length}/${sharedItems.length} key Hub (${sharedPct}%)`, remainingPct: sharedPct },
+        signalHealth: allSharedCd
+          ? { status: 'no-signal', error: 'API dùng chung từ Hub đang cooldown', hint: 'Kiểm tra quota API trên Hub.' }
+          : { status: 'ok', error: '', hint: '' },
+        setupCompliance: { ok: !allSharedCd, label: allSharedCd ? '⚠️ Hub API đang cooldown' : '✅ Đúng tiêu chí setup', detail: `Chia sẻ từ ${hubLabel}` },
         status: isSharedFlowActive ? 'active' : (allSharedCd ? 'cooldown' : 'configured'),
         active: isSharedFlowActive,
         configured: true,
@@ -405,6 +507,35 @@ export class ActivityMatrix {
   constructor() {
     this.flows = []; // newest first, max 40
     this.nodeLastActivity = new Map(); // nodeId -> { actionType, icon, actionLabel, engine, model, detail, status, updatedAt, targetNodeName }
+    this.channelSignals = new Map(); // `${nodeId}::${serviceId}` -> { status, error, hint, model, engine, updatedAt }
+  }
+
+  recordChannelSignal(nodeId = '', serviceId = '', { status = 'ok', error = '', hint = '', model = '', engine = '' } = {}) {
+    const cleanNode = String(nodeId || '').trim();
+    const cleanSvc = String(serviceId || '').trim().toLowerCase();
+    if (!cleanNode || !cleanSvc) return null;
+    const key = `${cleanNode}::${cleanSvc}`;
+    const entry = {
+      nodeId: cleanNode,
+      serviceId: cleanSvc,
+      status: status === 'ok' ? 'ok' : (status === 'degraded' ? 'degraded' : 'no-signal'),
+      error: status === 'ok' ? '' : String(error || '').trim().slice(0, 240),
+      hint: status === 'ok' ? '' : String(hint || '').trim().slice(0, 240),
+      model: String(model || '').trim().slice(0, 100),
+      engine: String(engine || '').trim().slice(0, 48),
+      updatedAt: new Date().toISOString()
+    };
+    this.channelSignals.set(key, entry);
+    return entry;
+  }
+
+  getChannelSignal(nodeId = '', serviceId = '') {
+    const rec = this.channelSignals.get(`${String(nodeId || '').trim()}::${String(serviceId || '').trim().toLowerCase()}`) || null;
+    if (!rec) return null;
+    if (rec.status !== 'ok' && rec.updatedAt && Date.now() - Date.parse(rec.updatedAt) > 15 * 60 * 1000) {
+      return null;
+    }
+    return rec;
   }
 
   beginFlow({
@@ -566,8 +697,30 @@ export class ActivityMatrix {
         runningFlow: running,
         recentActivity: current,
         activeFlows: runningFlows,
-        allNodes: linkedNodes
+        allNodes: linkedNodes,
+        quotaGraph: extras?.quotaGraph || null,
+        leadAi: extras?.leadAi || null,
+        channelSignals: this.channelSignals
       });
+
+      const cliQuotas = aiServices.filter((s) => s.kind === 'cli' && s.quota).map((s) => s.quota.remainingPct);
+      const avgQuotaPct = cliQuotas.length > 0 ? Math.round(cliQuotas.reduce((a, b) => a + b, 0) / cliQuotas.length) : 100;
+      const failingServices = aiServices.filter((s) => s.signalHealth && s.signalHealth.status !== 'ok');
+      const nonCompliantServices = aiServices.filter((s) => s.setupCompliance && s.setupCompliance.ok === false);
+      const nodeSignalHealth = !n.online
+        ? { status: 'no-signal', error: 'Máy đang offline / mất kết nối TunLink', hint: 'Kiểm tra nguồn máy, mạng LAN hoặc Cloudflare Tunnel.' }
+        : (failingServices.some((s) => s.signalHealth.status === 'no-signal')
+            ? {
+                status: 'no-signal',
+                error: failingServices.map((s) => `${s.label}: ${s.signalHealth.error}`).slice(0, 2).join(' | '),
+                hint: failingServices[0]?.signalHealth?.hint || 'Kiểm tra cấu hình kênh trong Live Topology.'
+              }
+            : (failingServices.length > 0
+                ? { status: 'degraded', error: failingServices[0].signalHealth.error, hint: failingServices[0].signalHealth.hint }
+                : { status: 'ok', error: '', hint: '' }));
+      const nodeCompliance = nonCompliantServices.length > 0
+        ? { ok: false, label: `⚠️ ${nonCompliantServices.length} mục lệch tiêu chí`, detail: nonCompliantServices.map((s) => `${s.label}: ${s.setupCompliance.detail}`).slice(0, 2).join(' | ') }
+        : { ok: true, label: '✅ Đúng tiêu chí setup', detail: `Động cơ: ${n.preferredLocalEngine || 'auto'}` };
 
       return {
         nodeId: n.nodeId,
@@ -590,6 +743,9 @@ export class ActivityMatrix {
         installedModels,
         clis,
         aiServices,
+        quotaSummary: { avgRemainingPct: avgQuotaPct, label: `${avgQuotaPct}%` },
+        signalHealth: nodeSignalHealth,
+        setupCompliance: nodeCompliance,
         activeModel: current?.model || (n.preferredLocalEngine === 'strata' && n.strata?.available ? (n.strata.activeModel || 'Strata AI') : (defaultModel || (clis[0] ? `CLI: ${clis[0]}` : 'Sẵn sàng'))),
         activeEngine: current?.engine || (n.preferredLocalEngine === 'strata' && n.strata?.available ? 'strata' : (n.ollama?.available ? 'local-ai' : (clis[0] || (n.platform === 'android' ? 'android-agent' : 'idle')))),
         state: !n.online ? 'offline' : (running ? 'running' : (current?.status === 'error' ? 'error' : (current ? 'recent' : 'idle'))),
@@ -672,6 +828,37 @@ export class ActivityMatrix {
       liveDurationMs: f.status === 'running' ? Math.max(0, now - new Date(f.startedAt).getTime()) : f.durationMs
     }));
 
+    const signalAlerts = [];
+    for (const mn of matrixNodes) {
+      if (mn.deviceType === 'cloud' || mn.deviceType === 'world') continue;
+      if (!mn.online) {
+        signalAlerts.push({
+          nodeId: mn.nodeId,
+          nodeName: mn.nodeName,
+          serviceId: 'machine',
+          label: mn.nodeName,
+          status: 'no-signal',
+          error: 'Máy đang offline',
+          hint: 'Kiểm tra nguồn điện, mạng LAN hoặc TunLink agent trên máy này.'
+        });
+        continue;
+      }
+      for (const svc of mn.aiServices || []) {
+        if (svc.signalHealth && svc.signalHealth.status !== 'ok') {
+          signalAlerts.push({
+            nodeId: mn.nodeId,
+            nodeName: mn.nodeName,
+            serviceId: svc.id,
+            label: svc.label,
+            status: svc.signalHealth.status,
+            error: svc.signalHealth.error,
+            hint: svc.signalHealth.hint,
+            updatedAt: svc.signalHealth.updatedAt || null
+          });
+        }
+      }
+    }
+
     return {
       activeCount: runningFlows.length,
       summary:
@@ -681,6 +868,8 @@ export class ActivityMatrix {
       nodes: matrixNodes,
       flows: flowsOut,
       activeJobs: Array.isArray(extras?.activeJobs) ? extras.activeJobs : [],
+      signalAlerts,
+      envSummary: extras?.envSummary || null,
       ...(extras ? {
         topologyMeta: {
           activeSwarmId: extras.activeSwarmId || '',

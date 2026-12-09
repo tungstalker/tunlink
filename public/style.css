@@ -5539,3 +5539,49 @@ body.mobile-menu-open {
     align-items: center;
   }
 }
+
+/* Software Feedback & Bug Forum */
+.fb-stats-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.fb-form { display: flex; flex-direction: column; gap: 8px; }
+.fb-form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.fb-form-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@media (max-width: 720px) {
+  .fb-form-grid, .fb-form-grid-2 { grid-template-columns: 1fr; }
+}
+.fb-filter-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.fb-cat-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.fb-list { display: flex; flex-direction: column; gap: 10px; }
+.fb-post-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: rgba(15, 23, 42, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+html[data-theme="light"] .fb-post-card { background: #ffffff; }
+.fb-post-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fb-post-badges, .fb-post-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.fb-status-sel { max-width: 110px; padding: 3px 6px; font-size: 0.74rem; }
+.fb-post-title { margin: 0; font-size: 0.96rem; }
+.fb-post-meta { font-size: 0.75rem; color: var(--muted); }
+.fb-post-body {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 0.82rem;
+  line-height: 1.48;
+}
+.fb-extra { font-size: 0.78rem; color: var(--muted); background: rgba(148, 163, 184, 0.08); padding: 6px 9px; border-radius: 8px; }
+.fb-comments { display: flex; flex-direction: column; gap: 6px; border-left: 2px solid rgba(56, 189, 248, 0.35); padding-left: 10px; margin-top: 2px; }
+.fb-comment { font-size: 0.78rem; padding: 6px 9px; border-radius: 8px; background: rgba(30, 41, 59, 0.55); }
+.fb-comment.is-ai { border: 1px solid rgba(56, 189, 248, 0.35); background: rgba(8, 47, 73, 0.32); }
+html[data-theme="light"] .fb-comment { background: #f8fafc; }
+html[data-theme="light"] .fb-comment.is-ai { background: #f0f9ff; }
+.fb-comment-meta { display: flex; justify-content: space-between; gap: 8px; font-size: 0.72rem; color: var(--muted); margin-bottom: 3px; }
+.fb-comment-body { white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
+.fb-reply-form { display: flex; gap: 6px; margin-top: 2px; }
+.fb-reply-form input { flex: 1; padding: 5px 9px; border-radius: 8px; border: 1px solid var(--border); background: rgba(7, 11, 20, 0.65); color: var(--text); font-size: 0.78rem; }
+html[data-theme="light"] .fb-reply-form input { background: #f8fafc; }

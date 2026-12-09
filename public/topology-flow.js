@@ -502,6 +502,10 @@
         meta: {
           type: 'machine',
           nodeId: n.nodeId,
+          activeModel: matN?.activeModel || strataActiveName || activeLlmName || '',
+          quota: matN?.quotaSummary ? { label: matN.quotaSummary.label, remainingPct: matN.quotaSummary.avgRemainingPct } : null,
+          signalHealth: matN?.signalHealth || (!n.online ? { status: 'no-signal', error: 'Máy đang offline', hint: 'Kiểm tra nguồn hoặc mạng LAN/Tunnel.' } : { status: 'ok', error: '', hint: '' }),
+          setupCompliance: matN?.setupCompliance || { ok: true, label: '✅ Đúng tiêu chí setup', detail: `Động cơ: ${n.preferredLocalEngine || 'auto'}` },
           detail: [
             n.online ? '🟢 Online' : '⚪ Offline',
             `${n.gpu?.name || 'CPU'}${n.gpu?.vramGb ? ` (${n.gpu.vramGb}GB VRAM)` : ''}`,
@@ -563,10 +567,14 @@
         const isSvcStarting = svc.status === 'starting';
         const isSvcStopped = svc.status === 'stopped';
         const isSvcCooldown = svc.status === 'cooldown';
+        const isSvcNoSignal = svc.signalHealth?.status === 'no-signal';
+        const isSvcDegraded = svc.signalHealth?.status === 'degraded';
         const satElectric = isSvcActive || (demoActive && n.online);
-        const statusPrefix = isSvcActive
-          ? '⚡ Đang dùng'
-          : (isSvcStarting ? '⏳ Đang nạp model' : (isSvcStopped ? '⏸️ Đã dừng' : (isSvcCooldown ? '⏳ Cooldown' : '✅ Đã cấu hình')));
+        const statusPrefix = isSvcNoSignal
+          ? '🔴 Mất tín hiệu'
+          : (isSvcActive
+              ? '⚡ Đang dùng'
+              : (isSvcStarting ? '⏳ Đang nạp model' : (isSvcStopped ? '⏸️ Đã dừng' : (isSvcCooldown ? '⏳ Cooldown' : '✅ Đã cấu hình'))));
         const satSub = svc.detail ? `${statusPrefix} • ${svc.detail}` : statusPrefix;
 
         nodes.push({
@@ -577,7 +585,7 @@
           iconKind: satKind,
           iconCls: SAT_ICON_CLS[satKind] || 'topo-icon-software',
           subText: satSub,
-          subKind: isSvcActive ? 'running' : ((isSvcCooldown || isSvcStarting) ? 'ctrl' : 'configured'),
+          subKind: isSvcNoSignal ? 'err' : (isSvcActive ? 'running' : ((isSvcCooldown || isSvcStarting) ? 'ctrl' : 'configured')),
           online: Boolean(n.online),
           configured: true,
           electric: satElectric,
@@ -589,6 +597,10 @@
             nodeId: n.nodeId,
             serviceId: svc.id,
             serviceStatus: svc.status,
+            activeModel: svc.activeModel || '',
+            quota: svc.quota || null,
+            signalHealth: svc.signalHealth || { status: 'ok', error: '', hint: '' },
+            setupCompliance: svc.setupCompliance || { ok: true, label: '✅ Đúng tiêu chí setup', detail: '' },
             url: svc.url || '',
             detail: `${svc.label} trên ${n.nodeName}: ${statusPrefix}${svc.detail ? ` (${svc.detail})` : ''}`
           }
@@ -1252,11 +1264,13 @@
     for (const n of state.nodes) {
       const pos = getNodePos(n);
       const el = document.createElement('div');
+      const sigStatus = n.meta?.signalHealth?.status || 'ok';
       el.className = [
         'topo-node',
         `topo-node-${n.kind}`,
         n.electric ? `is-electric tone-${n.tone || 'blue'}` : '',
         n.configured && !n.electric ? 'is-configured' : '',
+        sigStatus === 'no-signal' ? 'is-no-signal' : (sigStatus === 'degraded' ? 'is-degraded' : ''),
         !n.online ? 'is-offline' : '',
         state.selectedNodeId === n.id ? 'is-selected' : ''
       ].filter(Boolean).join(' ');
@@ -1264,8 +1278,8 @@
       el.style.left = `${pos.x}px`;
       el.style.top = `${pos.y}px`;
 
-      const dotCls = n.electric ? 'hot' : (n.online ? 'on' : '');
-      const subCls = n.subKind === 'running' ? 'is-running' : (n.subKind === 'ctrl' ? 'is-ctrl' : (n.subKind === 'configured' ? 'is-configured' : ''));
+      const dotCls = sigStatus === 'no-signal' ? 'err' : (n.electric ? 'hot' : (n.online ? 'on' : ''));
+      const subCls = n.subKind === 'err' ? 'is-err' : (n.subKind === 'running' ? 'is-running' : (n.subKind === 'ctrl' ? 'is-ctrl' : (n.subKind === 'configured' ? 'is-configured' : '')));
       el.innerHTML = `
         <div class="topo-node-row">
           <span class="topo-icon-badge ${esc(n.iconCls)}">${getSvgIcon(n.iconKind)}</span>
@@ -1278,8 +1292,88 @@
       state.nodeEls.set(n.id, el);
     }
 
+    renderSignalBanner();
     renderInspector();
     ensureAnimationLoop();
+  }
+
+  function renderSignalBanner() {
+    const banner = document.getElementById('topo-signal-banner');
+    if (!banner) return;
+    const alerts = Array.isArray(state.liveMatrix?.signalAlerts) ? state.liveMatrix.signalAlerts : [];
+    if (alerts.length === 0) {
+      banner.classList.add('hidden');
+      banner.innerHTML = '';
+      return;
+    }
+    const chipsHtml = alerts.slice(0, 5).map((a) => {
+      const targetId = a.serviceId === 'machine' ? `node-${a.nodeId}` : `sat-${a.nodeId}-${a.serviceId}`;
+      return `<button type="button" class="topo-signal-chip ${a.status === 'no-signal' ? 'is-err' : 'is-warn'}" data-topo-focus-node="${esc(targetId)}" title="${esc(`${a.error}${a.hint ? ` → ${a.hint}` : ''}`)}">${a.status === 'no-signal' ? '🔴' : '🟡'} <strong>${esc(a.nodeName)} • ${esc(a.label)}</strong>: ${esc(a.error)}</button>`;
+    }).join('');
+    banner.innerHTML = `<span class="topo-sig-lbl">⚠️ Cảnh báo tín hiệu kênh (${alerts.length}):</span><div class="topo-sig-list">${chipsHtml}</div>`;
+    banner.classList.remove('hidden');
+  }
+
+  function buildTelemetryHoverHtml(node) {
+    if (!node) return '';
+    const taskInfo = collectNodeTaskInfo(node);
+    const activeFlow = taskInfo.runningFlows[0] || null;
+    const activeJob = taskInfo.activeJobs[0] || null;
+    const q = node.meta?.quota || null;
+    const sig = node.meta?.signalHealth || null;
+    const comp = node.meta?.setupCompliance || null;
+    const modelInUse = activeFlow?.model || activeJob?.leadModel || node.meta?.activeModel || '';
+
+    const pct = Number.isFinite(Number(q?.remainingPct)) ? Math.max(0, Math.min(100, Math.round(Number(q.remainingPct)))) : null;
+    const barColor = pct === null ? '#38bdf8' : (pct <= 15 ? '#f87171' : (pct <= 45 ? '#fbbf24' : '#34d399'));
+    const quotaRow = q
+      ? `<div class="topo-tip-row"><span>📊 Quota còn lại:</span><strong>${esc(q.label || `${pct}%`)}</strong></div>
+         ${pct !== null ? `<div class="topo-tip-bar"><div class="topo-tip-bar-fill" style="width:${pct}%;background:${barColor};"></div></div>` : ''}
+         ${q.accountEmail ? `<div class="topo-tip-sub">👤 Tài khoản: ${esc(q.accountEmail)}</div>` : ''}`
+      : '';
+    const modelRow = modelInUse
+      ? `<div class="topo-tip-row"><span>🤖 Model:</span><strong>${esc(modelInUse)}</strong></div>`
+      : '';
+    const taskRow = (activeFlow || activeJob)
+      ? `<div class="topo-tip-row is-hot"><span>⚡ Đang chạy:</span><strong>${esc(activeFlow?.actionLabel || activeJob?.prompt || 'Task AI')}</strong></div>`
+      : '';
+    const compRow = comp
+      ? `<div class="topo-tip-row ${comp.ok ? 'is-ok' : 'is-warn'}"><span>${esc(comp.label || '')}</span>${comp.detail ? `<span>${esc(comp.detail)}</span>` : ''}</div>`
+      : '';
+    const sigRow = (sig && sig.status !== 'ok')
+      ? `<div class="topo-tip-alert"><strong>${sig.status === 'no-signal' ? '🔴 Mất tín hiệu' : '🟡 Chú ý'}:</strong> ${esc(sig.error || '')}${sig.hint ? `<br/>💡 <em>${esc(sig.hint)}</em>` : ''}</div>`
+      : '<div class="topo-tip-sub">🟢 Tín hiệu kênh ổn định</div>';
+
+    return `
+      <div class="topo-tip-title">${esc(node.title)}</div>
+      ${taskRow}
+      ${modelRow}
+      ${quotaRow}
+      ${compRow}
+      ${sigRow}`;
+  }
+
+  function showHoverTip(nodeId, clientX, clientY) {
+    const tip = document.getElementById('topo-hover-tip');
+    const stage = document.getElementById('topo-stage');
+    if (!tip || !stage) return;
+    const node = state.nodes.find((n) => n.id === nodeId);
+    if (!node) {
+      tip.classList.add('hidden');
+      return;
+    }
+    tip.innerHTML = buildTelemetryHoverHtml(node);
+    tip.classList.remove('hidden');
+    const rect = stage.getBoundingClientRect();
+    const relX = Math.max(12, Math.min(rect.width - 280, clientX - rect.left + 16));
+    const relY = Math.max(12, Math.min(rect.height - 170, clientY - rect.top + 14));
+    tip.style.left = `${relX}px`;
+    tip.style.top = `${relY}px`;
+  }
+
+  function hideHoverTip() {
+    const tip = document.getElementById('topo-hover-tip');
+    if (tip) tip.classList.add('hidden');
   }
 
   function formatElapsedSec(ms) {
@@ -1459,14 +1553,36 @@
       actionsHtml = `<button type="button" class="btn btn-xs btn-primary" data-topo-act="swarmchat">🐝 Mở AI Swarm</button>`;
     }
 
+    const diagMeta = node.meta || {};
+    const qInfo = diagMeta.quota;
+    const sigHealth = diagMeta.signalHealth;
+    const compInfo = diagMeta.setupCompliance;
+    const diagHtml = `
+      <div class="topo-insp-diag">
+        ${qInfo ? `<div class="topo-insp-diag-line">📊 Quota: <strong>${esc(qInfo.label || `${qInfo.remainingPct ?? 100}%`)}</strong>${qInfo.accountEmail ? ` • 👤 ${esc(qInfo.accountEmail)}` : ''}</div>` : ''}
+        ${compInfo ? `<div class="topo-insp-diag-line ${compInfo.ok ? 'is-ok' : 'is-warn'}">${esc(compInfo.label || '')}${compInfo.detail ? ` — ${esc(compInfo.detail)}` : ''}</div>` : ''}
+        ${sigHealth && sigHealth.status !== 'ok' ? `<div class="topo-insp-sig-err">🔴 <strong>${esc(sigHealth.error || 'Mất tín hiệu')}</strong>${sigHealth.hint ? `<div class="topo-insp-task-sub">💡 ${esc(sigHealth.hint)}</div>` : ''}</div>` : ''}
+      </div>`;
+
+    const reportDiagTitle = encodeURIComponent(`[Topology] Sự cố/kiểm tra ${node.title}`);
+    const reportDiagBody = encodeURIComponent([
+      `Node: ${node.title} (${node.nodeId || 'mesh'})`,
+      `Model: ${diagMeta.activeModel || 'n/a'}`,
+      sigHealth?.error ? `Lỗi tín hiệu: ${sigHealth.error}` : '',
+      sigHealth?.hint ? `Gợi ý: ${sigHealth.hint}` : '',
+      compInfo?.detail ? `Tiêu chí setup: ${compInfo.label} - ${compInfo.detail}` : ''
+    ].filter(Boolean).join('\n'));
+    const reportBtnHtml = `<button type="button" class="btn btn-xs btn-ghost" data-topo-act="report-feedback" data-fb-comp="${esc(node.title)}" data-fb-title="${reportDiagTitle}" data-fb-body="${reportDiagBody}" title="Mở Diễn đàn Góp ý để báo lỗi hoặc đề xuất sửa kênh này">📢 Báo lỗi</button>`;
+
     const nextHtml = `
       <div class="topo-insp-head">
         <strong>${esc(node.title)}</strong>
         <button type="button" class="btn btn-xs btn-ghost" id="btn-topo-close-insp">✖</button>
       </div>
       <div class="topo-insp-meta">${esc(node.meta?.detail || node.subText || '')}</div>
+      ${diagHtml}
       ${taskBoxHtml}
-      <div class="topo-insp-actions">${actionsHtml}</div>`;
+      <div class="topo-insp-actions">${actionsHtml}${reportBtnHtml}</div>`;
     if (nextHtml !== state.lastInspectorHtml) {
       box.innerHTML = nextHtml;
       state.lastInspectorHtml = nextHtml;
@@ -1767,11 +1883,25 @@
     const model = buildGraphModel();
     const renderKey = JSON.stringify({
       theme: state.theme,
-      n: model.nodes.map((x) => [x.id, x.title, x.subText, x.subKind, x.electric, x.tone, x.online, x.countBadge]),
+      n: model.nodes.map((x) => [
+        x.id,
+        x.title,
+        x.subText,
+        x.subKind,
+        x.electric,
+        x.tone,
+        x.online,
+        x.countBadge,
+        x.meta?.signalHealth?.status || 'ok',
+        x.meta?.quota?.remainingPct ?? null,
+        x.meta?.setupCompliance?.ok ?? true
+      ]),
       e: model.edges.map((x) => [x.id, x.from, x.to, x.electric, x.tone, x.label]),
+      alerts: (state.liveMatrix?.signalAlerts || []).length,
       sel: state.selectedNodeId
     });
     if (!forceRender && renderKey === state.lastStructureKey) {
+      renderSignalBanner();
       if (state.selectedNodeId) renderInspector();
       ensureAnimationLoop();
       return;
@@ -1895,8 +2025,17 @@
         state.transform.x = state.panState.origX + (e.clientX - state.panState.startClientX);
         state.transform.y = state.panState.origY + (e.clientY - state.panState.startClientY);
         applyTransform();
+        return;
+      }
+
+      const hoverNodeEl = e.target.closest('.topo-node[data-topo-node-id]');
+      if (hoverNodeEl && !e.target.closest('#topo-inspector')) {
+        showHoverTip(hoverNodeEl.dataset.topoNodeId, e.clientX, e.clientY);
+      } else {
+        hideHoverTip();
       }
     });
+    stage.addEventListener('pointerleave', () => hideHoverTip());
 
     const endPointer = (e) => {
       state.pointers.delete(e.pointerId);
@@ -1979,10 +2118,39 @@
         }
         return;
       }
+      const sigFocus = e.target.closest('[data-topo-focus-node]');
+      if (sigFocus) {
+        const focusId = sigFocus.getAttribute('data-topo-focus-node') || '';
+        if (focusId) {
+          state.selectedNodeId = focusId;
+          state.nodeEls.forEach((el, id) => el.classList.toggle('is-selected', id === state.selectedNodeId));
+          renderInspector();
+        }
+        return;
+      }
+      if (e.target.closest('#btn-topo-probe-channels')) {
+        const probeBtn = e.target.closest('#btn-topo-probe-channels');
+        const origText = probeBtn.textContent;
+        probeBtn.disabled = true;
+        probeBtn.textContent = '⏳ Đang kiểm tra...';
+        Promise.resolve(window.probeAllAiChannels?.())
+          .finally(() => {
+            probeBtn.disabled = false;
+            probeBtn.textContent = origText;
+          });
+        return;
+      }
       const actBtn = e.target.closest('[data-topo-act]');
       if (!actBtn) return;
       const act = actBtn.getAttribute('data-topo-act');
       const target = actBtn.getAttribute('data-topo-target');
+      if (act === 'report-feedback') {
+        const comp = actBtn.getAttribute('data-fb-comp') || 'Live Topology';
+        const fbTitle = decodeURIComponent(actBtn.getAttribute('data-fb-title') || '');
+        const fbBody = decodeURIComponent(actBtn.getAttribute('data-fb-body') || '');
+        window.openFeedbackPrefilled?.({ component: comp, title: fbTitle, body: fbBody });
+        return;
+      }
       if (act === 'start-strata' && target) {
         Promise.resolve(window.startStrataOnNode?.(target, actBtn))
           .finally(() => {

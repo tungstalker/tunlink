@@ -662,8 +662,37 @@ export async function verifyHostProject(config, projectId, verifyCommand = '') {
   return { ok: true, verifyResult, git };
 }
 
+function extractFeedbackTagsFromReply(text = '', maxItems = 3) {
+  const items = [];
+  const rx = /\[tunlink-feedback\]([\s\S]*?)\[\/tunlink-feedback\]/gi;
+  let m;
+  while ((m = rx.exec(String(text || ''))) !== null) {
+    if (items.length >= maxItems) break;
+    try {
+      const parsed = JSON.parse(m[1].trim());
+      if (parsed && parsed.title && parsed.body) items.push(parsed);
+    } catch {}
+  }
+  return items;
+}
+
+function buildWorklogIncidentPromptBlock(worklog) {
+  try {
+    const entries = worklog?.list ? worklog.list({ limit: 8 }) : [];
+    const errors = (entries || []).filter((e) => e && (e.status === 'error' || e.status === 'failed' || e.status === 'warning')).slice(0, 4);
+    if (errors.length === 0) return '';
+    return [
+      '## 🩺 NHẬT KÝ SỰ CỐ GẦN ĐÂY (WORKLOG DIAGNOSTICS)',
+      ...errors.map((e) => `- [${String(e.status || 'error').toUpperCase()}] ${e.title || e.agent || 'Task'} (${e.nodeName || ''}): ${String(e.error || e.report || '').replace(/\s+/g, ' ').slice(0, 180)}`),
+      '- Nếu phát hiện lỗi phần mềm hoặc điểm cần tối ưu cho TunLink, có thể đính kèm block `[tunlink-feedback]{"title":"...","category":"bug|optimize|feature","component":"...","body":"...","reproSteps":"...","expectedFix":"..."}[/tunlink-feedback]` để ghi nhận vào Diễn đàn Góp ý cho developer.'
+    ].join('\n');
+  } catch {
+    return '';
+  }
+}
+
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -689,6 +718,7 @@ export class SwarmOrchestrator {
     this.worklog = worklog;
     this.workflowEngine = workflowEngine;
     this.localAiSkills = localAiSkills;
+    this.feedbackForum = feedbackForum;
     this.getVmClusterOverview = getVmClusterOverview;
     this.runVmClusterOperation = runVmClusterOperation;
     this.getToolsStatus = getToolsStatus || (() => defaultGetToolsStatus());
@@ -1879,21 +1909,35 @@ export class SwarmOrchestrator {
 
     if (engine === 'external-api') {
       if (!this.callMeshExternalApi) throw new Error('External API Pool chưa sẵn sàng.');
-      const res = await this.callMeshExternalApi({
-        messages,
-        prompt,
-        model,
-        targetNodeId,
-        workerNodeId: targetNodeId || cfg.nodeId
-      });
-      return {
-        ok: true,
-        nodeId: res.servedByNodeId || cfg.nodeId,
-        nodeName: res.servedByNodeName || cfg.nodeName,
-        engine: 'external-api',
-        model: `${res.providerName || res.provider}: ${res.model}`,
-        reply: res.reply
-      };
+      const extTargetId = targetNodeId || cfg.nodeId;
+      try {
+        const res = await this.callMeshExternalApi({
+          messages,
+          prompt,
+          model,
+          targetNodeId,
+          workerNodeId: extTargetId
+        });
+        this.matrix?.recordChannelSignal(extTargetId, `api:${String(res.provider || 'external').toLowerCase()}`, { status: 'ok', engine: 'external-api', model: res.model });
+        this.matrix?.recordChannelSignal(extTargetId, 'external-api', { status: 'ok', engine: 'external-api', model: res.model });
+        return {
+          ok: true,
+          nodeId: res.servedByNodeId || cfg.nodeId,
+          nodeName: res.servedByNodeName || cfg.nodeName,
+          engine: 'external-api',
+          model: `${res.providerName || res.provider}: ${res.model}`,
+          reply: res.reply
+        };
+      } catch (err) {
+        this.matrix?.recordChannelSignal(extTargetId, 'external-api', {
+          status: 'no-signal',
+          error: err.message,
+          hint: 'Kiểm tra API Key, quota hoặc cooldown trong tab API & Xoay vòng.',
+          engine: 'external-api',
+          model
+        });
+        throw err;
+      }
     }
 
     if (engine === 'web-ai') {
@@ -2049,11 +2093,19 @@ export class SwarmOrchestrator {
           const data = JSON.parse(rawText);
           const reply = String(data.choices?.[0]?.message?.content || data.message?.content || '').trim();
           this.matrix?.endFlow(flowId, { status: 'done', model: `Strata AI: ${useModel}` });
+          this.matrix?.recordChannelSignal(targetId, 'strata-ai', { status: 'ok', engine: 'strata', model: useModel });
           return { ok: true, nodeId: targetId, nodeName: targetName, engine: 'strata', model: useModel, reply };
         }
         throw new Error('Strata AI (:11435) chưa sẵn sàng trên máy đích.');
       } catch (err) {
         this.matrix?.endFlow(flowId, { status: 'error', detail: err.message });
+        this.matrix?.recordChannelSignal(targetId, 'strata-ai', {
+          status: 'no-signal',
+          error: err.message,
+          hint: 'Bấm "▶️ Bật Strata" trên Live Topology hoặc chuyển sang Ollama / External API.',
+          engine: 'strata',
+          model: useModel
+        });
         throw err;
       }
     }
@@ -2143,35 +2195,68 @@ export class SwarmOrchestrator {
           }
         }
         this.matrix?.endFlow(flowId, { status: 'done', model: remoteMod });
+        this.matrix?.recordChannelSignal(targetId, 'local-ai', { status: 'ok', engine: 'local-ai', model: remoteMod });
         return { ok: true, nodeId: resolved.node.nodeId, nodeName: resolved.node.nodeName, engine: 'local-ai', model: remoteMod, reply };
       } catch (err) {
         this.matrix?.endFlow(flowId, { status: 'error', detail: err.message });
+        this.matrix?.recordChannelSignal(targetId, 'local-ai', {
+          status: 'no-signal',
+          error: err.message,
+          hint: 'Kiểm tra dịch vụ Ollama (:11434) hoặc đổi model nhẹ hơn / bật Strata.',
+          engine: 'local-ai',
+          model: useModel
+        });
         throw err;
       }
     }
 
-    // CLI Engine (agy, claude, opencode, codex, gemini)
+    // CLI Engine & Auto-Rotate CLI (auto-rotate, agy, claude, opencode, codex, gemini)
     const sysMsg = (messages || []).find((m) => m && m.role === 'system' && m.content)?.content || '';
     const promptText = prompt
       ? (sysMsg ? `${sysMsg}\n\n---\n\n${prompt}` : prompt)
       : messages.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n\n');
-    const workerRes = await this.dispatchWorkerSubtask({
-      targetNodeId: resolved.isSelf ? cfg.nodeId : resolved.node.nodeId,
-      engine,
-      model,
-      instruction: promptText,
-      projectTree: [],
-      filesContext: [],
-      targetFiles: []
-    });
-    return {
-      ok: workerRes.ok,
-      nodeId: resolved.isSelf ? cfg.nodeId : resolved.node.nodeId,
-      nodeName: resolved.isSelf ? cfg.nodeName : resolved.node.nodeName,
-      engine,
-      model: engine,
-      reply: workerRes.output
-    };
+    const cliTargetId = resolved.isSelf ? cfg.nodeId : resolved.node.nodeId;
+    const cliTargetName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
+    let effectiveCliEngine = engine;
+    if (effectiveCliEngine === 'auto-rotate') {
+      const assign = this.aiPool?.getPublicState()?.nodeAssignmentsMap?.[cliTargetId];
+      const assignedCli = assign?.effectiveCli || (assign?.dedicatedCli && assign.dedicatedCli !== 'auto' ? assign.dedicatedCli : '');
+      const nodeClis = Object.values(resolved.node?.agents || {}).filter((a) => a && a.available).map((a) => String(a.id || '').toLowerCase());
+      const qGraph = this.aiPool?.buildCliQuotaGraph ? this.aiPool.buildCliQuotaGraph({ nodes: [resolved.node].filter(Boolean) }) : null;
+      const healthyQ = (qGraph?.items || []).filter((it) => it.status !== 'exhausted' && it.remainingPct > 5 && (nodeClis.length === 0 || nodeClis.includes(it.id)));
+      effectiveCliEngine = (assignedCli && (nodeClis.length === 0 || nodeClis.includes(assignedCli)))
+        ? assignedCli
+        : (healthyQ[0]?.id || nodeClis[0] || this.aiPool?.getPublicState()?.rotation?.cliOrder?.[0] || 'claude');
+    }
+    try {
+      const workerRes = await this.dispatchWorkerSubtask({
+        targetNodeId: cliTargetId,
+        engine: effectiveCliEngine,
+        model,
+        instruction: promptText,
+        projectTree: [],
+        filesContext: [],
+        targetFiles: []
+      });
+      this.matrix?.recordChannelSignal(cliTargetId, effectiveCliEngine, { status: 'ok', engine: effectiveCliEngine, model: workerRes.model || effectiveCliEngine });
+      return {
+        ok: workerRes.ok,
+        nodeId: cliTargetId,
+        nodeName: cliTargetName,
+        engine: effectiveCliEngine,
+        model: workerRes.model || effectiveCliEngine,
+        reply: workerRes.output
+      };
+    } catch (err) {
+      this.matrix?.recordChannelSignal(cliTargetId, effectiveCliEngine, {
+        status: 'no-signal',
+        error: err.message,
+        hint: `Kiểm tra đăng nhập tài khoản hoặc quota cho ${effectiveCliEngine.toUpperCase()} trên ${cliTargetName}.`,
+        engine: effectiveCliEngine,
+        model
+      });
+      throw err;
+    }
   }
 
   // Host project RPC helpers (abstracts self vs remote host machine cleanly!)
@@ -2562,18 +2647,20 @@ export class SwarmOrchestrator {
     return data;
   }
 
-  // Escalate automatically from Local AI to External API -> CLI Rotation -> Web AI Bridge when Local AI fails or cannot handle a heavy task
-  async escalateFromLocalAi({ job, roster = [], messages = [], prompt = '', reason = '', bridgeOnly = true, signal = null, onDelta = null } = {}) {
-    if (job?.intent?.wantsLocalPrivacy) return { escalated: false };
-    if (this.aiPool?.vault?.rotation?.autoEscalateLocalToApi === false) return { escalated: false };
+  // Escalate automatically across ALL channels (External API <-> CLI Rotation <-> Healthy Local Ollama/Strata <-> Web AI Bridge)
+  async escalateFromLocalAi({ job, roster = [], messages = [], prompt = '', reason = '', failedEngine = 'local-ai', bridgeOnly = true, signal = null, onDelta = null } = {}) {
+    if (job?.intent?.wantsLocalPrivacy) return { escalated: false, attemptedFailures: [] };
+    if (this.aiPool?.vault?.rotation?.autoEscalateLocalToApi === false) return { escalated: false, attemptedFailures: [] };
 
+    const attemptedFailures = [];
     const poolState = this.aiPool ? this.aiPool.getPublicState() : null;
-    const hasMeshApi = Boolean(
+    const hasOnlineApi = Boolean(
       this.callMeshExternalApi &&
-      ((poolState?.activeApiCount || 0) > 0 || roster.some((r) => (r.engines || []).includes('external-api')))
+      ((poolState?.apiProviders || []).some((p) => p.enabled && !p.inCooldown && p.provider !== 'strata' && (p.hasKey || p.provider === 'custom')) ||
+        roster.some((r) => (r.engines || []).includes('external-api')))
     );
 
-    if (hasMeshApi) {
+    if (failedEngine !== 'external-api' && hasOnlineApi) {
       try {
         const res = await this.callNodeAi({
           targetNodeId: job?.leadAi?.nodeId || this.getConfig()?.nodeId,
@@ -2588,19 +2675,22 @@ export class SwarmOrchestrator {
           this.postBusMessage({
             from: 'orchestrator',
             channel: job?.id || 'global',
-            content: `⚡ Local AI không xử lý được (${reason || 'quá tải'}) → Đã tự đẩy sang External API (${res.model})`
+            content: `⚡ Kênh ${failedEngine} gián đoạn (${reason || 'quá tải'}) → Đã tự chuyển sang External API (${res.model})`
           });
           return {
             escalated: true,
             res,
-            note: `> ⚡ *Local AI không xử lý được (${reason || 'tác vụ nặng'}) → Đã tự đẩy qua **External API (${res.model})***\n\n`
+            attemptedFailures,
+            note: `> ⚡ *${failedEngine} chưa xử lý được (${reason || 'tác vụ nặng'}) → Đã tự động chuyển sang **External API (${res.model})***\n\n`
           };
         }
-      } catch {}
+      } catch (err) {
+        attemptedFailures.push({ channel: 'external-api', error: err.message });
+      }
     }
 
     const desktopCliHost = roster.find((r) => r.deviceType !== 'mobile' && r.platform !== 'android' && (r.clis?.length || 0) > 0);
-    if (desktopCliHost) {
+    if (failedEngine !== 'auto-rotate' && desktopCliHost) {
       try {
         const res = await this.callNodeAi({
           targetNodeId: desktopCliHost.nodeId,
@@ -2614,20 +2704,76 @@ export class SwarmOrchestrator {
           this.postBusMessage({
             from: 'orchestrator',
             channel: job?.id || 'global',
-            content: `🔄 Local AI không xử lý được (${reason || 'quá tải'}) → Đã xoay vòng sang CLI trên ${desktopCliHost.nodeName}`
+            content: `🔄 Kênh ${failedEngine} gián đoạn (${reason || 'quá tải'}) → Đã xoay vòng sang CLI (${res.engine}) trên ${desktopCliHost.nodeName}`
           });
           return {
             escalated: true,
             res,
-            note: `> 🔄 *Local AI không xử lý được (${reason || 'tác vụ nặng'}) → Đã xoay vòng sang **CLI (${desktopCliHost.nodeName})***\n\n`
+            attemptedFailures,
+            note: `> 🔄 *${failedEngine} chưa xử lý được (${reason || 'tác vụ nặng'}) → Đã xoay vòng sang **CLI ${res.engine} (${desktopCliHost.nodeName})***\n\n`
           };
         }
-      } catch {}
+      } catch (err) {
+        attemptedFailures.push({ channel: `cli@${desktopCliHost.nodeName}`, error: err.message });
+      }
+    }
+
+    // If an online API or CLI failed, try healthy Local AI (Strata or Ollama) as fallback!
+    if (failedEngine !== 'local-ai' && failedEngine !== 'strata') {
+      const strataNode = roster.find((r) => r.strataAvailable);
+      if (strataNode) {
+        try {
+          const res = await this.callNodeAi({
+            targetNodeId: strataNode.nodeId,
+            engine: 'strata',
+            model: strataNode.strataModels?.[0] || 'auto',
+            messages,
+            prompt,
+            signal,
+            onDelta
+          });
+          if (res?.reply) {
+            return {
+              escalated: true,
+              res,
+              attemptedFailures,
+              note: `> ⚡ *${failedEngine} gián đoạn (${reason || 'mất tín hiệu'}) → Đã dự phòng qua **Strata AI (${strataNode.nodeName})***\n\n`
+            };
+          }
+        } catch (err) {
+          attemptedFailures.push({ channel: `strata@${strataNode.nodeName}`, error: err.message });
+        }
+      }
+      const ollamaNode = roster.find((r) => r.ollamaAvailable && (r.models?.length || 0) > 0);
+      if (ollamaNode) {
+        try {
+          const fbModel = ollamaNode.activeModel || ollamaNode.models[0];
+          const res = await this.callNodeAi({
+            targetNodeId: ollamaNode.nodeId,
+            engine: 'local-ai',
+            model: fbModel,
+            messages,
+            prompt,
+            signal,
+            onDelta
+          });
+          if (res?.reply) {
+            return {
+              escalated: true,
+              res,
+              attemptedFailures,
+              note: `> 🦙 *${failedEngine} gián đoạn (${reason || 'mất tín hiệu'}) → Đã dự phòng qua **Local AI Ollama (${ollamaNode.nodeName} • ${fbModel})***\n\n`
+            };
+          }
+        } catch (err) {
+          attemptedFailures.push({ channel: `ollama@${ollamaNode.nodeName}`, error: err.message });
+        }
+      }
     }
 
     const rotateWithWeb = poolState?.rotation?.rotateWithWebAi !== false;
     const webBridges = (poolState?.webAiChannels || []).filter((w) => w.enabled && (!bridgeOnly || w.hasBridge));
-    if (rotateWithWeb && webBridges.length > 0 && this.aiPool?.callWebAiChannel) {
+    if (failedEngine !== 'web-ai' && rotateWithWeb && webBridges.length > 0 && this.aiPool?.callWebAiChannel) {
       try {
         const wRes = await this.aiPool.callWebAiChannel({
           messages,
@@ -2648,13 +2794,16 @@ export class SwarmOrchestrator {
               model: wRes.channelName,
               reply: wRes.reply
             },
-            note: `> 🌐 *Local AI không xử lý được (${reason || 'tác vụ nặng'}) → Đã chuyển sang **${wRes.channelName}***\n\n`
+            attemptedFailures,
+            note: `> 🌐 *${failedEngine} chưa xử lý được (${reason || 'tác vụ nặng'}) → Đã chuyển sang **${wRes.channelName}***\n\n`
           };
         }
-      } catch {}
+      } catch (err) {
+        attemptedFailures.push({ channel: 'web-ai', error: err.message });
+      }
     }
 
-    return { escalated: false };
+    return { escalated: false, attemptedFailures };
   }
 
   // Pick the best available Lead AI automatically if none explicitly set
@@ -3173,6 +3322,7 @@ export class SwarmOrchestrator {
       const toolsStatus = this.getToolsStatus ? await this.getToolsStatus().catch(() => null) : null;
       const toolsHint = buildInstalledToolsPromptBlock(toolsStatus);
       const guideHint = buildGuideContextForAiPrompt(job.instruction);
+      const incidentHint = buildWorklogIncidentPromptBlock(this.worklog);
       const nasPromptBlock = buildNasContextPromptBlock(nasHydrated);
       this.pushJobStep(job, 'analyze', '🧠 Phân tích yêu cầu & ngữ cảnh', 'running', job.leadAi.nodeName);
       this.updateChatByJobId(job.id, {
@@ -3194,7 +3344,7 @@ export class SwarmOrchestrator {
       const directMessages = [
         {
           role: 'system',
-          content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${toolsHint ? `\n\n${toolsHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}${skillsRulesHint ? `\n\n${skillsRulesHint}` : ''}`
+          content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${toolsHint ? `\n\n${toolsHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}${incidentHint ? `\n\n${incidentHint}` : ''}${skillsRulesHint ? `\n\n${skillsRulesHint}` : ''}`
         },
         ...recentContext
       ];
@@ -3226,28 +3376,75 @@ export class SwarmOrchestrator {
         directErr = err;
       }
 
-      if (job.leadAi.engine === 'local-ai') {
-        const adequacy = isLocalAiFailureOrInadequate(res?.reply || '', directErr);
-        if (adequacy.inadequate) {
-          this.updateChatByJobId(job.id, {
-            text: `⚡ Local AI không xử lý trọn vẹn (${adequacy.reason}) — đang tự động đẩy sang API / CLI dự phòng...`,
-            meta: { status: 'running', steps: job.progressSteps }
-          });
-          const esc = await this.escalateFromLocalAi({
-            job,
-            roster,
-            messages: [...directMessages, { role: 'user', content: directUserPrompt }],
-            prompt: directUserPrompt,
-            reason: adequacy.reason,
-            bridgeOnly: true,
-            signal: jobAbort?.signal || null
-          });
-          if (esc.escalated && esc.res) {
-            job.escalatedFrom = { ...job.leadAi, reason: adequacy.reason };
-            res = esc.res;
-            res.reply = `${esc.note}${res.reply}`;
-            directErr = null;
-          }
+      const isLocalLead = job.leadAi.engine === 'local-ai' || job.leadAi.engine === 'strata';
+      const adequacy = isLocalLead
+        ? isLocalAiFailureOrInadequate(res?.reply || '', directErr)
+        : { inadequate: Boolean(directErr || !String(res?.reply || '').trim()), reason: directErr?.message || 'Kênh không có phản hồi' };
+      if (directErr || adequacy.inadequate) {
+        const failReason = directErr?.message || adequacy.reason || 'Kênh không phản hồi';
+        this.updateChatByJobId(job.id, {
+          text: `⚡ Kênh ${job.leadAi.engine} gặp sự cố (${failReason}) — đang tự động chuyển sang API / CLI / Local dự phòng...`,
+          meta: { status: 'running', steps: job.progressSteps }
+        });
+        const esc = await this.escalateFromLocalAi({
+          job,
+          roster,
+          messages: [...directMessages, { role: 'user', content: directUserPrompt }],
+          prompt: directUserPrompt,
+          reason: failReason,
+          failedEngine: job.leadAi.engine,
+          bridgeOnly: true,
+          signal: jobAbort?.signal || null
+        });
+        if (esc.escalated && esc.res) {
+          job.escalatedFrom = { ...job.leadAi, reason: failReason };
+          job.failoverChain = [{ channel: job.leadAi.engine, error: failReason }, ...(esc.attemptedFailures || [])];
+          res = esc.res;
+          res.reply = `${esc.note}${res.reply}`;
+          directErr = null;
+          try {
+            this.worklog?.addReport({
+              nodeId: job.leadAi.nodeId,
+              nodeName: job.leadAi.nodeName,
+              agent: `${job.leadAi.engine} -> ${res.engine}`,
+              engine: job.leadAi.engine,
+              model: job.leadAi.model,
+              title: `Tự chuyển kênh khi ${job.leadAi.engine} mất tín hiệu`,
+              report: `Kênh chính ${job.leadAi.engine} (${job.leadAi.nodeName}) gặp lỗi: ${failReason}. Đã tự phục hồi sang ${res.engine} (${res.model}).`,
+              status: 'warning',
+              projectName: job.projectName || '',
+              source: 'failover-diagnostic'
+            });
+          } catch {}
+        } else if (directErr) {
+          const chainDetail = (esc.attemptedFailures || []).map((f) => `${f.channel}: ${f.error}`).join(' | ');
+          try {
+            this.worklog?.addReport({
+              nodeId: job.leadAi.nodeId,
+              nodeName: job.leadAi.nodeName,
+              agent: job.leadAi.engine,
+              engine: job.leadAi.engine,
+              model: job.leadAi.model,
+              title: `Sự cố kênh ${job.leadAi.engine}: ${failReason.slice(0, 80)}`,
+              report: `Kênh ${job.leadAi.engine} lỗi: ${failReason}.${chainDetail ? ` Các kênh dự phòng đã thử: ${chainDetail}` : ''} Cần kiểm tra trong Live Topology / API Pool.`,
+              error: failReason,
+              status: 'error',
+              projectName: job.projectName || '',
+              source: 'direct-chat'
+            });
+            this.feedbackForum?.createPost({
+              title: `[AI Incident] Kênh ${job.leadAi.engine} trên ${job.leadAi.nodeName} mất tín hiệu`,
+              category: 'ai-incident',
+              severity: 'high',
+              authorType: 'ai',
+              authorName: `${job.leadAi.nodeName} Monitor`,
+              sourceNodeId: job.leadAi.nodeId,
+              sourceNodeName: job.leadAi.nodeName,
+              component: `Channel:${job.leadAi.engine}`,
+              body: `Lỗi kênh chính: ${failReason}${chainDetail ? `\nThử dự phòng: ${chainDetail}` : ''}`,
+              expectedFix: 'Kiểm tra trạng thái dịch vụ/API Key/Quota trên Live Topology hoặc API & Xoay vòng.'
+            }, { dedupeWindowMs: 30 * 60 * 1000 });
+          } catch {}
         }
       }
       if (directErr) throw directErr;
@@ -3316,14 +3513,15 @@ export class SwarmOrchestrator {
           }
         }
       }
-      if (this.cloudHub && (res.engine || job.leadAi.engine) === 'local-ai') {
+      if (this.cloudHub) {
+        const activeReplyEngine = res.engine || job.leadAi.engine;
         const nasActions = extractNasActionsFromReply(replyText, 5);
         if (nasActions.length > 0) {
           try {
             const ensured = this.cloudHub.ensureLocalAiSpace({
               nodeId: res.nodeId || job.leadAi.nodeId,
               nodeName: res.nodeName || job.leadAi.nodeName,
-              engine: 'local-ai',
+              engine: activeReplyEngine,
               model: res.model || job.leadAi.model,
               createFoldersOnNas: false
             });
@@ -3353,7 +3551,7 @@ export class SwarmOrchestrator {
             if (readResults.length > 0) {
               const followUp = await this.callNodeAi({
                 targetNodeId: res.nodeId || job.leadAi.nodeId,
-                engine: 'local-ai',
+                engine: activeReplyEngine,
                 model: res.model || job.leadAi.model,
                 messages: [
                   {
@@ -3379,6 +3577,23 @@ export class SwarmOrchestrator {
             }
           } catch {}
         }
+      }
+
+      const aiFeedbackItems = extractFeedbackTagsFromReply(replyText, 3);
+      if (aiFeedbackItems.length > 0 && this.feedbackForum) {
+        for (const fb of aiFeedbackItems) {
+          try {
+            this.feedbackForum.createPost({
+              ...fb,
+              authorType: 'ai',
+              authorName: res.model || job.leadAi.model || 'TunLink AI',
+              sourceNodeId: res.nodeId || job.leadAi.nodeId,
+              sourceNodeName: res.nodeName || job.leadAi.nodeName
+            }, { dedupeWindowMs: 10 * 60 * 1000 });
+          } catch {}
+        }
+        replyText = replyText.replace(/\[tunlink-feedback\][\s\S]*?\[\/tunlink-feedback\]/gi, '').trim();
+        replyText += `\n\n> 📢 *AI đã ghi nhận ${aiFeedbackItems.length} góp ý/sự cố vào mục **Góp ý phần mềm** cho developer.*`;
       }
 
       const nasBadge = nasHydrated
@@ -3586,6 +3801,7 @@ export class SwarmOrchestrator {
       wfStageHints ? `Cấu hình các bước Workflow của dự án:\n${wfStageHints}` : '',
       wf.customInstructions ? `Chỉ dẫn riêng của dự án:\n${wf.customInstructions}` : '',
       skillsRulesHint ? `\n${skillsRulesHint}` : '',
+      buildWorklogIncidentPromptBlock(this.worklog),
       `\nChiến lược gợi ý tự động: ${job.routingReason || 'Tự động chọn'} (worker gợi ý: ${job.recommendedWorkerEngine || 'local-ai'})`,
       `\nDanh sách máy tính & điện thoại Android đang online:\n${rosterSummary}`,
       quotaHint ? `\n${quotaHint}` : '',
@@ -3625,20 +3841,19 @@ export class SwarmOrchestrator {
       this.matrix?.endFlow(planFlow, { status: 'done', model: planResp.model || job.leadAi.model });
     } catch (err) {
       this.matrix?.endFlow(planFlow, { status: 'error', detail: err.message });
-      // Auto-fallback to External API -> healthy Ollama -> Auto-Rotate CLI so chat never dies!
-      const escPlan = job.leadAi.engine === 'local-ai'
-        ? await this.escalateFromLocalAi({
-            job,
-            roster,
-            messages: [
-              { role: 'system', content: plannerSystem },
-              { role: 'user', content: plannerUser }
-            ],
-            prompt: plannerUser,
-            reason: err.message,
-            bridgeOnly: true
-          })
-        : { escalated: false };
+      // Auto-fallback across External API <-> CLI Rotation <-> Healthy Local AI <-> Web AI so chat never dies!
+      const escPlan = await this.escalateFromLocalAi({
+        job,
+        roster,
+        messages: [
+          { role: 'system', content: plannerSystem },
+          { role: 'user', content: plannerUser }
+        ],
+        prompt: plannerUser,
+        reason: err.message,
+        failedEngine: job.leadAi.engine,
+        bridgeOnly: true
+      });
       if (escPlan.escalated && escPlan.res) {
         this.updateChatByJobId(job.id, {
           text: `⚠️ Local AI Lead gặp lỗi (${err.message}).\n⚡ Tự động đẩy lập kế hoạch sang **${escPlan.res.model}**...`,

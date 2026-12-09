@@ -307,6 +307,7 @@
             <a href="/bridge" class="tab-btn" data-tab="tab-bridge" data-slug="bridge" data-easy="1"><span class="nav-ic">📦</span><span>Ghi chú &amp; Gửi File</span></a>
             <a href="/customize" class="tab-btn" data-tab="tab-customize" data-slug="customize"><span class="nav-ic">🎨</span><span>Tùy biến</span></a>
             <a href="/guide" class="tab-btn" data-tab="tab-guide" data-slug="guide"><span class="nav-ic">📖</span><span>Hướng dẫn sử dụng</span></a>
+            <a href="/feedback" class="tab-btn" data-tab="tab-feedback" data-slug="feedback" data-easy="1"><span class="nav-ic">📢</span><span>Góp ý phần mềm</span><span id="nav-feedback-badge" class="nav-badge hidden">0</span></a>
             <a href="/security" class="tab-btn" data-tab="tab-security" data-slug="security" data-easy="1"><span class="nav-ic">⚙️</span><span>Cài đặt &amp; Bảo mật</span></a>
             <a href="/download" class="tab-btn" id="btn-sidebar-download-sw" data-easy="1"><span class="nav-ic">⬇️</span><span>Tải phần mềm</span></a>
             <button type="button" class="tab-btn tab-btn-mobile" id="btn-sidebar-mobile-app" data-easy="1"><span class="nav-ic">📱</span><span>Tải App Mobile</span></button>
@@ -432,15 +433,19 @@
                     <button type="button" id="btn-topo-theme-warhammer" class="topo-theme-pill" data-topo-theme-pick="warhammer" title="Warhammer 40K: Space Marine vs Ork" aria-pressed="false">⚔️ 40K</button>
                   </div>
                   <button type="button" id="btn-topo-spark" class="btn btn-secondary btn-xs topo-btn-spark" title="Bắn xung giật điện minh họa toàn mạng">⚡ Giật điện thử</button>
+                  <button type="button" id="btn-topo-probe-channels" class="btn btn-accent btn-xs" title="Kiểm tra tín hiệu, tự phân bổ tài khoản &amp; quota cho toàn bộ Local AI / API / CLI">📡 Kiểm tra kênh</button>
                   <button type="button" id="btn-topo-expand" class="btn btn-ghost btn-xs" title="Mở rộng toàn màn hình">⤢ Mở rộng</button>
                 </div>
               </div>
+
+              <div id="topo-signal-banner" class="topo-signal-banner hidden"></div>
 
               <div id="topo-stage" class="topo-stage" aria-label="Bản đồ tương tác mạng TunLink">
                 <div id="topo-viewport" class="topo-viewport">
                   <svg id="topo-svg" class="topo-svg" width="1680" height="760"></svg>
                   <div id="topo-nodes-layer" class="topo-nodes-layer"></div>
                 </div>
+                <div id="topo-hover-tip" class="topo-hover-tip hidden" role="tooltip"></div>
                 <div id="topo-inspector" class="topo-inspector hidden"></div>
               </div>
 
@@ -1716,6 +1721,103 @@
           <!-- TAB 5.6: USER GUIDE & FEATURE DOCS -->
           <div id="tab-guide" class="tab-pane hidden">
             <div id="guide-root"></div>
+          </div>
+
+          <!-- TAB 5.7: SOFTWARE FEEDBACK & BUG FORUM (USERS & AI) -->
+          <div id="tab-feedback" class="tab-pane hidden">
+            <section class="card mb-12">
+              <div class="card-head" style="flex-wrap:wrap;gap:8px;">
+                <div>
+                  <h2>📢 Diễn đàn Góp ý, Báo lỗi &amp; Tối ưu Phần mềm TunLink</h2>
+                  <span class="muted small-text">Nơi cả <strong>người dùng</strong> và <strong>AI Swarm</strong> ghi nhận lỗi, nút thắt kênh kết nối, đề xuất tối ưu — kèm phân tích tự động và xuất báo cáo cho Developer.</span>
+                </div>
+                <div class="btn-group">
+                  <a href="/api/feedback/export" download="tunlink-feedback-report.md" class="btn btn-xs btn-secondary">📋 Xuất Markdown cho Dev</a>
+                  <button type="button" id="btn-fb-refresh" class="btn btn-xs btn-ghost">🔄 Làm mới</button>
+                </div>
+              </div>
+              <div id="fb-stats-bar" class="fb-stats-bar"></div>
+            </section>
+
+            <section class="card mb-12">
+              <div class="card-head" style="margin-bottom:8px;">
+                <strong>✍️ Đăng góp ý / Báo lỗi mới cho Developer</strong>
+              </div>
+              <form id="fb-create-form" class="fb-form">
+                <div class="fb-form-grid">
+                  <label class="cfg-field">
+                    <span>Phân loại</span>
+                    <select id="fb-category">
+                      <option value="bug">🐛 Báo lỗi (Bug)</option>
+                      <option value="optimize">⚡ Tối ưu hiệu năng</option>
+                      <option value="feature">✨ Đề xuất tính năng</option>
+                      <option value="ai-incident">🤖 Sự cố kênh AI</option>
+                    </select>
+                  </label>
+                  <label class="cfg-field">
+                    <span>Mức độ</span>
+                    <select id="fb-severity">
+                      <option value="critical">🔴 Nghiêm trọng</option>
+                      <option value="high">🟠 Cao</option>
+                      <option value="medium" selected>🟡 Trung bình</option>
+                      <option value="low">🔵 Nhẹ</option>
+                    </select>
+                  </label>
+                  <label class="cfg-field">
+                    <span>Thành phần / Kênh liên quan</span>
+                    <input id="fb-component" type="text" placeholder="vd: Chat AI, Strata, Gemini CLI, Topology, NAS..." value="Chung" />
+                  </label>
+                </div>
+                <label class="cfg-field">
+                  <span>Tiêu đề *</span>
+                  <input id="fb-title" type="text" placeholder="Tóm tắt ngắn gọn vấn đề hoặc đề xuất..." required />
+                </label>
+                <label class="cfg-field">
+                  <span>Nội dung chi tiết / Hiện tượng gặp phải *</span>
+                  <textarea id="fb-body" rows="3" placeholder="Mô tả chi tiết lỗi, log sự cố, hoặc phương án tối ưu..." required></textarea>
+                </label>
+                <div class="fb-form-grid-2">
+                  <label class="cfg-field">
+                    <span>Các bước tái hiện (tùy chọn)</span>
+                    <textarea id="fb-repro" rows="2" placeholder="1. Mở Chat AI... 2. Gọi model online..."></textarea>
+                  </label>
+                  <label class="cfg-field">
+                    <span>Kỳ vọng / Đề xuất cách sửa (tùy chọn)</span>
+                    <textarea id="fb-expected" rows="2" placeholder="Mong muốn hệ thống xử lý như thế nào..."></textarea>
+                  </label>
+                </div>
+                <input id="fb-diag-ref" type="hidden" />
+                <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+                  <button type="submit" id="btn-fb-submit" class="btn btn-xs btn-primary">📤 Đăng lên Diễn đàn</button>
+                </div>
+              </form>
+            </section>
+
+            <section class="card">
+              <div class="fb-filter-bar">
+                <div class="fb-cat-pills" id="fb-cat-pills">
+                  <button type="button" class="btn btn-xs btn-primary" data-fb-cat="all">Tất cả</button>
+                  <button type="button" class="btn btn-xs btn-ghost" data-fb-cat="bug">🐛 Bug</button>
+                  <button type="button" class="btn btn-xs btn-ghost" data-fb-cat="ai-incident">🤖 Sự cố AI</button>
+                  <button type="button" class="btn btn-xs btn-ghost" data-fb-cat="optimize">⚡ Tối ưu</button>
+                  <button type="button" class="btn btn-xs btn-ghost" data-fb-cat="feature">✨ Tính năng</button>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                  <select id="fb-status-filter" class="hdr-model-select" style="max-width:160px;">
+                    <option value="all">Mọi trạng thái</option>
+                    <option value="open">🟢 Đang mở</option>
+                    <option value="triaged">🟡 Đã phân loại</option>
+                    <option value="testing">🧪 Đang test sửa</option>
+                    <option value="fixed">✅ Đã sửa</option>
+                    <option value="closed">📦 Đã đóng</option>
+                  </select>
+                  <input id="fb-search-input" type="search" placeholder="🔎 Tìm bài viết..." style="max-width:200px;" />
+                </div>
+              </div>
+              <div id="fb-list" class="fb-list">
+                <div class="muted small-text">Đang tải diễn đàn góp ý...</div>
+              </div>
+            </section>
           </div>
 
           <!-- TAB: VIRTUAL MACHINES & AI SANDBOXES -->
