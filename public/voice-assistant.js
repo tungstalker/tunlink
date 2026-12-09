@@ -17,6 +17,8 @@
   let activeAudioEl = null;
   let activeAudioUrl = '';
   let activeTtsSession = null;
+  let activeTtsAbort = null;
+  const pendingAudioUrls = new Set();
   let activeTtsResumeTimer = null;
   let activeTtsWatchdog = null;
   let consecutiveNoSpeech = 0;
@@ -44,15 +46,106 @@
   }
 
   function cleanTextForSpeech(raw) {
-    return String(raw || '')
-      .replace(/```[\s\S]*?```/g, ' (đoạn mã nguồn) ')
+    let out = String(raw || '');
+    if (!out.trim()) return '';
+    out = out
+      .replace(/```[\s\S]*?```/g, '. Đoạn mã nguồn. ')
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/\b(?:https?|file):\/\/\S+/gi, '')
+      .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')
+      .replace(/\b[0-9a-f]{16,}\b/gi, '')
+      .replace(/(?:\/[\w.-]+){3,}\/([\w.-]+)/g, '$1')
+      .replace(/(?:[A-Za-z]:)?(?:\\[\w.-]+){3,}\\([\w.-]+)/g, '$1')
+      .replace(/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-*:?\s*$/gm, '')
+      .replace(/\|/g, ', ');
+
+    out = out
+      .split(/\r?\n/)
+      .map((line) => {
+        let trimmed = line.trim();
+        if (!trimmed) return '';
+        trimmed = trimmed.replace(/^#{1,6}\s+/, '');
+        trimmed = trimmed.replace(/^(?:[-*•+]|\d+[.)])\s+/, '');
+        trimmed = trimmed.replace(/^>\s+/, '').trim();
+        if (!trimmed) return '';
+        if (!/[.!?:;。！？…]$/.test(trimmed)) trimmed += '.';
+        return trimmed;
+      })
+      .filter(Boolean)
+      .join(' ');
+
+    out = out
       .replace(/`([^`]+)`/g, '$1')
-      .replace(/https?:\/\/\S+/g, '')
-      .replace(/[*_~#>|]/g, ' ')
-      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/__([^_]+)__/g, '$1')
+      .replace(/~~([^~]+)~~/g, '$1')
+      .replace(/[*_~#>]/g, '')
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '')
+      .replace(/<->|↔/g, ' qua lại ')
+      .replace(/=>|->|→/g, ' sang ')
+      .replace(/>=/g, ' lớn hơn hoặc bằng ')
+      .replace(/<=/g, ' nhỏ hơn hoặc bằng ')
+      .replace(/(\d+(?:[.,]\d+)?)\s*%/g, '$1 phần trăm')
+      .replace(/(\d+(?:[.,]\d+)?)\s*°\s*C\b/gi, '$1 độ C')
+      .replace(/\b24\/7\b/g, '24 trên 7')
+      .replace(/\b1[- ]click\b/gi, 'một chạm')
+      .replace(/\bv(\d+)\.(\d+)\.(\d+)\b/gi, 'phiên bản $1 chấm $2 chấm $3')
+      .replace(/(\d+(?:[.,]\d+)?)\s*ms\b/gi, '$1 mili giây')
+      .replace(/(\d+(?:[.,]\d+)?)(KB|MB|GB|TB|Hz|MHz|GHz|fps)\b/gi, '$1 $2')
       .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 8000);
+      .replace(/\s+([,.!?;:])/g, '$1')
+      .replace(/,\s*\./g, '.')
+      .replace(/\.{2,}/g, '.')
+      .replace(/([,.!?;:])\s*\1+/g, '$1')
+      .trim();
+
+    return out.slice(0, 6000);
+  }
+
+  function splitServerTtsChunks(text, firstMax = 150, nextMax = 320) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return [];
+    const rawSentences = clean.match(/[^.!?;。！？…]+[.!?;。！？…]*\s*/g) || [clean];
+    const pieces = [];
+    for (const raw of rawSentences) {
+      let s = raw.trim();
+      if (!s) continue;
+      const limit = pieces.length === 0 ? firstMax : nextMax;
+      while (s.length > limit) {
+        let cut = -1;
+        for (const sep of ['; ', ': ', ', ']) {
+          const idx = s.lastIndexOf(sep, limit);
+          if (idx >= Math.floor(limit * 0.35)) {
+            cut = idx + 1;
+            break;
+          }
+        }
+        if (cut === -1) {
+          const sp = s.lastIndexOf(' ', limit);
+          cut = sp >= Math.floor(limit * 0.3) ? sp : limit;
+        }
+        const head = s.slice(0, cut).trim();
+        if (head) pieces.push(head);
+        s = s.slice(cut).trim();
+      }
+      if (s) pieces.push(s);
+    }
+    const chunks = [];
+    let cur = '';
+    for (const p of pieces) {
+      const cap = chunks.length === 0 ? firstMax : nextMax;
+      if (!cur) {
+        cur = p;
+      } else if (cur.length + 1 + p.length <= cap) {
+        cur = `${cur} ${p}`;
+      } else {
+        chunks.push(cur);
+        cur = p;
+      }
+    }
+    if (cur) chunks.push(cur);
+    return chunks;
   }
 
   // Chrome/Android TTS silently stalls after ~15s -> split into short chunks.
@@ -128,17 +221,38 @@
     return () => voiceChangeCallbacks.delete(cb);
   }
 
+  function scoreBrowserVoice(v, targetLang) {
+    const vLang = String(v?.lang || '').toLowerCase();
+    const target = String(targetLang || 'vi-VN').toLowerCase();
+    const prefix = target.slice(0, 2);
+    const name = String(v?.name || '');
+    let score = 0;
+    if (vLang === target) score += 80;
+    else if (vLang.startsWith(prefix)) score += 50;
+    else score -= 100;
+
+    if (/online\s*\(natural\)|neural|hoaimy|namminh/i.test(name)) score += 100;
+    else if (/google/i.test(name)) score += 60;
+    else if (/\b(linh|an|mai)\b/i.test(name)) score += 40;
+    if (/espeak/i.test(name)) score -= 100;
+    return score;
+  }
+
   function pickBestVoice(lang, preferredUri = '') {
+    const uri = String(preferredUri || '');
+    if (uri === '__auto__' || uri === '__server__' || uri.startsWith('__server__:')) {
+      return null;
+    }
     const voices = getVoices(lang);
-    if (preferredUri && preferredUri !== '__auto__' && preferredUri !== '__server__') {
-      const matched = voices.find((v) => v.voiceURI === preferredUri || v.name === preferredUri);
+    if (uri) {
+      const matched = voices.find((v) => v.voiceURI === uri || v.name === uri);
       if (matched) return matched;
     }
-    const target = String(lang || 'vi-VN').toLowerCase();
-    const prefix = target.slice(0, 2);
-    const exact = voices.find((v) => String(v.lang || '').toLowerCase() === target);
-    if (exact) return exact;
-    return voices.find((v) => String(v.lang || '').toLowerCase().startsWith(prefix)) || null;
+    if (voices.length === 0) return null;
+    const prefix = String(lang || 'vi-VN').toLowerCase().slice(0, 2);
+    const langMatches = voices.filter((v) => String(v.lang || '').toLowerCase().startsWith(prefix));
+    const pool = langMatches.length > 0 ? langMatches : voices;
+    return [...pool].sort((a, b) => scoreBrowserVoice(b, lang) - scoreBrowserVoice(a, lang))[0] || null;
   }
 
   function unlockAudio() {
@@ -170,9 +284,24 @@
     }
   }
 
+  function releasePendingAudioUrls() {
+    if (activeAudioUrl) {
+      try { URL.revokeObjectURL(activeAudioUrl); } catch {}
+      activeAudioUrl = '';
+    }
+    for (const u of pendingAudioUrls) {
+      try { URL.revokeObjectURL(u); } catch {}
+    }
+    pendingAudioUrls.clear();
+  }
+
   function stopSpeaking() {
     activeTtsSession = null;
     clearTtsTimers();
+    if (activeTtsAbort) {
+      try { activeTtsAbort.abort(); } catch {}
+      activeTtsAbort = null;
+    }
     if (activeAudioEl) {
       try {
         activeAudioEl.pause();
@@ -180,10 +309,7 @@
       } catch {}
       activeAudioEl = null;
     }
-    if (activeAudioUrl) {
-      try { URL.revokeObjectURL(activeAudioUrl); } catch {}
-      activeAudioUrl = '';
-    }
+    releasePendingAudioUrls();
     if (hasTts) {
       try { global.speechSynthesis.cancel(); } catch {}
     }
@@ -205,28 +331,73 @@
     return cachedCapabilities || { stt: { available: false, providers: [] }, tts: { available: false, providers: [] } };
   }
 
-  async function tryServerTts(cleanText, { lang, voice, rate }, session) {
+  async function fetchServerTtsChunk(chunkText, { lang, voice, rate }, signal) {
     const res = await fetch('/api/chat/voice/tts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: cleanText, language: lang, voice, rate })
+      body: JSON.stringify({ text: chunkText, language: lang, voice, rate }),
+      signal
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || `Server TTS HTTP ${res.status}`);
     }
-    if (activeTtsSession !== session) return true;
+    const rateHeader = res.headers?.get?.('X-TunLink-Voice-Rate-Applied');
+    const rateApplied = rateHeader !== '0';
     const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    activeAudioUrl = url;
-    const audio = new Audio(url);
+    const blobUrl = URL.createObjectURL(blob);
+    pendingAudioUrls.add(blobUrl);
+    return { blobUrl, rateApplied };
+  }
+
+  async function playAudioUrl(blobUrl, playbackRate, rateApplied, session) {
+    if (activeTtsSession !== session) return;
+    activeAudioUrl = blobUrl;
+    const audio = new Audio(blobUrl);
+    audio.preservesPitch = true;
+    audio.mozPreservesPitch = true;
+    audio.webkitPreservesPitch = true;
+    if (!rateApplied && playbackRate !== 1.0) {
+      audio.playbackRate = playbackRate;
+    }
     activeAudioEl = audio;
-    await new Promise((resolve, reject) => {
-      audio.onended = () => resolve();
-      audio.onerror = () => reject(new Error('Không phát được âm thanh phản hồi.'));
-      const p = audio.play();
-      if (p && typeof p.catch === 'function') p.catch(reject);
-    });
+    try {
+      await new Promise((resolve, reject) => {
+        audio.onended = () => resolve();
+        audio.onerror = () => reject(new Error('Không phát được âm thanh phản hồi.'));
+        const p = audio.play();
+        if (p && typeof p.catch === 'function') p.catch(reject);
+      });
+    } finally {
+      pendingAudioUrls.delete(blobUrl);
+      if (activeAudioUrl === blobUrl) activeAudioUrl = '';
+      try { URL.revokeObjectURL(blobUrl); } catch {}
+    }
+  }
+
+  async function tryServerTts(cleanText, { lang, voice, rate }, session) {
+    const chunks = splitServerTtsChunks(cleanText, 150, 320);
+    if (chunks.length === 0) return true;
+    const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeTtsAbort = abortCtrl;
+    const signal = abortCtrl ? abortCtrl.signal : undefined;
+
+    let nextPromise = fetchServerTtsChunk(chunks[0], { lang, voice, rate }, signal);
+    for (let i = 0; i < chunks.length; i++) {
+      const chunkData = await nextPromise;
+      if (activeTtsSession !== session) {
+        if (chunkData?.blobUrl) {
+          pendingAudioUrls.delete(chunkData.blobUrl);
+          try { URL.revokeObjectURL(chunkData.blobUrl); } catch {}
+        }
+        return true;
+      }
+      if (i + 1 < chunks.length) {
+        nextPromise = fetchServerTtsChunk(chunks[i + 1], { lang, voice, rate }, signal);
+      }
+      await playAudioUrl(chunkData.blobUrl, rate, chunkData.rateApplied, session);
+    }
+    if (activeTtsAbort === abortCtrl) activeTtsAbort = null;
     return true;
   }
 
@@ -249,20 +420,25 @@
     const session = Symbol('tts');
     activeTtsSession = session;
     const clampedRate = Math.max(0.7, Math.min(1.6, Number(rate) || 1.0));
-    const bestVoice = pickBestVoice(lang, voiceURI);
+    const uriStr = String(voiceURI || '');
+    const isServerChoice = uriStr === '__server__' || uriStr.startsWith('__server__:');
+    const isAutoChoice = !uriStr || uriStr === '__auto__';
+    const serverVoice = uriStr.startsWith('__server__:') ? uriStr.slice('__server__:'.length) : '';
+    const bestVoice = pickBestVoice(lang, uriStr);
 
     const finish = () => {
       if (activeTtsSession !== session) return;
       activeTtsSession = null;
       clearTtsTimers();
+      if (activeTtsAbort) {
+        try { activeTtsAbort.abort(); } catch {}
+        activeTtsAbort = null;
+      }
       if (activeAudioEl) {
         try { activeAudioEl.pause(); } catch {}
         activeAudioEl = null;
       }
-      if (activeAudioUrl) {
-        try { URL.revokeObjectURL(activeAudioUrl); } catch {}
-        activeAudioUrl = '';
-      }
+      releasePendingAudioUrls();
       if (onEnd) onEnd();
     };
 
@@ -273,14 +449,21 @@
       if (activeTtsSession !== session) return;
     }
 
-    const shouldTryServer = preferServerTts || voiceURI === '__server__' || (!bestVoice && cachedCapabilities?.tts?.available);
+    const serverAvailable = Boolean(cachedCapabilities?.tts?.available);
+    const serverHasNatural = Boolean(serverAvailable && cachedCapabilities?.tts?.hasNaturalVoice !== false);
+    const shouldTryServer = preferServerTts
+      || isServerChoice
+      || (isAutoChoice && serverHasNatural)
+      || (!bestVoice && serverAvailable);
+
     if (shouldTryServer) {
       try {
-        await tryServerTts(clean, { lang, voice: voiceURI === '__server__' ? '' : voiceURI, rate: clampedRate }, session);
+        await tryServerTts(clean, { lang, voice: serverVoice, rate: clampedRate }, session);
         finish();
         return;
-      } catch {
+      } catch (err) {
         if (activeTtsSession !== session) return;
+        if (err?.name === 'AbortError') return;
         // Fallback smoothly to browser speechSynthesis
       }
     }
@@ -1353,6 +1536,7 @@
     hasTts,
     cleanTextForSpeech,
     splitSpeechChunks,
+    splitServerTtsChunks,
     getVoices,
     onVoicesChanged,
     pickBestVoice,

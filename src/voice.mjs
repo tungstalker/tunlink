@@ -9,7 +9,11 @@ import { getEnhancedEnv } from './ai-models.mjs';
 const execFileAsync = promisify(execFile);
 
 const MAX_AUDIO_BYTES = 15 * 1024 * 1024;
-const MAX_TTS_CHARS = 2500;
+const MAX_TTS_CHARS = 4000;
+const TTS_CACHE_MAX_ITEMS = 40;
+const TTS_CACHE_TTL_MS = 5 * 60 * 1000;
+const TTS_CACHE_MAX_BYTES = 512 * 1024;
+const TTS_CACHE = new Map();
 
 export class VoiceEngineError extends Error {
   constructor(message, { statusCode = 500, code = 'VOICE_ERROR', details = null } = {}) {
@@ -51,15 +55,140 @@ export function normalizeVoiceLang(rawLang) {
 }
 
 export function cleanTextForSpeech(raw) {
-  return String(raw || '')
-    .replace(/```[\s\S]*?```/g, ' (đoạn mã nguồn) ')
+  let out = String(raw || '');
+  if (!out.trim()) return '';
+
+  // Remove fenced code blocks early so syntax/URLs inside aren't read aloud
+  out = out.replace(/```[\s\S]*?```/g, '. Đoạn mã nguồn. ');
+
+  // Preserve alt/link labels from markdown images & links, then drop bare URLs
+  out = out
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\b(?:https?|file):\/\/\S+/gi, '');
+
+  // Strip UUIDs and long hex hashes/tokens
+  out = out
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')
+    .replace(/\b[0-9a-f]{16,}\b/gi, '');
+
+  // Shorten deep filesystem paths to their leaf filename
+  out = out
+    .replace(/(?:\/[\w.-]+){3,}\/([\w.-]+)/g, '$1')
+    .replace(/(?:[A-Za-z]:)?(?:\\[\w.-]+){3,}\\([\w.-]+)/g, '$1');
+
+  // Remove markdown table separator rows and soften cell pipes
+  out = out
+    .replace(/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-*:?\s*$/gm, '')
+    .replace(/\|/g, ', ');
+
+  // Normalize headings and list bullets into punctuated lines for natural pauses
+  out = out
+    .split(/\r?\n/)
+    .map((line) => {
+      let trimmed = line.trim();
+      if (!trimmed) return '';
+      trimmed = trimmed.replace(/^#{1,6}\s+/, '');
+      trimmed = trimmed.replace(/^(?:[-*•+]|\d+[.)])\s+/, '');
+      trimmed = trimmed.replace(/^>\s+/, '');
+      trimmed = trimmed.trim();
+      if (!trimmed) return '';
+      if (!/[.!?:;。！？…]$/.test(trimmed)) trimmed += '.';
+      return trimmed;
+    })
+    .filter(Boolean)
+    .join(' ');
+
+  // Unwrap inline code and markdown emphasis without adding space before punctuation
+  out = out
     .replace(/`([^`]+)`/g, '$1')
-    .replace(/https?:\/\/\S+/g, '')
-    .replace(/[*_~#>|]/g, ' ')
-    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/[*_~#>]/g, '');
+
+  // Strip emojis and pictographs
+  out = out.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '');
+
+  // Vietnamese prosody / unit normalization
+  out = out
+    .replace(/<->|↔/g, ' qua lại ')
+    .replace(/=>|->|→/g, ' sang ')
+    .replace(/>=/g, ' lớn hơn hoặc bằng ')
+    .replace(/<=/g, ' nhỏ hơn hoặc bằng ')
+    .replace(/(\d+(?:[.,]\d+)?)\s*%/g, '$1 phần trăm')
+    .replace(/(\d+(?:[.,]\d+)?)\s*°\s*C\b/gi, '$1 độ C')
+    .replace(/\b24\/7\b/g, '24 trên 7')
+    .replace(/\b1[- ]click\b/gi, 'một chạm')
+    .replace(/\bv(\d+)\.(\d+)\.(\d+)\b/gi, 'phiên bản $1 chấm $2 chấm $3')
+    .replace(/(\d+(?:[.,]\d+)?)\s*ms\b/gi, '$1 mili giây')
+    .replace(/(\d+(?:[.,]\d+)?)(KB|MB|GB|TB|Hz|MHz|GHz|fps)\b/gi, '$1 $2');
+
+  // Tidy whitespace and punctuation spacing
+  out = out
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, MAX_TTS_CHARS);
+    .replace(/\s+([,.!?;:])/g, '$1')
+    .replace(/,\s*\./g, '.')
+    .replace(/\.{2,}/g, '.')
+    .replace(/([,.!?;:])\s*\1+/g, '$1')
+    .trim();
+
+  return out.slice(0, MAX_TTS_CHARS);
+}
+
+export function splitTtsSentences(cleanText, maxChars = 180) {
+  const limit = Math.max(40, Number(maxChars) || 180);
+  const text = String(cleanText || '').replace(/\s+/g, ' ').trim();
+  if (!text) return [];
+  if (text.length <= limit) return [text];
+
+  const splitAtBoundary = (segment) => {
+    const out = [];
+    let rest = segment.trim();
+    while (rest.length > limit) {
+      let cut = -1;
+      for (const sep of ['; ', ': ', ', ']) {
+        const idx = rest.lastIndexOf(sep, limit);
+        if (idx >= Math.floor(limit * 0.35)) {
+          cut = idx + 1;
+          break;
+        }
+      }
+      if (cut === -1) {
+        const sp = rest.lastIndexOf(' ', limit);
+        cut = sp >= Math.floor(limit * 0.3) ? sp : limit;
+      }
+      const head = rest.slice(0, cut).trim();
+      if (head) out.push(head);
+      rest = rest.slice(cut).trim();
+    }
+    if (rest) out.push(rest);
+    return out;
+  };
+
+  const sentences = text.split(/(?<=[.!?。！？…])\s+/).filter(Boolean);
+  const chunks = [];
+  let current = '';
+  for (const s of sentences) {
+    if (s.length > limit) {
+      if (current) {
+        chunks.push(current);
+        current = '';
+      }
+      chunks.push(...splitAtBoundary(s));
+      continue;
+    }
+    if (!current) {
+      current = s;
+    } else if (current.length + 1 + s.length <= limit) {
+      current = `${current} ${s}`;
+    } else {
+      chunks.push(current);
+      current = s;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
 }
 
 let cachedLocalVoiceTools = null;
@@ -218,6 +347,22 @@ export async function detectLocalVoiceTools({ force = false, customPaths = null 
     commandCheck('piper', ['--help']),
     commandCheck('espeak-ng', ['--version'])
   ]);
+  let piperModelPath = null;
+  if (hasPiper) {
+    const envModel = String(process.env.TUNLINK_PIPER_MODEL || '').trim();
+    if (envModel && fs.existsSync(envModel)) {
+      piperModelPath = envModel;
+    } else {
+      const piperDir = path.join(os.homedir(), '.local', 'share', 'tunlink-voice', 'piper');
+      try {
+        if (fs.existsSync(piperDir)) {
+          const models = fs.readdirSync(piperDir).filter((f) => f.endsWith('.onnx'));
+          const preferred = models.find((f) => /^vi[_-]?vn/i.test(f)) || models[0];
+          if (preferred) piperModelPath = path.join(piperDir, preferred);
+        }
+      } catch {}
+    }
+  }
   let hasCuda = false;
   if (hasFasterWhisper && pythonBin) {
     hasCuda = await commandCheck(
@@ -233,6 +378,7 @@ export async function detectLocalVoiceTools({ force = false, customPaths = null 
     hasCuda,
     hasEdgeTts,
     hasPiper,
+    piperModelPath,
     hasEspeakNg,
     pythonBin,
     edgeTtsBin,
@@ -313,10 +459,22 @@ function classifyTtsProviders(apiProviders, localTools) {
         id: p.id,
         kind: 'openai-tts',
         provider: 'openai',
-        label: p.label || 'OpenAI TTS',
+        label: p.label || 'OpenAI TTS (GPT-4o-mini)',
         baseUrl: p.baseUrl,
         apiKey: p.apiKey,
-        model: 'gpt-4o-mini-tts'
+        model: 'gpt-4o-mini-tts',
+        natural: true
+      });
+    } else if (prov === 'gemini' || base.includes('generativelanguage.googleapis.com')) {
+      tts.push({
+        id: p.id,
+        kind: 'gemini-tts',
+        provider: 'gemini-tts',
+        label: p.label || 'Gemini TTS (Neural)',
+        baseUrl: p.baseUrl,
+        apiKey: p.apiKey,
+        model: 'gemini-2.5-flash-preview-tts',
+        natural: true
       });
     }
   }
@@ -325,17 +483,74 @@ function classifyTtsProviders(apiProviders, localTools) {
       id: 'local-edge-tts',
       kind: 'local-edge-tts',
       provider: 'edge-tts',
-      label: 'Edge Neural TTS',
+      label: 'Edge Neural TTS (Hoài My / Nam Minh)',
       model: 'neural',
+      natural: true,
       edgeTtsBin: localTools.edgeTtsBin || 'edge-tts',
       edgeTtsUseModule: Boolean(localTools.edgeTtsUseModule),
       pythonBin: localTools.pythonBin || 'python3'
     });
   }
+  if (localTools?.hasPiper && localTools?.piperModelPath) {
+    tts.push({
+      id: 'local-piper',
+      kind: 'local-piper',
+      provider: 'piper',
+      label: 'Piper Tiếng Việt (Offline Neural)',
+      model: path.basename(localTools.piperModelPath),
+      piperModelPath: localTools.piperModelPath,
+      natural: true
+    });
+  }
+  if (process.env.TUNLINK_DISABLE_GOOGLE_TTS !== '1') {
+    tts.push({
+      id: 'builtin-google-tts',
+      kind: 'google-tts',
+      provider: 'google-tts',
+      label: 'Google Tiếng Việt (Neural)',
+      model: 'translate-neural',
+      natural: true
+    });
+  }
   if (localTools?.hasEspeakNg) {
-    tts.push({ id: 'local-espeak-ng', kind: 'local-espeak-ng', provider: 'espeak-ng', label: 'eSpeak-NG (Offline)', model: 'espeak-ng' });
+    tts.push({
+      id: 'local-espeak-ng',
+      kind: 'local-espeak-ng',
+      provider: 'espeak-ng',
+      label: 'eSpeak-NG (Offline)',
+      model: 'espeak-ng',
+      natural: false
+    });
   }
   return tts;
+}
+
+function buildSelectableTtsVoices(ttsProviders) {
+  const voices = [];
+  const seen = new Set();
+  const pushVoice = (id, label, provider, lang = 'vi-VN') => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    voices.push({ id, label, provider, lang });
+  };
+  for (const p of ttsProviders) {
+    if (p.kind === 'openai-tts') {
+      pushVoice('__server__:openai:nova', '✨ OpenAI Nova (GPT-4o-mini TTS — Tự nhiên)', 'openai', 'vi-VN');
+      pushVoice('__server__:openai:alloy', '✨ OpenAI Alloy (GPT-4o-mini TTS)', 'openai', 'vi-VN');
+    } else if (p.kind === 'gemini-tts') {
+      pushVoice('__server__:gemini:Aoede', '✨ Gemini Aoede (Nữ — Tự nhiên)', 'gemini-tts', 'vi-VN');
+      pushVoice('__server__:gemini:Puck', '✨ Gemini Puck (Nam — Tự nhiên)', 'gemini-tts', 'vi-VN');
+    } else if (p.kind === 'local-edge-tts') {
+      pushVoice('__server__:vi-VN-HoaiMyNeural', '🇻🇳 Hoài My — Nữ miền Bắc (Edge Neural)', 'edge-tts', 'vi-VN');
+      pushVoice('__server__:vi-VN-NamMinhNeural', '🇻🇳 Nam Minh — Nam miền Bắc (Edge Neural)', 'edge-tts', 'vi-VN');
+      pushVoice('__server__:en-US-AriaNeural', '🇺🇸 Aria — Tiếng Anh (Edge Neural)', 'edge-tts', 'en-US');
+    } else if (p.kind === 'local-piper') {
+      pushVoice('__server__:piper', '💻 Piper Tiếng Việt (Offline Neural)', 'piper', 'vi-VN');
+    } else if (p.kind === 'google-tts') {
+      pushVoice('__server__:google-vi', '🇻🇳 Tiếng Việt Tự Nhiên (Google Neural)', 'google-tts', 'vi-VN');
+    }
+  }
+  return voices;
 }
 
 export async function getVoiceCapabilities({ aiPool, localToolsOverride = null } = {}) {
@@ -357,8 +572,10 @@ export async function getVoiceCapabilities({ aiPool, localToolsOverride = null }
     },
     tts: {
       available: tts.length > 0,
-      providers: tts.map(({ id, provider, label, model }) => ({ id, provider, label, model })),
-      recommended: tts[0]?.label || null
+      hasNaturalVoice: tts.some((p) => Boolean(p.natural)),
+      providers: tts.map(({ id, provider, label, model, natural }) => ({ id, provider, label, model, natural: Boolean(natural) })),
+      recommended: tts[0]?.label || null,
+      voices: buildSelectableTtsVoices(tts)
     },
     localTools
   };
@@ -1095,33 +1312,196 @@ export async function transcribeAudio({
   });
 }
 
+function pcm16ToWavBuffer(pcmBuf, sampleRate = 24000, channels = 1) {
+  const dataLen = pcmBuf.length;
+  const header = Buffer.alloc(44);
+  const blockAlign = channels * 2;
+  const byteRate = sampleRate * blockAlign;
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + dataLen, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16); // PCM fmt chunk size
+  header.writeUInt16LE(1, 20); // PCM linear
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(16, 34); // bits per sample
+  header.write('data', 36);
+  header.writeUInt32LE(dataLen, 40);
+  return Buffer.concat([header, pcmBuf]);
+}
+
+function runPiperCli(modelPath, lengthScale, wavPath, text, env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      'piper',
+      ['--model', modelPath, '--length_scale', String(lengthScale), '--output_file', wavPath],
+      { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true, env }
+    );
+    let errText = '';
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      reject(new Error('Piper TTS timeout'));
+    }, 30_000);
+    child.stderr?.on('data', (d) => {
+      if (errText.length < 512) errText += d.toString('utf8');
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error(`Piper exit ${code}: ${errText.slice(0, 160)}`));
+    });
+    child.stdin.end(String(text || ''));
+  });
+}
+
 async function synthesizeWithOpenAi(providerCfg, cleanText, langInfo, voice, rate, fetchImpl) {
   const base = String(providerCfg.baseUrl || '').replace(/\/+$/, '');
-  const chosenVoice = voice && /^(alloy|ash|ballad|coral|echo|fable|nova|onyx|sage|shimmer)$/i.test(voice)
-    ? voice.toLowerCase()
+  const rawVoice = String(voice || '').replace(/^openai:/i, '');
+  const chosenVoice = rawVoice && /^(alloy|ash|ballad|coral|echo|fable|nova|onyx|sage|shimmer)$/i.test(rawVoice)
+    ? rawVoice.toLowerCase()
     : (langInfo.iso2 === 'vi' ? 'nova' : 'alloy');
   const speed = Math.max(0.25, Math.min(4.0, Number(rate) || 1.0));
-  const res = await fetchImpl(`${base}/audio/speech`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${providerCfg.apiKey}`
-    },
-    body: JSON.stringify({
-      model: 'tts-1',
+  const preferredModel = providerCfg.model || 'gpt-4o-mini-tts';
+
+  const callOpenAiSpeech = async (modelName, includeInstructions) => {
+    const payload = {
+      model: modelName,
       input: cleanText,
       voice: chosenVoice,
       speed,
       response_format: 'mp3'
-    }),
-    signal: AbortSignal.timeout(45_000)
-  });
+    };
+    if (includeInstructions && modelName === 'gpt-4o-mini-tts' && langInfo.iso2 === 'vi') {
+      payload.instructions = 'Đọc tiếng Việt tự nhiên, trôi chảy, ngắt nghỉ đúng dấu câu, giữ đúng thanh điệu tiếng Việt và phát âm tự nhiên các từ công nghệ.';
+    }
+    return fetchImpl(`${base}/audio/speech`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerCfg.apiKey}`
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(45_000)
+    });
+  };
+
+  let res = await callOpenAiSpeech(preferredModel, true);
+  if (!res.ok && preferredModel === 'gpt-4o-mini-tts' && (res.status === 400 || res.status === 404)) {
+    res = await callOpenAiSpeech('tts-1', false);
+  }
   if (!res.ok) {
     const errTxt = await res.text().catch(() => '');
     throw new Error(`OpenAI TTS HTTP ${res.status}: ${errTxt.slice(0, 160)}`);
   }
   const ab = await res.arrayBuffer();
-  return { buffer: Buffer.from(ab), contentType: 'audio/mpeg', provider: 'openai' };
+  const buf = Buffer.from(ab);
+  if (buf.length === 0) throw new Error('OpenAI TTS returned empty audio');
+  return { buffer: buf, contentType: 'audio/mpeg', provider: 'openai', rateApplied: true };
+}
+
+async function synthesizeWithGeminiTts(providerCfg, cleanText, langInfo, voice, fetchImpl) {
+  const cleanModel = String(providerCfg.model || 'gemini-2.5-flash-preview-tts')
+    .replace(/^models\//i, '')
+    .trim();
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
+  const rawVoice = String(voice || '').replace(/^gemini:/i, '').trim();
+  const voiceName = /^(Aoede|Kore|Puck|Charon|Fenrir)$/i.test(rawVoice)
+    ? rawVoice[0].toUpperCase() + rawVoice.slice(1).toLowerCase()
+    : 'Aoede';
+  const promptText = langInfo.iso2 === 'vi'
+    ? `Hãy đọc nguyên văn đoạn văn bản tiếng Việt sau với giọng tự nhiên, truyền cảm, ngắt nghỉ đúng dấu câu, không thêm bớt lời:\n${cleanText}`
+    : `Read verbatim cleanly and naturally:\n${cleanText}`;
+
+  const res = await fetchImpl(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': providerCfg.apiKey
+    },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: promptText }] }],
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName }
+          }
+        }
+      }
+    }),
+    signal: AbortSignal.timeout(45_000)
+  });
+  if (!res.ok) {
+    const errTxt = await res.text().catch(() => '');
+    throw new Error(`Gemini TTS HTTP ${res.status}: ${errTxt.slice(0, 160)}`);
+  }
+  const data = await res.json();
+  const parts = data?.candidates?.[0]?.content?.parts || [];
+  const audioPart = parts.find((p) => p?.inlineData?.data);
+  if (!audioPart) throw new Error('Gemini TTS returned no inline audio data');
+  const rawBuf = Buffer.from(audioPart.inlineData.data, 'base64');
+  if (rawBuf.length === 0) throw new Error('Gemini TTS returned empty audio');
+  const mime = String(audioPart.inlineData.mimeType || '').toLowerCase();
+  if (mime.includes('wav')) {
+    return { buffer: rawBuf, contentType: 'audio/wav', provider: 'gemini-tts', rateApplied: false };
+  }
+  if (mime.includes('mpeg') || mime.includes('mp3')) {
+    return { buffer: rawBuf, contentType: 'audio/mpeg', provider: 'gemini-tts', rateApplied: false };
+  }
+  const rateMatch = mime.match(/rate=(\d+)/);
+  const sampleRate = rateMatch ? Number(rateMatch[1]) || 24000 : 24000;
+  return {
+    buffer: pcm16ToWavBuffer(rawBuf, sampleRate, 1),
+    contentType: 'audio/wav',
+    provider: 'gemini-tts',
+    rateApplied: false
+  };
+}
+
+async function synthesizeWithGoogleTts(cleanText, langInfo, fetchImpl) {
+  const chunks = splitTtsSentences(cleanText, 180);
+  if (chunks.length === 0) throw new Error('Empty text for Google TTS');
+
+  const tl = encodeURIComponent(langInfo.iso2 || 'vi');
+  const parts = new Array(chunks.length);
+  const concurrency = Math.min(2, chunks.length);
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < chunks.length) {
+      const idx = cursor++;
+      const chunk = chunks[idx];
+      const url = `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${tl}&ttsspeed=1&q=${encodeURIComponent(chunk)}`;
+      const res = await fetchImpl(url, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(15_000)
+      });
+      if (!res.ok) {
+        throw new Error(`Google TTS HTTP ${res.status}`);
+      }
+      const ab = await res.arrayBuffer();
+      const buf = Buffer.from(ab);
+      if (buf.length === 0) {
+        throw new Error('Google TTS returned empty MP3 chunk');
+      }
+      parts[idx] = buf;
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  return {
+    buffer: Buffer.concat(parts),
+    contentType: 'audio/mpeg',
+    provider: 'google-tts',
+    rateApplied: false
+  };
 }
 
 async function synthesizeWithLocalCli(providerCfg, cleanText, langInfo, voice, rate) {
@@ -1155,13 +1535,22 @@ async function synthesizeWithLocalCli(providerCfg, cleanText, langInfo, voice, r
           }
           const buf = fs.readFileSync(mp3Path);
           if (buf.length > 0) {
-            return { buffer: buf, contentType: 'audio/mpeg', provider: 'edge-tts' };
+            return { buffer: buf, contentType: 'audio/mpeg', provider: 'edge-tts', rateApplied: true };
           }
         } catch (err) {
           lastErr = err;
         }
       }
       throw lastErr || new Error('Edge Neural TTS failed after retry');
+    }
+    if (providerCfg.kind === 'local-piper') {
+      const wavPath = `${tmpFile}.wav`;
+      const clampedRate = Math.max(0.7, Math.min(1.6, Number(rate) || 1.0));
+      const lengthScale = Number((1 / clampedRate).toFixed(2));
+      await runPiperCli(providerCfg.piperModelPath, lengthScale, wavPath, cleanText, env);
+      const buf = fs.readFileSync(wavPath);
+      if (buf.length === 0) throw new Error('Piper TTS returned empty WAV');
+      return { buffer: buf, contentType: 'audio/wav', provider: 'piper', rateApplied: true };
     }
     const wavPath = `${tmpFile}.wav`;
     const wpm = Math.round(165 * Math.max(0.7, Math.min(1.6, Number(rate) || 1.0)));
@@ -1171,11 +1560,27 @@ async function synthesizeWithLocalCli(providerCfg, cleanText, langInfo, voice, r
       env
     });
     const buf = fs.readFileSync(wavPath);
-    return { buffer: buf, contentType: 'audio/wav', provider: 'espeak-ng' };
+    return { buffer: buf, contentType: 'audio/wav', provider: 'espeak-ng', rateApplied: true };
   } finally {
     try { fs.unlinkSync(`${tmpFile}.mp3`); } catch {}
     try { fs.unlinkSync(`${tmpFile}.wav`); } catch {}
   }
+}
+
+function orderTtsCandidatesByVoice(candidates, voiceHint) {
+  const hint = String(voiceHint || '').replace(/^__server__:/, '').trim();
+  if (!hint || hint === '__auto__' || hint === '__server__') return candidates;
+  let preferredKind = null;
+  if (/^google-/i.test(hint)) preferredKind = 'google-tts';
+  else if (/^openai:/i.test(hint)) preferredKind = 'openai-tts';
+  else if (/^gemini:/i.test(hint)) preferredKind = 'gemini-tts';
+  else if (/Neural$/i.test(hint)) preferredKind = 'local-edge-tts';
+  else if (/^piper$/i.test(hint)) preferredKind = 'local-piper';
+  if (!preferredKind) return candidates;
+  const matched = candidates.filter((c) => c.kind === preferredKind);
+  if (matched.length === 0) return candidates;
+  const rest = candidates.filter((c) => c.kind !== preferredKind);
+  return [...matched, ...rest];
 }
 
 export async function synthesizeSpeech({
@@ -1192,8 +1597,26 @@ export async function synthesizeSpeech({
     throw new VoiceEngineError('Không có nội dung để đọc giọng nói.', { statusCode: 400, code: 'EMPTY_TEXT' });
   }
   const langInfo = normalizeVoiceLang(language);
+  const cleanVoice = String(voice || '').replace(/^__server__:/, '').trim();
+  const clampedRate = Math.max(0.7, Math.min(1.6, Number(rate) || 1.0));
+  const useCache = fetchImpl === fetch && !localToolsOverride;
+  const cacheKey = `${langInfo.bcp47}|${cleanVoice}|${clampedRate.toFixed(2)}|${cleanText}`;
+
+  if (useCache) {
+    const cached = TTS_CACHE.get(cacheKey);
+    if (cached && Date.now() - cached.createdAt < TTS_CACHE_TTL_MS) {
+      TTS_CACHE.delete(cacheKey);
+      TTS_CACHE.set(cacheKey, cached);
+      return cached.result;
+    }
+    if (cached) TTS_CACHE.delete(cacheKey);
+  }
+
   const localTools = localToolsOverride || (await detectLocalVoiceTools());
-  const candidates = classifyTtsProviders(listAiPoolVoiceProviders(aiPool), localTools);
+  const candidates = orderTtsCandidatesByVoice(
+    classifyTtsProviders(listAiPoolVoiceProviders(aiPool), localTools),
+    cleanVoice
+  );
 
   if (candidates.length === 0) {
     throw new VoiceEngineError(
@@ -1205,10 +1628,24 @@ export async function synthesizeSpeech({
   const errors = [];
   for (const cand of candidates) {
     try {
+      let result;
       if (cand.kind === 'openai-tts') {
-        return await synthesizeWithOpenAi(cand, cleanText, langInfo, voice, rate, fetchImpl);
+        result = await synthesizeWithOpenAi(cand, cleanText, langInfo, cleanVoice, clampedRate, fetchImpl);
+      } else if (cand.kind === 'gemini-tts') {
+        result = await synthesizeWithGeminiTts(cand, cleanText, langInfo, cleanVoice, fetchImpl);
+      } else if (cand.kind === 'google-tts') {
+        result = await synthesizeWithGoogleTts(cleanText, langInfo, fetchImpl);
+      } else {
+        result = await synthesizeWithLocalCli(cand, cleanText, langInfo, cleanVoice, clampedRate);
       }
-      return await synthesizeWithLocalCli(cand, cleanText, langInfo, voice, rate);
+      if (useCache && result?.buffer?.length > 0 && result.buffer.length <= TTS_CACHE_MAX_BYTES) {
+        if (TTS_CACHE.size >= TTS_CACHE_MAX_ITEMS) {
+          const oldestKey = TTS_CACHE.keys().next().value;
+          if (oldestKey !== undefined) TTS_CACHE.delete(oldestKey);
+        }
+        TTS_CACHE.set(cacheKey, { result, createdAt: Date.now() });
+      }
+      return result;
     } catch (err) {
       errors.push(`${cand.label}: ${err.message}`);
     }

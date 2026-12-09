@@ -16,6 +16,7 @@ import {
   normalizeAudioMime,
   normalizeVoiceLang,
   sanitizeRefinedTranscript,
+  splitTtsSentences,
   stopLocalVoiceWorker,
   synthesizeSpeech,
   transcribeAudio,
@@ -47,12 +48,25 @@ test('normalizeAudioMime and normalizeVoiceLang normalize codecs and locales cle
   assert.deepEqual(normalizeVoiceLang('vi-VN'), { bcp47: 'vi-VN', iso2: 'vi', label: 'Vietnamese' });
 });
 
-test('cleanTextForSpeech strips code blocks, URLs, markdown, and emojis', () => {
+test('cleanTextForSpeech normalizes Vietnamese markdown, links, bullets, units, hashes, and deep paths', () => {
   const cleaned = cleanTextForSpeech('Xin chào **bạn**! Xem https://example.com ```js\nconsole.log(1)\n``` 🚀 `test`');
-  assert.equal(cleaned, 'Xin chào bạn ! Xem (đoạn mã nguồn) test');
+  assert.equal(cleaned, 'Xin chào bạn! Xem. Đoạn mã nguồn. test.');
+
+  const rich = cleanTextForSpeech([
+    '### Kết quả cập nhật',
+    '- Tải [Bản mới](https://example.com/app.apk) nặng 45MB trong 300ms',
+    '- Hỗ trợ đồng bộ PC ↔ Android → 100% ổn định 24/7 ở 38°C',
+    '- Hỗ trợ 1-click lên v5.18.25 tại /home/tun/TunLink/src/server.mjs hash a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6'
+  ].join('\n'));
+  assert.match(rich, /Kết quả cập nhật\./);
+  assert.match(rich, /Tải Bản mới nặng 45 MB trong 300 mili giây\./);
+  assert.match(rich, /PC qua lại Android sang 100 phần trăm ổn định 24 trên 7 ở 38 độ C\./);
+  assert.match(rich, /một chạm lên phiên bản 5 chấm 18 chấm 25 tại server\.mjs/);
+  assert.equal(rich.includes('https://'), false);
+  assert.equal(rich.includes('a1b2c3d4e5f6a7b8'), false);
 });
 
-test('getVoiceCapabilities reports STT and TTS providers without exposing keys', async () => {
+test('getVoiceCapabilities reports STT and TTS providers including natural voices without exposing keys', async () => {
   const aiPool = mockAiPool([
     { id: 'p1', provider: 'groq', label: 'Groq Free', baseUrl: 'https://api.groq.com/openai/v1', apiKey: 'secret-1' },
     { id: 'p2', provider: 'openai', label: 'OpenAI Main', baseUrl: 'https://api.openai.com/v1', apiKey: 'secret-2' }
@@ -60,8 +74,12 @@ test('getVoiceCapabilities reports STT and TTS providers without exposing keys',
   const caps = await getVoiceCapabilities({ aiPool, localToolsOverride: NO_LOCAL_TOOLS });
   assert.equal(caps.stt.available, true);
   assert.equal(caps.tts.available, true);
+  assert.equal(caps.tts.hasNaturalVoice, true);
   assert.equal(caps.stt.providers.length, 2);
-  assert.equal(caps.tts.providers.length, 1);
+  assert.equal(caps.tts.providers[0].provider, 'openai');
+  assert.equal(caps.tts.providers.some((p) => p.provider === 'google-tts'), true);
+  assert.equal(caps.tts.voices.some((v) => v.id === '__server__:openai:nova'), true);
+  assert.equal(caps.tts.voices.some((v) => v.id === '__server__:google-vi'), true);
   assert.equal(JSON.stringify(caps).includes('secret-'), false);
 });
 
@@ -122,7 +140,7 @@ test('synthesizeSpeech uses OpenAI /audio/speech when configured', async () => {
   const fakeFetch = async (url, opts) => {
     assert.match(url, /api\.openai\.com\/v1\/audio\/speech$/);
     const body = JSON.parse(opts.body);
-    assert.equal(body.input, 'Xin chào');
+    assert.equal(body.input, 'Xin chào.');
     assert.equal(body.voice, 'nova');
     return new Response(fakeAudio, { status: 200, headers: { 'Content-Type': 'audio/mpeg' } });
   };
@@ -140,6 +158,7 @@ test('synthesizeSpeech uses OpenAI /audio/speech when configured', async () => {
   });
   assert.equal(res.contentType, 'audio/mpeg');
   assert.equal(res.provider, 'openai');
+  assert.equal(res.rateApplied, true);
   assert.equal(Buffer.compare(res.buffer, fakeAudio), 0);
 });
 
@@ -781,4 +800,200 @@ test('Chat and Quick Chat expose 2-step confirm Clear Draft button (Trash -> Che
   assert.match(appJs, /QCHAT_ICON_CHECK/);
   assert.match(appJs, /resetQchatClearConfirm\(\)/);
   assert.match(appJs, /getElementById\('btn-qchat-clear'\)/);
+});
+
+test('synthesizeSpeech uses OpenAI gpt-4o-mini-tts with Vietnamese instructions and falls back to tts-1 on 404', async () => {
+  const calls = [];
+  const fakeAudio = Buffer.from('ID3-fallback-tts1');
+  const fakeFetch = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    calls.push(body);
+    if (body.model === 'gpt-4o-mini-tts') {
+      return new Response('model not found', { status: 404 });
+    }
+    return new Response(fakeAudio, { status: 200, headers: { 'Content-Type': 'audio/mpeg' } });
+  };
+  const aiPool = mockAiPool([
+    { id: 'o1', provider: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKey: 'k-openai' }
+  ]);
+  const res = await synthesizeSpeech({
+    text: 'Chào buổi sáng',
+    language: 'vi-VN',
+    aiPool,
+    fetchImpl: fakeFetch,
+    localToolsOverride: NO_LOCAL_TOOLS
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].model, 'gpt-4o-mini-tts');
+  assert.match(calls[0].instructions, /tiếng Việt tự nhiên/i);
+  assert.equal(calls[1].model, 'tts-1');
+  assert.equal(calls[1].instructions, undefined);
+  assert.equal(Buffer.compare(res.buffer, fakeAudio), 0);
+});
+
+test('synthesizeSpeech uses Gemini TTS and wraps PCM16 audio into RIFF WAVE', async () => {
+  const rawPcm = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+  const fakeFetch = async (url, opts) => {
+    assert.match(url, /gemini-2\.5-flash-preview-tts:generateContent/);
+    assert.equal(opts.headers['x-goog-api-key'], 'k-gem');
+    const body = JSON.parse(opts.body);
+    assert.equal(body.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Puck');
+    return new Response(
+      JSON.stringify({
+        candidates: [{
+          content: {
+            parts: [{
+              inlineData: {
+                mimeType: 'audio/L16;rate=24000',
+                data: rawPcm.toString('base64')
+              }
+            }]
+          }
+        }]
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  };
+  const aiPool = mockAiPool([
+    { id: 'g1', provider: 'gemini', label: 'Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', apiKey: 'k-gem' }
+  ]);
+  const res = await synthesizeSpeech({
+    text: 'Kiểm tra Gemini',
+    language: 'vi-VN',
+    voice: '__server__:gemini:Puck',
+    aiPool,
+    fetchImpl: fakeFetch,
+    localToolsOverride: NO_LOCAL_TOOLS
+  });
+  assert.equal(res.provider, 'gemini-tts');
+  assert.equal(res.contentType, 'audio/wav');
+  assert.equal(res.rateApplied, false);
+  assert.equal(res.buffer.slice(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(res.buffer.slice(8, 12).toString('ascii'), 'WAVE');
+  assert.equal(res.buffer.length, 44 + rawPcm.length);
+});
+
+test('splitTtsSentences and built-in Google TTS chunk long Vietnamese text cleanly without losing order', async () => {
+  const longText = [
+    'Đây là câu đầu tiên giới thiệu hệ thống TunLink hoạt động rất ổn định trên nhiều thiết bị khác nhau.',
+    'Câu thứ hai kiểm tra việc tách câu thông minh khi đoạn văn bản vượt quá một trăm tám mươi ký tự tiếng Việt.',
+    'Và câu cuối cùng xác nhận âm thanh ghép lại luôn đúng thứ tự.'
+  ].join(' ');
+  const chunks120 = splitTtsSentences(longText, 120);
+  assert.ok(chunks120.length >= 3);
+  assert.ok(chunks120.every((c) => c.length <= 120));
+
+  const chunks = splitTtsSentences(longText, 180);
+  assert.ok(chunks.length >= 2);
+  assert.ok(chunks.every((c) => c.length <= 180));
+
+  const seenIndices = [];
+  const fakeFetch = async (url) => {
+    const parsed = new URL(url);
+    assert.equal(parsed.searchParams.get('tl'), 'vi');
+    const q = parsed.searchParams.get('q') || '';
+    const idx = chunks.indexOf(q);
+    seenIndices.push(idx);
+    return new Response(Buffer.from(`[MP3:${idx}]`), { status: 200, headers: { 'Content-Type': 'audio/mpeg' } });
+  };
+
+  const res = await synthesizeSpeech({
+    text: longText,
+    language: 'vi-VN',
+    voice: '__server__:google-vi',
+    aiPool: mockAiPool([]),
+    fetchImpl: fakeFetch,
+    localToolsOverride: NO_LOCAL_TOOLS
+  });
+  assert.equal(res.provider, 'google-tts');
+  assert.equal(res.contentType, 'audio/mpeg');
+  assert.equal(res.rateApplied, false);
+  const expectedCombined = chunks.map((_, i) => `[MP3:${i}]`).join('');
+  assert.equal(res.buffer.toString('utf8'), expectedCombined);
+});
+
+test('TunLinkVoice prefers natural server TTS in __auto__ mode, pipelines chunks, and aborts cleanly on stopSpeaking', async () => {
+  const voiceJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'voice-assistant.js'), 'utf8');
+  const ttsCalls = [];
+  let browserSpeakCalled = 0;
+
+  class MockAudio {
+    constructor(src) {
+      this.src = src;
+      this.preservesPitch = false;
+      this.playbackRate = 1.0;
+    }
+    play() {
+      setTimeout(() => {
+        if (this.onended) this.onended();
+      }, 5);
+      return Promise.resolve();
+    }
+    pause() {}
+  }
+
+  const sandbox = {
+    window: null,
+    navigator: {},
+    location: { hostname: 'localhost' },
+    isSecureContext: true,
+    SpeechSynthesisUtterance: function (txt) { this.text = txt; },
+    speechSynthesis: {
+      getVoices: () => [{ name: 'Vietnamese (eSpeak)', lang: 'vi-VN', voiceURI: 'espeak-vi', localService: true }],
+      speak: () => { browserSpeakCalled += 1; },
+      cancel: () => {}
+    },
+    Audio: MockAudio,
+    Blob,
+    AbortController,
+    AbortSignal,
+    URL: {
+      createObjectURL: (b) => `blob:mock-${Math.random().toString(36).slice(2)}-${b.size}`,
+      revokeObjectURL: () => {}
+    },
+    fetch: async (url, opts = {}) => {
+      if (url === '/api/chat/voice/capabilities') {
+        return new Response(JSON.stringify({
+          stt: { available: false, providers: [] },
+          tts: { available: true, hasNaturalVoice: true, providers: [{ provider: 'google-tts', natural: true }], voices: [] }
+        }), { status: 200 });
+      }
+      if (url === '/api/chat/voice/tts') {
+        const body = JSON.parse(opts.body || '{}');
+        ttsCalls.push(body);
+        return new Response(new Uint8Array([0xff, 0xf3, 0x84, 0xc4]), {
+          status: 200,
+          headers: {
+            'Content-Type': 'audio/mpeg',
+            'X-TunLink-Voice-Rate-Applied': '0'
+          }
+        });
+      }
+      return new Response('{}', { status: 404 });
+    },
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(voiceJs, sandbox);
+
+  const longReply = 'Câu một khá ngắn để phát thật nhanh. Câu hai bổ sung thông tin chi tiết hơn về hệ thống TunLink hoạt động liên tục. Câu ba đảm bảo nối tiếp mạch lạc và không bị ngắt quãng giữa chừng khi đọc tiếng Việt.';
+  const chunks = sandbox.TunLinkVoice.splitServerTtsChunks(longReply);
+  assert.ok(chunks.length >= 2);
+  assert.ok(chunks[0].length <= 150);
+
+  await new Promise((resolve) => {
+    sandbox.TunLinkVoice.speak(longReply, {
+      lang: 'vi-VN',
+      rate: 1.15,
+      voiceURI: '__auto__',
+      onEnd: resolve
+    });
+  });
+
+  assert.equal(browserSpeakCalled, 0);
+  assert.equal(ttsCalls.length, chunks.length);
+  assert.equal(ttsCalls[0].text, chunks[0]);
 });

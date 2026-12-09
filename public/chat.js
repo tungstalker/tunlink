@@ -269,15 +269,20 @@ function populateVoiceSelects() {
   if (engEl && Array.from(engEl.options).some((o) => o.value === voiceSttEngine)) engEl.value = voiceSttEngine;
 
   if (ttsEl) {
-    const opts = ['<option value="__auto__">✨ Tự động chọn giọng tốt nhất</option>'];
-    if (serverVoiceCaps?.tts?.available) {
+    const opts = ['<option value="__auto__">✨ Tự động (Giọng AI tiếng Việt tự nhiên)</option>'];
+    const serverVoices = Array.isArray(serverVoiceCaps?.tts?.voices) ? serverVoiceCaps.tts.voices : [];
+    if (serverVoices.length > 0) {
+      for (const sv of serverVoices) {
+        opts.push(`<option value="${esc(sv.id)}">${esc(sv.label)}</option>`);
+      }
+    } else if (serverVoiceCaps?.tts?.available) {
       const provLabel = serverVoiceCaps.tts.recommended || 'Server AI TTS';
       opts.push(`<option value="__server__">☁️ ${esc(provLabel)} (Giọng AI máy chủ)</option>`);
     }
     const voices = VoiceApi.getVoices ? VoiceApi.getVoices(voiceLang) : [];
     for (const v of voices) {
       const tag = v.localService ? 'Local' : 'Cloud';
-      opts.push(`<option value="${esc(v.voiceURI || v.name)}">${esc(v.name)} (${esc(v.lang)} • ${tag})</option>`);
+      opts.push(`<option value="${esc(v.voiceURI || v.name)}">🌐 ${esc(v.name)} (${esc(v.lang)} • ${tag})</option>`);
     }
     ttsEl.innerHTML = opts.join('');
     if (Array.from(ttsEl.options).some((o) => o.value === voiceTtsChoice)) {
@@ -310,7 +315,7 @@ function speakText(rawText, msgId = null, onDone = null) {
     lang: voiceLang,
     rate: voiceRate,
     voiceURI: voiceTtsChoice,
-    preferServerTts: voiceTtsChoice === '__server__',
+    preferServerTts: voiceTtsChoice === '__server__' || String(voiceTtsChoice || '').startsWith('__server__:'),
     onStart: () => {
       isSpeaking = true;
       speakingMsgId = msgId;
@@ -1898,8 +1903,8 @@ document.getElementById('btn-voice-test-mic')?.addEventListener('click', async (
 document.getElementById('btn-voice-test-tts')?.addEventListener('click', () => {
   if (VoiceApi.unlockAudio) VoiceApi.unlockAudio();
   const sample = voiceLang === 'en-US'
-    ? 'Hello! TunLink Voice Chat is ready to assist you.'
-    : 'Xin chào! Hệ thống hội thoại giọng nói TunLink đã sẵn sàng hỗ trợ bạn.';
+    ? 'Hello! TunLink Voice Chat is ready to assist you smoothly.'
+    : 'Xin chào anh! Hệ thống đọc tiếng Việt của TunLink đã được nâng cấp, giúp đọc trôi chảy và tự nhiên hơn.';
   speakText(sample, null);
 });
 

@@ -9182,7 +9182,7 @@ function qchatSpeak(raw, onDone = null) {
     lang,
     rate,
     voiceURI,
-    preferServerTts: voiceURI === '__server__',
+    preferServerTts: voiceURI === '__server__' || String(voiceURI || '').startsWith('__server__:'),
     onStart: () => {
       qchatSpeaking = true;
       updateQchatVoiceBtns();

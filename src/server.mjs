@@ -236,7 +236,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.25';
+let APP_VERSION = '5.18.26';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -5559,7 +5559,8 @@ async function handleRequest(req, res) {
             'Content-Type': out.contentType,
             'Content-Length': out.buffer.length,
             'Cache-Control': 'no-store',
-            'X-TunLink-Voice-Provider': out.provider
+            'X-TunLink-Voice-Provider': out.provider,
+            'X-TunLink-Voice-Rate-Applied': out.rateApplied === false ? '0' : '1'
           });
           return res.end(out.buffer);
         } catch (err) {
