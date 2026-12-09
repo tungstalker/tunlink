@@ -53,6 +53,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var swAlwaysOn: SwitchCompat
     private lateinit var swCrashRestart: SwitchCompat
     private lateinit var swWatchdog: SwitchCompat
+    private lateinit var swAutoInstall: SwitchCompat
     private var updatingKeepAliveUi = false
     private lateinit var permsContainer: LinearLayout
     private lateinit var tvLogConsole: TextView
@@ -275,7 +276,13 @@ class MainActivity : AppCompatActivity() {
             text = "🔄 Kiểm tra bản mới"
             setOnClickListener {
                 toast("⏳ Đang kiểm tra bản cập nhật mới từ GitHub & Hub...")
-                AppUpdater.checkAndDownloadAsync(this@MainActivity, autoDownload = true, notifyIfReady = false) { st ->
+                val autoInst = AgentKeepAlive.isAutoInstallUpdates(this@MainActivity)
+                AppUpdater.checkAndDownloadAsync(
+                    this@MainActivity,
+                    autoDownload = true,
+                    notifyIfReady = false,
+                    autoInstall = autoInst
+                ) { st ->
                     uiHandler.post {
                         renderUpdateCard(st)
                         toast(st.message)
@@ -353,6 +360,11 @@ class MainActivity : AppCompatActivity() {
             AgentKeepAlive.ensureWatchdogScheduled(this)
             refreshKeepAliveCard()
             toast(if (checked) "✅ Đã bật Watchdog định kỳ" else "Đã tắt Watchdog định kỳ")
+        }
+        swAutoInstall = buildToggleRow("⬆️ Tự động tải & cài bản cập nhật mới") { checked ->
+            AgentKeepAlive.setAutoInstallUpdates(this, checked)
+            refreshKeepAliveCard()
+            toast(if (checked) "✅ Đã bật Tự động cài bản cập nhật mới" else "Đã tắt Tự động cài bản cập nhật")
         }
 
         val kaBtnRow = LinearLayout(this).apply {
@@ -900,6 +912,7 @@ class MainActivity : AppCompatActivity() {
             swAlwaysOn.isChecked = info.optBoolean("alwaysOnBackground", true)
             swCrashRestart.isChecked = info.optBoolean("autoRestartOnCrash", true)
             swWatchdog.isChecked = info.optBoolean("watchdogEnabled", true)
+            swAutoInstall.isChecked = info.optBoolean("autoInstallUpdates", true)
         } finally {
             updatingKeepAliveUi = false
         }

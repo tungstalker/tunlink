@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
@@ -70,10 +72,17 @@ class AgentForegroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
+    private var userPresentReceiver: BroadcastReceiver? = null
     private val updateHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val updateCheckTick = object : Runnable {
         override fun run() {
-            AppUpdater.checkAndDownloadAsync(applicationContext, autoDownload = true, notifyIfReady = true)
+            val autoInst = AgentKeepAlive.isAutoInstallUpdates(applicationContext)
+            AppUpdater.checkAndDownloadAsync(
+                applicationContext,
+                autoDownload = true,
+                notifyIfReady = true,
+                autoInstall = autoInst
+            )
             updateHandler.postDelayed(this, 30L * 60L * 1000L) // Every 30 minutes
         }
     }
@@ -85,6 +94,7 @@ class AgentForegroundService : Service() {
         startAsForeground(withProjection = false)
         acquireLocks()
         registerNetworkMonitor()
+        registerUserPresentMonitor()
         RustBridge.ensureStarted(this)
         AgentKeepAlive.ensureWatchdogScheduled(this)
         updateHandler.postDelayed(updateCheckTick, 15_000L)
@@ -198,10 +208,38 @@ class AgentForegroundService : Service() {
         } catch (_: Throwable) {}
     }
 
+    private fun registerUserPresentMonitor() {
+        try {
+            val r = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent?) {
+                    if (intent?.action == Intent.ACTION_USER_PRESENT &&
+                        AgentKeepAlive.isAutoInstallUpdates(context) &&
+                        AppUpdater.hasPendingAutoInstall(context)
+                    ) {
+                        updateHandler.postDelayed({
+                            AppUpdater.triggerAutoInstallAsync(applicationContext)
+                        }, 1500L)
+                    }
+                }
+            }
+            val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(r, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                registerReceiver(r, filter)
+            }
+            userPresentReceiver = r
+        } catch (_: Throwable) {}
+    }
+
     override fun onDestroy() {
         isRunning = false
         updateHandler.removeCallbacks(updateCheckTick)
         ScreenCaptureManager.stopProjection()
+        try {
+            userPresentReceiver?.let { unregisterReceiver(it) }
+            userPresentReceiver = null
+        } catch (_: Throwable) {}
         try {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             netCallback?.let { cm.unregisterNetworkCallback(it) }

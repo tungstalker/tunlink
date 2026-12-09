@@ -27,6 +27,7 @@ object AgentKeepAlive {
     private const val KEY_ALWAYS_ON_BG = "always_on_bg"
     private const val KEY_AUTO_RESTART_CRASH = "auto_restart_crash"
     private const val KEY_WATCHDOG_ENABLED = "watchdog_enabled"
+    private const val KEY_AUTO_INSTALL_UPDATES = "auto_install_updates"
 
     private const val KEY_RESTART_COUNT = "restart_count"
     private const val KEY_LAST_CRASH_AT = "last_crash_at"
@@ -103,6 +104,20 @@ object AgentKeepAlive {
         } catch (_: Throwable) {}
     }
 
+    fun isAutoInstallUpdates(ctx: Context): Boolean {
+        return try {
+            prefs(ctx).getBoolean(KEY_AUTO_INSTALL_UPDATES, true)
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
+    fun setAutoInstallUpdates(ctx: Context, enabled: Boolean) {
+        try {
+            prefs(ctx).edit().putBoolean(KEY_AUTO_INSTALL_UPDATES, enabled).apply()
+        } catch (_: Throwable) {}
+    }
+
     fun recordRestart(ctx: Context, reason: String) {
         try {
             val p = prefs(ctx)
@@ -126,6 +141,7 @@ object AgentKeepAlive {
             put("alwaysOnBackground", isAlwaysOn(appCtx))
             put("autoRestartOnCrash", isAutoRestartOnCrash(appCtx))
             put("watchdogEnabled", isWatchdogEnabled(appCtx))
+            put("autoInstallUpdates", isAutoInstallUpdates(appCtx))
             put("serviceRunning", AgentForegroundService.isRunning)
             put("batteryUnrestricted", batteryUnrestricted)
             put("restartCount", p?.getInt(KEY_RESTART_COUNT, 0) ?: 0)
@@ -153,6 +169,9 @@ object AgentKeepAlive {
         }
         if (payload.has("watchdogEnabled")) {
             setWatchdogEnabled(appCtx, payload.optBoolean("watchdogEnabled", true))
+        }
+        if (payload.has("autoInstallUpdates")) {
+            setAutoInstallUpdates(appCtx, payload.optBoolean("autoInstallUpdates", true))
         }
         ensureWatchdogScheduled(appCtx)
     }

@@ -186,6 +186,27 @@ object RustBridge {
         }
     }
 
+    fun wakeDeviceScreen(ctx: Context) = wakeScreen(ctx)
+
+    fun tryRootCommand(cmd: String): Boolean = tryPrivilegedPowerCommand(cmd)
+
+    fun autoConfirmPackageInstaller(maxWaitMs: Long = 18000L) {
+        if (!TunLinkAccessibilityService.isRunning()) return
+        startSystemDialogAutoConfirm(
+            labels = listOf(
+                "vẫn cài đặt", "install anyway",
+                "chi tiết khác", "more details",
+                "cập nhật", "cài đặt", "update", "install",
+                "tiếp tục", "continue",
+                "cho phép", "allow",
+                "xong", "done"
+            ),
+            maxWaitMs = maxWaitMs,
+            packageHints = listOf("packageinstaller", "vending", "permissioncontroller"),
+            tapOnce = false
+        )
+    }
+
     private fun wakeScreen(ctx: Context) {
         try {
             val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -635,20 +656,8 @@ object RustBridge {
         }
         ctx.startActivity(installIntent)
 
-        if (autoConfirm && TunLinkAccessibilityService.isRunning()) {
-            startSystemDialogAutoConfirm(
-                labels = listOf(
-                    "vẫn cài đặt", "install anyway",
-                    "chi tiết khác", "more details",
-                    "cài đặt", "cập nhật", "install", "update",
-                    "tiếp tục", "continue",
-                    "cho phép", "allow",
-                    "xong", "done"
-                ),
-                maxWaitMs = 18000L,
-                packageHints = listOf("packageinstaller", "vending", "permissioncontroller"),
-                tapOnce = false
-            )
+        if (autoConfirm) {
+            autoConfirmPackageInstaller(18000L)
         }
 
         return JSONObject().apply {
@@ -964,6 +973,7 @@ object RustBridge {
                 AgentKeepAlive.setAlwaysOn(ctx, true)
                 AgentKeepAlive.setAutoRestartOnCrash(ctx, true)
                 AgentKeepAlive.setWatchdogEnabled(ctx, true)
+                AgentKeepAlive.setAutoInstallUpdates(ctx, true)
                 AgentForegroundService.startSafe(ctx)
                 AgentKeepAlive.ensureWatchdogScheduled(ctx)
                 return JSONObject().put("ok", true).put("settings", getMachineSettings(ctx))
@@ -1000,6 +1010,12 @@ object RustBridge {
                 AgentKeepAlive.ensureWatchdogScheduled(ctx)
                 return JSONObject().put("ok", true).put("settings", getMachineSettings(ctx))
                     .put("message", if (enabled) "🐕 Đã bật Watchdog tự hồi sinh (10 phút)." else "Đã tắt Watchdog định kỳ.")
+            }
+            "set_auto_install" -> {
+                val enabled = payload.optBoolean("value", true)
+                AgentKeepAlive.setAutoInstallUpdates(ctx, enabled)
+                return JSONObject().put("ok", true).put("settings", getMachineSettings(ctx))
+                    .put("message", if (enabled) "⬆️ Đã bật Tự động tải & cài bản cập nhật mới." else "Đã tắt Tự động cài bản cập nhật.")
             }
             "restart_agent" -> {
                 AgentKeepAlive.scheduleImmediateRestart(ctx, 1200L, "remote_restart")
@@ -1105,8 +1121,9 @@ object RustBridge {
             )
             "toast" -> executeSingleMobileAct(ctx, JSONObject().put("action", "toast").put("text", payload.optString("text", "")))
             "check_update" -> {
-                AppUpdater.checkAndDownloadAsync(ctx, autoDownload = true, notifyIfReady = true)
-                AppUpdater.toJson(ctx).put("message", "Đang kiểm tra bản cập nhật mới từ GitHub & Hub...")
+                val autoInst = AgentKeepAlive.isAutoInstallUpdates(ctx)
+                AppUpdater.checkAndDownloadAsync(ctx, autoDownload = true, notifyIfReady = true, autoInstall = autoInst)
+                AppUpdater.toJson(ctx).put("message", "Đang kiểm tra & tự động cập nhật từ GitHub & Hub...")
             }
             "update_status" -> AppUpdater.toJson(ctx)
             else -> JSONObject().put("ok", false).put("error", "Android chưa hỗ trợ lệnh: $act")

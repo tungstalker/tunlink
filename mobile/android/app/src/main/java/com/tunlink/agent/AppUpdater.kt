@@ -1,11 +1,13 @@
 package com.tunlink.agent
 
+import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -52,9 +54,55 @@ object AppUpdater {
     const val UPDATE_NOTIF_ID = 48789
     const val EXTRA_TRIGGER_INSTALL = "com.tunlink.agent.EXTRA_TRIGGER_INSTALL"
     const val ACTION_INSTALL_COMMIT = "com.tunlink.agent.ACTION_INSTALL_COMMIT"
+    const val EXTRA_AUTO_CONFIRM = "com.tunlink.agent.EXTRA_AUTO_CONFIRM"
+    private const val PREFS_NAME = "tunlink_updater_prefs"
+    private const val KEY_LAST_AUTO_INSTALL_CODE = "last_auto_install_code"
+    private const val KEY_LAST_AUTO_INSTALL_TS = "last_auto_install_ts"
+    private const val AUTO_INSTALL_COOLDOWN_MS = 30L * 60L * 1000L
 
     private val executor = Executors.newSingleThreadExecutor()
     private val busy = AtomicBoolean(false)
+
+    private fun updaterPrefs(ctx: Context): SharedPreferences {
+        return ctx.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    private fun canAttemptAutoInstall(ctx: Context, versionCode: Int): Boolean {
+        if (versionCode <= 0) return false
+        return try {
+            val p = updaterPrefs(ctx)
+            val lastCode = p.getInt(KEY_LAST_AUTO_INSTALL_CODE, 0)
+            val lastTs = p.getLong(KEY_LAST_AUTO_INSTALL_TS, 0L)
+            lastCode != versionCode || (System.currentTimeMillis() - lastTs) >= AUTO_INSTALL_COOLDOWN_MS
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
+    private fun markAutoInstallAttempted(ctx: Context, versionCode: Int) {
+        try {
+            updaterPrefs(ctx).edit()
+                .putInt(KEY_LAST_AUTO_INSTALL_CODE, versionCode)
+                .putLong(KEY_LAST_AUTO_INSTALL_TS, System.currentTimeMillis())
+                .apply()
+        } catch (_: Throwable) {}
+    }
+
+    fun hasPendingAutoInstall(ctx: Context): Boolean {
+        val st = currentStatus
+        if (st.state != "ready" || st.downloadedApkPath.isBlank()) return false
+        val apkFile = File(st.downloadedApkPath)
+        return apkFile.exists() && canAttemptAutoInstall(ctx, st.latestVersionCode)
+    }
+
+    fun triggerAutoInstallAsync(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        executor.execute {
+            try {
+                tryAutoInstallIfReady(appCtx, interactive = false)
+            } catch (_: Throwable) {}
+        }
+    }
 
     @Volatile
     var currentStatus: UpdateStatus = UpdateStatus(
@@ -122,6 +170,7 @@ object AppUpdater {
         ctx: Context,
         autoDownload: Boolean = true,
         notifyIfReady: Boolean = true,
+        autoInstall: Boolean = AgentKeepAlive.isAutoInstallUpdates(ctx),
         onDone: ((UpdateStatus) -> Unit)? = null
     ) {
         val appCtx = ctx.applicationContext
@@ -131,7 +180,7 @@ object AppUpdater {
         }
         executor.execute {
             try {
-                val st = checkAndDownloadBlocking(appCtx, autoDownload, notifyIfReady)
+                val st = checkAndDownloadBlocking(appCtx, autoDownload, notifyIfReady, autoInstall)
                 onDone?.invoke(st)
             } catch (t: Throwable) {
                 val (code, name) = getInstalledVersion(appCtx)
@@ -158,7 +207,8 @@ object AppUpdater {
     private fun checkAndDownloadBlocking(
         ctx: Context,
         autoDownload: Boolean,
-        notifyIfReady: Boolean
+        notifyIfReady: Boolean,
+        autoInstall: Boolean
     ): UpdateStatus {
         val (curCode, curName) = getInstalledVersion(ctx)
         val curSha = getInstalledApkSha256(ctx)
@@ -337,10 +387,62 @@ object AppUpdater {
         )
         updateStatus(readySt)
 
-        if (notifyIfReady) {
+        var autoTriggered = false
+        if (autoInstall && AgentKeepAlive.isAutoInstallUpdates(ctx)) {
+            autoTriggered = tryAutoInstallIfReady(ctx, interactive = !notifyIfReady)
+        }
+
+        if (notifyIfReady && !autoTriggered) {
             postUpdateReadyNotification(ctx, readySt)
         }
-        return readySt
+        return currentStatus
+    }
+
+    fun tryAutoInstallIfReady(ctx: Context, interactive: Boolean = false): Boolean {
+        val appCtx = ctx.applicationContext
+        val st = currentStatus
+        if (st.state != "ready" || st.downloadedApkPath.isBlank()) return false
+        val apkFile = File(st.downloadedApkPath)
+        if (!apkFile.exists() || !verifyApkValid(appCtx, apkFile)) return false
+        if (!hasMatchingSignature(appCtx, apkFile)) {
+            apkFile.delete()
+            return false
+        }
+        if (!interactive && !canAttemptAutoInstall(appCtx, st.latestVersionCode)) {
+            return false
+        }
+
+        // Path A: Root fast-path works completely silently even when screen is locked
+        if (RustBridge.tryRootCommand("pm install -r '${apkFile.absolutePath}'")) {
+            markAutoInstallAttempted(appCtx, st.latestVersionCode)
+            updateStatus(
+                st.copy(
+                    message = "✅ Đã tự động cập nhật ngầm v${st.latestVersionName} (build #${st.latestVersionCode})!",
+                    lastCheckedMs = System.currentTimeMillis()
+                )
+            )
+            return true
+        }
+
+        if (!canInstallPackages(appCtx)) {
+            return false
+        }
+
+        val km = appCtx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val locked = try { km?.isKeyguardLocked == true } catch (_: Throwable) { false }
+        // On Android < 12 when screen is locked, keep update ready until USER_PRESENT unlock
+        if (locked && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return false
+        }
+
+        markAutoInstallAttempted(appCtx, st.latestVersionCode)
+        updateStatus(
+            st.copy(
+                message = "⚙️ Đang tự động cài đặt v${st.latestVersionName}...",
+                lastCheckedMs = System.currentTimeMillis()
+            )
+        )
+        return installDownloadedApk(appCtx, autoConfirm = true).isSuccess
     }
 
     private fun fetchGitHubCandidate(): UpdateCandidate? {
@@ -634,7 +736,7 @@ object AppUpdater {
      *   (supports streamlined/unattended self-update when this app is the installer of record).
      * - On Android 7–11 (API 24–30), opens Android's official Package Installer via FileProvider.
      */
-    fun installDownloadedApk(ctx: Context): Result<String> {
+    fun installDownloadedApk(ctx: Context, autoConfirm: Boolean = true): Result<String> {
         val path = currentStatus.downloadedApkPath
         val apkFile = if (path.isNotBlank()) File(path) else File(File(ctx.cacheDir, "updates"), "tunlink-agent-update.apk")
         if (!apkFile.exists() || !verifyApkValid(ctx, apkFile)) {
@@ -644,8 +746,17 @@ object AppUpdater {
             apkFile.delete()
             return Result.failure(IllegalStateException("Chứng chỉ ký của bản cập nhật khác bản đang cài — cần gỡ bản cũ trước khi cài bản mới."))
         }
+
+        // Root fast-path: silent install without any popup
+        if (RustBridge.tryRootCommand("pm install -r '${apkFile.absolutePath}'")) {
+            return Result.success("✅ Đã tự động cài đặt bản cập nhật ngầm (root)!")
+        }
+
         if (!canInstallPackages(ctx)) {
             openInstallPermissionSettings(ctx)
+            if (autoConfirm) {
+                RustBridge.autoConfirmPackageInstaller(6000L)
+            }
             return Result.failure(IllegalStateException("Hãy bật 'Cho phép từ nguồn này' rồi quay lại bấm Cài ngay!"))
         }
 
@@ -667,18 +778,20 @@ object AppUpdater {
                     }
                     val cbIntent = Intent(ctx, UpdateInstallReceiver::class.java).apply {
                         action = ACTION_INSTALL_COMMIT
+                        putExtra(EXTRA_AUTO_CONFIRM, autoConfirm)
                     }
                     val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
                     val pi = PendingIntent.getBroadcast(ctx, sessionId, cbIntent, flags)
                     session.commit(pi.intentSender)
                 }
-                return Result.success("Đang tiến hành cập nhật TunLink...")
+                return Result.success("Đang tiến hành tự động cập nhật TunLink...")
             } catch (_: Throwable) {
                 // Fall back to standard FileProvider ACTION_VIEW below
             }
         }
 
         // Standard official FileProvider installer (Android 7..11 + fallback)
+        RustBridge.wakeDeviceScreen(ctx)
         val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", apkFile)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
@@ -686,7 +799,10 @@ object AppUpdater {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         ctx.startActivity(intent)
-        return Result.success("Đã mở trình cài đặt Android — chạm 'Cập nhật' để hoàn tất!")
+        if (autoConfirm) {
+            RustBridge.autoConfirmPackageInstaller(20000L)
+        }
+        return Result.success("Đang mở trình cài đặt & tự động xác nhận cập nhật!")
     }
 
     fun toJson(ctx: Context): JSONObject {
@@ -702,6 +818,7 @@ object AppUpdater {
             put("source", st.source)
             put("message", st.message)
             put("canInstallPackages", canInstallPackages(ctx))
+            put("autoInstallEnabled", AgentKeepAlive.isAutoInstallUpdates(ctx))
             put("updateReady", st.state == "ready" && st.downloadedApkPath.isNotBlank())
         }
     }
@@ -710,6 +827,7 @@ object AppUpdater {
 class UpdateInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        val autoConfirm = intent.getBooleanExtra(AppUpdater.EXTRA_AUTO_CONFIRM, true)
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             @Suppress("DEPRECATION")
             val confirmIntent = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
@@ -717,8 +835,13 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 try {
                     context.startActivity(confirmIntent)
+                    if (autoConfirm) {
+                        RustBridge.autoConfirmPackageInstaller(15000L)
+                    }
                 } catch (_: Throwable) {}
             }
+        } else if (status == PackageInstaller.STATUS_SUCCESS) {
+            AgentForegroundService.startSafe(context)
         }
     }
 }

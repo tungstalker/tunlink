@@ -15081,6 +15081,7 @@ function renderMachineSettings(data) {
       bindKaBtn('btn-mset-ka-always', ka.alwaysOnBackground, 'set_always_on');
       bindKaBtn('btn-mset-ka-crash', ka.autoRestartOnCrash, 'set_crash_restart');
       bindKaBtn('btn-mset-ka-watchdog', ka.watchdogEnabled, 'set_watchdog');
+      bindKaBtn('btn-mset-ka-autoupdate', ka.autoInstallUpdates !== false, 'set_auto_install');
     } else {
       androidKaBox.classList.add('hidden');
     }
