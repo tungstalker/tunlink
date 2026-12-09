@@ -517,6 +517,17 @@
                   </div>
                 </div>
                 <div id="home-detail-ai-stack" class="home-detail-ai-stack hidden"></div>
+                <div id="home-detail-engine-bar" class="home-detail-engine-bar hidden">
+                  <div class="engine-switch-wrap">
+                    <span class="engine-switch-lbl">⚙️ Động cơ Local AI:</span>
+                    <div id="home-detail-engine-switch" class="engine-switch-group" role="group" aria-label="Chọn động cơ Local AI (Tự động, Ollama hoặc Strata)">
+                      <button type="button" class="engine-switch-btn" data-local-engine="auto">🤖 Tự động</button>
+                      <button type="button" class="engine-switch-btn" data-local-engine="ollama">🦙 Ollama (:11434)</button>
+                      <button type="button" class="engine-switch-btn" data-local-engine="strata">⚡ Strata (:11435)</button>
+                    </div>
+                  </div>
+                  <button type="button" id="btn-detail-install-strata" class="btn btn-accent btn-xs">⚡ Cài Strata AI (:11435)</button>
+                </div>
 
                 <div id="control-acl-relation-box" class="control-acl-relation-box hidden"></div>
 
@@ -2351,6 +2362,92 @@
                 </div>
               </form>
               <div id="aipool-webai-list" class="files-list mt-12"></div>
+            </section>
+
+            <section id="aipool-imagegen-card" class="card mt-12">
+              <div class="card-head">
+                <div>
+                  <h2>🎨 Tạo ảnh AI (Gemini / Imagen API miễn phí &amp; Kênh Web)</h2>
+                  <span class="muted small-text">Tự động dùng Google Gemini / Imagen API miễn phí (hoặc dùng chung từ Hub) và fallback sang Kênh AI Bản Web khi cần.</span>
+                </div>
+                <span id="ap-img-status-pill" class="pill pill-idle">Sẵn sàng</span>
+              </div>
+              <form id="aipool-imagegen-form" class="task-form mt-10">
+                <label>
+                  <span>Mô tả ảnh cần tạo (Prompt) *</span>
+                  <textarea id="ap-img-prompt" rows="2" placeholder="VD: Một chú mèo phi hành gia phong cách cyberpunk trên trạm vũ trụ neon, ánh sáng điện ảnh 8k..." required></textarea>
+                </label>
+                <div class="form-row">
+                  <label>
+                    <span>Kênh ưu tiên</span>
+                    <select id="ap-img-channel">
+                      <option value="auto">🤖 Tự động (Gemini/Imagen API → Hub → Kênh Web)</option>
+                      <option value="api">💎 Chỉ Gemini / Imagen / Image API</option>
+                      <option value="web">🌐 Chỉ mở Kênh AI Bản Web</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Tỷ lệ khung hình</span>
+                    <select id="ap-img-aspect">
+                      <option value="1:1">1:1 (Vuông)</option>
+                      <option value="16:9">16:9 (Ngang)</option>
+                      <option value="9:16">9:16 (Dọc)</option>
+                      <option value="4:3">4:3</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-footer">
+                  <span class="muted small-text">Ảnh tạo xong sẽ lưu cục bộ tại máy hiện tại và hiển thị trực tiếp trong Chat &amp; Thư viện dưới đây.</span>
+                  <button type="submit" id="btn-ap-img-submit" class="btn btn-primary btn-xs">🎨 Tạo ảnh ngay</button>
+                </div>
+              </form>
+              <div id="ap-img-result" class="mt-12 hidden"></div>
+              <div id="ap-img-gallery" class="ap-img-gallery mt-12"></div>
+            </section>
+
+            <section id="aipool-android-gemini-card" class="card mt-12">
+              <div class="card-head">
+                <div>
+                  <h2>📱 Android Gemini Worker (Tận dụng app Gemini trên điện thoại)</h2>
+                  <span class="muted small-text">Gửi câu lệnh từ Swarm/PC tới ứng dụng Gemini cài sẵn trên điện thoại Android qua Accessibility Agent (miễn phí, không tốn quota API PC).</span>
+                </div>
+                <div class="btn-group">
+                  <span id="ap-andgem-status-pill" class="pill pill-idle">Chưa quét</span>
+                  <button type="button" id="btn-ap-andgem-scan" class="btn btn-secondary btn-xs">🔄 Quét điện thoại</button>
+                </div>
+              </div>
+              <div id="ap-andgem-devices" class="files-list mt-10">
+                <p class="muted small-text">Bấm "🔄 Quét điện thoại" để kiểm tra máy Android đang online và trạng thái app Gemini.</p>
+              </div>
+              <form id="aipool-andgem-form" class="task-form mt-12">
+                <div class="form-row">
+                  <label>
+                    <span>Điện thoại Android mục tiêu</span>
+                    <select id="ap-andgem-node">
+                      <option value="">📱 Tự chọn điện thoại Android online</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Chế độ kết quả</span>
+                    <select id="ap-andgem-mode">
+                      <option value="text">💬 Đọc văn bản trả lời (Text)</option>
+                      <option value="image">📸 Kèm ảnh chụp màn hình kết quả</option>
+                    </select>
+                  </label>
+                </div>
+                <label>
+                  <span>Câu lệnh gửi tới Gemini Android *</span>
+                  <textarea id="ap-andgem-prompt" rows="2" placeholder="VD: Tóm tắt ngắn gọn 5 ý chính về kiến trúc Microservices bằng tiếng Việt" required></textarea>
+                </label>
+                <div class="form-footer">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="ap-andgem-newchat" />
+                    <span>🆕 Mở cuộc trò chuyện Gemini mới</span>
+                  </label>
+                  <button type="submit" id="btn-ap-andgem-submit" class="btn btn-primary btn-xs">🚀 Gửi tới Gemini Android</button>
+                </div>
+              </form>
+              <div id="ap-andgem-result" class="mt-12 hidden"></div>
             </section>
 
             <section id="aipool-quota-card" class="card mt-12">

@@ -4,7 +4,7 @@ import net from 'node:net';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { detectRustDesk, detectCrossDesk, detectTailscale } from './integrations.mjs';
-import { detectAllAiClis, getOllamaDetails } from './ai-models.mjs';
+import { detectAllAiClis, getOllamaDetails, getStrataDetails } from './ai-models.mjs';
 import { getCachedLiveSnapshot } from './control.mjs';
 import { getMachineHardwareId } from './machine-identity.mjs';
 
@@ -443,10 +443,11 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
   }
 
   systemProfileInFlight = (async () => {
-    const [gpu, agents, ollama, rdpPortOpen, vncPortOpen, rustdesk, crossdesk, tailscale, telemetry] = await Promise.all([
+    const [gpu, agents, ollama, strata, rdpPortOpen, vncPortOpen, rustdesk, crossdesk, tailscale, telemetry] = await Promise.all([
       detectGpu(),
       detectAllAiClis(),
       getOllamaDetails(config.ollamaUrl),
+      getStrataDetails(config.strataUrl || 'http://127.0.0.1:11435').catch(() => ({ available: false, installed: false, models: [], loadedModels: [] })),
       checkLocalPortOpen(3389, 350),
       checkLocalPortOpen(5900, 350),
       detectRustDesk(config),
@@ -461,6 +462,7 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
     const primaryLan = getPrimaryLanInfo();
     const rdpPort = config?.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389);
     const activeModel = resolveEffectiveActiveModel(config, ollama);
+    const clis = Object.values(agents || {}).filter((a) => a && a.available).map((a) => a.id);
 
     const profile = {
       nodeId: config.nodeId,
@@ -471,8 +473,10 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
       osUser: os.userInfo().username || '',
       sessionType: process.platform === 'linux' ? (process.env.XDG_SESSION_TYPE || (process.env.WAYLAND_DISPLAY ? 'wayland' : 'x11')) : os.platform(),
       aiRole: config.aiRole || 'auto',
+      preferredLocalEngine: config.preferredLocalEngine || 'auto',
       activeModel,
       agents,
+      clis,
       agy: agents.agy || { available: false, version: null },
       rdp: {
         available: rdpPortOpen || (os.platform() === 'darwin' && vncPortOpen),
@@ -525,10 +529,11 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
       telemetry,
       disk: telemetry?.disk || null,
       ollama,
+      strata,
       projects: config.projects || [],
       busy: Boolean(busyState.busy),
       currentTask: busyState.currentTask || null,
-      aiScore: (gpu.vramGb || 0) * 10 + (ollama.available ? 50 : 0) + Math.min(totalMemGb, 128) * 0.5,
+      aiScore: (gpu.vramGb || 0) * 10 + (ollama.available ? 50 : 0) + (strata.available ? 50 : 0) + Math.min(totalMemGb, 128) * 0.5,
       updatedAt: new Date().toISOString()
     };
     cachedSystemProfile = { at: Date.now(), nodeId, data: profile };

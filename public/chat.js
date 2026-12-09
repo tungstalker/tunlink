@@ -1618,6 +1618,10 @@ function renderInlineMarkdown(escapedText) {
   let out = escapedText;
   out = out.replace(/`([^`]+)`/g, '<code class="md-inline-code">$1</code>');
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(
+    /!\[([^\]]*)\]\(((?:\/api\/ai-pool\/images\/[^\s)]+|https?:\/\/[^\s)]+))\)/g,
+    '<figure class="md-img-wrap"><a href="$2" target="_blank" rel="noopener noreferrer"><img class="md-img" src="$2" alt="$1" loading="lazy" /></a><figcaption class="md-img-cap">$1</figcaption></figure>'
+  );
   out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a class="md-link" href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
   return out;
 }

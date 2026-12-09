@@ -203,6 +203,7 @@ export function getEnhancedEnv(baseEnv = process.env) {
       ]
     : [
         path.join(os.homedir(), '.local', 'bin'),
+        path.join(os.homedir(), '.strata', 'bin'),
         path.join(os.homedir(), '.opencode', 'bin'),
         path.join(os.homedir(), '.hermes', 'bin'),
         path.join(os.homedir(), '.cargo', 'bin'),
@@ -1346,5 +1347,255 @@ export async function inspectLocalOllamaModelBlobs(ollamaUrl, modelName, extraMo
     details: showData.details || {},
     capabilities: Array.isArray(showData.capabilities) ? showData.capabilities : [],
     modelsRoot: discoveredRoot
+  };
+}
+
+// =========================================================
+// Strata AI Local Engine (:11435) Detection, Launch & Speed Comparison
+// =========================================================
+export const DEFAULT_STRATA_URL = 'http://127.0.0.1:11435';
+
+function normalizeStrataBaseUrl(rawUrl) {
+  const raw = String(rawUrl || '').trim();
+  if (!raw) return DEFAULT_STRATA_URL;
+  const withProto = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+  try {
+    const u = new URL(withProto);
+    if (u.hostname === '0.0.0.0' || u.hostname === '::' || u.hostname === '[::]') {
+      u.hostname = '127.0.0.1';
+    }
+    const cleanPath = u.pathname.replace(/\/+$/, '').replace(/\/v1$/i, '');
+    u.pathname = cleanPath || '/';
+    return u.toString().replace(/\/+$/, '');
+  } catch {
+    return withProto.replace(/\/+$/, '').replace(/\/v1$/i, '');
+  }
+}
+
+export function getStrataCandidateUrls(strataUrl) {
+  const configured = normalizeStrataBaseUrl(strataUrl || process.env.STRATA_URL || process.env.STRATA_HOST || DEFAULT_STRATA_URL);
+  let parsed;
+  try {
+    parsed = new URL(configured);
+  } catch {
+    return [configured];
+  }
+  const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+  const rawInput = String(strataUrl || '').trim();
+  if ((rawInput && port !== '11435') || !isLocalOllamaHostname(parsed.hostname)) {
+    return [configured];
+  }
+
+  const candidates = [configured];
+  const add = (url) => {
+    const norm = normalizeStrataBaseUrl(url);
+    if (norm && !candidates.includes(norm)) candidates.push(norm);
+  };
+  add('http://127.0.0.1:11435');
+  add('http://localhost:11435');
+  return candidates;
+}
+
+export async function getStrataDetails(strataUrl = DEFAULT_STRATA_URL, { apiKey = '', timeoutMs = 3500 } = {}) {
+  const env = getEnhancedEnv();
+  const binPath = findExecutableInPath('strata', env);
+  const installed = Boolean(binPath);
+  const candidates = getStrataCandidateUrls(strataUrl);
+  const headers = {};
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  for (const base of candidates) {
+    const started = performance.now();
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      let res;
+      try {
+        res = await fetch(`${base}/v1/models`, { headers, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+      const latencyMs = Math.max(1, Math.round(performance.now() - started));
+
+      if (res.ok) {
+        const payload = await res.json().catch(() => ({}));
+        const rawList = Array.isArray(payload.data)
+          ? payload.data
+          : (Array.isArray(payload.models) ? payload.models : []);
+        const models = rawList
+          .map((m) => {
+            const name = String(m?.id || m?.name || '').trim();
+            if (!name) return null;
+            return {
+              name,
+              id: name,
+              ownedBy: m?.owned_by || 'strata',
+              loaded: true
+            };
+          })
+          .filter(Boolean);
+        const activeModel = models[0]?.name || 'auto';
+        return {
+          available: true,
+          installed: true,
+          binPath: binPath || null,
+          baseUrl: base,
+          apiBaseUrl: `${base}/v1`,
+          models,
+          loadedModels: models.map((m) => ({ name: m.name, vramGb: 0 })),
+          activeModel,
+          latencyMs,
+          authRequired: false
+        };
+      }
+
+      if (res.status === 401 || res.status === 403) {
+        return {
+          available: true,
+          installed: true,
+          binPath: binPath || null,
+          baseUrl: base,
+          apiBaseUrl: `${base}/v1`,
+          models: [],
+          loadedModels: [],
+          activeModel: 'auto',
+          latencyMs,
+          authRequired: true
+        };
+      }
+    } catch {
+      // try health endpoint on same base or next candidate
+    }
+
+    try {
+      const hStart = performance.now();
+      const hRes = await fetchWithTimeout(`${base}/health`, Math.min(2000, timeoutMs));
+      if (hRes && hRes.ok) {
+        return {
+          available: true,
+          installed: true,
+          binPath: binPath || null,
+          baseUrl: base,
+          apiBaseUrl: `${base}/v1`,
+          models: [],
+          loadedModels: [],
+          activeModel: 'auto',
+          latencyMs: Math.max(1, Math.round(performance.now() - hStart)),
+          authRequired: false
+        };
+      }
+    } catch {}
+  }
+
+  return {
+    available: false,
+    installed,
+    binPath: binPath || null,
+    baseUrl: candidates[0] || DEFAULT_STRATA_URL,
+    apiBaseUrl: `${candidates[0] || DEFAULT_STRATA_URL}/v1`,
+    models: [],
+    loadedModels: [],
+    activeModel: '',
+    latencyMs: null,
+    authRequired: false
+  };
+}
+
+export async function startLocalStrata(strataUrl = DEFAULT_STRATA_URL) {
+  const current = await getStrataDetails(strataUrl);
+  if (current.available) {
+    return {
+      ok: true,
+      message: `Strata AI đang chạy tại ${current.baseUrl} (${current.models.length} model).`,
+      strata: current
+    };
+  }
+
+  const env = getEnhancedEnv();
+  const binPath = findExecutableInPath('strata', env);
+  if (!binPath) {
+    return { ok: false, error: 'Chưa tìm thấy lệnh `strata`. Hãy chạy scripts/setup-strata.sh để cài đặt.' };
+  }
+
+  let port = '11435';
+  try {
+    port = new URL(normalizeStrataBaseUrl(strataUrl)).port || '11435';
+  } catch {}
+
+  if (process.platform === 'linux') {
+    try {
+      await execFileAsync('systemctl', ['--user', 'start', 'strata'], { timeout: 4000, env });
+    } catch {
+      try {
+        spawn(binPath, ['launch', '--access', 'lan', '--port', String(port)], {
+          detached: true,
+          stdio: 'ignore',
+          env
+        }).unref();
+      } catch {}
+    }
+  } else {
+    try {
+      spawn(binPath, ['launch', '--access', 'lan', '--port', String(port)], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env
+      }).unref();
+    } catch {}
+  }
+
+  for (let i = 0; i < 6; i++) {
+    await new Promise((r) => setTimeout(r, 700));
+    const check = await getStrataDetails(strataUrl);
+    if (check.available) {
+      return {
+        ok: true,
+        message: `Đã bật Strata AI thành công tại ${check.baseUrl}!`,
+        strata: check
+      };
+    }
+  }
+
+  return { ok: false, error: `Đã gửi lệnh khởi động Strata nhưng chưa kết nối được tới cổng ${port}.` };
+}
+
+export async function benchmarkLocalEngines({
+  ollamaUrl = 'http://127.0.0.1:11434',
+  strataUrl = DEFAULT_STRATA_URL,
+  strataApiKey = ''
+} = {}) {
+  const oStart = performance.now();
+  const [ollama, strata] = await Promise.all([
+    getOllamaDetails(ollamaUrl).then((d) => ({ ...d, latencyMs: Math.max(1, Math.round(performance.now() - oStart)) })),
+    getStrataDetails(strataUrl, { apiKey: strataApiKey })
+  ]);
+
+  let fasterEngine = 'none';
+  if (ollama.available && strata.available) {
+    fasterEngine = (strata.latencyMs ?? Infinity) <= (ollama.latencyMs ?? Infinity) ? 'strata' : 'ollama';
+  } else if (strata.available) {
+    fasterEngine = 'strata';
+  } else if (ollama.available) {
+    fasterEngine = 'ollama';
+  }
+
+  return {
+    fasterEngine,
+    ollama: {
+      available: Boolean(ollama.available),
+      baseUrl: ollama.baseUrl || ollamaUrl,
+      latencyMs: ollama.available ? ollama.latencyMs : null,
+      modelCount: (ollama.models || []).length,
+      activeModel: ollama.loadedModels?.[0]?.name || ollama.models?.[0]?.name || ''
+    },
+    strata: {
+      available: Boolean(strata.available),
+      baseUrl: strata.baseUrl || strataUrl,
+      apiBaseUrl: strata.apiBaseUrl || `${strataUrl}/v1`,
+      latencyMs: strata.available ? strata.latencyMs : null,
+      modelCount: (strata.models || []).length,
+      activeModel: strata.activeModel || ''
+    }
   };
 }

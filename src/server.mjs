@@ -71,7 +71,8 @@ import {
   mergeMigratedHostConfig
 } from './host-migration.mjs';
 import { AutoPushManager } from './auto-push.mjs';
-import { AiPoolManager } from './ai-pool.mjs';
+import { AiPoolManager, GENERATED_IMAGES_DIR, saveGeneratedImageBuffer } from './ai-pool.mjs';
+import { probeAndroidGeminiStatus, runAndroidGeminiWorker } from './android-gemini-worker.mjs';
 import { CloudHubManager } from './cloud-hub.mjs';
 import { LocalNasHost } from './nas-host.mjs';
 import { EcosystemManager } from './ecosystem.mjs';
@@ -143,7 +144,9 @@ import {
   resolveLocalBlobPath,
   checkOllamaBlobExists,
   pushStreamToOllamaBlob,
-  createOllamaModelFromBlobs
+  createOllamaModelFromBlobs,
+  getStrataDetails,
+  startLocalStrata
 } from './ai-models.mjs';
 import { ModelLabManager, runLocalBenchmark } from './model-lab.mjs';
 import {
@@ -240,7 +243,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.33';
+let APP_VERSION = '5.18.34';
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const pkgVer = String(pkg?.version || '').trim();
@@ -654,6 +657,11 @@ async function getLocalProfile() {
       model: b.model || ''
     }));
   } catch {}
+  if (base?.strata?.available) {
+    try {
+      aiPool.syncStrataProvider(base.strata, { nodeId: config.nodeId, shareWithMesh: true });
+    } catch {}
+  }
   return {
     ...base,
     version: APP_VERSION,
@@ -860,6 +868,107 @@ async function callMeshExternalApi({ messages = [], prompt = '', model = '', pro
   }
 
   throw new Error('Chưa có External API nào trong mạng. Hãy thêm API Key ở tab "🔑 API & Xoay vòng AI"!');
+}
+
+async function callMeshGenerateImage({
+  prompt = '',
+  model = '',
+  aspectRatio = '1:1',
+  size = '1024x1024',
+  providerId = '',
+  preferredProvider = '',
+  channel = 'auto',
+  workerNodeId = ''
+} = {}) {
+  const effectiveWorkerId = workerNodeId || config.nodeId;
+  const localState = aiPool.getPublicState();
+  const wantChan = String(channel || 'auto').toLowerCase();
+
+  if (wantChan !== 'web' && localState.activeApiCount > 0) {
+    try {
+      return await aiPool.generateImage({
+        prompt,
+        model,
+        aspectRatio,
+        size,
+        providerId,
+        preferredProvider,
+        channel: wantChan,
+        workerNodeId: effectiveWorkerId,
+        openUrlFn: openUrlOnMachine,
+        setClipboardFn: setClipboardText
+      });
+    } catch (err) {
+      if (wantChan === 'api') throw err;
+    }
+  }
+
+  if (wantChan !== 'web') {
+    const nodes = await getLinkedNodes();
+    const sharers = nodes.filter((n) => !n.isSelf && n.online && (n.aiPoolSummary?.sharedApiCount || 0) > 0);
+    for (const peerNode of sharers) {
+      const peerCfg = config.trustedPeers?.[peerNode.nodeId];
+      const baseUrl = getPeerBaseUrl(peerNode, peerCfg);
+      if (!peerCfg || !baseUrl) continue;
+      const flowId = matrix.beginFlow({
+        fromNodeId: config.nodeId,
+        fromNodeName: config.nodeName,
+        toNodeId: peerNode.nodeId,
+        toNodeName: peerNode.nodeName,
+        actionType: 'image-gen',
+        actionLabel: `Tạo ảnh qua ${peerNode.nodeName}`,
+        engine: 'image-gen',
+        model: model || 'gemini-image',
+        detail: String(prompt || '').slice(0, 90)
+      });
+      try {
+        const res = await fetch(`${baseUrl}/api/ai-pool/image-gen`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(peerCfg) },
+          body: JSON.stringify({
+            prompt,
+            model,
+            aspectRatio,
+            size,
+            providerId,
+            preferredProvider,
+            workerNodeId: effectiveWorkerId,
+            includeBase64: true
+          }),
+          signal: AbortSignal.timeout(95000)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `Lỗi tạo ảnh qua ${peerNode.nodeName}`);
+        let localSaved = null;
+        if (data.base64) {
+          localSaved = aiPool.saveGeneratedImageBase64({ base64: data.base64, mimeType: data.mimeType || 'image/png' });
+        }
+        matrix.endFlow(flowId, { status: 'done', model: data.model || 'gemini-image' });
+        return {
+          ...data,
+          imageUrl: localSaved?.imageUrl || data.imageUrl,
+          fileName: localSaved?.fileName || data.fileName,
+          servedByNodeId: peerNode.nodeId,
+          servedByNodeName: peerNode.nodeName
+        };
+      } catch (err) {
+        matrix.endFlow(flowId, { status: 'error', detail: err.message });
+      }
+    }
+  }
+
+  return aiPool.generateImage({
+    prompt,
+    model,
+    aspectRatio,
+    size,
+    providerId,
+    preferredProvider,
+    channel: wantChan === 'api' ? 'api' : 'web',
+    workerNodeId: effectiveWorkerId,
+    openUrlFn: openUrlOnMachine,
+    setClipboardFn: setClipboardText
+  });
 }
 
 // Push non-secret worker lease metadata (dedicated CLI, leased Gmail identity, next rotation time, API preference, CLI model pools)
@@ -1322,6 +1431,18 @@ const swarm = new SwarmOrchestrator({
     });
   },
   callMeshExternalApi,
+  callMeshGenerateImage,
+  runAndroidGemini: async ({ prompt, nodeId = '', mode = 'text', newChat = false } = {}) =>
+    runAndroidGeminiWorker({
+      prompt,
+      nodeId,
+      mode,
+      newChat,
+      getLinkedNodes: () => getLinkedNodes(),
+      findLinkedTarget: (nid, hint) => resolveTarget(nid, hint),
+      peerFetch,
+      saveImageFn: saveGeneratedImageBuffer
+    }),
   matrix,
   worklog
 });
@@ -6394,6 +6515,127 @@ async function handleRequest(req, res) {
     }
 
     // =========================================================
+    // 1C. IMAGE GENERATION & ANDROID GEMINI WORKER (Web + Chat PWA)
+    // =========================================================
+    if (
+      pathname === '/api/ai-pool/images' ||
+      pathname.startsWith('/api/ai-pool/images/') ||
+      pathname === '/api/ai-pool/generate-image' ||
+      pathname === '/api/android/gemini-worker/status' ||
+      pathname === '/api/android/gemini-worker/run'
+    ) {
+      if (!isMobileOrLocalAuthorized(req)) {
+        return sendJson(res, 401, { ok: false, error: 'Vui lòng đăng nhập để sử dụng Tạo ảnh AI / Android Gemini Worker.' });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/ai-pool/images') {
+        return sendJson(res, 200, { ok: true, images: aiPool.listGeneratedImages(24) });
+      }
+
+      if (req.method === 'GET' && pathname.startsWith('/api/ai-pool/images/')) {
+        const rawName = decodeURIComponent(pathname.slice('/api/ai-pool/images/'.length));
+        if (!/^[a-zA-Z0-9._-]+\.(png|jpg|jpeg|webp)$/i.test(rawName)) {
+          return sendJson(res, 400, { ok: false, error: 'Tên file ảnh không hợp lệ.' });
+        }
+        const resolvedImg = path.resolve(GENERATED_IMAGES_DIR, rawName);
+        if (!resolvedImg.startsWith(path.resolve(GENERATED_IMAGES_DIR) + path.sep) || !fs.existsSync(resolvedImg)) {
+          return sendJson(res, 404, { ok: false, error: 'Không tìm thấy ảnh.' });
+        }
+        const ext = path.extname(rawName).toLowerCase();
+        const ctype = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : (ext === '.webp' ? 'image/webp' : 'image/png');
+        res.writeHead(200, {
+          'Content-Type': ctype,
+          'Cache-Control': 'private, max-age=86400'
+        });
+        return fs.createReadStream(resolvedImg).pipe(res);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-pool/generate-image') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const flowId = matrix.beginFlow({
+          fromNodeId: config.nodeId,
+          fromNodeName: config.nodeName,
+          toNodeId: '__external_api__',
+          toNodeName: 'Gemini / Imagen Image Gen',
+          actionType: 'image-gen',
+          actionLabel: 'Tạo ảnh AI',
+          engine: 'image-gen',
+          model: body.model || body.channel || 'auto',
+          detail: String(body.prompt || '').slice(0, 90)
+        });
+        try {
+          const out = await callMeshGenerateImage({
+            prompt: body.prompt || '',
+            model: body.model || '',
+            aspectRatio: body.aspectRatio || '1:1',
+            size: body.size || '1024x1024',
+            providerId: body.providerId || '',
+            preferredProvider: body.preferredProvider || '',
+            channel: body.channel || 'auto',
+            workerNodeId: body.workerNodeId || config.nodeId
+          });
+          matrix.endFlow(flowId, { status: 'done', model: out.model || out.channelName || 'image-gen' });
+          return sendJson(res, 200, { ...out, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          matrix.endFlow(flowId, { status: 'error', detail: err.message });
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+
+      if (req.method === 'GET' && pathname === '/api/android/gemini-worker/status') {
+        try {
+          const out = await probeAndroidGeminiStatus({
+            getLinkedNodes: () => getLinkedNodes(),
+            findLinkedTarget: (nid, hint) => resolveTarget(nid, hint),
+            peerFetch
+          });
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, 500, { ok: false, error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/android/gemini-worker/run') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const targetHint = body.nodeId || 'Android';
+        const flowId = matrix.beginFlow({
+          fromNodeId: config.nodeId,
+          fromNodeName: config.nodeName,
+          toNodeId: targetHint,
+          toNodeName: targetHint,
+          actionType: 'android-gemini',
+          actionLabel: 'Android Gemini Worker',
+          engine: 'android-gemini',
+          model: 'Gemini Android',
+          detail: String(body.prompt || '').slice(0, 90)
+        });
+        try {
+          const out = await runAndroidGeminiWorker({
+            prompt: body.prompt || '',
+            nodeId: body.nodeId || '',
+            mode: body.mode || 'text',
+            newChat: Boolean(body.newChat),
+            timeoutMs: Number(body.timeoutMs) || 45000,
+            getLinkedNodes: () => getLinkedNodes(),
+            findLinkedTarget: (nid, hint) => resolveTarget(nid, hint),
+            peerFetch,
+            saveImageFn: saveGeneratedImageBuffer
+          });
+          matrix.endFlow(flowId, {
+            status: 'done',
+            toNodeId: out.nodeId,
+            toNodeName: out.nodeName,
+            model: out.packageName || 'Gemini Android'
+          });
+          return sendJson(res, 200, out);
+        } catch (err) {
+          matrix.endFlow(flowId, { status: 'error', detail: err.message });
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+    }
+
+    // =========================================================
     // 2. AUTHENTICATED WEB PORTAL & ORCHESTRATOR ENDPOINTS
     //    (Localhost OR Password-Authenticated Trusted Device Browser/Phone!)
     // =========================================================
@@ -6529,6 +6771,8 @@ async function handleRequest(req, res) {
       '/api/ai-control/unload-model',
       '/api/ai-control/pull-model',
       '/api/ai-control/start-ollama',
+      '/api/ai-control/start-strata',
+      '/api/ai-control/set-local-engine',
       '/api/ai-control/set-role',
       '/api/ai-bus/roster',
       '/api/ai-bus/ask',
@@ -10142,6 +10386,13 @@ async function handleRequest(req, res) {
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
         if (resolved.isSelf) {
           const out = await installMachineSoftware({ id: body.id, sudoPassword: body.sudoPassword || '' });
+          if (String(body.id || '').toLowerCase() === 'strata' && out.ok) {
+            invalidateSystemProfileCache();
+            if (out.strata?.available) {
+              try { aiPool.syncStrataProvider(out.strata, { nodeId: config.nodeId, shareWithMesh: true }); } catch {}
+            }
+            desktopTunnelClient.pushProfilesNow().catch(() => {});
+          }
           return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
         }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
@@ -10175,6 +10426,12 @@ async function handleRequest(req, res) {
           return sendJson(res, 400, { error: `Máy "${resolved.node.nodeName}" đang chạy phiên bản TunLink cũ. Hãy cập nhật máy đó lên v5.10.0 trong tab Cập nhật trước.` });
         }
         const data = await remoteRes.json().catch(() => ({}));
+        if (String(body.id || '').toLowerCase() === 'strata' && remoteRes.ok) {
+          if (data.strata) {
+            syncPeerProfileAfterAiControl(resolved.node.nodeId, { strata: data.strata });
+          }
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
         return sendJson(res, remoteRes.status, data);
       }
 
@@ -10262,6 +10519,12 @@ async function handleRequest(req, res) {
           return sendJson(res, 400, { error: `Máy "${resolved.node.nodeName}" đang chạy phiên bản TunLink cũ. Hãy cập nhật máy đó lên v5.10.0 trước.` });
         }
         const data = await remoteRes.json().catch(() => ({}));
+        if (String(body.id || '').toLowerCase() === 'strata' && remoteRes.ok) {
+          if (data.strata) {
+            syncPeerProfileAfterAiControl(resolved.node.nodeId, { strata: data.strata });
+          }
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
         return sendJson(res, remoteRes.status, data);
       }
 
@@ -10298,6 +10561,12 @@ async function handleRequest(req, res) {
           return sendJson(res, 400, { error: `Máy "${resolved.node.nodeName}" đang chạy phiên bản TunLink cũ. Hãy cập nhật máy đó lên v5.17.55 trước.` });
         }
         const data = await remoteRes.json().catch(() => ({}));
+        if (String(body.id || '').toLowerCase() === 'strata' && remoteRes.ok) {
+          if (data.strata) {
+            syncPeerProfileAfterAiControl(resolved.node.nodeId, { strata: data.strata });
+          }
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
         return sendJson(res, remoteRes.status, data);
       }
 
@@ -11857,6 +12126,92 @@ async function handleRequest(req, res) {
         return sendJson(res, remoteRes.status, data);
       }
 
+      if (req.method === 'POST' && pathname === '/api/ai-control/start-strata') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const out = await startLocalStrata(config.strataUrl || 'http://127.0.0.1:11435');
+          invalidateSystemProfileCache();
+          if (out.strata?.available) {
+            try { aiPool.syncStrataProvider(out.strata, { nodeId: config.nodeId, shareWithMesh: true }); } catch {}
+          }
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+          return sendJson(res, out.ok ? 200 : 400, out);
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/start-strata', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 30000,
+          body: '{}'
+        });
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, { strata: data.strata });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-control/set-local-engine') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const engine = String(body.engine || 'auto').trim().toLowerCase();
+        if (!['auto', 'ollama', 'strata'].includes(engine)) {
+          return sendJson(res, 400, { error: 'Động cơ không hợp lệ (chọn auto, ollama hoặc strata).' });
+        }
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+
+        const applyLeadSync = (targetId) => {
+          if (body.syncLeadAi === false) return;
+          if (engine === 'strata') {
+            config.leadAi = {
+              nodeId: targetId,
+              engine: 'strata',
+              model: body.model || resolved.node?.strata?.activeModel || 'auto'
+            };
+          } else if (engine === 'ollama') {
+            config.leadAi = {
+              nodeId: targetId,
+              engine: 'local-ai',
+              model: body.model || resolved.node?.activeModel || config.activeModel || config.defaultModel || ''
+            };
+          } else if (config.leadAi?.nodeId === targetId && (config.leadAi?.engine === 'strata' || config.leadAi?.engine === 'local-ai')) {
+            config.leadAi = { ...config.leadAi, engine: 'local-ai' };
+          }
+        };
+
+        if (resolved.isSelf) {
+          config.preferredLocalEngine = engine;
+          applyLeadSync(config.nodeId);
+          saveConfig(config);
+          invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+          return sendJson(res, 200, {
+            ok: true,
+            nodeId: config.nodeId,
+            preferredLocalEngine: config.preferredLocalEngine,
+            leadAi: config.leadAi
+          });
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/set-local-engine', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 15000,
+          body: JSON.stringify({ engine })
+        });
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok) {
+          applyLeadSync(resolved.node.nodeId);
+          saveConfig(config);
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, { preferredLocalEngine: engine });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, { ...data, nodeId: resolved.node.nodeId, preferredLocalEngine: engine, leadAi: config.leadAi });
+      }
+
       if (req.method === 'POST' && pathname === '/api/ai-control/set-role') {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
@@ -12840,6 +13195,43 @@ async function handleRequest(req, res) {
         }
       }
 
+      // Mesh-shared Image Generation Proxy (allows 3080 & member nodes to generate images via Hub's shared Gemini/Imagen API)
+      if (req.method === 'POST' && pathname === '/api/ai-pool/image-gen') {
+        const body = await readJsonBody(req);
+        const callerName = auth.isLocal ? config.nodeName : (auth.peer?.nodeName || auth.peerNodeId || 'Peer');
+        const callerId = auth.isLocal ? config.nodeId : (auth.peerNodeId || config.nodeId);
+        const flowId = matrix.beginFlow({
+          fromNodeId: callerId,
+          fromNodeName: callerName,
+          toNodeId: '__external_api__',
+          toNodeName: 'Gemini / Imagen Image Gen',
+          actionType: 'image-gen',
+          actionLabel: auth.isLocal ? 'Tạo ảnh AI' : `Tạo ảnh cho ${callerName}`,
+          engine: 'image-gen',
+          model: body.model || 'gemini-image',
+          detail: String(body.prompt || '').slice(0, 90)
+        });
+        try {
+          const out = await aiPool.generateImage({
+            prompt: body.prompt || '',
+            model: body.model || '',
+            aspectRatio: body.aspectRatio || '1:1',
+            size: body.size || '1024x1024',
+            providerId: body.providerId || '',
+            preferredProvider: body.preferredProvider || '',
+            channel: body.channel || 'api',
+            workerNodeId: body.workerNodeId || callerId,
+            meshRequest: !auth.isLocal,
+            includeBase64: Boolean(body.includeBase64)
+          });
+          matrix.endFlow(flowId, { status: 'done', model: out.model || 'gemini-image' });
+          return sendJson(res, 200, out);
+        } catch (err) {
+          matrix.endFlow(flowId, { status: 'error', detail: err.message });
+          return sendJson(res, 502, { ok: false, error: err.message });
+        }
+      }
+
       // Watchdog lightweight health ping & cross-machine auto-heal receiver
       if (req.method === 'GET' && pathname === '/api/watchdog/ping') {
         return sendJson(res, 200, watchdog.getPingPayload());
@@ -13184,6 +13576,13 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/machine/software/install') {
         const body = await readJsonBody(req);
         const out = await installMachineSoftware({ id: body.id, sudoPassword: body.sudoPassword || '' });
+        if (String(body.id || '').toLowerCase() === 'strata' && out.ok) {
+          invalidateSystemProfileCache();
+          if (out.strata?.available) {
+            try { aiPool.syncStrataProvider(out.strata, { nodeId: config.nodeId, shareWithMesh: true }); } catch {}
+          }
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+        }
         return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
       }
       if (req.method === 'GET' && pathname === '/api/machine/autologin') {
@@ -13704,6 +14103,29 @@ async function handleRequest(req, res) {
         invalidateSystemProfileCache();
         desktopTunnelClient.pushProfilesNow().catch(() => {});
         return sendJson(res, 200, { ok: true, aiRole: config.aiRole });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/start-strata') {
+        const out = await startLocalStrata(config.strataUrl || 'http://127.0.0.1:11435');
+        invalidateSystemProfileCache();
+        if (out.strata?.available) {
+          try { aiPool.syncStrataProvider(out.strata, { nodeId: config.nodeId, shareWithMesh: true }); } catch {}
+        }
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/set-local-engine') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const engine = String(body.engine || 'auto').trim().toLowerCase();
+        if (!['auto', 'ollama', 'strata'].includes(engine)) {
+          return sendJson(res, 400, { error: 'Động cơ không hợp lệ.' });
+        }
+        config.preferredLocalEngine = engine;
+        saveConfig(config);
+        invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
+        return sendJson(res, 200, { ok: true, preferredLocalEngine: config.preferredLocalEngine });
       }
 
       // Remote Project CRUD on THIS machine (authenticated peers only)

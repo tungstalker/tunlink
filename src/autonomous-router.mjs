@@ -455,12 +455,16 @@ export function analyzePromptIntent(instruction = '') {
   const text = String(instruction || '').trim();
   const lower = text.toLowerCase();
 
+  const isVisionReadIntent = /(đọc ảnh|xem ảnh|nhận diện ảnh|phân tích ảnh|ocr|chụp màn hình)/i.test(lower);
+  const wantsImageGen = !isVisionReadIntent && /(tạo ảnh|vẽ ảnh|vẽ hình|tạo hình ảnh|sinh ảnh|vẽ minh họa|vẽ tranh|generate image|create image|draw an? (?:image|picture|illustration)|text[- ]to[- ]image|\bimagen\b)/i.test(lower);
+  const wantsAndroidGemini = /(android gemini|gemini trên điện thoại|gemini điện thoại|gemini mobile|gemini android|dùng gemini (?:ở|trên) (?:đt|điện thoại|android|phone))/i.test(lower);
   const wantsAndroid = /(điện thoại|android|mobile|phone|trên máy điện thoại|mở app trên đt|zalo trên đt|thông báo điện thoại|pin điện thoại|chụp màn hình đt|vuốt màn hình)/i.test(lower);
   const wantsBrowser = /(trình duyệt|browser|mở web|mở trang|mở link|https?:\/\/|tìm trên google|tìm kiếm trên mạng|youtube|facebook|shopee|tiktok|tra cứu web|lên web|mở chrome|mở edge)/i.test(lower);
   const wantsDesktopControl = /(điều khiển máy|mở phần mềm|mở ứng dụng|chụp màn hình|bấm chuột|click|gõ phím|tắt tiếng|tăng âm|giảm âm|khóa màn hình|clipboard|khởi động|mở nod|mở unsloth|mở rustdesk|mở crossdesk|mở vscode|mở notepad|mở máy tính)/i.test(lower);
   const wantsCloudBackup = /(google drive|gg drive|onedrive|backup thiết bị|sao lưu thiết bị|khôi phục backup|github issue|github gist|tạo gist|đọc gmail|gửi gmail)/i.test(lower);
   const wantsCodeOrDeepWork = /(viết code|lập trình|sửa lỗi|fix bug|refactor|kiến trúc|phân tích sâu|triển khai|tạo tính năng|review code|tối ưu hiệu năng|thiết kế hệ thống|tài liệu chi tiết|dịch thuật dài)/i.test(lower);
-  const wantsLocalPrivacy = /(nội bộ|local ai|ollama|không gửi lên mạng|riêng tư|offline|mật khẩu|nhạy cảm)/i.test(lower);
+  const wantsLocalPrivacy = /(nội bộ|local ai|ollama|strata|không gửi lên mạng|riêng tư|offline|mật khẩu|nhạy cảm)/i.test(lower);
+  const wantsStrata = /\b(strata|strata ai)\b/i.test(lower);
   const wantsWebAi = /(bản web|web ai|gemini web|chatgpt web|claude web|ai studio|aistudio|perplexity web|deepseek web|mở gemini|dùng web ai)/i.test(lower);
   const wantsApiOrRotate = /(dùng api|external api|xoay vòng|rotate|tiết kiệm token|claude|gemini|gpt|openai|deepseek|openrouter|groq|đẩy qua api|chuyển qua api|chuyển api|dùng api ngoài|tác vụ nặng.*api|antigravity|opencode|claude code)/i.test(lower);
   const wantsVm = /(máy ảo|virtual machine|\bvm\b|sandbox|container|docker|multipass|kvm|cô lập|môi trường ảo)/i.test(lower);
@@ -481,12 +485,15 @@ export function analyzePromptIntent(instruction = '') {
   const isLongOrComplex = text.length > 260 || wantsCodeOrDeepWork || /(nhiều bước|tự chia việc|phân bổ|song song|kế hoạch)/i.test(lower);
 
   return {
+    wantsImageGen,
+    wantsAndroidGemini,
     wantsAndroid,
     wantsBrowser,
     wantsDesktopControl,
     wantsCloudBackup,
     wantsCodeOrDeepWork,
     wantsLocalPrivacy,
+    wantsStrata,
     wantsWebAi,
     wantsApiOrRotate,
     wantsVm,
@@ -593,6 +600,72 @@ export function assessTaskHeaviness(instruction = '', { localNode = null, contex
   };
 }
 
+export function compareLocalEnginesSpeed({ ollamaNode = null, strataInfo = null, strataProvider = null, preferredEngine = 'auto' } = {}) {
+  const ollamaOn = Boolean(ollamaNode?.ollamaAvailable && (ollamaNode?.models?.length || 0) > 0);
+  const strataOn = Boolean(strataInfo?.available || strataProvider);
+  const pref = String(preferredEngine || 'auto').toLowerCase();
+  if (!ollamaOn && !strataOn) {
+    return { preferred: 'none', reason: 'Chưa có Local AI nào sẵn sàng.', ollama: null, strata: null };
+  }
+  if (pref === 'strata' && strataOn) {
+    return {
+      preferred: 'strata',
+      reason: 'Người dùng chọn ưu tiên Strata AI (:11435).',
+      ollama: ollamaOn ? { available: true, busy: Boolean(ollamaNode?.busy) } : null,
+      strata: { available: true, latencyMs: strataInfo?.latencyMs ?? strataProvider?.avgLatencyMs ?? null }
+    };
+  }
+  if (pref === 'ollama' && ollamaOn) {
+    return {
+      preferred: 'ollama',
+      reason: 'Người dùng chọn ưu tiên Ollama (:11434).',
+      ollama: { available: true, busy: Boolean(ollamaNode?.busy) },
+      strata: strataOn ? { available: true, latencyMs: strataInfo?.latencyMs ?? strataProvider?.avgLatencyMs ?? null } : null
+    };
+  }
+  if (strataOn && !ollamaOn) {
+    return {
+      preferred: 'strata',
+      reason: 'Strata AI (:11435) đang sẵn sàng (Ollama offline).',
+      ollama: null,
+      strata: { available: true, latencyMs: strataInfo?.latencyMs ?? strataProvider?.avgLatencyMs ?? null }
+    };
+  }
+  if (ollamaOn && !strataOn) {
+    return {
+      preferred: 'ollama',
+      reason: 'Ollama (:11434) đang sẵn sàng.',
+      ollama: { available: true, busy: Boolean(ollamaNode?.busy) },
+      strata: null
+    };
+  }
+
+  const strataTps = Number(strataProvider?.tokensPerSec || 0);
+  const ollamaTps = Number(ollamaNode?.tokensPerSec || 0);
+  const strataLat = Number(strataProvider?.avgLatencyMs || strataInfo?.latencyMs || 0);
+  const ollamaLat = Number(ollamaNode?.latencyMs || 0);
+
+  let preferred = 'ollama';
+  let reason = 'Ollama & Strata cùng sẵn sàng — giữ cân bằng cục bộ.';
+  if (ollamaNode?.busy) {
+    preferred = 'strata';
+    reason = `Ollama (${ollamaNode.nodeName || 'GPU'}) đang bận → xoay sang Strata AI (:11435).`;
+  } else if (strataTps > 0 && ollamaTps > 0 && strataTps >= ollamaTps * 1.15) {
+    preferred = 'strata';
+    reason = `Strata AI nhanh hơn (${strataTps} tok/s vs Ollama ${ollamaTps} tok/s).`;
+  } else if (strataLat > 0 && ollamaLat > 0 && strataLat <= ollamaLat * 0.85) {
+    preferred = 'strata';
+    reason = `Strata AI phản hồi nhanh hơn (${strataLat}ms vs Ollama ${ollamaLat}ms).`;
+  }
+
+  return {
+    preferred,
+    reason,
+    ollama: { available: true, busy: Boolean(ollamaNode?.busy), latencyMs: ollamaLat || null, tokensPerSec: ollamaTps || null },
+    strata: { available: true, latencyMs: strataLat || null, tokensPerSec: strataTps || null }
+  };
+}
+
 export function selectSmartComputeStrategy({
   instruction,
   roster = [],
@@ -604,7 +677,7 @@ export function selectSmartComputeStrategy({
 }) {
   const intent = analyzePromptIntent(instruction);
   const poolState = aiPool ? aiPool.getPublicState() : null;
-  const activeApis = (poolState?.apiProviders || []).filter((p) => p.enabled && !p.inCooldown && p.hasKey);
+  const activeApis = (poolState?.apiProviders || []).filter((p) => p.enabled && !p.inCooldown && (p.hasKey || p.provider === 'strata' || p.provider === 'custom'));
   const activeCliAccounts = (poolState?.cliAccounts || []).filter((a) => a.enabled && !a.inCooldown);
   const activeWebChannels = (poolState?.webAiChannels || []).filter((w) => w.enabled);
   const desktopNodes = roster.filter((r) => r.deviceType !== 'mobile' && r.platform !== 'android');
@@ -613,6 +686,11 @@ export function selectSmartComputeStrategy({
     .sort((a, b) => (b.vramGb || 0) - (a.vramGb || 0));
   const cliNodes = desktopNodes.filter((r) => (r.clis?.length || 0) > 0);
   const selfNode = desktopNodes.find((r) => r.isSelf) || desktopNodes[0] || roster[0];
+  const strataProviders = activeApis.filter((p) => p.provider === 'strata');
+  const strataRosterNode = desktopNodes.find((r) => Boolean(r.strataAvailable)) || null;
+  const hasStrata = Boolean(strataRosterNode || strataProviders.length > 0);
+  const strataTargetNode = strataRosterNode || selfNode || desktopNodes[0] || null;
+  const strataModel = strataRosterNode?.strataModels?.[0] || strataProviders[0]?.model || 'auto';
 
   const quotaGraph = aiPool && typeof aiPool.buildCliQuotaGraph === 'function'
     ? aiPool.buildCliQuotaGraph({ nodes: roster })
@@ -668,6 +746,61 @@ export function selectSmartComputeStrategy({
         recommendedWorkerEngine: preferredLead.engine
       };
     }
+  }
+
+  // Case 0A1: AI Image Generation (Gemini/Imagen Free API + Web fallback + Mesh Hub sharing)
+  if (intent.wantsImageGen && (selfNode || roster[0])) {
+    const host = selfNode || desktopNodes[0] || roster[0];
+    return {
+      intent,
+      heaviness,
+      escalationChain,
+      leadAi: {
+        nodeId: host.nodeId,
+        nodeName: host.nodeName,
+        engine: 'image-gen',
+        model: 'Gemini / Imagen'
+      },
+      reason: '🎨 Yêu cầu tạo ảnh AI → dùng Gemini/Imagen API miễn phí (hoặc fallback kênh Web)',
+      recommendedWorkerEngine: 'image-gen'
+    };
+  }
+
+  // Case 0A2: Android Gemini Worker (use Gemini app on linked Android phone)
+  if (intent.wantsAndroidGemini) {
+    const androidNode = roster.find((r) => r.platform === 'android' || r.deviceType === 'mobile');
+    if (androidNode) {
+      return {
+        intent,
+        heaviness,
+        escalationChain,
+        leadAi: {
+          nodeId: androidNode.nodeId,
+          nodeName: androidNode.nodeName,
+          engine: 'android-gemini',
+          model: 'Gemini Android'
+        },
+        reason: `💎 Chạy qua ứng dụng Gemini trên điện thoại "${androidNode.nodeName}"`,
+        recommendedWorkerEngine: 'android-gemini'
+      };
+    }
+  }
+
+  // Case 0A3: Explicit Strata AI (:11435) request
+  if (intent.wantsStrata && hasStrata && strataTargetNode) {
+    return {
+      intent,
+      heaviness,
+      escalationChain,
+      leadAi: {
+        nodeId: strataTargetNode.nodeId,
+        nodeName: strataTargetNode.nodeName,
+        engine: 'strata',
+        model: strataModel
+      },
+      reason: `⚡ Dùng Strata AI (:11435) trên ${strataTargetNode.nodeName} theo yêu cầu`,
+      recommendedWorkerEngine: 'strata'
+    };
   }
 
   // Case 0A: Explicit Web AI ("bản web", Gemini Web, ChatGPT Web...)
@@ -782,21 +915,62 @@ export function selectSmartComputeStrategy({
     }
   }
 
-  // Case 1B: Strong Local GPU available and user did NOT explicitly request External API / Cloud-First -> keep Local AI busy!
-  if (bestLocal && localStrong && !intent.wantsApiOrRotate && !preferExternal) {
-    return {
-      intent,
-      heaviness,
-      escalationChain,
-      leadAi: {
-        nodeId: bestLocal.nodeId,
-        nodeName: bestLocal.nodeName,
-        engine: 'local-ai',
-        model: bestLocal.activeModel || bestLocal.models[0]
-      },
-      reason: `Ưu tiên Local AI GPU (${bestLocal.nodeName} • ${bestLocal.activeModel || bestLocal.models[0]}, ${bestLocal.vramGb}GB VRAM) miễn phí & sẵn sàng`,
-      recommendedWorkerEngine: 'local-ai'
-    };
+  // Case 1B: Strong Local GPU available and user did NOT explicitly request External API / Cloud-First -> compare Ollama vs Strata speed & user preference!
+  const prefLocalEng = String(bestLocal?.preferredLocalEngine || strataRosterNode?.preferredLocalEngine || 'auto').toLowerCase();
+  if ((bestLocal || hasStrata) && (localStrong || hasStrata) && !intent.wantsApiOrRotate && !preferExternal) {
+    if (hasStrata && strataTargetNode) {
+      const cmp = compareLocalEnginesSpeed({
+        ollamaNode: bestLocal,
+        strataInfo: strataRosterNode ? { available: true, latencyMs: strataRosterNode.strataLatencyMs || 0 } : null,
+        strataProvider: strataProviders[0] || null,
+        preferredEngine: prefLocalEng
+      });
+      if (cmp.preferred === 'strata') {
+        return {
+          intent,
+          heaviness,
+          escalationChain,
+          leadAi: {
+            nodeId: strataTargetNode.nodeId,
+            nodeName: strataTargetNode.nodeName,
+            engine: 'strata',
+            model: strataModel
+          },
+          reason: `⚡ ${cmp.reason}`,
+          recommendedWorkerEngine: 'strata'
+        };
+      }
+      if (cmp.preferred === 'ollama' && prefLocalEng === 'ollama' && bestLocal) {
+        return {
+          intent,
+          heaviness,
+          escalationChain,
+          leadAi: {
+            nodeId: bestLocal.nodeId,
+            nodeName: bestLocal.nodeName,
+            engine: 'local-ai',
+            model: bestLocal.activeModel || bestLocal.models[0]
+          },
+          reason: `🦙 ${cmp.reason}`,
+          recommendedWorkerEngine: 'local-ai'
+        };
+      }
+    }
+    if (bestLocal && localStrong) {
+      return {
+        intent,
+        heaviness,
+        escalationChain,
+        leadAi: {
+          nodeId: bestLocal.nodeId,
+          nodeName: bestLocal.nodeName,
+          engine: 'local-ai',
+          model: bestLocal.activeModel || bestLocal.models[0]
+        },
+        reason: `Ưu tiên Local AI GPU (${bestLocal.nodeName} • ${bestLocal.activeModel || bestLocal.models[0]}, ${bestLocal.vramGb}GB VRAM) miễn phí & sẵn sàng`,
+        recommendedWorkerEngine: 'local-ai'
+      };
+    }
   }
 
   // Case 2: Explicit API/Rotate request, cloud-first policy, OR heavy reasoning when local GPU is weak/unavailable

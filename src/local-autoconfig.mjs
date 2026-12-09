@@ -1,7 +1,7 @@
 import os from 'node:os';
 import { normalizeEndpointUrl } from './config.mjs';
 import { extractJsonObject } from './executor.mjs';
-import { getOllamaDetails } from './ai-models.mjs';
+import { getOllamaDetails, getStrataDetails, startLocalStrata } from './ai-models.mjs';
 import { getMachineSettingsStatus } from './control.mjs';
 import { detectMachineSoftwareStatus } from './machine-setup.mjs';
 import { APP_WATCH_PRESETS } from './watchdog.mjs';
@@ -16,6 +16,7 @@ export const ALLOWED_AUTOCONFIG_ACTIONS = new Set([
   'setup_autostart_firewall',
   'install_software',
   'start_ollama',
+  'start_strata',
   'setup_cloudflare_quick',
   'setup_cloudflare_token',
   'setup_cloudflare_domain',
@@ -26,6 +27,7 @@ export const ALLOWED_AUTOCONFIG_ACTIONS = new Set([
 export const ALLOWED_INSTALL_IDS = new Set([
   'cloudflared',
   'ollama',
+  'strata',
   'git',
   'tailscale',
   'rustdesk',
@@ -153,10 +155,11 @@ function parseContextTokensFromText(text = '') {
 export async function collectLocalAutoConfigSnapshot(deps = {}) {
   const config = deps.config || {};
   const tunnelState = deps.tunnel?.getState ? deps.tunnel.getState() : {};
-  const [swStatus, machineSettings, ollamaDetails] = await Promise.all([
+  const [swStatus, machineSettings, ollamaDetails, strataDetails] = await Promise.all([
     detectMachineSoftwareStatus().catch(() => ({ platform: process.platform, items: [], isAdmin: false })),
     getMachineSettingsStatus().catch(() => ({ ok: false, autoSleep: {}, autoScreenOff: {}, autoShutdown: {}, lidAction: {}, powerPlan: {} })),
-    getOllamaDetails(config.ollamaUrl || 'http://127.0.0.1:11434').catch(() => ({ available: false, models: [], loadedModels: [] }))
+    getOllamaDetails(config.ollamaUrl || 'http://127.0.0.1:11434').catch(() => ({ available: false, models: [], loadedModels: [] })),
+    getStrataDetails(config.strataUrl || 'http://127.0.0.1:11435').catch(() => ({ available: false, installed: false, models: [], loadedModels: [] }))
   ]);
 
   const swMap = new Map((swStatus.items || []).map((it) => [it.id, it]));
@@ -179,6 +182,7 @@ export async function collectLocalAutoConfigSnapshot(deps = {}) {
   );
   const watchdogReady = Boolean(wdSettings.enabled && wdSettings.autoHealSelf);
   const ollamaRunning = Boolean(ollamaDetails?.available);
+  const strataRunning = Boolean(strataDetails?.available);
 
   const checklist = {
     alwaysOn247: {
@@ -217,6 +221,16 @@ export async function collectLocalAutoConfigSnapshot(deps = {}) {
         : ollamaItem?.installed
           ? 'Đã cài nhưng chưa khởi động dịch vụ Ollama'
           : 'Chưa cài Ollama'
+    },
+    localAiStrata: {
+      ok: strataRunning,
+      installed: Boolean(strataDetails?.installed || strataRunning),
+      label: 'Local AI (Strata :11435)',
+      detail: strataRunning
+        ? `Đang chạy tại ${strataDetails.baseUrl} (${(strataDetails.models || []).length} model)`
+        : strataDetails?.installed
+          ? 'Đã cài Strata nhưng chưa khởi động dịch vụ ở :11435'
+          : 'Chưa cài Strata AI'
     }
   };
 
@@ -268,6 +282,15 @@ export async function collectLocalAutoConfigSnapshot(deps = {}) {
       available: ollamaRunning,
       models: (ollamaDetails.models || []).map((m) => m.name || m).filter(Boolean).slice(0, 20),
       activeModel: config.activeModel || ollamaDetails.loadedModels?.[0]?.name || ''
+    },
+    strata: {
+      installed: Boolean(strataDetails?.installed || strataRunning),
+      available: strataRunning,
+      baseUrl: strataDetails?.baseUrl || 'http://127.0.0.1:11435',
+      apiBaseUrl: strataDetails?.apiBaseUrl || 'http://127.0.0.1:11435/v1',
+      models: (strataDetails?.models || []).map((m) => m.name || m).filter(Boolean).slice(0, 20),
+      activeModel: strataDetails?.activeModel || '',
+      latencyMs: strataDetails?.latencyMs || null
     },
     watchdog: {
       enabled: Boolean(wdSettings.enabled),
@@ -475,6 +498,19 @@ export function buildHeuristicAutoConfigPlan(idea = '', snapshot = {}, overrides
         'start_ollama',
         'Khởi động dịch vụ Ollama Local AI',
         'Ollama đã cài trên máy nhưng chưa chạy tại :11434.',
+        {},
+        'low'
+      )
+    );
+  }
+
+  // 6B. Start Strata if installed & requested
+  if (/\bstrata\b/i.test(lower) && snapshot?.strata?.installed && !snapshot?.strata?.available) {
+    steps.push(
+      makeStep(
+        'start_strata',
+        'Khởi động dịch vụ Strata AI (:11435)',
+        'Strata đã cài trên máy nhưng chưa chạy song song tại :11435.',
         {},
         'low'
       )
@@ -779,6 +815,7 @@ function sanitizeParamsForAction(action, rawParams = {}, secrets = {}) {
       return { id };
     }
     case 'start_ollama':
+    case 'start_strata':
       return {};
     case 'setup_cloudflare_quick':
       return {};
@@ -1172,6 +1209,13 @@ export async function applyLocalAutoConfigPlan({
         const out = await startLocalOllama(config.ollamaUrl);
         invalidateSystemProfileCache?.();
         results.push({ id: step.id, action: step.action, title: step.title, status: out?.ok ? 'done' : 'warning', message: out?.message || out?.error || 'Đã khởi động Ollama.' });
+        continue;
+      }
+
+      if (step.action === 'start_strata') {
+        const out = await startLocalStrata(config.strataUrl || 'http://127.0.0.1:11435');
+        invalidateSystemProfileCache?.();
+        results.push({ id: step.id, action: step.action, title: step.title, status: out?.ok ? 'done' : 'warning', message: out?.message || out?.error || 'Đã khởi động Strata AI.' });
         continue;
       }
 

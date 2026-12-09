@@ -13,6 +13,8 @@ export const ACTION_META = {
   'cli-rotate': { icon: '🔄', label: 'Xoay vòng CLI / Tài khoản', color: 'teal' },
   'send-file': { icon: '📤', label: 'Gửi file / Đồng bộ patch', color: 'amber' },
   'mobile-act': { icon: '📱', label: 'Điều khiển Android Agent', color: 'emerald' },
+  'android-gemini': { icon: '💎', label: 'Android Gemini Worker', color: 'emerald' },
+  'image-gen': { icon: '🎨', label: 'Tạo ảnh AI', color: 'purple' },
   verify: { icon: '✅', label: 'Kiểm tra & Chạy test', color: 'green' },
   watchdog: { icon: '🐕', label: 'Watchdog cứu hộ', color: 'orange' }
 };
@@ -41,10 +43,11 @@ const API_VENDOR_META = {
   mistral: { label: 'Mistral API', icon: '🌊' },
   perplexity: { label: 'Perplexity', icon: '🔍' },
   huggingface: { label: 'HuggingFace', icon: '🤗' },
+  strata: { label: 'Strata AI', icon: '⚡' },
   custom: { label: 'Custom API', icon: '☁️' }
 };
 
-export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState = null, runningFlow = null, recentActivity = null, activeFlows = [] } = {}) {
+export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState = null, runningFlow = null, recentActivity = null, activeFlows = [], allNodes = [] } = {}) {
   if (!node) return [];
   const services = [];
   const isSelf = Boolean(node.isSelf);
@@ -79,6 +82,25 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     });
   }
 
+  // 1B. Strata AI (:11435) running alongside Ollama
+  const strataOn = Boolean(node.strata?.available);
+  if (strataOn) {
+    const strataModels = Array.isArray(node.strata?.models) ? node.strata.models : [];
+    const strataModel = node.strata?.activeModel || strataModels[0]?.name || strataModels[0]?.id || ':11435';
+    const isRunningStrata = Boolean(hasFlowEngine('strata'));
+    services.push({
+      id: 'strata-ai',
+      kind: 'local',
+      label: 'Strata AI',
+      icon: '⚡',
+      detail: node.strata?.latencyMs ? `${strataModel} (${node.strata.latencyMs}ms)` : strataModel,
+      status: isRunningStrata ? 'active' : 'configured',
+      active: isRunningStrata,
+      configured: true,
+      verified: true
+    });
+  }
+
   // 2. Installed AI CLIs & Software Agents (Antigravity, Claude Code, OpenCode, Gemini, Codex, OpenClaw, Hermes)
   const cliAccounts = Array.isArray(aiPoolPublic?.cliAccounts) ? aiPoolPublic.cliAccounts : [];
   const nodeAssign = aiPoolPublic?.nodeAssignmentsMap?.[nodeId] || null;
@@ -86,7 +108,16 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
   const seenIds = new Set(['local-ai']);
 
   const agentsObj = node.agents && typeof node.agents === 'object' ? node.agents : {};
-  for (const ag of Object.values(agentsObj)) {
+  const cliEntries = Object.values(agentsObj).filter((ag) => ag && ag.available);
+  if (Array.isArray(node.clis)) {
+    for (const cid of node.clis) {
+      const cleanId = String(cid || '').trim().toLowerCase();
+      if (cleanId && !cliEntries.some((x) => String(x.id || '').toLowerCase() === cleanId)) {
+        cliEntries.push({ id: cleanId, available: true, version: 'installed' });
+      }
+    }
+  }
+  for (const ag of cliEntries) {
     if (!ag || !ag.available) continue;
     const cliId = String(ag.id || '').toLowerCase();
     if (!cliId || seenIds.has(cliId)) continue;
@@ -159,6 +190,7 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     nodeActiveFlows.some((f) => f.actionType === 'api-call' && f.fromNodeId === nodeId)
   );
   for (const [provKey, grp] of groupedApis.entries()) {
+    if (provKey === 'strata' && strataOn) continue;
     const meta = API_VENDOR_META[provKey] || { label: `${provKey.toUpperCase()} API`, icon: '☁️' };
     const readyItems = grp.items.filter((x) => !x.inCooldown);
     const allCd = grp.items.length > 0 && readyItems.length === 0;
@@ -182,6 +214,90 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
       active: isApiActive,
       configured: true,
       verified: anyVerified
+    });
+  }
+
+  // 3B. Hub-shared External APIs available to non-Hub / member nodes (e.g., 3080 using Hub's shared Gemini API)
+  if (node.deviceType !== 'browser' && node.online !== false) {
+    const sharedFromPool = (aiPoolPublic?.apiProviders || []).filter((p) => {
+      if (!p || p.enabled === false || p.shareWithMesh === false) return false;
+      if (p.hasKey === false && p.provider !== 'custom') return false;
+      const assigned = String(p.assignedNodeId || '').trim();
+      return !assigned || assigned !== nodeId;
+    });
+    const peerSharers = (Array.isArray(allNodes) ? allNodes : []).filter((pNode) => {
+      if (!pNode || pNode.nodeId === nodeId || pNode.online === false) return false;
+      const sCnt = Number(pNode.aiPoolSummary?.sharedApiCount || 0);
+      const cfgApis = Array.isArray(pNode.aiPoolSummary?.configuredApis) ? pNode.aiPoolSummary.configuredApis : [];
+      return sCnt > 0 || cfgApis.some((a) => a && a.enabled !== false && a.shareWithMesh !== false);
+    });
+    const selfNodeInCluster = (Array.isArray(allNodes) ? allNodes : []).find((x) => x && x.isSelf);
+    const hasOwnDirectApi = rawApis.length > 0;
+
+    let hubLabel = '';
+    let sharedItems = [];
+    if (!isSelf && sharedFromPool.length > 0 && !hasOwnDirectApi) {
+      hubLabel = selfNodeInCluster?.nodeName || 'Hub';
+      sharedItems = sharedFromPool;
+    } else if (peerSharers.length > 0) {
+      const hubSharer = peerSharers.find((p) => !p.isSelf) || peerSharers[0];
+      const peerApis = Array.isArray(hubSharer.aiPoolSummary?.configuredApis)
+        ? hubSharer.aiPoolSummary.configuredApis.filter((a) => a && a.enabled !== false && a.shareWithMesh !== false)
+        : [];
+      if (!hasOwnDirectApi || !isSelf) {
+        hubLabel = hubSharer.nodeName || hubSharer.nodeId || 'Hub';
+        sharedItems = peerApis.length > 0
+          ? peerApis
+          : [{ provider: 'api', name: 'API Pool', model: `${hubSharer.aiPoolSummary?.sharedApiCount || 1} API`, inCooldown: false, verified: true }];
+      }
+    }
+
+    if (sharedItems.length > 0) {
+      const readyShared = sharedItems.filter((x) => !x.inCooldown);
+      const allSharedCd = readyShared.length === 0;
+      const anySharedVerified = sharedItems.some((x) => Boolean(x.verified || (x.stats?.success || 0) > 0));
+      const previewItem = readyShared[0] || sharedItems[0];
+      const provMeta = API_VENDOR_META[String(previewItem?.provider || '').toLowerCase()];
+      const provTitle = provMeta?.label || previewItem?.name || 'External API';
+      const provDetail = previewItem?.model ? `${provTitle} (${previewItem.model})` : provTitle;
+      const sharedCount = Math.max(sharedItems.length, Number(peerSharers[0]?.aiPoolSummary?.sharedApiCount || 0));
+      const isSharedFlowActive = Boolean(
+        nodeActiveFlows.some((f) => f.actionType === 'api-call' && (f.fromNodeId === nodeId || f.toNodeId === nodeId))
+      );
+
+      services.push({
+        id: 'api:hub-shared',
+        kind: 'api-shared',
+        label: 'API dùng chung từ Hub',
+        icon: '☁️',
+        detail: `${hubLabel}: ${provDetail}${sharedCount > 1 ? ` +${sharedCount - 1}` : ''}`,
+        status: isSharedFlowActive ? 'active' : (allSharedCd ? 'cooldown' : 'configured'),
+        active: isSharedFlowActive,
+        configured: true,
+        verified: anySharedVerified,
+        sharedFromHub: true,
+        hubNodeName: hubLabel,
+        sharedCount
+      });
+    }
+  }
+
+  // 3C. Android Gemini Worker badge on online Android devices
+  if ((node.platform === 'android' || node.deviceType === 'mobile') && node.online !== false) {
+    const isAndroidGeminiActive = Boolean(
+      hasFlowEngine('android-gemini') ||
+      nodeActiveFlows.some((f) => f.actionType === 'android-gemini' && (f.fromNodeId === nodeId || f.toNodeId === nodeId))
+    );
+    services.push({
+      id: 'android-gemini',
+      kind: 'cli',
+      label: 'Gemini Android',
+      icon: '💎',
+      detail: node.android?.geminiPackage || 'Android Gemini Worker',
+      status: isAndroidGeminiActive ? 'active' : 'configured',
+      active: isAndroidGeminiActive,
+      configured: true,
+      verified: Boolean(node.android?.geminiInstalled || node.online)
     });
   }
 
@@ -251,7 +367,7 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     });
   }
 
-  const kindRank = { local: 0, api: 1, cli: 2, web: 3, software: 4 };
+  const kindRank = { local: 0, api: 1, 'api-shared': 1.5, cli: 2, web: 3, software: 4 };
   services.sort((a, b) => {
     if (a.active !== b.active) return Number(b.active) - Number(a.active);
     const ka = kindRank[a.kind] ?? 9;
@@ -408,13 +524,17 @@ export class ActivityMatrix {
         n.activeModel ||
         installedModels[0] ||
         (n.platform === 'android' ? 'Android Agent (Rust)' : '');
-      const clis = Object.values(n.agents || {}).filter((a) => a && a.available).map((a) => a.id);
+      const clis = Array.from(new Set([
+        ...Object.values(n.agents || {}).filter((a) => a && a.available).map((a) => String(a.id || '').toLowerCase()),
+        ...(Array.isArray(n.clis) ? n.clis.map((c) => String(c || '').toLowerCase()) : [])
+      ].filter(Boolean)));
       const aiServices = buildNodeAiServices(n, {
         aiPoolPublic,
         ecosystemState: extras?.ecosystemState || null,
         runningFlow: running,
         recentActivity: current,
-        activeFlows: runningFlows
+        activeFlows: runningFlows,
+        allNodes: linkedNodes
       });
 
       return {
@@ -431,6 +551,8 @@ export class ActivityMatrix {
         slot: extras?.nodeToSlot?.[n.nodeId] || (n.isSelf ? 1 : null),
         swarmIds: Array.isArray(n.swarmIds) ? n.swarmIds : [],
         ollamaAvailable: Boolean(n.ollama?.available),
+        strataAvailable: Boolean(n.strata?.available),
+        strataModels: Array.isArray(n.strata?.models) ? n.strata.models.map((m) => m.name || m.id || m) : [],
         loadedModels,
         installedModels,
         clis,

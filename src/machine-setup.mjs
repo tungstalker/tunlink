@@ -21,7 +21,9 @@ import {
   resolveWindowsCmd,
   resolveWindowsPowerShell,
   detectAllAiClis,
-  clearCliDetectCache
+  clearCliDetectCache,
+  getStrataDetails,
+  startLocalStrata
 } from './ai-models.mjs';
 import { clearCachedPythonBinary } from './control.mjs';
 import {
@@ -226,6 +228,16 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         description: 'Chạy AI cục bộ miễn phí trên GPU/CPU và tham gia mạng AI Swarm.',
         commandHint: 'winget install -e --id Ollama.Ollama'
       },
+      {
+        id: 'strata',
+        name: 'Strata AI (:11435)',
+        icon: '⚡',
+        category: 'ai',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Chạy AI cục bộ tốc độ cao ở cổng 11435 (--access lan) song song với Ollama.',
+        commandHint: 'irm https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex'
+      },
       ...aiCliItems
     ];
   }
@@ -312,6 +324,16 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         description: 'Chạy AI cục bộ trên GPU NVIDIA/CPU Ubuntu miễn phí.',
         commandHint: 'curl -fsSL https://ollama.com/install.sh | sh'
       },
+      {
+        id: 'strata',
+        name: 'Strata AI (:11435)',
+        icon: '⚡',
+        category: 'ai',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Chạy AI cục bộ tốc độ cao ở cổng 11435 (--access lan) song song với Ollama.',
+        commandHint: 'bash scripts/setup-strata.sh'
+      },
       ...aiCliItems
     ];
   }
@@ -387,6 +409,16 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         requiresAdmin: false,
         description: 'Chạy mô hình AI cục bộ tối ưu Apple Silicon.',
         commandHint: 'brew install --cask ollama'
+      },
+      {
+        id: 'strata',
+        name: 'Strata AI (:11435)',
+        icon: '⚡',
+        category: 'ai',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Chạy AI cục bộ tốc độ cao ở cổng 11435 (--access lan) song song với Ollama.',
+        commandHint: 'bash scripts/setup-strata.sh'
       },
       ...aiCliItems
     ];
@@ -656,13 +688,14 @@ export async function detectMachineSoftwareStatus() {
   const platform = normalizePlatform(process.platform);
   const catalog = getEssentialSoftwareCatalog(platform);
 
-  const [rustdeskBin, crossdeskBin, tailscaleBin, gitBin, ollamaPort, ollamaCmd, cf, autoStart, pyInfo, linuxTools, aiClis] = await Promise.all([
+  const [rustdeskBin, crossdeskBin, tailscaleBin, gitBin, ollamaPort, ollamaCmd, strataInfo, cf, autoStart, pyInfo, linuxTools, aiClis] = await Promise.all([
     findRustDeskBinary(true).catch(() => null),
     findCrossDeskBinary(true).catch(() => null),
     findTailscaleBinary(true).catch(() => null),
     findGitBinary().catch(() => null),
     probeTcpPort(11434),
     commandExists('ollama', ['--version']),
+    getStrataDetails().catch(() => ({ available: false, installed: false, models: [] })),
     detectCloudflared(),
     detectTunLinkAutoStart(),
     platform === 'win32' ? findPythonWithPillow() : Promise.resolve(null),
@@ -684,6 +717,12 @@ export async function detectMachineSoftwareStatus() {
     tailscale: { installed: Boolean(tailscaleBin), detail: tailscaleBin || '' },
     git: { installed: Boolean(gitBin), detail: gitBin || '' },
     ollama: { installed: Boolean(ollamaPort || ollamaCmd), detail: ollamaPort ? 'Đang chạy (:11434)' : ollamaCmd ? 'Đã cài' : '' },
+    strata: {
+      installed: Boolean(strataInfo?.installed || strataInfo?.available),
+      detail: strataInfo?.available
+        ? `Đang chạy tại ${strataInfo.baseUrl} (${(strataInfo.models || []).length} model)`
+        : (strataInfo?.installed ? 'Đã cài (chưa chạy ở :11435)' : '')
+    },
     cloudflared: cf,
     'tunlink-autostart': autoStart,
     'python-pillow': pyInfo
@@ -1199,6 +1238,39 @@ export async function installMachineSoftware({ id, sudoPassword = '' } = {}) {
   // Cross-Platform AI CLI & Agent Installers (Windows / Linux / macOS)
   if (pkgId.startsWith('cli-') || pkgId === 'app-nod') {
     return installAiCliOnThisMachine(pkgId, { sudoPassword });
+  }
+
+  // Cross-Platform Strata AI (:11435) Installer + Background LAN Service
+  if (pkgId === 'strata') {
+    const env = getEnhancedEnv();
+    if (process.platform === 'win32') {
+      await runWindowsPowerShell(
+        'irm https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex',
+        { requireAdmin: false, timeoutMs: 240000 }
+      );
+      await startLocalStrata().catch(() => null);
+    } else {
+      const setupScript = path.join(ROOT_DIR, 'scripts', 'setup-strata.sh');
+      if (fs.existsSync(setupScript)) {
+        await execFileAsync('bash', [setupScript], { timeout: 240000, env });
+      } else {
+        await execFileAsync('bash', ['-lc', 'curl -fsSL https://github.com/Niko1221/Strata/releases/latest/download/install.sh | sh'], {
+          timeout: 240000,
+          env
+        });
+        await startLocalStrata().catch(() => null);
+      }
+    }
+    const strata = await getStrataDetails().catch(() => ({ available: false, installed: false, models: [] }));
+    return {
+      ok: Boolean(strata.installed || strata.available),
+      strata,
+      message: strata.available
+        ? 'Đã cài đặt & khởi chạy Strata AI tại :11435 (--access lan)!'
+        : (strata.installed
+          ? 'Đã cài xong Strata AI! Bấm "▶️ Bật Strata" nếu dịch vụ chưa tự khởi động.'
+          : 'Đã chạy trình cài đặt Strata AI.')
+    };
   }
 
   // WINDOWS INSTALLERS

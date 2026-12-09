@@ -1,0 +1,37 @@
+{
+  "name": "TunLink Multi-Machine AI Swarm",
+  "description": "Zero-dependency Node.js 20+ ESM AI Swarm, Local/Cloud API Pool, Image Generation & Android Gemini Worker",
+  "runtime": {
+    "node": ">=20.0.0",
+    "packageManager": "none (zero npm dependencies)"
+  },
+  "setupScript": "scripts/env-setup.sh",
+  "setupCommands": [
+    "bash scripts/env-setup.sh"
+  ],
+  "verifySetupCommand": "bash scripts/env-setup.sh --check",
+  "env": {
+    "NODE_ENV": "development",
+    "TUNLINK_HTTP_PORT": "48788"
+  },
+  "ports": [
+    48788,
+    48787
+  ],
+  "requiredTools": [
+    "node",
+    "git",
+    "curl"
+  ],
+  "optionalTools": [
+    "python3",
+    "adb",
+    "ollama",
+    "cloudflared",
+    "scrot",
+    "xdotool",
+    "xclip"
+  ],
+  "startCommand": "node src/launcher.mjs",
+  "testCommand": "node --test tests/multi-ai-escalation-home.test.mjs tests/image-gen-android-gemini.test.mjs tests/android-testbed.test.mjs"
+}

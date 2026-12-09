@@ -260,12 +260,16 @@ export function buildAiRoster(nodes) {
   return (nodes || [])
     .filter((n) => n.online)
     .map((n) => {
-      const cliList = Object.values(n.agents || {})
-        .filter((a) => a && a.available)
-        .map((a) => a.id);
+      const cliList = Array.from(new Set([
+        ...Object.values(n.agents || {}).filter((a) => a && a.available).map((a) => String(a.id || '').toLowerCase()),
+        ...(Array.isArray(n.clis) ? n.clis.map((c) => String(c || '').toLowerCase()) : [])
+      ].filter(Boolean)));
       const engines = [];
       if (n.ollama?.available && (n.ollama.models?.length || 0) > 0) {
         engines.push('local-ai');
+      }
+      if (n.strata?.available) {
+        engines.push('strata');
       }
       if ((n.aiPoolSummary?.sharedApiCount || 0) > 0 || (n.aiPoolSummary?.activeApiCount || 0) > 0) {
         engines.push('external-api');
@@ -278,6 +282,10 @@ export function buildAiRoster(nodes) {
       }
       if (n.platform === 'android' || (Array.isArray(n.capabilities) && n.capabilities.includes('android-ui'))) {
         engines.push('android-agent');
+        engines.push('android-gemini');
+      }
+      if ((n.aiPoolSummary?.sharedApiCount || 0) > 0 || (n.aiPoolSummary?.activeApiCount || 0) > 0 || (n.aiPoolSummary?.activeWebAiCount || 0) > 0) {
+        engines.push('image-gen');
       }
       for (const c of cliList) engines.push(c);
       engines.push('shell');
@@ -290,10 +298,15 @@ export function buildAiRoster(nodes) {
         deviceType: n.deviceType || (n.platform === 'android' ? 'mobile' : 'desktop'),
         capabilities: Array.isArray(n.capabilities) ? n.capabilities : [],
         aiRole: n.aiRole || 'auto',
+        preferredLocalEngine: n.preferredLocalEngine || 'auto',
         gpu: n.gpu?.name || 'CPU',
         vramGb: n.gpu?.vramGb || 0,
         ramGb: n.ram?.totalGb || 0,
         ollamaAvailable: Boolean(n.ollama?.available),
+        strataAvailable: Boolean(n.strata?.available),
+        strataModels: (n.strata?.models || []).map((m) => m.name || m.id || m).filter(Boolean),
+        strataLatencyMs: Number(n.strata?.latencyMs || 0),
+        strataBaseUrl: n.strata?.apiBaseUrl || '',
         activeModel: n.activeModel || n.ollama?.loadedModels?.[0]?.name || n.ollama?.models?.[0]?.name || '',
         models: (n.ollama?.models || []).map((m) => m.name),
         clis: cliList,
@@ -647,7 +660,7 @@ export async function verifyHostProject(config, projectId, verifyCommand = '') {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, getVmClusterOverview = null, runVmClusterOperation = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, getVmClusterOverview = null, runVmClusterOperation = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -667,6 +680,8 @@ export class SwarmOrchestrator {
     this.swarmAlliance = swarmAlliance;
     this.onJobFinished = onJobFinished;
     this.callMeshExternalApi = callMeshExternalApi;
+    this.callMeshGenerateImage = callMeshGenerateImage;
+    this.runAndroidGemini = runAndroidGemini;
     this.matrix = matrix;
     this.worklog = worklog;
     this.workflowEngine = workflowEngine;
@@ -1893,6 +1908,120 @@ export class SwarmOrchestrator {
       }
     }
 
+    if (engine === 'image-gen') {
+      const promptText = prompt || messages?.[messages.length - 1]?.content || '';
+      let res;
+      if (this.callMeshGenerateImage) {
+        res = await this.callMeshGenerateImage({
+          prompt: promptText,
+          model: model && model !== 'Gemini / Imagen' && model !== 'gemini-image' ? model : '',
+          workerNodeId: targetNodeId || cfg.nodeId
+        });
+      } else if (this.aiPool && typeof this.aiPool.generateImage === 'function') {
+        res = await this.aiPool.generateImage({
+          prompt: promptText,
+          workerNodeId: targetNodeId || cfg.nodeId,
+          openUrlFn: openUrlOnMachine,
+          setClipboardFn: setClipboardText
+        });
+      } else {
+        throw new Error('Dịch vụ tạo ảnh AI chưa sẵn sàng.');
+      }
+      const safeAlt = String(promptText || 'Generated Image').replace(/[\[\]\r\n]/g, ' ').slice(0, 80);
+      const replyText = res.imageUrl
+        ? `🎨 **Đã tạo ảnh thành công** (${res.providerName || res.channelName || res.mode} • \`${res.model || 'image'}\`${res.servedByNodeName ? ` qua **${res.servedByNodeName}**` : ''}):\n\n![${safeAlt}](${res.imageUrl})${res.revisedPrompt ? `\n\n> ${res.revisedPrompt}` : ''}`
+        : (res.reply || '🎨 Đã chuyển yêu cầu tạo ảnh sang kênh Web.');
+      return {
+        ok: true,
+        nodeId: res.servedByNodeId || cfg.nodeId,
+        nodeName: res.servedByNodeName || cfg.nodeName,
+        engine: 'image-gen',
+        model: res.model || res.channelName || 'Gemini Image',
+        reply: replyText,
+        imageUrl: res.imageUrl || ''
+      };
+    }
+
+    if (engine === 'android-gemini') {
+      if (!this.runAndroidGemini) {
+        throw new Error('Android Gemini Worker chưa sẵn sàng.');
+      }
+      const promptText = prompt || messages?.[messages.length - 1]?.content || '';
+      const res = await this.runAndroidGemini({
+        prompt: promptText,
+        nodeId: targetNodeId || ''
+      });
+      const imgPart = res.imageUrl ? `\n\n![Gemini Android](${res.imageUrl})` : '';
+      return {
+        ok: true,
+        nodeId: res.nodeId || targetNodeId || cfg.nodeId,
+        nodeName: res.nodeName || resolved.node?.nodeName || 'Android',
+        engine: 'android-gemini',
+        model: res.packageName || 'Gemini Android',
+        reply: `💎 **Gemini Android (${res.nodeName || 'Phone'}):**\n\n${res.reply}${imgPart}`
+      };
+    }
+
+    if (engine === 'strata') {
+      const promptText = prompt || messages?.[messages.length - 1]?.content || '';
+      const targetName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
+      const targetId = resolved.isSelf ? cfg.nodeId : resolved.node.nodeId;
+      const strataBase = resolved.node?.strata?.apiBaseUrl || (resolved.isSelf ? 'http://127.0.0.1:11435/v1' : '');
+      const useModel = (model && model !== 'auto' && model !== 'strata') ? model : (resolved.node?.strata?.activeModel || 'auto');
+      const flowId = this.matrix?.beginFlow({
+        fromNodeId: cfg.nodeId,
+        fromNodeName: cfg.nodeName,
+        toNodeId: targetId,
+        toNodeName: targetName,
+        actionType: 'local-llm',
+        actionLabel: `Chạy Strata AI (${targetName})`,
+        engine: 'strata',
+        model: useModel,
+        detail: String(promptText).slice(0, 90)
+      });
+      try {
+        if (this.callMeshExternalApi && (this.aiPool?.getPublicState()?.apiProviders || []).some((p) => p.enabled && p.provider === 'strata')) {
+          const res = await this.callMeshExternalApi({
+            messages,
+            prompt,
+            model: useModel !== 'auto' ? useModel : '',
+            preferredProvider: 'strata',
+            targetNodeId,
+            workerNodeId: targetNodeId || cfg.nodeId
+          });
+          this.matrix?.endFlow(flowId, { status: 'done', model: `Strata AI: ${res.model}` });
+          return {
+            ok: true,
+            nodeId: res.servedByNodeId || targetId,
+            nodeName: res.servedByNodeName || targetName,
+            engine: 'strata',
+            model: res.model,
+            reply: res.reply
+          };
+        }
+        if (strataBase) {
+          const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
+          const endpoint = strataBase.endsWith('/chat/completions') ? strataBase : `${strataBase.replace(/\/+$/, '')}/chat/completions`;
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: useModel, temperature: 0.2, messages: chatMessages }),
+            signal: AbortSignal.timeout(90000)
+          });
+          const rawText = await res.text();
+          if (!res.ok) throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 220)}`);
+          const data = JSON.parse(rawText);
+          const reply = String(data.choices?.[0]?.message?.content || data.message?.content || '').trim();
+          this.matrix?.endFlow(flowId, { status: 'done', model: `Strata AI: ${useModel}` });
+          return { ok: true, nodeId: targetId, nodeName: targetName, engine: 'strata', model: useModel, reply };
+        }
+        throw new Error('Strata AI (:11435) chưa sẵn sàng trên máy đích.');
+      } catch (err) {
+        this.matrix?.endFlow(flowId, { status: 'error', detail: err.message });
+        throw err;
+      }
+    }
+
     if (engine === 'local-ai') {
       const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: prompt }];
       const targetName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
@@ -2217,6 +2346,55 @@ export class SwarmOrchestrator {
       throw new Error('Cầu nối peerFetch tới Android chưa sẵn sàng.');
     }
 
+    // 3B. Android Gemini Worker (app Gemini on Android phone)
+    if (eng === 'android-gemini') {
+      if (!this.runAndroidGemini) {
+        throw new Error('Android Gemini Worker chưa sẵn sàng.');
+      }
+      const out = await this.runAndroidGemini({
+        prompt: instruction,
+        nodeId: targetNodeId || ''
+      });
+      const imgPart = out.imageUrl ? `\n\n![Gemini Android](${out.imageUrl})` : '';
+      return {
+        ok: true,
+        output: `💎 **Gemini Android (${out.nodeName || 'Phone'}):**\n\n${out.reply}${imgPart}`,
+        model: out.packageName || 'Gemini Android',
+        patches: [],
+        durationMs: Date.now() - startedAt
+      };
+    }
+
+    // 3C. AI Image Generation (Gemini/Imagen API + Web fallback + Mesh sharing)
+    if (eng === 'image-gen') {
+      const res = this.callMeshGenerateImage
+        ? await this.callMeshGenerateImage({ prompt: instruction, model: model && model !== 'Gemini / Imagen' ? model : '', workerNodeId: targetNodeId || cfg.nodeId })
+        : await this.aiPool?.generateImage?.({ prompt: instruction, workerNodeId: targetNodeId || cfg.nodeId, openUrlFn: openUrlOnMachine, setClipboardFn: setClipboardText });
+      if (!res) throw new Error('Dịch vụ tạo ảnh AI chưa sẵn sàng.');
+      const safeAlt = String(instruction || 'Generated Image').replace(/[\[\]\r\n]/g, ' ').slice(0, 80);
+      const output = res.imageUrl
+        ? `🎨 **Đã tạo ảnh** (${res.providerName || res.channelName || res.mode} • \`${res.model || 'image'}\`):\n\n![${safeAlt}](${res.imageUrl})`
+        : (res.reply || '🎨 Đã mở kênh Web để tạo ảnh.');
+      return { ok: true, output, model: res.model || 'Gemini Image', patches: [], durationMs: Date.now() - startedAt };
+    }
+
+    // 3D. Strata AI (:11435) Local Parallel Engine
+    if (eng === 'strata') {
+      const res = await this.callNodeAi({
+        targetNodeId: targetNodeId || cfg.nodeId,
+        engine: 'strata',
+        model: model || 'auto',
+        prompt: instruction
+      });
+      return {
+        ok: true,
+        output: res.reply || '',
+        model: `Strata AI: ${res.model || 'auto'}`,
+        patches: [],
+        durationMs: Date.now() - startedAt
+      };
+    }
+
     // 4. PC Desktop & Browser Control (Local PC OR Remote Linked PC!)
     if (eng === 'computer-control' || eng === 'browser-control') {
       const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
@@ -2447,7 +2625,7 @@ export class SwarmOrchestrator {
       if (n) {
         const eng = preferred.engine || (n.ollamaAvailable ? 'local-ai' : n.clis[0] || 'local-ai');
         const mod = preferred.model || n.activeModel || n.models[0] || '';
-        if (eng === 'external-api' || eng === 'auto-rotate' || eng === 'web-ai' || (eng === 'local-ai' ? n.ollamaAvailable : n.clis.includes(eng))) {
+        if (eng === 'external-api' || eng === 'auto-rotate' || eng === 'web-ai' || eng === 'image-gen' || eng === 'android-gemini' || eng === 'strata' || (eng === 'local-ai' ? n.ollamaAvailable : n.clis.includes(eng))) {
           return { nodeId: n.nodeId, nodeName: n.nodeName, engine: eng, model: mod };
         }
       }
@@ -3250,7 +3428,8 @@ export class SwarmOrchestrator {
       '2. Tác vụ nhanh, riêng tư, miễn phí, Daily Task hoặc khi máy có GPU/Ollama đang rảnh → ưu tiên dùng engine="local-ai" để tận dụng Local AI GPU không tốn quota.',
       '3. Tác vụ suy luận sâu / code lớn / nhiều bước / vượt khả năng Local AI → kiểm tra Bảng Quota CLI trước! Dùng engine="external-api" hoặc engine="auto-rotate" (xoay vòng gemini, claude, opencode, agy, codex) hoặc engine="web-ai" (bản Web); tuyệt đối TRÁNH CLI đang 0% quota / cooldown.',
       '4. Mở web, tìm kiếm trên trình duyệt, mở phần mềm PC, bấm chuột/gõ phím, chụp màn hình, xem cấu hình/tiến trình, chỉnh âm lượng/clipboard → dùng engine="computer-control" kèm mảng "actions" cụ thể (open_url, browser_search, fetch_web, launch_app, click, type, key, clipboard_get, clipboard_set, telemetry, processes, screenshot, power, shell).',
-      '5. Bất kỳ việc nào cần làm trên ĐIỆN THOẠI ANDROID (mở app, đọc thông báo, vuốt/bấm màn hình, mở link trên ĐT, dùng môi trường Android) → dùng engine="android-agent" và chọn nodeId của máy [📱 ANDROID] đang online.',
+      '5. Bất kỳ việc nào cần làm trên ĐIỆN THOẠI ANDROID (mở app, đọc thông báo, vuốt/bấm màn hình, mở link trên ĐT, dùng môi trường Android) → dùng engine="android-agent" và chọn nodeId của máy [📱 ANDROID] đang online. Nếu muốn hỏi/tận dụng ứng dụng Gemini trên điện thoại → dùng engine="android-gemini".',
+      '5B. Khi người dùng yêu cầu TẠO ẢNH / VẼ ẢNH (text-to-image) → dùng engine="image-gen".',
       '6. Việc chuyên biệt cho phần mềm/Agent ngoài (NOD, Unsloth, OpenClaw, Hermes hoặc Agent tùy chỉnh) → dùng engine="ecosystem:<id>".',
       '7. Backup thiết bị lên Google Drive/OneDrive hoặc thao tác Cloud/GitHub → dùng engine="cloud-action".',
       '8. Khi cần tạo/bật/tắt/kiểm tra máy ảo hoặc chạy thử nghiệm code/lệnh trong môi trường cô lập (sandbox/VM) → dùng engine="vm-agent" kèm mảng "actions" (op: "list"|"create"|"start"|"stop"|"restart"|"exec", hostNodeId, name, engine, template, command).',
@@ -3266,7 +3445,7 @@ export class SwarmOrchestrator {
       '      "role": "researcher | coder | reviewer | tester",',
       '      "deps": [],',
       '      "targetNodeId": "đúng nodeId trong danh sách (PC hoặc Android)",',
-      '      "engine": "local-ai | external-api | auto-rotate | web-ai | computer-control | vm-agent | android-agent | cloud-action | ecosystem:<id> | agy | claude | codex | gemini | opencode | openclaw | hermes | shell",',
+      '      "engine": "local-ai | external-api | auto-rotate | web-ai | image-gen | computer-control | vm-agent | android-agent | android-gemini | cloud-action | ecosystem:<id> | agy | claude | codex | gemini | opencode | openclaw | hermes | shell",',
       '      "model": "tên model Ollama nếu engine=local-ai",',
       '      "actions": [{"action":"open_url","url":"https://..."}],',
       '      "readFiles": [],',
@@ -3516,7 +3695,7 @@ export class SwarmOrchestrator {
         }
       }
 
-      if (eng === 'android-agent') {
+      if (eng === 'android-agent' || eng === 'android-gemini') {
         if (targetNode.deviceType !== 'mobile' && targetNode.platform !== 'android' && androidNodes.length > 0) {
           targetNode = androidNodes[0];
         }
@@ -3524,7 +3703,7 @@ export class SwarmOrchestrator {
         if (targetNode.deviceType === 'mobile' || targetNode.platform === 'android') {
           targetNode = selfNode || targetNode;
         }
-      } else if (eng === 'external-api' || eng === 'auto-rotate' || eng === 'web-ai' || eng === 'shell') {
+      } else if (eng === 'external-api' || eng === 'auto-rotate' || eng === 'web-ai' || eng === 'image-gen' || eng === 'strata' || eng === 'shell') {
         if (targetNode.deviceType === 'mobile' && eng !== 'shell') {
           targetNode = selfNode || targetNode;
         }

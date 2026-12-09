@@ -332,11 +332,35 @@
           verified: true
         });
       }
+      if (n.strata?.available || matN?.strataAvailable) {
+        const strataModels = Array.isArray(n.strata?.models)
+          ? n.strata.models.map((m) => m.name || m.id || m)
+          : (Array.isArray(matN?.strataModels) ? matN.strataModels : []);
+        const isStrataRun = Boolean(matN?.state === 'running' && String(matN.activeEngine || '').toLowerCase() === 'strata');
+        out.push({
+          id: 'strata-ai',
+          kind: 'local',
+          label: 'Strata AI',
+          icon: '⚡',
+          detail: n.strata?.activeModel || strataModels[0] || ':11435',
+          status: isStrataRun ? 'active' : 'configured',
+          active: isStrataRun,
+          configured: true,
+          verified: true
+        });
+      }
       const cliLabels = { agy: 'Antigravity', claude: 'Claude Code', opencode: 'OpenCode', gemini: 'Gemini CLI', codex: 'Codex', openclaw: 'OpenClaw', hermes: 'Hermes' };
       const cliIcons = { agy: '🚀', claude: '🟠', opencode: '⚡', gemini: '💎', codex: '🟢', openclaw: '🦞', hermes: '🪽' };
-      for (const ag of Object.values(n.agents || {})) {
-        if (!ag || !ag.available) continue;
+      const cliSeen = new Set();
+      const cliCandidates = [
+        ...Object.values(n.agents || {}).filter((ag) => ag && ag.available).map((ag) => ({ id: ag.id, version: ag.version })),
+        ...(Array.isArray(n.clis) ? n.clis.map((cid) => ({ id: cid, version: 'installed' })) : []),
+        ...(Array.isArray(matN?.clis) ? matN.clis.map((cid) => ({ id: cid, version: 'installed' })) : [])
+      ];
+      for (const ag of cliCandidates) {
         const cid = String(ag.id || '').toLowerCase();
+        if (!cid || cliSeen.has(cid)) continue;
+        cliSeen.add(cid);
         const isRun = Boolean(matN?.state === 'running' && String(matN.activeEngine || '').toLowerCase() === cid);
         out.push({
           id: cid,
@@ -415,7 +439,7 @@
       const activeLlmName = loadedModels[0]?.name || (matN?.state === 'running' && matN?.activeEngine === 'local-ai' ? matN.activeModel : '');
       const hasRunningLlm = Boolean(loadedModels.length > 0 || (matN?.state === 'running' && matN?.activeEngine === 'local-ai'));
       const services = buildFallbackServices(n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm);
-      const visibleSatCount = Math.min(6, services.length + (services.length > 6 ? 1 : 0));
+      const visibleSatCount = Math.min(8, services.length + (services.length > 8 ? 1 : 0));
       // When >= 4 satellites, arrange into 2 columns (max 3 rows high) so vertical span stays compact!
       const rowSlots = visibleSatCount >= 4 ? Math.ceil(visibleSatCount / 2) : Math.max(1, visibleSatCount);
       const blockHeight = Math.max(110, rowSlots * 74);
@@ -489,15 +513,15 @@
       });
 
       // Fan out ALL configured & active AI / API / Web / Software satellites around the machine!
-      const satItems = services.length > 6
+      const satItems = services.length > 8
         ? [
-            ...services.slice(0, 5),
+            ...services.slice(0, 7),
             {
               id: 'more',
               kind: 'software',
-              label: `+${services.length - 5} công cụ khác`,
+              label: `+${services.length - 7} công cụ khác`,
               icon: '➕',
-              detail: services.slice(5).map((s) => s.label).join(', '),
+              detail: services.slice(7).map((s) => s.label).join(', '),
               status: 'configured',
               active: false,
               configured: true,
@@ -509,6 +533,7 @@
       const SAT_ICON_CLS = {
         llm: 'topo-icon-llm',
         api: 'topo-icon-api',
+        'api-shared': 'topo-icon-api',
         web: 'topo-icon-web',
         cli: 'topo-icon-cli',
         software: 'topo-icon-software'
@@ -518,7 +543,7 @@
       let usedLegacyCliEdge = false;
 
       satItems.forEach((svc, sIdx) => {
-        const satKind = svc.kind === 'local' ? 'llm' : (svc.kind === 'api' ? 'api' : (svc.kind === 'web' ? 'web' : (svc.kind === 'cli' ? 'cli' : 'software')));
+        const satKind = svc.kind === 'local' ? 'llm' : ((svc.kind === 'api' || svc.kind === 'api-shared') ? 'api' : (svc.kind === 'web' ? 'web' : (svc.kind === 'cli' ? 'cli' : 'software')));
         const satId = `sat-${n.nodeId}-${svc.id}`;
         const satTone = satKind === 'llm' ? 'cyan' : (satKind === 'api' ? 'purple' : (satKind === 'web' ? 'cyan' : (satKind === 'cli' ? 'amber' : 'emerald')));
         const colIdx = useTwoCols ? Math.floor(sIdx / rowsPerCol) : 0;

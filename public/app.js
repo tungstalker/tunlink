@@ -3503,6 +3503,10 @@ function switchWorkspaceTab(tabId, { pushHistory = true } = {}) {
   } else if (tabId !== 'tab-model-lab' && typeof window.onModelLabTabHidden === 'function') {
     window.onModelLabTabHidden();
   }
+  if (tabId === 'tab-aipool') {
+    if (typeof window.refreshGeneratedImagesGallery === 'function') window.refreshGeneratedImagesGallery();
+    if (typeof window.scanAndroidGeminiWorker === 'function') window.scanAndroidGeminiWorker({ silent: true });
+  }
   if (tabId === 'tab-alliance' && typeof window.onAllianceTabShown === 'function') {
     window.onAllianceTabShown();
   } else if (tabId !== 'tab-alliance' && typeof window.onAllianceTabHidden === 'function') {
@@ -5502,6 +5506,87 @@ function renderMobileChatAndSwarm() {
       : '<p class="muted">Chưa có tin nhắn liên-AI nào.</p>';
   }
 }
+
+window.setNodeLocalEngine = async function (nodeId, engine, { syncLeadAi = true } = {}) {
+  const cleanEngine = String(engine || 'auto').toLowerCase();
+  const labelMap = { auto: '🤖 Tự động', ollama: '🦙 Ollama (:11434)', strata: '⚡ Strata (:11435)' };
+  try {
+    const res = await slotApiFetch('/api/ai-control/set-local-engine', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId, engine: cleanEngine, syncLeadAi })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Không đổi được động cơ Local AI');
+    const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+    if (targetNode) targetNode.preferredLocalEngine = cleanEngine;
+    if (data.leadAi && meshData?.swarm) meshData.swarm.leadAi = data.leadAi;
+    updateHomeDetailHeader(nodeId);
+    showToast(`✅ Đã chuyển động cơ AI sang ${labelMap[cleanEngine] || cleanEngine}!`);
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.installStrataOnNode = async function (nodeId, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = '⏳ Đang cài Strata...';
+  }
+  showToast('⚡ Đang cài đặt & khởi chạy Strata AI (:11435 --access lan)...');
+  try {
+    const res = await slotApiFetch('/api/mesh/machine/software/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId, id: 'strata' })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Cài Strata AI thất bại');
+    const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+    if (targetNode && data.strata) targetNode.strata = data.strata;
+    showToast(`✅ ${data.message || 'Đã cài xong Strata AI!'}`);
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      if (btnEl.textContent === '⏳ Đang cài Strata...') btnEl.textContent = origText;
+    }
+  }
+};
+
+window.startStrataOnNode = async function (nodeId, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = '⏳ Đang bật Strata...';
+  }
+  try {
+    const res = await slotApiFetch('/api/ai-control/start-strata', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Không khởi động được Strata AI');
+    const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+    if (targetNode && data.strata) targetNode.strata = data.strata;
+    showToast(`✅ ${data.message || 'Đã bật Strata AI (:11435)!'}`);
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      if (btnEl.textContent === '⏳ Đang bật Strata...') btnEl.textContent = origText;
+    }
+  }
+};
 
 window.switchNodeModel = async function (nodeId, explicitModel = '', opts = {}) {
   const sel = opts.selectEl || document.getElementById(`fleet-model-${nodeId}`);
@@ -8772,6 +8857,174 @@ window.openWebAiChannel = async (id) => {
   }
   fetchMesh();
 };
+
+// =========================================================
+// AI IMAGE GENERATION & ANDROID GEMINI WORKER UI
+// =========================================================
+window.refreshGeneratedImagesGallery = async () => {
+  const gallery = document.getElementById('ap-img-gallery');
+  if (!gallery) return;
+  try {
+    const res = await fetch('/api/ai-pool/images');
+    const data = await res.json().catch(() => ({}));
+    const list = Array.isArray(data.images) ? data.images : [];
+    if (list.length === 0) {
+      gallery.innerHTML = '<p class="muted small-text">Chưa có ảnh nào được tạo trên máy này.</p>';
+      return;
+    }
+    gallery.innerHTML = list.slice(0, 12).map((img) => `
+      <a class="ap-img-thumb" href="${escapeHtml(img.imageUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(img.fileName)}">
+        <img src="${escapeHtml(img.imageUrl)}" alt="${escapeHtml(img.fileName)}" loading="lazy" />
+      </a>
+    `).join('');
+  } catch {}
+};
+
+document.getElementById('aipool-imagegen-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const prompt = document.getElementById('ap-img-prompt')?.value.trim() || '';
+  const channel = document.getElementById('ap-img-channel')?.value || 'auto';
+  const aspectRatio = document.getElementById('ap-img-aspect')?.value || '1:1';
+  const btn = document.getElementById('btn-ap-img-submit');
+  const pill = document.getElementById('ap-img-status-pill');
+  const resultEl = document.getElementById('ap-img-result');
+  if (!prompt) return;
+
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang tạo ảnh...'; }
+  if (pill) { pill.textContent = '⏳ Đang tạo...'; pill.className = 'pill pill-busy'; }
+  try {
+    const res = await fetch('/api/ai-pool/generate-image', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt, channel, aspectRatio })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Tạo ảnh thất bại');
+
+    if (resultEl) {
+      resultEl.classList.remove('hidden');
+      if (data.imageUrl) {
+        resultEl.innerHTML = `
+          <div class="ap-img-preview-box">
+            <img src="${escapeHtml(data.imageUrl)}" alt="${escapeHtml(prompt)}" />
+            <div class="ap-img-meta">
+              <span class="pill pill-ok">✅ ${escapeHtml(data.providerName || data.channelName || data.mode || 'API')} • ${escapeHtml(data.model || '')}${data.servedByNodeName ? ` (qua ${escapeHtml(data.servedByNodeName)})` : ''}</span>
+              <a class="btn btn-secondary btn-xs" href="${escapeHtml(data.imageUrl)}" download="${escapeHtml(data.fileName || 'generated.png')}">⬇️ Tải ảnh</a>
+            </div>
+          </div>`;
+      } else {
+        resultEl.innerHTML = `
+          <div class="guide-box">
+            🎨 Đã chuyển sang kênh Web <strong>${escapeHtml(data.channelName || 'Gemini Web')}</strong> và sao chép prompt.
+            ${data.url ? `<a href="${escapeHtml(data.url)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-xs" style="margin-left:8px;">🌐 Mở Web AI</a>` : ''}
+          </div>`;
+        if (data.url) window.open(data.url, '_blank', 'noopener,noreferrer');
+      }
+    }
+    if (pill) { pill.textContent = '✅ Hoàn tất'; pill.className = 'pill pill-ok'; }
+    showToast('🎨 Đã tạo ảnh thành công!');
+    window.refreshGeneratedImagesGallery();
+  } catch (err) {
+    if (pill) { pill.textContent = '⚠️ Lỗi'; pill.className = 'pill pill-err'; }
+    if (resultEl) {
+      resultEl.classList.remove('hidden');
+      resultEl.innerHTML = `<div class="guide-box">❌ ${escapeHtml(err.message)}</div>`;
+    }
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🎨 Tạo ảnh ngay'; }
+  }
+});
+
+window.scanAndroidGeminiWorker = async ({ silent = false } = {}) => {
+  const pill = document.getElementById('ap-andgem-status-pill');
+  const listEl = document.getElementById('ap-andgem-devices');
+  const selEl = document.getElementById('ap-andgem-node');
+  if (!listEl) return;
+  if (!silent && pill) {
+    pill.textContent = '⏳ Đang quét...';
+    pill.className = 'pill pill-busy';
+  }
+  try {
+    const res = await fetch('/api/android/gemini-worker/status');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Lỗi quét điện thoại Android');
+    const devices = Array.isArray(data.devices) ? data.devices : [];
+    if (pill) {
+      pill.textContent = `${data.onlineCount || 0}/${data.count || 0} ĐT Online (${data.geminiReadyCount || 0} có Gemini)`;
+      pill.className = `pill ${(data.onlineCount || 0) > 0 ? 'pill-ok' : 'pill-idle'}`;
+    }
+    if (selEl) {
+      const prevVal = selEl.value;
+      selEl.innerHTML = '<option value="">📱 Tự chọn điện thoại Android online</option>' +
+        devices.filter((d) => d.online).map((d) =>
+          `<option value="${escapeHtml(d.nodeId)}">${escapeHtml(d.nodeName)} ${d.geminiInstalled ? '💎 Gemini' : '🌐 Web Fallback'}</option>`
+        ).join('');
+      if (prevVal) selEl.value = prevVal;
+    }
+    if (devices.length === 0) {
+      listEl.innerHTML = '<p class="muted small-text">Chưa có thiết bị Android nào ghép đôi hoặc relay trong Swarm.</p>';
+    } else {
+      listEl.innerHTML = devices.map((d) => `
+        <div class="file-item ap-item">
+          <div>
+            <strong>📱 ${escapeHtml(d.nodeName)}</strong>
+            <span class="pill ${d.online ? 'pill-ok' : 'pill-off'}">${d.online ? '🟢 Online' : '⚫ Offline'}</span>
+            <span class="pill ${d.geminiInstalled ? 'pill-blue' : 'pill-idle'}">${d.geminiInstalled ? `💎 ${escapeHtml(d.geminiLabel || 'Gemini')} (${escapeHtml(d.geminiPackage)})` : '🌐 Gemini Web Fallback'}</span>
+            ${d.relayHubNodeName ? `<span class="pill pill-idle">🔁 Relay qua ${escapeHtml(d.relayHubNodeName)}</span>` : ''}
+          </div>
+        </div>
+      `).join('');
+    }
+  } catch (err) {
+    if (pill) { pill.textContent = '⚠️ Lỗi'; pill.className = 'pill pill-err'; }
+    if (!silent) showToast(`❌ ${err.message}`);
+  }
+};
+
+document.getElementById('btn-ap-andgem-scan')?.addEventListener('click', () => {
+  window.scanAndroidGeminiWorker({ silent: false });
+});
+
+document.getElementById('aipool-andgem-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const nodeId = document.getElementById('ap-andgem-node')?.value || '';
+  const mode = document.getElementById('ap-andgem-mode')?.value || 'text';
+  const newChat = Boolean(document.getElementById('ap-andgem-newchat')?.checked);
+  const prompt = document.getElementById('ap-andgem-prompt')?.value.trim() || '';
+  const btn = document.getElementById('btn-ap-andgem-submit');
+  const resultEl = document.getElementById('ap-andgem-result');
+  if (!prompt) return;
+
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang gửi tới ĐT...'; }
+  try {
+    const res = await fetch('/api/android/gemini-worker/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId, mode, newChat, prompt })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Chạy Android Gemini Worker thất bại');
+    if (resultEl) {
+      resultEl.classList.remove('hidden');
+      resultEl.innerHTML = `
+        <div class="guide-box">
+          <div><strong>💎 ${escapeHtml(data.nodeName || 'Android')}</strong> (${escapeHtml(data.packageName || 'Gemini')}) • ${Math.round((data.durationMs || 0) / 100) / 10}s</div>
+          <pre style="white-space:pre-wrap;margin:8px 0 0;">${escapeHtml(data.reply || '')}</pre>
+          ${data.imageUrl ? `<div class="mt-8"><img src="${escapeHtml(data.imageUrl)}" alt="Android Gemini Screen" style="max-width:100%;max-height:360px;border-radius:10px;" /></div>` : ''}
+        </div>`;
+    }
+    showToast(`💎 Đã nhận phản hồi từ Gemini trên ${data.nodeName || 'Android'}!`);
+  } catch (err) {
+    if (resultEl) {
+      resultEl.classList.remove('hidden');
+      resultEl.innerHTML = `<div class="guide-box">❌ ${escapeHtml(err.message)}</div>`;
+    }
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🚀 Gửi tới Gemini Android'; }
+  }
+});
 
 window.toggleWebAiChannel = async (id, enabled) => {
   await fetch('/api/ai-pool/web-channels', {
@@ -14055,11 +14308,77 @@ function getSwarmHostNodeId() {
   return String(meshData?.selfNodeId || '');
 }
 
+function buildHubSharedApiServiceForNode(node) {
+  if (!node || node.deviceType === 'browser' || node.online === false) return null;
+  const pool = meshData?.aiPool;
+  const allNodes = Array.isArray(meshData?.nodes) ? meshData.nodes : [];
+  const selfNode = allNodes.find((x) => x && x.isSelf) || null;
+  const nodeId = node.nodeId || '';
+
+  const sharedFromPool = (pool?.apiProviders || []).filter((p) => {
+    if (!p || p.enabled === false || p.shareWithMesh === false) return false;
+    if (p.hasKey === false && p.provider !== 'custom') return false;
+    const assigned = String(p.assignedNodeId || '').trim();
+    return !assigned || assigned !== nodeId;
+  });
+  const ownApis = (pool?.apiProviders || []).filter((p) => p && p.enabled !== false && (p.assignedNodeId === nodeId || (node.isSelf && (!p.assignedNodeId || p.shareWithMesh !== false))));
+  const peerSharers = allNodes.filter((pNode) => {
+    if (!pNode || pNode.nodeId === nodeId || pNode.online === false) return false;
+    const sCnt = Number(pNode.aiPoolSummary?.sharedApiCount || 0);
+    const cfgApis = Array.isArray(pNode.aiPoolSummary?.configuredApis) ? pNode.aiPoolSummary.configuredApis : [];
+    return sCnt > 0 || cfgApis.some((a) => a && a.enabled !== false && a.shareWithMesh !== false);
+  });
+
+  let hubLabel = '';
+  let sharedItems = [];
+  if (!node.isSelf && sharedFromPool.length > 0 && ownApis.length === 0) {
+    hubLabel = selfNode?.nodeName || 'Hub';
+    sharedItems = sharedFromPool;
+  } else if (peerSharers.length > 0) {
+    const hubSharer = peerSharers.find((p) => !p.isSelf) || peerSharers[0];
+    const peerApis = Array.isArray(hubSharer.aiPoolSummary?.configuredApis)
+      ? hubSharer.aiPoolSummary.configuredApis.filter((a) => a && a.enabled !== false && a.shareWithMesh !== false)
+      : [];
+    if (ownApis.length === 0 || !node.isSelf) {
+      hubLabel = hubSharer.nodeName || hubSharer.nodeId || 'Hub';
+      sharedItems = peerApis.length > 0
+        ? peerApis
+        : [{ provider: 'api', name: 'API Pool', model: `${hubSharer.aiPoolSummary?.sharedApiCount || 1} API`, inCooldown: false, verified: true }];
+    }
+  }
+  if (sharedItems.length === 0) return null;
+
+  const ready = sharedItems.filter((x) => !x.inCooldown);
+  const preview = ready[0] || sharedItems[0];
+  const provTitle = preview?.name || String(preview?.provider || 'External API').toUpperCase();
+  const detailText = preview?.model ? `${provTitle} (${preview.model})` : provTitle;
+  const sharedCount = Math.max(sharedItems.length, Number(peerSharers[0]?.aiPoolSummary?.sharedApiCount || 0));
+  return {
+    id: 'api:hub-shared',
+    kind: 'api-shared',
+    label: 'API dùng chung từ Hub',
+    icon: '☁️',
+    detail: `${hubLabel}: ${detailText}${sharedCount > 1 ? ` +${sharedCount - 1}` : ''}`,
+    status: ready.length === 0 ? 'cooldown' : 'configured',
+    active: false,
+    configured: true,
+    verified: sharedItems.some((x) => Boolean(x.verified)),
+    sharedFromHub: true,
+    hubNodeName: hubLabel,
+    sharedCount
+  };
+}
+
 function getMachineAiServices(node) {
   if (!node) return [];
   const matNode = (meshData?.liveMatrix?.nodes || []).find((mn) => mn.nodeId === node.nodeId);
   if (Array.isArray(matNode?.aiServices) && matNode.aiServices.length > 0) {
-    return matNode.aiServices;
+    const cloned = matNode.aiServices.slice();
+    if (!cloned.some((s) => s.id === 'api:hub-shared')) {
+      const sharedBadge = buildHubSharedApiServiceForNode(node);
+      if (sharedBadge) cloned.push(sharedBadge);
+    }
+    return cloned;
   }
   const list = [];
   const loadedName = node.ollama?.loadedModels?.[0]?.name || '';
@@ -14077,11 +14396,31 @@ function getMachineAiServices(node) {
       verified: true
     });
   }
+  if (node.strata?.available) {
+    const strataMod = node.strata?.activeModel || node.strata?.models?.[0]?.name || ':11435';
+    list.push({
+      id: 'strata-ai',
+      kind: 'local',
+      label: 'Strata AI',
+      icon: '⚡',
+      detail: node.strata?.latencyMs ? `${strataMod} (${node.strata.latencyMs}ms)` : strataMod,
+      status: 'configured',
+      active: false,
+      configured: true,
+      verified: true
+    });
+  }
   const cliLabels = { agy: 'Antigravity', claude: 'Claude Code', opencode: 'OpenCode', gemini: 'Gemini CLI', codex: 'Codex', openclaw: 'OpenClaw', hermes: 'Hermes' };
   const cliIcons = { agy: '🚀', claude: '🟠', opencode: '⚡', gemini: '💎', codex: '🟢', openclaw: '🦞', hermes: '🪽' };
-  for (const ag of Object.values(node.agents || {})) {
-    if (!ag || !ag.available) continue;
+  const cliSeen = new Set();
+  const cliCandidates = [
+    ...Object.values(node.agents || {}).filter((ag) => ag && ag.available).map((ag) => ({ id: ag.id, version: ag.version })),
+    ...(Array.isArray(node.clis) ? node.clis.map((cid) => ({ id: cid, version: 'Đã cài' })) : [])
+  ];
+  for (const ag of cliCandidates) {
     const cid = String(ag.id || '').toLowerCase();
+    if (!cid || cliSeen.has(cid)) continue;
+    cliSeen.add(cid);
     list.push({
       id: cid,
       kind: 'cli',
@@ -14111,6 +14450,23 @@ function getMachineAiServices(node) {
       active: false,
       configured: true,
       verified: Boolean(p.verified)
+    });
+  }
+  const sharedBadge = buildHubSharedApiServiceForNode(node);
+  if (sharedBadge) {
+    list.push(sharedBadge);
+  }
+  if ((node.platform === 'android' || node.deviceType === 'mobile') && node.online !== false) {
+    list.push({
+      id: 'android-gemini',
+      kind: 'cli',
+      label: 'Gemini Android',
+      icon: '💎',
+      detail: node.android?.geminiPackage || 'Android Gemini Worker',
+      status: 'configured',
+      active: false,
+      configured: true,
+      verified: Boolean(node.android?.geminiInstalled || node.online)
     });
   }
   const webs = (pool?.webAiChannels || []).filter((w) => w && w.enabled !== false && (w.assignedNodeId === node.nodeId || (node.isSelf && (!w.assignedNodeId || w.shareWithMesh !== false))));
@@ -14152,22 +14508,25 @@ function renderMachineAiStackHtml(node, { compact = false } = {}) {
   const services = getMachineAiServices(node);
   const pills = services.map((svc) => {
     const stCls = svc.status === 'active' ? 'is-active' : (svc.status === 'cooldown' ? 'is-cooldown' : 'is-configured');
-    const kindCls = `kind-${escapeHtml(svc.kind || 'software')}`;
+    const kindCls = `kind-${escapeHtml(svc.kind || 'software')}${svc.sharedFromHub ? ' is-shared-hub' : ''}`;
     const stateTag = svc.status === 'active'
       ? '⚡ Đang dùng'
-      : (svc.status === 'cooldown' ? '⏳ Nghỉ' : '✓ Đã cấu hình');
+      : (svc.status === 'cooldown' ? '⏳ Nghỉ' : (svc.kind === 'api-shared' ? '✓ Sẵn sàng qua Hub' : '✓ Đã cấu hình'));
     const titleTip = `${svc.label}: ${stateTag}${svc.detail ? ` (${svc.detail})` : ''}`;
     const onClick = svc.kind === 'web' && svc.url
       ? `event.stopPropagation(); window.open('${escapeJsAttr(svc.url)}', '_blank', 'noopener,noreferrer')`
       : svc.kind === 'software'
       ? `event.stopPropagation(); switchWorkspaceTab('tab-ecosystem')`
-      : (svc.kind === 'api' || svc.kind === 'cli' || svc.kind === 'web')
+      : (svc.kind === 'api' || svc.kind === 'api-shared' || svc.kind === 'cli' || svc.kind === 'web')
       ? `event.stopPropagation(); switchWorkspaceTab('tab-aipool')`
       : `event.stopPropagation(); switchWorkspaceTab('tab-ai')`;
+    const metaChip = svc.status === 'active'
+      ? 'Đang dùng'
+      : (svc.status === 'cooldown' ? '⏳' : (svc.kind === 'api-shared' ? 'Hub' : '✓'));
     return `<button type="button" class="hmc-ai-pill ${kindCls} ${stCls}" title="${escapeHtml(titleTip)}" onclick="${onClick}">
       <span class="hmc-ai-dot" aria-hidden="true"></span>
       <span class="hmc-ai-lbl">${escapeHtml(svc.icon || '')} ${escapeHtml(svc.label)}</span>
-      <span class="hmc-ai-meta">${svc.status === 'active' ? 'Đang dùng' : (svc.status === 'cooldown' ? '⏳' : '✓')}</span>
+      <span class="hmc-ai-meta">${metaChip}</span>
     </button>`;
   });
   if (!compact) {
@@ -14829,6 +15188,57 @@ function updateHomeDetailHeader(nodeId) {
     const stackHtml = renderMachineAiStackHtml(node, { compact: false });
     detailAiStackEl.innerHTML = stackHtml;
     detailAiStackEl.classList.toggle('hidden', !stackHtml);
+  }
+  const engineBarEl = document.getElementById('home-detail-engine-bar');
+  if (engineBarEl) {
+    const showEngineBar = Boolean(!isMobile && node.deviceType !== 'browser' && node.online);
+    engineBarEl.classList.toggle('hidden', !showEngineBar);
+    if (showEngineBar) {
+      const prefEngine = String(node.preferredLocalEngine || 'auto').toLowerCase();
+      const strataRunning = Boolean(node.strata?.available);
+      const strataInstalled = Boolean(node.strata?.installed || strataRunning);
+      const switchBtns = engineBarEl.querySelectorAll('.engine-switch-btn[data-local-engine]');
+      switchBtns.forEach((btn) => {
+        const engVal = btn.dataset.localEngine;
+        btn.classList.toggle('active', engVal === prefEngine);
+        btn.onclick = () => {
+          if (engVal === 'strata' && !strataRunning) {
+            if (strataInstalled) {
+              showToast('▶️ Strata đã cài nhưng chưa chạy — bấm "▶️ Bật Strata (:11435)" ngay bên cạnh!');
+            } else {
+              showToast('⚡ Máy này chưa cài Strata — bấm "⚡ Cài Strata AI (:11435)" ngay bên cạnh để cài 1 chạm!');
+            }
+            return;
+          }
+          window.setNodeLocalEngine(node.nodeId, engVal, {
+            syncLeadAi: Boolean(node.isSelf || node.nodeId === meshData?.swarm?.leadAi?.nodeId)
+          });
+        };
+      });
+
+      const strataBtn = document.getElementById('btn-detail-install-strata');
+      if (strataBtn) {
+        if (strataRunning) {
+          strataBtn.textContent = '✅ Strata :11435 Đang chạy';
+          strataBtn.className = 'btn btn-secondary btn-xs';
+          strataBtn.disabled = true;
+          strataBtn.title = `Strata AI đang chạy song song tại ${node.strata?.baseUrl || ':11435'}`;
+          strataBtn.onclick = null;
+        } else if (strataInstalled) {
+          strataBtn.textContent = '▶️ Bật Strata (:11435)';
+          strataBtn.className = 'btn btn-accent btn-xs';
+          strataBtn.disabled = false;
+          strataBtn.title = 'Khởi động dịch vụ nền Strata AI ở cổng 11435 (--access lan)';
+          strataBtn.onclick = () => window.startStrataOnNode(node.nodeId, strataBtn);
+        } else {
+          strataBtn.textContent = '⚡ Cài Strata AI (:11435)';
+          strataBtn.className = 'btn btn-accent btn-xs';
+          strataBtn.disabled = false;
+          strataBtn.title = 'Cài đặt và bật Strata AI (:11435 --access lan) trực tiếp trên máy này';
+          strataBtn.onclick = () => window.installStrataOnNode(node.nodeId, strataBtn);
+        }
+      }
+    }
   }
   if (statusEl) {
     statusEl.classList.remove('hidden', 'pill-ok', 'pill-busy', 'pill-off');

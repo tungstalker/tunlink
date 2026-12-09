@@ -13,6 +13,64 @@ const execFileAsync = promisify(execFile);
 const VAULT_PATH = path.join(DATA_DIR, 'ai-pool.vault.json');
 const VAULT_KEY_PATH = path.join(DATA_DIR, 'ai-pool.key');
 export const CLI_PROFILES_DIR = path.join(DATA_DIR, 'cli-profiles');
+export const GENERATED_IMAGES_DIR = path.join(DATA_DIR, 'generated-images');
+
+export const IMAGE_GEN_DEFAULT_MODELS = {
+  gemini: [
+    'gemini-2.0-flash-preview-image-generation',
+    'gemini-2.5-flash-image-preview',
+    'imagen-3.0-generate-002'
+  ],
+  openai: ['gpt-image-1', 'dall-e-3'],
+  openrouter: ['google/gemini-2.5-flash-image-preview']
+};
+
+function mimeToImageExt(mimeType = 'image/png') {
+  const lower = String(mimeType || '').toLowerCase();
+  if (lower.includes('jpeg') || lower.includes('jpg')) return 'jpg';
+  if (lower.includes('webp')) return 'webp';
+  return 'png';
+}
+
+export function ensureGeneratedImagesDir() {
+  ensureDataDir();
+  if (!fs.existsSync(GENERATED_IMAGES_DIR)) {
+    fs.mkdirSync(GENERATED_IMAGES_DIR, { recursive: true });
+  }
+  return GENERATED_IMAGES_DIR;
+}
+
+export function saveGeneratedImageBuffer({ buffer, mimeType = 'image/png' } = {}) {
+  if (!buffer || !Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw new Error('Dữ liệu ảnh tạo ra bị rỗng.');
+  }
+  const dir = ensureGeneratedImagesDir();
+  const ext = mimeToImageExt(mimeType);
+  const fileName = `img-${Date.now()}-${crypto.randomBytes(2).toString('hex')}.${ext}`;
+  const filePath = path.join(dir, fileName);
+  fs.writeFileSync(filePath, buffer);
+
+  try {
+    const entries = fs.readdirSync(dir)
+      .filter((f) => /\.(png|jpg|jpeg|webp)$/i.test(f))
+      .map((f) => {
+        const p = path.join(dir, f);
+        return { name: f, path: p, mtimeMs: fs.statSync(p).mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const stale of entries.slice(100)) {
+      try { fs.unlinkSync(stale.path); } catch {}
+    }
+  } catch {}
+
+  return {
+    fileName,
+    filePath,
+    imageUrl: `/api/ai-pool/images/${encodeURIComponent(fileName)}`,
+    mimeType: mimeType || `image/${ext === 'jpg' ? 'jpeg' : ext}`,
+    bytes: buffer.length
+  };
+}
 
 export const API_PROVIDER_PRESETS = {
   openai: {
@@ -126,6 +184,13 @@ export const API_PROVIDER_PRESETS = {
     baseUrl: 'https://router.huggingface.co/v1',
     defaultModel: 'Qwen/Qwen2.5-72B-Instruct',
     models: ['Qwen/Qwen2.5-72B-Instruct', 'meta-llama/Llama-3.3-70B-Instruct']
+  },
+  strata: {
+    label: 'Strata AI (Local :11435)',
+    protocol: 'openai',
+    baseUrl: 'http://127.0.0.1:11435/v1',
+    defaultModel: 'auto',
+    models: []
   },
   custom: {
     label: 'Custom OpenAI-Compatible API / Bearer Token',
@@ -705,6 +770,15 @@ export function computeCliQuotaGraph({
       busy: Boolean(n.busy)
     }));
 
+  const strataNodes = desktopNodes
+    .filter((n) => Boolean(n.strata?.available))
+    .map((n) => ({
+      nodeId: n.nodeId,
+      nodeName: n.nodeName || n.nodeId,
+      model: n.strata?.activeModel || n.strata?.models?.[0]?.name || 'auto',
+      latencyMs: Number(n.strata?.latencyMs || 0)
+    }));
+
   const ecoBuiltins = new Map((ecosystemState?.builtins || []).map((b) => [String(b.id || '').toLowerCase(), b]));
   const items = [];
 
@@ -733,6 +807,31 @@ export function computeCliQuotaGraph({
       ? `${ollamaNodes.length} máy GPU sẵn sàng (${ollamaNodes.map((n) => `${n.nodeName}${n.model ? `: ${n.model}` : ''}`).join(', ')})`
       : 'Chưa có máy nào bật Ollama Local AI'
   });
+
+  if (strataNodes.length > 0) {
+    items.push({
+      id: 'strata',
+      kind: 'local',
+      label: 'Strata AI (:11435)',
+      icon: '⚡',
+      installed: true,
+      installedNodes: strataNodes.map((n) => ({ nodeId: n.nodeId, nodeName: n.nodeName, detail: n.model })),
+      accountCount: strataNodes.length,
+      activeAccountCount: strataNodes.length,
+      cooldownAccountCount: 0,
+      minCooldownSecLeft: 0,
+      dailyLimitTokens: 0,
+      usedTokensToday: 0,
+      remainingTokens: 0,
+      remainingPct: 100,
+      unlimited: true,
+      estimated: false,
+      status: 'healthy',
+      recommendedForAi: true,
+      allocationScore: 94,
+      detail: `${strataNodes.length} máy chạy Strata (${strataNodes.map((n) => `${n.nodeName}${n.latencyMs ? ` • ${n.latencyMs}ms` : ''}`).join(', ')})`
+    });
+  }
 
   // 2. Tracked AI CLIs (Antigravity, OpenCode, Claude, Codex, Gemini, OpenClaw, Hermes)
   const enabledCliAccounts = (Array.isArray(cliAccounts) ? cliAccounts : []).filter((a) => a && a.enabled !== false);
@@ -871,7 +970,7 @@ export function computeCliQuotaGraph({
   });
 
   // 4. External API Pool aggregate
-  const enabledApis = (Array.isArray(apiProviders) ? apiProviders : []).filter((p) => p && p.enabled !== false && (p.hasKey || p.apiKeyEnc || p.provider === 'custom'));
+  const enabledApis = (Array.isArray(apiProviders) ? apiProviders : []).filter((p) => p && p.enabled !== false && (p.hasKey || p.apiKeyEnc || p.provider === 'custom' || p.provider === 'strata'));
   let apiActive = 0;
   let apiCooldown = 0;
   let apiMinCd = 0;
@@ -1171,7 +1270,7 @@ export class AiPoolManager {
       grp.total += 1;
       if (!enabled) grp.disabled += 1;
       else if (inCooldown) grp.cooldown += 1;
-      else if (Boolean(plain) || provKey === 'custom') grp.active += 1;
+      else if (Boolean(plain) || provKey === 'custom' || provKey === 'strata') grp.active += 1;
       if (assignedNodeId && !grp.assignedNodes.includes(assignedNodeId)) {
         grp.assignedNodes.push(assignedNodeId);
       }
@@ -1195,6 +1294,8 @@ export class AiPoolManager {
         inCooldown,
         cooldownSecLeft: Math.ceil(cooldownMs / 1000),
         verified: Boolean((p.stats?.success || 0) > 0 && !p.stats?.lastError),
+        avgLatencyMs: Number(p.stats?.avgLatencyMs || 0) || null,
+        tokensPerSec: Number(p.stats?.tokensPerSec || 0) || null,
         risk,
         stats: p.stats || { requests: 0, success: 0, errors: 0, estTokens: 0 }
       };
@@ -1358,11 +1459,11 @@ export class AiPoolManager {
     const now = Date.now();
     const sharedProviders = this.vault.apiProviders.filter((p) => {
       const cooldownMs = p.stats?.cooldownUntil ? new Date(p.stats.cooldownUntil).getTime() - now : 0;
-      return p.enabled !== false && p.shareWithMesh !== false && Boolean(decryptSecret(p.apiKeyEnc)) && cooldownMs <= 0;
+      return p.enabled !== false && p.shareWithMesh !== false && (Boolean(decryptSecret(p.apiKeyEnc)) || p.provider === 'strata') && cooldownMs <= 0;
     });
     const activeProviders = this.vault.apiProviders.filter((p) => {
       const cooldownMs = p.stats?.cooldownUntil ? new Date(p.stats.cooldownUntil).getTime() - now : 0;
-      return p.enabled !== false && (Boolean(decryptSecret(p.apiKeyEnc)) || p.provider === 'custom') && cooldownMs <= 0;
+      return p.enabled !== false && (Boolean(decryptSecret(p.apiKeyEnc)) || p.provider === 'custom' || p.provider === 'strata') && cooldownMs <= 0;
     });
     const activeAccounts = this.vault.cliAccounts.filter((a) => {
       const cooldownMs = a.stats?.cooldownUntil ? new Date(a.stats.cooldownUntil).getTime() - now : 0;
@@ -1423,7 +1524,7 @@ export class AiPoolManager {
 
     const rawKey = typeof payload.apiKey === 'string' ? payload.apiKey.trim() : '';
     const apiKeyEnc = rawKey ? encryptSecret(rawKey) : (existing?.apiKeyEnc || '');
-    if (!apiKeyEnc && providerType !== 'custom') {
+    if (!apiKeyEnc && providerType !== 'custom' && providerType !== 'strata') {
       throw new Error('Thiếu API Key.');
     }
 
@@ -1451,6 +1552,62 @@ export class AiPoolManager {
     }
     this.save();
     return this.getPublicState().apiProviders.find((p) => p.id === id);
+  }
+
+  /**
+   * Auto-register or update an independent "Strata AI" provider entry in AI Pool
+   * when local Strata (:11435) is detected running alongside Ollama (:11434).
+   */
+  syncStrataProvider(strataDetails, { nodeId = '', shareWithMesh = true, apiKey = '' } = {}) {
+    if (!strataDetails || !strataDetails.available) return null;
+    const providerId = 'prov-strata-local';
+    const existing = this.vault.apiProviders.find((p) => p.id === providerId);
+    const modelName = String(strataDetails.activeModel || strataDetails.models?.[0]?.name || existing?.model || 'auto').trim();
+    const baseUrl = String(strataDetails.apiBaseUrl || `${strataDetails.baseUrl || 'http://127.0.0.1:11435'}/v1`).trim().replace(/\/+$/, '');
+    const lat = Number(strataDetails.latencyMs || 0);
+
+    if (existing) {
+      let dirty = false;
+      if (existing.baseUrl !== baseUrl) {
+        existing.baseUrl = baseUrl;
+        dirty = true;
+      }
+      if (modelName && modelName !== 'auto' && existing.model !== modelName) {
+        existing.model = modelName;
+        dirty = true;
+      }
+      if (lat > 0 && !existing.stats?.avgLatencyMs) {
+        existing.stats = existing.stats || { requests: 0, success: 0, errors: 0, estTokens: 0 };
+        existing.stats.lastLatencyMs = lat;
+        dirty = true;
+      }
+      if (dirty) this.save();
+      return this.getPublicState().apiProviders.find((p) => p.id === providerId);
+    }
+
+    const created = this.upsertApiProvider({
+      id: providerId,
+      provider: 'strata',
+      name: 'Strata AI',
+      protocol: 'openai',
+      baseUrl,
+      model: modelName || 'auto',
+      apiKey,
+      assignedNodeId: nodeId || '',
+      shareWithMesh,
+      priority: 5,
+      enabled: true,
+      notes: 'Local Strata AI (:11435) chạy song song với Ollama (:11434)'
+    });
+    if (lat > 0) {
+      const rec = this.vault.apiProviders.find((p) => p.id === providerId);
+      if (rec) {
+        rec.stats = rec.stats || { requests: 0, success: 0, errors: 0, estTokens: 0 };
+        rec.stats.lastLatencyMs = lat;
+        this.save();
+      }
+    }
+    return created;
   }
 
   upsertManyApiTokens(payload = {}) {
@@ -3352,7 +3509,7 @@ export class AiPoolManager {
       if (p.enabled === false) return false;
       if (meshOnly && p.shareWithMesh === false) return false;
       if (excludeIds.includes(p.id)) return false;
-      if (p.provider !== 'custom' && !decryptSecret(p.apiKeyEnc)) return false;
+      if (p.provider !== 'custom' && p.provider !== 'strata' && !decryptSecret(p.apiKeyEnc)) return false;
       const cd = p.stats?.cooldownUntil ? new Date(p.stats.cooldownUntil).getTime() : 0;
       if (cd > now) return false;
       // Strict worker isolation: tokens explicitly pinned to another worker stay reserved for that worker
@@ -3521,8 +3678,16 @@ export class AiPoolManager {
           estTokens = data.usage?.total_tokens || Math.ceil((JSON.stringify(chatMessages).length + reply.length) / 4);
         }
 
+        const elapsedMs = Math.max(1, Date.now() - startedAt);
         prov.stats.success += 1;
         prov.stats.estTokens = (prov.stats.estTokens || 0) + estTokens;
+        prov.stats.lastLatencyMs = elapsedMs;
+        prov.stats.avgLatencyMs = prov.stats.avgLatencyMs
+          ? Math.round(prov.stats.avgLatencyMs * 0.7 + elapsedMs * 0.3)
+          : elapsedMs;
+        if (estTokens > 0) {
+          prov.stats.tokensPerSec = Math.round(((estTokens / elapsedMs) * 1000) * 10) / 10;
+        }
         prov.stats.lastError = null;
         this.save();
 
@@ -3777,5 +3942,384 @@ export class AiPoolManager {
     });
 
     return { hitLimit };
+  }
+
+  saveGeneratedImageBase64({ base64, mimeType = 'image/png' } = {}) {
+    const clean = String(base64 || '').replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '').trim();
+    if (!clean) throw new Error('Thiếu dữ liệu base64 của ảnh.');
+    const buf = Buffer.from(clean, 'base64');
+    return saveGeneratedImageBuffer({ buffer: buf, mimeType });
+  }
+
+  listGeneratedImages(limit = 24) {
+    const dir = ensureGeneratedImagesDir();
+    const max = Math.max(1, Math.min(100, Number(limit) || 24));
+    try {
+      return fs.readdirSync(dir)
+        .filter((f) => /^[a-zA-Z0-9._-]+\.(png|jpg|jpeg|webp)$/i.test(f))
+        .map((f) => {
+          const st = fs.statSync(path.join(dir, f));
+          return {
+            fileName: f,
+            imageUrl: `/api/ai-pool/images/${encodeURIComponent(f)}`,
+            sizeBytes: st.size,
+            createdAt: new Date(st.mtimeMs).toISOString(),
+            _mtime: st.mtimeMs
+          };
+        })
+        .sort((a, b) => b._mtime - a._mtime)
+        .slice(0, max)
+        .map(({ _mtime, ...rest }) => rest);
+    } catch {
+      return [];
+    }
+  }
+
+  async generateImage({
+    prompt = '',
+    model = '',
+    aspectRatio = '1:1',
+    size = '1024x1024',
+    providerId = '',
+    preferredProvider = '',
+    channel = 'auto',
+    workerNodeId = '',
+    meshRequest = false,
+    includeBase64 = false,
+    openUrlFn = null,
+    setClipboardFn = null,
+    fetchFn = fetch
+  } = {}) {
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) {
+      throw new Error('Vui lòng nhập mô tả ảnh (prompt).');
+    }
+
+    const startedAt = Date.now();
+    const wantChannel = String(channel || 'auto').toLowerCase();
+    const workerTag = workerNodeId ? ` [${workerNodeId}]` : '';
+    let lastErr = null;
+
+    // Path A: Free Gemini/Imagen API or OpenAI-compatible / OpenRouter Image API
+    if (wantChannel !== 'web') {
+      const now = Date.now();
+      const rankWeight = { gemini: 0, openai: 1, openrouter: 2, together: 3, fireworks: 4, huggingface: 5, custom: 6 };
+      const candidates = (this.vault.apiProviders || [])
+        .filter((p) => {
+          if (!p || p.enabled === false) return false;
+          if (meshRequest && p.shareWithMesh === false) return false;
+          const cd = p.stats?.cooldownUntil ? new Date(p.stats.cooldownUntil).getTime() : 0;
+          if (cd > now) return false;
+          const hasKey = Boolean(decryptSecret(p.apiKeyEnc));
+          if (!hasKey && p.provider !== 'custom') return false;
+          if (providerId && p.id !== providerId) return false;
+          if (preferredProvider && p.provider !== preferredProvider) return false;
+          return true;
+        })
+        .sort((a, b) => {
+          const ra = rankWeight[a.provider] ?? 9;
+          const rb = rankWeight[b.provider] ?? 9;
+          if (ra !== rb) return ra - rb;
+          return (a.priority ?? 10) - (b.priority ?? 10);
+        });
+
+      for (const prov of candidates) {
+        const apiKey = decryptSecret(prov.apiKeyEnc);
+        prov.stats = prov.stats || { requests: 0, success: 0, errors: 0, estTokens: 0 };
+        prov.stats.requests += 1;
+        prov.stats.lastUsedAt = new Date().toISOString();
+
+        try {
+          let imgBuffer = null;
+          let mimeType = 'image/png';
+          let usedModel = String(model || '').trim();
+          let revisedPrompt = '';
+
+          if (prov.provider === 'gemini') {
+            let apiRoot = String(prov.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
+            apiRoot = apiRoot.replace(/\/chat\/completions$/i, '').replace(/\/openai$/i, '');
+            const modelsToTry = usedModel ? [usedModel] : IMAGE_GEN_DEFAULT_MODELS.gemini;
+
+            let gemErr = null;
+            for (const m of modelsToTry) {
+              try {
+                if (/^imagen-/i.test(m)) {
+                  const predictUrl = `${apiRoot}/models/${encodeURIComponent(m)}:predict?key=${encodeURIComponent(apiKey)}`;
+                  const res = await fetchFn(predictUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      instances: [{ prompt: cleanPrompt }],
+                      parameters: { sampleCount: 1, aspectRatio: aspectRatio || '1:1' }
+                    }),
+                    signal: AbortSignal.timeout(90000)
+                  });
+                  const raw = await res.text();
+                  if (!res.ok) throw new Error(`HTTP ${res.status}: ${raw.slice(0, 260)}`);
+                  const data = JSON.parse(raw);
+                  const pred = data.predictions?.[0];
+                  const b64 = pred?.bytesBase64Encoded || pred?.b64_json || '';
+                  if (!b64) throw new Error('Imagen API không trả về dữ liệu ảnh.');
+                  imgBuffer = Buffer.from(b64, 'base64');
+                  mimeType = pred?.mimeType || 'image/png';
+                  usedModel = m;
+                  break;
+                } else {
+                  const genUrl = `${apiRoot}/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+                  const res = await fetchFn(genUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      contents: [{ parts: [{ text: cleanPrompt }] }],
+                      generationConfig: { responseModalities: ['TEXT', 'IMAGE'] }
+                    }),
+                    signal: AbortSignal.timeout(90000)
+                  });
+                  const raw = await res.text();
+                  if (!res.ok) throw new Error(`HTTP ${res.status}: ${raw.slice(0, 260)}`);
+                  const data = JSON.parse(raw);
+                  const parts = data.candidates?.[0]?.content?.parts || [];
+                  const imgPart = parts.find((pt) => pt?.inlineData?.data || pt?.inline_data?.data);
+                  const textPart = parts.find((pt) => typeof pt?.text === 'string' && pt.text.trim());
+                  const inline = imgPart?.inlineData || imgPart?.inline_data;
+                  if (!inline?.data) throw new Error('Gemini API không trả về ảnh trong response.');
+                  imgBuffer = Buffer.from(inline.data, 'base64');
+                  mimeType = inline.mimeType || inline.mime_type || 'image/png';
+                  revisedPrompt = textPart?.text?.trim() || '';
+                  usedModel = m;
+                  break;
+                }
+              } catch (mErr) {
+                gemErr = mErr;
+                if (isRateLimitError(mErr.message) || /HTTP (401|403|429)/i.test(mErr.message)) {
+                  throw mErr;
+                }
+              }
+            }
+            if (!imgBuffer) throw gemErr || new Error('Không thể tạo ảnh qua Gemini/Imagen API.');
+          } else if (prov.provider === 'openrouter') {
+            usedModel = usedModel || IMAGE_GEN_DEFAULT_MODELS.openrouter[0];
+            const endpoint = prov.baseUrl.endsWith('/chat/completions')
+              ? prov.baseUrl
+              : `${prov.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+            const res = await fetchFn(endpoint, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${apiKey}`,
+                'HTTP-Referer': 'https://tunlink.local',
+                'X-Title': 'TunLink AI Swarm'
+              },
+              body: JSON.stringify({
+                model: usedModel,
+                modalities: ['image', 'text'],
+                messages: [{ role: 'user', content: cleanPrompt }]
+              }),
+              signal: AbortSignal.timeout(90000)
+            });
+            const raw = await res.text();
+            if (!res.ok) throw new Error(`HTTP ${res.status}: ${raw.slice(0, 260)}`);
+            const data = JSON.parse(raw);
+            const dataUrl = data.choices?.[0]?.message?.images?.[0]?.image_url?.url || '';
+            const mData = dataUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+            if (!mData) throw new Error('OpenRouter không trả về dữ liệu ảnh base64.');
+            mimeType = mData[1];
+            imgBuffer = Buffer.from(mData[2], 'base64');
+          } else {
+            usedModel = usedModel || IMAGE_GEN_DEFAULT_MODELS[prov.provider]?.[0] || prov.model || 'gpt-image-1';
+            const base = String(prov.baseUrl || '').replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
+            const endpoint = `${base}/images/generations`;
+            const headers = { 'Content-Type': 'application/json' };
+            if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+            const res = await fetchFn(endpoint, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                model: usedModel,
+                prompt: cleanPrompt,
+                n: 1,
+                size: size || '1024x1024',
+                response_format: 'b64_json'
+              }),
+              signal: AbortSignal.timeout(90000)
+            });
+            const raw = await res.text();
+            if (!res.ok) throw new Error(`HTTP ${res.status}: ${raw.slice(0, 260)}`);
+            const data = JSON.parse(raw);
+            const item = data.data?.[0];
+            if (item?.b64_json) {
+              imgBuffer = Buffer.from(item.b64_json, 'base64');
+              mimeType = 'image/png';
+              revisedPrompt = item.revised_prompt || '';
+            } else if (item?.url) {
+              const dl = await fetchFn(item.url, { signal: AbortSignal.timeout(30000) });
+              if (!dl.ok) throw new Error(`Tải ảnh kết quả thất bại (HTTP ${dl.status}).`);
+              mimeType = dl.headers.get('content-type') || 'image/png';
+              imgBuffer = Buffer.from(await dl.arrayBuffer());
+              revisedPrompt = item.revised_prompt || '';
+            } else {
+              throw new Error('API không trả về b64_json hoặc url.');
+            }
+          }
+
+          const saved = saveGeneratedImageBuffer({ buffer: imgBuffer, mimeType });
+          prov.stats.success += 1;
+          prov.stats.lastError = null;
+          this.save();
+          this.recordLog({
+            kind: 'image-gen',
+            engine: prov.provider,
+            target: `${prov.name} (${usedModel})${workerTag}`,
+            status: 'ok',
+            durationMs: Date.now() - startedAt,
+            message: `🎨 Tạo ảnh thành công (${saved.fileName})`
+          });
+
+          return {
+            ok: true,
+            mode: 'api',
+            providerId: prov.id,
+            provider: prov.provider,
+            providerName: prov.name,
+            model: usedModel,
+            prompt: cleanPrompt,
+            revisedPrompt,
+            imageUrl: saved.imageUrl,
+            fileName: saved.fileName,
+            mimeType: saved.mimeType,
+            bytes: saved.bytes,
+            ...(includeBase64 ? { base64: imgBuffer.toString('base64') } : {}),
+            durationMs: Date.now() - startedAt
+          };
+        } catch (err) {
+          lastErr = err;
+          prov.stats.errors = (prov.stats.errors || 0) + 1;
+          prov.stats.lastError = String(err.message || err).slice(0, 220);
+          if (isRateLimitError(err.message) || /HTTP (401|402|403|429)/i.test(err.message)) {
+            const cdMin = Math.max(5, Number(this.vault.rotation.cooldownMinutes) || 30);
+            prov.stats.cooldownUntil = new Date(Date.now() + cdMin * 60 * 1000).toISOString();
+          }
+          this.save();
+          this.recordLog({
+            kind: 'image-gen',
+            engine: prov.provider,
+            target: `${prov.name}${workerTag}`,
+            status: 'failover',
+            message: `Lỗi tạo ảnh${workerTag}: ${prov.stats.lastError}`
+          });
+        }
+      }
+      if (wantChannel === 'api') {
+        throw new Error(
+          lastErr
+            ? `Tạo ảnh qua API thất bại: ${lastErr.message}`
+            : 'Chưa có Google Gemini / Image API nào đang bật.'
+        );
+      }
+    }
+
+    // Path B: Web AI Channel fallback (Bridge /images/generations or Web Handoff)
+    const webList = (this.vault.webAiChannels || []).filter((w) => w && w.enabled !== false);
+    const preferredWeb =
+      webList.find((w) => w.preset === 'gemini-web') ||
+      webList.find((w) => w.preset === 'aistudio-web') ||
+      webList.find((w) => w.preset === 'chatgpt-web') ||
+      webList[0] ||
+      null;
+
+    if (preferredWeb) {
+      if (preferredWeb.bridgeEndpoint) {
+        try {
+          const endpoint = `${preferredWeb.bridgeEndpoint.replace(/\/+$/, '').replace(/\/chat\/completions$/i, '')}/images/generations`;
+          const headers = { 'Content-Type': 'application/json' };
+          const bridgeKey = preferredWeb.bridgeApiKeyEnc ? decryptSecret(preferredWeb.bridgeApiKeyEnc) : '';
+          if (bridgeKey) headers.Authorization = `Bearer ${bridgeKey}`;
+          const res = await fetchFn(endpoint, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: preferredWeb.bridgeModel || 'gemini-image',
+              prompt: cleanPrompt,
+              n: 1,
+              size: size || '1024x1024',
+              response_format: 'b64_json'
+            }),
+            signal: AbortSignal.timeout(90000)
+          });
+          if (res.ok) {
+            const data = await res.json();
+            const item = data.data?.[0];
+            let buf = null;
+            let mime = 'image/png';
+            if (item?.b64_json) {
+              buf = Buffer.from(item.b64_json, 'base64');
+            } else if (item?.url) {
+              const dl = await fetchFn(item.url, { signal: AbortSignal.timeout(30000) });
+              if (dl.ok) {
+                mime = dl.headers.get('content-type') || 'image/png';
+                buf = Buffer.from(await dl.arrayBuffer());
+              }
+            }
+            if (buf) {
+              const saved = saveGeneratedImageBuffer({ buffer: buf, mimeType: mime });
+              this.recordLog({
+                kind: 'image-gen',
+                engine: 'web-ai',
+                target: preferredWeb.name,
+                status: 'ok',
+                durationMs: Date.now() - startedAt,
+                message: `🎨 Tạo ảnh qua Bridge Web (${preferredWeb.name})`
+              });
+              return {
+                ok: true,
+                mode: 'web-bridge',
+                channelId: preferredWeb.id,
+                channelName: preferredWeb.name,
+                model: preferredWeb.bridgeModel || preferredWeb.name,
+                prompt: cleanPrompt,
+                imageUrl: saved.imageUrl,
+                fileName: saved.fileName,
+                mimeType: saved.mimeType,
+                bytes: saved.bytes,
+                ...(includeBase64 ? { base64: buf.toString('base64') } : {}),
+                durationMs: Date.now() - startedAt
+              };
+            }
+          }
+        } catch {}
+      }
+
+      const handoffPrompt = `Tạo ảnh: ${cleanPrompt}`;
+      if (typeof setClipboardFn === 'function') {
+        try { await setClipboardFn(handoffPrompt); } catch {}
+      }
+      if (typeof openUrlFn === 'function') {
+        try { await openUrlFn(preferredWeb.url); } catch {}
+      }
+      this.recordLog({
+        kind: 'image-gen',
+        engine: 'web-ai',
+        target: preferredWeb.name,
+        status: 'ok',
+        durationMs: Date.now() - startedAt,
+        message: `🎨 Chuyển prompt tạo ảnh sang Bản Web ${preferredWeb.name}`
+      });
+      return {
+        ok: true,
+        mode: 'web-handoff',
+        channelId: preferredWeb.id,
+        channelName: preferredWeb.name,
+        url: preferredWeb.url,
+        prompt: cleanPrompt,
+        reply: `🎨 Đã chuyển yêu cầu tạo ảnh sang kênh Web **${preferredWeb.name}** ([mở ngay](${preferredWeb.url})) và sao chép prompt: \`${handoffPrompt}\``,
+        durationMs: Date.now() - startedAt
+      };
+    }
+
+    throw new Error(
+      lastErr
+        ? `Không tạo được ảnh (${lastErr.message}). Hãy thêm Google Gemini API key miễn phí hoặc bật kênh Gemini Web ở tab "🔑 API & Xoay vòng AI".`
+        : 'Chưa có Google Gemini API key hoặc kênh AI Bản Web nào được bật để tạo ảnh. Hãy cấu hình tại tab "🔑 API & Xoay vòng AI".'
+    );
   }
 }

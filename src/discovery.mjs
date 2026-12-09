@@ -620,6 +620,9 @@ export class MeshDiscovery {
             conflictNodeId: wrongPeerResponder || '',
             projects: prev?.projects || [],
             ollama: prev?.ollama || { available: false, models: [] },
+            strata: prev?.strata || { available: false, models: [] },
+            agents: prev?.agents || {},
+            clis: prev?.clis || [],
             gpu: prev?.gpu || { name: 'Offline', vramGb: 0 },
             ram: prev?.ram || { totalGb: 0, freeGb: 0 },
             source: 'offline'
