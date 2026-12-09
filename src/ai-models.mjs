@@ -1430,7 +1430,7 @@ async function probeLinuxStrataServiceStatus() {
   }
   const env = getEnhancedEnv();
   try {
-    const { stdout } = await execFileAsync('systemctl', ['--user', 'is-active', 'strata'], { timeout: 1500, env });
+    const { stdout } = await execFileAsync('systemctl', ['--user', 'show', '-p', 'ActiveState', '--value', 'strata'], { timeout: 1500, env });
     const st = String(stdout || '').trim().toLowerCase();
     if (st !== 'active' && st !== 'activating') {
       return { serviceActive: false, starting: false, statusDetail: '' };
@@ -1620,9 +1620,12 @@ export async function startLocalStrata(strataUrl = DEFAULT_STRATA_URL) {
   } catch {}
 
   if (process.platform === 'linux') {
+    let usedSystemd = false;
     try {
-      await execFileAsync('systemctl', ['--user', 'start', 'strata'], { timeout: 15000, env });
-    } catch {
+      await execFileAsync('systemctl', ['--user', 'start', '--no-block', 'strata'], { timeout: 8000, env });
+      usedSystemd = true;
+    } catch {}
+    if (!usedSystemd) {
       try {
         spawn(binPath, ['launch', '--access', 'lan', '--port', String(port), '--no-tui'], {
           detached: true,
@@ -1659,7 +1662,7 @@ export async function startLocalStrata(strataUrl = DEFAULT_STRATA_URL) {
     return {
       ok: true,
       starting: true,
-      message: `⏳ Strata đang tải/nạp model trên nền: ${lastCheck.statusDetail || 'vui lòng chờ hoàn tất...'}`,
+      message: `⏳ Strata đang khởi động & nạp model vào RAM/VRAM trên nền (mất 1–3 phút)${lastCheck.statusDetail ? `: ${lastCheck.statusDetail}` : '...'}`,
       strata: lastCheck
     };
   }

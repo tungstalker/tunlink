@@ -455,3 +455,47 @@ test('Topology inspector exposes running task info, emergency-stop button, and A
   assert.match(serverJs, /'\/api\/ai-control\/emergency-stop'/);
   assert.match(serverJs, /'\/api\/peer-ai\/emergency-stop'/);
 });
+
+test('Strata stays visible in ActivityMatrix when stopped/starting and startLocalStrata uses non-blocking systemd + ActiveState probe', () => {
+  const aiModelsJs = fs.readFileSync(path.join(ROOT_DIR, 'src/ai-models.mjs'), 'utf8');
+  const topoJs = fs.readFileSync(path.join(ROOT_DIR, 'public/topology-flow.js'), 'utf8');
+
+  assert.match(aiModelsJs, /show', '-p', 'ActiveState', '--value', 'strata'/);
+  assert.match(aiModelsJs, /'start', '--no-block', 'strata'/);
+  assert.match(topoJs, /data-topo-act="start-strata"/);
+
+  const mtx = new ActivityMatrix();
+  const snapStopped = mtx.getSnapshot([
+    {
+      nodeId: 'node-3080',
+      nodeName: 'tun-ubun-3080',
+      isSelf: true,
+      online: true,
+      platform: 'linux',
+      preferredLocalEngine: 'strata',
+      ollama: { available: false, models: [], loadedModels: [] },
+      strata: { available: false, installed: true, starting: false, models: [] },
+      agents: {}
+    }
+  ]);
+  const stoppedSvc = snapStopped.nodes[0]?.aiServices?.find((s) => s.id === 'strata-ai');
+  assert.ok(stoppedSvc, 'strata-ai chip remains visible when stopped');
+  assert.equal(stoppedSvc.status, 'stopped');
+
+  const snapStarting = mtx.getSnapshot([
+    {
+      nodeId: 'node-3080',
+      nodeName: 'tun-ubun-3080',
+      isSelf: true,
+      online: true,
+      platform: 'linux',
+      preferredLocalEngine: 'strata',
+      ollama: { available: false, models: [], loadedModels: [] },
+      strata: { available: false, installed: true, starting: true, statusDetail: 'Loading model...', models: [] },
+      agents: {}
+    }
+  ]);
+  const startingSvc = snapStarting.nodes[0]?.aiServices?.find((s) => s.id === 'strata-ai');
+  assert.ok(startingSvc, 'strata-ai chip shows starting state');
+  assert.equal(startingSvc.status, 'starting');
+});

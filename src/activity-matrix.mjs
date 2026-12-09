@@ -67,6 +67,8 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
   const installedModels = Array.isArray(node.ollama?.models) ? node.ollama.models : [];
   const ollamaOn = Boolean(node.ollama?.available || loadedModels.length > 0 || installedModels.length > 0);
   const strataOn = Boolean(node.strata?.available);
+  const strataStarting = Boolean(node.strata?.starting);
+  const strataInstalled = Boolean(node.strata?.installed || prefEngine === 'strata');
   const preferStrataOnly = prefEngine === 'strata' && strataOn;
   if (ollamaOn) {
     const runningModel = loadedModels[0]?.name || (hasFlowEngine('local-ai') ? activeModel : '');
@@ -86,23 +88,26 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
   }
 
   // 1B. Strata AI (:11435)
-  if (strataOn) {
+  if (strataOn || strataStarting || strataInstalled) {
     const strataModels = Array.isArray(node.strata?.models) ? node.strata.models : [];
     const strataModel = node.strata?.activeModel || strataModels[0]?.name || strataModels[0]?.id || ':11435';
     const isRunningStrata = Boolean(
-      hasFlowEngine('strata') ||
-      (preferStrataOnly && (loadedModels.length === 0 || !hasFlowEngine('local-ai')))
+      strataOn && (hasFlowEngine('strata') || (preferStrataOnly && (loadedModels.length === 0 || !hasFlowEngine('local-ai'))))
     );
+    const strataStatus = strataOn ? (isRunningStrata ? 'active' : 'configured') : (strataStarting ? 'starting' : 'stopped');
+    const strataDetail = strataOn
+      ? (node.strata?.latencyMs ? `${strataModel} (${node.strata.latencyMs}ms)` : strataModel)
+      : (strataStarting ? (node.strata?.statusDetail || 'Đang nạp model vào RAM/VRAM...') : 'Đã dừng (bấm để bật lại)');
     services.push({
       id: 'strata-ai',
       kind: 'local',
       label: 'Strata AI',
       icon: '⚡',
-      detail: node.strata?.latencyMs ? `${strataModel} (${node.strata.latencyMs}ms)` : strataModel,
-      status: isRunningStrata ? 'active' : 'configured',
+      detail: strataDetail,
+      status: strataStatus,
       active: isRunningStrata,
       configured: true,
-      verified: true
+      verified: strataOn
     });
   }
 

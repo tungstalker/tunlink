@@ -332,21 +332,25 @@
           verified: true
         });
       }
-      if (n.strata?.available || matN?.strataAvailable) {
+      if (n.strata?.available || n.strata?.starting || n.strata?.installed || n.preferredLocalEngine === 'strata' || matN?.strataAvailable) {
         const strataModels = Array.isArray(n.strata?.models)
           ? n.strata.models.map((m) => m.name || m.id || m)
           : (Array.isArray(matN?.strataModels) ? matN.strataModels : []);
-        const isStrataRun = Boolean(matN?.state === 'running' && String(matN.activeEngine || '').toLowerCase() === 'strata');
+        const isStrataRun = Boolean(n.strata?.available && matN?.state === 'running' && String(matN.activeEngine || '').toLowerCase() === 'strata');
+        const st = n.strata?.available ? (isStrataRun ? 'active' : 'configured') : (n.strata?.starting ? 'starting' : 'stopped');
+        const det = n.strata?.available
+          ? (n.strata?.activeModel || strataModels[0] || ':11435')
+          : (n.strata?.starting ? (n.strata?.statusDetail || 'Đang nạp model...') : 'Đã dừng (bấm để bật lại)');
         out.push({
           id: 'strata-ai',
           kind: 'local',
           label: 'Strata AI',
           icon: '⚡',
-          detail: n.strata?.activeModel || strataModels[0] || ':11435',
-          status: isStrataRun ? 'active' : 'configured',
+          detail: det,
+          status: st,
           active: isStrataRun,
           configured: true,
-          verified: true
+          verified: Boolean(n.strata?.available)
         });
       }
       const cliLabels = { agy: 'Antigravity', claude: 'Claude Code', opencode: 'OpenCode', gemini: 'Gemini CLI', codex: 'Codex', openclaw: 'OpenClaw', hermes: 'Hermes' };
@@ -556,9 +560,13 @@
         const satY = blockTopY + rowIdx * 72;
 
         const isSvcActive = svc.status === 'active';
+        const isSvcStarting = svc.status === 'starting';
+        const isSvcStopped = svc.status === 'stopped';
         const isSvcCooldown = svc.status === 'cooldown';
         const satElectric = isSvcActive || (demoActive && n.online);
-        const statusPrefix = isSvcActive ? '⚡ Đang dùng' : (isSvcCooldown ? '⏳ Cooldown' : '✅ Đã cấu hình');
+        const statusPrefix = isSvcActive
+          ? '⚡ Đang dùng'
+          : (isSvcStarting ? '⏳ Đang nạp model' : (isSvcStopped ? '⏸️ Đã dừng' : (isSvcCooldown ? '⏳ Cooldown' : '✅ Đã cấu hình')));
         const satSub = svc.detail ? `${statusPrefix} • ${svc.detail}` : statusPrefix;
 
         nodes.push({
@@ -569,7 +577,7 @@
           iconKind: satKind,
           iconCls: SAT_ICON_CLS[satKind] || 'topo-icon-software',
           subText: satSub,
-          subKind: isSvcActive ? 'running' : (isSvcCooldown ? 'ctrl' : 'configured'),
+          subKind: isSvcActive ? 'running' : ((isSvcCooldown || isSvcStarting) ? 'ctrl' : 'configured'),
           online: Boolean(n.online),
           configured: true,
           electric: satElectric,
@@ -579,6 +587,8 @@
           meta: {
             type: satKind,
             nodeId: n.nodeId,
+            serviceId: svc.id,
+            serviceStatus: svc.status,
             url: svc.url || '',
             detail: `${svc.label} trên ${n.nodeName}: ${statusPrefix}${svc.detail ? ` (${svc.detail})` : ''}`
           }
@@ -1343,7 +1353,15 @@
 
     const taskInfo = collectNodeTaskInfo(node);
     const nid = esc(node.nodeId || '');
-    const stopBtnHtml = (node.online && nid && (node.kind === 'machine' || node.kind === 'llm' || node.kind === 'cli' || node.kind === 'hub'))
+    const isStoppedStrataChip = node.meta?.serviceId === 'strata-ai' && node.meta?.serviceStatus === 'stopped';
+    const rawTargetNode = nid && Array.isArray(state.meshData?.nodes)
+      ? state.meshData.nodes.find((m) => m.nodeId === nid)
+      : null;
+    const strataInstalledStopped = Boolean(rawTargetNode?.strata?.installed && !rawTargetNode?.strata?.available && !rawTargetNode?.strata?.starting);
+    const startStrataBtnHtml = (node.online && nid && (isStoppedStrataChip || ((node.kind === 'machine' || node.kind === 'hub') && strataInstalledStopped)))
+      ? `<button type="button" class="btn btn-xs btn-accent" data-topo-act="start-strata" data-topo-target="${nid}" title="Bật lại Strata AI trên cổng 11435">▶️ Bật Strata</button>`
+      : '';
+    const stopBtnHtml = (node.online && nid && !isStoppedStrataChip && (node.kind === 'machine' || node.kind === 'llm' || node.kind === 'cli' || node.kind === 'hub'))
       ? `<button type="button" class="btn btn-xs btn-danger" data-topo-act="emergency-stop" data-topo-target="${nid}" data-topo-name="${esc(node.title)}" title="Dừng khẩn cấp mọi tác vụ đang chạy và giải phóng RAM/VRAM AI trên máy này">🛑 Dừng &amp; Dọn RAM</button>`
       : '';
 
@@ -1402,6 +1420,7 @@
       actionsHtml = `
         <button type="button" class="btn btn-xs btn-primary" data-topo-act="control" data-topo-target="${nid}">🎮 Điều khiển &amp; Remote</button>
         <button type="button" class="btn btn-xs btn-accent" data-topo-act="extapi" data-topo-target="${nid}">🔌 Cấp API</button>
+        ${startStrataBtnHtml}
         ${stopBtnHtml}
         <a href="/chat" class="btn btn-xs btn-secondary">💬 Chat AI</a>`;
     } else if (node.kind === 'api') {
@@ -1950,6 +1969,13 @@
       if (!actBtn) return;
       const act = actBtn.getAttribute('data-topo-act');
       const target = actBtn.getAttribute('data-topo-target');
+      if (act === 'start-strata' && target) {
+        Promise.resolve(window.startStrataOnNode?.(target, actBtn))
+          .finally(() => {
+            renderInspector();
+          });
+        return;
+      }
       if (act === 'emergency-stop' && target) {
         const origText = actBtn.innerHTML;
         actBtn.disabled = true;
