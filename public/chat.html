@@ -183,6 +183,7 @@
     <div class="chat-main">
       <header class="chat-header">
         <div class="hdr-left">
+          <button type="button" id="btn-easy-chat-menu" class="btn btn-xs btn-ghost easy-chat-only" title="Mở / Đóng danh sách Dự án &amp; Hội thoại">☰</button>
           <button type="button" id="btn-open-menu" class="btn btn-xs btn-ghost" title="Ẩn / Hiện bảng Menu điều khiển bên trái">☰ Menu</button>
           <button type="button" id="btn-toggle-ws-panel" class="btn btn-xs btn-accent" title="Ẩn / Hiện cột Dự án & Hội thoại">📁 Dự án</button>
           <img src="/logo.svg" alt="TunLink" class="chat-brand-logo" width="24" height="24" />
@@ -199,6 +200,10 @@
           <span id="dt-header-badge" class="ctx-badge dt-hdr-pill" title="Trạng thái bộ lập lịch Daily Task">📅 Daily: 0 bật</span>
           <button type="button" id="btn-fullscreen-toggle" class="btn btn-xs btn-ghost" title="Bật / Tắt toàn màn hình trình duyệt">⛶ Full</button>
           <button type="button" id="btn-toggle-right-dock" class="btn btn-xs btn-accent" title="Ẩn / Hiện cột Module bên phải">🧩 Module <span id="right-dock-count-badge" class="mini-count">3</span></button>
+          <div id="chat-ui-mode-switcher" class="ui-mode-switcher" role="group" aria-label="Chế độ Chat Easy / Advanced">
+            <button type="button" id="btn-chat-mode-easy" class="ui-mode-btn" data-ui-mode="easy" title="Giao diện Chat đơn giản, chỉ hiện khung chat &amp; danh sách hội thoại">✨ <span>Easy</span></button>
+            <button type="button" id="btn-chat-mode-advanced" class="ui-mode-btn active" data-ui-mode="advanced" title="Giao diện Chat đầy đủ tất cả cài đặt, sao lưu &amp; module">🛠️ <span>Advanced</span></button>
+          </div>
           <button type="button" class="theme-toggle-btn" id="btn-chat-theme-toggle" data-theme-toggle data-theme-compact="1" data-no-i18n></button>
           <button type="button" class="btn btn-xs btn-ghost chat-hdr-lang" data-lang-toggle data-no-i18n title="Switch Vietnamese / English">🌐 VI → EN</button>
           <a href="/" class="btn btn-xs btn-home-top" title="Quay về giao diện trang chủ chính">🏠 Trang chủ</a>
@@ -1154,28 +1159,81 @@
   <script src="/chat.js"></script>
   <script>
     (function () {
-      var btn = document.getElementById('btn-chat-ui-mode');
-      if (!btn) return;
-      function syncLabel() {
-        var m = document.documentElement.dataset.uiMode === 'easy' ? 'easy' : 'advanced';
-        var ic = btn.querySelector('.mi-ic');
-        var txt = btn.querySelector('.mi-txt');
-        if (ic) ic.textContent = m === 'easy' ? '✨' : '🛠️';
-        if (txt) txt.textContent = m === 'easy' ? 'Giao diện: Easy Mode' : 'Giao diện: Advanced Mode';
+      var MENU_KEY = 'tunlink_ui_mode_v1';
+      var syncCh = null;
+      try {
+        if ('BroadcastChannel' in window) syncCh = new BroadcastChannel('tunlink-sync-v1');
+      } catch (e) {}
+
+      var btnLeftMenu = document.getElementById('btn-chat-ui-mode');
+      var easyMenuBtn = document.getElementById('btn-easy-chat-menu');
+
+      function getMode() {
+        return document.documentElement.dataset.uiMode === 'easy' ? 'easy' : 'advanced';
       }
-      syncLabel();
-      btn.addEventListener('click', function () {
-        var next = document.documentElement.dataset.uiMode === 'easy' ? 'advanced' : 'easy';
+
+      function syncChatUiModeControls() {
+        var m = getMode();
+        if (btnLeftMenu) {
+          var ic = btnLeftMenu.querySelector('.mi-ic');
+          var txt = btnLeftMenu.querySelector('.mi-txt');
+          if (ic) ic.textContent = m === 'easy' ? '✨' : '🛠️';
+          if (txt) txt.textContent = m === 'easy' ? 'Giao diện: Easy Mode' : 'Giao diện: Advanced Mode';
+        }
+        var headerBtns = document.querySelectorAll('#chat-ui-mode-switcher [data-ui-mode]');
+        for (var i = 0; i < headerBtns.length; i++) {
+          var b = headerBtns[i];
+          var isAct = b.getAttribute('data-ui-mode') === m;
+          b.classList.toggle('active', isAct);
+          b.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+        }
+      }
+
+      function setChatUiMode(nextMode, persist) {
+        var next = nextMode === 'easy' ? 'easy' : 'advanced';
         document.documentElement.dataset.uiMode = next;
-        try { localStorage.setItem('tunlink_ui_mode_v1', next); } catch (e) {}
-        syncLabel();
-      });
+        if (persist !== false) {
+          try { localStorage.setItem(MENU_KEY, next); } catch (e) {}
+          try { if (syncCh) syncCh.postMessage({ type: 'ui_mode', mode: next }); } catch (e) {}
+        }
+        syncChatUiModeControls();
+      }
+
+      syncChatUiModeControls();
+
+      var switcherBtns = document.querySelectorAll('#chat-ui-mode-switcher [data-ui-mode]');
+      for (var j = 0; j < switcherBtns.length; j++) {
+        switcherBtns[j].addEventListener('click', function () {
+          setChatUiMode(this.getAttribute('data-ui-mode'), true);
+        });
+      }
+
+      if (btnLeftMenu) {
+        btnLeftMenu.addEventListener('click', function () {
+          setChatUiMode(getMode() === 'easy' ? 'advanced' : 'easy', true);
+        });
+      }
+
+      if (easyMenuBtn) {
+        easyMenuBtn.addEventListener('click', function () {
+          var wsToggle = document.getElementById('btn-toggle-ws-panel');
+          if (wsToggle) wsToggle.click();
+        });
+      }
+
       window.addEventListener('storage', function (ev) {
-        if (ev.key === 'tunlink_ui_mode_v1' && (ev.newValue === 'easy' || ev.newValue === 'advanced')) {
-          document.documentElement.dataset.uiMode = ev.newValue;
-          syncLabel();
+        if (ev.key === MENU_KEY && (ev.newValue === 'easy' || ev.newValue === 'advanced')) {
+          setChatUiMode(ev.newValue, false);
         }
       });
+
+      if (syncCh) {
+        syncCh.onmessage = function (ev) {
+          if (ev && ev.data && ev.data.type === 'ui_mode' && (ev.data.mode === 'easy' || ev.data.mode === 'advanced')) {
+            setChatUiMode(ev.data.mode, false);
+          }
+        };
+      }
     })();
   </script>
 </body>

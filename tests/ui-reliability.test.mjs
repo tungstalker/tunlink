@@ -179,6 +179,11 @@ test('Easy Mode vs Advanced Mode provides instant toggle, simplified dashboard, 
   assert.match(easyCss, /html\[data-ui-mode="easy"\]/);
   assert.match(easyCss, /\.ui-mode-switcher/);
   assert.match(easyCss, /\.easy-devices-grid/);
+  assert.match(easyCss, /#chat-menu-aside/);
+  assert.match(easyCss, /#latest-updates-strip/);
+  assert.match(easyCss, /#project-alliance-bar/);
+  assert.match(easyCss, /#chat-right-dock/);
+  assert.match(easyCss, /#right-dock-resizer/);
 
   assert.match(indexHtml, /tunlink_ui_mode_v1/);
   assert.match(indexHtml, /href="\/easy-mode\.css"/);
@@ -189,6 +194,10 @@ test('Easy Mode vs Advanced Mode provides instant toggle, simplified dashboard, 
   assert.match(indexHtml, /data-easy="1"/);
 
   assert.match(chatHtml, /id="btn-chat-ui-mode"/);
+  assert.match(chatHtml, /id="chat-ui-mode-switcher"/);
+  assert.match(chatHtml, /id="btn-easy-chat-menu"/);
+  assert.match(chatHtml, /id="btn-chat-mode-easy"/);
+  assert.match(chatHtml, /id="btn-chat-mode-advanced"/);
   assert.match(chatHtml, /href="\/easy-mode\.css"/);
 
   assert.match(appJs, /window\.setUiMode\s*=/);

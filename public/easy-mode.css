@@ -122,7 +122,8 @@
    --------------------------------------------------------------------- */
 html:not([data-ui-mode="easy"]) #easy-home-panel,
 html:not([data-ui-mode="easy"]) #btn-sidebar-switch-advanced,
-html:not([data-ui-mode="easy"]) .easy-detail-footer-tip {
+html:not([data-ui-mode="easy"]) .easy-detail-footer-tip,
+html:not([data-ui-mode="easy"]) .easy-chat-only {
   display: none !important;
 }
 
@@ -450,4 +451,64 @@ html[data-theme="light"] .easy-pin-code {
 html[data-theme="light"] .easy-quick-tile,
 html[data-theme="light"] .easy-device-card {
   background: #ffffff;
+}
+
+/* ---------------------------------------------------------------------
+   5. ANTIGRAVITY-STYLE EASY MODE FOR /chat
+   Left button toggles Projects & Conversations ONLY; pure centered stream
+   + composer with zero backup/checkbox/status clutter.
+   --------------------------------------------------------------------- */
+html[data-ui-mode="easy"] #chat-menu-aside,
+html[data-ui-mode="easy"] #btn-open-menu,
+html[data-ui-mode="easy"] #btn-toggle-ws-panel,
+html[data-ui-mode="easy"] #hdr-sub,
+html[data-ui-mode="easy"] #hdr-quick-model,
+html[data-ui-mode="easy"] #active-workspace-pill,
+html[data-ui-mode="easy"] #ctx-badge,
+html[data-ui-mode="easy"] #dt-header-badge,
+html[data-ui-mode="easy"] #btn-fullscreen-toggle,
+html[data-ui-mode="easy"] #btn-toggle-right-dock,
+html[data-ui-mode="easy"] .chat-hdr-lang,
+html[data-ui-mode="easy"] #chat-workspace-aside .ws-filter-pills,
+html[data-ui-mode="easy"] #latest-updates-strip,
+html[data-ui-mode="easy"] #chat-matrix-drawer,
+html[data-ui-mode="easy"] #config-drawer,
+html[data-ui-mode="easy"] #right-dock-resizer,
+html[data-ui-mode="easy"] .quick-bar,
+html[data-ui-mode="easy"] #project-alliance-bar,
+html[data-ui-mode="easy"] #chat-nas-folder-bar,
+html[data-ui-mode="easy"] #btn-local-autoconfig {
+  display: none !important;
+}
+
+html[data-ui-mode="easy"] #btn-easy-chat-menu {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  font-size: 1rem;
+}
+
+html[data-ui-mode="easy"] .chat-stream {
+  padding-left: max(20px, calc((100% - 860px) / 2));
+  padding-right: max(20px, calc((100% - 860px) / 2));
+}
+
+html[data-ui-mode="easy"] .composer-wrap {
+  border-top: none;
+  background: transparent;
+  padding-top: 4px;
+  padding-left: max(16px, calc((100% - 860px) / 2));
+  padding-right: max(16px, calc((100% - 860px) / 2));
+}
+
+@media (max-width: 600px) {
+  html[data-ui-mode="easy"] .chat-stream {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  html[data-ui-mode="easy"] .composer-wrap {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
 }
