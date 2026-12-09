@@ -16,6 +16,7 @@ import {
   normalizeAudioMime,
   normalizeVoiceLang,
   sanitizeRefinedTranscript,
+  segmentBilingualTtsText,
   splitTtsSentences,
   stopLocalVoiceWorker,
   synthesizeSpeech,
@@ -48,12 +49,15 @@ test('normalizeAudioMime and normalizeVoiceLang normalize codecs and locales cle
   assert.deepEqual(normalizeVoiceLang('vi-VN'), { bcp47: 'vi-VN', iso2: 'vi', label: 'Vietnamese' });
 });
 
-test('cleanTextForSpeech normalizes Vietnamese markdown, links, bullets, units, hashes, and deep paths', () => {
+test('cleanTextForSpeech normalizes Vietnamese markdown, links, bullets, units, hashes, deep paths and silently drops code/commands/trees', () => {
   const cleaned = cleanTextForSpeech('Xin chào **bạn**! Xem https://example.com ```js\nconsole.log(1)\n``` 🚀 `test`');
-  assert.equal(cleaned, 'Xin chào bạn! Xem. Đoạn mã nguồn. test.');
+  assert.equal(cleaned, 'Xin chào bạn! Xem. test.');
 
   const rich = cleanTextForSpeech([
     '### Kết quả cập nhật',
+    '├── src/',
+    '│   └── server.mjs',
+    '$ git push origin main --tags',
     '- Tải [Bản mới](https://example.com/app.apk) nặng 45MB trong 300ms',
     '- Hỗ trợ đồng bộ PC ↔ Android → 100% ổn định 24/7 ở 38°C',
     '- Hỗ trợ 1-click lên v5.18.25 tại /home/tun/TunLink/src/server.mjs hash a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6'
@@ -64,6 +68,53 @@ test('cleanTextForSpeech normalizes Vietnamese markdown, links, bullets, units, 
   assert.match(rich, /một chạm lên phiên bản 5 chấm 18 chấm 25 tại server\.mjs/);
   assert.equal(rich.includes('https://'), false);
   assert.equal(rich.includes('a1b2c3d4e5f6a7b8'), false);
+  assert.equal(rich.includes('git push'), false);
+  assert.equal(rich.includes('├──'), false);
+  assert.equal(rich.includes('Đoạn mã nguồn'), false);
+});
+
+test('segmentBilingualTtsText splits mixed Vietnamese and English cleanly while preserving unaccented Vietnamese', () => {
+  const segs = segmentBilingualTtsText('Anh bật Easy Mode rồi kiểm tra Code Review trên GitHub bằng API cho em xem xong nhé.', 'vi');
+  assert.deepEqual(segs, [
+    { lang: 'vi', text: 'Anh bật' },
+    { lang: 'en', text: 'Easy Mode' },
+    { lang: 'vi', text: 'rồi kiểm tra' },
+    { lang: 'en', text: 'Code Review' },
+    { lang: 'vi', text: 'trên' },
+    { lang: 'en', text: 'GitHub' },
+    { lang: 'vi', text: 'bằng' },
+    { lang: 'en', text: 'API' },
+    { lang: 'vi', text: 'cho em xem xong nhé.' }
+  ]);
+
+  const unaccentedVi = segmentBilingualTtsText('anh cho em xem con may nay lam cho xong', 'vi');
+  assert.deepEqual(unaccentedVi, [
+    { lang: 'vi', text: 'anh cho em xem con may nay lam cho xong' }
+  ]);
+});
+
+test('synthesizeSpeech uses bilingual vi and en chunks for Google TTS on mixed replies', async () => {
+  const calls = [];
+  const fakeFetch = async (url) => {
+    const parsed = new URL(url);
+    calls.push({ tl: parsed.searchParams.get('tl'), q: parsed.searchParams.get('q') });
+    return new Response(Buffer.from(`[${parsed.searchParams.get('tl')}:${parsed.searchParams.get('q')}]`), {
+      status: 200,
+      headers: { 'Content-Type': 'audio/mpeg' }
+    });
+  };
+  const res = await synthesizeSpeech({
+    text: 'Anh mở Easy Mode và kiểm tra GitHub Pull Request.',
+    language: 'vi-VN',
+    voice: '__server__:google-vi',
+    aiPool: mockAiPool([]),
+    fetchImpl: fakeFetch,
+    localToolsOverride: NO_LOCAL_TOOLS
+  });
+  assert.equal(res.provider, 'google-tts');
+  assert.deepEqual(calls.map((c) => c.tl), ['vi', 'en', 'vi', 'en']);
+  assert.equal(calls[1].q, 'Easy Mode');
+  assert.equal(calls[3].q, 'GitHub Pull Request.');
 });
 
 test('getVoiceCapabilities reports STT and TTS providers including natural voices without exposing keys', async () => {
@@ -875,7 +926,7 @@ test('synthesizeSpeech uses Gemini TTS and wraps PCM16 audio into RIFF WAVE', as
 
 test('splitTtsSentences and built-in Google TTS chunk long Vietnamese text cleanly without losing order', async () => {
   const longText = [
-    'Đây là câu đầu tiên giới thiệu hệ thống TunLink hoạt động rất ổn định trên nhiều thiết bị khác nhau.',
+    'Đây là câu đầu tiên giới thiệu hệ thống máy chủ cục bộ hoạt động rất ổn định trên nhiều thiết bị khác nhau.',
     'Câu thứ hai kiểm tra việc tách câu thông minh khi đoạn văn bản vượt quá một trăm tám mươi ký tự tiếng Việt.',
     'Và câu cuối cùng xác nhận âm thanh ghép lại luôn đúng thứ tự.'
   ].join(' ');

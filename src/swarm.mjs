@@ -1,7 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { DATA_DIR, ensureDataDir, ROOT_DIR } from './config.mjs';
+
+const execFileAsync = promisify(execFile);
 import {
   listProjectFiles,
   safeResolve,
@@ -327,11 +331,163 @@ export function readHostProjectFiles(config, projectId, relPaths = []) {
   return { ok: true, files: results };
 }
 
+export function buildUnifiedFileDiff(filePath, beforeText, afterText, { maxDiffBytes = 48 * 1024 } = {}) {
+  const cleanPath = String(filePath || '').replace(/\\/g, '/');
+  const isNew = beforeText === null || beforeText === undefined;
+  const isDeleted = afterText === null || afterText === undefined;
+  const splitDiffLines = (txt) => {
+    const arr = String(txt).replace(/\r\n/g, '\n').split('\n');
+    if (arr.length > 0 && arr[arr.length - 1] === '') arr.pop();
+    return arr;
+  };
+  const oldLines = isNew ? [] : splitDiffLines(beforeText);
+  const newLines = isDeleted ? [] : splitDiffLines(afterText);
+  const status = isNew ? 'added' : (isDeleted ? 'deleted' : 'modified');
+
+  if (oldLines.join('\n') === newLines.join('\n') && !isNew && !isDeleted) {
+    return { path: cleanPath, status: 'unchanged', added: 0, removed: 0, diffText: '' };
+  }
+
+  let prefix = 0;
+  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (
+    suffix < (oldLines.length - prefix)
+    && suffix < (newLines.length - prefix)
+    && oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+
+  const oldMid = oldLines.slice(prefix, oldLines.length - suffix);
+  const newMid = newLines.slice(prefix, newLines.length - suffix);
+  let ops = [];
+
+  if (oldMid.length * newMid.length <= 2_500_000) {
+    const n = oldMid.length;
+    const m = newMid.length;
+    const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        if (oldMid[i] === newMid[j]) dp[i][j] = dp[i + 1][j + 1] + 1;
+        else dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (oldMid[i] === newMid[j]) {
+        ops.push({ type: ' ', line: oldMid[i], oldNo: prefix + i + 1, newNo: prefix + j + 1 });
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        ops.push({ type: '-', line: oldMid[i], oldNo: prefix + i + 1, newNo: null });
+        i++;
+      } else {
+        ops.push({ type: '+', line: newMid[j], oldNo: null, newNo: prefix + j + 1 });
+        j++;
+      }
+    }
+    while (i < n) {
+      ops.push({ type: '-', line: oldMid[i], oldNo: prefix + i + 1, newNo: null });
+      i++;
+    }
+    while (j < m) {
+      ops.push({ type: '+', line: newMid[j], oldNo: null, newNo: prefix + j + 1 });
+      j++;
+    }
+  } else {
+    ops = [
+      ...oldMid.map((line, idx) => ({ type: '-', line, oldNo: prefix + idx + 1, newNo: null })),
+      ...newMid.map((line, idx) => ({ type: '+', line, oldNo: null, newNo: prefix + idx + 1 }))
+    ];
+  }
+
+  let added = 0;
+  let removed = 0;
+  for (const op of ops) {
+    if (op.type === '+') added++;
+    else if (op.type === '-') removed++;
+  }
+
+  // Wrap mid ops with up to 3 context lines before & after
+  const ctxBeforeStart = Math.max(0, prefix - 3);
+  const ctxAfterEnd = Math.min(oldLines.length, oldLines.length - suffix + 3);
+  const fullOps = [];
+  for (let k = ctxBeforeStart; k < prefix; k++) {
+    fullOps.push({ type: ' ', line: oldLines[k], oldNo: k + 1, newNo: k + 1 });
+  }
+  fullOps.push(...ops);
+  const tailOffset = newLines.length - oldLines.length;
+  for (let k = oldLines.length - suffix; k < ctxAfterEnd; k++) {
+    fullOps.push({ type: ' ', line: oldLines[k], oldNo: k + 1, newNo: k + 1 + tailOffset });
+  }
+
+  // Group into cohesive hunks separated by runs of >6 unchanged context lines
+  const hunks = [];
+  let idx = 0;
+  while (idx < fullOps.length) {
+    while (idx < fullOps.length && fullOps[idx].type === ' ') idx++;
+    if (idx >= fullOps.length) break;
+    const start = Math.max(0, idx - 3);
+    let end = idx;
+    let unchStreak = 0;
+    while (end < fullOps.length) {
+      if (fullOps[end].type === ' ') unchStreak++;
+      else unchStreak = 0;
+      if (unchStreak > 6) {
+        end -= 3;
+        break;
+      }
+      end++;
+    }
+    hunks.push(fullOps.slice(start, Math.min(fullOps.length, end)));
+    idx = end;
+  }
+
+  const headerOld = isNew ? '/dev/null' : `a/${cleanPath}`;
+  const headerNew = isDeleted ? '/dev/null' : `b/${cleanPath}`;
+  const diffLines = [`--- ${headerOld}`, `+++ ${headerNew}`];
+  for (const hunk of hunks) {
+    const oldNums = hunk.map((o) => o.oldNo).filter((n) => typeof n === 'number');
+    const newNums = hunk.map((o) => o.newNo).filter((n) => typeof n === 'number');
+    const oldStart = isNew ? 0 : (oldNums[0] || 1);
+    const oldCount = isNew ? 0 : oldNums.length;
+    const newStart = isDeleted ? 0 : (newNums[0] || 1);
+    const newCount = isDeleted ? 0 : newNums.length;
+    diffLines.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`);
+    for (const o of hunk) {
+      diffLines.push(`${o.type}${o.line}`);
+    }
+  }
+
+  let diffText = diffLines.join('\n');
+  if (diffText.length > maxDiffBytes) {
+    diffText = `${diffText.slice(0, maxDiffBytes)}\n... (Diff đã được rút gọn do kích thước lớn)`;
+  }
+  return { path: cleanPath, status, added, removed, diffText };
+}
+
+function countDiffStats(diffText) {
+  let added = 0;
+  let removed = 0;
+  for (const line of String(diffText || '').split('\n')) {
+    if (line.startsWith('+++ ') || line.startsWith('--- ')) continue;
+    if (line.startsWith('+')) added++;
+    else if (line.startsWith('-')) removed++;
+  }
+  return { added, removed };
+}
+
 export async function applyHostProjectPatches(config, projectId, patches = []) {
   const proj = (config.projects || []).find((p) => p.id === projectId || p.name === projectId);
   if (!proj) throw new Error(`Không tìm thấy dự án "${projectId}".`);
   const applied = [];
   const rejected = [];
+  const fileChanges = [];
+  const fileDiffs = [];
   for (const p of patches || []) {
     if (!p?.path || typeof p.content !== 'string') continue;
     const full = safeResolve(proj.path, p.path);
@@ -346,9 +502,130 @@ export async function applyHostProjectPatches(config, projectId, patches = []) {
     fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(full, p.content, 'utf8');
     applied.push(p.path);
+    const diffObj = buildUnifiedFileDiff(p.path, existingContent, p.content);
+    fileChanges.push({
+      path: diffObj.path,
+      status: diffObj.status,
+      added: diffObj.added,
+      removed: diffObj.removed
+    });
+    fileDiffs.push(diffObj);
   }
   const git = await getGitSnapshot(proj.path);
-  return { ok: true, applied, rejected, git };
+  return { ok: true, applied, rejected, fileChanges, fileDiffs, git };
+}
+
+export async function getHostProjectFileDiff(config, projectId, relPath) {
+  const proj = (config.projects || []).find((p) => p.id === projectId || p.name === projectId);
+  if (!proj) throw new Error(`Không tìm thấy dự án "${projectId}".`);
+  const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
+  if (!cleanRel) throw new Error('Thiếu đường dẫn tệp cần xem.');
+  const full = safeResolve(proj.path, cleanRel);
+
+  let content = null;
+  let existsOnDisk = false;
+  if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+    existsOnDisk = true;
+    const buf = fs.readFileSync(full);
+    if (buf.subarray(0, 2048).includes(0)) {
+      return {
+        ok: true,
+        path: cleanRel,
+        projectId: proj.id,
+        projectName: proj.name,
+        status: 'binary',
+        added: 0,
+        removed: 0,
+        diffText: '',
+        content: '// Tệp nhị phân — không thể hiển thị dạng văn bản.',
+        isBinary: true,
+        isGitRepo: false,
+        source: 'binary'
+      };
+    }
+    content = buf.toString('utf8').slice(0, 256 * 1024);
+  }
+
+  let isGitRepo = false;
+  let diffText = '';
+  let status = existsOnDisk ? 'modified' : 'deleted';
+  let source = 'disk';
+
+  try {
+    await execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: proj.path, timeout: 4000, windowsHide: true });
+    isGitRepo = true;
+  } catch {
+    isGitRepo = false;
+  }
+
+  if (isGitRepo) {
+    try {
+      const { stdout: statusOut } = await execFileAsync('git', ['status', '--porcelain', '--', cleanRel], {
+        cwd: proj.path,
+        timeout: 5000,
+        windowsHide: true
+      });
+      const stCode = statusOut.slice(0, 2);
+      if (stCode.includes('?')) {
+        status = 'added';
+        const gen = buildUnifiedFileDiff(cleanRel, null, content || '');
+        diffText = gen.diffText;
+        source = 'untracked';
+      } else {
+        const { stdout: wtDiff } = await execFileAsync('git', ['diff', 'HEAD', '--', cleanRel], {
+          cwd: proj.path,
+          timeout: 6000,
+          maxBuffer: 2 * 1024 * 1024,
+          windowsHide: true
+        });
+        if (wtDiff.trim()) {
+          diffText = wtDiff.trim();
+          source = 'git-working';
+          if (stCode.includes('A')) status = 'added';
+          else if (stCode.includes('D')) status = 'deleted';
+          else status = 'modified';
+        } else {
+          const { stdout: headDiff } = await execFileAsync('git', ['show', '--format=', '--patch', 'HEAD', '--', cleanRel], {
+            cwd: proj.path,
+            timeout: 6000,
+            maxBuffer: 2 * 1024 * 1024,
+            windowsHide: true
+          });
+          if (headDiff.trim()) {
+            diffText = headDiff.trim();
+            source = 'git-head';
+            if (/^new file mode/m.test(diffText)) status = 'added';
+            else if (/^deleted file mode/m.test(diffText)) status = 'deleted';
+            else status = 'modified';
+          }
+        }
+      }
+    } catch {
+      // ignore git diff error and fall back gracefully
+    }
+  }
+
+  if (!existsOnDisk && !diffText) {
+    return {
+      ok: false,
+      error: `Không tìm thấy tệp "${cleanRel}" trong dự án "${proj.name}".`
+    };
+  }
+
+  const stats = countDiffStats(diffText);
+  return {
+    ok: true,
+    path: cleanRel,
+    projectId: proj.id,
+    projectName: proj.name,
+    status,
+    added: stats.added,
+    removed: stats.removed,
+    diffText,
+    content: content ?? '',
+    isGitRepo,
+    source
+  };
 }
 
 export async function verifyHostProject(config, projectId, verifyCommand = '') {
@@ -393,6 +670,7 @@ export class SwarmOrchestrator {
     this.autoTitlingConvIds = new Set();
     this._voiceRefineFailedUntil = new Map();
     this._projectVoiceCtxCache = new Map();
+    this._jobFileDiffs = new Map();
     this.chatMessages = loadJsonArray(this.chatPath);
     this.conversations = loadJsonArray(this.conversationsPath);
     this.jobs = loadJsonArray(this.jobsPath);
@@ -1692,6 +1970,71 @@ export class SwarmOrchestrator {
     });
     if (!res.ok) return { verifyResult: null, git: null };
     return res.json();
+  }
+
+  async hostGetFileDiff(hostNodeId, projectId, relPath, { jobId = '' } = {}) {
+    const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
+    if (!cleanRel) return { ok: false, error: 'Thiếu đường dẫn tệp cần xem.' };
+
+    const cfg = this.getConfig();
+    let effectiveProjectId = String(projectId || '').trim();
+    if (!effectiveProjectId && Array.isArray(cfg?.projects) && cfg.projects.length > 0) {
+      effectiveProjectId = cfg.projects[0].id;
+    }
+
+    const jobDiffs = jobId ? this._jobFileDiffs.get(jobId) : null;
+    const snap = Array.isArray(jobDiffs) ? jobDiffs.find((d) => d.path === cleanRel) : null;
+
+    if (!effectiveProjectId) {
+      if (snap) {
+        return {
+          ok: true,
+          path: snap.path,
+          projectId: '',
+          projectName: '',
+          status: snap.status,
+          added: snap.added,
+          removed: snap.removed,
+          diffText: snap.diffText,
+          content: '',
+          isGitRepo: false,
+          source: 'job-snapshot'
+        };
+      }
+      return { ok: false, error: 'Hãy chọn dự án đang hoạt động để xem mã nguồn và diff.' };
+    }
+
+    const resolved = this.resolveTarget(hostNodeId || cfg.nodeId, effectiveProjectId);
+    let live = null;
+    if (resolved?.isSelf) {
+      live = await getHostProjectFileDiff(cfg, effectiveProjectId, cleanRel);
+    } else if (resolved?.node?.online && resolved?.baseUrl) {
+      const res = await fetch(`${resolved.baseUrl}/api/swarm/file-diff`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...this.peerAuthHeaders(resolved.peer) },
+        body: JSON.stringify({ projectId: effectiveProjectId, path: cleanRel }),
+        signal: AbortSignal.timeout(12_000)
+      });
+      if (res.ok) live = await res.json();
+    }
+
+    if (snap && snap.diffText) {
+      return {
+        ok: true,
+        path: snap.path,
+        projectId: live?.projectId || effectiveProjectId,
+        projectName: live?.projectName || '',
+        status: snap.status || live?.status || 'modified',
+        added: snap.added,
+        removed: snap.removed,
+        diffText: snap.diffText,
+        content: live?.content || '',
+        isGitRepo: Boolean(live?.isGitRepo),
+        source: 'job-snapshot'
+      };
+    }
+
+    return live || { ok: false, error: 'Không thể tải nội dung file từ máy chủ dự án.' };
   }
 
   async dispatchWorkerSubtask({ targetNodeId, engine, model, instruction, projectTree, filesContext, targetFiles, actions = null, leadAi = null, nasTaskDir = '' }) {
@@ -3219,6 +3562,16 @@ export class SwarmOrchestrator {
       const applyRes = await this.hostApplyPatches(job.hostNodeId, job.projectId, allPatches);
       job.appliedFiles = applyRes.applied || [];
       job.rejectedPatches = applyRes.rejected || [];
+      job.fileChanges = Array.isArray(applyRes.fileChanges) && applyRes.fileChanges.length > 0
+        ? applyRes.fileChanges
+        : job.appliedFiles.map((fp) => ({ path: fp, status: 'modified', added: 0, removed: 0 }));
+      if (Array.isArray(applyRes.fileDiffs) && applyRes.fileDiffs.length > 0) {
+        if (this._jobFileDiffs.size >= 50) {
+          const oldest = this._jobFileDiffs.keys().next().value;
+          if (oldest !== undefined) this._jobFileDiffs.delete(oldest);
+        }
+        this._jobFileDiffs.set(job.id, applyRes.fileDiffs);
+      }
       job.git = applyRes.git || null;
       this.matrix?.endFlow(syncFlow, { status: 'done', detail: `Đã ghi ${job.appliedFiles.length} file` });
       this._setWorkflowStage(job, 'sync', 'done', `${job.appliedFiles.length} file`);
@@ -3322,7 +3675,14 @@ export class SwarmOrchestrator {
     this.saveJobs();
     this.updateChatByJobId(job.id, {
       text: job.finalSummary,
-      meta: { status: job.status, appliedFiles: job.appliedFiles }
+      meta: {
+        status: job.status,
+        appliedFiles: job.appliedFiles,
+        fileChanges: job.fileChanges || (job.appliedFiles || []).map((fp) => ({ path: fp, status: 'modified', added: 0, removed: 0 })),
+        hostNodeId: job.hostNodeId || '',
+        projectId: job.projectId || '',
+        projectName: job.projectName || ''
+      }
     });
     this.scheduleAutoTitleConversation(job.conversationId, { leadAi: job.leadAi, roster });
     try { this.onJobFinished?.(job); } catch {}

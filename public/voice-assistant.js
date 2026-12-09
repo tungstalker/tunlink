@@ -49,7 +49,9 @@
     let out = String(raw || '');
     if (!out.trim()) return '';
     out = out
-      .replace(/```[\s\S]*?```/g, '. Đoạn mã nguồn. ')
+      .replace(/```[\s\S]*?```/g, '\n')
+      .replace(/^\s*(?:[│├└┌┐┘┤┬┴┼─|+\s]*[├└]──|│\s{2,}).*$/gm, '')
+      .replace(/^\s*(?:\$\s+)?(?:git|npm|npx|node|curl|wget|sudo|systemctl|docker|docker-compose|python3?|pip3?|bash|sh|chmod|chown|mkdir|rm|cp|mv|ls|cat|grep|rg|sed|awk|tail|head|cd|export|adb|gradle|\.\/gradlew)\s+.*$/gim, '')
       .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
       .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
       .replace(/\b(?:https?|file):\/\/\S+/gi, '')
@@ -68,6 +70,7 @@
         trimmed = trimmed.replace(/^#{1,6}\s+/, '');
         trimmed = trimmed.replace(/^(?:[-*•+]|\d+[.)])\s+/, '');
         trimmed = trimmed.replace(/^>\s+/, '').trim();
+        if (/^(?:🧪\s*)?(?:kiểm tra|lệnh chạy|command|cấu trúc file|thư mục)\s*:?\s*$/i.test(trimmed)) return '';
         if (!trimmed) return '';
         if (!/[.!?:;。！？…]$/.test(trimmed)) trimmed += '.';
         return trimmed;

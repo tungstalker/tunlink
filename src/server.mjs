@@ -152,7 +152,8 @@ import {
   getHostProjectTree,
   readHostProjectFiles,
   applyHostProjectPatches,
-  verifyHostProject
+  verifyHostProject,
+  getHostProjectFileDiff
 } from './swarm.mjs';
 import { runIsolatedWorkerSubtask, runCliAgent } from './executor.mjs';
 import { SwarmAllianceManager } from './alliance.mjs';
@@ -236,7 +237,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.26';
+let APP_VERSION = '5.18.27';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -5593,6 +5594,21 @@ async function handleRequest(req, res) {
             ok: false,
             error: err?.message || 'Lỗi biên tập văn bản giọng nói.'
           });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/review-file') {
+        try {
+          const body = await readJsonBody(req);
+          const out = await swarm.hostGetFileDiff(
+            body?.hostNodeId || '',
+            body?.projectId || '',
+            body?.path || '',
+            { jobId: body?.jobId || '' }
+          );
+          return sendJson(res, out?.ok === false ? 404 : 200, out);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi tải diff tệp.' });
         }
       }
 
@@ -13662,6 +13678,16 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/swarm/read-files') {
         const body = await readJsonBody(req);
         return sendJson(res, 200, readHostProjectFiles(config, body.projectId, body.paths));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/swarm/file-diff') {
+        try {
+          const body = await readJsonBody(req);
+          const out = await getHostProjectFileDiff(config, body.projectId, body.path);
+          return sendJson(res, out?.ok === false ? 404 : 200, out);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi đọc diff tệp dự án.' });
+        }
       }
 
       if (req.method === 'POST' && pathname === '/api/swarm/apply-patches') {

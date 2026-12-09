@@ -58,8 +58,13 @@ export function cleanTextForSpeech(raw) {
   let out = String(raw || '');
   if (!out.trim()) return '';
 
-  // Remove fenced code blocks early so syntax/URLs inside aren't read aloud
-  out = out.replace(/```[\s\S]*?```/g, '. Đoạn mã nguồn. ');
+  // Silently omit fenced code blocks so raw code/commands aren't read aloud
+  out = out.replace(/```[\s\S]*?```/g, '\n');
+
+  // Silently drop ASCII file/directory trees and standalone shell command lines
+  out = out
+    .replace(/^\s*(?:[│├└┌┐┘┤┬┴┼─|+\s]*[├└]──|│\s{2,}).*$/gm, '')
+    .replace(/^\s*(?:\$\s+)?(?:git|npm|npx|node|curl|wget|sudo|systemctl|docker|docker-compose|python3?|pip3?|bash|sh|chmod|chown|mkdir|rm|cp|mv|ls|cat|grep|rg|sed|awk|tail|head|cd|export|adb|gradle|\.\/gradlew)\s+.*$/gim, '');
 
   // Preserve alt/link labels from markdown images & links, then drop bare URLs
   out = out
@@ -92,6 +97,8 @@ export function cleanTextForSpeech(raw) {
       trimmed = trimmed.replace(/^(?:[-*•+]|\d+[.)])\s+/, '');
       trimmed = trimmed.replace(/^>\s+/, '');
       trimmed = trimmed.trim();
+      // Drop dangling labels left behind after removing code/command blocks
+      if (/^(?:🧪\s*)?(?:kiểm tra|lệnh chạy|command|cấu trúc file|thư mục)\s*:?\s*$/i.test(trimmed)) return '';
       if (!trimmed) return '';
       if (!/[.!?:;。！？…]$/.test(trimmed)) trimmed += '.';
       return trimmed;
@@ -189,6 +196,118 @@ export function splitTtsSentences(cleanText, maxChars = 180) {
   }
   if (current) chunks.push(current);
   return chunks;
+}
+
+const VI_DIACRITICS_RE = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+
+const VI_UNACCENTED_WORDS = new Set([
+  'anh', 'em', 'ban', 'con', 'cho', 'co', 'da', 'de', 'do', 'la', 'lam', 'len', 'may', 'minh',
+  'moi', 'nam', 'nay', 'nen', 'noi', 'no', 'ong', 'qua', 'ra', 'rat', 'roi', 'sau', 'se', 'so',
+  'ta', 'tai', 'tam', 'tao', 'tat', 'ten', 'the', 'thi', 'thu', 'ti', 'tim', 'tin', 'to', 'toi',
+  'tra', 'tu', 'va', 'van', 'vao', 've', 'vi', 'vo', 'voi', 'xa', 'xem', 'xin', 'xong', 'yeu',
+  'hay', 'hai', 'ba', 'bon', 'bay', 'chin', 'muoi', 'ngay', 'dem', 'nha', 'nguoi', 'viec', 'viet',
+  'hoi', 'nghe', 'thay', 'biet', 'muon', 'can', 'duoc', 'khong', 'chua', 'dang', 'tung', 'cua',
+  'trong', 'ngoai', 'tren', 'duoi', 'truoc', 'giua', 'ben', 'canh', 'gan', 'lon', 'nho', 'cao',
+  'thap', 'dai', 'ngan', 'nhanh', 'cham', 'cu', 'tot', 'xau', 'dung', 'sai', 'dep', 'kho',
+  'nhieu', 'it', 'ca', 'mot', 'nhung', 'cac', 'kia', 'day', 'gi', 'sao', 'dau', 'nao', 'ai',
+  'chao', 'vui', 'buon', 'hon', 'nhat', 'nhu', 'ma', 'cung', 'deu', 'het', 'luon', 'nua'
+]);
+
+const EN_KNOWN_WORDS = new Set([
+  'code', 'mode', 'node', 'chat', 'voice', 'easy', 'mute', 'save', 'load', 'copy', 'paste',
+  'auto', 'menu', 'home', 'page', 'name', 'path', 'type', 'line', 'data', 'time', 'date',
+  'rate', 'base', 'core', 'tree', 'view', 'open', 'live', 'hide', 'show', 'done', 'note',
+  'repo', 'main', 'push', 'pull', 'port', 'host', 'root', 'user', 'role', 'icon', 'link',
+  'card', 'item', 'list', 'form', 'play', 'stop', 'next', 'back', 'edit', 'undo', 'redo',
+  'dark', 'more', 'less', 'true', 'null', 'none', 'ping', 'sync', 'pipe', 'step', 'plan',
+  'task', 'team', 'tool', 'app', 'web', 'mac', 'ios', 'git', 'npm', 'env', 'log', 'bug',
+  'fix', 'tag', 'tab', 'key', 'bot', 'dev', 'ops', 'pro', 'max', 'min', 'new', 'old', 'top',
+  'end', 'run', 'set', 'get', 'put', 'add', 'del', 'win', 'hub', 'antigravity', 'tunlink',
+  'github', 'android', 'ubuntu', 'linux', 'macos', 'chrome', 'gemini', 'claude', 'openai',
+  'ollama', 'python', 'docker', 'react', 'vue', 'vite', 'rust', 'java', 'bash', 'curl',
+  'grep', 'sudo', 'audio', 'video', 'image', 'media', 'email', 'gmail', 'drive', 'cloud',
+  'local', 'debug', 'error', 'cache', 'token', 'proxy', 'merge', 'patch', 'stage', 'clean',
+  'reset', 'clone', 'fetch', 'check', 'watch', 'start', 'pause', 'close', 'clear', 'click',
+  'hover', 'focus', 'input', 'label', 'badge', 'popup', 'modal', 'panel', 'theme', 'style',
+  'color', 'speed', 'pitch', 'model', 'agent', 'swarm', 'queue', 'retry', 'limit', 'quota',
+  'admin', 'login', 'guest', 'share', 'owner', 'group', 'scope', 'state', 'store', 'event',
+  'route', 'query', 'param', 'value', 'index', 'array', 'table', 'chart', 'graph', 'frame',
+  'layer', 'pixel', 'google', 'apple', 'microsoft', 'samsung', 'nvidia', 'intel', 'edge',
+  'piper', 'whisper', 'groq', 'deepseek', 'qwen', 'llama', 'mistral', 'review', 'button',
+  'update', 'backup', 'commit', 'branch', 'deploy', 'server', 'client', 'script', 'plugin',
+  'layout', 'header', 'footer', 'toggle', 'search', 'filter', 'scroll', 'status', 'reload',
+  'reboot', 'screen', 'remote', 'device', 'mobile', 'desktop', 'system', 'domain', 'tunnel',
+  'memory', 'thread', 'stream', 'buffer', 'socket', 'format', 'output', 'folder', 'option',
+  'action', 'helper', 'worker', 'module', 'import', 'export', 'return', 'string', 'number',
+  'object', 'method', 'target', 'source', 'result', 'detail', 'change', 'create', 'delete',
+  'remove', 'rename', 'switch', 'select', 'cancel', 'submit', 'accept', 'reject', 'active',
+  'online', 'offline', 'prompt', 'answer', 'diff', 'full', 'file', 'files', 'request',
+  'advanced', 'dashboard', 'cloudflare', 'tailscale', 'windows', 'browser', 'speech',
+  'neural', 'natural', 'fallback', 'upgrade', 'version', 'build', 'release', 'tag',
+  'endpoint', 'webhook', 'markdown', 'playlist', 'timeout', 'port', 'localhost', 'apk'
+]);
+
+const EN_BRIDGE_WORDS = new Set(['and', 'or', 'of', 'to', 'for', 'in', 'on', 'the', 'a', 'an', 'with', 'by', 'vs']);
+
+function isEnglishWord(rawWord) {
+  const core = String(rawWord || '').replace(/^[^A-Za-zÀ-ỹ]+|[^A-Za-zÀ-ỹ0-9]+$/g, '');
+  if (!core || core.length < 2) return false;
+  if (/^\d+$/.test(core)) return false;
+  if (VI_DIACRITICS_RE.test(core)) return false;
+  // Filename with extension (e.g. voice.mjs, chat.js) -> read as English/code token
+  if (/^[a-z0-9_-]+\.(?:mjs|js|ts|tsx|jsx|json|css|html|py|rs|apk|sh|md)$/i.test(String(rawWord || '').trim())) {
+    return true;
+  }
+  const low = core.toLowerCase();
+  if (/^[A-Z]{2,6}$/.test(core)) return true; // API, URL, AI, UI, TTS, APK...
+  if (VI_UNACCENTED_WORDS.has(low)) return false;
+  if (/[A-Z].*[a-z].*[A-Z]|[a-z][A-Z]/.test(core)) return true; // TunLink, GitHub, EasyMode
+  if (EN_KNOWN_WORDS.has(low)) return true;
+  if (/[fjwz]/i.test(core)) return true;
+  if (/[bdfjklqrsvwxz]$/i.test(core) || /[^n]g$/i.test(core)) return true;
+  if (/^(?:bl|br|cl|cr|dr|fl|fr|gl|gr|pl|pr|sc|sh|sk|sl|sm|sn|sp|st|str|sw|tw|wr)/i.test(core)) return true;
+  return false;
+}
+
+export function segmentBilingualTtsText(cleanText, baseLang = 'vi') {
+  const text = String(cleanText || '').replace(/\s+/g, ' ').trim();
+  if (!text) return [];
+  const base = String(baseLang || 'vi').toLowerCase().startsWith('en') ? 'en' : 'vi';
+  if (base === 'en') return [{ lang: 'en', text }];
+
+  const rawTokens = text.split(/\s+/).filter(Boolean);
+  const tokenLangs = rawTokens.map((tok) => {
+    const bare = tok.replace(/^[^A-Za-zÀ-ỹ0-9]+|[^A-Za-zÀ-ỹ0-9]+$/g, '');
+    if (!bare) return 'neutral';
+    if (/^\d+(?:[.,:/-]\d+)*$/.test(bare)) return 'neutral';
+    if (isEnglishWord(tok)) return 'en';
+    if (EN_BRIDGE_WORDS.has(bare.toLowerCase())) return 'bridge';
+    return 'vi';
+  });
+
+  // Resolve neutral/bridge tokens by surrounding language context
+  for (let i = 0; i < tokenLangs.length; i++) {
+    if (tokenLangs[i] === 'bridge') {
+      const prevEn = i > 0 && tokenLangs[i - 1] === 'en';
+      const nextEn = i + 1 < tokenLangs.length && tokenLangs[i + 1] === 'en';
+      tokenLangs[i] = (prevEn && nextEn) ? 'en' : 'vi';
+    } else if (tokenLangs[i] === 'neutral') {
+      tokenLangs[i] = (i > 0 && tokenLangs[i - 1] === 'en') ? 'en' : 'vi';
+    }
+  }
+
+  const segments = [];
+  for (let i = 0; i < rawTokens.length; i++) {
+    const tok = rawTokens[i];
+    const lang = tokenLangs[i] === 'en' ? 'en' : 'vi';
+    const last = segments[segments.length - 1];
+    if (last && last.lang === lang) {
+      last.text += ` ${tok}`;
+    } else {
+      segments.push({ lang, text: tok });
+    }
+  }
+  return segments;
 }
 
 let cachedLocalVoiceTools = null;
@@ -1379,7 +1498,7 @@ async function synthesizeWithOpenAi(providerCfg, cleanText, langInfo, voice, rat
       response_format: 'mp3'
     };
     if (includeInstructions && modelName === 'gpt-4o-mini-tts' && langInfo.iso2 === 'vi') {
-      payload.instructions = 'Đọc tiếng Việt tự nhiên, trôi chảy, ngắt nghỉ đúng dấu câu, giữ đúng thanh điệu tiếng Việt và phát âm tự nhiên các từ công nghệ.';
+      payload.instructions = 'Đọc tiếng Việt tự nhiên, trôi chảy, ngắt nghỉ đúng dấu câu; đặc biệt phát âm chuẩn tiếng Anh bản xứ cho các từ và cụm từ tiếng Anh xen kẽ.';
     }
     return fetchImpl(`${base}/audio/speech`, {
       method: 'POST',
@@ -1416,7 +1535,7 @@ async function synthesizeWithGeminiTts(providerCfg, cleanText, langInfo, voice, 
     ? rawVoice[0].toUpperCase() + rawVoice.slice(1).toLowerCase()
     : 'Aoede';
   const promptText = langInfo.iso2 === 'vi'
-    ? `Hãy đọc nguyên văn đoạn văn bản tiếng Việt sau với giọng tự nhiên, truyền cảm, ngắt nghỉ đúng dấu câu, không thêm bớt lời:\n${cleanText}`
+    ? `Hãy đọc nguyên văn đoạn văn bản sau với giọng tiếng Việt tự nhiên, truyền cảm, ngắt nghỉ đúng dấu câu; phát âm chuẩn tiếng Anh bản xứ đối với các từ hoặc cụm từ tiếng Anh xen kẽ, không thêm bớt lời:\n${cleanText}`
     : `Read verbatim cleanly and naturally:\n${cleanText}`;
 
   const res = await fetchImpl(url, {
@@ -1466,19 +1585,26 @@ async function synthesizeWithGeminiTts(providerCfg, cleanText, langInfo, voice, 
 }
 
 async function synthesizeWithGoogleTts(cleanText, langInfo, fetchImpl) {
-  const chunks = splitTtsSentences(cleanText, 180);
+  const segments = segmentBilingualTtsText(cleanText, langInfo.iso2 || 'vi');
+  const chunks = [];
+  for (const seg of segments) {
+    const subChunks = splitTtsSentences(seg.text, 180);
+    for (const c of subChunks) {
+      if (c.trim()) chunks.push({ lang: seg.lang, text: c });
+    }
+  }
   if (chunks.length === 0) throw new Error('Empty text for Google TTS');
 
-  const tl = encodeURIComponent(langInfo.iso2 || 'vi');
   const parts = new Array(chunks.length);
-  const concurrency = Math.min(2, chunks.length);
+  const concurrency = Math.min(3, chunks.length);
   let cursor = 0;
 
   const worker = async () => {
     while (cursor < chunks.length) {
       const idx = cursor++;
       const chunk = chunks[idx];
-      const url = `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${tl}&ttsspeed=1&q=${encodeURIComponent(chunk)}`;
+      const tl = encodeURIComponent(chunk.lang || langInfo.iso2 || 'vi');
+      const url = `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${tl}&ttsspeed=1&q=${encodeURIComponent(chunk.text)}`;
       const res = await fetchImpl(url, {
         headers: { 'User-Agent': 'Mozilla/5.0' },
         signal: AbortSignal.timeout(15_000)

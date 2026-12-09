@@ -752,6 +752,29 @@
         <button type="button" id="btn-dock-empty-add" class="btn btn-xs btn-primary">➕ Chọn Module để gắn</button>
       </div>
     </aside>
+
+    <!-- Antigravity-Style Right-Side Code Review Panel -->
+    <aside id="code-review-panel" class="code-review-panel hidden" aria-label="Review Code">
+      <div class="crp-header">
+        <div class="crp-title-wrap">
+          <strong id="crp-filename">Review Code</strong>
+          <span id="crp-filepath" class="crp-filepath"></span>
+        </div>
+        <div class="crp-controls">
+          <span id="crp-stats" class="crp-stats hidden"></span>
+          <div class="crp-mode-switch" role="group" aria-label="Chế độ xem code">
+            <button type="button" id="btn-crp-mode-diff" class="crp-mode-btn active" title="Xem phần thay đổi (Diff)">🔀 Diff</button>
+            <button type="button" id="btn-crp-mode-full" class="crp-mode-btn" title="Xem toàn bộ nội dung file">📄 Full</button>
+          </div>
+          <button type="button" id="btn-crp-copy" class="btn btn-xs btn-ghost" title="Sao chép nội dung đang xem">📋</button>
+          <button type="button" id="btn-crp-close" class="btn btn-xs btn-ghost" title="Đóng bảng Review Code (Esc)">✕</button>
+        </div>
+      </div>
+      <div id="crp-file-tabs" class="crp-file-tabs hidden"></div>
+      <div id="crp-body" class="crp-body">
+        <div class="dock-empty">Chọn một file đã thay đổi ở cuối câu trả lời để review code.</div>
+      </div>
+    </aside>
   </div>
 
   <!-- Modal 1: Right Column Module Picker -->

@@ -502,6 +502,12 @@ html[data-ui-mode="easy"] .composer-wrap {
   padding-right: max(16px, calc((100% - 860px) / 2));
 }
 
+html[data-ui-mode="easy"] #chat-view.review-open .chat-stream,
+html[data-ui-mode="easy"] #chat-view.review-open .composer-wrap {
+  padding-left: 18px;
+  padding-right: 18px;
+}
+
 @media (max-width: 600px) {
   html[data-ui-mode="easy"] .chat-stream {
     padding-left: 10px;

@@ -96,6 +96,23 @@ let isRefiningVoice = false;
 let lastVoiceRefineUndo = null;
 let refineSeq = 0;
 
+const expandedMsgIds = new Set();
+const openFilesTrayMsgIds = new Set();
+const codeBlockCopyStore = new Map();
+const codeReviewCache = new Map();
+let codeReviewState = {
+  open: false,
+  path: '',
+  files: [],
+  hostNodeId: '',
+  projectId: '',
+  jobId: '',
+  mode: 'diff',
+  data: null,
+  loading: false,
+  error: ''
+};
+
 function showToast(msg) {
   const el = document.getElementById('toast');
   if (!el) return;
@@ -305,13 +322,16 @@ function speakText(rawText, msgId = null, onDone = null) {
     if (onDone) onDone();
     return;
   }
-  const clean = VoiceApi.cleanTextForSpeech ? VoiceApi.cleanTextForSpeech(rawText) : String(rawText || '').trim();
-  if (!clean) {
+  const summary = typeof parseAssistantResponse === 'function'
+    ? (parseAssistantResponse(rawText).summaryText || String(rawText || '').trim())
+    : String(rawText || '').trim();
+  const speechClean = VoiceApi.cleanTextForSpeech ? VoiceApi.cleanTextForSpeech(summary) : summary;
+  if (!speechClean) {
     if (onDone) onDone();
     return;
   }
   stopSpeaking();
-  VoiceApi.speak(clean, {
+  VoiceApi.speak(speechClean, {
     lang: voiceLang,
     rate: voiceRate,
     voiceURI: voiceTtsChoice,
@@ -1227,6 +1247,7 @@ window.addEventListener('keydown', (e) => {
     matDrawer.classList.add('hidden');
     document.getElementById('btn-toggle-matrix')?.classList.remove('active-item');
   }
+  if (codeReviewState.open) closeCodeReviewPanel();
   if (
     document.getElementById('chat-menu-aside')?.classList.contains('open') ||
     document.getElementById('chat-workspace-aside')?.classList.contains('mobile-open') ||
@@ -1471,14 +1492,276 @@ function renderChatNasFolderBar(nasDrops) {
   }
 }
 
+const SHELL_CMD_LINE_RE = /^\s*(?:\$\s+)?(?:git|npm|npx|node|curl|wget|sudo|systemctl|docker|docker-compose|python3?|pip3?|bash|sh|chmod|chown|mkdir|rm|cp|mv|ls|cat|grep|rg|sed|awk|tail|head|cd|export|adb|gradle|\.\/gradlew)\s+.+$/i;
+const TREE_LINE_RE = /^\s*(?:[│├└┌┐┘┤┬┴┼─|+\s]*[├└]──|│\s{2,}).*$/;
+const CHANGED_FILE_HINT_LINE_RE = /(?:Đã\s+(?:cập nhật|đồng bộ|sửa|tạo|thay đổi)|Tệp đã sửa|File đã thay đổi|Modified|Updated|Created)\s*[:：]/i;
+const REL_FILE_TOKEN_RE = /`([^`\n]+\.[a-z0-9]{1,8})`/gi;
+
+function extractMentionedChangedFiles(rawText) {
+  const out = [];
+  const seen = new Set();
+  for (const line of String(rawText || '').split(/\r?\n/)) {
+    if (!CHANGED_FILE_HINT_LINE_RE.test(line)) continue;
+    let m;
+    REL_FILE_TOKEN_RE.lastIndex = 0;
+    while ((m = REL_FILE_TOKEN_RE.exec(line)) !== null) {
+      const listPart = m[1];
+      for (const item of listPart.split(',')) {
+        const clean = item.trim().replace(/^\/+/, '');
+        if (!clean || clean.includes(' ') || !clean.includes('.')) continue;
+        if (!seen.has(clean)) {
+          seen.add(clean);
+          out.push({ path: clean, status: 'modified', added: 0, removed: 0 });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function parseAssistantResponse(rawText) {
+  const fullText = String(rawText || '');
+  if (!fullText.trim()) {
+    return {
+      summaryText: '',
+      fullText: '',
+      hasHiddenDetails: false,
+      hiddenCounts: { codeBlocks: 0, commandLines: 0, treeBlocks: 0 },
+      hiddenBadgeLabel: '',
+      mentionedFiles: []
+    };
+  }
+
+  let codeBlocks = 0;
+  let commandLines = 0;
+  let treeBlocks = 0;
+
+  // Replace fenced code blocks with clean placeholder marker
+  let stripped = fullText.replace(/```[\s\S]*?```/g, () => {
+    codeBlocks += 1;
+    return '\n[[TUNLINK_OMIT_BLOCK]]\n';
+  });
+
+  const lines = stripped.split(/\r?\n/);
+  const keptLines = [];
+  let inTree = false;
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    const trimmed = ln.trim();
+    if (trimmed === '[[TUNLINK_OMIT_BLOCK]]') {
+      inTree = false;
+      continue;
+    }
+    if (TREE_LINE_RE.test(ln)) {
+      if (!inTree) {
+        treeBlocks += 1;
+        inTree = true;
+      }
+      continue;
+    }
+    inTree = false;
+    if (SHELL_CMD_LINE_RE.test(trimmed)) {
+      commandLines += 1;
+      continue;
+    }
+    if (/^🧪\s*\*\*Kiểm tra:\*\*\s*$/.test(trimmed)) {
+      continue;
+    }
+    keptLines.push(ln);
+  }
+
+  let summaryText = keptLines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  const hasHiddenDetails = codeBlocks > 0 || commandLines > 0 || treeBlocks > 0;
+  if (!summaryText && hasHiddenDetails) {
+    summaryText = 'Đã hoàn tất xử lý. Bấm **📄 Hiện toàn bộ** bên dưới để xem mã lệnh và chi tiết kỹ thuật.';
+  }
+
+  const labelParts = [];
+  if (codeBlocks > 0) labelParts.push(`${codeBlocks} đoạn mã`);
+  if (commandLines > 0) labelParts.push(`${commandLines} lệnh`);
+  if (treeBlocks > 0) labelParts.push(`${treeBlocks} cấu trúc file`);
+
+  return {
+    summaryText,
+    fullText,
+    hasHiddenDetails,
+    hiddenCounts: { codeBlocks, commandLines, treeBlocks },
+    hiddenBadgeLabel: labelParts.join(' • '),
+    mentionedFiles: extractMentionedChangedFiles(fullText)
+  };
+}
+
+function renderInlineMarkdown(escapedText) {
+  let out = escapedText;
+  out = out.replace(/`([^`]+)`/g, '<code class="md-inline-code">$1</code>');
+  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a class="md-link" href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  return out;
+}
+
+function renderProseBlock(rawProse) {
+  const lines = String(rawProse || '').split(/\r?\n/);
+  const html = [];
+  let listTag = null;
+  let quoteLines = [];
+  let paraLines = [];
+
+  const flushPara = () => {
+    if (paraLines.length === 0) return;
+    html.push(`<p>${renderInlineMarkdown(esc(paraLines.join('\n')))}</p>`);
+    paraLines = [];
+  };
+  const flushList = () => {
+    if (!listTag) return;
+    html.push(`</${listTag}>`);
+    listTag = null;
+  };
+  const flushQuote = () => {
+    if (quoteLines.length === 0) return;
+    html.push(`<blockquote>${renderInlineMarkdown(esc(quoteLines.join('\n')))}</blockquote>`);
+    quoteLines = [];
+  };
+
+  for (const ln of lines) {
+    const trimmed = ln.trim();
+    if (!trimmed) {
+      flushPara();
+      flushList();
+      flushQuote();
+      continue;
+    }
+    const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      flushPara();
+      flushList();
+      flushQuote();
+      const lvl = hMatch[1].length;
+      html.push(`<h${lvl}>${renderInlineMarkdown(esc(hMatch[2]))}</h${lvl}>`);
+      continue;
+    }
+    const qMatch = ln.match(/^\s*>\s?(.*)$/);
+    if (qMatch) {
+      flushPara();
+      flushList();
+      quoteLines.push(qMatch[1]);
+      continue;
+    }
+    flushQuote();
+
+    const ulMatch = ln.match(/^\s*[-*•+]\s+(.+)$/);
+    if (ulMatch) {
+      flushPara();
+      if (listTag !== 'ul') {
+        flushList();
+        listTag = 'ul';
+        html.push('<ul>');
+      }
+      html.push(`<li>${renderInlineMarkdown(esc(ulMatch[1]))}</li>`);
+      continue;
+    }
+    const olMatch = ln.match(/^\s*\d+[.)]\s+(.+)$/);
+    if (olMatch) {
+      flushPara();
+      if (listTag !== 'ol') {
+        flushList();
+        listTag = 'ol';
+        html.push('<ol>');
+      }
+      html.push(`<li>${renderInlineMarkdown(esc(olMatch[1]))}</li>`);
+      continue;
+    }
+    flushList();
+    paraLines.push(ln);
+  }
+  flushPara();
+  flushList();
+  flushQuote();
+  return html.join('');
+}
+
+function renderSafeMarkdown(mdText) {
+  const text = String(mdText || '');
+  if (!text.trim()) return '';
+  const parts = [];
+  const codeFenceRe = /```([^\n`]*)\n([\s\S]*?)```/g;
+  let lastIdx = 0;
+  let match;
+  while ((match = codeFenceRe.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      parts.push(renderProseBlock(text.slice(lastIdx, match.index)));
+    }
+    const lang = (match[1] || 'code').trim();
+    const codeRaw = match[2] || '';
+    const blockId = `cb-${codeBlockCopyStore.size + 1}`;
+    if (codeBlockCopyStore.size > 200) codeBlockCopyStore.clear();
+    codeBlockCopyStore.set(blockId, codeRaw);
+    parts.push(
+      `<div class="md-code-wrap"><div class="md-code-head"><span>${esc(lang)}</span><button type="button" class="md-code-copy" onclick="copyCodeBlock('${esc(blockId)}', this)">📋 Chép</button></div><pre><code>${esc(codeRaw)}</code></pre></div>`
+    );
+    lastIdx = codeFenceRe.lastIndex;
+  }
+  if (lastIdx < text.length) {
+    parts.push(renderProseBlock(text.slice(lastIdx)));
+  }
+  return parts.join('');
+}
+
+window.copyCodeBlock = async function (blockId, btnEl) {
+  const code = codeBlockCopyStore.get(blockId);
+  if (typeof code !== 'string') return;
+  const ok = await window.tunlinkCopyText(code);
+  if (ok && btnEl) {
+    const prev = btnEl.textContent;
+    btnEl.textContent = '✅ Đã chép';
+    setTimeout(() => { btnEl.textContent = prev; }, 1400);
+  }
+};
+
+function collectMessageFileChanges(msg, job, parsed) {
+  const result = [];
+  const seen = new Set();
+  const addItem = (item) => {
+    if (!item) return;
+    const path = String(typeof item === 'string' ? item : item.path || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
+    if (!path || seen.has(path)) return;
+    seen.add(path);
+    result.push({
+      path,
+      status: typeof item === 'object' && item.status ? item.status : 'modified',
+      added: typeof item === 'object' ? Number(item.added) || 0 : 0,
+      removed: typeof item === 'object' ? Number(item.removed) || 0 : 0
+    });
+  };
+  if (Array.isArray(msg?.meta?.fileChanges)) msg.meta.fileChanges.forEach(addItem);
+  if (Array.isArray(job?.fileChanges)) job.fileChanges.forEach(addItem);
+  if (Array.isArray(msg?.meta?.appliedFiles)) msg.meta.appliedFiles.forEach(addItem);
+  if (Array.isArray(job?.appliedFiles)) job.appliedFiles.forEach(addItem);
+  if (Array.isArray(job?.subtasks)) {
+    for (const s of job.subtasks) {
+      if (Array.isArray(s.modifiedFiles)) s.modifiedFiles.forEach(addItem);
+    }
+  }
+  if (result.length === 0 && Array.isArray(parsed?.mentionedFiles)) {
+    parsed.mentionedFiles.forEach(addItem);
+  }
+  return result;
+}
+
 function renderMessages(messages, jobs) {
   const jobMap = new Map(jobs.map((j) => [j.id, j]));
   const fp = JSON.stringify({
-    m: messages.map((x) => [x.id, x.text, x.updatedAt || x.createdAt, x.meta?.status]),
+    m: messages.map((x) => [x.id, x.text, x.updatedAt || x.createdAt, x.meta?.status, (x.meta?.fileChanges || []).length]),
     j: jobs.slice(0, 12).map((j) => [
       j.id, j.status, j.finishedAt, j.planSummary, j.error,
       (j.subtasks || []).map((s) => [s.id, s.status, s.output?.length || 0, s.modifiedFiles?.length || 0])
-    ])
+    ]),
+    exp: Array.from(expandedMsgIds),
+    trays: Array.from(openFilesTrayMsgIds),
+    crp: codeReviewState.open ? codeReviewState.path : ''
   });
   if (fp === lastMsgFingerprint) return;
   lastMsgFingerprint = fp;
@@ -1561,14 +1844,63 @@ function renderMessages(messages, jobs) {
       ? `<button type="button" class="msg-speak-btn ${isSpeaking && speakingMsgId === m.id ? 'speaking' : ''}" data-msg-id="${esc(m.id)}" onclick="toggleSpeakMsg('${esc(m.id)}')">${isSpeaking && speakingMsgId === m.id ? '⏹️ Dừng đọc' : '🔊 Nghe đọc'}</button>`
       : '';
 
+    let bubbleHtml = `<div class="bubble">${esc(m.text)}</div>`;
+    let extraJobHtml = jobHtml;
+    let footerHtml = '';
+
+    if (isAssistant) {
+      const parsed = parseAssistantResponse(m.text);
+      const isExpanded = expandedMsgIds.has(m.id);
+      const fileChanges = collectMessageFileChanges(m, job, parsed);
+      const hasSubtaskCard = Boolean(jobHtml);
+      const hasCollapsibleDetails = parsed.hasHiddenDetails || hasSubtaskCard;
+
+      const shownMarkdown = isExpanded ? parsed.fullText : parsed.summaryText;
+      bubbleHtml = `<div class="bubble msg-md">${renderSafeMarkdown(shownMarkdown) || esc(shownMarkdown)}</div>`;
+      extraJobHtml = isExpanded ? jobHtml : '';
+
+      const actions = [];
+      if (hasCollapsibleDetails) {
+        const detailBadge = parsed.hiddenBadgeLabel
+          ? parsed.hiddenBadgeLabel
+          : `${job?.subtasks?.length || 0} bước`;
+        actions.push(
+          `<button type="button" class="msg-detail-toggle-btn ${isExpanded ? 'active' : ''}" data-msg-id="${esc(m.id)}" onclick="toggleMsgDetails('${esc(m.id)}')">${isExpanded ? '✨ Thu gọn chi tiết kỹ thuật' : `📄 Hiện toàn bộ (${esc(detailBadge)})`}</button>`
+        );
+      }
+      if (fileChanges.length > 0) {
+        const trayOpen = openFilesTrayMsgIds.has(m.id);
+        actions.push(
+          `<button type="button" class="msg-files-toggle-btn ${trayOpen ? 'active' : ''}" data-msg-id="${esc(m.id)}" onclick="toggleMsgFiles('${esc(m.id)}')">📁 File đã thay đổi (${fileChanges.length})</button>`
+        );
+      }
+
+      if (actions.length > 0) {
+        footerHtml += `<div class="msg-footer-actions">${actions.join('')}</div>`;
+      }
+      if (fileChanges.length > 0 && openFilesTrayMsgIds.has(m.id)) {
+        const chipsHtml = fileChanges.map((fc) => {
+          const stChar = fc.status === 'added' ? 'A' : (fc.status === 'deleted' ? 'D' : 'M');
+          const stClass = fc.status === 'added' ? 'st-added' : (fc.status === 'deleted' ? 'st-deleted' : 'st-modified');
+          const activeChip = codeReviewState.open && codeReviewState.path === fc.path ? ' active' : '';
+          const statsHtml = (fc.added > 0 || fc.removed > 0)
+            ? `<span class="file-diff-add">+${fc.added}</span><span class="file-diff-del">-${fc.removed}</span>`
+            : '';
+          return `<button type="button" class="msg-file-chip${activeChip}" data-file-path="${esc(fc.path)}" onclick="openMsgReviewFile('${esc(m.id)}', '${esc(fc.path)}')" title="Bấm để mở Review Code bên phải"><span class="file-status-badge ${stClass}">${stChar}</span><span>${esc(fc.path)}</span>${statsHtml}</button>`;
+        }).join('');
+        footerHtml += `<div class="msg-files-tray" data-msg-id="${esc(m.id)}">${chipsHtml}</div>`;
+      }
+    }
+
     return `
       <div class="msg ${m.role === 'user' ? 'user' : 'assistant'}${unread ? ' is-unread' : ''}" data-msg-id="${esc(m.id)}" data-ver-key="${esc(verKey)}">
         <div class="msg-meta-row">
           <span class="msg-meta">${unreadDotHtml}${esc(m.sender)} • ${esc(displayTime)}${latestTag}</span>
           ${speakBtn}
         </div>
-        <div class="bubble">${esc(m.text)}</div>
-        ${jobHtml}
+        ${bubbleHtml}
+        ${footerHtml}
+        ${extraJobHtml}
       </div>`;
   }).join('');
 
@@ -1579,6 +1911,259 @@ function renderMessages(messages, jobs) {
   updateJumpLatestButton();
   observeUnreadAiMessages();
 }
+
+window.toggleMsgDetails = function (msgId) {
+  if (expandedMsgIds.has(msgId)) expandedMsgIds.delete(msgId);
+  else expandedMsgIds.add(msgId);
+  lastMsgFingerprint = '';
+  renderMessages(chatState?.messages || [], chatState?.jobs || []);
+};
+
+window.toggleMsgFiles = function (msgId) {
+  if (openFilesTrayMsgIds.has(msgId)) openFilesTrayMsgIds.delete(msgId);
+  else openFilesTrayMsgIds.add(msgId);
+  lastMsgFingerprint = '';
+  renderMessages(chatState?.messages || [], chatState?.jobs || []);
+};
+
+window.openMsgReviewFile = function (msgId, relPath) {
+  const msg = (chatState?.messages || []).find((m) => m.id === msgId);
+  const job = msg?.jobId ? (chatState?.jobs || []).find((j) => j.id === msg.jobId) : null;
+  const parsed = msg ? parseAssistantResponse(msg.text) : { mentionedFiles: [] };
+  const files = collectMessageFileChanges(msg, job, parsed);
+  const activeProj = typeof getActiveWorkspaceProject === 'function' ? getActiveWorkspaceProject() : null;
+  const hostNodeId = msg?.meta?.hostNodeId || job?.hostNodeId || activeProj?.hostNodeId || '';
+  const projectId = msg?.meta?.projectId || job?.projectId || activeProj?.projectId || '';
+  openCodeReviewPanel({
+    path: relPath,
+    files: files.length > 0 ? files : [{ path: relPath, status: 'modified', added: 0, removed: 0 }],
+    hostNodeId,
+    projectId,
+    jobId: msg?.jobId || ''
+  });
+};
+
+function parseUnifiedDiffLines(diffText) {
+  const rows = [];
+  let oldLn = 0;
+  let newLn = 0;
+  for (const line of String(diffText || '').split('\n')) {
+    if (line.startsWith('diff --git') || line.startsWith('index ') || line.startsWith('new file') || line.startsWith('deleted file') || line.startsWith('--- ') || line.startsWith('+++ ')) {
+      rows.push({ type: 'meta', text: line });
+      continue;
+    }
+    const hunkMatch = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/);
+    if (hunkMatch) {
+      oldLn = Number(hunkMatch[1]) || 0;
+      newLn = Number(hunkMatch[2]) || 0;
+      rows.push({ type: 'hunk', text: line });
+      continue;
+    }
+    if (line.startsWith('+')) {
+      rows.push({ type: 'add', oldNo: '', newNo: newLn++, sigil: '+', text: line.slice(1) });
+    } else if (line.startsWith('-')) {
+      rows.push({ type: 'del', oldNo: oldLn++, newNo: '', sigil: '-', text: line.slice(1) });
+    } else if (line.startsWith('\\ No newline')) {
+      rows.push({ type: 'meta', text: line });
+    } else {
+      const content = line.startsWith(' ') ? line.slice(1) : line;
+      rows.push({ type: 'ctx', oldNo: oldLn > 0 ? oldLn++ : '', newNo: newLn > 0 ? newLn++ : '', sigil: ' ', text: content });
+    }
+  }
+  return rows;
+}
+
+function renderCodeReviewPanel() {
+  const shell = document.getElementById('chat-view');
+  const panel = document.getElementById('code-review-panel');
+  if (!panel) return;
+  panel.classList.toggle('hidden', !codeReviewState.open);
+  shell?.classList.toggle('review-open', Boolean(codeReviewState.open));
+  if (!codeReviewState.open) return;
+
+  const fnEl = document.getElementById('crp-filename');
+  const fpEl = document.getElementById('crp-filepath');
+  const statsEl = document.getElementById('crp-stats');
+  const tabsEl = document.getElementById('crp-file-tabs');
+  const bodyEl = document.getElementById('crp-body');
+  const btnDiff = document.getElementById('btn-crp-mode-diff');
+  const btnFull = document.getElementById('btn-crp-mode-full');
+
+  const baseName = codeReviewState.path.split('/').pop() || codeReviewState.path || 'Review Code';
+  if (fnEl) fnEl.textContent = `📝 ${baseName}`;
+  if (fpEl) {
+    const projName = codeReviewState.data?.projectName ? `${codeReviewState.data.projectName} • ` : '';
+    fpEl.textContent = `${projName}${codeReviewState.path}`;
+  }
+  if (btnDiff) btnDiff.classList.toggle('active', codeReviewState.mode === 'diff');
+  if (btnFull) btnFull.classList.toggle('active', codeReviewState.mode === 'full');
+
+  if (statsEl) {
+    const added = Number(codeReviewState.data?.added) || 0;
+    const removed = Number(codeReviewState.data?.removed) || 0;
+    if (codeReviewState.data && !codeReviewState.loading && (added > 0 || removed > 0)) {
+      statsEl.innerHTML = `<span class="file-diff-add">+${added}</span><span class="file-diff-del">-${removed}</span>`;
+      statsEl.classList.remove('hidden');
+    } else {
+      statsEl.classList.add('hidden');
+    }
+  }
+
+  if (tabsEl) {
+    if (Array.isArray(codeReviewState.files) && codeReviewState.files.length > 1) {
+      tabsEl.innerHTML = codeReviewState.files.map((fc) => {
+        const isAct = fc.path === codeReviewState.path ? ' active' : '';
+        const leaf = fc.path.split('/').pop() || fc.path;
+        return `<button type="button" class="crp-tab-btn${isAct}" data-file-path="${esc(fc.path)}" title="${esc(fc.path)}">${esc(leaf)}</button>`;
+      }).join('');
+      tabsEl.querySelectorAll('.crp-tab-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const nextPath = btn.getAttribute('data-file-path');
+          if (nextPath && nextPath !== codeReviewState.path) {
+            openCodeReviewPanel({ ...codeReviewState, path: nextPath });
+          }
+        });
+      });
+      tabsEl.classList.remove('hidden');
+    } else {
+      tabsEl.classList.add('hidden');
+    }
+  }
+
+  if (!bodyEl) return;
+  if (codeReviewState.loading) {
+    bodyEl.innerHTML = '<div class="dock-empty">⏳ Đang tải diff và mã nguồn...</div>';
+    return;
+  }
+  if (codeReviewState.error) {
+    bodyEl.innerHTML = `<div class="dock-empty">⚠️ ${esc(codeReviewState.error)}</div>`;
+    return;
+  }
+
+  const data = codeReviewState.data || {};
+  const wantDiff = codeReviewState.mode === 'diff' && Boolean(String(data.diffText || '').trim());
+  if (wantDiff) {
+    const rows = parseUnifiedDiffLines(data.diffText);
+    const htmlRows = rows.map((r) => {
+      if (r.type === 'meta') return `<div class="diff-line diff-meta">${esc(r.text)}</div>`;
+      if (r.type === 'hunk') return `<div class="diff-line diff-hunk">${esc(r.text)}</div>`;
+      const cls = r.type === 'add' ? 'diff-add' : (r.type === 'del' ? 'diff-del' : '');
+      return `<div class="diff-line ${cls}"><span class="diff-ln">${r.oldNo === '' ? '' : r.oldNo}</span><span class="diff-ln">${r.newNo === '' ? '' : r.newNo}</span><span class="diff-sigil">${esc(r.sigil)}</span><span class="diff-code">${esc(r.text)}</span></div>`;
+    }).join('');
+    bodyEl.innerHTML = `<div class="diff-table">${htmlRows}</div>`;
+    return;
+  }
+
+  const content = String(data.content || '');
+  if (!content) {
+    bodyEl.innerHTML = '<div class="dock-empty">File chưa có diff thay đổi hoặc không có nội dung văn bản.</div>';
+    return;
+  }
+  const fullRows = content.replace(/\r\n/g, '\n').split('\n').map((line, idx) => (
+    `<div class="diff-line"><span class="diff-ln">${idx + 1}</span><span class="diff-sigil"> </span><span class="diff-code">${esc(line)}</span></div>`
+  )).join('');
+  bodyEl.innerHTML = `<div class="diff-table">${fullRows}</div>`;
+}
+
+async function openCodeReviewPanel({ path, files = [], hostNodeId = '', projectId = '', jobId = '' } = {}) {
+  const cleanPath = String(path || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
+  if (!cleanPath) return;
+  const activeProj = typeof getActiveWorkspaceProject === 'function' ? getActiveWorkspaceProject() : null;
+  const effHost = hostNodeId || activeProj?.hostNodeId || '';
+  const effProj = projectId || activeProj?.projectId || '';
+  const cacheKey = `${effHost}|${effProj}|${jobId}|${cleanPath}`;
+
+  codeReviewState = {
+    open: true,
+    path: cleanPath,
+    files: Array.isArray(files) && files.length > 0 ? files : [{ path: cleanPath, status: 'modified', added: 0, removed: 0 }],
+    hostNodeId: effHost,
+    projectId: effProj,
+    jobId: jobId || '',
+    mode: codeReviewState.mode || 'diff',
+    data: codeReviewCache.get(cacheKey) || null,
+    loading: !codeReviewCache.has(cacheKey),
+    error: ''
+  };
+  lastMsgFingerprint = '';
+  renderMessages(chatState?.messages || [], chatState?.jobs || []);
+  renderCodeReviewPanel();
+
+  if (codeReviewCache.has(cacheKey)) {
+    const cached = codeReviewCache.get(cacheKey);
+    if (!String(cached.diffText || '').trim() && cached.content) {
+      codeReviewState.mode = 'full';
+      renderCodeReviewPanel();
+    }
+    return;
+  }
+
+  try {
+    const res = await fetch('/api/chat/review-file', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        hostNodeId: effHost,
+        projectId: effProj,
+        path: cleanPath,
+        jobId: jobId || ''
+      })
+    });
+    const out = await res.json();
+    if (codeReviewState.path !== cleanPath) return;
+    if (!res.ok || out?.ok === false) {
+      codeReviewState.loading = false;
+      codeReviewState.error = out?.error || 'Không tải được diff của file.';
+      renderCodeReviewPanel();
+      return;
+    }
+    codeReviewCache.set(cacheKey, out);
+    codeReviewState.loading = false;
+    codeReviewState.data = out;
+    if (!String(out.diffText || '').trim() && out.content) {
+      codeReviewState.mode = 'full';
+    } else {
+      codeReviewState.mode = 'diff';
+    }
+    renderCodeReviewPanel();
+  } catch (err) {
+    if (codeReviewState.path !== cleanPath) return;
+    codeReviewState.loading = false;
+    codeReviewState.error = err?.message || 'Lỗi kết nối khi tải review code.';
+    renderCodeReviewPanel();
+  }
+}
+
+function closeCodeReviewPanel() {
+  if (!codeReviewState.open) return;
+  codeReviewState.open = false;
+  lastMsgFingerprint = '';
+  renderMessages(chatState?.messages || [], chatState?.jobs || []);
+  renderCodeReviewPanel();
+}
+
+document.getElementById('btn-crp-close')?.addEventListener('click', closeCodeReviewPanel);
+document.getElementById('btn-crp-mode-diff')?.addEventListener('click', () => {
+  codeReviewState.mode = 'diff';
+  renderCodeReviewPanel();
+});
+document.getElementById('btn-crp-mode-full')?.addEventListener('click', () => {
+  codeReviewState.mode = 'full';
+  renderCodeReviewPanel();
+});
+document.getElementById('btn-crp-copy')?.addEventListener('click', async () => {
+  const data = codeReviewState.data;
+  if (!data) return;
+  const txt = codeReviewState.mode === 'diff' && data.diffText ? data.diffText : (data.content || data.diffText || '');
+  const ok = await window.tunlinkCopyText(txt);
+  if (ok) showToast('📋 Đã sao chép nội dung đang xem!');
+});
+
+window.__TunLinkChatUi = {
+  parseAssistantResponse,
+  renderSafeMarkdown,
+  parseUnifiedDiffLines
+};
 
 window.toggleSpeakMsg = function (msgId) {
   if (isSpeaking && speakingMsgId === msgId) {
