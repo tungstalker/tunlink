@@ -732,6 +732,15 @@ export function selectSmartComputeStrategy({
   if (preferredLead?.nodeId && preferredLead.nodeId !== '__auto__' && preferredLead.engine && preferredLead.engine !== 'auto-smart') {
     const matched = roster.find((r) => r.nodeId === preferredLead.nodeId);
     if (matched) {
+      let effEngine = preferredLead.engine;
+      let effModel = preferredLead.model || matched.activeModel || matched.models?.[0] || '';
+      if (effEngine === 'local-ai' && matched.preferredLocalEngine === 'strata' && matched.strataAvailable && !/\bollama\b/i.test(instruction)) {
+        effEngine = 'strata';
+        effModel = matched.strataModels?.[0] || 'auto';
+      } else if (effEngine === 'strata' && matched.preferredLocalEngine === 'ollama' && matched.ollamaAvailable && !intent.wantsStrata) {
+        effEngine = 'local-ai';
+        effModel = matched.activeModel || matched.models?.[0] || '';
+      }
       return {
         intent,
         heaviness,
@@ -739,11 +748,11 @@ export function selectSmartComputeStrategy({
         leadAi: {
           nodeId: matched.nodeId,
           nodeName: matched.nodeName,
-          engine: preferredLead.engine,
-          model: preferredLead.model || matched.activeModel || matched.models?.[0] || ''
+          engine: effEngine,
+          model: effModel
         },
-        reason: `Dùng AI điều phối đã chọn (${matched.nodeName} • ${preferredLead.engine})`,
-        recommendedWorkerEngine: preferredLead.engine
+        reason: `Dùng AI điều phối đã chọn (${matched.nodeName} • ${effEngine})`,
+        recommendedWorkerEngine: effEngine
       };
     }
   }
@@ -840,7 +849,23 @@ export function selectSmartComputeStrategy({
     }
   }
 
-  // Case 1: Strict local privacy requested -> ALWAYS Local AI if available
+  // Case 1: Strict local privacy requested -> respect preferredLocalEngine (Strata vs Ollama)
+  const prefEngCase1 = String(bestLocal?.preferredLocalEngine || strataRosterNode?.preferredLocalEngine || 'auto').toLowerCase();
+  if (intent.wantsLocalPrivacy && prefEngCase1 === 'strata' && hasStrata && strataTargetNode) {
+    return {
+      intent,
+      heaviness,
+      escalationChain,
+      leadAi: {
+        nodeId: strataTargetNode.nodeId,
+        nodeName: strataTargetNode.nodeName,
+        engine: 'strata',
+        model: strataModel
+      },
+      reason: `Ưu tiên Strata AI (${strataTargetNode.nodeName} • :11435) để bảo mật cục bộ`,
+      recommendedWorkerEngine: 'strata'
+    };
+  }
   if (intent.wantsLocalPrivacy && bestLocal) {
     return {
       intent,

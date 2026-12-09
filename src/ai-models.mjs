@@ -1396,6 +1396,34 @@ export function getStrataCandidateUrls(strataUrl) {
   return candidates;
 }
 
+let cachedStrataApiKey = { at: 0, key: '' };
+
+export async function getStrataLocalApiKey(force = false) {
+  const now = Date.now();
+  if (!force && cachedStrataApiKey.key && now - cachedStrataApiKey.at < 60000) {
+    return cachedStrataApiKey.key;
+  }
+  const env = getEnhancedEnv();
+  const binPath = findExecutableInPath('strata', env);
+  if (!binPath) return '';
+  try {
+    const { stdout } = await execFileAsync(binPath, ['launch', '--show-key'], {
+      timeout: 2500,
+      windowsHide: true,
+      env
+    });
+    const raw = String(stdout || '').trim();
+    const tokMatch = raw.match(/(sk-strata-[A-Za-z0-9._-]+)/);
+    const key = tokMatch ? tokMatch[1] : (raw.split(/\s+/).find((x) => x.startsWith('sk-')) || '');
+    if (key) {
+      cachedStrataApiKey = { at: now, key };
+    }
+    return key;
+  } catch {
+    return '';
+  }
+}
+
 async function probeLinuxStrataServiceStatus() {
   if (process.platform !== 'linux') {
     return { serviceActive: false, starting: false, statusDetail: '' };
@@ -1433,8 +1461,17 @@ export async function getStrataDetails(strataUrl = DEFAULT_STRATA_URL, { apiKey 
   const binPath = findExecutableInPath('strata', env);
   const installed = Boolean(binPath);
   const candidates = getStrataCandidateUrls(strataUrl);
+  let effectiveKey = String(apiKey || '').trim();
+  if (!effectiveKey && installed) {
+    try {
+      const u0 = new URL(candidates[0] || DEFAULT_STRATA_URL);
+      if (isLocalOllamaHostname(u0.hostname)) {
+        effectiveKey = await getStrataLocalApiKey();
+      }
+    } catch {}
+  }
   const headers = {};
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  if (effectiveKey) headers.Authorization = `Bearer ${effectiveKey}`;
 
   for (const base of candidates) {
     const started = performance.now();
@@ -1584,10 +1621,10 @@ export async function startLocalStrata(strataUrl = DEFAULT_STRATA_URL) {
 
   if (process.platform === 'linux') {
     try {
-      await execFileAsync('systemctl', ['--user', 'start', 'strata'], { timeout: 4000, env });
+      await execFileAsync('systemctl', ['--user', 'start', 'strata'], { timeout: 15000, env });
     } catch {
       try {
-        spawn(binPath, ['launch', '--access', 'lan', '--port', String(port)], {
+        spawn(binPath, ['launch', '--access', 'lan', '--port', String(port), '--no-tui'], {
           detached: true,
           stdio: 'ignore',
           env
@@ -1596,7 +1633,7 @@ export async function startLocalStrata(strataUrl = DEFAULT_STRATA_URL) {
     }
   } else {
     try {
-      spawn(binPath, ['launch', '--access', 'lan', '--port', String(port)], {
+      spawn(binPath, ['launch', '--access', 'lan', '--port', String(port), '--no-tui'], {
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
@@ -1630,15 +1667,40 @@ export async function startLocalStrata(strataUrl = DEFAULT_STRATA_URL) {
   return { ok: false, error: `Đã gửi lệnh khởi động Strata nhưng chưa kết nối được tới cổng ${port}.` };
 }
 
+export async function stopLocalOllama(ollamaUrl = 'http://127.0.0.1:11434') {
+  const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+  const unloaded = await unloadOllamaModel(base).catch(() => ({ unloaded: [] }));
+  const env = getEnhancedEnv();
+  if (process.platform === 'linux') {
+    await execFileAsync('systemctl', ['--user', 'stop', 'ollama'], { timeout: 3000, env }).catch(() => {});
+    await execFileAsync('sudo', ['-n', 'systemctl', 'stop', 'ollama'], { timeout: 3000, env }).catch(() => {});
+    await execFileAsync('pkill', ['-f', 'ollama serve'], { timeout: 2500, env }).catch(() => {});
+  } else if (process.platform === 'darwin') {
+    await execFileAsync('pkill', ['-f', 'ollama serve'], { timeout: 2500, env }).catch(() => {});
+  } else if (process.platform === 'win32') {
+    await execFileAsync('taskkill', ['/IM', 'ollama.exe', '/F'], { timeout: 3500, windowsHide: true, env }).catch(() => {});
+  }
+  const after = await getOllamaDetails(base).catch(() => ({ available: false, models: [], loadedModels: [] }));
+  return {
+    ok: !after.available || (after.loadedModels?.length || 0) === 0,
+    unloaded: unloaded?.unloaded || [],
+    ollama: after
+  };
+}
+
 export async function stopLocalStrata(strataUrl = DEFAULT_STRATA_URL) {
   let port = '11435';
   try {
     port = new URL(normalizeStrataBaseUrl(strataUrl)).port || '11435';
   } catch {}
   const env = getEnhancedEnv();
+  const binPath = findExecutableInPath('strata', env);
 
+  if (binPath) {
+    await execFileAsync(binPath, ['launch', '--stop'], { timeout: 10000, windowsHide: true, env }).catch(() => {});
+  }
   if (process.platform === 'linux') {
-    await execFileAsync('systemctl', ['--user', 'stop', 'strata'], { timeout: 4000, env }).catch(() => {});
+    await execFileAsync('systemctl', ['--user', 'stop', 'strata'], { timeout: 5000, env }).catch(() => {});
     await execFileAsync('pkill', ['-f', `strata.*--port[= ]${port}`], { timeout: 2500, env }).catch(() => {});
   } else if (process.platform === 'darwin') {
     await execFileAsync('pkill', ['-f', `strata.*--port[= ]${port}`], { timeout: 2500, env }).catch(() => {});
@@ -1653,7 +1715,7 @@ export async function stopLocalStrata(strataUrl = DEFAULT_STRATA_URL) {
     strata: after,
     message: after.available
       ? `Chưa dừng được Strata trên cổng ${port}.`
-      : `Đã dừng Strata AI (:${port}) và giải phóng VRAM.`
+      : `Đã dừng Strata AI (:${port}) và giải phóng RAM/VRAM.`
   };
 }
 
@@ -1667,23 +1729,25 @@ export async function switchLocalAiRuntime({
 
   if (target === 'strata') {
     const preOllama = await getOllamaDetails(ollamaUrl).catch(() => ({ available: false, loadedModels: [] }));
-    if (preOllama.available && (preOllama.loadedModels?.length || 0) > 0) {
-      const un = await unloadOllamaModel(ollamaUrl).catch(() => null);
-      if (un?.unloaded?.length) {
-        actions.push(`Đã giải phóng VRAM Ollama (${un.unloaded.join(', ')})`);
-      }
+    const olStop = await stopLocalOllama(ollamaUrl).catch(() => null);
+    if (olStop?.unloaded?.length) {
+      actions.push(`Đã giải phóng VRAM Ollama (${olStop.unloaded.join(', ')})`);
+    } else if (preOllama.available && !olStop?.ollama?.available) {
+      actions.push('Đã dừng Ollama (:11434)');
     }
     const stStart = await startLocalStrata(strataUrl).catch((err) => ({ ok: false, error: err.message }));
     if (!stStart?.ok) {
       throw new Error(stStart?.error || 'Không khởi động được Strata AI (:11435).');
     }
-    actions.push(`Strata AI sẵn sàng tại ${stStart.strata?.baseUrl || strataUrl}`);
+    actions.push(stStart.starting
+      ? `Strata AI đang nạp model (${stStart.strata?.statusDetail || ':11435'})`
+      : `Strata AI sẵn sàng tại ${stStart.strata?.baseUrl || strataUrl}`);
   } else if (target === 'ollama') {
-    const preStrata = await getStrataDetails(strataUrl).catch(() => ({ available: false }));
-    if (preStrata.available) {
+    const preStrata = await getStrataDetails(strataUrl).catch(() => ({ available: false, starting: false }));
+    if (preStrata.available || preStrata.starting) {
       const stStop = await stopLocalStrata(strataUrl).catch(() => null);
       if (stStop?.ok) {
-        actions.push('Đã dừng Strata (:11435) để nhường VRAM cho Ollama');
+        actions.push('Đã dừng Strata (:11435) để giải phóng RAM/VRAM');
       }
     }
     const olStart = await startLocalOllama(ollamaUrl).catch((err) => ({ ok: false, error: err.message }));

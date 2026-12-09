@@ -437,7 +437,7 @@
         ? n.ollama.models.map((m) => m.name)
         : (Array.isArray(matN?.installedModels) ? matN.installedModels : []);
       const activeLlmName = loadedModels[0]?.name || (matN?.state === 'running' && matN?.activeEngine === 'local-ai' ? matN.activeModel : '');
-      const hasRunningLlm = Boolean(loadedModels.length > 0 || (matN?.state === 'running' && matN?.activeEngine === 'local-ai'));
+      const hasRunningLlm = Boolean((n.preferredLocalEngine !== 'strata' && loadedModels.length > 0) || (matN?.state === 'running' && matN?.activeEngine === 'local-ai'));
       const services = buildFallbackServices(n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm);
       const visibleSatCount = Math.min(8, services.length + (services.length > 8 ? 1 : 0));
       // When >= 4 satellites, arrange into 2 columns (max 3 rows high) so vertical span stays compact!
@@ -470,8 +470,13 @@
         ? `${services.filter((s) => s.status === 'active').length > 0 ? '⚡ ' : '✅ '}${services.slice(0, 3).map((s) => s.label).join(' • ')}${services.length > 3 ? ` +${services.length - 3}` : ''}`
         : `${n.gpu?.name || 'CPU'}${n.gpu?.vramGb ? ` • ${n.gpu.vramGb}GB` : ''}`;
 
+      const strataActiveName = (n.strata?.available && (n.preferredLocalEngine === 'strata' || matN?.activeEngine === 'strata'))
+        ? (n.strata?.activeModel || matN?.strataModels?.[0] || 'Strata AI')
+        : '';
       const subText = !n.online
         ? 'Offline'
+        : strataActiveName
+        ? `⚡ ${strataActiveName}`
         : activeLlmName
         ? `🦙 ${activeLlmName}`
         : (matN?.state === 'running' ? matN.actionLabel : configuredSummary);

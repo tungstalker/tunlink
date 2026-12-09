@@ -62,13 +62,16 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     activeEngine === eng || nodeActiveFlows.some((f) => String(f.engine || '').toLowerCase() === eng);
 
   // 1. Local AI (Ollama)
+  const prefEngine = String(node.preferredLocalEngine || 'auto').toLowerCase();
   const loadedModels = Array.isArray(node.ollama?.loadedModels) ? node.ollama.loadedModels : [];
   const installedModels = Array.isArray(node.ollama?.models) ? node.ollama.models : [];
   const ollamaOn = Boolean(node.ollama?.available || loadedModels.length > 0 || installedModels.length > 0);
+  const strataOn = Boolean(node.strata?.available);
+  const preferStrataOnly = prefEngine === 'strata' && strataOn;
   if (ollamaOn) {
     const runningModel = loadedModels[0]?.name || (hasFlowEngine('local-ai') ? activeModel : '');
     const defaultModel = runningModel || node.activeModel || installedModels[0]?.name || 'Ollama';
-    const isRunningLocal = Boolean(loadedModels.length > 0 || hasFlowEngine('local-ai'));
+    const isRunningLocal = !preferStrataOnly && Boolean(loadedModels.length > 0 || hasFlowEngine('local-ai'));
     services.push({
       id: 'local-ai',
       kind: 'local',
@@ -82,12 +85,14 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     });
   }
 
-  // 1B. Strata AI (:11435) running alongside Ollama
-  const strataOn = Boolean(node.strata?.available);
+  // 1B. Strata AI (:11435)
   if (strataOn) {
     const strataModels = Array.isArray(node.strata?.models) ? node.strata.models : [];
     const strataModel = node.strata?.activeModel || strataModels[0]?.name || strataModels[0]?.id || ':11435';
-    const isRunningStrata = Boolean(hasFlowEngine('strata'));
+    const isRunningStrata = Boolean(
+      hasFlowEngine('strata') ||
+      (preferStrataOnly && (loadedModels.length === 0 || !hasFlowEngine('local-ai')))
+    );
     services.push({
       id: 'strata-ai',
       kind: 'local',
@@ -556,16 +561,17 @@ export class ActivityMatrix {
         swarmIds: Array.isArray(n.swarmIds) ? n.swarmIds : [],
         ollamaAvailable: Boolean(n.ollama?.available),
         strataAvailable: Boolean(n.strata?.available),
+        preferredLocalEngine: n.preferredLocalEngine || 'auto',
         strataModels: Array.isArray(n.strata?.models) ? n.strata.models.map((m) => m.name || m.id || m) : [],
         loadedModels,
         installedModels,
         clis,
         aiServices,
-        activeModel: current?.model || defaultModel || (clis[0] ? `CLI: ${clis[0]}` : 'Sẵn sàng'),
-        activeEngine: current?.engine || (n.ollama?.available ? 'local-ai' : (clis[0] || (n.platform === 'android' ? 'android-agent' : 'idle'))),
+        activeModel: current?.model || (n.preferredLocalEngine === 'strata' && n.strata?.available ? (n.strata.activeModel || 'Strata AI') : (defaultModel || (clis[0] ? `CLI: ${clis[0]}` : 'Sẵn sàng'))),
+        activeEngine: current?.engine || (n.preferredLocalEngine === 'strata' && n.strata?.available ? 'strata' : (n.ollama?.available ? 'local-ai' : (clis[0] || (n.platform === 'android' ? 'android-agent' : 'idle')))),
         state: !n.online ? 'offline' : (running ? 'running' : (current?.status === 'error' ? 'error' : (current ? 'recent' : 'idle'))),
-        actionIcon: current?.icon || (loadedModels.length > 0 ? '🦙' : (n.online ? '💤' : '🔌')),
-        actionLabel: current?.actionLabel || (loadedModels.length > 0 ? `Local LLM chạy: ${loadedModels[0].name}` : (n.online ? 'Đang rảnh — Chờ lệnh' : 'Đang offline')),
+        actionIcon: current?.icon || (n.preferredLocalEngine === 'strata' && n.strata?.available ? '⚡' : (loadedModels.length > 0 ? '🦙' : (n.online ? '💤' : '🔌'))),
+        actionLabel: current?.actionLabel || (n.preferredLocalEngine === 'strata' && n.strata?.available ? `Strata AI sẵn sàng: ${n.strata.activeModel || ':11435'}` : (loadedModels.length > 0 ? `Local LLM chạy: ${loadedModels[0].name}` : (n.online ? 'Đang rảnh — Chờ lệnh' : 'Đang offline'))),
         actionColor: current?.color || (loadedModels.length > 0 ? 'cyan' : 'idle'),
         detail: current?.detail || '',
         peerName: current?.peerName || '',

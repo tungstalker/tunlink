@@ -20,6 +20,7 @@ import {
   isLocalAiFailureOrInadequate
 } from './executor.mjs';
 import { openUrlOnMachine, setClipboardText } from './control.mjs';
+import { getStrataLocalApiKey } from './ai-models.mjs';
 import {
   selectSmartComputeStrategy,
   pickBestModelForTask,
@@ -2002,9 +2003,14 @@ export class SwarmOrchestrator {
         if (strataBase) {
           const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
           const endpoint = strataBase.endsWith('/chat/completions') ? strataBase : `${strataBase.replace(/\/+$/, '')}/chat/completions`;
+          const headers = { 'Content-Type': 'application/json' };
+          if (resolved.isSelf) {
+            const localKey = await getStrataLocalApiKey().catch(() => '');
+            if (localKey) headers.Authorization = `Bearer ${localKey}`;
+          }
           const res = await fetch(endpoint, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify({ model: useModel, temperature: 0.2, messages: chatMessages }),
             signal: AbortSignal.timeout(90000)
           });
@@ -2675,6 +2681,16 @@ export class SwarmOrchestrator {
     const chosenLead = smart.leadAi || this.pickDefaultLeadAi(roster, effectivePreferred);
     if (!chosenLead) {
       throw new Error('Chưa có máy nào đang bật Local AI (Ollama), External API Pool hoặc AI CLI. Hãy bật Ollama hoặc thêm API Key!');
+    }
+    const chosenNodeMeta = roster.find((r) => r.nodeId === chosenLead.nodeId);
+    if (
+      chosenLead.engine === 'local-ai' &&
+      chosenNodeMeta?.preferredLocalEngine === 'strata' &&
+      chosenNodeMeta?.strataAvailable &&
+      !/\bollama\b/i.test(cleanText)
+    ) {
+      chosenLead.engine = 'strata';
+      chosenLead.model = chosenNodeMeta.strataModels?.[0] || 'auto';
     }
 
     // Dynamic Task-Based Model Auto-Switching / Benchmark-Driven Rotation for Local AI!

@@ -18,7 +18,9 @@ const {
   getOllamaDetails,
   getStrataDetails,
   getStrataCandidateUrls,
+  getStrataLocalApiKey,
   benchmarkLocalEngines,
+  stopLocalOllama,
   stopLocalStrata,
   switchLocalAiRuntime
 } = await import('../src/ai-models.mjs');
@@ -363,10 +365,47 @@ test('User can choose preferredLocalEngine (ollama vs strata vs auto) and Home U
   assert.match(serverJs, /'\/api\/peer-ai\/start-strata'/);
 
   // Swapped order: Strata appears before Ollama in engine switcher & swap button exists
+  assert.equal(typeof stopLocalOllama, 'function');
+  assert.equal(typeof getStrataLocalApiKey, 'function');
   assert.equal(typeof stopLocalStrata, 'function');
   assert.equal(typeof switchLocalAiRuntime, 'function');
   const strataBtnPos = html.indexOf('data-local-engine="strata"');
   const ollamaBtnPos = html.indexOf('data-local-engine="ollama"');
   assert.ok(strataBtnPos > 0 && ollamaBtnPos > 0 && strataBtnPos < ollamaBtnPos, 'Strata button is placed before Ollama button in UI');
   assert.match(html, /id="btn-detail-swap-engine"/);
+
+  // Exclusive mode: preferredLocalEngine='strata' overrides legacy leadAi='local-ai' & lights up strata-ai in ActivityMatrix
+  const stratOverride = selectSmartComputeStrategy({
+    instruction: 'Xin chào',
+    roster: [{ ...dualNode, preferredLocalEngine: 'strata' }],
+    aiPool: mockPool,
+    preferredLead: { nodeId: 'node-3080', engine: 'local-ai', model: 'qwen4:35b-a3b' }
+  });
+  assert.equal(stratOverride.leadAi.engine, 'strata');
+
+  const mtx = new ActivityMatrix();
+  const snapExclusive = mtx.getSnapshot([
+    {
+      nodeId: 'node-3080',
+      nodeName: 'tun-ubun-3080',
+      isSelf: true,
+      online: true,
+      platform: 'linux',
+      preferredLocalEngine: 'strata',
+      ollama: { available: true, models: [{ name: 'qwen4:35b-a3b' }], loadedModels: [] },
+      strata: { available: true, models: [{ name: 'Qwen3.8-Flash-Next' }], activeModel: 'Qwen3.8-Flash-Next' },
+      agents: {}
+    }
+  ]);
+  const n3080 = snapExclusive.nodes[0];
+  assert.equal(n3080.activeEngine, 'strata');
+  assert.equal(n3080.aiServices.find((s) => s.id === 'strata-ai')?.active, true);
+  assert.equal(n3080.aiServices.find((s) => s.id === 'local-ai')?.active, false);
+
+  // setup-strata.sh uses Type=oneshot + RemainAfterExit=yes + --no-tui (never Type=simple + Restart=always loop)
+  const setupSh = fs.readFileSync(path.join(ROOT_DIR, 'scripts/setup-strata.sh'), 'utf8');
+  assert.match(setupSh, /Type=oneshot/);
+  assert.match(setupSh, /RemainAfterExit=yes/);
+  assert.match(setupSh, /--no-tui/);
+  assert.doesNotMatch(setupSh, /Restart=always/);
 });

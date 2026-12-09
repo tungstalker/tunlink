@@ -1568,6 +1568,14 @@ export class AiPoolManager {
 
     if (existing) {
       let dirty = false;
+      if (existing.enabled === false) {
+        existing.enabled = true;
+        dirty = true;
+      }
+      if (apiKey && decryptSecret(existing.apiKeyEnc) !== apiKey) {
+        existing.apiKeyEnc = encryptSecret(apiKey);
+        dirty = true;
+      }
       if (existing.baseUrl !== baseUrl) {
         existing.baseUrl = baseUrl;
         dirty = true;

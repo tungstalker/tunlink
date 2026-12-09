@@ -146,6 +146,7 @@ import {
   pushStreamToOllamaBlob,
   createOllamaModelFromBlobs,
   getStrataDetails,
+  getStrataLocalApiKey,
   startLocalStrata,
   stopLocalStrata,
   switchLocalAiRuntime
@@ -245,7 +246,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.37';
+let APP_VERSION = '5.18.38';
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const pkgVer = String(pkg?.version || '').trim();
@@ -636,6 +637,27 @@ function buildOwnSwarmMembersForPeer(peerNodeId) {
     });
 }
 
+async function syncLocalStrataInPool(strataDetails, { enabled = null } = {}) {
+  try {
+    if (enabled === false) {
+      const rec = aiPool.vault?.apiProviders?.find((p) => p.id === 'prov-strata-local');
+      if (rec && rec.enabled !== false) {
+        rec.enabled = false;
+        aiPool.save();
+      }
+      return;
+    }
+    if (strataDetails?.available) {
+      const key = await getStrataLocalApiKey().catch(() => '');
+      aiPool.syncStrataProvider(strataDetails, {
+        nodeId: config.nodeId,
+        shareWithMesh: true,
+        apiKey: key || ''
+      });
+    }
+  } catch {}
+}
+
 async function getLocalProfile() {
   const base = await getSystemProfile(config, busyState);
   const publicUrl = tunnel.getActivePublicUrl();
@@ -659,10 +681,10 @@ async function getLocalProfile() {
       model: b.model || ''
     }));
   } catch {}
-  if (base?.strata?.available) {
-    try {
-      aiPool.syncStrataProvider(base.strata, { nodeId: config.nodeId, shareWithMesh: true });
-    } catch {}
+  if (base?.strata?.available && config.preferredLocalEngine !== 'ollama') {
+    await syncLocalStrataInPool(base.strata);
+  } else if (config.preferredLocalEngine === 'ollama') {
+    await syncLocalStrataInPool(null, { enabled: false });
   }
   return {
     ...base,
@@ -10391,7 +10413,7 @@ async function handleRequest(req, res) {
           if (String(body.id || '').toLowerCase() === 'strata' && out.ok) {
             invalidateSystemProfileCache();
             if (out.strata?.available) {
-              try { aiPool.syncStrataProvider(out.strata, { nodeId: config.nodeId, shareWithMesh: true }); } catch {}
+              await syncLocalStrataInPool(out.strata);
             }
             desktopTunnelClient.pushProfilesNow().catch(() => {});
           }
@@ -12136,7 +12158,7 @@ async function handleRequest(req, res) {
           const out = await startLocalStrata(config.strataUrl || 'http://127.0.0.1:11435');
           invalidateSystemProfileCache();
           if (out.strata?.available) {
-            try { aiPool.syncStrataProvider(out.strata, { nodeId: config.nodeId, shareWithMesh: true }); } catch {}
+            await syncLocalStrataInPool(out.strata);
           }
           desktopTunnelClient.pushProfilesNow().catch(() => {});
           return sendJson(res, out.ok ? 200 : 400, out);
@@ -12194,7 +12216,9 @@ async function handleRequest(req, res) {
                 strataUrl: config.strataUrl || 'http://127.0.0.1:11435'
               });
               if (rt?.strata?.available) {
-                try { aiPool.syncStrataProvider(rt.strata, { nodeId: config.nodeId, shareWithMesh: true }); } catch {}
+                await syncLocalStrataInPool(rt.strata, { enabled: engine !== 'ollama' });
+              } else if (engine === 'ollama') {
+                await syncLocalStrataInPool(null, { enabled: false });
               }
             } catch (rtErr) {
               return sendJson(res, 400, { ok: false, error: rtErr.message });
@@ -13603,7 +13627,7 @@ async function handleRequest(req, res) {
         if (String(body.id || '').toLowerCase() === 'strata' && out.ok) {
           invalidateSystemProfileCache();
           if (out.strata?.available) {
-            try { aiPool.syncStrataProvider(out.strata, { nodeId: config.nodeId, shareWithMesh: true }); } catch {}
+            await syncLocalStrataInPool(out.strata);
           }
           desktopTunnelClient.pushProfilesNow().catch(() => {});
         }
@@ -14133,7 +14157,7 @@ async function handleRequest(req, res) {
         const out = await startLocalStrata(config.strataUrl || 'http://127.0.0.1:11435');
         invalidateSystemProfileCache();
         if (out.strata?.available) {
-          try { aiPool.syncStrataProvider(out.strata, { nodeId: config.nodeId, shareWithMesh: true }); } catch {}
+          await syncLocalStrataInPool(out.strata);
         }
         desktopTunnelClient.pushProfilesNow().catch(() => {});
         return sendJson(res, out.ok ? 200 : 400, out);
@@ -14154,7 +14178,9 @@ async function handleRequest(req, res) {
               strataUrl: config.strataUrl || 'http://127.0.0.1:11435'
             });
             if (rt?.strata?.available) {
-              try { aiPool.syncStrataProvider(rt.strata, { nodeId: config.nodeId, shareWithMesh: true }); } catch {}
+              await syncLocalStrataInPool(rt.strata, { enabled: engine !== 'ollama' });
+            } else if (engine === 'ollama') {
+              await syncLocalStrataInPool(null, { enabled: false });
             }
           } catch (rtErr) {
             return sendJson(res, 400, { ok: false, error: rtErr.message });

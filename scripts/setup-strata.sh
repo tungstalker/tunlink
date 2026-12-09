@@ -66,10 +66,12 @@ Description=Strata AI Local Inference Service (TunLink Port ${STRATA_PORT})
 After=network-online.target
 
 [Service]
-Type=simple
-ExecStart=${STRATA_BIN} ${SUBCMD} --access ${STRATA_ACCESS} --port ${STRATA_PORT} ${STRATA_EXTRA_ARGS}
-Restart=always
-RestartSec=3
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=900
+KillMode=control-group
+ExecStart=${STRATA_BIN} ${SUBCMD} --access ${STRATA_ACCESS} --port ${STRATA_PORT} --no-tui ${STRATA_EXTRA_ARGS}
+ExecStop=${STRATA_BIN} launch --stop
 Environment=PATH=$HOME/.local/bin:$HOME/.strata/bin:/usr/local/bin:/usr/bin:/bin
 
 [Install]
