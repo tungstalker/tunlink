@@ -1,0 +1,90 @@
+{
+  "version": "1.0.0",
+  "tools": [
+    {
+      "id": "ffmpeg",
+      "name": "FFmpeg",
+      "icon": "🎬",
+      "category": "video",
+      "optional": false,
+      "requires_gpu": false,
+      "description": "Xử lý, cắt ghép video, trộn âm thanh lồng tiếng và gắn phụ đề .srt/.ass.",
+      "role_for_ai": "Ghép video, chuyển định dạng, lồng tiếng audio + phụ đề .srt bằng CLI `ffmpeg` và `ffprobe`.",
+      "check_cmd": "ffmpeg -version",
+      "install_cmds": {
+        "linux": "set -euo pipefail\nmkdir -p \"$TUNLINK_TOOLS_DIR/bin\"\nif command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then\n  echo \"FFmpeg đã có sẵn: $(ffmpeg -version | head -n 1)\"\n  exit 0\nfi\nARCH_RAW=\"$(uname -m)\"\ncase \"$ARCH_RAW\" in\n  x86_64|amd64) FFMPEG_ARCH=\"linux64\" ;;\n  aarch64|arm64) FFMPEG_ARCH=\"linuxarm64\" ;;\n  *) echo \"Kiến trúc CPU chưa có bản static build mặc định ($ARCH_RAW)\" >&2; exit 1 ;;\nesac\nTMP_DIR=\"$(mktemp -d)\"\ntrap 'rm -rf \"$TMP_DIR\"' EXIT\nURL=\"https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-${FFMPEG_ARCH}-gpl.tar.xz\"\necho \"Đang tải FFmpeg static ($FFMPEG_ARCH) từ $URL...\"\ncurl -fL --retry 3 --connect-timeout 20 \"$URL\" -o \"$TMP_DIR/ffmpeg.tar.xz\"\ntar -xJf \"$TMP_DIR/ffmpeg.tar.xz\" -C \"$TMP_DIR\"\nBIN_DIR=\"$(find \"$TMP_DIR\" -type f -name ffmpeg -exec dirname {} \\; | head -n 1)\"\nif [ -z \"$BIN_DIR\" ]; then\n  echo \"Không tìm thấy binary ffmpeg sau khi giải nén.\" >&2\n  exit 1\nfi\ncp \"$BIN_DIR/ffmpeg\" \"$TUNLINK_TOOLS_DIR/bin/ffmpeg\"\nif [ -f \"$BIN_DIR/ffprobe\" ]; then\n  cp \"$BIN_DIR/ffprobe\" \"$TUNLINK_TOOLS_DIR/bin/ffprobe\"\n  chmod +x \"$TUNLINK_TOOLS_DIR/bin/ffprobe\"\nfi\nchmod +x \"$TUNLINK_TOOLS_DIR/bin/ffmpeg\"\n\"$TUNLINK_TOOLS_DIR/bin/ffmpeg\" -version | head -n 1",
+        "darwin": "set -euo pipefail\nmkdir -p \"$TUNLINK_TOOLS_DIR/bin\"\nif command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then\n  echo \"FFmpeg đã có sẵn: $(ffmpeg -version | head -n 1)\"\n  exit 0\nfi\nif command -v brew >/dev/null 2>&1; then\n  echo \"Đang cài FFmpeg qua Homebrew...\"\n  brew install ffmpeg\nelse\n  TMP_DIR=\"$(mktemp -d)\"\n  trap 'rm -rf \"$TMP_DIR\"' EXIT\n  echo \"Đang tải FFmpeg & FFprobe static cho macOS...\"\n  curl -fL --retry 3 \"https://evermeet.cx/ffmpeg/getrelease/zip\" -o \"$TMP_DIR/ffmpeg.zip\"\n  unzip -oq \"$TMP_DIR/ffmpeg.zip\" -d \"$TUNLINK_TOOLS_DIR/bin\"\n  curl -fL --retry 3 \"https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip\" -o \"$TMP_DIR/ffprobe.zip\"\n  unzip -oq \"$TMP_DIR/ffprobe.zip\" -d \"$TUNLINK_TOOLS_DIR/bin\"\n  chmod +x \"$TUNLINK_TOOLS_DIR/bin/ffmpeg\" \"$TUNLINK_TOOLS_DIR/bin/ffprobe\"\nfi\nffmpeg -version | head -n 1",
+        "win32": "$ErrorActionPreference = 'Stop'\n$binDir = Join-Path $env:TUNLINK_TOOLS_DIR 'bin'\nNew-Item -ItemType Directory -Force -Path $binDir | Out-Null\nif ((Get-Command ffmpeg -ErrorAction SilentlyContinue) -and (Get-Command ffprobe -ErrorAction SilentlyContinue)) {\n  Write-Host \"FFmpeg da co san: $((ffmpeg -version | Select-Object -First 1))\"\n  exit 0\n}\n$tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) (\"tunlink-ffmpeg-\" + [System.Guid]::NewGuid().ToString('N'))\nNew-Item -ItemType Directory -Force -Path $tmpDir | Out-Null\ntry {\n  $zipPath = Join-Path $tmpDir 'ffmpeg.zip'\n  $url = 'https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip'\n  Write-Host \"Dang tai FFmpeg static cho Windows tu $url...\"\n  Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing\n  Expand-Archive -Path $zipPath -DestinationPath $tmpDir -Force\n  $ffExe = Get-ChildItem -Path $tmpDir -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1\n  if (-not $ffExe) { throw 'Khong tim thay ffmpeg.exe sau khi giai nen.' }\n  Copy-Item $ffExe.FullName (Join-Path $binDir 'ffmpeg.exe') -Force\n  $fpExe = Get-ChildItem -Path $tmpDir -Recurse -Filter 'ffprobe.exe' | Select-Object -First 1\n  if ($fpExe) { Copy-Item $fpExe.FullName (Join-Path $binDir 'ffprobe.exe') -Force }\n  & (Join-Path $binDir 'ffmpeg.exe') -version | Select-Object -First 1\n} finally {\n  Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue\n}"
+      }
+    },
+    {
+      "id": "edge-tts",
+      "name": "Edge TTS",
+      "icon": "🎙️",
+      "category": "audio",
+      "optional": false,
+      "requires_gpu": false,
+      "description": "Tạo giọng đọc AI tự nhiên (đa ngôn ngữ, hỗ trợ tiếng Việt) và xuất file phụ đề .srt miễn phí.",
+      "role_for_ai": "Tạo voiceover MP3/WAV và file phụ đề `.srt` đồng bộ thời gian bằng CLI `edge-tts`.",
+      "check_cmd": "edge-tts --version",
+      "install_cmds": {
+        "linux": "set -euo pipefail\nif ! command -v python3 >/dev/null 2>&1; then\n  echo \"Cần có python3 để tạo virtualenv cho edge-tts.\" >&2\n  exit 1\nfi\nVENV_DIR=\"$TUNLINK_TOOLS_DIR/venv\"\nif [ ! -x \"$VENV_DIR/bin/python\" ]; then\n  echo \"Đang tạo Python venv cô lập tại $VENV_DIR...\"\n  python3 -m venv \"$VENV_DIR\"\nfi\n\"$VENV_DIR/bin/python\" -m pip install --upgrade pip\n\"$VENV_DIR/bin/pip\" install --upgrade edge-tts\n\"$VENV_DIR/bin/edge-tts\" --version",
+        "darwin": "set -euo pipefail\nif ! command -v python3 >/dev/null 2>&1; then\n  echo \"Cần có python3 để tạo virtualenv cho edge-tts.\" >&2\n  exit 1\nfi\nVENV_DIR=\"$TUNLINK_TOOLS_DIR/venv\"\nif [ ! -x \"$VENV_DIR/bin/python\" ]; then\n  echo \"Đang tạo Python venv cô lập tại $VENV_DIR...\"\n  python3 -m venv \"$VENV_DIR\"\nfi\n\"$VENV_DIR/bin/python\" -m pip install --upgrade pip\n\"$VENV_DIR/bin/pip\" install --upgrade edge-tts\n\"$VENV_DIR/bin/edge-tts\" --version",
+        "win32": "$ErrorActionPreference = 'Stop'\n$venvDir = Join-Path $env:TUNLINK_TOOLS_DIR 'venv'\n$venvPy = Join-Path $venvDir 'Scripts\\python.exe'\nif (-not (Test-Path $venvPy)) {\n  $pyCmd = Get-Command python -ErrorAction SilentlyContinue\n  if ($pyCmd) {\n    & $pyCmd.Source -m venv $venvDir\n  } else {\n    $pyLauncher = Get-Command py -ErrorAction SilentlyContinue\n    if (-not $pyLauncher) { throw 'Can co Python 3 (python hoac py) de tao venv cho edge-tts.' }\n    & $pyLauncher.Source -3 -m venv $venvDir\n  }\n}\n& $venvPy -m pip install --upgrade pip\n& (Join-Path $venvDir 'Scripts\\pip.exe') install --upgrade edge-tts\n& (Join-Path $venvDir 'Scripts\\edge-tts.exe') --version"
+      }
+    },
+    {
+      "id": "playwright",
+      "name": "Playwright + Chromium",
+      "icon": "🎭",
+      "category": "automation",
+      "optional": false,
+      "requires_gpu": false,
+      "verify_chromium": true,
+      "description": "Tự động hóa trình duyệt Chromium để gọi web AI tạo video/ảnh bên thứ ba, chụp màn hình & thu thập dữ liệu.",
+      "role_for_ai": "Tự động hóa trình duyệt Chromium headless/headed qua Python Playwright (`$TUNLINK_TOOLS_DIR/venv/bin/python`) để tương tác web AI bên thứ ba.",
+      "check_cmd": "playwright --version",
+      "install_cmds": {
+        "linux": "set -euo pipefail\nif ! command -v python3 >/dev/null 2>&1; then\n  echo \"Cần có python3 để tạo virtualenv cho Playwright.\" >&2\n  exit 1\nfi\nVENV_DIR=\"$TUNLINK_TOOLS_DIR/venv\"\nif [ ! -x \"$VENV_DIR/bin/python\" ]; then\n  echo \"Đang tạo Python venv cô lập tại $VENV_DIR...\"\n  python3 -m venv \"$VENV_DIR\"\nfi\nmkdir -p \"$PLAYWRIGHT_BROWSERS_PATH\"\n\"$VENV_DIR/bin/python\" -m pip install --upgrade pip\n\"$VENV_DIR/bin/pip\" install --upgrade playwright\necho \"Đang tải trình duyệt Chromium vào $PLAYWRIGHT_BROWSERS_PATH (không cần quyền sudo)...\"\n\"$VENV_DIR/bin/playwright\" install chromium\necho \"Lưu ý: Nếu Linux thiếu thư viện hệ thống khi chạy headless, có thể chạy thủ công với sudo: $VENV_DIR/bin/playwright install-deps chromium\"\n\"$VENV_DIR/bin/playwright\" --version",
+        "darwin": "set -euo pipefail\nif ! command -v python3 >/dev/null 2>&1; then\n  echo \"Cần có python3 để tạo virtualenv cho Playwright.\" >&2\n  exit 1\nfi\nVENV_DIR=\"$TUNLINK_TOOLS_DIR/venv\"\nif [ ! -x \"$VENV_DIR/bin/python\" ]; then\n  echo \"Đang tạo Python venv cô lập tại $VENV_DIR...\"\n  python3 -m venv \"$VENV_DIR\"\nfi\nmkdir -p \"$PLAYWRIGHT_BROWSERS_PATH\"\n\"$VENV_DIR/bin/python\" -m pip install --upgrade pip\n\"$VENV_DIR/bin/pip\" install --upgrade playwright\necho \"Đang tải trình duyệt Chromium vào $PLAYWRIGHT_BROWSERS_PATH...\"\n\"$VENV_DIR/bin/playwright\" install chromium\n\"$VENV_DIR/bin/playwright\" --version",
+        "win32": "$ErrorActionPreference = 'Stop'\n$venvDir = Join-Path $env:TUNLINK_TOOLS_DIR 'venv'\n$venvPy = Join-Path $venvDir 'Scripts\\python.exe'\nif (-not (Test-Path $venvPy)) {\n  $pyCmd = Get-Command python -ErrorAction SilentlyContinue\n  if ($pyCmd) {\n    & $pyCmd.Source -m venv $venvDir\n  } else {\n    $pyLauncher = Get-Command py -ErrorAction SilentlyContinue\n    if (-not $pyLauncher) { throw 'Can co Python 3 (python hoac py) de tao venv cho Playwright.' }\n    & $pyLauncher.Source -3 -m venv $venvDir\n  }\n}\nNew-Item -ItemType Directory -Force -Path $env:PLAYWRIGHT_BROWSERS_PATH | Out-Null\n& $venvPy -m pip install --upgrade pip\n& (Join-Path $venvDir 'Scripts\\pip.exe') install --upgrade playwright\n& (Join-Path $venvDir 'Scripts\\playwright.exe') install chromium\n& (Join-Path $venvDir 'Scripts\\playwright.exe') --version"
+      }
+    },
+    {
+      "id": "remotion",
+      "name": "Remotion CLI",
+      "icon": "🎞️",
+      "category": "video",
+      "optional": false,
+      "requires_gpu": false,
+      "description": "Dựng video motion graphics, intro/outro và animation chuyên nghiệp bằng React/TypeScript.",
+      "role_for_ai": "Render motion graphics và video lập trình bằng code React thông qua `remotion` CLI (cài cục bộ trong `$TUNLINK_TOOLS_DIR/node`).",
+      "check_cmd": "remotion --version",
+      "install_cmds": {
+        "linux": "set -euo pipefail\nif ! command -v npm >/dev/null 2>&1; then\n  echo \"Cần có Node.js / npm để cài @remotion/cli.\" >&2\n  exit 1\nfi\nmkdir -p \"$TUNLINK_TOOLS_DIR/node\"\nnpm install --prefix \"$TUNLINK_TOOLS_DIR/node\" --no-fund --no-audit @remotion/cli\n\"$TUNLINK_TOOLS_DIR/node/node_modules/.bin/remotion\" --version",
+        "darwin": "set -euo pipefail\nif ! command -v npm >/dev/null 2>&1; then\n  echo \"Cần có Node.js / npm để cài @remotion/cli.\" >&2\n  exit 1\nfi\nmkdir -p \"$TUNLINK_TOOLS_DIR/node\"\nnpm install --prefix \"$TUNLINK_TOOLS_DIR/node\" --no-fund --no-audit @remotion/cli\n\"$TUNLINK_TOOLS_DIR/node/node_modules/.bin/remotion\" --version",
+        "win32": "$ErrorActionPreference = 'Stop'\nif (-not (Get-Command npm -ErrorAction SilentlyContinue)) { throw 'Can co Node.js / npm de cai @remotion/cli.' }\n$nodeDir = Join-Path $env:TUNLINK_TOOLS_DIR 'node'\nNew-Item -ItemType Directory -Force -Path $nodeDir | Out-Null\nnpm install --prefix $nodeDir --no-fund --no-audit @remotion/cli\n& (Join-Path $nodeDir 'node_modules\\.bin\\remotion.cmd') --version"
+      }
+    },
+    {
+      "id": "comfyui",
+      "name": "ComfyUI (Docker GPU)",
+      "icon": "🎨",
+      "category": "ai-render",
+      "optional": true,
+      "requires_gpu": true,
+      "description": "Render ảnh & video AI cục bộ chất lượng cao bằng ComfyUI qua Docker NVIDIA GPU (cổng 8188).",
+      "role_for_ai": "Render ảnh/video AI cục bộ bằng ComfyUI API tại `http://127.0.0.1:8188` (container Docker `tunlink-comfyui` dùng NVIDIA GPU).",
+      "check_cmd": {
+        "linux": "docker inspect tunlink-comfyui >/dev/null 2>&1 || docker image inspect yanwk/comfyui-boot:cu124-slim >/dev/null 2>&1",
+        "darwin": "docker inspect tunlink-comfyui >/dev/null 2>&1 || docker image inspect yanwk/comfyui-boot:cu124-slim >/dev/null 2>&1",
+        "win32": "docker inspect tunlink-comfyui 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { 'tunlink-comfyui'; exit 0 }; docker image inspect yanwk/comfyui-boot:cu124-slim 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { 'yanwk/comfyui-boot:cu124-slim'; exit 0 }; exit 1"
+      },
+      "install_cmds": {
+        "linux": "set -euo pipefail\nif ! command -v docker >/dev/null 2>&1; then\n  echo \"Chưa tìm thấy Docker CLI. Hãy cài Docker trước khi cài ComfyUI Docker GPU.\" >&2\n  exit 1\nfi\nif ! command -v nvidia-smi >/dev/null 2>&1 || ! nvidia-smi >/dev/null 2>&1; then\n  echo \"Không phát hiện NVIDIA GPU (nvidia-smi thất bại). ComfyUI Docker GPU yêu cầu card NVIDIA + NVIDIA Container Toolkit.\" >&2\n  exit 1\nfi\nCOMFY_DIR=\"$TUNLINK_TOOLS_DIR/comfyui\"\nmkdir -p \"$COMFY_DIR/models\" \"$COMFY_DIR/output\" \"$COMFY_DIR/input\"\necho \"Đang tải Docker image yanwk/comfyui-boot:cu124-slim...\"\ndocker pull yanwk/comfyui-boot:cu124-slim\ndocker rm -f tunlink-comfyui >/dev/null 2>&1 || true\necho \"Đang khởi chạy container tunlink-comfyui tại cổng 8188...\"\ndocker run -d --name tunlink-comfyui --restart unless-stopped --gpus all -p 8188:8188 -v \"$COMFY_DIR/models:/root/ComfyUI/models\" -v \"$COMFY_DIR/output:/root/ComfyUI/output\" -v \"$COMFY_DIR/input:/root/ComfyUI/input\" yanwk/comfyui-boot:cu124-slim\necho \"ComfyUI đã sẵn sàng tại http://127.0.0.1:8188\"",
+        "darwin": "echo \"macOS không hỗ trợ Docker NVIDIA GPU passthrough (--gpus all). Trên Mac Apple Silicon hãy cài ComfyUI bản native dùng MPS.\" >&2\nexit 1",
+        "win32": "$ErrorActionPreference = 'Stop'\nif (-not (Get-Command docker -ErrorAction SilentlyContinue)) { throw 'Chua tim thay Docker CLI. Hay cai Docker Desktop truoc.' }\nif (-not (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) { throw 'Khong phat hien NVIDIA GPU (nvidia-smi khong kha dung).' }\n$comfyDir = Join-Path $env:TUNLINK_TOOLS_DIR 'comfyui'\nNew-Item -ItemType Directory -Force -Path (Join-Path $comfyDir 'models'), (Join-Path $comfyDir 'output'), (Join-Path $comfyDir 'input') | Out-Null\nWrite-Host 'Dang tai Docker image yanwk/comfyui-boot:cu124-slim...'\ndocker pull yanwk/comfyui-boot:cu124-slim\ndocker rm -f tunlink-comfyui 2>$null | Out-Null\nWrite-Host 'Dang khoi chay container tunlink-comfyui tai cong 8188...'\ndocker run -d --name tunlink-comfyui --restart unless-stopped --gpus all -p 8188:8188 -v \"$($comfyDir)\\models:/root/ComfyUI/models\" -v \"$($comfyDir)\\output:/root/ComfyUI/output\" -v \"$($comfyDir)\\input:/root/ComfyUI/input\" yanwk/comfyui-boot:cu124-slim\nWrite-Host 'ComfyUI da san sang tai http://127.0.0.1:8188'"
+      }
+    }
+  ]
+}

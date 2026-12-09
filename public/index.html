@@ -42,6 +42,7 @@
   <link rel="stylesheet" href="/easy-mode.css" />
   <link rel="stylesheet" href="/worklog-daily.css" />
   <link rel="stylesheet" href="/vms.css" />
+  <link rel="stylesheet" href="/tool-installer.css" />
 </head>
 <body>
   <!-- =========================================================
@@ -1725,6 +1726,38 @@
           <!-- TAB 6: SECURITY, TRUSTED DEVICES, CHANGE PASSWORD & /1 /2 /3 SLOTS -->
           <div id="tab-security" class="tab-pane hidden">
             <div id="slot-settings-scope-banner" class="slot-focus-banner hidden"></div>
+
+            <!-- 1-Click Tool Installer Card (AI Video & Media Toolchain) -->
+            <section id="card-tool-installer" class="card mb-12">
+              <div class="card-head tool-installer-toolbar">
+                <div>
+                  <h2>🧰 1-Click Tool Installer — Công cụ AI Tạo Video &amp; Media</h2>
+                  <span class="muted small-text">Cài đặt trực tiếp <code>ffmpeg</code>, <code>edge-tts</code>, <code>playwright</code>, <code>remotion</code> và <code>comfyui</code> vào môi trường cô lập của TunLink (không cần quyền sudo/admin). AI Swarm Planner tự động nhận diện công cụ đã cài.</span>
+                </div>
+                <div class="tool-installer-badges">
+                  <span id="tool-installer-gpu-badge" class="pill pill-idle">Đang kiểm tra GPU...</span>
+                  <span id="tool-installer-count-badge" class="pill pill-blue">0/5 Đã cài đặt</span>
+                  <button type="button" id="btn-refresh-tools-status" class="btn btn-secondary btn-xs">🔄 Kiểm tra lại</button>
+                </div>
+              </div>
+              <div id="tool-installer-path-hint" class="muted small-text mt-8"></div>
+              <div id="tool-installer-grid" class="tool-installer-grid mt-12">
+                <p class="muted small-text">Đang tải danh sách công cụ...</p>
+              </div>
+              <div id="tool-installer-terminal-wrap" class="tool-terminal-wrap hidden mt-12">
+                <div class="tool-terminal-head">
+                  <div class="tool-terminal-title">
+                    <span id="tool-installer-terminal-dot" class="tool-term-dot"></span>
+                    <span id="tool-installer-terminal-title">Terminal cài đặt</span>
+                  </div>
+                  <div class="btn-group">
+                    <button type="button" id="btn-clear-tool-terminal" class="btn btn-ghost btn-xs">🧹 Xóa log</button>
+                    <button type="button" id="btn-close-tool-terminal" class="btn btn-ghost btn-xs">✕ Đóng</button>
+                  </div>
+                </div>
+                <pre id="tool-installer-terminal-log" class="tool-terminal-log"></pre>
+              </div>
+            </section>
 
             <!-- UI Complexity Switcher Card (Easy Mode vs Advanced Mode) -->
             <section id="card-ui-mode-settings" class="card mb-12">
@@ -5109,5 +5142,6 @@
   <script src="/guide.js"></script>
   <script src="/time-picker-24h.js"></script>
   <script src="/worklog-daily.js"></script>
+  <script src="/tool-installer.js"></script>
 </body>
 </html>

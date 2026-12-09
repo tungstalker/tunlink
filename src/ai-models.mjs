@@ -188,8 +188,24 @@ export function getEnhancedEnv(baseEnv = process.env) {
   const env = { ...baseEnv };
   const isWin = process.platform === 'win32';
   const sep = isWin ? ';' : ':';
+  const dataDir = env.TUNLINK_DATA_DIR
+    ? path.resolve(env.TUNLINK_DATA_DIR)
+    : path.join(path.resolve(__dirname, '..'), 'data');
+  const toolsDir = env.TUNLINK_TOOLS_DIR
+    ? path.resolve(env.TUNLINK_TOOLS_DIR)
+    : path.join(dataDir, 'tools');
+  env.TUNLINK_TOOLS_DIR = toolsDir;
+  env.PLAYWRIGHT_BROWSERS_PATH = env.PLAYWRIGHT_BROWSERS_PATH || path.join(toolsDir, 'playwright-browsers');
+
+  const toolExtras = [
+    path.join(toolsDir, 'bin'),
+    isWin ? path.join(toolsDir, 'venv', 'Scripts') : path.join(toolsDir, 'venv', 'bin'),
+    path.join(toolsDir, 'node', 'node_modules', '.bin')
+  ];
+
   const userExtras = isWin
     ? [
+        ...toolExtras,
         path.join(os.homedir(), '.local', 'bin'),
         path.join(os.homedir(), '.opencode', 'bin'),
         path.join(os.homedir(), '.hermes', 'bin'),
@@ -202,6 +218,7 @@ export function getEnhancedEnv(baseEnv = process.env) {
         ...getDynamicOllamaDirs()
       ]
     : [
+        ...toolExtras,
         path.join(os.homedir(), '.local', 'bin'),
         path.join(os.homedir(), '.strata', 'bin'),
         path.join(os.homedir(), '.opencode', 'bin'),

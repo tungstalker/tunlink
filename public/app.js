@@ -89,7 +89,8 @@ const SLUG_TO_TAB = {
   bridge: 'tab-bridge',
   customize: 'tab-customize',
   guide: 'tab-guide',
-  security: 'tab-security'
+  security: 'tab-security',
+  tools: 'tab-security'
 };
 
 function getPermalinkPathForTab(tabId, slotNum = activeSlotNum) {
@@ -3528,11 +3529,19 @@ function switchWorkspaceTab(tabId, { pushHistory = true } = {}) {
     window.TunLinkExtApi.loadCluster();
   }
   if (tabId === 'tab-security') {
+    if (window.TunLinkToolInstaller && typeof window.TunLinkToolInstaller.onTabShown === 'function') {
+      window.TunLinkToolInstaller.onTabShown();
+    }
     if (typeof window.loadAllianceDefaultSettings === 'function') {
       window.loadAllianceDefaultSettings();
     }
     if (typeof loadSecSwarmInvites === 'function') {
       loadSecSwarmInvites();
+    }
+    if (/\/tools\/?$/i.test(window.location.pathname || '')) {
+      requestAnimationFrame(() => {
+        document.getElementById('card-tool-installer')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
     }
   }
   if (tabId === 'tab-customize' && window.TunLinkCustomizations && typeof window.TunLinkCustomizations.onTabShown === 'function') {

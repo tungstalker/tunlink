@@ -218,6 +218,12 @@ import {
   getSwarmReadinessReport
 } from './machine-setup.mjs';
 import {
+  getToolsStatus,
+  streamToolInstall,
+  loadToolsManifest,
+  isToolInstalling
+} from './tool-installer.mjs';
+import {
   VM_TEMPLATES,
   detectHostVmCapabilities,
   listLocalVms,
@@ -247,7 +253,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.41';
+let APP_VERSION = '5.18.42';
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const pkgVer = String(pkg?.version || '').trim();
@@ -1552,6 +1558,7 @@ const swarm = new SwarmOrchestrator({
   localAiSkills,
   getVmClusterOverview,
   runVmClusterOperation,
+  getToolsStatus: () => getToolsStatus(),
   onJobFinished: (job) => {
     dailyTasks?.onSwarmJobFinished(job);
     chatBridge?.mirrorWebReply({
@@ -6980,6 +6987,8 @@ async function handleRequest(req, res) {
       pathname.startsWith('/api/worklog/') ||
       pathname.startsWith('/api/model-lab/') ||
       pathname.startsWith('/api/alliance/') ||
+      pathname === '/api/tools/status' ||
+      pathname.startsWith('/api/tools/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
       const webCtx = getWebAuthContext(req, pathname);
@@ -7012,6 +7021,70 @@ async function handleRequest(req, res) {
         const result = assignNodeSlot(config, saveConfig, { slot: body.slot, nodeId: body.nodeId });
         discovery.broadcastOnce();
         return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      // 1-Click AI Video & Media Tool Installer (status + SSE streaming install)
+      if (req.method === 'GET' && pathname === '/api/tools/status') {
+        const force = url.searchParams.get('refresh') === '1' || url.searchParams.get('force') === '1';
+        return sendJson(res, 200, await getToolsStatus({ force }));
+      }
+      const toolInstallMatch = pathname.match(/^\/api\/tools\/install\/([a-z0-9_-]+)$/i);
+      if (req.method === 'POST' && toolInstallMatch) {
+        const toolId = String(toolInstallMatch[1] || '').toLowerCase();
+        const manifest = loadToolsManifest();
+        const exists = manifest.tools.some((t) => t.id.toLowerCase() === toolId);
+        if (!exists) {
+          return sendJson(res, 404, { ok: false, error: `Không tìm thấy công cụ "${toolId}" trong tools_manifest.json.` });
+        }
+        if (isToolInstalling(toolId)) {
+          return sendJson(res, 409, { ok: false, error: `Công cụ "${toolId}" đang trong quá trình cài đặt.` });
+        }
+
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          'Connection': 'keep-alive',
+          'X-Accel-Buffering': 'no'
+        });
+
+        let closed = false;
+        const sendSse = (eventName, payload) => {
+          if (closed || res.writableEnded) return;
+          try {
+            res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+          } catch {
+            closed = true;
+          }
+        };
+        const pingTimer = setInterval(() => {
+          if (closed || res.writableEnded) return;
+          try {
+            res.write(': keepalive\n\n');
+          } catch {
+            closed = true;
+          }
+        }, 15000);
+
+        req.on('close', () => {
+          closed = true;
+          clearInterval(pingTimer);
+        });
+
+        const run = streamToolInstall(toolId, {
+          onEvent: (evt) => sendSse(evt.type || 'log', evt)
+        });
+        if (!run.ok) {
+          clearInterval(pingTimer);
+          sendSse('error', { type: 'error', toolId, message: run.error || 'Không thể bắt đầu cài đặt.' });
+          if (!closed && !res.writableEnded) res.end();
+          return;
+        }
+        await run.promise;
+        clearInterval(pingTimer);
+        if (!closed && !res.writableEnded) {
+          res.end();
+        }
+        return;
       }
 
       // Per-machine settings snapshot (used directly or via /<slot>/api/node/settings-snapshot so /2 edits Machine #2!)
@@ -15206,7 +15279,7 @@ async function handleRequest(req, res) {
         'audit', 'worklog-audit',
         'alliance', 'models', 'bench', 'model-lab', 'aipool', 'cloud',
         'ecosystem', 'watchdog', 'vms', 'vm', 'explorer', 'files', 'terminal', 'term',
-        'bridge', 'customize', 'guide', 'security'
+        'bridge', 'customize', 'guide', 'security', 'tools'
       ]);
       const rootSlug = pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
       if (rootSlug && !rootSlug.includes('/') && SPA_TAB_SLUGS.has(rootSlug)) {

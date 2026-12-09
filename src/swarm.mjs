@@ -35,6 +35,7 @@ import {
 } from './workflow-engine.mjs';
 import { extractNasActionsFromReply } from './nas-webdav.mjs';
 import { buildVmSummaryForAiPrompt, extractVmActionsFromReply } from './vm-manager.mjs';
+import { getToolsStatus as defaultGetToolsStatus, buildInstalledToolsPromptBlock } from './tool-installer.mjs';
 import { applyVietnameseTechGlossary, buildVoiceRefinePrompt, extractProjectVoiceTerms, sanitizeRefinedTranscript } from './voice.mjs';
 
 const CHAT_PATH = path.join(DATA_DIR, 'chat.messages.json');
@@ -661,7 +662,7 @@ export async function verifyHostProject(config, projectId, verifyCommand = '') {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, getVmClusterOverview = null, runVmClusterOperation = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -689,6 +690,7 @@ export class SwarmOrchestrator {
     this.localAiSkills = localAiSkills;
     this.getVmClusterOverview = getVmClusterOverview;
     this.runVmClusterOperation = runVmClusterOperation;
+    this.getToolsStatus = getToolsStatus || (() => defaultGetToolsStatus());
     this.cancelledJobs = new Set();
     this.activeJobIds = new Set();
     this.autoTitlingConvIds = new Set();
@@ -3141,6 +3143,8 @@ export class SwarmOrchestrator {
         : '';
       const vmOverview = this.getVmClusterOverview ? await this.getVmClusterOverview().catch(() => null) : null;
       const vmHint = buildVmSummaryForAiPrompt(vmOverview);
+      const toolsStatus = this.getToolsStatus ? await this.getToolsStatus().catch(() => null) : null;
+      const toolsHint = buildInstalledToolsPromptBlock(toolsStatus);
       const guideHint = buildGuideContextForAiPrompt(job.instruction);
       const nasPromptBlock = buildNasContextPromptBlock(nasHydrated);
       this.pushJobStep(job, 'analyze', '🧠 Phân tích yêu cầu & ngữ cảnh', 'running', job.leadAi.nodeName);
@@ -3163,7 +3167,7 @@ export class SwarmOrchestrator {
       const directMessages = [
         {
           role: 'system',
-          content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}${skillsRulesHint ? `\n\n${skillsRulesHint}` : ''}`
+          content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${toolsHint ? `\n\n${toolsHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}${skillsRulesHint ? `\n\n${skillsRulesHint}` : ''}`
         },
         ...recentContext
       ];
@@ -3461,6 +3465,8 @@ export class SwarmOrchestrator {
 
     const vmOverview = this.getVmClusterOverview ? await this.getVmClusterOverview().catch(() => null) : null;
     const vmHint = buildVmSummaryForAiPrompt(vmOverview);
+    const toolsStatus = this.getToolsStatus ? await this.getToolsStatus().catch(() => null) : null;
+    const toolsHint = buildInstalledToolsPromptBlock(toolsStatus);
 
     const plannerSystem = [
       'Bạn là AI Điều phối trưởng TỰ ĐỘNG (Autonomous Lead Orchestrator) của hệ sinh thái TunLink (PC + Điện thoại Android + Máy ảo Sandbox + Trình duyệt + Cloud + Agents).',
@@ -3473,9 +3479,11 @@ export class SwarmOrchestrator {
       '4. Mở web, tìm kiếm trên trình duyệt, mở phần mềm PC, bấm chuột/gõ phím, chụp màn hình, xem cấu hình/tiến trình, chỉnh âm lượng/clipboard → dùng engine="computer-control" kèm mảng "actions" cụ thể (open_url, browser_search, fetch_web, launch_app, click, type, key, clipboard_get, clipboard_set, telemetry, processes, screenshot, power, shell).',
       '5. Bất kỳ việc nào cần làm trên ĐIỆN THOẠI ANDROID (mở app, đọc thông báo, vuốt/bấm màn hình, mở link trên ĐT, dùng môi trường Android) → dùng engine="android-agent" và chọn nodeId của máy [📱 ANDROID] đang online. Nếu muốn hỏi/tận dụng ứng dụng Gemini trên điện thoại → dùng engine="android-gemini".',
       '5B. Khi người dùng yêu cầu TẠO ẢNH / VẼ ẢNH (text-to-image) → dùng engine="image-gen".',
+      '5C. Khi người dùng yêu cầu TẠO / DỰNG / GHÉP VIDEO, lồng tiếng AI (TTS), tạo phụ đề .srt, dựng motion graphics hoặc render bằng ComfyUI → kiểm tra danh sách [CÔNG CỤ TẠO VIDEO & MEDIA CỤC BỘ] bên dưới. Nếu công cụ cần thiết đã có (installed: true), lập kế hoạch subtasks (dùng engine="shell" hoặc kết hợp local-ai/external-api viết kịch bản + shell chạy ffmpeg/edge-tts/remotion/playwright/comfyui). Nếu thiếu công cụ (installed: false), nêu rõ tên công cụ còn thiếu và nhắc người dùng vào Tab ⚙️ Cài đặt & Bảo mật (/tools hoặc /security) → "1-Click Tool Installer" bấm nút "Cài đặt".',
       '6. Việc chuyên biệt cho phần mềm/Agent ngoài (NOD, Unsloth, OpenClaw, Hermes hoặc Agent tùy chỉnh) → dùng engine="ecosystem:<id>".',
       '7. Backup thiết bị lên Google Drive/OneDrive hoặc thao tác Cloud/GitHub → dùng engine="cloud-action".',
       '8. Khi cần tạo/bật/tắt/kiểm tra máy ảo hoặc chạy thử nghiệm code/lệnh trong môi trường cô lập (sandbox/VM) → dùng engine="vm-agent" kèm mảng "actions" (op: "list"|"create"|"start"|"stop"|"restart"|"exec", hostNodeId, name, engine, template, command).',
+      toolsHint ? `\n${toolsHint}` : '',
       '',
       'Khi cần thực thi/chia việc, trả về DUY NHẤT 1 JSON hợp lệ:',
       '{',

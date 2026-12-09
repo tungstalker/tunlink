@@ -1,0 +1,224 @@
+.tool-installer-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tool-installer-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.tool-installer-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(285px, 1fr));
+  gap: 12px;
+}
+
+.tool-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 14px);
+  background: var(--panel-2, rgba(24, 33, 52, 0.85));
+  transition: border-color 0.16s ease, transform 0.12s ease;
+}
+
+.tool-card:hover {
+  border-color: rgba(59, 130, 246, 0.45);
+}
+
+.tool-card.is-installed {
+  border-color: rgba(16, 185, 129, 0.38);
+}
+
+.tool-card.is-installing {
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.tool-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tool-card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.tool-card-icon {
+  font-size: 1.4rem;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.tool-card-name {
+  font-weight: 700;
+  font-size: 0.96rem;
+  color: var(--text);
+  line-height: 1.25;
+}
+
+.tool-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 3px;
+}
+
+.tool-tag {
+  font-size: 0.68rem;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  background: rgba(15, 23, 42, 0.38);
+}
+
+.tool-tag-gpu {
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.tool-card-desc {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.tool-card-detail {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.74rem;
+  color: var(--muted);
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.tool-terminal-wrap {
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  border-radius: 12px;
+  background: #070b14;
+  overflow: hidden;
+}
+
+.tool-terminal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  background: rgba(15, 23, 42, 0.92);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 0.82rem;
+}
+
+.tool-terminal-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+.tool-term-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #64748b;
+  display: inline-block;
+}
+
+.tool-term-dot.is-running {
+  background: #f59e0b;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.8);
+}
+
+.tool-term-dot.is-ok {
+  background: #10b981;
+}
+
+.tool-term-dot.is-err {
+  background: #ef4444;
+}
+
+.tool-terminal-log {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 280px;
+  overflow-y: auto;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  color: #dbeafe;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.tool-log-line {
+  display: block;
+}
+
+.tool-log-line.is-stderr {
+  color: #fca5a5;
+}
+
+.tool-log-line.is-sys {
+  color: #93c5fd;
+  font-weight: 600;
+}
+
+.tool-log-line.is-ok {
+  color: #6ee7b7;
+  font-weight: 600;
+}
+
+html[data-theme="light"] .tool-card {
+  background: var(--surface-subtle, #f8fafc);
+  border-color: var(--border);
+}
+
+html[data-theme="light"] .tool-card-name {
+  color: var(--text-strong, #0f172a);
+}
+
+html[data-theme="light"] .tool-card-detail {
+  background: #ffffff;
+  color: var(--text);
+}
+
+html[data-theme="light"] .tool-tag {
+  background: #e2e8f0;
+  color: #334155;
+}
+
+html[data-theme="light"] .tool-tag-gpu {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #f59e0b;
+}

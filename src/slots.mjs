@@ -74,7 +74,8 @@ const ALLOWED_PORTAL_SLOT_PREFIXES = [
   '/api/ecosystem/',
   '/api/mesh/machine/',
   '/api/ext-api/',
-  '/api/cloud/nas/'
+  '/api/cloud/nas/',
+  '/api/tools/'
 ];
 
 export function isAllowedGatewayApiPath(apiPath) {
