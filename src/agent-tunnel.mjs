@@ -346,7 +346,7 @@ export class AgentTunnelManager {
           macAddress: p.macAddress || '',
           macAddresses: Array.isArray(p.macAddresses) ? p.macAddresses : (p.macAddress ? [p.macAddress] : []),
           broadcastIp: p.broadcastIp || '255.255.255.255',
-          controlAllowed: false
+          controlAllowed: Boolean(controlAllowed)
         }));
       sendWsText(socket, {
         type: 'hello',

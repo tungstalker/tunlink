@@ -47,12 +47,15 @@ object RustBridge {
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var keepAwakeLock: PowerManager.WakeLock? = null
+    @Volatile
+    private var screenWakeLock: PowerManager.WakeLock? = null
 
     external fun nativeInitAndStart(bridge: RustBridge, dataDir: String, defaultNodeName: String): String
     external fun nativeJoinInvite(uri: String): String
     external fun nativeGetStatusJson(): String
     external fun nativeUnpairHub(hubId: String): String
     external fun nativeWakeTarget(targetNodeId: String): String
+    external fun nativeWakeMac(macAddress: String, broadcastIp: String): String
     external fun nativeNotifyNetworkChanged()
     external fun nativeRefreshHubControl(hubNodeId: String): String
     external fun nativeUnlockHubControl(hubNodeId: String, pin: String): String
@@ -186,13 +189,30 @@ object RustBridge {
     private fun wakeScreen(ctx: Context) {
         try {
             val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+            try {
+                if (screenWakeLock?.isHeld == true) {
+                    screenWakeLock?.release()
+                }
+            } catch (_: Throwable) {}
             @Suppress("DEPRECATION")
             val wl = pm.newWakeLock(
                 PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
                 "TunLink:WakeScreen"
             )
-            wl.acquire(4000L)
-            wl.release()
+            wl.acquire(6000L)
+            screenWakeLock = wl
+            if (!pm.isInteractive) {
+                try {
+                    val actIntent = Intent(ctx, WakeScreenActivity::class.java).apply {
+                        addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                                Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                        )
+                    }
+                    ctx.startActivity(actIntent)
+                } catch (_: Throwable) {}
+            }
         } catch (_: Throwable) {}
     }
 
@@ -915,6 +935,7 @@ object RustBridge {
             put("autoShutdown", JSONObject().put("supported", false).put("disabled", true))
             put("lidAction", JSONObject().put("supported", false).put("ignoreOnLidClose", false))
             put("powerPlan", JSONObject().put("supported", false).put("current", "android"))
+            put("keepAlive", AgentKeepAlive.toJson(ctx))
         }
     }
 
@@ -931,11 +952,59 @@ object RustBridge {
             }
             "disable_auto_sleep", "disable_screen_off" -> {
                 setKeepAwake(ctx, true)
-                return JSONObject().put("ok", true).put("message", "Đã bật chế độ giữ sáng màn hình Android (chống tự ngủ).")
+                return JSONObject().put("ok", true).put("settings", getMachineSettings(ctx)).put("message", "Đã bật chế độ giữ sáng màn hình Android (chống tự ngủ).")
             }
             "enable_auto_sleep", "enable_screen_off" -> {
                 setKeepAwake(ctx, false)
-                return JSONObject().put("ok", true).put("message", "Đã tắt giữ sáng — Android sẽ tự ngủ theo cài đặt máy.")
+                return JSONObject().put("ok", true).put("settings", getMachineSettings(ctx)).put("message", "Đã tắt giữ sáng — Android sẽ tự ngủ theo cài đặt máy.")
+            }
+            "always_on_mode" -> {
+                setKeepAwake(ctx, true)
+                AgentKeepAlive.setAutoStartOnBoot(ctx, true)
+                AgentKeepAlive.setAlwaysOn(ctx, true)
+                AgentKeepAlive.setAutoRestartOnCrash(ctx, true)
+                AgentKeepAlive.setWatchdogEnabled(ctx, true)
+                AgentForegroundService.startSafe(ctx)
+                AgentKeepAlive.ensureWatchdogScheduled(ctx)
+                return JSONObject().put("ok", true).put("settings", getMachineSettings(ctx))
+                    .put("message", "⚡ Đã bật chế độ 24/7: tự chạy khi mở máy, luôn chạy nền, Watchdog & giữ sáng màn hình!")
+            }
+            "disable_always_on_mode" -> {
+                setKeepAwake(ctx, false)
+                return JSONObject().put("ok", true).put("settings", getMachineSettings(ctx))
+                    .put("message", "Đã tắt giữ sáng màn hình 24/7 (dịch vụ chạy nền vẫn được giữ).")
+            }
+            "set_auto_start" -> {
+                val enabled = payload.optBoolean("value", true)
+                AgentKeepAlive.setAutoStartOnBoot(ctx, enabled)
+                return JSONObject().put("ok", true).put("settings", getMachineSettings(ctx))
+                    .put("message", if (enabled) "🚀 Đã bật Tự chạy khi khởi động máy." else "Đã tắt Tự chạy khi khởi động máy.")
+            }
+            "set_always_on" -> {
+                val enabled = payload.optBoolean("value", true)
+                AgentKeepAlive.setAlwaysOn(ctx, enabled)
+                if (enabled) AgentForegroundService.startSafe(ctx) else AgentForegroundService.stopExplicitly(ctx)
+                AgentKeepAlive.ensureWatchdogScheduled(ctx)
+                return JSONObject().put("ok", true).put("settings", getMachineSettings(ctx))
+                    .put("message", if (enabled) "♾️ Đã bật Luôn chạy nền 24/7." else "Đã tắt Luôn chạy nền 24/7.")
+            }
+            "set_crash_restart" -> {
+                val enabled = payload.optBoolean("value", true)
+                AgentKeepAlive.setAutoRestartOnCrash(ctx, enabled)
+                return JSONObject().put("ok", true).put("settings", getMachineSettings(ctx))
+                    .put("message", if (enabled) "🛡️ Đã bật Tự khởi động lại khi Crash." else "Đã tắt Tự khởi động lại khi Crash.")
+            }
+            "set_watchdog" -> {
+                val enabled = payload.optBoolean("value", true)
+                AgentKeepAlive.setWatchdogEnabled(ctx, enabled)
+                AgentKeepAlive.ensureWatchdogScheduled(ctx)
+                return JSONObject().put("ok", true).put("settings", getMachineSettings(ctx))
+                    .put("message", if (enabled) "🐕 Đã bật Watchdog tự hồi sinh (10 phút)." else "Đã tắt Watchdog định kỳ.")
+            }
+            "restart_agent" -> {
+                AgentKeepAlive.scheduleImmediateRestart(ctx, 1200L, "remote_restart")
+                return JSONObject().put("ok", true)
+                    .put("message", "🔄 Đã lên lịch khởi động lại dịch vụ TunLink Agent sau 1 giây.")
             }
             "brightness_up", "brightness_down", "brightness_max", "brightness_min", "brightness_set" -> {
                 if (!Settings.System.canWrite(ctx)) {
@@ -990,6 +1059,12 @@ object RustBridge {
             "unlock", "login" -> {
                 val pin = payload.optString("pin", payload.optString("password", ""))
                 val lockType = payload.optString("lockType", "pin")
+                handleUnlockDevice(ctx, pin, lockType)
+            }
+            "wake_and_unlock" -> {
+                val pin = payload.optString("pin", payload.optString("password", ""))
+                val lockType = payload.optString("lockType", "pin")
+                wakeScreen(ctx)
                 handleUnlockDevice(ctx, pin, lockType)
             }
             "restart", "reboot" -> handlePowerAction(ctx, "restart")

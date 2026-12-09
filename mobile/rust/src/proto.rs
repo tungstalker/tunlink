@@ -46,6 +46,8 @@ pub struct KnownPeerMac {
     pub broadcast_ip: String,
     #[serde(default)]
     pub control_allowed: bool,
+    #[serde(default)]
+    pub via_hub_id: String,
 }
 
 fn default_ws_path() -> String {

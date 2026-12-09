@@ -8,6 +8,7 @@ mod wol;
 use crate::network::{
     control_hub_pc, join_by_uri, refresh_hub_control_acl, relinquish_hub_control_acl,
     run_local_http_server, run_tunnel_supervisor, run_udp_discovery_beacon, unlock_hub_control_acl,
+    wake_mac_smart, wake_target_smart,
 };
 use crate::platform::{emit_log, init_jni_host};
 use crate::state::AppState;
@@ -161,6 +162,11 @@ pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeGetStatusJson(
         .known_peers
         .values()
         .map(|p| {
+            let via_allowed = cfg
+                .hubs
+                .get(&p.via_hub_id)
+                .map(|h| statuses.get(&h.hub_node_id).map(|s| s.control_allowed).unwrap_or(h.control_allowed))
+                .unwrap_or(false);
             json!({
                 "nodeId": p.node_id,
                 "nodeName": p.node_name,
@@ -168,7 +174,7 @@ pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeGetStatusJson(
                 "macAddress": p.mac_address,
                 "macAddresses": p.mac_addresses,
                 "broadcastIp": p.broadcast_ip,
-                "controlAllowed": p.control_allowed
+                "controlAllowed": p.control_allowed || via_allowed
             })
         })
         .collect();
@@ -202,58 +208,35 @@ pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeWakeTarget(
         );
     };
 
-    let (target_name, macs, bcast, control_allowed) = {
-        let cfg = state.config.read().unwrap();
-        if let Some(hub) = cfg.hubs.get(&tid) {
-            let mut list = hub.mac_addresses.clone();
-            if !hub.mac_address.is_empty() && !list.contains(&hub.mac_address) {
-                list.insert(0, hub.mac_address.clone());
-            }
-            (hub.hub_node_name.clone(), list, hub.broadcast_ip.clone(), hub.control_allowed)
-        } else if let Some(peer) = cfg.known_peers.get(&tid) {
-            let mut list = peer.mac_addresses.clone();
-            if !peer.mac_address.is_empty() && !list.contains(&peer.mac_address) {
-                list.insert(0, peer.mac_address.clone());
-            }
-            (peer.node_name.clone(), list, peer.broadcast_ip.clone(), peer.control_allowed)
-        } else {
-            return to_jstring(
-                &mut env,
-                &json!({ "ok": false, "error": "Không tìm thấy máy đã lưu MAC này." }).to_string(),
-            );
-        }
+    let rt = get_runtime();
+    let res = rt.block_on(async move { wake_target_smart(state, &tid).await });
+    let out = match res {
+        Ok(v) => v.to_string(),
+        Err(e) => json!({ "ok": false, "error": e }).to_string(),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeWakeMac(
+    mut env: JNIEnv,
+    _class: JClass,
+    mac_address: JString,
+    broadcast_ip: JString,
+) -> jstring {
+    let mac = jstr_to_string(&mut env, mac_address);
+    let bcast = jstr_to_string(&mut env, broadcast_ip);
+    let Some(state) = APP_STATE.get().cloned() else {
+        return to_jstring(
+            &mut env,
+            &json!({ "ok": false, "error": "Rust Core chưa khởi động." }).to_string(),
+        );
     };
 
-    if !control_allowed {
-        return to_jstring(
-            &mut env,
-            &json!({
-                "ok": false,
-                "code": "CONTROL_PERMISSION_REQUIRED",
-                "error": format!("Máy {} chưa cấp quyền điều khiển cho thiết bị Android này. Hãy bấm 'Cấp quyền' trên PC đó hoặc nhập Mã PIN điều khiển!", target_name)
-            })
-            .to_string(),
-        );
-    }
-
-    if macs.is_empty() {
-        return to_jstring(
-            &mut env,
-            &json!({ "ok": false, "error": format!("Máy {} chưa có địa chỉ MAC đã lưu.", target_name) }).to_string(),
-        );
-    }
-
     let rt = get_runtime();
-    let res = rt.block_on(async move { crate::wol::send_wake_on_lan_many(&macs, &bcast).await });
+    let res = rt.block_on(async move { wake_mac_smart(state, &mac, &bcast).await });
     let out = match res {
-        Ok(mut v) => {
-            if let Some(obj) = v.as_object_mut() {
-                obj.insert("targetName".to_string(), json!(target_name));
-            }
-            let mac_shown = v.get("mac").and_then(|s| s.as_str()).unwrap_or("");
-            state.push_log(format!("⚡ Đã gửi Wake-on-LAN bật {} [{}]", target_name, mac_shown));
-            v.to_string()
-        }
+        Ok(v) => v.to_string(),
         Err(e) => json!({ "ok": false, "error": e }).to_string(),
     };
     to_jstring(&mut env, &out)

@@ -220,7 +220,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.20';
+let APP_VERSION = '5.18.21';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -3956,7 +3956,7 @@ async function handleRequest(req, res) {
           macAddress: p.macAddress || '',
           macAddresses: Array.isArray(p.macAddresses) ? p.macAddresses : (p.macAddress ? [p.macAddress] : []),
           broadcastIp: p.broadcastIp || '255.255.255.255',
-          controlAllowed: false
+          controlAllowed: isPeerControlAllowed(config, nodeId)
         }));
       return sendJson(res, 200, {
         ok: true,
@@ -9386,14 +9386,28 @@ async function handleRequest(req, res) {
               if (peer.platform === 'android') {
                 const resolvedMob = findLinkedTarget(body.targetNodeId, null);
                 if (resolvedMob?.node?.online) {
-                  await peerFetch(resolvedMob, '/api/control/exec', {
+                  const wakeAction = body.unlock ? 'wake_and_unlock' : 'wake';
+                  const wakeRes = await peerFetch(resolvedMob, '/api/control/exec', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ action: 'wake' })
+                    body: JSON.stringify({
+                      action: wakeAction,
+                      ...(body.pin ? { pin: body.pin } : {}),
+                      ...(body.lockType ? { lockType: body.lockType } : {})
+                    })
                   });
-                  return sendJson(res, 200, { ok: true, mac: 'SCREEN-WAKE', targetName: peer.nodeName, message: `Đã đánh thức màn hình ${peer.nodeName}!` });
+                  const wakeData = await wakeRes.json().catch(() => ({}));
+                  return sendJson(res, wakeRes.ok ? 200 : wakeRes.status, {
+                    ok: wakeRes.ok,
+                    mac: 'SCREEN-WAKE',
+                    targetName: peer.nodeName,
+                    unlocked: wakeData.unlocked,
+                    message: wakeData.message || `Đã đánh thức màn hình ${peer.nodeName}!`
+                  });
                 }
-                return sendJson(res, 400, { error: `Thiết bị Android "${peer.nodeName}" không dùng Wake-on-LAN phần cứng khi tắt nguồn hoàn toàn.` });
+                return sendJson(res, 400, {
+                  error: `Thiết bị Android "${peer.nodeName}" hiện đang offline — không thể bật nguồn từ xa khi máy tắt nguồn hoàn toàn (chỉ đánh thức khi TunLink Keep-Alive đang chạy).`
+                });
               }
               if (Array.isArray(peer.macAddresses)) macs.push(...peer.macAddresses);
               if (peer.macAddress) macs.push(peer.macAddress);
@@ -9423,7 +9437,51 @@ async function handleRequest(req, res) {
         }
 
         const wolRes = await sendWakeOnLanMany(uniqueMacs, broadcastIp);
-        return sendJson(res, 200, { ...wolRes, targetName });
+
+        // Best-effort fan-out via up to 3 online Swarm peers so waking works across LAN segments / 4G
+        const ownId = ownSwarmId(config);
+        const autoRelays = discovery
+          .getTrustedNodes()
+          .filter(
+            (n) =>
+              n.online &&
+              !n.isSelf &&
+              n.deviceType !== 'browser' &&
+              n.nodeId !== body.targetNodeId &&
+              isNodeInSwarm(config, n.nodeId, ownId) &&
+              config.trustedPeers?.[n.nodeId]
+          )
+          .slice(0, 3);
+
+        const relayedBy = [];
+        if (autoRelays.length > 0) {
+          const results = await Promise.allSettled(
+            autoRelays.map(async (n) => {
+              const target = findLinkedTarget(n.nodeId, null);
+              if (!target || target.isSelf) return null;
+              const r = await peerFetch(
+                target,
+                '/api/wol/relay',
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ macAddress: uniqueMacs[0], macAddresses: uniqueMacs, broadcastIp })
+                },
+                { timeoutMs: 4000 }
+              );
+              return r.ok ? (n.nodeName || n.nodeId) : null;
+            })
+          );
+          for (const item of results) {
+            if (item.status === 'fulfilled' && item.value) relayedBy.push(item.value);
+          }
+        }
+
+        return sendJson(res, 200, {
+          ...wolRes,
+          targetName,
+          ...(relayedBy.length > 0 ? { relayedBy } : {})
+        });
       }
 
       // Live Telemetry (CPU/RAM/GPU/Battery)

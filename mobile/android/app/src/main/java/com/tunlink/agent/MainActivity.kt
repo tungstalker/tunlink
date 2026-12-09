@@ -29,6 +29,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
@@ -47,6 +48,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnCheckUpdate: Button
     private lateinit var btnInstallUpdate: Button
     private lateinit var hubsContainer: LinearLayout
+    private lateinit var tvKeepAliveStatus: TextView
+    private lateinit var swAutoStart: SwitchCompat
+    private lateinit var swAlwaysOn: SwitchCompat
+    private lateinit var swCrashRestart: SwitchCompat
+    private lateinit var swWatchdog: SwitchCompat
+    private var updatingKeepAliveUi = false
     private lateinit var permsContainer: LinearLayout
     private lateinit var tvLogConsole: TextView
 
@@ -87,8 +94,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AgentKeepAlive.installCrashHandler(this)
         RustBridge.ensureStarted(this)
-        AgentForegroundService.start(this)
+        if (AgentKeepAlive.isAlwaysOn(this)) {
+            AgentForegroundService.startSafe(this)
+        }
+        AgentKeepAlive.ensureWatchdogScheduled(this)
         buildUi()
         AppUpdater.onStatusChanged = { st ->
             uiHandler.post { renderUpdateCard(st) }
@@ -228,6 +239,15 @@ class MainActivity : AppCompatActivity() {
         btnRow.addView(btnPasteLink, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         joinCard.addView(btnRow)
 
+        val btnWakeMac = btnStyle("#B45309").apply {
+            text = "⚡ Bật PC từ xa theo địa chỉ MAC (LAN & 4G Relay)"
+            textSize = 13f
+            setOnClickListener { showWakeMacDialog() }
+        }
+        joinCard.addView(btnWakeMac, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
+
         hubsContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(10), 0, 0)
@@ -272,6 +292,99 @@ class MainActivity : AppCompatActivity() {
         updBtnRow.addView(btnInstallUpdate, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         updateCard.addView(updBtnRow)
         root.addView(updateCard, lpMarginBottom(14))
+
+        // Auto-Start, Always-On 24/7 & Crash Watchdog Settings Card
+        val keepAliveCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg("#0F1A2B", "#22C55E")
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        keepAliveCard.addView(sectionTitle("⚙️ Chạy nền 24/7, Tự khởi động & Watchdog"))
+        tvKeepAliveStatus = TextView(this).apply {
+            text = "Đang kiểm tra trạng thái dịch vụ..."
+            textSize = 12f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        keepAliveCard.addView(tvKeepAliveStatus)
+
+        fun buildToggleRow(label: String, onToggle: (Boolean) -> Unit): SwitchCompat {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = cardBg("#0B1324", "#1E293B")
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+            }
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 12.5f
+                setTextColor(Color.parseColor("#E2E8F0"))
+            }
+            val sw = SwitchCompat(this).apply {
+                setOnCheckedChangeListener { _, isChecked ->
+                    if (!updatingKeepAliveUi) onToggle(isChecked)
+                }
+            }
+            row.addView(tv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+            row.addView(sw)
+            keepAliveCard.addView(row, lpMarginBottom(6))
+            return sw
+        }
+
+        swAutoStart = buildToggleRow("🚀 Tự chạy khi khởi động máy") { checked ->
+            AgentKeepAlive.setAutoStartOnBoot(this, checked)
+            refreshKeepAliveCard()
+            toast(if (checked) "✅ Đã bật Tự chạy khi khởi động máy" else "Đã tắt Tự chạy khi khởi động")
+        }
+        swAlwaysOn = buildToggleRow("♾️ Luôn chạy nền 24/7 (tự bật lại nếu bị vuốt tắt)") { checked ->
+            AgentKeepAlive.setAlwaysOn(this, checked)
+            if (checked) AgentForegroundService.startSafe(this) else AgentForegroundService.stopExplicitly(this)
+            AgentKeepAlive.ensureWatchdogScheduled(this)
+            refreshKeepAliveCard()
+            toast(if (checked) "✅ Đã bật Luôn chạy nền 24/7" else "Đã tắt Luôn chạy nền")
+        }
+        swCrashRestart = buildToggleRow("🛡️ Tự khởi động lại nếu Crash") { checked ->
+            AgentKeepAlive.setAutoRestartOnCrash(this, checked)
+            refreshKeepAliveCard()
+            toast(if (checked) "✅ Đã bật Tự khởi động lại khi Crash" else "Đã tắt Tự khởi động lại khi Crash")
+        }
+        swWatchdog = buildToggleRow("🐕 Watchdog tự hồi sinh (kiểm tra mỗi 10 phút)") { checked ->
+            AgentKeepAlive.setWatchdogEnabled(this, checked)
+            AgentKeepAlive.ensureWatchdogScheduled(this)
+            refreshKeepAliveCard()
+            toast(if (checked) "✅ Đã bật Watchdog định kỳ" else "Đã tắt Watchdog định kỳ")
+        }
+
+        val kaBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        val btnOemBattery = btnStyle("#0369A1").apply {
+            text = "🔋 Pin / Không ngủ sâu"
+            textSize = 12f
+            setOnClickListener {
+                AgentKeepAlive.openOemAutoStartSettings(this@MainActivity)
+                toast("Chọn Pin → Không hạn chế (Unrestricted) để Samsung không tắt app!")
+            }
+        }
+        val btnRestartSvc = btnStyle("#475569").apply {
+            text = "🔄 Khởi động lại dịch vụ"
+            textSize = 12f
+            setOnClickListener {
+                AgentKeepAlive.recordRestart(this@MainActivity, "manual_ui")
+                AgentKeepAlive.scheduleImmediateRestart(this@MainActivity, 900L, "manual_ui")
+                AgentForegroundService.stopExplicitly(this@MainActivity)
+                toast("⏳ Đang khởi động lại TunLink Agent...")
+                uiHandler.postDelayed({
+                    AgentForegroundService.startSafe(this@MainActivity)
+                    refreshDashboard()
+                }, 1300L)
+            }
+        }
+        kaBtnRow.addView(btnOemBattery, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+        kaBtnRow.addView(btnRestartSvc, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        keepAliveCard.addView(kaBtnRow)
+        root.addView(keepAliveCard, lpMarginBottom(14))
 
         // Full-Control Permissions Checklist Card
         val permCard = LinearLayout(this).apply {
@@ -566,7 +679,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Render Permissions Checklist & Update Card
+        // Render Keep-Alive Settings, Permissions Checklist & Update Card
+        refreshKeepAliveCard()
         renderPermissions()
         renderUpdateCard(AppUpdater.currentStatus)
 
@@ -778,6 +892,82 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun refreshKeepAliveCard() {
+        val info = AgentKeepAlive.toJson(this)
+        updatingKeepAliveUi = true
+        try {
+            swAutoStart.isChecked = info.optBoolean("autoStartOnBoot", true)
+            swAlwaysOn.isChecked = info.optBoolean("alwaysOnBackground", true)
+            swCrashRestart.isChecked = info.optBoolean("autoRestartOnCrash", true)
+            swWatchdog.isChecked = info.optBoolean("watchdogEnabled", true)
+        } finally {
+            updatingKeepAliveUi = false
+        }
+        val svcOn = info.optBoolean("serviceRunning", false)
+        val battFree = info.optBoolean("batteryUnrestricted", false)
+        val restarts = info.optInt("restartCount", 0)
+        val lastCrash = info.optString("lastCrashSummary", "")
+        val battTxt = if (battFree) "Pin: Không giới hạn ✅" else "Pin: Nên bỏ tối ưu ⚠️"
+        val crashTxt = if (lastCrash.isNotBlank()) "\nCrash gần nhất: $lastCrash" else ""
+        tvKeepAliveStatus.text = "${if (svcOn) "🟢 Dịch vụ nền đang chạy" else "🟡 Dịch vụ nền đang dừng"} • $battTxt • Tự hồi sinh: $restarts lần$crashTxt"
+    }
+
+    private fun showWakeMacDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(10), dp(18), dp(4))
+        }
+        val macInput = EditText(this).apply {
+            hint = "Địa chỉ MAC PC (vd: AA:BB:CC:DD:EE:FF)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+        }
+        val bcastInput = EditText(this).apply {
+            hint = "Broadcast IP (tuỳ chọn, mặc định 255.255.255.255)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+        }
+        layout.addView(macInput)
+        layout.addView(bcastInput)
+        AlertDialog.Builder(this)
+            .setTitle("⚡ Bật PC từ xa (Wake-on-LAN)")
+            .setMessage("Sẽ gửi Magic Packet đồng thời qua Wi‑Fi LAN và qua PC Hub đang online (kể cả khi bạn đang dùng 4G):")
+            .setView(layout)
+            .setPositiveButton("Bật máy ngay") { _, _ ->
+                val mac = macInput.text.toString().trim()
+                val bcast = bcastInput.text.toString().trim()
+                if (mac.isNotEmpty()) wakeByMacAddress(mac, bcast)
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
+    }
+
+    private fun wakeByMacAddress(mac: String, broadcastIp: String) {
+        toast("⚡ Đang gửi lệnh bật máy MAC $mac...")
+        bgExecutor.execute {
+            val raw = RustBridge.nativeWakeMac(mac, broadcastIp)
+            val res = try { JSONObject(raw) } catch (_: Throwable) { JSONObject().put("ok", false).put("error", raw) }
+            uiHandler.post {
+                if (res.optBoolean("ok", false)) {
+                    val norm = res.optString("mac", mac)
+                    val relayedArr = res.optJSONArray("relayedBy")
+                    val viaList = ArrayList<String>()
+                    if (relayedArr != null) {
+                        for (i in 0 until relayedArr.length()) {
+                            val name = relayedArr.optString(i)
+                            if (name.isNotBlank()) viaList.add(name)
+                        }
+                    }
+                    val viaSuffix = if (viaList.isNotEmpty()) " (qua ${viaList.joinToString(", ")})" else ""
+                    toast("⚡ Đã gửi Wake-on-LAN tới $norm$viaSuffix!")
+                } else {
+                    toast("❌ " + res.optString("error", "Không gửi được WoL"))
+                }
+                refreshDashboard()
+            }
+        }
+    }
+
     private fun wakeTargetById(targetNodeId: String, targetName: String) {
         toast("⚡ Đang gửi Wake-on-LAN tới $targetName...")
         bgExecutor.execute {
@@ -786,7 +976,16 @@ class MainActivity : AppCompatActivity() {
             uiHandler.post {
                 if (res.optBoolean("ok", false)) {
                     val mac = res.optString("mac", "")
-                    toast("⚡ Đã gửi Magic Packet bật $targetName [$mac]!")
+                    val relayedArr = res.optJSONArray("relayedBy")
+                    val viaList = ArrayList<String>()
+                    if (relayedArr != null) {
+                        for (i in 0 until relayedArr.length()) {
+                            val name = relayedArr.optString(i)
+                            if (name.isNotBlank()) viaList.add(name)
+                        }
+                    }
+                    val viaSuffix = if (viaList.isNotEmpty()) " qua ${viaList.joinToString(", ")}" else ""
+                    toast("⚡ Đã gửi Magic Packet bật $targetName [$mac]$viaSuffix!")
                 } else {
                     toast("❌ " + res.optString("error", "Không gửi được WoL"))
                 }

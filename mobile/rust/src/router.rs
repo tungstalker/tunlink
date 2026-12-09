@@ -417,7 +417,7 @@ pub async fn handle_api_request(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_lowercase();
-        if action == "unlock" || action == "login" {
+        if action == "unlock" || action == "login" || action == "wake_and_unlock" {
             let has_explicit = payload
                 .get("pin")
                 .or_else(|| payload.get("password"))

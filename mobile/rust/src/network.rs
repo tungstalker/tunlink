@@ -753,3 +753,205 @@ pub async fn control_hub_pc(
     state.push_log(format!("🎮 Đã gửi lệnh '{}' tới PC {}", action, hub.hub_node_name));
     Ok(data)
 }
+
+async fn relay_wol_via_hubs(
+    state: &Arc<AppState>,
+    hub_candidates: Vec<(String, String)>,
+    primary_mac: &str,
+    macs: &[String],
+    bcast: &str,
+    target_node_id: &str,
+) -> Vec<String> {
+    let mut relayed_by = Vec::new();
+    for (hid, hname) in hub_candidates.into_iter().take(3) {
+        let mut body = json!({
+            "macAddress": primary_mac,
+            "macAddresses": macs,
+            "broadcastIp": bcast,
+        });
+        if !target_node_id.is_empty() {
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("targetNodeId".to_string(), json!(target_node_id));
+            }
+        }
+        if let Ok((status, _, _)) = call_hub_peer_api(
+            state,
+            &hid,
+            reqwest::Method::POST,
+            "/api/wol/relay",
+            Some(body),
+        )
+        .await
+        {
+            if status >= 200 && status < 300 {
+                relayed_by.push(hname);
+            }
+        }
+    }
+    relayed_by
+}
+
+pub async fn wake_target_smart(state: Arc<AppState>, target_node_id: &str) -> Result<Value, String> {
+    let (target_name, macs, bcast, control_allowed, hub_candidates) = {
+        let cfg = state.config.read().unwrap();
+        let statuses = state.hub_status.read().unwrap();
+
+        let (name, macs, bcast, allowed) = if let Some(hub) = cfg.hubs.get(target_node_id) {
+            let mut list = hub.mac_addresses.clone();
+            if !hub.mac_address.is_empty() && !list.contains(&hub.mac_address) {
+                list.insert(0, hub.mac_address.clone());
+            }
+            let hub_allowed = statuses
+                .get(&hub.hub_node_id)
+                .map(|s| s.control_allowed)
+                .unwrap_or(hub.control_allowed);
+            (hub.hub_node_name.clone(), list, hub.broadcast_ip.clone(), hub_allowed)
+        } else if let Some(peer) = cfg.known_peers.get(target_node_id) {
+            let mut list = peer.mac_addresses.clone();
+            if !peer.mac_address.is_empty() && !list.contains(&peer.mac_address) {
+                list.insert(0, peer.mac_address.clone());
+            }
+            let via_allowed = cfg
+                .hubs
+                .get(&peer.via_hub_id)
+                .map(|h| statuses.get(&h.hub_node_id).map(|s| s.control_allowed).unwrap_or(h.control_allowed))
+                .unwrap_or(false);
+            (peer.node_name.clone(), list, peer.broadcast_ip.clone(), peer.control_allowed || via_allowed)
+        } else {
+            return Err("Không tìm thấy máy đã lưu MAC này.".to_string());
+        };
+
+        let mut online_hubs: Vec<(String, String)> = Vec::new();
+        let mut offline_hubs: Vec<(String, String)> = Vec::new();
+        for h in cfg.hubs.values() {
+            if h.hub_node_id == target_node_id {
+                continue;
+            }
+            let is_conn = statuses.get(&h.hub_node_id).map(|s| s.connected).unwrap_or(false);
+            if is_conn {
+                online_hubs.push((h.hub_node_id.clone(), h.hub_node_name.clone()));
+            } else {
+                offline_hubs.push((h.hub_node_id.clone(), h.hub_node_name.clone()));
+            }
+        }
+        online_hubs.extend(offline_hubs);
+
+        (name, macs, bcast, allowed, online_hubs)
+    };
+
+    if !control_allowed {
+        return Err(format!(
+            "Máy {} chưa cấp quyền điều khiển cho thiết bị Android này. Hãy bấm 'Cấp quyền' trên PC đó hoặc nhập Mã PIN điều khiển!",
+            target_name
+        ));
+    }
+    if macs.is_empty() {
+        return Err(format!("Máy {} chưa có địa chỉ MAC đã lưu.", target_name));
+    }
+
+    let local_res = crate::wol::send_wake_on_lan_many(&macs, &bcast).await;
+    let (local_ok, primary_mac, norm_macs) = match &local_res {
+        Ok(v) => {
+            let mac_str = v.get("mac").and_then(|s| s.as_str()).unwrap_or(&macs[0]).to_string();
+            let list: Vec<String> = v
+                .get("macs")
+                .and_then(|a| a.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_else(|| macs.clone());
+            (true, mac_str, list)
+        }
+        Err(_) => {
+            let norm = crate::wol::normalize_mac(&macs[0]).unwrap_or_else(|| macs[0].clone());
+            (false, norm, macs.clone())
+        }
+    };
+
+    let relayed_by = relay_wol_via_hubs(
+        &state,
+        hub_candidates,
+        &primary_mac,
+        &norm_macs,
+        &bcast,
+        target_node_id,
+    )
+    .await;
+
+    if !local_ok && relayed_by.is_empty() {
+        return Err(local_res.err().unwrap_or_else(|| {
+            format!("Không gửi được Wake-on-LAN tới {} qua LAN hay Hub trung gian.", target_name)
+        }));
+    }
+
+    let via_txt = if relayed_by.is_empty() {
+        String::new()
+    } else {
+        format!(" (qua {})", relayed_by.join(", "))
+    };
+    state.push_log(format!("⚡ Đã gửi Wake-on-LAN bật {} [{}]{}", target_name, primary_mac, via_txt));
+
+    Ok(json!({
+        "ok": true,
+        "mac": primary_mac,
+        "macs": norm_macs,
+        "targetName": target_name,
+        "localSent": local_ok,
+        "relayedBy": relayed_by
+    }))
+}
+
+pub async fn wake_mac_smart(state: Arc<AppState>, mac: &str, broadcast_ip: &str) -> Result<Value, String> {
+    let Some(norm) = crate::wol::normalize_mac(mac) else {
+        return Err("Địa chỉ MAC không hợp lệ (vd: AA:BB:CC:DD:EE:FF).".to_string());
+    };
+    let bcast = if broadcast_ip.trim().is_empty() {
+        "255.255.255.255"
+    } else {
+        broadcast_ip.trim()
+    };
+    let macs = vec![norm.clone()];
+    let local_res = crate::wol::send_wake_on_lan_many(&macs, bcast).await;
+    let local_ok = local_res.is_ok();
+
+    let hub_candidates: Vec<(String, String)> = {
+        let cfg = state.config.read().unwrap();
+        let statuses = state.hub_status.read().unwrap();
+        let mut online_hubs = Vec::new();
+        let mut offline_hubs = Vec::new();
+        for h in cfg.hubs.values() {
+            let allowed = statuses
+                .get(&h.hub_node_id)
+                .map(|s| s.control_allowed)
+                .unwrap_or(h.control_allowed);
+            if !allowed {
+                continue;
+            }
+            let conn = statuses.get(&h.hub_node_id).map(|s| s.connected).unwrap_or(false);
+            if conn {
+                online_hubs.push((h.hub_node_id.clone(), h.hub_node_name.clone()));
+            } else {
+                offline_hubs.push((h.hub_node_id.clone(), h.hub_node_name.clone()));
+            }
+        }
+        online_hubs.extend(offline_hubs);
+        online_hubs
+    };
+
+    let relayed_by = relay_wol_via_hubs(&state, hub_candidates, &norm, &macs, bcast, "").await;
+    if !local_ok && relayed_by.is_empty() {
+        return Err(local_res.err().unwrap_or_else(|| "Không gửi được Wake-on-LAN.".to_string()));
+    }
+
+    let via_txt = if relayed_by.is_empty() {
+        String::new()
+    } else {
+        format!(" (qua {})", relayed_by.join(", "))
+    };
+    state.push_log(format!("⚡ Đã gửi Wake-on-LAN tới MAC [{}]{}", norm, via_txt));
+
+    Ok(json!({
+        "ok": true,
+        "mac": norm,
+        "localSent": local_ok,
+        "relayedBy": relayed_by
+    }))
+}

@@ -22,6 +22,7 @@ class AgentForegroundService : Service() {
         const val CHANNEL_ID = "tunlink_agent_channel"
         const val NOTIF_ID = 48788
         const val ACTION_START_PROJECTION = "com.tunlink.agent.START_PROJECTION"
+        const val ACTION_STOP_SERVICE = "com.tunlink.agent.STOP_SERVICE"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
 
@@ -29,12 +30,39 @@ class AgentForegroundService : Service() {
         var isRunning: Boolean = false
             private set
 
+        @Volatile
+        var explicitStop: Boolean = false
+            private set
+
         fun start(context: Context) {
+            explicitStop = false
             val intent = Intent(context, AgentForegroundService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
                 context.startService(intent)
+            }
+        }
+
+        fun startSafe(context: Context) {
+            try {
+                start(context)
+            } catch (_: Throwable) {
+                AgentKeepAlive.scheduleImmediateRestart(context, delayMs = 4000L, reason = "fgs_retry")
+            }
+        }
+
+        fun stopExplicitly(context: Context) {
+            explicitStop = true
+            try {
+                val intent = Intent(context, AgentForegroundService::class.java).apply {
+                    action = ACTION_STOP_SERVICE
+                }
+                context.startService(intent)
+            } catch (_: Throwable) {
+                try {
+                    context.stopService(Intent(context, AgentForegroundService::class.java))
+                } catch (_: Throwable) {}
             }
         }
     }
@@ -52,16 +80,26 @@ class AgentForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        explicitStop = false
         createChannel()
         startAsForeground(withProjection = false)
         acquireLocks()
         registerNetworkMonitor()
         RustBridge.ensureStarted(this)
+        AgentKeepAlive.ensureWatchdogScheduled(this)
         updateHandler.postDelayed(updateCheckTick, 15_000L)
         isRunning = true
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP_SERVICE) {
+            explicitStop = true
+            isRunning = false
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        explicitStop = false
         if (intent?.action == ACTION_START_PROJECTION) {
             val code = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
             @Suppress("DEPRECATION")
@@ -73,7 +111,14 @@ class AgentForegroundService : Service() {
         } else {
             RustBridge.ensureStarted(this)
         }
-        return START_STICKY
+        return if (AgentKeepAlive.isAlwaysOn(this)) START_STICKY else START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!explicitStop && AgentKeepAlive.isAlwaysOn(this)) {
+            AgentKeepAlive.scheduleImmediateRestart(applicationContext, delayMs = 1500L, reason = "task_removed")
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun startAsForeground(withProjection: Boolean) {
@@ -164,6 +209,9 @@ class AgentForegroundService : Service() {
         try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Throwable) {}
         try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Throwable) {}
         super.onDestroy()
+        if (!explicitStop && AgentKeepAlive.isAlwaysOn(this)) {
+            AgentKeepAlive.scheduleImmediateRestart(applicationContext, delayMs = 2000L, reason = "service_destroyed")
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

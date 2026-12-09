@@ -2646,7 +2646,10 @@ window.wakePeer = async function (nodeId, nodeName, macAddress) {
   });
   const data = await res.json();
   if (res.ok) {
-    const via = data.relayedBy ? ` (qua máy ${data.relayedBy})` : '';
+    const relayText = Array.isArray(data.relayedBy)
+      ? data.relayedBy.filter(Boolean).join(', ')
+      : String(data.relayedBy || '');
+    const via = relayText ? ` (qua ${relayText})` : '';
     showToast(data.message || `⚡ Đã gửi gói Wake-on-LAN tới ${nodeName} [${data.mac}]${via}! Đợi máy khởi động...`);
     return;
   }
@@ -2667,7 +2670,10 @@ window.wakePeer = async function (nodeId, nodeName, macAddress) {
     });
     const retryData = await retryRes.json();
     if (!retryRes.ok) return showToast(`❌ ${retryData.error}`);
-    const via = retryData.relayedBy ? ` (qua máy ${retryData.relayedBy})` : '';
+    const relayText = Array.isArray(retryData.relayedBy)
+      ? retryData.relayedBy.filter(Boolean).join(', ')
+      : String(retryData.relayedBy || '');
+    const via = relayText ? ` (qua ${relayText})` : '';
     showToast(`⚡ Đã lưu MAC & gửi gói Wake-on-LAN tới ${nodeName} [${retryData.mac}]${via}!`);
     fetchMesh();
     return;
@@ -15024,23 +15030,27 @@ function renderMachineSettings(data) {
   const planLbl = document.getElementById('mset-plan-state');
   const alwaysBtn = document.getElementById('btn-mset-always-on');
   if (!box || !pill) return;
+  const androidKaBox = document.getElementById('mset-android-keepalive-box');
 
   if (!data || data.offline) {
     pill.className = 'pill pill-off';
     pill.textContent = data?.offline ? 'Máy Offline' : 'Chưa có dữ liệu';
     clearAllMsetActiveHighlights();
+    androidKaBox?.classList.add('hidden');
     return;
   }
   if (data.unsupported) {
     pill.className = 'pill pill-off';
     pill.textContent = 'Không áp dụng (Mobile)';
     clearAllMsetActiveHighlights();
+    androidKaBox?.classList.add('hidden');
     return;
   }
   if (data.peerNeedsUpdate) {
     pill.className = 'pill pill-blue';
     pill.textContent = `${getOsBadgeIcon(data.platform)} Sẵn sàng (Chế độ tương thích)`;
     clearAllMsetActiveHighlights();
+    androidKaBox?.classList.add('hidden');
     return;
   }
 
@@ -15051,6 +15061,30 @@ function renderMachineSettings(data) {
   const guardActive = Boolean(data.powerGuard?.active);
   const isAlwaysOn = sleepOff && shutOff && (!data.lidAction?.supported || lidOff);
   const alwaysOffBtn = document.getElementById('btn-mset-always-off');
+  if (androidKaBox) {
+    if (data.platform === 'android' && data.keepAlive) {
+      const ka = data.keepAlive;
+      androidKaBox.classList.remove('hidden');
+      const kaMeta = document.getElementById('mset-android-ka-meta');
+      if (kaMeta) {
+        const battOk = ka.batteryUnrestricted ? 'Pin mở' : 'Nên mở tối ưu pin';
+        kaMeta.textContent = `${ka.serviceRunning ? '🟢 Đang chạy' : '🟡 Đang dừng'} • Hồi sinh: ${ka.restartCount || 0} • ${battOk}`;
+        kaMeta.className = `pill ${ka.serviceRunning ? 'pill-ok' : 'pill-busy'}`;
+      }
+      const bindKaBtn = (btnId, active, actionName) => {
+        const el = document.getElementById(btnId);
+        if (!el) return;
+        el.classList.toggle('is-active', Boolean(active));
+        el.onclick = () => window.sendMachineSetting(actionName, !active);
+      };
+      bindKaBtn('btn-mset-ka-boot', ka.autoStartOnBoot, 'set_auto_start');
+      bindKaBtn('btn-mset-ka-always', ka.alwaysOnBackground, 'set_always_on');
+      bindKaBtn('btn-mset-ka-crash', ka.autoRestartOnCrash, 'set_crash_restart');
+      bindKaBtn('btn-mset-ka-watchdog', ka.watchdogEnabled, 'set_watchdog');
+    } else {
+      androidKaBox.classList.add('hidden');
+    }
+  }
 
   if (isAlwaysOn) {
     pill.className = 'pill pill-ok';

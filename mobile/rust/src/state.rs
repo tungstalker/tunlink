@@ -132,8 +132,11 @@ impl AppState {
                     dirty = true;
                 }
             }
-            for p in peers {
+            for mut p in peers {
                 if !p.node_id.is_empty() && (!p.mac_address.is_empty() || !p.mac_addresses.is_empty()) {
+                    if p.via_hub_id.is_empty() {
+                        p.via_hub_id = hub_node_id.to_string();
+                    }
                     cfg.known_peers.insert(p.node_id.clone(), p);
                     dirty = true;
                 }
