@@ -248,6 +248,7 @@ import { FeedbackForumManager } from './feedback-forum.mjs';
 import { readLatestOtpForAccount } from './email-otp-reader.mjs';
 import { AuthAssistManager } from './auth-assist.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
+import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { getMachineHardwareId, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 import {
   collectLocalAutoConfigSnapshot,
@@ -257,7 +258,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.45';
+let APP_VERSION = '5.18.46';
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const pkgVer = String(pkg?.version || '').trim();
@@ -274,6 +275,11 @@ const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
   : path.join(ROOT_DIR, 'docs', 'USER_GUIDE.md');
+try {
+  syncGuideDocWithLibrary(GUIDE_FILE_PATH, APP_VERSION);
+} catch (err) {
+  console.warn('[guide-library] startup sync skipped:', err?.message || err);
+}
 const MOBILE_DIST_DIR = process.env.TUNLINK_MOBILE_DIST_DIR
   ? path.resolve(process.env.TUNLINK_MOBILE_DIST_DIR)
   : path.join(ROOT_DIR, 'mobile', 'dist');
@@ -8767,6 +8773,8 @@ async function handleRequest(req, res) {
             exists,
             updatedAt: stat ? stat.mtime.toISOString() : null,
             sizeBytes: Buffer.byteLength(content, 'utf8'),
+            appVersion: APP_VERSION,
+            libraryCount: getGuideLibrary(APP_VERSION).count,
             defaultModel: config.leadAi?.model || config.activeModel || ''
           };
         };
@@ -8779,7 +8787,22 @@ async function handleRequest(req, res) {
           fs.renameSync(tmpFile, GUIDE_FILE_PATH);
         };
 
+        if (req.method === 'GET' && pathname === '/api/guide/library') {
+          return sendJson(res, 200, getGuideLibrary(APP_VERSION));
+        }
+
+        if (req.method === 'POST' && pathname === '/api/guide/sync-library') {
+          const syncRes = syncGuideDocWithLibrary(GUIDE_FILE_PATH, APP_VERSION, { force: true });
+          return sendJson(res, syncRes.ok ? 200 : 500, {
+            ...syncRes,
+            state: readGuideState()
+          });
+        }
+
         if (req.method === 'GET' && pathname === '/api/guide') {
+          try {
+            syncGuideDocWithLibrary(GUIDE_FILE_PATH, APP_VERSION);
+          } catch {}
           return sendJson(res, 200, readGuideState());
         }
 

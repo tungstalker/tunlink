@@ -268,3 +268,345 @@ Khi AI Agent chạy trực tiếp trên máy thành viên hoặc thông qua môi
 1. **Không bao giờ** lưu, log hay xuất chuỗi secret thật (`sk-tl-...`, mật khẩu, token) vào tài liệu hay log; mọi endpoint `/api/guide` đều kiểm duyệt qua `checkTextForSecrets`.
 2. External API Key `/v1/*` **tuyệt đối không** cho phép truy cập các route quản trị `/api/*`, Terminal, hay Duyệt File hệ thống.
 3. Khi kết nối **Liên minh Swarm Internet**, Shell và đọc file cục bộ luôn bị **khóa cứng từ Backend**, chỉ cho phép suy luận thuần qua model được chủ máy cấp phép.
+
+---
+
+<!-- TUNLINK_AUTO_GUIDE_START -->
+<!-- TUNLINK_AUTO_GUIDE_META:v5.18.46:a55f83c3d75e -->
+## 9. Thư viện Hướng dẫn Nhanh & Tính năng Mới (Tự động đồng bộ v5.18.46)
+
+> **Tài liệu tự động cập nhật theo phiên bản `v5.18.46`:** Toàn bộ **35 mục** dưới đây được dùng chung cho nút chấm tròn **`!`** ngay cạnh từng nút/ô nhập liệu trên giao diện Web & Mobile, đồng thời là ngữ cảnh chuẩn để Chat AI (Local AI / API / CLI) hướng dẫn người dùng cài đặt đúng nút thật của phần mềm.
+
+### Tài khoản & Cấp Token
+
+#### Cấp mã API Token ra ngoài (/v1)
+- **Mã trợ giúp nhanh:** `extapi-gateway` • **Mục:** `tab-aipool (gateway)`
+- **Mô tả:** Tạo API Key chuẩn OpenAI (/v1) cho từng máy hoặc cả cụm Swarm để gắn vào Cursor, Cline, Cherry Studio, Hermes, OpenWebUI hoặc script Python/JS.
+- **Cách cài đặt & sử dụng:**
+  1. Mở menu "🎫 Cấp mã API Token (/v1)" (hoặc tab "🔑 Kho API & Xoay vòng AI" → chọn "🌐 Cấp API Ra Ngoài").
+  1. Chọn phạm vi cấp key: Toàn Swarm (tự xoay vòng nhiều máy) hoặc từng máy cụ thể (ví dụ máy GPU 3080).
+  1. Bấm nút "+ Tạo API Key mới", đặt tên gợi nhớ (vd: Cursor Work) rồi copy Base URL dạng .../v1 cùng Token vừa tạo.
+  1. Dán Base URL + API Token vào phần mềm ngoài; có thể bật/tắt Gateway hoặc thu hồi từng Token bất cứ lúc nào.
+- **Lưu ý:** Trong môi trường Cloudflare Tunnel, chọn Base URL Domain public để gọi từ xa ngoài mạng LAN.
+- **Lưu ý:** Có sẵn nút chép cấu hình mẫu cho NOD AI Desktop và Hermes Agent.
+
+#### Kho API Key & Token Ngoài (AES-256-GCM)
+- **Mã trợ giúp nhanh:** `aipool-api-keys` • **Mục:** `tab-aipool (pool)`
+- **Mô tả:** Lưu API Key hoặc Access Token của OpenAI, Claude, Gemini, xAI Grok, Kimi, DeepSeek, Groq, OpenRouter... đã mã hóa AES-256 cục bộ để mọi máy trong cụm dùng chung.
+- **Cách cài đặt & sử dụng:**
+  1. Chọn đúng Kênh API / Token (Gemini, OpenAI, Claude, Grok, Kimi, DeepSeek, Groq, OpenRouter hoặc Custom /v1).
+  1. Nhập Tên gợi nhớ, kiểm tra Model mặc định và Base URL (hệ thống tự điền sẵn theo kênh đã chọn).
+  1. Dán API Key hoặc Access Token vào ô mật khẩu (dữ liệu được mã hóa AES-256-GCM trên ổ đĩa, không bao giờ đẩy lên GitHub).
+  1. Chọn Độ ưu tiên (1 = ưu tiên cao nhất) và tích "Chia sẻ cho các máy khác" rồi bấm "➕ Lưu API vào kho mã hóa".
+- **Lưu ý:** Khi Local AI quá tải hoặc người dùng chọn model online, hệ thống tự động gọi sang Kho API này theo thứ tự ưu tiên.
+- **Lưu ý:** Có thể gán riêng từng Token cho 1 máy Worker hoặc để dùng chung xoay vòng cả cụm.
+
+#### Nhập nhiều API Token cùng lúc (Xoay vòng Quota)
+- **Mã trợ giúp nhanh:** `aipool-bulk-tokens` • **Mục:** `tab-aipool (pool)`
+- **Mô tả:** Cho phép dán danh sách nhiều API Token mỗi dòng một mã để TunLink tự xoay vòng sang Token tiếp theo ngay khi 1 Token chạm giới hạn 429/hết quota.
+- **Cách cài đặt & sử dụng:**
+  1. Chọn sẵn Kênh API, Base URL, Model và Độ ưu tiên ở biểu mẫu phía trên.
+  1. Bấm nút "➕ Nhập nhiều API Token cùng lúc" để mở khung dán hàng loạt.
+  1. Dán mỗi Token một dòng (tùy chọn đặt tên theo mẫu: TenNhan | token-cua-ban) rồi bấm "📥 Lưu hàng loạt Token".
+- **Lưu ý:** Rất hữu ích khi dùng nhiều key miễn phí của Gemini, Groq hoặc Kimi để không bị ngắt quãng giữa chừng.
+
+#### Kênh AI Bản Web & Bridge API
+- **Mã trợ giúp nhanh:** `aipool-webai` • **Mục:** `tab-aipool (pool)`
+- **Mô tả:** Kết nối Gemini Web, Google AI Studio, ChatGPT Web, Claude Web, DeepSeek Web để mở nhanh kèm chép prompt hoặc tự động hóa qua Bridge /v1.
+- **Cách cài đặt & sử dụng:**
+  1. Bấm các nút preset nhanh như "✨ + Gemini Web", "💬 + ChatGPT Web" để điền sẵn thông tin.
+  1. Nếu bạn có chạy Bridge API chuẩn OpenAI cục bộ (vd cổng 8080/v1), điền vào ô Bridge API URL để Chat AI gọi tự động.
+  1. Nếu để trống Bridge URL, TunLink vẫn hiển thị trạng thái trên Topology và cho phép mở nhanh kèm tự chép prompt.
+- **Lưu ý:** Nhớ bật mục "Cho phép xoay vòng & mở nhanh AI Bản Web" trong phần Chiến lược xoay vòng.
+
+#### Xoay vòng AI CLI, Anti-Ban & Thứ tự ưu tiên
+- **Mã trợ giúp nhanh:** `aipool-rotation` • **Mục:** `tab-aipool (accounts)`
+- **Mô tả:** Cấu hình cách TunLink tự phân bổ và xoay vòng giữa Gemini CLI, Claude Code, Codex, Antigravity (agy) và OpenCode kèm chế độ Anti-Ban.
+- **Cách cài đặt & sử dụng:**
+  1. Chọn Chiến lược xoay vòng: Round-Robin (đều), Least-Used (ít dùng nhất), hoặc Failover theo độ ưu tiên.
+  1. Kéo thả các thẻ TAG CLI từ phải qua trái — phần mềm nằm bên phải nhất là ưu tiên #1.
+  1. Giữ bật "🛡️ Chế độ Anti-Ban" nếu muốn xoay chéo giữa các hãng khác nhau thay vì đổi liên tục nhiều tài khoản cùng 1 hãng.
+  1. Bấm "💾 Lưu cấu hình xoay vòng" để áp dụng ngay cho Chat & Workflow.
+- **Lưu ý:** Bật "⚡ Tự đẩy tác vụ nặng sang External API / CLI" giúp Chat tự nâng cấp lên model Online khi Local AI trả lời kém hoặc bị nghẽn.
+
+#### Thêm Tài khoản Gmail, Mật khẩu & App Password tự đọc OTP
+- **Mã trợ giúp nhanh:** `aipool-gmail-otp` • **Mục:** `tab-aipool (accounts)`
+- **Mô tả:** Lưu sẵn Email, Mật khẩu và Gmail App Password (16 ký tự) đã mã hóa AES-256-GCM để các máy tự động đăng nhập và AI/TunLink tự đọc Email lấy mã OTP khi đăng nhập.
+- **Cách cài đặt & sử dụng:**
+  1. Vào menu "👤 Tài khoản Gmail, CLI & OTP" → chọn phần mềm áp dụng (hoặc "🌐 Dùng chung Gmail cho nhiều CLI").
+  1. Nhập Email Gmail và Mật khẩu tài khoản (tùy chọn thêm mã 2FA/Backup code).
+  1. Để AI đọc được mã OTP tự động qua IMAP: bật Xác minh 2 bước trong Google Account → mục App Passwords → tạo mật khẩu ứng dụng 16 ký tự (dạng abcd efgh ijkl mnop) và dán vào ô "📩 Gmail App Password 16 ký tự".
+  1. Tích "📩 Cho phép AI & TunLink tự đọc Email lấy OTP", bấm "➕ Thêm tài khoản AI / Gmail", sau đó có thể bấm nút "📩 Đọc OTP" ngay trên thẻ tài khoản để kiểm tra.
+- **Lưu ý:** Hỗ trợ cả 2 phương thức: Gmail App Password qua TLS IMAP (:993) và Gmail OAuth2 Access Token.
+- **Lưu ý:** Khi dùng cho Gemini CLI hoặc công cụ Google, ưu tiên không nhập mật khẩu bừa bãi lên log — TunLink tự che toàn bộ mã bí mật khỏi AI log.
+
+#### Đồng bộ Tài khoản Đa máy & Xác minh từ Điện thoại
+- **Mã trợ giúp nhanh:** `aipool-sync-devices` • **Mục:** `tab-aipool (accounts)`
+- **Mô tả:** Đồng bộ kho tài khoản đã mã hóa AES-256-GCM tới Laptop, PC, máy phụ và dùng ngay điện thoại đang mở TunLink để bấm xác minh đăng nhập giúp Local AI / CLI.
+- **Cách cài đặt & sử dụng:**
+  1. Trên bảng Tài khoản, bấm "📲 Đồng bộ đa máy" để đẩy các tài khoản được phép tới những máy tin cậy đang online trong Swarm.
+  1. Khi một CLI hoặc công cụ trên PC/Server cần đăng nhập trình duyệt hoặc xác nhận thiết bị, thẻ "🔐 Yêu cầu xác minh" sẽ tự hiện trên đầu màn hình điện thoại & Web (`#auth-assist-banner`).
+  1. Trên điện thoại, bạn xem mã/link hoặc lấy nhanh OTP tự động rồi bấm "✅ Đã xác minh trên ĐT" (hoặc gửi mã OTP vừa đọc về máy đích).
+- **Lưu ý:** Không cần tự đăng nhập lặp lại trên từng máy mới sau khi gia nhập Swarm.
+
+#### Android Gemini Worker & Máy Worker CLI
+- **Mã trợ giúp nhanh:** `aipool-worker` • **Mục:** `tab-aipool (workers)`
+- **Mô tả:** Tận dụng điện thoại Android cài TunLink/Gemini hoặc máy phụ chạy CLI để làm Worker nhận tác vụ từ xa.
+- **Cách cài đặt & sử dụng:**
+  1. Cài app/mở TunLink trên điện thoại Android và kết nối vào cùng Swarm.
+  1. Trong mục Worker, bấm quét hoặc chọn máy đích để kiểm tra trạng thái sẵn sàng của Android Gemini Worker / CLI.
+  1. Khi chạy Swarm đa máy hoặc failover, tác vụ phù hợp có thể phân bổ sang Worker này.
+- **Lưu ý:** Điện thoại vẫn có thể xử lý các câu hỏi văn bản nhẹ hoặc làm cổng xác minh tài khoản 2 bước.
+
+#### App AI Ngoài & Token Bot Telegram / Discord
+- **Mã trợ giúp nhanh:** `ecosystem-bots` • **Mục:** `tab-ecosystem`
+- **Mô tả:** Liên kết 2 chiều với NOD AI, Unsloth, OpenClaw, Hermes và gắn Token Bot Telegram / Discord để điều khiển cả dàn máy qua chat điện thoại.
+- **Cách cài đặt & sử dụng:**
+  1. Mở menu "🔌 App, Agent & Bot Chat" (`/ecosystem`).
+  1. Phần trên hiển thị trạng thái các phần mềm AI trên máy; có thể bấm "🚀 Gửi lệnh ngay" tới từng Agent.
+  1. Cuộn xuống mục Telegram / Discord Bot để dán Bot Token (lấy từ @BotFather trên Telegram hoặc Discord Developer Portal) rồi lưu.
+  1. Bật cầu nối 2 chiều để nhắn tin thẳng từ Telegram/Discord điều khiển TunLink Swarm.
+- **Lưu ý:** Nếu không muốn thay đổi Token Bot cũ khi chỉnh các mục khác, cứ để trống ô Token trước khi bấm Lưu.
+
+#### Mật khẩu Web, Bảo mật 2FA & Thiết bị tin cậy
+- **Mã trợ giúp nhanh:** `security-password-2fa` • **Mục:** `tab-security`
+- **Mô tả:** Đặt mật khẩu bảo vệ cổng Web TunLink, bật mã 6 số Google Authenticator (2FA) và quản lý các thiết bị đã ghi nhớ đăng nhập.
+- **Cách cài đặt & sử dụng:**
+  1. Mở menu "⚙️ Cài đặt & Bảo mật" (`/security`).
+  1. Tạo/đổi mật khẩu truy cập Website (từ 6 ký tự trở lên) để an toàn khi mở qua Internet/Cloudflare.
+  1. Tại khung "🔐 Xác thực 2 bước (2FA)", bấm "🛡️ Bật xác thực 2 bước", quét mã QR bằng Google Authenticator/Authy rồi nhập 6 số để kích hoạt.
+  1. Lưu 8 mã khôi phục dự phòng ở nơi an toàn để dùng nếu mất điện thoại.
+- **Lưu ý:** 2FA hoạt động hoàn toàn offline theo chuẩn TOTP trên LAN mà không cần Internet.
+
+#### Mã mời gia nhập Swarm (Invite Token)
+- **Mã trợ giúp nhanh:** `security-invite-token` • **Mục:** `tab-security`
+- **Mô tả:** Tạo mã mời 1 lần hoặc nhiều lần kèm link/QR để máy tính khác hoặc điện thoại tham gia trực tiếp vào Swarm hiện tại.
+- **Cách cài đặt & sử dụng:**
+  1. Trong tab "⚙️ Cài đặt & Bảo mật" → khung "🤝 Mã mời gia nhập Swarm".
+  1. Chọn số lượt dùng và thời hạn rồi bấm tạo mã mời.
+  1. Copy Mã mời hoặc mở Link/QR trên máy muốn gia nhập để tự động ghép đôi vào Swarm.
+- **Lưu ý:** Nên dùng mã mời giới hạn 1 lượt nếu gửi qua kênh chat hoặc thiết bị tạm thời.
+
+#### Cấp Cloudflare Tunnel Token & Domain cố định
+- **Mã trợ giúp nhanh:** `security-cloudflare` • **Mục:** `tab-control`
+- **Mô tả:** Gắn Cloudflare Tunnel Token để đưa toàn bộ Swarm TunLink (/1, /2, /3...) ra Internet qua tên miền riêng HTTPS bảo mật mà không cần mở port router.
+- **Cách cài đặt & sử dụng:**
+  1. Trên bảng "🌐 Domain & Cloudflare" (cột Module phải hoặc trong Cài đặt), bấm "🔑 Lấy Token ↗" để mở Cloudflare Zero Trust → Tunnels.
+  1. Tạo Tunnel trỏ Public Hostname (vd: tunlink.yourdomain.com) về http://127.0.0.1:48788 và copy Tunnel Token.
+  1. Dán Domain và Cloudflare Tunnel Token vào TunLink rồi bấm "💾 Lưu Domain" (hoặc dùng "🚀 Quick Tunnel" miễn phí để lấy link tạm ngay).
+- **Lưu ý:** Trước khi mở Cloudflare ra Internet, nhớ đặt mật khẩu truy cập Web và khuyến nghị bật 2FA.
+
+### Trang chủ, Topology & Local AI
+
+#### Bản đồ Luồng Điện Hệ thống (Live Topology)
+- **Mã trợ giúp nhanh:** `topo-live-map` • **Mục:** `tab-control`
+- **Mô tả:** Hiển thị trực tiếp từng máy trong Swarm, GPU/VRAM, Local AI (Ollama/Strata), CLI, API dùng chung và Bản Web cùng trạng thái chạy thật.
+- **Cách cài đặt & sử dụng:**
+  1. Di chuột (Hover) lên bất kỳ node AI/API/CLI nào trên bản đồ để xem ngay Quota còn lại, Model đang chạy và mức độ khớp tiêu chí người dùng.
+  1. Bấm (Click) vào node đang chạy để xem thông tin tác vụ hiện tại, mở nhanh Remote/API/Chat hoặc bấm "🛑 Dừng & Dọn RAM".
+  1. Bấm đúp vào thẻ máy chính để mở ngay bảng Điều khiển & Remote của máy đó.
+- **Lưu ý:** Có thể kéo viền dưới bản đồ để mở rộng chiều cao hoặc đổi chủ đề Điện giật / StarCraft / Warhammer 40K.
+
+#### Kiểm tra tín hiệu toàn bộ Kênh AI (Probe)
+- **Mã trợ giúp nhanh:** `topo-probe-channels` • **Mục:** `tab-control`
+- **Mô tả:** Quét sức khỏe toàn bộ Local AI, External API, CLI (Gemini, Claude, Codex, OpenCode, agy) và Bản Web; kênh nào mất tín hiệu sẽ báo lỗi + hướng dẫn sửa ngay ở dải cảnh báo.
+- **Cách cài đặt & sử dụng:**
+  1. Bấm nút "📡 Kiểm tra kênh" ở góc trên bên phải Live Topology.
+  1. Đợi hệ thống kiểm tra song song các kênh trong vài giây.
+  1. Xem dải thông báo bên dưới tiêu đề Topology — nếu kênh nào thiếu key, hết quota hoặc chưa đăng nhập, bấm trực tiếp nút sửa nhanh kèm theo.
+- **Lưu ý:** Nên bấm Kiểm tra kênh sau khi thêm API Token hoặc tài khoản Gmail/CLI mới.
+
+#### Đổi Động cơ Local AI (Strata :11435 ↔ Ollama :11434)
+- **Mã trợ giúp nhanh:** `local-ai-strata-switch` • **Mục:** `tab-control`
+- **Mô tả:** Chọn duy nhất 1 động cơ Local AI chạy trên máy tại một thời điểm (Strata hoặc Ollama) để tránh ăn gấp đôi RAM và VRAM.
+- **Cách cài đặt & sử dụng:**
+  1. Chọn máy trên Trang chủ (ví dụ máy GPU 3080) để mở khung Điều khiển & Remote.
+  1. Tại thanh "⚙️ Động cơ Local AI", bấm "⚡ Strata (:11435)", "🦙 Ollama (:11434)" hoặc "⇄ Đảo Strata ↔ Ollama".
+  1. TunLink sẽ tự dừng động cơ cũ, giải phóng VRAM rồi mới khởi động động cơ được chọn.
+- **Lưu ý:** Nếu máy chưa cài Strata AI, bấm nút "⚡ Cài Strata AI (:11435)" để cài tự động 1-Click.
+
+#### Tự dừng Strata & Dọn RAM sau 10 phút rảnh
+- **Mã trợ giúp nhanh:** `strata-idle-sleep` • **Mục:** `tab-control`
+- **Mô tả:** Chế độ tùy chọn giúp giải phóng toàn bộ RAM/VRAM khi Strata không có tác vụ trong 10 phút; nếu giữ tắt thì Strata chạy liên tục 24/24.
+- **Cách cài đặt & sử dụng:**
+  1. Sau khi bật Strata AI trên máy, nút "😴 Tự dọn RAM (24/24)" sẽ xuất hiện ngay cạnh thanh chọn động cơ.
+  1. Bấm nút để bật chế độ tự dừng sau 10 phút rảnh (nếu bạn cần máy nhẹ RAM/VRAM khi không chat).
+  1. Bấm lần nữa để quay về chế độ chạy 24/24 không tắt.
+- **Lưu ý:** Mặc định khi bật Strata là chạy 24/24 để phản hồi tức thì; chỉ bật Tự dọn RAM khi máy dùng chung cho game/đồ họa.
+
+#### Dừng tác vụ khẩn cấp & Dọn RAM/VRAM
+- **Mã trợ giúp nhanh:** `machine-emergency-stop` • **Mục:** `tab-control`
+- **Mô tả:** Ngắt ngay tác vụ AI đang kẹt hoặc nặng máy và dọn sạch model đang chiếm RAM/VRAM trên máy được chọn.
+- **Cách cài đặt & sử dụng:**
+  1. Bấm vào node Local AI / Strata đang chạy trên bản đồ Topology (hoặc bấm trong bảng điều khiển máy).
+  1. Xem thông tin tác vụ đang chạy trong khung Inspector.
+  1. Bấm "🛑 Dừng & Dọn RAM" nếu cần dừng khẩn cấp ngay lập tức.
+- **Lưu ý:** Khi dừng khẩn cấp Strata hoặc Ollama, nếu muốn dùng lại sau đó chỉ cần bấm Bật lại hoặc gửi tin nhắn mới.
+
+#### AI Swarm & Điều phối Đa máy
+- **Mã trợ giúp nhanh:** `ai-swarm-tab` • **Mục:** `tab-ai`
+- **Mô tả:** Theo dõi ma trận hoạt động AI trực tiếp, chọn Model mặc định cho từng máy và giao việc cho AI Swarm tự chia nhiều máy xử lý song song.
+- **Cách cài đặt & sử dụng:**
+  1. Mở tab "🧠 AI Swarm & Model" (`/ai`).
+  1. Kiểm tra danh sách Model của từng máy và nạp/gỡ model nếu cần.
+  1. Dùng khung Orchestrator để giao tác vụ cho máy mạnh nhất hoặc chia nhỏ bước xử lý.
+- **Lưu ý:** Kết hợp với trang `/chat` toàn màn hình để làm việc trực tiếp trên thư mục dự án.
+
+#### Test Local AI Model & Chấm điểm Tốc độ
+- **Mã trợ giúp nhanh:** `model-lab` • **Mục:** `tab-model-lab`
+- **Mô tả:** Chạy benchmark tốc độ (token/s) và chất lượng câu trả lời giữa các máy, khóa Top 3 Model tốt nhất và gửi Model qua mạng LAN.
+- **Cách cài đặt & sử dụng:**
+  1. Mở menu "🧪 Test Local AI Model" (`/models`).
+  1. Chọn bài test chuẩn hoặc nhập prompt kiểm tra thực tế cho dự án của bạn.
+  1. Chạy so sánh và xem bảng xếp hạng để biết máy nào chạy model nào nhanh và ổn định nhất.
+- **Lưu ý:** Có thể dùng tính năng "Auto LAN Delivery" để đẩy file model giữa các máy cùng mạng nội bộ không cần tải lại từ Internet.
+
+### Chat AI & Project Studio
+
+#### Tạo Dự án trên Chat AI (Easy + Advanced Studio)
+- **Mã trợ giúp nhanh:** `chat-project-studio` • **Mục:** `chat`
+- **Mô tả:** Gắn thư mục mã nguồn (kể cả trên ổ rời hoặc NAS) thành Project riêng để AI luôn đọc đúng ngữ cảnh, file liên kết và quy tắc dự án.
+- **Cách cài đặt & sử dụng:**
+  1. Trên trang `/chat`, bấm nút "➕ Dự án" ở cột Dự án & Hội thoại.
+  1. Chọn máy chứa thư mục và đường dẫn thư mục gốc của dự án rồi lưu.
+  1. Mở nút Project Studio ngay cả trong Easy Mode để xem bảng Ma trận cấu trúc dự án và thiết lập Skill/Rule.
+- **Lưu ý:** Mỗi dự án nên tách các cuộc hội thoại ngắn theo từng tính năng để AI giữ ngữ cảnh sạch và chính xác.
+
+#### Skill, Rule, Harness & Lưu ý bắt buộc cho AI
+- **Mã trợ giúp nhanh:** `chat-skills-rules-harness` • **Mục:** `chat`
+- **Mô tả:** Thiết lập bộ kỹ năng (Skill), quy chuẩn (Rule), bộ kiểm chứng chạy thử (Harness) và Lưu ý của người dùng để Local AI, API hay CLI đều làm việc chuẩn như nhau.
+- **Cách cài đặt & sử dụng:**
+  1. Bấm nút "⚡ Skill & Rule cho Local AI" trong menu Chat (hoặc mở trong Project Studio).
+  1. Chọn mẫu Skill/Rule hoặc viết thêm "Lưu ý từ người dùng" cho dự án đang chọn.
+  1. Khai báo lệnh Harness (ví dụ lệnh test hoặc kiểm tra syntax) để AI tự kiểm tra lại trước khi chốt kết quả.
+- **Lưu ý:** Cấu hình này được tiêm tự động dù bạn dùng Local AI, API ngoài hay gọi qua CLI.
+
+#### Ma trận Cấu trúc Dự án & Ma trận AI
+- **Mã trợ giúp nhanh:** `chat-project-matrix` • **Mục:** `chat`
+- **Mô tả:** Quét bảng ma trận liên kết giữa các file trong dự án (file nào import/link với file nào) và theo dõi luồng AI xử lý theo thời gian thực.
+- **Cách cài đặt & sử dụng:**
+  1. Bấm "🗺️ Ma trận hoạt động AI" hoặc thẻ Ma trận dự án trong Project Studio.
+  1. Chọn quét lại thư mục dự án để cập nhật sơ đồ phụ thuộc giữa các file.
+  1. AI dựa vào ma trận này để sửa đúng các file liên quan, tránh sót module.
+- **Lưu ý:** Rất hữu ích trước khi giao Local AI chỉnh sửa tính năng liên kết nhiều file.
+
+#### Tự cài đặt TunLink (Local 24/24) bằng ngôn ngữ tự nhiên
+- **Mã trợ giúp nhanh:** `chat-local-autoconfig` • **Mục:** `chat`
+- **Mô tả:** Mô tả mong muốn (treo máy 24/24, Cloudflare, Watchdog, ngữ cảnh 32K) để TunLink lập kế hoạch cấu hình chuẩn và áp dụng an toàn.
+- **Cách cài đặt & sử dụng:**
+  1. Bấm "🛠️ Tự cài đặt TunLink (Local 24/24)" trong menu Chat.
+  1. Gõ yêu cầu cài đặt của bạn bằng tiếng Việt tự nhiên (có thể dán Cloudflare Token vào ô bảo mật nếu muốn).
+  1. Xem lại kế hoạch cấu hình rồi bấm Áp dụng.
+- **Lưu ý:** Token nhạy cảm luôn được che tự động trước khi gửi cho AI lập kế hoạch.
+
+### Hạ tầng, Tự động hóa & Góp ý
+
+#### Kho lưu trữ NAS (WebDAV) & Cloud Backup
+- **Mã trợ giúp nhanh:** `nas-webdav` • **Mục:** `tab-cloud`
+- **Mô tả:** Kết nối NAS Synology / TrueNAS / Nextcloud qua WebDAV làm không gian lưu trữ cách ly cho từng Local AI, API và CLI trong Swarm.
+- **Cách cài đặt & sử dụng:**
+  1. Mở tab "☁️ NAS, Cloud & Backup" (`/cloud`).
+  1. Nhập địa chỉ WebDAV URL, Username và Password NAS rồi bấm Kiểm tra & Lưu.
+  1. Cấp quyền đường dẫn thư mục để AI tự lưu sản phẩm, tài liệu hoặc đọc dữ liệu dùng chung.
+- **Lưu ý:** Mọi kênh AI (Local AI, External API, CLI) đều dùng chung cấu hình NAS này khi xử lý tác vụ.
+
+#### Máy ảo (VM) & AI Sandbox
+- **Mã trợ giúp nhanh:** `vms-panel` • **Mục:** `tab-vms`
+- **Mô tả:** Quản lý các Máy ảo (Docker / QEMU / KVM / Sandbox) để AI chạy thử lệnh, kiểm chứng code và build phần mềm an toàn mà không ảnh hưởng máy thật.
+- **Cách cài đặt & sử dụng:**
+  1. Mở tab "🖥️ Máy ảo" (`/vms`).
+  1. Bật/kiểm tra trạng thái máy ảo hoặc tạo sandbox mới cho từng dự án.
+  1. Khi chạy Chat AI hoặc Workflow, AI tự nhận diện VM đang chạy để tận dụng làm môi trường test.
+- **Lưu ý:** Nên chạy các lệnh cài đặt thử nghiệm hoặc Harness test nặng trong VM trước khi áp dụng lên máy chính.
+
+#### Workflow Điều phối Đa bước (DAG)
+- **Mã trợ giúp nhanh:** `workflow-dag` • **Mục:** `tab-workflow`
+- **Mô tả:** Xây dựng chuỗi công việc nhiều bước (Lên kế hoạch → Code → Review → Test) phân bổ đúng máy và đúng model theo phần cứng.
+- **Cách cài đặt & sử dụng:**
+  1. Mở tab "🔀 Workflow" (`/workflow`).
+  1. Chọn Preset hoặc chỉnh giới hạn chạy song song theo VRAM/GPU của từng dự án.
+  1. Bấm Chạy và theo dõi tiến độ từng bước ngay trên bảng trạng thái.
+- **Lưu ý:** Kết hợp Workflow với Biểu đồ Quota CLI để hệ thống tự chọn kênh còn hạn mức.
+
+#### Daily Task & Báo cáo định kỳ
+- **Mã trợ giúp nhanh:** `daily-tasks` • **Mục:** `tab-daily-tasks`
+- **Mô tả:** Lên lịch cho Local AI / Swarm tự thực hiện tác vụ hằng ngày (quét log, tóm tắt, kiểm tra server, báo cáo tiến độ).
+- **Cách cài đặt & sử dụng:**
+  1. Mở tab "📅 Daily Task" (`/daily`).
+  1. Bấm tạo tác vụ mới, chọn khung giờ chạy theo định dạng 24h và máy/model thực thi.
+  1. Bật kích hoạt để xem kết quả và log từng ngày trong bảng lịch sử.
+- **Lưu ý:** Có thể gắn Daily Task vào Chat AI để nhận thông báo kết quả mỗi sáng.
+
+#### Log Công việc & Kiểm chứng AI (Audit)
+- **Mã trợ giúp nhanh:** `worklog-audit` • **Mục:** `tab-worklog`
+- **Mô tả:** Ghi lại toàn bộ nhật ký công việc và sự cố của AI trên NAS/VM/Local để cả Người dùng và AI tra cứu nguyên nhân lỗi và tự đề xuất cách sửa.
+- **Cách cài đặt & sử dụng:**
+  1. Mở tab "📋 Log công việc" (`/worklog`) hoặc "🩺 Kiểm chứng AI" (`/audit`).
+  1. Lọc các tác vụ thất bại hoặc cảnh báo bất thường.
+  1. Bấm kiểm chứng lại hoặc đẩy trực tiếp lỗi sang diễn đàn Góp ý / Chat AI để lập kế hoạch sửa.
+- **Lưu ý:** Mỗi khi Chat AI gặp sự cố môi trường, hệ thống tự đối chiếu Worklog gần nhất để đề xuất hướng khắc phục chính xác.
+
+#### Liên minh Swarm & Nhóm Bạn Riêng
+- **Mã trợ giúp nhanh:** `alliance-swarm` • **Mục:** `tab-alliance`
+- **Mô tả:** Chia sẻ sức mạnh AI an toàn giữa nhiều cụm máy hoặc nhóm bạn thân (chế độ 0 Token bảo mật) với tính năng tự ẩn API Key & cấm thao tác Shell/File trái phép.
+- **Cách cài đặt & sử dụng:**
+  1. Mở tab "🤝 Liên minh Swarm" (`/alliance`).
+  1. Thiết lập chính sách chia sẻ mặc định (Riêng nhóm bạn hay Toàn cầu).
+  1. Theo dõi nhật ký Cho - Nhận tác vụ và cổng kiểm định bản chính thống.
+- **Lưu ý:** Có thể cấu hình sẵn chế độ mặc định cho các đoạn chat mới trong tab Cài đặt.
+
+#### Watchdog Tự giám sát & Auto-Rollback
+- **Mã trợ giúp nhanh:** `watchdog-autofix` • **Mục:** `tab-watchdog`
+- **Mô tả:** Các máy trong Swarm tự kiểm tra sức khỏe cho nhau; nếu phát hiện dịch vụ treo hoặc bản cập nhật lỗi sẽ tự sửa và khôi phục phiên bản ổn định.
+- **Cách cài đặt & sử dụng:**
+  1. Mở tab "🐕 Watchdog & Tự sửa" (`/watchdog`).
+  1. Bật giám sát chéo giữa các máy và đặt chu kỳ kiểm tra.
+  1. Khi có sự cố, xem log Auto-Rollback hoặc bấm khôi phục thủ công nếu cần.
+- **Lưu ý:** Giúp hệ thống treo máy 24/24 an toàn qua các lần tự cập nhật.
+
+#### Tùy biến Giao diện & Plugin Sandbox
+- **Mã trợ giúp nhanh:** `customize-studio` • **Mục:** `tab-customize`
+- **Mô tả:** Tạo thêm nút bấm, tab riêng, widget và chỉnh sửa giao diện an toàn bằng TunLinkSDK Sandbox mà không làm hỏng mã nguồn chính.
+- **Cách cài đặt & sử dụng:**
+  1. Mở tab "🎨 Tùy biến" (`/customize`).
+  1. Dùng "Trợ lý AI Tạo Tính năng" hoặc chọn mẫu có sẵn từ Kho Mẫu 1-Chạm.
+  1. Xem trước trong Sandbox và bấm Lưu để gắn vào Sidebar hoặc Trang chủ.
+- **Lưu ý:** Nếu cần mở lại giao diện gốc không plugin, thêm ?safe_custom=1 vào cuối URL.
+
+#### Diễn đàn Góp ý Phần mềm (Người dùng & AI)
+- **Mã trợ giúp nhanh:** `feedback-forum` • **Mục:** `tab-feedback`
+- **Mô tả:** Nơi cả Người dùng và AI Swarm báo lỗi (Bug), ghi nhận sự cố kênh AI, đề xuất tối ưu và xuất báo cáo Markdown chi tiết cho Developer test/sửa.
+- **Cách cài đặt & sử dụng:**
+  1. Mở tab "📢 Góp ý phần mềm" (`/feedback`).
+  1. Chọn phân loại (Bug / Sự cố kênh AI / Tối ưu / Tính năng), mức độ và mô tả các bước tái hiện.
+  1. Bấm "📤 Đăng lên Diễn đàn" hoặc bấm "📋 Xuất Markdown cho Dev" để gửi báo cáo tổng hợp.
+- **Lưu ý:** Developer và AI coding agent có thể đọc danh sách bài viết đang mở để ưu tiên sửa đúng điểm nghẽn thực tế.
+
+#### 1-Click Tool Installer (FFmpeg, Playwright, ComfyUI...)
+- **Mã trợ giúp nhanh:** `tool-installer` • **Mục:** `tab-security`
+- **Mô tả:** Cài đặt 1 chạm các công cụ xử lý Video, Giọng nói TTS, Tự động hóa trình duyệt và Tạo ảnh vào môi trường cô lập của TunLink không cần quyền root/admin.
+- **Cách cài đặt & sử dụng:**
+  1. Vào tab "⚙️ Cài đặt & Bảo mật" (`/security`) ở khung trên cùng.
+  1. Bấm Cài đặt từng công cụ (ffmpeg, edge-tts, playwright, remotion, comfyui) và theo dõi log trực tiếp.
+  1. AI Swarm tự động nhận diện công cụ đã cài để sử dụng khi làm video/media.
+- **Lưu ý:** Dùng nút "🔄 Kiểm tra lại" sau khi bạn vừa cài công cụ bên ngoài hệ thống.
+
+### Giao diện & Hệ thống
+
+#### Chuyển nhanh Easy Mode ↔ Advanced Mode
+- **Mã trợ giúp nhanh:** `ui-mode-switcher` • **Mục:** `global`
+- **Mô tả:** Easy Mode rút gọn menu và thao tác cho nhu cầu hằng ngày (vẫn giữ đủ Cấp Token, Tài khoản, Project Studio & Hướng dẫn); Advanced Mode mở toàn bộ công cụ chuyên sâu.
+- **Cách cài đặt & sử dụng:**
+  1. Bấm nút "✨ Easy" hoặc "🛠️ Advanced" ngay trên thanh Header đầu trang.
+  1. Tùy chọn được đồng bộ tức thì giữa mọi tab Dashboard và trang `/chat`.
+- **Lưu ý:** Các chấm tròn `!` hướng dẫn nhanh luôn hoạt động ở cả Easy Mode lẫn Advanced Mode.
+
+#### Cập nhật từ GitHub & Auto-Sync Tài liệu
+- **Mã trợ giúp nhanh:** `header-update` • **Mục:** `global`
+- **Mô tả:** Kiểm tra và cập nhật phiên bản mới nhất từ GitHub; mỗi lần nâng cấp phiên bản, Thư viện Hướng dẫn Nhanh và docs/USER_GUIDE.md tự động đồng bộ theo tính năng mới.
+- **Cách cài đặt & sử dụng:**
+  1. Bấm nút "🔄 Cập nhật" trên thanh Header (hoặc xem trạng thái ở pill Auto-Update).
+  1. Khi có bản phát hành mới trên GitHub, phần mềm tự tải mã nguồn, đồng bộ hướng dẫn sử dụng mới và khởi động lại dịch vụ an toàn.
+- **Lưu ý:** Bạn có thể bật/tắt Auto-Update và Rollback phiên bản cũ trong tab Cài đặt & Bảo mật.
+
+<!-- TUNLINK_AUTO_GUIDE_END -->

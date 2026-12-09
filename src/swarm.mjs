@@ -38,6 +38,7 @@ import { extractNasActionsFromReply } from './nas-webdav.mjs';
 import { buildVmSummaryForAiPrompt, extractVmActionsFromReply } from './vm-manager.mjs';
 import { getToolsStatus as defaultGetToolsStatus, buildInstalledToolsPromptBlock } from './tool-installer.mjs';
 import { applyVietnameseTechGlossary, buildVoiceRefinePrompt, extractProjectVoiceTerms, sanitizeRefinedTranscript } from './voice.mjs';
+import { queryGuideLibraryForAi } from './guide-library.mjs';
 
 const CHAT_PATH = path.join(DATA_DIR, 'chat.messages.json');
 const CONVERSATIONS_PATH = path.join(DATA_DIR, 'chat.conversations.json');
@@ -46,26 +47,29 @@ const BUS_PATH = path.join(DATA_DIR, 'aibus.messages.json');
 export const DEFAULT_CONVERSATION_ID = 'conv-default';
 
 let cachedGuideDoc = { path: '', mtimeMs: 0, headings: [], sections: [] };
-const GUIDE_INTENT_RE = /(tunlink|hướng dẫn|huong dan|cài đặt|cai dat|cấu hình|cau hinh|tùy chỉnh|tuy chinh|tùy biến|tuy bien|chỉnh sửa|chinh sua|tính năng|tinh nang|nút|tab|mục lục|muc luc|module|swarm|cherry studio|api key|round-robin|orchestrate|watchdog|auto.?login|auto.?update|cloudflare|nas|cloud|daily task|workflow|liên minh|lien minh|plugin|giao diện|giao dien)/i;
+const GUIDE_INTENT_RE = /(tunlink|hướng dẫn|huong dan|cài đặt|cai dat|cấu hình|cau hinh|tùy chỉnh|tuy chinh|tùy biến|tuy bien|chỉnh sửa|chinh sua|tính năng|tinh nang|nút|tab|mục lục|muc luc|module|swarm|cherry studio|api key|token|tài khoản|tai khoan|gmail|otp|app password|strata|ollama|harness|skill|rule|ma trận|ma tran|xác minh|xac minh|điện thoại|dien thoai|máy ảo|may ao|góp ý|gop y|feedback|cấp api|cap api|dừng khẩn|dung khan|tự tắt|tu tat|easy mode|advanced mode|round-robin|orchestrate|watchdog|auto.?login|auto.?update|cloudflare|nas|cloud|daily task|workflow|liên minh|lien minh|plugin|giao diện|giao dien)/i;
 
 /**
- * Load & retrieve compact, relevant slices of `docs/USER_GUIDE.md` when a user asks TunLink's
- * built-in Chat AI how to configure, customize, or use TunLink features. Returns '' for unrelated chat.
+ * Load & retrieve compact, relevant slices of `docs/USER_GUIDE.md` + Thư viện Hướng dẫn Nhanh
+ * when a user asks TunLink's built-in Chat AI how to configure, customize, or use TunLink features.
+ * Returns '' for unrelated chat.
  */
-export function buildGuideContextForAiPrompt(instruction = '', { guidePath = '' } = {}) {
+export function buildGuideContextForAiPrompt(instruction = '', { guidePath = '', appVersion = '' } = {}) {
   const cleanInst = String(instruction || '').trim();
   if (!cleanInst || !GUIDE_INTENT_RE.test(cleanInst)) return '';
+
+  const libBlock = queryGuideLibraryForAi(cleanInst, appVersion);
 
   const resolvedPath = guidePath
     ? path.resolve(guidePath)
     : (process.env.TUNLINK_GUIDE_PATH ? path.resolve(process.env.TUNLINK_GUIDE_PATH) : path.join(ROOT_DIR, 'docs', 'USER_GUIDE.md'));
-  if (!fs.existsSync(resolvedPath)) return '';
+  if (!fs.existsSync(resolvedPath)) return libBlock;
 
   let stat;
   try {
     stat = fs.statSync(resolvedPath);
   } catch {
-    return '';
+    return libBlock;
   }
 
   if (cachedGuideDoc.path !== resolvedPath || cachedGuideDoc.mtimeMs !== stat.mtimeMs) {
@@ -86,7 +90,7 @@ export function buildGuideContextForAiPrompt(instruction = '', { guidePath = '' 
       }
       cachedGuideDoc = { path: resolvedPath, mtimeMs: stat.mtimeMs, headings, sections };
     } catch {
-      return '';
+      return libBlock;
     }
   }
 
@@ -118,6 +122,10 @@ export function buildGuideContextForAiPrompt(instruction = '', { guidePath = '' 
   ].filter(Boolean);
 
   let out = headerLines.join('\n');
+  if (libBlock) {
+    const cleanLib = libBlock.length > 1650 ? `${libBlock.slice(0, 1647)}...` : libBlock;
+    out += `\n\n${cleanLib}`;
+  }
   for (const sec of picked) {
     if (out.length >= 3600) break;
     const remain = 3750 - out.length;

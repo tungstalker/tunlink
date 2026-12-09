@@ -95,19 +95,22 @@ const SLUG_TO_TAB = {
   tools: 'tab-security'
 };
 
-function getPermalinkPathForTab(tabId, slotNum = activeSlotNum) {
+function getPermalinkPathForTab(tabId, slotNum = activeSlotNum, subview = '') {
   const slug = Object.prototype.hasOwnProperty.call(TAB_TO_SLUG, tabId) ? TAB_TO_SLUG[tabId] : '';
-  if (slotNum && Number(slotNum) >= 1) {
-    return slug ? `/${Number(slotNum)}/${slug}` : `/${Number(slotNum)}`;
-  }
-  return slug ? `/${slug}` : '/';
+  const basePath = (slotNum && Number(slotNum) >= 1)
+    ? (slug ? `/${Number(slotNum)}/${slug}` : `/${Number(slotNum)}`)
+    : (slug ? `/${slug}` : '/');
+  return (subview && subview !== 'all')
+    ? `${basePath}?subview=${encodeURIComponent(subview)}`
+    : basePath;
 }
 
 function syncSidebarPermalinkHrefs() {
   document.querySelectorAll('#workspace-tabs .tab-btn[data-tab]').forEach((el) => {
     if (el.tagName !== 'A') return;
     const tabId = el.dataset.tab;
-    el.setAttribute('href', getPermalinkPathForTab(tabId, activeSlotNum));
+    const subview = el.dataset.subview || '';
+    el.setAttribute('href', getPermalinkPathForTab(tabId, activeSlotNum, subview));
   });
 }
 
@@ -3454,20 +3457,28 @@ window.openTerminalFor = function (nodeId) {
   document.getElementById('term-input')?.focus();
 };
 
-function switchWorkspaceTab(tabId, { pushHistory = true } = {}) {
+function switchWorkspaceTab(tabId, { pushHistory = true, subview = '' } = {}) {
   if (!tabId) return;
   const targetPane = document.getElementById(tabId);
   if (!targetPane) return;
+  const urlSubview = new URLSearchParams(window.location.search).get('subview') || '';
+  const effectiveSubview = String(subview || (tabId === 'tab-aipool' ? urlSubview : '') || '').trim();
   if (pushHistory && Object.prototype.hasOwnProperty.call(TAB_TO_SLUG, tabId)) {
-    const nextPath = getPermalinkPathForTab(tabId, activeSlotNum);
-    if (window.location.pathname !== nextPath) {
+    const nextPath = getPermalinkPathForTab(tabId, activeSlotNum, effectiveSubview);
+    const curFull = `${window.location.pathname}${window.location.search}`;
+    if (curFull !== nextPath) {
       try {
-        window.history.pushState({ tabId, slot: activeSlotNum }, '', `${nextPath}${window.location.hash || ''}`);
+        window.history.pushState({ tabId, slot: activeSlotNum, subview: effectiveSubview }, '', `${nextPath}${window.location.hash || ''}`);
       } catch {}
     }
   }
   document.querySelectorAll('.tab-btn[data-tab]').forEach((b) => {
-    b.classList.toggle('active', b.dataset.tab === tabId);
+    const sameTab = b.dataset.tab === tabId;
+    const btnSub = b.dataset.subview || '';
+    const subMatch = effectiveSubview && effectiveSubview !== 'all'
+      ? btnSub === effectiveSubview
+      : (!btnSub || btnSub === 'all');
+    b.classList.toggle('active', sameTab && subMatch);
   });
   if (tabId !== 'tab-custom-plugin-view') {
     document.querySelectorAll('#custom-sidebar-tabs-wrap .custom-tab-btn').forEach((b) => {
@@ -3490,11 +3501,16 @@ function switchWorkspaceTab(tabId, { pushHistory = true } = {}) {
     b.classList.toggle('active', matched);
   });
   document.querySelectorAll('#mob-drawer-nav-grid .mob-drawer-nav-item[data-tab]').forEach((item) => {
-    item.classList.toggle('active', item.dataset.tab === tabId);
+    const sameTab = item.dataset.tab === tabId;
+    const itemSub = item.dataset.subview || '';
+    const subMatch = effectiveSubview && effectiveSubview !== 'all'
+      ? itemSub === effectiveSubview
+      : (!itemSub || itemSub === 'all');
+    item.classList.toggle('active', sameTab && subMatch);
   });
   const mobStripLabel = document.getElementById('mob-active-tab-label');
   if (mobStripLabel) {
-    const srcBtn = document.querySelector(`.workspace-tabs .tab-btn[data-tab="${tabId}"]`);
+    const srcBtn = document.querySelector(`.workspace-tabs .tab-btn.active[data-tab="${tabId}"]`) || document.querySelector(`.workspace-tabs .tab-btn[data-tab="${tabId}"]`);
     const txt = srcBtn ? srcBtn.textContent.replace(/\s+/g, ' ').trim() : '';
     if (txt) mobStripLabel.textContent = txt;
   }
@@ -3527,8 +3543,13 @@ function switchWorkspaceTab(tabId, { pushHistory = true } = {}) {
       window.TunLinkTopology.fitView?.();
     });
   }
-  if (tabId === 'tab-aipool' && window.TunLinkExtApi && typeof window.TunLinkExtApi.loadCluster === 'function') {
-    window.TunLinkExtApi.loadCluster();
+  if (tabId === 'tab-aipool' && window.TunLinkExtApi) {
+    if (typeof window.TunLinkExtApi.setSubview === 'function') {
+      window.TunLinkExtApi.setSubview(effectiveSubview || 'all');
+    }
+    if (typeof window.TunLinkExtApi.loadCluster === 'function') {
+      window.TunLinkExtApi.loadCluster();
+    }
   }
   if (tabId === 'tab-security') {
     if (window.TunLinkToolInstaller && typeof window.TunLinkToolInstaller.onTabShown === 'function') {
@@ -3560,6 +3581,9 @@ function switchWorkspaceTab(tabId, { pushHistory = true } = {}) {
   } else if (tabId !== 'tab-vms' && window.TunLinkVms && typeof window.TunLinkVms.onTabHidden === 'function') {
     window.TunLinkVms.onTabHidden();
   }
+  if (window.TunLinkQuickHelp && typeof window.TunLinkQuickHelp.onTabShown === 'function') {
+    window.TunLinkQuickHelp.onTabShown(tabId, effectiveSubview);
+  }
 }
 window.switchWorkspaceTab = switchWorkspaceTab;
 
@@ -3569,7 +3593,7 @@ document.querySelectorAll('.tab-btn[data-tab]').forEach((btn) => {
       return;
     }
     e.preventDefault();
-    switchWorkspaceTab(btn.dataset.tab, { pushHistory: true });
+    switchWorkspaceTab(btn.dataset.tab, { pushHistory: true, subview: btn.dataset.subview || '' });
   });
 });
 
@@ -18936,6 +18960,7 @@ function syncMobileDrawerNav() {
     if (btn.id === 'btn-sidebar-download-sw' || btn.id === 'btn-sidebar-mobile-app') return;
     if (isEasy && btn.getAttribute('data-easy') !== '1') return;
     const tabId = btn.dataset.tab || '';
+    const subview = btn.dataset.subview || '';
     const href = btn.getAttribute('href') || '';
     const icon = btn.querySelector('.nav-ic')?.textContent?.trim() || '🔹';
     const labelSpan = Array.from(btn.querySelectorAll('span')).find((s) => !s.classList.contains('nav-ic') && !s.classList.contains('nav-badge'));
@@ -18943,14 +18968,14 @@ function syncMobileDrawerNav() {
     const badgeEl = btn.querySelector('.nav-badge');
     const badgeText = badgeEl && !badgeEl.classList.contains('hidden') ? badgeEl.textContent.trim() : '';
     const active = btn.classList.contains('active');
-    items.push({ tabId, href, icon, label, badgeText, active, customId: '' });
+    items.push({ tabId, subview, href, icon, label, badgeText, active, customId: '' });
   });
   if (!isEasy) {
     document.querySelectorAll('#custom-sidebar-tabs-wrap .custom-tab-btn').forEach((btn) => {
       const label = btn.textContent.replace(/\s+/g, ' ').trim();
       const active = btn.classList.contains('active');
       const customId = btn.dataset.customTabId || btn.id || '';
-      items.push({ tabId: 'tab-custom-plugin-view', href: '', icon: '🔌', label, badgeText: '', active, customId });
+      items.push({ tabId: 'tab-custom-plugin-view', subview: '', href: '', icon: '🔌', label, badgeText: '', active, customId });
     });
   }
 
@@ -18959,7 +18984,7 @@ function syncMobileDrawerNav() {
     : '';
 
   grid.innerHTML = items.map((it) => `
-    <button type="button" class="mob-drawer-nav-item${it.active ? ' active' : ''}" data-tab="${escapeHtml(it.tabId)}" data-href="${escapeHtml(it.href)}" data-custom-id="${escapeHtml(it.customId)}" data-search="${escapeHtml(normalizeSearchVi(it.label))}">
+    <button type="button" class="mob-drawer-nav-item${it.active ? ' active' : ''}" data-tab="${escapeHtml(it.tabId)}" data-subview="${escapeHtml(it.subview)}" data-href="${escapeHtml(it.href)}" data-custom-id="${escapeHtml(it.customId)}" data-search="${escapeHtml(normalizeSearchVi(it.label))}">
       <span class="mob-drawer-nav-item-main">
         <span>${escapeHtml(it.icon)}</span>
         <span>${escapeHtml(it.label)}</span>
@@ -19114,6 +19139,7 @@ function initMobileMenuDrawer() {
     const item = e.target?.closest?.('.mob-drawer-nav-item');
     if (!item) return;
     const tabId = item.dataset.tab || '';
+    const subview = item.dataset.subview || '';
     const href = item.dataset.href || '';
     const customId = item.dataset.customId || '';
     window.closeMobileMenuDrawer();
@@ -19128,7 +19154,7 @@ function initMobileMenuDrawer() {
       return;
     }
     if (tabId) {
-      switchWorkspaceTab(tabId);
+      switchWorkspaceTab(tabId, { pushHistory: true, subview });
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   });

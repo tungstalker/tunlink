@@ -470,23 +470,34 @@
     document.getElementById('extapi-reveal-box')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
+  const AIPOOL_SUBVIEW_MAP = {
+    gateway: ['ext-api-gateway-section'],
+    pool: ['aipool-in-providers-card', 'aipool-webai-card', 'aipool-quota-card'],
+    accounts: ['aipool-cli-card', 'aipool-worker-card'],
+    workers: ['aipool-worker-card', 'aipool-cli-card', 'aipool-log-card'],
+    all: ['ext-api-gateway-section', 'aipool-in-providers-card', 'aipool-webai-card', 'aipool-quota-card', 'aipool-worker-card', 'aipool-cli-card', 'aipool-log-card']
+  };
+
+  function applyAipoolSubview(view = 'all') {
+    const cleanView = Object.prototype.hasOwnProperty.call(AIPOOL_SUBVIEW_MAP, view) ? view : 'all';
+    document.querySelectorAll('[data-aipool-subview]').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-aipool-subview') === cleanView);
+    });
+    const showIds = new Set(AIPOOL_SUBVIEW_MAP[cleanView]);
+    for (const id of AIPOOL_SUBVIEW_MAP.all) {
+      const el = document.getElementById(id);
+      if (el) el.classList.toggle('hidden', !showIds.has(id));
+    }
+    if (window.TunLinkQuickHelp && typeof window.TunLinkQuickHelp.refresh === 'function') {
+      window.TunLinkQuickHelp.refresh();
+    }
+  }
+
   function bindEvents() {
     document.addEventListener('click', async (e) => {
       const subBtn = e.target.closest('[data-aipool-subview]');
       if (subBtn) {
-        const view = subBtn.getAttribute('data-aipool-subview');
-        document.querySelectorAll('[data-aipool-subview]').forEach((b) => b.classList.toggle('active', b === subBtn));
-        const map = {
-          gateway: ['ext-api-gateway-section'],
-          pool: ['aipool-in-providers-card', 'aipool-quota-card'],
-          workers: ['aipool-worker-card', 'aipool-cli-card', 'aipool-log-card'],
-          all: ['ext-api-gateway-section', 'aipool-in-providers-card', 'aipool-quota-card', 'aipool-worker-card', 'aipool-cli-card', 'aipool-log-card']
-        };
-        const showIds = new Set(map[view] || map.all);
-        for (const id of map.all) {
-          const el = document.getElementById(id);
-          if (el) el.classList.toggle('hidden', !showIds.has(id));
-        }
+        applyAipoolSubview(subBtn.getAttribute('data-aipool-subview') || 'all');
         return;
       }
 
@@ -1016,7 +1027,8 @@
   window.TunLinkExtApi = {
     loadCluster,
     openForMachine,
-    openForSwarm
+    openForSwarm,
+    setSubview: applyAipoolSubview
   };
 
   bindEvents();

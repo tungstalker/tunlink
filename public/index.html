@@ -38,6 +38,7 @@
   <link rel="stylesheet" href="/topology-flow.css" />
   <link rel="stylesheet" href="/customizations.css" />
   <link rel="stylesheet" href="/guide.css" />
+  <link rel="stylesheet" href="/quick-help.css" />
   <link rel="stylesheet" href="/theme.css" />
   <link rel="stylesheet" href="/easy-mode.css" />
   <link rel="stylesheet" href="/worklog-daily.css" />
@@ -202,6 +203,7 @@
           </div>
           <button type="button" class="theme-toggle-btn" id="btn-header-theme-toggle" data-theme-toggle data-theme-compact="1" data-no-i18n></button>
           <button type="button" id="btn-header-guide" class="btn btn-ghost btn-sm mob-hide-header" title="Mở Hướng dẫn sử dụng &amp; Mô tả tính năng">📖 <span class="desktop-only">Hướng dẫn</span></button>
+          <button type="button" id="btn-header-quick-help" class="btn btn-ghost btn-sm" title="Mở Thư viện Hướng dẫn Nhanh &amp; Bật/Tắt chấm ! gợi ý"><span class="ql-hdr-badge">!</span> <span class="desktop-only">Trợ giúp nhanh</span></button>
           <button type="button" id="btn-header-toggle-side" class="btn btn-ghost btn-sm desktop-only" title="Thu gọn / Mở rộng Bảng Module Phải" aria-pressed="false">🧩 <span class="desktop-only">Ẩn Module</span></button>
           <button type="button" id="btn-check-update" class="btn btn-ghost btn-sm mob-hide-header">🔄 Cập nhật</button>
           <div id="desktop-native-controls" class="desktop-native-controls hidden">
@@ -291,22 +293,30 @@
             <a href="/" class="tab-btn active" data-tab="tab-control" data-slug="" data-easy="1"><span class="nav-ic">🏠</span><span>Trang chủ</span></a>
             <a href="/chat" class="tab-btn tab-btn-chat" data-easy="1" title="Mở giao diện Chat AI toàn màn hình"><span class="nav-ic">💬</span><span>Chat AI</span></a>
             <a href="/ai" class="tab-btn" data-tab="tab-ai" data-slug="ai"><span class="nav-ic">🧠</span><span>AI Swarm &amp; Model</span></a>
-            <a href="/vms" class="tab-btn" data-tab="tab-vms" data-slug="vms"><span class="nav-ic">🖥️</span><span>Máy ảo</span><span id="nav-vms-badge" class="nav-badge hidden">0</span></a>
+            <a href="/models" class="tab-btn" data-tab="tab-model-lab" data-slug="models"><span class="nav-ic">🧪</span><span>Test Local AI Model</span></a>
             <a href="/workflow" class="tab-btn" data-tab="tab-workflow" data-slug="workflow"><span class="nav-ic">🔀</span><span>Workflow</span><span id="nav-workflow-badge" class="nav-badge hidden">0</span></a>
             <a href="/daily" class="tab-btn" data-tab="tab-daily-tasks" data-slug="daily"><span class="nav-ic">📅</span><span>Daily Task</span><span id="nav-daily-badge" class="nav-badge hidden">0</span></a>
             <a href="/worklog" class="tab-btn" data-tab="tab-worklog" data-slug="worklog"><span class="nav-ic">📋</span><span>Log công việc</span><span id="nav-worklog-badge" class="nav-badge hidden">0</span></a>
             <a href="/audit" class="tab-btn" data-tab="tab-audit" data-slug="audit"><span class="nav-ic">🩺</span><span>Kiểm chứng AI</span><span id="nav-audit-badge" class="nav-badge hidden">0</span></a>
+
+            <div class="sidebar-section-label sidebar-group-label" data-easy="1">TÀI KHOẢN, API &amp; CẤP TOKEN</div>
+            <a href="/aipool" class="tab-btn" data-tab="tab-aipool" data-slug="aipool" data-subview="all" data-easy="1"><span class="nav-ic">🔑</span><span>Kho API &amp; Xoay vòng AI</span></a>
+            <a href="/aipool?subview=gateway" class="tab-btn" data-tab="tab-aipool" data-slug="aipool" data-subview="gateway" data-easy="1"><span class="nav-ic">🎫</span><span>Cấp mã API Token (/v1)</span></a>
+            <a href="/aipool?subview=accounts" class="tab-btn" data-tab="tab-aipool" data-slug="aipool" data-subview="accounts" data-easy="1"><span class="nav-ic">👤</span><span>Tài khoản Gmail, CLI &amp; OTP</span></a>
+            <a href="/ecosystem" class="tab-btn" data-tab="tab-ecosystem" data-slug="ecosystem" data-easy="1"><span class="nav-ic">🔌</span><span>App, Agent &amp; Bot Chat</span></a>
+
+            <div class="sidebar-section-label sidebar-group-label">HẠ TẦNG &amp; CÔNG CỤ</div>
+            <a href="/vms" class="tab-btn" data-tab="tab-vms" data-slug="vms"><span class="nav-ic">🖥️</span><span>Máy ảo</span><span id="nav-vms-badge" class="nav-badge hidden">0</span></a>
             <a href="/alliance" class="tab-btn" data-tab="tab-alliance" data-slug="alliance"><span class="nav-ic">🤝</span><span>Liên minh Swarm</span></a>
-            <a href="/models" class="tab-btn" data-tab="tab-model-lab" data-slug="models"><span class="nav-ic">🧪</span><span>Test Local AI Model</span></a>
-            <a href="/aipool" class="tab-btn" data-tab="tab-aipool" data-slug="aipool"><span class="nav-ic">🔑</span><span>API &amp; Xoay vòng AI</span></a>
             <a href="/cloud" class="tab-btn" data-tab="tab-cloud" data-slug="cloud"><span class="nav-ic">☁️</span><span>NAS, Cloud &amp; Backup</span></a>
-            <a href="/ecosystem" class="tab-btn" data-tab="tab-ecosystem" data-slug="ecosystem"><span class="nav-ic">🔌</span><span>App, Agent &amp; Bot Chat</span></a>
             <a href="/watchdog" class="tab-btn" data-tab="tab-watchdog" data-slug="watchdog"><span class="nav-ic">🐕</span><span>Watchdog &amp; Tự sửa</span></a>
             <a href="/explorer" class="tab-btn" data-tab="tab-explorer" data-slug="explorer" data-easy="1"><span class="nav-ic">🗂️</span><span>Duyệt File</span></a>
             <a href="/terminal" class="tab-btn" data-tab="tab-terminal" data-slug="terminal"><span class="nav-ic">💻</span><span>Terminal</span></a>
             <a href="/bridge" class="tab-btn" data-tab="tab-bridge" data-slug="bridge" data-easy="1"><span class="nav-ic">📦</span><span>Ghi chú &amp; Gửi File</span></a>
+
+            <div class="sidebar-section-label sidebar-group-label" data-easy="1">TÙY CHỈNH &amp; HƯỚNG DẪN</div>
             <a href="/customize" class="tab-btn" data-tab="tab-customize" data-slug="customize"><span class="nav-ic">🎨</span><span>Tùy biến</span></a>
-            <a href="/guide" class="tab-btn" data-tab="tab-guide" data-slug="guide"><span class="nav-ic">📖</span><span>Hướng dẫn sử dụng</span></a>
+            <a href="/guide" class="tab-btn" data-tab="tab-guide" data-slug="guide" data-easy="1"><span class="nav-ic">📖</span><span>Hướng dẫn sử dụng</span></a>
             <a href="/feedback" class="tab-btn" data-tab="tab-feedback" data-slug="feedback" data-easy="1"><span class="nav-ic">📢</span><span>Góp ý phần mềm</span><span id="nav-feedback-badge" class="nav-badge hidden">0</span></a>
             <a href="/security" class="tab-btn" data-tab="tab-security" data-slug="security" data-easy="1"><span class="nav-ic">⚙️</span><span>Cài đặt &amp; Bảo mật</span></a>
             <a href="/download" class="tab-btn" id="btn-sidebar-download-sw" data-easy="1"><span class="nav-ic">⬇️</span><span>Tải phần mềm</span></a>
@@ -583,7 +593,7 @@
                   </div>
                   <div id="home-detail-engine-bar" class="home-detail-engine-bar hidden" style="margin:0 0 10px 0;">
                     <div class="engine-switch-wrap">
-                      <span class="engine-switch-lbl">⚙️ Động cơ Local AI:</span>
+                      <span class="engine-switch-lbl" data-help-key="local-ai-strata-switch">⚙️ Động cơ Local AI:</span>
                       <div id="home-detail-engine-switch" class="engine-switch-group" role="group" aria-label="Chọn động cơ Local AI (Strata, Ollama hoặc Tự động)">
                         <button type="button" class="engine-switch-btn" data-local-engine="strata">⚡ Strata (:11435)</button>
                         <button type="button" class="engine-switch-btn" data-local-engine="ollama">🦙 Ollama (:11434)</button>
@@ -2329,6 +2339,7 @@
               <button type="button" class="extapi-subnav-btn active" data-aipool-subview="all">📋 Tất cả</button>
               <button type="button" class="extapi-subnav-btn" data-aipool-subview="gateway">🌐 Cấp API Ra Ngoài (Gateway / Hermes)</button>
               <button type="button" class="extapi-subnav-btn" data-aipool-subview="pool">☁️ Kho API Vào (Pool)</button>
+              <button type="button" class="extapi-subnav-btn" data-aipool-subview="accounts">👤 Tài khoản Gmail, CLI &amp; OTP</button>
               <button type="button" class="extapi-subnav-btn" data-aipool-subview="workers">🤖 Worker &amp; CLI</button>
             </div>
 
@@ -2771,7 +2782,7 @@
                 </div>
                 <div class="form-row">
                   <label>
-                    <span>📩 Gmail App Password 16 ký tự (để tự đọc OTP)</span>
+                    <span data-help-key="aipool-gmail-otp">📩 Gmail App Password 16 ký tự (để tự đọc OTP)</span>
                     <input id="ap-acc-app-pass" type="password" placeholder="VD: abcd efgh ijkl mnop (hoặc kết nối Gmail OAuth)" />
                   </label>
                   <label>
@@ -4333,7 +4344,7 @@
               <form id="remote-config-form" class="mini-form">
                 <input id="input-public-url" type="text" placeholder="Domain cố định (vd: tunlink.yourdomain.com)" />
                 <div style="display:flex;gap:6px;align-items:center;width:100%;">
-                  <input id="input-cf-token" type="password" placeholder="Cloudflare Tunnel Token (tùy chọn)" style="flex:1;min-width:0;" />
+                  <input id="input-cf-token" data-help-key="security-cloudflare" type="password" placeholder="Cloudflare Tunnel Token (tùy chọn)" style="flex:1;min-width:0;" />
                   <a href="https://dash.cloudflare.com/?to=/:account/tunnels" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs" style="white-space:nowrap;text-decoration:none;" onclick="event.stopPropagation();" title="Mở Cloudflare Tunnels để lấy Tunnel Token">🔑 Lấy Token ↗</a>
                 </div>
                 <div class="btn-group">
@@ -5267,6 +5278,7 @@
   <script src="/alliance.js"></script>
   <script src="/customizations.js"></script>
   <script src="/guide.js"></script>
+  <script src="/quick-help.js"></script>
   <script src="/time-picker-24h.js"></script>
   <script src="/worklog-daily.js"></script>
   <script src="/tool-installer.js"></script>

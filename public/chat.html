@@ -34,6 +34,7 @@
   <link rel="stylesheet" href="/chat.css" />
   <link rel="stylesheet" href="/theme.css" />
   <link rel="stylesheet" href="/easy-mode.css" />
+  <link rel="stylesheet" href="/quick-help.css" />
 </head>
 <body>
   <!-- Login Screen (for Phone / Remote Access) -->
@@ -141,6 +142,18 @@
           <span class="mi-ic">✈️</span>
           <span class="mi-txt">Cầu nối Telegram &amp; Discord</span>
         </a>
+        <a href="/?tab=tab-aipool&subview=gateway" class="menu-item menu-link">
+          <span class="mi-ic">🎫</span>
+          <span class="mi-txt">Cấp mã API Token (/v1)</span>
+        </a>
+        <a href="/?tab=tab-aipool&subview=accounts" class="menu-item menu-link">
+          <span class="mi-ic">👤</span>
+          <span class="mi-txt">Tài khoản Gmail, CLI &amp; OTP</span>
+        </a>
+        <button type="button" id="btn-chat-quick-help" class="menu-item">
+          <span class="mi-ic">❗</span>
+          <span class="mi-txt">Thư viện Hướng dẫn Nhanh</span>
+        </button>
       </div>
 
       <div class="menu-group">
@@ -1485,5 +1498,6 @@
       }
     })();
   </script>
+  <script src="/quick-help.js"></script>
 </body>
 </html>

@@ -414,6 +414,9 @@
               <button type="button" class="btn ${state.mode === 'edit' ? 'btn-accent' : 'btn-ghost'} btn-xs" id="btn-guide-toggle-edit">
                 ${state.mode === 'edit' ? '👁️ Xem bản hoàn chỉnh' : '✏️ Chỉnh sửa'}
               </button>
+              <button type="button" class="btn btn-ghost btn-xs" id="btn-guide-sync-library" ${state.loading ? 'disabled' : ''} title="Đồng bộ tài liệu theo các tính năng &amp; phiên bản mới nhất">
+                ✨ Đồng bộ bản mới
+              </button>
               <button type="button" class="btn btn-ghost btn-xs" id="btn-guide-reload" ${state.loading ? 'disabled' : ''}>
                 ${state.loading ? '⏳' : '🔄'} Tải lại
               </button>
@@ -488,6 +491,10 @@
 
     root.querySelector('#btn-guide-reload')?.addEventListener('click', () => {
       load(true);
+    });
+
+    root.querySelector('#btn-guide-sync-library')?.addEventListener('click', async () => {
+      await syncFromLibrary();
     });
 
     root.querySelector('#btn-guide-copy')?.addEventListener('click', async () => {
@@ -662,6 +669,93 @@
     }
   }
 
+  async function syncFromLibrary() {
+    state.loading = true;
+    state.banner = null;
+    render();
+    try {
+      const res = await fetch('/api/guide/sync-library', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      if (data.state) {
+        state.doc = {
+          ...state.doc,
+          content: String(data.state.content || ''),
+          exists: Boolean(data.state.exists),
+          updatedAt: data.state.updatedAt || null,
+          sizeBytes: Number(data.state.sizeBytes || 0),
+          defaultModel: data.state.defaultModel || state.doc.defaultModel || ''
+        };
+        state.draftText = state.doc.content;
+        state.loaded = true;
+      }
+      state.mode = 'view';
+      state.banner = {
+        type: 'success',
+        text: `✅ Đã đồng bộ Thư viện Hướng dẫn Nhanh (${data.entriesCount || 0} mục) theo phiên bản v${data.version || ''}!`
+      };
+      notify('✨ Đã đồng bộ hướng dẫn theo phiên bản mới!');
+    } catch (err) {
+      state.banner = { type: 'error', text: `❌ Lỗi đồng bộ hướng dẫn: ${err.message}` };
+    } finally {
+      state.loading = false;
+      render();
+    }
+  }
+
+  function normalizeGuideMatch(str) {
+    return String(str || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/gi, 'd')
+      .toLowerCase()
+      .trim();
+  }
+
+  async function jumpToHeadingText(query) {
+    const cleanQ = normalizeGuideMatch(query);
+    if (!cleanQ) return;
+    if (!state.loaded) {
+      await load(false);
+    } else if (state.mode !== 'view') {
+      state.mode = 'view';
+      render();
+    }
+    requestAnimationFrame(() => {
+      const headings = document.querySelectorAll('#guide-markdown-body h2, #guide-markdown-body h3, #guide-markdown-body h4');
+      let best = null;
+      for (const h of headings) {
+        const text = normalizeGuideMatch(h.textContent || '');
+        if (text === cleanQ || text.includes(cleanQ) || cleanQ.includes(text)) {
+          best = h;
+          break;
+        }
+      }
+      if (!best) {
+        const words = cleanQ.split(/\s+/).filter((w) => w.length >= 3);
+        let maxHits = 0;
+        for (const h of headings) {
+          const text = normalizeGuideMatch(h.textContent || '');
+          let hits = 0;
+          for (const w of words) {
+            if (text.includes(w)) hits += 1;
+          }
+          if (hits > maxHits) {
+            maxHits = hits;
+            best = h;
+          }
+        }
+      }
+      if (best) {
+        best.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        best.classList.add('guide-jump-flash');
+        setTimeout(() => best.classList.remove('guide-jump-flash'), 1800);
+      }
+    });
+  }
+
   function onTabShown() {
     if (!state.loaded) {
       load(false);
@@ -693,6 +787,8 @@
     load,
     onTabShown,
     openEditor,
-    openAiWriter
+    openAiWriter,
+    syncFromLibrary,
+    jumpToHeadingText
   };
 })();
