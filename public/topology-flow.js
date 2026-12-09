@@ -1358,6 +1358,13 @@
       ? state.meshData.nodes.find((m) => m.nodeId === nid)
       : null;
     const strataInstalledStopped = Boolean(rawTargetNode?.strata?.installed && !rawTargetNode?.strata?.available && !rawTargetNode?.strata?.starting);
+    const strataRunningOrStarting = Boolean(rawTargetNode?.strata?.available || rawTargetNode?.strata?.starting);
+    const strataIdleMin = Number(rawTargetNode?.strataIdleAutoStopMin || 0);
+    const strataAutoSleepBtnHtml = (node.online && nid && strataRunningOrStarting && (node.meta?.serviceId === 'strata-ai' || node.kind === 'machine' || node.kind === 'hub'))
+      ? (strataIdleMin > 0
+          ? `<button type="button" class="btn btn-xs btn-accent" data-topo-act="toggle-strata-idle" data-topo-target="${nid}" data-topo-idle-next="0" title="Đang bật tự động dừng Strata & dọn RAM sau ${strataIdleMin} phút rảnh — Bấm để chuyển sang chạy 24/24">🌙 Tự dọn RAM: BẬT (${strataIdleMin}p)</button>`
+          : `<button type="button" class="btn btn-xs btn-secondary" data-topo-act="toggle-strata-idle" data-topo-target="${nid}" data-topo-idle-next="10" title="Đang chạy chế độ 24/24 — Bấm để bật tự động dừng Strata & dọn RAM sau 10 phút rảnh">😴 Tự dọn RAM (10p)</button>`)
+      : '';
     const startStrataBtnHtml = (node.online && nid && (isStoppedStrataChip || ((node.kind === 'machine' || node.kind === 'hub') && strataInstalledStopped)))
       ? `<button type="button" class="btn btn-xs btn-accent" data-topo-act="start-strata" data-topo-target="${nid}" title="Bật lại Strata AI trên cổng 11435">▶️ Bật Strata</button>`
       : '';
@@ -1399,9 +1406,15 @@
       const recentHtml = taskInfo.recentFlow
         ? `<div class="topo-insp-task-sub">Gần nhất: ${esc(taskInfo.recentFlow.icon || '')} ${esc(taskInfo.recentFlow.actionLabel || '')}${taskInfo.recentFlow.detail ? ` — ${esc(taskInfo.recentFlow.detail)}` : ''}</div>`
         : '';
+      const idleHintHtml = rawTargetNode?.strata?.available
+        ? (strataIdleMin > 0
+            ? `<div class="topo-insp-task-sub">🌙 Tự dừng &amp; dọn RAM sau ${strataIdleMin}p rảnh${Number.isFinite(rawTargetNode?.strataIdleRemainingSec) ? ` (còn ~${Math.max(1, Math.ceil(rawTargetNode.strataIdleRemainingSec / 60))}p)` : ''}.</div>`
+            : `<div class="topo-insp-task-sub">♾️ Đang chạy chế độ 24/24 (bấm "😴 Tự dọn RAM (10p)" nếu muốn tự ngủ khi rảnh).</div>`)
+        : '';
       taskBoxHtml = `
         <div class="topo-insp-task-box is-standby">
           <div class="topo-insp-task-head">⚡ Chưa có tác vụ đang chạy — ${esc(taskInfo.loadedSummary)} đang mở sẵn ở chế độ chờ.</div>
+          ${idleHintHtml}
           ${recentHtml}
         </div>`;
     } else {
@@ -1421,6 +1434,7 @@
         <button type="button" class="btn btn-xs btn-primary" data-topo-act="control" data-topo-target="${nid}">🎮 Điều khiển &amp; Remote</button>
         <button type="button" class="btn btn-xs btn-accent" data-topo-act="extapi" data-topo-target="${nid}">🔌 Cấp API</button>
         ${startStrataBtnHtml}
+        ${strataAutoSleepBtnHtml}
         ${stopBtnHtml}
         <a href="/chat" class="btn btn-xs btn-secondary">💬 Chat AI</a>`;
     } else if (node.kind === 'api') {
@@ -1971,6 +1985,14 @@
       const target = actBtn.getAttribute('data-topo-target');
       if (act === 'start-strata' && target) {
         Promise.resolve(window.startStrataOnNode?.(target, actBtn))
+          .finally(() => {
+            renderInspector();
+          });
+        return;
+      }
+      if (act === 'toggle-strata-idle' && target) {
+        const nextMin = Number(actBtn.getAttribute('data-topo-idle-next') || 0);
+        Promise.resolve(window.toggleStrataIdleAutoStop?.(target, nextMin, actBtn))
           .finally(() => {
             renderInspector();
           });

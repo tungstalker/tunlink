@@ -5602,6 +5602,42 @@ window.startStrataOnNode = async function (nodeId, btnEl = null) {
   }
 };
 
+window.toggleStrataIdleAutoStop = async function (nodeId, nextMinutes, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  const mins = Math.max(0, Math.round(Number(nextMinutes) || 0));
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = '⏳ Đang lưu...';
+  }
+  try {
+    const res = await slotApiFetch('/api/ai-control/set-strata-idle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId, idleMinutes: mins })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Không cập nhật được chế độ tự ngủ Strata');
+    const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+    if (targetNode) targetNode.strataIdleAutoStopMin = Number(data.strataIdleAutoStopMin || 0);
+    if (mins > 0) {
+      showToast(`🌙 Đã bật tự động dừng Strata & dọn RAM sau ${mins} phút rảnh!`);
+    } else {
+      showToast('♾️ Đã tắt tự ngủ — Strata sẽ chạy 24/24 cho tới khi bạn dừng thủ công.');
+    }
+    lastAiFleetFp = '';
+    lastHomeGridFp = '';
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      if (btnEl.textContent === '⏳ Đang lưu...') btnEl.textContent = origText;
+    }
+  }
+};
+
 window.switchNodeModel = async function (nodeId, explicitModel = '', opts = {}) {
   const sel = opts.selectEl || document.getElementById(`fleet-model-${nodeId}`);
   const model = String(explicitModel || (sel ? sel.value : '') || '').trim();
@@ -15298,6 +15334,26 @@ function updateHomeDetailHeader(nodeId) {
           strataBtn.disabled = false;
           strataBtn.title = 'Cài đặt và bật Strata AI (:11435 --access lan) trực tiếp trên máy này';
           strataBtn.onclick = () => window.installStrataOnNode(node.nodeId, strataBtn);
+        }
+      }
+
+      const autoSleepBtn = document.getElementById('btn-detail-strata-auto-sleep');
+      if (autoSleepBtn) {
+        const showAutoSleep = Boolean(strataRunning || node.strata?.starting);
+        autoSleepBtn.classList.toggle('hidden', !showAutoSleep);
+        if (showAutoSleep) {
+          const curMin = Number(node.strataIdleAutoStopMin || 0);
+          if (curMin > 0) {
+            autoSleepBtn.textContent = `🌙 Tự dọn RAM: BẬT (${curMin}p)`;
+            autoSleepBtn.className = 'btn btn-accent btn-xs';
+            autoSleepBtn.title = `Đang bật tự dừng Strata & dọn RAM sau ${curMin} phút không có tác vụ. Bấm để chuyển lại chạy 24/24.`;
+            autoSleepBtn.onclick = () => window.toggleStrataIdleAutoStop(node.nodeId, 0, autoSleepBtn);
+          } else {
+            autoSleepBtn.textContent = '😴 Tự dọn RAM khi rảnh (24/24)';
+            autoSleepBtn.className = 'btn btn-secondary btn-xs';
+            autoSleepBtn.title = 'Đang chạy chế độ 24/24. Bấm để bật tự động dừng Strata & giải phóng RAM/VRAM sau 10 phút rảnh.';
+            autoSleepBtn.onclick = () => window.toggleStrataIdleAutoStop(node.nodeId, 10, autoSleepBtn);
+          }
         }
       }
     }

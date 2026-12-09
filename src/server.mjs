@@ -247,7 +247,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.40';
+let APP_VERSION = '5.18.41';
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const pkgVer = String(pkg?.version || '').trim();
@@ -686,6 +686,78 @@ async function runLocalEmergencyStopAndClean() {
   };
 }
 
+let lastStrataActivityAt = Date.now();
+let strataIdleStopInFlight = false;
+
+function touchStrataActivity() {
+  lastStrataActivityAt = Date.now();
+}
+
+function getStrataIdleAutoStopMin() {
+  const n = Number(config.strataIdleAutoStopMin || 0);
+  return Number.isFinite(n) && n > 0 ? Math.min(240, Math.round(n)) : 0;
+}
+
+function isLocalStrataBusyNow() {
+  const activeStatuses = new Set(['planning', 'running', 'reviewing', 'syncing', 'verifying']);
+  const jobBusy = (swarm.jobs || []).some((j) => {
+    if (!j || !activeStatuses.has(j.status)) return false;
+    return !j.leadAi?.nodeId || j.leadAi.nodeId === config.nodeId || (j.subtasks || []).some((s) => s && s.nodeId === config.nodeId && (s.status === 'running' || s.status === 'pending'));
+  });
+  if (jobBusy) return true;
+  return (matrix.flows || []).some((f) => f && f.status === 'running' && (f.fromNodeId === config.nodeId || f.toNodeId === config.nodeId));
+}
+
+async function checkStrataIdleAutoStop() {
+  const idleMin = getStrataIdleAutoStopMin();
+  if (idleMin <= 0 || strataIdleStopInFlight) return { skipped: true };
+  if (isLocalStrataBusyNow()) {
+    touchStrataActivity();
+    return { busy: true };
+  }
+  for (const f of matrix.flows || []) {
+    if (!f || f.engine !== 'strata') continue;
+    if (f.fromNodeId !== config.nodeId && f.toNodeId !== config.nodeId) continue;
+    const ts = new Date(f.finishedAt || f.startedAt || 0).getTime();
+    if (Number.isFinite(ts) && ts > lastStrataActivityAt) lastStrataActivityAt = ts;
+  }
+  const idleMs = Date.now() - lastStrataActivityAt;
+  if (idleMs < idleMin * 60 * 1000) return { waiting: true };
+
+  strataIdleStopInFlight = true;
+  try {
+    const st = await getStrataDetails(config.strataUrl || 'http://127.0.0.1:11435', { timeoutMs: 2500 }).catch(() => ({ available: false }));
+    if (!st.available || st.starting) {
+      touchStrataActivity();
+      return { notRunning: true };
+    }
+    await stopLocalStrata(config.strataUrl || 'http://127.0.0.1:11435');
+    await syncLocalStrataInPool({ available: false, models: [] }, { enabled: false }).catch(() => {});
+    matrix.recordInstant({
+      fromNodeId: config.nodeId,
+      fromNodeName: config.nodeName,
+      toNodeId: config.nodeId,
+      toNodeName: config.nodeName,
+      actionType: 'ai-work',
+      icon: '🌙',
+      actionLabel: 'Tự ngủ Strata & dọn RAM',
+      engine: 'strata',
+      detail: `Đã tự dừng Strata sau ${idleMin} phút rảnh`
+    });
+    invalidateSystemProfileCache();
+    desktopTunnelClient.pushProfilesNow().catch(() => {});
+    touchStrataActivity();
+    console.log(`[Strata Auto-Sleep] Đã tự động dừng Strata & giải phóng RAM/VRAM sau ${idleMin} phút rảnh.`);
+    return { stopped: true, idleMin };
+  } finally {
+    strataIdleStopInFlight = false;
+  }
+}
+
+setInterval(() => {
+  checkStrataIdleAutoStop().catch(() => {});
+}, 30000).unref();
+
 async function getLocalProfile() {
   const base = await getSystemProfile(config, busyState);
   const publicUrl = tunnel.getActivePublicUrl();
@@ -714,6 +786,10 @@ async function getLocalProfile() {
   } else if (config.preferredLocalEngine === 'ollama') {
     await syncLocalStrataInPool(null, { enabled: false });
   }
+  const strataIdleAutoStopMin = getStrataIdleAutoStopMin();
+  const strataIdleRemainingSec = (strataIdleAutoStopMin > 0 && base?.strata?.available)
+    ? Math.max(0, Math.round((strataIdleAutoStopMin * 60 * 1000 - (Date.now() - lastStrataActivityAt)) / 1000))
+    : null;
   return {
     ...base,
     version: APP_VERSION,
@@ -722,6 +798,8 @@ async function getLocalProfile() {
     remoteUrl: publicUrl,
     aiPoolSummary: aiPool.getMeshSummary(),
     ecosystemSummary,
+    strataIdleAutoStopMin,
+    strataIdleRemainingSec,
     nodeSlots: slotToNode,
     nodeSlotsAuthority,
     nodeSlotsUpdatedAt: Number(config.nodeSlotsUpdatedAt || 0)
@@ -2629,6 +2707,7 @@ async function peerFetch(resolved, apiPath, options = {}) {
       : apiPath.includes('/start-ollama') ||
         apiPath.includes('/unload-model') ||
         apiPath.includes('/emergency-stop') ||
+        apiPath.includes('/set-strata-idle') ||
         apiPath.includes('/pull-model')
       ? 30000
       : 12000;
@@ -6848,6 +6927,7 @@ async function handleRequest(req, res) {
       '/api/ai-control/pull-model',
       '/api/ai-control/start-ollama',
       '/api/ai-control/start-strata',
+      '/api/ai-control/set-strata-idle',
       '/api/ai-control/set-local-engine',
       '/api/ai-control/set-role',
       '/api/ai-bus/roster',
@@ -12251,6 +12331,7 @@ async function handleRequest(req, res) {
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
         if (resolved.isSelf) {
+          touchStrataActivity();
           const out = await startLocalStrata(config.strataUrl || 'http://127.0.0.1:11435');
           invalidateSystemProfileCache();
           if (out.strata?.available) {
@@ -12272,6 +12353,34 @@ async function handleRequest(req, res) {
           await discovery.pollTrustedPeers().catch(() => {});
         }
         return sendJson(res, remoteRes.status, data);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-control/set-strata-idle') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const idleMinutes = Math.max(0, Math.min(240, Math.round(Number(body.idleMinutes) || 0)));
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          config.strataIdleAutoStopMin = idleMinutes;
+          saveConfig(config);
+          touchStrataActivity();
+          invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+          return sendJson(res, 200, { ok: true, nodeId: config.nodeId, strataIdleAutoStopMin: idleMinutes });
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/set-strata-idle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 12000,
+          body: JSON.stringify({ idleMinutes })
+        });
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, { strataIdleAutoStopMin: idleMinutes });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, { ...data, nodeId: resolved.node.nodeId });
       }
 
       if (req.method === 'POST' && pathname === '/api/ai-control/set-local-engine') {
@@ -12303,6 +12412,7 @@ async function handleRequest(req, res) {
         };
 
         if (resolved.isSelf) {
+          if (engine === 'strata') touchStrataActivity();
           let rt = null;
           if (body.manageRuntime !== false && (engine === 'strata' || engine === 'ollama')) {
             try {
@@ -14255,6 +14365,7 @@ async function handleRequest(req, res) {
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/start-strata') {
+        touchStrataActivity();
         const out = await startLocalStrata(config.strataUrl || 'http://127.0.0.1:11435');
         invalidateSystemProfileCache();
         if (out.strata?.available) {
@@ -14264,9 +14375,21 @@ async function handleRequest(req, res) {
         return sendJson(res, out.ok ? 200 : 400, out);
       }
 
+      if (req.method === 'POST' && pathname === '/api/peer-ai/set-strata-idle') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const idleMinutes = Math.max(0, Math.min(240, Math.round(Number(body.idleMinutes) || 0)));
+        config.strataIdleAutoStopMin = idleMinutes;
+        saveConfig(config);
+        touchStrataActivity();
+        invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
+        return sendJson(res, 200, { ok: true, strataIdleAutoStopMin: idleMinutes });
+      }
+
       if (req.method === 'POST' && pathname === '/api/peer-ai/set-local-engine') {
         const body = await readJsonBody(req).catch(() => ({}));
         const engine = String(body.engine || 'auto').trim().toLowerCase();
+        if (engine === 'strata') touchStrataActivity();
         if (!['auto', 'ollama', 'strata'].includes(engine)) {
           return sendJson(res, 400, { error: 'Động cơ không hợp lệ.' });
         }

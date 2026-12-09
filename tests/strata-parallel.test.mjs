@@ -499,3 +499,20 @@ test('Strata stays visible in ActivityMatrix when stopped/starting and startLoca
   assert.ok(startingSvc, 'strata-ai chip shows starting state');
   assert.equal(startingSvc.status, 'starting');
 });
+
+test('Strata optional idle auto-sleep (default 24/24 off) is wired in server, Home UI, and Topology', () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, 'public/index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public/app.js'), 'utf8');
+  const topoJs = fs.readFileSync(path.join(ROOT_DIR, 'public/topology-flow.js'), 'utf8');
+  const serverJs = fs.readFileSync(path.join(ROOT_DIR, 'src/server.mjs'), 'utf8');
+
+  assert.match(serverJs, /'\/api\/ai-control\/set-strata-idle'/);
+  assert.match(serverJs, /'\/api\/peer-ai\/set-strata-idle'/);
+  assert.match(serverJs, /checkStrataIdleAutoStop/);
+  assert.match(serverJs, /strataIdleAutoStopMin/);
+
+  assert.match(html, /id="btn-detail-strata-auto-sleep"/);
+  assert.match(appJs, /toggleStrataIdleAutoStop/);
+  assert.match(appJs, /\/api\/ai-control\/set-strata-idle/);
+  assert.match(topoJs, /data-topo-act="toggle-strata-idle"/);
+});
