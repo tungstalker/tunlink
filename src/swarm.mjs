@@ -672,6 +672,7 @@ export class SwarmOrchestrator {
     this._voiceRefineFailedUntil = new Map();
     this._projectVoiceCtxCache = new Map();
     this._jobFileDiffs = new Map();
+    this._jobAbortControllers = new Map();
     this.chatMessages = loadJsonArray(this.chatPath);
     this.conversations = loadJsonArray(this.conversationsPath);
     this.jobs = loadJsonArray(this.jobsPath);
@@ -740,10 +741,32 @@ export class SwarmOrchestrator {
     stage.updatedAt = new Date().toISOString();
   }
 
+  pushJobStep(job, stepId, title, status = 'running', detail = '') {
+    if (!job) return [];
+    if (!Array.isArray(job.progressSteps)) job.progressSteps = [];
+    const now = new Date().toISOString();
+    const idx = job.progressSteps.findIndex((s) => s.id === stepId);
+    const entry = {
+      id: stepId,
+      title: String(title || '').slice(0, 140),
+      status,
+      detail: String(detail || '').slice(0, 200),
+      updatedAt: now
+    };
+    if (idx >= 0) job.progressSteps[idx] = { ...job.progressSteps[idx], ...entry };
+    else job.progressSteps.push(entry);
+    return job.progressSteps;
+  }
+
   cancelJob(jobId) {
     const job = this.getJob(jobId);
     if (!job) throw new Error('Không tìm thấy Workflow / Job.');
     this.cancelledJobs.add(job.id);
+    const abortCtrl = this._jobAbortControllers.get(job.id);
+    if (abortCtrl) {
+      try { abortCtrl.abort(); } catch {}
+      this._jobAbortControllers.delete(job.id);
+    }
     if (job.workflow) job.workflow.cancelled = true;
     for (const sub of job.subtasks || []) {
       if (sub.status === 'pending' || sub.status === 'running') {
@@ -751,17 +774,40 @@ export class SwarmOrchestrator {
         sub.error = 'Đã dừng theo yêu cầu người dùng';
       }
     }
+    if (Array.isArray(job.progressSteps)) {
+      for (const st of job.progressSteps) {
+        if (st.status === 'pending' || st.status === 'running') {
+          st.status = 'cancelled';
+          st.updatedAt = new Date().toISOString();
+        }
+      }
+    }
     this._setWorkflowStage(job, 'execute', 'cancelled');
     this._setWorkflowStage(job, 'done', 'cancelled');
     job.status = 'cancelled';
     job.finishedAt = new Date().toISOString();
-    job.finalSummary = job.finalSummary || '⏹️ Workflow đã được người dùng dừng.';
+    job.finalSummary = '⏹️ Đã dừng Local AI theo yêu cầu.';
     this.saveJobs();
     this.updateChatByJobId(job.id, {
-      text: '⏹️ Workflow đã dừng theo yêu cầu.',
-      meta: { status: 'cancelled' }
+      text: '⏹️ Đã dừng Local AI theo yêu cầu.',
+      meta: { status: 'cancelled', steps: job.progressSteps || [] }
     });
     return job;
+  }
+
+  cancelActiveJobsInConversation(conversationId = '') {
+    const targetConv = String(conversationId || '').trim();
+    const activeStatuses = new Set(['planning', 'running', 'reviewing', 'syncing', 'verifying']);
+    const stoppedJobIds = [];
+    for (const job of this.jobs) {
+      if (!job || !activeStatuses.has(job.status)) continue;
+      if (targetConv && (job.conversationId || DEFAULT_CONVERSATION_ID) !== targetConv) continue;
+      try {
+        this.cancelJob(job.id);
+        stoppedJobIds.push(job.id);
+      } catch {}
+    }
+    return stoppedJobIds;
   }
 
   async retrySubtask(jobId, subtaskId, { targetNodeId = '' } = {}) {
@@ -1773,7 +1819,7 @@ export class SwarmOrchestrator {
   }
 
   // Call a specific node's AI (External API, Auto-Rotate CLI/Account, Local AI, or specific CLI) — works local OR across peer!
-  async callNodeAi({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '' }) {
+  async callNodeAi({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', signal = null, onDelta = null }) {
     const cfg = this.getConfig();
     const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
     if (!resolved) throw new Error(`Không tìm thấy máy AI: ${targetNodeId}`);
@@ -1832,13 +1878,14 @@ export class SwarmOrchestrator {
           let activeMod = useModel;
           let reply;
           try {
-            reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx });
+            reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx, signal, onDelta });
           } catch (err) {
+            if (err?.code === 'JOB_CANCELLED' || signal?.aborted) throw err;
             if (/404|not found/i.test(String(err?.message || ''))) {
               const fb = await resolveLiveOllamaFallback(`${cfg.ollamaUrl}/api/tags`, null, activeMod);
               if (!fb) throw err;
               activeMod = fb;
-              reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, fb, chatMessages, { numCtx });
+              reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, fb, chatMessages, { numCtx, signal, onDelta });
             } else {
               throw err;
             }
@@ -1857,9 +1904,10 @@ export class SwarmOrchestrator {
             this.peerAuthHeaders(resolved.peer),
             remoteMod,
             chatMessages,
-            { numCtx }
+            { numCtx, signal, onDelta }
           );
         } catch (err) {
+          if (err?.code === 'JOB_CANCELLED' || signal?.aborted) throw err;
           if (/404|not found/i.test(String(err?.message || ''))) {
             const fb = await resolveLiveOllamaFallback(
               `${resolved.baseUrl}/api/ai/api/tags`,
@@ -1873,7 +1921,7 @@ export class SwarmOrchestrator {
               this.peerAuthHeaders(resolved.peer),
               fb,
               chatMessages,
-              { numCtx }
+              { numCtx, signal, onDelta }
             );
           } else {
             throw err;
@@ -2569,7 +2617,7 @@ export class SwarmOrchestrator {
     this.activeJobIds.add(job.id);
     this.executeJobAsync(job, roster, nodes)
       .catch((err) => {
-        if (this.cancelledJobs.has(job.id) || job.status === 'cancelled') return;
+        if (this.cancelledJobs.has(job.id) || job.status === 'cancelled' || err?.code === 'JOB_CANCELLED') return;
         job.status = 'error';
         job.error = err.message || 'Lỗi điều phối AI';
         job.finishedAt = new Date().toISOString();
@@ -2589,6 +2637,21 @@ export class SwarmOrchestrator {
   }
 
   async executeJobAsync(job, roster, rawNodes = null) {
+    const jobAbort = new AbortController();
+    this._jobAbortControllers.set(job.id, jobAbort);
+    try {
+      return await this._runExecuteJobAsync(job, roster, rawNodes, jobAbort);
+    } catch (err) {
+      if (this.cancelledJobs.has(job.id) || job.status === 'cancelled' || jobAbort.signal.aborted || err?.code === 'JOB_CANCELLED') {
+        return;
+      }
+      throw err;
+    } finally {
+      this._jobAbortControllers.delete(job.id);
+    }
+  }
+
+  async _runExecuteJobAsync(job, roster, rawNodes = null, jobAbort = null) {
     const cfg = this.getConfig();
     const historyWindow = Math.max(2, Math.min(60, Number(cfg.chatContextMessages) || 16));
     const wf = job.workflow || {
@@ -2714,13 +2777,40 @@ export class SwarmOrchestrator {
       const vmHint = buildVmSummaryForAiPrompt(vmOverview);
       const guideHint = buildGuideContextForAiPrompt(job.instruction);
       const nasPromptBlock = buildNasContextPromptBlock(nasHydrated);
+      this.pushJobStep(job, 'analyze', '🧠 Phân tích yêu cầu & ngữ cảnh', 'running', job.leadAi.nodeName);
+      this.updateChatByJobId(job.id, {
+        text: '⏳ Đang phân tích yêu cầu và chuẩn bị câu trả lời...',
+        meta: { status: job.status, steps: job.progressSteps }
+      });
+
       const directUserPrompt = nasPromptBlock
         ? `${job.instruction}\n\n${nasPromptBlock}`
         : job.instruction;
+      this.pushJobStep(job, 'analyze', '🧠 Phân tích yêu cầu & ngữ cảnh', 'done');
+      this.pushJobStep(job, 'generate', '✍️ Local AI đang soạn câu trả lời', 'running', job.leadAi.model || job.leadAi.engine);
+      this.updateChatByJobId(job.id, {
+        text: '✍️ Đang suy luận và soạn câu trả lời...',
+        meta: { status: job.status, steps: job.progressSteps }
+      });
+
+      let lastStreamPushAt = 0;
       const res = await this.callNodeAi({
         targetNodeId: job.leadAi.nodeId,
         engine: job.leadAi.engine,
         model: job.leadAi.model,
+        signal: jobAbort?.signal || null,
+        onDelta: ({ content }) => {
+          if (this.cancelledJobs.has(job.id) || jobAbort?.signal?.aborted) return;
+          const txt = String(content || '').trim();
+          if (!txt) return;
+          const now = Date.now();
+          if (now - lastStreamPushAt < 450) return;
+          lastStreamPushAt = now;
+          this.updateChatByJobId(job.id, {
+            text: txt,
+            meta: { status: 'running', streaming: true, steps: job.progressSteps }
+          });
+        },
         messages: [
           {
             role: 'system',
@@ -2730,6 +2820,8 @@ export class SwarmOrchestrator {
         ],
         prompt: directUserPrompt
       });
+      if (this.cancelledJobs.has(job.id) || jobAbort?.signal?.aborted) return;
+      this.pushJobStep(job, 'generate', '✍️ Local AI đang soạn câu trả lời', 'done');
 
       let replyText = res.reply;
       if (this.runVmClusterOperation) {
@@ -2869,7 +2961,7 @@ export class SwarmOrchestrator {
       this._setWorkflowStage(job, 'sync', 'skipped');
       this._setWorkflowStage(job, 'done', 'done');
       this.saveJobs();
-      this.updateChatByJobId(job.id, { text: finalReply, meta: { status: 'done' } });
+      this.updateChatByJobId(job.id, { text: finalReply, meta: { status: 'done', steps: job.progressSteps || [] } });
       this.scheduleAutoTitleConversation(job.conversationId, { leadAi: job.leadAi, roster });
       try { this.onJobFinished?.(job); } catch {}
       try {
@@ -2892,7 +2984,12 @@ export class SwarmOrchestrator {
 
     // 2. AUTO SWARM ORCHESTRATION MODE
     this._setWorkflowStage(job, 'plan', 'running', wf.presetName);
+    this.pushJobStep(job, 'plan', '🧠 Phân tích yêu cầu & lập kế hoạch từng bước', 'running', job.leadAi.nodeName);
     this.saveJobs();
+    this.updateChatByJobId(job.id, {
+      text: '🧠 Đang đọc ngữ cảnh dự án và chia công việc thành từng bước rõ ràng...',
+      meta: { status: 'planning', steps: job.progressSteps }
+    });
     let projectTree = [];
     if (job.hostNodeId && job.projectId) {
       const treeFlow = this.matrix?.beginFlow({
@@ -3296,6 +3393,10 @@ export class SwarmOrchestrator {
 
     this._setWorkflowStage(job, 'plan', 'done', `${waves.length} wave`);
     this._setWorkflowStage(job, 'execute', 'running', `Wave 1/${waves.length}`);
+    this.pushJobStep(job, 'plan', '🧠 Lập kế hoạch công việc', 'done', job.planSummary || `${job.subtasks.length} bước`);
+    for (const sub of job.subtasks) {
+      this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'pending', sub.targetNodeName);
+    }
     job.status = 'running';
     this.saveJobs();
     this.postBusMessage({
@@ -3304,9 +3405,22 @@ export class SwarmOrchestrator {
       channel: job.id,
       content: `Kế hoạch (${wf.presetName}): ${job.planSummary} (${job.subtasks.length} việc con / ${waves.length} Wave)`
     });
+    const renderLiveProgressText = (note = '') => {
+      const doneSteps = job.subtasks.filter((s) => s.status === 'done' || s.status === 'warning').length;
+      const stepLines = job.subtasks.map((s, i) => {
+        const ic = s.status === 'done' ? '✅' : s.status === 'warning' ? '⚠️' : s.status === 'error' ? '❌' : s.status === 'running' ? '⏳' : '🕒';
+        return `${ic} Bước ${i + 1}: ${s.title}`;
+      });
+      return [
+        `📋 **Kế hoạch thực hiện:** ${job.planSummary}`,
+        note ? `🔄 *${note}* (${doneSteps}/${job.subtasks.length} bước hoàn tất)` : '',
+        '',
+        ...stepLines
+      ].filter(Boolean).join('\n');
+    };
     this.updateChatByJobId(job.id, {
-      text: `📋 **Kế hoạch điều phối (${wf.presetName}):** ${job.planSummary}\n🔀 Chia thành **${waves.length} Wave** (${job.subtasks.length} việc con) tối ưu theo phần cứng...`,
-      meta: { status: 'running' }
+      text: renderLiveProgressText('Bắt đầu thực hiện bước đầu tiên'),
+      meta: { status: 'running', steps: job.progressSteps }
     });
 
     // 3. Execute DAG waves sequentially; subtasks inside each wave run in parallel!
@@ -3335,9 +3449,14 @@ export class SwarmOrchestrator {
       await Promise.all(
         wave.subtaskIds.map(async (subId) => {
           const sub = subById.get(subId);
-          if (!sub || this.cancelledJobs.has(job.id)) return;
+          if (!sub || this.cancelledJobs.has(job.id) || jobAbort?.signal?.aborted) return;
           sub.status = 'running';
+          this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', sub.targetNodeName);
           this.saveJobs();
+          this.updateChatByJobId(job.id, {
+            text: renderLiveProgressText(`Đang làm: ${sub.title}`),
+            meta: { status: 'running', steps: job.progressSteps }
+          });
 
           // Inject handoff context from completed upstream dependencies
           let effectiveInstruction = sub.instruction;
@@ -3511,6 +3630,13 @@ export class SwarmOrchestrator {
             }
           }
           this.saveJobs();
+          if (!this.cancelledJobs.has(job.id) && !jobAbort?.signal?.aborted) {
+            this.pushJobStep(job, `sub:${sub.id}`, sub.title, sub.status, sub.modifiedFiles?.length ? `${sub.modifiedFiles.length} file` : 'Xong');
+            this.updateChatByJobId(job.id, {
+              text: renderLiveProgressText(sub.status === 'error' ? `Gặp lỗi ở bước: ${sub.title}` : `Đã xong: ${sub.title}`),
+              meta: { status: 'running', steps: job.progressSteps }
+            });
+          }
         })
       );
     }
@@ -3641,6 +3767,10 @@ export class SwarmOrchestrator {
         : `✅ **Hoàn thành điều phối (${wf.presetName} • ${waves.length} Wave):** ${job.planSummary}`);
 
     const lines = [leadHeader, ''];
+    const completedDesc = job.subtasks.length > 0
+      ? `Em đã hoàn tất ${doneCount}/${job.subtasks.length} bước cho yêu cầu **"${job.planSummary || job.instruction.slice(0, 80)}"**${job.appliedFiles?.length ? ` và cập nhật ${job.appliedFiles.length} file (${job.appliedFiles.map((f) => `\`${f}\``).join(', ')})` : ''}. Chi tiết từng bước bên dưới:`
+      : (job.planSummary || 'Đã hoàn thành công việc.');
+    lines.push(completedDesc, '');
     const subCount = job.subtasks.length;
     const perSubLimit = subCount <= 1 ? 60000 : Math.max(1500, Math.floor(12000 / subCount));
     const quoteOutput = (text, limit) => {
@@ -3687,6 +3817,7 @@ export class SwarmOrchestrator {
       text: job.finalSummary,
       meta: {
         status: job.status,
+        steps: job.progressSteps || [],
         appliedFiles: job.appliedFiles,
         fileChanges: job.fileChanges || (job.appliedFiles || []).map((fp) => ({ path: fp, status: 'modified', added: 0, removed: 0 })),
         hostNodeId: job.hostNodeId || '',

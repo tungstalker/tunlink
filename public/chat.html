@@ -469,6 +469,18 @@
           <a href="/?tab=tab-cloud#nas-dropzone" class="btn btn-xs btn-ghost" title="Tải file dung lượng lớn qua Internet lên NAS">📤 Gửi file lớn lên NAS</a>
         </div>
 
+        <!-- Antigravity-Style Prompt Queue Bar -->
+        <div id="chat-queue-bar" class="chat-queue-bar hidden" aria-label="Hàng đợi tin nhắn">
+          <div class="queue-bar-head">
+            <div class="queue-head-left">
+              <strong>📋 Hàng đợi (<span id="chat-queue-count">0</span>)</strong>
+              <span id="chat-queue-hint" class="hdr-sub">Tự động gửi khi tác vụ hiện tại hoàn thành</span>
+            </div>
+            <button type="button" id="btn-queue-clear" class="btn btn-xs btn-ghost" title="Xóa toàn bộ hàng đợi">🧹 Xóa hết</button>
+          </div>
+          <div id="chat-queue-list" class="chat-queue-list"></div>
+        </div>
+
         <form id="chat-form" class="composer composer-card">
           <textarea id="chat-input" rows="1" placeholder="Nhập yêu cầu hoặc bấm micro để nói — chữ sẽ điền vào đây để bạn kiểm tra trước khi gửi..."></textarea>
           <div class="composer-toolbar">
@@ -481,6 +493,7 @@
             </div>
             <div class="composer-tools-right">
               <span id="composer-char-hint" class="composer-char-hint hidden"></span>
+              <button type="button" id="btn-stop-ai" class="btn btn-xs btn-danger stop-ai-btn hidden" title="Ngừng Local AI đang xử lý ngay lập tức">⏹ Ngừng</button>
               <button type="submit" id="btn-send" class="btn btn-primary send-btn">Gửi tin</button>
             </div>
           </div>

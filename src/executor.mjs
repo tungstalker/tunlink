@@ -185,12 +185,36 @@ export async function callOllamaChat(aiEndpoint, authHeaders, model, messages, o
   const totalTimeoutMs = Math.max(idleTimeoutMs, Number(options.totalTimeoutMs) || 30 * 60 * 1000);
   let abortReason = '';
   let idleTimer = null;
+  const externalSignal = options.signal || null;
+  const onExternalAbort = () => {
+    abortReason = 'user-cancelled';
+    controller.abort();
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      const ce = new Error('Đã dừng Local AI theo yêu cầu người dùng.');
+      ce.code = 'JOB_CANCELLED';
+      throw ce;
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   const armIdle = () => {
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => { abortReason = 'idle'; controller.abort(); }, idleTimeoutMs);
   };
   const totalTimer = setTimeout(() => { abortReason = 'total'; controller.abort(); }, totalTimeoutMs);
-  const cleanup = () => { clearTimeout(idleTimer); clearTimeout(totalTimer); };
+  const cleanup = () => {
+    clearTimeout(idleTimer);
+    clearTimeout(totalTimer);
+    if (externalSignal) {
+      try { externalSignal.removeEventListener('abort', onExternalAbort); } catch {}
+    }
+  };
+  const makeCancelledError = () => {
+    const ce = new Error('Đã dừng Local AI theo yêu cầu người dùng.');
+    ce.code = 'JOB_CANCELLED';
+    return ce;
+  };
   const timeoutLabel = () => (abortReason === 'total'
     ? `Vượt giới hạn tổng ${Math.round(totalTimeoutMs / 60000)} phút`
     : `Không nhận được dữ liệu trong ${Math.round(idleTimeoutMs / 1000)}s`);
@@ -211,6 +235,9 @@ export async function callOllamaChat(aiEndpoint, authHeaders, model, messages, o
     });
   } catch (err) {
     cleanup();
+    if (abortReason === 'user-cancelled' || externalSignal?.aborted) {
+      throw makeCancelledError();
+    }
     const detail = err?.name === 'AbortError'
       ? `Quá thời gian chờ (${timeoutLabel()})`
       : (err?.cause?.code || err?.cause?.message || err?.message || 'fetch failed');
@@ -242,6 +269,18 @@ export async function callOllamaChat(aiEndpoint, authHeaders, model, messages, o
   let thinking = '';
   let doneReason = '';
   let buffer = '';
+  let lastDeltaAt = 0;
+  let lastDeltaLen = 0;
+  const onDeltaFn = typeof options.onDelta === 'function' ? options.onDelta : null;
+  const emitDelta = (force = false) => {
+    if (!onDeltaFn) return;
+    const now = Date.now();
+    if (!force && (content.length <= lastDeltaLen || now - lastDeltaAt < 350)) return;
+    if (content.length === lastDeltaLen && !thinking) return;
+    lastDeltaAt = now;
+    lastDeltaLen = content.length;
+    try { onDeltaFn({ content, thinking }); } catch {}
+  };
   const decoder = new TextDecoder();
   const handleLine = (line) => {
     const trimmed = line.trim();
@@ -252,6 +291,7 @@ export async function callOllamaChat(aiEndpoint, authHeaders, model, messages, o
     if (obj?.message?.content) content += obj.message.content;
     if (obj?.message?.thinking) thinking += obj.message.thinking;
     if (obj?.done) doneReason = obj.done_reason || doneReason || 'stop';
+    emitDelta(false);
   };
   try {
     for await (const chunk of res.body) {
@@ -265,8 +305,12 @@ export async function callOllamaChat(aiEndpoint, authHeaders, model, messages, o
     }
     buffer += decoder.decode();
     if (buffer) handleLine(buffer);
+    emitDelta(true);
   } catch (err) {
     cleanup();
+    if (abortReason === 'user-cancelled' || externalSignal?.aborted) {
+      throw makeCancelledError();
+    }
     if (err?.name === 'AbortError' || abortReason) {
       // Keep partial answer instead of throwing it away.
       if (content.trim()) {

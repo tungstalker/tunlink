@@ -238,7 +238,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.28';
+let APP_VERSION = '5.18.29';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -5495,6 +5495,22 @@ async function handleRequest(req, res) {
           sender: body.sender || (isLocalRequest(req) ? 'Bạn (PC)' : 'Bạn (Điện thoại)')
         });
         return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/stop') {
+        try {
+          const body = await readJsonBody(req).catch(() => ({}));
+          const jobId = String(body?.jobId || '').trim();
+          const conversationId = String(body?.conversationId || '').trim();
+          if (jobId) {
+            const job = swarm.cancelJob(jobId);
+            return sendJson(res, 200, { ok: true, stoppedJobIds: [job.id] });
+          }
+          const stoppedJobIds = swarm.cancelActiveJobsInConversation(conversationId);
+          return sendJson(res, 200, { ok: true, stoppedJobIds });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Không thể dừng tác vụ AI.' });
+        }
       }
 
       if (req.method === 'GET' && pathname === '/api/chat/voice/capabilities') {

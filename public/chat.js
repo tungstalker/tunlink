@@ -965,8 +965,8 @@ function scheduleChatPoll() {
   pollTimer = null;
   if (document.hidden) return;
   if (document.getElementById('chat-view')?.classList.contains('hidden')) return;
-  const activeJobs = Number(chatState?.liveMatrix?.activeCount) || 0;
-  const delay = activeJobs > 0 ? 2200 : 4200;
+  const activeJobs = Number(chatState?.liveMatrix?.activeCount) || (getActiveConversationJob() ? 1 : 0);
+  const delay = activeJobs > 0 ? 950 : 3500;
   pollTimer = setTimeout(() => {
     fetchChatState();
   }, delay);
@@ -1012,7 +1012,14 @@ async function fetchChatState() {
         return;
       }
       if (!res.ok) return;
-      chatState = await res.json();
+      const incoming = await res.json();
+      if (optimisticPendingTurn && optimisticPendingTurn.convId === (activeConversationId || incoming?.activeConversationId)) {
+        const alreadyInServer = (incoming.messages || []).some((m) => m.role === 'user' && m.text === optimisticPendingTurn.userMsg.text && Math.abs(new Date(m.createdAt).getTime() - optimisticPendingTurn.createdAt) < 15000);
+        if (!alreadyInServer && Array.isArray(incoming.messages)) {
+          incoming.messages = [...incoming.messages, optimisticPendingTurn.userMsg, optimisticPendingTurn.assistantMsg];
+        }
+      }
+      chatState = incoming;
       syncActiveConversationWithState();
       renderState();
     } catch {
@@ -1037,6 +1044,7 @@ function renderState() {
   renderRosterControls(roster, chatState.leadAi);
   renderWorkspaceTree(roster, chatState.conversations || []);
   renderMessages(chatState.messages || [], chatState.jobs || []);
+  syncComposerRunState();
   renderChatMatrix(chatState.liveMatrix);
   renderDailyTasksModule(chatState.dailyTasks);
   renderDockAuxModules(chatState);
@@ -1756,10 +1764,15 @@ function collectMessageFileChanges(msg, job, parsed) {
 function renderMessages(messages, jobs) {
   const jobMap = new Map(jobs.map((j) => [j.id, j]));
   const fp = JSON.stringify({
-    m: messages.map((x) => [x.id, x.text, x.updatedAt || x.createdAt, x.meta?.status, (x.meta?.fileChanges || []).length]),
+    m: messages.map((x) => [
+      x.id, x.text, x.updatedAt || x.createdAt, x.meta?.status,
+      (x.meta?.fileChanges || []).length,
+      (x.meta?.steps || []).map((s) => `${s.id}:${s.status}:${s.detail || ''}`).join('|')
+    ]),
     j: jobs.slice(0, 12).map((j) => [
       j.id, j.status, j.finishedAt, j.planSummary, j.error,
-      (j.subtasks || []).map((s) => [s.id, s.status, s.output?.length || 0, s.modifiedFiles?.length || 0])
+      (j.subtasks || []).map((s) => [s.id, s.status, s.output?.length || 0, s.modifiedFiles?.length || 0]),
+      (j.progressSteps || []).map((s) => `${s.id}:${s.status}:${s.detail || ''}`).join('|')
     ]),
     exp: Array.from(expandedMsgIds),
     trays: Array.from(openFilesTrayMsgIds),
@@ -1847,10 +1860,22 @@ function renderMessages(messages, jobs) {
       : '';
 
     let bubbleHtml = `<div class="bubble">${esc(m.text)}</div>`;
+    let stepsHtml = '';
     let extraJobHtml = jobHtml;
     let footerHtml = '';
 
     if (isAssistant) {
+      const steps = Array.isArray(m.meta?.steps) && m.meta.steps.length > 0
+        ? m.meta.steps
+        : (Array.isArray(job?.progressSteps) ? job.progressSteps : []);
+      const activeRun = ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(m.meta?.status || job?.status);
+      if (steps.length > 0 && (activeRun || expandedMsgIds.has(m.id))) {
+        stepsHtml = `<div class="msg-steps-box">${steps.map((st) => {
+          const ic = st.status === 'done' ? '✅' : st.status === 'error' ? '❌' : st.status === 'cancelled' ? '⏹️' : st.status === 'warning' ? '⚠️' : st.status === 'running' ? '⏳' : '🕒';
+          const det = st.detail ? `<span class="msg-step-detail">(${esc(st.detail)})</span>` : '';
+          return `<div class="msg-step-row st-${esc(st.status || 'pending')}"><span>${ic}</span><span>${esc(st.title)}</span>${det}</div>`;
+        }).join('')}</div>`;
+      }
       const parsed = parseAssistantResponse(m.text);
       const isExpanded = expandedMsgIds.has(m.id);
       const fileChanges = collectMessageFileChanges(m, job, parsed);
@@ -1900,6 +1925,7 @@ function renderMessages(messages, jobs) {
           <span class="msg-meta">${unreadDotHtml}${esc(m.sender)} • ${esc(displayTime)}${latestTag}</span>
           ${speakBtn}
         </div>
+        ${stepsHtml}
         ${bubbleHtml}
         ${footerHtml}
         ${extraJobHtml}
@@ -2635,14 +2661,197 @@ chatInput.addEventListener('input', () => {
 chatInput.addEventListener('paste', () => setTimeout(syncChatInputHeight, 0));
 window.addEventListener('resize', syncChatInputHeight);
 
-async function submitChatMessage(rawText, { fromVoice = false } = {}) {
+const PROMPT_QUEUE_STORAGE_KEY = 'tunlink_chat_prompt_queues_v1';
+const ACTIVE_JOB_STATUSES = new Set(['planning', 'running', 'reviewing', 'syncing', 'verifying']);
+let promptQueuesByConv = {};
+try {
+  promptQueuesByConv = JSON.parse(sessionStorage.getItem(PROMPT_QUEUE_STORAGE_KEY) || '{}') || {};
+} catch {
+  promptQueuesByConv = {};
+}
+let optimisticPendingTurn = null;
+let wasConvBusy = false;
+let queuePausedByStop = false;
+let queueAutoDispatching = false;
+
+function savePromptQueues() {
+  try {
+    sessionStorage.setItem(PROMPT_QUEUE_STORAGE_KEY, JSON.stringify(promptQueuesByConv));
+  } catch {}
+}
+
+function getConvQueue(convId = activeConversationId || 'conv-default') {
+  const key = convId || 'conv-default';
+  if (!Array.isArray(promptQueuesByConv[key])) promptQueuesByConv[key] = [];
+  return promptQueuesByConv[key];
+}
+
+function getActiveConversationJob() {
+  if (optimisticPendingTurn && (!activeConversationId || optimisticPendingTurn.convId === activeConversationId)) {
+    return { id: optimisticPendingTurn.jobId || '', status: 'running', optimistic: true };
+  }
+  const jobs = chatState?.jobs || [];
+  const convId = activeConversationId || chatState?.activeConversationId || 'conv-default';
+  return jobs.find((j) => j && ACTIVE_JOB_STATUSES.has(j.status) && ((j.conversationId || 'conv-default') === convId)) || null;
+}
+
+function renderPromptQueueBar() {
+  const bar = document.getElementById('chat-queue-bar');
+  const countEl = document.getElementById('chat-queue-count');
+  const hintEl = document.getElementById('chat-queue-hint');
+  const listEl = document.getElementById('chat-queue-list');
+  if (!bar || !listEl) return;
+  const q = getConvQueue();
+  if (q.length === 0) {
+    bar.classList.add('hidden');
+    listEl.innerHTML = '';
+    return;
+  }
+  bar.classList.remove('hidden');
+  if (countEl) countEl.textContent = String(q.length);
+  if (hintEl) {
+    hintEl.textContent = queuePausedByStop
+      ? 'Đã tạm dừng — bấm ⚡ Gửi ngay để chạy tiếp'
+      : 'Tự động gửi khi tác vụ hiện tại hoàn thành';
+  }
+  listEl.innerHTML = q.map((item, idx) => `
+    <div class="queue-item" data-queue-id="${esc(item.id)}">
+      <div class="queue-item-main">
+        <span class="queue-item-idx">#${idx + 1}</span>
+        <span class="queue-item-text" title="${esc(item.text)}">${esc(item.text)}</span>
+      </div>
+      <div class="queue-item-actions">
+        <button type="button" class="queue-send-now-btn" onclick="sendQueuedPromptNow('${esc(item.id)}')" title="Dừng tác vụ đang chạy (nếu có) và gửi yêu cầu này ngay">⚡ Gửi ngay</button>
+        <button type="button" class="queue-remove-btn" onclick="removeQueuedPrompt('${esc(item.id)}')" title="Xóa khỏi hàng đợi">✕</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+function enqueuePrompt(text, { fromVoice = false } = {}) {
+  const clean = String(text || '').trim();
+  if (!clean) return;
+  const q = getConvQueue();
+  q.push({
+    id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    text: clean,
+    fromVoice: Boolean(fromVoice),
+    createdAt: new Date().toISOString()
+  });
+  queuePausedByStop = false;
+  savePromptQueues();
+  chatInput.value = '';
+  lastVoiceRefineUndo = null;
+  isRefiningVoice = false;
+  refineSeq += 1;
+  syncChatInputHeight();
+  renderPromptQueueBar();
+  showToast(`📥 Đã thêm vào hàng đợi (#${q.length}). Tự động gửi khi xong hoặc bấm "⚡ Gửi ngay".`);
+}
+
+window.removeQueuedPrompt = function (itemId) {
+  const q = getConvQueue();
+  const next = q.filter((x) => x.id !== itemId);
+  promptQueuesByConv[activeConversationId || 'conv-default'] = next;
+  savePromptQueues();
+  renderPromptQueueBar();
+};
+
+document.getElementById('btn-queue-clear')?.addEventListener('click', () => {
+  promptQueuesByConv[activeConversationId || 'conv-default'] = [];
+  savePromptQueues();
+  renderPromptQueueBar();
+});
+
+async function stopActiveChatJob({ silent = false } = {}) {
+  queuePausedByStop = true;
+  if (typeof stopSpeaking === 'function') stopSpeaking();
+  const activeJob = getActiveConversationJob();
+  optimisticPendingTurn = null;
+  try {
+    const res = await fetch('/api/chat/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jobId: activeJob?.id || '',
+        conversationId: activeConversationId || ''
+      })
+    });
+    if (res.ok && !silent) {
+      showToast('⏹️ Đã dừng Local AI.');
+    }
+  } catch (err) {
+    if (!silent) showToast(`❌ Không dừng được: ${err?.message || 'Lỗi mạng'}`);
+  }
+  lastMsgFingerprint = '';
+  await fetchChatState();
+  syncComposerRunState();
+}
+
+window.sendQueuedPromptNow = async function (itemId) {
+  const convKey = activeConversationId || 'conv-default';
+  const q = getConvQueue(convKey);
+  const idx = q.findIndex((x) => x.id === itemId);
+  if (idx === -1) return;
+  const [item] = q.splice(idx, 1);
+  promptQueuesByConv[convKey] = q;
+  savePromptQueues();
+  queuePausedByStop = false;
+  renderPromptQueueBar();
+
+  const busy = getActiveConversationJob();
+  if (busy) {
+    await stopActiveChatJob({ silent: true });
+  }
+  await submitChatMessage(item.text, { fromVoice: item.fromVoice, forceNow: true });
+};
+
+function syncComposerRunState() {
+  const activeJob = getActiveConversationJob();
+  const isBusy = Boolean(activeJob);
+  const stopBtn = document.getElementById('btn-stop-ai');
+  const sendBtn = document.getElementById('btn-send');
+  if (stopBtn) stopBtn.classList.toggle('hidden', !isBusy);
+  if (sendBtn) {
+    sendBtn.disabled = false;
+    sendBtn.textContent = isBusy ? '📥 Xếp hàng đợi' : 'Gửi tin';
+    sendBtn.title = isBusy
+      ? 'Thêm tin nhắn vào hàng đợi (chờ xong tự gửi, hoặc bấm ⚡ Gửi ngay)'
+      : 'Gửi tin nhắn';
+  }
+  renderPromptQueueBar();
+
+  if (wasConvBusy && !isBusy && !queuePausedByStop && !queueAutoDispatching) {
+    const convKey = activeConversationId || 'conv-default';
+    const q = getConvQueue(convKey);
+    if (q.length > 0) {
+      const next = q.shift();
+      promptQueuesByConv[convKey] = q;
+      savePromptQueues();
+      renderPromptQueueBar();
+      queueAutoDispatching = true;
+      Promise.resolve(submitChatMessage(next.text, { fromVoice: next.fromVoice, forceNow: true }))
+        .finally(() => { queueAutoDispatching = false; });
+    }
+  }
+  wasConvBusy = isBusy;
+}
+
+document.getElementById('btn-stop-ai')?.addEventListener('click', () => stopActiveChatJob());
+
+async function submitChatMessage(rawText, { fromVoice = false, forceNow = false } = {}) {
   const text = String(rawText || '').trim();
   if (!text) {
     chatInput?.focus();
     return;
   }
 
-  const btn = document.getElementById('btn-send');
+  if (!forceNow && getActiveConversationJob()) {
+    enqueuePrompt(text, { fromVoice });
+    return;
+  }
+
+  queuePausedByStop = false;
   const mode = document.getElementById('sel-mode')?.value || 'swarm';
   let leadAi = null;
   try { leadAi = JSON.parse(document.getElementById('sel-lead-ai')?.value || 'null'); } catch {}
@@ -2650,14 +2859,49 @@ async function submitChatMessage(rawText, { fromVoice = false } = {}) {
   try { proj = JSON.parse(document.getElementById('sel-project')?.value || '{}'); } catch {}
   const nasFolder = document.getElementById('sel-chat-nas-folder')?.value || '';
   const allyChoice = getCurrentProjectAllianceSelection();
+  const senderLabel = fromVoice
+    ? (isLocalClient ? '🎙️ Bạn (Giọng nói máy tính)' : '🎙️ Bạn (Giọng nói điện thoại)')
+    : (isLocalClient ? 'Bạn (PC)' : 'Bạn (Điện thoại)');
 
-  if (btn) btn.disabled = true;
+  // Optimistic instant prompt + live AI placeholder rendering BEFORE network fetch
+  const nowIso = new Date().toISOString();
+  const optConvId = activeConversationId || chatState?.activeConversationId || 'conv-default';
+  const optUserMsg = {
+    id: `opt-u-${Date.now()}`,
+    conversationId: optConvId,
+    role: 'user',
+    sender: senderLabel,
+    text,
+    createdAt: nowIso
+  };
+  const optBotMsg = {
+    id: `opt-a-${Date.now()}`,
+    conversationId: optConvId,
+    role: 'assistant',
+    sender: `🤖 ${leadAi?.model || 'Local AI'}`,
+    text: '⏳ Đang tiếp nhận yêu cầu và phân tích...',
+    createdAt: nowIso,
+    meta: {
+      status: 'running',
+      steps: [{ id: 'analyze', title: '🧠 Tiếp nhận yêu cầu', status: 'running', detail: '' }]
+    }
+  };
+  optimisticPendingTurn = { convId: optConvId, userMsg: optUserMsg, assistantMsg: optBotMsg, createdAt: Date.now() };
+  if (chatState && Array.isArray(chatState.messages)) {
+    chatState.messages = [...chatState.messages, optUserMsg, optBotMsg];
+    lastMsgFingerprint = '';
+    renderMessages(chatState.messages, chatState.jobs || []);
+  }
+
   chatInput.value = '';
   lastVoiceRefineUndo = null;
   isRefiningVoice = false;
   refineSeq += 1;
   syncChatInputHeight();
+  syncComposerRunState();
   pinnedToLatest = true;
+  scrollToLatest(true);
+
   try {
     const res = await fetch('/api/chat/send', {
       method: 'POST',
@@ -2680,14 +2924,22 @@ async function submitChatMessage(rawText, { fromVoice = false } = {}) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      optimisticPendingTurn = null;
+      if (chatState && Array.isArray(chatState.messages)) {
+        chatState.messages = chatState.messages.filter((m) => m.id !== optUserMsg.id && m.id !== optBotMsg.id);
+        lastMsgFingerprint = '';
+        renderMessages(chatState.messages, chatState.jobs || []);
+      }
       if (res.status === 401 && typeof showLogin === 'function') {
         showLogin(data.error || 'Phiên đăng nhập đã hết hạn, vui lòng mở khóa lại.');
       }
       showToast(`❌ ${data.error || `Lỗi gửi tin (HTTP ${res.status})`}`);
       chatInput.value = text;
       syncChatInputHeight();
+      syncComposerRunState();
       return;
     }
+    optimisticPendingTurn = null;
     if (data.conversation?.id) {
       activeConversationId = data.conversation.id;
       saveActiveConversationForWorkspace(getActiveWorkspaceKey(), activeConversationId);
@@ -2702,11 +2954,17 @@ async function submitChatMessage(rawText, { fromVoice = false } = {}) {
     await fetchChatState();
     scrollToLatest(true);
   } catch (err) {
+    optimisticPendingTurn = null;
+    if (chatState && Array.isArray(chatState.messages)) {
+      chatState.messages = chatState.messages.filter((m) => m.id !== optUserMsg.id && m.id !== optBotMsg.id);
+      lastMsgFingerprint = '';
+      renderMessages(chatState.messages, chatState.jobs || []);
+    }
     chatInput.value = text;
     syncChatInputHeight();
     showToast(`❌ Không gửi được tin nhắn: ${err?.message || 'Lỗi kết nối máy chủ'}`);
   } finally {
-    if (btn) btn.disabled = false;
+    syncComposerRunState();
   }
 }
 

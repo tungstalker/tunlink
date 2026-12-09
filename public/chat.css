@@ -3135,3 +3135,190 @@ html[data-theme="light"] .diff-line.diff-hunk {
   font-family: inherit;
   font-size: 0.82rem;
 }
+
+/* =====================================================================
+   Antigravity-Style Prompt Queue, Stop Button & Live Step Progress
+   ===================================================================== */
+.stop-ai-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(239, 68, 68, 0.22) !important;
+  border: 1px solid rgba(248, 113, 113, 0.72) !important;
+  color: #fecaca !important;
+  font-weight: 700;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.stop-ai-btn:hover {
+  background: rgba(239, 68, 68, 0.36) !important;
+  color: #ffffff !important;
+}
+.stop-ai-btn.hidden {
+  display: none !important;
+}
+
+.chat-queue-bar {
+  width: 100%;
+  max-width: 920px;
+  margin: 0 auto 8px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(15, 23, 42, 0.9);
+  border-radius: 12px;
+  padding: 8px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chat-queue-bar.hidden {
+  display: none !important;
+}
+.queue-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.queue-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+}
+.chat-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 165px;
+  overflow-y: auto;
+}
+.queue-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: rgba(30, 41, 59, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+.queue-item-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+.queue-item-idx {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #7dd3fc;
+  background: rgba(14, 165, 233, 0.18);
+  padding: 1px 6px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+.queue-item-text {
+  font-size: 0.81rem;
+  color: #e2e8f0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.queue-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.queue-send-now-btn {
+  appearance: none;
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  border-radius: 7px;
+  padding: 3px 9px;
+  font-size: 0.73rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.queue-send-now-btn:hover {
+  background: rgba(16, 185, 129, 0.34);
+  color: #ecfdf5;
+}
+.queue-remove-btn {
+  appearance: none;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: transparent;
+  color: #94a3b8;
+  border-radius: 7px;
+  padding: 3px 7px;
+  font-size: 0.73rem;
+  cursor: pointer;
+}
+.queue-remove-btn:hover {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.55);
+}
+
+.msg-steps-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 10px;
+  margin-bottom: 4px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  font-size: 0.77rem;
+}
+.msg-step-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #cbd5e1;
+}
+.msg-step-row.st-running {
+  color: #fde68a;
+  font-weight: 600;
+}
+.msg-step-row.st-done {
+  color: #a7f3d0;
+}
+.msg-step-row.st-cancelled,
+.msg-step-row.st-error {
+  color: #fca5a5;
+}
+.msg-step-detail {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+html[data-theme="light"] .chat-queue-bar {
+  background: #f1f5f9;
+}
+html[data-theme="light"] .queue-item {
+  background: #ffffff;
+}
+html[data-theme="light"] .queue-item-text {
+  color: #0f172a;
+}
+html[data-theme="light"] .msg-steps-box {
+  background: #f8fafc;
+}
+html[data-theme="light"] .msg-step-row {
+  color: #334155;
+}
+html[data-theme="light"] .msg-step-row.st-running {
+  color: #b45309;
+}
+html[data-theme="light"] .msg-step-row.st-done {
+  color: #047857;
+}
+html[data-theme="light"] .stop-ai-btn {
+  color: #b91c1c !important;
+  background: rgba(239, 68, 68, 0.12) !important;
+}
