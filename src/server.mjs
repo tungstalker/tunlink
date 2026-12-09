@@ -240,7 +240,18 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.30';
+let APP_VERSION = '5.18.32';
+try {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
+  const pkgVer = String(pkg?.version || '').trim();
+  if (/^\d+\.\d+\.\d+$/.test(pkgVer)) {
+    const pa = pkgVer.split('.').map(Number);
+    const pb = APP_VERSION.split('.').map(Number);
+    if (pa[0] > pb[0] || (pa[0] === pb[0] && (pa[1] > pb[1] || (pa[1] === pb[1] && pa[2] > pb[2])))) {
+      APP_VERSION = pkgVer;
+    }
+  }
+} catch {}
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH

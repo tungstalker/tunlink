@@ -621,5 +621,10 @@ test('Structural wiring: config load order, peer-portal PIN grant, and frontend 
   assert.match(postGrantSlice, /grantControlOnLocalBaseWithAutoUpdate\(/);
   const grantHubSlice = appJs.slice(appJs.indexOf('window.grantHubControlOnLocalAgent ='), appJs.indexOf('window.revokeHubControlOnLocalAgent ='));
   assert.match(grantHubSlice, /grantControlOnLocalBaseWithAutoUpdate\(/);
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
+  const appVerMatch = serverMjs.match(/(?:const|let)\s+APP_VERSION\s*=\s*'([^']+)';/);
+  assert.ok(appVerMatch, 'APP_VERSION literal must exist in src/server.mjs');
+  assert.equal(appVerMatch[1], pkg.version, 'src/server.mjs APP_VERSION must match package.json version');
 });
 
