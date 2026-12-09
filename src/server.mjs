@@ -220,7 +220,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.17';
+let APP_VERSION = '5.18.18';
 const PORT_CONFLICT_CODE = 76;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
@@ -605,6 +605,7 @@ async function getLocalProfile() {
 const agentTunnel = new AgentTunnelManager({
   getConfig: () => config,
   getLocalMacInfo: () => syncSelfMacToConfig(),
+  isPeerControlAllowed: (peerId) => isPeerControlAllowed(config, peerId),
   onPeerUpdated: (nodeId, profile) => {
     const peer = config.trustedPeers?.[nodeId];
     if (peer) {
@@ -3954,7 +3955,8 @@ async function handleRequest(req, res) {
           platform: p.platform || 'unknown',
           macAddress: p.macAddress || '',
           macAddresses: Array.isArray(p.macAddresses) ? p.macAddresses : (p.macAddress ? [p.macAddress] : []),
-          broadcastIp: p.broadcastIp || '255.255.255.255'
+          broadcastIp: p.broadcastIp || '255.255.255.255',
+          controlAllowed: false
         }));
       return sendJson(res, 200, {
         ok: true,
@@ -3967,6 +3969,7 @@ async function handleRequest(req, res) {
         hubMacAddress: hubMacInfo.macAddress,
         hubMacAddresses: hubMacInfo.macAddresses,
         hubBroadcastIp: hubMacInfo.broadcastIp,
+        controlAllowed: isPeerControlAllowed(config, nodeId),
         knownPeers,
         halfSecretB,
         wsPath: '/api/agent/ws'
@@ -8964,6 +8967,7 @@ async function handleRequest(req, res) {
           return sendJson(res, 400, { error: result.error }, pinCors);
         }
         saveConfig(config);
+        agentTunnel.notifyControlAcl(body.nodeId, true);
         return sendJson(res, 200, {
           ok: true,
           entry: result.entry,
@@ -8979,6 +8983,7 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         const result = revokePeerControl(config, body.nodeId);
         saveConfig(config);
+        agentTunnel.notifyControlAcl(body.nodeId, false);
         return sendJson(res, 200, {
           ok: true,
           removed: result.removed,
@@ -12110,6 +12115,7 @@ async function handleRequest(req, res) {
         }
         const resRevoke = revokePeerControl(config, auth.peerNodeId);
         saveConfig(config);
+        agentTunnel.notifyControlAcl(auth.peerNodeId, false);
         return sendJson(res, 200, {
           ok: true,
           revoked: Boolean(resRevoke.removed),
@@ -12146,6 +12152,7 @@ async function handleRequest(req, res) {
         }
         pairing.clearFailures(clientIp);
         saveConfig(config);
+        agentTunnel.notifyControlAcl(auth.peerNodeId, true);
         return sendJson(res, 200, {
           ok: true,
           granted: true,

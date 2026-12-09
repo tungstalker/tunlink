@@ -49,6 +49,10 @@ object RustBridge {
     external fun nativeUnpairHub(hubId: String): String
     external fun nativeWakeTarget(targetNodeId: String): String
     external fun nativeNotifyNetworkChanged()
+    external fun nativeRefreshHubControl(hubNodeId: String): String
+    external fun nativeUnlockHubControl(hubNodeId: String, pin: String): String
+    external fun nativeRelinquishHubControl(hubNodeId: String): String
+    external fun nativeControlHubPc(hubNodeId: String, action: String): String
 
     fun ensureStarted(context: Context): String {
         val ctx = context.applicationContext

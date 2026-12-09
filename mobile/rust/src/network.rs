@@ -307,11 +307,22 @@ async fn run_single_hub_tunnel(state: Arc<AppState>, hub_node_id: String) {
                                     .get("knownPeers")
                                     .and_then(|p| serde_json::from_value(p.clone()).ok())
                                     .unwrap_or_default();
+                                if let Some(allowed) = v.get("controlAllowed").and_then(|b| b.as_bool()) {
+                                    state.set_hub_control_allowed(&hub.hub_node_id, allowed);
+                                }
                                 if !hub_mac.is_empty() || !peers.is_empty() {
                                     state.update_hub_mac_and_peers(&hub.hub_node_id, hub_mac, &hub_macs, hub_bcast, peers);
                                     if !hub_mac.is_empty() {
                                         state.push_log(format!("💾 Đã tự lưu MAC máy {} ({})", hub.hub_node_name, hub_mac));
                                     }
+                                }
+                            } else if mtype == "acl_update" {
+                                let allowed = v.get("controlAllowed").and_then(|b| b.as_bool()).unwrap_or(false);
+                                state.set_hub_control_allowed(&hub.hub_node_id, allowed);
+                                if allowed {
+                                    state.push_log(format!("✅ PC {} đã cấp quyền điều khiển!", hub.hub_node_name));
+                                } else {
+                                    state.push_log(format!("🔒 PC {} đã thu hồi quyền điều khiển!", hub.hub_node_name));
                                 }
                             } else if mtype == "req" {
                                 let req_id = v.get("id").and_then(|s| s.as_str()).unwrap_or("").to_string();
@@ -513,6 +524,10 @@ pub async fn join_by_uri(state: Arc<AppState>, raw_uri: &str) -> Result<Value, S
                     .and_then(|p| serde_json::from_value(p.clone()).ok())
                     .unwrap_or_default();
 
+                let control_allowed = data
+                    .get("controlAllowed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let hub_record = TrustedHub {
                     hub_node_id: hub_id.clone(),
                     hub_node_name: hub_name.clone(),
@@ -524,6 +539,7 @@ pub async fn join_by_uri(state: Arc<AppState>, raw_uri: &str) -> Result<Value, S
                     mac_address: hub_mac.clone(),
                     mac_addresses: hub_macs.clone(),
                     broadcast_ip: hub_bcast.clone(),
+                    control_allowed,
                     paired_at: chrono::Utc::now().to_rfc3339(),
                 };
                 state.add_hub(hub_record);
@@ -557,4 +573,183 @@ pub async fn join_by_uri(state: Arc<AppState>, raw_uri: &str) -> Result<Value, S
     state.push_log(format!("❌ {}", final_err));
     emit_log("error", &final_err);
     Err(final_err)
+}
+
+fn hub_http_candidates(hub: &TrustedHub) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in [&hub.lan_url, &hub.ts_url, &hub.pub_url] {
+        let clean = raw.trim().trim_end_matches('/').to_string();
+        if (clean.starts_with("http://") || clean.starts_with("https://")) && !out.contains(&clean) {
+            out.push(clean);
+        }
+    }
+    out
+}
+
+async fn call_hub_peer_api(
+    state: &Arc<AppState>,
+    hub_node_id: &str,
+    method: reqwest::Method,
+    api_path: &str,
+    body: Option<Value>,
+) -> Result<(u16, Value, TrustedHub), String> {
+    let (self_node_id, hub) = {
+        let cfg = state.config.read().unwrap();
+        let Some(h) = cfg.hubs.get(hub_node_id).cloned() else {
+            return Err("Không tìm thấy Hub TunLink này.".to_string());
+        };
+        (cfg.node_id.clone(), h)
+    };
+    let candidates = hub_http_candidates(&hub);
+    if candidates.is_empty() {
+        return Err("Hub chưa có địa chỉ HTTP hợp lệ.".to_string());
+    }
+
+    let mut last_err = String::from("Không kết nối được tới PC Hub.");
+    for base in candidates {
+        let is_private = base.starts_with("http://192.168.")
+            || base.starts_with("http://10.")
+            || base.starts_with("http://172.")
+            || base.starts_with("http://100.");
+        let client = reqwest::Client::builder()
+            .connect_timeout(if is_private { Duration::from_secs(2) } else { Duration::from_secs(5) })
+            .timeout(if is_private { Duration::from_secs(4) } else { Duration::from_secs(10) })
+            .build()
+            .map_err(|e| format!("HTTP client error: {}", e))?;
+
+        let url = format!("{}{}", base, api_path);
+        let mut req = client
+            .request(method.clone(), &url)
+            .header("X-TunLink-Node", &self_node_id)
+            .header("Authorization", format!("Bearer {}", hub.shared_secret));
+        if let Some(ref b) = body {
+            req = req.json(b);
+        }
+
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let data: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+                return Ok((status, data, hub));
+            }
+            Err(e) => {
+                last_err = format!("{}: {}", base, e);
+            }
+        }
+    }
+    Err(last_err)
+}
+
+pub async fn refresh_hub_control_acl(state: Arc<AppState>, hub_node_id: &str) -> Result<Value, String> {
+    let (status, data, hub) = call_hub_peer_api(
+        &state,
+        hub_node_id,
+        reqwest::Method::GET,
+        "/api/control-acl/status",
+        None,
+    )
+    .await?;
+    if status < 200 || status >= 300 {
+        let msg = data.get("error").and_then(|v| v.as_str()).unwrap_or("Không kiểm tra được quyền từ PC.");
+        return Err(msg.to_string());
+    }
+    let allowed = data.get("allowed").and_then(|v| v.as_bool()).unwrap_or(false);
+    state.set_hub_control_allowed(hub_node_id, allowed);
+    state.push_log(if allowed {
+        format!("✅ PC {} đang cấp quyền điều khiển", hub.hub_node_name)
+    } else {
+        format!("🔒 PC {} chưa cấp quyền điều khiển", hub.hub_node_name)
+    });
+    Ok(json!({
+        "ok": true,
+        "allowed": allowed,
+        "targetNodeId": hub_node_id,
+        "targetNodeName": hub.hub_node_name
+    }))
+}
+
+pub async fn unlock_hub_control_acl(
+    state: Arc<AppState>,
+    hub_node_id: &str,
+    pin: &str,
+) -> Result<Value, String> {
+    let (status, data, hub) = call_hub_peer_api(
+        &state,
+        hub_node_id,
+        reqwest::Method::POST,
+        "/api/control-acl/unlock",
+        Some(json!({ "pin": pin })),
+    )
+    .await?;
+    if status >= 200 && status < 300 {
+        state.set_hub_control_allowed(hub_node_id, true);
+        state.push_log(format!("🔓 Đã mở khóa quyền điều khiển PC {} qua PIN!", hub.hub_node_name));
+        return Ok(data);
+    }
+    let msg = data.get("error").and_then(|v| v.as_str()).unwrap_or("Mã PIN điều khiển không đúng.");
+    Err(msg.to_string())
+}
+
+pub async fn relinquish_hub_control_acl(state: Arc<AppState>, hub_node_id: &str) -> Result<Value, String> {
+    let (status, data, hub) = call_hub_peer_api(
+        &state,
+        hub_node_id,
+        reqwest::Method::POST,
+        "/api/control-acl/relinquish",
+        Some(json!({})),
+    )
+    .await?;
+    if status >= 200 && status < 300 {
+        state.set_hub_control_allowed(hub_node_id, false);
+        state.push_log(format!("🔒 Đã tự bỏ quyền điều khiển PC {}", hub.hub_node_name));
+        return Ok(data);
+    }
+    let msg = data.get("error").and_then(|v| v.as_str()).unwrap_or("Không bỏ được quyền điều khiển.");
+    Err(msg.to_string())
+}
+
+pub async fn control_hub_pc(
+    state: Arc<AppState>,
+    hub_node_id: &str,
+    action: &str,
+) -> Result<Value, String> {
+    let (allowed, hub_name) = {
+        let cfg = state.config.read().unwrap();
+        let Some(h) = cfg.hubs.get(hub_node_id) else {
+            return Err("Không tìm thấy Hub TunLink này.".to_string());
+        };
+        (h.control_allowed, h.hub_node_name.clone())
+    };
+    if !allowed {
+        return Err(format!(
+            "PC {} chưa cấp quyền điều khiển cho thiết bị Android này. Hãy bấm 'Cấp quyền' trên PC đó hoặc nhập Mã PIN điều khiển!",
+            hub_name
+        ));
+    }
+
+    let (status, data, hub) = call_hub_peer_api(
+        &state,
+        hub_node_id,
+        reqwest::Method::POST,
+        "/api/control/exec",
+        Some(json!({ "action": action })),
+    )
+    .await?;
+    if status == 403 {
+        let code = data.get("code").and_then(|v| v.as_str()).unwrap_or("");
+        if code == "CONTROL_PERMISSION_REQUIRED" {
+            state.set_hub_control_allowed(hub_node_id, false);
+        }
+        let msg = data
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("PC chưa cấp quyền điều khiển cho thiết bị Android này.");
+        return Err(msg.to_string());
+    }
+    if status < 200 || status >= 300 {
+        let msg = data.get("error").and_then(|v| v.as_str()).unwrap_or("Thực thi lệnh trên PC thất bại.");
+        return Err(msg.to_string());
+    }
+    state.push_log(format!("🎮 Đã gửi lệnh '{}' tới PC {}", action, hub.hub_node_name));
+    Ok(data)
 }

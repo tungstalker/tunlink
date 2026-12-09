@@ -6,7 +6,8 @@ mod state;
 mod wol;
 
 use crate::network::{
-    join_by_uri, run_local_http_server, run_tunnel_supervisor, run_udp_discovery_beacon,
+    control_hub_pc, join_by_uri, refresh_hub_control_acl, relinquish_hub_control_acl,
+    run_local_http_server, run_tunnel_supervisor, run_udp_discovery_beacon, unlock_hub_control_acl,
 };
 use crate::platform::{emit_log, init_jni_host};
 use crate::state::AppState;
@@ -150,6 +151,7 @@ pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeGetStatusJson(
                 "connected": st.map(|s| s.connected).unwrap_or(false),
                 "activeUrl": st.map(|s| s.active_url.clone()).unwrap_or_default(),
                 "lastError": st.map(|s| s.last_error.clone()).unwrap_or_default(),
+                "controlAllowed": st.map(|s| s.control_allowed).unwrap_or(h.control_allowed),
                 "pairedAt": h.paired_at
             })
         })
@@ -165,7 +167,8 @@ pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeGetStatusJson(
                 "platform": p.platform,
                 "macAddress": p.mac_address,
                 "macAddresses": p.mac_addresses,
-                "broadcastIp": p.broadcast_ip
+                "broadcastIp": p.broadcast_ip,
+                "controlAllowed": p.control_allowed
             })
         })
         .collect();
@@ -199,20 +202,20 @@ pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeWakeTarget(
         );
     };
 
-    let (target_name, macs, bcast) = {
+    let (target_name, macs, bcast, control_allowed) = {
         let cfg = state.config.read().unwrap();
         if let Some(hub) = cfg.hubs.get(&tid) {
             let mut list = hub.mac_addresses.clone();
             if !hub.mac_address.is_empty() && !list.contains(&hub.mac_address) {
                 list.insert(0, hub.mac_address.clone());
             }
-            (hub.hub_node_name.clone(), list, hub.broadcast_ip.clone())
+            (hub.hub_node_name.clone(), list, hub.broadcast_ip.clone(), hub.control_allowed)
         } else if let Some(peer) = cfg.known_peers.get(&tid) {
             let mut list = peer.mac_addresses.clone();
             if !peer.mac_address.is_empty() && !list.contains(&peer.mac_address) {
                 list.insert(0, peer.mac_address.clone());
             }
-            (peer.node_name.clone(), list, peer.broadcast_ip.clone())
+            (peer.node_name.clone(), list, peer.broadcast_ip.clone(), peer.control_allowed)
         } else {
             return to_jstring(
                 &mut env,
@@ -220,6 +223,18 @@ pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeWakeTarget(
             );
         }
     };
+
+    if !control_allowed {
+        return to_jstring(
+            &mut env,
+            &json!({
+                "ok": false,
+                "code": "CONTROL_PERMISSION_REQUIRED",
+                "error": format!("Máy {} chưa cấp quyền điều khiển cho thiết bị Android này. Hãy bấm 'Cấp quyền' trên PC đó hoặc nhập Mã PIN điều khiển!", target_name)
+            })
+            .to_string(),
+        );
+    }
 
     if macs.is_empty() {
         return to_jstring(
@@ -267,4 +282,76 @@ pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeNotifyNetworkChan
         state.push_log("📡 Mạng thay đổi — kiểm tra lại kết nối Hub...".to_string());
         state.tunnel_wakeup.notify_waiters();
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeRefreshHubControl(
+    mut env: JNIEnv,
+    _class: JClass,
+    hub_id: JString,
+) -> jstring {
+    let hid = jstr_to_string(&mut env, hub_id);
+    let Some(state) = APP_STATE.get().cloned() else {
+        return to_jstring(&mut env, &json!({ "ok": false, "error": "Rust Core chưa khởi động." }).to_string());
+    };
+    let out = match get_runtime().block_on(async move { refresh_hub_control_acl(state, &hid).await }) {
+        Ok(v) => v.to_string(),
+        Err(e) => json!({ "ok": false, "error": e }).to_string(),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeUnlockHubControl(
+    mut env: JNIEnv,
+    _class: JClass,
+    hub_id: JString,
+    pin_str: JString,
+) -> jstring {
+    let hid = jstr_to_string(&mut env, hub_id);
+    let pin = jstr_to_string(&mut env, pin_str);
+    let Some(state) = APP_STATE.get().cloned() else {
+        return to_jstring(&mut env, &json!({ "ok": false, "error": "Rust Core chưa khởi động." }).to_string());
+    };
+    let out = match get_runtime().block_on(async move { unlock_hub_control_acl(state, &hid, &pin).await }) {
+        Ok(v) => v.to_string(),
+        Err(e) => json!({ "ok": false, "error": e }).to_string(),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeRelinquishHubControl(
+    mut env: JNIEnv,
+    _class: JClass,
+    hub_id: JString,
+) -> jstring {
+    let hid = jstr_to_string(&mut env, hub_id);
+    let Some(state) = APP_STATE.get().cloned() else {
+        return to_jstring(&mut env, &json!({ "ok": false, "error": "Rust Core chưa khởi động." }).to_string());
+    };
+    let out = match get_runtime().block_on(async move { relinquish_hub_control_acl(state, &hid).await }) {
+        Ok(v) => v.to_string(),
+        Err(e) => json!({ "ok": false, "error": e }).to_string(),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeControlHubPc(
+    mut env: JNIEnv,
+    _class: JClass,
+    hub_id: JString,
+    action_str: JString,
+) -> jstring {
+    let hid = jstr_to_string(&mut env, hub_id);
+    let action = jstr_to_string(&mut env, action_str);
+    let Some(state) = APP_STATE.get().cloned() else {
+        return to_jstring(&mut env, &json!({ "ok": false, "error": "Rust Core chưa khởi động." }).to_string());
+    };
+    let out = match get_runtime().block_on(async move { control_hub_pc(state, &hid, &action).await }) {
+        Ok(v) => v.to_string(),
+        Err(e) => json!({ "ok": false, "error": e }).to_string(),
+    };
+    to_jstring(&mut env, &out)
 }

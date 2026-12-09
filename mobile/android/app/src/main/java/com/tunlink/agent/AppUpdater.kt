@@ -194,27 +194,29 @@ object AppUpdater {
             return st
         }
 
-        // Pick highest versionCode (preferring Hub on tie because LAN download is faster)
-        val best = candidates.sortedWith(
+        // Sort candidates by highest versionCode (preferring Hub on tie because LAN download is faster)
+        val sortedCandidates = candidates.sortedWith(
             compareByDescending<UpdateCandidate> { it.versionCode }
                 .thenByDescending { if (it.source.startsWith("Hub")) 1 else 0 }
-        ).first()
+        )
+        val topCand = sortedCandidates.first()
+        val newerCandidates = sortedCandidates.filter { cand ->
+            cand.versionCode > curCode || (
+                cand.versionCode == curCode &&
+                    cand.sha256.isNotBlank() &&
+                    curSha.isNotBlank() &&
+                    !cand.sha256.equals(curSha, ignoreCase = true)
+                )
+        }
 
-        val isNewerByCode = best.versionCode > curCode
-        val isDifferentBuildSameCode =
-            best.versionCode == curCode &&
-                best.sha256.isNotBlank() &&
-                curSha.isNotBlank() &&
-                !best.sha256.equals(curSha, ignoreCase = true)
-
-        if (!isNewerByCode && !isDifferentBuildSameCode) {
+        if (newerCandidates.isEmpty()) {
             val st = UpdateStatus(
                 state = "up-to-date",
                 currentVersionCode = curCode,
                 currentVersionName = curName,
-                latestVersionCode = best.versionCode,
-                latestVersionName = best.versionName,
-                source = best.source,
+                latestVersionCode = topCand.versionCode,
+                latestVersionName = topCand.versionName,
+                source = topCand.source,
                 message = "Đã ở bản mới nhất (v$curName • build #$curCode).",
                 lastCheckedMs = System.currentTimeMillis()
             )
@@ -225,25 +227,36 @@ object AppUpdater {
         val updatesDir = File(ctx.cacheDir, "updates").apply { mkdirs() }
         val targetApk = File(updatesDir, "tunlink-agent-update.apk")
 
-        // Reuse already downloaded APK if SHA-256 matches
-        val alreadyDownloaded = targetApk.exists() && targetApk.length() > 100_000L &&
-            (best.sha256.isBlank() || sha256File(targetApk).equals(best.sha256, ignoreCase = true)) &&
-            verifyApkValid(ctx, targetApk)
+        if (!autoDownload) {
+            val best = newerCandidates.first()
+            val st = UpdateStatus(
+                state = "available",
+                currentVersionCode = curCode,
+                currentVersionName = curName,
+                latestVersionCode = best.versionCode,
+                latestVersionName = best.versionName,
+                source = best.source,
+                message = "Có bản mới v${best.versionName} (build #${best.versionCode}) từ ${best.source}",
+                lastCheckedMs = System.currentTimeMillis()
+            )
+            updateStatus(st)
+            return st
+        }
 
-        if (!alreadyDownloaded) {
-            if (!autoDownload) {
-                val st = UpdateStatus(
-                    state = "available",
-                    currentVersionCode = curCode,
-                    currentVersionName = curName,
-                    latestVersionCode = best.versionCode,
-                    latestVersionName = best.versionName,
-                    source = best.source,
-                    message = "Có bản mới v${best.versionName} (build #${best.versionCode}) từ ${best.source}",
-                    lastCheckedMs = System.currentTimeMillis()
-                )
-                updateStatus(st)
-                return st
+        var chosen: UpdateCandidate? = null
+        var mismatchSource: String? = null
+        var lastError: Throwable? = null
+
+        for (cand in newerCandidates) {
+            // Reuse already downloaded APK if SHA-256 & signing certificate match
+            val alreadyDownloaded = targetApk.exists() && targetApk.length() > 100_000L &&
+                (cand.sha256.isBlank() || sha256File(targetApk).equals(cand.sha256, ignoreCase = true)) &&
+                verifyApkValid(ctx, targetApk) &&
+                hasMatchingSignature(ctx, targetApk)
+
+            if (alreadyDownloaded) {
+                chosen = cand
+                break
             }
 
             updateStatus(
@@ -251,43 +264,74 @@ object AppUpdater {
                     state = "downloading",
                     currentVersionCode = curCode,
                     currentVersionName = curName,
-                    latestVersionCode = best.versionCode,
-                    latestVersionName = best.versionName,
-                    source = best.source,
-                    message = "Đang tải v${best.versionName} từ ${best.source}...",
+                    latestVersionCode = cand.versionCode,
+                    latestVersionName = cand.versionName,
+                    source = cand.source,
+                    message = "Đang tải v${cand.versionName} từ ${cand.source}...",
                     lastCheckedMs = System.currentTimeMillis()
                 )
             )
 
             val tmpFile = File(updatesDir, "tunlink-agent-update.tmp")
-            downloadFile(best.downloadUrl, tmpFile)
+            try {
+                downloadFile(cand.downloadUrl, tmpFile)
 
-            if (best.sha256.isNotBlank()) {
-                val actualSha = sha256File(tmpFile)
-                if (!actualSha.equals(best.sha256, ignoreCase = true)) {
-                    tmpFile.delete()
-                    throw IllegalStateException("Kiểm tra SHA-256 APK không khớp (tải bị lỗi mạng).")
+                if (cand.sha256.isNotBlank()) {
+                    val actualSha = sha256File(tmpFile)
+                    if (!actualSha.equals(cand.sha256, ignoreCase = true)) {
+                        tmpFile.delete()
+                        throw IllegalStateException("Kiểm tra SHA-256 APK không khớp (tải bị lỗi mạng).")
+                    }
                 }
-            }
-            if (!verifyApkValid(ctx, tmpFile)) {
+                if (!verifyApkValid(ctx, tmpFile)) {
+                    tmpFile.delete()
+                    throw IllegalStateException("File APK tải về không hợp lệ hoặc sai package.")
+                }
+                if (!hasMatchingSignature(ctx, tmpFile)) {
+                    tmpFile.delete()
+                    mismatchSource = cand.source
+                    continue
+                }
+                if (targetApk.exists()) targetApk.delete()
+                if (!tmpFile.renameTo(targetApk)) {
+                    tmpFile.copyTo(targetApk, overwrite = true)
+                    tmpFile.delete()
+                }
+                chosen = cand
+                break
+            } catch (t: Throwable) {
                 tmpFile.delete()
-                throw IllegalStateException("File APK tải về không hợp lệ hoặc sai package.")
+                lastError = t
             }
-            if (targetApk.exists()) targetApk.delete()
-            if (!tmpFile.renameTo(targetApk)) {
-                tmpFile.copyTo(targetApk, overwrite = true)
-                tmpFile.delete()
+        }
+
+        if (chosen == null) {
+            if (mismatchSource != null) {
+                if (targetApk.exists()) targetApk.delete()
+                val st = UpdateStatus(
+                    state = "error",
+                    currentVersionCode = curCode,
+                    currentVersionName = curName,
+                    latestVersionCode = topCand.versionCode,
+                    latestVersionName = topCand.versionName,
+                    source = mismatchSource,
+                    message = "⚠️ Bản mới từ $mismatchSource ký bằng chứng chỉ khác bản đang cài (Android không cho cài đè). Gỡ bản cũ rồi cài file APK mới từ /download 1 lần để đồng bộ.",
+                    lastCheckedMs = System.currentTimeMillis()
+                )
+                updateStatus(st)
+                return st
             }
+            throw (lastError ?: IllegalStateException("Không tải được bản cập nhật."))
         }
 
         val readySt = UpdateStatus(
             state = "ready",
             currentVersionCode = curCode,
             currentVersionName = curName,
-            latestVersionCode = best.versionCode,
-            latestVersionName = best.versionName,
-            source = best.source,
-            message = "🚀 Đã tải sẵn v${best.versionName} (build #${best.versionCode}) từ ${best.source}!",
+            latestVersionCode = chosen.versionCode,
+            latestVersionName = chosen.versionName,
+            source = chosen.source,
+            message = "🚀 Đã tải sẵn v${chosen.versionName} (build #${chosen.versionCode}) từ ${chosen.source}!",
             downloadedApkPath = targetApk.absolutePath,
             lastCheckedMs = System.currentTimeMillis()
         )
@@ -484,6 +528,58 @@ object AppUpdater {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun extractCertSha256(pi: android.content.pm.PackageInfo?): String {
+        if (pi == null) return ""
+        val sigBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val si = pi.signingInfo
+            val signers = si?.apkContentsSigners ?: si?.signingCertificateHistory
+            signers?.firstOrNull()?.toByteArray()
+        } else {
+            pi.signatures?.firstOrNull()?.toByteArray()
+        } ?: return ""
+        val digest = MessageDigest.getInstance("SHA-256").digest(sigBytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getInstalledSignatureSha256(ctx: Context): String {
+        return try {
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                PackageManager.GET_SIGNATURES
+            }
+            val pi = ctx.packageManager.getPackageInfo(ctx.packageName, flags)
+            extractCertSha256(pi)
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getApkSignatureSha256(ctx: Context, apkFile: File): String {
+        return try {
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                PackageManager.GET_SIGNATURES
+            }
+            val pi = ctx.packageManager.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            extractCertSha256(pi)
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun hasMatchingSignature(ctx: Context, apkFile: File): Boolean {
+        val installed = getInstalledSignatureSha256(ctx)
+        if (installed.isBlank()) return true
+        val candidate = getApkSignatureSha256(ctx, apkFile)
+        if (candidate.isBlank()) return false
+        return installed.equals(candidate, ignoreCase = true)
+    }
+
     private fun sha256File(file: File): String {
         val md = MessageDigest.getInstance("SHA-256")
         FileInputStream(file).use { fis ->
@@ -543,6 +639,10 @@ object AppUpdater {
         val apkFile = if (path.isNotBlank()) File(path) else File(File(ctx.cacheDir, "updates"), "tunlink-agent-update.apk")
         if (!apkFile.exists() || !verifyApkValid(ctx, apkFile)) {
             return Result.failure(IllegalStateException("Chưa có file APK cập nhật hợp lệ. Hãy bấm Kiểm tra cập nhật trước."))
+        }
+        if (!hasMatchingSignature(ctx, apkFile)) {
+            apkFile.delete()
+            return Result.failure(IllegalStateException("Chứng chỉ ký của bản cập nhật khác bản đang cài — cần gỡ bản cũ trước khi cài bản mới."))
         }
         if (!canInstallPackages(ctx)) {
             openInstallPermissionSettings(ctx)

@@ -418,47 +418,107 @@ class MainActivity : AppCompatActivity() {
                 val activeUrl = h.optString("activeUrl", "")
                 val err = h.optString("lastError", "")
                 val mac = h.optString("macAddress", "")
+                val pubUrl = h.optString("pubUrl", "")
+                val lanUrl = h.optString("lanUrl", "")
+                val controlAllowed = h.optBoolean("controlAllowed", false)
 
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = cardBg("#0F172A", if (conn) "#22C55E" else "#334155")
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = cardBg(
+                        "#0F172A",
+                        if (conn && controlAllowed) "#22C55E" else if (conn) "#F59E0B" else "#334155"
+                    )
                     setPadding(dp(12), dp(10), dp(12), dp(10))
                 }
                 val tv = TextView(this).apply {
                     val badge = if (conn) "🟢" else "🟡"
-                    val detail = if (conn) activeUrl else err.ifBlank { h.optString("lanUrl") }
+                    val detail = if (conn) activeUrl else err.ifBlank { lanUrl }
                     val macLine = if (mac.isNotBlank()) "\nMAC đã lưu: $mac" else ""
-                    text = "$badge $hname\n$detail$macLine"
+                    val aclLine = if (controlAllowed) {
+                        "\n✅ PC đã cấp quyền điều khiển"
+                    } else {
+                        "\n🔒 Chưa được PC cấp quyền điều khiển (bấm \"✅ Cấp quyền\" trên PC hoặc nhập Mã PIN)"
+                    }
+                    text = "$badge $hname\n$detail$macLine$aclLine"
                     textSize = 12f
                     setTextColor(Color.parseColor("#E2E8F0"))
                 }
                 val btnGroup = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(8), 0, 0)
                 }
-                if (mac.isNotBlank()) {
-                    val btnWake = btnStyle("#D97706").apply {
-                        text = "⚡ Bật"
-                        textSize = 12f
-                        setPadding(dp(10), dp(6), dp(10), dp(6))
-                        setOnClickListener { wakeTargetById(hid, hname) }
+                fun addActionBtn(btn: Button) {
+                    btnGroup.addView(
+                        btn,
+                        LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { marginEnd = dp(6) }
+                    )
+                }
+                if (controlAllowed) {
+                    addActionBtn(btnStyle("#1D4ED8").apply {
+                        text = "🔒 Khóa PC"
+                        textSize = 11.5f
+                        setPadding(dp(9), dp(6), dp(9), dp(6))
+                        setOnClickListener { controlHubPc(hid, hname, "lock") }
+                    })
+                    if (mac.isNotBlank()) {
+                        addActionBtn(btnStyle("#D97706").apply {
+                            text = "⚡ Bật"
+                            textSize = 11.5f
+                            setPadding(dp(9), dp(6), dp(9), dp(6))
+                            setOnClickListener { wakeTargetById(hid, hname) }
+                        })
                     }
-                    btnGroup.addView(btnWake, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+                    val webUrl = pubUrl.ifBlank { lanUrl }
+                    if (webUrl.startsWith("http://") || webUrl.startsWith("https://")) {
+                        addActionBtn(btnStyle("#0F766E").apply {
+                            text = "🌐 Web"
+                            textSize = 11.5f
+                            setPadding(dp(9), dp(6), dp(9), dp(6))
+                            setOnClickListener {
+                                try {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)))
+                                } catch (_: Throwable) {
+                                    toast("⚠️ Không mở được trình duyệt.")
+                                }
+                            }
+                        })
+                    }
+                    addActionBtn(btnStyle("#475569").apply {
+                        text = "🔓 Bỏ quyền"
+                        textSize = 11.5f
+                        setPadding(dp(9), dp(6), dp(9), dp(6))
+                        setOnClickListener { relinquishHubControl(hid, hname) }
+                    })
+                } else {
+                    addActionBtn(btnStyle("#2563EB").apply {
+                        text = "🔑 Nhập PIN xin quyền"
+                        textSize = 11.5f
+                        setPadding(dp(9), dp(6), dp(9), dp(6))
+                        setOnClickListener { showPinUnlockDialog(hid, hname) }
+                    })
+                    addActionBtn(btnStyle("#334155").apply {
+                        text = "🔄 Kiểm tra quyền"
+                        textSize = 11.5f
+                        setPadding(dp(9), dp(6), dp(9), dp(6))
+                        setOnClickListener { refreshHubControl(hid, hname) }
+                    })
                 }
-                val btnUnpair = btnStyle("#991B1B").apply {
+                btnGroup.addView(btnStyle("#991B1B").apply {
                     text = "Gỡ"
-                    textSize = 12f
-                    setPadding(dp(10), dp(6), dp(10), dp(6))
+                    textSize = 11.5f
+                    setPadding(dp(9), dp(6), dp(9), dp(6))
                     setOnClickListener {
                         RustBridge.nativeUnpairHub(hid)
                         refreshDashboard()
                     }
-                }
-                btnGroup.addView(btnUnpair)
-                row.addView(tv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
-                row.addView(btnGroup)
-                hubsContainer.addView(row, lpMarginBottom(8))
+                })
+                card.addView(tv)
+                card.addView(btnGroup)
+                hubsContainer.addView(card, lpMarginBottom(8))
             }
         }
 
@@ -470,6 +530,7 @@ class MainActivity : AppCompatActivity() {
                 val pid = p.optString("nodeId")
                 val pname = p.optString("nodeName", pid)
                 val pmac = p.optString("macAddress", "")
+                val peerAllowed = p.optBoolean("controlAllowed", false)
                 if (pmac.isBlank()) continue
 
                 val row = LinearLayout(this).apply {
@@ -479,18 +540,28 @@ class MainActivity : AppCompatActivity() {
                     setPadding(dp(12), dp(9), dp(12), dp(9))
                 }
                 val tv = TextView(this).apply {
-                    text = "🖥️ $pname\nMAC đã lưu: $pmac"
+                    val lockTxt = if (peerAllowed) "" else "\n🔒 Cần PC này cấp quyền"
+                    text = "🖥️ $pname\nMAC đã lưu: $pmac$lockTxt"
                     textSize = 12f
                     setTextColor(Color.parseColor("#CBD5E1"))
                 }
-                val btnWake = btnStyle("#D97706").apply {
-                    text = "⚡ Bật máy"
-                    textSize = 12f
-                    setPadding(dp(10), dp(6), dp(10), dp(6))
-                    setOnClickListener { wakeTargetById(pid, pname) }
-                }
                 row.addView(tv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
-                row.addView(btnWake)
+                if (peerAllowed) {
+                    val btnWake = btnStyle("#D97706").apply {
+                        text = "⚡ Bật máy"
+                        textSize = 12f
+                        setPadding(dp(10), dp(6), dp(10), dp(6))
+                        setOnClickListener { wakeTargetById(pid, pname) }
+                    }
+                    row.addView(btnWake)
+                } else {
+                    val tvLocked = TextView(this).apply {
+                        text = "🔒 Đang khóa"
+                        textSize = 11.5f
+                        setTextColor(Color.parseColor("#FBBF24"))
+                    }
+                    row.addView(tvLocked)
+                }
                 hubsContainer.addView(row, lpMarginBottom(8))
             }
         }
@@ -624,6 +695,87 @@ class MainActivity : AppCompatActivity() {
         row.addView(tv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
         row.addView(btn)
         permsContainer.addView(row, lpMarginBottom(8))
+    }
+
+    private fun showPinUnlockDialog(hubId: String, hubName: String) {
+        val input = EditText(this).apply {
+            hint = "Nhập Mã PIN của $hubName (vd: 123-456)"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_NORMAL
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("🔑 Nhập Mã PIN điều khiển")
+            .setMessage("Nhập Mã PIN đang hiển thị trên máy \"$hubName\" để mở khóa quyền điều khiển từ điện thoại này:")
+            .setView(input)
+            .setPositiveButton("Mở khóa") { _, _ ->
+                val pin = input.text.toString().trim()
+                if (pin.isEmpty()) return@setPositiveButton
+                toast("⏳ Đang xác thực Mã PIN với $hubName...")
+                bgExecutor.execute {
+                    val raw = RustBridge.nativeUnlockHubControl(hubId, pin)
+                    val res = try { JSONObject(raw) } catch (_: Throwable) { JSONObject().put("ok", false).put("error", raw) }
+                    uiHandler.post {
+                        if (res.optBoolean("ok", false)) {
+                            toast(res.optString("message", "✅ Đã mở khóa quyền điều khiển $hubName!"))
+                        } else {
+                            toast("❌ " + res.optString("error", "Mã PIN không đúng"))
+                        }
+                        refreshDashboard()
+                    }
+                }
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
+    }
+
+    private fun refreshHubControl(hubId: String, hubName: String) {
+        toast("🔄 Đang kiểm tra quyền điều khiển từ $hubName...")
+        bgExecutor.execute {
+            val raw = RustBridge.nativeRefreshHubControl(hubId)
+            val res = try { JSONObject(raw) } catch (_: Throwable) { JSONObject().put("ok", false).put("error", raw) }
+            uiHandler.post {
+                if (res.optBoolean("ok", false)) {
+                    val allowed = res.optBoolean("allowed", false)
+                    toast(if (allowed) "✅ $hubName đã cấp quyền điều khiển!" else "🔒 $hubName chưa cấp quyền cho điện thoại này.")
+                } else {
+                    toast("⚠️ " + res.optString("error", "Không kiểm tra được quyền"))
+                }
+                refreshDashboard()
+            }
+        }
+    }
+
+    private fun relinquishHubControl(hubId: String, hubName: String) {
+        bgExecutor.execute {
+            val raw = RustBridge.nativeRelinquishHubControl(hubId)
+            val res = try { JSONObject(raw) } catch (_: Throwable) { JSONObject().put("ok", false).put("error", raw) }
+            uiHandler.post {
+                if (res.optBoolean("ok", false)) {
+                    toast("🔒 Đã bỏ quyền điều khiển $hubName.")
+                } else {
+                    toast("⚠️ " + res.optString("error", "Không bỏ được quyền"))
+                }
+                refreshDashboard()
+            }
+        }
+    }
+
+    private fun controlHubPc(hubId: String, hubName: String, action: String) {
+        toast("⏳ Đang gửi lệnh $action tới $hubName...")
+        bgExecutor.execute {
+            val raw = RustBridge.nativeControlHubPc(hubId, action)
+            val res = try { JSONObject(raw) } catch (_: Throwable) { JSONObject().put("ok", false).put("error", raw) }
+            uiHandler.post {
+                if (res.optBoolean("ok", false)) {
+                    toast("✅ Đã thực thi '$action' trên $hubName!")
+                } else {
+                    toast("🔒 " + res.optString("error", "Không thực thi được lệnh"))
+                }
+                refreshDashboard()
+            }
+        }
     }
 
     private fun wakeTargetById(targetNodeId: String, targetName: String) {

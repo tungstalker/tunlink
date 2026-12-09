@@ -5,8 +5,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 IMAGE_NAME="${TUNLINK_ANDROID_BUILDER_IMAGE:-tunlink-android-builder:latest}"
 
-VERSION_CODE="${1:-20}"
-VERSION_NAME="${2:-0.4.0-rust}"
+VERSION_CODE="${1:-200}"
+VERSION_NAME="${2:-0.5.0-rust}"
 
 ADB_BIN="$(command -v adb || true)"
 if [[ -z "$ADB_BIN" && -x "$HOME/.local/android-tools/platform-tools/adb" ]]; then
@@ -83,20 +83,40 @@ docker run --rm \
   "$IMAGE_NAME" \
   bash -lc '
     set -euo pipefail
-    trap '\''chown -R "${HOST_UID}:${HOST_GID}" /work/mobile/dist /work/mobile/rust/target /work/mobile/android/app/src/main/jniLibs /work/mobile/android/build /work/mobile/android/app/build /work/mobile/android/.gradle 2>/dev/null || true'\'' EXIT
+    trap '\''chown -R "${HOST_UID}:${HOST_GID}" /work/data/tunlink-android.jks /work/mobile/dist /work/mobile/rust/target /work/mobile/android/app/src/main/jniLibs /work/mobile/android/build /work/mobile/android/app/build /work/mobile/android/.gradle 2>/dev/null || true'\'' EXIT
+
+    mkdir -p /work/data
+    KEYSTORE_PATH="/work/data/tunlink-android.jks"
+    if [ ! -f "$KEYSTORE_PATH" ]; then
+      echo "=== Generating persistent TunLink Android keystore at $KEYSTORE_PATH ==="
+      keytool -genkeypair -noprompt \
+        -keystore "$KEYSTORE_PATH" \
+        -alias tunlink \
+        -keyalg RSA \
+        -keysize 2048 \
+        -validity 10000 \
+        -storepass tunlink123 \
+        -keypass tunlink123 \
+        -dname "CN=TunLink,OU=Swarm,O=TunLink,C=VN"
+    fi
+
+    export TUNLINK_KEYSTORE_PATH="$KEYSTORE_PATH"
+    export TUNLINK_KEYSTORE_PASS="tunlink123"
+    export TUNLINK_KEY_ALIAS="tunlink"
+    export TUNLINK_KEY_PASS="tunlink123"
 
     echo "=== 1/2 Building Rust Native Core (arm64-v8a + armeabi-v7a) ==="
     cd /work/mobile/rust
     cargo ndk -t arm64-v8a -t armeabi-v7a --platform 24 -o ../android/app/src/main/jniLibs build --release
 
-    echo "=== 2/2 Packaging Android APK (Gradle) ==="
+    echo "=== 2/2 Packaging Signed Android Release APK (Gradle) ==="
     cd /work/mobile/android
-    gradle assembleDebug --no-daemon \
+    gradle assembleRelease --no-daemon \
       -PtunlinkVersionCode="${VERSION_CODE}" \
       -PtunlinkVersionName="${VERSION_NAME}"
 
     mkdir -p /work/mobile/dist
-    cp -f app/build/outputs/apk/debug/app-debug.apk /work/mobile/dist/tunlink-agent.apk
+    cp -f app/build/outputs/apk/release/app-release.apk /work/mobile/dist/tunlink-agent.apk
 
     SHA256="$(sha256sum /work/mobile/dist/tunlink-agent.apk | awk "{print \$1}")"
     SIZE_BYTES="$(stat -c%s /work/mobile/dist/tunlink-agent.apk)"

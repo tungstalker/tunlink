@@ -3,8 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val cliVersionCode = (project.findProperty("tunlinkVersionCode") as? String)?.toIntOrNull() ?: 20
-val cliVersionName = (project.findProperty("tunlinkVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "0.4.0-rust"
+val cliVersionCode = (project.findProperty("tunlinkVersionCode") as? String)?.toIntOrNull() ?: 200
+val cliVersionName = (project.findProperty("tunlinkVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "0.5.0-rust"
 
 val ksPath = System.getenv("TUNLINK_KEYSTORE_PATH") ?: ""
 val ksFile = if (ksPath.isNotBlank()) file(ksPath) else file("tunlink-release.jks")

@@ -26,6 +26,8 @@ pub struct TrustedHub {
     pub mac_addresses: Vec<String>,
     #[serde(default)]
     pub broadcast_ip: String,
+    #[serde(default)]
+    pub control_allowed: bool,
     pub paired_at: String,
 }
 
@@ -42,6 +44,8 @@ pub struct KnownPeerMac {
     pub mac_addresses: Vec<String>,
     #[serde(default)]
     pub broadcast_ip: String,
+    #[serde(default)]
+    pub control_allowed: bool,
 }
 
 fn default_ws_path() -> String {

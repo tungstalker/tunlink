@@ -15,6 +15,7 @@ pub struct HubRuntimeStatus {
     pub active_url: String,
     pub last_error: String,
     pub last_connected_at: String,
+    pub control_allowed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -170,6 +171,26 @@ impl AppState {
         removed
     }
 
+    pub fn set_hub_control_allowed(&self, hub_node_id: &str, allowed: bool) {
+        let mut dirty = false;
+        {
+            let mut cfg = self.config.write().unwrap();
+            if let Some(hub) = cfg.hubs.get_mut(hub_node_id) {
+                if hub.control_allowed != allowed {
+                    hub.control_allowed = allowed;
+                    dirty = true;
+                }
+            }
+        }
+        if dirty {
+            self.save_config();
+        }
+        let mut map = self.hub_status.write().unwrap();
+        if let Some(st) = map.get_mut(hub_node_id) {
+            st.control_allowed = allowed;
+        }
+    }
+
     pub fn set_hub_status(
         &self,
         hub_node_id: &str,
@@ -178,11 +199,18 @@ impl AppState {
         active_url: &str,
         last_error: &str,
     ) {
-        let mut map = self.hub_status.write().unwrap();
-        let prev_connected_at = map
+        let cfg_allowed = self
+            .config
+            .read()
+            .unwrap()
+            .hubs
             .get(hub_node_id)
-            .map(|s| s.last_connected_at.clone())
-            .unwrap_or_default();
+            .map(|h| h.control_allowed)
+            .unwrap_or(false);
+        let mut map = self.hub_status.write().unwrap();
+        let prev = map.get(hub_node_id);
+        let prev_connected_at = prev.map(|s| s.last_connected_at.clone()).unwrap_or_default();
+        let control_allowed = prev.map(|s| s.control_allowed).unwrap_or(cfg_allowed);
         map.insert(
             hub_node_id.to_string(),
             HubRuntimeStatus {
@@ -196,6 +224,7 @@ impl AppState {
                 } else {
                     prev_connected_at
                 },
+                control_allowed,
             },
         );
     }

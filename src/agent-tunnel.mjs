@@ -165,10 +165,11 @@ class WsFrameParser {
 }
 
 export class AgentTunnelManager {
-  constructor({ getConfig, getLocalMacInfo, onPeerUpdated }) {
+  constructor({ getConfig, getLocalMacInfo, onPeerUpdated, isPeerControlAllowed = null }) {
     this.getConfig = getConfig;
     this.getLocalMacInfo = getLocalMacInfo;
     this.onPeerUpdated = onPeerUpdated;
+    this.isPeerControlAllowed = isPeerControlAllowed;
     this.sessions = new Map(); // nodeId -> session
     this.pingTimer = setInterval(() => this.heartbeatTick(), 20000);
   }
@@ -217,6 +218,20 @@ export class AgentTunnelManager {
       }
     }
     return out;
+  }
+
+  notifyControlAcl(nodeId, allowed) {
+    const sess = this.sessions.get(nodeId);
+    if (!sess || !sess.socket || sess.socket.destroyed) return false;
+    const cfg = this.getConfig();
+    sendWsText(sess.socket, {
+      type: 'acl_update',
+      hubNodeId: cfg.nodeId,
+      hubName: cfg.nodeName,
+      controlAllowed: Boolean(allowed),
+      serverTime: new Date().toISOString()
+    });
+    return true;
   }
 
   handleUpgrade(req, socket, head) {
@@ -319,6 +334,9 @@ export class AgentTunnelManager {
 
       // Greet agent with Hub's saved MAC info + LAN peer MAC directory so phone can 1-tap Wake-on-LAN!
       const macInfo = typeof this.getLocalMacInfo === 'function' ? this.getLocalMacInfo() : {};
+      const controlAllowed = typeof this.isPeerControlAllowed === 'function'
+        ? Boolean(this.isPeerControlAllowed(nodeId))
+        : Boolean(cfg.controlAllowedPeers?.[nodeId]);
       const peerDirectory = Object.values(cfg.trustedPeers || {})
         .filter((p) => p.nodeId !== nodeId && p.macAddress)
         .map((p) => ({
@@ -327,12 +345,14 @@ export class AgentTunnelManager {
           platform: p.platform || 'unknown',
           macAddress: p.macAddress || '',
           macAddresses: Array.isArray(p.macAddresses) ? p.macAddresses : (p.macAddress ? [p.macAddress] : []),
-          broadcastIp: p.broadcastIp || '255.255.255.255'
+          broadcastIp: p.broadcastIp || '255.255.255.255',
+          controlAllowed: false
         }));
       sendWsText(socket, {
         type: 'hello',
         hubNodeId: cfg.nodeId,
         hubName: cfg.nodeName,
+        controlAllowed,
         hubMacAddress: macInfo.macAddress || cfg.selfMacAddress || '',
         hubMacAddresses: macInfo.macAddresses || cfg.selfMacAddresses || [],
         hubBroadcastIp: macInfo.broadcastIp || cfg.selfBroadcastIp || '255.255.255.255',
