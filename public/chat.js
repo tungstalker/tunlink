@@ -1167,7 +1167,7 @@ function renderContextControls(ctx) {
   const selTurns = document.getElementById('sel-chat-turns');
 
   if (selCtx && document.activeElement !== selCtx && document.activeElement !== inpCustom) {
-    const presets = ['0', '4096', '8192', '16384', '32768', '65536', '131072'];
+    const presets = ['0', '4096', '8192', '16384', '32768', '65536', '131072', '262144', '524288', '1048576'];
     if (presets.includes(String(numCtx))) {
       selCtx.value = String(numCtx);
       wrapCustom?.classList.add('hidden');
@@ -2416,8 +2416,8 @@ async function saveContextSettings(reloadModel = false) {
     : Number(selCtx?.value || 0);
   const chatContextMessages = Number(selTurns?.value || 16);
 
-  if (selCtx?.value === 'custom' && (!Number.isFinite(ollamaNumCtx) || ollamaNumCtx < 1024 || ollamaNumCtx > 262144)) {
-    return showToast('❌ Hãy nhập số token ngữ cảnh từ 1,024 đến 262,144!');
+  if (selCtx?.value === 'custom' && (!Number.isFinite(ollamaNumCtx) || ollamaNumCtx < 1024 || ollamaNumCtx > 1048576)) {
+    return showToast('❌ Hãy nhập số token ngữ cảnh từ 1,024 đến 1,048,576!');
   }
   showToast(reloadModel ? '⏳ Đang lưu cài đặt ngữ cảnh và nạp lại mô hình...' : '⏳ Đang lưu cài đặt ngữ cảnh...');
   const res = await fetch('/api/chat/context', {

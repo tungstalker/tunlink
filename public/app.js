@@ -5721,9 +5721,20 @@ function renderMobileChatAndSwarm() {
               const stOpenAttr = openAiTuningPanels.has(stPanelKey) ? 'open' : '';
               const baOpenAttr = openAiTuningPanels.has(baPanelKey) ? 'open' : '';
 
-              const ctxPresets = [0, 8192, 16384, 32768, 65536, 131072];
+              const ctxPresets = [0, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
+              if (curNumCtx > 0 && !ctxPresets.includes(curNumCtx)) {
+                ctxPresets.push(curNumCtx);
+                ctxPresets.sort((a, b) => a - b);
+              }
               const ctxOptionsHtml = ctxPresets
-                .map((v) => `<option value="${v}" ${curNumCtx === v ? 'selected' : ''}>${v === 0 ? 'Tự động (Theo máy)' : `${Math.round(v / 1024)}K (${v})`}</option>`)
+                .map((v) => {
+                  const lbl = v === 0
+                    ? 'Tự động (Theo máy)'
+                    : (v >= 1048576 && v % 1048576 === 0
+                      ? `${Math.round(v / 1048576)}M (${v.toLocaleString('en-US')})`
+                      : `${Math.round(v / 1024)}K (${v.toLocaleString('en-US')})`);
+                  return `<option value="${v}" ${curNumCtx === v ? 'selected' : ''}>${lbl}</option>`;
+                })
                 .join('');
 
               const cudaGpuOptions = [

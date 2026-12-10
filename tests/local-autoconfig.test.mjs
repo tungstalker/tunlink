@@ -314,3 +314,20 @@ test('Security & UI wiring: local-autoconfig routes are blocked from remote slot
   const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
   assert.match(indexHtml, /id="btn-qchat-autoconfig"/);
 });
+
+test('Heuristic planner & sanitizer accept high context lengths 256K, 512K, and 1M (1048576)', async () => {
+  const snap = makeMockSnapshot();
+  const plan512k = await generateLocalAutoConfigPlan({
+    idea: 'Chạy Ollama 24/24 với ngữ cảnh 512k token',
+    snapshot: snap
+  });
+  const step512k = plan512k.steps.find((s) => s.action === 'update_tunlink_config');
+  assert.equal(step512k?.params?.ollamaNumCtx, 524288);
+
+  const plan1m = await generateLocalAutoConfigPlan({
+    idea: 'Đặt context 1m trên Ollama',
+    snapshot: snap
+  });
+  const step1m = plan1m.steps.find((s) => s.action === 'update_tunlink_config');
+  assert.equal(step1m?.params?.ollamaNumCtx, 1048576);
+});

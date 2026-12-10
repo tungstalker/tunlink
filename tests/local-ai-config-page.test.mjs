@@ -175,3 +175,22 @@ test('public/app.js does not have unguarded top-level addEventListener or render
   assert.match(appJs, /const selNode = document\.getElementById\('select-node'\);\s*if \(selNode\)/);
   assert.match(appJs, /function updateProjectDropdown\(\)\s*\{[\s\S]{0,180}if \(!selNode \|\| !selProj\) return;/);
 });
+
+test('Context length (num_ctx) presets and backend limits support 64K, 128K, 256K, 512K, and 1M (1048576)', () => {
+  const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public/index.html'), 'utf8');
+  const chatHtml = fs.readFileSync(path.join(ROOT_DIR, 'public/chat.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public/app.js'), 'utf8');
+  const chatJs = fs.readFileSync(path.join(ROOT_DIR, 'public/chat.js'), 'utf8');
+  const serverJs = fs.readFileSync(path.join(ROOT_DIR, 'src/server.mjs'), 'utf8');
+
+  const expectedValues = ['65536', '131072', '262144', '524288', '1048576'];
+  for (const val of expectedValues) {
+    assert.ok(indexHtml.includes(`value="${val}"`), `public/index.html missing option ${val}`);
+    assert.ok(chatHtml.includes(`value="${val}"`), `public/chat.html missing option ${val}`);
+    assert.ok(appJs.includes(val), `public/app.js missing ctxPreset ${val}`);
+    assert.ok(chatJs.includes(`'${val}'`), `public/chat.js missing preset ${val}`);
+  }
+  assert.match(chatHtml, /id="inp-custom-ctx"[^>]*max="1048576"/);
+  assert.match(chatJs, /ollamaNumCtx > 1048576/);
+  assert.match(serverJs, /rawCtx > 1048576/);
+});

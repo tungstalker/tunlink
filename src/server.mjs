@@ -273,7 +273,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.66';
+let APP_VERSION = '5.18.67';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -6342,8 +6342,8 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         if (body.ollamaNumCtx !== undefined) {
           const rawCtx = Number(body.ollamaNumCtx);
-          if (!Number.isFinite(rawCtx) || rawCtx < 0 || rawCtx > 262144) {
-            return sendJson(res, 400, { error: 'Giá trị num_ctx phải là 0 (Auto) hoặc từ 1024 đến 262144.' });
+          if (!Number.isFinite(rawCtx) || rawCtx < 0 || rawCtx > 1048576) {
+            return sendJson(res, 400, { error: 'Giá trị num_ctx phải là 0 (Auto) hoặc từ 1024 đến 1048576 (1M).' });
           }
           if (rawCtx > 0 && rawCtx < 1024) {
             return sendJson(res, 400, { error: 'Giá trị num_ctx tối thiểu là 1024 (hoặc 0 để Auto).' });
@@ -13633,8 +13633,8 @@ async function handleRequest(req, res) {
       const applyLocalAiConfigUpdate = async (body = {}) => {
         if (body.ollamaNumCtx !== undefined) {
           const rawCtx = Number(body.ollamaNumCtx);
-          if (!Number.isFinite(rawCtx) || rawCtx < 0 || rawCtx > 262144 || (rawCtx > 0 && rawCtx < 1024)) {
-            throw new Error('Giá trị num_ctx phải là 0 (Auto) hoặc từ 1024 đến 262144.');
+          if (!Number.isFinite(rawCtx) || rawCtx < 0 || rawCtx > 1048576 || (rawCtx > 0 && rawCtx < 1024)) {
+            throw new Error('Giá trị num_ctx phải là 0 (Auto) hoặc từ 1024 đến 1048576 (1M).');
           }
           config.ollamaNumCtx = Math.round(rawCtx);
         }
@@ -15923,8 +15923,8 @@ async function handleRequest(req, res) {
         try {
           if (body.ollamaNumCtx !== undefined) {
             const rawCtx = Number(body.ollamaNumCtx);
-            if (!Number.isFinite(rawCtx) || rawCtx < 0 || rawCtx > 262144 || (rawCtx > 0 && rawCtx < 1024)) {
-              return sendJson(res, 400, { error: 'Giá trị num_ctx phải là 0 (Auto) hoặc từ 1024 đến 262144.' });
+            if (!Number.isFinite(rawCtx) || rawCtx < 0 || rawCtx > 1048576 || (rawCtx > 0 && rawCtx < 1024)) {
+              return sendJson(res, 400, { error: 'Giá trị num_ctx phải là 0 (Auto) hoặc từ 1024 đến 1048576 (1M).' });
             }
             config.ollamaNumCtx = Math.round(rawCtx);
           }

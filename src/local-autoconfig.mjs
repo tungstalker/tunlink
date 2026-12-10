@@ -140,14 +140,17 @@ function extractDomainFromText(text = '') {
 function parseContextTokensFromText(text = '') {
   const lower = String(text || '').toLowerCase();
   if (/(ngữ cảnh|context|num_ctx).{0,20}(tự động|auto)/i.test(lower)) return 0;
-  const kMatch = lower.match(/(?:ngữ cảnh|context|num_ctx|token)[^0-9]{0,16}(4|8|16|32|64|128)\s*k\b/i);
+  if (/(?:ngữ cảnh|context|num_ctx|token)[^0-9]{0,16}1\s*m\b/i.test(lower)) {
+    return 1048576;
+  }
+  const kMatch = lower.match(/(?:ngữ cảnh|context|num_ctx|token)[^0-9]{0,16}(4|8|16|32|64|128|256|512)\s*k\b/i);
   if (kMatch) {
     return Number(kMatch[1]) * 1024;
   }
-  const numMatch = lower.match(/(?:ngữ cảnh|context|num_ctx)[^0-9]{0,18}(\d{4,6})/i);
+  const numMatch = lower.match(/(?:ngữ cảnh|context|num_ctx)[^0-9]{0,18}(\d{4,7})/i);
   if (numMatch) {
     const v = Math.round(Number(numMatch[1]));
-    if (v >= 1024 && v <= 262144) return v;
+    if (v >= 1024 && v <= 1048576) return v;
   }
   return null;
 }
@@ -732,7 +735,7 @@ function sanitizeParamsForAction(action, rawParams = {}, secrets = {}) {
       }
       if (p.ollamaNumCtx !== undefined) {
         const n = Math.round(Number(p.ollamaNumCtx));
-        if (Number.isFinite(n) && (n === 0 || (n >= 1024 && n <= 262144))) {
+        if (Number.isFinite(n) && (n === 0 || (n >= 1024 && n <= 1048576))) {
           out.ollamaNumCtx = n;
         }
       }
