@@ -431,7 +431,22 @@ export function buildInterAiHandoffBlock(job, sub, subById, roster = []) {
   ].filter(Boolean).join('\n\n');
 }
 
+const FAILOVER_ELIGIBLE_ENGINES = new Set([
+  'claude', 'codex', 'gemini', 'agy', 'opencode', 'auto-rotate', 'external-api', 'shell'
+]);
+const CLI_OR_SHELL_ERROR_RE = /(not logged in|authentication required|authentication failed|not trusted|approval mode overridden|quota|rate limit|not found|syntax error|exit code 1)/i;
+
+export function isCliOrShellFailoverEligible(engine, workerRes) {
+  const eng = String(engine || '').trim().toLowerCase();
+  if (!eng || eng === 'local-ai' || !FAILOVER_ELIGIBLE_ENGINES.has(eng)) return false;
+  if (workerRes?.ok === false) return true;
+  return CLI_OR_SHELL_ERROR_RE.test(String(workerRes?.output || ''));
+}
+
 const KNOWN_CODE_FILE_EXT_RE = /\.(?:mjs|cjs|js|jsx|ts|tsx|json|html|css|md|py|sh|bat|ps1|yml|yaml|toml|rs|swift|java|kt|go|txt)$/i;
+const IMPLEMENTATION_SPEC_RE = /(?:triển khai|yêu cầu kỹ thuật|tạo module|tích hợp backend|tích hợp ui|viết test|giai đoạn\s*\d+\s*\/\s*\d+|bump version|node\s+--check|node\s+--test)/i;
+const CODE_PATH_PREFIX_RE = /^(?:src|public|tests|test|data|api|docs|desktop|scripts|node_modules|components|routes|utils|models)$/i;
+const HF_MODEL_HINT_RE = /(?:gguf|qwen|llama|gemma|deepseek|mistral|phi|yi|internlm|bartowski|unsloth|mradermacher|ista-daslab|kutup|nvfp4|fp8|fp4|mlx|instruct|coder|distill|-\d+b\b|:)/i;
 
 export function parseDirectOllamaPullIntent(text = '') {
   const s = String(text || '').trim();
@@ -439,7 +454,15 @@ export function parseDirectOllamaPullIntent(text = '') {
   const hasPullVerb = /(tải|download|pull|kéo|nạp)/i.test(s);
   const hasModelContext = /(ollama|hf\.co\/|huggingface\.co\/|\.gguf\b|mô hình|model)/i.test(s);
   const hasExplicitOllamaPull = /\bollama\s+pull\s+/i.test(s);
+  const hasExplicitHfUrl = /https?:\/\/(?:www\.)?huggingface\.co\/|\bhf\.co\//i.test(s);
   if (!hasExplicitOllamaPull && !(hasPullVerb && hasModelContext)) {
+    return null;
+  }
+  // Never hijack multi-step coding/feature specifications unless the user explicitly passed a pull command or HF URL
+  if (IMPLEMENTATION_SPEC_RE.test(s) && !hasExplicitHfUrl && !hasExplicitOllamaPull) {
+    return null;
+  }
+  if (s.length > 360 && !hasExplicitHfUrl && !hasExplicitOllamaPull) {
     return null;
   }
 
@@ -476,7 +499,10 @@ export function parseDirectOllamaPullIntent(text = '') {
       if (prefixChar === '/' || cand.startsWith('.')) continue;
       if (KNOWN_CODE_FILE_EXT_RE.test(cand.split(':')[0])) continue;
       const [repoPart, tagPart = ''] = cand.split(':');
-      if (repoPart.split('/')[0].toLowerCase() === 'src' || repoPart.split('/')[0].toLowerCase() === 'public') continue;
+      if (/^\d+\/\d+$/.test(repoPart)) continue;
+      const [ownerSeg, nameSeg] = repoPart.split('/');
+      if (CODE_PATH_PREFIX_RE.test(ownerSeg) || CODE_PATH_PREFIX_RE.test(nameSeg)) continue;
+      if (!HF_MODEL_HINT_RE.test(cand)) continue;
       explicitTag = tagPart;
       rawRef = cand;
       isHuggingFace = true;
@@ -4429,6 +4455,7 @@ export class SwarmOrchestrator {
     const vmHint = buildVmSummaryForAiPrompt(vmOverview);
     const toolsStatus = this.getToolsStatus ? await this.getToolsStatus().catch(() => null) : null;
     const toolsHint = buildInstalledToolsPromptBlock(toolsStatus);
+    const preferLocalOnly = job.leadAi?.engine === 'local-ai' && !job.intent?.explicitCli && !job.intent?.wantsOnlineModel;
 
     const plannerSystem = [
       'Bạn là AI Điều phối trưởng TỰ ĐỘNG (Autonomous Lead Orchestrator) của hệ sinh thái TunLink (PC + Điện thoại Android + Máy ảo Sandbox + Trình duyệt + Cloud + Agents).',
@@ -4437,7 +4464,9 @@ export class SwarmOrchestrator {
       'Quy tắc chọn engine thông minh:',
       '1. Câu hỏi trò chuyện đơn giản không cần thao tác thiết bị → trả về JSON: {"mode":"answer_only","directReply":"câu trả lời tiếng Việt chi tiết"}',
       '2. Tác vụ nhanh, riêng tư, miễn phí, Daily Task hoặc khi máy có GPU/Ollama đang rảnh → ưu tiên dùng engine="local-ai" để tận dụng Local AI GPU không tốn quota.',
-      '3. Tác vụ suy luận sâu / phát triển code nhiều file / sửa bug dự án → ưu tiên chọn CLI trên máy host dự án (`auto-rotate`, `claude`, `codex`, `gemini`, `agy`, `opencode`) hoặc `external-api` (đã tích hợp **Git Worktree cô lập + Vòng tự test & tự sửa Harness bắt buộc** trước khi merge vào code chính!). Kiểm tra Bảng Quota CLI trước, TRÁNH CLI đang 0% quota / cooldown; nhớ điền `verifyCommand` nếu cần chạy test cụ thể.',
+      preferLocalOnly
+        ? `3. QUAN TRỌNG — Người dùng đã chọn Lead AI = local-ai (tiết kiệm 100% quota cloud): mọi bước phân tích, viết code, tích hợp API/UI, viết test và phát hành PHẢI dùng engine="local-ai" trên máy GPU (${job.leadAi.nodeId || job.hostNodeId || 'node có Ollama'}, chọn model coding mạnh nhất như qwen2.5-coder:14b / qwen4:35b-a3b). KHÔNG giao cho claude/codex/gemini/agy trừ khi người dùng nêu tên rõ ràng; KHÔNG dùng engine="shell" cho hướng dẫn bằng văn xuôi.`
+        : '3. Tác vụ suy luận sâu / phát triển code nhiều file / sửa bug dự án → ưu tiên chọn CLI trên máy host dự án (`auto-rotate`, `claude`, `codex`, `gemini`, `agy`, `opencode`) hoặc `external-api` (đã tích hợp **Git Worktree cô lập + Vòng tự test & tự sửa Harness bắt buộc** trước khi merge vào code chính!). Kiểm tra Bảng Quota CLI trước, TRÁNH CLI đang 0% quota / cooldown; nhớ điền `verifyCommand` nếu cần chạy test cụ thể.',
       '4. Mở web, tìm kiếm trên trình duyệt, mở phần mềm PC, bấm chuột/gõ phím, chụp màn hình, xem cấu hình/tiến trình, chỉnh âm lượng/clipboard → dùng engine="computer-control" kèm mảng "actions" cụ thể (open_url, browser_search, fetch_web, launch_app, click, type, key, clipboard_get, clipboard_set, telemetry, processes, screenshot, power, shell).',
       '5. Bất kỳ việc nào cần làm trên ĐIỆN THOẠI ANDROID (mở app, đọc thông báo, vuốt/bấm màn hình, mở link trên ĐT, dùng môi trường Android) → dùng engine="android-agent" và chọn nodeId của máy [📱 ANDROID] đang online. Nếu muốn hỏi/tận dụng ứng dụng Gemini trên điện thoại → dùng engine="android-gemini".',
       '5B. Khi người dùng yêu cầu TẠO ẢNH / VẼ ẢNH (text-to-image) → dùng engine="image-gen".',
@@ -5047,6 +5076,66 @@ export class SwarmOrchestrator {
                 }
               });
 
+              if (sub.engine !== 'local-ai' && isCliOrShellFailoverEligible(sub.engine, workerRes)) {
+                const prevEngine = sub.engine;
+                const localCandidates = (roster || [])
+                  .filter((r) => r && r.online !== false && r.deviceType !== 'mobile' && r.platform !== 'android' && r.ollamaAvailable && Array.isArray(r.models) && r.models.length > 0)
+                  .sort((a, b) => {
+                    const aHost = a.nodeId === (job.hostNodeId || job.leadAi?.nodeId) ? 1 : 0;
+                    const bHost = b.nodeId === (job.hostNodeId || job.leadAi?.nodeId) ? 1 : 0;
+                    if (bHost !== aHost) return bHost - aHost;
+                    return (b.vramGb || 0) - (a.vramGb || 0);
+                  });
+                const fbNode = localCandidates[0];
+                if (fbNode) {
+                  const fbModel = pickBestModelForTask(effectiveInstruction, fbNode.models, fbNode.activeModel);
+                  try {
+                    this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', `🔄 ${prevEngine} không khả dụng → tự chuyển liền mạch sang Local AI (${fbNode.nodeName} • ${fbModel})...`);
+                    this.updateChatByJobId(job.id, {
+                      text: renderLiveProgressText(`🔄 ${prevEngine} lỗi/chưa đăng nhập → tự chuyển sang ${fbNode.nodeName} (${fbModel})`),
+                      meta: { status: 'running', steps: job.progressSteps, downloads: job.downloads || [] }
+                    });
+                  } catch {}
+                  const fbProjectPath = fbNode.nodeId === job.hostNodeId ? (job.projectPath || '') : '';
+                  const fbRes = await this.dispatchWorkerSubtask({
+                    targetNodeId: fbNode.nodeId,
+                    engine: 'local-ai',
+                    model: fbModel,
+                    instruction: effectiveInstruction,
+                    projectTree,
+                    filesContext,
+                    targetFiles: sub.targetFiles,
+                    actions: null,
+                    leadAi: { nodeId: fbNode.nodeId, nodeName: fbNode.nodeName, engine: 'local-ai', model: fbModel },
+                    nasTaskDir: nasHydrated?.localDir || '',
+                    projectId: fbNode.nodeId === job.hostNodeId ? (job.projectId || '') : '',
+                    projectPath: fbProjectPath,
+                    harness: effectiveHarness,
+                    verifyCommand: subVerifyCmd,
+                    maxRepairRounds: 2,
+                    onProgress: (msg) => {
+                      if (!this.cancelledJobs.has(job.id) && !jobAbort?.signal?.aborted) {
+                        this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', msg);
+                        this.updateChatByJobId(job.id, {
+                          text: renderLiveProgressText(msg),
+                          meta: { status: 'running', steps: job.progressSteps, downloads: job.downloads || [] }
+                        });
+                      }
+                    }
+                  }).catch(() => null);
+                  if (fbRes && fbRes.ok !== false) {
+                    sub.engine = 'local-ai';
+                    sub.model = fbRes.model || fbModel;
+                    sub.targetNodeId = fbNode.nodeId;
+                    sub.targetNodeName = fbNode.nodeName;
+                    workerRes = {
+                      ...fbRes,
+                      output: `🔄 *(${prevEngine} chưa sẵn sàng → đã chuyển liền mạch sang Local AI ${fbNode.nodeName} • ${sub.model})*\n\n${fbRes.output || ''}`
+                    };
+                  }
+                }
+              }
+
               if (sub.engine === 'local-ai') {
                 const subCheck = isLocalAiFailureOrInadequate(workerRes?.output || '');
                 const needsEsc = workerRes.ok === false || subCheck.inadequate || hasPlaceholderOrMissingTool(workerRes?.output || '');
@@ -5193,7 +5282,67 @@ export class SwarmOrchestrator {
                   sub.retriedFrom = sub.retriedFrom || sub.targetNodeName;
                   sub.targetNodeId = nextNode.nodeId;
                   sub.targetNodeName = nextNode.nodeName;
-                  if (sub.engine === 'local-ai') {
+                  if (sub.engine !== 'local-ai' && isCliOrShellFailoverEligible(sub.engine, workerRes)) {
+                const prevEngine = sub.engine;
+                const localCandidates = (roster || [])
+                  .filter((r) => r && r.online !== false && r.deviceType !== 'mobile' && r.platform !== 'android' && r.ollamaAvailable && Array.isArray(r.models) && r.models.length > 0)
+                  .sort((a, b) => {
+                    const aHost = a.nodeId === (job.hostNodeId || job.leadAi?.nodeId) ? 1 : 0;
+                    const bHost = b.nodeId === (job.hostNodeId || job.leadAi?.nodeId) ? 1 : 0;
+                    if (bHost !== aHost) return bHost - aHost;
+                    return (b.vramGb || 0) - (a.vramGb || 0);
+                  });
+                const fbNode = localCandidates[0];
+                if (fbNode) {
+                  const fbModel = pickBestModelForTask(effectiveInstruction, fbNode.models, fbNode.activeModel);
+                  try {
+                    this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', `🔄 ${prevEngine} không khả dụng → tự chuyển liền mạch sang Local AI (${fbNode.nodeName} • ${fbModel})...`);
+                    this.updateChatByJobId(job.id, {
+                      text: renderLiveProgressText(`🔄 ${prevEngine} lỗi/chưa đăng nhập → tự chuyển sang ${fbNode.nodeName} (${fbModel})`),
+                      meta: { status: 'running', steps: job.progressSteps, downloads: job.downloads || [] }
+                    });
+                  } catch {}
+                  const fbProjectPath = fbNode.nodeId === job.hostNodeId ? (job.projectPath || '') : '';
+                  const fbRes = await this.dispatchWorkerSubtask({
+                    targetNodeId: fbNode.nodeId,
+                    engine: 'local-ai',
+                    model: fbModel,
+                    instruction: effectiveInstruction,
+                    projectTree,
+                    filesContext,
+                    targetFiles: sub.targetFiles,
+                    actions: null,
+                    leadAi: { nodeId: fbNode.nodeId, nodeName: fbNode.nodeName, engine: 'local-ai', model: fbModel },
+                    nasTaskDir: nasHydrated?.localDir || '',
+                    projectId: fbNode.nodeId === job.hostNodeId ? (job.projectId || '') : '',
+                    projectPath: fbProjectPath,
+                    harness: effectiveHarness,
+                    verifyCommand: subVerifyCmd,
+                    maxRepairRounds: 2,
+                    onProgress: (msg) => {
+                      if (!this.cancelledJobs.has(job.id) && !jobAbort?.signal?.aborted) {
+                        this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', msg);
+                        this.updateChatByJobId(job.id, {
+                          text: renderLiveProgressText(msg),
+                          meta: { status: 'running', steps: job.progressSteps, downloads: job.downloads || [] }
+                        });
+                      }
+                    }
+                  }).catch(() => null);
+                  if (fbRes && fbRes.ok !== false) {
+                    sub.engine = 'local-ai';
+                    sub.model = fbRes.model || fbModel;
+                    sub.targetNodeId = fbNode.nodeId;
+                    sub.targetNodeName = fbNode.nodeName;
+                    workerRes = {
+                      ...fbRes,
+                      output: `🔄 *(${prevEngine} chưa sẵn sàng → đã chuyển liền mạch sang Local AI ${fbNode.nodeName} • ${sub.model})*\n\n${fbRes.output || ''}`
+                    };
+                  }
+                }
+              }
+
+              if (sub.engine === 'local-ai') {
                     sub.model = nextNode.activeModel || nextNode.models[0] || sub.model;
                   }
                   if (job.workflow) job.workflow.retriesCount = (job.workflow.retriesCount || 0) + 1;
