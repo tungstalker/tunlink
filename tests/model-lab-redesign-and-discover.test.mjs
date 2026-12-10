@@ -275,5 +275,54 @@ describe('Model Lab Redesign & /models/discover Suite', () => {
     assert.ok(serverSrc.includes("'/api/model-lab/discover'"));
     assert.ok(serverSrc.includes("'/models/discover'"));
     assert.ok(serverSrc.includes("'discover-models.html'"));
+
+    assert.ok(indexHtml.includes('id="mlab-bench-ctx"'));
+    assert.ok(indexHtml.includes('id="mlab-btn-apply-ctx"'));
+    for (const ctxVal of ['65536', '131072', '262144', '524288', '1048576']) {
+      assert.ok(indexHtml.includes(`value="${ctxVal}"`), `missing option ${ctxVal} in index.html`);
+    }
+  });
+
+  it('6. runLocalBenchmark forwards explicit numCtx (64K-1M) into Ollama options.num_ctx and records it', async () => {
+    const seenNumCtx = [];
+    const ollamaSrv = await startHttpServer(async (req, res) => {
+      const urlPath = new URL(req.url, 'http://127.0.0.1').pathname;
+      if (req.method === 'GET' && urlPath === '/api/tags') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ models: [{ name: 'qwen4:35b-a3b', size: 18e9 }] }));
+      }
+      if (req.method === 'POST' && urlPath === '/api/chat') {
+        const body = await readJsonBody(req);
+        seenNumCtx.push(body?.options?.num_ctx);
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+        res.write(`${JSON.stringify({ message: { content: 'function isPrime(n){if(n<=1)return false;if(n===2)return true;if(n%2===0)return false;for(let i=3;i*i<=n;i+=2){if(n%i===0)return false;}return true;}' }, done: false })}\n`);
+        res.write(`${JSON.stringify({ message: { content: '' }, done: true, eval_count: 42, eval_duration: 1_000_000_000 })}\n`);
+        return res.end();
+      }
+      if (req.method === 'GET' && urlPath === '/api/ps') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ models: [] }));
+      }
+      res.writeHead(404).end();
+    });
+
+    try {
+      const bench = await runLocalBenchmark({
+        ollamaUrl: ollamaSrv.baseUrl,
+        runtime: 'ollama',
+        model: 'qwen4:35b-a3b',
+        profile: 'quick',
+        numCtx: 262144,
+        nodeId: 'n-ctx',
+        nodeName: 'Test-PC',
+        gpuVramGb: 24,
+        ramTotalGb: 64
+      });
+      assert.equal(bench.ok, true);
+      assert.equal(bench.numCtx, 262144);
+      assert.ok(seenNumCtx.length >= 1 && seenNumCtx.every((v) => v === 262144));
+    } finally {
+      await ollamaSrv.close();
+    }
   });
 });

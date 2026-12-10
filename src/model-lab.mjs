@@ -1314,6 +1314,7 @@ export async function runLocalBenchmark({
   gpus = [],
   gpuVramGb = 0,
   ramTotalGb = 0,
+  numCtx = 0,
   onStep = null
 } = {}) {
   const rtId = normalizeBenchRuntime(runtime);
@@ -1324,6 +1325,9 @@ export async function runLocalBenchmark({
 
   const targetModel = String(model || (rtId !== 'ollama' ? 'auto' : '')).trim();
   if (!targetModel) throw new Error('Thiếu tên model cần benchmark.');
+
+  const rawCtx = Number(numCtx) || 0;
+  const cleanNumCtx = rawCtx >= 1024 && rawCtx <= 1048576 ? Math.round(rawCtx) : 0;
 
   const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
   const profKey = VALID_PROFILES.includes(profile) ? profile : 'quick';
@@ -1369,6 +1373,8 @@ export async function runLocalBenchmark({
     }
 
     const numPredict = prof.numPredict[caseKey] || 180;
+    const ollamaOpts = { temperature: 0.1, num_predict: numPredict };
+    if (cleanNumCtx >= 1024) ollamaOpts.num_ctx = cleanNumCtx;
     try {
       const r = rtId === 'ollama'
         ? await streamBenchmarkOllamaChat(base, {
@@ -1377,7 +1383,7 @@ export async function runLocalBenchmark({
               { role: 'system', content: testCase.system },
               { role: 'user', content: testCase.user }
             ],
-            options: { temperature: 0.1, num_predict: numPredict },
+            options: ollamaOpts,
             timeoutMs: 150000
           })
         : await streamBenchmarkOpenAiChat(effectiveOpenAiBase, {
@@ -1562,6 +1568,7 @@ export async function runLocalBenchmark({
     runtime: rtId,
     runtimeLabel: rtMeta.label,
     profile: profKey,
+    numCtx: cleanNumCtx,
     tokensPerSec,
     promptTokensPerSec,
     ttftMs,
@@ -3088,10 +3095,13 @@ export class ModelLabManager {
     targets: explicitTargets = null,
     scope = 'single',
     profile = '',
+    numCtx = 0,
     autoEnforceQuota = false,
     autoPrune = undefined
   } = {}) {
     const cfg = this.getConfig();
+    const rawCtx = Number(numCtx) || 0;
+    const cleanNumCtx = rawCtx >= 1024 && rawCtx <= 1048576 ? Math.round(rawCtx) : 0;
     const rtId = normalizeBenchRuntime(runtime);
     const rtMeta = getRuntimeMeta(rtId);
     if (rtMeta.status === 'coming_soon' || !rtMeta.supportsBenchmark) {
@@ -3175,6 +3185,7 @@ export class ModelLabManager {
       runtimeLabel: rtMeta.label,
       scope: explicitTargets?.length > 1 ? 'multi' : cleanScope,
       profile: profKey,
+      numCtx: cleanNumCtx,
       autoEnforceQuota: shouldEnforce && rtId === 'ollama',
       totalTargets: targets.length,
       totalCount: targets.length,
@@ -3267,6 +3278,7 @@ export class ModelLabManager {
                 gpus: Array.isArray(node.gpu?.gpus) ? node.gpu.gpus : [],
                 gpuVramGb: node.gpu?.vramGb || 0,
                 ramTotalGb: node.ram?.totalGb || 0,
+                numCtx: cleanNumCtx,
                 onStep: (st) => {
                   job.currentTarget = {
                     nodeId: node.nodeId,
@@ -3294,7 +3306,7 @@ export class ModelLabManager {
                   resolved.baseUrl,
                   this.peerAuthHeaders(resolved.peer),
                   '/api/peer-ai/model-lab/benchmark-local',
-                  { model: benchModelName, profile: profKey, runtime: rtId },
+                  { model: benchModelName, profile: profKey, runtime: rtId, numCtx: cleanNumCtx },
                   720000
                 );
                 ok = longRes.ok;
@@ -3304,7 +3316,7 @@ export class ModelLabManager {
                 const res = await this.peerFetch(resolved, '/api/peer-ai/model-lab/benchmark-local', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ model: benchModelName, profile: profKey, runtime: rtId }),
+                  body: JSON.stringify({ model: benchModelName, profile: profKey, runtime: rtId, numCtx: cleanNumCtx }),
                   signal: AbortSignal.timeout(660000)
                 });
                 ok = res.ok;
@@ -4647,6 +4659,7 @@ export class ModelLabManager {
             grade: b.grade || '',
             vramFitLabel: b.vramFitLabel || '',
             profile: b.profile || '',
+            numCtx: Number(b.numCtx) || 0,
             testedAt: b.benchmarkedAt || null,
             benchmarkedAt: b.benchmarkedAt || null,
             tests: Array.isArray(b.tests) ? b.tests : []
@@ -4733,6 +4746,7 @@ export class ModelLabManager {
         grade: b.grade || '',
         vramFitLabel: b.vramFitLabel || '',
         profile: b.profile || '',
+        numCtx: Number(b.numCtx) || 0,
         testedAt: b.benchmarkedAt || null,
         benchmarkedAt: b.benchmarkedAt || null,
         tests: Array.isArray(b.tests) ? b.tests : []

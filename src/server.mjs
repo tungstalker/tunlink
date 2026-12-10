@@ -273,7 +273,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.67';
+let APP_VERSION = '5.18.68';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -13939,6 +13939,7 @@ async function handleRequest(req, res) {
               targets: Array.isArray(body.targets) ? body.targets : null,
               scope: body.scope || 'single',
               profile: body.profile || '',
+              numCtx: Number(body.numCtx) || 0,
               autoEnforceQuota: Boolean(body.autoEnforceQuota ?? body.autoPrune)
             });
             return sendJson(res, 200, out);
@@ -16188,6 +16189,7 @@ async function handleRequest(req, res) {
           runtime: body.runtime || 'ollama',
           model: body.model,
           profile: body.profile || 'quick',
+          numCtx: Number(body.numCtx) || 0,
           nodeId: config.nodeId,
           nodeName: config.nodeName,
           gpuName: localProf?.gpu?.name || '',

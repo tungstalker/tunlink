@@ -154,6 +154,14 @@
     return RUNTIME_LABELS[key] || `⚙️ ${key}`;
   }
 
+  function formatCtxBadge(ctx) {
+    const n = Number(ctx) || 0;
+    if (n <= 0) return '';
+    if (n >= 1048576 && n % 1048576 === 0) return `${Math.round(n / 1048576)}M`;
+    if (n >= 1024) return `${Math.round(n / 1024)}K`;
+    return String(n);
+  }
+
   function buildDiscoverUrl(suffix = '') {
     const m = /^(\/\d+)(?:\/|$)/.exec(window.location.pathname || '');
     const slotPrefix = m ? m[1] : '';
@@ -258,6 +266,7 @@
           recommendedConfig: bench.recommendedConfig || m.recommendedConfig || null,
           testedAt: bench.testedAt || bench.completedAt || bench.updatedAt || '',
           profile: bench.profile || '',
+          numCtx: num(bench.numCtx ?? m.numCtx, 0),
           tests: Array.isArray(bench.tests || bench.breakdown) ? (bench.tests || bench.breakdown) : []
         } : null,
         recommendedConfig: m.recommendedConfig || bench?.recommendedConfig || null
@@ -398,6 +407,7 @@
               recommendedConfig: e.recommendedConfig || null,
               testedAt: e.testedAt || e.completedAt || '',
               profile: e.profile || '',
+              numCtx: num(e.numCtx ?? r.numCtx, 0),
               isBest: Boolean(e.isBest || (r.bestNodeId && r.bestNodeId === e.nodeId)),
               tests: Array.isArray(e.tests || e.breakdown) ? (e.tests || e.breakdown) : []
             });
@@ -424,6 +434,7 @@
             recommendedConfig: r.recommendedConfig || null,
             testedAt: r.testedAt || r.completedAt || '',
             profile: r.profile || '',
+            numCtx: num(r.numCtx, 0),
             isBest: Boolean(r.isBest || r.isOptimal),
             tests: Array.isArray(r.tests || r.breakdown) ? (r.tests || r.breakdown) : []
           });
@@ -456,6 +467,7 @@
               recommendedConfig: m.benchmark.recommendedConfig || m.recommendedConfig || null,
               testedAt: m.benchmark.testedAt,
               profile: m.benchmark.profile,
+              numCtx: num(m.benchmark.numCtx, 0),
               isBest: false,
               tests: m.benchmark.tests || []
             });
@@ -1112,6 +1124,7 @@
       const loadSec = r.loadTimeMs > 0 ? `${(r.loadTimeMs / 1000).toFixed(2)}s` : '—';
       const hasBreakdown = Array.isArray(r.tests) && r.tests.length > 0;
       const rtBadge = formatRuntimeBadge(r.runtime || 'ollama');
+      const ctxBadge = formatCtxBadge(r.numCtx);
 
       const mainRow = `
         <tr class="${r.isBest ? 'is-winner' : ''}">
@@ -1119,6 +1132,7 @@
             <div style="font-family:var(--font-mono);font-weight:700;color:var(--text-strong);">${esc(r.model)}</div>
             <div class="mlab-runtime-pills">
               <span class="tag tag-blue">${esc(rtBadge)}</span>
+              ${ctxBadge ? `<span class="tag">📏 ${esc(ctxBadge)}</span>` : ''}
               ${r.testedAt ? `<span class="muted" style="font-size:0.71rem;">${esc(fmtTime(r.testedAt))}${r.profile ? ` • ${esc(r.profile)}` : ''}</span>` : ''}
             </div>
           </td>
@@ -1614,15 +1628,17 @@
     }
   }
 
-  async function startBenchmark(targets, profile, autoPrune, runtimeOverride) {
+  async function startBenchmark(targets, profile, autoPrune, runtimeOverride, numCtxOverride) {
     if (!targets || targets.length === 0) {
       toast('⚠️ Vui lòng chọn ít nhất 1 máy và 1 model để chạy Benchmark.');
       return;
     }
     const runtime = runtimeOverride || $('mlab-bench-runtime')?.value || 'ollama';
+    const numCtx = Number(numCtxOverride ?? $('mlab-bench-ctx')?.value ?? 0) || 0;
     const nodeIds = Array.from(new Set(targets.map((t) => t.nodeId)));
     const firstModel = targets[0].model;
-    toast(`🧪 Bắt đầu Benchmark "${firstModel}" trên ${formatRuntimeBadge(runtime)} (${targets.length} lượt • gói ${profile})...`);
+    const ctxText = numCtx > 0 ? ` • ctx ${formatCtxBadge(numCtx)}` : '';
+    toast(`🧪 Bắt đầu Benchmark "${firstModel}" trên ${formatRuntimeBadge(runtime)} (${targets.length} lượt • gói ${profile}${ctxText})...`);
 
     try {
       await apiJson('/api/model-lab/benchmark', {
@@ -1633,6 +1649,7 @@
           model: firstModel,
           runtime,
           profile: profile || 'standard',
+          numCtx,
           autoPrune: Boolean(autoPrune)
         })
       });
@@ -1640,6 +1657,45 @@
       scheduleNextPoll();
     } catch (err) {
       toast(`❌ Không thể chạy Benchmark: ${err.message}`);
+    }
+  }
+
+  async function applyBenchContextToSelectedNodes() {
+    const runtime = $('mlab-bench-runtime')?.value || 'ollama';
+    const numCtx = Number($('mlab-bench-ctx')?.value ?? 0) || 0;
+    const eligibleIds = new Set(
+      state.nodes.filter((n) => n.online && n.ollamaCapable).map((n) => n.nodeId)
+    );
+    const chosen = Array.from(state.selectedBenchNodes).filter((id) => eligibleIds.has(id));
+    if (chosen.length === 0) {
+      toast('⚠️ Vui lòng tick chọn ít nhất 1 máy Online để lưu Context.');
+      return;
+    }
+    const ctxLabel = numCtx > 0 ? `${formatCtxBadge(numCtx)} (${numCtx.toLocaleString('en-US')})` : 'Tự động (Auto)';
+    toast(`💾 Đang lưu Ngữ cảnh ${ctxLabel} cho ${chosen.length} máy...`);
+    let okCount = 0;
+    let lastErr = '';
+    for (const nodeId of chosen) {
+      try {
+        await apiJson('/api/ai-control/local-ai-config', {
+          method: 'POST',
+          body: JSON.stringify({
+            targetNodeId: nodeId,
+            section: runtime === 'ollama' ? 'ollama' : runtime,
+            ollamaNumCtx: numCtx,
+            ollama: { numCtx }
+          })
+        });
+        okCount += 1;
+      } catch (err) {
+        lastErr = err.message;
+      }
+    }
+    if (okCount > 0) {
+      toast(`✅ Đã lưu Ngữ cảnh ${ctxLabel} cho ${okCount}/${chosen.length} máy!`);
+      await refreshOverview(true, true);
+    } else {
+      toast(`❌ Không thể lưu Ngữ cảnh: ${lastErr || 'Lỗi kết nối'}`);
     }
   }
 
@@ -1675,7 +1731,8 @@
       if (confirm(`🧪 Chạy Benchmark "${model}" (${formatRuntimeBadge(runtime)}) trên ${target.nodeName}?`)) {
         const profile = $('mlab-bench-profile')?.value || 'standard';
         const autoPrune = Boolean($('mlab-bench-auto-prune')?.checked);
-        startBenchmark([{ nodeId: target.nodeId, model }], profile, autoPrune, runtime);
+        const numCtx = Number($('mlab-bench-ctx')?.value ?? 0) || 0;
+        startBenchmark([{ nodeId: target.nodeId, model }], profile, autoPrune, runtime, numCtx);
       }
     } else {
       toast(`🧪 Đã chọn ${otherNodes.length} máy khác để test "${model}" trên ${formatRuntimeBadge(runtime)} — bấm 🚀 Chạy Benchmark!`);
@@ -1895,14 +1952,16 @@
         const profile = $('mlab-bench-profile')?.value || 'standard';
         const autoPrune = Boolean($('mlab-bench-auto-prune')?.checked);
         const runtime = $('mlab-bench-runtime')?.value || 'ollama';
-        startBenchmark([{ nodeId, model }], profile, autoPrune, runtime);
+        const numCtx = Number($('mlab-bench-ctx')?.value ?? 0) || 0;
+        startBenchmark([{ nodeId, model }], profile, autoPrune, runtime, numCtx);
       } else if (action === 'bench-node-all') {
         const node = state.nodes.find((n) => n.nodeId === nodeId);
         const profile = $('mlab-bench-profile')?.value || 'standard';
         const autoPrune = Boolean($('mlab-bench-auto-prune')?.checked);
         const runtime = $('mlab-bench-runtime')?.value || 'ollama';
+        const numCtx = Number($('mlab-bench-ctx')?.value ?? 0) || 0;
         const targets = (node?.models || []).map((m) => ({ nodeId, model: m.name }));
-        startBenchmark(targets, profile, autoPrune, runtime);
+        startBenchmark(targets, profile, autoPrune, runtime, numCtx);
       } else if (action === 'prune-node') {
         enforceQuota(nodeId);
       } else if (action === 'toggle-lock') {
@@ -1953,12 +2012,15 @@
       renderBenchLauncherSelectors();
     });
 
+    $('mlab-btn-apply-ctx')?.addEventListener('click', applyBenchContextToSelectedNodes);
+
     // Benchmark form submit
     $('mlab-bench-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
       const model = getSelectedBenchmarkModel();
       const runtime = $('mlab-bench-runtime')?.value || 'ollama';
       const profile = $('mlab-bench-profile')?.value || 'standard';
+      const numCtx = Number($('mlab-bench-ctx')?.value ?? 0) || 0;
       const autoPrune = Boolean($('mlab-bench-auto-prune')?.checked);
       const eligibleIds = new Set(
         state.nodes.filter((n) => isNodeEligibleForRuntime(n, runtime)).map((n) => n.nodeId)
@@ -1973,7 +2035,7 @@
         return;
       }
       const targets = chosenNodes.map((nodeId) => ({ nodeId, model }));
-      startBenchmark(targets, profile, autoPrune, runtime);
+      startBenchmark(targets, profile, autoPrune, runtime, numCtx);
     });
 
     // Comparison filter/runtime/sort
