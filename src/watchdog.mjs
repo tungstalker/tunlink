@@ -6,6 +6,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
 import { sendWakeOnLan } from './wol.mjs';
+import { areMultiBootSiblingNodes } from './machine-identity.mjs';
 
 const execFileAsync = promisify(execFile);
 const WATCHDOG_STATE_PATH = path.join(DATA_DIR, 'watchdog.state.json');
@@ -849,38 +850,53 @@ export class MeshWatchdog {
             }
           }
         } else {
-          prev.failures += 1;
-          prev.latencyMs = null;
-          prev.status = prev.failures >= (this.settings.peerFailureThreshold || 3) ? 'offline' : 'warning';
-          prev.issues = [`Không phản hồi (${prev.failures}/${this.settings.peerFailureThreshold || 3} lần kiểm tra)`];
+          const activeSibling = (nodes || []).find(
+            (other) =>
+              other &&
+              other.online &&
+              other.nodeId !== node.nodeId &&
+              areMultiBootSiblingNodes({ ...peerCfg, ...node, online: false }, other)
+          );
+          if (activeSibling) {
+            prev.failures = 0;
+            prev.latencyMs = null;
+            prev.status = 'multiboot-standby';
+            prev.issues = [];
+            prev.multiBootActiveNode = activeSibling.nodeName || activeSibling.nodeId;
+          } else {
+            prev.failures += 1;
+            prev.latencyMs = null;
+            prev.status = prev.failures >= (this.settings.peerFailureThreshold || 3) ? 'offline' : 'warning';
+            prev.issues = [`Không phản hồi (${prev.failures}/${this.settings.peerFailureThreshold || 3} lần kiểm tra)`];
 
-          // Trigger offline incident / optional Wake-on-LAN recovery on threshold crossing
-          if (prev.failures === (this.settings.peerFailureThreshold || 3)) {
-            const macs = peerCfg.macAddresses?.length ? peerCfg.macAddresses : (peerCfg.macAddress ? [peerCfg.macAddress] : []);
-            let detail = 'Máy không phản hồi HTTP ping (có thể tắt máy, mất mạng hoặc treo nặng).';
-            let action = 'Ghi nhận cảnh báo mất kết nối';
-            let healed = false;
+            // Trigger offline incident / optional Wake-on-LAN recovery on threshold crossing
+            if (prev.failures === (this.settings.peerFailureThreshold || 3)) {
+              const macs = peerCfg.macAddresses?.length ? peerCfg.macAddresses : (peerCfg.macAddress ? [peerCfg.macAddress] : []);
+              let detail = 'Máy không phản hồi HTTP ping (có thể tắt máy, mất mạng hoặc treo nặng).';
+              let action = 'Ghi nhận cảnh báo mất kết nối';
+              let healed = false;
 
-            if (this.settings.autoWolOfflinePeers && macs.length > 0) {
-              try {
-                await sendWakeOnLan(macs[0], peerCfg.broadcastIp || '255.255.255.255');
-                action = `Tự gửi Wake-on-LAN tới MAC ${macs[0]}`;
-                detail = 'Watchdog đã tự động gửi gói Magic Packet để đánh thức máy.';
-                healed = true;
-              } catch (e) {
-                detail = `Thử Wake-on-LAN thất bại: ${e.message}`;
+              if (this.settings.autoWolOfflinePeers && macs.length > 0) {
+                try {
+                  await sendWakeOnLan(macs[0], peerCfg.broadcastIp || '255.255.255.255');
+                  action = `Tự gửi Wake-on-LAN tới MAC ${macs[0]}`;
+                  detail = 'Watchdog đã tự động gửi gói Magic Packet để đánh thức máy.';
+                  healed = true;
+                } catch (e) {
+                  detail = `Thử Wake-on-LAN thất bại: ${e.message}`;
+                }
               }
-            }
 
-            this.logIncident({
-              severity: healed ? 'healed' : 'critical',
-              sourceNode: cfg.nodeName,
-              targetNode: node.nodeName,
-              issue: `Máy "${node.nodeName}" không phản hồi / treo / văng ứng dụng`,
-              action,
-              healed,
-              detail
-            });
+              this.logIncident({
+                severity: healed ? 'healed' : 'critical',
+                sourceNode: cfg.nodeName,
+                targetNode: node.nodeName,
+                issue: `Máy "${node.nodeName}" không phản hồi / treo / văng ứng dụng`,
+                action,
+                healed,
+                detail
+              });
+            }
           }
         }
 

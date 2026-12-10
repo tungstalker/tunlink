@@ -390,12 +390,14 @@ export function resolveClientSlotHint({
   }
 
   // Merge configured trustedPeers + live discovered/trusted profiles
+  const liveOnlineMap = new Map();
   const peerMap = new Map();
   for (const [id, p] of Object.entries(config.trustedPeers || {})) {
     peerMap.set(id, { ...p, nodeId: id });
   }
   for (const n of trustedNodes || []) {
     if (!n || !n.nodeId || n.isSelf || n.nodeId === config.nodeId) continue;
+    liveOnlineMap.set(n.nodeId, Boolean(n.online));
     const prev = peerMap.get(n.nodeId) || {};
     peerMap.set(n.nodeId, { ...prev, ...n, nodeId: n.nodeId });
   }
@@ -405,12 +407,18 @@ export function resolveClientSlotHint({
     const dtype = String(p?.deviceType || '').toLowerCase();
     return plat !== 'android' && plat !== 'ios' && dtype !== 'mobile';
   };
+  const getLiveOnline = (peer) => {
+    if (liveOnlineMap.has(peer.nodeId)) return liveOnlineMap.get(peer.nodeId);
+    return typeof peer.online === 'boolean' ? peer.online : null;
+  };
+  const clientOs = detectDesktopClientPlatform(userAgent, secChUaPlatform);
 
-  // 2. Direct LAN / Tailscale IP match against linked secondary desktop peers
+  // 2. Direct LAN / Tailscale IP match against linked secondary desktop peers (multi-boot safe!)
   const reqIps = Array.from(
     new Set([normalizeCleanIp(clientIp), normalizeCleanIp(directRemoteIp)].filter((ip) => isPrivateOrTailscaleIp(ip)))
   );
   if (reqIps.length > 0) {
+    const ipMatches = [];
     for (const peer of peerMap.values()) {
       if (!isDesktopPeer(peer)) continue;
       const slot = nodeToSlot[peer.nodeId];
@@ -426,20 +434,48 @@ export function resolveClientSlotHint({
         ].filter((ip) => isPrivateOrTailscaleIp(ip))
       );
       if (reqIps.some((ip) => peerIps.has(ip))) {
-        return {
+        ipMatches.push({
           slot,
           nodeId: peer.nodeId,
           nodeName: peer.nodeName || peer.nodeId,
-          reason: 'peer-ip',
-          confident: true
-        };
+          platform: String(peer.platform || '').toLowerCase(),
+          online: getLiveOnline(peer)
+        });
+      }
+    }
+
+    if (ipMatches.length > 0) {
+      const pool = clientOs
+        ? ipMatches.filter((m) => !m.platform || m.platform === 'unknown' || m.platform === clientOs)
+        : ipMatches;
+      if (pool.length > 0) {
+        const onlinePool = pool.filter((m) => m.online === true);
+        if (onlinePool.length === 1) {
+          return {
+            slot: onlinePool[0].slot,
+            nodeId: onlinePool[0].nodeId,
+            nodeName: onlinePool[0].nodeName,
+            reason: 'peer-ip',
+            confident: true
+          };
+        }
+        if (onlinePool.length === 0 && pool.length === 1 && pool[0].online === null) {
+          return {
+            slot: pool[0].slot,
+            nodeId: pool[0].nodeId,
+            nodeName: pool[0].nodeName,
+            reason: 'peer-ip',
+            confident: true
+          };
+        }
+        // Multiple online candidates or explicitly offline multi-boot peer -> defer to exact localhost probe
+        return null;
       }
     }
   }
 
   // 3. Fallback hint for reverse-proxied public domains (e.g. Cloudflare Tunnel):
-  //    If the browser's desktop OS differs from Hub's OS and matches UNIQUELY ONE secondary desktop peer.
-  const clientOs = detectDesktopClientPlatform(userAgent, secChUaPlatform);
+  //    If the browser's desktop OS differs from Hub's OS and matches UNIQUELY ONE online (or unknown-state) secondary desktop peer.
   if (clientOs && clientOs !== String(localPlatform || '').toLowerCase()) {
     const matches = [];
     for (const peer of peerMap.values()) {
@@ -450,12 +486,25 @@ export function resolveClientSlotHint({
       matches.push({
         slot,
         nodeId: peer.nodeId,
-        nodeName: peer.nodeName || peer.nodeId
+        nodeName: peer.nodeName || peer.nodeId,
+        online: getLiveOnline(peer)
       });
     }
-    if (matches.length === 1) {
+    const onlineMatches = matches.filter((m) => m.online === true);
+    if (onlineMatches.length === 1) {
       return {
-        ...matches[0],
+        slot: onlineMatches[0].slot,
+        nodeId: onlineMatches[0].nodeId,
+        nodeName: onlineMatches[0].nodeName,
+        reason: 'unique-desktop-os',
+        confident: false
+      };
+    }
+    if (onlineMatches.length === 0 && matches.length === 1 && matches[0].online === null) {
+      return {
+        slot: matches[0].slot,
+        nodeId: matches[0].nodeId,
+        nodeName: matches[0].nodeName,
         reason: 'unique-desktop-os',
         confident: false
       };

@@ -254,6 +254,92 @@ function isDesktopPeerRecord(peer) {
   return true;
 }
 
+export function computePhysicalHostId(macAddresses = []) {
+  const clean = normalizeMacList(macAddresses).slice().sort();
+  if (clean.length === 0) return '';
+  const hex = crypto
+    .createHash('sha256')
+    .update(`tunlink-phys-host-v1:${clean.join(',')}`)
+    .digest('hex')
+    .slice(0, 16);
+  return `phys-${hex}`;
+}
+
+function extractPrivateLanIp(node) {
+  const candidates = [node?.lanIp];
+  for (const rawUrl of [node?.lanUrl, node?.activeUrl, node?.lastEndpoint]) {
+    if (typeof rawUrl === 'string' && rawUrl) {
+      try {
+        candidates.push(new URL(rawUrl).hostname);
+      } catch {}
+    }
+  }
+  for (const raw of candidates) {
+    let ip = String(raw || '').trim().toLowerCase();
+    if (ip.startsWith('::ffff:')) ip = ip.slice(7);
+    if (!ip || ip === '127.0.0.1' || ip === '::1') continue;
+    if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(ip)) return ip;
+  }
+  return '';
+}
+
+export function areMultiBootSiblingNodes(nodeA, nodeB) {
+  if (!nodeA || !nodeB || !nodeA.nodeId || !nodeB.nodeId || nodeA.nodeId === nodeB.nodeId) return false;
+  if (!isDesktopPeerRecord(nodeA) || !isDesktopPeerRecord(nodeB)) return false;
+
+  const macsA = normalizeMacList([...(Array.isArray(nodeA.macAddresses) ? nodeA.macAddresses : []), nodeA.macAddress]);
+  const macsB = normalizeMacList([...(Array.isArray(nodeB.macAddresses) ? nodeB.macAddresses : []), nodeB.macAddress]);
+  const physA = String(nodeA.physicalHostId || computePhysicalHostId(macsA)).trim();
+  const physB = String(nodeB.physicalHostId || computePhysicalHostId(macsB)).trim();
+
+  if (physA && physB && physA === physB) return true;
+  if (macsA.length > 0 && macsB.length > 0) {
+    const setB = new Set(macsB);
+    if (macsA.some((m) => setB.has(m))) return true;
+  }
+
+  const ipA = extractPrivateLanIp(nodeA);
+  const ipB = extractPrivateLanIp(nodeB);
+  if (ipA && ipB && ipA === ipB && Boolean(nodeA.online) !== Boolean(nodeB.online)) {
+    return true;
+  }
+
+  return false;
+}
+
+export function annotateMultiBootSiblings(nodes = []) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  for (const node of list) {
+    if (!node || !isDesktopPeerRecord(node)) continue;
+    if (!node.physicalHostId) {
+      const macs = normalizeMacList([...(Array.isArray(node.macAddresses) ? node.macAddresses : []), node.macAddress]);
+      const phys = computePhysicalHostId(macs);
+      if (phys) node.physicalHostId = phys;
+    }
+  }
+  for (const node of list) {
+    if (!node || !isDesktopPeerRecord(node)) {
+      if (node) {
+        node.multiBootSiblings = [];
+        node.activeMultiBootSibling = null;
+      }
+      continue;
+    }
+    const siblings = list
+      .filter((other) => areMultiBootSiblingNodes(node, other))
+      .map((other) => ({
+        nodeId: other.nodeId,
+        nodeName: other.nodeName || other.nodeId,
+        slot: other.slot || null,
+        platform: other.platform || '',
+        online: Boolean(other.online)
+      }));
+    node.multiBootSiblings = siblings;
+    node.activeMultiBootSibling = !node.online ? (siblings.find((s) => s.online) || null) : null;
+  }
+  return list;
+}
+
 export function findDuplicateHardwarePeerId(config, incoming, { isPeerActive = null } = {}) {
   if (!config || !incoming?.nodeId) return null;
   if (!isDesktopPeerRecord(incoming)) return null;
@@ -263,6 +349,7 @@ export function findDuplicateHardwarePeerId(config, incoming, { isPeerActive = n
     normalizeMacList(incoming.macAddresses || (incoming.macAddress ? [incoming.macAddress] : []))
   );
   const incomingPlat = String(incoming.platform || '').toLowerCase();
+  const incomingName = String(incoming.nodeName || '').trim().toLowerCase();
 
   for (const [peerId, peer] of Object.entries(config.trustedPeers || {})) {
     if (!peer || peerId === incoming.nodeId) continue;
@@ -275,11 +362,15 @@ export function findDuplicateHardwarePeerId(config, incoming, { isPeerActive = n
     }
 
     // Legacy fallback when one side does not yet have machineId: match on physical MAC overlap + compatible OS
+    // (Skip merge if both have distinct nodeNames so dual/triple-boot same-OS installs with different names stay separate)
     if (incomingMacs.size > 0 && (!peerMachineId || !incomingMachineId)) {
       const peerPlat = String(peer.platform || '').toLowerCase();
       const platCompatible =
         !peerPlat || peerPlat === 'unknown' || !incomingPlat || incomingPlat === 'unknown' || peerPlat === incomingPlat;
       if (!platCompatible) continue;
+
+      const peerName = String(peer.nodeName || '').trim().toLowerCase();
+      if (incomingName && peerName && incomingName !== peerName) continue;
 
       const peerMacs = normalizeMacList(peer.macAddresses || (peer.macAddress ? [peer.macAddress] : []));
       if (peerMacs.some((m) => incomingMacs.has(m))) {

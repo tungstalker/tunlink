@@ -253,7 +253,7 @@ import { readLatestOtpForAccount } from './email-otp-reader.mjs';
 import { AuthAssistManager } from './auth-assist.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
-import { getMachineHardwareId, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
+import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 import {
   collectLocalAutoConfigSnapshot,
   generateLocalAutoConfigPlan,
@@ -262,7 +262,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.56';
+let APP_VERSION = '5.18.57';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -879,6 +879,10 @@ const agentTunnel = new AgentTunnelManager({
       }
       if (profile.machineId && peer.machineId !== profile.machineId) {
         peer.machineId = profile.machineId;
+        dirty = true;
+      }
+      if (profile.physicalHostId && peer.physicalHostId !== profile.physicalHostId) {
+        peer.physicalHostId = profile.physicalHostId;
         dirty = true;
       }
       const mergedWsMacs = normalizeMacList([
@@ -3911,6 +3915,8 @@ async function handleRequest(req, res) {
         updaterStatus: updater?.state?.status || 'idle',
         nodeId: config.nodeId,
         nodeName: config.nodeName,
+        machineId: config.machineId || getMachineHardwareId(),
+        physicalHostId: computePhysicalHostId([...(config.selfMacAddresses || []), config.selfMacAddress].filter(Boolean)),
         platform: os.platform(),
         remoteReady: Boolean(tunnel.getActivePublicUrl())
       });
@@ -7417,6 +7423,9 @@ async function handleRequest(req, res) {
               slotLanUrl: hubLan && siblingSlot ? `${hubLan}/${siblingSlot}` : '',
               lanUrl: kp?.lanUrl || '',
               remoteUrl: kp?.remoteUrl || '',
+              macAddress: kp?.macAddress || '',
+              macAddresses: Array.isArray(kp?.macAddresses) ? kp.macAddresses : [],
+              physicalHostId: kp?.physicalHostId || '',
               routeType: 'hub-relay',
               canControl: false,
               allowsInboundControl: false
@@ -7425,6 +7434,8 @@ async function handleRequest(req, res) {
           }
           nodes.sort((a, b) => (a.slot || 999) - (b.slot || 999));
         }
+
+        annotateMultiBootSiblings(nodes);
 
         const activeSwarmNodes = nodes.filter((n) => n.inActiveSwarm);
         const swarms = listSwarmViews(config, nodes);

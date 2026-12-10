@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { detectRustDesk, detectCrossDesk, detectTailscale } from './integrations.mjs';
 import { detectAllAiClis, getOllamaDetails, getStrataDetails } from './ai-models.mjs';
 import { getCachedLiveSnapshot } from './control.mjs';
-import { getMachineHardwareId } from './machine-identity.mjs';
+import { getMachineHardwareId, computePhysicalHostId } from './machine-identity.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -606,6 +606,13 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
     const activeModel = resolveEffectiveActiveModel(config, ollama);
     const clis = Object.values(agents || {}).filter((a) => a && a.available).map((a) => a.id);
 
+    const macAddresses = Array.from(new Set([
+      ...(getPhysicalMacInfo().macAddresses || []),
+      ...(Array.isArray(config.selfMacAddresses) ? config.selfMacAddresses : []),
+      ...(config.selfMacAddress ? [config.selfMacAddress] : [])
+    ].filter(Boolean)));
+    const physicalHostId = computePhysicalHostId(macAddresses);
+
     const profile = {
       nodeId: config.nodeId,
       nodeName: config.nodeName,
@@ -648,12 +655,9 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
       },
       lanIp: primaryLan.address,
       machineId: getMachineHardwareId(),
+      physicalHostId,
       macAddress: primaryLan.mac || config.selfMacAddress || '',
-      macAddresses: Array.from(new Set([
-        ...(getPhysicalMacInfo().macAddresses || []),
-        ...(Array.isArray(config.selfMacAddresses) ? config.selfMacAddresses : []),
-        ...(config.selfMacAddress ? [config.selfMacAddress] : [])
-      ].filter(Boolean))),
+      macAddresses,
       broadcastIp: primaryLan.broadcast || config.selfBroadcastIp || '255.255.255.255',
       allIps: getLanAddresses().map((i) => i.address),
       httpPort: config.httpPort,

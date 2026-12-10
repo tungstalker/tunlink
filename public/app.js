@@ -240,6 +240,133 @@ async function syncFocusedSlotSettings(force = false) {
   }
 }
 
+let lastOfflineSlotToastAt = 0;
+let lastOfflineSlotToastKey = '';
+let autoHealMultiBootInFlight = false;
+
+function normalizeClientMacs(node) {
+  const rawList = [
+    ...(Array.isArray(node?.macAddresses) ? node.macAddresses : []),
+    node?.macAddress
+  ];
+  const out = new Set();
+  for (const raw of rawList) {
+    const clean = String(raw || '').trim().toLowerCase().replace(/-/g, ':');
+    if (/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(clean) && clean !== '00:00:00:00:00:00' && clean !== 'ff:ff:ff:ff:ff:ff') {
+      out.add(clean);
+    }
+  }
+  return out;
+}
+
+function extractPrivateIpClient(node) {
+  const candidates = [node?.lanIp];
+  for (const rawUrl of [node?.lanUrl, node?.activeUrl]) {
+    if (typeof rawUrl === 'string' && rawUrl) {
+      try { candidates.push(new URL(rawUrl).hostname); } catch {}
+    }
+  }
+  for (const raw of candidates) {
+    let ip = String(raw || '').trim().toLowerCase();
+    if (ip.startsWith('::ffff:')) ip = ip.slice(7);
+    if (!ip || ip === '127.0.0.1' || ip === '::1') continue;
+    if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(ip)) return ip;
+  }
+  return '';
+}
+
+function areMultiBootSiblingsClient(nodeA, nodeB) {
+  if (!nodeA || !nodeB || !nodeA.nodeId || !nodeB.nodeId || nodeA.nodeId === nodeB.nodeId) return false;
+  if (nodeA.physicalHostId && nodeB.physicalHostId && nodeA.physicalHostId === nodeB.physicalHostId) return true;
+  if (nodeA.activeMultiBootSibling?.nodeId === nodeB.nodeId || nodeB.activeMultiBootSibling?.nodeId === nodeA.nodeId) return true;
+  const macsA = normalizeClientMacs(nodeA);
+  const macsB = normalizeClientMacs(nodeB);
+  for (const m of macsA) {
+    if (macsB.has(m)) return true;
+  }
+  const ipA = extractPrivateIpClient(nodeA);
+  const ipB = extractPrivateIpClient(nodeB);
+  return Boolean(ipA && ipB && ipA === ipB && Boolean(nodeA.online) !== Boolean(nodeB.online));
+}
+
+async function tryAutoHealMultiBootSlot(focusedNode) {
+  if (!focusedNode || focusedNode.online || focusedNode.isSelf || autoHealMultiBootInFlight) {
+    return { switched: false, localNode: null };
+  }
+  autoHealMultiBootInFlight = true;
+  try {
+    if (!localBrowserAgent?.nodeId && typeof probeLocalTunLinkAgent === 'function') {
+      const probed = await probeLocalTunLinkAgent().catch(() => null);
+      if (probed?.nodeId) {
+        localBrowserAgent = { ...probed, probedAt: Date.now() };
+      }
+    }
+    const localNodeId = String(localBrowserAgent?.nodeId || '').trim();
+    const nodes = meshData?.nodes || [];
+    const localNode = localNodeId ? nodes.find((n) => n.nodeId === localNodeId) : null;
+    if (!localNode || !localNode.online) {
+      return { switched: false, localNode: null };
+    }
+    const sameHardware =
+      areMultiBootSiblingsClient(focusedNode, localNode) ||
+      Boolean(
+        localBrowserAgent?.physicalHostId &&
+        focusedNode.physicalHostId &&
+        localBrowserAgent.physicalHostId === focusedNode.physicalHostId
+      );
+    if (!sameHardware) {
+      return { switched: false, localNode: null };
+    }
+
+    const oldSlot = activeSlotNum;
+    if (localNode.isSelf || !localNode.slot || localNode.slot === 1) {
+      activeSlotNum = null;
+      focusedSlotSettings = null;
+      const nextPath = oldSlot
+        ? (window.location.pathname.replace(new RegExp(`^/${oldSlot}(?=/|$)`), '') || '/')
+        : '/';
+      try {
+        history.replaceState({ slot: null, multiBootSwitched: true }, '', `${nextPath}${window.location.hash || ''}`);
+      } catch {}
+    } else {
+      activeSlotNum = Number(localNode.slot);
+      focusedSlotSettings = null;
+      const nextPath = oldSlot
+        ? window.location.pathname.replace(new RegExp(`^/${oldSlot}(?=/|$)`), `/${localNode.slot}`)
+        : `/${localNode.slot}`;
+      try {
+        history.replaceState({ slot: Number(localNode.slot), multiBootSwitched: true }, '', `${nextPath || `/${localNode.slot}`}${window.location.hash || ''}`);
+      } catch {}
+      syncSidebarPermalinkHrefs();
+      if (typeof applySlotFocusToControls === 'function') {
+        applySlotFocusToControls(localNode);
+      }
+    }
+
+    showToast(
+      `🔀 Máy này đang chạy ${localNode.nodeName}${localNode.slot ? ` (/${localNode.slot})` : ''} thay cho ${focusedNode.nodeName} (/${focusedNode.slot} — Multi-Boot). Đã tự chuyển đúng ID máy!`
+    );
+    return { switched: true, localNode };
+  } finally {
+    autoHealMultiBootInFlight = false;
+  }
+}
+
+function showThrottledOfflineSlotToast(focused) {
+  const key = `${focused.slot}:${focused.nodeId}`;
+  const now = Date.now();
+  if (key === lastOfflineSlotToastKey && now - lastOfflineSlotToastAt < 15000) {
+    return;
+  }
+  lastOfflineSlotToastKey = key;
+  lastOfflineSlotToastAt = now;
+  const sib = focused.activeMultiBootSibling;
+  const msg = sib
+    ? `Máy /${focused.slot} (${focused.nodeName}) đang tắt vì cùng máy này đang chạy ${sib.nodeName} (/${sib.slot || '?'}) — đã chặn ghi nhầm.`
+    : `Máy /${focused.slot} (${focused.nodeName}) đang Offline — đã chặn để tránh ghi nhầm cài đặt sang Máy /1.`;
+  showToast(`⚠️ ${msg}`);
+}
+
 async function slotApiFetch(apiPath, opts = {}) {
   const focused = getFocusedSlotNode();
   if (!focused || focused.isSelf) {
@@ -263,8 +390,12 @@ async function slotApiFetch(apiPath, opts = {}) {
     } catch {}
   }
   if (!focused.online) {
+    const healed = await tryAutoHealMultiBootSlot(focused);
+    if (healed.switched) {
+      return slotApiFetch(apiPath, opts);
+    }
+    showThrottledOfflineSlotToast(focused);
     const msg = `Máy /${focused.slot} (${focused.nodeName}) đang Offline — đã chặn để tránh ghi nhầm cài đặt sang Máy /1.`;
-    showToast(`⚠️ ${msg}`);
     return {
       ok: false,
       status: 503,
@@ -555,16 +686,17 @@ async function maybeAutoRedirectSecondaryMachine(sess) {
     if (sessionStorage.getItem('tunlink_manual_root') === '1') return false;
   } catch {}
 
-  // 1. High-confidence server detection (LAN/Tailscale IP match or secondary localhost)
+  // 1. High-confidence local self-slot detection (secondary localhost opening "/")
   if (
+    sess?.isLocal &&
     sess?.detectedSlot &&
     sess.detectedSlot > 1 &&
-    (sess.detectedReason === 'self-secondary-slot' || sess.detectedReason === 'peer-ip')
+    sess.detectedReason === 'self-secondary-slot'
   ) {
     return applyAutoRedirectSlot(sess.detectedSlot, sess.detectedNodeName || '');
   }
 
-  // 2. Exact local TunLink agent probe (works over Cloudflare Tunnel / NAT / multiple machines of the same OS!)
+  // 2. Exact local TunLink agent probe FIRST (critical for Multi-Boot PCs sharing the same LAN IP & MAC!)
   if (!sess?.isLocal) {
     const localAgent = await probeLocalTunLinkAgent(sess?.probePorts || [48788]);
     if (localAgent && localAgent.nodeId) {
@@ -586,7 +718,7 @@ async function maybeAutoRedirectSecondaryMachine(sess) {
     }
   }
 
-  // 3. Fallback hint (e.g. unique Linux/macOS desktop peer when local agent probe didn't respond)
+  // 3. Fallback server hint (LAN IP match or unique desktop OS when local agent probe didn't respond)
   if (sess?.detectedSlot && sess.detectedSlot > 1) {
     return applyAutoRedirectSlot(sess.detectedSlot, sess.detectedNodeName || '');
   }
@@ -960,6 +1092,11 @@ function renderAll() {
 
   // Version & Auto-Update status (slot-scoped when viewing /2, /3...)
   const focusedSlotNode = getFocusedSlotNode();
+  if (focusedSlotNode && !focusedSlotNode.isSelf && !focusedSlotNode.online) {
+    tryAutoHealMultiBootSlot(focusedSlotNode).then((healed) => {
+      if (healed?.switched) renderMesh();
+    }).catch(() => {});
+  }
   const isRemoteSettings = Boolean(focusedSlotNode && !focusedSlotNode.isSelf);
   const settingsSrc = getEffectiveSettingsSource();
   const settingsNodeId = focusedSlotNode ? focusedSlotNode.nodeId : (meshData.selfNodeId || '');
@@ -970,9 +1107,13 @@ function renderAll() {
   if (settingsScopeEl) {
     if (isRemoteSettings) {
       settingsScopeEl.classList.remove('hidden');
+      const sib = focusedSlotNode.activeMultiBootSibling;
       if (focusedSlotSettings?.error) {
+        const sibBtn = sib && sib.slot
+          ? `<button type="button" class="btn btn-accent btn-xs" onclick="selectMachineSlot(${Number(sib.slot)})">🔀 Chuyển sang /${Number(sib.slot)} (${escapeHtml(sib.nodeName)})</button>`
+          : '';
         settingsScopeEl.className = 'slot-focus-banner mt-8';
-        settingsScopeEl.innerHTML = `<div class="slot-focus-title"><span class="slot-num">/${focusedSlotNode.slot}</span><strong>⚠️ ${escapeHtml(focusedSlotSettings.error)}</strong></div>`;
+        settingsScopeEl.innerHTML = `<div class="slot-focus-title"><span class="slot-num">/${focusedSlotNode.slot}</span><strong>⚠️ ${escapeHtml(focusedSlotSettings.error)}</strong>${sib ? `<span class="muted small-text">(Cùng PC đang chạy ${escapeHtml(sib.nodeName)})</span>` : ''}${sibBtn}</div>`;
       } else {
         settingsScopeEl.className = 'slot-focus-banner mt-8';
         settingsScopeEl.innerHTML = `<div class="slot-focus-title"><span class="slot-num">/${focusedSlotNode.slot}</span><strong>⚙️ Đang xem &amp; chỉnh cài đặt của Máy /${focusedSlotNode.slot}: ${escapeHtml(focusedSlotNode.nodeName)}</strong><span class="muted small-text">(Thay đổi sẽ lưu trực tiếp lên máy này, không đụng Máy /1)</span></div>`;
@@ -1262,7 +1403,7 @@ function renderAll() {
           </div>
           <div class="node-meta">
             LAN: <code>${lanText}</code>${macLine}${n.online ? ` • RAM: ${n.ram?.totalGb || 0} GB` : ''}${slotLinkLine}${remoteLine}<br/>
-            ${n.online ? `GPU${Number(n.gpu?.count) > 1 ? ` (${n.gpu.count} VGA)` : ''}: ${escapeHtml(n.gpu?.name || 'CPU')} (${n.gpu?.vramGb || 0} GB VRAM)` : 'Máy đang tắt — bấm ⚡ Bật máy (Wake-on-LAN) để đánh thức'}
+            ${n.online ? `GPU${Number(n.gpu?.count) > 1 ? ` (${n.gpu.count} VGA)` : ''}: ${escapeHtml(n.gpu?.name || 'CPU')} (${n.gpu?.vramGb || 0} GB VRAM)` : (n.activeMultiBootSibling ? `🔀 Multi-Boot cùng máy với <strong>${escapeHtml(n.activeMultiBootSibling.nodeName)}</strong>${n.activeMultiBootSibling.slot ? ` (/${n.activeMultiBootSibling.slot})` : ''} — đang chạy hệ điều hành kia` : 'Máy đang tắt — bấm ⚡ Bật máy (Wake-on-LAN) để đánh thức')}
           </div>
           <div>${selfTag}${osTag}${otherSwarmTag}${swarmBadges}${lockTag}${tsTag}${rdTag}${cdTag}${agyTag}${models}</div>
           ${peerButtons}
@@ -15029,6 +15170,7 @@ function renderHomeMachineTiles(nodes) {
       extraDrives: (disk?.drives || []).filter((d) => !primaryDisk || d.mount !== primaryDisk.mount),
       uptimeSec,
       battery,
+      activeMultiBootSibling: n.activeMultiBootSibling || null,
       aiServices: getMachineAiServices(n),
       _rawNode: n
     };
@@ -15067,7 +15209,9 @@ function renderHomeMachineTiles(nodes) {
   grid.innerHTML = normalized.map((m) => {
     const osIcon = m.isMobile ? '📱' : (m.platform === 'linux' ? '🐧' : m.platform === 'darwin' ? '🍎' : '🪟');
     const statusPill = !m.online
-      ? '<span class="pill pill-off">⚫ Offline</span>'
+      ? (m.activeMultiBootSibling
+        ? `<span class="pill pill-idle" title="Cùng máy vật lý đang chạy ${escapeHtml(m.activeMultiBootSibling.nodeName)}">🔀 Multi-Boot (${escapeHtml(m.activeMultiBootSibling.nodeName)})</span>`
+        : '<span class="pill pill-off">⚫ Offline</span>')
       : m.busy
       ? '<span class="pill pill-busy">🟡 Đang chạy tác vụ</span>'
       : '<span class="pill pill-ok">🟢 Online</span>';
