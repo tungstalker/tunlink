@@ -303,6 +303,17 @@ export function isUnsafeLocalAiCommand(cmd = '') {
   return false;
 }
 
+export function isLongRunningServerCommand(cmd = '') {
+  const s = String(cmd || '').trim();
+  if (!s) return false;
+  const parts = s.split(/(?:&&|\|\||;)+/).map((p) => p.trim()).filter(Boolean);
+  return parts.some((seg) => (
+    /^(?:npm\s+(?:run\s+)?(?:start|dev|serve)|yarn\s+(?:run\s+)?(?:start|dev|serve)|pnpm\s+(?:run\s+)?(?:start|dev|serve))\b/i.test(seg) ||
+    /^node\s+(?:src\/(?:launcher|server)\.mjs)\b/i.test(seg) ||
+    /^(?:npx\s+)?(?:nodemon|vite|next\s+dev)\b/i.test(seg)
+  ));
+}
+
 export async function runShell(command, cwd, timeoutMs = 120000, extraEnv = null) {
   const env = extraEnv ? { ...getEnhancedEnv(), ...extraEnv } : getEnhancedEnv();
   try {
@@ -338,9 +349,11 @@ export async function runShellWithProgress(
   const effectiveLabel = downloadLabel || (isDlLikely ? cmdStr.slice(0, 72) : '');
 
   return new Promise((resolve) => {
+    const useDetached = process.platform !== 'win32';
     const child = spawn(cmdStr, {
       cwd: cwd || os.homedir(),
       shell: true,
+      detached: useDetached,
       windowsHide: true,
       env
     });
@@ -350,25 +363,55 @@ export async function runShellWithProgress(
     let lastEmitAt = 0;
     let sawDownloadProgress = false;
     let lastDlPct = null;
+    let killTimer = null;
+    let forceSettleTimer = null;
     const startedAt = Date.now();
+
+    const killTree = (sig) => {
+      if (useDetached && child.pid) {
+        try { process.kill(-child.pid, sig); } catch {}
+      }
+      try { child.kill(sig); } catch {}
+    };
 
     const cleanupTimers = () => {
       clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      if (forceSettleTimer) clearTimeout(forceSettleTimer);
       if (signal) {
         try { signal.removeEventListener('abort', onAbort); } catch {}
       }
     };
     const onAbort = () => {
-      try { child.kill('SIGTERM'); } catch {}
+      killTree('SIGTERM');
     };
     if (signal) {
       if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort, { once: true });
     }
     const timer = setTimeout(() => {
-      try { child.kill('SIGTERM'); } catch {}
-      setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 1500);
-    }, Math.max(5000, Number(timeoutMs) || 300000));
+      killTree('SIGTERM');
+      killTimer = setTimeout(() => { killTree('SIGKILL'); }, 1500);
+      forceSettleTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanupTimers();
+        if ((sawDownloadProgress || isDlLikely) && typeof onDownload === 'function') {
+          onDownload({
+            id: dlId,
+            kind: 'shell-download',
+            label: effectiveLabel || 'Tải xuống',
+            nodeName,
+            percent: lastDlPct,
+            status: 'error',
+            detail: 'Timeout: tiến trình đã bị dừng',
+            updatedAt: new Date().toISOString()
+          });
+        }
+        const errOut = [stderr.trim(), '[Timeout: tiến trình đã bị dừng]'].filter(Boolean).join('\n');
+        resolve({ exitCode: 124, stdout: stdout.trim(), stderr: errOut });
+      }, 2500);
+    }, Math.max(1000, Number(timeoutMs) || 300000));
 
     const handleChunk = (isErr, buf) => {
       const text = buf.toString('utf8');
@@ -1600,6 +1643,12 @@ export async function runIsolatedWorkerSubtask({
               execReports.push(`🛡️ Đã chặn lệnh nguy hiểm: \`${cmdText}\``);
               continue;
             }
+            if (isLongRunningServerCommand(cmdText)) {
+              const skipMsg = `⏭️ Bỏ qua lệnh khởi chạy server thường trực (${cmdText}) trong worker — hãy dùng node --check <file> hoặc node --test <file>`;
+              logs.push(skipMsg);
+              execReports.push(skipMsg);
+              continue;
+            }
             try {
               onProgress?.(`💻 Đang chạy: ${cmdText.slice(0, 80)}`);
             } catch {}
@@ -1907,6 +1956,10 @@ export async function runIsolatedWorkerSubtask({
           if (isUnsafeLocalAiCommand(cmdText)) {
             finalCode = 1;
             sections.push(`🛡️ Đã chặn lệnh nguy hiểm: \`${cmdText}\``);
+            continue;
+          }
+          if (isLongRunningServerCommand(cmdText)) {
+            sections.push(`⏭️ Bỏ qua lệnh khởi chạy server thường trực (${cmdText}) trong worker — hãy dùng node --check <file> hoặc node --test <file>`);
             continue;
           }
           onProgress?.(`💻 Đang chạy: ${cmdText.slice(0, 80)}`);

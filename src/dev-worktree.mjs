@@ -416,6 +416,23 @@ export async function collectWorktreeChanges(wtHandle, { maxFileBytes = 2 * 1024
   };
 }
 
+export function sanitizeVerifyCommand(cmd = '') {
+  const raw = String(cmd || '').trim();
+  if (!raw) return '';
+  const segments = raw
+    .split(/(?:&&|;)+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const kept = segments.filter((seg) => {
+    if (/^node\s+--check\s*$/i.test(seg)) return false;
+    if (/^(?:npm\s+(?:run\s+)?(?:start|dev|serve)|yarn\s+(?:run\s+)?(?:start|dev|serve)|pnpm\s+(?:run\s+)?(?:start|dev|serve)|node\s+src\/(?:launcher|server)\.mjs)\b/i.test(seg)) {
+      return false;
+    }
+    return true;
+  });
+  return kept.join(' && ');
+}
+
 /**
  * Tự động phát hiện các bước kiểm tra cú pháp (JSON/JS/Python) + Harness (lint/build/test/verify) cho worktree.
  */
@@ -474,11 +491,13 @@ export function detectAutoHarnessCommands(worktreeDir, { changedFiles = [], conf
 
   pushShellCmd('Harness Lint', 'lint', configuredHarness?.lintCommand);
   pushShellCmd('Harness Build', 'build', configuredHarness?.buildCommand);
-  pushShellCmd('Harness Test', 'test', configuredHarness?.testCommand);
-  pushShellCmd('Verify Command', 'verify', explicitVerifyCmd);
+  const cleanHarnessTest = sanitizeVerifyCommand(configuredHarness?.testCommand);
+  const cleanExplicitVerify = sanitizeVerifyCommand(explicitVerifyCmd);
+  pushShellCmd('Harness Test', 'test', cleanHarnessTest);
+  pushShellCmd('Verify Command', 'verify', cleanExplicitVerify);
 
   // Smart Default Test Detection when project didn't configure testCommand or verifyCommand explicitly
-  if (!String(configuredHarness?.testCommand || '').trim() && !String(explicitVerifyCmd || '').trim() && cleanChanged.length > 0) {
+  if (!cleanHarnessTest && !cleanExplicitVerify && cleanChanged.length > 0) {
     const candidateTests = [];
     for (const rel of cleanChanged) {
       if (/^tests\/.*\.test\.(mjs|js|cjs)$/i.test(rel) && fs.existsSync(path.join(worktreeDir, rel))) {
