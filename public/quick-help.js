@@ -100,6 +100,22 @@
     return true;
   }
 
+  function syncAfterDotVisibility(target, dot) {
+    if (!target || !dot || !dot.classList) return;
+    dot.classList.toggle('hidden', target.classList.contains('hidden'));
+  }
+
+  function cleanupDuplicateDots() {
+    document.querySelectorAll('.ql-help-dot .ql-help-dot').forEach((nested) => nested.remove());
+    document.querySelectorAll('.ql-help-dot').forEach((dot) => {
+      const key = dot.getAttribute('data-help-key') || '';
+      const prev = dot.previousElementSibling;
+      if (prev && prev.classList && prev.classList.contains('ql-help-dot') && (prev.getAttribute('data-help-key') || '') === key) {
+        dot.remove();
+      }
+    });
+  }
+
   function mountSingleEntry(entry) {
     if (!entry || !entry.selector) return;
     let nodes = [];
@@ -109,10 +125,19 @@
       return;
     }
     for (const target of nodes) {
-      if (!target || target.closest('#ql-help-popover, #ql-lib-backdrop')) continue;
-      if (target.dataset.qlHelpBound === entry.key) continue;
-
+      if (!target || target.classList?.contains('ql-help-dot') || target.closest('.ql-help-dot, #ql-help-popover, #ql-lib-backdrop')) continue;
       const appendInside = (entry.placement || 'append') === 'append' && canAppendInside(target);
+
+      if (target.dataset.qlHelpBound === entry.key) {
+        if (!appendInside) {
+          const nextEl = target.nextElementSibling;
+          if (nextEl && nextEl.classList?.contains('ql-help-dot') && nextEl.dataset.helpKey === entry.key) {
+            syncAfterDotVisibility(target, nextEl);
+          }
+        }
+        continue;
+      }
+
       if (appendInside) {
         if (target.querySelector(`:scope > .ql-help-dot[data-help-key="${entry.key}"]`)) {
           target.dataset.qlHelpBound = entry.key;
@@ -124,33 +149,60 @@
       } else {
         const nextEl = target.nextElementSibling;
         if (nextEl && nextEl.classList.contains('ql-help-dot') && nextEl.dataset.helpKey === entry.key) {
+          syncAfterDotVisibility(target, nextEl);
           target.dataset.qlHelpBound = entry.key;
           continue;
         }
         const dot = createDotElement(entry);
         target.insertAdjacentElement('afterend', dot);
+        syncAfterDotVisibility(target, dot);
         target.dataset.qlHelpBound = entry.key;
       }
     }
   }
 
   function mountDots() {
+    cleanupDuplicateDots();
     if (!state.entries.length) return;
     for (const entry of state.entries) {
       mountSingleEntry(entry);
     }
     // Generic fallback for custom elements declaring data-help-key matching library entries
     document.querySelectorAll('[data-help-key]:not(.ql-help-dot)').forEach((el) => {
+      if (!el || el.classList?.contains('ql-help-dot') || el.closest('.ql-help-dot, #ql-help-popover, #ql-lib-backdrop')) return;
       const key = el.getAttribute('data-help-key');
-      if (!key || el.dataset.qlHelpBound === key) return;
+      if (!key) return;
       const entry = state.byKey.get(key);
       if (!entry) return;
       const appendInside = (entry.placement || 'append') === 'append' && canAppendInside(el);
-      const dot = createDotElement(entry);
+
+      if (el.dataset.qlHelpBound === key) {
+        if (!appendInside) {
+          const nextEl = el.nextElementSibling;
+          if (nextEl && nextEl.classList?.contains('ql-help-dot') && nextEl.dataset.helpKey === key) {
+            syncAfterDotVisibility(el, nextEl);
+          }
+        }
+        return;
+      }
+
       if (appendInside) {
+        if (el.querySelector(`:scope > .ql-help-dot[data-help-key="${key}"]`)) {
+          el.dataset.qlHelpBound = key;
+          return;
+        }
+        const dot = createDotElement(entry);
         el.appendChild(dot);
       } else {
+        const nextEl = el.nextElementSibling;
+        if (nextEl && nextEl.classList?.contains('ql-help-dot') && nextEl.dataset.helpKey === key) {
+          syncAfterDotVisibility(el, nextEl);
+          el.dataset.qlHelpBound = key;
+          return;
+        }
+        const dot = createDotElement(entry);
         el.insertAdjacentElement('afterend', dot);
+        syncAfterDotVisibility(el, dot);
       }
       el.dataset.qlHelpBound = key;
     });

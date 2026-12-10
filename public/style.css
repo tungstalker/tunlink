@@ -290,6 +290,15 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 .btn-ghost { background: transparent; border: 1px solid var(--border); color: var(--text); }
 .btn-xs { padding: 5px 10px; font-size: 0.78rem; border-radius: 8px; }
 .btn-warn-xs { background: rgba(245, 158, 11, 0.18); color: #fcd34d; padding: 4px 9px; font-size: 0.75rem; border-radius: 8px; }
+.btn-danger {
+  background: linear-gradient(135deg, #dc2626, #b91c1c);
+  color: #fff;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  font-weight: 700;
+}
+.btn-danger:hover {
+  background: linear-gradient(135deg, #ef4444, #dc2626);
+}
 .btn-danger-xs { background: rgba(239, 68, 68, 0.18); color: #fca5a5; padding: 4px 9px; font-size: 0.75rem; border-radius: 8px; }
 .btn-group { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .link-btn {
@@ -2932,15 +2941,23 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 }
 .home-detail-engine-bar {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
   margin-top: 10px;
-  padding: 8px 12px;
+  padding: 10px 12px;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: rgba(15, 23, 42, 0.55);
+}
+.engine-bar-row-main,
+.engine-bar-row-actions {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .engine-switch-wrap {
   display: flex;

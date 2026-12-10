@@ -5884,7 +5884,7 @@ window.unloadNodeModel = async function (nodeId) {
 
 window.emergencyStopAndCleanNode = async function (nodeId, nodeName = '') {
   try {
-    const res = await fetch('/api/ai-control/emergency-stop', {
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/emergency-stop', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ targetNodeId: nodeId })
@@ -14442,6 +14442,7 @@ function renderSettingsLocalAiNodes(nodes) {
               <button type="button" class="${btnCls('none')}" onclick="setNodeLocalEngine('${safeId}', 'none', { manageRuntime: true, syncLeadAi: ${syncLead} })">⛔ Tắt Local AI</button>
               <button type="button" class="${btnCls('auto')}" onclick="setNodeLocalEngine('${safeId}', 'auto', { manageRuntime: true, syncLeadAi: ${syncLead} })">🤖 Tự động</button>
               ${(strataOn || strataStarting) ? `<button type="button" class="btn btn-warn-xs btn-xs" onclick="stopStrataOnNode('${safeId}', this)">🛑 Dừng ngay Strata</button>` : ''}
+              <button type="button" class="btn btn-danger btn-xs" onclick="emergencyStopAndCleanNode('${safeId}', '${escapeJsAttr(n.nodeName || n.nodeId)}')" title="Ngắt ngay mọi tác vụ AI & dọn RAM/VRAM nếu máy quá tải">🛑 Dừng khẩn cấp (Quá tải)</button>
             </div>
           ` : '<span class="muted small-text">Máy đang offline — sẽ tự đồng bộ theo cài đặt khi kết nối lại.</span>'}
         </div>`;
@@ -15630,37 +15631,71 @@ function updateHomeDetailHeader(nodeId) {
       const strataBtn = document.getElementById('btn-detail-install-strata');
       if (strataBtn) {
         if (strataRunning) {
-          strataBtn.textContent = '🛑 Tắt Strata (:11435)';
+          strataBtn.classList.remove('hidden');
+          strataBtn.textContent = '🛑 Tắt riêng Strata';
           strataBtn.className = 'btn btn-warn-xs btn-xs';
           strataBtn.disabled = false;
           strataBtn.title = `Strata AI đang chạy tại ${node.strata?.baseUrl || ':11435'} — bấm để dừng và tắt tự khởi động cùng máy`;
           strataBtn.onclick = () => window.stopStrataOnNode(node.nodeId, strataBtn);
         } else if (node.strata?.starting) {
-          strataBtn.textContent = '🛑 Dừng Strata đang nạp...';
+          strataBtn.classList.remove('hidden');
+          strataBtn.textContent = '🛑 Dừng Strata đang nạp';
           strataBtn.className = 'btn btn-warn-xs btn-xs';
           strataBtn.disabled = false;
           strataBtn.title = `${node.strata.statusDetail || 'Strata đang tải hoặc nạp model trên nền (:11435)'} — bấm để hủy & tắt tự khởi động`;
           strataBtn.onclick = () => window.stopStrataOnNode(node.nodeId, strataBtn);
-        } else if (strataInstalled) {
-          strataBtn.textContent = '▶️ Bật Strata (:11435)';
-          strataBtn.className = 'btn btn-accent btn-xs';
-          strataBtn.disabled = false;
-          strataBtn.title = 'Khởi động dịch vụ nền Strata AI ở cổng 11435 (--access lan) và tự dừng Ollama để tránh quá tải';
-          strataBtn.onclick = () => window.startStrataOnNode(node.nodeId, strataBtn);
-        } else {
+        } else if (!strataInstalled) {
+          strataBtn.classList.remove('hidden');
           strataBtn.textContent = '⚡ Cài Strata AI (:11435)';
           strataBtn.className = 'btn btn-accent btn-xs';
           strataBtn.disabled = false;
           strataBtn.title = 'Cài đặt Strata AI (:11435 --access lan) trên máy này';
           strataBtn.onclick = () => window.installStrataOnNode(node.nodeId, strataBtn);
+        } else {
+          strataBtn.classList.add('hidden');
+          strataBtn.onclick = null;
+        }
+      }
+
+      const bothRunning = Boolean(node.ollama?.available && (strataRunning || node.strata?.starting));
+      const livePillEl = document.getElementById('home-detail-engine-live-pill');
+      if (livePillEl) {
+        if (bothRunning) {
+          livePillEl.textContent = '⚠️ Chạy trùng cả 2!';
+          livePillEl.className = 'pill pill-warn';
+        } else if (strataRunning) {
+          livePillEl.textContent = '⚡ Strata đang chạy';
+          livePillEl.className = 'pill pill-ok';
+        } else if (node.strata?.starting) {
+          livePillEl.textContent = '⏳ Strata đang nạp...';
+          livePillEl.className = 'pill pill-busy';
+        } else if (node.ollama?.available) {
+          livePillEl.textContent = '🦙 Ollama đang chạy';
+          livePillEl.className = 'pill pill-ok';
+        } else {
+          livePillEl.textContent = '💤 Local AI đang tắt';
+          livePillEl.className = 'pill pill-idle';
         }
       }
 
       const dualWarnEl = document.getElementById('home-detail-dual-engine-warn');
       if (dualWarnEl) {
-        const bothRunning = Boolean(node.ollama?.available && (strataRunning || node.strata?.starting));
         dualWarnEl.classList.toggle('hidden', !bothRunning);
         dualWarnEl.textContent = bothRunning ? '⚠️ Đang chạy cả Ollama & Strata — nên chọn 1 động cơ!' : '';
+      }
+
+      const emergencyBtn = document.getElementById('btn-detail-emergency-stop');
+      if (emergencyBtn) {
+        emergencyBtn.onclick = async () => {
+          emergencyBtn.disabled = true;
+          showToast('🛑 Đang dừng khẩn cấp mọi tác vụ AI & dọn RAM/VRAM...');
+          try {
+            await window.emergencyStopAndCleanNode(node.nodeId, node.nodeName || '');
+          } finally {
+            emergencyBtn.disabled = false;
+            if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+          }
+        };
       }
 
       const autoSleepBtn = document.getElementById('btn-detail-strata-auto-sleep');
@@ -15682,6 +15717,7 @@ function updateHomeDetailHeader(nodeId) {
           }
         }
       }
+      window.TunLinkQuickHelp?.refresh?.();
     }
   }
   if (statusEl) {

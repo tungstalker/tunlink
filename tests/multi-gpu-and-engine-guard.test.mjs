@@ -206,12 +206,21 @@ test('Server & UI wiring expose per-machine engine guard, stop-strata route, and
   const serverJs = fs.readFileSync(path.join(ROOT_DIR, 'src/server.mjs'), 'utf8');
   const html = fs.readFileSync(path.join(ROOT_DIR, 'public/index.html'), 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public/app.js'), 'utf8');
+  const quickHelpJs = fs.readFileSync(path.join(ROOT_DIR, 'public/quick-help.js'), 'utf8');
 
   assert.match(serverJs, /reconcileLocalEngineOnStartup/);
   assert.match(serverJs, /'\/api\/ai-control\/stop-strata'/);
   assert.match(serverJs, /'\/api\/peer-ai\/stop-strata'/);
   assert.match(html, /id="card-local-ai-engine-settings"/);
   assert.match(html, /data-local-engine="none"/);
+  assert.match(html, /id="btn-detail-emergency-stop"/);
+  assert.match(html, /id="home-detail-engine-live-pill"/);
   assert.match(appJs, /stopStrataOnNode/);
   assert.match(appJs, /renderSettingsLocalAiNodes/);
+  assert.match(appJs, /btn-detail-emergency-stop/);
+  assert.match(appJs, /emergencyStopAndCleanNode\('/);
+  assert.match(quickHelpJs, /cleanupDuplicateDots/);
+  assert.match(quickHelpJs, /syncAfterDotVisibility/);
+  assert.match(quickHelpJs, /classList\?\.contains\('ql-help-dot'\)/);
+  assert.match(quickHelpJs, /closest\('\.ql-help-dot/);
 });

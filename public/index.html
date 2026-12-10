@@ -592,20 +592,26 @@
                     </div>
                   </div>
                   <div id="home-detail-engine-bar" class="home-detail-engine-bar hidden" style="margin:0 0 10px 0;">
-                    <div class="engine-switch-wrap">
-                      <span class="engine-switch-lbl" data-help-key="local-ai-strata-switch">⚙️ Động cơ Local AI:</span>
-                      <div id="home-detail-engine-switch" class="engine-switch-group" role="group" aria-label="Chọn động cơ Local AI (Strata, Ollama, Tắt hoặc Tự động)">
-                        <button type="button" class="engine-switch-btn" data-local-engine="strata">⚡ Strata (:11435)</button>
-                        <button type="button" class="engine-switch-btn" data-local-engine="ollama">🦙 Ollama (:11434)</button>
-                        <button type="button" class="engine-switch-btn" data-local-engine="none" title="Tắt cả Ollama lẫn Strata trên máy này để giải phóng RAM/VRAM">⛔ Tắt Local AI</button>
-                        <button type="button" class="engine-switch-btn" data-local-engine="auto">🤖 Tự động</button>
+                    <div class="engine-bar-row-main">
+                      <div class="engine-switch-wrap">
+                        <span class="engine-switch-lbl" data-help-key="local-ai-strata-switch">⚙️ Chế độ Local AI:</span>
+                        <div id="home-detail-engine-switch" class="engine-switch-group" role="group" aria-label="Chọn chế độ Local AI (Strata, Ollama, Tắt hoặc Tự động)">
+                          <button type="button" class="engine-switch-btn" data-local-engine="strata">⚡ Chỉ Strata (:11435)</button>
+                          <button type="button" class="engine-switch-btn" data-local-engine="ollama">🦙 Chỉ Ollama (:11434)</button>
+                          <button type="button" class="engine-switch-btn" data-local-engine="none" title="Tắt cả Ollama lẫn Strata trên máy này để giải phóng RAM/VRAM">⛔ Tắt Local AI</button>
+                          <button type="button" class="engine-switch-btn" data-local-engine="auto">🤖 Tự động</button>
+                        </div>
                       </div>
+                      <span id="home-detail-engine-live-pill" class="pill pill-idle">Đang kiểm tra...</span>
                     </div>
-                    <div class="btn-group">
-                      <span id="home-detail-dual-engine-warn" class="pill pill-warn hidden"></span>
-                      <button type="button" id="btn-detail-swap-engine" class="btn btn-secondary btn-xs" title="Đảo qua lại giữa Strata (:11435) và Ollama (:11434) — tự giải phóng VRAM & chuyển phần mềm chạy trên máy">⇄ Đảo Strata ↔ Ollama</button>
-                      <button type="button" id="btn-detail-install-strata" class="btn btn-accent btn-xs">⚡ Cài Strata AI (:11435)</button>
-                      <button type="button" id="btn-detail-strata-auto-sleep" class="btn btn-secondary btn-xs hidden" title="Bật/tắt tự động dừng Strata và dọn RAM/VRAM sau 10 phút không có tác vụ (mặc định tắt = chạy 24/24)">😴 Tự dọn RAM (24/24)</button>
+                    <div class="engine-bar-row-actions">
+                      <div class="btn-group">
+                        <span id="home-detail-dual-engine-warn" class="pill pill-warn hidden"></span>
+                        <button type="button" id="btn-detail-swap-engine" class="btn btn-secondary btn-xs" title="Đảo nhanh giữa Strata (:11435) và Ollama (:11434) — tự tắt động cơ cũ">⇄ Đảo nhanh Strata ↔ Ollama</button>
+                        <button type="button" id="btn-detail-install-strata" class="btn btn-accent btn-xs">⚡ Cài Strata AI (:11435)</button>
+                        <button type="button" id="btn-detail-strata-auto-sleep" class="btn btn-secondary btn-xs hidden" title="Bật/tắt tự động dừng Strata và dọn RAM/VRAM sau 10 phút không có tác vụ">😴 Tự dọn RAM (24/24)</button>
+                      </div>
+                      <button type="button" id="btn-detail-emergency-stop" class="btn btn-danger btn-xs" data-help-key="machine-emergency-stop" title="Ngắt ngay mọi tác vụ AI đang chạy và dừng cả Ollama + Strata để cứu máy quá tải RAM/VRAM">🛑 Dừng khẩn cấp (Quá tải)</button>
                     </div>
                   </div>
                   <div class="mset-grid">
