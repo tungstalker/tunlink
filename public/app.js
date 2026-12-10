@@ -1629,19 +1629,21 @@ function renderAll() {
     }
   }
 
-  // Dropdowns for Task Dispatch
+  // Dropdowns for Task Dispatch (may be absent when #tab-ai delegates dispatch to /chat)
   const selNode = document.getElementById('select-node');
-  const prevNode = selNode.value;
-  selNode.innerHTML = nodes
-    .map(
-      (n) =>
-        `<option value="${escapeHtml(n.nodeId)}" ${n.online ? '' : 'disabled'}>${escapeHtml(n.nodeName)}${n.isSelf ? ' (Hub)' : ''}${n.online ? '' : ' [Offline]'}</option>`
-    )
-    .join('');
-  if (prevNode && nodes.some((n) => n.nodeId === prevNode)) {
-    selNode.value = prevNode;
+  if (selNode) {
+    const prevNode = selNode.value;
+    selNode.innerHTML = nodes
+      .map(
+        (n) =>
+          `<option value="${escapeHtml(n.nodeId)}" ${n.online ? '' : 'disabled'}>${escapeHtml(n.nodeName)}${n.isSelf ? ' (Hub)' : ''}${n.online ? '' : ' [Offline]'}</option>`
+      )
+      .join('');
+    if (prevNode && nodes.some((n) => n.nodeId === prevNode)) {
+      selNode.value = prevNode;
+    }
+    updateProjectDropdown();
   }
-  updateProjectDropdown();
 
   // Dropdowns for File Bridge
   const fileNode = document.getElementById('file-target-node');
@@ -1767,9 +1769,11 @@ function renderAll() {
 
 function updateProjectDropdown() {
   if (!meshData) return;
-  const selNodeId = document.getElementById('select-node').value;
-  const node = (meshData.nodes || []).find((n) => n.nodeId === selNodeId);
+  const selNode = document.getElementById('select-node');
   const selProj = document.getElementById('select-project');
+  if (!selNode || !selProj) return;
+  const selNodeId = selNode.value;
+  const node = (meshData.nodes || []).find((n) => n.nodeId === selNodeId);
   const prevProj = selProj.value;
   const projs = node?.projects || [];
   const options = [
@@ -2777,7 +2781,7 @@ window.deleteInboxFile = async function (name) {
 // ==========================================
 // Event Listeners
 // ==========================================
-document.getElementById('select-node').addEventListener('change', updateProjectDropdown);
+document.getElementById('select-node')?.addEventListener('change', updateProjectDropdown);
 document.getElementById('file-target-node').addEventListener('change', updateFileDestDropdown);
 
 // Remote Domain & Tunnel Handlers (slot-scoped)

@@ -154,3 +154,24 @@ test('#tab-ai streamlines task dispatch out to /chat and wires deep Ollama/Strat
   assert.match(serverJs, /'\/api\/ai-control\/local-ai-config'/);
   assert.match(serverJs, /'\/api\/peer-ai\/local-ai-config'/);
 });
+
+test('public/app.js does not have unguarded top-level addEventListener or renderMesh lookups for missing HTML IDs', () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, 'public/index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public/app.js'), 'utf8');
+  const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+
+  const lines = appJs.split('\n');
+  const missingListeners = [];
+  lines.forEach((line, idx) => {
+    for (const m of line.matchAll(/document\.getElementById\((["'`])([^"'`$]+)\1\)\.addEventListener\(/g)) {
+      if (!htmlIds.has(m[2])) {
+        missingListeners.push(`app.js:${idx + 1} #${m[2]}`);
+      }
+    }
+  });
+  assert.deepEqual(missingListeners, [], `Found unguarded .addEventListener on missing IDs: ${missingListeners.join(', ')}`);
+
+  assert.match(appJs, /document\.getElementById\('select-node'\)\?\.addEventListener\('change',\s*updateProjectDropdown\)/);
+  assert.match(appJs, /const selNode = document\.getElementById\('select-node'\);\s*if \(selNode\)/);
+  assert.match(appJs, /function updateProjectDropdown\(\)\s*\{[\s\S]{0,180}if \(!selNode \|\| !selProj\) return;/);
+});
