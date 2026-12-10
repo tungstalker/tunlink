@@ -23,12 +23,16 @@ CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/tunlink"
 
 mkdir -p "$BIN_DIR" "$APPS_DIR" "$CFG_DIR" \
   "$ICON_BASE/scalable/apps" \
+  "$ICON_BASE/32x32/apps" \
   "$ICON_BASE/128x128/apps" \
   "$ICON_BASE/256x256/apps"
 
 # Install icons
 if [ -f "$APP_DIR/public/logo.svg" ]; then
   cp -f "$APP_DIR/public/logo.svg" "$ICON_BASE/scalable/apps/tunlink.svg"
+fi
+if [ -f "$APP_DIR/desktop/src-tauri/icons/32x32.png" ]; then
+  cp -f "$APP_DIR/desktop/src-tauri/icons/32x32.png" "$ICON_BASE/32x32/apps/tunlink.png"
 fi
 if [ -f "$APP_DIR/desktop/src-tauri/icons/128x128.png" ]; then
   cp -f "$APP_DIR/desktop/src-tauri/icons/128x128.png" "$ICON_BASE/128x128/apps/tunlink.png"
@@ -61,7 +65,7 @@ Icon=tunlink
 Terminal=false
 StartupNotify=true
 StartupWMClass=tunlink-desktop
-Categories=Network;Utility;Development;
+Categories=Network;RemoteAccess;
 Keywords=TunLink;AI;Swarm;Remote;Tunnel;NAS;
 Actions=chat;hub;
 

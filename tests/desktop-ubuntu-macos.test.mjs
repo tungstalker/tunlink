@@ -31,6 +31,13 @@ test('Ubuntu desktop runtime syntax and --self-test verification', () => {
   const importGiIdx = pySrc.indexOf('from gi.repository import Gdk');
   assert.ok(reqGdkIdx !== -1, 'tunlink-desktop-gtk.py must call gi.require_version("Gdk", "3.0")');
   assert.ok(importGiIdx > reqGdkIdx, 'gi.require_version("Gdk", "3.0") must precede Gdk import');
+  assert.match(pySrc, /GLib\.set_prgname\(["']tunlink["']\)/);
+  assert.match(pySrc, /GLib\.set_application_name\(["']TunLink["']\)/);
+  assert.match(pySrc, /Gdk\.set_program_class\(["']tunlink-desktop["']\)/);
+  assert.match(pySrc, /Gtk\.Window\.set_default_icon_name\(["']tunlink["']\)/);
+
+  const wrapperSrc = fs.readFileSync(wrapperPath, 'utf8');
+  assert.match(wrapperSrc, /exec -a tunlink/);
 
   execFileSync('python3', [
     '-c',

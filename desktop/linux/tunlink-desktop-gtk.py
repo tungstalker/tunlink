@@ -19,7 +19,7 @@ import urllib.request
 from pathlib import Path
 
 DEFAULT_PORT = 48788
-APP_VERSION = "5.18.53"
+APP_VERSION = "5.18.54"
 WINDOW_TITLE = "TunLink — Multi-PC & AI Swarm Portal"
 
 DESKTOP_BRIDGE_TEMPLATE = r"""
@@ -579,6 +579,11 @@ def main():
     gi.require_version("WebKit2", "4.1")
     from gi.repository import Gdk, Gio, GLib, Gtk, WebKit2
 
+    GLib.set_prgname("tunlink")
+    GLib.set_application_name("TunLink")
+    Gdk.set_program_class("tunlink-desktop")
+    Gtk.Window.set_default_icon_name("tunlink")
+
     AppIndicator = None
     for ns in ("AyatanaAppIndicator3", "AppIndicator3"):
         try:
@@ -712,7 +717,8 @@ def main():
     webview.set_background_color(rgba)
 
     window = Gtk.Window(title=WINDOW_TITLE)
-    window.set_wmclass("tunlink-desktop", "TunLink")
+    window.set_wmclass("tunlink", "tunlink-desktop")
+    window.set_icon_name("tunlink")
     window.set_default_size(1320, 860)
     window.set_size_request(900, 620)
     window.set_position(Gtk.WindowPosition.CENTER)
@@ -926,13 +932,15 @@ def main():
             cat = getattr(AppIndicator, "IndicatorCategory").APPLICATION_STATUS
             status_active = getattr(AppIndicator, "IndicatorStatus").ACTIVE
             icon_name = "tunlink"
-            for ic in icon_candidates:
-                if ic.is_file():
-                    icon_name = str(ic)
-                    break
+            theme = Gtk.IconTheme.get_default()
+            if not (theme and theme.has_icon("tunlink")):
+                for ic in icon_candidates:
+                    if ic.is_file():
+                        icon_name = str(ic)
+                        break
             ind = ind_cls.new("tunlink-desktop", icon_name, cat)
             ind.set_status(status_active)
-            ind.set_title("TunLink Desktop")
+            ind.set_title("TunLink")
 
             menu = Gtk.Menu()
             entries = [
