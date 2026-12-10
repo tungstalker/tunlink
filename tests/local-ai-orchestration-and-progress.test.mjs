@@ -12,11 +12,14 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const {
   parseShellDownloadProgress,
   looksLikeNaturalLanguageProse,
-  downloadFileWithProgress
+  downloadFileWithProgress,
+  pullOllamaModelWithProgress
 } = await import('../src/executor.mjs');
 const {
   normalizePlannedEngine,
-  buildInterAiHandoffBlock
+  buildInterAiHandoffBlock,
+  parseDirectOllamaPullIntent,
+  validateAndNormalizeHuggingFacePullRef
 } = await import('../src/swarm.mjs');
 
 test('parseShellDownloadProgress extracts percentage, speed, and ETA across curl/wget/ollama/yt-dlp', () => {
@@ -154,4 +157,98 @@ test('Server peer timeouts, remote computer-control AI brain, and Chat UI progre
   assert.match(chatJs, /msg-steps-bar-fill/);
   assert.match(chatCss, /\.dl-progress-track/);
   assert.match(chatCss, /\.dl-progress-fill\.indeterminate/);
+});
+
+test('parseDirectOllamaPullIntent recognizes HF URLs, hf.co tags, bare repos, and ollama pull commands', () => {
+  const hfUrl = parseDirectOllamaPullIntent('https://huggingface.co/bartowski/Qwen4-35B-A3B-GGUF Tải con này vào ollama giúp anh');
+  assert.equal(hfUrl.matched, true);
+  assert.equal(hfUrl.rawRef, 'hf.co/bartowski/Qwen4-35B-A3B-GGUF');
+  assert.equal(hfUrl.isHuggingFace, true);
+
+  const hfTag = parseDirectOllamaPullIntent('kéo hf.co/unsloth/Qwen3.5-35B-A3B-GGUF:UD-Q4_K_XL vào ollama');
+  assert.equal(hfTag.matched, true);
+  assert.equal(hfTag.rawRef, 'hf.co/unsloth/Qwen3.5-35B-A3B-GGUF:UD-Q4_K_XL');
+  assert.equal(hfTag.explicitTag, 'UD-Q4_K_XL');
+
+  const bareRepo = parseDirectOllamaPullIntent('kutup-project/Qwen4-35B-A3B-Quark-MXFP4-FP8Attn-FP8PLE Tải con này về cho anh dùng với ollama');
+  assert.equal(bareRepo.matched, true);
+  assert.equal(bareRepo.rawRef, 'kutup-project/Qwen4-35B-A3B-Quark-MXFP4-FP8Attn-FP8PLE');
+  assert.equal(bareRepo.isHuggingFace, true);
+
+  const stdPull = parseDirectOllamaPullIntent('ollama pull qwen3:8b');
+  assert.equal(stdPull.matched, true);
+  assert.equal(stdPull.rawRef, 'qwen3:8b');
+  assert.equal(stdPull.isHuggingFace, false);
+
+  assert.equal(parseDirectOllamaPullIntent('Kiểm tra dung lượng ổ đĩa máy chủ'), null);
+});
+
+test('validateAndNormalizeHuggingFacePullRef auto-picks best GGUF fitting 24GB VRAM and rejects Quark/split-only repos', async () => {
+  const mockFetch = async (url) => {
+    if (url.includes('/kutup-project/Quark-Only/tree/main')) {
+      return { ok: true, json: async () => [{ path: 'model-00001-of-00033.safetensors', size: 20e9 }] };
+    }
+    if (url.includes('/unsloth/Split-Only/tree/main')) {
+      return { ok: true, json: async () => [{ path: 'UD-Q4_K_M/Model-00001-of-00002.gguf', size: 15e9 }] };
+    }
+    if (url.includes('/bartowski/Qwen4-35B-A3B-GGUF/tree/main')) {
+      return {
+        ok: true,
+        json: async () => [
+          { path: 'Qwen4-35B-A3B-IQ1_M.gguf', size: 20.30 * 1024 ** 3 },
+          { path: 'Qwen4-35B-A3B-IQ2_XS.gguf', size: 21.97 * 1024 ** 3 },
+          { path: 'Qwen4-35B-A3B-Q4_K_M.gguf', size: 32.77 * 1024 ** 3 }
+        ]
+      };
+    }
+    if (url.includes('/manifests/IQ2_XS') || url.includes('/manifests/IQ1_M')) {
+      return { ok: true, status: 200 };
+    }
+    return { ok: false, status: 400 };
+  };
+
+  const quarkRes = await validateAndNormalizeHuggingFacePullRef('kutup-project/Quark-Only', { targetVramGb: 24, fetchImpl: mockFetch });
+  assert.equal(quarkRes.ok, false);
+  assert.match(quarkRes.reason, /safetensors\/Quark/i);
+
+  const splitRes = await validateAndNormalizeHuggingFacePullRef('unsloth/Split-Only', { targetVramGb: 24, fetchImpl: mockFetch });
+  assert.equal(splitRes.ok, false);
+  assert.match(splitRes.reason, /chia mảnh/i);
+
+  const okRes = await validateAndNormalizeHuggingFacePullRef('https://huggingface.co/bartowski/Qwen4-35B-A3B-GGUF', { targetVramGb: 24, fetchImpl: mockFetch });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.pullRef, 'hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ2_XS');
+  assert.equal(okRes.tag, 'IQ2_XS');
+  assert.equal(okRes.autoPicked, true);
+});
+
+test('pullOllamaModelWithProgress forwards custom headers and streams NDJSON pull progress', async () => {
+  let seenAuth = '';
+  const srv = http.createServer((req, res) => {
+    seenAuth = req.headers['x-tunlink-key'] || '';
+    res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+    res.write(JSON.stringify({ status: 'pulling manifest' }) + '\n');
+    res.write(JSON.stringify({ status: 'downloading', completed: 500, total: 1000 }) + '\n');
+    setTimeout(() => {
+      res.write(JSON.stringify({ status: 'downloading', completed: 1000, total: 1000 }) + '\n');
+      res.end(JSON.stringify({ status: 'success' }) + '\n');
+    }, 320);
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const { port } = srv.address();
+  const events = [];
+  try {
+    const out = await pullOllamaModelWithProgress(`http://127.0.0.1:${port}`, 'hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ2_XS', {
+      nodeName: 'tun-ubun-3080',
+      headers: { 'x-tunlink-key': 'secret-123' },
+      onDownload: (ev) => events.push(ev)
+    });
+    assert.equal(out.ok, true);
+    assert.equal(seenAuth, 'secret-123');
+    const last = events[events.length - 1];
+    assert.equal(last.status, 'done');
+    assert.equal(last.percent, 100);
+  } finally {
+    srv.close();
+  }
 });

@@ -15,6 +15,7 @@ import {
   extractJsonObject,
   runCliAgent,
   runIsolatedWorkerSubtask,
+  pullOllamaModelWithProgress,
   validateWorkerPatch,
   hasPlaceholderOrMissingTool,
   isLocalAiFailureOrInadequate
@@ -415,6 +416,202 @@ export function buildInterAiHandoffBlock(job, sub, subById, roster = []) {
       ? `Ngữ cảnh bàn giao từ các bước trước (hãy kế thừa chính xác, không làm lại từ đầu):\n${handoffLines.join('\n\n')}`
       : 'Đây là bước khởi đầu — hãy thực thi rõ ràng và ghi tóm tắt kết quả + handoffNote nếu có bước sau.'
   ].filter(Boolean).join('\n\n');
+}
+
+const KNOWN_CODE_FILE_EXT_RE = /\.(?:mjs|cjs|js|jsx|ts|tsx|json|html|css|md|py|sh|bat|ps1|yml|yaml|toml|rs|swift|java|kt|go|txt)$/i;
+
+export function parseDirectOllamaPullIntent(text = '') {
+  const s = String(text || '').trim();
+  if (!s) return null;
+  const hasPullVerb = /(tải|download|pull|kéo|nạp)/i.test(s);
+  const hasModelContext = /(ollama|hf\.co\/|huggingface\.co\/|\.gguf\b|mô hình|model)/i.test(s);
+  const hasExplicitOllamaPull = /\bollama\s+pull\s+/i.test(s);
+  if (!hasExplicitOllamaPull && !(hasPullVerb && hasModelContext)) {
+    return null;
+  }
+
+  let rawRef = '';
+  let isHuggingFace = false;
+  let explicitTag = '';
+
+  const hfUrlMatch = s.match(/https?:\/\/(?:www\.)?huggingface\.co\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)(?:\/(?:blob|tree|resolve)\/[^/\s]+\/([^\s?#]+)|[^\s?#]*)?(?:\?[^\s#]*)?(?:#[^\s]*)?/i);
+  if (hfUrlMatch) {
+    const repo = hfUrlMatch[1].replace(/\.git$/i, '');
+    const subFile = hfUrlMatch[2] || '';
+    const fileTag = subFile.match(/[-.]((?:UD-)?(?:I?Q\d[A-Za-z0-9_]*|MXFP4[A-Za-z0-9_]*))\.gguf$/i)?.[1] || '';
+    const colonTag = s.match(/huggingface\.co\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+:([A-Za-z0-9._-]+)/i)?.[1] || '';
+    explicitTag = fileTag || colonTag;
+    rawRef = explicitTag ? `hf.co/${repo}:${explicitTag}` : `hf.co/${repo}`;
+    isHuggingFace = true;
+  }
+
+  if (!rawRef) {
+    const hfShortMatch = s.match(/\bhf\.co\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)(?::([A-Za-z0-9._-]+))?/i);
+    if (hfShortMatch) {
+      explicitTag = hfShortMatch[2] || '';
+      rawRef = explicitTag ? `hf.co/${hfShortMatch[1]}:${explicitTag}` : `hf.co/${hfShortMatch[1]}`;
+      isHuggingFace = true;
+    }
+  }
+
+  if (!rawRef) {
+    const repoRe = /(?:^|[\s(`"'])([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?)/g;
+    let m;
+    while ((m = repoRe.exec(s)) !== null) {
+      const cand = m[1];
+      const prefixChar = s[m.index];
+      if (prefixChar === '/' || cand.startsWith('.')) continue;
+      if (KNOWN_CODE_FILE_EXT_RE.test(cand.split(':')[0])) continue;
+      const [repoPart, tagPart = ''] = cand.split(':');
+      if (repoPart.split('/')[0].toLowerCase() === 'src' || repoPart.split('/')[0].toLowerCase() === 'public') continue;
+      explicitTag = tagPart;
+      rawRef = cand;
+      isHuggingFace = true;
+      break;
+    }
+  }
+
+  if (!rawRef) {
+    const cliMatch = s.match(/(?:ollama\s+pull|tải\s+model(?:\s+ollama)?|pull\s+model|tải\s+mô hình)\s+([a-z0-9][a-z0-9._:-]{1,90})/i);
+    if (cliMatch) {
+      const tok = cliMatch[1];
+      if (!/^(này|đó|nào|về|giúp|cho|vào|ollama)$/i.test(tok)) {
+        rawRef = tok;
+        isHuggingFace = /^hf\.co\//i.test(tok) || tok.includes('/');
+        if (tok.includes(':')) explicitTag = tok.split(':').slice(1).join(':');
+      }
+    }
+  }
+
+  if (!rawRef) return null;
+  return { matched: true, rawRef, isHuggingFace, explicitTag };
+}
+
+const QUANT_PRIORITY_ORDER = [
+  'UD-Q4_K_XL',
+  'Q4_K_M',
+  'Q4_K_S',
+  'UD-IQ4_NL',
+  'UD-IQ4_XS',
+  'IQ4_XS',
+  'MXFP4_MOE',
+  'IQ2_M',
+  'IQ2_S',
+  'IQ2_XS',
+  'IQ2_XXS',
+  'Q3_K_M',
+  'UD-Q3_K_XL',
+  'Q3_K_S',
+  'IQ1_M'
+];
+
+function extractQuantTagFromGgufPath(filePath = '') {
+  return String(filePath).match(/[-.]((?:UD-)?(?:I?Q\d[A-Za-z0-9_]*|MXFP4[A-Za-z0-9_]*|BF16|F16))\.gguf$/i)?.[1] || '';
+}
+
+export async function validateAndNormalizeHuggingFacePullRef(
+  rawRef = '',
+  { targetVramGb = 0, fetchImpl = fetch } = {}
+) {
+  let cleaned = String(rawRef || '').trim();
+  cleaned = cleaned.replace(/^https?:\/\/(?:www\.)?huggingface\.co\//i, '').replace(/^hf\.co\//i, '').replace(/\.git$/i, '');
+  const [repoPart, tagPart = ''] = cleaned.split(':');
+  const [owner, repo] = String(repoPart || '').split('/');
+  if (!owner || !repo) {
+    return { ok: false, reason: `Tên repo Hugging Face không hợp lệ: ${rawRef}` };
+  }
+  const repoId = `${owner}/${repo}`;
+  const reqHeaders = { Accept: 'application/vnd.docker.distribution.manifest.v2+json' };
+
+  if (tagPart) {
+    try {
+      const mRes = await fetchImpl(`https://huggingface.co/v2/${repoId}/manifests/${encodeURIComponent(tagPart)}`, { headers: reqHeaders });
+      if (mRes && mRes.ok) {
+        return {
+          ok: true,
+          pullRef: `hf.co/${repoId}:${tagPart}`,
+          repoId,
+          tag: tagPart,
+          sizeGb: null,
+          autoPicked: false
+        };
+      }
+    } catch {}
+  }
+
+  let treeJson = null;
+  try {
+    const tRes = await fetchImpl(`https://huggingface.co/api/models/${repoId}/tree/main?recursive=true`);
+    if (!tRes || !tRes.ok) {
+      return {
+        ok: false,
+        reason: `Không truy cập được repo Hugging Face "${repoId}" (HTTP ${tRes?.status || 'network'}).`
+      };
+    }
+    treeJson = await tRes.json();
+  } catch (err) {
+    return { ok: false, reason: `Lỗi kiểm tra repo Hugging Face "${repoId}": ${err?.message || 'fetch failed'}` };
+  }
+
+  const files = Array.isArray(treeJson) ? treeJson : [];
+  const allGgufs = files.filter((f) => f && typeof f.path === 'string' && /\.gguf$/i.test(f.path) && !/mmproj/i.test(f.path));
+  if (allGgufs.length === 0) {
+    return {
+      ok: false,
+      reason: `Repo "${repoId}" không chứa file .gguf (có thể chỉ có safetensors/Quark) nên Ollama không thể tải trực tiếp.`
+    };
+  }
+
+  const singleGgufs = allGgufs.filter((f) => !/-0000\d-of-0000\d\.gguf$/i.test(f.path));
+  if (singleGgufs.length === 0) {
+    return {
+      ok: false,
+      reason: `Repo "${repoId}" chỉ có file GGUF chia mảnh (-00001-of-00002.gguf), hiện Ollama hf.co chỉ hỗ trợ tải trực tiếp file GGUF đơn.`
+    };
+  }
+
+  const vramGb = Number(targetVramGb) || 0;
+  const budgetBytes = vramGb > 0 ? Math.max(4, vramGb - 1.5) * 1024 * 1024 * 1024 : Infinity;
+  const annotated = singleGgufs
+    .map((f) => {
+      const tag = extractQuantTagFromGgufPath(f.path);
+      const sizeBytes = Number(f.size) || 0;
+      const rank = tag ? QUANT_PRIORITY_ORDER.findIndex((q) => q.toLowerCase() === tag.toLowerCase()) : -1;
+      return { path: f.path, tag, sizeBytes, rank };
+    })
+    .filter((item) => Boolean(item.tag));
+
+  const withinBudget = annotated.filter((item) => item.sizeBytes <= 0 || item.sizeBytes <= budgetBytes);
+  const pool = withinBudget.length > 0 ? withinBudget : [...annotated].sort((a, b) => a.sizeBytes - b.sizeBytes);
+  pool.sort((a, b) => {
+    const ra = a.rank >= 0 ? a.rank : 999;
+    const rb = b.rank >= 0 ? b.rank : 999;
+    if (ra !== rb) return ra - rb;
+    return b.sizeBytes - a.sizeBytes;
+  });
+
+  for (const cand of pool) {
+    try {
+      const mRes = await fetchImpl(`https://huggingface.co/v2/${repoId}/manifests/${encodeURIComponent(cand.tag)}`, { headers: reqHeaders });
+      if (mRes && mRes.ok) {
+        const sizeGb = cand.sizeBytes > 0 ? Number((cand.sizeBytes / (1024 ** 3)).toFixed(2)) : null;
+        return {
+          ok: true,
+          pullRef: `hf.co/${repoId}:${cand.tag}`,
+          repoId,
+          tag: cand.tag,
+          sizeGb,
+          fitsVram: cand.sizeBytes <= budgetBytes,
+          autoPicked: cand.tag !== tagPart
+        };
+      }
+    } catch {}
+  }
+
+  return {
+    ok: false,
+    reason: `Repo "${repoId}" có file GGUF nhưng không hỗ trợ kéo trực tiếp qua Ollama (hf.co registry manifest 400).`
+  };
 }
 
 // Local Host project helpers (called on the machine that actually hosts the project)
@@ -3524,6 +3721,114 @@ export class SwarmOrchestrator {
     const effectiveHarness = this.localAiSkills && typeof this.localAiSkills.getEffectiveHarness === 'function'
       ? this.localAiSkills.getEffectiveHarness(jobWorkspaceKey)
       : null;
+
+    // 0B. Instant Fast-Path: Direct Ollama / Hugging Face GGUF Pull (skips slow 1-2 min LLM planning!)
+    const pullIntent = parseDirectOllamaPullIntent(job.instruction);
+    if (pullIntent?.matched) {
+      const instrLower = String(job.instruction || '').toLowerCase();
+      const ollamaNodes = roster.filter((r) => r && r.ollamaAvailable);
+      const explicitNode = ollamaNodes.find((r) => r.nodeName && instrLower.includes(String(r.nodeName).toLowerCase()));
+      const leadOllama = job.leadAi?.nodeId ? ollamaNodes.find((r) => r.nodeId === job.leadAi.nodeId) : null;
+      const bestVramNode = [...ollamaNodes].sort((a, b) => ((Number(b.vramGb) || 0) - (Number(a.vramGb) || 0)) || ((b.isSelf ? 1 : 0) - (a.isSelf ? 1 : 0)))[0];
+      const targetOllama = explicitNode || leadOllama || bestVramNode;
+
+      if (!targetOllama) {
+        const msg = '⚠️ Chưa thấy máy nào trong mạng đang bật Ollama (:11434) để tải model.';
+        job.status = 'error';
+        job.error = msg;
+        job.finishedAt = new Date().toISOString();
+        this._setWorkflowStage(job, 'done', 'error', msg);
+        this.saveJobs();
+        this.updateChatByJobId(job.id, { text: msg, meta: { status: 'error' } });
+        return;
+      }
+
+      job.status = 'running';
+      job.planSummary = `Tải model vào Ollama trên ${targetOllama.nodeName}`;
+      this._setWorkflowStage(job, 'plan', 'done', 'Fast-path tải Ollama');
+      this._setWorkflowStage(job, 'execute', 'running', targetOllama.nodeName);
+      this.pushJobStep(job, 'pull-check', '🔍 Kiểm tra tương thích & quant phù hợp VRAM', 'running', `${targetOllama.nodeName} • ${targetOllama.vramGb || 0}GB VRAM`);
+      this.saveJobs();
+      this.updateChatByJobId(job.id, {
+        text: `🔍 Đang kiểm tra model \`${pullIntent.rawRef}\` cho Ollama trên **${targetOllama.nodeName}** (${targetOllama.vramGb || 0} GB VRAM)...`,
+        meta: { status: 'running', steps: job.progressSteps, downloads: job.downloads || [] }
+      });
+
+      let finalPullRef = pullIntent.rawRef;
+      let pickedNote = '';
+      if (pullIntent.isHuggingFace) {
+        const val = await validateAndNormalizeHuggingFacePullRef(pullIntent.rawRef, {
+          targetVramGb: targetOllama.vramGb || 0
+        });
+        if (!val.ok) {
+          this.pushJobStep(job, 'pull-check', '🔍 Kiểm tra tương thích Hugging Face / Ollama', 'error', val.reason);
+          job.status = 'error';
+          job.error = val.reason;
+          job.finalSummary = [
+            `❌ **Không thể tải trực tiếp \`${pullIntent.rawRef}\` vào Ollama:**`,
+            val.reason,
+            '',
+            '💡 Hãy gửi lại link hoặc tên repo Hugging Face có file **GGUF đơn** (vd: `hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ2_XS` hoặc `hf.co/unsloth/Qwen3.5-35B-A3B-GGUF:UD-Q4_K_XL`), TunLink sẽ kéo thẳng về Ollama kèm thanh tiến trình ngay lập tức.'
+          ].join('\n');
+          job.finishedAt = new Date().toISOString();
+          this._setWorkflowStage(job, 'execute', 'error', val.reason);
+          this._setWorkflowStage(job, 'done', 'error', val.reason);
+          this.saveJobs();
+          this.updateChatByJobId(job.id, { text: job.finalSummary, meta: { status: 'error', steps: job.progressSteps } });
+          return;
+        }
+        finalPullRef = val.pullRef;
+        if (val.autoPicked) {
+          pickedNote = ` (tự chọn bản **${val.tag}**${val.sizeGb ? ` • ${val.sizeGb} GB` : ''} vừa VRAM ${targetOllama.vramGb || 0} GB)`;
+        } else if (val.sizeGb) {
+          pickedNote = ` (${val.sizeGb} GB)`;
+        }
+      }
+
+      this.pushJobStep(job, 'pull-check', '🔍 Kiểm tra tương thích & quant', 'done', finalPullRef);
+      this.pushJobStep(job, 'pull-exec', `📦 Đang tải ${finalPullRef} vào Ollama`, 'running', targetOllama.nodeName);
+      this.saveJobs();
+      this.updateChatByJobId(job.id, {
+        text: `📦 Đang tải \`${finalPullRef}\`${pickedNote} vào **Ollama** trên **${targetOllama.nodeName}** — theo dõi thanh tiến trình trực tiếp bên dưới...`,
+        meta: { status: 'running', steps: job.progressSteps, downloads: job.downloads || [] }
+      });
+
+      const resolvedTarget = this.resolveTarget(targetOllama.nodeId, null);
+      const isLocalTarget = !resolvedTarget || resolvedTarget.isSelf;
+      const targetOllamaUrl = isLocalTarget ? cfg.ollamaUrl : `${resolvedTarget.baseUrl}/api/ai`;
+      const targetHeaders = isLocalTarget ? null : this.peerAuthHeaders(resolvedTarget.peer);
+
+      const pullRes = await pullOllamaModelWithProgress(targetOllamaUrl, finalPullRef, {
+        nodeName: targetOllama.nodeName,
+        headers: targetHeaders,
+        signal: jobAbort?.signal || null,
+        onDownload: (dl) => {
+          if (!this.cancelledJobs.has(job.id) && !jobAbort?.signal?.aborted) {
+            this.upsertJobDownload(job, dl);
+            if (dl.detail) {
+              this.pushJobStep(job, 'pull-exec', `📦 Đang tải ${finalPullRef} vào Ollama`, dl.status === 'done' ? 'done' : 'running', `${dl.percent !== null ? `${dl.percent}% • ` : ''}${dl.detail}`);
+            }
+          }
+        }
+      });
+
+      this.pushJobStep(job, 'pull-exec', `📦 Tải ${finalPullRef} vào Ollama`, 'done', `${(pullRes.durationMs / 1000).toFixed(1)}s`);
+      this._setWorkflowStage(job, 'execute', 'done', finalPullRef);
+      this._setWorkflowStage(job, 'sync', 'skipped');
+      this._setWorkflowStage(job, 'verify', 'skipped');
+      this._setWorkflowStage(job, 'done', 'done');
+      job.status = 'done';
+      job.finalSummary = `✅ **Đã tải xong model vào Ollama trên ${targetOllama.nodeName}!**\n\n- **Model:** \`${finalPullRef}\`${pickedNote}\n- **Thời gian tải:** ${(pullRes.durationMs / 1000).toFixed(1)} giây\n\nAnh có thể chọn ngay \`${finalPullRef}\` trong danh sách model trên **${targetOllama.nodeName}** để chat luôn.`;
+      job.finishedAt = new Date().toISOString();
+      this.saveJobs();
+      this.updateChatByJobId(job.id, {
+        text: job.finalSummary,
+        meta: { status: 'done', steps: job.progressSteps, downloads: job.downloads || [] }
+      });
+      this.scheduleAutoTitleConversation(job.conversationId, { leadAi: job.leadAi, roster });
+      try { this.onJobFinished?.(job); } catch {}
+      return;
+    }
 
     // 1. Direct Chat Mode (fast 1-on-1 reply from chosen AI — isolated to job.conversationId!)
     if (job.mode === 'direct') {

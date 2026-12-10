@@ -615,7 +615,7 @@ export async function downloadFileWithProgress(
 export async function pullOllamaModelWithProgress(
   ollamaUrl,
   modelName,
-  { nodeName = '', onDownload = null, signal = null } = {}
+  { nodeName = '', headers = null, onDownload = null, signal = null } = {}
 ) {
   const baseUrl = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
   const cleanModel = String(modelName || '').trim();
@@ -651,7 +651,7 @@ export async function pullOllamaModelWithProgress(
   try {
     const res = await fetch(`${baseUrl}/api/pull`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(headers || {}) },
       body: JSON.stringify({ name: cleanModel, stream: true }),
       ...(signal ? { signal } : {})
     });
