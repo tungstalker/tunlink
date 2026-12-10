@@ -344,6 +344,79 @@ export function buildAiRoster(nodes) {
     });
 }
 
+export function normalizePlannedEngine(rawEngine = '', targetNode = null) {
+  const s = String(rawEngine || '').trim();
+  const low = s.toLowerCase();
+  if (!low || ['local', 'local_ai', 'local-ai', 'ollama', 'local-llm', 'localllm', 'llm', 'ai'].includes(low)) {
+    return 'local-ai';
+  }
+  if (['strata', 'strata-ai', 'strata_ai'].includes(low)) return 'strata';
+  if (['bash', 'sh', 'zsh', 'cmd', 'powershell', 'pwsh', 'terminal', 'cli-shell', 'shell'].includes(low)) {
+    return 'shell';
+  }
+  if (['api', 'ext-api', 'external_api', 'external-api', 'cloud-api'].includes(low)) return 'external-api';
+  if (['pc', 'desktop', 'computer', 'computer-control'].includes(low)) return 'computer-control';
+  if (['browser', 'browser-control', 'web-browser'].includes(low)) return 'browser-control';
+  if (['android', 'phone', 'android-agent'].includes(low)) return 'android-agent';
+  if (['vm', 'sandbox', 'docker', 'vm-agent'].includes(low)) return 'vm-agent';
+  // If planner accidentally wrote an Ollama model name like "qwen4:35b-a3b" into `engine`
+  const nodeModels = Array.isArray(targetNode?.models) ? targetNode.models.map((m) => String(m).toLowerCase()) : [];
+  if (nodeModels.includes(low) || /^(?:qwen|deepseek|llama|gemma|mistral|phi|codellama|yi|mixtral|gpt-oss)[:/\-]/i.test(low)) {
+    return 'local-ai';
+  }
+  return s;
+}
+
+export function buildInterAiHandoffBlock(job, sub, subById, roster = []) {
+  const peerSummary = (roster || [])
+    .filter((r) => r && r.online !== false)
+    .map((r) => {
+      const mList = (r.models || []).slice(0, 3).join(', ');
+      const engs = (r.engines || []).join('/');
+      return `- ${r.nodeName} (${r.platform || 'pc'}, GPU ${r.gpu || 'CPU'} ${r.vramGb || 0}GB, model=${r.activeModel || mList || 'n/a'}, engines=${engs})`;
+    })
+    .join('\n');
+
+  const completedUpstream = [];
+  const seenIds = new Set();
+  for (const depId of Array.isArray(sub?.deps) ? sub.deps : []) {
+    const depSub = subById?.get ? subById.get(depId) : null;
+    if (depSub && (depSub.status === 'done' || depSub.status === 'warning') && depSub.id !== sub.id) {
+      seenIds.add(depSub.id);
+      completedUpstream.push(depSub);
+    }
+  }
+  for (const other of job?.subtasks || []) {
+    if (!other || other.id === sub?.id || seenIds.has(other.id)) continue;
+    if ((other.status === 'done' || other.status === 'warning') && (other.waveIndex || 1) < (sub?.waveIndex || 1)) {
+      seenIds.add(other.id);
+      completedUpstream.push(other);
+    }
+  }
+
+  const handoffLines = completedUpstream.map((u) => {
+    const filesTag = (u.modifiedFiles || []).length > 0 ? ` | Files: ${u.modifiedFiles.join(', ')}` : '';
+    const dlTag = (u.downloads || []).length > 0
+      ? ` | Downloads: ${u.downloads.map((d) => `${d.label || d.path} (${d.status})`).join(', ')}`
+      : '';
+    const noteBody = u.handoffNote
+      ? `Ghi chú: ${u.handoffNote}\nKết quả: ${String(u.output || '').slice(0, 1500)}`
+      : String(u.output || '').slice(0, 2200);
+    return `### [${u.id}] ${u.title} (${u.targetNodeName} • ${u.model || u.engine}${filesTag}${dlTag})\n${noteBody}`;
+  });
+
+  return [
+    '=== BẢNG GIAO TIẾP SWARM (HIỂU NHAU GIỮA CÁC AI) ===',
+    `Yêu cầu gốc của người dùng: ${String(job?.instruction || '').slice(0, 600)}`,
+    job?.planSummary ? `Mục tiêu tổng thể: ${job.planSummary}` : '',
+    `Máy & Model hiện tại bạn đang chạy: ${sub?.targetNodeName || ''} (${sub?.model || sub?.engine || 'local-ai'})`,
+    peerSummary ? `Các máy AI đồng đội trong mạng:\n${peerSummary}` : '',
+    handoffLines.length > 0
+      ? `Ngữ cảnh bàn giao từ các bước trước (hãy kế thừa chính xác, không làm lại từ đầu):\n${handoffLines.join('\n\n')}`
+      : 'Đây là bước khởi đầu — hãy thực thi rõ ràng và ghi tóm tắt kết quả + handoffNote nếu có bước sau.'
+  ].filter(Boolean).join('\n\n');
+}
+
 // Local Host project helpers (called on the machine that actually hosts the project)
 export function getHostProjectTree(config, projectId) {
   const proj = (config.projects || []).find((p) => p.id === projectId || p.name === projectId);
@@ -883,6 +956,71 @@ export class SwarmOrchestrator {
     if (idx >= 0) job.progressSteps[idx] = { ...job.progressSteps[idx], ...entry };
     else job.progressSteps.push(entry);
     return job.progressSteps;
+  }
+
+  upsertJobDownload(job, dlEntry) {
+    if (!job || !dlEntry) return;
+    if (!Array.isArray(job.downloads)) job.downloads = [];
+    const id = String(dlEntry.id || dlEntry.label || `dl-${job.downloads.length + 1}`);
+    const entry = {
+      id,
+      kind: dlEntry.kind || 'download',
+      label: String(dlEntry.label || 'Đang tải...').slice(0, 140),
+      nodeName: dlEntry.nodeName || '',
+      url: dlEntry.url || '',
+      destPath: dlEntry.destPath || '',
+      percent: dlEntry.percent === null || dlEntry.percent === undefined ? null : Math.min(100, Math.max(0, Number(dlEntry.percent) || 0)),
+      downloadedBytes: Number(dlEntry.downloadedBytes) || 0,
+      totalBytes: Number(dlEntry.totalBytes) || 0,
+      speedBytesPerSec: Number(dlEntry.speedBytesPerSec) || 0,
+      speedText: dlEntry.speedText || '',
+      etaSeconds: dlEntry.etaSeconds === null || dlEntry.etaSeconds === undefined ? null : Number(dlEntry.etaSeconds),
+      etaText: dlEntry.etaText || '',
+      status: dlEntry.status || 'downloading',
+      detail: String(dlEntry.detail || '').slice(0, 180),
+      updatedAt: dlEntry.updatedAt || new Date().toISOString()
+    };
+    const idx = job.downloads.findIndex((d) => d.id === id);
+    if (idx >= 0) job.downloads[idx] = { ...job.downloads[idx], ...entry };
+    else job.downloads.push(entry);
+
+    const now = Date.now();
+    const isTerminal = entry.status === 'done' || entry.status === 'error';
+    if (isTerminal || !this._lastDlChatSyncAt || now - this._lastDlChatSyncAt >= 450) {
+      this._lastDlChatSyncAt = now;
+      const msg = this.chatMessages.find((m) => m.jobId === job.id && m.role === 'assistant');
+      if (msg) {
+        msg.meta = {
+          ...(msg.meta || {}),
+          downloads: job.downloads.map((d) => ({ ...d })),
+          steps: job.progressSteps || msg.meta?.steps || []
+        };
+        msg.updatedAt = new Date().toISOString();
+        if (isTerminal) {
+          saveJsonArray(this.chatPath, this.chatMessages, 800);
+        }
+      }
+    }
+  }
+
+  getActiveDownloads() {
+    const out = [];
+    const seen = new Set();
+    const activeJobStates = new Set(['planning', 'running', 'reviewing', 'syncing', 'verifying']);
+    const now = Date.now();
+    for (const job of this.jobs || []) {
+      if (!job || !Array.isArray(job.downloads)) continue;
+      const jobIsActive = activeJobStates.has(job.status);
+      for (const dl of job.downloads) {
+        if (!dl) continue;
+        const ageMs = now - Date.parse(dl.updatedAt || 0);
+        const include = dl.status === 'downloading' ? ageMs < 600000 : (jobIsActive && ageMs < 15000);
+        if (!include || seen.has(dl.id)) continue;
+        seen.add(dl.id);
+        out.push({ ...dl, jobId: job.id, conversationId: job.conversationId || DEFAULT_CONVERSATION_ID });
+      }
+    }
+    return out;
   }
 
   cancelJob(jobId) {
@@ -2476,7 +2614,9 @@ export class SwarmOrchestrator {
     harness = null,
     verifyCommand = '',
     maxRepairRounds = 2,
-    onProgress = null
+    onProgress = null,
+    onDownload = null,
+    onDelta = null
   }) {
     const cfg = this.getConfig();
     const startedAt = Date.now();
@@ -2725,7 +2865,9 @@ export class SwarmOrchestrator {
         harness,
         verifyCommand,
         maxRepairRounds,
-        onProgress
+        onProgress,
+        onDownload,
+        onDelta
       });
     }
 
@@ -4050,11 +4192,27 @@ export class SwarmOrchestrator {
     }
 
     if (!planResp) {
+      let lastPlanDeltaAt = 0;
+      const emitPlanDelta = (d) => {
+        const now = Date.now();
+        if (now - lastPlanDeltaAt < 1200) return;
+        lastPlanDeltaAt = now;
+        const chars = (d?.content?.length || 0) + (d?.thinking?.length || 0);
+        if (chars > 0) {
+          this.pushJobStep(job, 'plan', '🧠 Phân tích & Lập kế hoạch', 'running', `${job.leadAi.model} (${chars} ký tự)`);
+          this.updateChatByJobId(job.id, {
+            text: `🧭 *${job.routingReason || 'Đang điều phối'}*\n🧠 **${job.leadAi.nodeName} (${job.leadAi.model})** đang phân tích & lập kế hoạch (${chars} ký tự)...`,
+            meta: { status: 'planning', steps: job.progressSteps }
+          });
+        }
+      };
       try {
         planResp = await this.callNodeAi({
           targetNodeId: job.leadAi.nodeId,
           engine: job.leadAi.engine,
           model: job.leadAi.model,
+          signal: jobAbort?.signal || null,
+          onDelta: emitPlanDelta,
           messages: [
             { role: 'system', content: plannerSystem },
             { role: 'user', content: plannerUser }
@@ -4179,8 +4337,8 @@ export class SwarmOrchestrator {
 
     job.planSummary = plan.planSummary || `Đã chia thành ${plan.subtasks.length} công việc con.`;
     job.subtasks = plan.subtasks.slice(0, 10).map((s, idx) => {
-      let eng = String(s.engine || job.recommendedWorkerEngine || 'local-ai').trim();
       let targetNode = roster.find((r) => r.nodeId === s.targetNodeId) || selfNode || roster[0];
+      let eng = normalizePlannedEngine(s.engine || job.recommendedWorkerEngine || 'local-ai', targetNode);
       let hwScore = null;
       let hwReason = '';
 
@@ -4327,7 +4485,15 @@ export class SwarmOrchestrator {
       const doneSteps = job.subtasks.filter((s) => s.status === 'done' || s.status === 'warning').length;
       const stepLines = job.subtasks.map((s, i) => {
         const ic = s.status === 'done' ? '✅' : s.status === 'warning' ? '⚠️' : s.status === 'error' ? '❌' : s.status === 'running' ? '⏳' : '🕒';
-        return `${ic} Bước ${i + 1}: ${s.title}`;
+        const base = `${ic} **Bước ${i + 1}: ${s.title}** (*${s.targetNodeName} • ${s.model || s.engine}*)`;
+        if (s.status === 'done' || s.status === 'warning') {
+          const preview = String(s.handoffNote || s.output || '').replace(/\s+/g, ' ').trim().slice(0, 320);
+          return preview ? `${base}\n   → ${preview}` : base;
+        }
+        if (s.status === 'error' && s.error) {
+          return `${base}\n   → ❌ ${String(s.error).slice(0, 220)}`;
+        }
+        return base;
       });
       return [
         `📋 **Kế hoạch thực hiện:** ${job.planSummary}`,
@@ -4338,7 +4504,7 @@ export class SwarmOrchestrator {
     };
     this.updateChatByJobId(job.id, {
       text: renderLiveProgressText('Bắt đầu thực hiện bước đầu tiên'),
-      meta: { status: 'running', steps: job.progressSteps }
+      meta: { status: 'running', steps: job.progressSteps, downloads: job.downloads || [] }
     });
 
     // 3. Execute DAG waves sequentially; subtasks inside each wave run in parallel!
@@ -4376,23 +4542,11 @@ export class SwarmOrchestrator {
             meta: { status: 'running', steps: job.progressSteps }
           });
 
-          // Inject handoff context from completed upstream dependencies
-          let effectiveInstruction = sub.instruction;
+          // Inject shared Swarm blackboard + handoff context so all Local AIs understand each other
+          const interAiBlock = buildInterAiHandoffBlock(job, sub, subById, roster);
+          let effectiveInstruction = `${sub.instruction}\n\n${interAiBlock}`;
           if (skillsRulesHint) {
             effectiveInstruction = `${effectiveInstruction}\n\n${skillsRulesHint.slice(0, 2400)}`;
-          }
-          if (Array.isArray(sub.deps) && sub.deps.length > 0) {
-            const handoffLines = [];
-            for (const depId of sub.deps) {
-              const depSub = subById.get(depId);
-              if (depSub && depSub.status === 'done') {
-                const depFiles = (depSub.modifiedFiles || []).length > 0 ? ` [Files: ${depSub.modifiedFiles.join(', ')}]` : '';
-                handoffLines.push(`- [${depSub.id}: ${depSub.title}]${depFiles}: ${String(depSub.output || '').slice(0, 600)}`);
-              }
-            }
-            if (handoffLines.length > 0) {
-              effectiveInstruction = `${effectiveInstruction}\n\nNgữ cảnh bàn giao từ các bước trước:\n${handoffLines.join('\n')}`;
-            }
           }
 
           let attempt = 0;
@@ -4466,8 +4620,13 @@ export class SwarmOrchestrator {
                     this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', msg);
                     this.updateChatByJobId(job.id, {
                       text: renderLiveProgressText(msg),
-                      meta: { status: 'running', steps: job.progressSteps }
+                      meta: { status: 'running', steps: job.progressSteps, downloads: job.downloads || [] }
                     });
+                  }
+                },
+                onDownload: (dl) => {
+                  if (!this.cancelledJobs.has(job.id) && !jobAbort?.signal?.aborted) {
+                    this.upsertJobDownload(job, dl);
                   }
                 }
               });
@@ -4511,6 +4670,17 @@ export class SwarmOrchestrator {
               }
 
               sub.output = workerRes.output || '(Hoàn tất)';
+              sub.handoffNote = workerRes.handoffNote || '';
+              if (Array.isArray(workerRes.downloads) && workerRes.downloads.length > 0) {
+                sub.downloads = workerRes.downloads;
+                for (const dlItem of workerRes.downloads) {
+                  this.upsertJobDownload(job, {
+                    ...dlItem,
+                    nodeName: sub.targetNodeName,
+                    percent: dlItem.status === 'done' ? 100 : null
+                  });
+                }
+              }
               sub.durationMs = workerRes.durationMs || 0;
               sub.worktreeMode = workerRes.worktreeMode || 'stage-dir';
               sub.verification = workerRes.verification || null;
@@ -4573,6 +4743,26 @@ export class SwarmOrchestrator {
               break;
             } catch (err) {
               if (workerFlow) this.matrix?.endFlow(workerFlow, { status: 'error', detail: err.message });
+              if ((sub.engine === 'computer-control' || sub.engine === 'browser-control' || sub.engine === 'shell') && attempt < maxRetries) {
+                const localNode = roster.find((r) => r.nodeId === sub.targetNodeId && r.ollamaAvailable)
+                  || desktopNodes.find((d) => d.ollamaAvailable);
+                if (localNode) {
+                  sub.retriedFrom = sub.retriedFrom || `${sub.targetNodeName} (${sub.engine})`;
+                  sub.engine = 'local-ai';
+                  sub.targetNodeId = localNode.nodeId;
+                  sub.targetNodeName = localNode.nodeName;
+                  sub.model = localNode.activeModel || localNode.models?.[0] || sub.model;
+                  effectiveInstruction = `${effectiveInstruction}\n\nLưu ý sửa lỗi bước trước (${err.message}): hãy chuyển thành JSON commands/downloads/summary hợp lệ để thực thi thật.`;
+                  attempt++;
+                  this.postBusMessage({
+                    from: 'orchestrator',
+                    channel: job.id,
+                    content: `🔄 ${sub.engine} lỗi (${err.message}) → Chuyển cho Local AI ${localNode.nodeName} (${sub.model}) xử lý tiếp`
+                  });
+                  this.saveJobs();
+                  continue;
+                }
+              }
               const canRetry = attempt < maxRetries && sub.engine !== 'android-agent' && sub.engine !== 'computer-control' && sub.engine !== 'vm-agent';
               if (canRetry) {
                 const fallbackCands = desktopNodes
@@ -4648,10 +4838,13 @@ export class SwarmOrchestrator {
           }
           this.saveJobs();
           if (!this.cancelledJobs.has(job.id) && !jobAbort?.signal?.aborted) {
-            this.pushJobStep(job, `sub:${sub.id}`, sub.title, sub.status, sub.modifiedFiles?.length ? `${sub.modifiedFiles.length} file` : 'Xong');
+            const doneSummary = sub.status === 'error'
+              ? `Gặp lỗi: ${String(sub.error || '').slice(0, 60)}`
+              : (sub.modifiedFiles?.length ? `${sub.modifiedFiles.length} file` : (String(sub.handoffNote || sub.output || 'Xong').replace(/\s+/g, ' ').slice(0, 70)));
+            this.pushJobStep(job, `sub:${sub.id}`, sub.title, sub.status, doneSummary);
             this.updateChatByJobId(job.id, {
               text: renderLiveProgressText(sub.status === 'error' ? `Gặp lỗi ở bước: ${sub.title}` : `Đã xong: ${sub.title}`),
-              meta: { status: 'running', steps: job.progressSteps }
+              meta: { status: 'running', steps: job.progressSteps, downloads: job.downloads || [] }
             });
           }
         })
@@ -4850,6 +5043,7 @@ export class SwarmOrchestrator {
       meta: {
         status: job.status,
         steps: job.progressSteps || [],
+        downloads: job.downloads || [],
         appliedFiles: job.appliedFiles,
         fileChanges: job.fileChanges || (job.appliedFiles || []).map((fp) => ({ path: fp, status: 'modified', added: 0, removed: 0 })),
         hostNodeId: job.hostNodeId || '',

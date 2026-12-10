@@ -266,7 +266,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.60';
+let APP_VERSION = '5.18.61';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2835,7 +2835,13 @@ async function peerFetch(resolved, apiPath, options = {}) {
     ...(restOptions.headers || {})
   };
   const defaultHttpTimeout =
-    apiPath.includes('/switch-model') || apiPath.includes('/model-lab/benchmark-local')
+    apiPath.includes('/swarm/worker-run') ||
+    apiPath.includes('/swarm/computer-control') ||
+    apiPath.includes('/swarm/host-verify') ||
+    apiPath.includes('/api/ai/') ||
+    apiPath.includes('/api/pull')
+      ? 600000
+      : apiPath.includes('/switch-model') || apiPath.includes('/model-lab/benchmark-local')
       ? 185000
       : apiPath.includes('/task')
       ? 120000
@@ -5841,6 +5847,42 @@ async function handleRequest(req, res) {
             });
           }
         }
+        const modelLabJobs = typeof modelLab?.getJobsStatus === 'function' ? modelLab.getJobsStatus(nodes) : { pulls: [], transfers: [] };
+        const modelDownloads = [
+          ...(modelLabJobs.pulls || []).map((p) => ({
+            id: p.id || `pull-${p.nodeId || 'self'}-${p.model || 'model'}`,
+            kind: 'ollama-pull',
+            label: `Tải model ${p.model || ''}`.trim(),
+            nodeId: p.nodeId || config.nodeId,
+            nodeName: p.nodeName || config.nodeName,
+            percent: Number.isFinite(Number(p.percent)) ? Number(p.percent) : null,
+            downloadedBytes: Number(p.completed) || 0,
+            totalBytes: Number(p.total) || 0,
+            speedBytesPerSec: 0,
+            etaSeconds: null,
+            status: 'downloading',
+            detail: p.stage || p.status || 'Đang tải model...',
+            updatedAt: p.updatedAt || new Date().toISOString()
+          })),
+          ...(modelLabJobs.transfers || [])
+            .filter((t) => !['done', 'completed', 'error', 'failed', 'cancelled'].includes(t.status))
+            .map((t) => ({
+              id: t.id || `xfer-${t.model || 'model'}`,
+              kind: 'model-transfer',
+              label: `Chuyển model ${t.model || ''}`.trim(),
+              nodeId: t.targetNodeId || config.nodeId,
+              nodeName: t.targetNodeName || config.nodeName,
+              percent: Number.isFinite(Number(t.percent)) ? Number(t.percent) : null,
+              downloadedBytes: Number(t.transferredBytes) || 0,
+              totalBytes: Number(t.totalBytes) || 0,
+              speedBytesPerSec: Number(t.speedMBps) ? Number(t.speedMBps) * 1024 * 1024 : 0,
+              etaSeconds: null,
+              status: 'downloading',
+              detail: t.stage || t.status || 'Đang chuyển qua LAN...',
+              updatedAt: t.updatedAt || new Date().toISOString()
+            }))
+        ];
+        const swarmDownloads = typeof swarm.getActiveDownloads === 'function' ? swarm.getActiveDownloads() : [];
         return sendJson(res, 200, {
           version: APP_VERSION,
           isLocal: isLocalRequest(req),
@@ -5858,6 +5900,7 @@ async function handleRequest(req, res) {
           conversations: swarm.getConversations(),
           messages: swarm.getChatHistory(80, reqConvId),
           jobs: swarm.getJobs(25),
+          activeDownloads: [...swarmDownloads, ...modelDownloads],
           busMessages: swarm.getBusMessages(30),
           latestUpdates: swarm.getLatestUpdates(12),
           liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes, await ecosystem.getPublicState().catch(() => null))),
@@ -15806,6 +15849,12 @@ async function handleRequest(req, res) {
         const result = await runComputerControlSequence({
           actions: body.actions || [],
           instruction: body.instruction || '',
+          callAiBrain: async (stepPrompt) => swarm.callNodeAi({
+            targetNodeId: config.nodeId,
+            engine: 'local-ai',
+            model: config.activeModel || config.defaultModel || '',
+            prompt: stepPrompt
+          }),
           ecosystem
         });
         return sendJson(res, 200, result);

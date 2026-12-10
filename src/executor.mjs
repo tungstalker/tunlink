@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import vm from 'node:vm';
 import crypto from 'node:crypto';
-import { exec, execFile, execFileSync } from 'node:child_process';
+import { exec, execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { getEnhancedEnv } from './ai-models.mjs';
 import {
@@ -172,6 +172,137 @@ export async function getGitSnapshot(projectRoot) {
   }
 }
 
+export function formatProgressBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let idx = 0;
+  let val = n;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${idx === 0 ? Math.round(val) : val.toFixed(1)} ${units[idx]}`;
+}
+
+export function formatEtaSeconds(sec) {
+  const s = Math.round(Number(sec));
+  if (!Number.isFinite(s) || s < 0) return '';
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m < 60) return `${m}p${rem > 0 ? `${rem}s` : ''}`;
+  const h = Math.floor(m / 60);
+  return `${h}h${m % 60}p`;
+}
+
+export function parseShellDownloadProgress(line = '') {
+  const clean = String(line || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim();
+  if (!clean) return null;
+
+  // yt-dlp: [download]  45.2% of ~120.50MiB at  12.34MiB/s ETA 00:05
+  const ytdlp = clean.match(/\[download\]\s+(\d+(?:\.\d+)?)%\s+of\s+~?([^\s]+)(?:\s+at\s+([^\s]+))?(?:\s+ETA\s+([^\s]+))?/i);
+  if (ytdlp) {
+    return {
+      percent: Math.min(100, Math.max(0, Math.round(parseFloat(ytdlp[1])))),
+      speedText: ytdlp[3] || '',
+      etaText: ytdlp[4] || '',
+      detail: `${ytdlp[1]}% / ${ytdlp[2]}${ytdlp[3] ? ` • ${ytdlp[3]}` : ''}${ytdlp[4] ? ` • ETA ${ytdlp[4]}` : ''}`
+    };
+  }
+
+  // aria2c: [#abc 12MiB/100MiB(12%) CN:4 DL:5.2MiB ETA:16s]
+  const aria = clean.match(/([0-9.]+[KMGTP]i?B\/[0-9.]+[KMGTP]i?B)\((\d+(?:\.\d+)?)%\)/i);
+  if (aria) {
+    const dlSpeed = clean.match(/\bDL:([^\s\]]+)/i)?.[1] || '';
+    const dlEta = clean.match(/\bETA:([^\s\]]+)/i)?.[1] || '';
+    return {
+      percent: Math.min(100, Math.max(0, Math.round(parseFloat(aria[2])))),
+      speedText: dlSpeed,
+      etaText: dlEta,
+      detail: `${aria[1]} (${aria[2]}%)${dlSpeed ? ` • ${dlSpeed}/s` : ''}${dlEta ? ` • ETA ${dlEta}` : ''}`
+    };
+  }
+
+  // ollama pull CLI / pulling ... 42% ... 120 MB/s
+  const ollamaCli = clean.match(/(?:pulling|verifying|writing)[^\n]*?\b(\d{1,3}(?:\.\d+)?)%/i);
+  if (ollamaCli) {
+    const pct = Math.min(100, Math.max(0, Math.round(parseFloat(ollamaCli[1]))));
+    const sp = clean.match(/(\d+(?:\.\d+)?\s*[KMGT]?B\/s)/i)?.[1] || '';
+    const eta = clean.match(/\b((?:\d+m)?\d+s)\s*$/i)?.[1] || '';
+    return {
+      percent: pct,
+      speedText: sp,
+      etaText: eta,
+      detail: clean.slice(0, 140)
+    };
+  }
+
+  // curl --progress / default table (e.g., " 45  120M   45 54.0M    0     0  12.3M/s      0  0:00:09  0:00:04  0:00:05 14.2M")
+  const curlTbl = clean.match(/^\s*(\d{1,3})\s+(\d+(?:\.\d+)?[kMGT]?)\s+\d{1,3}\s+(\d+(?:\.\d+)?[kMGT]?)(?:\s+[^\s]+){3}\s+([^\s]+)(?:\s+[^\s]+){3}\s+([^\s]+)\s*$/);
+  if (curlTbl) {
+    return {
+      percent: Math.min(100, Math.max(0, Number(curlTbl[1]))),
+      speedText: curlTbl[4] || '',
+      etaText: curlTbl[5] && curlTbl[5] !== '--:--:--' ? curlTbl[5] : '',
+      detail: `${curlTbl[3]} / ${curlTbl[2]} (${curlTbl[1]}%)${curlTbl[4] ? ` • ${curlTbl[4]}/s` : ''}`
+    };
+  }
+
+  // Generic curl # / wget / pip / git / apt lines with explicit percentage + optional MB/s
+  if (/downloading|receiving objects|resolving deltas|get:|fetch|pulling|#|%|\/s\b/i.test(clean)) {
+    const pctMatch = clean.match(/\b(\d{1,3}(?:\.\d+)?)%/);
+    if (pctMatch) {
+      const pct = Math.min(100, Math.max(0, Math.round(parseFloat(pctMatch[1]))));
+      const spMatch = clean.match(/(\d+(?:\.\d+)?\s*(?:[KMGT]i?B|[KMGT]B|kB|B)\/s)/i);
+      const etaMatch = clean.match(/(?:eta\s*[:=]?\s*|remaining\s+)(\d+[^\s,;]*)/i);
+      return {
+        percent: pct,
+        speedText: spMatch?.[1] || '',
+        etaText: etaMatch?.[1] || '',
+        detail: clean.slice(0, 140)
+      };
+    }
+  }
+  return null;
+}
+
+export function looksLikeNaturalLanguageProse(text = '') {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  const hasShellOps = /[|;&`]|&&|\|\||>>|<<|\$\(/.test(s);
+  const firstToken = s.split(/\s+/)[0].replace(/^["']/, '').toLowerCase();
+  const knownBins = new Set([
+    'git', 'npm', 'npx', 'node', 'python', 'python3', 'pip', 'pip3', 'curl', 'wget',
+    'ollama', 'strata', 'bash', 'sh', 'zsh', 'powershell', 'pwsh', 'cmd', 'ls', 'dir',
+    'cat', 'type', 'mkdir', 'rm', 'cp', 'mv', 'chmod', 'chown', 'docker', 'systemctl',
+    'journalctl', 'nvidia-smi', 'ffmpeg', 'ffprobe', 'aria2c', 'yt-dlp', 'apt', 'apt-get',
+    'sudo', 'find', 'grep', 'rg', 'df', 'free', 'top', 'ps', 'kill', 'pkill', 'echo', 'cd',
+    'tar', 'unzip', 'zip', '7z', 'ssh', 'scp', 'rsync', 'ping', 'ip', 'ss', 'lsof'
+  ]);
+  if (knownBins.has(firstToken) || /^[./~]|^[A-Za-z]:\\/.test(s)) {
+    return false;
+  }
+  // Has Vietnamese diacritics (outside simple quoted text) or starts with natural-language request verbs
+  const unquoted = s.replace(/"[^"]*"|'[^']*'/g, ' ');
+  const hasVietnamese = /[\u00C0-\u1EF9]/.test(unquoted);
+  const startsProseVerb = /^(hãy|vui lòng|giúp|kiểm tra|xem|tải|download|cài đặt|install|mở|tìm|chạy thử|phân tích|liệt kê|kiểm|check|list|show|get|open|find|tạo|viết)\b/i.test(s);
+  if (!hasShellOps && (hasVietnamese || startsProseVerb || s.split(/\s+/).length >= 5)) {
+    return true;
+  }
+  return false;
+}
+
+export function isUnsafeLocalAiCommand(cmd = '') {
+  const s = String(cmd || '').trim();
+  if (!s) return true;
+  if (/(^|[;&|\s])rm\s+-[a-z]*rf[a-z]*\s+\/(\s|$|\*)/i.test(s)) return true;
+  if (/(^|[;&|\s])(mkfs(?:\.[a-z0-9]+)?|shutdown|reboot|poweroff|halt|format\s+[a-z]:)\b/i.test(s)) return true;
+  if (/:\(\)\s*\{\s*:\|\s*:\s*&\s*\}\s*;/.test(s)) return true;
+  if (/\bdd\s+[^\n]*\bof=\/dev\/(?:sd[a-z]|nvme|vd[a-z]|hd[a-z])/i.test(s)) return true;
+  return false;
+}
+
 export async function runShell(command, cwd, timeoutMs = 120000, extraEnv = null) {
   const env = extraEnv ? { ...getEnhancedEnv(), ...extraEnv } : getEnhancedEnv();
   try {
@@ -189,6 +320,419 @@ export async function runShell(command, cwd, timeoutMs = 120000, extraEnv = null
       stdout: (err.stdout || '').trim(),
       stderr: (err.stderr || err.message || '').trim()
     };
+  }
+}
+
+export async function runShellWithProgress(
+  command,
+  cwd,
+  timeoutMs = 300000,
+  extraEnv = null,
+  { onOutput = null, onDownload = null, downloadId = '', downloadLabel = '', nodeName = '', signal = null } = {}
+) {
+  const env = extraEnv ? { ...getEnhancedEnv(), ...extraEnv } : getEnhancedEnv();
+  const cmdStr = String(command || '').trim();
+  if (!cmdStr) return { exitCode: 1, stdout: '', stderr: 'Lệnh shell rỗng.' };
+  const dlId = downloadId || `sh-dl-${crypto.randomBytes(4).toString('hex')}`;
+  const isDlLikely = /\b(curl|wget|aria2c|yt-dlp|git\s+clone|pip3?\s+install|npm\s+install|ollama\s+pull|apt(?:-get)?\s+install)\b/i.test(cmdStr);
+  const effectiveLabel = downloadLabel || (isDlLikely ? cmdStr.slice(0, 72) : '');
+
+  return new Promise((resolve) => {
+    const child = spawn(cmdStr, {
+      cwd: cwd || os.homedir(),
+      shell: true,
+      windowsHide: true,
+      env
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let lastEmitAt = 0;
+    let sawDownloadProgress = false;
+    let lastDlPct = null;
+    const startedAt = Date.now();
+
+    const cleanupTimers = () => {
+      clearTimeout(timer);
+      if (signal) {
+        try { signal.removeEventListener('abort', onAbort); } catch {}
+      }
+    };
+    const onAbort = () => {
+      try { child.kill('SIGTERM'); } catch {}
+    };
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    const timer = setTimeout(() => {
+      try { child.kill('SIGTERM'); } catch {}
+      setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 1500);
+    }, Math.max(5000, Number(timeoutMs) || 300000));
+
+    const handleChunk = (isErr, buf) => {
+      const text = buf.toString('utf8');
+      if (isErr) {
+        stderr += text;
+        if (stderr.length > 256 * 1024) stderr = stderr.slice(-256 * 1024);
+      } else {
+        stdout += text;
+        if (stdout.length > 512 * 1024) stdout = stdout.slice(-512 * 1024);
+      }
+      const now = Date.now();
+      const lines = text.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean);
+      for (const ln of lines) {
+        const dl = parseShellDownloadProgress(ln);
+        if (dl && typeof onDownload === 'function') {
+          sawDownloadProgress = true;
+          lastDlPct = dl.percent;
+          onDownload({
+            id: dlId,
+            kind: 'shell-download',
+            label: effectiveLabel || 'Đang tải dữ liệu',
+            nodeName,
+            percent: dl.percent,
+            speedText: dl.speedText,
+            etaText: dl.etaText,
+            status: 'downloading',
+            detail: dl.detail,
+            updatedAt: new Date().toISOString()
+          });
+        }
+      }
+      if (typeof onOutput === 'function' && now - lastEmitAt >= 400) {
+        lastEmitAt = now;
+        const preview = (lines[lines.length - 1] || '').slice(0, 140);
+        try { onOutput({ preview, stdoutLen: stdout.length, stderrLen: stderr.length, elapsedMs: now - startedAt }); } catch {}
+      }
+    };
+
+    if (isDlLikely && typeof onDownload === 'function') {
+      onDownload({
+        id: dlId,
+        kind: 'shell-download',
+        label: effectiveLabel || 'Đang tải dữ liệu',
+        nodeName,
+        percent: null,
+        status: 'downloading',
+        detail: 'Đang kết nối tải xuống...',
+        updatedAt: new Date().toISOString()
+      });
+    }
+
+    child.stdout?.on('data', (c) => handleChunk(false, c));
+    child.stderr?.on('data', (c) => handleChunk(true, c));
+
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      if ((sawDownloadProgress || isDlLikely) && typeof onDownload === 'function') {
+        onDownload({
+          id: dlId,
+          kind: 'shell-download',
+          label: effectiveLabel || 'Tải xuống',
+          nodeName,
+          percent: lastDlPct,
+          status: 'error',
+          detail: err.message,
+          updatedAt: new Date().toISOString()
+        });
+      }
+      resolve({ exitCode: 1, stdout: stdout.trim(), stderr: (stderr || err.message || '').trim() });
+    });
+
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      const exitCode = typeof code === 'number' ? code : 1;
+      if ((sawDownloadProgress || isDlLikely) && typeof onDownload === 'function') {
+        onDownload({
+          id: dlId,
+          kind: 'shell-download',
+          label: effectiveLabel || 'Tải xuống',
+          nodeName,
+          percent: exitCode === 0 ? 100 : lastDlPct,
+          status: exitCode === 0 ? 'done' : 'error',
+          detail: exitCode === 0 ? 'Hoàn tất tải xuống' : `Lỗi (exit ${exitCode})`,
+          updatedAt: new Date().toISOString()
+        });
+      }
+      resolve({ exitCode, stdout: stdout.trim(), stderr: stderr.trim() });
+    });
+  });
+}
+
+export async function downloadFileWithProgress(
+  rawUrl,
+  destPath = '',
+  { label = '', nodeName = '', onDownload = null, signal = null, timeoutMs = 600000 } = {}
+) {
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(String(rawUrl || '').trim());
+  } catch {
+    throw new Error(`URL không hợp lệ: ${rawUrl}`);
+  }
+  if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+    throw new Error(`Chỉ hỗ trợ http/https (nhận ${parsedUrl.protocol})`);
+  }
+
+  const rawBase = decodeURIComponent(path.basename(parsedUrl.pathname || '') || '').replace(/[^A-Za-z0-9._-]/g, '-');
+  const fileName = rawBase && rawBase !== '.' && rawBase !== '..' ? rawBase : 'download.bin';
+  const resolvedDest = destPath
+    ? path.resolve(String(destPath).startsWith('~') ? path.join(os.homedir(), String(destPath).slice(1)) : String(destPath))
+    : path.join(os.homedir(), 'Downloads', fileName);
+  fs.mkdirSync(path.dirname(resolvedDest), { recursive: true });
+
+  const dlId = `http-dl-${crypto.randomBytes(4).toString('hex')}`;
+  const effectiveLabel = label || fileName;
+  const startedAt = Date.now();
+  const ctrl = new AbortController();
+  const onExtAbort = () => ctrl.abort();
+  if (signal) {
+    if (signal.aborted) ctrl.abort();
+    else signal.addEventListener('abort', onExtAbort, { once: true });
+  }
+  const timer = setTimeout(() => ctrl.abort(), Math.max(15000, Number(timeoutMs) || 600000));
+
+  const emit = (payload) => {
+    if (typeof onDownload === 'function') {
+      try {
+        onDownload({
+          id: dlId,
+          kind: 'http-download',
+          label: effectiveLabel,
+          nodeName,
+          url: parsedUrl.href,
+          destPath: resolvedDest,
+          updatedAt: new Date().toISOString(),
+          ...payload
+        });
+      } catch {}
+    }
+  };
+
+  emit({
+    percent: null,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    speedBytesPerSec: 0,
+    etaSeconds: null,
+    status: 'downloading',
+    detail: `Đang kết nối ${parsedUrl.hostname}...`
+  });
+
+  let ws = null;
+  try {
+    const res = await fetch(parsedUrl.href, { signal: ctrl.signal, redirect: 'follow' });
+    if (!res.ok || !res.body) {
+      throw new Error(`HTTP ${res.status} khi tải ${parsedUrl.href}`);
+    }
+    const totalBytes = Math.max(0, Number(res.headers.get('content-length')) || 0);
+    ws = fs.createWriteStream(resolvedDest);
+    let downloadedBytes = 0;
+    let lastEmitAt = 0;
+
+    for await (const chunk of res.body) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      downloadedBytes += buf.length;
+      if (!ws.write(buf)) {
+        await new Promise((r) => ws.once('drain', r));
+      }
+      const now = Date.now();
+      if (now - lastEmitAt >= 300) {
+        lastEmitAt = now;
+        const elapsedSec = Math.max(0.1, (now - startedAt) / 1000);
+        const speedBytesPerSec = Math.round(downloadedBytes / elapsedSec);
+        const percent = totalBytes > 0 ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)) : null;
+        const etaSeconds = totalBytes > 0 && speedBytesPerSec > 0
+          ? Math.max(0, Math.round((totalBytes - downloadedBytes) / speedBytesPerSec))
+          : null;
+        const detail = [
+          totalBytes > 0 ? `${formatProgressBytes(downloadedBytes)} / ${formatProgressBytes(totalBytes)}` : formatProgressBytes(downloadedBytes),
+          speedBytesPerSec > 0 ? `${formatProgressBytes(speedBytesPerSec)}/s` : '',
+          etaSeconds !== null ? `còn ${formatEtaSeconds(etaSeconds)}` : ''
+        ].filter(Boolean).join(' • ');
+        emit({
+          percent,
+          downloadedBytes,
+          totalBytes,
+          speedBytesPerSec,
+          etaSeconds,
+          status: 'downloading',
+          detail
+        });
+      }
+    }
+
+    await new Promise((resolve, reject) => {
+      ws.on('finish', resolve);
+      ws.on('error', reject);
+      ws.end();
+    });
+
+    const durationMs = Date.now() - startedAt;
+    const speedBytesPerSec = Math.round(downloadedBytes / Math.max(0.1, durationMs / 1000));
+    emit({
+      percent: 100,
+      downloadedBytes,
+      totalBytes: totalBytes || downloadedBytes,
+      speedBytesPerSec,
+      etaSeconds: 0,
+      status: 'done',
+      detail: `Đã tải ${formatProgressBytes(downloadedBytes)} (${(durationMs / 1000).toFixed(1)}s)`
+    });
+
+    return {
+      ok: true,
+      id: dlId,
+      path: resolvedDest,
+      fileName,
+      downloadedBytes,
+      totalBytes: totalBytes || downloadedBytes,
+      durationMs
+    };
+  } catch (err) {
+    if (ws) {
+      try { ws.destroy(); } catch {}
+    }
+    emit({
+      percent: null,
+      status: 'error',
+      detail: err?.message || 'Lỗi tải file'
+    });
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (signal) {
+      try { signal.removeEventListener('abort', onExtAbort); } catch {}
+    }
+  }
+}
+
+export async function pullOllamaModelWithProgress(
+  ollamaUrl,
+  modelName,
+  { nodeName = '', onDownload = null, signal = null } = {}
+) {
+  const baseUrl = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+  const cleanModel = String(modelName || '').trim();
+  if (!cleanModel) throw new Error('Thiếu tên model Ollama cần tải.');
+
+  const dlId = `ollama-pull-${cleanModel.replace(/[^a-z0-9._:-]/gi, '_')}`;
+  const startedAt = Date.now();
+  const emit = (payload) => {
+    if (typeof onDownload === 'function') {
+      try {
+        onDownload({
+          id: dlId,
+          kind: 'ollama-pull',
+          label: `Tải model Ollama: ${cleanModel}`,
+          nodeName,
+          updatedAt: new Date().toISOString(),
+          ...payload
+        });
+      } catch {}
+    }
+  };
+
+  emit({
+    percent: null,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    speedBytesPerSec: 0,
+    etaSeconds: null,
+    status: 'downloading',
+    detail: `Đang kết nối Ollama (${cleanModel})...`
+  });
+
+  try {
+    const res = await fetch(`${baseUrl}/api/pull`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: cleanModel, stream: true }),
+      ...(signal ? { signal } : {})
+    });
+    if (!res.ok || !res.body) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Ollama pull HTTP ${res.status}: ${errText.slice(0, 200)}`);
+    }
+
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let lastEmitAt = 0;
+    let lastStatus = 'pulling';
+    let lastCompleted = 0;
+    let lastTotal = 0;
+
+    const handleLine = (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let obj;
+      try { obj = JSON.parse(trimmed); } catch { return; }
+      if (obj?.error) throw new Error(String(obj.error));
+      if (obj?.status) lastStatus = String(obj.status);
+      if (typeof obj?.completed === 'number') lastCompleted = obj.completed;
+      if (typeof obj?.total === 'number') lastTotal = obj.total;
+
+      const now = Date.now();
+      if (now - lastEmitAt >= 300 || lastStatus === 'success') {
+        lastEmitAt = now;
+        const percent = lastTotal > 0 ? Math.min(100, Math.round((lastCompleted / lastTotal) * 100)) : null;
+        const elapsedSec = Math.max(0.1, (now - startedAt) / 1000);
+        const speedBytesPerSec = lastCompleted > 0 ? Math.round(lastCompleted / elapsedSec) : 0;
+        const etaSeconds = lastTotal > 0 && speedBytesPerSec > 0
+          ? Math.max(0, Math.round((lastTotal - lastCompleted) / speedBytesPerSec))
+          : null;
+        const detail = [
+          lastStatus,
+          lastTotal > 0 ? `${formatProgressBytes(lastCompleted)} / ${formatProgressBytes(lastTotal)}` : '',
+          speedBytesPerSec > 0 ? `${formatProgressBytes(speedBytesPerSec)}/s` : '',
+          etaSeconds !== null ? `còn ${formatEtaSeconds(etaSeconds)}` : ''
+        ].filter(Boolean).join(' • ');
+        emit({
+          percent,
+          downloadedBytes: lastCompleted,
+          totalBytes: lastTotal,
+          speedBytesPerSec,
+          etaSeconds,
+          status: 'downloading',
+          detail
+        });
+      }
+    };
+
+    for await (const chunk of res.body) {
+      buffer += decoder.decode(chunk, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf('\n')) !== -1) {
+        handleLine(buffer.slice(0, idx));
+        buffer = buffer.slice(idx + 1);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer) handleLine(buffer);
+
+    const durationMs = Date.now() - startedAt;
+    emit({
+      percent: 100,
+      downloadedBytes: lastCompleted || lastTotal,
+      totalBytes: lastTotal || lastCompleted,
+      speedBytesPerSec: 0,
+      etaSeconds: 0,
+      status: 'done',
+      detail: `Đã tải xong ${cleanModel} (${(durationMs / 1000).toFixed(1)}s)`
+    });
+    return { ok: true, model: cleanModel, status: lastStatus, durationMs };
+  } catch (err) {
+    emit({
+      percent: null,
+      status: 'error',
+      detail: err?.message || 'Lỗi tải model Ollama'
+    });
+    throw err;
   }
 }
 
@@ -876,6 +1420,8 @@ export async function runIsolatedWorkerSubtask({
   verifyCommand = '',
   maxRepairRounds = 2,
   onProgress = null,
+  onDownload = null,
+  onDelta = null,
   _cliRunner = null
 }) {
   const startedAt = Date.now();
@@ -929,6 +1475,10 @@ export async function runIsolatedWorkerSubtask({
       (filesContext || []).filter((f) => f?.path).map((f) => [String(f.path).replace(/\\/g, '/'), String(f.content || '')])
     );
     let rejectedPatches = 0;
+    let handoffNote = '';
+    const downloads = [];
+    const commandOutputs = [];
+    const nodeDisplayName = config?.nodeName || os.hostname();
 
     const runApiWorkerPrompt = async (chatFn, labelModel, nasHint = '') => {
       const contextBlock = filesContext
@@ -936,21 +1486,28 @@ export async function runIsolatedWorkerSubtask({
         .join('\n\n');
 
       const systemPrompt = [
-        'Bạn là AI Worker trong mạng lưới TunLink Swarm đang phát triển một phần công việc của dự án.',
+        'Bạn là AI Worker trong mạng lưới TunLink Swarm đang thực thi một bước công việc THẬT trên máy tính này.',
         'Hãy trả về DUY NHẤT một đối tượng JSON hợp lệ theo đúng cấu trúc sau:',
         '{',
-        '  "summary": "Tóm tắt ngắn gọn tiếng Việt kết quả đã phân tích/sửa",',
+        '  "summary": "Báo cáo ngắn gọn tiếng Việt kết quả đã thực hiện (kèm dữ liệu/trạng thái thật nếu chỉ phân tích)",',
+        '  "handoffNote": "Ghi chú bàn giao súc tích để AI ở bước tiếp theo hiểu ngữ cảnh/đường dẫn file/kết quả",',
         '  "files": [',
         '    { "path": "src/example.mjs", "content": "<full valid file source code>" }',
-        '  ]',
+        '  ],',
+        '  "commands": ["<tùy chọn: lệnh shell cần chạy THẬT trên máy này để kiểm tra/cài đặt/thực thi>"],',
+        '  "downloads": [{ "url": "https://...", "dest": "", "label": "Tên hiển thị trên thanh tiến trình" }],',
+        '  "ollamaPull": "<tùy chọn: tên model Ollama cần tải về máy này với thanh tiến trình>"',
         nasHint ? '  ,"nasActions": [{ "op": "write|read|append|list|mkdir|delete", "area": "private|shared", "path": "workspace/note.md", "content": "..." }]' : '',
         '}',
         'Quy tắc BẮT BUỘC:',
         '- KHÔNG BAO GIỜ ghi mô tả mẫu hay chuỗi placeholder vào trường "content".',
-        '- Nếu chỉ phân tích/trả lời hoặc không có đủ nội dung file gốc để sửa an toàn, ĐẶT "files": [] và giải thích rõ trong "summary".'
+        '- Nếu chỉ trả lời/phân tích, đặt "files": [] và viết câu trả lời đầy đủ trong "summary".',
+        '- Nếu cần chạy lệnh trên máy (kiểm tra hệ thống, GPU, tiến trình, git, test...), đặt lệnh cụ thể theo đúng hệ điều hành vào mảng "commands".',
+        '- Nếu cần tải file/URL từ Internet, đặt vào "downloads" (hệ thống sẽ tải thật và tự hiện thanh tiến trình).'
       ].filter(Boolean).join('\n');
 
       const userPrompt = [
+        `Hệ điều hành máy đang chạy: ${process.platform} (${nodeDisplayName})`,
         `Nhiệm vụ được giao:\n${instruction}`,
         targetFiles.length > 0 ? `File mục tiêu cần tạo/sửa:\n${targetFiles.join('\n')}` : '',
         projectTree.length > 0 ? `Cấu trúc thư mục dự án host:\n${projectTree.slice(0, 120).join('\n')}` : '',
@@ -965,21 +1522,116 @@ export async function runIsolatedWorkerSubtask({
       ]);
 
       const parsed = extractJsonObject(reply);
-      if (parsed && Array.isArray(parsed.files)) {
-        output = parsed.summary || 'Đã hoàn thành công việc.';
-        for (const f of parsed.files) {
-          if (!f?.path || typeof f.content !== 'string') continue;
-          const cleanPath = String(f.path).replace(/\\/g, '/').replace(/^\.\//, '').trim();
-          const check = validateWorkerPatch(cleanPath, f.content, contextByPath.get(cleanPath) ?? null);
-          if (!check.ok) {
-            rejectedPatches += 1;
-            logs.push(`🛡️ Chặn patch không an toàn: ${check.reason}`);
-            continue;
+      if (parsed && typeof parsed === 'object') {
+        output = String(parsed.summary || '').trim() || 'Đã hoàn thành bước xử lý.';
+        if (parsed.handoffNote) handoffNote = String(parsed.handoffNote).trim().slice(0, 1200);
+        if (Array.isArray(parsed.files)) {
+          for (const f of parsed.files) {
+            if (!f?.path || typeof f.content !== 'string') continue;
+            const cleanPath = String(f.path).replace(/\\/g, '/').replace(/^\.\//, '').trim();
+            const check = validateWorkerPatch(cleanPath, f.content, contextByPath.get(cleanPath) ?? null);
+            if (!check.ok) {
+              rejectedPatches += 1;
+              logs.push(`🛡️ Chặn patch không an toàn: ${check.reason}`);
+              continue;
+            }
+            const dst = safeResolve(workDir, cleanPath);
+            fs.mkdirSync(path.dirname(dst), { recursive: true });
+            fs.writeFileSync(dst, f.content, 'utf8');
+            logs.push(`Tạo/cập nhật: ${cleanPath}`);
           }
-          const dst = safeResolve(workDir, cleanPath);
-          fs.mkdirSync(path.dirname(dst), { recursive: true });
-          fs.writeFileSync(dst, f.content, 'utf8');
-          logs.push(`Tạo/cập nhật: ${cleanPath}`);
+        }
+
+        // Execute optional ollamaPull directly with live progress
+        if (typeof parsed.ollamaPull === 'string' && parsed.ollamaPull.trim() && config?.ollamaUrl) {
+          const pullName = parsed.ollamaPull.trim();
+          try {
+            onProgress?.(`📦 Đang tải model Ollama: ${pullName}...`);
+          } catch {}
+          try {
+            const pRes = await pullOllamaModelWithProgress(config.ollamaUrl, pullName, {
+              nodeName: nodeDisplayName,
+              onDownload
+            });
+            downloads.push({ id: `ollama-${pullName}`, label: `Ollama: ${pullName}`, path: pullName, status: 'done' });
+            logs.push(`📦 Đã tải xong model Ollama ${pullName} (${(pRes.durationMs / 1000).toFixed(1)}s)`);
+            output += `\n\n📦 **Đã tải xong model Ollama \`${pullName}\`** (${(pRes.durationMs / 1000).toFixed(1)}s).`;
+          } catch (pErr) {
+            downloads.push({ id: `ollama-${pullName}`, label: `Ollama: ${pullName}`, status: 'error', error: pErr.message });
+            output += `\n\n❌ **Lỗi tải model \`${pullName}\`:** ${pErr.message}`;
+          }
+        }
+
+        // Execute optional HTTP downloads with live progress bar
+        if (Array.isArray(parsed.downloads) && parsed.downloads.length > 0) {
+          for (const dl of parsed.downloads.slice(0, 3)) {
+            const dlUrl = typeof dl === 'string' ? dl.trim() : String(dl?.url || '').trim();
+            if (!dlUrl) continue;
+            const dlDest = typeof dl === 'object' ? String(dl.dest || '').trim() : '';
+            const dlLabel = typeof dl === 'object' ? String(dl.label || '').trim() : '';
+            try {
+              onProgress?.(`⬇️ Đang tải ${dlLabel || dlUrl}...`);
+            } catch {}
+            try {
+              const dlRes = await downloadFileWithProgress(dlUrl, dlDest, {
+                label: dlLabel,
+                nodeName: nodeDisplayName,
+                onDownload
+              });
+              downloads.push({ id: dlRes.id, label: dlLabel || dlRes.fileName, path: dlRes.path, status: 'done', bytes: dlRes.downloadedBytes });
+              logs.push(`⬇️ Đã tải xong ${dlRes.fileName} (${formatProgressBytes(dlRes.downloadedBytes)}) → ${dlRes.path}`);
+              output += `\n\n⬇️ **Đã tải xong:** \`${dlRes.fileName}\` (${formatProgressBytes(dlRes.downloadedBytes)}) → \`${dlRes.path}\``;
+            } catch (dlErr) {
+              downloads.push({ label: dlLabel || dlUrl, status: 'error', error: dlErr.message });
+              output += `\n\n❌ **Lỗi tải ${dlLabel || dlUrl}:** ${dlErr.message}`;
+            }
+          }
+        }
+
+        // Execute optional safe shell commands on this machine with live output & download progress
+        if (Array.isArray(parsed.commands) && parsed.commands.length > 0) {
+          const cmdCwd = wtHandle ? workDir : (projectPath && fs.existsSync(projectPath) ? projectPath : workDir);
+          const execReports = [];
+          for (const rawCmd of parsed.commands.slice(0, 4)) {
+            const cmdText = String(rawCmd || '').trim();
+            if (!cmdText) continue;
+            if (isUnsafeLocalAiCommand(cmdText)) {
+              logs.push(`🛡️ Đã chặn lệnh nguy hiểm từ AI: ${cmdText}`);
+              execReports.push(`🛡️ Đã chặn lệnh nguy hiểm: \`${cmdText}\``);
+              continue;
+            }
+            try {
+              onProgress?.(`💻 Đang chạy: ${cmdText.slice(0, 80)}`);
+            } catch {}
+            const sh = await runShellWithProgress(
+              cmdText,
+              cmdCwd,
+              180000,
+              nasTaskDir ? { TUNLINK_NAS_TASK_DIR: nasTaskDir } : null,
+              {
+                nodeName: nodeDisplayName,
+                downloadLabel: cmdText.slice(0, 72),
+                onDownload,
+                onOutput: (info) => {
+                  if (info?.preview) {
+                    try { onProgress?.(`💻 ${cmdText.slice(0, 40)}: ${info.preview}`); } catch {}
+                  }
+                }
+              }
+            );
+            const combined = [sh.stdout, sh.stderr].filter(Boolean).join('\n').trim();
+            commandOutputs.push({ command: cmdText, exitCode: sh.exitCode, output: combined.slice(0, 4000) });
+            logs.push(`💻 ${cmdText} (exit ${sh.exitCode})`);
+            execReports.push(
+              `**Lệnh:** \`${cmdText}\` *(exit ${sh.exitCode})*\n\`\`\`\n${(combined || '(Không có output)').slice(0, 2200)}\n\`\`\``
+            );
+          }
+          if (execReports.length > 0) {
+            output = `${output}\n\n${execReports.join('\n\n')}`;
+            if (!handoffNote) {
+              handoffNote = commandOutputs.map((c) => `$ ${c.command} -> exit ${c.exitCode}: ${c.output.slice(0, 260)}`).join('\n');
+            }
+          }
         }
       } else {
         output = String(reply || '').trim();
@@ -1058,9 +1710,16 @@ export async function runIsolatedWorkerSubtask({
             })
           : '';
       let localErr = null;
+      const forwardLocalDelta = (d) => {
+        try {
+          onDelta?.(d);
+          const n = d?.content?.length || 0;
+          if (n > 0) onProgress?.(`🧠 ${useModel} đang suy luận & tạo kết quả (${n} ký tự)...`);
+        } catch {}
+      };
       try {
         await runApiWorkerPrompt(
-          (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, useModel, msgs, { numCtx: config?.ollamaNumCtx || 0 }),
+          (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, useModel, msgs, { numCtx: config?.ollamaNumCtx || 0, onDelta: forwardLocalDelta }),
           useModel,
           getNasHintForModel(useModel)
         );
@@ -1075,7 +1734,7 @@ export async function runIsolatedWorkerSubtask({
             useModel = fbModel;
             try {
               await runApiWorkerPrompt(
-                (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, fbModel, msgs, { numCtx: config?.ollamaNumCtx || 0 }),
+                (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, fbModel, msgs, { numCtx: config?.ollamaNumCtx || 0, onDelta: forwardLocalDelta }),
                 fbModel,
                 getNasHintForModel(fbModel)
               );
@@ -1189,14 +1848,92 @@ export async function runIsolatedWorkerSubtask({
         logs.push(`⚙️ CLI đã dùng: ${lastUsedCliEngine}`);
       }
     } else {
-      const shRes = await runShell(
-        instruction,
-        workDir,
-        120000,
-        nasTaskDir ? { TUNLINK_NAS_TASK_DIR: nasTaskDir } : null
-      );
-      exitCode = shRes.exitCode;
-      output = [shRes.stdout, shRes.stderr].filter(Boolean).join('\n--- STDERR ---\n') || '(Không có output)';
+      const shCwd = projectPath && fs.existsSync(projectPath) ? projectPath : workDir;
+      const pullMatch = String(instruction || '').match(/(?:ollama\s+pull|tải\s+model(?:\s+ollama)?|pull\s+model)\s+([a-z0-9._:-]+)/i);
+      const urlMatch = String(instruction || '').match(/https?:\/\/\S+/i);
+      const wantsDl = /(?:^|\s)(tải|download|tải về|lưu file)(?:\s|$)/i.test(String(instruction || ''));
+
+      if (looksLikeNaturalLanguageProse(instruction) && pullMatch && config?.ollamaUrl) {
+        const pullName = pullMatch[1].trim();
+        onProgress?.(`📦 Đang tải model Ollama: ${pullName}...`);
+        const pRes = await pullOllamaModelWithProgress(config.ollamaUrl, pullName, {
+          nodeName: nodeDisplayName,
+          onDownload
+        });
+        exitCode = 0;
+        resolvedModel = `ollama pull ${pullName}`;
+        downloads.push({ id: `ollama-${pullName}`, label: `Ollama: ${pullName}`, path: pullName, status: 'done' });
+        output = `📦 Đã tải xong model Ollama \`${pullName}\` trong ${(pRes.durationMs / 1000).toFixed(1)}s.`;
+      } else if (looksLikeNaturalLanguageProse(instruction) && urlMatch && wantsDl) {
+        const cleanUrl = urlMatch[0].replace(/[),.;]+$/, '');
+        onProgress?.(`⬇️ Đang tải ${cleanUrl}...`);
+        const dlRes = await downloadFileWithProgress(cleanUrl, '', {
+          nodeName: nodeDisplayName,
+          onDownload
+        });
+        exitCode = 0;
+        resolvedModel = 'http-download';
+        downloads.push({ id: dlRes.id, label: dlRes.fileName, path: dlRes.path, status: 'done', bytes: dlRes.downloadedBytes });
+        output = `⬇️ Đã tải xong \`${dlRes.fileName}\` (${formatProgressBytes(dlRes.downloadedBytes)}) vào \`${dlRes.path}\`.`;
+      } else {
+        let cmdsToRun = [instruction];
+        if (looksLikeNaturalLanguageProse(instruction) && config?.ollamaUrl) {
+          const translateModel = model || config.activeModel || config.defaultModel || 'qwen3.6';
+          try {
+            onProgress?.(`🧠 Đang chuyển yêu cầu thành lệnh ${process.platform} (${translateModel})...`);
+            const trReply = await callOllamaChat(
+              `${config.ollamaUrl}/api/chat`,
+              null,
+              translateModel,
+              [
+                {
+                  role: 'system',
+                  content: `Chuyển yêu cầu sau thành 1-2 lệnh shell an toàn cho hệ điều hành ${process.platform}. Trả về DUY NHẤT JSON: {"commands":["..."]}.`
+                },
+                { role: 'user', content: instruction }
+              ],
+              { numCtx: config?.ollamaNumCtx || 0, temperature: 0.1 }
+            );
+            const trJson = extractJsonObject(trReply);
+            if (Array.isArray(trJson?.commands) && trJson.commands.length > 0) {
+              cmdsToRun = trJson.commands.map((c) => String(c || '').trim()).filter((c) => c && !isUnsafeLocalAiCommand(c));
+            }
+          } catch {}
+        }
+
+        const sections = [];
+        let finalCode = 0;
+        for (const cmdText of cmdsToRun.slice(0, 3)) {
+          if (isUnsafeLocalAiCommand(cmdText)) {
+            finalCode = 1;
+            sections.push(`🛡️ Đã chặn lệnh nguy hiểm: \`${cmdText}\``);
+            continue;
+          }
+          onProgress?.(`💻 Đang chạy: ${cmdText.slice(0, 80)}`);
+          const shRes = await runShellWithProgress(
+            cmdText,
+            shCwd,
+            300000,
+            nasTaskDir ? { TUNLINK_NAS_TASK_DIR: nasTaskDir } : null,
+            {
+              nodeName: nodeDisplayName,
+              downloadLabel: cmdText.slice(0, 72),
+              onDownload,
+              onOutput: (info) => {
+                if (info?.preview) {
+                  try { onProgress?.(`💻 ${info.preview}`); } catch {}
+                }
+              }
+            }
+          );
+          if (shRes.exitCode !== 0) finalCode = shRes.exitCode;
+          const body = [shRes.stdout, shRes.stderr].filter(Boolean).join('\n--- STDERR ---\n') || '(Không có output)';
+          commandOutputs.push({ command: cmdText, exitCode: shRes.exitCode, output: body.slice(0, 4000) });
+          sections.push(cmdsToRun.length > 1 ? `$ ${cmdText} (exit ${shRes.exitCode})\n${body}` : body);
+        }
+        exitCode = finalCode;
+        output = sections.join('\n\n') || '(Không có output)';
+      }
     }
 
     // Collect every created or changed file in workDir to sync back to Host project!
@@ -1318,6 +2055,9 @@ export async function runIsolatedWorkerSubtask({
       engine,
       model: resolvedModel || (engine === 'local-ai' ? (model || config.activeModel || config.defaultModel) : engine),
       output,
+      handoffNote,
+      downloads,
+      commandOutputs,
       logs,
       patches,
       blockedPatches,

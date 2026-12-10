@@ -975,7 +975,8 @@ function scheduleChatPoll() {
   if (document.hidden) return;
   if (document.getElementById('chat-view')?.classList.contains('hidden')) return;
   const activeJobs = Number(chatState?.liveMatrix?.activeCount) || (getActiveConversationJob() ? 1 : 0);
-  const delay = activeJobs > 0 ? 950 : 3500;
+  const hasActiveDl = Array.isArray(chatState?.activeDownloads) && chatState.activeDownloads.some((d) => d.status === 'downloading');
+  const delay = (activeJobs > 0 || hasActiveDl) ? 600 : 3500;
   pollTimer = setTimeout(() => {
     fetchChatState();
   }, delay);
@@ -1040,6 +1041,61 @@ async function fetchChatState() {
   return chatFetchInFlight;
 }
 
+function formatDlBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return '';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let idx = 0;
+  let val = n;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${idx === 0 ? Math.round(val) : val.toFixed(1)} ${units[idx]}`;
+}
+
+function renderDownloadProgressCards(downloads = []) {
+  const list = Array.isArray(downloads) ? downloads.filter(Boolean) : [];
+  if (list.length === 0) return '';
+  return `<div class="dl-progress-list">${list.map((d) => {
+    const isErr = d.status === 'error';
+    const isDone = d.status === 'done';
+    const hasPct = typeof d.percent === 'number' && Number.isFinite(d.percent);
+    const pctVal = isDone ? 100 : (hasPct ? Math.min(100, Math.max(0, Math.round(d.percent))) : null);
+    const icon = isErr ? '❌' : (isDone ? '✅' : (d.kind === 'ollama-pull' ? '📦' : (d.kind === 'model-transfer' ? '⚡' : '⬇️')));
+    const pctBadge = isErr ? 'Lỗi' : (pctVal !== null ? `${pctVal}%` : 'Đang tải...');
+    const fillClass = isErr ? 'dl-progress-fill is-error' : (isDone ? 'dl-progress-fill is-done' : (pctVal === null ? 'dl-progress-fill indeterminate' : 'dl-progress-fill'));
+    const fillWidth = pctVal !== null ? `${pctVal}%` : '38%';
+    const speedPart = !isDone && !isErr && d.speedBytesPerSec > 0 ? `${formatDlBytes(d.speedBytesPerSec)}/s` : (d.speedText || '');
+    const metaText = [d.detail, speedPart].filter(Boolean).join(' • ');
+    return `
+      <div class="dl-progress-card status-${esc(d.status || 'downloading')}">
+        <div class="dl-progress-head">
+          <div class="dl-progress-title">${icon} <span>${esc(d.label || 'Đang tải xuống')}</span>${d.nodeName ? `<span class="dl-progress-node">${esc(d.nodeName)}</span>` : ''}</div>
+          <span class="dl-progress-pct">${esc(pctBadge)}</span>
+        </div>
+        <div class="dl-progress-track"><div class="${fillClass}" style="width:${fillWidth}"></div></div>
+        ${metaText ? `<div class="dl-progress-meta">${esc(metaText)}</div>` : ''}
+      </div>`;
+  }).join('')}</div>`;
+}
+
+function renderLiveDownloadsBar() {
+  const bar = document.getElementById('chat-live-downloads-bar');
+  if (!bar) return;
+  const active = Array.isArray(chatState?.activeDownloads) ? chatState.activeDownloads : [];
+  if (active.length === 0) {
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+    return;
+  }
+  bar.classList.remove('hidden');
+  bar.innerHTML = `
+    <div class="dl-bar-head">⬇️ <strong>Tiến trình tải xuống trực tiếp (${active.length})</strong></div>
+    ${renderDownloadProgressCards(active)}
+  `;
+}
+
 function renderState() {
   if (!chatState) return;
   const roster = chatState.roster || [];
@@ -1053,6 +1109,7 @@ function renderState() {
   renderRosterControls(roster, chatState.leadAi);
   renderWorkspaceTree(roster, chatState.conversations || []);
   renderMessages(chatState.messages || [], chatState.jobs || []);
+  renderLiveDownloadsBar();
   syncComposerRunState();
   renderChatMatrix(chatState.liveMatrix);
   renderDailyTasksModule(chatState.dailyTasks);
@@ -1445,6 +1502,14 @@ function renderRosterControls(roster, leadAi) {
     if (document.activeElement !== leadSel) leadSel.value = selectedVal;
     if (hdrModelSel && document.activeElement !== hdrModelSel) hdrModelSel.value = selectedVal;
   }
+  const activeAiPill = document.getElementById('composer-active-ai-pill');
+  if (activeAiPill) {
+    const activeOpt = leadOptions.find((o) => o.val === (leadSel.value || selectedVal)) || leadOptions[0];
+    if (activeOpt) {
+      activeAiPill.textContent = activeOpt.shortLabel;
+      activeAiPill.classList.remove('hidden');
+    }
+  }
 
   const projSel = document.getElementById('sel-project');
   const savedProjStr = localStorage.getItem('tunlink_chat_active_project_v1') || '';
@@ -1789,12 +1854,14 @@ function renderMessages(messages, jobs) {
     m: messages.map((x) => [
       x.id, x.text, x.updatedAt || x.createdAt, x.meta?.status,
       (x.meta?.fileChanges || []).length,
-      (x.meta?.steps || []).map((s) => `${s.id}:${s.status}:${s.detail || ''}`).join('|')
+      (x.meta?.steps || []).map((s) => `${s.id}:${s.status}:${s.detail || ''}`).join('|'),
+      (x.meta?.downloads || []).map((d) => `${d.id}:${d.status}:${d.percent ?? ''}:${d.downloadedBytes || 0}`).join('|')
     ]),
     j: jobs.slice(0, 12).map((j) => [
       j.id, j.status, j.finishedAt, j.planSummary, j.error,
       (j.subtasks || []).map((s) => [s.id, s.status, s.output?.length || 0, s.modifiedFiles?.length || 0]),
-      (j.progressSteps || []).map((s) => `${s.id}:${s.status}:${s.detail || ''}`).join('|')
+      (j.progressSteps || []).map((s) => `${s.id}:${s.status}:${s.detail || ''}`).join('|'),
+      (j.downloads || []).map((d) => `${d.id}:${d.status}:${d.percent ?? ''}:${d.downloadedBytes || 0}`).join('|')
     ]),
     exp: Array.from(expandedMsgIds),
     trays: Array.from(openFilesTrayMsgIds),
@@ -1890,13 +1957,35 @@ function renderMessages(messages, jobs) {
       const steps = Array.isArray(m.meta?.steps) && m.meta.steps.length > 0
         ? m.meta.steps
         : (Array.isArray(job?.progressSteps) ? job.progressSteps : []);
-      const activeRun = ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(m.meta?.status || job?.status);
-      if (steps.length > 0 && (activeRun || expandedMsgIds.has(m.id))) {
-        stepsHtml = `<div class="msg-steps-box">${steps.map((st) => {
-          const ic = st.status === 'done' ? '✅' : st.status === 'error' ? '❌' : st.status === 'cancelled' ? '⏹️' : st.status === 'warning' ? '⚠️' : st.status === 'running' ? '⏳' : '🕒';
-          const det = st.detail ? `<span class="msg-step-detail">(${esc(st.detail)})</span>` : '';
-          return `<div class="msg-step-row st-${esc(st.status || 'pending')}"><span>${ic}</span><span>${esc(st.title)}</span>${det}</div>`;
-        }).join('')}</div>`;
+      const msgDownloads = Array.isArray(job?.downloads) && job.downloads.length > 0
+        ? job.downloads
+        : (Array.isArray(m.meta?.downloads) ? m.meta.downloads : []);
+      const msgStatus = m.meta?.status || job?.status || '';
+      const activeRun = ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(msgStatus);
+      const hasDownloadingItem = msgDownloads.some((d) => d.status === 'downloading');
+      if ((steps.length > 0 && (activeRun || expandedMsgIds.has(m.id))) || msgDownloads.length > 0) {
+        const doneStepCnt = steps.filter((st) => st.status === 'done' || st.status === 'warning').length;
+        const pctSteps = steps.length > 0 ? Math.round((doneStepCnt / steps.length) * 100) : 0;
+        const elapsedSec = activeRun && job?.startedAt ? Math.max(0, Math.round((Date.now() - Date.parse(job.startedAt)) / 1000)) : 0;
+        const stepsRowsHtml = steps.length > 0 && (activeRun || expandedMsgIds.has(m.id))
+          ? `${steps.length > 1 || activeRun ? `
+            <div class="msg-steps-head">
+              <span>${activeRun ? '⚡ Đang thực thi' : '📋 Tiến độ'}: <strong>${doneStepCnt}/${steps.length} bước</strong>${elapsedSec > 0 ? ` • ${elapsedSec}s` : ''}</span>
+              ${activeRun ? '<button type="button" class="btn btn-xs btn-danger" onclick="stopActiveChatJob()">⏹ Dừng</button>' : ''}
+            </div>
+            <div class="msg-steps-bar"><div class="msg-steps-bar-fill${activeRun && pctSteps < 15 ? ' indeterminate' : ''}" style="width:${Math.max(8, pctSteps)}%"></div></div>` : ''}
+            ${steps.map((st) => {
+              const ic = st.status === 'done' ? '✅' : st.status === 'error' ? '❌' : st.status === 'cancelled' ? '⏹️' : st.status === 'warning' ? '⚠️' : st.status === 'running' ? '⏳' : '🕒';
+              const det = st.detail ? `<span class="msg-step-detail">(${esc(st.detail)})</span>` : '';
+              return `<div class="msg-step-row st-${esc(st.status || 'pending')}"><span>${ic}</span><span>${esc(st.title)}</span>${det}</div>`;
+            }).join('')}`
+          : '';
+        const dlHtml = (activeRun || hasDownloadingItem || expandedMsgIds.has(m.id) || msgDownloads.length > 0)
+          ? renderDownloadProgressCards(msgDownloads)
+          : '';
+        if (stepsRowsHtml || dlHtml) {
+          stepsHtml = `<div class="msg-steps-box">${stepsRowsHtml}${dlHtml}</div>`;
+        }
       }
       const parsed = parseAssistantResponse(m.text);
       const isExpanded = expandedMsgIds.has(m.id);
@@ -1921,6 +2010,16 @@ function renderMessages(messages, jobs) {
         const trayOpen = openFilesTrayMsgIds.has(m.id);
         actions.push(
           `<button type="button" class="msg-files-toggle-btn ${trayOpen ? 'active' : ''}" data-msg-id="${esc(m.id)}" onclick="toggleMsgFiles('${esc(m.id)}')">📁 File đã thay đổi (${fileChanges.length})</button>`
+        );
+      }
+      if (!activeRun && String(m.text || '').trim()) {
+        actions.push(
+          `<button type="button" class="msg-copy-btn" onclick="copyAssistantMsg('${esc(m.id)}', this)" title="Chép toàn bộ phản hồi">📋 Chép</button>`
+        );
+      }
+      if (!activeRun && ['error', 'warning', 'cancelled'].includes(msgStatus)) {
+        actions.push(
+          `<button type="button" class="msg-retry-btn" onclick="retryAssistantMsg('${esc(m.id)}')" title="Gửi lại yêu cầu này">🔄 Thử lại</button>`
         );
       }
 
@@ -1975,6 +2074,42 @@ window.toggleMsgFiles = function (msgId) {
   lastMsgFingerprint = '';
   renderMessages(chatState?.messages || [], chatState?.jobs || []);
 };
+
+window.copyAssistantMsg = async function (msgId, btnEl) {
+  const msg = (chatState?.messages || []).find((m) => m.id === msgId);
+  if (!msg?.text) return;
+  const ok = await window.tunlinkCopyText(msg.text);
+  if (ok) {
+    if (btnEl) {
+      const prev = btnEl.textContent;
+      btnEl.textContent = '✅ Đã chép';
+      setTimeout(() => { btnEl.textContent = prev; }, 1400);
+    }
+    showToast('📋 Đã chép nội dung trả lời!');
+  }
+};
+
+window.retryAssistantMsg = async function (msgId) {
+  const msgs = chatState?.messages || [];
+  const idx = msgs.findIndex((m) => m.id === msgId);
+  if (idx <= 0) return;
+  for (let i = idx - 1; i >= 0; i--) {
+    if (msgs[i].role === 'user' && msgs[i].text) {
+      await submitChatMessage(msgs[i].text, { forceNow: false });
+      return;
+    }
+  }
+};
+
+document.getElementById('composer-active-ai-pill')?.addEventListener('click', () => {
+  const quick = document.getElementById('hdr-quick-model');
+  if (quick && quick.offsetParent !== null) {
+    quick.focus();
+  } else {
+    openSettingsDrawer();
+    document.getElementById('sel-lead-ai')?.focus();
+  }
+});
 
 window.openMsgReviewFile = function (msgId, relPath) {
   const msg = (chatState?.messages || []).find((m) => m.id === msgId);

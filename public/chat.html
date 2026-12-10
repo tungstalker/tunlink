@@ -499,6 +499,9 @@
           <a href="/?tab=tab-cloud#nas-dropzone" class="btn btn-xs btn-ghost" title="Tải file dung lượng lớn qua Internet lên NAS">📤 Gửi file lớn lên NAS</a>
         </div>
 
+        <!-- Live Downloads & Model Pull Progress Bar -->
+        <div id="chat-live-downloads-bar" class="chat-downloads-bar hidden" aria-label="Tiến trình tải xuống trực tiếp"></div>
+
         <!-- Antigravity-Style Prompt Queue Bar -->
         <div id="chat-queue-bar" class="chat-queue-bar hidden" aria-label="Hàng đợi tin nhắn">
           <div class="queue-bar-head">
@@ -520,6 +523,7 @@
               <button type="button" id="btn-local-autoconfig" class="composer-icon-btn autoconfig-btn icon-tip-btn" data-tooltip="Tự động cài đặt TunLink &amp; Cloudflare 24/24" title="Tự động cài đặt TunLink &amp; Cloudflare 24/24" aria-label="Tự động cài đặt">🛠️</button>
               <button type="button" id="btn-voice-refine-now" class="composer-icon-btn voice-refine-btn icon-tip-btn hidden" data-tooltip="Nhờ AI Swarm sửa chính tả &amp; dấu câu tiếng Việt" title="Nhờ AI Swarm sửa chính tả &amp; dấu câu tiếng Việt" aria-label="Sửa chính tả tiếng Việt bằng AI">✨</button>
               <button type="button" id="btn-clear-draft" class="composer-icon-btn clear-draft-btn icon-tip-btn hidden" data-tooltip="Xóa đoạn chữ đang nhập" title="Xóa đoạn chữ đang nhập" aria-label="Xóa đoạn chữ đang nhập"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg></button>
+              <button type="button" id="composer-active-ai-pill" class="composer-ai-pill hidden" title="Trợ lý AI đang chọn — bấm để đổi nhanh"></button>
             </div>
             <div class="composer-tools-right">
               <span id="composer-char-hint" class="composer-char-hint hidden"></span>

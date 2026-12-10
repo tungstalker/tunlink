@@ -458,9 +458,15 @@ export class AgentTunnelManager {
       }
     }
     const defaultTimeout =
-      apiPath.includes('/task') ||
-      apiPath.includes('/switch-model') ||
-      apiPath.includes('/model-lab/benchmark-local')
+      apiPath.includes('/swarm/worker-run') ||
+      apiPath.includes('/swarm/computer-control') ||
+      apiPath.includes('/swarm/host-verify') ||
+      apiPath.includes('/api/ai/') ||
+      apiPath.includes('/api/pull')
+        ? 600000
+        : apiPath.includes('/task') ||
+          apiPath.includes('/switch-model') ||
+          apiPath.includes('/model-lab/benchmark-local')
         ? 185000
         : apiPath.includes('/start-ollama') ||
           apiPath.includes('/unload-model') ||
