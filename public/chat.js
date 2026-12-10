@@ -189,7 +189,16 @@ window.tunlinkCopyText = async function (text) {
 };
 
 window.__onDesktopUpdateResult = (msg) => {
-  if (msg) showToast(String(msg));
+  if (!msg) return;
+  const text = String(msg);
+  showToast(text);
+  if (/khởi động lại|cập nhật lên|restarting/i.test(text) && window.TunLinkSafeReload?.beginUpdateReload) {
+    window.TunLinkSafeReload.beginUpdateReload({
+      reason: 'desktop-update',
+      minDelayMs: 6000,
+      message: text
+    });
+  }
 };
 
 function syncChatDrawerMenuLabels() {

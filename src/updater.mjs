@@ -8,6 +8,8 @@ import { ROOT_DIR, DATA_DIR } from './config.mjs';
 import {
   stageHostUpdateBundle,
   getHostUpdateManifest,
+  getHostInstallersCatalog,
+  syncHostInstallersFromGitHub,
   getUpdateCacheDir,
   writeUpdateTransaction,
   readSystemIncident
@@ -383,20 +385,27 @@ export class AutoUpdater {
     return { remoteVersion, remoteSha };
   }
 
+  _getUpdateSourcePreference() {
+    const raw = String(this.getConfig()?.updateSourcePreference || 'auto').trim().toLowerCase();
+    return raw === 'host' || raw === 'github' ? raw : 'auto';
+  }
+
   getState() {
     const cfg = this.getConfig() || {};
     return {
       ...this.state,
       hostMirror: this.state.hostMirror || getHostUpdateManifest(this.dataDir),
+      hostInstallers: this.state.hostInstallers || getHostInstallersCatalog({ repoDir: this.repoDir }),
       lastIncident: readSystemIncident(this.dataDir),
       autoUpdate: cfg.autoUpdate !== false,
+      updateSourcePreference: this._getUpdateSourcePreference(),
       intervalMin: Number(cfg.autoUpdateIntervalMin) || 10,
       pinnedVersion: cfg.pinnedVersion || null,
       supervised: process.env.TUNLINK_SUPERVISED === '1'
     };
   }
 
-  async stageLocalCache() {
+  async stageLocalCache({ syncInstallers = true } = {}) {
     const gitBin = await this._findGit();
     if (!gitBin) {
       return { ok: false, available: false, error: 'Không tìm thấy Git.' };
@@ -410,6 +419,19 @@ export class AutoUpdater {
     });
     if (res?.ok && res?.available) {
       this.state.hostMirror = res;
+    }
+    if (syncInstallers !== false && process.env.TUNLINK_DISABLE_INSTALLER_SYNC !== '1') {
+      const installers = await syncHostInstallersFromGitHub({ repoDir: this.repoDir }).catch((err) => ({
+        ok: false,
+        errors: [err?.message || 'Sync error'],
+        catalog: getHostInstallersCatalog({ repoDir: this.repoDir })
+      }));
+      if (installers?.catalog) {
+        this.state.hostInstallers = installers.catalog;
+      }
+      if (res && typeof res === 'object') {
+        res.installers = installers;
+      }
     }
     return res;
   }
@@ -541,19 +563,37 @@ export class AutoUpdater {
       try {
         const rustBin = path.join(this.repoDir, 'desktop', 'dist', 'tunlink-desktop-linux');
         if (fs.existsSync(rustBin)) {
-          const metaRes = await fetch(
-            'https://github.com/tungstalker/tunlink/releases/download/desktop-latest/desktop-version.json',
-            { signal: AbortSignal.timeout(4000), headers: { 'User-Agent': 'TunLink-Updater' } }
-          ).catch(() => null);
-          if (metaRes && metaRes.ok) {
-            const meta = await metaRes.json().catch(() => null);
-            const relVer = String(meta?.version || '').trim();
+          const pref = this._getUpdateSourcePreference();
+          const hostSrc = (pref !== 'github' && typeof this.getHostUpdateSource === 'function')
+            ? await this.getHostUpdateSource().catch(() => null)
+            : null;
+          const fetchDesktopJson = async () => {
+            if (hostSrc && typeof hostSrc.fetch === 'function') {
+              const hr = await hostSrc.fetch('/download/desktop-version.json', { timeoutMs: 5000 }).catch(() => null);
+              if (hr && hr.ok) return { meta: await hr.json().catch(() => null), fromHost: true };
+            }
+            const gr = await fetch(
+              'https://github.com/tungstalker/tunlink/releases/download/desktop-latest/desktop-version.json',
+              { signal: AbortSignal.timeout(4000), headers: { 'User-Agent': 'TunLink-Updater' } }
+            ).catch(() => null);
+            if (gr && gr.ok) return { meta: await gr.json().catch(() => null), fromHost: false };
+            return null;
+          };
+          const fetchedMeta = await fetchDesktopJson();
+          if (fetchedMeta?.meta) {
+            const relVer = String(fetchedMeta.meta?.version || '').trim();
             const curVer = targetVersion || this._readLocalPackageVersion();
             if (relVer && (!curVer || compareSemver(relVer, curVer) >= 0)) {
-              const tarRes = await fetch(
-                'https://github.com/tungstalker/tunlink/releases/download/desktop-latest/TunLink-Desktop-linux-x86_64.tar.gz',
-                { signal: AbortSignal.timeout(30000), headers: { 'User-Agent': 'TunLink-Updater' } }
-              ).catch(() => null);
+              let tarRes = null;
+              if (fetchedMeta.fromHost && hostSrc && typeof hostSrc.fetch === 'function') {
+                tarRes = await hostSrc.fetch('/download/TunLink-Desktop-linux-x86_64.tar.gz', { timeoutMs: 30000 }).catch(() => null);
+              }
+              if (!tarRes || !tarRes.ok) {
+                tarRes = await fetch(
+                  'https://github.com/tungstalker/tunlink/releases/download/desktop-latest/TunLink-Desktop-linux-x86_64.tar.gz',
+                  { signal: AbortSignal.timeout(30000), headers: { 'User-Agent': 'TunLink-Updater' } }
+                ).catch(() => null);
+              }
               if (tarRes && tarRes.ok) {
                 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-desk-upd-'));
                 try {
@@ -598,18 +638,37 @@ export class AutoUpdater {
         }
 
         let updatedBundle = null;
-        const metaRes = await fetch(
-          'https://github.com/tungstalker/tunlink/releases/download/desktop-latest/desktop-version.json',
-          { signal: AbortSignal.timeout(4000), headers: { 'User-Agent': 'TunLink-Updater' } }
-        ).catch(() => null);
-        if (metaRes && metaRes.ok) {
-          const meta = await metaRes.json().catch(() => null);
-          const relVer = String(meta?.version || '').trim();
+        const pref = this._getUpdateSourcePreference();
+        const hostSrc = (pref !== 'github' && typeof this.getHostUpdateSource === 'function')
+          ? await this.getHostUpdateSource().catch(() => null)
+          : null;
+        let fetchedMeta = null;
+        if (hostSrc && typeof hostSrc.fetch === 'function') {
+          const hr = await hostSrc.fetch('/download/desktop-version.json', { timeoutMs: 5000 }).catch(() => null);
+          if (hr && hr.ok) fetchedMeta = { meta: await hr.json().catch(() => null), fromHost: true };
+        }
+        if (!fetchedMeta?.meta) {
+          const metaRes = await fetch(
+            'https://github.com/tungstalker/tunlink/releases/download/desktop-latest/desktop-version.json',
+            { signal: AbortSignal.timeout(4000), headers: { 'User-Agent': 'TunLink-Updater' } }
+          ).catch(() => null);
+          if (metaRes && metaRes.ok) {
+            fetchedMeta = { meta: await metaRes.json().catch(() => null), fromHost: false };
+          }
+        }
+        if (fetchedMeta?.meta) {
+          const relVer = String(fetchedMeta.meta?.version || '').trim();
           if (relVer && (!installedVer || compareSemver(relVer, installedVer) > 0)) {
-            const zipRes = await fetch(
-              'https://github.com/tungstalker/tunlink/releases/download/desktop-latest/TunLink-Desktop-macos-universal.zip',
-              { signal: AbortSignal.timeout(45000), headers: { 'User-Agent': 'TunLink-Updater' } }
-            ).catch(() => null);
+            let zipRes = null;
+            if (fetchedMeta.fromHost && hostSrc && typeof hostSrc.fetch === 'function') {
+              zipRes = await hostSrc.fetch('/download/TunLink-Desktop-macos-universal.zip', { timeoutMs: 45000 }).catch(() => null);
+            }
+            if (!zipRes || !zipRes.ok) {
+              zipRes = await fetch(
+                'https://github.com/tungstalker/tunlink/releases/download/desktop-latest/TunLink-Desktop-macos-universal.zip',
+                { signal: AbortSignal.timeout(45000), headers: { 'User-Agent': 'TunLink-Updater' } }
+              ).catch(() => null);
+            }
             if (zipRes && zipRes.ok) {
               const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-mac-upd-'));
               try {
@@ -697,8 +756,8 @@ export class AutoUpdater {
         this._pendingHostManifest = null;
         this.state.hostSourceName = null;
 
-        // 1. Check Host Mirror first if available
-        if (typeof this.getHostUpdateSource === 'function') {
+        // 1. Check Host Mirror first if available (unless user explicitly chose GitHub)
+        if (this._getUpdateSourcePreference() !== 'github' && typeof this.getHostUpdateSource === 'function') {
           try {
             const hostSrc = await this.getHostUpdateSource();
             if (hostSrc && typeof hostSrc.fetch === 'function') {
@@ -808,8 +867,8 @@ export class AutoUpdater {
       this.state.updateSource = 'github';
       this.state.hostSourceName = null;
 
-      // 1. Check Host's pre-staged local update cache first (faster LAN / survives offline GitHub for Clients!)
-      if (typeof this.getHostUpdateSource === 'function') {
+      // 1. Check Host's pre-staged local update cache first (faster LAN / survives offline GitHub for Clients, unless user explicitly chose GitHub)
+      if (this._getUpdateSourcePreference() !== 'github' && typeof this.getHostUpdateSource === 'function') {
         try {
           const hostSrc = await this.getHostUpdateSource();
           if (hostSrc && typeof hostSrc.fetch === 'function') {

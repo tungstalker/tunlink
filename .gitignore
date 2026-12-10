@@ -62,6 +62,7 @@ desktop/dist/*.tar.gz
 desktop/dist/*.zip
 desktop/dist/TunLink.app/
 desktop/dist/tunlink-desktop-linux
+desktop/dist/desktop-version.json
 *.apk
 *.aab
 *.so

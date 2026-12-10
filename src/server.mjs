@@ -57,6 +57,8 @@ import { AutoUpdater } from './updater.mjs';
 import {
   getHostUpdateManifest,
   getHostUpdateBundlePath,
+  getHostInstallersCatalog,
+  syncHostInstallersFromGitHub,
   readUpdateTransaction,
   writeUpdateTransaction,
   readSystemIncident,
@@ -259,7 +261,9 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.51';
+let APP_VERSION = '5.18.52';
+const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
+const SERVER_STARTED_AT = new Date().toISOString();
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const pkgVer = String(pkg?.version || '').trim();
@@ -3892,6 +3896,9 @@ async function handleRequest(req, res) {
         app: 'TunLink',
         version: APP_VERSION,
         status: 'ok',
+        bootId: SERVER_BOOT_ID,
+        startedAt: SERVER_STARTED_AT,
+        updaterStatus: updater?.state?.status || 'idle',
         nodeId: config.nodeId,
         nodeName: config.nodeName,
         platform: os.platform(),
@@ -4668,6 +4675,28 @@ async function handleRequest(req, res) {
         knownPeers,
         halfSecretB,
         wsPath: '/api/agent/ws'
+      });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/download/installers') {
+      const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+      const proto = forwardedProto === 'https' || req.socket?.encrypted ? 'https' : 'http';
+      const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || `127.0.0.1:${PORT}`).split(',')[0].trim();
+      const safeHost = rawHost.replace(/[^a-zA-Z0-9.:[\]-]/g, '') || `127.0.0.1:${PORT}`;
+      const publicOrigin = `${proto}://${safeHost}`;
+      const lanIp = getPrimaryLanIp();
+      const lanOrigin = lanIp && lanIp !== '127.0.0.1' ? `http://${lanIp}:${config.httpPort}` : '';
+      const catalog = getHostInstallersCatalog({
+        repoDir: ROOT_DIR,
+        mobileDistDir: MOBILE_DIST_DIR,
+        publicOrigin,
+        lanOrigin
+      });
+      return sendJson(res, 200, {
+        ...catalog,
+        appVersion: APP_VERSION,
+        hostNodeId: config.nodeId,
+        hostNodeName: config.nodeName
       });
     }
 
@@ -6999,6 +7028,7 @@ async function handleRequest(req, res) {
       '/api/update/versions',
       '/api/update/rollback',
       '/api/update/stage-cache',
+      '/api/update/sync-installers',
       '/api/system/incidents',
       '/api/system/incidents/dismiss',
       '/api/autopush/now',
@@ -7401,6 +7431,7 @@ async function handleRequest(req, res) {
           history: history.slice(0, 30),
           updater: updater.getState(),
           hostUpdateCache: getHostUpdateManifest(DATA_DIR),
+          hostInstallers: getHostInstallersCatalog({ repoDir: ROOT_DIR, mobileDistDir: MOBILE_DIST_DIR }),
           lastIncident: readSystemIncident(DATA_DIR),
           autoPush: autoPush.getState(),
           aiPool: {
@@ -7606,6 +7637,15 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/update/stage-cache') {
         const result = await updater.stageLocalCache();
         return sendJson(res, result.ok ? 200 : 500, result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/update/sync-installers') {
+        const result = await syncHostInstallersFromGitHub({
+          repoDir: ROOT_DIR,
+          mobileDistDir: MOBILE_DIST_DIR,
+          force: true
+        });
+        return sendJson(res, result.ok ? 200 : 502, result);
       }
 
       if (req.method === 'GET' && pathname === '/api/system/incidents') {
@@ -13503,6 +13543,12 @@ async function handleRequest(req, res) {
         if (body.ollamaUrl && body.ollamaUrl.trim()) config.ollamaUrl = body.ollamaUrl.trim();
         if (body.inboxDir && body.inboxDir.trim()) config.inboxDir = body.inboxDir.trim();
         if (typeof body.autoUpdate === 'boolean') config.autoUpdate = body.autoUpdate;
+        if (typeof body.updateSourcePreference === 'string') {
+          const pref = body.updateSourcePreference.trim().toLowerCase();
+          if (pref === 'auto' || pref === 'host' || pref === 'github') {
+            config.updateSourcePreference = pref;
+          }
+        }
         if (body.autoUpdateIntervalMin && Number(body.autoUpdateIntervalMin) >= 1) {
           config.autoUpdateIntervalMin = Math.min(1440, Math.round(Number(body.autoUpdateIntervalMin)));
         }
@@ -13526,6 +13572,7 @@ async function handleRequest(req, res) {
             defaultModel: config.defaultModel,
             inboxDir: config.inboxDir,
             autoUpdate: config.autoUpdate,
+            updateSourcePreference: config.updateSourcePreference || 'auto',
             autoUpdateIntervalMin: config.autoUpdateIntervalMin,
             autoPush: config.autoPush,
             autoPushDebounceSec: config.autoPushDebounceSec
@@ -15436,7 +15483,10 @@ async function handleRequest(req, res) {
         ['/download/linux-tar', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-linux-x86_64.tar.gz'), name: 'TunLink-Desktop-linux-x86_64.tar.gz' }],
         ['/download/TunLink-Desktop-linux-x86_64.tar.gz', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-linux-x86_64.tar.gz'), name: 'TunLink-Desktop-linux-x86_64.tar.gz' }],
         ['/download/macos-dmg', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-macos-universal.dmg'), name: 'TunLink-Desktop-macos-universal.dmg' }],
-        ['/download/TunLink-Desktop-macos-universal.dmg', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-macos-universal.dmg'), name: 'TunLink-Desktop-macos-universal.dmg' }]
+        ['/download/TunLink-Desktop-macos-universal.dmg', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-macos-universal.dmg'), name: 'TunLink-Desktop-macos-universal.dmg' }],
+        ['/download/macos-zip', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-macos-universal.zip'), name: 'TunLink-Desktop-macos-universal.zip' }],
+        ['/download/TunLink-Desktop-macos-universal.zip', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-macos-universal.zip'), name: 'TunLink-Desktop-macos-universal.zip' }],
+        ['/download/desktop-version.json', { rel: path.join('desktop', 'dist', 'desktop-version.json'), name: 'desktop-version.json', contentType: 'application/json; charset=utf-8' }]
       ]);
       const dlSlotMatch = parseSlotRoute(pathname);
       const rawDlPath = dlSlotMatch && (dlSlotMatch.restPath === '/download' || dlSlotMatch.restPath.startsWith('/download/'))
@@ -15458,8 +15508,25 @@ async function handleRequest(req, res) {
             return 'GitHub';
           }
         };
-        const setupSize = fmtSize(path.join('installer', 'windows', 'dist', 'TunLink-Setup.exe'));
-        const desktopSize = fmtSize(path.join('desktop', 'dist', 'TunLink-Desktop.exe'));
+        const lanIp = getPrimaryLanIp();
+        const lanOrigin = lanIp && lanIp !== '127.0.0.1' ? `http://${lanIp}:${config.httpPort}` : '';
+        const hostCatalog = getHostInstallersCatalog({
+          repoDir: ROOT_DIR,
+          mobileDistDir: MOBILE_DIST_DIR,
+          publicOrigin,
+          lanOrigin
+        });
+        const fmtItemSize = (item, fallbackText = 'GitHub') => {
+          const bytes = Number(item?.sizeBytes) || 0;
+          if (!item?.hostAvailable || bytes <= 0) return fallbackText;
+          if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+          return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+        };
+        const setupSize = fmtItemSize(hostCatalog.items.windowsSetup);
+        const desktopSize = fmtItemSize(hostCatalog.items.windowsDesktop);
+        const debSize = fmtItemSize(hostCatalog.items.linuxDeb);
+        const dmgSize = fmtItemSize(hostCatalog.items.macosDmg);
+        const deskTag = hostCatalog.desktopVersion ? `v${hostCatalog.desktopVersion}` : `v${APP_VERSION}`;
         const apkInfo = await resolveSwarmMobileApkMeta();
         const hasApk = Boolean(apkInfo.meta?.apkAvailable);
         const rawApkBytes = Number(apkInfo.meta?.sizeBytes) || 0;
@@ -15470,7 +15537,6 @@ async function handleRequest(req, res) {
               ? `${(rawApkBytes / 1024).toFixed(0)} KB`
               : fmtSize(path.join('mobile', 'dist', 'tunlink-agent.apk')))
           : '';
-        const lanIp = getPrimaryLanIp();
         const lanApkUrl = lanIp && lanIp !== '127.0.0.1' ? `http://${lanIp}:${config.httpPort}/tunlink-agent.apk` : '';
         const peerLanBase = apkInfo.source === 'peer'
           ? (apkInfo.peerResolved?.node?.lanUrl || (apkInfo.peerResolved?.node?.lanIp ? `http://${apkInfo.peerResolved.node.lanIp}:${apkInfo.peerResolved.node.httpPort || 48788}` : ''))
@@ -15487,7 +15553,7 @@ async function handleRequest(req, res) {
           }
         };
         if (hasApk) {
-          apkBtnParts.push(`<a class="btn btn-primary" href="/api/mobile/apk" download="TunLink-Agent.apk">⬇️ Tải APK từ Host này (${apkSize})</a>`);
+          apkBtnParts.push(`<a class="btn btn-primary" href="/api/mobile/apk" download="TunLink-Agent.apk">🏠 Tải APK từ Host (${apkSize})</a>`);
           if (lanApkUrl) {
             apkBtnParts.push(`<a class="btn btn-green" href="${escapeHtml(lanApkUrl)}" ${dlExtAttr(lanApkUrl)}>🏠 Tải từ Host Local LAN (${escapeHtml(lanIp)})</a>`);
           }
@@ -15557,7 +15623,8 @@ async function handleRequest(req, res) {
     </div>
 
     <div class="perma-box">
-      <strong>🔗 Permalink cố định:</strong>
+      <strong>🔗 Permalink cố định &amp; Đồng bộ trên Host (${hostCatalog.hostReadyCount}/${hostCatalog.totalCount} bộ cài sẵn trên Host ${escapeHtml(config.nodeName)} • Desktop ${escapeHtml(deskTag)}):</strong>
+      <p class="sub" style="margin:6px 0 0;">Host tự đồng bộ file cài đặt các hệ điều hành từ GitHub về máy để các máy Client tải trực tiếp từ <strong>🏠 Host</strong> (nhanh, đồng bộ) hoặc chọn <strong>🐙 GitHub</strong> tùy thích.</p>
       <div class="perma-row">
         <code id="p-hub">${publicOrigin}/download</code>
         <button type="button" class="btn" onclick="copyPerma('p-hub')">📋 Copy</button>
@@ -15577,8 +15644,9 @@ async function handleRequest(req, res) {
         <h2>🪟 Windows (App Desktop Độc lập)</h2>
         <p>Bộ cài <strong>TunLink-Setup.exe</strong> tự cài Node.js, Git (Auto-Update), WebView2 Runtime, Cloudflared (Tunnel) &amp; chạy cửa sổ Desktop riêng (không cần Chrome/Edge).</p>
         <div class="btns">
-          <a class="btn btn-primary" href="/download/windows" download="TunLink-Setup.exe">⬇️ Tải TunLink-Setup.exe (${setupSize})</a>
-          <a class="btn btn-green" href="/download/desktop" download="TunLink-Desktop.exe">🖥️ Tải TunLink-Desktop.exe (${desktopSize})</a>
+          <a class="btn btn-primary" href="/download/windows" download="TunLink-Setup.exe">🏠 Tải Setup từ Host (${setupSize})</a>
+          <a class="btn" href="${escapeHtml(hostCatalog.items.windowsSetup.githubUrl)}" target="_blank" rel="noopener">🐙 Từ GitHub</a>
+          <a class="btn btn-green" href="/download/desktop" download="TunLink-Desktop.exe">🖥️ Desktop.exe (${desktopSize})</a>
           <a class="btn" href="/download/windows-uninstall" download="TunLink-Uninstall.exe">🗑️ Gỡ cài đặt (.exe)</a>
           <a class="btn" href="/download/Install-TunLink.bat" download="Install-TunLink.bat">📄 Bản .bat</a>
         </div>
@@ -15592,7 +15660,8 @@ async function handleRequest(req, res) {
           <button type="button" class="btn" onclick="copyPerma('p-linux')">📋 Copy</button>
         </div>
         <div class="btns">
-          <a class="btn btn-primary" href="/download/linux-deb" download="TunLink-Desktop-amd64.deb">⬇️ Tải App Ubuntu (.deb)</a>
+          <a class="btn btn-primary" href="/download/linux-deb" download="TunLink-Desktop-amd64.deb">${hostCatalog.items.linuxDeb.hostAvailable ? `🏠 Tải .deb từ Host (${debSize})` : '⬇️ Tải App Ubuntu (.deb)'}</a>
+          <a class="btn" href="/download/linux-deb?source=github" target="_blank" rel="noopener">🐙 .deb từ GitHub</a>
           <a class="btn" href="/download/setup-ubuntu.sh" download="setup-ubuntu.sh">⬇️ setup-ubuntu.sh</a>
           <a class="btn" href="/download/uninstall-tunlink.sh" download="uninstall-tunlink.sh">🗑️ uninstall-tunlink.sh</a>
         </div>
@@ -15606,7 +15675,8 @@ async function handleRequest(req, res) {
           <button type="button" class="btn" onclick="copyPerma('p-macos')">📋 Copy</button>
         </div>
         <div class="btns">
-          <a class="btn btn-primary" href="/download/macos-dmg" download="TunLink-Desktop-macos-universal.dmg">⬇️ Tải TunLink.dmg (Universal)</a>
+          <a class="btn btn-primary" href="/download/macos-dmg" download="TunLink-Desktop-macos-universal.dmg">${hostCatalog.items.macosDmg.hostAvailable ? `🏠 Tải .dmg từ Host (${dmgSize})` : '⬇️ Tải TunLink.dmg (Universal)'}</a>
+          <a class="btn" href="/download/macos-dmg?source=github" target="_blank" rel="noopener">🐙 .dmg từ GitHub</a>
           <a class="btn" href="/download/setup-macos.sh" download="setup-macos.sh">⬇️ setup-macos.sh</a>
           <a class="btn" href="/download/uninstall-macos.sh" download="uninstall-macos.sh">🗑️ uninstall-macos.sh</a>
         </div>
@@ -15675,7 +15745,8 @@ async function handleRequest(req, res) {
       var isCrossOrigin = parsed.origin !== location.origin;
       var isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
       var isApk = new RegExp('\\\\.apk($|\\\\?)', 'i').test(parsed.pathname) || parsed.pathname.indexOf('/api/mobile/apk') !== -1;
-      if (isCrossOrigin || isMobile || isApk) {
+      var isGithubSource = parsed.search.indexOf('source=github') !== -1;
+      if (isCrossOrigin || isMobile || isApk || isGithubSource) {
         showDlToast('⬇️ Trình duyệt đang tải ' + fname + ' — xem thanh thông báo / thư mục Downloads.');
         return;
       }
@@ -15733,7 +15804,8 @@ async function handleRequest(req, res) {
         const relFile = installerFiles.get(downloadPath);
         const fname = path.basename(relFile);
         const fpath = path.join(ROOT_DIR, relFile);
-        if (fs.existsSync(fpath)) {
+        const forceGithub = url.searchParams.get('source') === 'github';
+        if (!forceGithub && fs.existsSync(fpath)) {
           const stat = fs.statSync(fpath);
           res.writeHead(200, {
             'Content-Type': 'application/octet-stream',
@@ -15741,6 +15813,7 @@ async function handleRequest(req, res) {
             'Content-Length': stat.size,
             'Accept-Ranges': 'bytes',
             'X-Content-Type-Options': 'nosniff',
+            'X-TunLink-Source': 'host',
             'Cache-Control': 'no-store',
             'CDN-Cache-Control': 'no-store'
           });
@@ -15749,6 +15822,7 @@ async function handleRequest(req, res) {
         const rawGithubUrl = `https://raw.githubusercontent.com/tungstalker/tunlink/main/${relFile.replace(/\\/g, '/')}`;
         res.writeHead(302, {
           Location: rawGithubUrl,
+          'X-TunLink-Source': 'github',
           'Cache-Control': 'no-store',
           'CDN-Cache-Control': 'no-store'
         });
@@ -15757,14 +15831,16 @@ async function handleRequest(req, res) {
       if (desktopReleaseFiles.has(downloadPath)) {
         const entry = desktopReleaseFiles.get(downloadPath);
         const fpath = path.join(ROOT_DIR, entry.rel);
-        if (fs.existsSync(fpath)) {
+        const forceGithub = url.searchParams.get('source') === 'github';
+        if (!forceGithub && fs.existsSync(fpath)) {
           const stat = fs.statSync(fpath);
           res.writeHead(200, {
-            'Content-Type': 'application/octet-stream',
+            'Content-Type': entry.contentType || 'application/octet-stream',
             'Content-Disposition': `attachment; filename="${entry.name}"`,
             'Content-Length': stat.size,
             'Accept-Ranges': 'bytes',
             'X-Content-Type-Options': 'nosniff',
+            'X-TunLink-Source': 'host',
             'Cache-Control': 'no-store',
             'CDN-Cache-Control': 'no-store'
           });
@@ -15772,6 +15848,7 @@ async function handleRequest(req, res) {
         }
         res.writeHead(302, {
           Location: `${GITHUB_DESKTOP_RELEASE_BASE}/${entry.name}`,
+          'X-TunLink-Source': 'github',
           'Cache-Control': 'no-store',
           'CDN-Cache-Control': 'no-store'
         });
@@ -15856,6 +15933,7 @@ async function handleRequest(req, res) {
         ['/topology-flow.js', 'topology-flow.js'],
         ['/theme.css', 'theme.css'],
         ['/theme.js', 'theme.js'],
+        ['/update-reload-guard.js', 'update-reload-guard.js'],
         ['/voice-assistant.js', 'voice-assistant.js'],
         ['/manifest.json', 'manifest.json'],
         ['/logo.svg', 'logo.svg'],
@@ -16117,6 +16195,17 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   if (process.env.TUNLINK_DISABLE_APK_SYNC !== '1') {
     setTimeout(() => { syncSwarmMobileApkIfNewer().catch(() => {}); }, 15000).unref();
     setInterval(() => { syncSwarmMobileApkIfNewer().catch(() => {}); }, 10 * 60 * 1000).unref();
+  }
+  if (process.env.TUNLINK_DISABLE_INSTALLER_SYNC !== '1') {
+    const runHostInstallerSyncTick = () => {
+      const activeId = getActiveSwarmId(config);
+      const hostId = resolveSwarmHostNodeId(config, activeId, []);
+      if (hostId === config.nodeId) {
+        syncHostInstallersFromGitHub({ repoDir: ROOT_DIR, mobileDistDir: MOBILE_DIST_DIR }).catch(() => {});
+      }
+    };
+    setTimeout(runHostInstallerSyncTick, 16000).unref();
+    setInterval(runHostInstallerSyncTick, 30 * 60 * 1000).unref();
   }
   // Periodic auto-cleanup for memory/log retention (7 / 14 / 30 days)
   const runAutoRetentionTick = () => {

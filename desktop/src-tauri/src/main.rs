@@ -67,6 +67,33 @@ const DESKTOP_BRIDGE_TEMPLATE: &str = r#"
     } catch {}
   }, true);
   let initialVer = null;
+  let initialBoot = null;
+  const triggerSafeReload = (ver) => {
+    if (window.TunLinkSafeReload && typeof window.TunLinkSafeReload.beginUpdateReload === 'function') {
+      window.TunLinkSafeReload.beginUpdateReload({
+        reason: 'desktop-health-watch',
+        minDelayMs: 6000,
+        targetVersion: ver || ''
+      });
+      return;
+    }
+    setTimeout(async () => {
+      for (let i = 0; i < 15; i++) {
+        try {
+          const r = await fetch('/api/health', { cache: 'no-store' });
+          if (r.ok) {
+            const j = await r.json().catch(() => null);
+            if (j && j.status === 'ok' && j.updaterStatus !== 'restarting') {
+              window.location.reload();
+              return;
+            }
+          }
+        } catch {}
+        await new Promise((res) => setTimeout(res, 1200));
+      }
+      window.location.reload();
+    }, 6000);
+  };
   setInterval(async () => {
     try {
       const res = await fetch('/api/health', { cache: 'no-store' });
@@ -74,13 +101,15 @@ const DESKTOP_BRIDGE_TEMPLATE: &str = r#"
       const data = await res.json();
       if (data && data.version) {
         if (!initialVer) initialVer = data.version;
-        else if (initialVer !== data.version) {
+        if (!initialBoot && data.bootId) initialBoot = data.bootId;
+        if (data.updaterStatus === 'restarting' || initialVer !== data.version || (initialBoot && data.bootId && initialBoot !== data.bootId)) {
           initialVer = data.version;
-          window.location.reload();
+          if (data.bootId) initialBoot = data.bootId;
+          triggerSafeReload(data.version);
         }
       }
     } catch {}
-  }, 30000);
+  }, 15000);
 })();
 "#;
 
@@ -1968,7 +1997,7 @@ fn main() {
                         if state.server_mode == "managed" {
                             stop_managed_child(&state);
                         }
-                        let _ = webview.evaluate_script("window.location.reload();");
+                        let _ = webview.evaluate_script("if (window.TunLinkSafeReload) { window.TunLinkSafeReload.beginUpdateReload({ reason: 'desktop-restart', minDelayMs: 6000 }); } else { setTimeout(() => window.location.reload(), 6000); }");
                     }
                     "quit" => {
                         state.exiting.store(true, Ordering::SeqCst);

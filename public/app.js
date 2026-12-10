@@ -593,6 +593,17 @@ async function maybeAutoRedirectSecondaryMachine(sess) {
   return false;
 }
 
+function safeReloadAfterUpdate(opts = {}) {
+  if (window.TunLinkSafeReload?.beginUpdateReload) {
+    return window.TunLinkSafeReload.beginUpdateReload({
+      minDelayMs: 6000,
+      ...opts
+    });
+  }
+  const delay = Math.max(5500, Math.min(10000, Number(opts?.minDelayMs) || 6500));
+  return setTimeout(() => window.location.reload(), delay);
+}
+
 function updateVersionBadgeDisplay() {
   const badgeEl = document.getElementById('badge-version');
   if (!badgeEl) return;
@@ -983,7 +994,13 @@ function renderAll() {
   }
 
   updateVersionBadgeDisplay();
-  if (meshData.version) {
+  if (meshData.version || meshData.updater?.status) {
+    window.TunLinkSafeReload?.notifyServerState({
+      version: meshData.version || '',
+      updaterStatus: meshData.updater?.status || ''
+    });
+  }
+  if (meshData.version && !window.TunLinkSafeReload) {
     if (
       window.__tunlinkInitialUiVersion &&
       meshData.version !== window.__tunlinkInitialUiVersion &&
@@ -995,9 +1012,9 @@ function renderAll() {
         window.__tunlinkVersionReloadScheduled = true;
         try { sessionStorage.setItem('tunlink_reloaded_ver', meshData.version); } catch {}
         if (typeof showToast === 'function') {
-          showToast(`🔄 Máy chủ đã cập nhật lên v${meshData.version} — đang tự tải lại giao diện mới...`);
+          showToast(`🔄 Máy chủ đã cập nhật lên v${meshData.version} — đang chờ ổn định (6s) để làm mới giao diện...`);
         }
-        setTimeout(() => window.location.reload(), 900);
+        safeReloadAfterUpdate({ reason: 'version-changed', targetVersion: meshData.version, minDelayMs: 6000 });
       }
     }
   }
@@ -1010,6 +1027,12 @@ function renderAll() {
     const chkMain = document.getElementById('chk-autoupdate-main');
     if (chkMain && document.activeElement !== chkMain) {
       chkMain.checked = Boolean(upd.autoUpdate);
+    }
+    const selSrc = document.getElementById('sel-update-source');
+    if (selSrc && document.activeElement !== selSrc && upd.updateSourcePreference) {
+      if (Array.from(selSrc.options).some((o) => o.value === upd.updateSourcePreference)) {
+        selSrc.value = upd.updateSourcePreference;
+      }
     }
     const selInt = document.getElementById('sel-autoupdate-interval');
     if (selInt && document.activeElement !== selInt && upd.intervalMin) {
@@ -2789,7 +2812,14 @@ document.getElementById('btn-check-update').addEventListener('click', async () =
     const data = await res.json();
     if (data.restarting) {
       showToast(`🚀 ${data.message}`);
-      if (!isRemoteSlotFocused()) setTimeout(() => window.location.reload(), 2800);
+      if (!isRemoteSlotFocused()) {
+        safeReloadAfterUpdate({
+          reason: 'manual-update',
+          minDelayMs: 6500,
+          expectedBootChange: true,
+          message: `🚀 ${data.message || 'TunLink đang cập nhật & khởi động lại...'}`
+        });
+      }
     } else if (data.deferred) {
       showToast(`⏳ ${data.message}`);
     } else if (data.error || data.state?.status === 'error') {
@@ -2861,6 +2891,25 @@ async function setAutoUpdateEnabled(autoUpdate, triggerEl = null) {
 document.getElementById('chk-autoupdate')?.addEventListener('change', (e) => setAutoUpdateEnabled(e.target.checked, e.target));
 document.getElementById('chk-autoupdate-main')?.addEventListener('change', (e) => setAutoUpdateEnabled(e.target.checked, e.target));
 
+document.getElementById('sel-update-source')?.addEventListener('change', async (e) => {
+  const updateSourcePreference = String(e.target.value || 'auto').trim();
+  const res = await slotApiFetch('/api/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ updateSourcePreference })
+  });
+  if (res.ok) {
+    const labelMap = {
+      auto: 'Tự động (ưu tiên Host trước, rồi GitHub)',
+      host: 'Ưu tiên máy Host',
+      github: 'Trực tiếp từ GitHub'
+    };
+    showToast(`🌐 Nguồn cập nhật đã chuyển sang: ${labelMap[updateSourcePreference] || updateSourcePreference}.`);
+    focusedSlotSettings = null;
+    fetchMesh();
+  }
+});
+
 document.getElementById('sel-autoupdate-interval')?.addEventListener('change', async (e) => {
   const autoUpdateIntervalMin = Number(e.target.value) || 10;
   const res = await slotApiFetch('/api/config', {
@@ -2916,12 +2965,16 @@ function renderIncidentAndHostCache() {
   const cacheEl = document.getElementById('update-host-cache-info');
   if (cacheEl) {
     const hc = meshData?.hostUpdateCache || meshData?.updater?.hostMirror;
+    const hi = meshData?.hostInstallers || meshData?.updater?.hostInstallers;
+    const instSummary = hi?.totalCount
+      ? ` • Bộ cài OS sẵn trên Host: ${hi.hostReadyCount}/${hi.totalCount}${hi.desktopVersion ? ` (Desktop v${hi.desktopVersion})` : ''}`
+      : '';
     if (hc?.available) {
       const mb = ((Number(hc.sizeBytes) || 0) / (1024 * 1024)).toFixed(2);
       const shaShort = String(hc.bundleSha256 || '').slice(0, 10);
-      cacheEl.textContent = `✅ Đã cache sẵn v${hc.version || hc.shortSha} (${hc.shortSha}) • ${mb} MB • SHA-256: ${shaShort}... — Các máy Client có thể tự tải về từ Host.`;
+      cacheEl.textContent = `✅ Đã cache sẵn v${hc.version || hc.shortSha} (${hc.shortSha}) • ${mb} MB • SHA-256: ${shaShort}...${instSummary} — Các máy Client có thể tự tải về từ Host hoặc GitHub.`;
     } else {
-      cacheEl.textContent = 'Chưa tạo gói cache — Host sẽ tự tạo ngay sau khi khởi động/cập nhật ổn định hoặc bấm nút bên phải.';
+      cacheEl.textContent = `Chưa tạo gói cache — Host sẽ tự đồng bộ ngay sau khi khởi động/cập nhật ổn định hoặc bấm nút bên phải.${instSummary}`;
     }
   }
 }
@@ -2956,7 +3009,7 @@ document.getElementById('btn-stage-update-cache')?.addEventListener('click', asy
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = prev || '📦 Tạo gói Cache cho Client';
+      btn.textContent = prev || '📦 Đồng bộ Bộ cài & Cache Host';
     }
   }
 });
@@ -3053,7 +3106,12 @@ window.rollbackToGitHubVersion = async function (sha, label, isLatest = false) {
     }
     showToast(`✅ ${data.message}`);
     if (data.restarting && !isRemoteSlotFocused()) {
-      setTimeout(() => window.location.reload(), 2800);
+      safeReloadAfterUpdate({
+        reason: 'rollback-or-update',
+        minDelayMs: 6500,
+        expectedBootChange: true,
+        message: `✅ ${data.message}`
+      });
     } else {
       focusedSlotSettings = null;
       fetchMesh();
@@ -6152,8 +6210,9 @@ function renderDownloadModalBody(osKey) {
         <button type="button" class="btn btn-ghost btn-xs" onclick="copyText('${escapeHtml(origin)}/download', '📋 Đã copy Permalink trang tải!')">📋 Copy Permalink</button>
       </div>
       <div class="btn-group" style="flex-wrap:wrap;">
-        <a href="/download/windows" download="TunLink-Setup.exe" class="btn btn-primary btn-xs">⬇️ Tải TunLink-Setup.exe (Bộ cài App Desktop)</a>
-        <a href="/download/desktop" download="TunLink-Desktop.exe" class="btn btn-secondary btn-xs">🖥️ Tải TunLink-Desktop.exe</a>
+        <a href="/download/windows" download="TunLink-Setup.exe" class="btn btn-primary btn-xs">🏠 Tải từ Host: TunLink-Setup.exe</a>
+        <a href="/download/windows?source=github" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">🐙 Từ GitHub</a>
+        <a href="/download/desktop" download="TunLink-Desktop.exe" class="btn btn-secondary btn-xs">🖥️ TunLink-Desktop.exe</a>
         <a href="/download/windows-uninstall" download="TunLink-Uninstall.exe" class="btn btn-ghost btn-xs">🗑️ Gỡ cài đặt (.exe)</a>
         <a href="/download/Install-TunLink.bat" download="Install-TunLink.bat" class="btn btn-ghost btn-xs">📄 Install-TunLink.bat</a>
         <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">📦 Tải ZIP từ GitHub</a>
@@ -6177,7 +6236,8 @@ function renderDownloadModalBody(osKey) {
         <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd-git').textContent, '📋 Đã copy lệnh Git + setup-ubuntu.sh!')">📋 Copy</button>
       </div>
       <div class="btn-group" style="flex-wrap:wrap;">
-        <a href="/download/linux-deb" download="TunLink-Desktop-amd64.deb" class="btn btn-primary btn-xs">⬇️ Tải App Ubuntu (.deb)</a>
+        <a href="/download/linux-deb" download="TunLink-Desktop-amd64.deb" class="btn btn-primary btn-xs">🏠 Tải từ Host (.deb)</a>
+        <a href="/download/linux-deb?source=github" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">🐙 .deb từ GitHub</a>
         <a href="/download/setup-ubuntu.sh" download="setup-ubuntu.sh" class="btn btn-secondary btn-xs">⬇️ setup-ubuntu.sh</a>
         <a href="/download/uninstall-tunlink.sh" download="uninstall-tunlink.sh" class="btn btn-ghost btn-xs">🗑️ uninstall-tunlink.sh</a>
         <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">📦 Tải ZIP từ GitHub</a>
@@ -6196,7 +6256,8 @@ function renderDownloadModalBody(osKey) {
         <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd-mac-git').textContent, '📋 Đã copy lệnh Git + setup-macos.sh!')">📋 Copy</button>
       </div>
       <div class="btn-group" style="flex-wrap:wrap;">
-        <a href="/download/macos-dmg" download="TunLink-Desktop-macos-universal.dmg" class="btn btn-primary btn-xs">⬇️ Tải TunLink.dmg (Universal)</a>
+        <a href="/download/macos-dmg" download="TunLink-Desktop-macos-universal.dmg" class="btn btn-primary btn-xs">🏠 Tải từ Host (.dmg)</a>
+        <a href="/download/macos-dmg?source=github" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">🐙 .dmg từ GitHub</a>
         <a href="/download/setup-macos.sh" download="setup-macos.sh" class="btn btn-secondary btn-xs">⬇️ setup-macos.sh</a>
         <a href="/download/uninstall-macos.sh" download="uninstall-macos.sh" class="btn btn-ghost btn-xs">🗑️ uninstall-macos.sh</a>
         <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">📦 Tải ZIP từ GitHub</a>
@@ -7577,6 +7638,15 @@ function openSoftwareDownloadModal() {
     if (badge) badge.classList.toggle('hidden', !match);
   });
   modal.classList.remove('hidden');
+  fetch('/api/download/installers', { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((cat) => {
+      const statusEl = document.getElementById('sw-dl-host-sync-status');
+      if (!statusEl || !cat?.ok) return;
+      const verTag = cat.desktopVersion ? `v${cat.desktopVersion}` : `v${cat.appVersion || ''}`;
+      statusEl.textContent = `📦 Host "${cat.hostNodeName || 'Host'}" đang lưu sẵn ${cat.hostReadyCount}/${cat.totalCount} bộ cài (${verTag}) — bạn có thể chọn tải từ 🏠 Host hoặc 🐙 GitHub.`;
+    })
+    .catch(() => {});
 }
 
 function closeSoftwareDownloadModal() {
@@ -7595,7 +7665,8 @@ async function triggerRealInstallerDownload(fullUrl, fileName, triggerEl = null)
   const isCrossOrigin = parsedUrl.origin !== window.location.origin;
   const isMobileBrowser = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
   const isApkDownload = /\.apk($|\?)/i.test(parsedUrl.pathname) || parsedUrl.pathname.endsWith('/api/mobile/apk');
-  if (isCrossOrigin || isMobileBrowser || isApkDownload) {
+  const isGithubSource = parsedUrl.searchParams.get('source') === 'github';
+  if (isCrossOrigin || isMobileBrowser || isApkDownload || isGithubSource) {
     showToast(`⬇️ Trình duyệt đang tải ${fileName} — kiểm tra thanh thông báo / thư mục Downloads.`);
     window.location.assign(parsedUrl.href);
     return;
@@ -7668,7 +7739,8 @@ function handleNativeOrBrowserDownloadClick(e) {
   const isCrossOrigin = parsedUrl.origin !== window.location.origin;
   const isMobileBrowser = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
   const isApkDownload = /\.apk($|\?)/i.test(parsedUrl.pathname) || parsedUrl.pathname.endsWith('/api/mobile/apk');
-  if (isCrossOrigin || isMobileBrowser || isApkDownload) {
+  const isGithubSource = parsedUrl.searchParams.get('source') === 'github';
+  if (isCrossOrigin || isMobileBrowser || isApkDownload || isGithubSource) {
     showToast(`⬇️ Trình duyệt đang tải ${fileName} — kiểm tra thanh thông báo / thư mục Downloads.`);
     return;
   }
@@ -9641,7 +9713,12 @@ window.healNodeAction = async (targetNodeId, action) => {
   if (res.ok && data.ok !== false) {
     showToast(`✅ ${data.message || 'Đã gửi lệnh tự sửa lỗi thành công!'}`);
     if (data.restarting) {
-      setTimeout(() => window.location.reload(), 2500);
+      safeReloadAfterUpdate({
+        reason: 'watchdog-heal',
+        minDelayMs: 6500,
+        expectedBootChange: true,
+        message: `🛠️ ${data.message || 'Đang khởi động lại TunLink...'}`
+      });
     }
   } else {
     showToast(`❌ ${data.error || data.message || 'Không gửi được lệnh sửa lỗi'}`);
@@ -18942,7 +19019,16 @@ function initDesktopNativeBridge() {
   };
 
   window.__onDesktopUpdateResult = (msg) => {
-    if (msg) showToast(`🔄 ${msg}`);
+    if (!msg) return;
+    const text = String(msg);
+    showToast(`🔄 ${text}`);
+    if (/khởi động lại|cập nhật lên|restarting/i.test(text)) {
+      safeReloadAfterUpdate({
+        reason: 'desktop-update',
+        minDelayMs: 6000,
+        message: `🔄 ${text}`
+      });
+    }
   };
 }
 

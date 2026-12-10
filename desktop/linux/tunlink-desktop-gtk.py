@@ -19,7 +19,7 @@ import urllib.request
 from pathlib import Path
 
 DEFAULT_PORT = 48788
-APP_VERSION = "5.18.51"
+APP_VERSION = "5.18.52"
 WINDOW_TITLE = "TunLink — Multi-PC & AI Swarm Portal"
 
 DESKTOP_BRIDGE_TEMPLATE = r"""
@@ -78,6 +78,33 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
     } catch {}
   }, true);
   let initialVer = null;
+  let initialBoot = null;
+  const triggerSafeReload = (ver) => {
+    if (window.TunLinkSafeReload && typeof window.TunLinkSafeReload.beginUpdateReload === 'function') {
+      window.TunLinkSafeReload.beginUpdateReload({
+        reason: 'desktop-health-watch',
+        minDelayMs: 6000,
+        targetVersion: ver || ''
+      });
+      return;
+    }
+    setTimeout(async () => {
+      for (let i = 0; i < 15; i++) {
+        try {
+          const r = await fetch('/api/health', { cache: 'no-store' });
+          if (r.ok) {
+            const j = await r.json().catch(() => null);
+            if (j && j.status === 'ok' && j.updaterStatus !== 'restarting') {
+              window.location.reload();
+              return;
+            }
+          }
+        } catch {}
+        await new Promise((res) => setTimeout(res, 1200));
+      }
+      window.location.reload();
+    }, 6000);
+  };
   setInterval(async () => {
     try {
       const res = await fetch('/api/health', { cache: 'no-store' });
@@ -85,13 +112,15 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
       const data = await res.json();
       if (data && data.version) {
         if (!initialVer) initialVer = data.version;
-        else if (initialVer !== data.version) {
+        if (!initialBoot && data.bootId) initialBoot = data.bootId;
+        if (data.updaterStatus === 'restarting' || initialVer !== data.version || (initialBoot && data.bootId && initialBoot !== data.bootId)) {
           initialVer = data.version;
-          window.location.reload();
+          if (data.bootId) initialBoot = data.bootId;
+          triggerSafeReload(data.version);
         }
       }
     } catch {}
-  }, 30000);
+  }, 15000);
 })();
 """
 

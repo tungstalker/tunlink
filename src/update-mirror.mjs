@@ -6,6 +6,388 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
+export const GITHUB_DESKTOP_RELEASE_BASE = 'https://github.com/tungstalker/tunlink/releases/download/desktop-latest';
+export const GITHUB_MOBILE_RELEASE_BASE = 'https://github.com/tungstalker/tunlink/releases/download/mobile-latest';
+export const GITHUB_RAW_MAIN_BASE = 'https://raw.githubusercontent.com/tungstalker/tunlink/main';
+
+const DESKTOP_ARTIFACT_SPECS = [
+  { key: 'linuxDeb', platform: 'linux', fileName: 'TunLink-Desktop-amd64.deb', routePath: '/download/linux-deb' },
+  { key: 'linuxTar', platform: 'linux', fileName: 'TunLink-Desktop-linux-x86_64.tar.gz', routePath: '/download/linux-tar' },
+  { key: 'macosDmg', platform: 'darwin', fileName: 'TunLink-Desktop-macos-universal.dmg', routePath: '/download/macos-dmg' },
+  { key: 'macosZip', platform: 'darwin', fileName: 'TunLink-Desktop-macos-universal.zip', routePath: '/download/macos-zip' }
+];
+
+let activeInstallerSyncPromise = null;
+
+function readJsonOrNull(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonAtomic(filePath, data) {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmpPath, filePath);
+}
+
+function getFileSizeSafe(filePath) {
+  try {
+    return fs.statSync(filePath).size;
+  } catch {
+    return 0;
+  }
+}
+
+export function getHostInstallersCatalog({ repoDir, mobileDistDir = null, publicOrigin = '', lanOrigin = '' } = {}) {
+  const safeRepo = String(repoDir || '').trim();
+  const safeMobileDir = mobileDistDir ? String(mobileDistDir).trim() : (safeRepo ? path.join(safeRepo, 'mobile', 'dist') : '');
+  const desktopDistDir = safeRepo ? path.join(safeRepo, 'desktop', 'dist') : '';
+  const desktopMeta = desktopDistDir ? readJsonOrNull(path.join(desktopDistDir, 'desktop-version.json')) : null;
+  const mobileMeta = safeMobileDir ? readJsonOrNull(path.join(safeMobileDir, 'version.json')) : null;
+  const pkgMeta = safeRepo ? readJsonOrNull(path.join(safeRepo, 'package.json')) : null;
+  const appVer = String(pkgMeta?.version || '').trim();
+
+  const pubBase = String(publicOrigin || '').replace(/\/+$/, '');
+  const lanBase = String(lanOrigin || '').replace(/\/+$/, '');
+
+  const buildItem = ({ id, platform, fileName, relPath, absPath, routePath, githubUrl, version = '', sha256 = '' }) => {
+    const resolvedPath = absPath || (safeRepo && relPath ? path.join(safeRepo, relPath) : '');
+    const exists = Boolean(resolvedPath && fs.existsSync(resolvedPath));
+    const sizeBytes = exists ? getFileSizeSafe(resolvedPath) : 0;
+    const hostAvailable = exists && sizeBytes > 0;
+    return {
+      id,
+      platform,
+      fileName,
+      hostAvailable,
+      sizeBytes,
+      version: version || '',
+      sha256: sha256 || '',
+      hostPath: routePath,
+      hostUrl: pubBase ? `${pubBase}${routePath}` : routePath,
+      lanUrl: lanBase ? `${lanBase}${routePath}` : '',
+      githubUrl
+    };
+  };
+
+  const items = {
+    windowsSetup: buildItem({
+      id: 'windowsSetup',
+      platform: 'win32',
+      fileName: 'TunLink-Setup.exe',
+      relPath: path.join('installer', 'windows', 'dist', 'TunLink-Setup.exe'),
+      routePath: '/download/windows',
+      githubUrl: `${GITHUB_RAW_MAIN_BASE}/installer/windows/dist/TunLink-Setup.exe`,
+      version: appVer
+    }),
+    windowsDesktop: buildItem({
+      id: 'windowsDesktop',
+      platform: 'win32',
+      fileName: 'TunLink-Desktop.exe',
+      relPath: path.join('desktop', 'dist', 'TunLink-Desktop.exe'),
+      routePath: '/download/desktop',
+      githubUrl: `${GITHUB_RAW_MAIN_BASE}/desktop/dist/TunLink-Desktop.exe`,
+      version: appVer
+    }),
+    linuxDeb: buildItem({
+      id: 'linuxDeb',
+      platform: 'linux',
+      fileName: 'TunLink-Desktop-amd64.deb',
+      relPath: path.join('desktop', 'dist', 'TunLink-Desktop-amd64.deb'),
+      routePath: '/download/linux-deb',
+      githubUrl: `${GITHUB_DESKTOP_RELEASE_BASE}/TunLink-Desktop-amd64.deb`,
+      version: String(desktopMeta?.version || appVer || ''),
+      sha256: String(desktopMeta?.artifacts?.linuxDeb?.sha256 || '')
+    }),
+    linuxTar: buildItem({
+      id: 'linuxTar',
+      platform: 'linux',
+      fileName: 'TunLink-Desktop-linux-x86_64.tar.gz',
+      relPath: path.join('desktop', 'dist', 'TunLink-Desktop-linux-x86_64.tar.gz'),
+      routePath: '/download/linux-tar',
+      githubUrl: `${GITHUB_DESKTOP_RELEASE_BASE}/TunLink-Desktop-linux-x86_64.tar.gz`,
+      version: String(desktopMeta?.version || appVer || ''),
+      sha256: String(desktopMeta?.artifacts?.linuxTar?.sha256 || '')
+    }),
+    macosDmg: buildItem({
+      id: 'macosDmg',
+      platform: 'darwin',
+      fileName: 'TunLink-Desktop-macos-universal.dmg',
+      relPath: path.join('desktop', 'dist', 'TunLink-Desktop-macos-universal.dmg'),
+      routePath: '/download/macos-dmg',
+      githubUrl: `${GITHUB_DESKTOP_RELEASE_BASE}/TunLink-Desktop-macos-universal.dmg`,
+      version: String(desktopMeta?.version || appVer || ''),
+      sha256: String(desktopMeta?.artifacts?.macosDmg?.sha256 || '')
+    }),
+    macosZip: buildItem({
+      id: 'macosZip',
+      platform: 'darwin',
+      fileName: 'TunLink-Desktop-macos-universal.zip',
+      relPath: path.join('desktop', 'dist', 'TunLink-Desktop-macos-universal.zip'),
+      routePath: '/download/macos-zip',
+      githubUrl: `${GITHUB_DESKTOP_RELEASE_BASE}/TunLink-Desktop-macos-universal.zip`,
+      version: String(desktopMeta?.version || appVer || ''),
+      sha256: String(desktopMeta?.artifacts?.macosZip?.sha256 || '')
+    }),
+    androidApk: buildItem({
+      id: 'androidApk',
+      platform: 'android',
+      fileName: 'tunlink-agent.apk',
+      absPath: safeMobileDir ? path.join(safeMobileDir, 'tunlink-agent.apk') : '',
+      routePath: '/tunlink-agent.apk',
+      githubUrl: `${GITHUB_MOBILE_RELEASE_BASE}/tunlink-agent.apk`,
+      version: String(mobileMeta?.versionName || ''),
+      sha256: String(mobileMeta?.sha256 || '')
+    })
+  };
+
+  const allItems = Object.values(items);
+  const hostReadyCount = allItems.filter((it) => it.hostAvailable).length;
+
+  return {
+    ok: true,
+    desktopVersion: String(desktopMeta?.version || appVer || ''),
+    desktopCommit: String(desktopMeta?.commit || ''),
+    desktopSyncedAt: String(desktopMeta?.syncedAt || desktopMeta?.builtAt || ''),
+    mobileVersionName: String(mobileMeta?.versionName || ''),
+    mobileVersionCode: Number(mobileMeta?.versionCode) || 0,
+    hostReadyCount,
+    totalCount: allItems.length,
+    items
+  };
+}
+
+async function runHostInstallersSyncOnce({
+  repoDir,
+  mobileDistDir = null,
+  fetchImpl = fetch,
+  desktopReleaseBase = GITHUB_DESKTOP_RELEASE_BASE,
+  mobileReleaseBase = GITHUB_MOBILE_RELEASE_BASE,
+  force = false
+} = {}) {
+  const safeRepo = String(repoDir || '').trim();
+  const safeMobileDir = mobileDistDir ? String(mobileDistDir).trim() : (safeRepo ? path.join(safeRepo, 'mobile', 'dist') : '');
+  if (!force && process.env.TUNLINK_DISABLE_INSTALLER_SYNC === '1') {
+    return {
+      ok: true,
+      skipped: true,
+      reason: 'disabled',
+      downloaded: [],
+      errors: [],
+      catalog: getHostInstallersCatalog({ repoDir: safeRepo, mobileDistDir: safeMobileDir })
+    };
+  }
+  if (!safeRepo || !fs.existsSync(safeRepo)) {
+    return {
+      ok: false,
+      downloaded: [],
+      skipped: [],
+      errors: ['Không tìm thấy thư mục cài đặt TunLink.'],
+      catalog: getHostInstallersCatalog({ repoDir: safeRepo, mobileDistDir: safeMobileDir })
+    };
+  }
+
+  const downloaded = [];
+  const skipped = [];
+  const errors = [];
+  const desktopDistDir = path.join(safeRepo, 'desktop', 'dist');
+  const localDesktopMetaPath = path.join(desktopDistDir, 'desktop-version.json');
+  const localDesktopMeta = readJsonOrNull(localDesktopMetaPath);
+
+  const dBase = String(desktopReleaseBase || GITHUB_DESKTOP_RELEASE_BASE).replace(/\/+$/, '');
+  const mBase = String(mobileReleaseBase || GITHUB_MOBILE_RELEASE_BASE).replace(/\/+$/, '');
+  const reqHeaders = { 'User-Agent': 'TunLink-Host-Mirror' };
+
+  let remoteDesktopVersion = String(localDesktopMeta?.version || '');
+  try {
+    const metaRes = await fetchImpl(`${dBase}/desktop-version.json`, {
+      signal: AbortSignal.timeout(10000),
+      headers: reqHeaders
+    });
+    if (metaRes && metaRes.ok) {
+      const remoteMeta = await metaRes.json().catch(() => null);
+      if (remoteMeta && typeof remoteMeta === 'object' && remoteMeta.artifacts) {
+        remoteDesktopVersion = String(remoteMeta.version || remoteDesktopVersion || '');
+        if (!fs.existsSync(desktopDistDir)) fs.mkdirSync(desktopDistDir, { recursive: true });
+        for (const spec of DESKTOP_ARTIFACT_SPECS) {
+          const art = remoteMeta.artifacts[spec.key];
+          const remoteFile = String(art?.file || spec.fileName).trim();
+          const expectedSha = String(art?.sha256 || '').trim().toLowerCase();
+          const destPath = path.join(desktopDistDir, spec.fileName);
+
+          let localSha = '';
+          if (fs.existsSync(destPath) && getFileSizeSafe(destPath) > 0) {
+            const cachedArtSha = String(localDesktopMeta?.artifacts?.[spec.key]?.sha256 || '').trim().toLowerCase();
+            if (expectedSha && cachedArtSha && cachedArtSha === expectedSha) {
+              localSha = cachedArtSha;
+            } else {
+              try { localSha = sha256File(destPath); } catch {}
+            }
+          }
+
+          if (localSha && (!expectedSha || localSha === expectedSha)) {
+            skipped.push(spec.fileName);
+            continue;
+          }
+
+          const tmpPath = `${destPath}.tmp.${process.pid}.${Date.now()}`;
+          try {
+            const fileRes = await fetchImpl(`${dBase}/${encodeURIComponent(remoteFile)}`, {
+              signal: AbortSignal.timeout(90000),
+              headers: reqHeaders
+            });
+            if (!fileRes || !fileRes.ok) {
+              errors.push(`${spec.fileName}: HTTP ${fileRes?.status || 0}`);
+              continue;
+            }
+            const buf = Buffer.from(await fileRes.arrayBuffer());
+            if (buf.length < 1024) {
+              errors.push(`${spec.fileName}: file quá nhỏ (${buf.length} bytes)`);
+              continue;
+            }
+            const actualSha = crypto.createHash('sha256').update(buf).digest('hex');
+            if (/^[a-f0-9]{64}$/.test(expectedSha) && actualSha !== expectedSha) {
+              errors.push(`${spec.fileName}: sai SHA-256`);
+              continue;
+            }
+            fs.writeFileSync(tmpPath, buf);
+            fs.renameSync(tmpPath, destPath);
+            if (spec.fileName.endsWith('.tar.gz') || spec.fileName.endsWith('.deb')) {
+              try { fs.chmodSync(destPath, 0o644); } catch {}
+            }
+            downloaded.push(spec.fileName);
+          } catch (err) {
+            errors.push(`${spec.fileName}: ${err?.message || String(err)}`);
+          } finally {
+            try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+          }
+        }
+
+        const syncedDesktopMeta = {
+          ...remoteMeta,
+          syncedAt: new Date().toISOString()
+        };
+        writeJsonAtomic(localDesktopMetaPath, syncedDesktopMeta);
+      } else {
+        errors.push('desktop-version.json: dữ liệu không hợp lệ');
+      }
+    } else {
+      errors.push(`desktop-version.json: HTTP ${metaRes?.status || 0}`);
+    }
+  } catch (err) {
+    errors.push(`desktop-version.json: ${err?.message || String(err)}`);
+  }
+
+  let mobileVersionCode = Number(readJsonOrNull(path.join(safeMobileDir, 'version.json'))?.versionCode) || 0;
+  if (safeMobileDir && process.env.TUNLINK_DISABLE_APK_SYNC !== '1') {
+    const apkPath = path.join(safeMobileDir, 'tunlink-agent.apk');
+    const mobileVerPath = path.join(safeMobileDir, 'version.json');
+    const localMobileMeta = readJsonOrNull(mobileVerPath);
+    try {
+      const mRes = await fetchImpl(`${mBase}/mobile-version.json`, {
+        signal: AbortSignal.timeout(10000),
+        headers: reqHeaders
+      });
+      if (mRes && mRes.ok) {
+        const remoteMobile = await mRes.json().catch(() => null);
+        const remoteCode = Number(remoteMobile?.versionCode) || 0;
+        const expectedApkSha = String(remoteMobile?.sha256 || '').trim().toLowerCase();
+        const localApkExists = fs.existsSync(apkPath) && getFileSizeSafe(apkPath) > 100;
+        let localApkSha = '';
+        if (localApkExists) {
+          const cachedSha = String(localMobileMeta?.sha256 || '').trim().toLowerCase();
+          if (expectedApkSha && cachedSha === expectedApkSha) {
+            localApkSha = cachedSha;
+          } else {
+            try { localApkSha = sha256File(apkPath); } catch {}
+          }
+        }
+        const needApk =
+          !localApkExists ||
+          (remoteCode > 0 && remoteCode > (Number(localMobileMeta?.versionCode) || 0)) ||
+          (/^[a-f0-9]{64}$/.test(expectedApkSha) && localApkSha !== expectedApkSha);
+
+        if (!needApk) {
+          skipped.push('tunlink-agent.apk');
+          mobileVersionCode = Number(localMobileMeta?.versionCode) || remoteCode || mobileVersionCode;
+        } else {
+          const tmpApk = `${apkPath}.tmp.${process.pid}.${Date.now()}`;
+          try {
+            const apkFile = String(remoteMobile?.file || 'tunlink-agent.apk').trim();
+            const apkRes = await fetchImpl(`${mBase}/${encodeURIComponent(apkFile)}`, {
+              signal: AbortSignal.timeout(120000),
+              headers: reqHeaders
+            });
+            if (!apkRes || !apkRes.ok) {
+              errors.push(`tunlink-agent.apk: HTTP ${apkRes?.status || 0}`);
+            } else {
+              const buf = Buffer.from(await apkRes.arrayBuffer());
+              if (buf.length < 100 || buf[0] !== 0x50 || buf[1] !== 0x4b) {
+                errors.push('tunlink-agent.apk: tệp APK không hợp lệ');
+              } else {
+                const actualSha = crypto.createHash('sha256').update(buf).digest('hex');
+                if (/^[a-f0-9]{64}$/.test(expectedApkSha) && actualSha !== expectedApkSha) {
+                  errors.push('tunlink-agent.apk: sai SHA-256');
+                } else {
+                  if (!fs.existsSync(safeMobileDir)) fs.mkdirSync(safeMobileDir, { recursive: true });
+                  fs.writeFileSync(tmpApk, buf);
+                  fs.renameSync(tmpApk, apkPath);
+                  const nextMobileMeta = {
+                    versionCode: remoteCode || Number(localMobileMeta?.versionCode) || 20,
+                    versionName: String(remoteMobile?.versionName || localMobileMeta?.versionName || '0.4.0-rust'),
+                    sha256: actualSha,
+                    sizeBytes: buf.length,
+                    builtAt: String(remoteMobile?.builtAt || new Date().toISOString()),
+                    syncedFrom: 'github'
+                  };
+                  writeJsonAtomic(mobileVerPath, nextMobileMeta);
+                  mobileVersionCode = nextMobileMeta.versionCode;
+                  downloaded.push('tunlink-agent.apk');
+                }
+              }
+            }
+          } finally {
+            try { if (fs.existsSync(tmpApk)) fs.unlinkSync(tmpApk); } catch {}
+          }
+        }
+      } else {
+        errors.push(`mobile-version.json: HTTP ${mRes?.status || 0}`);
+      }
+    } catch (err) {
+      errors.push(`mobile-version.json: ${err?.message || String(err)}`);
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    downloaded,
+    skipped,
+    errors,
+    desktopVersion: remoteDesktopVersion,
+    mobileVersionCode,
+    catalog: getHostInstallersCatalog({ repoDir: safeRepo, mobileDistDir: safeMobileDir })
+  };
+}
+
+export async function syncHostInstallersFromGitHub(opts = {}) {
+  if (opts?.fetchImpl && opts.fetchImpl !== fetch) {
+    return await runHostInstallersSyncOnce(opts);
+  }
+  if (activeInstallerSyncPromise) {
+    return await activeInstallerSyncPromise;
+  }
+  activeInstallerSyncPromise = runHostInstallersSyncOnce(opts).finally(() => {
+    activeInstallerSyncPromise = null;
+  });
+  return await activeInstallerSyncPromise;
+}
+
 export function getUpdateCacheDir(dataDir) {
   return path.join(dataDir, 'update-cache');
 }
