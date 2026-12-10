@@ -12,13 +12,14 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 DEFAULT_PORT = 48788
-APP_VERSION = "5.18.48"
+APP_VERSION = "5.18.49"
 WINDOW_TITLE = "TunLink — Multi-PC & AI Swarm Portal"
 
 DESKTOP_BRIDGE_TEMPLATE = r"""
@@ -419,6 +420,7 @@ def main():
 
     import gi
 
+    gi.require_version("Gdk", "3.0")
     gi.require_version("Gtk", "3.0")
     gi.require_version("WebKit2", "4.1")
     from gi.repository import Gdk, Gio, GLib, Gtk, WebKit2
@@ -529,6 +531,10 @@ def main():
         request.finish(stream, len(data), "text/html; charset=utf-8")
 
     web_ctx.register_uri_scheme("tunlink", handle_tunlink_scheme)
+    sec_mgr = web_ctx.get_security_manager()
+    if sec_mgr:
+        sec_mgr.register_uri_scheme_as_secure("tunlink")
+        sec_mgr.register_uri_scheme_as_cors_enabled("tunlink")
 
     ucm = WebKit2.UserContentManager()
     ucm.register_script_message_handler("ipc")
@@ -838,5 +844,20 @@ def main():
     return 0
 
 
+def _write_crash_log(err_text: str):
+    try:
+        log_dir = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "tunlink"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / "desktop.log").write_text(err_text, encoding="utf-8")
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
-    sys.exit(main() or 0)
+    try:
+        sys.exit(main() or 0)
+    except Exception:
+        tb = traceback.format_exc()
+        sys.stderr.write(tb)
+        _write_crash_log(tb)
+        sys.exit(1)

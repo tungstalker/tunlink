@@ -1,6 +1,6 @@
 [package]
 name = "tunlink-desktop"
-version = "5.18.48"
+version = "5.18.49"
 description = "TunLink Desktop — Native WebView Portal (Windows / Ubuntu Linux / macOS), System Tray & Node Supervisor"
 edition = "2021"
 

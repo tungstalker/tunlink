@@ -15,6 +15,17 @@ test('Ubuntu desktop runtime syntax and --self-test verification', () => {
 
   execFileSync('python3', ['-m', 'py_compile', pyPath], { cwd: ROOT_DIR, stdio: 'pipe' });
 
+  const pySrc = fs.readFileSync(pyPath, 'utf8');
+  const reqGdkIdx = pySrc.indexOf('gi.require_version("Gdk", "3.0")');
+  const importGiIdx = pySrc.indexOf('from gi.repository import Gdk');
+  assert.ok(reqGdkIdx !== -1, 'tunlink-desktop-gtk.py must call gi.require_version("Gdk", "3.0")');
+  assert.ok(importGiIdx > reqGdkIdx, 'gi.require_version("Gdk", "3.0") must precede Gdk import');
+
+  execFileSync('python3', [
+    '-c',
+    'import gi; gi.require_version("Gdk","3.0"); gi.require_version("Gtk","3.0"); gi.require_version("WebKit2","4.1"); from gi.repository import Gdk, Gtk, WebKit2; assert Gdk._version == "3.0"'
+  ], { cwd: ROOT_DIR, stdio: 'pipe' });
+
   const pyOut = execFileSync('python3', [pyPath, '--self-test'], {
     cwd: ROOT_DIR,
     encoding: 'utf8'
