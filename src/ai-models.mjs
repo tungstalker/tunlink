@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { sanitizeSafeExtraArgs } from './config.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -91,7 +92,7 @@ export function readLinuxOllamaServiceEnv() {
   const extra = {};
   const parseAssign = (rawKey, rawVal) => {
     const key = String(rawKey || '').trim();
-    if (!/^(OLLAMA_|LLAMA_ARG_)[A-Z0-9_]+$/.test(key)) return;
+    if (!/^(OLLAMA_|LLAMA_ARG_|CUDA_VISIBLE_DEVICES)[A-Z0-9_]*$/.test(key)) return;
     let val = String(rawVal || '').trim();
     if (
       (val.startsWith('"') && val.endsWith('"') && val.length >= 2) ||
@@ -455,7 +456,7 @@ export async function getOllamaDetails(ollamaUrl) {
   };
 }
 
-export async function switchOllamaModel(ollamaUrl, { model, preload = true, unloadOthers = true, numCtx = 0 }) {
+export async function switchOllamaModel(ollamaUrl, { model, preload = true, unloadOthers = true, numCtx = 0, keepAlive = '' }) {
   const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
   const target = String(model || '').trim();
   if (!target) throw new Error('Thiếu tên model cần chuyển.');
@@ -485,6 +486,10 @@ export async function switchOllamaModel(ollamaUrl, { model, preload = true, unlo
     const ctxVal = Number(numCtx) || 0;
     if (ctxVal >= 1024) {
       bodyObj.options = { num_ctx: ctxVal };
+    }
+    const cleanKeep = String(keepAlive ?? '').trim();
+    if (cleanKeep) {
+      bodyObj.keep_alive = cleanKeep === '-1' ? -1 : (cleanKeep === '0' ? 0 : cleanKeep);
     }
     try {
       const res = await fetch(`${base}/api/generate`, {
@@ -605,7 +610,112 @@ export function startPullOllamaModel(ollamaUrl, modelName, { onComplete } = {}) 
   return { ok: true, pull: state };
 }
 
-export async function startLocalOllama(ollamaUrl) {
+function buildOllamaEnvMap(ollamaConfig = {}) {
+  const out = {};
+  if (!ollamaConfig || typeof ollamaConfig !== 'object') return out;
+  if (ollamaConfig.flashAttention === '1' || ollamaConfig.flashAttention === '0') {
+    out.OLLAMA_FLASH_ATTENTION = ollamaConfig.flashAttention;
+  }
+  if (ollamaConfig.kvCacheType) {
+    out.OLLAMA_KV_CACHE_TYPE = String(ollamaConfig.kvCacheType).trim().toLowerCase();
+  }
+  if (ollamaConfig.keepAlive) {
+    out.OLLAMA_KEEP_ALIVE = String(ollamaConfig.keepAlive).trim();
+  }
+  if (Number(ollamaConfig.numParallel) > 0) {
+    out.OLLAMA_NUM_PARALLEL = String(Math.min(8, Math.round(Number(ollamaConfig.numParallel))));
+  }
+  if (Number(ollamaConfig.maxLoadedModels) > 0) {
+    out.OLLAMA_MAX_LOADED_MODELS = String(Math.min(4, Math.round(Number(ollamaConfig.maxLoadedModels))));
+  }
+  if (ollamaConfig.cudaVisibleDevices) {
+    out.CUDA_VISIBLE_DEVICES = String(ollamaConfig.cudaVisibleDevices).trim();
+  }
+  return out;
+}
+
+export function getEffectiveOllamaRuntimeSettings(config = {}) {
+  const live = { ...readLinuxOllamaServiceEnv() };
+  for (const k of [
+    'OLLAMA_FLASH_ATTENTION',
+    'OLLAMA_KV_CACHE_TYPE',
+    'OLLAMA_KEEP_ALIVE',
+    'OLLAMA_NUM_PARALLEL',
+    'OLLAMA_MAX_LOADED_MODELS',
+    'OLLAMA_MODELS',
+    'CUDA_VISIBLE_DEVICES'
+  ]) {
+    if (!live[k] && process.env[k]) live[k] = process.env[k];
+  }
+  const cfgOl = config?.localAiConfig?.ollama || {};
+  return {
+    ollamaNumCtx: Number(config?.ollamaNumCtx) || 0,
+    chatContextMessages: Number(config?.chatContextMessages) || 16,
+    autoModelSwitch: config?.autoModelSwitch !== false,
+    flashAttention: cfgOl.flashAttention !== undefined && cfgOl.flashAttention !== '' ? cfgOl.flashAttention : (live.OLLAMA_FLASH_ATTENTION || ''),
+    kvCacheType: cfgOl.kvCacheType || live.OLLAMA_KV_CACHE_TYPE || '',
+    keepAlive: cfgOl.keepAlive || live.OLLAMA_KEEP_ALIVE || '',
+    numParallel: Number(cfgOl.numParallel) > 0 ? Number(cfgOl.numParallel) : (Number(live.OLLAMA_NUM_PARALLEL) || 0),
+    maxLoadedModels: Number(cfgOl.maxLoadedModels) > 0 ? Number(cfgOl.maxLoadedModels) : (Number(live.OLLAMA_MAX_LOADED_MODELS) || 0),
+    cudaVisibleDevices: cfgOl.cudaVisibleDevices || live.CUDA_VISIBLE_DEVICES || '',
+    modelsDir: live.OLLAMA_MODELS || ''
+  };
+}
+
+export async function applyOllamaRuntimeEnvToSystem({
+  ollamaConfig = {},
+  restartService = false,
+  execFn = execFileAsync
+} = {}) {
+  const envMap = buildOllamaEnvMap(ollamaConfig);
+  const envLines = Object.entries(envMap).map(([k, v]) => `Environment="${k}=${v}"`);
+  if (process.platform !== 'linux') {
+    return { ok: true, systemApplied: false, envMap, message: 'Đã lưu cấu hình Ollama vào TunLink config.' };
+  }
+
+  const dropInPath = '/etc/systemd/system/ollama.service.d/tunlink-tuning.conf';
+  const dropInContent = envLines.length > 0
+    ? `[Service]\n${envLines.join('\n')}\n`
+    : '[Service]\n';
+
+  const env = getEnhancedEnv();
+  try {
+    await execFn('sudo', ['-n', 'true'], { timeout: 2000, env });
+  } catch {
+    return {
+      ok: true,
+      systemApplied: false,
+      requiresManualSudo: envLines.length > 0,
+      dropInPath,
+      dropInContent,
+      commandHint: envLines.length > 0
+        ? `sudo mkdir -p /etc/systemd/system/ollama.service.d && sudo tee ${dropInPath} <<'EOF'\n${dropInContent}EOF\nsudo systemctl daemon-reload && sudo systemctl restart ollama`
+        : ''
+    };
+  }
+
+  try {
+    if (envLines.length === 0) {
+      await execFn('sudo', ['-n', 'rm', '-f', dropInPath], { timeout: 3000, env }).catch(() => {});
+    } else {
+      const b64 = Buffer.from(dropInContent, 'utf8').toString('base64');
+      await execFn(
+        'sudo',
+        ['-n', 'sh', '-c', `mkdir -p /etc/systemd/system/ollama.service.d && echo '${b64}' | base64 -d > '${dropInPath}'`],
+        { timeout: 4000, env }
+      );
+    }
+    await execFn('sudo', ['-n', 'systemctl', 'daemon-reload'], { timeout: 4000, env });
+    if (restartService) {
+      await execFn('sudo', ['-n', 'systemctl', 'restart', 'ollama'], { timeout: 12000, env });
+    }
+    return { ok: true, systemApplied: true, restarted: Boolean(restartService), dropInPath, envMap };
+  } catch (err) {
+    return { ok: true, systemApplied: false, error: err.message, dropInPath, dropInContent };
+  }
+}
+
+export async function startLocalOllama(ollamaUrl, { ollamaConfig = null } = {}) {
   const current = await getOllamaDetails(ollamaUrl);
   if (current.available) {
     return {
@@ -649,7 +759,7 @@ export async function startLocalOllama(ollamaUrl) {
     }
 
     if (!startedViaSystemd) {
-      const serviceEnv = { ...env, ...readLinuxOllamaServiceEnv() };
+      const serviceEnv = { ...env, ...readLinuxOllamaServiceEnv(), ...buildOllamaEnvMap(ollamaConfig || {}) };
       spawn('ollama', ['serve'], { detached: true, stdio: 'ignore', env: serviceEnv }).unref();
     }
   }
@@ -1607,7 +1717,87 @@ export async function getStrataDetails(strataUrl = DEFAULT_STRATA_URL, { apiKey 
   };
 }
 
-export async function startLocalStrata(strataUrl = DEFAULT_STRATA_URL) {
+export function buildStrataLaunchArgs({
+  port = 11435,
+  access = 'lan',
+  gpuIds = '',
+  gpuCount = 1,
+  extraArgs = ''
+} = {}) {
+  const cleanPortNum = Math.round(Number(port) || 11435);
+  const cleanPort = (Number.isFinite(cleanPortNum) && cleanPortNum >= 1025 && cleanPortNum <= 65535 && cleanPortNum !== 11434)
+    ? cleanPortNum
+    : 11435;
+  const cleanAccess = String(access || 'lan').trim().toLowerCase() === 'local' ? 'local' : 'lan';
+  const args = ['launch', '--access', cleanAccess, '--port', String(cleanPort), '--no-tui'];
+
+  const cleanGpu = String(gpuIds || '').trim().toLowerCase().replace(/\s+/g, '');
+  if (cleanGpu === 'all') {
+    if (Number(gpuCount) > 1) {
+      args.push('--gpu', Array.from({ length: Number(gpuCount) }, (_, i) => String(i)).join(','));
+    }
+  } else if (/^\d+(,\d+)*$/.test(cleanGpu)) {
+    args.push('--gpu', cleanGpu);
+  }
+
+  const safeExtra = sanitizeSafeExtraArgs(extraArgs);
+  for (const tok of safeExtra) {
+    args.push(tok);
+  }
+  return args;
+}
+
+export async function updateLinuxStrataServiceUnit({
+  binPath = '',
+  port = 11435,
+  access = 'lan',
+  gpuIds = '',
+  gpuCount = 1,
+  extraArgs = '',
+  execFn = execFileAsync
+} = {}) {
+  if (process.platform !== 'linux') {
+    return { ok: false, skipped: true };
+  }
+  const env = getEnhancedEnv();
+  const resolvedBin = binPath || findExecutableInPath('strata', env);
+  if (!resolvedBin) {
+    return { ok: false, error: 'Chưa tìm thấy lệnh strata.' };
+  }
+  const args = buildStrataLaunchArgs({ port, access, gpuIds, gpuCount, extraArgs });
+  const serviceDir = path.join(os.homedir(), '.config', 'systemd', 'user');
+  const unitPath = path.join(serviceDir, 'strata.service');
+  const cleanPort = args[args.indexOf('--port') + 1] || '11435';
+  const unitContent = [
+    '[Unit]',
+    `Description=Strata AI Local Inference Service (TunLink Port ${cleanPort})`,
+    'After=network-online.target',
+    '',
+    '[Service]',
+    'Type=oneshot',
+    'RemainAfterExit=yes',
+    'TimeoutStartSec=900',
+    'KillMode=control-group',
+    `ExecStart=${resolvedBin} ${args.join(' ')}`,
+    `ExecStop=${resolvedBin} launch --stop`,
+    `Environment=PATH=${path.join(os.homedir(), '.local', 'bin')}:${path.join(os.homedir(), '.strata', 'bin')}:/usr/local/bin:/usr/bin:/bin`,
+    '',
+    '[Install]',
+    'WantedBy=default.target',
+    ''
+  ].join('\n');
+
+  try {
+    fs.mkdirSync(serviceDir, { recursive: true });
+    fs.writeFileSync(unitPath, unitContent, 'utf8');
+    await execFn('systemctl', ['--user', 'daemon-reload'], { timeout: 4000, env }).catch(() => {});
+    return { ok: true, unitPath, args };
+  } catch (err) {
+    return { ok: false, error: err.message, args };
+  }
+}
+
+export async function startLocalStrata(strataUrl = DEFAULT_STRATA_URL, { strataConfig = null, gpuCount = 1 } = {}) {
   const current = await getStrataDetails(strataUrl);
   if (current.available) {
     return {
@@ -1631,12 +1821,33 @@ export async function startLocalStrata(strataUrl = DEFAULT_STRATA_URL) {
     return { ok: false, error: 'Chưa tìm thấy lệnh `strata`. Hãy chạy scripts/setup-strata.sh để cài đặt.' };
   }
 
-  let port = '11435';
+  let urlPort = '11435';
   try {
-    port = new URL(normalizeStrataBaseUrl(strataUrl)).port || '11435';
+    urlPort = new URL(normalizeStrataBaseUrl(strataUrl)).port || '11435';
   } catch {}
+  const effPort = Number(strataConfig?.port) || Number(urlPort) || 11435;
+  const effAccess = strataConfig?.access || 'lan';
+  const effGpuIds = strataConfig?.gpuIds || '';
+  const effExtra = strataConfig?.extraArgs || '';
+  const launchArgs = buildStrataLaunchArgs({
+    port: effPort,
+    access: effAccess,
+    gpuIds: effGpuIds,
+    gpuCount,
+    extraArgs: effExtra
+  });
 
   if (process.platform === 'linux') {
+    if (strataConfig) {
+      await updateLinuxStrataServiceUnit({
+        binPath,
+        port: effPort,
+        access: effAccess,
+        gpuIds: effGpuIds,
+        gpuCount,
+        extraArgs: effExtra
+      }).catch(() => {});
+    }
     let usedSystemd = false;
     try {
       await execFileAsync('systemctl', ['--user', 'start', '--no-block', 'strata'], { timeout: 8000, env });
@@ -1644,7 +1855,7 @@ export async function startLocalStrata(strataUrl = DEFAULT_STRATA_URL) {
     } catch {}
     if (!usedSystemd) {
       try {
-        spawn(binPath, ['launch', '--access', 'lan', '--port', String(port), '--no-tui'], {
+        spawn(binPath, launchArgs, {
           detached: true,
           stdio: 'ignore',
           env
@@ -1653,7 +1864,7 @@ export async function startLocalStrata(strataUrl = DEFAULT_STRATA_URL) {
     }
   } else {
     try {
-      spawn(binPath, ['launch', '--access', 'lan', '--port', String(port), '--no-tui'], {
+      spawn(binPath, launchArgs, {
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
@@ -1684,7 +1895,7 @@ export async function startLocalStrata(strataUrl = DEFAULT_STRATA_URL) {
     };
   }
 
-  return { ok: false, error: `Đã gửi lệnh khởi động Strata nhưng chưa kết nối được tới cổng ${port}.` };
+  return { ok: false, error: `Đã gửi lệnh khởi động Strata nhưng chưa kết nối được tới cổng ${effPort}.` };
 }
 
 export async function stopLocalOllama(ollamaUrl = 'http://127.0.0.1:11434') {
@@ -1782,7 +1993,10 @@ export async function stopLocalStrata(strataUrl = DEFAULT_STRATA_URL, { disableA
 export async function switchLocalAiRuntime({
   engine = 'auto',
   ollamaUrl = 'http://127.0.0.1:11434',
-  strataUrl = DEFAULT_STRATA_URL
+  strataUrl = DEFAULT_STRATA_URL,
+  strataConfig = null,
+  ollamaConfig = null,
+  gpuCount = 1
 } = {}) {
   const target = String(engine || 'auto').trim().toLowerCase();
   const actions = [];
@@ -1796,7 +2010,7 @@ export async function switchLocalAiRuntime({
       actions.push('Đã dừng Ollama (:11434)');
     }
     await syncLocalEngineAutostart({ engine: 'strata' }).catch(() => null);
-    const stStart = await startLocalStrata(strataUrl).catch((err) => ({ ok: false, error: err.message }));
+    const stStart = await startLocalStrata(strataUrl, { strataConfig, gpuCount }).catch((err) => ({ ok: false, error: err.message }));
     if (!stStart?.ok) {
       throw new Error(stStart?.error || 'Không khởi động được Strata AI (:11435).');
     }
@@ -1809,7 +2023,7 @@ export async function switchLocalAiRuntime({
       actions.push('Đã dừng Strata (:11435) & tắt tự khởi động Strata');
     }
     await syncLocalEngineAutostart({ engine: 'ollama' }).catch(() => null);
-    const olStart = await startLocalOllama(ollamaUrl).catch((err) => ({ ok: false, error: err.message }));
+    const olStart = await startLocalOllama(ollamaUrl, { ollamaConfig }).catch((err) => ({ ok: false, error: err.message }));
     if (!olStart?.ok) {
       throw new Error(olStart?.error || 'Không khởi động được Ollama (:11434).');
     }

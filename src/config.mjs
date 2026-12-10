@@ -20,6 +20,128 @@ export const FILES_LOG_PATH = path.join(DATA_DIR, 'files.history.json');
 export const HTTP_PORT = Number(process.env.TUNLINK_PORT || 48788);
 export const DISCOVERY_PORT = Number(process.env.TUNLINK_DISCOVERY_PORT || 48787);
 
+export const DEFAULT_LOCAL_AI_CONFIG = Object.freeze({
+  ollama: {
+    flashAttention: '',
+    kvCacheType: '',
+    keepAlive: '',
+    numParallel: 0,
+    maxLoadedModels: 0,
+    cudaVisibleDevices: ''
+  },
+  strata: {
+    gpuIds: '',
+    access: 'lan',
+    port: 11435,
+    extraArgs: ''
+  }
+});
+
+export function sanitizeSafeExtraArgs(rawExtra = '') {
+  const tokens = String(rawExtra ?? '')
+    .slice(0, 160)
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const safe = [];
+  let expectValue = false;
+  for (const tok of tokens) {
+    if (/^--[a-zA-Z0-9][a-zA-Z0-9._:/=-]*$/.test(tok)) {
+      safe.push(tok);
+      expectValue = !tok.includes('=');
+    } else if (/^-[a-zA-Z]$/.test(tok)) {
+      safe.push(tok);
+      expectValue = true;
+    } else if (expectValue && /^[a-zA-Z0-9][a-zA-Z0-9._:/=-]*$/.test(tok)) {
+      safe.push(tok);
+      expectValue = false;
+    } else {
+      expectValue = false;
+    }
+  }
+  return safe;
+}
+
+export function sanitizeLocalAiConfig(input = {}, base = DEFAULT_LOCAL_AI_CONFIG) {
+  const srcOl = (input && typeof input.ollama === 'object' && !Array.isArray(input.ollama))
+    ? input.ollama
+    : {};
+  const baseOl = (base && typeof base.ollama === 'object' && !Array.isArray(base.ollama))
+    ? base.ollama
+    : DEFAULT_LOCAL_AI_CONFIG.ollama;
+
+  const rawFlash = srcOl.flashAttention !== undefined ? srcOl.flashAttention : baseOl.flashAttention;
+  const flashStr = String(rawFlash ?? '').trim();
+  const flashAttention = ['1', '0', ''].includes(flashStr)
+    ? flashStr
+    : (/^true$/i.test(flashStr) ? '1' : (/^false$/i.test(flashStr) ? '0' : ''));
+
+  const rawKv = srcOl.kvCacheType !== undefined ? srcOl.kvCacheType : baseOl.kvCacheType;
+  const kvClean = String(rawKv ?? '').trim().toLowerCase();
+  const kvCacheType = ['f16', 'q8_0', 'q4_0', ''].includes(kvClean) ? kvClean : '';
+
+  const rawKeep = srcOl.keepAlive !== undefined ? srcOl.keepAlive : baseOl.keepAlive;
+  const keepClean = String(rawKeep ?? '').trim();
+  const keepAlive = /^(-1|0|\d+[smhd])$/i.test(keepClean) ? keepClean : '';
+
+  const rawPar = srcOl.numParallel !== undefined ? srcOl.numParallel : baseOl.numParallel;
+  const numParallelNum = Number(rawPar);
+  const numParallel = Number.isFinite(numParallelNum) && numParallelNum >= 0
+    ? Math.min(8, Math.round(numParallelNum))
+    : 0;
+
+  const rawMaxLoad = srcOl.maxLoadedModels !== undefined ? srcOl.maxLoadedModels : baseOl.maxLoadedModels;
+  const maxLoadedNum = Number(rawMaxLoad);
+  const maxLoadedModels = Number.isFinite(maxLoadedNum) && maxLoadedNum >= 0
+    ? Math.min(4, Math.round(maxLoadedNum))
+    : 0;
+
+  const rawCuda = srcOl.cudaVisibleDevices !== undefined ? srcOl.cudaVisibleDevices : baseOl.cudaVisibleDevices;
+  const cudaClean = String(rawCuda ?? '').trim().replace(/\s+/g, '');
+  const cudaVisibleDevices = (/^\d+(,\d+)*$/.test(cudaClean) || cudaClean === '-1') ? cudaClean : '';
+
+  const srcSt = (input && typeof input.strata === 'object' && !Array.isArray(input.strata))
+    ? input.strata
+    : {};
+  const baseSt = (base && typeof base.strata === 'object' && !Array.isArray(base.strata))
+    ? base.strata
+    : DEFAULT_LOCAL_AI_CONFIG.strata;
+
+  const rawGpuIds = srcSt.gpuIds !== undefined ? srcSt.gpuIds : baseSt.gpuIds;
+  const gpuIdsClean = String(rawGpuIds ?? '').trim().toLowerCase().replace(/\s+/g, '');
+  const gpuIds = (gpuIdsClean === 'all' || /^\d+(,\d+)*$/.test(gpuIdsClean)) ? gpuIdsClean : '';
+
+  const rawAccess = srcSt.access !== undefined ? srcSt.access : baseSt.access;
+  const accessClean = String(rawAccess ?? 'lan').trim().toLowerCase();
+  const access = accessClean === 'local' ? 'local' : 'lan';
+
+  const rawPort = srcSt.port !== undefined ? srcSt.port : baseSt.port;
+  const portNum = Math.round(Number(rawPort) || 11435);
+  const port = (Number.isFinite(portNum) && portNum >= 1025 && portNum <= 65535 && portNum !== 11434)
+    ? portNum
+    : 11435;
+
+  const rawExtra = srcSt.extraArgs !== undefined ? srcSt.extraArgs : baseSt.extraArgs;
+  const extraArgs = sanitizeSafeExtraArgs(rawExtra).join(' ');
+
+  return {
+    ollama: {
+      flashAttention,
+      kvCacheType,
+      keepAlive,
+      numParallel,
+      maxLoadedModels,
+      cudaVisibleDevices
+    },
+    strata: {
+      gpuIds,
+      access,
+      port,
+      extraArgs
+    }
+  };
+}
+
 export function generatePairPassword() {
   // Numeric-only 6-digit pairing code (XXX-XXX) for effortless virtual keypad & touch input
   const a = crypto.randomInt(100, 1000);
@@ -241,6 +363,11 @@ export function loadConfig() {
         parsed.strataIdleAutoStopMin = 0;
         changed = true;
       }
+      const normalizedLocalAi = sanitizeLocalAiConfig(parsed.localAiConfig);
+      if (JSON.stringify(parsed.localAiConfig || null) !== JSON.stringify(normalizedLocalAi)) {
+        parsed.localAiConfig = normalizedLocalAi;
+        changed = true;
+      }
       if ('meshKey' in parsed) { delete parsed.meshKey; changed = true; }
 
       // Migrate trustedPeers to include lanUrl / remoteUrl fields
@@ -293,6 +420,7 @@ export function loadConfig() {
     aiRole: 'auto',
     preferredLocalEngine: 'auto',
     strataIdleAutoStopMin: 0,
+    localAiConfig: sanitizeLocalAiConfig({}),
     mobilePin: generateMobilePin(),
     mobileSecret: crypto.randomBytes(32).toString('hex'),
     leadAi: { nodeId: '', engine: 'local-ai', model: '' },

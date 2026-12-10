@@ -4,7 +4,7 @@ import net from 'node:net';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { detectRustDesk, detectCrossDesk, detectTailscale } from './integrations.mjs';
-import { detectAllAiClis, getOllamaDetails, getStrataDetails } from './ai-models.mjs';
+import { detectAllAiClis, getOllamaDetails, getStrataDetails, getEffectiveOllamaRuntimeSettings } from './ai-models.mjs';
 import { getCachedLiveSnapshot } from './control.mjs';
 import { getMachineHardwareId, computePhysicalHostId } from './machine-identity.mjs';
 
@@ -677,6 +677,13 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
       disk: telemetry?.disk || null,
       ollama,
       strata,
+      localAiConfig: {
+        ollama: getEffectiveOllamaRuntimeSettings(config),
+        strata: {
+          ...(config.localAiConfig?.strata || { gpuIds: '', access: 'lan', port: 11435, extraArgs: '' }),
+          idleAutoStopMin: Number(config.strataIdleAutoStopMin || 0)
+        }
+      },
       projects: config.projects || [],
       busy: Boolean(busyState.busy),
       currentTask: busyState.currentTask || null,

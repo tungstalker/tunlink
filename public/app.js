@@ -3405,8 +3405,8 @@ document.getElementById('nodename-form').addEventListener('submit', async (e) =>
   }
 });
 
-// Task dispatch submit
-document.getElementById('task-form').addEventListener('submit', async (e) => {
+// Task dispatch submit (optional if removed from #tab-ai)
+document.getElementById('task-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const targetNodeId = document.getElementById('select-node').value;
   const projectId = document.getElementById('select-project').value;
@@ -5549,6 +5549,7 @@ document.getElementById('wol-manual-form').addEventListener('submit', async (e) 
 // ==========================================
 let lastAiFleetFp = '';
 const switchingModelNodes = new Map();
+const openAiTuningPanels = new Set();
 
 function renderMobileChatAndSwarm() {
   const mc = meshData?.mobileChat;
@@ -5580,109 +5581,376 @@ function renderMobileChatAndSwarm() {
     }
   }
 
+  const autoSwitchChk = document.getElementById('chk-ai-auto-model-switch');
+  if (autoSwitchChk && document.activeElement !== autoSwitchChk && meshData?.contextConfig) {
+    autoSwitchChk.checked = meshData.contextConfig.autoModelSwitch !== false;
+  }
+
   const sw = meshData?.swarm;
   if (!sw) return;
   const roster = sw.roster || [];
+  const meshNodesById = new Map((meshData?.nodes || []).map((n) => [n.nodeId, n]));
   const fleetFp = JSON.stringify({
     roster,
     leadAi: sw.leadAi,
-    switching: Array.from(switchingModelNodes.entries())
+    switching: Array.from(switchingModelNodes.entries()),
+    nodesMeta: (meshData?.nodes || []).map((n) => [
+      n.nodeId,
+      n.online,
+      n.preferredLocalEngine,
+      n.localAiConfig,
+      n.strata?.available,
+      n.strata?.starting,
+      n.strata?.installed,
+      n.strata?.activeModel,
+      n.strataIdleAutoStopMin,
+      n.activeMultiBootSibling?.nodeId || ''
+    ])
   });
 
   if (fleetFp !== lastAiFleetFp) {
-    lastAiFleetFp = fleetFp;
-
-    // 1. Render per-machine Model Switcher & Role cards
+    // 1. Render per-machine AI Station cards (Assignment + Deep Ollama/Strata Config)
     const fleetEl = document.getElementById('ai-fleet-list');
-    if (fleetEl) {
-      fleetEl.innerHTML = roster
-        .map((r) => {
-          const cliTags = (r.clis || []).map((c) => `<span class="tag tag-blue">CLI: ${escapeHtml(c)}</span>`).join('');
-          const roleOpts = [
-            ['auto', 'Tự động'],
-            ['lead-architect', 'Trưởng nhóm / Kiến trúc'],
-            ['backend', 'Backend & API'],
-            ['frontend', 'Frontend & UI'],
-            ['reviewer', 'Reviewer & QA'],
-            ['devops', 'DevOps & Hệ thống']
-          ]
-            .map(([v, lbl]) => `<option value="${v}" ${r.aiRole === v ? 'selected' : ''}>${lbl}</option>`)
+    const isEditingFleet = Boolean(
+      fleetEl &&
+      document.activeElement &&
+      fleetEl.contains(document.activeElement) &&
+      ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)
+    );
+
+    if (fleetEl && !isEditingFleet) {
+      lastAiFleetFp = fleetFp;
+      fleetEl.querySelectorAll('details[data-ai-panel]').forEach((d) => {
+        const key = d.getAttribute('data-ai-panel');
+        if (!key) return;
+        if (d.open) openAiTuningPanels.add(key);
+        else openAiTuningPanels.delete(key);
+      });
+
+      const desktopRoster = roster.filter((r) => r.deviceType !== 'mobile' && r.platform !== 'android');
+      fleetEl.innerHTML = desktopRoster.length === 0
+        ? '<p class="muted small-text">Chưa có máy tính nào khả dụng trong Swarm.</p>'
+        : desktopRoster
+            .map((r) => {
+              const rawNode = meshNodesById.get(r.nodeId) || {};
+              const isOnline = r.online !== false && rawNode.online !== false;
+              const pref = String(rawNode.preferredLocalEngine || r.preferredLocalEngine || 'auto').toLowerCase();
+              const gpusList = Array.isArray(rawNode.gpu?.gpus) && rawNode.gpu.gpus.length > 0
+                ? rawNode.gpu.gpus
+                : (Array.isArray(r.gpus) ? r.gpus : []);
+              const gpuCount = Number(rawNode.gpu?.count ?? r.gpuCount) || gpusList.length || (r.vramGb > 0 ? 1 : 0);
+              const gpuSummary = `${gpuCount > 1 ? `${gpuCount}× VGA: ` : ''}${shortGpuName(rawNode.gpu?.name || r.gpu || 'CPU')} (${rawNode.gpu?.vramGb ?? r.vramGb ?? 0} GB VRAM)`;
+              const cliTags = (r.clis || []).map((c) => `<span class="tag tag-blue">CLI: ${escapeHtml(c)}</span>`).join('');
+              const roleOpts = [
+                ['auto', 'Tự động'],
+                ['lead-architect', 'Trưởng nhóm / Kiến trúc'],
+                ['backend', 'Backend & API'],
+                ['frontend', 'Frontend & UI'],
+                ['reviewer', 'Reviewer & QA'],
+                ['devops', 'DevOps & Hệ thống']
+              ]
+                .map(([v, lbl]) => `<option value="${v}" ${r.aiRole === v ? 'selected' : ''}>${lbl}</option>`)
+                .join('');
+
+              const safeNodeId = escapeHtml(r.nodeId);
+              const safeNodeIdAttr = escapeJsAttr(r.nodeId);
+              const safeNodeNameAttr = escapeJsAttr(r.nodeName);
+              const switchingEntry = switchingModelNodes.get(r.nodeId);
+              const isSwitching = Boolean(switchingEntry);
+              const displayActiveModel = switchingEntry?.model || r.activeModel || '';
+              const installedModels = r.models || [];
+              const loadedModels = rawNode.ollama?.loadedModels || r.loadedModels || [];
+              const hasExactMatch = installedModels.includes(displayActiveModel);
+              const modelChipsHtml = installedModels.length > 0
+                ? `<div class="fleet-model-chips">${installedModels.map((m) => `<button type="button" class="btn btn-xs ${m === displayActiveModel ? 'btn-primary is-active' : 'btn-ghost'}" ${isSwitching ? 'disabled' : ''} onclick="switchNodeModel('${safeNodeIdAttr}', '${escapeJsAttr(m)}')">${m === displayActiveModel ? '★ ' : ''}${escapeHtml(m)}</button>`).join('')}</div>`
+                : '';
+
+              const selectOptsHtml = installedModels.length > 0
+                ? `${!hasExactMatch ? '<option value="" disabled selected>— Chọn model —</option>' : ''}${installedModels.map((m) => `<option value="${escapeHtml(m)}" ${m === displayActiveModel ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}`
+                : '<option value="">Chưa có model</option>';
+
+              const ollamaOn = Boolean(rawNode.ollama?.available ?? r.ollamaAvailable);
+              const strataOn = Boolean(rawNode.strata?.available ?? r.strataAvailable);
+              const strataStarting = Boolean(rawNode.strata?.starting ?? r.strataStarting);
+              const strataInstalled = Boolean(rawNode.strata?.installed || r.strataInstalled || strataOn || strataStarting);
+              const dualOn = ollamaOn && (strataOn || strataStarting);
+              const syncLead = Boolean(rawNode.isSelf || r.isSelf || r.nodeId === sw.leadAi?.nodeId);
+
+              const enginePill = !isOnline
+                ? (rawNode.activeMultiBootSibling
+                  ? `<span class="pill pill-idle">🔀 Multi-Boot (${escapeHtml(rawNode.activeMultiBootSibling.nodeName)})</span>`
+                  : '<span class="pill pill-off">⚫ Offline</span>')
+                : dualOn
+                ? '<span class="pill pill-warn">⚠️ Chạy trùng Ollama + Strata!</span>'
+                : strataOn
+                ? `<span class="pill pill-ok">⚡ Strata: ${escapeHtml(rawNode.strata?.activeModel || r.strataModels?.[0] || ':11435')}</span>`
+                : strataStarting
+                ? '<span class="pill pill-busy">⏳ Strata đang nạp...</span>'
+                : ollamaOn
+                ? `<span class="pill pill-ok">🦙 Ollama: ${escapeHtml(displayActiveModel || 'Sẵn sàng')}${isSwitching ? ' (đang nạp...)' : ''}</span>`
+                : '<span class="pill pill-idle">💤 Local AI đang nghỉ</span>';
+
+              const modeBtnCls = (val) => (pref === val ? 'btn btn-primary btn-xs' : 'btn btn-secondary btn-xs');
+              const localCfg = rawNode.localAiConfig || r.localAiConfig || {};
+              const olCfg = localCfg.ollama || {};
+              const stCfg = localCfg.strata || {};
+              const curNumCtx = Number(olCfg.ollamaNumCtx ?? (rawNode.isSelf ? meshData?.contextConfig?.ollamaNumCtx : 0)) || 0;
+              const curChatTurns = Number(olCfg.chatContextMessages ?? (rawNode.isSelf ? meshData?.contextConfig?.chatContextMessages : 16)) || 16;
+              const curIdleMin = Number(rawNode.strataIdleAutoStopMin ?? stCfg.idleAutoStopMin ?? r.strataIdleAutoStopMin ?? 0) || 0;
+
+              const olPanelKey = `ollama-${r.nodeId}`;
+              const stPanelKey = `strata-${r.nodeId}`;
+              const olOpenAttr = openAiTuningPanels.has(olPanelKey) ? 'open' : '';
+              const stOpenAttr = openAiTuningPanels.has(stPanelKey) ? 'open' : '';
+
+              const ctxPresets = [0, 8192, 16384, 32768, 65536, 131072];
+              const ctxOptionsHtml = ctxPresets
+                .map((v) => `<option value="${v}" ${curNumCtx === v ? 'selected' : ''}>${v === 0 ? 'Tự động (Theo máy)' : `${Math.round(v / 1024)}K (${v})`}</option>`)
+                .join('');
+
+              const cudaGpuOptions = [
+                { v: '', lbl: 'Mặc định (Tất cả GPU)' },
+                ...gpusList.map((g) => ({ v: String(g.index ?? 0), lbl: `Chỉ GPU #${g.index ?? 0}: ${shortGpuName(g.name || 'GPU')}` })),
+                ...(gpusList.length > 1 ? [{ v: gpusList.map((g) => g.index ?? 0).join(','), lbl: `Cả ${gpusList.length} GPU (${gpusList.map((g) => g.index ?? 0).join(',')})` }] : []),
+                { v: '-1', lbl: 'CPU Only (-1)' }
+              ];
+              const curCuda = String(olCfg.cudaVisibleDevices || '');
+              const cudaSelectHtml = cudaGpuOptions
+                .map((o) => `<option value="${escapeHtml(o.v)}" ${curCuda === o.v ? 'selected' : ''}>${escapeHtml(o.lbl)}</option>`)
+                .join('');
+
+              const strataGpuOptions = [
+                { v: '', lbl: 'Mặc định Strata' },
+                ...(gpusList.length > 1 ? [{ v: 'all', lbl: `⚡ Dùng tất cả ${gpusList.length} VGA (${gpusList.map((g) => g.index ?? 0).join(',')})` }] : []),
+                ...gpusList.map((g) => ({ v: String(g.index ?? 0), lbl: `Chỉ GPU #${g.index ?? 0}: ${shortGpuName(g.name || 'GPU')}` }))
+              ];
+              const curStGpu = String(stCfg.gpuIds || '');
+              const stGpuSelectHtml = strataGpuOptions
+                .map((o) => `<option value="${escapeHtml(o.v)}" ${curStGpu === o.v ? 'selected' : ''}>${escapeHtml(o.lbl)}</option>`)
+                .join('');
+
+              const loadedInfoText = loadedModels.length > 0
+                ? loadedModels.map((lm) => `${lm.name} (${lm.vramGb || '?'}GB${lm.contextLength ? ` • ctx ${lm.contextLength}` : ''})`).join(', ')
+                : 'Chưa nạp model vào VRAM';
+
+              const ollamaSubpanel = `
+                <div class="ai-station-subpanel">
+                  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+                    <strong>🦙 Ollama (:11434)</strong>
+                    <span class="muted small-text">${escapeHtml(loadedInfoText)}</span>
+                  </div>
+                  ${ollamaOn ? `
+                    <div class="pair-inline-form">
+                      <select id="fleet-model-${safeNodeId}" style="flex:1" ${isSwitching ? 'disabled' : ''} onchange="switchNodeModel('${safeNodeIdAttr}', this.value, { selectEl: this })">
+                        ${selectOptsHtml}
+                      </select>
+                      <button type="button" class="btn btn-primary btn-xs" ${isSwitching ? 'disabled' : ''} onclick="switchNodeModel('${safeNodeIdAttr}')">${isSwitching ? '⏳ Đang nạp...' : '🔄 Nạp'}</button>
+                      <button type="button" class="btn btn-ghost btn-xs" ${isSwitching ? 'disabled' : ''} onclick="unloadNodeModel('${safeNodeIdAttr}')">🧹 Xả VRAM</button>
+                      <button type="button" class="btn btn-secondary btn-xs" onclick="pullNodeModel('${safeNodeIdAttr}', '${safeNodeNameAttr}')">⬇️ Tải model</button>
+                    </div>
+                    ${modelChipsHtml}
+                    <form id="pull-box-${safeNodeId}" class="pair-inline-form hidden mt-6" onsubmit="event.preventDefault(); submitPullNodeModel('${safeNodeIdAttr}', '${safeNodeNameAttr}')">
+                      <input id="pull-input-${safeNodeId}" type="text" list="pull-model-suggestions" placeholder="Tên model Ollama (vd: qwen3:8b, qwen2.5-coder:14b)..." style="flex:1" />
+                      <button type="submit" class="btn btn-primary btn-xs">⬇️ Bắt đầu tải</button>
+                      <button type="button" class="btn btn-ghost btn-xs" onclick="hidePullNodeModel('${safeNodeIdAttr}')">✖</button>
+                    </form>
+                  ` : `
+                    <div class="btn-group">
+                      <button type="button" class="btn btn-accent btn-xs" ${!isOnline ? 'disabled' : ''} onclick="startNodeOllama('${safeNodeIdAttr}')">▶ Bật Ollama (:11434)</button>
+                    </div>
+                  `}
+                  <details data-ai-panel="${escapeHtml(olPanelKey)}" ${olOpenAttr} ontoggle="if(this.open){openAiTuningPanels.add('${escapeJsAttr(olPanelKey)}')}else{openAiTuningPanels.delete('${escapeJsAttr(olPanelKey)}')}">
+                    <summary class="clickable small-text">⚙️ <strong>Cấu hình chuyên sâu Ollama</strong> (Context, KV Cache, Flash Attention, VGA, Keep-Alive)</summary>
+                    <div class="ai-tuning-grid">
+                      <label>
+                        <span>Ngữ cảnh (num_ctx)</span>
+                        <select id="ol-ctx-${safeNodeId}">${ctxOptionsHtml}</select>
+                      </label>
+                      <label>
+                        <span>Nhớ hội thoại (số tin)</span>
+                        <input id="ol-turns-${safeNodeId}" type="number" min="2" max="60" value="${curChatTurns}" />
+                      </label>
+                      <label>
+                        <span>Flash Attention</span>
+                        <select id="ol-flash-${safeNodeId}">
+                          <option value="" ${!olCfg.flashAttention ? 'selected' : ''}>Mặc định hệ thống</option>
+                          <option value="1" ${olCfg.flashAttention === '1' ? 'selected' : ''}>BẬT (1 — Khuyên dùng)</option>
+                          <option value="0" ${olCfg.flashAttention === '0' ? 'selected' : ''}>TẮT (0)</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>KV Cache Quantization</span>
+                        <select id="ol-kv-${safeNodeId}">
+                          <option value="" ${!olCfg.kvCacheType ? 'selected' : ''}>Mặc định (f16)</option>
+                          <option value="q8_0" ${olCfg.kvCacheType === 'q8_0' ? 'selected' : ''}>q8_0 (Tiết kiệm VRAM, giữ nét)</option>
+                          <option value="q4_0" ${olCfg.kvCacheType === 'q4_0' ? 'selected' : ''}>q4_0 (Siêu tiết kiệm VRAM)</option>
+                          <option value="f16" ${olCfg.kvCacheType === 'f16' ? 'selected' : ''}>f16 (Độ chính xác gốc)</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>Giữ model trong VRAM (Keep-Alive)</span>
+                        <select id="ol-keep-${safeNodeId}">
+                          <option value="" ${!olCfg.keepAlive ? 'selected' : ''}>Mặc định (5m)</option>
+                          <option value="5m" ${olCfg.keepAlive === '5m' ? 'selected' : ''}>5 phút (5m)</option>
+                          <option value="15m" ${olCfg.keepAlive === '15m' ? 'selected' : ''}>15 phút (15m)</option>
+                          <option value="30m" ${olCfg.keepAlive === '30m' ? 'selected' : ''}>30 phút (30m)</option>
+                          <option value="1h" ${olCfg.keepAlive === '1h' ? 'selected' : ''}>1 giờ (1h)</option>
+                          <option value="-1" ${olCfg.keepAlive === '-1' ? 'selected' : ''}>Giữ vĩnh viễn (-1)</option>
+                          <option value="0" ${olCfg.keepAlive === '0' ? 'selected' : ''}>Xả ngay sau mỗi câu (0)</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>Xử lý song song (NUM_PARALLEL)</span>
+                        <select id="ol-par-${safeNodeId}">
+                          <option value="0" ${!Number(olCfg.numParallel) ? 'selected' : ''}>Tự động (0)</option>
+                          <option value="1" ${Number(olCfg.numParallel) === 1 ? 'selected' : ''}>1 luồng (Tối ưu VRAM)</option>
+                          <option value="2" ${Number(olCfg.numParallel) === 2 ? 'selected' : ''}>2 luồng</option>
+                          <option value="4" ${Number(olCfg.numParallel) === 4 ? 'selected' : ''}>4 luồng</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>Số model nạp cùng lúc (MAX_LOADED)</span>
+                        <select id="ol-maxload-${safeNodeId}">
+                          <option value="0" ${!Number(olCfg.maxLoadedModels) ? 'selected' : ''}>Tự động (0)</option>
+                          <option value="1" ${Number(olCfg.maxLoadedModels) === 1 ? 'selected' : ''}>1 model (Tránh tràn VRAM)</option>
+                          <option value="2" ${Number(olCfg.maxLoadedModels) === 2 ? 'selected' : ''}>2 model</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>Chọn VGA (CUDA_VISIBLE_DEVICES)</span>
+                        <select id="ol-cuda-${safeNodeId}">${cudaSelectHtml}</select>
+                      </label>
+                    </div>
+                    ${olCfg.modelsDir ? `<div class="muted small-text mt-6">📁 Thư mục model: <code>${escapeHtml(olCfg.modelsDir)}</code></div>` : ''}
+                    <div class="btn-group mt-8" style="justify-content:space-between;">
+                      <label class="checkbox-inline small-text">
+                        <input type="checkbox" id="ol-reload-${safeNodeId}" checked />
+                        <span>Nạp lại model ngay để áp dụng Context/Keep-Alive</span>
+                      </label>
+                      <button type="button" class="btn btn-primary btn-xs" ${!isOnline ? 'disabled' : ''} onclick="saveNodeOllamaConfig('${safeNodeIdAttr}', this)">💾 Lưu cấu hình Ollama</button>
+                    </div>
+                  </details>
+                </div>`;
+
+              const strataStatusTxt = strataOn
+                ? `Đang chạy :${stCfg.port || 11435}${rawNode.strata?.activeModel ? ` • ${rawNode.strata.activeModel}` : ''}${rawNode.strata?.latencyMs ? ` (${rawNode.strata.latencyMs}ms)` : ''}`
+                : strataStarting
+                ? (rawNode.strata?.statusDetail || 'Đang nạp model...')
+                : strataInstalled
+                ? `Đã cài (Đang tắt • Tự ngủ: ${curIdleMin > 0 ? `${curIdleMin}p` : '24/24'})`
+                : 'Chưa cài đặt';
+
+              const strataSubpanel = `
+                <div class="ai-station-subpanel">
+                  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+                    <strong>⚡ Strata AI (:${stCfg.port || 11435})</strong>
+                    <span class="muted small-text">${escapeHtml(strataStatusTxt)}</span>
+                  </div>
+                  <div class="btn-group">
+                    ${(strataOn || strataStarting)
+                      ? `<button type="button" class="btn btn-warn-xs btn-xs" ${!isOnline ? 'disabled' : ''} onclick="stopStrataOnNode('${safeNodeIdAttr}', this)">🛑 Tắt Strata</button>`
+                      : (strataInstalled
+                        ? `<button type="button" class="btn btn-accent btn-xs" ${!isOnline ? 'disabled' : ''} onclick="startStrataOnNode('${safeNodeIdAttr}', this)">▶️ Bật Strata</button>`
+                        : `<button type="button" class="btn btn-accent btn-xs" ${!isOnline ? 'disabled' : ''} onclick="installStrataOnNode('${safeNodeIdAttr}', this)">⚡ Cài Strata AI</button>`)}
+                  </div>
+                  <details data-ai-panel="${escapeHtml(stPanelKey)}" ${stOpenAttr} ontoggle="if(this.open){openAiTuningPanels.add('${escapeJsAttr(stPanelKey)}')}else{openAiTuningPanels.delete('${escapeJsAttr(stPanelKey)}')}">
+                    <summary class="clickable small-text">⚙️ <strong>Cấu hình chuyên sâu Strata</strong> (Chọn VGA, Tự ngủ dọn RAM, Port, LAN/Local, Extra Args)</summary>
+                    <div class="ai-tuning-grid">
+                      <label>
+                        <span>VGA chạy Strata (--gpu)</span>
+                        <select id="st-gpu-${safeNodeId}">${stGpuSelectHtml}</select>
+                      </label>
+                      <label>
+                        <span>Tự ngủ &amp; dọn RAM khi rảnh</span>
+                        <select id="st-idle-${safeNodeId}">
+                          <option value="0" ${curIdleMin === 0 ? 'selected' : ''}>Tắt (Chạy 24/24)</option>
+                          <option value="5" ${curIdleMin === 5 ? 'selected' : ''}>5 phút</option>
+                          <option value="10" ${curIdleMin === 10 ? 'selected' : ''}>10 phút</option>
+                          <option value="15" ${curIdleMin === 15 ? 'selected' : ''}>15 phút</option>
+                          <option value="30" ${curIdleMin === 30 ? 'selected' : ''}>30 phút</option>
+                          <option value="60" ${curIdleMin === 60 ? 'selected' : ''}>60 phút</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>Phạm vi mạng (--access)</span>
+                        <select id="st-access-${safeNodeId}">
+                          <option value="lan" ${stCfg.access !== 'local' ? 'selected' : ''}>LAN (lan — chia sẻ Swarm)</option>
+                          <option value="local" ${stCfg.access === 'local' ? 'selected' : ''}>Chỉ máy này (local)</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>Cổng dịch vụ (--port)</span>
+                        <input id="st-port-${safeNodeId}" type="number" min="1025" max="65535" value="${Number(stCfg.port) || 11435}" />
+                      </label>
+                      <label style="grid-column:1 / -1;">
+                        <span>Tham số dòng lệnh thêm (VD: --ctx-size 32768)</span>
+                        <input id="st-extra-${safeNodeId}" type="text" maxlength="160" value="${escapeHtml(stCfg.extraArgs || '')}" placeholder="VD: --ctx-size 32768" />
+                      </label>
+                    </div>
+                    <div class="btn-group mt-8" style="justify-content:flex-end;">
+                      <button type="button" class="btn btn-secondary btn-xs" ${!isOnline ? 'disabled' : ''} onclick="saveNodeStrataConfig('${safeNodeIdAttr}', false, this)">💾 Lưu cấu hình Strata</button>
+                      <button type="button" class="btn btn-primary btn-xs" ${!isOnline || !strataInstalled ? 'disabled' : ''} onclick="saveNodeStrataConfig('${safeNodeIdAttr}', true, this)">🔄 Lưu &amp; Khởi động lại Strata</button>
+                    </div>
+                  </details>
+                </div>`;
+
+              return `
+                <div class="ai-station-card ${isOnline ? '' : 'offline'}">
+                  <div class="ai-station-head">
+                    <span class="node-title">${rawNode.slot ? `<span class="node-slot-tag">/${rawNode.slot}</span> ` : ''}🤖 ${escapeHtml(r.nodeName)}</span>
+                    ${enginePill}
+                  </div>
+                  <div class="node-meta">
+                    🎮 ${escapeHtml(gpuSummary)} • 🧠 RAM: ${r.ramGb} GB
+                  </div>
+                  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between;">
+                    <div class="btn-group" style="flex-wrap:wrap;">
+                      <button type="button" class="${modeBtnCls('ollama')}" ${!isOnline ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'ollama', { manageRuntime: true, syncLeadAi: ${syncLead} })">🦙 Chỉ Ollama</button>
+                      <button type="button" class="${modeBtnCls('strata')}" ${!isOnline || !strataInstalled ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'strata', { manageRuntime: true, syncLeadAi: ${syncLead} })">⚡ Chỉ Strata</button>
+                      <button type="button" class="${modeBtnCls('none')}" ${!isOnline ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'none', { manageRuntime: true, syncLeadAi: ${syncLead} })">⛔ Tắt Local AI</button>
+                      <button type="button" class="${modeBtnCls('auto')}" ${!isOnline ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'auto', { manageRuntime: true, syncLeadAi: ${syncLead} })">🤖 Tự động</button>
+                    </div>
+                    <div class="btn-group" style="flex-wrap:wrap;">
+                      <span class="muted small-text">Vai trò:</span>
+                      <select ${!isOnline ? 'disabled' : ''} onchange="setNodeAiRole('${safeNodeIdAttr}', this.value)" style="padding:4px 8px;font-size:0.78rem;">${roleOpts}</select>
+                      ${cliTags}
+                      <button type="button" class="btn btn-danger btn-xs" ${!isOnline ? 'disabled' : ''} onclick="emergencyStopAndCleanNode('${safeNodeIdAttr}', '${safeNodeNameAttr}')" title="Ngắt ngay mọi tác vụ AI & dọn RAM/VRAM nếu máy quá tải">🛑 Dừng khẩn cấp (Quá tải)</button>
+                    </div>
+                  </div>
+                  ${ollamaSubpanel}
+                  ${strataSubpanel}
+                </div>`;
+            })
             .join('');
-
-          const safeNodeIdAttr = escapeJsAttr(r.nodeId);
-          const safeNodeNameAttr = escapeJsAttr(r.nodeName);
-          const switchingEntry = switchingModelNodes.get(r.nodeId);
-          const isSwitching = Boolean(switchingEntry);
-          const displayActiveModel = switchingEntry?.model || r.activeModel || '';
-          const installedModels = r.models || [];
-          const hasExactMatch = installedModels.includes(displayActiveModel);
-          const modelChipsHtml = installedModels.length > 0
-            ? `<div class="fleet-model-chips">${installedModels.map((m) => `<button type="button" class="btn btn-xs ${m === displayActiveModel ? 'btn-primary is-active' : 'btn-ghost'}" ${isSwitching ? 'disabled' : ''} onclick="switchNodeModel('${safeNodeIdAttr}', '${escapeJsAttr(m)}')">${m === displayActiveModel ? '★ ' : ''}${escapeHtml(m)}</button>`).join('')}</div>`
-            : '';
-
-          const selectOptsHtml = installedModels.length > 0
-            ? `${!hasExactMatch ? '<option value="" disabled selected>— Chọn model —</option>' : ''}${installedModels.map((m) => `<option value="${escapeHtml(m)}" ${m === displayActiveModel ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}`
-            : '<option value="">Chưa có model</option>';
-
-          const modelSection = r.ollamaAvailable
-            ? `
-              <div class="pair-inline-form">
-                <select id="fleet-model-${escapeHtml(r.nodeId)}" style="flex:1" ${isSwitching ? 'disabled' : ''} onchange="switchNodeModel('${safeNodeIdAttr}', this.value, { selectEl: this })">
-                  ${selectOptsHtml}
-                </select>
-                <button type="button" class="btn btn-primary btn-xs" ${isSwitching ? 'disabled' : ''} onclick="switchNodeModel('${safeNodeIdAttr}')">${isSwitching ? '⏳ Đang nạp...' : '🔄 Nạp'}</button>
-                <button type="button" class="btn btn-ghost btn-xs" ${isSwitching ? 'disabled' : ''} onclick="unloadNodeModel('${safeNodeIdAttr}')">🧹 Xả VRAM</button>
-                <button type="button" class="btn btn-secondary btn-xs" onclick="pullNodeModel('${safeNodeIdAttr}', '${safeNodeNameAttr}')">⬇️ Tải model</button>
-              </div>
-              ${modelChipsHtml}
-              <form id="pull-box-${escapeHtml(r.nodeId)}" class="pair-inline-form hidden mt-6" onsubmit="event.preventDefault(); submitPullNodeModel('${safeNodeIdAttr}', '${safeNodeNameAttr}')">
-                <input id="pull-input-${escapeHtml(r.nodeId)}" type="text" list="pull-model-suggestions" placeholder="Tên model Ollama (vd: qwen2.5-coder:7b, qwen3:8b, gemma3:4b)..." style="flex:1" />
-                <button type="submit" class="btn btn-primary btn-xs">⬇️ Bắt đầu tải</button>
-                <button type="button" class="btn btn-ghost btn-xs" onclick="hidePullNodeModel('${safeNodeIdAttr}')">✖</button>
-              </form>`
-            : `
-              <div class="node-actions">
-                <button type="button" class="btn btn-accent btn-xs" onclick="startNodeOllama('${safeNodeIdAttr}')">▶ Bật Ollama trên ${escapeHtml(r.nodeName)}</button>
-              </div>`;
-
-          return `
-            <div class="node-item">
-              <div class="node-top">
-                <span class="node-title">🤖 ${escapeHtml(r.nodeName)}</span>
-                <span class="pill ${r.ollamaAvailable ? 'pill-idle' : 'pill-off'}">${r.ollamaAvailable ? `Ollama: ${escapeHtml(displayActiveModel || 'Sẵn sàng')}${isSwitching ? ' (đang nạp...)' : ''}` : 'Ollama đang tắt'}</span>
-              </div>
-              <div class="node-meta">
-                GPU: ${escapeHtml(r.gpu)} (${r.vramGb} GB VRAM) • RAM: ${r.ramGb} GB
-              </div>
-              <div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                <span class="muted">Vai trò AI:</span>
-                <select onchange="setNodeAiRole('${escapeHtml(r.nodeId)}', this.value)" style="padding:4px 8px;font-size:0.78rem;">${roleOpts}</select>
-                ${cliTags}
-              </div>
-              ${modelSection}
-            </div>`;
-        })
-        .join('');
     }
 
-    // 2. Populate Lead AI & Host Project selectors in Tab 5
+    // 2. Populate Lead AI selector (Ollama + Strata + CLIs)
     const leadSel = document.getElementById('swarm-lead-select');
-    if (leadSel) {
+    if (leadSel && document.activeElement !== leadSel) {
       const prev = leadSel.value;
       const opts = [];
       for (const r of roster) {
         if (r.ollamaAvailable) {
-          for (const m of r.models) {
+          for (const m of r.models || []) {
             opts.push({
               val: JSON.stringify({ nodeId: r.nodeId, engine: 'local-ai', model: m }),
-              label: `🧠 ${r.nodeName} • Ollama: ${m}`
+              label: `🦙 ${r.nodeName} • Ollama: ${m}`
+            });
+          }
+        }
+        if (r.strataAvailable) {
+          const stModels = (r.strataModels || []).length > 0 ? r.strataModels : ['auto'];
+          for (const sm of stModels) {
+            opts.push({
+              val: JSON.stringify({ nodeId: r.nodeId, engine: 'strata', model: sm }),
+              label: `⚡ ${r.nodeName} • Strata: ${sm}`
             });
           }
         }
         for (const c of r.clis || []) {
           opts.push({
             val: JSON.stringify({ nodeId: r.nodeId, engine: c, model: c }),
-            label: `⚡ ${r.nodeName} • CLI: ${c.toUpperCase()}`
+            label: `🤖 ${r.nodeName} • CLI: ${c.toUpperCase()}`
           });
         }
       }
@@ -5697,21 +5965,6 @@ function renderMobileChatAndSwarm() {
         });
         if (found) leadSel.value = found.val;
       }
-    }
-
-    const projSel = document.getElementById('swarm-project-select');
-    if (projSel) {
-      const prev = projSel.value;
-      const opts = ['<option value="">💬 Điều phối tự do (không gắn dự án)</option>'];
-      for (const r of roster) {
-        for (const p of r.projects || []) {
-          opts.push(
-            `<option value="${escapeHtml(JSON.stringify({ hostNodeId: r.nodeId, projectId: p.id }))}">📁 ${escapeHtml(r.nodeName)} / ${escapeHtml(p.name)}</option>`
-          );
-        }
-      }
-      projSel.innerHTML = opts.join('');
-      if (prev && Array.from(projSel.options).some((o) => o.value === prev)) projSel.value = prev;
     }
   }
 
@@ -6108,14 +6361,120 @@ window.setNodeAiRole = async function (nodeId, aiRole) {
   }
 };
 
-document.getElementById('btn-copy-pin').addEventListener('click', async () => {
+window.saveNodeOllamaConfig = async function (nodeId, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = '⏳ Đang lưu...';
+  }
+  try {
+    const payload = {
+      targetNodeId: nodeId,
+      section: 'ollama',
+      ollamaNumCtx: Number(document.getElementById(`ol-ctx-${nodeId}`)?.value || 0),
+      chatContextMessages: Number(document.getElementById(`ol-turns-${nodeId}`)?.value || 16),
+      reloadModel: Boolean(document.getElementById(`ol-reload-${nodeId}`)?.checked),
+      applySystemEnv: true,
+      restartOllama: false,
+      ollama: {
+        flashAttention: String(document.getElementById(`ol-flash-${nodeId}`)?.value || ''),
+        kvCacheType: String(document.getElementById(`ol-kv-${nodeId}`)?.value || ''),
+        keepAlive: String(document.getElementById(`ol-keep-${nodeId}`)?.value || ''),
+        numParallel: Number(document.getElementById(`ol-par-${nodeId}`)?.value || 0),
+        maxLoadedModels: Number(document.getElementById(`ol-maxload-${nodeId}`)?.value || 0),
+        cudaVisibleDevices: String(document.getElementById(`ol-cuda-${nodeId}`)?.value || '')
+      }
+    };
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/local-ai-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Không lưu được cấu hình Ollama');
+    const note = data.systemEnvResult?.requiresManualSudo
+      ? ' (Đã lưu vào TunLink; các biến systemd hệ thống cần khởi động lại Ollama có quyền sudo nếu đổi GPU/KV Cache)'
+      : '';
+    showToast(`✅ Đã lưu cấu hình chuyên sâu Ollama!${note}`);
+    lastAiFleetFp = '';
+    await fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = origText;
+    }
+  }
+};
+
+window.saveNodeStrataConfig = async function (nodeId, restartStrata = false, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = restartStrata ? '⏳ Đang khởi động lại...' : '⏳ Đang lưu...';
+  }
+  try {
+    const payload = {
+      targetNodeId: nodeId,
+      section: 'strata',
+      strataIdleAutoStopMin: Number(document.getElementById(`st-idle-${nodeId}`)?.value || 0),
+      restartStrata: Boolean(restartStrata),
+      strata: {
+        gpuIds: String(document.getElementById(`st-gpu-${nodeId}`)?.value || ''),
+        access: String(document.getElementById(`st-access-${nodeId}`)?.value || 'lan'),
+        port: Number(document.getElementById(`st-port-${nodeId}`)?.value || 11435),
+        extraArgs: String(document.getElementById(`st-extra-${nodeId}`)?.value || '')
+      }
+    };
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/local-ai-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Không lưu được cấu hình Strata');
+    showToast(restartStrata
+      ? '🔄 Đã lưu cấu hình Strata & gửi lệnh khởi động lại dịch vụ!'
+      : '✅ Đã lưu cấu hình chuyên sâu Strata AI!');
+    lastAiFleetFp = '';
+    await fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = origText;
+    }
+  }
+};
+
+document.getElementById('chk-ai-auto-model-switch')?.addEventListener('change', async (e) => {
+  const enabled = Boolean(e.target.checked);
+  const targetNodeId = meshData?.selfNodeId || '';
+  if (!targetNodeId) return;
+  try {
+    const res = await fetch('/api/ai-control/local-ai-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId, autoModelSwitch: enabled })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Không cập nhật được');
+    showToast(enabled ? '🔄 Đã bật tự động đổi model theo loại tác vụ' : '🔒 Đã tắt tự động đổi model');
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+});
+
+document.getElementById('btn-copy-pin')?.addEventListener('click', async () => {
   const pin = meshData?.mobileChat?.pin;
   if (!pin) return;
   const ok = await window.tunlinkCopyText(pin);
   showToast(ok ? `📋 Đã copy mã PIN điện thoại: ${pin}` : '⚠️ Không thể copy mã PIN.');
 });
 
-document.getElementById('btn-regen-pin').addEventListener('click', async () => {
+document.getElementById('btn-regen-pin')?.addEventListener('click', async () => {
   const res = await fetch('/api/chat/pin', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -6128,7 +6487,7 @@ document.getElementById('btn-regen-pin').addEventListener('click', async () => {
   }
 });
 
-document.getElementById('swarm-lead-select').addEventListener('change', async (e) => {
+document.getElementById('swarm-lead-select')?.addEventListener('change', async (e) => {
   if (!e.target.value) return;
   try {
     const lead = JSON.parse(e.target.value);
@@ -6148,7 +6507,7 @@ document.getElementById('swarm-lead-select').addEventListener('change', async (e
   } catch {}
 });
 
-document.getElementById('swarm-form').addEventListener('submit', async (e) => {
+document.getElementById('swarm-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const text = document.getElementById('swarm-instruction').value.trim();
   if (!text) return showToast('Vui lòng nhập yêu cầu giao việc.');

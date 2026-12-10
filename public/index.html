@@ -926,62 +926,41 @@
 
           <!-- TAB 2: AI Swarm Hub, Per-Machine Model Switcher & Mobile Chat Access -->
           <div id="tab-ai" class="tab-pane hidden">
-            <!-- LIVE AI ACTIVITY MATRIX & DATA-FLOW MAP -->
-            <section class="card matrix-card" id="ai-matrix-card">
+            <!-- Top Cluster AI Assignment & Lead AI Routing Card -->
+            <section class="card" id="ai-cluster-routing-card">
               <div class="card-head">
-                <h2>🗺️ Bản đồ Ma trận Hoạt động AI (Live)</h2>
-                <div class="btn-group">
-                  <span id="matrix-live-pill" class="pill pill-ok">🟢 Cụm sẵn sàng</span>
-                  <button type="button" id="btn-matrix-clear" class="btn btn-ghost btn-xs">🧹 Xoá luồng cũ</button>
-                </div>
-              </div>
-              <p class="muted small-text">
-                Theo dõi trực tiếp máy nào đang chạy model/CLI nào và luồng dữ liệu thực tế (<strong>lấy data dự án</strong>, <strong>xử lý AI</strong>, <strong>gọi/nhận External API</strong>, <strong>gửi file patch</strong>, <strong>điều khiển Android</strong>).
-              </p>
-
-              <!-- Node Matrix Grid: Machine Name + Icon + Active Model + Live Task -->
-              <div id="ai-matrix-nodes" class="matrix-nodes-grid mt-12"></div>
-
-              <!-- Animated Live Data-Flow Lanes -->
-              <div class="matrix-flows-wrap mt-12">
-                <div class="matrix-flows-head">
-                  <strong class="small-text">⚡ Luồng tác vụ &amp; dữ liệu trực tiếp (Gửi file • Lấy data • Gọi API • Xử lý AI)</strong>
-                  <span id="matrix-flow-count" class="muted small-text">0 luồng</span>
-                </div>
-                <div id="ai-matrix-flows" class="matrix-flows-list"></div>
-              </div>
-            </section>
-
-            <section class="card card-security mt-12">
-              <div class="card-head">
-                <h2>📱 Giao việc AI trên Điện thoại (/chat)</h2>
-                <a href="/chat" class="btn btn-primary btn-xs">💬 Mở giao diện Chat toàn màn hình</a>
-              </div>
-              <p class="muted small-text">
-                Đăng nhập Website TunLink 1 lần trên điện thoại là dùng luôn cả Website và bảng Chat AI (không cần nhập thêm PIN). Vẫn giữ mã PIN dự phòng nếu cần:
-              </p>
-              <div class="key-box">
                 <div>
-                  <span class="muted">Mã PIN dự phòng: </span>
-                  <code id="mobile-pin-display">------</code>
+                  <h2>🧠 Cấu hình AI Swarm &amp; Local AI (Ollama / Strata)</h2>
+                  <span class="muted small-text">Chọn máy nào chạy động cơ AI nào, đổi model &amp; tinh chỉnh chuyên sâu Ollama / Strata từng máy. Giao việc trực tiếp &amp; trên điện thoại thực hiện tại Chat AI (<code>/chat</code>).</span>
                 </div>
                 <div class="btn-group">
-                  <button type="button" id="btn-copy-pin" class="btn btn-xs">Copy PIN</button>
-                  <button type="button" id="btn-regen-pin" class="btn btn-xs btn-secondary">🔄 Đổi PIN</button>
+                  <a href="/chat" class="btn btn-primary btn-xs">💬 Giao việc tại Chat AI (/chat)</a>
+                  <button type="button" class="btn btn-accent btn-xs" onclick="switchWorkspaceTab('tab-model-lab')">🧪 Model Lab</button>
+                  <button type="button" class="btn btn-secondary btn-xs" onclick="switchWorkspaceTab('tab-aipool')">🔑 Kho API &amp; Xoay vòng</button>
                 </div>
               </div>
-              <div id="mobile-urls-box" class="files-list mt-8"></div>
+              <div class="form-row mt-12" style="align-items:end;">
+                <label style="flex:1;min-width:240px;">
+                  <span>AI Điều phối trưởng mặc định (Lead AI cho Chat &amp; Swarm)</span>
+                  <select id="swarm-lead-select"></select>
+                </label>
+                <label class="checkbox-inline" style="padding:8px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel-2);">
+                  <input type="checkbox" id="chk-ai-auto-model-switch" checked />
+                  <span>Tự động đổi model theo loại tác vụ</span>
+                </label>
+              </div>
             </section>
 
+            <!-- Main Per-Machine AI Assignment & Deep Ollama / Strata Configuration -->
             <section class="card mt-12">
               <div class="card-head">
-                <h2>🎛️ Quản lý Model Local AI & AI CLIs từng máy</h2>
-                <div class="btn-group">
-                  <span class="muted small-text" style="margin:0;">Đổi model, xả VRAM & tải model mới</span>
-                  <button type="button" class="btn btn-accent btn-xs" onclick="switchWorkspaceTab('tab-model-lab')">🧪 Test &amp; So sánh Model</button>
+                <div>
+                  <h2>🎛️ Máy chạy AI &amp; Cấu hình chuyên sâu Ollama / Strata từng máy</h2>
+                  <span class="muted small-text">Chọn độc quyền Ollama hoặc Strata cho từng máy, chọn VGA (Multi-GPU), ngữ cảnh (Context), KV Cache, Flash Attention và chế độ tự dọn RAM.</span>
                 </div>
+                <button type="button" class="btn btn-ghost btn-xs" onclick="lastAiFleetFp=''; fetchMesh();">🔄 Làm mới</button>
               </div>
-              <div id="ai-fleet-list" class="nodes-list">
+              <div id="ai-fleet-list" class="ai-station-grid mt-12">
                 <p class="muted">Đang tải danh sách AI trên các máy...</p>
               </div>
               <datalist id="pull-model-suggestions">
@@ -994,99 +973,31 @@
               </datalist>
             </section>
 
-            <section class="card mt-12">
-              <div class="card-head">
-                <h2>🧠 Giao việc tự chia đa máy (AI Swarm Orchestrator)</h2>
-                <span id="swarm-status-pill" class="pill pill-idle">Sẵn sàng</span>
+            <!-- Collapsed Live AI Activity Matrix -->
+            <details class="card matrix-card mt-12" id="ai-matrix-card">
+              <summary class="clickable card-head" style="margin-bottom:0;">
+                <span><strong>🗺️ Bản đồ Ma trận Hoạt động AI (Live)</strong></span>
+                <div class="btn-group">
+                  <span id="matrix-live-pill" class="pill pill-ok">🟢 Cụm sẵn sàng</span>
+                  <button type="button" id="btn-matrix-clear" class="btn btn-ghost btn-xs" onclick="event.stopPropagation()">🧹 Xoá luồng cũ</button>
+                </div>
+              </summary>
+              <p class="muted small-text mt-8">
+                Theo dõi trực tiếp máy nào đang chạy model/CLI nào và luồng dữ liệu thực tế.
+              </p>
+              <div id="ai-matrix-nodes" class="matrix-nodes-grid mt-12"></div>
+              <div class="matrix-flows-wrap mt-12">
+                <div class="matrix-flows-head">
+                  <strong class="small-text">⚡ Luồng tác vụ &amp; dữ liệu trực tiếp</strong>
+                  <span id="matrix-flow-count" class="muted small-text">0 luồng</span>
+                </div>
+                <div id="ai-matrix-flows" class="matrix-flows-list"></div>
               </div>
-              <form id="swarm-form" class="task-form">
-                <div class="form-row">
-                  <label id="swarm-target-swarm-wrap" class="hidden">
-                    <span>🐝 Swarm thực thi</span>
-                    <select id="swarm-target-swarm-select"></select>
-                  </label>
-                  <label>
-                    <span>AI Điều phối trưởng (Lead)</span>
-                    <select id="swarm-lead-select"></select>
-                  </label>
-                  <label>
-                    <span>Dự án Host cần phát triển</span>
-                    <select id="swarm-project-select"></select>
-                  </label>
-                  <label>
-                    <span>Chế độ</span>
-                    <select id="swarm-mode-select">
-                      <option value="swarm">🤖 Tự chia việc & đồng bộ về Host</option>
-                      <option value="direct">💬 Hỏi trực tiếp AI đã chọn</option>
-                    </select>
-                  </label>
-                </div>
-                <label class="full-width">
-                  <span>Yêu cầu công việc</span>
-                  <textarea id="swarm-instruction" rows="3" placeholder="VD: Xây dựng trang thống kê mới gồm backend API và giao diện bảng biểu, sau đó cập nhật vào dự án host..."></textarea>
-                </label>
-                <div class="form-footer">
-                  <span class="muted">Đồng bộ chung lịch sử với Mobile Chat</span>
-                  <button type="submit" id="btn-run-swarm" class="btn btn-primary">🚀 Giao cho AI Điều phối</button>
-                </div>
-              </form>
-
-              <div id="swarm-jobs-list" class="history-list mt-12"></div>
-            </section>
-
-            <details class="card mt-12">
-              <summary class="clickable"><strong>⚡ Giao việc trực tiếp cho 1 máy (Ollama / Antigravity / Claude / OpenCode / Codex / Gemini)</strong></summary>
-              <form id="task-form" class="task-form mt-12">
-                <div class="form-row">
-                  <label>
-                    <span>Máy thực thi</span>
-                    <select id="select-node"></select>
-                  </label>
-                  <label>
-                    <span>Thư mục / Dự án</span>
-                    <select id="select-project"></select>
-                  </label>
-                  <label>
-                    <span>Engine xử lý</span>
-                    <select id="select-engine">
-                      <option value="auto-rotate">🔄 Tự xoay vòng CLI / Tài khoản (Tiết kiệm token)</option>
-                      <option value="external-api">☁️ API bên ngoài (Dùng chung mạng, 0% RAM/GPU)</option>
-                      <option value="local-ai">Local AI (Ollama model của máy)</option>
-                      <option value="agy">Antigravity CLI (agy)</option>
-                      <option value="claude">Claude Code CLI (claude)</option>
-                      <option value="opencode">OpenCode CLI (opencode)</option>
-                      <option value="codex">Codex CLI (codex)</option>
-                      <option value="gemini">Gemini CLI (gemini)</option>
-                      <option value="shell">Shell Command</option>
-                    </select>
-                  </label>
-                </div>
-                <label class="full-width">
-                  <span>Yêu cầu trực tiếp</span>
-                  <textarea id="input-instruction" rows="3" placeholder="Nhập lệnh hoặc yêu cầu chỉnh sửa..."></textarea>
-                </label>
-                <div class="form-footer">
-                  <label class="checkbox-inline">
-                    <input type="checkbox" id="chk-continue" />
-                    <span>Tiếp tục ngữ cảnh trước (-c / --continue)</span>
-                  </label>
-                  <button type="submit" id="btn-run-task" class="btn btn-secondary">▶ Chạy tác vụ đơn</button>
-                </div>
-              </form>
-
-              <div id="live-result" class="result-box hidden">
-                <div class="result-head">
-                  <strong id="res-title">Kết quả</strong>
-                  <span id="res-meta" class="muted"></span>
-                </div>
-                <pre id="res-output"></pre>
-                <div id="res-git" class="git-box hidden"></div>
-              </div>
-              <span id="dispatch-status" class="hidden"></span>
             </details>
 
+            <!-- Collapsed Inter-AI Bus & History -->
             <details class="card mt-12">
-              <summary class="clickable"><strong>📡 Kênh giao tiếp liên-AI (Inter-AI Bus) & Lịch sử tác vụ</strong></summary>
+              <summary class="clickable"><strong>📡 Kênh giao tiếp liên-AI (Inter-AI Bus) &amp; Lịch sử tác vụ</strong></summary>
               <div id="aibus-list" class="files-list mt-12"></div>
               <div class="divider"></div>
               <div id="history-list" class="history-list">
@@ -4428,7 +4339,7 @@
       </a>
       <button type="button" class="mob-nav-btn" data-mob-view="tab-ai">
         <span class="mob-ic">🧠</span>
-        <span>AI Swarm</span>
+        <span>Model AI</span>
       </button>
       <button type="button" class="mob-nav-btn" data-mob-view="fleet">
         <span class="mob-ic">🧩</span>
