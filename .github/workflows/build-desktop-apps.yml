@@ -62,7 +62,7 @@ jobs:
             desktop/dist/TunLink-Desktop-linux-x86_64.tar.gz
 
   build-macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout TunLink
         uses: actions/checkout@v4
@@ -101,6 +101,7 @@ jobs:
 
   publish-desktop-release:
     needs: [build-linux, build-macos]
+    if: always() && (needs.build-linux.result == 'success' || needs.build-macos.result == 'success')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout TunLink
@@ -114,31 +115,39 @@ jobs:
 
       - name: Generate desktop-version.json
         run: |
-          VERSION=$(node -e "console.log(require('./package.json').version)")
-          NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          SHORT_SHA=$(echo "${GITHUB_SHA}" | cut -c1-7)
-          DEB_SHA=$(sha256sum release-assets/TunLink-Desktop-amd64.deb | awk '{print $1}')
-          DEB_SIZE=$(stat -c%s release-assets/TunLink-Desktop-amd64.deb)
-          TAR_SHA=$(sha256sum release-assets/TunLink-Desktop-linux-x86_64.tar.gz | awk '{print $1}')
-          TAR_SIZE=$(stat -c%s release-assets/TunLink-Desktop-linux-x86_64.tar.gz)
-          DMG_SHA=$(sha256sum release-assets/TunLink-Desktop-macos-universal.dmg | awk '{print $1}')
-          DMG_SIZE=$(stat -c%s release-assets/TunLink-Desktop-macos-universal.dmg)
-          ZIP_SHA=$(sha256sum release-assets/TunLink-Desktop-macos-universal.zip | awk '{print $1}')
-          ZIP_SIZE=$(stat -c%s release-assets/TunLink-Desktop-macos-universal.zip)
-          cat <<EOF > release-assets/desktop-version.json
-          {
-            "version": "${VERSION}",
-            "commit": "${SHORT_SHA}",
-            "builtAt": "${NOW}",
-            "artifacts": {
-              "linuxDeb": { "file": "TunLink-Desktop-amd64.deb", "sha256": "${DEB_SHA}", "sizeBytes": ${DEB_SIZE} },
-              "linuxTar": { "file": "TunLink-Desktop-linux-x86_64.tar.gz", "sha256": "${TAR_SHA}", "sizeBytes": ${TAR_SIZE} },
-              "macosDmg": { "file": "TunLink-Desktop-macos-universal.dmg", "sha256": "${DMG_SHA}", "sizeBytes": ${DMG_SIZE} },
-              "macosZip": { "file": "TunLink-Desktop-macos-universal.zip", "sha256": "${ZIP_SHA}", "sizeBytes": ${ZIP_SIZE} }
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const crypto = require("crypto");
+            const version = JSON.parse(fs.readFileSync("./package.json", "utf8")).version;
+            const entries = {
+              linuxDeb: "TunLink-Desktop-amd64.deb",
+              linuxTar: "TunLink-Desktop-linux-x86_64.tar.gz",
+              macosDmg: "TunLink-Desktop-macos-universal.dmg",
+              macosZip: "TunLink-Desktop-macos-universal.zip"
+            };
+            const artifacts = {};
+            for (const [key, fname] of Object.entries(entries)) {
+              const p = path.join("release-assets", fname);
+              if (fs.existsSync(p)) {
+                const buf = fs.readFileSync(p);
+                artifacts[key] = {
+                  file: fname,
+                  sha256: crypto.createHash("sha256").update(buf).digest("hex"),
+                  sizeBytes: buf.length
+                };
+              }
             }
-          }
-          EOF
-          cat release-assets/desktop-version.json
+            const out = {
+              version,
+              commit: String(process.env.GITHUB_SHA || "").slice(0, 7),
+              builtAt: new Date().toISOString(),
+              artifacts
+            };
+            fs.mkdirSync("release-assets", { recursive: true });
+            fs.writeFileSync("release-assets/desktop-version.json", JSON.stringify(out, null, 2));
+            console.log(JSON.stringify(out, null, 2));
+          '
 
       - name: Publish to GitHub Release (desktop-latest)
         uses: softprops/action-gh-release@v2
@@ -150,8 +159,4 @@ jobs:
             - commit: `${{ github.sha }}`
           make_latest: false
           files: |
-            release-assets/TunLink-Desktop-amd64.deb
-            release-assets/TunLink-Desktop-linux-x86_64.tar.gz
-            release-assets/TunLink-Desktop-macos-universal.dmg
-            release-assets/TunLink-Desktop-macos-universal.zip
-            release-assets/desktop-version.json
+            release-assets/*
