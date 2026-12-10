@@ -275,7 +275,7 @@ import {
 import { ObsidianVaultManager } from './obsidian-vault.mjs';
 import { detectProjectHarnessRecommendation } from './dev-worktree.mjs';
 
-let APP_VERSION = '5.18.71';
+let APP_VERSION = '5.18.72';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -5855,7 +5855,12 @@ async function handleRequest(req, res) {
       );
     }
 
-    if (pathname.startsWith('/api/chat/') && pathname !== '/api/chat/pin') {
+    if (
+      (pathname.startsWith('/api/chat/') ||
+        pathname.startsWith('/api/obsidian/') ||
+        pathname.startsWith('/api/harness/')) &&
+      pathname !== '/api/chat/pin'
+    ) {
       if (!isMobileOrLocalAuthorized(req)) {
         return sendJson(res, 401, { error: 'Vui lòng nhập mã PIN điện thoại để sử dụng Mobile Chat.' });
       }

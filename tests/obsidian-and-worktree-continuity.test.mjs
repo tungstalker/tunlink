@@ -153,6 +153,9 @@ describe('Obsidian Knowledge Vault, Project Harness & Multi-Wave Worktree Contin
     }
 
     const serverSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/server.mjs'), 'utf8');
+    assert.ok(serverSrc.includes("pathname.startsWith('/api/obsidian/')"));
+    assert.ok(serverSrc.includes("pathname.startsWith('/api/harness/')"));
+    assert.ok(serverSrc.includes("(pathname.startsWith('/api/chat/') ||"));
     assert.ok(serverSrc.includes("'/api/obsidian/status'"));
     assert.ok(serverSrc.includes("'/api/obsidian/sync'"));
     assert.ok(serverSrc.includes("'/api/harness/auto-allocate'"));
