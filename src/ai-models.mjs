@@ -1934,13 +1934,26 @@ export async function syncLocalEngineAutostart({
         await execFn('systemctl', ['--user', 'enable', 'strata.service'], { timeout: 4000, env });
         actions.push('Bật tự khởi động Strata (strata.service)');
       } catch {}
+      await execFn('systemctl', ['--user', 'disable', 'basalt.service'], { timeout: 4000, env }).catch(() => {});
+      await execFn('systemctl', ['--user', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
+      await execFn('sudo', ['-n', 'systemctl', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
+    } else if (target === 'basalt') {
+      try {
+        await execFn('systemctl', ['--user', 'enable', 'basalt.service'], { timeout: 4000, env });
+        actions.push('Bật tự khởi động Basalt (basalt.service)');
+      } catch {}
+      await execFn('systemctl', ['--user', 'disable', 'strata.service'], { timeout: 4000, env }).catch(() => {});
       await execFn('systemctl', ['--user', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
       await execFn('sudo', ['-n', 'systemctl', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
     } else {
-      // Never leave Strata auto-starting at boot unless the user explicitly selected Strata
+      // Never leave Strata or Basalt auto-starting at boot unless the user explicitly selected it
       try {
         await execFn('systemctl', ['--user', 'disable', 'strata.service'], { timeout: 4000, env });
         actions.push('Đã tắt tự khởi động Strata khi mở máy');
+      } catch {}
+      try {
+        await execFn('systemctl', ['--user', 'disable', 'basalt.service'], { timeout: 4000, env });
+        actions.push('Đã tắt tự khởi động Basalt khi mở máy');
       } catch {}
       if (target === 'ollama') {
         await execFn('systemctl', ['--user', 'enable', 'ollama'], { timeout: 3000, env }).catch(() => {});
@@ -1990,25 +2003,579 @@ export async function stopLocalStrata(strataUrl = DEFAULT_STRATA_URL, { disableA
   };
 }
 
+// =========================================================
+// Basalt Local AI Engine (:11436) — NVIDIA Blackwell NVFP4 MoE
+// =========================================================
+export const DEFAULT_BASALT_URL = 'http://127.0.0.1:11436';
+
+export function getBasaltInstallDir() {
+  if (process.platform === 'win32') {
+    return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'TunLink', 'basalt');
+  }
+  return path.join(os.homedir(), '.local', 'share', 'tunlink-basalt');
+}
+
+export function findBasaltBinary(env = getEnhancedEnv()) {
+  const fromPath = findExecutableInPath('basalt', env);
+  if (fromPath) return fromPath;
+  const installDir = getBasaltInstallDir();
+  const exeName = process.platform === 'win32' ? 'basalt.exe' : 'basalt';
+  const candidates = [
+    path.join(os.homedir(), '.local', 'bin', exeName),
+    path.join(installDir, 'bin', exeName),
+    path.join(installDir, exeName)
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+    } catch {}
+  }
+  return null;
+}
+
+function readBasaltInstalledVersion(binPath) {
+  const dirs = [getBasaltInstallDir()];
+  if (binPath) {
+    dirs.unshift(path.dirname(binPath), path.resolve(path.dirname(binPath), '..'));
+  }
+  for (const d of dirs) {
+    try {
+      const vf = path.join(d, '.basalt-version');
+      if (fs.existsSync(vf)) {
+        const raw = fs.readFileSync(vf, 'utf8').trim().replace(/^v/i, '');
+        if (raw) return raw;
+      }
+    } catch {}
+  }
+  return '';
+}
+
+export function normalizeBasaltBaseUrl(rawUrl) {
+  const raw = String(rawUrl || '').trim();
+  if (!raw) return DEFAULT_BASALT_URL;
+  const withProto = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+  try {
+    const u = new URL(withProto);
+    if (u.hostname === '0.0.0.0' || u.hostname === '::' || u.hostname === '[::]') {
+      u.hostname = '127.0.0.1';
+    }
+    const cleanPath = u.pathname.replace(/\/+$/, '').replace(/\/v1$/i, '');
+    u.pathname = cleanPath || '/';
+    return u.toString().replace(/\/+$/, '');
+  } catch {
+    return withProto.replace(/\/+$/, '').replace(/\/v1$/i, '');
+  }
+}
+
+export function getBasaltCandidateUrls(basaltUrl) {
+  const configured = normalizeBasaltBaseUrl(basaltUrl || process.env.BASALT_URL || DEFAULT_BASALT_URL);
+  let parsed;
+  try {
+    parsed = new URL(configured);
+  } catch {
+    return [configured];
+  }
+  const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+  const rawInput = String(basaltUrl || '').trim();
+  if ((rawInput && port !== '11436') || !isLocalOllamaHostname(parsed.hostname)) {
+    return [configured];
+  }
+  const candidates = [configured];
+  const add = (url) => {
+    const norm = normalizeBasaltBaseUrl(url);
+    if (norm && !candidates.includes(norm)) candidates.push(norm);
+  };
+  add('http://127.0.0.1:11436');
+  add('http://localhost:11436');
+  add('http://127.0.0.1:8080');
+  return candidates;
+}
+
+async function probeLinuxBasaltServiceStatus() {
+  if (process.platform !== 'linux') {
+    return { serviceActive: false, starting: false, statusDetail: '' };
+  }
+  const env = getEnhancedEnv();
+  try {
+    const { stdout } = await execFileAsync('systemctl', ['--user', 'show', '-p', 'ActiveState', '--value', 'basalt'], { timeout: 1500, env });
+    const st = String(stdout || '').trim().toLowerCase();
+    if (st !== 'active' && st !== 'activating') {
+      return { serviceActive: false, starting: false, statusDetail: '' };
+    }
+    let statusDetail = '';
+    try {
+      const { stdout: jOut } = await execFileAsync(
+        'journalctl',
+        ['--user', '-u', 'basalt.service', '-n', '3', '--no-pager', '-o', 'cat'],
+        { timeout: 1500, env }
+      );
+      const lines = String(jOut || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      if (lines.length > 0) statusDetail = lines[lines.length - 1].slice(0, 180);
+    } catch {}
+    return { serviceActive: true, starting: true, statusDetail };
+  } catch {
+    return { serviceActive: false, starting: false, statusDetail: '' };
+  }
+}
+
+export async function getBasaltDetails(basaltUrl = DEFAULT_BASALT_URL, { apiKey = '', timeoutMs = 2800 } = {}) {
+  const env = getEnhancedEnv();
+  const binPath = findBasaltBinary(env);
+  const installed = Boolean(binPath);
+  let version = readBasaltInstalledVersion(binPath);
+  if (!version && binPath) {
+    try {
+      const { stdout } = await execFileAsync(binPath, ['--version'], { timeout: 1800, windowsHide: true, env });
+      const m = String(stdout || '').match(/v?(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.]+)?)/);
+      if (m) version = m[1];
+    } catch {}
+  }
+
+  const candidates = getBasaltCandidateUrls(basaltUrl);
+  const headers = {};
+  if (apiKey) headers.Authorization = `Bearer ${String(apiKey).trim()}`;
+
+  for (const base of candidates) {
+    const probeTimeout = base.endsWith(':8080') ? Math.min(1100, timeoutMs) : timeoutMs;
+    const started = performance.now();
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), probeTimeout);
+      let res;
+      try {
+        res = await fetch(`${base}/v1/models`, { headers, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+      const latencyMs = Math.max(1, Math.round(performance.now() - started));
+
+      if (res.ok) {
+        const payload = await res.json().catch(() => ({}));
+        const rawList = Array.isArray(payload.data)
+          ? payload.data
+          : (Array.isArray(payload.models) ? payload.models : []);
+        // Guard against non-Basalt generic HTTP servers on :8080 (must have OpenAI object list or basalt header/models)
+        if (base.endsWith(':8080') && !Array.isArray(payload.data) && !installed) {
+          continue;
+        }
+        const models = rawList
+          .map((m) => {
+            const name = String(m?.id || m?.name || '').trim();
+            if (!name) return null;
+            return {
+              name,
+              id: name,
+              ownedBy: m?.owned_by || 'basalt',
+              loaded: true
+            };
+          })
+          .filter(Boolean);
+        return {
+          available: true,
+          installed: true,
+          starting: false,
+          serviceActive: true,
+          statusDetail: '',
+          binPath: binPath || null,
+          version,
+          baseUrl: base,
+          apiBaseUrl: `${base}/v1`,
+          models,
+          loadedModels: models.map((m) => ({ name: m.name, vramGb: 0 })),
+          activeModel: models[0]?.name || 'auto',
+          latencyMs,
+          authRequired: false
+        };
+      }
+    } catch {}
+  }
+
+  let svc = { serviceActive: false, starting: false, statusDetail: '' };
+  if (installed) {
+    svc = await probeLinuxBasaltServiceStatus();
+  }
+
+  return {
+    available: false,
+    installed,
+    starting: Boolean(svc.starting),
+    serviceActive: Boolean(svc.serviceActive),
+    statusDetail: svc.statusDetail || '',
+    binPath: binPath || null,
+    version,
+    baseUrl: candidates[0] || DEFAULT_BASALT_URL,
+    apiBaseUrl: `${candidates[0] || DEFAULT_BASALT_URL}/v1`,
+    models: [],
+    loadedModels: [],
+    activeModel: '',
+    latencyMs: null,
+    authRequired: false
+  };
+}
+
+export function ensureBasaltConfigFile({ port = 11436, access = 'lan', kvCache = 'bf16' } = {}) {
+  const dir = getBasaltInstallDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const cfgPath = path.join(dir, 'basalt_config.json');
+  let existing = {};
+  try {
+    if (fs.existsSync(cfgPath)) {
+      existing = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    }
+  } catch {
+    existing = {};
+  }
+  const cleanPort = (Number.isFinite(Number(port)) && Number(port) >= 1025 && Number(port) <= 65535 && Number(port) !== 11434 && Number(port) !== 11435)
+    ? Math.round(Number(port))
+    : 11436;
+  const host = String(access || 'lan').trim().toLowerCase() === 'local' ? '127.0.0.1' : '0.0.0.0';
+  const merged = {
+    ...(existing && typeof existing === 'object' ? existing : {}),
+    server: {
+      ...((existing?.server && typeof existing.server === 'object') ? existing.server : {}),
+      host,
+      port: cleanPort
+    }
+  };
+  if (kvCache && ['bf16', 'fp8', 'q8'].includes(String(kvCache).toLowerCase())) {
+    merged.kv_cache = String(kvCache).toLowerCase();
+  }
+  fs.writeFileSync(cfgPath, JSON.stringify(merged, null, 2), 'utf8');
+  return { cfgPath, port: cleanPort, host };
+}
+
+export async function updateLinuxBasaltServiceUnit({
+  binPath = '',
+  port = 11436,
+  access = 'lan',
+  gpuIds = '',
+  kvCache = 'bf16',
+  extraArgs = '',
+  execFn = execFileAsync
+} = {}) {
+  if (process.platform !== 'linux') return { ok: false, skipped: true };
+  const env = getEnhancedEnv();
+  const resolvedBin = binPath || findBasaltBinary(env);
+  if (!resolvedBin) return { ok: false, error: 'Chưa tìm thấy lệnh basalt.' };
+
+  const { cfgPath, port: cleanPort } = ensureBasaltConfigFile({ port, access, kvCache });
+  const safeExtra = sanitizeSafeExtraArgs(extraArgs);
+  const args = ['serve', '--config', cfgPath, ...safeExtra];
+  const serviceDir = path.join(os.homedir(), '.config', 'systemd', 'user');
+  const unitPath = path.join(serviceDir, 'basalt.service');
+  const cleanGpu = String(gpuIds || '').trim().toLowerCase().replace(/\s+/g, '');
+  const envLines = [
+    `Environment=PATH=${path.dirname(resolvedBin)}:${path.join(os.homedir(), '.local', 'bin')}:/usr/local/bin:/usr/bin:/bin`
+  ];
+  if (/^\d+(,\d+)*$/.test(cleanGpu)) {
+    envLines.push(`Environment=CUDA_VISIBLE_DEVICES=${cleanGpu}`);
+  }
+  const unitContent = [
+    '[Unit]',
+    `Description=Basalt AI Local Inference Service (TunLink Port ${cleanPort})`,
+    'After=network-online.target',
+    '',
+    '[Service]',
+    'Type=simple',
+    `WorkingDirectory=${getBasaltInstallDir()}`,
+    `ExecStart=${resolvedBin} ${args.join(' ')}`,
+    'Restart=on-failure',
+    'RestartSec=4',
+    ...envLines,
+    '',
+    '[Install]',
+    'WantedBy=default.target',
+    ''
+  ].join('\n');
+
+  try {
+    fs.mkdirSync(serviceDir, { recursive: true });
+    fs.writeFileSync(unitPath, unitContent, 'utf8');
+    await execFn('systemctl', ['--user', 'daemon-reload'], { timeout: 4000, env }).catch(() => {});
+    return { ok: true, unitPath, args, cfgPath };
+  } catch (err) {
+    return { ok: false, error: err.message, args };
+  }
+}
+
+export async function startLocalBasalt(basaltUrl = DEFAULT_BASALT_URL, { basaltConfig = null } = {}) {
+  const current = await getBasaltDetails(basaltUrl);
+  if (current.available) {
+    return {
+      ok: true,
+      message: `Basalt AI đang chạy tại ${current.baseUrl} (${current.models.length} model).`,
+      basalt: current
+    };
+  }
+  const env = getEnhancedEnv();
+  const binPath = findBasaltBinary(env);
+  if (!binPath) {
+    return { ok: false, error: 'Chưa cài đặt Basalt AI trên máy này. Hãy bấm "🪨 Cài Basalt AI" trước.' };
+  }
+
+  let urlPort = 11436;
+  try {
+    urlPort = Number(new URL(normalizeBasaltBaseUrl(basaltUrl)).port) || 11436;
+  } catch {}
+  const effPort = Number(basaltConfig?.port) || urlPort || 11436;
+  const effAccess = basaltConfig?.access || 'lan';
+  const effGpuIds = basaltConfig?.gpuIds || '';
+  const effKv = basaltConfig?.kvCache || 'bf16';
+  const effExtra = basaltConfig?.extraArgs || '';
+
+  const { cfgPath } = ensureBasaltConfigFile({ port: effPort, access: effAccess, kvCache: effKv });
+  const safeExtra = sanitizeSafeExtraArgs(effExtra);
+  const serveArgs = ['serve', '--config', cfgPath, ...safeExtra];
+  const childEnv = { ...env };
+  const cleanGpu = String(effGpuIds || '').trim().toLowerCase().replace(/\s+/g, '');
+  if (/^\d+(,\d+)*$/.test(cleanGpu)) {
+    childEnv.CUDA_VISIBLE_DEVICES = cleanGpu;
+  }
+
+  if (process.platform === 'linux') {
+    await updateLinuxBasaltServiceUnit({
+      binPath,
+      port: effPort,
+      access: effAccess,
+      gpuIds: effGpuIds,
+      kvCache: effKv,
+      extraArgs: effExtra
+    }).catch(() => {});
+    let usedSystemd = false;
+    try {
+      await execFileAsync('systemctl', ['--user', 'start', '--no-block', 'basalt'], { timeout: 6000, env: childEnv });
+      usedSystemd = true;
+    } catch {}
+    if (!usedSystemd) {
+      try {
+        spawn(binPath, serveArgs, {
+          cwd: getBasaltInstallDir(),
+          detached: true,
+          stdio: 'ignore',
+          env: childEnv
+        }).unref();
+      } catch {}
+    }
+  } else {
+    try {
+      spawn(binPath, serveArgs, {
+        cwd: getBasaltInstallDir(),
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: childEnv
+      }).unref();
+    } catch {}
+  }
+
+  let lastCheck = current;
+  for (let i = 0; i < 7; i++) {
+    await new Promise((r) => setTimeout(r, 700));
+    lastCheck = await getBasaltDetails(basaltUrl);
+    if (lastCheck.available) {
+      return {
+        ok: true,
+        message: `Đã bật Basalt AI thành công tại ${lastCheck.baseUrl}!`,
+        basalt: lastCheck
+      };
+    }
+  }
+  if (lastCheck?.starting) {
+    return {
+      ok: true,
+      starting: true,
+      message: `⏳ Basalt đang khởi động tại :${effPort}${lastCheck.statusDetail ? `: ${lastCheck.statusDetail}` : '...'}`,
+      basalt: lastCheck
+    };
+  }
+  return {
+    ok: false,
+    error: `Đã gửi lệnh khởi động Basalt (:${effPort}) nhưng chưa kết nối được (lưu ý Basalt yêu cầu GPU NVIDIA Blackwell sm_120/sm_121).`
+  };
+}
+
+export async function stopLocalBasalt(basaltUrl = DEFAULT_BASALT_URL, { disableAutostart = false } = {}) {
+  let port = '11436';
+  try {
+    port = new URL(normalizeBasaltBaseUrl(basaltUrl)).port || '11436';
+  } catch {}
+  const env = getEnhancedEnv();
+  if (process.platform === 'linux') {
+    if (disableAutostart) {
+      await execFileAsync('systemctl', ['--user', 'disable', '--now', 'basalt.service'], { timeout: 5000, env }).catch(() => {});
+    } else {
+      await execFileAsync('systemctl', ['--user', 'stop', 'basalt'], { timeout: 5000, env }).catch(() => {});
+    }
+    await execFileAsync('pkill', ['-f', 'basalt.*serve'], { timeout: 2500, env }).catch(() => {});
+  } else if (process.platform === 'darwin') {
+    await execFileAsync('pkill', ['-f', 'basalt.*serve'], { timeout: 2500, env }).catch(() => {});
+  } else if (process.platform === 'win32') {
+    await execFileAsync('taskkill', ['/IM', 'basalt.exe', '/F'], { timeout: 4000, windowsHide: true, env }).catch(() => {});
+  }
+  await new Promise((r) => setTimeout(r, 350));
+  const after = await getBasaltDetails(basaltUrl).catch(() => ({ available: false, installed: false, models: [] }));
+  return {
+    ok: !after.available,
+    basalt: after,
+    message: after.available
+      ? `Chưa dừng được Basalt trên cổng ${port}.`
+      : `Đã dừng Basalt AI (:${port}) và giải phóng RAM/VRAM.`
+  };
+}
+
+export function recommendLocalAiEngine(profile = {}) {
+  const gpuName = String(profile?.gpu?.name || profile?.gpu || '').trim();
+  const gpus = Array.isArray(profile?.gpus) ? profile.gpus : (Array.isArray(profile?.gpu?.gpus) ? profile.gpu.gpus : []);
+  const allGpuText = [gpuName, ...gpus.map((g) => g?.name || '')].filter(Boolean).join(' | ');
+  const vramGb = Number(profile?.vramGb ?? profile?.gpu?.vramGb ?? 0) || 0;
+  const ramGb = Number(profile?.ramGb ?? profile?.ram?.totalGb ?? 0) || 0;
+  const platform = String(profile?.platform || '').toLowerCase();
+
+  const isBlackwell = /\b(rtx\s*50\d{2}|rtx\s*pro\s*\d+\s*blackwell|blackwell|gb10|gb200|dgx\s*spark|rtx\s*spark|b100|b200|b300)\b/i.test(allGpuText);
+  const isNvidiaCuda = isBlackwell || /\b(nvidia|geforce|rtx|gtx|quadro|tesla|a100|h100|h200|l40|a6000|a5000|a4000)\b/i.test(allGpuText);
+  const isMac = platform === 'darwin';
+
+  if (isBlackwell) {
+    return {
+      recommended: 'basalt',
+      secondary: 'ollama',
+      gpuClass: 'nvidia-blackwell',
+      basaltCompatible: true,
+      strataCompatible: true,
+      summary: `Phát hiện NVIDIA Blackwell (${gpuName || `${vramGb} GB VRAM`}) — Khuyên dùng 🪨 Basalt (NVFP4 tăng tốc 2–3x) hoặc 🦙 Ollama cho GGUF đa năng.`,
+      engines: {
+        ollama: {
+          tier: 'good',
+          badge: 'Đa năng (GGUF)',
+          reason: 'Chạy mọi model GGUF, pull 1 chạm, ổn định.'
+        },
+        strata: {
+          tier: 'good',
+          badge: 'MoE siêu lớn',
+          reason: 'Chuyên tải MoE cực lớn vượt VRAM.'
+        },
+        basalt: {
+          tier: 'recommended',
+          badge: '★ Khuyến nghị (Blackwell)',
+          reason: 'Tối ưu Tensor Core sm_120/sm_121 + NVFP4 cho RTX 50 / GB10.'
+        }
+      }
+    };
+  }
+
+  if (isNvidiaCuda) {
+    const strataGood = vramGb >= 12 || ramGb >= 48;
+    return {
+      recommended: 'ollama',
+      secondary: strataGood ? 'strata' : '',
+      gpuClass: 'nvidia-cuda',
+      basaltCompatible: false,
+      strataCompatible: true,
+      summary: `GPU ${gpuName || 'NVIDIA'} (${vramGb} GB VRAM • ${ramGb} GB RAM) — Khuyên dùng 🦙 Ollama (${vramGb >= 16 ? 'gánh tốt Q4/IQ3 24GB' : 'gọn nhẹ, ổn định'}). ${strataGood ? 'Hoặc ⚡ Strata nếu chạy MoE vượt VRAM.' : ''} (⚠️ Basalt chỉ hỗ trợ RTX 50 Blackwell).`,
+      engines: {
+        ollama: {
+          tier: 'recommended',
+          badge: '★ Khuyến nghị',
+          reason: `Tối ưu & ổn định nhất cho ${gpuName || 'NVIDIA RTX 20/30/40'}, hỗ trợ ghép đa VGA & GGUF.`
+        },
+        strata: {
+          tier: strataGood ? 'good' : 'caution',
+          badge: strataGood ? 'Tốt cho MoE lớn' : 'Tốn RAM',
+          reason: strataGood ? 'Phù hợp chạy model MoE siêu lớn tràn sang RAM.' : 'Cần nhiều RAM hệ thống để offload chuyên gia MoE.'
+        },
+        basalt: {
+          tier: 'unsupported',
+          badge: '⚠️ Cần RTX 50 (Blackwell)',
+          reason: 'Basalt yêu cầu GPU NVIDIA Blackwell (RTX 5090/5080/5070 hoặc GB10/DGX Spark, sm_120+).'
+        }
+      }
+    };
+  }
+
+  return {
+    recommended: 'ollama',
+    secondary: '',
+    gpuClass: isMac ? 'apple-silicon' : 'amd-intel-cpu',
+    basaltCompatible: false,
+    strataCompatible: !isMac && ramGb >= 16,
+    summary: isMac
+      ? `Máy macOS (${ramGb} GB RAM) — Khuyên dùng 🦙 Ollama (Metal). Strata/Basalt chủ yếu dành cho NVIDIA CUDA Linux/Windows.`
+      : `Không phát hiện GPU NVIDIA Blackwell (${gpuName || 'CPU/iGPU'} • ${ramGb} GB RAM) — Khuyên dùng 🦙 Ollama.`,
+    engines: {
+      ollama: {
+        tier: 'recommended',
+        badge: '★ Khuyến nghị',
+        reason: isMac ? 'Hỗ trợ Metal/Apple Silicon mượt mà nhất.' : 'Chạy tốt cả CPU lẫn GPU phổ thông.'
+      },
+      strata: {
+        tier: (!isMac && ramGb >= 24) ? 'caution' : 'unsupported',
+        badge: isMac ? 'Không ưu tiên' : 'Cần GPU NVIDIA',
+        reason: isMac ? 'Ưu tiên Ollama trên macOS.' : 'Yêu cầu NVIDIA CUDA & RAM lớn.'
+      },
+      basalt: {
+        tier: 'unsupported',
+        badge: '⚠️ Cần RTX 50 (Blackwell)',
+        reason: 'Basalt chỉ chạy trên Linux/Windows có GPU NVIDIA Blackwell.'
+      }
+    }
+  };
+}
+
 export async function switchLocalAiRuntime({
   engine = 'auto',
   ollamaUrl = 'http://127.0.0.1:11434',
   strataUrl = DEFAULT_STRATA_URL,
+  basaltUrl = DEFAULT_BASALT_URL,
   strataConfig = null,
   ollamaConfig = null,
+  basaltConfig = null,
   gpuCount = 1
 } = {}) {
   const target = String(engine || 'auto').trim().toLowerCase();
   const actions = [];
 
-  if (target === 'strata') {
-    const preOllama = await getOllamaDetails(ollamaUrl).catch(() => ({ available: false, loadedModels: [] }));
-    const olStop = await stopLocalOllama(ollamaUrl).catch(() => null);
+  if (target === 'basalt') {
+    const [preOllama, preStrata] = await Promise.all([
+      getOllamaDetails(ollamaUrl).catch(() => ({ available: false, loadedModels: [] })),
+      getStrataDetails(strataUrl).catch(() => ({ available: false, starting: false }))
+    ]);
+    const [olStop, stStop] = await Promise.all([
+      stopLocalOllama(ollamaUrl).catch(() => null),
+      (preStrata.available || preStrata.starting || preStrata.serviceActive)
+        ? stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => null)
+        : Promise.resolve(null)
+    ]);
     if (olStop?.unloaded?.length) {
       actions.push(`Đã giải phóng VRAM Ollama (${olStop.unloaded.join(', ')})`);
     } else if (preOllama.available && !olStop?.ollama?.available) {
       actions.push('Đã dừng Ollama (:11434)');
     }
+    if (stStop?.ok) actions.push('Đã dừng Strata (:11435)');
+    await syncLocalEngineAutostart({ engine: 'basalt' }).catch(() => null);
+    const baStart = await startLocalBasalt(basaltUrl, { basaltConfig }).catch((err) => ({ ok: false, error: err.message }));
+    if (!baStart?.ok) {
+      throw new Error(baStart?.error || 'Không khởi động được Basalt AI (:11436).');
+    }
+    actions.push(baStart.starting
+      ? `Basalt AI đang khởi động (${baStart.basalt?.statusDetail || ':11436'})`
+      : `Basalt AI sẵn sàng tại ${baStart.basalt?.baseUrl || basaltUrl}`);
+  } else if (target === 'strata') {
+    const [preOllama, preBasalt] = await Promise.all([
+      getOllamaDetails(ollamaUrl).catch(() => ({ available: false, loadedModels: [] })),
+      getBasaltDetails(basaltUrl).catch(() => ({ available: false, starting: false }))
+    ]);
+    const [olStop, baStop] = await Promise.all([
+      stopLocalOllama(ollamaUrl).catch(() => null),
+      (preBasalt.available || preBasalt.starting || preBasalt.serviceActive)
+        ? stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => null)
+        : Promise.resolve(null)
+    ]);
+    if (olStop?.unloaded?.length) {
+      actions.push(`Đã giải phóng VRAM Ollama (${olStop.unloaded.join(', ')})`);
+    } else if (preOllama.available && !olStop?.ollama?.available) {
+      actions.push('Đã dừng Ollama (:11434)');
+    }
+    if (baStop?.ok) actions.push('Đã dừng Basalt (:11436)');
     await syncLocalEngineAutostart({ engine: 'strata' }).catch(() => null);
     const stStart = await startLocalStrata(strataUrl, { strataConfig, gpuCount }).catch((err) => ({ ok: false, error: err.message }));
     if (!stStart?.ok) {
@@ -2018,9 +2585,15 @@ export async function switchLocalAiRuntime({
       ? `Strata AI đang nạp model (${stStart.strata?.statusDetail || ':11435'})`
       : `Strata AI sẵn sàng tại ${stStart.strata?.baseUrl || strataUrl}`);
   } else if (target === 'ollama') {
-    const stStop = await stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => null);
+    const [stStop, baStop] = await Promise.all([
+      stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => null),
+      stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => null)
+    ]);
     if (stStop?.ok) {
       actions.push('Đã dừng Strata (:11435) & tắt tự khởi động Strata');
+    }
+    if (baStop?.ok) {
+      actions.push('Đã dừng Basalt (:11436) & tắt tự khởi động Basalt');
     }
     await syncLocalEngineAutostart({ engine: 'ollama' }).catch(() => null);
     const olStart = await startLocalOllama(ollamaUrl, { ollamaConfig }).catch((err) => ({ ok: false, error: err.message }));
@@ -2029,31 +2602,37 @@ export async function switchLocalAiRuntime({
     }
     actions.push(`Ollama sẵn sàng (${(olStart.ollama?.models || []).length} model)`);
   } else if (target === 'none') {
-    const [stStop, olStop] = await Promise.all([
+    const [stStop, baStop, olStop] = await Promise.all([
       stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => null),
+      stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => null),
       stopLocalOllama(ollamaUrl).catch(() => null)
     ]);
     await syncLocalEngineAutostart({ engine: 'none' }).catch(() => null);
     if (stStop?.ok) actions.push('Đã dừng & tắt tự khởi động Strata (:11435)');
+    if (baStop?.ok) actions.push('Đã dừng & tắt tự khởi động Basalt (:11436)');
     if (olStop?.ok) actions.push('Đã dừng Ollama (:11434)');
     actions.push('Đã giải phóng toàn bộ RAM/VRAM Local AI trên máy này');
   } else {
     await syncLocalEngineAutostart({ engine: 'auto' }).catch(() => null);
-    const [preOl, preSt] = await Promise.all([
+    const [preOl, preSt, preBa] = await Promise.all([
       getOllamaDetails(ollamaUrl).catch(() => ({ available: false })),
-      getStrataDetails(strataUrl).catch(() => ({ available: false, starting: false, serviceActive: false }))
+      getStrataDetails(strataUrl).catch(() => ({ available: false, starting: false, serviceActive: false })),
+      getBasaltDetails(basaltUrl).catch(() => ({ available: false, starting: false, serviceActive: false }))
     ]);
     if (preOl.available && (preSt.available || preSt.starting || preSt.serviceActive)) {
       const stStop = await stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => null);
-      if (stStop?.ok) {
-        actions.push('Phát hiện chạy song song — đã dừng Strata (:11435) để tránh quá tải');
-      }
+      if (stStop?.ok) actions.push('Phát hiện chạy song song — đã dừng Strata (:11435) để tránh quá tải');
+    }
+    if ((preOl.available || preSt.available) && (preBa.available || preBa.starting || preBa.serviceActive)) {
+      const baStop = await stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => null);
+      if (baStop?.ok) actions.push('Phát hiện chạy song song — đã dừng Basalt (:11436) để tránh quá tải');
     }
   }
 
-  const [ollama, strata] = await Promise.all([
+  const [ollama, strata, basalt] = await Promise.all([
     getOllamaDetails(ollamaUrl).catch(() => ({ available: false, models: [], loadedModels: [] })),
-    getStrataDetails(strataUrl).catch(() => ({ available: false, installed: false, models: [] }))
+    getStrataDetails(strataUrl).catch(() => ({ available: false, installed: false, models: [] })),
+    getBasaltDetails(basaltUrl).catch(() => ({ available: false, installed: false, models: [] }))
   ]);
 
   return {
@@ -2061,29 +2640,30 @@ export async function switchLocalAiRuntime({
     engine: target,
     actions,
     ollama,
-    strata
+    strata,
+    basalt
   };
 }
 
 export async function benchmarkLocalEngines({
   ollamaUrl = 'http://127.0.0.1:11434',
   strataUrl = DEFAULT_STRATA_URL,
+  basaltUrl = DEFAULT_BASALT_URL,
   strataApiKey = ''
 } = {}) {
   const oStart = performance.now();
-  const [ollama, strata] = await Promise.all([
+  const [ollama, strata, basalt] = await Promise.all([
     getOllamaDetails(ollamaUrl).then((d) => ({ ...d, latencyMs: Math.max(1, Math.round(performance.now() - oStart)) })),
-    getStrataDetails(strataUrl, { apiKey: strataApiKey })
+    getStrataDetails(strataUrl, { apiKey: strataApiKey }),
+    getBasaltDetails(basaltUrl)
   ]);
 
-  let fasterEngine = 'none';
-  if (ollama.available && strata.available) {
-    fasterEngine = (strata.latencyMs ?? Infinity) <= (ollama.latencyMs ?? Infinity) ? 'strata' : 'ollama';
-  } else if (strata.available) {
-    fasterEngine = 'strata';
-  } else if (ollama.available) {
-    fasterEngine = 'ollama';
-  }
+  const candidates = [];
+  if (ollama.available) candidates.push({ name: 'ollama', lat: ollama.latencyMs ?? Infinity });
+  if (strata.available) candidates.push({ name: 'strata', lat: strata.latencyMs ?? Infinity });
+  if (basalt.available) candidates.push({ name: 'basalt', lat: basalt.latencyMs ?? Infinity });
+  candidates.sort((a, b) => a.lat - b.lat);
+  const fasterEngine = candidates[0]?.name || 'none';
 
   return {
     fasterEngine,
@@ -2101,6 +2681,14 @@ export async function benchmarkLocalEngines({
       latencyMs: strata.available ? strata.latencyMs : null,
       modelCount: (strata.models || []).length,
       activeModel: strata.activeModel || ''
+    },
+    basalt: {
+      available: Boolean(basalt.available),
+      baseUrl: basalt.baseUrl || basaltUrl,
+      apiBaseUrl: basalt.apiBaseUrl || `${basaltUrl}/v1`,
+      latencyMs: basalt.available ? basalt.latencyMs : null,
+      modelCount: (basalt.models || []).length,
+      activeModel: basalt.activeModel || ''
     }
   };
 }

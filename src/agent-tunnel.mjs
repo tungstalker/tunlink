@@ -464,14 +464,22 @@ export class AgentTunnelManager {
       apiPath.includes('/api/ai/') ||
       apiPath.includes('/api/pull')
         ? 600000
+        : apiPath.includes('/machine/software/install') ||
+          apiPath.includes('/machine/software/update')
+        ? 300000
         : apiPath.includes('/task') ||
           apiPath.includes('/switch-model') ||
           apiPath.includes('/model-lab/benchmark-local')
         ? 185000
-        : apiPath.includes('/start-ollama') ||
+        : apiPath.includes('/machine/software/check-updates') ||
+          apiPath.includes('/start-strata') ||
+          apiPath.includes('/stop-strata') ||
+          apiPath.includes('/start-basalt') ||
+          apiPath.includes('/stop-basalt') ||
+          apiPath.includes('/start-ollama') ||
           apiPath.includes('/unload-model') ||
           apiPath.includes('/pull-model')
-        ? 30000
+        ? 35000
         : 25000;
     const timeoutMs = Number(options.timeoutMs) || defaultTimeout;
     const resp = await this.sendHttpRequest(nodeId, {

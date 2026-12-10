@@ -34,6 +34,13 @@ export const DEFAULT_LOCAL_AI_CONFIG = Object.freeze({
     access: 'lan',
     port: 11435,
     extraArgs: ''
+  },
+  basalt: {
+    gpuIds: '',
+    access: 'lan',
+    port: 11436,
+    kvCache: 'bf16',
+    extraArgs: ''
   }
 });
 
@@ -124,6 +131,34 @@ export function sanitizeLocalAiConfig(input = {}, base = DEFAULT_LOCAL_AI_CONFIG
   const rawExtra = srcSt.extraArgs !== undefined ? srcSt.extraArgs : baseSt.extraArgs;
   const extraArgs = sanitizeSafeExtraArgs(rawExtra).join(' ');
 
+  const srcBa = (input && typeof input.basalt === 'object' && !Array.isArray(input.basalt))
+    ? input.basalt
+    : {};
+  const baseBa = (base && typeof base.basalt === 'object' && !Array.isArray(base.basalt))
+    ? base.basalt
+    : DEFAULT_LOCAL_AI_CONFIG.basalt;
+
+  const rawBaGpuIds = srcBa.gpuIds !== undefined ? srcBa.gpuIds : baseBa.gpuIds;
+  const baGpuIdsClean = String(rawBaGpuIds ?? '').trim().toLowerCase().replace(/\s+/g, '');
+  const baGpuIds = (baGpuIdsClean === 'all' || /^\d+(,\d+)*$/.test(baGpuIdsClean)) ? baGpuIdsClean : '';
+
+  const rawBaAccess = srcBa.access !== undefined ? srcBa.access : baseBa.access;
+  const baAccessClean = String(rawBaAccess ?? 'lan').trim().toLowerCase();
+  const baAccess = baAccessClean === 'local' ? 'local' : 'lan';
+
+  const rawBaPort = srcBa.port !== undefined ? srcBa.port : baseBa.port;
+  const baPortNum = Math.round(Number(rawBaPort) || 11436);
+  const baPort = (Number.isFinite(baPortNum) && baPortNum >= 1025 && baPortNum <= 65535 && baPortNum !== 11434 && baPortNum !== 11435)
+    ? baPortNum
+    : 11436;
+
+  const rawBaKv = srcBa.kvCache !== undefined ? srcBa.kvCache : baseBa.kvCache;
+  const baKvClean = String(rawBaKv ?? 'bf16').trim().toLowerCase();
+  const baKvCache = ['bf16', 'fp8', 'q8', ''].includes(baKvClean) ? baKvClean : 'bf16';
+
+  const rawBaExtra = srcBa.extraArgs !== undefined ? srcBa.extraArgs : baseBa.extraArgs;
+  const baExtraArgs = sanitizeSafeExtraArgs(rawBaExtra).join(' ');
+
   return {
     ollama: {
       flashAttention,
@@ -138,6 +173,13 @@ export function sanitizeLocalAiConfig(input = {}, base = DEFAULT_LOCAL_AI_CONFIG
       access,
       port,
       extraArgs
+    },
+    basalt: {
+      gpuIds: baGpuIds,
+      access: baAccess,
+      port: baPort,
+      kvCache: baKvCache,
+      extraArgs: baExtraArgs
     }
   };
 }
@@ -246,6 +288,7 @@ export function loadConfig() {
       }
       if (!Array.isArray(parsed.blockedPeers)) { parsed.blockedPeers = []; changed = true; }
       if (!parsed.ollamaUrl) { parsed.ollamaUrl = 'http://127.0.0.1:11434'; changed = true; }
+      if (!parsed.basaltUrl) { parsed.basaltUrl = 'http://127.0.0.1:11436'; changed = true; }
       if (!parsed.defaultModel) { parsed.defaultModel = 'qwen3.6'; changed = true; }
       if (!parsed.activeModel) { parsed.activeModel = parsed.defaultModel || ''; changed = true; }
       if (typeof parsed.ollamaNumCtx !== 'number' || !Number.isFinite(parsed.ollamaNumCtx) || parsed.ollamaNumCtx < 0) {
@@ -353,7 +396,7 @@ export function loadConfig() {
         parsed.sidebarModules = null;
         changed = true;
       }
-      if (!['auto', 'ollama', 'strata', 'none'].includes(String(parsed.preferredLocalEngine || '').trim().toLowerCase())) {
+      if (!['auto', 'ollama', 'strata', 'basalt', 'none'].includes(String(parsed.preferredLocalEngine || '').trim().toLowerCase())) {
         parsed.preferredLocalEngine = 'auto';
         changed = true;
       } else {
@@ -413,6 +456,7 @@ export function loadConfig() {
     httpPort: HTTP_PORT,
     discoveryPort: DISCOVERY_PORT,
     ollamaUrl: 'http://127.0.0.1:11434',
+    basaltUrl: 'http://127.0.0.1:11436',
     defaultModel: 'qwen3.6',
     activeModel: 'qwen3.6',
     ollamaNumCtx: 0,

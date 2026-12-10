@@ -5677,15 +5677,26 @@ function renderMobileChatAndSwarm() {
               const strataOn = Boolean(rawNode.strata?.available ?? r.strataAvailable);
               const strataStarting = Boolean(rawNode.strata?.starting ?? r.strataStarting);
               const strataInstalled = Boolean(rawNode.strata?.installed || r.strataInstalled || strataOn || strataStarting);
-              const dualOn = ollamaOn && (strataOn || strataStarting);
+              const basaltOn = Boolean(rawNode.basalt?.available ?? r.basaltAvailable);
+              const basaltStarting = Boolean(rawNode.basalt?.starting ?? r.basaltStarting);
+              const basaltInstalled = Boolean(rawNode.basalt?.installed || r.basaltInstalled || basaltOn || basaltStarting);
+              const activeCount = [ollamaOn, strataOn || strataStarting, basaltOn || basaltStarting].filter(Boolean).length;
+              const dualOn = activeCount > 1;
               const syncLead = Boolean(rawNode.isSelf || r.isSelf || r.nodeId === sw.leadAi?.nodeId);
+              const rec = (typeof computeClientLocalAiRecommendation === 'function')
+                ? computeClientLocalAiRecommendation(rawNode, r)
+                : (rawNode.localAiRecommendation || r.localAiRecommendation || null);
 
               const enginePill = !isOnline
                 ? (rawNode.activeMultiBootSibling
                   ? `<span class="pill pill-idle">🔀 Multi-Boot (${escapeHtml(rawNode.activeMultiBootSibling.nodeName)})</span>`
                   : '<span class="pill pill-off">⚫ Offline</span>')
                 : dualOn
-                ? '<span class="pill pill-warn">⚠️ Chạy trùng Ollama + Strata!</span>'
+                ? `<span class="pill pill-warn">⚠️ Đang chạy trùng ${activeCount} động cơ!</span>`
+                : basaltOn
+                ? `<span class="pill pill-ok">🪨 Basalt: ${escapeHtml(rawNode.basalt?.activeModel || r.basaltModels?.[0] || ':11436')}</span>`
+                : basaltStarting
+                ? '<span class="pill pill-busy">⏳ Basalt đang khởi động...</span>'
                 : strataOn
                 ? `<span class="pill pill-ok">⚡ Strata: ${escapeHtml(rawNode.strata?.activeModel || r.strataModels?.[0] || ':11435')}</span>`
                 : strataStarting
@@ -5698,14 +5709,17 @@ function renderMobileChatAndSwarm() {
               const localCfg = rawNode.localAiConfig || r.localAiConfig || {};
               const olCfg = localCfg.ollama || {};
               const stCfg = localCfg.strata || {};
+              const baCfg = localCfg.basalt || {};
               const curNumCtx = Number(olCfg.ollamaNumCtx ?? (rawNode.isSelf ? meshData?.contextConfig?.ollamaNumCtx : 0)) || 0;
               const curChatTurns = Number(olCfg.chatContextMessages ?? (rawNode.isSelf ? meshData?.contextConfig?.chatContextMessages : 16)) || 16;
               const curIdleMin = Number(rawNode.strataIdleAutoStopMin ?? stCfg.idleAutoStopMin ?? r.strataIdleAutoStopMin ?? 0) || 0;
 
               const olPanelKey = `ollama-${r.nodeId}`;
               const stPanelKey = `strata-${r.nodeId}`;
+              const baPanelKey = `basalt-${r.nodeId}`;
               const olOpenAttr = openAiTuningPanels.has(olPanelKey) ? 'open' : '';
               const stOpenAttr = openAiTuningPanels.has(stPanelKey) ? 'open' : '';
+              const baOpenAttr = openAiTuningPanels.has(baPanelKey) ? 'open' : '';
 
               const ctxPresets = [0, 8192, 16384, 32768, 65536, 131072];
               const ctxOptionsHtml = ctxPresets
@@ -5898,6 +5912,68 @@ function renderMobileChatAndSwarm() {
                   </details>
                 </div>`;
 
+              const baGpuSelectHtml = strataGpuOptions
+                .map((o) => `<option value="${escapeHtml(o.v)}" ${String(baCfg.gpuIds || '') === o.v ? 'selected' : ''}>${escapeHtml(o.lbl)}</option>`)
+                .join('');
+              const baStatusTxt = basaltOn
+                ? `Đang chạy :${baCfg.port || 11436}${rawNode.basalt?.activeModel ? ` • ${rawNode.basalt.activeModel}` : ''}${rawNode.basalt?.version ? ` (v${rawNode.basalt.version})` : ''}`
+                : basaltStarting
+                ? (rawNode.basalt?.statusDetail || 'Đang khởi động...')
+                : basaltInstalled
+                ? `Đã cài ${rawNode.basalt?.version ? `v${rawNode.basalt.version} ` : ''}(Đang tắt)`
+                : (rec?.basaltCompatible ? 'Chưa cài đặt (Khuyên dùng cho RTX 50!)' : 'Chưa cài (Cần RTX 50 Blackwell)');
+
+              const basaltSubpanel = `
+                <div class="ai-station-subpanel">
+                  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+                    <strong>🪨 Basalt AI (:${baCfg.port || 11436} • Blackwell NVFP4)</strong>
+                    <span class="muted small-text">${escapeHtml(baStatusTxt)}</span>
+                  </div>
+                  <div class="btn-group">
+                    ${(basaltOn || basaltStarting)
+                      ? `<button type="button" class="btn btn-warn-xs btn-xs" ${!isOnline ? 'disabled' : ''} onclick="stopBasaltOnNode('${safeNodeIdAttr}', this)">🛑 Tắt Basalt</button>`
+                      : (basaltInstalled
+                        ? `<button type="button" class="btn btn-accent btn-xs" ${!isOnline ? 'disabled' : ''} onclick="startBasaltOnNode('${safeNodeIdAttr}', this)">▶️ Bật Basalt</button>`
+                        : `<button type="button" class="btn btn-accent btn-xs" ${!isOnline ? 'disabled' : ''} onclick="installBasaltOnNode('${safeNodeIdAttr}', this)">🪨 Cài Basalt AI</button>`)}
+                  </div>
+                  <details data-ai-panel="${escapeHtml(baPanelKey)}" ${baOpenAttr} ontoggle="if(this.open){openAiTuningPanels.add('${escapeJsAttr(baPanelKey)}')}else{openAiTuningPanels.delete('${escapeJsAttr(baPanelKey)}')}">
+                    <summary class="clickable small-text">⚙️ <strong>Cấu hình chuyên sâu Basalt</strong> (VGA Blackwell, KV Cache, Port, LAN/Local)</summary>
+                    <div class="ai-tuning-grid">
+                      <label>
+                        <span>VGA chạy Basalt</span>
+                        <select id="ba-gpu-${safeNodeId}">${baGpuSelectHtml}</select>
+                      </label>
+                      <label>
+                        <span>KV Cache</span>
+                        <select id="ba-kv-${safeNodeId}">
+                          <option value="bf16" ${(baCfg.kvCache || 'bf16') === 'bf16' ? 'selected' : ''}>BF16 (Chuẩn)</option>
+                          <option value="fp8" ${baCfg.kvCache === 'fp8' ? 'selected' : ''}>FP8 (Tiết kiệm VRAM)</option>
+                          <option value="q8" ${baCfg.kvCache === 'q8' ? 'selected' : ''}>Q8</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>Phạm vi mạng</span>
+                        <select id="ba-access-${safeNodeId}">
+                          <option value="lan" ${baCfg.access !== 'local' ? 'selected' : ''}>LAN (lan — chia sẻ Swarm)</option>
+                          <option value="local" ${baCfg.access === 'local' ? 'selected' : ''}>Chỉ máy này (local)</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>Cổng dịch vụ</span>
+                        <input id="ba-port-${safeNodeId}" type="number" min="1025" max="65535" value="${Number(baCfg.port) || 11436}" />
+                      </label>
+                      <label style="grid-column:1 / -1;">
+                        <span>Tham số dòng lệnh thêm</span>
+                        <input id="ba-extra-${safeNodeId}" type="text" maxlength="160" value="${escapeHtml(baCfg.extraArgs || '')}" placeholder="VD: --ctx-size 32768" />
+                      </label>
+                    </div>
+                    <div class="btn-group mt-8" style="justify-content:flex-end;">
+                      <button type="button" class="btn btn-secondary btn-xs" ${!isOnline ? 'disabled' : ''} onclick="saveNodeBasaltConfig('${safeNodeIdAttr}', false, this)">💾 Lưu cấu hình Basalt</button>
+                      <button type="button" class="btn btn-primary btn-xs" ${!isOnline || !basaltInstalled ? 'disabled' : ''} onclick="saveNodeBasaltConfig('${safeNodeIdAttr}', true, this)">🔄 Lưu &amp; Khởi động lại Basalt</button>
+                    </div>
+                  </details>
+                </div>`;
+
               return `
                 <div class="ai-station-card ${isOnline ? '' : 'offline'}">
                   <div class="ai-station-head">
@@ -5907,10 +5983,12 @@ function renderMobileChatAndSwarm() {
                   <div class="node-meta">
                     🎮 ${escapeHtml(gpuSummary)} • 🧠 RAM: ${r.ramGb} GB
                   </div>
+                  ${rec?.summary ? `<div class="home-engine-rec-banner ${rec.basaltCompatible ? 'is-blackwell' : ''}" style="margin:2px 0 4px;"><span>💡 <strong>Khuyến nghị:</strong> ${escapeHtml(rec.summary)}</span></div>` : ''}
                   <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between;">
                     <div class="btn-group" style="flex-wrap:wrap;">
-                      <button type="button" class="${modeBtnCls('ollama')}" ${!isOnline ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'ollama', { manageRuntime: true, syncLeadAi: ${syncLead} })">🦙 Chỉ Ollama</button>
-                      <button type="button" class="${modeBtnCls('strata')}" ${!isOnline || !strataInstalled ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'strata', { manageRuntime: true, syncLeadAi: ${syncLead} })">⚡ Chỉ Strata</button>
+                      <button type="button" class="${modeBtnCls('ollama')}" ${!isOnline ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'ollama', { manageRuntime: true, syncLeadAi: ${syncLead} })">🦙 Chỉ Ollama${rec?.recommended === 'ollama' ? ' ★' : ''}</button>
+                      <button type="button" class="${modeBtnCls('strata')}" ${!isOnline || !strataInstalled ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'strata', { manageRuntime: true, syncLeadAi: ${syncLead} })">⚡ Chỉ Strata${rec?.secondary === 'strata' ? ' ★' : ''}</button>
+                      <button type="button" class="${modeBtnCls('basalt')}" ${!isOnline || !basaltInstalled ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'basalt', { manageRuntime: true, syncLeadAi: ${syncLead} })">🪨 Chỉ Basalt${rec?.recommended === 'basalt' ? ' ★' : (!rec?.basaltCompatible ? ' ⚠️' : '')}</button>
                       <button type="button" class="${modeBtnCls('none')}" ${!isOnline ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'none', { manageRuntime: true, syncLeadAi: ${syncLead} })">⛔ Tắt Local AI</button>
                       <button type="button" class="${modeBtnCls('auto')}" ${!isOnline ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'auto', { manageRuntime: true, syncLeadAi: ${syncLead} })">🤖 Tự động</button>
                     </div>
@@ -5923,6 +6001,7 @@ function renderMobileChatAndSwarm() {
                   </div>
                   ${ollamaSubpanel}
                   ${strataSubpanel}
+                  ${basaltSubpanel}
                 </div>`;
             })
             .join('');
@@ -5948,6 +6027,15 @@ function renderMobileChatAndSwarm() {
             opts.push({
               val: JSON.stringify({ nodeId: r.nodeId, engine: 'strata', model: sm }),
               label: `⚡ ${r.nodeName} • Strata: ${sm}`
+            });
+          }
+        }
+        if (r.basaltAvailable) {
+          const baModels = (r.basaltModels || []).length > 0 ? r.basaltModels : ['auto'];
+          for (const bm of baModels) {
+            opts.push({
+              val: JSON.stringify({ nodeId: r.nodeId, engine: 'basalt', model: bm }),
+              label: `🪨 ${r.nodeName} • Basalt: ${bm}`
             });
           }
         }
@@ -6035,10 +6123,84 @@ async function nodeControlFetch(targetNodeId, apiPath, opts = {}) {
   return fetch(apiPath, opts);
 }
 
+function computeClientLocalAiRecommendation(rawNode = null, rosterNode = null) {
+  if (rawNode?.localAiRecommendation) return rawNode.localAiRecommendation;
+  if (rosterNode?.localAiRecommendation) return rosterNode.localAiRecommendation;
+  const node = rawNode || rosterNode || {};
+  const gpuName = String(node?.gpu?.name || rosterNode?.gpu || '').trim();
+  const gpus = Array.isArray(node?.gpu?.gpus) ? node.gpu.gpus : (Array.isArray(node?.gpus) ? node.gpus : []);
+  const allGpuText = [gpuName, ...gpus.map((g) => g?.name || '')].filter(Boolean).join(' | ');
+  const vramGb = Number(node?.gpu?.vramGb ?? rosterNode?.vramGb ?? 0) || 0;
+  const ramGb = Number(node?.ram?.totalGb ?? rosterNode?.ramGb ?? 0) || 0;
+  const platform = String(node?.platform || '').toLowerCase();
+
+  const isBlackwell = /\b(rtx\s*50\d{2}|rtx\s*pro\s*\d+\s*blackwell|blackwell|gb10|gb200|dgx\s*spark|rtx\s*spark|b100|b200|b300)\b/i.test(allGpuText);
+  const isNvidiaCuda = isBlackwell || /\b(nvidia|geforce|rtx|gtx|quadro|tesla|a100|h100|h200|l40|a6000|a5000|a4000)\b/i.test(allGpuText);
+  const isMac = platform === 'darwin';
+
+  if (isBlackwell) {
+    return {
+      recommended: 'basalt',
+      secondary: 'ollama',
+      basaltCompatible: true,
+      strataCompatible: true,
+      summary: `GPU Blackwell (${gpuName || `${vramGb} GB VRAM`}) — Khuyên dùng 🪨 Basalt (NVFP4 tăng tốc 2–3x) hoặc 🦙 Ollama.`,
+      engines: {
+        ollama: { tier: 'good', badge: 'Đa năng (GGUF)' },
+        strata: { tier: 'good', badge: 'MoE siêu lớn' },
+        basalt: { tier: 'recommended', badge: '★ Khuyến nghị (Blackwell)' }
+      }
+    };
+  }
+  if (isNvidiaCuda) {
+    const strataGood = vramGb >= 12 || ramGb >= 48;
+    return {
+      recommended: 'ollama',
+      secondary: strataGood ? 'strata' : '',
+      basaltCompatible: false,
+      strataCompatible: true,
+      summary: `GPU ${gpuName || 'NVIDIA'} (${vramGb} GB VRAM • ${ramGb} GB RAM) — Khuyên dùng 🦙 Ollama (${vramGb >= 16 ? 'ổn định, ghép đa VGA' : 'gọn nhẹ'}). ${strataGood ? 'Có thể chọn ⚡ Strata cho MoE lớn.' : ''} (⚠️ Basalt chỉ hỗ trợ RTX 50 Blackwell).`,
+      engines: {
+        ollama: { tier: 'recommended', badge: '★ Khuyến nghị' },
+        strata: { tier: strataGood ? 'good' : 'caution', badge: strataGood ? 'MoE lớn' : 'Tốn RAM' },
+        basalt: { tier: 'unsupported', badge: '⚠️ Cần RTX 50' }
+      }
+    };
+  }
+  return {
+    recommended: 'ollama',
+    secondary: '',
+    basaltCompatible: false,
+    strataCompatible: !isMac && ramGb >= 16,
+    summary: isMac
+      ? `Máy macOS (${ramGb} GB RAM) — Khuyên dùng 🦙 Ollama (Metal). Basalt chỉ hỗ trợ RTX 50 Linux/Windows.`
+      : `Không có GPU NVIDIA Blackwell (${gpuName || 'CPU'} • ${ramGb} GB RAM) — Khuyên dùng 🦙 Ollama.`,
+    engines: {
+      ollama: { tier: 'recommended', badge: '★ Khuyến nghị' },
+      strata: { tier: 'caution', badge: 'Cần GPU NVIDIA' },
+      basalt: { tier: 'unsupported', badge: '⚠️ Cần RTX 50' }
+    }
+  };
+}
+
 window.setNodeLocalEngine = async function (nodeId, engine, { syncLeadAi = true, manageRuntime = true } = {}) {
   const cleanEngine = String(engine || 'auto').toLowerCase();
-  const labelMap = { auto: '🤖 Tự động', ollama: '🦙 Chỉ Ollama (:11434)', strata: '⚡ Chỉ Strata (:11435)', none: '⛔ Tắt Local AI' };
-  if (manageRuntime && (cleanEngine === 'strata' || cleanEngine === 'ollama' || cleanEngine === 'none')) {
+  const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  const rec = targetNode ? computeClientLocalAiRecommendation(targetNode) : null;
+  if (cleanEngine === 'basalt' && rec && rec.basaltCompatible === false) {
+    const gpuLabel = targetNode?.gpu?.name || 'GPU hiện tại';
+    if (!confirm(`⚠️ Máy "${targetNode?.nodeName || nodeId}" đang dùng ${gpuLabel} (không phải NVIDIA Blackwell RTX 50-series).\n\nBasalt AI (:11436) yêu cầu GPU NVIDIA Blackwell (sm_120/sm_121) và có thể không chạy được trên máy này (Khuyến nghị: Ollama hoặc Strata).\n\nBạn vẫn muốn chuyển sang Basalt?`)) {
+      return;
+    }
+  }
+  const labelMap = {
+    auto: '🤖 Tự động',
+    ollama: '🦙 Chỉ Ollama (:11434)',
+    strata: '⚡ Chỉ Strata (:11435)',
+    basalt: '🪨 Chỉ Basalt (:11436)',
+    none: '⛔ Tắt Local AI'
+  };
+  if (manageRuntime && (cleanEngine === 'strata' || cleanEngine === 'basalt' || cleanEngine === 'ollama' || cleanEngine === 'none')) {
     showToast(`⏳ Đang áp dụng chế độ ${labelMap[cleanEngine]} (dọn VRAM & đồng bộ tự khởi động)...`);
   }
   try {
@@ -6049,11 +6211,11 @@ window.setNodeLocalEngine = async function (nodeId, engine, { syncLeadAi = true,
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Không đổi được động cơ Local AI');
-    const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
     if (targetNode) {
       targetNode.preferredLocalEngine = cleanEngine;
       if (data.ollama) targetNode.ollama = data.ollama;
       if (data.strata) targetNode.strata = data.strata;
+      if (data.basalt) targetNode.basalt = data.basalt;
     }
     if (data.leadAi && meshData?.swarm) meshData.swarm.leadAi = data.leadAi;
     updateHomeDetailHeader(nodeId);
@@ -6065,12 +6227,123 @@ window.setNodeLocalEngine = async function (nodeId, engine, { syncLeadAi = true,
       : '';
     if (cleanEngine === 'strata' && data.strata?.starting && !data.strata?.available) {
       showToast(`⏳ Đã chuyển ưu tiên sang Strata — ${data.strata.statusDetail || 'Strata đang tải/nạp model trên nền (:11435)...'}`);
+    } else if (cleanEngine === 'basalt' && data.basalt?.starting && !data.basalt?.available) {
+      showToast(`⏳ Đã chuyển ưu tiên sang Basalt — ${data.basalt.statusDetail || 'Basalt đang khởi động (:11436)...'}`);
     } else {
       showToast(`✅ Đã chuyển sang ${labelMap[cleanEngine] || cleanEngine}${rtNote}!`);
     }
     fetchMesh();
   } catch (err) {
     showToast(`❌ ${err.message}`);
+  }
+};
+
+window.installOllamaOnNode = async function (nodeId, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang cài Ollama...'; }
+  showToast('🦙 Đang cài đặt Ollama Local AI (:11434)...');
+  try {
+    const res = await nodeControlFetch(nodeId, '/api/mesh/machine/software/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId, id: 'ollama' })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Cài Ollama thất bại');
+    showToast(`✅ ${data.message || 'Đã cài xong Ollama!'}`);
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+    if (document.getElementById('ctrl-target-node')?.value === nodeId) loadMachineSoftware(nodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; if (btnEl.textContent === '⏳ Đang cài Ollama...') btnEl.textContent = origText; }
+  }
+};
+
+window.installBasaltOnNode = async function (nodeId, btnEl = null) {
+  const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  const rec = targetNode ? computeClientLocalAiRecommendation(targetNode) : null;
+  if (rec && rec.basaltCompatible === false) {
+    const gpuLabel = targetNode?.gpu?.name || 'GPU hiện tại';
+    if (!confirm(`⚠️ Máy "${targetNode?.nodeName || nodeId}" đang dùng ${gpuLabel} (không phải NVIDIA Blackwell RTX 50-series).\n\nBasalt AI (:11436) cần GPU NVIDIA Blackwell để chạy suy luận. Bạn vẫn muốn tải & cài Basalt lên máy này?`)) {
+      return;
+    }
+  }
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang tải Basalt...'; }
+  showToast('🪨 Đang tải & cài đặt Basalt AI (:11436) từ GitHub Releases...');
+  try {
+    const res = await nodeControlFetch(nodeId, '/api/mesh/machine/software/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId, id: 'basalt' })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Cài Basalt AI thất bại');
+    if (targetNode && data.basalt) targetNode.basalt = data.basalt;
+    showToast(`✅ ${data.message || 'Đã cài xong Basalt AI!'}`);
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+    if (document.getElementById('ctrl-target-node')?.value === nodeId) loadMachineSoftware(nodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; if (btnEl.textContent === '⏳ Đang tải Basalt...') btnEl.textContent = origText; }
+  }
+};
+
+window.startBasaltOnNode = async function (nodeId, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang bật Basalt...'; }
+  try {
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/start-basalt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Không khởi động được Basalt AI');
+    const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+    if (targetNode) {
+      targetNode.preferredLocalEngine = 'basalt';
+      if (data.basalt) targetNode.basalt = data.basalt;
+      if (data.strata) targetNode.strata = data.strata;
+      if (data.ollama) targetNode.ollama = data.ollama;
+    }
+    showToast(`✅ ${data.message || 'Đã bật Basalt AI (:11436)!'}`);
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; if (btnEl.textContent === '⏳ Đang bật Basalt...') btnEl.textContent = origText; }
+  }
+};
+
+window.stopBasaltOnNode = async function (nodeId, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang tắt Basalt...'; }
+  try {
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/stop-basalt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Không dừng được Basalt AI');
+    const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+    if (targetNode) {
+      if (data.preferredLocalEngine) targetNode.preferredLocalEngine = data.preferredLocalEngine;
+      if (data.basalt) targetNode.basalt = data.basalt;
+    }
+    showToast(`🛑 ${data.message || 'Đã tắt Basalt AI & tắt tự khởi động cùng máy!'}`);
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; if (btnEl.textContent === '⏳ Đang tắt Basalt...') btnEl.textContent = origText; }
   }
 };
 
@@ -6412,6 +6685,47 @@ window.saveNodeOllamaConfig = async function (nodeId, btnEl = null) {
   }
 };
 
+window.saveNodeBasaltConfig = async function (nodeId, restartBasalt = false, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = restartBasalt ? '⏳ Đang khởi động lại...' : '⏳ Đang lưu...';
+  }
+  try {
+    const payload = {
+      targetNodeId: nodeId,
+      section: 'basalt',
+      restartBasalt: Boolean(restartBasalt),
+      basalt: {
+        gpuIds: String(document.getElementById(`ba-gpu-${nodeId}`)?.value || ''),
+        kvCache: String(document.getElementById(`ba-kv-${nodeId}`)?.value || 'bf16'),
+        access: String(document.getElementById(`ba-access-${nodeId}`)?.value || 'lan'),
+        port: Number(document.getElementById(`ba-port-${nodeId}`)?.value || 11436),
+        extraArgs: String(document.getElementById(`ba-extra-${nodeId}`)?.value || '')
+      }
+    };
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/local-ai-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Không lưu được cấu hình Basalt');
+    showToast(restartBasalt
+      ? '🔄 Đã lưu cấu hình Basalt & gửi lệnh khởi động lại dịch vụ!'
+      : '✅ Đã lưu cấu hình chuyên sâu Basalt AI!');
+    lastAiFleetFp = '';
+    await fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = origText;
+    }
+  }
+};
+
 window.saveNodeStrataConfig = async function (nodeId, restartStrata = false, btnEl = null) {
   const origText = btnEl ? btnEl.textContent : '';
   if (btnEl) {
@@ -6441,6 +6755,47 @@ window.saveNodeStrataConfig = async function (nodeId, restartStrata = false, btn
     showToast(restartStrata
       ? '🔄 Đã lưu cấu hình Strata & gửi lệnh khởi động lại dịch vụ!'
       : '✅ Đã lưu cấu hình chuyên sâu Strata AI!');
+    lastAiFleetFp = '';
+    await fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = origText;
+    }
+  }
+};
+
+window.saveNodeBasaltConfig = async function (nodeId, restartBasalt = false, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = restartBasalt ? '⏳ Đang khởi động lại...' : '⏳ Đang lưu...';
+  }
+  try {
+    const payload = {
+      targetNodeId: nodeId,
+      section: 'basalt',
+      restartBasalt: Boolean(restartBasalt),
+      basalt: {
+        gpuIds: String(document.getElementById(`ba-gpu-${nodeId}`)?.value || ''),
+        kvCache: String(document.getElementById(`ba-kv-${nodeId}`)?.value || 'bf16'),
+        access: String(document.getElementById(`ba-access-${nodeId}`)?.value || 'lan'),
+        port: Number(document.getElementById(`ba-port-${nodeId}`)?.value || 11436),
+        extraArgs: String(document.getElementById(`ba-extra-${nodeId}`)?.value || '')
+      }
+    };
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/local-ai-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Không lưu được cấu hình Basalt');
+    showToast(restartBasalt
+      ? '🔄 Đã lưu cấu hình Basalt & gửi lệnh khởi động lại dịch vụ!'
+      : '✅ Đã lưu cấu hình chuyên sâu Basalt AI!');
     lastAiFleetFp = '';
     await fetchMesh();
   } catch (err) {
@@ -14905,7 +15260,11 @@ function renderSettingsLocalAiNodes(nodes) {
       const strataOn = Boolean(n.strata?.available);
       const strataStarting = Boolean(n.strata?.starting);
       const strataInstalled = Boolean(n.strata?.installed || strataOn || strataStarting);
-      const dualOn = ollamaOn && (strataOn || strataStarting);
+      const basaltOn = Boolean(n.basalt?.available);
+      const basaltStarting = Boolean(n.basalt?.starting);
+      const basaltInstalled = Boolean(n.basalt?.installed || basaltOn || basaltStarting);
+      const activeCount = [ollamaOn, strataOn || strataStarting, basaltOn || basaltStarting].filter(Boolean).length;
+      const dualOn = activeCount > 1;
       if (dualOn) dualCount += 1;
 
       const gpuCount = Number(n.gpu?.count) || (Array.isArray(n.gpu?.gpus) ? n.gpu.gpus.length : (n.gpu?.vramGb > 0 ? 1 : 0));
@@ -14917,7 +15276,9 @@ function renderSettingsLocalAiNodes(nodes) {
       const statusTag = !n.online
         ? '<span class="pill pill-off">Offline</span>'
         : dualOn
-        ? '<span class="pill pill-warn">⚠️ Đang chạy cả 2 (Ollama + Strata)</span>'
+        ? `<span class="pill pill-warn">⚠️ Đang chạy trùng ${activeCount} động cơ!</span>`
+        : basaltOn
+        ? '<span class="pill pill-ok">🪨 Basalt đang chạy</span>'
         : strataOn
         ? '<span class="pill pill-ok">⚡ Strata đang chạy</span>'
         : ollamaOn
@@ -14937,15 +15298,18 @@ function renderSettingsLocalAiNodes(nodes) {
           <div class="node-meta">
             🎮 ${escapeHtml(gpuLabel)} • 🧠 RAM ${n.ram?.totalGb || 0} GB •
             🦙 Ollama: <strong>${ollamaOn ? 'Bật' : 'Tắt'}</strong> •
-            ⚡ Strata: <strong>${strataOn ? 'Bật (:11435)' : (strataStarting ? 'Đang nạp...' : (strataInstalled ? 'Tắt (không tự mở khi boot)' : 'Chưa cài'))}</strong>
+            ⚡ Strata: <strong>${strataOn ? 'Bật (:11435)' : (strataStarting ? 'Đang nạp...' : (strataInstalled ? 'Tắt' : 'Chưa cài'))}</strong> •
+            🪨 Basalt: <strong>${basaltOn ? 'Bật (:11436)' : (basaltStarting ? 'Đang bật...' : (basaltInstalled ? 'Tắt' : 'Chưa cài'))}</strong>
           </div>
           ${n.online ? `
             <div class="btn-group" style="flex-wrap:wrap;">
-              <button type="button" class="${btnCls('ollama')}" onclick="setNodeLocalEngine('${safeId}', 'ollama', { manageRuntime: true, syncLeadAi: ${syncLead} })">🦙 Chỉ Ollama (Tắt Strata)</button>
-              <button type="button" class="${btnCls('strata')}" ${!strataInstalled ? 'disabled title="Máy chưa cài Strata AI"' : ''} onclick="setNodeLocalEngine('${safeId}', 'strata', { manageRuntime: true, syncLeadAi: ${syncLead} })">⚡ Chỉ Strata (Tắt Ollama)</button>
+              <button type="button" class="${btnCls('ollama')}" onclick="setNodeLocalEngine('${safeId}', 'ollama', { manageRuntime: true, syncLeadAi: ${syncLead} })">🦙 Chỉ Ollama</button>
+              <button type="button" class="${btnCls('strata')}" ${!strataInstalled ? 'disabled title="Máy chưa cài Strata AI"' : ''} onclick="setNodeLocalEngine('${safeId}', 'strata', { manageRuntime: true, syncLeadAi: ${syncLead} })">⚡ Chỉ Strata</button>
+              <button type="button" class="${btnCls('basalt')}" ${!basaltInstalled ? 'disabled title="Máy chưa cài Basalt AI"' : ''} onclick="setNodeLocalEngine('${safeId}', 'basalt', { manageRuntime: true, syncLeadAi: ${syncLead} })">🪨 Chỉ Basalt</button>
               <button type="button" class="${btnCls('none')}" onclick="setNodeLocalEngine('${safeId}', 'none', { manageRuntime: true, syncLeadAi: ${syncLead} })">⛔ Tắt Local AI</button>
               <button type="button" class="${btnCls('auto')}" onclick="setNodeLocalEngine('${safeId}', 'auto', { manageRuntime: true, syncLeadAi: ${syncLead} })">🤖 Tự động</button>
-              ${(strataOn || strataStarting) ? `<button type="button" class="btn btn-warn-xs btn-xs" onclick="stopStrataOnNode('${safeId}', this)">🛑 Dừng ngay Strata</button>` : ''}
+              ${(strataOn || strataStarting) ? `<button type="button" class="btn btn-warn-xs btn-xs" onclick="stopStrataOnNode('${safeId}', this)">🛑 Dừng Strata</button>` : ''}
+              ${(basaltOn || basaltStarting) ? `<button type="button" class="btn btn-warn-xs btn-xs" onclick="stopBasaltOnNode('${safeId}', this)">🛑 Dừng Basalt</button>` : ''}
               <button type="button" class="btn btn-danger btn-xs" onclick="emergencyStopAndCleanNode('${safeId}', '${escapeJsAttr(n.nodeName || n.nodeId)}')" title="Ngắt ngay mọi tác vụ AI & dọn RAM/VRAM nếu máy quá tải">🛑 Dừng khẩn cấp (Quá tải)</button>
             </div>
           ` : '<span class="muted small-text">Máy đang offline — sẽ tự đồng bộ theo cài đặt khi kết nối lại.</span>'}
@@ -16098,16 +16462,60 @@ function updateHomeDetailHeader(nodeId) {
     engineBarEl.classList.toggle('hidden', !showEngineBar);
     if (showEngineBar) {
       const prefEngine = String(node.preferredLocalEngine || 'auto').toLowerCase();
+      const ollamaRunning = Boolean(node.ollama?.available);
+      const ollamaInstalled = Boolean(node.ollama?.installed || ollamaRunning || (node.ollama?.models || []).length > 0);
       const strataRunning = Boolean(node.strata?.available);
-      const strataInstalled = Boolean(node.strata?.installed || strataRunning);
+      const strataInstalled = Boolean(node.strata?.installed || strataRunning || node.strata?.starting);
+      const basaltRunning = Boolean(node.basalt?.available);
+      const basaltInstalled = Boolean(node.basalt?.installed || basaltRunning || node.basalt?.starting);
+      const rec = computeClientLocalAiRecommendation(node);
+
+      const recBannerEl = document.getElementById('home-detail-engine-rec');
+      if (recBannerEl) {
+        recBannerEl.classList.toggle('hidden', !rec?.summary);
+        recBannerEl.classList.toggle('is-blackwell', Boolean(rec?.basaltCompatible));
+        recBannerEl.innerHTML = rec?.summary
+          ? `<span>💡 <strong>Khuyến nghị phần cứng:</strong> ${escapeHtml(rec.summary)}</span>`
+          : '';
+      }
+
       const switchBtns = engineBarEl.querySelectorAll('.engine-switch-btn[data-local-engine]');
       const syncLead = Boolean(node.isSelf || node.nodeId === meshData?.swarm?.leadAi?.nodeId);
+      const baseBtnLabels = {
+        ollama: '🦙 Ollama (:11434)',
+        strata: '⚡ Strata (:11435)',
+        basalt: '🪨 Basalt (:11436)',
+        none: '⛔ Tắt Local AI',
+        auto: '🤖 Tự động'
+      };
       switchBtns.forEach((btn) => {
         const engVal = btn.dataset.localEngine;
         btn.classList.toggle('active', engVal === prefEngine);
+        const recInfo = rec?.engines?.[engVal];
+        let tagHtml = '';
+        if (rec?.recommended === engVal) {
+          tagHtml = ' <span class="engine-rec-tag">★ Khuyên dùng</span>';
+        } else if (engVal === 'basalt' && rec && !rec.basaltCompatible) {
+          tagHtml = ' <span class="engine-rec-tag is-warn">RTX 50</span>';
+        }
+        if (baseBtnLabels[engVal]) {
+          btn.innerHTML = `${escapeHtml(baseBtnLabels[engVal])}${tagHtml}`;
+        }
+        if (recInfo?.reason) btn.title = recInfo.reason;
         btn.onclick = () => {
           if (engVal === 'strata' && !strataRunning && !strataInstalled) {
-            showToast('⚡ Máy này chưa cài Strata — bấm "⚡ Cài Strata AI (:11435)" ngay bên cạnh để cài 1 chạm!');
+            if (confirm('⚡ Máy này chưa cài Strata AI (:11435). Bạn muốn cài đặt Strata ngay bây giờ?')) {
+              window.installStrataOnNode(node.nodeId, document.getElementById('btn-detail-install-strata'));
+            }
+            return;
+          }
+          if (engVal === 'basalt' && !basaltRunning && !basaltInstalled) {
+            const msg = rec?.basaltCompatible
+              ? '🪨 Máy này có GPU Blackwell nhưng chưa cài Basalt AI (:11436). Bấm OK để tải & cài Basalt ngay!'
+              : '🪨 Máy này chưa cài Basalt AI (:11436) và KHÔNG dùng GPU NVIDIA Blackwell (RTX 50-series).\nBạn vẫn muốn cài Basalt?';
+            if (confirm(msg)) {
+              window.installBasaltOnNode(node.nodeId, document.getElementById('btn-detail-install-basalt'));
+            }
             return;
           }
           window.setNodeLocalEngine(node.nodeId, engVal, {
@@ -16119,12 +16527,18 @@ function updateHomeDetailHeader(nodeId) {
 
       const swapBtn = document.getElementById('btn-detail-swap-engine');
       if (swapBtn) {
-        const nextEngine = (prefEngine === 'strata' || (prefEngine === 'auto' && strataRunning && !node.ollama?.available))
-          ? 'ollama'
-          : 'strata';
-        swapBtn.textContent = nextEngine === 'strata' ? '⇄ Đổi sang Strata' : '⇄ Đổi sang Ollama';
+        const installedChoices = ['ollama'];
+        if (strataInstalled) installedChoices.push('strata');
+        if (basaltInstalled) installedChoices.push('basalt');
+        const curActive = basaltRunning ? 'basalt' : (strataRunning ? 'strata' : (ollamaRunning ? 'ollama' : prefEngine));
+        const curIdx = installedChoices.indexOf(curActive);
+        const nextEngine = installedChoices.length > 1
+          ? installedChoices[(curIdx + 1) % installedChoices.length]
+          : (strataInstalled ? 'strata' : (basaltInstalled ? 'basalt' : 'strata'));
+        const nextLabel = nextEngine === 'basalt' ? 'Basalt' : nextEngine === 'strata' ? 'Strata' : 'Ollama';
+        swapBtn.textContent = `⇄ Đổi sang ${nextLabel}`;
         swapBtn.onclick = () => {
-          if (nextEngine === 'strata' && !strataRunning && !strataInstalled) {
+          if (nextEngine === 'strata' && !strataInstalled) {
             showToast('⚡ Máy này chưa cài Strata — bấm "⚡ Cài Strata AI (:11435)" ngay bên cạnh để cài trước!');
             return;
           }
@@ -16133,6 +16547,20 @@ function updateHomeDetailHeader(nodeId) {
             syncLeadAi: syncLead
           });
         };
+      }
+
+      const ollamaBtn = document.getElementById('btn-detail-install-ollama');
+      if (ollamaBtn) {
+        if (!ollamaInstalled) {
+          ollamaBtn.classList.remove('hidden');
+          ollamaBtn.textContent = '🦙 Cài Ollama (:11434)';
+          ollamaBtn.className = 'btn btn-accent btn-xs';
+          ollamaBtn.disabled = false;
+          ollamaBtn.onclick = () => window.installOllamaOnNode(node.nodeId, ollamaBtn);
+        } else {
+          ollamaBtn.classList.add('hidden');
+          ollamaBtn.onclick = null;
+        }
       }
 
       const strataBtn = document.getElementById('btn-detail-install-strata');
@@ -16164,19 +16592,58 @@ function updateHomeDetailHeader(nodeId) {
         }
       }
 
-      const bothRunning = Boolean(node.ollama?.available && (strataRunning || node.strata?.starting));
+      const basaltBtn = document.getElementById('btn-detail-install-basalt');
+      if (basaltBtn) {
+        if (basaltRunning) {
+          basaltBtn.classList.remove('hidden');
+          basaltBtn.textContent = '🛑 Tắt riêng Basalt';
+          basaltBtn.className = 'btn btn-warn-xs btn-xs';
+          basaltBtn.disabled = false;
+          basaltBtn.title = `Basalt AI đang chạy tại ${node.basalt?.baseUrl || ':11436'} — bấm để dừng và tắt tự khởi động`;
+          basaltBtn.onclick = () => window.stopBasaltOnNode(node.nodeId, basaltBtn);
+        } else if (node.basalt?.starting) {
+          basaltBtn.classList.remove('hidden');
+          basaltBtn.textContent = '🛑 Dừng Basalt đang bật';
+          basaltBtn.className = 'btn btn-warn-xs btn-xs';
+          basaltBtn.disabled = false;
+          basaltBtn.onclick = () => window.stopBasaltOnNode(node.nodeId, basaltBtn);
+        } else if (!basaltInstalled) {
+          basaltBtn.classList.remove('hidden');
+          basaltBtn.textContent = rec?.basaltCompatible ? '🪨 Cài Basalt AI (:11436)' : '🪨 Cài Basalt (RTX 50)';
+          basaltBtn.className = rec?.basaltCompatible ? 'btn btn-accent btn-xs' : 'btn btn-ghost btn-xs';
+          basaltBtn.disabled = false;
+          basaltBtn.title = 'Tải & cài đặt Basalt AI (:11436 • NVIDIA Blackwell NVFP4) lên máy này';
+          basaltBtn.onclick = () => window.installBasaltOnNode(node.nodeId, basaltBtn);
+        } else {
+          basaltBtn.classList.add('hidden');
+          basaltBtn.onclick = null;
+        }
+      }
+
+      const activeList = [
+        ollamaRunning ? 'Ollama' : '',
+        (strataRunning || node.strata?.starting) ? 'Strata' : '',
+        (basaltRunning || node.basalt?.starting) ? 'Basalt' : ''
+      ].filter(Boolean);
+      const bothRunning = activeList.length > 1;
       const livePillEl = document.getElementById('home-detail-engine-live-pill');
       if (livePillEl) {
         if (bothRunning) {
-          livePillEl.textContent = '⚠️ Chạy trùng cả 2!';
+          livePillEl.textContent = `⚠️ Chạy trùng ${activeList.join(' + ')}!`;
           livePillEl.className = 'pill pill-warn';
+        } else if (basaltRunning) {
+          livePillEl.textContent = `🪨 Basalt đang chạy${node.basalt?.version ? ` (v${node.basalt.version})` : ''}`;
+          livePillEl.className = 'pill pill-ok';
+        } else if (node.basalt?.starting) {
+          livePillEl.textContent = '⏳ Basalt đang khởi động...';
+          livePillEl.className = 'pill pill-busy';
         } else if (strataRunning) {
           livePillEl.textContent = '⚡ Strata đang chạy';
           livePillEl.className = 'pill pill-ok';
         } else if (node.strata?.starting) {
           livePillEl.textContent = '⏳ Strata đang nạp...';
           livePillEl.className = 'pill pill-busy';
-        } else if (node.ollama?.available) {
+        } else if (ollamaRunning) {
           livePillEl.textContent = '🦙 Ollama đang chạy';
           livePillEl.className = 'pill pill-ok';
         } else {
@@ -16188,7 +16655,7 @@ function updateHomeDetailHeader(nodeId) {
       const dualWarnEl = document.getElementById('home-detail-dual-engine-warn');
       if (dualWarnEl) {
         dualWarnEl.classList.toggle('hidden', !bothRunning);
-        dualWarnEl.textContent = bothRunning ? '⚠️ Đang chạy cả Ollama & Strata — nên chọn 1 động cơ!' : '';
+        dualWarnEl.textContent = bothRunning ? `⚠️ Đang chạy trùng ${activeList.join(' + ')} — nên chọn 1 động cơ!` : '';
       }
 
       const emergencyBtn = document.getElementById('btn-detail-emergency-stop');
@@ -16912,8 +17379,13 @@ function renderMachineSoftwareItems() {
 
   const allItems = Array.isArray(data.items) ? data.items : [];
   const filtered = allItems.filter((item) => {
+    if (currentMachineSoftwareFilter === 'local-ai') {
+      return item.category === 'local-ai' || item.category === 'ai' || item.id === 'ollama' || item.id === 'strata' || item.id === 'basalt';
+    }
     if (currentMachineSoftwareFilter === 'ai-cli') return item.category === 'ai-cli';
-    if (currentMachineSoftwareFilter === 'core') return item.category !== 'ai-cli';
+    if (currentMachineSoftwareFilter === 'core') {
+      return item.category !== 'ai-cli' && item.category !== 'local-ai' && item.category !== 'ai';
+    }
     return true;
   });
 
@@ -16921,6 +17393,10 @@ function renderMachineSoftwareItems() {
     grid.innerHTML = '<span class="muted small-text">Không có gói phần mềm nào trong mục lọc này.</span>';
     return;
   }
+
+  const targetNodeId = document.getElementById('ctrl-target-node')?.value || activeHomeDetailNodeId || '';
+  const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === targetNodeId) || null;
+  const rec = targetNode ? computeClientLocalAiRecommendation(targetNode) : null;
 
   grid.innerHTML = filtered.map((item) => {
     const installed = Boolean(item.installed);
@@ -16930,7 +17406,46 @@ function renderMachineSoftwareItems() {
         ? '🔁 Cài lại'
         : '⬇️ Cài đặt';
     const btnClass = installed ? 'btn btn-ghost btn-xs' : 'btn btn-primary btn-xs';
-    const catTag = item.category === 'ai-cli' ? '<span class="msw-cli-tag">🤖 AI CLI</span>' : '';
+    const isLocalAi = item.category === 'local-ai' || item.category === 'ai';
+    const catTag = item.category === 'ai-cli'
+      ? '<span class="msw-cli-tag">🤖 AI CLI</span>'
+      : isLocalAi
+        ? '<span class="msw-cli-tag">🧠 Local AI</span>'
+        : '';
+
+    let verPill = '';
+    if (installed && item.updateAvailable && item.latestVersion) {
+      verPill = `<span class="msw-ver-pill is-update" title="Có bản mới hơn trên server chính thức">⬆️ v${escapeHtml(item.version || '?')} → v${escapeHtml(item.latestVersion)}</span>`;
+    } else if (installed && item.version) {
+      const latestCls = item.updateStatus === 'up-to-date' ? ' is-latest' : '';
+      const latestPrefix = item.updateStatus === 'up-to-date' ? '✓ ' : '';
+      verPill = `<span class="msw-ver-pill${latestCls}">${latestPrefix}v${escapeHtml(item.version)}</span>`;
+    } else if (!installed && item.latestVersion) {
+      verPill = `<span class="msw-ver-pill">Mới nhất: v${escapeHtml(item.latestVersion)}</span>`;
+    }
+
+    let recPill = '';
+    if (isLocalAi && rec) {
+      if (rec.recommended === item.id) {
+        recPill = '<span class="pill pill-ok">★ Khuyến nghị cho máy này</span>';
+      } else if (item.id === 'basalt' && !rec.basaltCompatible) {
+        recPill = '<span class="pill pill-warn">⚠️ Cần RTX 50 Blackwell</span>';
+      } else if (rec.secondary === item.id) {
+        recPill = '<span class="pill pill-blue">Phù hợp MoE lớn</span>';
+      }
+    }
+
+    const updateBtnHtml = (installed && item.updateAvailable && data.platform !== 'android')
+      ? (item.canAutoUpdate === false && item.releaseUrl
+        ? `<a href="${escapeHtml(item.releaseUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-accent btn-xs">🌐 Bản mới</a>`
+        : `<button type="button" class="btn btn-accent btn-xs" data-msw-update="${escapeHtml(item.id)}" ${data.offline ? 'disabled' : ''}>⬆️ Cập nhật</button>`)
+      : '';
+
+    const activeLocalEng = String(targetNode?.preferredLocalEngine || 'auto').toLowerCase();
+    const useEngineBtnHtml = (installed && isLocalAi && (item.id === 'ollama' || item.id === 'strata' || item.id === 'basalt') && data.platform !== 'android')
+      ? `<button type="button" class="btn ${activeLocalEng === item.id ? 'btn-primary' : 'btn-secondary'} btn-xs" data-msw-use-engine="${escapeHtml(item.id)}" ${data.offline ? 'disabled' : ''}>${activeLocalEng === item.id ? '✓ Đang chọn' : '⚡ Chọn chạy'}</button>`
+      : '';
+
     return `
       <div class="msw-card ${installed ? 'is-installed' : ''}">
         <div class="msw-card-top">
@@ -16940,20 +17455,42 @@ function renderMachineSoftwareItems() {
               <div class="msw-name">${escapeHtml(item.name)}</div>
               <div class="msw-badge-row">
                 <span class="pill ${installed ? 'pill-ok' : 'pill-off'}">${installed ? '✅ Đã cài' : '⚪ Chưa cài'}</span>
+                ${verPill}
+                ${recPill}
                 ${item.essential ? '<span class="msw-ess-tag">Thiết yếu</span>' : ''}
                 ${catTag}
               </div>
             </div>
           </div>
-          <button type="button" class="${btnClass}" data-msw-install="${escapeHtml(item.id)}" ${data.offline ? 'disabled' : ''} title="${escapeHtml(item.commandHint || '')}">
-            ${btnText}
-          </button>
+          <div class="btn-group" style="flex-wrap:wrap;">
+            ${useEngineBtnHtml}
+            ${updateBtnHtml}
+            <button type="button" class="${btnClass}" data-msw-install="${escapeHtml(item.id)}" ${data.offline ? 'disabled' : ''} title="${escapeHtml(item.commandHint || '')}">
+              ${btnText}
+            </button>
+          </div>
         </div>
         <div class="msw-desc">${escapeHtml(item.description || '')}</div>
         ${item.detail ? `<div class="msw-detail">${escapeHtml(item.detail)}</div>` : ''}
       </div>
     `;
   }).join('');
+}
+
+function updateMachineSoftwareUpdateAllButton(data = lastMachineSoftwareData) {
+  const updAllBtn = document.getElementById('btn-msw-update-all');
+  if (!updAllBtn) return;
+  const items = Array.isArray(data?.items) ? data.items : [];
+  const updatable = items.filter((i) => i.installed && i.updateAvailable && i.canAutoUpdate !== false).length;
+  const disabled = Boolean(data?.offline || data?.platform === 'android');
+  updAllBtn.disabled = disabled;
+  if (updatable > 0) {
+    updAllBtn.textContent = `⬆️ Cập nhật tất cả (${updatable})`;
+    updAllBtn.className = 'btn btn-accent btn-xs';
+  } else {
+    updAllBtn.textContent = '⬆️ Cập nhật tất cả';
+    updAllBtn.className = 'btn btn-secondary btn-xs';
+  }
 }
 
 async function loadMachineSoftware(nodeId) {
@@ -17036,6 +17573,7 @@ async function loadMachineSoftware(nodeId) {
     }
 
     renderMachineSoftwareItems();
+    updateMachineSoftwareUpdateAllButton(data);
 
     if (data.peerNeedsUpdate && statusEl) {
       statusEl.textContent = '⚠️ Máy đích đang chạy bản TunLink cũ hơn v5.10.0 — hãy cập nhật máy đích trước để quét & cài 1 chạm từ xa.';
@@ -17112,6 +17650,114 @@ async function triggerMachineSoftwareInstall(pkgId, btnEl = null) {
     showToast(`❌ ${err.message}`);
   } finally {
     if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
+  }
+}
+
+async function checkMachineSoftwareUpdatesOnTarget(force = true, btnEl = null) {
+  const targetNodeId = document.getElementById('ctrl-target-node')?.value;
+  const statusEl = document.getElementById('msw-status-msg');
+  if (!targetNodeId) return;
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang kiểm tra...'; }
+  if (statusEl) {
+    statusEl.textContent = '🔍 Đang remote tới máy đang chọn để kiểm tra phiên bản mới nhất...';
+    statusEl.classList.remove('hidden');
+  }
+  try {
+    const res = await meshOrLocalFetch(targetNodeId, {
+      localPath: `/api/machine/software/check-updates${force ? '?force=1' : ''}`,
+      meshPath: `/api/mesh/machine/software/check-updates?nodeId=${encodeURIComponent(targetNodeId)}${force ? '&force=1' : ''}`
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      if (handleControlPermissionError(res, data, targetNodeId, '', () => checkMachineSoftwareUpdatesOnTarget(force, null))) {
+        return;
+      }
+      throw new Error(data.error || 'Không kiểm tra được bản cập nhật phần mềm.');
+    }
+    lastMachineSoftwareData = data;
+    renderMachineSoftwareItems();
+    updateMachineSoftwareUpdateAllButton(data);
+    const updatableCount = Number(data.updatableCount || 0);
+    const checkedCount = Number(data.checkedCount || 0);
+    const msg = updatableCount > 0
+      ? `⬆️ Phát hiện ${updatableCount} phần mềm có bản cập nhật mới (trong ${checkedCount} gói đã kiểm tra)!`
+      : `✅ Đã kiểm tra ${checkedCount} phần mềm — tất cả đang ở phiên bản mới nhất!`;
+    if (statusEl) { statusEl.textContent = msg; statusEl.classList.remove('hidden'); }
+    showToast(msg);
+  } catch (err) {
+    if (statusEl) { statusEl.textContent = `❌ ${err.message}`; statusEl.classList.remove('hidden'); }
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
+  }
+}
+
+async function triggerMachineSoftwareUpdate(pkgId, btnEl = null, { updateAllInstalled = false } = {}) {
+  const targetNodeId = document.getElementById('ctrl-target-node')?.value;
+  const statusEl = document.getElementById('msw-status-msg');
+  if (!targetNodeId || !pkgId) return;
+
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = pkgId === 'all-updates' ? '⏳ Đang cập nhật tất cả...' : '⏳ Đang cập nhật...';
+  }
+  if (statusEl) {
+    statusEl.textContent = pkgId === 'all-updates'
+      ? '⏳ Đang kiểm tra & cập nhật các phần mềm trên máy đang chọn (có thể mất 1-3 phút)...'
+      : `⏳ Đang cập nhật "${pkgId}" lên phiên bản mới nhất trên máy đang chọn...`;
+    statusEl.classList.remove('hidden');
+  }
+
+  const doPost = async (sudoPassword = '') => {
+    const res = await meshOrLocalFetch(targetNodeId, {
+      localPath: '/api/machine/software/update',
+      meshPath: '/api/mesh/machine/software/update',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      localBody: JSON.stringify({ id: pkgId, sudoPassword, updateAllInstalled }),
+      meshBody: JSON.stringify({ targetNodeId, id: pkgId, sudoPassword, updateAllInstalled })
+    });
+    const data = await res.json().catch(() => ({}));
+    return { res, data };
+  };
+
+  try {
+    let { res, data } = await doPost('');
+    if (data?.needsSudoPassword) {
+      const pw = prompt('Máy Ubuntu/Linux cần mật khẩu sudo để cập nhật phần mềm này:');
+      if (!pw) {
+        showToast('Đã hủy cập nhật vì chưa nhập mật khẩu sudo.');
+        return;
+      }
+      ({ res, data } = await doPost(pw));
+    }
+    if (!res.ok || data.ok === false) {
+      if (handleControlPermissionError(res, data, targetNodeId, '', () => triggerMachineSoftwareUpdate(pkgId, null, { updateAllInstalled }))) {
+        return;
+      }
+      const msg = data.error || data.message || 'Cập nhật thất bại.';
+      if (statusEl) { statusEl.textContent = `❌ ${msg}`; statusEl.classList.remove('hidden'); }
+      showToast(`❌ ${msg}`);
+      return;
+    }
+    if (data.status && Array.isArray(data.status.items)) {
+      lastMachineSoftwareData = data.status;
+      renderMachineSoftwareItems();
+      updateMachineSoftwareUpdateAllButton(data.status);
+    } else {
+      await checkMachineSoftwareUpdatesOnTarget(true, null);
+    }
+    const okMsg = data.message || 'Đã cập nhật phần mềm thành công!';
+    if (statusEl) { statusEl.textContent = `✅ ${okMsg}`; statusEl.classList.remove('hidden'); }
+    showToast(`✅ ${okMsg}`);
+    fetchMesh();
+  } catch (err) {
+    if (statusEl) { statusEl.textContent = `❌ ${err.message}`; statusEl.classList.remove('hidden'); }
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; updateMachineSoftwareUpdateAllButton(); }
   }
 }
 
@@ -17346,6 +17992,24 @@ document.getElementById('msw-grid')?.addEventListener('click', async (e) => {
     return;
   }
 
+  const useEngBtn = e.target.closest('button[data-msw-use-engine]');
+  if (useEngBtn && !useEngBtn.disabled) {
+    const targetNodeId = document.getElementById('ctrl-target-node')?.value || activeHomeDetailNodeId;
+    const eng = useEngBtn.dataset.mswUseEngine;
+    if (targetNodeId && eng) {
+      const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === targetNodeId);
+      const syncLead = Boolean(targetNode?.isSelf || targetNodeId === meshData?.swarm?.leadAi?.nodeId);
+      window.setNodeLocalEngine(targetNodeId, eng, { manageRuntime: true, syncLeadAi: syncLead });
+    }
+    return;
+  }
+
+  const updBtn = e.target.closest('button[data-msw-update]');
+  if (updBtn && !updBtn.disabled) {
+    triggerMachineSoftwareUpdate(updBtn.dataset.mswUpdate, updBtn);
+    return;
+  }
+
   const btn = e.target.closest('button[data-msw-install]');
   if (!btn || btn.disabled) return;
   triggerMachineSoftwareInstall(btn.dataset.mswInstall, btn);
@@ -17455,6 +18119,22 @@ document.getElementById('msw-grid')?.addEventListener('change', async (e) => {
 document.getElementById('btn-msw-refresh')?.addEventListener('click', () => {
   loadMachineSoftware();
   showToast('🔄 Đã quét lại phần mềm của máy!');
+});
+
+document.getElementById('btn-msw-check-updates')?.addEventListener('click', (e) => {
+  checkMachineSoftwareUpdatesOnTarget(true, e.currentTarget);
+});
+
+document.getElementById('btn-msw-update-all')?.addEventListener('click', (e) => {
+  const nodeId = document.getElementById('ctrl-target-node')?.value;
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  const label = node?.nodeName || nodeId;
+  const updatableCount = (lastMachineSoftwareData?.items || []).filter((i) => i.installed && i.updateAvailable && i.canAutoUpdate !== false).length;
+  const promptMsg = updatableCount > 0
+    ? `Cập nhật ${updatableCount} phần mềm đã có bản mới trên máy "${label}"?`
+    : `Kiểm tra bản mới và cập nhật đồng loạt tất cả phần mềm có bản cập nhật trên máy "${label}"?`;
+  if (!confirm(promptMsg)) return;
+  triggerMachineSoftwareUpdate('all-updates', e.currentTarget, { updateAllInstalled: false });
 });
 
 document.getElementById('btn-msw-install-all')?.addEventListener('click', (e) => {

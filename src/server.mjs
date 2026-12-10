@@ -153,6 +153,11 @@ import {
   getStrataLocalApiKey,
   startLocalStrata,
   stopLocalStrata,
+  getBasaltDetails,
+  DEFAULT_BASALT_URL,
+  startLocalBasalt,
+  stopLocalBasalt,
+  updateLinuxBasaltServiceUnit,
   switchLocalAiRuntime,
   syncLocalEngineAutostart,
   updateLinuxStrataServiceUnit,
@@ -220,6 +225,8 @@ import {
   getEssentialSoftwareCatalog,
   detectMachineSoftwareStatus,
   installMachineSoftware,
+  checkMachineSoftwareUpdates,
+  updateMachineSoftware,
   getAutoLoginStatus,
   configureAutoLogin,
   configureSavedOsCredentials,
@@ -266,7 +273,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.63';
+let APP_VERSION = '5.18.64';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -701,14 +708,15 @@ async function syncLocalStrataInPool(strataDetails, { enabled = null } = {}) {
 }
 
 /**
- * Cancels all local active jobs/flows and unloads/stops Ollama + Strata to reclaim RAM/VRAM.
+ * Cancels all local active jobs/flows and unloads/stops Ollama + Strata + Basalt to reclaim RAM/VRAM.
  */
 async function runLocalEmergencyStopAndClean() {
   const stoppedJobs = swarm.cancelActiveJobsForNode(config.nodeId);
   const endedFlows = matrix.endFlowsForNode(config.nodeId);
-  const [ollamaOut, strataOut] = await Promise.all([
+  const [ollamaOut, strataOut, basaltOut] = await Promise.all([
     stopLocalOllama(config.ollamaUrl).catch((e) => ({ ok: false, error: e.message })),
-    stopLocalStrata(config.strataUrl || 'http://127.0.0.1:11435').catch((e) => ({ ok: false, error: e.message }))
+    stopLocalStrata(config.strataUrl || 'http://127.0.0.1:11435').catch((e) => ({ ok: false, error: e.message })),
+    stopLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL).catch((e) => ({ ok: false, error: e.message }))
   ]);
   if (!strataOut?.strata?.available) {
     await syncLocalStrataInPool({ available: false, models: [] }, { enabled: false }).catch(() => {});
@@ -723,6 +731,7 @@ async function runLocalEmergencyStopAndClean() {
     endedFlows,
     ollama: ollamaOut,
     strata: strataOut,
+    basalt: basaltOut,
     message: `🛑 Đã dừng ${stoppedJobs.length + endedFlows.length} tác vụ và dọn RAM/VRAM Local AI trên ${config.nodeName}.`
   };
 }
@@ -2810,8 +2819,19 @@ function syncPeerProfileAfterAiControl(nodeId, patch = {}) {
   const next = { ...prof };
   if (patch.activeModel !== undefined) next.activeModel = patch.activeModel;
   if (patch.aiRole !== undefined) next.aiRole = patch.aiRole;
+  if (patch.preferredLocalEngine !== undefined) next.preferredLocalEngine = patch.preferredLocalEngine;
+  if (patch.strataIdleAutoStopMin !== undefined) next.strataIdleAutoStopMin = patch.strataIdleAutoStopMin;
+  if (patch.localAiConfig && typeof patch.localAiConfig === 'object') {
+    next.localAiConfig = { ...(prof.localAiConfig || {}), ...patch.localAiConfig };
+  }
   if (patch.ollama && typeof patch.ollama === 'object') {
     next.ollama = { ...(prof.ollama || {}), ...patch.ollama };
+  }
+  if (patch.strata && typeof patch.strata === 'object') {
+    next.strata = { ...(prof.strata || {}), ...patch.strata };
+  }
+  if (patch.basalt && typeof patch.basalt === 'object') {
+    next.basalt = { ...(prof.basalt || {}), ...patch.basalt };
   }
   next.lastSync = Date.now();
   discovery.trustedProfiles.set(nodeId, next);
@@ -2841,16 +2861,24 @@ async function peerFetch(resolved, apiPath, options = {}) {
     apiPath.includes('/api/ai/') ||
     apiPath.includes('/api/pull')
       ? 600000
+      : apiPath.includes('/machine/software/install') ||
+        apiPath.includes('/machine/software/update')
+      ? 300000
       : apiPath.includes('/switch-model') || apiPath.includes('/model-lab/benchmark-local')
       ? 185000
       : apiPath.includes('/task')
       ? 120000
-      : apiPath.includes('/start-ollama') ||
+      : apiPath.includes('/machine/software/check-updates') ||
+        apiPath.includes('/start-ollama') ||
+        apiPath.includes('/start-strata') ||
+        apiPath.includes('/stop-strata') ||
+        apiPath.includes('/start-basalt') ||
+        apiPath.includes('/stop-basalt') ||
         apiPath.includes('/unload-model') ||
         apiPath.includes('/emergency-stop') ||
         apiPath.includes('/set-strata-idle') ||
         apiPath.includes('/pull-model')
-      ? 30000
+      ? 35000
       : 12000;
   const effectiveTimeout = Number(explicitTimeoutMs) || defaultHttpTimeout;
   const fetchOpts = { ...restOptions, headers: mergedHeaders };
@@ -7150,6 +7178,8 @@ async function handleRequest(req, res) {
       '/api/mesh/control',
       '/api/mesh/machine/software',
       '/api/mesh/machine/software/install',
+      '/api/mesh/machine/software/check-updates',
+      '/api/mesh/machine/software/update',
       '/api/mesh/machine/autologin',
       '/api/mesh/machine/credentials',
       '/api/mesh/machine/settings',
@@ -7188,6 +7218,8 @@ async function handleRequest(req, res) {
       '/api/ai-control/start-ollama',
       '/api/ai-control/start-strata',
       '/api/ai-control/stop-strata',
+      '/api/ai-control/start-basalt',
+      '/api/ai-control/stop-basalt',
       '/api/ai-control/set-strata-idle',
       '/api/ai-control/set-local-engine',
       '/api/ai-control/local-ai-config',
@@ -9081,14 +9113,23 @@ async function handleRequest(req, res) {
               });
               continue;
             }
-            if (n.preferredLocalEngine === 'strata' && !n.strata?.available && !n.strata?.starting) {
+            if (n.strata?.available) {
+              matrix.recordChannelSignal(n.nodeId, 'strata-ai', { status: 'ok', engine: 'strata', model: n.strata.activeModel || 'auto' });
+            } else if (n.preferredLocalEngine === 'strata' && !n.strata?.starting) {
               matrix.recordChannelSignal(n.nodeId, 'strata-ai', {
                 status: 'no-signal',
                 error: 'Strata AI (:11435) chưa mở tín hiệu',
                 hint: 'Bấm "▶️ Bật Strata" hoặc chuyển sang Ollama / External API.'
               });
-            } else if (n.strata?.available) {
-              matrix.recordChannelSignal(n.nodeId, 'strata-ai', { status: 'ok', engine: 'strata', model: n.strata.activeModel || 'auto' });
+            }
+            if (n.basalt?.available) {
+              matrix.recordChannelSignal(n.nodeId, 'basalt-ai', { status: 'ok', engine: 'basalt', model: n.basalt.activeModel || 'auto' });
+            } else if (n.preferredLocalEngine === 'basalt' && !n.basalt?.starting) {
+              matrix.recordChannelSignal(n.nodeId, 'basalt-ai', {
+                status: 'no-signal',
+                error: 'Basalt AI (:11436) chưa mở tín hiệu',
+                hint: 'Bấm "▶️ Bật Basalt" hoặc chuyển sang Ollama / External API.'
+              });
             }
             if (n.ollama?.available) {
               matrix.recordChannelSignal(n.nodeId, 'local-ai', { status: 'ok', engine: 'local-ai', model: n.activeModel || '' });
@@ -11276,9 +11317,10 @@ async function handleRequest(req, res) {
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
         if (resolved.isSelf) {
           const out = await installMachineSoftware({ id: body.id, sudoPassword: body.sudoPassword || '' });
-          if (String(body.id || '').toLowerCase() === 'strata' && out.ok) {
+          const idLow = String(body.id || '').toLowerCase();
+          if ((idLow === 'strata' || idLow === 'basalt' || idLow === 'ollama') && out.ok) {
             invalidateSystemProfileCache();
-            if (out.strata?.available) {
+            if (idLow === 'strata' && out.strata?.available) {
               await syncLocalStrataInPool(out.strata);
             }
             desktopTunnelClient.pushProfilesNow().catch(() => {});
@@ -11316,10 +11358,78 @@ async function handleRequest(req, res) {
           return sendJson(res, 400, { error: `Máy "${resolved.node.nodeName}" đang chạy phiên bản TunLink cũ. Hãy cập nhật máy đó lên v5.10.0 trong tab Cập nhật trước.` });
         }
         const data = await remoteRes.json().catch(() => ({}));
-        if (String(body.id || '').toLowerCase() === 'strata' && remoteRes.ok) {
-          if (data.strata) {
-            syncPeerProfileAfterAiControl(resolved.node.nodeId, { strata: data.strata });
+        const idLow = String(body.id || '').toLowerCase();
+        if (remoteRes.ok && (idLow === 'strata' || idLow === 'basalt' || idLow === 'ollama')) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            ...(data.strata ? { strata: data.strata } : {}),
+            ...(data.basalt ? { basalt: data.basalt } : {}),
+            ...(data.ollama ? { ollama: data.ollama } : {})
+          });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      // Check Software Updates on Local or Remote Target Machine
+      if ((req.method === 'GET' || req.method === 'POST') && pathname === '/api/mesh/machine/software/check-updates') {
+        const body = req.method === 'POST' ? await readJsonBody(req).catch(() => ({})) : {};
+        const nodeId = url.searchParams.get('nodeId') || body.targetNodeId || config.nodeId;
+        const force = url.searchParams.get('force') === '1' || body.force === true;
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          return sendJson(res, 200, await checkMachineSoftwareUpdates({ force }));
+        }
+        if (!resolved.node.online) {
+          return sendJson(res, 200, { ok: true, offline: true, updatableCount: 0, items: [], error: 'Máy đích đang offline.' });
+        }
+        try {
+          const remoteRes = await peerFetch(resolved, `/api/machine/software/check-updates${force ? '?force=1' : ''}`, {
+            method: 'GET',
+            timeoutMs: 35000
+          });
+          const data = await readJsonSafe(remoteRes);
+          return sendJson(res, remoteRes.status, data);
+        } catch (err) {
+          return sendJson(res, 502, { error: `Lỗi kiểm tra cập nhật trên máy đích: ${err.message}` });
+        }
+      }
+
+      // Update One Software Package OR All Installed Updatable Software ('all-updates')
+      if (req.method === 'POST' && pathname === '/api/mesh/machine/software/update') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          const out = await updateMachineSoftware({
+            id: body.id || 'all-updates',
+            sudoPassword: body.sudoPassword || '',
+            updateAllInstalled: Boolean(body.updateAllInstalled)
+          });
+          if (out.ok) {
+            invalidateSystemProfileCache();
+            desktopTunnelClient.pushProfilesNow().catch(() => {});
           }
+          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/machine/software/update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 300000,
+          body: JSON.stringify({
+            id: body.id || 'all-updates',
+            sudoPassword: body.sudoPassword || '',
+            updateAllInstalled: Boolean(body.updateAllInstalled)
+          })
+        });
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            ...(data.strata ? { strata: data.strata } : {}),
+            ...(data.basalt ? { basalt: data.basalt } : {}),
+            ...(data.ollama ? { ollama: data.ollama } : {})
+          });
           await discovery.pollTrustedPeers().catch(() => {});
         }
         return sendJson(res, remoteRes.status, data);
@@ -11409,10 +11519,78 @@ async function handleRequest(req, res) {
           return sendJson(res, 400, { error: `Máy "${resolved.node.nodeName}" đang chạy phiên bản TunLink cũ. Hãy cập nhật máy đó lên v5.10.0 trước.` });
         }
         const data = await remoteRes.json().catch(() => ({}));
-        if (String(body.id || '').toLowerCase() === 'strata' && remoteRes.ok) {
-          if (data.strata) {
-            syncPeerProfileAfterAiControl(resolved.node.nodeId, { strata: data.strata });
+        const idLow = String(body.id || '').toLowerCase();
+        if (remoteRes.ok && (idLow === 'strata' || idLow === 'basalt' || idLow === 'ollama')) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            ...(data.strata ? { strata: data.strata } : {}),
+            ...(data.basalt ? { basalt: data.basalt } : {}),
+            ...(data.ollama ? { ollama: data.ollama } : {})
+          });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      // Check Software Updates on Local or Remote Target Machine
+      if ((req.method === 'GET' || req.method === 'POST') && pathname === '/api/mesh/machine/software/check-updates') {
+        const body = req.method === 'POST' ? await readJsonBody(req).catch(() => ({})) : {};
+        const nodeId = url.searchParams.get('nodeId') || body.targetNodeId || config.nodeId;
+        const force = url.searchParams.get('force') === '1' || body.force === true;
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          return sendJson(res, 200, await checkMachineSoftwareUpdates({ force }));
+        }
+        if (!resolved.node.online) {
+          return sendJson(res, 200, { ok: true, offline: true, updatableCount: 0, items: [], error: 'Máy đích đang offline.' });
+        }
+        try {
+          const remoteRes = await peerFetch(resolved, `/api/machine/software/check-updates${force ? '?force=1' : ''}`, {
+            method: 'GET',
+            timeoutMs: 35000
+          });
+          const data = await readJsonSafe(remoteRes);
+          return sendJson(res, remoteRes.status, data);
+        } catch (err) {
+          return sendJson(res, 502, { error: `Lỗi kiểm tra cập nhật trên máy đích: ${err.message}` });
+        }
+      }
+
+      // Update One Software Package OR All Installed Updatable Software ('all-updates')
+      if (req.method === 'POST' && pathname === '/api/mesh/machine/software/update') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          const out = await updateMachineSoftware({
+            id: body.id || 'all-updates',
+            sudoPassword: body.sudoPassword || '',
+            updateAllInstalled: Boolean(body.updateAllInstalled)
+          });
+          if (out.ok) {
+            invalidateSystemProfileCache();
+            desktopTunnelClient.pushProfilesNow().catch(() => {});
           }
+          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/machine/software/update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 300000,
+          body: JSON.stringify({
+            id: body.id || 'all-updates',
+            sudoPassword: body.sudoPassword || '',
+            updateAllInstalled: Boolean(body.updateAllInstalled)
+          })
+        });
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            ...(data.strata ? { strata: data.strata } : {}),
+            ...(data.basalt ? { basalt: data.basalt } : {}),
+            ...(data.ollama ? { ollama: data.ollama } : {})
+          });
           await discovery.pollTrustedPeers().catch(() => {});
         }
         return sendJson(res, remoteRes.status, data);
@@ -11451,10 +11629,78 @@ async function handleRequest(req, res) {
           return sendJson(res, 400, { error: `Máy "${resolved.node.nodeName}" đang chạy phiên bản TunLink cũ. Hãy cập nhật máy đó lên v5.17.55 trước.` });
         }
         const data = await remoteRes.json().catch(() => ({}));
-        if (String(body.id || '').toLowerCase() === 'strata' && remoteRes.ok) {
-          if (data.strata) {
-            syncPeerProfileAfterAiControl(resolved.node.nodeId, { strata: data.strata });
+        const idLow = String(body.id || '').toLowerCase();
+        if (remoteRes.ok && (idLow === 'strata' || idLow === 'basalt' || idLow === 'ollama')) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            ...(data.strata ? { strata: data.strata } : {}),
+            ...(data.basalt ? { basalt: data.basalt } : {}),
+            ...(data.ollama ? { ollama: data.ollama } : {})
+          });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      // Check Software Updates on Local or Remote Target Machine
+      if ((req.method === 'GET' || req.method === 'POST') && pathname === '/api/mesh/machine/software/check-updates') {
+        const body = req.method === 'POST' ? await readJsonBody(req).catch(() => ({})) : {};
+        const nodeId = url.searchParams.get('nodeId') || body.targetNodeId || config.nodeId;
+        const force = url.searchParams.get('force') === '1' || body.force === true;
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          return sendJson(res, 200, await checkMachineSoftwareUpdates({ force }));
+        }
+        if (!resolved.node.online) {
+          return sendJson(res, 200, { ok: true, offline: true, updatableCount: 0, items: [], error: 'Máy đích đang offline.' });
+        }
+        try {
+          const remoteRes = await peerFetch(resolved, `/api/machine/software/check-updates${force ? '?force=1' : ''}`, {
+            method: 'GET',
+            timeoutMs: 35000
+          });
+          const data = await readJsonSafe(remoteRes);
+          return sendJson(res, remoteRes.status, data);
+        } catch (err) {
+          return sendJson(res, 502, { error: `Lỗi kiểm tra cập nhật trên máy đích: ${err.message}` });
+        }
+      }
+
+      // Update One Software Package OR All Installed Updatable Software ('all-updates')
+      if (req.method === 'POST' && pathname === '/api/mesh/machine/software/update') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          const out = await updateMachineSoftware({
+            id: body.id || 'all-updates',
+            sudoPassword: body.sudoPassword || '',
+            updateAllInstalled: Boolean(body.updateAllInstalled)
+          });
+          if (out.ok) {
+            invalidateSystemProfileCache();
+            desktopTunnelClient.pushProfilesNow().catch(() => {});
           }
+          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/machine/software/update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 300000,
+          body: JSON.stringify({
+            id: body.id || 'all-updates',
+            sudoPassword: body.sudoPassword || '',
+            updateAllInstalled: Boolean(body.updateAllInstalled)
+          })
+        });
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            ...(data.strata ? { strata: data.strata } : {}),
+            ...(data.basalt ? { basalt: data.basalt } : {}),
+            ...(data.ollama ? { ollama: data.ollama } : {})
+          });
           await discovery.pollTrustedPeers().catch(() => {});
         }
         return sendJson(res, remoteRes.status, data);
@@ -13158,6 +13404,103 @@ async function handleRequest(req, res) {
         return sendJson(res, remoteRes.status, data);
       }
 
+      if (req.method === 'POST' && pathname === '/api/ai-control/start-basalt') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
+          const basaltCfg = config.localAiConfig?.basalt || null;
+          let out;
+          if (body.keepOllama === true) {
+            out = await startLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL, { basaltConfig: basaltCfg });
+          } else {
+            const rt = await switchLocalAiRuntime({
+              engine: 'basalt',
+              ollamaUrl: config.ollamaUrl,
+              strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+              basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+              strataConfig: config.localAiConfig?.strata || null,
+              ollamaConfig: config.localAiConfig?.ollama || null,
+              basaltConfig: basaltCfg,
+              gpuCount
+            }).catch((err) => ({ ok: false, error: err.message }));
+            if (rt?.ok) {
+              config.preferredLocalEngine = 'basalt';
+              saveConfig(config);
+              out = {
+                ok: true,
+                starting: Boolean(rt.basalt?.starting && !rt.basalt?.available),
+                message: rt.actions?.join(' • ') || 'Đã bật Basalt AI (:11436)!',
+                basalt: rt.basalt,
+                strata: rt.strata,
+                ollama: rt.ollama
+              };
+            } else {
+              out = { ok: false, error: rt?.error || 'Không khởi động được Basalt AI.' };
+            }
+          }
+          invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+          return sendJson(res, out.ok ? 200 : 400, out);
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/start-basalt', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 35000,
+          body: JSON.stringify({ keepOllama: Boolean(body.keepOllama) })
+        });
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            ...(body.keepOllama ? {} : { preferredLocalEngine: 'basalt' }),
+            ...(data.ollama ? { ollama: data.ollama } : {}),
+            ...(data.strata ? { strata: data.strata } : {}),
+            basalt: data.basalt
+          });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-control/stop-basalt') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const baOut = await stopLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL, { disableAutostart: true });
+          if (config.preferredLocalEngine === 'basalt') {
+            const ol = await getOllamaDetails(config.ollamaUrl).catch(() => ({ available: false }));
+            config.preferredLocalEngine = ol?.available ? 'ollama' : 'none';
+            saveConfig(config);
+          }
+          invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+          return sendJson(res, baOut.ok ? 200 : 400, {
+            ...baOut,
+            nodeId: config.nodeId,
+            preferredLocalEngine: config.preferredLocalEngine
+          });
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/stop-basalt', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 25000,
+          body: '{}'
+        });
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            ...(data.preferredLocalEngine ? { preferredLocalEngine: data.preferredLocalEngine } : {}),
+            basalt: data.basalt
+          });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, data);
+      }
+
       if (req.method === 'POST' && pathname === '/api/ai-control/set-strata-idle') {
         const body = await readJsonBody(req).catch(() => ({}));
         const idleMinutes = Math.max(0, Math.min(240, Math.round(Number(body.idleMinutes) || 0)));
@@ -13189,15 +13532,21 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/ai-control/set-local-engine') {
         const body = await readJsonBody(req).catch(() => ({}));
         const engine = String(body.engine || 'auto').trim().toLowerCase();
-        if (!['auto', 'ollama', 'strata', 'none'].includes(engine)) {
-          return sendJson(res, 400, { error: 'Động cơ không hợp lệ (chọn auto, ollama, strata hoặc none).' });
+        if (!['auto', 'ollama', 'strata', 'basalt', 'none'].includes(engine)) {
+          return sendJson(res, 400, { error: 'Động cơ không hợp lệ (chọn auto, ollama, strata, basalt hoặc none).' });
         }
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
 
         const applyLeadSync = (targetId) => {
           if (body.syncLeadAi === false) return;
-          if (engine === 'strata') {
+          if (engine === 'basalt') {
+            config.leadAi = {
+              nodeId: targetId,
+              engine: 'basalt',
+              model: body.model || resolved.node?.basalt?.activeModel || 'auto'
+            };
+          } else if (engine === 'strata') {
             config.leadAi = {
               nodeId: targetId,
               engine: 'strata',
@@ -13210,10 +13559,10 @@ async function handleRequest(req, res) {
               model: body.model || resolved.node?.activeModel || config.activeModel || config.defaultModel || ''
             };
           } else if (engine === 'none') {
-            if (config.leadAi?.nodeId === targetId && (config.leadAi?.engine === 'strata' || config.leadAi?.engine === 'local-ai')) {
+            if (config.leadAi?.nodeId === targetId && (config.leadAi?.engine === 'strata' || config.leadAi?.engine === 'basalt' || config.leadAi?.engine === 'local-ai')) {
               config.leadAi = { nodeId: '', engine: 'local-ai', model: '' };
             }
-          } else if (config.leadAi?.nodeId === targetId && (config.leadAi?.engine === 'strata' || config.leadAi?.engine === 'local-ai')) {
+          } else if (config.leadAi?.nodeId === targetId && (config.leadAi?.engine === 'strata' || config.leadAi?.engine === 'basalt' || config.leadAi?.engine === 'local-ai')) {
             config.leadAi = { ...config.leadAi, engine: 'local-ai' };
           }
         };
@@ -13228,13 +13577,15 @@ async function handleRequest(req, res) {
                 engine,
                 ollamaUrl: config.ollamaUrl,
                 strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+                basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
                 strataConfig: config.localAiConfig?.strata || null,
                 ollamaConfig: config.localAiConfig?.ollama || null,
+                basaltConfig: config.localAiConfig?.basalt || null,
                 gpuCount
               });
-              if (rt?.strata?.available && engine !== 'ollama' && engine !== 'none') {
+              if (rt?.strata?.available && engine !== 'ollama' && engine !== 'basalt' && engine !== 'none') {
                 await syncLocalStrataInPool(rt.strata, { enabled: true });
-              } else if (engine === 'ollama' || engine === 'none') {
+              } else if (engine === 'ollama' || engine === 'basalt' || engine === 'none') {
                 await syncLocalStrataInPool(null, { enabled: false });
               }
             } catch (rtErr) {
@@ -13253,7 +13604,8 @@ async function handleRequest(req, res) {
             leadAi: config.leadAi,
             runtimeActions: rt?.actions || [],
             ...(rt?.ollama ? { ollama: rt.ollama } : {}),
-            ...(rt?.strata ? { strata: rt.strata } : {})
+            ...(rt?.strata ? { strata: rt.strata } : {}),
+            ...(rt?.basalt ? { basalt: rt.basalt } : {})
           });
         }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
@@ -13270,7 +13622,8 @@ async function handleRequest(req, res) {
           syncPeerProfileAfterAiControl(resolved.node.nodeId, {
             preferredLocalEngine: engine,
             ...(data.ollama ? { ollama: data.ollama } : {}),
-            ...(data.strata ? { strata: data.strata } : {})
+            ...(data.strata ? { strata: data.strata } : {}),
+            ...(data.basalt ? { basalt: data.basalt } : {})
           });
           await discovery.pollTrustedPeers().catch(() => {});
         }
@@ -13299,16 +13652,19 @@ async function handleRequest(req, res) {
           config.strataIdleAutoStopMin = Math.max(0, Math.min(240, Math.round(Number(body.strataIdleAutoStopMin) || 0)));
           touchStrataActivity();
         }
-        if (body.ollama || body.strata) {
+        if (body.ollama || body.strata || body.basalt) {
           config.localAiConfig = sanitizeLocalAiConfig(
             {
               ollama: body.ollama ?? config.localAiConfig?.ollama,
-              strata: body.strata ?? config.localAiConfig?.strata
+              strata: body.strata ?? config.localAiConfig?.strata,
+              basalt: body.basalt ?? config.localAiConfig?.basalt
             },
             config.localAiConfig
           );
           const nextPort = config.localAiConfig?.strata?.port || 11435;
           config.strataUrl = `http://127.0.0.1:${nextPort}`;
+          const nextBasaltPort = config.localAiConfig?.basalt?.port || 11436;
+          config.basaltUrl = `http://127.0.0.1:${nextBasaltPort}`;
         }
         saveConfig(config);
 
@@ -13316,6 +13672,7 @@ async function handleRequest(req, res) {
         let systemEnvResult = null;
         let reloadResult = null;
         let strataResult = null;
+        let basaltResult = null;
 
         if (body.section === 'ollama' || body.ollama) {
           if (body.applySystemEnv) {
@@ -13355,8 +13712,10 @@ async function handleRequest(req, res) {
               engine: 'strata',
               ollamaUrl: config.ollamaUrl,
               strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+              basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
               strataConfig: config.localAiConfig?.strata || null,
               ollamaConfig: config.localAiConfig?.ollama || null,
+              basaltConfig: config.localAiConfig?.basalt || null,
               gpuCount
             }).catch((e) => ({ ok: false, error: e.message }));
             if (rt?.ok) {
@@ -13368,6 +13727,40 @@ async function handleRequest(req, res) {
           }
         }
 
+        if (body.section === 'basalt' || body.basalt) {
+          const baDetails = await getBasaltDetails(config.basaltUrl || DEFAULT_BASALT_URL).catch(() => ({ installed: false }));
+          if (process.platform === 'linux' && baDetails?.installed) {
+            const baCfg = config.localAiConfig?.basalt || {};
+            await updateLinuxBasaltServiceUnit({
+              port: baCfg.port || 11436,
+              access: baCfg.access || 'lan',
+              gpuIds: baCfg.gpuIds || '',
+              kvCache: baCfg.kvCache || 'bf16',
+              extraArgs: baCfg.extraArgs || ''
+            }).catch(() => {});
+          }
+          if (body.restartBasalt) {
+            await stopLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL, {
+              disableAutostart: config.preferredLocalEngine !== 'basalt'
+            }).catch(() => {});
+            const rt = await switchLocalAiRuntime({
+              engine: 'basalt',
+              ollamaUrl: config.ollamaUrl,
+              strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+              basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+              strataConfig: config.localAiConfig?.strata || null,
+              ollamaConfig: config.localAiConfig?.ollama || null,
+              basaltConfig: config.localAiConfig?.basalt || null,
+              gpuCount
+            }).catch((e) => ({ ok: false, error: e.message }));
+            if (rt?.ok) {
+              config.preferredLocalEngine = 'basalt';
+              saveConfig(config);
+            }
+            basaltResult = rt;
+          }
+        }
+
         invalidateSystemProfileCache();
         desktopTunnelClient.pushProfilesNow().catch(() => {});
         const localAiConfig = {
@@ -13375,6 +13768,9 @@ async function handleRequest(req, res) {
           strata: {
             ...(config.localAiConfig?.strata || {}),
             idleAutoStopMin: Number(config.strataIdleAutoStopMin || 0)
+          },
+          basalt: {
+            ...(config.localAiConfig?.basalt || {})
           }
         };
         return {
@@ -13385,7 +13781,8 @@ async function handleRequest(req, res) {
           localAiConfig,
           systemEnvResult,
           reloadResult,
-          strataResult
+          strataResult,
+          basaltResult
         };
       };
 
@@ -13414,7 +13811,8 @@ async function handleRequest(req, res) {
             ...(data.localAiConfig ? { localAiConfig: data.localAiConfig } : {}),
             ...(data.preferredLocalEngine ? { preferredLocalEngine: data.preferredLocalEngine } : {}),
             ...(data.strataIdleAutoStopMin !== undefined ? { strataIdleAutoStopMin: data.strataIdleAutoStopMin } : {}),
-            ...(data.strataResult?.strata ? { strata: data.strataResult.strata } : {})
+            ...(data.strataResult?.strata ? { strata: data.strataResult.strata } : {}),
+            ...(data.basaltResult?.basalt ? { basalt: data.basaltResult.basalt } : {})
           });
           await discovery.pollTrustedPeers().catch(() => {});
         }
@@ -14789,14 +15187,32 @@ async function handleRequest(req, res) {
       if (req.method === 'GET' && pathname === '/api/machine/software') {
         return sendJson(res, 200, await detectMachineSoftwareStatus());
       }
+      if ((req.method === 'GET' || req.method === 'POST') && pathname === '/api/machine/software/check-updates') {
+        const force = url.searchParams.get('force') === '1';
+        return sendJson(res, 200, await checkMachineSoftwareUpdates({ force }));
+      }
       if (req.method === 'POST' && pathname === '/api/machine/software/install') {
         const body = await readJsonBody(req);
         const out = await installMachineSoftware({ id: body.id, sudoPassword: body.sudoPassword || '' });
-        if (String(body.id || '').toLowerCase() === 'strata' && out.ok) {
+        const idLow = String(body.id || '').toLowerCase();
+        if ((idLow === 'strata' || idLow === 'basalt' || idLow === 'ollama') && out.ok) {
           invalidateSystemProfileCache();
-          if (out.strata?.available) {
+          if (idLow === 'strata' && out.strata?.available) {
             await syncLocalStrataInPool(out.strata);
           }
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+        }
+        return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+      }
+      if (req.method === 'POST' && pathname === '/api/machine/software/update') {
+        const body = await readJsonBody(req);
+        const out = await updateMachineSoftware({
+          id: body.id || 'all-updates',
+          sudoPassword: body.sudoPassword || '',
+          updateAllInstalled: Boolean(body.updateAllInstalled)
+        });
+        if (out.ok) {
+          invalidateSystemProfileCache();
           desktopTunnelClient.pushProfilesNow().catch(() => {});
         }
         return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
@@ -15381,6 +15797,59 @@ async function handleRequest(req, res) {
         });
       }
 
+      if (req.method === 'POST' && pathname === '/api/peer-ai/start-basalt') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
+        const basaltCfg = config.localAiConfig?.basalt || null;
+        let out;
+        if (body.keepOllama === true) {
+          out = await startLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL, { basaltConfig: basaltCfg });
+        } else {
+          const rt = await switchLocalAiRuntime({
+            engine: 'basalt',
+            ollamaUrl: config.ollamaUrl,
+            strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+            basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+            strataConfig: config.localAiConfig?.strata || null,
+            ollamaConfig: config.localAiConfig?.ollama || null,
+            basaltConfig: basaltCfg,
+            gpuCount
+          }).catch((err) => ({ ok: false, error: err.message }));
+          if (rt?.ok) {
+            config.preferredLocalEngine = 'basalt';
+            saveConfig(config);
+            out = {
+              ok: true,
+              starting: Boolean(rt.basalt?.starting && !rt.basalt?.available),
+              message: rt.actions?.join(' • ') || 'Đã bật Basalt AI (:11436)!',
+              basalt: rt.basalt,
+              strata: rt.strata,
+              ollama: rt.ollama
+            };
+          } else {
+            out = { ok: false, error: rt?.error || 'Không khởi động được Basalt AI.' };
+          }
+        }
+        invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/stop-basalt') {
+        const baOut = await stopLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL, { disableAutostart: true });
+        if (config.preferredLocalEngine === 'basalt') {
+          const ol = await getOllamaDetails(config.ollamaUrl).catch(() => ({ available: false }));
+          config.preferredLocalEngine = ol?.available ? 'ollama' : 'none';
+          saveConfig(config);
+        }
+        invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
+        return sendJson(res, baOut.ok ? 200 : 400, {
+          ...baOut,
+          preferredLocalEngine: config.preferredLocalEngine
+        });
+      }
+
       if (req.method === 'POST' && pathname === '/api/peer-ai/set-strata-idle') {
         const body = await readJsonBody(req).catch(() => ({}));
         const idleMinutes = Math.max(0, Math.min(240, Math.round(Number(body.idleMinutes) || 0)));
@@ -15396,7 +15865,7 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req).catch(() => ({}));
         const engine = String(body.engine || 'auto').trim().toLowerCase();
         if (engine === 'strata') touchStrataActivity();
-        if (!['auto', 'ollama', 'strata', 'none'].includes(engine)) {
+        if (!['auto', 'ollama', 'strata', 'basalt', 'none'].includes(engine)) {
           return sendJson(res, 400, { error: 'Động cơ không hợp lệ.' });
         }
         let rt = null;
@@ -15407,13 +15876,15 @@ async function handleRequest(req, res) {
               engine,
               ollamaUrl: config.ollamaUrl,
               strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+              basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
               strataConfig: config.localAiConfig?.strata || null,
               ollamaConfig: config.localAiConfig?.ollama || null,
+              basaltConfig: config.localAiConfig?.basalt || null,
               gpuCount
             });
-            if (rt?.strata?.available && engine !== 'ollama' && engine !== 'none') {
+            if (rt?.strata?.available && engine !== 'ollama' && engine !== 'basalt' && engine !== 'none') {
               await syncLocalStrataInPool(rt.strata, { enabled: true });
-            } else if (engine === 'ollama' || engine === 'none') {
+            } else if (engine === 'ollama' || engine === 'basalt' || engine === 'none') {
               await syncLocalStrataInPool(null, { enabled: false });
             }
           } catch (rtErr) {
@@ -15429,7 +15900,8 @@ async function handleRequest(req, res) {
           preferredLocalEngine: config.preferredLocalEngine,
           runtimeActions: rt?.actions || [],
           ...(rt?.ollama ? { ollama: rt.ollama } : {}),
-          ...(rt?.strata ? { strata: rt.strata } : {})
+          ...(rt?.strata ? { strata: rt.strata } : {}),
+          ...(rt?.basalt ? { basalt: rt.basalt } : {})
         });
       }
 
@@ -15457,16 +15929,19 @@ async function handleRequest(req, res) {
             config.strataIdleAutoStopMin = Math.max(0, Math.min(240, Math.round(Number(body.strataIdleAutoStopMin) || 0)));
             touchStrataActivity();
           }
-          if (body.ollama || body.strata) {
+          if (body.ollama || body.strata || body.basalt) {
             config.localAiConfig = sanitizeLocalAiConfig(
               {
                 ollama: body.ollama ?? config.localAiConfig?.ollama,
-                strata: body.strata ?? config.localAiConfig?.strata
+                strata: body.strata ?? config.localAiConfig?.strata,
+                basalt: body.basalt ?? config.localAiConfig?.basalt
               },
               config.localAiConfig
             );
             const nextPort = config.localAiConfig?.strata?.port || 11435;
             config.strataUrl = `http://127.0.0.1:${nextPort}`;
+            const nextBasaltPort = config.localAiConfig?.basalt?.port || 11436;
+            config.basaltUrl = `http://127.0.0.1:${nextBasaltPort}`;
           }
           saveConfig(config);
 
@@ -15474,6 +15949,7 @@ async function handleRequest(req, res) {
           let systemEnvResult = null;
           let reloadResult = null;
           let strataResult = null;
+          let basaltResult = null;
 
           if (body.section === 'ollama' || body.ollama) {
             if (body.applySystemEnv) {
@@ -15513,8 +15989,10 @@ async function handleRequest(req, res) {
                 engine: 'strata',
                 ollamaUrl: config.ollamaUrl,
                 strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+                basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
                 strataConfig: config.localAiConfig?.strata || null,
                 ollamaConfig: config.localAiConfig?.ollama || null,
+                basaltConfig: config.localAiConfig?.basalt || null,
                 gpuCount
               }).catch((e) => ({ ok: false, error: e.message }));
               if (rt?.ok) {
@@ -15523,6 +16001,40 @@ async function handleRequest(req, res) {
                 if (rt.strata?.available) await syncLocalStrataInPool(rt.strata);
               }
               strataResult = rt;
+            }
+          }
+
+          if (body.section === 'basalt' || body.basalt) {
+            const baDetails = await getBasaltDetails(config.basaltUrl || DEFAULT_BASALT_URL).catch(() => ({ installed: false }));
+            if (process.platform === 'linux' && baDetails?.installed) {
+              const baCfg = config.localAiConfig?.basalt || {};
+              await updateLinuxBasaltServiceUnit({
+                port: baCfg.port || 11436,
+                access: baCfg.access || 'lan',
+                gpuIds: baCfg.gpuIds || '',
+                kvCache: baCfg.kvCache || 'bf16',
+                extraArgs: baCfg.extraArgs || ''
+              }).catch(() => {});
+            }
+            if (body.restartBasalt) {
+              await stopLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL, {
+                disableAutostart: config.preferredLocalEngine !== 'basalt'
+              }).catch(() => {});
+              const rt = await switchLocalAiRuntime({
+                engine: 'basalt',
+                ollamaUrl: config.ollamaUrl,
+                strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+                basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+                strataConfig: config.localAiConfig?.strata || null,
+                ollamaConfig: config.localAiConfig?.ollama || null,
+                basaltConfig: config.localAiConfig?.basalt || null,
+                gpuCount
+              }).catch((e) => ({ ok: false, error: e.message }));
+              if (rt?.ok) {
+                config.preferredLocalEngine = 'basalt';
+                saveConfig(config);
+              }
+              basaltResult = rt;
             }
           }
 
@@ -15537,11 +16049,15 @@ async function handleRequest(req, res) {
               strata: {
                 ...(config.localAiConfig?.strata || {}),
                 idleAutoStopMin: Number(config.strataIdleAutoStopMin || 0)
+              },
+              basalt: {
+                ...(config.localAiConfig?.basalt || {})
               }
             },
             systemEnvResult,
             reloadResult,
-            strataResult
+            strataResult,
+            basaltResult
           });
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err.message });
@@ -16698,10 +17214,12 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   const reconcileLocalEngineOnStartup = async () => {
     const pref = String(config.preferredLocalEngine || 'auto').toLowerCase();
     const strataUrl = config.strataUrl || 'http://127.0.0.1:11435';
+    const basaltUrl = config.basaltUrl || DEFAULT_BASALT_URL;
     await syncLocalEngineAutostart({ engine: pref }).catch(() => {});
-    const [ol, st] = await Promise.all([
+    const [ol, st, ba] = await Promise.all([
       getOllamaDetails(config.ollamaUrl).catch(() => ({ available: false })),
-      getStrataDetails(strataUrl, { timeoutMs: 2500 }).catch(() => ({ available: false, starting: false, serviceActive: false }))
+      getStrataDetails(strataUrl, { timeoutMs: 2500 }).catch(() => ({ available: false, starting: false, serviceActive: false })),
+      getBasaltDetails(basaltUrl, { timeoutMs: 2000 }).catch(() => ({ available: false, starting: false, serviceActive: false }))
     ]);
     if (pref === 'ollama') {
       if (st.available || st.starting || st.serviceActive) {
@@ -16710,27 +17228,57 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
         invalidateSystemProfileCache();
         console.log('[Local AI Guard] Máy ưu tiên Ollama -> đã dừng & tắt tự khởi động Strata (:11435) để tránh quá tải.');
       }
+      if (ba.available || ba.starting || ba.serviceActive) {
+        await stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => {});
+        invalidateSystemProfileCache();
+        console.log('[Local AI Guard] Máy ưu tiên Ollama -> đã dừng & tắt tự khởi động Basalt (:11436) để tránh quá tải.');
+      }
     } else if (pref === 'none') {
       if (st.available || st.starting || st.serviceActive) {
         await stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => {});
+      }
+      if (ba.available || ba.starting || ba.serviceActive) {
+        await stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => {});
       }
       if (ol.available) {
         await stopLocalOllama(config.ollamaUrl).catch(() => {});
       }
       await syncLocalStrataInPool(null, { enabled: false }).catch(() => {});
       invalidateSystemProfileCache();
-      console.log('[Local AI Guard] Máy đang ở chế độ "Tắt Local AI" -> đã dừng cả Ollama & Strata.');
+      console.log('[Local AI Guard] Máy đang ở chế độ "Tắt Local AI" -> đã dừng cả Ollama, Strata & Basalt.');
     } else if (pref === 'strata') {
       if (ol.available) {
         await stopLocalOllama(config.ollamaUrl).catch(() => {});
         invalidateSystemProfileCache();
         console.log('[Local AI Guard] Máy ưu tiên Strata -> đã dừng Ollama (:11434) để tránh chạy trùng.');
       }
-    } else if (ol.available && (st.available || st.starting || st.serviceActive)) {
-      await stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => {});
-      await syncLocalStrataInPool(null, { enabled: false }).catch(() => {});
-      invalidateSystemProfileCache();
-      console.log('[Local AI Guard] Phát hiện chạy trùng Ollama + Strata ở chế độ Auto -> đã dừng Strata (:11435).');
+      if (ba.available || ba.starting || ba.serviceActive) {
+        await stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => {});
+        invalidateSystemProfileCache();
+      }
+    } else if (pref === 'basalt') {
+      if (ol.available) {
+        await stopLocalOllama(config.ollamaUrl).catch(() => {});
+        invalidateSystemProfileCache();
+        console.log('[Local AI Guard] Máy ưu tiên Basalt -> đã dừng Ollama (:11434) để tránh chạy trùng.');
+      }
+      if (st.available || st.starting || st.serviceActive) {
+        await stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => {});
+        await syncLocalStrataInPool(null, { enabled: false }).catch(() => {});
+        invalidateSystemProfileCache();
+      }
+    } else {
+      if (ol.available && (st.available || st.starting || st.serviceActive)) {
+        await stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => {});
+        await syncLocalStrataInPool(null, { enabled: false }).catch(() => {});
+        invalidateSystemProfileCache();
+        console.log('[Local AI Guard] Phát hiện chạy trùng Ollama + Strata ở chế độ Auto -> đã dừng Strata (:11435).');
+      }
+      if ((ol.available || st.available) && (ba.available || ba.starting || ba.serviceActive)) {
+        await stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => {});
+        invalidateSystemProfileCache();
+        console.log('[Local AI Guard] Phát hiện chạy trùng với Basalt ở chế độ Auto -> đã dừng Basalt (:11436).');
+      }
     }
   };
   if (process.env.TUNLINK_DISABLE_ENGINE_RECONCILE !== '1') {

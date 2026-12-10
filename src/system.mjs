@@ -4,7 +4,7 @@ import net from 'node:net';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { detectRustDesk, detectCrossDesk, detectTailscale } from './integrations.mjs';
-import { detectAllAiClis, getOllamaDetails, getStrataDetails, getEffectiveOllamaRuntimeSettings } from './ai-models.mjs';
+import { detectAllAiClis, getOllamaDetails, getStrataDetails, getBasaltDetails, DEFAULT_BASALT_URL, recommendLocalAiEngine, getEffectiveOllamaRuntimeSettings } from './ai-models.mjs';
 import { getCachedLiveSnapshot } from './control.mjs';
 import { getMachineHardwareId, computePhysicalHostId } from './machine-identity.mjs';
 
@@ -585,11 +585,12 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
   }
 
   systemProfileInFlight = (async () => {
-    const [gpu, agents, ollama, strata, rdpPortOpen, vncPortOpen, rustdesk, crossdesk, tailscale, telemetry] = await Promise.all([
+    const [gpu, agents, ollama, strata, basalt, rdpPortOpen, vncPortOpen, rustdesk, crossdesk, tailscale, telemetry] = await Promise.all([
       detectGpu(),
       detectAllAiClis(),
       getOllamaDetails(config.ollamaUrl),
       getStrataDetails(config.strataUrl || 'http://127.0.0.1:11435').catch(() => ({ available: false, installed: false, models: [], loadedModels: [] })),
+      getBasaltDetails(config.basaltUrl || DEFAULT_BASALT_URL).catch(() => ({ available: false, installed: false, models: [], loadedModels: [] })),
       checkLocalPortOpen(3389, 350),
       checkLocalPortOpen(5900, 350),
       detectRustDesk(config),
@@ -677,17 +678,28 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
       disk: telemetry?.disk || null,
       ollama,
       strata,
+      basalt,
+      localAiRecommendation: recommendLocalAiEngine({
+        platform: os.platform(),
+        arch: os.arch(),
+        gpu,
+        gpus: Array.isArray(gpu?.gpus) ? gpu.gpus : [],
+        ram: { totalGb: totalMemGb }
+      }),
       localAiConfig: {
         ollama: getEffectiveOllamaRuntimeSettings(config),
         strata: {
           ...(config.localAiConfig?.strata || { gpuIds: '', access: 'lan', port: 11435, extraArgs: '' }),
           idleAutoStopMin: Number(config.strataIdleAutoStopMin || 0)
+        },
+        basalt: {
+          ...(config.localAiConfig?.basalt || { gpuIds: '', access: 'lan', port: 11436, kvCache: 'bf16', extraArgs: '' })
         }
       },
       projects: config.projects || [],
       busy: Boolean(busyState.busy),
       currentTask: busyState.currentTask || null,
-      aiScore: (gpu.vramGb || 0) * 10 + (ollama.available ? 50 : 0) + (strata.available ? 50 : 0) + Math.min(totalMemGb, 128) * 0.5,
+      aiScore: (gpu.vramGb || 0) * 10 + (ollama.available ? 50 : 0) + (strata.available ? 50 : 0) + (basalt.available ? 50 : 0) + Math.min(totalMemGb, 128) * 0.5,
       updatedAt: new Date().toISOString()
     };
     cachedSystemProfile = { at: Date.now(), nodeId, data: profile };

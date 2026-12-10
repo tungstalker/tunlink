@@ -610,13 +610,15 @@
                     </div>
                   </div>
                   <div id="home-detail-engine-bar" class="home-detail-engine-bar hidden" style="margin:0 0 10px 0;">
+                    <div id="home-detail-engine-rec" class="home-engine-rec-banner hidden"></div>
                     <div class="engine-bar-row-main">
                       <div class="engine-switch-wrap">
                         <span class="engine-switch-lbl" data-help-key="local-ai-strata-switch">⚙️ Chế độ Local AI:</span>
-                        <div id="home-detail-engine-switch" class="engine-switch-group" role="group" aria-label="Chọn chế độ Local AI (Strata, Ollama, Tắt hoặc Tự động)">
-                          <button type="button" class="engine-switch-btn" data-local-engine="strata">⚡ Chỉ Strata (:11435)</button>
-                          <button type="button" class="engine-switch-btn" data-local-engine="ollama">🦙 Chỉ Ollama (:11434)</button>
-                          <button type="button" class="engine-switch-btn" data-local-engine="none" title="Tắt cả Ollama lẫn Strata trên máy này để giải phóng RAM/VRAM">⛔ Tắt Local AI</button>
+                        <div id="home-detail-engine-switch" class="engine-switch-group" role="group" aria-label="Chọn chế độ Local AI (Ollama, Strata, Basalt, Tắt hoặc Tự động)">
+                          <button type="button" class="engine-switch-btn" data-local-engine="ollama">🦙 Ollama (:11434)</button>
+                          <button type="button" class="engine-switch-btn" data-local-engine="strata">⚡ Strata (:11435)</button>
+                          <button type="button" class="engine-switch-btn" data-local-engine="basalt">🪨 Basalt (:11436)</button>
+                          <button type="button" class="engine-switch-btn" data-local-engine="none" title="Tắt toàn bộ Local AI trên máy này để giải phóng RAM/VRAM">⛔ Tắt Local AI</button>
                           <button type="button" class="engine-switch-btn" data-local-engine="auto">🤖 Tự động</button>
                         </div>
                       </div>
@@ -625,11 +627,13 @@
                     <div class="engine-bar-row-actions">
                       <div class="btn-group">
                         <span id="home-detail-dual-engine-warn" class="pill pill-warn hidden"></span>
-                        <button type="button" id="btn-detail-swap-engine" class="btn btn-secondary btn-xs" title="Đảo nhanh giữa Strata (:11435) và Ollama (:11434) — tự tắt động cơ cũ">⇄ Đảo nhanh Strata ↔ Ollama</button>
+                        <button type="button" id="btn-detail-swap-engine" class="btn btn-secondary btn-xs" title="Đảo nhanh giữa các Local AI đã cài trên máy — tự tắt động cơ cũ">⇄ Đảo nhanh Local AI</button>
+                        <button type="button" id="btn-detail-install-ollama" class="btn btn-accent btn-xs hidden">🦙 Cài Ollama (:11434)</button>
                         <button type="button" id="btn-detail-install-strata" class="btn btn-accent btn-xs">⚡ Cài Strata AI (:11435)</button>
+                        <button type="button" id="btn-detail-install-basalt" class="btn btn-accent btn-xs">🪨 Cài Basalt AI (:11436)</button>
                         <button type="button" id="btn-detail-strata-auto-sleep" class="btn btn-secondary btn-xs hidden" title="Bật/tắt tự động dừng Strata và dọn RAM/VRAM sau 10 phút không có tác vụ">😴 Tự dọn RAM (24/24)</button>
                       </div>
-                      <button type="button" id="btn-detail-emergency-stop" class="btn btn-danger btn-xs" data-help-key="machine-emergency-stop" title="Ngắt ngay mọi tác vụ AI đang chạy và dừng cả Ollama + Strata để cứu máy quá tải RAM/VRAM">🛑 Dừng khẩn cấp (Quá tải)</button>
+                      <button type="button" id="btn-detail-emergency-stop" class="btn btn-danger btn-xs" data-help-key="machine-emergency-stop" title="Ngắt ngay mọi tác vụ AI đang chạy và dừng cả Ollama + Strata + Basalt để cứu máy quá tải RAM/VRAM">🛑 Dừng khẩn cấp (Quá tải)</button>
                     </div>
                   </div>
                   <div class="mset-grid">
@@ -728,16 +732,19 @@
                       <strong>📦 Cài Phần mềm &amp; AI CLI theo hệ điều hành</strong>
                       <span id="msw-os-pill" class="pill pill-blue">Đang quét...</span>
                     </div>
-                    <div class="btn-group">
+                    <div class="btn-group" style="flex-wrap:wrap;">
+                      <button type="button" id="btn-msw-check-updates" class="btn btn-secondary btn-xs" title="Remote tới máy đang chọn để kiểm tra bản cập nhật mới nhất của các phần mềm đã cài">🔍 Kiểm tra cập nhật</button>
+                      <button type="button" id="btn-msw-update-all" class="btn btn-accent btn-xs" title="Cập nhật tất cả phần mềm đã cài có bản mới (hoặc kiểm tra & nâng cấp đồng loạt)">⬆️ Cập nhật tất cả</button>
                       <button type="button" id="btn-msw-install-all" class="btn btn-primary btn-xs">⚡ Cài tất cả thiết yếu</button>
                       <button type="button" id="btn-msw-refresh" class="btn btn-ghost btn-xs">🔄 Quét lại</button>
                     </div>
                   </div>
                   <p class="muted small-text" style="margin:0 0 8px;">
-                    Kiểm tra &amp; cài trực tiếp phần mềm từ xa và các AI CLI (<strong>Antigravity, OpenCode, Claude Code, Codex, Gemini, OpenClaw, Hermes, NOD</strong>) lên máy đang chọn.
+                    Kiểm tra phiên bản, cập nhật phần mềm từ xa và cài đặt trực tiếp Local AI (<strong>Ollama, Strata, Basalt</strong>) &amp; AI CLI lên máy đang chọn.
                   </p>
                   <div id="msw-filter-bar" class="msw-filter-bar">
                     <button type="button" class="btn btn-primary btn-xs msw-filter-btn is-active" data-msw-filter="all">Tất cả</button>
+                    <button type="button" class="btn btn-ghost btn-xs msw-filter-btn" data-msw-filter="local-ai">🧠 Local AI</button>
                     <button type="button" class="btn btn-ghost btn-xs msw-filter-btn" data-msw-filter="ai-cli">🤖 AI CLI &amp; Agents</button>
                     <button type="button" class="btn btn-ghost btn-xs msw-filter-btn" data-msw-filter="core">🖥️ Hệ thống &amp; Remote</button>
                   </div>

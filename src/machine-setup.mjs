@@ -23,7 +23,12 @@ import {
   detectAllAiClis,
   clearCliDetectCache,
   getStrataDetails,
-  startLocalStrata
+  startLocalStrata,
+  getBasaltDetails,
+  getBasaltInstallDir,
+  ensureBasaltConfigFile,
+  findBasaltBinary,
+  startLocalBasalt
 } from './ai-models.mjs';
 import { clearCachedPythonBinary } from './control.mjs';
 import {
@@ -222,21 +227,31 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         id: 'ollama',
         name: 'Ollama Local AI',
         icon: '🦙',
-        category: 'ai',
+        category: 'local-ai',
         essential: false,
         requiresAdmin: false,
-        description: 'Chạy AI cục bộ miễn phí trên GPU/CPU và tham gia mạng AI Swarm.',
+        description: 'Chạy AI cục bộ ổn định trên mọi GPU NVIDIA/CPU & ghép đa VGA.',
         commandHint: 'winget install -e --id Ollama.Ollama'
       },
       {
         id: 'strata',
         name: 'Strata AI (:11435)',
         icon: '⚡',
-        category: 'ai',
+        category: 'local-ai',
         essential: false,
         requiresAdmin: false,
-        description: 'Chạy AI cục bộ tốc độ cao ở cổng 11435 (--access lan) song song với Ollama.',
+        description: 'Chạy AI cục bộ MoE cỡ lớn tốc độ cao ở cổng 11435 (--access lan).',
         commandHint: 'irm https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex'
+      },
+      {
+        id: 'basalt',
+        name: 'Basalt AI (:11436 • Blackwell)',
+        icon: '🪨',
+        category: 'local-ai',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Engine NVFP4 chuyên dụng cho GPU NVIDIA Blackwell (RTX 50-series / GB10 / DGX Spark).',
+        commandHint: 'https://github.com/jesdga95/basalt/releases/latest'
       },
       ...aiCliItems
     ];
@@ -318,21 +333,31 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         id: 'ollama',
         name: 'Ollama Local AI',
         icon: '🦙',
-        category: 'ai',
+        category: 'local-ai',
         essential: false,
         requiresAdmin: true,
-        description: 'Chạy AI cục bộ trên GPU NVIDIA/CPU Ubuntu miễn phí.',
+        description: 'Chạy AI cục bộ ổn định trên mọi GPU NVIDIA/CPU & ghép đa VGA Ubuntu.',
         commandHint: 'curl -fsSL https://ollama.com/install.sh | sh'
       },
       {
         id: 'strata',
         name: 'Strata AI (:11435)',
         icon: '⚡',
-        category: 'ai',
+        category: 'local-ai',
         essential: false,
         requiresAdmin: false,
-        description: 'Chạy AI cục bộ tốc độ cao ở cổng 11435 (--access lan) song song với Ollama.',
+        description: 'Chạy AI cục bộ MoE cỡ lớn tốc độ cao ở cổng 11435 (--access lan).',
         commandHint: 'bash scripts/setup-strata.sh'
+      },
+      {
+        id: 'basalt',
+        name: 'Basalt AI (:11436 • Blackwell)',
+        icon: '🪨',
+        category: 'local-ai',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Engine NVFP4 chuyên dụng cho GPU NVIDIA Blackwell (RTX 50-series / GB10 / DGX Spark).',
+        commandHint: 'https://github.com/jesdga95/basalt/releases/latest'
       },
       ...aiCliItems
     ];
@@ -404,7 +429,7 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         id: 'ollama',
         name: 'Ollama Local AI',
         icon: '🦙',
-        category: 'ai',
+        category: 'local-ai',
         essential: false,
         requiresAdmin: false,
         description: 'Chạy mô hình AI cục bộ tối ưu Apple Silicon.',
@@ -414,11 +439,21 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         id: 'strata',
         name: 'Strata AI (:11435)',
         icon: '⚡',
-        category: 'ai',
+        category: 'local-ai',
         essential: false,
         requiresAdmin: false,
-        description: 'Chạy AI cục bộ tốc độ cao ở cổng 11435 (--access lan) song song với Ollama.',
+        description: 'Chạy AI cục bộ tốc độ cao ở cổng 11435 (--access lan).',
         commandHint: 'bash scripts/setup-strata.sh'
+      },
+      {
+        id: 'basalt',
+        name: 'Basalt AI (:11436 • Blackwell)',
+        icon: '🪨',
+        category: 'local-ai',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Chỉ hỗ trợ Linux/Windows có GPU NVIDIA Blackwell (trên macOS dùng Ollama).',
+        commandHint: 'Cần GPU NVIDIA Blackwell (Linux/Windows)'
       },
       ...aiCliItems
     ];
@@ -684,11 +719,128 @@ function detectNodInstallation() {
   return { installed: false, detail: '' };
 }
 
+export function extractVersionString(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s || /^(installed|unknown|n\/a|none)$/i.test(s)) return '';
+  const m3 = s.match(/v?(\d{1,4}\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)/);
+  if (m3) return m3[1];
+  const m2 = s.match(/v?(\d{1,4}\.\d+(?:-[A-Za-z0-9.]+)?)/);
+  if (m2) return m2[1];
+  return '';
+}
+
+function parseVersionTuple(raw = '') {
+  const clean = extractVersionString(raw);
+  if (!clean) return null;
+  const dashIdx = clean.indexOf('-');
+  const core = dashIdx >= 0 ? clean.slice(0, dashIdx) : clean;
+  const pre = dashIdx >= 0 ? clean.slice(dashIdx + 1).toLowerCase() : '';
+  const nums = core.split('.').map((p) => Number.parseInt(p, 10));
+  if (nums.some((n) => !Number.isFinite(n))) return null;
+  return { nums, pre, clean };
+}
+
+export function compareSoftwareVersions(currentVer = '', latestVer = '') {
+  const a = parseVersionTuple(currentVer);
+  const b = parseVersionTuple(latestVer);
+  if (!a || !b) return null;
+  const maxLen = Math.max(a.nums.length, b.nums.length);
+  for (let i = 0; i < maxLen; i++) {
+    const av = a.nums[i] ?? 0;
+    const bv = b.nums[i] ?? 0;
+    if (av < bv) return -1;
+    if (av > bv) return 1;
+  }
+  if (a.pre === b.pre) return 0;
+  if (!a.pre && b.pre) return 1;
+  if (a.pre && !b.pre) return -1;
+  return a.pre.localeCompare(b.pre) < 0 ? -1 : 1;
+}
+
+async function execVersionCmd(bin, args = ['--version'], timeout = 2500) {
+  if (!bin) return '';
+  try {
+    const { stdout, stderr } = await execFileAsync(bin, args, {
+      timeout,
+      windowsHide: true,
+      env: getEnhancedEnv()
+    });
+    return extractVersionString(`${stdout || ''}\n${stderr || ''}`);
+  } catch {
+    return '';
+  }
+}
+
+async function getDpkgOrWindowsFileVersion(pkgName, exePath = '') {
+  if (process.platform === 'linux') {
+    try {
+      const { stdout } = await execFileAsync('dpkg-query', ['-W', '-f=${Version}', pkgName], { timeout: 2000 });
+      const v = extractVersionString(stdout);
+      if (v) return v;
+    } catch {}
+  } else if (process.platform === 'win32' && exePath && fs.existsSync(exePath)) {
+    try {
+      const esc = exePath.replace(/'/g, "''");
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-Command', `(Get-Item -LiteralPath '${esc}').VersionInfo.ProductVersion`],
+        { timeout: 2500, windowsHide: true }
+      );
+      const v = extractVersionString(stdout);
+      if (v) return v;
+    } catch {}
+  }
+  return '';
+}
+
+async function detectOllamaVersion() {
+  try {
+    const res = await fetch('http://127.0.0.1:11434/api/version', { signal: AbortSignal.timeout(1500) });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const v = extractVersionString(data?.version || '');
+      if (v) return v;
+    }
+  } catch {}
+  return execVersionCmd('ollama', ['--version'], 2200);
+}
+
+async function detectStrataVersion() {
+  const fromCli = await execVersionCmd('strata', ['--version'], 2200);
+  if (fromCli) return fromCli;
+  const candidates = [
+    path.join(os.homedir(), '.strata', '.strata-version'),
+    path.join(os.homedir(), '.local', 'share', 'tunlink-strata', '.strata-version')
+  ];
+  for (const vf of candidates) {
+    try {
+      if (fs.existsSync(vf)) {
+        const v = extractVersionString(fs.readFileSync(vf, 'utf8'));
+        if (v) return v;
+      }
+    } catch {}
+  }
+  return '';
+}
+
+async function detectPythonPillowVersion(pyExe = '') {
+  const bins = pyExe ? [pyExe] : (process.platform === 'win32' ? ['python', 'py'] : ['python3', 'python']);
+  for (const bin of bins) {
+    try {
+      const args = bin === 'py' ? ['-3', '-c', 'import PIL; print(PIL.__version__)'] : ['-c', 'import PIL; print(PIL.__version__)'];
+      const { stdout } = await execFileAsync(bin, args, { timeout: 2500, windowsHide: true, env: getEnhancedEnv() });
+      const v = extractVersionString(stdout);
+      if (v) return v;
+    } catch {}
+  }
+  return '';
+}
+
 export async function detectMachineSoftwareStatus() {
   const platform = normalizePlatform(process.platform);
   const catalog = getEssentialSoftwareCatalog(platform);
 
-  const [rustdeskBin, crossdeskBin, tailscaleBin, gitBin, ollamaPort, ollamaCmd, strataInfo, cf, autoStart, pyInfo, linuxTools, aiClis] = await Promise.all([
+  const [rustdeskBin, crossdeskBin, tailscaleBin, gitBin, ollamaPort, ollamaCmd, strataInfo, basaltInfo, cf, autoStart, pyInfo, linuxTools, aiClis] = await Promise.all([
     findRustDeskBinary(true).catch(() => null),
     findCrossDeskBinary(true).catch(() => null),
     findTailscaleBinary(true).catch(() => null),
@@ -696,6 +848,7 @@ export async function detectMachineSoftwareStatus() {
     probeTcpPort(11434),
     commandExists('ollama', ['--version']),
     getStrataDetails().catch(() => ({ available: false, installed: false, models: [] })),
+    getBasaltDetails().catch(() => ({ available: false, installed: false, models: [] })),
     detectCloudflared(),
     detectTunLinkAutoStart(),
     platform === 'win32' ? findPythonWithPillow() : Promise.resolve(null),
@@ -704,34 +857,70 @@ export async function detectMachineSoftwareStatus() {
   ]);
 
   const nodInfo = detectNodInstallation();
+  const [
+    rustdeskVer,
+    crossdeskVer,
+    tailscaleVer,
+    gitVer,
+    ollamaVer,
+    strataVer,
+    cfVer,
+    pillowVer,
+    nodVer
+  ] = await Promise.all([
+    rustdeskBin ? execVersionCmd(rustdeskBin, ['--version']).then((v) => v || getDpkgOrWindowsFileVersion('rustdesk', rustdeskBin)) : Promise.resolve(''),
+    crossdeskBin ? execVersionCmd(crossdeskBin, ['--version']).then((v) => v || getDpkgOrWindowsFileVersion('crossdesk', crossdeskBin)) : Promise.resolve(''),
+    tailscaleBin ? execVersionCmd(tailscaleBin, ['version']).then((v) => v || getDpkgOrWindowsFileVersion('tailscale', tailscaleBin)) : Promise.resolve(''),
+    gitBin ? execVersionCmd(gitBin, ['--version']) : Promise.resolve(''),
+    (ollamaPort || ollamaCmd) ? detectOllamaVersion() : Promise.resolve(''),
+    (strataInfo?.installed || strataInfo?.available) ? detectStrataVersion() : Promise.resolve(''),
+    cf?.installed ? execVersionCmd(cf.detail || 'cloudflared', ['--version']) : Promise.resolve(''),
+    (platform === 'win32' && pyInfo?.installed) ? detectPythonPillowVersion(pyInfo.exePath) : Promise.resolve(''),
+    (nodInfo?.installed && nodInfo.detail) ? execVersionCmd(nodInfo.detail, ['--version']) : Promise.resolve('')
+  ]);
+
   const cliStatus = (id) => {
     const info = aiClis?.[id];
-    if (!info?.available) return { installed: false, detail: '' };
-    const parts = [info.version && info.version !== 'installed' ? info.version : '', info.path || ''].filter(Boolean);
-    return { installed: true, detail: parts.join(' • ') || 'Đã cài' };
+    if (!info?.available) return { installed: false, version: '', detail: '' };
+    const ver = extractVersionString(info.version || '');
+    const parts = [ver ? `v${ver}` : '', info.path || ''].filter(Boolean);
+    return { installed: true, version: ver, detail: parts.join(' • ') || 'Đã cài' };
   };
 
   const statusMap = {
-    rustdesk: { installed: Boolean(rustdeskBin), detail: rustdeskBin || '' },
-    crossdesk: { installed: Boolean(crossdeskBin), detail: crossdeskBin || '' },
-    tailscale: { installed: Boolean(tailscaleBin), detail: tailscaleBin || '' },
-    git: { installed: Boolean(gitBin), detail: gitBin || '' },
-    ollama: { installed: Boolean(ollamaPort || ollamaCmd), detail: ollamaPort ? 'Đang chạy (:11434)' : ollamaCmd ? 'Đã cài' : '' },
+    rustdesk: { installed: Boolean(rustdeskBin), version: rustdeskVer, detail: rustdeskBin || '' },
+    crossdesk: { installed: Boolean(crossdeskBin), version: crossdeskVer, detail: crossdeskBin || '' },
+    tailscale: { installed: Boolean(tailscaleBin), version: tailscaleVer, detail: tailscaleBin || '' },
+    git: { installed: Boolean(gitBin), version: gitVer, detail: gitBin || '' },
+    ollama: {
+      installed: Boolean(ollamaPort || ollamaCmd),
+      version: ollamaVer,
+      detail: ollamaPort ? 'Đang chạy (:11434)' : ollamaCmd ? 'Đã cài' : ''
+    },
     strata: {
       installed: Boolean(strataInfo?.installed || strataInfo?.available),
+      version: strataVer,
       detail: strataInfo?.available
         ? `Đang chạy tại ${strataInfo.baseUrl} (${(strataInfo.models || []).length} model)`
         : (strataInfo?.installed ? 'Đã cài (chưa chạy ở :11435)' : '')
     },
-    cloudflared: cf,
-    'tunlink-autostart': autoStart,
+    basalt: {
+      installed: Boolean(basaltInfo?.installed || basaltInfo?.available),
+      version: extractVersionString(basaltInfo?.version || ''),
+      detail: basaltInfo?.available
+        ? `Đang chạy tại ${basaltInfo.baseUrl} (${(basaltInfo.models || []).length} model)`
+        : (basaltInfo?.installed ? `Đã cài (${basaltInfo.binPath || ':11436'})` : '')
+    },
+    cloudflared: { ...cf, version: cfVer },
+    'tunlink-autostart': { ...autoStart, version: '' },
     'python-pillow': pyInfo
       ? {
           installed: pyInfo.installed,
+          version: pillowVer,
           detail: pyInfo.installed ? `${pyInfo.bin} + Pillow` : pyInfo.hasPython ? 'Có Python, thiếu Pillow' : ''
         }
-      : { installed: false, detail: '' },
-    'remote-tools': linuxTools || { installed: false, detail: '' },
+      : { installed: false, version: '', detail: '' },
+    'remote-tools': { ...(linuxTools || { installed: false, detail: '' }), version: '' },
     'cli-agy': cliStatus('agy'),
     'cli-opencode': cliStatus('opencode'),
     'cli-claude': cliStatus('claude'),
@@ -739,14 +928,15 @@ export async function detectMachineSoftwareStatus() {
     'cli-gemini': cliStatus('gemini'),
     'cli-openclaw': cliStatus('openclaw'),
     'cli-hermes': cliStatus('hermes'),
-    'app-nod': nodInfo
+    'app-nod': { ...nodInfo, version: nodVer }
   };
 
   const items = catalog.map((item) => {
-    const st = statusMap[item.id] || { installed: false, detail: '' };
+    const st = statusMap[item.id] || { installed: false, version: '', detail: '' };
     return {
       ...item,
       installed: Boolean(st.installed),
+      version: st.version || '',
       detail: st.detail || ''
     };
   });
@@ -1004,35 +1194,36 @@ X-GNOME-Autostart-enabled=true
   };
 }
 
-async function runNpmGlobalInstall(pkgNames = [], sudoPassword = '') {
+async function runNpmGlobalInstall(pkgNames = [], sudoPassword = '', { latest = false } = {}) {
   const env = getEnhancedEnv();
   const list = Array.isArray(pkgNames) ? pkgNames : [pkgNames];
   const errors = [];
 
   for (const pkg of list) {
     if (!pkg) continue;
+    const specPkg = latest && !/@\d|@latest$/.test(pkg) ? `${pkg}@latest` : pkg;
     try {
       if (process.platform === 'win32') {
-        await execFileAsync(resolveWindowsCmd(), ['/d', '/s', '/c', 'npm', 'install', '-g', pkg], {
+        await execFileAsync(resolveWindowsCmd(), ['/d', '/s', '/c', 'npm', 'install', '-g', specPkg], {
           timeout: 240000,
           windowsHide: true,
           env
         });
       } else {
-        await execFileAsync('npm', ['install', '-g', pkg], {
+        await execFileAsync('npm', ['install', '-g', specPkg], {
           timeout: 240000,
           env
         });
       }
-      return { ok: true, pkg };
+      return { ok: true, pkg: specPkg };
     } catch (err) {
       const msg = `${err.stderr || ''}\n${err.message || ''}`;
       if (process.platform === 'linux' && /EACCES|permission denied/i.test(msg)) {
-        const adm = await runLinuxAdminShell(`npm install -g "${pkg}"`, sudoPassword, 240000).catch((e) => ({ ok: false, error: e.message }));
-        if (adm.ok || adm.needsSudoPassword) return { ...adm, pkg };
+        const adm = await runLinuxAdminShell(`npm install -g "${specPkg}"`, sudoPassword, 240000).catch((e) => ({ ok: false, error: e.message }));
+        if (adm.ok || adm.needsSudoPassword) return { ...adm, pkg: specPkg };
         errors.push(adm.error || msg.slice(0, 180));
       } else {
-        errors.push(`${pkg}: ${msg.trim().slice(0, 180)}`);
+        errors.push(`${specPkg}: ${msg.trim().slice(0, 180)}`);
       }
     }
   }
@@ -1055,7 +1246,7 @@ async function runShellInstallScript(cmd, timeoutMs = 240000) {
   }
 }
 
-export async function installAiCliOnThisMachine(pkgId, { sudoPassword = '' } = {}) {
+export async function installAiCliOnThisMachine(pkgId, { sudoPassword = '', forceUpdate = false } = {}) {
   const cliMap = {
     'cli-claude': { cliId: 'claude', label: 'Claude Code CLI', npm: ['@anthropic-ai/claude-code'], winPs: 'irm https://claude.ai/install.ps1 | iex', unixSh: 'curl -fsSL https://claude.ai/install.sh | bash' },
     'cli-opencode': { cliId: 'opencode', label: 'OpenCode CLI', npm: ['@opencode/cli', 'opencode-ai'], unixSh: 'curl -fsSL https://opencode.ai/v2/install | bash' },
@@ -1070,7 +1261,7 @@ export async function installAiCliOnThisMachine(pkgId, { sudoPassword = '' } = {
   const spec = cliMap[pkgId];
   if (!spec) throw new Error(`Không hỗ trợ cài AI CLI "${pkgId}".`);
 
-  // Check if already installed first
+  // Check if already installed first (skip when forceUpdate is true)
   if (pkgId === 'app-nod') {
     const nod = detectNodInstallation();
     if (nod.installed) {
@@ -1083,14 +1274,16 @@ export async function installAiCliOnThisMachine(pkgId, { sudoPassword = '' } = {
   }
 
   clearCliDetectCache();
-  const existing = await detectAllAiClis(true).catch(() => ({}));
-  if (existing?.[spec.cliId]?.available) {
-    return {
-      ok: true,
-      alreadyInstalled: true,
-      detail: existing[spec.cliId].path || '',
-      message: `${spec.label} đã được cài sẵn (${existing[spec.cliId].version || 'installed'})!`
-    };
+  if (!forceUpdate) {
+    const existing = await detectAllAiClis(true).catch(() => ({}));
+    if (existing?.[spec.cliId]?.available) {
+      return {
+        ok: true,
+        alreadyInstalled: true,
+        detail: existing[spec.cliId].path || '',
+        message: `${spec.label} đã được cài sẵn (${existing[spec.cliId].version || 'installed'})!`
+      };
+    }
   }
 
   if (pkgId === 'cli-agy') {
@@ -1170,7 +1363,7 @@ export async function installAiCliOnThisMachine(pkgId, { sudoPassword = '' } = {
     } catch {}
   }
 
-  const npmRes = await runNpmGlobalInstall(spec.npm || [], sudoPassword);
+  const npmRes = await runNpmGlobalInstall(spec.npm || [], sudoPassword, { latest: forceUpdate });
   if (npmRes.needsSudoPassword) return npmRes;
   if (!npmRes.ok) {
     // Fallback to official script for Claude Code if npm failed
@@ -1201,7 +1394,146 @@ export async function installAiCliOnThisMachine(pkgId, { sudoPassword = '' } = {
   };
 }
 
-export async function installMachineSoftware({ id, sudoPassword = '' } = {}) {
+function findFileRecursive(rootDir, targetNames, maxDepth = 4) {
+  const namesSet = new Set(targetNames.map((n) => n.toLowerCase()));
+  const queue = [{ dir: rootDir, depth: 0 }];
+  while (queue.length > 0) {
+    const { dir, depth } = queue.shift();
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      if (ent.isFile() && namesSet.has(ent.name.toLowerCase())) {
+        return full;
+      }
+      if (ent.isDirectory() && depth < maxDepth) {
+        queue.push({ dir: full, depth: depth + 1 });
+      }
+    }
+  }
+  return '';
+}
+
+export async function installBasaltOnThisMachine({ forceUpdate = false } = {}) {
+  if (process.platform === 'darwin') {
+    return {
+      ok: false,
+      error: 'Basalt AI chỉ hỗ trợ Linux/Windows có GPU NVIDIA Blackwell (RTX 50-series / GB10 / DGX Spark). Trên macOS hãy dùng Ollama.'
+    };
+  }
+  if (!forceUpdate) {
+    const cur = findBasaltBinary();
+    if (cur) {
+      const details = await getBasaltDetails().catch(() => ({ installed: true, binPath: cur }));
+      return {
+        ok: true,
+        alreadyInstalled: true,
+        basalt: details,
+        version: details.version || '',
+        message: `Basalt AI đã được cài sẵn (${details.version ? `v${details.version} • ` : ''}${cur})!`
+      };
+    }
+  }
+
+  let releaseTag = 'v0.7.2';
+  let assets = [];
+  try {
+    const relRes = await fetch('https://api.github.com/repos/jesdga95/basalt/releases/latest', {
+      headers: { 'User-Agent': 'TunLink-Installer', Accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(10000)
+    });
+    if (relRes.ok) {
+      const rel = await relRes.json();
+      if (rel?.tag_name) releaseTag = String(rel.tag_name).trim();
+      if (Array.isArray(rel?.assets)) assets = rel.assets;
+    }
+  } catch {}
+
+  const osKey = process.platform === 'win32' ? 'windows' : 'linux';
+  const archKey = process.arch === 'arm64' ? 'arm64' : 'x64';
+  const ext = process.platform === 'win32' ? '.zip' : '.tar.gz';
+  const expectedName = `basalt-${releaseTag}-${osKey}-${archKey}${ext}`;
+  const matchedAsset = assets.find((a) => String(a?.name || '').toLowerCase() === expectedName.toLowerCase())
+    || assets.find((a) => {
+      const n = String(a?.name || '').toLowerCase();
+      return n.includes(osKey) && n.includes(archKey) && n.endsWith(ext);
+    });
+  const dlUrl = matchedAsset?.browser_download_url
+    || `https://github.com/jesdga95/basalt/releases/download/${encodeURIComponent(releaseTag)}/${expectedName}`;
+
+  const installDir = getBasaltInstallDir();
+  fs.mkdirSync(installDir, { recursive: true });
+  const archivePath = path.join(os.tmpdir(), `tunlink-${expectedName.replace(/[^a-zA-Z0-9._-]/g, '')}`);
+
+  const dlRes = await fetch(dlUrl, {
+    redirect: 'follow',
+    headers: { 'User-Agent': 'TunLink-Installer' },
+    signal: AbortSignal.timeout(180000)
+  });
+  if (!dlRes.ok) {
+    throw new Error(`Tải Basalt ${releaseTag} (${expectedName}) thất bại (HTTP ${dlRes.status}).`);
+  }
+  const buf = Buffer.from(await dlRes.arrayBuffer());
+  if (buf.length < 1024 * 1024) {
+    throw new Error(`Gói tải Basalt không hợp lệ (${(buf.length / 1024).toFixed(0)} KB).`);
+  }
+  fs.writeFileSync(archivePath, buf);
+
+  try {
+    if (process.platform === 'win32') {
+      const escArc = archivePath.replace(/'/g, "''");
+      const escDir = installDir.replace(/'/g, "''");
+      await execFileAsync(
+        resolveWindowsPowerShell(),
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `Expand-Archive -LiteralPath '${escArc}' -DestinationPath '${escDir}' -Force`],
+        { timeout: 120000, windowsHide: true }
+      );
+    } else {
+      await execFileAsync('tar', ['-xzf', archivePath, '-C', installDir], { timeout: 120000 });
+    }
+  } finally {
+    try { fs.unlinkSync(archivePath); } catch {}
+  }
+
+  const exeName = process.platform === 'win32' ? 'basalt.exe' : 'basalt';
+  const foundExe = findFileRecursive(installDir, [exeName], 4);
+  if (!foundExe) {
+    throw new Error(`Đã giải nén Basalt nhưng không tìm thấy file thực thi "${exeName}" trong ${installDir}.`);
+  }
+  if (process.platform !== 'win32') {
+    try { fs.chmodSync(foundExe, 0o755); } catch {}
+    const localBinDir = path.join(os.homedir(), '.local', 'bin');
+    fs.mkdirSync(localBinDir, { recursive: true });
+    const linkPath = path.join(localBinDir, 'basalt');
+    try {
+      if (fs.existsSync(linkPath) || fs.lstatSync(linkPath)) fs.unlinkSync(linkPath);
+    } catch {}
+    try {
+      fs.symlinkSync(foundExe, linkPath);
+    } catch {
+      fs.copyFileSync(foundExe, linkPath);
+      fs.chmodSync(linkPath, 0o755);
+    }
+  }
+
+  const cleanVer = extractVersionString(releaseTag) || releaseTag.replace(/^v/i, '');
+  fs.writeFileSync(path.join(installDir, '.basalt-version'), cleanVer, 'utf8');
+  ensureBasaltConfigFile({ port: 11436, access: 'lan', kvCache: 'bf16' });
+
+  const basalt = await getBasaltDetails().catch(() => ({ installed: true, available: false, version: cleanVer, models: [] }));
+  return {
+    ok: true,
+    version: cleanVer,
+    basalt,
+    message: `Đã ${forceUpdate ? 'cập nhật' : 'cài đặt'} xong Basalt AI v${cleanVer} (cổng 11436 — nhớ chuyển sang Basalt khi máy có RTX 50 Blackwell)!`
+  };
+}
+
+export async function installMachineSoftware({ id, sudoPassword = '', forceUpdate = false } = {}) {
   const pkgId = String(id || '').trim().toLowerCase();
   if (!pkgId) throw new Error('Thiếu mã phần mềm cần cài đặt.');
 
@@ -1237,7 +1569,12 @@ export async function installMachineSoftware({ id, sudoPassword = '' } = {}) {
 
   // Cross-Platform AI CLI & Agent Installers (Windows / Linux / macOS)
   if (pkgId.startsWith('cli-') || pkgId === 'app-nod') {
-    return installAiCliOnThisMachine(pkgId, { sudoPassword });
+    return installAiCliOnThisMachine(pkgId, { sudoPassword, forceUpdate });
+  }
+
+  // Cross-Platform Basalt AI (:11436 • NVIDIA Blackwell NVFP4)
+  if (pkgId === 'basalt') {
+    return installBasaltOnThisMachine({ forceUpdate });
   }
 
   // Cross-Platform Strata AI (:11435) Installer + Background LAN Service
@@ -1291,7 +1628,7 @@ export async function installMachineSoftware({ id, sudoPassword = '' } = {}) {
 
     if (pkgId === 'python-pillow') {
       let py = await findPythonWithPillow();
-      if (py.installed) {
+      if (py.installed && !forceUpdate) {
         clearCachedPythonBinary();
         return { ok: true, alreadyInstalled: true, message: `Python + Pillow đã cài sẵn (${py.exePath || py.bin})!` };
       }
@@ -1398,14 +1735,17 @@ export async function installMachineSoftware({ id, sudoPassword = '' } = {}) {
 
     if (wingetMap[pkgId]) {
       const target = wingetMap[pkgId];
+      const wingetCmd = forceUpdate
+        ? `winget upgrade -e --id ${target.wingetId} --accept-package-agreements --accept-source-agreements; if ($LASTEXITCODE -ne 0) { winget install -e --id ${target.wingetId} --accept-package-agreements --accept-source-agreements }`
+        : `winget install -e --id ${target.wingetId} --accept-package-agreements --accept-source-agreements`;
       const ps = `
 if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
   throw "Máy Windows chưa có winget (App Installer). Vui lòng cài App Installer từ Microsoft Store."
 }
-winget install -e --id ${target.wingetId} --accept-package-agreements --accept-source-agreements
+${wingetCmd}
 `;
       await runWindowsPowerShell(ps, { requireAdmin: target.admin, timeoutMs: 240000 });
-      return { ok: true, message: `Đã hoàn tất cài đặt ${target.label} trên Windows!` };
+      return { ok: true, message: `Đã hoàn tất ${forceUpdate ? 'cập nhật' : 'cài đặt'} ${target.label} trên Windows!` };
     }
 
     throw new Error(`Không hỗ trợ mã phần mềm "${pkgId}" trên Windows.`);
@@ -1474,7 +1814,7 @@ winget install -e --id ${target.wingetId} --accept-package-agreements --accept-s
 
     if (pkgId === 'crossdesk') {
       const existing = await findCrossDeskBinary(true);
-      if (existing) {
+      if (existing && !forceUpdate) {
         return { ok: true, alreadyInstalled: true, binPath: existing, message: `CrossDesk đã được cài sẵn tại ${existing}!` };
       }
       const asset = await fetchLatestCrossDeskAsset('linux');
@@ -1526,7 +1866,7 @@ winget install -e --id ${target.wingetId} --accept-package-agreements --accept-s
   if (process.platform === 'darwin') {
     if (pkgId === 'crossdesk') {
       const existing = await findCrossDeskBinary(true);
-      if (existing) {
+      if (existing && !forceUpdate) {
         return { ok: true, alreadyInstalled: true, binPath: existing, message: `CrossDesk đã được cài sẵn tại ${existing}!` };
       }
       const asset = await fetchLatestCrossDeskAsset('darwin');
@@ -1551,11 +1891,11 @@ winget install -e --id ${target.wingetId} --accept-package-agreements --accept-s
     }
 
     const brewMap = {
-      rustdesk: ['install', '--cask', 'rustdesk'],
-      tailscale: ['install', '--cask', 'tailscale'],
-      ollama: ['install', '--cask', 'ollama'],
-      cloudflared: ['install', 'cloudflared'],
-      git: ['install', 'git']
+      rustdesk: [forceUpdate ? 'upgrade' : 'install', '--cask', 'rustdesk'],
+      tailscale: [forceUpdate ? 'upgrade' : 'install', '--cask', 'tailscale'],
+      ollama: [forceUpdate ? 'upgrade' : 'install', '--cask', 'ollama'],
+      cloudflared: [forceUpdate ? 'upgrade' : 'install', 'cloudflared'],
+      git: [forceUpdate ? 'upgrade' : 'install', 'git']
     };
     if (brewMap[pkgId]) {
       const hasBrew = await commandExists('brew', ['--version']);
@@ -1563,12 +1903,269 @@ winget install -e --id ${target.wingetId} --accept-package-agreements --accept-s
         throw new Error('Máy macOS chưa cài Homebrew. Cài nhanh tại https://brew.sh rồi thử lại.');
       }
       await execFileAsync('brew', brewMap[pkgId], { timeout: 240000, env: getEnhancedEnv() });
-      return { ok: true, message: `Đã cài xong ${pkgId} bằng Homebrew trên macOS!` };
+      return { ok: true, message: `Đã ${forceUpdate ? 'cập nhật' : 'cài'} xong ${pkgId} bằng Homebrew trên macOS!` };
     }
     throw new Error(`Không hỗ trợ mã phần mềm "${pkgId}" trên macOS.`);
   }
 
   throw new Error(`Hệ điều hành ${process.platform} chưa hỗ trợ tự động cài phần mềm "${pkgId}".`);
+}
+
+// =========================================================
+// Remote Software Version Check & One-Click Update Engine
+// =========================================================
+const LATEST_VERSION_CACHE_TTL_MS = 5 * 60 * 1000;
+const latestSoftwareVersionCache = new Map(); // id -> { at, latestVersion, releaseUrl, source }
+
+const UPSTREAM_SOFTWARE_SOURCES = {
+  ollama: { type: 'github', repo: 'ollama/ollama' },
+  strata: { type: 'github', repo: 'Niko1221/Strata' },
+  basalt: { type: 'github', repo: 'jesdga95/basalt' },
+  rustdesk: { type: 'github', repo: 'rustdesk/rustdesk' },
+  crossdesk: { type: 'github', repo: 'kunkundi/crossdesk' },
+  cloudflared: { type: 'github', repo: 'cloudflare/cloudflared' },
+  tailscale: { type: 'github', repo: 'tailscale/tailscale' },
+  git: { type: 'github', repo: 'git-for-windows/git', unixRepo: 'git/git' },
+  'cli-claude': { type: 'npm', pkg: '@anthropic-ai/claude-code' },
+  'cli-codex': { type: 'npm', pkg: '@openai/codex' },
+  'cli-gemini': { type: 'npm', pkg: '@google/gemini-cli' },
+  'cli-opencode': { type: 'npm', pkg: 'opencode-ai', fallbackPkg: '@opencode/cli' },
+  'cli-openclaw': { type: 'npm', pkg: 'openclaw' },
+  'cli-hermes': { type: 'pypi', pkg: 'hermes-agent' },
+  'python-pillow': { type: 'pypi', pkg: 'pillow' }
+};
+
+const NON_AUTO_UPDATE_IDS = new Set(['cli-agy', 'app-nod', 'tunlink-autostart']);
+
+async function fetchGithubLatestTag(repo) {
+  const headers = { 'User-Agent': 'TunLink-UpdateChecker', Accept: 'application/vnd.github+json' };
+  const relRes = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+    headers,
+    signal: AbortSignal.timeout(5500)
+  });
+  if (relRes.ok) {
+    const data = await relRes.json().catch(() => null);
+    const ver = extractVersionString(data?.tag_name || data?.name || '');
+    if (ver) {
+      return { latestVersion: ver, releaseUrl: data?.html_url || `https://github.com/${repo}/releases/latest` };
+    }
+  }
+  const tagRes = await fetch(`https://api.github.com/repos/${repo}/tags?per_page=8`, {
+    headers,
+    signal: AbortSignal.timeout(5500)
+  });
+  if (tagRes.ok) {
+    const tags = await tagRes.json().catch(() => []);
+    if (Array.isArray(tags)) {
+      for (const t of tags) {
+        const tagName = String(t?.name || '');
+        if (/(rc|alpha|beta|dev|nightly)/i.test(tagName)) continue;
+        const ver = extractVersionString(tagName);
+        if (ver) {
+          return { latestVersion: ver, releaseUrl: `https://github.com/${repo}/releases` };
+        }
+      }
+      for (const t of tags) {
+        const ver = extractVersionString(t?.name || '');
+        if (ver) {
+          return { latestVersion: ver, releaseUrl: `https://github.com/${repo}/releases` };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+async function fetchNpmLatestVersion(pkg) {
+  const res = await fetch(`https://registry.npmjs.org/${encodeURIComponent(pkg)}/latest`, {
+    headers: { 'User-Agent': 'TunLink-UpdateChecker' },
+    signal: AbortSignal.timeout(5000)
+  });
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => null);
+  const ver = extractVersionString(data?.version || '');
+  if (!ver) return null;
+  return { latestVersion: ver, releaseUrl: `https://www.npmjs.com/package/${pkg}` };
+}
+
+async function fetchPypiLatestVersion(pkg) {
+  const res = await fetch(`https://pypi.org/pypi/${encodeURIComponent(pkg)}/json`, {
+    headers: { 'User-Agent': 'TunLink-UpdateChecker' },
+    signal: AbortSignal.timeout(5000)
+  });
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => null);
+  const ver = extractVersionString(data?.info?.version || '');
+  if (!ver) return null;
+  return { latestVersion: ver, releaseUrl: `https://pypi.org/project/${pkg}/` };
+}
+
+async function fetchLatestUpstreamInfo(id, { force = false } = {}) {
+  const spec = UPSTREAM_SOFTWARE_SOURCES[id];
+  if (!spec) return null;
+  const now = Date.now();
+  const cached = latestSoftwareVersionCache.get(id);
+  if (!force && cached && now - cached.at < LATEST_VERSION_CACHE_TTL_MS) {
+    return cached;
+  }
+
+  let info = null;
+  try {
+    if (spec.type === 'github') {
+      const repo = (process.platform !== 'win32' && spec.unixRepo) ? spec.unixRepo : spec.repo;
+      info = await fetchGithubLatestTag(repo);
+    } else if (spec.type === 'npm') {
+      info = await fetchNpmLatestVersion(spec.pkg);
+      if (!info && spec.fallbackPkg) {
+        info = await fetchNpmLatestVersion(spec.fallbackPkg);
+      }
+    } else if (spec.type === 'pypi') {
+      info = await fetchPypiLatestVersion(spec.pkg);
+    }
+  } catch {}
+
+  if (info?.latestVersion) {
+    const entry = {
+      at: now,
+      latestVersion: info.latestVersion,
+      releaseUrl: info.releaseUrl || '',
+      source: spec.type
+    };
+    latestSoftwareVersionCache.set(id, entry);
+    return entry;
+  }
+  return cached || null;
+}
+
+export async function checkMachineSoftwareUpdates({ force = false } = {}) {
+  const status = await detectMachineSoftwareStatus();
+  const items = Array.isArray(status.items) ? status.items : [];
+
+  const targetIds = Array.from(
+    new Set(items.filter((i) => i.installed || i.id === 'basalt' || i.id === 'strata' || i.id === 'ollama').map((i) => i.id))
+  );
+  const upstreamEntries = await Promise.all(
+    targetIds.map(async (id) => [id, await fetchLatestUpstreamInfo(id, { force }).catch(() => null)])
+  );
+  const upstreamMap = new Map(upstreamEntries);
+
+  let updatableCount = 0;
+  let checkedCount = 0;
+
+  const annotated = items.map((item) => {
+    const up = upstreamMap.get(item.id) || null;
+    const latestVersion = up?.latestVersion || '';
+    const installed = Boolean(item.installed);
+    const curVersion = item.version || '';
+    const canAutoUpdate = !NON_AUTO_UPDATE_IDS.has(item.id) && !item.id.startsWith('android-');
+    let updateAvailable = false;
+    let updateStatus = installed ? 'unknown' : 'not-installed';
+
+    if (installed && latestVersion) {
+      checkedCount += 1;
+      if (curVersion) {
+        const cmp = compareSoftwareVersions(curVersion, latestVersion);
+        if (cmp !== null && cmp < 0) {
+          updateAvailable = true;
+          updateStatus = 'update-available';
+          updatableCount += 1;
+        } else if (cmp !== null) {
+          updateStatus = 'up-to-date';
+        }
+      }
+    }
+
+    return {
+      ...item,
+      latestVersion,
+      releaseUrl: up?.releaseUrl || '',
+      updateAvailable,
+      updateStatus,
+      canAutoUpdate
+    };
+  });
+
+  return {
+    ...status,
+    ok: true,
+    checkedAt: new Date().toISOString(),
+    checkedCount,
+    updatableCount,
+    items: annotated
+  };
+}
+
+export async function updateMachineSoftware({ id = 'all-updates', sudoPassword = '', updateAllInstalled = false } = {}) {
+  const pkgId = String(id || 'all-updates').trim().toLowerCase();
+  if (pkgId === 'all-updates') {
+    const check = await checkMachineSoftwareUpdates({ force: true });
+    const targets = (check.items || []).filter(
+      (i) => i.installed && i.canAutoUpdate && (i.updateAvailable || (updateAllInstalled && UPSTREAM_SOFTWARE_SOURCES[i.id]))
+    );
+    if (targets.length === 0) {
+      return {
+        ok: true,
+        updated: [],
+        failed: [],
+        status: check,
+        message: 'Tất cả phần mềm đã cài trên máy đều đang ở phiên bản mới nhất!'
+      };
+    }
+
+    const updated = [];
+    const failed = [];
+    for (const item of targets) {
+      latestSoftwareVersionCache.delete(item.id);
+      try {
+        const out = await installMachineSoftware({ id: item.id, sudoPassword, forceUpdate: true });
+        if (out?.needsSudoPassword) {
+          return { ok: false, needsSudoPassword: true, error: out.error, updated, failed };
+        }
+        if (out?.ok === false) {
+          failed.push({ id: item.id, name: item.name, error: out.error || out.message || 'Cập nhật thất bại' });
+        } else {
+          updated.push({
+            id: item.id,
+            name: item.name,
+            fromVersion: item.version || '',
+            toVersion: out?.version || item.latestVersion || '',
+            message: out?.message || 'Đã cập nhật'
+          });
+        }
+      } catch (err) {
+        failed.push({ id: item.id, name: item.name, error: err.message });
+      }
+    }
+
+    const afterStatus = await checkMachineSoftwareUpdates({ force: true }).catch(() => check);
+    const okCount = updated.length;
+    const summary = failed.length === 0
+      ? `Đã cập nhật xong ${okCount}/${targets.length} phần mềm lên bản mới nhất!`
+      : `Đã cập nhật ${okCount}/${targets.length} phần mềm (${failed.length} lỗi: ${failed.map((f) => f.name).join(', ')}).`;
+    return {
+      ok: failed.length === 0 || okCount > 0,
+      updated,
+      failed,
+      status: afterStatus,
+      message: summary
+    };
+  }
+
+  latestSoftwareVersionCache.delete(pkgId);
+  const out = await installMachineSoftware({ id: pkgId, sudoPassword, forceUpdate: true });
+  if (out?.needsSudoPassword || out?.ok === false) {
+    return out;
+  }
+  const afterStatus = await checkMachineSoftwareUpdates({ force: true }).catch(() => null);
+  const refreshedItem = afterStatus?.items?.find((i) => i.id === pkgId) || null;
+  return {
+    ...out,
+    ok: true,
+    id: pkgId,
+    version: refreshedItem?.version || out?.version || '',
+    status: afterStatus,
+    message: out?.message || `Đã cập nhật ${pkgId} thành công!`
+  };
 }
 
 // =========================================================
