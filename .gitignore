@@ -55,12 +55,21 @@ mobile/android/local.properties
 mobile/android/app/src/main/jniLibs/
 mobile/dist/
 desktop/src-tauri/target/
+desktop/build/
+desktop/dist/*.deb
+desktop/dist/*.dmg
+desktop/dist/*.tar.gz
+desktop/dist/*.zip
+desktop/dist/TunLink.app/
+desktop/dist/tunlink-desktop-linux
 *.apk
 *.aab
 *.so
 
 # Dependencies & OS noise
 node_modules/
+__pycache__/
+*.pyc
 .DS_Store
 Thumbs.db
 *.log

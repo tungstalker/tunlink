@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+APP_DIR="$(cd -P "$SCRIPT_DIR/../.." && pwd)"
+
+if [ -n "${TUNLINK_DESKTOP_BIN:-}" ] && [ -x "$TUNLINK_DESKTOP_BIN" ]; then
+  exec "$TUNLINK_DESKTOP_BIN" "$@"
+fi
+
+if [ -x "$APP_DIR/desktop/dist/tunlink-desktop-linux" ]; then
+  exec "$APP_DIR/desktop/dist/tunlink-desktop-linux" "$@"
+fi
+
+if [ -x "/usr/lib/tunlink-desktop/tunlink-desktop-bin" ]; then
+  exec "/usr/lib/tunlink-desktop/tunlink-desktop-bin" "$@"
+fi
+
+exec python3 "$SCRIPT_DIR/tunlink-desktop-gtk.py" "$@"

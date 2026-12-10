@@ -38,6 +38,7 @@ const DESKTOP_BRIDGE_TEMPLATE: &str = r#"
   };
   window.__TUNLINK_DESKTOP__ = {
     isDesktop: true,
+    platform: "__APP_PLATFORM__",
     version: "__APP_VERSION__",
     launchRdp(host, port) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389 }); },
     openLocalFolder(path) { return post({ cmd: 'open_local_folder', path: String(path || '') }); },
@@ -115,57 +116,127 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 }
 
 struct SingleInstanceGuard {
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     handle: isize,
+    #[cfg(unix)]
+    socket_path: Option<PathBuf>,
 }
 
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
-        #[cfg(target_os = "windows")]
+        #[cfg(windows)]
         if self.handle != 0 {
             unsafe {
                 let _ = CloseHandle(self.handle);
             }
         }
+        #[cfg(unix)]
+        if let Some(ref sock) = self.socket_path {
+            let _ = std::fs::remove_file(sock);
+        }
     }
 }
 
-fn ensure_single_instance(wait_relaunch: bool) -> Option<SingleInstanceGuard> {
-    #[cfg(target_os = "windows")]
+#[cfg(unix)]
+fn resolve_ipc_socket_path() -> PathBuf {
+    #[cfg(target_os = "macos")]
     {
-        let mutex_name = to_wide_null("Global\\TunLinkDesktopWindowMutex");
-        let max_attempts = if wait_relaunch { 25 } else { 1 };
-        for attempt in 0..max_attempts {
-            unsafe {
-                let handle = CreateMutexW(std::ptr::null(), 1, mutex_name.as_ptr());
-                let err = GetLastError();
-                if err == ERROR_ALREADY_EXISTS || (handle == 0 && err == ERROR_ACCESS_DENIED) {
-                    if handle != 0 {
-                        let _ = CloseHandle(handle);
-                    }
-                    if attempt + 1 < max_attempts {
-                        std::thread::sleep(Duration::from_millis(200));
-                        continue;
-                    }
-                    let title_w = to_wide_null(WINDOW_TITLE);
-                    let hwnd = FindWindowW(std::ptr::null(), title_w.as_ptr());
-                    if hwnd != 0 {
-                        let _ = ShowWindow(hwnd, SW_SHOW);
-                        let _ = ShowWindow(hwnd, SW_RESTORE);
-                        let _ = SetForegroundWindow(hwnd);
-                    }
-                    return None;
-                }
-                return Some(SingleInstanceGuard { handle });
+        if let Some(home) = std::env::var_os("HOME") {
+            let dir = PathBuf::from(home)
+                .join("Library")
+                .join("Caches")
+                .join("TunLink");
+            let _ = std::fs::create_dir_all(&dir);
+            return dir.join("tunlink-desktop.sock");
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR") {
+            let dir = PathBuf::from(xdg);
+            if dir.is_dir() {
+                return dir.join("tunlink-desktop.sock");
             }
         }
-        None
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = wait_relaunch;
-        Some(SingleInstanceGuard {})
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_else(|_| "user".to_string());
+    let safe_user: String = user
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    std::env::temp_dir().join(format!("tunlink-desktop-{}.sock", safe_user))
+}
+
+#[cfg(unix)]
+fn ensure_single_instance_unix(
+    wait_relaunch: bool,
+) -> Option<(SingleInstanceGuard, Option<std::os::unix::net::UnixListener>)> {
+    use std::os::unix::net::{UnixListener, UnixStream};
+    let sock_path = resolve_ipc_socket_path();
+    let max_attempts = if wait_relaunch { 25 } else { 1 };
+    for attempt in 0..max_attempts {
+        if let Ok(mut stream) = UnixStream::connect(&sock_path) {
+            let _ = stream.write_all(b"SHOW\n");
+            let _ = stream.flush();
+            if attempt + 1 < max_attempts {
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+            return None;
+        }
+        let _ = std::fs::remove_file(&sock_path);
+        match UnixListener::bind(&sock_path) {
+            Ok(listener) => {
+                return Some((
+                    SingleInstanceGuard {
+                        socket_path: Some(sock_path),
+                    },
+                    Some(listener),
+                ));
+            }
+            Err(_) if attempt + 1 < max_attempts => {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(_) => {
+                // Fallback: allow launch without socket guard if filesystem refuses socket creation
+                return Some((SingleInstanceGuard { socket_path: None }, None));
+            }
+        }
     }
+    None
+}
+
+#[cfg(windows)]
+fn ensure_single_instance(wait_relaunch: bool) -> Option<SingleInstanceGuard> {
+    let mutex_name = to_wide_null("Global\\TunLinkDesktopWindowMutex");
+    let max_attempts = if wait_relaunch { 25 } else { 1 };
+    for attempt in 0..max_attempts {
+        unsafe {
+            let handle = CreateMutexW(std::ptr::null(), 1, mutex_name.as_ptr());
+            let err = GetLastError();
+            if err == ERROR_ALREADY_EXISTS || (handle == 0 && err == ERROR_ACCESS_DENIED) {
+                if handle != 0 {
+                    let _ = CloseHandle(handle);
+                }
+                if attempt + 1 < max_attempts {
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+                let title_w = to_wide_null(WINDOW_TITLE);
+                let hwnd = FindWindowW(std::ptr::null(), title_w.as_ptr());
+                if hwnd != 0 {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd);
+                }
+                return None;
+            }
+            return Some(SingleInstanceGuard { handle });
+        }
+    }
+    None
 }
 
 fn resolve_webview_data_dir() -> Option<PathBuf> {
@@ -173,10 +244,24 @@ fn resolve_webview_data_dir() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .map(|p| p.join("TunLink").join("WebView2"));
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     let base = std::env::var_os("HOME")
         .map(PathBuf::from)
-        .map(|p| p.join(".local").join("share").join("tunlink").join("webview"));
+        .map(|p| {
+            p.join("Library")
+                .join("Application Support")
+                .join("TunLink")
+                .join("WebView")
+        });
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|p| p.join(".local").join("share"))
+        })
+        .map(|p| p.join("tunlink").join("webview"));
 
     if let Some(ref dir) = base {
         let _ = std::fs::create_dir_all(dir);
@@ -292,6 +377,7 @@ enum UserEvent {
     Tray(TrayIconEvent),
     Menu(MenuEvent),
     Ipc(String),
+    ShowWindow,
     SelfUpdateAvailable(PathBuf),
     UpdateResult(String),
     DownloadStatus(String),
@@ -417,6 +503,68 @@ fn resolve_tunlink_dir(cli_app_dir: Option<&PathBuf>) -> Option<PathBuf> {
             }
         }
     }
+    #[cfg(not(target_os = "windows"))]
+    {
+        #[cfg(target_os = "macos")]
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(macos_dir) = exe.parent() {
+                let bundled = macos_dir
+                    .parent()
+                    .map(|p| p.join("Resources").join("tunlink"));
+                if let Some(ref b) = bundled {
+                    if is_valid_app_dir(b) {
+                        return Some(b.clone());
+                    }
+                }
+            }
+        }
+
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            #[cfg(target_os = "macos")]
+            let inst_file = home
+                .join("Library")
+                .join("Application Support")
+                .join("TunLink")
+                .join("instance.json");
+            #[cfg(not(target_os = "macos"))]
+            let inst_file = std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".config"))
+                .join("tunlink")
+                .join("instance.json");
+
+            if let Ok(raw) = std::fs::read_to_string(&inst_file) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(app_dir_str) = val.get("appDir").and_then(|v| v.as_str()) {
+                        let candidate = PathBuf::from(app_dir_str);
+                        if is_valid_app_dir(&candidate) {
+                            return Some(candidate);
+                        }
+                    }
+                    if let Some(data_dir) = val.get("canonicalDataDir").and_then(|v| v.as_str()) {
+                        if let Some(parent) = Path::new(data_dir).parent() {
+                            if is_valid_app_dir(parent) {
+                                return Some(parent.to_path_buf());
+                            }
+                        }
+                    }
+                }
+            }
+
+            for candidate in [home.join("TunLink"), home.join("tunlink")] {
+                if is_valid_app_dir(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+
+        for candidate in ["/opt/tunlink", "/usr/local/share/tunlink"] {
+            let p = Path::new(candidate);
+            if is_valid_app_dir(p) {
+                return Some(p.to_path_buf());
+            }
+        }
+    }
     None
 }
 
@@ -442,6 +590,46 @@ fn find_node_exe() -> String {
     }
     #[cfg(not(target_os = "windows"))]
     {
+        if let Some(env_bin) = std::env::var_os("TUNLINK_NODE_BIN") {
+            let p = PathBuf::from(env_bin);
+            if p.is_file() {
+                return p.to_string_lossy().to_string();
+            }
+        }
+        for fixed in [
+            "/opt/homebrew/bin/node",
+            "/usr/local/bin/node",
+            "/usr/bin/node",
+            "/snap/bin/node",
+        ] {
+            if Path::new(fixed).is_file() {
+                return fixed.to_string();
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            for rel in [
+                ".volta/bin/node",
+                ".asdf/shims/node",
+                ".fnm/current/bin/node",
+            ] {
+                let p = home.join(rel);
+                if p.is_file() {
+                    return p.to_string_lossy().to_string();
+                }
+            }
+            let nvm_dir = home.join(".nvm").join("versions").join("node");
+            if let Ok(entries) = std::fs::read_dir(&nvm_dir) {
+                let mut candidates: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path().join("bin").join("node"))
+                    .filter(|p| p.is_file())
+                    .collect();
+                candidates.sort();
+                if let Some(latest) = candidates.pop() {
+                    return latest.to_string_lossy().to_string();
+                }
+            }
+        }
         "node".to_string()
     }
 }
@@ -582,9 +770,24 @@ fn launch_native_rdp(host: &str, port: u16) -> Result<(), String> {
             .spawn()
             .map_err(|e| e.to_string())?;
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
-        let _ = (clean_host, port);
+        let rdp_url = format!("rdp://full%20address=s:{}:{}", clean_host, port);
+        Command::new("open")
+            .arg(&rdp_url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let rdp_uri = format!("rdp://{}:{}", clean_host, port);
+        if Command::new("remmina").args(["-c", &rdp_uri]).spawn().is_err() {
+            let target = format!("/v:{}:{}", clean_host, port);
+            Command::new("xfreerdp")
+                .arg(target)
+                .spawn()
+                .map_err(|e| format!("Không mở được Remmina/xfreerdp: {}", e))?;
+        }
     }
     Ok(())
 }
@@ -636,9 +839,48 @@ fn open_local_terminal(cwd_str: &str) -> Result<(), String> {
             .spawn()
             .map_err(|e| e.to_string())?;
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
-        let _ = cwd;
+        Command::new("open")
+            .args(["-a", "Terminal"])
+            .arg(&cwd)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let cwd_str = cwd.to_string_lossy().to_string();
+        let launched = Command::new("gnome-terminal")
+            .arg(format!("--working-directory={}", cwd_str))
+            .spawn()
+            .is_ok()
+            || Command::new("konsole")
+                .args(["--workdir", &cwd_str])
+                .spawn()
+                .is_ok()
+            || Command::new("xfce4-terminal")
+                .arg(format!("--working-directory={}", cwd_str))
+                .spawn()
+                .is_ok()
+            || Command::new("kitty")
+                .args(["--directory", &cwd_str])
+                .spawn()
+                .is_ok()
+            || Command::new("alacritty")
+                .args(["--working-directory", &cwd_str])
+                .spawn()
+                .is_ok()
+            || Command::new("x-terminal-emulator")
+                .current_dir(&cwd)
+                .spawn()
+                .is_ok()
+            || Command::new("xterm")
+                .current_dir(&cwd)
+                .spawn()
+                .is_ok();
+        if !launched {
+            return Err("Không tìm thấy trình giả lập Terminal phù hợp trên Linux.".to_string());
+        }
     }
     Ok(())
 }
@@ -676,6 +918,10 @@ fn sanitize_download_name(raw: &str, url_str: &str) -> String {
             "desktop" => "TunLink-Desktop.exe".to_string(),
             "windows-uninstall" => "TunLink-Uninstall.exe".to_string(),
             "linux" => "install-ubuntu.sh".to_string(),
+            "linux-deb" => "TunLink-Desktop-amd64.deb".to_string(),
+            "linux-tar" => "TunLink-Desktop-linux-x86_64.tar.gz".to_string(),
+            "macos" => "install-macos.sh".to_string(),
+            "macos-dmg" => "TunLink-Desktop-macos-universal.dmg".to_string(),
             "apk" => "TunLink-Agent.apk".to_string(),
             _ if !tail.is_empty() => tail,
             _ => "TunLink-Download.bin".to_string(),
@@ -1002,10 +1248,18 @@ fn main() {
         return;
     }
 
+    #[cfg(windows)]
     let mut instance_guard = ensure_single_instance(cli.wait_relaunch);
+    #[cfg(windows)]
     if instance_guard.is_none() {
         return;
     }
+
+    #[cfg(unix)]
+    let (mut instance_guard, unix_wake_listener) = match ensure_single_instance_unix(cli.wait_relaunch) {
+        Some((g, l)) => (Some(g), l),
+        None => return,
+    };
 
     let server_mode = if already_running {
         "attached".to_string()
@@ -1049,6 +1303,18 @@ fn main() {
     }
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    #[cfg(unix)]
+    if let Some(listener) = unix_wake_listener {
+        let wake_proxy = event_loop.create_proxy();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                drop(stream);
+                if wake_proxy.send_event(UserEvent::ShowWindow).is_err() {
+                    break;
+                }
+            }
+        });
+    }
     let proxy_tray = event_loop.create_proxy();
     TrayIconEvent::set_event_handler(Some(move |ev| {
         let _ = proxy_tray.send_event(UserEvent::Tray(ev));
@@ -1080,13 +1346,22 @@ fn main() {
         "tunlink://localhost/"
     };
 
-    let init_bridge_js = DESKTOP_BRIDGE_TEMPLATE.replace("__APP_VERSION__", APP_VERSION);
+    let platform_name = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    let init_bridge_js = DESKTOP_BRIDGE_TEMPLATE
+        .replace("__APP_VERSION__", APP_VERSION)
+        .replace("__APP_PLATFORM__", platform_name);
     let mut web_context = WebContext::new(resolve_webview_data_dir());
     let ipc_proxy = event_loop.create_proxy();
     let dl_start_proxy = event_loop.create_proxy();
     let dl_done_proxy = event_loop.create_proxy();
     let state_for_newwin = state.clone();
-    let webview = WebViewBuilder::new_with_web_context(&mut web_context)
+    let webview_builder = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_background_color((11, 15, 25, 255))
         .with_devtools(true)
         .with_initialization_script(init_bridge_js)
@@ -1136,49 +1411,98 @@ fn main() {
         .with_ipc_handler(move |req| {
             let _ = ipc_proxy.send_event(UserEvent::Ipc(req.into_body()));
         })
-        .with_url(launcher_url)
+        .with_url(launcher_url);
+
+    #[cfg(target_os = "linux")]
+    let webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let vbox = window.default_vbox().expect("tao default_vbox missing");
+        webview_builder
+            .build_gtk(vbox)
+            .expect("failed to build GTK WebView")
+    };
+    #[cfg(not(target_os = "linux"))]
+    let webview = webview_builder
         .build(&window)
         .expect("failed to build WebView");
 
-    let open_dash = MenuItem::with_id("open_dashboard", "🖥️ Mở TunLink Desktop", true, None);
-    let open_tunnels = MenuItem::with_id("open_tunnels", "🌐 Quản lý Tunnel & Bảo mật", true, None);
-    let open_nas = MenuItem::with_id("open_nas", "☁️ Ổ đĩa NAS & Cloud", true, None);
-    let open_chat = MenuItem::with_id("open_chat", "💬 Chat AI Swarm", true, None);
-    let sep1 = PredefinedMenuItem::separator();
-    let check_upd = MenuItem::with_id("check_update", "🔄 Kiểm tra & Cập nhật tự động", true, None);
-    let toggle_pin = MenuItem::with_id("toggle_pin", "📌 Ghim cửa sổ luôn nổi", true, None);
-    let open_picker = MenuItem::with_id("open_picker", "⚙️ Đổi Hub / Máy điều khiển", true, None);
-    let restart_srv = MenuItem::with_id("restart_server", "♻️ Khởi động lại TunLink Core", true, None);
-    let sep2 = PredefinedMenuItem::separator();
-    let quit_item = MenuItem::with_id("quit", "🚪 Thoát TunLink", true, None);
+    #[cfg(target_os = "macos")]
+    let macos_app_menu = {
+        use tray_icon::menu::Submenu;
+        let app_menu = Menu::new();
+        let tunlink_sub = Submenu::new("TunLink", true);
+        let _ = tunlink_sub.append_items(&[
+            &PredefinedMenuItem::about(Some("TunLink Desktop"), None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::hide(None),
+            &PredefinedMenuItem::hide_others(None),
+            &PredefinedMenuItem::show_all(None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::quit(None),
+        ]);
+        let edit_sub = Submenu::new("Edit", true);
+        let _ = edit_sub.append_items(&[
+            &PredefinedMenuItem::undo(None),
+            &PredefinedMenuItem::redo(None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::cut(None),
+            &PredefinedMenuItem::copy(None),
+            &PredefinedMenuItem::paste(None),
+            &PredefinedMenuItem::select_all(None),
+        ]);
+        let win_sub = Submenu::new("Window", true);
+        let _ = win_sub.append_items(&[
+            &PredefinedMenuItem::minimize(None),
+            &PredefinedMenuItem::close_window(None),
+        ]);
+        let _ = app_menu.append_items(&[&tunlink_sub, &edit_sub, &win_sub]);
+        app_menu.init_for_nsapp();
+        app_menu
+    };
 
-    let tray_menu = Menu::with_items(&[
-        &open_dash,
-        &open_tunnels,
-        &open_nas,
-        &open_chat,
-        &sep1,
-        &check_upd,
-        &toggle_pin,
-        &open_picker,
-        &restart_srv,
-        &sep2,
-        &quit_item,
-    ])
-    .expect("failed to build tray menu");
+    let build_tray_icon = || -> Option<tray_icon::TrayIcon> {
+        let open_dash = MenuItem::with_id("open_dashboard", "🖥️ Mở TunLink Desktop", true, None);
+        let open_tunnels = MenuItem::with_id("open_tunnels", "🌐 Quản lý Tunnel & Bảo mật", true, None);
+        let open_nas = MenuItem::with_id("open_nas", "☁️ Ổ đĩa NAS & Cloud", true, None);
+        let open_chat = MenuItem::with_id("open_chat", "💬 Chat AI Swarm", true, None);
+        let sep1 = PredefinedMenuItem::separator();
+        let check_upd = MenuItem::with_id("check_update", "🔄 Kiểm tra & Cập nhật tự động", true, None);
+        let toggle_pin = MenuItem::with_id("toggle_pin", "📌 Ghim cửa sổ luôn nổi", true, None);
+        let open_picker = MenuItem::with_id("open_picker", "⚙️ Đổi Hub / Máy điều khiển", true, None);
+        let restart_srv = MenuItem::with_id("restart_server", "♻️ Khởi động lại TunLink Core", true, None);
+        let sep2 = PredefinedMenuItem::separator();
+        let quit_item = MenuItem::with_id("quit", "🚪 Thoát TunLink", true, None);
 
-    let (tray_rgba, tray_w, tray_h) = decode_png_rgba(include_bytes!("../icons/32x32.png"));
-    let tray_icon_img = TrayIconImg::from_rgba(tray_rgba, tray_w, tray_h).expect("invalid tray icon");
+        let tray_menu = Menu::with_items(&[
+            &open_dash,
+            &open_tunnels,
+            &open_nas,
+            &open_chat,
+            &sep1,
+            &check_upd,
+            &toggle_pin,
+            &open_picker,
+            &restart_srv,
+            &sep2,
+            &quit_item,
+        ])
+        .ok()?;
 
-    let mut tray_icon_holder = Some(
+        let (tray_rgba, tray_w, tray_h) = decode_png_rgba(include_bytes!("../icons/32x32.png"));
+        let tray_icon_img = TrayIconImg::from_rgba(tray_rgba, tray_w, tray_h).ok()?;
+
         TrayIconBuilder::new()
             .with_menu(Box::new(tray_menu))
             .with_tooltip("TunLink — Multi-PC & AI Swarm Portal")
             .with_icon(tray_icon_img)
-            .with_menu_on_left_click(false)
+            .with_menu_on_left_click(cfg!(target_os = "macos"))
             .build()
-            .expect("failed to create system tray icon"),
-    );
+            .ok()
+    };
+
+    let mut tray_initialized = false;
+    let mut tray_icon_holder: Option<tray_icon::TrayIcon> = None;
 
     let restore_window = |win: &tao::window::Window| {
         win.set_minimized(false);
@@ -1189,13 +1513,34 @@ fn main() {
     let update_proxy = event_loop.create_proxy();
 
     event_loop.run(move |event, _, control_flow| {
+        #[cfg(target_os = "macos")]
+        let _keep_macos_menu = &macos_app_menu;
         *control_flow = ControlFlow::Wait;
         match event {
+            Event::NewEvents(tao::event::StartCause::Init) => {
+                if !tray_initialized {
+                    tray_initialized = true;
+                    tray_icon_holder = build_tray_icon();
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Event::Reopen { .. } => {
+                restore_window(&window);
+            }
+            Event::UserEvent(UserEvent::ShowWindow) => {
+                restore_window(&window);
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                window.set_visible(false);
+                if tray_icon_holder.is_some() || cfg!(target_os = "macos") {
+                    window.set_visible(false);
+                } else {
+                    state.exiting.store(true, Ordering::SeqCst);
+                    stop_managed_child(&state);
+                    *control_flow = ControlFlow::Exit;
+                }
             }
             Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {
                 button: MouseButton::Left,

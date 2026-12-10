@@ -1,0 +1,171 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(__dirname, '..');
+
+test('Ubuntu desktop runtime syntax and --self-test verification', () => {
+  const pyPath = path.join(ROOT_DIR, 'desktop', 'linux', 'tunlink-desktop-gtk.py');
+  const wrapperPath = path.join(ROOT_DIR, 'desktop', 'linux', 'tunlink-desktop');
+
+  execFileSync('python3', ['-m', 'py_compile', pyPath], { cwd: ROOT_DIR, stdio: 'pipe' });
+
+  const pyOut = execFileSync('python3', [pyPath, '--self-test'], {
+    cwd: ROOT_DIR,
+    encoding: 'utf8'
+  });
+  assert.match(pyOut, /TunLink Desktop v\d+\.\d+\.\d+/);
+  assert.match(pyOut, /AppDir:\s+\S+/);
+  assert.match(pyOut, /LocalHealth\(48788\):\s+(true|false)/);
+
+  const wrapOut = execFileSync(wrapperPath, ['--self-test'], {
+    cwd: ROOT_DIR,
+    encoding: 'utf8'
+  });
+  assert.match(wrapOut, /TunLink Desktop v\d+\.\d+\.\d+/);
+  assert.match(wrapOut, /AppDir:\s+\S+/);
+});
+
+test('All Ubuntu & macOS shell scripts pass bash -n syntax check', () => {
+  const scripts = [
+    'setup-ubuntu.sh',
+    'setup-macos.sh',
+    'uninstall-macos.sh',
+    'uninstall-tunlink.sh',
+    path.join('desktop', 'linux', 'install-ubuntu-app.sh'),
+    path.join('desktop', 'linux', 'tunlink-desktop'),
+    path.join('desktop', 'build-linux.sh'),
+    path.join('desktop', 'build-macos.sh')
+  ];
+  for (const rel of scripts) {
+    const abs = path.join(ROOT_DIR, rel);
+    assert.ok(fs.existsSync(abs), `${rel} should exist`);
+    execFileSync('bash', ['-n', abs], { cwd: ROOT_DIR, stdio: 'pipe' });
+  }
+});
+
+test('macOS bundle template, Swift fallback, Rust cross-platform & CI workflow integrity', () => {
+  const plist = fs.readFileSync(path.join(ROOT_DIR, 'desktop', 'macos', 'Info.plist.template'), 'utf8');
+  assert.match(plist, /<key>NSAppTransportSecurity<\/key>/);
+  assert.match(plist, /<key>NSAllowsArbitraryLoads<\/key>/);
+  assert.match(plist, /<key>NSAllowsLocalNetworking<\/key>/);
+  assert.match(plist, /com\.tunlink\.desktop/);
+  assert.match(plist, /__APP_VERSION__/);
+
+  const swift = fs.readFileSync(path.join(ROOT_DIR, 'desktop', 'macos', 'TunLinkApp.swift'), 'utf8');
+  assert.match(swift, /window\.__TUNLINK_DESKTOP__/);
+  assert.match(swift, /platform:\s*"macos"/);
+  assert.match(swift, /WKURLSchemeHandler/);
+  assert.match(swift, /NSStatusBar/);
+
+  const rustMain = fs.readFileSync(path.join(ROOT_DIR, 'desktop', 'src-tauri', 'src', 'main.rs'), 'utf8');
+  assert.match(rustMain, /build_gtk/);
+  assert.match(rustMain, /default_vbox/);
+  assert.match(rustMain, /init_for_nsapp/);
+  assert.match(rustMain, /Event::Reopen/);
+  assert.match(rustMain, /ensure_single_instance_unix/);
+  assert.match(rustMain, /UserEvent::ShowWindow/);
+
+  const workflow = fs.readFileSync(path.join(ROOT_DIR, '.github', 'workflows', 'build-desktop-apps.yml'), 'utf8');
+  assert.match(workflow, /build-linux:/);
+  assert.match(workflow, /build-macos:/);
+  assert.match(workflow, /desktop-latest/);
+  assert.match(workflow, /TunLink-Desktop-amd64\.deb/);
+  assert.match(workflow, /TunLink-Desktop-macos-universal\.dmg/);
+});
+
+test('Server /download routes expose Ubuntu & macOS desktop app installers', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-desktop-dl-'));
+  const port = 49720 + Math.floor(Math.random() * 200);
+  const discPort = port + 1;
+
+  fs.writeFileSync(
+    path.join(tmpDir, 'tunlink.config.json'),
+    JSON.stringify({
+      nodeId: 'node-desktop-dl',
+      nodeName: 'Desktop-DL',
+      defaultNodeName: 'Desktop-DL',
+      pairPassword: '123-456',
+      controlPin: '123-456',
+      controlAclInitialized: true,
+      controlAllowedPeers: {},
+      httpPort: port,
+      discoveryPort: discPort,
+      autoUpdate: false,
+      autoPush: false,
+      enableLanBroadcast: false,
+      trustedPeers: {},
+      blockedPeers: [],
+      manualPeers: [],
+      projects: []
+    }, null, 2),
+    'utf8'
+  );
+
+  const child = spawn(process.execPath, [path.join(ROOT_DIR, 'src', 'server.mjs')], {
+    cwd: ROOT_DIR,
+    env: {
+      ...process.env,
+      TUNLINK_DATA_DIR: tmpDir,
+      TUNLINK_PORT: String(port),
+      TUNLINK_DISCOVERY_PORT: String(discPort)
+    },
+    stdio: 'ignore'
+  });
+
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    let ready = false;
+    for (let i = 0; i < 40; i++) {
+      try {
+        const r = await fetch(`${baseUrl}/api/health`);
+        if (r.ok) { ready = true; break; }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.equal(ready, true, 'Isolated server should start');
+
+    const dlPage = await fetch(`${baseUrl}/download`);
+    assert.equal(dlPage.status, 200);
+    const html = await dlPage.text();
+    assert.match(html, /\/download\/linux-deb/);
+    assert.match(html, /\/download\/macos-dmg/);
+    assert.match(html, /\/download\/macos/);
+    assert.match(html, /setup-macos\.sh/);
+
+    const macScriptRes = await fetch(`${baseUrl}/download/macos`);
+    assert.equal(macScriptRes.status, 200);
+    const macScript = await macScriptRes.text();
+    assert.ok(macScript.startsWith('#!/usr/bin/env bash'));
+    assert.match(macScript, /bash setup-macos\.sh/);
+
+    const setupMacRes = await fetch(`${baseUrl}/download/setup-macos.sh`);
+    assert.equal(setupMacRes.status, 200);
+    assert.match(await setupMacRes.text(), /com\.tunlink\.server\.plist/);
+
+    const uninstallMacRes = await fetch(`${baseUrl}/download/uninstall-macos.sh`);
+    assert.equal(uninstallMacRes.status, 200);
+    assert.match(await uninstallMacRes.text(), /TunLink\.app/);
+
+    const debRes = await fetch(`${baseUrl}/download/linux-deb`, { redirect: 'manual' });
+    assert.ok(debRes.status === 200 || debRes.status === 302, `/download/linux-deb returned ${debRes.status}`);
+    if (debRes.status === 302) {
+      assert.match(debRes.headers.get('location') || '', /TunLink-Desktop-amd64\.deb$/);
+    }
+
+    const dmgRes = await fetch(`${baseUrl}/download/macos-dmg`, { redirect: 'manual' });
+    assert.ok(dmgRes.status === 200 || dmgRes.status === 302, `/download/macos-dmg returned ${dmgRes.status}`);
+    if (dmgRes.status === 302) {
+      assert.match(dmgRes.headers.get('location') || '', /TunLink-Desktop-macos-universal\.dmg$/);
+    }
+  } finally {
+    child.kill();
+    await new Promise((r) => setTimeout(r, 250));
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});

@@ -6167,7 +6167,7 @@ function renderDownloadModalBody(osKey) {
     const cmd = `curl -fsSL ${origin}/download/install-ubuntu.sh | bash`;
     const gitCmd = 'git clone https://github.com/tungstalker/tunlink.git ~/TunLink && cd ~/TunLink && bash setup-ubuntu.sh';
     body.innerHTML = `
-      <p class="muted small-text" style="margin:0;">🐧 <strong>Ubuntu / Linux:</strong> Mở Terminal và chạy lệnh 1 dòng bên dưới (hoặc tải ZIP / <code>setup-ubuntu.sh</code>):</p>
+      <p class="muted small-text" style="margin:0;">🐧 <strong>Ubuntu / Linux:</strong> Tải gói App Desktop <code>.deb</code> hoặc mở Terminal chạy lệnh 1 dòng để cài App Desktop Ubuntu + Service:</p>
       <div class="download-cmd-box">
         <code id="dl-modal-cmd">${escapeHtml(cmd)}</code>
         <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd').textContent, '📋 Đã copy lệnh cài đặt Ubuntu/Linux!')">📋 Copy</button>
@@ -6177,20 +6177,29 @@ function renderDownloadModalBody(osKey) {
         <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd-git').textContent, '📋 Đã copy lệnh Git + setup-ubuntu.sh!')">📋 Copy</button>
       </div>
       <div class="btn-group" style="flex-wrap:wrap;">
-        <a href="/download/setup-ubuntu.sh" download="setup-ubuntu.sh" class="btn btn-secondary btn-xs">⬇️ Tải setup-ubuntu.sh</a>
-        <a href="/download/uninstall-tunlink.sh" download="uninstall-tunlink.sh" class="btn btn-ghost btn-xs">🗑️ Tải uninstall-tunlink.sh</a>
+        <a href="/download/linux-deb" download="TunLink-Desktop-amd64.deb" class="btn btn-primary btn-xs">⬇️ Tải App Ubuntu (.deb)</a>
+        <a href="/download/setup-ubuntu.sh" download="setup-ubuntu.sh" class="btn btn-secondary btn-xs">⬇️ setup-ubuntu.sh</a>
+        <a href="/download/uninstall-tunlink.sh" download="uninstall-tunlink.sh" class="btn btn-ghost btn-xs">🗑️ uninstall-tunlink.sh</a>
         <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">📦 Tải ZIP từ GitHub</a>
       </div>`;
   } else if (activeDownloadOs === 'darwin') {
-    const cmd = 'git clone https://github.com/tungstalker/tunlink.git ~/TunLink && cd ~/TunLink && npm start';
+    const cmd = `curl -fsSL ${origin}/download/macos | bash`;
+    const gitCmd = 'git clone https://github.com/tungstalker/tunlink.git ~/TunLink && cd ~/TunLink && bash setup-macos.sh';
     body.innerHTML = `
-      <p class="muted small-text" style="margin:0;">🍎 <strong>macOS (Apple Silicon / Intel):</strong> Cần Node.js 18+. Clone repo hoặc tải ZIP rồi chạy <code>npm start</code>:</p>
+      <p class="muted small-text" style="margin:0;">🍎 <strong>macOS (Apple Silicon / Intel):</strong> Tải <code>TunLink.dmg</code> hoặc chạy 1 dòng lệnh để cài App Desktop <code>TunLink.app</code> + tự khởi động nền:</p>
       <div class="download-cmd-box">
         <code id="dl-modal-cmd">${escapeHtml(cmd)}</code>
         <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd').textContent, '📋 Đã copy lệnh cài đặt macOS!')">📋 Copy</button>
       </div>
+      <div class="download-cmd-box">
+        <code id="dl-modal-cmd-mac-git">${escapeHtml(gitCmd)}</code>
+        <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd-mac-git').textContent, '📋 Đã copy lệnh Git + setup-macos.sh!')">📋 Copy</button>
+      </div>
       <div class="btn-group" style="flex-wrap:wrap;">
-        <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">📦 Tải ZIP từ GitHub</a>
+        <a href="/download/macos-dmg" download="TunLink-Desktop-macos-universal.dmg" class="btn btn-primary btn-xs">⬇️ Tải TunLink.dmg (Universal)</a>
+        <a href="/download/setup-macos.sh" download="setup-macos.sh" class="btn btn-secondary btn-xs">⬇️ setup-macos.sh</a>
+        <a href="/download/uninstall-macos.sh" download="uninstall-macos.sh" class="btn btn-ghost btn-xs">🗑️ uninstall-macos.sh</a>
+        <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">📦 Tải ZIP từ GitHub</a>
       </div>`;
   } else {
     const apkUrl = `${origin}/tunlink-agent.apk`;
@@ -7541,8 +7550,8 @@ function openSoftwareDownloadModal() {
   const osKey = detectClientOs();
   const labels = {
     windows: '🪟 Windows — Bấm "Tải TunLink-Setup.exe (Bộ cài App Desktop Windows)" bên dưới',
-    linux: '🐧 Ubuntu / Linux — Copy lệnh 1 dòng bên dưới chạy trong Terminal',
-    macos: '🍎 macOS — Copy lệnh cài đặt cho Mac bên dưới',
+    linux: '🐧 Ubuntu / Linux — Tải App Ubuntu (.deb) hoặc copy lệnh 1 dòng bên dưới để cài App Desktop',
+    macos: '🍎 macOS — Tải TunLink.dmg (Universal) hoặc copy lệnh 1 dòng bên dưới để cài TunLink.app',
     android: '📱 Android — Bấm "Mở QR & Tải APK Android" bên dưới'
   };
   const banner = document.getElementById('sw-dl-os-detected');
@@ -7556,6 +7565,10 @@ function openSoftwareDownloadModal() {
   const linuxCmdEl = document.getElementById('sw-dl-linux-cmd');
   if (linuxCmdEl) {
     linuxCmdEl.textContent = `curl -fsSL ${window.location.origin}/download/linux | bash`;
+  }
+  const macCmdEl = document.getElementById('sw-dl-mac-cmd');
+  if (macCmdEl) {
+    macCmdEl.textContent = `curl -fsSL ${window.location.origin}/download/macos | bash`;
   }
   modal.querySelectorAll('.sw-dl-card[data-sw-os]').forEach((card) => {
     const match = card.dataset.swOs === osKey;
@@ -7639,7 +7652,13 @@ function handleNativeOrBrowserDownloadClick(e) {
   const parsedUrl = new URL(rawHref, window.location.origin);
   const fallbackName = rawHref.endsWith('/windows')
     ? 'TunLink-Setup.exe'
-    : (rawHref.endsWith('/desktop') ? 'TunLink-Desktop.exe' : (parsedUrl.pathname.split('/').pop() || 'TunLink'));
+    : (rawHref.endsWith('/desktop')
+      ? 'TunLink-Desktop.exe'
+      : (rawHref.endsWith('/linux-deb')
+        ? 'TunLink-Desktop-amd64.deb'
+        : (rawHref.endsWith('/macos-dmg')
+          ? 'TunLink-Desktop-macos-universal.dmg'
+          : (parsedUrl.pathname.split('/').pop() || 'TunLink'))));
   const fileName = dlLink.getAttribute('download') || fallbackName;
   if (window.__TUNLINK_DESKTOP__?.downloadFile) {
     e.preventDefault();

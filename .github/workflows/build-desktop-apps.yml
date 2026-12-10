@@ -1,0 +1,157 @@
+name: Build & Publish TunLink Desktop Apps (Ubuntu & macOS)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - 'setup-ubuntu.sh'
+      - 'setup-macos.sh'
+      - '.github/workflows/build-desktop-apps.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout TunLink
+        uses: actions/checkout@v4
+
+      - name: Install Linux GTK / WebKit2GTK / AppIndicator dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            pkg-config \
+            build-essential
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo & Linux target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/src-tauri/target
+          key: rust-linux-desktop-${{ hashFiles('desktop/src-tauri/Cargo.lock', 'desktop/src-tauri/Cargo.toml') }}
+
+      - name: Build & Package Linux (.deb & .tar.gz)
+        run: |
+          bash desktop/build-linux.sh
+          ./desktop/dist/tunlink-desktop-linux --self-test
+
+      - name: Upload Linux Desktop Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-desktop
+          path: |
+            desktop/dist/TunLink-Desktop-amd64.deb
+            desktop/dist/TunLink-Desktop-linux-x86_64.tar.gz
+
+  build-macos:
+    runs-on: macos-14
+    steps:
+      - name: Checkout TunLink
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Rust (Universal arm64 + x86_64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo & macOS target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/src-tauri/target
+          key: rust-macos-desktop-${{ hashFiles('desktop/src-tauri/Cargo.lock', 'desktop/src-tauri/Cargo.toml') }}
+
+      - name: Build & Package macOS Universal (.app, .dmg, .zip)
+        run: |
+          bash desktop/build-macos.sh --universal
+          ./desktop/dist/TunLink.app/Contents/MacOS/TunLink --self-test
+
+      - name: Upload macOS Desktop Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-desktop
+          path: |
+            desktop/dist/TunLink-Desktop-macos-universal.dmg
+            desktop/dist/TunLink-Desktop-macos-universal.zip
+
+  publish-desktop-release:
+    needs: [build-linux, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout TunLink
+        uses: actions/checkout@v4
+
+      - name: Download Desktop Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate desktop-version.json
+        run: |
+          VERSION=$(node -e "console.log(require('./package.json').version)")
+          NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          SHORT_SHA=$(echo "${GITHUB_SHA}" | cut -c1-7)
+          DEB_SHA=$(sha256sum release-assets/TunLink-Desktop-amd64.deb | awk '{print $1}')
+          DEB_SIZE=$(stat -c%s release-assets/TunLink-Desktop-amd64.deb)
+          TAR_SHA=$(sha256sum release-assets/TunLink-Desktop-linux-x86_64.tar.gz | awk '{print $1}')
+          TAR_SIZE=$(stat -c%s release-assets/TunLink-Desktop-linux-x86_64.tar.gz)
+          DMG_SHA=$(sha256sum release-assets/TunLink-Desktop-macos-universal.dmg | awk '{print $1}')
+          DMG_SIZE=$(stat -c%s release-assets/TunLink-Desktop-macos-universal.dmg)
+          ZIP_SHA=$(sha256sum release-assets/TunLink-Desktop-macos-universal.zip | awk '{print $1}')
+          ZIP_SIZE=$(stat -c%s release-assets/TunLink-Desktop-macos-universal.zip)
+          cat <<EOF > release-assets/desktop-version.json
+          {
+            "version": "${VERSION}",
+            "commit": "${SHORT_SHA}",
+            "builtAt": "${NOW}",
+            "artifacts": {
+              "linuxDeb": { "file": "TunLink-Desktop-amd64.deb", "sha256": "${DEB_SHA}", "sizeBytes": ${DEB_SIZE} },
+              "linuxTar": { "file": "TunLink-Desktop-linux-x86_64.tar.gz", "sha256": "${TAR_SHA}", "sizeBytes": ${TAR_SIZE} },
+              "macosDmg": { "file": "TunLink-Desktop-macos-universal.dmg", "sha256": "${DMG_SHA}", "sizeBytes": ${DMG_SIZE} },
+              "macosZip": { "file": "TunLink-Desktop-macos-universal.zip", "sha256": "${ZIP_SHA}", "sizeBytes": ${ZIP_SIZE} }
+            }
+          }
+          EOF
+          cat release-assets/desktop-version.json
+
+      - name: Publish to GitHub Release (desktop-latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: desktop-latest
+          name: "TunLink Desktop Apps (Ubuntu & macOS)"
+          body: |
+            TunLink Desktop Native Apps (Ubuntu/Linux `.deb` / `.tar.gz` & macOS Universal `.dmg` / `.zip`) — tự động build từ nhánh `main`.
+            - commit: `${{ github.sha }}`
+          make_latest: false
+          files: |
+            release-assets/TunLink-Desktop-amd64.deb
+            release-assets/TunLink-Desktop-linux-x86_64.tar.gz
+            release-assets/TunLink-Desktop-macos-universal.dmg
+            release-assets/TunLink-Desktop-macos-universal.zip
+            release-assets/desktop-version.json

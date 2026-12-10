@@ -258,7 +258,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.47';
+let APP_VERSION = '5.18.48';
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const pkgVer = String(pkg?.version || '').trim();
@@ -286,6 +286,7 @@ const MOBILE_DIST_DIR = process.env.TUNLINK_MOBILE_DIST_DIR
 const MOBILE_APK_PATH = path.join(MOBILE_DIST_DIR, 'tunlink-agent.apk');
 const MOBILE_VERSION_PATH = path.join(MOBILE_DIST_DIR, 'version.json');
 const GITHUB_APK_RELEASE_URL = 'https://github.com/tungstalker/tunlink/releases/download/mobile-latest/tunlink-agent.apk';
+const GITHUB_DESKTOP_RELEASE_BASE = 'https://github.com/tungstalker/tunlink/releases/download/desktop-latest';
 const GITHUB_RELEASES_PAGE_URL = 'https://github.com/tungstalker/tunlink/releases';
 let cachedMobileApkMeta = null;
 
@@ -15405,7 +15406,7 @@ async function handleRequest(req, res) {
         return fs.createReadStream(filePath).pipe(res);
       };
 
-      // Public 1-Click Installer & Uninstaller Downloads + Permalink Center (/download, /download/windows, /download/desktop, /download/linux)
+      // Public 1-Click Installer & Uninstaller Downloads + Permalink Center (/download, /download/windows, /download/desktop, /download/linux, /download/macos)
       const installerFiles = new Map([
         ['/download/windows', path.join('installer', 'windows', 'dist', 'TunLink-Setup.exe')],
         ['/download/desktop', path.join('desktop', 'dist', 'TunLink-Desktop.exe')],
@@ -15418,7 +15419,18 @@ async function handleRequest(req, res) {
         ['/download/Install-TunLink.bat', 'Install-TunLink.bat'],
         ['/download/Uninstall-TunLink.bat', 'Uninstall-TunLink.bat'],
         ['/download/setup-ubuntu.sh', 'setup-ubuntu.sh'],
-        ['/download/uninstall-tunlink.sh', 'uninstall-tunlink.sh']
+        ['/download/uninstall-tunlink.sh', 'uninstall-tunlink.sh'],
+        ['/download/setup-macos.sh', 'setup-macos.sh'],
+        ['/download/uninstall-macos.sh', 'uninstall-macos.sh'],
+        ['/download/install-ubuntu-app.sh', path.join('desktop', 'linux', 'install-ubuntu-app.sh')]
+      ]);
+      const desktopReleaseFiles = new Map([
+        ['/download/linux-deb', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-amd64.deb'), name: 'TunLink-Desktop-amd64.deb' }],
+        ['/download/TunLink-Desktop-amd64.deb', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-amd64.deb'), name: 'TunLink-Desktop-amd64.deb' }],
+        ['/download/linux-tar', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-linux-x86_64.tar.gz'), name: 'TunLink-Desktop-linux-x86_64.tar.gz' }],
+        ['/download/TunLink-Desktop-linux-x86_64.tar.gz', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-linux-x86_64.tar.gz'), name: 'TunLink-Desktop-linux-x86_64.tar.gz' }],
+        ['/download/macos-dmg', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-macos-universal.dmg'), name: 'TunLink-Desktop-macos-universal.dmg' }],
+        ['/download/TunLink-Desktop-macos-universal.dmg', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-macos-universal.dmg'), name: 'TunLink-Desktop-macos-universal.dmg' }]
       ]);
       const dlSlotMatch = parseSlotRoute(pathname);
       const rawDlPath = dlSlotMatch && (dlSlotMatch.restPath === '/download' || dlSlotMatch.restPath.startsWith('/download/'))
@@ -15546,7 +15558,11 @@ async function handleRequest(req, res) {
         <code id="p-win">${publicOrigin}/download/windows</code>
         <button type="button" class="btn" onclick="copyPerma('p-win')">📋 Copy Windows</button>
         <code id="p-desk">${publicOrigin}/download/desktop</code>
-        <button type="button" class="btn" onclick="copyPerma('p-desk')">📋 Copy Desktop EXE</button>${apkPermaHtml}
+        <button type="button" class="btn" onclick="copyPerma('p-desk')">📋 Copy Desktop EXE</button>
+        <code id="p-deb">${publicOrigin}/download/linux-deb</code>
+        <button type="button" class="btn" onclick="copyPerma('p-deb')">📋 Copy Ubuntu .deb</button>
+        <code id="p-dmg">${publicOrigin}/download/macos-dmg</code>
+        <button type="button" class="btn" onclick="copyPerma('p-dmg')">📋 Copy macOS .dmg</button>${apkPermaHtml}
       </div>
     </div>
 
@@ -15563,21 +15579,36 @@ async function handleRequest(req, res) {
       </div>
 
       <div class="card">
-        <h2>🐧 Ubuntu / Linux</h2>
-        <p>Chạy 1 dòng trong Terminal để tự cài Node.js, Git, systemd &amp; mở cổng Firewall:</p>
+        <h2>🐧 Ubuntu / Linux (App Desktop + Service)</h2>
+        <p>Cài gói <strong>TunLink-Desktop (.deb)</strong> hoặc chạy 1 dòng trong Terminal để tự cài App Desktop Ubuntu, Node.js, Git, systemd &amp; mở cổng Firewall:</p>
         <div class="cmd">
           <code id="p-linux">curl -fsSL ${publicOrigin}/download/linux | bash</code>
           <button type="button" class="btn" onclick="copyPerma('p-linux')">📋 Copy</button>
         </div>
         <div class="btns">
-          <a class="btn" href="/download/setup-ubuntu.sh" download="setup-ubuntu.sh">⬇️ Tải setup-ubuntu.sh</a>
+          <a class="btn btn-primary" href="/download/linux-deb" download="TunLink-Desktop-amd64.deb">⬇️ Tải App Ubuntu (.deb)</a>
+          <a class="btn" href="/download/setup-ubuntu.sh" download="setup-ubuntu.sh">⬇️ setup-ubuntu.sh</a>
           <a class="btn" href="/download/uninstall-tunlink.sh" download="uninstall-tunlink.sh">🗑️ uninstall-tunlink.sh</a>
         </div>
       </div>
 
       <div class="card">
-        <h2>📱 Android &amp; macOS</h2>
-        <p>${hasApk ? 'Chọn tải trực tiếp từ Host Local LAN / Domain này hoặc tải từ GitHub Release (kèm mã nguồn ZIP cho macOS):' : 'Máy chủ này chưa lưu sẵn file APK — hãy bấm tải trực tiếp từ GitHub Release hoặc tải mã nguồn ZIP:'}</p>
+        <h2>🍎 macOS (App Desktop Universal)</h2>
+        <p>Tải file <strong>TunLink.dmg</strong> (Apple Silicon M1-M4 &amp; Intel) hoặc chạy 1 dòng lệnh để tự cài <strong>TunLink.app</strong> vào Applications + tự khởi động nền:</p>
+        <div class="cmd">
+          <code id="p-macos">curl -fsSL ${publicOrigin}/download/macos | bash</code>
+          <button type="button" class="btn" onclick="copyPerma('p-macos')">📋 Copy</button>
+        </div>
+        <div class="btns">
+          <a class="btn btn-primary" href="/download/macos-dmg" download="TunLink-Desktop-macos-universal.dmg">⬇️ Tải TunLink.dmg (Universal)</a>
+          <a class="btn" href="/download/setup-macos.sh" download="setup-macos.sh">⬇️ setup-macos.sh</a>
+          <a class="btn" href="/download/uninstall-macos.sh" download="uninstall-macos.sh">🗑️ uninstall-macos.sh</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>📱 Android (7.0+)</h2>
+        <p>${hasApk ? 'Chọn tải trực tiếp từ Host Local LAN / Domain này hoặc tải từ GitHub Release (kèm mã nguồn ZIP):' : 'Máy chủ này chưa lưu sẵn file APK — hãy bấm tải trực tiếp từ GitHub Release hoặc tải mã nguồn ZIP:'}</p>
         <div class="btns">
           ${apkBtnHtml}
           <a class="btn" href="https://github.com/tungstalker/tunlink/archive/refs/heads/main.zip" target="_blank" rel="noopener">📦 Tải ZIP từ GitHub</a>
@@ -15717,6 +15748,29 @@ async function handleRequest(req, res) {
         });
         return res.end();
       }
+      if (desktopReleaseFiles.has(downloadPath)) {
+        const entry = desktopReleaseFiles.get(downloadPath);
+        const fpath = path.join(ROOT_DIR, entry.rel);
+        if (fs.existsSync(fpath)) {
+          const stat = fs.statSync(fpath);
+          res.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Disposition': `attachment; filename="${entry.name}"`,
+            'Content-Length': stat.size,
+            'Accept-Ranges': 'bytes',
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'no-store',
+            'CDN-Cache-Control': 'no-store'
+          });
+          return req.method === 'HEAD' ? res.end() : fs.createReadStream(fpath).pipe(res);
+        }
+        res.writeHead(302, {
+          Location: `${GITHUB_DESKTOP_RELEASE_BASE}/${entry.name}`,
+          'Cache-Control': 'no-store',
+          'CDN-Cache-Control': 'no-store'
+        });
+        return res.end();
+      }
       if (downloadPath === '/download/install-ubuntu.sh' || downloadPath === '/download/linux') {
         const script = [
           '#!/usr/bin/env bash',
@@ -15745,6 +15799,35 @@ async function handleRequest(req, res) {
         res.writeHead(200, {
           'Content-Type': 'text/plain; charset=utf-8',
           'Content-Disposition': 'inline; filename="install-ubuntu.sh"',
+          'Cache-Control': 'no-store',
+          'CDN-Cache-Control': 'no-store'
+        });
+        return res.end(script);
+      }
+      if (downloadPath === '/download/install-macos.sh' || downloadPath === '/download/macos') {
+        const script = [
+          '#!/usr/bin/env bash',
+          'set -euo pipefail',
+          'echo "=== TunLink 1-Click macOS Installer ==="',
+          'if ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then',
+          '  echo "[!] Can git va curl. Hay chay: xcode-select --install"',
+          '  exit 1',
+          'fi',
+          'TARGET_DIR="$HOME/TunLink"',
+          'if [ -d "$TARGET_DIR/.git" ]; then',
+          '  echo "[*] Updating existing $TARGET_DIR..."',
+          '  git -C "$TARGET_DIR" pull --ff-only || true',
+          'else',
+          '  echo "[*] Cloning TunLink into $TARGET_DIR..."',
+          '  git clone --depth 1 https://github.com/tungstalker/tunlink.git "$TARGET_DIR"',
+          'fi',
+          'cd "$TARGET_DIR"',
+          'bash setup-macos.sh',
+          ''
+        ].join('\n');
+        res.writeHead(200, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Content-Disposition': 'inline; filename="install-macos.sh"',
           'Cache-Control': 'no-store',
           'CDN-Cache-Control': 'no-store'
         });

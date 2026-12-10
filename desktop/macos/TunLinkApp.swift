@@ -1,0 +1,682 @@
+import Cocoa
+import Foundation
+import WebKit
+
+private let defaultPort: UInt16 = 48788
+private let windowTitle = "TunLink — Multi-PC & AI Swarm Portal"
+
+private func appVersion() -> String {
+    if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !v.isEmpty {
+        return v
+    }
+    return "5.18.48"
+}
+
+private let desktopBridgeTemplate = """
+(function() {
+  if (!window.ipc) {
+    window.ipc = {
+      postMessage(msg) {
+        try {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ipc) {
+            window.webkit.messageHandlers.ipc.postMessage(typeof msg === 'string' ? msg : JSON.stringify(msg));
+            return true;
+          }
+        } catch {}
+        return false;
+      }
+    };
+  }
+  if (window.location.hostname === 'tunlink.localhost' || window.location.protocol === 'tunlink:') return;
+  const post = (payload) => {
+    try {
+      if (window.ipc && typeof window.ipc.postMessage === 'function') {
+        window.ipc.postMessage(JSON.stringify(payload));
+        return true;
+      }
+    } catch {}
+    return false;
+  };
+  window.__TUNLINK_DESKTOP__ = {
+    isDesktop: true,
+    platform: "macos",
+    version: "__APP_VERSION__",
+    launchRdp(host, port) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389 }); },
+    openLocalFolder(path) { return post({ cmd: 'open_local_folder', path: String(path || '') }); },
+    openTerminal(cwd) { return post({ cmd: 'open_terminal', cwd: String(cwd || '') }); },
+    downloadFile(url, fileName) { return post({ cmd: 'download_file', url: String(url || ''), path: String(fileName || '') }); },
+    checkUpdateNow() { return post({ cmd: 'check_update_now' }); },
+    toggleAlwaysOnTop() { return post({ cmd: 'toggle_always_on_top' }); },
+    openHubPicker() { return post({ cmd: 'open_hub_picker' }); },
+    navigatePath(path) { return post({ cmd: 'navigate_path', path: String(path || '/') }); },
+    openExternal(url) { return post({ cmd: 'open_external_url', url: String(url || '') }); }
+  };
+  document.addEventListener('click', (e) => {
+    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    const rawHref = a.getAttribute('href') || '';
+    if (!rawHref) return;
+    try {
+      const u = new URL(rawHref, window.location.origin);
+      const p = u.pathname;
+      const isPublicDownload = /^(\\/\\d+)?\\/download\\/.+/i.test(p) || /^(\\/\\d+)?\\/api\\/mobile\\/apk$/i.test(p) || /^(\\/\\d+)?\\/tunlink-agent\\.apk$/i.test(p);
+      if (!isPublicDownload) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const fileName = a.getAttribute('download') || p.split('/').filter(Boolean).pop() || '';
+      post({ cmd: 'download_file', url: u.href, path: fileName });
+    } catch {}
+  }, true);
+  let initialVer = null;
+  setInterval(async () => {
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.version) {
+        if (!initialVer) initialVer = data.version;
+        else if (initialVer !== data.version) {
+          initialVer = data.version;
+          window.location.reload();
+        }
+      }
+    } catch {}
+  }, 30000);
+})();
+"""
+
+struct CliOptions {
+    var selfTest = false
+    var minimized = false
+    var appDir: URL?
+    var joinHub: String?
+    var directUrl: String?
+}
+
+func parseCliArgs() -> CliOptions {
+    var opts = CliOptions()
+    let args = CommandLine.arguments
+    var i = 1
+    while i < args.count {
+        let a = args[i].trimmingCharacters(in: .whitespacesAndNewlines)
+        if a == "--self-test" || a == "--version" || a == "-v" {
+            opts.selfTest = true
+        } else if a == "--minimized" || a == "--tray" {
+            opts.minimized = true
+        } else if a == "--app-dir", i + 1 < args.count {
+            opts.appDir = URL(fileURLWithPath: args[i + 1].trimmingCharacters(in: .whitespacesAndNewlines))
+            i += 1
+        } else if a == "--join", i + 1 < args.count {
+            opts.joinHub = args[i + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+            i += 1
+        } else if a == "--url", i + 1 < args.count {
+            opts.directUrl = args[i + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+            i += 1
+        }
+        i += 1
+    }
+    return opts
+}
+
+func isValidAppDir(_ url: URL) -> Bool {
+    let launcher = url.appendingPathComponent("src").appendingPathComponent("launcher.mjs")
+    return FileManager.default.isReadableFile(atPath: launcher.path)
+}
+
+func resolveTunLinkDir(cliAppDir: URL?) -> URL? {
+    if let d = cliAppDir, isValidAppDir(d) {
+        return d
+    }
+    if let envDir = ProcessInfo.processInfo.environment["TUNLINK_DIR"] {
+        let u = URL(fileURLWithPath: envDir)
+        if isValidAppDir(u) { return u }
+    }
+    if let resPath = Bundle.main.resourcePath {
+        let bundled = URL(fileURLWithPath: resPath).appendingPathComponent("tunlink")
+        if isValidAppDir(bundled) { return bundled }
+    }
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    let instFile = home
+        .appendingPathComponent("Library")
+        .appendingPathComponent("Application Support")
+        .appendingPathComponent("TunLink")
+        .appendingPathComponent("instance.json")
+    if let data = try? Data(contentsOf: instFile),
+       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        if let appDirStr = json["appDir"] as? String {
+            let u = URL(fileURLWithPath: appDirStr)
+            if isValidAppDir(u) { return u }
+        }
+        if let dataDirStr = json["canonicalDataDir"] as? String {
+            let parent = URL(fileURLWithPath: dataDirStr).deletingLastPathComponent()
+            if isValidAppDir(parent) { return parent }
+        }
+    }
+    var cur = URL(fileURLWithPath: Bundle.main.bundlePath).deletingLastPathComponent()
+    for _ in 0..<5 {
+        if isValidAppDir(cur) { return cur }
+        cur = cur.deletingLastPathComponent()
+    }
+    for candidate in [
+        home.appendingPathComponent("TunLink"),
+        home.appendingPathComponent("tunlink"),
+        URL(fileURLWithPath: "/opt/tunlink"),
+        URL(fileURLWithPath: "/usr/local/share/tunlink")
+    ] {
+        if isValidAppDir(candidate) { return candidate }
+    }
+    return nil
+}
+
+func findNodeExe() -> String {
+    let fm = FileManager.default
+    if let envNode = ProcessInfo.processInfo.environment["TUNLINK_NODE_BIN"], fm.isExecutableFile(atPath: envNode) {
+        return envNode
+    }
+    for fixed in ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"] {
+        if fm.isExecutableFile(atPath: fixed) { return fixed }
+    }
+    let home = fm.homeDirectoryForCurrentUser
+    for rel in [".volta/bin/node", ".asdf/shims/node", ".fnm/current/bin/node"] {
+        let p = home.appendingPathComponent(rel).path
+        if fm.isExecutableFile(atPath: p) { return p }
+    }
+    let nvmDir = home.appendingPathComponent(".nvm/versions/node")
+    if let items = try? fm.contentsOfDirectory(at: nvmDir, includingPropertiesForKeys: nil) {
+        let sorted = items.map { $0.appendingPathComponent("bin/node").path }
+            .filter { fm.isExecutableFile(atPath: $0) }
+            .sorted()
+        if let latest = sorted.last { return latest }
+    }
+    return "node"
+}
+
+func probeLocalHealth(port: UInt16 = defaultPort) -> Bool {
+    guard let url = URL(string: "http://127.0.0.1:\(port)/api/health") else { return false }
+    let sem = DispatchSemaphore(value: 0)
+    var ok = false
+    var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 0.7)
+    req.httpMethod = "GET"
+    URLSession.shared.dataTask(with: req) { _, resp, _ in
+        if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+            ok = true
+        }
+        sem.signal()
+    }.resume()
+    _ = sem.wait(timeout: .now() + 0.9)
+    return ok
+}
+
+func triggerLocalUpdateCheck(port: UInt16 = defaultPort) -> String {
+    guard let url = URL(string: "http://127.0.0.1:\(port)/api/update/check") else {
+        return "URL cập nhật không hợp lệ."
+    }
+    let sem = DispatchSemaphore(value: 0)
+    var msg = "Đã kiểm tra cập nhật GitHub."
+    var req = URLRequest(url: url, timeoutInterval: 25.0)
+    req.httpMethod = "POST"
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    req.httpBody = "{\"apply\":true}".data(using: .utf8)
+    URLSession.shared.dataTask(with: req) { data, _, err in
+        if err != nil {
+            msg = "Không kết nối được TunLink Server cục bộ (127.0.0.1:\(port))."
+        } else if let data = data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let m = obj["message"] as? String {
+                msg = m
+            } else if let updated = obj["updated"] as? Bool, !updated {
+                msg = "TunLink đang ở phiên bản mới nhất trên GitHub."
+            } else if let e = obj["error"] as? String {
+                msg = "Lỗi cập nhật: \(e)"
+            }
+        }
+        sem.signal()
+    }.resume()
+    _ = sem.wait(timeout: .now() + 26.0)
+    return msg
+}
+
+func resolveLauncherHtml(appDir: URL?) -> String {
+    var candidates: [URL] = []
+    if let resPath = Bundle.main.resourcePath {
+        candidates.append(URL(fileURLWithPath: resPath).appendingPathComponent("ui/index.html"))
+    }
+    if let dir = appDir {
+        candidates.append(dir.appendingPathComponent("desktop/ui/index.html"))
+    }
+    for c in candidates {
+        if let str = try? String(contentsOf: c, encoding: .utf8) {
+            return str
+        }
+    }
+    return "<!DOCTYPE html><html><body style='background:#0b0f19;color:#f8fafc;font-family:-apple-system,sans-serif;padding:40px;'><h2>TunLink Desktop</h2><p>Không tìm thấy giao diện launcher.</p></body></html>"
+}
+
+func sanitizeDownloadName(raw: String, urlStr: String) -> String {
+    let tail = URL(string: urlStr)?.pathComponents.filter { $0 != "/" && !$0.isEmpty }.last ?? ""
+    var chosen = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if chosen.isEmpty {
+        switch tail.lowercased() {
+        case "windows": chosen = "TunLink-Setup.exe"
+        case "desktop": chosen = "TunLink-Desktop.exe"
+        case "windows-uninstall": chosen = "TunLink-Uninstall.exe"
+        case "linux": chosen = "install-ubuntu.sh"
+        case "linux-deb": chosen = "TunLink-Desktop-amd64.deb"
+        case "macos": chosen = "install-macos.sh"
+        case "macos-dmg": chosen = "TunLink-Desktop-macos-universal.dmg"
+        case "apk": chosen = "TunLink-Agent.apk"
+        default: chosen = tail.isEmpty ? "TunLink-Download.bin" : tail
+        }
+    }
+    let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
+    let mapped = String(chosen.unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" })
+    let trimmed = mapped.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+    return trimmed.isEmpty ? "TunLink-Download.bin" : trimmed
+}
+
+func uniqueDownloadPath(filename: String) -> URL {
+    let fm = FileManager.default
+    let dlDir = fm.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
+    try? fm.createDirectory(at: dlDir, withIntermediateDirectories: true)
+    let first = dlDir.appendingPathComponent(filename)
+    if !fm.fileExists(atPath: first.path) { return first }
+    let stem = first.deletingPathExtension().lastPathComponent
+    let ext = first.pathExtension
+    for i in 1..<200 {
+        let name = ext.isEmpty ? "\(stem) (\(i))" : "\(stem) (\(i)).\(ext)"
+        let next = dlDir.appendingPathComponent(name)
+        if !fm.fileExists(atPath: next.path) { return next }
+    }
+    return first
+}
+
+class TunLinkSchemeHandler: NSObject, WKURLSchemeHandler {
+    let html: String
+    init(html: String) { self.html = html }
+    func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+        let data = html.data(using: .utf8) ?? Data()
+        let resp = URLResponse(url: urlSchemeTask.request.url ?? URL(string: "tunlink://localhost/")!,
+                               mimeType: "text/html",
+                               expectedContentLength: data.count,
+                               textEncodingName: "utf-8")
+        urlSchemeTask.didReceive(resp)
+        urlSchemeTask.didReceive(data)
+        urlSchemeTask.didFinish()
+    }
+    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
+}
+
+class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    let cli: CliOptions
+    let appDir: URL?
+    let serverMode: String
+    let initialPath: String
+    var activeBaseUrl: String
+    var pickerRequested = false
+    var onLauncher = true
+    var alwaysOnTop = false
+    var exiting = false
+    var childProc: Process?
+    var lastError: String?
+
+    var window: NSWindow!
+    var webview: WKWebView!
+    var statusItem: NSStatusItem?
+
+    init(cli: CliOptions, appDir: URL?, alreadyRunning: Bool) {
+        self.cli = cli
+        self.appDir = appDir
+        if alreadyRunning {
+            self.serverMode = "attached"
+        } else if appDir != nil {
+            self.serverMode = "managed"
+        } else {
+            self.serverMode = "remote-client"
+        }
+        if let hub = cli.joinHub, !hub.isEmpty {
+            let enc = hub.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? hub
+            self.initialPath = "/join-swarm?hubUrl=\(enc)"
+        } else {
+            self.initialPath = "/"
+        }
+        if let uStr = cli.directUrl, let u = URL(string: uStr), let scheme = u.scheme, let host = u.host {
+            self.activeBaseUrl = u.port != nil ? "\(scheme)://\(host):\(u.port!)" : "\(scheme)://\(host)"
+        } else {
+            self.activeBaseUrl = "http://127.0.0.1:\(defaultPort)"
+        }
+        super.init()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        setupMainMenuBar()
+        if serverMode == "managed", let dir = appDir {
+            startNodeSupervisor(appDir: dir)
+        }
+        setupWindowAndWebView()
+        setupStatusBarMenu()
+        if !cli.minimized {
+            restoreWindow()
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { restoreWindow() }
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        exiting = true
+        stopManagedChild()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        window.orderOut(nil)
+        return false
+    }
+
+    func setupMainMenuBar() {
+        let mainMenu = NSMenu()
+        let appMenuItem = NSMenuItem()
+        mainMenu.addItem(appMenuItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About TunLink", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide TunLink", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Quit TunLink", action: #selector(quitFromMenu), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+
+        let editMenuItem = NSMenuItem()
+        mainMenu.addItem(editMenuItem)
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+
+        let winMenuItem = NSMenuItem()
+        mainMenu.addItem(winMenuItem)
+        let winMenu = NSMenu(title: "Window")
+        winMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        winMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        winMenuItem.submenu = winMenu
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    func setupWindowAndWebView() {
+        let rect = NSRect(x: 0, y: 0, width: 1320, height: 860)
+        window = NSWindow(
+            contentRect: rect,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = windowTitle
+        window.minSize = NSSize(width: 900, height: 620)
+        window.center()
+        window.delegate = self
+        window.backgroundColor = NSColor(red: 11/255, green: 15/255, blue: 25/255, alpha: 1)
+
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .default()
+        cfg.setURLSchemeHandler(TunLinkSchemeHandler(html: resolveLauncherHtml(appDir: appDir)), forURLScheme: "tunlink")
+
+        let bridgeJs = desktopBridgeTemplate.replacingOccurrences(of: "__APP_VERSION__", with: appVersion())
+        let userScript = WKUserScript(source: bridgeJs, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        cfg.userContentController.addUserScript(userScript)
+        cfg.userContentController.add(self, name: "ipc")
+        cfg.preferences.setValue(true, forKey: "developerExtrasEnabled")
+
+        webview = WKWebView(frame: rect, configuration: cfg)
+        webview.navigationDelegate = self
+        webview.uiDelegate = self
+        webview.setValue(false, forKey: "drawsBackground")
+        window.contentView = webview
+        if let url = URL(string: "tunlink://localhost/") {
+            webview.load(URLRequest(url: url))
+        }
+    }
+
+    func setupStatusBarMenu() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let btn = item.button {
+            if let img = NSApp.applicationIconImage {
+                let trayImg = img.copy() as! NSImage
+                trayImg.size = NSSize(width: 18, height: 18)
+                btn.image = trayImg
+            } else {
+                btn.title = "TL"
+            }
+            btn.toolTip = windowTitle
+        }
+        let menu = NSMenu()
+        menu.addItem(withTitle: "🖥️ Mở TunLink Desktop", action: #selector(menuOpenDashboard), keyEquivalent: "")
+        menu.addItem(withTitle: "🌐 Quản lý Tunnel & Bảo mật", action: #selector(menuOpenSecurity), keyEquivalent: "")
+        menu.addItem(withTitle: "☁️ Ổ đĩa NAS & Cloud", action: #selector(menuOpenCloud), keyEquivalent: "")
+        menu.addItem(withTitle: "💬 Chat AI Swarm", action: #selector(menuOpenChat), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "🔄 Kiểm tra & Cập nhật tự động", action: #selector(menuCheckUpdate), keyEquivalent: "")
+        menu.addItem(withTitle: "📌 Ghim cửa sổ luôn nổi", action: #selector(menuTogglePin), keyEquivalent: "")
+        menu.addItem(withTitle: "⚙️ Đổi Hub / Máy điều khiển", action: #selector(menuOpenPicker), keyEquivalent: "")
+        menu.addItem(withTitle: "♻️ Khởi động lại TunLink Core", action: #selector(menuRestartCore), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "🚪 Thoát TunLink", action: #selector(quitFromMenu), keyEquivalent: "")
+        item.menu = menu
+        statusItem = item
+    }
+
+    func restoreWindow() {
+        window.deminiaturize(nil)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func evalJs(_ js: String) {
+        DispatchQueue.main.async {
+            self.webview?.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    @objc func menuOpenDashboard() {
+        restoreWindow()
+        if pickerRequested || onLauncher { navigatePath("/") }
+    }
+    @objc func menuOpenSecurity() { restoreWindow(); navigatePath("/security") }
+    @objc func menuOpenCloud() { restoreWindow(); navigatePath("/cloud") }
+    @objc func menuOpenChat() { restoreWindow(); navigatePath("/chat") }
+    @objc func menuOpenPicker() {
+        pickerRequested = true
+        onLauncher = true
+        restoreWindow()
+        if let u = URL(string: "tunlink://localhost/") { webview.load(URLRequest(url: u)) }
+    }
+    @objc func menuTogglePin() {
+        restoreWindow()
+        alwaysOnTop.toggle()
+        window.level = alwaysOnTop ? .floating : .normal
+        evalJs("window.__onDesktopAlwaysOnTop && window.__onDesktopAlwaysOnTop(\(alwaysOnTop ? "true" : "false"));")
+    }
+    @objc func menuCheckUpdate() {
+        restoreWindow()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let msg = triggerLocalUpdateCheck(port: defaultPort)
+            if let data = try? JSONSerialization.data(withJSONObject: [msg]),
+               let arrStr = String(data: data, encoding: .utf8) {
+                let inner = String(arrStr.dropFirst().dropLast())
+                self.evalJs("window.__onDesktopUpdateResult && window.__onDesktopUpdateResult(\(inner));")
+            }
+        }
+    }
+    @objc func menuRestartCore() {
+        if serverMode == "managed" { stopManagedChild() }
+        webview.reload()
+    }
+    @objc func quitFromMenu() {
+        exiting = true
+        stopManagedChild()
+        NSApp.terminate(nil)
+    }
+
+    func navigatePath(_ suffix: String) {
+        let clean = suffix.hasPrefix("/") ? suffix : "/\(suffix)"
+        let target = "\(activeBaseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/")))\(clean)"
+        pickerRequested = false
+        onLauncher = false
+        if let u = URL(string: target) { webview.load(URLRequest(url: u)) }
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let raw = message.body as? String,
+              let data = raw.data(using: .utf8),
+              let msg = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let cmd = msg["cmd"] as? String else { return }
+
+        switch cmd {
+        case "get_boot_state":
+            if (msg["clearPicker"] as? Bool) == true { pickerRequested = false }
+            let boot: [String: Any] = [
+                "serverMode": serverMode,
+                "localHealthy": probeLocalHealth(port: defaultPort),
+                "localUrl": "http://127.0.0.1:\(defaultPort)",
+                "initialPath": initialPath,
+                "directUrl": cli.directUrl as Any,
+                "appDir": appDir?.path as Any,
+                "activeBaseUrl": activeBaseUrl,
+                "pickerRequested": pickerRequested,
+                "error": lastError as Any
+            ]
+            if let jsonData = try? JSONSerialization.data(withJSONObject: boot),
+               let jsonStr = String(data: jsonData, encoding: .utf8) {
+                evalJs("window.__onBootState && window.__onBootState(\(jsonStr));")
+            }
+        case "navigate_to_url":
+            let uStr = (msg["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if let u = URL(string: uStr), let sch = u.scheme?.lowercased(), (sch == "http" || sch == "https"), let host = u.host {
+                activeBaseUrl = u.port != nil ? "\(sch)://\(host):\(u.port!)" : "\(sch)://\(host)"
+                pickerRequested = false
+                onLauncher = false
+                webview.load(URLRequest(url: u))
+            } else {
+                evalJs("window.__onNavError && window.__onNavError('URL không hợp lệ (chỉ hỗ trợ http:// hoặc https://)');")
+            }
+        case "navigate_path":
+            navigatePath(msg["path"] as? String ?? "/")
+        case "open_hub_picker":
+            menuOpenPicker()
+        case "toggle_always_on_top":
+            menuTogglePin()
+        case "launch_rdp":
+            let host = (msg["host"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let port = msg["port"] as? Int ?? 3389
+            if !host.isEmpty, let u = URL(string: "rdp://full%20address=s:\(host):\(port)") {
+                NSWorkspace.shared.open(u)
+            }
+        case "open_local_folder":
+            let p = (msg["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !p.isEmpty { NSWorkspace.shared.open(URL(fileURLWithPath: p)) }
+        case "open_terminal":
+            let cwd = (msg["cwd"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let target = cwd.isEmpty ? FileManager.default.homeDirectoryForCurrentUser.path : cwd
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            proc.arguments = ["-a", "Terminal", target]
+            try? proc.run()
+        case "download_file":
+            if let urlStr = msg["url"] as? String, let u = URL(string: urlStr) {
+                let hint = msg["path"] as? String ?? ""
+                let name = sanitizeDownloadName(raw: hint, urlStr: urlStr)
+                let dest = uniqueDownloadPath(filename: name)
+                URLSession.shared.downloadTask(with: u) { tmp, _, err in
+                    if let tmp = tmp, err == nil {
+                        try? FileManager.default.moveItem(at: tmp, to: dest)
+                        DispatchQueue.main.async {
+                            NSWorkspace.shared.activateFileViewerSelecting([dest])
+                        }
+                        self.evalJs("window.__onDesktopUpdateResult && window.__onDesktopUpdateResult('✅ Đã tải xong: \(dest.lastPathComponent) → Downloads');")
+                    } else {
+                        self.evalJs("window.__onDesktopUpdateResult && window.__onDesktopUpdateResult('❌ Lỗi tải xuống \(name)');")
+                    }
+                }.resume()
+            }
+        case "check_update_now":
+            menuCheckUpdate()
+        case "open_external_url":
+            if let uStr = msg["url"] as? String, let u = URL(string: uStr.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                NSWorkspace.shared.open(u)
+            }
+        default:
+            break
+        }
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if navigationAction.targetFrame == nil, let u = navigationAction.request.url {
+            let origin = u.port != nil ? "\(u.scheme ?? "")://\(u.host ?? ""):\(u.port!)" : "\(u.scheme ?? "")://\(u.host ?? "")"
+            if origin == activeBaseUrl {
+                webView.load(navigationAction.request)
+            } else {
+                NSWorkspace.shared.open(u)
+            }
+        }
+        return nil
+    }
+
+    func startNodeSupervisor(appDir: URL) {
+        DispatchQueue.global(qos: .background).async {
+            let nodeExe = findNodeExe()
+            let launcher = appDir.appendingPathComponent("src/launcher.mjs").path
+            while !self.exiting {
+                if probeLocalHealth(port: defaultPort) {
+                    Thread.sleep(forTimeInterval: 1.5)
+                    continue
+                }
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: nodeExe)
+                proc.arguments = [launcher]
+                proc.currentDirectoryURL = appDir
+                proc.standardInput = FileHandle.nullDevice
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
+                do {
+                    try proc.run()
+                    self.lastError = nil
+                    self.childProc = proc
+                    proc.waitUntilExit()
+                    self.childProc = nil
+                } catch {
+                    self.lastError = "Không khởi chạy được Node.js (\(nodeExe)): \(error.localizedDescription)"
+                }
+                if self.exiting { break }
+                Thread.sleep(forTimeInterval: 2.5)
+            }
+        }
+    }
+
+    func stopManagedChild() {
+        if let proc = childProc, proc.isRunning {
+            proc.terminate()
+        }
+        childProc = nil
+    }
+}
+
+let cli = parseCliArgs()
+let appDir = resolveTunLinkDir(cliAppDir: cli.appDir)
+let healthy = probeLocalHealth(port: defaultPort)
+
+if cli.selfTest {
+    print("TunLink Desktop v\(appVersion()) (Swift/WKWebView)")
+    print("AppDir: \(appDir?.path ?? "none (remote-client mode)")")
+    print("LocalHealth(\(defaultPort)): \(healthy)")
+    exit(0)
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate(cli: cli, appDir: appDir, alreadyRunning: healthy)
+app.delegate = delegate
+app.run()

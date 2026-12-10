@@ -1,0 +1,842 @@
+#!/usr/bin/env python3
+"""TunLink Desktop — Native Ubuntu/Linux Portal (GTK 3 + WebKit2GTK 4.1)."""
+
+import glob
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+DEFAULT_PORT = 48788
+APP_VERSION = "5.18.48"
+WINDOW_TITLE = "TunLink — Multi-PC & AI Swarm Portal"
+
+DESKTOP_BRIDGE_TEMPLATE = r"""
+(function() {
+  if (!window.ipc) {
+    window.ipc = {
+      postMessage(msg) {
+        try {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ipc) {
+            window.webkit.messageHandlers.ipc.postMessage(typeof msg === 'string' ? msg : JSON.stringify(msg));
+            return true;
+          }
+        } catch {}
+        return false;
+      }
+    };
+  }
+  if (window.location.hostname === 'tunlink.localhost' || window.location.protocol === 'tunlink:') return;
+  const post = (payload) => {
+    try {
+      if (window.ipc && typeof window.ipc.postMessage === 'function') {
+        window.ipc.postMessage(JSON.stringify(payload));
+        return true;
+      }
+    } catch {}
+    return false;
+  };
+  window.__TUNLINK_DESKTOP__ = {
+    isDesktop: true,
+    platform: "linux",
+    version: "__APP_VERSION__",
+    launchRdp(host, port) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389 }); },
+    openLocalFolder(path) { return post({ cmd: 'open_local_folder', path: String(path || '') }); },
+    openTerminal(cwd) { return post({ cmd: 'open_terminal', cwd: String(cwd || '') }); },
+    downloadFile(url, fileName) { return post({ cmd: 'download_file', url: String(url || ''), path: String(fileName || '') }); },
+    checkUpdateNow() { return post({ cmd: 'check_update_now' }); },
+    toggleAlwaysOnTop() { return post({ cmd: 'toggle_always_on_top' }); },
+    openHubPicker() { return post({ cmd: 'open_hub_picker' }); },
+    navigatePath(path) { return post({ cmd: 'navigate_path', path: String(path || '/') }); },
+    openExternal(url) { return post({ cmd: 'open_external_url', url: String(url || '') }); }
+  };
+  document.addEventListener('click', (e) => {
+    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    const rawHref = a.getAttribute('href') || '';
+    if (!rawHref) return;
+    try {
+      const u = new URL(rawHref, window.location.origin);
+      const p = u.pathname;
+      const isPublicDownload = /^(\/\d+)?\/download\/.+/i.test(p) || /^(\/\d+)?\/api\/mobile\/apk$/i.test(p) || /^(\/\d+)?\/tunlink-agent\.apk$/i.test(p);
+      if (!isPublicDownload) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const fileName = a.getAttribute('download') || p.split('/').filter(Boolean).pop() || '';
+      post({ cmd: 'download_file', url: u.href, path: fileName });
+    } catch {}
+  }, true);
+  let initialVer = null;
+  setInterval(async () => {
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.version) {
+        if (!initialVer) initialVer = data.version;
+        else if (initialVer !== data.version) {
+          initialVer = data.version;
+          window.location.reload();
+        }
+      }
+    } catch {}
+  }, 30000);
+})();
+"""
+
+
+def parse_cli_args(argv):
+    opts = {
+        "self_test": False,
+        "minimized": False,
+        "app_dir": None,
+        "join_hub": None,
+        "direct_url": None,
+    }
+    i = 0
+    while i < len(argv):
+        a = argv[i].strip()
+        if a in ("--self-test", "--version", "-v"):
+            opts["self_test"] = True
+        elif a in ("--minimized", "--tray"):
+            opts["minimized"] = True
+        elif a == "--app-dir" and i + 1 < len(argv):
+            opts["app_dir"] = Path(argv[i + 1].strip())
+            i += 1
+        elif a == "--join" and i + 1 < len(argv):
+            opts["join_hub"] = argv[i + 1].strip()
+            i += 1
+        elif a == "--url" and i + 1 < len(argv):
+            opts["direct_url"] = argv[i + 1].strip()
+            i += 1
+        i += 1
+    return opts
+
+
+def is_valid_app_dir(path: Path) -> bool:
+    return (path / "src" / "launcher.mjs").is_file()
+
+
+def resolve_tunlink_dir(cli_app_dir):
+    if cli_app_dir and is_valid_app_dir(cli_app_dir):
+        return cli_app_dir.resolve()
+    env_dir = os.environ.get("TUNLINK_DIR")
+    if env_dir:
+        p = Path(env_dir)
+        if is_valid_app_dir(p):
+            return p.resolve()
+
+    script_path = Path(__file__).resolve()
+    cur = script_path.parent
+    for _ in range(5):
+        if is_valid_app_dir(cur):
+            return cur
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+
+    cwd = Path.cwd()
+    cur = cwd
+    for _ in range(4):
+        if is_valid_app_dir(cur):
+            return cur
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+
+    xdg_cfg = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    inst_file = xdg_cfg / "tunlink" / "instance.json"
+    if inst_file.is_file():
+        try:
+            data = json.loads(inst_file.read_text(encoding="utf-8"))
+            for key in ("appDir",):
+                val = data.get(key)
+                if isinstance(val, str) and is_valid_app_dir(Path(val)):
+                    return Path(val).resolve()
+            data_dir = data.get("canonicalDataDir")
+            if isinstance(data_dir, str):
+                parent = Path(data_dir).parent
+                if is_valid_app_dir(parent):
+                    return parent.resolve()
+        except Exception:
+            pass
+
+    for candidate in (
+        Path.home() / "TunLink",
+        Path.home() / "tunlink",
+        Path("/opt/tunlink"),
+        Path("/usr/local/share/tunlink"),
+    ):
+        if is_valid_app_dir(candidate):
+            return candidate.resolve()
+    return None
+
+
+def resolve_launcher_html(app_dir):
+    candidates = [
+        Path(__file__).resolve().parent.parent / "ui" / "index.html",
+        Path("/usr/share/tunlink-desktop/ui/index.html"),
+    ]
+    if app_dir:
+        candidates.insert(0, app_dir / "desktop" / "ui" / "index.html")
+    for c in candidates:
+        if c.is_file():
+            return c.read_text(encoding="utf-8")
+    return "<!DOCTYPE html><html><body style='background:#0b0f19;color:#f8fafc;font-family:sans-serif;padding:40px;'><h2>TunLink Desktop</h2><p>Không tìm thấy giao diện launcher.</p></body></html>"
+
+
+def find_node_exe():
+    env_bin = os.environ.get("TUNLINK_NODE_BIN")
+    if env_bin and os.path.isfile(env_bin):
+        return env_bin
+    for fixed in ("/usr/bin/node", "/usr/local/bin/node", "/snap/bin/node"):
+        if os.path.isfile(fixed):
+            return fixed
+    nvm_bins = sorted(glob.glob(str(Path.home() / ".nvm" / "versions" / "node" / "*" / "bin" / "node")))
+    if nvm_bins:
+        return nvm_bins[-1]
+    return shutil.which("node") or "node"
+
+
+def probe_local_health(port=DEFAULT_PORT):
+    url = f"http://127.0.0.1:{port}/api/health"
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=0.6) as resp:
+            return 200 <= resp.status < 300
+    except Exception:
+        return False
+
+
+def trigger_local_update_check(port=DEFAULT_PORT):
+    url = f"http://127.0.0.1:{port}/api/update/check"
+    try:
+        req = urllib.request.Request(
+            url,
+            data=b'{"apply":true}',
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            body = resp.read().decode("utf-8", errors="replace").strip()
+            data = json.loads(body) if body else {}
+            if isinstance(data, dict):
+                if data.get("message"):
+                    return str(data["message"])
+                if data.get("updated") is False:
+                    return "TunLink đang ở phiên bản mới nhất trên GitHub."
+                if data.get("error"):
+                    return f"Lỗi cập nhật: {data['error']}"
+    except urllib.error.URLError:
+        return "Không kết nối được TunLink Server cục bộ (127.0.0.1:48788)."
+    except Exception as exc:
+        return f"Lỗi kiểm tra cập nhật: {exc}"
+    return "Đã kiểm tra cập nhật GitHub."
+
+
+def extract_origin(url_str):
+    parsed = urllib.parse.urlparse(url_str)
+    if not parsed.scheme or not parsed.netloc:
+        return f"http://127.0.0.1:{DEFAULT_PORT}"
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
+def resolve_downloads_dir():
+    dl_dir = Path.home() / "Downloads"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+    return dl_dir
+
+
+def sanitize_download_name(raw, url_str):
+    parsed = urllib.parse.urlparse(url_str)
+    segments = [s for s in parsed.path.split("/") if s]
+    tail = segments[-1] if segments else ""
+    chosen = (raw or "").strip()
+    if not chosen:
+        mapping = {
+            "windows": "TunLink-Setup.exe",
+            "desktop": "TunLink-Desktop.exe",
+            "windows-uninstall": "TunLink-Uninstall.exe",
+            "linux": "install-ubuntu.sh",
+            "linux-deb": "TunLink-Desktop-amd64.deb",
+            "linux-tar": "TunLink-Desktop-linux-x86_64.tar.gz",
+            "macos": "install-macos.sh",
+            "macos-dmg": "TunLink-Desktop-macos-universal.dmg",
+            "apk": "TunLink-Agent.apk",
+        }
+        chosen = mapping.get(tail.lower(), tail or "TunLink-Download.bin")
+    safe = re.sub(r"[^A-Za-z0-9._-]", "-", chosen).strip(".")
+    return safe or "TunLink-Download.bin"
+
+
+def unique_download_path(directory: Path, filename: str) -> Path:
+    candidate = directory / filename
+    if not candidate.exists():
+        return candidate
+    p = Path(filename)
+    stem = p.stem or "TunLink"
+    ext = p.suffix
+    for i in range(1, 200):
+        next_name = f"{stem} ({i}){ext}" if ext else f"{stem} ({i})"
+        nxt = directory / next_name
+        if not nxt.exists():
+            return nxt
+    return candidate
+
+
+def open_in_os_browser(url_str):
+    if not (url_str.startswith("http://") or url_str.startswith("https://")):
+        return
+    try:
+        subprocess.Popen(["xdg-open", url_str], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
+def open_local_folder(path_str):
+    p = Path((path_str or "").strip())
+    if not p.exists():
+        return
+    try:
+        subprocess.Popen(["xdg-open", str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
+def open_local_terminal(cwd_str):
+    cwd = Path(cwd_str.strip()) if cwd_str and cwd_str.strip() else Path.home()
+    if not cwd.is_dir():
+        cwd = Path.home()
+    cwd_s = str(cwd)
+    cmds = [
+        (["gnome-terminal", f"--working-directory={cwd_s}"], None),
+        (["konsole", "--workdir", cwd_s], None),
+        (["xfce4-terminal", f"--working-directory={cwd_s}"], None),
+        (["kitty", "--directory", cwd_s], None),
+        (["alacritty", "--working-directory", cwd_s], None),
+        (["x-terminal-emulator"], cwd_s),
+        (["xterm"], cwd_s),
+    ]
+    for argv, run_cwd in cmds:
+        if shutil.which(argv[0]):
+            try:
+                subprocess.Popen(argv, cwd=run_cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return
+            except Exception:
+                continue
+
+
+def launch_native_rdp(host, port):
+    clean_host = (host or "").strip()
+    if not clean_host or len(clean_host) > 253 or not re.fullmatch(r"[A-Za-z0-9.:\[\]-]+", clean_host):
+        return
+    port = int(port or 3389)
+    if port <= 0 or port > 65535:
+        return
+    if shutil.which("remmina"):
+        subprocess.Popen(["remmina", "-c", f"rdp://{clean_host}:{port}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif shutil.which("xfreerdp"):
+        subprocess.Popen(["xfreerdp", f"/v:{clean_host}:{port}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def native_download_file(url_str, filename_hint):
+    clean_url = (url_str or "").strip()
+    if not (clean_url.startswith("http://") or clean_url.startswith("https://")):
+        raise RuntimeError("URL tải xuống không hợp lệ.")
+    dl_dir = resolve_downloads_dir()
+    safe_name = sanitize_download_name(filename_hint, clean_url)
+    dest = unique_download_path(dl_dir, safe_name)
+    try:
+        res = subprocess.run(
+            ["curl", "-fsSL", "--retry", "2", "--connect-timeout", "10", "--max-time", "120", "-o", str(dest), clean_url],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if res.returncode != 0:
+            if dest.exists():
+                dest.unlink(missing_ok=True)
+            raise RuntimeError(res.stderr.strip() or f"Tải xuống thất bại (mã {res.returncode})")
+    except FileNotFoundError:
+        with urllib.request.urlopen(clean_url, timeout=60) as r:
+            data = r.read()
+        dest.write_bytes(data)
+    if not dest.exists() or dest.stat().st_size == 0:
+        dest.unlink(missing_ok=True)
+        raise RuntimeError("File tải về bị rỗng (0 bytes).")
+    return dest
+
+
+def resolve_socket_path() -> Path:
+    xdg_rt = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg_rt and os.path.isdir(xdg_rt):
+        return Path(xdg_rt) / "tunlink-desktop.sock"
+    return Path(f"/tmp/tunlink-desktop-{os.getuid()}.sock")
+
+
+def try_wake_existing_instance(sock_path: Path) -> bool:
+    if not sock_path.exists():
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(0.8)
+            s.connect(str(sock_path))
+            s.sendall(b"SHOW\n")
+        return True
+    except Exception:
+        try:
+            sock_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return False
+
+
+def main():
+    cli = parse_cli_args(sys.argv[1:])
+    app_dir = resolve_tunlink_dir(cli["app_dir"])
+    already_running = probe_local_health(DEFAULT_PORT)
+
+    if cli["self_test"]:
+        print(f"TunLink Desktop v{APP_VERSION} (GTK/WebKit2)")
+        print(f"AppDir: {app_dir if app_dir else 'none (remote-client mode)'}")
+        print(f"LocalHealth({DEFAULT_PORT}): {str(already_running).lower()}")
+        return 0
+
+    sock_path = resolve_socket_path()
+    if try_wake_existing_instance(sock_path):
+        return 0
+
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("WebKit2", "4.1")
+    from gi.repository import Gdk, Gio, GLib, Gtk, WebKit2
+
+    AppIndicator = None
+    for ns in ("AyatanaAppIndicator3", "AppIndicator3"):
+        try:
+            gi.require_version(ns, "0.1")
+            mod = __import__(f"gi.repository.{ns}", fromlist=[ns])
+            AppIndicator = mod
+            break
+        except Exception:
+            continue
+
+    server_mode = "attached" if already_running else ("managed" if app_dir else "remote-client")
+    initial_path = (
+        f"/join-swarm?hubUrl={urllib.parse.quote(cli['join_hub'], safe='')}"
+        if cli["join_hub"]
+        else "/"
+    )
+    default_base = (
+        extract_origin(cli["direct_url"])
+        if cli["direct_url"]
+        else f"http://127.0.0.1:{DEFAULT_PORT}"
+    )
+
+    state = {
+        "server_mode": server_mode,
+        "local_port": DEFAULT_PORT,
+        "app_dir": app_dir,
+        "initial_path": initial_path,
+        "direct_url": cli["direct_url"],
+        "active_base_url": default_base,
+        "picker_requested": False,
+        "on_launcher": True,
+        "always_on_top": False,
+        "exiting": False,
+        "child_proc": None,
+        "last_error": None,
+    }
+    state_lock = threading.Lock()
+    launcher_html = resolve_launcher_html(app_dir)
+    launcher_url = "tunlink://localhost/"
+
+    def stop_managed_child():
+        with state_lock:
+            proc = state["child_proc"]
+            state["child_proc"] = None
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    def supervisor_loop():
+        node_exe = find_node_exe()
+        launcher = str(app_dir / "src" / "launcher.mjs")
+        while not state["exiting"]:
+            if probe_local_health(state["local_port"]):
+                time.sleep(1.5)
+                continue
+            try:
+                proc = subprocess.Popen(
+                    [node_exe, launcher],
+                    cwd=str(app_dir),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                with state_lock:
+                    state["last_error"] = None
+                    state["child_proc"] = proc
+                while not state["exiting"]:
+                    if proc.poll() is not None:
+                        with state_lock:
+                            state["child_proc"] = None
+                        break
+                    time.sleep(0.45)
+            except Exception as exc:
+                with state_lock:
+                    state["last_error"] = f"Không khởi chạy được Node.js ({node_exe}): {exc}"
+            if state["exiting"]:
+                break
+            time.sleep(2.5)
+
+    if server_mode == "managed" and app_dir:
+        threading.Thread(target=supervisor_loop, daemon=True).start()
+
+    # Data & cache persistence
+    xdg_data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "tunlink" / "webview"
+    xdg_cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "tunlink" / "webview"
+    xdg_data.mkdir(parents=True, exist_ok=True)
+    xdg_cache.mkdir(parents=True, exist_ok=True)
+
+    data_mgr = WebKit2.WebsiteDataManager(
+        base_data_directory=str(xdg_data),
+        base_cache_directory=str(xdg_cache),
+    )
+    web_ctx = WebKit2.WebContext.new_with_website_data_manager(data_mgr)
+
+    def handle_tunlink_scheme(request):
+        data = launcher_html.encode("utf-8")
+        stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(data))
+        request.finish(stream, len(data), "text/html; charset=utf-8")
+
+    web_ctx.register_uri_scheme("tunlink", handle_tunlink_scheme)
+
+    ucm = WebKit2.UserContentManager()
+    ucm.register_script_message_handler("ipc")
+    init_js = DESKTOP_BRIDGE_TEMPLATE.replace("__APP_VERSION__", APP_VERSION)
+    ucm.add_script(
+        WebKit2.UserScript(
+            init_js,
+            WebKit2.UserContentInjectedFrames.TOP_FRAME,
+            WebKit2.UserScriptInjectionTime.START,
+            None,
+            None,
+        )
+    )
+
+    webview = WebKit2.WebView(web_context=web_ctx, user_content_manager=ucm)
+    settings = webview.get_settings()
+    settings.set_enable_developer_extras(True)
+    settings.set_javascript_can_open_windows_automatically(True)
+    rgba = Gdk.RGBA()
+    rgba.parse("#0b0f19")
+    webview.set_background_color(rgba)
+
+    window = Gtk.Window(title=WINDOW_TITLE)
+    window.set_wmclass("tunlink-desktop", "TunLink")
+    window.set_default_size(1320, 860)
+    window.set_size_request(900, 620)
+    window.set_position(Gtk.WindowPosition.CENTER)
+
+    icon_candidates = [
+        Path(__file__).resolve().parent.parent / "src-tauri" / "icons" / "icon.png",
+        Path(__file__).resolve().parent.parent / "src-tauri" / "icons" / "128x128.png",
+        Path.home() / ".local" / "share" / "icons" / "hicolor" / "256x256" / "apps" / "tunlink.png",
+        Path("/usr/share/icons/hicolor/256x256/apps/tunlink.png"),
+    ]
+    for ic in icon_candidates:
+        if ic.is_file():
+            try:
+                window.set_icon_from_file(str(ic))
+                break
+            except Exception:
+                pass
+
+    window.add(webview)
+
+    def eval_js(script: str):
+        GLib.idle_add(lambda: (webview.evaluate_javascript(script, -1, None, None, None, None), False)[1])
+
+    def restore_window():
+        window.deiconify()
+        window.show_all()
+        window.present()
+
+    def build_boot_state():
+        with state_lock:
+            return {
+                "serverMode": state["server_mode"],
+                "localHealthy": probe_local_health(state["local_port"]),
+                "localUrl": f"http://127.0.0.1:{state['local_port']}",
+                "initialPath": state["initial_path"],
+                "directUrl": state["direct_url"],
+                "appDir": str(state["app_dir"]) if state["app_dir"] else None,
+                "activeBaseUrl": state["active_base_url"],
+                "pickerRequested": state["picker_requested"],
+                "error": state["last_error"],
+            }
+
+    def navigate_to(url_str: str):
+        parsed = urllib.parse.urlparse(url_str.strip())
+        if parsed.scheme not in ("http", "https"):
+            eval_js(f"window.__onNavError && window.__onNavError({json.dumps('Chỉ hỗ trợ http:// hoặc https://')});")
+            return
+        with state_lock:
+            state["active_base_url"] = f"{parsed.scheme}://{parsed.netloc}"
+            state["picker_requested"] = False
+            state["on_launcher"] = False
+        GLib.idle_add(lambda: (webview.load_uri(url_str.strip()), False)[1])
+
+    def navigate_path(path_suffix: str):
+        clean = path_suffix if path_suffix.startswith("/") else f"/{path_suffix}"
+        with state_lock:
+            base = state["active_base_url"].rstrip("/")
+            state["picker_requested"] = False
+            state["on_launcher"] = False
+        GLib.idle_add(lambda: (webview.load_uri(f"{base}{clean}"), False)[1])
+
+    def open_hub_picker():
+        with state_lock:
+            state["picker_requested"] = True
+            state["on_launcher"] = True
+        restore_window()
+        GLib.idle_add(lambda: (webview.load_uri(launcher_url), False)[1])
+
+    def toggle_pin():
+        with state_lock:
+            nxt = not state["always_on_top"]
+            state["always_on_top"] = nxt
+        window.set_keep_above(nxt)
+        eval_js(f"window.__onDesktopAlwaysOnTop && window.__onDesktopAlwaysOnTop({json.dumps(nxt)});")
+
+    def run_update_check():
+        port = state["local_port"]
+        def worker():
+            res = trigger_local_update_check(port)
+            eval_js(f"window.__onDesktopUpdateResult && window.__onDesktopUpdateResult({json.dumps(res)});")
+        threading.Thread(target=worker, daemon=True).start()
+
+    def quit_app():
+        state["exiting"] = True
+        stop_managed_child()
+        try:
+            sock_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        Gtk.main_quit()
+
+    def on_ipc_message(_ucm, js_result):
+        try:
+            raw = js_result.get_js_value().to_string()
+            msg = json.loads(raw)
+        except Exception:
+            return
+        cmd = msg.get("cmd", "")
+        if cmd == "get_boot_state":
+            if msg.get("clearPicker"):
+                with state_lock:
+                    state["picker_requested"] = False
+            boot_json = json.dumps(build_boot_state())
+            eval_js(f"window.__onBootState && window.__onBootState({boot_json});")
+        elif cmd == "navigate_to_url":
+            navigate_to(msg.get("url") or "")
+        elif cmd == "navigate_path":
+            navigate_path(msg.get("path") or "/")
+        elif cmd == "open_hub_picker":
+            open_hub_picker()
+        elif cmd == "toggle_always_on_top":
+            toggle_pin()
+        elif cmd == "launch_rdp":
+            launch_native_rdp(msg.get("host") or "", msg.get("port") or 3389)
+        elif cmd == "open_local_folder":
+            open_local_folder(msg.get("path") or "")
+        elif cmd == "open_terminal":
+            open_local_terminal(msg.get("cwd") or "")
+        elif cmd == "download_file":
+            url_str = msg.get("url") or ""
+            hint = msg.get("path") or ""
+            display_name = sanitize_download_name(hint, url_str)
+            def dl_worker():
+                eval_js(f"window.__onDesktopUpdateResult && window.__onDesktopUpdateResult({json.dumps(f'⬇️ Đang tải {display_name} vào Downloads...')});")
+                try:
+                    dest = native_download_file(url_str, hint)
+                    ok_msg = f"✅ Đã tải xong: {dest.name} → thư mục Downloads"
+                    eval_js(f"window.__onDesktopUpdateResult && window.__onDesktopUpdateResult({json.dumps(ok_msg)});")
+                    open_local_folder(str(dest.parent))
+                except Exception as exc:
+                    err_msg = f"❌ Lỗi tải {display_name}: {exc}"
+                    eval_js(f"window.__onDesktopUpdateResult && window.__onDesktopUpdateResult({json.dumps(err_msg)});")
+            threading.Thread(target=dl_worker, daemon=True).start()
+        elif cmd == "check_update_now":
+            run_update_check()
+        elif cmd == "open_external_url":
+            open_in_os_browser((msg.get("url") or "").strip())
+
+    ucm.connect("script-message-received::ipc", on_ipc_message)
+
+    def on_create_window(_wv, nav_action):
+        req = nav_action.get_request()
+        uri = req.get_uri() if req else ""
+        if uri:
+            with state_lock:
+                active_origin = state["active_base_url"]
+            if extract_origin(uri) == active_origin:
+                webview.load_uri(uri)
+            else:
+                open_in_os_browser(uri)
+        return None
+
+    webview.connect("create", on_create_window)
+
+    def on_download_started(_ctx, download):
+        req = download.get_request()
+        uri = req.get_uri() if req else ""
+        suggested = download.get_suggested_filename() or ""
+        safe_name = sanitize_download_name(suggested, uri)
+        dest = unique_download_path(resolve_downloads_dir(), safe_name)
+        download.set_destination(dest.as_uri())
+        eval_js(f"window.__onDesktopUpdateResult && window.__onDesktopUpdateResult({json.dumps(f'⬇️ Đang tải {safe_name} vào Downloads...')});")
+
+        def on_finished(_dl):
+            ok_msg = f"✅ Đã tải xong: {dest.name} → thư mục Downloads"
+            eval_js(f"window.__onDesktopUpdateResult && window.__onDesktopUpdateResult({json.dumps(ok_msg)});")
+            open_local_folder(str(dest.parent))
+
+        def on_failed(_dl, _err):
+            eval_js(f"window.__onDesktopUpdateResult && window.__onDesktopUpdateResult({json.dumps(f'❌ Tải xuống không thành công ({uri}).')});")
+
+        download.connect("finished", on_finished)
+        download.connect("failed", on_failed)
+
+    web_ctx.connect("download-started", on_download_started)
+
+    # Keyboard shortcuts
+    def on_key_press(_win, ev):
+        ctrl = bool(ev.state & Gdk.ModifierType.CONTROL_MASK)
+        shift = bool(ev.state & Gdk.ModifierType.SHIFT_MASK)
+        key = Gdk.keyval_name(ev.keyval) or ""
+        if ctrl and shift and key.lower() == "h":
+            open_hub_picker()
+            return True
+        if ctrl and shift and key.lower() == "p":
+            toggle_pin()
+            return True
+        if (ctrl and key.lower() == "r") or key == "F5":
+            webview.reload()
+            return True
+        if key == "F12":
+            webview.get_inspector().show()
+            return True
+        if ctrl and key.lower() == "q":
+            quit_app()
+            return True
+        return False
+
+    window.connect("key-press-event", on_key_press)
+
+    # System tray via AyatanaAppIndicator3 / AppIndicator3 (if available)
+    indicator_holder = None
+    if AppIndicator is not None:
+        try:
+            ind_cls = getattr(AppIndicator, "Indicator")
+            cat = getattr(AppIndicator, "IndicatorCategory").APPLICATION_STATUS
+            status_active = getattr(AppIndicator, "IndicatorStatus").ACTIVE
+            icon_name = "tunlink"
+            for ic in icon_candidates:
+                if ic.is_file():
+                    icon_name = str(ic)
+                    break
+            ind = ind_cls.new("tunlink-desktop", icon_name, cat)
+            ind.set_status(status_active)
+            ind.set_title("TunLink Desktop")
+
+            menu = Gtk.Menu()
+            entries = [
+                ("🖥️ Mở TunLink Desktop", lambda *_: (restore_window(), navigate_path("/")) if state["on_launcher"] else restore_window()),
+                ("🌐 Quản lý Tunnel & Bảo mật", lambda *_: (restore_window(), navigate_path("/security"))),
+                ("☁️ Ổ đĩa NAS & Cloud", lambda *_: (restore_window(), navigate_path("/cloud"))),
+                ("💬 Chat AI Swarm", lambda *_: (restore_window(), navigate_path("/chat"))),
+                None,
+                ("🔄 Kiểm tra & Cập nhật tự động", lambda *_: (restore_window(), run_update_check())),
+                ("📌 Ghim cửa sổ luôn nổi", lambda *_: (restore_window(), toggle_pin())),
+                ("⚙️ Đổi Hub / Máy điều khiển", lambda *_: open_hub_picker()),
+                ("♻️ Khởi động lại TunLink Core", lambda *_: (stop_managed_child(), webview.reload())),
+                None,
+                ("🚪 Thoát TunLink", lambda *_: quit_app()),
+            ]
+            for item_def in entries:
+                if item_def is None:
+                    menu.append(Gtk.SeparatorMenuItem())
+                else:
+                    label, cb = item_def
+                    mi = Gtk.MenuItem(label=label)
+                    mi.connect("activate", cb)
+                    menu.append(mi)
+            menu.show_all()
+            ind.set_menu(menu)
+            indicator_holder = ind
+        except Exception:
+            indicator_holder = None
+
+    def on_delete_event(_win, _ev):
+        if indicator_holder is not None:
+            window.hide()
+            return True
+        quit_app()
+        return False
+
+    window.connect("delete-event", on_delete_event)
+
+    # Single-instance wake listener
+    try:
+        sock_path.unlink(missing_ok=True)
+        srv_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv_sock.bind(str(sock_path))
+        srv_sock.listen(5)
+
+        def wake_listener():
+            while not state["exiting"]:
+                try:
+                    conn, _ = srv_sock.accept()
+                    conn.close()
+                    GLib.idle_add(lambda: (restore_window(), False)[1])
+                except Exception:
+                    break
+        threading.Thread(target=wake_listener, daemon=True).start()
+    except Exception:
+        pass
+
+    signal.signal(signal.SIGINT, lambda *_: GLib.idle_add(quit_app))
+    signal.signal(signal.SIGTERM, lambda *_: GLib.idle_add(quit_app))
+
+    webview.load_uri(launcher_url)
+    if not cli["minimized"]:
+        window.show_all()
+    else:
+        webview.show()
+
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

@@ -4889,33 +4889,39 @@
 
         <div class="sw-dl-card" data-sw-os="linux">
           <div class="sw-dl-card-head">
-            <span class="sw-dl-title">🐧 Ubuntu / Linux</span>
+            <span class="sw-dl-title">🐧 Ubuntu / Linux (App Desktop + Service)</span>
             <span class="sw-dl-rec-badge hidden">⭐ Khuyên dùng cho máy này</span>
           </div>
           <p class="muted small-text">
-            Chạy 1 dòng lệnh trong Terminal để tự tải TunLink, cài Node.js 20, công cụ Remote (<code>scrot/xdotool/xclip</code>), mở UFW &amp; bật <code>systemd</code> tự chạy:
+            Cài gói <strong>TunLink-Desktop (.deb)</strong> hoặc chạy 1 dòng lệnh trong Terminal để tự cài <strong>App Desktop Ubuntu độc lập</strong>, Node.js 20, công cụ Remote (<code>scrot/xdotool/xclip</code>), mở UFW &amp; bật <code>systemd</code>:
           </p>
           <div class="sw-dl-cmd-box mt-8">
             <code id="sw-dl-linux-cmd">curl -fsSL http://localhost:48788/download/linux | bash</code>
             <button type="button" id="btn-sw-copy-linux" class="btn btn-secondary btn-xs">📋 Copy</button>
           </div>
           <div class="btn-group mt-8" style="flex-wrap:wrap;">
-            <a href="/download/setup-ubuntu.sh" download="setup-ubuntu.sh" class="btn btn-ghost btn-xs">⬇️ Tải setup-ubuntu.sh</a>
-            <a href="/download/uninstall-tunlink.sh" download="uninstall-tunlink.sh" class="btn btn-ghost btn-xs">🗑️ Tải uninstall-tunlink.sh</a>
+            <a href="/download/linux-deb" download="TunLink-Desktop-amd64.deb" class="btn btn-primary btn-xs">⬇️ Tải App Ubuntu (.deb)</a>
+            <a href="/download/setup-ubuntu.sh" download="setup-ubuntu.sh" class="btn btn-ghost btn-xs">⬇️ setup-ubuntu.sh</a>
+            <a href="/download/uninstall-tunlink.sh" download="uninstall-tunlink.sh" class="btn btn-ghost btn-xs">🗑️ uninstall-tunlink.sh</a>
           </div>
         </div>
 
         <div class="sw-dl-card" data-sw-os="macos">
           <div class="sw-dl-card-head">
-            <span class="sw-dl-title">🍎 macOS (Apple Silicon / Intel)</span>
+            <span class="sw-dl-title">🍎 macOS (App Desktop Universal)</span>
             <span class="sw-dl-rec-badge hidden">⭐ Khuyên dùng cho máy này</span>
           </div>
           <p class="muted small-text">
-            Clone mã nguồn chính thức và khởi chạy ngay bằng Node.js 18+ (không cần <code>npm install</code>):
+            Tải bộ cài <strong>TunLink.dmg</strong> (Apple Silicon M1-M4 &amp; Intel) hoặc chạy 1 dòng lệnh để cài <strong>TunLink.app</strong> vào Applications + tự khởi động nền:
           </p>
           <div class="sw-dl-cmd-box mt-8">
-            <code id="sw-dl-mac-cmd">git clone https://github.com/tungstalker/tunlink.git ~/TunLink &amp;&amp; cd ~/TunLink &amp;&amp; npm start</code>
+            <code id="sw-dl-mac-cmd">curl -fsSL http://localhost:48788/download/macos | bash</code>
             <button type="button" id="btn-sw-copy-mac" class="btn btn-secondary btn-xs">📋 Copy</button>
+          </div>
+          <div class="btn-group mt-8" style="flex-wrap:wrap;">
+            <a href="/download/macos-dmg" download="TunLink-Desktop-macos-universal.dmg" class="btn btn-primary btn-xs">⬇️ Tải TunLink.dmg (Universal)</a>
+            <a href="/download/setup-macos.sh" download="setup-macos.sh" class="btn btn-ghost btn-xs">⬇️ setup-macos.sh</a>
+            <a href="/download/uninstall-macos.sh" download="uninstall-macos.sh" class="btn btn-ghost btn-xs">🗑️ uninstall-macos.sh</a>
           </div>
         </div>
 

@@ -48,6 +48,16 @@ else
   echo "  [OK] $AUTOSTART_FILE not present."
 fi
 
+rm -f "$HOME/.config/autostart/tunlink-desktop.desktop" \
+      "$HOME/.local/share/applications/tunlink.desktop" \
+      "$HOME/.local/bin/tunlink-desktop" \
+      "$HOME/Desktop/TunLink.desktop" \
+      "${XDG_CONFIG_HOME:-$HOME/.config}/tunlink/instance.json"
+rm -f "$HOME/.local/share/icons/hicolor/"*"/apps/tunlink."* 2>/dev/null || true
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
+fi
+
 echo ""
 echo "[3/4] Optional: Firewall (UFW) cleanup..."
 if command -v ufw >/dev/null 2>&1; then

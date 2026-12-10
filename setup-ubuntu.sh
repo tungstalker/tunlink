@@ -2,9 +2,9 @@
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
-chmod +x "$APP_DIR/start-tunlink.sh" "$APP_DIR/update-tunlink.sh"
+chmod +x "$APP_DIR/start-tunlink.sh" "$APP_DIR/update-tunlink.sh" "$APP_DIR/desktop/linux/tunlink-desktop" "$APP_DIR/desktop/linux/tunlink-desktop-gtk.py" "$APP_DIR/desktop/linux/install-ubuntu-app.sh" 2>/dev/null || true
 
-echo "=== Cai dat TunLink v2.3 cho Ubuntu/Linux ==="
+echo "=== Cai dat TunLink Desktop App & Service cho Ubuntu/Linux ==="
 
 if ! command -v node >/dev/null 2>&1; then
   echo "[!] Chua tim thay Node.js. Hay cai Node.js 20+ truoc:"
@@ -14,10 +14,10 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 echo "[OK] Node.js: $(node -v)"
 
-# Cai cong cu nhe cho Remote Desktop & Clipboard (scrot, xdotool, xclip)
+# Cai cong cu nhe cho Remote Desktop, Clipboard & Native Desktop App (GTK + WebKit2GTK)
 if command -v apt-get >/dev/null 2>&1; then
-  echo "[*] Dang kiem tra cong cu Remote Man hinh & Clipboard (scrot, xdotool, xclip)..."
-  sudo apt-get update -qq && sudo apt-get install -y -qq scrot xdotool xclip >/dev/null 2>&1 || true
+  echo "[*] Dang kiem tra cong cu Remote Man hinh & WebKit2GTK cho App Desktop..."
+  sudo apt-get update -qq && sudo apt-get install -y -qq scrot xdotool xclip python3-gi gir1.2-webkit2-4.1 gir1.2-ayatanaappindicator3-0.1 >/dev/null 2>&1 || true
 fi
 
 # Mo tuong lua UFW neu dang bat
@@ -55,8 +55,14 @@ EOF
 systemctl --user daemon-reload
 systemctl --user enable --now tunlink.service
 
+# Cai ung dung Desktop Ubuntu (icon launcher, menu Applications & ~/.local/bin/tunlink-desktop)
+if [ -f "$APP_DIR/desktop/linux/install-ubuntu-app.sh" ]; then
+  bash "$APP_DIR/desktop/linux/install-ubuntu-app.sh"
+fi
+
 echo ""
 echo "=== HOAN TAT! ==="
-echo "TunLink dang chay ngam tai: http://localhost:48788"
+echo "App Desktop Ubuntu : tunlink-desktop (hoac tim 'TunLink' trong Menu Ung dung)"
+echo "TunLink Core Service: http://localhost:48788"
 echo "Xem mat khau ket noi / log:  journalctl --user -u tunlink -f"
 echo "Cap nhat ban moi tu GitHub:  $APP_DIR/update-tunlink.sh"
