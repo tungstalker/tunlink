@@ -1170,6 +1170,8 @@ function renderAll() {
       const agyTag = n.agy?.available ? `<span class="tag tag-blue">agy CLI</span>` : '';
       const selfTag = n.isSelf
         ? `<span class="tag">Máy này</span>`
+        : n.viaHub
+        ? `<span class="tag tag-blue">🐝 Cùng Swarm (qua ${escapeHtml(n.hubNodeName || 'Hub')})</span>`
         : n.routeType === 'tailscale'
         ? `<span class="tag tag-green">🛡️ Tailscale VPN</span>`
         : n.routeType === 'remote'
@@ -1182,7 +1184,7 @@ function renderAll() {
       const rdTag = n.rustdeskId || n.rustdesk?.id ? `<span class="tag">🦀 ${escapeHtml(n.rustdeskId || n.rustdesk?.id)}</span>` : '';
       const cdTag = n.crossdeskId || n.crossdesk?.id ? `<span class="tag">💠 ${escapeHtml(n.crossdeskId || n.crossdesk?.id)}</span>` : '';
       const isPhysicalSelfPeer = !n.isSelf && isConfirmedPhysicalLocalNode(n.nodeId);
-      const lockTag = !n.isSelf && n.online && n.canControl === false
+      const lockTag = !n.isSelf && !n.viaHub && n.online && n.canControl === false
         ? (isPhysicalSelfPeer
           ? `<span class="tag tag-ok">🏠 Máy đang dùng</span>`
           : `<span class="tag tag-lock">🔒 Chưa có quyền ĐK</span>`)
@@ -1198,7 +1200,8 @@ function renderAll() {
 
       const safeNodeId = escapeJsAttr(n.nodeId);
       const safeNodeName = escapeJsAttr(n.nodeName);
-      const unlockPeerBtn = !n.isSelf && n.online && n.canControl === false && !isPhysicalSelfPeer
+      const directPairTarget = n.lanUrl || n.remoteUrl || '';
+      const unlockPeerBtn = !n.isSelf && !n.viaHub && n.online && n.canControl === false && !isPhysicalSelfPeer
         ? `<button type="button" class="btn btn-accent btn-xs" onclick="openPairKeypadModal('control-unlock', { targetNodeId: '${safeNodeId}', targetNodeName: '${safeNodeName}' })">🔑 Xin cấp quyền truy cập</button>`
         : '';
 
@@ -1208,6 +1211,12 @@ function renderAll() {
             <button type="button" class="btn btn-secondary btn-xs" onclick="openRemoteDesktop('${safeNodeId}', '${safeNodeName}')">🖥️ Màn hình</button>
             <button type="button" class="btn btn-ghost btn-xs" onclick="openExplorerFor('${safeNodeId}')">🗂️ File</button>
             <button type="button" class="btn btn-ghost btn-xs" onclick="openTerminalFor('${safeNodeId}')">💻 Terminal</button>
+          </div>`
+        : n.viaHub
+        ? `
+          <div class="node-actions">
+            ${n.slotUrl ? `<a class="btn btn-primary btn-xs" href="${escapeHtml(n.slotUrl)}" target="_blank" rel="noopener">🌐 Mở qua Hub${n.slot ? ` (/${n.slot})` : ''}</a>` : ''}
+            ${directPairTarget ? `<button type="button" class="btn btn-accent btn-xs" onclick="openPairKeypadModal('initiate', { targetNodeId: '${safeNodeId}', targetNodeName: '${safeNodeName}', targetUrl: '${escapeJsAttr(directPairTarget)}' })">🔗 Liên kết trực tiếp</button>` : ''}
           </div>`
         : n.online
         ? `

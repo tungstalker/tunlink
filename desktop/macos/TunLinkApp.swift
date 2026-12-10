@@ -239,16 +239,24 @@ func probeLocalHealth(port: UInt16 = defaultPort) -> Bool {
     return ok
 }
 
-func probeUrlHealth(_ baseUrl: String, timeoutSec: TimeInterval = 0.8) -> Bool {
+func probeUrlHealth(_ baseUrl: String, timeoutSec: TimeInterval = 0.8, expectedNodeId: String? = nil) -> Bool {
     let clean = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     guard let url = URL(string: "\(clean)/api/health") else { return false }
     let sem = DispatchSemaphore(value: 0)
     var ok = false
     var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeoutSec)
     req.httpMethod = "GET"
-    URLSession.shared.dataTask(with: req) { _, resp, _ in
-        if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
-            ok = true
+    URLSession.shared.dataTask(with: req) { data, resp, _ in
+        if let http = resp as? HTTPURLResponse,
+           (200..<300).contains(http.statusCode),
+           let data = data,
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           (obj["status"] as? String) == "ok" {
+            let exp = (expectedNodeId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let actual = (obj["nodeId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if exp.isEmpty || actual.isEmpty || actual == exp {
+                ok = true
+            }
         }
         sem.signal()
     }.resume()
@@ -266,7 +274,24 @@ func discoverAutoHubs(appDir: URL?) -> (String?, String?, String?, [[String: Str
         return (nil, nil, nil, [])
     }
 
+    let selfId = (cfg["nodeId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let ownSid = selfId.isEmpty ? "" : "swarm-\(selfId)"
     let activeSid = (cfg["activeSwarmId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+    var ownPeerCount = 0
+    for (_, rawPeer) in trusted {
+        guard let peer = rawPeer as? [String: Any] else { continue }
+        let sids = peer["swarmIds"] as? [String]
+        if sids == nil || sids!.isEmpty || (!ownSid.isEmpty && sids!.contains(ownSid)) {
+            ownPeerCount += 1
+        }
+    }
+    let hasSlotAuthority = (cfg["slotAuthority"] as? Bool) == true
+    let hasPublicUrl = !(cfg["publicUrl"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let hasUserPinned = (cfg["activeSwarmUserPinned"] as? Bool) == true
+    let isLocalHostActive = (activeSid.isEmpty || (!ownSid.isEmpty && activeSid == ownSid))
+        && (ownPeerCount > 0 || hasSlotAuthority || hasPublicUrl || hasUserPinned)
+
     var hubs: [[String: String]] = []
     for (sid, rawSw) in swarms {
         guard let sw = rawSw as? [String: Any],
@@ -293,13 +318,17 @@ func discoverAutoHubs(appDir: URL?) -> (String?, String?, String?, [[String: Str
 
     hubs.sort { ($0["swarmId"] == activeSid ? 0 : 1) < ($1["swarmId"] == activeSid ? 0 : 1) }
 
+    if isLocalHostActive {
+        return (nil, nil, nil, hubs)
+    }
+
     for h in hubs {
-        if let lan = h["lanUrl"], !lan.isEmpty, probeUrlHealth(lan, timeoutSec: 0.6) {
+        if let lan = h["lanUrl"], !lan.isEmpty, probeUrlHealth(lan, timeoutSec: 0.6, expectedNodeId: h["hubNodeId"]) {
             return (lan, h["name"], "lan", hubs)
         }
     }
     for h in hubs {
-        if let rem = h["remoteUrl"], !rem.isEmpty, probeUrlHealth(rem, timeoutSec: 1.5) {
+        if let rem = h["remoteUrl"], !rem.isEmpty, probeUrlHealth(rem, timeoutSec: 1.5, expectedNodeId: h["hubNodeId"]) {
             return (rem, h["name"], "remote", hubs)
         }
     }

@@ -19,7 +19,7 @@ import urllib.request
 from pathlib import Path
 
 DEFAULT_PORT = 48788
-APP_VERSION = "5.18.52"
+APP_VERSION = "5.18.53"
 WINDOW_TITLE = "TunLink — Multi-PC & AI Swarm Portal"
 
 DESKTOP_BRIDGE_TEMPLATE = r"""
@@ -411,14 +411,24 @@ def native_download_file(url_str, filename_hint):
     return dest
 
 
-def probe_url_health(base_url: str, timeout_s: float = 0.8) -> bool:
+def probe_url_health(base_url: str, timeout_s: float = 0.8, expected_node_id: str | None = None) -> bool:
     clean = (base_url or "").strip().rstrip("/")
     if not (clean.startswith("http://") or clean.startswith("https://")):
         return False
     try:
         req = urllib.request.Request(f"{clean}/api/health", method="GET")
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            return 200 <= resp.status < 300
+            if not (200 <= resp.status < 300):
+                return False
+            raw_body = resp.read(4096)
+            data = json.loads(raw_body.decode("utf-8", errors="ignore"))
+            if not isinstance(data, dict) or data.get("status") != "ok":
+                return False
+            exp = str(expected_node_id or "").strip()
+            actual = str(data.get("nodeId") or "").strip()
+            if exp and actual and actual != exp:
+                return False
+            return True
     except Exception:
         return False
 
@@ -438,6 +448,23 @@ def discover_auto_hubs(app_dir):
     trusted = cfg.get("trustedPeers") or {}
     if not isinstance(swarms, dict) or not isinstance(trusted, dict):
         return (None, None, None, [])
+
+    self_id = str(cfg.get("nodeId") or "").strip()
+    own_sid = f"swarm-{self_id}" if self_id else ""
+    active_sid = str(cfg.get("activeSwarmId") or "").strip()
+    own_peer_count = 0
+    for peer in trusted.values():
+        if not isinstance(peer, dict):
+            continue
+        sids = peer.get("swarmIds")
+        if not isinstance(sids, list) or len(sids) == 0 or (own_sid and own_sid in sids):
+            own_peer_count += 1
+    is_local_host_active = (not active_sid or (own_sid and active_sid == own_sid)) and (
+        own_peer_count > 0
+        or bool(cfg.get("slotAuthority"))
+        or bool(str(cfg.get("publicUrl") or "").strip())
+        or bool(cfg.get("activeSwarmUserPinned"))
+    )
 
     auto_hubs = []
     for sid, sw in swarms.items():
@@ -465,14 +492,16 @@ def discover_auto_hubs(app_dir):
     if not auto_hubs:
         return (None, None, None, [])
 
-    active_sid = str(cfg.get("activeSwarmId") or "").strip()
     auto_hubs.sort(key=lambda h: (0 if h["swarmId"] == active_sid else 1))
 
+    if is_local_host_active:
+        return (None, None, None, auto_hubs)
+
     for h in auto_hubs:
-        if h["lanUrl"] and probe_url_health(h["lanUrl"], 0.6):
+        if h["lanUrl"] and probe_url_health(h["lanUrl"], 0.6, expected_node_id=h["hubNodeId"]):
             return (h["lanUrl"], h["name"], "lan", auto_hubs)
     for h in auto_hubs:
-        if h["remoteUrl"] and probe_url_health(h["remoteUrl"], 1.5):
+        if h["remoteUrl"] and probe_url_health(h["remoteUrl"], 1.5, expected_node_id=h["hubNodeId"]):
             return (h["remoteUrl"], h["name"], "remote", auto_hubs)
     return (None, None, None, auto_hubs)
 
@@ -535,6 +564,8 @@ def main():
         print(f"LocalHealth({DEFAULT_PORT}): {str(already_running).lower()}")
         if rec_url:
             print(f"RecommendedHub: {rec_url} ({rec_name}, {rec_route})")
+        else:
+            print("RecommendedHub: none")
         return 0
 
     sock_path = resolve_socket_path()

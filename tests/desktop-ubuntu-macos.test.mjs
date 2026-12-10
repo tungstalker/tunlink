@@ -11,8 +11,11 @@ import {
   ensureSwarmState,
   addMemberSwarm,
   setActiveSwarm,
-  autoSelectJoinedSwarmIfOwnEmpty
+  autoSelectJoinedSwarmIfOwnEmpty,
+  listSwarmViews,
+  getSwarmMemberIds
 } from '../src/swarm-membership.mjs';
+import http from 'node:http';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -232,12 +235,16 @@ test('Desktop runtimes & AutoUpdater include Auto-Hub discovery and self-update 
   assert.match(rustSrc, /discover_auto_hubs/);
   assert.match(rustSrc, /recommended_hub_url/);
   assert.match(rustSrc, /start_self_update_watcher/);
+  assert.match(rustSrc, /is_local_host_active/);
+  assert.match(rustSrc, /expected_node_id/);
 
   const swiftSrc = fs.readFileSync(path.join(ROOT_DIR, 'desktop', 'macos', 'TunLinkApp.swift'), 'utf8');
   assert.match(swiftSrc, /discoverAutoHubs/);
   assert.match(swiftSrc, /startSelfUpdateWatcher/);
   assert.match(swiftSrc, /--wait-relaunch/);
   assert.match(swiftSrc, /recommendedHubUrl/);
+  assert.match(swiftSrc, /isLocalHostActive/);
+  assert.match(swiftSrc, /expectedNodeId/);
 
   const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'desktop', 'ui', 'index.html'), 'utf8');
   assert.match(uiHtml, /tunlink_desktop_hub_mode_v1/);
@@ -247,4 +254,113 @@ test('Desktop runtimes & AutoUpdater include Auto-Hub discovery and self-update 
   const updaterSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'updater.mjs'), 'utf8');
   assert.match(updaterSrc, /_syncDesktopAppAfterUpdate/);
   assert.match(updaterSrc, /compareSemver\(diskVer,\s*runningVer\)\s*>\s*0/);
+});
+
+test('discover_auto_hubs on active Swarm Host never hijacks Desktop App to a member worker', async () => {
+  const pyPath = path.join(ROOT_DIR, 'desktop', 'linux', 'tunlink-desktop-gtk.py');
+  const tmpHostDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-host-autohub-'));
+  fs.mkdirSync(path.join(tmpHostDir, 'data'), { recursive: true });
+  fs.mkdirSync(path.join(tmpHostDir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(tmpHostDir, 'src', 'launcher.mjs'), '// stub\n', 'utf8');
+
+  // Spin up a healthy member peer server to verify Host ignores it when own Swarm is active
+  const workerSrv = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ app: 'TunLink', status: 'ok', nodeId: 'node-worker-hub' }));
+  });
+  await new Promise((resolve) => workerSrv.listen(0, '127.0.0.1', resolve));
+  const workerPort = workerSrv.address().port;
+
+  try {
+    fs.writeFileSync(
+      path.join(tmpHostDir, 'data', 'tunlink.config.json'),
+      JSON.stringify({
+        nodeId: 'node-real-host',
+        nodeName: 'Real-Host',
+        activeSwarmId: 'swarm-node-real-host',
+        slotAuthority: true,
+        publicUrl: 'https://example.trycloudflare.com',
+        swarms: {
+          'swarm-node-real-host': {
+            swarmId: 'swarm-node-real-host',
+            role: 'owner',
+            hubNodeId: 'node-real-host'
+          },
+          'swarm-node-worker-hub': {
+            swarmId: 'swarm-node-worker-hub',
+            role: 'member',
+            hubNodeId: 'node-worker-hub',
+            hubNodeName: 'Worker-Hub'
+          }
+        },
+        trustedPeers: {
+          'node-worker-hub': {
+            nodeId: 'node-worker-hub',
+            nodeName: 'Worker-Hub',
+            lanUrl: `http://127.0.0.1:${workerPort}`,
+            swarmIds: ['swarm-node-real-host', 'swarm-node-worker-hub']
+          }
+        }
+      }, null, 2),
+      'utf8'
+    );
+
+    const out = execFileSync('python3', [pyPath, '--self-test', '--app-dir', tmpHostDir], {
+      cwd: ROOT_DIR,
+      encoding: 'utf8'
+    });
+    assert.match(out, /RecommendedHub:\s*none/);
+  } finally {
+    await new Promise((resolve) => workerSrv.close(resolve));
+    fs.rmSync(tmpHostDir, { recursive: true, force: true });
+  }
+});
+
+test('listSwarmViews counts Hub-synced knownPeers siblings while preserving getSwarmMemberIds isolation', () => {
+  const cfg = {
+    nodeId: 'node-member',
+    nodeName: 'Member-PC',
+    activeSwarmId: 'swarm-node-hub',
+    swarms: {
+      'swarm-node-member': {
+        swarmId: 'swarm-node-member',
+        hubNodeId: 'node-member',
+        role: 'owner',
+        nodeSlots: { '1': 'node-member' }
+      },
+      'swarm-node-hub': {
+        swarmId: 'swarm-node-hub',
+        hubNodeId: 'node-hub',
+        hubNodeName: 'Main-Hub',
+        role: 'member',
+        nodeSlots: { '1': 'node-hub', '2': 'node-member', '3': 'node-sib-1', '4': 'node-sib-2' },
+        knownPeers: {
+          'node-sib-1': { nodeId: 'node-sib-1', nodeName: 'Sibling-1', platform: 'linux', online: true },
+          'node-sib-2': { nodeId: 'node-sib-2', nodeName: 'Sibling-2', platform: 'win32', online: false }
+        }
+      }
+    },
+    trustedPeers: {
+      'node-hub': {
+        nodeId: 'node-hub',
+        nodeName: 'Main-Hub',
+        pairedAt: '2026-01-01T00:00:00.000Z',
+        swarmIds: ['swarm-node-hub']
+      }
+    },
+    blockedPeers: []
+  };
+
+  // getSwarmMemberIds stays strictly direct-trusted peers
+  assert.deepEqual(Array.from(getSwarmMemberIds(cfg, 'swarm-node-hub')).sort(), ['node-hub', 'node-member']);
+
+  // listSwarmViews reflects all 4 cluster machines (3 online, 1 offline) when Hub is online
+  const views = listSwarmViews(cfg, [
+    { nodeId: 'node-member', nodeName: 'Member-PC', isSelf: true, online: true },
+    { nodeId: 'node-hub', nodeName: 'Main-Hub', online: true }
+  ]);
+  const hubView = views.find((v) => v.swarmId === 'swarm-node-hub');
+  assert.ok(hubView);
+  assert.equal(hubView.memberCount, 4);
+  assert.equal(hubView.onlineCount, 3);
 });

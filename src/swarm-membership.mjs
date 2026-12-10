@@ -489,6 +489,17 @@ export function listSwarmViews(config, nodes = []) {
         ? (config.nodeName || config.nodeId)
         : (hubNode?.nodeName || hubPeer?.nodeName || sw.hubNodeName || sw.hubNodeId);
       const hubOnline = isOwnHub ? true : Boolean(hubNode?.online);
+      let memberCount = members.size;
+      if (role === 'member' && isPlainObject(sw.knownPeers)) {
+        const blockedIds = new Set((config.blockedPeers || []).map((b) => b?.nodeId).filter(Boolean));
+        for (const [kpId, kp] of Object.entries(sw.knownPeers)) {
+          if (!kpId || members.has(kpId) || blockedIds.has(kpId)) continue;
+          memberCount += 1;
+          if (hubOnline && kp?.online) {
+            onlineCount += 1;
+          }
+        }
+      }
       const fallbackName = role === 'owner' ? `Swarm của ${config.nodeName || config.nodeId}` : hubNodeName;
 
       return {
@@ -499,7 +510,7 @@ export function listSwarmViews(config, nodes = []) {
         role,
         joinedAt: sw.joinedAt || '',
         isActive: sw.swarmId === activeId,
-        memberCount: members.size,
+        memberCount,
         onlineCount,
         hubOnline
       };

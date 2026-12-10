@@ -420,7 +420,10 @@ export function syncSwarmKnownPeers(config, hubPeerId, { swarmMembers = null, no
         nodeId: nid,
         nodeName: String(m?.nodeName || nid).trim(),
         platform: String(m?.platform || 'unknown').trim() || 'unknown',
-        online: Boolean(m?.online)
+        online: Boolean(m?.online),
+        ...(m?.lanUrl ? { lanUrl: String(m.lanUrl).trim() } : {}),
+        ...(m?.remoteUrl ? { remoteUrl: String(m.remoteUrl).trim() } : {}),
+        ...(Number.isInteger(Number(m?.slot)) && Number(m?.slot) >= 1 ? { slot: Number(m.slot) } : {})
       };
     }
 

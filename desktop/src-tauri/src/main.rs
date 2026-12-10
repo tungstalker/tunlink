@@ -708,7 +708,28 @@ fn probe_local_health(port: u16) -> bool {
     head.starts_with("HTTP/1.") && head.contains(" 200 ")
 }
 
-fn probe_url_health(base_url: &str, timeout_ms: u64) -> bool {
+fn health_response_matches(body: &str, expected_node_id: Option<&str>) -> bool {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return false;
+    };
+    if val.get("status").and_then(|v| v.as_str()) != Some("ok") {
+        return false;
+    }
+    if let Some(exp) = expected_node_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(actual) = val.get("nodeId").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            if actual != exp {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn probe_url_health(base_url: &str, timeout_ms: u64, expected_node_id: Option<&str>) -> bool {
     let clean = base_url.trim().trim_end_matches('/');
     let Ok(parsed) = Url::parse(clean) else {
         return false;
@@ -728,11 +749,25 @@ fn probe_url_health(base_url: &str, timeout_ms: u64) -> bool {
                             host
                         );
                         if stream.write_all(req.as_bytes()).is_ok() {
-                            let mut buf = [0u8; 256];
-                            if let Ok(n) = stream.read(&mut buf) {
-                                let head = String::from_utf8_lossy(&buf[..n]);
-                                return head.starts_with("HTTP/1.") && head.contains(" 200 ");
+                            let mut buf = [0u8; 2048];
+                            let mut total = 0usize;
+                            while total < buf.len() {
+                                match stream.read(&mut buf[total..]) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => total += n,
+                                }
                             }
+                            if total == 0 {
+                                return false;
+                            }
+                            let raw = String::from_utf8_lossy(&buf[..total]);
+                            if !raw.starts_with("HTTP/1.") || !raw.contains(" 200 ") {
+                                return false;
+                            }
+                            if let Some((_, body)) = raw.split_once("\r\n\r\n").or_else(|| raw.split_once("\n\n")) {
+                                return health_response_matches(body, expected_node_id);
+                            }
+                            return expected_node_id.is_none();
                         }
                     }
                 }
@@ -749,14 +784,20 @@ fn probe_url_health(base_url: &str, timeout_ms: u64) -> bool {
         cmd.args(["-fsS", "--connect-timeout", "1", "--max-time", "2"])
             .arg(&health_url)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
             .stderr(Stdio::null());
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        return cmd.status().map(|s| s.success()).unwrap_or(false);
+        if let Ok(out) = cmd.output() {
+            if !out.status.success() {
+                return false;
+            }
+            let body = String::from_utf8_lossy(&out.stdout);
+            return health_response_matches(&body, expected_node_id);
+        }
+        return false;
     }
     false
 }
@@ -780,12 +821,50 @@ fn discover_auto_hubs(
     let Some(trusted) = cfg.get("trustedPeers").and_then(|v| v.as_object()) else {
         return (None, None, None, Vec::new());
     };
+    let self_id = cfg
+        .get("nodeId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let own_sid = if self_id.is_empty() {
+        String::new()
+    } else {
+        format!("swarm-{}", self_id)
+    };
     let active_sid = cfg
         .get("activeSwarmId")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .trim()
         .to_string();
+
+    let mut own_peer_count = 0usize;
+    for peer in trusted.values() {
+        let Some(pobj) = peer.as_object() else { continue };
+        match pobj.get("swarmIds").and_then(|v| v.as_array()) {
+            None => own_peer_count += 1,
+            Some(arr) if arr.is_empty() => own_peer_count += 1,
+            Some(arr) => {
+                if !own_sid.is_empty() && arr.iter().any(|x| x.as_str() == Some(own_sid.as_str())) {
+                    own_peer_count += 1;
+                }
+            }
+        }
+    }
+    let has_slot_authority = cfg.get("slotAuthority").and_then(|v| v.as_bool()).unwrap_or(false);
+    let has_public_url = !cfg
+        .get("publicUrl")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .is_empty();
+    let has_user_pinned = cfg
+        .get("activeSwarmUserPinned")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let is_local_host_active = (active_sid.is_empty() || (!own_sid.is_empty() && active_sid == own_sid))
+        && (own_peer_count > 0 || has_slot_authority || has_public_url || has_user_pinned);
 
     let mut auto_hubs = Vec::new();
     for (sid, sw) in swarms {
@@ -843,8 +922,12 @@ fn discover_auto_hubs(
 
     auto_hubs.sort_by_key(|h| if h.swarm_id == active_sid { 0 } else { 1 });
 
+    if is_local_host_active {
+        return (None, None, None, auto_hubs);
+    }
+
     for h in &auto_hubs {
-        if !h.lan_url.is_empty() && probe_url_health(&h.lan_url, 600) {
+        if !h.lan_url.is_empty() && probe_url_health(&h.lan_url, 600, Some(&h.hub_node_id)) {
             return (
                 Some(h.lan_url.clone()),
                 Some(h.name.clone()),
@@ -854,7 +937,7 @@ fn discover_auto_hubs(
         }
     }
     for h in &auto_hubs {
-        if !h.remote_url.is_empty() && probe_url_health(&h.remote_url, 1500) {
+        if !h.remote_url.is_empty() && probe_url_health(&h.remote_url, 1500, Some(&h.hub_node_id)) {
             return (
                 Some(h.remote_url.clone()),
                 Some(h.name.clone()),

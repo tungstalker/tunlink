@@ -261,7 +261,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.52';
+let APP_VERSION = '5.18.53';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -652,15 +652,24 @@ function buildOwnSwarmMembersForPeer(peerNodeId) {
   }
   const liveNodes = typeof discovery !== 'undefined' && discovery?.getTrustedNodes ? discovery.getTrustedNodes() : [];
   const liveNodesById = new Map((liveNodes || []).map((n) => [n.nodeId, n]));
+  const { nodeSlots: ownSlots } = getOwnSwarmSlotsForPeer();
+  const slotByNodeId = {};
+  for (const [slotNum, nid] of Object.entries(ownSlots || {})) {
+    if (nid && !slotByNodeId[nid]) slotByNodeId[nid] = Number(slotNum);
+  }
   return Object.values(config.trustedPeers || {})
     .filter((p) => p && p.nodeId && p.deviceType !== 'browser' && isNodeInSwarm(config, p.nodeId, ownId))
     .map((p) => {
       const live = liveNodesById.get(p.nodeId);
+      const lanUrl = live?.lanUrl || p.lanUrl || (live?.lanIp ? `http://${live.lanIp}:${live.httpPort || p.httpPort || 48788}` : '');
       return {
         nodeId: p.nodeId,
         nodeName: live?.nodeName || p.nodeName || p.nodeId,
         platform: live?.platform || p.platform || 'unknown',
-        online: Boolean(live?.online)
+        online: Boolean(live?.online),
+        ...(lanUrl ? { lanUrl } : {}),
+        ...(live?.remoteUrl || p.remoteUrl ? { remoteUrl: live?.remoteUrl || p.remoteUrl } : {}),
+        ...(slotByNodeId[p.nodeId] ? { slot: slotByNodeId[p.nodeId] } : {})
       };
     });
 }
@@ -7372,6 +7381,46 @@ async function handleRequest(req, res) {
             };
           })
           .sort((a, b) => (a.slot || 999) - (b.slot || 999));
+
+        // On member machines, expose Hub-synced Swarm siblings so member view matches Hub's full cluster list
+        const activeSwarmCfg = config.swarms?.[activeSwarmId];
+        if (activeSwarmCfg?.role === 'member' && activeSwarmCfg.knownPeers && typeof activeSwarmCfg.knownPeers === 'object') {
+          const existingIds = new Set(nodes.map((n) => n.nodeId));
+          const hubNode = nodes.find((n) => n.nodeId === activeSwarmCfg.hubNodeId) || null;
+          const hubPeerCfg = config.trustedPeers?.[activeSwarmCfg.hubNodeId] || null;
+          const hubOnline = Boolean(hubNode?.online);
+          const hubName = hubNode?.nodeName || hubPeerCfg?.nodeName || activeSwarmCfg.hubNodeName || activeSwarmCfg.hubNodeId || 'Hub';
+          const hubBase = String(hubNode?.remoteUrl || hubPeerCfg?.remoteUrl || hubNode?.lanUrl || hubPeerCfg?.lanUrl || '').replace(/\/+$/, '');
+          const hubLan = String(hubNode?.lanUrl || hubPeerCfg?.lanUrl || '').replace(/\/+$/, '');
+          for (const [sibId, kp] of Object.entries(activeSwarmCfg.knownPeers)) {
+            if (!sibId || existingIds.has(sibId) || isBlocked(sibId)) continue;
+            const siblingSlot = nodeToSlot[sibId] || (Number.isInteger(Number(kp?.slot)) ? Number(kp.slot) : null);
+            nodes.push({
+              nodeId: sibId,
+              nodeName: String(kp?.nodeName || sibId),
+              platform: String(kp?.platform || 'unknown'),
+              online: Boolean(hubOnline && kp?.online),
+              isSelf: false,
+              paired: false,
+              viaHub: true,
+              hubNodeId: activeSwarmCfg.hubNodeId,
+              hubNodeName: hubName,
+              inActiveSwarm: true,
+              swarmIds: [activeSwarmId],
+              slot: siblingSlot,
+              slotPath: siblingSlot ? `/${siblingSlot}` : '',
+              slotUrl: hubBase && siblingSlot ? `${hubBase}/${siblingSlot}` : '',
+              slotLanUrl: hubLan && siblingSlot ? `${hubLan}/${siblingSlot}` : '',
+              lanUrl: kp?.lanUrl || '',
+              remoteUrl: kp?.remoteUrl || '',
+              routeType: 'hub-relay',
+              canControl: false,
+              allowsInboundControl: false
+            });
+            existingIds.add(sibId);
+          }
+          nodes.sort((a, b) => (a.slot || 999) - (b.slot || 999));
+        }
 
         const activeSwarmNodes = nodes.filter((n) => n.inActiveSwarm);
         const swarms = listSwarmViews(config, nodes);
