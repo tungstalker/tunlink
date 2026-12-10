@@ -1529,6 +1529,7 @@
                   <label class="mlab-inline-field">
                     <span>Chế độ:</span>
                     <select id="mlab-rot-mode">
+                      <option value="bandit_adaptive">🧠 Tự học từ trải nghiệm thực tế — Thompson Sampling</option>
                       <option value="auto_smart">🧠 Tự động cân bằng thông minh</option>
                       <option value="speed_first">⚡ Ưu tiên tốc độ nhanh nhất</option>
                       <option value="quality_first">🏆 Ưu tiên chất lượng cao nhất</option>
@@ -1570,12 +1571,70 @@
               </div>
 
               <div class="mt-12">
+                <div class="sub-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <h3>📊 Bảng Xếp hạng Tỷ lệ Thắng Thực tế (Contextual Bandit)</h3>
+                  <button type="button" id="mlab-btn-bandit-reset" class="btn btn-ghost btn-xs">🔄 Reset dữ liệu học</button>
+                </div>
+                <div id="mlab-bandit-rankings" class="mlab-history-list">
+                  <div class="mlab-empty">Chưa có dữ liệu tự học từ phản hồi 👍/👎.</div>
+                </div>
+              </div>
+
+              <div class="mt-12">
                 <div class="sub-head">
                   <h3>📜 Lịch sử Xoay Model gần đây</h3>
                 </div>
                 <div id="mlab-rotation-history" class="mlab-history-list">
                   <div class="mlab-empty">Chưa có lần xoay model tự động nào.</div>
                 </div>
+              </div>
+            </section>
+
+            <!-- GĐ 5/5: Dataset Distillation & Idle-GPU LoRA Fine-Tune -->
+            <section class="mlab-card mt-12" id="mlab-lora-section">
+              <div class="card-head">
+                <div>
+                  <h2>🧬 Dataset &amp; Tự Huấn Luyện (LoRA)</h2>
+                  <p class="muted small-text">Chắt lọc hội thoại 👍 đạt chuẩn (ẩn PII/Secret), xuất JSONL (ShareGPT/Alpaca) và chạy QLoRA khi GPU rảnh &ge; 10 phút (&lt;15% tải). Tự động dừng ngay khi có người dùng chat.</p>
+                </div>
+                <div class="btn-group">
+                  <span id="mlab-lora-gpu-pill" class="pill pill-idle">GPU: đang kiểm tra</span>
+                </div>
+              </div>
+
+              <div class="form-row mt-8">
+                <label>
+                  <span>Định dạng Dataset JSONL</span>
+                  <select id="mlab-dataset-format">
+                    <option value="sharegpt">ShareGPT (conversations: human/gpt)</option>
+                    <option value="alpaca">Alpaca (instruction/input/output)</option>
+                  </select>
+                </label>
+                <div class="btn-group" style="align-items:flex-end;">
+                  <button type="button" id="mlab-btn-dataset-export" class="btn btn-primary btn-sm">📦 Xuất Dataset (JSONL)</button>
+                </div>
+              </div>
+              <div id="mlab-dataset-warning" class="small-text hidden" style="color:var(--warn-ink, #f59e0b);margin-top:6px;"></div>
+              <div id="mlab-dataset-list" class="mlab-history-list mt-8">
+                <div class="mlab-empty">Chưa có Dataset nào được xuất.</div>
+              </div>
+
+              <div class="form-row mt-12">
+                <label>
+                  <span>Model gốc (Base Model)</span>
+                  <input id="mlab-lora-base" type="text" value="qwen2.5-coder:7b" placeholder="VD: qwen2.5-coder:7b" />
+                </label>
+                <label>
+                  <span>Tag phát hành (tunlink-custom:&lt;tag&gt;)</span>
+                  <input id="mlab-lora-tag" type="text" placeholder="v202612" />
+                </label>
+                <div class="btn-group" style="align-items:flex-end;">
+                  <button type="button" id="mlab-btn-lora-prepare" class="btn btn-secondary btn-sm">⚙️ Tạo Job QLoRA</button>
+                  <button type="button" id="mlab-btn-lora-abort" class="btn btn-danger-xs">⛔ Dừng Train</button>
+                </div>
+              </div>
+              <div id="mlab-lora-jobs-list" class="mlab-history-list mt-8">
+                <div class="mlab-empty">Chưa có job LoRA nào.</div>
               </div>
             </section>
           </div>
@@ -3689,6 +3748,13 @@
                   </div>
                   <div class="form-row mt-8">
                     <label>
+                      <span>Chế độ Self-Evolve v2 (Worktree cô lập)</span>
+                      <select id="evo-set-mode">
+                        <option value="review">👀 Review Mode (Tạo Worktree, chờ duyệt Diff rồi Merge)</option>
+                        <option value="canary">🐤 Canary Auto-Merge (Tự Merge + Watchdog Rollback 5 phút)</option>
+                      </select>
+                    </label>
+                    <label>
                       <span>Lệnh kiểm thử bổ sung (tuỳ chọn, chạy cùng <code>node --check</code>)</span>
                       <input id="evo-set-cmd" type="text" placeholder="Để trống = tự kiểm tra cú pháp toàn bộ file sửa + server/app/chat" />
                     </label>
@@ -3698,9 +3764,73 @@
                     </label>
                   </div>
                 </form>
+                <div class="btn-group mt-8">
+                  <button type="button" class="btn btn-secondary btn-xs" onclick="collectEvolveBacklog()">📥 Thu thập Backlog (Log Auditor + Forum + Signals)</button>
+                </div>
               </details>
 
               <div id="evolve-issues-list" class="files-list mt-12"></div>
+            </section>
+
+            <!-- GĐ 3/5: Local Long-Term Memory RAG & Auto-Skill Suggestions -->
+            <section class="card mt-12" id="memory-rag-card">
+              <div class="card-head">
+                <h2>🧠 Bộ nhớ Dài hạn (Local RAG) &amp; Đề xuất Skill/Rule</h2>
+                <div class="btn-group">
+                  <span id="memory-rag-pill" class="pill pill-idle">0 ký ức • BM25</span>
+                  <button type="button" class="btn btn-secondary btn-xs" onclick="reindexMemoryRag()">🔄 Đồng bộ &amp; Lập chỉ mục</button>
+                  <button type="button" class="btn btn-primary btn-xs" onclick="generateSkillSuggestions()">✨ Trích xuất Skill/Rule</button>
+                </div>
+              </div>
+              <p class="muted small-text">
+                Tự động lập chỉ mục từ <strong>Obsidian Vault</strong>, <strong>Self-Evolve Fixes</strong> và <strong>Hội thoại 👍</strong> để chèn Top-3 ký ức (&le; 1.500 token) vào prompt AI mà không làm phình ngữ cảnh.
+              </p>
+
+              <div class="form-row mt-8">
+                <label>
+                  <span>Tìm kiếm ký ức (RAG)</span>
+                  <input id="memory-search-input" type="text" placeholder="Nhập câu hỏi hoặc từ khóa (VD: lỗi VRAM Ollama, cổng Hub...)" />
+                </label>
+                <label>
+                  <span>&nbsp;</span>
+                  <button type="button" class="btn btn-accent btn-xs" onclick="searchMemoryRag()">🔍 Tìm Top-3 Ký ức</button>
+                </label>
+              </div>
+              <div id="memory-search-results" class="files-list mt-8"></div>
+
+              <details class="mt-8">
+                <summary class="muted clickable small-text">➕ Thêm Ký ức Thủ công / Xem danh sách Ký ức &amp; Đề xuất Skill/Rule chờ duyệt</summary>
+                <form id="memory-add-form" class="task-form mt-8">
+                  <div class="form-row">
+                    <label>
+                      <span>Tiêu đề ký ức</span>
+                      <input id="memory-add-title" type="text" placeholder="VD: Quy trình deploy tunlink.service" required />
+                    </label>
+                    <label>
+                      <span>Tags (cách nhau dấu phẩy)</span>
+                      <input id="memory-add-tags" type="text" placeholder="deploy, ubuntu, service" />
+                    </label>
+                  </div>
+                  <div class="form-row">
+                    <label style="flex:1;">
+                      <span>Nội dung (Secret sẽ tự động được ẩn REDACTED)</span>
+                      <textarea id="memory-add-content" rows="2" placeholder="Nhập kinh nghiệm, ghi chú kỹ thuật..." required></textarea>
+                    </label>
+                  </div>
+                  <div class="form-footer">
+                    <button type="submit" class="btn btn-primary btn-xs">💾 Lưu vào Bộ nhớ</button>
+                  </div>
+                </form>
+
+                <div class="mt-12">
+                  <strong class="small-text">✨ Đề xuất Skill / Rule từ Phản hồi (Chờ bạn duyệt)</strong>
+                  <div id="skills-suggestions-list" class="files-list mt-8"></div>
+                </div>
+                <div class="mt-12">
+                  <strong class="small-text">📚 Ký ức gần đây</strong>
+                  <div id="memory-recent-list" class="files-list mt-8"></div>
+                </div>
+              </details>
             </section>
 
             <section class="card mt-12">

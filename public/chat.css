@@ -3686,3 +3686,36 @@ html[data-theme="light"] .msg-retry-btn {
   color: #b45309;
   border-color: rgba(217, 119, 6, 0.4);
 }
+
+.msg-vote-btn {
+  background: transparent;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 0.78rem;
+  cursor: pointer;
+  color: inherit;
+  transition: transform 0.12s, background 0.15s, border-color 0.15s;
+}
+.msg-vote-btn:hover { background: rgba(148, 163, 184, 0.14); transform: translateY(-1px); }
+.msg-vote-btn.active-up { background: rgba(16, 185, 129, 0.2); border-color: #10b981; }
+.msg-vote-btn.active-down { background: rgba(239, 68, 68, 0.2); border-color: #ef4444; }
+.msg-dislike-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.msg-dislike-chip {
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+.msg-dislike-chip:hover, .msg-dislike-chip.active {
+  background: rgba(239, 68, 68, 0.25);
+  color: #fff;
+}

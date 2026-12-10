@@ -5734,3 +5734,32 @@ html[data-theme="light"] .msw-ver-pill.is-latest {
   background: rgba(245, 158, 11, 0.2);
   color: #fbbf24;
 }
+
+.qchat-vote-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+.qchat-vote-btn {
+  background: transparent;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 0.74rem;
+  cursor: pointer;
+  color: inherit;
+}
+.qchat-vote-btn.active-up { background: rgba(16, 185, 129, 0.22); border-color: #10b981; }
+.qchat-vote-btn.active-down { background: rgba(239, 68, 68, 0.22); border-color: #ef4444; }
+.qchat-dislike-wrap { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.qchat-dislike-chip {
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 0.7rem;
+  cursor: pointer;
+}

@@ -1865,6 +1865,8 @@ function renderMessages(messages, jobs) {
     ]),
     exp: Array.from(expandedMsgIds),
     trays: Array.from(openFilesTrayMsgIds),
+    votes: Object.entries(learningVotesByMsgId || {}),
+    dislikeOpen: openDislikeReasonMsgId || '',
     crp: codeReviewState.open ? codeReviewState.path : ''
   });
   if (fp === lastMsgFingerprint) return;
@@ -2022,9 +2024,21 @@ function renderMessages(messages, jobs) {
           `<button type="button" class="msg-retry-btn" onclick="retryAssistantMsg('${esc(m.id)}')" title="Gửi lại yêu cầu này">🔄 Thử lại</button>`
         );
       }
+      if (!activeRun && String(m.text || '').trim()) {
+        const curVote = learningVotesByMsgId[m.id]?.vote || '';
+        actions.push(
+          `<button type="button" class="msg-vote-btn ${curVote === 'up' ? 'active-up' : ''}" onclick="submitLearningFeedback('${esc(m.id)}', 'up')" title="Câu trả lời tốt 👍">👍</button>`,
+          `<button type="button" class="msg-vote-btn ${curVote === 'down' ? 'active-down' : ''}" onclick="toggleLearningDislikeReasons('${esc(m.id)}')" title="Chưa ổn 👎">👎</button>`
+        );
+      }
 
       if (actions.length > 0) {
         footerHtml += `<div class="msg-footer-actions">${actions.join('')}</div>`;
+      }
+      if (!activeRun && openDislikeReasonMsgId === m.id) {
+        const reasons = ['Sai nội dung', 'Quá chậm', 'Hết ngữ cảnh', 'Lỗi điều phối'];
+        const curNote = learningVotesByMsgId[m.id]?.note || '';
+        footerHtml += `<div class="msg-dislike-reasons">${reasons.map((rsn) => `<button type="button" class="msg-dislike-chip ${curNote === rsn ? 'active' : ''}" onclick="submitLearningFeedback('${esc(m.id)}', 'down', '${esc(rsn)}')">${esc(rsn)}</button>`).join('')}</div>`;
       }
       if (fileChanges.length > 0 && openFilesTrayMsgIds.has(m.id)) {
         const chipsHtml = fileChanges.map((fc) => {
@@ -2086,6 +2100,37 @@ window.copyAssistantMsg = async function (msgId, btnEl) {
       setTimeout(() => { btnEl.textContent = prev; }, 1400);
     }
     showToast('📋 Đã chép nội dung trả lời!');
+  }
+};
+
+const learningVotesByMsgId = {};
+let openDislikeReasonMsgId = '';
+
+window.toggleLearningDislikeReasons = function (msgId) {
+  openDislikeReasonMsgId = openDislikeReasonMsgId === msgId ? '' : msgId;
+  lastMsgFingerprint = '';
+  renderMessages(chatState?.messages || [], chatState?.jobs || []);
+};
+
+window.submitLearningFeedback = async function (msgId, vote, note = '') {
+  try {
+    const res = await fetch('/api/learning/feedback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messageId: msgId, vote, note })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      showToast(`❌ ${err.error || 'Không gửi được đánh giá'}`);
+      return;
+    }
+    learningVotesByMsgId[msgId] = { vote, note };
+    openDislikeReasonMsgId = '';
+    lastMsgFingerprint = '';
+    renderMessages(chatState?.messages || [], chatState?.jobs || []);
+    showToast(vote === 'up' ? '👍 Đã ghi nhận phản hồi tích cực!' : `👎 Đã ghi nhận (${note || 'Cần cải thiện'})!`);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
   }
 };
 

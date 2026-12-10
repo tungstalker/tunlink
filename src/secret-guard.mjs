@@ -91,6 +91,51 @@ export function checkTextForSecrets(text = '') {
   return { ok: true, secretName: null };
 }
 
+export function redactSecrets(text = '') {
+  let out = String(text ?? '');
+  if (!out) return '';
+  out = out.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED_SECRET]');
+  for (const rule of SECRET_CONTENT_PATTERNS) {
+    const flags = rule.re.flags.includes('g') ? rule.re.flags : `${rule.re.flags}g`;
+    out = out.replace(new RegExp(rule.re.source, flags), '[REDACTED_SECRET]');
+  }
+  out = out.replace(/\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*/gi, 'Bearer [REDACTED_SECRET]');
+  out = out.replace(
+    /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|password|passwd|pwd)\b(\s*[:=]\s*['"]?)([^\s'",;}{)\]]{6,})(['"]?)/gi,
+    '$1$2[REDACTED_SECRET]$4'
+  );
+  return out;
+}
+
+export function redactPii(text = '') {
+  let out = String(text ?? '');
+  if (!out) return '';
+  out = out.replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]');
+  out = out.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]');
+  out = out.replace(/(?:\+?\d[\d\s\-().]{7,}\d)/g, (m) => {
+    const digits = m.replace(/\D/g, '');
+    if (digits.length >= 13 && digits.length <= 19) return '[REDACTED_CARD]';
+    if (digits.length >= 9 && digits.length <= 12) return '[REDACTED_PHONE]';
+    return m;
+  });
+  out = out.replace(/\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b/g, (full, a, b, c, d) => {
+    const nums = [Number(a), Number(b), Number(c), Number(d)];
+    if (nums.some((n) => n > 255)) return full;
+    if (nums[0] === 127 && nums[1] === 0 && nums[2] === 0 && nums[3] === 1) return full;
+    if (nums[0] === 0) return full;
+    return '[REDACTED_IP]';
+  });
+  return out;
+}
+
+export function sanitizeTextForStorage(text = '', { redactPii: usePii = false } = {}) {
+  let out = redactSecrets(text);
+  if (usePii) {
+    out = redactPii(out);
+  }
+  return out;
+}
+
 export async function auditStagedChanges(repoDir = ROOT_DIR, gitBinOverride = null) {
   const gitBin = gitBinOverride || (await findGitBinary());
   if (!gitBin) return { ok: false, violations: ['Không tìm thấy Git binary để kiểm tra bảo mật.'] };

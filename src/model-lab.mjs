@@ -119,7 +119,7 @@ const MAX_BENCHMARK_HISTORY = 100;
 const MAX_ROTATION_HISTORY = 50;
 const MAX_MEMORY_JOBS = 30;
 const VALID_PROFILES = ['quick', 'standard', 'full'];
-const VALID_ROTATION_MODES = ['auto_smart', 'speed_first', 'quality_first', 'resource_saver', 'manual'];
+const VALID_ROTATION_MODES = ['auto_smart', 'speed_first', 'quality_first', 'resource_saver', 'bandit_adaptive', 'manual'];
 const TASK_CATEGORIES = ['fast_chat', 'coding', 'reasoning', 'vision'];
 
 function normalizeSearchCategory(raw) {
@@ -2125,7 +2125,8 @@ export class ModelLabManager {
     switchNodeModel = null,
     refreshPeers = null,
     matrix = null,
-    worklog = null
+    worklog = null,
+    banditRouter = null
   }) {
     this.getConfig = getConfig;
     this.saveConfig = saveConfig;
@@ -2137,6 +2138,7 @@ export class ModelLabManager {
     this.refreshPeers = refreshPeers;
     this.matrix = matrix;
     this.worklog = worklog;
+    this.banditRouter = banditRouter;
 
     this.state = loadState();
     this.benchmarkJobs = new Map(); // jobId -> job
@@ -4368,7 +4370,8 @@ export class ModelLabManager {
       categoryOverride: catOverride,
       roster,
       benchmarkLookup: (nId, m) => this.getBenchmarkRecord(nId, m),
-      rotation: effectiveRotation
+      rotation: effectiveRotation,
+      banditRouter: this.banditRouter
     });
 
     const uiTaskType = toUiTaskType(res.category);
@@ -4377,6 +4380,7 @@ export class ModelLabManager {
       category: res.category,
       taskType: uiTaskType,
       mode: effectiveMode,
+      explorationUsed: Boolean(res.explorationUsed),
       recommendation: res.recommended ? { ...res.recommended, taskType: uiTaskType } : null,
       candidates: res.candidates
     };
@@ -4451,13 +4455,15 @@ export class ModelLabManager {
       instruction,
       roster: eligibleRoster,
       benchmarkLookup: (nId, m) => this.getBenchmarkRecord(nId, m),
-      rotation: this.state.rotation
+      rotation: this.state.rotation,
+      banditRouter: this.banditRouter
     });
 
     return {
       enabled: true,
       mode: this.state.rotation.mode,
       category: meshPick.category,
+      explorationUsed: Boolean(meshPick.explorationUsed),
       shouldSwitch: Boolean(meshPick.recommended?.shouldSwitch),
       recommended: meshPick.recommended,
       candidates: meshPick.candidates

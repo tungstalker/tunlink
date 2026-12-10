@@ -301,13 +301,14 @@ export function selectBestLocalModelAcrossMesh({
   categoryOverride = '',
   roster = [],
   benchmarkLookup = null,
-  rotation = {}
+  rotation = {},
+  banditRouter = null
 } = {}) {
   const category = VALID_TASK_CATEGORIES.has(categoryOverride)
     ? categoryOverride
     : classifyTaskCategory(instruction);
   const catLabel = CATEGORY_LABELS_VI[category] || category;
-  const mode = ['auto_smart', 'speed_first', 'quality_first', 'resource_saver', 'manual'].includes(rotation?.mode)
+  const mode = ['auto_smart', 'speed_first', 'quality_first', 'resource_saver', 'bandit_adaptive', 'manual'].includes(rotation?.mode)
     ? rotation.mode
     : 'auto_smart';
   const allowCrossNode = rotation?.allowCrossNode !== false;
@@ -422,7 +423,19 @@ export function selectBestLocalModelAcrossMesh({
     }
   }
 
-  const best = candidates[0] || null;
+  let best = candidates[0] || null;
+  let explorationUsed = false;
+  if (mode === 'bandit_adaptive' && banditRouter && typeof banditRouter.selectCandidate === 'function' && candidates.length > 0) {
+    const banditPick = banditRouter.selectCandidate({
+      taskCategory: category,
+      candidates,
+      benchmarkMap: (nId, m) => resolveMeshBenchmark(benchmarkLookup, nId, m)
+    });
+    if (banditPick?.chosen) {
+      best = banditPick.chosen;
+      explorationUsed = Boolean(banditPick.explorationUsed);
+    }
+  }
   const recommended = best
     ? {
         nodeId: best.nodeId,
@@ -437,13 +450,15 @@ export function selectBestLocalModelAcrossMesh({
         tokensPerSec: best.tokensPerSec,
         grade: best.grade,
         busy: best.busy,
-        pinned: false
+        pinned: false,
+        explorationUsed
       }
     : null;
 
   return {
     category,
     recommended,
+    explorationUsed,
     candidates: candidates.slice(0, 20)
   };
 }

@@ -274,8 +274,13 @@ import {
 } from './local-autoconfig.mjs';
 import { ObsidianVaultManager } from './obsidian-vault.mjs';
 import { detectProjectHarnessRecommendation } from './dev-worktree.mjs';
+import { LearningSignalsManager } from './learning-signals.mjs';
+import { BanditRouter } from './bandit-router.mjs';
+import { LocalMemoryManager } from './local-memory.mjs';
+import { DatasetBuilder } from './dataset-builder.mjs';
+import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.18.72';
+let APP_VERSION = '5.18.73';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1333,6 +1338,18 @@ const switchNodeModelShared = async ({ targetNodeId, model }) => {
   return data;
 };
 
+const banditRouter = new BanditRouter({ dataDir: DATA_DIR });
+const learningSignals = new LearningSignalsManager({
+  dataDir: DATA_DIR,
+  onSignal: (rec) => {
+    try { banditRouter.observeSignal(rec); } catch {}
+  },
+  onFeedback: (rec) => {
+    try { banditRouter.observeSignal(rec); } catch {}
+  }
+});
+const localMemory = new LocalMemoryManager({ dataDir: DATA_DIR });
+
 const modelLab = new ModelLabManager({
   getConfig: () => config,
   saveConfig,
@@ -1343,8 +1360,12 @@ const modelLab = new ModelLabManager({
   switchNodeModel: switchNodeModelShared,
   refreshPeers: () => discovery.pollTrustedPeers(),
   matrix,
-  worklog
+  worklog,
+  banditRouter
 });
+
+const datasetBuilder = new DatasetBuilder({ dataDir: DATA_DIR, learningSignals, localMemory });
+const loraTrainer = new LoraTrainer({ dataDir: DATA_DIR, datasetBuilder, modelLab });
 
 const modelCatalog = new ModelCatalogManager({
   getConfig: () => config,
@@ -1682,6 +1703,9 @@ const swarm = new SwarmOrchestrator({
   obsidianVault,
   feedbackForum,
   authAssist,
+  learningSignals,
+  localMemory,
+  loraTrainer,
   readAccountOtpFn: readAccountOtpInternal,
   getVmClusterOverview,
   runVmClusterOperation,
@@ -2258,10 +2282,15 @@ const selfEvolve = new SelfEvolveManager({
   autoPush,
   cloudHub,
   worklog,
+  localMemory,
   onVersionBump: (nextVer) => {
     if (nextVer) APP_VERSION = nextVer;
   }
 });
+
+setInterval(() => {
+  selfEvolve.checkCanaryWatchdog({ healthOk: true }).catch(() => {});
+}, 60_000).unref();
 
 const watchdog = new MeshWatchdog({
   getConfig: () => config,
@@ -7410,6 +7439,12 @@ async function handleRequest(req, res) {
       pathname.startsWith('/api/ecosystem/') ||
       pathname.startsWith('/api/chat-bridge/') ||
       pathname.startsWith('/api/evolve/') ||
+      pathname.startsWith('/api/learning/') ||
+      pathname.startsWith('/api/bandit/') ||
+      pathname.startsWith('/api/memory/') ||
+      pathname.startsWith('/api/skills/') ||
+      pathname.startsWith('/api/dataset/') ||
+      pathname.startsWith('/api/lora/') ||
       pathname.startsWith('/api/watchdog/') ||
       pathname.startsWith('/api/worklog/') ||
       pathname.startsWith('/api/model-lab/') ||
@@ -10127,17 +10162,221 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         try {
           const out = await selfEvolve.runSelfHealPipeline(body.issueId, {
-            autoPublish: body.autoPublish !== undefined ? Boolean(body.autoPublish) : null
+            autoPublish: body.autoPublish !== undefined ? Boolean(body.autoPublish) : null,
+            mode: body.mode || null
           });
           return sendJson(res, out.ok ? 200 : 400, { ...out, selfEvolve: selfEvolve.getPublicState() });
         } catch (err) {
           return sendJson(res, 409, { ok: false, error: err.message, selfEvolve: selfEvolve.getPublicState() });
         }
       }
+      if (req.method === 'GET' && /^\/api\/evolve\/review\/[^/]+\/diff$/.test(pathname)) {
+        const id = decodeURIComponent(pathname.split('/')[4]);
+        try {
+          return sendJson(res, 200, selfEvolve.getReviewDiff(id));
+        } catch (err) {
+          return sendJson(res, 404, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && /^\/api\/evolve\/review\/[^/]+\/approve$/.test(pathname)) {
+        const id = decodeURIComponent(pathname.split('/')[4]);
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const out = await selfEvolve.approveReviewAndMerge(id, {
+            autoPublish: body.autoPublish !== undefined ? Boolean(body.autoPublish) : null,
+            canary: Boolean(body.canary)
+          });
+          return sendJson(res, 200, { ...out, selfEvolve: selfEvolve.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message, selfEvolve: selfEvolve.getPublicState() });
+        }
+      }
+      if (req.method === 'POST' && /^\/api\/evolve\/review\/[^/]+\/discard$/.test(pathname)) {
+        const id = decodeURIComponent(pathname.split('/')[4]);
+        try {
+          const out = await selfEvolve.discardReview(id);
+          return sendJson(res, 200, { ...out, selfEvolve: selfEvolve.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message, selfEvolve: selfEvolve.getPublicState() });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/evolve/backlog/collect') {
+        const out = selfEvolve.collectPriorityBacklog({ logAuditor, feedbackForum, learningSignals });
+        return sendJson(res, 200, { ...out, selfEvolve: selfEvolve.getPublicState() });
+      }
+      if (req.method === 'POST' && pathname === '/api/evolve/canary/check') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await selfEvolve.checkCanaryWatchdog({ healthOk: body.healthOk !== false });
+        return sendJson(res, 200, { ...out, selfEvolve: selfEvolve.getPublicState() });
+      }
       if (req.method === 'DELETE' && pathname.startsWith('/api/evolve/issues/')) {
         const id = decodeURIComponent(pathname.slice('/api/evolve/issues/'.length));
         selfEvolve.deleteIssue(id);
         return sendJson(res, 200, { ok: true, selfEvolve: selfEvolve.getPublicState() });
+      }
+
+      // =========================================================
+      // GĐ 1-5: Learning Signals, Bandit Router, Local RAG Memory, Dataset & LoRA
+      // =========================================================
+      if (req.method === 'POST' && pathname === '/api/learning/feedback') {
+        const body = await readJsonBody(req);
+        try {
+          const record = learningSignals.recordFeedback(body);
+          return sendJson(res, 200, { ok: true, record, stats: learningSignals.getLearningStats() });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'GET' && pathname === '/api/learning/stats') {
+        return sendJson(res, 200, learningSignals.getLearningStats({
+          taskCategory: url.searchParams.get('taskCategory') || '',
+          nodeId: url.searchParams.get('nodeId') || '',
+          runtime: url.searchParams.get('runtime') || '',
+          model: url.searchParams.get('model') || ''
+        }));
+      }
+      if (req.method === 'GET' && pathname === '/api/learning/signals') {
+        const limit = Number(url.searchParams.get('limit') || 100);
+        return sendJson(res, 200, {
+          ok: true,
+          items: learningSignals.listSignals({
+            limit,
+            taskCategory: url.searchParams.get('taskCategory') || '',
+            vote: url.searchParams.get('vote') || '',
+            nodeId: url.searchParams.get('nodeId') || ''
+          })
+        });
+      }
+
+      if (req.method === 'GET' && (pathname === '/api/bandit/state' || pathname === '/api/bandit/rankings')) {
+        return sendJson(res, 200, banditRouter.getRankingsByCategory());
+      }
+      if (req.method === 'POST' && pathname === '/api/bandit/reset') {
+        return sendJson(res, 200, banditRouter.resetState());
+      }
+      if (req.method === 'POST' && pathname === '/api/bandit/select') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const result = banditRouter.selectCandidate({
+          taskCategory: body.taskCategory || 'fast_chat',
+          candidates: Array.isArray(body.candidates) ? body.candidates : []
+        });
+        return sendJson(res, 200, { ok: true, selection: result });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/memory/state') {
+        return sendJson(res, 200, localMemory.getPublicState());
+      }
+      if (req.method === 'GET' && pathname === '/api/memory/search') {
+        const q = url.searchParams.get('q') || '';
+        const topK = Number(url.searchParams.get('topK') || 3);
+        const projectKey = url.searchParams.get('projectKey') || '';
+        const out = await localMemory.search(q, { topK, projectKey });
+        return sendJson(res, 200, out);
+      }
+      if (req.method === 'POST' && pathname === '/api/memory/add') {
+        const body = await readJsonBody(req);
+        try {
+          const item = await localMemory.addMemory(body);
+          return sendJson(res, 200, { ok: true, item, state: localMemory.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/memory/reindex') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await localMemory.reindex({
+          vaultDir: obsidianVault?.vaultDir || path.join(DATA_DIR, 'obsidian-vault'),
+          learningSignals,
+          selfEvolve,
+          clearAutoSources: Boolean(body.clearAutoSources)
+        });
+        return sendJson(res, 200, { ...out, state: localMemory.getPublicState() });
+      }
+      if (req.method === 'DELETE' && pathname.startsWith('/api/memory/')) {
+        const id = decodeURIComponent(pathname.slice('/api/memory/'.length));
+        try {
+          const out = localMemory.deleteMemory(id);
+          return sendJson(res, 200, { ...out, state: localMemory.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 404, { ok: false, error: err.message });
+        }
+      }
+
+      if (req.method === 'GET' && pathname === '/api/skills/suggestions') {
+        const status = url.searchParams.get('status') || '';
+        return sendJson(res, 200, { ok: true, suggestions: localMemory.listSuggestions({ status }) });
+      }
+      if (req.method === 'POST' && pathname === '/api/skills/suggestions/generate') {
+        const created = localMemory.generateSuggestionsFromSignals(learningSignals);
+        return sendJson(res, 200, { ok: true, created, suggestions: localMemory.listSuggestions() });
+      }
+      if (req.method === 'POST' && /^\/api\/skills\/suggestions\/[^/]+\/approve$/.test(pathname)) {
+        const id = decodeURIComponent(pathname.split('/')[4]);
+        try {
+          const out = localMemory.approveSuggestion(id, { localAiSkills });
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, 404, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && /^\/api\/skills\/suggestions\/[^/]+\/reject$/.test(pathname)) {
+        const id = decodeURIComponent(pathname.split('/')[4]);
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const out = localMemory.rejectSuggestion(id, body.reason || '');
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, 404, { ok: false, error: err.message });
+        }
+      }
+
+      if (req.method === 'GET' && pathname === '/api/dataset/state') {
+        return sendJson(res, 200, datasetBuilder.getPublicState());
+      }
+      if (req.method === 'POST' && pathname === '/api/dataset/export') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const out = datasetBuilder.buildDataset(body);
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+
+      if (req.method === 'GET' && pathname === '/api/lora/state') {
+        const gpu = await loraTrainer.checkGpuIdle().catch(() => null);
+        return sendJson(res, 200, { ...loraTrainer.getPublicState(), gpu });
+      }
+      if (req.method === 'POST' && pathname === '/api/lora/prepare') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const out = loraTrainer.prepareTrainingJob(body);
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/lora/start') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const out = await loraTrainer.startTraining(body.jobId, { force: Boolean(body.force) });
+          return sendJson(res, out.ok ? 200 : 409, out);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/lora/abort') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        return sendJson(res, 200, loraTrainer.abortTraining(body.reason || 'aborted'));
+      }
+      if (req.method === 'POST' && pathname === '/api/lora/evaluate') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const out = await loraTrainer.evaluateAndPromote(body.jobId);
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
       }
       if (req.method === 'GET' && pathname === '/api/matrix') {
         const [nodes, ecoState] = await Promise.all([

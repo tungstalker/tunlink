@@ -1466,8 +1466,21 @@ export async function runIsolatedWorkerSubtask({
   onProgress = null,
   onDownload = null,
   onDelta = null,
+  localMemory = null,
+  memoryContext = '',
   _cliRunner = null
 }) {
+  let effectiveMemoryContext = String(memoryContext || '').trim();
+  if (!effectiveMemoryContext && localMemory && typeof localMemory.buildPromptContext === 'function') {
+    try {
+      const memRes = await localMemory.buildPromptContext(instruction, { topK: 3, maxTokens: 1500, projectKey: projectPath });
+      effectiveMemoryContext = memRes?.context || '';
+    } catch {}
+  }
+  const baseInstruction = String(instruction || '');
+  if (effectiveMemoryContext && !baseInstruction.includes('[BỘ NHỚ DÀI HẠN LIÊN QUAN')) {
+    instruction = `${effectiveMemoryContext}\n\n${baseInstruction}`;
+  }
   const startedAt = Date.now();
   const effectiveNodeId = String(nodeId || config?.nodeId || '').trim();
   const isCliEngine = engine === 'auto-rotate' || ['agy', 'claude', 'opencode', 'codex', 'gemini'].includes(engine);
@@ -2154,11 +2167,24 @@ export async function executeTaskLocally({
   aiPool = null,
   availableClis = [],
   callExternalApiFn = null,
-  nodeId = ''
+  nodeId = '',
+  localMemory = null,
+  memoryContext = ''
 }) {
   const projectRoot = project?.path || os.homedir();
   if (!fs.existsSync(projectRoot)) {
     throw new Error(`Thư mục không tồn tại: ${projectRoot}`);
+  }
+
+  let effectiveMemoryContext = String(memoryContext || '').trim();
+  if (!effectiveMemoryContext && localMemory && typeof localMemory.buildPromptContext === 'function') {
+    try {
+      const memRes = await localMemory.buildPromptContext(instruction, { topK: 3, maxTokens: 1500, projectKey: projectRoot });
+      effectiveMemoryContext = memRes?.context || '';
+    } catch {}
+  }
+  if (effectiveMemoryContext && !String(instruction || '').includes('[BỘ NHỚ DÀI HẠN LIÊN QUAN')) {
+    instruction = `${effectiveMemoryContext}\n\n${instruction}`;
   }
 
   const effectiveNodeId = String(nodeId || config?.nodeId || '').trim();

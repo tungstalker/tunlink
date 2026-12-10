@@ -1,0 +1,192 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import {
+  SelfEvolveManager,
+  PROTECTED_SELF_HEAL_RE,
+  safeRepoPath,
+  createWorktreeToolkit,
+  evaluateCanaryWatchdog
+} from '../src/self-evolve.mjs';
+import { LearningSignalsManager } from '../src/learning-signals.mjs';
+
+function makeTempGitRepo() {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-se2-'));
+  const repoRoot = path.join(base, 'repo');
+  const dataDir = path.join(base, 'data');
+  fs.mkdirSync(path.join(repoRoot, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(repoRoot, 'tests'), { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true });
+
+  fs.writeFileSync(path.join(repoRoot, 'package.json'), JSON.stringify({ name: 'tmp-repo', type: 'module', version: '1.0.0' }, null, 2));
+  fs.writeFileSync(path.join(repoRoot, 'src', 'calc.mjs'), 'export function add(a, b) {\n  return a - b;\n}\n', 'utf8');
+  fs.writeFileSync(
+    path.join(repoRoot, 'tests', 'calc.test.mjs'),
+    "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/calc.mjs';\ntest('add adds numbers', () => { assert.equal(add(2, 3), 5); });\n",
+    'utf8'
+  );
+
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repoRoot });
+  execFileSync('git', ['config', 'user.email', 'test@tunlink.local'], { cwd: repoRoot });
+  execFileSync('git', ['config', 'user.name', 'TunLink Test'], { cwd: repoRoot });
+  execFileSync('git', ['add', '-A'], { cwd: repoRoot });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoRoot });
+
+  return { repoRoot, dataDir };
+}
+
+test('PROTECTED_SELF_HEAL_RE blocks critical paths', () => {
+  for (const p of ['data/secrets.json', '.env', 'keys/hub.pem', 'src/self-evolve.mjs', 'src/auth.mjs', 'src/secret-guard.mjs']) {
+    assert.ok(PROTECTED_SELF_HEAL_RE.test(p), `Should match protected: ${p}`);
+    assert.throws(() => safeRepoPath(p), /bảo vệ|không hợp lệ/i);
+  }
+});
+
+test('createWorktreeToolkit provides grepSearch, readLines, applyExactEdit, and createRegressionTest', () => {
+  const { repoRoot } = makeTempGitRepo();
+  const tk = createWorktreeToolkit(repoRoot);
+  const hits = tk.grepSearch('return a - b');
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].file, 'src/calc.mjs');
+
+  const lines = tk.readLines('src/calc.mjs', 1, 5);
+  assert.ok(lines.content.includes('1: export function add'));
+
+  const ed = tk.applyExactEdit('src/calc.mjs', 'return a - b;', 'return a + b;');
+  assert.equal(ed.ok, true);
+  assert.ok(fs.readFileSync(path.join(repoRoot, 'src', 'calc.mjs'), 'utf8').includes('return a + b;'));
+
+  const rt = tk.createRegressionTest('tests/auto-fix.test.mjs', "import { test } from 'node:test'; test('ok', () => {});");
+  assert.equal(rt.ok, true);
+});
+
+test('SelfEvolve v2 runs 3-round Test Gate in isolated Git worktree, supports Review Diff + Approve Merge', async () => {
+  const { repoRoot, dataDir } = makeTempGitRepo();
+
+  let patchCallCount = 0;
+  const fakeSwarm = {
+    async callNodeAi({ prompt }) {
+      if (prompt.includes('"readFiles"')) {
+        return { reply: JSON.stringify({ readFiles: ['src/calc.mjs'], hypothesis: 'Wrong operator' }) };
+      }
+      patchCallCount += 1;
+      if (patchCallCount === 1) {
+        // Round 1 produces a failing fix (returns a * b) + includes regression test
+        return {
+          reply: JSON.stringify({
+            canFix: true,
+            summary: 'Round 1 attempt',
+            edits: [{ path: 'src/calc.mjs', find: 'return a - b;', replace: 'return a * b;' }],
+            regressionTest: {
+              path: 'tests/auto-calc.test.mjs',
+              content: "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/calc.mjs';\ntest('regression add', () => { assert.equal(add(2, 3), 5); });\n"
+            }
+          })
+        };
+      }
+      // Round 2 fixes it cleanly after seeing Round 1 test failure
+      return {
+        reply: JSON.stringify({
+          canFix: true,
+          summary: 'Fixed add(a, b) to use + operator',
+          edits: [{ path: 'src/calc.mjs', find: 'return a * b;', replace: 'return a + b;' }]
+        })
+      };
+    }
+  };
+
+  const mgr = new SelfEvolveManager({
+    getConfig: () => ({ nodeId: 'hub', nodeName: 'Hub' }),
+    swarm: fakeSwarm,
+    dataDir,
+    repoRoot
+  });
+
+  const issue = mgr.reportIssue({ kind: 'error', severity: 'high', source: 'user', title: 'add() subtracts instead of adding', fileHint: 'src/calc.mjs' });
+  const res = await mgr.runSelfHealV2(issue.id, { mode: 'review', maxRounds: 3, autoPublish: false });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.awaitingReview, true);
+  assert.equal(res.issue.status, 'awaiting_review');
+  assert.equal(patchCallCount, 2);
+
+  // Main repo still untouched until review is approved!
+  assert.ok(fs.readFileSync(path.join(repoRoot, 'src', 'calc.mjs'), 'utf8').includes('return a - b;'));
+
+  const diffRes = mgr.getReviewDiff(issue.id);
+  assert.ok(diffRes.diff.includes('return a + b;'));
+
+  const merged = await mgr.approveReviewAndMerge(issue.id, { autoPublish: false });
+  assert.equal(merged.ok, true);
+  assert.ok(fs.readFileSync(path.join(repoRoot, 'src', 'calc.mjs'), 'utf8').includes('return a + b;'));
+});
+
+test('Canary Watchdog rolls back merge commit on health failure within 5 minutes and promotes after window', async () => {
+  const { repoRoot, dataDir } = makeTempGitRepo();
+  const fakeSwarm = {
+    async callNodeAi({ prompt }) {
+      if (prompt.includes('"readFiles"')) {
+        return { reply: JSON.stringify({ readFiles: ['src/calc.mjs'], hypothesis: 'Bug' }) };
+      }
+      return {
+        reply: JSON.stringify({
+          canFix: true,
+          summary: 'Fix add()',
+          edits: [{ path: 'src/calc.mjs', find: 'return a - b;', replace: 'return a + b;' }],
+          regressionTest: {
+            path: 'tests/auto-canary.test.mjs',
+            content: "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/calc.mjs';\ntest('canary add', () => { assert.equal(add(1, 2), 3); });\n"
+          }
+        })
+      };
+    }
+  };
+
+  const mgr = new SelfEvolveManager({
+    getConfig: () => ({ nodeId: 'hub' }),
+    swarm: fakeSwarm,
+    dataDir,
+    repoRoot
+  });
+  const issue = mgr.reportIssue({ kind: 'error', severity: 'high', title: 'Fix add in canary', fileHint: 'src/calc.mjs' });
+  const cRes = await mgr.runSelfHealV2(issue.id, { mode: 'canary', autoPublish: false });
+  assert.equal(cRes.ok, true);
+  assert.ok(fs.readFileSync(path.join(repoRoot, 'src', 'calc.mjs'), 'utf8').includes('return a + b;'));
+
+  // Simulate Watchdog failing health check 60s later -> auto-revert
+  const wdFail = await evaluateCanaryWatchdog({ dataDir, repoRoot, healthOk: false, nowMs: Date.now() + 60_000 });
+  assert.equal(wdFail.rolledBack, true);
+  assert.equal(wdFail.status, 'rolled_back');
+  assert.ok(fs.readFileSync(path.join(repoRoot, 'src', 'calc.mjs'), 'utf8').includes('return a - b;'));
+
+  // Simulate healthy canary past 5 minutes -> promoted
+  fs.writeFileSync(
+    path.join(dataDir, 'evolve-canary.json'),
+    JSON.stringify({ issueId: 'x', mergeCommit: '', startedAt: new Date(Date.now() - 360_000).toISOString(), windowMs: 300_000, status: 'monitoring' })
+  );
+  const wdOk = await evaluateCanaryWatchdog({ dataDir, repoRoot, healthOk: true, nowMs: Date.now() });
+  assert.equal(wdOk.promoted, true);
+  assert.equal(wdOk.status, 'promoted');
+});
+
+test('collectPriorityBacklog imports incidents, feedback forum upvotes, and learning dislike clusters sorted by priority', () => {
+  const { repoRoot, dataDir } = makeTempGitRepo();
+  const sigMgr = new LearningSignalsManager({ dataDir });
+  sigMgr.recordInteraction({ messageId: 's1', taskCategory: 'code', model: 'qwen', userVote: 'down', userNote: 'Sai cú pháp' });
+  sigMgr.recordInteraction({ messageId: 's2', taskCategory: 'code', model: 'qwen', userVote: 'down', userNote: 'Sai cú pháp' });
+
+  const mgr = new SelfEvolveManager({ getConfig: () => ({}), dataDir, repoRoot });
+  const out = mgr.collectPriorityBacklog({
+    logAuditor: { listIncidents: () => [{ severity: 'critical', title: 'Uncaught exception in RPC', sample: 'TypeError' }] },
+    feedbackForum: { listPosts: () => [{ category: 'ux', title: 'Thêm nút Copy nhanh', upvotes: 5 }] },
+    learningSignals: sigMgr,
+    minNegativeCount: 2
+  });
+
+  assert.equal(out.ok, true);
+  assert.equal(out.imported, 3);
+  assert.ok(out.backlog[0].priorityScore >= out.backlog[1].priorityScore);
+});

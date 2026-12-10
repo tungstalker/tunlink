@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -8,19 +9,20 @@ import { checkPathAllowed } from './secret-guard.mjs';
 import { extractJsonObject, listProjectFiles, runShell } from './executor.mjs';
 
 const execFileAsync = promisify(execFile);
-const ISSUES_PATH = path.join(DATA_DIR, 'self-evolve.state.json');
 
 // Extra hard-protected paths that autonomous self-heal must NEVER overwrite blindly
-const PROTECTED_SELF_HEAL_RE = /(^|\/)(data\/|\.git\/|src\/auth\.mjs|src\/secret-guard\.mjs|package-lock\.json)/i;
+export const PROTECTED_SELF_HEAL_RE = /(^|\/)(data\/|\.git\/|\.env\b|keys\/|vault|src\/auth\.mjs|src\/secret-guard\.mjs|src\/self-evolve\.mjs|package-lock\.json)/i;
+const CANARY_WINDOW_MS = 5 * 60 * 1000;
 
-function safeRepoPath(relPath) {
+export function safeRepoPath(relPath, repoRoot = ROOT_DIR) {
   const clean = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '').trim();
   if (!clean || clean.includes('..')) throw new Error(`Đường dẫn không hợp lệ: ${relPath}`);
   if (!checkPathAllowed(clean).allowed || PROTECTED_SELF_HEAL_RE.test(clean)) {
     throw new Error(`File được bảo vệ, AI tự sửa không được phép ghi đè: ${clean}`);
   }
-  const full = path.resolve(ROOT_DIR, clean);
-  if (!full.startsWith(path.resolve(ROOT_DIR) + path.sep)) {
+  const base = path.resolve(repoRoot || ROOT_DIR);
+  const full = path.resolve(base, clean);
+  if (!full.startsWith(base + path.sep)) {
     throw new Error(`Đường dẫn vượt ngoài thư mục dự án: ${relPath}`);
   }
   return { clean, full };
@@ -32,16 +34,194 @@ function bumpPatchVersion(ver) {
   return `${m[1]}.${m[2]}.${Number(m[3]) + 1}${m[4] || ''}`;
 }
 
+async function execGit(args, cwd, timeoutMs = 20000) {
+  const { stdout, stderr } = await execFileAsync('git', args, { cwd, timeout: timeoutMs, windowsHide: true });
+  return { stdout: String(stdout || ''), stderr: String(stderr || '') };
+}
+
+export function createWorktreeToolkit(worktreeDir) {
+  const root = path.resolve(worktreeDir);
+
+  const walkFiles = (dir, out = []) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return out;
+    }
+    for (const ent of entries) {
+      if (ent.name === 'node_modules' || ent.name === '.git' || ent.name === 'data') continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walkFiles(full, out);
+      else if (ent.isFile() && /\.(mjs|js|cjs|ts|html|css|json|md)$/i.test(ent.name)) out.push(full);
+    }
+    return out;
+  };
+
+  return {
+    worktreeDir: root,
+
+    grepSearch(pattern, { dir = '', maxMatches = 30 } = {}) {
+      const targetRoot = dir ? safeRepoPath(dir, root).full : root;
+      if (!fs.existsSync(targetRoot)) return [];
+      const re = pattern instanceof RegExp ? pattern : new RegExp(String(pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const files = fs.statSync(targetRoot).isDirectory() ? walkFiles(targetRoot) : [targetRoot];
+      const matches = [];
+      for (const file of files) {
+        if (matches.length >= maxMatches) break;
+        let lines;
+        try {
+          lines = fs.readFileSync(file, 'utf8').split('\n');
+        } catch {
+          continue;
+        }
+        const rel = path.relative(root, file).replace(/\\/g, '/');
+        for (let i = 0; i < lines.length; i += 1) {
+          if (re.test(lines[i])) {
+            matches.push({ file: rel, line: i + 1, text: lines[i].trim().slice(0, 220) });
+            if (matches.length >= maxMatches) break;
+          }
+        }
+      }
+      return matches;
+    },
+
+    readLines(relPath, startLine = 1, endLine = 120) {
+      const { clean, full } = safeRepoPath(relPath, root);
+      if (!fs.existsSync(full)) throw new Error(`Không tìm thấy file: ${clean}`);
+      const allLines = fs.readFileSync(full, 'utf8').split('\n');
+      const s = Math.max(1, Math.min(allLines.length, Number(startLine) || 1));
+      const e = Math.max(s, Math.min(allLines.length, Number(endLine) || s + 119));
+      const numbered = [];
+      for (let i = s; i <= e; i += 1) {
+        numbered.push(`${i}: ${allLines[i - 1]}`);
+      }
+      return { path: clean, totalLines: allLines.length, startLine: s, endLine: e, content: numbered.join('\n') };
+    },
+
+    applyExactEdit(relPath, find, replace) {
+      if (typeof find !== 'string' || !find) throw new Error('Thiếu đoạn tìm kiếm (find) hợp lệ.');
+      if (typeof replace !== 'string') throw new Error('Thiếu nội dung thay thế (replace) hợp lệ.');
+      const { clean, full } = safeRepoPath(relPath, root);
+      if (!fs.existsSync(full)) throw new Error(`Không tìm thấy file để sửa: ${clean}`);
+      const orig = fs.readFileSync(full, 'utf8');
+      if (!orig.includes(find)) {
+        return { ok: false, path: clean, reason: `Không tìm thấy đoạn mã gốc khớp chính xác trong ${clean}` };
+      }
+      const next = orig.replace(find, replace);
+      fs.writeFileSync(full, next, 'utf8');
+      return { ok: true, path: clean };
+    },
+
+    createRegressionTest(relPath, content) {
+      const { clean, full } = safeRepoPath(relPath, root);
+      if (!/^tests\/.+\.(?:test\.)?mjs$/i.test(clean)) {
+        throw new Error(`Regression test phải nằm trong tests/*.test.mjs: ${clean}`);
+      }
+      if (!content || String(content).trim().length < 20) {
+        throw new Error('Nội dung regression test quá ngắn hoặc trống.');
+      }
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, String(content), 'utf8');
+      return { ok: true, path: clean };
+    }
+  };
+}
+
+export async function evaluateCanaryWatchdog({
+  dataDir = DATA_DIR,
+  repoRoot = ROOT_DIR,
+  healthOk = true,
+  nowMs = Date.now(),
+  revertFn = null
+} = {}) {
+  const canaryPath = path.join(dataDir, 'evolve-canary.json');
+  if (!fs.existsSync(canaryPath)) return { active: false, status: 'none' };
+
+  let canary;
+  try {
+    canary = JSON.parse(fs.readFileSync(canaryPath, 'utf8'));
+  } catch {
+    return { active: false, status: 'corrupt' };
+  }
+  if (!canary || canary.status !== 'monitoring') {
+    return { active: false, status: canary?.status || 'idle', canary };
+  }
+
+  const startedAtMs = new Date(canary.startedAt).getTime() || 0;
+  const elapsedMs = Math.max(0, nowMs - startedAtMs);
+
+  if (!healthOk) {
+    let reverted = false;
+    let revertError = '';
+    try {
+      if (typeof revertFn === 'function') {
+        await revertFn(canary);
+        reverted = true;
+      } else if (canary.mergeCommit) {
+        try {
+          await execGit(['revert', '-m', '1', '--no-edit', canary.mergeCommit], repoRoot);
+        } catch {
+          await execGit(['revert', '--no-edit', canary.mergeCommit], repoRoot);
+        }
+        reverted = true;
+      }
+    } catch (err) {
+      revertError = err.message;
+    }
+    canary.status = reverted ? 'rolled_back' : 'rollback_failed';
+    canary.finishedAt = new Date(nowMs).toISOString();
+    canary.reason = 'Health/crash detected within canary watchdog window';
+    canary.revertError = revertError;
+    fs.writeFileSync(canaryPath, JSON.stringify(canary, null, 2), 'utf8');
+    return { active: false, rolledBack: reverted, status: canary.status, canary };
+  }
+
+  if (elapsedMs >= (canary.windowMs || CANARY_WINDOW_MS)) {
+    canary.status = 'promoted';
+    canary.finishedAt = new Date(nowMs).toISOString();
+    fs.writeFileSync(canaryPath, JSON.stringify(canary, null, 2), 'utf8');
+    return { active: false, promoted: true, status: 'promoted', canary };
+  }
+
+  return {
+    active: true,
+    status: 'monitoring',
+    remainingMs: Math.max(0, (canary.windowMs || CANARY_WINDOW_MS) - elapsedMs),
+    canary
+  };
+}
+
 export class SelfEvolveManager {
-  constructor({ getConfig, swarm = null, autoPush = null, cloudHub = null, worklog = null, onVersionBump = null } = {}) {
+  constructor({
+    getConfig,
+    swarm = null,
+    autoPush = null,
+    cloudHub = null,
+    worklog = null,
+    onVersionBump = null,
+    localMemory = null,
+    dataDir = DATA_DIR,
+    repoRoot = ROOT_DIR
+  } = {}) {
     this.getConfig = getConfig;
     this.swarm = swarm;
     this.autoPush = autoPush;
     this.cloudHub = cloudHub;
     this.worklog = worklog;
     this.onVersionBump = onVersionBump;
+    this.localMemory = localMemory;
+    this.dataDir = dataDir || DATA_DIR;
+    this.repoRoot = repoRoot || ROOT_DIR;
+    this.issuesPath = path.join(this.dataDir, 'self-evolve.state.json');
+    this.canaryPath = path.join(this.dataDir, 'evolve-canary.json');
     this.fixingIssueId = null;
     this.state = this.load();
+  }
+
+  _ensureDir() {
+    if (this.dataDir === DATA_DIR) ensureDataDir();
+    else fs.mkdirSync(this.dataDir, { recursive: true });
   }
 
   defaultState() {
@@ -51,7 +231,8 @@ export class SelfEvolveManager {
         autoFixEnabled: false,
         autoPublishOnPass: true,
         autoBumpVersion: true,
-        verifyCommand: ''
+        verifyCommand: '',
+        mode: 'review' // review | canary
       },
       issues: [],
       runs: []
@@ -59,10 +240,10 @@ export class SelfEvolveManager {
   }
 
   load() {
-    ensureDataDir();
-    if (!fs.existsSync(ISSUES_PATH)) return this.defaultState();
+    this._ensureDir();
+    if (!fs.existsSync(this.issuesPath)) return this.defaultState();
     try {
-      const parsed = JSON.parse(fs.readFileSync(ISSUES_PATH, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(this.issuesPath, 'utf8'));
       const def = this.defaultState();
       return {
         settings: { ...def.settings, ...(parsed.settings || {}) },
@@ -75,21 +256,35 @@ export class SelfEvolveManager {
   }
 
   save() {
-    ensureDataDir();
+    this._ensureDir();
     this.state.issues = (this.state.issues || []).slice(0, 120);
     this.state.runs = (this.state.runs || []).slice(0, 60);
-    fs.writeFileSync(ISSUES_PATH, JSON.stringify(this.state, null, 2), 'utf8');
+    const tmp = `${this.issuesPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
+    fs.renameSync(tmp, this.issuesPath);
+  }
+
+  _readCanary() {
+    try {
+      if (!fs.existsSync(this.canaryPath)) return null;
+      return JSON.parse(fs.readFileSync(this.canaryPath, 'utf8'));
+    } catch {
+      return null;
+    }
   }
 
   getPublicState() {
     const openCount = this.state.issues.filter((i) => i.status === 'open' || i.status === 'failed').length;
     const publishedCount = this.state.issues.filter((i) => i.status === 'published' || i.status === 'verified').length;
+    const reviewCount = this.state.issues.filter((i) => i.status === 'awaiting_review').length;
     return {
       settings: this.state.settings,
       fixingIssueId: this.fixingIssueId,
+      canary: this._readCanary(),
       counts: {
         total: this.state.issues.length,
         open: openCount,
+        awaitingReview: reviewCount,
         fixed: publishedCount
       },
       issues: this.state.issues.slice(0, 40),
@@ -104,6 +299,7 @@ export class SelfEvolveManager {
     if (typeof patch.autoPublishOnPass === 'boolean') s.autoPublishOnPass = patch.autoPublishOnPass;
     if (typeof patch.autoBumpVersion === 'boolean') s.autoBumpVersion = patch.autoBumpVersion;
     if (typeof patch.verifyCommand === 'string') s.verifyCommand = patch.verifyCommand.trim().slice(0, 240);
+    if (patch.mode === 'review' || patch.mode === 'canary') s.mode = patch.mode;
     this.save();
     return this.getPublicState();
   }
@@ -112,16 +308,17 @@ export class SelfEvolveManager {
   // 1. Log any Runtime Error or User Annoyance / Friction
   // =========================================================
   reportIssue({
-    kind = 'error', // error | friction | ux | performance
-    severity = 'medium', // low | medium | high
-    source = 'user', // user | server | frontend | swarm | watchdog | telegram | discord
+    kind = 'error',
+    severity = 'medium',
+    source = 'user',
     title = '',
     detail = '',
     stack = '',
     fileHint = '',
-    autoTrigger = false
+    autoTrigger = false,
+    priorityScore = 0
   } = {}) {
-    if (!this.state.settings.autoCaptureErrors && source !== 'user' && source !== 'telegram' && source !== 'discord') {
+    if (!this.state.settings.autoCaptureErrors && !['user', 'telegram', 'discord', 'backlog', 'learning_signals', 'feedback_forum', 'log_auditor'].includes(source)) {
       return null;
     }
     const cleanTitle = String(title || detail || 'Lỗi chưa rõ nguyên nhân').replace(/\s+/g, ' ').trim().slice(0, 180);
@@ -138,12 +335,14 @@ export class SelfEvolveManager {
     if (existing) {
       existing.count = (existing.count || 1) + 1;
       existing.lastSeenAt = now;
+      if (priorityScore > (existing.priorityScore || 0)) existing.priorityScore = priorityScore;
       if (cleanDetail && cleanDetail.length > (existing.detail || '').length) existing.detail = cleanDetail;
       if (cleanStack && !existing.stack) existing.stack = cleanStack;
       this.save();
       return existing;
     }
 
+    const basePriority = Number(priorityScore) || (severity === 'high' ? 80 : severity === 'medium' ? 50 : 20);
     const issue = {
       id: `iss-${crypto.randomBytes(4).toString('hex')}`,
       fingerprint,
@@ -154,13 +353,17 @@ export class SelfEvolveManager {
       detail: cleanDetail,
       stack: cleanStack,
       fileHint: String(fileHint || '').trim().slice(0, 160),
-      status: 'open', // open | fixing | testing | verified | published | failed
+      priorityScore: basePriority,
+      status: 'open', // open | fixing | testing | awaiting_review | verified | published | failed
       count: 1,
       createdAt: now,
       lastSeenAt: now,
       fixSummary: '',
       modifiedFiles: [],
       testOutput: '',
+      worktreeBranch: '',
+      worktreeDir: '',
+      reviewDiff: '',
       publishedCommit: '',
       publishedVersion: '',
       lastError: ''
@@ -169,7 +372,6 @@ export class SelfEvolveManager {
     this.state.issues.unshift(issue);
     this.save();
 
-    // Auto-trigger autonomous repair when enabled & high severity / explicit autoTrigger
     if ((autoTrigger || (this.state.settings.autoFixEnabled && severity === 'high')) && !this.fixingIssueId) {
       setTimeout(() => {
         this.runSelfHealPipeline(issue.id, { autoPublish: this.state.settings.autoPublishOnPass }).catch(() => {});
@@ -180,22 +382,146 @@ export class SelfEvolveManager {
   }
 
   deleteIssue(issueId) {
+    const target = this.state.issues.find((i) => i.id === issueId);
+    if (target?.worktreeDir && target?.worktreeBranch) {
+      this._cleanupWorktree(target.worktreeDir, target.worktreeBranch).catch(() => {});
+    }
     this.state.issues = this.state.issues.filter((i) => i.id !== issueId);
     this.save();
   }
 
   // =========================================================
-  // 2. Automated Verification Gate (Syntax Check + Core Checks + Optional Test)
+  // 1b. Priority Backlog Collector (Log Auditor + Feedback Forum + Learning Signals)
   // =========================================================
-  async verifyCodebase(modifiedFiles = []) {
+  collectPriorityBacklog({
+    logAuditor = null,
+    feedbackForum = null,
+    learningSignals = null,
+    minNegativeCount = 2
+  } = {}) {
+    const collected = [];
+
+    // 1. Log Auditor anomalies
+    try {
+      const incidents = logAuditor?.listIncidents?.({ limit: 30 }) || logAuditor?.getPublicState?.()?.incidents || [];
+      for (const inc of incidents) {
+        if (!inc || inc.status === 'resolved') continue;
+        const issue = this.reportIssue({
+          kind: 'error',
+          severity: inc.severity === 'critical' || inc.severity === 'high' ? 'high' : 'medium',
+          source: 'log_auditor',
+          title: inc.title || inc.pattern || 'Lỗi Log Auditor phát hiện',
+          detail: inc.sample || inc.detail || '',
+          fileHint: inc.fileHint || '',
+          priorityScore: inc.severity === 'critical' ? 95 : 75
+        });
+        if (issue) collected.push(issue);
+      }
+    } catch {}
+
+    // 2. Feedback Forum posts sorted by upvotes
+    try {
+      const posts = feedbackForum?.listPosts?.() || feedbackForum?.getPublicState?.()?.posts || [];
+      for (const p of posts) {
+        if (!p || p.status === 'done' || p.status === 'closed') continue;
+        const votes = Number(p.upvotes || p.votes || 0);
+        const issue = this.reportIssue({
+          kind: p.category === 'bug' ? 'error' : 'friction',
+          severity: votes >= 3 ? 'high' : 'medium',
+          source: 'feedback_forum',
+          title: p.title || 'Góp ý từ Forum nội bộ',
+          detail: p.description || p.content || '',
+          priorityScore: 55 + votes * 10
+        });
+        if (issue) collected.push(issue);
+      }
+    } catch {}
+
+    // 3. Learning Signals negative clusters
+    try {
+      const negatives = learningSignals?.listSignals?.({ vote: 'down', limit: 120 }) || [];
+      const clusters = new Map();
+      for (const sig of negatives) {
+        const key = String(sig.userNote || sig.taskCategory || 'general').trim() || 'general';
+        if (!clusters.has(key)) clusters.set(key, []);
+        clusters.get(key).push(sig);
+      }
+      for (const [reason, items] of clusters.entries()) {
+        if (items.length < minNegativeCount) continue;
+        const issue = this.reportIssue({
+          kind: 'friction',
+          severity: items.length >= 4 ? 'high' : 'medium',
+          source: 'learning_signals',
+          title: `Tối ưu trải nghiệm: ${reason} (${items.length}× 👎)`,
+          detail: items.slice(0, 3).map((x) => `- [${x.taskCategory}/${x.model}] ${x.promptExcerpt || ''}`).join('\n'),
+          priorityScore: 60 + items.length * 12
+        });
+        if (issue) collected.push(issue);
+      }
+    } catch {}
+
+    // Sort open backlog by priorityScore desc
+    const backlog = this.state.issues
+      .filter((i) => i.status === 'open' || i.status === 'failed')
+      .sort((a, b) => (b.priorityScore || 0) - (a.priorityScore || 0));
+
+    return { ok: true, imported: collected.length, backlog };
+  }
+
+  // =========================================================
+  // 2. Git Worktree Isolation + 3-Round Verification Gate
+  // =========================================================
+  async _createWorktree(issueId) {
+    const branch = `evolve/${issueId}`;
+    const wtRoot = fs.mkdtempSync(path.join(os.tmpdir(), `tunlink-${issueId}-`));
+    const wtDir = path.join(wtRoot, 'repo');
+    // Remove pre-existing branch if re-running same issue
+    try { await execGit(['worktree', 'prune'], this.repoRoot); } catch {}
+    try { await execGit(['branch', '-D', branch], this.repoRoot); } catch {}
+    await execGit(['worktree', 'add', '-b', branch, wtDir, 'HEAD'], this.repoRoot);
+    return { wtRoot, wtDir, branch };
+  }
+
+  async _cleanupWorktree(wtDir, branch) {
+    try {
+      if (wtDir) await execGit(['worktree', 'remove', '--force', wtDir], this.repoRoot);
+    } catch {}
+    try {
+      if (branch) await execGit(['branch', '-D', branch], this.repoRoot);
+    } catch {}
+    try {
+      if (wtDir) {
+        const parent = path.dirname(wtDir);
+        if (parent.includes('tunlink-')) fs.rmSync(parent, { recursive: true, force: true });
+      }
+    } catch {}
+  }
+
+  async _getWorktreeDiff(wtDir) {
+    try {
+      await execGit(['add', '-N', '.'], wtDir);
+      const { stdout } = await execGit(['diff', '--no-color'], wtDir);
+      return stdout.slice(0, 40000);
+    } catch {
+      return '';
+    }
+  }
+
+  async verifyCodebase(modifiedFiles = [], targetRoot = this.repoRoot) {
+    const root = path.resolve(targetRoot || this.repoRoot);
     const logs = [];
-    const jsTargets = new Set(['src/server.mjs', 'public/app.js', 'public/chat.js']);
+    const jsTargets = new Set();
+    for (const baseline of ['src/server.mjs', 'public/app.js', 'public/chat.js']) {
+      if (fs.existsSync(path.join(root, baseline))) jsTargets.add(baseline);
+    }
+    const testTargets = new Set();
     for (const rel of modifiedFiles) {
       if (/\.(mjs|js|cjs)$/i.test(rel)) jsTargets.add(rel);
+      if (/^tests\/.+\.test\.mjs$/i.test(rel)) testTargets.add(rel);
     }
 
     for (const rel of jsTargets) {
-      const full = path.resolve(ROOT_DIR, rel);
+      const full = path.resolve(root, rel);
       if (!fs.existsSync(full)) continue;
       try {
         await execFileAsync(process.execPath, ['--check', full], { timeout: 10000, windowsHide: true });
@@ -207,18 +533,40 @@ export class SelfEvolveManager {
       }
     }
 
-    // Verify package.json is valid JSON
-    try {
-      JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
-      logs.push('✅ package.json hợp lệ');
-    } catch (err) {
-      return { ok: false, logs, error: `package.json lỗi JSON: ${err.message}` };
+    const pkgFull = path.join(root, 'package.json');
+    if (fs.existsSync(pkgFull)) {
+      try {
+        JSON.parse(fs.readFileSync(pkgFull, 'utf8'));
+        logs.push('✅ package.json hợp lệ');
+      } catch (err) {
+        return { ok: false, logs, error: `package.json lỗi JSON: ${err.message}` };
+      }
     }
 
-    // Optional user-defined test command
+    for (const tRel of testTargets) {
+      const tFull = path.resolve(root, tRel);
+      if (!fs.existsSync(tFull)) continue;
+      try {
+        const childEnv = { ...process.env };
+        delete childEnv.NODE_TEST_CONTEXT;
+        const { stdout } = await execFileAsync(process.execPath, ['--test', tFull], {
+          cwd: root,
+          env: childEnv,
+          timeout: 45000,
+          windowsHide: true
+        });
+        logs.push(`✅ Test PASS (${tRel})`);
+        if (stdout) logs.push(stdout.slice(0, 400));
+      } catch (err) {
+        const msg = (err.stderr || err.stdout || err.message || 'Test fail').trim().slice(0, 500);
+        logs.push(`❌ Test FAIL (${tRel}): ${msg}`);
+        return { ok: false, logs, error: `Regression test ${tRel} thất bại: ${msg}` };
+      }
+    }
+
     const customCmd = this.state.settings.verifyCommand;
     if (customCmd) {
-      const res = await runShell(customCmd, ROOT_DIR, 60000);
+      const res = await runShell(customCmd, root, 60000);
       logs.push(`${res.exitCode === 0 ? '✅' : '❌'} Test (${customCmd}): exit=${res.exitCode}`);
       if (res.stdout) logs.push(res.stdout.slice(0, 500));
       if (res.exitCode !== 0) {
@@ -229,10 +577,11 @@ export class SelfEvolveManager {
     return { ok: true, logs };
   }
 
-  bumpProjectVersionFiles() {
-    const pkgPath = path.join(ROOT_DIR, 'package.json');
+  bumpProjectVersionFiles(targetRoot = this.repoRoot) {
+    const root = path.resolve(targetRoot || this.repoRoot);
+    const pkgPath = path.join(root, 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-    const srvPath = path.join(ROOT_DIR, 'src', 'server.mjs');
+    const srvPath = path.join(root, 'src', 'server.mjs');
     const srvRaw = fs.existsSync(srvPath) ? fs.readFileSync(srvPath, 'utf8') : '';
     const srvVerMatch = srvRaw.match(/(?:const|let)\s+APP_VERSION\s*=\s*'([^']+)';/);
     const srvVer = srvVerMatch ? srvVerMatch[1] : '5.1.0';
@@ -254,9 +603,353 @@ export class SelfEvolveManager {
   }
 
   // =========================================================
-  // 3. Full Self-Healing Loop: Diagnose -> Patch -> Test -> Rollback-on-Fail -> Publish GitHub!
+  // 3. Self-Evolve v2 Pipeline (Worktree + 3-Round Repair + Review/Canary)
   // =========================================================
-  async runSelfHealPipeline(issueId, { autoPublish = null } = {}) {
+  async runSelfHealV2(issueId, { mode = null, maxRounds = 3, autoPublish = null } = {}) {
+    if (this.fixingIssueId) {
+      throw new Error(`AI đang bận tự sửa sự cố ${this.fixingIssueId}. Vui lòng đợi hoàn tất.`);
+    }
+    const issue = this.state.issues.find((i) => i.id === issueId);
+    if (!issue) throw new Error(`Không tìm thấy log sự cố: ${issueId}`);
+    if (!this.swarm) throw new Error('AI Swarm chưa sẵn sàng để tự sửa mã nguồn.');
+
+    const effectiveMode = mode === 'canary' || mode === 'review' ? mode : (this.state.settings.mode || 'review');
+    const shouldPublish = autoPublish !== null ? Boolean(autoPublish) : Boolean(this.state.settings.autoPublishOnPass);
+    const roundsLimit = Math.max(1, Math.min(3, Number(maxRounds) || 3));
+    const runId = `heal-${crypto.randomBytes(4).toString('hex')}`;
+    const startedAt = Date.now();
+
+    this.fixingIssueId = issue.id;
+    issue.status = 'fixing';
+    issue.lastError = '';
+    this.save();
+
+    const runRec = {
+      id: runId,
+      issueId: issue.id,
+      issueTitle: issue.title,
+      mode: effectiveMode,
+      status: 'running',
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      steps: [],
+      modifiedFiles: [],
+      publishedCommit: '',
+      publishedVersion: ''
+    };
+    this.state.runs.unshift(runRec);
+    this.save();
+
+    let wt = null;
+    try {
+      wt = await this._createWorktree(issue.id);
+      issue.worktreeBranch = wt.branch;
+      issue.worktreeDir = wt.wtDir;
+      runRec.steps.push(`🌿 Tạo Git Worktree cô lập trên nhánh ${wt.branch}`);
+      const toolkit = createWorktreeToolkit(wt.wtDir);
+      const cfg = this.getConfig ? this.getConfig() : {};
+
+      // Step 1: Locate candidate files using grepSearch + repo tree
+      const files = listProjectFiles(wt.wtDir, 150).filter((f) => /^(src|public|tests)\//.test(f));
+      const hintHits = issue.title
+        ? toolkit.grepSearch(issue.title.split(/\s+/).slice(0, 3).join('|'), { maxMatches: 8 })
+        : [];
+      const locatePrompt = [
+        'Bạn là kỹ sư Self-Evolve v2 của dự án TunLink (Node.js ESM).',
+        `Sự cố [${issue.kind}/${issue.severity}] (${issue.source}): ${issue.title}`,
+        `Chi tiết: ${issue.detail || '(không có)'}`,
+        issue.stack ? `Stack:\n${issue.stack}` : '',
+        issue.fileHint ? `Gợi ý file: ${issue.fileHint}` : '',
+        hintHits.length ? `Grep hits:\n${hintHits.map((h) => `${h.file}:${h.line}: ${h.text}`).join('\n')}` : '',
+        `\nDanh sách file:\n${files.join('\n')}`,
+        '\nTrả về JSON: {"readFiles":["tối đa 3 đường dẫn"], "hypothesis":"..."}'
+      ].filter(Boolean).join('\n');
+
+      const locResp = await this.swarm.callNodeAi({
+        targetNodeId: cfg.leadAi?.nodeId || cfg.nodeId,
+        engine: cfg.leadAi?.engine || 'local-ai',
+        model: cfg.leadAi?.model || cfg.activeModel || '',
+        prompt: locatePrompt
+      });
+      const locJson = extractJsonObject(locResp.reply || '');
+      const candidateFiles = Array.isArray(locJson?.readFiles)
+        ? locJson.readFiles.slice(0, 3)
+        : (issue.fileHint ? [issue.fileHint] : []);
+
+      // Step 2: Up to 3 repair rounds inside isolated worktree!
+      const modifiedSet = new Set();
+      let lastVerify = { ok: false, logs: [], error: 'Chưa kiểm tra' };
+      let fixSummary = '';
+
+      for (let round = 1; round <= roundsLimit; round += 1) {
+        const contextBlocks = [];
+        for (const rel of candidateFiles) {
+          try {
+            const slice = toolkit.readLines(rel, 1, 220);
+            contextBlocks.push(`=== FILE: ${slice.path} (1-${slice.endLine}/${slice.totalLines}) ===\n${slice.content}`);
+          } catch {}
+        }
+
+        runRec.steps.push(`🛠️ Vòng sửa ${round}/${roundsLimit} trong Worktree...`);
+        const patchPrompt = [
+          `Bạn đang ở vòng sửa ${round}/${roundsLimit} trong Git Worktree cô lập (${wt.branch}).`,
+          `Sự cố: ${issue.title}`,
+          issue.detail ? `Chi tiết: ${issue.detail}` : '',
+          round > 1 ? `Lỗi kiểm thử vòng trước cần khắc phục:\n${lastVerify.error}\nLogs:\n${(lastVerify.logs || []).join('\n')}` : '',
+          contextBlocks.join('\n\n'),
+          'Trả về DUY NHẤT 1 JSON:',
+          '{',
+          '  "canFix": true,',
+          '  "summary": "Mô tả ngắn đã sửa gì",',
+          '  "edits": [{ "path": "src/...", "find": "đoạn code chính xác", "replace": "đoạn code mới" }],',
+          '  "regressionTest": { "path": "tests/auto-....test.mjs", "content": "tùy chọn: nội dung node:test kiểm chứng lỗi" }',
+          '}'
+        ].filter(Boolean).join('\n');
+
+        const patchResp = await this.swarm.callNodeAi({
+          targetNodeId: cfg.leadAi?.nodeId || cfg.nodeId,
+          engine: cfg.leadAi?.engine || 'local-ai',
+          model: cfg.leadAi?.model || cfg.activeModel || '',
+          prompt: patchPrompt
+        });
+        const plan = extractJsonObject(patchResp.reply || '');
+        if (!plan || !plan.canFix || !Array.isArray(plan.edits) || plan.edits.length === 0) {
+          if (round === 1) {
+            const reason = plan?.summary || 'AI chưa tạo được bản vá an toàn.';
+            await this._cleanupWorktree(wt.wtDir, wt.branch);
+            issue.worktreeBranch = '';
+            issue.worktreeDir = '';
+            issue.status = 'open';
+            issue.fixSummary = reason;
+            runRec.status = 'skipped';
+            runRec.steps.push(`ℹ️ ${reason}`);
+            runRec.finishedAt = new Date().toISOString();
+            this.save();
+            return { ok: false, skipped: true, message: reason, issue, run: runRec };
+          }
+          continue;
+        }
+
+        fixSummary = plan.summary || fixSummary;
+        for (const ed of plan.edits.slice(0, 6)) {
+          if (!ed?.path || typeof ed.find !== 'string' || typeof ed.replace !== 'string') continue;
+          const res = toolkit.applyExactEdit(ed.path, ed.find, ed.replace);
+          if (res.ok) {
+            modifiedSet.add(res.path);
+          } else {
+            runRec.steps.push(`⚠️ ${res.reason}`);
+          }
+        }
+        if (plan.regressionTest?.path && plan.regressionTest?.content) {
+          try {
+            const tRes = toolkit.createRegressionTest(plan.regressionTest.path, plan.regressionTest.content);
+            if (tRes.ok) modifiedSet.add(tRes.path);
+          } catch (tErr) {
+            runRec.steps.push(`⚠️ Bỏ qua regressionTest: ${tErr.message}`);
+          }
+        }
+
+        if (modifiedSet.size === 0) {
+          lastVerify = { ok: false, logs: [], error: 'Không áp dụng được đoạn edit nào.' };
+          continue;
+        }
+
+        issue.status = 'testing';
+        this.save();
+        lastVerify = await this.verifyCodebase([...modifiedSet], wt.wtDir);
+        issue.testOutput = (lastVerify.logs || []).join('\n');
+        if (lastVerify.ok) {
+          runRec.steps.push(`✅ Vòng ${round}: Test Gate ĐẠT!`);
+          break;
+        }
+        runRec.steps.push(`❌ Vòng ${round} Test FAIL: ${lastVerify.error}`);
+      }
+
+      const modifiedFiles = [...modifiedSet];
+      if (!lastVerify.ok || modifiedFiles.length === 0) {
+        await this._cleanupWorktree(wt.wtDir, wt.branch);
+        issue.worktreeBranch = '';
+        issue.worktreeDir = '';
+        issue.status = 'failed';
+        issue.lastError = `Thất bại sau ${roundsLimit} vòng sửa (Worktree đã dọn sạch, code chính không bị ảnh hưởng): ${lastVerify.error}`;
+        runRec.status = 'rolled-back';
+        runRec.finishedAt = new Date().toISOString();
+        this.save();
+        return { ok: false, rolledBack: true, error: issue.lastError, issue, run: runRec };
+      }
+
+      issue.fixSummary = fixSummary || `Đã sửa ${modifiedFiles.length} file trong Worktree.`;
+      issue.modifiedFiles = modifiedFiles;
+      issue.reviewDiff = await this._getWorktreeDiff(wt.wtDir);
+      runRec.modifiedFiles = modifiedFiles;
+
+      if (effectiveMode === 'review') {
+        issue.status = 'awaiting_review';
+        runRec.status = 'awaiting_review';
+        runRec.steps.push(`👀 Sẵn sàng duyệt Diff trong Worktree ${wt.branch} trước khi merge vào main.`);
+        runRec.finishedAt = new Date().toISOString();
+        this.save();
+        return { ok: true, awaitingReview: true, issue, run: runRec };
+      }
+
+      // Canary auto-merge mode
+      return await this._finalizeMergeFromWorktree(issue, runRec, {
+        wtDir: wt.wtDir,
+        branch: wt.branch,
+        canary: true,
+        shouldPublish,
+        startedAt
+      });
+    } catch (err) {
+      if (wt) await this._cleanupWorktree(wt.wtDir, wt.branch);
+      issue.worktreeBranch = '';
+      issue.worktreeDir = '';
+      issue.status = 'failed';
+      issue.lastError = err.message;
+      runRec.status = 'error';
+      runRec.steps.push(`❌ Lỗi (Worktree đã dọn an toàn): ${err.message}`);
+      runRec.finishedAt = new Date().toISOString();
+      this.save();
+      return { ok: false, error: err.message, issue, run: runRec };
+    } finally {
+      this.fixingIssueId = null;
+    }
+  }
+
+  async _finalizeMergeFromWorktree(issue, runRec, { wtDir, branch, canary = false, shouldPublish = false, startedAt = Date.now() }) {
+    const commitMsg = `fix(evolve): ${issue.title.slice(0, 72)}`;
+    await execGit(['add', '-A'], wtDir);
+    await execGit(['commit', '-m', commitMsg], wtDir);
+    await execGit(['merge', '--no-ff', branch, '-m', `merge(evolve): ${issue.id}`], this.repoRoot);
+    const { stdout: headHash } = await execGit(['rev-parse', '--short', 'HEAD'], this.repoRoot);
+    const mergeCommit = headHash.trim();
+
+    await this._cleanupWorktree(wtDir, branch);
+    issue.worktreeBranch = '';
+    issue.worktreeDir = '';
+    issue.status = 'verified';
+
+    if (canary) {
+      this._ensureDir();
+      const canaryState = {
+        issueId: issue.id,
+        mergeCommit,
+        startedAt: new Date().toISOString(),
+        windowMs: CANARY_WINDOW_MS,
+        status: 'monitoring'
+      };
+      fs.writeFileSync(this.canaryPath, JSON.stringify(canaryState, null, 2), 'utf8');
+      runRec.steps.push(`🐤 Canary Auto-Merge (${mergeCommit}) — Watchdog giám sát 5 phút.`);
+    }
+
+    if (shouldPublish && this.autoPush) {
+      let nextVer = '';
+      if (this.state.settings.autoBumpVersion) {
+        const bumped = this.bumpProjectVersionFiles(this.repoRoot);
+        nextVer = bumped.nextVer;
+        runRec.steps.push(`🏷️ Nâng phiên bản: v${bumped.oldVer} → v${nextVer}`);
+      }
+      const pubRes = await this.autoPush.pushNow({ trigger: 'self-evolve', customMessage: `${commitMsg}${nextVer ? ` (v${nextVer})` : ''}` });
+      if (pubRes.ok && pubRes.pushed) {
+        issue.status = 'published';
+        issue.publishedCommit = pubRes.commit || mergeCommit;
+        issue.publishedVersion = nextVer;
+        runRec.publishedCommit = issue.publishedCommit;
+        runRec.publishedVersion = nextVer;
+      }
+    }
+
+    runRec.status = issue.status;
+    runRec.finishedAt = new Date().toISOString();
+    this.save();
+
+    if (this.localMemory && typeof this.localMemory.addMemory === 'function') {
+      await this.localMemory.addMemory({
+        title: `Self-Evolve Fix: ${issue.title.slice(0, 80)}`,
+        content: `${issue.fixSummary}\nFiles: ${(issue.modifiedFiles || []).join(', ')}`,
+        source: 'self_evolve',
+        sourceRef: issue.id,
+        tags: ['fix', 'evolve']
+      }).catch(() => {});
+    }
+
+    try {
+      this.worklog?.addReport({
+        nodeId: this.getConfig?.()?.nodeId || '',
+        nodeName: this.getConfig?.()?.nodeName || 'Hub',
+        agent: 'Self-Evolve v2',
+        engine: 'self-evolve',
+        title: `Tự sửa (${canary ? 'Canary' : 'Review'}): ${issue.title.slice(0, 80)}`,
+        report: `${issue.fixSummary}\nFiles: ${(issue.modifiedFiles || []).join(', ')}`,
+        status: 'done',
+        durationMs: Date.now() - startedAt,
+        modifiedFiles: issue.modifiedFiles,
+        source: 'self-evolve'
+      });
+    } catch {}
+
+    return { ok: true, mergeCommit, issue, run: runRec };
+  }
+
+  getReviewDiff(issueId) {
+    const issue = this.state.issues.find((i) => i.id === issueId);
+    if (!issue) throw new Error(`Không tìm thấy sự cố: ${issueId}`);
+    return {
+      ok: true,
+      issueId: issue.id,
+      status: issue.status,
+      branch: issue.worktreeBranch,
+      modifiedFiles: issue.modifiedFiles || [],
+      diff: issue.reviewDiff || ''
+    };
+  }
+
+  async approveReviewAndMerge(issueId, { autoPublish = null, canary = false } = {}) {
+    const issue = this.state.issues.find((i) => i.id === issueId);
+    if (!issue) throw new Error(`Không tìm thấy sự cố: ${issueId}`);
+    if (issue.status !== 'awaiting_review' || !issue.worktreeDir || !issue.worktreeBranch) {
+      throw new Error('Sự cố không ở trạng thái chờ duyệt Worktree.');
+    }
+    const shouldPublish = autoPublish !== null ? Boolean(autoPublish) : Boolean(this.state.settings.autoPublishOnPass);
+    const runRec = this.state.runs.find((r) => r.issueId === issueId) || { id: `merge-${Date.now()}`, issueId, issueTitle: issue.title, steps: [] };
+    return await this._finalizeMergeFromWorktree(issue, runRec, {
+      wtDir: issue.worktreeDir,
+      branch: issue.worktreeBranch,
+      canary,
+      shouldPublish
+    });
+  }
+
+  async discardReview(issueId) {
+    const issue = this.state.issues.find((i) => i.id === issueId);
+    if (!issue) throw new Error(`Không tìm thấy sự cố: ${issueId}`);
+    if (issue.worktreeDir || issue.worktreeBranch) {
+      await this._cleanupWorktree(issue.worktreeDir, issue.worktreeBranch);
+    }
+    issue.worktreeDir = '';
+    issue.worktreeBranch = '';
+    issue.reviewDiff = '';
+    issue.status = 'open';
+    issue.lastError = 'Người dùng đã hủy bản vá chờ duyệt.';
+    this.save();
+    return { ok: true, issue };
+  }
+
+  async checkCanaryWatchdog({ healthOk = true, nowMs = Date.now(), revertFn = null } = {}) {
+    return await evaluateCanaryWatchdog({
+      dataDir: this.dataDir,
+      repoRoot: this.repoRoot,
+      healthOk,
+      nowMs,
+      revertFn
+    });
+  }
+
+  // Backward-compatible entrypoint; uses legacy in-place flow when repo has no git HEAD, or worktree v2 when git repo + mode specified
+  async runSelfHealPipeline(issueId, { autoPublish = null, mode = null } = {}) {
+    if (mode === 'review' || mode === 'canary') {
+      return await this.runSelfHealV2(issueId, { mode, autoPublish });
+    }
     if (this.fixingIssueId) {
       throw new Error(`AI đang bận tự sửa sự cố ${this.fixingIssueId}. Vui lòng đợi hoàn tất.`);
     }
@@ -272,7 +965,7 @@ export class SelfEvolveManager {
     issue.lastError = '';
     this.save();
 
-    const rollbackMap = new Map(); // absPath -> Buffer | null (null means newly created)
+    const rollbackMap = new Map();
     const runRec = {
       id: runId,
       issueId: issue.id,
@@ -301,10 +994,9 @@ export class SelfEvolveManager {
     };
 
     try {
-      const files = listProjectFiles(ROOT_DIR, 140).filter((f) => /^(src|public)\//.test(f));
+      const files = listProjectFiles(this.repoRoot, 140).filter((f) => /^(src|public)\//.test(f));
       const cfg = this.getConfig ? this.getConfig() : {};
 
-      // Step 1: Ask AI to select relevant files to inspect (keep prompt compact & accurate!)
       runRec.steps.push('🔍 AI đang phân tích log lỗi & định vị file nguồn...');
       const locatePrompt = [
         'Bạn là kỹ sư tự sửa lỗi (Self-Healing Engineer) của dự án Node.js ESM TunLink.',
@@ -328,23 +1020,17 @@ export class SelfEvolveManager {
         ? locJson.readFiles.slice(0, 3)
         : (issue.fileHint ? [issue.fileHint] : []);
 
-      // Load file contents (capped for safe context size)
       const contextBlocks = [];
       for (const rel of candidateFiles) {
         try {
-          const { clean, full } = safeRepoPath(rel);
+          const { clean, full } = safeRepoPath(rel, this.repoRoot);
           if (fs.existsSync(full) && fs.statSync(full).isFile()) {
             const raw = fs.readFileSync(full, 'utf8');
-            if (raw.length <= 45000) {
-              contextBlocks.push(`=== FILE: ${clean} ===\n${raw}`);
-            } else {
-              contextBlocks.push(`=== FILE: ${clean} (first 25KB) ===\n${raw.slice(0, 25000)}`);
-            }
+            contextBlocks.push(raw.length <= 45000 ? `=== FILE: ${clean} ===\n${raw}` : `=== FILE: ${clean} (first 25KB) ===\n${raw.slice(0, 25000)}`);
           }
         } catch {}
       }
 
-      // Step 2: Ask AI to generate minimal targeted search-and-replace edits!
       runRec.steps.push(`🧠 AI đang đề xuất bản vá cho ${candidateFiles.length} file (${candidateFiles.join(', ') || 'tự chọn'})...`);
       const patchPrompt = [
         'Bạn là kỹ sư tự sửa lỗi (Self-Healing Engineer) của dự án TunLink.',
@@ -385,11 +1071,10 @@ export class SelfEvolveManager {
         return { ok: false, skipped: true, message: reason, issue, run: runRec };
       }
 
-      // Step 3: Apply search-and-replace edits with full rollback backup
       const modifiedFiles = [];
       for (const ed of patchPlan.edits.slice(0, 6)) {
         if (!ed?.path || typeof ed.find !== 'string' || typeof ed.replace !== 'string' || !ed.find) continue;
-        const { clean, full } = safeRepoPath(ed.path);
+        const { clean, full } = safeRepoPath(ed.path, this.repoRoot);
         if (!fs.existsSync(full)) continue;
         const orig = fs.readFileSync(full, 'utf8');
         if (!orig.includes(ed.find)) {
@@ -397,8 +1082,7 @@ export class SelfEvolveManager {
           continue;
         }
         if (!rollbackMap.has(full)) rollbackMap.set(full, Buffer.from(orig, 'utf8'));
-        const next = orig.replace(ed.find, ed.replace);
-        fs.writeFileSync(full, next, 'utf8');
+        fs.writeFileSync(full, orig.replace(ed.find, ed.replace), 'utf8');
         if (!modifiedFiles.includes(clean)) modifiedFiles.push(clean);
       }
 
@@ -412,11 +1096,10 @@ export class SelfEvolveManager {
         return { ok: false, error: issue.lastError, issue, run: runRec };
       }
 
-      // Step 4: Automated Syntax & Test Verification!
       issue.status = 'testing';
       this.save();
       runRec.steps.push(`🧪 Đang chạy kiểm tra cú pháp & test cho: ${modifiedFiles.join(', ')}...`);
-      const ver = await this.verifyCodebase(modifiedFiles);
+      const ver = await this.verifyCodebase(modifiedFiles, this.repoRoot);
       issue.testOutput = (ver.logs || []).join('\n');
 
       if (!ver.ok) {
@@ -436,15 +1119,14 @@ export class SelfEvolveManager {
       issue.status = 'verified';
       runRec.modifiedFiles = modifiedFiles;
 
-      // Step 5: Optional Version Bump & Publish to GitHub for ALL machines to auto-update!
       if (shouldPublish && this.autoPush) {
         let nextVer = '';
         if (this.state.settings.autoBumpVersion) {
-          const pkgFull = path.join(ROOT_DIR, 'package.json');
-          const srvFull = path.join(ROOT_DIR, 'src', 'server.mjs');
+          const pkgFull = path.join(this.repoRoot, 'package.json');
+          const srvFull = path.join(this.repoRoot, 'src', 'server.mjs');
           if (!rollbackMap.has(pkgFull) && fs.existsSync(pkgFull)) rollbackMap.set(pkgFull, fs.readFileSync(pkgFull));
           if (!rollbackMap.has(srvFull) && fs.existsSync(srvFull)) rollbackMap.set(srvFull, fs.readFileSync(srvFull));
-          const bumped = this.bumpProjectVersionFiles();
+          const bumped = this.bumpProjectVersionFiles(this.repoRoot);
           nextVer = bumped.nextVer;
           runRec.steps.push(`🏷️ Đã nâng phiên bản: v${bumped.oldVer} → v${nextVer}`);
         }
@@ -466,6 +1148,16 @@ export class SelfEvolveManager {
       runRec.status = issue.status === 'published' ? 'published' : 'verified';
       runRec.finishedAt = new Date().toISOString();
       this.save();
+
+      if (this.localMemory && typeof this.localMemory.addMemory === 'function') {
+        await this.localMemory.addMemory({
+          title: `Self-Evolve Fix: ${issue.title.slice(0, 80)}`,
+          content: `${issue.fixSummary}\nFiles: ${modifiedFiles.join(', ')}`,
+          source: 'self_evolve',
+          sourceRef: issue.id,
+          tags: ['fix', 'evolve']
+        }).catch(() => {});
+      }
 
       try {
         this.worklog?.addReport({

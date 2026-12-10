@@ -1071,7 +1071,7 @@ function buildWorklogIncidentPromptBlock(worklog) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -1104,6 +1104,9 @@ export class SwarmOrchestrator {
     this.runVmClusterOperation = runVmClusterOperation;
     this.getToolsStatus = getToolsStatus || (() => defaultGetToolsStatus());
     this.obsidianVault = obsidianVault;
+    this.learningSignals = learningSignals;
+    this.localMemory = localMemory;
+    this.loraTrainer = loraTrainer;
     this.cancelledJobs = new Set();
     this.activeJobIds = new Set();
     this.autoTitlingConvIds = new Set();
@@ -3172,7 +3175,8 @@ export class SwarmOrchestrator {
         maxRepairRounds,
         onProgress,
         onDownload,
-        onDelta
+        onDelta,
+        localMemory: this.localMemory
       });
     }
 
@@ -3416,6 +3420,7 @@ export class SwarmOrchestrator {
   async submitChatRequest({ text, mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', nasFolder = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '', workflowOverride = null }) {
     const cleanText = String(text || '').trim();
     if (!cleanText) throw new Error('Vui lòng nhập nội dung yêu cầu.');
+    try { this.loraTrainer?.notifyUserChatStarted?.(); } catch {}
 
     const cfg = this.getConfig() || {};
     const hasSwarms = Boolean(cfg.swarms && typeof cfg.swarms === 'object' && Object.keys(cfg.swarms).length > 0);
@@ -3723,6 +3728,8 @@ export class SwarmOrchestrator {
       jobId,
       meta: { status: job.status, routingReason: finalRoutingReason, workflowPreset: job.workflow.presetName }
     });
+    job.assistantMessageId = assistantMsg?.id || '';
+    this.saveJobs();
 
     // Run asynchronously so Mobile & Web UI receive live streaming status updates!
     this.activeJobIds.add(job.id);
@@ -3738,6 +3745,21 @@ export class SwarmOrchestrator {
           text: `❌ Lỗi: ${job.error}`,
           meta: { status: 'error' }
         });
+        try {
+          this.learningSignals?.recordInteraction({
+            conversationId: job.conversationId,
+            messageId: job.assistantMessageId || '',
+            nodeId: job.leadAi?.nodeId || '',
+            engine: job.leadAi?.engine || 'local-ai',
+            model: job.leadAi?.model || '',
+            numCtx: Number(cfg.ollamaNumCtx) || 0,
+            latencyMs: Math.max(0, Date.now() - new Date(job.startedAt).getTime()),
+            escalated: Boolean(job.escalatedFrom),
+            error: job.error,
+            promptExcerpt: job.instruction,
+            replyExcerpt: ''
+          });
+        } catch {}
         try { this.onJobFinished?.(job); } catch {}
       })
       .finally(() => {
@@ -4026,6 +4048,13 @@ export class SwarmOrchestrator {
       const incidentHint = buildWorklogIncidentPromptBlock(this.worklog);
       const authOtpHint = buildAuthOtpPromptBlock(this.aiPool);
       const nasPromptBlock = buildNasContextPromptBlock(nasHydrated);
+      let memoryHint = '';
+      if (this.localMemory && typeof this.localMemory.buildPromptContext === 'function') {
+        try {
+          const memRes = await this.localMemory.buildPromptContext(job.instruction, { projectKey: jobWorkspaceKey, topK: 3, maxTokens: 1500 });
+          memoryHint = typeof memRes === 'string' ? memRes : (memRes?.context || '');
+        } catch {}
+      }
       this.pushJobStep(job, 'analyze', '🧠 Phân tích yêu cầu & ngữ cảnh', 'running', job.leadAi.nodeName);
       this.updateChatByJobId(job.id, {
         text: '⏳ Đang phân tích yêu cầu và chuẩn bị câu trả lời...',
@@ -4046,7 +4075,7 @@ export class SwarmOrchestrator {
       const directMessages = [
         {
           role: 'system',
-          content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${toolsHint ? `\n\n${toolsHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}${authOtpHint ? `\n\n${authOtpHint}` : ''}${incidentHint ? `\n\n${incidentHint}` : ''}${skillsRulesHint ? `\n\n${skillsRulesHint}` : ''}`
+          content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${toolsHint ? `\n\n${toolsHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}${authOtpHint ? `\n\n${authOtpHint}` : ''}${incidentHint ? `\n\n${incidentHint}` : ''}${skillsRulesHint ? `\n\n${skillsRulesHint}` : ''}${memoryHint ? `\n\n${memoryHint}` : ''}`
         },
         ...recentContext
       ];
@@ -4359,6 +4388,21 @@ export class SwarmOrchestrator {
       this.saveJobs();
       this.updateChatByJobId(job.id, { text: finalReply, meta: { status: 'done', steps: job.progressSteps || [] } });
       this.scheduleAutoTitleConversation(job.conversationId, { leadAi: job.leadAi, roster });
+      try {
+        this.learningSignals?.recordInteraction({
+          conversationId: job.conversationId,
+          messageId: job.assistantMessageId || '',
+          nodeId: res.nodeId || job.leadAi.nodeId,
+          engine: res.engine || job.leadAi.engine,
+          model: res.model || job.leadAi.model,
+          numCtx: Number(cfg.ollamaNumCtx) || 0,
+          latencyMs: Math.max(0, Date.now() - new Date(job.startedAt).getTime()),
+          escalated: Boolean(job.escalatedFrom),
+          error: null,
+          promptExcerpt: job.instruction,
+          replyExcerpt: finalReply
+        });
+      } catch {}
       try { this.onJobFinished?.(job); } catch {}
       try {
         this.worklog?.addReport({
@@ -5651,6 +5695,21 @@ export class SwarmOrchestrator {
       }
     });
     this.scheduleAutoTitleConversation(job.conversationId, { leadAi: job.leadAi, roster });
+    try {
+      this.learningSignals?.recordInteraction({
+        conversationId: job.conversationId,
+        messageId: job.assistantMessageId || '',
+        nodeId: job.leadAi?.nodeId || '',
+        engine: job.leadAi?.engine || 'local-ai',
+        model: job.leadAi?.model || '',
+        numCtx: Number(cfg.ollamaNumCtx) || 0,
+        latencyMs: Math.max(0, Date.now() - new Date(job.startedAt).getTime()),
+        escalated: Boolean(job.plannerEscalated),
+        error: finalStatus === 'error' ? (job.error || 'Swarm error') : null,
+        promptExcerpt: job.instruction,
+        replyExcerpt: job.finalSummary
+      });
+    } catch {}
     try { this.obsidianVault?.recordSwarmJob(job); } catch {}
     try { this.onJobFinished?.(job); } catch {}
     try {

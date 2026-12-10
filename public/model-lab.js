@@ -14,6 +14,7 @@
   ];
 
   const ROTATION_MODES = {
+    bandit_adaptive: '🧠 Tự học từ trải nghiệm thực tế — Thompson Sampling',
     auto_smart: '🧠 Tự động cân bằng thông minh',
     speed_first: '⚡ Ưu tiên tốc độ nhanh nhất',
     quality_first: '🏆 Ưu tiên chất lượng cao nhất',
@@ -1787,6 +1788,46 @@
     }
   }
 
+  async function refreshBanditRankings() {
+    const box = $('mlab-bandit-rankings');
+    if (!box) return;
+    try {
+      const data = await apiJson('/api/bandit/state');
+      const byCat = data?.byCategory || {};
+      const cats = Object.keys(byCat);
+      if (cats.length === 0) {
+        box.innerHTML = '<div class="mlab-empty">Chưa có dữ liệu tự học từ phản hồi 👍/👎. Hãy chat và chấm 👍/👎 để Bandit tự học!</div>';
+        return;
+      }
+      const catNames = { coding: '💻 Coding', reasoning: '🧠 Suy luận', vision: '👁️ Vision', fast_chat: '💬 Chat nhanh' };
+      box.innerHTML = cats.map((cat) => {
+        const rows = (byCat[cat] || []).slice(0, 5);
+        return `
+          <div class="mlab-bandit-cat" style="margin-bottom:8px;">
+            <div class="small-text" style="font-weight:700;margin-bottom:4px;">${esc(catNames[cat] || cat)}</div>
+            ${rows.map((r, idx) => `
+              <div class="mlab-history-row" style="display:flex;justify-content:space-between;gap:8px;padding:4px 8px;border-radius:8px;background:rgba(15,23,42,0.5);margin-bottom:3px;font-size:0.8rem;">
+                <span>#${idx + 1} <strong>${esc(r.model)}</strong> <span class="muted">(${esc(r.runtime || 'ollama')} • ${esc(findNodeName(state.nodes, r.nodeId) || r.nodeId || 'local')})</span></span>
+                <span>🏆 <strong>${esc(r.winRate)}%</strong> <span class="muted">(${esc(r.wins)}👍 / ${esc(r.losses)}👎 • ${esc(r.observations)} lượt)</span></span>
+              </div>
+            `).join('')}
+          </div>`;
+      }).join('');
+    } catch {
+      // ignore optional refresh error
+    }
+  }
+
+  async function resetBanditLearningData() {
+    try {
+      await apiJson('/api/bandit/reset', { method: 'POST', body: '{}' });
+      toast('🔄 Đã reset dữ liệu học Contextual Bandit về mặc định.');
+      await refreshBanditRankings();
+    } catch (err) {
+      toast(`❌ Lỗi reset dữ liệu học: ${err.message}`);
+    }
+  }
+
   function collectRotationConfigFromDom() {
     const pins = {};
     document.querySelectorAll('#mlab-rotation-task-grid .mlab-pin-select').forEach((sel) => {
@@ -2059,6 +2100,10 @@
     $('mlab-rot-cross-node')?.addEventListener('change', saveRotationConfig);
     $('mlab-btn-rot-recommend')?.addEventListener('click', () => recommendRotation(false));
     $('mlab-btn-rot-apply')?.addEventListener('click', () => recommendRotation(true));
+    $('mlab-btn-bandit-reset')?.addEventListener('click', resetBanditLearningData);
+    $('mlab-btn-dataset-export')?.addEventListener('click', exportTrainingDataset);
+    $('mlab-btn-lora-prepare')?.addEventListener('click', prepareLoraJob);
+    $('mlab-btn-lora-abort')?.addEventListener('click', abortLoraTraining);
     $('mlab-rot-prompt-input')?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -2070,10 +2115,141 @@
   // =========================================================================
   // Public Hooks (called by app.js)
   // =========================================================================
+  async function refreshDatasetAndLora() {
+    try {
+      const [dsRes, loraRes] = await Promise.all([
+        fetch('/api/dataset/state'),
+        fetch('/api/lora/state')
+      ]);
+      const ds = dsRes.ok ? await dsRes.json() : null;
+      const lora = loraRes.ok ? await loraRes.json() : null;
+
+      const warnEl = $('mlab-dataset-warning');
+      const dsListEl = $('mlab-dataset-list');
+      if (ds && dsListEl) {
+        const datasets = ds.datasets || [];
+        const latestWarn = datasets[0]?.warning || '';
+        if (warnEl) {
+          warnEl.textContent = latestWarn ? `⚠️ ${latestWarn}` : '';
+          warnEl.classList.toggle('hidden', !latestWarn);
+        }
+        dsListEl.innerHTML = datasets.length === 0
+          ? '<div class="mlab-empty">Chưa có Dataset nào được xuất.</div>'
+          : datasets.slice(0, 6).map((d) => `
+            <div class="file-item">
+              <div style="min-width:0;">
+                <strong>${esc(d.filename || d.id)}</strong>
+                <span class="pill pill-idle">${esc(d.format)} • ${d.count} mẫu</span>
+                ${d.warning ? '<span class="pill pill-busy">&lt; 200 mẫu</span>' : '<span class="pill pill-ok">Đạt ngưỡng train</span>'}
+              </div>
+              <span class="muted small-text">${d.skippedDuplicates ? `Bỏ ${d.skippedDuplicates} trùng` : ''}</span>
+            </div>
+          `).join('');
+      }
+
+      const gpuPill = $('mlab-lora-gpu-pill');
+      if (gpuPill && lora?.gpu) {
+        const g = lora.gpu;
+        gpuPill.textContent = g.available
+          ? `GPU ${g.utilPct}% • ${g.ready ? 'Rảnh sẵn sàng train' : `Rảnh ${Math.round((g.idleElapsedMs || 0) / 1000)}s`}`
+          : 'GPU: Chưa phát hiện NVIDIA';
+        gpuPill.className = `pill ${g.ready ? 'pill-ok' : 'pill-idle'}`;
+      }
+
+      const jobsEl = $('mlab-lora-jobs-list');
+      if (jobsEl && lora) {
+        const jobs = lora.jobs || [];
+        jobsEl.innerHTML = jobs.length === 0
+          ? '<div class="mlab-empty">Chưa có job LoRA nào.</div>'
+          : jobs.slice(0, 6).map((j) => `
+            <div class="file-item">
+              <div style="min-width:0;">
+                <strong>${esc(j.ollamaModel)}</strong>
+                <span class="pill ${j.status === 'promoted' ? 'pill-ok' : j.status === 'running' ? 'pill-blue' : 'pill-idle'}">${esc(j.status)}</span>
+                <div class="proj-path">Base: <code>${esc(j.baseModel)}</code> • Rank ${j.rank}${j.candidateScore != null ? ` • Score: ${j.candidateScore} vs ${j.baselineScore}` : ''}</div>
+              </div>
+              <div class="btn-group">
+                <button type="button" class="btn btn-xs btn-primary" onclick="window._startLoraJob('${esc(j.id)}', false)">🚀 Train khi rảnh</button>
+                <button type="button" class="btn btn-xs btn-secondary" onclick="window._evaluateLoraJob('${esc(j.id)}')">🏆 Chấm &amp; Promote</button>
+              </div>
+            </div>
+          `).join('');
+      }
+    } catch {}
+  }
+
+  async function exportTrainingDataset() {
+    const format = $('mlab-dataset-format')?.value || 'sharegpt';
+    const res = await fetch('/api/dataset/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ format })
+    });
+    const data = await res.json();
+    if (res.ok && data.ok) {
+      toast(data.warning ? `📦 Xuất ${data.count} mẫu (${data.format}). ⚠️ ${data.warning}` : `✅ Đã xuất ${data.count} mẫu (${data.format})!`);
+      refreshDatasetAndLora();
+    } else {
+      toast(`❌ ${data.error || 'Lỗi xuất Dataset'}`);
+    }
+  }
+
+  async function prepareLoraJob() {
+    const baseModel = $('mlab-lora-base')?.value.trim() || 'qwen2.5-coder:7b';
+    const tag = $('mlab-lora-tag')?.value.trim() || '';
+    const res = await fetch('/api/lora/prepare', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ baseModel, tag })
+    });
+    const data = await res.json();
+    if (res.ok && data.ok) {
+      toast(`⚙️ Đã tạo scripts train QLoRA & Modelfile (${data.job?.ollamaModel})!`);
+      refreshDatasetAndLora();
+    } else {
+      toast(`❌ ${data.error || 'Lỗi tạo job LoRA'}`);
+    }
+  }
+
+  async function abortLoraTraining() {
+    const res = await fetch('/api/lora/abort', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const data = await res.json();
+    toast(data.aborted ? '⛔ Đã dừng tiến trình LoRA training.' : 'ℹ️ Không có job training nào đang chạy.');
+    refreshDatasetAndLora();
+  }
+
+  window._startLoraJob = async function (jobId, force = false) {
+    const res = await fetch('/api/lora/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId, force })
+    });
+    const data = await res.json();
+    if (res.ok && data.started) {
+      toast('🚀 Đã bắt đầu huấn luyện QLoRA!');
+    } else {
+      toast(`⏳ ${data.message || data.error || 'GPU chưa đạt ngưỡng rảnh 10 phút'}`);
+    }
+    refreshDatasetAndLora();
+  };
+
+  window._evaluateLoraJob = async function (jobId) {
+    const res = await fetch('/api/lora/evaluate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId })
+    });
+    const data = await res.json();
+    toast(data.promoted ? `🏆 Đã Promote model ${data.promotedModel}!` : `⚠️ ${data.error || data.job?.error || 'Chưa đạt điểm promote'}`);
+    refreshDatasetAndLora();
+  };
+
   window.onModelLabTabShown = function () {
     bindEventsOnce();
     state.visible = true;
     refreshOverview(false, true).finally(() => {
+      refreshBanditRankings();
+      refreshDatasetAndLora();
       scheduleNextPoll();
     });
   };

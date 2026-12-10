@@ -11828,6 +11828,17 @@ function renderQuickChat() {
     const ts = m.updatedAt || m.createdAt;
     const timeStr = ts ? new Date(ts).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
     const latestMark = m.id === latestId ? ' 🆕' : '';
+    const isDoneAssistant = !isUser && m.meta?.status !== 'running' && m.meta?.status !== 'planning' && String(m.text || '').trim();
+    const curVote = qchatVotesByMsgId[m.id]?.vote || '';
+    const voteHtml = isDoneAssistant
+      ? `<div class="qchat-vote-row">
+          <button type="button" class="qchat-vote-btn ${curVote === 'up' ? 'active-up' : ''}" onclick="submitQuickChatFeedback('${escapeJsAttr(m.id)}', 'up')" title="Hài lòng">👍</button>
+          <button type="button" class="qchat-vote-btn ${curVote === 'down' ? 'active-down' : ''}" onclick="toggleQuickChatDislike('${escapeJsAttr(m.id)}')" title="Chưa ổn">👎</button>
+          <span class="qchat-dislike-wrap ${qchatOpenDislikeMsgId === m.id ? '' : 'hidden'}">
+            ${['Sai nội dung', 'Quá chậm', 'Hết ngữ cảnh', 'Lỗi điều phối'].map((r) => `<button type="button" class="qchat-dislike-chip" onclick="submitQuickChatFeedback('${escapeJsAttr(m.id)}', 'down', '${escapeJsAttr(r)}')">${escapeHtml(r)}</button>`).join('')}
+          </span>
+        </div>`
+      : '';
     return `
       <div class="qchat-msg ${isUser ? 'role-user' : 'role-assistant'}">
         <div class="qchat-msg-head">
@@ -11835,6 +11846,7 @@ function renderQuickChat() {
           <span>${escapeHtml(timeStr)}${latestMark}</span>
         </div>
         <div>${escapeHtml((m.text || '').slice(0, 750))}${(m.text || '').length > 750 ? '…' : ''}</div>
+        ${voteHtml}
       </div>`;
   }).join('');
   requestAnimationFrame(() => { msgBox.scrollTop = msgBox.scrollHeight; });
@@ -11865,6 +11877,37 @@ function renderQuickChat() {
     qchatLastSpokenFp = spFp;
   }
 }
+
+const qchatVotesByMsgId = {};
+let qchatOpenDislikeMsgId = '';
+
+window.toggleQuickChatDislike = function (msgId) {
+  qchatOpenDislikeMsgId = qchatOpenDislikeMsgId === msgId ? '' : msgId;
+  lastQchatMsgFp = '';
+  renderQuickChat();
+};
+
+window.submitQuickChatFeedback = async function (msgId, vote, note = '') {
+  try {
+    const res = await fetch('/api/learning/feedback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messageId: msgId, vote, note })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      showToast(`❌ ${err.error || 'Lỗi gửi phản hồi'}`);
+      return;
+    }
+    qchatVotesByMsgId[msgId] = { vote, note };
+    qchatOpenDislikeMsgId = '';
+    lastQchatMsgFp = '';
+    renderQuickChat();
+    showToast(vote === 'up' ? '👍 Đã ghi nhận đánh giá tốt!' : `👎 Đã ghi nhận (${note || 'Cần cải thiện'})!`);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
 
 document.getElementById('qchat-lead-select')?.addEventListener('change', async (e) => {
   const val = String(e.target.value || '');
@@ -15086,9 +15129,14 @@ function renderSelfEvolve() {
   setChk('evo-set-bump', s.autoBumpVersion !== false);
   const cmdEl = document.getElementById('evo-set-cmd');
   if (cmdEl && document.activeElement !== cmdEl) cmdEl.value = s.verifyCommand || '';
+  const modeEl = document.getElementById('evo-set-mode');
+  if (modeEl && document.activeElement !== modeEl) modeEl.value = s.mode || 'review';
 
   const listEl = document.getElementById('evolve-issues-list');
   if (!listEl) return;
+  if (typeof window.refreshMemoryRagUi === 'function') {
+    window.refreshMemoryRagUi(false);
+  }
   const issues = evo.issues || [];
   if (issues.length === 0) {
     listEl.innerHTML = '<p class="muted small-text">Chưa có log lỗi hay điểm khó chịu nào. Khi phát sinh lỗi (hoặc khi bạn báo ở trên / qua <code>/bug</code> trên Telegram/Discord), AI sẽ ghi nhận ở đây để tự sửa, test và Publish GitHub!</p>';
@@ -15099,6 +15147,7 @@ function renderSelfEvolve() {
     open: { cls: 'pill-busy', label: '🟡 Chờ sửa' },
     fixing: { cls: 'pill-blue', label: '🛠️ AI đang sửa...' },
     testing: { cls: 'pill-blue', label: '🧪 Đang Test...' },
+    awaiting_review: { cls: 'pill-blue', label: '👀 Chờ duyệt Diff (Worktree)' },
     verified: { cls: 'pill-ok', label: '✅ Đã sửa & Test OK' },
     published: { cls: 'pill-ok', label: '🚀 Đã Publish GitHub' },
     failed: { cls: 'pill-err', label: '↩️ Test lỗi (Đã Rollback)' }
@@ -15107,9 +15156,10 @@ function renderSelfEvolve() {
   listEl.innerHTML = issues.slice(0, 20).map((iss) => {
     const st = statusMap[iss.status] || statusMap.open;
     const busy = evo.fixingIssueId === iss.id;
+    const isReview = iss.status === 'awaiting_review';
     return `
       <div class="file-item">
-        <div style="min-width:0;">
+        <div style="min-width:0;flex:1;">
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <strong>${iss.kind === 'error' ? '🐞' : '😣'} ${escapeHtml(iss.title)}</strong>
             <span class="pill ${st.cls}">${st.label}</span>
@@ -15117,12 +15167,18 @@ function renderSelfEvolve() {
             ${iss.publishedCommit ? `<span class="pill pill-ok">GitHub ${escapeHtml(iss.publishedCommit)}${iss.publishedVersion ? ` (v${escapeHtml(iss.publishedVersion)})` : ''}</span>` : ''}
           </div>
           ${iss.fixSummary ? `<div class="proj-path">💡 <strong>AI đã xử lý:</strong> ${escapeHtml(iss.fixSummary)}${iss.modifiedFiles?.length ? ` • Files: <code>${escapeHtml(iss.modifiedFiles.join(', '))}</code>` : ''}</div>` : ''}
+          ${isReview && iss.reviewDiff ? `<details class="mt-4"><summary class="small-text clickable">🔍 Xem Git Diff (${escapeHtml(iss.worktreeBranch || 'worktree')})</summary><pre class="small-text" style="max-height:240px;overflow:auto;background:rgba(0,0,0,0.25);padding:8px;border-radius:6px;">${escapeHtml(iss.reviewDiff.slice(0, 8000))}</pre></details>` : ''}
           ${iss.lastError ? `<div class="small-text" style="color:var(--danger-ink);">⚠️ ${escapeHtml(iss.lastError)}</div>` : ''}
         </div>
         <div class="btn-group" style="flex-wrap:wrap;">
-          <button type="button" class="btn btn-xs btn-primary" ${busy ? 'disabled' : ''} onclick="runSelfEvolveFix('${escapeHtml(iss.id)}', true)">🛠️ AI Sửa → Test → Publish</button>
-          <button type="button" class="btn btn-xs btn-secondary" ${busy ? 'disabled' : ''} onclick="runSelfEvolveFix('${escapeHtml(iss.id)}', false)">🧪 Chỉ Sửa &amp; Test</button>
-          <button type="button" class="btn btn-danger-xs" onclick="deleteSelfEvolveIssue('${escapeHtml(iss.id)}')">Xoá</button>
+          ${isReview ? `
+            <button type="button" class="btn btn-xs btn-primary" onclick="approveEvolveReview('${escapeHtml(iss.id)}')">✅ Duyệt, Merge &amp; Phát hành</button>
+            <button type="button" class="btn btn-danger-xs" onclick="discardEvolveReview('${escapeHtml(iss.id)}')">🗑️ Hủy bỏ</button>
+          ` : `
+            <button type="button" class="btn btn-xs btn-primary" ${busy ? 'disabled' : ''} onclick="runSelfEvolveFix('${escapeHtml(iss.id)}', true, 'review')">🌿 Worktree Review</button>
+            <button type="button" class="btn btn-xs btn-secondary" ${busy ? 'disabled' : ''} onclick="runSelfEvolveFix('${escapeHtml(iss.id)}', false)">🧪 Sửa &amp; Test</button>
+            <button type="button" class="btn btn-danger-xs" onclick="deleteSelfEvolveIssue('${escapeHtml(iss.id)}')">Xoá</button>
+          `}
         </div>
       </div>`;
   }).join('');
@@ -15168,7 +15224,8 @@ document.getElementById('evolve-settings-form')?.addEventListener('submit', asyn
       autoFixEnabled: Boolean(document.getElementById('evo-set-autofix')?.checked),
       autoPublishOnPass: Boolean(document.getElementById('evo-set-autopub')?.checked),
       autoBumpVersion: Boolean(document.getElementById('evo-set-bump')?.checked),
-      verifyCommand: document.getElementById('evo-set-cmd')?.value.trim() || ''
+      verifyCommand: document.getElementById('evo-set-cmd')?.value.trim() || '',
+      mode: document.getElementById('evo-set-mode')?.value || 'review'
     })
   });
   const data = await res.json();
@@ -15180,12 +15237,12 @@ document.getElementById('evolve-settings-form')?.addEventListener('submit', asyn
   }
 });
 
-window.runSelfEvolveFix = async function (issueId, autoPublish) {
-  showToast(autoPublish ? '🛠️ AI đang tự phân tích, sửa lỗi, Test & Publish GitHub...' : '🧪 AI đang tự sửa & chạy kiểm thử...');
+window.runSelfEvolveFix = async function (issueId, autoPublish, mode = null) {
+  showToast(mode === 'review' ? '🌿 AI đang chạy Self-Evolve v2 trong Worktree cô lập...' : (autoPublish ? '🛠️ AI đang tự phân tích, sửa lỗi, Test & Publish GitHub...' : '🧪 AI đang tự sửa & chạy kiểm thử...'));
   const res = await fetch('/api/evolve/fix', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ issueId, autoPublish })
+    body: JSON.stringify({ issueId, autoPublish, mode })
   });
   const data = await res.json();
   if (meshData && data.selfEvolve) {
@@ -15194,12 +15251,50 @@ window.runSelfEvolveFix = async function (issueId, autoPublish) {
     renderSelfEvolve();
   }
   if (res.ok && data.ok) {
-    showToast(data.issue?.publishedCommit
-      ? `🚀 Sửa & Test ĐẠT! Đã Publish GitHub (${data.issue.publishedCommit}) để các máy khác cập nhật!`
-      : `✅ AI đã sửa & Test ĐẠT (${(data.issue?.modifiedFiles || []).join(', ')})!`);
+    if (data.awaitingReview) {
+      showToast('👀 Bản vá đã vượt qua Test Gate! Hãy xem Git Diff và bấm Duyệt hoặc Hủy.');
+    } else {
+      showToast(data.issue?.publishedCommit
+        ? `🚀 Sửa & Test ĐẠT! Đã Publish GitHub (${data.issue.publishedCommit}) để các máy khác cập nhật!`
+        : `✅ AI đã sửa & Test ĐẠT (${(data.issue?.modifiedFiles || []).join(', ')})!`);
+    }
   } else {
     showToast(`⚠️ ${data.error || data.message || 'Chưa tự sửa được sự cố này'}`);
   }
+};
+
+window.approveEvolveReview = async function (issueId) {
+  showToast('🚀 Đang Merge Worktree vào main...');
+  const res = await fetch(`/api/evolve/review/${encodeURIComponent(issueId)}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const data = await res.json();
+  if (meshData && data.selfEvolve) {
+    meshData.selfEvolve = data.selfEvolve;
+    lastSelfEvolveFp = '';
+    renderSelfEvolve();
+  }
+  showToast(res.ok ? '✅ Đã Merge bản vá thành công!' : `❌ ${data.error || 'Lỗi Merge'}`);
+};
+
+window.discardEvolveReview = async function (issueId) {
+  const res = await fetch(`/api/evolve/review/${encodeURIComponent(issueId)}/discard`, { method: 'POST' });
+  const data = await res.json();
+  if (meshData && data.selfEvolve) {
+    meshData.selfEvolve = data.selfEvolve;
+    lastSelfEvolveFp = '';
+    renderSelfEvolve();
+  }
+  showToast('🗑️ Đã hủy Worktree chờ duyệt.');
+};
+
+window.collectEvolveBacklog = async function () {
+  const res = await fetch('/api/evolve/backlog/collect', { method: 'POST' });
+  const data = await res.json();
+  if (meshData && data.selfEvolve) {
+    meshData.selfEvolve = data.selfEvolve;
+    lastSelfEvolveFp = '';
+    renderSelfEvolve();
+  }
+  showToast(`📥 Đã thu thập ${data.imported || 0} sự cố ưu tiên vào Self-Evolve!`);
 };
 
 window.deleteSelfEvolveIssue = async function (issueId) {
@@ -15212,6 +15307,162 @@ window.deleteSelfEvolveIssue = async function (issueId) {
     showToast('🗑️ Đã xóa log sự cố.');
   }
 };
+
+// =========================================================
+// LOCAL RAG MEMORY & AUTO-SKILL SUGGESTIONS (GĐ 3/5)
+// =========================================================
+let lastMemoryRefreshAt = 0;
+
+window.refreshMemoryRagUi = async function (force = false) {
+  const pillEl = document.getElementById('memory-rag-pill');
+  if (!pillEl) return;
+  const now = Date.now();
+  if (!force && now - lastMemoryRefreshAt < 12000) return;
+  lastMemoryRefreshAt = now;
+  try {
+    const res = await fetch('/api/memory/state');
+    if (!res.ok) return;
+    const data = await res.json();
+    pillEl.textContent = `${data.totalChunks || 0} ký ức • ${data.backend || 'bm25'}`;
+    pillEl.className = `pill ${data.pendingSuggestionsCount > 0 ? 'pill-busy' : 'pill-ok'}`;
+
+    const sugEl = document.getElementById('skills-suggestions-list');
+    if (sugEl) {
+      const pending = (data.suggestions || []).filter((s) => s.status === 'pending');
+      if (pending.length === 0) {
+        sugEl.innerHTML = '<p class="muted small-text">Chưa có đề xuất Skill/Rule nào đang chờ duyệt.</p>';
+      } else {
+        sugEl.innerHTML = pending.map((s) => `
+          <div class="file-item">
+            <div style="min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>${s.kind === 'rule' ? '🛡️ Rule' : '⚡ Skill'}: ${escapeHtml(s.name)}</strong>
+                <span class="pill pill-blue">Độ tin cậy ${Math.round((s.confidence || 0.7) * 100)}%</span>
+              </div>
+              <div class="muted small-text">${escapeHtml(s.reason || s.description || '')}</div>
+              <div class="proj-path">${escapeHtml((s.content || '').slice(0, 220))}</div>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-xs btn-primary" onclick="approveSkillSuggestion('${escapeHtml(s.id)}')">✅ Duyệt &amp; Kích hoạt</button>
+              <button type="button" class="btn btn-danger-xs" onclick="rejectSkillSuggestion('${escapeHtml(s.id)}')">Bỏ qua</button>
+            </div>
+          </div>
+        `).join('');
+      }
+    }
+
+    const recentEl = document.getElementById('memory-recent-list');
+    if (recentEl) {
+      const mems = data.recentMemories || [];
+      recentEl.innerHTML = mems.length === 0
+        ? '<p class="muted small-text">Bộ nhớ trống. Hãy nhấn "Đồng bộ & Lập chỉ mục".</p>'
+        : mems.slice(0, 10).map((m) => `
+          <div class="file-item">
+            <div style="min-width:0;">
+              <strong>[${escapeHtml(m.source)}] ${escapeHtml(m.title)}</strong>
+              <div class="proj-path">${escapeHtml((m.content || '').slice(0, 180))}</div>
+            </div>
+            <button type="button" class="btn btn-danger-xs" onclick="deleteMemoryItem('${escapeHtml(m.id)}')">Xoá</button>
+          </div>
+        `).join('');
+    }
+  } catch {}
+};
+
+window.reindexMemoryRag = async function () {
+  showToast('🔄 Đang đồng bộ Obsidian + Self-Evolve + Learning Signals...');
+  const res = await fetch('/api/memory/reindex', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const data = await res.json();
+  if (res.ok && data.ok) {
+    showToast(`✅ Đã lập chỉ mục ${data.totalChunks} ký ức (${data.backend || 'bm25'})!`);
+    refreshMemoryRagUi(true);
+  } else {
+    showToast(`❌ ${data.error || 'Lỗi reindex bộ nhớ'}`);
+  }
+};
+
+window.searchMemoryRag = async function () {
+  const input = document.getElementById('memory-search-input');
+  const outEl = document.getElementById('memory-search-results');
+  const q = input?.value.trim() || '';
+  if (!q || !outEl) return;
+  const res = await fetch(`/api/memory/search?q=${encodeURIComponent(q)}&topK=3`);
+  const data = await res.json();
+  const items = data.items || [];
+  outEl.innerHTML = items.length === 0
+    ? '<p class="muted small-text">Không tìm thấy ký ức phù hợp.</p>'
+    : items.map((m) => `
+      <div class="file-item">
+        <div style="min-width:0;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <strong>${escapeHtml(m.title)}</strong>
+            <span class="pill pill-idle">${escapeHtml(m.source)} • score ${m.score ?? '-'}</span>
+          </div>
+          <div class="proj-path">${escapeHtml((m.content || '').slice(0, 320))}</div>
+        </div>
+      </div>
+    `).join('');
+};
+
+window.generateSkillSuggestions = async function () {
+  const res = await fetch('/api/skills/suggestions/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const data = await res.json();
+  if (res.ok && data.ok) {
+    showToast(`✨ Đã tạo ${(data.created || []).length} đề xuất Skill/Rule mới!`);
+    refreshMemoryRagUi(true);
+  } else {
+    showToast(`❌ ${data.error || 'Không trích xuất được đề xuất'}`);
+  }
+};
+
+window.approveSkillSuggestion = async function (id) {
+  const res = await fetch(`/api/skills/suggestions/${encodeURIComponent(id)}/approve`, { method: 'POST' });
+  const data = await res.json();
+  if (res.ok && data.ok) {
+    showToast('✅ Đã duyệt và thêm vào danh sách Skill/Rule kích hoạt!');
+    refreshMemoryRagUi(true);
+  } else {
+    showToast(`❌ ${data.error || 'Lỗi duyệt đề xuất'}`);
+  }
+};
+
+window.rejectSkillSuggestion = async function (id) {
+  const res = await fetch(`/api/skills/suggestions/${encodeURIComponent(id)}/reject`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  if (res.ok) {
+    showToast('🗑️ Đã bỏ qua đề xuất.');
+    refreshMemoryRagUi(true);
+  }
+};
+
+window.deleteMemoryItem = async function (id) {
+  const res = await fetch(`/api/memory/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (res.ok) {
+    showToast('🗑️ Đã xóa ký ức.');
+    refreshMemoryRagUi(true);
+  }
+};
+
+document.getElementById('memory-add-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const title = document.getElementById('memory-add-title')?.value.trim();
+  const content = document.getElementById('memory-add-content')?.value.trim();
+  const tagsRaw = document.getElementById('memory-add-tags')?.value.trim() || '';
+  if (!title || !content) return;
+  const tags = tagsRaw.split(',').map((t) => t.trim()).filter(Boolean);
+  const res = await fetch('/api/memory/add', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title, content, tags, source: 'manual' })
+  });
+  const data = await res.json();
+  if (res.ok && data.ok) {
+    e.target.reset();
+    showToast('💾 Đã lưu ký ức (Secrets tự động bảo vệ).');
+    refreshMemoryRagUi(true);
+  } else {
+    showToast(`❌ ${data.error || 'Lỗi lưu ký ức'}`);
+  }
+});
 
 // =========================================================
 // HOMEPAGE MACHINE OVERVIEW TILES + CLICK-TO-CONTROL VIEW
