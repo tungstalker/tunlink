@@ -783,12 +783,24 @@ async function getDpkgOrWindowsFileVersion(pkgName, exePath = '') {
       const esc = exePath.replace(/'/g, "''");
       const { stdout } = await execFileAsync(
         'powershell.exe',
-        ['-NoProfile', '-Command', `(Get-Item -LiteralPath '${esc}').VersionInfo.ProductVersion`],
+        ['-NoProfile', '-Command', `$vi = (Get-Item -LiteralPath '${esc}').VersionInfo; if ($vi.ProductVersion) { $vi.ProductVersion } else { $vi.FileVersion }`],
         { timeout: 2500, windowsHide: true }
       );
       const v = extractVersionString(stdout);
       if (v) return v;
     } catch {}
+  } else if (process.platform === 'darwin' && exePath) {
+    const m = String(exePath).match(/^(.*\.app)\/Contents\/MacOS\/[^/]+$/i);
+    if (m) {
+      const plistPath = path.join(m[1], 'Contents', 'Info.plist');
+      if (fs.existsSync(plistPath)) {
+        try {
+          const { stdout } = await execFileAsync('defaults', ['read', plistPath, 'CFBundleShortVersionString'], { timeout: 2000 });
+          const v = extractVersionString(stdout);
+          if (v) return v;
+        } catch {}
+      }
+    }
   }
   return '';
 }
@@ -868,15 +880,15 @@ export async function detectMachineSoftwareStatus() {
     pillowVer,
     nodVer
   ] = await Promise.all([
-    rustdeskBin ? execVersionCmd(rustdeskBin, ['--version']).then((v) => v || getDpkgOrWindowsFileVersion('rustdesk', rustdeskBin)) : Promise.resolve(''),
-    crossdeskBin ? execVersionCmd(crossdeskBin, ['--version']).then((v) => v || getDpkgOrWindowsFileVersion('crossdesk', crossdeskBin)) : Promise.resolve(''),
+    rustdeskBin ? getDpkgOrWindowsFileVersion('rustdesk', rustdeskBin).then((v) => v || execVersionCmd(rustdeskBin, ['--version'])) : Promise.resolve(''),
+    crossdeskBin ? getDpkgOrWindowsFileVersion('crossdesk', crossdeskBin) : Promise.resolve(''),
     tailscaleBin ? execVersionCmd(tailscaleBin, ['version']).then((v) => v || getDpkgOrWindowsFileVersion('tailscale', tailscaleBin)) : Promise.resolve(''),
     gitBin ? execVersionCmd(gitBin, ['--version']) : Promise.resolve(''),
     (ollamaPort || ollamaCmd) ? detectOllamaVersion() : Promise.resolve(''),
     (strataInfo?.installed || strataInfo?.available) ? detectStrataVersion() : Promise.resolve(''),
     cf?.installed ? execVersionCmd(cf.detail || 'cloudflared', ['--version']) : Promise.resolve(''),
     (platform === 'win32' && pyInfo?.installed) ? detectPythonPillowVersion(pyInfo.exePath) : Promise.resolve(''),
-    (nodInfo?.installed && nodInfo.detail) ? execVersionCmd(nodInfo.detail, ['--version']) : Promise.resolve('')
+    (nodInfo?.installed && nodInfo.detail) ? getDpkgOrWindowsFileVersion('nod', nodInfo.detail) : Promise.resolve('')
   ]);
 
   const cliStatus = (id) => {

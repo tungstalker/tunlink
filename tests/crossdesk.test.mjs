@@ -10,6 +10,7 @@ import {
   selectCrossDeskReleaseAsset,
   detectCrossDesk
 } from '../src/integrations.mjs';
+import { detectMachineSoftwareStatus } from '../src/machine-setup.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -111,4 +112,18 @@ test('CrossDesk UI elements and modal handlers exist in index.html and app.js', 
   assert.match(appJs, /window\.openCrossDeskModal\s*=/);
   assert.match(appJs, /\/api\/mesh\/remote\/crossdesk/);
   assert.match(appJs, /\/api\/integrations\/crossdesk/);
+});
+
+test('detectMachineSoftwareStatus reads CrossDesk metadata without spawning GUI binary with --version', async () => {
+  const setupSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'machine-setup.mjs'), 'utf8');
+  assert.doesNotMatch(setupSrc, /execVersionCmd\(\s*crossdeskBin/);
+  assert.doesNotMatch(setupSrc, /execVersionCmd\(\s*nodInfo\.detail/);
+
+  const sw = await detectMachineSoftwareStatus();
+  assert.equal(sw.ok, true);
+  const cd = (sw.items || []).find((i) => i.id === 'crossdesk');
+  assert.ok(cd, 'CrossDesk item should be present in software status');
+  if (process.platform === 'linux' && cd.installed) {
+    assert.ok(cd.version && /^\d+\.\d+/.test(cd.version), `Expected dpkg version for installed CrossDesk, got "${cd.version}"`);
+  }
 });
