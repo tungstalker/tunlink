@@ -3732,6 +3732,10 @@ function switchWorkspaceTab(tabId, { pushHistory = true, subview = '' } = {}) {
   if (tabId === 'tab-explorer' && !explorerState.loaded) {
     loadExplorerDir('');
   }
+  if (tabId === 'tab-ai') {
+    if (typeof loadProjectHarnessPanel === 'function') loadProjectHarnessPanel();
+    if (typeof loadObsidianVault === 'function') loadObsidianVault();
+  }
   if (tabId === 'tab-model-lab' && typeof window.onModelLabTabShown === 'function') {
     window.onModelLabTabShown();
   } else if (tabId !== 'tab-model-lab' && typeof window.onModelLabTabHidden === 'function') {
@@ -21491,6 +21495,264 @@ async function pollAuthAssistSessions() {
   } catch {}
 }
 
+// =========================================================================
+// Project-Aware Harness Allocation & Obsidian Knowledge Vault UI
+// =========================================================================
+let harnessCatalogCache = [];
+
+function renderHarnessFormForItem(item) {
+  const badge = document.getElementById('harness-stack-badge');
+  const note = document.getElementById('harness-rec-note');
+  if (!item) {
+    if (badge) badge.textContent = 'Chưa có dự án';
+    return;
+  }
+  const h = item.harness || {};
+  const rec = item.recommendation || null;
+  if (badge) {
+    badge.textContent = h.stackLabel || rec?.stackLabel || 'Generic';
+  }
+  if (note) {
+    note.textContent = rec?.reason ? `💡 Gợi ý theo dự án (${item.projectPath || ''}): ${rec.reason}` : `📂 Thư mục: ${item.projectPath || ''}`;
+  }
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v ?? ''; };
+  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+  setVal('harness-test-cmd', h.testCommand || '');
+  setVal('harness-lint-cmd', h.lintCommand || '');
+  setVal('harness-build-cmd', h.buildCommand || '');
+  setVal('harness-pref-engine', h.preferredEngine || 'auto');
+  setVal('harness-pref-model', h.preferredModel || '');
+  setVal('harness-pref-ctx', String(Number(h.preferredNumCtx) || 0));
+  setVal('harness-max-repairs', String(h.maxRepairRounds ?? 2));
+  setVal('harness-protected-paths', Array.isArray(h.protectedPaths) ? h.protectedPaths.join(', ') : '');
+  setVal('harness-checklist', h.verifyChecklist || '');
+  setChk('harness-auto-verify', h.autoVerify !== false);
+  setChk('harness-worktree-iso', h.worktreeIsolation !== false);
+  setChk('harness-seed-patches', h.seedUpstreamPatches !== false);
+  setChk('harness-obsidian-sync', h.obsidianSync !== false);
+}
+
+async function loadProjectHarnessPanel(preferWorkspaceKey = '') {
+  const sel = document.getElementById('harness-project-select');
+  if (!sel) return;
+  try {
+    const res = await slotApiFetch('/api/harness/projects', { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) return;
+    harnessCatalogCache = Array.isArray(data.projects) ? data.projects : [];
+    const prev = preferWorkspaceKey || sel.value;
+    if (harnessCatalogCache.length === 0) {
+      sel.innerHTML = '<option value="">(Chưa đăng ký dự án nào trong Chat AI)</option>';
+      renderHarnessFormForItem(null);
+      return;
+    }
+    sel.innerHTML = harnessCatalogCache
+      .map((p) => `<option value="${escapeHtml(p.workspaceKey)}">${escapeHtml(p.nodeName)} / ${escapeHtml(p.projectName)} (${escapeHtml(p.harness?.stackLabel || p.recommendation?.stackLabel || 'Generic')})</option>`)
+      .join('');
+    const picked = harnessCatalogCache.find((p) => p.workspaceKey === prev) || harnessCatalogCache.find((p) => p.isSelf) || harnessCatalogCache[0];
+    if (picked) {
+      sel.value = picked.workspaceKey;
+      renderHarnessFormForItem(picked);
+    }
+  } catch {}
+}
+
+async function autoAllocateSelectedHarness() {
+  const sel = document.getElementById('harness-project-select');
+  const wsKey = sel?.value || '';
+  if (!wsKey) return showToast('⚠️ Hãy chọn hoặc đăng ký 1 dự án trước.');
+  showToast('⚡ Đang quét repo & phân bổ Harness sát theo dự án...');
+  try {
+    const res = await slotApiFetch('/api/harness/auto-allocate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workspaceKey: wsKey, force: true })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Không phân bổ được Harness');
+    showToast(`✅ Đã phân bổ Harness "${data.recommendation?.stackLabel || 'Chuẩn'}" cho dự án!`);
+    await loadProjectHarnessPanel(wsKey);
+    if (typeof loadObsidianVault === 'function') loadObsidianVault();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+}
+
+async function saveSelectedProjectHarness() {
+  const sel = document.getElementById('harness-project-select');
+  const wsKey = sel?.value || '';
+  if (!wsKey) return showToast('⚠️ Hãy chọn dự án cần lưu Harness.');
+  const payload = {
+    workspaceKey: wsKey,
+    testCommand: document.getElementById('harness-test-cmd')?.value || '',
+    lintCommand: document.getElementById('harness-lint-cmd')?.value || '',
+    buildCommand: document.getElementById('harness-build-cmd')?.value || '',
+    preferredEngine: document.getElementById('harness-pref-engine')?.value || 'auto',
+    preferredModel: document.getElementById('harness-pref-model')?.value || '',
+    preferredNumCtx: Number(document.getElementById('harness-pref-ctx')?.value || 0),
+    maxRepairRounds: Number(document.getElementById('harness-max-repairs')?.value || 2),
+    protectedPaths: document.getElementById('harness-protected-paths')?.value || '',
+    verifyChecklist: document.getElementById('harness-checklist')?.value || '',
+    autoVerify: Boolean(document.getElementById('harness-auto-verify')?.checked),
+    worktreeIsolation: Boolean(document.getElementById('harness-worktree-iso')?.checked),
+    seedUpstreamPatches: Boolean(document.getElementById('harness-seed-patches')?.checked),
+    obsidianSync: Boolean(document.getElementById('harness-obsidian-sync')?.checked)
+  };
+  try {
+    const res = await slotApiFetch('/api/harness/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Lỗi lưu Harness');
+    showToast('✅ Đã lưu Harness & phân bổ dự án!');
+    await loadProjectHarnessPanel(wsKey);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+}
+
+async function loadObsidianVault(qOverride) {
+  const pill = document.getElementById('obs-status-pill');
+  const pathInp = document.getElementById('obs-vault-path');
+  const listEl = document.getElementById('obs-notes-list');
+  if (!pill && !listEl) return;
+  try {
+    const [stRes, notesRes] = await Promise.all([
+      slotApiFetch('/api/obsidian/status', { cache: 'no-store' }),
+      slotApiFetch(`/api/obsidian/notes?q=${encodeURIComponent(qOverride ?? (document.getElementById('obs-search-input')?.value || ''))}&limit=24`, { cache: 'no-store' })
+    ]);
+    const st = await stRes.json().catch(() => ({}));
+    const nd = await notesRes.json().catch(() => ({}));
+    if (stRes.ok && st.ok) {
+      if (pill) {
+        const appTxt = st.app?.installed ? ' • 🟣 Đã cài app' : '';
+        pill.textContent = `${st.noteCount || 0} note • ${st.wikilinkCount || 0} wikilink${appTxt}`;
+      }
+      if (pathInp && document.activeElement !== pathInp) pathInp.value = st.vaultPath || '';
+      const chkSync = document.getElementById('obs-auto-sync');
+      const chkInj = document.getElementById('obs-auto-inject');
+      if (chkSync) chkSync.checked = st.autoSyncWorklog !== false;
+      if (chkInj) chkInj.checked = st.autoInjectToAi !== false;
+    }
+    if (notesRes.ok && Array.isArray(nd.notes) && listEl) {
+      listEl.innerHTML = nd.notes.length === 0
+        ? '<span class="muted small-text">Chưa tìm thấy note phù hợp.</span>'
+        : nd.notes.map((n) => `<button type="button" class="btn btn-ghost btn-xs obs-note-chip" data-obs-path="${escapeHtml(n.relPath)}" title="${escapeHtml(n.relPath)}">📄 ${escapeHtml(n.title || n.relPath)}</button>`).join('');
+    }
+  } catch {}
+}
+
+async function loadObsidianNote(relPath) {
+  if (!relPath) return;
+  try {
+    const res = await slotApiFetch(`/api/obsidian/note?path=${encodeURIComponent(relPath)}`, { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Không đọc được note');
+    const pEl = document.getElementById('obs-note-path');
+    const cEl = document.getElementById('obs-note-content');
+    if (pEl) pEl.value = data.relPath || relPath;
+    if (cEl) cEl.value = data.content || '';
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+}
+
+async function saveObsidianConfig() {
+  const vaultPath = document.getElementById('obs-vault-path')?.value || '';
+  const autoSyncWorklog = Boolean(document.getElementById('obs-auto-sync')?.checked);
+  const autoInjectToAi = Boolean(document.getElementById('obs-auto-inject')?.checked);
+  try {
+    const res = await slotApiFetch('/api/obsidian/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ vaultPath, autoSyncWorklog, autoInjectToAi })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Không lưu được cấu hình Obsidian');
+    showToast('✅ Đã lưu cấu hình Obsidian Vault!');
+    await loadObsidianVault();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+}
+
+async function syncObsidianVault() {
+  showToast('🔄 Đang đồng bộ Dự án, Harness, Swarm Memory & Skills vào Obsidian Vault...');
+  try {
+    const res = await slotApiFetch('/api/obsidian/sync', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Đồng bộ Obsidian thất bại');
+    showToast(`✅ Đã đồng bộ ${data.syncedCount || 0} ghi chú vào Obsidian Vault!`);
+    await loadObsidianVault();
+    await loadObsidianNote(document.getElementById('obs-note-path')?.value || '00-Dashboard/Home.md');
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+}
+
+async function saveObsidianQuickNote() {
+  const relPath = (document.getElementById('obs-note-path')?.value || '').trim();
+  const content = document.getElementById('obs-note-content')?.value || '';
+  if (!relPath) return showToast('⚠️ Nhập đường dẫn note (.md) cần lưu.');
+  try {
+    const res = await slotApiFetch('/api/obsidian/note', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ relPath, content })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Không lưu được note');
+    showToast(`✅ Đã lưu note ${data.relPath}`);
+    await loadObsidianVault();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+}
+
+async function openObsidianNote() {
+  const relPath = (document.getElementById('obs-note-path')?.value || '00-Dashboard/Home.md').trim();
+  try {
+    const res = await slotApiFetch('/api/obsidian/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ relPath })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Không mở được Obsidian');
+    if (data.launched) {
+      showToast(`🟣 Đang mở Obsidian: ${data.relPath}`);
+    } else if (data.uri) {
+      window.location.href = data.uri;
+      showToast(`🟣 URI Obsidian: ${data.vaultPath} (nếu chưa cài Obsidian Desktop, hãy vào Tab Bảo mật → Cài đặt Obsidian)`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+}
+
+function initObsidianAndHarnessListeners() {
+  document.getElementById('harness-project-select')?.addEventListener('change', (e) => {
+    const item = harnessCatalogCache.find((p) => p.workspaceKey === e.target.value);
+    renderHarnessFormForItem(item || null);
+  });
+  document.getElementById('harness-btn-auto-alloc')?.addEventListener('click', autoAllocateSelectedHarness);
+  document.getElementById('harness-btn-save')?.addEventListener('click', saveSelectedProjectHarness);
+  document.getElementById('obs-btn-save-cfg')?.addEventListener('click', saveObsidianConfig);
+  document.getElementById('obs-btn-sync')?.addEventListener('click', syncObsidianVault);
+  document.getElementById('obs-btn-open-app')?.addEventListener('click', openObsidianNote);
+  document.getElementById('obs-btn-search')?.addEventListener('click', () => loadObsidianVault());
+  document.getElementById('obs-search-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); loadObsidianVault(); }
+  });
+  document.getElementById('obs-btn-save-note')?.addEventListener('click', saveObsidianQuickNote);
+  document.getElementById('obs-notes-list')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.obs-note-chip[data-obs-path]');
+    if (btn) loadObsidianNote(btn.dataset.obsPath);
+  });
+}
+
 document.getElementById('btn-ap-sync-accounts-devices')?.addEventListener('click', () => window.syncAccountsToAllDevices());
 setInterval(() => pollAuthAssistSessions(), 6000);
 pollAuthAssistSessions();
@@ -21499,6 +21761,7 @@ pollAuthAssistSessions();
 initGlobalModalClickHardening();
 initDesktopNativeBridge();
 initWorkflowTabListeners();
+initObsidianAndHarnessListeners();
 initMultiSwarmListeners();
 initFeedbackForumListeners();
 initModularRightSidebar();

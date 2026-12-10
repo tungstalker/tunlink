@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { detectProjectHarnessRecommendation } from './dev-worktree.mjs';
 
 export const SKILL_RULE_LIMITS = {
   maxSkills: 100,
@@ -262,14 +263,38 @@ export class LocalAiSkillManager {
 
   _sanitizeProfile(raw = {}, key = '__global__') {
     const h = raw?.harness && typeof raw.harness === 'object' ? raw.harness : {};
+    const rawProtected = h.protectedPaths !== undefined ? h.protectedPaths : raw.protectedPaths;
+    const protectedPaths = Array.isArray(rawProtected)
+      ? rawProtected.map((p) => cleanShortText(p, 120)).filter(Boolean).slice(0, 30)
+      : (typeof rawProtected === 'string'
+        ? rawProtected.split(/[,\n]+/).map((p) => cleanShortText(p, 120)).filter(Boolean).slice(0, 30)
+        : []);
+    const rawRepairs = h.maxRepairRounds ?? raw.maxRepairRounds;
+    const maxRepairRounds = rawRepairs !== undefined && rawRepairs !== ''
+      ? Math.max(0, Math.min(5, Math.round(Number(rawRepairs) || 0)))
+      : 2;
+    const rawCtx = h.preferredNumCtx ?? raw.preferredNumCtx;
+    const nCtx = Number(rawCtx) || 0;
+    const preferredNumCtx = nCtx === 0 ? 0 : (nCtx >= 1024 && nCtx <= 1048576 ? Math.round(nCtx) : 0);
+    const rawEngine = cleanShortText(h.preferredEngine ?? raw.preferredEngine ?? 'auto', 40).toLowerCase();
+    const preferredEngine = ['auto', 'local-ai', 'auto-rotate', 'external-api'].includes(rawEngine) ? rawEngine : 'auto';
     return {
       workspaceKey: key,
       harness: {
+        stackLabel: cleanShortText(h.stackLabel ?? raw.stackLabel ?? '', 80),
         testCommand: cleanShortText(h.testCommand ?? raw.testCommand ?? '', 260),
         buildCommand: cleanShortText(h.buildCommand ?? raw.buildCommand ?? '', 260),
         lintCommand: cleanShortText(h.lintCommand ?? raw.lintCommand ?? '', 260),
         verifyChecklist: String(h.verifyChecklist ?? raw.verifyChecklist ?? '').trim().slice(0, 6000),
-        autoVerify: h.autoVerify !== undefined ? Boolean(h.autoVerify) : (raw.autoVerify !== undefined ? Boolean(raw.autoVerify) : true)
+        autoVerify: h.autoVerify !== undefined ? Boolean(h.autoVerify) : (raw.autoVerify !== undefined ? Boolean(raw.autoVerify) : true),
+        worktreeIsolation: h.worktreeIsolation !== undefined ? Boolean(h.worktreeIsolation) : (raw.worktreeIsolation !== undefined ? Boolean(raw.worktreeIsolation) : true),
+        seedUpstreamPatches: h.seedUpstreamPatches !== undefined ? Boolean(h.seedUpstreamPatches) : (raw.seedUpstreamPatches !== undefined ? Boolean(raw.seedUpstreamPatches) : true),
+        maxRepairRounds,
+        protectedPaths,
+        preferredEngine,
+        preferredModel: cleanShortText(h.preferredModel ?? raw.preferredModel ?? '', 120),
+        preferredNumCtx,
+        obsidianSync: h.obsidianSync !== undefined ? Boolean(h.obsidianSync) : (raw.obsidianSync !== undefined ? Boolean(raw.obsidianSync) : true)
       },
       userNotes: String(raw?.userNotes ?? '').trim().slice(0, SKILL_RULE_LIMITS.maxContentChars),
       includeMatrixInPrompt: raw?.includeMatrixInPrompt !== undefined ? Boolean(raw.includeMatrixInPrompt) : true,
@@ -296,11 +321,20 @@ export class LocalAiSkillManager {
       harness: {
         ...prev.harness,
         ...(payload.harness && typeof payload.harness === 'object' ? payload.harness : {}),
+        ...(payload.stackLabel !== undefined ? { stackLabel: payload.stackLabel } : {}),
         ...(payload.testCommand !== undefined ? { testCommand: payload.testCommand } : {}),
         ...(payload.buildCommand !== undefined ? { buildCommand: payload.buildCommand } : {}),
         ...(payload.lintCommand !== undefined ? { lintCommand: payload.lintCommand } : {}),
         ...(payload.verifyChecklist !== undefined ? { verifyChecklist: payload.verifyChecklist } : {}),
-        ...(payload.autoVerify !== undefined ? { autoVerify: payload.autoVerify } : {})
+        ...(payload.autoVerify !== undefined ? { autoVerify: payload.autoVerify } : {}),
+        ...(payload.worktreeIsolation !== undefined ? { worktreeIsolation: payload.worktreeIsolation } : {}),
+        ...(payload.seedUpstreamPatches !== undefined ? { seedUpstreamPatches: payload.seedUpstreamPatches } : {}),
+        ...(payload.maxRepairRounds !== undefined ? { maxRepairRounds: payload.maxRepairRounds } : {}),
+        ...(payload.protectedPaths !== undefined ? { protectedPaths: payload.protectedPaths } : {}),
+        ...(payload.preferredEngine !== undefined ? { preferredEngine: payload.preferredEngine } : {}),
+        ...(payload.preferredModel !== undefined ? { preferredModel: payload.preferredModel } : {}),
+        ...(payload.preferredNumCtx !== undefined ? { preferredNumCtx: payload.preferredNumCtx } : {}),
+        ...(payload.obsidianSync !== undefined ? { obsidianSync: payload.obsidianSync } : {})
       },
       userNotes: payload.userNotes !== undefined ? payload.userNotes : prev.userNotes,
       includeMatrixInPrompt: payload.includeMatrixInPrompt !== undefined ? payload.includeMatrixInPrompt : prev.includeMatrixInPrompt,
@@ -310,6 +344,34 @@ export class LocalAiSkillManager {
     this.state.projectProfiles[key] = next;
     this._saveState();
     return next;
+  }
+
+  autoAllocateProjectHarness(workspaceKey = '', projectPath = '', { force = false } = {}) {
+    const key = this._normalizeProfileKey(workspaceKey);
+    const rec = detectProjectHarnessRecommendation(projectPath);
+    const existing = this.getProjectProfile(key);
+    const h = existing.harness || {};
+    const hasCustom = Boolean(existing.updatedAt);
+    const merged = force || !hasCustom
+      ? rec
+      : {
+          stackLabel: h.stackLabel || rec.stackLabel,
+          testCommand: h.testCommand || rec.testCommand,
+          buildCommand: h.buildCommand || rec.buildCommand,
+          lintCommand: h.lintCommand || rec.lintCommand,
+          verifyChecklist: h.verifyChecklist || rec.verifyChecklist,
+          autoVerify: h.autoVerify !== undefined ? h.autoVerify : rec.autoVerify,
+          worktreeIsolation: h.worktreeIsolation !== undefined ? h.worktreeIsolation : rec.worktreeIsolation,
+          seedUpstreamPatches: h.seedUpstreamPatches !== undefined ? h.seedUpstreamPatches : rec.seedUpstreamPatches,
+          maxRepairRounds: h.maxRepairRounds ?? rec.maxRepairRounds,
+          protectedPaths: Array.isArray(h.protectedPaths) && h.protectedPaths.length > 0 ? h.protectedPaths : rec.protectedPaths,
+          preferredEngine: h.preferredEngine && h.preferredEngine !== 'auto' ? h.preferredEngine : rec.preferredEngine,
+          preferredModel: h.preferredModel || rec.preferredModel,
+          preferredNumCtx: h.preferredNumCtx || rec.preferredNumCtx,
+          obsidianSync: h.obsidianSync !== undefined ? h.obsidianSync : rec.obsidianSync
+        };
+    const saved = this.upsertProjectProfile(key, { harness: merged });
+    return { ok: true, workspaceKey: key, recommendation: rec, profile: saved };
   }
 
   updateCachedMatrixSummary(workspaceKey = '', promptSummary = '') {
@@ -329,6 +391,34 @@ export class LocalAiSkillManager {
     this.state.projectProfiles[key] = next;
     this._saveState();
     return next;
+  }
+
+  autoAllocateProjectHarness(workspaceKey = '', projectPath = '', { force = false } = {}) {
+    const key = this._normalizeProfileKey(workspaceKey);
+    const rec = detectProjectHarnessRecommendation(projectPath);
+    const existing = this.getProjectProfile(key);
+    const h = existing.harness || {};
+    const hasCustom = Boolean(existing.updatedAt);
+    const merged = force || !hasCustom
+      ? rec
+      : {
+          stackLabel: h.stackLabel || rec.stackLabel,
+          testCommand: h.testCommand || rec.testCommand,
+          buildCommand: h.buildCommand || rec.buildCommand,
+          lintCommand: h.lintCommand || rec.lintCommand,
+          verifyChecklist: h.verifyChecklist || rec.verifyChecklist,
+          autoVerify: h.autoVerify !== undefined ? h.autoVerify : rec.autoVerify,
+          worktreeIsolation: h.worktreeIsolation !== undefined ? h.worktreeIsolation : rec.worktreeIsolation,
+          seedUpstreamPatches: h.seedUpstreamPatches !== undefined ? h.seedUpstreamPatches : rec.seedUpstreamPatches,
+          maxRepairRounds: h.maxRepairRounds ?? rec.maxRepairRounds,
+          protectedPaths: Array.isArray(h.protectedPaths) && h.protectedPaths.length > 0 ? h.protectedPaths : rec.protectedPaths,
+          preferredEngine: h.preferredEngine && h.preferredEngine !== 'auto' ? h.preferredEngine : rec.preferredEngine,
+          preferredModel: h.preferredModel || rec.preferredModel,
+          preferredNumCtx: h.preferredNumCtx || rec.preferredNumCtx,
+          obsidianSync: h.obsidianSync !== undefined ? h.obsidianSync : rec.obsidianSync
+        };
+    const saved = this.upsertProjectProfile(key, { harness: merged });
+    return { ok: true, workspaceKey: key, recommendation: rec, profile: saved };
   }
 
   _saveState() {
@@ -569,12 +659,27 @@ export class LocalAiSkillManager {
     const normKey = this._normalizeProfileKey(workspaceKey);
     const globalProfile = this.getProjectProfile('__global__');
     const projProfile = normKey !== '__global__' ? this.getProjectProfile(normKey) : null;
+    const ph = projProfile?.harness || {};
+    const gh = globalProfile.harness || {};
+    const mergedProtected = Array.from(new Set([
+      ...(Array.isArray(gh.protectedPaths) ? gh.protectedPaths : []),
+      ...(Array.isArray(ph.protectedPaths) ? ph.protectedPaths : [])
+    ]));
     return {
-      testCommand: projProfile?.harness?.testCommand || globalProfile.harness.testCommand || '',
-      buildCommand: projProfile?.harness?.buildCommand || globalProfile.harness.buildCommand || '',
-      lintCommand: projProfile?.harness?.lintCommand || globalProfile.harness.lintCommand || '',
-      verifyChecklist: [globalProfile.harness.verifyChecklist, projProfile?.harness?.verifyChecklist].filter(Boolean).join('\n'),
-      autoVerify: projProfile ? projProfile.harness.autoVerify !== false : globalProfile.harness.autoVerify !== false
+      stackLabel: ph.stackLabel || gh.stackLabel || '',
+      testCommand: ph.testCommand || gh.testCommand || '',
+      buildCommand: ph.buildCommand || gh.buildCommand || '',
+      lintCommand: ph.lintCommand || gh.lintCommand || '',
+      verifyChecklist: [gh.verifyChecklist, ph.verifyChecklist].filter(Boolean).join('\n'),
+      autoVerify: projProfile ? ph.autoVerify !== false : gh.autoVerify !== false,
+      worktreeIsolation: projProfile ? ph.worktreeIsolation !== false : gh.worktreeIsolation !== false,
+      seedUpstreamPatches: projProfile ? ph.seedUpstreamPatches !== false : gh.seedUpstreamPatches !== false,
+      maxRepairRounds: ph.maxRepairRounds ?? gh.maxRepairRounds ?? 2,
+      protectedPaths: mergedProtected,
+      preferredEngine: ph.preferredEngine && ph.preferredEngine !== 'auto' ? ph.preferredEngine : (gh.preferredEngine || 'auto'),
+      preferredModel: ph.preferredModel || gh.preferredModel || '',
+      preferredNumCtx: ph.preferredNumCtx || gh.preferredNumCtx || 0,
+      obsidianSync: projProfile ? ph.obsidianSync !== false : gh.obsidianSync !== false
     };
   }
 
@@ -606,9 +711,16 @@ export class LocalAiSkillManager {
 
     const activeHarness = this.getEffectiveHarness(workspaceKey);
     const harnessLines = [
+      activeHarness.stackLabel ? `- Stack dự án: ${activeHarness.stackLabel}` : '',
       activeHarness.testCommand ? `- Lệnh Test: \`${activeHarness.testCommand}\`` : '',
       activeHarness.buildCommand ? `- Lệnh Build / Check: \`${activeHarness.buildCommand}\`` : '',
       activeHarness.lintCommand ? `- Lệnh Lint: \`${activeHarness.lintCommand}\`` : '',
+      activeHarness.preferredEngine && activeHarness.preferredEngine !== 'auto'
+        ? `- Engine ưu tiên: \`${activeHarness.preferredEngine}\`${activeHarness.preferredModel ? ` (${activeHarness.preferredModel})` : ''} • maxRepairRounds=${activeHarness.maxRepairRounds}`
+        : '',
+      Array.isArray(activeHarness.protectedPaths) && activeHarness.protectedPaths.length > 0
+        ? `- Vùng cấm sửa bừa: ${activeHarness.protectedPaths.map((p) => `\`${p}\``).join(', ')}`
+        : '',
       activeHarness.verifyChecklist ? `- Checklist kiểm chứng:\n${activeHarness.verifyChecklist}` : '',
       (activeHarness.testCommand || activeHarness.buildCommand || activeHarness.lintCommand || activeHarness.verifyChecklist) && activeHarness.autoVerify
         ? '- Yêu cầu: Luôn đối chiếu/kiểm chứng đầy đủ theo Harness trên (áp dụng đồng nhất cho Local AI, API và CLI) trước khi kết luận xong.'

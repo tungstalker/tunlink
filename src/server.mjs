@@ -272,8 +272,10 @@ import {
   LOCAL_AUTOCONFIG_PRESETS,
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
+import { ObsidianVaultManager } from './obsidian-vault.mjs';
+import { detectProjectHarnessRecommendation } from './dev-worktree.mjs';
 
-let APP_VERSION = '5.18.70';
+let APP_VERSION = '5.18.71';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1628,6 +1630,8 @@ async function runVmClusterOperation({ targetNodeId = '', op = 'list', payload =
 }
 
 const localAiSkills = new LocalAiSkillManager({ dataDir: DATA_DIR });
+const obsidianVault = new ObsidianVaultManager({ dataDir: DATA_DIR });
+try { obsidianVault.ensureVaultStructure(); } catch {}
 const feedbackForum = new FeedbackForumManager({ dataDir: DATA_DIR });
 const authAssist = new AuthAssistManager();
 
@@ -1675,6 +1679,7 @@ const swarm = new SwarmOrchestrator({
   modelCatalog,
   workflowEngine,
   localAiSkills,
+  obsidianVault,
   feedbackForum,
   authAssist,
   readAccountOtpFn: readAccountOtpInternal,
@@ -6279,6 +6284,132 @@ async function handleRequest(req, res) {
         }
       }
 
+      // === OBSIDIAN KNOWLEDGE VAULT & PROJECT-AWARE HARNESS ALLOCATION ===
+      if (pathname.startsWith('/api/obsidian/') || pathname.startsWith('/api/harness/')) {
+        const buildHarnessCatalog = async () => {
+          const nodes = await getLinkedNodes().catch(() => []);
+          const items = [];
+          const seenKeys = new Set();
+          const addProj = (node, p) => {
+            if (!p || !p.id) return;
+            const nodeId = node?.nodeId || config.nodeId;
+            const wsKey = `${nodeId}:${p.id}`;
+            if (seenKeys.has(wsKey)) return;
+            seenKeys.add(wsKey);
+            const isSelfNode = !node || node.isSelf || nodeId === config.nodeId;
+            const projPath = p.path || '';
+            const recommendation = isSelfNode && projPath
+              ? detectProjectHarnessRecommendation(projPath)
+              : null;
+            const profile = localAiSkills.getProjectProfile(wsKey);
+            items.push({
+              workspaceKey: wsKey,
+              hostNodeId: nodeId,
+              nodeName: node?.nodeName || config.nodeName || nodeId,
+              online: node ? Boolean(node.online) : true,
+              isSelf: isSelfNode,
+              projectId: p.id,
+              projectName: p.name || p.id,
+              projectPath: projPath,
+              harness: localAiSkills.getEffectiveHarness(wsKey),
+              profileUpdatedAt: profile.updatedAt || null,
+              recommendation
+            });
+          };
+          for (const p of config.projects || []) addProj(null, p);
+          for (const n of nodes) {
+            for (const p of n?.projects || []) addProj(n, p);
+          }
+          return items;
+        };
+
+        try {
+          if (req.method === 'GET' && pathname === '/api/obsidian/status') {
+            return sendJson(res, 200, obsidianVault.getStatus());
+          }
+          if (req.method === 'POST' && pathname === '/api/obsidian/config') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, obsidianVault.updateConfig(body || {}));
+          }
+          if (req.method === 'GET' && pathname === '/api/obsidian/notes') {
+            const folder = url.searchParams.get('folder') || '';
+            const q = url.searchParams.get('q') || '';
+            const limit = Number(url.searchParams.get('limit') || 60);
+            return sendJson(res, 200, { ok: true, notes: obsidianVault.listNotes({ folder, q, limit }) });
+          }
+          if (req.method === 'GET' && pathname === '/api/obsidian/note') {
+            const relPath = url.searchParams.get('path') || '00-Dashboard/Home.md';
+            return sendJson(res, 200, obsidianVault.getNote(relPath));
+          }
+          if (req.method === 'POST' && pathname === '/api/obsidian/note') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, obsidianVault.saveNote(body.relPath || body.path || '', body.content || ''));
+          }
+          if (req.method === 'POST' && pathname === '/api/obsidian/open') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            return sendJson(res, 200, obsidianVault.openNoteInObsidian(body.relPath || '00-Dashboard/Home.md'));
+          }
+          if (req.method === 'POST' && pathname === '/api/obsidian/sync') {
+            const projects = await buildHarnessCatalog();
+            const harnesses = {};
+            for (const item of projects) harnesses[item.workspaceKey] = item.harness;
+            const skillState = localAiSkills.getPublicState();
+            const out = obsidianVault.syncFromTunLink({
+              projects,
+              harnesses,
+              jobs: swarm.getJobs(20),
+              skills: skillState.skills || [],
+              rules: skillState.rules || [],
+              dailyTasks: dailyTasks?.getPublicState?.()?.tasks || [],
+              issues: selfEvolve?.getPublicState?.()?.issues || []
+            });
+            return sendJson(res, 200, out);
+          }
+
+          if (req.method === 'GET' && pathname === '/api/harness/projects') {
+            const projects = await buildHarnessCatalog();
+            return sendJson(res, 200, {
+              ok: true,
+              globalHarness: localAiSkills.getEffectiveHarness('__global__'),
+              projects
+            });
+          }
+          if (req.method === 'POST' && pathname === '/api/harness/auto-allocate') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const catalog = await buildHarnessCatalog();
+            const wsKey = String(body.workspaceKey || '').trim();
+            const target = wsKey
+              ? catalog.find((c) => c.workspaceKey === wsKey || c.projectId === wsKey)
+              : (catalog.find((c) => c.isSelf) || catalog[0]);
+            if (!target) {
+              return sendJson(res, 404, { ok: false, error: 'Chưa có dự án nào để phân bổ Harness.' });
+            }
+            const resAlloc = localAiSkills.autoAllocateProjectHarness(target.workspaceKey, target.projectPath || ROOT_DIR, { force: body.force !== false });
+            try {
+              const projects = await buildHarnessCatalog();
+              const harnesses = {};
+              for (const item of projects) harnesses[item.workspaceKey] = item.harness;
+              obsidianVault.syncFromTunLink({ projects, harnesses });
+            } catch {}
+            return sendJson(res, 200, { ok: true, project: target, ...resAlloc });
+          }
+          if (req.method === 'POST' && pathname === '/api/harness/save') {
+            const body = await readJsonBody(req);
+            const wsKey = String(body.workspaceKey || '').trim();
+            if (!wsKey) return sendJson(res, 400, { ok: false, error: 'Thiếu workspaceKey dự án.' });
+            const profile = localAiSkills.upsertProjectProfile(wsKey, { harness: body.harness || body });
+            return sendJson(res, 200, {
+              ok: true,
+              workspaceKey: wsKey,
+              harness: localAiSkills.getEffectiveHarness(wsKey),
+              profile
+            });
+          }
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi xử lý Obsidian / Harness.' });
+        }
+      }
+
       if (req.method === 'GET' && pathname === '/api/chat/project-matrix') {
         try {
           const hostNodeId = url.searchParams.get('hostNodeId') || config.nodeId;
@@ -6691,6 +6822,9 @@ async function handleRequest(req, res) {
           if (existingIdx >= 0) config.projects[existingIdx] = item;
           else config.projects.push(item);
           saveConfig(config);
+          try {
+            localAiSkills.autoAllocateProjectHarness(`${config.nodeId}:${id}`, absPath, { force: false });
+          } catch {}
           return sendJson(res, 200, { ok: true, hostNodeId: config.nodeId, project: item, projects: config.projects });
         }
 
@@ -16363,6 +16497,7 @@ async function handleRequest(req, res) {
           projectTree: body.projectTree || [],
           filesContext: body.filesContext || [],
           targetFiles: body.targetFiles || [],
+          seedPatches: Array.isArray(body.seedPatches) ? body.seedPatches : [],
           engine: body.engine || 'local-ai',
           model: body.model || '',
           config,

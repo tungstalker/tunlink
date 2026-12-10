@@ -40,7 +40,7 @@ import { buildVmSummaryForAiPrompt, extractVmActionsFromReply } from './vm-manag
 import { getToolsStatus as defaultGetToolsStatus, buildInstalledToolsPromptBlock } from './tool-installer.mjs';
 import { applyVietnameseTechGlossary, buildVoiceRefinePrompt, extractProjectVoiceTerms, sanitizeRefinedTranscript } from './voice.mjs';
 import { queryGuideLibraryForAi } from './guide-library.mjs';
-import { shouldEscalatePlanner } from './dev-worktree.mjs';
+import { shouldEscalatePlanner, sanitizeVerifyCommand } from './dev-worktree.mjs';
 
 const CHAT_PATH = path.join(DATA_DIR, 'chat.messages.json');
 const CONVERSATIONS_PATH = path.join(DATA_DIR, 'chat.conversations.json');
@@ -1071,7 +1071,7 @@ function buildWorklogIncidentPromptBlock(worklog) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -1103,6 +1103,7 @@ export class SwarmOrchestrator {
     this.getVmClusterOverview = getVmClusterOverview;
     this.runVmClusterOperation = runVmClusterOperation;
     this.getToolsStatus = getToolsStatus || (() => defaultGetToolsStatus());
+    this.obsidianVault = obsidianVault;
     this.cancelledJobs = new Set();
     this.activeJobIds = new Set();
     this.autoTitlingConvIds = new Set();
@@ -2892,6 +2893,7 @@ export class SwarmOrchestrator {
     projectTree,
     filesContext,
     targetFiles,
+    seedPatches = [],
     actions = null,
     leadAi = null,
     nasTaskDir = '',
@@ -3153,6 +3155,7 @@ export class SwarmOrchestrator {
         projectTree,
         filesContext,
         targetFiles,
+        seedPatches,
         engine: effectiveEng,
         model,
         config: cfg,
@@ -3187,6 +3190,7 @@ export class SwarmOrchestrator {
         projectTree,
         filesContext,
         targetFiles,
+        seedPatches,
         engine: effectiveEng,
         model,
         nasTaskDir,
@@ -4559,6 +4563,14 @@ export class SwarmOrchestrator {
       cloudHint ? `\n${cloudHint}` : '',
       vmHint ? `\n${vmHint}` : '',
       nasHydrated ? `\n${buildNasContextPromptBlock(nasHydrated)}` : '',
+      (() => {
+        try {
+          const obsHint = this.obsidianVault?.buildAiMemoryContext(job.instruction, { projectName: job.projectName || '' });
+          return obsHint ? `\n${obsHint}` : '';
+        } catch {
+          return '';
+        }
+      })(),
       allianceAdvisoryHint,
       job.projectName
         ? `\nDự án đích đang host tại: ${job.projectName} (hostNodeId=${job.hostNodeId}, projectId=${job.projectId})\nCấu trúc file dự án:\n${projectTree.slice(0, 120).join('\n')}`
@@ -4987,9 +4999,16 @@ export class SwarmOrchestrator {
             meta: { status: 'running', steps: job.progressSteps }
           });
 
-          // Inject shared Swarm blackboard + handoff context so all Local AIs understand each other
+          // Inject shared Swarm blackboard + handoff + Obsidian memory context so all AIs understand each other
           const interAiBlock = buildInterAiHandoffBlock(job, sub, subById, roster);
+          let obsWorkerHint = '';
+          try {
+            obsWorkerHint = this.obsidianVault?.buildAiMemoryContext(`${sub.title} ${sub.instruction}`, { projectName: job.projectName || '', maxChars: 1400 }) || '';
+          } catch {}
           let effectiveInstruction = `${sub.instruction}\n\n${interAiBlock}`;
+          if (obsWorkerHint) {
+            effectiveInstruction = `${effectiveInstruction}\n\n${obsWorkerHint}`;
+          }
           if (skillsRulesHint) {
             effectiveInstruction = `${effectiveInstruction}\n\n${skillsRulesHint.slice(0, 2400)}`;
           }
@@ -5029,6 +5048,17 @@ export class SwarmOrchestrator {
                   }
                 }
               }
+              // Overlay upstream wave patches onto filesContext so downstream steps see latest edits immediately
+              const seedPatchesForSub = effectiveHarness?.seedUpstreamPatches !== false ? [...allPatches] : [];
+              if (seedPatchesForSub.length > 0 && contextPaths.length > 0) {
+                const patchMap = new Map(seedPatchesForSub.map((p) => [p.path, p.content]));
+                for (const ctxPath of contextPaths) {
+                  if (!patchMap.has(ctxPath)) continue;
+                  const existingIdx = filesContext.findIndex((f) => f.path === ctxPath);
+                  if (existingIdx >= 0) filesContext[existingIdx] = { path: ctxPath, content: patchMap.get(ctxPath) };
+                  else filesContext.push({ path: ctxPath, content: patchMap.get(ctxPath) });
+                }
+              }
 
               workerFlow = this.matrix?.beginFlow({
                 fromNodeId: job.leadAi.nodeId,
@@ -5043,6 +5073,7 @@ export class SwarmOrchestrator {
               });
 
               const subVerifyCmd = String(plan.verifyCommand || wf.verifyCommand || '').trim();
+              const subMaxRepairs = effectiveHarness?.maxRepairRounds ?? 2;
               const subProjectPath = (sub.targetNodeId === job.hostNodeId || (!job.hostNodeId && cfg.nodeId === sub.targetNodeId)) ? (job.projectPath || '') : '';
               let workerRes = await this.dispatchWorkerSubtask({
                 targetNodeId: sub.targetNodeId,
@@ -5052,6 +5083,7 @@ export class SwarmOrchestrator {
                 projectTree,
                 filesContext,
                 targetFiles: sub.targetFiles,
+                seedPatches: seedPatchesForSub,
                 actions: sub.actions || null,
                 leadAi: job.leadAi,
                 nasTaskDir: nasHydrated?.localDir || '',
@@ -5059,7 +5091,7 @@ export class SwarmOrchestrator {
                 projectPath: subProjectPath,
                 harness: effectiveHarness,
                 verifyCommand: subVerifyCmd,
-                maxRepairRounds: 2,
+                maxRepairRounds: subMaxRepairs,
                 onProgress: (msg) => {
                   if (!this.cancelledJobs.has(job.id) && !jobAbort?.signal?.aborted) {
                     this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', msg);
@@ -5105,6 +5137,7 @@ export class SwarmOrchestrator {
                     projectTree,
                     filesContext,
                     targetFiles: sub.targetFiles,
+                    seedPatches: seedPatchesForSub,
                     actions: null,
                     leadAi: { nodeId: fbNode.nodeId, nodeName: fbNode.nodeName, engine: 'local-ai', model: fbModel },
                     nasTaskDir: nasHydrated?.localDir || '',
@@ -5112,7 +5145,7 @@ export class SwarmOrchestrator {
                     projectPath: fbProjectPath,
                     harness: effectiveHarness,
                     verifyCommand: subVerifyCmd,
-                    maxRepairRounds: 2,
+                    maxRepairRounds: subMaxRepairs,
                     onProgress: (msg) => {
                       if (!this.cancelledJobs.has(job.id) && !jobAbort?.signal?.aborted) {
                         this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', msg);
@@ -5311,6 +5344,7 @@ export class SwarmOrchestrator {
                     projectTree,
                     filesContext,
                     targetFiles: sub.targetFiles,
+                    seedPatches: seedPatchesForSub,
                     actions: null,
                     leadAi: { nodeId: fbNode.nodeId, nodeName: fbNode.nodeName, engine: 'local-ai', model: fbModel },
                     nasTaskDir: nasHydrated?.localDir || '',
@@ -5318,7 +5352,7 @@ export class SwarmOrchestrator {
                     projectPath: fbProjectPath,
                     harness: effectiveHarness,
                     verifyCommand: subVerifyCmd,
-                    maxRepairRounds: 2,
+                    maxRepairRounds: subMaxRepairs,
                     onProgress: (msg) => {
                       if (!this.cancelledJobs.has(job.id) && !jobAbort?.signal?.aborted) {
                         this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', msg);
@@ -5508,7 +5542,7 @@ export class SwarmOrchestrator {
 
     // 5. Optional Verification Command on Host Machine
     let verifyFailed = false;
-    const effectiveVerifyCmd = String(plan.verifyCommand || wf.verifyCommand || '').trim();
+    const effectiveVerifyCmd = sanitizeVerifyCommand(String(plan.verifyCommand || wf.verifyCommand || '').trim(), job.projectPath || '');
     if (wf.autoVerify !== false && job.hostNodeId && job.projectId && (effectiveVerifyCmd || allPatches.length > 0)) {
       job.status = 'verifying';
       this._setWorkflowStage(job, 'verify', 'running');
@@ -5617,6 +5651,7 @@ export class SwarmOrchestrator {
       }
     });
     this.scheduleAutoTitleConversation(job.conversationId, { leadAi: job.leadAi, roster });
+    try { this.obsidianVault?.recordSwarmJob(job); } catch {}
     try { this.onJobFinished?.(job); } catch {}
     try {
       this.worklog?.addReport({

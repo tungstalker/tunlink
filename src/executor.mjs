@@ -1448,6 +1448,7 @@ export async function runIsolatedWorkerSubtask({
   projectTree = [],
   filesContext = [],
   targetFiles = [],
+  seedPatches = [],
   engine = 'local-ai',
   model = '',
   config,
@@ -1470,8 +1471,9 @@ export async function runIsolatedWorkerSubtask({
   const startedAt = Date.now();
   const effectiveNodeId = String(nodeId || config?.nodeId || '').trim();
   const isCliEngine = engine === 'auto-rotate' || ['agy', 'claude', 'opencode', 'codex', 'gemini'].includes(engine);
+  const effectiveUseWorktree = useGitWorktree !== false && harness?.worktreeIsolation !== false;
   const canUseWorktree = Boolean(
-    useGitWorktree !== false &&
+    effectiveUseWorktree &&
       projectPath &&
       fs.existsSync(projectPath) &&
       fs.statSync(projectPath).isDirectory() &&
@@ -1484,12 +1486,22 @@ export async function runIsolatedWorkerSubtask({
   let worktreeMode = 'stage-dir';
 
   if (canUseWorktree) {
-    wtHandle = await createIsolatedWorktree(projectPath, { label: engine, copyDirtyFiles: true });
+    wtHandle = await createIsolatedWorktree(projectPath, { label: engine, copyDirtyFiles: true, seedPatches });
     workDir = wtHandle.worktreeDir;
     worktreeMode = wtHandle.mode;
   } else {
     stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-worker-'));
     workDir = stageDir;
+    if (Array.isArray(seedPatches) && seedPatches.length > 0) {
+      for (const sp of seedPatches) {
+        if (!sp?.path || typeof sp.content !== 'string') continue;
+        try {
+          const dst = safeResolve(workDir, sp.path);
+          fs.mkdirSync(path.dirname(dst), { recursive: true });
+          fs.writeFileSync(dst, sp.content, 'utf8');
+        } catch {}
+      }
+    }
   }
 
   try {
@@ -2026,7 +2038,8 @@ export async function runIsolatedWorkerSubtask({
     // Mandatory Harness Verify & CLI Self-Repair Loop inside isolated worktree!
     let verification = null;
     if (wtHandle && patches.length > 0 && harness?.autoVerify !== false) {
-      const clampedMaxRepairs = Math.max(0, Math.min(3, Number(maxRepairRounds ?? 2)));
+      const configuredRepairs = harness?.maxRepairRounds !== undefined ? Number(harness.maxRepairRounds) : Number(maxRepairRounds ?? 2);
+      const clampedMaxRepairs = Math.max(0, Math.min(5, Number.isFinite(configuredRepairs) ? configuredRepairs : 2));
       try {
         onProgress?.(`🧪 Đang chạy Harness kiểm chứng trên ${patches.length} file...`);
       } catch {}

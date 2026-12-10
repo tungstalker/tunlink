@@ -129,7 +129,10 @@ export async function isGitRepository(dirPath) {
  * - Nếu là Git repo có HEAD commit: dùng `git worktree add --detach` + phủ các file đang sửa dở (dirty overlay).
  * - Nếu chưa có Git / chưa có commit: sao chép đầy đủ mã nguồn dự án sang thư mục cô lập (`dir-mirror`).
  */
-export async function createIsolatedWorktree(repoPath, { label = 'worker', copyDirtyFiles = true, maxFileBytes = 2 * 1024 * 1024 } = {}) {
+export async function createIsolatedWorktree(
+  repoPath,
+  { label = 'worker', copyDirtyFiles = true, maxFileBytes = 2 * 1024 * 1024, seedPatches = [] } = {}
+) {
   const resolvedRepo = path.resolve(String(repoPath || ''));
   if (!resolvedRepo || !fs.existsSync(resolvedRepo) || !fs.statSync(resolvedRepo).isDirectory()) {
     throw new Error(`Thư mục dự án không tồn tại để mở worktree: ${repoPath}`);
@@ -203,6 +206,23 @@ export async function createIsolatedWorktree(repoPath, { label = 'worker', copyD
 
       tryLinkNodeModules(resolvedRepo, wtDir);
 
+      if (Array.isArray(seedPatches) && seedPatches.length > 0) {
+        for (const sp of seedPatches) {
+          const rel = normalizeRelPath(sp?.path || '');
+          if (!rel || typeof sp?.content !== 'string' || PROTECTED_DEV_PATH_RE.test(rel)) continue;
+          const dst = path.join(wtDir, rel);
+          if (!dst.startsWith(wtDir + path.sep)) continue;
+          try {
+            const buf = Buffer.from(sp.content, 'utf8');
+            if (buf.length > maxFileBytes) continue;
+            fs.mkdirSync(path.dirname(dst), { recursive: true });
+            fs.writeFileSync(dst, buf);
+            baseDirtyHashes.set(rel, sha256Buffer(buf));
+            baseDeletedPaths.delete(rel);
+          } catch {}
+        }
+      }
+
       let cleaned = false;
       const cleanup = async () => {
         if (cleaned) return;
@@ -258,6 +278,22 @@ export async function createIsolatedWorktree(repoPath, { label = 'worker', copyD
     } catch {}
   }
   tryLinkNodeModules(resolvedRepo, wtDir);
+
+  if (Array.isArray(seedPatches) && seedPatches.length > 0) {
+    for (const sp of seedPatches) {
+      const rel = normalizeRelPath(sp?.path || '');
+      if (!rel || typeof sp?.content !== 'string' || PROTECTED_DEV_PATH_RE.test(rel)) continue;
+      const dst = path.join(wtDir, rel);
+      if (!dst.startsWith(wtDir + path.sep)) continue;
+      try {
+        const buf = Buffer.from(sp.content, 'utf8');
+        if (buf.length > maxFileBytes) continue;
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.writeFileSync(dst, buf);
+        baseSnapshot.set(rel, sha256Buffer(buf));
+      } catch {}
+    }
+  }
 
   let cleaned = false;
   const cleanup = async () => {
@@ -416,9 +452,10 @@ export async function collectWorktreeChanges(wtHandle, { maxFileBytes = 2 * 1024
   };
 }
 
-export function sanitizeVerifyCommand(cmd = '') {
+export function sanitizeVerifyCommand(cmd = '', worktreeDir = '') {
   const raw = String(cmd || '').trim();
   if (!raw) return '';
+  const hasWt = Boolean(worktreeDir && fs.existsSync(worktreeDir));
   const segments = raw
     .split(/(?:&&|;)+/)
     .map((s) => s.trim())
@@ -427,6 +464,21 @@ export function sanitizeVerifyCommand(cmd = '') {
     if (/^node\s+--check\s*$/i.test(seg)) return false;
     if (/^(?:npm\s+(?:run\s+)?(?:start|dev|serve)|yarn\s+(?:run\s+)?(?:start|dev|serve)|pnpm\s+(?:run\s+)?(?:start|dev|serve)|node\s+src\/(?:launcher|server)\.mjs)\b/i.test(seg)) {
       return false;
+    }
+    if (hasWt && /^node\s+(?:--check|--test)\s+/i.test(seg)) {
+      const tokens = seg.replace(/^node\s+(?:--check|--test)\s+/i, '').trim().split(/\s+/);
+      const fileArgs = tokens
+        .map((t) => t.replace(/^["']|["']$/g, ''))
+        .filter((t) => t && !t.startsWith('-') && /\.(?:mjs|cjs|js)$/i.test(t) && !/[*?]/.test(t));
+      if (fileArgs.length > 0) {
+        const missing = fileArgs.some((rel) => {
+          const clean = normalizeRelPath(rel);
+          if (!clean) return false;
+          const target = path.resolve(worktreeDir, clean);
+          return !target.startsWith(path.resolve(worktreeDir) + path.sep) || !fs.existsSync(target);
+        });
+        if (missing) return false;
+      }
     }
     return true;
   });
@@ -491,8 +543,8 @@ export function detectAutoHarnessCommands(worktreeDir, { changedFiles = [], conf
 
   pushShellCmd('Harness Lint', 'lint', configuredHarness?.lintCommand);
   pushShellCmd('Harness Build', 'build', configuredHarness?.buildCommand);
-  const cleanHarnessTest = sanitizeVerifyCommand(configuredHarness?.testCommand);
-  const cleanExplicitVerify = sanitizeVerifyCommand(explicitVerifyCmd);
+  const cleanHarnessTest = sanitizeVerifyCommand(configuredHarness?.testCommand, worktreeDir);
+  const cleanExplicitVerify = sanitizeVerifyCommand(explicitVerifyCmd, worktreeDir);
   pushShellCmd('Harness Test', 'test', cleanHarnessTest);
   pushShellCmd('Verify Command', 'verify', cleanExplicitVerify);
 
@@ -744,4 +796,149 @@ export function shouldEscalatePlanner({
     preferredEngine: hasOnlineApi ? 'external-api' : 'auto-rotate',
     reason: 'Tác vụ phát triển code trên dự án → Local AI gom ngữ cảnh & nâng cấp khâu Lập kế hoạch lên mô hình mạnh'
   };
+}
+
+/**
+ * Tự động phân tích thư mục dự án (Node/TunLink, Python, Rust, Android/Gradle, Go...)
+ * để đề xuất & phân bổ cấu hình Harness sát với cấu trúc thực tế của dự án đó.
+ */
+export function detectProjectHarnessRecommendation(projectPath = '') {
+  const resolved = projectPath ? path.resolve(String(projectPath)) : '';
+  const exists = Boolean(resolved && fs.existsSync(resolved) && fs.statSync(resolved).isDirectory());
+  const hasFile = (rel) => Boolean(exists && fs.existsSync(path.join(resolved, rel)));
+
+  const base = {
+    stackLabel: 'Chung (Generic)',
+    testCommand: '',
+    buildCommand: '',
+    lintCommand: '',
+    autoVerify: true,
+    worktreeIsolation: true,
+    seedUpstreamPatches: true,
+    maxRepairRounds: 2,
+    preferredEngine: 'local-ai',
+    preferredModel: '',
+    preferredNumCtx: 32768,
+    protectedPaths: ['data/', '.env', '.git/'],
+    verifyChecklist: '',
+    obsidianSync: true,
+    reason: 'Cấu hình mặc định cô lập Worktree + tự kiểm tra cú pháp file thay đổi.'
+  };
+  if (!exists) return base;
+
+  const isTunLinkRepo = (() => {
+    if (hasFile('src/server.mjs') && hasFile('src/swarm.mjs') && hasFile('package.json')) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(path.join(resolved, 'package.json'), 'utf8'));
+        return String(pkg?.name || '').toLowerCase() === 'tunlink';
+      } catch {}
+    }
+    return false;
+  })();
+
+  if (isTunLinkRepo) {
+    let agentsChecklist = [
+      'Luôn bump version (package.json, src/server.mjs, desktop/linux/tunlink-desktop-gtk.py) trước khi phát hành.',
+      'Chạy `node --check <file>` và `node --test tests/*.test.mjs` tương ứng sau khi sửa code.',
+      'KHÔNG chạy `npm start` hoặc `node src/server.mjs` trong worker; KHÔNG commit thư mục `data/`, `.env`, key hoặc token.'
+    ].join('\n');
+    if (hasFile('AGENTS.md')) {
+      try {
+        const rawAgents = fs.readFileSync(path.join(resolved, 'AGENTS.md'), 'utf8').trim();
+        if (rawAgents) {
+          agentsChecklist = `${agentsChecklist}\n\nTrích AGENTS.md:\n${rawAgents.slice(0, 1200)}`;
+        }
+      } catch {}
+    }
+    return {
+      ...base,
+      stackLabel: 'Node.js ESM • TunLink Mesh AI',
+      testCommand: '',
+      buildCommand: '',
+      lintCommand: '',
+      maxRepairRounds: 2,
+      worktreeIsolation: true,
+      seedUpstreamPatches: true,
+      preferredEngine: 'local-ai',
+      preferredModel: 'qwen2.5-coder:14b',
+      preferredNumCtx: 32768,
+      protectedPaths: ['data/', '.env', 'src/auth.mjs', 'src/secret-guard.mjs', 'src/control-acl.mjs'],
+      verifyChecklist: agentsChecklist,
+      reason: 'Nhận diện TunLink ESM + bộ tests/*.test.mjs + AGENTS.md → ưu tiên Worktree cô lập, tự seed patch giữa các wave, chạy auto-test node --test theo từng module và bảo vệ auth/secret/data.'
+    };
+  }
+
+  if (hasFile('package.json')) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(resolved, 'package.json'), 'utf8'));
+      const scripts = pkg?.scripts || {};
+      const lintCmd = scripts.lint ? 'npm run lint' : '';
+      const buildCmd = scripts.build ? 'npm run build' : '';
+      const rawTest = String(scripts.test || '').trim();
+      const testCmd = rawTest && !/no test specified/i.test(rawTest) ? sanitizeVerifyCommand('npm test') : '';
+      return {
+        ...base,
+        stackLabel: hasFile('tsconfig.json') ? 'Node.js / TypeScript' : 'Node.js',
+        lintCommand: lintCmd,
+        buildCommand: buildCmd,
+        testCommand: testCmd,
+        protectedPaths: ['data/', '.env', 'node_modules/'],
+        verifyChecklist: [
+          lintCmd ? `Chạy \`${lintCmd}\` đạt chuẩn` : '',
+          buildCmd ? `Chạy \`${buildCmd}\` không lỗi build` : '',
+          testCmd ? `Chạy \`${testCmd}\` pass 100%` : 'Kiểm tra cú pháp JS/TS trước khi hoàn tất'
+        ].filter(Boolean).join('\n'),
+        reason: `Phát hiện package.json (${pkg.name || 'Node app'}) — ánh xạ tự động scripts lint/build/test an toàn.`
+      };
+    } catch {}
+  }
+
+  if (hasFile('Cargo.toml')) {
+    return {
+      ...base,
+      stackLabel: 'Rust (Cargo)',
+      buildCommand: 'cargo check',
+      testCommand: 'cargo test',
+      protectedPaths: ['target/', '.env'],
+      verifyChecklist: 'Đảm bảo `cargo check` và `cargo test` vượt qua trước khi gộp code.',
+      reason: 'Phát hiện Cargo.toml → phân bổ cargo check + cargo test.'
+    };
+  }
+
+  if (hasFile('pyproject.toml') || hasFile('pytest.ini') || hasFile('requirements.txt')) {
+    return {
+      ...base,
+      stackLabel: 'Python',
+      testCommand: 'pytest -q',
+      protectedPaths: ['.venv/', 'venv/', '.env'],
+      verifyChecklist: 'Kiểm tra `python3 -m py_compile` và `pytest -q` trên các file vừa sửa.',
+      reason: 'Phát hiện dự án Python → phân bổ pytest -q và py_compile.'
+    };
+  }
+
+  if (hasFile('build.gradle') || hasFile('build.gradle.kts') || hasFile('gradlew')) {
+    return {
+      ...base,
+      stackLabel: 'Android / Gradle',
+      buildCommand: hasFile('gradlew') ? './gradlew assembleDebug' : 'gradle build',
+      testCommand: hasFile('gradlew') ? './gradlew testDebugUnitTest' : 'gradle test',
+      protectedPaths: ['.gradle/', 'keystore.properties', '.env'],
+      verifyChecklist: 'Kiểm tra AndroidManifest, compile Kotlin/Java và chạy unit test Gradle.',
+      reason: 'Phát hiện dự án Gradle/Android → phân bổ unit test & debug build.'
+    };
+  }
+
+  if (hasFile('go.mod')) {
+    return {
+      ...base,
+      stackLabel: 'Go (Golang)',
+      buildCommand: 'go vet ./...',
+      testCommand: 'go test ./...',
+      protectedPaths: ['.env'],
+      verifyChecklist: 'Chạy `go vet ./...` và `go test ./...` trước khi gộp nhánh.',
+      reason: 'Phát hiện go.mod → phân bổ go vet & go test.'
+    };
+  }
+
+  return base;
 }

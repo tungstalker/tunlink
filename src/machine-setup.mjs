@@ -253,6 +253,16 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         description: 'Engine NVFP4 chuyên dụng cho GPU NVIDIA Blackwell (RTX 50-series / GB10 / DGX Spark).',
         commandHint: 'https://github.com/jesdga95/basalt/releases/latest'
       },
+      {
+        id: 'obsidian',
+        name: 'Obsidian Knowledge Vault',
+        icon: '🟣',
+        category: 'productivity',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Kho tri thức & bộ nhớ Markdown/Wikilinks giúp TunLink AI liên kết ngữ cảnh giữa các dự án.',
+        commandHint: 'winget install -e --id Obsidian.Obsidian'
+      },
       ...aiCliItems
     ];
   }
@@ -359,6 +369,16 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         description: 'Engine NVFP4 chuyên dụng cho GPU NVIDIA Blackwell (RTX 50-series / GB10 / DGX Spark).',
         commandHint: 'https://github.com/jesdga95/basalt/releases/latest'
       },
+      {
+        id: 'obsidian',
+        name: 'Obsidian Knowledge Vault',
+        icon: '🟣',
+        category: 'productivity',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Kho tri thức & bộ nhớ Markdown/Wikilinks giúp TunLink AI liên kết ngữ cảnh giữa các dự án.',
+        commandHint: 'flatpak install -y flathub md.obsidian.Obsidian'
+      },
       ...aiCliItems
     ];
   }
@@ -454,6 +474,16 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         requiresAdmin: false,
         description: 'Chỉ hỗ trợ Linux/Windows có GPU NVIDIA Blackwell (trên macOS dùng Ollama).',
         commandHint: 'Cần GPU NVIDIA Blackwell (Linux/Windows)'
+      },
+      {
+        id: 'obsidian',
+        name: 'Obsidian Knowledge Vault',
+        icon: '🟣',
+        category: 'productivity',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Kho tri thức & bộ nhớ Markdown/Wikilinks giúp TunLink AI liên kết ngữ cảnh giữa các dự án.',
+        commandHint: 'brew install --cask obsidian'
       },
       ...aiCliItems
     ];
@@ -848,11 +878,50 @@ async function detectPythonPillowVersion(pyExe = '') {
   return '';
 }
 
+async function detectObsidianInstallation() {
+  const plat = normalizePlatform(process.platform);
+  if (plat === 'win32') {
+    const candidates = [
+      path.join(process.env.LOCALAPPDATA || '', 'Programs', 'obsidian', 'Obsidian.exe'),
+      path.join(process.env.LOCALAPPDATA || '', 'Obsidian', 'Obsidian.exe'),
+      'C:\\Program Files\\Obsidian\\Obsidian.exe'
+    ].filter(Boolean);
+    const exe = candidates.find((p) => fs.existsSync(p));
+    if (!exe) return { installed: false, version: '', detail: '' };
+    const ver = await getDpkgOrWindowsFileVersion('obsidian', exe).catch(() => '');
+    return { installed: true, version: ver, detail: exe };
+  }
+  if (plat === 'darwin') {
+    const appPath = '/Applications/Obsidian.app';
+    if (!fs.existsSync(appPath)) return { installed: false, version: '', detail: '' };
+    const ver = await getDpkgOrWindowsFileVersion('obsidian', `${appPath}/Contents/MacOS/Obsidian`).catch(() => '');
+    return { installed: true, version: ver, detail: appPath };
+  }
+  if (plat === 'linux') {
+    try {
+      const { stdout } = await execFileAsync('which', ['obsidian'], { timeout: 2000, env: getEnhancedEnv() });
+      const bin = String(stdout || '').trim();
+      if (bin) {
+        const ver = await getDpkgOrWindowsFileVersion('obsidian', bin).catch(() => '');
+        return { installed: true, version: ver, detail: bin };
+      }
+    } catch {}
+    try {
+      const { stdout } = await execFileAsync('flatpak', ['info', 'md.obsidian.Obsidian'], { timeout: 2500, env: getEnhancedEnv() });
+      const m = String(stdout || '').match(/Version:\s*([^\s]+)/i);
+      return { installed: true, version: extractVersionString(m?.[1] || ''), detail: 'Flatpak (md.obsidian.Obsidian)' };
+    } catch {}
+    if (fs.existsSync('/snap/bin/obsidian')) return { installed: true, version: '', detail: '/snap/bin/obsidian' };
+    if (fs.existsSync('/opt/Obsidian/obsidian')) return { installed: true, version: '', detail: '/opt/Obsidian/obsidian' };
+  }
+  return { installed: false, version: '', detail: '' };
+}
+
 export async function detectMachineSoftwareStatus() {
   const platform = normalizePlatform(process.platform);
   const catalog = getEssentialSoftwareCatalog(platform);
 
-  const [rustdeskBin, crossdeskBin, tailscaleBin, gitBin, ollamaPort, ollamaCmd, strataInfo, basaltInfo, cf, autoStart, pyInfo, linuxTools, aiClis] = await Promise.all([
+  const [rustdeskBin, crossdeskBin, tailscaleBin, gitBin, ollamaPort, ollamaCmd, strataInfo, basaltInfo, cf, autoStart, pyInfo, linuxTools, aiClis, obsidianInfo] = await Promise.all([
     findRustDeskBinary(true).catch(() => null),
     findCrossDeskBinary(true).catch(() => null),
     findTailscaleBinary(true).catch(() => null),
@@ -865,7 +934,8 @@ export async function detectMachineSoftwareStatus() {
     detectTunLinkAutoStart(),
     platform === 'win32' ? findPythonWithPillow() : Promise.resolve(null),
     platform === 'linux' ? detectLinuxRemoteTools() : Promise.resolve(null),
-    detectAllAiClis(true).catch(() => ({}))
+    detectAllAiClis(true).catch(() => ({})),
+    detectObsidianInstallation().catch(() => ({ installed: false, version: '', detail: '' }))
   ]);
 
   const nodInfo = detectNodInstallation();
@@ -940,7 +1010,12 @@ export async function detectMachineSoftwareStatus() {
     'cli-gemini': cliStatus('gemini'),
     'cli-openclaw': cliStatus('openclaw'),
     'cli-hermes': cliStatus('hermes'),
-    'app-nod': { ...nodInfo, version: nodVer }
+    'app-nod': { ...nodInfo, version: nodVer },
+    obsidian: {
+      installed: Boolean(obsidianInfo?.installed),
+      version: obsidianInfo?.version || '',
+      detail: obsidianInfo?.detail || ''
+    }
   };
 
   const items = catalog.map((item) => {
@@ -1622,6 +1697,47 @@ export async function installMachineSoftware({ id, sudoPassword = '', forceUpdat
     };
   }
 
+  // Cross-Platform Obsidian Knowledge Vault Installer
+  if (pkgId === 'obsidian') {
+    const env = getEnhancedEnv();
+    if (process.platform === 'win32') {
+      await runWingetInstall('Obsidian.Obsidian', { interactive: false });
+      const obsidian = await detectObsidianInstallation().catch(() => ({ installed: true }));
+      return { ok: true, obsidian, message: 'Đã cài đặt Obsidian bằng winget!' };
+    }
+    if (process.platform === 'darwin') {
+      await execFileAsync('brew', ['install', '--cask', 'obsidian'], { timeout: 240000, env });
+      const obsidian = await detectObsidianInstallation().catch(() => ({ installed: true }));
+      return { ok: true, obsidian, message: 'Đã cài đặt Obsidian qua Homebrew Cask!' };
+    }
+    const flatpakOk = await commandExists('flatpak', ['--version']).catch(() => false);
+    if (flatpakOk) {
+      await execFileAsync('bash', ['-lc', 'flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo 2>/dev/null || true; flatpak install -y --user flathub md.obsidian.Obsidian || flatpak install -y flathub md.obsidian.Obsidian'], {
+        timeout: 300000,
+        env
+      });
+      const obsidian = await detectObsidianInstallation().catch(() => ({ installed: true }));
+      return { ok: Boolean(obsidian.installed), obsidian, message: 'Đã cài đặt Obsidian qua Flatpak!' };
+    }
+    const relRes = await fetch('https://api.github.com/repos/obsidianmd/obsidian-releases/releases/latest', {
+      headers: { 'User-Agent': 'TunLink-Installer', Accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(8000)
+    });
+    const rel = relRes.ok ? await relRes.json().catch(() => null) : null;
+    const archKey = process.arch === 'arm64' ? 'arm64' : 'amd64';
+    const debAsset = (rel?.assets || []).find((a) => new RegExp(`_${archKey}\\.deb$`, 'i').test(a?.name || ''))
+      || (rel?.assets || []).find((a) => /\.deb$/i.test(a?.name || ''));
+    if (!debAsset?.browser_download_url) {
+      throw new Error('Không tìm thấy gói cài đặt Obsidian (.deb) hoặc Flatpak trên Linux.');
+    }
+    const tmpDeb = path.join(os.tmpdir(), debAsset.name);
+    await downloadFileTo(debAsset.browser_download_url, tmpDeb);
+    await runSudoShell(`dpkg -i "${tmpDeb}" || apt-get install -f -y`, sudoPassword, 180000);
+    try { fs.rmSync(tmpDeb, { force: true }); } catch {}
+    const obsidian = await detectObsidianInstallation().catch(() => ({ installed: true }));
+    return { ok: Boolean(obsidian.installed), obsidian, message: `Đã cài đặt ${debAsset.name}!` };
+  }
+
   // WINDOWS INSTALLERS
   if (process.platform === 'win32') {
     if (pkgId === 'rustdesk') {
@@ -1933,6 +2049,7 @@ const UPSTREAM_SOFTWARE_SOURCES = {
   ollama: { type: 'github', repo: 'ollama/ollama' },
   strata: { type: 'github', repo: 'Niko1221/Strata' },
   basalt: { type: 'github', repo: 'jesdga95/basalt' },
+  obsidian: { type: 'github', repo: 'obsidianmd/obsidian-releases' },
   rustdesk: { type: 'github', repo: 'rustdesk/rustdesk' },
   crossdesk: { type: 'github', repo: 'kunkundi/crossdesk' },
   cloudflared: { type: 'github', repo: 'cloudflare/cloudflared' },
