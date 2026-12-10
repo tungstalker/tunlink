@@ -19,7 +19,7 @@ import urllib.request
 from pathlib import Path
 
 DEFAULT_PORT = 48788
-APP_VERSION = "5.18.54"
+APP_VERSION = "5.18.60"
 WINDOW_TITLE = "TunLink — Multi-PC & AI Swarm Portal"
 
 DESKTOP_BRIDGE_TEMPLATE = r"""
@@ -49,6 +49,7 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
   };
   window.__TUNLINK_DESKTOP__ = {
     isDesktop: true,
+    hasNativeTopBar: true,
     platform: "linux",
     version: "__APP_VERSION__",
     launchRdp(host, port) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389 }); },
@@ -737,7 +738,85 @@ def main():
             except Exception:
                 pass
 
-    window.add(webview)
+    css_provider = Gtk.CssProvider()
+    css_provider.load_from_data(b"""
+      .tl-native-topbar {
+        background-color: #0b1120;
+        border-bottom: 1px solid #1e293b;
+        padding: 4px 10px;
+      }
+      .tl-native-btn-home {
+        background: #172554;
+        color: #bfdbfe;
+        border: 1px solid #3b82f6;
+        border-radius: 6px;
+        padding: 3px 10px;
+        font-weight: 700;
+        font-size: 12px;
+      }
+      .tl-native-btn-home:hover {
+        background: #1e3a8a;
+      }
+      .tl-native-btn-update {
+        background: #064e3b;
+        color: #a7f3d0;
+        border: 1px solid #10b981;
+        border-radius: 6px;
+        padding: 3px 10px;
+        font-weight: 700;
+        font-size: 12px;
+      }
+      .tl-native-btn-update:hover {
+        background: #065f46;
+      }
+      .tl-native-btn-reload {
+        background: #1e293b;
+        color: #e2e8f0;
+        border: 1px solid #334155;
+        border-radius: 6px;
+        padding: 3px 8px;
+        font-weight: 700;
+        font-size: 12px;
+      }
+      .tl-native-status {
+        color: #94a3b8;
+        font-size: 11px;
+      }
+    """)
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(),
+        css_provider,
+        Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+    )
+
+    topbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    topbar.get_style_context().add_class("tl-native-topbar")
+
+    btn_home = Gtk.Button(label="🏠 Quay về trang chủ")
+    btn_home.get_style_context().add_class("tl-native-btn-home")
+    btn_home.set_tooltip_text("Quay về trang chủ TunLink")
+
+    btn_update = Gtk.Button(label="🔄 Cập nhật")
+    btn_update.get_style_context().add_class("tl-native-btn-update")
+    btn_update.set_tooltip_text("Kiểm tra & cập nhật TunLink từ GitHub ngay")
+
+    btn_reload = Gtk.Button(label="↻")
+    btn_reload.get_style_context().add_class("tl-native-btn-reload")
+    btn_reload.set_tooltip_text("Tải lại giao diện")
+
+    lbl_status = Gtk.Label(label=f"TunLink Desktop v{APP_VERSION}")
+    lbl_status.get_style_context().add_class("tl-native-status")
+    lbl_status.set_ellipsize(3)
+
+    topbar.pack_start(btn_home, False, False, 0)
+    topbar.pack_start(btn_update, False, False, 0)
+    topbar.pack_start(btn_reload, False, False, 0)
+    topbar.pack_end(lbl_status, False, False, 4)
+
+    root_vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+    root_vbox.pack_start(topbar, False, False, 0)
+    root_vbox.pack_start(webview, True, True, 0)
+    window.add(root_vbox)
 
     def eval_js(script: str):
         GLib.idle_add(lambda: (webview.evaluate_javascript(script, -1, None, None, None, None), False)[1])
@@ -799,12 +878,30 @@ def main():
         window.set_keep_above(nxt)
         eval_js(f"window.__onDesktopAlwaysOnTop && window.__onDesktopAlwaysOnTop({json.dumps(nxt)});")
 
+    def set_native_status(msg: str):
+        GLib.idle_add(lambda: (lbl_status.set_text(str(msg)), False)[1])
+
     def run_update_check():
         port = state["local_port"]
+        GLib.idle_add(lambda: (btn_update.set_sensitive(False), lbl_status.set_text("⏳ Đang kiểm tra cập nhật..."), False)[2])
         def worker():
             res = trigger_local_update_check(port)
+            set_native_status(res)
+            GLib.idle_add(lambda: (btn_update.set_sensitive(True), False)[1])
             eval_js(f"window.__onDesktopUpdateResult && window.__onDesktopUpdateResult({json.dumps(res)});")
+            lowered = str(res).lower()
+            if "khởi động lại" in lowered or "cập nhật" in lowered and ("đang" in lowered or "v5." in lowered):
+                time.sleep(5)
+                for _ in range(20):
+                    if probe_local_health(port):
+                        GLib.idle_add(lambda: (webview.reload_bypass_cache(), False)[1])
+                        break
+                    time.sleep(1.2)
         threading.Thread(target=worker, daemon=True).start()
+
+    btn_home.connect("clicked", lambda *_: navigate_path("/"))
+    btn_update.connect("clicked", lambda *_: run_update_check())
+    btn_reload.connect("clicked", lambda *_: webview.reload_bypass_cache())
 
     def quit_app():
         state["exiting"] = True

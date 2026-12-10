@@ -27,6 +27,7 @@ a { color: #60a5fa; text-decoration: none; }
 a:hover { color: #93c5fd; text-decoration: underline; }
 body {
   margin: 0;
+  padding-top: var(--tl-topbar-h, 0px);
   font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
   background: radial-gradient(circle at top right, #142038 0%, var(--bg) 55%);
   color: var(--text);
@@ -528,6 +529,7 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 .remote-modal {
   position: fixed;
   inset: 0;
+  top: var(--tl-topbar-h, 0px);
   background: #050811;
   z-index: 2650;
   display: flex;
@@ -785,6 +787,7 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 .editor-modal {
   position: fixed;
   inset: 0;
+  top: var(--tl-topbar-h, 0px);
   background: rgba(5, 8, 17, 0.82);
   z-index: 2700;
   display: flex;
@@ -797,6 +800,7 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 .modal-backdrop {
   position: fixed;
   inset: 0;
+  top: var(--tl-topbar-h, 0px);
   z-index: 2700;
   background: rgba(2, 6, 23, 0.72);
   backdrop-filter: blur(4px);
@@ -910,6 +914,7 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 .login-gate {
   position: fixed;
   inset: 0;
+  top: var(--tl-topbar-h, 0px);
   z-index: 2500;
   display: flex;
   align-items: center;
@@ -1029,13 +1034,13 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 
 /* 2. Sticky Glassmorphic Website Header & /1 /2 /3 Slot Switcher */
 .site-shell {
-  min-height: 100vh;
+  min-height: calc(100vh - var(--tl-topbar-h, 0px));
   display: flex;
   flex-direction: column;
 }
 .site-header {
   position: sticky;
-  top: 0;
+  top: var(--tl-topbar-h, 0px);
   z-index: 1200;
   background: rgba(11, 15, 25, 0.84);
   backdrop-filter: blur(18px);
@@ -5277,7 +5282,7 @@ html[data-theme="light"] .nas-progress-wrap {
 
 .mobile-all-menu-drawer {
   position: fixed;
-  top: 0;
+  top: var(--tl-topbar-h, 0px);
   right: 0;
   bottom: 0;
   width: min(92vw, 396px);

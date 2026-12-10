@@ -28,8 +28,39 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 24px;
+      padding: calc(24px + var(--tl-topbar-h, 38px)) 24px 24px;
     }
+    .tl-failsafe-topbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 38px;
+      z-index: 9999;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 12px;
+      background: rgba(9, 13, 24, 0.96);
+      border-bottom: 1px solid rgba(56, 189, 248, 0.28);
+    }
+    .tl-fs-left, .tl-fs-right { display: flex; align-items: center; gap: 6px; }
+    .tl-fs-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 700;
+      border: 1px solid rgba(148, 163, 184, 0.32);
+      cursor: pointer;
+    }
+    .tl-fs-btn-home { background: rgba(37, 99, 235, 0.26); color: #bfdbfe; border-color: rgba(59, 130, 246, 0.55); }
+    .tl-fs-btn-update { background: rgba(16, 185, 129, 0.24); color: #a7f3d0; border-color: rgba(16, 185, 129, 0.52); }
+    .tl-fs-status { font-size: 11.5px; color: var(--muted); }
     .panel {
       width: 100%;
       max-width: 560px;
@@ -142,6 +173,16 @@
   </style>
 </head>
 <body>
+  <nav id="tunlink-failsafe-topbar" class="tl-failsafe-topbar" aria-label="Điều hướng nhanh Desktop">
+    <div class="tl-fs-left">
+      <button type="button" id="tl-fs-home-btn" class="tl-fs-btn tl-fs-btn-home">🏠 Quay về trang chủ</button>
+      <button type="button" id="tl-fs-update-btn" class="tl-fs-btn tl-fs-btn-update">🔄 Cập nhật</button>
+      <span id="tl-fs-status" class="tl-fs-status"></span>
+    </div>
+    <div class="tl-fs-right">
+      <button type="button" id="tl-fs-reload-btn" class="tl-fs-btn" title="Tải lại">↻</button>
+    </div>
+  </nav>
   <div class="panel">
     <div class="brand">
       <div class="logo">
@@ -421,6 +462,37 @@
       errBox.textContent = msg || 'Lỗi điều hướng.';
       errBox.classList.remove('hidden');
     };
+
+    const fsBar = document.getElementById('tunlink-failsafe-topbar');
+    const fsStatus = document.getElementById('tl-fs-status');
+    const fsUpdateBtn = document.getElementById('tl-fs-update-btn');
+    if (window.__TUNLINK_DESKTOP__ && window.__TUNLINK_DESKTOP__.hasNativeTopBar && fsBar) {
+      fsBar.style.display = 'none';
+      document.documentElement.style.setProperty('--tl-topbar-h', '0px');
+    }
+    window.__onDesktopUpdateResult = function (msg) {
+      if (fsStatus) fsStatus.textContent = msg || '';
+      if (fsUpdateBtn) {
+        fsUpdateBtn.disabled = false;
+        fsUpdateBtn.textContent = '🔄 Cập nhật';
+      }
+      if (msg) {
+        bootMsg.textContent = msg;
+      }
+    };
+    document.getElementById('tl-fs-home-btn')?.addEventListener('click', () => {
+      const target = bootState?.recommendedHubUrl || getManualHubUrl() || bootState?.localUrl || 'http://127.0.0.1:48788';
+      openHub(target, '/');
+    });
+    fsUpdateBtn?.addEventListener('click', () => {
+      fsUpdateBtn.disabled = true;
+      fsUpdateBtn.textContent = '⏳ Đang kiểm tra...';
+      if (fsStatus) fsStatus.textContent = 'Đang kiểm tra cập nhật GitHub...';
+      sendIpc({ cmd: 'check_update_now' });
+    });
+    document.getElementById('tl-fs-reload-btn')?.addEventListener('click', () => {
+      window.location.reload();
+    });
 
     window.__onBootState = function (st) {
       bootState = st;

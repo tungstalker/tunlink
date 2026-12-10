@@ -266,7 +266,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.59';
+let APP_VERSION = '5.18.60';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -15895,6 +15895,7 @@ async function handleRequest(req, res) {
             .replace(/src="\/alliance\.js(?:\?[^"]*)?"/g, `src="/alliance.js?v=${verOf('alliance.js')}"`)
             .replace(/src="\/topology-flow\.js(?:\?[^"]*)?"/g, `src="/topology-flow.js?v=${verOf('topology-flow.js')}"`)
             .replace(/src="\/worklog-daily\.js(?:\?[^"]*)?"/g, `src="/worklog-daily.js?v=${verOf('worklog-daily.js')}"`)
+            .replace(/src="\/failsafe-bar\.js(?:\?[^"]*)?"/g, `src="/failsafe-bar.js?v=${verOf('failsafe-bar.js')}"`)
             .replace(/src="\/app\.js(?:\?[^"]*)?"/g, `src="/app.js?v=${verOf('app.js')}"`)
             .replace(/src="\/ext-api\.js(?:\?[^"]*)?"/g, `src="/ext-api.js?v=${verOf('ext-api.js')}"`)
             .replace(/src="\/model-lab\.js(?:\?[^"]*)?"/g, `src="/model-lab.js?v=${verOf('model-lab.js')}"`)
@@ -16033,7 +16034,7 @@ async function handleRequest(req, res) {
   <style>
     :root { color-scheme: dark; --bg:#0b1120; --card:#111827; --card2:#0f172a; --border:#1e293b; --blue:#2563eb; --green:#10b981; --text:#f8fafc; --muted:#94a3b8; }
     * { box-sizing:border-box; }
-    body { margin:0; font-family:"Segoe UI",system-ui,-apple-system,sans-serif; background:radial-gradient(circle at top right, rgba(37,99,235,0.16), transparent 48%), var(--bg); color:var(--text); padding:28px 18px; }
+    body { margin:0; font-family:"Segoe UI",system-ui,-apple-system,sans-serif; background:radial-gradient(circle at top right, rgba(37,99,235,0.16), transparent 48%), var(--bg); color:var(--text); padding:calc(28px + var(--tl-topbar-h, 38px)) 18px 28px; }
     .wrap { max-width:960px; margin:0 auto; }
     .head { display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; margin-bottom:20px; }
     .head-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
@@ -16060,6 +16061,18 @@ async function handleRequest(req, res) {
   </style>
 </head>
 <body>
+  <nav id="tunlink-failsafe-topbar" class="tl-failsafe-topbar" aria-label="Thanh điều hướng nhanh & Cập nhật" style="position:fixed;top:0;left:0;right:0;height:38px;z-index:2147483000;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 12px;background:rgba(9,13,24,0.96);color:#f8fafc;border-bottom:1px solid rgba(56,189,248,0.28);">
+    <div class="tl-fs-left" style="display:flex;align-items:center;gap:6px;min-width:0;">
+      <a id="tl-fs-home-btn" class="tl-fs-btn tl-fs-btn-home" href="/">🏠 <span>Quay về trang chủ</span></a>
+      <button type="button" id="tl-fs-update-btn" class="tl-fs-btn tl-fs-btn-update">🔄 <span>Cập nhật</span></button>
+      <span id="tl-fs-status" class="tl-fs-status"></span>
+    </div>
+    <div class="tl-fs-right" style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+      <span id="tl-fs-ver" class="tl-fs-ver">v${APP_VERSION}</span>
+      <button type="button" id="tl-fs-reload-btn" class="tl-fs-btn tl-fs-btn-reload" title="Tải lại trang">↻</button>
+    </div>
+  </nav>
+  <script src="/failsafe-bar.js"></script>
   <div class="wrap">
     <div class="head">
       <div class="brand">
@@ -16387,6 +16400,7 @@ async function handleRequest(req, res) {
         ['/theme.css', 'theme.css'],
         ['/theme.js', 'theme.js'],
         ['/update-reload-guard.js', 'update-reload-guard.js'],
+        ['/failsafe-bar.js', 'failsafe-bar.js'],
         ['/voice-assistant.js', 'voice-assistant.js'],
         ['/manifest.json', 'manifest.json'],
         ['/logo.svg', 'logo.svg'],

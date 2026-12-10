@@ -111,6 +111,31 @@ private let desktopBridgeTemplate = """
       }
     } catch {}
   }, 15000);
+  const ensureDesktopFailsafeBar = () => {
+    try {
+      if (document.getElementById('tunlink-failsafe-topbar')) return;
+      const host = document.body || document.documentElement;
+      if (!host) return;
+      const bar = document.createElement('nav');
+      bar.id = 'tunlink-failsafe-topbar';
+      bar.style.cssText = 'position:fixed;top:0;left:0;right:0;height:38px;z-index:2147483000;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 12px;background:rgba(9,13,24,0.96);color:#f8fafc;border-bottom:1px solid rgba(56,189,248,0.28);font-family:-apple-system,system-ui,sans-serif;font-size:12px;';
+      bar.innerHTML = '<div style="display:flex;align-items:center;gap:6px;"><button type="button" id="tl-fs-home-btn" style="height:26px;padding:0 10px;border-radius:7px;border:1px solid rgba(59,130,246,0.55);background:rgba(37,99,235,0.26);color:#bfdbfe;font-weight:700;cursor:pointer;">🏠 Quay về trang chủ</button><button type="button" id="tl-fs-update-btn" style="height:26px;padding:0 10px;border-radius:7px;border:1px solid rgba(16,185,129,0.52);background:rgba(16,185,129,0.24);color:#a7f3d0;font-weight:700;cursor:pointer;">🔄 Cập nhật</button></div><button type="button" id="tl-fs-reload-btn" style="height:26px;padding:0 8px;border-radius:7px;border:1px solid rgba(148,163,184,0.32);background:rgba(148,163,184,0.16);color:#e2e8f0;font-weight:700;cursor:pointer;">↻</button>';
+      host.insertBefore(bar, host.firstChild);
+      document.documentElement.style.setProperty('--tl-topbar-h', '38px');
+      document.getElementById('tl-fs-home-btn')?.addEventListener('click', () => {
+        if (!post({ cmd: 'navigate_path', path: '/' })) window.location.assign('/');
+      });
+      document.getElementById('tl-fs-update-btn')?.addEventListener('click', () => {
+        post({ cmd: 'check_update_now' });
+      });
+      document.getElementById('tl-fs-reload-btn')?.addEventListener('click', () => window.location.reload());
+    } catch {}
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(ensureDesktopFailsafeBar, 400));
+  } else {
+    setTimeout(ensureDesktopFailsafeBar, 400);
+  }
 })();
 """
 

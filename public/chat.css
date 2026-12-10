@@ -23,13 +23,16 @@ html, body {
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
+body {
+  padding-top: var(--tl-topbar-h, 0px);
+}
 
 .hidden { display: none !important; }
 .mt-6 { margin-top: 6px; }
 
 /* Login Overlay */
 .login-wrap {
-  min-height: 100dvh;
+  min-height: calc(100dvh - var(--tl-topbar-h, 0px));
   display: grid;
   place-items: center;
   padding: 20px;
@@ -89,7 +92,7 @@ html, body {
   flex-direction: row;
   width: 100vw;
   max-width: none;
-  height: 100dvh;
+  height: calc(100dvh - var(--tl-topbar-h, 0px));
   margin: 0;
   background: var(--bg);
   position: relative;
