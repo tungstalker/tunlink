@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090d16" />
+  <script>
+    (function () {
+      try {
+        var p = localStorage.getItem('tunlink_theme_v1') || 'dark';
+        var r = (p === 'light' || p === 'dark') ? p : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        var d = document.documentElement;
+        d.dataset.theme = r;
+        d.dataset.themePref = p;
+        d.style.colorScheme = r;
+        var hasNativeBar = Boolean(window.__TUNLINK_DESKTOP__ && window.__TUNLINK_DESKTOP__.hasNativeTopBar);
+        d.style.setProperty('--tl-topbar-h', hasNativeBar ? '0px' : '38px');
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+  <title>TunLink — Tìm &amp; Tải Local AI Model Mới Nhất</title>
+  <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/theme.css" />
+  <link rel="stylesheet" href="/discover-models.css" />
+</head>
+<body class="disc-page">
+  <!-- Always-Visible Failsafe Top Bar -->
+  <nav id="tunlink-failsafe-topbar" class="tl-failsafe-topbar" aria-label="Thanh điều hướng nhanh & Cập nhật" style="position:fixed;top:0;left:0;right:0;height:38px;z-index:2147483000;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 12px;background:rgba(9,13,24,0.96);color:#f8fafc;border-bottom:1px solid rgba(56,189,248,0.28);">
+    <div class="tl-fs-left" style="display:flex;align-items:center;gap:6px;min-width:0;">
+      <a id="tl-fs-home-btn" class="tl-fs-btn tl-fs-btn-home" href="/">🏠 <span>Quay về trang chủ</span></a>
+      <button type="button" id="tl-fs-update-btn" class="tl-fs-btn tl-fs-btn-update">🔄 <span>Cập nhật</span></button>
+      <span id="tl-fs-status" class="tl-fs-status"></span>
+    </div>
+    <div class="tl-fs-right" style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+      <span id="tl-fs-ver" class="tl-fs-ver"></span>
+      <button type="button" id="tl-fs-reload-btn" class="tl-fs-btn tl-fs-btn-reload" title="Tải lại trang">↻</button>
+    </div>
+  </nav>
+  <script src="/failsafe-bar.js"></script>
+
+  <main class="disc-shell">
+    <div class="disc-top-row">
+      <a id="disc-back-lab" class="disc-back-link" href="/models">← Quay lại Test Local AI Model</a>
+      <div class="disc-target-wrap">
+        <label for="disc-target-node">🖥️ Máy đích để đo tương thích &amp; tải:</label>
+        <select id="disc-target-node" class="disc-select"></select>
+        <span id="disc-target-hw" class="muted" style="font-size:0.78rem;"></span>
+      </div>
+    </div>
+
+    <section class="disc-hero">
+      <h1 class="disc-brand-title">🔍 Tìm &amp; Tải Local AI Mới Nhất</h1>
+      <p class="disc-brand-sub">Tổng hợp liên tục các Model Local AI mới phát hành từ Ollama Library &amp; Hugging Face GGUF/NVFP4, tự đánh giá độ khớp VRAM + gợi ý Config tối ưu cho máy bạn đang chọn.</p>
+
+      <form id="disc-search-form" class="disc-google-search">
+        <span aria-hidden="true">🔎</span>
+        <input id="disc-search-input" type="search" placeholder="Tìm Qwen4, Gemma4, Llama4, DeepSeek-R1, Qwen3-Coder, NVFP4, 24GB VRAM..." autocomplete="off" />
+        <button type="submit" class="btn btn-primary btn-sm">Tìm kiếm</button>
+      </form>
+
+      <div id="disc-quick-chips" class="disc-quick-chips">
+        <button type="button" class="disc-chip active" data-cat="all">🌟 Tất cả</button>
+        <button type="button" class="disc-chip" data-cat="coding">💻 Coding</button>
+        <button type="button" class="disc-chip" data-cat="reasoning">🧠 Suy luận</button>
+        <button type="button" class="disc-chip" data-cat="fast">⚡ Nhanh / Nhẹ</button>
+        <button type="button" class="disc-chip" data-cat="vision">👁️ Vision</button>
+        <button type="button" class="disc-chip" data-cat="agent">🛠️ Agent / Tool</button>
+      </div>
+    </section>
+
+    <section class="disc-filter-panel">
+      <div class="disc-filter-grid">
+        <div class="disc-field">
+          <label for="disc-filter-sort">Sắp xếp theo</label>
+          <select id="disc-filter-sort" class="disc-select">
+            <option value="recent">🆕 Mới ra gần nhất</option>
+            <option value="trending">🔥 Thịnh hành / Nhiều lượt tải</option>
+            <option value="fit">✅ Hợp phần cứng máy đích</option>
+            <option value="lightest">🪶 Dung lượng nhỏ nhất</option>
+          </select>
+        </div>
+        <div class="disc-field">
+          <label for="disc-filter-runtime">Môi trường chạy</label>
+          <select id="disc-filter-runtime" class="disc-select">
+            <option value="all">Tất cả môi trường</option>
+            <option value="ollama">🦙 Ollama (:11434)</option>
+            <option value="strata">⚡ Strata (:11435)</option>
+            <option value="basalt">🪨 Basalt (:11436)</option>
+            <option value="llama_cpp" disabled>🧩 llama.cpp Server (Sắp hỗ trợ)</option>
+            <option value="vllm" disabled>🚀 vLLM (Sắp hỗ trợ)</option>
+            <option value="mlx" disabled>🍎 MLX LM (Sắp hỗ trợ)</option>
+          </select>
+        </div>
+        <div class="disc-field">
+          <label for="disc-filter-vram">Mức VRAM tối thiểu</label>
+          <select id="disc-filter-vram" class="disc-select">
+            <option value="all">Mọi mức VRAM</option>
+            <option value="fits_gpu">🎯 Chỉ hiện vừa VRAM máy đích</option>
+            <option value="under_8">≤ 8 GB VRAM</option>
+            <option value="8_16">8 – 16 GB VRAM</option>
+            <option value="16_24">16 – 24 GB VRAM</option>
+            <option value="over_24">&gt; 24 GB VRAM</option>
+          </select>
+        </div>
+        <div class="disc-field">
+          <label for="disc-filter-source">Nguồn Model</label>
+          <select id="disc-filter-source" class="disc-select">
+            <option value="all">Tổng hợp (Curated + HF + Ollama)</option>
+            <option value="huggingface">🤗 Hugging Face Mới/GGUF</option>
+            <option value="ollama.com">🦙 Ollama Library</option>
+            <option value="curated">⭐ Tuyển chọn TunLink 2025–2026</option>
+          </select>
+        </div>
+        <div class="disc-field">
+          <button type="button" id="disc-btn-refresh-online" class="btn btn-ghost btn-sm">🔄 Quét nguồn online mới</button>
+        </div>
+      </div>
+
+      <div class="disc-direct-pull">
+        <form id="disc-direct-pull-form" class="disc-direct-form">
+          <input id="disc-direct-model" type="text" placeholder="Nhập tên/link trực tiếp để tải (vd: qwen3.6:35b-a3b hoặc hf.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF:Q4_K_M)" />
+          <button type="submit" class="btn btn-accent btn-sm">⬇️ Tải &amp; Khóa ngay</button>
+        </form>
+        <div class="disc-pull-options">
+          <label><input type="checkbox" id="disc-opt-lock" checked /> 🔒 Tự khóa Top-3 khi tải</label>
+          <label><input type="checkbox" id="disc-opt-bench" /> 🧪 Tự Benchmark sau khi tải</label>
+        </div>
+      </div>
+    </section>
+
+    <section id="disc-live-jobs" class="disc-live-jobs hidden" aria-live="polite"></section>
+
+    <div class="disc-meta-bar">
+      <span id="disc-result-summary">Đang tổng hợp danh sách Model AI mới nhất...</span>
+      <span id="disc-source-status"></span>
+    </div>
+
+    <section id="disc-results-grid" class="disc-grid">
+      <div class="disc-empty">🔍 Đang tải danh sách Model Local AI mới nhất...</div>
+    </section>
+  </main>
+
+  <div id="disc-toast" class="disc-toast hidden"></div>
+
+  <script src="/theme.js"></script>
+  <script src="/discover-models.js"></script>
+</body>
+</html>

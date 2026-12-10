@@ -273,7 +273,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.65';
+let APP_VERSION = '5.18.66';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -13871,6 +13871,18 @@ async function handleRequest(req, res) {
             return sendJson(res, 200, await modelLab.searchModels({ query, category, targetNodeId }));
           }
 
+          if (req.method === 'GET' && pathname === '/api/model-lab/discover') {
+            const query = url.searchParams.get('q') || '';
+            const category = url.searchParams.get('category') || 'all';
+            const runtime = url.searchParams.get('runtime') || 'all';
+            const vramTier = url.searchParams.get('vram') || 'all';
+            const sort = url.searchParams.get('sort') || 'recent';
+            const source = url.searchParams.get('source') || 'all';
+            const targetNodeId = url.searchParams.get('nodeId') || '';
+            const force = url.searchParams.get('force') === '1';
+            return sendJson(res, 200, await modelLab.discoverModels({ query, category, runtime, vramTier, sort, source, targetNodeId, force }));
+          }
+
           if (req.method === 'POST' && pathname === '/api/model-lab/settings') {
             const body = await readJsonBody(req);
             const settings = modelLab.updateSettings(body || {});
@@ -13923,6 +13935,7 @@ async function handleRequest(req, res) {
               nodeId: body.nodeId || body.targetNodeId || '',
               nodeIds: Array.isArray(body.nodeIds) ? body.nodeIds : null,
               model: body.model || '',
+              runtime: body.runtime || 'ollama',
               targets: Array.isArray(body.targets) ? body.targets : null,
               scope: body.scope || 'single',
               profile: body.profile || '',
@@ -16170,10 +16183,16 @@ async function handleRequest(req, res) {
         const localProf = await getLocalProfile();
         const record = await runLocalBenchmark({
           ollamaUrl: config.ollamaUrl,
+          strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+          basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+          runtime: body.runtime || 'ollama',
           model: body.model,
           profile: body.profile || 'quick',
           nodeId: config.nodeId,
           nodeName: config.nodeName,
+          gpuName: localProf?.gpu?.name || '',
+          gpuCount: Number(localProf?.gpu?.count) || 1,
+          gpus: Array.isArray(localProf?.gpu?.gpus) ? localProf.gpu.gpus : [],
           gpuVramGb: localProf?.gpu?.vramGb || 0,
           ramTotalGb: localProf?.ram?.totalGb || 0
         });
@@ -16445,6 +16464,7 @@ async function handleRequest(req, res) {
             .replace(/href="\/style\.css(?:\?[^"]*)?"/g, `href="/style.css?v=${verOf('style.css')}"`)
             .replace(/href="\/alliance\.css(?:\?[^"]*)?"/g, `href="/alliance.css?v=${verOf('alliance.css')}"`)
             .replace(/href="\/model-lab\.css(?:\?[^"]*)?"/g, `href="/model-lab.css?v=${verOf('model-lab.css')}"`)
+            .replace(/href="\/discover-models\.css(?:\?[^"]*)?"/g, `href="/discover-models.css?v=${verOf('discover-models.css')}"`)
             .replace(/href="\/ext-api\.css(?:\?[^"]*)?"/g, `href="/ext-api.css?v=${verOf('ext-api.css')}"`)
             .replace(/href="\/customizations\.css(?:\?[^"]*)?"/g, `href="/customizations.css?v=${verOf('customizations.css')}"`)
             .replace(/href="\/guide\.css(?:\?[^"]*)?"/g, `href="/guide.css?v=${verOf('guide.css')}"`)
@@ -16464,6 +16484,7 @@ async function handleRequest(req, res) {
             .replace(/src="\/app\.js(?:\?[^"]*)?"/g, `src="/app.js?v=${verOf('app.js')}"`)
             .replace(/src="\/ext-api\.js(?:\?[^"]*)?"/g, `src="/ext-api.js?v=${verOf('ext-api.js')}"`)
             .replace(/src="\/model-lab\.js(?:\?[^"]*)?"/g, `src="/model-lab.js?v=${verOf('model-lab.js')}"`)
+            .replace(/src="\/discover-models\.js(?:\?[^"]*)?"/g, `src="/discover-models.js?v=${verOf('discover-models.js')}"`)
             .replace(/src="\/customizations\.js(?:\?[^"]*)?"/g, `src="/customizations.js?v=${verOf('customizations.js')}"`)
             .replace(/src="\/guide\.js(?:\?[^"]*)?"/g, `src="/guide.js?v=${verOf('guide.js')}"`)
             .replace(/href="\/chat\.css(?:\?[^"]*)?"/g, `href="/chat.css?v=${verOf('chat.css')}"`)
@@ -16952,6 +16973,12 @@ async function handleRequest(req, res) {
         ['/chat', 'chat.html'],
         ['/chat/', 'chat.html'],
         ['/chat.html', 'chat.html'],
+        ['/models/discover', 'discover-models.html'],
+        ['/models/discover/', 'discover-models.html'],
+        ['/discover-models', 'discover-models.html'],
+        ['/discover-models.html', 'discover-models.html'],
+        ['/discover-models.js', 'discover-models.js'],
+        ['/discover-models.css', 'discover-models.css'],
         ['/chat.js', 'chat.js'],
         ['/chat.css', 'chat.css'],
         ['/ext-api.css', 'ext-api.css'],
@@ -17011,9 +17038,11 @@ async function handleRequest(req, res) {
       // Slot browser route: /1, /2, /3, /2/remote, /2/files, /2/ai, /2/chat
       const browserSlot = parseSlotRoute(pathname);
       if (browserSlot) {
-        const htmlFile = browserSlot.restPath === '/chat' || browserSlot.restPath === '/chat/'
+        const htmlFile = (browserSlot.restPath === '/chat' || browserSlot.restPath === '/chat/')
           ? path.join(PUBLIC_DIR, 'chat.html')
-          : path.join(PUBLIC_DIR, 'index.html');
+          : (browserSlot.restPath === '/models/discover' || browserSlot.restPath === '/models/discover/')
+            ? path.join(PUBLIC_DIR, 'discover-models.html')
+            : path.join(PUBLIC_DIR, 'index.html');
         return serveStaticAsset(htmlFile);
       }
 

@@ -1242,6 +1242,109 @@
   border: 1px dashed var(--border);
 }
 
+/* Google-Style Search Bar & Discover Shortcuts */
+.mlab-google-search-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 14px;
+  margin-top: 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  background: rgba(7, 11, 20, 0.72);
+  box-shadow: 0 4px 18px rgba(2, 6, 23, 0.35);
+}
+html[data-theme="light"] .mlab-google-search-form {
+  background: #ffffff;
+  border-color: #93c5fd;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+}
+.mlab-google-search-form:focus-within {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
+}
+.mlab-gsearch-icon { font-size: 1.05rem; opacity: 0.85; }
+.mlab-google-search-form input {
+  flex: 1;
+  min-width: 0;
+  border: none !important;
+  background: transparent !important;
+  outline: none !important;
+  box-shadow: none !important;
+  font-size: 0.92rem;
+  padding: 6px 4px;
+}
+.mlab-gsearch-submit { border-radius: 999px !important; flex-shrink: 0; }
+.mlab-gsearch-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.mlab-gsearch-chips a.mlab-cat-chip {
+  text-decoration: none;
+}
+
+/* Offline Collapsible Drawer */
+.mlab-offline-drawer {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px dashed rgba(148, 163, 184, 0.32);
+  background: rgba(15, 23, 42, 0.35);
+}
+html[data-theme="light"] .mlab-offline-drawer {
+  background: #f8fafc;
+}
+.mlab-offline-drawer > summary {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* Multi-Criteria Bars & Optimal Config Recommendation Box */
+.mlab-criteria-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.mlab-crit-cell {
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: rgba(11, 15, 25, 0.5);
+  font-size: 0.75rem;
+}
+html[data-theme="light"] .mlab-crit-cell {
+  background: #f8fafc;
+}
+.mlab-crit-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 4px;
+}
+.mlab-config-advisor {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  background: rgba(16, 185, 129, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.76rem;
+}
+.mlab-runtime-pills {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
 /* Responsive Mobile Rules */
 @media (max-width: 768px) {
   .mlab-tx-arrow-row,

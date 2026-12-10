@@ -140,53 +140,31 @@
     return node.models.some((m) => modelsMatch(m.name, modelName));
   }
 
+  const RUNTIME_LABELS = {
+    ollama: '🦙 Ollama',
+    strata: '⚡ Strata',
+    basalt: '🪨 Basalt',
+    llama_cpp: '🧩 llama.cpp',
+    vllm: '🚀 vLLM',
+    mlx: '🍎 MLX'
+  };
+
+  function formatRuntimeBadge(rt) {
+    const key = String(rt || 'ollama').toLowerCase();
+    return RUNTIME_LABELS[key] || `⚙️ ${key}`;
+  }
+
+  function buildDiscoverUrl(suffix = '') {
+    const m = /^(\/\d+)(?:\/|$)/.exec(window.location.pathname || '');
+    const slotPrefix = m ? m[1] : '';
+    const cleanSuffix = suffix ? (suffix.startsWith('?') ? suffix : `?${suffix}`) : '';
+    return `${slotPrefix}/models/discover${cleanSuffix}`;
+  }
+
   function computeNodeDeliveryPlan(targetNode, modelName) {
-    const cleanModel = String(modelName || '').trim();
-    if (!targetNode || !cleanModel) {
-      return { method: 'online_pull', cls: 'wan', text: '' };
-    }
-    if (nodeHasModel(targetNode, cleanModel)) {
-      return {
-        method: 'local_cached',
-        cls: 'cached',
-        text: '⚡ Đã có sẵn → Test ngay'
-      };
-    }
-
-    const otherOnlineWithModel = state.nodes.filter(
-      (n) => n.nodeId !== targetNode.nodeId && n.online && nodeHasModel(n, cleanModel)
-    );
-
-    if (targetNode.isLan) {
-      const lanDonors = otherOnlineWithModel.filter((n) => n.isLan);
-      if (lanDonors.length > 0) {
-        const donor = lanDonors.find((n) => n.isLocal) || lanDonors[0];
-        return {
-          method: 'lan_p2p',
-          cls: 'lan',
-          donorNodeId: donor.nodeId,
-          donorNodeName: donor.nodeName,
-          text: `📡 Tự động gửi qua LAN từ ${donor.nodeName} (0 MB Internet) → Test`
-        };
-      }
-    }
-
-    if (otherOnlineWithModel.length > 0) {
-      const peer = otherOnlineWithModel[0];
-      return {
-        method: 'online_pull',
-        cls: 'wan',
-        internetPeerNodeId: peer.nodeId,
-        internetPeerName: peer.nodeName,
-        text: `🌐 Có trên ${peer.nodeName} nhưng qua Internet → Tự tải online trực tiếp → Test`
-      };
-    }
-
-    return {
-      method: 'online_pull',
-      cls: 'wan',
-      text: `⬇️ Chưa máy nào có → Tự tải online về ${targetNode.nodeName} → Test`
-    };
+    if (!targetNode || !modelName) return { method: 'online_pull', cls: 'wan', text: '' };
+    if (nodeHasModel(targetNode, modelName)) return { method: 'local_cached', cls: 'cached', text: '' };
+    return { method: 'online_pull', cls: 'wan', text: '' };
   }
 
   async function apiJson(url, opts = {}) {
@@ -269,15 +247,20 @@
         benchmark: bench ? {
           score,
           grade,
+          runtime: bench.runtime || 'ollama',
+          runtimeLabel: bench.runtimeLabel || 'Ollama',
           tokensPerSec: num(bench.tokensPerSec ?? bench.tps ?? bench.evalTokPerSec ?? 0, 0),
           ttftMs: num(bench.ttftMs ?? bench.ttft ?? 0, 0),
           loadTimeMs: num(bench.loadTimeMs ?? bench.loadMs ?? 0, 0),
           qualityScore: num(bench.qualityScore ?? bench.quality ?? 0, 0),
           vramGb: num(bench.vramGb ?? m.vramGb ?? 0, 0),
+          criteria: bench.criteria || null,
+          recommendedConfig: bench.recommendedConfig || m.recommendedConfig || null,
           testedAt: bench.testedAt || bench.completedAt || bench.updatedAt || '',
           profile: bench.profile || '',
           tests: Array.isArray(bench.tests || bench.breakdown) ? (bench.tests || bench.breakdown) : []
-        } : null
+        } : null,
+        recommendedConfig: m.recommendedConfig || bench?.recommendedConfig || null
       };
     }).filter((m) => m.name);
 
@@ -353,6 +336,11 @@
       connectionLabel,
       ollamaCapable: isNodeOllamaCapable(raw),
       ollamaAvailable,
+      strataAvailable: Boolean(raw.strataAvailable ?? raw.strata?.available ?? raw.runtimes?.strata?.available),
+      basaltAvailable: Boolean(raw.basaltAvailable ?? raw.basalt?.available ?? raw.runtimes?.basalt?.available),
+      preferredLocalEngine: raw.preferredLocalEngine || 'auto',
+      localAiRecommendation: raw.localAiRecommendation || null,
+      runtimes: raw.runtimes || null,
       activeModel,
       gpuName,
       vramGb,
@@ -389,10 +377,14 @@
         if (Array.isArray(r.entries || r.nodes || r.results)) {
           const list = r.entries || r.nodes || r.results;
           for (const e of list) {
+            const nodeObj = nodes.find((n) => n.nodeId === e.nodeId);
             rows.push({
               model: r.model || e.model || '',
+              runtime: e.runtime || r.runtime || 'ollama',
+              runtimeLabel: e.runtimeLabel || r.runtimeLabel || formatRuntimeBadge(e.runtime || r.runtime || 'ollama'),
               nodeId: e.nodeId || '',
               nodeName: e.nodeName || findNodeName(nodes, e.nodeId),
+              online: typeof e.online === 'boolean' ? e.online : Boolean(nodeObj?.online),
               gpuName: e.gpuName || e.gpu || findNodeGpu(nodes, e.nodeId),
               vramTotalGb: num(e.vramTotalGb ?? findNodeVram(nodes, e.nodeId), 0),
               score: num(e.score ?? e.efficiencyScore ?? 0, 0),
@@ -402,6 +394,8 @@
               loadTimeMs: num(e.loadTimeMs ?? e.loadMs ?? 0, 0),
               qualityScore: num(e.qualityScore ?? e.quality ?? 0, 0),
               vramGb: num(e.vramGb ?? 0, 0),
+              criteria: e.criteria || null,
+              recommendedConfig: e.recommendedConfig || null,
               testedAt: e.testedAt || e.completedAt || '',
               profile: e.profile || '',
               isBest: Boolean(e.isBest || (r.bestNodeId && r.bestNodeId === e.nodeId)),
@@ -409,10 +403,14 @@
             });
           }
         } else if (r.model && (r.nodeId || r.nodeName)) {
+          const nodeObj = nodes.find((n) => n.nodeId === r.nodeId);
           rows.push({
             model: r.model,
+            runtime: r.runtime || 'ollama',
+            runtimeLabel: r.runtimeLabel || formatRuntimeBadge(r.runtime || 'ollama'),
             nodeId: r.nodeId || '',
             nodeName: r.nodeName || findNodeName(nodes, r.nodeId),
+            online: typeof r.online === 'boolean' ? r.online : Boolean(nodeObj?.online),
             gpuName: r.gpuName || r.gpu || findNodeGpu(nodes, r.nodeId),
             vramTotalGb: num(r.vramTotalGb ?? findNodeVram(nodes, r.nodeId), 0),
             score: num(r.score ?? r.efficiencyScore ?? 0, 0),
@@ -422,6 +420,8 @@
             loadTimeMs: num(r.loadTimeMs ?? r.loadMs ?? 0, 0),
             qualityScore: num(r.qualityScore ?? r.quality ?? 0, 0),
             vramGb: num(r.vramGb ?? 0, 0),
+            criteria: r.criteria || null,
+            recommendedConfig: r.recommendedConfig || null,
             testedAt: r.testedAt || r.completedAt || '',
             profile: r.profile || '',
             isBest: Boolean(r.isBest || r.isOptimal),
@@ -438,8 +438,11 @@
           if (m.benchmark && (m.benchmark.score > 0 || m.benchmark.tokensPerSec > 0)) {
             rows.push({
               model: m.name,
+              runtime: m.benchmark.runtime || 'ollama',
+              runtimeLabel: m.benchmark.runtimeLabel || 'Ollama',
               nodeId: n.nodeId,
               nodeName: n.nodeName,
+              online: Boolean(n.online),
               gpuName: n.gpuName,
               vramTotalGb: n.vramGb,
               score: m.benchmark.score,
@@ -449,6 +452,8 @@
               loadTimeMs: m.benchmark.loadTimeMs,
               qualityScore: m.benchmark.qualityScore,
               vramGb: m.benchmark.vramGb || m.vramGb,
+              criteria: m.benchmark.criteria || null,
+              recommendedConfig: m.benchmark.recommendedConfig || m.recommendedConfig || null,
               testedAt: m.benchmark.testedAt,
               profile: m.benchmark.profile,
               isBest: false,
@@ -578,10 +583,6 @@
       const data = await apiJson(endpoint);
       applyOverviewData(data);
       renderAllSections();
-      if (!state.searchLoadedOnce) {
-        state.searchLoadedOnce = true;
-        runModelSearch(true);
-      }
     } catch (err) {
       if (state.meshFallbackNodes.length > 0 && !state.overview) {
         applyOverviewData({ nodes: state.meshFallbackNodes });
@@ -604,8 +605,6 @@
       state.jobs = normalizeJobsPayload(data);
       const nowActive = hasActiveJobs();
       renderLiveJobsBanner();
-      renderTransferJobs();
-      // When any active job finishes, immediately pull fresh overview (ranks, benchmarks, installed models!)
       if (prevActive && !nowActive) {
         await refreshOverview(true);
       }
@@ -616,21 +615,31 @@
     }
   }
 
+  function updateDiscoverLinks() {
+    const onlineSelf = state.nodes.find((n) => n.online && n.isLocal) || state.nodes.find((n) => n.online);
+    const nodeParam = onlineSelf?.nodeId ? `nodeId=${encodeURIComponent(onlineSelf.nodeId)}` : '';
+    const openBtn = $('mlab-btn-open-discover');
+    if (openBtn) {
+      openBtn.href = buildDiscoverUrl(nodeParam ? `?${nodeParam}` : '');
+    }
+    document.querySelectorAll('#tab-model-lab [data-disc-link]').forEach((a) => {
+      const base = a.dataset.discLink || '';
+      const sep = base.includes('?') ? '&' : '?';
+      a.href = buildDiscoverUrl(nodeParam ? `${base}${sep}${nodeParam}` : base);
+    });
+  }
+
   // =========================================================================
   // Rendering Helpers
   // =========================================================================
   function renderAllSections() {
+    updateDiscoverLinks();
     renderPolicyControls();
     renderSummaryStrip();
     renderLiveJobsBanner();
     renderNodesGrid();
     renderBenchLauncherSelectors();
     renderComparisonSection();
-    renderLanTopology();
-    renderTransferSelectors();
-    renderTransferJobs();
-    renderSearchNodeSelector();
-    if (state.searchResults.length > 0) renderSearchResults();
     renderRotationSection();
   }
 
@@ -709,40 +718,24 @@
     if (kind === 'benchmark') {
       icon = '🧪';
       const targetStr = job.nodeName || findNodeName(state.nodes, job.nodeId) || (Array.isArray(job.nodeIds) ? `${job.nodeIds.length} máy` : 'Cụm');
-      title = `Benchmark: ${job.model || job.currentModel || 'Đa model'} • ${targetStr}`;
-      const dMethod = job.deliveryMethod || job.deliveryPlan?.method || '';
-      if (dMethod === 'lan_p2p') {
-        extraBadgeHtml = '<span class="mlab-route-pill is-lan">🏠 Tự gửi qua LAN</span>';
-      } else if (dMethod === 'online_pull') {
-        extraBadgeHtml = '<span class="mlab-route-pill is-wan">🌐 Tự tải online</span>';
-      } else if (dMethod === 'local_cached') {
-        extraBadgeHtml = '<span class="mlab-chip mlab-chip-keep">⚡ Đã có sẵn</span>';
-      }
+      const rtText = job.runtime ? ` [${formatRuntimeBadge(job.runtime)}]` : '';
+      title = `Benchmark${rtText}: ${job.model || job.currentModel || 'Đa model'} • ${targetStr}`;
       if (job.stage || job.message || job.currentStep) metaParts.push(job.stage || job.message || job.currentStep);
       if (job.profile) metaParts.push(`Gói: ${job.profile}`);
       if (job.completedCount != null && job.totalCount != null) metaParts.push(`Tiến độ: ${job.completedCount}/${job.totalCount}`);
     } else if (kind === 'transfer') {
-      icon = '📡';
-      const srcName = job.sourceNodeName || findNodeName(state.nodes, job.sourceNodeId);
+      icon = '⬇️';
       const dstName = job.targetNodeName || findNodeName(state.nodes, job.targetNodeId);
-      title = `LAN P2P Transfer: ${job.model || ''} (${srcName} → ${dstName})`;
-      if (job.trigger === 'auto-lan' || job.auto === true) {
-        extraBadgeHtml = '<span class="mlab-route-pill is-lan">🏠 Tự động qua LAN</span>';
-      }
+      title = `Tải & Đồng bộ Model: ${job.model || ''} → ${dstName}`;
       const doneGb = job.transferredGb != null ? num(job.transferredGb, 0) : (num(job.transferredBytes, 0) / 1024 / 1024 / 1024);
       const totGb = job.totalGb != null ? num(job.totalGb, 0) : (num(job.totalBytes, 0) / 1024 / 1024 / 1024);
       if (totGb > 0) metaParts.push(`📦 ${doneGb.toFixed(2)} / ${totGb.toFixed(2)} GB`);
       if (num(job.speedMbps ?? job.speedMBs, 0) > 0) metaParts.push(`⚡ ${num(job.speedMbps ?? job.speedMBs, 0).toFixed(1)} MB/s`);
-      if (num(job.skippedBlobs ?? job.dedupBlobs, 0) > 0) metaParts.push(`♻️ Bỏ qua ${num(job.skippedBlobs ?? job.dedupBlobs, 0)} blob trùng`);
-      if (job.stage && job.stage !== job.message && !isErr) metaParts.push(job.stage);
       if (job.message && !isErr) metaParts.push(job.message);
     } else {
       icon = '⬇️';
       const dstName = job.nodeName || findNodeName(state.nodes, job.nodeId);
       title = `Tải Model: ${job.model || ''} → ${dstName}`;
-      if (job.deliveryMethod === 'lan_p2p') {
-        extraBadgeHtml = '<span class="mlab-route-pill is-lan">🏠 Tự động qua LAN</span>';
-      }
       if (job.stage || job.message) metaParts.push(job.stage || job.message);
       if (job.locked || job.autoLock) metaParts.push('🔒 Tự khóa sau khi tải');
     }
@@ -802,12 +795,85 @@
       ${items.map(({ j, kind }) => renderJobProgressCard(j, kind)).join('')}`;
   }
 
+  function renderNodeCard(node, maxM) {
+    const total = node.models.length;
+    const lockedCnt = node.quota?.lockedCount ?? node.models.filter((m) => m.locked).length;
+    const unlockedCnt = total - lockedCnt;
+    const quotaPct = Math.min(100, Math.round((total / Math.max(1, maxM)) * 100));
+    const overQuota = total > maxM;
+    const quotaBarCls = overQuota ? 'danger' : (total === maxM ? 'warn' : '');
+
+    const activeRuntimeBadges = [];
+    if (node.online) {
+      if (node.ollamaAvailable) activeRuntimeBadges.push('<span class="pill pill-ok">🦙 Ollama Online</span>');
+      if (node.strataAvailable) activeRuntimeBadges.push('<span class="pill pill-ok">⚡ Strata Online</span>');
+      if (node.basaltAvailable) activeRuntimeBadges.push('<span class="pill pill-ok">🪨 Basalt Online</span>');
+      if (activeRuntimeBadges.length === 0) activeRuntimeBadges.push('<span class="pill pill-err">⭕ Local AI đang tắt</span>');
+    } else {
+      activeRuntimeBadges.push('<span class="pill pill-off">● Offline</span>');
+    }
+
+    const recSummary = node.localAiRecommendation?.recommended
+      ? `Khuyên dùng: ${formatRuntimeBadge(node.localAiRecommendation.recommended)}`
+      : '';
+
+    const quickActions = !node.online
+      ? ''
+      : (!node.ollamaAvailable && !node.strataAvailable && !node.basaltAvailable)
+      ? `<button type="button" class="btn btn-accent btn-xs" data-action="start-ollama" data-node-id="${esc(node.nodeId)}">▶ Bật Ollama</button>
+         <button type="button" class="btn btn-ghost btn-xs" data-action="recheck-ollama" data-node-id="${esc(node.nodeId)}">🔄 Kiểm tra lại</button>`
+      : `
+        <button type="button" class="btn btn-secondary btn-xs" data-action="bench-node-all" data-node-id="${esc(node.nodeId)}" ${total === 0 ? 'disabled' : ''}>🧪 Test tất cả model máy này</button>
+        <button type="button" class="btn btn-warn-xs" data-action="prune-node" data-node-id="${esc(node.nodeId)}" ${unlockedCnt === 0 ? 'disabled title="Không có model mở khóa để AI lọc"' : ''}>🧹 AI lọc Top ${maxM}</button>`;
+
+    const modelsHtml = total === 0
+      ? `<div class="mlab-empty">${node.online ? 'Máy này chưa cài model Ollama nào. Tìm &amp; tải model mới hoặc chọn máy này trong phần Test để hệ thống tự chuẩn bị.' : 'Máy đang Offline.'}</div>`
+      : `<div class="mlab-models-list">${node.models.map((m) => renderModelRow(node, m, maxM)).join('')}</div>`;
+
+    return `
+      <div class="mlab-node-card ${node.online ? '' : 'offline'}">
+        <div class="mlab-node-head">
+          <div class="mlab-node-ident">
+            <div class="mlab-node-name-row">
+              <span class="mlab-node-name">${node.platform === 'linux' ? '🐧' : node.platform === 'darwin' ? '🍎' : '🪟'} ${esc(node.nodeName)}${node.isLocal ? ' <span class="tag tag-blue">Máy này</span>' : ''}</span>
+              ${activeRuntimeBadges.join(' ')}
+              ${recSummary ? `<span class="tag">${esc(recSummary)}</span>` : ''}
+            </div>
+            <div class="mlab-node-hw">
+              🎮 GPU: <strong>${esc(node.gpuName)}</strong> (${node.vramGb > 0 ? `${node.vramGb.toFixed(1)} GB VRAM` : 'No dGPU'}) • 🧠 RAM: <strong>${Math.round(node.ramGb)} GB</strong>
+            </div>
+          </div>
+          <div class="btn-group">${quickActions}</div>
+        </div>
+
+        <div class="mlab-quota-box">
+          <div class="mlab-quota-top">
+            <span>📊 Hạn mức lưu trữ: <strong style="color:${overQuota ? 'var(--danger-ink)' : 'var(--accent-ink)'}">${total} / ${maxM} model</strong>${overQuota ? ` <span class="pill pill-busy" style="margin-left:4px;">Vượt +${total - maxM}</span>` : ''}</span>
+            <div class="mlab-quota-badges">
+              <span class="mlab-chip mlab-chip-locked">🔒 ${lockedCnt} khóa</span>
+              <span class="mlab-chip mlab-chip-unlocked">🔓 ${unlockedCnt} AI quản lý</span>
+            </div>
+          </div>
+          <div class="mlab-progress">
+            <div class="mlab-progress-fill ${quotaBarCls}" style="width:${quotaPct}%"></div>
+          </div>
+        </div>
+
+        ${modelsHtml}
+      </div>`;
+  }
+
   function renderNodesGrid() {
     const grid = $('mlab-nodes-grid');
+    const offDrawer = $('mlab-offline-drawer');
+    const offSummary = $('mlab-offline-drawer-summary');
+    const offGrid = $('mlab-offline-nodes-grid');
     const nonBox = $('mlab-non-ollama-box');
     if (!grid) return;
 
     const capable = state.nodes.filter((n) => n.ollamaCapable);
+    const onlineCapable = capable.filter((n) => n.online);
+    const offlineCapable = capable.filter((n) => !n.online);
     const nonCapable = state.nodes.filter((n) => !n.ollamaCapable);
     const maxM = state.settings.maxModelsPerNode || 3;
 
@@ -815,80 +881,27 @@
     if (fp === state.lastNodesFp) return;
     state.lastNodesFp = fp;
 
-    if (capable.length === 0) {
-      grid.innerHTML = '<div class="mlab-empty">Chưa phát hiện máy tính hỗ trợ Ollama nào trong mạng TunLink.</div>';
+    if (onlineCapable.length === 0) {
+      grid.innerHTML = '<div class="mlab-empty">Chưa có máy tính Online nào trong cụm TunLink. Kiểm tra mục Hiển thị thêm máy Offline bên dưới nếu cần.</div>';
     } else {
-      grid.innerHTML = capable.map((node) => {
-        const total = node.models.length;
-        const lockedCnt = node.quota?.lockedCount ?? node.models.filter((m) => m.locked).length;
-        const unlockedCnt = total - lockedCnt;
-        const quotaPct = Math.min(100, Math.round((total / Math.max(1, maxM)) * 100));
-        const overQuota = total > maxM;
-        const quotaBarCls = overQuota ? 'danger' : (total === maxM ? 'warn' : '');
+      grid.innerHTML = onlineCapable.map((node) => renderNodeCard(node, maxM)).join('');
+    }
 
-        const ollamaStatusPill = !node.online
-          ? '<span class="pill pill-off">● Offline</span>'
-          : node.ollamaAvailable
-          ? `<span class="pill pill-ok">🟢 Ollama Online</span>`
-          : `<span class="pill pill-err">⭕ Ollama đang tắt</span>`;
-
-        const routePill = node.isLan
-          ? '<span class="mlab-route-pill is-lan">🏠 LAN nội bộ</span>'
-          : node.online
-          ? `<span class="mlab-route-pill is-wan">🌐 ${esc(node.connectionLabel)}</span>`
-          : '';
-
-        const quickActions = !node.online
-          ? ''
-          : !node.ollamaAvailable
-          ? `<button type="button" class="btn btn-accent btn-xs" data-action="start-ollama" data-node-id="${esc(node.nodeId)}">▶ Bật Ollama</button>
-             <button type="button" class="btn btn-ghost btn-xs" data-action="recheck-ollama" data-node-id="${esc(node.nodeId)}">🔄 Kiểm tra lại</button>`
-          : `
-            <button type="button" class="btn btn-secondary btn-xs" data-action="bench-node-all" data-node-id="${esc(node.nodeId)}" ${total === 0 ? 'disabled' : ''}>🧪 Test tất cả model máy này</button>
-            <button type="button" class="btn btn-warn-xs" data-action="prune-node" data-node-id="${esc(node.nodeId)}" ${unlockedCnt === 0 ? 'disabled title="Không có model mở khóa để AI lọc"' : ''}>🧹 AI lọc Top ${maxM} máy này</button>`;
-
-        const modelsHtml = total === 0
-          ? `<div class="mlab-empty">${node.ollamaAvailable ? 'Máy này chưa cài model Ollama nào. Chọn máy này để Test hoặc Tải — TunLink sẽ tự gửi qua LAN nếu máy nội bộ có sẵn!' : 'Bật Ollama để quản lý & benchmark model trên máy này.'}</div>`
-          : `<div class="mlab-models-list">${node.models.map((m) => renderModelRow(node, m, maxM)).join('')}</div>`;
-
-        return `
-          <div class="mlab-node-card ${node.online ? '' : 'offline'}">
-            <div class="mlab-node-head">
-              <div class="mlab-node-ident">
-                <div class="mlab-node-name-row">
-                  <span class="mlab-node-name">${node.platform === 'linux' ? '🐧' : node.platform === 'darwin' ? '🍎' : '🪟'} ${esc(node.nodeName)}${node.isLocal ? ' <span class="tag tag-blue">Máy này</span>' : ''}</span>
-                  ${ollamaStatusPill}
-                  ${routePill}
-                </div>
-                <div class="mlab-node-hw">
-                  🎮 GPU: <strong>${esc(node.gpuName)}</strong> (${node.vramGb > 0 ? `${node.vramGb.toFixed(1)} GB VRAM` : 'No dGPU'}) • 🧠 RAM: <strong>${Math.round(node.ramGb)} GB</strong>
-                </div>
-              </div>
-              <div class="btn-group">${quickActions}</div>
-            </div>
-
-            <div class="mlab-quota-box">
-              <div class="mlab-quota-top">
-                <span>📊 Hạn mức lưu trữ: <strong style="color:${overQuota ? 'var(--danger-ink)' : 'var(--accent-ink)'}">${total} / ${maxM} model</strong>${overQuota ? ` <span class="pill pill-busy" style="margin-left:4px;">Vượt +${total - maxM}</span>` : ''}</span>
-                <div class="mlab-quota-badges">
-                  <span class="mlab-chip mlab-chip-locked">🔒 ${lockedCnt} khóa</span>
-                  <span class="mlab-chip mlab-chip-unlocked">🔓 ${unlockedCnt} AI quản lý</span>
-                </div>
-              </div>
-              <div class="mlab-progress">
-                <div class="mlab-progress-fill ${quotaBarCls}" style="width:${quotaPct}%"></div>
-              </div>
-            </div>
-
-            ${modelsHtml}
-          </div>`;
-      }).join('');
+    const extraCount = offlineCapable.length + nonCapable.length;
+    if (offDrawer) {
+      offDrawer.classList.toggle('hidden', extraCount === 0);
+      if (offSummary) {
+        offSummary.textContent = `📦 Hiển thị thêm máy Offline / Thiết bị phụ (${extraCount})`;
+      }
+      if (offGrid) {
+        offGrid.innerHTML = offlineCapable.map((node) => renderNodeCard(node, maxM)).join('');
+      }
     }
 
     if (nonBox) {
       if (nonCapable.length > 0) {
         nonBox.classList.remove('hidden');
-        nonBox.innerHTML = `📱 <strong>Thiết bị di động / không chạy Ollama (${nonCapable.length}):</strong> ${nonCapable.map((n) => `${esc(n.nodeName)} (${n.online ? 'Online' : 'Offline'})`).join(', ')} — các thiết bị này không lưu model Local AI mà tự dùng chung model tối ưu từ cụm máy tính phía trên.`;
+        nonBox.innerHTML = `📱 <strong>Thiết bị di động / không chạy Local AI (${nonCapable.length}):</strong> ${nonCapable.map((n) => `${esc(n.nodeName)} (${n.online ? 'Online' : 'Offline'})`).join(', ')} — dùng chung model tối ưu từ cụm máy tính.`;
       } else {
         nonBox.classList.add('hidden');
         nonBox.innerHTML = '';
@@ -937,6 +950,11 @@
       (m.loaded || m.active) ? 'is-loaded' : ''
     ].filter(Boolean).join(' ');
 
+    const recCfg = m.recommendedConfig || b?.recommendedConfig || null;
+    const crit = b?.criteria || null;
+    const critStrip = crit
+      ? `<span class="mlab-metric-pill" title="Code / Logic / Chat">💻 ${Math.round(crit.coding)} • 🧠 ${Math.round(crit.reasoning)} • 💬 ${Math.round(crit.chat)}</span>`
+      : '';
     const metricsHtml = hasBench
       ? `
         <div class="mlab-metrics-strip">
@@ -945,6 +963,7 @@
           <span class="mlab-metric-pill">⏱️ TTFT <strong>${Math.round(b.ttftMs)}</strong> ms</span>
           <span class="mlab-metric-pill">💾 VRAM <strong>${fmtGb(b.vramGb || m.vramGb || m.sizeGb)}</strong></span>
           <span class="mlab-metric-pill">🎯 Chất lượng <strong>${Math.round(b.qualityScore)}/100</strong></span>
+          ${critStrip}
           ${decisionBadge}
         </div>`
       : `
@@ -954,7 +973,15 @@
           ${decisionBadge}
         </div>`;
 
-    const disabledOffline = (!node.online || !node.ollamaAvailable) ? 'disabled' : '';
+    const configAdvisorHtml = recCfg?.summary
+      ? `
+        <div class="mlab-config-advisor">
+          <span>⚙️ <strong>Gợi ý Config tối ưu:</strong> ${esc(recCfg.summary)}</span>
+          <button type="button" class="btn btn-secondary btn-xs" data-action="apply-optimal-config" data-node-id="${esc(node.nodeId)}" data-model="${esc(m.name)}" ${!node.online ? 'disabled' : ''}>⚡ Áp dụng Config</button>
+        </div>`
+      : '';
+
+    const disabledOffline = (!node.online || (!node.ollamaAvailable && !node.strataAvailable && !node.basaltAvailable)) ? 'disabled' : '';
     const deleteDisabled = m.locked || !node.online || !node.ollamaAvailable;
     const deleteTitle = m.locked
       ? '🔒 Model đang khóa bảo vệ — Hãy bấm "🔓 Mở khóa" trước nếu muốn xóa'
@@ -974,10 +1001,11 @@
           </div>
         </div>
         ${metricsHtml}
+        ${configAdvisorHtml}
         <div class="mlab-model-actions">
           <button type="button" class="btn btn-primary btn-xs" data-action="bench-one" data-node-id="${esc(node.nodeId)}" data-model="${esc(m.name)}" ${disabledOffline}>🧪 Test</button>
           <button type="button" class="btn ${m.locked ? 'btn-secondary' : 'btn-ghost'} btn-xs" data-action="toggle-lock" data-node-id="${esc(node.nodeId)}" data-model="${esc(m.name)}" data-locked="${m.locked ? '1' : '0'}" title="${m.locked ? 'Mở khóa để AI có thể tự giữ/xóa theo Top quota' : 'Khóa bảo vệ — AI tuyệt đối không xóa model này'}">${m.locked ? '🔓 Mở khóa' : '🔒 Khóa'}</button>
-          <button type="button" class="btn btn-accent btn-xs" data-action="test-on-other-machines" data-node-id="${esc(node.nodeId)}" data-model="${esc(m.name)}" ${!node.online ? 'disabled' : ''} title="Tự động gửi qua mạng LAN (nếu cùng LAN) hoặc tải online rồi chạy Benchmark trên máy khác">🧪 Test trên máy khác</button>
+          <button type="button" class="btn btn-accent btn-xs" data-action="test-on-other-machines" data-node-id="${esc(node.nodeId)}" data-model="${esc(m.name)}" ${!node.online ? 'disabled' : ''} title="Chạy Benchmark model này trên các máy Online khác trong cụm">🧪 Test máy khác</button>
           <button type="button" class="btn btn-ghost btn-xs" data-action="activate-model" data-node-id="${esc(node.nodeId)}" data-model="${esc(m.name)}" ${disabledOffline}>⚡ Dùng ngay</button>
           <button type="button" class="btn btn-danger-xs" data-action="delete-model" data-node-id="${esc(node.nodeId)}" data-model="${esc(m.name)}" ${deleteDisabled ? 'disabled' : ''} title="${esc(deleteTitle)}">${m.locked ? '🔒 Đã khóa' : '🗑️ Xóa'}</button>
         </div>
@@ -994,73 +1022,37 @@
   }
 
   function renderBenchDeliveryPreview() {
-    const box = $('mlab-bench-delivery-preview');
-    if (!box) return;
-    const model = getSelectedBenchmarkModel();
-    const ollamaNodes = state.nodes.filter((n) => n.online && n.ollamaCapable && n.ollamaAvailable);
-    const selectedNodes = ollamaNodes.filter((n) => state.selectedBenchNodes.has(n.nodeId));
+    // LAN delivery is now automatic & silent; keep no-op for backward compatibility
+  }
 
-    if (!model || selectedNodes.length === 0) {
-      box.classList.add('hidden');
-      box.innerHTML = '';
-      return;
-    }
-
-    let cachedCount = 0;
-    let lanCount = 0;
-    let wanCount = 0;
-
-    const rowsHtml = selectedNodes.map((node) => {
-      const plan = computeNodeDeliveryPlan(node, model);
-      if (plan.method === 'local_cached') cachedCount += 1;
-      else if (plan.method === 'lan_p2p') lanCount += 1;
-      else wanCount += 1;
-
-      const routeTag = node.isLan
-        ? '<span class="mlab-route-pill is-lan">🏠 LAN</span>'
-        : `<span class="mlab-route-pill is-wan">🌐 ${esc(node.connectionLabel)}</span>`;
-
-      return `
-        <div class="mlab-delivery-row ${esc(plan.cls)}">
-          <div class="mlab-delivery-node">
-            <strong>${esc(node.nodeName)}</strong>
-            ${routeTag}
-          </div>
-          <div class="mlab-delivery-plan">${esc(plan.text)}</div>
-        </div>`;
-    }).join('');
-
-    const badges = [];
-    if (cachedCount > 0) badges.push(`<span class="mlab-chip mlab-chip-keep">⚡ ${cachedCount} có sẵn</span>`);
-    if (lanCount > 0) badges.push(`<span class="mlab-route-pill is-lan">📡 ${lanCount} tự gửi LAN</span>`);
-    if (wanCount > 0) badges.push(`<span class="mlab-route-pill is-wan">🌐 ${wanCount} tự tải online</span>`);
-
-    box.classList.remove('hidden');
-    box.innerHTML = `
-      <div class="mlab-delivery-preview-head">
-        <span>🚚 Kế hoạch phân phối tự động cho <code>${esc(model)}</code> (${selectedNodes.length} máy):</span>
-        <div class="btn-group">${badges.join('')}</div>
-      </div>
-      <div class="mlab-delivery-list">${rowsHtml}</div>`;
+  function isNodeEligibleForRuntime(node, runtime = 'ollama') {
+    if (!node || !node.online || !node.ollamaCapable) return false;
+    if (runtime === 'strata') return Boolean(node.strataAvailable);
+    if (runtime === 'basalt') return Boolean(node.basaltAvailable);
+    return Boolean(node.ollamaAvailable);
   }
 
   function renderBenchLauncherSelectors() {
     const box = $('mlab-bench-nodes');
-    const ollamaNodes = state.nodes.filter((n) => n.online && n.ollamaCapable && n.ollamaAvailable);
+    const rtSel = $('mlab-bench-runtime');
+    const selectedRuntime = rtSel?.value || 'ollama';
+    const eligibleNodes = state.nodes.filter((n) => isNodeEligibleForRuntime(n, selectedRuntime));
 
     if (box) {
-      if (ollamaNodes.length === 0) {
-        box.innerHTML = '<span class="muted small-text">Chưa có máy Ollama nào đang Online.</span>';
+      if (eligibleNodes.length === 0) {
+        box.innerHTML = `<span class="muted small-text">Chưa có máy Online nào đang bật ${esc(formatRuntimeBadge(selectedRuntime))}.</span>`;
       } else {
-        const html = ollamaNodes.map((n) => {
+        const html = eligibleNodes.map((n) => {
           const checked = state.selectedBenchNodes.has(n.nodeId) ? 'checked' : '';
-          const routeTag = n.isLan
-            ? '<span class="mlab-route-pill is-lan">🏠 LAN</span>'
-            : '<span class="mlab-route-pill is-wan">🌐 Internet</span>';
+          const rtModelsCount = selectedRuntime === 'strata'
+            ? (n.runtimes?.strata?.models?.length || 0)
+            : selectedRuntime === 'basalt'
+            ? (n.runtimes?.basalt?.models?.length || 0)
+            : n.models.length;
           return `
             <label class="mlab-node-check-pill">
               <input type="checkbox" class="mlab-bench-node-chk" value="${esc(n.nodeId)}" ${checked} />
-              <span><strong>${esc(n.nodeName)}</strong> ${routeTag} <span class="muted">(${n.vramGb > 0 ? `${n.vramGb.toFixed(0)}GB VRAM` : `${Math.round(n.ramGb)}GB RAM`} • ${n.models.length} model)</span></span>
+              <span><strong>${esc(n.nodeName)}</strong> <span class="muted">(${n.vramGb > 0 ? `${n.vramGb.toFixed(0)}GB VRAM` : `${Math.round(n.ramGb)}GB RAM`} • ${rtModelsCount} model)</span></span>
             </label>`;
         }).join('');
         if (box.dataset.fp !== html) {
@@ -1074,19 +1066,28 @@
     if (modelSel && document.activeElement !== modelSel) {
       const prev = modelSel.value;
       const modelSet = new Map();
-      // Gather models across ALL capable cluster nodes so users can pick any model to auto-deliver to any target node
-      const allCapable = state.nodes.filter((n) => n.ollamaCapable);
-      for (const n of allCapable) {
-        for (const m of n.models) {
-          const info = modelSet.get(m.name) || { count: 0, hasLanOnline: false };
+      const pool = selectedRuntime === 'ollama'
+        ? state.nodes.filter((n) => n.ollamaCapable)
+        : eligibleNodes;
+      for (const n of pool) {
+        const list = selectedRuntime === 'strata'
+          ? (n.runtimes?.strata?.models || []).map((name) => ({ name }))
+          : selectedRuntime === 'basalt'
+          ? (n.runtimes?.basalt?.models || []).map((name) => ({ name }))
+          : n.models;
+        for (const m of list) {
+          if (!m?.name) continue;
+          const info = modelSet.get(m.name) || { count: 0 };
           info.count += 1;
-          if (n.online && n.isLan) info.hasLanOnline = true;
           modelSet.set(m.name, info);
         }
       }
+      if (selectedRuntime !== 'ollama' && !modelSet.has('auto')) {
+        modelSet.set('auto', { count: eligibleNodes.length });
+      }
       const entries = Array.from(modelSet.entries()).sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]));
-      const opts = ['<option value="">-- Chọn model đã cài --</option>'].concat(
-        entries.map(([name, info]) => `<option value="${esc(name)}">${esc(name)} (${info.count} máy có sẵn${info.hasLanOnline ? ' • 🏠 LAN' : ''})</option>`)
+      const opts = ['<option value="">-- Chọn model --</option>'].concat(
+        entries.map(([name, info]) => `<option value="${esc(name)}">${esc(name)} (${info.count} máy)</option>`)
       );
       const nextHtml = opts.join('');
       if (modelSel.dataset.fp !== nextHtml) {
@@ -1099,72 +1100,30 @@
         }
       }
     }
-
-    renderBenchDeliveryPreview();
   }
 
-  function renderComparisonSection() {
-    const filterSel = $('mlab-compare-filter-model');
-    const sortSel = $('mlab-compare-sort');
-    const body = $('mlab-comparison-body');
-    if (!body) return;
-
-    const allModels = Array.from(new Set(state.comparison.map((r) => r.model))).sort();
-    if (filterSel && document.activeElement !== filterSel) {
-      const prev = filterSel.value || 'all';
-      const opts = ['<option value="all">Tất cả model đã test</option>'].concat(
-        allModels.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`)
-      ).join('');
-      if (filterSel.dataset.fp !== opts) {
-        filterSel.dataset.fp = opts;
-        filterSel.innerHTML = opts;
-        filterSel.value = (prev === 'all' || allModels.includes(prev)) ? prev : 'all';
-      }
-    }
-
-    const filterVal = filterSel ? filterSel.value : 'all';
-    const sortVal = sortSel ? sortSel.value : 'score';
-
-    const filtered = state.comparison.filter((r) => filterVal === 'all' || r.model === filterVal);
-    const sorted = [...filtered].sort((a, b) => {
-      if (sortVal === 'tps') return b.tokensPerSec - a.tokensPerSec;
-      if (sortVal === 'ttft') return (a.ttftMs || 999999) - (b.ttftMs || 999999);
-      if (sortVal === 'quality') return b.qualityScore - a.qualityScore;
-      return b.score - a.score;
-    });
-
-    const fp = JSON.stringify({
-      filterVal,
-      sortVal,
-      expanded: Array.from(state.expandedCompareKeys),
-      rows: sorted
-    });
-    if (fp === state.lastCompareFp) return;
-    state.lastCompareFp = fp;
-
-    if (sorted.length === 0) {
-      body.innerHTML = '<div class="mlab-empty">Chưa có kết quả Benchmark nào. Hãy chọn máy + model phía trên và bấm <strong>🚀 Chạy Benchmark So sánh</strong>!</div>';
-      return;
-    }
-
-    const maxTps = Math.max(1, ...sorted.map((r) => r.tokensPerSec || 0));
-
-    const rowsHtml = sorted.map((r) => {
-      const rowKey = `${r.nodeId}::${r.model}`;
+  function renderCompareTableHtml(rows) {
+    const maxTps = Math.max(1, ...rows.map((r) => r.tokensPerSec || 0));
+    const rowsHtml = rows.map((r) => {
+      const rowKey = `${r.nodeId}::${r.model}::${r.runtime || 'ollama'}`;
       const expanded = state.expandedCompareKeys.has(rowKey);
       const scorePct = Math.max(0, Math.min(100, Math.round(r.score)));
       const tpsPct = Math.max(4, Math.min(100, Math.round((r.tokensPerSec / maxTps) * 100)));
       const loadSec = r.loadTimeMs > 0 ? `${(r.loadTimeMs / 1000).toFixed(2)}s` : '—';
       const hasBreakdown = Array.isArray(r.tests) && r.tests.length > 0;
+      const rtBadge = formatRuntimeBadge(r.runtime || 'ollama');
 
       const mainRow = `
         <tr class="${r.isBest ? 'is-winner' : ''}">
           <td>
             <div style="font-family:var(--font-mono);font-weight:700;color:var(--text-strong);">${esc(r.model)}</div>
-            ${r.testedAt ? `<div class="muted" style="font-size:0.71rem;">${esc(fmtTime(r.testedAt))}${r.profile ? ` • ${esc(r.profile)}` : ''}</div>` : ''}
+            <div class="mlab-runtime-pills">
+              <span class="tag tag-blue">${esc(rtBadge)}</span>
+              ${r.testedAt ? `<span class="muted" style="font-size:0.71rem;">${esc(fmtTime(r.testedAt))}${r.profile ? ` • ${esc(r.profile)}` : ''}</span>` : ''}
+            </div>
           </td>
           <td>
-            <strong>${esc(r.nodeName)}</strong>
+            <strong>${esc(r.nodeName)}</strong>${!r.online ? ' <span class="pill pill-off">Offline</span>' : ''}
             <div class="muted" style="font-size:0.73rem;">${esc(r.gpuName || 'CPU')}${r.vramTotalGb > 0 ? ` (${r.vramTotalGb.toFixed(0)}GB)` : ''}</div>
           </td>
           <td class="mlab-bar-cell">
@@ -1196,6 +1155,30 @@
 
       if (!expanded) return mainRow;
 
+      const c = r.criteria || null;
+      const criteriaHtml = c
+        ? `
+          <div class="mlab-criteria-grid">
+            ${[
+              ['⚡ Tốc độ', c.speed],
+              ['🎯 Chất lượng', c.quality],
+              ['💻 Coding', c.coding],
+              ['🧠 Suy luận', c.reasoning],
+              ['💬 Chat/VN', c.chat],
+              ['📋 JSON', c.jsonAccuracy],
+              ['💾 Hiệu suất VRAM', c.vramEfficiency],
+              ['🛡️ Ổn định', c.stability]
+            ].map(([lbl, val]) => {
+              const v = Math.max(0, Math.min(100, Math.round(num(val, 0))));
+              return `
+                <div class="mlab-crit-cell">
+                  <div class="mlab-crit-top"><span>${lbl}</span><strong>${v}/100</strong></div>
+                  <div class="mlab-mini-bar"><span style="width:${v}%"></span></div>
+                </div>`;
+            }).join('')}
+          </div>`
+        : '';
+
       const breakdownCards = hasBreakdown
         ? r.tests.map((t) => {
             const lbl = t.label || (t.category === 'coding' ? '💻 Coding' : t.category === 'reasoning' ? '🧠 Suy luận' : '⚡ Chat nhanh');
@@ -1204,28 +1187,42 @@
                 <strong>${esc(lbl)}</strong>
                 <div>⚡ Tốc độ: <b>${fmtNum(t.tokensPerSec ?? t.tps, 1)} tok/s</b></div>
                 <div>⏱️ TTFT: <b>${Math.round(num(t.ttftMs ?? t.ttft, 0))} ms</b></div>
-                <div>🎯 Chất lượng: <b>${Math.round(num(t.qualityScore ?? t.quality, 0))}/100</b> • Điểm: <b>${fmtNum(t.score ?? t.qualityScore, 1)}</b></div>
+                <div>🎯 Chất lượng: <b>${Math.round(num(t.qualityScore ?? t.quality, 0))}/100</b></div>
               </div>`;
           }).join('')
         : `
-          <div class="mlab-breakdown-card"><strong>⚡ Chat nhanh</strong><div>Tốc độ trung bình: <b>${fmtNum(r.tokensPerSec, 1)} tok/s</b> • TTFT: <b>${Math.round(r.ttftMs)} ms</b></div></div>
-          <div class="mlab-breakdown-card"><strong>💻 Coding &amp; Suy luận</strong><div>Điểm chất lượng tổng hợp: <b>${Math.round(r.qualityScore)}/100</b> • Hạng <b>${esc(r.grade)}</b></div></div>
-          <div class="mlab-breakdown-card"><strong>💾 Tài nguyên</strong><div>VRAM sử dụng: <b>${fmtGb(r.vramGb)}</b> • Thời gian nạp: <b>${esc(loadSec)}</b></div></div>`;
+          <div class="mlab-breakdown-card"><strong>⚡ Tốc độ</strong><div>Trung bình: <b>${fmtNum(r.tokensPerSec, 1)} tok/s</b> • TTFT: <b>${Math.round(r.ttftMs)} ms</b></div></div>
+          <div class="mlab-breakdown-card"><strong>🎯 Chất lượng</strong><div>Tổng hợp: <b>${Math.round(r.qualityScore)}/100</b> • Hạng <b>${esc(r.grade)}</b></div></div>
+          <div class="mlab-breakdown-card"><strong>💾 Tài nguyên</strong><div>VRAM: <b>${fmtGb(r.vramGb)}</b> • Nạp: <b>${esc(loadSec)}</b></div></div>`;
+
+      const recCfg = r.recommendedConfig;
+      const cfgHtml = recCfg?.summary
+        ? `
+          <div class="mlab-config-advisor">
+            <div>
+              <strong>⚙️ Gợi ý Config tối ưu trên ${esc(r.nodeName)}:</strong> ${esc(recCfg.summary)}
+              ${Array.isArray(recCfg.reasons) && recCfg.reasons.length ? `<div class="muted" style="margin-top:2px;">• ${esc(recCfg.reasons.join(' • '))}</div>` : ''}
+            </div>
+            <button type="button" class="btn btn-accent btn-xs" data-action="apply-optimal-config" data-node-id="${esc(r.nodeId)}" data-model="${esc(r.model)}" data-runtime="${esc(r.runtime || 'ollama')}" ${!r.online ? 'disabled' : ''}>⚡ Áp dụng Config tối ưu</button>
+          </div>`
+        : '';
 
       return `${mainRow}
         <tr class="mlab-breakdown-row">
           <td colspan="10">
-            <div class="mlab-breakdown-grid">${breakdownCards}</div>
+            ${criteriaHtml}
+            <div class="mlab-breakdown-grid mt-8">${breakdownCards}</div>
+            ${cfgHtml}
           </td>
         </tr>`;
     }).join('');
 
-    body.innerHTML = `
+    return `
       <div class="mlab-table-wrap">
         <table class="mlab-table">
           <thead>
             <tr>
-              <th>Model</th>
+              <th>Model &amp; Môi trường</th>
               <th>Máy &amp; GPU</th>
               <th>Điểm hiệu quả</th>
               <th>Tốc độ</th>
@@ -1242,366 +1239,79 @@
       </div>`;
   }
 
-  // =========================================================================
-  // Section 4: Automatic LAN Delivery Topology & Manual Transfer
-  // =========================================================================
-  function renderLanTopology() {
-    const el = $('mlab-lan-topology');
-    if (!el) return;
-    const capable = state.nodes.filter((n) => n.ollamaCapable);
-    if (capable.length === 0) {
-      el.innerHTML = '<div class="mlab-empty">Chưa phát hiện máy Ollama nào trong cụm TunLink.</div>';
-      return;
+  function renderComparisonSection() {
+    const filterSel = $('mlab-compare-filter-model');
+    const rtFilterSel = $('mlab-compare-filter-runtime');
+    const sortSel = $('mlab-compare-sort');
+    const body = $('mlab-comparison-body');
+    const offDrawer = $('mlab-compare-offline-drawer');
+    const offSummary = $('mlab-compare-offline-summary');
+    const offBody = $('mlab-comparison-offline-body');
+    if (!body) return;
+
+    const allModels = Array.from(new Set(state.comparison.map((r) => r.model))).sort();
+    if (filterSel && document.activeElement !== filterSel) {
+      const prev = filterSel.value || 'all';
+      const opts = ['<option value="all">Tất cả model đã test</option>'].concat(
+        allModels.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`)
+      ).join('');
+      if (filterSel.dataset.fp !== opts) {
+        filterSel.dataset.fp = opts;
+        filterSel.innerHTML = opts;
+        filterSel.value = (prev === 'all' || allModels.includes(prev)) ? prev : 'all';
+      }
     }
 
-    const lanOnline = capable.filter((n) => n.online && n.isLan);
-    const wanOnline = capable.filter((n) => n.online && !n.isLan);
+    const filterVal = filterSel ? filterSel.value : 'all';
+    const rtFilterVal = rtFilterSel ? rtFilterSel.value : 'all';
+    const sortVal = sortSel ? sortSel.value : 'score';
 
-    let summaryText = '';
-    if (lanOnline.length >= 2) {
-      summaryText = `✅ Phát hiện <strong>${lanOnline.length} máy cùng mạng LAN</strong> (${lanOnline.map((n) => esc(n.nodeName)).join(', ')}) — sẵn sàng tự động gửi P2P nội bộ (<strong>0 MB Internet</strong>).`;
-    } else if (lanOnline.length === 1 && wanOnline.length > 0) {
-      summaryText = `ℹ️ Hiện có <strong>1 máy LAN nội bộ</strong> (${esc(lanOnline[0].nodeName)}) và <strong>${wanOnline.length} máy qua Internet</strong> — các máy qua Internet sẽ tự tải online trực tiếp để tiết kiệm băng thông.`;
-    } else if (lanOnline.length === 1) {
-      summaryText = `ℹ️ Hiện có <strong>1 máy Ollama Online</strong> trong mạng LAN (${esc(lanOnline[0].nodeName)}). Khi máy khác cùng mạng LAN Online, TunLink sẽ tự gửi model qua LAN.`;
+    const filtered = state.comparison.filter((r) => {
+      const mOk = filterVal === 'all' || r.model === filterVal;
+      const rOk = rtFilterVal === 'all' || (r.runtime || 'ollama') === rtFilterVal;
+      return mOk && rOk;
+    });
+    const sorted = [...filtered].sort((a, b) => {
+      if (sortVal === 'tps') return b.tokensPerSec - a.tokensPerSec;
+      if (sortVal === 'ttft') return (a.ttftMs || 999999) - (b.ttftMs || 999999);
+      if (sortVal === 'quality') return b.qualityScore - a.qualityScore;
+      return b.score - a.score;
+    });
+
+    const fp = JSON.stringify({
+      filterVal,
+      rtFilterVal,
+      sortVal,
+      expanded: Array.from(state.expandedCompareKeys),
+      rows: sorted
+    });
+    if (fp === state.lastCompareFp) return;
+    state.lastCompareFp = fp;
+
+    const onlineRows = sorted.filter((r) => r.online !== false);
+    const offlineRows = sorted.filter((r) => r.online === false);
+
+    if (onlineRows.length === 0) {
+      body.innerHTML = offlineRows.length > 0
+        ? '<div class="mlab-empty">Hiện chỉ có kết quả test trên máy Offline (xem mục Hiển thị thêm bên dưới). Hãy chọn máy Online để chạy Benchmark mới!</div>'
+        : '<div class="mlab-empty">Chưa có kết quả Benchmark nào. Hãy chọn máy + model phía trên và bấm <strong>🚀 Chạy Benchmark Đa Tiêu chí</strong>!</div>';
     } else {
-      summaryText = '⚠️ Hiện chưa có máy Ollama nào Online.';
+      body.innerHTML = renderCompareTableHtml(onlineRows);
     }
 
-    const chipsHtml = capable.map((n) => {
-      const cls = !n.online ? 'is-offline' : (n.isLan ? 'is-lan' : 'is-wan');
-      const osIcon = n.platform === 'linux' ? '🐧' : n.platform === 'darwin' ? '🍎' : '🪟';
-      const badgeHtml = !n.online
-        ? '<span class="pill pill-off">● Offline</span>'
-        : n.isLan
-        ? '<span class="mlab-route-pill is-lan">🏠 Cùng mạng LAN — Tự gửi P2P</span>'
-        : `<span class="mlab-route-pill is-wan">🌐 ${esc(n.connectionLabel)} — Tự tải online</span>`;
-      return `
-        <div class="mlab-topo-chip ${cls}">
-          <div class="mlab-topo-chip-top">
-            <strong>${osIcon} ${esc(n.nodeName)}${n.isLocal ? ' <span class="tag tag-blue">Máy này</span>' : ''}</strong>
-            ${badgeHtml}
-          </div>
-          <div class="muted small-text" style="margin:0;">
-            ${n.models.length} model • ${n.vramGb > 0 ? `${n.vramGb.toFixed(0)}GB VRAM` : `${Math.round(n.ramGb)}GB RAM`} • ${n.online ? (n.ollamaAvailable ? 'Ollama Online' : 'Ollama đang tắt') : 'Offline'}
-          </div>
-        </div>`;
-    }).join('');
-
-    el.innerHTML = `
-      <div class="mlab-topo-summary">${summaryText}</div>
-      <div class="mlab-topo-grid">${chipsHtml}</div>`;
-  }
-
-  function renderTransferSelectors() {
-    const srcSel = $('mlab-tx-source');
-    const dstSel = $('mlab-tx-target');
-    if (!srcSel || !dstSel) return;
-
-    const capable = state.nodes.filter((n) => n.online && n.ollamaCapable);
-    const prevSrc = srcSel.value;
-    const prevDst = dstSel.value;
-
-    const srcHtml = capable.length
-      ? capable.map((n) => `<option value="${esc(n.nodeId)}">${esc(n.nodeName)} [${n.isLan ? '🏠 LAN' : '🌐 Internet'}] (${n.models.length} model • ${n.vramGb > 0 ? `${n.vramGb.toFixed(0)}GB VRAM` : `${Math.round(n.ramGb)}GB RAM`})</option>`).join('')
-      : '<option value="">(Cần ít nhất 1 máy Online)</option>';
-
-    if (document.activeElement !== srcSel && srcSel.dataset.fp !== srcHtml) {
-      srcSel.dataset.fp = srcHtml;
-      srcSel.innerHTML = srcHtml;
-      if (prevSrc && capable.some((n) => n.nodeId === prevSrc)) {
-        srcSel.value = prevSrc;
-      } else {
-        const withModels = capable.find((n) => n.models.length > 0);
-        if (withModels) srcSel.value = withModels.nodeId;
+    if (offDrawer) {
+      offDrawer.classList.toggle('hidden', offlineRows.length === 0);
+      if (offSummary) {
+        offSummary.textContent = `📦 Hiển thị thêm kết quả trên máy Offline (${offlineRows.length})`;
       }
-    }
-
-    syncTransferModelsDropdown();
-
-    const curSrc = srcSel.value;
-    const dstHtml = capable.length >= 2
-      ? capable.map((n) => {
-          const same = n.nodeId === curSrc;
-          return `<option value="${esc(n.nodeId)}" ${same ? 'disabled' : ''}>${esc(n.nodeName)} [${n.isLan ? '🏠 LAN' : '🌐 Internet'}]${same ? ' (Đang là máy nguồn)' : ` (${n.vramGb > 0 ? `${n.vramGb.toFixed(0)}GB VRAM` : `${Math.round(n.ramGb)}GB RAM`})`}</option>`;
-        }).join('')
-      : '<option value="">(Cần ít nhất 2 máy Ollama Online để gửi P2P)</option>';
-
-    if (document.activeElement !== dstSel && dstSel.dataset.fp !== dstHtml) {
-      dstSel.dataset.fp = dstHtml;
-      dstSel.innerHTML = dstHtml;
-      if (prevDst && prevDst !== curSrc && capable.some((n) => n.nodeId === prevDst)) {
-        dstSel.value = prevDst;
-      } else {
-        const other = capable.find((n) => n.nodeId !== curSrc);
-        if (other) dstSel.value = other.nodeId;
+      if (offBody) {
+        offBody.innerHTML = offlineRows.length > 0 ? renderCompareTableHtml(offlineRows) : '';
       }
     }
   }
 
-  function syncTransferModelsDropdown(forceModelName) {
-    const srcSel = $('mlab-tx-source');
-    const modSel = $('mlab-tx-model');
-    if (!srcSel || !modSel) return;
-
-    const srcNode = state.nodes.find((n) => n.nodeId === srcSel.value);
-    const models = srcNode?.models || [];
-    const prev = forceModelName || modSel.value;
-
-    const html = models.length
-      ? models.map((m) => `<option value="${esc(m.name)}">${esc(m.name)}${m.sizeGb > 0 ? ` (${fmtGb(m.sizeGb)})` : ''}</option>`).join('')
-      : '<option value="">(Máy nguồn chưa có model)</option>';
-
-    if (document.activeElement !== modSel || forceModelName) {
-      if (modSel.dataset.fp !== html) {
-        modSel.dataset.fp = html;
-        modSel.innerHTML = html;
-      }
-      if (prev && models.some((m) => m.name === prev)) {
-        modSel.value = prev;
-      }
-    }
-  }
-
-  function renderTransferJobs() {
-    const el = $('mlab-transfer-jobs');
-    if (!el) return;
-    const list = (state.jobs.transfers || []).slice(0, 6);
-    if (list.length === 0) {
-      el.innerHTML = '<div class="mlab-empty">Chưa có tiến trình gửi model qua LAN nào gần đây. Khi bạn bấm <strong>🧪 Test trên máy khác</strong> hoặc tải model đã có trong LAN, tiến trình gửi tự động sẽ hiện trực tiếp tại đây.</div>';
-      return;
-    }
-    el.innerHTML = list.map((j) => renderJobProgressCard(j, 'transfer')).join('');
-  }
-
+  // Section 4 & 5: Search / Discover & Auto LAN Delivery live on /models/discover (silent backend)
   // =========================================================================
-  // Section 5: Search & Pull Model (with Hardware Fit & Peer Dedup Shortcut)
-  // =========================================================================
-  function renderSearchNodeSelector() {
-    const sel = $('mlab-search-node');
-    if (!sel || document.activeElement === sel) return;
-    const capable = state.nodes.filter((n) => n.ollamaCapable);
-    const prev = sel.value;
-    const html = capable.length
-      ? capable.map((n) => `<option value="${esc(n.nodeId)}">${esc(n.nodeName)} [${n.isLan ? '🏠 LAN' : '🌐 Internet'}] (${n.vramGb > 0 ? `${n.vramGb.toFixed(0)}GB VRAM` : 'CPU'} / ${Math.round(n.ramGb)}GB RAM)${n.online ? '' : ' [Offline]'}</option>`).join('')
-      : '<option value="">(Chưa có máy Ollama)</option>';
-
-    if (sel.dataset.fp !== html) {
-      sel.dataset.fp = html;
-      sel.innerHTML = html;
-      if (prev && capable.some((n) => n.nodeId === prev)) {
-        sel.value = prev;
-      } else {
-        const firstOnline = capable.find((n) => n.online) || capable[0];
-        if (firstOnline) sel.value = firstOnline.nodeId;
-      }
-    }
-  }
-
-  function computeHardwareFit(item, targetNode) {
-    const rawFit = String(item.fit || item.compatibility || item.hardwareFit || '').toLowerCase();
-    if (rawFit === 'vram' || rawFit === 'fits_vram' || rawFit === 'optimal' || rawFit === 'good') {
-      return { cls: 'fit-vram', label: '✅ Vừa VRAM' };
-    }
-    if (rawFit === 'partial' || rawFit === 'hybrid' || rawFit === 'ram' || rawFit === 'warn') {
-      return { cls: 'fit-hybrid', label: '⚠️ Chạy 1 phần RAM' };
-    }
-    if (rawFit === 'heavy' || rawFit === 'too_large' || rawFit === 'incompatible' || rawFit === 'bad') {
-      return { cls: 'fit-heavy', label: '❌ Quá nặng' };
-    }
-
-    const sizeGb = num(item.sizeGb ?? item.diskGb ?? 0, 0);
-    if (!targetNode || sizeGb <= 0) return { cls: 'fit-unknown', label: 'ℹ️ Chưa rõ' };
-    const neededGb = sizeGb * 1.18;
-    if (targetNode.vramGb > 0 && neededGb <= targetNode.vramGb * 0.92) {
-      return { cls: 'fit-vram', label: '✅ Vừa VRAM' };
-    }
-    if (neededGb <= Math.max(targetNode.ramGb * 0.72, targetNode.vramGb + targetNode.ramGb * 0.55)) {
-      return { cls: 'fit-hybrid', label: '⚠️ Chạy 1 phần RAM' };
-    }
-    return { cls: 'fit-heavy', label: '❌ Quá nặng' };
-  }
-
-  async function runModelSearch(silent = false) {
-    const grid = $('mlab-search-results');
-    const q = ($('mlab-search-input')?.value || '').trim();
-    const nodeId = $('mlab-search-node')?.value || '';
-    const cat = state.searchCategory || 'all';
-    if (grid && !silent) {
-      grid.innerHTML = '<div class="mlab-empty">🔍 Đang tìm kiếm model...</div>';
-    }
-    try {
-      const qs = new URLSearchParams({ q, category: cat, nodeId });
-      const data = await apiJson(`/api/model-lab/search?${qs.toString()}`);
-      const list = Array.isArray(data) ? data : (data.results || data.models || []);
-      state.searchResults = list;
-      renderSearchResults();
-    } catch (err) {
-      if (grid) {
-        grid.innerHTML = `<div class="mlab-empty">⚠️ Không thể tìm kiếm danh mục (${esc(err.message)}). Bạn vẫn có thể nhập trực tiếp tên model ở ô tải phía trên!</div>`;
-      }
-    }
-  }
-
-  function renderSearchResults() {
-    const grid = $('mlab-search-results');
-    if (!grid) return;
-    const targetNodeId = $('mlab-search-node')?.value || '';
-    const targetNode = state.nodes.find((n) => n.nodeId === targetNodeId);
-
-    if (!state.searchResults || state.searchResults.length === 0) {
-      grid.innerHTML = '<div class="mlab-empty">Không tìm thấy model phù hợp bộ lọc. Hãy thử từ khóa khác hoặc nhập tên model trực tiếp vào ô Tải ở trên!</div>';
-      return;
-    }
-
-    grid.innerHTML = state.searchResults.map((item) => {
-      const modelName = String(item.name || item.model || item.id || '');
-      const sizeGb = num(item.sizeGb ?? item.diskGb ?? 0, 0);
-      const params = item.parameterSize || item.params || '';
-      const cats = Array.isArray(item.categories) ? item.categories : (item.category ? [item.category] : []);
-      const fit = computeHardwareFit(item, targetNode);
-
-      // Cross-reference which mesh nodes already have this model (with :latest normalization)
-      // and distinguish same-LAN donors vs Internet peers!
-      const installedNodes = [];
-      const seenIds = new Set();
-      if (Array.isArray(item.installedOn)) {
-        for (const x of item.installedOn) {
-          const nid = typeof x === 'string' ? x : x?.nodeId;
-          if (!nid || seenIds.has(nid)) continue;
-          const live = state.nodes.find((n) => n.nodeId === nid);
-          seenIds.add(nid);
-          installedNodes.push({
-            nodeId: nid,
-            nodeName: live?.nodeName || (typeof x === 'string' ? findNodeName(state.nodes, x) : (x.nodeName || findNodeName(state.nodes, nid))),
-            isLan: live ? live.isLan : (typeof x?.isLan === 'boolean' ? x.isLan : x?.routeType === 'lan' || x?.routeType === 'self'),
-            routeType: live ? live.routeType : (x?.routeType || 'lan'),
-            online: live ? live.online : true
-          });
-        }
-      }
-      for (const n of state.nodes) {
-        if (!seenIds.has(n.nodeId) && nodeHasModel(n, modelName)) {
-          seenIds.add(n.nodeId);
-          installedNodes.push({
-            nodeId: n.nodeId,
-            nodeName: n.nodeName,
-            isLan: n.isLan,
-            routeType: n.routeType,
-            online: n.online
-          });
-        }
-      }
-
-      const alreadyOnTarget = Boolean(
-        (targetNode && nodeHasModel(targetNode, modelName)) ||
-        installedNodes.some((x) => x.nodeId === targetNodeId)
-      );
-
-      const targetIsLan = Boolean(targetNode?.isLan);
-      const onlinePeers = installedNodes.filter((x) => x.nodeId !== targetNodeId && x.online !== false);
-
-      const lanDonors = [];
-      const lanDonorIds = new Set();
-      if (targetIsLan) {
-        for (const p of onlinePeers) {
-          if (p.isLan && !lanDonorIds.has(p.nodeId)) {
-            lanDonorIds.add(p.nodeId);
-            lanDonors.push(p);
-          }
-        }
-        if (Array.isArray(item.lanDonors)) {
-          for (const d of item.lanDonors) {
-            const did = d?.nodeId;
-            if (!did || did === targetNodeId || lanDonorIds.has(did)) continue;
-            const live = state.nodes.find((n) => n.nodeId === did);
-            if (live && (!live.online || !live.isLan)) continue;
-            lanDonorIds.add(did);
-            lanDonors.push({ nodeId: did, nodeName: live?.nodeName || d.nodeName || findNodeName(state.nodes, did) });
-          }
-        }
-      }
-
-      const internetPeers = [];
-      const wanPeerIds = new Set();
-      for (const p of onlinePeers) {
-        if (!lanDonorIds.has(p.nodeId) && !wanPeerIds.has(p.nodeId)) {
-          wanPeerIds.add(p.nodeId);
-          internetPeers.push(p);
-        }
-      }
-      if (Array.isArray(item.internetPeers)) {
-        for (const p of item.internetPeers) {
-          const pid = p?.nodeId;
-          if (!pid || pid === targetNodeId || lanDonorIds.has(pid) || wanPeerIds.has(pid)) continue;
-          const live = state.nodes.find((n) => n.nodeId === pid);
-          if (live && !live.online) continue;
-          wanPeerIds.add(pid);
-          internetPeers.push({ nodeId: pid, nodeName: live?.nodeName || p.nodeName || findNodeName(state.nodes, pid) });
-        }
-      }
-
-      let lanDonor = lanDonors[0] || null;
-      if (!lanDonor && targetIsLan && item.deliveryPlan?.method === 'lan_p2p' && item.deliveryPlan.donorNodeId && item.deliveryPlan.donorNodeId !== targetNodeId) {
-        const live = state.nodes.find((n) => n.nodeId === item.deliveryPlan.donorNodeId);
-        if (!live || (live.online && live.isLan)) {
-          lanDonor = {
-            nodeId: item.deliveryPlan.donorNodeId,
-            nodeName: live?.nodeName || item.deliveryPlan.donorNodeName || findNodeName(state.nodes, item.deliveryPlan.donorNodeId)
-          };
-        }
-      }
-
-      let peerHtml = '';
-      let primaryBtnCls = 'btn btn-primary btn-xs';
-      let primaryBtnLabel = '⬇️ Tải Online & Khóa';
-
-      if (alreadyOnTarget) {
-        peerHtml = `<div class="mlab-peer-installed is-lan">✅ <strong>Đã có sẵn trên ${esc(targetNode?.nodeName || 'máy này')}</strong></div>`;
-        primaryBtnLabel = '✅ Đã cài';
-      } else if (lanDonor) {
-        peerHtml = `
-          <div class="mlab-peer-installed is-lan">
-            <span>🏠 Đã có trong mạng LAN (<strong>${esc(lanDonor.nodeName)}</strong>) — Sẽ tự động gửi nội bộ (0 MB Internet)</span>
-          </div>`;
-        primaryBtnCls = 'btn btn-accent btn-xs';
-        primaryBtnLabel = '📡 Tự gửi từ LAN & Khóa';
-      } else if (internetPeers.length > 0) {
-        const peerNames = internetPeers.map((x) => esc(x.nodeName)).join(', ');
-        peerHtml = `
-          <div class="mlab-peer-installed is-wan">
-            <span>🌐 Đã có trên <strong>${peerNames}</strong> (chỉ kết nối Internet) — Sẽ tự tải online trực tiếp để tiết kiệm băng thông</span>
-          </div>`;
-        primaryBtnLabel = '⬇️ Tải Online & Khóa';
-      }
-
-      return `
-        <div class="mlab-search-item">
-          <div>
-            <div class="mlab-search-head">
-              <div>
-                <div class="mlab-model-name">${esc(modelName)}</div>
-                <div style="margin-top:3px;">
-                  ${params ? `<span class="tag tag-blue">${esc(params)}</span>` : ''}
-                  ${sizeGb > 0 ? `<span class="tag">${fmtGb(sizeGb)}</span>` : ''}
-                  ${cats.map((c) => `<span class="tag">${esc(c)}</span>`).join('')}
-                </div>
-              </div>
-              <span class="mlab-fit-pill ${fit.cls}">${fit.label}</span>
-            </div>
-            ${item.description ? `<p class="mlab-search-desc mt-8" style="margin-bottom:0;">${esc(item.description)}</p>` : ''}
-          </div>
-
-          <div style="display:flex;flex-direction:column;gap:7px;">
-            ${peerHtml}
-            <div class="btn-group" style="justify-content:space-between;">
-              <span class="muted" style="font-size:0.74rem;">${targetNode ? `Đích: ${esc(targetNode.nodeName)} (${targetNode.isLan ? '🏠 LAN' : '🌐 Internet'})` : ''}</span>
-              <button type="button" class="${primaryBtnCls}" data-action="pull-catalog-model" data-model="${esc(modelName)}" ${alreadyOnTarget || !targetNodeId ? 'disabled' : ''}>${primaryBtnLabel}</button>
-            </div>
-          </div>
-        </div>`;
-    }).join('');
-  }
 
   // =========================================================================
   // Section 6: Smart Dynamic Model Rotation
@@ -1904,32 +1614,15 @@
     }
   }
 
-  async function startBenchmark(targets, profile, autoPrune) {
+  async function startBenchmark(targets, profile, autoPrune, runtimeOverride) {
     if (!targets || targets.length === 0) {
       toast('⚠️ Vui lòng chọn ít nhất 1 máy và 1 model để chạy Benchmark.');
       return;
     }
+    const runtime = runtimeOverride || $('mlab-bench-runtime')?.value || 'ollama';
     const nodeIds = Array.from(new Set(targets.map((t) => t.nodeId)));
     const firstModel = targets[0].model;
-
-    let lanCount = 0;
-    let wanCount = 0;
-    for (const t of targets) {
-      const node = state.nodes.find((n) => n.nodeId === t.nodeId);
-      const plan = computeNodeDeliveryPlan(node, t.model);
-      if (plan.method === 'lan_p2p') lanCount += 1;
-      else if (plan.method === 'online_pull') wanCount += 1;
-    }
-
-    if (lanCount > 0 && wanCount > 0) {
-      toast(`📡 Tự gửi LAN (${lanCount} máy) + 🌐 Tự tải online (${wanCount} máy) → 🧪 Benchmark "${firstModel}"...`);
-    } else if (lanCount > 0) {
-      toast(`🏠 Tự động gửi qua mạng LAN (${lanCount} máy, 0 MB Internet) → 🧪 chạy Benchmark "${firstModel}"...`);
-    } else if (wanCount > 0) {
-      toast(`🌐 Tự động tải online (${wanCount} máy) → 🧪 chạy Benchmark "${firstModel}"...`);
-    } else {
-      toast(`🧪 Bắt đầu chạy Benchmark (${targets.length} lượt test • gói ${profile})...`);
-    }
+    toast(`🧪 Bắt đầu Benchmark "${firstModel}" trên ${formatRuntimeBadge(runtime)} (${targets.length} lượt • gói ${profile})...`);
 
     try {
       await apiJson('/api/model-lab/benchmark', {
@@ -1938,6 +1631,7 @@
           targets,
           nodeIds,
           model: firstModel,
+          runtime,
           profile: profile || 'standard',
           autoPrune: Boolean(autoPrune)
         })
@@ -1950,15 +1644,16 @@
   }
 
   function testOnOtherMachines(sourceNodeId, model) {
-    const otherOllamaNodes = state.nodes.filter(
-      (n) => n.nodeId !== sourceNodeId && n.online && n.ollamaCapable && n.ollamaAvailable
+    const runtime = $('mlab-bench-runtime')?.value || 'ollama';
+    const otherNodes = state.nodes.filter(
+      (n) => n.nodeId !== sourceNodeId && isNodeEligibleForRuntime(n, runtime)
     );
-    if (otherOllamaNodes.length === 0) {
-      toast(`⚠️ Chưa có máy Ollama Online nào khác để test "${model}". Hãy kiểm tra máy kia đã bật Ollama và đang Online chưa.`);
+    if (otherNodes.length === 0) {
+      toast(`⚠️ Chưa có máy Online nào khác đang bật ${formatRuntimeBadge(runtime)} để test "${model}".`);
       return;
     }
 
-    state.selectedBenchNodes = new Set(otherOllamaNodes.map((n) => n.nodeId));
+    state.selectedBenchNodes = new Set(otherNodes.map((n) => n.nodeId));
     state.benchNodesInitialized = true;
     renderBenchLauncherSelectors();
 
@@ -1972,115 +1667,66 @@
       if (modelCustom) modelCustom.value = model;
     }
 
-    renderBenchDeliveryPreview();
-
     const sec = $('mlab-comparison-section');
     if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
-    if (otherOllamaNodes.length === 1) {
-      const target = otherOllamaNodes[0];
-      const plan = computeNodeDeliveryPlan(target, model);
-      let confirmMsg = '';
-      if (plan.method === 'local_cached') {
-        confirmMsg = `⚡ Máy "${target.nodeName}" đã có sẵn model "${model}".\n\nChạy Benchmark ngay trên ${target.nodeName}?`;
-      } else if (plan.method === 'lan_p2p') {
-        confirmMsg = `🏠 Tự động gửi qua LAN từ ${plan.donorNodeName} → ${target.nodeName} (0 MB Internet, tự bỏ qua blob trùng) rồi chạy Benchmark "${model}"?`;
-      } else if (plan.internetPeerName) {
-        confirmMsg = `🌐 "${model}" có trên ${plan.internetPeerName} nhưng 2 máy chỉ thấy nhau qua Internet.\n\nTunLink sẽ tự tải online trực tiếp về ${target.nodeName} để tiết kiệm băng thông rồi chạy Benchmark ngay?`;
-      } else {
-        confirmMsg = `⬇️ Tự động tải online "${model}" về ${target.nodeName} rồi chạy Benchmark ngay?`;
-      }
-      if (confirm(confirmMsg)) {
+    if (otherNodes.length === 1) {
+      const target = otherNodes[0];
+      if (confirm(`🧪 Chạy Benchmark "${model}" (${formatRuntimeBadge(runtime)}) trên ${target.nodeName}?`)) {
         const profile = $('mlab-bench-profile')?.value || 'standard';
         const autoPrune = Boolean($('mlab-bench-auto-prune')?.checked);
-        startBenchmark([{ nodeId: target.nodeId, model }], profile, autoPrune);
+        startBenchmark([{ nodeId: target.nodeId, model }], profile, autoPrune, runtime);
       }
     } else {
-      toast(`🧪 Đã chọn ${otherOllamaNodes.length} máy khác để test "${model}" — xem kế hoạch tự gửi LAN / tải online bên dưới và bấm 🚀 Chạy Benchmark!`);
+      toast(`🧪 Đã chọn ${otherNodes.length} máy khác để test "${model}" trên ${formatRuntimeBadge(runtime)} — bấm 🚀 Chạy Benchmark!`);
     }
   }
 
-  function prefillTransfer(sourceNodeId, model) {
-    const srcSel = $('mlab-tx-source');
-    const dstSel = $('mlab-tx-target');
-    if (srcSel) srcSel.value = sourceNodeId;
-    renderTransferSelectors();
-    syncTransferModelsDropdown(model);
-    if (dstSel && (!dstSel.value || dstSel.value === sourceNodeId)) {
-      const other = state.nodes.find((n) => n.online && n.ollamaCapable && n.nodeId !== sourceNodeId);
-      if (other) dstSel.value = other.nodeId;
-    }
-    const sec = $('mlab-transfer-section');
-    if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    toast(`📤 Đã điền sẵn "${model}" từ ${findNodeName(state.nodes, sourceNodeId)} — chọn máy đích và bấm Gửi!`);
-  }
-
-  async function startTransfer(sourceNodeId, targetNodeId, model, autoBenchmark, lockOnTarget) {
-    if (!sourceNodeId || !targetNodeId || !model) {
-      toast('⚠️ Vui lòng chọn đủ Máy nguồn, Model và Máy đích.');
+  async function applyOptimalModelConfig(nodeId, modelName, explicitRuntime) {
+    if (!nodeId || !modelName) return;
+    const node = state.nodes.find((n) => n.nodeId === nodeId);
+    const mod = node?.models?.find((m) => modelsMatch(m.name, modelName));
+    const compRow = state.comparison.find((r) => r.nodeId === nodeId && modelsMatch(r.model, modelName));
+    const rec = mod?.benchmark?.recommendedConfig || mod?.recommendedConfig || compRow?.recommendedConfig;
+    if (!rec) {
+      toast('⚠️ Chưa có dữ liệu gợi ý config tối ưu cho model này. Hãy chạy Benchmark trước!');
       return;
     }
-    if (sourceNodeId === targetNodeId) {
-      toast('⚠️ Máy nguồn và Máy đích phải khác nhau.');
-      return;
-    }
-    const srcName = findNodeName(state.nodes, sourceNodeId);
-    const dstName = findNodeName(state.nodes, targetNodeId);
-    toast(`📡 Đang kiểm tra mạng LAN & gửi "${model}": ${srcName} → ${dstName}...`);
+    const effRuntime = explicitRuntime || rec.recommendedRuntime || 'ollama';
+    const nodeName = node?.nodeName || findNodeName(state.nodes, nodeId);
+    toast(`⚡ Đang áp dụng Config tối ưu (${effRuntime}) cho "${modelName}" trên ${nodeName}...`);
     try {
-      const data = await apiJson('/api/model-lab/transfer', {
-        method: 'POST',
-        body: JSON.stringify({
-          sourceNodeId,
-          targetNodeId,
-          model,
-          autoBenchmark: Boolean(autoBenchmark),
-          lockOnTarget: Boolean(lockOnTarget)
-        })
-      });
-      if (data.fallbackToOnline || data.deliveryMethod === 'online_pull') {
-        toast('🌐 2 máy chỉ thấy nhau qua Internet — đã tự chuyển sang tải online trực tiếp trên máy đích!');
-      } else {
-        toast(`🏠 Đang gửi qua mạng LAN "${model}": ${srcName} → ${dstName} (0 MB Internet)!`);
+      const payload = {
+        targetNodeId: nodeId,
+        section: effRuntime
+      };
+      if (rec.ollama) {
+        payload.ollamaNumCtx = rec.ollama.numCtx;
+        payload.ollama = {
+          numCtx: rec.ollama.numCtx,
+          kvCacheType: rec.ollama.kvCacheType,
+          flashAttention: rec.ollama.flashAttention,
+          maxLoadedModels: rec.ollama.maxLoadedModels,
+          keepAlive: rec.ollama.keepAlive
+        };
+        if (rec.ollama.cudaVisibleDevices != null) {
+          payload.ollama.cudaVisibleDevices = rec.ollama.cudaVisibleDevices;
+        }
       }
-      await refreshJobsOnly();
-      scheduleNextPoll();
-    } catch (err) {
-      toast(`❌ Lỗi gửi model P2P: ${err.message}`);
-    }
-  }
-
-  async function pullModel(nodeId, model, lock, autoBenchmark) {
-    const cleanModel = String(model || '').trim();
-    if (!nodeId || !cleanModel) {
-      toast('⚠️ Vui lòng chọn máy đích và nhập tên model cần tải.');
-      return;
-    }
-    const nodeName = findNodeName(state.nodes, nodeId);
-    toast(`⏳ Đang kiểm tra mạng LAN & chuẩn bị "${cleanModel}" cho ${nodeName}...`);
-    try {
-      const data = await apiJson('/api/model-lab/pull', {
-        method: 'POST',
-        body: JSON.stringify({
-          nodeId,
-          targetNodeId: nodeId,
-          model: cleanModel,
-          lock: Boolean(lock),
-          autoLock: Boolean(lock),
-          autoBenchmark: Boolean(autoBenchmark),
-          benchmarkAfter: Boolean(autoBenchmark)
-        })
-      });
-      if (data.deliveryMethod === 'lan_p2p') {
-        const srcName = data.sourceNodeName || findNodeName(state.nodes, data.transfer?.sourceNodeId) || 'máy trong LAN';
-        toast(`📡 Đã tự động chuyển sang gửi qua mạng LAN từ ${srcName} → ${nodeName} (tiết kiệm băng thông Internet)!`);
-      } else {
-        toast(`⬇️ Đang tải online "${cleanModel}" về ${nodeName}${lock ? ' (🔒 Tự khóa bảo vệ)' : ''}...`);
+      if (effRuntime === 'strata' && rec.strata) {
+        payload.strata = { ...rec.strata };
       }
-      await refreshJobsOnly();
-      scheduleNextPoll();
+      if (effRuntime === 'basalt' && rec.basalt) {
+        payload.basalt = { ...rec.basalt };
+      }
+      await apiJson('/api/ai-control/local-ai-config', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      });
+      toast(`✅ Đã áp dụng Config tối ưu (${rec.summary || effRuntime}) lên ${nodeName}!`);
+      await refreshOverview(true, true);
     } catch (err) {
-      toast(`❌ Không thể tải model: ${err.message}`);
+      toast(`❌ Không thể áp dụng Config tối ưu: ${err.message}`);
     }
   }
 
@@ -2213,7 +1859,19 @@
     $('mlab-auto-prune')?.addEventListener('change', saveQuotaSettings);
     $('mlab-btn-prune-all')?.addEventListener('click', () => enforceQuota(null));
 
-    // Quick-jump subnav pills
+    // Google-style search bar -> redirect to dedicated /models/discover page
+    $('mlab-google-search-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const q = ($('mlab-google-search-input')?.value || '').trim();
+      const onlineSelf = state.nodes.find((n) => n.online && n.isLocal) || state.nodes.find((n) => n.online);
+      const params = new URLSearchParams();
+      if (q) params.set('q', q);
+      if (onlineSelf?.nodeId) params.set('nodeId', onlineSelf.nodeId);
+      const qs = params.toString();
+      window.location.href = buildDiscoverUrl(qs ? `?${qs}` : '');
+    });
+
+    // Quick-jump subnav pills + delegated item actions
     root.addEventListener('click', (e) => {
       const jumpBtn = e.target.closest('[data-mlab-jump]');
       if (jumpBtn) {
@@ -2222,21 +1880,12 @@
         return;
       }
 
-      const catBtn = e.target.closest('.mlab-cat-chip[data-cat]');
-      if (catBtn) {
-        state.searchCategory = catBtn.dataset.cat || 'all';
-        document.querySelectorAll('#mlab-search-categories .mlab-cat-chip').forEach((b) => {
-          b.classList.toggle('active', b === catBtn);
-        });
-        runModelSearch(false);
-        return;
-      }
-
       const actBtn = e.target.closest('[data-action]');
       if (!actBtn) return;
       const action = actBtn.dataset.action;
       const nodeId = actBtn.dataset.nodeId || '';
       const model = actBtn.dataset.model || '';
+      const rt = actBtn.dataset.runtime || '';
 
       if (action === 'start-ollama') {
         startOllama(nodeId);
@@ -2245,21 +1894,23 @@
       } else if (action === 'bench-one') {
         const profile = $('mlab-bench-profile')?.value || 'standard';
         const autoPrune = Boolean($('mlab-bench-auto-prune')?.checked);
-        startBenchmark([{ nodeId, model }], profile, autoPrune);
+        const runtime = $('mlab-bench-runtime')?.value || 'ollama';
+        startBenchmark([{ nodeId, model }], profile, autoPrune, runtime);
       } else if (action === 'bench-node-all') {
         const node = state.nodes.find((n) => n.nodeId === nodeId);
         const profile = $('mlab-bench-profile')?.value || 'standard';
         const autoPrune = Boolean($('mlab-bench-auto-prune')?.checked);
+        const runtime = $('mlab-bench-runtime')?.value || 'ollama';
         const targets = (node?.models || []).map((m) => ({ nodeId, model: m.name }));
-        startBenchmark(targets, profile, autoPrune);
+        startBenchmark(targets, profile, autoPrune, runtime);
       } else if (action === 'prune-node') {
         enforceQuota(nodeId);
       } else if (action === 'toggle-lock') {
         toggleModelLock(nodeId, model, actBtn.dataset.locked === '1');
       } else if (action === 'test-on-other-machines') {
         testOnOtherMachines(nodeId, model);
-      } else if (action === 'prefill-transfer') {
-        prefillTransfer(nodeId, model);
+      } else if (action === 'apply-optimal-config') {
+        applyOptimalModelConfig(nodeId, model, rt);
       } else if (action === 'activate-model') {
         activateModel(nodeId, model);
       } else if (action === 'delete-model') {
@@ -2270,23 +1921,12 @@
         else state.expandedCompareKeys.add(key);
         state.lastCompareFp = '';
         renderComparisonSection();
-      } else if (action === 'pull-catalog-model') {
-        const targetNodeId = $('mlab-search-node')?.value || '';
-        const lock = Boolean($('mlab-pull-lock')?.checked ?? true);
-        const autoBench = Boolean($('mlab-pull-bench')?.checked ?? true);
-        pullModel(targetNodeId, model, lock, autoBench);
-      } else if (action === 'quick-p2p-from-search') {
-        const srcId = actBtn.dataset.sourceId || '';
-        const dstId = actBtn.dataset.targetId || '';
-        const lock = Boolean($('mlab-pull-lock')?.checked ?? true);
-        const autoBench = Boolean($('mlab-pull-bench')?.checked ?? true);
-        startTransfer(srcId, dstId, model, autoBench, lock);
       } else if (action === 'apply-task-rotation') {
         applyTaskRotation(actBtn.dataset.taskType || 'chat');
       }
     });
 
-    // Benchmark node checkboxes & select-all
+    // Benchmark node checkboxes & runtime selector
     root.addEventListener('change', (e) => {
       if (e.target.classList.contains('mlab-bench-node-chk')) {
         if (e.target.checked) state.selectedBenchNodes.add(e.target.value);
@@ -2297,34 +1937,35 @@
       }
     });
 
-    $('mlab-btn-bench-select-all')?.addEventListener('click', () => {
-      const ollamaNodes = state.nodes.filter((n) => n.online && n.ollamaCapable && n.ollamaAvailable);
-      const allSelected = ollamaNodes.length > 0 && ollamaNodes.every((n) => state.selectedBenchNodes.has(n.nodeId));
-      state.selectedBenchNodes.clear();
-      if (!allSelected) ollamaNodes.forEach((n) => state.selectedBenchNodes.add(n.nodeId));
+    $('mlab-bench-runtime')?.addEventListener('change', () => {
+      const runtime = $('mlab-bench-runtime')?.value || 'ollama';
+      const eligible = state.nodes.filter((n) => isNodeEligibleForRuntime(n, runtime));
+      state.selectedBenchNodes = new Set(eligible.map((n) => n.nodeId));
       renderBenchLauncherSelectors();
     });
 
-    $('mlab-bench-model-select')?.addEventListener('change', () => {
-      renderBenchDeliveryPreview();
-    });
-    $('mlab-bench-model-custom')?.addEventListener('input', () => {
-      renderBenchDeliveryPreview();
-    });
-    $('mlab-bench-model-custom')?.addEventListener('change', () => {
-      renderBenchDeliveryPreview();
+    $('mlab-btn-bench-select-all')?.addEventListener('click', () => {
+      const runtime = $('mlab-bench-runtime')?.value || 'ollama';
+      const eligible = state.nodes.filter((n) => isNodeEligibleForRuntime(n, runtime));
+      const allSelected = eligible.length > 0 && eligible.every((n) => state.selectedBenchNodes.has(n.nodeId));
+      state.selectedBenchNodes.clear();
+      if (!allSelected) eligible.forEach((n) => state.selectedBenchNodes.add(n.nodeId));
+      renderBenchLauncherSelectors();
     });
 
     // Benchmark form submit
     $('mlab-bench-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
       const model = getSelectedBenchmarkModel();
+      const runtime = $('mlab-bench-runtime')?.value || 'ollama';
       const profile = $('mlab-bench-profile')?.value || 'standard';
       const autoPrune = Boolean($('mlab-bench-auto-prune')?.checked);
-      const onlineIds = new Set(state.nodes.filter((n) => n.online && n.ollamaCapable && n.ollamaAvailable).map((n) => n.nodeId));
-      const chosenNodes = Array.from(state.selectedBenchNodes).filter((id) => onlineIds.has(id));
+      const eligibleIds = new Set(
+        state.nodes.filter((n) => isNodeEligibleForRuntime(n, runtime)).map((n) => n.nodeId)
+      );
+      const chosenNodes = Array.from(state.selectedBenchNodes).filter((id) => eligibleIds.has(id));
       if (chosenNodes.length === 0) {
-        toast('⚠️ Vui lòng tick chọn ít nhất 1 máy Ollama Online.');
+        toast(`⚠️ Vui lòng tick chọn ít nhất 1 máy Online đang bật ${formatRuntimeBadge(runtime)}.`);
         return;
       }
       if (!model) {
@@ -2332,54 +1973,21 @@
         return;
       }
       const targets = chosenNodes.map((nodeId) => ({ nodeId, model }));
-      startBenchmark(targets, profile, autoPrune);
+      startBenchmark(targets, profile, autoPrune, runtime);
     });
 
-    // Comparison filter/sort
+    // Comparison filter/runtime/sort
     $('mlab-compare-filter-model')?.addEventListener('change', () => {
+      state.lastCompareFp = '';
+      renderComparisonSection();
+    });
+    $('mlab-compare-filter-runtime')?.addEventListener('change', () => {
       state.lastCompareFp = '';
       renderComparisonSection();
     });
     $('mlab-compare-sort')?.addEventListener('change', () => {
       state.lastCompareFp = '';
       renderComparisonSection();
-    });
-
-    // P2P transfer form
-    $('mlab-tx-source')?.addEventListener('change', () => {
-      renderTransferSelectors();
-    });
-    $('mlab-transfer-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const src = $('mlab-tx-source')?.value || '';
-      const mod = $('mlab-tx-model')?.value || '';
-      const dst = $('mlab-tx-target')?.value || '';
-      const autoBench = Boolean($('mlab-tx-auto-bench')?.checked);
-      const lockTarget = Boolean($('mlab-tx-lock-target')?.checked);
-      startTransfer(src, dst, mod, autoBench, lockTarget);
-    });
-
-    // Search & Custom Pull forms
-    $('mlab-search-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      runModelSearch(false);
-    });
-    $('mlab-search-node')?.addEventListener('change', () => {
-      renderSearchResults();
-      runModelSearch(true);
-    });
-    $('mlab-custom-pull-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const nodeId = $('mlab-search-node')?.value || '';
-      const model = ($('mlab-custom-model-input')?.value || '').trim();
-      const lock = Boolean($('mlab-pull-lock')?.checked ?? true);
-      const autoBench = Boolean($('mlab-pull-bench')?.checked ?? true);
-      if (!model) {
-        toast('⚠️ Nhập tên model Ollama cần tải (vd: qwen3:8b).');
-        $('mlab-custom-model-input')?.focus();
-        return;
-      }
-      pullModel(nodeId, model, lock, autoBench);
     });
 
     // Rotation controls & quick tester
@@ -2423,21 +2031,17 @@
     }
   };
 
-  window.onModelLabSlotChanged = function (node) {
-    if (!node || !node.nodeId) return;
-    const searchSel = $('mlab-search-node');
-    if (searchSel && Array.from(searchSel.options).some((o) => o.value === node.nodeId)) {
-      searchSel.value = node.nodeId;
-    }
-    if (state.visible && typeof updateBenchDeliveryPreview === 'function') {
-      try { updateBenchDeliveryPreview(); } catch {}
-    }
+  window.onModelLabSlotChanged = function () {
+    updateDiscoverLinks();
   };
 
   window.ModelLabUI = {
     refresh: () => refreshOverview(false, true),
     refreshJobs: () => refreshJobsOnly(),
-    search: () => runModelSearch(false),
+    search: (q) => {
+      window.location.href = buildDiscoverUrl(q ? `?q=${encodeURIComponent(q)}` : '');
+    },
+    applyOptimalConfig: applyOptimalModelConfig,
     getState: () => state
   };
 

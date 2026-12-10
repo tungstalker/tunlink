@@ -16,13 +16,102 @@ import {
   inspectLocalOllamaModelBlobs,
   checkOllamaBlobExists,
   pushStreamToOllamaBlob,
-  createOllamaModelFromBlobs
+  createOllamaModelFromBlobs,
+  getStrataDetails,
+  getStrataLocalApiKey,
+  getBasaltDetails,
+  DEFAULT_BASALT_URL,
+  recommendLocalAiEngine
 } from './ai-models.mjs';
 import {
   classifyTaskCategory,
   pickBestModelForTask,
   selectBestLocalModelAcrossMesh
 } from './autonomous-router.mjs';
+
+export const LOCAL_AI_RUNTIMES = Object.freeze([
+  {
+    id: 'ollama',
+    label: 'Ollama',
+    icon: '🦙',
+    port: 11434,
+    status: 'active',
+    apiStyle: 'ollama',
+    supportsBenchmark: true,
+    requiresBlackwell: false,
+    desc: 'Đa nền tảng, ổn định, hỗ trợ GGUF & ghép đa VGA'
+  },
+  {
+    id: 'strata',
+    label: 'Strata',
+    icon: '⚡',
+    port: 11435,
+    status: 'active',
+    apiStyle: 'openai',
+    supportsBenchmark: true,
+    requiresBlackwell: false,
+    desc: 'MoE cỡ lớn vượt VRAM, tự offload chuyên gia sang RAM'
+  },
+  {
+    id: 'basalt',
+    label: 'Basalt',
+    icon: '🪨',
+    port: 11436,
+    status: 'active',
+    apiStyle: 'openai',
+    supportsBenchmark: true,
+    requiresBlackwell: true,
+    desc: 'NVFP4 chuyên dụng NVIDIA Blackwell (RTX 50 / GB10)'
+  },
+  {
+    id: 'llama_cpp',
+    label: 'llama.cpp Server',
+    icon: '🧩',
+    port: 11437,
+    status: 'coming_soon',
+    apiStyle: 'openai',
+    supportsBenchmark: false,
+    requiresBlackwell: false,
+    desc: 'Sắp hỗ trợ — GGUF thuần gọn nhẹ tối đa'
+  },
+  {
+    id: 'vllm',
+    label: 'vLLM',
+    icon: '🚀',
+    port: 8000,
+    status: 'coming_soon',
+    apiStyle: 'openai',
+    supportsBenchmark: false,
+    requiresBlackwell: false,
+    desc: 'Sắp hỗ trợ — PagedAttention batching tốc độ cao'
+  },
+  {
+    id: 'mlx',
+    label: 'MLX LM',
+    icon: '🍎',
+    port: 11438,
+    status: 'coming_soon',
+    apiStyle: 'openai',
+    supportsBenchmark: false,
+    requiresBlackwell: false,
+    desc: 'Sắp hỗ trợ — Apple Silicon Unified Memory'
+  }
+]);
+
+export function normalizeBenchRuntime(raw = 'ollama') {
+  const s = String(raw || 'ollama').trim().toLowerCase().replace(/[-\s]+/g, '_');
+  if (['strata', 'strata_ai'].includes(s)) return 'strata';
+  if (['basalt', 'basalt_ai'].includes(s)) return 'basalt';
+  if (['llama_cpp', 'llamacpp', 'llama'].includes(s)) return 'llama_cpp';
+  if (s === 'vllm') return 'vllm';
+  if (['mlx', 'mlx_lm'].includes(s)) return 'mlx';
+  return 'ollama';
+}
+
+export function getRuntimeMeta(runtimeId = 'ollama') {
+  const norm = normalizeBenchRuntime(runtimeId);
+  return LOCAL_AI_RUNTIMES.find((r) => r.id === norm) || LOCAL_AI_RUNTIMES[0];
+}
 
 export const MODEL_LAB_STATE_PATH = path.join(DATA_DIR, 'model-lab.state.json');
 
@@ -409,6 +498,112 @@ export const CURATED_MODELS = [
     minVramGb: 20,
     description: 'Gemma 3 27B đa phương thức cao cấp cho GPU 24GB.',
     tags: ['google', 'vision', 'workstation', 'heavy']
+  },
+  // Latest 2025-2026 Frontier Local Models
+  {
+    name: 'hf.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF:IQ3_XXS',
+    category: 'reasoning',
+    categories: ['reasoning', 'coding', 'agent'],
+    parameterSize: '35B-A3B',
+    sizeGb: 14.5,
+    minVramGb: 16,
+    releasedAt: '2026-12-08',
+    isNew: true,
+    supportedRuntimes: ['ollama', 'strata'],
+    description: 'Qwen4 35B-A3B MoE (chỉ kích hoạt 3B mỗi token) nén IQ3_XXS — vừa gọn 24GB VRAM chạy ~88 tok/s.',
+    tags: ['qwen4', 'moe', 'new', '24gb-vram']
+  },
+  {
+    name: 'qwen3.6',
+    category: 'coding',
+    categories: ['coding', 'reasoning', 'agent', 'fast_chat'],
+    parameterSize: '9B',
+    sizeGb: 6.2,
+    minVramGb: 8,
+    releasedAt: '2026-11-20',
+    isNew: true,
+    supportedRuntimes: ['ollama', 'strata'],
+    description: 'Qwen 3.6 đa năng thế hệ mới, tiếng Việt xuất sắc & gọi tool/agent chuẩn xác.',
+    tags: ['qwen3.6', 'new', 'agent', 'vietnamese']
+  },
+  {
+    name: 'gemma4:12b',
+    category: 'vision',
+    categories: ['vision', 'fast_chat', 'reasoning'],
+    parameterSize: '12B',
+    sizeGb: 8.1,
+    minVramGb: 10,
+    releasedAt: '2026-11-12',
+    isNew: true,
+    supportedRuntimes: ['ollama', 'strata'],
+    description: 'Google Gemma 4 12B thế hệ mới — đọc ảnh, OCR & tiếng Việt vượt trội cho GPU 12GB.',
+    tags: ['gemma4', 'google', 'vision', 'new']
+  },
+  {
+    name: 'gemma4:27b',
+    category: 'reasoning',
+    categories: ['reasoning', 'vision', 'coding'],
+    parameterSize: '27B',
+    sizeGb: 17.0,
+    minVramGb: 20,
+    releasedAt: '2026-11-12',
+    isNew: true,
+    supportedRuntimes: ['ollama', 'strata'],
+    description: 'Google Gemma 4 27B bản flagship hỗ trợ hình ảnh & lập trình cho GPU 24GB.',
+    tags: ['gemma4', 'google', 'vision', 'new']
+  },
+  {
+    name: 'llama4:scout',
+    category: 'reasoning',
+    categories: ['reasoning', 'coding', 'vision', 'agent'],
+    parameterSize: '109B-A17B MoE',
+    sizeGb: 38.0,
+    minVramGb: 48,
+    releasedAt: '2026-10-15',
+    isNew: true,
+    supportedRuntimes: ['strata', 'ollama'],
+    description: 'Meta Llama 4 Scout MoE context siêu dài — nên chạy với Strata trên máy RAM >= 64GB hoặc nhiều GPU.',
+    tags: ['llama4', 'meta', 'moe', 'strata', 'new']
+  },
+  {
+    name: 'qwen3-coder:30b',
+    category: 'coding',
+    categories: ['coding', 'agent'],
+    parameterSize: '30B-A3B MoE',
+    sizeGb: 18.6,
+    minVramGb: 22,
+    releasedAt: '2026-09-25',
+    isNew: true,
+    supportedRuntimes: ['ollama', 'strata'],
+    description: 'Qwen3-Coder 30B-A3B MoE chuyên Agent lập trình repo lớn với tốc độ rất cao.',
+    tags: ['qwen3', 'coding', 'moe', 'agent', 'new']
+  },
+  {
+    name: 'phi4-reasoning:14b',
+    category: 'reasoning',
+    categories: ['reasoning', 'coding'],
+    parameterSize: '14B',
+    sizeGb: 9.1,
+    minVramGb: 12,
+    releasedAt: '2026-08-30',
+    isNew: true,
+    supportedRuntimes: ['ollama', 'strata'],
+    description: 'Microsoft Phi-4 Reasoning 14B tối ưu suy luận toán học & logic chặt chẽ cho GPU 12GB.',
+    tags: ['microsoft', 'phi4', 'reasoning', '12gb-vram']
+  },
+  {
+    name: 'Qwen4-35B-A3B-NVFP4',
+    category: 'reasoning',
+    categories: ['reasoning', 'coding', 'agent'],
+    parameterSize: '35B-A3B NVFP4',
+    sizeGb: 18.5,
+    minVramGb: 24,
+    releasedAt: '2026-12-09',
+    isNew: true,
+    supportedRuntimes: ['basalt', 'strata'],
+    requiresBlackwell: true,
+    description: 'Gói NVFP4 chuyên dụng cho Basalt trên NVIDIA Blackwell (RTX 5080/5090/GB10) tốc độ cực đại.',
+    tags: ['basalt', 'nvfp4', 'blackwell', 'new']
   }
 ];
 
@@ -422,14 +617,14 @@ export const BENCHMARK_PROFILES = {
   standard: {
     id: 'standard',
     label: 'Tiêu chuẩn (~30–60s)',
-    prompts: ['fast_chat', 'coding', 'reasoning'],
-    numPredict: { fast_chat: 220, coding: 260, reasoning: 240 }
+    prompts: ['fast_chat', 'coding', 'reasoning', 'json_extraction'],
+    numPredict: { fast_chat: 220, coding: 260, reasoning: 240, json_extraction: 220 }
   },
   full: {
     id: 'full',
     label: 'Toàn diện (~1–2 phút)',
-    prompts: ['fast_chat', 'coding', 'reasoning', 'json_extraction'],
-    numPredict: { fast_chat: 260, coding: 320, reasoning: 280, json_extraction: 260 }
+    prompts: ['fast_chat', 'coding', 'reasoning', 'json_extraction', 'instruction_vn'],
+    numPredict: { fast_chat: 260, coding: 320, reasoning: 280, json_extraction: 260, instruction_vn: 180 }
   }
 };
 
@@ -699,6 +894,37 @@ const BENCHMARK_CASES = {
         notes: notes.length ? notes.join(', ') : 'Trích xuất JSON chuẩn 4/4 trường'
       };
     }
+  },
+  instruction_vn: {
+    id: 'instruction_vn',
+    label: 'Tuân thủ ràng buộc tiếng Việt',
+    system: 'Trả lời cực kỳ ngắn gọn bằng tiếng Việt theo đúng định dạng yêu cầu, không thêm mở bài/kết luận.',
+    user: 'Liệt kê ĐÚNG 2 lệnh Git để xem lịch sử commit ngắn gọn và tạo nhánh mới tên `feat/ai`. Mỗi lệnh trên 1 dòng bắt đầu bằng `- `, dùng backtick bao quanh lệnh.',
+    evaluate(content, thinking) {
+      const answer = stripThinkBlocks(content) || stripThinkBlocks(thinking);
+      if (!answer) return { score: 0, notes: 'Phản hồi rỗng' };
+      const lines = answer.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const bulletLines = lines.filter((l) => /^[-*•]\s+/.test(l));
+      let score = 0;
+      const notes = [];
+      if (bulletLines.length === 2) score += 30;
+      else if (bulletLines.length >= 1) { score += 15; notes.push(`có ${bulletLines.length} dòng gạch đầu dòng (chuẩn: 2)`); }
+      else notes.push('thiếu gạch đầu dòng - ');
+
+      if (/git\s+log/i.test(answer)) score += 30;
+      else notes.push('thiếu lệnh git log');
+
+      if (/git\s+(?:checkout\s+-b|switch\s+-c)\s+feat\/ai/i.test(answer)) score += 30;
+      else notes.push('thiếu lệnh tạo nhánh feat/ai');
+
+      if (!hasSevereRepetition(answer) && answer.length <= 360) score += 10;
+      else notes.push('dài dòng hoặc lặp');
+
+      return {
+        score: Math.max(0, Math.min(100, score)),
+        notes: notes.length ? notes.join(', ') : 'Tuân thủ chính xác ràng buộc tiếng Việt (2/2 lệnh)'
+      };
+    }
   }
 };
 
@@ -797,20 +1023,306 @@ function hasVisionSupport(modelName, capabilities = []) {
   if (Array.isArray(capabilities) && capabilities.some((c) => /vision|image/i.test(String(c)))) {
     return true;
   }
-  return /(vl|vision|llava|minicpm-v|pixtral|bakllava|moondream|gemma3|gemma-3|inkling)/i.test(String(modelName || ''));
+  return /(vl|vision|llava|minicpm-v|pixtral|bakllava|moondream|gemma3|gemma-3|gemma4|gemma-4|llama4|inkling)/i.test(String(modelName || ''));
+}
+
+function estimateModelParamsGb(modelName = '', sizeGb = 0) {
+  const s = Number(sizeGb) || 0;
+  if (s > 0) return s;
+  const low = String(modelName || '').toLowerCase();
+  const m = low.match(/\b(\d+(?:\.\d+)?)b\b/);
+  if (!m) return 0;
+  const b = Number(m[1]);
+  if (!Number.isFinite(b) || b <= 0) return 0;
+  if (/iq3|q3/.test(low)) return Math.round(b * 0.45 * 10) / 10;
+  if (/iq2|q2/.test(low)) return Math.round(b * 0.35 * 10) / 10;
+  if (/q8/.test(low)) return Math.round(b * 1.05 * 10) / 10;
+  return Math.round(b * 0.62 * 10) / 10;
+}
+
+export function recommendOptimalModelConfig({
+  model = '',
+  modelMeta = {},
+  benchmark = null,
+  node = null,
+  runtime = ''
+} = {}) {
+  const nameLower = String(model || '').toLowerCase();
+  const gpus = Array.isArray(node?.gpu?.gpus) ? node.gpu.gpus : (Array.isArray(node?.gpus) ? node.gpus : []);
+  const gpuCount = Number(node?.gpu?.count) || (gpus.length > 0 ? gpus.length : (Number(node?.gpu?.vramGb || node?.vramGb) > 0 ? 1 : 0));
+  const gpuName = String(node?.gpu?.name || '').trim();
+  const vramGb = Number(node?.gpu?.vramGb ?? node?.vramGb ?? benchmark?.telemetry?.gpuVramTotalGb ?? 0) || 0;
+  const ramGb = Number(node?.ram?.totalGb ?? node?.ramGb ?? benchmark?.telemetry?.ramTotalGb ?? 0) || 0;
+  const platform = String(node?.platform || '').toLowerCase();
+  const estSizeGb = Number(modelMeta?.vramGb || benchmark?.modelMeta?.vramGb || modelMeta?.sizeGb || benchmark?.modelMeta?.sizeGb)
+    || estimateModelParamsGb(model, 0);
+  const isMoe = /(a\d+b|moe|mixtral|qwen4|deepseek-v[34]|scout|maverick)/i.test(nameLower);
+  const isNvfp4 = /(nvfp4|basalt|fp4)/i.test(nameLower);
+
+  const engRec = recommendLocalAiEngine({ platform, gpu: { name: gpuName, vramGb, count: gpuCount }, gpus, ram: { totalGb: ramGb } });
+  const requestedRuntime = runtime ? normalizeBenchRuntime(runtime) : '';
+
+  let recommendedRuntime = requestedRuntime || 'ollama';
+  if (!requestedRuntime) {
+    if (engRec.basaltCompatible && (isNvfp4 || isMoe)) {
+      recommendedRuntime = 'basalt';
+    } else if (isMoe && estSizeGb > 0 && vramGb > 0 && estSizeGb > vramGb * 0.95 && ramGb >= 32) {
+      recommendedRuntime = 'strata';
+    } else {
+      recommendedRuntime = 'ollama';
+    }
+  }
+
+  const freeVram = vramGb > 0 && estSizeGb > 0 ? vramGb - estSizeGb : (vramGb - 6);
+  let numCtx = 8192;
+  let kvCacheType = 'q8_0';
+  let keepAlive = '10m';
+  let suggestedQuant = 'Q4_K_M';
+
+  if (vramGb >= 20) {
+    if (freeVram >= 6) {
+      numCtx = 32768;
+      kvCacheType = 'q8_0';
+      keepAlive = '15m';
+      suggestedQuant = freeVram >= 12 ? 'Q6_K / Q8_0' : 'Q4_K_M';
+    } else if (freeVram >= 2) {
+      numCtx = 16384;
+      kvCacheType = 'q8_0';
+      keepAlive = '10m';
+      suggestedQuant = isMoe ? 'IQ3_XXS / Q4_K_M' : 'Q4_K_M';
+    } else {
+      numCtx = 16384;
+      kvCacheType = 'q4_0';
+      keepAlive = '5m';
+      suggestedQuant = 'IQ3_XXS / IQ2_XS';
+    }
+  } else if (vramGb >= 12) {
+    if (freeVram >= 3) {
+      numCtx = 16384;
+      kvCacheType = 'q8_0';
+      keepAlive = '10m';
+      suggestedQuant = 'Q4_K_M';
+    } else {
+      numCtx = 8192;
+      kvCacheType = 'q4_0';
+      keepAlive = '5m';
+      suggestedQuant = 'IQ3_XXS / Q4_K_S';
+    }
+  } else if (vramGb > 0) {
+    numCtx = freeVram >= 2 ? 8192 : 4096;
+    kvCacheType = 'q4_0';
+    keepAlive = '5m';
+    suggestedQuant = 'Q4_K_M / IQ4_XS';
+  } else {
+    numCtx = ramGb >= 32 ? 16384 : 8192;
+    kvCacheType = 'q8_0';
+    keepAlive = '5m';
+    suggestedQuant = 'Q4_K_M (CPU)';
+  }
+
+  if (engRec.basaltCompatible && recommendedRuntime === 'basalt') {
+    suggestedQuant = 'NVFP4';
+  }
+
+  const cudaVisibleDevices = gpuCount > 1
+    ? (gpus.length > 0 ? gpus.map((g, idx) => String(g.index ?? idx)).join(',') : Array.from({ length: gpuCount }, (_, i) => String(i)).join(','))
+    : '';
+  const strataGpuIds = gpuCount > 1 ? 'all' : (gpuCount === 1 ? '0' : '');
+  const flashAttention = vramGb > 0 || platform === 'darwin' ? '1' : '';
+
+  const ollamaConfig = {
+    numCtx,
+    kvCacheType,
+    flashAttention,
+    keepAlive,
+    numParallel: 1,
+    maxLoadedModels: 1,
+    cudaVisibleDevices
+  };
+  const strataConfig = {
+    gpuIds: strataGpuIds,
+    access: 'lan',
+    idleAutoStopMin: 15
+  };
+  const basaltConfig = {
+    gpuIds: strataGpuIds,
+    kvCache: vramGb >= 24 ? 'bf16' : 'fp8',
+    access: 'lan'
+  };
+
+  const ctxLabel = numCtx >= 1024 ? `${Math.round(numCtx / 1024)}K` : String(numCtx);
+  const rtIcon = getRuntimeMeta(recommendedRuntime).icon;
+  const rtLabel = getRuntimeMeta(recommendedRuntime).label;
+  const multiGpuNote = gpuCount > 1 ? ` • ${gpuCount}× VGA (${cudaVisibleDevices})` : '';
+  const summary = recommendedRuntime === 'basalt'
+    ? `${rtIcon} ${rtLabel}${multiGpuNote} • NVFP4 • KV ${basaltConfig.kvCache.toUpperCase()} • Context ${ctxLabel}`
+    : recommendedRuntime === 'strata'
+    ? `${rtIcon} ${rtLabel}${multiGpuNote} • Tự offload RAM • Tự ngủ ${strataConfig.idleAutoStopMin}p • Quant ${suggestedQuant}`
+    : `${rtIcon} ${rtLabel}${multiGpuNote} • num_ctx ${ctxLabel} • KV ${kvCacheType} • FlashAttn ${flashAttention === '1' ? 'BẬT' : 'Auto'} • Max 1 model`;
+
+  const reasons = [];
+  if (gpuCount > 1) {
+    reasons.push(`Ghép cả ${gpuCount} GPU (${vramGb} GB VRAM tổng) để tránh rớt layer ra CPU.`);
+  }
+  if (vramGb > 0 && estSizeGb > 0) {
+    reasons.push(estSizeGb <= vramGb * 0.9
+      ? `Model (~${estSizeGb} GB) nằm gọn 100% trong ${vramGb} GB VRAM, giữ FlashAttn BẬT + KV ${kvCacheType}.`
+      : `Model (~${estSizeGb} GB) sát ngưỡng ${vramGb} GB VRAM — nên giới hạn maxLoadedModels=1 và dùng KV ${kvCacheType}.`);
+  }
+  if (isMoe && !engRec.basaltCompatible && vramGb < estSizeGb && ramGb >= 32) {
+    reasons.push('Model MoE lớn hơn VRAM — Strata có thể offload chuyên gia sang RAM hiệu quả hơn.');
+  }
+  if (isNvfp4 && !engRec.basaltCompatible) {
+    reasons.push('Lưu ý: NVFP4/Basalt cần GPU NVIDIA Blackwell (RTX 50-series / GB10); máy này nên dùng GGUF trên Ollama.');
+  }
+
+  return {
+    recommendedRuntime,
+    suggestedQuant,
+    summary,
+    reasons,
+    ollama: ollamaConfig,
+    strata: strataConfig,
+    basalt: basaltConfig
+  };
+}
+
+async function streamBenchmarkOpenAiChat(apiBaseUrl, { model = 'auto', messages = [], maxTokens = 200, apiKey = '', timeoutMs = 150000 } = {}) {
+  const cleanBase = String(apiBaseUrl || '').replace(/\/+$/, '');
+  const endpoint = cleanBase.endsWith('/chat/completions') ? cleanBase : `${cleanBase}/chat/completions`;
+  const headers = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  const startedAt = performance.now();
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model: model || 'auto',
+      messages,
+      temperature: 0.1,
+      max_tokens: Number(maxTokens) || 200,
+      stream: true
+    }),
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  if (!res.ok) {
+    const errTxt = await res.text().catch(() => '');
+    throw new Error(`HTTP ${res.status}: ${errTxt.slice(0, 200)}`);
+  }
+
+  const ct = String(res.headers.get('content-type') || '').toLowerCase();
+  if (!ct.includes('text/event-stream') && !ct.includes('ndjson')) {
+    const json = await res.json().catch(() => ({}));
+    const wallMs = Math.max(1, Math.round(performance.now() - startedAt));
+    const content = String(json.choices?.[0]?.message?.content || json.message?.content || '');
+    const thinking = String(json.choices?.[0]?.message?.reasoning_content || '');
+    const completionTokens = Number(json.usage?.completion_tokens) || Math.max(1, Math.round(content.length / 4));
+    const tokensPerSec = Math.round((completionTokens / (wallMs / 1000)) * 10) / 10;
+    return {
+      content,
+      thinking,
+      tokensPerSec,
+      promptTokensPerSec: 0,
+      ttftMs: wallMs,
+      warmTtftMs: wallMs,
+      loadMs: 0,
+      wallMs,
+      evalCount: completionTokens
+    };
+  }
+
+  let firstTokenAt = 0;
+  let content = '';
+  let thinking = '';
+  let evalCount = 0;
+  let promptTokensPerSec = 0;
+  let explicitTps = 0;
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const lines = buf.split(/\r?\n/);
+    buf = lines.pop() || '';
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line === 'data: [DONE]' || line === '[DONE]') continue;
+      const jsonStr = line.startsWith('data:') ? line.slice(5).trim() : line;
+      let chunk;
+      try {
+        chunk = JSON.parse(jsonStr);
+      } catch {
+        continue;
+      }
+      const delta = chunk.choices?.[0]?.delta || {};
+      if (typeof delta.content === 'string' && delta.content) {
+        if (!firstTokenAt) firstTokenAt = performance.now();
+        content += delta.content;
+        evalCount += 1;
+      }
+      if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
+        if (!firstTokenAt) firstTokenAt = performance.now();
+        thinking += delta.reasoning_content;
+      }
+      if (chunk.usage?.completion_tokens) {
+        evalCount = Number(chunk.usage.completion_tokens) || evalCount;
+      }
+      if (chunk.timings?.predicted_per_second) {
+        explicitTps = Number(chunk.timings.predicted_per_second) || explicitTps;
+      }
+      if (chunk.timings?.prompt_per_second) {
+        promptTokensPerSec = Number(chunk.timings.prompt_per_second) || promptTokensPerSec;
+      }
+    }
+  }
+
+  const endAt = performance.now();
+  const wallMs = Math.max(1, Math.round(endAt - startedAt));
+  const ttftMs = firstTokenAt ? Math.max(1, Math.round(firstTokenAt - startedAt)) : wallMs;
+  const genMs = firstTokenAt ? Math.max(50, endAt - firstTokenAt) : wallMs;
+  const effectiveEval = evalCount > 0 ? evalCount : Math.max(1, Math.round((content.length + thinking.length) / 4));
+  const computedTps = Math.round((effectiveEval / (genMs / 1000)) * 10) / 10;
+  return {
+    content,
+    thinking,
+    tokensPerSec: explicitTps > 0 ? Math.round(explicitTps * 10) / 10 : computedTps,
+    promptTokensPerSec: Math.round(promptTokensPerSec * 10) / 10,
+    ttftMs,
+    warmTtftMs: ttftMs,
+    loadMs: 0,
+    wallMs,
+    evalCount: effectiveEval
+  };
 }
 
 export async function runLocalBenchmark({
   ollamaUrl,
+  strataUrl = 'http://127.0.0.1:11435',
+  basaltUrl = DEFAULT_BASALT_URL,
+  strataApiKey = '',
+  runtime = 'ollama',
   model,
   profile = 'quick',
   nodeId = '',
   nodeName = '',
+  gpuName = '',
+  gpuCount = 1,
+  gpus = [],
   gpuVramGb = 0,
   ramTotalGb = 0,
   onStep = null
 } = {}) {
-  const targetModel = String(model || '').trim();
+  const rtId = normalizeBenchRuntime(runtime);
+  const rtMeta = getRuntimeMeta(rtId);
+  if (rtMeta.status === 'coming_soon' || !rtMeta.supportsBenchmark) {
+    throw new Error(`Môi trường "${rtMeta.label}" đang ở trạng thái Sắp hỗ trợ — chưa thể benchmark trực tiếp.`);
+  }
+
+  const targetModel = String(model || (rtId !== 'ollama' ? 'auto' : '')).trim();
   if (!targetModel) throw new Error('Thiếu tên model cần benchmark.');
 
   const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
@@ -818,6 +1330,21 @@ export async function runLocalBenchmark({
   const prof = BENCHMARK_PROFILES[profKey];
   const startedAt = new Date().toISOString();
   const benchStartMs = Date.now();
+
+  let effectiveOpenAiBase = '';
+  let effectiveApiKey = strataApiKey || '';
+  if (rtId === 'strata') {
+    const st = await getStrataDetails(strataUrl, { apiKey: strataApiKey }).catch(() => ({ available: false }));
+    if (!st.available) throw new Error('Strata AI (:11435) chưa bật trên máy này.');
+    effectiveOpenAiBase = st.apiBaseUrl || `${String(strataUrl).replace(/\/+$/, '')}/v1`;
+    if (!effectiveApiKey) {
+      effectiveApiKey = await getStrataLocalApiKey().catch(() => '');
+    }
+  } else if (rtId === 'basalt') {
+    const ba = await getBasaltDetails(basaltUrl).catch(() => ({ available: false }));
+    if (!ba.available) throw new Error('Basalt AI (:11436) chưa bật trên máy này.');
+    effectiveOpenAiBase = ba.apiBaseUrl || `${String(basaltUrl).replace(/\/+$/, '')}/v1`;
+  }
 
   const tests = [];
   let liveTelemetry = null;
@@ -834,23 +1361,35 @@ export async function runLocalBenchmark({
           stepIndex: i + 1,
           totalSteps: prof.prompts.length,
           caseId: caseKey,
-          label: testCase.label,
-          model: targetModel
+          label: `${rtMeta.icon} ${testCase.label}`,
+          model: targetModel,
+          runtime: rtId
         });
       } catch {}
     }
 
     const numPredict = prof.numPredict[caseKey] || 180;
     try {
-      const r = await streamBenchmarkOllamaChat(base, {
-        model: targetModel,
-        messages: [
-          { role: 'system', content: testCase.system },
-          { role: 'user', content: testCase.user }
-        ],
-        options: { temperature: 0.1, num_predict: numPredict },
-        timeoutMs: 150000
-      });
+      const r = rtId === 'ollama'
+        ? await streamBenchmarkOllamaChat(base, {
+            model: targetModel,
+            messages: [
+              { role: 'system', content: testCase.system },
+              { role: 'user', content: testCase.user }
+            ],
+            options: { temperature: 0.1, num_predict: numPredict },
+            timeoutMs: 150000
+          })
+        : await streamBenchmarkOpenAiChat(effectiveOpenAiBase, {
+            model: targetModel,
+            messages: [
+              { role: 'system', content: testCase.system },
+              { role: 'user', content: testCase.user }
+            ],
+            maxTokens: numPredict,
+            apiKey: effectiveApiKey,
+            timeoutMs: 150000
+          });
       const evalRes = testCase.evaluate(r.content, r.thinking);
       tests.push({
         id: caseKey,
@@ -868,11 +1407,10 @@ export async function runLocalBenchmark({
         preview: stripThinkBlocks(r.content).slice(0, 220)
       });
 
-      // Capture live VRAM & GPU telemetry while the model is hot in memory!
       if (i === 0 || i === prof.prompts.length - 1) {
         const [tel, oll] = await Promise.all([
           getLiveTelemetry().catch(() => null),
-          getOllamaDetails(base).catch(() => null)
+          rtId === 'ollama' ? getOllamaDetails(base).catch(() => null) : Promise.resolve(null)
         ]);
         if (tel) liveTelemetry = tel;
         if (oll) ollamaSnapshot = oll;
@@ -898,11 +1436,11 @@ export async function runLocalBenchmark({
 
   const succeeded = tests.filter((t) => t.ok);
   if (succeeded.length === 0) {
-    const firstErr = tests[0]?.error || 'Không chạy được benchmark trên Ollama.';
-    throw new Error(`Benchmark model "${targetModel}" thất bại: ${firstErr}`);
+    const firstErr = tests[0]?.error || `Không chạy được benchmark trên ${rtMeta.label}.`;
+    throw new Error(`Benchmark "${targetModel}" (${rtMeta.label}) thất bại: ${firstErr}`);
   }
 
-  const showInfo = await showOllamaModel(base, targetModel).catch(() => null);
+  const showInfo = rtId === 'ollama' ? await showOllamaModel(base, targetModel).catch(() => null) : null;
   const capabilities = Array.isArray(showInfo?.capabilities) ? showInfo.capabilities : [];
 
   const normMatch = (a, b) => {
@@ -913,7 +1451,7 @@ export async function runLocalBenchmark({
   const loadedEntry = (ollamaSnapshot?.loadedModels || []).find((m) => normMatch(m.name, targetModel)) || null;
   const tagEntry = (ollamaSnapshot?.models || []).find((m) => normMatch(m.name, targetModel)) || null;
 
-  const vramGb = loadedEntry?.vramGb || tagEntry?.vramGb || 0;
+  const vramGb = loadedEntry?.vramGb || tagEntry?.vramGb || liveTelemetry?.gpu?.vramUsedGb || 0;
   const sizeGb = loadedEntry?.sizeGb || tagEntry?.sizeGb || 0;
   const contextLength = loadedEntry?.contextLength || tagEntry?.contextLength || tagEntry?.maxContext || 0;
 
@@ -956,6 +1494,8 @@ export async function runLocalBenchmark({
   const fastChatQ = testById.get('fast_chat')?.qualityScore ?? qualityScore;
   const codingQ = testById.get('coding')?.qualityScore ?? qualityScore;
   const reasoningQ = testById.get('reasoning')?.qualityScore ?? qualityScore;
+  const jsonQ = testById.get('json_extraction')?.qualityScore ?? reasoningQ;
+  const stabilityScore = Math.round((succeeded.length / Math.max(1, tests.length)) * 100);
   const isVision = hasVisionSupport(targetModel, capabilities);
 
   const categoryScores = {
@@ -964,6 +1504,46 @@ export async function runLocalBenchmark({
     reasoning: Math.round(reasoningQ * 0.8 + speedScore * 0.2),
     vision: isVision ? Math.round(qualityScore * 0.7 + speedScore * 0.3) : 0
   };
+
+  const criteria = {
+    speed: speedScore,
+    quality: qualityScore,
+    coding: codingQ,
+    reasoning: reasoningQ,
+    chat: fastChatQ,
+    jsonAccuracy: jsonQ,
+    vramEfficiency: resourceScore,
+    stability: stabilityScore
+  };
+
+  const modelMeta = {
+    sizeGb,
+    vramGb,
+    contextLength,
+    family: tagEntry?.family || showInfo?.details?.family || '',
+    parameterSize: tagEntry?.parameterSize || showInfo?.details?.parameter_size || '',
+    quantization: tagEntry?.quantization || showInfo?.details?.quantization_level || ''
+  };
+  const telemetry = {
+    gpuName: liveTelemetry?.gpu?.name || gpuName || '',
+    gpuUtilPercent: liveTelemetry?.gpu?.utilPercent || 0,
+    gpuTempC: liveTelemetry?.gpu?.tempC || 0,
+    gpuVramTotalGb: machineVramGb,
+    ramTotalGb: machineRamGb,
+    ramPercent: liveTelemetry?.ramPercent || 0,
+    cpuPercent: liveTelemetry?.cpuPercent || 0
+  };
+  const recommendedConfig = recommendOptimalModelConfig({
+    model: targetModel,
+    modelMeta,
+    benchmark: { efficiencyScore, tokensPerSec, modelMeta, telemetry },
+    node: {
+      platform: process.platform,
+      gpu: { name: telemetry.gpuName, vramGb: machineVramGb, count: gpuCount, gpus },
+      ram: { totalGb: machineRamGb }
+    },
+    runtime: rtId
+  });
 
   const verdict = buildVietnameseVerdict({
     grade,
@@ -979,6 +1559,8 @@ export async function runLocalBenchmark({
     nodeId,
     nodeName,
     model: targetModel,
+    runtime: rtId,
+    runtimeLabel: rtMeta.label,
     profile: profKey,
     tokensPerSec,
     promptTokensPerSec,
@@ -993,25 +1575,12 @@ export async function runLocalBenchmark({
     grade,
     vramFitLabel,
     categoryScores,
+    criteria,
+    recommendedConfig,
     verdict,
     capabilities,
-    modelMeta: {
-      sizeGb,
-      vramGb,
-      contextLength,
-      family: tagEntry?.family || showInfo?.details?.family || '',
-      parameterSize: tagEntry?.parameterSize || showInfo?.details?.parameter_size || '',
-      quantization: tagEntry?.quantization || showInfo?.details?.quantization_level || ''
-    },
-    telemetry: {
-      gpuName: liveTelemetry?.gpu?.name || '',
-      gpuUtilPercent: liveTelemetry?.gpu?.utilPercent || 0,
-      gpuTempC: liveTelemetry?.gpu?.tempC || 0,
-      gpuVramTotalGb: machineVramGb,
-      ramTotalGb: machineRamGb,
-      ramPercent: liveTelemetry?.ramPercent || 0,
-      cpuPercent: liveTelemetry?.cpuPercent || 0
-    },
+    modelMeta,
+    telemetry,
     tests,
     startedAt,
     benchmarkedAt: new Date().toISOString()
@@ -1270,16 +1839,20 @@ async function searchHuggingFaceGgufOnline(query) {
         const downloads = Number(m.downloads) || 0;
         const likes = Number(m.likes) || 0;
         const cat = inferCatalogCategory(m.id, (m.tags || []).join(' '));
+        const releasedAt = String(m.lastModified || m.createdAt || '').slice(0, 10);
         return {
           name: pullName,
           source: 'huggingface',
           category: cat,
           categories: [cat],
           parameterSize: extractParamHint(m.id),
-          sizeGb: 0,
+          sizeGb: estimateModelParamsGb(m.id, 0),
           minVramGb: 0,
           downloads,
           likes,
+          releasedAt,
+          isNew: Boolean(releasedAt && (Date.now() - Date.parse(releasedAt)) < 60 * 86400 * 1000),
+          supportedRuntimes: /nvfp4|basalt/i.test(m.id) ? ['basalt', 'strata'] : ['ollama', 'strata'],
           description: `GGUF Hugging Face (${downloads.toLocaleString('en-US')} lượt tải${likes ? `, ${likes} ♥` : ''}) — Pull trực tiếp bằng Ollama`,
           tags: ['hf.co', 'gguf']
         };
@@ -1287,6 +1860,117 @@ async function searchHuggingFaceGgufOnline(query) {
     return { ok: true, items };
   } catch {
     return { ok: false, items: [] };
+  }
+}
+
+const DISCOVER_CACHE_TTL_MS = 10 * 60 * 1000;
+const discoverOnlineCache = new Map(); // cacheKey -> { at, items, ok }
+
+async function fetchRecentHuggingFaceModels(query = '', { sort = 'recent', force = false } = {}) {
+  const cleanQ = String(query || '').trim();
+  const hfSort = sort === 'trending' ? 'downloads' : 'lastModified';
+  const cacheKey = `hf:${hfSort}:${cleanQ.toLowerCase()}`;
+  const cached = discoverOnlineCache.get(cacheKey);
+  if (!force && cached && Date.now() - cached.at < DISCOVER_CACHE_TTL_MS) {
+    return { ok: cached.ok, items: cached.items };
+  }
+  try {
+    const qParam = cleanQ ? `&search=${encodeURIComponent(cleanQ)}` : '';
+    const url = `https://huggingface.co/api/models?filter=gguf${qParam}&sort=${hfSort}&direction=-1&limit=16`;
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json', 'User-Agent': 'TunLink-ModelLab/5.18' },
+      signal: AbortSignal.timeout(4500)
+    });
+    if (!res.ok) return { ok: false, items: cached?.items || [] };
+    const list = await res.json();
+    if (!Array.isArray(list)) return { ok: false, items: [] };
+
+    const items = list
+      .filter((m) => m && m.id && typeof m.id === 'string')
+      .map((m) => {
+        const pullName = `hf.co/${m.id}`;
+        const downloads = Number(m.downloads) || 0;
+        const likes = Number(m.likes) || 0;
+        const cat = inferCatalogCategory(m.id, (m.tags || []).join(' '));
+        const releasedAt = String(m.lastModified || m.createdAt || '').slice(0, 10);
+        const estGb = estimateModelParamsGb(m.id, 0);
+        return {
+          name: pullName,
+          source: 'huggingface',
+          category: cat,
+          categories: [cat],
+          parameterSize: extractParamHint(m.id),
+          sizeGb: estGb,
+          minVramGb: estGb > 0 ? Math.ceil(estGb * 1.15) : 0,
+          downloads,
+          likes,
+          releasedAt,
+          isNew: Boolean(releasedAt && (Date.now() - Date.parse(releasedAt)) < 60 * 86400 * 1000),
+          supportedRuntimes: /nvfp4|basalt/i.test(m.id) ? ['basalt', 'strata'] : ['ollama', 'strata'],
+          description: `Hugging Face GGUF${releasedAt ? ` • cập nhật ${releasedAt}` : ''} (${downloads.toLocaleString('en-US')} tải${likes ? `, ${likes} ♥` : ''})`,
+          tags: ['hf.co', 'gguf']
+        };
+      });
+    discoverOnlineCache.set(cacheKey, { at: Date.now(), ok: true, items });
+    return { ok: true, items };
+  } catch {
+    return { ok: false, items: cached?.items || [] };
+  }
+}
+
+async function fetchRecentOllamaModels(query = '', { sort = 'recent', force = false } = {}) {
+  const cleanQ = String(query || '').trim();
+  const cacheKey = `oll:${sort}:${cleanQ.toLowerCase()}`;
+  const cached = discoverOnlineCache.get(cacheKey);
+  if (!force && cached && Date.now() - cached.at < DISCOVER_CACHE_TTL_MS) {
+    return { ok: cached.ok, items: cached.items };
+  }
+  const url = cleanQ
+    ? `https://ollama.com/search?q=${encodeURIComponent(cleanQ)}`
+    : `https://ollama.com/search?o=${sort === 'recent' ? 'newest' : 'popular'}`;
+  try {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 TunLink-ModelLab/5.18' },
+      signal: AbortSignal.timeout(4500)
+    });
+    if (!res.ok) return { ok: false, items: cached?.items || [] };
+    const html = await res.text();
+    const items = [];
+    const seen = new Set();
+    const cardRe = /href="\/library\/([a-z0-9][a-z0-9._-]{0,60})"[\s\S]{0,900}?(?:<p[^>]*>([\s\S]*?)<\/p>)?/gi;
+    let m;
+    while ((m = cardRe.exec(html)) !== null && items.length < 14) {
+      const slug = String(m[1] || '').trim().toLowerCase();
+      if (!slug || seen.has(slug)) continue;
+      seen.add(slug);
+      const rawDesc = String(m[2] || '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&amp;/g, '&')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 180);
+      const cat = inferCatalogCategory(slug, rawDesc);
+      items.push({
+        name: slug,
+        source: 'ollama.com',
+        category: cat,
+        categories: [cat],
+        parameterSize: extractParamHint(slug) || extractParamHint(rawDesc),
+        sizeGb: estimateModelParamsGb(slug, 0),
+        minVramGb: 0,
+        releasedAt: sort === 'recent' ? new Date().toISOString().slice(0, 10) : '',
+        isNew: sort === 'recent',
+        supportedRuntimes: ['ollama', 'strata'],
+        description: rawDesc || `Ollama Official Library (${slug})`,
+        tags: ['ollama.com']
+      });
+    }
+    discoverOnlineCache.set(cacheKey, { at: Date.now(), ok: true, items });
+    return { ok: true, items };
+  } catch {
+    return { ok: false, items: cached?.items || [] };
   }
 }
 
@@ -1463,12 +2147,16 @@ export class ModelLabManager {
     return clean.includes(':') ? clean : `${clean}:latest`;
   }
 
-  _modelKey(nodeId, model) {
-    return `${String(nodeId || '').trim()}::${this._normalizeModelTag(model)}`;
+  _modelKey(nodeId, model, runtime = 'ollama') {
+    const rt = normalizeBenchRuntime(runtime);
+    const base = `${String(nodeId || '').trim()}::${this._normalizeModelTag(model)}`;
+    return rt === 'ollama' ? base : `${base}::${rt}`;
   }
 
-  _rawModelKey(nodeId, model) {
-    return `${String(nodeId || '').trim()}::${String(model || '').trim()}`;
+  _rawModelKey(nodeId, model, runtime = 'ollama') {
+    const rt = normalizeBenchRuntime(runtime);
+    const base = `${String(nodeId || '').trim()}::${String(model || '').trim()}`;
+    return rt === 'ollama' ? base : `${base}::${rt}`;
   }
 
   _getExtraModelDirs() {
@@ -1629,10 +2317,17 @@ export class ModelLabManager {
     return { ...updated };
   }
 
-  getBenchmarkRecord(nodeId, model) {
-    const key = this._modelKey(nodeId, model);
-    const rawKey = this._rawModelKey(nodeId, model);
+  getBenchmarkRecord(nodeId, model, runtime = 'ollama') {
+    const key = this._modelKey(nodeId, model, runtime);
+    const rawKey = this._rawModelKey(nodeId, model, runtime);
     return this.state.benchmarks[key] || this.state.benchmarks[rawKey] || null;
+  }
+
+  listBenchmarksForNode(nodeId) {
+    const prefix = `${String(nodeId || '').trim()}::`;
+    return Object.values(this.state.benchmarks || {}).filter(
+      (b) => b && (b.nodeId === nodeId || String(b.key || '').startsWith(prefix))
+    );
   }
 
   // ---------------------------------------------------------
@@ -1682,7 +2377,7 @@ export class ModelLabManager {
 
     const enriched = rawModels.map((m) => {
       const meta = this.getModelMeta(nodeId, m.name);
-      const bench = this.getBenchmarkRecord(nodeId, m.name);
+      const bench = this.getBenchmarkRecord(nodeId, m.name, 'ollama');
       const locked = Boolean(meta?.locked);
       const source = meta?.source || 'preinstalled';
       const benchScore = Number(bench?.efficiencyScore) || 0;
@@ -1693,6 +2388,13 @@ export class ModelLabManager {
 
       const rankingScore =
         benchScore > 0 ? Math.min(105, benchScore + diversityBonus) : Math.min(65, priorScore + diversityBonus);
+
+      const recommendedConfig = recommendOptimalModelConfig({
+        model: m.name,
+        modelMeta: m,
+        benchmark: bench,
+        node: nodeProfile
+      });
 
       return {
         name: m.name,
@@ -1709,6 +2411,7 @@ export class ModelLabManager {
         lockedAt: meta?.lockedAt || null,
         benchmarked: benchScore > 0,
         benchmark: bench,
+        recommendedConfig,
         specialty: sp,
         rankingScore,
         rank: 0,
@@ -1784,6 +2487,8 @@ export class ModelLabManager {
     }
 
     const netInfo = getNodeNetworkInfo(nodeProfile);
+    const strataModels = Array.isArray(nodeProfile?.strata?.models) ? nodeProfile.strata.models : [];
+    const basaltModels = Array.isArray(nodeProfile?.basalt?.models) ? nodeProfile.basalt.models : [];
 
     return {
       nodeId,
@@ -1797,7 +2502,32 @@ export class ModelLabManager {
       gpu: nodeProfile?.gpu || { name: 'CPU', vramGb: 0 },
       vramGb: Number(nodeProfile?.gpu?.vramGb) || 0,
       ramGb: Number(nodeProfile?.ram?.totalGb) || 0,
+      preferredLocalEngine: nodeProfile?.preferredLocalEngine || 'auto',
+      localAiRecommendation: nodeProfile?.localAiRecommendation || recommendLocalAiEngine(nodeProfile),
+      localAiConfig: nodeProfile?.localAiConfig || null,
       ollamaAvailable: Boolean(nodeProfile?.ollama?.available || (Array.isArray(nodeProfile?.ollama?.models) && nodeProfile.ollama.models.length > 0)),
+      strataAvailable: Boolean(nodeProfile?.strata?.available),
+      basaltAvailable: Boolean(nodeProfile?.basalt?.available),
+      runtimes: {
+        ollama: {
+          available: Boolean(nodeProfile?.ollama?.available),
+          installed: Boolean(nodeProfile?.ollama?.installed || nodeProfile?.ollama?.available || rawModels.length > 0),
+          models: rawModels.map((m) => m.name)
+        },
+        strata: {
+          available: Boolean(nodeProfile?.strata?.available),
+          installed: Boolean(nodeProfile?.strata?.installed || nodeProfile?.strata?.available),
+          starting: Boolean(nodeProfile?.strata?.starting),
+          models: strataModels.map((m) => m.name || m.id || m).filter(Boolean)
+        },
+        basalt: {
+          available: Boolean(nodeProfile?.basalt?.available),
+          installed: Boolean(nodeProfile?.basalt?.installed || nodeProfile?.basalt?.available),
+          starting: Boolean(nodeProfile?.basalt?.starting),
+          version: nodeProfile?.basalt?.version || '',
+          models: basaltModels.map((m) => m.name || m.id || m).filter(Boolean)
+        }
+      },
       activeModel:
         nodeProfile?.activeModel ||
         nodeProfile?.ollama?.loadedModels?.[0]?.name ||
@@ -2354,6 +3084,7 @@ export class ModelLabManager {
     nodeId = '',
     nodeIds = null,
     model = '',
+    runtime = 'ollama',
     targets: explicitTargets = null,
     scope = 'single',
     profile = '',
@@ -2361,6 +3092,11 @@ export class ModelLabManager {
     autoPrune = undefined
   } = {}) {
     const cfg = this.getConfig();
+    const rtId = normalizeBenchRuntime(runtime);
+    const rtMeta = getRuntimeMeta(rtId);
+    if (rtMeta.status === 'coming_soon' || !rtMeta.supportsBenchmark) {
+      throw new Error(`Môi trường "${rtMeta.label}" hiện đang Sắp hỗ trợ — hãy chọn Ollama, Strata hoặc Basalt để chạy Test.`);
+    }
     const profKey = VALID_PROFILES.includes(profile)
       ? profile
       : this.state.settings.defaultBenchmarkProfile || 'quick';
@@ -2368,61 +3104,78 @@ export class ModelLabManager {
     const cleanScope = ['single', 'node', 'cluster'].includes(scope) ? scope : 'single';
 
     const nodes = await this.getLinkedNodes();
-    const desktopOllama = nodes.filter(
-      (n) =>
-        n.online &&
-        n.deviceType !== 'mobile' &&
-        n.platform !== 'android' &&
-        n.ollama?.available
-    );
+    const nodeHasRuntime = (n) => {
+      if (!n || !n.online || n.deviceType === 'mobile' || n.platform === 'android') return false;
+      if (rtId === 'strata') return Boolean(n.strata?.available);
+      if (rtId === 'basalt') return Boolean(n.basalt?.available);
+      return Boolean(n.ollama?.available);
+    };
+    const runtimeModelsOf = (n) => {
+      if (rtId === 'strata') {
+        const list = (n.strata?.models || []).map((m) => m.name || m.id || m).filter(Boolean);
+        return list.length > 0 ? list.map((name) => ({ name })) : [{ name: n.strata?.activeModel || 'auto' }];
+      }
+      if (rtId === 'basalt') {
+        const list = (n.basalt?.models || []).map((m) => m.name || m.id || m).filter(Boolean);
+        return list.length > 0 ? list.map((name) => ({ name })) : [{ name: n.basalt?.activeModel || 'auto' }];
+      }
+      return Array.isArray(n.ollama?.models) ? n.ollama.models : [];
+    };
+    const desktopCapable = nodes.filter(nodeHasRuntime);
 
     const targets = [];
     if (Array.isArray(explicitTargets) && explicitTargets.length > 0) {
       for (const t of explicitTargets) {
         if (!t || !t.nodeId) continue;
-        const n = desktopOllama.find((x) => x.nodeId === t.nodeId || x.nodeName === t.nodeId);
+        const n = desktopCapable.find((x) => x.nodeId === t.nodeId || x.nodeName === t.nodeId);
         if (!n) continue;
-        const mName = String(t.model || model || n.activeModel || n.ollama?.models?.[0]?.name || '').trim();
+        const rModels = runtimeModelsOf(n);
+        const mName = String(t.model || model || (rtId === 'ollama' ? (n.activeModel || rModels[0]?.name) : rModels[0]?.name) || '').trim();
         if (mName) targets.push({ node: n, model: mName });
       }
-    } else if (Array.isArray(nodeIds) && nodeIds.length > 0 && model) {
+    } else if (Array.isArray(nodeIds) && nodeIds.length > 0 && (model || rtId !== 'ollama')) {
       for (const nId of nodeIds) {
-        const n = desktopOllama.find((x) => x.nodeId === nId || x.nodeName === nId);
-        if (n) targets.push({ node: n, model: String(model).trim() });
+        const n = desktopCapable.find((x) => x.nodeId === nId || x.nodeName === nId);
+        if (!n) continue;
+        const mName = String(model || runtimeModelsOf(n)[0]?.name || 'auto').trim();
+        if (mName) targets.push({ node: n, model: mName });
       }
     } else if (cleanScope === 'cluster') {
-      for (const n of desktopOllama) {
-        for (const m of n.ollama?.models || []) {
+      for (const n of desktopCapable) {
+        for (const m of runtimeModelsOf(n)) {
           targets.push({ node: n, model: m.name });
         }
       }
     } else if (cleanScope === 'node') {
       const targetId = String(nodeId || cfg.nodeId).trim();
-      const n = desktopOllama.find((x) => x.nodeId === targetId || x.nodeName === targetId);
-      if (!n) throw new Error(`Máy "${targetId}" chưa bật Ollama hoặc không có model nào.`);
-      for (const m of n.ollama?.models || []) {
+      const n = desktopCapable.find((x) => x.nodeId === targetId || x.nodeName === targetId);
+      if (!n) throw new Error(`Máy "${targetId}" chưa bật ${rtMeta.label} hoặc không có model nào.`);
+      for (const m of runtimeModelsOf(n)) {
         targets.push({ node: n, model: m.name });
       }
     } else {
       const targetId = String(nodeId || cfg.nodeId).trim();
-      const n = desktopOllama.find((x) => x.nodeId === targetId || x.nodeName === targetId);
-      if (!n) throw new Error(`Máy "${targetId}" chưa bật Ollama hoặc không online.`);
-      const targetModel = String(model || n.activeModel || n.ollama?.models?.[0]?.name || '').trim();
+      const n = desktopCapable.find((x) => x.nodeId === targetId || x.nodeName === targetId);
+      if (!n) throw new Error(`Máy "${targetId}" chưa bật ${rtMeta.label} hoặc không online.`);
+      const rModels = runtimeModelsOf(n);
+      const targetModel = String(model || (rtId === 'ollama' ? (n.activeModel || rModels[0]?.name) : rModels[0]?.name) || '').trim();
       if (!targetModel) throw new Error('Thiếu tên model cần benchmark.');
       targets.push({ node: n, model: targetModel });
     }
 
     if (targets.length === 0) {
-      throw new Error('Không tìm thấy model Ollama nào đang online để chạy benchmark.');
+      throw new Error(`Không tìm thấy máy hoặc model ${rtMeta.label} nào đang online để chạy benchmark.`);
     }
 
     const jobId = `bench-${crypto.randomBytes(4).toString('hex')}`;
     const job = {
       id: jobId,
       status: 'running',
+      runtime: rtId,
+      runtimeLabel: rtMeta.label,
       scope: explicitTargets?.length > 1 ? 'multi' : cleanScope,
       profile: profKey,
-      autoEnforceQuota: shouldEnforce,
+      autoEnforceQuota: shouldEnforce && rtId === 'ollama',
       totalTargets: targets.length,
       totalCount: targets.length,
       completedTargets: 0,
@@ -2432,7 +3185,7 @@ export class ModelLabManager {
       nodeId: targets[0]?.node?.nodeId || '',
       nodeName: targets.length === 1 ? targets[0]?.node?.nodeName : `${new Set(targets.map((t) => t.node.nodeId)).size} máy`,
       model: targets[0]?.model || '',
-      stage: `Bắt đầu benchmark ${targets.length} lượt...`,
+      stage: `Bắt đầu test (${rtMeta.icon} ${rtMeta.label}) ${targets.length} lượt...`,
       currentTarget: null,
       results: [],
       errors: [],
@@ -2454,7 +3207,8 @@ export class ModelLabManager {
             nodeId: node.nodeId,
             nodeName: node.nodeName,
             model: mName,
-            step: `Đang benchmark (${i + 1}/${targets.length})`
+            runtime: rtId,
+            step: `Đang test trên ${rtMeta.label} (${i + 1}/${targets.length})`
           };
           job.model = mName;
           job.nodeId = node.nodeId;
@@ -2468,29 +3222,31 @@ export class ModelLabManager {
             toNodeId: node.nodeId,
             toNodeName: node.nodeName,
             actionType: 'verify',
-            actionLabel: `Benchmark ${mName} (${profKey})`,
+            actionLabel: `Benchmark ${mName} (${rtMeta.label} • ${profKey})`,
             engine: 'model-lab',
             model: mName,
-            detail: `Đo tốc độ, chất lượng & VRAM trên ${node.nodeName}`
+            detail: `Đo tốc độ, chất lượng & VRAM trên ${node.nodeName} (${rtMeta.label})`
           });
 
           try {
-            // Auto-acquire model if missing on target: LAN P2P first (0 MB Internet), else Online Pull!
-            const delivery = await this._ensureModelReadyForBenchmark({
-              targetNode: node,
-              model: mName,
-              allNodes: nodes,
-              job,
-              targetIndex: i,
-              totalTargets: targets.length
-            });
+            const delivery = rtId === 'ollama'
+              ? await this._ensureModelReadyForBenchmark({
+                  targetNode: node,
+                  model: mName,
+                  allNodes: nodes,
+                  job,
+                  targetIndex: i,
+                  totalTargets: targets.length
+                })
+              : { method: 'local_cached', donorNodeName: '', reason: '', actualModelName: mName };
             const benchModelName = delivery.actualModelName || mName;
 
-            job.stage = `🧪 Đang benchmark "${benchModelName}" trên ${node.nodeName}...`;
+            job.stage = `🧪 Đang test "${benchModelName}" (${rtMeta.icon} ${rtMeta.label}) trên ${node.nodeName}...`;
             job.currentTarget = {
               nodeId: node.nodeId,
               nodeName: node.nodeName,
               model: benchModelName,
+              runtime: rtId,
               step: job.stage
             };
             job.updatedAt = new Date().toISOString();
@@ -2499,10 +3255,16 @@ export class ModelLabManager {
             if (node.isSelf) {
               record = await runLocalBenchmark({
                 ollamaUrl: cfg.ollamaUrl,
+                strataUrl: cfg.strataUrl || 'http://127.0.0.1:11435',
+                basaltUrl: cfg.basaltUrl || DEFAULT_BASALT_URL,
+                runtime: rtId,
                 model: benchModelName,
                 profile: profKey,
                 nodeId: node.nodeId,
                 nodeName: node.nodeName,
+                gpuName: node.gpu?.name || '',
+                gpuCount: Number(node.gpu?.count) || 1,
+                gpus: Array.isArray(node.gpu?.gpus) ? node.gpu.gpus : [],
                 gpuVramGb: node.gpu?.vramGb || 0,
                 ramTotalGb: node.ram?.totalGb || 0,
                 onStep: (st) => {
@@ -2510,6 +3272,7 @@ export class ModelLabManager {
                     nodeId: node.nodeId,
                     nodeName: node.nodeName,
                     model: benchModelName,
+                    runtime: rtId,
                     step: `${st.label} (${st.stepIndex}/${st.totalSteps})`
                   };
                   job.stage = job.currentTarget.step;
@@ -2527,12 +3290,11 @@ export class ModelLabManager {
               let status = 0;
               let data = {};
               if (resolved.baseUrl && /^https?:\/\//i.test(resolved.baseUrl) && resolved.peer) {
-                // Native HTTP client avoids undici's 300s headersTimeout for multi-prompt `full` benchmarks on slower GPUs
                 const longRes = await postJsonLongTimeout(
                   resolved.baseUrl,
                   this.peerAuthHeaders(resolved.peer),
                   '/api/peer-ai/model-lab/benchmark-local',
-                  { model: benchModelName, profile: profKey },
+                  { model: benchModelName, profile: profKey, runtime: rtId },
                   720000
                 );
                 ok = longRes.ok;
@@ -2542,7 +3304,7 @@ export class ModelLabManager {
                 const res = await this.peerFetch(resolved, '/api/peer-ai/model-lab/benchmark-local', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ model: benchModelName, profile: profKey }),
+                  body: JSON.stringify({ model: benchModelName, profile: profKey, runtime: rtId }),
                   signal: AbortSignal.timeout(660000)
                 });
                 ok = res.ok;
@@ -2556,11 +3318,13 @@ export class ModelLabManager {
                 ...data,
                 nodeId: node.nodeId,
                 nodeName: node.nodeName,
-                model: benchModelName
+                model: benchModelName,
+                runtime: rtId,
+                runtimeLabel: rtMeta.label
               };
             }
 
-            const key = this._modelKey(node.nodeId, benchModelName);
+            const key = this._modelKey(node.nodeId, benchModelName, rtId);
             this.state.benchmarks[key] = record;
             this.state.benchmarksHistory.unshift(record);
             if (this.state.benchmarksHistory.length > MAX_BENCHMARK_HISTORY) {
@@ -2572,12 +3336,16 @@ export class ModelLabManager {
               nodeId: node.nodeId,
               nodeName: node.nodeName,
               model: benchModelName,
+              runtime: rtId,
+              runtimeLabel: rtMeta.label,
               deliveryMethod: delivery.method,
               deliverySource: delivery.donorNodeName || '',
               efficiencyScore: record.efficiencyScore,
               qualityScore: record.qualityScore,
               speedScore: record.speedScore,
               resourceScore: record.resourceScore,
+              criteria: record.criteria || null,
+              recommendedConfig: record.recommendedConfig || null,
               tokensPerSec: record.tokensPerSec,
               ttftMs: record.ttftMs,
               grade: record.grade,
@@ -2587,10 +3355,10 @@ export class ModelLabManager {
             this.matrix?.endFlow(flowId, {
               status: 'done',
               model: benchModelName,
-              detail: `Hạng ${record.grade} (${record.efficiencyScore}đ) • ${record.tokensPerSec} tok/s • ${record.vramFitLabel}`
+              detail: `[${rtMeta.label}] Hạng ${record.grade} (${record.efficiencyScore}đ) • ${record.tokensPerSec} tok/s • ${record.vramFitLabel}`
             });
           } catch (err) {
-            job.errors.push({ nodeId: node.nodeId, nodeName: node.nodeName, model: mName, error: err.message });
+            job.errors.push({ nodeId: node.nodeId, nodeName: node.nodeName, model: mName, runtime: rtId, error: err.message });
             this.matrix?.endFlow(flowId, { status: 'error', detail: err.message });
           }
 
@@ -2765,6 +3533,179 @@ export class ModelLabManager {
         : null,
       onlineSources: onlineMeta,
       results: merged
+    };
+  }
+
+  async discoverModels({
+    query = '',
+    category = 'all',
+    runtime = 'all',
+    vramTier = 'all',
+    sort = 'recent',
+    source = 'all',
+    targetNodeId = '',
+    force = false
+  } = {}) {
+    const q = String(query || '').trim();
+    const qLower = q.toLowerCase();
+    const cat = normalizeSearchCategory(category);
+    const rtFilter = String(runtime || 'all').trim().toLowerCase().replace(/[-\s]+/g, '_');
+    const vramFilter = String(vramTier || 'all').trim().toLowerCase();
+    const sortBy = ['recent', 'trending', 'fit', 'lightest'].includes(sort) ? sort : 'recent';
+    const srcFilter = String(source || 'all').trim().toLowerCase();
+
+    const nodes = await this.getLinkedNodes().catch(() => []);
+    const desktopNodes = nodes.filter((n) => n && n.deviceType !== 'mobile' && n.platform !== 'android');
+    const resolvedTargetNode =
+      (targetNodeId
+        ? desktopNodes.find((n) => n.nodeId === targetNodeId || n.nodeName === targetNodeId)
+        : desktopNodes.find((n) => n.online && n.isSelf) || desktopNodes.find((n) => n.online) || desktopNodes[0]) ||
+      null;
+
+    const installedOnTargetSet = new Set();
+    if (resolvedTargetNode) {
+      for (const m of resolvedTargetNode.ollama?.models || []) {
+        const k = String(m.name || '').toLowerCase();
+        if (k) installedOnTargetSet.add(k);
+        if (k.endsWith(':latest')) installedOnTargetSet.add(k.slice(0, -':latest'.length));
+      }
+    }
+
+    const curatedList = CURATED_MODELS.map((item) => ({
+      ...item,
+      source: 'curated',
+      releasedAt: item.releasedAt || '2025-11-01',
+      supportedRuntimes: Array.isArray(item.supportedRuntimes) && item.supportedRuntimes.length > 0
+        ? item.supportedRuntimes
+        : ['ollama', 'strata']
+    }));
+
+    let onlineMeta = { ollama: false, huggingface: false };
+    let onlineItems = [];
+    if (srcFilter === 'all' || srcFilter === 'huggingface' || srcFilter === 'ollama.com') {
+      const [ollRes, hfRes] = await Promise.all([
+        (srcFilter === 'all' || srcFilter === 'ollama.com')
+          ? fetchRecentOllamaModels(q, { sort: sortBy, force })
+          : Promise.resolve({ ok: false, items: [] }),
+        (srcFilter === 'all' || srcFilter === 'huggingface')
+          ? fetchRecentHuggingFaceModels(q, { sort: sortBy, force })
+          : Promise.resolve({ ok: false, items: [] })
+      ]);
+      onlineMeta = { ollama: ollRes.ok, huggingface: hfRes.ok };
+      onlineItems = [...ollRes.items, ...hfRes.items];
+    }
+
+    const seen = new Set();
+    const candidates = [];
+    for (const item of [...curatedList, ...onlineItems]) {
+      const key = String(item.name || '').toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+
+      if (srcFilter !== 'all' && String(item.source || '').toLowerCase() !== srcFilter) continue;
+
+      if (qLower) {
+        const hay = `${item.name} ${item.description || ''} ${item.parameterSize || ''} ${(item.tags || []).join(' ')}`.toLowerCase();
+        if (!hay.includes(qLower)) continue;
+      }
+
+      const itemCats = [item.category, ...(Array.isArray(item.categories) ? item.categories : [])].filter(Boolean);
+      if (cat !== 'all' && !itemCats.includes(cat)) continue;
+
+      const supportedRuntimes = Array.isArray(item.supportedRuntimes) && item.supportedRuntimes.length > 0
+        ? item.supportedRuntimes
+        : ['ollama', 'strata'];
+      if (rtFilter !== 'all' && !supportedRuntimes.includes(rtFilter)) continue;
+
+      const estSize = Number(item.sizeGb) || estimateModelParamsGb(item.name, 0);
+      const compat = estimateHardwareCompatibility(estSize, item.minVramGb, resolvedTargetNode);
+
+      if (vramFilter === 'fits_gpu' && compat.status !== 'optimal') continue;
+      if (vramFilter === 'under_8' && !(estSize > 0 && estSize <= 8)) continue;
+      if (vramFilter === '8_16' && !(estSize > 8 && estSize <= 16)) continue;
+      if (vramFilter === '16_24' && !(estSize > 16 && estSize <= 24)) continue;
+      if (vramFilter === 'over_24' && !(estSize > 24)) continue;
+
+      const recommendedConfig = resolvedTargetNode
+        ? recommendOptimalModelConfig({
+            model: item.name,
+            modelMeta: { sizeGb: estSize, parameterSize: item.parameterSize || '' },
+            node: resolvedTargetNode
+          })
+        : null;
+
+      candidates.push({
+        ...item,
+        sizeGb: estSize,
+        supportedRuntimes,
+        installedOnTarget: installedOnTargetSet.has(key) || installedOnTargetSet.has(`${key}:latest`),
+        compatibility: compat.status,
+        compatibilityLabel: compat.label,
+        recommendedConfig
+      });
+    }
+
+    const compatRank = { optimal: 0, partial: 1, unknown: 2, heavy: 3 };
+    candidates.sort((a, b) => {
+      if (sortBy === 'lightest') {
+        const sa = Number(a.sizeGb) || 999;
+        const sb = Number(b.sizeGb) || 999;
+        return sa - sb || a.name.localeCompare(b.name);
+      }
+      if (sortBy === 'fit') {
+        const ca = compatRank[a.compatibility] ?? 2;
+        const cb = compatRank[b.compatibility] ?? 2;
+        if (ca !== cb) return ca - cb;
+        return (Number(b.downloads) || 0) - (Number(a.downloads) || 0);
+      }
+      if (sortBy === 'trending') {
+        const dt = (Number(b.downloads) || 0) - (Number(a.downloads) || 0);
+        if (dt !== 0) return dt;
+        return Number(Boolean(b.isNew)) - Number(Boolean(a.isNew));
+      }
+      // recent (default): newest date / isNew first, then downloads
+      const newDiff = Number(Boolean(b.isNew)) - Number(Boolean(a.isNew));
+      if (newDiff !== 0) return newDiff;
+      const dateDiff = String(b.releasedAt || '').localeCompare(String(a.releasedAt || ''));
+      if (dateDiff !== 0) return dateDiff;
+      return (Number(b.downloads) || 0) - (Number(a.downloads) || 0);
+    });
+
+    const summaryNodes = desktopNodes.map((n) => ({
+      nodeId: n.nodeId,
+      nodeName: n.nodeName,
+      isSelf: Boolean(n.isSelf),
+      online: Boolean(n.online),
+      platform: n.platform || 'unknown',
+      gpu: n.gpu || { name: 'CPU', vramGb: 0 },
+      ramGb: Number(n.ram?.totalGb) || 0,
+      preferredLocalEngine: n.preferredLocalEngine || 'auto',
+      localAiRecommendation: n.localAiRecommendation || recommendLocalAiEngine(n),
+      ollamaAvailable: Boolean(n.ollama?.available),
+      strataAvailable: Boolean(n.strata?.available),
+      basaltAvailable: Boolean(n.basalt?.available)
+    }));
+
+    return {
+      ok: true,
+      query: q,
+      filters: { category: cat, runtime: rtFilter, vramTier: vramFilter, sort: sortBy, source: srcFilter },
+      runtimes: LOCAL_AI_RUNTIMES,
+      targetNode: resolvedTargetNode
+        ? {
+            nodeId: resolvedTargetNode.nodeId,
+            nodeName: resolvedTargetNode.nodeName,
+            online: Boolean(resolvedTargetNode.online),
+            gpuName: resolvedTargetNode.gpu?.name || 'CPU',
+            vramGb: Number(resolvedTargetNode.gpu?.vramGb) || 0,
+            ramGb: Number(resolvedTargetNode.ram?.totalGb) || 0,
+            localAiRecommendation: resolvedTargetNode.localAiRecommendation || recommendLocalAiEngine(resolvedTargetNode)
+          }
+        : null,
+      nodes: summaryNodes,
+      onlineSources: onlineMeta,
+      totalCount: candidates.length,
+      results: candidates.slice(0, 80)
     };
   }
 
@@ -3625,12 +4566,16 @@ export class ModelLabManager {
       return ev;
     });
 
-    // Build cross-machine comparison matrix grouped by model name
-    const matrixMap = new Map(); // modelName -> entry
-    const ensureRow = (modelName) => {
-      if (!matrixMap.has(modelName)) {
-        matrixMap.set(modelName, {
+    // Build cross-machine comparison matrix grouped by model name + runtime
+    const matrixMap = new Map(); // rowKey (model@runtime) -> entry
+    const ensureRow = (modelName, runtime = 'ollama') => {
+      const rt = normalizeBenchRuntime(runtime);
+      const rowKey = rt === 'ollama' ? modelName : `${modelName} [${rt}]`;
+      if (!matrixMap.has(rowKey)) {
+        matrixMap.set(rowKey, {
           model: modelName,
+          runtime: rt,
+          runtimeLabel: getRuntimeMeta(rt).label,
           bestNodeId: '',
           bestNodeName: '',
           bestEfficiencyScore: 0,
@@ -3638,19 +4583,29 @@ export class ModelLabManager {
           bestGrade: '',
           installedCount: 0,
           benchmarkedCount: 0,
+          hasOnlineEntry: false,
           nodes: {},
           entries: []
         });
       }
-      return matrixMap.get(modelName);
+      return matrixMap.get(rowKey);
     };
 
+    const nodeById = new Map(evaluatedNodes.map((n) => [n.nodeId, n]));
     for (const nodeEval of evaluatedNodes) {
       if (!nodeEval.ollamaCapable) continue;
       for (const m of nodeEval.models) {
-        const row = ensureRow(m.name);
+        const row = ensureRow(m.name, 'ollama');
         row.installedCount += 1;
+        if (nodeEval.online) row.hasOnlineEntry = true;
         const b = m.benchmark;
+        const recCfg = m.recommendedConfig || recommendOptimalModelConfig({
+          model: m.name,
+          modelMeta: m,
+          benchmark: b,
+          node: nodeEval,
+          runtime: 'ollama'
+        });
         if (m.benchmarked && b) {
           row.benchmarkedCount += 1;
           if (
@@ -3666,6 +4621,9 @@ export class ModelLabManager {
           const entryObj = {
             nodeId: nodeEval.nodeId,
             nodeName: nodeEval.nodeName,
+            online: Boolean(nodeEval.online),
+            runtime: 'ollama',
+            runtimeLabel: 'Ollama',
             gpuName: nodeEval.gpu?.name || 'CPU',
             vramTotalGb: nodeEval.vramGb || 0,
             installed: true,
@@ -3680,6 +4638,8 @@ export class ModelLabManager {
             qualityScore: b.qualityScore || 0,
             speedScore: b.speedScore || 0,
             resourceScore: b.resourceScore || 0,
+            criteria: b.criteria || null,
+            recommendedConfig: b.recommendedConfig || recCfg,
             tokensPerSec: b.tokensPerSec || 0,
             ttftMs: b.ttftMs || 0,
             loadTimeMs: b.loadMs || 0,
@@ -3697,6 +4657,11 @@ export class ModelLabManager {
           row.nodes[nodeEval.nodeId] = {
             nodeId: nodeEval.nodeId,
             nodeName: nodeEval.nodeName,
+            online: Boolean(nodeEval.online),
+            runtime: 'ollama',
+            runtimeLabel: 'Ollama',
+            gpuName: nodeEval.gpu?.name || 'CPU',
+            vramTotalGb: nodeEval.vramGb || 0,
             installed: true,
             loaded: m.loaded,
             locked: m.locked,
@@ -3704,6 +4669,7 @@ export class ModelLabManager {
             sizeGb: m.sizeGb,
             vramGb: m.vramGb,
             benchmarked: false,
+            recommendedConfig: recCfg,
             efficiencyScore: 0,
             qualityScore: 0,
             speedScore: 0,
@@ -3716,6 +4682,63 @@ export class ModelLabManager {
           };
         }
       }
+    }
+
+    // Include Strata / Basalt (and any extra runtime) benchmark records in comparison matrix
+    for (const b of Object.values(this.state.benchmarks || {})) {
+      if (!b || !b.model || !b.nodeId) continue;
+      const rt = normalizeBenchRuntime(b.runtime || 'ollama');
+      if (rt === 'ollama') continue;
+      const nodeEval = nodeById.get(b.nodeId);
+      const row = ensureRow(b.model, rt);
+      if (nodeEval?.online) row.hasOnlineEntry = true;
+      row.benchmarkedCount += 1;
+      row.installedCount += 1;
+      if (
+        b.efficiencyScore > row.bestEfficiencyScore ||
+        (b.efficiencyScore === row.bestEfficiencyScore && (b.tokensPerSec || 0) > row.bestTokensPerSec)
+      ) {
+        row.bestNodeId = b.nodeId;
+        row.bestNodeName = nodeEval?.nodeName || b.nodeName || b.nodeId;
+        row.bestEfficiencyScore = b.efficiencyScore;
+        row.bestTokensPerSec = b.tokensPerSec || 0;
+        row.bestGrade = b.grade || '';
+      }
+      const entryObj = {
+        nodeId: b.nodeId,
+        nodeName: nodeEval?.nodeName || b.nodeName || b.nodeId,
+        online: Boolean(nodeEval?.online),
+        runtime: rt,
+        runtimeLabel: getRuntimeMeta(rt).label,
+        gpuName: nodeEval?.gpu?.name || b.telemetry?.gpuName || 'GPU',
+        vramTotalGb: nodeEval?.vramGb || b.telemetry?.gpuVramTotalGb || 0,
+        installed: true,
+        loaded: true,
+        locked: false,
+        quotaStatus: 'top_keep',
+        sizeGb: b.modelMeta?.sizeGb || 0,
+        vramGb: b.modelMeta?.vramGb || 0,
+        benchmarked: true,
+        score: b.efficiencyScore || 0,
+        efficiencyScore: b.efficiencyScore || 0,
+        qualityScore: b.qualityScore || 0,
+        speedScore: b.speedScore || 0,
+        resourceScore: b.resourceScore || 0,
+        criteria: b.criteria || null,
+        recommendedConfig: b.recommendedConfig || null,
+        tokensPerSec: b.tokensPerSec || 0,
+        ttftMs: b.ttftMs || 0,
+        loadTimeMs: b.loadMs || 0,
+        loadMs: b.loadMs || 0,
+        grade: b.grade || '',
+        vramFitLabel: b.vramFitLabel || '',
+        profile: b.profile || '',
+        testedAt: b.benchmarkedAt || null,
+        benchmarkedAt: b.benchmarkedAt || null,
+        tests: Array.isArray(b.tests) ? b.tests : []
+      };
+      row.nodes[b.nodeId] = entryObj;
+      row.entries.push(entryObj);
     }
 
     const comparisonMatrix = Array.from(matrixMap.values()).sort((a, b) => {
@@ -3767,6 +4790,7 @@ export class ModelLabManager {
 
     return {
       ok: true,
+      runtimes: LOCAL_AI_RUNTIMES,
       settings: this.getSettings(),
       rotation,
       taskRecommendations,
