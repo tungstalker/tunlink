@@ -594,13 +594,15 @@
                   <div id="home-detail-engine-bar" class="home-detail-engine-bar hidden" style="margin:0 0 10px 0;">
                     <div class="engine-switch-wrap">
                       <span class="engine-switch-lbl" data-help-key="local-ai-strata-switch">⚙️ Động cơ Local AI:</span>
-                      <div id="home-detail-engine-switch" class="engine-switch-group" role="group" aria-label="Chọn động cơ Local AI (Strata, Ollama hoặc Tự động)">
+                      <div id="home-detail-engine-switch" class="engine-switch-group" role="group" aria-label="Chọn động cơ Local AI (Strata, Ollama, Tắt hoặc Tự động)">
                         <button type="button" class="engine-switch-btn" data-local-engine="strata">⚡ Strata (:11435)</button>
                         <button type="button" class="engine-switch-btn" data-local-engine="ollama">🦙 Ollama (:11434)</button>
+                        <button type="button" class="engine-switch-btn" data-local-engine="none" title="Tắt cả Ollama lẫn Strata trên máy này để giải phóng RAM/VRAM">⛔ Tắt Local AI</button>
                         <button type="button" class="engine-switch-btn" data-local-engine="auto">🤖 Tự động</button>
                       </div>
                     </div>
                     <div class="btn-group">
+                      <span id="home-detail-dual-engine-warn" class="pill pill-warn hidden"></span>
                       <button type="button" id="btn-detail-swap-engine" class="btn btn-secondary btn-xs" title="Đảo qua lại giữa Strata (:11435) và Ollama (:11434) — tự giải phóng VRAM & chuyển phần mềm chạy trên máy">⇄ Đảo Strata ↔ Ollama</button>
                       <button type="button" id="btn-detail-install-strata" class="btn btn-accent btn-xs">⚡ Cài Strata AI (:11435)</button>
                       <button type="button" id="btn-detail-strata-auto-sleep" class="btn btn-secondary btn-xs hidden" title="Bật/tắt tự động dừng Strata và dọn RAM/VRAM sau 10 phút không có tác vụ (mặc định tắt = chạy 24/24)">😴 Tự dọn RAM (24/24)</button>
@@ -1839,6 +1841,20 @@
           <!-- TAB 6: SECURITY, TRUSTED DEVICES, CHANGE PASSWORD & /1 /2 /3 SLOTS -->
           <div id="tab-security" class="tab-pane hidden">
             <div id="slot-settings-scope-banner" class="slot-focus-banner hidden"></div>
+
+            <!-- Per-Machine Local AI Engine & Startup Guard Card -->
+            <section id="card-local-ai-engine-settings" class="card mb-12">
+              <div class="card-head">
+                <div>
+                  <h2>⚙️ Quản lý Động cơ Local AI &amp; Khởi động cùng máy (Từng máy riêng biệt)</h2>
+                  <span class="muted small-text">Mỗi máy lưu cấu hình động cơ riêng — chọn <strong>Chỉ Ollama</strong> hoặc <strong>Tắt Local AI</strong> sẽ tự động dừng và tắt khởi động cùng máy của Strata (:11435); chọn <strong>Chỉ Strata</strong> sẽ dừng Ollama (:11434). Tránh chạy nhầm phần mềm hoặc bật cả 2 cùng lúc gây quá tải RAM/VRAM.</span>
+                </div>
+                <span id="settings-local-ai-summary-pill" class="pill pill-blue">Đang đồng bộ...</span>
+              </div>
+              <div id="settings-local-ai-nodes-list" class="files-list mt-12">
+                <p class="muted small-text">Đang tải danh sách máy...</p>
+              </div>
+            </section>
 
             <!-- 1-Click Tool Installer Card (AI Video & Media Toolchain) -->
             <section id="card-tool-installer" class="card mb-12">

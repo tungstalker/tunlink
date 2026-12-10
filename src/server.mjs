@@ -152,7 +152,8 @@ import {
   getStrataLocalApiKey,
   startLocalStrata,
   stopLocalStrata,
-  switchLocalAiRuntime
+  switchLocalAiRuntime,
+  syncLocalEngineAutostart
 } from './ai-models.mjs';
 import { ModelLabManager, runLocalBenchmark } from './model-lab.mjs';
 import {
@@ -261,7 +262,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.54';
+let APP_VERSION = '5.18.55';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -817,9 +818,9 @@ async function getLocalProfile() {
       model: b.model || ''
     }));
   } catch {}
-  if (base?.strata?.available && config.preferredLocalEngine !== 'ollama') {
+  if (base?.strata?.available && config.preferredLocalEngine !== 'ollama' && config.preferredLocalEngine !== 'none') {
     await syncLocalStrataInPool(base.strata);
-  } else if (config.preferredLocalEngine === 'ollama') {
+  } else if (config.preferredLocalEngine === 'ollama' || config.preferredLocalEngine === 'none') {
     await syncLocalStrataInPool(null, { enabled: false });
   }
   const strataIdleAutoStopMin = getStrataIdleAutoStopMin();
@@ -7133,6 +7134,7 @@ async function handleRequest(req, res) {
       '/api/ai-control/pull-model',
       '/api/ai-control/start-ollama',
       '/api/ai-control/start-strata',
+      '/api/ai-control/stop-strata',
       '/api/ai-control/set-strata-idle',
       '/api/ai-control/set-local-engine',
       '/api/ai-control/set-role',
@@ -7313,6 +7315,8 @@ async function handleRequest(req, res) {
           pairPassword: allowPin ? config.pairPassword : '',
           controlPin: allowPin ? config.controlPin : '',
           controlPermissions: listControlPermissions(config, discovery.getTrustedNodes()),
+          preferredLocalEngine: config.preferredLocalEngine || 'auto',
+          strataIdleAutoStopMin: getStrataIdleAutoStopMin(),
           inboxDir: config.inboxDir,
           projects: config.projects || [],
           updater: updater.getState(),
@@ -13003,7 +13007,29 @@ async function handleRequest(req, res) {
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
         if (resolved.isSelf) {
           touchStrataActivity();
-          const out = await startLocalStrata(config.strataUrl || 'http://127.0.0.1:11435');
+          let out;
+          if (body.keepOllama === true) {
+            out = await startLocalStrata(config.strataUrl || 'http://127.0.0.1:11435');
+          } else {
+            const rt = await switchLocalAiRuntime({
+              engine: 'strata',
+              ollamaUrl: config.ollamaUrl,
+              strataUrl: config.strataUrl || 'http://127.0.0.1:11435'
+            }).catch((err) => ({ ok: false, error: err.message }));
+            if (rt?.ok) {
+              config.preferredLocalEngine = 'strata';
+              saveConfig(config);
+              out = {
+                ok: true,
+                starting: Boolean(rt.strata?.starting && !rt.strata?.available),
+                message: rt.actions?.join(' • ') || 'Đã bật Strata AI (:11435)!',
+                strata: rt.strata,
+                ollama: rt.ollama
+              };
+            } else {
+              out = { ok: false, error: rt?.error || 'Không khởi động được Strata AI.' };
+            }
+          }
           invalidateSystemProfileCache();
           if (out.strata?.available) {
             await syncLocalStrataInPool(out.strata);
@@ -13016,11 +13042,53 @@ async function handleRequest(req, res) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           timeoutMs: 30000,
+          body: JSON.stringify({ keepOllama: Boolean(body.keepOllama) })
+        });
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            ...(body.keepOllama ? {} : { preferredLocalEngine: 'strata' }),
+            ...(data.ollama ? { ollama: data.ollama } : {}),
+            strata: data.strata
+          });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-control/stop-strata') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const stOut = await stopLocalStrata(config.strataUrl || 'http://127.0.0.1:11435', { disableAutostart: true });
+          await syncLocalStrataInPool(null, { enabled: false }).catch(() => {});
+          if (config.preferredLocalEngine === 'strata') {
+            const ol = await getOllamaDetails(config.ollamaUrl).catch(() => ({ available: false }));
+            config.preferredLocalEngine = ol?.available ? 'ollama' : 'none';
+            saveConfig(config);
+          }
+          invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+          return sendJson(res, stOut.ok ? 200 : 400, {
+            ...stOut,
+            nodeId: config.nodeId,
+            preferredLocalEngine: config.preferredLocalEngine
+          });
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/stop-strata', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 25000,
           body: '{}'
         });
         const data = await readJsonSafe(remoteRes);
         if (remoteRes.ok) {
-          syncPeerProfileAfterAiControl(resolved.node.nodeId, { strata: data.strata });
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            ...(data.preferredLocalEngine ? { preferredLocalEngine: data.preferredLocalEngine } : {}),
+            strata: data.strata
+          });
           await discovery.pollTrustedPeers().catch(() => {});
         }
         return sendJson(res, remoteRes.status, data);
@@ -13057,8 +13125,8 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/ai-control/set-local-engine') {
         const body = await readJsonBody(req).catch(() => ({}));
         const engine = String(body.engine || 'auto').trim().toLowerCase();
-        if (!['auto', 'ollama', 'strata'].includes(engine)) {
-          return sendJson(res, 400, { error: 'Động cơ không hợp lệ (chọn auto, ollama hoặc strata).' });
+        if (!['auto', 'ollama', 'strata', 'none'].includes(engine)) {
+          return sendJson(res, 400, { error: 'Động cơ không hợp lệ (chọn auto, ollama, strata hoặc none).' });
         }
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
@@ -13077,6 +13145,10 @@ async function handleRequest(req, res) {
               engine: 'local-ai',
               model: body.model || resolved.node?.activeModel || config.activeModel || config.defaultModel || ''
             };
+          } else if (engine === 'none') {
+            if (config.leadAi?.nodeId === targetId && (config.leadAi?.engine === 'strata' || config.leadAi?.engine === 'local-ai')) {
+              config.leadAi = { nodeId: '', engine: 'local-ai', model: '' };
+            }
           } else if (config.leadAi?.nodeId === targetId && (config.leadAi?.engine === 'strata' || config.leadAi?.engine === 'local-ai')) {
             config.leadAi = { ...config.leadAi, engine: 'local-ai' };
           }
@@ -13085,16 +13157,16 @@ async function handleRequest(req, res) {
         if (resolved.isSelf) {
           if (engine === 'strata') touchStrataActivity();
           let rt = null;
-          if (body.manageRuntime !== false && (engine === 'strata' || engine === 'ollama')) {
+          if (body.manageRuntime !== false) {
             try {
               rt = await switchLocalAiRuntime({
                 engine,
                 ollamaUrl: config.ollamaUrl,
                 strataUrl: config.strataUrl || 'http://127.0.0.1:11435'
               });
-              if (rt?.strata?.available) {
-                await syncLocalStrataInPool(rt.strata, { enabled: engine !== 'ollama' });
-              } else if (engine === 'ollama') {
+              if (rt?.strata?.available && engine !== 'ollama' && engine !== 'none') {
+                await syncLocalStrataInPool(rt.strata, { enabled: true });
+              } else if (engine === 'ollama' || engine === 'none') {
                 await syncLocalStrataInPool(null, { enabled: false });
               }
             } catch (rtErr) {
@@ -15043,14 +15115,53 @@ async function handleRequest(req, res) {
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/start-strata') {
+        const body = await readJsonBody(req).catch(() => ({}));
         touchStrataActivity();
-        const out = await startLocalStrata(config.strataUrl || 'http://127.0.0.1:11435');
+        let out;
+        if (body.keepOllama === true) {
+          out = await startLocalStrata(config.strataUrl || 'http://127.0.0.1:11435');
+        } else {
+          const rt = await switchLocalAiRuntime({
+            engine: 'strata',
+            ollamaUrl: config.ollamaUrl,
+            strataUrl: config.strataUrl || 'http://127.0.0.1:11435'
+          }).catch((err) => ({ ok: false, error: err.message }));
+          if (rt?.ok) {
+            config.preferredLocalEngine = 'strata';
+            saveConfig(config);
+            out = {
+              ok: true,
+              starting: Boolean(rt.strata?.starting && !rt.strata?.available),
+              message: rt.actions?.join(' • ') || 'Đã bật Strata AI (:11435)!',
+              strata: rt.strata,
+              ollama: rt.ollama
+            };
+          } else {
+            out = { ok: false, error: rt?.error || 'Không khởi động được Strata AI.' };
+          }
+        }
         invalidateSystemProfileCache();
         if (out.strata?.available) {
           await syncLocalStrataInPool(out.strata);
         }
         desktopTunnelClient.pushProfilesNow().catch(() => {});
         return sendJson(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/stop-strata') {
+        const stOut = await stopLocalStrata(config.strataUrl || 'http://127.0.0.1:11435', { disableAutostart: true });
+        await syncLocalStrataInPool(null, { enabled: false }).catch(() => {});
+        if (config.preferredLocalEngine === 'strata') {
+          const ol = await getOllamaDetails(config.ollamaUrl).catch(() => ({ available: false }));
+          config.preferredLocalEngine = ol?.available ? 'ollama' : 'none';
+          saveConfig(config);
+        }
+        invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
+        return sendJson(res, stOut.ok ? 200 : 400, {
+          ...stOut,
+          preferredLocalEngine: config.preferredLocalEngine
+        });
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/set-strata-idle') {
@@ -15068,20 +15179,20 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req).catch(() => ({}));
         const engine = String(body.engine || 'auto').trim().toLowerCase();
         if (engine === 'strata') touchStrataActivity();
-        if (!['auto', 'ollama', 'strata'].includes(engine)) {
+        if (!['auto', 'ollama', 'strata', 'none'].includes(engine)) {
           return sendJson(res, 400, { error: 'Động cơ không hợp lệ.' });
         }
         let rt = null;
-        if (body.manageRuntime !== false && (engine === 'strata' || engine === 'ollama')) {
+        if (body.manageRuntime !== false) {
           try {
             rt = await switchLocalAiRuntime({
               engine,
               ollamaUrl: config.ollamaUrl,
               strataUrl: config.strataUrl || 'http://127.0.0.1:11435'
             });
-            if (rt?.strata?.available) {
-              await syncLocalStrataInPool(rt.strata, { enabled: engine !== 'ollama' });
-            } else if (engine === 'ollama') {
+            if (rt?.strata?.available && engine !== 'ollama' && engine !== 'none') {
+              await syncLocalStrataInPool(rt.strata, { enabled: true });
+            } else if (engine === 'ollama' || engine === 'none') {
               await syncLocalStrataInPool(null, { enabled: false });
             }
           } catch (rtErr) {
@@ -16228,6 +16339,49 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
       verifyPendingUpdateAfterBoot().catch(() => {});
     });
   restorePowerGuardOnStartup().catch(() => {});
+  const reconcileLocalEngineOnStartup = async () => {
+    const pref = String(config.preferredLocalEngine || 'auto').toLowerCase();
+    const strataUrl = config.strataUrl || 'http://127.0.0.1:11435';
+    await syncLocalEngineAutostart({ engine: pref }).catch(() => {});
+    const [ol, st] = await Promise.all([
+      getOllamaDetails(config.ollamaUrl).catch(() => ({ available: false })),
+      getStrataDetails(strataUrl, { timeoutMs: 2500 }).catch(() => ({ available: false, starting: false, serviceActive: false }))
+    ]);
+    if (pref === 'ollama') {
+      if (st.available || st.starting || st.serviceActive) {
+        await stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => {});
+        await syncLocalStrataInPool(null, { enabled: false }).catch(() => {});
+        invalidateSystemProfileCache();
+        console.log('[Local AI Guard] Máy ưu tiên Ollama -> đã dừng & tắt tự khởi động Strata (:11435) để tránh quá tải.');
+      }
+    } else if (pref === 'none') {
+      if (st.available || st.starting || st.serviceActive) {
+        await stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => {});
+      }
+      if (ol.available) {
+        await stopLocalOllama(config.ollamaUrl).catch(() => {});
+      }
+      await syncLocalStrataInPool(null, { enabled: false }).catch(() => {});
+      invalidateSystemProfileCache();
+      console.log('[Local AI Guard] Máy đang ở chế độ "Tắt Local AI" -> đã dừng cả Ollama & Strata.');
+    } else if (pref === 'strata') {
+      if (ol.available) {
+        await stopLocalOllama(config.ollamaUrl).catch(() => {});
+        invalidateSystemProfileCache();
+        console.log('[Local AI Guard] Máy ưu tiên Strata -> đã dừng Ollama (:11434) để tránh chạy trùng.');
+      }
+    } else if (ol.available && (st.available || st.starting || st.serviceActive)) {
+      await stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => {});
+      await syncLocalStrataInPool(null, { enabled: false }).catch(() => {});
+      invalidateSystemProfileCache();
+      console.log('[Local AI Guard] Phát hiện chạy trùng Ollama + Strata ở chế độ Auto -> đã dừng Strata (:11435).');
+    }
+  };
+  if (process.env.TUNLINK_DISABLE_ENGINE_RECONCILE !== '1') {
+    setTimeout(() => {
+      reconcileLocalEngineOnStartup().catch(() => {});
+    }, 3500).unref();
+  }
   if (process.env.TUNLINK_DISABLE_AUTOUPDATE !== '1') {
     updater.start();
   }
@@ -16301,7 +16455,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   console.log(`  Đã liên kết : ${linkedCount} máy`);
   console.log(`  Auto-Update : ${config.autoUpdate !== false ? `Bật (mỗi ${config.autoUpdateIntervalMin || 10} phút)` : 'Tắt'}`);
   console.log(`  Inbox File  : ${config.inboxDir}`);
-  console.log(`  GPU / RAM   : ${profile.gpu.name} (${profile.gpu.vramGb} GB VRAM) • ${profile.ram.totalGb} GB RAM`);
+  console.log(`  GPU / RAM   : ${profile.gpu.count > 1 ? `[${profile.gpu.count} VGA] ` : ''}${profile.gpu.name} (${profile.gpu.vramGb} GB VRAM) • ${profile.ram.totalGb} GB RAM`);
   console.log(`  Ollama      : ${profile.ollama.available ? profile.ollama.models.map((m) => m.name).join(', ') : 'Chưa chạy'}`);
   console.log('======================================================');
 });

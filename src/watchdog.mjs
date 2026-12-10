@@ -393,11 +393,14 @@ export class MeshWatchdog {
     const expectTunnel = cfg.tunnelMode && cfg.tunnelMode !== 'manual';
     const tunnelOk = !expectTunnel || tunnelSt.status === 'running' || tunnelSt.status === 'starting';
 
+    const prefEngine = String(cfg.preferredLocalEngine || 'auto').toLowerCase();
+    const ollamaExpected = prefEngine !== 'strata' && prefEngine !== 'none';
+
     const issues = [];
     if (this.eventLoopLagMs > 3000) issues.push(`Event-loop chậm ${this.eventLoopLagMs}ms`);
     if (hungTask) issues.push(`Tác vụ treo > ${this.settings.maxTaskHungMin} phút`);
     if (!tunnelOk) issues.push('Cloudflare Tunnel bị văng/dừng');
-    if (this.ollamaWasHealthy && this.localHealth.ollamaOk === false) issues.push('Ollama bị văng/ngừng hoạt động');
+    if (ollamaExpected && this.ollamaWasHealthy && this.localHealth.ollamaOk === false) issues.push('Ollama bị văng/ngừng hoạt động');
 
     const badApps = (this.localHealth.appStates || []).filter((a) => a.crashed || a.frozen);
     for (const a of badApps) {
@@ -411,6 +414,8 @@ export class MeshWatchdog {
       uptimeSec: Math.round(process.uptime()),
       memPct,
       eventLoopLagMs: this.eventLoopLagMs,
+      preferredLocalEngine: prefEngine,
+      ollamaExpected,
       ollamaOk: this.localHealth.ollamaOk,
       tunnelOk,
       hungTask,
@@ -434,18 +439,23 @@ export class MeshWatchdog {
   // =========================================================
   async checkLocalHealth({ allowAutoHeal = true } = {}) {
     const cfg = this.getConfig();
+    const prefEngine = String(cfg.preferredLocalEngine || 'auto').toLowerCase();
+    const ollamaExpected = prefEngine !== 'strata' && prefEngine !== 'none';
     const totalMem = os.totalmem();
     const freeMem = os.freemem();
     const memPct = totalMem > 0 ? Math.round(((totalMem - freeMem) / totalMem) * 100) : 0;
 
-    // 1. Check Ollama liveness
+    // 1. Check Ollama liveness (only track/heal if machine expects Ollama)
     let ollamaOk = false;
     try {
       const r = await fetch(`${cfg.ollamaUrl || 'http://127.0.0.1:11434'}/api/tags`, { signal: AbortSignal.timeout(3000) });
       ollamaOk = r.ok;
-      if (ollamaOk) this.ollamaWasHealthy = true;
+      if (ollamaOk && ollamaExpected) this.ollamaWasHealthy = true;
     } catch {
       ollamaOk = false;
+    }
+    if (!ollamaExpected) {
+      this.ollamaWasHealthy = false;
     }
 
     // 2. Check Cloudflare Tunnel liveness
@@ -500,7 +510,7 @@ export class MeshWatchdog {
 
     // 5. Auto-heal core local services if needed
     if (allowAutoHeal && this.settings.autoHealSelf) {
-      if (this.ollamaWasHealthy && !ollamaOk) {
+      if (ollamaExpected && this.ollamaWasHealthy && !ollamaOk) {
         await this.executeLocalHealAction('restart-ollama', cfg.nodeName);
       }
       if (!tunnelOk) {
@@ -514,7 +524,7 @@ export class MeshWatchdog {
     const hasProblem =
       !tunnelOk ||
       hungTask ||
-      (this.ollamaWasHealthy && !ollamaOk) ||
+      (ollamaExpected && this.ollamaWasHealthy && !ollamaOk) ||
       appStates.some((a) => a.status === 'crashed' || a.status === 'frozen');
 
     this.localHealth = {
@@ -539,6 +549,15 @@ export class MeshWatchdog {
     const act = String(action || 'auto-heal').toLowerCase();
 
     if (act === 'restart-ollama') {
+      const prefEngine = String(cfg.preferredLocalEngine || 'auto').toLowerCase();
+      if (prefEngine === 'strata' || prefEngine === 'none') {
+        return {
+          ok: false,
+          skipped: true,
+          action: act,
+          message: `Máy đang chọn chế độ "${prefEngine}" — Watchdog không tự bật Ollama để tránh chạy trùng gây quá tải.`
+        };
+      }
       try {
         if (process.platform === 'win32') {
           await execFileAsync('taskkill', ['/IM', 'ollama.exe', '/F'], { timeout: 4000, windowsHide: true }).catch(() => {});
@@ -819,7 +838,7 @@ export class MeshWatchdog {
                 let action = 'auto-heal';
                 if (pingData.hungTask) action = 'clear-hung-tasks';
                 else if (pingData.tunnelOk === false) action = 'restart-tunnel';
-                else if (pingData.ollamaOk === false) action = 'restart-ollama';
+                else if (pingData.ollamaExpected !== false && pingData.ollamaOk === false) action = 'restart-ollama';
                 else if ((pingData.watchedApps || []).some((a) => a.crashed || a.frozen)) action = 'restart-apps';
 
                 const healRes = await this.triggerPeerHeal(workingUrl, peerCfg, action, node.nodeName);

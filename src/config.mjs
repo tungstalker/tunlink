@@ -231,6 +231,16 @@ export function loadConfig() {
         parsed.sidebarModules = null;
         changed = true;
       }
+      if (!['auto', 'ollama', 'strata', 'none'].includes(String(parsed.preferredLocalEngine || '').trim().toLowerCase())) {
+        parsed.preferredLocalEngine = 'auto';
+        changed = true;
+      } else {
+        parsed.preferredLocalEngine = String(parsed.preferredLocalEngine).trim().toLowerCase();
+      }
+      if (typeof parsed.strataIdleAutoStopMin !== 'number' || !Number.isFinite(parsed.strataIdleAutoStopMin) || parsed.strataIdleAutoStopMin < 0) {
+        parsed.strataIdleAutoStopMin = 0;
+        changed = true;
+      }
       if ('meshKey' in parsed) { delete parsed.meshKey; changed = true; }
 
       // Migrate trustedPeers to include lanUrl / remoteUrl fields
@@ -281,6 +291,8 @@ export function loadConfig() {
     ollamaNumCtx: 0,
     chatContextMessages: 16,
     aiRole: 'auto',
+    preferredLocalEngine: 'auto',
+    strataIdleAutoStopMin: 0,
     mobilePin: generateMobilePin(),
     mobileSecret: crypto.randomBytes(32).toString('hex'),
     leadAi: { nodeId: '', engine: 'local-ai', model: '' },

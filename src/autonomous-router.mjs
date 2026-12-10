@@ -685,14 +685,14 @@ export function selectSmartComputeStrategy({
   const activeWebChannels = (poolState?.webAiChannels || []).filter((w) => w.enabled);
   const desktopNodes = roster.filter((r) => r.deviceType !== 'mobile' && r.platform !== 'android');
   const ollamaNodes = desktopNodes
-    .filter((r) => r.ollamaAvailable && (r.models?.length || 0) > 0)
+    .filter((r) => String(r.preferredLocalEngine || 'auto').toLowerCase() !== 'none' && r.ollamaAvailable && (r.models?.length || 0) > 0)
     .sort((a, b) => (b.vramGb || 0) - (a.vramGb || 0));
   const cliNodes = desktopNodes.filter((r) => (r.clis?.length || 0) > 0);
   const selfNode = desktopNodes.find((r) => r.isSelf) || desktopNodes[0] || roster[0];
   const strataProviders = activeApis.filter((p) => p.provider === 'strata');
-  const strataRosterNode = desktopNodes.find((r) => Boolean(r.strataAvailable)) || null;
+  const strataRosterNode = desktopNodes.find((r) => String(r.preferredLocalEngine || 'auto').toLowerCase() !== 'none' && Boolean(r.strataAvailable)) || null;
   const hasStrata = Boolean(strataRosterNode || strataProviders.length > 0);
-  const strataTargetNode = strataRosterNode || selfNode || desktopNodes[0] || null;
+  const strataTargetNode = strataRosterNode || desktopNodes.find((r) => String(r.preferredLocalEngine || 'auto').toLowerCase() !== 'none') || selfNode || desktopNodes[0] || null;
   const strataModel = strataRosterNode?.strataModels?.[0] || strataProviders[0]?.model || 'auto';
 
   const quotaGraph = aiPool && typeof aiPool.buildCliQuotaGraph === 'function'
@@ -737,10 +737,22 @@ export function selectSmartComputeStrategy({
     if (matched) {
       let effEngine = preferredLead.engine;
       let effModel = preferredLead.model || matched.activeModel || matched.models?.[0] || '';
-      if (effEngine === 'local-ai' && matched.preferredLocalEngine === 'strata' && matched.strataAvailable && !/\bollama\b/i.test(instruction)) {
+      const matchedPrefLocal = String(matched.preferredLocalEngine || 'auto').toLowerCase();
+      if (matchedPrefLocal === 'none' && (effEngine === 'local-ai' || effEngine === 'strata')) {
+        if (onlineApis.length > 0 && selfNode) {
+          effEngine = 'external-api';
+          effModel = onlineApis[0].model || onlineApis[0].name;
+        } else if (healthyCliNodes.length > 0) {
+          effEngine = 'auto-rotate';
+          effModel = healthyCliNodes[0].bestCli;
+        } else if (activeWebChannels.length > 0) {
+          effEngine = 'web-ai';
+          effModel = activeWebChannels[0].name;
+        }
+      } else if (effEngine === 'local-ai' && matchedPrefLocal === 'strata' && matched.strataAvailable && !/\bollama\b/i.test(instruction)) {
         effEngine = 'strata';
         effModel = matched.strataModels?.[0] || 'auto';
-      } else if (effEngine === 'strata' && matched.preferredLocalEngine === 'ollama' && matched.ollamaAvailable && !intent.wantsStrata) {
+      } else if (effEngine === 'strata' && matchedPrefLocal === 'ollama' && matched.ollamaAvailable && !intent.wantsStrata) {
         effEngine = 'local-ai';
         effModel = matched.activeModel || matched.models?.[0] || '';
       }

@@ -276,12 +276,15 @@ export function buildAiRoster(nodes) {
         ...Object.values(n.agents || {}).filter((a) => a && a.available).map((a) => String(a.id || '').toLowerCase()),
         ...(Array.isArray(n.clis) ? n.clis.map((c) => String(c || '').toLowerCase()) : [])
       ].filter(Boolean)));
+      const prefLocal = String(n.preferredLocalEngine || 'auto').toLowerCase();
       const engines = [];
-      if (n.ollama?.available && (n.ollama.models?.length || 0) > 0) {
-        engines.push('local-ai');
-      }
-      if (n.strata?.available) {
-        engines.push('strata');
+      if (prefLocal !== 'none') {
+        if (n.ollama?.available && (n.ollama.models?.length || 0) > 0) {
+          engines.push('local-ai');
+        }
+        if (n.strata?.available) {
+          engines.push('strata');
+        }
       }
       if ((n.aiPoolSummary?.sharedApiCount || 0) > 0 || (n.aiPoolSummary?.activeApiCount || 0) > 0) {
         engines.push('external-api');
@@ -302,6 +305,7 @@ export function buildAiRoster(nodes) {
       for (const c of cliList) engines.push(c);
       engines.push('shell');
 
+      const gpusList = Array.isArray(n.gpu?.gpus) ? n.gpu.gpus : (Array.isArray(n.gpus) ? n.gpus : []);
       return {
         nodeId: n.nodeId,
         nodeName: n.nodeName,
@@ -312,6 +316,8 @@ export function buildAiRoster(nodes) {
         aiRole: n.aiRole || 'auto',
         preferredLocalEngine: n.preferredLocalEngine || 'auto',
         gpu: n.gpu?.name || 'CPU',
+        gpuCount: Number(n.gpu?.count) || (gpusList.length > 0 ? gpusList.length : (n.gpu?.vramGb > 0 ? 1 : 0)),
+        gpus: gpusList,
         vramGb: n.gpu?.vramGb || 0,
         ramGb: n.ram?.totalGb || 0,
         ollamaAvailable: Boolean(n.ollama?.available),

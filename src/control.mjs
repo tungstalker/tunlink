@@ -40,6 +40,77 @@ async function measureCpuPercent() {
   return Math.max(0, Math.min(100, Math.round((1 - idleDiff / totalDiff) * 100)));
 }
 
+function formatTelemetryGpuNames(gpus = []) {
+  const names = gpus.map((g) => String(g?.name || '').trim()).filter(Boolean);
+  if (names.length === 0) return 'GPU';
+  if (names.length === 1) return names[0];
+  const counts = new Map();
+  for (const name of names) {
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  const entries = Array.from(counts.entries());
+  if (entries.length === 1) return `${entries[0][1]}× ${entries[0][0]}`;
+  return entries.map(([name, cnt]) => (cnt > 1 ? `${cnt}× ${name}` : name)).join(' + ');
+}
+
+function aggregateGpuTelemetryEntries(gpus = []) {
+  if (!Array.isArray(gpus) || gpus.length === 0) return null;
+  const utils = gpus.map((g) => g.utilPercent).filter((v) => Number.isFinite(v));
+  const temps = gpus.map((g) => g.tempC).filter((v) => v != null && Number.isFinite(v));
+  const totalUsed = Math.round(gpus.reduce((s, g) => s + (Number(g.vramUsedGb) || 0), 0) * 10) / 10;
+  const totalCap = Math.round(gpus.reduce((s, g) => s + (Number(g.vramTotalGb) || 0), 0) * 10) / 10;
+  return {
+    count: gpus.length,
+    name: formatTelemetryGpuNames(gpus),
+    utilPercent: utils.length > 0 ? Math.round(utils.reduce((s, v) => s + v, 0) / utils.length) : 0,
+    tempC: temps.length > 0 ? Math.max(...temps) : null,
+    vramUsedGb: totalUsed,
+    vramTotalGb: totalCap,
+    gpus
+  };
+}
+
+export function parseNvidiaSmiTelemetry(stdout = '') {
+  const lines = String(stdout || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return null;
+
+  const gpus = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const parts = lines[i].split(',').map((s) => s.trim());
+    if (parts.length >= 6 && /^\d+$/.test(parts[0])) {
+      const [idxStr, name, util, temp, usedMb, totalMb, powerW, powerLimitW] = parts;
+      const pDraw = Number(powerW);
+      const pLim = Number(powerLimitW);
+      gpus.push({
+        index: Number(idxStr),
+        name: name || `NVIDIA GPU #${idxStr}`,
+        utilPercent: Math.round(Number(util) || 0),
+        tempC: Number.isFinite(Number(temp)) ? Math.round(Number(temp)) : null,
+        vramUsedGb: Math.round(((Number(usedMb) || 0) / 1024) * 10) / 10,
+        vramTotalGb: Math.round(((Number(totalMb) || 0) / 1024) * 10) / 10,
+        powerW: Number.isFinite(pDraw) ? Math.round(pDraw) : null,
+        powerLimitW: Number.isFinite(pLim) ? Math.round(pLim) : null
+      });
+    } else if (parts.length >= 5) {
+      const [name, util, temp, usedMb, totalMb] = parts;
+      gpus.push({
+        index: i,
+        name: name || `NVIDIA GPU #${i}`,
+        utilPercent: Math.round(Number(util) || 0),
+        tempC: Number.isFinite(Number(temp)) ? Math.round(Number(temp)) : null,
+        vramUsedGb: Math.round(((Number(usedMb) || 0) / 1024) * 10) / 10,
+        vramTotalGb: Math.round(((Number(totalMb) || 0) / 1024) * 10) / 10,
+        powerW: null,
+        powerLimitW: null
+      });
+    }
+  }
+  return aggregateGpuTelemetryEntries(gpus);
+}
+
 async function getGpuTelemetry() {
   const smiBins = process.platform === 'win32'
     ? ['nvidia-smi']
@@ -49,24 +120,17 @@ async function getGpuTelemetry() {
     try {
       const { stdout } = await execFileAsync(
         bin,
-        ['--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total', '--format=csv,noheader,nounits'],
+        ['--query-gpu=index,name,utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,power.limit', '--format=csv,noheader,nounits'],
         { timeout: 2500, windowsHide: true }
       );
-      const line = stdout.trim().split(/\r?\n/)[0];
-      if (!line) continue;
-      const [name, util, temp, usedMb, totalMb] = line.split(',').map((s) => s.trim());
-      return {
-        name,
-        utilPercent: Number(util) || 0,
-        tempC: Number(temp) || 0,
-        vramUsedGb: Math.round(((Number(usedMb) || 0) / 1024) * 10) / 10,
-        vramTotalGb: Math.round(((Number(totalMb) || 0) / 1024) * 10) / 10
-      };
+      const parsed = parseNvidiaSmiTelemetry(stdout);
+      if (parsed) return parsed;
     } catch {}
   }
 
   if (process.platform === 'linux' && fs.existsSync('/sys/class/drm')) {
     try {
+      const drmGpus = [];
       for (const entry of fs.readdirSync('/sys/class/drm')) {
         if (!/^card\d+$/.test(entry)) continue;
         const dev = `/sys/class/drm/${entry}/device`;
@@ -80,13 +144,21 @@ async function getGpuTelemetry() {
         const busyPct = fs.existsSync(`${dev}/gpu_busy_percent`)
           ? Number(fs.readFileSync(`${dev}/gpu_busy_percent`, 'utf8').trim()) || 0
           : 0;
-        return {
+        drmGpus.push({
+          index: drmGpus.length,
           name: '',
           utilPercent: busyPct,
           tempC: null,
           vramUsedGb: Math.round((usedBytes / (1024 ** 3)) * 10) / 10,
-          vramTotalGb: Math.round((totalBytes / (1024 ** 3)) * 10) / 10
-        };
+          vramTotalGb: Math.round((totalBytes / (1024 ** 3)) * 10) / 10,
+          powerW: null,
+          powerLimitW: null
+        });
+      }
+      if (drmGpus.length > 0) {
+        const agg = aggregateGpuTelemetryEntries(drmGpus);
+        if (drmGpus.every((g) => !g.name)) agg.name = '';
+        return agg;
       }
     } catch {}
   }

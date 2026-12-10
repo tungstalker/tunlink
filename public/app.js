@@ -954,6 +954,9 @@ function renderAll() {
   document.getElementById('stat-aihub').textContent = meshData.aiHub
     ? `${meshData.aiHub.nodeName} (${meshData.aiHub.model})`
     : 'Chưa có Ollama chạy';
+  if (typeof renderSettingsLocalAiNodes === 'function') {
+    renderSettingsLocalAiNodes(nodes);
+  }
 
   // Version & Auto-Update status (slot-scoped when viewing /2, /3...)
   const focusedSlotNode = getFocusedSlotNode();
@@ -1259,7 +1262,7 @@ function renderAll() {
           </div>
           <div class="node-meta">
             LAN: <code>${lanText}</code>${macLine}${n.online ? ` • RAM: ${n.ram?.totalGb || 0} GB` : ''}${slotLinkLine}${remoteLine}<br/>
-            ${n.online ? `GPU: ${escapeHtml(n.gpu?.name || 'CPU')} (${n.gpu?.vramGb || 0} GB VRAM)` : 'Máy đang tắt — bấm ⚡ Bật máy (Wake-on-LAN) để đánh thức'}
+            ${n.online ? `GPU${Number(n.gpu?.count) > 1 ? ` (${n.gpu.count} VGA)` : ''}: ${escapeHtml(n.gpu?.name || 'CPU')} (${n.gpu?.vramGb || 0} GB VRAM)` : 'Máy đang tắt — bấm ⚡ Bật máy (Wake-on-LAN) để đánh thức'}
           </div>
           <div>${selfTag}${osTag}${otherSwarmTag}${swarmBadges}${lockTag}${tsTag}${rdTag}${cdTag}${agyTag}${models}</div>
           ${peerButtons}
@@ -4170,9 +4173,23 @@ async function loadTelemetry() {
       `<span class="tele-chip">RAM: ${data.ramUsedGb}/${data.ramTotalGb} GB (${data.ramPercent}%)</span>`
     ];
     if (data.gpu) {
-      chips.push(
-        `<span class="tele-chip green">VGA: ${escapeHtml(data.gpu.name || 'GPU')} • ${data.gpu.utilPercent}% • 🌡️ ${data.gpu.tempC}°C • VRAM ${data.gpu.vramUsedGb}/${data.gpu.vramTotalGb} GB</span>`
-      );
+      const gpuList = Array.isArray(data.gpu.gpus) ? data.gpu.gpus : [];
+      if (gpuList.length > 1) {
+        for (const g of gpuList) {
+          const gShort = shortGpuName(g.name || 'GPU');
+          const gTemp = g.tempC != null ? ` • 🌡️ ${g.tempC}°C` : '';
+          chips.push(
+            `<span class="tele-chip green">VGA #${g.index ?? 0}: ${escapeHtml(gShort)} • ${g.utilPercent ?? 0}%${gTemp} • ${g.vramUsedGb ?? 0}/${g.vramTotalGb ?? 0} GB</span>`
+          );
+        }
+        chips.push(
+          `<span class="tele-chip green">Tổng ${gpuList.length} VGA: VRAM ${data.gpu.vramUsedGb}/${data.gpu.vramTotalGb} GB</span>`
+        );
+      } else {
+        chips.push(
+          `<span class="tele-chip green">VGA: ${escapeHtml(data.gpu.name || 'GPU')} • ${data.gpu.utilPercent}% • 🌡️ ${data.gpu.tempC}°C • VRAM ${data.gpu.vramUsedGb}/${data.gpu.vramTotalGb} GB</span>`
+        );
+      }
     }
     if (data.disk?.primary) {
       const d = data.disk.primary;
@@ -5612,14 +5629,22 @@ function renderMobileChatAndSwarm() {
   }
 }
 
+async function nodeControlFetch(targetNodeId, apiPath, opts = {}) {
+  const focused = typeof getFocusedSlotNode === 'function' ? getFocusedSlotNode() : null;
+  if (focused && !focused.isSelf && focused.nodeId === targetNodeId) {
+    return slotApiFetch(apiPath, opts);
+  }
+  return fetch(apiPath, opts);
+}
+
 window.setNodeLocalEngine = async function (nodeId, engine, { syncLeadAi = true, manageRuntime = true } = {}) {
   const cleanEngine = String(engine || 'auto').toLowerCase();
-  const labelMap = { auto: '🤖 Tự động', ollama: '🦙 Ollama (:11434)', strata: '⚡ Strata (:11435)' };
-  if (manageRuntime && (cleanEngine === 'strata' || cleanEngine === 'ollama')) {
-    showToast(`⏳ Đang chuyển phần mềm AI sang ${labelMap[cleanEngine]} (giải phóng VRAM & bật dịch vụ)...`);
+  const labelMap = { auto: '🤖 Tự động', ollama: '🦙 Chỉ Ollama (:11434)', strata: '⚡ Chỉ Strata (:11435)', none: '⛔ Tắt Local AI' };
+  if (manageRuntime && (cleanEngine === 'strata' || cleanEngine === 'ollama' || cleanEngine === 'none')) {
+    showToast(`⏳ Đang áp dụng chế độ ${labelMap[cleanEngine]} (dọn VRAM & đồng bộ tự khởi động)...`);
   }
   try {
-    const res = await slotApiFetch('/api/ai-control/set-local-engine', {
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/set-local-engine', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ targetNodeId: nodeId, engine: cleanEngine, syncLeadAi, manageRuntime })
@@ -5634,6 +5659,9 @@ window.setNodeLocalEngine = async function (nodeId, engine, { syncLeadAi = true,
     }
     if (data.leadAi && meshData?.swarm) meshData.swarm.leadAi = data.leadAi;
     updateHomeDetailHeader(nodeId);
+    if (typeof renderSettingsLocalAiNodes === 'function' && meshData?.nodes) {
+      renderSettingsLocalAiNodes(meshData.nodes);
+    }
     const rtNote = Array.isArray(data.runtimeActions) && data.runtimeActions.length > 0
       ? ` (${data.runtimeActions.join(' • ')})`
       : '';
@@ -5656,7 +5684,7 @@ window.installStrataOnNode = async function (nodeId, btnEl = null) {
   }
   showToast('⚡ Đang cài đặt & khởi chạy Strata AI (:11435 --access lan)...');
   try {
-    const res = await slotApiFetch('/api/mesh/machine/software/install', {
+    const res = await nodeControlFetch(nodeId, '/api/mesh/machine/software/install', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ targetNodeId: nodeId, id: 'strata' })
@@ -5685,7 +5713,7 @@ window.startStrataOnNode = async function (nodeId, btnEl = null) {
     btnEl.textContent = '⏳ Đang bật Strata...';
   }
   try {
-    const res = await slotApiFetch('/api/ai-control/start-strata', {
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/start-strata', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ targetNodeId: nodeId })
@@ -5693,7 +5721,11 @@ window.startStrataOnNode = async function (nodeId, btnEl = null) {
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Không khởi động được Strata AI');
     const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
-    if (targetNode && data.strata) targetNode.strata = data.strata;
+    if (targetNode) {
+      targetNode.preferredLocalEngine = 'strata';
+      if (data.strata) targetNode.strata = data.strata;
+      if (data.ollama) targetNode.ollama = data.ollama;
+    }
     showToast(`✅ ${data.message || 'Đã bật Strata AI (:11435)!'}`);
     await fetchMesh();
     if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
@@ -5707,6 +5739,38 @@ window.startStrataOnNode = async function (nodeId, btnEl = null) {
   }
 };
 
+window.stopStrataOnNode = async function (nodeId, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = '⏳ Đang tắt Strata...';
+  }
+  try {
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/stop-strata', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Không dừng được Strata AI');
+    const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+    if (targetNode) {
+      if (data.preferredLocalEngine) targetNode.preferredLocalEngine = data.preferredLocalEngine;
+      if (data.strata) targetNode.strata = data.strata;
+    }
+    showToast(`🛑 ${data.message || 'Đã tắt Strata AI & tắt tự khởi động cùng máy!'}`);
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      if (btnEl.textContent === '⏳ Đang tắt Strata...') btnEl.textContent = origText;
+    }
+  }
+};
+
 window.toggleStrataIdleAutoStop = async function (nodeId, nextMinutes, btnEl = null) {
   const origText = btnEl ? btnEl.textContent : '';
   const mins = Math.max(0, Math.round(Number(nextMinutes) || 0));
@@ -5715,7 +5779,7 @@ window.toggleStrataIdleAutoStop = async function (nodeId, nextMinutes, btnEl = n
     btnEl.textContent = '⏳ Đang lưu...';
   }
   try {
-    const res = await slotApiFetch('/api/ai-control/set-strata-idle', {
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/set-strata-idle', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ targetNodeId: nodeId, idleMinutes: mins })
@@ -14299,11 +14363,100 @@ function homeBarClass(pct) {
 }
 
 function shortGpuName(raw) {
-  return String(raw || 'Tích hợp')
-    .replace(/^NVIDIA\s+GeForce\s+/i, '')
-    .replace(/^AMD\s+Radeon\s+/i, 'Radeon ')
-    .replace(/^Intel\(R\)\s+/i, 'Intel ')
-    .trim();
+  const parts = String(raw || 'Tích hợp')
+    .split(/\s*\+\s*/)
+    .map((part) =>
+      part
+        .replace(/^(\d+×\s*)?NVIDIA\s+GeForce\s+/i, '$1')
+        .replace(/^(\d+×\s*)?AMD\s+Radeon\s+/i, '$1Radeon ')
+        .replace(/^(\d+×\s*)?Intel\(R\)\s+/i, '$1Intel ')
+        .trim()
+    )
+    .filter(Boolean);
+  return parts.length > 0 ? parts.join(' + ') : 'Tích hợp';
+}
+
+function renderSettingsLocalAiNodes(nodes) {
+  const listEl = document.getElementById('settings-local-ai-nodes-list');
+  const pillEl = document.getElementById('settings-local-ai-summary-pill');
+  if (!listEl) return;
+
+  const desktopNodes = (Array.isArray(nodes) ? nodes : []).filter(
+    (n) => n && n.platform !== 'android' && n.deviceType !== 'mobile' && n.deviceType !== 'browser'
+  );
+  if (desktopNodes.length === 0) {
+    listEl.innerHTML = '<p class="muted small-text">Chưa có máy tính nào trong Swarm.</p>';
+    if (pillEl) {
+      pillEl.textContent = '0 máy';
+      pillEl.className = 'pill pill-idle';
+    }
+    return;
+  }
+
+  let dualCount = 0;
+  listEl.innerHTML = desktopNodes
+    .map((n) => {
+      const pref = String(n.preferredLocalEngine || 'auto').toLowerCase();
+      const ollamaOn = Boolean(n.ollama?.available);
+      const strataOn = Boolean(n.strata?.available);
+      const strataStarting = Boolean(n.strata?.starting);
+      const strataInstalled = Boolean(n.strata?.installed || strataOn || strataStarting);
+      const dualOn = ollamaOn && (strataOn || strataStarting);
+      if (dualOn) dualCount += 1;
+
+      const gpuCount = Number(n.gpu?.count) || (Array.isArray(n.gpu?.gpus) ? n.gpu.gpus.length : (n.gpu?.vramGb > 0 ? 1 : 0));
+      const gpuLabel = n.gpu?.name
+        ? `${gpuCount > 1 ? `${gpuCount}× VGA: ` : ''}${shortGpuName(n.gpu.name)} (${n.gpu.vramGb || 0} GB VRAM)`
+        : 'CPU';
+      const slotTag = n.slot ? `<span class="node-slot-tag">/${n.slot}</span> ` : '';
+      const selfTag = n.isSelf ? ' <span class="tag tag-blue">Máy này</span>' : '';
+      const statusTag = !n.online
+        ? '<span class="pill pill-off">Offline</span>'
+        : dualOn
+        ? '<span class="pill pill-warn">⚠️ Đang chạy cả 2 (Ollama + Strata)</span>'
+        : strataOn
+        ? '<span class="pill pill-ok">⚡ Strata đang chạy</span>'
+        : ollamaOn
+        ? '<span class="pill pill-ok">🦙 Ollama đang chạy</span>'
+        : '<span class="pill pill-idle">💤 Local AI đang nghỉ</span>';
+
+      const safeId = escapeJsAttr(n.nodeId);
+      const syncLead = Boolean(n.isSelf || n.nodeId === meshData?.swarm?.leadAi?.nodeId);
+      const btnCls = (val) => (pref === val ? 'btn btn-primary btn-xs' : 'btn btn-secondary btn-xs');
+
+      return `
+        <div class="node-item ${n.online ? '' : 'offline'}" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="node-top" style="flex-wrap:wrap;gap:8px;">
+            <span class="node-title">${slotTag}${escapeHtml(n.nodeName || n.nodeId)}${selfTag}</span>
+            ${statusTag}
+          </div>
+          <div class="node-meta">
+            🎮 ${escapeHtml(gpuLabel)} • 🧠 RAM ${n.ram?.totalGb || 0} GB •
+            🦙 Ollama: <strong>${ollamaOn ? 'Bật' : 'Tắt'}</strong> •
+            ⚡ Strata: <strong>${strataOn ? 'Bật (:11435)' : (strataStarting ? 'Đang nạp...' : (strataInstalled ? 'Tắt (không tự mở khi boot)' : 'Chưa cài'))}</strong>
+          </div>
+          ${n.online ? `
+            <div class="btn-group" style="flex-wrap:wrap;">
+              <button type="button" class="${btnCls('ollama')}" onclick="setNodeLocalEngine('${safeId}', 'ollama', { manageRuntime: true, syncLeadAi: ${syncLead} })">🦙 Chỉ Ollama (Tắt Strata)</button>
+              <button type="button" class="${btnCls('strata')}" ${!strataInstalled ? 'disabled title="Máy chưa cài Strata AI"' : ''} onclick="setNodeLocalEngine('${safeId}', 'strata', { manageRuntime: true, syncLeadAi: ${syncLead} })">⚡ Chỉ Strata (Tắt Ollama)</button>
+              <button type="button" class="${btnCls('none')}" onclick="setNodeLocalEngine('${safeId}', 'none', { manageRuntime: true, syncLeadAi: ${syncLead} })">⛔ Tắt Local AI</button>
+              <button type="button" class="${btnCls('auto')}" onclick="setNodeLocalEngine('${safeId}', 'auto', { manageRuntime: true, syncLeadAi: ${syncLead} })">🤖 Tự động</button>
+              ${(strataOn || strataStarting) ? `<button type="button" class="btn btn-warn-xs btn-xs" onclick="stopStrataOnNode('${safeId}', this)">🛑 Dừng ngay Strata</button>` : ''}
+            </div>
+          ` : '<span class="muted small-text">Máy đang offline — sẽ tự đồng bộ theo cài đặt khi kết nối lại.</span>'}
+        </div>`;
+    })
+    .join('');
+
+  if (pillEl) {
+    if (dualCount > 0) {
+      pillEl.textContent = `⚠️ ${dualCount} máy chạy trùng 2 động cơ`;
+      pillEl.className = 'pill pill-warn';
+    } else {
+      pillEl.textContent = `✅ ${desktopNodes.length} máy tách bạch`;
+      pillEl.className = 'pill pill-ok';
+    }
+  }
 }
 
 function schedulePeerTelemetryFallback(node) {
@@ -14795,6 +14948,10 @@ function renderHomeMachineTiles(nodes) {
       : (ramTotal > 0 ? Math.round((ramUsed / ramTotal) * 100) : 0);
 
     const gpuName = t?.gpu?.name || n.gpu?.name || (isMobile ? 'Mobile GPU' : 'Tích hợp');
+    const gpusList = (Array.isArray(t?.gpu?.gpus) && t.gpu.gpus.length > 0)
+      ? t.gpu.gpus
+      : (Array.isArray(n.gpu?.gpus) ? n.gpu.gpus : []);
+    const gpuCount = Number(t?.gpu?.count ?? n.gpu?.count) || (gpusList.length > 0 ? gpusList.length : (n.gpu?.vramGb > 0 ? 1 : 0));
     const gpuUtil = t?.gpu && Number.isFinite(Number(t.gpu.utilPercent)) ? Number(t.gpu.utilPercent) : null;
     const gpuTemp = t?.gpu && t.gpu.tempC != null && Number.isFinite(Number(t.gpu.tempC)) ? Number(t.gpu.tempC) : null;
     const vramTotal = Number(t?.gpu?.vramTotalGb ?? n.gpu?.vramGb) || 0;
@@ -14860,6 +15017,8 @@ function renderHomeMachineTiles(nodes) {
       ramTotal,
       ramPct,
       gpuName,
+      gpuCount,
+      gpusList,
       gpuUtil,
       gpuTemp,
       vramUsed,
@@ -14925,10 +15084,20 @@ function renderHomeMachineTiles(nodes) {
 
     const gpuShort = shortGpuName(m.gpuName);
     const gpuValText = m.vramTotal > 0
-      ? `${escapeHtml(gpuShort)}${m.gpuUtil != null ? ` • ${m.gpuUtil}%` : ''} • ${m.vramUsed}/${m.vramTotal} GB`
+      ? `${m.gpuCount > 1 ? `(${m.gpuCount} VGA) ` : ''}${escapeHtml(gpuShort)}${m.gpuUtil != null ? ` • ${m.gpuUtil}%` : ''} • ${m.vramUsed}/${m.vramTotal} GB`
       : escapeHtml(gpuShort);
     const gpuTempBadge = m.gpuTemp != null
       ? `<span class="hmc-temp ${homeTempClass(m.gpuTemp)}">🌡️ ${m.gpuTemp}°C</span>`
+      : '';
+    const multiGpuDetailHtml = m.gpusList && m.gpusList.length > 1
+      ? `<div class="muted" style="font-size:0.72rem;margin-top:3px;line-height:1.35;">${m.gpusList.map((g) => {
+          const gName = shortGpuName(g.name || 'GPU');
+          const cap = g.vramTotalGb ?? g.vramGb ?? 0;
+          const used = g.vramUsedGb != null ? `${g.vramUsedGb}/${cap} GB` : `${cap} GB`;
+          const util = g.utilPercent != null ? ` • ${g.utilPercent}%` : '';
+          const temp = g.tempC != null ? ` • ${g.tempC}°C` : '';
+          return `#${g.index ?? 0}: ${escapeHtml(gName)} (${used}${util}${temp})`;
+        }).join('<br/>')}</div>`
       : '';
 
     const diskValText = m.primaryDisk
@@ -15179,6 +15348,7 @@ function renderHomeMachineTiles(nodes) {
               <span class="hmc-metric-val">${gpuValText}${gpuTempBadge}</span>
             </div>
             <div class="hmc-bar"><div class="hmc-bar-fill ${homeBarClass(m.vramPct)}" style="width:${m.online ? m.vramPct : 0}%"></div></div>
+            ${multiGpuDetailHtml}
           </div>
 
           <div class="hmc-metric">
@@ -15460,33 +15630,37 @@ function updateHomeDetailHeader(nodeId) {
       const strataBtn = document.getElementById('btn-detail-install-strata');
       if (strataBtn) {
         if (strataRunning) {
-          strataBtn.textContent = '✅ Strata :11435 Đang chạy';
-          strataBtn.className = 'btn btn-secondary btn-xs';
-          strataBtn.disabled = true;
-          strataBtn.title = `Strata AI đang chạy song song tại ${node.strata?.baseUrl || ':11435'}`;
-          strataBtn.onclick = null;
-        } else if (node.strata?.starting) {
-          strataBtn.textContent = '⏳ Strata đang tải/khởi động...';
-          strataBtn.className = 'btn btn-secondary btn-xs';
+          strataBtn.textContent = '🛑 Tắt Strata (:11435)';
+          strataBtn.className = 'btn btn-warn-xs btn-xs';
           strataBtn.disabled = false;
-          strataBtn.title = node.strata.statusDetail || 'Strata đang tải hoặc nạp model trên nền (:11435)...';
-          strataBtn.onclick = () => {
-            showToast(`⏳ Strata đang chạy nền: ${node.strata?.statusDetail || 'đang tải/nạp model...'}`);
-            fetchMesh();
-          };
+          strataBtn.title = `Strata AI đang chạy tại ${node.strata?.baseUrl || ':11435'} — bấm để dừng và tắt tự khởi động cùng máy`;
+          strataBtn.onclick = () => window.stopStrataOnNode(node.nodeId, strataBtn);
+        } else if (node.strata?.starting) {
+          strataBtn.textContent = '🛑 Dừng Strata đang nạp...';
+          strataBtn.className = 'btn btn-warn-xs btn-xs';
+          strataBtn.disabled = false;
+          strataBtn.title = `${node.strata.statusDetail || 'Strata đang tải hoặc nạp model trên nền (:11435)'} — bấm để hủy & tắt tự khởi động`;
+          strataBtn.onclick = () => window.stopStrataOnNode(node.nodeId, strataBtn);
         } else if (strataInstalled) {
           strataBtn.textContent = '▶️ Bật Strata (:11435)';
           strataBtn.className = 'btn btn-accent btn-xs';
           strataBtn.disabled = false;
-          strataBtn.title = 'Khởi động dịch vụ nền Strata AI ở cổng 11435 (--access lan)';
+          strataBtn.title = 'Khởi động dịch vụ nền Strata AI ở cổng 11435 (--access lan) và tự dừng Ollama để tránh quá tải';
           strataBtn.onclick = () => window.startStrataOnNode(node.nodeId, strataBtn);
         } else {
           strataBtn.textContent = '⚡ Cài Strata AI (:11435)';
           strataBtn.className = 'btn btn-accent btn-xs';
           strataBtn.disabled = false;
-          strataBtn.title = 'Cài đặt và bật Strata AI (:11435 --access lan) trực tiếp trên máy này';
+          strataBtn.title = 'Cài đặt Strata AI (:11435 --access lan) trên máy này';
           strataBtn.onclick = () => window.installStrataOnNode(node.nodeId, strataBtn);
         }
+      }
+
+      const dualWarnEl = document.getElementById('home-detail-dual-engine-warn');
+      if (dualWarnEl) {
+        const bothRunning = Boolean(node.ollama?.available && (strataRunning || node.strata?.starting));
+        dualWarnEl.classList.toggle('hidden', !bothRunning);
+        dualWarnEl.textContent = bothRunning ? '⚠️ Đang chạy cả Ollama & Strata — nên chọn 1 động cơ!' : '';
       }
 
       const autoSleepBtn = document.getElementById('btn-detail-strata-auto-sleep');

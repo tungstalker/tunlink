@@ -4,6 +4,7 @@ set -euo pipefail
 STRATA_PORT="${STRATA_PORT:-11435}"
 STRATA_ACCESS="${STRATA_ACCESS:-lan}"
 STRATA_EXTRA_ARGS="${STRATA_EXTRA_ARGS:-}"
+STRATA_AUTOSTART="${STRATA_AUTOSTART:-0}"
 CHECK_ONLY=0
 
 if [[ "${1:-}" == "--check" || "${1:-}" == "--dry-run" ]]; then
@@ -78,8 +79,14 @@ Environment=PATH=$HOME/.local/bin:$HOME/.strata/bin:/usr/local/bin:/usr/bin:/bin
 WantedBy=default.target
 EOF
   systemctl --user daemon-reload
-  systemctl --user enable --now strata.service
-  echo "[OK] Started systemd user service: strata.service"
+  if [[ "$STRATA_AUTOSTART" == "1" ]]; then
+    systemctl --user enable --now strata.service
+    echo "[OK] Enabled & started systemd user service: strata.service (autostart ON)"
+  else
+    systemctl --user disable strata.service >/dev/null 2>&1 || true
+    systemctl --user start --no-block strata.service
+    echo "[OK] Started systemd user service: strata.service (autostart OFF — controlled by TunLink)"
+  fi
 else
   if pgrep -f "${STRATA_BIN}.*--port ${STRATA_PORT}" >/dev/null 2>&1; then
     echo "[OK] Strata already running on port ${STRATA_PORT}."

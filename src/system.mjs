@@ -219,12 +219,100 @@ function cleanPciGpuName(desc = '', vendor = '') {
   return model;
 }
 
+export function formatMultiGpuName(devices = []) {
+  const names = (Array.isArray(devices) ? devices : [])
+    .map((d) => String(d?.name || d || '').trim())
+    .filter(Boolean);
+  if (names.length === 0) return 'Integrated / CPU Only';
+  if (names.length === 1) return names[0];
+
+  const counts = new Map();
+  for (const name of names) {
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  const entries = Array.from(counts.entries());
+  if (entries.length === 1) {
+    return `${entries[0][1]}× ${entries[0][0]}`;
+  }
+  return entries
+    .map(([name, cnt]) => (cnt > 1 ? `${cnt}× ${name}` : name))
+    .join(' + ');
+}
+
+export function aggregateGpuDevices(devices = []) {
+  const rawList = Array.isArray(devices) ? devices : [];
+  const gpus = rawList
+    .filter((d) => d && String(d.name || '').trim())
+    .map((d, idx) => ({
+      index: Number.isFinite(Number(d.index)) ? Number(d.index) : idx,
+      name: String(d.name).trim(),
+      vramGb: Math.round((Number(d.vramGb) || 0) * 10) / 10,
+      vendor: String(d.vendor || 'Other').trim() || 'Other',
+      pciBusId: String(d.pciBusId || d.slot || '').trim()
+    }));
+
+  if (gpus.length === 0) {
+    return { name: 'Integrated / CPU Only', vramGb: 0, vendor: 'None', count: 0, gpus: [] };
+  }
+
+  const totalVramGb = Math.round(gpus.reduce((sum, g) => sum + (g.vramGb || 0), 0) * 10) / 10;
+  const allVendors = Array.from(new Set(gpus.map((g) => g.vendor).filter(Boolean)));
+  const majorVendors = allVendors.filter((v) => v !== 'None' && v !== 'Other');
+  const vendor = (majorVendors.length > 0 ? majorVendors : allVendors).join(', ') || 'Other';
+
+  return {
+    name: formatMultiGpuName(gpus),
+    vramGb: totalVramGb,
+    vendor,
+    count: gpus.length,
+    gpus
+  };
+}
+
+export function parseNvidiaSmiInventory(stdout = '') {
+  const lines = String(stdout || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return null;
+
+  const devices = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const parts = lines[i].split(',').map((s) => s.trim());
+    if (parts.length >= 3 && /^\d+$/.test(parts[0])) {
+      const idx = Number(parts[0]);
+      const name = parts[1] || 'NVIDIA GPU';
+      const vramMb = parseInt(parts[2], 10) || 0;
+      const pciBusId = parts[3] || '';
+      devices.push({
+        index: idx,
+        name,
+        vramGb: Math.round((vramMb / 1024) * 10) / 10,
+        vendor: 'NVIDIA',
+        pciBusId
+      });
+    } else if (parts.length >= 2) {
+      const name = parts[0] || 'NVIDIA GPU';
+      const vramMb = parseInt(parts[1], 10) || 0;
+      devices.push({
+        index: i,
+        name,
+        vramGb: Math.round((vramMb / 1024) * 10) / 10,
+        vendor: 'NVIDIA',
+        pciBusId: parts[2] || ''
+      });
+    }
+  }
+  return devices.length > 0 ? aggregateGpuDevices(devices) : null;
+}
+
 async function detectLinuxGpuFallback() {
   const drmCards = readLinuxDrmCards();
 
-  // 1. Check /proc/driver/nvidia/gpus/*/information
+  // 1. Read ALL /proc/driver/nvidia/gpus/*/information keyed by normalized PCI slot
   const nvidiaProcDir = '/proc/driver/nvidia/gpus';
-  let procNvidiaName = '';
+  const procNvidiaBySlot = new Map();
+  let firstProcNvidiaName = '';
   if (fs.existsSync(nvidiaProcDir)) {
     try {
       for (const slot of fs.readdirSync(nvidiaProcDir)) {
@@ -233,8 +321,12 @@ async function detectLinuxGpuFallback() {
           const txt = fs.readFileSync(infoPath, 'utf8');
           const m = txt.match(/Model:\s*(.+)/i);
           if (m && m[1]) {
-            procNvidiaName = m[1].trim();
-            break;
+            const modelName = m[1].trim();
+            if (!firstProcNvidiaName) firstProcNvidiaName = modelName;
+            const normSlot = slot.trim().toLowerCase();
+            procNvidiaBySlot.set(normSlot, modelName);
+            const shortSlot = normSlot.replace(/^0000:/, '');
+            procNvidiaBySlot.set(shortSlot, modelName);
           }
         }
       }
@@ -264,52 +356,92 @@ async function detectLinuxGpuFallback() {
     else if (/\b(amd|ati|radeon)\b/i.test(desc)) { vendor = 'AMD'; vendorHex = '0x1002'; }
     else if (/intel/i.test(desc)) { vendor = 'Intel'; vendorHex = '0x8086'; }
 
+    const isDiscrete =
+      vendor === 'NVIDIA' ||
+      vendor === 'AMD' ||
+      /3D controller/i.test(kind) ||
+      /geforce|rtx|gtx|quadro|tesla|radeon|rx\s*\d|arc\s*a\d/i.test(desc);
+
     let score = 0;
     if (vendor === 'NVIDIA' || vendor === 'AMD') score += 100;
     else if (vendor === 'Intel') score += 30;
     if (/3D controller/i.test(kind)) score += 25;
     if (/geforce|rtx|gtx|quadro|tesla|radeon|rx\s*\d|arc\s*a\d/i.test(desc)) score += 30;
 
-    const matchingDrm = drmCards.find((c) => (c.pciSlot && c.pciSlot.endsWith(slot)) || (vendorHex && c.vendor === vendorHex));
-    let vramGb = matchingDrm?.vramGb || 0;
-    let name = (vendor === 'NVIDIA' && procNvidiaName) ? procNvidiaName : cleanPciGpuName(desc, vendor);
+    const slotLower = slot.toLowerCase();
+    const matchingDrm =
+      drmCards.find((c) => c.pciSlot && (c.pciSlot.toLowerCase() === slotLower || c.pciSlot.toLowerCase().endsWith(slotLower))) ||
+      (vendorHex && drmCards.filter((c) => c.vendor === vendorHex).length === 1
+        ? drmCards.find((c) => c.vendor === vendorHex)
+        : null);
+    const vramGb = matchingDrm?.vramGb || 0;
+    const procName = procNvidiaBySlot.get(slotLower) || procNvidiaBySlot.get(slotLower.replace(/^0000:/, '')) || '';
+    let name = (vendor === 'NVIDIA' && procName) ? procName : cleanPciGpuName(desc, vendor);
     if (vendor === 'NVIDIA' && !/nvidia/i.test(name)) name = `NVIDIA ${name}`;
 
-    candidates.push({ slot, vendor, name, vramGb, score });
+    candidates.push({ slot, vendor, name, vramGb, score, isDiscrete });
   }
 
   candidates.sort((a, b) => b.score - a.score);
-  const best = candidates[0];
-  if (best) {
-    if (best.vramGb <= 0 && lspciBinUsed) {
-      try {
-        const { stdout } = await execFileAsync(lspciBinUsed, ['-v', '-s', best.slot], { timeout: 2500 });
-        let maxMb = 0;
-        for (const m of stdout.matchAll(/Memory at [0-9a-f]+ .*?prefetchable.*?\[size=(\d+)([GM])\]/gi)) {
-          const val = Number(m[1]) || 0;
-          const mb = m[2].toUpperCase() === 'G' ? val * 1024 : val;
-          if (mb > maxMb) maxMb = mb;
-        }
-        if (maxMb >= 512) {
-          best.vramGb = Math.round((maxMb / 1024) * 10) / 10;
-        }
-      } catch {}
+  const discreteList = candidates.filter((c) => c.isDiscrete);
+  const selected = discreteList.length > 0 ? discreteList : candidates;
+
+  if (selected.length > 0) {
+    for (const item of selected) {
+      if (item.vramGb <= 0 && lspciBinUsed) {
+        try {
+          const { stdout } = await execFileAsync(lspciBinUsed, ['-v', '-s', item.slot], { timeout: 2500 });
+          let maxMb = 0;
+          for (const m of stdout.matchAll(/Memory at [0-9a-f]+ .*?prefetchable.*?\[size=(\d+)([GM])\]/gi)) {
+            const val = Number(m[1]) || 0;
+            const mb = m[2].toUpperCase() === 'G' ? val * 1024 : val;
+            if (mb > maxMb) maxMb = mb;
+          }
+          if (maxMb >= 512) {
+            item.vramGb = Math.round((maxMb / 1024) * 10) / 10;
+          }
+        } catch {}
+      }
     }
-    return { name: best.name, vramGb: best.vramGb, vendor: best.vendor };
+    return aggregateGpuDevices(
+      selected.map((c, idx) => ({
+        index: idx,
+        name: c.name,
+        vramGb: c.vramGb,
+        vendor: c.vendor,
+        pciBusId: c.slot
+      }))
+    );
   }
 
-  if (procNvidiaName) {
-    return {
-      name: /nvidia/i.test(procNvidiaName) ? procNvidiaName : `NVIDIA ${procNvidiaName}`,
-      vramGb: drmCards.find((c) => c.vendor === '0x10de')?.vramGb || 0,
-      vendor: 'NVIDIA'
-    };
+  if (procNvidiaBySlot.size > 0 || firstProcNvidiaName) {
+    const procDevices = [];
+    let idx = 0;
+    const seenSlots = new Set();
+    for (const [slotKey, modelName] of procNvidiaBySlot.entries()) {
+      const baseSlot = slotKey.replace(/^0000:/, '');
+      if (seenSlots.has(baseSlot)) continue;
+      seenSlots.add(baseSlot);
+      const matchingDrm = drmCards.find((c) => c.pciSlot && c.pciSlot.toLowerCase().endsWith(baseSlot));
+      procDevices.push({
+        index: idx++,
+        name: /nvidia/i.test(modelName) ? modelName : `NVIDIA ${modelName}`,
+        vramGb: matchingDrm?.vramGb || drmCards.find((c) => c.vendor === '0x10de')?.vramGb || 0,
+        vendor: 'NVIDIA',
+        pciBusId: slotKey
+      });
+    }
+    if (procDevices.length > 0) return aggregateGpuDevices(procDevices);
   }
 
-  const drmWithVram = drmCards.find((c) => c.vramGb > 0);
-  if (drmWithVram) {
-    const vName = drmWithVram.vendor === '0x1002' ? 'AMD' : drmWithVram.vendor === '0x10de' ? 'NVIDIA' : drmWithVram.vendor === '0x8086' ? 'Intel' : 'GPU';
-    return { name: `${vName} Graphics`, vramGb: drmWithVram.vramGb, vendor: vName };
+  const drmWithVram = drmCards.filter((c) => c.vramGb > 0);
+  if (drmWithVram.length > 0) {
+    return aggregateGpuDevices(
+      drmWithVram.map((c, idx) => {
+        const vName = c.vendor === '0x1002' ? 'AMD' : c.vendor === '0x10de' ? 'NVIDIA' : c.vendor === '0x8086' ? 'Intel' : 'GPU';
+        return { index: idx, name: `${vName} Graphics`, vramGb: c.vramGb, vendor: vName, pciBusId: c.pciSlot };
+      })
+    );
   }
 
   return null;
@@ -325,21 +457,12 @@ export async function detectGpu() {
     try {
       const { stdout } = await execFileAsync(
         bin,
-        ['--query-gpu=name,memory.total', '--format=csv,noheader'],
+        ['--query-gpu=index,name,memory.total,pci.bus_id', '--format=csv,noheader'],
         { timeout: 3000, windowsHide: true }
       );
-      const lines = stdout
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean);
-      if (lines.length > 0) {
-        const [name, mem] = lines[0].split(',').map((s) => s.trim());
-        const vramMb = parseInt(mem, 10) || 0;
-        cachedGpu = {
-          name,
-          vramGb: Math.round((vramMb / 1024) * 10) / 10,
-          vendor: 'NVIDIA'
-        };
+      const parsed = parseNvidiaSmiInventory(stdout);
+      if (parsed && parsed.count > 0) {
+        cachedGpu = parsed;
         return cachedGpu;
       }
     } catch {}
@@ -359,31 +482,50 @@ export async function detectGpu() {
         { timeout: 4000, windowsHide: true }
       );
       const parsed = JSON.parse(stdout || '[]');
-      const list = Array.isArray(parsed) ? parsed : [parsed];
-      const real = list
-        .filter((g) => g?.Name && !/microsoft basic/i.test(g.Name))
-        .sort((a, b) => Number(b?.AdapterRAM || 0) - Number(a?.AdapterRAM || 0))[0];
-      if (real?.Name) {
-        const vramGb = real.AdapterRAM ? Math.round((Number(real.AdapterRAM) / (1024 ** 3)) * 10) / 10 : 0;
-        const vendor = /nvidia/i.test(real.Name) ? 'NVIDIA' : (/amd|radeon/i.test(real.Name) ? 'AMD' : (/intel/i.test(real.Name) ? 'Intel' : 'Other'));
-        cachedGpu = { name: String(real.Name).trim(), vramGb, vendor };
+      const list = (Array.isArray(parsed) ? parsed : [parsed])
+        .filter((g) => g?.Name && !/microsoft basic/i.test(g.Name));
+      const discrete = list.filter((g) => /nvidia|geforce|rtx|gtx|quadro|tesla|amd|radeon|arc\s*a\d/i.test(g.Name));
+      const chosen = (discrete.length > 0 ? discrete : list)
+        .sort((a, b) => Number(b?.AdapterRAM || 0) - Number(a?.AdapterRAM || 0));
+      if (chosen.length > 0) {
+        cachedGpu = aggregateGpuDevices(
+          chosen.map((g, idx) => {
+            const name = String(g.Name).trim();
+            const vramGb = g.AdapterRAM ? Math.round((Number(g.AdapterRAM) / (1024 ** 3)) * 10) / 10 : 0;
+            const vendor = /nvidia/i.test(name) ? 'NVIDIA' : (/amd|radeon/i.test(name) ? 'AMD' : (/intel/i.test(name) ? 'Intel' : 'Other'));
+            return { index: idx, name, vramGb, vendor, pciBusId: '' };
+          })
+        );
         return cachedGpu;
       }
     } catch {}
   } else if (process.platform === 'darwin') {
     try {
       const { stdout } = await execFileAsync('system_profiler', ['SPDisplaysDataType'], { timeout: 4000 });
-      const mName = stdout.match(/Chipset Model:\s*(.+)/i);
-      const mVram = stdout.match(/VRAM[^:]*:\s*(\d+)\s*(GB|MB)/i);
-      if (mName?.[1]) {
+      const blocks = stdout.split(/Chipset Model:\s*/i).slice(1);
+      const macGpus = [];
+      for (let i = 0; i < blocks.length; i += 1) {
+        const blk = blocks[i];
+        const name = (blk.split(/\r?\n/)[0] || '').trim();
+        if (!name) continue;
+        const mVram = blk.match(/VRAM[^:]*:\s*(\d+)\s*(GB|MB)/i);
         const vramGb = mVram ? (mVram[2].toUpperCase() === 'GB' ? Number(mVram[1]) : Math.round((Number(mVram[1]) / 1024) * 10) / 10) : 0;
-        cachedGpu = { name: mName[1].trim(), vramGb, vendor: /apple/i.test(mName[1]) ? 'Apple' : 'Other' };
+        macGpus.push({
+          index: i,
+          name,
+          vramGb,
+          vendor: /apple/i.test(name) ? 'Apple' : (/amd|radeon/i.test(name) ? 'AMD' : 'Other'),
+          pciBusId: ''
+        });
+      }
+      if (macGpus.length > 0) {
+        cachedGpu = aggregateGpuDevices(macGpus);
         return cachedGpu;
       }
     } catch {}
   }
 
-  cachedGpu = { name: 'Integrated / CPU Only', vramGb: 0, vendor: 'None' };
+  cachedGpu = { name: 'Integrated / CPU Only', vramGb: 0, vendor: 'None', count: 0, gpus: [] };
   return cachedGpu;
 }
 
@@ -526,6 +668,7 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
         usedGb: Math.round((totalMemGb - freeMemGb) * 10) / 10
       },
       gpu,
+      gpus: Array.isArray(gpu?.gpus) ? gpu.gpus : [],
       telemetry,
       disk: telemetry?.disk || null,
       ollama,

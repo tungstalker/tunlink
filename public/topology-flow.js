@@ -470,9 +470,15 @@
       const blockTopY = cursorY;
       cursorY += blockHeight + 28;
 
+      const gpusList = Array.isArray(n.gpu?.gpus) ? n.gpu.gpus : [];
+      const gpuCount = Number(n.gpu?.count) || (gpusList.length > 0 ? gpusList.length : (n.gpu?.vramGb > 0 ? 1 : 0));
+      const perGpuNote = gpusList.length > 1
+        ? ` [${gpusList.map((g) => `#${g.index ?? 0} ${g.name} ${g.vramGb || 0}GB`).join(' + ')}]`
+        : '';
+      const gpuLabel = `${gpuCount > 1 ? `${gpuCount}× VGA • ` : ''}${n.gpu?.name || 'CPU'}${n.gpu?.vramGb ? ` (${n.gpu.vramGb}GB VRAM)` : ''}${perGpuNote}`;
       const configuredSummary = services.length > 0
         ? `${services.filter((s) => s.status === 'active').length > 0 ? '⚡ ' : '✅ '}${services.slice(0, 3).map((s) => s.label).join(' • ')}${services.length > 3 ? ` +${services.length - 3}` : ''}`
-        : `${n.gpu?.name || 'CPU'}${n.gpu?.vramGb ? ` • ${n.gpu.vramGb}GB` : ''}`;
+        : `${gpuCount > 1 ? `${gpuCount}× VGA • ` : ''}${n.gpu?.name || 'CPU'}${n.gpu?.vramGb ? ` • ${n.gpu.vramGb}GB` : ''}`;
 
       const strataActiveName = (n.strata?.available && (n.preferredLocalEngine === 'strata' || matN?.activeEngine === 'strata'))
         ? (n.strata?.activeModel || matN?.strataModels?.[0] || 'Strata AI')
@@ -508,7 +514,7 @@
           setupCompliance: matN?.setupCompliance || { ok: true, label: '✅ Đúng tiêu chí setup', detail: `Động cơ: ${n.preferredLocalEngine || 'auto'}` },
           detail: [
             n.online ? '🟢 Online' : '⚪ Offline',
-            `${n.gpu?.name || 'CPU'}${n.gpu?.vramGb ? ` (${n.gpu.vramGb}GB VRAM)` : ''}`,
+            gpuLabel,
             services.length > 0 ? `AI & Phần mềm (${services.length}): ${services.map((s) => `${s.label}${s.status === 'active' ? ' ⚡' : ' ✓'}`).join(', ')}` : ''
           ].filter(Boolean).join(' • ')
         }
