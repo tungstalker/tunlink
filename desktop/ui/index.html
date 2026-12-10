@@ -177,6 +177,11 @@
     <div id="err-box" class="err-banner hidden"></div>
 
     <div id="picker-view" class="hidden">
+      <div id="auto-hub-wrap" class="hidden">
+        <div class="section-title">🐝 Swarm Hub đang tham gia (Tự động kết nối)</div>
+        <div id="auto-hubs" class="hub-list"></div>
+      </div>
+
       <div id="local-hub-wrap" class="hidden">
         <div class="section-title">Máy cục bộ (Localhost)</div>
         <div class="hub-item">
@@ -202,29 +207,62 @@
         <div id="saved-hubs" class="hub-list"></div>
       </div>
 
-      <div style="margin-top:16px;display:flex;justify-content:flex-end;gap:8px;">
-        <button id="btn-retry-boot">↻ Kiểm tra lại Server cục bộ</button>
+      <div style="margin-top:16px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <button class="btn-green hidden" id="btn-auto-hub-mode">🔄 Tự động theo Swarm Hub</button>
+        <button id="btn-retry-boot" style="margin-left:auto;">↻ Kiểm tra lại Server cục bộ</button>
       </div>
     </div>
   </div>
 
   <script>
     const STORAGE_KEY = 'tunlink_desktop_saved_hubs_v1';
+    const HUB_MODE_KEY = 'tunlink_desktop_hub_mode_v1';
+    const MANUAL_HUB_KEY = 'tunlink_desktop_manual_hub_v1';
 
     const bootSpinner = document.getElementById('boot-spinner');
     const bootMsg = document.getElementById('boot-msg');
     const bootMeta = document.getElementById('boot-meta');
     const errBox = document.getElementById('err-box');
     const pickerView = document.getElementById('picker-view');
+    const autoHubWrap = document.getElementById('auto-hub-wrap');
+    const autoHubsEl = document.getElementById('auto-hubs');
     const localHubWrap = document.getElementById('local-hub-wrap');
     const localUrlLabel = document.getElementById('local-url-label');
     const localModeTag = document.getElementById('local-mode-tag');
     const hubInput = document.getElementById('hub-input');
     const savedHubsWrap = document.getElementById('saved-hubs-wrap');
     const savedHubsEl = document.getElementById('saved-hubs');
+    const btnAutoHubMode = document.getElementById('btn-auto-hub-mode');
 
     let bootState = null;
     let pollAttempts = 0;
+
+    function getHubMode() {
+      try {
+        return localStorage.getItem(HUB_MODE_KEY) === 'manual' ? 'manual' : 'auto';
+      } catch {
+        return 'auto';
+      }
+    }
+
+    function setHubMode(mode, manualUrl = '') {
+      try {
+        localStorage.setItem(HUB_MODE_KEY, mode === 'manual' ? 'manual' : 'auto');
+        if (mode === 'manual' && manualUrl) {
+          localStorage.setItem(MANUAL_HUB_KEY, normalizeUrl(manualUrl));
+        } else if (mode === 'auto') {
+          localStorage.removeItem(MANUAL_HUB_KEY);
+        }
+      } catch {}
+    }
+
+    function getManualHubUrl() {
+      try {
+        return normalizeUrl(localStorage.getItem(MANUAL_HUB_KEY) || '');
+      } catch {
+        return '';
+      }
+    }
 
     function sendIpc(payload) {
       if (!window.ipc || typeof window.ipc.postMessage !== 'function') {
@@ -277,6 +315,49 @@
       sendIpc({ cmd: 'navigate_to_url', url: fullUrl });
     }
 
+    function renderAutoHubs(state) {
+      const hubs = Array.isArray(state?.autoHubs) ? state.autoHubs : [];
+      autoHubsEl.innerHTML = '';
+      if (!hubs.length) {
+        autoHubWrap.classList.add('hidden');
+        btnAutoHubMode.classList.add('hidden');
+        return;
+      }
+      autoHubWrap.classList.remove('hidden');
+      btnAutoHubMode.classList.toggle('hidden', getHubMode() === 'auto');
+      for (const h of hubs) {
+        const item = document.createElement('div');
+        item.className = 'hub-item';
+        const left = document.createElement('div');
+        const title = document.createElement('div');
+        title.className = 'hub-url';
+        title.textContent = h.name || h.hubNodeId || 'Swarm Hub';
+        const sub = document.createElement('div');
+        sub.className = 'hub-tag';
+        sub.textContent = [h.lanUrl, h.remoteUrl].filter(Boolean).join(' • ');
+        left.append(title, sub);
+
+        const acts = document.createElement('div');
+        acts.className = 'actions';
+        if (h.lanUrl) {
+          const bLan = document.createElement('button');
+          bLan.className = 'btn-green';
+          bLan.textContent = '🏠 LAN';
+          bLan.onclick = () => { setHubMode('auto'); openHub(h.lanUrl, '/'); };
+          acts.appendChild(bLan);
+        }
+        if (h.remoteUrl) {
+          const bRem = document.createElement('button');
+          bRem.className = 'btn-primary';
+          bRem.textContent = '🌐 Internet';
+          bRem.onclick = () => { setHubMode('auto'); openHub(h.remoteUrl, '/'); };
+          acts.appendChild(bRem);
+        }
+        item.append(left, acts);
+        autoHubsEl.appendChild(item);
+      }
+    }
+
     function renderSavedHubs() {
       const list = loadSavedHubs();
       savedHubsEl.innerHTML = '';
@@ -301,12 +382,12 @@
         const bDash = document.createElement('button');
         bDash.className = 'btn-primary';
         bDash.textContent = '🌐 Mở';
-        bDash.onclick = () => openHub(u, '/');
+        bDash.onclick = () => { setHubMode('manual', u); openHub(u, '/'); };
 
         const bChat = document.createElement('button');
         bChat.className = 'btn-green';
         bChat.textContent = '💬 Chat';
-        bChat.onclick = () => openHub(u, '/chat');
+        bChat.onclick = () => { setHubMode('manual', u); openHub(u, '/chat'); };
 
         const bDel = document.createElement('button');
         bDel.className = 'btn-danger';
@@ -322,6 +403,7 @@
     function showPicker(state) {
       bootSpinner.classList.add('hidden');
       pickerView.classList.remove('hidden');
+      renderAutoHubs(state);
       renderSavedHubs();
 
       if (state.localHealthy) {
@@ -357,6 +439,21 @@
         return;
       }
 
+      const mode = getHubMode();
+      const manualUrl = getManualHubUrl();
+      if (!st.pickerRequested && mode === 'auto' && st.recommendedHubUrl) {
+        const routeTag = st.recommendedHubRoute ? st.recommendedHubRoute.toUpperCase() : 'HUB';
+        bootMsg.textContent = `Đang tự kết nối Swarm Hub ${st.recommendedHubName || ''} (${routeTag})...`;
+        openHub(st.recommendedHubUrl, st.initialPath || '/');
+        return;
+      }
+
+      if (!st.pickerRequested && mode === 'manual' && manualUrl) {
+        bootMsg.textContent = `Đang mở Hub đã chọn (${manualUrl})...`;
+        openHub(manualUrl, st.initialPath || '/');
+        return;
+      }
+
       if (!st.pickerRequested && (st.serverMode === 'attached' || st.serverMode === 'managed') && st.localHealthy) {
         bootMsg.textContent = 'TunLink đã sẵn sàng! Đang mở giao diện...';
         const suffix = st.initialPath || '/';
@@ -376,6 +473,7 @@
         bootMsg.textContent = `Đang khởi động TunLink Server cục bộ... (${Math.ceil(pollAttempts * 0.5)}s)`;
         if (pollAttempts >= 6) {
           pickerView.classList.remove('hidden');
+          renderAutoHubs(st);
           renderSavedHubs();
         }
         setTimeout(() => sendIpc({ cmd: 'get_boot_state' }), 500);
@@ -388,14 +486,30 @@
       showPicker(st);
     };
 
-    document.getElementById('btn-open-local-dash').onclick = () =>
-      openHub(bootState?.localUrl || 'http://127.0.0.1:48788', bootState?.initialPath || '/');
-    document.getElementById('btn-open-local-chat').onclick = () =>
-      openHub(bootState?.localUrl || 'http://127.0.0.1:48788', '/chat');
+    btnAutoHubMode.onclick = () => {
+      setHubMode('auto');
+      if (bootState?.recommendedHubUrl) {
+        openHub(bootState.recommendedHubUrl, bootState?.initialPath || '/');
+      } else {
+        pollAttempts = 0;
+        sendIpc({ cmd: 'get_boot_state', clearPicker: true });
+      }
+    };
+    document.getElementById('btn-open-local-dash').onclick = () => {
+      const u = bootState?.localUrl || 'http://127.0.0.1:48788';
+      setHubMode('manual', u);
+      openHub(u, bootState?.initialPath || '/');
+    };
+    document.getElementById('btn-open-local-chat').onclick = () => {
+      const u = bootState?.localUrl || 'http://127.0.0.1:48788';
+      setHubMode('manual', u);
+      openHub(u, '/chat');
+    };
     document.getElementById('btn-add-open').onclick = () => {
       const u = normalizeUrl(hubInput.value);
       if (!u) return;
       saveHub(u);
+      setHubMode('manual', u);
       renderSavedHubs();
       openHub(u, '/');
     };

@@ -6,6 +6,14 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import {
+  ownSwarmId,
+  ensureSwarmState,
+  addMemberSwarm,
+  setActiveSwarm,
+  autoSelectJoinedSwarmIfOwnEmpty
+} from '../src/swarm-membership.mjs';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 
@@ -179,4 +187,64 @@ test('Server /download routes expose Ubuntu & macOS desktop app installers', asy
     await new Promise((r) => setTimeout(r, 250));
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
+});
+
+test('autoSelectJoinedSwarmIfOwnEmpty switches empty own swarm to member swarm and respects user pin', () => {
+  const cfg = {
+    nodeId: 'node-worker',
+    nodeName: 'Worker-PC',
+    trustedPeers: {
+      'node-hub': {
+        nodeId: 'node-hub',
+        nodeName: 'Main-Hub',
+        lanUrl: 'http://192.168.1.10:48788',
+        pairedAt: '2026-01-01T00:00:00.000Z',
+        swarmIds: []
+      }
+    }
+  };
+  addMemberSwarm(cfg, { hubNodeId: 'node-hub', hubNodeName: 'Main-Hub' });
+  ensureSwarmState(cfg);
+  cfg.swarms['swarm-node-hub'].knownPeers = { 'node-p1': { nodeId: 'node-p1' }, 'node-p2': { nodeId: 'node-p2' } };
+
+  assert.equal(cfg.activeSwarmId, ownSwarmId(cfg));
+  const res = autoSelectJoinedSwarmIfOwnEmpty(cfg);
+  assert.equal(res.switched, true);
+  assert.equal(res.swarmId, 'swarm-node-hub');
+  assert.equal(cfg.activeSwarmId, 'swarm-node-hub');
+
+  // User explicitly pins back to own swarm -> auto-select must respect user choice
+  setActiveSwarm(cfg, ownSwarmId(cfg), { userInitiated: true });
+  assert.equal(cfg.activeSwarmUserPinned, true);
+  const res2 = autoSelectJoinedSwarmIfOwnEmpty(cfg);
+  assert.equal(res2.switched, false);
+  assert.equal(cfg.activeSwarmId, ownSwarmId(cfg));
+});
+
+test('Desktop runtimes & AutoUpdater include Auto-Hub discovery and self-update auto-relaunch', () => {
+  const pySrc = fs.readFileSync(path.join(ROOT_DIR, 'desktop', 'linux', 'tunlink-desktop-gtk.py'), 'utf8');
+  assert.match(pySrc, /discover_auto_hubs/);
+  assert.match(pySrc, /self_update_watcher_loop/);
+  assert.match(pySrc, /--wait-relaunch/);
+  assert.match(pySrc, /recommendedHubUrl/);
+
+  const rustSrc = fs.readFileSync(path.join(ROOT_DIR, 'desktop', 'src-tauri', 'src', 'main.rs'), 'utf8');
+  assert.match(rustSrc, /discover_auto_hubs/);
+  assert.match(rustSrc, /recommended_hub_url/);
+  assert.match(rustSrc, /start_self_update_watcher/);
+
+  const swiftSrc = fs.readFileSync(path.join(ROOT_DIR, 'desktop', 'macos', 'TunLinkApp.swift'), 'utf8');
+  assert.match(swiftSrc, /discoverAutoHubs/);
+  assert.match(swiftSrc, /startSelfUpdateWatcher/);
+  assert.match(swiftSrc, /--wait-relaunch/);
+  assert.match(swiftSrc, /recommendedHubUrl/);
+
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'desktop', 'ui', 'index.html'), 'utf8');
+  assert.match(uiHtml, /tunlink_desktop_hub_mode_v1/);
+  assert.match(uiHtml, /auto-hub-wrap/);
+  assert.match(uiHtml, /recommendedHubUrl/);
+
+  const updaterSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'updater.mjs'), 'utf8');
+  assert.match(updaterSrc, /_syncDesktopAppAfterUpdate/);
+  assert.match(updaterSrc, /compareSemver\(diskVer,\s*runningVer\)\s*>\s*0/);
 });

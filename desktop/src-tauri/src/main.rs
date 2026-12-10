@@ -280,6 +280,12 @@ fn file_fingerprint(path: &Path) -> Option<String> {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        return Some(format!("{}-{}-{}", meta.ino(), meta.len(), mtime));
+    }
+    #[cfg(not(unix))]
     Some(format!("{}-{}", meta.len(), mtime))
 }
 
@@ -399,6 +405,16 @@ struct AppState {
     last_error: Mutex<Option<String>>,
 }
 
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct AutoHubInfo {
+    swarm_id: String,
+    name: String,
+    hub_node_id: String,
+    lan_url: String,
+    remote_url: String,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BootStateResponse {
@@ -410,6 +426,10 @@ struct BootStateResponse {
     app_dir: Option<String>,
     active_base_url: String,
     picker_requested: bool,
+    recommended_hub_url: Option<String>,
+    recommended_hub_name: Option<String>,
+    recommended_hub_route: Option<String>,
+    auto_hubs: Vec<AutoHubInfo>,
     error: Option<String>,
 }
 
@@ -657,6 +677,164 @@ fn probe_local_health(port: u16) -> bool {
     }
     let head = String::from_utf8_lossy(&buf[..n]);
     head.starts_with("HTTP/1.") && head.contains(" 200 ")
+}
+
+fn probe_url_health(base_url: &str, timeout_ms: u64) -> bool {
+    let clean = base_url.trim().trim_end_matches('/');
+    let Ok(parsed) = Url::parse(clean) else {
+        return false;
+    };
+    if parsed.scheme() == "http" {
+        if let (Some(host), Some(port)) = (parsed.host_str(), parsed.port_or_known_default()) {
+            let addr_str = format!("{}:{}", host, port);
+            if let Ok(mut addrs) = std::net::ToSocketAddrs::to_socket_addrs(&addr_str) {
+                if let Some(addr) = addrs.next() {
+                    if let Ok(mut stream) =
+                        TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms.min(800)))
+                    {
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_millis(timeout_ms)));
+                        let req = format!(
+                            "GET /api/health HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                            host
+                        );
+                        if stream.write_all(req.as_bytes()).is_ok() {
+                            let mut buf = [0u8; 256];
+                            if let Ok(n) = stream.read(&mut buf) {
+                                let head = String::from_utf8_lossy(&buf[..n]);
+                                return head.starts_with("HTTP/1.") && head.contains(" 200 ");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    if parsed.scheme() == "https" {
+        let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
+        let health_url = format!("{}/api/health", clean);
+        let mut cmd = Command::new(curl_bin);
+        #[cfg(target_os = "windows")]
+        cmd.arg("--ssl-no-revoke");
+        cmd.args(["-fsS", "--connect-timeout", "1", "--max-time", "2"])
+            .arg(&health_url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        return cmd.status().map(|s| s.success()).unwrap_or(false);
+    }
+    false
+}
+
+fn discover_auto_hubs(
+    app_dir: Option<&PathBuf>,
+) -> (Option<String>, Option<String>, Option<String>, Vec<AutoHubInfo>) {
+    let Some(dir) = app_dir else {
+        return (None, None, None, Vec::new());
+    };
+    let cfg_path = dir.join("data").join("tunlink.config.json");
+    let Ok(raw) = std::fs::read_to_string(&cfg_path) else {
+        return (None, None, None, Vec::new());
+    };
+    let Ok(cfg) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (None, None, None, Vec::new());
+    };
+    let Some(swarms) = cfg.get("swarms").and_then(|v| v.as_object()) else {
+        return (None, None, None, Vec::new());
+    };
+    let Some(trusted) = cfg.get("trustedPeers").and_then(|v| v.as_object()) else {
+        return (None, None, None, Vec::new());
+    };
+    let active_sid = cfg
+        .get("activeSwarmId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    let mut auto_hubs = Vec::new();
+    for (sid, sw) in swarms {
+        if sw.get("role").and_then(|v| v.as_str()) != Some("member") {
+            continue;
+        }
+        let hub_id = sw
+            .get("hubNodeId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let Some(peer) = trusted.get(&hub_id) else {
+            continue;
+        };
+        let mut lan_url = peer
+            .get("lanUrl")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        if lan_url.is_empty() {
+            if let Some(ip) = peer.get("lanIp").and_then(|v| v.as_str()) {
+                let port = peer.get("httpPort").and_then(|v| v.as_u64()).unwrap_or(DEFAULT_PORT as u64);
+                lan_url = format!("http://{}:{}", ip.trim(), port);
+            }
+        }
+        let remote_url = peer
+            .get("remoteUrl")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        if lan_url.is_empty() && remote_url.is_empty() {
+            continue;
+        }
+        let name = sw
+            .get("hubNodeName")
+            .or_else(|| sw.get("name"))
+            .or_else(|| peer.get("nodeName"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(&hub_id)
+            .trim()
+            .to_string();
+        auto_hubs.push(AutoHubInfo {
+            swarm_id: sid.clone(),
+            name,
+            hub_node_id: hub_id,
+            lan_url,
+            remote_url,
+        });
+    }
+
+    auto_hubs.sort_by_key(|h| if h.swarm_id == active_sid { 0 } else { 1 });
+
+    for h in &auto_hubs {
+        if !h.lan_url.is_empty() && probe_url_health(&h.lan_url, 600) {
+            return (
+                Some(h.lan_url.clone()),
+                Some(h.name.clone()),
+                Some("lan".to_string()),
+                auto_hubs,
+            );
+        }
+    }
+    for h in &auto_hubs {
+        if !h.remote_url.is_empty() && probe_url_health(&h.remote_url, 1500) {
+            return (
+                Some(h.remote_url.clone()),
+                Some(h.name.clone()),
+                Some("remote".to_string()),
+                auto_hubs,
+            );
+        }
+    }
+    (None, None, None, auto_hubs)
 }
 
 fn trigger_local_update_check(port: u16) -> String {
@@ -1206,6 +1384,7 @@ fn parse_cli_args() -> CliOptions {
 }
 
 fn build_boot_state(state: &AppState) -> BootStateResponse {
+    let (rec_url, rec_name, rec_route, auto_hubs) = discover_auto_hubs(state.app_dir.as_ref());
     BootStateResponse {
         server_mode: state.server_mode.clone(),
         local_healthy: probe_local_health(state.local_port),
@@ -1218,6 +1397,10 @@ fn build_boot_state(state: &AppState) -> BootStateResponse {
             .map(|p| p.to_string_lossy().to_string()),
         active_base_url: state.active_base_url.lock().unwrap().clone(),
         picker_requested: state.picker_requested.load(Ordering::SeqCst),
+        recommended_hub_url: rec_url,
+        recommended_hub_name: rec_name,
+        recommended_hub_route: rec_route,
+        auto_hubs,
         error: state.last_error.lock().unwrap().clone(),
     }
 }
@@ -1232,6 +1415,7 @@ fn main() {
         unsafe {
             let _ = AttachConsole(0xFFFFFFFF);
         }
+        let (rec_url, rec_name, rec_route, _) = discover_auto_hubs(app_dir.as_ref());
         println!("TunLink Desktop v{} (Tao/Wry)", APP_VERSION);
         println!(
             "AppDir: {}",
@@ -1241,6 +1425,14 @@ fn main() {
                 .unwrap_or_else(|| "none (remote-client mode)".to_string())
         );
         println!("LocalHealth({}): {}", DEFAULT_PORT, already_running);
+        if let Some(u) = rec_url {
+            println!(
+                "RecommendedHub: {} ({}, {})",
+                u,
+                rec_name.unwrap_or_default(),
+                rec_route.unwrap_or_default()
+            );
+        }
         return;
     }
 
@@ -1326,6 +1518,11 @@ fn main() {
 
     if let Some(ref src_exe) = cli.source_exe {
         start_self_update_watcher(state.clone(), src_exe.clone(), event_loop.create_proxy());
+    } else {
+        #[cfg(unix)]
+        if let Ok(cur_exe) = std::env::current_exe() {
+            start_self_update_watcher(state.clone(), cur_exe, event_loop.create_proxy());
+        }
     }
 
     let (win_rgba, win_w, win_h) = decode_png_rgba(include_bytes!("../icons/128x128.png"));

@@ -499,12 +499,162 @@ export class AutoUpdater {
 
   _restoreExecPermissions() {
     if (process.platform === 'win32') return;
-    for (const f of ['start-tunlink.sh', 'setup-ubuntu.sh', 'update-tunlink.sh']) {
+    const relFiles = [
+      'start-tunlink.sh',
+      'setup-ubuntu.sh',
+      'update-tunlink.sh',
+      'uninstall-tunlink.sh',
+      'setup-macos.sh',
+      'uninstall-macos.sh',
+      path.join('desktop', 'linux', 'tunlink-desktop'),
+      path.join('desktop', 'linux', 'tunlink-desktop-gtk.py'),
+      path.join('desktop', 'linux', 'install-ubuntu-app.sh'),
+      path.join('desktop', 'build-linux.sh'),
+      path.join('desktop', 'build-macos.sh')
+    ];
+    for (const f of relFiles) {
       const full = path.join(this.repoDir, f);
       if (fs.existsSync(full)) {
         try { fs.chmodSync(full, 0o755); } catch {}
       }
     }
+  }
+
+  async _syncDesktopAppAfterUpdate(targetVersion = '') {
+    if (process.platform === 'win32') return { synced: false };
+    const homeDir = os.homedir();
+    if (!homeDir) return { synced: false };
+
+    if (process.platform === 'linux') {
+      try {
+        const desktopEntry = path.join(homeDir, '.local', 'share', 'applications', 'tunlink.desktop');
+        const installScript = path.join(this.repoDir, 'desktop', 'linux', 'install-ubuntu-app.sh');
+        if (fs.existsSync(desktopEntry) && fs.existsSync(installScript)) {
+          await execFileAsync('bash', [installScript, '--no-desktop'], {
+            cwd: this.repoDir,
+            timeout: 12000,
+            windowsHide: true
+          }).catch(() => {});
+        }
+      } catch {}
+
+      try {
+        const rustBin = path.join(this.repoDir, 'desktop', 'dist', 'tunlink-desktop-linux');
+        if (fs.existsSync(rustBin)) {
+          const metaRes = await fetch(
+            'https://github.com/tungstalker/tunlink/releases/download/desktop-latest/desktop-version.json',
+            { signal: AbortSignal.timeout(4000), headers: { 'User-Agent': 'TunLink-Updater' } }
+          ).catch(() => null);
+          if (metaRes && metaRes.ok) {
+            const meta = await metaRes.json().catch(() => null);
+            const relVer = String(meta?.version || '').trim();
+            const curVer = targetVersion || this._readLocalPackageVersion();
+            if (relVer && (!curVer || compareSemver(relVer, curVer) >= 0)) {
+              const tarRes = await fetch(
+                'https://github.com/tungstalker/tunlink/releases/download/desktop-latest/TunLink-Desktop-linux-x86_64.tar.gz',
+                { signal: AbortSignal.timeout(30000), headers: { 'User-Agent': 'TunLink-Updater' } }
+              ).catch(() => null);
+              if (tarRes && tarRes.ok) {
+                const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-desk-upd-'));
+                try {
+                  const tarPath = path.join(tmpDir, 'desktop.tar.gz');
+                  fs.writeFileSync(tarPath, Buffer.from(await tarRes.arrayBuffer()));
+                  await execFileAsync('tar', ['-xzf', tarPath, '-C', tmpDir], { timeout: 15000 });
+                  const newBin = path.join(tmpDir, 'tunlink-desktop', 'tunlink-desktop');
+                  if (fs.existsSync(newBin) && fs.statSync(newBin).size > 100000) {
+                    const tmpDst = `${rustBin}.tmp.${process.pid}`;
+                    fs.copyFileSync(newBin, tmpDst);
+                    fs.chmodSync(tmpDst, 0o755);
+                    fs.renameSync(tmpDst, rustBin);
+                    return { synced: true, platform: 'linux-bin', version: relVer };
+                  }
+                } finally {
+                  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+                }
+              }
+            }
+          }
+        }
+      } catch {}
+      return { synced: true, platform: 'linux-gtk' };
+    }
+
+    if (process.platform === 'darwin') {
+      try {
+        const candidates = ['/Applications/TunLink.app', path.join(homeDir, 'Applications', 'TunLink.app')];
+        const installedApp = candidates.find((p) => fs.existsSync(path.join(p, 'Contents', 'Info.plist')));
+        if (!installedApp) return { synced: false };
+
+        let installedVer = '';
+        try {
+          const plist = fs.readFileSync(path.join(installedApp, 'Contents', 'Info.plist'), 'utf8');
+          const m = plist.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/);
+          if (m) installedVer = m[1].trim();
+        } catch {}
+
+        const desiredVer = targetVersion || this._readLocalPackageVersion();
+        if (installedVer && desiredVer && compareSemver(desiredVer, installedVer) <= 0) {
+          return { synced: false, upToDate: true };
+        }
+
+        let updatedBundle = null;
+        const metaRes = await fetch(
+          'https://github.com/tungstalker/tunlink/releases/download/desktop-latest/desktop-version.json',
+          { signal: AbortSignal.timeout(4000), headers: { 'User-Agent': 'TunLink-Updater' } }
+        ).catch(() => null);
+        if (metaRes && metaRes.ok) {
+          const meta = await metaRes.json().catch(() => null);
+          const relVer = String(meta?.version || '').trim();
+          if (relVer && (!installedVer || compareSemver(relVer, installedVer) > 0)) {
+            const zipRes = await fetch(
+              'https://github.com/tungstalker/tunlink/releases/download/desktop-latest/TunLink-Desktop-macos-universal.zip',
+              { signal: AbortSignal.timeout(45000), headers: { 'User-Agent': 'TunLink-Updater' } }
+            ).catch(() => null);
+            if (zipRes && zipRes.ok) {
+              const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-mac-upd-'));
+              try {
+                const zipPath = path.join(tmpDir, 'TunLink-mac.zip');
+                fs.writeFileSync(zipPath, Buffer.from(await zipRes.arrayBuffer()));
+                await execFileAsync('ditto', ['-x', '-k', zipPath, tmpDir], { timeout: 20000 });
+                const extApp = path.join(tmpDir, 'TunLink.app');
+                if (fs.existsSync(path.join(extApp, 'Contents', 'MacOS', 'TunLink'))) {
+                  const stageApp = `${installedApp}.new.${process.pid}`;
+                  const backupApp = `${installedApp}.old.${process.pid}`;
+                  await execFileAsync('cp', ['-R', extApp, stageApp], { timeout: 15000 });
+                  fs.renameSync(installedApp, backupApp);
+                  fs.renameSync(stageApp, installedApp);
+                  try { fs.rmSync(backupApp, { recursive: true, force: true }); } catch {}
+                  await execFileAsync('xattr', ['-dr', 'com.apple.quarantine', installedApp], { timeout: 5000 }).catch(() => {});
+                  updatedBundle = installedApp;
+                }
+              } finally {
+                try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+              }
+            }
+          }
+        }
+
+        if (!updatedBundle) {
+          const buildScript = path.join(this.repoDir, 'desktop', 'build-macos.sh');
+          const builtApp = path.join(this.repoDir, 'desktop', 'dist', 'TunLink.app');
+          if (fs.existsSync(buildScript)) {
+            await execFileAsync('bash', [buildScript], { cwd: this.repoDir, timeout: 120000 }).catch(() => {});
+            if (fs.existsSync(path.join(builtApp, 'Contents', 'MacOS', 'TunLink'))) {
+              const stageApp = `${installedApp}.new.${process.pid}`;
+              const backupApp = `${installedApp}.old.${process.pid}`;
+              await execFileAsync('cp', ['-R', builtApp, stageApp], { timeout: 15000 });
+              fs.renameSync(installedApp, backupApp);
+              fs.renameSync(stageApp, installedApp);
+              try { fs.rmSync(backupApp, { recursive: true, force: true }); } catch {}
+              await execFileAsync('xattr', ['-dr', 'com.apple.quarantine', installedApp], { timeout: 5000 }).catch(() => {});
+              updatedBundle = installedApp;
+            }
+          }
+        }
+        return { synced: Boolean(updatedBundle), platform: 'darwin', appPath: updatedBundle };
+      } catch {}
+    }
+    return { synced: false };
   }
 
   _scheduleRestart() {
@@ -1011,6 +1161,7 @@ export class AutoUpdater {
       this.pendingApply = false;
 
       if (!skipRestart) {
+        await this._syncDesktopAppAfterUpdate(newPkgVer).catch(() => {});
         this._scheduleRestart();
       }
 
@@ -1204,6 +1355,7 @@ export class AutoUpdater {
 
       console.log(`[TunLink Updater] Đã liên kết Git & cập nhật lên ${shortSha} (v${newPkgVer || '?'}, giữ nguyên data/)!`);
       if (!skipRestart) {
+        await this._syncDesktopAppAfterUpdate(newPkgVer).catch(() => {});
         this._scheduleRestart();
       }
 
@@ -1401,6 +1553,7 @@ export class AutoUpdater {
 
       console.log(`[TunLink Updater] Đã cập nhật lên commit ${newHead.stdout} (nguồn: ${this.state.updateSource})! Đang khởi động lại TunLink...`);
       if (!skipRestart) {
+        await this._syncDesktopAppAfterUpdate(newPkgVer).catch(() => {});
         this._scheduleRestart();
       }
 
@@ -1425,6 +1578,24 @@ export class AutoUpdater {
     }
     const shouldBootstrapNonGit = Boolean(forceApply && !info.isGitRepo && info.gitFound && info.status !== 'error');
     if (!info.available && !info.detached && !shouldBootstrapNonGit) {
+      const diskVer = this._readLocalPackageVersion();
+      const runningVer = typeof this.getAppVersion === 'function' ? String(this.getAppVersion() || '').trim() : '';
+      const canRestartStale = (forceApply || this.getConfig().autoUpdate !== false) && !this.isBusy() && !skipRestart;
+      if (diskVer && runningVer && compareSemver(diskVer, runningVer) > 0 && canRestartStale) {
+        this._restoreExecPermissions();
+        await this._syncDesktopAppAfterUpdate(diskVer).catch(() => {});
+        this.state.status = 'restarting';
+        console.log(`[TunLink Updater] Phát hiện phiên bản trên đĩa (v${diskVer}) mới hơn tiến trình đang chạy (v${runningVer}). Tự động khởi động lại...`);
+        this._scheduleRestart();
+        return {
+          ok: true,
+          updated: true,
+          restarting: true,
+          version: diskVer,
+          state: this.getState(),
+          message: `Phát hiện bản v${diskVer} trên đĩa (đang chạy v${runningVer}) — đang khởi động lại TunLink...`
+        };
+      }
       return { ok: true, updated: false, state: info };
     }
     const shouldApply = forceApply || this.getConfig().autoUpdate !== false;

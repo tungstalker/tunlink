@@ -88,6 +88,7 @@ private let desktopBridgeTemplate = """
 struct CliOptions {
     var selfTest = false
     var minimized = false
+    var waitRelaunch = false
     var appDir: URL?
     var joinHub: String?
     var directUrl: String?
@@ -103,6 +104,8 @@ func parseCliArgs() -> CliOptions {
             opts.selfTest = true
         } else if a == "--minimized" || a == "--tray" {
             opts.minimized = true
+        } else if a == "--wait-relaunch" {
+            opts.waitRelaunch = true
         } else if a == "--app-dir", i + 1 < args.count {
             opts.appDir = URL(fileURLWithPath: args[i + 1].trimmingCharacters(in: .whitespacesAndNewlines))
             i += 1
@@ -205,6 +208,88 @@ func probeLocalHealth(port: UInt16 = defaultPort) -> Bool {
     }.resume()
     _ = sem.wait(timeout: .now() + 0.9)
     return ok
+}
+
+func probeUrlHealth(_ baseUrl: String, timeoutSec: TimeInterval = 0.8) -> Bool {
+    let clean = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    guard let url = URL(string: "\(clean)/api/health") else { return false }
+    let sem = DispatchSemaphore(value: 0)
+    var ok = false
+    var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeoutSec)
+    req.httpMethod = "GET"
+    URLSession.shared.dataTask(with: req) { _, resp, _ in
+        if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+            ok = true
+        }
+        sem.signal()
+    }.resume()
+    _ = sem.wait(timeout: .now() + timeoutSec + 0.2)
+    return ok
+}
+
+func discoverAutoHubs(appDir: URL?) -> (String?, String?, String?, [[String: String]]) {
+    guard let dir = appDir else { return (nil, nil, nil, []) }
+    let cfgPath = dir.appendingPathComponent("data/tunlink.config.json")
+    guard let data = try? Data(contentsOf: cfgPath),
+          let cfg = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let swarms = cfg["swarms"] as? [String: Any],
+          let trusted = cfg["trustedPeers"] as? [String: Any] else {
+        return (nil, nil, nil, [])
+    }
+
+    let activeSid = (cfg["activeSwarmId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    var hubs: [[String: String]] = []
+    for (sid, rawSw) in swarms {
+        guard let sw = rawSw as? [String: Any],
+              (sw["role"] as? String) == "member",
+              let hubId = (sw["hubNodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let peer = trusted[hubId] as? [String: Any] else { continue }
+
+        var lanUrl = (peer["lanUrl"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if lanUrl.isEmpty, let ip = peer["lanIp"] as? String, !ip.isEmpty {
+            let port = peer["httpPort"] as? Int ?? Int(defaultPort)
+            lanUrl = "http://\(ip):\(port)"
+        }
+        let remoteUrl = (peer["remoteUrl"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if lanUrl.isEmpty && remoteUrl.isEmpty { continue }
+        let name = (sw["hubNodeName"] as? String ?? sw["name"] as? String ?? peer["nodeName"] as? String ?? hubId).trimmingCharacters(in: .whitespacesAndNewlines)
+        hubs.append([
+            "swarmId": sid,
+            "name": name,
+            "hubNodeId": hubId,
+            "lanUrl": lanUrl,
+            "remoteUrl": remoteUrl
+        ])
+    }
+
+    hubs.sort { ($0["swarmId"] == activeSid ? 0 : 1) < ($1["swarmId"] == activeSid ? 0 : 1) }
+
+    for h in hubs {
+        if let lan = h["lanUrl"], !lan.isEmpty, probeUrlHealth(lan, timeoutSec: 0.6) {
+            return (lan, h["name"], "lan", hubs)
+        }
+    }
+    for h in hubs {
+        if let rem = h["remoteUrl"], !rem.isEmpty, probeUrlHealth(rem, timeoutSec: 1.5) {
+            return (rem, h["name"], "remote", hubs)
+        }
+    }
+    return (nil, nil, nil, hubs)
+}
+
+func bundleFingerprint() -> String {
+    let fm = FileManager.default
+    let exePath = Bundle.main.executablePath ?? CommandLine.arguments[0]
+    let plistPath = Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist").path
+    return [exePath, plistPath].map { p in
+        if let attrs = try? fm.attributesOfItem(atPath: p) {
+            let ino = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+            let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+            let mtime = Int((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)
+            return "\(ino)-\(size)-\(mtime)"
+        }
+        return "missing"
+    }.joined(separator: "|")
 }
 
 func triggerLocalUpdateCheck(port: UInt16 = defaultPort) -> String {
@@ -353,6 +438,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         if serverMode == "managed", let dir = appDir {
             startNodeSupervisor(appDir: dir)
         }
+        startSelfUpdateWatcher()
         setupWindowAndWebView()
         setupStatusBarMenu()
         if !cli.minimized {
@@ -539,6 +625,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         switch cmd {
         case "get_boot_state":
             if (msg["clearPicker"] as? Bool) == true { pickerRequested = false }
+            let (recUrl, recName, recRoute, autoHubs) = discoverAutoHubs(appDir: appDir)
             let boot: [String: Any] = [
                 "serverMode": serverMode,
                 "localHealthy": probeLocalHealth(port: defaultPort),
@@ -548,6 +635,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
                 "appDir": appDir?.path as Any,
                 "activeBaseUrl": activeBaseUrl,
                 "pickerRequested": pickerRequested,
+                "recommendedHubUrl": recUrl as Any,
+                "recommendedHubName": recName as Any,
+                "recommendedHubRoute": recRoute as Any,
+                "autoHubs": autoHubs,
                 "error": lastError as Any
             ]
             if let jsonData = try? JSONSerialization.data(withJSONObject: boot),
@@ -657,6 +748,43 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         }
     }
 
+    func startSelfUpdateWatcher() {
+        DispatchQueue.global(qos: .background).async {
+            let initialFp = bundleFingerprint()
+            while !self.exiting {
+                Thread.sleep(forTimeInterval: 15.0)
+                if self.exiting { break }
+                let curFp = bundleFingerprint()
+                if curFp != initialFp {
+                    Thread.sleep(forTimeInterval: 1.5)
+                    if !self.exiting && bundleFingerprint() == curFp {
+                        self.evalJs("window.__onDesktopUpdateResult && window.__onDesktopUpdateResult('🔄 Phát hiện bản TunLink Desktop mới — đang tự khởi động lại...');")
+                        Thread.sleep(forTimeInterval: 0.6)
+                        self.exiting = true
+                        self.stopManagedChild()
+                        let bundlePath = Bundle.main.bundlePath
+                        let proc = Process()
+                        if bundlePath.hasSuffix(".app") {
+                            proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                            var args = ["-n", bundlePath, "--args", "--wait-relaunch"]
+                            if self.cli.minimized { args.append("--minimized") }
+                            if !self.activeBaseUrl.hasPrefix("http://127.0.0.1:") {
+                                args.append(contentsOf: ["--url", self.activeBaseUrl])
+                            }
+                            proc.arguments = args
+                        } else {
+                            proc.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+                            proc.arguments = ["--wait-relaunch"]
+                        }
+                        try? proc.run()
+                        DispatchQueue.main.async { NSApp.terminate(nil) }
+                        break
+                    }
+                }
+            }
+        }
+    }
+
     func stopManagedChild() {
         if let proc = childProc, proc.isRunning {
             proc.terminate()
@@ -670,10 +798,18 @@ let appDir = resolveTunLinkDir(cliAppDir: cli.appDir)
 let healthy = probeLocalHealth(port: defaultPort)
 
 if cli.selfTest {
+    let (recUrl, recName, recRoute, _) = discoverAutoHubs(appDir: appDir)
     print("TunLink Desktop v\(appVersion()) (Swift/WKWebView)")
     print("AppDir: \(appDir?.path ?? "none (remote-client mode)")")
     print("LocalHealth(\(defaultPort)): \(healthy)")
+    if let u = recUrl {
+        print("RecommendedHub: \(u) (\(recName ?? ""), \(recRoute ?? ""))")
+    }
     exit(0)
+}
+
+if cli.waitRelaunch {
+    Thread.sleep(forTimeInterval: 0.6)
 }
 
 let app = NSApplication.shared

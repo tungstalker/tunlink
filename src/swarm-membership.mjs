@@ -314,7 +314,7 @@ export function getActiveSwarmId(config) {
   return ownId;
 }
 
-export function setActiveSwarm(config, swarmId) {
+export function setActiveSwarm(config, swarmId, options = {}) {
   ensureSwarmState(config);
   const targetId = String(swarmId || '').trim();
   if (!targetId || !config.swarms?.[targetId]) {
@@ -328,10 +328,53 @@ export function setActiveSwarm(config, swarmId) {
   }
 
   config.activeSwarmId = targetId;
+  if (options && options.userInitiated === true) {
+    config.activeSwarmUserPinned = targetId === ownSwarmId(config);
+  }
   const nextSwarm = config.swarms[targetId];
   config.nodeSlots = cloneSlots(nextSwarm.nodeSlots);
   config.nodeSlotsUpdatedAt = Number(nextSwarm.nodeSlotsUpdatedAt) || 0;
   return nextSwarm;
+}
+
+export function autoSelectJoinedSwarmIfOwnEmpty(config) {
+  if (!isPlainObject(config)) return { switched: false };
+  ensureSwarmState(config);
+  const ownId = ownSwarmId(config);
+  if (config.activeSwarmId !== ownId || config.activeSwarmUserPinned === true) {
+    return { switched: false };
+  }
+
+  let ownPeerCount = 0;
+  for (const peerId of Object.keys(config.trustedPeers || {})) {
+    if (getPeerSwarmIds(config, peerId).includes(ownId)) {
+      ownPeerCount += 1;
+    }
+  }
+  if (ownPeerCount > 0) {
+    return { switched: false };
+  }
+
+  const candidates = Object.values(config.swarms || {})
+    .filter((sw) => isPlainObject(sw) && sw.role === 'member' && sw.hubNodeId && config.trustedPeers?.[sw.hubNodeId])
+    .sort((a, b) => {
+      const countA = Object.keys(a.knownPeers || {}).length;
+      const countB = Object.keys(b.knownPeers || {}).length;
+      return countB - countA;
+    });
+
+  if (candidates.length === 0) {
+    return { switched: false };
+  }
+
+  const best = candidates[0];
+  setActiveSwarm(config, best.swarmId);
+  return {
+    switched: true,
+    swarmId: best.swarmId,
+    hubNodeId: best.hubNodeId,
+    hubNodeName: best.hubNodeName || best.name || best.hubNodeId
+  };
 }
 
 export function isNodeInSwarm(config, nodeId, swarmId) {

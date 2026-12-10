@@ -203,7 +203,8 @@ import {
   sharedSwarmIds,
   leaveSwarm,
   renameSwarm,
-  listSwarmViews
+  listSwarmViews,
+  autoSelectJoinedSwarmIfOwnEmpty
 } from './swarm-membership.mjs';
 import { AgentTunnelManager, DesktopOutboundTunnelClient } from './agent-tunnel.mjs';
 import {
@@ -258,7 +259,7 @@ import {
   redactSecretsForPlanning
 } from './local-autoconfig.mjs';
 
-let APP_VERSION = '5.18.49';
+let APP_VERSION = '5.18.50';
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const pkgVer = String(pkg?.version || '').trim();
@@ -493,6 +494,11 @@ const MIME_TYPES = {
 };
 
 let config = loadConfig();
+const autoSwarmRes = autoSelectJoinedSwarmIfOwnEmpty(config);
+if (autoSwarmRes.switched) {
+  saveConfig(config);
+  console.log(`[Swarm] Tự động chuyển từ Swarm trống sang Swarm Hub "${autoSwarmRes.hubNodeName}" (${autoSwarmRes.swarmId}).`);
+}
 // Auto-detect and permanently save this machine's physical NIC MAC address(es) on startup/install!
 function syncSelfMacToConfig() {
   const info = getPhysicalMacInfo();
@@ -10207,7 +10213,7 @@ async function handleRequest(req, res) {
           return sendJson(res, 400, { ok: false, error: 'Thiếu swarmId.' });
         }
         try {
-          setActiveSwarm(config, swarmId);
+          setActiveSwarm(config, swarmId, { userInitiated: true });
           syncNodeSlots(config, saveConfig);
           saveConfig(config);
           return sendJson(res, 200, await buildSwarmMembershipsPayload());

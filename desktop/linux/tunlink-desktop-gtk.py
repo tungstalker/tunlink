@@ -19,7 +19,7 @@ import urllib.request
 from pathlib import Path
 
 DEFAULT_PORT = 48788
-APP_VERSION = "5.18.49"
+APP_VERSION = "5.18.50"
 WINDOW_TITLE = "TunLink — Multi-PC & AI Swarm Portal"
 
 DESKTOP_BRIDGE_TEMPLATE = r"""
@@ -100,6 +100,7 @@ def parse_cli_args(argv):
     opts = {
         "self_test": False,
         "minimized": False,
+        "wait_relaunch": False,
         "app_dir": None,
         "join_hub": None,
         "direct_url": None,
@@ -111,6 +112,8 @@ def parse_cli_args(argv):
             opts["self_test"] = True
         elif a in ("--minimized", "--tray"):
             opts["minimized"] = True
+        elif a == "--wait-relaunch":
+            opts["wait_relaunch"] = True
         elif a == "--app-dir" and i + 1 < len(argv):
             opts["app_dir"] = Path(argv[i + 1].strip())
             i += 1
@@ -379,6 +382,89 @@ def native_download_file(url_str, filename_hint):
     return dest
 
 
+def probe_url_health(base_url: str, timeout_s: float = 0.8) -> bool:
+    clean = (base_url or "").strip().rstrip("/")
+    if not (clean.startswith("http://") or clean.startswith("https://")):
+        return False
+    try:
+        req = urllib.request.Request(f"{clean}/api/health", method="GET")
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            return 200 <= resp.status < 300
+    except Exception:
+        return False
+
+
+def discover_auto_hubs(app_dir):
+    if not app_dir:
+        return (None, None, None, [])
+    cfg_path = Path(app_dir) / "data" / "tunlink.config.json"
+    if not cfg_path.is_file():
+        return (None, None, None, [])
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        return (None, None, None, [])
+
+    swarms = cfg.get("swarms") or {}
+    trusted = cfg.get("trustedPeers") or {}
+    if not isinstance(swarms, dict) or not isinstance(trusted, dict):
+        return (None, None, None, [])
+
+    auto_hubs = []
+    for sid, sw in swarms.items():
+        if not isinstance(sw, dict) or sw.get("role") != "member":
+            continue
+        hub_id = str(sw.get("hubNodeId") or "").strip()
+        peer = trusted.get(hub_id)
+        if not hub_id or not isinstance(peer, dict):
+            continue
+        lan_url = str(peer.get("lanUrl") or "").strip().rstrip("/")
+        if not lan_url and peer.get("lanIp"):
+            lan_url = f"http://{peer['lanIp']}:{peer.get('httpPort') or DEFAULT_PORT}"
+        remote_url = str(peer.get("remoteUrl") or "").strip().rstrip("/")
+        if not lan_url and not remote_url:
+            continue
+        hub_name = str(sw.get("hubNodeName") or sw.get("name") or peer.get("nodeName") or hub_id).strip()
+        auto_hubs.append({
+            "swarmId": str(sid),
+            "name": hub_name,
+            "hubNodeId": hub_id,
+            "lanUrl": lan_url,
+            "remoteUrl": remote_url,
+        })
+
+    if not auto_hubs:
+        return (None, None, None, [])
+
+    active_sid = str(cfg.get("activeSwarmId") or "").strip()
+    auto_hubs.sort(key=lambda h: (0 if h["swarmId"] == active_sid else 1))
+
+    for h in auto_hubs:
+        if h["lanUrl"] and probe_url_health(h["lanUrl"], 0.6):
+            return (h["lanUrl"], h["name"], "lan", auto_hubs)
+    for h in auto_hubs:
+        if h["remoteUrl"] and probe_url_health(h["remoteUrl"], 1.5):
+            return (h["remoteUrl"], h["name"], "remote", auto_hubs)
+    return (None, None, None, auto_hubs)
+
+
+def desktop_files_fingerprint(app_dir):
+    targets = [Path(__file__).resolve()]
+    if app_dir:
+        targets.append(Path(app_dir) / "desktop" / "ui" / "index.html")
+        rust_bin = Path(app_dir) / "desktop" / "dist" / "tunlink-desktop-linux"
+        if rust_bin.is_file():
+            targets.append(rust_bin)
+    parts = []
+    for p in targets:
+        try:
+            st = p.stat()
+            parts.append(f"{p.name}:{st.st_ino}:{st.st_size}:{int(st.st_mtime)}")
+        except Exception:
+            parts.append(f"{p.name}:missing")
+    return "|".join(parts)
+
+
 def resolve_socket_path() -> Path:
     xdg_rt = os.environ.get("XDG_RUNTIME_DIR")
     if xdg_rt and os.path.isdir(xdg_rt):
@@ -386,7 +472,12 @@ def resolve_socket_path() -> Path:
     return Path(f"/tmp/tunlink-desktop-{os.getuid()}.sock")
 
 
-def try_wake_existing_instance(sock_path: Path) -> bool:
+def try_wake_existing_instance(sock_path: Path, wait_relaunch: bool = False) -> bool:
+    if wait_relaunch:
+        for _ in range(25):
+            if not sock_path.exists():
+                return False
+            time.sleep(0.2)
     if not sock_path.exists():
         return False
     try:
@@ -409,13 +500,16 @@ def main():
     already_running = probe_local_health(DEFAULT_PORT)
 
     if cli["self_test"]:
+        rec_url, rec_name, rec_route, _ = discover_auto_hubs(app_dir)
         print(f"TunLink Desktop v{APP_VERSION} (GTK/WebKit2)")
         print(f"AppDir: {app_dir if app_dir else 'none (remote-client mode)'}")
         print(f"LocalHealth({DEFAULT_PORT}): {str(already_running).lower()}")
+        if rec_url:
+            print(f"RecommendedHub: {rec_url} ({rec_name}, {rec_route})")
         return 0
 
     sock_path = resolve_socket_path()
-    if try_wake_existing_instance(sock_path):
+    if try_wake_existing_instance(sock_path, wait_relaunch=cli["wait_relaunch"]):
         return 0
 
     import gi
@@ -588,6 +682,7 @@ def main():
         window.present()
 
     def build_boot_state():
+        rec_url, rec_name, rec_route, auto_hubs = discover_auto_hubs(state["app_dir"])
         with state_lock:
             return {
                 "serverMode": state["server_mode"],
@@ -598,6 +693,10 @@ def main():
                 "appDir": str(state["app_dir"]) if state["app_dir"] else None,
                 "activeBaseUrl": state["active_base_url"],
                 "pickerRequested": state["picker_requested"],
+                "recommendedHubUrl": rec_url,
+                "recommendedHubName": rec_name,
+                "recommendedHubRoute": rec_route,
+                "autoHubs": auto_hubs,
                 "error": state["last_error"],
             }
 
@@ -833,6 +932,46 @@ def main():
 
     signal.signal(signal.SIGINT, lambda *_: GLib.idle_add(quit_app))
     signal.signal(signal.SIGTERM, lambda *_: GLib.idle_add(quit_app))
+
+    def self_update_watcher_loop():
+        initial_fp = desktop_files_fingerprint(app_dir)
+        while not state["exiting"]:
+            time.sleep(15)
+            if state["exiting"]:
+                break
+            cur_fp = desktop_files_fingerprint(app_dir)
+            if cur_fp != initial_fp:
+                time.sleep(1.5)
+                if state["exiting"]:
+                    break
+                if desktop_files_fingerprint(app_dir) == cur_fp:
+                    eval_js(
+                        "window.__onDesktopUpdateResult && window.__onDesktopUpdateResult('🔄 Phát hiện bản TunLink Desktop mới — đang tự khởi động lại...');"
+                    )
+                    time.sleep(0.6)
+                    with state_lock:
+                        active_base = state["active_base_url"]
+                        was_visible = window.get_visible()
+                        state["exiting"] = True
+                    stop_managed_child()
+                    try:
+                        sock_path.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                    wrapper = Path(__file__).resolve().parent / "tunlink-desktop"
+                    cmd = [str(wrapper if wrapper.is_file() else Path(__file__).resolve()), "--wait-relaunch"]
+                    if not was_visible:
+                        cmd.append("--minimized")
+                    if active_base and not active_base.startswith("http://127.0.0.1:"):
+                        cmd.extend(["--url", active_base])
+                    try:
+                        subprocess.Popen(cmd, start_new_session=True)
+                    except Exception:
+                        pass
+                    GLib.idle_add(Gtk.main_quit)
+                    break
+
+    threading.Thread(target=self_update_watcher_loop, daemon=True).start()
 
     webview.load_uri(launcher_url)
     if not cli["minimized"]:
