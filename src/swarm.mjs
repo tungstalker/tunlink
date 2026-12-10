@@ -553,12 +553,13 @@ export async function validateAndNormalizeHuggingFacePullRef(
     return { ok: false, reason: `Lỗi kiểm tra repo Hugging Face "${repoId}": ${err?.message || 'fetch failed'}` };
   }
 
+  const AUX_GGUF_RE = /(?:^|\/)(?:mmproj|ngram|engram|draft|mtp)\b|(?:[-_.](?:mmproj|ngram|engram|ple|mtp|draft)(?:[-_.]|\.gguf))/i;
   const files = Array.isArray(treeJson) ? treeJson : [];
-  const allGgufs = files.filter((f) => f && typeof f.path === 'string' && /\.gguf$/i.test(f.path) && !/mmproj/i.test(f.path));
+  const allGgufs = files.filter((f) => f && typeof f.path === 'string' && /\.gguf$/i.test(f.path) && !AUX_GGUF_RE.test(f.path));
   if (allGgufs.length === 0) {
     return {
       ok: false,
-      reason: `Repo "${repoId}" không chứa file .gguf (có thể chỉ có safetensors/Quark) nên Ollama không thể tải trực tiếp.`
+      reason: `Repo "${repoId}" không chứa file .gguf chính có thể chạy độc lập (chỉ có safetensors/Quark hoặc file phụ trợ ngram/engram/mmproj).`
     };
   }
 

@@ -191,6 +191,16 @@ test('validateAndNormalizeHuggingFacePullRef auto-picks best GGUF fitting 24GB V
     if (url.includes('/unsloth/Split-Only/tree/main')) {
       return { ok: true, json: async () => [{ path: 'UD-Q4_K_M/Model-00001-of-00002.gguf', size: 15e9 }] };
     }
+    if (url.includes('/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/tree/main')) {
+      return {
+        ok: true,
+        json: async () => [
+          { path: 'Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf', size: 12.47e9 },
+          { path: 'ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf', size: 20.27e9 },
+          { path: 'mmproj-Qwen4-35B-A3B-BF16.gguf', size: 0.84e9 }
+        ]
+      };
+    }
     if (url.includes('/bartowski/Qwen4-35B-A3B-GGUF/tree/main')) {
       return {
         ok: true,
@@ -201,7 +211,7 @@ test('validateAndNormalizeHuggingFacePullRef auto-picks best GGUF fitting 24GB V
         ]
       };
     }
-    if (url.includes('/manifests/IQ2_XS') || url.includes('/manifests/IQ1_M')) {
+    if (url.includes('/manifests/IQ2_XS') || url.includes('/manifests/IQ1_M') || url.includes('/manifests/Q8_0')) {
       return { ok: true, status: 200 };
     }
     return { ok: false, status: 400 };
@@ -214,6 +224,10 @@ test('validateAndNormalizeHuggingFacePullRef auto-picks best GGUF fitting 24GB V
   const splitRes = await validateAndNormalizeHuggingFacePullRef('unsloth/Split-Only', { targetVramGb: 24, fetchImpl: mockFetch });
   assert.equal(splitRes.ok, false);
   assert.match(splitRes.reason, /chia mảnh/i);
+
+  const auxNgramRes = await validateAndNormalizeHuggingFacePullRef('ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF', { targetVramGb: 24, fetchImpl: mockFetch });
+  assert.equal(auxNgramRes.ok, false);
+  assert.match(auxNgramRes.reason, /chia mảnh/i);
 
   const okRes = await validateAndNormalizeHuggingFacePullRef('https://huggingface.co/bartowski/Qwen4-35B-A3B-GGUF', { targetVramGb: 24, fetchImpl: mockFetch });
   assert.equal(okRes.ok, true);
