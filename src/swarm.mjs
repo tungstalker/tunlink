@@ -448,9 +448,23 @@ const FAILOVER_ELIGIBLE_ENGINES = new Set([
 ]);
 const CLI_OR_SHELL_ERROR_RE = /(not logged in|authentication required|authentication failed|not trusted|approval mode overridden|quota|rate limit|not found|syntax error|exit code 1)/i;
 
+const THIRD_PARTY_AUTH_ERROR_RE = /(not logged in|login required|log in to continue|please (?:log|sign) ?in|sign[- ]?in required|authentication (?:required|failed|error)|unauthenticated|unauthori[sz]ed|\b401\b|\b403\b|forbidden|invalid (?:api[- ]?key|token|credentials?|grant)|incorrect api key|api key (?:not found|missing|invalid|expired)|expired (?:token|session|credentials?)|token (?:expired|revoked|invalid)|session (?:expired|invalid)|oauth|invalid_grant|permission denied|access denied|credentials? (?:missing|required|invalid)|please set an auth method|verify (?:it'?s|that) you|captcha|two[- ]factor|2fa|chưa đăng nhập|hết hạn (?:phiên|token)|sai (?:mật khẩu|api key)|cần đăng nhập|xác thực)/i;
+export function isThirdPartyAuthError(text) {
+  return THIRD_PARTY_AUTH_ERROR_RE.test(String(text || ''));
+}
+
+export function isLocalCapableRosterNode(r) {
+  if (!r || r.online === false || r.deviceType === 'mobile' || r.platform === 'android') return false;
+  if (r.ollamaAvailable && Array.isArray(r.models) && r.models.length > 0) return true;
+  return Boolean(r.magnitudeAvailable || r.strataAvailable || r.basaltAvailable);
+}
+
 export function isCliOrShellFailoverEligible(engine, workerRes) {
   const eng = String(engine || '').trim().toLowerCase();
-  if (!eng || eng === 'local-ai' || !FAILOVER_ELIGIBLE_ENGINES.has(eng)) return false;
+  if (!eng || eng === 'local-ai' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude') return false;
+  const out = String(workerRes?.output || '') + ' ' + String(workerRes?.error || '');
+  if (isThirdPartyAuthError(out)) return true;
+  if (!FAILOVER_ELIGIBLE_ENGINES.has(eng)) return false;
   if (workerRes?.ok === false) return true;
   return CLI_OR_SHELL_ERROR_RE.test(String(workerRes?.output || ''));
 }
@@ -3343,7 +3357,8 @@ export class SwarmOrchestrator {
         roster.some((r) => (r.engines || []).includes('external-api')))
     );
 
-    if (failedEngine !== 'external-api' && hasOnlineApi) {
+    const authFailure = isThirdPartyAuthError(reason);
+    if (!authFailure && failedEngine !== 'external-api' && hasOnlineApi) {
       try {
         const res = await this.callNodeAi({
           targetNodeId: job?.leadAi?.nodeId || this.getConfig()?.nodeId,
@@ -3373,7 +3388,7 @@ export class SwarmOrchestrator {
     }
 
     const desktopCliHost = roster.find((r) => r.deviceType !== 'mobile' && r.platform !== 'android' && (r.clis?.length || 0) > 0);
-    if (failedEngine !== 'auto-rotate' && desktopCliHost) {
+    if (!authFailure && failedEngine !== 'auto-rotate' && desktopCliHost) {
       try {
         const res = await this.callNodeAi({
           targetNodeId: desktopCliHost.nodeId,
@@ -5231,6 +5246,20 @@ export class SwarmOrchestrator {
             triedNodeIds.clear();
             const brief = String(reasonRaw || 'không rõ').replace(/\s+/g, ' ').slice(0, 600);
             effectiveInstruction = `${effectiveInstruction}\n\n[TỰ KHẮC PHỤC vòng ${healRound}/${MAX_HEAL_ROUNDS}] Lần trước thất bại: ${brief}. Hãy đọc kỹ lỗi, tìm nguyên nhân gốc và làm lại bằng cách khác cho đến khi hoàn thành.`;
+            const localEngs = new Set(['local-ai', 'strata', 'basalt', 'magnitude']);
+            if (isThirdPartyAuthError(reasonRaw) && !localEngs.has(String(sub.engine || '').toLowerCase())) {
+              const lnode = (roster || []).filter((r) => isLocalCapableRosterNode(r))
+                .sort((a, b) => (b.nodeId === job.hostNodeId ? 1 : 0) - (a.nodeId === job.hostNodeId ? 1 : 0) || (b.vramGb || 0) - (a.vramGb || 0))[0];
+              if (lnode) {
+                sub.retriedFrom = sub.retriedFrom || `${sub.targetNodeName} (${sub.engine})`;
+                sub.engine = 'local-ai';
+                sub.targetNodeId = lnode.nodeId;
+                sub.targetNodeName = lnode.nodeName;
+                sub.model = lnode.activeModel || lnode.models?.[0] || 'auto';
+                effectiveInstruction = `${effectiveInstruction}\n\n[ĐIỀU PHỐI VỀ LOCAL AI] Dịch vụ bên thứ 3 lỗi xác thực. Không dùng dịch vụ cần đăng nhập/API key; hãy tự hoàn thành bằng công cụ & model local trong Swarm.`;
+                try { this.postBusMessage({ from: 'orchestrator', channel: job.id, content: `🔐 Lỗi xác thực bên thứ 3 → điều phối "${sub.title}" về Local AI ${lnode.nodeName}` }); } catch {}
+              }
+            }
             sub.status = 'running';
             sub.error = '';
             try {
@@ -5341,7 +5370,7 @@ export class SwarmOrchestrator {
               if (sub.engine !== 'local-ai' && isCliOrShellFailoverEligible(sub.engine, workerRes)) {
                 const prevEngine = sub.engine;
                 const localCandidates = (roster || [])
-                  .filter((r) => r && r.online !== false && r.deviceType !== 'mobile' && r.platform !== 'android' && r.ollamaAvailable && Array.isArray(r.models) && r.models.length > 0)
+                  .filter((r) => isLocalCapableRosterNode(r))
                   .sort((a, b) => {
                     const aHost = a.nodeId === (job.hostNodeId || job.leadAi?.nodeId) ? 1 : 0;
                     const bHost = b.nodeId === (job.hostNodeId || job.leadAi?.nodeId) ? 1 : 0;
@@ -5350,7 +5379,7 @@ export class SwarmOrchestrator {
                   });
                 const fbNode = localCandidates[0];
                 if (fbNode) {
-                  const fbModel = pickBestModelForTask(effectiveInstruction, fbNode.models, fbNode.activeModel);
+                  const fbModel = (Array.isArray(fbNode.models) && fbNode.models.length > 0 ? pickBestModelForTask(effectiveInstruction, fbNode.models, fbNode.activeModel) : (fbNode.activeModel || 'auto'));
                   try {
                     this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', `🔄 ${prevEngine} không khả dụng → tự chuyển liền mạch sang Local AI (${fbNode.nodeName} • ${fbModel})...`);
                     this.updateChatByJobId(job.id, {
@@ -5549,7 +5578,7 @@ export class SwarmOrchestrator {
                   if (sub.engine !== 'local-ai' && isCliOrShellFailoverEligible(sub.engine, workerRes)) {
                 const prevEngine = sub.engine;
                 const localCandidates = (roster || [])
-                  .filter((r) => r && r.online !== false && r.deviceType !== 'mobile' && r.platform !== 'android' && r.ollamaAvailable && Array.isArray(r.models) && r.models.length > 0)
+                  .filter((r) => isLocalCapableRosterNode(r))
                   .sort((a, b) => {
                     const aHost = a.nodeId === (job.hostNodeId || job.leadAi?.nodeId) ? 1 : 0;
                     const bHost = b.nodeId === (job.hostNodeId || job.leadAi?.nodeId) ? 1 : 0;
@@ -5558,7 +5587,7 @@ export class SwarmOrchestrator {
                   });
                 const fbNode = localCandidates[0];
                 if (fbNode) {
-                  const fbModel = pickBestModelForTask(effectiveInstruction, fbNode.models, fbNode.activeModel);
+                  const fbModel = (Array.isArray(fbNode.models) && fbNode.models.length > 0 ? pickBestModelForTask(effectiveInstruction, fbNode.models, fbNode.activeModel) : (fbNode.activeModel || 'auto'));
                   try {
                     this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', `🔄 ${prevEngine} không khả dụng → tự chuyển liền mạch sang Local AI (${fbNode.nodeName} • ${fbModel})...`);
                     this.updateChatByJobId(job.id, {
