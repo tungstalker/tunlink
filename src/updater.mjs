@@ -395,6 +395,14 @@ export class AutoUpdater {
 
   getState() {
     const cfg = this.getConfig() || {};
+    // A pin only means something while we still run the pinned commit. After an
+    // out-of-band update (git pull + restart) the old pin stays in config and made
+    // the UI claim "running rollback v5.21.2" while actually on v5.23.1.
+    const headCommit = String(this.state.currentCommit || '').trim();
+    const rawPin = cfg.pinnedVersion || null;
+    const pinSha = String(rawPin?.sha || rawPin?.commit || '').trim();
+    const pinMatchesHead = !rawPin || !headCommit || !pinSha
+      || headCommit.startsWith(pinSha) || pinSha.startsWith(headCommit);
     return {
       ...this.state,
       hostMirror: this.state.hostMirror || getHostUpdateManifest(this.dataDir),
@@ -403,7 +411,8 @@ export class AutoUpdater {
       autoUpdate: cfg.autoUpdate !== false,
       updateSourcePreference: this._getUpdateSourcePreference(),
       intervalMin: Number(cfg.autoUpdateIntervalMin) || 10,
-      pinnedVersion: cfg.pinnedVersion || null,
+      pinnedVersion: pinMatchesHead ? rawPin : null,
+      stalePinnedVersion: pinMatchesHead ? null : rawPin,
       supervised: process.env.TUNLINK_SUPERVISED === '1'
     };
   }
@@ -1124,7 +1133,14 @@ export class AutoUpdater {
 
       const shortSha = (await runGit(gitBin, ['rev-parse', '--short', 'HEAD'], this.repoDir)).stdout;
       const msg = (await runGit(gitBin, ['log', '-1', '--pretty=%s', 'HEAD'], this.repoDir)).stdout;
-      const detectedVer = versionLabel || extractVersionFromCommit(msg, '') || shortSha;
+      // Prefer the version actually inside the checked-out tree. Commit messages and
+      // caller-supplied labels have drifted before and produced a pin saying v5.21.2
+      // while the tree was already v5.23.1.
+      let detectedVer = versionLabel || extractVersionFromCommit(msg, '') || shortSha;
+      try {
+        const pkg = JSON.parse(fs.readFileSync(path.join(this.repoDir, 'package.json'), 'utf8'));
+        if (pkg?.version) detectedVer = `v${pkg.version}`;
+      } catch {}
 
       // Automatically pause autoUpdate so TunLink stays on the user's chosen rolled-back version!
       const cfg = this.getConfig();

@@ -54,7 +54,7 @@ export function buildClusterDiagnostics({
     return {
       nodeId: cap.nodeId,
       nodeName: cap.nodeName,
-      online: node?.offline !== true,
+      online: node?.offline === true ? false : (typeof node?.online === 'boolean' ? node.online : true),
       platform: node?.platform || '',
       aiRole: node?.aiRole || '',
       tier: cap.tier,

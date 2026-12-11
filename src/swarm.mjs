@@ -294,8 +294,13 @@ function loadJsonArray(filePath) {
 }
 
 function saveJsonArray(filePath, arr, max = 120) {
-  ensureDataDir();
-  fs.writeFileSync(filePath, JSON.stringify(arr.slice(0, max), null, 2), 'utf8');
+  try {
+    ensureDataDir();
+    fs.writeFileSync(filePath, JSON.stringify(arr.slice(0, max), null, 2), 'utf8');
+  } catch (err) {
+    // Never let a disk hiccup (ENOSPC, read-only data dir, deleted temp dir) crash the whole hub.
+    console.error(`[SwarmOrchestrator] Không ghi được ${path.basename(filePath)}:`, err?.message || err);
+  }
 }
 
 export function buildAiRoster(nodes) {
@@ -5708,7 +5713,10 @@ export class SwarmOrchestrator {
           const triedNodeIds = new Set();
           // Self-heal: Local AI đọc lại lỗi & tự làm lại đến khi xong (trừ khi người dùng bấm dừng)
           let healRound = 0;
-          const MAX_HEAL_ROUNDS = Math.max(0, Math.min(30, Number(wf.maxHealRounds ?? 10)));
+          // Keep the pristine instruction: appending repair notes onto the already-appended
+          // string made the prompt grow with every round (duplicate blocks up to 10x).
+          const baseInstruction = effectiveInstruction;
+          const MAX_HEAL_ROUNDS = Math.max(0, Math.min(10, Number(wf.maxHealRounds ?? 3)));
           const tryHeal = async (reasonRaw) => {
             if (this.cancelledJobs.has(job.id) || job.status === 'cancelled' || job.workflow?.cancelled || jobAbort?.signal?.aborted) return false;
             if (healRound >= MAX_HEAL_ROUNDS) {
@@ -5720,7 +5728,7 @@ export class SwarmOrchestrator {
             attempt = 0;
             triedNodeIds.clear();
             const brief = String(reasonRaw || 'không rõ').replace(/\s+/g, ' ').slice(0, 600);
-            effectiveInstruction = `${effectiveInstruction}\n\n[TỰ KHẮC PHỤC vòng ${healRound}/${MAX_HEAL_ROUNDS}] Lần trước thất bại: ${brief}. Hãy đọc kỹ lỗi, tìm nguyên nhân gốc và làm lại bằng cách khác cho đến khi hoàn thành.`;
+            effectiveInstruction = `${baseInstruction}\n\n[TỰ KHẮC PHỤC vòng ${healRound}/${MAX_HEAL_ROUNDS}] Lần trước thất bại: ${brief}. Hãy đọc kỹ lỗi, tìm nguyên nhân gốc và làm lại bằng cách khác cho đến khi hoàn thành.`;
             const localEngs = new Set(['local-ai', 'strata', 'basalt', 'magnitude']);
             if (isThirdPartyAuthError(reasonRaw) && !localEngs.has(String(sub.engine || '').toLowerCase())) {
               const lnode = (roster || []).filter((r) => isLocalCapableRosterNode(r))
@@ -5746,7 +5754,7 @@ export class SwarmOrchestrator {
               this.postBusMessage({ from: 'orchestrator', channel: job.id, content: `🔁 "${sub.title}" lỗi (${brief.slice(0, 160)}) → Local AI đọc lỗi và tự làm lại (vòng ${healRound}/${MAX_HEAL_ROUNDS})` });
             } catch {}
             this.saveJobs();
-            await new Promise((r) => setTimeout(r, Math.min(1500 * healRound, 8000)));
+            await new Promise((r) => setTimeout(r, Math.min(1500 * healRound, 4000)));
             return !(this.cancelledJobs.has(job.id) || jobAbort?.signal?.aborted);
           };
           while (attempt <= maxRetries) {

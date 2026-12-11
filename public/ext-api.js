@@ -1032,4 +1032,20 @@
   };
 
   bindEvents();
+
+  // app.js runs before this file and switches to tab-aipool on direct URL loads,
+  // so its loadCluster() call could not see TunLinkExtApi yet and the gateway panel
+  // stayed on "Đang tải..." until the user clicked a sub-tab. Self-init here instead.
+  function autoInitIfAipoolVisible() {
+    const pane = document.getElementById('tab-aipool');
+    const visible = pane && !pane.classList.contains('hidden');
+    if (visible || /^\/aipool\/?$/i.test(window.location.pathname || '')) {
+      loadCluster();
+    }
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', autoInitIfAipoolVisible, { once: true });
+  } else {
+    autoInitIfAipoolVisible();
+  }
 })();

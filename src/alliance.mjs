@@ -89,6 +89,14 @@ const MAX_PEER_TIMESTAMP_DRIFT_MS = 5 * 60 * 1000; // 5 min replay window
 const MAX_STORED_JOBS = 120;
 const MAX_KNOWN_PEERS = 64;
 
+// Ledger readers historically returned a plain array; some paths expect { blocks }, { transactions }.
+// Normalize both shapes so the chain explorer never silently shows an empty ledger.
+function asLedgerRows(result, key) {
+  if (Array.isArray(result)) return result;
+  if (result && Array.isArray(result[key])) return result[key];
+  return [];
+}
+
 function atomicWriteJson(filePath, data) {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
@@ -2977,8 +2985,8 @@ export class SwarmAllianceManager {
         tipHash: integrity.tipHash
       },
       jobs: this.state.jobs.slice(0, 30),
-      recentBlocks: this.blockchain.getBlocks({ limit: 12 }).blocks,
-      recentTxs: this.blockchain.getTransactions({ limit: 25 }).transactions,
+      recentBlocks: asLedgerRows(this.blockchain.getBlocks({ limit: 12 }), 'blocks'),
+      recentTxs: asLedgerRows(this.blockchain.getTransactions({ limit: 25 }), 'transactions'),
       bootstrapSeeds: this.state.bootstrapSeeds
     };
   }
@@ -2992,8 +3000,8 @@ export class SwarmAllianceManager {
       integrity,
       height: integrity.blockCount,
       totalSupply: integrity.totalSupply,
-      blocks: blocksRes.blocks,
-      transactions: txRes.transactions
+      blocks: asLedgerRows(blocksRes, 'blocks'),
+      transactions: asLedgerRows(txRes, 'transactions')
     };
   }
 
