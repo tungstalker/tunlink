@@ -283,7 +283,9 @@ export class OpenAICompatGateway {
         abortController.abort();
       }
     };
-    req?.once?.('close', onClose);
+    // 'req' closes as soon as its body has been read; only 'res' tells us the
+    // client actually went away. Listening on req aborted every long request.
+    res.once('close', onClose);
 
     let streamStarted = false;
     let streamedChars = 0;

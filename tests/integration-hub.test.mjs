@@ -88,8 +88,10 @@ before(async () => {
       { id: 'qwen4:35b-a3b', owned_by: 'tun-ubun-3080' },
       { id: 'node/1/qwen2.5-coder:14b', owned_by: 'tun-ubun-3080' }
     ],
-    generate: async ({ messages = [], onDelta = null } = {}) => {
+    generate: async ({ messages = [], onDelta = null, signal = null } = {}) => {
       counter += 1;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(signal?.aborted, false, 'gateway must not abort while the client is still reading');
       const prompt = String(messages[messages.length - 1]?.content || '');
       const reply = `[fake-ai ${counter}] ${prompt.slice(0, 80)}`;
       if (onDelta) {
