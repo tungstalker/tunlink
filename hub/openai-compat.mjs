@@ -100,7 +100,7 @@ export class OpenAICompatGateway {
     this.hubName = hubName;
   }
 
-  listModelsFor(key) {
+  async listModelsFor(key) {
     const base = HUB_VIRTUAL_MODELS.map((m) => ({
       id: m.id,
       object: 'model',
@@ -110,7 +110,7 @@ export class OpenAICompatGateway {
     const seen = new Set(base.map((m) => m.id));
     let extra = [];
     try {
-      const raw = this.listModels ? this.listModels() : [];
+      const raw = this.listModels ? await this.listModels() : [];
       extra = Array.isArray(raw) ? raw : raw?.data || [];
     } catch (err) {
       this.logger?.warn?.(`[hub] listModels lỗi: ${err.message}`);
@@ -184,7 +184,7 @@ export class OpenAICompatGateway {
     };
 
     if (method === 'GET' && (pathname === '/models' || pathname === '/v1/models')) {
-      const payload = this.listModelsFor(key);
+      const payload = await this.listModelsFor(key);
       this.keyStore.recordRequest(key, {
         endpoint: '/v1/models',
         model: '',
@@ -204,7 +204,7 @@ export class OpenAICompatGateway {
     const modelMatch = pathname.match(/^(\/v1)?\/models\/(.+)$/);
     if (method === 'GET' && modelMatch) {
       const wanted = decodeURIComponent(modelMatch[2]);
-      const found = this.listModelsFor(key).data.find((m) => m.id === wanted);
+      const found = (await this.listModelsFor(key)).data.find((m) => m.id === wanted);
       if (!found) {
         const err = buildOpenAiError(404, `Model "${wanted}" không tồn tại hoặc key không được phép dùng.`, 'invalid_request_error', 'MODEL_NOT_FOUND');
         res.writeHead(err.status, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });

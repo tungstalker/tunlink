@@ -83,7 +83,7 @@ before(async () => {
     version: '9.9.9-test',
     hubName: 'test-node',
     isAdmin: () => true,
-    listModels: () => [
+    listModels: async () => [
       { id: 'qwen2.5-coder:14b', owned_by: 'tun-ubun-3080' },
       { id: 'qwen4:35b-a3b', owned_by: 'tun-ubun-3080' },
       { id: 'node/1/qwen2.5-coder:14b', owned_by: 'tun-ubun-3080' }
