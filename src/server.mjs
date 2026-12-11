@@ -282,6 +282,7 @@ import {
   handleTunLinkMcpRpc
 } from './studio-products.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
+import { HelpRequestManager, buildHelpVerifier } from './help-requests.mjs';
 import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 import {
   collectLocalAutoConfigSnapshot,
@@ -298,7 +299,7 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.18.86';
+let APP_VERSION = '5.18.87';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1684,6 +1685,19 @@ try { obsidianVault.ensureVaultStructure(); } catch {}
 const feedbackForum = new FeedbackForumManager({ dataDir: DATA_DIR });
 const authAssist = new AuthAssistManager();
 const studioCompanions = new StudioCompanionManager();
+const helpRequests = new HelpRequestManager({
+  dataDir: DATA_DIR,
+  verifier: buildHelpVerifier({ callAi: async (opts) => (await buildTunLinkMcpCtx()).callAi(opts) }),
+  onResolved: (req) => {
+    try {
+      swarm.postBusMessage({
+        from: 'user-help',
+        channel: req.source?.jobId || 'global',
+        content: `✅ Người dùng đã hỗ trợ xong & được xác thực: "${req.title}". Hãy tiếp tục công việc.`
+      });
+    } catch {}
+  }
+});
 
 async function readAccountOtpInternal({ accountId = '', email = '', senderFilter = '', subjectFilter = '', withinMinutes = 25, requestedBy = 'user' } = {}) {
   let creds = aiPool.getAccountCredentialsForTrustedUse(accountId || email);
@@ -1775,6 +1789,7 @@ function resolveCliAutoPilotInvocation(account = null, { targetEngine = '', comm
 }
 
 const swarm = new SwarmOrchestrator({
+  helpRequests,
   getConfig: () => config,
   getLinkedNodes: () => getLinkedNodes(),
   resolveTarget: (nodeId, projectId) => findLinkedTarget(nodeId, projectId),
@@ -7801,6 +7816,7 @@ async function handleRequest(req, res) {
       pathname === '/api/mcp' ||
       pathname.startsWith('/api/mcp/') ||
       pathname.startsWith('/api/studio/') ||
+      pathname.startsWith('/api/help/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
       const isLocalCompanionRoute = isLocalRequest(req) && pathname.startsWith('/api/studio/companions/');
@@ -13257,6 +13273,49 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, rpcRes);
       }
 
+      // === CẦN NGƯỜI DÙNG HỖ TRỢ (/api/help/*) ===
+      if (pathname === '/api/help/requests' || pathname.startsWith('/api/help/requests/')) {
+        const parts = pathname.split('/').filter(Boolean); // api, help, requests, :id, :action
+        const hid = parts[3] ? decodeURIComponent(parts[3]) : '';
+        const action = parts[4] || '';
+        try {
+          if (!hid && req.method === 'GET') {
+            return sendJson(res, 200, {
+              ok: true,
+              counts: helpRequests.counts(),
+              items: helpRequests.list({ status: url.searchParams.get('status') || '' })
+            });
+          }
+          if (!hid && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, { ok: true, item: helpRequests.create(body || {}), counts: helpRequests.counts() });
+          }
+          if (hid && !action && req.method === 'GET') {
+            const reveal = url.searchParams.get('reveal') === '1' && isLocalRequest(req);
+            const item = helpRequests.get(hid, { reveal });
+            return item ? sendJson(res, 200, { ok: true, item }) : sendJson(res, 404, { ok: false, error: 'Không tìm thấy yêu cầu.' });
+          }
+          if (hid && action === 'provide' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, { ok: true, item: helpRequests.provide(hid, { values: body?.values || {}, note: body?.note }) });
+          }
+          if (hid && action === 'complete' && req.method === 'POST') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            if (body && (body.values || body.note !== undefined)) helpRequests.provide(hid, { values: body.values || {}, note: body.note });
+            const item = await helpRequests.complete(hid);
+            return sendJson(res, 200, { ok: true, verified: item.status === 'done', item, counts: helpRequests.counts() });
+          }
+          if (hid && action === 'reopen' && req.method === 'POST') {
+            return sendJson(res, 200, { ok: true, item: helpRequests.reopen(hid), counts: helpRequests.counts() });
+          }
+          if (hid && !action && req.method === 'DELETE') {
+            return sendJson(res, 200, { ok: helpRequests.remove(hid), counts: helpRequests.counts() });
+          }
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi yêu cầu hỗ trợ.' });
+        }
+      }
+
       // === TUNLINK STUDIO PRODUCTS & MCP GATEWAY (/api/mcp*, /api/studio/*) ===
       if (req.method === 'GET' && pathname === '/api/mcp/manifest') {
         return sendJson(res, 200, {
@@ -17836,6 +17895,8 @@ async function handleRequest(req, res) {
             .replace(/src="\/chat\.js(?:\?[^"]*)?"/g, `src="/chat.js?v=${verOf('chat.js')}"`)
             .replace(/href="\/products\.css(?:\?[^"]*)?"/g, `href="/products.css?v=${verOf('products.css')}"`)
             .replace(/src="\/products\.js(?:\?[^"]*)?"/g, `src="/products.js?v=${verOf('products.js')}"`)
+            .replace(/href="\/help\.css(?:\?[^"]*)?"/g, `href="/help.css?v=${verOf('help.css')}"`)
+            .replace(/src="\/help\.js(?:\?[^"]*)?"/g, `src="/help.js?v=${verOf('help.js')}"`)
             .replace(/href="\/logo\.svg(?:\?[^"]*)?"/g, `href="/logo.svg?v=${verOf('logo.svg')}"`)
             .replace(/src="\/logo\.svg(?:\?[^"]*)?"/g, `src="/logo.svg?v=${verOf('logo.svg')}"`)
             .replace(/(<span id="(?:login-version|badge-version)" class="badge-ver">)[^<]*(<\/span>)/g, `$1v${APP_VERSION}$2`);
@@ -18330,6 +18391,11 @@ async function handleRequest(req, res) {
         ['/products.html', 'products.html'],
         ['/products.js', 'products.js'],
         ['/products.css', 'products.css'],
+        ['/help', 'help.html'],
+        ['/help/', 'help.html'],
+        ['/help.html', 'help.html'],
+        ['/help.js', 'help.js'],
+        ['/help.css', 'help.css'],
         ['/models/discover', 'discover-models.html'],
         ['/models/discover/', 'discover-models.html'],
         ['/discover-models', 'discover-models.html'],
@@ -18401,7 +18467,9 @@ async function handleRequest(req, res) {
             ? path.join(PUBLIC_DIR, 'discover-models.html')
             : (browserSlot.restPath === '/products' || browserSlot.restPath.startsWith('/products/'))
               ? path.join(PUBLIC_DIR, 'products.html')
-              : path.join(PUBLIC_DIR, 'index.html');
+              : (browserSlot.restPath === '/help' || browserSlot.restPath === '/help/')
+                ? path.join(PUBLIC_DIR, 'help.html')
+                : path.join(PUBLIC_DIR, 'index.html');
         return serveStaticAsset(htmlFile);
       }
 

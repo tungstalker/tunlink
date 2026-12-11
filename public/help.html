@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TunLink — Cần người dùng hỗ trợ</title>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/help.css" />
+</head>
+<body>
+  <header class="hp-top">
+    <div class="hp-brand">🙋 <strong>Cần người dùng hỗ trợ</strong>
+      <span class="hp-sub">AI gửi việc cần làm tay vào đây. Làm xong bấm “Hoàn tất” để AI kiểm tra lại.</span>
+    </div>
+    <div class="hp-actions">
+      <button type="button" id="btn-hp-refresh" class="hp-btn hp-btn-ghost">🔄 Làm mới</button>
+      <a href="/" class="hp-btn hp-btn-outline">← Về TunLink</a>
+    </div>
+  </header>
+  <main class="hp-main">
+    <nav class="hp-tabs" role="tablist">
+      <button type="button" class="hp-tab active" data-hp-tab="pending" role="tab">🟠 Đang cần hỗ trợ <span class="hp-count" id="hp-count-pending">0</span></button>
+      <button type="button" class="hp-tab" data-hp-tab="done" role="tab">✅ Đã hoàn thành <span class="hp-count" id="hp-count-done">0</span></button>
+    </nav>
+    <div id="hp-toast" class="hp-toast hidden"></div>
+    <section id="hp-list" class="hp-list"></section>
+  </main>
+  <script src="/help.js"></script>
+</body>
+</html>

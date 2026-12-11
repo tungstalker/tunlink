@@ -67,7 +67,8 @@ const ALLOWED_PORTAL_SLOT_EXACT = new Set([
   '/api/integrations/tailscale',
   '/api/mobile/version',
   '/api/mobile/apk',
-  '/api/mcp'
+  '/api/mcp',
+  '/api/help/requests'
 ]);
 
 const ALLOWED_PORTAL_SLOT_PREFIXES = [
@@ -88,7 +89,8 @@ const ALLOWED_PORTAL_SLOT_PREFIXES = [
   '/api/desktop-agent/',
   '/api/cli-autopilot/',
   '/api/mcp/',
-  '/api/studio/'
+  '/api/studio/',
+  '/api/help/requests/'
 ];
 
 export function isAllowedGatewayApiPath(apiPath) {

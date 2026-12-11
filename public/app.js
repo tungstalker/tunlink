@@ -3837,6 +3837,27 @@ window.addEventListener('popstate', () => {
   }
 });
 
+function resolveHelpTargetUrl() {
+  const slotNum = Number(activeSlotNum);
+  return Number.isInteger(slotNum) && slotNum >= 1 ? `/${slotNum}/help` : '/help';
+}
+
+async function refreshHelpBadge() {
+  try {
+    const res = await fetch('/api/help/requests?status=pending', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    const n = Number(data?.counts?.pending || 0);
+    document.querySelectorAll('.help-badge').forEach((el) => {
+      el.textContent = String(n);
+      el.classList.toggle('hidden', n <= 0);
+    });
+  } catch {}
+}
+window.refreshHelpBadge = refreshHelpBadge;
+setTimeout(refreshHelpBadge, 1500);
+setInterval(refreshHelpBadge, 15000);
+
 function resolveProductsTargetUrl(rawHref = '/products') {
   const clean = String(rawHref || '/products').replace(/^\/\d+(?=\/|$)/, '') || '/products';
   const normalized = clean.startsWith('/products') ? clean : '/products';
@@ -9068,6 +9089,20 @@ function initGlobalModalClickHardening() {
       if (typeof window.closeMobileMenuDrawer === 'function') window.closeMobileMenuDrawer();
       const targetUrl = resolveProductsTargetUrl(productsMenuLink.getAttribute('href') || '/products');
       window.location.assign(targetUrl);
+      return;
+    }
+    const helpMenuLink = t?.closest?.('#btn-sidebar-help, #btn-drawer-help, a.tab-btn-help, a[href="/help"]');
+    if (
+      helpMenuLink &&
+      helpMenuLink.getAttribute('target') !== '_blank' &&
+      !e.defaultPrevented &&
+      !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey &&
+      e.button === 0
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof window.closeMobileMenuDrawer === 'function') window.closeMobileMenuDrawer();
+      window.location.assign(resolveHelpTargetUrl());
       return;
     }
     handleNativeOrBrowserDownloadClick(e);
@@ -21266,6 +21301,10 @@ function initMobileMenuDrawer() {
       const slotNum = Number(activeSlotNum);
       const targetUrl = Number.isInteger(slotNum) && slotNum >= 1 ? `/${slotNum}/chat` : '/chat';
       window.location.assign(targetUrl);
+      return;
+    }
+    if (href === '/help' || /^\/\d+\/help\/?$/.test(href)) {
+      window.location.assign(resolveHelpTargetUrl());
       return;
     }
     if (href === '/products' || href.startsWith('/products/') || /^\/\d+\/products(\/|$)/.test(href)) {

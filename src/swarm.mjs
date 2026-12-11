@@ -1122,7 +1122,7 @@ function buildWorklogIncidentPromptBlock(worklog) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null, helpRequests = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -1160,6 +1160,7 @@ export class SwarmOrchestrator {
     this.learningSignals = learningSignals;
     this.localMemory = localMemory;
     this.loraTrainer = loraTrainer;
+    this.helpRequests = helpRequests;
     this.cancelledJobs = new Set();
     this.activeJobIds = new Set();
     this.autoTitlingConvIds = new Set();
@@ -3344,6 +3345,34 @@ export class SwarmOrchestrator {
     return data;
   }
 
+  // Tạo yêu cầu "Cần người dùng hỗ trợ" khi AI không thể tự xử lý (captcha/2FA/đăng nhập/API key...)
+  _raiseHelpRequest(job, sub, reason, { final = false } = {}) {
+    try {
+      if (!this.helpRequests) return null;
+      const text = String(reason || '');
+      const needsHuman = /(captcha|two[- ]factor|2fa|verify (?:it'?s|that) you|mã xác minh|otp|chưa đăng nhập|not logged in|sign[- ]?in|login required|api key|invalid (?:token|credentials)|expired|401|403|unauthori[sz]ed|permission denied|xác thực)/i.test(text);
+      if (!needsHuman && !final) return null;
+      const lines = [
+        `Bước "${sub.title}" (${sub.engine}${sub.targetNodeName ? ` @ ${sub.targetNodeName}` : ''}) gặp lỗi mà AI chưa tự xử lý được:`,
+        text.replace(/\s+/g, ' ').slice(0, 500)
+      ];
+      return this.helpRequests.create({
+        title: `Cần hỗ trợ: ${String(sub.title || 'Tác vụ').slice(0, 120)}`,
+        detail: lines.join('\n'),
+        steps: [
+          'Xử lý thủ công phần mà AI không làm được (đăng nhập, nhập mã xác minh, giải captcha, cấp API key...).',
+          'Điền thông tin AI cần (nếu có) vào các ô bên dưới rồi bấm "Hoàn tất" để AI kiểm tra lại.'
+        ],
+        needs: [{ key: 'result', label: 'Bạn đã làm gì / thông tin cung cấp cho AI', hint: 'Ví dụ: đã đăng nhập Gmail X, mã OTP, đường dẫn file...' }],
+        severity: final ? 'high' : 'normal',
+        source: { jobId: job.id, subtaskId: sub.id, nodeName: sub.targetNodeName, engine: sub.engine, by: 'Swarm' },
+        dedupeKey: `${job.id}:${sub.id}`
+      });
+    } catch {
+      return null;
+    }
+  }
+
   // Escalate automatically across ALL channels (External API <-> CLI Rotation <-> Healthy Local Ollama/Strata <-> Web AI Bridge)
   async escalateFromLocalAi({ job, roster = [], messages = [], prompt = '', reason = '', failedEngine = 'local-ai', bridgeOnly = true, signal = null, onDelta = null } = {}) {
     if (job?.intent?.wantsLocalPrivacy) return { escalated: false, attemptedFailures: [] };
@@ -5240,7 +5269,11 @@ export class SwarmOrchestrator {
           const MAX_HEAL_ROUNDS = Math.max(0, Math.min(30, Number(wf.maxHealRounds ?? 10)));
           const tryHeal = async (reasonRaw) => {
             if (this.cancelledJobs.has(job.id) || job.status === 'cancelled' || job.workflow?.cancelled || jobAbort?.signal?.aborted) return false;
-            if (healRound >= MAX_HEAL_ROUNDS) return false;
+            if (healRound >= MAX_HEAL_ROUNDS) {
+              this._raiseHelpRequest(job, sub, reasonRaw, { final: true });
+              return false;
+            }
+            this._raiseHelpRequest(job, sub, reasonRaw);
             healRound++;
             attempt = 0;
             triedNodeIds.clear();

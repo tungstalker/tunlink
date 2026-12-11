@@ -1286,12 +1286,12 @@ document.getElementById('menu-backdrop')?.addEventListener('click', closeMobileM
 
 // Reliable internal navigation (/ , /download, /?tab=..., /chat, /products) across browsers, webviews & PWA shells
 document.addEventListener('click', (e) => {
-  const navAnchor = e.target?.closest?.('a[href="/"], a[href^="/?"], a[href="/download"], a[href^="/download"], a[href^="/chat"], a[href="/products"], a[href^="/products/"], #btn-menu-products');
+  const navAnchor = e.target?.closest?.('a[href="/"], a[href^="/?"], a[href="/download"], a[href^="/download"], a[href^="/chat"], a[href="/products"], a[href^="/products/"], #btn-menu-products, a[href="/help"], #btn-menu-help');
   if (!navAnchor) return;
   if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
   if (navAnchor.getAttribute('target') === '_blank' || navAnchor.hasAttribute('download')) return;
   let href = navAnchor.getAttribute('href') || '/';
-  if (href === '/products' || href.startsWith('/products/')) {
+  if (href === '/products' || href.startsWith('/products/') || href === '/help') {
     const slotMatch = String(window.location.pathname || '').match(/^\/(\d+)\//);
     if (slotMatch) href = `/${slotMatch[1]}${href}`;
   }
@@ -7609,3 +7609,21 @@ function initSkillsRulesControls() {
   wireMdImport('btn-sr-import-skill-md', 'inp-sr-import-skill-md', 'skill', 'sr-skill-scope');
   wireMdImport('btn-sr-import-rule-md', 'inp-sr-import-rule-md', 'rule', 'sr-rule-scope');
 }
+
+
+// Badge "Cần người dùng hỗ trợ" trong menu Chat
+(function () {
+  async function refresh() {
+    try {
+      const res = await fetch('/api/help/requests?status=pending', { cache: 'no-store' });
+      if (!res.ok) return;
+      const n = Number((await res.json())?.counts?.pending || 0);
+      document.querySelectorAll('.help-badge').forEach((el) => {
+        el.textContent = String(n);
+        el.classList.toggle('hidden', n <= 0);
+      });
+    } catch {}
+  }
+  setTimeout(refresh, 1500);
+  setInterval(refresh, 15000);
+})();
