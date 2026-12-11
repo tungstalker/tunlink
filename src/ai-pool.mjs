@@ -7,7 +7,10 @@ import { promisify } from 'node:util';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
 import { getEnhancedEnv, detectAllAiClis } from './ai-models.mjs';
 import { classifyTaskCategory } from './autonomous-router.mjs';
-import { Semaphore, withRetry, parseRetryAfterMs, isRetryableError, HttpStatusError } from './concurrency-guard.mjs';
+import { withRetry, parseRetryAfterMs, isRetryableError, HttpStatusError } from './concurrency-guard.mjs';
+import { ZeroLeakSlotManager } from './slot-manager.mjs';
+import { getSharedCircuitBreakers, apiProviderKey, cliAccountKey } from './circuit-breaker.mjs';
+import { getSharedTelemetry } from './telemetry-scoring.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -1094,8 +1097,28 @@ export class AiPoolManager {
     const limit = Number.isFinite(envValue) && envValue > 0
       ? envValue
       : (Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_API_MAX_CONCURRENCY);
-    this.apiCallSlots = new Semaphore(limit, { name: 'external-api' });
     this.apiCallSlotTimeoutMs = Math.max(5000, Math.min(300000, Number(rotation.apiSlotTimeoutMs) || 120000));
+    this.breakers = getSharedCircuitBreakers();
+    this.telemetry = getSharedTelemetry();
+    // Zero-leak slot manager: idempotent release + periodic reclaim of slots whose
+    // worker died without calling release().
+    this.apiCallSlots = new ZeroLeakSlotManager({
+      limit,
+      name: 'external-api',
+      leaseTimeoutMs: this.apiCallSlotTimeoutMs + 120000,
+      orphanSweepIntervalMs: 20000,
+      onOrphan: (info) => {
+        try {
+          this.recordLog({
+            kind: 'slot',
+            engine: 'external-api',
+            target: info.id,
+            status: 'orphan',
+            message: `Thu hồi slot mồ côi của "${info.owner || '?'}" sau ${Math.round(info.ageMs / 1000)}s`
+          });
+        } catch {}
+      }
+    });
   }
 
   setModelCatalog(catalog) {
@@ -1452,6 +1475,9 @@ export class AiPoolManager {
       activeWebAiCount: webAiChannels.filter((w) => w.enabled).length,
       verifiedWebAiCount: webAiChannels.filter((w) => w.enabled && w.verified).length,
       activeAccountCount: cliAccounts.filter((a) => a.enabled && !a.inCooldown).length,
+      circuitBreakers: this.breakers.snapshot(),
+      telemetry: this.telemetry.snapshot({ limit: 30 }),
+      apiSlots: this.apiCallSlots.snapshot(),
       rotationLog: this.vault.rotationLog.slice(0, 30)
     };
   }
@@ -2409,7 +2435,7 @@ export class AiPoolManager {
 
   updateRotationSettings(patch = {}) {
     const r = this.vault.rotation;
-    if (['round-robin', 'least-used', 'priority-failover'].includes(patch.strategy)) {
+    if (['round-robin', 'least-used', 'priority-failover', 'smart-score'].includes(patch.strategy)) {
       r.strategy = patch.strategy;
     }
     if (Array.isArray(patch.cliOrder) && patch.cliOrder.length > 0) {
@@ -3758,6 +3784,7 @@ export class AiPoolManager {
       if (p.provider !== 'custom' && p.provider !== 'strata' && !decryptSecret(p.apiKeyEnc)) return false;
       const cd = p.stats?.cooldownUntil ? new Date(p.stats.cooldownUntil).getTime() : 0;
       if (cd > now) return false;
+      if (this.breakers.state(apiProviderKey(p.id), now).state === 'open') return false;
       // Strict worker isolation: tokens explicitly pinned to another worker stay reserved for that worker
       const pinnedNode = String(p.assignedNodeId || '').trim();
       if (pinnedNode && nid && pinnedNode !== nid) return false;
@@ -3780,6 +3807,13 @@ export class AiPoolManager {
       if (strategy === 'least-used') {
         const sorted = [...bucket].sort((a, b) => (a.stats?.requests || 0) - (b.stats?.requests || 0));
         return sorted[0];
+      }
+      if (strategy === 'smart-score') {
+        const sorted = [...bucket].sort((a, b) =>
+          this.telemetry.score(`api:${b.id}`) - this.telemetry.score(`api:${a.id}`) ||
+          (a.stats?.requests || 0) - (b.stats?.requests || 0)
+        );
+        return sorted[0] || null;
       }
       const cur = this.vault.rotation.rrBucketCursors[bucketKey] || 0;
       const idx = cur % bucket.length;
@@ -3961,6 +3995,12 @@ export class AiPoolManager {
       if (!prov) break;
       triedIds.push(prov.id);
 
+      const cbKey = apiProviderKey(prov.id);
+      if (!this.breakers.allow(cbKey)) {
+        lastErr = new Error(`Nguồn ${prov.name} đang tạm ngắt bởi circuit breaker; chuyển nguồn khác.`);
+        continue;
+      }
+
       const apiKey = decryptSecret(prov.apiKeyEnc);
       const useModel = (attempt === 0 && model) ? model : prov.model;
       const startedAt = Date.now();
@@ -3989,6 +4029,8 @@ export class AiPoolManager {
         }
         prov.stats.lastError = null;
         this.save();
+        this.breakers.success(cbKey);
+        this.telemetry.record({ key: `api:${prov.id}`, ok: true, latencyMs: elapsedMs, tokens: estTokens });
 
         this.recordLog({
           kind: 'external-api',
@@ -4018,10 +4060,22 @@ export class AiPoolManager {
         prov.stats.lastError = String(err.message || err).slice(0, 220);
 
         // Auto-cooldown on rate-limit / quota / 429 / auth failure so pool immediately rotates!
-        if (isRateLimitError(err.message) || /HTTP (401|402|403|429)/i.test(err.message)) {
-          const cdMin = Math.max(5, Number(this.vault.rotation.cooldownMinutes) || 30);
+        const rateLimited = isRateLimitError(err.message) || /HTTP (401|402|403|429)/i.test(err.message);
+        const cdMin = Math.max(5, Number(this.vault.rotation.cooldownMinutes) || 30);
+        if (rateLimited) {
           prov.stats.cooldownUntil = new Date(Date.now() + cdMin * 60 * 1000).toISOString();
         }
+        this.breakers.failure(cbKey, {
+          rateLimit: rateLimited,
+          cooldownMs: rateLimited ? cdMin * 60 * 1000 : 0,
+          error: prov.stats.lastError
+        });
+        this.telemetry.record({
+          key: `api:${prov.id}`,
+          ok: false,
+          latencyMs: Date.now() - startedAt,
+          error: prov.stats.lastError
+        });
         this.save();
 
         this.recordLog({
@@ -4227,6 +4281,20 @@ export class AiPoolManager {
         }
       }
       this.save();
+    }
+
+    const cbKey = cliAccountKey(engine, acc?.id || '');
+    const duration = Math.max(0, Number(durationMs) || 0);
+    if (ok) {
+      this.breakers.success(cbKey);
+      this.telemetry.record({ key: `cli:${engine}${acc ? `:${acc.id}` : ''}`, ok: true, latencyMs: duration });
+    } else {
+      this.breakers.failure(cbKey, {
+        rateLimit: hitLimit,
+        cooldownMs: hitLimit ? Math.max(5, Number(this.vault.rotation.cooldownMinutes) || 30) * 60 * 1000 : 0,
+        error: String(output || 'CLI error')
+      });
+      this.telemetry.record({ key: `cli:${engine}${acc ? `:${acc.id}` : ''}`, ok: false, latencyMs: duration, error: output });
     }
 
     this.recordLog({

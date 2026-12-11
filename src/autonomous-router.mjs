@@ -16,6 +16,13 @@ import {
   focusDesktopWindow
 } from './control.mjs';
 import { runShell, extractJsonObject, isLocalAiFailureOrInadequate } from './executor.mjs';
+import {
+  inferNodeCapabilities,
+  rankNodesForTask,
+  annotateLeadWithCapabilities,
+  isCapabilityRoutingEnabled
+} from './capability-routing.mjs';
+import { getSharedCircuitBreakers, nodeEngineKey } from './circuit-breaker.mjs';
 export { isLocalAiFailureOrInadequate };
 
 const execFileAsync = promisify(execFile);
@@ -687,7 +694,7 @@ export function compareLocalEnginesSpeed({ ollamaNode = null, strataInfo = null,
   };
 }
 
-export function selectSmartComputeStrategy({
+function selectSmartComputeStrategyCore({
   instruction,
   roster = [],
   aiPool = null,
@@ -703,9 +710,28 @@ export function selectSmartComputeStrategy({
   const activeCliAccounts = (poolState?.cliAccounts || []).filter((a) => a.enabled && !a.inCooldown);
   const activeWebChannels = (poolState?.webAiChannels || []).filter((w) => w.enabled);
   const desktopNodes = roster.filter((r) => r.deviceType !== 'mobile' && r.platform !== 'android');
-  const ollamaNodes = desktopNodes
+  const breakers = getSharedCircuitBreakers();
+  const localCandidates = desktopNodes
     .filter((r) => String(r.preferredLocalEngine || 'auto').toLowerCase() !== 'none' && r.ollamaAvailable && (r.models?.length || 0) > 0)
-    .sort((a, b) => (b.vramGb || 0) - (a.vramGb || 0));
+    .filter((r) => breakers.state(nodeEngineKey(r.nodeId, 'local-ai')).state !== 'open');
+  const useCapabilityRouting = isCapabilityRoutingEnabled();
+  // Instruction-only heaviness so we can rank nodes before picking bestLocal.
+  const preHeaviness = assessTaskHeaviness(instruction, {
+    contextLength: Number(contextLength) || 0,
+    projectFilesCount: Number(projectFilesCount) || 0
+  });
+  const capabilityRankedLocal = useCapabilityRouting
+    ? rankNodesForTask(localCandidates, {
+        instruction,
+        category: preHeaviness.category,
+        heavyScore: preHeaviness.heavyScore,
+        contextLength: Number(contextLength) || 0,
+        breakers
+      })
+    : [];
+  const ollamaNodes = capabilityRankedLocal.length > 0
+    ? capabilityRankedLocal
+    : localCandidates.sort((a, b) => (b.vramGb || 0) - (a.vramGb || 0));
   const cliNodes = desktopNodes.filter((r) => (r.clis?.length || 0) > 0);
   const selfNode = desktopNodes.find((r) => r.isSelf) || desktopNodes[0] || roster[0];
   const strataProviders = activeApis.filter((p) => p.provider === 'strata');
@@ -732,6 +758,7 @@ export function selectSmartComputeStrategy({
   const healthyCliNodes = cliNodes
     .map((n) => ({ node: n, bestCli: pickBestCliForNode(n) }))
     .filter((x) => Boolean(x.bestCli))
+    .filter((x) => breakers.state(nodeEngineKey(x.node.nodeId, x.bestCli)).state !== 'open')
     .sort((a, b) => (quotaById.get(b.bestCli)?.remainingPct ?? 100) - (quotaById.get(a.bestCli)?.remainingPct ?? 100));
 
   const bestLocal = ollamaNodes[0] || null;
@@ -1184,6 +1211,28 @@ export function selectSmartComputeStrategy({
     reason: 'Không tìm thấy Local AI hay External API khả dụng',
     recommendedWorkerEngine: 'local-ai'
   };
+}
+
+// Public entry point: adds tier/capabilities/maxContext to the chosen lead so
+// callers (chat UI, diagnostics, worker allocator) can see why it was picked.
+export function selectSmartComputeStrategy(options = {}) {
+  const result = selectSmartComputeStrategyCore(options);
+  if (result?.leadAi) {
+    const matched = (Array.isArray(options.roster) ? options.roster : [])
+      .find((r) => r && r.nodeId === result.leadAi.nodeId);
+    if (matched) {
+      result.leadAi = annotateLeadWithCapabilities(result.leadAi, matched);
+    } else if (!result.leadAi.capabilities) {
+      result.leadAi = {
+        ...result.leadAi,
+        tier: 'cloud',
+        capabilities: ['cloud'],
+        maxContext: 0,
+        isLocalGPU: false
+      };
+    }
+  }
+  return result;
 }
 
 // =========================================================

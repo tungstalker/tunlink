@@ -301,8 +301,9 @@ import { BanditRouter } from './bandit-router.mjs';
 import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
+import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 
-let APP_VERSION = '5.19.3';
+let APP_VERSION = '5.20.0';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -16177,6 +16178,28 @@ async function handleRequest(req, res) {
         return sendJson(res, 401, { error: auth.error, code: auth.code, responderNodeId: config.nodeId });
       }
 
+      // Cluster-wide diagnostics: capabilities, slots, telemetry scores and
+      // circuit breaker states in one payload (behind peer/portal auth).
+      if (req.method === 'GET' && pathname === '/api/diagnostics/topology') {
+        if (process.env.TUNLINK_DIAGNOSTICS === '0') {
+          return sendJson(res, 404, { error: 'Endpoint chẩn đoán đã tắt (TUNLINK_DIAGNOSTICS=0).' });
+        }
+        const nodes = await getLinkedNodes().catch(() => []);
+        const payload = buildClusterDiagnostics({
+          nodes,
+          roster: buildAiRoster(nodes),
+          aiPool,
+          swarm,
+          nowMs: Date.now()
+        });
+        return sendJson(res, 200, {
+          app: 'TunLink',
+          version: APP_VERSION,
+          bootId: SERVER_BOOT_ID,
+          ...payload
+        });
+      }
+
       if (!auth.isLocal && isControlProtectedPeerPath(pathname, req.method, url.searchParams, req.headers)) {
         const isTakeoverRoute =
           pathname === '/api/remote/host-takeover' ||
@@ -19124,6 +19147,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   chatBridge.start();
   dailyTasks.start();
   swarmAlliance.startBackgroundSync();
+  try { swarm.startWarmPool(); } catch {}
   // Non-blocking startup Live Model Catalog scan (probes local + online peers once network settles)
   setTimeout(() => {
     modelCatalog.refreshAll({ includePeers: true, reason: 'startup' }).catch(() => {});

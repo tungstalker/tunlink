@@ -60,6 +60,16 @@ import { getToolsStatus as defaultGetToolsStatus, buildInstalledToolsPromptBlock
 import { applyVietnameseTechGlossary, buildVoiceRefinePrompt, extractProjectVoiceTerms, sanitizeRefinedTranscript } from './voice.mjs';
 import { queryGuideLibraryForAi } from './guide-library.mjs';
 import { shouldEscalatePlanner, sanitizeVerifyCommand } from './dev-worktree.mjs';
+import { getSharedCircuitBreakers, nodeEngineKey } from './circuit-breaker.mjs';
+import { getSharedTelemetry } from './telemetry-scoring.mjs';
+import { WarmPool } from './warm-pool.mjs';
+import {
+  decomposeTask,
+  isMapReduceEnabled,
+  mapReduceConcurrency,
+  mapReduceMaxParts,
+  runMapReduce
+} from './task-decomposer.mjs';
 
 const CHAT_PATH = path.join(DATA_DIR, 'chat.messages.json');
 const CONVERSATIONS_PATH = path.join(DATA_DIR, 'chat.conversations.json');
@@ -1223,6 +1233,10 @@ export class SwarmOrchestrator {
     this.localMemory = localMemory;
     this.loraTrainer = loraTrainer;
     this.helpRequests = helpRequests;
+    this.breakers = getSharedCircuitBreakers();
+    this.telemetry = getSharedTelemetry();
+    this.warmPool = new WarmPool();
+    this._warmPoolStarted = false;
     this.cancelledJobs = new Set();
     this.activeJobIds = new Set();
     this.localEngineCursor = new Map();
@@ -2501,7 +2515,76 @@ export class SwarmOrchestrator {
     this.localEngineCooldown.delete(`${nodeId}:${engine}`);
   }
 
-  async callNodeAi({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], signal = null, onDelta = null, pinEngine = false }) {
+  // Public guarded entry: circuit breaker + telemetry + local->cloud failover.
+  async callNodeAi(args = {}) {
+    const startedAt = Date.now();
+    const engine = String(args.engine || 'local-ai');
+    const targetId = args.targetNodeId || this.getConfig().nodeId;
+    const cbKey = nodeEngineKey(targetId, engine);
+    const msgOf = (err) => String(err?.message || err || '').slice(0, 220);
+
+    if (!this.breakers.allow(cbKey)) {
+      const fail = await this._tryCloudFailover(args, `circuit breaker mở cho ${cbKey}`);
+      if (fail) return fail;
+      const err = new Error(`Nguồn ${cbKey} đang tạm ngắt sau lỗi liên tiếp; thử lại sau ít giây.`);
+      err.code = 'CIRCUIT_OPEN';
+      throw err;
+    }
+
+    try {
+      const res = await this._callNodeAiCore(args);
+      this.breakers.success(cbKey);
+      this.telemetry.record({ key: cbKey, ok: true, latencyMs: Date.now() - startedAt });
+      this.warmPool.touch(targetId, { nodeName: res?.nodeName || '', latencyMs: Date.now() - startedAt });
+      return res;
+    } catch (err) {
+      const aborted = err?.code === 'JOB_CANCELLED' || err?.name === 'AbortError' || args.signal?.aborted;
+      const message = msgOf(err);
+      if (aborted) {
+        this.breakers.releaseProbe?.(cbKey);
+        throw err;
+      }
+      const rateLimited = /\b429\b|rate.?limit|quota|too many requests/i.test(message);
+      this.breakers.failure(cbKey, {
+        rateLimit: rateLimited,
+        cooldownMs: Math.max(0, Number(err?.retryAfterMs) || 0),
+        error: message
+      });
+      this.telemetry.record({ key: cbKey, ok: false, latencyMs: Date.now() - startedAt, error: message });
+      this.warmPool.markCold(targetId, message);
+      const fail = await this._tryCloudFailover(args, message);
+      if (fail) return fail;
+      throw err;
+    }
+  }
+
+  async _tryCloudFailover(args = {}, reason = '') {
+    const engine = String(args.engine || 'local-ai');
+    if (args.noFailover || args.failoverFrom) return null;
+    if (!['local-ai', 'strata', 'basalt', 'magnitude'].includes(engine)) return null;
+    if (args.signal?.aborted) return null;
+    if (process.env.TUNLINK_LOCAL_TO_CLOUD_FAILOVER === '0') return null;
+    const state = this.aiPool?.getPublicState?.();
+    const hasCloud = Boolean((state?.apiProviders || []).some((p) => p.enabled && (p.hasKey || p.provider === 'custom' || p.provider === 'strata') && !p.inCooldown));
+    if (!hasCloud || typeof this.callMeshExternalApi !== 'function') return null;
+    try {
+      const res = await this._callNodeAiCore({
+        ...args,
+        targetNodeId: this.getConfig().nodeId,
+        engine: 'external-api',
+        model: '',
+        failoverFrom: `local-failover:${reason}`
+      });
+      try {
+        this.recordLog?.({ kind: 'failover', engine, status: 'cloud', message: `Local lỗi (${reason.slice(0, 80)}) → chuyển External API` });
+      } catch {}
+      return { ...res, failover: true, failoverReason: reason };
+    } catch {
+      return null;
+    }
+  }
+
+  async _callNodeAiCore({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], signal = null, onDelta = null, pinEngine = false }) {
     const cfg = this.getConfig();
     const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
     if (!resolved) throw new Error(`Không tìm thấy máy AI: ${targetNodeId}`);
@@ -3056,6 +3139,35 @@ export class SwarmOrchestrator {
       });
       throw err;
     }
+  }
+
+  getArchitectureSnapshot() {
+    return {
+      circuitBreakers: this.breakers.snapshot(),
+      telemetry: this.telemetry.snapshot({ limit: 40 }),
+      warmPool: this.warmPool.snapshot()
+    };
+  }
+
+  startWarmPool() {
+    if (this._warmPoolStarted) return false;
+    this._warmPoolStarted = true;
+    return this.warmPool.start({
+      getKeys: async () => {
+        const nodes = await this.getLinkedNodes();
+        return (Array.isArray(nodes) ? nodes : [])
+          .filter((n) => n && !n.isSelf && n.nodeId)
+          .map((n) => n.nodeId);
+      },
+      probe: async (nodeId) => {
+        const resolved = this.resolveTarget(nodeId, null);
+        if (!resolved?.baseUrl) return { ok: false, error: 'không tìm thấy máy' };
+        const res = await peerRpcFetch(`${resolved.baseUrl}/api/health`, {
+          headers: this.peerAuthHeaders(resolved.peer)
+        }, 5000, resolved.node?.nodeName || 'Máy đối tác');
+        return { ok: res.ok, nodeName: resolved.node?.nodeName || '' };
+      }
+    });
   }
 
   // Host project RPC helpers (abstracts self vs remote host machine cleanly!)
@@ -4862,6 +4974,110 @@ export class SwarmOrchestrator {
       }
     } else if (nasHydrated?.tree?.length > 0) {
       projectTree = nasHydrated.tree;
+    }
+
+    // 1C. OPTIONAL TASK DECOMPOSER + PARALLEL MAP-REDUCE (TUNLINK_MAP_REDUCE=1)
+    // Large multi-part briefs are split into independent chunks, each chunk runs
+    // on an idle Local AI node at the same time, then the lead AI merges them.
+    // Any failure here falls back to the normal planner below.
+    if (isMapReduceEnabled() && job.mode !== 'direct' && !job.mapReduceTried) {
+      job.mapReduceTried = true;
+      try {
+        const dec = decomposeTask(job.instruction, { maxParts: mapReduceMaxParts() });
+        const localWorkers = roster.filter((r) => r.nodeId && r.ollamaAvailable && (r.models?.length || 0) > 0);
+        if (dec.parts.length >= 2 && localWorkers.length > 0) {
+          const sortedWorkers = [...localWorkers].sort((a, b) => (b.vramGb || 0) - (a.vramGb || 0));
+          this._setWorkflowStage(job, 'plan', 'done', dec.reason);
+          this.pushJobStep(job, 'plan', `🧩 Chia ${dec.parts.length} phần để chạy song song`, 'done', dec.reason);
+          this.updateChatByJobId(job.id, {
+            text: `🧩 Đã chia yêu cầu thành ${dec.parts.length} phần, đang chạy song song trên ${sortedWorkers.length} máy...`,
+            meta: { status: job.status, steps: job.progressSteps }
+          });
+          const workerForIndex = (index) => sortedWorkers[index % sortedWorkers.length];
+          const mr = await runMapReduce({
+            tasks: dec.parts,
+            concurrency: mapReduceConcurrency(),
+            taskTimeoutMs: Math.max(30000, Number(process.env.TUNLINK_MAP_REDUCE_TASK_TIMEOUT_MS) || 180000),
+            onProgress: (ev) => {
+              if (ev?.type !== 'done' && ev?.type !== 'failed') return;
+              const ok = ev.type === 'done';
+              this.pushJobStep(
+                job,
+                `map-${ev.task.id}`,
+                `${ok ? '✅' : '⚠️'} ${ev.task.title}`,
+                ok ? 'done' : 'warning',
+                `${Math.round((ev.durationMs || 0) / 1000)}s`
+              );
+            },
+            runTask: async (part, index) => {
+              const worker = workerForIndex(index);
+              const res = await this.callNodeAi({
+                targetNodeId: worker.nodeId,
+                engine: 'local-ai',
+                model: worker.activeModel || worker.models?.[0] || '',
+                messages: [
+                  { role: 'system', content: 'Bạn là worker trong swarm TunLink. Chỉ xử lý phần được giao, trả lời tiếng Việt, súc tích và nêu rõ kết luận.' },
+                  { role: 'user', content: part.instruction }
+                ],
+                prompt: part.instruction
+              });
+              return String(res?.reply || '');
+            }
+          });
+
+          const partials = mr.results.filter((r) => r.ok).map((r) => `### ${r.task.title}\n${r.output}`).join('\n\n');
+          let finalText = mr.summary;
+          try {
+            const lead = job.leadAi;
+            const synth = await this.callNodeAi({
+              targetNodeId: lead.nodeId,
+              engine: lead.engine,
+              model: lead.model,
+              messages: [
+                { role: 'system', content: 'Bạn là AI tổng hợp của TunLink. Gộp các kết quả thành một câu trả lời hoàn chỉnh, loại bỏ trùng lặp, giữ chi tiết kỹ thuật quan trọng.' },
+                { role: 'user', content: `Yêu cầu gốc:\n${job.instruction}\n\nKết quả từng phần:\n${partials}\n\nHãy tổng hợp thành câu trả lời cuối.` }
+              ],
+              prompt: `Tổng hợp kết quả map-reduce cho yêu cầu: ${job.instruction.slice(0, 400)}`
+            });
+            if (synth?.reply) finalText = synth.reply;
+          } catch {}
+
+          const failedNote = mr.failed > 0
+            ? `\n\n⚠️ ${mr.failed}/${mr.total} phần lỗi: ${mr.failures.map((f) => f.title || f.id).join(', ')}`
+            : '';
+          job.status = 'done';
+          job.planSummary = dec.reason;
+          job.subtasks = mr.results.map((r) => {
+            const worker = workerForIndex(r.index);
+            return {
+              id: r.task.id,
+              title: r.task.title,
+              role: 'map',
+              status: r.ok ? 'done' : 'error',
+              nodeId: worker.nodeId,
+              nodeName: worker.nodeName,
+              engine: 'local-ai',
+              model: worker.activeModel || worker.models?.[0] || '',
+              output: String(r.output || '').slice(0, 4000),
+              error: r.error || '',
+              durationMs: r.durationMs
+            };
+          });
+          job.finalSummary = `${finalText}${failedNote}`;
+          job.finishedAt = new Date().toISOString();
+          this._setWorkflowStage(job, 'execute', 'done');
+          this._setWorkflowStage(job, 'sync', 'skipped');
+          this._setWorkflowStage(job, 'verify', 'skipped');
+          this._setWorkflowStage(job, 'done', 'done');
+          this.saveJobs();
+          this.updateChatByJobId(job.id, { text: job.finalSummary, meta: { status: 'done', steps: job.progressSteps } });
+          this.scheduleAutoTitleConversation(job.conversationId, { leadAi: job.leadAi, roster });
+          try { this.onJobFinished?.(job); } catch {}
+          return;
+        }
+      } catch (err) {
+        try { this.postBusMessage({ from: 'orchestrator', content: `⚠️ Map-reduce bỏ qua: ${err.message}` }); } catch {}
+      }
     }
 
     const rosterSummary = roster

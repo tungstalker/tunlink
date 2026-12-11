@@ -1,0 +1,269 @@
+// Task decomposer + parallel map-reduce.
+//
+// Large requests (multi-file audits, several bullet points, long multi-paragraph
+// briefs) are split into independent parts, each part runs on an available
+// swarm node at the same time, and the lead AI (or a deterministic joiner)
+// combines the partial answers.
+//
+// The splitter is heuristic and synchronous on purpose: it must never depend on
+// an LLM call, otherwise a broken planner would break the feature it is meant to
+// rescue. An LLM planner still runs first in the normal swarm flow; this path is
+// the fallback/accelerator behind TUNLINK_MAP_REDUCE=1.
+
+import { ZeroLeakSlotManager } from './slot-manager.mjs';
+
+function envFlag(name, fallback = false) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  return !/^(0|false|off|no)$/i.test(String(raw).trim());
+}
+
+function envInt(name, fallback, min, max) {
+  const raw = Number(process.env[name]);
+  if (!Number.isFinite(raw) || raw <= 0) return fallback;
+  return Math.max(min, Math.min(max, Math.round(raw)));
+}
+
+export function isMapReduceEnabled() {
+  return envFlag('TUNLINK_MAP_REDUCE', false);
+}
+
+export function mapReduceMaxParts() {
+  return envInt('TUNLINK_MAP_REDUCE_MAX_PARTS', 4, 2, 8);
+}
+
+export function mapReduceConcurrency() {
+  return envInt('TUNLINK_MAP_REDUCE_CONCURRENCY', 4, 1, 12);
+}
+
+const FILE_PATH_RE = /(?:^|[\s`"'(])([\w./-]+\.(?:mjs|js|ts|tsx|jsx|json|py|md|css|scss|html|yml|yaml|sh|bat|ps1|toml|ini|sql))\b/g;
+const BULLET_RE = /^\s*(?:[-*•]|\d+[.)])\s+(.+)$/;
+
+function unique(items) {
+  return [...new Set(items.map((x) => String(x || '').trim()).filter(Boolean))];
+}
+
+export function extractMentionedFiles(instruction = '') {
+  const text = String(instruction || '');
+  const found = [];
+  let m;
+  FILE_PATH_RE.lastIndex = 0;
+  while ((m = FILE_PATH_RE.exec(text)) !== null) {
+    if (m[1]) found.push(m[1]);
+  }
+  return unique(found);
+}
+
+export function isDecomposable(instruction = '', { minChars = 700, minParts = 2 } = {}) {
+  const text = String(instruction || '').trim();
+  if (text.length < minChars) return false;
+  const lines = text.split(/\r?\n/).filter((l) => l.trim());
+  const bullets = lines.filter((l) => BULLET_RE.test(l)).length;
+  const paragraphs = text.split(/\n\s*\n+/).filter((p) => p.trim().length > 0).length;
+  const files = extractMentionedFiles(text).length;
+  const sentences = (text.match(/[.!?;](?:\s|$)/g) || []).length;
+  return bullets >= minParts || paragraphs >= minParts || files >= minParts || sentences >= 6;
+}
+
+function contextHeader(instruction = '', maxChars = 500) {
+  const clean = String(instruction || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, maxChars)}…`;
+}
+
+function buildPart(index, total, title, body, context) {
+  return {
+    id: `map-${index + 1}`,
+    title: String(title || `Phần ${index + 1}`).slice(0, 120),
+    role: 'map',
+    instruction: [
+      `Bạn đang xử lý PHẦN ${index + 1}/${total} của một yêu cầu lớn.`,
+      'Chỉ trả lời đúng phần này, ngắn gọn và đầy đủ; không nhắc lại toàn bộ yêu cầu.',
+      context ? `Bối cảnh chung: ${context}` : '',
+      'Nội dung phần này:',
+      String(body || '').trim()
+    ].filter(Boolean).join('\n\n')
+  };
+}
+
+export function splitInstruction(instruction = '', { maxParts = 4 } = {}) {
+  const text = String(instruction || '').trim();
+  if (!text) return [];
+  const limit = Math.max(2, Math.min(8, Number(maxParts) || 4));
+  const context = contextHeader(text);
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const bullets = lines.map((l) => l.match(BULLET_RE)?.[1]).filter(Boolean);
+
+  let bodies = [];
+  let titles = [];
+
+  if (bullets.length >= 2) {
+    const groups = Math.min(limit, bullets.length);
+    const buckets = Array.from({ length: groups }, () => []);
+    bullets.forEach((b, i) => buckets[i % groups].push(b));
+    bodies = buckets.map((b) => b.map((x) => `- ${x}`).join('\n'));
+    titles = buckets.map((b, i) => {
+      const first = String(b[0] || '').trim();
+      return (first.split(/[.:;–-]/)[0] || first).slice(0, 80) || `Phần ${i + 1}`;
+    });
+  } else {
+    const files = extractMentionedFiles(text);
+    if (files.length >= 2) {
+      bodies = files.slice(0, limit).map((f) => `Tập trung phân tích / sửa file \`${f}\` trong bối cảnh yêu cầu chung. Nêu rõ thay đổi cần làm cho file này.`);
+      titles = files.slice(0, limit);
+    } else {
+      const paragraphs = text.split(/\n\s*\n+/).map((p) => p.trim()).filter(Boolean);
+      if (paragraphs.length >= 2) {
+        const groups = Math.min(limit, paragraphs.length);
+        bodies = Array.from({ length: groups }, () => []);
+        paragraphs.forEach((p, i) => bodies[i % groups].push(p));
+        bodies = bodies.map((g) => g.join('\n\n'));
+        titles = bodies.map((b, i) => `Nhóm nội dung ${i + 1}`);
+      } else {
+        const sentences = text.split(/(?<=[.!?;])\s+/).map((s) => s.trim()).filter(Boolean);
+        if (sentences.length >= 4) {
+          const groups = Math.min(limit, Math.max(2, Math.ceil(sentences.length / 3)));
+          bodies = Array.from({ length: groups }, () => []);
+          sentences.forEach((s, i) => bodies[i % groups].push(s));
+          bodies = bodies.map((g) => g.join(' '));
+          titles = bodies.map((b, i) => `Đoạn suy luận ${i + 1}`);
+        }
+      }
+    }
+  }
+
+  bodies = bodies.map((b) => String(b || '').trim()).filter(Boolean);
+  if (bodies.length < 2) return [];
+  return bodies.map((body, i) => buildPart(i, bodies.length, titles[i], body, context));
+}
+
+export function decomposeTask(instruction = '', { maxParts = mapReduceMaxParts(), minChars = 700 } = {}) {
+  if (!isDecomposable(instruction, { minChars })) {
+    return { enabled: isMapReduceEnabled(), parts: [], reason: 'Yêu cầu ngắn hoặc không có cấu trúc để chia nhỏ.' };
+  }
+  const parts = splitInstruction(instruction, { maxParts });
+  return {
+    enabled: isMapReduceEnabled(),
+    parts,
+    reason: parts.length >= 2
+      ? `Chia thành ${parts.length} phần độc lập để chạy song song.`
+      : 'Không tách được phần độc lập.'
+  };
+}
+
+function withTimeout(promise, timeoutMs, message) {
+  if (!(Number(timeoutMs) > 0)) return promise;
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(message);
+      err.code = 'MAP_TIMEOUT';
+      reject(err);
+    }, Number(timeoutMs));
+    if (typeof timer?.unref === 'function') timer.unref();
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+export async function runMapReduce({
+  tasks = [],
+  runTask,
+  synthesize = null,
+  concurrency = mapReduceConcurrency(),
+  taskTimeoutMs = 180000,
+  totalTimeoutMs = 0,
+  signal = null,
+  onProgress = null,
+  slotName = 'map-reduce'
+} = {}) {
+  const list = Array.isArray(tasks) ? tasks.filter((t) => t && typeof t === 'object') : [];
+  if (typeof runTask !== 'function') throw new Error('runMapReduce cần hàm runTask.');
+  const startedAt = Date.now();
+  const slots = new ZeroLeakSlotManager({
+    limit: Math.max(1, Math.min(12, Number(concurrency) || 4)),
+    name: slotName,
+    leaseTimeoutMs: Math.max(30000, Number(taskTimeoutMs) * 2 || 180000),
+    orphanSweepIntervalMs: 5000,
+    onOrphan: ({ id, owner }) => {
+      try {
+        onProgress?.({ type: 'orphan', id, owner });
+      } catch {}
+    }
+  });
+
+  const runOne = async (task, index) => {
+    const t0 = Date.now();
+    try {
+      const output = await slots.run(
+        () => withTimeout(
+          Promise.resolve().then(() => runTask(task, index)),
+          taskTimeoutMs,
+          `Phần "${task.title || task.id}" quá thời gian ${taskTimeoutMs}ms.`
+        ),
+        { timeoutMs: taskTimeoutMs + 1500, owner: task.id || `part-${index + 1}` }
+      );
+      const item = { task, index, ok: true, output, durationMs: Math.max(1, Date.now() - t0) };
+      try { onProgress?.({ type: 'done', ...item }); } catch {}
+      return item;
+    } catch (err) {
+      const item = {
+        task,
+        index,
+        ok: false,
+        output: '',
+        error: String(err?.message || err).slice(0, 300),
+        durationMs: Math.max(1, Date.now() - t0)
+      };
+      try { onProgress?.({ type: 'failed', ...item }); } catch {}
+      return item;
+    }
+  };
+
+  const runner = Promise.all(list.map((task, index) => runOne(task, index)));
+  let results;
+  try {
+    results = await (Number(totalTimeoutMs) > 0
+      ? withTimeout(runner, totalTimeoutMs, `Map-reduce quá thời gian tổng ${totalTimeoutMs}ms.`)
+      : runner);
+  } finally {
+    slots.stopCleaner();
+  }
+
+  results.sort((a, b) => a.index - b.index);
+  const succeeded = results.filter((r) => r.ok);
+  const failed = results.filter((r) => !r.ok);
+
+  let summary = '';
+  let synthesisMode = 'join';
+  if (succeeded.length > 0) {
+    const joined = succeeded
+      .map((r) => `### ${r.task.title || r.task.id}\n${String(r.output || '').trim()}`)
+      .join('\n\n');
+    if (typeof synthesize === 'function') {
+      try {
+        summary = String(await synthesize({ results: succeeded, failed, joined }) || '').trim();
+        synthesisMode = 'synthesized';
+      } catch (err) {
+        summary = joined;
+        synthesisMode = 'join-after-synthesis-error';
+      }
+    } else {
+      summary = joined;
+    }
+  }
+
+  return {
+    ok: succeeded.length > 0,
+    total: results.length,
+    succeeded: succeeded.length,
+    failed: failed.length,
+    results,
+    failures: failed.map((r) => ({ id: r.task?.id, title: r.task?.title, error: r.error })),
+    summary,
+    synthesisMode,
+    durationMs: Math.max(1, Date.now() - startedAt),
+    slots: slots.stats
+  };
+}

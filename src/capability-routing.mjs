@@ -1,0 +1,266 @@
+// Capability-Based Routing for the heterogeneous TunLink swarm.
+//
+// Every machine is described with the same small vocabulary (tier, capabilities,
+// maxContext, isLocalGPU) so the router can reason about *what* a node can do
+// instead of only looking at its raw VRAM number. The helpers here are pure:
+// they never touch the network and never mutate the node objects they receive.
+//
+// Env switches:
+//   TUNLINK_CAPABILITY_ROUTING=0   -> fall back to the legacy "sort by VRAM" order
+
+const TIER_ORDER = { thin: 0, cpu: 1, 'gpu-light': 2, 'gpu-heavy': 3 };
+
+const VISION_MODEL_RE = /(vl|vision|llava|minicpm-v|pixtral|bakllava|moondream|qwen2\.5-vl|qwen2-vl|llama3\.2-vision|gemma3|gemma-3)/i;
+const CODER_MODEL_RE = /(coder|codestral|devstral|starcoder|codellama|deepseek-coder|qwen2\.5-coder|qwen3-coder)/i;
+const REASON_MODEL_RE = /(r1|qwq|think|reason|deepseek-r1|qwen3|phi4|llama3\.3|qwen2\.5|gemma3|mistral|70b|72b|32b|27b|24b|14b)/i;
+const FAST_MODEL_RE = /(mini|flash|small|lite|1b|1\.5b|2b|3b|4b|7b|8b|9b)/i;
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function modelName(entry) {
+  if (typeof entry === 'string') return entry;
+  return String(entry?.name || entry?.model || '');
+}
+
+function envFlag(name, fallback = true) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  return !/^(0|false|off|no)$/i.test(String(raw).trim());
+}
+
+export function isCapabilityRoutingEnabled() {
+  return envFlag('TUNLINK_CAPABILITY_ROUTING', true);
+}
+
+export function parseModelContextLimit(name = '') {
+  const raw = String(name || '').toLowerCase();
+  if (!raw) return 0;
+  const explicitK = raw.match(/(\d{2,3})\s*k\b/);
+  if (explicitK) return clamp(Number(explicitK[1]) * 1024, 2048, 262144);
+  if (/128k/.test(raw)) return 131072;
+  if (/long[-_ ]?context/.test(raw)) return 32768;
+  const billions = raw.match(/(\d+(?:\.\d+)?)b\b/);
+  if (billions) {
+    const size = Number(billions[1]);
+    if (size >= 70) return 32768;
+    if (size >= 30) return 32768;
+    if (size >= 12) return 16384;
+    if (size >= 7) return 8192;
+    return 4096;
+  }
+  return 8192;
+}
+
+export function inferNodeCapabilities(node = {}) {
+  const models = (Array.isArray(node.models) ? node.models : []).map(modelName).filter(Boolean);
+  const strataModels = (Array.isArray(node.strataModels) ? node.strataModels : []).map(modelName).filter(Boolean);
+  const allModels = [...new Set([...models, ...strataModels])];
+  const clis = (Array.isArray(node.clis) ? node.clis : []).map((c) => String(c || '').toLowerCase()).filter(Boolean);
+  const engines = (Array.isArray(node.engines) ? node.engines : []).map((e) => String(e || '').toLowerCase()).filter(Boolean);
+  const vramGb = Math.max(0, Number(node.vramGb) || 0);
+  const ramGb = Math.max(0, Number(node.ramGb) || 0);
+  const isMobile = node.deviceType === 'mobile' || String(node.platform || '').toLowerCase() === 'android';
+  const hasLocalLlm = Boolean(node.ollamaAvailable || node.strataAvailable) && allModels.length > 0;
+  const isLocalGPU = !isMobile && hasLocalLlm && vramGb >= 6;
+
+  let tier = 'thin';
+  if (isMobile) tier = 'thin';
+  else if (vramGb >= 12) tier = 'gpu-heavy';
+  else if (vramGb >= 6) tier = 'gpu-light';
+  else if (ramGb >= 16) tier = 'cpu';
+
+  const capabilities = new Set();
+  if (hasLocalLlm) capabilities.add('local-llm');
+  if (isLocalGPU) capabilities.add('gpu');
+  if (allModels.some((m) => VISION_MODEL_RE.test(m))) capabilities.add('vision');
+  if (allModels.some((m) => CODER_MODEL_RE.test(m))) capabilities.add('coding');
+  if (allModels.some((m) => REASON_MODEL_RE.test(m))) capabilities.add('reasoning');
+  if (allModels.some((m) => FAST_MODEL_RE.test(m))) capabilities.add('fast-chat');
+  if (clis.length > 0) capabilities.add('cli');
+  if (hasLocalLlm) capabilities.add('chat');
+  if (engines.includes('external-api')) capabilities.add('cloud-api');
+  if (engines.includes('web-ai')) capabilities.add('web-ai');
+  if (engines.includes('image-gen')) capabilities.add('image-gen');
+  if (!isMobile) capabilities.add('shell');
+  if (!isMobile && String(node.platform || '').toLowerCase() !== 'android') capabilities.add('computer-use');
+  for (const extra of Array.isArray(node.capabilities) ? node.capabilities : []) {
+    const clean = String(extra || '').trim().toLowerCase();
+    if (clean) capabilities.add(clean);
+  }
+  if (capabilities.size === 0) capabilities.add('thin-client');
+
+  const maxContext = allModels.reduce((max, m) => Math.max(max, parseModelContextLimit(m)), 0) || (hasLocalLlm ? 8192 : 0);
+
+  return {
+    nodeId: String(node.nodeId || ''),
+    nodeName: String(node.nodeName || ''),
+    tier,
+    tierRank: TIER_ORDER[tier] ?? 0,
+    capabilities: [...capabilities].sort(),
+    maxContext,
+    isLocalGPU,
+    hasLocalLlm,
+    vramGb,
+    ramGb,
+    isMobile,
+    cliCount: clis.length,
+    modelCount: allModels.length,
+    models: allModels
+  };
+}
+
+export function classifyRoutingCategory(instruction = '') {
+  const lower = String(instruction || '').toLowerCase();
+  if (/(ảnh|hình|screenshot|chụp màn hình|vision|ocr|đọc ảnh|xem ảnh|nhận diện ảnh)/i.test(lower)) return 'vision';
+  if (/(code|lập trình|fix bug|sửa lỗi|debug|script|python|javascript|typescript|node\b|rust|kotlin|java\b|golang|c\+\+|html|css|sql|refactor|function|class\b|component|endpoint|api\b|patch|json|regex|git\b|docker|bash|powershell|unit test|test case)/i.test(lower)) return 'coding';
+  if (/(phân tích sâu|kiến trúc|kế hoạch|so sánh|toán|logic|tối ưu|chiến lược|giải thích chi tiết|nghiên cứu|chứng minh|suy luận|đánh giá|thiết kế hệ thống|roadmap|benchmark|trade-?off|architecture|algorithm|reasoning|analyze|complex)/i.test(lower)) return 'reasoning';
+  return 'fast_chat';
+}
+
+export function scoreNodeForCapabilityTask(cap, {
+  category = 'fast_chat',
+  heavyScore = 0,
+  contextLength = 0,
+  needsVision = false,
+  requireLocal = false
+} = {}) {
+  const reasons = [];
+  let score = cap.tierRank * 12 + Math.min(14, cap.vramGb) + Math.min(8, cap.ramGb / 6);
+  if (cap.hasLocalLlm) score += 10;
+  if (cap.capabilities.includes('fast-chat')) score += 14;
+  // Keep the big GPU free for heavy work: light chat should land on a smaller node first.
+  if (heavyScore <= 20 && cap.tier === 'gpu-heavy') {
+    score -= 45;
+    reasons.push('tác vụ nhẹ → ưu tiên máy phụ, để GPU cho việc nặng');
+  }
+
+  if (category === 'coding') {
+    if (cap.capabilities.includes('coding')) {
+      score += 26;
+      reasons.push('có model code');
+    }
+    if (cap.tier === 'gpu-heavy') score += 8;
+  } else if (category === 'reasoning') {
+    if (cap.capabilities.includes('reasoning')) {
+      score += 24;
+      reasons.push('có model suy luận');
+    }
+    if (cap.tier === 'gpu-heavy') score += 12;
+  } else if (category === 'vision') {
+    if (cap.capabilities.includes('vision')) {
+      score += 34;
+      reasons.push('có model vision');
+    } else {
+      score -= 40;
+      reasons.push('không có model vision');
+    }
+  } else if (cap.capabilities.includes('fast-chat')) {
+    score += 10;
+  }
+
+  if (contextLength > 0) {
+    if (cap.maxContext <= 0) {
+      score -= 10;
+    } else if (cap.maxContext >= contextLength) {
+      score += 8;
+      reasons.push(`context ${cap.maxContext} đủ tải`);
+    } else {
+      score -= 30;
+      reasons.push(`context ${cap.maxContext} < ${contextLength}`);
+    }
+  }
+
+  if (heavyScore >= 60 && cap.isLocalGPU) {
+    score += 20;
+    reasons.push('tác vụ nặng → GPU');
+  } else if (heavyScore <= 20 && cap.tier !== 'gpu-heavy') {
+    score += 6;
+    reasons.push('tác vụ nhẹ → máy phụ');
+  }
+
+  const eligible =
+    !(needsVision && !cap.capabilities.includes('vision')) &&
+    !(requireLocal && !cap.hasLocalLlm) &&
+    !(contextLength > 0 && cap.maxContext > 0 && cap.maxContext < contextLength);
+
+  return { score: Math.round(score), reasons, eligible };
+}
+
+export function rankNodesForTask(nodes = [], {
+  instruction = '',
+  category = '',
+  heavyScore = 0,
+  contextLength = 0,
+  needsVision = false,
+  requireLocal = false,
+  breakers = null,
+  nowMs = Date.now()
+} = {}) {
+  const cat = category || classifyRoutingCategory(instruction);
+  const ranked = [];
+  for (const node of Array.isArray(nodes) ? nodes : []) {
+    if (!node || !node.nodeId) continue;
+    const cap = inferNodeCapabilities(node);
+    const scored = scoreNodeForCapabilityTask(cap, {
+      category: cat,
+      heavyScore,
+      contextLength: Number(contextLength) || 0,
+      needsVision: needsVision || cat === 'vision',
+      requireLocal
+    });
+    let circuitOpen = false;
+    if (breakers && typeof breakers.state === 'function') {
+      const engines = [];
+      if (cap.hasLocalLlm) engines.push('local-ai');
+      if (node.strataAvailable) engines.push('strata');
+      if (cap.cliCount > 0) engines.push('auto-rotate');
+      circuitOpen = engines.length > 0 && engines.every((engine) => breakers.state(`node:${cap.nodeId}:${engine}`, nowMs).state === 'open');
+    }
+    const eligible = scored.eligible && !circuitOpen;
+    if (!eligible) continue;
+    ranked.push({
+      ...node,
+      ...cap,
+      node,
+      category: cat,
+      score: scored.score,
+      reasons: [...scored.reasons, ...(circuitOpen ? ['circuit breaker đang mở'] : [])],
+      circuitOpen
+    });
+  }
+  ranked.sort((a, b) => b.score - a.score || b.tierRank - a.tierRank || b.vramGb - a.vramGb);
+  return ranked;
+}
+
+export function selectCapabilityRoute(nodes = [], options = {}) {
+  const ranked = rankNodesForTask(nodes, options);
+  return ranked[0] || null;
+}
+
+export function annotateLeadWithCapabilities(leadAi = null, node = null) {
+  if (!leadAi || !node) return leadAi;
+  const cap = inferNodeCapabilities(node);
+  return {
+    ...leadAi,
+    tier: cap.tier,
+    capabilities: cap.capabilities,
+    maxContext: cap.maxContext,
+    isLocalGPU: cap.isLocalGPU
+  };
+}
+
+export function capabilitySummary(nodes = [], options = {}) {
+  const ranked = rankNodesForTask(nodes, options);
+  return ranked.map((r) => ({
+    nodeId: r.nodeId,
+    nodeName: r.nodeName,
+    tier: r.tier,
+    capabilities: r.capabilities,
+    maxContext: r.maxContext,
+    isLocalGPU: r.isLocalGPU,
+    score: r.score,
+    reasons: r.reasons
+  }));
+}
