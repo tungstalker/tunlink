@@ -301,7 +301,7 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.18.99';
+let APP_VERSION = '5.19.0';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -3188,6 +3188,7 @@ async function peerFetch(resolved, apiPath, options = {}) {
       : apiPath.includes('/machine/software/check-updates') ||
         apiPath.includes('/start-ollama') ||
         apiPath.includes('/toggle-engine') ||
+        apiPath.includes('/engine-chat') ||
         apiPath.includes('/start-strata') ||
         apiPath.includes('/stop-strata') ||
         apiPath.includes('/start-basalt') ||
@@ -17227,6 +17228,44 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/peer-ai/pull-model') {
         const body = await readJsonBody(req);
         return sendJson(res, 200, startPullOllamaModel(config.ollamaUrl, body.model));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/engine-chat') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const engine = String(body.engine || '').trim().toLowerCase();
+        const model = String(body.model || 'auto').trim() || 'auto';
+        const messages = Array.isArray(body.messages) && body.messages.length > 0
+          ? body.messages
+          : [{ role: 'user', content: String(body.prompt || '') }];
+        let base = '';
+        if (engine === 'magnitude') base = `${String(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL).replace(/\/+$/, '')}/inference/v1`;
+        else if (engine === 'basalt') base = `${String(config.basaltUrl || DEFAULT_BASALT_URL).replace(/\/+$/, '')}/v1`;
+        else if (engine === 'strata') base = `${String(config.strataUrl || 'http://127.0.0.1:11435').replace(/\/+$/, '')}/v1`;
+        else return sendJson(res, 400, { ok: false, error: 'Động cơ không hợp lệ (strata, basalt hoặc magnitude).' });
+        const endpoint = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
+        const headers = { 'Content-Type': 'application/json' };
+        if (engine === 'strata') {
+          const key = await getStrataLocalApiKey().catch(() => '');
+          if (key) headers.Authorization = `Bearer ${key}`;
+        }
+        try {
+          const upstream = await fetch(endpoint, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ model, temperature: 0.2, messages }),
+            signal: AbortSignal.timeout(90000)
+          });
+          const rawText = await upstream.text();
+          if (!upstream.ok) {
+            return sendJson(res, upstream.status, { ok: false, error: `HTTP ${upstream.status}: ${rawText.slice(0, 220)}` });
+          }
+          let data = {};
+          try { data = JSON.parse(rawText); } catch {}
+          const reply = String(data.choices?.[0]?.message?.content || data.message?.content || '').trim();
+          return sendJson(res, 200, { ok: true, engine, model: data.model || model, reply });
+        } catch (err) {
+          return sendJson(res, 502, { ok: false, error: err.message });
+        }
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/toggle-engine') {

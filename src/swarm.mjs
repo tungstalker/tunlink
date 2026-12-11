@@ -2450,6 +2450,27 @@ export class SwarmOrchestrator {
   }
 
   // Call a specific node's AI (External API, Auto-Rotate CLI/Account, Local AI, or specific CLI) — works local OR across peer!
+  // Remote Strata/Basalt/Magnitude live on the other machine's loopback, so a
+  // direct fetch from here would hit our own 127.0.0.1. Ask the peer to run the
+  // engine locally and return the answer through the authenticated peer API.
+  async callRemoteLocalEngine({ engine, resolved, model, messages, timeoutMs = 120000 }) {
+    const base = String(resolved?.baseUrl || '').replace(/\/+$/, '');
+    if (!base) throw new Error(`Máy "${resolved?.node?.nodeName || ''}" không có địa chỉ kết nối.`);
+    const res = await fetch(`${base}/api/peer-ai/engine-chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.peerAuthHeaders(resolved.peer) },
+      body: JSON.stringify({ engine, model, messages }),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    const rawText = await res.text();
+    let data = {};
+    try { data = JSON.parse(rawText); } catch {}
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || `HTTP ${res.status}: ${rawText.slice(0, 220)}`);
+    }
+    return data;
+  }
+
   async callNodeAi({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], signal = null, onDelta = null }) {
     const cfg = this.getConfig();
     const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
@@ -2623,8 +2644,20 @@ export class SwarmOrchestrator {
         detail: String(promptText).slice(0, 90)
       });
       try {
+        const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
+        if (!resolved.isSelf) {
+          const data = await this.callRemoteLocalEngine({
+            engine: 'basalt',
+            resolved,
+            model: useModel,
+            messages: chatMessages,
+            timeoutMs: 90000
+          });
+          this.matrix?.endFlow(flowId, { status: 'done', model: `Basalt AI: ${data.model || useModel}` });
+          this.matrix?.recordChannelSignal(targetId, 'basalt-ai', { status: 'ok', engine: 'basalt', model: data.model || useModel });
+          return { ok: true, nodeId: targetId, nodeName: targetName, engine: 'basalt', model: data.model || useModel, reply: data.reply };
+        }
         if (basaltBase) {
-          const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
           const endpoint = basaltBase.endsWith('/chat/completions') ? basaltBase : `${basaltBase.replace(/\/+$/, '')}/chat/completions`;
           const res = await fetch(endpoint, {
             method: 'POST',
@@ -2683,8 +2716,20 @@ export class SwarmOrchestrator {
         detail: String(promptText).slice(0, 90)
       });
       try {
+        const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
+        if (!resolved.isSelf) {
+          const data = await this.callRemoteLocalEngine({
+            engine: 'magnitude',
+            resolved,
+            model: useModel,
+            messages: chatMessages,
+            timeoutMs: 120000
+          });
+          this.matrix?.endFlow(flowId, { status: 'done', model: `Magnitude AI: ${data.model || useModel}` });
+          this.matrix?.recordChannelSignal(targetId, 'magnitude-ai', { status: 'ok', engine: 'magnitude', model: data.model || useModel });
+          return { ok: true, nodeId: targetId, nodeName: targetName, engine: 'magnitude', model: data.model || useModel, reply: data.reply };
+        }
         if (magnitudeBase) {
-          const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
           const endpoint = magnitudeBase.endsWith('/chat/completions') ? magnitudeBase : `${magnitudeBase.replace(/\/+$/, '')}/chat/completions`;
           const res = await fetch(endpoint, {
             method: 'POST',
@@ -2762,8 +2807,20 @@ export class SwarmOrchestrator {
             reply: res.reply
           };
         }
-        if (strataBase) {
+        if (!resolved.isSelf) {
           const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
+          const data = await this.callRemoteLocalEngine({
+            engine: 'strata',
+            resolved,
+            model: useModel,
+            messages: chatMessages,
+            timeoutMs: 90000
+          });
+          this.matrix?.endFlow(flowId, { status: 'done', model: `Strata AI: ${data.model || useModel}` });
+          this.matrix?.recordChannelSignal(targetId, 'strata-ai', { status: 'ok', engine: 'strata', model: data.model || useModel });
+          return { ok: true, nodeId: targetId, nodeName: targetName, engine: 'strata', model: data.model || useModel, reply: data.reply };
+        }
+        if (strataBase) {
           const endpoint = strataBase.endsWith('/chat/completions') ? strataBase : `${strataBase.replace(/\/+$/, '')}/chat/completions`;
           const headers = { 'Content-Type': 'application/json' };
           if (resolved.isSelf) {
