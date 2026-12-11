@@ -10,6 +10,8 @@ export const ACTION_META = {
   'local-llm': { icon: '🦙', label: 'Chạy Local LLM (Ollama)', color: 'cyan' },
   'remote-control': { icon: '🎮', label: 'Điều khiển / Remote máy', color: 'amber' },
   'swarm-alliance': { icon: '🤝', label: 'Chạy cho Liên minh / Swarm', color: 'emerald' },
+  'alliance-api': { icon: '🤝', label: 'Nhận request API từ Liên minh', color: 'emerald' },
+  'group-api': { icon: '👥', label: 'Nhận request API từ Nhóm bạn (0 TLT)', color: 'teal' },
   'cli-rotate': { icon: '🔄', label: 'Xoay vòng CLI / Tài khoản', color: 'teal' },
   'send-file': { icon: '📤', label: 'Gửi file / Đồng bộ patch', color: 'amber' },
   'mobile-act': { icon: '📱', label: 'Điều khiển Android Agent', color: 'emerald' },
@@ -551,6 +553,47 @@ export class ActivityMatrix {
     this.flows = []; // newest first, max 40
     this.nodeLastActivity = new Map(); // nodeId -> { actionType, icon, actionLabel, engine, model, detail, status, updatedAt, targetNodeName }
     this.channelSignals = new Map(); // `${nodeId}::${serviceId}` -> { status, error, hint, model, engine, updatedAt }
+    // Số liệu request theo nguồn gọi vào cụm: world (API công khai), alliance (liên minh), friend-group (nhóm bạn)
+    this.sourceStats = new Map();
+  }
+
+  noteRequestSource(source = '', { peerName = '', model = '', detail = '', running = false } = {}) {
+    const key = String(source || '').trim().toLowerCase();
+    if (!key) return null;
+    const prev = this.sourceStats.get(key) || {
+      source: key,
+      count: 0,
+      running: 0,
+      lastAt: null,
+      lastPeer: '',
+      lastModel: '',
+      lastDetail: ''
+    };
+    const next = {
+      ...prev,
+      count: prev.count + 1,
+      running: Math.max(0, Number(prev.running || 0) + (running ? 1 : 0)),
+      lastAt: new Date().toISOString(),
+      lastPeer: String(peerName || prev.lastPeer || '').slice(0, 120),
+      lastModel: String(model || prev.lastModel || '').slice(0, 120),
+      lastDetail: String(detail || prev.lastDetail || '').slice(0, 180)
+    };
+    this.sourceStats.set(key, next);
+    return next;
+  }
+
+  releaseRequestSource(source = '') {
+    const key = String(source || '').trim().toLowerCase();
+    const prev = this.sourceStats.get(key);
+    if (!prev) return null;
+    prev.running = Math.max(0, Number(prev.running || 0) - 1);
+    return prev;
+  }
+
+  getSourceStats() {
+    const out = {};
+    for (const [key, val] of this.sourceStats.entries()) out[key] = { ...val };
+    return out;
   }
 
   recordChannelSignal(nodeId = '', serviceId = '', { status = 'ok', error = '', hint = '', model = '', engine = '' } = {}) {
@@ -591,9 +634,11 @@ export class ActivityMatrix {
     icon = '',
     engine = '',
     model = '',
-    detail = ''
+    detail = '',
+    source = ''
   } = {}) {
     const meta = ACTION_META[actionType] || ACTION_META['ai-work'];
+    const cleanSource = String(source || '').trim().toLowerCase();
     const id = `flow-${crypto.randomBytes(4).toString('hex')}`;
     const now = new Date().toISOString();
     const entry = {
@@ -608,12 +653,15 @@ export class ActivityMatrix {
       color: meta.color,
       engine: engine || '',
       model: model || '',
+      source: cleanSource,
       detail: String(detail || '').slice(0, 180),
       status: 'running', // running | done | error
       startedAt: now,
       finishedAt: null,
       durationMs: 0
     };
+
+    if (cleanSource) this.noteRequestSource(cleanSource, { peerName: fromNodeName, model, detail, running: true });
 
     this.flows.unshift(entry);
     if (this.flows.length > 40) this.flows = this.flows.slice(0, 40);
@@ -644,6 +692,7 @@ export class ActivityMatrix {
     const f = this.flows.find((x) => x.id === flowId);
     if (!f) return;
     f.status = status;
+    if (f.source) this.releaseRequestSource(f.source);
     f.finishedAt = new Date().toISOString();
     f.durationMs = Math.max(0, Date.now() - new Date(f.startedAt).getTime());
     if (detail) f.detail = String(detail).slice(0, 180);
@@ -910,6 +959,7 @@ export class ActivityMatrix {
           activeSwarmName: extras.activeSwarmName || '',
           swarms: Array.isArray(extras.swarms) ? extras.swarms : [],
           allianceJoined: Boolean(extras.allianceJoined),
+          requestSources: extras.requestSources || null,
           worldGateway: wg
         }
       } : {})

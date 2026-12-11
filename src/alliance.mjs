@@ -359,7 +359,8 @@ export class SwarmAllianceManager {
     difficulty = DEFAULT_BLOCK_DIFFICULTY,
     grantDifficulty = GRANT_POW_DIFFICULTY,
     attestationVerifier = null,
-    defaultBootstrapSeeds = []
+    defaultBootstrapSeeds = [],
+    matrix = null
   } = {}) {
     this.dataDir = path.resolve(dataDir || DATA_DIR);
     this.rootDir = path.resolve(rootDir || ROOT_DIR);
@@ -378,6 +379,7 @@ export class SwarmAllianceManager {
     this.getLiveTelemetry = getLiveTelemetry;
     this.isLocalSwarmBusy = isLocalSwarmBusy;
     this.fetchFn = fetchFn;
+    this.matrix = matrix;
 
     fs.mkdirSync(this.dataDir, { recursive: true });
 
@@ -400,6 +402,7 @@ export class SwarmAllianceManager {
 
     this.state = this._loadState(defaultBootstrapSeeds);
     this.activeIncomingJobs = 0;
+    this.activeIncomingBySource = { alliance: 0, 'friend-group': 0 };
     this.inflightJobIds = new Set();
     this.pendingProviderJobs = new Map(); // jobId -> { jobRequest, jobResult, createdAt }
     this.seenNonces = new Map(); // nonce -> expiresAt
@@ -1498,6 +1501,22 @@ export class SwarmAllianceManager {
     this.activeIncomingJobs += 1;
     this.inflightJobIds.add(reqPayload.jobId);
     const startedAt = Date.now();
+    const requesterLabel = activeGroup
+      ? (activeGroup.name || 'Nhóm bạn')
+      : (this.state.peers?.[reqPayload.requesterAddress]?.nodeName || body.requesterName || reqPayload.requesterAddress.slice(0, 14));
+    const flowSource = isPrivateGroup ? 'friend-group' : 'alliance';
+    this.activeIncomingBySource[flowSource] = Number(this.activeIncomingBySource[flowSource] || 0) + 1;
+    const flowId = this.matrix?.beginFlow?.({
+      fromNodeId: isPrivateGroup ? '__friend_group__' : '__alliance_peer__',
+      fromNodeName: requesterLabel,
+      toNodeId: this.getConfig?.()?.nodeId || '',
+      toNodeName: this.getConfig?.()?.nodeName || '',
+      actionType: isPrivateGroup ? 'group-api' : 'alliance-api',
+      source: flowSource,
+      engine: policyCheck.resolvedEngine || '',
+      model: policyCheck.resolvedModel || '',
+      detail: `${isPrivateGroup ? 'Nhóm bạn' : 'Liên minh'} • ${String(reqPayload.jobId || '').slice(0, 14)}${budget ? ` • ${budget} TLT` : ''}`
+    });
     try {
       const messages = [];
       if (systemPrompt && String(systemPrompt).trim()) {
@@ -1577,6 +1596,14 @@ export class SwarmAllianceManager {
       });
 
       const durationMs = Date.now() - startedAt;
+      if (flowId) {
+        this.matrix?.endFlow?.(flowId, {
+          status: 'done',
+          engine: usedEngine,
+          model: usedModel,
+          detail: `${isPrivateGroup ? 'Nhóm bạn' : 'Liên minh'} → ${usedModel || usedEngine || 'AI'} • ${Math.round(durationMs / 100) / 10}s`
+        });
+      }
 
       if (isPrivateGroup && activeGroup) {
         // Record transparent Receive/Help log inside the Private Friend Group (0 Token charged!)
@@ -1634,12 +1661,14 @@ export class SwarmAllianceManager {
         }
       };
     } catch (err) {
+      if (flowId) this.matrix?.endFlow?.(flowId, { status: 'error', detail: err.message || 'Lỗi thực thi' });
       return {
         status: 500,
         body: { ok: false, code: 'EXECUTION_FAILED', error: err.message || 'Lỗi thực thi tác vụ AI trên máy cung cấp.' }
       };
     } finally {
       this.activeIncomingJobs = Math.max(0, this.activeIncomingJobs - 1);
+      this.activeIncomingBySource[flowSource] = Math.max(0, Number(this.activeIncomingBySource[flowSource] || 0) - 1);
       this.inflightJobIds.delete(reqPayload.jobId);
     }
   }
@@ -2870,6 +2899,34 @@ export class SwarmAllianceManager {
       }));
   }
 
+  /**
+   * Số liệu request API đến từ Liên minh (trả Token) và Nhóm bạn (0 Token),
+   * tính từ lịch sử job đã nhận nên vẫn đúng sau khi restart.
+   */
+  getRequestSourceStats() {
+    const out = {
+      alliance: { source: 'alliance', label: 'Liên minh Swarm', count: 0, today: 0, lastAt: null, lastPeer: '', lastModel: '', running: 0, billing: 'blockchain-token' },
+      'friend-group': { source: 'friend-group', label: 'Nhóm bạn riêng', count: 0, today: 0, lastAt: null, lastPeer: '', lastModel: '', running: 0, billing: 'group-free' }
+    };
+    const today = todayKeyUtc();
+    for (const job of Array.isArray(this.state.jobs) ? this.state.jobs : []) {
+      if (!job || job.direction !== 'provided') continue;
+      const key = job.groupId ? 'friend-group' : 'alliance';
+      const rec = out[key];
+      rec.count += 1;
+      const at = Number(job.finishedAt || job.createdAt || 0);
+      if (at && new Date(at).toISOString().slice(0, 10) === today) rec.today += 1;
+      if (at && (!rec.lastAt || at > Date.parse(rec.lastAt))) {
+        rec.lastAt = new Date(at).toISOString();
+        rec.lastPeer = job.peerName || job.groupName || rec.lastPeer;
+        rec.lastModel = job.modelName || rec.lastModel;
+      }
+    }
+    out.alliance.running = Number(this.activeIncomingBySource?.alliance || 0);
+    out['friend-group'].running = Number(this.activeIncomingBySource?.['friend-group'] || 0);
+    return out;
+  }
+
   async getDashboardStatus() {
     this._rollDailyStatsIfNeeded();
     const cfg = this.getConfig() || {};
@@ -2904,6 +2961,7 @@ export class SwarmAllianceManager {
       privateGroups,
       defaultChatAlliance: this.getDefaultChatAlliance(),
       projectAlliancePrefs: this.getAllProjectAlliancePolicies(),
+      requestSources: this.getRequestSourceStats(),
       stats: {
         onlinePeers: onlinePeers.length,
         totalPeers: peers.length,

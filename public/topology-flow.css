@@ -539,6 +539,10 @@ html[data-theme="light"] .topo-node-hub {
   border-color: rgba(52, 211, 153, 0.9);
   box-shadow: 0 0 22px rgba(16, 185, 129, 0.38), 0 0 0 1px rgba(52, 211, 153, 0.32);
 }
+.topo-node.is-electric.tone-teal {
+  border-color: rgba(45, 212, 191, 0.9);
+  box-shadow: 0 0 22px rgba(13, 148, 136, 0.38), 0 0 0 1px rgba(45, 212, 191, 0.32);
+}
 .topo-node.is-electric.tone-purple {
   border-color: rgba(167, 139, 250, 0.92);
   box-shadow: 0 0 22px rgba(139, 92, 246, 0.4), 0 0 0 1px rgba(167, 139, 250, 0.34);
@@ -597,6 +601,8 @@ html[data-theme="light"] .topo-node-hub {
 .topo-icon-world { background: linear-gradient(135deg, #7c3aed, #6366f1); }
 .topo-icon-cloud { background: linear-gradient(135deg, #4f46e5, #0ea5e9); }
 .topo-icon-swarm { background: linear-gradient(135deg, #10b981, #059669); }
+.topo-icon-alliance { background: linear-gradient(135deg, #10b981, #0f766e); }
+.topo-icon-group { background: linear-gradient(135deg, #14b8a6, #0891b2); }
 
 .topo-node-title {
   flex: 1;

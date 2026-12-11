@@ -306,7 +306,7 @@ import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 
-let APP_VERSION = '5.22.0';
+let APP_VERSION = '5.23.0';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1952,7 +1952,8 @@ const swarmAlliance = new SwarmAllianceManager({
     let activeFlows = false;
     try { activeFlows = Number(matrix.getSnapshot([], null)?.activeCount || 0) > 0; } catch {}
     return activeSwarm || activeFlows;
-  }
+  },
+  matrix
 });
 swarm.setSwarmAlliance(swarmAlliance);
 
@@ -2247,6 +2248,21 @@ function buildMatrixExtras(nodes = [], ecosystemState = null) {
   try {
     quotaGraph = aiPool.buildCliQuotaGraph({ nodes, ecosystemState });
   } catch {}
+  let requestSources = null;
+  try {
+    requestSources = swarmAlliance.getRequestSourceStats();
+    const liveSources = matrix.getSourceStats();
+    for (const key of Object.keys(requestSources)) {
+      const live = liveSources[key];
+      if (live) {
+        requestSources[key].sessionCount = live.count;
+        requestSources[key].lastAt = live.lastAt || requestSources[key].lastAt;
+        requestSources[key].lastPeer = live.lastPeer || requestSources[key].lastPeer;
+        requestSources[key].lastModel = live.lastModel || requestSources[key].lastModel;
+        requestSources[key].running = Math.max(Number(requestSources[key].running || 0), Number(live.running || 0));
+      }
+    }
+  } catch {}
   let envSummary = null;
   try {
     const chState = cloudHub.getPublicState();
@@ -2268,6 +2284,7 @@ function buildMatrixExtras(nodes = [], ecosystemState = null) {
       memberCount: s.memberCount
     })),
     allianceJoined,
+    requestSources,
     ecosystemState,
     quotaGraph,
     leadAi: config.leadAi || null,
@@ -16415,10 +16432,15 @@ async function handleRequest(req, res) {
           swarm,
           nowMs: Date.now()
         });
+        let requestSources = null;
+        try {
+          requestSources = swarmAlliance.getRequestSourceStats();
+        } catch {}
         return sendJson(res, 200, {
           app: 'TunLink',
           version: APP_VERSION,
           bootId: SERVER_BOOT_ID,
+          requestSources,
           ...payload
         });
       }

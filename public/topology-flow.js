@@ -42,6 +42,7 @@
     amber: '#fbbf24',
     cyan: '#22d3ee',
     emerald: '#34d399',
+    teal: '#2dd4bf',
     purple: '#a78bfa',
     blue: '#60a5fa',
     idle: '#64748b'
@@ -138,6 +139,12 @@
     }
     if (kind === 'software') {
       return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>';
+    }
+    if (kind === 'alliance') {
+      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 17 8.5 14.5a2.1 2.1 0 0 1 3-3l1 1 1-1a2.1 2.1 0 0 1 3 3L14 17"/><path d="M3 13l4-7 3 2"/><path d="M21 13l-4-7-3 2"/></svg>';
+    }
+    if (kind === 'group') {
+      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
     }
     if (kind === 'swarm') {
       return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><circle cx="6" cy="17" r="2.5"/><circle cx="18" cy="17" r="2.5"/><path d="M10.8 7.2 7.2 14.8"/><path d="M13.2 7.2 16.8 14.8"/><path d="M8.5 17h7"/></svg>';
@@ -305,6 +312,90 @@
       electric: worldElectric || worldFlows.length > 0,
       tone: 'purple',
       label: ''
+    });
+
+    // 2.1. Nguồn request riêng: Liên minh (trả Token) và Nhóm bạn riêng (0 Token)
+    const reqSources = topoMeta.requestSources || {};
+    const allianceStats = reqSources.alliance || {};
+    const groupStats = reqSources['friend-group'] || {};
+    const allianceFlows = freshFlows.filter((f) => f.actionType === 'alliance-api' || f.source === 'alliance');
+    const groupFlows = freshFlows.filter((f) => f.actionType === 'group-api' || f.source === 'friend-group');
+    const fmtLastAt = (iso) => {
+      const t = Date.parse(iso || '');
+      if (!Number.isFinite(t)) return '';
+      const sec = Math.max(0, Math.round((now - t) / 1000));
+      if (sec < 60) return `${sec}s trước`;
+      if (sec < 3600) return `${Math.round(sec / 60)}p trước`;
+      return `${Math.round(sec / 3600)}h trước`;
+    };
+
+    const allianceRunning = allianceFlows.filter((f) => f.status === 'running');
+    const allianceElectric = allianceRunning.length > 0 || Number(allianceStats.running || 0) > 0;
+    const allianceCount = Number(allianceStats.count || 0);
+    const allianceToday = Number(allianceStats.today || 0);
+    nodes.push({
+      id: 'alliance-api',
+      kind: 'api',
+      title: 'Alliance API',
+      iconKind: 'alliance',
+      iconCls: 'topo-icon-alliance',
+      subText: allianceCount > 0
+        ? `🤝 ${allianceCount} request • ${allianceToday} hôm nay${allianceStats.lastPeer ? ` • ${allianceStats.lastPeer}` : ''}`
+        : (topoMeta.allianceJoined ? 'Đã vào Liên minh • chưa nhận request' : 'Chưa tham gia Liên minh'),
+      subKind: allianceElectric ? 'running' : 'idle',
+      online: Boolean(topoMeta.allianceJoined) || allianceCount > 0,
+      electric: allianceElectric,
+      tone: 'emerald',
+      countBadge: allianceCount,
+      defaultX: 80,
+      defaultY: 320,
+      meta: {
+        type: 'alliance',
+        detail: `Request API từ Liên minh Swarm (Blockchain Token): ${allianceCount} lượt nhận${allianceStats.lastPeer ? ` • gần nhất từ ${allianceStats.lastPeer}` : ''}${allianceStats.lastAt ? ` • ${fmtLastAt(allianceStats.lastAt)}` : ''}${allianceStats.lastModel ? ` • model ${allianceStats.lastModel}` : ''}`
+      }
+    });
+    edges.push({
+      id: 'edge-alliance-hub',
+      from: 'alliance-api',
+      to: hubId,
+      electric: allianceElectric,
+      tone: 'emerald',
+      label: allianceElectric ? 'Liên minh' : ''
+    });
+
+    const groupRunning = groupFlows.filter((f) => f.status === 'running');
+    const groupElectric = groupRunning.length > 0 || Number(groupStats.running || 0) > 0;
+    const groupCount = Number(groupStats.count || 0);
+    const groupToday = Number(groupStats.today || 0);
+    const groupName = (mesh.privateGroups && mesh.privateGroups.length ? mesh.privateGroups[0]?.name : '') || '';
+    nodes.push({
+      id: 'group-api',
+      kind: 'api',
+      title: 'Nhóm bạn (0 TLT)',
+      iconKind: 'group',
+      iconCls: 'topo-icon-group',
+      subText: groupCount > 0
+        ? `👥 ${groupCount} request • ${groupToday} hôm nay${groupStats.lastPeer ? ` • ${groupStats.lastPeer}` : ''}`
+        : (groupName ? `${groupName} • chưa nhận request` : 'Chưa có nhóm bạn riêng'),
+      subKind: groupElectric ? 'running' : 'idle',
+      online: Boolean(groupCount > 0 || groupName),
+      electric: groupElectric,
+      tone: 'teal',
+      countBadge: groupCount,
+      defaultX: 80,
+      defaultY: 600,
+      meta: {
+        type: 'friend-group',
+        detail: `Request API từ Nhóm bạn riêng (miễn phí 0 TLT): ${groupCount} lượt nhận${groupStats.lastPeer ? ` • gần nhất từ ${groupStats.lastPeer}` : ''}${groupStats.lastAt ? ` • ${fmtLastAt(groupStats.lastAt)}` : ''}${groupStats.lastModel ? ` • model ${groupStats.lastModel}` : ''}`
+      }
+    });
+    edges.push({
+      id: 'edge-group-hub',
+      from: 'group-api',
+      to: hubId,
+      electric: groupElectric,
+      tone: 'teal',
+      label: groupElectric ? 'Nhóm bạn' : ''
     });
 
     const apiPoolCount = mesh.aiPool?.activeApiCount || 0;
@@ -1690,6 +1781,14 @@
         ${startStrataBtnHtml}
         ${strataAutoSleepBtnHtml}
         ${stopBtnHtml}
+        <a href="/chat" class="btn btn-xs btn-secondary">💬 Chat AI</a>`;
+    } else if (node.kind === 'api' && node.meta?.type === 'alliance') {
+      actionsHtml = `
+        <a href="/alliance" class="btn btn-xs btn-accent">🤝 Mở trang Liên minh</a>
+        <a href="/chat" class="btn btn-xs btn-secondary">💬 Chat AI</a>`;
+    } else if (node.kind === 'api' && node.meta?.type === 'friend-group') {
+      actionsHtml = `
+        <a href="/alliance" class="btn btn-xs btn-accent">👥 Mở Nhóm bạn</a>
         <a href="/chat" class="btn btn-xs btn-secondary">💬 Chat AI</a>`;
     } else if (node.kind === 'api') {
       actionsHtml = `

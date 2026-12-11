@@ -150,22 +150,32 @@
       toast('⚠️ Không có nội dung để copy.');
       return;
     }
-    try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        await navigator.clipboard.writeText(clean);
-      } else {
+    const legacyCopy = () => {
+      try {
         const ta = document.createElement('textarea');
         ta.value = clean;
         ta.style.position = 'fixed';
         ta.style.opacity = '0';
         document.body.appendChild(ta);
         ta.select();
-        document.execCommand('copy');
+        const ok = document.execCommand('copy');
         document.body.removeChild(ta);
+        return ok;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function' && window.isSecureContext) {
+        await navigator.clipboard.writeText(clean);
+      } else if (!legacyCopy()) {
+        throw new Error('copy-unavailable');
       }
       toast(okMsg || '📋 Đã copy vào bộ nhớ tạm.');
     } catch {
-      toast('⚠️ Trình duyệt chặn copy tự động — hãy bôi đen và Ctrl+C.');
+      // Clipboard API bị chặn (quyền/iframe) hoặc chạy trên HTTP LAN → vẫn thử copy bằng execCommand
+      if (legacyCopy()) toast(okMsg || '📋 Đã copy vào bộ nhớ tạm.');
+      else toast('⚠️ Trình duyệt chặn copy tự động — hãy bôi đen và Ctrl+C.');
     }
   }
 
