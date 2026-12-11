@@ -53,16 +53,54 @@ export function parseModelContextLimit(name = '') {
   return 8192;
 }
 
+function numberFrom(...values) {
+  for (const value of values) {
+    const n = Number(value);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return 0;
+}
+
+function collectModelNames(node = {}) {
+  const groups = [
+    Array.isArray(node.models) ? node.models : [],
+    Array.isArray(node.ollama?.models) ? node.ollama.models : [],
+    Array.isArray(node.ollama?.loadedModels) ? node.ollama.loadedModels : [],
+    Array.isArray(node.loadedModels) ? node.loadedModels : [],
+    Array.isArray(node.strataModels) ? node.strataModels : [],
+    Array.isArray(node.basaltModels) ? node.basaltModels : [],
+    Array.isArray(node.magnitudeModels) ? node.magnitudeModels : []
+  ];
+  return [...new Set(groups.flat().map(modelName).filter(Boolean))];
+}
+
+function collectCliNames(node = {}) {
+  const fromAgents = Object.entries(node.agents || {})
+    .filter(([, a]) => a && a.available)
+    .map(([id, a]) => String(a.id || id || ''));
+  const fromList = (Array.isArray(node.clis) ? node.clis : []).map((c) => String(c?.id || c || ''));
+  return [...new Set([...fromAgents, ...fromList].map((c) => c.toLowerCase()).filter(Boolean))];
+}
+
+function totalVramGb(node = {}) {
+  const gpus = Array.isArray(node.gpu?.gpus) ? node.gpu.gpus : (Array.isArray(node.gpus) ? node.gpus : []);
+  const sum = gpus.reduce((acc, gpu) => acc + (Number(gpu?.vramGb ?? gpu?.vram ?? gpu?.memoryGb) || 0), 0);
+  return Math.max(
+    numberFrom(node.vramGb),
+    numberFrom(node.gpu?.vramGb),
+    numberFrom(sum),
+    numberFrom(node.hardware?.vramGb)
+  );
+}
+
 export function inferNodeCapabilities(node = {}) {
-  const models = (Array.isArray(node.models) ? node.models : []).map(modelName).filter(Boolean);
-  const strataModels = (Array.isArray(node.strataModels) ? node.strataModels : []).map(modelName).filter(Boolean);
-  const allModels = [...new Set([...models, ...strataModels])];
-  const clis = (Array.isArray(node.clis) ? node.clis : []).map((c) => String(c || '').toLowerCase()).filter(Boolean);
+  const allModels = collectModelNames(node);
+  const clis = collectCliNames(node);
   const engines = (Array.isArray(node.engines) ? node.engines : []).map((e) => String(e || '').toLowerCase()).filter(Boolean);
-  const vramGb = Math.max(0, Number(node.vramGb) || 0);
-  const ramGb = Math.max(0, Number(node.ramGb) || 0);
+  const vramGb = totalVramGb(node);
+  const ramGb = numberFrom(node.ramGb, node.ram?.totalGb, node.totalRamGb, node.memory?.totalGb, node.hardware?.ramGb);
   const isMobile = node.deviceType === 'mobile' || String(node.platform || '').toLowerCase() === 'android';
-  const hasLocalLlm = Boolean(node.ollamaAvailable || node.strataAvailable) && allModels.length > 0;
+  const hasLocalLlm = Boolean(node.ollamaAvailable || node.ollama?.available || node.strataAvailable || node.strata?.available) && allModels.length > 0;
   const isLocalGPU = !isMobile && hasLocalLlm && vramGb >= 6;
 
   let tier = 'thin';

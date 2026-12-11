@@ -428,3 +428,45 @@ test('smart compute strategy: light chat -> secondary node, heavy refactor -> GP
   assert.equal(heavy.leadAi.tier, 'gpu-heavy');
   assert.ok(heavy.leadAi.capabilities.includes('coding'));
 });
+
+test('capability inference reads nested gpu/ram/ollama fields from real node payloads', () => {
+  const raw = {
+    nodeId: 'node-3080',
+    nodeName: 'tun-ubun-3080',
+    platform: 'linux',
+    deviceType: 'desktop',
+    gpu: { vramGb: 12, count: 2, gpus: [{ vramGb: 12 }, { vramGb: 12 }] },
+    ram: { totalGb: 64 },
+    ollama: { available: true, models: [{ name: 'qwen2.5-coder:14b' }, { name: 'qwen2.5-vl:7b' }] },
+    agents: { claude: { available: true } }
+  };
+  const cap = inferNodeCapabilities(raw);
+  assert.equal(cap.vramGb, 24);
+  assert.equal(cap.ramGb, 64);
+  assert.equal(cap.tier, 'gpu-heavy');
+  assert.equal(cap.isLocalGPU, true);
+  assert.ok(cap.capabilities.includes('coding'));
+  assert.ok(cap.capabilities.includes('vision'));
+  assert.equal(cap.cliCount, 1);
+});
+
+test('diagnostics merges the enriched roster over raw linked nodes', () => {
+  const raw = [{ nodeId: 'node-3080', nodeName: 'tun-ubun-3080', online: true }];
+  const roster = [{
+    nodeId: 'node-3080',
+    nodeName: 'tun-ubun-3080',
+    online: true,
+    platform: 'linux',
+    deviceType: 'desktop',
+    vramGb: 24,
+    ramGb: 64,
+    ollamaAvailable: true,
+    models: ['qwen2.5-coder:14b', 'qwen2.5-vl:7b'],
+    clis: ['claude'],
+    engines: ['local-ai']
+  }];
+  const report = buildClusterDiagnostics({ nodes: raw, roster, nowMs: Date.now() });
+  assert.equal(report.nodes[0].tier, 'gpu-heavy');
+  assert.equal(report.nodes[0].isLocalGPU, true);
+  assert.equal(report.summary.gpuNodeCount, 1);
+});

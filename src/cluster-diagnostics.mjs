@@ -24,9 +24,13 @@ export function buildClusterDiagnostics({
   telemetry = null,
   nowMs = Date.now()
 } = {}) {
+  // Prefer the enriched AI roster (it carries GPU/RAM/models). Merge it over raw
+  // node records so offline nodes still appear while online ones get capabilities.
+  const rosterList = Array.isArray(roster) ? roster.filter(Boolean) : [];
+  const rosterById = new Map(rosterList.map((n) => [n.nodeId, n]));
   const source = Array.isArray(nodes) && nodes.length > 0
-    ? nodes
-    : (Array.isArray(roster) ? roster : []);
+    ? nodes.map((n) => ({ ...n, ...(rosterById.get(n.nodeId) || {}) }))
+    : rosterList;
   const cb = breakers || aiPool?.breakers || swarm?.breakers || null;
   const tel = telemetry || aiPool?.telemetry || swarm?.telemetry || null;
 
