@@ -299,7 +299,7 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.18.95';
+let APP_VERSION = '5.18.96';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2755,6 +2755,23 @@ async function safeParseJsonResponse(res) {
 // STRICT reverse-proxy-proof localhost check!
 // Requests arriving via Cloudflare Tunnel / Nginx / Caddy / Reverse Proxy have proxy headers or non-localhost Host
 // and will NEVER be treated as local dashboard requests even though socket.remoteAddress is 127.0.0.1!
+let ownIpCache = { at: 0, ips: new Set() };
+function getOwnInterfaceIps() {
+  const now = Date.now();
+  if (now - ownIpCache.at < 10000) return ownIpCache.ips;
+  const ips = new Set();
+  try {
+    const ifaces = os.networkInterfaces();
+    for (const entries of Object.values(ifaces || {})) {
+      for (const info of entries || []) {
+        if (info && info.family === 'IPv4' && info.address) ips.add(info.address);
+      }
+    }
+  } catch {}
+  ownIpCache = { at: now, ips };
+  return ips;
+}
+
 function isLocalRequest(req) {
   if (
     String(req.headers['x-tunlink-tunneled-peer'] || '') === '1' ||
@@ -2763,6 +2780,24 @@ function isLocalRequest(req) {
     return false;
   }
   const remote = normalizeIp(req.socket?.remoteAddress || '');
+
+  // Nguoi dung dang mo TunLink tu chinh may chu nay (qua IP LAN hoac qua tunnel
+  // Cloudflare tu chinh may do) van duoc coi la local, khong phai nhap mat khau.
+  const ownIps = getOwnInterfaceIps();
+  const originCandidates = [remote];
+  const cfIp = normalizeIp(String(req.headers['cf-connecting-ip'] || ''));
+  if (cfIp) originCandidates.push(cfIp);
+  const xffFirst = normalizeIp(String(req.headers['x-forwarded-for'] || '').split(',')[0].trim());
+  if (xffFirst) originCandidates.push(xffFirst);
+  const realIp = normalizeIp(String(req.headers['x-real-ip'] || ''));
+  if (realIp) originCandidates.push(realIp);
+  const originIsSelf = originCandidates.some(
+    (ip) => ip && (ip === '127.0.0.1' || ip === '::1' || ip === '0.0.0.0' || ownIps.has(ip))
+  );
+  if (originIsSelf && (remote === '127.0.0.1' || remote === '::1' || ownIps.has(remote))) {
+    return true;
+  }
+
   if (remote !== '127.0.0.1' && remote !== '::1') return false;
 
   const proxyHeaders = [
