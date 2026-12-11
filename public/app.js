@@ -19934,6 +19934,12 @@ async function triggerQuickJoinCurrentSwarm() {
       try { probedAgent = await probeLocalTunLinkAgent(getCandidateLocalAgentPorts()); } catch { probedAgent = null; }
     }
     const hasDesktopAgent = Boolean(probedAgent?.localBaseUrl && probedAgent.nodeId !== meshData?.selfNodeId);
+    if (hasDesktopAgent && (meshData?.nodes || []).some((n) => n?.nodeId === probedAgent.nodeId)) {
+      showToast('May nay da o trong Swarm roi, khong can gia nhap lai.');
+      document.getElementById('remote-join-swarm-banner')?.classList.add('hidden');
+      return;
+    }
+
     if (hasDesktopAgent) {
       const localBase = probedAgent.localBaseUrl;
       const hubUrl = window.location.origin;

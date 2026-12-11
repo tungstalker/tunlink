@@ -299,7 +299,7 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.18.90';
+let APP_VERSION = '5.18.91';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -3868,12 +3868,14 @@ function renderJoinSwarmHtml({ hubUrl, hubName, hubNodeId, invite, uiNonce, loca
     const sasBox = document.getElementById('sasBox');
     const sasCodeEl = document.getElementById('sasCode');
     let pollTimer = null;
+    let hasJoined = false;
 
     closeBtn.addEventListener('click', () => {
       if (window.opener) { window.close(); } else { window.location.href = '/'; }
     });
 
     function onJoined(hubNodeId) {
+      hasJoined = true;
       if (pollTimer) clearInterval(pollTimer);
       statusEl.className = 'status ok';
       statusEl.textContent = '🎉 Đã gia nhập Swarm thành công! Bạn có thể quay lại trang Swarm.';
@@ -3900,6 +3902,7 @@ function renderJoinSwarmHtml({ hubUrl, hubName, hubNodeId, invite, uiNonce, loca
     }
 
     btn.addEventListener('click', async () => {
+      if (hasJoined) return;
       btn.disabled = true;
       statusEl.className = 'status';
       statusEl.textContent = 'Đang gửi yêu cầu gia nhập Swarm...';
