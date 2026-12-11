@@ -9,6 +9,7 @@ import { performance } from 'node:perf_hooks';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { sanitizeSafeExtraArgs } from './config.mjs';
+import { runLinuxAdminCommand, getEffectiveSudoPassword } from './machine-credentials.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -715,7 +716,7 @@ export async function applyOllamaRuntimeEnvToSystem({
   }
 }
 
-export async function startLocalOllama(ollamaUrl, { ollamaConfig = null } = {}) {
+export async function startLocalOllama(ollamaUrl, { ollamaConfig = null, sudoPassword = '' } = {}) {
   const current = await getOllamaDetails(ollamaUrl);
   if (current.available) {
     return {
@@ -747,10 +748,10 @@ export async function startLocalOllama(ollamaUrl, { ollamaConfig = null } = {}) 
 
     let startedViaSystemd = systemdState === 'active' || systemdState === 'activating';
     if (!startedViaSystemd) {
-      try {
-        await execFileAsync('sudo', ['-n', 'systemctl', 'start', 'ollama'], { timeout: 4000, env });
+      const adm = await runLinuxAdminCommand('systemctl start ollama', sudoPassword, 8000).catch(() => ({ ok: false }));
+      if (adm?.ok) {
         startedViaSystemd = true;
-      } catch {
+      } else {
         try {
           await execFileAsync('systemctl', ['--user', 'start', 'ollama'], { timeout: 4000, env });
           startedViaSystemd = true;
@@ -1898,22 +1899,65 @@ export async function startLocalStrata(strataUrl = DEFAULT_STRATA_URL, { strataC
   return { ok: false, error: `Đã gửi lệnh khởi động Strata nhưng chưa kết nối được tới cổng ${effPort}.` };
 }
 
-export async function stopLocalOllama(ollamaUrl = 'http://127.0.0.1:11434') {
+export async function stopLocalOllama(
+  ollamaUrl = 'http://127.0.0.1:11434',
+  {
+    sudoPassword = '',
+    disableAutostart = false,
+    execFn = execFileAsync,
+    adminRunner = runLinuxAdminCommand,
+    probeFn = getOllamaDetails
+  } = {}
+) {
   const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
   const unloaded = await unloadOllamaModel(base).catch(() => ({ unloaded: [] }));
   const env = getEnhancedEnv();
+  let adminRes = null;
   if (process.platform === 'linux') {
-    await execFileAsync('systemctl', ['--user', 'stop', 'ollama'], { timeout: 3000, env }).catch(() => {});
-    await execFileAsync('sudo', ['-n', 'systemctl', 'stop', 'ollama'], { timeout: 3000, env }).catch(() => {});
-    await execFileAsync('pkill', ['-f', 'ollama serve'], { timeout: 2500, env }).catch(() => {});
+    const userAction = disableAutostart ? ['--user', 'disable', '--now', 'ollama'] : ['--user', 'stop', 'ollama'];
+    await execFn('systemctl', userAction, { timeout: 3000, env }).catch(() => {});
+    await execFn('pkill', ['-f', 'ollama serve'], { timeout: 2500, env }).catch(() => {});
+
+    const mid = await probeFn(base).catch(() => ({ available: false }));
+    let sysActive = false;
+    try {
+      const { stdout } = await execFn('systemctl', ['is-active', 'ollama'], { timeout: 2000, env });
+      sysActive = String(stdout || '').trim().toLowerCase() === 'active';
+    } catch {}
+
+    if (mid?.available || sysActive) {
+      const sysCmd = disableAutostart
+        ? 'systemctl disable --now ollama 2>/dev/null || systemctl stop ollama 2>/dev/null || true; pkill -f "ollama serve" 2>/dev/null || true'
+        : 'systemctl stop ollama 2>/dev/null || true; pkill -f "ollama serve" 2>/dev/null || true';
+      adminRes = await adminRunner(sysCmd, sudoPassword, 10000).catch((err) => ({
+        ok: false,
+        needsSudoPassword: Boolean(err?.needsSudoPassword),
+        error: err?.message || 'Lỗi dừng Ollama hệ thống.'
+      }));
+    }
   } else if (process.platform === 'darwin') {
-    await execFileAsync('pkill', ['-f', 'ollama serve'], { timeout: 2500, env }).catch(() => {});
+    await execFn('pkill', ['-f', 'ollama serve'], { timeout: 2500, env }).catch(() => {});
   } else if (process.platform === 'win32') {
-    await execFileAsync('taskkill', ['/IM', 'ollama.exe', '/F'], { timeout: 3500, windowsHide: true, env }).catch(() => {});
+    await execFn('taskkill', ['/IM', 'ollama.exe', '/F'], { timeout: 3500, windowsHide: true, env }).catch(() => {});
   }
-  const after = await getOllamaDetails(base).catch(() => ({ available: false, models: [], loadedModels: [] }));
+
+  let after = { available: false, models: [], loadedModels: [] };
+  for (let i = 0; i < 4; i++) {
+    after = await probeFn(base).catch(() => ({ available: false, models: [], loadedModels: [] }));
+    if (!after.available) break;
+    if (i < 3) await new Promise((r) => setTimeout(r, 350));
+  }
+
+  const stillRunning = Boolean(after.available);
+  const needsSudoPassword = Boolean(stillRunning && adminRes?.needsSudoPassword);
   return {
-    ok: !after.available || (after.loadedModels?.length || 0) === 0,
+    ok: !stillRunning,
+    stopped: !stillRunning,
+    stillRunning,
+    needsSudoPassword,
+    error: stillRunning
+      ? (adminRes?.error || 'Ollama (:11434) vẫn đang chạy ở quyền hệ thống — cần mật khẩu sudo để tắt hẳn.')
+      : '',
     unloaded: unloaded?.unloaded || [],
     ollama: after
   };
@@ -1922,11 +1966,22 @@ export async function stopLocalOllama(ollamaUrl = 'http://127.0.0.1:11434') {
 export async function syncLocalEngineAutostart({
   engine = 'auto',
   platform = process.platform,
-  execFn = execFileAsync
+  sudoPassword = '',
+  execFn = execFileAsync,
+  adminRunner = runLinuxAdminCommand
 } = {}) {
   const target = String(engine || 'auto').trim().toLowerCase();
   const env = getEnhancedEnv();
   const actions = [];
+  const runSystemOllamaUnit = async (op) => {
+    try {
+      await execFn('sudo', ['-n', 'systemctl', op, 'ollama'], { timeout: 3000, env });
+    } catch {
+      if (execFn === execFileAsync && (sudoPassword || getEffectiveSudoPassword().password)) {
+        await adminRunner(`systemctl ${op} ollama 2>/dev/null || true`, sudoPassword, 6000).catch(() => {});
+      }
+    }
+  };
 
   if (platform === 'linux') {
     if (target === 'strata') {
@@ -1937,7 +1992,7 @@ export async function syncLocalEngineAutostart({
       await execFn('systemctl', ['--user', 'disable', 'basalt.service'], { timeout: 4000, env }).catch(() => {});
       await execFn('systemctl', ['--user', 'disable', 'magnitude.service'], { timeout: 4000, env }).catch(() => {});
       await execFn('systemctl', ['--user', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
-      await execFn('sudo', ['-n', 'systemctl', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
+      await runSystemOllamaUnit('disable');
     } else if (target === 'basalt') {
       try {
         await execFn('systemctl', ['--user', 'enable', 'basalt.service'], { timeout: 4000, env });
@@ -1946,7 +2001,7 @@ export async function syncLocalEngineAutostart({
       await execFn('systemctl', ['--user', 'disable', 'strata.service'], { timeout: 4000, env }).catch(() => {});
       await execFn('systemctl', ['--user', 'disable', 'magnitude.service'], { timeout: 4000, env }).catch(() => {});
       await execFn('systemctl', ['--user', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
-      await execFn('sudo', ['-n', 'systemctl', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
+      await runSystemOllamaUnit('disable');
     } else if (target === 'magnitude') {
       try {
         await execFn('systemctl', ['--user', 'enable', 'magnitude.service'], { timeout: 4000, env });
@@ -1955,7 +2010,7 @@ export async function syncLocalEngineAutostart({
       await execFn('systemctl', ['--user', 'disable', 'strata.service'], { timeout: 4000, env }).catch(() => {});
       await execFn('systemctl', ['--user', 'disable', 'basalt.service'], { timeout: 4000, env }).catch(() => {});
       await execFn('systemctl', ['--user', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
-      await execFn('sudo', ['-n', 'systemctl', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
+      await runSystemOllamaUnit('disable');
     } else {
       // Never leave Strata, Basalt, or Magnitude auto-starting at boot unless the user explicitly selected it
       try {
@@ -1972,10 +2027,10 @@ export async function syncLocalEngineAutostart({
       } catch {}
       if (target === 'ollama') {
         await execFn('systemctl', ['--user', 'enable', 'ollama'], { timeout: 3000, env }).catch(() => {});
-        await execFn('sudo', ['-n', 'systemctl', 'enable', 'ollama'], { timeout: 3000, env }).catch(() => {});
+        await runSystemOllamaUnit('enable');
       } else if (target === 'none') {
         await execFn('systemctl', ['--user', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
-        await execFn('sudo', ['-n', 'systemctl', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
+        await runSystemOllamaUnit('disable');
       }
     }
   }
@@ -2809,11 +2864,13 @@ export async function stopLocalMagnitude(magnitudeUrl = DEFAULT_MAGNITUDE_URL, {
     } else {
       await execFileAsync('systemctl', ['--user', 'stop', 'magnitude'], { timeout: 5000, env }).catch(() => {});
     }
-    await execFileAsync('pkill', ['-f', 'magnitude.*serve'], { timeout: 2500, env }).catch(() => {});
+    await execFileAsync('pkill', ['-f', 'magnitude-service|magnitude-inference|magnitude serve'], { timeout: 2500, env }).catch(() => {});
   } else if (process.platform === 'darwin') {
-    await execFileAsync('pkill', ['-f', 'magnitude.*serve'], { timeout: 2500, env }).catch(() => {});
+    await execFileAsync('pkill', ['-f', 'magnitude-service|magnitude-inference|magnitude serve'], { timeout: 2500, env }).catch(() => {});
   } else if (process.platform === 'win32') {
     await execFileAsync('taskkill', ['/IM', 'magnitude.exe', '/F'], { timeout: 4000, windowsHide: true, env }).catch(() => {});
+    await execFileAsync('taskkill', ['/IM', 'magnitude-service.exe', '/F'], { timeout: 4000, windowsHide: true, env }).catch(() => {});
+    await execFileAsync('taskkill', ['/IM', 'magnitude-inference.exe', '/F'], { timeout: 4000, windowsHide: true, env }).catch(() => {});
   }
   await new Promise((r) => setTimeout(r, 350));
   const after = await getMagnitudeDetails(magnitudeUrl).catch(() => ({ available: false, installed: false, models: [] }));
@@ -2952,10 +3009,26 @@ export async function switchLocalAiRuntime({
   ollamaConfig = null,
   basaltConfig = null,
   magnitudeConfig = null,
-  gpuCount = 1
+  gpuCount = 1,
+  sudoPassword = '',
+  allowCoexist = false,
+  stopOllamaFn = stopLocalOllama,
+  startMagnitudeFn = startLocalMagnitude,
+  startBasaltFn = startLocalBasalt,
+  startStrataFn = startLocalStrata
 } = {}) {
   const target = String(engine || 'auto').trim().toLowerCase();
   const actions = [];
+  const assertOllamaStopped = (olStop) => {
+    if (olStop?.stillRunning && !allowCoexist) {
+      const err = new Error(
+        olStop.error || 'Chưa tắt được Ollama (:11434) nên chưa bật động cơ mới để tránh chạy trùng 2 động cơ.'
+      );
+      err.needsSudoPassword = Boolean(olStop.needsSudoPassword);
+      err.code = err.needsSudoPassword ? 'NEEDS_SUDO_PASSWORD' : 'OLLAMA_STILL_RUNNING';
+      throw err;
+    }
+  };
 
   if (target === 'magnitude') {
     const [preOllama, preStrata, preBasalt] = await Promise.all([
@@ -2964,7 +3037,7 @@ export async function switchLocalAiRuntime({
       getBasaltDetails(basaltUrl).catch(() => ({ available: false, starting: false }))
     ]);
     const [olStop, stStop, baStop] = await Promise.all([
-      stopLocalOllama(ollamaUrl).catch(() => null),
+      stopOllamaFn(ollamaUrl, { sudoPassword, disableAutostart: true }).catch((err) => ({ ok: false, stillRunning: preOllama.available, error: err?.message })),
       (preStrata.available || preStrata.starting || preStrata.serviceActive)
         ? stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => null)
         : Promise.resolve(null),
@@ -2972,6 +3045,7 @@ export async function switchLocalAiRuntime({
         ? stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => null)
         : Promise.resolve(null)
     ]);
+    assertOllamaStopped(olStop);
     if (olStop?.unloaded?.length) {
       actions.push(`Đã giải phóng VRAM Ollama (${olStop.unloaded.join(', ')})`);
     } else if (preOllama.available && !olStop?.ollama?.available) {
@@ -2979,8 +3053,8 @@ export async function switchLocalAiRuntime({
     }
     if (stStop?.ok) actions.push('Đã dừng Strata (:11435)');
     if (baStop?.ok) actions.push('Đã dừng Basalt (:11436)');
-    await syncLocalEngineAutostart({ engine: 'magnitude' }).catch(() => null);
-    const mgStart = await startLocalMagnitude(magnitudeUrl, { magnitudeConfig }).catch((err) => ({ ok: false, error: err.message }));
+    await syncLocalEngineAutostart({ engine: 'magnitude', sudoPassword }).catch(() => null);
+    const mgStart = await startMagnitudeFn(magnitudeUrl, { magnitudeConfig }).catch((err) => ({ ok: false, error: err.message }));
     if (!mgStart?.ok) {
       throw new Error(mgStart?.error || 'Không khởi động được Magnitude AI (:10100).');
     }
@@ -2994,7 +3068,7 @@ export async function switchLocalAiRuntime({
       getMagnitudeDetails(magnitudeUrl).catch(() => ({ available: false, starting: false }))
     ]);
     const [olStop, stStop, mgStop] = await Promise.all([
-      stopLocalOllama(ollamaUrl).catch(() => null),
+      stopOllamaFn(ollamaUrl, { sudoPassword, disableAutostart: true }).catch((err) => ({ ok: false, stillRunning: preOllama.available, error: err?.message })),
       (preStrata.available || preStrata.starting || preStrata.serviceActive)
         ? stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => null)
         : Promise.resolve(null),
@@ -3002,6 +3076,7 @@ export async function switchLocalAiRuntime({
         ? stopLocalMagnitude(magnitudeUrl, { disableAutostart: true }).catch(() => null)
         : Promise.resolve(null)
     ]);
+    assertOllamaStopped(olStop);
     if (olStop?.unloaded?.length) {
       actions.push(`Đã giải phóng VRAM Ollama (${olStop.unloaded.join(', ')})`);
     } else if (preOllama.available && !olStop?.ollama?.available) {
@@ -3009,8 +3084,8 @@ export async function switchLocalAiRuntime({
     }
     if (stStop?.ok) actions.push('Đã dừng Strata (:11435)');
     if (mgStop?.ok) actions.push('Đã dừng Magnitude (:10100)');
-    await syncLocalEngineAutostart({ engine: 'basalt' }).catch(() => null);
-    const baStart = await startLocalBasalt(basaltUrl, { basaltConfig }).catch((err) => ({ ok: false, error: err.message }));
+    await syncLocalEngineAutostart({ engine: 'basalt', sudoPassword }).catch(() => null);
+    const baStart = await startBasaltFn(basaltUrl, { basaltConfig }).catch((err) => ({ ok: false, error: err.message }));
     if (!baStart?.ok) {
       throw new Error(baStart?.error || 'Không khởi động được Basalt AI (:11436).');
     }
@@ -3024,7 +3099,7 @@ export async function switchLocalAiRuntime({
       getMagnitudeDetails(magnitudeUrl).catch(() => ({ available: false, starting: false }))
     ]);
     const [olStop, baStop, mgStop] = await Promise.all([
-      stopLocalOllama(ollamaUrl).catch(() => null),
+      stopOllamaFn(ollamaUrl, { sudoPassword, disableAutostart: true }).catch((err) => ({ ok: false, stillRunning: preOllama.available, error: err?.message })),
       (preBasalt.available || preBasalt.starting || preBasalt.serviceActive)
         ? stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => null)
         : Promise.resolve(null),
@@ -3032,6 +3107,7 @@ export async function switchLocalAiRuntime({
         ? stopLocalMagnitude(magnitudeUrl, { disableAutostart: true }).catch(() => null)
         : Promise.resolve(null)
     ]);
+    assertOllamaStopped(olStop);
     if (olStop?.unloaded?.length) {
       actions.push(`Đã giải phóng VRAM Ollama (${olStop.unloaded.join(', ')})`);
     } else if (preOllama.available && !olStop?.ollama?.available) {
@@ -3039,8 +3115,8 @@ export async function switchLocalAiRuntime({
     }
     if (baStop?.ok) actions.push('Đã dừng Basalt (:11436)');
     if (mgStop?.ok) actions.push('Đã dừng Magnitude (:10100)');
-    await syncLocalEngineAutostart({ engine: 'strata' }).catch(() => null);
-    const stStart = await startLocalStrata(strataUrl, { strataConfig, gpuCount }).catch((err) => ({ ok: false, error: err.message }));
+    await syncLocalEngineAutostart({ engine: 'strata', sudoPassword }).catch(() => null);
+    const stStart = await startStrataFn(strataUrl, { strataConfig, gpuCount }).catch((err) => ({ ok: false, error: err.message }));
     if (!stStart?.ok) {
       throw new Error(stStart?.error || 'Không khởi động được Strata AI (:11435).');
     }
@@ -3062,8 +3138,8 @@ export async function switchLocalAiRuntime({
     if (mgStop?.ok) {
       actions.push('Đã dừng Magnitude (:10100) & tắt tự khởi động Magnitude');
     }
-    await syncLocalEngineAutostart({ engine: 'ollama' }).catch(() => null);
-    const olStart = await startLocalOllama(ollamaUrl, { ollamaConfig }).catch((err) => ({ ok: false, error: err.message }));
+    await syncLocalEngineAutostart({ engine: 'ollama', sudoPassword }).catch(() => null);
+    const olStart = await startLocalOllama(ollamaUrl, { ollamaConfig, sudoPassword }).catch((err) => ({ ok: false, error: err.message }));
     if (!olStart?.ok) {
       throw new Error(olStart?.error || 'Không khởi động được Ollama (:11434).');
     }
@@ -3073,16 +3149,19 @@ export async function switchLocalAiRuntime({
       stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => null),
       stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => null),
       stopLocalMagnitude(magnitudeUrl, { disableAutostart: true }).catch(() => null),
-      stopLocalOllama(ollamaUrl).catch(() => null)
+      stopOllamaFn(ollamaUrl, { sudoPassword, disableAutostart: true }).catch((err) => ({ ok: false, stillRunning: true, error: err?.message }))
     ]);
-    await syncLocalEngineAutostart({ engine: 'none' }).catch(() => null);
+    await syncLocalEngineAutostart({ engine: 'none', sudoPassword }).catch(() => null);
+    if (olStop?.stillRunning) {
+      assertOllamaStopped(olStop);
+    }
     if (stStop?.ok) actions.push('Đã dừng & tắt tự khởi động Strata (:11435)');
     if (baStop?.ok) actions.push('Đã dừng & tắt tự khởi động Basalt (:11436)');
     if (mgStop?.ok) actions.push('Đã dừng & tắt tự khởi động Magnitude (:10100)');
     if (olStop?.ok) actions.push('Đã dừng Ollama (:11434)');
     actions.push('Đã giải phóng toàn bộ RAM/VRAM Local AI trên máy này');
   } else {
-    await syncLocalEngineAutostart({ engine: 'auto' }).catch(() => null);
+    await syncLocalEngineAutostart({ engine: 'auto', sudoPassword }).catch(() => null);
     const [preOl, preSt, preBa, preMg] = await Promise.all([
       getOllamaDetails(ollamaUrl).catch(() => ({ available: false })),
       getStrataDetails(strataUrl).catch(() => ({ available: false, starting: false, serviceActive: false })),

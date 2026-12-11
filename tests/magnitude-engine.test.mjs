@@ -19,7 +19,9 @@ const {
   normalizeMagnitudeBaseUrl,
   getMagnitudeDetails,
   syncLocalEngineAutostart,
-  recommendLocalAiEngine
+  recommendLocalAiEngine,
+  stopLocalOllama,
+  switchLocalAiRuntime
 } = await import('../src/ai-models.mjs');
 const { getEssentialSoftwareCatalog } = await import('../src/machine-setup.mjs');
 const { ActivityMatrix } = await import('../src/activity-matrix.mjs');
@@ -210,4 +212,83 @@ test('server, swarm, model-lab, HTML and app.js include Magnitude runtime wiring
   assert.match(appJs, /startMagnitudeOnNode/);
   assert.match(appJs, /stopMagnitudeOnNode/);
   assert.match(appJs, /saveNodeMagnitudeConfig/);
+  assert.match(appJs, /postLocalAiSwitchWithSudo/);
+  assert.match(serverJs, /needsSudoPassword/);
+  assert.match(serverJs, /saveOsCredentials/);
+
+  const machineSetupJs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'machine-setup.mjs'), 'utf8');
+  assert.match(machineSetupJs, /stopLocalMagnitude\(DEFAULT_MAGNITUDE_URL/);
+});
+
+test('stopLocalOllama detects system Ollama running and reports needsSudoPassword when sudo fails, or ok when stopped', async () => {
+  let ollamaUp = true;
+  const probeFn = async () => ({ available: ollamaUp, models: [], loadedModels: [] });
+  const execFn = async (_bin, args) => {
+    if (args.includes('is-active')) return { stdout: ollamaUp ? 'active\n' : 'inactive\n' };
+    return { stdout: '' };
+  };
+
+  // Case 1: Ollama stays up and adminRunner requires sudo password
+  const blocked = await stopLocalOllama('http://127.0.0.1:19999', {
+    disableAutostart: true,
+    execFn,
+    probeFn,
+    adminRunner: async () => ({ ok: false, needsSudoPassword: true, error: 'Cần mật khẩu sudo.' })
+  });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.stopped, false);
+  assert.equal(blocked.stillRunning, true);
+  if (process.platform === 'linux') {
+    assert.equal(blocked.needsSudoPassword, true);
+  }
+
+  // Case 2: adminRunner stops system Ollama cleanly
+  const stopped = await stopLocalOllama('http://127.0.0.1:19999', {
+    disableAutostart: true,
+    execFn,
+    probeFn,
+    adminRunner: async () => {
+      ollamaUp = false;
+      return { ok: true };
+    }
+  });
+  assert.equal(stopped.ok, true);
+  assert.equal(stopped.stopped, true);
+  assert.equal(stopped.stillRunning, false);
+  assert.equal(stopped.needsSudoPassword, false);
+});
+
+test('switchLocalAiRuntime refuses to start Magnitude if Ollama stays running, and starts ONLY Magnitude once Ollama is stopped', async () => {
+  let startMagnitudeCalled = 0;
+  await assert.rejects(
+    () => switchLocalAiRuntime({
+      engine: 'magnitude',
+      ollamaUrl: 'http://127.0.0.1:19999',
+      strataUrl: 'http://127.0.0.1:19998',
+      basaltUrl: 'http://127.0.0.1:19997',
+      magnitudeUrl: 'http://127.0.0.1:19996',
+      stopOllamaFn: async () => ({ ok: false, stillRunning: true, needsSudoPassword: true, error: 'Need sudo' }),
+      startMagnitudeFn: async () => {
+        startMagnitudeCalled += 1;
+        return { ok: true, magnitude: { available: true, baseUrl: 'http://127.0.0.1:19996', models: [] } };
+      }
+    }),
+    (err) => err?.needsSudoPassword === true && /Need sudo/.test(err.message)
+  );
+  assert.equal(startMagnitudeCalled, 0, 'Must never start Magnitude when Ollama failed to stop');
+
+  const okRes = await switchLocalAiRuntime({
+    engine: 'magnitude',
+    ollamaUrl: 'http://127.0.0.1:19999',
+    strataUrl: 'http://127.0.0.1:19998',
+    basaltUrl: 'http://127.0.0.1:19997',
+    magnitudeUrl: 'http://127.0.0.1:19996',
+    stopOllamaFn: async () => ({ ok: true, stillRunning: false, needsSudoPassword: false, unloaded: [] }),
+    startMagnitudeFn: async () => {
+      startMagnitudeCalled += 1;
+      return { ok: true, magnitude: { available: true, baseUrl: 'http://127.0.0.1:19996', models: [] } };
+    }
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(startMagnitudeCalled, 1);
 });

@@ -31,6 +31,8 @@ import {
   startLocalBasalt,
   getMagnitudeDetails,
   startLocalMagnitude,
+  stopLocalMagnitude,
+  getOllamaDetails,
   DEFAULT_MAGNITUDE_URL
 } from './ai-models.mjs';
 import { clearCachedPythonBinary } from './control.mjs';
@@ -1683,16 +1685,23 @@ export async function installMagnitudeOnThisMachine({ forceUpdate = false } = {}
     });
   }
 
-  await startLocalMagnitude(DEFAULT_MAGNITUDE_URL).catch(() => null);
+  const [ol, st, ba] = await Promise.all([
+    getOllamaDetails().catch(() => ({ available: false })),
+    getStrataDetails().catch(() => ({ available: false, starting: false })),
+    getBasaltDetails().catch(() => ({ available: false, starting: false }))
+  ]);
+  if (ol?.available || st?.available || st?.starting || ba?.available || ba?.starting) {
+    await stopLocalMagnitude(DEFAULT_MAGNITUDE_URL, { disableAutostart: true }).catch(() => null);
+  }
   const magnitude = await getMagnitudeDetails().catch(() => ({ installed: false, available: false, models: [] }));
   return {
     ok: Boolean(magnitude.installed || magnitude.available),
     version: magnitude.version || '',
     magnitude,
     message: magnitude.available
-      ? `Đã cài đặt & bật Magnitude AI tại ${magnitude.baseUrl} (API /inference/v1)!`
+      ? `Đã cài đặt & sẵn sàng Magnitude AI tại ${magnitude.baseUrl} (API /inference/v1)!`
       : magnitude.installed
-        ? `Đã cài đặt xong Magnitude AI${magnitude.version ? ` v${magnitude.version}` : ''} (cổng 10100)!`
+        ? `Đã cài đặt xong Magnitude AI${magnitude.version ? ` v${magnitude.version}` : ''} (cổng 10100 — bấm "🧲 Magnitude (:10100)" để tắt Ollama & chuyển sang Magnitude)!`
         : 'Chưa nhận diện được lệnh magnitude sau khi chạy bộ cài.'
   };
 }

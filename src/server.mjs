@@ -273,6 +273,7 @@ import { AuthAssistManager } from './auth-assist.mjs';
 import { BrowserAgentManager } from './browser-agent.mjs';
 import { CliAutoPilotManager } from './cli-autopilot.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
+import { saveOsCredentials } from './machine-credentials.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 import {
@@ -290,7 +291,7 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.18.80';
+let APP_VERSION = '5.18.81';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1664,6 +1665,13 @@ async function runVmClusterOperation({ targetNodeId = '', op = 'list', payload =
 
 const localAiSkills = new LocalAiSkillManager({ dataDir: DATA_DIR });
 try { localAiSkills.ensureDefaultCommunitySkills(); } catch {}
+function maybeSaveValidSudoPassword(body) {
+  if (body?.sudoPassword && body?.saveSudoPassword !== false) {
+    try {
+      saveOsCredentials({ password: String(body.sudoPassword) });
+    } catch {}
+  }
+}
 const obsidianVault = new ObsidianVaultManager({ dataDir: DATA_DIR });
 try { obsidianVault.ensureVaultStructure(); } catch {}
 const feedbackForum = new FeedbackForumManager({ dataDir: DATA_DIR });
@@ -6710,25 +6718,54 @@ async function handleRequest(req, res) {
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/start-ollama') {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req).catch(() => ({}));
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
         if (resolved.isSelf) {
-          const out = await startLocalOllama(config.ollamaUrl);
+          const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
+          const rt = await switchLocalAiRuntime({
+            engine: 'ollama',
+            ollamaUrl: config.ollamaUrl,
+            strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+            basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+            magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+            strataConfig: config.localAiConfig?.strata || null,
+            ollamaConfig: config.localAiConfig?.ollama || null,
+            basaltConfig: config.localAiConfig?.basalt || null,
+            magnitudeConfig: config.localAiConfig?.magnitude || null,
+            gpuCount,
+            sudoPassword: String(body.sudoPassword || '')
+          }).catch((err) => ({ ok: false, error: err.message }));
+          if (rt?.ok) {
+            config.preferredLocalEngine = 'ollama';
+            saveConfig(config);
+            maybeSaveValidSudoPassword(body);
+          }
+          const out = rt?.ok
+            ? { ok: true, message: rt.actions?.join(' • ') || 'Đã bật Ollama (:11434)!', ollama: rt.ollama, strata: rt.strata, basalt: rt.basalt, magnitude: rt.magnitude }
+            : { ok: false, error: rt?.error || 'Không khởi động được Ollama (:11434).' };
           invalidateSystemProfileCache();
           desktopTunnelClient.pushProfilesNow().catch(() => {});
-          return sendJson(res, 200, out);
+          return sendJson(res, out.ok ? 200 : 400, out);
         }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
         const remoteRes = await peerFetch(resolved, '/api/peer-ai/start-ollama', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           timeoutMs: 30000,
-          body: '{}'
+          body: JSON.stringify({
+            ...(body.sudoPassword ? { sudoPassword: body.sudoPassword, saveSudoPassword: body.saveSudoPassword !== false } : {})
+          })
         });
         const data = await readJsonSafe(remoteRes);
-        if (remoteRes.ok) {
-          syncPeerProfileAfterAiControl(resolved.node.nodeId, { ollama: data.ollama });
+        if (remoteRes.ok && data.ok !== false) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            preferredLocalEngine: 'ollama',
+            ollama: data.ollama,
+            ...(data.strata ? { strata: data.strata } : {}),
+            ...(data.basalt ? { basalt: data.basalt } : {}),
+            ...(data.magnitude ? { magnitude: data.magnitude } : {})
+          });
           await discovery.pollTrustedPeers().catch(() => {});
         }
         return sendJson(res, remoteRes.status, data);
@@ -13980,25 +14017,54 @@ async function handleRequest(req, res) {
       }
 
       if (req.method === 'POST' && pathname === '/api/ai-control/start-ollama') {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req).catch(() => ({}));
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
         if (resolved.isSelf) {
-          const out = await startLocalOllama(config.ollamaUrl);
+          const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
+          const rt = await switchLocalAiRuntime({
+            engine: 'ollama',
+            ollamaUrl: config.ollamaUrl,
+            strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+            basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+            magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+            strataConfig: config.localAiConfig?.strata || null,
+            ollamaConfig: config.localAiConfig?.ollama || null,
+            basaltConfig: config.localAiConfig?.basalt || null,
+            magnitudeConfig: config.localAiConfig?.magnitude || null,
+            gpuCount,
+            sudoPassword: String(body.sudoPassword || '')
+          }).catch((err) => ({ ok: false, error: err.message }));
+          if (rt?.ok) {
+            config.preferredLocalEngine = 'ollama';
+            saveConfig(config);
+            maybeSaveValidSudoPassword(body);
+          }
+          const out = rt?.ok
+            ? { ok: true, message: rt.actions?.join(' • ') || 'Đã bật Ollama (:11434)!', ollama: rt.ollama, strata: rt.strata, basalt: rt.basalt, magnitude: rt.magnitude }
+            : { ok: false, error: rt?.error || 'Không khởi động được Ollama (:11434).' };
           invalidateSystemProfileCache();
           desktopTunnelClient.pushProfilesNow().catch(() => {});
-          return sendJson(res, 200, out);
+          return sendJson(res, out.ok ? 200 : 400, out);
         }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
         const remoteRes = await peerFetch(resolved, '/api/peer-ai/start-ollama', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           timeoutMs: 30000,
-          body: '{}'
+          body: JSON.stringify({
+            ...(body.sudoPassword ? { sudoPassword: body.sudoPassword, saveSudoPassword: body.saveSudoPassword !== false } : {})
+          })
         });
         const data = await readJsonSafe(remoteRes);
-        if (remoteRes.ok) {
-          syncPeerProfileAfterAiControl(resolved.node.nodeId, { ollama: data.ollama });
+        if (remoteRes.ok && data.ok !== false) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            preferredLocalEngine: 'ollama',
+            ollama: data.ollama,
+            ...(data.strata ? { strata: data.strata } : {}),
+            ...(data.basalt ? { basalt: data.basalt } : {}),
+            ...(data.magnitude ? { magnitude: data.magnitude } : {})
+          });
           await discovery.pollTrustedPeers().catch(() => {});
         }
         return sendJson(res, remoteRes.status, data);
@@ -14012,51 +14078,59 @@ async function handleRequest(req, res) {
           touchStrataActivity();
           const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
           const strataCfg = config.localAiConfig?.strata || null;
+          const rt = await switchLocalAiRuntime({
+            engine: 'strata',
+            ollamaUrl: config.ollamaUrl,
+            strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+            basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+            magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+            strataConfig: strataCfg,
+            ollamaConfig: config.localAiConfig?.ollama || null,
+            basaltConfig: config.localAiConfig?.basalt || null,
+            magnitudeConfig: config.localAiConfig?.magnitude || null,
+            gpuCount,
+            sudoPassword: String(body.sudoPassword || '')
+          }).catch((err) => ({ ok: false, needsSudoPassword: Boolean(err?.needsSudoPassword), error: err.message }));
           let out;
-          if (body.keepOllama === true) {
-            out = await startLocalStrata(config.strataUrl || 'http://127.0.0.1:11435', { strataConfig: strataCfg, gpuCount });
+          if (rt?.ok) {
+            config.preferredLocalEngine = 'strata';
+            saveConfig(config);
+            maybeSaveValidSudoPassword(body);
+            out = {
+              ok: true,
+              starting: Boolean(rt.strata?.starting && !rt.strata?.available),
+              message: rt.actions?.join(' • ') || 'Đã bật Strata AI (:11435)!',
+              strata: rt.strata,
+              ollama: rt.ollama,
+              basalt: rt.basalt,
+              magnitude: rt.magnitude
+            };
           } else {
-            const rt = await switchLocalAiRuntime({
-              engine: 'strata',
-              ollamaUrl: config.ollamaUrl,
-              strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
-              strataConfig: strataCfg,
-              ollamaConfig: config.localAiConfig?.ollama || null,
-              gpuCount
-            }).catch((err) => ({ ok: false, error: err.message }));
-            if (rt?.ok) {
-              config.preferredLocalEngine = 'strata';
-              saveConfig(config);
-              out = {
-                ok: true,
-                starting: Boolean(rt.strata?.starting && !rt.strata?.available),
-                message: rt.actions?.join(' • ') || 'Đã bật Strata AI (:11435)!',
-                strata: rt.strata,
-                ollama: rt.ollama
-              };
-            } else {
-              out = { ok: false, error: rt?.error || 'Không khởi động được Strata AI.' };
-            }
+            out = { ok: false, needsSudoPassword: Boolean(rt?.needsSudoPassword), error: rt?.error || 'Không khởi động được Strata AI.' };
           }
           invalidateSystemProfileCache();
           if (out.strata?.available) {
             await syncLocalStrataInPool(out.strata);
           }
           desktopTunnelClient.pushProfilesNow().catch(() => {});
-          return sendJson(res, out.ok ? 200 : 400, out);
+          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
         }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
         const remoteRes = await peerFetch(resolved, '/api/peer-ai/start-strata', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           timeoutMs: 30000,
-          body: JSON.stringify({ keepOllama: Boolean(body.keepOllama) })
+          body: JSON.stringify({
+            ...(body.sudoPassword ? { sudoPassword: body.sudoPassword, saveSudoPassword: body.saveSudoPassword !== false } : {})
+          })
         });
         const data = await readJsonSafe(remoteRes);
-        if (remoteRes.ok) {
+        if (remoteRes.ok && data.ok !== false && !data.needsSudoPassword) {
           syncPeerProfileAfterAiControl(resolved.node.nodeId, {
-            ...(body.keepOllama ? {} : { preferredLocalEngine: 'strata' }),
+            preferredLocalEngine: 'strata',
             ...(data.ollama ? { ollama: data.ollama } : {}),
+            ...(data.basalt ? { basalt: data.basalt } : {}),
+            ...(data.magnitude ? { magnitude: data.magnitude } : {}),
             strata: data.strata
           });
           await discovery.pollTrustedPeers().catch(() => {});
@@ -14109,52 +14183,56 @@ async function handleRequest(req, res) {
         if (resolved.isSelf) {
           const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
           const basaltCfg = config.localAiConfig?.basalt || null;
+          const rt = await switchLocalAiRuntime({
+            engine: 'basalt',
+            ollamaUrl: config.ollamaUrl,
+            strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+            basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+            magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+            strataConfig: config.localAiConfig?.strata || null,
+            ollamaConfig: config.localAiConfig?.ollama || null,
+            basaltConfig: basaltCfg,
+            magnitudeConfig: config.localAiConfig?.magnitude || null,
+            gpuCount,
+            sudoPassword: String(body.sudoPassword || '')
+          }).catch((err) => ({ ok: false, needsSudoPassword: Boolean(err?.needsSudoPassword), error: err.message }));
           let out;
-          if (body.keepOllama === true) {
-            out = await startLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL, { basaltConfig: basaltCfg });
+          if (rt?.ok) {
+            config.preferredLocalEngine = 'basalt';
+            saveConfig(config);
+            maybeSaveValidSudoPassword(body);
+            out = {
+              ok: true,
+              starting: Boolean(rt.basalt?.starting && !rt.basalt?.available),
+              message: rt.actions?.join(' • ') || 'Đã bật Basalt AI (:11436)!',
+              basalt: rt.basalt,
+              strata: rt.strata,
+              ollama: rt.ollama,
+              magnitude: rt.magnitude
+            };
           } else {
-            const rt = await switchLocalAiRuntime({
-              engine: 'basalt',
-              ollamaUrl: config.ollamaUrl,
-              strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
-              basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
-              strataConfig: config.localAiConfig?.strata || null,
-              ollamaConfig: config.localAiConfig?.ollama || null,
-              basaltConfig: basaltCfg,
-              gpuCount
-            }).catch((err) => ({ ok: false, error: err.message }));
-            if (rt?.ok) {
-              config.preferredLocalEngine = 'basalt';
-              saveConfig(config);
-              out = {
-                ok: true,
-                starting: Boolean(rt.basalt?.starting && !rt.basalt?.available),
-                message: rt.actions?.join(' • ') || 'Đã bật Basalt AI (:11436)!',
-                basalt: rt.basalt,
-                strata: rt.strata,
-                ollama: rt.ollama
-              };
-            } else {
-              out = { ok: false, error: rt?.error || 'Không khởi động được Basalt AI.' };
-            }
+            out = { ok: false, needsSudoPassword: Boolean(rt?.needsSudoPassword), error: rt?.error || 'Không khởi động được Basalt AI.' };
           }
           invalidateSystemProfileCache();
           desktopTunnelClient.pushProfilesNow().catch(() => {});
-          return sendJson(res, out.ok ? 200 : 400, out);
+          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
         }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
         const remoteRes = await peerFetch(resolved, '/api/peer-ai/start-basalt', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           timeoutMs: 35000,
-          body: JSON.stringify({ keepOllama: Boolean(body.keepOllama) })
+          body: JSON.stringify({
+            ...(body.sudoPassword ? { sudoPassword: body.sudoPassword, saveSudoPassword: body.saveSudoPassword !== false } : {})
+          })
         });
         const data = await readJsonSafe(remoteRes);
-        if (remoteRes.ok) {
+        if (remoteRes.ok && data.ok !== false && !data.needsSudoPassword) {
           syncPeerProfileAfterAiControl(resolved.node.nodeId, {
-            ...(body.keepOllama ? {} : { preferredLocalEngine: 'basalt' }),
+            preferredLocalEngine: 'basalt',
             ...(data.ollama ? { ollama: data.ollama } : {}),
             ...(data.strata ? { strata: data.strata } : {}),
+            ...(data.magnitude ? { magnitude: data.magnitude } : {}),
             basalt: data.basalt
           });
           await discovery.pollTrustedPeers().catch(() => {});
@@ -14206,53 +14284,53 @@ async function handleRequest(req, res) {
         if (resolved.isSelf) {
           const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
           const magCfg = config.localAiConfig?.magnitude || null;
+          const rt = await switchLocalAiRuntime({
+            engine: 'magnitude',
+            ollamaUrl: config.ollamaUrl,
+            strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+            basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+            magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+            strataConfig: config.localAiConfig?.strata || null,
+            ollamaConfig: config.localAiConfig?.ollama || null,
+            basaltConfig: config.localAiConfig?.basalt || null,
+            magnitudeConfig: magCfg,
+            gpuCount,
+            sudoPassword: String(body.sudoPassword || '')
+          }).catch((err) => ({ ok: false, needsSudoPassword: Boolean(err?.needsSudoPassword), error: err.message }));
           let out;
-          if (body.keepOllama === true) {
-            out = await startLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, { magnitudeConfig: magCfg });
+          if (rt?.ok) {
+            config.preferredLocalEngine = 'magnitude';
+            saveConfig(config);
+            maybeSaveValidSudoPassword(body);
+            out = {
+              ok: true,
+              starting: Boolean(rt.magnitude?.starting && !rt.magnitude?.available),
+              message: rt.actions?.join(' • ') || 'Đã bật Magnitude AI (:10100)!',
+              magnitude: rt.magnitude,
+              basalt: rt.basalt,
+              strata: rt.strata,
+              ollama: rt.ollama
+            };
           } else {
-            const rt = await switchLocalAiRuntime({
-              engine: 'magnitude',
-              ollamaUrl: config.ollamaUrl,
-              strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
-              basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
-              magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
-              strataConfig: config.localAiConfig?.strata || null,
-              ollamaConfig: config.localAiConfig?.ollama || null,
-              basaltConfig: config.localAiConfig?.basalt || null,
-              magnitudeConfig: magCfg,
-              gpuCount
-            }).catch((err) => ({ ok: false, error: err.message }));
-            if (rt?.ok) {
-              config.preferredLocalEngine = 'magnitude';
-              saveConfig(config);
-              out = {
-                ok: true,
-                starting: Boolean(rt.magnitude?.starting && !rt.magnitude?.available),
-                message: rt.actions?.join(' • ') || 'Đã bật Magnitude AI (:10100)!',
-                magnitude: rt.magnitude,
-                basalt: rt.basalt,
-                strata: rt.strata,
-                ollama: rt.ollama
-              };
-            } else {
-              out = { ok: false, error: rt?.error || 'Không khởi động được Magnitude AI.' };
-            }
+            out = { ok: false, needsSudoPassword: Boolean(rt?.needsSudoPassword), error: rt?.error || 'Không khởi động được Magnitude AI.' };
           }
           invalidateSystemProfileCache();
           desktopTunnelClient.pushProfilesNow().catch(() => {});
-          return sendJson(res, out.ok ? 200 : 400, out);
+          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
         }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
         const remoteRes = await peerFetch(resolved, '/api/peer-ai/start-magnitude', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           timeoutMs: 35000,
-          body: JSON.stringify({ keepOllama: Boolean(body.keepOllama) })
+          body: JSON.stringify({
+            ...(body.sudoPassword ? { sudoPassword: body.sudoPassword, saveSudoPassword: body.saveSudoPassword !== false } : {})
+          })
         });
         const data = await readJsonSafe(remoteRes);
-        if (remoteRes.ok) {
+        if (remoteRes.ok && data.ok !== false && !data.needsSudoPassword) {
           syncPeerProfileAfterAiControl(resolved.node.nodeId, {
-            ...(body.keepOllama ? {} : { preferredLocalEngine: 'magnitude' }),
+            preferredLocalEngine: 'magnitude',
             ...(data.ollama ? { ollama: data.ollama } : {}),
             ...(data.strata ? { strata: data.strata } : {}),
             ...(data.basalt ? { basalt: data.basalt } : {}),
@@ -14388,14 +14466,19 @@ async function handleRequest(req, res) {
                 ollamaConfig: config.localAiConfig?.ollama || null,
                 basaltConfig: config.localAiConfig?.basalt || null,
                 magnitudeConfig: config.localAiConfig?.magnitude || null,
-                gpuCount
+                gpuCount,
+                sudoPassword: String(body.sudoPassword || '')
               });
+              maybeSaveValidSudoPassword(body);
               if (rt?.strata?.available && !['ollama', 'basalt', 'magnitude', 'none'].includes(engine)) {
                 await syncLocalStrataInPool(rt.strata, { enabled: true });
               } else if (['ollama', 'basalt', 'magnitude', 'none'].includes(engine)) {
                 await syncLocalStrataInPool(null, { enabled: false });
               }
             } catch (rtErr) {
+              if (rtErr?.needsSudoPassword) {
+                return sendJson(res, 200, { ok: false, needsSudoPassword: true, error: rtErr.message });
+              }
               return sendJson(res, 400, { ok: false, error: rtErr.message });
             }
           }
@@ -14421,10 +14504,14 @@ async function handleRequest(req, res) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           timeoutMs: 35000,
-          body: JSON.stringify({ engine, manageRuntime: body.manageRuntime !== false })
+          body: JSON.stringify({
+            engine,
+            manageRuntime: body.manageRuntime !== false,
+            ...(body.sudoPassword ? { sudoPassword: body.sudoPassword, saveSudoPassword: body.saveSudoPassword !== false } : {})
+          })
         });
         const data = await readJsonSafe(remoteRes);
-        if (remoteRes.ok) {
+        if (remoteRes.ok && data.ok !== false && !data.needsSudoPassword) {
           applyLeadSync(resolved.node.nodeId);
           saveConfig(config);
           syncPeerProfileAfterAiControl(resolved.node.nodeId, {
@@ -14436,7 +14523,7 @@ async function handleRequest(req, res) {
           });
           await discovery.pollTrustedPeers().catch(() => {});
         }
-        return sendJson(res, remoteRes.status, { ...data, nodeId: resolved.node.nodeId, preferredLocalEngine: engine, leadAi: config.leadAi });
+        return sendJson(res, remoteRes.status, { ...data, nodeId: resolved.node.nodeId, ...(data.ok !== false && !data.needsSudoPassword ? { preferredLocalEngine: engine, leadAi: config.leadAi } : {}) });
       }
 
       const applyLocalAiConfigUpdate = async (body = {}) => {
@@ -16591,10 +16678,32 @@ async function handleRequest(req, res) {
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/start-ollama') {
-        const out = await startLocalOllama(config.ollamaUrl);
+        const body = await readJsonBody(req).catch(() => ({}));
+        const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
+        const rt = await switchLocalAiRuntime({
+          engine: 'ollama',
+          ollamaUrl: config.ollamaUrl,
+          strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+          basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+          magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+          strataConfig: config.localAiConfig?.strata || null,
+          ollamaConfig: config.localAiConfig?.ollama || null,
+          basaltConfig: config.localAiConfig?.basalt || null,
+          magnitudeConfig: config.localAiConfig?.magnitude || null,
+          gpuCount,
+          sudoPassword: String(body.sudoPassword || '')
+        }).catch((err) => ({ ok: false, error: err.message }));
+        if (rt?.ok) {
+          config.preferredLocalEngine = 'ollama';
+          saveConfig(config);
+          maybeSaveValidSudoPassword(body);
+        }
+        const out = rt?.ok
+          ? { ok: true, message: rt.actions?.join(' • ') || 'Đã bật Ollama (:11434)!', ollama: rt.ollama, strata: rt.strata, basalt: rt.basalt, magnitude: rt.magnitude }
+          : { ok: false, error: rt?.error || 'Không khởi động được Ollama (:11434).' };
         invalidateSystemProfileCache();
         desktopTunnelClient.pushProfilesNow().catch(() => {});
-        return sendJson(res, 200, out);
+        return sendJson(res, out.ok ? 200 : 400, out);
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/set-role') {
@@ -16611,38 +16720,42 @@ async function handleRequest(req, res) {
         touchStrataActivity();
         const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
         const strataCfg = config.localAiConfig?.strata || null;
+        const rt = await switchLocalAiRuntime({
+          engine: 'strata',
+          ollamaUrl: config.ollamaUrl,
+          strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+          basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+          magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+          strataConfig: strataCfg,
+          ollamaConfig: config.localAiConfig?.ollama || null,
+          basaltConfig: config.localAiConfig?.basalt || null,
+          magnitudeConfig: config.localAiConfig?.magnitude || null,
+          gpuCount,
+          sudoPassword: String(body.sudoPassword || '')
+        }).catch((err) => ({ ok: false, needsSudoPassword: Boolean(err?.needsSudoPassword), error: err.message }));
         let out;
-        if (body.keepOllama === true) {
-          out = await startLocalStrata(config.strataUrl || 'http://127.0.0.1:11435', { strataConfig: strataCfg, gpuCount });
+        if (rt?.ok) {
+          config.preferredLocalEngine = 'strata';
+          saveConfig(config);
+          maybeSaveValidSudoPassword(body);
+          out = {
+            ok: true,
+            starting: Boolean(rt.strata?.starting && !rt.strata?.available),
+            message: rt.actions?.join(' • ') || 'Đã bật Strata AI (:11435)!',
+            strata: rt.strata,
+            ollama: rt.ollama,
+            basalt: rt.basalt,
+            magnitude: rt.magnitude
+          };
         } else {
-          const rt = await switchLocalAiRuntime({
-            engine: 'strata',
-            ollamaUrl: config.ollamaUrl,
-            strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
-            strataConfig: strataCfg,
-            ollamaConfig: config.localAiConfig?.ollama || null,
-            gpuCount
-          }).catch((err) => ({ ok: false, error: err.message }));
-          if (rt?.ok) {
-            config.preferredLocalEngine = 'strata';
-            saveConfig(config);
-            out = {
-              ok: true,
-              starting: Boolean(rt.strata?.starting && !rt.strata?.available),
-              message: rt.actions?.join(' • ') || 'Đã bật Strata AI (:11435)!',
-              strata: rt.strata,
-              ollama: rt.ollama
-            };
-          } else {
-            out = { ok: false, error: rt?.error || 'Không khởi động được Strata AI.' };
-          }
+          out = { ok: false, needsSudoPassword: Boolean(rt?.needsSudoPassword), error: rt?.error || 'Không khởi động được Strata AI.' };
         }
         invalidateSystemProfileCache();
         if (out.strata?.available) {
           await syncLocalStrataInPool(out.strata);
         }
         desktopTunnelClient.pushProfilesNow().catch(() => {});
-        return sendJson(res, out.ok ? 200 : 400, out);
+        return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/stop-strata') {
@@ -16665,38 +16778,39 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req).catch(() => ({}));
         const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
         const basaltCfg = config.localAiConfig?.basalt || null;
+        const rt = await switchLocalAiRuntime({
+          engine: 'basalt',
+          ollamaUrl: config.ollamaUrl,
+          strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+          basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+          magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+          strataConfig: config.localAiConfig?.strata || null,
+          ollamaConfig: config.localAiConfig?.ollama || null,
+          basaltConfig: basaltCfg,
+          magnitudeConfig: config.localAiConfig?.magnitude || null,
+          gpuCount,
+          sudoPassword: String(body.sudoPassword || '')
+        }).catch((err) => ({ ok: false, needsSudoPassword: Boolean(err?.needsSudoPassword), error: err.message }));
         let out;
-        if (body.keepOllama === true) {
-          out = await startLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL, { basaltConfig: basaltCfg });
+        if (rt?.ok) {
+          config.preferredLocalEngine = 'basalt';
+          saveConfig(config);
+          maybeSaveValidSudoPassword(body);
+          out = {
+            ok: true,
+            starting: Boolean(rt.basalt?.starting && !rt.basalt?.available),
+            message: rt.actions?.join(' • ') || 'Đã bật Basalt AI (:11436)!',
+            basalt: rt.basalt,
+            strata: rt.strata,
+            ollama: rt.ollama,
+            magnitude: rt.magnitude
+          };
         } else {
-          const rt = await switchLocalAiRuntime({
-            engine: 'basalt',
-            ollamaUrl: config.ollamaUrl,
-            strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
-            basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
-            strataConfig: config.localAiConfig?.strata || null,
-            ollamaConfig: config.localAiConfig?.ollama || null,
-            basaltConfig: basaltCfg,
-            gpuCount
-          }).catch((err) => ({ ok: false, error: err.message }));
-          if (rt?.ok) {
-            config.preferredLocalEngine = 'basalt';
-            saveConfig(config);
-            out = {
-              ok: true,
-              starting: Boolean(rt.basalt?.starting && !rt.basalt?.available),
-              message: rt.actions?.join(' • ') || 'Đã bật Basalt AI (:11436)!',
-              basalt: rt.basalt,
-              strata: rt.strata,
-              ollama: rt.ollama
-            };
-          } else {
-            out = { ok: false, error: rt?.error || 'Không khởi động được Basalt AI.' };
-          }
+          out = { ok: false, needsSudoPassword: Boolean(rt?.needsSudoPassword), error: rt?.error || 'Không khởi động được Basalt AI.' };
         }
         invalidateSystemProfileCache();
         desktopTunnelClient.pushProfilesNow().catch(() => {});
-        return sendJson(res, out.ok ? 200 : 400, out);
+        return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/stop-basalt') {
@@ -16718,41 +16832,39 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req).catch(() => ({}));
         const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
         const magCfg = config.localAiConfig?.magnitude || null;
+        const rt = await switchLocalAiRuntime({
+          engine: 'magnitude',
+          ollamaUrl: config.ollamaUrl,
+          strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+          basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+          magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+          strataConfig: config.localAiConfig?.strata || null,
+          ollamaConfig: config.localAiConfig?.ollama || null,
+          basaltConfig: config.localAiConfig?.basalt || null,
+          magnitudeConfig: magCfg,
+          gpuCount,
+          sudoPassword: String(body.sudoPassword || '')
+        }).catch((err) => ({ ok: false, needsSudoPassword: Boolean(err?.needsSudoPassword), error: err.message }));
         let out;
-        if (body.keepOllama === true) {
-          out = await startLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, { magnitudeConfig: magCfg });
+        if (rt?.ok) {
+          config.preferredLocalEngine = 'magnitude';
+          saveConfig(config);
+          maybeSaveValidSudoPassword(body);
+          out = {
+            ok: true,
+            starting: Boolean(rt.magnitude?.starting && !rt.magnitude?.available),
+            message: rt.actions?.join(' • ') || 'Đã bật Magnitude AI (:10100)!',
+            magnitude: rt.magnitude,
+            basalt: rt.basalt,
+            strata: rt.strata,
+            ollama: rt.ollama
+          };
         } else {
-          const rt = await switchLocalAiRuntime({
-            engine: 'magnitude',
-            ollamaUrl: config.ollamaUrl,
-            strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
-            basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
-            magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
-            strataConfig: config.localAiConfig?.strata || null,
-            ollamaConfig: config.localAiConfig?.ollama || null,
-            basaltConfig: config.localAiConfig?.basalt || null,
-            magnitudeConfig: magCfg,
-            gpuCount
-          }).catch((err) => ({ ok: false, error: err.message }));
-          if (rt?.ok) {
-            config.preferredLocalEngine = 'magnitude';
-            saveConfig(config);
-            out = {
-              ok: true,
-              starting: Boolean(rt.magnitude?.starting && !rt.magnitude?.available),
-              message: rt.actions?.join(' • ') || 'Đã bật Magnitude AI (:10100)!',
-              magnitude: rt.magnitude,
-              basalt: rt.basalt,
-              strata: rt.strata,
-              ollama: rt.ollama
-            };
-          } else {
-            out = { ok: false, error: rt?.error || 'Không khởi động được Magnitude AI.' };
-          }
+          out = { ok: false, needsSudoPassword: Boolean(rt?.needsSudoPassword), error: rt?.error || 'Không khởi động được Magnitude AI.' };
         }
         invalidateSystemProfileCache();
         desktopTunnelClient.pushProfilesNow().catch(() => {});
-        return sendJson(res, out.ok ? 200 : 400, out);
+        return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/stop-magnitude') {
@@ -16802,14 +16914,19 @@ async function handleRequest(req, res) {
               ollamaConfig: config.localAiConfig?.ollama || null,
               basaltConfig: config.localAiConfig?.basalt || null,
               magnitudeConfig: config.localAiConfig?.magnitude || null,
-              gpuCount
+              gpuCount,
+              sudoPassword: String(body.sudoPassword || '')
             });
+            maybeSaveValidSudoPassword(body);
             if (rt?.strata?.available && !['ollama', 'basalt', 'magnitude', 'none'].includes(engine)) {
               await syncLocalStrataInPool(rt.strata, { enabled: true });
             } else if (['ollama', 'basalt', 'magnitude', 'none'].includes(engine)) {
               await syncLocalStrataInPool(null, { enabled: false });
             }
           } catch (rtErr) {
+            if (rtErr?.needsSudoPassword) {
+              return sendJson(res, 200, { ok: false, needsSudoPassword: true, error: rtErr.message });
+            }
             return sendJson(res, 400, { ok: false, error: rtErr.message });
           }
         }

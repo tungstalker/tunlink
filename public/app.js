@@ -6272,6 +6272,30 @@ function computeClientLocalAiRecommendation(rawNode = null, rosterNode = null) {
   };
 }
 
+async function postLocalAiSwitchWithSudo(nodeId, apiPath, payload = {}) {
+  const sendOnce = async (bodyObj) => {
+    const res = await nodeControlFetch(nodeId, apiPath, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(bodyObj)
+    });
+    const data = await res.json().catch(() => ({}));
+    return { res, data };
+  };
+
+  let { res, data } = await sendOnce(payload);
+  if (data?.needsSudoPassword) {
+    const pw = prompt(
+      'Máy Ubuntu/Linux đang chạy Ollama ở quyền hệ thống (systemd).\nNhập mật khẩu sudo 1 lần để tắt hẳn Ollama và chạy độc quyền 1 động cơ (sẽ lưu mã hóa AES-256 trên máy để lần sau bấm 1 phát là chuyển ngay):'
+    );
+    if (!pw) {
+      return { res, data, cancelled: true };
+    }
+    ({ res, data } = await sendOnce({ ...payload, sudoPassword: pw, saveSudoPassword: true }));
+  }
+  return { res, data, cancelled: false };
+}
+
 window.setNodeLocalEngine = async function (nodeId, engine, { syncLeadAi = true, manageRuntime = true } = {}) {
   const cleanEngine = String(engine || 'auto').toLowerCase();
   const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
@@ -6294,13 +6318,17 @@ window.setNodeLocalEngine = async function (nodeId, engine, { syncLeadAi = true,
     showToast(`⏳ Đang áp dụng chế độ ${labelMap[cleanEngine]} (dọn VRAM & đồng bộ tự khởi động)...`);
   }
   try {
-    const res = await nodeControlFetch(nodeId, '/api/ai-control/set-local-engine', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetNodeId: nodeId, engine: cleanEngine, syncLeadAi, manageRuntime })
+    const { res, data, cancelled } = await postLocalAiSwitchWithSudo(nodeId, '/api/ai-control/set-local-engine', {
+      targetNodeId: nodeId,
+      engine: cleanEngine,
+      syncLeadAi,
+      manageRuntime
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Không đổi được động cơ Local AI');
+    if (cancelled) {
+      showToast('⚠️ Đã hủy chuyển động cơ vì chưa nhập mật khẩu sudo để tắt Ollama.');
+      return;
+    }
+    if (!res.ok || data.ok === false) throw new Error(data.error || 'Không đổi được động cơ Local AI');
     if (targetNode) {
       targetNode.preferredLocalEngine = cleanEngine;
       if (data.ollama) targetNode.ollama = data.ollama;
@@ -6390,12 +6418,13 @@ window.startBasaltOnNode = async function (nodeId, btnEl = null) {
   const origText = btnEl ? btnEl.textContent : '';
   if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang bật Basalt...'; }
   try {
-    const res = await nodeControlFetch(nodeId, '/api/ai-control/start-basalt', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetNodeId: nodeId })
+    const { res, data, cancelled } = await postLocalAiSwitchWithSudo(nodeId, '/api/ai-control/start-basalt', {
+      targetNodeId: nodeId
     });
-    const data = await res.json().catch(() => ({}));
+    if (cancelled) {
+      showToast('⚠️ Đã hủy bật Basalt vì chưa nhập mật khẩu sudo để tắt Ollama.');
+      return;
+    }
     if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Không khởi động được Basalt AI');
     const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
     if (targetNode) {
@@ -6472,12 +6501,13 @@ window.startMagnitudeOnNode = async function (nodeId, btnEl = null) {
   const origText = btnEl ? btnEl.textContent : '';
   if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang bật Magnitude...'; }
   try {
-    const res = await nodeControlFetch(nodeId, '/api/ai-control/start-magnitude', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetNodeId: nodeId })
+    const { res, data, cancelled } = await postLocalAiSwitchWithSudo(nodeId, '/api/ai-control/start-magnitude', {
+      targetNodeId: nodeId
     });
-    const data = await res.json().catch(() => ({}));
+    if (cancelled) {
+      showToast('⚠️ Đã hủy bật Magnitude vì chưa nhập mật khẩu sudo để tắt Ollama.');
+      return;
+    }
     if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Không khởi động được Magnitude');
     const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
     if (targetNode) {
@@ -6560,12 +6590,13 @@ window.startStrataOnNode = async function (nodeId, btnEl = null) {
     btnEl.textContent = '⏳ Đang bật Strata...';
   }
   try {
-    const res = await nodeControlFetch(nodeId, '/api/ai-control/start-strata', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetNodeId: nodeId })
+    const { res, data, cancelled } = await postLocalAiSwitchWithSudo(nodeId, '/api/ai-control/start-strata', {
+      targetNodeId: nodeId
     });
-    const data = await res.json().catch(() => ({}));
+    if (cancelled) {
+      showToast('⚠️ Đã hủy bật Strata vì chưa nhập mật khẩu sudo để tắt Ollama.');
+      return;
+    }
     if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Không khởi động được Strata AI');
     const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
     if (targetNode) {
