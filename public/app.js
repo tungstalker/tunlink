@@ -9534,6 +9534,7 @@ function renderAiPool(force = false) {
             <div class="btn-group">
               ${a.accountEmail ? `<button type="button" class="btn btn-xs btn-accent" onclick="openCloudLinkForGmail('${escapeJsAttr(a.id)}', '${escapeJsAttr(a.accountEmail)}')">☁️ Drive &amp; Kênh</button>` : ''}
               <button type="button" class="btn btn-xs btn-primary" onclick="loginCliAccount('${escapeJsAttr(a.id)}')" title="Mở Setup/Login và tự Test với CLI, Google Drive, GitHub">⚙️ Tự Setup &amp; Login</button>
+              <button type="button" class="btn btn-xs btn-accent" onclick="startCliAutoPilotForAccount('${escapeJsAttr(a.id)}', '${escapeJsAttr(displayEmail)}')" title="AI tự chạy CLI, tự Enter xác nhận, tự mở link và tự điền OTP không cần bấm tay">🤖 Auto-Pilot Login</button>
               <button type="button" class="btn btn-xs btn-secondary" onclick="startAuthAssistForAccount('${escapeJsAttr(a.id)}', '${escapeJsAttr(displayEmail)}')" title="Đăng nhập trên PC/Laptop và gửi yêu cầu xác minh tới Điện thoại">📱 Xác minh qua ĐT</button>
               <button type="button" class="btn btn-xs btn-accent" onclick="readOtpForAccount('${escapeJsAttr(a.id)}', '${escapeJsAttr(displayEmail)}')" title="Đọc mã OTP xác minh mới nhất trong hộp thư Email của tài khoản này">📩 Đọc OTP</button>
               <button type="button" class="btn btn-xs btn-secondary" onclick="changeCliAccountPassword('${escapeJsAttr(a.id)}', '${escapeJsAttr(displayEmail)}')">🔑 Đổi mật khẩu</button>
@@ -21636,6 +21637,23 @@ window.startAuthAssistForAccount = async function (accountId, emailLabel = '') {
     pollAuthAssistSessions();
   } catch (err) {
     showToast(`❌ ${err.message}`);
+  }
+};
+
+window.startCliAutoPilotForAccount = async function (accountId, emailLabel = '', targetEngine = '') {
+  showToast(`🤖 Đang khởi chạy CLI Auto-Pilot cho ${emailLabel || accountId}...`);
+  try {
+    const res = await slotApiFetch('/api/cli-autopilot/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accountId, email: emailLabel, targetEngine })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Không khởi chạy được CLI Auto-Pilot'}`);
+    showToast(`🤖 CLI Auto-Pilot (${out.session?.engine || 'CLI'}) đang tự động xử lý Enter, Link & OTP!`);
+    pollAuthAssistSessions();
+  } catch (err) {
+    showToast(`❌ Lỗi CLI Auto-Pilot: ${err.message}`);
   }
 };
 

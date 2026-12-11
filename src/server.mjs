@@ -117,7 +117,10 @@ import {
   executeMachineSettingAction,
   buildRemoteMachineSettingCommand,
   restorePowerGuardOnStartup,
-  stopPowerGuard
+  stopPowerGuard,
+  getActiveDesktopWindow,
+  listDesktopWindows,
+  focusDesktopWindow
 } from './control.mjs';
 import {
   detectRustDesk,
@@ -262,6 +265,8 @@ import { analyzeProjectDependencyMatrix } from './project-matrix.mjs';
 import { FeedbackForumManager } from './feedback-forum.mjs';
 import { readLatestOtpForAccount } from './email-otp-reader.mjs';
 import { AuthAssistManager } from './auth-assist.mjs';
+import { BrowserAgentManager } from './browser-agent.mjs';
+import { CliAutoPilotManager } from './cli-autopilot.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
@@ -280,7 +285,7 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.18.76';
+let APP_VERSION = '5.18.77';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1717,6 +1722,34 @@ async function readAccountOtpInternal({ accountId = '', email = '', senderFilter
   return out;
 }
 
+const browserAgent = new BrowserAgentManager({ dataDir: DATA_DIR });
+const cliAutoPilot = new CliAutoPilotManager({
+  browserAgent,
+  authAssist,
+  readAccountOtpFn: readAccountOtpInternal
+});
+
+function resolveCliAutoPilotInvocation(account = null, { targetEngine = '', command = '', args = [] } = {}) {
+  const customCmd = String(command || '').trim();
+  if (customCmd) {
+    return {
+      engine: String(targetEngine || customCmd).trim(),
+      command: customCmd,
+      args: Array.isArray(args) ? args.map(String) : []
+    };
+  }
+  const eng = String(targetEngine || (account?.engine && account.engine !== 'all' ? account.engine : 'gemini')).toLowerCase().trim();
+  const cmdMap = {
+    claude: { command: 'claude', args: [] },
+    codex: { command: 'codex', args: ['login'] },
+    gemini: { command: 'gemini', args: [] },
+    agy: { command: 'agy', args: [] },
+    opencode: { command: 'opencode', args: ['auth', 'login'] }
+  };
+  const spec = cmdMap[eng] || { command: eng, args: [] };
+  return { engine: eng, command: spec.command, args: spec.args };
+}
+
 const swarm = new SwarmOrchestrator({
   getConfig: () => config,
   getLinkedNodes: () => getLinkedNodes(),
@@ -1734,6 +1767,8 @@ const swarm = new SwarmOrchestrator({
   obsidianVault,
   feedbackForum,
   authAssist,
+  browserAgent,
+  cliAutoPilot,
   learningSignals,
   localMemory,
   loraTrainer,
@@ -7475,6 +7510,9 @@ async function handleRequest(req, res) {
       pathname.startsWith('/api/ai-pool/web-channels/') ||
       pathname.startsWith('/api/ai-pool/accounts/') ||
       pathname.startsWith('/api/auth-assist/') ||
+      pathname.startsWith('/api/browser-agent/') ||
+      pathname.startsWith('/api/desktop-agent/') ||
+      pathname.startsWith('/api/cli-autopilot/') ||
       pathname.startsWith('/api/ext-api/') ||
       pathname.startsWith('/api/cloud/') ||
       pathname.startsWith('/api/ecosystem/') ||
@@ -8216,7 +8254,23 @@ async function handleRequest(req, res) {
 
             if (accCreds?.id && body.launchCli !== false) {
               if (!targetResolved || targetResolved.isSelf) {
-                try { aiPool.autoSetupCliAccount(accCreds.id, { targetEngine: body.targetEngine || '' }); } catch {}
+                if (body.legacyTerminal === true) {
+                  try { aiPool.autoSetupCliAccount(accCreds.id, { targetEngine: body.targetEngine || '' }); } catch {}
+                } else {
+                  try {
+                    const rawAcc = aiPool.vault.cliAccounts.find((a) => a.id === accCreds.id) || null;
+                    const env = rawAcc ? aiPool.buildAccountEnv(rawAcc) : process.env;
+                    const inv = resolveCliAutoPilotInvocation(rawAcc, { targetEngine: body.targetEngine || '' });
+                    await cliAutoPilot.startSession({
+                      command: inv.command,
+                      args: inv.args,
+                      env,
+                      accountId: accCreds.id,
+                      accountEmail: accCreds.accountEmail,
+                      engine: inv.engine
+                    });
+                  } catch {}
+                }
               } else if (targetNode.online) {
                 try {
                   await syncAccountsToTrustedPeers({ accountId: accCreds.id, onlyNodeId: targetNode.nodeId });
@@ -8314,6 +8368,116 @@ async function handleRequest(req, res) {
           }
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi xử lý xác minh đăng nhập.' });
+        }
+      }
+      if (pathname === '/api/browser-agent' || pathname.startsWith('/api/browser-agent/')) {
+        try {
+          if (req.method === 'GET' && pathname === '/api/browser-agent/status') {
+            return sendJson(res, 200, browserAgent.getStatus());
+          }
+          if (req.method === 'POST' && pathname === '/api/browser-agent/action') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const act = String(body?.action || 'status').toLowerCase().trim();
+            if (act === 'open') return sendJson(res, 200, await browserAgent.open(body));
+            if (act === 'read') return sendJson(res, 200, await browserAgent.readPage(body));
+            if (act === 'click') return sendJson(res, 200, await browserAgent.click(body));
+            if (act === 'fill') return sendJson(res, 200, await browserAgent.fill(body));
+            if (act === 'key') return sendJson(res, 200, await browserAgent.pressKey(body));
+            if (act === 'scroll') return sendJson(res, 200, await browserAgent.scroll(body));
+            if (act === 'wait') return sendJson(res, 200, await browserAgent.waitFor(body));
+            if (act === 'eval') return sendJson(res, 200, await browserAgent.evalJs(body));
+            if (act === 'screenshot') return sendJson(res, 200, await browserAgent.screenshot());
+            if (act === 'close') return sendJson(res, 200, await browserAgent.close());
+            return sendJson(res, 200, browserAgent.getStatus());
+          }
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi điều khiển trình duyệt tự động.' });
+        }
+      }
+      if (pathname === '/api/desktop-agent' || pathname.startsWith('/api/desktop-agent/')) {
+        try {
+          if (req.method === 'GET' && pathname === '/api/desktop-agent/windows') {
+            const [active, list] = await Promise.all([getActiveDesktopWindow(), listDesktopWindows(30)]);
+            return sendJson(res, 200, { ok: true, active, windows: list.windows || [] });
+          }
+          if (req.method === 'POST' && pathname === '/api/desktop-agent/run') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = await runComputerControlSequence({
+              actions: Array.isArray(body?.actions) ? body.actions : [],
+              instruction: String(body?.instruction || ''),
+              callAiBrain: async (stepPrompt, opts = {}) => swarm.callNodeAi({
+                targetNodeId: config.nodeId,
+                engine: 'local-ai',
+                model: config.activeModel || config.defaultModel || '',
+                prompt: stepPrompt,
+                images: Array.isArray(opts?.images) ? opts.images : []
+              }),
+              ecosystem,
+              browserAgent,
+              cliAutoPilot,
+              readAccountOtpFn: readAccountOtpInternal,
+              authAssist,
+              maxSteps: Number(body?.maxSteps || 10),
+              useVision: Boolean(body?.useVision)
+            });
+            return sendJson(res, 200, out);
+          }
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi điều khiển Desktop Agent.' });
+        }
+      }
+      if (pathname === '/api/cli-autopilot' || pathname.startsWith('/api/cli-autopilot/')) {
+        try {
+          if (req.method === 'GET' && pathname === '/api/cli-autopilot/sessions') {
+            return sendJson(res, 200, { ok: true, sessions: cliAutoPilot.listSessions() });
+          }
+          if (req.method === 'GET' && pathname.startsWith('/api/cli-autopilot/sessions/')) {
+            const id = decodeURIComponent(pathname.slice('/api/cli-autopilot/sessions/'.length));
+            const session = cliAutoPilot.getSession(id);
+            if (!session) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy phiên CLI Auto-Pilot.' });
+            return sendJson(res, 200, { ok: true, session });
+          }
+          if (req.method === 'POST' && pathname === '/api/cli-autopilot/start') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const accCreds = aiPool.getAccountCredentialsForTrustedUse(body.accountId || body.email || '');
+            const rawAcc = accCreds ? aiPool.vault.cliAccounts.find((a) => a.id === accCreds.id) : null;
+            const env = rawAcc ? aiPool.buildAccountEnv(rawAcc) : process.env;
+            if (rawAcc?.profileDir) {
+              for (const d of ['.claude', '.codex', '.gemini', '.opencode', '.agy']) {
+                try { fs.mkdirSync(path.join(rawAcc.profileDir, d), { recursive: true }); } catch {}
+              }
+            }
+            const inv = resolveCliAutoPilotInvocation(rawAcc, {
+              targetEngine: body.targetEngine || '',
+              command: body.command || '',
+              args: body.args || []
+            });
+            const session = await cliAutoPilot.startSession({
+              command: inv.command,
+              args: inv.args,
+              cwd: body.cwd || os.homedir(),
+              env,
+              accountId: rawAcc?.id || body.accountId || '',
+              accountEmail: rawAcc?.accountEmail || body.email || '',
+              engine: inv.engine,
+              autoConfirmPrompts: body.autoConfirmPrompts !== false,
+              autoOpenUrls: body.autoOpenUrls !== false,
+              autoSubmitOtp: body.autoSubmitOtp !== false,
+              timeoutMs: Number(body.timeoutMs || 180000)
+            });
+            return sendJson(res, 200, { ok: true, session });
+          }
+          if (req.method === 'POST' && pathname === '/api/cli-autopilot/input') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            return sendJson(res, 200, cliAutoPilot.sendInput(body?.sessionId, body?.text || ''));
+          }
+          if (req.method === 'POST' && pathname === '/api/cli-autopilot/stop') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const session = cliAutoPilot.stopSession(body?.sessionId);
+            return sendJson(res, 200, { ok: true, session });
+          }
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi CLI Auto-Pilot.' });
         }
       }
       if (req.method === 'POST' && pathname.startsWith('/api/ai-pool/accounts/') && pathname.endsWith('/login')) {
@@ -16836,13 +17000,20 @@ async function handleRequest(req, res) {
         const result = await runComputerControlSequence({
           actions: body.actions || [],
           instruction: body.instruction || '',
-          callAiBrain: async (stepPrompt) => swarm.callNodeAi({
+          callAiBrain: async (stepPrompt, opts = {}) => swarm.callNodeAi({
             targetNodeId: config.nodeId,
             engine: 'local-ai',
             model: config.activeModel || config.defaultModel || '',
-            prompt: stepPrompt
+            prompt: stepPrompt,
+            images: Array.isArray(opts?.images) ? opts.images : []
           }),
-          ecosystem
+          ecosystem,
+          browserAgent,
+          cliAutoPilot,
+          readAccountOtpFn: readAccountOtpInternal,
+          authAssist,
+          maxSteps: Number(body?.maxSteps || 10),
+          useVision: Boolean(body?.useVision)
         });
         return sendJson(res, 200, result);
       }

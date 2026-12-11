@@ -4,12 +4,16 @@ import { promisify } from 'node:util';
 import {
   openUrlOnMachine,
   sendRemoteInput,
+  normalizeRemoteInputPayload,
   executePowerAction,
   getClipboardText,
   setClipboardText,
   getLiveTelemetry,
   getTopProcesses,
-  captureScreenJpeg
+  captureScreenJpeg,
+  getActiveDesktopWindow,
+  listDesktopWindows,
+  focusDesktopWindow
 } from './control.mjs';
 import { runShell, extractJsonObject, isLocalAiFailureOrInadequate } from './executor.mjs';
 export { isLocalAiFailureOrInadequate };
@@ -474,8 +478,8 @@ export function analyzePromptIntent(instruction = '') {
   const wantsImageGen = !isVisionReadIntent && /(tạo ảnh|vẽ ảnh|vẽ hình|tạo hình ảnh|sinh ảnh|vẽ minh họa|vẽ tranh|generate image|create image|draw an? (?:image|picture|illustration)|text[- ]to[- ]image|\bimagen\b)/i.test(lower);
   const wantsAndroidGemini = /(android gemini|gemini trên điện thoại|gemini điện thoại|gemini mobile|gemini android|dùng gemini (?:ở|trên) (?:đt|điện thoại|android|phone))/i.test(lower);
   const wantsAndroid = /(điện thoại|android|mobile|phone|trên máy điện thoại|mở app trên đt|zalo trên đt|thông báo điện thoại|pin điện thoại|chụp màn hình đt|vuốt màn hình)/i.test(lower);
-  const wantsBrowser = /(trình duyệt|browser|mở web|mở trang|mở link|https?:\/\/|tìm trên google|tìm kiếm trên mạng|youtube|facebook|shopee|tiktok|tra cứu web|lên web|mở chrome|mở edge)/i.test(lower);
-  const wantsDesktopControl = /(điều khiển máy|mở phần mềm|mở ứng dụng|chụp màn hình|bấm chuột|click|gõ phím|tắt tiếng|tăng âm|giảm âm|khóa màn hình|clipboard|khởi động|mở nod|mở unsloth|mở rustdesk|mở crossdesk|mở vscode|mở notepad|mở máy tính)/i.test(lower);
+  const wantsBrowser = /(trình duyệt|browser|mở web|mở trang|mở link|đọc web|đọc trang|đọc trình duyệt|điền form|webbrowser|web browser|https?:\/\/|tìm trên google|tìm kiếm trên mạng|youtube|facebook|shopee|tiktok|tra cứu web|lên web|mở chrome|mở edge|mở firefox)/i.test(lower);
+  const wantsDesktopControl = /(điều khiển máy|mở phần mềm|mở ứng dụng|chụp màn hình|bấm chuột|dùng chuột|click|gõ phím|bàn phím|tự enter|tự bấm|tự đăng nhập|tự xác minh|cửa sổ|focus window|auto-?pilot|tắt tiếng|tăng âm|giảm âm|khóa màn hình|clipboard|khởi động|mở nod|mở unsloth|mở rustdesk|mở crossdesk|mở vscode|mở notepad|mở máy tính)/i.test(lower);
   const wantsCloudBackup = /(google drive|gg drive|onedrive|backup thiết bị|sao lưu thiết bị|khôi phục backup|github issue|github gist|tạo gist|đọc gmail|gửi gmail)/i.test(lower);
   const wantsCodeOrDeepWork = /(viết code|lập trình|sửa lỗi|fix bug|refactor|kiến trúc|phân tích sâu|triển khai|tạo tính năng|review code|tối ưu hiệu năng|thiết kế hệ thống|tài liệu chi tiết|dịch thuật dài)/i.test(lower);
   const wantsLocalPrivacy = /(nội bộ|local ai|ollama|strata|không gửi lên mạng|riêng tư|offline|mật khẩu|nhạy cảm)/i.test(lower);
@@ -1251,13 +1255,170 @@ async function fetchWebSummary(rawUrl) {
   }
 }
 
-export async function executeLocalComputerAction(actionSpec = {}, { ecosystem = null } = {}) {
-  const act = String(actionSpec.action || actionSpec.type || '').toLowerCase();
+export async function executeLocalComputerAction(
+  actionSpec = {},
+  { ecosystem = null, browserAgent = null, cliAutoPilot = null, readAccountOtpFn = null, authAssist = null } = {}
+) {
+  const act = String(actionSpec.action || actionSpec.type || actionSpec.cmd || '').toLowerCase();
 
   if (act === 'open_url') {
     const url = String(actionSpec.url || '').trim();
+    if (browserAgent && typeof browserAgent.open === 'function') {
+      const out = await browserAgent.open({
+        url,
+        headless: Boolean(actionSpec.headless),
+        desktopLaunch: actionSpec.desktopLaunch !== false
+      });
+      if (out?.hasCaptcha && authAssist) {
+        try {
+          authAssist.createSession({
+            service: 'Web Browser CAPTCHA',
+            verifyUrl: out.url || url,
+            requestedBy: 'ai',
+            notes: out.captchaReason || 'Trang web yêu cầu xác minh người thật (CAPTCHA).'
+          });
+        } catch {}
+      }
+      return {
+        ok: out?.ok !== false,
+        browserData: out,
+        output: `🌐 Đã mở trình duyệt (${out.backend || 'browser'}) tới: ${out.url || url}${out.title ? ` — "${out.title}"` : ''}${out.hasCaptcha ? `\n⚠️ ${out.captchaReason}` : ''}`
+      };
+    }
     const res = await openUrlOnMachine(url);
     return { ok: true, output: `🌐 Đã mở trình duyệt tới: ${res.url}` };
+  }
+
+  if (act === 'browser_open') {
+    if (!browserAgent) throw new Error('BrowserAgent chưa được khởi tạo.');
+    const out = await browserAgent.open({
+      url: actionSpec.url || '',
+      headless: Boolean(actionSpec.headless),
+      profileName: actionSpec.profileName || 'default',
+      desktopLaunch: actionSpec.desktopLaunch !== false
+    });
+    if (out?.hasCaptcha && authAssist) {
+      try {
+        authAssist.createSession({
+          service: 'Web Browser CAPTCHA',
+          verifyUrl: out.url || actionSpec.url || '',
+          requestedBy: 'ai',
+          notes: out.captchaReason || 'Trang web yêu cầu xác minh người thật (CAPTCHA).'
+        });
+      } catch {}
+    }
+    return {
+      ok: out?.ok !== false,
+      browserData: out,
+      output: `🌐 [${out.backend}] ${out.title || out.url} (${(out.elements || []).length} phần tử tương tác)`
+    };
+  }
+
+  if (act === 'browser_read') {
+    if (!browserAgent) throw new Error('BrowserAgent chưa được khởi tạo.');
+    const out = await browserAgent.readPage({
+      maxChars: Number(actionSpec.maxChars || 5000),
+      includeElements: actionSpec.includeElements !== false,
+      includeScreenshot: Boolean(actionSpec.includeScreenshot),
+      fromActiveWindow: Boolean(actionSpec.fromActiveWindow)
+    });
+    if (out?.hasCaptcha && authAssist) {
+      try {
+        authAssist.createSession({
+          service: 'Web Browser CAPTCHA',
+          verifyUrl: out.url || '',
+          requestedBy: 'ai',
+          notes: out.captchaReason || 'Trang web yêu cầu xác minh người thật (CAPTCHA).'
+        });
+      } catch {}
+    }
+    const elsPreview = (out.elements || [])
+      .slice(0, 15)
+      .map((e) => `[#${e.idx}] <${e.tag}> ${e.text || e.placeholder || e.selector}${e.href ? ` (${e.href.slice(0, 60)})` : ''}`)
+      .join('\n');
+    return {
+      ok: out?.ok !== false,
+      browserData: out,
+      output: `🌐 **${out.title || '(Trang web)'}** (${out.url || ''})\n${String(out.text || '').slice(0, 1500)}${elsPreview ? `\n\nPhần tử tương tác:\n${elsPreview}` : ''}`
+    };
+  }
+
+  if (act === 'browser_click') {
+    if (!browserAgent) throw new Error('BrowserAgent chưa được khởi tạo.');
+    const out = await browserAgent.click({
+      selector: actionSpec.selector || '',
+      idx: Number(actionSpec.idx || 0),
+      text: actionSpec.text || '',
+      x: actionSpec.x,
+      y: actionSpec.y
+    });
+    return {
+      ok: out?.ok !== false,
+      browserData: out,
+      output: `🖱️ Đã bấm trên trình duyệt: ${out.clicked || actionSpec.selector || actionSpec.text || actionSpec.idx}`
+    };
+  }
+
+  if (act === 'browser_fill') {
+    if (!browserAgent) throw new Error('BrowserAgent chưa được khởi tạo.');
+    const out = await browserAgent.fill({
+      selector: actionSpec.selector || '',
+      idx: Number(actionSpec.idx || 0),
+      text: actionSpec.text || '',
+      value: actionSpec.value ?? actionSpec.input ?? '',
+      submit: Boolean(actionSpec.submit)
+    });
+    return {
+      ok: out?.ok !== false,
+      browserData: out,
+      output: `⌨️ Đã điền ô "${out.filled || actionSpec.selector || actionSpec.text || actionSpec.idx}" trên trình duyệt.`
+    };
+  }
+
+  if (act === 'browser_key') {
+    if (!browserAgent) throw new Error('BrowserAgent chưa được khởi tạo.');
+    const out = await browserAgent.pressKey({ key: actionSpec.key || 'Enter' });
+    return { ok: out?.ok !== false, output: `⌨️ Đã bấm phím "${out.key}" trên trình duyệt.` };
+  }
+
+  if (act === 'browser_scroll') {
+    if (!browserAgent) throw new Error('BrowserAgent chưa được khởi tạo.');
+    const out = await browserAgent.scroll({ deltaY: Number(actionSpec.deltaY ?? actionSpec.delta ?? 500) });
+    return { ok: out?.ok !== false, output: `📜 Đã cuộn trang (${out.deltaY}px).` };
+  }
+
+  if (act === 'browser_wait') {
+    if (!browserAgent) throw new Error('BrowserAgent chưa được khởi tạo.');
+    const out = await browserAgent.waitFor({
+      text: actionSpec.text || '',
+      selector: actionSpec.selector || '',
+      timeoutMs: Number(actionSpec.timeoutMs || 8000)
+    });
+    return { ok: out?.ok !== false, browserData: out, output: `⏳ Đã thấy "${out.matched}" trên trang web.` };
+  }
+
+  if (act === 'browser_eval') {
+    if (!browserAgent) throw new Error('BrowserAgent chưa được khởi tạo.');
+    const out = await browserAgent.evalJs({ expression: actionSpec.expression || actionSpec.code || '' });
+    return { ok: out?.ok !== false, output: `🧪 JS result: ${JSON.stringify(out.value).slice(0, 1200)}` };
+  }
+
+  if (act === 'browser_screenshot') {
+    if (!browserAgent) throw new Error('BrowserAgent chưa được khởi tạo.');
+    const out = await browserAgent.screenshot();
+    return { ok: out?.ok !== false, browserData: out, output: `📸 Đã chụp trình duyệt (${out.backend}).` };
+  }
+
+  if (act === 'browser_status') {
+    if (!browserAgent) throw new Error('BrowserAgent chưa được khởi tạo.');
+    const st = browserAgent.getStatus();
+    return { ok: true, browserData: st, output: `🌐 Browser [${st.backend}]: ${st.active ? st.url : 'chưa mở trang nào'}` };
+  }
+
+  if (act === 'browser_close') {
+    if (!browserAgent) return { ok: true, output: '🌐 Trình duyệt đã đóng.' };
+    await browserAgent.close();
+    return { ok: true, output: '🌐 Đã đóng phiên trình duyệt tự động.' };
   }
 
   if (act === 'browser_search' || act === 'web_search') {
@@ -1270,6 +1431,10 @@ export async function executeLocalComputerAction(actionSpec = {}, { ecosystem = 
         : engine === 'github'
         ? `https://github.com/search?q=${encodeURIComponent(query)}`
         : `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+    if (browserAgent && typeof browserAgent.open === 'function') {
+      const out = await browserAgent.open({ url, headless: Boolean(actionSpec.headless), desktopLaunch: actionSpec.desktopLaunch !== false });
+      return { ok: out?.ok !== false, browserData: out, output: `🔎 Đã mở & đọc kết quả tìm "${query}" tại ${url}` };
+    }
     await openUrlOnMachine(url);
     return { ok: true, output: `🔎 Đã mở trình duyệt tìm "${query}" tại ${url}` };
   }
@@ -1289,19 +1454,89 @@ export async function executeLocalComputerAction(actionSpec = {}, { ecosystem = 
     return { ok: true, output: `🚀 Đã mở ứng dụng: ${res.launched}` };
   }
 
-  if (act === 'desktop_input' || act === 'click' || act === 'type' || act === 'key' || act === 'scroll') {
-    const payload =
-      act === 'click'
-        ? { type: 'click', x: Number(actionSpec.x ?? 0.5), y: Number(actionSpec.y ?? 0.5), button: actionSpec.button || 'left' }
-        : act === 'type'
-        ? { type: 'text', text: String(actionSpec.text || '') }
-        : act === 'key'
-        ? { type: 'key', key: String(actionSpec.key || 'enter') }
-        : act === 'scroll'
-        ? { type: 'scroll', delta: Number(actionSpec.delta ?? -3) }
-        : actionSpec.input || actionSpec;
+  if (
+    act === 'desktop_input' ||
+    act === 'click' ||
+    act === 'dblclick' ||
+    act === 'double_click' ||
+    act === 'right_click' ||
+    act === 'move' ||
+    act === 'drag' ||
+    act === 'type' ||
+    act === 'paste' ||
+    act === 'key' ||
+    act === 'scroll' ||
+    act === 'wheel'
+  ) {
+    const rawInput =
+      act === 'desktop_input' && actionSpec.input && typeof actionSpec.input === 'object'
+        ? actionSpec.input
+        : { ...actionSpec, cmd: act };
+    const payload = normalizeRemoteInputPayload(rawInput);
     await sendRemoteInput(payload);
-    return { ok: true, output: `🖱️ Đã gửi thao tác máy tính (${payload.type || act})` };
+    return { ok: true, output: `🖱️ Đã gửi thao tác máy tính (${payload.cmd})` };
+  }
+
+  if (act === 'list_windows') {
+    const out = await listDesktopWindows(Number(actionSpec.limit || 20));
+    const listTxt = (out.windows || []).map((w) => `- [${w.id}] ${w.title}`).join('\n');
+    return { ok: out.ok, output: `🪟 Cửa sổ đang mở (${(out.windows || []).length}):\n${listTxt || '(Không thấy cửa sổ)'}` };
+  }
+
+  if (act === 'active_window') {
+    const out = await getActiveDesktopWindow();
+    return { ok: out.ok, output: `🪟 Cửa sổ hiện tại: ${out.title || '(Không rõ)'}` };
+  }
+
+  if (act === 'focus_window') {
+    const out = await focusDesktopWindow(actionSpec.title || actionSpec.query || actionSpec.name || '');
+    return { ok: out.ok, output: `🪟 Đã chuyển tiêu điểm sang cửa sổ: ${out.title}` };
+  }
+
+  if (act === 'wait') {
+    const ms = Math.max(100, Math.min(15000, Number(actionSpec.ms || actionSpec.timeoutMs || 1000)));
+    await new Promise((r) => setTimeout(r, ms));
+    return { ok: true, output: `⏳ Đã chờ ${ms}ms.` };
+  }
+
+  if (act === 'read_otp') {
+    if (typeof readAccountOtpFn !== 'function') {
+      throw new Error('Chức năng đọc OTP Email chưa được kết nối.');
+    }
+    const out = await readAccountOtpFn({
+      accountId: actionSpec.accountId || '',
+      email: actionSpec.email || '',
+      senderFilter: actionSpec.sender || actionSpec.senderFilter || '',
+      subjectFilter: actionSpec.subject || actionSpec.subjectFilter || '',
+      requestedBy: 'ai'
+    });
+    if (out?.ok && authAssist) {
+      try {
+        const active = authAssist.findActiveSessionByEmail(out.email || actionSpec.email || '');
+        if (active) authAssist.attachOtp(active.id, out);
+      } catch {}
+    }
+    return {
+      ok: Boolean(out?.ok),
+      otpData: out,
+      output: out?.ok
+        ? (out.code ? `📩 Mã OTP (${out.email}): ${out.code} (nguồn: ${out.source})` : `🔗 Link xác minh (${out.email}): ${out.verifyUrl}`)
+        : `⚠️ ${out?.error || 'Chưa tìm thấy mã OTP mới'}`
+    };
+  }
+
+  if (act === 'cli_run') {
+    if (!cliAutoPilot) throw new Error('CLI Auto-Pilot chưa được khởi tạo.');
+    const session = await cliAutoPilot.startSession({
+      command: actionSpec.command || actionSpec.cmd || '',
+      args: Array.isArray(actionSpec.args) ? actionSpec.args : [],
+      cwd: actionSpec.cwd || os.homedir(),
+      accountId: actionSpec.accountId || '',
+      accountEmail: actionSpec.email || actionSpec.accountEmail || '',
+      engine: actionSpec.engine || actionSpec.command || 'cli',
+      timeoutMs: Number(actionSpec.timeoutMs || 60000)
+    });
+    return { ok: true, cliSession: session, output: `🤖 Đã khởi chạy CLI Auto-Pilot (${session.id}): ${session.command}` };
   }
 
   if (act === 'clipboard_get') {
@@ -1354,34 +1589,180 @@ export async function executeLocalComputerAction(actionSpec = {}, { ecosystem = 
   throw new Error(`Thao tác máy tính/trình duyệt không hỗ trợ: ${act}`);
 }
 
-export async function runComputerControlSequence({ actions = [], instruction = '', callAiBrain = null, ecosystem = null }) {
-  let steps = Array.isArray(actions) ? actions : [];
+export async function runAutonomousDesktopBrowserTask({
+  instruction = '',
+  callAiBrain = null,
+  ecosystem = null,
+  browserAgent = null,
+  cliAutoPilot = null,
+  readAccountOtpFn = null,
+  authAssist = null,
+  maxSteps = 10,
+  useVision = false
+} = {}) {
+  if (!callAiBrain) {
+    throw new Error('Thiếu AI Brain để tự động lập kế hoạch Desktop/Browser.');
+  }
+  const stepsLimit = Math.min(16, Math.max(1, Number(maxSteps) || 10));
+  const history = [];
 
-  // If planner gave a natural-language instruction without explicit actions[], ask AI Brain to convert to concrete PC/browser steps!
-  if (steps.length === 0 && instruction && callAiBrain) {
-    const prompt = [
-      'Chuyển yêu cầu điều khiển máy tính / trình duyệt sau thành JSON mảng `actions` (tối đa 5 bước):',
-      'Các loại action hợp lệ:',
-      '- {"action":"open_url","url":"https://..."}',
-      '- {"action":"browser_search","query":"từ khóa","searchEngine":"google|youtube|github"}',
-      '- {"action":"fetch_web","url":"https://..."}',
-      '- {"action":"launch_app","app":"chrome|edge|notepad|vscode|nod|unsloth|rustdesk|crossdesk|..."}',
-      '- {"action":"click","x":0.5,"y":0.5} (tọa độ chuẩn hóa 0..1)',
-      '- {"action":"type","text":"nội dung cần gõ"}',
-      '- {"action":"key","key":"enter|escape|tab|ctrl+l|ctrl+t|..."}',
-      '- {"action":"clipboard_get"} hoặc {"action":"clipboard_set","text":"..."}',
-      '- {"action":"telemetry"} hoặc {"action":"processes"} hoặc {"action":"screenshot"}',
-      '- {"action":"power","powerAction":"volume_up|volume_down|volume_mute|lock"}',
-      '- {"action":"shell","command":"lệnh powershell/bash ngắn an toàn"}',
-      'Trả về DUY NHẤT JSON dạng {"actions":[...]}',
-      `Yêu cầu: ${instruction}`
-    ].join('\n');
-    const resp = await callAiBrain(prompt);
-    const parsed = extractJsonObject(resp.reply || '');
-    if (Array.isArray(parsed?.actions)) steps = parsed.actions;
+  for (let step = 1; step <= stepsLimit; step++) {
+    let browserObservation = '';
+    const images = [];
+
+    if (browserAgent && typeof browserAgent.getStatus === 'function') {
+      const st = browserAgent.getStatus();
+      if (st.active) {
+        try {
+          const page = await browserAgent.readPage({ maxChars: 3500, includeElements: true, includeScreenshot: Boolean(useVision) });
+          if (page.hasCaptcha) {
+            if (authAssist) {
+              try {
+                authAssist.createSession({
+                  service: 'Web Browser CAPTCHA',
+                  verifyUrl: page.url || '',
+                  requestedBy: 'ai',
+                  notes: page.captchaReason || 'Trang web yêu cầu xác minh người thật (CAPTCHA).'
+                });
+              } catch {}
+            }
+            return {
+              ok: false,
+              captchaBlocked: true,
+              output: `🛡️ Đã dừng tự động vì trang web yêu cầu xác minh người thật (${page.captchaReason || 'CAPTCHA'}). Vui lòng hoàn tất xác minh thủ công trên giao diện TunLink / trình duyệt.`,
+              steps: history
+            };
+          }
+          if (page.screenshotBase64) images.push(page.screenshotBase64);
+          const elsText = (page.elements || [])
+            .slice(0, 25)
+            .map((e) => `  #${e.idx} <${e.tag}${e.type ? ` type=${e.type}` : ''}> text="${e.text}" sel="${e.selector}"${e.href ? ` href="${e.href}"` : ''}`)
+            .join('\n');
+          browserObservation = [
+            `Trạng thái Trình duyệt [${page.backend}]:`,
+            `- URL: ${page.url || '(trống)'}`,
+            `- Tiêu đề: ${page.title || '(trống)'}`,
+            `- Nội dung tóm tắt:\n${String(page.text || '').slice(0, 2000)}`,
+            elsText ? `- Phần tử tương tác:\n${elsText}` : '- Phần tử tương tác: (không có)'
+          ].join('\n');
+        } catch {}
+      }
+    }
+
+    if (useVision && images.length === 0) {
+      try {
+        const scr = await captureScreenJpeg({ quality: 55, maxWidth: 1024 });
+        if (scr?.buffer) images.push(scr.buffer.toString('base64'));
+      } catch {}
+    }
+
+    const activeWin = await getActiveDesktopWindow().catch(() => null);
+    const desktopObservation = activeWin?.title ? `Cửa sổ Desktop đang focus: "${activeWin.title}"` : 'Desktop sẵn sàng.';
+
+    const stepPrompt = [
+      `Bạn là AI Agent tự động điều khiển Trình duyệt Web, Chuột/Bàn phím Desktop và CLI (bước ${step}/${stepsLimit}).`,
+      `Mục tiêu của người dùng: ${instruction}`,
+      history.length > 0 ? `Các bước đã thực hiện:\n${history.join('\n')}` : '',
+      desktopObservation,
+      browserObservation || 'Trình duyệt tự động chưa mở trang nào.',
+      '',
+      'Hãy trả về DUY NHẤT 1 JSON lệnh tiếp theo (KHÔNG giải thích thêm):',
+      '- Mở trang web: {"action":"browser_open","url":"https://..."}',
+      '- Đọc lại trang web hiện tại: {"action":"browser_read"}',
+      '- Bấm phần tử web: {"action":"browser_click","idx":1} hoặc {"action":"browser_click","selector":"...","text":"..."}',
+      '- Điền ô nhập web: {"action":"browser_fill","idx":2,"value":"...","submit":true}',
+      '- Phím/Cuộn trên web: {"action":"browser_key","key":"Enter"} hoặc {"action":"browser_scroll","deltaY":500}',
+      '- Bấm chuột Desktop (tọa độ 0..1): {"action":"click","x":0.5,"y":0.5} hoặc {"action":"dblclick","x":0.5,"y":0.5}',
+      '- Gõ chữ / Bấm phím Desktop: {"action":"type","text":"..."} hoặc {"action":"key","key":"enter|ctrl+l|tab"}',
+      '- Liệt kê/Chuyển cửa sổ: {"action":"list_windows"} hoặc {"action":"focus_window","title":"..."}',
+      '- Đọc mã OTP Gmail: {"action":"read_otp","email":"..."}',
+      '- Chạy CLI tự động không cần bấm tay: {"action":"cli_run","command":"...","args":[]}',
+      '- Chạy lệnh shell: {"action":"shell","command":"..."}',
+      '- Chờ: {"action":"wait","ms":1000}',
+      '- Hoàn tất & xác minh xong: {"action":"done","summary":"Tóm tắt kết quả đã làm và xác minh bằng tiếng Việt"}'
+    ].filter(Boolean).join('\n');
+
+    const aiResp = await callAiBrain(stepPrompt, { images });
+    const cmd = extractJsonObject(aiResp?.reply || '');
+    if (!cmd || !(cmd.action || cmd.type || cmd.cmd)) {
+      return {
+        ok: history.length > 0,
+        output: history.length > 0
+          ? `🤖 Hoàn tất ${history.length} bước:\n${history.join('\n')}\n\n${String(aiResp?.reply || '').slice(0, 600)}`
+          : (aiResp?.reply || 'Không phân tích được hành động tiếp theo.'),
+        steps: history
+      };
+    }
+
+    const actName = String(cmd.action || cmd.type || cmd.cmd).toLowerCase();
+    if (actName === 'done') {
+      return {
+        ok: true,
+        output: `✅ ${cmd.summary || 'Đã tự động hoàn thành và xác minh xong.'}${history.length ? `\n\nCác bước đã thực thi:\n${history.join('\n')}` : ''}`,
+        steps: history
+      };
+    }
+
+    try {
+      const r = await executeLocalComputerAction(cmd, {
+        ecosystem,
+        browserAgent,
+        cliAutoPilot,
+        readAccountOtpFn,
+        authAssist
+      });
+      if (r?.browserData?.hasCaptcha) {
+        return {
+          ok: false,
+          captchaBlocked: true,
+          output: `🛡️ Đã dừng tự động vì trang web yêu cầu xác minh người thật (${r.browserData.captchaReason || 'CAPTCHA'}).`,
+          steps: history
+        };
+      }
+      history.push(`B${step} [${actName}]: ${r.output}`);
+    } catch (stepErr) {
+      history.push(`B${step} [${actName}] LỖI: ${stepErr.message}`);
+    }
+    await new Promise((r) => setTimeout(r, 250));
   }
 
-  // Heuristic fallback for obvious URL / search / launch commands even if small local model returns plain text
+  return {
+    ok: true,
+    output: `🤖 Đã thực hiện ${stepsLimit} bước tự động:\n${history.join('\n')}`,
+    steps: history
+  };
+}
+
+export async function runComputerControlSequence({
+  actions = [],
+  instruction = '',
+  callAiBrain = null,
+  ecosystem = null,
+  browserAgent = null,
+  cliAutoPilot = null,
+  readAccountOtpFn = null,
+  authAssist = null,
+  autonomous = true,
+  maxSteps = 10,
+  useVision = false
+}) {
+  let steps = Array.isArray(actions) ? actions : [];
+
+  if (steps.length === 0 && instruction && callAiBrain && autonomous !== false) {
+    return runAutonomousDesktopBrowserTask({
+      instruction,
+      callAiBrain,
+      ecosystem,
+      browserAgent,
+      cliAutoPilot,
+      readAccountOtpFn,
+      authAssist,
+      maxSteps,
+      useVision
+    });
+  }
+
+  // Heuristic fallback when callAiBrain is unavailable
   if (steps.length === 0 && instruction) {
     const urlMatch = instruction.match(/https?:\/\/\S+/i);
     if (urlMatch) {
@@ -1392,8 +1773,8 @@ export async function runComputerControlSequence({ actions = [], instruction = '
     } else if (/(tìm|search|google)/i.test(instruction)) {
       const q = instruction.replace(/^(hãy\s+)?(lên\s+mạng\s+|mở\s+trình\s+duyệt\s+)?(tìm(\s+kiếm)?|google|search)\s*/i, '').trim() || instruction;
       steps = [{ action: 'browser_search', query: q, searchEngine: 'google' }];
-    } else if (/mở\s+(nod|unsloth|chrome|edge|notepad|vscode|rustdesk|crossdesk|calc)/i.test(instruction)) {
-      const m = instruction.match(/mở\s+(nod|unsloth|chrome|edge|notepad|vscode|rustdesk|crossdesk|calc)/i);
+    } else if (/mở\s+(nod|unsloth|chrome|edge|notepad|vscode|rustdesk|crossdesk|calc|firefox)/i.test(instruction)) {
+      const m = instruction.match(/mở\s+(nod|unsloth|chrome|edge|notepad|vscode|rustdesk|crossdesk|calc|firefox)/i);
       steps = [{ action: 'launch_app', app: m[1] }];
     }
   }
@@ -1404,11 +1785,17 @@ export async function runComputerControlSequence({ actions = [], instruction = '
 
   const logs = [];
   let allOk = true;
-  for (const step of steps.slice(0, 6)) {
-    const r = await executeLocalComputerAction(step, { ecosystem });
+  for (const step of steps.slice(0, 12)) {
+    const r = await executeLocalComputerAction(step, {
+      ecosystem,
+      browserAgent,
+      cliAutoPilot,
+      readAccountOtpFn,
+      authAssist
+    });
     allOk = allOk && (r?.ok !== false);
     logs.push(r.output);
-    await new Promise((res) => setTimeout(res, 350));
+    await new Promise((res) => setTimeout(res, 250));
   }
   return { ok: allOk, output: logs.join('\n') };
 }

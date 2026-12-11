@@ -1096,7 +1096,7 @@ function buildWorklogIncidentPromptBlock(worklog) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -1125,6 +1125,8 @@ export class SwarmOrchestrator {
     this.feedbackForum = feedbackForum;
     this.authAssist = authAssist;
     this.readAccountOtpFn = readAccountOtpFn;
+    this.browserAgent = browserAgent;
+    this.cliAutoPilot = cliAutoPilot;
     this.getVmClusterOverview = getVmClusterOverview;
     this.runVmClusterOperation = runVmClusterOperation;
     this.getToolsStatus = getToolsStatus || (() => defaultGetToolsStatus());
@@ -2377,7 +2379,7 @@ export class SwarmOrchestrator {
   }
 
   // Call a specific node's AI (External API, Auto-Rotate CLI/Account, Local AI, or specific CLI) — works local OR across peer!
-  async callNodeAi({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', signal = null, onDelta = null }) {
+  async callNodeAi({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], signal = null, onDelta = null }) {
     const cfg = this.getConfig();
     const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
     if (!resolved) throw new Error(`Không tìm thấy máy AI: ${targetNodeId}`);
@@ -2635,12 +2637,23 @@ export class SwarmOrchestrator {
     }
 
     if (engine === 'local-ai') {
-      const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: prompt }];
+      const baseMessages = messages.length > 0 ? messages.map((m) => ({ ...m })) : [{ role: 'user', content: prompt }];
+      const validImages = Array.isArray(images) ? images.filter((img) => typeof img === 'string' && img.length > 0) : [];
+      if (validImages.length > 0 && baseMessages.length > 0) {
+        const lastIdx = baseMessages.length - 1;
+        baseMessages[lastIdx] = { ...baseMessages[lastIdx], images: validImages };
+      }
+      const chatMessages = baseMessages;
       const targetName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
       const targetId = resolved.isSelf ? cfg.nodeId : resolved.node.nodeId;
-      const useModel = resolved.isSelf
+      let useModel = resolved.isSelf
         ? (model || cfg.activeModel || cfg.defaultModel || 'qwen3.6')
         : (model || resolved.node.activeModel || resolved.node.ollama?.models?.[0]?.name || cfg.defaultModel || 'qwen3.6');
+      if (validImages.length > 0 && !/(vl|vision|llava|minicpm-v|pixtral|moondream|gemma3|qwen4|mimo)/i.test(String(useModel || ''))) {
+        const nodeModels = (resolved.node?.ollama?.models || []).map((m) => m?.name || m).filter(Boolean);
+        const visionCandidate = nodeModels.find((n) => /(vl|vision|llava|minicpm-v|pixtral|moondream|gemma3|qwen4|mimo)/i.test(String(n)));
+        if (visionCandidate) useModel = visionCandidate;
+      }
       const flowId = this.matrix?.beginFlow({
         fromNodeId: cfg.nodeId,
         fromNodeName: cfg.nodeName,
@@ -2938,13 +2951,14 @@ export class SwarmOrchestrator {
     const startedAt = Date.now();
     const eng = String(engine || 'local-ai').trim();
 
-    const makeBrainCaller = () => async (stepPrompt) => {
+    const makeBrainCaller = () => async (stepPrompt, opts = {}) => {
       const brain = leadAi || { nodeId: cfg.nodeId, engine: 'local-ai', model: cfg.activeModel || cfg.defaultModel || '' };
       return this.callNodeAi({
         targetNodeId: brain.nodeId || cfg.nodeId,
         engine: brain.engine || 'local-ai',
         model: brain.model || '',
-        prompt: stepPrompt
+        prompt: stepPrompt,
+        images: Array.isArray(opts?.images) ? opts.images : []
       });
     };
 
@@ -3088,7 +3102,12 @@ export class SwarmOrchestrator {
           actions,
           instruction,
           callAiBrain: makeBrainCaller(),
-          ecosystem: this.ecosystem
+          ecosystem: this.ecosystem,
+          browserAgent: this.browserAgent,
+          cliAutoPilot: this.cliAutoPilot,
+          readAccountOtpFn: this.readAccountOtpFn,
+          authAssist: this.authAssist,
+          useVision: /(nhìn màn hình|xem màn hình|đọc màn hình|vision|screenshot|chuột)/i.test(String(instruction || ''))
         });
         return { ...out, model: 'PC/Browser Control', patches: [], durationMs: Date.now() - startedAt };
       }
@@ -4548,7 +4567,7 @@ export class SwarmOrchestrator {
       preferLocalOnly
         ? `3. QUAN TRỌNG — Người dùng đã chọn Lead AI = local-ai (tiết kiệm 100% quota cloud): mọi bước phân tích, viết code, tích hợp API/UI, viết test và phát hành PHẢI dùng engine="local-ai" trên máy GPU (${job.leadAi.nodeId || job.hostNodeId || 'node có Ollama'}, chọn model coding mạnh nhất như qwen2.5-coder:14b / qwen4:35b-a3b). KHÔNG giao cho claude/codex/gemini/agy trừ khi người dùng nêu tên rõ ràng; KHÔNG dùng engine="shell" cho hướng dẫn bằng văn xuôi.`
         : '3. Tác vụ suy luận sâu / phát triển code nhiều file / sửa bug dự án → ưu tiên chọn CLI trên máy host dự án (`auto-rotate`, `claude`, `codex`, `gemini`, `agy`, `opencode`) hoặc `external-api` (đã tích hợp **Git Worktree cô lập + Vòng tự test & tự sửa Harness bắt buộc** trước khi merge vào code chính!). Kiểm tra Bảng Quota CLI trước, TRÁNH CLI đang 0% quota / cooldown; nhớ điền `verifyCommand` nếu cần chạy test cụ thể.',
-      '4. Mở web, tìm kiếm trên trình duyệt, mở phần mềm PC, bấm chuột/gõ phím, chụp màn hình, xem cấu hình/tiến trình, chỉnh âm lượng/clipboard → dùng engine="computer-control" kèm mảng "actions" cụ thể (open_url, browser_search, fetch_web, launch_app, click, type, key, clipboard_get, clipboard_set, telemetry, processes, screenshot, power, shell).',
+      '4. Mở/đọc trình duyệt web (DOM, điền form, bấm nút trên web), điều khiển chuột/bàn phím/cửa sổ Desktop, tự bấm Enter/điền OTP cho CLI (không cần bấm tay), hoặc kiểm tra máy/chụp màn hình → dùng engine="computer-control" (có thể để actions=[] để AI tự chạy vòng lặp Quan sát -> Suy luận -> Thực thi nhiều bước hoặc truyền mảng "actions": browser_open, browser_read, browser_click, browser_fill, browser_key, browser_scroll, open_url, browser_search, fetch_web, launch_app, click, dblclick, type, paste, key, drag, list_windows, focus_window, read_otp, cli_run, clipboard_get, clipboard_set, telemetry, processes, screenshot, power, shell).',
       '5. Bất kỳ việc nào cần làm trên ĐIỆN THOẠI ANDROID (mở app, đọc thông báo, vuốt/bấm màn hình, mở link trên ĐT, dùng môi trường Android) → dùng engine="android-agent" và chọn nodeId của máy [📱 ANDROID] đang online. Nếu muốn hỏi/tận dụng ứng dụng Gemini trên điện thoại → dùng engine="android-gemini".',
       '5B. Khi người dùng yêu cầu TẠO ẢNH / VẼ ẢNH (text-to-image) → dùng engine="image-gen".',
       '5C. Khi người dùng yêu cầu TẠO / DỰNG / GHÉP VIDEO, lồng tiếng AI (TTS), tạo phụ đề .srt, dựng motion graphics hoặc render bằng ComfyUI → kiểm tra danh sách [CÔNG CỤ TẠO VIDEO & MEDIA CỤC BỘ] bên dưới. Nếu công cụ cần thiết đã có (installed: true), lập kế hoạch subtasks (dùng engine="shell" hoặc kết hợp local-ai/external-api viết kịch bản + shell chạy ffmpeg/edge-tts/remotion/playwright/comfyui). Nếu thiếu công cụ (installed: false), nêu rõ tên công cụ còn thiếu và nhắc người dùng vào Tab ⚙️ Cài đặt & Bảo mật (/tools hoặc /security) → "1-Click Tool Installer" bấm nút "Cài đặt".',

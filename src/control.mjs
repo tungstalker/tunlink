@@ -871,13 +871,70 @@ async function linuxCaptureScreen(quality = 60, maxWidth = 1280) {
   }
 }
 
+export function normalizeRemoteInputPayload(payload = {}, screenSize = { width: 1920, height: 1080 }) {
+  const raw = payload && typeof payload === 'object' ? { ...payload } : {};
+  const w = Math.max(1, Number(screenSize?.width) || 1920);
+  const h = Math.max(1, Number(screenSize?.height) || 1080);
+
+  let cmd = String(raw.cmd || raw.type || raw.action || '').trim().toLowerCase();
+  let button = String(raw.button || 'left').trim().toLowerCase();
+
+  if (cmd === 'text') cmd = 'type';
+  else if (cmd === 'scroll') cmd = 'wheel';
+  else if (cmd === 'right_click' || cmd === 'rightclick') {
+    cmd = 'click';
+    button = 'right';
+  } else if (cmd === 'double_click' || cmd === 'doubleclick') {
+    cmd = 'dblclick';
+  }
+
+  const normCoord = (val, dim, fallback = 0) => {
+    if (val === undefined || val === null || val === '') return fallback;
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    if (n > 1) return Math.max(0, Math.min(1, n / dim));
+    return Math.max(0, Math.min(1, n));
+  };
+
+  const out = {
+    ...raw,
+    cmd,
+    button
+  };
+
+  if (raw.nx !== undefined || raw.x !== undefined) {
+    out.nx = normCoord(raw.nx !== undefined ? raw.nx : raw.x, w, 0.5);
+  }
+  if (raw.ny !== undefined || raw.y !== undefined) {
+    out.ny = normCoord(raw.ny !== undefined ? raw.ny : raw.y, h, 0.5);
+  }
+  if (cmd === 'drag') {
+    out.fromNx = normCoord(raw.fromNx !== undefined ? raw.fromNx : raw.fromX, w, out.nx ?? 0.3);
+    out.fromNy = normCoord(raw.fromNy !== undefined ? raw.fromNy : raw.fromY, h, out.ny ?? 0.5);
+    out.toNx = normCoord(raw.toNx !== undefined ? raw.toNx : raw.toX, w, 0.7);
+    out.toNy = normCoord(raw.toNy !== undefined ? raw.toNy : raw.toY, h, out.ny ?? 0.5);
+  }
+  if (cmd === 'wheel') {
+    out.delta = Number.isFinite(Number(raw.delta)) ? Number(raw.delta) : -120;
+  }
+  if (cmd === 'type' || cmd === 'paste') {
+    out.text = String(raw.text ?? '');
+  }
+  if (cmd === 'key') {
+    out.key = String(raw.key || 'enter');
+  }
+  return out;
+}
+
 async function linuxRemoteInput(payload) {
   const env = linuxGuiEnv();
   if (isGnomeWaylandSession(env)) {
     throw new Error('Ubuntu đang dùng GNOME Wayland (chặn xdotool). Hãy bấm "⚡ Mở RDP 60 FPS" hoặc chuyển sang phiên "Ubuntu on Xorg (X11)".');
   }
-  const { width, height } = await linuxScreenSize();
-  const cmd = payload.cmd;
+  const size = await linuxScreenSize();
+  const { width, height } = size;
+  const norm = normalizeRemoteInputPayload(payload, size);
+  const cmd = norm.cmd;
 
   const ensureXdotool = async (args) => {
     try {
@@ -891,45 +948,74 @@ async function linuxRemoteInput(payload) {
   };
 
   if (cmd === 'move') {
-    const px = Math.round(Number(payload.nx) * width);
-    const py = Math.round(Number(payload.ny) * height);
+    const px = Math.round(Number(norm.nx ?? 0.5) * width);
+    const py = Math.round(Number(norm.ny ?? 0.5) * height);
     await ensureXdotool(['mousemove', '--sync', String(px), String(py)]);
     return { ok: true };
   }
   if (cmd === 'mousedown' || cmd === 'mouseup') {
-    const px = Math.round(Number(payload.nx) * width);
-    const py = Math.round(Number(payload.ny) * height);
-    const btn = payload.button === 'right' ? '3' : payload.button === 'middle' ? '2' : '1';
+    const px = Math.round(Number(norm.nx ?? 0.5) * width);
+    const py = Math.round(Number(norm.ny ?? 0.5) * height);
+    const btn = norm.button === 'right' ? '3' : norm.button === 'middle' ? '2' : '1';
     await ensureXdotool(['mousemove', '--sync', String(px), String(py), cmd, btn]);
     return { ok: true };
   }
   if (cmd === 'click' || cmd === 'dblclick') {
-    const px = Math.round(Number(payload.nx) * width);
-    const py = Math.round(Number(payload.ny) * height);
-    const btn = payload.button === 'right' ? '3' : payload.button === 'middle' ? '2' : '1';
+    const px = Math.round(Number(norm.nx ?? 0.5) * width);
+    const py = Math.round(Number(norm.ny ?? 0.5) * height);
+    const btn = norm.button === 'right' ? '3' : norm.button === 'middle' ? '2' : '1';
     const args = ['mousemove', '--sync', String(px), String(py), 'click'];
     if (cmd === 'dblclick') args.push('--repeat', '2', '--delay', '60');
     args.push(btn);
     await ensureXdotool(args);
     return { ok: true };
   }
+  if (cmd === 'drag') {
+    const x1 = Math.round(Number(norm.fromNx ?? 0.3) * width);
+    const y1 = Math.round(Number(norm.fromNy ?? 0.5) * height);
+    const x2 = Math.round(Number(norm.toNx ?? 0.7) * width);
+    const y2 = Math.round(Number(norm.toNy ?? 0.5) * height);
+    const btn = norm.button === 'right' ? '3' : norm.button === 'middle' ? '2' : '1';
+    await ensureXdotool([
+      'mousemove', '--sync', String(x1), String(y1),
+      'mousedown', btn,
+      'mousemove', '--sync', String(x2), String(y2),
+      'mouseup', btn
+    ]);
+    return { ok: true };
+  }
   if (cmd === 'wheel') {
-    const btn = Number(payload.delta) > 0 ? '4' : '5';
+    const btn = Number(norm.delta) > 0 ? '4' : '5';
     await ensureXdotool(['click', '--repeat', '3', btn]);
     return { ok: true };
   }
+  if (cmd === 'paste' || (cmd === 'type' && (norm.useClipboard || /[^\x20-\x7E]/.test(String(norm.text || ''))))) {
+    const txt = String(norm.text || '');
+    try {
+      await setClipboardText(txt);
+      await ensureXdotool(['key', 'ctrl+v']);
+      return { ok: true, method: 'clipboard-paste' };
+    } catch {
+      if (cmd === 'paste') throw new Error('Không thể dán văn bản qua clipboard.');
+    }
+  }
   if (cmd === 'type') {
-    await ensureXdotool(['type', '--delay', '12', String(payload.text || '')]);
+    await ensureXdotool(['type', '--delay', '12', String(norm.text || '')]);
     return { ok: true };
   }
   if (cmd === 'key') {
     const map = {
       enter: 'Return', return: 'Return', backspace: 'BackSpace', tab: 'Tab',
       escape: 'Escape', esc: 'Escape', space: 'space', delete: 'Delete', del: 'Delete',
-      left: 'Left', up: 'Up', right: 'Right', down: 'Down', win: 'Super_L', super: 'Super_L',
+      home: 'Home', end: 'End', pageup: 'Page_Up', pagedown: 'Page_Down',
+      left: 'Left', up: 'Up', right: 'Right', down: 'Down',
+      ctrl: 'Control_L', control: 'Control_L', alt: 'Alt_L', shift: 'Shift_L',
+      win: 'Super_L', super: 'Super_L', meta: 'Super_L',
+      f1: 'F1', f2: 'F2', f3: 'F3', f4: 'F4', f5: 'F5', f6: 'F6',
+      f7: 'F7', f8: 'F8', f9: 'F9', f10: 'F10', f11: 'F11', f12: 'F12',
       volume_up: 'XF86AudioRaiseVolume', volume_down: 'XF86AudioLowerVolume', volume_mute: 'XF86AudioMute'
     };
-    const parts = String(payload.key || '').split('+').map((p) => {
+    const parts = String(norm.key || '').split('+').map((p) => {
       const low = p.trim().toLowerCase();
       return map[low] || p.trim();
     });
@@ -1038,17 +1124,146 @@ export async function captureScreenJpeg({ quality = 60, maxWidth = 1280 } = {}) 
 }
 
 export async function sendRemoteInput(payload) {
+  const norm = normalizeRemoteInputPayload(payload);
   if (process.platform === 'win32') {
-    try {
-      return await winWorker.send(payload, 5000);
-    } catch (err) {
-      if (/(Python|Pillow|PIL|exit|No module)/i.test(String(err?.message || ''))) {
-        return windowsPowerShellInput(payload);
+    const sendWin = async (p) => {
+      try {
+        return await winWorker.send(p, 5000);
+      } catch (err) {
+        if (/(Python|Pillow|PIL|exit|No module)/i.test(String(err?.message || ''))) {
+          return windowsPowerShellInput(p);
+        }
+        throw err;
       }
-      throw err;
+    };
+    if (norm.cmd === 'drag') {
+      await sendWin({ cmd: 'mousedown', nx: norm.fromNx, ny: norm.fromNy, button: norm.button });
+      await sendWin({ cmd: 'move', nx: norm.toNx, ny: norm.toNy });
+      return sendWin({ cmd: 'mouseup', nx: norm.toNx, ny: norm.toNy, button: norm.button });
     }
+    if (norm.cmd === 'paste') {
+      return sendWin({ cmd: 'type', text: norm.text });
+    }
+    return sendWin(norm);
   }
   return linuxRemoteInput(payload);
+}
+
+export async function getActiveDesktopWindow() {
+  if (process.platform === 'win32') {
+    try {
+      const ps = [
+        'Add-Type -MemberDefinition "[DllImport(\\"user32.dll\\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\\"user32.dll\\")] public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder text, int count);" -Name WinApi -Namespace TunLink;',
+        '$h = [TunLink.WinApi]::GetForegroundWindow();',
+        '$sb = New-Object System.Text.StringBuilder 256;',
+        '[void][TunLink.WinApi]::GetWindowText($h, $sb, 256);',
+        'Write-Output "$h|$($sb.ToString())"'
+      ].join(' ');
+      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-Command', ps], { timeout: 4000, windowsHide: true });
+      const [id, ...rest] = String(stdout || '').trim().split('|');
+      return { ok: true, windowId: id || '', title: rest.join('|').trim() };
+    } catch (err) {
+      return { ok: false, windowId: '', title: '', error: err.message };
+    }
+  }
+  if (process.platform === 'darwin') {
+    try {
+      const { stdout } = await execFileAsync('osascript', ['-e', 'tell application "System Events" to get name of first application process whose frontmost is true'], { timeout: 3000 });
+      return { ok: true, windowId: '', title: String(stdout || '').trim() };
+    } catch (err) {
+      return { ok: false, windowId: '', title: '', error: err.message };
+    }
+  }
+  const env = linuxGuiEnv();
+  if (isGnomeWaylandSession(env)) {
+    return { ok: false, windowId: '', title: '', error: 'GNOME Wayland không hỗ trợ đọc cửa sổ qua xdotool.' };
+  }
+  try {
+    const { stdout: widRaw } = await execFileAsync('xdotool', ['getactivewindow'], { env, timeout: 2500 });
+    const wid = String(widRaw || '').trim();
+    if (!wid) return { ok: true, windowId: '', title: '' };
+    const { stdout: nameRaw } = await execFileAsync('xdotool', ['getwindowname', wid], { env, timeout: 2500 }).catch(() => ({ stdout: '' }));
+    return { ok: true, windowId: wid, title: String(nameRaw || '').trim() };
+  } catch (err) {
+    return { ok: false, windowId: '', title: '', error: err.message };
+  }
+}
+
+export async function listDesktopWindows(limit = 20) {
+  const maxItems = Math.max(1, Math.min(50, Number(limit) || 20));
+  if (process.platform === 'win32') {
+    try {
+      const ps = `Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | Select-Object -First ${maxItems} Id, MainWindowTitle | ConvertTo-Json -Compress`;
+      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-Command', ps], { timeout: 5000, windowsHide: true });
+      const raw = JSON.parse(String(stdout || '[]'));
+      const arr = Array.isArray(raw) ? raw : (raw ? [raw] : []);
+      return { ok: true, windows: arr.map((w) => ({ id: String(w.Id || ''), title: String(w.MainWindowTitle || '').trim() })) };
+    } catch (err) {
+      return { ok: false, windows: [], error: err.message };
+    }
+  }
+  if (process.platform === 'darwin') {
+    try {
+      const { stdout } = await execFileAsync('osascript', ['-e', 'tell application "System Events" to get name of every application process whose background only is false'], { timeout: 3000 });
+      const windows = String(stdout || '').split(',').map((s, idx) => ({ id: String(idx + 1), title: s.trim() })).filter((w) => w.title).slice(0, maxItems);
+      return { ok: true, windows };
+    } catch (err) {
+      return { ok: false, windows: [], error: err.message };
+    }
+  }
+  const env = linuxGuiEnv();
+  if (isGnomeWaylandSession(env)) {
+    return { ok: false, windows: [], error: 'GNOME Wayland chặn liệt kê cửa sổ X11.' };
+  }
+  try {
+    const { stdout } = await execFileAsync('xdotool', ['search', '--onlyvisible', '--name', '.*'], { env, timeout: 3500 });
+    const ids = String(stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const windows = [];
+    for (const id of ids.slice(0, maxItems * 2)) {
+      if (windows.length >= maxItems) break;
+      const { stdout: titleRaw } = await execFileAsync('xdotool', ['getwindowname', id], { env, timeout: 1500 }).catch(() => ({ stdout: '' }));
+      const title = String(titleRaw || '').trim();
+      if (title) windows.push({ id, title });
+    }
+    return { ok: true, windows };
+  } catch (err) {
+    return { ok: false, windows: [], error: err.message };
+  }
+}
+
+export async function focusDesktopWindow(query = '') {
+  const clean = String(query || '').trim();
+  if (!clean) throw new Error('Thiếu tên cửa sổ cần kích hoạt.');
+  if (process.platform === 'win32') {
+    const b64 = Buffer.from(clean, 'utf8').toString('base64');
+    const ps = [
+      `$q = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("${b64}")).ToLower();`,
+      '$p = Get-Process | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle.ToLower().Contains($q) } | Select-Object -First 1;',
+      'if (-not $p) { throw "Không tìm thấy cửa sổ phù hợp" }',
+      'Add-Type -AssemblyName Microsoft.VisualBasic;',
+      '[Microsoft.VisualBasic.Interaction]::AppActivate($p.Id);',
+      'Write-Output "$($p.Id)|$($p.MainWindowTitle)"'
+    ].join(' ');
+    const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-Command', ps], { timeout: 5000, windowsHide: true });
+    const [id, ...rest] = String(stdout || '').trim().split('|');
+    return { ok: true, windowId: id || '', title: rest.join('|').trim() };
+  }
+  if (process.platform === 'darwin') {
+    await execFileAsync('osascript', ['-e', `tell application "${clean.replace(/"/g, '\\"')}" to activate`], { timeout: 4000 });
+    return { ok: true, windowId: '', title: clean };
+  }
+  const env = linuxGuiEnv();
+  if (isGnomeWaylandSession(env)) {
+    throw new Error('Ubuntu đang dùng GNOME Wayland (chặn focus cửa sổ qua xdotool).');
+  }
+  const listRes = await listDesktopWindows(40);
+  const low = clean.toLowerCase();
+  const match = (listRes.windows || []).find((w) => w.title.toLowerCase().includes(low));
+  if (!match) {
+    throw new Error(`Không tìm thấy cửa sổ nào khớp "${clean}".`);
+  }
+  await execFileAsync('xdotool', ['windowactivate', '--sync', match.id], { env, timeout: 4000 });
+  return { ok: true, windowId: match.id, title: match.title };
 }
 
 // =========================================================
