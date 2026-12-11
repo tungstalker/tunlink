@@ -685,6 +685,21 @@ def main():
     )
     web_ctx = WebKit2.WebContext.new_with_website_data_manager(data_mgr)
 
+    # Giu cookie phien dang nhap qua cac lan khoi dong lai app.
+    # WebKitGTK mac dinh chi giu cookie trong RAM, nen sau moi lan cap nhat
+    # (app tu khoi dong lai) nguoi dung bi bat nhap lai mat khau.
+    try:
+        cookie_mgr = web_ctx.get_cookie_manager()
+        storage_path = str(xdg_data / "cookies.sqlite")
+        storage_kind = getattr(getattr(WebKit2, "CookiePersistentStorage", object), "SQLITE", 1)
+        cookie_mgr.set_persistent_storage(storage_path, storage_kind)
+        try:
+            cookie_mgr.set_accept_policy(WebKit2.CookieAcceptPolicy.ALWAYS)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
     def handle_tunlink_scheme(request):
         data = launcher_html.encode("utf-8")
         stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(data))

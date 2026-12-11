@@ -184,7 +184,7 @@ import {
 } from './swarm.mjs';
 import { runIsolatedWorkerSubtask, runCliAgent } from './executor.mjs';
 import { SwarmAllianceManager } from './alliance.mjs';
-import { WebAuthManager, parseCookies, parseUserAgent } from './auth.mjs';
+import { WebAuthManager, parseCookies, parseUserAgent, findTrustedLanPeer } from './auth.mjs';
 import {
   syncNodeSlots,
   assignNodeSlot,
@@ -299,7 +299,7 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.18.96';
+let APP_VERSION = '5.18.97';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2325,6 +2325,28 @@ function getWebAuthContext(req, currentPath = '') {
   if (isLocalRequest(req)) {
     return { ok: true, isLocal: true, authMethod: 'localhost', device: null, deviceId: null };
   }
+  // Paired machines on the home LAN (the owner's desktop app) keep full web
+  // access without a password even when the hub LAN IP changes, so the 1-year
+  // session cookie is never required from the origin that moved. This does NOT
+  // grant remote-control permission: peerNodeId stays null so the control ACL
+  // still applies to every machine action.
+  if (
+    String(req.headers['x-tunlink-tunneled-peer'] || '') !== '1' &&
+    String(req.headers['x-tunlink-portal-proxy'] || '') !== '1'
+  ) {
+    const trustedLan = findTrustedLanPeer(config, normalizeIp(req.socket?.remoteAddress || ''));
+    if (trustedLan) {
+      return {
+        ok: true,
+        isLocal: false,
+        authMethod: 'trusted-lan',
+        device: null,
+        deviceId: null,
+        peerNodeId: null,
+        homeLan: true
+      };
+    }
+  }
   // Authenticated Hub-to-Peer slot settings proxy (verified by mutual sharedSecret, strictly limited to per-machine settings paths)
   if (
     String(req.headers['x-tunlink-portal-proxy'] || '') === '1' &&
@@ -2780,32 +2802,26 @@ function isLocalRequest(req) {
     return false;
   }
   const remote = normalizeIp(req.socket?.remoteAddress || '');
-
-  // Nguoi dung dang mo TunLink tu chinh may chu nay (qua IP LAN hoac qua tunnel
-  // Cloudflare tu chinh may do) van duoc coi la local, khong phai nhap mat khau.
   const ownIps = getOwnInterfaceIps();
-  const originCandidates = [remote];
-  const cfIp = normalizeIp(String(req.headers['cf-connecting-ip'] || ''));
-  if (cfIp) originCandidates.push(cfIp);
-  const xffFirst = normalizeIp(String(req.headers['x-forwarded-for'] || '').split(',')[0].trim());
-  if (xffFirst) originCandidates.push(xffFirst);
-  const realIp = normalizeIp(String(req.headers['x-real-ip'] || ''));
-  if (realIp) originCandidates.push(realIp);
-  const originIsSelf = originCandidates.some(
-    (ip) => ip && (ip === '127.0.0.1' || ip === '::1' || ip === '0.0.0.0' || ownIps.has(ip))
-  );
-  if (originIsSelf && (remote === '127.0.0.1' || remote === '::1' || ownIps.has(remote))) {
-    return true;
+  const isSelfIp = (ip) =>
+    Boolean(ip) && (ip === '127.0.0.1' || ip === '::1' || ip === '0.0.0.0' || ownIps.has(ip));
+
+  // Dia chi that cua nguoi gui, do proxy (cloudflared/nginx) bao lai. Khi co header nay
+  // thi socket peer chi la proxy, khong phai may khach, nen phai xet theo dia chi that.
+  const forwarded = [
+    normalizeIp(String(req.headers['cf-connecting-ip'] || '')),
+    normalizeIp(String(req.headers['x-real-ip'] || '')),
+    normalizeIp(String(req.headers['x-forwarded-for'] || '').split(',')[0].trim())
+  ].filter(Boolean);
+
+  if (forwarded.length) {
+    // Chi may chu nay (hoac chinh no qua LAN/tunnel) moi duoc bo qua mat khau.
+    return forwarded.every(isSelfIp);
   }
 
-  if (remote !== '127.0.0.1' && remote !== '::1') return false;
-
   const proxyHeaders = [
-    'x-forwarded-for',
     'x-forwarded-host',
     'x-forwarded-proto',
-    'x-real-ip',
-    'cf-connecting-ip',
     'cf-ray',
     'cf-visitor',
     'forwarded',
@@ -2815,12 +2831,22 @@ function isLocalRequest(req) {
     if (req.headers[h]) return false;
   }
 
+  if (remote !== '127.0.0.1' && remote !== '::1') {
+    // Truy cap truc tiep bang IP LAN cua chinh may nay
+    return ownIps.has(remote);
+  }
+
   const hostHeader = String(req.headers.host || '').toLowerCase();
   const hostname = hostHeader.startsWith('[')
     ? hostHeader.slice(0, hostHeader.indexOf(']') + 1)
     : hostHeader.split(':')[0];
 
-  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+  return (
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '[::1]' ||
+    hostname === 'tunlink.localhost'
+  );
 }
 
 function getTrustedPortalUrls() {
@@ -5862,8 +5888,9 @@ async function handleRequest(req, res) {
         isLocal: ctx.isLocal,
         localUiNonce: ctx.isLocal ? webAuth.mintLocalUiNonce() : null,
         authMethod: ctx.authMethod,
+        homeLan: Boolean(ctx.homeLan),
         currentDeviceId: ctx.deviceId,
-        currentDeviceName: ctx.device?.name || (ctx.isLocal ? 'Máy chủ cục bộ (localhost)' : null),
+        currentDeviceName: ctx.device?.name || (ctx.isLocal ? 'Máy chủ cục bộ (localhost)' : (ctx.homeLan ? 'Máy nhà (LAN)' : null)),
         nodeId: config.nodeId,
         nodeName: config.nodeName,
         selfSlot: nodeToSlot[config.nodeId] || 1,

@@ -314,6 +314,49 @@ export function parseCookies(req) {
   return out;
 }
 
+export function isPrivateLanIp(rawIp) {
+  const ip = String(rawIp || "").trim();
+  if (!ip) return false;
+  if (ip === "127.0.0.1" || ip === "::1") return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  if (a === 10) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  return false;
+}
+
+// A request coming from the current LAN address of a machine already paired in
+// this swarm is the owner's own "home" machine. Its browser session must not
+// depend on a cookie that is tied to an IP-based origin (DHCP changes it).
+export function findTrustedLanPeer(config, rawIp) {
+  const ip = String(rawIp || "").trim();
+  if (!ip || !isPrivateLanIp(ip)) return null;
+  const peers = config && config.trustedPeers;
+  if (!peers || typeof peers !== "object") return null;
+  for (const [id, peer] of Object.entries(peers)) {
+    if (!peer || typeof peer !== "object") continue;
+    const candidates = new Set();
+    const add = (v) => {
+      const val = String(v || "").trim();
+      if (val) candidates.add(val);
+    };
+    add(peer.lanIp);
+    add(peer.tailscaleIp);
+    for (const url of [peer.lanUrl, peer.activeUrl, peer.lastEndpoint]) {
+      try {
+        const host = new URL(String(url || "")).hostname;
+        add(host);
+      } catch {}
+    }
+    for (const v of Object.values(peer.ips || {})) add(v);
+    if (candidates.has(ip)) return { nodeId: id, peer };
+  }
+  return null;
+}
+
 export class WebAuthManager {
   constructor({ getConfig, saveConfig }) {
     this.getConfig = getConfig;

@@ -7293,7 +7293,7 @@ function showWebShell(sess) {
   document.getElementById('web-login-gate')?.classList.add('hidden');
   document.getElementById('web-shell')?.classList.remove('hidden');
   const logoutBtn = document.getElementById('btn-web-logout');
-  const isLocalNoLogout = Boolean(sess?.isLocal && sess?.authMethod === 'localhost');
+  const isLocalNoLogout = Boolean((sess?.isLocal && sess?.authMethod === 'localhost') || sess?.homeLan);
   if (logoutBtn) {
     logoutBtn.classList.toggle('hidden', isLocalNoLogout);
   }
@@ -7602,6 +7602,53 @@ window.addEventListener('message', async (ev) => {
   }
 });
 
+function showBootReconnectOverlay(attempt, remainSec, error) {
+  let el = document.getElementById('tunlink-boot-reconnect');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'tunlink-boot-reconnect';
+    el.style.cssText = [
+      'position:fixed', 'inset:0', 'z-index:99998', 'display:flex',
+      'align-items:center', 'justify-content:center', 'padding:24px',
+      'background:rgba(9,13,22,.92)', 'backdrop-filter:blur(6px)',
+      'font-family:"Be Vietnam Pro",system-ui,sans-serif', 'color:#e2e8f0'
+    ].join(';');
+    el.innerHTML = `
+      <div style="max-width:460px;text-align:center;background:rgba(15,23,42,.96);border:1px solid rgba(56,189,248,.35);border-radius:16px;padding:24px 22px;box-shadow:0 20px 50px rgba(2,6,23,.6)">
+        <div id="tunlink-boot-spinner" style="width:26px;height:26px;margin:0 auto 14px;border:3px solid rgba(56,189,248,.25);border-top-color:#38bdf8;border-radius:50%;animation:tlBootSpin .85s linear infinite"></div>
+        <div id="tunlink-boot-title" style="font-weight:700;font-size:15px;margin-bottom:6px">TunLink đang khởi động lại…</div>
+        <div id="tunlink-boot-sub" style="font-size:13px;line-height:1.5;color:#94a3b8">Đang chờ máy chủ sẵn sàng.</div>
+        <button id="tunlink-boot-retry" type="button" style="display:none;margin-top:14px;background:#2563eb;color:#fff;border:0;border-radius:9px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer">🔄 Thử lại</button>
+      </div>
+      <style>@keyframes tlBootSpin{to{transform:rotate(360deg)}}</style>`;
+    document.body.appendChild(el);
+    el.querySelector('#tunlink-boot-retry')?.addEventListener('click', () => window.location.reload());
+  }
+  const sub = el.querySelector('#tunlink-boot-sub');
+  const title = el.querySelector('#tunlink-boot-title');
+  const spinner = el.querySelector('#tunlink-boot-spinner');
+  const btn = el.querySelector('#tunlink-boot-retry');
+  if (attempt < 0) {
+    if (title) title.textContent = 'Chưa kết nối được TunLink';
+    if (sub) sub.textContent = 'Máy chủ chưa trả lời. TunLink sẽ không bắt nhập lại mật khẩu vì lỗi kết nối — bấm Thử lại khi máy chủ đã lên.';
+    if (spinner) spinner.style.display = 'none';
+    if (btn) btn.style.display = 'inline-block';
+    return;
+  }
+  if (title) title.textContent = 'TunLink đang khởi động lại…';
+  if (sub) {
+    sub.textContent = remainSec > 0
+      ? `Đang chờ máy chủ sẵn sàng (còn tối đa ~${remainSec}s). Phiên đăng nhập của bạn vẫn được giữ nguyên.`
+      : 'Đang chờ máy chủ sẵn sàng. Phiên đăng nhập của bạn vẫn được giữ nguyên.';
+  }
+  if (spinner) spinner.style.display = 'block';
+  if (btn) btn.style.display = 'none';
+}
+
+function hideBootReconnectOverlay() {
+  document.getElementById('tunlink-boot-reconnect')?.remove();
+}
+
 async function bootWebPortal() {
   const initial = parseInitialSlotFromUrl();
   activeSlotNum = initial.slot;
@@ -7611,19 +7658,31 @@ async function bootWebPortal() {
   }
 
   let sess = null;
-  for (let attempt = 0; attempt < 8 && !sess; attempt += 1) {
+  let lastBootError = '';
+  let bootAttempt = 0;
+  const bootDeadline = Date.now() + 120000;
+  while (!sess && Date.now() < bootDeadline) {
+    bootAttempt += 1;
     try {
       const res = await fetch('/api/auth/session', { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      sess = await res.json();
-    } catch {
-      // Sau khi cap nhat, server khoi dong lai vai giay: cho va thu lai thay vi bat dang nhap lai
-      console.warn('[TunLink] Cho may chu san sang, lan thu', attempt + 1);
-      await new Promise((r) => setTimeout(r, 1500));
+      const data = await res.json().catch(() => null);
+      if (!data || typeof data.authenticated !== 'boolean') throw new Error('invalid session payload');
+      sess = data;
+      break;
+    } catch (err) {
+      // Server dang khoi dong lai sau cap nhat: chi hien trang thai cho, KHONG hien o mat khau.
+      lastBootError = err?.message || 'network';
+      console.warn('[TunLink] Cho may chu san sang, lan thu', bootAttempt, lastBootError);
+      showBootReconnectOverlay(bootAttempt, Math.max(0, Math.ceil((bootDeadline - Date.now()) / 1000)));
+      await new Promise((r) => setTimeout(r, Math.min(5000, 900 + bootAttempt * 350)));
     }
   }
+  hideBootReconnectOverlay();
   if (!sess) {
-    showWebLoginGate('Kh\u00f4ng th\u1ec3 k\u1ebft n\u1ed1i t\u1edbi m\u00e1y ch\u1ee7 TunLink.');
+    // Khong co cau tra loi xac thuc nao tu server -> day la loi ket noi, khong phai het phien.
+    // Van khong hien o mat khau de tranh bat nguoi dung nhap lai mat khau vo ich.
+    showBootReconnectOverlay(-1, 0, lastBootError);
     detectLoginGateSwarmState(null);
     return;
   }
