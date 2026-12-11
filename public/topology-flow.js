@@ -1005,6 +1005,18 @@
       if (rec.idlePath) rec.idlePath.setAttribute('d', pts.d);
       if (rec.glowPath) rec.glowPath.setAttribute('d', pts.d);
       if (rec.corePath) rec.corePath.setAttribute('d', pts.d);
+      // Tia sét + quả cầu phải bám theo nút khi kéo thả, nếu không sẽ bị tách rời khỏi nút
+      if (rec.boltEl) rec.boltEl.setAttribute('points', buildLightningPolylinePoints(pts));
+      if (rec.orb1) {
+        const o1 = sampleCubicBezier(pts, 0.18);
+        rec.orb1.setAttribute('cx', o1.x.toFixed(1));
+        rec.orb1.setAttribute('cy', o1.y.toFixed(1));
+      }
+      if (rec.orb2) {
+        const o2 = sampleCubicBezier(pts, 0.62);
+        rec.orb2.setAttribute('cx', o2.x.toFixed(1));
+        rec.orb2.setAttribute('cy', o2.y.toFixed(1));
+      }
       if (rec.unitA) positionBattleUnit(rec.unitA, pts, 0.13, true, 0, rec.unitScale, 0);
       if (rec.unitB) positionBattleUnit(rec.unitB, pts, 0.87, false, 0, rec.unitScale, 0);
       if (rec.impactA) {
