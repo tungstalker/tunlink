@@ -112,6 +112,13 @@ function syncSidebarPermalinkHrefs() {
     const subview = el.dataset.subview || '';
     el.setAttribute('href', getPermalinkPathForTab(tabId, activeSlotNum, subview));
   });
+  const slotNum = Number(activeSlotNum);
+  const slotPrefix = Number.isInteger(slotNum) && slotNum >= 1 ? `/${slotNum}` : '';
+  document.querySelectorAll('#btn-sidebar-products, a.tab-btn-products, a.tile-products, #btn-drawer-products').forEach((el) => {
+    if (el.tagName === 'A') {
+      el.setAttribute('href', `${slotPrefix}/products`);
+    }
+  });
 }
 
 function parseInitialSlotFromUrl() {
@@ -3829,6 +3836,13 @@ window.addEventListener('popstate', () => {
     selectMachineSlot(parsed.slot, false);
   }
 });
+
+function resolveProductsTargetUrl(rawHref = '/products') {
+  const clean = String(rawHref || '/products').replace(/^\/\d+(?=\/|$)/, '') || '/products';
+  const normalized = clean.startsWith('/products') ? clean : '/products';
+  const slotNum = Number(activeSlotNum);
+  return Number.isInteger(slotNum) && slotNum >= 1 ? `/${slotNum}${normalized}` : normalized;
+}
 
 // Reliable cross-page navigation for "💬 Chat AI" (desktop sidebar, mobile bottom nav, quick chat ↗, topology inspector)
 document.addEventListener('click', (e) => {
@@ -9036,6 +9050,24 @@ function initGlobalModalClickHardening() {
       e.preventDefault();
       e.stopPropagation();
       window.location.assign('/download');
+      return;
+    }
+    const productsMenuLink = t?.closest?.('#btn-sidebar-products, #btn-drawer-products, a.tab-btn-products, a.tile-products, a[href="/products"], a[href^="/products/"]');
+    if (
+      productsMenuLink &&
+      productsMenuLink.getAttribute('target') !== '_blank' &&
+      !e.defaultPrevented &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.shiftKey &&
+      !e.altKey &&
+      e.button === 0
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof window.closeMobileMenuDrawer === 'function') window.closeMobileMenuDrawer();
+      const targetUrl = resolveProductsTargetUrl(productsMenuLink.getAttribute('href') || '/products');
+      window.location.assign(targetUrl);
       return;
     }
     handleNativeOrBrowserDownloadClick(e);
@@ -21230,8 +21262,18 @@ function initMobileMenuDrawer() {
     const href = item.dataset.href || '';
     const customId = item.dataset.customId || '';
     window.closeMobileMenuDrawer();
-    if (href === '/chat') {
-      window.location.href = '/chat';
+    if (href === '/chat' || /^\/\d+\/chat\/?$/.test(href)) {
+      const slotNum = Number(activeSlotNum);
+      const targetUrl = Number.isInteger(slotNum) && slotNum >= 1 ? `/${slotNum}/chat` : '/chat';
+      window.location.assign(targetUrl);
+      return;
+    }
+    if (href === '/products' || href.startsWith('/products/') || /^\/\d+\/products(\/|$)/.test(href)) {
+      window.location.assign(resolveProductsTargetUrl(href));
+      return;
+    }
+    if (!tabId && href && href.startsWith('/')) {
+      window.location.assign(href);
       return;
     }
     if (customId && tabId === 'tab-custom-plugin-view') {

@@ -1284,13 +1284,17 @@ document.getElementById('btn-close-menu')?.addEventListener('click', () => {
 });
 document.getElementById('menu-backdrop')?.addEventListener('click', closeMobileMenu);
 
-// Reliable internal navigation (/ , /download, /?tab=..., /chat) across browsers, webviews & PWA shells
+// Reliable internal navigation (/ , /download, /?tab=..., /chat, /products) across browsers, webviews & PWA shells
 document.addEventListener('click', (e) => {
-  const navAnchor = e.target?.closest?.('a[href="/"], a[href^="/?"], a[href="/download"], a[href^="/download"], a[href^="/chat"]');
+  const navAnchor = e.target?.closest?.('a[href="/"], a[href^="/?"], a[href="/download"], a[href^="/download"], a[href^="/chat"], a[href="/products"], a[href^="/products/"], #btn-menu-products');
   if (!navAnchor) return;
   if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
   if (navAnchor.getAttribute('target') === '_blank' || navAnchor.hasAttribute('download')) return;
-  const href = navAnchor.getAttribute('href') || '/';
+  let href = navAnchor.getAttribute('href') || '/';
+  if (href === '/products' || href.startsWith('/products/')) {
+    const slotMatch = String(window.location.pathname || '').match(/^\/(\d+)\//);
+    if (slotMatch) href = `/${slotMatch[1]}${href}`;
+  }
   e.preventDefault();
   e.stopPropagation();
   closeMobileMenu();

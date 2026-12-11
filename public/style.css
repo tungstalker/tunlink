@@ -1391,12 +1391,14 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 }
 .left-sidebar .tab-btn:hover { text-decoration: none; }
 .left-sidebar .tab-btn-chat,
+.left-sidebar .tab-btn-products,
 .left-sidebar .tab-btn-mobile {
   background: transparent;
   border: 1px solid transparent;
   color: var(--muted);
 }
 .left-sidebar .tab-btn-chat:hover,
+.left-sidebar .tab-btn-products:hover,
 .left-sidebar .tab-btn-mobile:hover {
   background: rgba(255, 255, 255, 0.06);
   color: var(--text);
@@ -1594,6 +1596,7 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   }
 
   .left-sidebar .tab-btn-chat,
+  .left-sidebar .tab-btn-products,
   .left-sidebar .tab-btn-mobile {
     background: rgba(255, 255, 255, 0.02);
     border-color: transparent;
@@ -1601,6 +1604,7 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   }
 
   .left-sidebar .tab-btn-chat:hover,
+  .left-sidebar .tab-btn-products:hover,
   .left-sidebar .tab-btn-mobile:hover {
     background: rgba(59, 130, 246, 0.14);
     color: #ffffff;

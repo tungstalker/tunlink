@@ -10,6 +10,7 @@ import {
   handleTunLinkMcpRpc,
   isDestructiveCommand
 } from '../src/studio-products.mjs';
+import { isAllowedPortalSlotApiPath } from '../src/slots.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -154,4 +155,19 @@ test('Server, Dashboard/Chat menus, standalone Products UI & Bridge script are p
   assert.match(prodHtml, /id="view-bridge"/);
   assert.match(prodJs, /fetch\('\/api\/mcp'/);
   assert.match(bridgeJs, /runBridgeAdapter/);
+});
+
+test('Sản phẩm khác navigation, mobile drawer href & /slot MCP proxy routes are enabled', () => {
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+  const chatJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'chat.js'), 'utf8');
+
+  assert.equal(isAllowedPortalSlotApiPath('/api/mcp'), true);
+  assert.equal(isAllowedPortalSlotApiPath('/api/mcp/manifest'), true);
+  assert.equal(isAllowedPortalSlotApiPath('/api/studio/overview'), true);
+
+  assert.match(appJs, /#btn-sidebar-products/);
+  assert.match(appJs, /resolveProductsTargetUrl/);
+  assert.match(appJs, /href === '\/products' \|\| href\.startsWith\('\/products\/'\)/);
+  assert.match(chatJs, /#btn-menu-products/);
+  assert.match(chatJs, /a\[href="\/products"\]/);
 });

@@ -284,6 +284,20 @@
   }
 
   function wireActions() {
+    document.addEventListener('click', (e) => {
+      const extAnchor = e.target?.closest?.('a[href="/"], a[href="/chat"]');
+      if (!extAnchor) return;
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      if (extAnchor.getAttribute('target') === '_blank') return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rawHref = extAnchor.getAttribute('href') || '/';
+      const slotMatch = String(window.location.pathname || '').match(/^\/(\d+)(?=\/|$)/);
+      const slotPrefix = slotMatch ? `/${slotMatch[1]}` : '';
+      const targetUrl = rawHref === '/' ? (slotPrefix || '/') : `${slotPrefix}${rawHref}`;
+      window.location.assign(targetUrl);
+    }, true);
+
     document.body.addEventListener('click', (e) => {
       const navLink = e.target.closest?.('[data-product-nav]');
       if (navLink) {

@@ -286,6 +286,7 @@ html[data-ui-mode="easy"] #btn-sidebar-switch-advanced:hover {
 }
 
 .easy-quick-tile.tile-chat { border-color: rgba(59, 130, 246, 0.35); }
+.easy-quick-tile.tile-products { border-color: rgba(168, 85, 247, 0.45); }
 .easy-quick-tile.tile-mobile { border-color: rgba(16, 185, 129, 0.35); }
 .easy-quick-tile.tile-bridge { border-color: rgba(139, 92, 246, 0.35); }
 .easy-quick-tile.tile-pin { border-color: rgba(245, 158, 11, 0.35); }
