@@ -7610,9 +7610,24 @@ async function bootWebPortal() {
     document.body.classList.remove('mob-view-fleet');
   }
 
-  try {
-    const res = await fetch('/api/auth/session');
-    const sess = await res.json();
+  let sess = null;
+  for (let attempt = 0; attempt < 8 && !sess; attempt += 1) {
+    try {
+      const res = await fetch('/api/auth/session', { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      sess = await res.json();
+    } catch {
+      // Sau khi cap nhat, server khoi dong lai vai giay: cho va thu lai thay vi bat dang nhap lai
+      console.warn('[TunLink] Cho may chu san sang, lan thu', attempt + 1);
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+  if (!sess) {
+    showWebLoginGate('Kh\u00f4ng th\u1ec3 k\u1ebft n\u1ed1i t\u1edbi m\u00e1y ch\u1ee7 TunLink.');
+    detectLoginGateSwarmState(null);
+    return;
+  }
+  {
 
     // Auto-redirect secondary machines (e.g. Ubuntu /2, Machine #3 /3...) away from "/" to their own slot URL
     if (!activeSlotNum) {
@@ -7632,9 +7647,6 @@ async function bootWebPortal() {
       return;
     }
     showWebShell(sess);
-  } catch {
-    showWebLoginGate('Không thể kết nối tới máy chủ TunLink.');
-    detectLoginGateSwarmState(null);
   }
 }
 
