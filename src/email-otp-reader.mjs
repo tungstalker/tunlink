@@ -510,3 +510,190 @@ export async function readLatestOtpForAccount({
     error: `Đã quét ${messages.length} thư gần nhất của ${account.accountEmail} (${source}) nhưng chưa thấy mã OTP hoặc link xác minh mới.`
   };
 }
+
+/**
+ * Tests IMAP App Password, Gmail OAuth2, CLI session readiness, and Browser CDP capability for an account.
+ */
+export async function runAccountConnectionTest({
+  creds = null,
+  accountPublic = null,
+  cloudHub = null,
+  browserAgent = null,
+  imapFetcher = null,
+  companionResult = null
+} = {}) {
+  const checkedAt = new Date().toISOString();
+  const cleanEmail = String(creds?.accountEmail || accountPublic?.accountEmail || '').trim();
+  const lowEmail = cleanEmail.toLowerCase();
+  const checks = [];
+
+  // 1. IMAP / Gmail App Password live check
+  const imapHost = String(creds?.imapHost || accountPublic?.imapHost || 'imap.gmail.com').trim() || 'imap.gmail.com';
+  const imapPort = Number(creds?.imapPort || accountPublic?.imapPort || 993) || 993;
+  const isGmailHost = /gmail\.com|googlemail\.com/i.test(imapHost);
+  const imapPass = creds?.gmailAppPassword || (!isGmailHost ? creds?.password : '');
+
+  if (!cleanEmail) {
+    checks.push({
+      id: 'imap',
+      name: 'Hộp thư IMAP / App Password',
+      status: 'warn',
+      detail: 'Tài khoản chưa có địa chỉ Email.',
+      actionHint: 'app-password'
+    });
+  } else if (!imapPass) {
+    checks.push({
+      id: 'imap',
+      name: 'Hộp thư IMAP / App Password',
+      status: 'warn',
+      detail: isGmailHost
+        ? 'Chưa cấp Gmail App Password 16 ký tự để tự đọc mã OTP qua IMAP.'
+        : `Chưa có mật khẩu IMAP cho ${imapHost}.`,
+      actionHint: 'app-password'
+    });
+  } else {
+    try {
+      const fetcher = typeof imapFetcher === 'function' ? imapFetcher : fetchRecentEmailsViaImap;
+      const msgs = await fetcher({
+        host: imapHost,
+        port: imapPort,
+        email: cleanEmail,
+        password: imapPass,
+        maxMessages: 3,
+        timeoutMs: 10000
+      });
+      checks.push({
+        id: 'imap',
+        name: 'Hộp thư IMAP / App Password',
+        status: 'ok',
+        detail: `Kết nối ${imapHost}:${imapPort} thành công (${Array.isArray(msgs) ? msgs.length : 0} thư gần nhất sẵn sàng đọc OTP).`,
+        actionHint: ''
+      });
+    } catch (err) {
+      const msg = String(err?.message || 'Lỗi kết nối IMAP');
+      const isAuthFail = /AUTHENTICATIONFAILED|Application-specific|Invalid credentials|WebLoginRequired/i.test(msg);
+      checks.push({
+        id: 'imap',
+        name: 'Hộp thư IMAP / App Password',
+        status: 'error',
+        detail: isAuthFail && isGmailHost
+          ? `Google từ chối mật khẩu IMAP — hãy bật Xác minh 2 bước và tạo Gmail App Password 16 ký tự (không dùng mật khẩu đăng nhập thường). (${msg})`
+          : `Kết nối IMAP thất bại: ${msg}`,
+        actionHint: 'app-password'
+      });
+    }
+  }
+
+  // 2. Gmail OAuth2 (Cloud Hub) live check
+  const gmailChannels = (cloudHub?.vault?.channels || []).filter((c) => c && c.kind === 'gmail' && c.enabled !== false);
+  const matchedGmailCh = lowEmail
+    ? gmailChannels.find((c) => String(c.config?.email || '').trim().toLowerCase() === lowEmail)
+    : gmailChannels[0];
+  const driveChannels = (cloudHub?.vault?.drives || []).filter((d) => d && d.kind === 'google-drive');
+  const matchedDrive = lowEmail
+    ? driveChannels.find((d) => String(d.email || '').trim().toLowerCase() === lowEmail)
+    : null;
+
+  if (matchedGmailCh && cloudHub && typeof cloudHub.listRecentGmailMessages === 'function') {
+    try {
+      const res = await cloudHub.listRecentGmailMessages(matchedGmailCh.id, 3, { includeBody: false });
+      const count = Array.isArray(res?.messages) ? res.messages.length : 0;
+      checks.push({
+        id: 'gmail-oauth2',
+        name: 'Gmail OAuth2 (Cloud Hub)',
+        status: 'ok',
+        detail: `Token Gmail OAuth2 hoạt động tốt (${count} thư gần nhất).`,
+        actionHint: ''
+      });
+    } catch (err) {
+      checks.push({
+        id: 'gmail-oauth2',
+        name: 'Gmail OAuth2 (Cloud Hub)',
+        status: 'error',
+        detail: `Gmail OAuth2 lỗi hoặc hết hạn: ${err?.message || 'Không đọc được Gmail'}`,
+        actionHint: 'oauth'
+      });
+    }
+  } else if (matchedDrive) {
+    checks.push({
+      id: 'gmail-oauth2',
+      name: 'Gmail OAuth2 (Cloud Hub)',
+      status: 'warn',
+      detail: 'Đã gắn Google Drive nhưng chưa bật kênh Gmail OAuth2 (có thể kết nối lại kèm quyền Gmail hoặc dùng App Password).',
+      actionHint: 'oauth'
+    });
+  } else {
+    checks.push({
+      id: 'gmail-oauth2',
+      name: 'Gmail OAuth2 (Cloud Hub)',
+      status: 'info',
+      detail: 'Chưa liên kết kênh Gmail OAuth2 trong Cloud Hub (tùy chọn nếu đã dùng IMAP App Password).',
+      actionHint: 'oauth'
+    });
+  }
+
+  // 3. CLI Session & Companion Integrations check
+  const cliItem = Array.isArray(companionResult?.items) ? companionResult.items.find((x) => x.id === 'cli') : null;
+  const hasCliSession = Boolean(accountPublic?.hasSessionFiles || accountPublic?.hasApiKey || cliItem?.status === 'ok' || (companionResult?.okCount || 0) > 0);
+  checks.push({
+    id: 'cli-session',
+    name: 'Phiên đăng nhập CLI / API',
+    status: hasCliSession ? 'ok' : 'warn',
+    detail: hasCliSession
+      ? (cliItem?.detail || 'Đã có thư mục phiên đăng nhập hoặc API Key sẵn sàng chạy CLI.')
+      : 'Chưa có phiên đăng nhập CLI — bấm "🖥️ Mở cửa sổ Login tay" hoặc "🤖 Chạy Auto-Pilot" để đăng nhập 1 lần.',
+    actionHint: hasCliSession ? '' : 'manual-login'
+  });
+
+  // 4. Browser Agent CDP capability check
+  const browserStatus = browserAgent && typeof browserAgent.getStatus === 'function' ? browserAgent.getStatus() : null;
+  const hasCdp = Boolean(browserStatus?.backends?.cdpChromium?.available);
+  checks.push({
+    id: 'browser-agent',
+    name: 'Trình duyệt tự động (DOM / CDP)',
+    status: hasCdp ? 'ok' : 'info',
+    detail: hasCdp
+      ? `Sẵn sàng điều khiển DOM trình duyệt qua CDP (${browserStatus.backends.cdpChromium.executablePath}).`
+      : `Đang dùng chế độ dự phòng (${browserStatus?.preferredBackend || 'desktop-browser'}). Cài Chromium/Playwright nếu muốn AI tự đọc & bấm DOM web đầy đủ.`,
+    actionHint: hasCdp ? '' : 'browser'
+  });
+
+  const imapCheck = checks.find((c) => c.id === 'imap');
+  const oauthCheck = checks.find((c) => c.id === 'gmail-oauth2');
+  const cliCheck = checks.find((c) => c.id === 'cli-session');
+
+  const mailReady = imapCheck?.status === 'ok' || oauthCheck?.status === 'ok';
+  const cliReady = cliCheck?.status === 'ok';
+  const hasError = checks.some((c) => c.status === 'error');
+
+  let overallStatus = 'needs-setup';
+  if (hasError && !mailReady) {
+    overallStatus = 'error';
+  } else if (mailReady && cliReady) {
+    overallStatus = 'ok';
+  } else if (mailReady || cliReady) {
+    overallStatus = 'partial';
+  } else if (hasError) {
+    overallStatus = 'error';
+  }
+
+  const summary =
+    overallStatus === 'ok'
+      ? `✅ Tài khoản ${cleanEmail || 'này'} đã kết nối ổn (đọc OTP Mail & phiên CLI đều sẵn sàng).`
+      : overallStatus === 'error'
+        ? `❌ Có lỗi kết nối (${checks.find((c) => c.status === 'error')?.detail || 'kiểm tra lại thông tin'}).`
+        : overallStatus === 'partial'
+          ? `⚠️ Đã kết nối một phần (${mailReady ? 'Mail OTP ✅' : 'Mail OTP chưa sẵn sàng'} • ${cliReady ? 'CLI ✅' : 'CLI chưa login'}).`
+          : `⚙️ Chưa cấu hình App Password 2 bước hoặc chưa login CLI.`;
+
+  return {
+    ok: true,
+    checkedAt,
+    email: cleanEmail,
+    mailReady,
+    cliReady,
+    overallStatus,
+    summary,
+    checks
+  };
+}

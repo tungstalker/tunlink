@@ -9497,6 +9497,21 @@ function renderAiPool(force = false) {
         const linkedDrive = (meshData?.cloudHub?.drives || []).find(
           (d) => (d.linkedAccountId && d.linkedAccountId === a.id) || (d.email && a.accountEmail && d.email.toLowerCase() === a.accountEmail.toLowerCase())
         );
+        const linkedGmailCh = (meshData?.cloudHub?.channels || []).find(
+          (c) => c.kind === 'gmail' && c.enabled !== false && a.accountEmail && String(c.config?.email || '').trim().toLowerCase() === a.accountEmail.toLowerCase()
+        );
+        const connTest = a.lastConnectionTest || null;
+        const connTestChecks = Array.isArray(connTest?.checks) ? connTest.checks : [];
+        const connTestStrip = connTestChecks.length > 0
+          ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:5px;cursor:pointer;" onclick="openAccountSetupModal('${escapeJsAttr(a.id)}')" title="${escapeHtml(connTest.summary || 'Bấm để xem chi tiết kết quả Test')}">
+              <span class="pill ${connTest.overallStatus === 'ok' ? 'pill-ok' : (connTest.overallStatus === 'error' ? 'pill-err' : 'pill-busy')}">🧪 ${connTest.overallStatus === 'ok' ? 'Kết nối ổn' : (connTest.overallStatus === 'error' ? 'Có lỗi kết nối' : 'Cần bổ sung')}</span>
+              ${connTestChecks.map((ck) => {
+                const cls = ck.status === 'ok' ? 'pill-ok' : (ck.status === 'error' ? 'pill-err' : (ck.status === 'info' ? 'pill-blue' : 'pill-busy'));
+                const ic = ck.status === 'ok' ? '✅' : (ck.status === 'error' ? '❌' : (ck.status === 'info' ? 'ℹ️' : '⚠️'));
+                return `<span class="pill ${cls}" title="${escapeHtml(ck.detail || '')}">${ic} ${escapeHtml(ck.name)}</span>`;
+              }).join('')}
+            </div>`
+          : '';
         const integItems = Array.isArray(a.lastIntegrationCheck?.items) ? a.lastIntegrationCheck.items : [];
         const integStrip = integItems.length > 0
           ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:5px;">${integItems.map((it) => {
@@ -9521,23 +9536,27 @@ function renderAiPool(force = false) {
                 ${stBadge}
                 ${renderRiskBadge(a.risk)}
                 ${a.hasPassword ? '<span class="pill pill-idle" title="Mật khẩu đã mã hóa AES-256 cục bộ">🔐 Đã lưu Pass</span>' : ''}
-                ${a.hasGmailAppPassword ? '<span class="pill pill-ok" title="Sẵn sàng đọc mã OTP qua Gmail IMAP">📩 Sẵn sàng OTP</span>' : ''}
+                ${a.hasGmailAppPassword ? '<span class="pill pill-ok" title="Sẵn sàng đọc mã OTP qua Gmail IMAP">📩 Sẵn sàng OTP</span>' : (!linkedGmailCh ? `<button type="button" class="pill pill-busy" style="cursor:pointer;border:none;" onclick="openAccountSetupModal('${escapeJsAttr(a.id)}')" title="Bấm để mở hướng dẫn cấp Gmail App Password 16 ký tự">⚠️ Thiếu App Pass 2 bước</button>` : '')}
                 ${a.autoSyncToDevices !== false ? '<span class="pill pill-blue" title="Tự đồng bộ mã hóa sang PC / Laptop / Điện thoại">📲 Đồng bộ đa máy</span>' : ''}
                 ${a.hasTwoFa ? '<span class="pill pill-idle">🛡️ 2FA</span>' : ''}
                 ${linkedDrive ? '<span class="pill pill-ok" title="Tài khoản này đã kết nối Google Drive trong Cloud Hub">🟢 Đã gắn Drive</span>' : ''}
               </div>
               <div class="proj-path">${a.hasApiKey ? `Token/Key: <code>${escapeHtml(a.keyPreview)}</code>` : `Profile riêng: <code>${escapeHtml(a.profileDir)}</code>`} • ${a.stats?.runs || 0} lượt (${a.stats?.rateLimits || 0} lần hết quota)</div>
+              ${connTestStrip}
               ${integStrip}
               ${riskWarn}
               ${a.stats?.lastError ? `<div class="small-text" style="color:var(--danger-ink);">⚠️ ${escapeHtml(a.stats.lastError)}</div>` : ''}
             </div>
             <div class="btn-group">
-              ${a.accountEmail ? `<button type="button" class="btn btn-xs btn-accent" onclick="openCloudLinkForGmail('${escapeJsAttr(a.id)}', '${escapeJsAttr(a.accountEmail)}')">☁️ Drive &amp; Kênh</button>` : ''}
-              <button type="button" class="btn btn-xs btn-primary" onclick="loginCliAccount('${escapeJsAttr(a.id)}')" title="Mở Setup/Login và tự Test với CLI, Google Drive, GitHub">⚙️ Tự Setup &amp; Login</button>
-              <button type="button" class="btn btn-xs btn-accent" onclick="startCliAutoPilotForAccount('${escapeJsAttr(a.id)}', '${escapeJsAttr(displayEmail)}')" title="AI tự chạy CLI, tự Enter xác nhận, tự mở link và tự điền OTP không cần bấm tay">🤖 Auto-Pilot Login</button>
-              <button type="button" class="btn btn-xs btn-secondary" onclick="startAuthAssistForAccount('${escapeJsAttr(a.id)}', '${escapeJsAttr(displayEmail)}')" title="Đăng nhập trên PC/Laptop và gửi yêu cầu xác minh tới Điện thoại">📱 Xác minh qua ĐT</button>
+              <button type="button" class="btn btn-xs btn-primary" onclick="openAccountSetupModal('${escapeJsAttr(a.id)}')" title="Mở Popup hướng dẫn thao tác tay từng bước, cấp App Password 2 bước &amp; Test tài khoản">🛡️ Hướng dẫn &amp; App Pass 2 bước</button>
+              <button type="button" class="btn btn-xs btn-accent" onclick="testAccountConnection('${escapeJsAttr(a.id)}', '${escapeJsAttr(displayEmail)}', { openModal: true })" title="Kiểm tra trực tiếp IMAP App Password, Gmail OAuth2, phiên CLI và Trình duyệt">🧪 Test kết nối</button>
+              <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-secondary" title="Mở thẳng trang Google để tạo App Password 16 ký tự bằng tay">🗝️ Tạo App Pass</a>
+              <button type="button" class="btn btn-xs btn-secondary" onclick="loginCliAccount('${escapeJsAttr(a.id)}')" title="Mở cửa sổ Login tay và kiểm tra CLI, Google Drive, GitHub">🖥️ Login tay</button>
+              <button type="button" class="btn btn-xs btn-accent" onclick="startCliAutoPilotForAccount('${escapeJsAttr(a.id)}', '${escapeJsAttr(displayEmail)}')" title="AI tự chạy CLI, tự Enter xác nhận, tự mở link và tự điền OTP không cần bấm tay">🤖 Auto-Pilot</button>
+              <button type="button" class="btn btn-xs btn-secondary" onclick="startAuthAssistForAccount('${escapeJsAttr(a.id)}', '${escapeJsAttr(displayEmail)}')" title="Đăng nhập trên PC/Laptop và gửi yêu cầu xác minh tới Điện thoại">📱 Xác minh ĐT</button>
               <button type="button" class="btn btn-xs btn-accent" onclick="readOtpForAccount('${escapeJsAttr(a.id)}', '${escapeJsAttr(displayEmail)}')" title="Đọc mã OTP xác minh mới nhất trong hộp thư Email của tài khoản này">📩 Đọc OTP</button>
-              <button type="button" class="btn btn-xs btn-secondary" onclick="changeCliAccountPassword('${escapeJsAttr(a.id)}', '${escapeJsAttr(displayEmail)}')">🔑 Đổi mật khẩu</button>
+              ${a.accountEmail ? `<button type="button" class="btn btn-xs btn-secondary" onclick="openCloudLinkForGmail('${escapeJsAttr(a.id)}', '${escapeJsAttr(a.accountEmail)}')">☁️ Drive &amp; Kênh</button>` : ''}
+              <button type="button" class="btn btn-xs btn-secondary" onclick="changeCliAccountPassword('${escapeJsAttr(a.id)}', '${escapeJsAttr(displayEmail)}')">🔑 Đổi pass</button>
               <button type="button" class="btn btn-xs btn-ghost" onclick="toggleCliAccount('${escapeHtml(a.id)}', ${!a.enabled})">${a.enabled ? '⏸ Tạm ngưng' : '▶ Bật lại'}</button>
               <button type="button" class="btn btn-danger-xs" onclick="deleteCliAccount('${escapeHtml(a.id)}')">Xoá</button>
             </div>
@@ -22040,6 +22059,225 @@ function initObsidianAndHarnessListeners() {
 document.getElementById('btn-ap-sync-accounts-devices')?.addEventListener('click', () => window.syncAccountsToAllDevices());
 setInterval(() => pollAuthAssistSessions(), 6000);
 pollAuthAssistSessions();
+
+// =========================================================================
+// Guided Account Manual Setup, 2-Step App Password & Connection Test Modal
+// =========================================================================
+let activeSetupAccountId = '';
+
+function renderAccountSetupTestResults(result = null) {
+  const verdictEl = document.getElementById('acc-setup-test-verdict');
+  const listEl = document.getElementById('acc-setup-test-results');
+  if (!verdictEl || !listEl) return;
+
+  if (!result) {
+    verdictEl.className = 'acc-setup-verdict mt-8';
+    verdictEl.innerHTML = 'Bấm nút <strong>🧪 Test kết nối tài khoản ngay</strong> để kiểm tra trực tiếp IMAP App Password, Gmail OAuth2, phiên CLI và Trình duyệt tự động.';
+    listEl.innerHTML = '';
+    return;
+  }
+
+  const stCls = result.overallStatus === 'ok'
+    ? 'is-ok'
+    : (result.overallStatus === 'error' ? 'is-error' : 'is-warn');
+  verdictEl.className = `acc-setup-verdict mt-8 ${stCls}`;
+  const timeStr = result.checkedAt ? new Date(result.checkedAt).toLocaleTimeString('vi-VN') : '';
+  verdictEl.innerHTML = `<div><strong>${escapeHtml(result.summary || '')}</strong></div>${timeStr ? `<div class="muted small-text mt-4">Kiểm tra lúc ${escapeHtml(timeStr)}</div>` : ''}`;
+
+  const checks = Array.isArray(result.checks) ? result.checks : [];
+  listEl.innerHTML = checks.map((ck) => {
+    const ic = ck.status === 'ok' ? '✅' : (ck.status === 'error' ? '❌' : (ck.status === 'info' ? 'ℹ️' : '⚠️'));
+    let fixBtn = '';
+    if (ck.actionHint === 'app-password') {
+      fixBtn = `<a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-secondary">🗝️ Tạo App Pass</a>`;
+    } else if (ck.actionHint === 'oauth') {
+      fixBtn = `<button type="button" class="btn btn-xs btn-secondary" onclick="document.getElementById('btn-acc-setup-cloud-oauth')?.click()">☁️ Kết nối OAuth2</button>`;
+    } else if (ck.actionHint === 'manual-login') {
+      fixBtn = `<button type="button" class="btn btn-xs btn-secondary" onclick="document.getElementById('btn-acc-setup-manual-login')?.click()">🖥️ Login tay</button>`;
+    }
+    return `
+      <div class="acc-setup-check-row">
+        <div style="min-width:0;">
+          <div><strong>${ic} ${escapeHtml(ck.name)}</strong></div>
+          <div class="muted small-text" style="margin-top:2px;">${escapeHtml(ck.detail || '')}</div>
+        </div>
+        ${fixBtn ? `<div style="flex-shrink:0;">${fixBtn}</div>` : ''}
+      </div>`;
+  }).join('');
+}
+
+window.openAccountSetupModal = function (accountId) {
+  const modal = document.getElementById('account-setup-modal');
+  const acc = (meshData?.aiPool?.cliAccounts || []).find((a) => a.id === accountId);
+  if (!modal || !acc) return showToast('⚠️ Không tìm thấy thông tin tài khoản.');
+
+  activeSetupAccountId = acc.id;
+  const emailLabel = acc.accountEmail || acc.label || acc.id;
+  const emailEl = document.getElementById('acc-setup-email-label');
+  const engEl = document.getElementById('acc-setup-engine-badge');
+  const appPassBadge = document.getElementById('acc-setup-app-pass-badge');
+  const appPassInput = document.getElementById('acc-setup-app-pass');
+  const imapInput = document.getElementById('acc-setup-imap-host');
+  const allowOtpChk = document.getElementById('acc-setup-allow-otp');
+  const statusEl = document.getElementById('acc-setup-app-pass-status');
+  const cliSelect = document.getElementById('acc-setup-cli-engine');
+
+  if (emailEl) emailEl.textContent = emailLabel;
+  if (engEl) engEl.textContent = acc.engine === 'all' ? '🌐 Đa CLI' : (acc.engine || 'CLI');
+  if (appPassBadge) {
+    appPassBadge.className = `pill ${acc.hasGmailAppPassword ? 'pill-ok' : 'pill-busy'}`;
+    appPassBadge.textContent = acc.hasGmailAppPassword ? '✅ Đã có App Password' : '⚠️ Chưa có App Password';
+  }
+  if (appPassInput) appPassInput.value = '';
+  if (imapInput) imapInput.value = acc.imapHost || 'imap.gmail.com';
+  if (allowOtpChk) allowOtpChk.checked = acc.allowAiOtpRead !== false;
+  if (statusEl) {
+    statusEl.textContent = acc.hasGmailAppPassword
+      ? 'App Password đã được mã hóa AES-256-GCM tại máy. Chỉ nhập lại nếu bạn muốn thay mã 16 ký tự mới.'
+      : 'Chưa có Gmail App Password — hãy làm theo Bước 1 và dán 16 ký tự vào ô trên rồi bấm Lưu.';
+  }
+  if (cliSelect && acc.engine && acc.engine !== 'all') {
+    cliSelect.value = acc.engine;
+  }
+
+  renderAccountSetupTestResults(acc.lastConnectionTest || null);
+  modal.classList.remove('hidden');
+};
+
+window.closeAccountSetupModal = function () {
+  document.getElementById('account-setup-modal')?.classList.add('hidden');
+};
+
+window.saveAccountSetupAppPassword = async function () {
+  if (!activeSetupAccountId) return;
+  const appPass = (document.getElementById('acc-setup-app-pass')?.value || '').trim();
+  const imapHost = (document.getElementById('acc-setup-imap-host')?.value || 'imap.gmail.com').trim();
+  const allowAiOtpRead = document.getElementById('acc-setup-allow-otp')?.checked !== false;
+  const statusEl = document.getElementById('acc-setup-app-pass-status');
+
+  if (statusEl) statusEl.textContent = '⏳ Đang mã hóa & lưu App Password...';
+  try {
+    const res = await slotApiFetch(`/api/ai-pool/accounts/${encodeURIComponent(activeSetupAccountId)}/app-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gmailAppPassword: appPass, imapHost, allowAiOtpRead })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) {
+      if (statusEl) statusEl.textContent = `❌ ${out.error || 'Lỗi lưu App Password'}`;
+      return showToast(`❌ ${out.error || 'Lỗi lưu App Password'}`);
+    }
+    const appPassInput = document.getElementById('acc-setup-app-pass');
+    const appPassBadge = document.getElementById('acc-setup-app-pass-badge');
+    if (appPassInput) appPassInput.value = '';
+    if (appPassBadge) {
+      appPassBadge.className = 'pill pill-ok';
+      appPassBadge.textContent = '✅ Đã có App Password';
+    }
+    if (statusEl) statusEl.textContent = '✅ Đã lưu App Password! Đang tự động test kết nối...';
+    showToast('✅ Đã lưu Gmail App Password (AES-256)! Đang chạy Test kết nối...');
+    await fetchMesh();
+    await window.testAccountConnection(activeSetupAccountId, out.account?.accountEmail || '', { openModal: true });
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `❌ ${err.message}`;
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.testAccountConnection = async function (accountId, emailLabel = '', { openModal = false } = {}) {
+  if (!accountId) return;
+  if (openModal) {
+    const modal = document.getElementById('account-setup-modal');
+    if (modal && (modal.classList.contains('hidden') || activeSetupAccountId !== accountId)) {
+      window.openAccountSetupModal(accountId);
+    }
+  }
+  const verdictEl = document.getElementById('acc-setup-test-verdict');
+  if (verdictEl && activeSetupAccountId === accountId) {
+    verdictEl.className = 'acc-setup-verdict mt-8';
+    verdictEl.textContent = `⏳ Đang kiểm tra kết nối IMAP, Gmail OAuth2, phiên CLI & Trình duyệt cho ${emailLabel || accountId}...`;
+  }
+  showToast(`🧪 Đang test kết nối cho ${emailLabel || accountId}...`);
+  try {
+    const res = await slotApiFetch(`/api/ai-pool/accounts/${encodeURIComponent(accountId)}/test-connection`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) {
+      if (verdictEl && activeSetupAccountId === accountId) {
+        verdictEl.className = 'acc-setup-verdict mt-8 is-error';
+        verdictEl.textContent = `❌ ${out.error || 'Lỗi kiểm tra kết nối'}`;
+      }
+      return showToast(`❌ ${out.error || 'Lỗi test kết nối'}`);
+    }
+    if (activeSetupAccountId === accountId) {
+      renderAccountSetupTestResults(out.result);
+    }
+    showToast(out.result?.summary || '✅ Đã test kết nối xong.');
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi test kết nối: ${err.message}`);
+  }
+};
+
+function initAccountSetupModalListeners() {
+  const modal = document.getElementById('account-setup-modal');
+  document.getElementById('btn-acc-setup-close')?.addEventListener('click', window.closeAccountSetupModal);
+  modal?.addEventListener('click', (e) => {
+    if (e.target === modal) window.closeAccountSetupModal();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && modal && !modal.classList.contains('hidden')) {
+      window.closeAccountSetupModal();
+    }
+  });
+  document.getElementById('btn-acc-setup-save-app-pass')?.addEventListener('click', window.saveAccountSetupAppPassword);
+  document.getElementById('btn-acc-setup-run-test')?.addEventListener('click', () => {
+    if (!activeSetupAccountId) return;
+    const acc = (meshData?.aiPool?.cliAccounts || []).find((a) => a.id === activeSetupAccountId);
+    window.testAccountConnection(activeSetupAccountId, acc?.accountEmail || acc?.label || '', { openModal: true });
+  });
+  document.getElementById('btn-acc-setup-manual-login')?.addEventListener('click', async () => {
+    if (!activeSetupAccountId) return;
+    const targetEngine = document.getElementById('acc-setup-cli-engine')?.value || '';
+    showToast('🖥️ Đang mở cửa sổ Login tay cho CLI...');
+    const res = await slotApiFetch(`/api/ai-pool/accounts/${encodeURIComponent(activeSetupAccountId)}/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetEngine })
+    });
+    const data = await res.json().catch(() => ({}));
+    showToast(res.ok ? `✅ Đã mở cửa sổ Login (${data.engine || targetEngine || 'CLI'})!` : `❌ ${data.error || 'Không mở được'}`);
+    fetchMesh();
+  });
+  document.getElementById('btn-acc-setup-autopilot')?.addEventListener('click', () => {
+    if (!activeSetupAccountId) return;
+    const acc = (meshData?.aiPool?.cliAccounts || []).find((a) => a.id === activeSetupAccountId);
+    const targetEngine = document.getElementById('acc-setup-cli-engine')?.value || '';
+    window.startCliAutoPilotForAccount(activeSetupAccountId, acc?.accountEmail || acc?.label || '', targetEngine);
+  });
+  document.getElementById('btn-acc-setup-cloud-oauth')?.addEventListener('click', () => {
+    if (!activeSetupAccountId) return;
+    const acc = (meshData?.aiPool?.cliAccounts || []).find((a) => a.id === activeSetupAccountId);
+    if (!acc?.accountEmail) return showToast('⚠️ Tài khoản chưa có địa chỉ Email.');
+    window.closeAccountSetupModal();
+    window.openCloudLinkForGmail(acc.id, acc.accountEmail);
+  });
+  document.getElementById('btn-acc-setup-phone-verify')?.addEventListener('click', () => {
+    if (!activeSetupAccountId) return;
+    const acc = (meshData?.aiPool?.cliAccounts || []).find((a) => a.id === activeSetupAccountId);
+    window.startAuthAssistForAccount(activeSetupAccountId, acc?.accountEmail || acc?.label || '');
+  });
+  document.getElementById('btn-acc-setup-read-otp')?.addEventListener('click', () => {
+    if (!activeSetupAccountId) return;
+    const acc = (meshData?.aiPool?.cliAccounts || []).find((a) => a.id === activeSetupAccountId);
+    window.readOtpForAccount(activeSetupAccountId, acc?.accountEmail || acc?.label || '');
+  });
+}
+
+initAccountSetupModalListeners();
 
 // Initialize modular sidebar & enforce clean initial tab isolation (supports permalink slugs & ?tab=... deep-links!)
 initGlobalModalClickHardening();

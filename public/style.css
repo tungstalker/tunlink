@@ -5669,6 +5669,49 @@ html[data-theme="light"] .fb-reply-form input { background: #f8fafc; }
 .auth-assist-banner-main { font-size: 0.84rem; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .ap-auth-assist-panel { display: flex; flex-direction: column; gap: 6px; }
 
+.acc-setup-dialog { max-width: 780px; width: min(95vw, 780px); max-height: 90vh; overflow-y: auto; }
+.acc-setup-steps { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.acc-setup-step {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.25));
+  background: var(--surface-subtle, rgba(15, 23, 42, 0.55));
+}
+html[data-theme="light"] .acc-setup-step { background: #f8fafc; }
+.acc-setup-step-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.acc-setup-ol { margin: 8px 0 0 18px; padding: 0; font-size: 0.82rem; color: var(--muted); line-height: 1.5; }
+.acc-setup-form-grid { display: grid; grid-template-columns: 2fr 1fr; gap: 10px; }
+.acc-setup-form-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; }
+.acc-setup-form-grid input { padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border); background: rgba(7, 11, 20, 0.65); color: var(--text); }
+html[data-theme="light"] .acc-setup-form-grid input { background: #ffffff; }
+.acc-setup-form-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.acc-setup-cli-row { display: flex; flex-direction: column; gap: 8px; }
+.acc-setup-verdict {
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(148, 163, 184, 0.08);
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
+.acc-setup-verdict.is-ok { border-color: rgba(16, 185, 129, 0.55); background: rgba(16, 185, 129, 0.12); }
+.acc-setup-verdict.is-error { border-color: rgba(239, 68, 68, 0.55); background: rgba(239, 68, 68, 0.12); }
+.acc-setup-verdict.is-warn { border-color: rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.12); }
+.acc-setup-test-results { display: flex; flex-direction: column; gap: 6px; }
+.acc-setup-check-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.2));
+  background: rgba(15, 23, 42, 0.4);
+  font-size: 0.81rem;
+}
+html[data-theme="light"] .acc-setup-check-row { background: #ffffff; }
+@media (max-width: 640px) { .acc-setup-form-grid { grid-template-columns: 1fr; } }
+
 .home-engine-rec-banner {
   margin-bottom: 8px;
   padding: 7px 11px;

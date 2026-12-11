@@ -1367,6 +1367,7 @@ export class AiPoolManager {
         hasSessionFiles,
         autoSetupDone: Boolean(a.autoSetupDone),
         lastIntegrationCheck: a.lastIntegrationCheck || null,
+        lastConnectionTest: a.lastConnectionTest || null,
         platforms,
         autoDisabledGemini: Boolean(a.autoDisabledGemini),
         planTier: a.planTier || 'auto',
@@ -2581,6 +2582,73 @@ export class AiPoolManager {
       ok: true,
       account: this.getPublicState().cliAccounts.find((a) => a.id === accountId)
     };
+  }
+
+  // Update / Save Gmail App Password (16-char 2FA app password) & IMAP OTP settings
+  updateAccountAppPassword(accountId, { gmailAppPassword = '', imapHost = undefined, imapPort = undefined, allowAiOtpRead = undefined } = {}) {
+    const account = this.vault.cliAccounts.find((a) => a.id === accountId);
+    if (!account) throw new Error('Không tìm thấy tài khoản.');
+    const cleanAppPass = String(gmailAppPassword || '').replace(/\s+/g, '').trim();
+    if (cleanAppPass) {
+      if (cleanAppPass.length < 8) {
+        throw new Error('Gmail App Password phải có đủ 16 ký tự (hoặc tối thiểu 8 ký tự cho máy chủ IMAP khác).');
+      }
+      account.gmailAppPasswordEnc = encryptSecret(cleanAppPass);
+    } else if (!account.gmailAppPasswordEnc) {
+      throw new Error('Vui lòng nhập Gmail App Password 16 ký tự.');
+    }
+    if (imapHost !== undefined && String(imapHost).trim()) {
+      account.imapHost = String(imapHost).trim();
+    }
+    if (imapPort !== undefined && Number(imapPort) > 0) {
+      account.imapPort = Math.max(1, Math.min(65535, Number(imapPort) || 993));
+    }
+    if (allowAiOtpRead !== undefined) {
+      account.allowAiOtpRead = Boolean(allowAiOtpRead);
+    }
+    this.save();
+    this.recordLog({
+      kind: 'app-password-update',
+      engine: account.engine,
+      target: account.accountEmail || account.label,
+      status: 'ok',
+      message: `🗝️ Đã lưu và mã hóa AES-256-GCM Gmail App Password cho ${account.accountEmail || account.label}`
+    });
+    return {
+      ok: true,
+      account: this.getPublicState().cliAccounts.find((a) => a.id === accountId)
+    };
+  }
+
+  // Persist sanitized connection test verdict & checklist on the account card
+  recordAccountConnectionTest(accountId, result) {
+    const account = this.vault.cliAccounts.find((a) => a.id === accountId);
+    if (!account || !result) return null;
+    account.lastConnectionTest = {
+      checkedAt: result.checkedAt || new Date().toISOString(),
+      overallStatus: result.overallStatus || 'needs-setup',
+      mailReady: Boolean(result.mailReady),
+      cliReady: Boolean(result.cliReady),
+      summary: String(result.summary || '').slice(0, 300),
+      checks: Array.isArray(result.checks)
+        ? result.checks.map((c) => ({
+            id: String(c.id || ''),
+            name: String(c.name || ''),
+            status: String(c.status || 'info'),
+            detail: String(c.detail || '').slice(0, 300),
+            actionHint: String(c.actionHint || '')
+          }))
+        : []
+    };
+    this.save();
+    this.recordLog({
+      kind: 'connection-test',
+      engine: account.engine,
+      target: account.accountEmail || account.label,
+      status: result.overallStatus === 'ok' ? 'ok' : (result.overallStatus === 'error' ? 'error' : 'warning'),
+      message: `🧪 Test kết nối (${account.accountEmail || account.label}): ${account.lastConnectionTest.summary}`
+    });
+    return account.lastConnectionTest;
   }
 
   /**

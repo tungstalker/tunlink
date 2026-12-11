@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { extractOtpFromEmailText, parseImapFetchBlocks, readLatestOtpForAccount } from '../src/email-otp-reader.mjs';
+import { extractOtpFromEmailText, parseImapFetchBlocks, readLatestOtpForAccount, runAccountConnectionTest } from '../src/email-otp-reader.mjs';
 import { AuthAssistManager } from '../src/auth-assist.mjs';
 import { AiPoolManager } from '../src/ai-pool.mjs';
 import { buildAuthOtpPromptBlock } from '../src/swarm.mjs';
@@ -337,4 +337,84 @@ test('buildAuthOtpPromptBlock includes CloudHub Gmail OAuth2 channels and emits 
   assert.match(promptBlock, /cli@gmail\.com/);
   assert.match(promptBlock, /\[read-otp\]/);
   assert.match(promptBlock, /\[phone-verify\]/);
+});
+
+test('AiPoolManager.updateAccountAppPassword saves encrypted 16-char App Password and rejects short passwords', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-apppass-'));
+  try {
+    const pool = new AiPoolManager({ vaultPath: path.join(tmpDir, 'pool.vault.json'), isTest: true });
+    const created = pool.upsertCliAccount({
+      id: 'acc-app-pass-test',
+      engine: 'gemini',
+      accountEmail: 'tester@gmail.com'
+    });
+    assert.equal(created.hasGmailAppPassword, false);
+
+    assert.throws(() => pool.updateAccountAppPassword(created.id, { gmailAppPassword: '123' }), /16 ký tự/);
+
+    const updated = pool.updateAccountAppPassword(created.id, {
+      gmailAppPassword: 'abcd efgh ijkl mnop',
+      imapHost: 'imap.gmail.com',
+      allowAiOtpRead: true
+    });
+    assert.equal(updated.ok, true);
+    assert.equal(updated.account.hasGmailAppPassword, true);
+    assert.equal(updated.account.allowAiOtpRead, true);
+
+    const creds = pool.getAccountCredentialsForTrustedUse(created.id);
+    assert.equal(creds.gmailAppPassword, 'abcdefghijklmnop');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('runAccountConnectionTest checks IMAP, Gmail OAuth2, CLI session, and Browser CDP with actionable hints', async () => {
+  const okRes = await runAccountConnectionTest({
+    creds: { accountEmail: 'good@gmail.com', gmailAppPassword: 'abcd efgh ijkl mnop', imapHost: 'imap.gmail.com', imapPort: 993 },
+    accountPublic: { accountEmail: 'good@gmail.com', hasSessionFiles: true },
+    browserAgent: { getStatus: () => ({ preferredBackend: 'cdp-chromium', backends: { cdpChromium: { available: true, executablePath: '/usr/bin/chromium' } } }) },
+    imapFetcher: async () => [{ from: 'Google', subject: 'Test', date: new Date().toISOString() }]
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.mailReady, true);
+  assert.equal(okRes.cliReady, true);
+  assert.equal(okRes.overallStatus, 'ok');
+
+  const authFailRes = await runAccountConnectionTest({
+    creds: { accountEmail: 'bad@gmail.com', gmailAppPassword: 'wrongpassword123', imapHost: 'imap.gmail.com', imapPort: 993 },
+    accountPublic: { accountEmail: 'bad@gmail.com', hasSessionFiles: false },
+    imapFetcher: async () => { throw new Error('IMAP T1 failed: T1 NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)'); }
+  });
+  assert.equal(authFailRes.mailReady, false);
+  assert.equal(authFailRes.overallStatus, 'error');
+  const imapCheck = authFailRes.checks.find((c) => c.id === 'imap');
+  assert.equal(imapCheck.status, 'error');
+  assert.equal(imapCheck.actionHint, 'app-password');
+  assert.match(imapCheck.detail, /Xác minh 2 bước.*App Password 16 ký tự/i);
+
+  const oauthRes = await runAccountConnectionTest({
+    creds: { accountEmail: 'oauth@gmail.com' },
+    accountPublic: { accountEmail: 'oauth@gmail.com', hasSessionFiles: true },
+    cloudHub: {
+      vault: { channels: [{ id: 'ch-1', kind: 'gmail', enabled: true, config: { email: 'oauth@gmail.com' } }], drives: [] },
+      listRecentGmailMessages: async () => ({ ok: true, messages: [{ id: 'm1' }] })
+    }
+  });
+  assert.equal(oauthRes.mailReady, true);
+  assert.equal(oauthRes.overallStatus, 'ok');
+});
+
+test('Server, HTML modal, and UI wire guided App Password popup and 1-click connection test', () => {
+  const serverJs = fs.readFileSync(path.join(ROOT_DIR, 'src/server.mjs'), 'utf8');
+  const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public/index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public/app.js'), 'utf8');
+
+  assert.match(serverJs, /\/app-password/);
+  assert.match(serverJs, /\/test-connection/);
+  assert.match(indexHtml, /id="account-setup-modal"/);
+  assert.match(indexHtml, /myaccount\.google\.com\/apppasswords/);
+  assert.match(indexHtml, /id="btn-acc-setup-run-test"/);
+  assert.match(appJs, /openAccountSetupModal/);
+  assert.match(appJs, /saveAccountSetupAppPassword/);
+  assert.match(appJs, /testAccountConnection/);
 });

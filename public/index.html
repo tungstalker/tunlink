@@ -4991,6 +4991,99 @@
     </div>
   </div>
 
+  <!-- Account Manual Setup, 2-Step App Password & Connection Test Guided Modal -->
+  <div id="account-setup-modal" class="editor-modal hidden" style="z-index:2750;">
+    <div class="rdp-dialog acc-setup-dialog">
+      <div class="editor-head">
+        <div style="min-width:0;">
+          <strong>🛡️ Hướng dẫn thao tác tay, Cấp App Password 2 bước &amp; Test tài khoản</strong>
+          <div class="proj-path">
+            Tài khoản: <strong id="acc-setup-email-label">...</strong>
+            • <span id="acc-setup-engine-badge" class="pill pill-blue">all</span>
+          </div>
+        </div>
+        <button type="button" id="btn-acc-setup-close" class="btn btn-danger-xs">✖ Đóng</button>
+      </div>
+
+      <div class="acc-setup-steps">
+        <!-- Step 1: Manual Google 2FA & App Password -->
+        <section class="acc-setup-step">
+          <div class="acc-setup-step-head">
+            <strong>🔐 Bước 1: Bật Xác minh 2 bước &amp; Tạo Gmail App Password 16 ký tự (Thao tác tay)</strong>
+            <span id="acc-setup-app-pass-badge" class="pill pill-busy">Chưa kiểm tra</span>
+          </div>
+          <ol class="acc-setup-ol">
+            <li>Google chặn mật khẩu đăng nhập thường khi đọc Mail/OTP qua IMAP — bạn cần bật <strong>Xác minh 2 bước</strong> rồi tạo <strong>App Password (16 ký tự)</strong>.</li>
+            <li>Bấm trực tiếp 1 trong 2 nút dưới đây để mở trang Google của đúng tài khoản này:</li>
+          </ol>
+          <div class="btn-group mt-8" style="flex-wrap:wrap;">
+            <a href="https://myaccount.google.com/security" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-secondary">🔐 1. Mở Bảo mật Google (Bật 2 bước)</a>
+            <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-primary">🗝️ 2. Mở trang tạo App Password 16 ký tự</a>
+          </div>
+          <div class="acc-setup-form-grid mt-10">
+            <label>
+              <span>Dán Gmail App Password 16 ký tự</span>
+              <input id="acc-setup-app-pass" type="password" placeholder="VD: abcd efgh ijkl mnop" autocomplete="off" />
+            </label>
+            <label>
+              <span>IMAP Host</span>
+              <input id="acc-setup-imap-host" type="text" value="imap.gmail.com" placeholder="imap.gmail.com" />
+            </label>
+          </div>
+          <div class="acc-setup-form-actions mt-8">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="acc-setup-allow-otp" checked />
+              <span>📩 Cho phép AI &amp; TunLink tự đọc Email lấy OTP</span>
+            </label>
+            <button type="button" id="btn-acc-setup-save-app-pass" class="btn btn-primary btn-xs">💾 Lưu App Password (AES-256)</button>
+          </div>
+          <div id="acc-setup-app-pass-status" class="muted small-text mt-6"></div>
+        </section>
+
+        <!-- Step 2: Direct Manual / Auto-Pilot CLI & Cloud OAuth Buttons -->
+        <section class="acc-setup-step">
+          <div class="acc-setup-step-head">
+            <strong>🖐️ Bước 2: Thao tác tay đăng nhập CLI / Cloud / Xác minh thiết bị</strong>
+          </div>
+          <p class="muted small-text" style="margin:4px 0 8px;">
+            Local AI (Ollama / Basalt / Strata) <strong>không cần</strong> bước này. Chỉ bấm khi bạn muốn cấp phiên đăng nhập cho Cloud CLI (Gemini / Claude / Codex / Antigravity) hoặc gắn Gmail/Drive OAuth2:
+          </p>
+          <div class="acc-setup-cli-row">
+            <label style="display:flex;align-items:center;gap:6px;font-size:0.82rem;">
+              <span>CLI mục tiêu:</span>
+              <select id="acc-setup-cli-engine" style="padding:4px 8px;border-radius:8px;">
+                <option value="gemini">Gemini CLI</option>
+                <option value="claude">Claude Code</option>
+                <option value="codex">Codex CLI</option>
+                <option value="agy">Antigravity (agy)</option>
+                <option value="opencode">OpenCode</option>
+              </select>
+            </label>
+            <div class="btn-group" style="flex-wrap:wrap;">
+              <button type="button" id="btn-acc-setup-manual-login" class="btn btn-xs btn-primary">🖥️ Mở cửa sổ Login tay</button>
+              <button type="button" id="btn-acc-setup-autopilot" class="btn btn-xs btn-accent">🤖 Chạy Auto-Pilot Login</button>
+              <button type="button" id="btn-acc-setup-cloud-oauth" class="btn btn-xs btn-secondary">☁️ Kết nối Gmail &amp; Drive OAuth2</button>
+              <button type="button" id="btn-acc-setup-phone-verify" class="btn btn-xs btn-secondary">📱 Gửi xác minh lên ĐT</button>
+              <button type="button" id="btn-acc-setup-read-otp" class="btn btn-xs btn-secondary">📩 Đọc thử OTP ngay</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Step 3: Live Account Connection Test -->
+        <section class="acc-setup-step">
+          <div class="acc-setup-step-head">
+            <strong>🧪 Bước 3: Test kiểm tra tài khoản đã kết nối ổn chưa</strong>
+            <button type="button" id="btn-acc-setup-run-test" class="btn btn-primary btn-xs">🧪 Test kết nối tài khoản ngay</button>
+          </div>
+          <div id="acc-setup-test-verdict" class="acc-setup-verdict mt-8">
+            Bấm nút <strong>🧪 Test kết nối tài khoản ngay</strong> để kiểm tra trực tiếp IMAP App Password, Gmail OAuth2, phiên CLI và Trình duyệt tự động.
+          </div>
+          <div id="acc-setup-test-results" class="acc-setup-test-results mt-8"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+
   <!-- Software Download Center Modal (Windows / Ubuntu-Linux / macOS / Android) -->
   <div id="software-download-modal" class="editor-modal hidden" style="z-index:2700;">
     <div class="rdp-dialog sw-dl-dialog">

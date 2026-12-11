@@ -263,7 +263,7 @@ import { CustomizationManager } from './customizations.mjs';
 import { LocalAiSkillManager } from './local-ai-skills.mjs';
 import { analyzeProjectDependencyMatrix } from './project-matrix.mjs';
 import { FeedbackForumManager } from './feedback-forum.mjs';
-import { readLatestOtpForAccount } from './email-otp-reader.mjs';
+import { readLatestOtpForAccount, runAccountConnectionTest } from './email-otp-reader.mjs';
 import { AuthAssistManager } from './auth-assist.mjs';
 import { BrowserAgentManager } from './browser-agent.mjs';
 import { CliAutoPilotManager } from './cli-autopilot.mjs';
@@ -285,7 +285,7 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.18.77';
+let APP_VERSION = '5.18.78';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -8511,6 +8511,43 @@ async function handleRequest(req, res) {
           return sendJson(res, 200, { ...out, aiPool: aiPool.getPublicState() });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname.startsWith('/api/ai-pool/accounts/') && pathname.endsWith('/app-password')) {
+        const id = decodeURIComponent(pathname.slice('/api/ai-pool/accounts/'.length, -'/app-password'.length));
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const out = aiPool.updateAccountAppPassword(id, {
+            gmailAppPassword: body.gmailAppPassword ?? body.appPassword ?? '',
+            imapHost: body.imapHost,
+            imapPort: body.imapPort,
+            allowAiOtpRead: body.allowAiOtpRead
+          });
+          return sendJson(res, 200, { ...out, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname.startsWith('/api/ai-pool/accounts/') && pathname.endsWith('/test-connection')) {
+        const id = decodeURIComponent(pathname.slice('/api/ai-pool/accounts/'.length, -'/test-connection'.length));
+        try {
+          const creds = aiPool.getAccountCredentialsForTrustedUse(id);
+          const accountPublic = aiPool.getPublicState().cliAccounts.find((a) => a.id === id) || null;
+          if (!creds || !accountPublic) {
+            return sendJson(res, 404, { ok: false, error: 'Không tìm thấy tài khoản.' });
+          }
+          const companionResult = await aiPool.testCompanionIntegrations(id, { cloudHub }).catch(() => null);
+          const result = await runAccountConnectionTest({
+            creds,
+            accountPublic,
+            cloudHub,
+            browserAgent,
+            companionResult
+          });
+          aiPool.recordAccountConnectionTest(id, result);
+          return sendJson(res, 200, { ok: true, result, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi kiểm tra kết nối tài khoản.' });
         }
       }
       if (req.method === 'POST' && pathname.startsWith('/api/ai-pool/accounts/') && pathname.endsWith('/credentials')) {
