@@ -19929,8 +19929,13 @@ async function triggerQuickJoinCurrentSwarm() {
       existingId && (meshData?.nodes || []).some((n) => n?.nodeId === existingId && n?.deviceType === 'browser')
     );
 
-    if ((detectedAgent?.localBaseUrl && detectedAgent.nodeId !== meshData?.selfNodeId) || alreadyJoinedAsBrowser) {
-      const localBase = detectedAgent?.localBaseUrl || 'http://127.0.0.1:48788';
+    let probedAgent = detectedAgent;
+    if (!probedAgent?.localBaseUrl) {
+      try { probedAgent = await probeLocalTunLinkAgent(getCandidateLocalAgentPorts()); } catch { probedAgent = null; }
+    }
+    const hasDesktopAgent = Boolean(probedAgent?.localBaseUrl && probedAgent.nodeId !== meshData?.selfNodeId);
+    if (hasDesktopAgent) {
+      const localBase = probedAgent.localBaseUrl;
       const hubUrl = window.location.origin;
       const hubName = meshData?.self?.nodeName || lastLoginSession?.nodeName || window.location.host;
       const hubNodeId = meshData?.selfNodeId || lastLoginSession?.nodeId || '';
@@ -19947,6 +19952,11 @@ async function triggerQuickJoinCurrentSwarm() {
           tok = invData.invite?.token || invData.token || '';
         }
       } catch {}
+      if (!tok) {
+        showToast('Không tạo được lời mời ghép máy. Mở hộp thoại Join Swarm để ghép thủ công.');
+        openJoinSwarmModal();
+        return;
+      }
       const qs = new URLSearchParams({ hubUrl, hubName, hubNodeId });
       if (tok) {
         qs.set('invite', tok);
@@ -19959,6 +19969,12 @@ async function triggerQuickJoinCurrentSwarm() {
         window.open(joinUrl, '_blank');
       }
       showToast('⚡ Đang kết nối Full Desktop Agent vào Swarm...');
+      return;
+    }
+
+    if (alreadyJoinedAsBrowser) {
+      showToast('Máy này đang ở dạng Trình duyệt và chưa chạy TunLink Desktop Agent (127.0.0.1:48788). Cài/mở app TunLink trên máy rồi bấm lại.');
+      openJoinSwarmModal();
       return;
     }
 
