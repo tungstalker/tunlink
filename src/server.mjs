@@ -301,7 +301,7 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.19.1';
+let APP_VERSION = '5.19.2';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -15704,6 +15704,7 @@ async function handleRequest(req, res) {
         const result = await swarm.callNodeAi({
           targetNodeId: body.targetNodeId || config.nodeId,
           engine: body.engine || 'local-ai',
+          pinEngine: true,
           model: body.model || '',
           messages: Array.isArray(body.messages) ? body.messages : [],
           prompt: body.prompt || body.instruction || ''
@@ -17248,12 +17249,16 @@ async function handleRequest(req, res) {
           const key = await getStrataLocalApiKey().catch(() => '');
           if (key) headers.Authorization = `Bearer ${key}`;
         }
+        // Nạp model lần đầu (nhất là model 20-35B phải tràn sang CPU) có thể mất
+        // vài phút. Mức 90s cố định làm request Magnitude/Basalt đầu tiên báo
+        // "fetch failed" dù engine vẫn khoẻ. Cho hạn mức rộng hơn và báo lỗi rõ.
+        const engineTimeoutMs = engine === 'magnitude' ? 600000 : 300000;
         try {
           const upstream = await fetch(endpoint, {
             method: 'POST',
             headers,
             body: JSON.stringify({ model, temperature: 0.2, messages }),
-            signal: AbortSignal.timeout(90000)
+            signal: AbortSignal.timeout(engineTimeoutMs)
           });
           const rawText = await upstream.text();
           if (!upstream.ok) {
@@ -17264,6 +17269,16 @@ async function handleRequest(req, res) {
           const reply = String(data.choices?.[0]?.message?.content || data.message?.content || '').trim();
           return sendJson(res, 200, { ok: true, engine, model: data.model || model, reply });
         } catch (err) {
+          const timedOut = err && (err.name === 'TimeoutError' || /aborted due to timeout/i.test(String(err.message)));
+          if (timedOut) {
+            return sendJson(res, 504, {
+              ok: false,
+              engine,
+              model,
+              timeoutMs: engineTimeoutMs,
+              error: `${engine} chưa trả lời trong ${Math.round(engineTimeoutMs / 1000)}s (model có thể đang nạp lần đầu).`
+            });
+          }
           return sendJson(res, 502, { ok: false, error: err.message });
         }
       }

@@ -2482,7 +2482,7 @@ export class SwarmOrchestrator {
     this.localEngineCooldown.delete(`${nodeId}:${engine}`);
   }
 
-  async callNodeAi({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], signal = null, onDelta = null }) {
+  async callNodeAi({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], signal = null, onDelta = null, pinEngine = false }) {
     const cfg = this.getConfig();
     const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
     if (!resolved) throw new Error(`Không tìm thấy máy AI: ${targetNodeId}`);
@@ -2490,7 +2490,7 @@ export class SwarmOrchestrator {
     // Parallel Local AI: when several engines are enabled on the same machine,
     // rotate requests between them so two engines actually serve at the same time
     // instead of only using one and leaving the rest of the machine idle.
-    if (['local-ai', 'strata', 'basalt', 'magnitude'].includes(engine)) {
+    if (!pinEngine && ['local-ai', 'strata', 'basalt', 'magnitude'].includes(engine)) {
       const prefLocal = String(resolved.node?.preferredLocalEngine || cfg.preferredLocalEngine || 'auto').toLowerCase();
       const cursorKey = String(resolved.isSelf ? cfg.nodeId : resolved.node.nodeId || targetNodeId || '');
       const now = Date.now();
@@ -2666,7 +2666,7 @@ export class SwarmOrchestrator {
             resolved,
             model: useModel,
             messages: chatMessages,
-            timeoutMs: 90000
+            timeoutMs: 320000
           });
           this.matrix?.endFlow(flowId, { status: 'done', model: `Basalt AI: ${data.model || useModel}` });
           this.clearLocalEngineFailure(targetId, 'basalt');
@@ -2679,7 +2679,7 @@ export class SwarmOrchestrator {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ model: useModel, temperature: 0.2, messages: chatMessages }),
-            signal: AbortSignal.timeout(90000)
+            signal: AbortSignal.timeout(320000)
           });
           const rawText = await res.text();
           if (!res.ok) throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 220)}`);
@@ -2741,7 +2741,7 @@ export class SwarmOrchestrator {
             resolved,
             model: useModel,
             messages: chatMessages,
-            timeoutMs: 120000
+            timeoutMs: 620000
           });
           this.matrix?.endFlow(flowId, { status: 'done', model: `Magnitude AI: ${data.model || useModel}` });
           this.clearLocalEngineFailure(targetId, 'magnitude');
@@ -2754,7 +2754,7 @@ export class SwarmOrchestrator {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ model: useModel, temperature: 0.2, messages: chatMessages }),
-            signal: AbortSignal.timeout(120000)
+            signal: AbortSignal.timeout(620000)
           });
           const rawText = await res.text();
           if (!res.ok) throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 220)}`);
@@ -2835,7 +2835,7 @@ export class SwarmOrchestrator {
             resolved,
             model: useModel,
             messages: chatMessages,
-            timeoutMs: 90000
+            timeoutMs: 320000
           });
           this.matrix?.endFlow(flowId, { status: 'done', model: `Strata AI: ${data.model || useModel}` });
           this.clearLocalEngineFailure(targetId, 'strata');
@@ -2853,7 +2853,7 @@ export class SwarmOrchestrator {
             method: 'POST',
             headers,
             body: JSON.stringify({ model: useModel, temperature: 0.2, messages: chatMessages }),
-            signal: AbortSignal.timeout(90000)
+            signal: AbortSignal.timeout(320000)
           });
           const rawText = await res.text();
           if (!res.ok) throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 220)}`);
