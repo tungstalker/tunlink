@@ -1690,8 +1690,8 @@
 
       if (Date.now() >= state.demoSparkUntil && state.demoSparkUntil > 0) {
         state.demoSparkUntil = 0;
-        refreshGraphFromState();
         state.rafId = null;
+        refreshGraphFromState();
         setTimeout(() => { try { ensureAnimationLoop(); } catch {} }, 40);
         return;
       }
@@ -1959,6 +1959,8 @@
   function triggerDemoSpark() {
     state.demoSparkUntil = Date.now() + 6500;
     refreshGraphFromState(true);
+    // Bấm "giật điện" phải chạy animation ngay, không chờ watchdog
+    setTimeout(() => { try { ensureAnimationLoop(); } catch {} }, 30);
   }
 
   function refreshGraphFromState(forceRender = false) {
