@@ -367,7 +367,11 @@
     const groupElectric = groupRunning.length > 0 || Number(groupStats.running || 0) > 0;
     const groupCount = Number(groupStats.count || 0);
     const groupToday = Number(groupStats.today || 0);
-    const groupName = (mesh.privateGroups && mesh.privateGroups.length ? mesh.privateGroups[0]?.name : '') || '';
+    const groupList = Array.isArray(topoMeta.privateGroups) && topoMeta.privateGroups.length
+      ? topoMeta.privateGroups
+      : (Array.isArray(mesh.privateGroups) ? mesh.privateGroups : []);
+    const activeGroup = groupList.find((g) => g && g.active) || groupList[0] || null;
+    const groupName = String(activeGroup?.name || '');
     nodes.push({
       id: 'group-api',
       kind: 'api',

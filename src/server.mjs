@@ -306,7 +306,7 @@ import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 
-let APP_VERSION = '5.23.0';
+let APP_VERSION = '5.23.1';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2248,6 +2248,15 @@ function buildMatrixExtras(nodes = [], ecosystemState = null) {
   try {
     quotaGraph = aiPool.buildCliQuotaGraph({ nodes, ecosystemState });
   } catch {}
+  let privateGroups = [];
+  try {
+    privateGroups = (swarmAlliance.getPrivateGroupsList() || []).map((g) => ({
+      groupId: g.groupId,
+      name: g.name,
+      active: Boolean(g.active),
+      memberCount: g.memberCount || 0
+    }));
+  } catch {}
   let requestSources = null;
   try {
     requestSources = swarmAlliance.getRequestSourceStats();
@@ -2284,6 +2293,7 @@ function buildMatrixExtras(nodes = [], ecosystemState = null) {
       memberCount: s.memberCount
     })),
     allianceJoined,
+    privateGroups,
     requestSources,
     ecosystemState,
     quotaGraph,
