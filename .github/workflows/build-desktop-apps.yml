@@ -47,6 +47,8 @@ jobs:
             ~/.cargo/git
             desktop/src-tauri/target
           key: rust-linux-desktop-${{ hashFiles('desktop/src-tauri/Cargo.lock', 'desktop/src-tauri/Cargo.toml') }}
+          restore-keys: |
+            rust-linux-desktop-
 
       - name: Build & Package Linux (.deb & .tar.gz)
         run: |
@@ -63,6 +65,7 @@ jobs:
 
   build-macos:
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout TunLink
         uses: actions/checkout@v4
@@ -85,6 +88,8 @@ jobs:
             ~/.cargo/git
             desktop/src-tauri/target
           key: rust-macos-desktop-${{ hashFiles('desktop/src-tauri/Cargo.lock', 'desktop/src-tauri/Cargo.toml') }}
+          restore-keys: |
+            rust-macos-desktop-
 
       - name: Build & Package macOS Universal (.app, .dmg, .zip)
         run: |

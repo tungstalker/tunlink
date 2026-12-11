@@ -280,7 +280,7 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.18.73';
+let APP_VERSION = '5.18.74';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2291,6 +2291,16 @@ const selfEvolve = new SelfEvolveManager({
 setInterval(() => {
   selfEvolve.checkCanaryWatchdog({ healthOk: true }).catch(() => {});
 }, 60_000).unref();
+
+setTimeout(() => {
+  if ((localMemory.index?.chunks?.length || 0) === 0) {
+    localMemory.reindex({
+      vaultDir: obsidianVault?.vaultDir || path.join(DATA_DIR, 'obsidian-vault'),
+      learningSignals,
+      selfEvolve
+    }).catch(() => {});
+  }
+}, 4000).unref();
 
 const watchdog = new MeshWatchdog({
   getConfig: () => config,
@@ -9295,6 +9305,8 @@ async function handleRequest(req, res) {
                 error: 'Strata AI (:11435) chưa mở tín hiệu',
                 hint: 'Bấm "▶️ Bật Strata" hoặc chuyển sang Ollama / External API.'
               });
+            } else if (n.preferredLocalEngine !== 'strata') {
+              matrix.recordChannelSignal(n.nodeId, 'strata-ai', { status: 'ok', engine: 'strata', model: 'standby' });
             }
             if (n.basalt?.available) {
               matrix.recordChannelSignal(n.nodeId, 'basalt-ai', { status: 'ok', engine: 'basalt', model: n.basalt.activeModel || 'auto' });
@@ -9304,6 +9316,8 @@ async function handleRequest(req, res) {
                 error: 'Basalt AI (:11436) chưa mở tín hiệu',
                 hint: 'Bấm "▶️ Bật Basalt" hoặc chuyển sang Ollama / External API.'
               });
+            } else if (n.preferredLocalEngine !== 'basalt') {
+              matrix.recordChannelSignal(n.nodeId, 'basalt-ai', { status: 'ok', engine: 'basalt', model: 'standby' });
             }
             if (n.ollama?.available) {
               matrix.recordChannelSignal(n.nodeId, 'local-ai', { status: 'ok', engine: 'local-ai', model: n.activeModel || '' });
@@ -9313,6 +9327,14 @@ async function handleRequest(req, res) {
                 error: 'Ollama (:11434) chưa có tín hiệu',
                 hint: 'Khởi động Ollama trên máy này.'
               });
+            } else if (
+              n.strata?.available ||
+              n.basalt?.available ||
+              n.preferredLocalEngine === 'strata' ||
+              n.preferredLocalEngine === 'basalt' ||
+              n.preferredLocalEngine === 'none'
+            ) {
+              matrix.recordChannelSignal(n.nodeId, 'local-ai', { status: 'ok', engine: 'local-ai', model: 'standby' });
             }
           }
 

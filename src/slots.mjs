@@ -75,7 +75,14 @@ const ALLOWED_PORTAL_SLOT_PREFIXES = [
   '/api/mesh/machine/',
   '/api/ext-api/',
   '/api/cloud/nas/',
-  '/api/tools/'
+  '/api/tools/',
+  '/api/learning/',
+  '/api/bandit/',
+  '/api/memory/',
+  '/api/skills/',
+  '/api/dataset/',
+  '/api/lora/',
+  '/api/evolve/'
 ];
 
 export function isAllowedGatewayApiPath(apiPath) {

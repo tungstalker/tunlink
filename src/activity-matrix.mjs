@@ -76,30 +76,33 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
   const loadedModels = Array.isArray(node.ollama?.loadedModels) ? node.ollama.loadedModels : [];
   const installedModels = Array.isArray(node.ollama?.models) ? node.ollama.models : [];
   const ollamaOn = Boolean(node.ollama?.available || loadedModels.length > 0 || installedModels.length > 0);
+  const ollamaAvail = Boolean(node.ollama?.available);
   const strataOn = Boolean(node.strata?.available);
+  const basaltOn = Boolean(node.basalt?.available);
   const strataStarting = Boolean(node.strata?.starting);
   const strataInstalled = Boolean(node.strata?.installed || prefEngine === 'strata');
   const preferStrataOnly = prefEngine === 'strata' && strataOn;
+  const ollamaExpected = prefEngine === 'ollama' || (prefEngine === 'auto' && !strataOn && !basaltOn);
+  const strataExpected = prefEngine === 'strata' || (prefEngine === 'auto' && !ollamaAvail && !basaltOn && !hasFlowEngine('local-ai'));
   if (ollamaOn) {
     const runningModel = loadedModels[0]?.name || (hasFlowEngine('local-ai') ? activeModel : '');
     const defaultModel = runningModel || node.activeModel || installedModels[0]?.name || 'Ollama';
     const isRunningLocal = !preferStrataOnly && Boolean(loadedModels.length > 0 || hasFlowEngine('local-ai'));
     const recordedSig = getSig('local-ai');
-    const ollamaAvail = Boolean(node.ollama?.available);
-    const signalHealth = !ollamaAvail
+    const signalHealth = (!ollamaAvail && ollamaExpected)
       ? {
           status: 'no-signal',
           error: recordedSig?.error || 'Ollama (:11434) chưa có tín hiệu phản hồi',
           hint: recordedSig?.hint || 'Kiểm tra/bật lại Ollama ở mục Điều khiển máy hoặc đổi sang Strata / API.'
         }
-      : (recordedSig && recordedSig.status !== 'ok'
+      : (ollamaExpected && recordedSig && recordedSig.status !== 'ok'
           ? recordedSig
           : { status: 'ok', error: '', hint: '' });
     const setupCompliance = prefEngine === 'ollama' && !ollamaAvail
       ? { ok: false, label: '⚠️ Lệch tiêu chí setup', detail: 'Bạn chọn ưu tiên Ollama nhưng cổng 11434 đang mất tín hiệu.' }
       : (prefEngine === 'strata' && isRunningLocal
           ? { ok: false, label: '⚠️ Lệch tiêu chí setup', detail: 'Bạn chọn ưu tiên Strata nhưng Ollama đang chiếm VRAM.' }
-          : { ok: true, label: '✅ Đúng tiêu chí setup', detail: `Local Ollama sẵn sàng${leadAi?.nodeId === nodeId && leadAi?.engine === 'local-ai' ? ' (Lead AI)' : ''}` });
+          : { ok: true, label: '✅ Đúng tiêu chí setup', detail: ollamaAvail ? `Local Ollama sẵn sàng${leadAi?.nodeId === nodeId && leadAi?.engine === 'local-ai' ? ' (Lead AI)' : ''}` : 'Ollama dự phòng (đang tắt)' });
     services.push({
       id: 'local-ai',
       kind: 'local',
@@ -110,7 +113,7 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
       quota: { label: 'Local Unlimited', remainingPct: 100, unlimited: true },
       signalHealth,
       setupCompliance,
-      status: isRunningLocal ? 'active' : 'configured',
+      status: isRunningLocal ? 'active' : (ollamaAvail ? 'configured' : 'stopped'),
       active: isRunningLocal,
       configured: true,
       verified: ollamaAvail
@@ -127,15 +130,21 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     const strataStatus = strataOn ? (isRunningStrata ? 'active' : 'configured') : (strataStarting ? 'starting' : 'stopped');
     const strataDetail = strataOn
       ? (node.strata?.latencyMs ? `${strataModel} (${node.strata.latencyMs}ms)` : strataModel)
-      : (strataStarting ? (node.strata?.statusDetail || 'Đang nạp model vào RAM/VRAM...') : 'Đã dừng (bấm để bật lại)');
+      : (strataStarting
+          ? (node.strata?.statusDetail || 'Đang nạp model vào RAM/VRAM...')
+          : (!strataExpected && (prefEngine === 'ollama' || ollamaAvail)
+              ? 'Dự phòng (đang dùng Ollama)'
+              : 'Đã dừng (bấm để bật lại)'));
     const recordedStrataSig = getSig('strata-ai') || getSig('strata');
     const strataSignal = (!strataOn && !strataStarting)
-      ? {
-          status: 'no-signal',
-          error: recordedStrataSig?.error || 'Strata AI (:11435) chưa bật hoặc chưa có tín hiệu',
-          hint: recordedStrataSig?.hint || 'Bấm "▶️ Bật Strata" để nạp model hoặc chuyển động cơ sang Ollama/API.'
-        }
-      : (recordedStrataSig && recordedStrataSig.status !== 'ok'
+      ? (strataExpected
+          ? {
+              status: 'no-signal',
+              error: recordedStrataSig?.error || 'Strata AI (:11435) chưa bật hoặc chưa có tín hiệu',
+              hint: recordedStrataSig?.hint || 'Bấm "▶️ Bật Strata" để nạp model hoặc chuyển động cơ sang Ollama/API.'
+            }
+          : { status: 'ok', error: '', hint: '' })
+      : (strataExpected && recordedStrataSig && recordedStrataSig.status !== 'ok'
           ? recordedStrataSig
           : { status: 'ok', error: '', hint: '' });
     const strataCompliance = (prefEngine === 'strata' && !strataOn && !strataStarting)
