@@ -56,19 +56,22 @@ after(() => {
 });
 
 describe('Model Lab Redesign & /models/discover Suite', () => {
-  it('1. LOCAL_AI_RUNTIMES exposes active Ollama/Strata/Basalt plus coming_soon environments', () => {
+  it('1. LOCAL_AI_RUNTIMES exposes active Ollama/Strata/Basalt/Magnitude plus coming_soon environments', () => {
     const ids = LOCAL_AI_RUNTIMES.map((r) => r.id);
-    assert.deepEqual(ids, ['ollama', 'strata', 'basalt', 'llama_cpp', 'vllm', 'mlx']);
+    assert.deepEqual(ids, ['ollama', 'strata', 'basalt', 'magnitude', 'llama_cpp', 'vllm', 'mlx']);
 
     const ollama = LOCAL_AI_RUNTIMES.find((r) => r.id === 'ollama');
     const strata = LOCAL_AI_RUNTIMES.find((r) => r.id === 'strata');
     const basalt = LOCAL_AI_RUNTIMES.find((r) => r.id === 'basalt');
+    const magnitude = LOCAL_AI_RUNTIMES.find((r) => r.id === 'magnitude');
     assert.equal(ollama.status, 'active');
     assert.equal(ollama.supportsBenchmark, true);
     assert.equal(strata.status, 'active');
     assert.equal(strata.supportsBenchmark, true);
     assert.equal(basalt.status, 'active');
     assert.equal(basalt.requiresBlackwell, true);
+    assert.equal(magnitude.status, 'active');
+    assert.equal(magnitude.supportsBenchmark, true);
 
     for (const upcoming of ['llama_cpp', 'vllm', 'mlx']) {
       const rt = LOCAL_AI_RUNTIMES.find((r) => r.id === upcoming);

@@ -476,6 +476,8 @@ export class AgentTunnelManager {
           apiPath.includes('/stop-strata') ||
           apiPath.includes('/start-basalt') ||
           apiPath.includes('/stop-basalt') ||
+          apiPath.includes('/start-magnitude') ||
+          apiPath.includes('/stop-magnitude') ||
           apiPath.includes('/start-ollama') ||
           apiPath.includes('/unload-model') ||
           apiPath.includes('/pull-model')

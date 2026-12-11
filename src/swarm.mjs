@@ -289,6 +289,9 @@ export function buildAiRoster(nodes) {
         if (n.basalt?.available) {
           engines.push('basalt');
         }
+        if (n.magnitude?.available) {
+          engines.push('magnitude');
+        }
       }
       if ((n.aiPoolSummary?.sharedApiCount || 0) > 0 || (n.aiPoolSummary?.activeApiCount || 0) > 0) {
         engines.push('external-api');
@@ -344,6 +347,14 @@ export function buildAiRoster(nodes) {
         basaltModels: (n.basalt?.models || []).map((m) => m.name || m.id || m).filter(Boolean),
         basaltLatencyMs: Number(n.basalt?.latencyMs || 0),
         basaltBaseUrl: n.basalt?.apiBaseUrl || '',
+        magnitudeAvailable: Boolean(n.magnitude?.available),
+        magnitudeInstalled: Boolean(n.magnitude?.installed || n.magnitude?.available),
+        magnitudeStarting: Boolean(n.magnitude?.starting),
+        magnitudeStatusDetail: n.magnitude?.statusDetail || '',
+        magnitudeVersion: n.magnitude?.version || '',
+        magnitudeModels: (n.magnitude?.models || []).map((m) => m.name || m.id || m).filter(Boolean),
+        magnitudeLatencyMs: Number(n.magnitude?.latencyMs || 0),
+        magnitudeBaseUrl: n.magnitude?.apiBaseUrl || '',
         localAiRecommendation: n.localAiRecommendation || null,
         localAiConfig: n.localAiConfig || null,
         activeModel: n.activeModel || n.ollama?.loadedModels?.[0]?.name || n.ollama?.models?.[0]?.name || '',
@@ -365,6 +376,7 @@ export function normalizePlannedEngine(rawEngine = '', targetNode = null) {
   }
   if (['strata', 'strata-ai', 'strata_ai'].includes(low)) return 'strata';
   if (['basalt', 'basalt-ai', 'basalt_ai'].includes(low)) return 'basalt';
+  if (['magnitude', 'magnitude-ai', 'magnitude_ai'].includes(low)) return 'magnitude';
   if (['bash', 'sh', 'zsh', 'cmd', 'powershell', 'pwsh', 'terminal', 'cli-shell', 'shell'].includes(low)) {
     return 'shell';
   }
@@ -2563,6 +2575,55 @@ export class SwarmOrchestrator {
       }
     }
 
+    if (engine === 'magnitude') {
+      const promptText = prompt || messages?.[messages.length - 1]?.content || '';
+      const targetName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
+      const targetId = resolved.isSelf ? cfg.nodeId : resolved.node.nodeId;
+      const magnitudeBase = resolved.node?.magnitude?.apiBaseUrl || (resolved.isSelf ? `${String(cfg.magnitudeUrl || 'http://127.0.0.1:10100').replace(/\/+$/, '')}/inference/v1` : '');
+      const useModel = (model && model !== 'auto' && model !== 'magnitude') ? model : (resolved.node?.magnitude?.activeModel || 'auto');
+      const flowId = this.matrix?.beginFlow({
+        fromNodeId: cfg.nodeId,
+        fromNodeName: cfg.nodeName,
+        toNodeId: targetId,
+        toNodeName: targetName,
+        actionType: 'local-llm',
+        actionLabel: `Chạy Magnitude AI (${targetName})`,
+        engine: 'magnitude',
+        model: useModel,
+        detail: String(promptText).slice(0, 90)
+      });
+      try {
+        if (magnitudeBase) {
+          const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
+          const endpoint = magnitudeBase.endsWith('/chat/completions') ? magnitudeBase : `${magnitudeBase.replace(/\/+$/, '')}/chat/completions`;
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: useModel, temperature: 0.2, messages: chatMessages }),
+            signal: AbortSignal.timeout(120000)
+          });
+          const rawText = await res.text();
+          if (!res.ok) throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 220)}`);
+          const data = JSON.parse(rawText);
+          const reply = String(data.choices?.[0]?.message?.content || data.message?.content || '').trim();
+          this.matrix?.endFlow(flowId, { status: 'done', model: `Magnitude AI: ${useModel}` });
+          this.matrix?.recordChannelSignal(targetId, 'magnitude-ai', { status: 'ok', engine: 'magnitude', model: useModel });
+          return { ok: true, nodeId: targetId, nodeName: targetName, engine: 'magnitude', model: useModel, reply };
+        }
+        throw new Error('Magnitude AI (:10100) chưa sẵn sàng trên máy đích.');
+      } catch (err) {
+        this.matrix?.endFlow(flowId, { status: 'error', detail: err.message });
+        this.matrix?.recordChannelSignal(targetId, 'magnitude-ai', {
+          status: 'no-signal',
+          error: err.message,
+          hint: 'Bấm "🧲 Bật Magnitude" hoặc chuyển sang Ollama / External API.',
+          engine: 'magnitude',
+          model: useModel
+        });
+        throw err;
+      }
+    }
+
     if (engine === 'strata') {
       const promptText = prompt || messages?.[messages.length - 1]?.content || '';
       const targetName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
@@ -3093,6 +3154,22 @@ export class SwarmOrchestrator {
       };
     }
 
+    if (eng === 'magnitude') {
+      const res = await this.callNodeAi({
+        targetNodeId: targetNodeId || cfg.nodeId,
+        engine: 'magnitude',
+        model: model || 'auto',
+        prompt: instruction
+      });
+      return {
+        ok: true,
+        output: res.reply || '',
+        model: `Magnitude AI: ${res.model || 'auto'}`,
+        patches: [],
+        durationMs: Date.now() - startedAt
+      };
+    }
+
     // 4. PC Desktop & Browser Control (Local PC OR Remote Linked PC!)
     if (eng === 'computer-control' || eng === 'browser-control') {
       const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
@@ -3324,8 +3401,8 @@ export class SwarmOrchestrator {
       }
     }
 
-    // If an online API or CLI failed, try healthy Local AI (Basalt, Strata, or Ollama) as fallback!
-    if (failedEngine !== 'local-ai' && failedEngine !== 'strata' && failedEngine !== 'basalt') {
+    // If an online API or CLI failed, try healthy Local AI (Basalt, Magnitude, Strata, or Ollama) as fallback!
+    if (failedEngine !== 'local-ai' && failedEngine !== 'strata' && failedEngine !== 'basalt' && failedEngine !== 'magnitude') {
       const basaltNode = roster.find((r) => r.basaltAvailable);
       if (basaltNode) {
         try {
@@ -3348,6 +3425,30 @@ export class SwarmOrchestrator {
           }
         } catch (err) {
           attemptedFailures.push({ channel: `basalt@${basaltNode.nodeName}`, error: err.message });
+        }
+      }
+      const magnitudeNode = roster.find((r) => r.magnitudeAvailable);
+      if (magnitudeNode) {
+        try {
+          const res = await this.callNodeAi({
+            targetNodeId: magnitudeNode.nodeId,
+            engine: 'magnitude',
+            model: magnitudeNode.magnitudeModels?.[0] || 'auto',
+            messages,
+            prompt,
+            signal,
+            onDelta
+          });
+          if (res?.reply) {
+            return {
+              escalated: true,
+              res,
+              attemptedFailures,
+              note: `> 🧲 *${failedEngine} gián đoạn (${reason || 'mất tín hiệu'}) → Đã dự phòng qua **Magnitude AI (${magnitudeNode.nodeName})***\n\n`
+            };
+          }
+        } catch (err) {
+          attemptedFailures.push({ channel: `magnitude@${magnitudeNode.nodeName}`, error: err.message });
         }
       }
       const strataNode = roster.find((r) => r.strataAvailable);
@@ -3443,7 +3544,7 @@ export class SwarmOrchestrator {
       if (n) {
         const eng = preferred.engine || (n.ollamaAvailable ? 'local-ai' : n.clis[0] || 'local-ai');
         const mod = preferred.model || n.activeModel || n.models[0] || '';
-        if (eng === 'external-api' || eng === 'auto-rotate' || eng === 'web-ai' || eng === 'image-gen' || eng === 'android-gemini' || eng === 'strata' || eng === 'basalt' || (eng === 'local-ai' ? n.ollamaAvailable : n.clis.includes(eng))) {
+        if (eng === 'external-api' || eng === 'auto-rotate' || eng === 'web-ai' || eng === 'image-gen' || eng === 'android-gemini' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude' || (eng === 'local-ai' ? n.ollamaAvailable : n.clis.includes(eng))) {
           return { nodeId: n.nodeId, nodeName: n.nodeName, engine: eng, model: mod };
         }
       }
@@ -3500,7 +3601,7 @@ export class SwarmOrchestrator {
       chosenLead.engine === 'local-ai' &&
       chosenNodeMeta?.preferredLocalEngine === 'strata' &&
       chosenNodeMeta?.strataAvailable &&
-      !/\b(ollama|basalt)\b/i.test(cleanText)
+      !/\b(ollama|basalt|magnitude)\b/i.test(cleanText)
     ) {
       chosenLead.engine = 'strata';
       chosenLead.model = chosenNodeMeta.strataModels?.[0] || 'auto';
@@ -3508,10 +3609,18 @@ export class SwarmOrchestrator {
       chosenLead.engine === 'local-ai' &&
       chosenNodeMeta?.preferredLocalEngine === 'basalt' &&
       chosenNodeMeta?.basaltAvailable &&
-      !/\b(ollama|strata)\b/i.test(cleanText)
+      !/\b(ollama|strata|magnitude)\b/i.test(cleanText)
     ) {
       chosenLead.engine = 'basalt';
       chosenLead.model = chosenNodeMeta.basaltModels?.[0] || 'auto';
+    } else if (
+      chosenLead.engine === 'local-ai' &&
+      chosenNodeMeta?.preferredLocalEngine === 'magnitude' &&
+      chosenNodeMeta?.magnitudeAvailable &&
+      !/\b(ollama|strata|basalt)\b/i.test(cleanText)
+    ) {
+      chosenLead.engine = 'magnitude';
+      chosenLead.model = chosenNodeMeta.magnitudeModels?.[0] || 'auto';
     }
 
     // Dynamic Task-Based Model Auto-Switching / Benchmark-Driven Rotation for Local AI!
@@ -4151,7 +4260,7 @@ export class SwarmOrchestrator {
         directErr = err;
       }
 
-      const isLocalLead = job.leadAi.engine === 'local-ai' || job.leadAi.engine === 'strata' || job.leadAi.engine === 'basalt';
+      const isLocalLead = job.leadAi.engine === 'local-ai' || job.leadAi.engine === 'strata' || job.leadAi.engine === 'basalt' || job.leadAi.engine === 'magnitude';
       const adequacy = isLocalLead
         ? isLocalAiFailureOrInadequate(res?.reply || '', directErr)
         : { inadequate: Boolean(directErr || !String(res?.reply || '').trim()), reason: directErr?.message || 'Kênh không có phản hồi' };
@@ -4930,7 +5039,7 @@ export class SwarmOrchestrator {
         if (targetNode.deviceType === 'mobile' || targetNode.platform === 'android') {
           targetNode = selfNode || targetNode;
         }
-      } else if (eng === 'external-api' || eng === 'auto-rotate' || eng === 'web-ai' || eng === 'image-gen' || eng === 'strata' || eng === 'basalt' || eng === 'shell') {
+      } else if (eng === 'external-api' || eng === 'auto-rotate' || eng === 'web-ai' || eng === 'image-gen' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude' || eng === 'shell') {
         if (targetNode.deviceType === 'mobile' && eng !== 'shell') {
           targetNode = selfNode || targetNode;
         }

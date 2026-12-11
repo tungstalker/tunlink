@@ -21,6 +21,8 @@ import {
   getStrataLocalApiKey,
   getBasaltDetails,
   DEFAULT_BASALT_URL,
+  getMagnitudeDetails,
+  DEFAULT_MAGNITUDE_URL,
   recommendLocalAiEngine
 } from './ai-models.mjs';
 import {
@@ -64,6 +66,17 @@ export const LOCAL_AI_RUNTIMES = Object.freeze([
     desc: 'NVFP4 chuyên dụng NVIDIA Blackwell (RTX 50 / GB10)'
   },
   {
+    id: 'magnitude',
+    label: 'Magnitude',
+    icon: '🧲',
+    port: 10100,
+    status: 'active',
+    apiStyle: 'openai',
+    supportsBenchmark: true,
+    requiresBlackwell: false,
+    desc: 'Chia tải GPU + RAM + SSD, tự tinh chỉnh kernel cho model lớn'
+  },
+  {
     id: 'llama_cpp',
     label: 'llama.cpp Server',
     icon: '🧩',
@@ -102,6 +115,7 @@ export function normalizeBenchRuntime(raw = 'ollama') {
   const s = String(raw || 'ollama').trim().toLowerCase().replace(/[-\s]+/g, '_');
   if (['strata', 'strata_ai'].includes(s)) return 'strata';
   if (['basalt', 'basalt_ai'].includes(s)) return 'basalt';
+  if (['magnitude', 'magnitude_ai'].includes(s)) return 'magnitude';
   if (['llama_cpp', 'llamacpp', 'llama'].includes(s)) return 'llama_cpp';
   if (s === 'vllm') return 'vllm';
   if (['mlx', 'mlx_lm'].includes(s)) return 'mlx';
@@ -1303,6 +1317,7 @@ export async function runLocalBenchmark({
   ollamaUrl,
   strataUrl = 'http://127.0.0.1:11435',
   basaltUrl = DEFAULT_BASALT_URL,
+  magnitudeUrl = DEFAULT_MAGNITUDE_URL,
   strataApiKey = '',
   runtime = 'ollama',
   model,
@@ -1348,6 +1363,10 @@ export async function runLocalBenchmark({
     const ba = await getBasaltDetails(basaltUrl).catch(() => ({ available: false }));
     if (!ba.available) throw new Error('Basalt AI (:11436) chưa bật trên máy này.');
     effectiveOpenAiBase = ba.apiBaseUrl || `${String(basaltUrl).replace(/\/+$/, '')}/v1`;
+  } else if (rtId === 'magnitude') {
+    const mg = await getMagnitudeDetails(magnitudeUrl).catch(() => ({ available: false }));
+    if (!mg.available) throw new Error('Magnitude AI (:10100) chưa bật trên máy này.');
+    effectiveOpenAiBase = mg.apiBaseUrl || `${String(magnitudeUrl).replace(/\/+$/, '')}/inference/v1`;
   }
 
   const tests = [];
@@ -2498,6 +2517,7 @@ export class ModelLabManager {
     const netInfo = getNodeNetworkInfo(nodeProfile);
     const strataModels = Array.isArray(nodeProfile?.strata?.models) ? nodeProfile.strata.models : [];
     const basaltModels = Array.isArray(nodeProfile?.basalt?.models) ? nodeProfile.basalt.models : [];
+    const magnitudeModels = Array.isArray(nodeProfile?.magnitude?.models) ? nodeProfile.magnitude.models : [];
 
     return {
       nodeId,
@@ -2517,6 +2537,7 @@ export class ModelLabManager {
       ollamaAvailable: Boolean(nodeProfile?.ollama?.available || (Array.isArray(nodeProfile?.ollama?.models) && nodeProfile.ollama.models.length > 0)),
       strataAvailable: Boolean(nodeProfile?.strata?.available),
       basaltAvailable: Boolean(nodeProfile?.basalt?.available),
+      magnitudeAvailable: Boolean(nodeProfile?.magnitude?.available),
       runtimes: {
         ollama: {
           available: Boolean(nodeProfile?.ollama?.available),
@@ -2535,6 +2556,13 @@ export class ModelLabManager {
           starting: Boolean(nodeProfile?.basalt?.starting),
           version: nodeProfile?.basalt?.version || '',
           models: basaltModels.map((m) => m.name || m.id || m).filter(Boolean)
+        },
+        magnitude: {
+          available: Boolean(nodeProfile?.magnitude?.available),
+          installed: Boolean(nodeProfile?.magnitude?.installed || nodeProfile?.magnitude?.available),
+          starting: Boolean(nodeProfile?.magnitude?.starting),
+          version: nodeProfile?.magnitude?.version || '',
+          models: magnitudeModels.map((m) => m.name || m.id || m).filter(Boolean)
         }
       },
       activeModel:
@@ -3120,6 +3148,7 @@ export class ModelLabManager {
       if (!n || !n.online || n.deviceType === 'mobile' || n.platform === 'android') return false;
       if (rtId === 'strata') return Boolean(n.strata?.available);
       if (rtId === 'basalt') return Boolean(n.basalt?.available);
+      if (rtId === 'magnitude') return Boolean(n.magnitude?.available);
       return Boolean(n.ollama?.available);
     };
     const runtimeModelsOf = (n) => {
@@ -3130,6 +3159,10 @@ export class ModelLabManager {
       if (rtId === 'basalt') {
         const list = (n.basalt?.models || []).map((m) => m.name || m.id || m).filter(Boolean);
         return list.length > 0 ? list.map((name) => ({ name })) : [{ name: n.basalt?.activeModel || 'auto' }];
+      }
+      if (rtId === 'magnitude') {
+        const list = (n.magnitude?.models || []).map((m) => m.name || m.id || m).filter(Boolean);
+        return list.length > 0 ? list.map((name) => ({ name })) : [{ name: n.magnitude?.activeModel || 'auto' }];
       }
       return Array.isArray(n.ollama?.models) ? n.ollama.models : [];
     };
@@ -3270,6 +3303,7 @@ export class ModelLabManager {
                 ollamaUrl: cfg.ollamaUrl,
                 strataUrl: cfg.strataUrl || 'http://127.0.0.1:11435',
                 basaltUrl: cfg.basaltUrl || DEFAULT_BASALT_URL,
+                magnitudeUrl: cfg.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
                 runtime: rtId,
                 model: benchModelName,
                 profile: profKey,

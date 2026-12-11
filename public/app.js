@@ -5684,7 +5684,10 @@ function renderMobileChatAndSwarm() {
               const basaltOn = Boolean(rawNode.basalt?.available ?? r.basaltAvailable);
               const basaltStarting = Boolean(rawNode.basalt?.starting ?? r.basaltStarting);
               const basaltInstalled = Boolean(rawNode.basalt?.installed || r.basaltInstalled || basaltOn || basaltStarting);
-              const activeCount = [ollamaOn, strataOn || strataStarting, basaltOn || basaltStarting].filter(Boolean).length;
+              const magnitudeOn = Boolean(rawNode.magnitude?.available ?? r.magnitudeAvailable);
+              const magnitudeStarting = Boolean(rawNode.magnitude?.starting ?? r.magnitudeStarting);
+              const magnitudeInstalled = Boolean(rawNode.magnitude?.installed || r.magnitudeInstalled || magnitudeOn || magnitudeStarting);
+              const activeCount = [ollamaOn, strataOn || strataStarting, basaltOn || basaltStarting, magnitudeOn || magnitudeStarting].filter(Boolean).length;
               const dualOn = activeCount > 1;
               const syncLead = Boolean(rawNode.isSelf || r.isSelf || r.nodeId === sw.leadAi?.nodeId);
               const rec = (typeof computeClientLocalAiRecommendation === 'function')
@@ -5701,6 +5704,10 @@ function renderMobileChatAndSwarm() {
                 ? `<span class="pill pill-ok">🪨 Basalt: ${escapeHtml(rawNode.basalt?.activeModel || r.basaltModels?.[0] || ':11436')}</span>`
                 : basaltStarting
                 ? '<span class="pill pill-busy">⏳ Basalt đang khởi động...</span>'
+                : magnitudeOn
+                ? `<span class="pill pill-ok">🧲 Magnitude: ${escapeHtml(rawNode.magnitude?.activeModel || r.magnitudeModels?.[0] || ':10100')}</span>`
+                : magnitudeStarting
+                ? '<span class="pill pill-busy">⏳ Magnitude đang khởi động...</span>'
                 : strataOn
                 ? `<span class="pill pill-ok">⚡ Strata: ${escapeHtml(rawNode.strata?.activeModel || r.strataModels?.[0] || ':11435')}</span>`
                 : strataStarting
@@ -5714,6 +5721,7 @@ function renderMobileChatAndSwarm() {
               const olCfg = localCfg.ollama || {};
               const stCfg = localCfg.strata || {};
               const baCfg = localCfg.basalt || {};
+              const maCfg = localCfg.magnitude || {};
               const curNumCtx = Number(olCfg.ollamaNumCtx ?? (rawNode.isSelf ? meshData?.contextConfig?.ollamaNumCtx : 0)) || 0;
               const curChatTurns = Number(olCfg.chatContextMessages ?? (rawNode.isSelf ? meshData?.contextConfig?.chatContextMessages : 16)) || 16;
               const curIdleMin = Number(rawNode.strataIdleAutoStopMin ?? stCfg.idleAutoStopMin ?? r.strataIdleAutoStopMin ?? 0) || 0;
@@ -5721,9 +5729,11 @@ function renderMobileChatAndSwarm() {
               const olPanelKey = `ollama-${r.nodeId}`;
               const stPanelKey = `strata-${r.nodeId}`;
               const baPanelKey = `basalt-${r.nodeId}`;
+              const maPanelKey = `magnitude-${r.nodeId}`;
               const olOpenAttr = openAiTuningPanels.has(olPanelKey) ? 'open' : '';
               const stOpenAttr = openAiTuningPanels.has(stPanelKey) ? 'open' : '';
               const baOpenAttr = openAiTuningPanels.has(baPanelKey) ? 'open' : '';
+              const maOpenAttr = openAiTuningPanels.has(maPanelKey) ? 'open' : '';
 
               const ctxPresets = [0, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
               if (curNumCtx > 0 && !ctxPresets.includes(curNumCtx)) {
@@ -5989,6 +5999,53 @@ function renderMobileChatAndSwarm() {
                   </details>
                 </div>`;
 
+              const maStatusTxt = magnitudeOn
+                ? `Đang chạy :${maCfg.port || 10100}${rawNode.magnitude?.activeModel ? ` • ${rawNode.magnitude.activeModel}` : ''}${rawNode.magnitude?.version ? ` (v${rawNode.magnitude.version})` : ''}`
+                : magnitudeStarting
+                ? (rawNode.magnitude?.statusDetail || 'Đang khởi động...')
+                : magnitudeInstalled
+                ? `Đã cài ${rawNode.magnitude?.version ? `v${rawNode.magnitude.version} ` : ''}(Đang tắt)`
+                : 'Chưa cài đặt (GPU + RAM + SSD)';
+
+              const magnitudeSubpanel = `
+                <div class="ai-station-subpanel">
+                  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+                    <strong>🧲 Magnitude AI (:${maCfg.port || 10100} • GPU + RAM + SSD)</strong>
+                    <span class="muted small-text">${escapeHtml(maStatusTxt)}</span>
+                  </div>
+                  <div class="btn-group">
+                    ${(magnitudeOn || magnitudeStarting)
+                      ? `<button type="button" class="btn btn-warn-xs btn-xs" ${!isOnline ? 'disabled' : ''} onclick="stopMagnitudeOnNode('${safeNodeIdAttr}', this)">🛑 Tắt Magnitude</button>`
+                      : (magnitudeInstalled
+                        ? `<button type="button" class="btn btn-accent btn-xs" ${!isOnline ? 'disabled' : ''} onclick="startMagnitudeOnNode('${safeNodeIdAttr}', this)">▶️ Bật Magnitude</button>`
+                        : `<button type="button" class="btn btn-accent btn-xs" ${!isOnline ? 'disabled' : ''} onclick="installMagnitudeOnNode('${safeNodeIdAttr}', this)">🧲 Cài Magnitude</button>`)}
+                  </div>
+                  <details data-ai-panel="${escapeHtml(maPanelKey)}" ${maOpenAttr} ontoggle="if(this.open){openAiTuningPanels.add('${escapeJsAttr(maPanelKey)}')}else{openAiTuningPanels.delete('${escapeJsAttr(maPanelKey)}')}">
+                    <summary class="clickable small-text">⚙️ <strong>Cấu hình chuyên sâu Magnitude</strong> (Phạm vi mạng, Port, Extra Args)</summary>
+                    <div class="ai-tuning-grid">
+                      <label>
+                        <span>Phạm vi mạng</span>
+                        <select id="ma-access-${safeNodeId}">
+                          <option value="lan" ${maCfg.access === 'lan' ? 'selected' : ''}>LAN (lan — chia sẻ Swarm)</option>
+                          <option value="local" ${maCfg.access !== 'lan' ? 'selected' : ''}>Chỉ máy này (local • 127.0.0.1)</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>Cổng dịch vụ</span>
+                        <input id="ma-port-${safeNodeId}" type="number" min="1025" max="65535" value="${Number(maCfg.port) || 10100}" />
+                      </label>
+                      <label style="grid-column:1 / -1;">
+                        <span>Tham số dòng lệnh thêm</span>
+                        <input id="ma-extra-${safeNodeId}" type="text" maxlength="160" value="${escapeHtml(maCfg.extraArgs || '')}" placeholder="VD: --host 0.0.0.0" />
+                      </label>
+                    </div>
+                    <div class="btn-group mt-8" style="justify-content:flex-end;">
+                      <button type="button" class="btn btn-secondary btn-xs" ${!isOnline ? 'disabled' : ''} onclick="saveNodeMagnitudeConfig('${safeNodeIdAttr}', false, this)">💾 Lưu cấu hình Magnitude</button>
+                      <button type="button" class="btn btn-primary btn-xs" ${!isOnline || !magnitudeInstalled ? 'disabled' : ''} onclick="saveNodeMagnitudeConfig('${safeNodeIdAttr}', true, this)">🔄 Lưu &amp; Khởi động lại Magnitude</button>
+                    </div>
+                  </details>
+                </div>`;
+
               return `
                 <div class="ai-station-card ${isOnline ? '' : 'offline'}">
                   <div class="ai-station-head">
@@ -6004,6 +6061,7 @@ function renderMobileChatAndSwarm() {
                       <button type="button" class="${modeBtnCls('ollama')}" ${!isOnline ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'ollama', { manageRuntime: true, syncLeadAi: ${syncLead} })">🦙 Chỉ Ollama${rec?.recommended === 'ollama' ? ' ★' : ''}</button>
                       <button type="button" class="${modeBtnCls('strata')}" ${!isOnline || !strataInstalled ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'strata', { manageRuntime: true, syncLeadAi: ${syncLead} })">⚡ Chỉ Strata${rec?.secondary === 'strata' ? ' ★' : ''}</button>
                       <button type="button" class="${modeBtnCls('basalt')}" ${!isOnline || !basaltInstalled ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'basalt', { manageRuntime: true, syncLeadAi: ${syncLead} })">🪨 Chỉ Basalt${rec?.recommended === 'basalt' ? ' ★' : (!rec?.basaltCompatible ? ' ⚠️' : '')}</button>
+                      <button type="button" class="${modeBtnCls('magnitude')}" ${!isOnline || !magnitudeInstalled ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'magnitude', { manageRuntime: true, syncLeadAi: ${syncLead} })">🧲 Chỉ Magnitude</button>
                       <button type="button" class="${modeBtnCls('none')}" ${!isOnline ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'none', { manageRuntime: true, syncLeadAi: ${syncLead} })">⛔ Tắt Local AI</button>
                       <button type="button" class="${modeBtnCls('auto')}" ${!isOnline ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'auto', { manageRuntime: true, syncLeadAi: ${syncLead} })">🤖 Tự động</button>
                     </div>
@@ -6017,6 +6075,7 @@ function renderMobileChatAndSwarm() {
                   ${ollamaSubpanel}
                   ${strataSubpanel}
                   ${basaltSubpanel}
+                  ${magnitudeSubpanel}
                 </div>`;
             })
             .join('');
@@ -6051,6 +6110,15 @@ function renderMobileChatAndSwarm() {
             opts.push({
               val: JSON.stringify({ nodeId: r.nodeId, engine: 'basalt', model: bm }),
               label: `🪨 ${r.nodeName} • Basalt: ${bm}`
+            });
+          }
+        }
+        if (r.magnitudeAvailable) {
+          const maModels = (r.magnitudeModels || []).length > 0 ? r.magnitudeModels : ['auto'];
+          for (const mm of maModels) {
+            opts.push({
+              val: JSON.stringify({ nodeId: r.nodeId, engine: 'magnitude', model: mm }),
+              label: `🧲 ${r.nodeName} • Magnitude: ${mm}`
             });
           }
         }
@@ -6159,11 +6227,13 @@ function computeClientLocalAiRecommendation(rawNode = null, rosterNode = null) {
       secondary: 'ollama',
       basaltCompatible: true,
       strataCompatible: true,
+      magnitudeCompatible: true,
       summary: `GPU Blackwell (${gpuName || `${vramGb} GB VRAM`}) — Khuyên dùng 🪨 Basalt (NVFP4 tăng tốc 2–3x) hoặc 🦙 Ollama.`,
       engines: {
         ollama: { tier: 'good', badge: 'Đa năng (GGUF)' },
         strata: { tier: 'good', badge: 'MoE siêu lớn' },
-        basalt: { tier: 'recommended', badge: '★ Khuyến nghị (Blackwell)' }
+        basalt: { tier: 'recommended', badge: '★ Khuyến nghị (Blackwell)' },
+        magnitude: { tier: 'good', badge: 'GPU + RAM + SSD' }
       }
     };
   }
@@ -6174,11 +6244,13 @@ function computeClientLocalAiRecommendation(rawNode = null, rosterNode = null) {
       secondary: strataGood ? 'strata' : '',
       basaltCompatible: false,
       strataCompatible: true,
+      magnitudeCompatible: true,
       summary: `GPU ${gpuName || 'NVIDIA'} (${vramGb} GB VRAM • ${ramGb} GB RAM) — Khuyên dùng 🦙 Ollama (${vramGb >= 16 ? 'ổn định, ghép đa VGA' : 'gọn nhẹ'}). ${strataGood ? 'Có thể chọn ⚡ Strata cho MoE lớn.' : ''} (⚠️ Basalt chỉ hỗ trợ RTX 50 Blackwell).`,
       engines: {
         ollama: { tier: 'recommended', badge: '★ Khuyến nghị' },
         strata: { tier: strataGood ? 'good' : 'caution', badge: strataGood ? 'MoE lớn' : 'Tốn RAM' },
-        basalt: { tier: 'unsupported', badge: '⚠️ Cần RTX 50' }
+        basalt: { tier: 'unsupported', badge: '⚠️ Cần RTX 50' },
+        magnitude: { tier: 'good', badge: 'GPU + RAM + SSD' }
       }
     };
   }
@@ -6187,13 +6259,15 @@ function computeClientLocalAiRecommendation(rawNode = null, rosterNode = null) {
     secondary: '',
     basaltCompatible: false,
     strataCompatible: !isMac && ramGb >= 16,
+    magnitudeCompatible: true,
     summary: isMac
       ? `Máy macOS (${ramGb} GB RAM) — Khuyên dùng 🦙 Ollama (Metal). Basalt chỉ hỗ trợ RTX 50 Linux/Windows.`
       : `Không có GPU NVIDIA Blackwell (${gpuName || 'CPU'} • ${ramGb} GB RAM) — Khuyên dùng 🦙 Ollama.`,
     engines: {
       ollama: { tier: 'recommended', badge: '★ Khuyến nghị' },
       strata: { tier: 'caution', badge: 'Cần GPU NVIDIA' },
-      basalt: { tier: 'unsupported', badge: '⚠️ Cần RTX 50' }
+      basalt: { tier: 'unsupported', badge: '⚠️ Cần RTX 50' },
+      magnitude: { tier: 'good', badge: 'GPU + RAM + SSD' }
     }
   };
 }
@@ -6213,9 +6287,10 @@ window.setNodeLocalEngine = async function (nodeId, engine, { syncLeadAi = true,
     ollama: '🦙 Chỉ Ollama (:11434)',
     strata: '⚡ Chỉ Strata (:11435)',
     basalt: '🪨 Chỉ Basalt (:11436)',
+    magnitude: '🧲 Chỉ Magnitude (:10100)',
     none: '⛔ Tắt Local AI'
   };
-  if (manageRuntime && (cleanEngine === 'strata' || cleanEngine === 'basalt' || cleanEngine === 'ollama' || cleanEngine === 'none')) {
+  if (manageRuntime && (cleanEngine === 'strata' || cleanEngine === 'basalt' || cleanEngine === 'magnitude' || cleanEngine === 'ollama' || cleanEngine === 'none')) {
     showToast(`⏳ Đang áp dụng chế độ ${labelMap[cleanEngine]} (dọn VRAM & đồng bộ tự khởi động)...`);
   }
   try {
@@ -6231,6 +6306,7 @@ window.setNodeLocalEngine = async function (nodeId, engine, { syncLeadAi = true,
       if (data.ollama) targetNode.ollama = data.ollama;
       if (data.strata) targetNode.strata = data.strata;
       if (data.basalt) targetNode.basalt = data.basalt;
+      if (data.magnitude) targetNode.magnitude = data.magnitude;
     }
     if (data.leadAi && meshData?.swarm) meshData.swarm.leadAi = data.leadAi;
     updateHomeDetailHeader(nodeId);
@@ -6244,6 +6320,8 @@ window.setNodeLocalEngine = async function (nodeId, engine, { syncLeadAi = true,
       showToast(`⏳ Đã chuyển ưu tiên sang Strata — ${data.strata.statusDetail || 'Strata đang tải/nạp model trên nền (:11435)...'}`);
     } else if (cleanEngine === 'basalt' && data.basalt?.starting && !data.basalt?.available) {
       showToast(`⏳ Đã chuyển ưu tiên sang Basalt — ${data.basalt.statusDetail || 'Basalt đang khởi động (:11436)...'}`);
+    } else if (cleanEngine === 'magnitude' && data.magnitude?.starting && !data.magnitude?.available) {
+      showToast(`⏳ Đã chuyển ưu tiên sang Magnitude — ${data.magnitude.statusDetail || 'Magnitude đang khởi động (:10100)...'}`);
     } else {
       showToast(`✅ Đã chuyển sang ${labelMap[cleanEngine] || cleanEngine}${rtNote}!`);
     }
@@ -6359,6 +6437,89 @@ window.stopBasaltOnNode = async function (nodeId, btnEl = null) {
     showToast(`❌ ${err.message}`);
   } finally {
     if (btnEl) { btnEl.disabled = false; if (btnEl.textContent === '⏳ Đang tắt Basalt...') btnEl.textContent = origText; }
+  }
+};
+
+window.installMagnitudeOnNode = async function (nodeId, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = '⏳ Đang cài Magnitude...';
+  }
+  showToast('🧲 Đang tải & cài đặt Magnitude Local AI Engine (:10100)...');
+  try {
+    const res = await nodeControlFetch(nodeId, '/api/mesh/machine/software/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId, id: 'magnitude' })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Cài đặt Magnitude thất bại');
+    showToast(`✅ ${data.message || 'Đã cài Magnitude AI (:10100) thành công!'}`);
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      if (btnEl.textContent === '⏳ Đang cài Magnitude...') btnEl.textContent = origText;
+    }
+  }
+};
+
+window.startMagnitudeOnNode = async function (nodeId, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang bật Magnitude...'; }
+  try {
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/start-magnitude', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Không khởi động được Magnitude');
+    const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+    if (targetNode) {
+      targetNode.preferredLocalEngine = 'magnitude';
+      if (data.magnitude) targetNode.magnitude = data.magnitude;
+      if (data.basalt) targetNode.basalt = data.basalt;
+      if (data.strata) targetNode.strata = data.strata;
+      if (data.ollama) targetNode.ollama = data.ollama;
+    }
+    showToast(`✅ ${data.message || 'Đã bật Magnitude AI (:10100)!'}`);
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; if (btnEl.textContent === '⏳ Đang bật Magnitude...') btnEl.textContent = origText; }
+  }
+};
+
+window.stopMagnitudeOnNode = async function (nodeId, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang tắt Magnitude...'; }
+  try {
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/stop-magnitude', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Không dừng được Magnitude');
+    const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+    if (targetNode) {
+      if (data.preferredLocalEngine) targetNode.preferredLocalEngine = data.preferredLocalEngine;
+      if (data.magnitude) targetNode.magnitude = data.magnitude;
+    }
+    showToast(`🛑 ${data.message || 'Đã tắt Magnitude AI & tắt tự khởi động cùng máy!'}`);
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; if (btnEl.textContent === '⏳ Đang tắt Magnitude...') btnEl.textContent = origText; }
   }
 };
 
@@ -6729,6 +6890,45 @@ window.saveNodeBasaltConfig = async function (nodeId, restartBasalt = false, btn
     showToast(restartBasalt
       ? '🔄 Đã lưu cấu hình Basalt & gửi lệnh khởi động lại dịch vụ!'
       : '✅ Đã lưu cấu hình chuyên sâu Basalt AI!');
+    lastAiFleetFp = '';
+    await fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = origText;
+    }
+  }
+};
+
+window.saveNodeMagnitudeConfig = async function (nodeId, restartMagnitude = false, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = restartMagnitude ? '⏳ Đang khởi động lại...' : '⏳ Đang lưu...';
+  }
+  try {
+    const payload = {
+      targetNodeId: nodeId,
+      section: 'magnitude',
+      restartMagnitude: Boolean(restartMagnitude),
+      magnitude: {
+        access: String(document.getElementById(`ma-access-${nodeId}`)?.value || 'local'),
+        port: Number(document.getElementById(`ma-port-${nodeId}`)?.value || 10100),
+        extraArgs: String(document.getElementById(`ma-extra-${nodeId}`)?.value || '')
+      }
+    };
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/local-ai-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Không lưu được cấu hình Magnitude');
+    showToast(restartMagnitude
+      ? '🔄 Đã lưu cấu hình Magnitude & gửi lệnh khởi động lại dịch vụ!'
+      : '✅ Đã lưu cấu hình chuyên sâu Magnitude AI!');
     lastAiFleetFp = '';
     await fetchMesh();
   } catch (err) {
@@ -15549,7 +15749,10 @@ function renderSettingsLocalAiNodes(nodes) {
       const basaltOn = Boolean(n.basalt?.available);
       const basaltStarting = Boolean(n.basalt?.starting);
       const basaltInstalled = Boolean(n.basalt?.installed || basaltOn || basaltStarting);
-      const activeCount = [ollamaOn, strataOn || strataStarting, basaltOn || basaltStarting].filter(Boolean).length;
+      const magnitudeOn = Boolean(n.magnitude?.available);
+      const magnitudeStarting = Boolean(n.magnitude?.starting);
+      const magnitudeInstalled = Boolean(n.magnitude?.installed || magnitudeOn || magnitudeStarting);
+      const activeCount = [ollamaOn, strataOn || strataStarting, basaltOn || basaltStarting, magnitudeOn || magnitudeStarting].filter(Boolean).length;
       const dualOn = activeCount > 1;
       if (dualOn) dualCount += 1;
 
@@ -15565,6 +15768,8 @@ function renderSettingsLocalAiNodes(nodes) {
         ? `<span class="pill pill-warn">⚠️ Đang chạy trùng ${activeCount} động cơ!</span>`
         : basaltOn
         ? '<span class="pill pill-ok">🪨 Basalt đang chạy</span>'
+        : magnitudeOn
+        ? '<span class="pill pill-ok">🧲 Magnitude đang chạy</span>'
         : strataOn
         ? '<span class="pill pill-ok">⚡ Strata đang chạy</span>'
         : ollamaOn
@@ -15585,17 +15790,20 @@ function renderSettingsLocalAiNodes(nodes) {
             🎮 ${escapeHtml(gpuLabel)} • 🧠 RAM ${n.ram?.totalGb || 0} GB •
             🦙 Ollama: <strong>${ollamaOn ? 'Bật' : 'Tắt'}</strong> •
             ⚡ Strata: <strong>${strataOn ? 'Bật (:11435)' : (strataStarting ? 'Đang nạp...' : (strataInstalled ? 'Tắt' : 'Chưa cài'))}</strong> •
-            🪨 Basalt: <strong>${basaltOn ? 'Bật (:11436)' : (basaltStarting ? 'Đang bật...' : (basaltInstalled ? 'Tắt' : 'Chưa cài'))}</strong>
+            🪨 Basalt: <strong>${basaltOn ? 'Bật (:11436)' : (basaltStarting ? 'Đang bật...' : (basaltInstalled ? 'Tắt' : 'Chưa cài'))}</strong> •
+            🧲 Magnitude: <strong>${magnitudeOn ? 'Bật (:10100)' : (magnitudeStarting ? 'Đang bật...' : (magnitudeInstalled ? 'Tắt' : 'Chưa cài'))}</strong>
           </div>
           ${n.online ? `
             <div class="btn-group" style="flex-wrap:wrap;">
               <button type="button" class="${btnCls('ollama')}" onclick="setNodeLocalEngine('${safeId}', 'ollama', { manageRuntime: true, syncLeadAi: ${syncLead} })">🦙 Chỉ Ollama</button>
               <button type="button" class="${btnCls('strata')}" ${!strataInstalled ? 'disabled title="Máy chưa cài Strata AI"' : ''} onclick="setNodeLocalEngine('${safeId}', 'strata', { manageRuntime: true, syncLeadAi: ${syncLead} })">⚡ Chỉ Strata</button>
               <button type="button" class="${btnCls('basalt')}" ${!basaltInstalled ? 'disabled title="Máy chưa cài Basalt AI"' : ''} onclick="setNodeLocalEngine('${safeId}', 'basalt', { manageRuntime: true, syncLeadAi: ${syncLead} })">🪨 Chỉ Basalt</button>
+              <button type="button" class="${btnCls('magnitude')}" ${!magnitudeInstalled ? 'disabled title="Máy chưa cài Magnitude AI"' : ''} onclick="setNodeLocalEngine('${safeId}', 'magnitude', { manageRuntime: true, syncLeadAi: ${syncLead} })">🧲 Chỉ Magnitude</button>
               <button type="button" class="${btnCls('none')}" onclick="setNodeLocalEngine('${safeId}', 'none', { manageRuntime: true, syncLeadAi: ${syncLead} })">⛔ Tắt Local AI</button>
               <button type="button" class="${btnCls('auto')}" onclick="setNodeLocalEngine('${safeId}', 'auto', { manageRuntime: true, syncLeadAi: ${syncLead} })">🤖 Tự động</button>
               ${(strataOn || strataStarting) ? `<button type="button" class="btn btn-warn-xs btn-xs" onclick="stopStrataOnNode('${safeId}', this)">🛑 Dừng Strata</button>` : ''}
               ${(basaltOn || basaltStarting) ? `<button type="button" class="btn btn-warn-xs btn-xs" onclick="stopBasaltOnNode('${safeId}', this)">🛑 Dừng Basalt</button>` : ''}
+              ${(magnitudeOn || magnitudeStarting) ? `<button type="button" class="btn btn-warn-xs btn-xs" onclick="stopMagnitudeOnNode('${safeId}', this)">🛑 Dừng Magnitude</button>` : ''}
               <button type="button" class="btn btn-danger btn-xs" onclick="emergencyStopAndCleanNode('${safeId}', '${escapeJsAttr(n.nodeName || n.nodeId)}')" title="Ngắt ngay mọi tác vụ AI & dọn RAM/VRAM nếu máy quá tải">🛑 Dừng khẩn cấp (Quá tải)</button>
             </div>
           ` : '<span class="muted small-text">Máy đang offline — sẽ tự đồng bộ theo cài đặt khi kết nối lại.</span>'}
@@ -16754,6 +16962,8 @@ function updateHomeDetailHeader(nodeId) {
       const strataInstalled = Boolean(node.strata?.installed || strataRunning || node.strata?.starting);
       const basaltRunning = Boolean(node.basalt?.available);
       const basaltInstalled = Boolean(node.basalt?.installed || basaltRunning || node.basalt?.starting);
+      const magnitudeRunning = Boolean(node.magnitude?.available);
+      const magnitudeInstalled = Boolean(node.magnitude?.installed || magnitudeRunning || node.magnitude?.starting);
       const rec = computeClientLocalAiRecommendation(node);
 
       const recBannerEl = document.getElementById('home-detail-engine-rec');
@@ -16771,6 +16981,7 @@ function updateHomeDetailHeader(nodeId) {
         ollama: '🦙 Ollama (:11434)',
         strata: '⚡ Strata (:11435)',
         basalt: '🪨 Basalt (:11436)',
+        magnitude: '🧲 Magnitude (:10100)',
         none: '⛔ Tắt Local AI',
         auto: '🤖 Tự động'
       };
@@ -16804,6 +17015,12 @@ function updateHomeDetailHeader(nodeId) {
             }
             return;
           }
+          if (engVal === 'magnitude' && !magnitudeRunning && !magnitudeInstalled) {
+            if (confirm('🧲 Máy này chưa cài Magnitude Local AI Engine (:10100). Bấm OK để tải & cài đặt ngay!')) {
+              window.installMagnitudeOnNode(node.nodeId, document.getElementById('btn-detail-install-magnitude'));
+            }
+            return;
+          }
           window.setNodeLocalEngine(node.nodeId, engVal, {
             manageRuntime: true,
             syncLeadAi: syncLead
@@ -16816,12 +17033,19 @@ function updateHomeDetailHeader(nodeId) {
         const installedChoices = ['ollama'];
         if (strataInstalled) installedChoices.push('strata');
         if (basaltInstalled) installedChoices.push('basalt');
-        const curActive = basaltRunning ? 'basalt' : (strataRunning ? 'strata' : (ollamaRunning ? 'ollama' : prefEngine));
+        if (magnitudeInstalled) installedChoices.push('magnitude');
+        const curActive = basaltRunning ? 'basalt' : (magnitudeRunning ? 'magnitude' : (strataRunning ? 'strata' : (ollamaRunning ? 'ollama' : prefEngine)));
         const curIdx = installedChoices.indexOf(curActive);
         const nextEngine = installedChoices.length > 1
           ? installedChoices[(curIdx + 1) % installedChoices.length]
-          : (strataInstalled ? 'strata' : (basaltInstalled ? 'basalt' : 'strata'));
-        const nextLabel = nextEngine === 'basalt' ? 'Basalt' : nextEngine === 'strata' ? 'Strata' : 'Ollama';
+          : (strataInstalled ? 'strata' : (basaltInstalled ? 'basalt' : (magnitudeInstalled ? 'magnitude' : 'strata')));
+        const nextLabel = nextEngine === 'basalt'
+          ? 'Basalt'
+          : nextEngine === 'magnitude'
+          ? 'Magnitude'
+          : nextEngine === 'strata'
+          ? 'Strata'
+          : 'Ollama';
         swapBtn.textContent = `⇄ Đổi sang ${nextLabel}`;
         swapBtn.onclick = () => {
           if (nextEngine === 'strata' && !strataInstalled) {
@@ -16906,10 +17130,39 @@ function updateHomeDetailHeader(nodeId) {
         }
       }
 
+      const magnitudeBtn = document.getElementById('btn-detail-install-magnitude');
+      if (magnitudeBtn) {
+        if (magnitudeRunning) {
+          magnitudeBtn.classList.remove('hidden');
+          magnitudeBtn.textContent = '🛑 Tắt riêng Magnitude';
+          magnitudeBtn.className = 'btn btn-warn-xs btn-xs';
+          magnitudeBtn.disabled = false;
+          magnitudeBtn.title = `Magnitude AI đang chạy tại ${node.magnitude?.baseUrl || ':10100'} — bấm để dừng và tắt tự khởi động`;
+          magnitudeBtn.onclick = () => window.stopMagnitudeOnNode(node.nodeId, magnitudeBtn);
+        } else if (node.magnitude?.starting) {
+          magnitudeBtn.classList.remove('hidden');
+          magnitudeBtn.textContent = '🛑 Dừng Magnitude đang bật';
+          magnitudeBtn.className = 'btn btn-warn-xs btn-xs';
+          magnitudeBtn.disabled = false;
+          magnitudeBtn.onclick = () => window.stopMagnitudeOnNode(node.nodeId, magnitudeBtn);
+        } else if (!magnitudeInstalled) {
+          magnitudeBtn.classList.remove('hidden');
+          magnitudeBtn.textContent = '🧲 Cài Magnitude (:10100)';
+          magnitudeBtn.className = 'btn btn-accent btn-xs';
+          magnitudeBtn.disabled = false;
+          magnitudeBtn.title = 'Tải & cài đặt Magnitude Local AI Engine (:10100 • GPU + RAM + SSD) lên máy này';
+          magnitudeBtn.onclick = () => window.installMagnitudeOnNode(node.nodeId, magnitudeBtn);
+        } else {
+          magnitudeBtn.classList.add('hidden');
+          magnitudeBtn.onclick = null;
+        }
+      }
+
       const activeList = [
         ollamaRunning ? 'Ollama' : '',
         (strataRunning || node.strata?.starting) ? 'Strata' : '',
-        (basaltRunning || node.basalt?.starting) ? 'Basalt' : ''
+        (basaltRunning || node.basalt?.starting) ? 'Basalt' : '',
+        (magnitudeRunning || node.magnitude?.starting) ? 'Magnitude' : ''
       ].filter(Boolean);
       const bothRunning = activeList.length > 1;
       const livePillEl = document.getElementById('home-detail-engine-live-pill');
@@ -16922,6 +17175,12 @@ function updateHomeDetailHeader(nodeId) {
           livePillEl.className = 'pill pill-ok';
         } else if (node.basalt?.starting) {
           livePillEl.textContent = '⏳ Basalt đang khởi động...';
+          livePillEl.className = 'pill pill-busy';
+        } else if (magnitudeRunning) {
+          livePillEl.textContent = `🧲 Magnitude đang chạy${node.magnitude?.version ? ` (v${node.magnitude.version})` : ''}`;
+          livePillEl.className = 'pill pill-ok';
+        } else if (node.magnitude?.starting) {
+          livePillEl.textContent = '⏳ Magnitude đang khởi động...';
           livePillEl.className = 'pill pill-busy';
         } else if (strataRunning) {
           livePillEl.textContent = '⚡ Strata đang chạy';
@@ -17666,7 +17925,7 @@ function renderMachineSoftwareItems() {
   const allItems = Array.isArray(data.items) ? data.items : [];
   const filtered = allItems.filter((item) => {
     if (currentMachineSoftwareFilter === 'local-ai') {
-      return item.category === 'local-ai' || item.category === 'ai' || item.id === 'ollama' || item.id === 'strata' || item.id === 'basalt';
+      return item.category === 'local-ai' || item.category === 'ai' || item.id === 'ollama' || item.id === 'strata' || item.id === 'basalt' || item.id === 'magnitude';
     }
     if (currentMachineSoftwareFilter === 'ai-cli') return item.category === 'ai-cli';
     if (currentMachineSoftwareFilter === 'core') {
@@ -17728,7 +17987,7 @@ function renderMachineSoftwareItems() {
       : '';
 
     const activeLocalEng = String(targetNode?.preferredLocalEngine || 'auto').toLowerCase();
-    const useEngineBtnHtml = (installed && isLocalAi && (item.id === 'ollama' || item.id === 'strata' || item.id === 'basalt') && data.platform !== 'android')
+    const useEngineBtnHtml = (installed && isLocalAi && (item.id === 'ollama' || item.id === 'strata' || item.id === 'basalt' || item.id === 'magnitude') && data.platform !== 'android')
       ? `<button type="button" class="btn ${activeLocalEng === item.id ? 'btn-primary' : 'btn-secondary'} btn-xs" data-msw-use-engine="${escapeHtml(item.id)}" ${data.offline ? 'disabled' : ''}>${activeLocalEng === item.id ? '✓ Đang chọn' : '⚡ Chọn chạy'}</button>`
       : '';
 

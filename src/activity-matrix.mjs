@@ -79,11 +79,12 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
   const ollamaAvail = Boolean(node.ollama?.available);
   const strataOn = Boolean(node.strata?.available);
   const basaltOn = Boolean(node.basalt?.available);
+  const magnitudeOn = Boolean(node.magnitude?.available);
   const strataStarting = Boolean(node.strata?.starting);
   const strataInstalled = Boolean(node.strata?.installed || prefEngine === 'strata');
   const preferStrataOnly = prefEngine === 'strata' && strataOn;
-  const ollamaExpected = prefEngine === 'ollama' || (prefEngine === 'auto' && !strataOn && !basaltOn);
-  const strataExpected = prefEngine === 'strata' || (prefEngine === 'auto' && !ollamaAvail && !basaltOn && !hasFlowEngine('local-ai'));
+  const ollamaExpected = prefEngine === 'ollama' || (prefEngine === 'auto' && !strataOn && !basaltOn && !magnitudeOn);
+  const strataExpected = prefEngine === 'strata' || (prefEngine === 'auto' && !ollamaAvail && !basaltOn && !magnitudeOn && !hasFlowEngine('local-ai'));
   if (ollamaOn) {
     const runningModel = loadedModels[0]?.name || (hasFlowEngine('local-ai') ? activeModel : '');
     const defaultModel = runningModel || node.activeModel || installedModels[0]?.name || 'Ollama';

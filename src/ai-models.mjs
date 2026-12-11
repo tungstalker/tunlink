@@ -1935,6 +1935,7 @@ export async function syncLocalEngineAutostart({
         actions.push('Bật tự khởi động Strata (strata.service)');
       } catch {}
       await execFn('systemctl', ['--user', 'disable', 'basalt.service'], { timeout: 4000, env }).catch(() => {});
+      await execFn('systemctl', ['--user', 'disable', 'magnitude.service'], { timeout: 4000, env }).catch(() => {});
       await execFn('systemctl', ['--user', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
       await execFn('sudo', ['-n', 'systemctl', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
     } else if (target === 'basalt') {
@@ -1943,10 +1944,20 @@ export async function syncLocalEngineAutostart({
         actions.push('Bật tự khởi động Basalt (basalt.service)');
       } catch {}
       await execFn('systemctl', ['--user', 'disable', 'strata.service'], { timeout: 4000, env }).catch(() => {});
+      await execFn('systemctl', ['--user', 'disable', 'magnitude.service'], { timeout: 4000, env }).catch(() => {});
+      await execFn('systemctl', ['--user', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
+      await execFn('sudo', ['-n', 'systemctl', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
+    } else if (target === 'magnitude') {
+      try {
+        await execFn('systemctl', ['--user', 'enable', 'magnitude.service'], { timeout: 4000, env });
+        actions.push('Bật tự khởi động Magnitude (magnitude.service)');
+      } catch {}
+      await execFn('systemctl', ['--user', 'disable', 'strata.service'], { timeout: 4000, env }).catch(() => {});
+      await execFn('systemctl', ['--user', 'disable', 'basalt.service'], { timeout: 4000, env }).catch(() => {});
       await execFn('systemctl', ['--user', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
       await execFn('sudo', ['-n', 'systemctl', 'disable', 'ollama'], { timeout: 3000, env }).catch(() => {});
     } else {
-      // Never leave Strata or Basalt auto-starting at boot unless the user explicitly selected it
+      // Never leave Strata, Basalt, or Magnitude auto-starting at boot unless the user explicitly selected it
       try {
         await execFn('systemctl', ['--user', 'disable', 'strata.service'], { timeout: 4000, env });
         actions.push('Đã tắt tự khởi động Strata khi mở máy');
@@ -1954,6 +1965,10 @@ export async function syncLocalEngineAutostart({
       try {
         await execFn('systemctl', ['--user', 'disable', 'basalt.service'], { timeout: 4000, env });
         actions.push('Đã tắt tự khởi động Basalt khi mở máy');
+      } catch {}
+      try {
+        await execFn('systemctl', ['--user', 'disable', 'magnitude.service'], { timeout: 4000, env });
+        actions.push('Đã tắt tự khởi động Magnitude khi mở máy');
       } catch {}
       if (target === 'ollama') {
         await execFn('systemctl', ['--user', 'enable', 'ollama'], { timeout: 3000, env }).catch(() => {});
@@ -2423,6 +2438,394 @@ export async function stopLocalBasalt(basaltUrl = DEFAULT_BASALT_URL, { disableA
   };
 }
 
+// =========================================================
+// Magnitude Local AI Engine (:10100) — GPU + RAM + SSD Inference
+// =========================================================
+export const DEFAULT_MAGNITUDE_URL = 'http://127.0.0.1:10100';
+
+export function getMagnitudeInstallDir() {
+  if (process.platform === 'win32') {
+    return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Magnitude');
+  }
+  return path.join(os.homedir(), '.local', 'share', 'magnitude');
+}
+
+export function findMagnitudeBinary(env = getEnhancedEnv()) {
+  const fromPath = findExecutableInPath('magnitude', env);
+  if (fromPath) return fromPath;
+  const installDir = getMagnitudeInstallDir();
+  const exeName = process.platform === 'win32' ? 'magnitude.exe' : 'magnitude';
+  const candidates = [
+    path.join(os.homedir(), '.local', 'bin', exeName),
+    path.join(os.homedir(), '.magnitude', 'bin', exeName),
+    path.join(os.homedir(), '.cargo', 'bin', exeName),
+    path.join(installDir, 'bin', exeName),
+    path.join(installDir, exeName)
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+    } catch {}
+  }
+  return null;
+}
+
+export function normalizeMagnitudeBaseUrl(rawUrl) {
+  const raw = String(rawUrl || '').trim();
+  if (!raw) return DEFAULT_MAGNITUDE_URL;
+  const withProto = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+  try {
+    const u = new URL(withProto);
+    if (u.hostname === '0.0.0.0' || u.hostname === '::' || u.hostname === '[::]') {
+      u.hostname = '127.0.0.1';
+    }
+    const cleanPath = u.pathname
+      .replace(/\/+$/, '')
+      .replace(/\/inference\/v1$/i, '')
+      .replace(/\/v1$/i, '');
+    u.pathname = cleanPath || '/';
+    return u.toString().replace(/\/+$/, '');
+  } catch {
+    return withProto
+      .replace(/\/+$/, '')
+      .replace(/\/inference\/v1$/i, '')
+      .replace(/\/v1$/i, '');
+  }
+}
+
+export function getMagnitudeCandidateUrls(magnitudeUrl) {
+  const configured = normalizeMagnitudeBaseUrl(magnitudeUrl || process.env.MAGNITUDE_URL || DEFAULT_MAGNITUDE_URL);
+  let parsed;
+  try {
+    parsed = new URL(configured);
+  } catch {
+    return [configured];
+  }
+  const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+  const rawInput = String(magnitudeUrl || '').trim();
+  if ((rawInput && port !== '10100') || !isLocalOllamaHostname(parsed.hostname)) {
+    return [configured];
+  }
+  const candidates = [configured];
+  const add = (url) => {
+    const norm = normalizeMagnitudeBaseUrl(url);
+    if (norm && !candidates.includes(norm)) candidates.push(norm);
+  };
+  add('http://127.0.0.1:10100');
+  add('http://localhost:10100');
+  return candidates;
+}
+
+async function probeLinuxMagnitudeServiceStatus() {
+  if (process.platform !== 'linux') {
+    return { serviceActive: false, starting: false, statusDetail: '' };
+  }
+  const env = getEnhancedEnv();
+  try {
+    const { stdout } = await execFileAsync('systemctl', ['--user', 'show', '-p', 'ActiveState', '--value', 'magnitude'], { timeout: 1500, env });
+    const st = String(stdout || '').trim().toLowerCase();
+    if (st !== 'active' && st !== 'activating') {
+      return { serviceActive: false, starting: false, statusDetail: '' };
+    }
+    let statusDetail = '';
+    try {
+      const { stdout: jOut } = await execFileAsync(
+        'journalctl',
+        ['--user', '-u', 'magnitude.service', '-n', '3', '--no-pager', '-o', 'cat'],
+        { timeout: 1500, env }
+      );
+      const lines = String(jOut || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      if (lines.length > 0) statusDetail = lines[lines.length - 1].slice(0, 180);
+    } catch {}
+    return { serviceActive: true, starting: true, statusDetail };
+  } catch {
+    return { serviceActive: false, starting: false, statusDetail: '' };
+  }
+}
+
+export async function getMagnitudeDetails(magnitudeUrl = DEFAULT_MAGNITUDE_URL, { apiKey = '', timeoutMs = 2800 } = {}) {
+  const env = getEnhancedEnv();
+  const binPath = findMagnitudeBinary(env);
+  const installed = Boolean(binPath);
+  let version = '';
+  if (binPath) {
+    try {
+      const { stdout } = await execFileAsync(binPath, ['--version'], { timeout: 1800, windowsHide: true, env });
+      const m = String(stdout || '').match(/v?(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.]+)?)/);
+      if (m) version = m[1];
+    } catch {}
+  }
+
+  const candidates = getMagnitudeCandidateUrls(magnitudeUrl);
+  const headers = {};
+  if (apiKey) headers.Authorization = `Bearer ${String(apiKey).trim()}`;
+
+  for (const base of candidates) {
+    const endpoints = [
+      { modelsUrl: `${base}/inference/v1/models`, apiBase: `${base}/inference/v1` },
+      { modelsUrl: `${base}/v1/models`, apiBase: `${base}/v1` }
+    ];
+    for (const ep of endpoints) {
+      const started = performance.now();
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        let res;
+        try {
+          res = await fetch(ep.modelsUrl, { headers, signal: controller.signal });
+        } finally {
+          clearTimeout(timer);
+        }
+        const latencyMs = Math.max(1, Math.round(performance.now() - started));
+
+        if (res.ok) {
+          const payload = await res.json().catch(() => ({}));
+          const rawList = Array.isArray(payload.data)
+            ? payload.data
+            : (Array.isArray(payload.models) ? payload.models : []);
+          const models = rawList
+            .map((m) => {
+              const name = String(m?.id || m?.name || '').trim();
+              if (!name) return null;
+              return {
+                name,
+                id: name,
+                ownedBy: m?.owned_by || 'magnitude',
+                loaded: true
+              };
+            })
+            .filter(Boolean);
+          return {
+            available: true,
+            installed: true,
+            starting: false,
+            serviceActive: true,
+            statusDetail: '',
+            binPath: binPath || null,
+            version,
+            baseUrl: base,
+            apiBaseUrl: ep.apiBase,
+            models,
+            loadedModels: models.map((m) => ({ name: m.name, vramGb: 0 })),
+            activeModel: models[0]?.name || 'auto',
+            latencyMs,
+            authRequired: false
+          };
+        }
+
+        if (res.status === 401 || res.status === 403) {
+          return {
+            available: true,
+            installed: true,
+            starting: false,
+            serviceActive: true,
+            statusDetail: '',
+            binPath: binPath || null,
+            version,
+            baseUrl: base,
+            apiBaseUrl: ep.apiBase,
+            models: [],
+            loadedModels: [],
+            activeModel: 'auto',
+            latencyMs,
+            authRequired: true
+          };
+        }
+      } catch {}
+    }
+  }
+
+  let svc = { serviceActive: false, starting: false, statusDetail: '' };
+  if (installed) {
+    svc = await probeLinuxMagnitudeServiceStatus();
+  }
+
+  return {
+    available: false,
+    installed,
+    starting: Boolean(svc.starting),
+    serviceActive: Boolean(svc.serviceActive),
+    statusDetail: svc.statusDetail || '',
+    binPath: binPath || null,
+    version,
+    baseUrl: candidates[0] || DEFAULT_MAGNITUDE_URL,
+    apiBaseUrl: `${candidates[0] || DEFAULT_MAGNITUDE_URL}/inference/v1`,
+    models: [],
+    loadedModels: [],
+    activeModel: '',
+    latencyMs: null,
+    authRequired: false
+  };
+}
+
+export async function updateLinuxMagnitudeServiceUnit({
+  binPath = '',
+  port = 10100,
+  extraArgs = '',
+  execFn = execFileAsync
+} = {}) {
+  if (process.platform !== 'linux') return { ok: false, skipped: true };
+  const env = getEnhancedEnv();
+  const resolvedBin = binPath || findMagnitudeBinary(env);
+  if (!resolvedBin) return { ok: false, error: 'Chưa tìm thấy lệnh magnitude.' };
+
+  const safeExtra = sanitizeSafeExtraArgs(extraArgs);
+  const args = ['serve', ...safeExtra];
+  const serviceDir = path.join(os.homedir(), '.config', 'systemd', 'user');
+  const unitPath = path.join(serviceDir, 'magnitude.service');
+  const workDir = getMagnitudeInstallDir();
+  fs.mkdirSync(workDir, { recursive: true });
+  const envLines = [
+    `Environment=PATH=${path.dirname(resolvedBin)}:${path.join(os.homedir(), '.local', 'bin')}:${path.join(os.homedir(), '.magnitude', 'bin')}:/usr/local/bin:/usr/bin:/bin`,
+    `Environment=MAGNITUDE_PORT=${Number(port) || 10100}`
+  ];
+  const unitContent = [
+    '[Unit]',
+    `Description=Magnitude AI Local Inference Service (TunLink Port ${Number(port) || 10100})`,
+    'After=network-online.target',
+    '',
+    '[Service]',
+    'Type=simple',
+    `WorkingDirectory=${workDir}`,
+    `ExecStart=${resolvedBin} ${args.join(' ')}`,
+    'Restart=on-failure',
+    'RestartSec=4',
+    ...envLines,
+    '',
+    '[Install]',
+    'WantedBy=default.target',
+    ''
+  ].join('\n');
+
+  try {
+    fs.mkdirSync(serviceDir, { recursive: true });
+    fs.writeFileSync(unitPath, unitContent, 'utf8');
+    await execFn('systemctl', ['--user', 'daemon-reload'], { timeout: 4000, env }).catch(() => {});
+    return { ok: true, unitPath, args };
+  } catch (err) {
+    return { ok: false, error: err.message, args };
+  }
+}
+
+export async function startLocalMagnitude(magnitudeUrl = DEFAULT_MAGNITUDE_URL, { magnitudeConfig = null } = {}) {
+  const current = await getMagnitudeDetails(magnitudeUrl);
+  if (current.available) {
+    return {
+      ok: true,
+      message: `Magnitude AI đang chạy tại ${current.baseUrl} (${current.models.length} model).`,
+      magnitude: current
+    };
+  }
+  const env = getEnhancedEnv();
+  const binPath = findMagnitudeBinary(env);
+  if (!binPath) {
+    return { ok: false, error: 'Chưa cài đặt Magnitude AI trên máy này. Hãy bấm "🧲 Cài Magnitude (:10100)" trước.' };
+  }
+
+  let urlPort = 10100;
+  try {
+    urlPort = Number(new URL(normalizeMagnitudeBaseUrl(magnitudeUrl)).port) || 10100;
+  } catch {}
+  const effPort = Number(magnitudeConfig?.port) || urlPort || 10100;
+  const effExtra = magnitudeConfig?.extraArgs || '';
+  const safeExtra = sanitizeSafeExtraArgs(effExtra);
+  const serveArgs = ['serve', ...safeExtra];
+  const workDir = getMagnitudeInstallDir();
+  fs.mkdirSync(workDir, { recursive: true });
+  const childEnv = { ...env, MAGNITUDE_PORT: String(effPort) };
+
+  if (process.platform === 'linux') {
+    await updateLinuxMagnitudeServiceUnit({
+      binPath,
+      port: effPort,
+      extraArgs: effExtra
+    }).catch(() => {});
+    let usedSystemd = false;
+    try {
+      await execFileAsync('systemctl', ['--user', 'start', '--no-block', 'magnitude'], { timeout: 6000, env: childEnv });
+      usedSystemd = true;
+    } catch {}
+    if (!usedSystemd) {
+      try {
+        const ch = spawn(binPath, serveArgs, {
+          cwd: workDir,
+          detached: true,
+          stdio: 'ignore',
+          env: childEnv
+        });
+        ch.on('error', () => {});
+        ch.unref();
+      } catch {}
+    }
+  } else {
+    try {
+      const ch = spawn(binPath, serveArgs, {
+        cwd: workDir,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: childEnv
+      });
+      ch.on('error', () => {});
+      ch.unref();
+    } catch {}
+  }
+
+  let lastCheck = current;
+  for (let i = 0; i < 7; i++) {
+    await new Promise((r) => setTimeout(r, 700));
+    lastCheck = await getMagnitudeDetails(magnitudeUrl);
+    if (lastCheck.available) {
+      return {
+        ok: true,
+        message: `Đã bật Magnitude AI thành công tại ${lastCheck.baseUrl}!`,
+        magnitude: lastCheck
+      };
+    }
+  }
+  if (lastCheck?.starting) {
+    return {
+      ok: true,
+      starting: true,
+      message: `⏳ Magnitude đang khởi động tại :${effPort}${lastCheck.statusDetail ? `: ${lastCheck.statusDetail}` : '...'}`,
+      magnitude: lastCheck
+    };
+  }
+  return {
+    ok: false,
+    error: `Đã gửi lệnh khởi động Magnitude (:${effPort}) nhưng chưa kết nối được (${lastCheck?.statusDetail || 'chạy thử `magnitude serve` trong terminal để kiểm tra'}).`
+  };
+}
+
+export async function stopLocalMagnitude(magnitudeUrl = DEFAULT_MAGNITUDE_URL, { disableAutostart = false } = {}) {
+  let port = '10100';
+  try {
+    port = new URL(normalizeMagnitudeBaseUrl(magnitudeUrl)).port || '10100';
+  } catch {}
+  const env = getEnhancedEnv();
+  if (process.platform === 'linux') {
+    if (disableAutostart) {
+      await execFileAsync('systemctl', ['--user', 'disable', '--now', 'magnitude.service'], { timeout: 5000, env }).catch(() => {});
+    } else {
+      await execFileAsync('systemctl', ['--user', 'stop', 'magnitude'], { timeout: 5000, env }).catch(() => {});
+    }
+    await execFileAsync('pkill', ['-f', 'magnitude.*serve'], { timeout: 2500, env }).catch(() => {});
+  } else if (process.platform === 'darwin') {
+    await execFileAsync('pkill', ['-f', 'magnitude.*serve'], { timeout: 2500, env }).catch(() => {});
+  } else if (process.platform === 'win32') {
+    await execFileAsync('taskkill', ['/IM', 'magnitude.exe', '/F'], { timeout: 4000, windowsHide: true, env }).catch(() => {});
+  }
+  await new Promise((r) => setTimeout(r, 350));
+  const after = await getMagnitudeDetails(magnitudeUrl).catch(() => ({ available: false, installed: false, models: [] }));
+  return {
+    ok: !after.available,
+    magnitude: after,
+    message: after.available
+      ? `Chưa dừng được Magnitude trên cổng ${port}.`
+      : `Đã dừng Magnitude AI (:${port}) và giải phóng RAM/VRAM.`
+  };
+}
+
 export function recommendLocalAiEngine(profile = {}) {
   const gpuName = String(profile?.gpu?.name || profile?.gpu || '').trim();
   const gpus = Array.isArray(profile?.gpus) ? profile.gpus : (Array.isArray(profile?.gpu?.gpus) ? profile.gpu.gpus : []);
@@ -2442,7 +2845,8 @@ export function recommendLocalAiEngine(profile = {}) {
       gpuClass: 'nvidia-blackwell',
       basaltCompatible: true,
       strataCompatible: true,
-      summary: `Phát hiện NVIDIA Blackwell (${gpuName || `${vramGb} GB VRAM`}) — Khuyên dùng 🪨 Basalt (NVFP4 tăng tốc 2–3x) hoặc 🦙 Ollama cho GGUF đa năng.`,
+      magnitudeCompatible: true,
+      summary: `Phát hiện NVIDIA Blackwell (${gpuName || `${vramGb} GB VRAM`}) — Khuyên dùng 🪨 Basalt (NVFP4 tăng tốc 2–3x), 🦙 Ollama (GGUF) hoặc 🧲 Magnitude (chia tải GPU+RAM+SSD).`,
       engines: {
         ollama: {
           tier: 'good',
@@ -2458,6 +2862,11 @@ export function recommendLocalAiEngine(profile = {}) {
           tier: 'recommended',
           badge: '★ Khuyến nghị (Blackwell)',
           reason: 'Tối ưu Tensor Core sm_120/sm_121 + NVFP4 cho RTX 50 / GB10.'
+        },
+        magnitude: {
+          tier: 'good',
+          badge: 'GPU + RAM + SSD',
+          reason: 'Chạy model siêu lớn chia tải GPU + RAM + SSD, tự tinh chỉnh kernel theo máy (:10100).'
         }
       }
     };
@@ -2471,7 +2880,8 @@ export function recommendLocalAiEngine(profile = {}) {
       gpuClass: 'nvidia-cuda',
       basaltCompatible: false,
       strataCompatible: true,
-      summary: `GPU ${gpuName || 'NVIDIA'} (${vramGb} GB VRAM • ${ramGb} GB RAM) — Khuyên dùng 🦙 Ollama (${vramGb >= 16 ? 'gánh tốt Q4/IQ3 24GB' : 'gọn nhẹ, ổn định'}). ${strataGood ? 'Hoặc ⚡ Strata nếu chạy MoE vượt VRAM.' : ''} (⚠️ Basalt chỉ hỗ trợ RTX 50 Blackwell).`,
+      magnitudeCompatible: true,
+      summary: `GPU ${gpuName || 'NVIDIA'} (${vramGb} GB VRAM • ${ramGb} GB RAM) — Khuyên dùng 🦙 Ollama (${vramGb >= 16 ? 'gánh tốt Q4/IQ3 24GB' : 'gọn nhẹ, ổn định'}). ${strataGood ? 'Hoặc ⚡ Strata / 🧲 Magnitude nếu chạy model lớn vượt VRAM.' : 'Hoặc 🧲 Magnitude (:10100) để chia tải GPU+RAM+SSD.'} (⚠️ Basalt chỉ hỗ trợ RTX 50 Blackwell).`,
       engines: {
         ollama: {
           tier: 'recommended',
@@ -2487,6 +2897,11 @@ export function recommendLocalAiEngine(profile = {}) {
           tier: 'unsupported',
           badge: '⚠️ Cần RTX 50 (Blackwell)',
           reason: 'Basalt yêu cầu GPU NVIDIA Blackwell (RTX 5090/5080/5070 hoặc GB10/DGX Spark, sm_120+).'
+        },
+        magnitude: {
+          tier: 'good',
+          badge: 'GPU + RAM + SSD',
+          reason: 'Chạy model siêu lớn chia tải GPU + RAM + SSD, tự tinh chỉnh kernel theo máy (:10100).'
         }
       }
     };
@@ -2498,9 +2913,10 @@ export function recommendLocalAiEngine(profile = {}) {
     gpuClass: isMac ? 'apple-silicon' : 'amd-intel-cpu',
     basaltCompatible: false,
     strataCompatible: !isMac && ramGb >= 16,
+    magnitudeCompatible: true,
     summary: isMac
-      ? `Máy macOS (${ramGb} GB RAM) — Khuyên dùng 🦙 Ollama (Metal). Strata/Basalt chủ yếu dành cho NVIDIA CUDA Linux/Windows.`
-      : `Không phát hiện GPU NVIDIA Blackwell (${gpuName || 'CPU/iGPU'} • ${ramGb} GB RAM) — Khuyên dùng 🦙 Ollama.`,
+      ? `Máy macOS (${ramGb} GB RAM) — Khuyên dùng 🦙 Ollama (Metal) hoặc 🧲 Magnitude (GPU+RAM+SSD, :10100).`
+      : `Không phát hiện GPU NVIDIA Blackwell (${gpuName || 'CPU/iGPU'} • ${ramGb} GB RAM) — Khuyên dùng 🦙 Ollama hoặc 🧲 Magnitude (GPU+RAM+SSD).`,
     engines: {
       ollama: {
         tier: 'recommended',
@@ -2516,6 +2932,11 @@ export function recommendLocalAiEngine(profile = {}) {
         tier: 'unsupported',
         badge: '⚠️ Cần RTX 50 (Blackwell)',
         reason: 'Basalt chỉ chạy trên Linux/Windows có GPU NVIDIA Blackwell.'
+      },
+      magnitude: {
+        tier: 'good',
+        badge: 'GPU + RAM + SSD',
+        reason: 'Chạy model siêu lớn chia tải GPU + RAM + SSD, tự tinh chỉnh kernel theo máy (:10100).'
       }
     }
   };
@@ -2526,46 +2947,27 @@ export async function switchLocalAiRuntime({
   ollamaUrl = 'http://127.0.0.1:11434',
   strataUrl = DEFAULT_STRATA_URL,
   basaltUrl = DEFAULT_BASALT_URL,
+  magnitudeUrl = DEFAULT_MAGNITUDE_URL,
   strataConfig = null,
   ollamaConfig = null,
   basaltConfig = null,
+  magnitudeConfig = null,
   gpuCount = 1
 } = {}) {
   const target = String(engine || 'auto').trim().toLowerCase();
   const actions = [];
 
-  if (target === 'basalt') {
-    const [preOllama, preStrata] = await Promise.all([
+  if (target === 'magnitude') {
+    const [preOllama, preStrata, preBasalt] = await Promise.all([
       getOllamaDetails(ollamaUrl).catch(() => ({ available: false, loadedModels: [] })),
-      getStrataDetails(strataUrl).catch(() => ({ available: false, starting: false }))
+      getStrataDetails(strataUrl).catch(() => ({ available: false, starting: false })),
+      getBasaltDetails(basaltUrl).catch(() => ({ available: false, starting: false }))
     ]);
-    const [olStop, stStop] = await Promise.all([
+    const [olStop, stStop, baStop] = await Promise.all([
       stopLocalOllama(ollamaUrl).catch(() => null),
       (preStrata.available || preStrata.starting || preStrata.serviceActive)
         ? stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => null)
-        : Promise.resolve(null)
-    ]);
-    if (olStop?.unloaded?.length) {
-      actions.push(`Đã giải phóng VRAM Ollama (${olStop.unloaded.join(', ')})`);
-    } else if (preOllama.available && !olStop?.ollama?.available) {
-      actions.push('Đã dừng Ollama (:11434)');
-    }
-    if (stStop?.ok) actions.push('Đã dừng Strata (:11435)');
-    await syncLocalEngineAutostart({ engine: 'basalt' }).catch(() => null);
-    const baStart = await startLocalBasalt(basaltUrl, { basaltConfig }).catch((err) => ({ ok: false, error: err.message }));
-    if (!baStart?.ok) {
-      throw new Error(baStart?.error || 'Không khởi động được Basalt AI (:11436).');
-    }
-    actions.push(baStart.starting
-      ? `Basalt AI đang khởi động (${baStart.basalt?.statusDetail || ':11436'})`
-      : `Basalt AI sẵn sàng tại ${baStart.basalt?.baseUrl || basaltUrl}`);
-  } else if (target === 'strata') {
-    const [preOllama, preBasalt] = await Promise.all([
-      getOllamaDetails(ollamaUrl).catch(() => ({ available: false, loadedModels: [] })),
-      getBasaltDetails(basaltUrl).catch(() => ({ available: false, starting: false }))
-    ]);
-    const [olStop, baStop] = await Promise.all([
-      stopLocalOllama(ollamaUrl).catch(() => null),
+        : Promise.resolve(null),
       (preBasalt.available || preBasalt.starting || preBasalt.serviceActive)
         ? stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => null)
         : Promise.resolve(null)
@@ -2575,7 +2977,68 @@ export async function switchLocalAiRuntime({
     } else if (preOllama.available && !olStop?.ollama?.available) {
       actions.push('Đã dừng Ollama (:11434)');
     }
+    if (stStop?.ok) actions.push('Đã dừng Strata (:11435)');
     if (baStop?.ok) actions.push('Đã dừng Basalt (:11436)');
+    await syncLocalEngineAutostart({ engine: 'magnitude' }).catch(() => null);
+    const mgStart = await startLocalMagnitude(magnitudeUrl, { magnitudeConfig }).catch((err) => ({ ok: false, error: err.message }));
+    if (!mgStart?.ok) {
+      throw new Error(mgStart?.error || 'Không khởi động được Magnitude AI (:10100).');
+    }
+    actions.push(mgStart.starting
+      ? `Magnitude AI đang khởi động (${mgStart.magnitude?.statusDetail || ':10100'})`
+      : `Magnitude AI sẵn sàng tại ${mgStart.magnitude?.baseUrl || magnitudeUrl}`);
+  } else if (target === 'basalt') {
+    const [preOllama, preStrata, preMagnitude] = await Promise.all([
+      getOllamaDetails(ollamaUrl).catch(() => ({ available: false, loadedModels: [] })),
+      getStrataDetails(strataUrl).catch(() => ({ available: false, starting: false })),
+      getMagnitudeDetails(magnitudeUrl).catch(() => ({ available: false, starting: false }))
+    ]);
+    const [olStop, stStop, mgStop] = await Promise.all([
+      stopLocalOllama(ollamaUrl).catch(() => null),
+      (preStrata.available || preStrata.starting || preStrata.serviceActive)
+        ? stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => null)
+        : Promise.resolve(null),
+      (preMagnitude.available || preMagnitude.starting || preMagnitude.serviceActive)
+        ? stopLocalMagnitude(magnitudeUrl, { disableAutostart: true }).catch(() => null)
+        : Promise.resolve(null)
+    ]);
+    if (olStop?.unloaded?.length) {
+      actions.push(`Đã giải phóng VRAM Ollama (${olStop.unloaded.join(', ')})`);
+    } else if (preOllama.available && !olStop?.ollama?.available) {
+      actions.push('Đã dừng Ollama (:11434)');
+    }
+    if (stStop?.ok) actions.push('Đã dừng Strata (:11435)');
+    if (mgStop?.ok) actions.push('Đã dừng Magnitude (:10100)');
+    await syncLocalEngineAutostart({ engine: 'basalt' }).catch(() => null);
+    const baStart = await startLocalBasalt(basaltUrl, { basaltConfig }).catch((err) => ({ ok: false, error: err.message }));
+    if (!baStart?.ok) {
+      throw new Error(baStart?.error || 'Không khởi động được Basalt AI (:11436).');
+    }
+    actions.push(baStart.starting
+      ? `Basalt AI đang khởi động (${baStart.basalt?.statusDetail || ':11436'})`
+      : `Basalt AI sẵn sàng tại ${baStart.basalt?.baseUrl || basaltUrl}`);
+  } else if (target === 'strata') {
+    const [preOllama, preBasalt, preMagnitude] = await Promise.all([
+      getOllamaDetails(ollamaUrl).catch(() => ({ available: false, loadedModels: [] })),
+      getBasaltDetails(basaltUrl).catch(() => ({ available: false, starting: false })),
+      getMagnitudeDetails(magnitudeUrl).catch(() => ({ available: false, starting: false }))
+    ]);
+    const [olStop, baStop, mgStop] = await Promise.all([
+      stopLocalOllama(ollamaUrl).catch(() => null),
+      (preBasalt.available || preBasalt.starting || preBasalt.serviceActive)
+        ? stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => null)
+        : Promise.resolve(null),
+      (preMagnitude.available || preMagnitude.starting || preMagnitude.serviceActive)
+        ? stopLocalMagnitude(magnitudeUrl, { disableAutostart: true }).catch(() => null)
+        : Promise.resolve(null)
+    ]);
+    if (olStop?.unloaded?.length) {
+      actions.push(`Đã giải phóng VRAM Ollama (${olStop.unloaded.join(', ')})`);
+    } else if (preOllama.available && !olStop?.ollama?.available) {
+      actions.push('Đã dừng Ollama (:11434)');
+    }
+    if (baStop?.ok) actions.push('Đã dừng Basalt (:11436)');
+    if (mgStop?.ok) actions.push('Đã dừng Magnitude (:10100)');
     await syncLocalEngineAutostart({ engine: 'strata' }).catch(() => null);
     const stStart = await startLocalStrata(strataUrl, { strataConfig, gpuCount }).catch((err) => ({ ok: false, error: err.message }));
     if (!stStart?.ok) {
@@ -2585,15 +3048,19 @@ export async function switchLocalAiRuntime({
       ? `Strata AI đang nạp model (${stStart.strata?.statusDetail || ':11435'})`
       : `Strata AI sẵn sàng tại ${stStart.strata?.baseUrl || strataUrl}`);
   } else if (target === 'ollama') {
-    const [stStop, baStop] = await Promise.all([
+    const [stStop, baStop, mgStop] = await Promise.all([
       stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => null),
-      stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => null)
+      stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => null),
+      stopLocalMagnitude(magnitudeUrl, { disableAutostart: true }).catch(() => null)
     ]);
     if (stStop?.ok) {
       actions.push('Đã dừng Strata (:11435) & tắt tự khởi động Strata');
     }
     if (baStop?.ok) {
       actions.push('Đã dừng Basalt (:11436) & tắt tự khởi động Basalt');
+    }
+    if (mgStop?.ok) {
+      actions.push('Đã dừng Magnitude (:10100) & tắt tự khởi động Magnitude');
     }
     await syncLocalEngineAutostart({ engine: 'ollama' }).catch(() => null);
     const olStart = await startLocalOllama(ollamaUrl, { ollamaConfig }).catch((err) => ({ ok: false, error: err.message }));
@@ -2602,22 +3069,25 @@ export async function switchLocalAiRuntime({
     }
     actions.push(`Ollama sẵn sàng (${(olStart.ollama?.models || []).length} model)`);
   } else if (target === 'none') {
-    const [stStop, baStop, olStop] = await Promise.all([
+    const [stStop, baStop, mgStop, olStop] = await Promise.all([
       stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => null),
       stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => null),
+      stopLocalMagnitude(magnitudeUrl, { disableAutostart: true }).catch(() => null),
       stopLocalOllama(ollamaUrl).catch(() => null)
     ]);
     await syncLocalEngineAutostart({ engine: 'none' }).catch(() => null);
     if (stStop?.ok) actions.push('Đã dừng & tắt tự khởi động Strata (:11435)');
     if (baStop?.ok) actions.push('Đã dừng & tắt tự khởi động Basalt (:11436)');
+    if (mgStop?.ok) actions.push('Đã dừng & tắt tự khởi động Magnitude (:10100)');
     if (olStop?.ok) actions.push('Đã dừng Ollama (:11434)');
     actions.push('Đã giải phóng toàn bộ RAM/VRAM Local AI trên máy này');
   } else {
     await syncLocalEngineAutostart({ engine: 'auto' }).catch(() => null);
-    const [preOl, preSt, preBa] = await Promise.all([
+    const [preOl, preSt, preBa, preMg] = await Promise.all([
       getOllamaDetails(ollamaUrl).catch(() => ({ available: false })),
       getStrataDetails(strataUrl).catch(() => ({ available: false, starting: false, serviceActive: false })),
-      getBasaltDetails(basaltUrl).catch(() => ({ available: false, starting: false, serviceActive: false }))
+      getBasaltDetails(basaltUrl).catch(() => ({ available: false, starting: false, serviceActive: false })),
+      getMagnitudeDetails(magnitudeUrl).catch(() => ({ available: false, starting: false, serviceActive: false }))
     ]);
     if (preOl.available && (preSt.available || preSt.starting || preSt.serviceActive)) {
       const stStop = await stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => null);
@@ -2627,12 +3097,17 @@ export async function switchLocalAiRuntime({
       const baStop = await stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => null);
       if (baStop?.ok) actions.push('Phát hiện chạy song song — đã dừng Basalt (:11436) để tránh quá tải');
     }
+    if ((preOl.available || preSt.available || preBa.available) && (preMg.available || preMg.starting || preMg.serviceActive)) {
+      const mgStop = await stopLocalMagnitude(magnitudeUrl, { disableAutostart: true }).catch(() => null);
+      if (mgStop?.ok) actions.push('Phát hiện chạy song song — đã dừng Magnitude (:10100) để tránh quá tải');
+    }
   }
 
-  const [ollama, strata, basalt] = await Promise.all([
+  const [ollama, strata, basalt, magnitude] = await Promise.all([
     getOllamaDetails(ollamaUrl).catch(() => ({ available: false, models: [], loadedModels: [] })),
     getStrataDetails(strataUrl).catch(() => ({ available: false, installed: false, models: [] })),
-    getBasaltDetails(basaltUrl).catch(() => ({ available: false, installed: false, models: [] }))
+    getBasaltDetails(basaltUrl).catch(() => ({ available: false, installed: false, models: [] })),
+    getMagnitudeDetails(magnitudeUrl).catch(() => ({ available: false, installed: false, models: [] }))
   ]);
 
   return {
@@ -2641,7 +3116,8 @@ export async function switchLocalAiRuntime({
     actions,
     ollama,
     strata,
-    basalt
+    basalt,
+    magnitude
   };
 }
 
@@ -2649,19 +3125,22 @@ export async function benchmarkLocalEngines({
   ollamaUrl = 'http://127.0.0.1:11434',
   strataUrl = DEFAULT_STRATA_URL,
   basaltUrl = DEFAULT_BASALT_URL,
+  magnitudeUrl = DEFAULT_MAGNITUDE_URL,
   strataApiKey = ''
 } = {}) {
   const oStart = performance.now();
-  const [ollama, strata, basalt] = await Promise.all([
+  const [ollama, strata, basalt, magnitude] = await Promise.all([
     getOllamaDetails(ollamaUrl).then((d) => ({ ...d, latencyMs: Math.max(1, Math.round(performance.now() - oStart)) })),
     getStrataDetails(strataUrl, { apiKey: strataApiKey }),
-    getBasaltDetails(basaltUrl)
+    getBasaltDetails(basaltUrl),
+    getMagnitudeDetails(magnitudeUrl)
   ]);
 
   const candidates = [];
   if (ollama.available) candidates.push({ name: 'ollama', lat: ollama.latencyMs ?? Infinity });
   if (strata.available) candidates.push({ name: 'strata', lat: strata.latencyMs ?? Infinity });
   if (basalt.available) candidates.push({ name: 'basalt', lat: basalt.latencyMs ?? Infinity });
+  if (magnitude.available) candidates.push({ name: 'magnitude', lat: magnitude.latencyMs ?? Infinity });
   candidates.sort((a, b) => a.lat - b.lat);
   const fasterEngine = candidates[0]?.name || 'none';
 
@@ -2689,6 +3168,14 @@ export async function benchmarkLocalEngines({
       latencyMs: basalt.available ? basalt.latencyMs : null,
       modelCount: (basalt.models || []).length,
       activeModel: basalt.activeModel || ''
+    },
+    magnitude: {
+      available: Boolean(magnitude.available),
+      baseUrl: magnitude.baseUrl || magnitudeUrl,
+      apiBaseUrl: magnitude.apiBaseUrl || `${magnitudeUrl}/inference/v1`,
+      latencyMs: magnitude.available ? magnitude.latencyMs : null,
+      modelCount: (magnitude.models || []).length,
+      activeModel: magnitude.activeModel || ''
     }
   };
 }

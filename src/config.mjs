@@ -41,6 +41,11 @@ export const DEFAULT_LOCAL_AI_CONFIG = Object.freeze({
     port: 11436,
     kvCache: 'bf16',
     extraArgs: ''
+  },
+  magnitude: {
+    access: 'local',
+    port: 10100,
+    extraArgs: ''
   }
 });
 
@@ -159,6 +164,26 @@ export function sanitizeLocalAiConfig(input = {}, base = DEFAULT_LOCAL_AI_CONFIG
   const rawBaExtra = srcBa.extraArgs !== undefined ? srcBa.extraArgs : baseBa.extraArgs;
   const baExtraArgs = sanitizeSafeExtraArgs(rawBaExtra).join(' ');
 
+  const srcMg = (input && typeof input.magnitude === 'object' && !Array.isArray(input.magnitude))
+    ? input.magnitude
+    : {};
+  const baseMg = (base && typeof base.magnitude === 'object' && !Array.isArray(base.magnitude))
+    ? base.magnitude
+    : DEFAULT_LOCAL_AI_CONFIG.magnitude;
+
+  const rawMgAccess = srcMg.access !== undefined ? srcMg.access : baseMg.access;
+  const mgAccessClean = String(rawMgAccess ?? 'local').trim().toLowerCase();
+  const mgAccess = mgAccessClean === 'lan' ? 'lan' : 'local';
+
+  const rawMgPort = srcMg.port !== undefined ? srcMg.port : baseMg.port;
+  const mgPortNum = Math.round(Number(rawMgPort) || 10100);
+  const mgPort = (Number.isFinite(mgPortNum) && mgPortNum >= 1025 && mgPortNum <= 65535 && ![11434, 11435, 11436].includes(mgPortNum))
+    ? mgPortNum
+    : 10100;
+
+  const rawMgExtra = srcMg.extraArgs !== undefined ? srcMg.extraArgs : baseMg.extraArgs;
+  const mgExtraArgs = sanitizeSafeExtraArgs(rawMgExtra).join(' ');
+
   return {
     ollama: {
       flashAttention,
@@ -180,6 +205,11 @@ export function sanitizeLocalAiConfig(input = {}, base = DEFAULT_LOCAL_AI_CONFIG
       port: baPort,
       kvCache: baKvCache,
       extraArgs: baExtraArgs
+    },
+    magnitude: {
+      access: mgAccess,
+      port: mgPort,
+      extraArgs: mgExtraArgs
     }
   };
 }
@@ -289,6 +319,7 @@ export function loadConfig() {
       if (!Array.isArray(parsed.blockedPeers)) { parsed.blockedPeers = []; changed = true; }
       if (!parsed.ollamaUrl) { parsed.ollamaUrl = 'http://127.0.0.1:11434'; changed = true; }
       if (!parsed.basaltUrl) { parsed.basaltUrl = 'http://127.0.0.1:11436'; changed = true; }
+      if (!parsed.magnitudeUrl) { parsed.magnitudeUrl = 'http://127.0.0.1:10100'; changed = true; }
       if (!parsed.defaultModel) { parsed.defaultModel = 'qwen3.6'; changed = true; }
       if (!parsed.activeModel) { parsed.activeModel = parsed.defaultModel || ''; changed = true; }
       if (typeof parsed.ollamaNumCtx !== 'number' || !Number.isFinite(parsed.ollamaNumCtx) || parsed.ollamaNumCtx < 0) {
@@ -396,7 +427,7 @@ export function loadConfig() {
         parsed.sidebarModules = null;
         changed = true;
       }
-      if (!['auto', 'ollama', 'strata', 'basalt', 'none'].includes(String(parsed.preferredLocalEngine || '').trim().toLowerCase())) {
+      if (!['auto', 'ollama', 'strata', 'basalt', 'magnitude', 'none'].includes(String(parsed.preferredLocalEngine || '').trim().toLowerCase())) {
         parsed.preferredLocalEngine = 'auto';
         changed = true;
       } else {
@@ -457,6 +488,7 @@ export function loadConfig() {
     discoveryPort: DISCOVERY_PORT,
     ollamaUrl: 'http://127.0.0.1:11434',
     basaltUrl: 'http://127.0.0.1:11436',
+    magnitudeUrl: 'http://127.0.0.1:10100',
     defaultModel: 'qwen3.6',
     activeModel: 'qwen3.6',
     ollamaNumCtx: 0,

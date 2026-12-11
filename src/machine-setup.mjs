@@ -28,7 +28,10 @@ import {
   getBasaltInstallDir,
   ensureBasaltConfigFile,
   findBasaltBinary,
-  startLocalBasalt
+  startLocalBasalt,
+  getMagnitudeDetails,
+  startLocalMagnitude,
+  DEFAULT_MAGNITUDE_URL
 } from './ai-models.mjs';
 import { clearCachedPythonBinary } from './control.mjs';
 import {
@@ -254,6 +257,16 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         commandHint: 'https://github.com/jesdga95/basalt/releases/latest'
       },
       {
+        id: 'magnitude',
+        name: 'Magnitude AI (:10100 • GPU+RAM+SSD)',
+        icon: '🧲',
+        category: 'local-ai',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Engine Rust chạy model lớn chia tải GPU + RAM + SSD, tự tinh chỉnh kernel (API :10100/inference/v1).',
+        commandHint: 'irm https://magnitude.dev/install.ps1 | iex'
+      },
+      {
         id: 'obsidian',
         name: 'Obsidian Knowledge Vault',
         icon: '🟣',
@@ -370,6 +383,16 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         commandHint: 'https://github.com/jesdga95/basalt/releases/latest'
       },
       {
+        id: 'magnitude',
+        name: 'Magnitude AI (:10100 • GPU+RAM+SSD)',
+        icon: '🧲',
+        category: 'local-ai',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Engine Rust chạy model lớn chia tải GPU + RAM + SSD, tự tinh chỉnh kernel (API :10100/inference/v1).',
+        commandHint: 'curl -fsSL https://magnitude.dev/install.sh | sh'
+      },
+      {
         id: 'obsidian',
         name: 'Obsidian Knowledge Vault',
         icon: '🟣',
@@ -474,6 +497,16 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         requiresAdmin: false,
         description: 'Chỉ hỗ trợ Linux/Windows có GPU NVIDIA Blackwell (trên macOS dùng Ollama).',
         commandHint: 'Cần GPU NVIDIA Blackwell (Linux/Windows)'
+      },
+      {
+        id: 'magnitude',
+        name: 'Magnitude AI (:10100 • GPU+RAM+SSD)',
+        icon: '🧲',
+        category: 'local-ai',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Engine Rust chạy model lớn chia tải GPU + RAM + SSD, tối ưu Apple Silicon & NVIDIA (:10100/inference/v1).',
+        commandHint: 'curl -fsSL https://magnitude.dev/install.sh | sh'
       },
       {
         id: 'obsidian',
@@ -921,7 +954,7 @@ export async function detectMachineSoftwareStatus() {
   const platform = normalizePlatform(process.platform);
   const catalog = getEssentialSoftwareCatalog(platform);
 
-  const [rustdeskBin, crossdeskBin, tailscaleBin, gitBin, ollamaPort, ollamaCmd, strataInfo, basaltInfo, cf, autoStart, pyInfo, linuxTools, aiClis, obsidianInfo] = await Promise.all([
+  const [rustdeskBin, crossdeskBin, tailscaleBin, gitBin, ollamaPort, ollamaCmd, strataInfo, basaltInfo, magnitudeInfo, cf, autoStart, pyInfo, linuxTools, aiClis, obsidianInfo] = await Promise.all([
     findRustDeskBinary(true).catch(() => null),
     findCrossDeskBinary(true).catch(() => null),
     findTailscaleBinary(true).catch(() => null),
@@ -930,6 +963,7 @@ export async function detectMachineSoftwareStatus() {
     commandExists('ollama', ['--version']),
     getStrataDetails().catch(() => ({ available: false, installed: false, models: [] })),
     getBasaltDetails().catch(() => ({ available: false, installed: false, models: [] })),
+    getMagnitudeDetails().catch(() => ({ available: false, installed: false, models: [] })),
     detectCloudflared(),
     detectTunLinkAutoStart(),
     platform === 'win32' ? findPythonWithPillow() : Promise.resolve(null),
@@ -992,6 +1026,13 @@ export async function detectMachineSoftwareStatus() {
       detail: basaltInfo?.available
         ? `Đang chạy tại ${basaltInfo.baseUrl} (${(basaltInfo.models || []).length} model)`
         : (basaltInfo?.installed ? `Đã cài (${basaltInfo.binPath || ':11436'})` : '')
+    },
+    magnitude: {
+      installed: Boolean(magnitudeInfo?.installed || magnitudeInfo?.available),
+      version: extractVersionString(magnitudeInfo?.version || ''),
+      detail: magnitudeInfo?.available
+        ? `Đang chạy tại ${magnitudeInfo.baseUrl} (${(magnitudeInfo.models || []).length} model)`
+        : (magnitudeInfo?.installed ? `Đã cài (${magnitudeInfo.binPath || ':10100'})` : '')
     },
     cloudflared: { ...cf, version: cfVer },
     'tunlink-autostart': { ...autoStart, version: '' },
@@ -1620,6 +1661,42 @@ export async function installBasaltOnThisMachine({ forceUpdate = false } = {}) {
   };
 }
 
+export async function installMagnitudeOnThisMachine({ forceUpdate = false } = {}) {
+  const env = getEnhancedEnv();
+  const before = await getMagnitudeDetails().catch(() => ({ installed: false, available: false }));
+  if (before.installed && !forceUpdate) {
+    return {
+      ok: true,
+      alreadyInstalled: true,
+      version: before.version || '',
+      magnitude: before,
+      message: `Magnitude AI đã có sẵn trên máy${before.version ? ` (v${before.version})` : ''}!`
+    };
+  }
+
+  if (process.platform === 'win32') {
+    await runWindowsPowerShell('irm https://magnitude.dev/install.ps1 | iex', { requireAdmin: false, timeoutMs: 240000 });
+  } else {
+    await execFileAsync('bash', ['-lc', 'curl -fsSL https://magnitude.dev/install.sh | sh'], {
+      timeout: 240000,
+      env
+    });
+  }
+
+  await startLocalMagnitude(DEFAULT_MAGNITUDE_URL).catch(() => null);
+  const magnitude = await getMagnitudeDetails().catch(() => ({ installed: false, available: false, models: [] }));
+  return {
+    ok: Boolean(magnitude.installed || magnitude.available),
+    version: magnitude.version || '',
+    magnitude,
+    message: magnitude.available
+      ? `Đã cài đặt & bật Magnitude AI tại ${magnitude.baseUrl} (API /inference/v1)!`
+      : magnitude.installed
+        ? `Đã cài đặt xong Magnitude AI${magnitude.version ? ` v${magnitude.version}` : ''} (cổng 10100)!`
+        : 'Chưa nhận diện được lệnh magnitude sau khi chạy bộ cài.'
+  };
+}
+
 export async function installMachineSoftware({ id, sudoPassword = '', forceUpdate = false } = {}) {
   const pkgId = String(id || '').trim().toLowerCase();
   if (!pkgId) throw new Error('Thiếu mã phần mềm cần cài đặt.');
@@ -1662,6 +1739,11 @@ export async function installMachineSoftware({ id, sudoPassword = '', forceUpdat
   // Cross-Platform Basalt AI (:11436 • NVIDIA Blackwell NVFP4)
   if (pkgId === 'basalt') {
     return installBasaltOnThisMachine({ forceUpdate });
+  }
+
+  // Cross-Platform Magnitude AI (:10100 • GPU + RAM + SSD)
+  if (pkgId === 'magnitude') {
+    return installMagnitudeOnThisMachine({ forceUpdate });
   }
 
   // Cross-Platform Strata AI (:11435) Installer + Background LAN Service
@@ -2049,6 +2131,7 @@ const UPSTREAM_SOFTWARE_SOURCES = {
   ollama: { type: 'github', repo: 'ollama/ollama' },
   strata: { type: 'github', repo: 'Niko1221/Strata' },
   basalt: { type: 'github', repo: 'jesdga95/basalt' },
+  magnitude: { type: 'github', repo: 'magnitudedev/magnitude' },
   obsidian: { type: 'github', repo: 'obsidianmd/obsidian-releases' },
   rustdesk: { type: 'github', repo: 'rustdesk/rustdesk' },
   crossdesk: { type: 'github', repo: 'kunkundi/crossdesk' },
@@ -2171,7 +2254,7 @@ export async function checkMachineSoftwareUpdates({ force = false } = {}) {
   const items = Array.isArray(status.items) ? status.items : [];
 
   const targetIds = Array.from(
-    new Set(items.filter((i) => i.installed || i.id === 'basalt' || i.id === 'strata' || i.id === 'ollama').map((i) => i.id))
+    new Set(items.filter((i) => i.installed || i.id === 'basalt' || i.id === 'strata' || i.id === 'ollama' || i.id === 'magnitude').map((i) => i.id))
   );
   const upstreamEntries = await Promise.all(
     targetIds.map(async (id) => [id, await fetchLatestUpstreamInfo(id, { force }).catch(() => null)])

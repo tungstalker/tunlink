@@ -161,6 +161,11 @@ import {
   startLocalBasalt,
   stopLocalBasalt,
   updateLinuxBasaltServiceUnit,
+  getMagnitudeDetails,
+  DEFAULT_MAGNITUDE_URL,
+  startLocalMagnitude,
+  stopLocalMagnitude,
+  updateLinuxMagnitudeServiceUnit,
   switchLocalAiRuntime,
   syncLocalEngineAutostart,
   updateLinuxStrataServiceUnit,
@@ -285,7 +290,7 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.18.78';
+let APP_VERSION = '5.18.79';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -725,10 +730,11 @@ async function syncLocalStrataInPool(strataDetails, { enabled = null } = {}) {
 async function runLocalEmergencyStopAndClean() {
   const stoppedJobs = swarm.cancelActiveJobsForNode(config.nodeId);
   const endedFlows = matrix.endFlowsForNode(config.nodeId);
-  const [ollamaOut, strataOut, basaltOut] = await Promise.all([
+  const [ollamaOut, strataOut, basaltOut, magnitudeOut] = await Promise.all([
     stopLocalOllama(config.ollamaUrl).catch((e) => ({ ok: false, error: e.message })),
     stopLocalStrata(config.strataUrl || 'http://127.0.0.1:11435').catch((e) => ({ ok: false, error: e.message })),
-    stopLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL).catch((e) => ({ ok: false, error: e.message }))
+    stopLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL).catch((e) => ({ ok: false, error: e.message })),
+    stopLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL).catch((e) => ({ ok: false, error: e.message }))
   ]);
   if (!strataOut?.strata?.available) {
     await syncLocalStrataInPool({ available: false, models: [] }, { enabled: false }).catch(() => {});
@@ -744,6 +750,7 @@ async function runLocalEmergencyStopAndClean() {
     ollama: ollamaOut,
     strata: strataOut,
     basalt: basaltOut,
+    magnitude: magnitudeOut,
     message: `🛑 Đã dừng ${stoppedJobs.length + endedFlows.length} tác vụ và dọn RAM/VRAM Local AI trên ${config.nodeName}.`
   };
 }
@@ -2984,6 +2991,8 @@ async function peerFetch(resolved, apiPath, options = {}) {
         apiPath.includes('/stop-strata') ||
         apiPath.includes('/start-basalt') ||
         apiPath.includes('/stop-basalt') ||
+        apiPath.includes('/start-magnitude') ||
+        apiPath.includes('/stop-magnitude') ||
         apiPath.includes('/unload-model') ||
         apiPath.includes('/emergency-stop') ||
         apiPath.includes('/set-strata-idle') ||
@@ -7464,6 +7473,8 @@ async function handleRequest(req, res) {
       '/api/ai-control/stop-strata',
       '/api/ai-control/start-basalt',
       '/api/ai-control/stop-basalt',
+      '/api/ai-control/start-magnitude',
+      '/api/ai-control/stop-magnitude',
       '/api/ai-control/set-strata-idle',
       '/api/ai-control/set-local-engine',
       '/api/ai-control/local-ai-config',
@@ -14151,6 +14162,107 @@ async function handleRequest(req, res) {
         return sendJson(res, remoteRes.status, data);
       }
 
+      if (req.method === 'POST' && pathname === '/api/ai-control/start-magnitude') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
+          const magCfg = config.localAiConfig?.magnitude || null;
+          let out;
+          if (body.keepOllama === true) {
+            out = await startLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, { magnitudeConfig: magCfg });
+          } else {
+            const rt = await switchLocalAiRuntime({
+              engine: 'magnitude',
+              ollamaUrl: config.ollamaUrl,
+              strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+              basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+              magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+              strataConfig: config.localAiConfig?.strata || null,
+              ollamaConfig: config.localAiConfig?.ollama || null,
+              basaltConfig: config.localAiConfig?.basalt || null,
+              magnitudeConfig: magCfg,
+              gpuCount
+            }).catch((err) => ({ ok: false, error: err.message }));
+            if (rt?.ok) {
+              config.preferredLocalEngine = 'magnitude';
+              saveConfig(config);
+              out = {
+                ok: true,
+                starting: Boolean(rt.magnitude?.starting && !rt.magnitude?.available),
+                message: rt.actions?.join(' • ') || 'Đã bật Magnitude AI (:10100)!',
+                magnitude: rt.magnitude,
+                basalt: rt.basalt,
+                strata: rt.strata,
+                ollama: rt.ollama
+              };
+            } else {
+              out = { ok: false, error: rt?.error || 'Không khởi động được Magnitude AI.' };
+            }
+          }
+          invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+          return sendJson(res, out.ok ? 200 : 400, out);
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/start-magnitude', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 35000,
+          body: JSON.stringify({ keepOllama: Boolean(body.keepOllama) })
+        });
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            ...(body.keepOllama ? {} : { preferredLocalEngine: 'magnitude' }),
+            ...(data.ollama ? { ollama: data.ollama } : {}),
+            ...(data.strata ? { strata: data.strata } : {}),
+            ...(data.basalt ? { basalt: data.basalt } : {}),
+            magnitude: data.magnitude
+          });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-control/stop-magnitude') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const mgOut = await stopLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, { disableAutostart: true });
+          if (config.preferredLocalEngine === 'magnitude') {
+            const ol = await getOllamaDetails(config.ollamaUrl).catch(() => ({ available: false }));
+            config.preferredLocalEngine = ol?.available ? 'ollama' : 'none';
+            saveConfig(config);
+          }
+          invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+          return sendJson(res, mgOut.ok ? 200 : 400, {
+            ...mgOut,
+            nodeId: config.nodeId,
+            preferredLocalEngine: config.preferredLocalEngine
+          });
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/stop-magnitude', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 25000,
+          body: '{}'
+        });
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            ...(data.preferredLocalEngine ? { preferredLocalEngine: data.preferredLocalEngine } : {}),
+            magnitude: data.magnitude
+          });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, data);
+      }
+
       if (req.method === 'POST' && pathname === '/api/ai-control/set-strata-idle') {
         const body = await readJsonBody(req).catch(() => ({}));
         const idleMinutes = Math.max(0, Math.min(240, Math.round(Number(body.idleMinutes) || 0)));
@@ -14182,15 +14294,21 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/ai-control/set-local-engine') {
         const body = await readJsonBody(req).catch(() => ({}));
         const engine = String(body.engine || 'auto').trim().toLowerCase();
-        if (!['auto', 'ollama', 'strata', 'basalt', 'none'].includes(engine)) {
-          return sendJson(res, 400, { error: 'Động cơ không hợp lệ (chọn auto, ollama, strata, basalt hoặc none).' });
+        if (!['auto', 'ollama', 'strata', 'basalt', 'magnitude', 'none'].includes(engine)) {
+          return sendJson(res, 400, { error: 'Động cơ không hợp lệ (chọn auto, ollama, strata, basalt, magnitude hoặc none).' });
         }
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
 
         const applyLeadSync = (targetId) => {
           if (body.syncLeadAi === false) return;
-          if (engine === 'basalt') {
+          if (engine === 'magnitude') {
+            config.leadAi = {
+              nodeId: targetId,
+              engine: 'magnitude',
+              model: body.model || resolved.node?.magnitude?.activeModel || 'auto'
+            };
+          } else if (engine === 'basalt') {
             config.leadAi = {
               nodeId: targetId,
               engine: 'basalt',
@@ -14209,10 +14327,10 @@ async function handleRequest(req, res) {
               model: body.model || resolved.node?.activeModel || config.activeModel || config.defaultModel || ''
             };
           } else if (engine === 'none') {
-            if (config.leadAi?.nodeId === targetId && (config.leadAi?.engine === 'strata' || config.leadAi?.engine === 'basalt' || config.leadAi?.engine === 'local-ai')) {
+            if (config.leadAi?.nodeId === targetId && ['strata', 'basalt', 'magnitude', 'local-ai'].includes(config.leadAi?.engine)) {
               config.leadAi = { nodeId: '', engine: 'local-ai', model: '' };
             }
-          } else if (config.leadAi?.nodeId === targetId && (config.leadAi?.engine === 'strata' || config.leadAi?.engine === 'basalt' || config.leadAi?.engine === 'local-ai')) {
+          } else if (config.leadAi?.nodeId === targetId && ['strata', 'basalt', 'magnitude', 'local-ai'].includes(config.leadAi?.engine)) {
             config.leadAi = { ...config.leadAi, engine: 'local-ai' };
           }
         };
@@ -14228,14 +14346,16 @@ async function handleRequest(req, res) {
                 ollamaUrl: config.ollamaUrl,
                 strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
                 basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+                magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
                 strataConfig: config.localAiConfig?.strata || null,
                 ollamaConfig: config.localAiConfig?.ollama || null,
                 basaltConfig: config.localAiConfig?.basalt || null,
+                magnitudeConfig: config.localAiConfig?.magnitude || null,
                 gpuCount
               });
-              if (rt?.strata?.available && engine !== 'ollama' && engine !== 'basalt' && engine !== 'none') {
+              if (rt?.strata?.available && !['ollama', 'basalt', 'magnitude', 'none'].includes(engine)) {
                 await syncLocalStrataInPool(rt.strata, { enabled: true });
-              } else if (engine === 'ollama' || engine === 'basalt' || engine === 'none') {
+              } else if (['ollama', 'basalt', 'magnitude', 'none'].includes(engine)) {
                 await syncLocalStrataInPool(null, { enabled: false });
               }
             } catch (rtErr) {
@@ -14255,7 +14375,8 @@ async function handleRequest(req, res) {
             runtimeActions: rt?.actions || [],
             ...(rt?.ollama ? { ollama: rt.ollama } : {}),
             ...(rt?.strata ? { strata: rt.strata } : {}),
-            ...(rt?.basalt ? { basalt: rt.basalt } : {})
+            ...(rt?.basalt ? { basalt: rt.basalt } : {}),
+            ...(rt?.magnitude ? { magnitude: rt.magnitude } : {})
           });
         }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
@@ -14273,7 +14394,8 @@ async function handleRequest(req, res) {
             preferredLocalEngine: engine,
             ...(data.ollama ? { ollama: data.ollama } : {}),
             ...(data.strata ? { strata: data.strata } : {}),
-            ...(data.basalt ? { basalt: data.basalt } : {})
+            ...(data.basalt ? { basalt: data.basalt } : {}),
+            ...(data.magnitude ? { magnitude: data.magnitude } : {})
           });
           await discovery.pollTrustedPeers().catch(() => {});
         }
@@ -14302,12 +14424,13 @@ async function handleRequest(req, res) {
           config.strataIdleAutoStopMin = Math.max(0, Math.min(240, Math.round(Number(body.strataIdleAutoStopMin) || 0)));
           touchStrataActivity();
         }
-        if (body.ollama || body.strata || body.basalt) {
+        if (body.ollama || body.strata || body.basalt || body.magnitude) {
           config.localAiConfig = sanitizeLocalAiConfig(
             {
               ollama: body.ollama ?? config.localAiConfig?.ollama,
               strata: body.strata ?? config.localAiConfig?.strata,
-              basalt: body.basalt ?? config.localAiConfig?.basalt
+              basalt: body.basalt ?? config.localAiConfig?.basalt,
+              magnitude: body.magnitude ?? config.localAiConfig?.magnitude
             },
             config.localAiConfig
           );
@@ -14315,6 +14438,8 @@ async function handleRequest(req, res) {
           config.strataUrl = `http://127.0.0.1:${nextPort}`;
           const nextBasaltPort = config.localAiConfig?.basalt?.port || 11436;
           config.basaltUrl = `http://127.0.0.1:${nextBasaltPort}`;
+          const nextMagPort = config.localAiConfig?.magnitude?.port || 10100;
+          config.magnitudeUrl = `http://127.0.0.1:${nextMagPort}`;
         }
         saveConfig(config);
 
@@ -14323,6 +14448,7 @@ async function handleRequest(req, res) {
         let reloadResult = null;
         let strataResult = null;
         let basaltResult = null;
+        let magnitudeResult = null;
 
         if (body.section === 'ollama' || body.ollama) {
           if (body.applySystemEnv) {
@@ -14411,6 +14537,39 @@ async function handleRequest(req, res) {
           }
         }
 
+        if (body.section === 'magnitude' || body.magnitude) {
+          const mgDetails = await getMagnitudeDetails(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL).catch(() => ({ installed: false }));
+          if (process.platform === 'linux' && mgDetails?.installed) {
+            const mgCfg = config.localAiConfig?.magnitude || {};
+            await updateLinuxMagnitudeServiceUnit({
+              port: mgCfg.port || 10100,
+              extraArgs: mgCfg.extraArgs || ''
+            }).catch(() => {});
+          }
+          if (body.restartMagnitude) {
+            await stopLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, {
+              disableAutostart: config.preferredLocalEngine !== 'magnitude'
+            }).catch(() => {});
+            const rt = await switchLocalAiRuntime({
+              engine: 'magnitude',
+              ollamaUrl: config.ollamaUrl,
+              strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+              basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+              magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+              strataConfig: config.localAiConfig?.strata || null,
+              ollamaConfig: config.localAiConfig?.ollama || null,
+              basaltConfig: config.localAiConfig?.basalt || null,
+              magnitudeConfig: config.localAiConfig?.magnitude || null,
+              gpuCount
+            }).catch((e) => ({ ok: false, error: e.message }));
+            if (rt?.ok) {
+              config.preferredLocalEngine = 'magnitude';
+              saveConfig(config);
+            }
+            magnitudeResult = rt;
+          }
+        }
+
         invalidateSystemProfileCache();
         desktopTunnelClient.pushProfilesNow().catch(() => {});
         const localAiConfig = {
@@ -14421,6 +14580,9 @@ async function handleRequest(req, res) {
           },
           basalt: {
             ...(config.localAiConfig?.basalt || {})
+          },
+          magnitude: {
+            ...(config.localAiConfig?.magnitude || {})
           }
         };
         return {
@@ -14432,7 +14594,8 @@ async function handleRequest(req, res) {
           systemEnvResult,
           reloadResult,
           strataResult,
-          basaltResult
+          basaltResult,
+          magnitudeResult
         };
       };
 
@@ -16514,6 +16677,62 @@ async function handleRequest(req, res) {
         });
       }
 
+      if (req.method === 'POST' && pathname === '/api/peer-ai/start-magnitude') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
+        const magCfg = config.localAiConfig?.magnitude || null;
+        let out;
+        if (body.keepOllama === true) {
+          out = await startLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, { magnitudeConfig: magCfg });
+        } else {
+          const rt = await switchLocalAiRuntime({
+            engine: 'magnitude',
+            ollamaUrl: config.ollamaUrl,
+            strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+            basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+            magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+            strataConfig: config.localAiConfig?.strata || null,
+            ollamaConfig: config.localAiConfig?.ollama || null,
+            basaltConfig: config.localAiConfig?.basalt || null,
+            magnitudeConfig: magCfg,
+            gpuCount
+          }).catch((err) => ({ ok: false, error: err.message }));
+          if (rt?.ok) {
+            config.preferredLocalEngine = 'magnitude';
+            saveConfig(config);
+            out = {
+              ok: true,
+              starting: Boolean(rt.magnitude?.starting && !rt.magnitude?.available),
+              message: rt.actions?.join(' • ') || 'Đã bật Magnitude AI (:10100)!',
+              magnitude: rt.magnitude,
+              basalt: rt.basalt,
+              strata: rt.strata,
+              ollama: rt.ollama
+            };
+          } else {
+            out = { ok: false, error: rt?.error || 'Không khởi động được Magnitude AI.' };
+          }
+        }
+        invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/stop-magnitude') {
+        const mgOut = await stopLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, { disableAutostart: true });
+        if (config.preferredLocalEngine === 'magnitude') {
+          const ol = await getOllamaDetails(config.ollamaUrl).catch(() => ({ available: false }));
+          config.preferredLocalEngine = ol?.available ? 'ollama' : 'none';
+          saveConfig(config);
+        }
+        invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
+        return sendJson(res, mgOut.ok ? 200 : 400, {
+          ...mgOut,
+          preferredLocalEngine: config.preferredLocalEngine
+        });
+      }
+
       if (req.method === 'POST' && pathname === '/api/peer-ai/set-strata-idle') {
         const body = await readJsonBody(req).catch(() => ({}));
         const idleMinutes = Math.max(0, Math.min(240, Math.round(Number(body.idleMinutes) || 0)));
@@ -16529,7 +16748,7 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req).catch(() => ({}));
         const engine = String(body.engine || 'auto').trim().toLowerCase();
         if (engine === 'strata') touchStrataActivity();
-        if (!['auto', 'ollama', 'strata', 'basalt', 'none'].includes(engine)) {
+        if (!['auto', 'ollama', 'strata', 'basalt', 'magnitude', 'none'].includes(engine)) {
           return sendJson(res, 400, { error: 'Động cơ không hợp lệ.' });
         }
         let rt = null;
@@ -16541,14 +16760,16 @@ async function handleRequest(req, res) {
               ollamaUrl: config.ollamaUrl,
               strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
               basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+              magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
               strataConfig: config.localAiConfig?.strata || null,
               ollamaConfig: config.localAiConfig?.ollama || null,
               basaltConfig: config.localAiConfig?.basalt || null,
+              magnitudeConfig: config.localAiConfig?.magnitude || null,
               gpuCount
             });
-            if (rt?.strata?.available && engine !== 'ollama' && engine !== 'basalt' && engine !== 'none') {
+            if (rt?.strata?.available && !['ollama', 'basalt', 'magnitude', 'none'].includes(engine)) {
               await syncLocalStrataInPool(rt.strata, { enabled: true });
-            } else if (engine === 'ollama' || engine === 'basalt' || engine === 'none') {
+            } else if (['ollama', 'basalt', 'magnitude', 'none'].includes(engine)) {
               await syncLocalStrataInPool(null, { enabled: false });
             }
           } catch (rtErr) {
@@ -16565,7 +16786,8 @@ async function handleRequest(req, res) {
           runtimeActions: rt?.actions || [],
           ...(rt?.ollama ? { ollama: rt.ollama } : {}),
           ...(rt?.strata ? { strata: rt.strata } : {}),
-          ...(rt?.basalt ? { basalt: rt.basalt } : {})
+          ...(rt?.basalt ? { basalt: rt.basalt } : {}),
+          ...(rt?.magnitude ? { magnitude: rt.magnitude } : {})
         });
       }
 
@@ -16593,12 +16815,13 @@ async function handleRequest(req, res) {
             config.strataIdleAutoStopMin = Math.max(0, Math.min(240, Math.round(Number(body.strataIdleAutoStopMin) || 0)));
             touchStrataActivity();
           }
-          if (body.ollama || body.strata || body.basalt) {
+          if (body.ollama || body.strata || body.basalt || body.magnitude) {
             config.localAiConfig = sanitizeLocalAiConfig(
               {
                 ollama: body.ollama ?? config.localAiConfig?.ollama,
                 strata: body.strata ?? config.localAiConfig?.strata,
-                basalt: body.basalt ?? config.localAiConfig?.basalt
+                basalt: body.basalt ?? config.localAiConfig?.basalt,
+                magnitude: body.magnitude ?? config.localAiConfig?.magnitude
               },
               config.localAiConfig
             );
@@ -16606,6 +16829,8 @@ async function handleRequest(req, res) {
             config.strataUrl = `http://127.0.0.1:${nextPort}`;
             const nextBasaltPort = config.localAiConfig?.basalt?.port || 11436;
             config.basaltUrl = `http://127.0.0.1:${nextBasaltPort}`;
+            const nextMagPort = config.localAiConfig?.magnitude?.port || 10100;
+            config.magnitudeUrl = `http://127.0.0.1:${nextMagPort}`;
           }
           saveConfig(config);
 
@@ -16614,6 +16839,7 @@ async function handleRequest(req, res) {
           let reloadResult = null;
           let strataResult = null;
           let basaltResult = null;
+          let magnitudeResult = null;
 
           if (body.section === 'ollama' || body.ollama) {
             if (body.applySystemEnv) {
@@ -16702,6 +16928,39 @@ async function handleRequest(req, res) {
             }
           }
 
+          if (body.section === 'magnitude' || body.magnitude) {
+            const mgDetails = await getMagnitudeDetails(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL).catch(() => ({ installed: false }));
+            if (process.platform === 'linux' && mgDetails?.installed) {
+              const mgCfg = config.localAiConfig?.magnitude || {};
+              await updateLinuxMagnitudeServiceUnit({
+                port: mgCfg.port || 10100,
+                extraArgs: mgCfg.extraArgs || ''
+              }).catch(() => {});
+            }
+            if (body.restartMagnitude) {
+              await stopLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, {
+                disableAutostart: config.preferredLocalEngine !== 'magnitude'
+              }).catch(() => {});
+              const rt = await switchLocalAiRuntime({
+                engine: 'magnitude',
+                ollamaUrl: config.ollamaUrl,
+                strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+                basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+                magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+                strataConfig: config.localAiConfig?.strata || null,
+                ollamaConfig: config.localAiConfig?.ollama || null,
+                basaltConfig: config.localAiConfig?.basalt || null,
+                magnitudeConfig: config.localAiConfig?.magnitude || null,
+                gpuCount
+              }).catch((e) => ({ ok: false, error: e.message }));
+              if (rt?.ok) {
+                config.preferredLocalEngine = 'magnitude';
+                saveConfig(config);
+              }
+              magnitudeResult = rt;
+            }
+          }
+
           invalidateSystemProfileCache();
           desktopTunnelClient.pushProfilesNow().catch(() => {});
           return sendJson(res, 200, {
@@ -16716,12 +16975,16 @@ async function handleRequest(req, res) {
               },
               basalt: {
                 ...(config.localAiConfig?.basalt || {})
+              },
+              magnitude: {
+                ...(config.localAiConfig?.magnitude || {})
               }
             },
             systemEnvResult,
             reloadResult,
             strataResult,
-            basaltResult
+            basaltResult,
+            magnitudeResult
           });
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err.message });
@@ -16836,6 +17099,7 @@ async function handleRequest(req, res) {
           ollamaUrl: config.ollamaUrl,
           strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
           basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+          magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
           runtime: body.runtime || 'ollama',
           model: body.model,
           profile: body.profile || 'quick',
@@ -17904,11 +18168,13 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
     const pref = String(config.preferredLocalEngine || 'auto').toLowerCase();
     const strataUrl = config.strataUrl || 'http://127.0.0.1:11435';
     const basaltUrl = config.basaltUrl || DEFAULT_BASALT_URL;
+    const magnitudeUrl = config.magnitudeUrl || DEFAULT_MAGNITUDE_URL;
     await syncLocalEngineAutostart({ engine: pref }).catch(() => {});
-    const [ol, st, ba] = await Promise.all([
+    const [ol, st, ba, mg] = await Promise.all([
       getOllamaDetails(config.ollamaUrl).catch(() => ({ available: false })),
       getStrataDetails(strataUrl, { timeoutMs: 2500 }).catch(() => ({ available: false, starting: false, serviceActive: false })),
-      getBasaltDetails(basaltUrl, { timeoutMs: 2000 }).catch(() => ({ available: false, starting: false, serviceActive: false }))
+      getBasaltDetails(basaltUrl, { timeoutMs: 2000 }).catch(() => ({ available: false, starting: false, serviceActive: false })),
+      getMagnitudeDetails(magnitudeUrl, { timeoutMs: 2000 }).catch(() => ({ available: false, starting: false, serviceActive: false }))
     ]);
     if (pref === 'ollama') {
       if (st.available || st.starting || st.serviceActive) {
@@ -17922,6 +18188,11 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
         invalidateSystemProfileCache();
         console.log('[Local AI Guard] Máy ưu tiên Ollama -> đã dừng & tắt tự khởi động Basalt (:11436) để tránh quá tải.');
       }
+      if (mg.available || mg.starting || mg.serviceActive) {
+        await stopLocalMagnitude(magnitudeUrl, { disableAutostart: true }).catch(() => {});
+        invalidateSystemProfileCache();
+        console.log('[Local AI Guard] Máy ưu tiên Ollama -> đã dừng & tắt tự khởi động Magnitude (:10100) để tránh quá tải.');
+      }
     } else if (pref === 'none') {
       if (st.available || st.starting || st.serviceActive) {
         await stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => {});
@@ -17929,12 +18200,15 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
       if (ba.available || ba.starting || ba.serviceActive) {
         await stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => {});
       }
+      if (mg.available || mg.starting || mg.serviceActive) {
+        await stopLocalMagnitude(magnitudeUrl, { disableAutostart: true }).catch(() => {});
+      }
       if (ol.available) {
         await stopLocalOllama(config.ollamaUrl).catch(() => {});
       }
       await syncLocalStrataInPool(null, { enabled: false }).catch(() => {});
       invalidateSystemProfileCache();
-      console.log('[Local AI Guard] Máy đang ở chế độ "Tắt Local AI" -> đã dừng cả Ollama, Strata & Basalt.');
+      console.log('[Local AI Guard] Máy đang ở chế độ "Tắt Local AI" -> đã dừng cả Ollama, Strata, Basalt & Magnitude.');
     } else if (pref === 'strata') {
       if (ol.available) {
         await stopLocalOllama(config.ollamaUrl).catch(() => {});
@@ -17943,6 +18217,10 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
       }
       if (ba.available || ba.starting || ba.serviceActive) {
         await stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => {});
+        invalidateSystemProfileCache();
+      }
+      if (mg.available || mg.starting || mg.serviceActive) {
+        await stopLocalMagnitude(magnitudeUrl, { disableAutostart: true }).catch(() => {});
         invalidateSystemProfileCache();
       }
     } else if (pref === 'basalt') {
@@ -17956,6 +18234,25 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
         await syncLocalStrataInPool(null, { enabled: false }).catch(() => {});
         invalidateSystemProfileCache();
       }
+      if (mg.available || mg.starting || mg.serviceActive) {
+        await stopLocalMagnitude(magnitudeUrl, { disableAutostart: true }).catch(() => {});
+        invalidateSystemProfileCache();
+      }
+    } else if (pref === 'magnitude') {
+      if (ol.available) {
+        await stopLocalOllama(config.ollamaUrl).catch(() => {});
+        invalidateSystemProfileCache();
+        console.log('[Local AI Guard] Máy ưu tiên Magnitude -> đã dừng Ollama (:11434) để tránh chạy trùng.');
+      }
+      if (st.available || st.starting || st.serviceActive) {
+        await stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => {});
+        await syncLocalStrataInPool(null, { enabled: false }).catch(() => {});
+        invalidateSystemProfileCache();
+      }
+      if (ba.available || ba.starting || ba.serviceActive) {
+        await stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => {});
+        invalidateSystemProfileCache();
+      }
     } else {
       if (ol.available && (st.available || st.starting || st.serviceActive)) {
         await stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => {});
@@ -17967,6 +18264,11 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
         await stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => {});
         invalidateSystemProfileCache();
         console.log('[Local AI Guard] Phát hiện chạy trùng với Basalt ở chế độ Auto -> đã dừng Basalt (:11436).');
+      }
+      if ((ol.available || st.available || ba.available) && (mg.available || mg.starting || mg.serviceActive)) {
+        await stopLocalMagnitude(magnitudeUrl, { disableAutostart: true }).catch(() => {});
+        invalidateSystemProfileCache();
+        console.log('[Local AI Guard] Phát hiện chạy trùng với Magnitude ở chế độ Auto -> đã dừng Magnitude (:10100).');
       }
     }
   };

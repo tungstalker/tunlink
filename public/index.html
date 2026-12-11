@@ -615,10 +615,11 @@
                     <div class="engine-bar-row-main">
                       <div class="engine-switch-wrap">
                         <span class="engine-switch-lbl" data-help-key="local-ai-strata-switch">⚙️ Chế độ Local AI:</span>
-                        <div id="home-detail-engine-switch" class="engine-switch-group" role="group" aria-label="Chọn chế độ Local AI (Ollama, Strata, Basalt, Tắt hoặc Tự động)">
+                        <div id="home-detail-engine-switch" class="engine-switch-group" role="group" aria-label="Chọn chế độ Local AI (Ollama, Strata, Basalt, Magnitude, Tắt hoặc Tự động)">
                           <button type="button" class="engine-switch-btn" data-local-engine="ollama">🦙 Ollama (:11434)</button>
                           <button type="button" class="engine-switch-btn" data-local-engine="strata">⚡ Strata (:11435)</button>
                           <button type="button" class="engine-switch-btn" data-local-engine="basalt">🪨 Basalt (:11436)</button>
+                          <button type="button" class="engine-switch-btn" data-local-engine="magnitude">🧲 Magnitude (:10100)</button>
                           <button type="button" class="engine-switch-btn" data-local-engine="none" title="Tắt toàn bộ Local AI trên máy này để giải phóng RAM/VRAM">⛔ Tắt Local AI</button>
                           <button type="button" class="engine-switch-btn" data-local-engine="auto">🤖 Tự động</button>
                         </div>
@@ -632,9 +633,10 @@
                         <button type="button" id="btn-detail-install-ollama" class="btn btn-accent btn-xs hidden">🦙 Cài Ollama (:11434)</button>
                         <button type="button" id="btn-detail-install-strata" class="btn btn-accent btn-xs">⚡ Cài Strata AI (:11435)</button>
                         <button type="button" id="btn-detail-install-basalt" class="btn btn-accent btn-xs">🪨 Cài Basalt AI (:11436)</button>
+                        <button type="button" id="btn-detail-install-magnitude" class="btn btn-accent btn-xs">🧲 Cài Magnitude (:10100)</button>
                         <button type="button" id="btn-detail-strata-auto-sleep" class="btn btn-secondary btn-xs hidden" title="Bật/tắt tự động dừng Strata và dọn RAM/VRAM sau 10 phút không có tác vụ">😴 Tự dọn RAM (24/24)</button>
                       </div>
-                      <button type="button" id="btn-detail-emergency-stop" class="btn btn-danger btn-xs" data-help-key="machine-emergency-stop" title="Ngắt ngay mọi tác vụ AI đang chạy và dừng cả Ollama + Strata + Basalt để cứu máy quá tải RAM/VRAM">🛑 Dừng khẩn cấp (Quá tải)</button>
+                      <button type="button" id="btn-detail-emergency-stop" class="btn btn-danger btn-xs" data-help-key="machine-emergency-stop" title="Ngắt ngay mọi tác vụ AI đang chạy và dừng cả Ollama + Strata + Basalt + Magnitude để cứu máy quá tải RAM/VRAM">🛑 Dừng khẩn cấp (Quá tải)</button>
                     </div>
                   </div>
                   <div class="mset-grid">
@@ -741,7 +743,7 @@
                     </div>
                   </div>
                   <p class="muted small-text" style="margin:0 0 8px;">
-                    Kiểm tra phiên bản, cập nhật phần mềm từ xa và cài đặt trực tiếp Local AI (<strong>Ollama, Strata, Basalt</strong>) &amp; AI CLI lên máy đang chọn.
+                    Kiểm tra phiên bản, cập nhật phần mềm từ xa và cài đặt trực tiếp Local AI (<strong>Ollama, Strata, Basalt, Magnitude</strong>) &amp; AI CLI lên máy đang chọn.
                   </p>
                   <div id="msw-filter-bar" class="msw-filter-bar">
                     <button type="button" class="btn btn-primary btn-xs msw-filter-btn is-active" data-msw-filter="all">Tất cả</button>
@@ -1312,7 +1314,7 @@
                 <div class="mlab-hero-title">
                   <h2>🧪 Test Local AI Model • Đa Môi trường &amp; Gợi ý Config Tối ưu</h2>
                   <p class="mlab-hero-sub">
-                    Đánh giá nhiều tiêu chí (tốc độ <code>tok/s</code>, <code>TTFT</code>, chất lượng chat/coding/suy luận/JSON, hiệu suất VRAM) trên <strong>🦙 Ollama</strong>, <strong>⚡ Strata</strong>, <strong>🪨 Basalt</strong> và các môi trường sắp hỗ trợ; tự động gợi ý config tối ưu từng máy và đẩy model ngầm qua LAN khi cần.
+                    Đánh giá nhiều tiêu chí (tốc độ <code>tok/s</code>, <code>TTFT</code>, chất lượng chat/coding/suy luận/JSON, hiệu suất VRAM) trên <strong>🦙 Ollama</strong>, <strong>⚡ Strata</strong>, <strong>🪨 Basalt</strong>, <strong>🧲 Magnitude</strong> và các môi trường sắp hỗ trợ; tự động gợi ý config tối ưu từng máy và đẩy model ngầm qua LAN khi cần.
                   </p>
                 </div>
                 <div class="btn-group">
@@ -1333,6 +1335,7 @@
                 <a href="/models/discover?category=reasoning" data-disc-link="?category=reasoning" class="mlab-cat-chip">🧠 Suy luận</a>
                 <a href="/models/discover?category=vision" data-disc-link="?category=vision" class="mlab-cat-chip">👁️ Vision</a>
                 <a href="/models/discover?runtime=basalt" data-disc-link="?runtime=basalt" class="mlab-cat-chip">🪨 Blackwell (Basalt)</a>
+                <a href="/models/discover?runtime=magnitude" data-disc-link="?runtime=magnitude" class="mlab-cat-chip">🧲 GPU+RAM+SSD (Magnitude)</a>
                 <a href="/models/discover?vram=under_8" data-disc-link="?vram=under_8" class="mlab-cat-chip">🪶 Nhẹ &lt;8GB</a>
               </div>
 
@@ -1410,7 +1413,7 @@
                   <button type="button" id="mlab-btn-bench-select-all" class="btn btn-ghost btn-xs">☑️ Chọn tất cả máy Online</button>
                 </div>
                 <div class="small-text muted" style="margin-bottom:6px;">
-                  Chọn môi trường test (Ollama, Strata, Basalt...) và máy cần đánh giá. Nếu model đã có sẵn trên máy khác trong LAN, hệ thống tự đẩy ngầm khi cần mà không làm rối giao diện.
+                  Chọn môi trường test (Ollama, Strata, Basalt, Magnitude...) và máy cần đánh giá. Nếu model đã có sẵn trên máy khác trong LAN, hệ thống tự đẩy ngầm khi cần mà không làm rối giao diện.
                 </div>
                 <div id="mlab-bench-nodes" class="mlab-node-check-grid">
                   <span class="muted small-text">Đang tải danh sách máy...</span>
@@ -1423,6 +1426,7 @@
                       <option value="ollama">🦙 Ollama (:11434)</option>
                       <option value="strata">⚡ Strata AI (:11435)</option>
                       <option value="basalt">🪨 Basalt Blackwell (:11436)</option>
+                      <option value="magnitude">🧲 Magnitude (:10100 • GPU+RAM+SSD)</option>
                       <option value="llama_cpp" disabled>🧩 llama.cpp Server (Sắp hỗ trợ)</option>
                       <option value="vllm" disabled>🚀 vLLM (Sắp hỗ trợ)</option>
                       <option value="mlx" disabled>🍎 MLX LM (Sắp hỗ trợ)</option>
@@ -1484,6 +1488,7 @@
                       <option value="ollama">🦙 Ollama</option>
                       <option value="strata">⚡ Strata</option>
                       <option value="basalt">🪨 Basalt</option>
+                      <option value="magnitude">🧲 Magnitude</option>
                     </select>
                   </label>
                   <label class="mlab-inline-field">
@@ -5046,7 +5051,7 @@
             <strong>🖐️ Bước 2: Thao tác tay đăng nhập CLI / Cloud / Xác minh thiết bị</strong>
           </div>
           <p class="muted small-text" style="margin:4px 0 8px;">
-            Local AI (Ollama / Basalt / Strata) <strong>không cần</strong> bước này. Chỉ bấm khi bạn muốn cấp phiên đăng nhập cho Cloud CLI (Gemini / Claude / Codex / Antigravity) hoặc gắn Gmail/Drive OAuth2:
+            Local AI (Ollama / Basalt / Strata / Magnitude) <strong>không cần</strong> bước này. Chỉ bấm khi bạn muốn cấp phiên đăng nhập cho Cloud CLI (Gemini / Claude / Codex / Antigravity) hoặc gắn Gmail/Drive OAuth2:
           </p>
           <div class="acc-setup-cli-row">
             <label style="display:flex;align-items:center;gap:6px;font-size:0.82rem;">
