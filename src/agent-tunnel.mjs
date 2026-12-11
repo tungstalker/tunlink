@@ -479,6 +479,7 @@ export class AgentTunnelManager {
           apiPath.includes('/start-magnitude') ||
           apiPath.includes('/stop-magnitude') ||
           apiPath.includes('/start-ollama') ||
+          apiPath.includes('/toggle-engine') ||
           apiPath.includes('/unload-model') ||
           apiPath.includes('/pull-model')
         ? 35000

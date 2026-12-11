@@ -393,6 +393,49 @@ export function normalizePlannedEngine(rawEngine = '', targetNode = null) {
   return s;
 }
 
+const PARALLEL_LOCAL_ENGINES = [
+  { key: 'ollama', engine: 'local-ai', label: 'Ollama' },
+  { key: 'strata', engine: 'strata', label: 'Strata' },
+  { key: 'basalt', engine: 'basalt', label: 'Basalt' },
+  { key: 'magnitude', engine: 'magnitude', label: 'Magnitude' }
+];
+
+function localEngineToggleValue(node, key) {
+  const toggles = node && node.localEngines;
+  if (toggles && typeof toggles[key] === 'boolean') return toggles[key];
+  const pref = String(node?.preferredLocalEngine || 'auto').toLowerCase();
+  if (pref === 'none') return false;
+  // No saved switch yet: reflect what is actually running so engines that
+  // already run side by side immediately participate in parallel mode.
+  return localEngineRuntimeAvailable(node, key);
+}
+
+function localEngineRuntimeAvailable(node, key) {
+  if (!node) return false;
+  if (key === 'ollama') {
+    const on = node.ollamaAvailable !== undefined ? Boolean(node.ollamaAvailable) : Boolean(node.ollama?.available);
+    const modelCount = (node.models?.length || 0) + (node.loadedModels?.length || 0) + (node.ollama?.models?.length || 0) + (node.ollama?.loadedModels?.length || 0);
+    return on && modelCount > 0;
+  }
+  if (key === 'strata') return Boolean(node.strataAvailable !== undefined ? node.strataAvailable : node.strata?.available);
+  if (key === 'basalt') return Boolean(node.basaltAvailable !== undefined ? node.basaltAvailable : node.basalt?.available);
+  if (key === 'magnitude') return Boolean(node.magnitudeAvailable !== undefined ? node.magnitudeAvailable : node.magnitude?.available);
+  return false;
+}
+
+function localEngineModelFor(node, key) {
+  if (!node) return '';
+  if (key === 'ollama') return node.activeModel || node.ollama?.loadedModels?.[0]?.name || node.models?.[0] || node.ollama?.models?.[0]?.name || '';
+  if (key === 'strata') return node.strataModels?.[0] || node.strata?.activeModel || 'auto';
+  if (key === 'basalt') return node.basaltModels?.[0] || node.basalt?.activeModel || 'auto';
+  if (key === 'magnitude') return node.magnitudeModels?.[0] || node.magnitude?.activeModel || 'auto';
+  return '';
+}
+
+function listEnabledLocalEngines(node) {
+  return PARALLEL_LOCAL_ENGINES.filter((meta) => localEngineRuntimeAvailable(node, meta.key) && localEngineToggleValue(node, meta.key));
+}
+
 export function buildInterAiHandoffBlock(job, sub, subById, roster = []) {
   const peerSummary = (roster || [])
     .filter((r) => r && r.online !== false)
@@ -1163,6 +1206,7 @@ export class SwarmOrchestrator {
     this.helpRequests = helpRequests;
     this.cancelledJobs = new Set();
     this.activeJobIds = new Set();
+    this.localEngineCursor = new Map();
     this.autoTitlingConvIds = new Set();
     this._voiceRefineFailedUntil = new Map();
     this._projectVoiceCtxCache = new Map();
@@ -2410,6 +2454,26 @@ export class SwarmOrchestrator {
     const cfg = this.getConfig();
     const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
     if (!resolved) throw new Error(`Không tìm thấy máy AI: ${targetNodeId}`);
+
+    // Parallel Local AI: when several engines are enabled on the same machine,
+    // rotate requests between them so two engines actually serve at the same time
+    // instead of only using one and leaving the rest of the machine idle.
+    if (['local-ai', 'strata', 'basalt', 'magnitude'].includes(engine)) {
+      const prefLocal = String(resolved.node?.preferredLocalEngine || cfg.preferredLocalEngine || 'auto').toLowerCase();
+      const candidates = listEnabledLocalEngines(resolved.node);
+      const parallelOn = prefLocal === 'parallel' || candidates.length > 1;
+      if (parallelOn && candidates.length > 1 && resolved.node && !(Array.isArray(images) && images.length > 0)) {
+        const cursorKey = String(resolved.isSelf ? cfg.nodeId : resolved.node.nodeId || targetNodeId || '');
+        const lastKey = this.localEngineCursor.get(cursorKey) || '';
+        const lastIdx = candidates.findIndex((c) => c.key === lastKey);
+        const picked = candidates[(lastIdx + 1) % candidates.length];
+        if (picked) {
+          engine = picked.engine;
+          model = localEngineModelFor(resolved.node, picked.key) || model;
+          this.localEngineCursor.set(cursorKey, picked.key);
+        }
+      }
+    }
 
     if (engine === 'external-api') {
       if (!this.callMeshExternalApi) throw new Error('External API Pool chưa sẵn sàng.');

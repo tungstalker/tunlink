@@ -40,6 +40,16 @@ function resolveEffectiveActiveModel(config, ollama) {
   );
 }
 
+
+const LOCAL_ENGINE_IDS = ['ollama', 'strata', 'basalt', 'magnitude'];
+function normalizeLocalEngineTogglesForProfile(input = {}) {
+  const out = {};
+  for (const id of LOCAL_ENGINE_IDS) {
+    if (input && typeof input[id] === 'boolean') out[id] = input[id];
+  }
+  return out;
+}
+
 /** Clear cached system profile so model switches, integrations, or config edits reflect immediately. */
 export function invalidateSystemProfileCache() {
   cachedSystemProfile = { at: 0, nodeId: '', data: null };
@@ -573,6 +583,7 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
       ...cachedSystemProfile.data,
       nodeName: config.nodeName,
       aiRole: config.aiRole || 'auto',
+      localEngines: normalizeLocalEngineTogglesForProfile(config.localEngines),
       activeModel: resolveEffectiveActiveModel(config, cachedSystemProfile.data.ollama),
       projects: config.projects || [],
       busy: Boolean(busyState.busy),
@@ -625,6 +636,7 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
       sessionType: process.platform === 'linux' ? (process.env.XDG_SESSION_TYPE || (process.env.WAYLAND_DISPLAY ? 'wayland' : 'x11')) : os.platform(),
       aiRole: config.aiRole || 'auto',
       preferredLocalEngine: config.preferredLocalEngine || 'auto',
+      localEngines: normalizeLocalEngineTogglesForProfile(config.localEngines),
       activeModel,
       agents,
       clis,

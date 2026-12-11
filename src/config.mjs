@@ -49,6 +49,18 @@ export const DEFAULT_LOCAL_AI_CONFIG = Object.freeze({
   }
 });
 
+export const LOCAL_ENGINE_IDS = Object.freeze(['ollama', 'strata', 'basalt', 'magnitude']);
+
+// Per-engine On/Off switches. Only explicit booleans are stored so older
+// configs keep their current behaviour until the user flips a switch.
+export function normalizeLocalEngineToggles(input = {}) {
+  const out = {};
+  for (const id of LOCAL_ENGINE_IDS) {
+    if (input && typeof input[id] === 'boolean') out[id] = input[id];
+  }
+  return out;
+}
+
 export function sanitizeSafeExtraArgs(rawExtra = '') {
   const tokens = String(rawExtra ?? '')
     .slice(0, 160)
@@ -427,11 +439,20 @@ export function loadConfig() {
         parsed.sidebarModules = null;
         changed = true;
       }
-      if (!['auto', 'ollama', 'strata', 'basalt', 'magnitude', 'none'].includes(String(parsed.preferredLocalEngine || '').trim().toLowerCase())) {
+      if (!['auto', 'ollama', 'strata', 'basalt', 'magnitude', 'none', 'parallel'].includes(String(parsed.preferredLocalEngine || '').trim().toLowerCase())) {
         parsed.preferredLocalEngine = 'auto';
         changed = true;
       } else {
         parsed.preferredLocalEngine = String(parsed.preferredLocalEngine).trim().toLowerCase();
+      }
+      const normalizedLocalEngines = normalizeLocalEngineToggles(parsed.localEngines);
+      if (JSON.stringify(parsed.localEngines || {}) !== JSON.stringify(normalizedLocalEngines)) {
+        parsed.localEngines = normalizedLocalEngines;
+        changed = true;
+      }
+      if (typeof parsed.parallelLocalEngines !== 'boolean') {
+        parsed.parallelLocalEngines = true;
+        changed = true;
       }
       if (typeof parsed.strataIdleAutoStopMin !== 'number' || !Number.isFinite(parsed.strataIdleAutoStopMin) || parsed.strataIdleAutoStopMin < 0) {
         parsed.strataIdleAutoStopMin = 0;
@@ -495,6 +516,8 @@ export function loadConfig() {
     chatContextMessages: 16,
     aiRole: 'auto',
     preferredLocalEngine: 'auto',
+    localEngines: {},
+    parallelLocalEngines: true,
     strataIdleAutoStopMin: 0,
     localAiConfig: sanitizeLocalAiConfig({}),
     mobilePin: generateMobilePin(),

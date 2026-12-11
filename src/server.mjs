@@ -20,7 +20,8 @@ import {
   generateMobilePin,
   normalizeEndpointUrl,
   isPrivateLanUrl,
-  sanitizeLocalAiConfig
+  sanitizeLocalAiConfig,
+  normalizeLocalEngineToggles
 } from './config.mjs';
 import { getSystemProfile, getPrimaryLanIp, getPhysicalMacInfo, invalidateSystemProfileCache, detectGpu } from './system.mjs';
 import { MeshDiscovery } from './discovery.mjs';
@@ -168,6 +169,7 @@ import {
   updateLinuxMagnitudeServiceUnit,
   switchLocalAiRuntime,
   syncLocalEngineAutostart,
+  setLocalEngineAutostart,
   updateLinuxStrataServiceUnit,
   applyOllamaRuntimeEnvToSystem,
   getEffectiveOllamaRuntimeSettings
@@ -299,7 +301,7 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.18.98';
+let APP_VERSION = '5.18.99';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -3030,6 +3032,9 @@ function syncPeerProfileAfterAiControl(nodeId, patch = {}) {
   if (patch.activeModel !== undefined) next.activeModel = patch.activeModel;
   if (patch.aiRole !== undefined) next.aiRole = patch.aiRole;
   if (patch.preferredLocalEngine !== undefined) next.preferredLocalEngine = patch.preferredLocalEngine;
+  if (patch.localEngines && typeof patch.localEngines === 'object') {
+    next.localEngines = normalizeLocalEngineToggles({ ...(prof.localEngines || {}), ...patch.localEngines });
+  }
   if (patch.strataIdleAutoStopMin !== undefined) next.strataIdleAutoStopMin = patch.strataIdleAutoStopMin;
   if (patch.localAiConfig && typeof patch.localAiConfig === 'object') {
     next.localAiConfig = { ...(prof.localAiConfig || {}), ...patch.localAiConfig };
@@ -3045,6 +3050,108 @@ function syncPeerProfileAfterAiControl(nodeId, patch = {}) {
   }
   next.lastSync = Date.now();
   discovery.trustedProfiles.set(nodeId, next);
+}
+
+const LOCAL_ENGINE_IDS = ['ollama', 'strata', 'basalt', 'magnitude'];
+
+async function probeLocalEngines() {
+  const [ollama, strata, basalt, magnitude] = await Promise.all([
+    getOllamaDetails(config.ollamaUrl).catch(() => ({ available: false })),
+    getStrataDetails(config.strataUrl || 'http://127.0.0.1:11435').catch(() => ({ available: false })),
+    getBasaltDetails(config.basaltUrl || DEFAULT_BASALT_URL).catch(() => ({ available: false })),
+    getMagnitudeDetails(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL).catch(() => ({ available: false }))
+  ]);
+  return { ollama, strata, basalt, magnitude };
+}
+
+function computePreferredFromToggles(toggles = {}, statuses = {}) {
+  const live = LOCAL_ENGINE_IDS.filter((id) => toggles[id] !== false && Boolean(statuses[id]?.available));
+  if (live.length >= 2) return 'parallel';
+  if (live.length === 1) return live[0];
+  return 'none';
+}
+
+// Start/stop ONE local AI engine and persist its On/Off state without
+// touching the other engines. This is what makes parallel Local AI possible.
+async function applyLocalEngineToggle({ engine, enabled, sudoPassword = '' } = {}) {
+  const id = String(engine || '').trim().toLowerCase();
+  if (!LOCAL_ENGINE_IDS.includes(id)) {
+    const err = new Error('Động cơ không hợp lệ (chọn ollama, strata, basalt hoặc magnitude).');
+    err.statusCode = 400;
+    throw err;
+  }
+  let result = null;
+  if (enabled) {
+    if (id === 'ollama') {
+      result = await startLocalOllama(config.ollamaUrl, {
+        ollamaConfig: config.localAiConfig?.ollama || null,
+        sudoPassword
+      });
+    } else if (id === 'strata') {
+      const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
+      result = await startLocalStrata(config.strataUrl || 'http://127.0.0.1:11435', {
+        strataConfig: config.localAiConfig?.strata || null,
+        gpuCount
+      });
+      touchStrataActivity();
+    } else if (id === 'basalt') {
+      result = await startLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL, {
+        basaltConfig: config.localAiConfig?.basalt || null
+      });
+    } else {
+      result = await startLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, {
+        magnitudeConfig: config.localAiConfig?.magnitude || null
+      });
+    }
+  } else {
+    if (id === 'ollama') {
+      result = await stopLocalOllama(config.ollamaUrl, { sudoPassword, disableAutostart: true });
+    } else if (id === 'strata') {
+      result = await stopLocalStrata(config.strataUrl || 'http://127.0.0.1:11435', { disableAutostart: true });
+    } else if (id === 'basalt') {
+      result = await stopLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL, { disableAutostart: true });
+    } else {
+      result = await stopLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, { disableAutostart: true });
+    }
+  }
+  if (result?.needsSudoPassword || result?.stillRunning) {
+    const err = new Error(result?.error || 'Cần mật khẩu sudo để tắt Ollama đang chạy ở quyền hệ thống.');
+    err.needsSudoPassword = true;
+    throw err;
+  }
+  if (enabled && result && result.ok === false) {
+    // Keep the persisted switch ON so the user can retry, but report the failure.
+    const err = new Error(result.error || result.message || `Không bật được ${id}.`);
+    throw err;
+  }
+  await setLocalEngineAutostart(id, Boolean(enabled), { sudoPassword }).catch(() => null);
+  const toggles = normalizeLocalEngineToggles({ ...(config.localEngines || {}), [id]: Boolean(enabled) });
+  const statuses = await probeLocalEngines();
+  config.localEngines = toggles;
+  config.preferredLocalEngine = computePreferredFromToggles(toggles, statuses);
+  saveConfig(config);
+  invalidateSystemProfileCache();
+  if (statuses.strata?.available) {
+    await syncLocalStrataInPool(statuses.strata, { enabled: true }).catch(() => null);
+  } else if (config.preferredLocalEngine !== 'strata') {
+    await syncLocalStrataInPool(null, { enabled: false }).catch(() => null);
+  }
+  desktopTunnelClient.pushProfilesNow().catch(() => {});
+  const liveCount = LOCAL_ENGINE_IDS.filter((e) => toggles[e] !== false && Boolean(statuses[e]?.available)).length;
+  return {
+    ok: true,
+    engine: id,
+    enabled: Boolean(enabled),
+    localEngines: toggles,
+    preferredLocalEngine: config.preferredLocalEngine,
+    parallel: liveCount > 1,
+    liveCount,
+    message: enabled
+      ? `${liveCount > 1 ? '⚡ Đang chạy song song' : 'Đã bật'} ${id.toUpperCase()}${liveCount > 1 ? ` cùng ${liveCount} động cơ` : ''} — trạng thái đã lưu.`
+      : `Đã tắt ${id.toUpperCase()} và tắt tự khởi động; trạng thái đã lưu.`,
+    runtimeActions: result?.actions || [],
+    ...statuses
+  };
 }
 
 async function peerFetch(resolved, apiPath, options = {}) {
@@ -3080,6 +3187,7 @@ async function peerFetch(resolved, apiPath, options = {}) {
       ? 120000
       : apiPath.includes('/machine/software/check-updates') ||
         apiPath.includes('/start-ollama') ||
+        apiPath.includes('/toggle-engine') ||
         apiPath.includes('/start-strata') ||
         apiPath.includes('/stop-strata') ||
         apiPath.includes('/start-basalt') ||
@@ -7814,6 +7922,7 @@ async function handleRequest(req, res) {
       '/api/ai-control/stop-magnitude',
       '/api/ai-control/set-strata-idle',
       '/api/ai-control/set-local-engine',
+      '/api/ai-control/toggle-engine',
       '/api/ai-control/local-ai-config',
       '/api/ai-control/set-role',
       '/api/ai-bus/roster',
@@ -14797,6 +14906,58 @@ async function handleRequest(req, res) {
         return sendJson(res, remoteRes.status, { ...data, nodeId: resolved.node.nodeId });
       }
 
+      if (req.method === 'POST' && pathname === '/api/ai-control/toggle-engine') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const engine = String(body.engine || '').trim().toLowerCase();
+        const enabled = body.enabled !== false && body.enabled !== 0 && body.enabled !== 'false' && body.enabled !== '0';
+        if (!LOCAL_ENGINE_IDS.includes(engine)) {
+          return sendJson(res, 400, { ok: false, error: 'Động cơ không hợp lệ (chọn ollama, strata, basalt hoặc magnitude).' });
+        }
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          try {
+            const out = await applyLocalEngineToggle({ engine, enabled, sudoPassword: String(body.sudoPassword || '') });
+            maybeSaveValidSudoPassword(body);
+            return sendJson(res, 200, { ...out, nodeId: config.nodeId });
+          } catch (err) {
+            if (err?.needsSudoPassword) {
+              return sendJson(res, 200, { ok: false, needsSudoPassword: true, error: err.message, localEngines: normalizeLocalEngineToggles(config.localEngines) });
+            }
+            return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          }
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+        let remoteRes;
+        try {
+          remoteRes = await peerFetch(resolved, '/api/peer-ai/toggle-engine', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            timeoutMs: 120000,
+            body: JSON.stringify({
+              engine,
+              enabled,
+              ...(body.sudoPassword ? { sudoPassword: body.sudoPassword, saveSudoPassword: body.saveSudoPassword !== false } : {})
+            })
+          });
+        } catch (err) {
+          return sendJson(res, 502, { ok: false, error: err.message });
+        }
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok && data.ok !== false && !data.needsSudoPassword) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            preferredLocalEngine: data.preferredLocalEngine,
+            localEngines: data.localEngines,
+            ...(data.ollama ? { ollama: data.ollama } : {}),
+            ...(data.strata ? { strata: data.strata } : {}),
+            ...(data.basalt ? { basalt: data.basalt } : {}),
+            ...(data.magnitude ? { magnitude: data.magnitude } : {})
+          });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, { ...data, nodeId: resolved.node.nodeId });
+      }
+
       if (req.method === 'POST' && pathname === '/api/ai-control/set-local-engine') {
         const body = await readJsonBody(req).catch(() => ({}));
         const engine = String(body.engine || 'auto').trim().toLowerCase();
@@ -17068,6 +17229,25 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, startPullOllamaModel(config.ollamaUrl, body.model));
       }
 
+      if (req.method === 'POST' && pathname === '/api/peer-ai/toggle-engine') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const engine = String(body.engine || '').trim().toLowerCase();
+        const enabled = body.enabled !== false && body.enabled !== 0 && body.enabled !== 'false' && body.enabled !== '0';
+        if (!LOCAL_ENGINE_IDS.includes(engine)) {
+          return sendJson(res, 400, { ok: false, error: 'Động cơ không hợp lệ (chọn ollama, strata, basalt hoặc magnitude).' });
+        }
+        try {
+          const out = await applyLocalEngineToggle({ engine, enabled, sudoPassword: String(body.sudoPassword || '') });
+          maybeSaveValidSudoPassword(body);
+          return sendJson(res, 200, out);
+        } catch (err) {
+          if (err?.needsSudoPassword) {
+            return sendJson(res, 200, { ok: false, needsSudoPassword: true, error: err.message, localEngines: normalizeLocalEngineToggles(config.localEngines) });
+          }
+          return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+        }
+      }
+
       if (req.method === 'POST' && pathname === '/api/peer-ai/start-ollama') {
         const body = await readJsonBody(req).catch(() => ({}));
         const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
@@ -18602,6 +18782,40 @@ server.on('error', async (err) => {
   process.exit(1);
 });
 
+async function restorePersistedLocalEngines() {
+  const toggles = normalizeLocalEngineToggles(config.localEngines);
+  const entries = Object.entries(toggles);
+  if (entries.length === 0) return;
+  const statuses = await probeLocalEngines();
+  for (const [id, on] of entries) {
+    await setLocalEngineAutostart(id, on).catch(() => null);
+    if (!on || statuses[id]?.available) continue;
+    try {
+      if (id === 'ollama') {
+        await startLocalOllama(config.ollamaUrl, { ollamaConfig: config.localAiConfig?.ollama || null });
+      } else if (id === 'strata') {
+        const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
+        await startLocalStrata(config.strataUrl || 'http://127.0.0.1:11435', {
+          strataConfig: config.localAiConfig?.strata || null,
+          gpuCount
+        });
+      } else if (id === 'basalt') {
+        await startLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL, {
+          basaltConfig: config.localAiConfig?.basalt || null
+        });
+      } else if (id === 'magnitude') {
+        await startLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, {
+          magnitudeConfig: config.localAiConfig?.magnitude || null
+        });
+      }
+    } catch (err) {
+      console.warn(`[local-ai] Không khôi phục được ${id} sau khởi động: ${err?.message || err}`);
+    }
+  }
+  invalidateSystemProfileCache();
+  desktopTunnelClient.pushProfilesNow().catch(() => {});
+}
+
 server.listen(config.httpPort, '0.0.0.0', async () => {
   try {
     fs.writeFileSync(
@@ -18629,6 +18843,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   discovery.start();
   desktopTunnelClient.start();
   bridge.start();
+  setTimeout(() => { restorePersistedLocalEngines().catch(() => null); }, 7000).unref();
 
   const verifyPendingUpdateAfterBoot = async () => {
     const tx = readUpdateTransaction(DATA_DIR);

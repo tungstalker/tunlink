@@ -5734,7 +5734,7 @@ function renderMobileChatAndSwarm() {
                   ? `<span class="pill pill-idle">🔀 Multi-Boot (${escapeHtml(rawNode.activeMultiBootSibling.nodeName)})</span>`
                   : '<span class="pill pill-off">⚫ Offline</span>')
                 : dualOn
-                ? `<span class="pill pill-warn">⚠️ Đang chạy trùng ${activeCount} động cơ!</span>`
+                ? `<span class="pill pill-ok">⚡ Song song ${activeCount} engine</span>`
                 : basaltOn
                 ? `<span class="pill pill-ok">🪨 Basalt: ${escapeHtml(rawNode.basalt?.activeModel || r.basaltModels?.[0] || ':11436')}</span>`
                 : basaltStarting
@@ -6091,6 +6091,7 @@ function renderMobileChatAndSwarm() {
                     🎮 ${escapeHtml(gpuSummary)} • 🧠 RAM: ${r.ramGb} GB
                   </div>
                   ${rec?.summary ? `<div class="home-engine-rec-banner ${rec.basaltCompatible ? 'is-blackwell' : ''}" style="margin:2px 0 4px;"><span>💡 <strong>Khuyến nghị:</strong> ${escapeHtml(rec.summary)}</span></div>` : ''}
+                  ${buildLocalEngineTogglesHtml(rawNode, safeNodeIdAttr, { disabled: !isOnline })}
                   <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between;">
                     <div class="btn-group" style="flex-wrap:wrap;">
                       <button type="button" class="${modeBtnCls('ollama')}" ${!isOnline ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'ollama', { manageRuntime: true, syncLeadAi: ${syncLead} })">🦙 Chỉ Ollama${rec?.recommended === 'ollama' ? ' ★' : ''}</button>
@@ -6305,6 +6306,71 @@ function computeClientLocalAiRecommendation(rawNode = null, rosterNode = null) {
       magnitude: { tier: 'good', badge: 'GPU + RAM + SSD' }
     }
   };
+}
+
+const LOCAL_ENGINE_META = [
+  { key: 'ollama', icon: '🦙', label: 'Ollama', port: 11434 },
+  { key: 'strata', icon: '⚡', label: 'Strata', port: 11435 },
+  { key: 'basalt', icon: '🪨', label: 'Basalt', port: 11436 },
+  { key: 'magnitude', icon: '🧲', label: 'Magnitude', port: 10100 }
+];
+
+function localEngineToggleDesired(node, key) {
+  const toggles = node && node.localEngines;
+  if (toggles && typeof toggles[key] === 'boolean') return toggles[key];
+  const pref = String(node?.preferredLocalEngine || 'auto').toLowerCase();
+  if (pref === 'none') return false;
+  return localEngineRunning(node, key);
+}
+
+function localEngineInstalled(node, key) {
+  if (!node) return false;
+  if (key === 'ollama') return Boolean(node.ollama?.installed || node.ollama?.available || (node.ollama?.models || []).length > 0);
+  if (key === 'strata') return Boolean(node.strata?.installed || node.strata?.available || node.strata?.starting);
+  if (key === 'basalt') return Boolean(node.basalt?.installed || node.basalt?.available || node.basalt?.starting);
+  if (key === 'magnitude') return Boolean(node.magnitude?.installed || node.magnitude?.available || node.magnitude?.starting);
+  return false;
+}
+
+function localEngineRunning(node, key) {
+  if (!node) return false;
+  if (key === 'ollama') return Boolean(node.ollama?.available);
+  if (key === 'strata') return Boolean(node.strata?.available || node.strata?.starting);
+  if (key === 'basalt') return Boolean(node.basalt?.available || node.basalt?.starting);
+  if (key === 'magnitude') return Boolean(node.magnitude?.available || node.magnitude?.starting);
+  return false;
+}
+
+// One compact switch per Local AI engine: persisted On/Off, several can be On
+// at the same time so a powerful machine serves multiple engines in parallel.
+function buildLocalEngineTogglesHtml(node, nodeIdAttr, { disabled = false } = {}) {
+  if (!node) return '';
+  const online = node.online !== false;
+  const items = LOCAL_ENGINE_META.map((meta) => {
+    const installed = localEngineInstalled(node, meta.key);
+    const running = localEngineRunning(node, meta.key);
+    const desired = installed && localEngineToggleDesired(node, meta.key);
+    const off = disabled || !online || !installed;
+    const stateLabel = !installed
+      ? 'Chưa cài'
+      : (!online ? 'Offline' : (desired ? 'Bật' : 'Tắt'));
+    const title = !installed
+      ? `${meta.label} chưa cài trên máy này`
+      : `${meta.label} :${meta.port} — ${running ? 'đang chạy' : 'đang tắt'}. Bấm để ${desired ? 'tắt' : 'bật'} (trạng thái được lưu lại, không tắt engine khác).`;
+    return `<label class="engine-power ${desired ? 'is-on' : 'is-off'} ${!installed ? 'is-missing' : ''}" title="${escapeHtml(title)}">
+      <span class="engine-power-name">${meta.icon} ${meta.label}</span>
+      <span class="engine-power-state">${escapeHtml(stateLabel)}</span>
+      <input type="checkbox" ${desired ? 'checked' : ''} ${off ? 'disabled' : ''} onchange="toggleNodeEngine('${nodeIdAttr}', '${meta.key}', this.checked, this)">
+      <span class="engine-power-slider" aria-hidden="true"></span>
+    </label>`;
+  }).join('');
+  const liveCount = LOCAL_ENGINE_META.filter((m) => localEngineRunning(node, m.key)).length;
+  const parallelBadge = liveCount > 1
+    ? `<span class="engine-power-badge">⚡ Song song ${liveCount} engine</span>`
+    : (String(node.preferredLocalEngine || '').toLowerCase() === 'parallel'
+      ? '<span class="engine-power-badge">⚡ Chế độ song song</span>'
+      : '');
+  return `<div class="engine-power-row">${items}${parallelBadge}</div>`;
 }
 
 async function postLocalAiSwitchWithSudo(nodeId, apiPath, payload = {}) {
@@ -6585,6 +6651,48 @@ window.stopMagnitudeOnNode = async function (nodeId, btnEl = null) {
     showToast(`❌ ${err.message}`);
   } finally {
     if (btnEl) { btnEl.disabled = false; if (btnEl.textContent === '⏳ Đang tắt Magnitude...') btnEl.textContent = origText; }
+  }
+};
+
+window.toggleNodeEngine = async function (nodeId, engine, enabled, inputEl = null) {
+  const meta = LOCAL_ENGINE_META.find((m) => m.key === engine);
+  const label = meta ? `${meta.icon} ${meta.label}` : engine;
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  if (enabled && node && engine !== 'ollama' && !localEngineInstalled(node, engine)) {
+    if (inputEl) inputEl.checked = false;
+    showToast(`⚠️ ${label} chưa cài trên máy này — bấm nút Cài đặt bên cạnh trước.`);
+    return;
+  }
+  if (inputEl) inputEl.disabled = true;
+  showToast(`${enabled ? '⏳ Đang bật' : '⏳ Đang tắt'} ${label} (không đụng tới engine khác)...`);
+  try {
+    const { res, data, cancelled } = await postLocalAiSwitchWithSudo(nodeId, '/api/ai-control/toggle-engine', {
+      targetNodeId: nodeId,
+      engine,
+      enabled: Boolean(enabled)
+    });
+    if (cancelled) {
+      if (inputEl) inputEl.checked = !enabled;
+      showToast('⚠️ Đã hủy vì chưa nhập mật khẩu sudo.');
+      return;
+    }
+    if (!res.ok || !data.ok) throw new Error(data.error || data.message || `Không ${enabled ? 'bật' : 'tắt'} được ${label}`);
+    const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+    if (targetNode) {
+      if (data.localEngines) targetNode.localEngines = data.localEngines;
+      if (data.preferredLocalEngine) targetNode.preferredLocalEngine = data.preferredLocalEngine;
+      for (const key of LOCAL_ENGINE_META.map((m) => m.key)) {
+        if (data[key]) targetNode[key] = data[key];
+      }
+    }
+    showToast(`✅ ${data.message || `Đã ${enabled ? 'bật' : 'tắt'} ${label}`}`);
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    if (inputEl) inputEl.checked = !enabled;
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (inputEl) inputEl.disabled = false;
   }
 };
 
@@ -15934,7 +16042,7 @@ function renderSettingsLocalAiNodes(nodes) {
       const statusTag = !n.online
         ? '<span class="pill pill-off">Offline</span>'
         : dualOn
-        ? `<span class="pill pill-warn">⚠️ Đang chạy trùng ${activeCount} động cơ!</span>`
+        ? `<span class="pill pill-ok">⚡ Song song ${activeCount} engine</span>`
         : basaltOn
         ? '<span class="pill pill-ok">🪨 Basalt đang chạy</span>'
         : magnitudeOn
@@ -15962,6 +16070,7 @@ function renderSettingsLocalAiNodes(nodes) {
             🪨 Basalt: <strong>${basaltOn ? 'Bật (:11436)' : (basaltStarting ? 'Đang bật...' : (basaltInstalled ? 'Tắt' : 'Chưa cài'))}</strong> •
             🧲 Magnitude: <strong>${magnitudeOn ? 'Bật (:10100)' : (magnitudeStarting ? 'Đang bật...' : (magnitudeInstalled ? 'Tắt' : 'Chưa cài'))}</strong>
           </div>
+          ${buildLocalEngineTogglesHtml(n, safeId, { disabled: !n.online })}
           ${n.online ? `
             <div class="btn-group" style="flex-wrap:wrap;">
               <button type="button" class="${btnCls('ollama')}" onclick="setNodeLocalEngine('${safeId}', 'ollama', { manageRuntime: true, syncLeadAi: ${syncLead} })">🦙 Chỉ Ollama</button>
@@ -15982,8 +16091,8 @@ function renderSettingsLocalAiNodes(nodes) {
 
   if (pillEl) {
     if (dualCount > 0) {
-      pillEl.textContent = `⚠️ ${dualCount} máy chạy trùng 2 động cơ`;
-      pillEl.className = 'pill pill-warn';
+      pillEl.textContent = `⚡ ${dualCount} máy chạy song song nhiều engine`;
+      pillEl.className = 'pill pill-ok';
     } else {
       pillEl.textContent = `✅ ${desktopNodes.length} máy tách bạch`;
       pillEl.className = 'pill pill-ok';
@@ -17135,6 +17244,11 @@ function updateHomeDetailHeader(nodeId) {
       const magnitudeInstalled = Boolean(node.magnitude?.installed || magnitudeRunning || node.magnitude?.starting);
       const rec = computeClientLocalAiRecommendation(node);
 
+      const detailTogglesEl = document.getElementById('home-detail-engine-toggles');
+      if (detailTogglesEl) {
+        detailTogglesEl.innerHTML = buildLocalEngineTogglesHtml(node, escapeJsAttr(node.nodeId));
+      }
+
       const recBannerEl = document.getElementById('home-detail-engine-rec');
       if (recBannerEl) {
         recBannerEl.classList.toggle('hidden', !rec?.summary);
@@ -17337,8 +17451,8 @@ function updateHomeDetailHeader(nodeId) {
       const livePillEl = document.getElementById('home-detail-engine-live-pill');
       if (livePillEl) {
         if (bothRunning) {
-          livePillEl.textContent = `⚠️ Chạy trùng ${activeList.join(' + ')}!`;
-          livePillEl.className = 'pill pill-warn';
+          livePillEl.textContent = `⚡ Song song: ${activeList.join(' + ')}`;
+          livePillEl.className = 'pill pill-ok';
         } else if (basaltRunning) {
           livePillEl.textContent = `🪨 Basalt đang chạy${node.basalt?.version ? ` (v${node.basalt.version})` : ''}`;
           livePillEl.className = 'pill pill-ok';
@@ -17368,8 +17482,8 @@ function updateHomeDetailHeader(nodeId) {
 
       const dualWarnEl = document.getElementById('home-detail-dual-engine-warn');
       if (dualWarnEl) {
-        dualWarnEl.classList.toggle('hidden', !bothRunning);
-        dualWarnEl.textContent = bothRunning ? `⚠️ Đang chạy trùng ${activeList.join(' + ')} — nên chọn 1 động cơ!` : '';
+        dualWarnEl.className = bothRunning ? 'pill pill-ok' : 'pill pill-warn hidden';
+        dualWarnEl.textContent = bothRunning ? `⚡ Song song ${activeList.join(' + ')} — đang dùng hết công suất máy` : '';
       }
 
       const emergencyBtn = document.getElementById('btn-detail-emergency-stop');

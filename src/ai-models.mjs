@@ -2038,6 +2038,40 @@ export async function syncLocalEngineAutostart({
   return { ok: true, engine: target, actions };
 }
 
+// Enable/disable auto-start for ONE engine without touching the others.
+// Used by the per-engine On/Off switches so several engines can stay enabled
+// together (parallel mode) and keep their state across reboots.
+export async function setLocalEngineAutostart(
+  engine,
+  enabled,
+  { platform = process.platform, sudoPassword = '', execFn = execFileAsync, adminRunner = runLinuxAdminCommand } = {}
+) {
+  const target = String(engine || '').trim().toLowerCase();
+  if (!['ollama', 'strata', 'basalt', 'magnitude'].includes(target)) {
+    return { ok: false, error: `Động cơ không hợp lệ: ${target}` };
+  }
+  if (platform !== 'linux') return { ok: true, skipped: true, engine: target, enabled: Boolean(enabled) };
+  const env = getEnhancedEnv();
+  const verb = enabled ? 'enable' : 'disable';
+  const actions = [];
+  if (target === 'ollama') {
+    await execFn('systemctl', ['--user', verb, 'ollama'], { timeout: 4000, env }).catch(() => {});
+    try {
+      await execFn('sudo', ['-n', 'systemctl', verb, 'ollama'], { timeout: 3500, env });
+    } catch {
+      if (sudoPassword || getEffectiveSudoPassword().password) {
+        await adminRunner(`systemctl ${verb} ollama 2>/dev/null || true`, sudoPassword, 6000).catch(() => {});
+      }
+    }
+    actions.push(`${enabled ? 'Bật' : 'Tắt'} tự khởi động Ollama`);
+    return { ok: true, engine: target, enabled: Boolean(enabled), actions };
+  }
+  const unit = target === 'strata' ? 'strata.service' : target === 'basalt' ? 'basalt.service' : 'magnitude.service';
+  await execFn('systemctl', ['--user', verb, unit], { timeout: 4000, env }).catch(() => {});
+  actions.push(`${enabled ? 'Bật' : 'Tắt'} tự khởi động ${target}`);
+  return { ok: true, engine: target, enabled: Boolean(enabled), actions };
+}
+
 export async function stopLocalStrata(strataUrl = DEFAULT_STRATA_URL, { disableAutostart = false } = {}) {
   let port = '11435';
   try {

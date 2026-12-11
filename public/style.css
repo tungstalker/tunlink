@@ -5814,3 +5814,78 @@ html[data-theme="light"] .msw-ver-pill.is-latest {
   font-size: 0.7rem;
   cursor: pointer;
 }
+
+/* ===== Per-engine On/Off switches (parallel Local AI) ===== */
+.engine-power-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 2px;
+}
+.engine-power {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(2, 6, 23, 0.55);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color .15s, background .15s, opacity .15s;
+}
+.engine-power:hover { border-color: var(--accent); }
+.engine-power.is-on {
+  border-color: rgba(34, 197, 94, 0.55);
+  background: rgba(34, 197, 94, 0.12);
+}
+.engine-power.is-off { opacity: .72; }
+.engine-power.is-missing { opacity: .45; cursor: not-allowed; }
+.engine-power-name { display: inline-flex; align-items: center; gap: 4px; }
+.engine-power-state { font-size: 0.7rem; color: var(--muted); font-weight: 700; letter-spacing: .02em; }
+.engine-power.is-on .engine-power-state { color: #4ade80; }
+.engine-power input[type="checkbox"] {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+.engine-power-slider {
+  position: relative;
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: #334155;
+  flex: 0 0 auto;
+  transition: background .15s;
+}
+.engine-power-slider::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #e2e8f0;
+  transition: transform .15s;
+}
+.engine-power.is-on .engine-power-slider { background: #16a34a; }
+.engine-power.is-on .engine-power-slider::after { transform: translateX(13px); background: #fff; }
+.engine-power-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.5);
+  background: rgba(34, 197, 94, 0.12);
+}
