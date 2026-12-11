@@ -25,7 +25,7 @@ import {
   getOsUsername
 } from './config.mjs';
 import { getSystemProfile, getPrimaryLanIp, getPhysicalMacInfo, invalidateSystemProfileCache, detectGpu } from './system.mjs';
-import { getPouwSystem } from '../ledger/index.mjs';
+import { getPouwSystem, localKeystorePassphrase } from '../ledger/index.mjs';
 import { handlePouwApi } from '../ledger/pouw-api.mjs';
 import { MeshDiscovery } from './discovery.mjs';
 import {
@@ -305,8 +305,9 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
+import { createBootIdentityReader } from './boot-identity.mjs';
 
-let APP_VERSION = '5.23.2';
+let APP_VERSION = '5.23.3';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -320,7 +321,11 @@ try {
     }
   }
 } catch {}
+// Snapshot the on-disk identity at boot so /api/health can warn when a checkout,
+// rollback or manual edit under the running process changed the code on disk.
+const readBootIdentity = createBootIdentityReader(ROOT_DIR, APP_VERSION);
 const PORT_CONFLICT_CODE = 76;
+const INSTANCE_ALREADY_SERVING_CODE = 77;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const GUIDE_FILE_PATH = process.env.TUNLINK_GUIDE_PATH
   ? path.resolve(process.env.TUNLINK_GUIDE_PATH)
@@ -1797,12 +1802,16 @@ function resolveCliAutoPilotInvocation(account = null, { targetEngine = '', comm
 
 // Proof-of-Useful-Work token ledger. Runs beside the existing alliance blockchain:
 // same wallet address format, but Ed25519-signed escrow ledger with tamper detection.
-// No signer is loaded unless TUNLINK_POUW_KEYSTORE_PASSWORD is provided (wallet unlock
-// happens via /api/pouw/wallet/unlock), so chat behaviour is unchanged by default.
+// The keystore passphrase comes from TUNLINK_POUW_KEYSTORE_PASSWORD when set, otherwise
+// from a local 0600 secret file so an unattended hub can still pay workers after a reboot.
+// Set TUNLINK_POUW_UNATTENDED=0 to keep the wallet locked until /api/pouw/wallet/unlock.
+const pouwUnattended = process.env.TUNLINK_POUW_UNATTENDED !== '0';
+const pouwKeystorePassword = process.env.TUNLINK_POUW_KEYSTORE_PASSWORD
+  || (pouwUnattended ? localKeystorePassphrase(DATA_DIR) : '');
 const pouwSystem = getPouwSystem({
   dataDir: DATA_DIR,
   nodeId: config?.nodeId || '',
-  password: process.env.TUNLINK_POUW_KEYSTORE_PASSWORD || '',
+  password: pouwKeystorePassword,
   difficulty: Number(process.env.TUNLINK_POUW_DIFFICULTY || 2),
   feeBps: Number(process.env.TUNLINK_POUW_FEE_BPS || 100),
   faucet: {
@@ -4605,7 +4614,14 @@ async function handleRequest(req, res) {
         machineId: config.machineId || getMachineHardwareId(),
         physicalHostId: computePhysicalHostId([...(config.selfMacAddresses || []), config.selfMacAddress].filter(Boolean)),
         platform: os.platform(),
-        remoteReady: Boolean(tunnel.getActivePublicUrl())
+        remoteReady: Boolean(tunnel.getActivePublicUrl()),
+        bootIdentity: (() => {
+          try {
+            return readBootIdentity();
+          } catch (err) {
+            return { mismatch: false, reason: '', error: err?.message || String(err) };
+          }
+        })()
       });
     }
 
@@ -19149,6 +19165,40 @@ async function restorePersistedLocalEngines() {
   desktopTunnelClient.pushProfilesNow().catch(() => {});
 }
 
+/**
+ * Pre-flight single-instance guard.
+ *
+ * Two supervisors starting TunLink at the same time (desktop launcher + a service
+ * unit, or a watchdog racing the launcher) used to fight over port 48788 and could
+ * trip the auto-rollback. If a healthy TunLink already answers on our port, this
+ * process is redundant: exit with INSTANCE_ALREADY_SERVING_CODE and let the
+ * supervisor stop instead of retrying forever.
+ */
+async function anotherInstanceIsServing() {
+  try {
+    const res = await fetch(`http://127.0.0.1:${config.httpPort}/api/health`, {
+      signal: AbortSignal.timeout(1500)
+    });
+    if (!res.ok) return null;
+    const info = await res.json();
+    if (!info || info.app !== 'TunLink') return null;
+    return info;
+  } catch {
+    return null;
+  }
+}
+
+const servingInstance = await anotherInstanceIsServing();
+if (servingInstance) {
+  const sameProfile = servingInstance.nodeId && servingInstance.nodeId === config.nodeId;
+  console.error(
+    `[TunLink] Bỏ qua khởi động: cổng ${config.httpPort} đã có TunLink phục vụ` +
+    ` (${servingInstance.nodeName || '?'} / v${servingInstance.version || '?'}` +
+    `${sameProfile ? ', cùng hồ sơ' : ', hồ sơ khác'}). Chỉ một tiến trình được giữ cổng này.`
+  );
+  process.exit(INSTANCE_ALREADY_SERVING_CODE);
+}
+
 server.listen(config.httpPort, '0.0.0.0', async () => {
   try {
     fs.writeFileSync(
@@ -19476,6 +19526,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     try { stopLocalVoiceWorker(); } catch {}
     try { stopPowerGuard(); } catch {}
+    try { integrationHub.flush?.(); } catch {}
     try { tunnel.stop(); } catch {}
     process.exit(0);
   });

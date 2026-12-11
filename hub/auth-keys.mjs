@@ -109,6 +109,7 @@ export class HubKeyStore {
     this.rpmBuckets = new Map();
     this.saveTimer = null;
     this.state = this.load();
+    this.restoreRateWindows();
   }
 
   defaultState() {
@@ -133,12 +134,14 @@ export class HubKeyStore {
       version: 1,
       settings: { ...def.settings, ...(parsed.settings || {}) },
       keys: Array.isArray(parsed.keys) ? parsed.keys : [],
-      inspector: Array.isArray(parsed.inspector) ? parsed.inspector.slice(0, 200) : []
+      inspector: Array.isArray(parsed.inspector) ? parsed.inspector.slice(0, 200) : [],
+      rateWindows: parsed.rateWindows && typeof parsed.rateWindows === 'object' ? parsed.rateWindows : {}
     };
   }
 
   saveNow() {
     this.state.inspector = (this.state.inspector || []).slice(0, 200);
+    this.state.rateWindows = this.exportRateWindows();
     writeJsonAtomic(this.filePath, this.state);
     if (this.onSync) {
       Promise.resolve()
@@ -208,6 +211,38 @@ export class HubKeyStore {
 
   listKeys() {
     return this.state.keys.map((k) => this.sanitize(k));
+  }
+
+  /**
+   * Rate-limit windows survive a restart.
+   *
+   * The per-minute buckets used to live only in memory, so a hub restart handed
+   * every client a fresh quota. That is a real hole for a public gateway: bounce
+   * the process and keep hammering. Windows are persisted inside hub-keys.json
+   * (pruned to the last 60s, capped per key) and restored on boot, so the limit
+   * holds across deploys.
+   */
+  exportRateWindows(now = Date.now()) {
+    const out = {};
+    for (const [keyId, bucket] of this.rpmBuckets.entries()) {
+      const fresh = (Array.isArray(bucket) ? bucket : []).filter((ts) => now - ts < 60000 && ts <= now + 1000);
+      if (fresh.length === 0) continue;
+      out[keyId] = fresh.slice(-2000);
+    }
+    return out;
+  }
+
+  restoreRateWindows(now = Date.now()) {
+    const stored = this.state && this.state.rateWindows;
+    if (!stored || typeof stored !== 'object') return;
+    for (const [keyId, bucket] of Object.entries(stored)) {
+      if (!Array.isArray(bucket)) continue;
+      const fresh = bucket
+        .map((ts) => Number(ts))
+        .filter((ts) => Number.isFinite(ts) && now - ts < 60000 && ts <= now + 1000)
+        .slice(-2000);
+      if (fresh.length > 0) this.rpmBuckets.set(keyId, fresh);
+    }
   }
 
   findById(id) {
@@ -367,7 +402,8 @@ export class HubKeyStore {
         };
       }
       bucket.push(now);
-      this.rpmBuckets.set(key.id, bucket);
+      this.rpmBuckets.set(key.id, bucket.slice(-2000));
+      this.scheduleSave();
     }
     stats.todayRequests = (Number(stats.todayRequests) || 0) + 1;
     return { ok: true };

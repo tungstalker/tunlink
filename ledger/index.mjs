@@ -4,6 +4,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import {
   WALLET_ADDRESS_PREFIX,
   generateWallet,
@@ -26,6 +27,34 @@ export * from './pouw-escrow.mjs';
 
 export const POUW_WALLET_FILENAME = 'pouw-wallet.keystore.json';
 export const LEGACY_WALLET_FILENAME = 'swarm-alliance.wallet.json';
+export const POUW_LOCAL_SECRET_FILENAME = 'pouw-keystore.key';
+
+/**
+ * Passphrase for the unattended keystore on this machine.
+ *
+ * The owner should keep a human passphrase for cold backups, but a hub that boots
+ * unattended (overnight, no desktop session) still needs to unlock its wallet to
+ * pay workers. So we derive one from a local 0600 secret file instead of asking
+ * in chat. `TUNLINK_POUW_KEYSTORE_PASSWORD` always wins when set, and setting
+ * `TUNLINK_POUW_UNATTENDED=0` disables this path entirely.
+ *
+ * The secret never leaves the machine, is never logged, and is never returned by
+ * any API. Back up both this file and pouw-wallet.keystore.json together, or the
+ * keystore cannot be opened again.
+ */
+export function localKeystorePassphrase(dataDir) {
+  const dir = path.resolve(String(dataDir || ''));
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, POUW_LOCAL_SECRET_FILENAME);
+  try {
+    const existing = fs.readFileSync(file, 'utf8').trim();
+    if (existing.length >= 32) return existing;
+  } catch {}
+  const created = crypto.randomBytes(32).toString('base64url');
+  fs.writeFileSync(file, created, { mode: 0o600 });
+  try { fs.chmodSync(file, 0o600); } catch {}
+  return created;
+}
 
 const systems = new Map();
 

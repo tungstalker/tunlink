@@ -9,6 +9,7 @@ const __dirname = path.dirname(__filename);
 const SERVER_PATH = path.join(__dirname, 'server.mjs');
 const UPDATE_RESTART_CODE = 75;
 const PORT_CONFLICT_CODE = 76;
+const INSTANCE_ALREADY_SERVING_CODE = 77;
 
 let child = null;
 let shuttingDown = false;
@@ -70,6 +71,11 @@ function startServer() {
     if (code === UPDATE_RESTART_CODE) {
       console.log('[TunLink Supervisor] Đang khởi động lại TunLink với phiên bản mới...');
       setTimeout(startServer, 600);
+      return;
+    }
+    if (code === INSTANCE_ALREADY_SERVING_CODE) {
+      console.warn('[TunLink Supervisor] Một bản TunLink khác đang phục vụ cổng này. Dừng giám sát để tránh tranh cổng.');
+      process.exit(0);
       return;
     }
     if (code === PORT_CONFLICT_CODE) {
