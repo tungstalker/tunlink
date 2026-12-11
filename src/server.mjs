@@ -290,7 +290,7 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.18.79';
+let APP_VERSION = '5.18.80';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1663,6 +1663,7 @@ async function runVmClusterOperation({ targetNodeId = '', op = 'list', payload =
 }
 
 const localAiSkills = new LocalAiSkillManager({ dataDir: DATA_DIR });
+try { localAiSkills.ensureDefaultCommunitySkills(); } catch {}
 const obsidianVault = new ObsidianVaultManager({ dataDir: DATA_DIR });
 try { obsidianVault.ensureVaultStructure(); } catch {}
 const feedbackForum = new FeedbackForumManager({ dataDir: DATA_DIR });
@@ -6397,6 +6398,42 @@ async function handleRequest(req, res) {
             const wsKey = body?.workspaceKey || body?.projectKey || '';
             const profile = localAiSkills.upsertProjectProfile(wsKey, body || {});
             return sendJson(res, 200, { ok: true, profile, state: localAiSkills.getPublicState({ workspaceKey: wsKey }) });
+          }
+          if (req.method === 'GET' && pathname === '/api/chat/skills-rules/discover') {
+            const query = url.searchParams.get('q') || url.searchParams.get('query') || '';
+            const category = url.searchParams.get('category') || 'all';
+            const includeGithub = url.searchParams.get('includeGithub') !== '0';
+            const out = await localAiSkills.discoverSkills({ query, category, includeGithub });
+            return sendJson(res, 200, out);
+          }
+          if (req.method === 'POST' && pathname === '/api/chat/skills-rules/install-remote') {
+            const body = await readJsonBody(req);
+            const wsKey = body?.workspaceKey || '';
+            const out = await localAiSkills.installRemoteSkill(body || {});
+            return sendJson(res, 200, { ...out, state: localAiSkills.getPublicState({ workspaceKey: wsKey }) });
+          }
+          if (req.method === 'POST' && pathname === '/api/chat/skills-rules/install-pack') {
+            const body = await readJsonBody(req);
+            const wsKey = body?.workspaceKey || '';
+            const out = localAiSkills.installPack(body?.templateIds, {
+              scope: body?.scope || 'global',
+              projectKey: body?.projectKey || ''
+            });
+            return sendJson(res, 200, { ...out, state: localAiSkills.getPublicState({ workspaceKey: wsKey }) });
+          }
+          if (req.method === 'POST' && pathname === '/api/chat/skills-rules/check-updates') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const wsKey = body?.workspaceKey || url.searchParams.get('workspaceKey') || '';
+            const out = await localAiSkills.checkSkillUpdates();
+            return sendJson(res, 200, { ...out, state: localAiSkills.getPublicState({ workspaceKey: wsKey }) });
+          }
+          if (req.method === 'POST' && pathname === '/api/chat/skills-rules/update') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const wsKey = body?.workspaceKey || '';
+            const out = body?.id
+              ? await localAiSkills.updateSkill(body.id)
+              : await localAiSkills.updateAllSkills();
+            return sendJson(res, 200, { ...out, state: localAiSkills.getPublicState({ workspaceKey: wsKey }) });
           }
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi xử lý Skill & Rule.' });

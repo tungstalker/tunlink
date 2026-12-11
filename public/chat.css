@@ -3105,6 +3105,68 @@ html[data-theme="light"] .diff-line.diff-hunk {
 .sr-priority-pill.p-high { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
 .sr-priority-pill.p-normal { background: rgba(59, 130, 246, 0.22); color: #93c5fd; }
 
+.sr-skills-toolbar,
+.sr-discover-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sr-discover-bar input[type="search"],
+.sr-discover-bar input[type="text"] {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(7, 11, 20, 0.85);
+  color: var(--text);
+  font-size: 0.81rem;
+}
+.sr-discover-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sr-chip {
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.sr-chip:hover {
+  color: var(--text);
+  border-color: rgba(96, 165, 250, 0.55);
+}
+.sr-chip.active {
+  background: rgba(59, 130, 246, 0.22);
+  color: #bfdbfe;
+  border-color: rgba(96, 165, 250, 0.7);
+}
+.sr-source-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.69rem;
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+.sr-update-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.69rem;
+  font-weight: 700;
+}
+.sr-update-pill.has-update {
+  background: rgba(245, 158, 11, 0.24);
+  color: #fde68a;
+}
+.sr-update-pill.up-to-date {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
 .sr-tpl-toolbar {
   display: flex;
   align-items: center;

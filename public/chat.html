@@ -1247,10 +1247,19 @@
         <button type="button" class="sr-tab" data-sr-tab="harness">🧪 Harness &amp; Lưu ý</button>
         <button type="button" class="sr-tab" data-sr-tab="matrix">🕸️ Ma trận Dự án</button>
         <button type="button" class="sr-tab" data-sr-tab="templates">📦 Kho mẫu cài nhanh</button>
+        <button type="button" class="sr-tab" data-sr-tab="discover">🔍 Tìm Skill mới</button>
       </div>
 
       <!-- TAB 1: SKILLS -->
       <div id="sr-pane-skills" class="sr-pane">
+        <div class="sr-skills-toolbar">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button type="button" id="btn-sr-open-discover" class="btn btn-xs btn-primary">🔍 Tìm Skill mới</button>
+            <button type="button" id="btn-sr-check-updates" class="btn btn-xs btn-ghost">🔎 Kiểm tra bản mới</button>
+            <button type="button" id="btn-sr-update-all" class="btn btn-xs btn-accent">🔄 Cập nhật Skills</button>
+          </div>
+          <span id="sr-update-status-pill" class="hdr-sub"></span>
+        </div>
         <div id="sr-skills-list" class="sr-items-list">
           <div class="dock-empty">Chưa có Skill nào. Tạo mới bên dưới hoặc cài nhanh từ tab Kho mẫu.</div>
         </div>
@@ -1415,11 +1424,14 @@
       <!-- TAB 5: BUILTIN TEMPLATES -->
       <div id="sr-pane-templates" class="sr-pane hidden">
         <div class="sr-tpl-toolbar">
-          <span class="hdr-sub">Phạm vi khi bấm cài nhanh:</span>
-          <select id="sr-tpl-scope" class="hdr-model-select" style="max-width:220px;">
-            <option value="global">🌐 Toàn cục (Mọi cuộc chat)</option>
-            <option value="project">📁 Chỉ dự án đang mở</option>
-          </select>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <span class="hdr-sub">Phạm vi khi bấm cài nhanh:</span>
+            <select id="sr-tpl-scope" class="hdr-model-select" style="max-width:220px;">
+              <option value="global">🌐 Toàn cục (Mọi cuộc chat)</option>
+              <option value="project">📁 Chỉ dự án đang mở</option>
+            </select>
+          </div>
+          <button type="button" id="btn-sr-install-community-pack" class="btn btn-xs btn-accent">⚡ Cài đủ 6 Skill nổi bật (Auto Skill, Caveman, Playwright, Taste, GSAP, Superpowers)</button>
         </div>
         <div class="sr-tpl-section">
           <strong>⚡ Mẫu Skill có sẵn cho Local AI</strong>
@@ -1428,6 +1440,33 @@
         <div class="sr-tpl-section">
           <strong>🛡️ Mẫu Rule có sẵn cho Local AI</strong>
           <div id="sr-tpl-rules" class="sr-tpl-grid"></div>
+        </div>
+      </div>
+
+      <!-- TAB 6: DISCOVER REMOTE SKILLS -->
+      <div id="sr-pane-discover" class="sr-pane hidden">
+        <div class="sr-discover-bar">
+          <input id="sr-discover-search" type="search" placeholder="🔎 Tìm Skill (vd: caveman, playwright, gsap, taste, superpowers, auto-skill, react)..." style="flex:1;min-width:190px;" />
+          <select id="sr-discover-scope" class="hdr-model-select" style="max-width:180px;">
+            <option value="global">🌐 Cài Toàn cục</option>
+            <option value="project">📁 Chỉ dự án mở</option>
+          </select>
+          <button type="button" id="btn-sr-discover-search" class="btn btn-xs btn-primary">🔍 Tìm kiếm</button>
+        </div>
+        <div class="sr-discover-chips" role="group" aria-label="Lọc danh mục Skill">
+          <button type="button" class="sr-chip active" data-sr-cat="all">✨ Tất cả</button>
+          <button type="button" class="sr-chip" data-sr-cat="productivity">🤖 Productivity &amp; Caveman</button>
+          <button type="button" class="sr-chip" data-sr-cat="frontend">🎨 UI / Taste Skill</button>
+          <button type="button" class="sr-chip" data-sr-cat="animation">✨ GSAP Animation</button>
+          <button type="button" class="sr-chip" data-sr-cat="testing">🎭 Playwright &amp; TDD</button>
+          <button type="button" class="sr-chip" data-sr-cat="engineering">🦸 Superpowers &amp; Dev</button>
+        </div>
+        <div class="sr-discover-bar">
+          <input id="sr-discover-github-url" type="text" placeholder="Hoặc dán owner/repo (vd: JuliusBrussee/caveman) hoặc link https://github.com/.../SKILL.md" style="flex:1;min-width:210px;" />
+          <button type="button" id="btn-sr-install-github-url" class="btn btn-xs btn-accent">⬇️ Cài từ GitHub</button>
+        </div>
+        <div id="sr-discover-results" class="sr-tpl-grid">
+          <div class="dock-empty">Đang tải danh mục Skill cộng đồng...</div>
         </div>
       </div>
     </div>

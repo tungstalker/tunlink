@@ -78,8 +78,360 @@ export const BUILTIN_SKILL_TEMPLATES = [
       '2. Kiểm tra điều kiện WHERE / JOIN / INDEX, tránh `SELECT *` trên bảng lớn khi không cần thiết.',
       '3. Cảnh báo rõ nếu có thao tác thay đổi schema hoặc xóa/cập nhật hàng loạt.'
     ].join('\n')
+  },
+  {
+    id: 'skill-auto-skill',
+    icon: '🤖',
+    category: 'productivity',
+    sourceRepo: 'ECNU-ICALK/AutoSkill',
+    sourceRawUrl: 'https://raw.githubusercontent.com/ECNU-ICALK/AutoSkill/main/README.md',
+    version: '1.0.0',
+    name: 'Auto Skill (Tự trích xuất & Chọn Skill)',
+    description: 'Tự động nhận diện quy trình lặp lại, sửa lỗi từ người dùng để đúc kết thành SKILL.md tái sử dụng và chọn đúng skill cho từng tác vụ.',
+    triggerKeywords: ['auto-skill', 'autoskill', 'skill', 'học hỏi', 'tự cải tiến', 'workflow'],
+    content: [
+      'Áp dụng tư duy AutoSkill (Self-Evolving Skill Extraction):',
+      '1. Tự động rà soát các kỹ năng (`SKILL.md`) đang bật phù hợp nhất với yêu cầu hiện tại trước khi bắt tay làm.',
+      '2. Khi người dùng chỉnh sửa lỗi hoặc đưa ra quy chuẩn mới, nhận diện mẫu lặp lại (pattern), nguyên nhân gốc rễ và đề xuất đúc kết thành Skill/Rule ngắn gọn.',
+      '3. Luôn chuẩn hóa Skill theo cấu trúc: Phạm vi kích hoạt -> Quy trình từng bước -> Ràng buộc an toàn -> Cách kiểm chứng kết quả.'
+    ].join('\n')
+  },
+  {
+    id: 'skill-caveman',
+    icon: '🦴',
+    category: 'productivity',
+    sourceRepo: 'JuliusBrussee/caveman',
+    sourceRawUrl: 'https://raw.githubusercontent.com/JuliusBrussee/caveman/main/plugins/caveman/skills/caveman/SKILL.md',
+    version: '1.0.0',
+    name: 'Caveman (Siêu ngắn gọn • Tiết kiệm Token)',
+    description: 'Chế độ giao tiếp siêu súc tích (giảm ~75% token): bỏ chào hỏi/xã giao, trả lời thẳng kết quả nhưng giữ nguyên độ chính xác kỹ thuật & code.',
+    triggerKeywords: ['caveman', 'ultracave', 'ngắn gọn', 'concise', 'tiết kiệm token', 'terse'],
+    content: [
+      'Chế độ Caveman (Ultra-Concise Mode):',
+      '1. Trả lời thẳng vấn đề ngay câu đầu; bỏ lời chào, lời rào trước đón sau và câu đệm dài dòng.',
+      '2. Dùng gạch đầu dòng ngắn, súc tích; cắt giảm từ thừa nhưng giữ chính xác 100% logic kỹ thuật.',
+      '3. MỌI đoạn code, lệnh shell, đường dẫn file và log lỗi phải giữ nguyên văn tuyệt đối (không viết tắt hay lược bớt).'
+    ].join('\n')
+  },
+  {
+    id: 'skill-playwright',
+    icon: '🎭',
+    category: 'testing',
+    sourceRepo: 'lackeyjb/playwright-skill',
+    sourceRawUrl: 'https://raw.githubusercontent.com/lackeyjb/playwright-skill/main/skills/playwright-skill/SKILL.md',
+    version: '1.0.0',
+    name: 'Playwright Automation & E2E',
+    description: 'Tự động hóa trình duyệt & kiểm thử E2E chuẩn Playwright: ưu tiên semantic locator, auto-wait assertion, cô lập context và bắt trace/screenshot.',
+    triggerKeywords: ['playwright', 'e2e', 'browser', 'trình duyệt', 'automation', 'selector', 'test web'],
+    content: [
+      'Khi viết script tự động hóa trình duyệt hoặc kiểm thử E2E với Playwright:',
+      '1. Luôn ưu tiên locator theo ngữ nghĩa (`getByRole`, `getByLabel`, `getByPlaceholder`, `getByTestId`), tránh CSS/XPath dễ gãy.',
+      '2. Dùng web-first assertions (`await expect(locator).toBeVisible()`) thay cho `waitForTimeout()` / `sleep` cứng.',
+      '3. Cô lập `browserContext` / `storageState` giữa các test để không rò rỉ session và dọn tài nguyên ở `finally` / hook cleanup.',
+      '4. Chụp screenshot hoặc bật trace (`--trace on-first-retry`) khi debug lỗi UI, mạng hoặc console error.'
+    ].join('\n')
+  },
+  {
+    id: 'skill-taste-skill',
+    icon: '🎨',
+    category: 'frontend',
+    sourceRepo: 'Leonxlnx/taste-skill',
+    sourceRawUrl: 'https://raw.githubusercontent.com/Leonxlnx/taste-skill/main/skills/taste-skill/SKILL.md',
+    version: '1.0.0',
+    name: 'Taste Skill (Anti-AI-Slop UI Design)',
+    description: 'Khung thẩm mỹ Frontend chống giao diện AI rập khuôn: phân cấp typography có chủ đích, bảng màu chuẩn mực, layout gọn sắc và kiểm tra đa màn hình.',
+    triggerKeywords: ['taste', 'ui', 'ux', 'design', 'frontend', 'landing page', 'css', 'giao diện', 'thiết kế'],
+    content: [
+      'Khi thiết kế hoặc chỉnh sửa giao diện Web / Dashboard (Taste Skill Anti-Slop):',
+      '1. Loại bỏ lối mòn "AI slop": tránh gradient tím-hồng đại trà, tránh bento grid vô nghĩa, tránh chữ marketing sáo rỗng.',
+      '2. Thiết lập hệ thống thị giác rõ ràng: chỉ 1–2 font chữ phối hợp độ tương phản cao, thang spacing nhất quán (4px/8px), bảng màu có 1 màu nhấn chủ đạo.',
+      '3. Giữ tương phản WCAG dễ đọc, trạng thái hover/focus/disabled tinh tế, và kiểm chứng thực tế trên cả viewport desktop lẫn mobile.'
+    ].join('\n')
+  },
+  {
+    id: 'skill-gsap-skills',
+    icon: '✨',
+    category: 'animation',
+    sourceRepo: 'greensock/gsap-skills',
+    sourceRawUrl: 'https://raw.githubusercontent.com/greensock/gsap-skills/main/skills/gsap-core/SKILL.md',
+    version: '1.0.0',
+    name: 'GSAP Skills (Pro Web Animation)',
+    description: 'Chuẩn hoạt ảnh GreenSock (GSAP 3): gsap.context()/useGSAP() cleanup, GPU-only transform/opacity, ScrollTrigger, Timeline & prefers-reduced-motion.',
+    triggerKeywords: ['gsap', 'animation', 'scrolltrigger', 'timeline', 'motion', 'hoạt ảnh', 'chuyển động', 'tween'],
+    content: [
+      'Khi xây dựng hoạt ảnh web bằng GSAP (GreenSock):',
+      '1. Chỉ animate các thuộc tính GPU-composited (`transform`: x/y/scale/rotation, `opacity`) để giữ 60fps; tránh animate `top/left/width/height`.',
+      '2. Dùng `gsap.timeline()` cho chuỗi chuyển động phức tạp và `ScrollTrigger` với `invalidateOnRefresh: true` khi cần responsive.',
+      '3. Luôn bọc hiệu ứng trong `gsap.context()` (hoặc `useGSAP()` trong React) để `.revert()` sạch sẽ khi unmount; tôn trọng `prefers-reduced-motion` qua `gsap.matchMedia()`.'
+    ].join('\n')
+  },
+  {
+    id: 'skill-superpowers',
+    icon: '🦸',
+    category: 'engineering',
+    sourceRepo: 'obra/superpowers',
+    sourceRawUrl: 'https://raw.githubusercontent.com/obra/superpowers/main/skills/using-superpowers/SKILL.md',
+    version: '1.0.0',
+    name: 'Superpowers (Systematic Dev & TDD)',
+    description: 'Quy trình kỹ sư phần mềm bài bản: phân tích yêu cầu & thiết kế trước, lập kế hoạch từng bước, TDD, debug theo nguyên nhân gốc và luôn kiểm chứng.',
+    triggerKeywords: ['superpowers', 'tdd', 'brainstorm', 'plan', 'debug', 'refactor', 'kiến trúc', 'lập kế hoạch'],
+    content: [
+      'Áp dụng quy trình kỹ thuật Superpowers:',
+      '1. Khảo sát kỹ mã nguồn liên quan và làm rõ mục tiêu thiết kế trước khi viết code mới.',
+      '2. Chia nhỏ thay đổi thành các bước độc lập, dễ kiểm chứng; ưu tiên viết/chạy test tái hiện lỗi hoặc hành vi kỳ vọng (Red -> Green -> Refactor).',
+      '3. Khi debug, truy tìm nguyên nhân gốc (root cause) dựa trên bằng chứng thực tế chứ không sửa mò.',
+      '4. Không kết luận hoàn thành khi chưa tự chạy kiểm tra cú pháp, test và đối chiếu lại toàn bộ kết quả thực tế.'
+    ].join('\n')
   }
 ];
+
+export const DEFAULT_COMMUNITY_SKILL_IDS = [
+  'skill-auto-skill',
+  'skill-caveman',
+  'skill-playwright',
+  'skill-taste-skill',
+  'skill-gsap-skills',
+  'skill-superpowers'
+];
+
+export const COMMUNITY_SKILL_CATALOG = [
+  ...BUILTIN_SKILL_TEMPLATES.filter((t) => DEFAULT_COMMUNITY_SKILL_IDS.includes(t.id)).map((t) => ({
+    ...t,
+    tags: [t.category, ...(t.triggerKeywords || []).slice(0, 3)],
+    starsHint: 'Featured'
+  })),
+  {
+    id: 'community-caveman-review',
+    icon: '🔎',
+    category: 'engineering',
+    name: 'Caveman Evidence Review',
+    description: 'Code review siêu gọn tập trung vào bug thật, lỗ hổng và bằng chứng cụ thể từng dòng code.',
+    triggerKeywords: ['review', 'pr', 'diff', 'audit'],
+    sourceRepo: 'JuliusBrussee/caveman',
+    sourceRawUrl: 'https://raw.githubusercontent.com/JuliusBrussee/caveman/main/skills/caveman-evidence-review/SKILL.md',
+    version: '1.0.0',
+    tags: ['review', 'concise', 'engineering'],
+    content: [
+      'Khi review code / PR theo phong cách Caveman Evidence Review:',
+      '1. Nêu thẳng lỗi thực sự kèm đường dẫn file, dòng và lý do hỏng; bỏ khen xã giao.',
+      '2. Ưu tiên bug logic, bảo mật, race condition và missing error handling.'
+    ].join('\n')
+  },
+  {
+    id: 'community-caveman-commit',
+    icon: '📝',
+    category: 'productivity',
+    name: 'Caveman Commit',
+    description: 'Sinh commit message chuẩn Conventional Commits ngắn gọn, súc tích và đúng bản chất thay đổi.',
+    triggerKeywords: ['commit', 'git', 'changelog'],
+    sourceRepo: 'JuliusBrussee/caveman',
+    sourceRawUrl: 'https://raw.githubusercontent.com/JuliusBrussee/caveman/main/skills/caveman-commit/SKILL.md',
+    version: '1.0.0',
+    tags: ['git', 'commit'],
+    content: [
+      'Khi viết Git commit message:',
+      '1. Tiêu đề <= 72 ký tự theo đúng phạm vi thay đổi thực tế.',
+      '2. Chỉ nêu những gì thực sự thay đổi trong diff, không thêu dệt.'
+    ].join('\n')
+  },
+  {
+    id: 'community-gsap-scrolltrigger',
+    icon: '📜',
+    category: 'animation',
+    name: 'GSAP ScrollTrigger Master',
+    description: 'Chuyên sâu ScrollTrigger: scrub, pin, batch reveal, Lenis/smooth scroll sync và tránh layout shift.',
+    triggerKeywords: ['scrolltrigger', 'scroll', 'pin', 'parallax'],
+    sourceRepo: 'greensock/gsap-skills',
+    sourceRawUrl: 'https://raw.githubusercontent.com/greensock/gsap-skills/main/skills/gsap-scrolltrigger/SKILL.md',
+    version: '1.0.0',
+    tags: ['gsap', 'scrolltrigger', 'animation'],
+    content: [
+      'Khi dùng GSAP ScrollTrigger:',
+      '1. Đăng ký `gsap.registerPlugin(ScrollTrigger)` trước khi khởi tạo.',
+      '2. Gọi `ScrollTrigger.refresh()` sau khi ảnh/font/async layout tải xong; ưu tiên `scrub` mượt và `ScrollTrigger.batch()` cho danh sách card.'
+    ].join('\n')
+  },
+  {
+    id: 'community-gsap-react',
+    icon: '⚛️',
+    category: 'animation',
+    name: 'GSAP React (useGSAP)',
+    description: 'Tích hợp GSAP an toàn trong React/Next.js với @gsap/react useGSAP hook và automatic cleanup.',
+    triggerKeywords: ['gsap', 'react', 'usegsap', 'nextjs'],
+    sourceRepo: 'greensock/gsap-skills',
+    sourceRawUrl: 'https://raw.githubusercontent.com/greensock/gsap-skills/main/skills/gsap-react/SKILL.md',
+    version: '1.0.0',
+    tags: ['gsap', 'react', 'frontend'],
+    content: [
+      'Khi dùng GSAP trong React:',
+      '1. Luôn dùng `useGSAP(() => { ... }, { scope: containerRef })` từ `@gsap/react` thay cho `useEffect` thủ công.',
+      '2. Dùng `contextSafe()` cho event handler animation.'
+    ].join('\n')
+  },
+  {
+    id: 'community-superpowers-tdd',
+    icon: '🧪',
+    category: 'testing',
+    name: 'Superpowers: Test-Driven Development',
+    description: 'Chu trình Red -> Green -> Refactor nghiêm ngặt: mọi tính năng/fix đều có test kiểm chứng trước.',
+    triggerKeywords: ['tdd', 'test', 'unit test', 'vitest', 'jest', 'node:test'],
+    sourceRepo: 'obra/superpowers',
+    sourceRawUrl: 'https://raw.githubusercontent.com/obra/superpowers/main/skills/test-driven-development/SKILL.md',
+    version: '1.0.0',
+    tags: ['tdd', 'testing', 'superpowers'],
+    content: [
+      'Quy trình TDD:',
+      '1. Viết test thất bại trước để mô tả đúng hành vi kỳ vọng (Red).',
+      '2. Viết code tối thiểu đủ để test qua (Green).',
+      '3. Dọn sạch code và chạy lại toàn bộ suite (Refactor).'
+    ].join('\n')
+  },
+  {
+    id: 'community-superpowers-debugging',
+    icon: '🔬',
+    category: 'engineering',
+    name: 'Superpowers: Systematic Debugging',
+    description: 'Debug có phương pháp 4 bước: Tái hiện -> Cô lập -> Tìm nguyên nhân gốc -> Sửa & thêm regression test.',
+    triggerKeywords: ['debug', 'bug', 'trace', 'crash', 'exception'],
+    sourceRepo: 'obra/superpowers',
+    sourceRawUrl: 'https://raw.githubusercontent.com/obra/superpowers/main/skills/systematic-debugging/SKILL.md',
+    version: '1.0.0',
+    tags: ['debug', 'engineering'],
+    content: [
+      'Debug có hệ thống:',
+      '1. Thu thập stack trace, input và tái hiện lỗi ổn định trước khi sửa.',
+      '2. Đọc dữ liệu thực tế tại điểm phát sinh, kiểm chứng giả thuyết từng bước, không đoán mò.'
+    ].join('\n')
+  },
+  {
+    id: 'community-superpowers-verification',
+    icon: '✅',
+    category: 'testing',
+    name: 'Superpowers: Verification Before Completion',
+    description: 'Cấm báo hoàn thành khi chưa chạy lệnh kiểm chứng thực tế sau lần sửa cuối cùng.',
+    triggerKeywords: ['verify', 'check', 'kiểm chứng', 'test'],
+    sourceRepo: 'obra/superpowers',
+    sourceRawUrl: 'https://raw.githubusercontent.com/obra/superpowers/main/skills/verification-before-completion/SKILL.md',
+    version: '1.0.0',
+    tags: ['verification', 'testing'],
+    content: [
+      'Trước khi báo hoàn thành:',
+      '1. Chạy lại toàn bộ lệnh syntax check / build / test sau lần chỉnh sửa cuối cùng.',
+      '2. Chỉ báo những con số và kết quả đã tận mắt thấy từ output.'
+    ].join('\n')
+  },
+  {
+    id: 'community-autoskills-accessibility',
+    icon: '♿',
+    category: 'frontend',
+    name: 'Web Accessibility (A11y)',
+    description: 'Chuẩn WCAG, keyboard navigation, ARIA attributes và tương phản màu sắc cho ứng dụng web.',
+    triggerKeywords: ['a11y', 'accessibility', 'aria', 'keyboard', 'wcag'],
+    sourceRepo: 'midudev/autoskills',
+    sourceRawUrl: 'https://raw.githubusercontent.com/midudev/autoskills/main/packages/autoskills/skills-registry/accessibility/SKILL.md',
+    version: '1.0.0',
+    tags: ['frontend', 'a11y', 'aria'],
+    content: [
+      'Khi xây dựng UI tương tác:',
+      '1. Dùng đúng HTML ngữ nghĩa (`<button>`, `<nav>`, `<main>`, `<label>`), đủ `aria-label` cho nút chỉ có icon.',
+      '2. Đảm bảo focus ring rõ ràng và điều hướng được hoàn toàn bằng bàn phím (Tab/Enter/Esc).'
+    ].join('\n')
+  }
+];
+
+const ALLOWED_SKILL_HOSTS = new Set([
+  'raw.githubusercontent.com',
+  'github.com',
+  'gist.githubusercontent.com'
+]);
+
+export function computeContentHash(text) {
+  const norm = String(text || '').replace(/\r\n/g, '\n').trim();
+  return crypto.createHash('sha256').update(norm, 'utf8').digest('hex').slice(0, 12);
+}
+
+export function normalizeRemoteSkillUrl(input) {
+  const raw = String(input || '').trim();
+  if (!raw) throw new Error('Vui lòng nhập tên repo GitHub (owner/repo) hoặc URL SKILL.md.');
+
+  // Support shorthand owner/repo or owner/repo/path/to/SKILL.md
+  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/.*)?$/.test(raw) && !/^https?:/i.test(raw)) {
+    const parts = raw.split('/').filter(Boolean);
+    const owner = parts[0];
+    const repo = parts[1].replace(/\.git$/i, '');
+    const rest = parts.slice(2).join('/');
+    if (!rest) {
+      return {
+        kind: 'repo',
+        repo: `${owner}/${repo}`,
+        rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/main/SKILL.md`,
+        candidateRawUrls: [
+          `https://raw.githubusercontent.com/${owner}/${repo}/main/SKILL.md`,
+          `https://raw.githubusercontent.com/${owner}/${repo}/main/skills/${repo}/SKILL.md`,
+          `https://raw.githubusercontent.com/${owner}/${repo}/master/SKILL.md`,
+          `https://raw.githubusercontent.com/${owner}/${repo}/main/README.md`
+        ]
+      };
+    }
+    const cleanRest = rest.replace(/^blob\/([^/]+)\//i, '$1/');
+    const withBranch = /^(main|master)\//i.test(cleanRest) ? cleanRest : `main/${cleanRest}`;
+    const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${withBranch}`;
+    return { kind: 'file', repo: `${owner}/${repo}`, rawUrl, candidateRawUrls: [rawUrl] };
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('URL Skill không hợp lệ.');
+  }
+
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Chỉ cho phép tải Skill qua HTTPS an toàn (https://).');
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (!ALLOWED_SKILL_HOSTS.has(hostname)) {
+    throw new Error(`Chỉ cho phép cài Skill từ GitHub (${Array.from(ALLOWED_SKILL_HOSTS).join(', ')}).`);
+  }
+
+  if (hostname === 'github.com') {
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    if (parts.length < 2) throw new Error('URL GitHub thiếu owner/repo.');
+    const owner = parts[0];
+    const repo = parts[1].replace(/\.git$/i, '');
+    if (parts[2] === 'blob' && parts.length >= 5) {
+      const branch = parts[3];
+      const filePath = parts.slice(4).join('/');
+      const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${filePath}`;
+      return { kind: 'file', repo: `${owner}/${repo}`, rawUrl, candidateRawUrls: [rawUrl] };
+    }
+    if (parts[2] === 'tree' && parts.length >= 4) {
+      const branch = parts[3];
+      const subPath = parts.slice(4).join('/').replace(/\/+$/, '');
+      const base = subPath ? `${subPath}/SKILL.md` : 'SKILL.md';
+      const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${base}`;
+      return { kind: 'file', repo: `${owner}/${repo}`, rawUrl, candidateRawUrls: [rawUrl] };
+    }
+    return {
+      kind: 'repo',
+      repo: `${owner}/${repo}`,
+      rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/main/SKILL.md`,
+      candidateRawUrls: [
+        `https://raw.githubusercontent.com/${owner}/${repo}/main/SKILL.md`,
+        `https://raw.githubusercontent.com/${owner}/${repo}/main/skills/${repo}/SKILL.md`,
+        `https://raw.githubusercontent.com/${owner}/${repo}/master/SKILL.md`,
+        `https://raw.githubusercontent.com/${owner}/${repo}/main/README.md`
+      ]
+    };
+  }
+
+  // raw.githubusercontent.com or gist.githubusercontent.com
+  const pathParts = parsed.pathname.split('/').filter(Boolean);
+  const inferredRepo = (hostname === 'raw.githubusercontent.com' && pathParts.length >= 2)
+    ? `${pathParts[0]}/${pathParts[1]}`
+    : '';
+  return { kind: 'file', repo: inferredRepo, rawUrl: parsed.toString(), candidateRawUrls: [parsed.toString()] };
+}
 
 export const BUILTIN_RULE_TEMPLATES = [
   {
@@ -240,7 +592,7 @@ export class LocalAiSkillManager {
   _loadState() {
     try {
       if (!fs.existsSync(this.statePath)) {
-        return { skills: [], rules: [], projectProfiles: {} };
+        return { skills: [], rules: [], projectProfiles: {}, seededPacks: [] };
       }
       const raw = fs.readFileSync(this.statePath, 'utf8');
       const parsed = JSON.parse(raw || '{}');
@@ -249,10 +601,11 @@ export class LocalAiSkillManager {
         rules: Array.isArray(parsed.rules) ? parsed.rules : [],
         projectProfiles: parsed.projectProfiles && typeof parsed.projectProfiles === 'object' && !Array.isArray(parsed.projectProfiles)
           ? parsed.projectProfiles
-          : {}
+          : {},
+        seededPacks: Array.isArray(parsed.seededPacks) ? parsed.seededPacks : []
       };
     } catch {
-      return { skills: [], rules: [], projectProfiles: {} };
+      return { skills: [], rules: [], projectProfiles: {}, seededPacks: [] };
     }
   }
 
@@ -501,6 +854,14 @@ export class LocalAiSkillManager {
       projectKey,
       enabled: payload.enabled !== undefined ? Boolean(payload.enabled) : (prev ? Boolean(prev.enabled) : true),
       builtinTemplateId: cleanShortText(payload.builtinTemplateId ?? prev?.builtinTemplateId ?? '', 80),
+      sourceType: cleanShortText(payload.sourceType ?? prev?.sourceType ?? (payload.builtinTemplateId ? 'builtin' : 'custom'), 24) || 'custom',
+      sourceRepo: cleanShortText(payload.sourceRepo ?? prev?.sourceRepo ?? '', 120),
+      sourceRawUrl: cleanShortText(payload.sourceRawUrl ?? prev?.sourceRawUrl ?? '', 300),
+      version: cleanShortText(payload.version ?? prev?.version ?? '1.0.0', 32),
+      contentHash: cleanShortText(payload.contentHash || computeContentHash(content), 32),
+      lastCheckedAt: payload.lastCheckedAt !== undefined ? payload.lastCheckedAt : (prev?.lastCheckedAt || null),
+      lastSyncedAt: payload.lastSyncedAt !== undefined ? payload.lastSyncedAt : (prev?.lastSyncedAt || null),
+      updateAvailable: payload.updateAvailable !== undefined ? Boolean(payload.updateAvailable) : Boolean(prev?.updateAvailable),
       createdAt: prev?.createdAt || now,
       updatedAt: now
     };
@@ -623,8 +984,467 @@ export class LocalAiSkillManager {
       scope: normScope.scope,
       projectKey: normScope.projectKey,
       builtinTemplateId: tpl.id,
+      sourceType: tpl.sourceRepo ? 'github' : 'builtin',
+      sourceRepo: tpl.sourceRepo || '',
+      sourceRawUrl: tpl.sourceRawUrl || '',
+      version: tpl.version || '1.0.0',
+      contentHash: computeContentHash(tpl.content),
+      lastSyncedAt: new Date().toISOString(),
+      updateAvailable: false,
       enabled: true
     });
+  }
+
+  ensureDefaultCommunitySkills({
+    packId = 'community-pack-v1',
+    templateIds = DEFAULT_COMMUNITY_SKILL_IDS
+  } = {}) {
+    if (!Array.isArray(this.state.seededPacks)) this.state.seededPacks = [];
+    if (this.state.seededPacks.includes(packId)) {
+      return { ok: true, alreadySeeded: true, installedCount: 0, items: [] };
+    }
+    const items = [];
+    for (const tplId of templateIds) {
+      const exists = this.state.skills.some((s) => s.builtinTemplateId === tplId && s.scope === 'global');
+      if (!exists && BUILTIN_SKILL_TEMPLATES.some((t) => t.id === tplId)) {
+        items.push(this.installTemplate('skill', tplId, { scope: 'global' }));
+      }
+    }
+    this.state.seededPacks.push(packId);
+    this._saveState();
+    return { ok: true, alreadySeeded: false, installedCount: items.length, items };
+  }
+
+  installPack(templateIds = DEFAULT_COMMUNITY_SKILL_IDS, { scope = 'global', projectKey = '' } = {}) {
+    const ids = Array.isArray(templateIds) && templateIds.length > 0 ? templateIds : DEFAULT_COMMUNITY_SKILL_IDS;
+    const items = [];
+    for (const tplId of ids) {
+      if (BUILTIN_SKILL_TEMPLATES.some((t) => t.id === tplId)) {
+        items.push(this.installTemplate('skill', tplId, { scope, projectKey }));
+      }
+    }
+    return { ok: true, installedCount: items.length, items };
+  }
+
+  _isCatalogItemInstalled(item) {
+    const raw = String(item?.sourceRawUrl || '').trim();
+    const id = String(item?.id || '').trim();
+    const repo = String(item?.sourceRepo || '').toLowerCase();
+    return this.state.skills.some((s) =>
+      (id && s.builtinTemplateId === id)
+      || (raw && s.sourceRawUrl === raw)
+      || (repo && !raw && String(s.sourceRepo || '').toLowerCase() === repo)
+    );
+  }
+
+  async discoverSkills({ query = '', category = 'all', includeGithub = true, fetchFn = fetch } = {}) {
+    const q = cleanShortText(query, 100).toLowerCase();
+    const cat = cleanShortText(category || 'all', 32).toLowerCase();
+
+    const mergedCatalog = [];
+    const seenIds = new Set();
+    for (const item of COMMUNITY_SKILL_CATALOG) {
+      seenIds.add(item.id);
+      mergedCatalog.push({ ...item, source: 'curated' });
+    }
+    for (const tpl of BUILTIN_SKILL_TEMPLATES) {
+      if (seenIds.has(tpl.id)) continue;
+      seenIds.add(tpl.id);
+      mergedCatalog.push({ ...tpl, category: tpl.category || 'core', tags: tpl.triggerKeywords || [], source: 'builtin' });
+    }
+
+    const catalogItems = mergedCatalog
+      .filter((item) => {
+        if (cat && cat !== 'all' && String(item.category || '').toLowerCase() !== cat) return false;
+        if (!q) return true;
+        const hay = [
+          item.name,
+          item.description,
+          item.category,
+          item.sourceRepo,
+          ...(item.triggerKeywords || []),
+          ...(item.tags || [])
+        ].join(' ').toLowerCase();
+        return hay.includes(q);
+      })
+      .map((item) => ({
+        id: item.id,
+        name: item.name,
+        icon: item.icon || '⚡',
+        category: item.category || 'general',
+        description: item.description || '',
+        triggerKeywords: item.triggerKeywords || [],
+        sourceRepo: item.sourceRepo || '',
+        sourceRawUrl: item.sourceRawUrl || '',
+        version: item.version || '1.0.0',
+        tags: item.tags || [],
+        source: item.source,
+        installed: this._isCatalogItemInstalled(item)
+      }));
+
+    const githubItems = [];
+    let githubError = '';
+    if (includeGithub && q.length >= 2 && typeof fetchFn === 'function') {
+      try {
+        const searchUrl = `https://api.github.com/search/repositories?q=${encodeURIComponent(`${q} SKILL.md`)}&sort=stars&per_page=8`;
+        const res = await fetchFn(searchUrl, {
+          headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'TunLink-SkillForge' },
+          signal: AbortSignal.timeout(4500)
+        });
+        if (res.ok) {
+          const data = await res.json().catch(() => ({}));
+          const knownRepos = new Set(catalogItems.map((c) => String(c.sourceRepo || '').toLowerCase()).filter(Boolean));
+          for (const repo of (Array.isArray(data?.items) ? data.items : [])) {
+            const fullName = cleanShortText(repo?.full_name || '', 120);
+            if (!fullName || knownRepos.has(fullName.toLowerCase())) continue;
+            knownRepos.add(fullName.toLowerCase());
+            const branch = cleanShortText(repo?.default_branch || 'main', 60) || 'main';
+            const repoName = fullName.split('/')[1] || fullName;
+            githubItems.push({
+              id: `gh-${slugifySkillName(fullName)}`,
+              name: fullName,
+              icon: '🐙',
+              category: 'github',
+              description: cleanShortText(repo?.description || 'Skill trên GitHub repository', SKILL_RULE_LIMITS.maxDescChars),
+              triggerKeywords: Array.isArray(repo?.topics) ? repo.topics.slice(0, 6) : [],
+              sourceRepo: fullName,
+              sourceRawUrl: `https://raw.githubusercontent.com/${fullName}/${branch}/SKILL.md`,
+              version: branch,
+              tags: ['github', ...(Array.isArray(repo?.topics) ? repo.topics.slice(0, 3) : [])],
+              stars: Number(repo?.stargazers_count) || 0,
+              htmlUrl: repo?.html_url || `https://github.com/${fullName}`,
+              source: 'github',
+              installed: this._isCatalogItemInstalled({ sourceRepo: fullName })
+            });
+          }
+        } else {
+          githubError = `GitHub HTTP ${res.status}`;
+        }
+      } catch (err) {
+        githubError = err?.message || 'Không kết nối được GitHub Search API';
+      }
+    }
+
+    return {
+      ok: true,
+      query: q,
+      category: cat,
+      items: [...catalogItems, ...githubItems],
+      catalogCount: catalogItems.length,
+      githubCount: githubItems.length,
+      ...(githubError ? { githubError } : {})
+    };
+  }
+
+  async _fetchRawSkillText(candidateUrls = [], { repo = '', fetchFn = fetch } = {}) {
+    const tried = [];
+    for (const url of candidateUrls) {
+      tried.push(url);
+      try {
+        const res = await fetchFn(url, {
+          headers: { 'User-Agent': 'TunLink-SkillForge' },
+          signal: AbortSignal.timeout(8000)
+        });
+        if (!res.ok) continue;
+        const text = await res.text();
+        if (text && text.trim().length > 0) {
+          return { text: text.slice(0, 128 * 1024), resolvedUrl: url };
+        }
+      } catch {}
+    }
+
+    // If bare owner/repo didn't match root paths, inspect repo git tree API for any SKILL.md
+    if (repo && typeof fetchFn === 'function') {
+      for (const branch of ['main', 'master']) {
+        try {
+          const treeRes = await fetchFn(`https://api.github.com/repos/${repo}/git/trees/${branch}?recursive=1`, {
+            headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'TunLink-SkillForge' },
+            signal: AbortSignal.timeout(5000)
+          });
+          if (!treeRes.ok) continue;
+          const treeData = await treeRes.json().catch(() => ({}));
+          const skillEntry = (treeData?.tree || []).find((n) => n?.type === 'blob' && /(?:^|\/)SKILL\.md$/i.test(n.path));
+          if (skillEntry?.path) {
+            const rawUrl = `https://raw.githubusercontent.com/${repo}/${branch}/${skillEntry.path}`;
+            const rawRes = await fetchFn(rawUrl, {
+              headers: { 'User-Agent': 'TunLink-SkillForge' },
+              signal: AbortSignal.timeout(8000)
+            });
+            if (rawRes.ok) {
+              const text = await rawRes.text();
+              if (text && text.trim().length > 0) {
+                return { text: text.slice(0, 128 * 1024), resolvedUrl: rawUrl };
+              }
+            }
+          }
+        } catch {}
+      }
+    }
+
+    const err = new Error(`Không tải được SKILL.md từ nguồn (${tried[0] || repo || 'remote'}).`);
+    err.tried = tried;
+    throw err;
+  }
+
+  async installRemoteSkill(payload = {}, { fetchFn = fetch } = {}) {
+    const catalogId = cleanShortText(payload.catalogId || payload.templateId || '', 80);
+    const catItem = catalogId
+      ? (COMMUNITY_SKILL_CATALOG.find((c) => c.id === catalogId) || BUILTIN_SKILL_TEMPLATES.find((t) => t.id === catalogId))
+      : null;
+
+    const inputTarget = String(payload.url || payload.sourceRawUrl || payload.repo || catItem?.sourceRawUrl || '').trim();
+    if (!inputTarget && catItem) {
+      const item = this.installTemplate('skill', catItem.id, {
+        scope: payload.scope || 'global',
+        projectKey: payload.projectKey || ''
+      });
+      return { ok: true, item, fetchedLive: false };
+    }
+
+    const norm = normalizeRemoteSkillUrl(inputTarget);
+    const candidateUrls = catItem?.sourceRawUrl ? [catItem.sourceRawUrl] : norm.candidateRawUrls;
+
+    let rawText = '';
+    let resolvedUrl = norm.rawUrl;
+    let fetchedLive = false;
+    try {
+      const fetched = await this._fetchRawSkillText(candidateUrls, {
+        repo: payload.url || payload.repo ? norm.repo : '',
+        fetchFn
+      });
+      rawText = fetched.text;
+      resolvedUrl = fetched.resolvedUrl;
+      fetchedLive = true;
+    } catch (err) {
+      if (catItem?.content) {
+        rawText = catItem.content;
+      } else {
+        throw err;
+      }
+    }
+
+    const parsed = parseMarkdownSkillOrRule(rawText, { kind: 'skill', filename: resolvedUrl });
+    const content = parsed.content || String(rawText || '').trim().slice(0, SKILL_RULE_LIMITS.maxContentChars);
+    if (!content) throw new Error('File SKILL.md không có nội dung.');
+
+    const normScope = normalizeScope(payload.scope || 'global', payload.projectKey || '');
+    const existing = this.state.skills.find((s) =>
+      ((catItem?.id && s.builtinTemplateId === catItem.id)
+      || (resolvedUrl && s.sourceRawUrl === resolvedUrl))
+      && s.scope === normScope.scope
+      && s.projectKey === normScope.projectKey
+    );
+
+    const now = new Date().toISOString();
+    const item = this.upsertSkill({
+      id: existing?.id || '',
+      name: payload.name || catItem?.name || parsed.name || norm.repo || 'Remote Skill',
+      icon: payload.icon || catItem?.icon || parsed.icon || '⚡',
+      description: catItem?.description || parsed.description || (norm.repo ? `Cài từ GitHub (${norm.repo})` : ''),
+      triggerKeywords: (parsed.triggerKeywords?.length ? parsed.triggerKeywords : null) || catItem?.triggerKeywords || [],
+      content,
+      scope: normScope.scope,
+      projectKey: normScope.projectKey,
+      builtinTemplateId: catItem?.id || existing?.builtinTemplateId || '',
+      sourceType: 'github',
+      sourceRepo: catItem?.sourceRepo || norm.repo || '',
+      sourceRawUrl: resolvedUrl,
+      version: payload.version || catItem?.version || 'latest',
+      contentHash: computeContentHash(content),
+      lastCheckedAt: now,
+      lastSyncedAt: now,
+      updateAvailable: false,
+      enabled: existing ? existing.enabled : true
+    });
+
+    return { ok: true, item, fetchedLive, resolvedUrl };
+  }
+
+  async checkSkillUpdates({ fetchFn = fetch } = {}) {
+    const now = new Date().toISOString();
+    let checkedCount = 0;
+    let updatesAvailable = 0;
+    const items = [];
+
+    for (const skill of this.state.skills) {
+      const localHash = skill.contentHash || computeContentHash(skill.content);
+      if (skill.sourceRawUrl && typeof fetchFn === 'function') {
+        checkedCount += 1;
+        try {
+          const norm = normalizeRemoteSkillUrl(skill.sourceRawUrl);
+          const { text, resolvedUrl } = await this._fetchRawSkillText([norm.rawUrl], { fetchFn });
+          const parsed = parseMarkdownSkillOrRule(text, { kind: 'skill', filename: resolvedUrl });
+          const remoteContent = parsed.content || text.trim().slice(0, SKILL_RULE_LIMITS.maxContentChars);
+          const remoteHash = computeContentHash(remoteContent);
+          const hasUpdate = Boolean(remoteHash && remoteHash !== localHash);
+          skill.contentHash = localHash;
+          skill.lastCheckedAt = now;
+          skill.updateAvailable = hasUpdate;
+          if (hasUpdate) updatesAvailable += 1;
+          items.push({
+            id: skill.id,
+            name: skill.name,
+            status: hasUpdate ? 'update_available' : 'up_to_date',
+            updateAvailable: hasUpdate,
+            sourceRepo: skill.sourceRepo || '',
+            localHash,
+            remoteHash
+          });
+        } catch (err) {
+          skill.lastCheckedAt = now;
+          items.push({
+            id: skill.id,
+            name: skill.name,
+            status: 'check_failed',
+            updateAvailable: Boolean(skill.updateAvailable),
+            error: err?.message || 'Lỗi kiểm tra nguồn GitHub'
+          });
+        }
+      } else if (skill.builtinTemplateId) {
+        checkedCount += 1;
+        const tpl = BUILTIN_SKILL_TEMPLATES.find((t) => t.id === skill.builtinTemplateId);
+        const remoteHash = tpl ? computeContentHash(tpl.content) : localHash;
+        const hasUpdate = Boolean(tpl && remoteHash !== localHash);
+        skill.contentHash = localHash;
+        skill.lastCheckedAt = now;
+        skill.updateAvailable = hasUpdate;
+        if (hasUpdate) updatesAvailable += 1;
+        items.push({
+          id: skill.id,
+          name: skill.name,
+          status: hasUpdate ? 'update_available' : 'up_to_date',
+          updateAvailable: hasUpdate,
+          localHash,
+          remoteHash
+        });
+      } else {
+        items.push({
+          id: skill.id,
+          name: skill.name,
+          status: 'local_only',
+          updateAvailable: false
+        });
+      }
+    }
+
+    this._saveState();
+    return {
+      ok: true,
+      checkedAt: now,
+      checkedCount,
+      updatesAvailable,
+      items
+    };
+  }
+
+  async updateSkill(id, { fetchFn = fetch } = {}) {
+    const cleanId = cleanShortText(id, 80);
+    const existing = this.state.skills.find((s) => s.id === cleanId);
+    if (!existing) throw new Error('Không tìm thấy Skill để cập nhật.');
+
+    const now = new Date().toISOString();
+    const prevHash = existing.contentHash || computeContentHash(existing.content);
+
+    if (existing.sourceRawUrl) {
+      const norm = normalizeRemoteSkillUrl(existing.sourceRawUrl);
+      const { text, resolvedUrl } = await this._fetchRawSkillText([norm.rawUrl], { fetchFn });
+      const parsed = parseMarkdownSkillOrRule(text, { kind: 'skill', filename: resolvedUrl });
+      const nextContent = parsed.content || text.trim().slice(0, SKILL_RULE_LIMITS.maxContentChars);
+      const nextHash = computeContentHash(nextContent);
+      const changed = nextHash !== prevHash;
+      const item = this.upsertSkill({
+        id: existing.id,
+        name: existing.name,
+        icon: existing.icon,
+        description: parsed.description || existing.description,
+        triggerKeywords: existing.triggerKeywords?.length ? existing.triggerKeywords : parsed.triggerKeywords,
+        content: nextContent,
+        scope: existing.scope,
+        projectKey: existing.projectKey,
+        enabled: existing.enabled,
+        builtinTemplateId: existing.builtinTemplateId,
+        sourceType: existing.sourceType || 'github',
+        sourceRepo: existing.sourceRepo || norm.repo || '',
+        sourceRawUrl: resolvedUrl,
+        version: existing.version || 'latest',
+        contentHash: nextHash,
+        lastCheckedAt: now,
+        lastSyncedAt: now,
+        updateAvailable: false
+      });
+      return { ok: true, id: item.id, changed, item };
+    }
+
+    if (existing.builtinTemplateId) {
+      const tpl = BUILTIN_SKILL_TEMPLATES.find((t) => t.id === existing.builtinTemplateId);
+      if (!tpl) throw new Error('Không tìm thấy mẫu nội bộ để cập nhật.');
+      const nextHash = computeContentHash(tpl.content);
+      const changed = nextHash !== prevHash;
+      const item = this.upsertSkill({
+        id: existing.id,
+        name: tpl.name,
+        icon: tpl.icon,
+        description: tpl.description,
+        triggerKeywords: existing.triggerKeywords?.length ? existing.triggerKeywords : tpl.triggerKeywords,
+        content: tpl.content,
+        scope: existing.scope,
+        projectKey: existing.projectKey,
+        enabled: existing.enabled,
+        builtinTemplateId: tpl.id,
+        sourceType: tpl.sourceRepo ? 'github' : 'builtin',
+        sourceRepo: tpl.sourceRepo || '',
+        sourceRawUrl: tpl.sourceRawUrl || '',
+        version: tpl.version || '1.0.0',
+        contentHash: nextHash,
+        lastCheckedAt: now,
+        lastSyncedAt: now,
+        updateAvailable: false
+      });
+      return { ok: true, id: item.id, changed, item };
+    }
+
+    return { ok: true, id: existing.id, changed: false, skipped: true, item: existing };
+  }
+
+  async updateAllSkills({ fetchFn = fetch } = {}) {
+    let updatedCount = 0;
+    let upToDateCount = 0;
+    let skippedCount = 0;
+    let failedCount = 0;
+    const results = [];
+
+    const ids = this.state.skills.map((s) => s.id);
+    for (const id of ids) {
+      const skill = this.state.skills.find((s) => s.id === id);
+      if (!skill) continue;
+      if (!skill.sourceRawUrl && !skill.builtinTemplateId) {
+        skippedCount += 1;
+        results.push({ id: skill.id, name: skill.name, status: 'skipped' });
+        continue;
+      }
+      try {
+        const res = await this.updateSkill(id, { fetchFn });
+        if (res.changed) {
+          updatedCount += 1;
+          results.push({ id, name: skill.name, status: 'updated' });
+        } else {
+          upToDateCount += 1;
+          results.push({ id, name: skill.name, status: 'up_to_date' });
+        }
+      } catch (err) {
+        failedCount += 1;
+        results.push({ id, name: skill.name, status: 'failed', error: err?.message || 'Lỗi cập nhật' });
+      }
+    }
+
+    return {
+      ok: true,
+      updatedCount,
+      upToDateCount,
+      skippedCount,
+      failedCount,
+      results
+    };
   }
 
   importMarkdown({ kind = 'skill', filename = '', content = '', scope = 'global', projectKey = '' } = {}) {

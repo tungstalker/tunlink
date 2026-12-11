@@ -996,6 +996,8 @@ function showChatView() {
   fetchChatState();
   try {
     const params = new URLSearchParams(window.location.search);
+    const openSkillsTab = params.get('openSkills');
+    const skillAction = params.get('action');
     if (params.get('autoconfig') === '1') {
       const cleanUrl = window.location.pathname + window.location.hash;
       window.history.replaceState({}, '', cleanUrl);
@@ -1004,6 +1006,18 @@ function showChatView() {
       } else {
         showToast('🔒 Tự động cài đặt TunLink chỉ chạy trực tiếp trên máy local (localhost).');
       }
+    } else if (openSkillsTab) {
+      const cleanUrl = window.location.pathname + window.location.hash;
+      window.history.replaceState({}, '', cleanUrl);
+      const validTab = ['skills', 'rules', 'harness', 'matrix', 'templates', 'discover'].includes(openSkillsTab)
+        ? openSkillsTab
+        : 'skills';
+      setTimeout(async () => {
+        openSkillsRulesModal(validTab);
+        if (skillAction === 'update') {
+          await checkAllLocalSkillUpdates(document.getElementById('btn-sr-check-updates'));
+        }
+      }, 150);
     }
   } catch {}
 }
@@ -6650,6 +6664,10 @@ let projectMatrixState = null;
 let projectMatrixLoading = false;
 let projectMatrixViewMode = 'table';
 let projectMatrixFilterQuery = '';
+let srDiscoverItems = [];
+let srDiscoverCategory = 'all';
+let srDiscoverLoading = false;
+let srLastCheckResult = null;
 
 function getCurrentWorkspaceKeyForSkills() {
   const activeProj = typeof getActiveWorkspaceProject === 'function' ? getActiveWorkspaceProject() : null;
@@ -6743,14 +6761,32 @@ function renderSkillsRulesModal() {
 
   if (skillsHost) {
     const list = srState.skills || [];
+    const updatesPending = list.filter((s) => s.updateAvailable).length;
+    const statusPill = document.getElementById('sr-update-status-pill');
+    if (statusPill) {
+      if (updatesPending > 0) {
+        statusPill.textContent = `⬆️ ${updatesPending} Skill có bản mới`;
+      } else if (srLastCheckResult?.checkedAt) {
+        statusPill.textContent = `✓ Đã kiểm tra (${srLastCheckResult.checkedCount || list.length} Skill)`;
+      } else {
+        statusPill.textContent = list.length > 0 ? `${list.length} Skill đã lưu` : '';
+      }
+    }
     if (list.length === 0) {
-      skillsHost.innerHTML = '<div class="dock-empty">Chưa có Skill nào. Tạo mới bên dưới hoặc cài nhanh từ tab <strong>📦 Kho mẫu cài nhanh</strong>.</div>';
+      skillsHost.innerHTML = '<div class="dock-empty">Chưa có Skill nào. Tạo mới bên dưới, cài từ tab <strong>📦 Kho mẫu cài nhanh</strong> hoặc <strong>🔍 Tìm Skill mới</strong>.</div>';
     } else {
       skillsHost.innerHTML = list.map((s) => {
         const trigLabel = (s.triggerKeywords || []).length > 0
           ? `🎯 Từ khóa: ${esc(s.triggerKeywords.join(', '))} (hoặc /${esc(s.slug)})`
           : '🔥 Luôn kích hoạt';
         const scopeLabel = s.scope === 'project' ? '📁 Chỉ dự án' : '🌐 Toàn cục';
+        const srcBadge = s.sourceRepo
+          ? `<span class="sr-source-badge" title="${esc(s.sourceRawUrl || s.sourceRepo)}">🐙 ${esc(s.sourceRepo)}</span>`
+          : (s.builtinTemplateId ? '<span class="sr-source-badge">📦 Mẫu TunLink</span>' : '');
+        const updBadge = s.updateAvailable
+          ? '<span class="sr-update-pill has-update">⬆️ Có bản mới</span>'
+          : (s.lastSyncedAt ? '<span class="sr-update-pill up-to-date">✓ Đã đồng bộ</span>' : '');
+        const canUpdate = Boolean(s.sourceRawUrl || s.builtinTemplateId);
         return `
           <div class="sr-item-card${s.enabled ? '' : ' is-disabled'}">
             <div class="sr-item-head">
@@ -6758,8 +6794,11 @@ function renderSkillsRulesModal() {
                 <span>${esc(s.icon || '⚡')}</span>
                 <strong>${esc(s.name)}</strong>
                 <span class="pill ${s.enabled ? 'pill-done' : 'pill-muted'}">${s.enabled ? 'Đang bật' : 'Đã tắt'}</span>
+                ${srcBadge}
+                ${updBadge}
               </div>
               <div class="sr-item-actions">
+                ${canUpdate ? `<button type="button" class="btn btn-xs ${s.updateAvailable ? 'btn-accent' : 'btn-ghost'}" onclick="updateSingleLocalSkill('${esc(s.id)}', this)" title="Kéo bản mới nhất từ GitHub / Kho mẫu">🔄</button>` : ''}
                 <button type="button" class="btn btn-xs btn-ghost" onclick="toggleLocalSkill('${esc(s.id)}', ${s.enabled ? 'false' : 'true'})">${s.enabled ? '⏸ Tắt' : '▶ Bật'}</button>
                 <button type="button" class="btn btn-xs btn-ghost" onclick="editLocalSkill('${esc(s.id)}')">✏️ Sửa</button>
                 <button type="button" class="btn btn-xs btn-ghost" onclick="deleteLocalSkill('${esc(s.id)}')">🗑️</button>
@@ -7015,11 +7054,247 @@ function switchSkillsRulesTab(tabName) {
   document.querySelectorAll('#skills-rules-modal .sr-tab').forEach((btn) => {
     btn.classList.toggle('active', btn.getAttribute('data-sr-tab') === tabName);
   });
-  ['skills', 'rules', 'harness', 'matrix', 'templates'].forEach((t) => {
+  ['skills', 'rules', 'harness', 'matrix', 'templates', 'discover'].forEach((t) => {
     document.getElementById(`sr-pane-${t}`)?.classList.toggle('hidden', t !== tabName);
   });
   if (tabName === 'matrix') {
     fetchProjectDependencyMatrix(false);
+  }
+  if (tabName === 'discover') {
+    fetchDiscoverSkills();
+  }
+}
+
+function renderDiscoverSkills() {
+  const host = document.getElementById('sr-discover-results');
+  if (!host) return;
+  if (srDiscoverLoading) {
+    host.innerHTML = '<div class="dock-empty">⏳ Đang tìm kiếm Skill từ kho cộng đồng &amp; GitHub...</div>';
+    return;
+  }
+  if (!Array.isArray(srDiscoverItems) || srDiscoverItems.length === 0) {
+    host.innerHTML = '<div class="dock-empty">Không tìm thấy Skill nào khớp bộ lọc. Hãy thử từ khóa khác hoặc dán thẳng link GitHub ở trên.</div>';
+    return;
+  }
+  host.innerHTML = srDiscoverItems.map((item, idx) => {
+    const installed = Boolean(item.installed) || (srState?.skills || []).some((s) =>
+      (item.id && s.builtinTemplateId === item.id)
+      || (item.sourceRawUrl && s.sourceRawUrl === item.sourceRawUrl)
+    );
+    const repoBadge = item.sourceRepo
+      ? `<span class="sr-source-badge">🐙 ${esc(item.sourceRepo)}${item.stars ? ` ★${item.stars}` : ''}</span>`
+      : '';
+    return `
+      <div class="sr-tpl-card">
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+            <strong>${esc(item.icon || '⚡')} ${esc(item.name)}</strong>
+            ${repoBadge}
+          </div>
+          <div class="sr-tpl-desc">${esc(item.description || 'Skill hướng dẫn AI Agent')}</div>
+        </div>
+        <div class="sr-tpl-foot">
+          <span class="hdr-sub">${esc(item.category || 'skill')}${(item.triggerKeywords || []).length ? ` • ${item.triggerKeywords.slice(0, 3).join(', ')}` : ''}</span>
+          <button type="button" class="btn btn-xs ${installed ? 'btn-ghost' : 'btn-primary'}" onclick="installRemoteDiscoveredSkill(${idx}, this)">${installed ? '🔄 Đồng bộ lại' : '⬇️ Cài Skill'}</button>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+async function fetchDiscoverSkills() {
+  const q = document.getElementById('sr-discover-search')?.value || '';
+  srDiscoverLoading = true;
+  renderDiscoverSkills();
+  try {
+    const qs = new URLSearchParams({
+      q: String(q).trim(),
+      category: srDiscoverCategory || 'all',
+      includeGithub: String(q).trim().length >= 2 ? '1' : '0'
+    });
+    const res = await fetch(`/api/chat/skills-rules/discover?${qs.toString()}`, { cache: 'no-store' });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) throw new Error(out.error || 'Không tải được danh mục Skill.');
+    srDiscoverItems = Array.isArray(out.items) ? out.items : [];
+  } catch (err) {
+    srDiscoverItems = [];
+    showToast(`❌ ${err.message}`);
+  } finally {
+    srDiscoverLoading = false;
+    renderDiscoverSkills();
+  }
+}
+
+window.installRemoteDiscoveredSkill = async function (idx, btnEl = null) {
+  const item = srDiscoverItems[Number(idx)];
+  if (!item) return;
+  const scope = document.getElementById('sr-discover-scope')?.value || 'global';
+  const wsKey = getCurrentWorkspaceKeyForSkills();
+  if (scope === 'project' && wsKey === '__global__') {
+    return showToast('⚠️ Hãy chọn một Dự án đang mở trước khi cài theo phạm vi Dự án.');
+  }
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang cài...'; }
+  try {
+    const res = await fetch('/api/chat/skills-rules/install-remote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        catalogId: item.source === 'curated' || item.source === 'builtin' ? item.id : '',
+        url: item.sourceRawUrl || '',
+        repo: item.sourceRepo || '',
+        name: item.name || '',
+        icon: item.icon || '⚡',
+        scope,
+        projectKey: scope === 'project' ? wsKey : '',
+        workspaceKey: wsKey
+      })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) throw new Error(out.error || 'Cài Skill thất bại');
+    if (out.state) srState = out.state;
+    item.installed = true;
+    renderSkillsRulesModal();
+    renderDiscoverSkills();
+    showToast(`✅ Đã cài Skill "${out.item?.name || item.name}"${out.fetchedLive ? ' (từ GitHub)' : ''}!`);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
+  }
+};
+
+async function installSkillFromGithubInput(btnEl = null) {
+  const inputEl = document.getElementById('sr-discover-github-url');
+  const rawUrl = String(inputEl?.value || '').trim();
+  if (!rawUrl) return showToast('⚠️ Nhập tên GitHub repo (vd: JuliusBrussee/caveman) hoặc link SKILL.md.');
+  const scope = document.getElementById('sr-discover-scope')?.value || 'global';
+  const wsKey = getCurrentWorkspaceKeyForSkills();
+  if (scope === 'project' && wsKey === '__global__') {
+    return showToast('⚠️ Hãy chọn một Dự án đang mở trước khi cài theo phạm vi Dự án.');
+  }
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang tải...'; }
+  try {
+    const res = await fetch('/api/chat/skills-rules/install-remote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: rawUrl,
+        scope,
+        projectKey: scope === 'project' ? wsKey : '',
+        workspaceKey: wsKey
+      })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) throw new Error(out.error || 'Không cài được Skill từ GitHub');
+    if (out.state) srState = out.state;
+    if (inputEl) inputEl.value = '';
+    renderSkillsRulesModal();
+    renderDiscoverSkills();
+    showToast(`✅ Đã tải & cài Skill "${out.item?.name}" từ GitHub!`);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
+  }
+}
+
+async function checkAllLocalSkillUpdates(btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang kiểm tra...'; }
+  try {
+    const res = await fetch('/api/chat/skills-rules/check-updates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workspaceKey: getCurrentWorkspaceKeyForSkills() })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) throw new Error(out.error || 'Không kiểm tra được cập nhật Skill');
+    srLastCheckResult = out;
+    if (out.state) srState = out.state;
+    renderSkillsRulesModal();
+    showToast(out.updatesAvailable > 0
+      ? `⬆️ Phát hiện ${out.updatesAvailable} Skill có phiên bản mới! Bấm "🔄 Cập nhật Skills" để nâng cấp.`
+      : `✅ Đã kiểm tra ${out.checkedCount} Skill — tất cả đang ở bản mới nhất!`);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
+  }
+}
+
+window.updateSingleLocalSkill = async function (id, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳'; }
+  try {
+    const res = await fetch('/api/chat/skills-rules/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, workspaceKey: getCurrentWorkspaceKeyForSkills() })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) throw new Error(out.error || 'Cập nhật Skill thất bại');
+    if (out.state) srState = out.state;
+    renderSkillsRulesModal();
+    showToast(out.changed
+      ? `✅ Đã cập nhật Skill "${out.item?.name}" lên bản mới nhất!`
+      : `✓ Skill "${out.item?.name}" đã là bản mới nhất.`);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
+  }
+};
+
+async function updateAllLocalSkills(btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang cập nhật...'; }
+  try {
+    const res = await fetch('/api/chat/skills-rules/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workspaceKey: getCurrentWorkspaceKeyForSkills() })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) throw new Error(out.error || 'Cập nhật Skills thất bại');
+    srLastCheckResult = { checkedAt: new Date().toISOString(), checkedCount: (out.updatedCount || 0) + (out.upToDateCount || 0) };
+    if (out.state) srState = out.state;
+    renderSkillsRulesModal();
+    showToast(`🔄 Cập nhật xong: ${out.updatedCount || 0} nâng cấp mới, ${out.upToDateCount || 0} đã mới nhất${out.failedCount ? `, ${out.failedCount} lỗi mạng` : ''}.`);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
+  }
+}
+
+async function installDefaultCommunitySkillPack(btnEl = null) {
+  const scope = document.getElementById('sr-tpl-scope')?.value || 'global';
+  const wsKey = getCurrentWorkspaceKeyForSkills();
+  if (scope === 'project' && wsKey === '__global__') {
+    return showToast('⚠️ Hãy chọn một Dự án đang mở trước khi cài theo phạm vi Dự án.');
+  }
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang cài 6 Skill...'; }
+  try {
+    const res = await fetch('/api/chat/skills-rules/install-pack', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope,
+        projectKey: scope === 'project' ? wsKey : '',
+        workspaceKey: wsKey
+      })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) throw new Error(out.error || 'Cài gói 6 Skill thất bại');
+    if (out.state) srState = out.state;
+    renderSkillsRulesModal();
+    showToast(`✅ Đã cài đủ ${out.installedCount || 6} Skill nổi bật (Auto Skill, Caveman, Playwright, Taste, GSAP, Superpowers)!`);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
   }
 }
 
@@ -7173,6 +7448,27 @@ function initSkillsRulesControls() {
 
   document.querySelectorAll('#skills-rules-modal .sr-tab').forEach((btn) => {
     btn.addEventListener('click', () => switchSkillsRulesTab(btn.getAttribute('data-sr-tab') || 'skills'));
+  });
+  document.getElementById('btn-sr-open-discover')?.addEventListener('click', () => switchSkillsRulesTab('discover'));
+  document.getElementById('btn-sr-check-updates')?.addEventListener('click', (e) => checkAllLocalSkillUpdates(e.currentTarget));
+  document.getElementById('btn-sr-update-all')?.addEventListener('click', (e) => updateAllLocalSkills(e.currentTarget));
+  document.getElementById('btn-sr-discover-search')?.addEventListener('click', () => fetchDiscoverSkills());
+  document.getElementById('sr-discover-search')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      fetchDiscoverSkills();
+    }
+  });
+  document.getElementById('btn-sr-install-github-url')?.addEventListener('click', (e) => installSkillFromGithubInput(e.currentTarget));
+  document.getElementById('btn-sr-install-community-pack')?.addEventListener('click', (e) => installDefaultCommunitySkillPack(e.currentTarget));
+  document.querySelectorAll('#sr-pane-discover .sr-chip[data-sr-cat]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      srDiscoverCategory = chip.getAttribute('data-sr-cat') || 'all';
+      document.querySelectorAll('#sr-pane-discover .sr-chip[data-sr-cat]').forEach((c) => {
+        c.classList.toggle('active', c === chip);
+      });
+      fetchDiscoverSkills();
+    });
   });
   document.getElementById('sr-tpl-scope')?.addEventListener('change', () => renderSkillsRulesModal());
   document.getElementById('sr-harness-scope')?.addEventListener('change', () => fillHarnessFormFromState());

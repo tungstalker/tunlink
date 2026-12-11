@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   BUILTIN_RULE_TEMPLATES,
   BUILTIN_SKILL_TEMPLATES,
+  DEFAULT_COMMUNITY_SKILL_IDS,
   LocalAiSkillManager,
   parseMarkdownSkillOrRule
 } from '../src/local-ai-skills.mjs';
@@ -21,10 +22,13 @@ test('LocalAiSkillManager supports CRUD, toggles, persistence, and built-in temp
     const mgr = new LocalAiSkillManager({ dataDir: tmpDir });
     const init = mgr.getPublicState();
     assert.equal(init.ok, true);
-    assert.equal(init.templates.skills.length, 5);
+    assert.equal(init.templates.skills.length, 11);
     assert.equal(init.templates.rules.length, 5);
-    assert.equal(BUILTIN_SKILL_TEMPLATES.length, 5);
+    assert.equal(BUILTIN_SKILL_TEMPLATES.length, 11);
     assert.equal(BUILTIN_RULE_TEMPLATES.length, 5);
+    for (const id of DEFAULT_COMMUNITY_SKILL_IDS) {
+      assert.ok(BUILTIN_SKILL_TEMPLATES.some((t) => t.id === id), `includes ${id}`);
+    }
 
     const skill = mgr.upsertSkill({
       name: 'Kiểm thử Security',
@@ -188,7 +192,7 @@ test('SwarmOrchestrator injects active Local AI Skills & Rules into Direct Chat 
       subtasks: []
     }, [{ nodeId: 'n1', nodeName: 'Ubuntu-Main', online: true }]);
 
-    assert.match(capturedSystemPrompt, /QUY TẮC BẮT BUỘC CHO LOCAL AI \(RULES\)/);
+    assert.match(capturedSystemPrompt, /QUY TẮC BẮT BUỘC \(RULES\)/);
     assert.match(capturedSystemPrompt, /Luôn trả lời tiếng Việt ngắn gọn, rõ ràng/);
     assert.match(capturedSystemPrompt, /KỸ NĂNG ĐANG KÍCH HOẠT \(SKILLS\)/);
     assert.match(capturedSystemPrompt, /Code Reviewer Chuyên sâu/);
@@ -197,9 +201,8 @@ test('SwarmOrchestrator injects active Local AI Skills & Rules into Direct Chat 
   }
 });
 
-test('Advanced Chat wires Skill & Rule button, modal, Easy Mode hiding, and /api/chat/skills-rules routes', () => {
+test('Advanced Chat wires Skill & Rule button, modal, Skill Studio styles, and /api/chat/skills-rules routes', () => {
   const chatHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'chat.html'), 'utf8');
-  const easyCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'easy-mode.css'), 'utf8');
   const chatCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'chat.css'), 'utf8');
   const chatJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'chat.js'), 'utf8');
   const serverMjs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
@@ -211,9 +214,9 @@ test('Advanced Chat wires Skill & Rule button, modal, Easy Mode hiding, and /api
   assert.match(chatHtml, /id="sr-rule-form"/);
   assert.match(chatHtml, /id="btn-sr-import-skill-md"/);
 
-  assert.match(easyCss, /#btn-open-skills-rules/);
   assert.match(chatCss, /\.sr-item-card/);
   assert.match(chatCss, /\.sr-tpl-grid/);
+  assert.match(chatCss, /\.sr-skills-toolbar/);
 
   assert.match(chatJs, /function initSkillsRulesControls\(/);
   assert.match(chatJs, /\/api\/chat\/skills-rules/);
