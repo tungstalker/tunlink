@@ -1692,6 +1692,7 @@
         state.demoSparkUntil = 0;
         refreshGraphFromState();
         state.rafId = null;
+        setTimeout(() => { try { ensureAnimationLoop(); } catch {} }, 40);
         return;
       }
 
@@ -1891,6 +1892,10 @@
 
     state.rafId = requestAnimationFrame(tick);
   }
+
+  // Watchdog: tự khởi động lại vòng animation khi còn edge điện và tab Control đang mở
+  // (trước đây vòng RAF dừng hẳn sau demo spark hoặc khi rời tab, khiến tia sét đứng yên)
+  setInterval(() => { try { ensureAnimationLoop(); } catch {} }, 2500);
 
   function fitView() {
     const stage = document.getElementById('topo-stage');
