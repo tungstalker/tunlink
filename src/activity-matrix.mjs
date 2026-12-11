@@ -83,12 +83,13 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
   const strataStarting = Boolean(node.strata?.starting);
   const strataInstalled = Boolean(node.strata?.installed || prefEngine === 'strata');
   const preferStrataOnly = prefEngine === 'strata' && strataOn;
+  const preferNonOllamaOnly = (prefEngine === 'strata' && strataOn) || (prefEngine === 'magnitude' && magnitudeOn) || (prefEngine === 'basalt' && basaltOn);
   const ollamaExpected = prefEngine === 'ollama' || (prefEngine === 'auto' && !strataOn && !basaltOn && !magnitudeOn);
   const strataExpected = prefEngine === 'strata' || (prefEngine === 'auto' && !ollamaAvail && !basaltOn && !magnitudeOn && !hasFlowEngine('local-ai'));
   if (ollamaOn) {
     const runningModel = loadedModels[0]?.name || (hasFlowEngine('local-ai') ? activeModel : '');
     const defaultModel = runningModel || node.activeModel || installedModels[0]?.name || 'Ollama';
-    const isRunningLocal = !preferStrataOnly && Boolean(loadedModels.length > 0 || hasFlowEngine('local-ai'));
+    const isRunningLocal = !preferNonOllamaOnly && Boolean(hasFlowEngine('local-ai'));
     const recordedSig = getSig('local-ai');
     const signalHealth = (!ollamaAvail && ollamaExpected)
       ? {
@@ -126,7 +127,7 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     const strataModels = Array.isArray(node.strata?.models) ? node.strata.models : [];
     const strataModel = node.strata?.activeModel || strataModels[0]?.name || strataModels[0]?.id || ':11435';
     const isRunningStrata = Boolean(
-      strataOn && (hasFlowEngine('strata') || (preferStrataOnly && (loadedModels.length === 0 || !hasFlowEngine('local-ai'))))
+      strataOn && (hasFlowEngine('strata') || hasFlowEngine('strata-ai'))
     );
     const strataStatus = strataOn ? (isRunningStrata ? 'active' : 'configured') : (strataStarting ? 'starting' : 'stopped');
     const strataDetail = strataOn
@@ -179,7 +180,7 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     const installed = Boolean(st.installed || prefEngine === eng.key);
     if (!(on || starting || installed)) continue;
     const modelName = st.activeModel || (Array.isArray(st.models) && (st.models[0]?.name || st.models[0]?.id || st.models[0])) || (eng.port ? `:${eng.port}` : eng.label);
-    const running = Boolean(on && (hasFlowEngine(eng.key) || hasFlowEngine(eng.id) || prefEngine === eng.key));
+    const running = Boolean(on && (hasFlowEngine(eng.key) || hasFlowEngine(eng.id)));
     const expected = prefEngine === eng.key;
     services.push({
       id: eng.id,

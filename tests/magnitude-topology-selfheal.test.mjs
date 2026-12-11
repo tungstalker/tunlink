@@ -3,15 +3,31 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { buildNodeAiServices } from '../src/activity-matrix.mjs';
 
-test('activity matrix lists Magnitude AI service for nodes running Magnitude', () => {
-  const svcs = buildNodeAiServices({
+test('activity matrix lists Magnitude AI as configured when idle and active only when a flow is running', () => {
+  const idleSvcs = buildNodeAiServices({
     nodeId: 'n1', isSelf: true, preferredLocalEngine: 'magnitude',
+    ollama: { available: true, loadedModels: [{ name: 'qwen2.5-coder:14b' }] },
     magnitude: { available: true, installed: true, activeModel: 'qwen' }
   });
-  const m = svcs.find((s) => s.id === 'magnitude-ai');
-  assert.ok(m);
-  assert.equal(m.status, 'active');
-  assert.equal(m.label, 'Magnitude AI');
+  const mIdle = idleSvcs.find((s) => s.id === 'magnitude-ai');
+  const oIdle = idleSvcs.find((s) => s.id === 'local-ai');
+  assert.ok(mIdle);
+  assert.equal(mIdle.status, 'configured');
+  assert.equal(mIdle.active, false);
+  assert.equal(mIdle.label, 'Magnitude AI');
+  assert.equal(oIdle.status, 'configured');
+  assert.equal(oIdle.active, false);
+
+  const runningSvcs = buildNodeAiServices(
+    {
+      nodeId: 'n1', isSelf: true, preferredLocalEngine: 'magnitude',
+      magnitude: { available: true, installed: true, activeModel: 'qwen' }
+    },
+    { runningFlow: { status: 'running', engine: 'magnitude', model: 'qwen', fromNodeId: 'n1', toNodeId: 'n1' } }
+  );
+  const mRun = runningSvcs.find((s) => s.id === 'magnitude-ai');
+  assert.equal(mRun.status, 'active');
+  assert.equal(mRun.active, true);
 });
 
 test('swarm worker self-heals failed subtasks until cancelled', () => {

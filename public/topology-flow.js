@@ -362,7 +362,8 @@
       for (const eng of [{ key: 'magnitude', id: 'magnitude-ai', label: 'Magnitude AI', icon: '🧲', port: 10100 }, { key: 'basalt', id: 'basalt-ai', label: 'Basalt AI', icon: '🪨', port: 0 }]) {
         const es = n[eng.key] || {};
         if (!(es.available || es.starting || es.installed || n.preferredLocalEngine === eng.key)) continue;
-        const run = Boolean(es.available && n.preferredLocalEngine === eng.key);
+        const activeEng = String(matN?.activeEngine || '').toLowerCase();
+        const run = Boolean(es.available && matN?.state === 'running' && (activeEng === eng.key || activeEng === eng.id));
         out.push({
           id: eng.id,
           kind: 'local',
@@ -463,7 +464,7 @@
         ? n.ollama.models.map((m) => m.name)
         : (Array.isArray(matN?.installedModels) ? matN.installedModels : []);
       const activeLlmName = loadedModels[0]?.name || (matN?.state === 'running' && matN?.activeEngine === 'local-ai' ? matN.activeModel : '');
-      const hasRunningLlm = Boolean((n.preferredLocalEngine !== 'strata' && loadedModels.length > 0) || (matN?.state === 'running' && matN?.activeEngine === 'local-ai'));
+      const hasRunningLlm = Boolean(matN?.state === 'running' && matN?.activeEngine === 'local-ai');
       const services = buildFallbackServices(n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm);
       const visibleSatCount = Math.min(8, services.length + (services.length > 8 ? 1 : 0));
       // When >= 4 satellites, arrange into 2 columns (max 3 rows high) so vertical span stays compact!
@@ -505,8 +506,13 @@
       const strataActiveName = (n.strata?.available && (n.preferredLocalEngine === 'strata' || matN?.activeEngine === 'strata'))
         ? (n.strata?.activeModel || matN?.strataModels?.[0] || 'Strata AI')
         : '';
+      const magnitudeActiveName = (n.magnitude?.available && (n.preferredLocalEngine === 'magnitude' || matN?.activeEngine === 'magnitude'))
+        ? (n.magnitude?.activeModel || 'Magnitude AI')
+        : '';
       const subText = !n.online
         ? 'Offline'
+        : magnitudeActiveName
+        ? `🧲 ${magnitudeActiveName}`
         : strataActiveName
         ? `⚡ ${strataActiveName}`
         : activeLlmName
