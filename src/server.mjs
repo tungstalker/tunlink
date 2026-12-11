@@ -82,7 +82,7 @@ import { CloudHubManager } from './cloud-hub.mjs';
 import { LocalNasHost } from './nas-host.mjs';
 import { EcosystemManager } from './ecosystem.mjs';
 import { ChatBridgeManager } from './chat-bridge.mjs';
-import { runComputerControlSequence, runAndroidAutonomousTask } from './autonomous-router.mjs';
+import { runComputerControlSequence, runAndroidAutonomousTask, selectBestLocalModelAcrossMesh } from './autonomous-router.mjs';
 import {
   ANDROID_TOOL_DEFINITIONS,
   isAllowedMobileProxyPath,
@@ -267,6 +267,7 @@ import {
   buildIntegrationSnippets,
   normalizeExternalV1Path
 } from './external-api.mjs';
+import { createIntegrationHub } from '../hub/index.mjs';
 import { CustomizationManager } from './customizations.mjs';
 import { LocalAiSkillManager } from './local-ai-skills.mjs';
 import { analyzeProjectDependencyMatrix } from './project-matrix.mjs';
@@ -303,7 +304,7 @@ import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 
-let APP_VERSION = '5.20.1';
+let APP_VERSION = '5.21.0';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1938,6 +1939,153 @@ swarm.setSwarmAlliance(swarmAlliance);
 const externalApi = new ExternalApiManager({
   dataDir: DATA_DIR,
   getConfig: () => config
+});
+
+// =========================================================
+// TunLink Connect & Integration Hub
+// API keys per app + OpenAI-compatible /v1 + connectors + /hub studio.
+// =========================================================
+function hubMessagesInstruction(messages = []) {
+  const list = Array.isArray(messages) ? messages : [];
+  const lastUser = [...list].reverse().find((m) => String(m?.role || '') === 'user');
+  const text = String(lastUser?.content ?? list[list.length - 1]?.content ?? '');
+  return text.slice(0, 6000);
+}
+
+const hubNasSyncLast = new Map();
+const hubNasSyncTimers = new Map();
+function syncHubFileToNas(fileName, data) {
+  // NAS sync is optional and best effort: only when a WebDAV drive is enabled.
+  const now = Date.now();
+  const last = hubNasSyncLast.get(fileName) || 0;
+  if (now - last < 15000) {
+    if (!hubNasSyncTimers.has(fileName)) {
+      const timer = setTimeout(() => {
+        hubNasSyncTimers.delete(fileName);
+        syncHubFileToNas(fileName, data);
+      }, 15000 - (now - last));
+      timer.unref?.();
+      hubNasSyncTimers.set(fileName, timer);
+    }
+    return;
+  }
+  hubNasSyncLast.set(fileName, now);
+  Promise.resolve()
+    .then(async () => {
+      const drives = (cloudHub?.vault?.drives || []).filter(
+        (d) => d && d.kind === 'nas-webdav' && d.enabled !== false && d.webdavUrl
+      );
+      for (const drive of drives) {
+        await cloudHub.writeDriveFile(
+          drive.id,
+          {
+            relPath: `TunLink-Hub/${fileName}`,
+            content: JSON.stringify(data, null, 2),
+            mimeType: 'application/json; charset=utf-8'
+          },
+          { caller: 'user' }
+        );
+      }
+    })
+    .catch((err) => console.warn(`[Hub] NAS sync ${fileName} lỗi: ${err.message}`));
+}
+
+const integrationHub = createIntegrationHub({
+  dataDir: DATA_DIR,
+  publicDir: PUBLIC_DIR,
+  version: APP_VERSION,
+  hubName: config.nodeName || 'TunLink Hub',
+  onSync: syncHubFileToNas,
+  logger: console,
+  isAdmin: (req) => getWebAuthContext(req, '/api/hub').ok,
+  listModels: async () => {
+    const nodes = await getLinkedNodes().catch(() => []);
+    const roster = buildAiRoster(nodes);
+    const out = [];
+    const seen = new Set();
+    const push = (id, owner) => {
+      const clean = String(id || '').trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      out.push({ id: clean, owned_by: owner || 'tunlink-swarm' });
+    };
+    for (const node of roster) {
+      const slot = node.slot || '';
+      for (const model of node.models || []) {
+        push(model, node.nodeName);
+        if (slot) push(`node/${slot}/${model}`, node.nodeName);
+      }
+      for (const model of [...(node.strataModels || []), ...(node.basaltModels || []), ...(node.magnitudeModels || [])]) {
+        push(model, node.nodeName);
+      }
+      if ((node.engines || []).includes('external-api')) push('api/auto', 'tunlink-api-pool');
+    }
+    return out;
+  },
+  generate: async ({ messages = [], route = {}, signal = null, onDelta = null } = {}) => {
+    const nodes = await getLinkedNodes().catch(() => []);
+    const roster = buildAiRoster(nodes);
+    const instruction = hubMessagesInstruction(messages);
+    let targetNodeId = '';
+    let model = String(route?.model || '').trim();
+
+    if (route?.slot) {
+      try {
+        const { slotToNode } = syncNodeSlots(config, saveConfig);
+        targetNodeId = slotToNode[String(route.slot)] || '';
+      } catch {}
+    }
+
+    if (model) {
+      const owner = roster.find(
+        (n) => (n.models || []).some((m) => String(m).toLowerCase() === model.toLowerCase())
+      );
+      if (owner) targetNodeId = targetNodeId || owner.nodeId;
+    }
+
+    if (!targetNodeId) {
+      const mode =
+        route?.mode === 'speed_first'
+          ? 'speed_first'
+          : route?.mode === 'quality_first'
+            ? 'quality_first'
+            : 'auto_smart';
+      const pick = selectBestLocalModelAcrossMesh({
+        instruction,
+        roster,
+        categoryOverride: route?.category || '',
+        rotation: { mode, allowCrossNode: true }
+      });
+      if (pick?.recommended) {
+        targetNodeId = pick.recommended.nodeId;
+        if (!model) model = pick.recommended.model || '';
+      }
+    }
+
+    if (!targetNodeId) {
+      const self = nodes.find((n) => n.isSelf) || nodes.find((n) => n.online) || null;
+      if (!self) throw new Error('Swarm chưa có máy nào online để xử lý request.');
+      targetNodeId = self.nodeId;
+      model = model || self.activeModel || self.ollama?.models?.[0]?.name || config.activeModel || config.defaultModel || '';
+    }
+
+    const res = await swarm.callNodeAi({
+      targetNodeId,
+      engine: 'local-ai',
+      model,
+      messages,
+      prompt: instruction,
+      signal,
+      onDelta
+    });
+    return {
+      reply: res?.reply || '',
+      model: res?.model || model || '',
+      servedBy: res?.nodeName || targetNodeId,
+      nodeId: res?.nodeId || targetNodeId,
+      engine: res?.engine || 'local-ai'
+    };
+  }
 });
 
 const remoteKeyRouteCache = new Map();
@@ -4415,6 +4563,27 @@ async function handleRequest(req, res) {
     }
 
     // =========================================================
+    // 1.02. TUNLINK CONNECT & INTEGRATION HUB
+    //      /hub studio, /hub/v1 OpenAI gateway, /hub/webhook/:id, /api/hub/*
+    // =========================================================
+    try {
+      const hubHandled = await integrationHub.handleHttp({
+        req,
+        res,
+        url,
+        pathname,
+        clientIp
+      });
+      if (hubHandled) return;
+    } catch (hubErr) {
+      console.warn(`[Hub] ${req.method} ${pathname} lỗi: ${hubErr.message}`);
+      return sendJson(res, hubErr.statusCode || 500, {
+        ok: false,
+        error: hubErr.message || 'Integration Hub error'
+      });
+    }
+
+    // =========================================================
     // 1.05. PUBLIC INTERNET SWARM ALLIANCE P2P PROTOCOL (Ed25519 + Official Version Attestation)
     // =========================================================
     if (pathname.startsWith('/api/alliance/p2p/')) {
@@ -4481,6 +4650,26 @@ async function handleRequest(req, res) {
 
     if (isExternalV1Request) {
       const v1Path = rawV1Candidate;
+      if (integrationHub.isHubKeyRequest(req)) {
+        let hubBody = null;
+        if (req.method === 'POST') {
+          try {
+            hubBody = await readJsonBody(req);
+          } catch (parseErr) {
+            const err = buildOpenAiError(400, `Invalid JSON body: ${parseErr.message}`);
+            res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+            return res.end(JSON.stringify(err.body));
+          }
+        }
+        const handled = await integrationHub.gateway.handle({
+          req,
+          res,
+          urlPath: v1Path,
+          clientIp,
+          body: hubBody
+        });
+        if (handled) return;
+      }
       const extAuth = externalApi.authenticateRequest(req, clientIp);
       if (!extAuth.ok) {
         if (

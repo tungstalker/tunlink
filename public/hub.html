@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#070b14" />
+  <title>TunLink Connect &amp; Integration Hub</title>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+  <link rel="stylesheet" href="/hub.css" />
+  <script>
+    (function () {
+      try {
+        var p = localStorage.getItem('tunlink_theme_v1') || 'dark';
+        var r = (p === 'light' || p === 'dark') ? p : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.dataset.theme = r;
+        document.documentElement.style.colorScheme = r;
+        var m = document.querySelector('meta[name="theme-color"]');
+        if (m) m.setAttribute('content', r === 'light' ? '#eef3fa' : '#070b14');
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">🛰️</div>
+      <div>
+        <h1>TunLink Connect <span style="color:var(--hub-accent)">&amp;</span> Integration Hub</h1>
+        <p class="sub">API Gateway · Connectors · Integration Studio</p>
+      </div>
+    </div>
+    <div class="topbar-spacer"></div>
+    <div class="topbar-actions">
+      <span class="pill" id="versionPill">v—</span>
+      <span class="pill" id="healthPill"><span class="dot"></span> Đang kết nối</span>
+      <button type="button" class="btn ghost small" id="themeBtn" title="Đổi sáng/tối">🌓</button>
+      <a class="btn ghost small" href="/" title="Về trang chủ TunLink">← TunLink</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="hero-copy">
+        <h2>Một cổng API chuẩn OpenAI.<br /><span>Toàn bộ sức mạnh Swarm phía sau.</span></h2>
+        <p>
+          Trỏ Cursor, VS Code/Continue, OpenCode, n8n hay bất kỳ app nào về TunLink là dùng được ngay.
+          Mỗi ứng dụng có API key riêng, giới hạn model và tốc độ, thu hồi tức thì. Connector hai chiều
+          đưa sự kiện từ web đặt phòng, Telegram, Discord, GitHub… vào AI và bắn kết quả ra ngoài.
+        </p>
+        <div class="hero-actions">
+          <button type="button" class="btn primary" id="heroCreateKey">＋ Tạo API Key</button>
+          <button type="button" class="btn" id="heroAddConnector">🔌 Thêm Connector</button>
+          <button type="button" class="btn ghost" id="heroRefresh">↻ Làm mới</button>
+        </div>
+      </div>
+      <div class="endpoint-box">
+        <div class="endpoint-row">
+          <span class="label">Base URL</span>
+          <code id="epV1">Đang tải…</code>
+          <button type="button" class="icon-btn" data-copy="epV1" title="Copy">Copy</button>
+        </div>
+        <div class="endpoint-row">
+          <span class="label">Models</span>
+          <code id="epModels">—</code>
+          <button type="button" class="icon-btn" data-copy="epModels" title="Copy">Copy</button>
+        </div>
+        <div class="endpoint-row">
+          <span class="label">Webhook</span>
+          <code id="epWebhook">—</code>
+          <button type="button" class="icon-btn" data-copy="epWebhook" title="Copy">Copy</button>
+        </div>
+        <div class="note" style="margin-top:2px">
+          Key có dạng <code class="mono">sk-hub-…</code>. Gửi header
+          <code class="mono">Authorization: Bearer &lt;key&gt;</code> hoặc <code class="mono">x-api-key</code>.
+        </div>
+      </div>
+    </section>
+
+    <div class="banner hidden" id="authBanner">
+      <span>🔒</span>
+      <div style="flex:1">Bạn cần đăng nhập TunLink để quản trị Integration Hub.</div>
+      <a class="btn small" href="/">Mở trang đăng nhập</a>
+    </div>
+
+    <section class="stats" id="stats">
+      <div class="stat"><div class="label">API Key đang hoạt động</div><div class="value" id="statKeys">—</div><div class="sub" id="statKeysSub">—</div></div>
+      <div class="stat"><div class="label">Request hôm nay</div><div class="value" id="statToday">—</div><div class="sub" id="statTodaySub">—</div></div>
+      <div class="stat"><div class="label">Tổng request</div><div class="value" id="statTotal">—</div><div class="sub" id="statTotalSub">—</div></div>
+      <div class="stat"><div class="label">Connector</div><div class="value" id="statConnectors">—</div><div class="sub" id="statConnectorsSub">—</div></div>
+    </section>
+
+    <nav class="tabs" id="tabs">
+      <button type="button" class="tab active" data-panel="keys">🔑 API Keys <span class="count" id="tabKeysCount">0</span></button>
+      <button type="button" class="tab" data-panel="connectors">🔌 Connectors <span class="count" id="tabConnectorsCount">0</span></button>
+      <button type="button" class="tab" data-panel="tools">🧰 Outbound Tools <span class="count" id="tabToolsCount">0</span></button>
+      <button type="button" class="tab" data-panel="inspector">📡 Live Inspector <span class="count" id="tabInspectorCount">0</span></button>
+    </nav>
+
+    <section class="panel active" id="panel-keys">
+      <div class="panel-head">
+        <div>
+          <h3>API Key theo từng ứng dụng</h3>
+          <p>Mỗi key giới hạn được model, request/phút, request/ngày và thu hồi tức thì (401).</p>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn primary" id="createKeyBtn">＋ Tạo key mới</button>
+          <button type="button" class="btn ghost" id="keysRefreshBtn">↻</button>
+        </div>
+      </div>
+      <div class="grid" id="keysList"></div>
+    </section>
+
+    <section class="panel" id="panel-connectors">
+      <div class="panel-head">
+        <div>
+          <h3>Connector hai chiều</h3>
+          <p>Webhook vào → AI xử lý → gửi kết quả ra Telegram / Discord / REST / n8n / Home Assistant.</p>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn primary" id="addConnectorBtn">＋ Thêm connector</button>
+          <button type="button" class="btn ghost" id="connectorsRefreshBtn">↻</button>
+        </div>
+      </div>
+      <div class="grid" id="connectorsList"></div>
+    </section>
+
+    <section class="panel" id="panel-tools">
+      <div class="panel-head">
+        <div>
+          <h3>Outbound Tool Registry</h3>
+          <p>Nơi AI gọi ngược ra ngoài. Cấu hình bằng JSON, token có thể đặt qua ENV.</p>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn primary" id="addToolBtn">＋ Thêm tool</button>
+          <button type="button" class="btn ghost" id="toolsRefreshBtn">↻</button>
+        </div>
+      </div>
+      <div class="grid" id="toolsList"></div>
+    </section>
+
+    <section class="panel" id="panel-inspector">
+      <div class="panel-head">
+        <div>
+          <h3>Live Request Inspector</h3>
+          <p>Req từ app ngoài đang gọi vào TunLink: app nào, mất bao nhiêu ms, máy/model nào xử lý.</p>
+        </div>
+        <div class="actions">
+          <span class="pill ok" id="livePill"><span class="dot"></span> Live 3s</span>
+          <button type="button" class="btn ghost small" id="clearInspectorBtn">Xoá log</button>
+          <button type="button" class="btn ghost small" id="inspectorRefreshBtn">↻</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Thời gian</th>
+              <th>App / Key</th>
+              <th>Endpoint</th>
+              <th>Model</th>
+              <th>Node xử lý</th>
+              <th>ms</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="inspectorBody">
+            <tr><td colspan="7" style="color:var(--hub-muted)">Chưa có request nào.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="section-gap">
+        <div class="panel-head">
+          <div>
+            <h3>Connector events</h3>
+            <p>Những sự kiện webhook gần đây và kết quả gửi ra.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Thời gian</th>
+                <th>Connector</th>
+                <th>Event</th>
+                <th>Kết quả AI</th>
+                <th>Gửi ra</th>
+                <th>ms</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="eventsBody">
+              <tr><td colspan="7" style="color:var(--hub-muted)">Chưa có sự kiện nào.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <div class="footer-note">
+      TunLink Connect &amp; Integration Hub · API key lưu dạng hash SHA-256, file cấu hình quyền 0600.
+    </div>
+  </main>
+
+  <div class="toast" id="toast"></div>
+  <div id="modalRoot"></div>
+
+  <script src="/hub.js" defer></script>
+</body>
+</html>
