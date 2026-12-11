@@ -2586,6 +2586,17 @@ export class SwarmOrchestrator {
           engine: 'basalt',
           model: useModel
         });
+        if (resolved.isSelf || resolved.node?.ollama?.available) {
+          try {
+            this.postBusMessage({ from: 'orchestrator', channel: 'global', content: `🔄 Basalt lỗi (${String(err.message).slice(0, 140)}) → tự chuyển liền mạch sang Local AI (Ollama) trên ${targetName}` });
+            const fbRes = await this.callNodeAi({ targetNodeId, engine: 'local-ai', model: '', messages, prompt, images, signal, onDelta });
+            if (fbRes?.reply) {
+              return { ...fbRes, reply: `> 🔄 *Basalt chưa phản hồi (${String(err.message).slice(0, 80)}) → đã tự chuyển sang Ollama*\n\n${fbRes.reply}` };
+            }
+          } catch (fbErr) {
+            throw new Error(`${err.message} | Ollama dự phòng cũng lỗi: ${fbErr.message}`);
+          }
+        }
         throw err;
       }
     }
@@ -2635,6 +2646,17 @@ export class SwarmOrchestrator {
           engine: 'magnitude',
           model: useModel
         });
+        if (resolved.isSelf || resolved.node?.ollama?.available) {
+          try {
+            this.postBusMessage({ from: 'orchestrator', channel: 'global', content: `🔄 Magnitude lỗi (${String(err.message).slice(0, 140)}) → tự chuyển liền mạch sang Local AI (Ollama) trên ${targetName}` });
+            const fbRes = await this.callNodeAi({ targetNodeId, engine: 'local-ai', model: '', messages, prompt, images, signal, onDelta });
+            if (fbRes?.reply) {
+              return { ...fbRes, reply: `> 🔄 *Magnitude chưa phản hồi (${String(err.message).slice(0, 80)}) → đã tự chuyển sang Ollama*\n\n${fbRes.reply}` };
+            }
+          } catch (fbErr) {
+            throw new Error(`${err.message} | Ollama dự phòng cũng lỗi: ${fbErr.message}`);
+          }
+        }
         throw err;
       }
     }
