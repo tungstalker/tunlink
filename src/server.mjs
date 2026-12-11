@@ -298,7 +298,7 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.18.82';
+let APP_VERSION = '5.18.83';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -7804,23 +7804,23 @@ async function handleRequest(req, res) {
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
       const isLocalCompanionRoute = isLocalRequest(req) && pathname.startsWith('/api/studio/companions/');
-      if (!isLocalCompanionRoute) {
-        const webCtx = getWebAuthContext(req, pathname);
-        if (!webCtx.ok) {
-          if (webCtx.controlDenied) {
-            return sendJson(res, 403, {
-              ok: false,
-              code: 'CONTROL_PERMISSION_REQUIRED',
-              targetNodeId: config.nodeId,
-              targetNodeName: config.nodeName,
-              error: `Máy "${config.nodeName}" chưa cấp quyền điều khiển cho máy này. Hãy bấm "Xin cấp quyền truy cập" và nhập Mã PIN điều khiển của máy đó.`
-            });
-          }
-          return sendJson(res, 401, {
-            error: 'Vui lòng đăng nhập mật khẩu để truy cập TunLink.',
-            code: 'AUTH_REQUIRED'
+      const webCtx = isLocalCompanionRoute
+        ? { ok: true, isLocal: true, authMethod: 'localhost-companion', controlDenied: false }
+        : getWebAuthContext(req, pathname);
+      if (!webCtx.ok) {
+        if (webCtx.controlDenied) {
+          return sendJson(res, 403, {
+            ok: false,
+            code: 'CONTROL_PERMISSION_REQUIRED',
+            targetNodeId: config.nodeId,
+            targetNodeName: config.nodeName,
+            error: `Máy "${config.nodeName}" chưa cấp quyền điều khiển cho máy này. Hãy bấm "Xin cấp quyền truy cập" và nhập Mã PIN điều khiển của máy đó.`
           });
         }
+        return sendJson(res, 401, {
+          error: 'Vui lòng đăng nhập mật khẩu để truy cập TunLink.',
+          code: 'AUTH_REQUIRED'
+        });
       }
 
       // Slot assignment management (/1, /2, /3...)
@@ -17834,8 +17834,11 @@ async function handleRequest(req, res) {
             .replace(/src="\/guide\.js(?:\?[^"]*)?"/g, `src="/guide.js?v=${verOf('guide.js')}"`)
             .replace(/href="\/chat\.css(?:\?[^"]*)?"/g, `href="/chat.css?v=${verOf('chat.css')}"`)
             .replace(/src="\/chat\.js(?:\?[^"]*)?"/g, `src="/chat.js?v=${verOf('chat.js')}"`)
+            .replace(/href="\/products\.css(?:\?[^"]*)?"/g, `href="/products.css?v=${verOf('products.css')}"`)
+            .replace(/src="\/products\.js(?:\?[^"]*)?"/g, `src="/products.js?v=${verOf('products.js')}"`)
             .replace(/href="\/logo\.svg(?:\?[^"]*)?"/g, `href="/logo.svg?v=${verOf('logo.svg')}"`)
-            .replace(/src="\/logo\.svg(?:\?[^"]*)?"/g, `src="/logo.svg?v=${verOf('logo.svg')}"`);
+            .replace(/src="\/logo\.svg(?:\?[^"]*)?"/g, `src="/logo.svg?v=${verOf('logo.svg')}"`)
+            .replace(/(<span id="(?:login-version|badge-version)" class="badge-ver">)[^<]*(<\/span>)/g, `$1v${APP_VERSION}$2`);
           res.writeHead(200, headers);
           return req.method === 'HEAD' ? res.end() : res.end(html);
         }
