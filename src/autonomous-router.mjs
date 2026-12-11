@@ -2021,3 +2021,22 @@ export async function runAndroidAutonomousTask({
     finalPackage
   };
 }
+
+// =========================================================
+// PoUW (Proof of Useful AI Work) budget estimation
+// =========================================================
+// Turns the same heaviness score used for routing into a token budget for the
+// escrow lock, so a heavy coding/vision task costs more than a quick chat and the
+// requester never locks more than the task is worth.
+export function estimatePouwTokenBudget(instruction = '', { localNode = null, contextLength = 0, projectFilesCount = 0, min = 10, max = 5000 } = {}) {
+  const heaviness = assessTaskHeaviness(instruction, { localNode, contextLength, projectFilesCount });
+  const categoryWeight = { fast_chat: 30, vision: 120, coding: 150, reasoning: 180 }[heaviness.category] || 50;
+  const lengthFactor = Math.min(1200, Math.floor(String(instruction || '').length / 4));
+  const raw = 60 + categoryWeight + heaviness.heavyScore * 18 + lengthFactor;
+  const clamped = Math.max(Number(min) || 10, Math.min(Number(max) || 5000, raw));
+  return Math.max(10, Math.round(clamped / 10) * 10);
+}
+
+export function pouwRequiresEscrow(instruction = '', budget = 0, { threshold = 100 } = {}) {
+  return Number(budget) >= Number(threshold);
+}

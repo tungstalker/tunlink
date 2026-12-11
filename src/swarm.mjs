@@ -1194,7 +1194,7 @@ function buildWorklogIncidentPromptBlock(worklog) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null, helpRequests = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null, helpRequests = null, pouw = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -1233,6 +1233,7 @@ export class SwarmOrchestrator {
     this.localMemory = localMemory;
     this.loraTrainer = loraTrainer;
     this.helpRequests = helpRequests;
+    this.pouw = pouw;
     this.breakers = getSharedCircuitBreakers();
     this.telemetry = getSharedTelemetry();
     this.warmPool = new WarmPool();
@@ -1257,6 +1258,23 @@ export class SwarmOrchestrator {
 
   isJobActiveInMemory(jobId) {
     return this.activeJobIds.has(jobId);
+  }
+
+  // Proof-of-Useful-Work hooks. Every call is optional and failure-isolated: a
+  // ledger problem must never break chat or swarm orchestration.
+  async _pouwStart(job) {
+    if (!this.pouw?.onJobStarted || !job) return;
+    try { await this.pouw.onJobStarted(job); } catch {}
+  }
+
+  _pouwFinish(job, payload) {
+    if (!this.pouw?.onJobFinished || !job) return;
+    try { Promise.resolve(this.pouw.onJobFinished(job, payload)).catch(() => {}); } catch {}
+  }
+
+  _pouwFail(job, reason = 'job-error') {
+    if (!this.pouw?.onJobFailed || !job) return;
+    try { Promise.resolve(this.pouw.onJobFailed(job, reason)).catch(() => {}); } catch {}
   }
 
   _reconcileInterruptedJobs() {
@@ -4230,6 +4248,7 @@ export class SwarmOrchestrator {
 
     this.jobs.unshift(job);
     this.saveJobs();
+    await this._pouwStart(job);
 
     const assistantMsg = this.appendChat({
       conversationId: activeConvId,
@@ -4251,6 +4270,7 @@ export class SwarmOrchestrator {
         if (this.cancelledJobs.has(job.id) || job.status === 'cancelled' || err?.code === 'JOB_CANCELLED') return;
         job.status = 'error';
         job.error = err.message || 'Lỗi điều phối AI';
+        this._pouwFail(job, job.error);
         job.finishedAt = new Date().toISOString();
         this._setWorkflowStage(job, 'done', 'error', job.error);
         this.saveJobs();
@@ -4413,6 +4433,7 @@ export class SwarmOrchestrator {
         job.status = 'error';
         job.error = msg;
         job.finishedAt = new Date().toISOString();
+        this._pouwFail(job, msg);
         this._setWorkflowStage(job, 'done', 'error', msg);
         this.saveJobs();
         this.updateChatByJobId(job.id, { text: msg, meta: { status: 'error' } });
@@ -4901,6 +4922,7 @@ export class SwarmOrchestrator {
         : '';
       const finalReply = allianceFallbackNote + nasBadge + replyText;
       job.status = 'done';
+      this._pouwFinish(job, { ok: true, output: finalReply, reason: 'chat-complete' });
       job.finalSummary = finalReply;
       job.finishedAt = new Date().toISOString();
       this._setWorkflowStage(job, 'execute', 'done');

@@ -25,6 +25,8 @@ import {
   getOsUsername
 } from './config.mjs';
 import { getSystemProfile, getPrimaryLanIp, getPhysicalMacInfo, invalidateSystemProfileCache, detectGpu } from './system.mjs';
+import { getPouwSystem } from '../ledger/index.mjs';
+import { handlePouwApi } from '../ledger/pouw-api.mjs';
 import { MeshDiscovery } from './discovery.mjs';
 import {
   PairingManager,
@@ -304,7 +306,7 @@ import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 
-let APP_VERSION = '5.21.2';
+let APP_VERSION = '5.22.0';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1793,6 +1795,23 @@ function resolveCliAutoPilotInvocation(account = null, { targetEngine = '', comm
   return { engine: eng, command: spec.command, args: spec.args };
 }
 
+// Proof-of-Useful-Work token ledger. Runs beside the existing alliance blockchain:
+// same wallet address format, but Ed25519-signed escrow ledger with tamper detection.
+// No signer is loaded unless TUNLINK_POUW_KEYSTORE_PASSWORD is provided (wallet unlock
+// happens via /api/pouw/wallet/unlock), so chat behaviour is unchanged by default.
+const pouwSystem = getPouwSystem({
+  dataDir: DATA_DIR,
+  nodeId: config?.nodeId || '',
+  password: process.env.TUNLINK_POUW_KEYSTORE_PASSWORD || '',
+  difficulty: Number(process.env.TUNLINK_POUW_DIFFICULTY || 2),
+  feeBps: Number(process.env.TUNLINK_POUW_FEE_BPS || 100),
+  faucet: {
+    amount: Number(process.env.TUNLINK_POUW_FAUCET_AMOUNT || 100),
+    difficulty: Number(process.env.TUNLINK_POUW_FAUCET_DIFFICULTY || 4),
+    maxPerAddress: Number(process.env.TUNLINK_POUW_FAUCET_MAX_PER_ADDRESS || 3)
+  }
+});
+
 const swarm = new SwarmOrchestrator({
   helpRequests,
   getConfig: () => config,
@@ -1820,6 +1839,7 @@ const swarm = new SwarmOrchestrator({
   getVmClusterOverview,
   runVmClusterOperation,
   getToolsStatus: () => getToolsStatus(),
+  pouw: pouwSystem.engine,
   onJobFinished: (job) => {
     dailyTasks?.onSwarmJobFinished(job);
     chatBridge?.mirrorWebReply({
@@ -8177,6 +8197,7 @@ async function handleRequest(req, res) {
       pathname.startsWith('/api/worklog/') ||
       pathname.startsWith('/api/model-lab/') ||
       pathname.startsWith('/api/alliance/') ||
+      pathname.startsWith('/api/pouw/') ||
       pathname === '/api/tools/status' ||
       pathname.startsWith('/api/tools/') ||
       pathname === '/api/mcp' ||
@@ -15720,6 +15741,19 @@ async function handleRequest(req, res) {
       }
 
       // === SWARM ALLIANCE (Liên minh Swarm Toàn Cầu — Blockchain Token 10M + Give-to-Get + Paid CLI/API Cutoff) ===
+      if (pathname.startsWith('/api/pouw/')) {
+        return handlePouwApi({
+          req,
+          res,
+          url,
+          dataDir: DATA_DIR,
+          nodeId: config?.nodeId || '',
+          readJsonBody,
+          sendJson,
+          logger: console
+        });
+      }
+
       if (pathname.startsWith('/api/alliance/')) {
         try {
           if (req.method === 'GET' && pathname === '/api/alliance/status') {
