@@ -10,6 +10,15 @@ import { getMachineHardwareId, computePhysicalHostId } from './machine-identity.
 
 const execFileAsync = promisify(execFile);
 
+// os.userInfo() throws when the uid has no passwd entry (containers/services).
+function getOsUsername() {
+  try {
+    return os.userInfo().username || '';
+  } catch {
+    return process.env.USER || process.env.LOGNAME || process.env.USERNAME || '';
+  }
+}
+
 let cachedGpu = null;
 let cachedAgy = null;
 let cachedSystemProfile = { at: 0, nodeId: '', data: null };
@@ -632,7 +641,7 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
       defaultName: config.defaultNodeName || os.hostname(),
       platform: os.platform(),
       arch: os.arch(),
-      osUser: os.userInfo().username || '',
+      osUser: getOsUsername(),
       sessionType: process.platform === 'linux' ? (process.env.XDG_SESSION_TYPE || (process.env.WAYLAND_DISPLAY ? 'wayland' : 'x11')) : os.platform(),
       aiRole: config.aiRole || 'auto',
       preferredLocalEngine: config.preferredLocalEngine || 'auto',
@@ -646,7 +655,7 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
         port: rdpPort,
         rdp3389: rdpPortOpen,
         vnc5900: vncPortOpen,
-        username: config?.rdpCredentials?.username || os.userInfo().username || '',
+        username: config?.rdpCredentials?.username || getOsUsername(),
         hasPassword: Boolean(config?.rdpCredentials?.password)
       },
       rustdesk: {

@@ -21,7 +21,8 @@ import {
   normalizeEndpointUrl,
   isPrivateLanUrl,
   sanitizeLocalAiConfig,
-  normalizeLocalEngineToggles
+  normalizeLocalEngineToggles,
+  getOsUsername
 } from './config.mjs';
 import { getSystemProfile, getPrimaryLanIp, getPhysicalMacInfo, invalidateSystemProfileCache, detectGpu } from './system.mjs';
 import { MeshDiscovery } from './discovery.mjs';
@@ -301,7 +302,7 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.19.2';
+let APP_VERSION = '5.19.3';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -8130,7 +8131,7 @@ async function handleRequest(req, res) {
           watchdog: watchdog.getState(),
           integrations: {
             rdpCredentials: {
-              username: config.rdpCredentials?.username || os.userInfo().username || '',
+              username: config.rdpCredentials?.username || getOsUsername() || '',
               hasPassword: Boolean(config.rdpCredentials?.password),
               port: config.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389)
             },
@@ -8353,7 +8354,7 @@ async function handleRequest(req, res) {
           },
           integrations: {
             rdpCredentials: {
-              username: config.rdpCredentials?.username || os.userInfo().username || '',
+              username: config.rdpCredentials?.username || getOsUsername() || '',
               hasPassword: Boolean(config.rdpCredentials?.password),
               port: config.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389)
             },
@@ -13605,7 +13606,7 @@ async function handleRequest(req, res) {
           peer?.savedRdp?.username ||
           node?.rdp?.username ||
           node?.osUser ||
-          (resolved.isSelf ? config.rdpCredentials?.username || os.userInfo().username : '') ||
+          (resolved.isSelf ? config.rdpCredentials?.username || getOsUsername() : '') ||
           ''
         ).trim();
         const rdpText = buildRdpFileContent({ host, port, username, targetPlatform });
@@ -13691,7 +13692,7 @@ async function handleRequest(req, res) {
         // Option B: If user didn't type credentials, fetch saved credentials from peer (or local saved override)
         if (!username || !password) {
           if (resolved.isSelf) {
-            if (!username) username = config.rdpCredentials?.username || os.userInfo().username || '';
+            if (!username) username = config.rdpCredentials?.username || getOsUsername() || '';
             if (!password) password = config.rdpCredentials?.password || '';
           } else {
             if (peer?.savedRdp?.username) username = username || peer.savedRdp.username;
@@ -13755,7 +13756,7 @@ async function handleRequest(req, res) {
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
 
         if (resolved.isSelf) {
-          const username = String(body.username || config.rdpCredentials?.username || os.userInfo().username || '').trim();
+          const username = String(body.username || config.rdpCredentials?.username || getOsUsername() || '').trim();
           const password = typeof body.password === 'string' && body.password !== '' ? body.password : (config.rdpCredentials?.password || '');
           const port = Number(body.port) || config.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389);
           config.rdpCredentials = { username, password, port };
@@ -16919,7 +16920,7 @@ async function handleRequest(req, res) {
       if (req.method === 'GET' && pathname === '/api/integrations/peer-creds') {
         const [rd, cd] = await Promise.all([detectRustDesk(config), detectCrossDesk(config)]);
         return sendJson(res, 200, {
-          rdp: config.rdpCredentials || { username: os.userInfo().username || '', password: '', port: os.platform() === 'darwin' ? 5900 : 3389 },
+          rdp: config.rdpCredentials || { username: getOsUsername() || '', password: '', port: os.platform() === 'darwin' ? 5900 : 3389 },
           rustdesk: { id: config.rustdesk?.id || rd.id || '', password: config.rustdesk?.password || '' },
           crossdesk: {
             id: config.crossdesk?.id || cd.id || '',
@@ -16932,7 +16933,7 @@ async function handleRequest(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/integrations/peer-rdp-creds') {
         const body = await readJsonBody(req);
-        const username = String(body.username || config.rdpCredentials?.username || os.userInfo().username || '').trim();
+        const username = String(body.username || config.rdpCredentials?.username || getOsUsername() || '').trim();
         const password = typeof body.password === 'string' && body.password !== '' ? body.password : (config.rdpCredentials?.password || '');
         const port = Number(body.port) || config.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389);
         config.rdpCredentials = { username, password, port };

@@ -5,7 +5,7 @@ import net from 'node:net';
 import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { ROOT_DIR } from './config.mjs';
+import { ROOT_DIR, getOsUsername } from './config.mjs';
 import {
   findRustDeskBinary,
   installRustDeskOnThisMachine,
@@ -1077,7 +1077,7 @@ export async function detectMachineSoftwareStatus() {
     osLabel: getPlatformDisplayLabel(platform),
     arch: os.arch(),
     hostname: os.hostname(),
-    osUser: os.userInfo().username || '',
+    osUser: getOsUsername() || '',
     isAdmin: await checkIsElevated(),
     items
   };
@@ -1129,7 +1129,7 @@ async function disableLinuxScreenAutoLock() {
 }
 
 async function detectLinuxAutoLoginExtras(username = '') {
-  const user = String(username || os.userInfo().username || '').trim();
+  const user = String(username || getOsUsername() || '').trim();
   let lingerEnabled = false;
   let screenLockDisabled = false;
   if (user) {
@@ -1294,7 +1294,7 @@ X-GNOME-Autostart-enabled=true
   await execFileAsync('systemctl', ['--user', 'daemon-reload'], { timeout: 5000 }).catch(() => {});
   await execFileAsync('systemctl', ['--user', 'enable', 'tunlink.service'], { timeout: 5000 }).catch(() => {});
 
-  const currentUser = os.userInfo().username || '';
+  const currentUser = getOsUsername() || '';
   if (currentUser) {
     let lingerOk = false;
     try {
@@ -2462,7 +2462,7 @@ export function buildGdmAutologinConfig(existingContent, { enabled, username }) 
 export async function getAutoLoginStatus() {
   const platform = normalizePlatform(process.platform);
   const autoStart = await detectTunLinkAutoStart();
-  const currentUser = os.userInfo().username || '';
+  const currentUser = getOsUsername() || '';
   const savedCred = getSavedOsCredentialsStatus();
 
   if (platform === 'win32') {
@@ -2589,7 +2589,7 @@ export async function configureAutoLogin({ enabled = true, username = '', passwo
   const savedCred = getSavedOsCredentials();
   const effectivePass = String(password ?? '') || (savedCred?.password || '');
   const effectiveSudo = String(sudoPassword || password || '') || getEffectiveSudoPassword('').password;
-  const effectiveUser = String(username || '').trim() || savedCred?.username || os.userInfo().username || '';
+  const effectiveUser = String(username || '').trim() || savedCred?.username || getOsUsername() || '';
   const effectiveDomain = String(domain || '').trim() || savedCred?.domain || '';
 
   if (platform === 'win32') {
@@ -2780,7 +2780,7 @@ export async function configureSavedOsCredentials({
       error: 'Vui lòng nhập mật khẩu hệ điều hành để lưu.'
     };
   }
-  const cleanUser = sanitizeOsUsername(username || os.userInfo().username || '');
+  const cleanUser = sanitizeOsUsername(username || getOsUsername() || '');
 
   if (platform === 'linux') {
     const check = await verifyLinuxSudoPassword(cleanPass);

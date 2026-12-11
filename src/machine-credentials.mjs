@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { DATA_DIR, ensureDataDir, getOsUsername } from './config.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -121,7 +121,7 @@ export function saveOsCredentials({ username = '', password = '', domain = '', d
   if (!cleanPass) {
     throw new Error('Mật khẩu hệ điều hành không được để trống.');
   }
-  const cleanUser = String(username || os.userInfo().username || '').trim();
+  const cleanUser = String(username || getOsUsername() || '').trim();
   const cleanDomain = String(domain || '').trim().replace(/[\r\n\0]/g, '');
   const { dir, vaultPath } = getVaultPaths(dataDir);
   ensureTargetDataDir(dir);

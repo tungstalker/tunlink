@@ -7,11 +7,14 @@ import { promisify } from 'node:util';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
 import { getEnhancedEnv, detectAllAiClis } from './ai-models.mjs';
 import { classifyTaskCategory } from './autonomous-router.mjs';
+import { Semaphore, withRetry, parseRetryAfterMs, isRetryableError, HttpStatusError } from './concurrency-guard.mjs';
 
 const execFileAsync = promisify(execFile);
 
 const VAULT_PATH = path.join(DATA_DIR, 'ai-pool.vault.json');
 const VAULT_KEY_PATH = path.join(DATA_DIR, 'ai-pool.key');
+const DEFAULT_API_MAX_CONCURRENCY = 6;
+const DEFAULT_API_RETRY_ATTEMPTS = 2;
 export const CLI_PROFILES_DIR = path.join(DATA_DIR, 'cli-profiles');
 export const GENERATED_IMAGES_DIR = path.join(DATA_DIR, 'generated-images');
 
@@ -1071,11 +1074,28 @@ export function computeCliQuotaGraph({
   };
 }
 
+function parseProviderJson(rawText, res) {
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    const ctype = res?.headers?.get?.('content-type') || 'không rõ loại';
+    throw new Error(`Phản hồi không phải JSON (HTTP ${res?.status || '?'}, ${ctype}): ${String(rawText || '').slice(0, 160)}`);
+  }
+}
+
 export class AiPoolManager {
   constructor({ getExtraEnv = null, modelCatalog = null } = {}) {
     this.getExtraEnv = getExtraEnv;
     this.modelCatalog = modelCatalog;
     this.vault = this.load();
+    const rotation = this.vault.rotation || {};
+    const configured = Number(rotation.maxConcurrentApiCalls);
+    const envValue = Number(process.env.TUNLINK_AI_MAX_CONCURRENCY);
+    const limit = Number.isFinite(envValue) && envValue > 0
+      ? envValue
+      : (Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_API_MAX_CONCURRENCY);
+    this.apiCallSlots = new Semaphore(limit, { name: 'external-api' });
+    this.apiCallSlotTimeoutMs = Math.max(5000, Math.min(300000, Number(rotation.apiSlotTimeoutMs) || 120000));
   }
 
   setModelCatalog(catalog) {
@@ -1216,14 +1236,31 @@ export class AiPoolManager {
         cliAccounts: Array.isArray(raw.cliAccounts) ? raw.cliAccounts : [],
         rotationLog: Array.isArray(raw.rotationLog) ? raw.rotationLog : []
       };
-    } catch {
+    } catch (err) {
+      // Keep the damaged vault instead of silently overwriting every encrypted key
+      // on the next save(). Mirrors config.mjs corrupt-file backup behaviour.
+      try {
+        fs.copyFileSync(VAULT_PATH, `${VAULT_PATH}.corrupt-${Date.now()}.bak`);
+      } catch {}
+      try {
+        console.warn(`[AI Pool] Không đọc được vault (${err.message}); đã sao lưu bản hỏng và dùng cấu hình mặc định.`);
+      } catch {}
       return defaultVaultState();
     }
   }
 
   save(nextVault = this.vault) {
     ensureDataDir();
-    fs.writeFileSync(VAULT_PATH, JSON.stringify(nextVault, null, 2), { encoding: 'utf8', mode: 0o600 });
+    const payload = JSON.stringify(nextVault, null, 2);
+    const tmpPath = `${VAULT_PATH}.tmp-${process.pid}-${Date.now()}`;
+    try {
+      fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmpPath, VAULT_PATH);
+    } catch {
+      try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+      // Fallback for filesystems where atomic rename is unavailable.
+      fs.writeFileSync(VAULT_PATH, payload, { encoding: 'utf8', mode: 0o600 });
+    }
   }
 
   recordLog(entry) {
@@ -3794,6 +3831,110 @@ export class AiPoolManager {
   // =========================================================
   // Execute Chat Completion against External API Pool (with Automatic Failover & Rotation!)
   // =========================================================
+  // One provider call: bounded concurrency, safe retries, clear HTTP errors.
+  async requestProviderChat({ prov, apiKey, useModel, chatMessages, temperature = 0.2, timeoutMs = 90000 }) {
+    const rotation = this.vault.rotation || {};
+    const attempts = Math.max(1, Math.min(4, Number(rotation.retryAttempts) || DEFAULT_API_RETRY_ATTEMPTS));
+    const baseDelayMs = Math.max(50, Math.min(5000, Number(rotation.retryBaseDelayMs) || 400));
+    const maxDelayMs = Math.max(baseDelayMs, Math.min(15000, Number(rotation.retryMaxDelayMs) || 4000));
+    const requestTimeoutMs = Math.max(1000, Math.min(600000, Number(timeoutMs) || 90000));
+
+    return withRetry(async () => {
+      // Slot is always released in finally, including timeout / abort / parse failure.
+      const release = await this.apiCallSlots.acquire({ timeoutMs: this.apiCallSlotTimeoutMs });
+      try {
+        let reply = '';
+        let estTokens = 0;
+
+        if (prov.protocol === 'anthropic') {
+          const sysMsgs = chatMessages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+          const nonSys = chatMessages.filter((m) => m.role !== 'system').map((m) => ({
+            role: m.role === 'assistant' ? 'assistant' : 'user',
+            content: String(m.content || '')
+          }));
+          const endpoint = prov.baseUrl.endsWith('/messages') ? prov.baseUrl : `${prov.baseUrl}/messages`;
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-api-key': apiKey,
+              'anthropic-version': '2023-06-01'
+            },
+            body: JSON.stringify({
+              model: useModel,
+              max_tokens: 4096,
+              temperature,
+              ...(sysMsgs ? { system: sysMsgs } : {}),
+              messages: nonSys.length > 0 ? nonSys : [{ role: 'user', content: String(chatMessages[0]?.content || 'Hello') }]
+            }),
+            signal: AbortSignal.timeout(requestTimeoutMs)
+          });
+          const rawText = await res.text();
+          if (!res.ok) {
+            throw new HttpStatusError(res.status, `HTTP ${res.status}: ${rawText.slice(0, 300)}`, {
+              retryAfterMs: parseRetryAfterMs(res.headers.get('retry-after'))
+            });
+          }
+          const data = parseProviderJson(rawText, res);
+          reply = (data.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
+          estTokens = (data.usage?.input_tokens || 0) + (data.usage?.output_tokens || 0);
+        } else {
+          // OpenAI-compatible (OpenAI, Gemini OpenAI endpoint, OpenRouter, Groq, DeepSeek, Kimi, Grok, Custom)
+          const endpoint = prov.baseUrl.endsWith('/chat/completions')
+            ? prov.baseUrl
+            : `${prov.baseUrl}/chat/completions`;
+          const headers = { 'Content-Type': 'application/json' };
+          if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+          if (prov.provider === 'openrouter') {
+            headers['HTTP-Referer'] = 'https://tunlink.local';
+            headers['X-Title'] = 'TunLink AI Swarm';
+          }
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: useModel,
+              temperature,
+              messages: chatMessages
+            }),
+            signal: AbortSignal.timeout(requestTimeoutMs)
+          });
+          const rawText = await res.text();
+          if (!res.ok) {
+            throw new HttpStatusError(res.status, `HTTP ${res.status}: ${rawText.slice(0, 300)}`, {
+              retryAfterMs: parseRetryAfterMs(res.headers.get('retry-after'))
+            });
+          }
+          const data = parseProviderJson(rawText, res);
+          const content = data.choices?.[0]?.message?.content ?? data.message?.content ?? '';
+          reply = Array.isArray(content) ? content.map((part) => part?.text || '').join('') : String(content || '');
+          estTokens = data.usage?.total_tokens
+            || Math.ceil((JSON.stringify(chatMessages).length + reply.length) / 4);
+        }
+
+        return { reply: String(reply || '').trim(), estTokens };
+      } finally {
+        release();
+      }
+    }, {
+      attempts,
+      baseDelayMs,
+      maxDelayMs,
+      shouldRetry: isRetryableError,
+      onRetry: ({ attempt, delayMs, error }) => {
+        try {
+          this.recordLog({
+            kind: 'external-api',
+            engine: prov.provider,
+            target: `${prov.name} (${useModel})`,
+            status: 'retry',
+            message: `Thử lại lần ${attempt} sau ${delayMs}ms do: ${String(error.message || error).slice(0, 160)}`
+          });
+        } catch {}
+      }
+    });
+  }
+
   async callExternalApi({
     messages = [],
     prompt = '',
@@ -3828,64 +3969,13 @@ export class AiPoolManager {
       prov.stats.lastUsedAt = new Date().toISOString();
 
       try {
-        let reply = '';
-        let estTokens = 0;
-
-        if (prov.protocol === 'anthropic') {
-          const sysMsgs = chatMessages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
-          const nonSys = chatMessages.filter((m) => m.role !== 'system').map((m) => ({
-            role: m.role === 'assistant' ? 'assistant' : 'user',
-            content: String(m.content || '')
-          }));
-          const endpoint = prov.baseUrl.endsWith('/messages') ? prov.baseUrl : `${prov.baseUrl}/messages`;
-          const res = await fetch(endpoint, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-api-key': apiKey,
-              'anthropic-version': '2023-06-01'
-            },
-            body: JSON.stringify({
-              model: useModel,
-              max_tokens: 4096,
-              temperature,
-              ...(sysMsgs ? { system: sysMsgs } : {}),
-              messages: nonSys.length > 0 ? nonSys : [{ role: 'user', content: String(prompt || 'Hello') }]
-            }),
-            signal: AbortSignal.timeout(90000)
-          });
-          const rawText = await res.text();
-          if (!res.ok) throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 300)}`);
-          const data = JSON.parse(rawText);
-          reply = (data.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
-          estTokens = (data.usage?.input_tokens || 0) + (data.usage?.output_tokens || 0);
-        } else {
-          // OpenAI-compatible (OpenAI, Gemini OpenAI endpoint, OpenRouter, Groq, DeepSeek, Kimi, Grok, Custom)
-          const endpoint = prov.baseUrl.endsWith('/chat/completions')
-            ? prov.baseUrl
-            : `${prov.baseUrl}/chat/completions`;
-          const headers = { 'Content-Type': 'application/json' };
-          if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-          if (prov.provider === 'openrouter') {
-            headers['HTTP-Referer'] = 'https://tunlink.local';
-            headers['X-Title'] = 'TunLink AI Swarm';
-          }
-          const res = await fetch(endpoint, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              model: useModel,
-              temperature,
-              messages: chatMessages
-            }),
-            signal: AbortSignal.timeout(90000)
-          });
-          const rawText = await res.text();
-          if (!res.ok) throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 300)}`);
-          const data = JSON.parse(rawText);
-          reply = data.choices?.[0]?.message?.content || data.message?.content || '';
-          estTokens = data.usage?.total_tokens || Math.ceil((JSON.stringify(chatMessages).length + reply.length) / 4);
-        }
+        const { reply, estTokens } = await this.requestProviderChat({
+          prov,
+          apiKey,
+          useModel,
+          chatMessages,
+          temperature
+        });
 
         const elapsedMs = Math.max(1, Date.now() - startedAt);
         prov.stats.success += 1;
@@ -3918,7 +4008,7 @@ export class AiPoolManager {
           providerName: prov.name,
           provider: prov.provider,
           model: useModel,
-          reply: String(reply || '').trim(),
+          reply,
           estTokens,
           durationMs: Date.now() - startedAt
         };

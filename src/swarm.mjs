@@ -6,6 +6,25 @@ import { promisify } from 'node:util';
 import { DATA_DIR, ensureDataDir, ROOT_DIR } from './config.mjs';
 
 const execFileAsync = promisify(execFile);
+
+// Peer RPCs must never hang forever: a dead peer used to block the whole job
+// (and its worker slot) because these fetches had no timeout at all.
+async function peerRpcFetch(url, opts = {}, timeoutMs = 20000, label = 'Máy đối tác') {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...opts, signal: controller.signal });
+  } catch (err) {
+    if (controller.signal.aborted) {
+      const timeoutErr = new Error(`${label} không phản hồi trong ${Math.round(timeoutMs / 1000)} giây.`);
+      timeoutErr.code = 'PEER_TIMEOUT';
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 import {
   listProjectFiles,
   safeResolve,
@@ -3046,10 +3065,13 @@ export class SwarmOrchestrator {
     if (!resolved) throw new Error('Không tìm thấy máy chứa dự án.');
     if (resolved.isSelf) return getHostProjectTree(cfg, projectId);
     if (!resolved.node.online || !resolved.baseUrl) throw new Error('Máy chủ dự án đang offline.');
-    const res = await fetch(`${resolved.baseUrl}/api/swarm/project-tree?projectId=${encodeURIComponent(projectId)}`, {
-      headers: this.peerAuthHeaders(resolved.peer)
-    });
-    const data = await res.json();
+    const res = await peerRpcFetch(
+      `${resolved.baseUrl}/api/swarm/project-tree?projectId=${encodeURIComponent(projectId)}`,
+      { headers: this.peerAuthHeaders(resolved.peer) },
+      20000,
+      resolved.node.nodeName
+    );
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Không đọc được cây thư mục dự án.');
     return data;
   }
@@ -3061,13 +3083,18 @@ export class SwarmOrchestrator {
     if (!resolved) return [];
     if (resolved.isSelf) return readHostProjectFiles(cfg, projectId, relPaths).files;
     if (!resolved.node.online || !resolved.baseUrl) return [];
-    const res = await fetch(`${resolved.baseUrl}/api/swarm/read-files`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...this.peerAuthHeaders(resolved.peer) },
-      body: JSON.stringify({ projectId, paths: relPaths })
-    });
+    const res = await peerRpcFetch(
+      `${resolved.baseUrl}/api/swarm/read-files`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...this.peerAuthHeaders(resolved.peer) },
+        body: JSON.stringify({ projectId, paths: relPaths })
+      },
+      30000,
+      resolved.node.nodeName
+    );
     if (!res.ok) return [];
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     return data.files || [];
   }
 
@@ -3078,12 +3105,17 @@ export class SwarmOrchestrator {
     if (!resolved) throw new Error('Không tìm thấy máy chủ dự án để cập nhật file.');
     if (resolved.isSelf) return applyHostProjectPatches(cfg, projectId, patches);
     if (!resolved.node.online || !resolved.baseUrl) throw new Error('Máy chủ dự án đang offline.');
-    const res = await fetch(`${resolved.baseUrl}/api/swarm/apply-patches`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...this.peerAuthHeaders(resolved.peer) },
-      body: JSON.stringify({ projectId, patches })
-    });
-    const data = await res.json();
+    const res = await peerRpcFetch(
+      `${resolved.baseUrl}/api/swarm/apply-patches`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...this.peerAuthHeaders(resolved.peer) },
+        body: JSON.stringify({ projectId, patches })
+      },
+      60000,
+      resolved.node.nodeName
+    );
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Lỗi cập nhật file về máy chủ dự án.');
     return data;
   }
@@ -3095,13 +3127,18 @@ export class SwarmOrchestrator {
     if (!resolved) return { verifyResult: null, git: null };
     if (resolved.isSelf) return verifyHostProject(cfg, projectId, verifyCommand);
     if (!resolved.node.online || !resolved.baseUrl) return { verifyResult: null, git: null };
-    const res = await fetch(`${resolved.baseUrl}/api/swarm/verify`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...this.peerAuthHeaders(resolved.peer) },
-      body: JSON.stringify({ projectId, verifyCommand })
-    });
+    const res = await peerRpcFetch(
+      `${resolved.baseUrl}/api/swarm/verify`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...this.peerAuthHeaders(resolved.peer) },
+        body: JSON.stringify({ projectId, verifyCommand })
+      },
+      600000,
+      resolved.node.nodeName
+    );
     if (!res.ok) return { verifyResult: null, git: null };
-    return res.json();
+    return res.json().catch(() => ({ verifyResult: null, git: null }));
   }
 
   async hostGetFileDiff(hostNodeId, projectId, relPath, { jobId = '' } = {}) {

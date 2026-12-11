@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
@@ -6,6 +7,14 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+
+function getOsUsername() {
+  try {
+    return os.userInfo().username || '';
+  } catch {
+    return process.env.USER || process.env.LOGNAME || process.env.USERNAME || '';
+  }
+}
 
 let cachedRustDeskBin = { at: 0, bin: undefined };
 let cachedRustDeskStatus = { at: 0, data: null };
@@ -63,7 +72,7 @@ function getRustDeskConfigPaths() {
     const userHomeCfg = path.join(os.homedir(), 'AppData', 'Roaming', 'RustDesk', 'config');
     pushDir(userHomeCfg);
     try {
-      const curUser = String(os.userInfo().username || '').trim();
+      const curUser = String(getOsUsername() || '').trim();
       if (curUser) {
         pushDir(path.join('C:\\Users', curUser, 'AppData', 'Roaming', 'RustDesk', 'config'));
       }
@@ -1196,7 +1205,7 @@ export async function applyLocalRdpCredentials({ username, password, port = 3389
     return {
       ok: true,
       appliedToOs: false,
-      username: user || os.userInfo().username,
+      username: user || getOsUsername(),
       port: rdpPort,
       message: 'Đã lưu tài khoản Screen Sharing / VNC cho máy Mac! (Bật System Settings → General → Sharing → Screen Sharing để nhận kết nối.)'
     };
@@ -1205,7 +1214,7 @@ export async function applyLocalRdpCredentials({ username, password, port = 3389
   return {
     ok: true,
     appliedToOs: false,
-    username: user || os.userInfo().username,
+    username: user || getOsUsername(),
     port: rdpPort,
     message: 'Đã lưu tài khoản Windows RDP trong TunLink để các máy đã liên kết tự điền khi kết nối! (Đảm bảo đã bật Remote Desktop trong Windows Settings.)'
   };

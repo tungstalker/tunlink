@@ -121,7 +121,7 @@ function getValidSlotNodeIds(config, swarmId = '') {
     const targetSwarmId = String(swarmId || '').trim() || getActiveSwarmId(config);
     return getSwarmMemberIds(config, targetSwarmId);
   }
-  return new Set([config.nodeId, ...Object.keys(config.trustedPeers || {})]);
+  return new Set([config.nodeId, ...Object.keys(config.trustedPeers || {})].filter(Boolean));
 }
 
 function mirrorSlotsToActiveSwarm(config) {
@@ -144,7 +144,7 @@ export function syncNodeSlots(config, saveConfig) {
   const seenNodes = new Set();
   for (const [k, nodeId] of Object.entries(config.nodeSlots)) {
     const num = Number(k);
-    if (!Number.isInteger(num) || num < 1 || !validNodeIds.has(nodeId) || seenNodes.has(nodeId)) {
+    if (!Number.isInteger(num) || num < 1 || num > 99 || !validNodeIds.has(nodeId) || seenNodes.has(nodeId)) {
       delete config.nodeSlots[k];
       changed = true;
     } else {
@@ -152,18 +152,22 @@ export function syncNodeSlots(config, saveConfig) {
     }
   }
 
+  // Slots are addressed as /<n>/... and the public API accepts 1..99 only.
+  // Stop at 99 so a large swarm never produces a slot that peers silently reject.
   const nextFreeSlot = () => {
     let n = 1;
-    while (config.nodeSlots[String(n)]) n++;
-    return String(n);
+    while (n <= 99 && config.nodeSlots[String(n)]) n++;
+    return n <= 99 ? String(n) : null;
   };
 
   // Ensure self Hub node has a slot (prefers /1!)
   if (validNodeIds.has(config.nodeId) && !seenNodes.has(config.nodeId)) {
     const slot = !config.nodeSlots['1'] ? '1' : nextFreeSlot();
-    config.nodeSlots[slot] = config.nodeId;
-    seenNodes.add(config.nodeId);
-    changed = true;
+    if (slot) {
+      config.nodeSlots[slot] = config.nodeId;
+      seenNodes.add(config.nodeId);
+      changed = true;
+    }
   }
 
   // Ensure every trusted peer in the active swarm has a deterministic slot (/2, /3, ...)
@@ -178,6 +182,7 @@ export function syncNodeSlots(config, saveConfig) {
   for (const peer of peersSorted) {
     if (!seenNodes.has(peer.nodeId)) {
       const slot = nextFreeSlot();
+      if (!slot) break; // Swarm is full (99 slots); leave remaining peers unnumbered rather than emit invalid slots.
       config.nodeSlots[slot] = peer.nodeId;
       seenNodes.add(peer.nodeId);
       changed = true;
@@ -229,7 +234,7 @@ export function parseSlotRoute(pathname) {
   const m = /^\/(\d+)(\/.*)?$/.exec(pathname || '');
   if (!m) return null;
   const slot = Number(m[1]);
-  if (!Number.isInteger(slot) || slot < 1) return null;
+  if (!Number.isInteger(slot) || slot < 1 || slot > 99) return null;
   const restPath = m[2] || '/';
   return { slot, slotStr: String(slot), restPath };
 }

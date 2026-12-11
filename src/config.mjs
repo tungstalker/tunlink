@@ -14,6 +14,16 @@ export const DATA_DIR = process.env.TUNLINK_DATA_DIR
   ? path.resolve(process.env.TUNLINK_DATA_DIR)
   : path.join(ROOT_DIR, 'data');
 export const CONFIG_PATH = path.join(DATA_DIR, 'tunlink.config.json');
+
+// os.userInfo() throws ERR_SYSTEM_ERROR when the process uid has no passwd entry
+// (common in containers / service accounts). A missing username must never crash boot.
+export function getOsUsername() {
+  try {
+    return String(os.userInfo().username || '').trim();
+  } catch {
+    return String(process.env.USER || process.env.LOGNAME || process.env.USERNAME || '').trim();
+  }
+}
 export const HISTORY_PATH = path.join(DATA_DIR, 'tasks.history.json');
 export const FILES_LOG_PATH = path.join(DATA_DIR, 'files.history.json');
 
@@ -366,7 +376,7 @@ export function loadConfig() {
       if (typeof parsed.autoPushRepoDir !== 'string') { parsed.autoPushRepoDir = ''; changed = true; }
       if (typeof parsed.clipboardSync !== 'boolean') { parsed.clipboardSync = false; changed = true; }
       if (!parsed.rdpCredentials || typeof parsed.rdpCredentials !== 'object') {
-        parsed.rdpCredentials = { username: os.userInfo().username || '', password: '', port: os.platform() === 'darwin' ? 5900 : 3389 };
+        parsed.rdpCredentials = { username: getOsUsername(), password: '', port: os.platform() === 'darwin' ? 5900 : 3389 };
         changed = true;
       }
       if (!parsed.rustdesk || typeof parsed.rustdesk !== 'object') {
@@ -530,7 +540,7 @@ export function loadConfig() {
     autoPushDebounceSec: 25,
     autoPushRepoDir: '',
     clipboardSync: false,
-    rdpCredentials: { username: os.userInfo().username || '', password: '', port: os.platform() === 'darwin' ? 5900 : 3389 },
+    rdpCredentials: { username: getOsUsername(), password: '', port: os.platform() === 'darwin' ? 5900 : 3389 },
     rustdesk: { id: '', password: '' },
     crossdesk: { id: '', password: '', directPort: 52888, serverHost: '', serverPort: 9099, webUrl: 'https://web.crossdesk.cn/' },
     publicUrl: process.env.TUNLINK_PUBLIC_URL ? normalizeEndpointUrl(process.env.TUNLINK_PUBLIC_URL) : '',
@@ -557,7 +567,16 @@ export function loadConfig() {
 
 export function saveConfig(config) {
   ensureDataDir(config);
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), 'utf8');
+  const payload = JSON.stringify(config, null, 2);
+  const tmpPath = `${CONFIG_PATH}.tmp-${process.pid}-${Date.now()}`;
+  try {
+    // Write-then-rename: a crash mid-write can no longer truncate the live config.
+    fs.writeFileSync(tmpPath, payload, 'utf8');
+    fs.renameSync(tmpPath, CONFIG_PATH);
+  } catch (err) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+    fs.writeFileSync(CONFIG_PATH, payload, 'utf8');
+  }
 }
 
 export function loadHistory() {

@@ -376,7 +376,9 @@ export async function installLocalVmEngine(engineId, { sudoPassword = '' } = {})
     return { ok: false, error: `Hệ điều hành ${platform} không hỗ trợ cài engine máy ảo.` };
   }
 
-  const currentUser = (os.userInfo().username || '').replace(/[^a-zA-Z0-9._-]/g, '');
+  let rawUser = '';
+  try { rawUser = os.userInfo().username || ''; } catch { rawUser = process.env.USER || process.env.LOGNAME || ''; }
+  const currentUser = rawUser.replace(/[^a-zA-Z0-9._-]/g, '');
 
   if (eng === 'docker') {
     const script = [
