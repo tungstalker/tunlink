@@ -274,6 +274,13 @@ import { BrowserAgentManager } from './browser-agent.mjs';
 import { CliAutoPilotManager } from './cli-autopilot.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 import { saveOsCredentials } from './machine-credentials.mjs';
+import {
+  STUDIO_PRODUCTS,
+  StudioCompanionManager,
+  detectLocalStudioApps,
+  TUNLINK_MCP_TOOLS,
+  handleTunLinkMcpRpc
+} from './studio-products.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 import {
@@ -291,7 +298,7 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.18.81';
+let APP_VERSION = '5.18.82';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1676,6 +1683,7 @@ const obsidianVault = new ObsidianVaultManager({ dataDir: DATA_DIR });
 try { obsidianVault.ensureVaultStructure(); } catch {}
 const feedbackForum = new FeedbackForumManager({ dataDir: DATA_DIR });
 const authAssist = new AuthAssistManager();
+const studioCompanions = new StudioCompanionManager();
 
 async function readAccountOtpInternal({ accountId = '', email = '', senderFilter = '', subjectFilter = '', withinMinutes = 25, requestedBy = 'user' } = {}) {
   let creds = aiPool.getAccountCredentialsForTrustedUse(accountId || email);
@@ -3043,6 +3051,134 @@ async function buildAndroidToolCtx() {
         model: config.activeModel || config.defaultModel || '',
         prompt: stepPrompt
       });
+    }
+  };
+}
+
+async function buildTunLinkMcpCtx() {
+  const linkedNodes = await getLinkedNodes();
+  return {
+    appVersion: APP_VERSION,
+    companionManager: studioCompanions,
+    getLinkedNodes: async () => linkedNodes,
+    detectStudioApps: async ({ nodeId = '' } = {}) => {
+      const targetId = String(nodeId || '').trim();
+      if (!targetId || targetId === config.nodeId) {
+        return await detectLocalStudioApps();
+      }
+      const companionMatch = studioCompanions.listCompanions().find((c) => c.id === targetId || c.hostname === targetId);
+      if (companionMatch?.apps?.length) return companionMatch.apps;
+      return await detectLocalStudioApps();
+    },
+    callAi: async ({ prompt = '', systemPrompt = '', nodeId = '', model = '' } = {}) => {
+      const targetNode = nodeId ? linkedNodes.find((n) => n.nodeId === nodeId && n.online) : null;
+      let engine = 'local-ai';
+      let pickedNode = targetNode || linkedNodes.find((n) => n.isSelf && n.online) || linkedNodes.find((n) => n.online);
+      if (pickedNode) {
+        if (pickedNode.basalt?.available) engine = 'basalt';
+        else if (pickedNode.magnitude?.available) engine = 'magnitude';
+        else if (pickedNode.strata?.available) engine = 'strata';
+        else if (pickedNode.ollama?.available) engine = 'ollama';
+      }
+      const messages = [];
+      if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
+      messages.push({ role: 'user', content: prompt });
+
+      if (pickedNode && engine !== 'local-ai') {
+        try {
+          return await swarm.callNodeAi({
+            targetNodeId: pickedNode.nodeId,
+            engine,
+            model: model || pickedNode[engine]?.activeModel || config.activeModel || '',
+            messages,
+            prompt
+          });
+        } catch {}
+      }
+      if (aiPool && typeof aiPool.chat === 'function') {
+        const ext = await aiPool.chat({ messages, prompt });
+        return {
+          ok: true,
+          nodeId: config.nodeId,
+          nodeName: config.nodeName,
+          engine: 'external-api',
+          model: `${ext.providerName || ext.provider || 'api'}:${ext.model || 'auto'}`,
+          reply: ext.reply || ''
+        };
+      }
+      return await swarm.callNodeAi({
+        targetNodeId: pickedNode?.nodeId || config.nodeId,
+        engine: 'local-ai',
+        model: model || config.activeModel || config.defaultModel || '',
+        messages,
+        prompt
+      });
+    },
+    runNodeCommand: async ({ nodeId = '', command = '', cwd = '' } = {}) => {
+      const resolved = findLinkedTarget(nodeId || config.nodeId, null);
+      if (!resolved) return { ok: false, error: 'Không tìm thấy máy đích.' };
+      if (resolved.isSelf) {
+        return await runTerminalCommand({ command, cwd });
+      }
+      if (!resolved.node.online) return { ok: false, error: 'Máy đích đang offline.' };
+      const remoteRes = await peerFetch(resolved, '/api/terminal/exec', {
+        method: 'POST',
+        timeoutMs: 65000,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command, cwd })
+      });
+      return await remoteRes.json().catch(() => ({ ok: false, error: `HTTP ${remoteRes.status}` }));
+    },
+    listNodeFiles: async ({ nodeId = '', dirPath = '' } = {}) => {
+      const resolved = findLinkedTarget(nodeId || config.nodeId, null);
+      if (!resolved) return { ok: false, error: 'Không tìm thấy máy đích.' };
+      if (resolved.isSelf) return listDirectory(dirPath, {});
+      if (!resolved.node.online) return { ok: false, error: 'Máy đích đang offline.' };
+      const remoteRes = await peerFetch(resolved, `/api/fs/list?path=${encodeURIComponent(dirPath)}`);
+      return await remoteRes.json().catch(() => ({ ok: false, error: `HTTP ${remoteRes.status}` }));
+    },
+    runLocalStudioAction: async ({ app = '', action = '', args = {} } = {}) => {
+      const cleanApp = String(app || '').toLowerCase();
+      const cleanAct = String(action || '').toLowerCase();
+      if (cleanApp === 'ops' && cleanAct === 'check') {
+        const apps = await detectLocalStudioApps();
+        return { ok: true, apps, hostname: os.hostname(), platform: process.platform };
+      }
+      if (cleanApp === 'blender' && cleanAct === 'version') {
+        return await runTerminalCommand({ command: 'blender --version' });
+      }
+      if (cleanApp === 'blender' && cleanAct === 'run_python') {
+        const script = String(args.script || '').trim();
+        if (!script) return { ok: false, error: 'Thiếu nội dung Python script (bpy).' };
+        const tmpPy = path.join(os.tmpdir(), `tunlink-local-bpy-${Date.now()}.py`);
+        fs.writeFileSync(tmpPy, script, 'utf8');
+        try {
+          const blendArg = args.blendFile ? `"${String(args.blendFile).replace(/"/g, '')}" ` : '';
+          return await runTerminalCommand({ command: `blender -b ${blendArg}--python "${tmpPy}"` });
+        } finally {
+          try { fs.unlinkSync(tmpPy); } catch {}
+        }
+      }
+      if (cleanApp === 'ffmpeg' && cleanAct === 'version') {
+        return await runTerminalCommand({ command: 'ffmpeg -version | head -n 4' });
+      }
+      if (cleanApp === 'ffmpeg' && cleanAct === 'run') {
+        const cmd = String(args.command || (Array.isArray(args.argv) ? `ffmpeg ${args.argv.join(' ')}` : '')).trim();
+        if (!cmd) return { ok: false, error: 'Thiếu lệnh ffmpeg.' };
+        return await runTerminalCommand({ command: cmd });
+      }
+      if (cleanApp === 'edge-tts' && cleanAct === 'speak') {
+        const text = String(args.text || '').trim().replace(/"/g, '\\"');
+        const voice = String(args.voice || 'vi-VN-HoaiMyNeural').replace(/[^a-zA-Z0-9_-]/g, '');
+        const outFile = String(args.outputPath || path.join(os.tmpdir(), `tunlink-tts-${Date.now()}.mp3`));
+        if (!text) return { ok: false, error: 'Thiếu nội dung text cho Edge-TTS.' };
+        const resCmd = await runTerminalCommand({ command: `edge-tts --voice ${voice} --text "${text}" --write-media "${outFile}"` });
+        return { ...resCmd, outputPath: outFile, voice };
+      }
+      if (cleanApp === 'godot' && cleanAct === 'version') {
+        return await runTerminalCommand({ command: 'godot --version' });
+      }
+      return { ok: false, error: `Tác vụ ${cleanApp}.${cleanAct} cần TunLink Studio Bridge hoặc công cụ cài trên máy.` };
     }
   };
 }
@@ -4450,6 +4586,53 @@ async function handleRequest(req, res) {
           const rpcRes = await handleMcpJsonRpc({ body, ctx });
           recordExtMobile(`mcp:${body?.method || 'rpc'}`, !rpcRes.error, 200);
           return sendExtJson(200, rpcRes);
+        }
+      }
+
+      // === EXTERNAL API TUNLINK STUDIO MCP & COMPANION BRIDGE (/v1/mcp*, /v1/studio/*) ===
+      if (v1Path === '/v1/mcp/manifest' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        return res.end(JSON.stringify({
+          ok: true,
+          protocolVersion: '2024-11-05',
+          server: { name: 'tunlink-mcp-server', version: APP_VERSION },
+          products: STUDIO_PRODUCTS,
+          tools: TUNLINK_MCP_TOOLS
+        }));
+      }
+      if (v1Path === '/v1/mcp' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const ctx = await buildTunLinkMcpCtx();
+        const rpcRes = await handleTunLinkMcpRpc({ body, ctx });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        return res.end(JSON.stringify(rpcRes));
+      }
+      if (v1Path === '/v1/studio/companions/register' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const companion = studioCompanions.registerCompanion(body || {});
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        return res.end(JSON.stringify({ ok: true, companion }));
+      }
+      if (v1Path.startsWith('/v1/studio/companions/')) {
+        const parts = v1Path.slice('/v1/studio/companions/'.length).split('/').filter(Boolean);
+        const companionId = decodeURIComponent(parts[0] || '');
+        if (parts[1] === 'heartbeat' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const companion = studioCompanions.heartbeatCompanion(companionId, body || {});
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify({ ok: true, companion }));
+        }
+        if (parts[1] === 'jobs' && parts.length === 2 && req.method === 'GET') {
+          const jobs = studioCompanions.claimPendingJobs(companionId);
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify({ ok: true, jobs }));
+        }
+        if (parts[1] === 'jobs' && parts[3] === 'result' && req.method === 'POST') {
+          const jobId = decodeURIComponent(parts[2] || '');
+          const body = await readJsonBody(req);
+          const job = studioCompanions.completeJob(companionId, jobId, body || {});
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify({ ok: true, job }));
         }
       }
 
@@ -7615,23 +7798,29 @@ async function handleRequest(req, res) {
       pathname.startsWith('/api/alliance/') ||
       pathname === '/api/tools/status' ||
       pathname.startsWith('/api/tools/') ||
+      pathname === '/api/mcp' ||
+      pathname.startsWith('/api/mcp/') ||
+      pathname.startsWith('/api/studio/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
-      const webCtx = getWebAuthContext(req, pathname);
-      if (!webCtx.ok) {
-        if (webCtx.controlDenied) {
-          return sendJson(res, 403, {
-            ok: false,
-            code: 'CONTROL_PERMISSION_REQUIRED',
-            targetNodeId: config.nodeId,
-            targetNodeName: config.nodeName,
-            error: `Máy "${config.nodeName}" chưa cấp quyền điều khiển cho máy này. Hãy bấm "Xin cấp quyền truy cập" và nhập Mã PIN điều khiển của máy đó.`
+      const isLocalCompanionRoute = isLocalRequest(req) && pathname.startsWith('/api/studio/companions/');
+      if (!isLocalCompanionRoute) {
+        const webCtx = getWebAuthContext(req, pathname);
+        if (!webCtx.ok) {
+          if (webCtx.controlDenied) {
+            return sendJson(res, 403, {
+              ok: false,
+              code: 'CONTROL_PERMISSION_REQUIRED',
+              targetNodeId: config.nodeId,
+              targetNodeName: config.nodeName,
+              error: `Máy "${config.nodeName}" chưa cấp quyền điều khiển cho máy này. Hãy bấm "Xin cấp quyền truy cập" và nhập Mã PIN điều khiển của máy đó.`
+            });
+          }
+          return sendJson(res, 401, {
+            error: 'Vui lòng đăng nhập mật khẩu để truy cập TunLink.',
+            code: 'AUTH_REQUIRED'
           });
         }
-        return sendJson(res, 401, {
-          error: 'Vui lòng đăng nhập mật khẩu để truy cập TunLink.',
-          code: 'AUTH_REQUIRED'
-        });
       }
 
       // Slot assignment management (/1, /2, /3...)
@@ -13068,6 +13257,84 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, rpcRes);
       }
 
+      // === TUNLINK STUDIO PRODUCTS & MCP GATEWAY (/api/mcp*, /api/studio/*) ===
+      if (req.method === 'GET' && pathname === '/api/mcp/manifest') {
+        return sendJson(res, 200, {
+          ok: true,
+          protocolVersion: '2024-11-05',
+          server: { name: 'tunlink-mcp-server', version: APP_VERSION },
+          products: STUDIO_PRODUCTS,
+          tools: TUNLINK_MCP_TOOLS
+        });
+      }
+      if (req.method === 'POST' && pathname === '/api/mcp') {
+        const body = await readJsonBody(req);
+        const ctx = await buildTunLinkMcpCtx();
+        const rpcRes = await handleTunLinkMcpRpc({ body, ctx });
+        return sendJson(res, 200, rpcRes);
+      }
+      if (req.method === 'GET' && pathname === '/api/studio/overview') {
+        const [nodes, apps] = await Promise.all([
+          getLinkedNodes().catch(() => []),
+          detectLocalStudioApps().catch(() => [])
+        ]);
+        return sendJson(res, 200, {
+          ok: true,
+          appVersion: APP_VERSION,
+          hubNode: { nodeId: config.nodeId, nodeName: config.nodeName },
+          products: STUDIO_PRODUCTS,
+          localApps: apps,
+          companions: studioCompanions.listCompanions(),
+          recentJobs: studioCompanions.listJobs({ limit: 30 }),
+          nodes: nodes.map((n) => ({
+            nodeId: n.nodeId,
+            nodeName: n.nodeName,
+            isSelf: Boolean(n.isSelf),
+            online: Boolean(n.online),
+            platform: n.platform,
+            gpu: n.gpu?.name || '',
+            vramGb: n.gpu?.vramGb || 0,
+            ramGb: n.ram?.totalGb || 0,
+            preferredLocalEngine: n.preferredLocalEngine || 'auto',
+            activeEngine: n.basalt?.available ? 'basalt' : (n.magnitude?.available ? 'magnitude' : (n.strata?.available ? 'strata' : (n.ollama?.available ? 'ollama' : 'none')))
+          }))
+        });
+      }
+      if (req.method === 'GET' && pathname === '/api/studio/bridge/download') {
+        const bridgePath = path.join(ROOT_DIR, 'scripts', 'tunlink-studio-bridge.mjs');
+        if (!fs.existsSync(bridgePath)) {
+          return sendJson(res, 404, { ok: false, error: 'Không tìm thấy file tunlink-studio-bridge.mjs.' });
+        }
+        const raw = fs.readFileSync(bridgePath);
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="tunlink-studio-bridge.mjs"',
+          'Content-Length': raw.length,
+          'Cache-Control': 'no-store'
+        });
+        return res.end(raw);
+      }
+      if (pathname === '/api/studio/companions/register' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, { ok: true, companion: studioCompanions.registerCompanion(body || {}) });
+      }
+      if (pathname.startsWith('/api/studio/companions/')) {
+        const parts = pathname.slice('/api/studio/companions/'.length).split('/').filter(Boolean);
+        const companionId = decodeURIComponent(parts[0] || '');
+        if (parts[1] === 'heartbeat' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, { ok: true, companion: studioCompanions.heartbeatCompanion(companionId, body || {}) });
+        }
+        if (parts[1] === 'jobs' && parts.length === 2 && req.method === 'GET') {
+          return sendJson(res, 200, { ok: true, jobs: studioCompanions.claimPendingJobs(companionId) });
+        }
+        if (parts[1] === 'jobs' && parts[3] === 'result' && req.method === 'POST') {
+          const jobId = decodeURIComponent(parts[2] || '');
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, { ok: true, job: studioCompanions.completeJob(companionId, jobId, body || {}) });
+        }
+      }
+
       // Download portable .rdp connection file (works for ANY OS / remote browser viewer / Hub / peer!)
       if (req.method === 'GET' && pathname === '/api/mesh/remote/rdp-file') {
         const nodeId = url.searchParams.get('nodeId') || config.nodeId;
@@ -18051,6 +18318,15 @@ async function handleRequest(req, res) {
         ['/chat', 'chat.html'],
         ['/chat/', 'chat.html'],
         ['/chat.html', 'chat.html'],
+        ['/products', 'products.html'],
+        ['/products/', 'products.html'],
+        ['/products/video', 'products.html'],
+        ['/products/game', 'products.html'],
+        ['/products/admin', 'products.html'],
+        ['/products/bridge', 'products.html'],
+        ['/products.html', 'products.html'],
+        ['/products.js', 'products.js'],
+        ['/products.css', 'products.css'],
         ['/models/discover', 'discover-models.html'],
         ['/models/discover/', 'discover-models.html'],
         ['/discover-models', 'discover-models.html'],
@@ -18120,7 +18396,9 @@ async function handleRequest(req, res) {
           ? path.join(PUBLIC_DIR, 'chat.html')
           : (browserSlot.restPath === '/models/discover' || browserSlot.restPath === '/models/discover/')
             ? path.join(PUBLIC_DIR, 'discover-models.html')
-            : path.join(PUBLIC_DIR, 'index.html');
+            : (browserSlot.restPath === '/products' || browserSlot.restPath.startsWith('/products/'))
+              ? path.join(PUBLIC_DIR, 'products.html')
+              : path.join(PUBLIC_DIR, 'index.html');
         return serveStaticAsset(htmlFile);
       }
 

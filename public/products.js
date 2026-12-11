@@ -1,0 +1,608 @@
+'use strict';
+
+(function () {
+  let rpcSeq = 1;
+  let overviewState = {
+    appVersion: '',
+    products: [],
+    nodes: [],
+    localApps: [],
+    companions: [],
+    recentJobs: []
+  };
+  let mcpManifest = { tools: [] };
+  const wireLog = [];
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById('studio-toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    clearTimeout(el._tm);
+    el._tm = setTimeout(() => el.classList.add('hidden'), 3400);
+  }
+
+  function recordWire(reqBody, resBody, elapsedMs) {
+    wireLog.unshift({
+      at: new Date().toLocaleTimeString('vi-VN'),
+      method: reqBody.method,
+      detail: reqBody.params?.name || reqBody.params?.uri || '',
+      elapsedMs,
+      req: reqBody,
+      res: resBody
+    });
+    if (wireLog.length > 35) wireLog.length = 35;
+    const cnt = document.getElementById('wirelog-count');
+    if (cnt) cnt.textContent = String(wireLog.length);
+    const host = document.getElementById('wirelog-entries');
+    if (host) {
+      host.innerHTML = wireLog
+        .map((w) => `
+          <div class="wirelog-entry">
+            <div><strong>[${esc(w.at)}] → ${esc(w.method)} ${esc(w.detail)}</strong> (${w.elapsedMs}ms)</div>
+            <div style="color:#94a3b8;">req: ${esc(JSON.stringify(w.req))}</div>
+            <div style="color:${w.res?.error || w.res?.result?.isError ? '#fca5a5' : '#86efac'};">res: ${esc(JSON.stringify(w.res).slice(0, 420))}</div>
+          </div>`)
+        .join('');
+    }
+  }
+
+  async function callMcp(method, params = {}) {
+    const reqBody = { jsonrpc: '2.0', id: rpcSeq++, method, params };
+    const t0 = performance.now();
+    const res = await fetch('/api/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(reqBody)
+    });
+    const data = await res.json().catch(() => ({ error: { message: `HTTP ${res.status}` } }));
+    const elapsedMs = Math.max(1, Math.round(performance.now() - t0));
+    recordWire(reqBody, data, elapsedMs);
+    if (res.status === 401) {
+      showToast('🔒 Phiên TunLink đã hết hạn — hãy đăng nhập ở Trang chủ trước.');
+      throw new Error('AUTH_REQUIRED');
+    }
+    if (data.error) throw new Error(data.error.message || 'MCP error');
+    return data.result;
+  }
+
+  function extractStructured(mcpResult) {
+    if (mcpResult?.structuredContent) return mcpResult.structuredContent;
+    const txt = mcpResult?.content?.[0]?.text || '{}';
+    try { return JSON.parse(txt); } catch { return { text: txt }; }
+  }
+
+  function resolveViewFromPath(pathname = window.location.pathname) {
+    const clean = String(pathname || '').replace(/^\/\d+(?=\/|$)/, '').replace(/\/+$/, '');
+    if (clean === '/products/video') return 'video';
+    if (clean === '/products/game') return 'game';
+    if (clean === '/products/admin') return 'admin';
+    if (clean === '/products/bridge') return 'bridge';
+    return 'launcher';
+  }
+
+  function navigateProduct(viewId, { pushState = true } = {}) {
+    const valid = ['launcher', 'video', 'game', 'admin', 'bridge'].includes(viewId) ? viewId : 'launcher';
+    document.querySelectorAll('.studio-view').forEach((v) => {
+      v.classList.toggle('hidden', v.id !== `view-${valid}`);
+    });
+    document.querySelectorAll('.studio-nav-link[data-product-nav]').forEach((a) => {
+      a.classList.toggle('active', a.getAttribute('data-product-nav') === valid);
+    });
+    if (pushState) {
+      const prefixMatch = window.location.pathname.match(/^(\/\d+)(?=\/)/);
+      const slotPrefix = prefixMatch ? prefixMatch[1] : '';
+      const nextPath = valid === 'launcher' ? `${slotPrefix}/products` : `${slotPrefix}/products/${valid}`;
+      if (window.location.pathname !== nextPath) {
+        window.history.pushState({ viewId: valid }, '', nextPath);
+      }
+    }
+    if (valid === 'video') refreshStudioAppsForView('video');
+    if (valid === 'game') refreshStudioAppsForView('game');
+    if (valid === 'admin') renderAdminNodesGrid();
+    if (valid === 'bridge') renderBridgeHub();
+  }
+
+  function populateNodeSelects() {
+    const nodes = (overviewState.nodes || []).filter((n) => n.online);
+    const optsHtml = nodes.length > 0
+      ? nodes.map((n) => `<option value="${esc(n.nodeId)}">${n.isSelf ? '⭐ ' : ''}${esc(n.nodeName)} • ${esc(n.gpu || 'CPU')} (${esc(n.activeEngine)})</option>`).join('')
+      : '<option value="">Máy hiện tại (Local)</option>';
+    for (const selId of ['video-node-select', 'game-node-select', 'admin-node-select']) {
+      const sel = document.getElementById(selId);
+      if (!sel) continue;
+      const prev = sel.value;
+      sel.innerHTML = optsHtml;
+      if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+    }
+  }
+
+  function renderLauncher() {
+    const verEl = document.getElementById('launcher-version-tag');
+    if (verEl && overviewState.appVersion) verEl.textContent = `MCP v${overviewState.appVersion}`;
+    const onlineNodes = (overviewState.nodes || []).filter((n) => n.online).length;
+    const onlineBridges = (overviewState.companions || []).filter((c) => c.online).length;
+    const installedApps = (overviewState.localApps || []).filter((a) => a.installed).length;
+
+    const pill = document.getElementById('mcp-status-pill');
+    if (pill) pill.textContent = `🟢 MCP Ready • ${onlineNodes} máy online`;
+    const sNodes = document.getElementById('stat-mcp-nodes');
+    const sBr = document.getElementById('stat-mcp-bridges');
+    const sTools = document.getElementById('stat-mcp-tools');
+    const sApps = document.getElementById('stat-mcp-apps');
+    if (sNodes) sNodes.textContent = `${onlineNodes}/${(overviewState.nodes || []).length}`;
+    if (sBr) sBr.textContent = `${onlineBridges} online`;
+    if (sTools) sTools.textContent = `${(mcpManifest.tools || []).length} tools`;
+    if (sApps) sApps.textContent = `${installedApps}/${(overviewState.localApps || []).length}`;
+
+    const grid = document.getElementById('launcher-products-grid');
+    if (!grid) return;
+    grid.innerHTML = (overviewState.products || []).map((p) => {
+      const toolsHtml = (p.mcpTools || []).map((t) => `<span class="mcp-chip">${esc(t)}</span>`).join('');
+      const featsHtml = (p.features || []).map((f) => `<li>${esc(f)}</li>`).join('');
+      return `
+        <article class="product-card" style="--card-accent:${esc(p.accent || '#3b82f6')};">
+          <div>
+            <div class="product-card-top">
+              <div class="product-card-ic">${esc(p.icon || '🚀')}</div>
+              <span class="studio-tag">${esc(p.badge || 'MCP')}</span>
+            </div>
+            <h3>${esc(p.name)}</h3>
+            <p>${esc(p.tagline)}</p>
+          </div>
+          <ul class="product-features">${featsHtml}</ul>
+          <div class="product-tools-row">${toolsHtml}</div>
+          <div>
+            <a href="${esc(p.path)}" class="studio-btn studio-btn-primary" style="width:100%;justify-content:center;" data-product-nav="${esc(p.id)}">Mở ${esc(p.shortName || p.name)} →</a>
+          </div>
+        </article>`;
+    }).join('');
+  }
+
+  async function refreshStudioAppsForView(kind) {
+    const stripId = kind === 'video' ? 'video-apps-strip' : 'game-apps-strip';
+    const nodeId = document.getElementById(kind === 'video' ? 'video-node-select' : 'game-node-select')?.value || '';
+    const host = document.getElementById(stripId);
+    if (!host) return;
+    try {
+      const res = await callMcp('tools/call', {
+        name: 'tunlink_detect_studio_apps',
+        arguments: { nodeId }
+      });
+      const out = extractStructured(res);
+      const apps = (out.apps || []).filter((a) => kind === 'video' ? ['video', 'game'].includes(a.category) : ['game', 'admin'].includes(a.category));
+      const onlineBridges = (out.companions || []).filter((c) => c.online).length;
+      host.innerHTML = `<span class="app-badge ${onlineBridges > 0 ? 'is-ok' : 'is-miss'}">🌉 Studio Bridge: ${onlineBridges > 0 ? `${onlineBridges} online` : 'Chưa kết nối (dùng Local MCP)'}</span>`
+        + apps.map((a) => `<span class="app-badge ${a.installed ? 'is-ok' : 'is-miss'}" title="${esc(a.version || 'Chưa cài')}">${a.installed ? '✅' : '⚪'} ${esc(a.name)}</span>`).join('');
+    } catch {}
+  }
+
+  function renderAdminNodesGrid() {
+    const host = document.getElementById('admin-nodes-grid');
+    if (!host) return;
+    const nodes = overviewState.nodes || [];
+    if (nodes.length === 0) {
+      host.innerHTML = '<div class="studio-muted-note">Chưa có máy nào trong Swarm.</div>';
+      return;
+    }
+    host.innerHTML = nodes.map((n) => `
+      <div class="admin-node-card ${n.online ? '' : 'is-off'}">
+        <div class="studio-card-head">
+          <strong>${n.isSelf ? '⭐ ' : ''}${esc(n.nodeName)}</strong>
+          <span class="studio-tag">${n.online ? '🟢 Online' : '⚫ Offline'}</span>
+        </div>
+        <div class="studio-muted-note">🎮 ${esc(n.gpu || 'CPU')} • RAM ${n.ramGb || 0} GB</div>
+        <div class="studio-muted-note">🤖 Engine: <code>${esc(n.activeEngine || 'none')}</code> (${esc(n.platform || '')})</div>
+      </div>`).join('');
+  }
+
+  function renderBridgeHub() {
+    const origin = window.location.origin;
+    const cmdEl = document.getElementById('bridge-run-cmd');
+    const cfgEl = document.getElementById('bridge-mcp-config');
+    if (cmdEl) {
+      cmdEl.textContent = [
+        '# Chạy trên cùng máy TunLink hoặc máy trong mạng:',
+        `node tunlink-studio-bridge.mjs --hub ${origin}`,
+        '',
+        '# Nếu chạy từ máy ngoài qua TunLink External API Key:',
+        `node tunlink-studio-bridge.mjs --hub ${origin} --token "<YOUR_TUNLINK_API_KEY>"`
+      ].join('\n');
+    }
+    if (cfgEl) {
+      cfgEl.textContent = JSON.stringify({
+        mcpServers: {
+          tunlink: {
+            url: `${origin}/v1/mcp`,
+            headers: { Authorization: 'Bearer <YOUR_TUNLINK_API_KEY>' }
+          }
+        }
+      }, null, 2);
+    }
+
+    const compHost = document.getElementById('bridge-companions-list');
+    const jobsHost = document.getElementById('bridge-jobs-list');
+    const pillEl = document.getElementById('bridge-online-pill');
+    const companions = overviewState.companions || [];
+    const onlineCount = companions.filter((c) => c.online).length;
+    if (pillEl) pillEl.textContent = `${onlineCount} online`;
+    if (compHost) {
+      compHost.innerHTML = companions.length === 0
+        ? '<div class="studio-muted-note">Chưa có Studio Bridge nào kết nối. Bấm "⬇️ Tải tunlink-studio-bridge.mjs" và chạy lệnh bên phải để ghép máy render Blender/FFmpeg.</div>'
+        : companions.map((c) => `
+          <div class="bridge-item">
+            <div class="studio-card-head">
+              <strong>🌉 ${esc(c.name)} (${esc(c.platform)})</strong>
+              <span class="studio-tag">${c.online ? '🟢 Online' : `⚫ ${c.lastSeenSecAgo}s ago`}</span>
+            </div>
+            <div class="studio-muted-note">🎮 ${esc(c.gpu || 'CPU')} • App cài: ${(c.apps || []).filter((a) => a.installed).map((a) => esc(a.name)).join(', ') || 'Chưa phát hiện'}</div>
+          </div>`).join('');
+    }
+    const jobs = overviewState.recentJobs || [];
+    if (jobsHost) {
+      jobsHost.innerHTML = jobs.length === 0
+        ? '<div class="studio-muted-note">Chưa có job Bridge nào được gửi.</div>'
+        : jobs.slice(0, 12).map((j) => `
+          <div class="bridge-item">
+            <div class="studio-card-head">
+              <strong>${esc(j.app)}.${esc(j.action)} (${esc(j.product)})</strong>
+              <span class="studio-tag">${esc(j.status)}</span>
+            </div>
+            <div class="studio-muted-note">${esc((j.stdout || j.error || j.createdAt || '').slice(0, 120))}</div>
+          </div>`).join('');
+    }
+
+    const toolSel = document.getElementById('mcp-test-tool');
+    if (toolSel && mcpManifest.tools?.length) {
+      const prev = toolSel.value;
+      toolSel.innerHTML = mcpManifest.tools.map((t) => `<option value="${esc(t.name)}">${esc(t.name)}</option>`).join('');
+      if (prev) toolSel.value = prev;
+    }
+  }
+
+  async function refreshOverview() {
+    const [ovRes, mfRes] = await Promise.all([
+      fetch('/api/studio/overview', { cache: 'no-store' }),
+      fetch('/api/mcp/manifest', { cache: 'no-store' })
+    ]);
+    if (ovRes.ok) overviewState = await ovRes.json();
+    if (mfRes.ok) mcpManifest = await mfRes.json();
+    populateNodeSelects();
+    renderLauncher();
+    const curView = resolveViewFromPath();
+    if (curView === 'admin') renderAdminNodesGrid();
+    if (curView === 'bridge') renderBridgeHub();
+  }
+
+  function wireActions() {
+    document.body.addEventListener('click', (e) => {
+      const navLink = e.target.closest?.('[data-product-nav]');
+      if (navLink) {
+        e.preventDefault();
+        navigateProduct(navLink.getAttribute('data-product-nav') || 'launcher');
+      }
+    });
+    window.addEventListener('popstate', () => {
+      navigateProduct(resolveViewFromPath(), { pushState: false });
+    });
+
+    document.getElementById('btn-toggle-wirelog')?.addEventListener('click', () => {
+      document.getElementById('wirelog-drawer')?.classList.toggle('hidden');
+    });
+    document.getElementById('btn-close-wirelog')?.addEventListener('click', () => {
+      document.getElementById('wirelog-drawer')?.classList.add('hidden');
+    });
+    document.getElementById('btn-clear-wirelog')?.addEventListener('click', () => {
+      wireLog.length = 0;
+      const cnt = document.getElementById('wirelog-count');
+      if (cnt) cnt.textContent = '0';
+      const host = document.getElementById('wirelog-entries');
+      if (host) host.innerHTML = '<div class="studio-muted-note">Đã xóa log.</div>';
+    });
+
+    // VIDEO STUDIO
+    document.getElementById('btn-video-refresh-apps')?.addEventListener('click', () => refreshStudioAppsForView('video'));
+    document.getElementById('btn-video-gen-script')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const promptText = document.getElementById('video-prompt')?.value?.trim() || '';
+      if (!promptText) return showToast('⚠️ Nhập ý tưởng video trước.');
+      const style = document.getElementById('video-style')?.value || 'tech-cinematic';
+      const duration = document.getElementById('video-duration')?.value || '60 giây';
+      const nodeId = document.getElementById('video-node-select')?.value || '';
+      const outEl = document.getElementById('video-ai-output');
+      btn.disabled = true;
+      if (outEl) outEl.textContent = '⏳ Đang gọi MCP tunlink_ai_generate...';
+      try {
+        const res = await callMcp('tools/call', {
+          name: 'tunlink_ai_generate',
+          arguments: {
+            product: 'video',
+            nodeId,
+            systemPrompt: 'Bạn là Đạo diễn Video AI chuyên nghiệp. Trả về kịch bản rõ ràng gồm: Tiêu đề, Hook 3 giây đầu, Bảng phân cảnh (Cảnh | Hình ảnh/Camera | Lời thoại Voice-over | Gợi ý FFmpeg/Blender).',
+            prompt: `Phong cách: ${style}. Thời lượng: ${duration}.\nÝ tưởng: ${promptText}`
+          }
+        });
+        const data = extractStructured(res);
+        if (outEl) outEl.textContent = data.reply || JSON.stringify(data, null, 2);
+      } catch (err) {
+        if (outEl) outEl.textContent = `❌ ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    document.getElementById('btn-video-copy-script')?.addEventListener('click', async () => {
+      const txt = document.getElementById('video-ai-output')?.textContent || '';
+      await navigator.clipboard?.writeText(txt).catch(() => {});
+      showToast('📋 Đã copy kịch bản Video!');
+    });
+    document.querySelectorAll('[data-video-preset]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const p = b.getAttribute('data-video-preset');
+        const cmdEl = document.getElementById('video-cmd-input');
+        const map = {
+          'ffmpeg-check': 'ffmpeg -version | head -n 4',
+          'blender-ver': 'blender --version 2>/dev/null || echo "Chưa cài Blender trên máy này"',
+          'gpu-enc': 'nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>/dev/null; ffmpeg -hide_banner -encoders 2>/dev/null | grep -i nvenc || true'
+        };
+        if (p === 'tts-sample') {
+          document.getElementById('btn-video-run-tts')?.click();
+          return;
+        }
+        if (cmdEl && map[p]) cmdEl.value = map[p];
+        document.getElementById('btn-video-run-cmd')?.click();
+      });
+    });
+    document.getElementById('btn-video-run-tts')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const text = document.getElementById('video-tts-text')?.value?.trim() || '';
+      const voice = document.getElementById('video-tts-voice')?.value || 'vi-VN-HoaiMyNeural';
+      const outEl = document.getElementById('video-run-output');
+      btn.disabled = true;
+      if (outEl) outEl.textContent = '⏳ Đang gửi Edge-TTS qua TunLink MCP...';
+      try {
+        const res = await callMcp('tools/call', {
+          name: 'tunlink_companion_dispatch',
+          arguments: { product: 'video', app: 'edge-tts', action: 'speak', args: { text, voice } }
+        });
+        const data = extractStructured(res);
+        if (outEl) outEl.textContent = JSON.stringify(data, null, 2);
+      } catch (err) {
+        if (outEl) outEl.textContent = `❌ ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    document.getElementById('btn-video-run-cmd')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const command = document.getElementById('video-cmd-input')?.value?.trim() || '';
+      const nodeId = document.getElementById('video-node-select')?.value || '';
+      const outEl = document.getElementById('video-run-output');
+      btn.disabled = true;
+      if (outEl) outEl.textContent = '⏳ Đang chạy lệnh qua MCP tunlink_run_command...';
+      try {
+        const res = await callMcp('tools/call', {
+          name: 'tunlink_run_command',
+          arguments: { nodeId, command }
+        });
+        const data = extractStructured(res);
+        if (outEl) outEl.textContent = data.stdout || data.stderr || data.error || JSON.stringify(data, null, 2);
+      } catch (err) {
+        if (outEl) outEl.textContent = `❌ ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // GAME & 3D STUDIO
+    document.getElementById('btn-game-refresh-apps')?.addEventListener('click', () => refreshStudioAppsForView('game'));
+    document.getElementById('btn-game-generate')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const mode = document.getElementById('game-mode')?.value || 'bpy';
+      const promptText = document.getElementById('game-prompt')?.value?.trim() || '';
+      if (!promptText) return showToast('⚠️ Mô tả ý tưởng game / scene 3D trước.');
+      const nodeId = document.getElementById('game-node-select')?.value || '';
+      const outEl = document.getElementById('game-ai-output');
+      const sysMap = {
+        bpy: 'Bạn là Kỹ sư Blender 3D Python (bpy) cho Blender 4.x. Chỉ viết code Python sạch, chạy headless `blender -b --python` để tạo mesh, material, ánh sáng & camera. Luôn in log tiến độ.',
+        gdd: 'Bạn là Lead Game Designer. Viết GDD súc tích: Core Loop, Hệ thống Gameplay, Chỉ số cân bằng, Asset 3D cần tạo trong Blender.',
+        gdscript: 'Bạn là Senior Godot 4 Developer. Viết mã GDScript 2.0 chuẩn kiểu tĩnh, dễ gắn vào Node.',
+        threejs: 'Bạn là Senior WebGL / Three.js Engineer. Viết code ES module sạch, 60fps, có ánh sáng và OrbitControls.'
+      };
+      btn.disabled = true;
+      if (outEl) outEl.textContent = '⏳ Đang gọi MCP tunlink_ai_generate...';
+      try {
+        const res = await callMcp('tools/call', {
+          name: 'tunlink_ai_generate',
+          arguments: { product: 'game', nodeId, systemPrompt: sysMap[mode] || sysMap.bpy, prompt: promptText }
+        });
+        const data = extractStructured(res);
+        if (outEl) outEl.textContent = data.reply || JSON.stringify(data, null, 2);
+      } catch (err) {
+        if (outEl) outEl.textContent = `❌ ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    document.getElementById('btn-game-push-to-blender')?.addEventListener('click', () => {
+      const raw = document.getElementById('game-ai-output')?.textContent || '';
+      const match = raw.match(/```(?:python|py)?\s*\n([\s\S]*?)```/i);
+      const code = (match ? match[1] : raw).trim();
+      const inp = document.getElementById('game-bpy-script');
+      if (inp && code) inp.value = code;
+      showToast('📥 Đã chuyển script sang ô Blender Runner!');
+    });
+    document.getElementById('btn-game-sample-bpy')?.addEventListener('click', () => {
+      const inp = document.getElementById('game-bpy-script');
+      if (inp) {
+        inp.value = [
+          'import bpy',
+          '',
+          'bpy.ops.wm.read_factory_settings(use_empty=True)',
+          'bpy.ops.mesh.primitive_cube_add(size=2.0, location=(0, 0, 1.0))',
+          'cube = bpy.context.active_object',
+          'cube.name = "TunLinkStarterCube"',
+          'scene = bpy.context.scene',
+          'print("SCENE:", scene.name, "ENGINE:", scene.render.engine, "OBJ:", cube.name)'
+        ].join('\n');
+      }
+      showToast('📦 Đã nạp mẫu Blender bpy!');
+    });
+    document.getElementById('btn-game-check-blender')?.addEventListener('click', async () => {
+      const outEl = document.getElementById('game-run-output');
+      if (outEl) outEl.textContent = '⏳ Đang kiểm tra Blender via MCP...';
+      try {
+        const res = await callMcp('tools/call', {
+          name: 'tunlink_companion_dispatch',
+          arguments: { product: 'game', app: 'blender', action: 'version', args: {} }
+        });
+        if (outEl) outEl.textContent = JSON.stringify(extractStructured(res), null, 2);
+      } catch (err) {
+        if (outEl) outEl.textContent = `❌ ${err.message}`;
+      }
+    });
+    document.getElementById('btn-game-check-godot')?.addEventListener('click', async () => {
+      const outEl = document.getElementById('game-run-output');
+      if (outEl) outEl.textContent = '⏳ Đang kiểm tra Godot via MCP...';
+      try {
+        const res = await callMcp('tools/call', {
+          name: 'tunlink_companion_dispatch',
+          arguments: { product: 'game', app: 'godot', action: 'version', args: {} }
+        });
+        if (outEl) outEl.textContent = JSON.stringify(extractStructured(res), null, 2);
+      } catch (err) {
+        if (outEl) outEl.textContent = `❌ ${err.message}`;
+      }
+    });
+    document.getElementById('btn-game-run-blender')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const script = document.getElementById('game-bpy-script')?.value || '';
+      const outEl = document.getElementById('game-run-output');
+      btn.disabled = true;
+      if (outEl) outEl.textContent = '⏳ Đang gửi Python script tới Blender via MCP / Studio Bridge...';
+      try {
+        const res = await callMcp('tools/call', {
+          name: 'tunlink_companion_dispatch',
+          arguments: { product: 'game', app: 'blender', action: 'run_python', args: { script } }
+        });
+        const data = extractStructured(res);
+        if (outEl) outEl.textContent = data.stdout || data.stderr || JSON.stringify(data, null, 2);
+        await refreshOverview();
+      } catch (err) {
+        if (outEl) outEl.textContent = `❌ ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // ADMIN STUDIO
+    document.getElementById('btn-admin-refresh-fleet')?.addEventListener('click', async () => {
+      await callMcp('tools/call', { name: 'tunlink_list_nodes', arguments: {} }).catch(() => {});
+      await refreshOverview();
+      showToast('✅ Đã làm mới trạng thái Swarm via MCP!');
+    });
+    document.getElementById('btn-admin-ask')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const promptText = document.getElementById('admin-prompt')?.value?.trim() || '';
+      if (!promptText) return showToast('⚠️ Nhập câu hỏi hoặc log cần phân tích.');
+      const nodeId = document.getElementById('admin-node-select')?.value || '';
+      const outEl = document.getElementById('admin-ai-output');
+      btn.disabled = true;
+      if (outEl) outEl.textContent = '⏳ Đang gọi AI Sysadmin via MCP...';
+      try {
+        const res = await callMcp('tools/call', {
+          name: 'tunlink_ai_generate',
+          arguments: {
+            product: 'admin',
+            nodeId,
+            systemPrompt: 'Bạn là Senior SRE / Linux Sysadmin Copilot. Chẩn đoán ngắn gọn nguyên nhân gốc rễ, liệt kê lệnh kiểm chứng an toàn và bước khắc phục.',
+            prompt: promptText
+          }
+        });
+        const data = extractStructured(res);
+        if (outEl) outEl.textContent = data.reply || JSON.stringify(data, null, 2);
+      } catch (err) {
+        if (outEl) outEl.textContent = `❌ ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    document.querySelectorAll('[data-ops-cmd]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const inp = document.getElementById('admin-cmd-input');
+        if (inp) inp.value = b.getAttribute('data-ops-cmd') || '';
+        document.getElementById('btn-admin-run-cmd')?.click();
+      });
+    });
+    document.getElementById('btn-admin-run-cmd')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const command = document.getElementById('admin-cmd-input')?.value?.trim() || '';
+      const nodeId = document.getElementById('admin-node-select')?.value || '';
+      const outEl = document.getElementById('admin-cmd-output');
+      btn.disabled = true;
+      if (outEl) outEl.textContent = '⏳ Đang thực thi qua MCP tunlink_run_command...';
+      try {
+        const res = await callMcp('tools/call', {
+          name: 'tunlink_run_command',
+          arguments: { nodeId, command }
+        });
+        const data = extractStructured(res);
+        if (outEl) outEl.textContent = data.stdout || data.stderr || data.error || JSON.stringify(data, null, 2);
+      } catch (err) {
+        if (outEl) outEl.textContent = `❌ ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // STUDIO BRIDGE & MCP PLAYGROUND
+    document.getElementById('btn-bridge-refresh')?.addEventListener('click', refreshOverview);
+    document.getElementById('btn-copy-bridge-cmd')?.addEventListener('click', async () => {
+      const txt = document.getElementById('bridge-run-cmd')?.textContent || '';
+      await navigator.clipboard?.writeText(txt).catch(() => {});
+      showToast('📋 Đã copy lệnh chạy TunLink Studio Bridge!');
+    });
+    document.getElementById('btn-mcp-test-run')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const name = document.getElementById('mcp-test-tool')?.value || 'tunlink_list_nodes';
+      const rawArgs = document.getElementById('mcp-test-args')?.value?.trim() || '{}';
+      const outEl = document.getElementById('mcp-test-output');
+      let args = {};
+      try { args = JSON.parse(rawArgs); } catch {
+        return showToast('❌ Arguments phải là JSON hợp lệ.');
+      }
+      btn.disabled = true;
+      try {
+        const res = await callMcp('tools/call', { name, arguments: args });
+        if (outEl) outEl.textContent = JSON.stringify(res, null, 2);
+      } catch (err) {
+        if (outEl) outEl.textContent = `❌ ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  async function init() {
+    wireActions();
+    navigateProduct(resolveViewFromPath(), { pushState: false });
+    await refreshOverview().catch((err) => {
+      const pill = document.getElementById('mcp-status-pill');
+      if (pill) pill.textContent = `⚠️ ${err.message || 'Chưa kết nối MCP'}`;
+    });
+    await callMcp('initialize', {
+      protocolVersion: '2024-11-05',
+      clientInfo: { name: 'tunlink-studio-web', version: '1.0.0' }
+    }).catch(() => {});
+  }
+
+  init();
+})();

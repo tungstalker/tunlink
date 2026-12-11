@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TunLink Studio Hub — Sản phẩm khác (MCP)</title>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/products.css" />
+</head>
+<body>
+  <div class="studio-app" id="studio-app">
+    <header class="studio-topbar">
+      <div class="studio-topbar-left">
+        <a href="/products" class="studio-brand" data-product-nav="launcher">
+          <span class="studio-brand-mark">🚀</span>
+          <div>
+            <strong>TunLink Studio Hub</strong>
+            <span class="studio-brand-sub">Ứng dụng độc lập dùng TunLink làm MCP Server</span>
+          </div>
+        </a>
+        <nav class="studio-nav" aria-label="Chuyển đổi Sản phẩm">
+          <a href="/products" class="studio-nav-link active" data-product-nav="launcher">✨ Tổng quan</a>
+          <a href="/products/video" class="studio-nav-link" data-product-nav="video">🎬 Video Studio</a>
+          <a href="/products/game" class="studio-nav-link" data-product-nav="game">🎮 Game &amp; 3D</a>
+          <a href="/products/admin" class="studio-nav-link" data-product-nav="admin">🛡️ Quản trị</a>
+          <a href="/products/bridge" class="studio-nav-link" data-product-nav="bridge">🌉 Studio Bridge</a>
+        </nav>
+      </div>
+      <div class="studio-topbar-right">
+        <span id="mcp-status-pill" class="studio-pill">🟡 Đang kết nối MCP...</span>
+        <button type="button" id="btn-toggle-wirelog" class="studio-btn studio-btn-ghost">📡 MCP Log (<span id="wirelog-count">0</span>)</button>
+        <a href="/" class="studio-btn studio-btn-outline">← Về TunLink</a>
+      </div>
+    </header>
+
+    <main class="studio-main">
+      <!-- VIEW 1: PRODUCT LAUNCHER -->
+      <section id="view-launcher" class="studio-view">
+        <div class="launcher-hero">
+          <div class="launcher-hero-text">
+            <span class="studio-kicker">MCP ARCHITECTURE • MODEL CONTEXT PROTOCOL</span>
+            <h1>Sản phẩm chuyên biệt chạy trên nền TunLink MCP</h1>
+            <p>
+              Mỗi sản phẩm bên dưới là một không gian làm việc riêng biệt theo đúng chủ đề của nó — giao tiếp với cụm máy tính, GPU Local AI và ứng dụng ngoài (<strong>Blender, FFmpeg, Edge-TTS, Godot, OBS</strong>) thông qua giao thức chuẩn <code>JSON-RPC 2.0 MCP</code> tại <code>/api/mcp</code> và phần mềm vệ tinh <strong>TunLink Studio Bridge</strong>.
+            </p>
+            <div class="launcher-hero-actions">
+              <a href="/products/video" class="studio-btn studio-btn-primary" data-product-nav="video">🎬 Mở Video Studio</a>
+              <a href="/products/game" class="studio-btn studio-btn-outline" data-product-nav="game">🎮 Mở Game &amp; 3D Studio</a>
+              <a href="/products/admin" class="studio-btn studio-btn-outline" data-product-nav="admin">🛡️ Mở Quản trị Ops</a>
+              <a href="/products/bridge" class="studio-btn studio-btn-amber" data-product-nav="bridge">🌉 Tải Studio Bridge</a>
+            </div>
+          </div>
+          <div class="launcher-mcp-card">
+            <div class="studio-card-head">
+              <strong>🔌 Kết nối MCP Live</strong>
+              <span id="launcher-version-tag" class="studio-tag">v...</span>
+            </div>
+            <div id="launcher-cluster-summary" class="mcp-summary-grid">
+              <div class="mcp-stat"><span>Máy Swarm</span><strong id="stat-mcp-nodes">-</strong></div>
+              <div class="mcp-stat"><span>Studio Bridge</span><strong id="stat-mcp-bridges">-</strong></div>
+              <div class="mcp-stat"><span>Công cụ MCP</span><strong id="stat-mcp-tools">-</strong></div>
+              <div class="mcp-stat"><span>App cài sẵn</span><strong id="stat-mcp-apps">-</strong></div>
+            </div>
+            <div class="studio-muted-note">
+              Sản phẩm ngoài (Cursor, Claude, App tự viết) có thể gọi <code>POST /v1/mcp</code> với API Key từ TunLink.
+            </div>
+          </div>
+        </div>
+
+        <div id="launcher-products-grid" class="products-grid"></div>
+      </section>
+
+      <!-- VIEW 2: VIDEO STUDIO -->
+      <section id="view-video" class="studio-view hidden" data-accent="video">
+        <div class="studio-banner" style="--banner-accent:#f43f5e;">
+          <div>
+            <span class="studio-kicker">CHUYÊN ĐỀ LÀM VIDEO • MCP WORKSPACE</span>
+            <h2>🎬 TunLink Video Studio</h2>
+            <p>Lên kịch bản AI, dựng storyboard, lồng tiếng Edge-TTS, xử lý FFmpeg &amp; render chuỗi khung hình Blender thông qua TunLink MCP.</p>
+          </div>
+          <div class="studio-banner-controls">
+            <label class="studio-inline-field">
+              <span>Máy xử lý / Render</span>
+              <select id="video-node-select" class="studio-select"></select>
+            </label>
+            <button type="button" class="studio-btn studio-btn-outline" id="btn-video-refresh-apps">🔄 Quét app Video</button>
+          </div>
+        </div>
+
+        <div id="video-apps-strip" class="apps-strip"></div>
+
+        <div class="studio-split-grid">
+          <div class="studio-panel">
+            <div class="studio-card-head">
+              <strong>🎥 Đạo diễn AI &amp; Kịch bản Phân cảnh</strong>
+              <span class="studio-tag">MCP: tunlink_ai_generate</span>
+            </div>
+            <div class="studio-form-stack">
+              <label class="studio-field">
+                <span>Chủ đề &amp; ý tưởng Video</span>
+                <textarea id="video-prompt" rows="3" placeholder="VD: Video review công nghệ 60s giới thiệu AI chạy local không cần cloud, nhịp nhanh, có cảnh 3D mở đầu..."></textarea>
+              </label>
+              <div class="studio-form-row">
+                <label class="studio-field">
+                  <span>Phong cách</span>
+                  <select id="video-style" class="studio-select">
+                    <option value="tech-cinematic">Công nghệ &amp; Cinematic</option>
+                    <option value="short-viral">Short / TikTok / Reels 60s</option>
+                    <option value="tutorial">Hướng dẫn từng bước chi tiết</option>
+                    <option value="documentary">Phim tài liệu / Kể chuyện</option>
+                  </select>
+                </label>
+                <label class="studio-field">
+                  <span>Thời lượng mục tiêu</span>
+                  <input id="video-duration" type="text" class="studio-input" value="60 giây (8-10 phân cảnh)" />
+                </label>
+              </div>
+              <div class="studio-btn-row">
+                <button type="button" id="btn-video-gen-script" class="studio-btn studio-btn-primary">✨ Sinh Kịch bản &amp; Storyboard via MCP</button>
+                <button type="button" id="btn-video-copy-script" class="studio-btn studio-btn-ghost">📋 Copy kết quả</button>
+              </div>
+              <pre id="video-ai-output" class="studio-output">Chưa có kịch bản — nhập ý tưởng ở trên rồi bấm "Sinh Kịch bản" (MCP sẽ tự chọn GPU/Local AI mạnh nhất trong TunLink).</pre>
+            </div>
+          </div>
+
+          <div class="studio-panel">
+            <div class="studio-card-head">
+              <strong>🎞️ Pipeline Render &amp; Điều khiển App Ngoài</strong>
+              <span class="studio-tag">MCP: tunlink_companion_dispatch</span>
+            </div>
+            <div class="studio-preset-row">
+              <button type="button" class="studio-chip-btn" data-video-preset="ffmpeg-check">🔍 Kiểm tra FFmpeg &amp; Codec</button>
+              <button type="button" class="studio-chip-btn" data-video-preset="tts-sample">🗣️ Thử Edge-TTS Tiếng Việt</button>
+              <button type="button" class="studio-chip-btn" data-video-preset="blender-ver">🧊 Kiểm tra Blender VSE</button>
+              <button type="button" class="studio-chip-btn" data-video-preset="gpu-enc">⚡ Kiểm tra GPU NVENC</button>
+            </div>
+            <div class="studio-form-stack">
+              <label class="studio-field">
+                <span>Lời thoại cần lồng tiếng (Edge-TTS Tiếng Việt)</span>
+                <div class="studio-inline-input">
+                  <input id="video-tts-text" type="text" class="studio-input" value="Xin chào, đây là giọng đọc thử từ TunLink Video Studio qua MCP." />
+                  <select id="video-tts-voice" class="studio-select" style="max-width:195px;">
+                    <option value="vi-VN-HoaiMyNeural">HoaiMy (Nữ VN)</option>
+                    <option value="vi-VN-NamMinhNeural">NamMinh (Nam VN)</option>
+                    <option value="en-US-AriaNeural">Aria (EN)</option>
+                  </select>
+                  <button type="button" id="btn-video-run-tts" class="studio-btn studio-btn-amber">🎙️ Tạo MP3</button>
+                </div>
+              </label>
+              <label class="studio-field">
+                <span>Lệnh FFmpeg / Render kiểm tra qua MCP</span>
+                <div class="studio-inline-input">
+                  <input id="video-cmd-input" type="text" class="studio-input" value="ffmpeg -hide_banner -encoders | grep -i nvenc || ffmpeg -version | head -n 3" />
+                  <button type="button" id="btn-video-run-cmd" class="studio-btn studio-btn-primary">▶️ Chạy</button>
+                </div>
+              </label>
+              <pre id="video-run-output" class="studio-terminal">Sẵn sàng nhận lệnh từ Video Studio via TunLink MCP...</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: GAME & 3D STUDIO -->
+      <section id="view-game" class="studio-view hidden" data-accent="game">
+        <div class="studio-banner" style="--banner-accent:#a855f7;">
+          <div>
+            <span class="studio-kicker">CHUYÊN ĐỀ LÀM GAME &amp; 3D • BLENDER / GODOT MCP</span>
+            <h2>🎮 TunLink Game &amp; 3D Studio</h2>
+            <p>Thiết kế GDD, sinh mã Godot/Three.js và điều khiển trực tiếp <strong>Blender 3D (bpy)</strong> để tạo mesh, vật liệu và render scene.</p>
+          </div>
+          <div class="studio-banner-controls">
+            <label class="studio-inline-field">
+              <span>Máy Game / 3D Render</span>
+              <select id="game-node-select" class="studio-select"></select>
+            </label>
+            <button type="button" class="studio-btn studio-btn-outline" id="btn-game-refresh-apps">🔄 Quét Blender / Godot</button>
+          </div>
+        </div>
+
+        <div id="game-apps-strip" class="apps-strip"></div>
+
+        <div class="studio-split-grid">
+          <div class="studio-panel">
+            <div class="studio-card-head">
+              <strong>👾 AI Game Designer &amp; Blender Codegen</strong>
+              <span class="studio-tag">MCP: tunlink_ai_generate</span>
+            </div>
+            <div class="studio-form-stack">
+              <label class="studio-field">
+                <span>Chế độ sáng tạo</span>
+                <select id="game-mode" class="studio-select">
+                  <option value="bpy">🧊 Blender 3D Python Script (import bpy)</option>
+                  <option value="gdd">📘 Game Design Document (GDD &amp; Mechanics)</option>
+                  <option value="gdscript">🎮 Godot 4 GDScript Controller</option>
+                  <option value="threejs">🌐 Three.js / WebGL Interactive Scene</option>
+                </select>
+              </label>
+              <label class="studio-field">
+                <span>Mô tả asset, nhân vật hoặc cơ chế game</span>
+                <textarea id="game-prompt" rows="3" placeholder="VD: Tạo script Blender Python (bpy) dựng một tòa tháp sci-fi phát sáng neon trên nền tối, gắn camera và ánh sáng 3 điểm..."></textarea>
+              </label>
+              <div class="studio-btn-row">
+                <button type="button" id="btn-game-generate" class="studio-btn studio-btn-primary">✨ Sinh Thiết kế / Code via MCP</button>
+                <button type="button" id="btn-game-push-to-blender" class="studio-btn studio-btn-amber">📥 Đưa script sang Blender Runner</button>
+              </div>
+              <pre id="game-ai-output" class="studio-output">Chọn chế độ (Blender bpy / GDD / Godot / Three.js) rồi bấm "Sinh Thiết kế / Code".</pre>
+            </div>
+          </div>
+
+          <div class="studio-panel">
+            <div class="studio-card-head">
+              <strong>🧊 Điều khiển Blender 3D &amp; Godot qua Studio Bridge</strong>
+              <span class="studio-tag">MCP: tunlink_companion_dispatch</span>
+            </div>
+            <div class="studio-preset-row">
+              <button type="button" class="studio-chip-btn" id="btn-game-check-blender">🧊 Kiểm tra Blender Version</button>
+              <button type="button" class="studio-chip-btn" id="btn-game-check-godot">🎮 Kiểm tra Godot</button>
+              <button type="button" class="studio-chip-btn" id="btn-game-sample-bpy">📦 Nạp mẫu bpy Cube &amp; Render Info</button>
+            </div>
+            <div class="studio-form-stack">
+              <label class="studio-field">
+                <span>Script Blender Python (chạy headless `blender -b --python`)</span>
+                <textarea id="game-bpy-script" rows="6">import bpy
+import math
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=1.2, location=(0, 0, 1.2))
+obj = bpy.context.active_object
+obj.name = "TunLinkHeroCrystal"
+print("BLENDER_MCP_OK:", obj.name, "verts=", len(obj.data.vertices))</textarea>
+              </label>
+              <div class="studio-btn-row">
+                <button type="button" id="btn-game-run-blender" class="studio-btn studio-btn-primary">🚀 Chạy Script trên Blender (MCP / Bridge)</button>
+              </div>
+              <pre id="game-run-output" class="studio-terminal">Sẵn sàng gửi tác vụ tới Blender hoặc TunLink Studio Bridge...</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: ADMIN & OPS STUDIO -->
+      <section id="view-admin" class="studio-view hidden" data-accent="admin">
+        <div class="studio-banner" style="--banner-accent:#06b6d4;">
+          <div>
+            <span class="studio-kicker">CHUYÊN ĐỀ QUẢN TRỊ &amp; OPS • FLEET MCP</span>
+            <h2>🛡️ TunLink Ops &amp; Admin Studio</h2>
+            <p>Giám sát sức khỏe đa máy trong Swarm, nhờ AI phân tích sự cố và thực thi các lệnh chẩn đoán an toàn qua TunLink MCP.</p>
+          </div>
+          <div class="studio-banner-controls">
+            <button type="button" class="studio-btn studio-btn-primary" id="btn-admin-refresh-fleet">🔄 Làm mới Fleet via MCP</button>
+          </div>
+        </div>
+
+        <div id="admin-nodes-grid" class="admin-nodes-grid"></div>
+
+        <div class="studio-split-grid">
+          <div class="studio-panel">
+            <div class="studio-card-head">
+              <strong>🩺 AI Sysadmin Copilot</strong>
+              <span class="studio-tag">MCP: tunlink_ai_generate</span>
+            </div>
+            <div class="studio-form-stack">
+              <label class="studio-field">
+                <span>Log lỗi, triệu chứng hoặc câu hỏi quản trị</span>
+                <textarea id="admin-prompt" rows="4" placeholder="Dán log systemd, docker, nvidia-smi hoặc mô tả vấn đề cần chẩn đoán..."></textarea>
+              </label>
+              <button type="button" id="btn-admin-ask" class="studio-btn studio-btn-primary">🔎 Phân tích &amp; Đề xuất Runbook</button>
+              <pre id="admin-ai-output" class="studio-output">AI Sysadmin sẽ dùng ngữ cảnh mạng Swarm của TunLink để phân tích sự cố cho anh.</pre>
+            </div>
+          </div>
+
+          <div class="studio-panel">
+            <div class="studio-card-head">
+              <strong>💻 Bảng lệnh Chẩn đoán An toàn</strong>
+              <span class="studio-tag">MCP: tunlink_run_command</span>
+            </div>
+            <div class="studio-form-stack">
+              <label class="studio-field">
+                <span>Máy cần kiểm tra</span>
+                <select id="admin-node-select" class="studio-select"></select>
+              </label>
+              <div class="studio-preset-row">
+                <button type="button" class="studio-chip-btn" data-ops-cmd="df -hT | head -n 15">💾 Ổ đĩa (df -h)</button>
+                <button type="button" class="studio-chip-btn" data-ops-cmd="free -h && uptime">🧠 RAM &amp; Uptime</button>
+                <button type="button" class="studio-chip-btn" data-ops-cmd="nvidia-smi --query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total --format=csv,noheader 2>/dev/null || echo 'No NVIDIA GPU'">🎮 GPU Telemetry</button>
+                <button type="button" class="studio-chip-btn" data-ops-cmd="docker ps --format 'table {{.Names}}\t{{.Status}}' 2>/dev/null || echo 'Docker chưa chạy'">🐳 Docker</button>
+                <button type="button" class="studio-chip-btn" data-ops-cmd="ss -tulnp 2>/dev/null | head -n 18">🌐 Port đang mở</button>
+              </div>
+              <div class="studio-inline-input">
+                <input id="admin-cmd-input" type="text" class="studio-input" placeholder="Nhập lệnh kiểm tra an toàn (chặn lệnh phá hủy)..." value="uname -a && free -h" />
+                <button type="button" id="btn-admin-run-cmd" class="studio-btn studio-btn-primary">▶️ Thực thi</button>
+              </div>
+              <pre id="admin-cmd-output" class="studio-terminal">Chọn lệnh nhanh hoặc nhập lệnh an toàn để chạy qua MCP...</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 5: STUDIO BRIDGE & MCP HUB -->
+      <section id="view-bridge" class="studio-view hidden" data-accent="bridge">
+        <div class="studio-banner" style="--banner-accent:#f59e0b;">
+          <div>
+            <span class="studio-kicker">PHẦN MỀM VỆ TINH RIÊNG • MCP GATEWAY</span>
+            <h2>🌉 TunLink Studio Bridge &amp; MCP Server</h2>
+            <p>Cài &amp; chạy phần mềm riêng <code>tunlink-studio-bridge.mjs</code> trên máy Windows/Linux/macOS có Blender, FFmpeg, Godot hoặc OBS để biến máy đó thành worker cho các Studio.</p>
+          </div>
+          <div class="studio-banner-controls">
+            <a href="/api/studio/bridge/download" class="studio-btn studio-btn-amber" download="tunlink-studio-bridge.mjs">⬇️ Tải tunlink-studio-bridge.mjs</a>
+            <button type="button" class="studio-btn studio-btn-outline" id="btn-bridge-refresh">🔄 Làm mới</button>
+          </div>
+        </div>
+
+        <div class="studio-split-grid">
+          <div class="studio-panel">
+            <div class="studio-card-head">
+              <strong>🖥️ Studio Bridge đang kết nối &amp; Job gần đây</strong>
+              <span id="bridge-online-pill" class="studio-tag">0 online</span>
+            </div>
+            <div id="bridge-companions-list" class="bridge-list"></div>
+            <div class="studio-divider"></div>
+            <strong style="font-size:0.86rem;">📋 Lịch sử Job điều khiển App ngoài</strong>
+            <div id="bridge-jobs-list" class="bridge-list"></div>
+          </div>
+
+          <div class="studio-panel">
+            <div class="studio-card-head">
+              <strong>⚙️ Hướng dẫn chạy Bridge &amp; Cấu hình MCP</strong>
+              <button type="button" id="btn-copy-bridge-cmd" class="studio-btn studio-btn-ghost">📋 Copy lệnh chạy</button>
+            </div>
+            <div class="studio-form-stack">
+              <div class="studio-field">
+                <span>1. Chạy Studio Bridge trên máy này (Node.js 18+, zero dependency):</span>
+                <pre id="bridge-run-cmd" class="studio-code"></pre>
+              </div>
+              <div class="studio-field">
+                <span>2. Cấu hình MCP Server cho app bên ngoài (Cursor, Claude, App riêng):</span>
+                <pre id="bridge-mcp-config" class="studio-code"></pre>
+              </div>
+              <div class="studio-divider"></div>
+              <div class="studio-card-head">
+                <strong>🧪 Thử gọi MCP Tool trực tiếp (JSON-RPC 2.0)</strong>
+                <button type="button" id="btn-mcp-test-run" class="studio-btn studio-btn-primary">⚡ Gọi MCP</button>
+              </div>
+              <div class="studio-form-row">
+                <label class="studio-field">
+                  <span>Tool</span>
+                  <select id="mcp-test-tool" class="studio-select"></select>
+                </label>
+                <label class="studio-field">
+                  <span>Arguments (JSON)</span>
+                  <input id="mcp-test-args" type="text" class="studio-input" value="{}" />
+                </label>
+              </div>
+              <pre id="mcp-test-output" class="studio-terminal">Chọn 1 MCP tool và bấm "Gọi MCP" để xem response JSON-RPC 2.0 thực tế.</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- MCP WIRE LOG DRAWER -->
+    <aside id="wirelog-drawer" class="wirelog-drawer hidden" aria-label="Nhật ký TunLink MCP JSON-RPC">
+      <div class="wirelog-head">
+        <strong>📡 TunLink MCP Wire Log (JSON-RPC 2.0 → <code>/api/mcp</code>)</strong>
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="btn-clear-wirelog" class="studio-btn studio-btn-ghost">🗑️ Xóa log</button>
+          <button type="button" id="btn-close-wirelog" class="studio-btn studio-btn-ghost">✕</button>
+        </div>
+      </div>
+      <div id="wirelog-entries" class="wirelog-entries">
+        <div class="studio-muted-note">Mọi thao tác của trang Video / Game / Quản trị đều đi qua <code>POST /api/mcp</code> theo chuẩn MCP.</div>
+      </div>
+    </aside>
+  </div>
+
+  <div id="studio-toast" class="studio-toast hidden"></div>
+  <script src="/products.js"></script>
+</body>
+</html>

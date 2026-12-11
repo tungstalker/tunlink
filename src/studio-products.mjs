@@ -1,0 +1,673 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { getEnhancedEnv } from './ai-models.mjs';
+
+const execFileAsync = promisify(execFile);
+
+export const STUDIO_PRODUCTS = [
+  {
+    id: 'video',
+    path: '/products/video',
+    name: 'TunLink Video Studio',
+    shortName: 'Video Studio',
+    icon: '🎬',
+    tagline: 'Làm Video AI • Kịch bản, Edge-TTS, FFmpeg, Remotion & Blender Render',
+    accent: '#f43f5e',
+    badge: 'Video • Media • Render',
+    mcpTools: ['tunlink_list_nodes', 'tunlink_detect_studio_apps', 'tunlink_ai_generate', 'tunlink_companion_dispatch', 'tunlink_run_command'],
+    features: [
+      'Đạo diễn AI tạo kịch bản & phân cảnh JSON bằng Local AI / Swarm',
+      'Điều khiển FFmpeg, Edge-TTS, Remotion & Blender VSE qua TunLink MCP',
+      'Điều phối máy GPU mạnh trong Swarm qua Studio Bridge'
+    ]
+  },
+  {
+    id: 'game',
+    path: '/products/game',
+    name: 'TunLink Game & 3D Studio',
+    shortName: 'Game & 3D',
+    icon: '🎮',
+    tagline: 'Làm Game & 3D • GDD, GDScript, Three.js & Blender Python (bpy)',
+    accent: '#a855f7',
+    badge: 'Game • 3D • Blender',
+    mcpTools: ['tunlink_list_nodes', 'tunlink_detect_studio_apps', 'tunlink_ai_generate', 'tunlink_companion_dispatch', 'tunlink_run_command'],
+    features: [
+      'Thiết kế GDD, hệ thống combat/economy & sinh mã Godot / Three.js',
+      'Chạy script Python Blender (bpy) tạo scene, ánh sáng & render Cycles',
+      'Kết nối Blender / Godot / Unity trực tiếp qua TunLink Studio Bridge'
+    ]
+  },
+  {
+    id: 'admin',
+    path: '/products/admin',
+    name: 'TunLink Ops & Admin Studio',
+    shortName: 'Quản trị & Ops',
+    icon: '🛡️',
+    tagline: 'Quản trị Hệ thống & Đa Máy • Giám sát Swarm, Chẩn đoán AI & Lệnh an toàn',
+    accent: '#06b6d4',
+    badge: 'Ops • Monitor • Sysadmin',
+    mcpTools: ['tunlink_list_nodes', 'tunlink_ai_generate', 'tunlink_run_command', 'tunlink_list_files', 'tunlink_list_companions'],
+    features: [
+      'Theo dõi sức khỏe GPU/VRAM/RAM/OS toàn cụm Swarm theo thời gian thực',
+      'AI Sysadmin phân tích log lỗi, đề xuất hướng xử lý & runbook chuẩn',
+      'Thực thi lệnh kiểm tra an toàn (chặn lệnh phá hủy) trên từng máy'
+    ]
+  },
+  {
+    id: 'bridge',
+    path: '/products/bridge',
+    name: 'TunLink Studio Bridge & MCP',
+    shortName: 'Studio Bridge',
+    icon: '🌉',
+    tagline: 'Phần mềm vệ tinh riêng • Kết nối Blender, FFmpeg, Godot, Unity, OBS vào MCP',
+    accent: '#f59e0b',
+    badge: 'Companion App • MCP JSON-RPC 2.0',
+    mcpTools: ['tunlink_list_companions', 'tunlink_detect_studio_apps', 'tunlink_companion_dispatch'],
+    features: [
+      'Tải & chạy TunLink Studio Bridge độc lập trên máy render Windows/Linux/macOS',
+      'Nhận job hàng đợi MCP để điều khiển Blender, FFmpeg, Edge-TTS, Godot, OBS',
+      'Cấp sẵn cấu hình JSON-RPC 2.0 MCP (/v1/mcp) cho mọi app ngoài'
+    ]
+  }
+];
+
+const DESTRUCTIVE_CMD_PATTERNS = [
+  /\brm\s+-[a-z]*r[a-z]*f?\s+\/(?:\s|$|\*)/i,
+  /\bmkfs(?:\.[a-z0-9]+)?\b/i,
+  /\bdd\s+if=.*\bof=\/dev\//i,
+  /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/,
+  /\b(?:shutdown|reboot|poweroff|halt|init\s+0|init\s+6)\b/i,
+  /\bformat\s+[a-z]:/i,
+  />\s*\/dev\/(?:sd|nvme|vd)[a-z0-9]*/i
+];
+
+export function isDestructiveCommand(cmd = '') {
+  const clean = String(cmd || '').trim();
+  if (!clean) return false;
+  return DESTRUCTIVE_CMD_PATTERNS.some((re) => re.test(clean));
+}
+
+const STUDIO_APP_PROBES = [
+  { id: 'ffmpeg', name: 'FFmpeg', category: 'video', bin: 'ffmpeg', args: ['-version'] },
+  { id: 'blender', name: 'Blender 3D', category: 'game', bin: 'blender', args: ['--version'] },
+  { id: 'edge-tts', name: 'Edge-TTS', category: 'video', bin: 'edge-tts', args: ['--version'] },
+  { id: 'godot', name: 'Godot Engine', category: 'game', bin: 'godot', args: ['--version'] },
+  { id: 'unity', name: 'Unity Editor', category: 'game', bin: 'unity-editor', args: ['-version'] },
+  { id: 'obs', name: 'OBS Studio', category: 'video', bin: 'obs', args: ['--version'] },
+  { id: 'docker', name: 'Docker', category: 'admin', bin: 'docker', args: ['--version'] },
+  { id: 'python3', name: 'Python 3', category: 'game', bin: process.platform === 'win32' ? 'python' : 'python3', args: ['--version'] },
+  { id: 'node', name: 'Node.js', category: 'admin', bin: 'node', args: ['--version'] }
+];
+
+export async function detectLocalStudioApps({ execFn = execFileAsync } = {}) {
+  const env = getEnhancedEnv(process.env);
+  const results = await Promise.all(STUDIO_APP_PROBES.map(async (spec) => {
+    try {
+      const { stdout, stderr } = await execFn(spec.bin, spec.args, { timeout: 2200, windowsHide: true, env });
+      const firstLine = `${stdout || ''}\n${stderr || ''}`.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || '';
+      return {
+        id: spec.id,
+        name: spec.name,
+        category: spec.category,
+        binary: spec.bin,
+        installed: true,
+        version: firstLine.slice(0, 80)
+      };
+    } catch {
+      return {
+        id: spec.id,
+        name: spec.name,
+        category: spec.category,
+        binary: spec.bin,
+        installed: false,
+        version: ''
+      };
+    }
+  }));
+  return results;
+}
+
+export class StudioCompanionManager {
+  constructor({ maxJobs = 120 } = {}) {
+    this.companions = new Map();
+    this.jobs = [];
+    this.maxJobs = Math.max(20, Number(maxJobs) || 120);
+  }
+
+  registerCompanion({
+    id = '',
+    name = '',
+    hostname = '',
+    platform = '',
+    arch = '',
+    gpu = '',
+    apps = [],
+    version = '1.0.0',
+    localPort = 48890
+  } = {}) {
+    const cleanId = String(id || '').trim() || `bridge-${crypto.randomBytes(4).toString('hex')}`;
+    const prev = this.companions.get(cleanId);
+    const nowMs = Date.now();
+    const record = {
+      id: cleanId,
+      name: String(name || prev?.name || hostname || cleanId).trim().slice(0, 80),
+      hostname: String(hostname || prev?.hostname || os.hostname()).trim().slice(0, 80),
+      platform: String(platform || prev?.platform || process.platform).trim().slice(0, 32),
+      arch: String(arch || prev?.arch || process.arch).trim().slice(0, 24),
+      gpu: String(gpu ?? prev?.gpu ?? '').trim().slice(0, 120),
+      apps: Array.isArray(apps) ? apps.slice(0, 24) : (prev?.apps || []),
+      version: String(version || prev?.version || '1.0.0').trim().slice(0, 32),
+      localPort: Number(localPort) || prev?.localPort || 48890,
+      registeredAt: prev?.registeredAt || new Date(nowMs).toISOString(),
+      lastSeenMs: nowMs,
+      lastSeenAt: new Date(nowMs).toISOString()
+    };
+    this.companions.set(cleanId, record);
+    return { ...record, online: true };
+  }
+
+  heartbeatCompanion(id, patch = {}) {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) throw new Error('Thiếu companion id.');
+    const existing = this.companions.get(cleanId);
+    if (!existing) {
+      return this.registerCompanion({ id: cleanId, ...patch });
+    }
+    const nowMs = Date.now();
+    if (patch.name !== undefined) existing.name = String(patch.name || existing.name).trim().slice(0, 80);
+    if (patch.gpu !== undefined) existing.gpu = String(patch.gpu || '').trim().slice(0, 120);
+    if (Array.isArray(patch.apps)) existing.apps = patch.apps.slice(0, 24);
+    if (patch.version !== undefined) existing.version = String(patch.version || existing.version).trim().slice(0, 32);
+    existing.lastSeenMs = nowMs;
+    existing.lastSeenAt = new Date(nowMs).toISOString();
+    return { ...existing, online: true };
+  }
+
+  listCompanions({ nowMs = Date.now() } = {}) {
+    const out = [];
+    for (const rec of this.companions.values()) {
+      const ageMs = Math.max(0, nowMs - (rec.lastSeenMs || 0));
+      out.push({
+        ...rec,
+        online: ageMs < 60_000,
+        lastSeenSecAgo: Math.round(ageMs / 1000)
+      });
+    }
+    out.sort((a, b) => Number(b.online) - Number(a.online) || (b.lastSeenMs || 0) - (a.lastSeenMs || 0));
+    return out;
+  }
+
+  enqueueJob({ companionId = '', product = 'bridge', app = 'ops', action = 'check', args = {} } = {}) {
+    const targetId = String(companionId || '').trim()
+      || this.listCompanions().find((c) => c.online)?.id
+      || '';
+    if (!targetId) {
+      throw new Error('Chưa có TunLink Studio Bridge nào đang kết nối online.');
+    }
+    const now = new Date().toISOString();
+    const job = {
+      id: `stjob-${crypto.randomBytes(5).toString('hex')}`,
+      companionId: targetId,
+      product: String(product || 'bridge').trim().slice(0, 32),
+      app: String(app || 'ops').trim().slice(0, 32),
+      action: String(action || 'check').trim().slice(0, 64),
+      args: args && typeof args === 'object' ? args : {},
+      status: 'queued',
+      createdAt: now,
+      claimedAt: null,
+      finishedAt: null,
+      ok: null,
+      stdout: '',
+      stderr: '',
+      output: null,
+      error: ''
+    };
+    this.jobs.unshift(job);
+    if (this.jobs.length > this.maxJobs) {
+      this.jobs.length = this.maxJobs;
+    }
+    return { ...job };
+  }
+
+  claimPendingJobs(companionId) {
+    const cleanId = String(companionId || '').trim();
+    if (!cleanId) return [];
+    if (this.companions.has(cleanId)) {
+      this.heartbeatCompanion(cleanId);
+    }
+    const now = new Date().toISOString();
+    const claimed = [];
+    for (let i = this.jobs.length - 1; i >= 0; i -= 1) {
+      const j = this.jobs[i];
+      if (j.companionId === cleanId && j.status === 'queued') {
+        j.status = 'running';
+        j.claimedAt = now;
+        claimed.push({ ...j });
+      }
+    }
+    return claimed;
+  }
+
+  completeJob(companionId, jobId, { ok = true, stdout = '', stderr = '', output = null, error = '' } = {}) {
+    const cleanId = String(companionId || '').trim();
+    const cleanJobId = String(jobId || '').trim();
+    const job = this.jobs.find((j) => j.id === cleanJobId && (!cleanId || j.companionId === cleanId));
+    if (!job) throw new Error(`Không tìm thấy Studio Bridge job "${cleanJobId}".`);
+    job.status = ok ? 'done' : 'error';
+    job.ok = Boolean(ok);
+    job.stdout = String(stdout || '').slice(0, 32 * 1024);
+    job.stderr = String(stderr || '').slice(0, 16 * 1024);
+    job.output = output ?? null;
+    job.error = String(error || '').slice(0, 2000);
+    job.finishedAt = new Date().toISOString();
+    return { ...job };
+  }
+
+  getJob(jobId) {
+    const j = this.jobs.find((x) => x.id === String(jobId || '').trim());
+    return j ? { ...j } : null;
+  }
+
+  listJobs({ product = '', limit = 30 } = {}) {
+    const cleanProd = String(product || '').trim();
+    const cap = Math.max(1, Math.min(100, Number(limit) || 30));
+    const filtered = cleanProd ? this.jobs.filter((j) => j.product === cleanProd) : this.jobs;
+    return filtered.slice(0, cap).map((j) => ({ ...j }));
+  }
+}
+
+export const TUNLINK_MCP_TOOLS = [
+  {
+    name: 'tunlink_list_nodes',
+    description: 'Liệt kê các máy trong TunLink Swarm cùng trạng thái online, GPU/VRAM, RAM và động cơ Local AI đang bật.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        onlineOnly: { type: 'boolean', description: 'Chỉ trả về máy đang online.' }
+      }
+    }
+  },
+  {
+    name: 'tunlink_detect_studio_apps',
+    description: 'Kiểm tra các phần mềm làm Video / Game / 3D / Ops đang cài đặt (FFmpeg, Blender, Edge-TTS, Godot, Unity, Docker...) và trạng thái Studio Bridge.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string', description: 'ID máy cần kiểm tra (bỏ trống = máy hiện tại).' }
+      }
+    }
+  },
+  {
+    name: 'tunlink_ai_generate',
+    description: 'Gọi AI của TunLink (Local AI Ollama/Strata/Basalt/Magnitude hoặc Swarm/External API) theo systemPrompt riêng của từng sản phẩm.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        product: { type: 'string', enum: ['video', 'game', 'admin', 'bridge'] },
+        systemPrompt: { type: 'string', description: 'Vai trò & quy chuẩn của sản phẩm.' },
+        prompt: { type: 'string', description: 'Yêu cầu chi tiết cần AI xử lý.' },
+        nodeId: { type: 'string', description: 'Node AI ưu tiên (tùy chọn).' },
+        model: { type: 'string', description: 'Tên model cụ thể (tùy chọn).' }
+      },
+      required: ['prompt']
+    }
+  },
+  {
+    name: 'tunlink_run_command',
+    description: 'Thực thi lệnh shell an toàn (không phá hủy) trên một máy trong Swarm để kiểm tra hoặc chạy tác vụ render/ops.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string', description: 'ID máy đích (bỏ trống = máy hiện tại).' },
+        command: { type: 'string', description: 'Lệnh shell cần chạy.' },
+        cwd: { type: 'string', description: 'Thư mục làm việc (tùy chọn).' }
+      },
+      required: ['command']
+    }
+  },
+  {
+    name: 'tunlink_list_companions',
+    description: 'Xem danh sách TunLink Studio Bridge (phần mềm vệ tinh điều khiển Blender/FFmpeg/Godot/Unity/OBS) và các job gần nhất.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        product: { type: 'string', description: 'Lọc job theo product (video/game/admin/bridge).' }
+      }
+    }
+  },
+  {
+    name: 'tunlink_companion_dispatch',
+    description: 'Gửi lệnh điều khiển ứng dụng sáng tạo/quản trị (blender, ffmpeg, edge-tts, godot, ops) tới Studio Bridge đang kết nối hoặc thực thi trực tiếp trên máy cục bộ.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        companionId: { type: 'string', description: 'ID Studio Bridge (tùy chọn — bỏ trống tự chọn Bridge online hoặc chạy fallback cục bộ).' },
+        product: { type: 'string', enum: ['video', 'game', 'admin', 'bridge'] },
+        app: { type: 'string', enum: ['blender', 'ffmpeg', 'edge-tts', 'godot', 'ops'] },
+        action: { type: 'string', description: 'Hành động (vd: version, run_python, render_frame, speak, run, check).' },
+        args: { type: 'object', description: 'Tham số hành động (script, command, text, voice, outputPath...).' }
+      },
+      required: ['app', 'action']
+    }
+  },
+  {
+    name: 'tunlink_list_files',
+    description: 'Liệt kê file/thư mục trên máy trong Swarm để sản phẩm Video/Game/Ops chọn asset hoặc kiểm tra output.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string', description: 'ID máy đích.' },
+        dirPath: { type: 'string', description: 'Đường dẫn thư mục cần xem.' }
+      }
+    }
+  }
+];
+
+function formatMcpToolResult(payload, isError = false) {
+  return {
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify(payload, null, 2)
+      }
+    ],
+    structuredContent: payload,
+    isError: Boolean(isError)
+  };
+}
+
+function summarizeNodeForMcp(n = {}) {
+  const engine = n.basalt?.available
+    ? 'basalt'
+    : n.magnitude?.available
+    ? 'magnitude'
+    : n.strata?.available
+    ? 'strata'
+    : n.ollama?.available
+    ? 'ollama'
+    : 'none';
+  return {
+    nodeId: n.nodeId || '',
+    nodeName: n.nodeName || n.nodeId || '',
+    isSelf: Boolean(n.isSelf),
+    online: Boolean(n.online),
+    platform: n.platform || '',
+    preferredLocalEngine: n.preferredLocalEngine || 'auto',
+    activeEngine: engine,
+    activeModel: n[engine]?.activeModel || n.activeModel || '',
+    gpu: n.gpu?.name ? `${n.gpu.name} (${n.gpu.vramGb || 0} GB)` : 'CPU',
+    vramGb: Number(n.gpu?.vramGb) || 0,
+    ramGb: Number(n.ram?.totalGb) || 0
+  };
+}
+
+export async function handleTunLinkMcpRpc({ body = {}, ctx = {} } = {}) {
+  const id = body?.id ?? null;
+  const method = String(body?.method || '').trim();
+  const params = body?.params && typeof body.params === 'object' ? body.params : {};
+
+  if (!method) {
+    return { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid MCP request: missing method.' } };
+  }
+
+  if (method === 'initialize') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: '2024-11-05',
+        capabilities: {
+          tools: { listChanged: false },
+          resources: { listChanged: false }
+        },
+        serverInfo: {
+          name: 'tunlink-mcp-server',
+          version: String(ctx.appVersion || '5.18.82')
+        }
+      }
+    };
+  }
+
+  if (method === 'notifications/initialized' || method === 'ping') {
+    return { jsonrpc: '2.0', id, result: {} };
+  }
+
+  if (method === 'tools/list') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: { tools: TUNLINK_MCP_TOOLS }
+    };
+  }
+
+  if (method === 'resources/list') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        resources: [
+          {
+            uri: 'tunlink://studio/products',
+            name: 'TunLink Studio Products',
+            mimeType: 'application/json',
+            description: 'Danh sách các sản phẩm chuyên biệt chạy trên nền TunLink MCP'
+          },
+          {
+            uri: 'tunlink://cluster/nodes',
+            name: 'TunLink Swarm Nodes',
+            mimeType: 'application/json',
+            description: 'Thông tin máy tính, GPU và động cơ AI trong mạng Swarm'
+          },
+          {
+            uri: 'tunlink://studio/companions',
+            name: 'TunLink Studio Bridge Companions',
+            mimeType: 'application/json',
+            description: 'Danh sách Studio Bridge đang kết nối và job gần nhất'
+          }
+        ]
+      }
+    };
+  }
+
+  if (method === 'resources/read') {
+    const uri = String(params.uri || '').trim();
+    if (uri === 'tunlink://studio/products') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(STUDIO_PRODUCTS, null, 2) }]
+        }
+      };
+    }
+    if (uri === 'tunlink://cluster/nodes') {
+      const nodes = typeof ctx.getLinkedNodes === 'function' ? await ctx.getLinkedNodes() : [];
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(nodes.map(summarizeNodeForMcp), null, 2) }]
+        }
+      };
+    }
+    if (uri === 'tunlink://studio/companions') {
+      const cm = ctx.companionManager;
+      const payload = {
+        companions: cm ? cm.listCompanions() : [],
+        recentJobs: cm ? cm.listJobs({ limit: 20 }) : []
+      };
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(payload, null, 2) }]
+        }
+      };
+    }
+    return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown MCP resource URI: ${uri}` } };
+  }
+
+  if (method === 'tools/call') {
+    const toolName = String(params.name || '').trim();
+    const args = params.arguments && typeof params.arguments === 'object' ? params.arguments : {};
+
+    try {
+      if (toolName === 'tunlink_list_nodes') {
+        const raw = typeof ctx.getLinkedNodes === 'function' ? await ctx.getLinkedNodes() : [];
+        let nodes = raw.map(summarizeNodeForMcp);
+        if (args.onlineOnly) nodes = nodes.filter((n) => n.online);
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: true, count: nodes.length, nodes }) };
+      }
+
+      if (toolName === 'tunlink_detect_studio_apps') {
+        const apps = typeof ctx.detectStudioApps === 'function'
+          ? await ctx.detectStudioApps({ nodeId: args.nodeId || '' })
+          : await detectLocalStudioApps();
+        const companions = ctx.companionManager ? ctx.companionManager.listCompanions() : [];
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: formatMcpToolResult({
+            ok: true,
+            nodeId: args.nodeId || 'self',
+            apps,
+            companions
+          })
+        };
+      }
+
+      if (toolName === 'tunlink_ai_generate') {
+        const prompt = String(args.prompt || '').trim();
+        if (!prompt) {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'Thiếu prompt đầu vào.' }, true) };
+        }
+        if (typeof ctx.callAi !== 'function') {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'AI engine chưa được gắn vào MCP context.' }, true) };
+        }
+        const out = await ctx.callAi({
+          product: args.product || 'studio',
+          systemPrompt: String(args.systemPrompt || ''),
+          prompt,
+          nodeId: String(args.nodeId || ''),
+          model: String(args.model || '')
+        });
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult(out, out?.ok === false) };
+      }
+
+      if (toolName === 'tunlink_run_command') {
+        const command = String(args.command || '').trim();
+        if (!command) {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'Thiếu lệnh shell.' }, true) };
+        }
+        if (isDestructiveCommand(command)) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: formatMcpToolResult({
+              ok: false,
+              blocked: true,
+              error: 'Lệnh bị chặn vì có nguy cơ phá hủy hệ thống hoặc xóa dữ liệu diện rộng.'
+            }, true)
+          };
+        }
+        if (typeof ctx.runNodeCommand !== 'function') {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'Không có terminal runner.' }, true) };
+        }
+        const out = await ctx.runNodeCommand({
+          nodeId: String(args.nodeId || ''),
+          command,
+          cwd: String(args.cwd || '')
+        });
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult(out, out?.ok === false) };
+      }
+
+      if (toolName === 'tunlink_list_companions') {
+        const cm = ctx.companionManager;
+        const companions = cm ? cm.listCompanions() : [];
+        const jobs = cm ? cm.listJobs({ product: args.product || '', limit: 25 }) : [];
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: formatMcpToolResult({ ok: true, companions, jobs })
+        };
+      }
+
+      if (toolName === 'tunlink_companion_dispatch') {
+        const app = String(args.app || 'ops').trim().toLowerCase();
+        const action = String(args.action || 'check').trim().toLowerCase();
+        const product = String(args.product || 'bridge').trim().toLowerCase();
+        const actionArgs = args.args && typeof args.args === 'object' ? args.args : {};
+        const cm = ctx.companionManager;
+        const onlineBridge = cm
+          ? (args.companionId
+            ? cm.listCompanions().find((c) => c.id === args.companionId && c.online)
+            : cm.listCompanions().find((c) => c.online))
+          : null;
+
+        if (onlineBridge && cm) {
+          const job = cm.enqueueJob({
+            companionId: onlineBridge.id,
+            product,
+            app,
+            action,
+            args: actionArgs
+          });
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: formatMcpToolResult({
+              ok: true,
+              mode: 'bridge-queued',
+              companion: { id: onlineBridge.id, name: onlineBridge.name },
+              job
+            })
+          };
+        }
+
+        if (typeof ctx.runLocalStudioAction === 'function') {
+          const out = await ctx.runLocalStudioAction({ product, app, action, args: actionArgs });
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: formatMcpToolResult({ mode: 'local-direct', ...out }, out?.ok === false)
+          };
+        }
+
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: formatMcpToolResult({
+            ok: false,
+            needsCompanion: true,
+            error: 'Chưa có TunLink Studio Bridge nào online. Hãy tải & chạy tunlink-studio-bridge.mjs trên máy render.'
+          }, true)
+        };
+      }
+
+      if (toolName === 'tunlink_list_files') {
+        if (typeof ctx.listNodeFiles !== 'function') {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'Chưa hỗ trợ duyệt file từ MCP context.' }, true) };
+        }
+        const out = await ctx.listNodeFiles({
+          nodeId: String(args.nodeId || ''),
+          dirPath: String(args.dirPath || '')
+        });
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult(out, out?.ok === false) };
+      }
+
+      return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown MCP tool: ${toolName}` } };
+    } catch (err) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: formatMcpToolResult({ ok: false, error: err?.message || 'MCP tool execution failed.' }, true)
+      };
+    }
+  }
+
+  return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unsupported MCP method: ${method}` } };
+}
