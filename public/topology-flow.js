@@ -9,6 +9,12 @@
   const MAX_STAGE_H = 980;
   const WORLD_W = 1680;
   const WORLD_H = 760;
+  const SIGNAL_BANNER_AUTO_HIDE_MS = 10000;
+
+  let signalBannerTimer = null;
+  let signalBannerDismissedFp = '';
+  let signalBannerLastFp = '';
+  let signalBannerHovering = false;
 
   const TOPO_THEMES = ['electric', 'starcraft', 'warhammer'];
   const THEME_META = {
@@ -510,7 +516,7 @@
           nodeId: n.nodeId,
           activeModel: matN?.activeModel || strataActiveName || activeLlmName || '',
           quota: matN?.quotaSummary ? { label: matN.quotaSummary.label, remainingPct: matN.quotaSummary.avgRemainingPct } : null,
-          signalHealth: matN?.signalHealth || (!n.online ? { status: 'no-signal', error: 'Máy đang offline', hint: 'Kiểm tra nguồn hoặc mạng LAN/Tunnel.' } : { status: 'ok', error: '', hint: '' }),
+          signalHealth: matN?.signalHealth || (!n.online ? { status: 'offline', error: 'Máy đang tắt (Offline)', hint: 'Bật máy hoặc dùng Wake-on-LAN khi cần sử dụng.' } : { status: 'ok', error: '', hint: '' }),
           setupCompliance: matN?.setupCompliance || { ok: true, label: '✅ Đúng tiêu chí setup', detail: `Động cơ: ${n.preferredLocalEngine || 'auto'}` },
           detail: [
             n.online ? '🟢 Online' : '⚪ Offline',
@@ -1303,21 +1309,63 @@
     ensureAnimationLoop();
   }
 
+  function clearSignalBannerTimer() {
+    if (signalBannerTimer) {
+      clearTimeout(signalBannerTimer);
+      signalBannerTimer = null;
+    }
+  }
+
+  function scheduleSignalBannerAutoHide(delayMs = SIGNAL_BANNER_AUTO_HIDE_MS) {
+    clearSignalBannerTimer();
+    signalBannerTimer = setTimeout(() => {
+      signalBannerTimer = null;
+      if (signalBannerHovering) return;
+      if (signalBannerLastFp) signalBannerDismissedFp = signalBannerLastFp;
+      renderSignalBanner();
+    }, delayMs);
+  }
+
   function renderSignalBanner() {
     const banner = document.getElementById('topo-signal-banner');
+    const reopenBtn = document.getElementById('btn-topo-signal-reopen');
+    const reopenCount = document.getElementById('topo-signal-reopen-count');
     if (!banner) return;
     const alerts = Array.isArray(state.liveMatrix?.signalAlerts) ? state.liveMatrix.signalAlerts : [];
     if (alerts.length === 0) {
+      clearSignalBannerTimer();
+      signalBannerDismissedFp = '';
+      signalBannerLastFp = '';
       banner.classList.add('hidden');
       banner.innerHTML = '';
+      reopenBtn?.classList.add('hidden');
       return;
     }
+
+    const fp = alerts.map((a) => `${a.nodeId}|${a.serviceId}|${a.status}|${a.error}`).sort().join(';;');
+    if (reopenCount) reopenCount.textContent = String(alerts.length);
+
+    if (fp === signalBannerDismissedFp) {
+      clearSignalBannerTimer();
+      banner.classList.add('hidden');
+      reopenBtn?.classList.remove('hidden');
+      return;
+    }
+
     const chipsHtml = alerts.slice(0, 5).map((a) => {
       const targetId = a.serviceId === 'machine' ? `node-${a.nodeId}` : `sat-${a.nodeId}-${a.serviceId}`;
       return `<button type="button" class="topo-signal-chip ${a.status === 'no-signal' ? 'is-err' : 'is-warn'}" data-topo-focus-node="${esc(targetId)}" title="${esc(`${a.error}${a.hint ? ` → ${a.hint}` : ''}`)}">${a.status === 'no-signal' ? '🔴' : '🟡'} <strong>${esc(a.nodeName)} • ${esc(a.label)}</strong>: ${esc(a.error)}</button>`;
     }).join('');
-    banner.innerHTML = `<span class="topo-sig-lbl">⚠️ Cảnh báo tín hiệu kênh (${alerts.length}):</span><div class="topo-sig-list">${chipsHtml}</div>`;
+    banner.innerHTML = `<span class="topo-sig-lbl">⚠️ Cảnh báo tín hiệu kênh (${alerts.length}):</span><div class="topo-sig-list">${chipsHtml}</div><button type="button" id="btn-topo-signal-dismiss" class="topo-sig-close" title="Ẩn cảnh báo (tự ẩn sau 10s)">✕</button>`;
     banner.classList.remove('hidden');
+    reopenBtn?.classList.add('hidden');
+
+    if (fp !== signalBannerLastFp) {
+      signalBannerLastFp = fp;
+      if (!signalBannerHovering) {
+        scheduleSignalBannerAutoHide(SIGNAL_BANNER_AUTO_HIDE_MS);
+      }
+    }
   }
 
   function buildTelemetryHoverHtml(node) {
@@ -1346,9 +1394,11 @@
     const compRow = comp
       ? `<div class="topo-tip-row ${comp.ok ? 'is-ok' : 'is-warn'}"><span>${esc(comp.label || '')}</span>${comp.detail ? `<span>${esc(comp.detail)}</span>` : ''}</div>`
       : '';
-    const sigRow = (sig && sig.status !== 'ok')
-      ? `<div class="topo-tip-alert"><strong>${sig.status === 'no-signal' ? '🔴 Mất tín hiệu' : '🟡 Chú ý'}:</strong> ${esc(sig.error || '')}${sig.hint ? `<br/>💡 <em>${esc(sig.hint)}</em>` : ''}</div>`
-      : '<div class="topo-tip-sub">🟢 Tín hiệu kênh ổn định</div>';
+    const sigRow = (sig && sig.status === 'offline')
+      ? '<div class="topo-tip-sub">⚪ Máy đang tắt (Offline)</div>'
+      : (sig && sig.status !== 'ok')
+        ? `<div class="topo-tip-alert"><strong>${sig.status === 'no-signal' ? '🔴 Mất tín hiệu' : '🟡 Chú ý'}:</strong> ${esc(sig.error || '')}${sig.hint ? `<br/>💡 <em>${esc(sig.hint)}</em>` : ''}</div>`
+        : '<div class="topo-tip-sub">🟢 Tín hiệu kênh ổn định</div>';
 
     return `
       <div class="topo-tip-title">${esc(node.title)}</div>
@@ -2134,7 +2184,21 @@
         }
         return;
       }
+      if (e.target.closest('#btn-topo-signal-dismiss')) {
+        clearSignalBannerTimer();
+        if (signalBannerLastFp) signalBannerDismissedFp = signalBannerLastFp;
+        renderSignalBanner();
+        return;
+      }
+      if (e.target.closest('#btn-topo-signal-reopen')) {
+        signalBannerDismissedFp = '';
+        signalBannerLastFp = '';
+        renderSignalBanner();
+        return;
+      }
       if (e.target.closest('#btn-topo-probe-channels')) {
+        signalBannerDismissedFp = '';
+        signalBannerLastFp = '';
         const probeBtn = e.target.closest('#btn-topo-probe-channels');
         const origText = probeBtn.textContent;
         probeBtn.disabled = true;
@@ -2196,6 +2260,18 @@
         window.switchWorkspaceTab('tab-ecosystem');
       } else if (act === 'swarmchat' && typeof window.switchWorkspaceTab === 'function') {
         window.switchWorkspaceTab('tab-ai');
+      }
+    });
+
+    const sigBannerEl = document.getElementById('topo-signal-banner');
+    sigBannerEl?.addEventListener('mouseenter', () => {
+      signalBannerHovering = true;
+      clearSignalBannerTimer();
+    });
+    sigBannerEl?.addEventListener('mouseleave', () => {
+      signalBannerHovering = false;
+      if (signalBannerLastFp && signalBannerLastFp !== signalBannerDismissedFp) {
+        scheduleSignalBannerAutoHide(3000);
       }
     });
 

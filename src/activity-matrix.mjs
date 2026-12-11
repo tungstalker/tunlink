@@ -717,7 +717,7 @@ export class ActivityMatrix {
       const failingServices = aiServices.filter((s) => s.signalHealth && s.signalHealth.status !== 'ok');
       const nonCompliantServices = aiServices.filter((s) => s.setupCompliance && s.setupCompliance.ok === false);
       const nodeSignalHealth = !n.online
-        ? { status: 'no-signal', error: 'Máy đang offline / mất kết nối TunLink', hint: 'Kiểm tra nguồn máy, mạng LAN hoặc Cloudflare Tunnel.' }
+        ? { status: 'offline', error: 'Máy đang tắt (Offline)', hint: 'Bật máy hoặc dùng Wake-on-LAN khi cần sử dụng.' }
         : (failingServices.some((s) => s.signalHealth.status === 'no-signal')
             ? {
                 status: 'no-signal',
@@ -841,15 +841,6 @@ export class ActivityMatrix {
     for (const mn of matrixNodes) {
       if (mn.deviceType === 'cloud' || mn.deviceType === 'world') continue;
       if (!mn.online) {
-        signalAlerts.push({
-          nodeId: mn.nodeId,
-          nodeName: mn.nodeName,
-          serviceId: 'machine',
-          label: mn.nodeName,
-          status: 'no-signal',
-          error: 'Máy đang offline',
-          hint: 'Kiểm tra nguồn điện, mạng LAN hoặc TunLink agent trên máy này.'
-        });
         continue;
       }
       for (const svc of mn.aiServices || []) {

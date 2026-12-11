@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { ActivityMatrix } from '../src/activity-matrix.mjs';
 import { isAllowedPortalSlotApiPath, isAllowedGatewayApiPath } from '../src/slots.mjs';
 
@@ -81,4 +83,28 @@ test('slots portal proxy allows GĐ 1-5 & Self-Evolve routes while keeping gatew
     assert.equal(isAllowedPortalSlotApiPath(r), true, `Portal slot should allow ${r}`);
     assert.equal(isAllowedGatewayApiPath(r), false, `Gateway should still reject ${r}`);
   }
+});
+
+test('offline peer machines use status=offline (not signalAlerts) and topology banner has 10s auto-hide', () => {
+  const matrix = new ActivityMatrix();
+  const snap = matrix.getSnapshot([
+    {
+      nodeId: 'offline-pc',
+      nodeName: 'Tung-PC',
+      online: false,
+      platform: 'win32',
+      ollama: { available: false, models: [], loadedModels: [] },
+      strata: { available: false, installed: false, starting: false, models: [] }
+    }
+  ], { activeApiCount: 0, apiProviders: [] });
+
+  const mn = snap.nodes.find((n) => n.nodeId === 'offline-pc');
+  assert.ok(mn);
+  assert.equal(mn.signalHealth.status, 'offline');
+  assert.equal(snap.signalAlerts.some((a) => a.nodeId === 'offline-pc'), false);
+
+  const topoSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'topology-flow.js'), 'utf8');
+  assert.match(topoSrc, /SIGNAL_BANNER_AUTO_HIDE_MS\s*=\s*10000/);
+  assert.match(topoSrc, /scheduleSignalBannerAutoHide/);
+  assert.match(topoSrc, /btn-topo-signal-reopen/);
 });

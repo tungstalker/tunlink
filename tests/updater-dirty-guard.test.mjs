@@ -103,6 +103,34 @@ describe('AutoUpdater dirty working-tree guard', () => {
     }
   });
 
+  it('auto-updates cleanly when ONLY auto-generated docs/USER_GUIDE.md differs locally', async () => {
+    const { root, authorDir, cloneDir, updater } = await setupTempRepos();
+    try {
+      fs.mkdirSync(path.join(authorDir, 'docs'), { recursive: true });
+      fs.writeFileSync(path.join(authorDir, 'docs', 'USER_GUIDE.md'), '# Guide v1\n', 'utf8');
+      await git(authorDir, ['add', 'docs/USER_GUIDE.md']);
+      await git(authorDir, ['commit', '-m', 'add guide']);
+      await git(authorDir, ['push', 'origin', 'main']);
+
+      await git(cloneDir, ['pull', '--ff-only', 'origin', 'main']);
+
+      // Simulate advance on origin/main + startup syncGuideDocWithLibrary drift locally
+      fs.writeFileSync(path.join(authorDir, 'package.json'), JSON.stringify({ name: 'tunlink', version: '5.18.75' }, null, 2), 'utf8');
+      await git(authorDir, ['add', 'package.json']);
+      await git(authorDir, ['commit', '-m', 'v5.18.75']);
+      await git(authorDir, ['push', 'origin', 'main']);
+      const nextSha = await git(authorDir, ['rev-parse', '--short', 'HEAD']);
+
+      fs.writeFileSync(path.join(cloneDir, 'docs', 'USER_GUIDE.md'), '# Guide auto-synced on boot\n', 'utf8');
+      const res = await updater.applyUpdateNow({ forceApply: false, skipRestart: true });
+      assert.equal(res.ok, true);
+      assert.equal(res.commit, nextSha);
+      assert.equal(fs.readFileSync(path.join(cloneDir, 'docs', 'USER_GUIDE.md'), 'utf8'), '# Guide v1\n');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('overrides real local content edits and syncs to origin/main when forceApply=true', async () => {
     const { root, cloneDir, latestOriginSha, updater } = await setupTempRepos();
     try {
