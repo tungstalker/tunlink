@@ -1207,6 +1207,7 @@ export class SwarmOrchestrator {
     this.cancelledJobs = new Set();
     this.activeJobIds = new Set();
     this.localEngineCursor = new Map();
+    this.localEngineCooldown = new Map();
     this.autoTitlingConvIds = new Set();
     this._voiceRefineFailedUntil = new Map();
     this._projectVoiceCtxCache = new Map();
@@ -2471,6 +2472,16 @@ export class SwarmOrchestrator {
     return data;
   }
 
+  markLocalEngineFailure(nodeId, engine, cooldownMs = 180000) {
+    if (!nodeId || !engine) return;
+    this.localEngineCooldown.set(`${nodeId}:${engine}`, Date.now() + cooldownMs);
+  }
+
+  clearLocalEngineFailure(nodeId, engine) {
+    if (!nodeId || !engine) return;
+    this.localEngineCooldown.delete(`${nodeId}:${engine}`);
+  }
+
   async callNodeAi({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], signal = null, onDelta = null }) {
     const cfg = this.getConfig();
     const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
@@ -2481,10 +2492,14 @@ export class SwarmOrchestrator {
     // instead of only using one and leaving the rest of the machine idle.
     if (['local-ai', 'strata', 'basalt', 'magnitude'].includes(engine)) {
       const prefLocal = String(resolved.node?.preferredLocalEngine || cfg.preferredLocalEngine || 'auto').toLowerCase();
-      const candidates = listEnabledLocalEngines(resolved.node);
+      const cursorKey = String(resolved.isSelf ? cfg.nodeId : resolved.node.nodeId || targetNodeId || '');
+      const now = Date.now();
+      const candidates = listEnabledLocalEngines(resolved.node).filter((c) => {
+        const until = this.localEngineCooldown.get(`${cursorKey}:${c.key}`) || 0;
+        return until <= now;
+      });
       const parallelOn = prefLocal === 'parallel' || candidates.length > 1;
       if (parallelOn && candidates.length > 1 && resolved.node && !(Array.isArray(images) && images.length > 0)) {
-        const cursorKey = String(resolved.isSelf ? cfg.nodeId : resolved.node.nodeId || targetNodeId || '');
         const lastKey = this.localEngineCursor.get(cursorKey) || '';
         const lastIdx = candidates.findIndex((c) => c.key === lastKey);
         const picked = candidates[(lastIdx + 1) % candidates.length];
@@ -2654,6 +2669,7 @@ export class SwarmOrchestrator {
             timeoutMs: 90000
           });
           this.matrix?.endFlow(flowId, { status: 'done', model: `Basalt AI: ${data.model || useModel}` });
+          this.clearLocalEngineFailure(targetId, 'basalt');
           this.matrix?.recordChannelSignal(targetId, 'basalt-ai', { status: 'ok', engine: 'basalt', model: data.model || useModel });
           return { ok: true, nodeId: targetId, nodeName: targetName, engine: 'basalt', model: data.model || useModel, reply: data.reply };
         }
@@ -2670,11 +2686,13 @@ export class SwarmOrchestrator {
           const data = JSON.parse(rawText);
           const reply = String(data.choices?.[0]?.message?.content || data.message?.content || '').trim();
           this.matrix?.endFlow(flowId, { status: 'done', model: `Basalt AI: ${useModel}` });
+          this.clearLocalEngineFailure(targetId, 'basalt');
           this.matrix?.recordChannelSignal(targetId, 'basalt-ai', { status: 'ok', engine: 'basalt', model: useModel });
           return { ok: true, nodeId: targetId, nodeName: targetName, engine: 'basalt', model: useModel, reply };
         }
         throw new Error('Basalt AI (:11436) chưa sẵn sàng trên máy đích.');
       } catch (err) {
+        this.markLocalEngineFailure(targetId, 'basalt');
         this.matrix?.endFlow(flowId, { status: 'error', detail: err.message });
         this.matrix?.recordChannelSignal(targetId, 'basalt-ai', {
           status: 'no-signal',
@@ -2726,6 +2744,7 @@ export class SwarmOrchestrator {
             timeoutMs: 120000
           });
           this.matrix?.endFlow(flowId, { status: 'done', model: `Magnitude AI: ${data.model || useModel}` });
+          this.clearLocalEngineFailure(targetId, 'magnitude');
           this.matrix?.recordChannelSignal(targetId, 'magnitude-ai', { status: 'ok', engine: 'magnitude', model: data.model || useModel });
           return { ok: true, nodeId: targetId, nodeName: targetName, engine: 'magnitude', model: data.model || useModel, reply: data.reply };
         }
@@ -2742,11 +2761,13 @@ export class SwarmOrchestrator {
           const data = JSON.parse(rawText);
           const reply = String(data.choices?.[0]?.message?.content || data.message?.content || '').trim();
           this.matrix?.endFlow(flowId, { status: 'done', model: `Magnitude AI: ${useModel}` });
+          this.clearLocalEngineFailure(targetId, 'magnitude');
           this.matrix?.recordChannelSignal(targetId, 'magnitude-ai', { status: 'ok', engine: 'magnitude', model: useModel });
           return { ok: true, nodeId: targetId, nodeName: targetName, engine: 'magnitude', model: useModel, reply };
         }
         throw new Error('Magnitude AI (:10100) chưa sẵn sàng trên máy đích.');
       } catch (err) {
+        this.markLocalEngineFailure(targetId, 'magnitude');
         this.matrix?.endFlow(flowId, { status: 'error', detail: err.message });
         this.matrix?.recordChannelSignal(targetId, 'magnitude-ai', {
           status: 'no-signal',
@@ -2817,6 +2838,7 @@ export class SwarmOrchestrator {
             timeoutMs: 90000
           });
           this.matrix?.endFlow(flowId, { status: 'done', model: `Strata AI: ${data.model || useModel}` });
+          this.clearLocalEngineFailure(targetId, 'strata');
           this.matrix?.recordChannelSignal(targetId, 'strata-ai', { status: 'ok', engine: 'strata', model: data.model || useModel });
           return { ok: true, nodeId: targetId, nodeName: targetName, engine: 'strata', model: data.model || useModel, reply: data.reply };
         }
@@ -2838,11 +2860,13 @@ export class SwarmOrchestrator {
           const data = JSON.parse(rawText);
           const reply = String(data.choices?.[0]?.message?.content || data.message?.content || '').trim();
           this.matrix?.endFlow(flowId, { status: 'done', model: `Strata AI: ${useModel}` });
+          this.clearLocalEngineFailure(targetId, 'strata');
           this.matrix?.recordChannelSignal(targetId, 'strata-ai', { status: 'ok', engine: 'strata', model: useModel });
           return { ok: true, nodeId: targetId, nodeName: targetName, engine: 'strata', model: useModel, reply };
         }
         throw new Error('Strata AI (:11435) chưa sẵn sàng trên máy đích.');
       } catch (err) {
+        this.markLocalEngineFailure(targetId, 'strata');
         this.matrix?.endFlow(flowId, { status: 'error', detail: err.message });
         this.matrix?.recordChannelSignal(targetId, 'strata-ai', {
           status: 'no-signal',
