@@ -21577,6 +21577,7 @@ function initFeedbackForumListeners() {
 // CROSS-DEVICE AUTH ASSIST, PHONE VERIFICATION & EMAIL OTP READER
 // =====================================================================
 let authAssistSessionsCache = [];
+const authAssistAutoNotifiedOtps = new Set();
 
 window.syncAccountsToAllDevices = async function () {
   try {
@@ -21686,12 +21687,25 @@ function renderAuthAssistUi() {
   const panel = document.getElementById('ap-auth-assist-panel');
   const active = (authAssistSessionsCache || []).filter((s) => s.status === 'waiting-phone-confirm' || s.status === 'otp-received' || s.status === 'verified');
 
+  for (const s of active) {
+    if (s.otpCode) {
+      const notifyKey = `${s.id}:${s.otpCode}`;
+      if (!authAssistAutoNotifiedOtps.has(notifyKey)) {
+        authAssistAutoNotifiedOtps.add(notifyKey);
+        showToast?.(`📩 Tự động lấy được mã OTP (${s.accountEmail || s.service}): ${s.otpCode}`);
+      }
+    }
+  }
+
   if (banner) {
     if (active.length === 0) {
       banner.classList.add('hidden');
       banner.innerHTML = '';
     } else {
       const s = active[0];
+      const pollingBadge = !s.otpCode && s.autoPollStatus === 'polling'
+        ? `<span class="pill pill-idle">⏳ Tự quét mail...</span>`
+        : '';
       const otpPill = s.otpCode
         ? `<button type="button" class="btn btn-xs btn-accent" onclick="window.tunlinkCopyText?.('${escapeJsAttr(s.otpCode)}', '📋 Đã copy OTP ${escapeJsAttr(s.otpCode)}!')">📩 OTP: <strong>${escapeHtml(s.otpCode)}</strong> (Copy)</button>`
         : `<button type="button" class="btn btn-xs btn-secondary" onclick="fetchOtpForAuthSession('${escapeJsAttr(s.id)}')">📩 Lấy mã OTP Gmail</button>`;
@@ -21705,6 +21719,7 @@ function renderAuthAssistUi() {
         </div>
         <div class="btn-group">
           ${s.status !== 'verified' ? `<button type="button" class="btn btn-xs btn-primary" onclick="confirmAuthAssistSession('${escapeJsAttr(s.id)}', true)">✅ Xác nhận trên ĐT / Web</button>` : ''}
+          ${pollingBadge}
           ${otpPill}
           ${openLink}
           <button type="button" class="btn btn-xs btn-ghost" onclick="cancelAuthAssistSession('${escapeJsAttr(s.id)}')">✖</button>
@@ -21721,7 +21736,7 @@ function renderAuthAssistUi() {
       panel.innerHTML = active.map((s) => `
         <div class="file-item">
           <div>
-            <strong>📱 ${escapeHtml(s.accountEmail || s.service)}</strong> • <span class="pill">${escapeHtml(s.status)}</span>
+            <strong>📱 ${escapeHtml(s.accountEmail || s.service)}</strong> • <span class="pill">${escapeHtml(s.status)}</span>${!s.otpCode && s.autoPollStatus === 'polling' ? ' • <span class="pill pill-idle">⏳ Tự quét mail...</span>' : ''}
             <div class="proj-path">Máy: ${escapeHtml(s.targetNodeName || 'PC')}${s.otpCode ? ` • OTP: <code>${escapeHtml(s.otpCode)}</code>` : ''}</div>
           </div>
           <div class="btn-group">

@@ -1037,19 +1037,44 @@ function extractPhoneVerifyRequestsFromReply(text = '', maxItems = 2) {
   return items;
 }
 
-function buildAuthOtpPromptBlock(aiPool) {
+export function buildAuthOtpPromptBlock(aiPool, cloudHub = null) {
   try {
-    const accs = (aiPool?.getPublicState()?.cliAccounts || []).filter((a) => a && a.enabled !== false && a.accountEmail);
-    if (accs.length === 0) return '';
-    const otpReady = accs.filter((a) => a.allowAiOtpRead !== false && a.hasGmailAppPassword);
-    const listStr = accs.slice(0, 8).map((a) => `${a.accountEmail}${a.hasGmailAppPassword ? ' [OTP-ready]' : ''}`).join(', ');
-    return [
+    const byEmail = new Map();
+    const cliAccs = (aiPool?.getPublicState()?.cliAccounts || []).filter((a) => a && a.enabled !== false && a.accountEmail);
+    for (const a of cliAccs) {
+      const key = String(a.accountEmail || '').trim().toLowerCase();
+      if (!key) continue;
+      byEmail.set(key, {
+        email: String(a.accountEmail).trim(),
+        otpReady: Boolean(a.allowAiOtpRead !== false && a.hasGmailAppPassword)
+      });
+    }
+    const gmailChannels = (cloudHub?.vault?.channels || []).filter((c) => c && c.kind === 'gmail' && c.enabled !== false && c.config?.email);
+    for (const ch of gmailChannels) {
+      const key = String(ch.config.email || '').trim().toLowerCase();
+      if (!key) continue;
+      const prev = byEmail.get(key);
+      if (prev) {
+        prev.otpReady = true;
+      } else {
+        byEmail.set(key, { email: String(ch.config.email).trim(), otpReady: true });
+      }
+    }
+
+    const merged = Array.from(byEmail.values());
+    if (merged.length === 0) return '';
+    const otpReady = merged.filter((a) => a.otpReady);
+    const listStr = merged.slice(0, 8).map((a) => `${a.email}${a.otpReady ? ' [OTP-ready]' : ''}`).join(', ');
+    const lines = [
       '## 📩 HỖ TRỢ ĐĂNG NHẬP, XÁC MINH ĐIỆN THOẠI & ĐỌC MÃ OTP EMAIL',
-      `- Danh sách tài khoản đã cấp trong TunLink: ${listStr}`,
-      otpReady.length > 0
-        ? '- Khi phần mềm/CLI yêu cầu mã OTP từ Gmail, bạn có thể xuất `[read-otp]{"email":"ten@gmail.com","sender":""}[/read-otp]` để TunLink tự đọc mã OTP mới nhất.'
-        : '- Khi cần người dùng xác nhận đăng nhập trên điện thoại, xuất `[phone-verify]{"email":"ten@gmail.com","service":"Gemini CLI","verifyUrl":"","notes":"Bấm xác nhận"}[/phone-verify]` (tuyệt đối không tự vượt CAPTCHA).'
-    ].join('\n');
+      '- Lưu ý: Local AI (Ollama / Basalt / Strata) chạy trực tiếp trên máy và KHÔNG cần đăng nhập Google; các thẻ dưới đây chỉ dùng cho Cloud CLI (gemini/claude/codex/agy) hoặc dịch vụ ngoài cần xác minh.',
+      `- Danh sách tài khoản đã cấp trong TunLink: ${listStr}`
+    ];
+    if (otpReady.length > 0) {
+      lines.push('- Khi phần mềm/CLI yêu cầu mã OTP từ Gmail, bạn có thể xuất `[read-otp]{"email":"ten@gmail.com","sender":""}[/read-otp]` để TunLink tự đọc mã OTP mới nhất.');
+    }
+    lines.push('- Khi cần người dùng xác nhận đăng nhập trên điện thoại, xuất `[phone-verify]{"email":"ten@gmail.com","service":"Gemini CLI","verifyUrl":"","notes":"Bấm xác nhận"}[/phone-verify]` (tuyệt đối không tự vượt CAPTCHA).');
+    return lines.join('\n');
   } catch {
     return '';
   }
@@ -4046,7 +4071,7 @@ export class SwarmOrchestrator {
       const toolsHint = buildInstalledToolsPromptBlock(toolsStatus);
       const guideHint = buildGuideContextForAiPrompt(job.instruction);
       const incidentHint = buildWorklogIncidentPromptBlock(this.worklog);
-      const authOtpHint = buildAuthOtpPromptBlock(this.aiPool);
+      const authOtpHint = buildAuthOtpPromptBlock(this.aiPool, this.cloudHub);
       const nasPromptBlock = buildNasContextPromptBlock(nasHydrated);
       let memoryHint = '';
       if (this.localMemory && typeof this.localMemory.buildPromptContext === 'function') {
@@ -4322,6 +4347,14 @@ export class SwarmOrchestrator {
               subjectFilter: reqOtp.subject || '',
               requestedBy: 'ai'
             });
+            if (otpOut?.ok && (otpOut.code || otpOut.verifyUrl) && this.authAssist) {
+              try {
+                const activeSession = this.authAssist.findActiveSessionByEmail(otpOut.email || reqOtp.email || '');
+                if (activeSession) {
+                  this.authAssist.attachOtp(activeSession.id, otpOut);
+                }
+              } catch {}
+            }
             if (otpOut?.ok && otpOut.code) {
               otpLogs.push(`- 📩 **OTP (${otpOut.email}):** \`${otpOut.code}\` (từ ${otpOut.from || otpOut.source})`);
             } else if (otpOut?.verifyUrl) {
@@ -4344,7 +4377,7 @@ export class SwarmOrchestrator {
           try {
             const s = this.authAssist.createSession({
               accountEmail: vr.email || '',
-              service: vr.service || res.engine || 'Local AI / API',
+              service: vr.service || res.engine || 'AI CLI / Account',
               verifyUrl: vr.verifyUrl || '',
               requestedBy: 'ai',
               notes: vr.notes || 'Yêu cầu xác minh đăng nhập từ AI',

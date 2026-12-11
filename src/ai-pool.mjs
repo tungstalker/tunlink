@@ -2523,13 +2523,16 @@ export class AiPoolManager {
         ['/c', 'start', title, 'cmd.exe', '/k', fullBatCmd],
         { detached: true, stdio: 'ignore', env }
       );
+      child.on('error', () => {});
       child.unref();
     } else if (process.platform === 'darwin') {
       const child = spawn('open', ['-a', 'Terminal', account.profileDir], { detached: true, stdio: 'ignore', env });
+      child.on('error', () => {});
       child.unref();
     } else {
       const installLine = npmPkg ? `command -v ${eng} >/dev/null 2>&1 || npm install -g ${npmPkg};` : '';
       const child = spawn('x-terminal-emulator', ['-e', `bash -lc "${installLine} ${cmd}; exec bash"`], { detached: true, stdio: 'ignore', env });
+      child.on('error', () => {});
       child.unref();
     }
 

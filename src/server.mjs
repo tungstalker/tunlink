@@ -280,7 +280,7 @@ import { LocalMemoryManager } from './local-memory.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 
-let APP_VERSION = '5.18.75';
+let APP_VERSION = '5.18.76';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1657,20 +1657,51 @@ const feedbackForum = new FeedbackForumManager({ dataDir: DATA_DIR });
 const authAssist = new AuthAssistManager();
 
 async function readAccountOtpInternal({ accountId = '', email = '', senderFilter = '', subjectFilter = '', withinMinutes = 25, requestedBy = 'user' } = {}) {
-  const creds = aiPool.getAccountCredentialsForTrustedUse(accountId || email);
+  let creds = aiPool.getAccountCredentialsForTrustedUse(accountId || email);
+  if (!creds) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const gmailCh = (cloudHub?.vault?.channels || []).find(
+      (c) =>
+        c &&
+        c.kind === 'gmail' &&
+        c.enabled !== false &&
+        (!cleanEmail || String(c.config?.email || '').trim().toLowerCase() === cleanEmail)
+    );
+    if (gmailCh) {
+      creds = {
+        id: '',
+        label: gmailCh.name || gmailCh.config?.email || 'Gmail OAuth2',
+        engine: 'gmail',
+        accountEmail: gmailCh.config?.email || email || '',
+        allowAiOtpRead: true
+      };
+    }
+  }
   if (!creds) {
     return {
       ok: false,
-      error: `Không tìm thấy tài khoản${email || accountId ? ` "${email || accountId}"` : ''} trong kho API & Xoay vòng.`
+      error: `Không tìm thấy tài khoản${email || accountId ? ` "${email || accountId}"` : ''} trong kho API & Xoay vòng hoặc kênh Gmail Cloud Hub.`
     };
   }
+  const androidNotificationsFetcher = async () => {
+    try {
+      const ctx = await buildAndroidToolCtx();
+      const target = await resolveAndroidTarget({ targetNodeId: '', ...ctx });
+      if (!target) return [];
+      const out = await invokeAndroidDevice({ target, method: 'GET', path: '/api/mobile/notifications', peerFetch });
+      return Array.isArray(out?.data?.notifications) ? out.data.notifications : [];
+    } catch {
+      return [];
+    }
+  };
   const out = await readLatestOtpForAccount({
     account: creds,
     cloudHub,
     senderFilter,
     subjectFilter,
     withinMinutes,
-    requestedBy
+    requestedBy,
+    androidNotificationsFetcher
   });
   try {
     aiPool.recordLog({
@@ -8175,7 +8206,7 @@ async function handleRequest(req, res) {
               accountEmail: accCreds?.accountEmail || body.email || '',
               targetNodeId: targetNode.nodeId,
               targetNodeName: targetNode.nodeName,
-              service: body.service || accCreds?.engine || 'Local AI / API',
+              service: body.service || accCreds?.engine || 'AI CLI / Account',
               verifyUrl: body.verifyUrl || '',
               phoneNodeId: phoneNode?.nodeId || '',
               phoneNodeName: phoneNode?.nodeName || '',
@@ -8218,10 +8249,28 @@ async function handleRequest(req, res) {
             }
 
             let initialOtp = null;
-            if (accCreds && (accCreds.gmailAppPassword || (cloudHub?.vault?.channels || []).some((c) => c.kind === 'gmail'))) {
-              initialOtp = await readAccountOtpInternal({ accountId: accCreds.id, requestedBy: 'user' }).catch(() => null);
+            const hasGmailOAuthChannel = (cloudHub?.vault?.channels || []).some((c) => c.kind === 'gmail' && c.enabled !== false);
+            const canAutoReadOtp = Boolean(accCreds?.gmailAppPassword || hasGmailOAuthChannel || phoneNode);
+            if (canAutoReadOtp && (accCreds?.id || session.accountEmail || hasGmailOAuthChannel)) {
+              initialOtp = await readAccountOtpInternal({
+                accountId: accCreds?.id || '',
+                email: session.accountEmail,
+                senderFilter: body.senderFilter || '',
+                subjectFilter: body.subjectFilter || '',
+                requestedBy: 'user'
+              }).catch(() => null);
               if (initialOtp?.ok) {
                 authAssist.attachOtp(session.id, initialOtp);
+              } else if (body.autoPoll !== false) {
+                authAssist.startAutoOtpPolling(session.id, () =>
+                  readAccountOtpInternal({
+                    accountId: session.accountId,
+                    email: session.accountEmail,
+                    senderFilter: body.senderFilter || '',
+                    subjectFilter: body.subjectFilter || '',
+                    requestedBy: 'user'
+                  })
+                );
               }
             }
 

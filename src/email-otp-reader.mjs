@@ -41,12 +41,23 @@ export function decodeTransferBody(raw = '', encoding = '') {
 }
 
 function stripHtmlTags(raw = '') {
-  return String(raw || '')
+  let text = String(raw || '')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/&#(?:8203|8204|8205|65279);|&(?:zwj|zwnj);/gi, '')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
+    .replace(/&#39;|&#x27;/gi, "'")
+    .replace(/&quot;/gi, '"');
+  // Collapse split single-digit inline tags (e.g. <span>4</span><span>8</span>... -> 48...)
+  let prev;
+  do {
+    prev = text;
+    text = text.replace(/>(\d+)<\/(?:span|b|strong|font|em|td|div)>\s*<(?:span|b|strong|font|em|td|div)[^>]*>(?=\d)/gi, '>$1');
+  } while (text !== prev);
+  return text
+    .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -202,8 +213,57 @@ function quoteImapString(str) {
   return `"${String(str || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
-function parseImapFetchBlocks(rawResp = '') {
-  const blocks = rawResp.split(/\r\n\* \d+ FETCH \(/i);
+function escapeRegExp(str = '') {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function decodeMimeMultipartBody(raw = '', topCte = '') {
+  const s = String(raw || '');
+  // Detect MIME boundaries present in the body itself (e.g. --000000000000abcdef...)
+  const boundaryMatches = s.match(/--([A-Za-z0-9'()+_,-./:=?]{4,70})\r?\nContent-/g) || [];
+  if (boundaryMatches.length === 0) {
+    return decodeTransferBody(s, topCte);
+  }
+  const boundaries = [...new Set(boundaryMatches.map((m) => m.replace(/^--/, '').replace(/\r?\nContent-$/, '').trim()))];
+  const plainParts = [];
+  const htmlParts = [];
+
+  for (const boundary of boundaries) {
+    const splitRx = new RegExp(`--${escapeRegExp(boundary)}(?:--)?\\r?\\n?`);
+    const segments = s.split(splitRx);
+    for (const seg of segments) {
+      if (!seg || !/Content-Type:|Content-Transfer-Encoding:/i.test(seg)) continue;
+      const headerSep = seg.match(/\r?\n\r?\n/);
+      if (!headerSep) continue;
+      const hdrText = seg.slice(0, headerSep.index);
+      const bodyRaw = seg.slice(headerSep.index + headerSep[0].length).replace(/\r?\n--[^\r\n]*--[\s\S]*$/, '');
+      const ctMatch = hdrText.match(/^Content-Type:\s*([^\r\n;]+)/im);
+      const ct = ctMatch ? ctMatch[1].trim().toLowerCase() : '';
+      if (ct.startsWith('multipart/')) {
+        const nested = decodeMimeMultipartBody(bodyRaw, '');
+        if (nested) plainParts.push(nested);
+        continue;
+      }
+      if (ct && !ct.startsWith('text/plain') && !ct.startsWith('text/html')) {
+        continue;
+      }
+      const dispMatch = hdrText.match(/^Content-Disposition:\s*([^\r\n;]+)/im);
+      if (dispMatch && dispMatch[1].trim().toLowerCase() === 'attachment') continue;
+      const cteMatch = hdrText.match(/^Content-Transfer-Encoding:\s*([^\r\n]+)/im);
+      const partCte = cteMatch ? cteMatch[1].trim() : '';
+      const decoded = decodeTransferBody(bodyRaw, partCte);
+      if (!decoded) continue;
+      if (ct.startsWith('text/html')) htmlParts.push(decoded);
+      else plainParts.push(decoded);
+    }
+  }
+
+  const combined = [...plainParts, ...htmlParts].filter(Boolean).join('\n\n').trim();
+  return combined || decodeTransferBody(s, topCte);
+}
+
+export function parseImapFetchBlocks(rawResp = '') {
+  const blocks = String(rawResp || '').split(/(?:^|\r\n)\* \d+ FETCH \(/i);
   const items = [];
   for (const b of blocks) {
     if (!/Subject:|From:|Date:|BODY\[TEXT\]/i.test(b)) continue;
@@ -219,10 +279,10 @@ function parseImapFetchBlocks(rawResp = '') {
     let body = '';
     if (textIdx >= 0) {
       const after = b.slice(textIdx).replace(/^BODY\[TEXT\](?:<\d+>)?\s*\{\d+\}\r\n/i, '');
-      body = decodeTransferBody(after.slice(0, 4096), cte);
+      body = decodeMimeMultipartBody(after.slice(0, 32768), cte);
     } else {
       const parts = b.split(/\r\n\r\n/);
-      body = parts.length > 1 ? decodeTransferBody(parts.slice(1).join('\n\n').slice(0, 4096), cte) : '';
+      body = parts.length > 1 ? decodeMimeMultipartBody(parts.slice(1).join('\n\n').slice(0, 32768), cte) : '';
     }
     items.push({ subject, from, date, body, snippet: body.slice(0, 260) });
   }
@@ -268,7 +328,7 @@ export async function fetchRecentEmailsViaImap({
     const count = Math.max(1, Math.min(15, Number(maxMessages) || 8));
     const startSeq = Math.max(1, total - count + 1);
     const fetchRaw = await client.command(
-      `FETCH ${startSeq}:${total} (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]<0.4096>)`,
+      `FETCH ${startSeq}:${total} (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]<0.32768>)`,
       timeoutMs
     );
     await client.command('LOGOUT', 4000).catch(() => {});
@@ -280,7 +340,7 @@ export async function fetchRecentEmailsViaImap({
 }
 
 /**
- * Reads the latest verification OTP or confirmation link for a granted account via Gmail OAuth2 or IMAP App Password.
+ * Reads the latest verification OTP or confirmation link for a granted account via Gmail OAuth2, IMAP App Password, or Android Notification Bridge.
  */
 export async function readLatestOtpForAccount({
   account,
@@ -289,7 +349,8 @@ export async function readLatestOtpForAccount({
   subjectFilter = '',
   withinMinutes = 25,
   requestedBy = 'user',
-  imapFetcher = null
+  imapFetcher = null,
+  androidNotificationsFetcher = null
 } = {}) {
   if (!account || !account.accountEmail) {
     throw new Error('Không tìm thấy tài khoản email để đọc mã OTP.');
@@ -305,6 +366,7 @@ export async function readLatestOtpForAccount({
 
   let messages = [];
   let source = '';
+  let oauthError = '';
 
   // Priority 1: CloudHub Gmail OAuth2
   if (cloudHub && typeof cloudHub.listRecentGmailMessages === 'function') {
@@ -318,7 +380,9 @@ export async function readLatestOtpForAccount({
           messages = res.messages;
           source = 'gmail-oauth2';
         }
-      } catch {}
+      } catch (err) {
+        oauthError = err?.message || 'Lỗi đọc Gmail OAuth2';
+      }
     }
   }
 
@@ -340,40 +404,102 @@ export async function readLatestOtpForAccount({
     }
   }
 
+  const scanMessages = (list, srcLabel) => {
+    for (const m of list) {
+      if (!m) continue;
+      const ts = m.date ? Date.parse(m.date) : NaN;
+      if (Number.isFinite(ts) && ts < cutoffMs) continue;
+      if (sFilter && !String(m.from || '').toLowerCase().includes(sFilter)) continue;
+      if (subFilter && !String(m.subject || '').toLowerCase().includes(subFilter)) continue;
+
+      const ext = extractOtpFromEmailText(m);
+      if (ext.code || ext.verifyUrl) {
+        return {
+          ok: true,
+          email: account.accountEmail,
+          source: srcLabel,
+          code: ext.code || '',
+          verifyUrl: ext.verifyUrl || '',
+          confidence: ext.confidence,
+          subject: m.subject || '',
+          from: m.from || '',
+          date: m.date || '',
+          snippet: m.snippet || '',
+          message: ext.code
+            ? `📩 Đã đọc được mã OTP ${ext.code} từ ${m.from || srcLabel}`
+            : `📩 Đã tìm thấy link xác minh từ ${m.from || srcLabel}`
+        };
+      }
+    }
+    return null;
+  };
+
+  if (source) {
+    const hit = scanMessages(messages, source);
+    if (hit) return hit;
+  }
+
+  // Priority 3: Android Notification Bridge fallback (Gmail / SMS / Google Play Services notifications)
+  if (typeof androidNotificationsFetcher === 'function') {
+    try {
+      const notifs = await androidNotificationsFetcher({ email: account.accountEmail, withinMinutes });
+      const preferredPkgs = new Set([
+        'com.google.android.gm',
+        'com.google.android.gms',
+        'com.android.mms',
+        'com.google.android.apps.messaging',
+        'com.samsung.android.messaging',
+        'com.microsoft.office.outlook'
+      ]);
+      const sortedNotifs = (Array.isArray(notifs) ? notifs : [])
+        .filter((n) => n && (!Number.isFinite(Number(n.postTime)) || Number(n.postTime) >= cutoffMs))
+        .sort((a, b) => {
+          const ap = preferredPkgs.has(String(a.packageName || '').toLowerCase()) ? 0 : 1;
+          const bp = preferredPkgs.has(String(b.packageName || '').toLowerCase()) ? 0 : 1;
+          if (ap !== bp) return ap - bp;
+          return Number(b.postTime || 0) - Number(a.postTime || 0);
+        });
+      for (const n of sortedNotifs) {
+        const pkg = String(n.packageName || '');
+        const title = String(n.title || '');
+        const body = String(n.text || '');
+        if (!preferredPkgs.has(pkg.toLowerCase()) && !/(otp|verify|verification|code|mã|xác\s*minh|google|gmail|openai|anthropic|claude|codex)/i.test(`${title} ${body}`)) {
+          continue;
+        }
+        if (sFilter && !`${pkg} ${title}`.toLowerCase().includes(sFilter)) continue;
+        if (subFilter && !`${title} ${body}`.toLowerCase().includes(subFilter)) continue;
+        const ext = extractOtpFromEmailText({ subject: title, from: pkg, body });
+        if (ext.code || ext.verifyUrl) {
+          return {
+            ok: true,
+            email: account.accountEmail,
+            source: 'android-notification',
+            code: ext.code || '',
+            verifyUrl: ext.verifyUrl || '',
+            confidence: ext.confidence,
+            subject: title,
+            from: pkg || 'Android Notification',
+            date: n.postTime ? new Date(Number(n.postTime)).toISOString() : '',
+            snippet: body.slice(0, 260),
+            message: ext.code
+              ? `📱 Đã đọc được mã OTP ${ext.code} từ thông báo điện thoại (${pkg || 'Android'})`
+              : `📱 Đã tìm thấy link xác minh từ thông báo điện thoại (${pkg || 'Android'})`
+          };
+        }
+      }
+    } catch {}
+  }
+
   if (!source) {
     return {
       ok: false,
       needsAppPassword: true,
       email: account.accountEmail,
-      error: `Chưa có quyền đọc hộp thư cho ${account.accountEmail}. Hãy nhập Google App Password (16 ký tự) vào tài khoản này hoặc liên kết Gmail OAuth2 trong tab Cloud Hub.`
+      ...(oauthError ? { oauthError } : {}),
+      error: oauthError
+        ? `Không đọc được Gmail OAuth2 cho ${account.accountEmail} (${oauthError}). Hãy kiểm tra lại quyền Gmail OAuth2 hoặc nhập Google App Password (16 ký tự).`
+        : `Chưa có quyền đọc hộp thư cho ${account.accountEmail}. Hãy nhập Google App Password (16 ký tự) vào tài khoản này hoặc liên kết Gmail OAuth2 trong tab Cloud Hub.`
     };
-  }
-
-  for (const m of messages) {
-    if (!m) continue;
-    const ts = m.date ? Date.parse(m.date) : NaN;
-    if (Number.isFinite(ts) && ts < cutoffMs) continue;
-    if (sFilter && !String(m.from || '').toLowerCase().includes(sFilter)) continue;
-    if (subFilter && !String(m.subject || '').toLowerCase().includes(subFilter)) continue;
-
-    const ext = extractOtpFromEmailText(m);
-    if (ext.code || ext.verifyUrl) {
-      return {
-        ok: true,
-        email: account.accountEmail,
-        source,
-        code: ext.code || '',
-        verifyUrl: ext.verifyUrl || '',
-        confidence: ext.confidence,
-        subject: m.subject || '',
-        from: m.from || '',
-        date: m.date || '',
-        snippet: m.snippet || '',
-        message: ext.code
-          ? `📩 Đã đọc được mã OTP ${ext.code} từ ${m.from || source}`
-          : `📩 Đã tìm thấy link xác minh từ ${m.from || source}`
-      };
-    }
   }
 
   return {

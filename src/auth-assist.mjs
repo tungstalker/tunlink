@@ -6,15 +6,23 @@ export class AuthAssistManager {
   constructor({ ttlMs = DEFAULT_TTL_MS } = {}) {
     this.ttlMs = Math.max(60000, Number(ttlMs) || DEFAULT_TTL_MS);
     this.sessions = [];
+    this._pollTimers = new Map();
   }
 
   _pruneExpired() {
     const now = Date.now();
-    this.sessions = this.sessions.filter((s) => {
-      if (!s) return false;
+    const kept = [];
+    for (const s of this.sessions) {
+      if (!s) continue;
       const age = now - Date.parse(s.updatedAt || s.createdAt || 0);
-      return Number.isFinite(age) ? age < this.ttlMs : true;
-    });
+      const alive = Number.isFinite(age) ? age < this.ttlMs : true;
+      if (alive) {
+        kept.push(s);
+      } else {
+        this.stopAutoOtpPolling(s.id, 'stopped');
+      }
+    }
+    this.sessions = kept;
   }
 
   createSession({
@@ -22,7 +30,7 @@ export class AuthAssistManager {
     accountEmail = '',
     targetNodeId = '',
     targetNodeName = '',
-    service = 'Local AI / CLI',
+    service = 'AI CLI / Account',
     verifyUrl = '',
     phoneNodeId = '',
     phoneNodeName = '',
@@ -38,7 +46,7 @@ export class AuthAssistManager {
       accountEmail: String(accountEmail || '').trim(),
       targetNodeId: String(targetNodeId || '').trim(),
       targetNodeName: String(targetNodeName || '').trim(),
-      service: String(service || 'Local AI / CLI').trim().slice(0, 80),
+      service: String(service || 'AI CLI / Account').trim().slice(0, 80),
       verifyUrl: String(verifyUrl || '').trim().slice(0, 1000),
       phoneNodeId: String(phoneNodeId || '').trim(),
       phoneNodeName: String(phoneNodeName || '').trim(),
@@ -50,6 +58,9 @@ export class AuthAssistManager {
       otpFrom: '',
       otpSource: '',
       otpReceivedAt: null,
+      autoPollStatus: 'idle', // idle | polling | found | timeout | stopped
+      autoPollAttempts: 0,
+      autoPollLastError: '',
       confirmedByNodeId: '',
       confirmedByNodeName: '',
       confirmNote: '',
@@ -77,9 +88,97 @@ export class AuthAssistManager {
     return this.sessions.find((s) => s.id === cleanId) || null;
   }
 
+  findActiveSessionByEmail(email = '') {
+    this._pruneExpired();
+    const clean = String(email || '').trim().toLowerCase();
+    const active = this.sessions.filter((s) => s && (s.status === 'waiting-phone-confirm' || s.status === 'otp-received'));
+    if (!clean) return active[0] || null;
+    return active.find((s) => String(s.accountEmail || '').trim().toLowerCase() === clean) || null;
+  }
+
+  stopAutoOtpPolling(id, status = '') {
+    const cleanId = String(id || '').trim();
+    const timer = this._pollTimers.get(cleanId);
+    if (timer) {
+      clearTimeout(timer);
+      this._pollTimers.delete(cleanId);
+    }
+    const s = this.sessions.find((x) => x && x.id === cleanId);
+    if (s && status && s.autoPollStatus === 'polling') {
+      s.autoPollStatus = status;
+      s.updatedAt = new Date().toISOString();
+    }
+  }
+
+  startAutoOtpPolling(id, readOtpFn, { intervalMs = 5000, maxDurationMs = 180000, maxAttempts = 36 } = {}) {
+    const s = this.getSession(id);
+    if (!s || s.status !== 'waiting-phone-confirm' || typeof readOtpFn !== 'function') {
+      return false;
+    }
+    this.stopAutoOtpPolling(s.id);
+    const delay = Math.max(50, Number(intervalMs) || 5000);
+    const maxMs = Math.max(delay, Number(maxDurationMs) || 180000);
+    const maxTries = Math.max(1, Number(maxAttempts) || 36);
+    const startedAt = Date.now();
+
+    s.autoPollStatus = 'polling';
+    s.autoPollAttempts = 0;
+    s.autoPollLastError = '';
+    s.updatedAt = new Date().toISOString();
+
+    const scheduleNext = () => {
+      const t = setTimeout(async () => {
+        this._pollTimers.delete(s.id);
+        const cur = this.getSession(s.id);
+        if (!cur || cur.status !== 'waiting-phone-confirm' || cur.autoPollStatus !== 'polling') {
+          return;
+        }
+        cur.autoPollAttempts = (Number(cur.autoPollAttempts) || 0) + 1;
+        try {
+          const out = await readOtpFn(cur);
+          const fresh = this.getSession(s.id);
+          if (!fresh || fresh.status !== 'waiting-phone-confirm') return;
+          if (out?.ok && (out.code || out.verifyUrl)) {
+            this.attachOtp(fresh.id, out);
+            fresh.autoPollStatus = 'found';
+            fresh.autoPollLastError = '';
+            fresh.updatedAt = new Date().toISOString();
+            return;
+          }
+          if (out?.needsAppPassword) {
+            fresh.autoPollLastError = String(out.error || '').slice(0, 300);
+            fresh.autoPollStatus = 'stopped';
+            fresh.updatedAt = new Date().toISOString();
+            return;
+          }
+          fresh.autoPollLastError = String(out?.error || '').slice(0, 300);
+        } catch (err) {
+          const fresh = this.getSession(s.id);
+          if (!fresh || fresh.status !== 'waiting-phone-confirm') return;
+          fresh.autoPollLastError = String(err?.message || 'Lỗi quét OTP tự động').slice(0, 300);
+        }
+
+        const latest = this.getSession(s.id);
+        if (!latest || latest.status !== 'waiting-phone-confirm' || latest.autoPollStatus !== 'polling') return;
+        if (latest.autoPollAttempts >= maxTries || Date.now() - startedAt >= maxMs) {
+          latest.autoPollStatus = 'timeout';
+          latest.updatedAt = new Date().toISOString();
+          return;
+        }
+        scheduleNext();
+      }, delay);
+      t.unref?.();
+      this._pollTimers.set(s.id, t);
+    };
+
+    scheduleNext();
+    return true;
+  }
+
   confirmSession(id, { approved = true, confirmedByNodeId = '', confirmedByNodeName = '', note = '' } = {}) {
     const s = this.getSession(id);
     if (!s) throw new Error('Không tìm thấy phiên xác minh đăng nhập.');
+    this.stopAutoOtpPolling(s.id, 'stopped');
     s.status = approved !== false ? 'verified' : 'rejected';
     s.confirmedByNodeId = String(confirmedByNodeId || '').trim();
     s.confirmedByNodeName = String(confirmedByNodeName || '').trim();
@@ -91,6 +190,7 @@ export class AuthAssistManager {
   attachOtp(id, { code = '', verifyUrl = '', subject = '', from = '', source = '' } = {}) {
     const s = this.getSession(id);
     if (!s) throw new Error('Không tìm thấy phiên xác minh đăng nhập.');
+    this.stopAutoOtpPolling(s.id, 'found');
     s.otpCode = String(code || '').trim();
     s.otpVerifyUrl = String(verifyUrl || '').trim();
     if (!s.verifyUrl && s.otpVerifyUrl) s.verifyUrl = s.otpVerifyUrl;
@@ -100,6 +200,7 @@ export class AuthAssistManager {
     s.otpReceivedAt = new Date().toISOString();
     if (s.status === 'waiting-phone-confirm' && (s.otpCode || s.otpVerifyUrl)) {
       s.status = 'otp-received';
+      s.autoPollStatus = 'found';
     }
     s.updatedAt = new Date().toISOString();
     return { ...s };
@@ -108,6 +209,7 @@ export class AuthAssistManager {
   cancelSession(id) {
     const s = this.getSession(id);
     if (!s) throw new Error('Không tìm thấy phiên xác minh đăng nhập.');
+    this.stopAutoOtpPolling(s.id, 'stopped');
     s.status = 'cancelled';
     s.updatedAt = new Date().toISOString();
     return { ...s };

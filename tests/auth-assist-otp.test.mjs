@@ -5,9 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { extractOtpFromEmailText, readLatestOtpForAccount } from '../src/email-otp-reader.mjs';
+import { extractOtpFromEmailText, parseImapFetchBlocks, readLatestOtpForAccount } from '../src/email-otp-reader.mjs';
 import { AuthAssistManager } from '../src/auth-assist.mjs';
 import { AiPoolManager } from '../src/ai-pool.mjs';
+import { buildAuthOtpPromptBlock } from '../src/swarm.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -179,4 +180,161 @@ test('Server, Swarm, and UI wire cross-device sync, phone verification banner & 
   assert.match(appJs, /readOtpForAccount/);
   assert.match(appJs, /startAuthAssistForAccount/);
   assert.match(appJs, /confirmAuthAssistSession/);
+});
+
+test('parseImapFetchBlocks decodes multipart/alternative base64 and >4KB quoted-printable HTML with split digit tags', () => {
+  const b64Body = Buffer.from('Xin chào,\nMã xác minh của bạn là: 619482.\nHết hạn sau 10 phút.', 'utf8').toString('base64');
+  const padding = '<div>' + 'x'.repeat(4600) + '</div>';
+  const qpHtml = `<html><body>${padding}<p>Your verification code is: <span>8</span><span>4</span>&#8203;<span>2</span><span>9</span><span>1</span><span>7</span></p></body></html>`;
+  const rawFetch = [
+    '* 101 FETCH (BODY[HEADER.FIELDS (FROM SUBJECT DATE CONTENT-TRANSFER-ENCODING)] {95}',
+    'From: Google <no-reply@accounts.google.com>',
+    'Subject: Google Verification',
+    'Date: Fri, 11 Dec 2026 07:30:00 +0000',
+    '',
+    ' BODY[TEXT] {600}',
+    '--boundary-abc-1',
+    'Content-Type: text/plain; charset=UTF-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    b64Body,
+    '--boundary-abc-1--',
+    ')',
+    '* 102 FETCH (BODY[HEADER.FIELDS (FROM SUBJECT DATE CONTENT-TRANSFER-ENCODING)] {95}',
+    'From: OpenAI <noreply@openai.com>',
+    'Subject: OpenAI login code',
+    'Date: Fri, 11 Dec 2026 07:31:00 +0000',
+    '',
+    ` BODY[TEXT] {${qpHtml.length + 200}}`,
+    '--boundary-xyz-2',
+    'Content-Type: text/html; charset=UTF-8',
+    'Content-Transfer-Encoding: quoted-printable',
+    '',
+    qpHtml,
+    '--boundary-xyz-2--',
+    ')',
+    'T4 OK FETCH completed'
+  ].join('\r\n');
+
+  const parsed = parseImapFetchBlocks(rawFetch);
+  assert.equal(parsed.length, 2);
+
+  // Reversed order: latest (102) first, 101 second
+  const otpHtml = extractOtpFromEmailText(parsed[0]);
+  assert.equal(otpHtml.code, '842917');
+  assert.equal(otpHtml.confidence, 'high');
+
+  const otpB64 = extractOtpFromEmailText(parsed[1]);
+  assert.equal(otpB64.code, '619482');
+  assert.equal(otpB64.confidence, 'high');
+});
+
+test('readLatestOtpForAccount supports Android notification fallback and surfaces Gmail OAuth2 errors', async () => {
+  const oauthFailMock = {
+    vault: {
+      channels: [{ id: 'ch-g2', kind: 'gmail', enabled: true, config: { email: 'user@gmail.com' } }]
+    },
+    listRecentGmailMessages: async () => {
+      throw new Error('Request had insufficient authentication scopes');
+    }
+  };
+
+  const outErr = await readLatestOtpForAccount({
+    account: { accountEmail: 'user@gmail.com', allowAiOtpRead: true },
+    cloudHub: oauthFailMock,
+    requestedBy: 'user'
+  });
+  assert.equal(outErr.ok, false);
+  assert.equal(outErr.needsAppPassword, true);
+  assert.match(outErr.error, /insufficient authentication scopes/i);
+
+  const outAndroid = await readLatestOtpForAccount({
+    account: { accountEmail: 'user@gmail.com', allowAiOtpRead: true },
+    cloudHub: oauthFailMock,
+    requestedBy: 'user',
+    androidNotificationsFetcher: async () => [
+      {
+        packageName: 'com.google.android.gm',
+        title: 'Google Verification Code',
+        text: 'Your Google verification code is G-731905',
+        postTime: Date.now()
+      }
+    ]
+  });
+  assert.equal(outAndroid.ok, true);
+  assert.equal(outAndroid.source, 'android-notification');
+  assert.equal(outAndroid.code, '731905');
+});
+
+test('AuthAssistManager.startAutoOtpPolling finds delayed OTP, stops on needsAppPassword, and cleans up on cancel', async () => {
+  const mgr = new AuthAssistManager();
+  const s1 = mgr.createSession({ accountEmail: 'delayed@gmail.com', service: 'Gemini CLI' });
+  let calls = 0;
+  const started = mgr.startAutoOtpPolling(
+    s1.id,
+    async () => {
+      calls += 1;
+      if (calls < 2) return { ok: false, error: 'Chưa có thư mới' };
+      return { ok: true, code: '992211', from: 'Google', source: 'gmail-imap' };
+    },
+    { intervalMs: 50, maxDurationMs: 2000, maxAttempts: 5 }
+  );
+  assert.equal(started, true);
+  assert.equal(mgr.getSession(s1.id).autoPollStatus, 'polling');
+
+  await new Promise((r) => setTimeout(r, 220));
+  const done1 = mgr.getSession(s1.id);
+  assert.equal(calls, 2);
+  assert.equal(done1.status, 'otp-received');
+  assert.equal(done1.otpCode, '992211');
+  assert.equal(done1.autoPollStatus, 'found');
+
+  // Stops immediately when mailbox is not configured
+  const s2 = mgr.createSession({ accountEmail: 'noapp@gmail.com', service: 'Claude CLI' });
+  let s2Calls = 0;
+  mgr.startAutoOtpPolling(
+    s2.id,
+    async () => {
+      s2Calls += 1;
+      return { ok: false, needsAppPassword: true, error: 'Thiếu App Password' };
+    },
+    { intervalMs: 50, maxDurationMs: 2000, maxAttempts: 5 }
+  );
+  await new Promise((r) => setTimeout(r, 140));
+  assert.equal(s2Calls, 1);
+  assert.equal(mgr.getSession(s2.id).autoPollStatus, 'stopped');
+
+  // Cancels cleanly
+  const s3 = mgr.createSession({ accountEmail: 'cancel@gmail.com', service: 'Codex CLI' });
+  mgr.startAutoOtpPolling(
+    s3.id,
+    async () => ({ ok: false, error: 'waiting' }),
+    { intervalMs: 80, maxDurationMs: 2000, maxAttempts: 5 }
+  );
+  const cancelled = mgr.cancelSession(s3.id);
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.autoPollStatus, 'stopped');
+});
+
+test('buildAuthOtpPromptBlock includes CloudHub Gmail OAuth2 channels and emits both [read-otp] and [phone-verify]', () => {
+  const aiPoolMock = {
+    getPublicState: () => ({
+      cliAccounts: [
+        { accountEmail: 'cli@gmail.com', enabled: true, allowAiOtpRead: true, hasGmailAppPassword: false }
+      ]
+    })
+  };
+  const cloudHubMock = {
+    vault: {
+      channels: [
+        { id: 'ch-1', kind: 'gmail', enabled: true, config: { email: 'oauth@gmail.com' } }
+      ]
+    }
+  };
+  const promptBlock = buildAuthOtpPromptBlock(aiPoolMock, cloudHubMock);
+  assert.match(promptBlock, /KHÔNG cần đăng nhập Google/i);
+  assert.match(promptBlock, /oauth@gmail\.com \[OTP-ready\]/);
+  assert.match(promptBlock, /cli@gmail\.com/);
+  assert.match(promptBlock, /\[read-otp\]/);
+  assert.match(promptBlock, /\[phone-verify\]/);
 });
