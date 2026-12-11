@@ -67,6 +67,8 @@
     lastStructureKey: '',
     lastInspectorHtml: '',
     lastBoltTick: 0,
+    lastVisibleCheck: 0,
+    onScreen: true,
     rafId: null,
     autoFittedOnce: false
   };
@@ -176,6 +178,57 @@
       return Number.isFinite(t) && (now - t) < 35000;
     });
 
+    // === Luồng swarm thật: máy nào / model nào đang thực sự phục vụ request ===
+    const TRAFFIC_TTL_MS = 35000;
+    const normKey = (v) => String(v || '').toLowerCase().trim();
+    const trafficTargets = [];
+    for (const f of freshFlows) {
+      const toId = String(f.toNodeId || '');
+      if (!toId || toId.startsWith('__')) continue;
+      trafficTargets.push({
+        nodeId: toId,
+        engine: normKey(f.engine),
+        model: normKey(f.model),
+        tone: mapActionTone(f.actionType),
+        running: f.status === 'running',
+        at: Date.parse(f.startedAt || f.finishedAt || '') || 0
+      });
+    }
+    const activeJobs = Array.isArray(mat.activeJobs) ? mat.activeJobs : [];
+    for (const job of activeJobs) {
+      const jobAt = Date.parse(job?.createdAt || '') || 0;
+      if (jobAt && (now - jobAt) > 10 * 60 * 1000) continue;
+      for (const sub of (Array.isArray(job?.subtasks) ? job.subtasks : [])) {
+        if (!sub || !sub.nodeId) continue;
+        trafficTargets.push({
+          nodeId: sub.nodeId,
+          engine: normKey(sub.engine),
+          model: normKey(sub.model),
+          tone: 'emerald',
+          running: String(job.status || '') === 'running',
+          at: jobAt
+        });
+      }
+    }
+    const servingNodeIds = new Set(trafficTargets.map((t) => t.nodeId));
+    const servingToneFor = (nodeId) => (trafficTargets.find((t) => t.nodeId === nodeId) || {}).tone || 'cyan';
+    // Ghép flow thật với đúng chip AI đã phục vụ (Local AI / Strata / Magnitude / model cụ thể)
+    const findServingTarget = (nodeId, svc) => {
+      const svcId = normKey(svc && svc.id);
+      const svcText = [svc && svc.detail, svc && svc.activeModel, svc && svc.model, svc && svc.label]
+        .filter(Boolean).join(' ').toLowerCase();
+      let best = null;
+      for (const t of trafficTargets) {
+        if (t.nodeId !== nodeId) continue;
+        const engineHit = Boolean(t.engine && svcId && (svcId === t.engine || svcId.includes(t.engine) || t.engine.includes(svcId)));
+        const modelHit = Boolean(t.model && svcText && svcText.includes(t.model));
+        if (!engineHit && !modelHit) continue;
+        const score = (modelHit ? 2 : 0) + (t.running ? 1 : 0) + (engineHit ? 1 : 0);
+        if (!best || score > best.score) best = Object.assign({}, t, { score });
+      }
+      return best;
+    };
+
     const nodes = [];
     const edges = [];
 
@@ -203,9 +256,9 @@
       iconCls: 'topo-icon-hub',
       subText: activeSwarmName,
       subKind: activeCount > 0 ? 'running' : 'idle',
-      countBadge: activeCount > 0 || demoActive ? Math.max(1, activeCount) : 0,
+      countBadge: freshFlows.length > 0 || demoActive ? Math.max(1, activeCount || freshFlows.length) : 0,
       online: true,
-      electric: activeCount > 0 || demoActive,
+      electric: freshFlows.length > 0 || demoActive,
       tone: 'amber',
       defaultX: 480,
       defaultY: 310,
@@ -219,7 +272,7 @@
     // 2. Left Column: World External API (/v1 & Hermes) + Cloud API Pool
     const wg = topoMeta.worldGateway || null;
     const worldFlows = freshFlows.filter((f) => f.actionType === 'ext-api' || f.fromNodeId === '__external_client__');
-    const worldElectric = worldFlows.some((f) => f.status === 'running') || demoActive;
+    const worldElectric = worldFlows.length > 0 || demoActive;
     const worldLabel = wg?.activeKeysCount
       ? `${wg.activeKeysCount} key • ${wg.todayRequests || 0} lượt`
       : (wg?.publicUrl ? 'Mở cổng /v1 Internet' : 'OpenAI /v1 & Hermes');
@@ -290,7 +343,7 @@
 
     // 3. Bottom: Active Swarm & Optional Alliance Target
     const swarmFlows = freshFlows.filter((f) => f.actionType === 'plan' || f.actionType === 'ai-work' || f.actionType === 'swarm-alliance');
-    const swarmElectric = swarmFlows.some((f) => f.status === 'running') || demoActive;
+    const swarmElectric = swarmFlows.some((f) => f.status === 'running') || activeJobs.some((j) => String(j && j.status || '') === 'running') || demoActive;
     nodes.push({
       id: 'swarm-active',
       kind: 'swarm',
@@ -479,7 +532,8 @@
     machinePrepared.forEach(({ n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm, services, blockHeight }) => {
       const mFlows = freshFlows.filter((f) => f.fromNodeId === n.nodeId || f.toNodeId === n.nodeId);
       const isCtrlActive = mFlows.some((f) => f.status === 'running' && (f.actionType === 'remote-control' || f.actionType === 'send-file'));
-      const isAnyActive = mFlows.some((f) => f.status === 'running') || hasRunningLlm || services.some((s) => s.status === 'active') || (demoActive && n.online);
+      const isServingTraffic = servingNodeIds.has(n.nodeId);
+      const isAnyActive = isServingTraffic || mFlows.some((f) => f.status === 'running') || hasRunningLlm || services.some((s) => s.status === 'active') || (demoActive && n.online);
 
       const plat = String(n.platform || '').toLowerCase();
       const iconKind = plat === 'android' || n.deviceType === 'mobile' ? 'android' : (plat === 'linux' ? 'linux' : 'desktop');
@@ -509,8 +563,20 @@
       const magnitudeActiveName = (n.magnitude?.available && (n.preferredLocalEngine === 'magnitude' || matN?.activeEngine === 'magnitude'))
         ? (n.magnitude?.activeModel || 'Magnitude AI')
         : '';
+      // Model thật đang phục vụ request (ưu tiên hơn model "đang nạp sẵn" của engine khác)
+      let servingModelLabel = '';
+      if (isServingTraffic) {
+        const byFlow = trafficTargets.find((t) => t.nodeId === n.nodeId && t.model);
+        if (byFlow) servingModelLabel = byFlow.model;
+        if (!servingModelLabel) {
+          const sat = services.find((svc) => findServingTarget(n.nodeId, svc) && (svc.activeModel || svc.detail));
+          if (sat) servingModelLabel = sat.activeModel || sat.detail || '';
+        }
+      }
       const subText = !n.online
         ? 'Offline'
+        : (isServingTraffic && servingModelLabel)
+        ? `⚡ ${servingModelLabel}`
         : magnitudeActiveName
         ? `🧲 ${magnitudeActiveName}`
         : strataActiveName
@@ -527,7 +593,7 @@
         iconKind,
         iconCls,
         subText,
-        subKind: isCtrlActive ? 'ctrl' : (hasRunningLlm || matN?.state === 'running' || services.some((s) => s.status === 'active') ? 'running' : 'idle'),
+        subKind: isCtrlActive ? 'ctrl' : (isServingTraffic || hasRunningLlm || matN?.state === 'running' || services.some((s) => s.status === 'active') ? 'running' : 'idle'),
         online: Boolean(n.online),
         electric: isAnyActive,
         tone: isCtrlActive ? 'amber' : (hasRunningLlm ? 'cyan' : (n.online ? 'emerald' : 'idle')),
@@ -554,9 +620,9 @@
         id: `edge-hub-${n.nodeId}`,
         from: hubId,
         to: mTopoId,
-        electric: Boolean(directHubFlow?.status === 'running') || (demoActive && n.online),
-        tone: directHubFlow ? mapActionTone(directHubFlow.actionType) : (n.online ? 'emerald' : 'idle'),
-        label: ''
+        electric: Boolean(directHubFlow?.status === 'running') || isServingTraffic || (demoActive && n.online),
+        tone: directHubFlow ? mapActionTone(directHubFlow.actionType) : (isServingTraffic ? servingToneFor(n.nodeId) : (n.online ? 'emerald' : 'idle')),
+        label: isServingTraffic ? `⚡ ${String(servingModelLabel || 'Swarm').slice(0, 26)}` : ''
       });
 
       // Fan out ALL configured & active AI / API / Web / Software satellites around the machine!
@@ -603,12 +669,16 @@
         const isSvcCooldown = svc.status === 'cooldown';
         const isSvcNoSignal = svc.signalHealth?.status === 'no-signal';
         const isSvcDegraded = svc.signalHealth?.status === 'degraded';
-        const satElectric = isSvcActive || (demoActive && n.online);
+        const servingTarget = findServingTarget(n.nodeId, svc);
+        const isServing = Boolean(servingTarget);
+        const satElectric = isSvcActive || isServing || (demoActive && n.online);
         const statusPrefix = isSvcNoSignal
           ? '🔴 Mất tín hiệu'
-          : (isSvcActive
-              ? '⚡ Đang dùng'
-              : (isSvcStarting ? '⏳ Đang nạp model' : (isSvcStopped ? '⏸️ Đã dừng' : (isSvcCooldown ? '⏳ Cooldown' : '✅ Đã cấu hình'))));
+          : (isServing
+              ? '⚡ Đang phục vụ'
+              : (isSvcActive
+                  ? '⚡ Đang dùng'
+                  : (isSvcStarting ? '⏳ Đang nạp model' : (isSvcStopped ? '⏸️ Đã dừng' : (isSvcCooldown ? '⏳ Cooldown' : '✅ Đã cấu hình')))));
         const satSub = svc.detail ? `${statusPrefix} • ${svc.detail}` : statusPrefix;
 
         nodes.push({
@@ -619,7 +689,7 @@
           iconKind: satKind,
           iconCls: SAT_ICON_CLS[satKind] || 'topo-icon-software',
           subText: satSub,
-          subKind: isSvcNoSignal ? 'err' : (isSvcActive ? 'running' : ((isSvcCooldown || isSvcStarting) ? 'ctrl' : 'configured')),
+          subKind: isSvcNoSignal ? 'err' : ((isServing || isSvcActive) ? 'running' : ((isSvcCooldown || isSvcStarting) ? 'ctrl' : 'configured')),
           online: Boolean(n.online),
           configured: true,
           electric: satElectric,
@@ -642,7 +712,7 @@
 
         if (svc.kind === 'local') {
           edges.push({
-            id: `edge-llm-${n.nodeId}`,
+            id: `edge-llm-${n.nodeId}-${svc.id}`,
             from: mTopoId,
             to: satId,
             electric: satElectric,
@@ -1680,10 +1750,17 @@
     box.classList.remove('hidden');
   }
 
+  function topologyOnScreen() {
+    if (document.hidden) return false;
+    const el = document.getElementById('topo-stage') || document.getElementById('topo-svg');
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 80 && r.height > 60;
+  }
+
   function ensureAnimationLoop() {
     const hasElectric = state.edges.some((e) => e.electric);
-    const tabActive = document.getElementById('tab-control')?.classList.contains('active');
-    if (!hasElectric || !tabActive || document.hidden) {
+    if (!hasElectric || !topologyOnScreen()) {
       if (state.rafId) {
         cancelAnimationFrame(state.rafId);
         state.rafId = null;
@@ -1693,9 +1770,12 @@
     if (state.rafId) return;
 
     const tick = (now) => {
-      const tabStillActive = document.getElementById('tab-control')?.classList.contains('active');
       const stillElectric = state.edges.some((e) => e.electric);
-      if (!tabStillActive || !stillElectric || document.hidden) {
+      if ((now - state.lastVisibleCheck) > 500) {
+        state.lastVisibleCheck = now;
+        state.onScreen = topologyOnScreen();
+      }
+      if (!state.onScreen || !stillElectric) {
         state.rafId = null;
         return;
       }
