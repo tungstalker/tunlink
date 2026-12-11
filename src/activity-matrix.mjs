@@ -168,6 +168,38 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     });
   }
 
+  // 1C. Basalt (:10200?) & Magnitude (:10100) local engines
+  for (const eng of [
+    { id: 'magnitude-ai', key: 'magnitude', label: 'Magnitude AI', icon: '🧲', port: 10100 },
+    { id: 'basalt-ai', key: 'basalt', label: 'Basalt AI', icon: '🪨', port: 0 }
+  ]) {
+    const st = node[eng.key] || {};
+    const on = Boolean(st.available);
+    const starting = Boolean(st.starting);
+    const installed = Boolean(st.installed || prefEngine === eng.key);
+    if (!(on || starting || installed)) continue;
+    const modelName = st.activeModel || (Array.isArray(st.models) && (st.models[0]?.name || st.models[0]?.id || st.models[0])) || (eng.port ? `:${eng.port}` : eng.label);
+    const running = Boolean(on && (hasFlowEngine(eng.key) || hasFlowEngine(eng.id) || prefEngine === eng.key));
+    const expected = prefEngine === eng.key;
+    services.push({
+      id: eng.id,
+      kind: 'local',
+      label: eng.label,
+      icon: eng.icon,
+      detail: on ? String(modelName) : (starting ? (st.statusDetail || 'Đang khởi động...') : 'Đã dừng (bấm để bật lại)'),
+      activeModel: String(modelName),
+      quota: { label: 'Local Unlimited', remainingPct: 100, unlimited: true },
+      signalHealth: (!on && !starting && expected)
+        ? { status: 'no-signal', error: `${eng.label} chưa bật hoặc chưa có tín hiệu`, hint: `Bật ${eng.label} ở mục Điều khiển máy.` }
+        : { status: 'ok', error: '', hint: '' },
+      setupCompliance: { ok: !(expected && !on && !starting), label: (expected && !on && !starting) ? '⚠️ Lệch tiêu chí setup' : '✅ Đúng tiêu chí setup', detail: on ? `${eng.label} đang chạy` : 'Sẵn sàng bật khi cần' },
+      status: on ? (running ? 'active' : 'configured') : (starting ? 'starting' : 'stopped'),
+      active: running,
+      configured: true,
+      verified: on
+    });
+  }
+
   // 2. Installed AI CLIs & Software Agents (Antigravity, Claude Code, OpenCode, Gemini, Codex, OpenClaw, Hermes)
   const cliAccounts = Array.isArray(aiPoolPublic?.cliAccounts) ? aiPoolPublic.cliAccounts : [];
   const nodeAssign = aiPoolPublic?.nodeAssignmentsMap?.[nodeId] || null;

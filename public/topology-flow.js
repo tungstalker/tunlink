@@ -359,6 +359,22 @@
           verified: Boolean(n.strata?.available)
         });
       }
+      for (const eng of [{ key: 'magnitude', id: 'magnitude-ai', label: 'Magnitude AI', icon: '🧲', port: 10100 }, { key: 'basalt', id: 'basalt-ai', label: 'Basalt AI', icon: '🪨', port: 0 }]) {
+        const es = n[eng.key] || {};
+        if (!(es.available || es.starting || es.installed || n.preferredLocalEngine === eng.key)) continue;
+        const run = Boolean(es.available && n.preferredLocalEngine === eng.key);
+        out.push({
+          id: eng.id,
+          kind: 'local',
+          label: eng.label,
+          icon: eng.icon,
+          detail: es.available ? (es.activeModel || (eng.port ? `:${eng.port}` : eng.label)) : (es.starting ? 'Đang khởi động...' : 'Đã dừng'),
+          status: es.available ? (run ? 'active' : 'configured') : (es.starting ? 'starting' : 'stopped'),
+          active: run,
+          configured: true,
+          verified: Boolean(es.available)
+        });
+      }
       const cliLabels = { agy: 'Antigravity', claude: 'Claude Code', opencode: 'OpenCode', gemini: 'Gemini CLI', codex: 'Codex', openclaw: 'OpenClaw', hermes: 'Hermes' };
       const cliIcons = { agy: '🚀', claude: '🟠', opencode: '⚡', gemini: '💎', codex: '🟢', openclaw: '🦞', hermes: '🪽' };
       const cliSeen = new Set();

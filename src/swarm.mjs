@@ -5220,6 +5220,31 @@ export class SwarmOrchestrator {
 
           let attempt = 0;
           const triedNodeIds = new Set();
+          // Self-heal: Local AI đọc lại lỗi & tự làm lại đến khi xong (trừ khi người dùng bấm dừng)
+          let healRound = 0;
+          const MAX_HEAL_ROUNDS = Math.max(0, Math.min(30, Number(wf.maxHealRounds ?? 10)));
+          const tryHeal = async (reasonRaw) => {
+            if (this.cancelledJobs.has(job.id) || job.status === 'cancelled' || job.workflow?.cancelled || jobAbort?.signal?.aborted) return false;
+            if (healRound >= MAX_HEAL_ROUNDS) return false;
+            healRound++;
+            attempt = 0;
+            triedNodeIds.clear();
+            const brief = String(reasonRaw || 'không rõ').replace(/\s+/g, ' ').slice(0, 600);
+            effectiveInstruction = `${effectiveInstruction}\n\n[TỰ KHẮC PHỤC vòng ${healRound}/${MAX_HEAL_ROUNDS}] Lần trước thất bại: ${brief}. Hãy đọc kỹ lỗi, tìm nguyên nhân gốc và làm lại bằng cách khác cho đến khi hoàn thành.`;
+            sub.status = 'running';
+            sub.error = '';
+            try {
+              this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', `🔁 Tự khắc phục vòng ${healRound}: ${brief.slice(0, 80)}`);
+              this.updateChatByJobId(job.id, {
+                text: renderLiveProgressText(`🔁 Đọc lại lỗi & tự làm lại (vòng ${healRound}/${MAX_HEAL_ROUNDS}): ${sub.title}`),
+                meta: { status: 'running', steps: job.progressSteps, downloads: job.downloads || [] }
+              });
+              this.postBusMessage({ from: 'orchestrator', channel: job.id, content: `🔁 "${sub.title}" lỗi (${brief.slice(0, 160)}) → Local AI đọc lỗi và tự làm lại (vòng ${healRound}/${MAX_HEAL_ROUNDS})` });
+            } catch {}
+            this.saveJobs();
+            await new Promise((r) => setTimeout(r, Math.min(1500 * healRound, 8000)));
+            return !(this.cancelledJobs.has(job.id) || jobAbort?.signal?.aborted);
+          };
           while (attempt <= maxRetries) {
             triedNodeIds.add(sub.targetNodeId);
             let workerFlow = null;
@@ -5483,6 +5508,7 @@ export class SwarmOrchestrator {
                   source: 'swarm-worker'
                 });
               } catch {}
+              if (sub.status === 'error' && await tryHeal(sub.error || sub.output || workerRes?.error)) continue;
               break;
             } catch (err) {
               if (workerFlow) this.matrix?.endFlow(workerFlow, { status: 'error', detail: err.message });
@@ -5637,6 +5663,7 @@ export class SwarmOrchestrator {
                   source: 'swarm-worker'
                 });
               } catch {}
+              if (await tryHeal(err.message)) { sub.status = 'running'; continue; }
               break;
             }
           }
