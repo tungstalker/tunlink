@@ -7,6 +7,9 @@ import { DATA_DIR, ensureDataDir } from './config.mjs';
 import { isNodeInSwarm, getActiveSwarmId } from './swarm-membership.mjs';
 import { runCliWithRotation } from './executor.mjs';
 
+const AI_UPSTREAM_TIMEOUT_MS = Math.max(60000, Number(process.env.TUNLINK_AI_UPSTREAM_TIMEOUT_MS || 900000));
+const aiUpstreamSignal = () => AbortSignal.timeout(AI_UPSTREAM_TIMEOUT_MS);
+
 function sha256Hex(text) {
   return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
 }
@@ -1862,7 +1865,7 @@ export class ExternalApiManager {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(forwardPayload),
-              signal: AbortSignal.timeout(180000)
+              signal: aiUpstreamSignal()
             });
             return await handleUpstreamResponse(upstream);
           }
@@ -1882,7 +1885,7 @@ export class ExternalApiManager {
                   ...peerAuthHeaders(resolved.peer)
                 },
                 body: JSON.stringify(forwardPayload),
-                signal: AbortSignal.timeout(180000)
+                signal: aiUpstreamSignal()
               });
               return await handleUpstreamResponse(upstream);
             } catch (httpErr) {
@@ -1895,7 +1898,7 @@ export class ExternalApiManager {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ...forwardPayload, stream: false }),
-            signal: AbortSignal.timeout(180000)
+            signal: aiUpstreamSignal()
           });
           return await handleUpstreamResponse(wsUpstream);
         } catch (innerErr) {
