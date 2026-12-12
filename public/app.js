@@ -12230,6 +12230,8 @@ function updateQchatVoiceBtns() {
   }
 }
 
+const lastQchatNodeActiveModels = new Map();
+
 function renderQuickChat() {
   if (!meshData) return;
   const leadSel = document.getElementById('qchat-lead-select');
@@ -12289,7 +12291,21 @@ function renderQuickChat() {
       }
     }
     leadSel.innerHTML = leadOpts.join('');
-    if (prevLead && Array.from(leadSel.options).some((o) => o.value === prevLead)) {
+    const [prevNodeId, prevEngine, prevModel] = prevLead ? prevLead.split('|') : ['', '', ''];
+    const changedQNode = prevNodeId && prevEngine === 'local-ai'
+      ? roster.find((r) => {
+          if (r.nodeId !== prevNodeId || !r.activeModel) return false;
+          const prevKnown = lastQchatNodeActiveModels.get(r.nodeId);
+          return Boolean(prevKnown && prevKnown !== r.activeModel && prevModel === prevKnown);
+        })
+      : null;
+    for (const r of roster) {
+      if (r?.nodeId && r.activeModel) lastQchatNodeActiveModels.set(r.nodeId, r.activeModel);
+    }
+    const syncedQKey = changedQNode ? `${changedQNode.nodeId}|local-ai|${changedQNode.activeModel}` : '';
+    if (syncedQKey && Array.from(leadSel.options).some((o) => o.value === syncedQKey)) {
+      leadSel.value = syncedQKey;
+    } else if (prevLead && Array.from(leadSel.options).some((o) => o.value === prevLead)) {
       leadSel.value = prevLead;
     } else if (meshData.swarm?.leadAi) {
       const la = meshData.swarm.leadAi;

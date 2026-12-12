@@ -1443,6 +1443,8 @@ function renderChatMatrix(mat) {
   `).join('');
 }
 
+const lastRosterActiveModelMap = new Map();
+
 function renderRosterControls(roster, leadAi) {
   const projCat = chatState?.projectCatalog || [];
   const fp = JSON.stringify({ roster, leadAi, projCat: projCat.map((p) => [p.workspaceKey, p.online, p.projectName]) });
@@ -1507,9 +1509,25 @@ function renderRosterControls(roster, leadAi) {
     hdrModelSel.innerHTML = leadOptions.map((o) => `<option value="${esc(o.val)}">${esc(o.shortLabel)}</option>`).join('');
   }
   let selectedVal = '';
-  if (prevLead && leadOptions.some((o) => o.val === prevLead)) {
+  let prevLeadObj = null;
+  try { prevLeadObj = prevLead ? JSON.parse(prevLead) : null; } catch {}
+  const changedActiveNode = prevLeadObj?.nodeId && prevLeadObj?.engine === 'local-ai'
+    ? roster.find((r) => {
+        if (r.nodeId !== prevLeadObj.nodeId || !r.activeModel) return false;
+        const prevKnown = lastRosterActiveModelMap.get(r.nodeId);
+        return Boolean(prevKnown && prevKnown !== r.activeModel && prevLeadObj.model === prevKnown);
+      })
+    : null;
+  if (changedActiveNode) {
+    const syncedVal = JSON.stringify({ nodeId: changedActiveNode.nodeId, engine: 'local-ai', model: changedActiveNode.activeModel });
+    if (leadOptions.some((o) => o.val === syncedVal)) selectedVal = syncedVal;
+  }
+  for (const r of roster) {
+    if (r?.nodeId && r.activeModel) lastRosterActiveModelMap.set(r.nodeId, r.activeModel);
+  }
+  if (!selectedVal && prevLead && leadOptions.some((o) => o.val === prevLead)) {
     selectedVal = prevLead;
-  } else if (leadAi?.nodeId) {
+  } else if (!selectedVal && leadAi?.nodeId) {
     const match = leadOptions.find((o) => {
       const p = JSON.parse(o.val);
       return p.nodeId === leadAi.nodeId && p.engine === leadAi.engine && (!leadAi.model || p.model === leadAi.model);
