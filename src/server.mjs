@@ -17118,6 +17118,23 @@ async function handleRequest(req, res) {
         try { return await handleGpuFanRequest(req, res, url, sendJson, readJsonBody); }
         catch (err) { return sendJson(res, 400, { ok: false, error: err && err.message ? err.message : 'GPU fan error' }); }
       }
+      if (pathname === '/api/mesh/gpu/fan') {
+        const fanNodeId = url.searchParams.get('nodeId') || (req.method === 'GET' ? config.nodeId : '');
+        const body0 = req.method === 'GET' ? {} : await readJsonBody(req);
+        const targetId = fanNodeId || body0.targetNodeId || config.nodeId;
+        const resolved = findLinkedTarget(targetId, null);
+        if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) return await handleGpuFanRequest(req, res, url, sendJson, async () => body0);
+        try {
+          const rr = req.method === 'GET'
+            ? await peerFetch(resolved, '/api/gpu/fan')
+            : await peerFetch(resolved, '/api/gpu/fan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body0) });
+          if (rr.ok) return sendJson(res, 200, await rr.json());
+          return sendJson(res, rr.status, await safeParseJsonResponse(rr));
+        } catch (err) {
+          return sendJson(res, 502, { ok: false, error: 'Lỗi kết nối máy đích: ' + (err && err.message ? err.message : 'network') });
+        }
+      }
       if (req.method === 'GET' && pathname === '/api/machine/settings') {
         return sendJson(res, 200, await getMachineSettingsStatus());
       }

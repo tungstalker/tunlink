@@ -22892,17 +22892,12 @@ async function loadGpuFan(targetNodeId) {
   const pill = document.getElementById('gpu-fan-pill');
   const listEl = document.getElementById('gpu-fan-gpus');
   const msg = document.getElementById('gpu-fan-msg');
-  const selfId = (meshData && meshData.selfNodeId) || '';
-  const nodeId = targetNodeId || (document.getElementById('ctrl-target-node') || {}).value || '';
-  const viewer = (typeof getViewerNode === 'function') ? ((getViewerNode((meshData && meshData.nodes) || []) || {}).nodeId || selfId) : selfId;
-  if (nodeId && nodeId !== selfId && nodeId !== viewer) {
-    if (pill) { pill.className = 'pill pill-off'; pill.textContent = 'Mo tren may do'; }
-    if (listEl) listEl.innerHTML = '';
-    if (msg) msg.textContent = 'Quat chi chinh duoc tren chinh may co GPU. Hay mo TunLink tren may do roi bam Lam moi.';
-    return;
-  }
+  const id = targetNodeId || (document.getElementById('ctrl-target-node') || {}).value || (meshData && meshData.selfNodeId) || '';
   try {
-    const res = await fetch('/api/gpu/fan', { cache: 'no-store' });
+    const res = await meshOrLocalFetch(id, {
+      localPath: '/api/gpu/fan',
+      meshPath: '/api/mesh/gpu/fan?nodeId=' + encodeURIComponent(id)
+    });
     const d = await res.json();
     if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
     const c = d.config || {};
@@ -22912,12 +22907,12 @@ async function loadGpuFan(targetNodeId) {
     }
     if (listEl) {
       const chips = (d.gpus || []).map(function (g) {
-        var t = (g.tempC != null) ? (' - ' + g.tempC + ' do C') : '';
+        var t = (g.tempC != null) ? (' - ' + g.tempC + ' do C') : ' - nhiet do N/A';
         var f = (g.fanPct != null) ? (' - ' + g.fanPct + '% quat') : ' - quat N/A';
         return '<span class="tele-chip green">VGA #' + g.index + ': ' + escapeHtml(g.name) + t + f + '</span>';
       });
       if (d.holdRemainSec > 0) chips.push('<span class="tele-chip">Giu full con ' + Math.ceil(d.holdRemainSec / 60) + ' phut</span>');
-      listEl.innerHTML = chips.join('') || '<span class="muted small-text">Khong thay GPU.</span>';
+      listEl.innerHTML = chips.join('') || '<span class="muted small-text">Khong thay GPU tren may nay.</span>';
     }
     const modeSel = document.getElementById('gpu-fan-mode');
     if (modeSel && document.activeElement !== modeSel) modeSel.value = c.mode || 'auto';
@@ -22934,17 +22929,25 @@ async function loadGpuFan(targetNodeId) {
 
 async function saveGpuFan(action) {
   const msg = document.getElementById('gpu-fan-msg');
+  const id = (document.getElementById('ctrl-target-node') || {}).value || (meshData && meshData.selfNodeId) || '';
   const mode = ((document.getElementById('gpu-fan-mode') || {}).value) || 'auto';
   const pct = Number(((document.getElementById('gpu-fan-pct') || {}).value) || 70);
   const body = (action === 'reset')
-    ? { action: 'reset' }
-    : { action: 'save', enabled: true, mode: mode, manualPct: pct, floor: pct, fullTemp: 75, holdMinutes: 10 };
+    ? { action: 'reset', targetNodeId: id }
+    : { action: 'save', targetNodeId: id, enabled: true, mode: mode, manualPct: pct, floor: pct, fullTemp: 75, holdMinutes: 10 };
   try {
     if (msg) msg.textContent = 'Dang ap dung...';
-    const res = await fetch('/api/gpu/fan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const res = await meshOrLocalFetch(id, {
+      localPath: '/api/gpu/fan',
+      meshPath: '/api/mesh/gpu/fan',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      localBody: JSON.stringify(body),
+      meshBody: JSON.stringify(body)
+    });
     const d = await res.json();
     if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
-    await loadGpuFan();
+    await loadGpuFan(id);
     if (msg) msg.textContent = (action === 'reset') ? 'Da tra quat ve che do mac dinh cua hang.' : ('Da ap dung. ' + (d.lastError ? ('Loi: ' + d.lastError) : ''));
   } catch (err) {
     if (msg) msg.textContent = 'Loi: ' + err.message;
