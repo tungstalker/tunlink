@@ -309,7 +309,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.9';
+let APP_VERSION = '5.24.10';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -3249,6 +3249,17 @@ async function readJsonSafe(res) {
   } catch {
     return {};
   }
+}
+
+function reconcileLeadAiWithRoster(roster = []) {
+  const la = config?.leadAi;
+  if (!la || la.engine !== 'local-ai' || !la.nodeId || la.nodeId === '__auto__') return la;
+  const rNode = (Array.isArray(roster) ? roster : []).find((r) => r && r.nodeId === la.nodeId);
+  if (rNode && rNode.ollamaAvailable && rNode.activeModel && rNode.activeModel !== la.model) {
+    config.leadAi = { ...la, model: rNode.activeModel };
+    saveConfig(config);
+  }
+  return config.leadAi;
 }
 
 function syncPeerProfileAfterAiControl(nodeId, patch = {}) {
@@ -6698,18 +6709,20 @@ async function handleRequest(req, res) {
             }))
         ];
         const swarmDownloads = typeof swarm.getActiveDownloads === 'function' ? swarm.getActiveDownloads() : [];
+        const chatRoster = buildAiRoster(nodes);
+        const syncedLeadAi = reconcileLeadAiWithRoster(chatRoster);
         return sendJson(res, 200, {
           version: APP_VERSION,
           isLocal: isLocalRequest(req),
           selfNodeId: config.nodeId,
           nodeName: config.nodeName,
-          leadAi: config.leadAi,
+          leadAi: syncedLeadAi,
           contextConfig: {
             ollamaNumCtx: Number(config.ollamaNumCtx) || 0,
             chatContextMessages: Number(config.chatContextMessages) || 16,
             loadedContextLength: loadedCtx
           },
-          roster: buildAiRoster(nodes),
+          roster: chatRoster,
           projectCatalog,
           activeConversationId: reqConvId || null,
           conversations: swarm.getConversations(),
@@ -7342,7 +7355,7 @@ async function handleRequest(req, res) {
           });
           config.activeModel = body.model;
           config.defaultModel = body.model;
-          if (body.syncLeadAi) {
+          if (body.syncLeadAi || (config.leadAi?.nodeId === config.nodeId && config.leadAi?.engine === 'local-ai')) {
             config.leadAi = { nodeId: config.nodeId, engine: 'local-ai', model: body.model };
           }
           saveConfig(config);
@@ -7365,7 +7378,7 @@ async function handleRequest(req, res) {
             ollama: data.ollama
           });
           activityMatrix.clearNodeRecentActivity(resolved.node.nodeId);
-          if (body.syncLeadAi) {
+          if (body.syncLeadAi || (config.leadAi?.nodeId === resolved.node.nodeId && config.leadAi?.engine === 'local-ai')) {
             config.leadAi = { nodeId: resolved.node.nodeId, engine: 'local-ai', model: body.model };
             saveConfig(config);
           }
@@ -8625,13 +8638,17 @@ async function handleRequest(req, res) {
             remoteUrl: activePublicBase ? `${activePublicBase}/chat` : '',
             tailscaleUrl: localTailscale?.selfIp ? `http://${localTailscale.selfIp}:${config.httpPort}/chat` : ''
           },
-          swarm: {
-            activeSwarmId,
-            leadAi: config.leadAi,
-            roster: buildAiRoster(activeSwarmNodes),
-            jobs: swarm.getJobs(20),
-            busMessages: swarm.getBusMessages(30)
-          },
+          swarm: (() => {
+            const activeRoster = buildAiRoster(activeSwarmNodes);
+            const syncedLeadAi = reconcileLeadAiWithRoster(activeRoster);
+            return {
+              activeSwarmId,
+              leadAi: syncedLeadAi,
+              roster: activeRoster,
+              jobs: swarm.getJobs(20),
+              busMessages: swarm.getBusMessages(30)
+            };
+          })(),
           workflowsSummary: {
             activeCount: swarm.getJobs(30).filter((j) => j && ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(j.status)).length,
             globalPresetId: workflowEngine.getGlobalProfile().presetId,
@@ -14738,7 +14755,7 @@ async function handleRequest(req, res) {
           });
           config.activeModel = body.model;
           config.defaultModel = body.model;
-          if (body.syncLeadAi) {
+          if (body.syncLeadAi || (config.leadAi?.nodeId === config.nodeId && config.leadAi?.engine === 'local-ai')) {
             config.leadAi = { nodeId: config.nodeId, engine: 'local-ai', model: body.model };
           }
           saveConfig(config);
@@ -14762,7 +14779,7 @@ async function handleRequest(req, res) {
           });
           activityMatrix.clearNodeRecentActivity(resolved.node.nodeId);
           activityMatrix.clearNodeRecentActivity(resolved.node.nodeId);
-          if (body.syncLeadAi) {
+          if (body.syncLeadAi || (config.leadAi?.nodeId === resolved.node.nodeId && config.leadAi?.engine === 'local-ai')) {
             config.leadAi = { nodeId: resolved.node.nodeId, engine: 'local-ai', model: body.model };
             saveConfig(config);
           }

@@ -1528,9 +1528,13 @@ function renderRosterControls(roster, leadAi) {
   if (!selectedVal && prevLead && leadOptions.some((o) => o.val === prevLead)) {
     selectedVal = prevLead;
   } else if (!selectedVal && leadAi?.nodeId) {
+    const rMatch = leadAi.engine === 'local-ai'
+      ? roster.find((r) => r.nodeId === leadAi.nodeId && r.activeModel)
+      : null;
+    const preferredModel = rMatch?.activeModel || leadAi.model || '';
     const match = leadOptions.find((o) => {
       const p = JSON.parse(o.val);
-      return p.nodeId === leadAi.nodeId && p.engine === leadAi.engine && (!leadAi.model || p.model === leadAi.model);
+      return p.nodeId === leadAi.nodeId && p.engine === leadAi.engine && (!preferredModel || p.model === preferredModel);
     });
     if (match) selectedVal = match.val;
   }

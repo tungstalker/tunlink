@@ -12309,7 +12309,10 @@ function renderQuickChat() {
       leadSel.value = prevLead;
     } else if (meshData.swarm?.leadAi) {
       const la = meshData.swarm.leadAi;
-      const key = `${la.nodeId}|${la.engine}|${la.model || ''}`;
+      const rMatch = la.engine === 'local-ai'
+        ? roster.find((r) => r.nodeId === la.nodeId && r.activeModel)
+        : null;
+      const key = `${la.nodeId}|${la.engine}|${rMatch?.activeModel || la.model || ''}`;
       if (Array.from(leadSel.options).some((o) => o.value === key)) leadSel.value = key;
     }
 
