@@ -1087,9 +1087,20 @@ function parseProviderJson(rawText, res) {
 }
 
 export class AiPoolManager {
-  constructor({ getExtraEnv = null, modelCatalog = null } = {}) {
+  constructor({ getExtraEnv = null, modelCatalog = null, vaultPath = '', cliProfilesDir = '', isTest = false } = {}) {
     this.getExtraEnv = getExtraEnv;
     this.modelCatalog = modelCatalog;
+    this.isTest = Boolean(isTest);
+    // Tests and secondary instances must be able to point at an isolated vault.
+    // Ignoring vaultPath used to send every test write into the real user vault.
+    this.vaultPath = vaultPath ? path.resolve(String(vaultPath)) : VAULT_PATH;
+    this.cliProfilesDir = cliProfilesDir ? path.resolve(String(cliProfilesDir)) : CLI_PROFILES_DIR;
+    if (this.vaultPath !== VAULT_PATH) {
+      try { fs.mkdirSync(path.dirname(this.vaultPath), { recursive: true, mode: 0o700 }); } catch {}
+    }
+    if (this.cliProfilesDir !== CLI_PROFILES_DIR) {
+      try { fs.mkdirSync(this.cliProfilesDir, { recursive: true, mode: 0o700 }); } catch {}
+    }
     this.vault = this.load();
     const rotation = this.vault.rotation || {};
     const configured = Number(rotation.maxConcurrentApiCalls);
@@ -1199,17 +1210,17 @@ export class AiPoolManager {
   }
 
   load() {
-    ensureDataDir();
-    if (!fs.existsSync(CLI_PROFILES_DIR)) {
-      fs.mkdirSync(CLI_PROFILES_DIR, { recursive: true });
+    if (this.vaultPath === VAULT_PATH) ensureDataDir();
+    if (!fs.existsSync(this.cliProfilesDir)) {
+      fs.mkdirSync(this.cliProfilesDir, { recursive: true });
     }
-    if (!fs.existsSync(VAULT_PATH)) {
+    if (!fs.existsSync(this.vaultPath)) {
       const init = defaultVaultState();
       this.save(init);
       return init;
     }
     try {
-      const raw = JSON.parse(fs.readFileSync(VAULT_PATH, 'utf8'));
+      const raw = JSON.parse(fs.readFileSync(this.vaultPath, 'utf8'));
       const base = defaultVaultState();
       const mergedPools = {};
       for (const eng of SUPPORTED_CLI_ENGINES) {
@@ -1263,7 +1274,7 @@ export class AiPoolManager {
       // Keep the damaged vault instead of silently overwriting every encrypted key
       // on the next save(). Mirrors config.mjs corrupt-file backup behaviour.
       try {
-        fs.copyFileSync(VAULT_PATH, `${VAULT_PATH}.corrupt-${Date.now()}.bak`);
+        fs.copyFileSync(this.vaultPath, `${this.vaultPath}.corrupt-${Date.now()}.bak`);
       } catch {}
       try {
         console.warn(`[AI Pool] Không đọc được vault (${err.message}); đã sao lưu bản hỏng và dùng cấu hình mặc định.`);
@@ -1273,16 +1284,16 @@ export class AiPoolManager {
   }
 
   save(nextVault = this.vault) {
-    ensureDataDir();
+    if (this.vaultPath === VAULT_PATH) ensureDataDir();
     const payload = JSON.stringify(nextVault, null, 2);
-    const tmpPath = `${VAULT_PATH}.tmp-${process.pid}-${Date.now()}`;
+    const tmpPath = `${this.vaultPath}.tmp-${process.pid}-${Date.now()}`;
     try {
       fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
-      fs.renameSync(tmpPath, VAULT_PATH);
+      fs.renameSync(tmpPath, this.vaultPath);
     } catch {
       try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
       // Fallback for filesystems where atomic rename is unavailable.
-      fs.writeFileSync(VAULT_PATH, payload, { encoding: 'utf8', mode: 0o600 });
+      fs.writeFileSync(this.vaultPath, payload, { encoding: 'utf8', mode: 0o600 });
     }
   }
 
@@ -2092,7 +2103,7 @@ export class AiPoolManager {
     const id = payload.id || `acc-${crypto.randomBytes(4).toString('hex')}`;
     const existing = this.vault.cliAccounts.find((a) => a.id === id);
 
-    const profileDir = existing?.profileDir || path.join(CLI_PROFILES_DIR, `${engine}-${id}`);
+    const profileDir = existing?.profileDir || path.join(this.cliProfilesDir, `${engine}-${id}`);
     fs.mkdirSync(profileDir, { recursive: true });
     fs.mkdirSync(path.join(profileDir, 'browser-profile'), { recursive: true });
 
@@ -2428,7 +2439,7 @@ export class AiPoolManager {
       }
     }
     this.save();
-    if (target?.profileDir && target.profileDir.startsWith(CLI_PROFILES_DIR)) {
+    if (target?.profileDir && target.profileDir.startsWith(this.cliProfilesDir)) {
       try { fs.rmSync(target.profileDir, { recursive: true, force: true }); } catch {}
     }
   }

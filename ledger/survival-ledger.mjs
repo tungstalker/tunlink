@@ -772,16 +772,21 @@ export class SurvivalLedger {
 
     const now = this.clock();
     const prev = this.blocks[this.blocks.length - 1];
+    const timestamp = Math.max(now, prev.timestamp + 1);
     const nextState = cloneState(this.state);
     for (const tx of txs) {
-      applyTransaction(tx, nextState, { now });
+      // Apply with the block timestamp, never the raw wall clock. Escrow settle/refund
+      // stamp settledAt into state, and chain validation recomputes state from the block
+      // timestamp; using clock() here produced a different stateHash whenever two blocks
+      // were sealed in the same millisecond, so a restart flagged its own chain as tampered.
+      applyTransaction(tx, nextState, { now: timestamp });
     }
     const stateHash = computeStateHash(nextState);
     const headerBase = {
       chainId: this.chainId,
       version: LEDGER_VERSION,
       index: prev.index + 1,
-      timestamp: Math.max(now, prev.timestamp + 1),
+      timestamp,
       prevHash: prev.hash,
       merkleRoot: computeMerkleRoot(txs),
       stateHash,

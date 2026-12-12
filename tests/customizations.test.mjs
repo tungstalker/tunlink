@@ -241,9 +241,16 @@ test('HTTP API: /api/customizations endpoints enforce security shield and serve 
     stdio: ['ignore', 'pipe', 'pipe']
   });
 
-  t.after(() => {
+  t.after(async () => {
     try { child.kill('SIGTERM'); } catch {}
-    fs.rmSync(dir, { recursive: true, force: true });
+    // Wait for the child to exit before removing its data dir, otherwise the server
+    // can still write a file while rmSync walks the tree (ENOTEMPTY flake).
+    await new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode) return resolve();
+      const timer = setTimeout(resolve, 3000);
+      child.once('exit', () => { clearTimeout(timer); resolve(); });
+    });
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
   });
 
   await waitForServerReady(baseUrl, 15000);
