@@ -309,7 +309,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.5';
+let APP_VERSION = '5.24.6';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2404,11 +2404,16 @@ async function buildExternalApiEndpoints(req = null) {
     };
   });
 
+  const totalSwarmVramGb = Math.round(
+    machines.filter((m) => m.online).reduce((acc, m) => acc + Number(m.vramGb || 0), 0) * 10
+  ) / 10;
+
   return {
     localV1Url: `${localOrigin}/v1`,
     lanV1Url: `${lanOrigin}/v1`,
     publicV1Url: publicOrigin ? `${publicOrigin}/v1` : '',
     swarmV1Url: `${preferredOrigin}/v1`,
+    totalSwarmVramGb,
     slotToNode,
     nodeToSlot,
     machines

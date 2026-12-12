@@ -870,6 +870,11 @@ test('swarm/auto with stale preferredNodeId/enginePreference/modelPreference fai
     const eligible = mgr.getEligibleNodesForKey(keyObj, { config: cfg, linkedNodes });
     assert.deepEqual(eligible.map((n) => n.nodeId), ['node-3080', 'node-hub']);
 
+    // 1a. handleStatusForKey pools VRAM across all online Swarm nodes (24 + 4 = 28 GB)
+    const swarmStatus = await mgr.handleStatusForKey(keyObj, { config: cfg, linkedNodes, nodeToSlot });
+    assert.equal(swarmStatus.effectiveSwarmVramGb, 28);
+    assert.ok(swarmStatus.nodes.some((n) => n.nodeId === 'node-3080' && n.engines.includes('magnitude')));
+
     // 1b. Preferred 24GB node with Magnitude beats non-preferred 4GB Ollama node even with stale enginePreference='ollama',
     //     and keeps accepting concurrent requests while inFlight < parallelCap (4)
     const candsIdle = mgr.resolveLocalModelCandidates({ key: keyObj, requestedModel: 'swarm/auto', config: cfg, linkedNodes, nodeToSlot });
@@ -934,6 +939,73 @@ test('swarm/auto with stale preferredNodeId/enginePreference/modelPreference fai
       assert.equal(r2.status, 503);
       assert.equal(apiPoolCalled, false);
       assert.equal(d2.error.code, 'LOCAL_AI_UNAVAILABLE');
+
+      // 4. If node-3080 Magnitude returns 409 memory_shortage, swarm/auto fails over to node-hub instead of returning 409!
+      const mockMag409 = http.createServer((req, res) => {
+        res.writeHead(409, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          error: {
+            message: 'Not enough GPU memory (VRAM) right now. This model needs 18.9 GB of GPU memory (VRAM) and 12.4 GB is available.',
+            type: 'model_error',
+            code: 'memory_shortage'
+          }
+        }));
+      });
+      const mockHubOllama = http.createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          id: 'chatcmpl-hub-ok',
+          object: 'chat.completion',
+          model: 'qwen2.5:3b',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'Hub Failover OK' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 }
+        }));
+      });
+      await new Promise((resolve) => mockMag409.listen(0, '127.0.0.1', resolve));
+      await new Promise((resolve) => mockHubOllama.listen(0, '127.0.0.1', resolve));
+      const oldMagUrl = cfg.magnitudeUrl;
+      cfg.magnitudeUrl = `http://127.0.0.1:${mockMag409.address().port}`;
+      linkedNodes[0].magnitude.available = true;
+      linkedNodes[1].ollama.available = true;
+      const hubPort = mockHubOllama.address().port;
+      const gwWithPeer = http.createServer(async (req, res) => {
+        const chunks = [];
+        for await (const c of req) chunks.push(c);
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        await mgr.handleChatCompletions({
+          key: keyObj,
+          body,
+          req,
+          res,
+          deps: {
+            config: cfg,
+            linkedNodes,
+            nodeToSlot,
+            aiPoolState: { activeApiCount: 0 },
+            callMeshExternalApi: async () => { throw new Error('Should not be called'); },
+            findLinkedTarget: (nid) => nid === 'node-hub'
+              ? { isSelf: false, baseUrl: `http://127.0.0.1:${hubPort}`, peer: {} }
+              : null,
+            peerAuthHeaders: () => ({})
+          }
+        });
+      });
+      await new Promise((resolve) => gwWithPeer.listen(0, '127.0.0.1', resolve));
+      try {
+        const r3 = await fetch(`http://127.0.0.1:${gwWithPeer.address().port}/v1/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: 'swarm/auto', messages: [{ role: 'user', content: 'ping' }] })
+        });
+        const d3 = await r3.json();
+        assert.equal(r3.status, 200);
+        assert.equal(d3.choices[0].message.content, 'Hub Failover OK');
+      } finally {
+        cfg.magnitudeUrl = oldMagUrl;
+        await new Promise((resolve) => gwWithPeer.close(resolve));
+        await new Promise((resolve) => mockMag409.close(resolve));
+        await new Promise((resolve) => mockHubOllama.close(resolve));
+      }
     } finally {
       await new Promise((resolve) => gwServer.close(resolve));
     }

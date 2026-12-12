@@ -136,6 +136,7 @@
         <div class="extapi-ep-top">
           <span class="extapi-ep-title">🐝 Toàn Swarm Gateway (OpenAI /v1 • Đa máy)</span>
           <span class="pill pill-ok">${machines.filter((m) => m.online).length}/${machines.length} máy online</span>
+          ${Number(eps.totalSwarmVramGb || 0) > 0 ? `<span class="pill">🎮 Gộp GPU Swarm: ${Number(eps.totalSwarmVramGb)} GB VRAM</span>` : ''}
         </div>
         <div class="extapi-url-row">
           <code class="extapi-url-code" title="${esc(eps.swarmV1Url || '')}">${esc(eps.swarmV1Url || '')}</code>

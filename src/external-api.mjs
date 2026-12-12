@@ -1418,21 +1418,29 @@ export class ExternalApiManager {
     const eligible = this.getEligibleNodesForKey(key, context);
     const nodes = eligible.map((n) => {
       const numCtx = Number(n.ollamaNumCtx || n.ollama?.numCtx || context.config?.ollamaNumCtx || 8192);
+      const engines = this.getNodeLocalEngines(n);
+      const modelsCount = engines.reduce((acc, e) => acc + e.models.length, 0);
       return {
         nodeId: n.nodeId,
         nodeName: n.nodeName || n.nodeId,
         vramGb: Number(n.gpu?.vramGb || 0),
+        ramGb: Number(n.ram?.totalGb || 0),
         numCtx,
-        modelsCount: Array.isArray(n.ollama?.models) ? n.ollama.models.length : 0
+        modelsCount,
+        engines: engines.map((e) => e.engine)
       };
     });
     const effectiveSwarmContext = nodes.reduce((acc, n) => acc + n.numCtx, 0);
+    const effectiveSwarmVramGb = Math.round(nodes.reduce((acc, n) => acc + n.vramGb, 0) * 10) / 10;
+    const effectiveSwarmRamGb = Math.round(nodes.reduce((acc, n) => acc + n.ramGb, 0) * 10) / 10;
     return {
       ok: true,
       gateway: 'TunLink External API',
       scopeType: key.scopeType,
       routingMode: normalizeRoutingMode(key.routingMode),
       effectiveSwarmContext,
+      effectiveSwarmVramGb,
+      effectiveSwarmRamGb,
       nodes,
       keyId: key.id,
       keyName: key.name,
@@ -1935,12 +1943,12 @@ export class ExternalApiManager {
           detail: `${messages.length} msgs${isStream ? ' • stream' : ''}`
         });
 
-        this.trackNodeInFlight(targetNode.nodeId, 1);
+        this.trackNodeInFlight(targetNode.nodeId, 1, targetEngine);
         let inFlightReleased = false;
         const releaseInFlight = () => {
           if (!inFlightReleased) {
             inFlightReleased = true;
-            this.trackNodeInFlight(targetNode.nodeId, -1);
+            this.trackNodeInFlight(targetNode.nodeId, -1, targetEngine);
           }
         };
 
@@ -2153,6 +2161,11 @@ export class ExternalApiManager {
 
       if (key.allowApiPool && isVirtualRoute && hasMeshApiPool) {
         return await callViaApiPool('api/auto');
+      }
+      if (lastErr && Number(lastErr.statusCode) === 409 && /gpu memory|vram|memory_shortage/i.test(String(lastErr.message || ''))) {
+        const eligibleAll = this.getEligibleNodesForKey(key, { config, linkedNodes });
+        const pooledVram = Math.round(eligibleAll.reduce((acc, n) => acc + Number(n.gpu?.vramGb || 0), 0) * 10) / 10;
+        lastErr.message = `${lastErr.message} (TunLink Swarm pooled VRAM: ${pooledVram} GB across ${eligibleAll.length} node(s). Gợi ý: hạ context model Magnitude từ 1M xuống 64K-128K hoặc bật Ollama để tự chia 2 GPU + RAM.)`;
       }
       throw lastErr || new Error('Không có máy Swarm nào khả dụng.');
     } catch (err) {
