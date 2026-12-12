@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { getOllamaDetails, getOllamaCandidateUrls, switchOllamaModel } from '../src/ai-models.mjs';
 import { getSystemProfile, invalidateSystemProfileCache } from '../src/system.mjs';
 import { ActivityMatrix } from '../src/activity-matrix.mjs';
+import { selectBestLocalModelAcrossMesh } from '../src/autonomous-router.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -296,4 +297,26 @@ test('ActivityMatrix prioritizes newly loaded/activeModel over stale recent acti
   ]);
   assert.equal(snap2.nodes[0].activeModel, 'qwen4:35b-a3b');
   assert.equal(snap2.nodes[0].state, 'idle');
+});
+
+test('selectBestLocalModelAcrossMesh does not auto-switch qwen4:35b-a3b back to qwen2.5-coder:14b on fast_chat greeting', () => {
+  const pick = selectBestLocalModelAcrossMesh({
+    instruction: 'Chào',
+    roster: [
+      {
+        nodeId: 'node-1',
+        nodeName: 'Node 1',
+        isSelf: true,
+        online: true,
+        ollamaAvailable: true,
+        activeModel: 'qwen4:35b-a3b',
+        vramGb: 24,
+        models: ['qwen2.5-coder:14b', 'qwen4:35b-a3b']
+      }
+    ],
+    rotation: { enabled: true, mode: 'auto_smart', allowCrossNode: false }
+  });
+  assert.equal(pick.category, 'fast_chat');
+  assert.equal(pick.recommended?.model, 'qwen4:35b-a3b');
+  assert.equal(pick.recommended?.shouldSwitch, false);
 });

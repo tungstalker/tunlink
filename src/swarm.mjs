@@ -4007,16 +4007,17 @@ export class SwarmOrchestrator {
     }
 
     // Dynamic Task-Based Model Auto-Switching / Benchmark-Driven Rotation for Local AI!
+    // Skip auto-switching when the user explicitly pinned a specific node/engine in non-auto mode
+    // (e.g. chatting directly on a node where they already loaded their chosen model like Qwen4).
+    const explicitPin = Boolean(
+      mode !== 'auto' &&
+      leadAi?.nodeId &&
+      leadAi.nodeId !== '__auto__' &&
+      leadAi.engine &&
+      leadAi.engine !== 'auto-smart'
+    );
     let autoSwitchNote = '';
-    if (chosenLead.engine === 'local-ai' && this.getConfig()?.autoModelSwitch !== false && this.switchNodeModel) {
-      // Only lock rotation to a single node if caller explicitly passed a non-auto leadAi override in this request
-      const explicitPin = Boolean(
-        mode !== 'auto' &&
-        leadAi?.nodeId &&
-        leadAi.nodeId !== '__auto__' &&
-        leadAi.engine &&
-        leadAi.engine !== 'auto-smart'
-      );
+    if (chosenLead.engine === 'local-ai' && !explicitPin && this.getConfig()?.autoModelSwitch !== false && this.switchNodeModel) {
       let targetNodeId = chosenLead.nodeId;
       let targetNodeName = chosenLead.nodeName;
       let targetModel = chosenLead.model;

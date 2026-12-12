@@ -104,24 +104,24 @@ function computeModelPriorScore(nameRaw, category) {
       score -= 15;
     }
   } else if (category === 'coding') {
-    if (/(coder|codestral|devstral|starcoder|codellama|deepseek-coder|qwen2\.5-coder|qwen3-coder)/i.test(n)) {
+    if (/(coder|codestral|devstral|starcoder|codellama|deepseek-coder|qwen2\.5-coder|qwen3-coder|qwen4)/i.test(n)) {
       score += 46;
-    } else if (/(qwen3|qwen2\.5|deepseek|claude|llama3\.3|mistral|phi4|gemma3)/i.test(n)) {
+    } else if (/(qwen3\.6|qwen3\.5|qwen3|qwen2\.5|deepseek|claude|llama3\.3|mistral|phi4|gemma3)/i.test(n)) {
       score += 24;
     }
-    if (/(14b|24b|27b|32b)/i.test(n)) score += 6;
+    if (/(14b|24b|27b|32b|35b)/i.test(n)) score += 6;
   } else if (category === 'reasoning') {
-    if (/(r1|qwq|think|reason|deepseek-r1|qwen3|phi4|llama3\.3|o1|o3)/i.test(n)) {
+    if (/(r1|qwq|think|reason|deepseek-r1|qwen4|qwen3\.6|qwen3\.5|qwen3|phi4|llama3\.3|o1|o3)/i.test(n)) {
       score += 44;
     } else if (/(qwen2\.5|gemma3|mistral)/i.test(n)) {
       score += 16;
     }
-    if (/(14b|24b|27b|32b|70b|72b)/i.test(n)) score += 14;
+    if (/(14b|24b|27b|32b|35b|70b|72b)/i.test(n)) score += 14;
   } else {
     // fast_chat
-    if (/(mini|flash|small|lite|inkling|1b|1\.5b|2b|3b|4b|7b|8b|9b)/i.test(n)) {
+    if (/(mini|flash|small|lite|inkling|\b1b|\b1\.5b|\b2b|\b3b|\b4b|\b7b|\b8b|\b9b|a3b)/i.test(n)) {
       score += 38;
-    } else if (/(qwen3|qwen2\.5|gemma|llama3\.2|phi)/i.test(n)) {
+    } else if (/(qwen4|qwen3\.6|qwen3\.5|qwen3|qwen2\.5|gemma|llama3\.2|phi)/i.test(n)) {
       score += 20;
     }
     if (/(70b|72b|32b)/i.test(n)) score -= 12;
@@ -368,9 +368,11 @@ export function selectBestLocalModelAcrossMesh({
     for (const c of picked.candidates || []) {
       const totalScore = Math.round((c.score + vramBonus + localityBonus + busyPenalty) * 10) / 10;
       const currentModel = node.activeModel || '';
+      const sameAsCurrent = Boolean(currentModel && c.name && c.name.toLowerCase() === String(currentModel).toLowerCase());
       const shouldSwitch =
         mode !== 'manual' &&
-        Boolean(c.name && c.name.toLowerCase() !== String(currentModel).toLowerCase());
+        !sameAsCurrent &&
+        Boolean(picked.shouldSwitch || !currentModel);
       const detailParts = [];
       if (c.hasBenchmark) {
         detailParts.push(`${c.efficiencyScore}đ`);
