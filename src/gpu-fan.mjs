@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const DATA_REL = 'data/gpu-fan.json';
 const DEFAULTS = { enabled: false, mode: 'auto', floor: 70, fullTemp: 75, holdMinutes: 10, manualPct: 70 };
 let cfg = { ...DEFAULTS };
 let holdUntil = 0;
@@ -14,17 +13,20 @@ let display = '';
 let xauth = '';
 let loaded = false;
 let applied = null;
+let lastSmiRaw = '';
+let lastSmiErr = '';
+let nvsAvailable = null;
+let lastNvsOut = '';
+let lastNvsErr = '';
 
 function clamp(n, lo, hi) { const v = Number(n); if (!Number.isFinite(v)) return lo; return Math.min(hi, Math.max(lo, v)); }
-function dataPath() { return path.join(process.cwd(), DATA_REL); }
+function dataPath() { return path.join(process.cwd(), 'data/gpu-fan.json'); }
 
 function loadConfig() {
   if (loaded) return;
   loaded = true;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(dataPath(), 'utf8'));
-    cfg = { ...DEFAULTS, ...parsed };
-  } catch { cfg = { ...DEFAULTS }; }
+  try { cfg = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(dataPath(), 'utf8')) }; }
+  catch { cfg = { ...DEFAULTS }; }
   if (cfg.enabled) startLoop();
 }
 
@@ -32,7 +34,7 @@ function saveConfig() {
   try {
     fs.mkdirSync(path.dirname(dataPath()), { recursive: true });
     fs.writeFileSync(dataPath(), JSON.stringify(cfg, null, 2));
-  } catch (err) { lastError = 'Không lưu được cấu hình: ' + err.message; }
+  } catch (err) { lastError = 'Khong luu duoc cau hinh: ' + err.message; }
 }
 
 function run(cmd, args, timeoutMs) {
@@ -41,7 +43,7 @@ function run(cmd, args, timeoutMs) {
     if (display) env.DISPLAY = display;
     if (xauth) env.XAUTHORITY = xauth;
     execFile(cmd, args, { timeout: timeoutMs || 8000, env }, (err, stdout, stderr) => {
-      resolve({ ok: !err, stdout: String(stdout || ''), stderr: String(stderr || '') });
+      resolve({ ok: !err, stdout: String(stdout || ''), stderr: String(stderr || ''), code: err ? (err.code || 1) : 0 });
     });
   });
 }
@@ -65,47 +67,60 @@ async function discoverDisplay() {
 }
 
 async function readGpus() {
-  const r = await run('nvidia-smi', ['--query-gpu=index,name,temperature.gpu,fan.speed,power.draw', '--format=csv,noheader,nounits'], 8000);
-  if (!r.ok) { lastError = 'nvidia-smi: ' + (r.stderr || r.stdout || 'không chạy được').trim().slice(0, 200); return []; }
-  return r.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((line) => {
+  const r = await run('nvidia-smi', ['--query-gpu=index,name,temperature.gpu,fan.speed,power.draw,utilization.gpu', '--format=csv,noheader,nounits'], 8000);
+  lastSmiRaw = r.stdout.trim().slice(0, 500);
+  lastSmiErr = r.stderr.trim().slice(0, 200);
+  if (!r.ok) { lastError = 'nvidia-smi: ' + (lastSmiErr || 'khong chay duoc'); return []; }
+  const num = (v) => { const m = String(v || '').match(/-?[0-9]+(\.[0-9]+)?/); return m ? Number(m[0]) : null; };
+  return lastSmiRaw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((line) => {
     const p = line.split(',').map((s) => s.trim());
+    const temp = num(p[2]);
+    const fan = num(p[3]);
     return {
       index: Number(p[0]) || 0,
       name: p[1] || 'GPU',
-      tempC: /^[0-9]+$/.test(p[2] || '') ? Number(p[2]) : null,
-      fanPct: /^[0-9]+$/.test(p[3] || '') ? Number(p[3]) : null,
-      powerW: Number(p[4]) || null
+      tempC: temp != null && temp > 0 ? Math.round(temp) : null,
+      fanPct: fan != null ? Math.round(fan) : null,
+      powerW: num(p[4]),
+      utilPct: num(p[5])
     };
   });
 }
 
-async function applyPct(gpus, pct) {
+async function nvs(args) {
   await discoverDisplay();
-  if (!display) { lastError = 'Không tìm thấy màn hình X (DISPLAY) để điều khiển quạt bằng nvidia-settings.'; return false; }
-  const args = ['-c', display];
-  for (const g of gpus) {
-    args.push('-a', '[gpu:' + g.index + ']/GPUFanControlState=1');
-    args.push('-a', '[fan:' + g.index + ']/GPUTargetFanSpeed=' + Math.round(pct));
+  if (!display) { lastError = 'Khong tim thay X display (DISPLAY) de dieu khien quat.'; return false; }
+  if (nvsAvailable === null) {
+    const chk = await run('which', ['nvidia-settings'], 3000);
+    nvsAvailable = chk.ok && chk.stdout.trim().length > 0;
   }
-  const r = await run('nvidia-settings', args, 12000);
+  if (!nvsAvailable) { lastError = 'May nay khong co nvidia-settings (goi NVIDIA driver chua day du).'; return false; }
+  const r = await run('nvidia-settings', args, 15000);
+  lastNvsOut = r.stdout.trim().slice(0, 400);
+  lastNvsErr = r.stderr.trim().slice(0, 400);
   if (!r.ok) {
-    lastError = 'nvidia-settings lỗi: ' + (r.stderr || r.stdout || 'không đặt được tốc độ quạt').trim().slice(0, 240) + ' (cần Coolbits=4 trong xorg.conf)';
+    lastError = 'nvidia-settings loi: ' + (lastNvsErr || lastNvsOut || 'khong dat duoc toc do quat') + ' (can Coolbits=4 trong xorg.conf)';
     return false;
   }
   lastError = '';
   return true;
 }
 
+async function applyPct(gpus, pct) {
+  const args = ['-c', display || ':0'];
+  for (const g of gpus) {
+    args.push('-a', '[gpu:' + g.index + ']/GPUFanControlState=1');
+    args.push('-a', '[fan:' + g.index + ']/GPUTargetFanSpeed=' + Math.round(pct));
+  }
+  return nvs(args);
+}
+
 async function resetAuto() {
-  await discoverDisplay();
-  if (!display) return false;
-  const list = await readGpus();
-  if (!list.length) return false;
-  const args = ['-c', display];
-  for (const g of list) args.push('-a', '[gpu:' + g.index + ']/GPUFanControlState=0');
-  const r = await run('nvidia-settings', args, 12000);
-  if (!r.ok) { lastError = 'Không trả được quạt về Auto: ' + (r.stderr || '').trim().slice(0, 200); return false; }
-  return true;
+  const gpus = await readGpus();
+  if (!gpus.length) return false;
+  const args = ['-c', display || ':0'];
+  for (const g of gpus) args.push('-a', '[gpu:' + g.index + ']/GPUFanControlState=0');
+  return nvs(args);
 }
 
 function targetPercent(gpus) {
@@ -121,11 +136,12 @@ function targetPercent(gpus) {
 }
 
 async function tick(force) {
+  if (!cfg.enabled) return;
   if (busy) return;
   busy = true;
   try {
     const gpus = await readGpus();
-    if (!gpus.length || !cfg.enabled) return;
+    if (!gpus.length) return;
     const pct = targetPercent(gpus);
     if (force || applied == null || Math.abs(applied - pct) >= 1) {
       const ok = await applyPct(gpus, pct);
@@ -138,7 +154,6 @@ function startLoop() {
   if (timer) return;
   timer = setInterval(() => { tick(false).catch(() => {}); }, 5000);
   if (timer.unref) timer.unref();
-  tick(true).catch(() => {});
 }
 
 function stopLoop() { if (timer) { clearInterval(timer); timer = null; } }
@@ -151,7 +166,7 @@ async function state() {
   return {
     ok: true,
     supported: gpus.length > 0 && hasFan,
-    readOnlyReason: gpus.length === 0 ? 'Không thấy GPU NVIDIA trên máy này.' : (hasFan ? '' : 'GPU/driver không báo tốc độ quạt (Fan N/A) nên không điều khiển được.'),
+    readOnlyReason: gpus.length === 0 ? 'Khong thay GPU NVIDIA tren may nay.' : (hasFan ? '' : 'GPU/driver khong bao toc do quat (Fan N/A).'),
     hostname: (await run('hostname', [], 3000)).stdout.trim(),
     gpus,
     maxTempC: maxTemp || null,
@@ -160,6 +175,7 @@ async function state() {
     lastAppliedAt: lastAppliedAt || null,
     display: display || '',
     lastError,
+    raw: { smi: lastSmiRaw, smiErr: lastSmiErr, nvsOut: lastNvsOut, nvsErr: lastNvsErr, nvsAvailable },
     config: cfg
   };
 }
