@@ -272,10 +272,10 @@ Khi AI Agent chạy trực tiếp trên máy thành viên hoặc thông qua môi
 ---
 
 <!-- TUNLINK_AUTO_GUIDE_START -->
-<!-- TUNLINK_AUTO_GUIDE_META:v5.24.1:c4d8e20fd484 -->
-## 9. Thư viện Hướng dẫn Nhanh & Tính năng Mới (Tự động đồng bộ v5.24.1)
+<!-- TUNLINK_AUTO_GUIDE_META:v5.24.2:c7cbf39972a9 -->
+## 9. Thư viện Hướng dẫn Nhanh & Tính năng Mới (Tự động đồng bộ v5.24.2)
 
-> **Tài liệu tự động cập nhật theo phiên bản `v5.24.1`:** Toàn bộ **36 mục** dưới đây được dùng chung cho nút chấm tròn **`!`** ngay cạnh từng nút/ô nhập liệu trên giao diện Web & Mobile, đồng thời là ngữ cảnh chuẩn để Chat AI (Local AI / API / CLI) hướng dẫn người dùng cài đặt đúng nút thật của phần mềm.
+> **Tài liệu tự động cập nhật theo phiên bản `v5.24.2`:** Toàn bộ **36 mục** dưới đây được dùng chung cho nút chấm tròn **`!`** ngay cạnh từng nút/ô nhập liệu trên giao diện Web & Mobile, đồng thời là ngữ cảnh chuẩn để Chat AI (Local AI / API / CLI) hướng dẫn người dùng cài đặt đúng nút thật của phần mềm.
 
 ### Tài khoản & Cấp Token
 

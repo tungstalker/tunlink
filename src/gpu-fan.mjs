@@ -158,6 +158,16 @@ function startLoop() {
 
 function stopLoop() { if (timer) { clearInterval(timer); timer = null; } }
 
+async function readFanDetails(gpus) {
+  if (!display) return [];
+  const out = [];
+  for (const g of gpus) {
+    const a = await run('nvidia-settings', ['-c', display, '-q', '[fan:' + g.index + ']/GPUCurrentFanSpeed', '-t'], 6000);
+    const b = await run('nvidia-settings', ['-c', display, '-q', '[fan:' + g.index + ']/GPUCurrentFanSpeedRPM', '-t'], 6000);
+    out.push({ index: g.index, pct: a.ok ? String(a.stdout).trim().slice(0, 12) : '', rpm: b.ok ? String(b.stdout).trim().slice(0, 12) : '' });
+  }
+  return out;
+}
 async function state() {
   const gpus = await readGpus();
   let maxTemp = 0;
@@ -170,6 +180,7 @@ async function state() {
     hostname: (await run('hostname', [], 3000)).stdout.trim(),
     gpus,
     maxTempC: maxTemp || null,
+    fanDetails: await readFanDetails(gpus),
     holdRemainSec: holdUntil > Date.now() ? Math.round((holdUntil - Date.now()) / 1000) : 0,
     appliedPct: applied,
     lastAppliedAt: lastAppliedAt || null,
