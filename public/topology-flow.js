@@ -479,7 +479,7 @@
           kind: 'local',
           label: 'Local AI',
           icon: '🦙',
-          detail: activeLlmName || installedModels[0] || 'Ollama',
+          detail: activeLlmName || n.activeModel || installedModels[0] || 'Ollama',
           status: hasRunningLlm ? 'active' : 'configured',
           active: hasRunningLlm,
           configured: true,
@@ -612,7 +612,9 @@
       const installedModels = Array.isArray(n.ollama?.models)
         ? n.ollama.models.map((m) => m.name)
         : (Array.isArray(matN?.installedModels) ? matN.installedModels : []);
-      const activeLlmName = loadedModels[0]?.name || (matN?.state === 'running' && matN?.activeEngine === 'local-ai' ? matN.activeModel : '');
+      const activeLlmName = loadedModels[0]?.name
+        || (matN?.state === 'running' && matN?.activeEngine === 'local-ai' ? matN.activeModel : '')
+        || (n.ollama?.available && n.preferredLocalEngine !== 'strata' && n.preferredLocalEngine !== 'magnitude' && n.preferredLocalEngine !== 'basalt' ? (n.activeModel || '') : '');
       const hasRunningLlm = Boolean(matN?.state === 'running' && matN?.activeEngine === 'local-ai');
       const services = buildFallbackServices(n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm);
       const visibleSatCount = Math.min(8, services.length + (services.length > 8 ? 1 : 0));
@@ -698,7 +700,7 @@
         meta: {
           type: 'machine',
           nodeId: n.nodeId,
-          activeModel: matN?.activeModel || strataActiveName || activeLlmName || '',
+          activeModel: magnitudeActiveName || strataActiveName || activeLlmName || matN?.activeModel || '',
           quota: matN?.quotaSummary ? { label: matN.quotaSummary.label, remainingPct: matN.quotaSummary.avgRemainingPct } : null,
           signalHealth: matN?.signalHealth || (!n.online ? { status: 'offline', error: 'Máy đang tắt (Offline)', hint: 'Bật máy hoặc dùng Wake-on-LAN khi cần sử dụng.' } : { status: 'ok', error: '', hint: '' }),
           setupCompliance: matN?.setupCompliance || { ok: true, label: '✅ Đúng tiêu chí setup', detail: `Động cơ: ${n.preferredLocalEngine || 'auto'}` },

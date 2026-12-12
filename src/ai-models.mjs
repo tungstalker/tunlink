@@ -376,6 +376,18 @@ export async function detectAllAiClis(force = false) {
   return byId;
 }
 
+function normalizeOllamaModelName(name) {
+  const s = String(name || '').trim().toLowerCase();
+  if (!s) return '';
+  return s.includes(':') ? s : `${s}:latest`;
+}
+
+export function invalidateOllamaSnapshot(ollamaUrl) {
+  for (const base of getOllamaCandidateUrls(ollamaUrl)) {
+    lastKnownOllamaSnapshot.delete(base);
+  }
+}
+
 export async function getOllamaDetails(ollamaUrl) {
   const candidates = getOllamaCandidateUrls(ollamaUrl);
   for (const base of candidates) {
@@ -387,16 +399,26 @@ export async function getOllamaDetails(ollamaUrl) {
 
       if (tagsRes && tagsRes.ok) {
         const tagsData = await tagsRes.json();
-        const psData = psRes && psRes.ok ? await psRes.json().catch(() => ({ models: [] })) : { models: [] };
+        const psOk = Boolean(psRes && psRes.ok);
+        const psData = psOk ? await psRes.json().catch(() => ({ models: [] })) : null;
         const loadedMap = new Map();
-        for (const m of psData.models || []) {
-          loadedMap.set(m.name, {
-            name: m.name,
-            vramGb: Math.round(((m.size_vram || 0) / 1024 / 1024 / 1024) * 10) / 10,
-            sizeGb: Math.round(((m.size || 0) / 1024 / 1024 / 1024) * 10) / 10,
-            contextLength: Number(m.context_length) || 0,
-            expiresAt: m.expires_at || null
-          });
+        if (psData && Array.isArray(psData.models)) {
+          for (const m of psData.models) {
+            loadedMap.set(m.name, {
+              name: m.name,
+              vramGb: Math.round(((m.size_vram || 0) / 1024 / 1024 / 1024) * 10) / 10,
+              sizeGb: Math.round(((m.size || 0) / 1024 / 1024 / 1024) * 10) / 10,
+              contextLength: Number(m.context_length) || 0,
+              expiresAt: m.expires_at || null
+            });
+          }
+        } else if (!psOk) {
+          // If /api/ps timed out while /api/tags succeeded, keep last known loadedModels rather than wiping to []
+          const snap = lastKnownOllamaSnapshot.get(base);
+          const validSnap = snap && Date.now() - snap.at < OLLAMA_SNAPSHOT_TTL_MS ? snap : null;
+          for (const m of validSnap?.loadedModels || []) {
+            if (m?.name) loadedMap.set(m.name, m);
+          }
         }
 
         const models = (tagsData.models || []).map((m) => {
@@ -462,15 +484,18 @@ export async function switchOllamaModel(ollamaUrl, { model, preload = true, unlo
   const target = String(model || '').trim();
   if (!target) throw new Error('Thiếu tên model cần chuyển.');
 
+  invalidateOllamaSnapshot(base);
   const details = await getOllamaDetails(base);
   if (!details.available) {
     throw new Error('Ollama trên máy này hiện chưa chạy. Hãy bấm "▶ Bật Ollama" trước.');
   }
 
+  const targetNorm = normalizeOllamaModelName(target);
+
   // Unload other active models to free VRAM cleanly before loading the new one
   if (unloadOthers && details.loadedModels.length > 0) {
     for (const loaded of details.loadedModels) {
-      if (loaded.name !== target) {
+      if (normalizeOllamaModelName(loaded.name) !== targetNorm) {
         await fetch(`${base}/api/generate`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -491,6 +516,9 @@ export async function switchOllamaModel(ollamaUrl, { model, preload = true, unlo
     const cleanKeep = String(keepAlive ?? '').trim();
     if (cleanKeep) {
       bodyObj.keep_alive = cleanKeep === '-1' ? -1 : (cleanKeep === '0' ? 0 : cleanKeep);
+    } else {
+      // Ensure Ollama keeps the explicitly preloaded model in VRAM rather than unloading immediately
+      bodyObj.keep_alive = '30m';
     }
     try {
       const res = await fetch(`${base}/api/generate`, {
@@ -504,17 +532,29 @@ export async function switchOllamaModel(ollamaUrl, { model, preload = true, unlo
         const txt = await res.text();
         throw new Error(`Không nạp được model "${target}": ${txt.slice(0, 200)}`);
       }
+      const genData = await res.json().catch(() => null);
+      if (genData?.error) {
+        throw new Error(`Không nạp được model "${target}": ${String(genData.error).slice(0, 200)}`);
+      }
     } catch (err) {
       clearTimeout(timer);
       throw err;
     }
   }
 
-  return { ok: true, model: target, ollama: await getOllamaDetails(base) };
+  invalidateOllamaSnapshot(base);
+  let after = await getOllamaDetails(base);
+  if (preload && !(after.loadedModels || []).some((m) => normalizeOllamaModelName(m.name) === targetNorm)) {
+    await new Promise((r) => setTimeout(r, 350));
+    invalidateOllamaSnapshot(base);
+    after = await getOllamaDetails(base);
+  }
+  return { ok: true, model: target, ollama: after };
 }
 
 export async function unloadOllamaModel(ollamaUrl, model) {
   const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+  invalidateOllamaSnapshot(base);
   const details = await getOllamaDetails(base);
   const targets = model ? [model] : details.loadedModels.map((m) => m.name);
   for (const name of targets) {
@@ -524,6 +564,7 @@ export async function unloadOllamaModel(ollamaUrl, model) {
       body: JSON.stringify({ model: name, keep_alive: 0 })
     }).catch(() => {});
   }
+  invalidateOllamaSnapshot(base);
   return { ok: true, unloaded: targets };
 }
 

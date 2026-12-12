@@ -1592,6 +1592,7 @@
       });
       toast(`✅ Đã kích hoạt "${model}" trên ${nodeName}!`);
       await refreshOverview(true);
+      if (typeof window.fetchMesh === 'function') window.fetchMesh();
     } catch (err) {
       toast(`❌ Lỗi kích hoạt model: ${err.message}`);
     }

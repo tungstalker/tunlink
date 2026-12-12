@@ -309,7 +309,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.6';
+let APP_VERSION = '5.24.7';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1354,12 +1354,14 @@ const switchNodeModelShared = async ({ targetNodeId, model }) => {
       model,
       preload: true,
       unloadOthers: true,
-      numCtx: Number(config.ollamaNumCtx) || 0
+      numCtx: Number(config.ollamaNumCtx) || 0,
+      keepAlive: config.localAiConfig?.ollama?.keepAlive || ''
     });
     config.activeModel = model;
     config.defaultModel = model;
     saveConfig(config);
     invalidateSystemProfileCache();
+    activityMatrix.clearNodeRecentActivity(config.nodeId);
     desktopTunnelClient.pushProfilesNow().catch(() => {});
     return out;
   }
@@ -1372,6 +1374,7 @@ const switchNodeModelShared = async ({ targetNodeId, model }) => {
   const data = await readJsonSafe(r);
   if (!r.ok) throw new Error(data?.error || `Đổi model trên ${resolved.node.nodeName} thất bại (${r.status})`);
   syncPeerProfileAfterAiControl(resolved.node.nodeId, { activeModel: model, ollama: data?.ollama });
+  activityMatrix.clearNodeRecentActivity(resolved.node.nodeId);
   await discovery.pollTrustedPeers().catch(() => {});
   return data;
 };
@@ -7334,7 +7337,8 @@ async function handleRequest(req, res) {
             model: body.model,
             preload: body.preload !== false,
             unloadOthers: body.unloadOthers !== false,
-            numCtx: Number(body.numCtx ?? config.ollamaNumCtx) || 0
+            numCtx: Number(body.numCtx ?? config.ollamaNumCtx) || 0,
+            keepAlive: body.keepAlive ?? config.localAiConfig?.ollama?.keepAlive ?? ''
           });
           config.activeModel = body.model;
           config.defaultModel = body.model;
@@ -7343,6 +7347,7 @@ async function handleRequest(req, res) {
           }
           saveConfig(config);
           invalidateSystemProfileCache();
+          activityMatrix.clearNodeRecentActivity(config.nodeId);
           desktopTunnelClient.pushProfilesNow().catch(() => {});
           return sendJson(res, 200, { ...out, nodeId: config.nodeId, leadAi: config.leadAi });
         }
@@ -7359,6 +7364,7 @@ async function handleRequest(req, res) {
             activeModel: body.model,
             ollama: data.ollama
           });
+          activityMatrix.clearNodeRecentActivity(resolved.node.nodeId);
           if (body.syncLeadAi) {
             config.leadAi = { nodeId: resolved.node.nodeId, engine: 'local-ai', model: body.model };
             saveConfig(config);
@@ -14727,7 +14733,8 @@ async function handleRequest(req, res) {
             model: body.model,
             preload: body.preload !== false,
             unloadOthers: body.unloadOthers !== false,
-            numCtx: Number(body.numCtx ?? config.ollamaNumCtx) || 0
+            numCtx: Number(body.numCtx ?? config.ollamaNumCtx) || 0,
+            keepAlive: body.keepAlive ?? config.localAiConfig?.ollama?.keepAlive ?? ''
           });
           config.activeModel = body.model;
           config.defaultModel = body.model;
@@ -14736,6 +14743,7 @@ async function handleRequest(req, res) {
           }
           saveConfig(config);
           invalidateSystemProfileCache();
+          activityMatrix.clearNodeRecentActivity(config.nodeId);
           desktopTunnelClient.pushProfilesNow().catch(() => {});
           return sendJson(res, 200, { ...out, nodeId: config.nodeId, leadAi: config.leadAi });
         }
@@ -14752,6 +14760,8 @@ async function handleRequest(req, res) {
             activeModel: body.model,
             ollama: data.ollama
           });
+          activityMatrix.clearNodeRecentActivity(resolved.node.nodeId);
+          activityMatrix.clearNodeRecentActivity(resolved.node.nodeId);
           if (body.syncLeadAi) {
             config.leadAi = { nodeId: resolved.node.nodeId, engine: 'local-ai', model: body.model };
             saveConfig(config);
@@ -17605,12 +17615,14 @@ async function handleRequest(req, res) {
           model: body.model,
           preload: body.preload !== false,
           unloadOthers: body.unloadOthers !== false,
-          numCtx: Number(body.numCtx ?? config.ollamaNumCtx) || 0
+          numCtx: Number(body.numCtx ?? config.ollamaNumCtx) || 0,
+          keepAlive: body.keepAlive ?? config.localAiConfig?.ollama?.keepAlive ?? ''
         });
         config.activeModel = body.model;
         config.defaultModel = body.model;
         saveConfig(config);
         invalidateSystemProfileCache();
+        activityMatrix.clearNodeRecentActivity(config.nodeId);
         desktopTunnelClient.pushProfilesNow().catch(() => {});
         return sendJson(res, 200, out);
       }

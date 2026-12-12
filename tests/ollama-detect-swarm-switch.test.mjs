@@ -4,8 +4,9 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getOllamaDetails, getOllamaCandidateUrls } from '../src/ai-models.mjs';
+import { getOllamaDetails, getOllamaCandidateUrls, switchOllamaModel } from '../src/ai-models.mjs';
 import { getSystemProfile, invalidateSystemProfileCache } from '../src/system.mjs';
+import { ActivityMatrix } from '../src/activity-matrix.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -190,4 +191,109 @@ test('Contract checks: peerFetch routing, >=180s switch timeout, and UI refresh/
   assert.match(appJs, /window\.switchNodeModel\s*=\s*async function\s*\(nodeId,\s*explicitModel/);
   assert.match(mlabJs, /\/api\/model-lab\/overview\?refresh=1/);
   assert.match(mlabJs, /data-action="recheck-ollama"/);
+});
+
+test('switchOllamaModel unloads old model, sends keep_alive, and returns fresh loadedModels', async () => {
+  let loaded = [{ name: 'qwen2.5-coder:14b', size_vram: 9 * 1024 ** 3, size: 9 * 1024 ** 3 }];
+  const generateCalls = [];
+
+  const mock = await createMockOllamaServer((req, res) => {
+    if (req.url === '/api/tags') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        models: [
+          { name: 'qwen2.5-coder:14b', size: 9 * 1024 ** 3 },
+          { name: 'qwen4:35b-a3b', size: 22 * 1024 ** 3 }
+        ]
+      }));
+      return;
+    }
+    if (req.url === '/api/ps') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ models: loaded }));
+      return;
+    }
+    if (req.url === '/api/generate' && req.method === 'POST') {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        const body = JSON.parse(raw || '{}');
+        generateCalls.push(body);
+        if (body.keep_alive === 0) {
+          loaded = loaded.filter((m) => m.name !== body.model);
+        } else {
+          loaded = [{ name: body.model, size_vram: 22 * 1024 ** 3, size: 22 * 1024 ** 3 }];
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ model: body.model, done: true, done_reason: 'load' }));
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    // Prime snapshot with old model first
+    const before = await getOllamaDetails(mock.url);
+    assert.equal(before.loadedModels[0]?.name, 'qwen2.5-coder:14b');
+
+    const out = await switchOllamaModel(mock.url, { model: 'qwen4:35b-a3b', preload: true, unloadOthers: true });
+    assert.equal(out.ok, true);
+    assert.equal(out.ollama.loadedModels.length, 1);
+    assert.equal(out.ollama.loadedModels[0].name, 'qwen4:35b-a3b');
+
+    const unloadCall = generateCalls.find((c) => c.model === 'qwen2.5-coder:14b');
+    assert.equal(unloadCall?.keep_alive, 0);
+    const loadCall = generateCalls.find((c) => c.model === 'qwen4:35b-a3b');
+    assert.equal(loadCall?.keep_alive, '30m');
+  } finally {
+    await mock.close();
+  }
+});
+
+test('ActivityMatrix prioritizes newly loaded/activeModel over stale recent activity and clearNodeRecentActivity clears it', () => {
+  const mat = new ActivityMatrix();
+  mat.recordInstant({
+    fromNodeId: 'node-1',
+    fromNodeName: 'Node 1',
+    toNodeId: 'node-1',
+    toNodeName: 'Node 1',
+    actionType: 'local-llm',
+    engine: 'local-ai',
+    model: 'qwen2.5-coder:14b',
+    status: 'done'
+  });
+
+  const snap1 = mat.getSnapshot([
+    {
+      nodeId: 'node-1',
+      nodeName: 'Node 1',
+      online: true,
+      activeModel: 'qwen4:35b-a3b',
+      ollama: {
+        available: true,
+        models: [{ name: 'qwen2.5-coder:14b' }, { name: 'qwen4:35b-a3b' }],
+        loadedModels: [{ name: 'qwen4:35b-a3b', vramGb: 22 }]
+      }
+    }
+  ]);
+
+  assert.equal(snap1.nodes[0].activeModel, 'qwen4:35b-a3b');
+  mat.clearNodeRecentActivity('node-1');
+  const snap2 = mat.getSnapshot([
+    {
+      nodeId: 'node-1',
+      nodeName: 'Node 1',
+      online: true,
+      activeModel: 'qwen4:35b-a3b',
+      ollama: {
+        available: true,
+        models: [{ name: 'qwen2.5-coder:14b' }, { name: 'qwen4:35b-a3b' }],
+        loadedModels: [{ name: 'qwen4:35b-a3b', vramGb: 22 }]
+      }
+    }
+  ]);
+  assert.equal(snap2.nodes[0].activeModel, 'qwen4:35b-a3b');
+  assert.equal(snap2.nodes[0].state, 'idle');
 });

@@ -725,6 +725,15 @@ export class ActivityMatrix {
     }
   }
 
+  clearNodeRecentActivity(nodeId = '') {
+    const target = String(nodeId || '').trim();
+    if (!target) return;
+    const prev = this.nodeLastActivity.get(target);
+    if (prev && prev.status !== 'running') {
+      this.nodeLastActivity.delete(target);
+    }
+  }
+
   /**
    * Ends all currently running flows associated with a given node ID (or all nodes if empty).
    * @param {string} nodeId
@@ -866,7 +875,7 @@ export class ActivityMatrix {
         quotaSummary: { avgRemainingPct: avgQuotaPct, label: `${avgQuotaPct}%` },
         signalHealth: nodeSignalHealth,
         setupCompliance: nodeCompliance,
-        activeModel: current?.model || (activeLocalEng ? activeLocalEng.model : (defaultModel || (clis[0] ? `CLI: ${clis[0]}` : 'Sẵn sàng'))),
+        activeModel: running?.model || (loadedModels[0]?.name || (activeLocalEng ? activeLocalEng.model : (n.activeModel || current?.model || defaultModel || (clis[0] ? `CLI: ${clis[0]}` : 'Sẵn sàng')))),
         activeEngine: current?.engine || (activeLocalEng ? activeLocalEng.eng : (n.ollama?.available ? 'local-ai' : (clis[0] || (n.platform === 'android' ? 'android-agent' : 'idle')))),
         state: !n.online ? 'offline' : (running ? 'running' : (current?.status === 'error' ? 'error' : (current ? 'recent' : 'idle'))),
         actionIcon: current?.icon || (activeLocalEng ? activeLocalEng.icon : (loadedModels.length > 0 ? '🦙' : (n.online ? '💤' : '🔌'))),
