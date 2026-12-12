@@ -1117,8 +1117,10 @@ export class ExternalApiManager {
     const targetSwarmId = key.swarmId || getActiveSwarmId(config);
     const eligible = linkedNodes.filter((n) => n && n.online && (!targetSwarmId || isNodeInSwarm(config, n.nodeId, targetSwarmId)));
     if (pinned) {
-      const only = eligible.filter((n) => n.nodeId === pinned);
-      if (only.length > 0) return only;
+      const preferred = eligible.filter((n) => n.nodeId === pinned);
+      if (preferred.length > 0) {
+        return [...preferred, ...eligible.filter((n) => n.nodeId !== pinned)];
+      }
     }
     return eligible;
   }
@@ -1167,11 +1169,14 @@ export class ExternalApiManager {
           }
         }
       }
-      for (const node of eligibleNodes) {
-        if (!node.magnitude?.available) continue;
-        for (const m of node.magnitude.models || []) {
-          if (!m?.name) continue;
-          pushModel(m.name, node.nodeName || node.nodeId, { engine: 'magnitude' });
+      for (const engine of ['magnitude', 'strata', 'basalt']) {
+        for (const node of eligibleNodes) {
+          if (!node?.[engine]?.available) continue;
+          for (const m of node[engine].models || []) {
+            const mName = typeof m === 'string' ? m : (m?.name || m?.id);
+            if (!mName) continue;
+            pushModel(mName, node.nodeName || node.nodeId, { engine });
+          }
         }
       }
     }
@@ -1196,19 +1201,65 @@ export class ExternalApiManager {
     };
   }
 
+  getNodeLocalEngines(node) {
+    if (!node) return [];
+    const engines = [];
+    if (node.ollama?.available && Array.isArray(node.ollama.models) && node.ollama.models.length > 0) {
+      const models = node.ollama.models.map((m) => m?.name).filter(Boolean);
+      if (models.length > 0) {
+        engines.push({
+          engine: 'ollama',
+          models,
+          defaultModel: node.activeModel || node.ollama.loadedModels?.[0]?.name || models[0]
+        });
+      }
+    }
+    for (const eng of ['magnitude', 'strata', 'basalt']) {
+      if (!node[eng]?.available) continue;
+      const models = (Array.isArray(node[eng].models) ? node[eng].models : [])
+        .map((m) => (typeof m === 'string' ? m : (m?.name || m?.id)))
+        .filter(Boolean);
+      const active = String(node[eng].activeModel || '').trim();
+      const effectiveModels = models.length > 0 ? models : [active || 'auto'];
+      engines.push({
+        engine: eng,
+        models: effectiveModels,
+        defaultModel: active || effectiveModels[0] || 'auto'
+      });
+    }
+    return engines;
+  }
+
   resolveLocalModelCandidates({ key, requestedModel, config, linkedNodes = [], nodeToSlot = {}, modelLab = null }) {
     const eligible = this.getEligibleNodesForKey(key, { config, linkedNodes })
-      .filter((n) => n.ollama?.available && Array.isArray(n.ollama.models) && n.ollama.models.length > 0);
+      .filter((n) => this.getNodeLocalEngines(n).length > 0);
     if (eligible.length === 0) return [];
 
     const req = String(requestedModel || '').trim();
+    const preferredNodeId = String(key.preferredNodeId || '').trim();
+    const pinnedEngine = normalizeEnginePreference(key.enginePreference);
+    const engineOrder = (n) => {
+      const available = this.getNodeLocalEngines(n);
+      const nodePref = normalizeEnginePreference(n.preferredLocalEngine);
+      const rank = (eng) => {
+        if (pinnedEngine && pinnedEngine !== 'auto' && eng === pinnedEngine) return 0;
+        if (nodePref && nodePref !== 'auto' && eng === nodePref) return 1;
+        if (eng === 'ollama') return 2;
+        if (eng === 'magnitude') return 3;
+        if (eng === 'strata') return 4;
+        return 5;
+      };
+      return [...available].sort((a, b) => rank(a.engine) - rank(b.engine));
+    };
+
     const scoreNode = (n) => {
       const vram = Number(n.gpu?.vramGb || 0);
       const aiScore = Number(n.aiScore || 0);
       const busyPenalty = n.busy ? -500 : 0;
       const inFlightPenalty = this.getInFlightCount(n.nodeId) * 450;
       const loadedBonus = (n.ollama?.loadedModels?.length || 0) > 0 ? 120 : 0;
-      return aiScore + vram * 40 + loadedBonus + busyPenalty - inFlightPenalty;
+      const preferredBonus = preferredNodeId && n.nodeId === preferredNodeId && !n.busy && this.getInFlightCount(n.nodeId) === 0 ? 2500 : 0;
+      return preferredBonus + aiScore + vram * 40 + loadedBonus + busyPenalty - inFlightPenalty;
     };
 
     // Explicit node/<slot>/<model> route
@@ -1218,39 +1269,44 @@ export class ExternalApiManager {
       const exactModel = nodeSlotMatch[2].trim();
       const targetNode = eligible.find((n) => String(nodeToSlot[n.nodeId] || (n.isSelf ? '1' : '')) === slotStr);
       if (!targetNode) return [];
-      const foundModel = targetNode.ollama.models.find((m) => m.name === exactModel) || targetNode.ollama.models.find((m) => m.name.startsWith(exactModel));
-      if (!foundModel) return [];
-      return [{ node: targetNode, model: foundModel.name }];
+      for (const entry of engineOrder(targetNode)) {
+        const foundModel = entry.models.find((m) => m === exactModel) || entry.models.find((m) => m.startsWith(exactModel));
+        if (foundModel) return [{ node: targetNode, model: foundModel, engine: entry.engine }];
+      }
+      return [];
     }
 
     const sortedNodes = [...eligible].sort((a, b) => scoreNode(b) - scoreNode(a));
 
-    // Concrete model name (e.g. qwen2.5:14b, qwen4:35b-a3b) -> return all matching nodes sorted by load/score
+    // Concrete model name (e.g. qwen2.5:14b, qwen4:35b-a3b, local:...) -> return all matching node+engine pairs sorted by load/score
     const isVirtual = !req || req === 'auto' || req === 'machine/auto' || req === 'swarm/auto' || req === 'swarm/round-robin' || req === 'swarm/fast' || req === 'swarm/coding';
     if (!isVirtual) {
       const candidates = [];
-      const seenNodes = new Set();
+      const seen = new Set();
+      const addMatch = (n, entry, mName) => {
+        const k = `${n.nodeId}:${entry.engine}:${mName}`;
+        if (seen.has(k)) return;
+        seen.add(k);
+        candidates.push({ node: n, model: mName, engine: entry.engine });
+      };
       for (const n of sortedNodes) {
-        const exact = n.ollama.models.find((m) => m.name === req);
-        if (exact) {
-          seenNodes.add(n.nodeId);
-          candidates.push({ node: n, model: exact.name });
+        for (const entry of engineOrder(n)) {
+          const exact = entry.models.find((m) => m === req);
+          if (exact) addMatch(n, entry, exact);
         }
       }
       for (const n of sortedNodes) {
-        if (seenNodes.has(n.nodeId)) continue;
-        const pref = n.ollama.models.find((m) => m.name.startsWith(req));
-        if (pref) {
-          seenNodes.add(n.nodeId);
-          candidates.push({ node: n, model: pref.name });
+        for (const entry of engineOrder(n)) {
+          const pref = entry.models.find((m) => m.startsWith(req));
+          if (pref) addMatch(n, entry, pref);
         }
       }
       return candidates;
     }
 
-    const pickModelForNode = (n) => {
-      const allModels = n.ollama.models.map((m) => m.name);
-      let chosenModel = n.activeModel || n.ollama.loadedModels?.[0]?.name || allModels[0];
+    const pickModelForEntry = (entry) => {
+      const allModels = entry.models;
+      let chosenModel = entry.defaultModel || allModels[0];
       if (req === 'swarm/coding') {
         chosenModel = allModels.find((m) => /coder|codellama|deepseek-coder|qwen2\.5-coder|qwen3|qwen4/i.test(m)) || chosenModel;
       } else if (req === 'swarm/fast') {
@@ -1259,7 +1315,26 @@ export class ExternalApiManager {
       return chosenModel;
     };
 
-    const candidates = sortedNodes.map((n) => ({ node: n, model: pickModelForNode(n) }));
+    const buildCandidatesForNodes = (nodeList) => {
+      const primary = [];
+      const secondary = [];
+      for (const n of nodeList) {
+        const entries = engineOrder(n);
+        if (entries.length === 0) continue;
+        primary.push({ node: n, model: pickModelForEntry(entries[0]), engine: entries[0].engine });
+        for (let idx = 1; idx < entries.length; idx += 1) {
+          secondary.push({ node: n, model: pickModelForEntry(entries[idx]), engine: entries[idx].engine });
+        }
+      }
+      if (pinnedEngine && pinnedEngine !== 'auto') {
+        const matching = [...primary, ...secondary].filter((c) => c.engine === pinnedEngine);
+        const others = [...primary, ...secondary].filter((c) => c.engine !== pinnedEngine);
+        return [...matching, ...others];
+      }
+      return [...primary, ...secondary];
+    };
+
+    const candidates = buildCandidatesForNodes(sortedNodes);
 
     const useRoundRobin =
       key.scopeType === 'swarm' &&
@@ -1276,23 +1351,23 @@ export class ExternalApiManager {
       const offset = cursor % ordered.length;
       this.roundRobinCursor.set(key.id, cursor + 1);
       const rotated = [...ordered.slice(offset), ...ordered.slice(0, offset)];
-      return rotated.map((n) => ({ node: n, model: pickModelForNode(n) }));
+      return buildCandidatesForNodes(rotated);
     }
 
-    // Prioritize Model Lab pick only when that node is currently idle (0 in-flight and not busy)
-    if (modelLab && typeof modelLab.selectBestModel === 'function') {
+    // Prioritize Model Lab pick only when that node is currently idle (0 in-flight and not busy) and no explicit engine/node pin overrides it
+    if (!preferredNodeId && (!pinnedEngine || pinnedEngine === 'auto' || pinnedEngine === 'ollama') && modelLab && typeof modelLab.selectBestModel === 'function') {
       try {
         const taskType = req === 'swarm/coding' ? 'coding' : req === 'swarm/fast' ? 'fast_chat' : 'chat';
         const picked = modelLab.selectBestModel({
           taskType,
-          eligibleNodeIds: eligible.map((n) => n.nodeId)
+          eligibleNodeIds: eligible.filter((n) => n.ollama?.available).map((n) => n.nodeId)
         });
         if (picked?.nodeId && picked?.model) {
           const pickedNode = eligible.find((n) => n.nodeId === picked.nodeId);
           if (pickedNode && !pickedNode.busy && this.getInFlightCount(pickedNode.nodeId) === 0) {
             return [
-              { node: pickedNode, model: picked.model },
-              ...candidates.filter((c) => c.node.nodeId !== pickedNode.nodeId)
+              { node: pickedNode, model: picked.model, engine: 'ollama' },
+              ...candidates.filter((c) => !(c.node.nodeId === pickedNode.nodeId && c.engine === 'ollama'))
             ];
           }
         }
@@ -1379,7 +1454,7 @@ export class ExternalApiManager {
       try {
         const out = await swarm.callNodeAi({
           targetNodeId: target.node.nodeId,
-          engine: 'local-ai',
+          engine: (target.engine && target.engine !== 'ollama') ? target.engine : 'local-ai',
           model: target.model,
           messages
         });
@@ -1464,7 +1539,7 @@ export class ExternalApiManager {
 
           const out = await swarm.callNodeAi({
             targetNodeId: nodeId,
-            engine: 'local-ai',
+            engine: (w.engine && w.engine !== 'ollama') ? w.engine : 'local-ai',
             model: w.model,
             messages: workerMessages
           });
@@ -1516,7 +1591,7 @@ export class ExternalApiManager {
       this.trackNodeInFlight(lead.node.nodeId, 1);
       const synthOut = await swarm.callNodeAi({
         targetNodeId: lead.node.nodeId,
-        engine: 'local-ai',
+        engine: (lead.engine && lead.engine !== 'ollama') ? lead.engine : 'local-ai',
         model: lead.model,
         messages: [
           ...(systemText ? [{ role: 'system', content: systemText }] : []),
@@ -1561,7 +1636,7 @@ export class ExternalApiManager {
       return res.end(JSON.stringify(err.body));
     }
 
-    const { config, linkedNodes, nodeToSlot, modelLab, matrix, callMeshExternalApi, peerFetch, findLinkedTarget, peerAuthHeaders, aiPool, swarm } = deps;
+    const { config, linkedNodes, nodeToSlot, modelLab, matrix, callMeshExternalApi, peerFetch, findLinkedTarget, peerAuthHeaders, aiPool, aiPoolState, swarm, getStrataLocalApiKey } = deps;
 
     const sendOpenAiJsonReply = (replyText, usedModel, servedBy, extraUsage = null, extraHeaders = {}, skipStreamHead = false) => {
       const completionTokens = extraUsage?.completion_tokens ?? estimateTextTokens(replyText);
@@ -1723,6 +1798,10 @@ export class ExternalApiManager {
       }
 
       // 3. External API Pool route (`api/...`) or fallback when local AI unavailable
+      const hasMeshApiPool =
+        Number(aiPoolState?.activeApiCount || 0) > 0 ||
+        linkedNodes.some((n) => !n.isSelf && n.online && Number(n.aiPoolSummary?.sharedApiCount || 0) > 0);
+
       const callViaApiPool = async (modelSpec) => {
         if (!key.allowApiPool) {
           throw Object.assign(new Error('API key does not have permission for External API Pool.'), { statusCode: 403, code: 'API_POOL_FORBIDDEN' });
@@ -1739,12 +1818,21 @@ export class ExternalApiManager {
             explicitModel = rest;
           }
         }
-        const out = await callMeshExternalApi({
-          messages,
-          model: explicitModel,
-          preferredProvider,
-          targetNodeId: key.scopeType === 'machine' ? (key.targetNodeId || config.nodeId) : ''
-        });
+        let out;
+        try {
+          out = await callMeshExternalApi({
+            messages,
+            model: explicitModel,
+            preferredProvider,
+            targetNodeId: key.scopeType === 'machine' ? (key.targetNodeId || config.nodeId) : ''
+          });
+        } catch (poolErr) {
+          if (!poolErr.statusCode) {
+            poolErr.statusCode = 503;
+            poolErr.code = poolErr.code || 'API_POOL_UNAVAILABLE';
+          }
+          throw poolErr;
+        }
         return sendOpenAiJsonReply(out.reply || '', out.model || modelSpec, out.servedByNodeName || 'API Pool', {
           prompt_tokens: promptTokensEst,
           completion_tokens: out.estTokens ? Math.max(1, out.estTokens - promptTokensEst) : estimateTextTokens(out.reply || '')
@@ -1755,86 +1843,38 @@ export class ExternalApiManager {
         return await callViaApiPool(requestedModel);
       }
 
-      // 3.5 Per-app engine pin: an External API key can force one engine
-      // (Magnitude / Strata / Basalt) so several engines serve different apps
-      // on the same machine at the same time.
-      const pinnedEngine = normalizeEnginePreference(key.enginePreference);
-      const isVirtualRequestedModel = ['auto', 'machine/auto', 'swarm/auto', 'swarm/fast', 'swarm/coding', 'swarm/round-robin'].includes(requestedModel);
-      if (pinnedEngine && ['magnitude', 'strata', 'basalt'].includes(pinnedEngine)) {
-        if (key.allowLocalAi === false) {
-          const err = buildOpenAiError(403, 'Local AI access is disabled on this API key.', 'permission_error', 'LOCAL_AI_FORBIDDEN');
-          this.recordUsage(key, { model: requestedModel, promptTokens: promptTokensEst, status: 403, ok: false, clientIp, userAgent, error: err.body.error.message });
-          res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
-          return res.end(JSON.stringify(err.body));
-        }
-        const eligibleNodes = this.getEligibleNodesForKey(key, { config, linkedNodes });
-        const engineReady = eligibleNodes.filter((n) => Boolean(n?.[pinnedEngine]?.available || n?.[pinnedEngine]?.starting));
-        const targetNode = engineReady[0] || null;
-        if (!targetNode || !swarm) {
-          const err = buildOpenAiError(503, `Không có máy nào đang bật ${pinnedEngine} cho API key này.`, 'invalid_request_error', 'ENGINE_UNAVAILABLE');
-          this.recordUsage(key, { model: requestedModel, promptTokens: promptTokensEst, status: 503, ok: false, clientIp, userAgent, error: err.body.error.message });
-          res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
-          return res.end(JSON.stringify(err.body));
-        }
-        const pinnedModel = String(key.modelPreference || '').trim();
-        const useModel = pinnedModel || (isVirtualRequestedModel ? 'auto' : requestedModel);
-        const flowId = matrix?.beginFlow?.({
-          fromNodeId: '__external_client__',
-          fromNodeName: `API: ${key.name}`,
-          toNodeId: targetNode.nodeId,
-          toNodeName: targetNode.nodeName || targetNode.nodeId,
-          actionType: 'ext-api',
-          actionLabel: `External API (${pinnedEngine})`,
-          engine: pinnedEngine,
-          model: useModel,
-          detail: `${messages.length} msgs${isStream ? ' • stream' : ''}`
-        });
-        this.trackNodeInFlight(targetNode.nodeId, 1);
-        try {
-          const out = await swarm.callNodeAi({
-            targetNodeId: targetNode.nodeId,
-            engine: pinnedEngine,
-            model: useModel,
-            messages,
-            pinEngine: true
-          });
-          if (flowId) matrix.endFlow(flowId, { status: 'done', model: out?.model || useModel });
-          return sendOpenAiJsonReply(
-            out?.reply || '',
-            out?.model || `${pinnedEngine}:${useModel}`,
-            out?.nodeName || targetNode.nodeName || targetNode.nodeId,
-            null,
-            { 'X-TunLink-Engine': pinnedEngine }
-          );
-        } catch (engineErr) {
-          if (flowId) matrix.endFlow(flowId, { status: 'error', detail: engineErr.message });
-          throw engineErr;
-        } finally {
-          this.trackNodeInFlight(targetNode.nodeId, -1);
-        }
-      }
-
-      // 4. Local AI / Swarm Node Ollama OpenAI-Compatible Routing (supports tools + native SSE streaming!)
+      // 4. Unified Local AI / Swarm Node OpenAI-Compatible Routing (Ollama, Magnitude, Strata, Basalt)
+      //    Supports tools, native SSE streaming, Cloudflare keepalive, and multi-node/multi-engine failover!
       if (key.allowLocalAi === false) {
-        if (key.allowApiPool) return await callViaApiPool('api/auto');
+        if (key.allowApiPool && hasMeshApiPool) return await callViaApiPool('api/auto');
         const err = buildOpenAiError(403, 'Local AI access is disabled on this API key.', 'permission_error', 'LOCAL_AI_FORBIDDEN');
         this.recordUsage(key, { model: requestedModel, promptTokens: promptTokensEst, status: 403, ok: false, clientIp, userAgent, error: err.body.error.message });
         res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
         return res.end(JSON.stringify(err.body));
       }
 
-      const pinnedOllamaModel = pinnedEngine === 'ollama' ? String(key.modelPreference || '').trim() : '';
-      const effectiveRequestedModel = pinnedOllamaModel
-        ? (isVirtualRequestedModel ? pinnedOllamaModel : requestedModel)
-        : requestedModel;
-      const candidates = this.resolveLocalModelCandidates({ key, requestedModel: effectiveRequestedModel, config, linkedNodes, nodeToSlot, modelLab });
-      const isVirtualRoute = ['auto', 'machine/auto', 'swarm/auto', 'swarm/fast', 'swarm/coding'].includes(requestedModel);
+      const pinnedEngine = normalizeEnginePreference(key.enginePreference);
+      const isVirtualRoute = ['auto', 'machine/auto', 'swarm/auto', 'swarm/fast', 'swarm/coding', 'swarm/round-robin'].includes(requestedModel);
+      const pinnedModelPref = String(key.modelPreference || '').trim();
+      const effectiveRequestedModel = pinnedModelPref && isVirtualRoute ? pinnedModelPref : requestedModel;
+
+      let candidates = this.resolveLocalModelCandidates({ key, requestedModel: effectiveRequestedModel, config, linkedNodes, nodeToSlot, modelLab });
+      // If a stale pinned modelPreference (e.g. removed model or switched engine) matched nothing on a virtual route like swarm/auto,
+      // fall back to resolving the virtual route across all available Swarm nodes and local engines!
+      if (candidates.length === 0 && pinnedModelPref && isVirtualRoute) {
+        candidates = this.resolveLocalModelCandidates({ key, requestedModel, config, linkedNodes, nodeToSlot, modelLab });
+      }
       if (candidates.length === 0) {
-        if (key.allowApiPool && isVirtualRoute) {
+        if (key.allowApiPool && isVirtualRoute && hasMeshApiPool) {
           return await callViaApiPool('api/auto');
         }
-        const err = buildOpenAiError(404, `Model "${requestedModel}" is not available on any online eligible machine.`, 'invalid_request_error', 'MODEL_NOT_FOUND');
-        this.recordUsage(key, { model: requestedModel, promptTokens: promptTokensEst, status: 404, ok: false, clientIp, userAgent, error: err.body.error.message });
+        const status = isVirtualRoute ? 503 : 404;
+        const msg = isVirtualRoute
+          ? 'No local AI engine (Ollama, Magnitude, Strata, Basalt) is currently ready on any online eligible machine.'
+          : `Model "${requestedModel}" is not available on any online eligible machine.`;
+        const code = isVirtualRoute ? 'LOCAL_AI_UNAVAILABLE' : 'MODEL_NOT_FOUND';
+        const err = buildOpenAiError(status, msg, 'invalid_request_error', code);
+        this.recordUsage(key, { model: requestedModel, promptTokens: promptTokensEst, status, ok: false, clientIp, userAgent, error: err.body.error.message });
         res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
         return res.end(JSON.stringify(err.body));
       }
@@ -1843,6 +1883,7 @@ export class ExternalApiManager {
       for (let i = 0; i < candidates.length; i += 1) {
         const targetNode = candidates[i].node;
         const targetModel = candidates[i].model;
+        const targetEngine = candidates[i].engine || 'ollama';
         const forwardPayload = {
           ...body,
           model: targetModel,
@@ -1857,7 +1898,7 @@ export class ExternalApiManager {
           toNodeName: targetNode.nodeName || targetNode.nodeId,
           actionType: 'ext-api',
           actionLabel: i > 0 ? `External API failover (${key.scopeType})` : `External API (${key.scopeType})`,
-          engine: 'local-ai',
+          engine: targetEngine === 'ollama' ? 'local-ai' : targetEngine,
           model: targetModel,
           detail: `${messages.length} msgs${isStream ? ' • stream' : ''}`
         });
@@ -1871,26 +1912,62 @@ export class ExternalApiManager {
           }
         };
 
+        // Keep Cloudflare / HTTP proxies alive when slow 20-35B models take >25s before first token
+        let streamKeepaliveArmTimer = null;
+        let streamKeepaliveTickTimer = null;
+        const clearStreamKeepalive = () => {
+          if (streamKeepaliveArmTimer) { clearTimeout(streamKeepaliveArmTimer); streamKeepaliveArmTimer = null; }
+          if (streamKeepaliveTickTimer) { clearInterval(streamKeepaliveTickTimer); streamKeepaliveTickTimer = null; }
+        };
+        if (isStream && !res.headersSent) {
+          streamKeepaliveArmTimer = setTimeout(() => {
+            if (!res.headersSent && !res.writableEnded) {
+              try {
+                res.writeHead(200, {
+                  'Content-Type': 'text/event-stream; charset=utf-8',
+                  'Cache-Control': 'no-cache, no-transform',
+                  'Connection': 'keep-alive',
+                  'Access-Control-Allow-Origin': '*',
+                  'X-TunLink-Served-By': targetNode.nodeName || targetNode.nodeId,
+                  'X-TunLink-Model': targetModel,
+                  'X-TunLink-Engine': targetEngine,
+                  'X-TunLink-Scope': key.scopeType
+                });
+                res.write(': tunlink-keepalive\n\n');
+                streamKeepaliveTickTimer = setInterval(() => {
+                  if (!res.writableEnded) {
+                    try { res.write(': tunlink-keepalive\n\n'); } catch {}
+                  }
+                }, 15000);
+              } catch {}
+            }
+          }, 25000);
+        }
+
         const handleUpstreamResponse = async (upstream) => {
+          clearStreamKeepalive();
           if (!upstream.ok) {
             const errTxt = await upstream.text().catch(() => '');
             let parsedErr = errTxt;
             try { parsedErr = JSON.parse(errTxt)?.error?.message || errTxt; } catch {}
-            throw Object.assign(new Error(parsedErr || `Upstream Ollama HTTP ${upstream.status}`), { statusCode: upstream.status >= 400 ? upstream.status : 502 });
+            throw Object.assign(new Error(parsedErr || `Upstream ${targetEngine} HTTP ${upstream.status}`), { statusCode: upstream.status >= 400 ? upstream.status : 502 });
           }
 
           if (isStream) {
             const ct = String(upstream.headers?.get?.('content-type') || '');
             if (ct.includes('text/event-stream') && upstream.body) {
-              res.writeHead(200, {
-                'Content-Type': 'text/event-stream; charset=utf-8',
-                'Cache-Control': 'no-cache, no-transform',
-                'Connection': 'keep-alive',
-                'Access-Control-Allow-Origin': '*',
-                'X-TunLink-Served-By': targetNode.nodeName || targetNode.nodeId,
-                'X-TunLink-Model': targetModel,
-                'X-TunLink-Scope': key.scopeType
-              });
+              if (!res.headersSent) {
+                res.writeHead(200, {
+                  'Content-Type': 'text/event-stream; charset=utf-8',
+                  'Cache-Control': 'no-cache, no-transform',
+                  'Connection': 'keep-alive',
+                  'Access-Control-Allow-Origin': '*',
+                  'X-TunLink-Served-By': targetNode.nodeName || targetNode.nodeId,
+                  'X-TunLink-Model': targetModel,
+                  'X-TunLink-Engine': targetEngine,
+                  'X-TunLink-Scope': key.scopeType
+                });
+              }
 
               let streamedChars = 0;
               const nodeStream = Readable.fromWeb(upstream.body);
@@ -1921,6 +1998,7 @@ export class ExternalApiManager {
                 if (flowId) matrix.endFlow(flowId, { status: 'error', detail: streamErr.message });
               });
               req?.on?.('close', () => {
+                clearStreamKeepalive();
                 releaseInFlight();
                 try { nodeStream.destroy(); } catch {}
               });
@@ -1934,14 +2012,14 @@ export class ExternalApiManager {
             const msg = data?.choices?.[0]?.message?.content || '';
             if (flowId) matrix.endFlow(flowId, { status: 'done', model: targetModel, detail: 'SSE via WS tunnel' });
             releaseInFlight();
-            return sendOpenAiJsonReply(msg, data?.model || targetModel, targetNode.nodeName || targetNode.nodeId, data?.usage || null);
+            return sendOpenAiJsonReply(msg, data?.model || targetModel, targetNode.nodeName || targetNode.nodeId, data?.usage || null, { 'X-TunLink-Engine': targetEngine }, res.headersSent);
           }
 
           // Non-streaming JSON pass-through (preserves tool_calls, usage, finish_reason)
           const rawText = await upstream.text();
           let data = {};
           try { data = JSON.parse(rawText); } catch {
-            throw new Error(`Invalid JSON from upstream Ollama: ${rawText.slice(0, 120)}`);
+            throw new Error(`Invalid JSON from upstream ${targetEngine}: ${rawText.slice(0, 120)}`);
           }
           const compTok = Number(data?.usage?.completion_tokens || estimateTextTokens(data?.choices?.[0]?.message?.content || ''));
           const promptTok = Number(data?.usage?.prompt_tokens || promptTokensEst);
@@ -1964,6 +2042,7 @@ export class ExternalApiManager {
             'Access-Control-Allow-Origin': '*',
             'X-TunLink-Served-By': targetNode.nodeName || targetNode.nodeId,
             'X-TunLink-Model': data?.model || targetModel,
+            'X-TunLink-Engine': targetEngine,
             'X-TunLink-Scope': key.scopeType
           });
           return res.end(JSON.stringify(data));
@@ -1971,10 +2050,22 @@ export class ExternalApiManager {
 
         try {
           if (targetNode.isSelf) {
-            const base = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-            const upstream = await fetch(`${base}/v1/chat/completions`, {
+            let endpoint = `${String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '')}/v1/chat/completions`;
+            const headers = { 'Content-Type': 'application/json' };
+            if (targetEngine === 'magnitude') {
+              endpoint = `${String(config.magnitudeUrl || 'http://127.0.0.1:10100').replace(/\/+$/, '')}/inference/v1/chat/completions`;
+            } else if (targetEngine === 'strata') {
+              endpoint = `${String(config.strataUrl || 'http://127.0.0.1:11435').replace(/\/+$/, '')}/v1/chat/completions`;
+              if (typeof getStrataLocalApiKey === 'function') {
+                const strataKey = await getStrataLocalApiKey().catch(() => '');
+                if (strataKey) headers.Authorization = `Bearer ${strataKey}`;
+              }
+            } else if (targetEngine === 'basalt') {
+              endpoint = `${String(config.basaltUrl || 'http://127.0.0.1:11436').replace(/\/+$/, '')}/v1/chat/completions`;
+            }
+            const upstream = await fetch(endpoint, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers,
               body: JSON.stringify(forwardPayload),
               signal: aiUpstreamSignal()
             });
@@ -1993,6 +2084,7 @@ export class ExternalApiManager {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
+                  'X-TunLink-Engine': targetEngine,
                   ...peerAuthHeaders(resolved.peer)
                 },
                 body: JSON.stringify(forwardPayload),
@@ -2007,12 +2099,16 @@ export class ExternalApiManager {
           // Buffered WS tunnel fallback (disable stream on upstream so WS JSON transport succeeds cleanly)
           const wsUpstream = await peerFetch(resolved, '/api/ai/v1/chat/completions', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'X-TunLink-Engine': targetEngine
+            },
             body: JSON.stringify({ ...forwardPayload, stream: false }),
             signal: aiUpstreamSignal()
           });
           return await handleUpstreamResponse(wsUpstream);
         } catch (innerErr) {
+          clearStreamKeepalive();
           releaseInFlight();
           lastErr = innerErr;
           if (flowId) matrix?.endFlow?.(flowId, { status: 'error', detail: innerErr.message });
@@ -2023,7 +2119,7 @@ export class ExternalApiManager {
         }
       }
 
-      if (key.allowApiPool && isVirtualRoute) {
+      if (key.allowApiPool && isVirtualRoute && hasMeshApiPool) {
         return await callViaApiPool('api/auto');
       }
       throw lastErr || new Error('Không có máy Swarm nào khả dụng.');
@@ -2043,7 +2139,12 @@ export class ExternalApiManager {
         res.writeHead(apiErr.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
         return res.end(JSON.stringify(apiErr.body));
       }
-      if (!res.writableEnded) res.end();
+      if (!res.writableEnded) {
+        try {
+          res.write(`data: ${JSON.stringify({ error: apiErr.body.error })}\n\ndata: [DONE]\n\n`);
+        } catch {}
+        res.end();
+      }
     }
   }
 }

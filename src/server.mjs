@@ -309,7 +309,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.23.9';
+let APP_VERSION = '5.24.4';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -4849,7 +4849,8 @@ async function handleRequest(req, res) {
             findLinkedTarget,
             peerAuthHeaders,
             aiPool,
-            swarm
+            swarm,
+            getStrataLocalApiKey
           }
         });
       }
@@ -18511,41 +18512,65 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, result);
       }
 
-      // Shared Local AI Proxy (supports SSE / NDJSON streaming pass-through!)
+      // Shared Local AI Proxy (supports Ollama / Magnitude / Strata / Basalt + SSE / NDJSON streaming pass-through!)
       if (pathname.startsWith('/api/ai/')) {
         const subPath = pathname.slice('/api/ai'.length);
-        const targetUrl = `${config.ollamaUrl}${subPath}`;
+        const reqEngine = String(req.headers['x-tunlink-engine'] || url.searchParams.get('engine') || 'ollama').trim().toLowerCase();
+        let targetBase = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+        const upstreamHeaders = { 'Content-Type': 'application/json' };
+        if (reqEngine === 'magnitude') {
+          targetBase = `${String(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL).replace(/\/+$/, '')}/inference`;
+        } else if (reqEngine === 'strata') {
+          targetBase = String(config.strataUrl || 'http://127.0.0.1:11435').replace(/\/+$/, '');
+          const strataKey = await getStrataLocalApiKey().catch(() => '');
+          if (strataKey) upstreamHeaders.Authorization = `Bearer ${strataKey}`;
+        } else if (reqEngine === 'basalt') {
+          targetBase = String(config.basaltUrl || DEFAULT_BASALT_URL).replace(/\/+$/, '');
+        }
+        const targetUrl = `${targetBase}${subPath}`;
         let parsedBody = null;
         let rawBody;
         if (req.method === 'POST') {
           parsedBody = await readJsonBody(req);
           rawBody = JSON.stringify(parsedBody);
         }
-        const upstream = await fetch(targetUrl, {
-          method: req.method,
-          headers: { 'Content-Type': 'application/json' },
-          body: rawBody
-        });
-        const ct = String(upstream.headers.get('content-type') || 'application/json');
-        const wantsStream = Boolean(parsedBody?.stream) || ct.includes('text/event-stream') || ct.includes('application/x-ndjson');
-        if (wantsStream && upstream.ok && upstream.body) {
+        try {
+          const upstream = await fetch(targetUrl, {
+            method: req.method,
+            headers: upstreamHeaders,
+            body: rawBody,
+            signal: AbortSignal.timeout(900000)
+          });
+          const ct = String(upstream.headers.get('content-type') || 'application/json');
+          const wantsStream = Boolean(parsedBody?.stream) || ct.includes('text/event-stream') || ct.includes('application/x-ndjson');
+          if (wantsStream && upstream.ok && upstream.body) {
+            res.writeHead(upstream.status, {
+              'Content-Type': ct,
+              'Cache-Control': 'no-cache, no-transform',
+              'Access-Control-Allow-Origin': '*'
+            });
+            const nodeStream = Readable.fromWeb(upstream.body);
+            req.on('close', () => {
+              try { nodeStream.destroy(); } catch {}
+            });
+            return nodeStream.pipe(res);
+          }
+          const text = await upstream.text();
           res.writeHead(upstream.status, {
             'Content-Type': ct,
-            'Cache-Control': 'no-cache, no-transform',
             'Access-Control-Allow-Origin': '*'
           });
-          const nodeStream = Readable.fromWeb(upstream.body);
-          req.on('close', () => {
-            try { nodeStream.destroy(); } catch {}
+          return res.end(text);
+        } catch (aiProxyErr) {
+          const isTimeout = aiProxyErr && (aiProxyErr.name === 'TimeoutError' || /aborted due to timeout/i.test(String(aiProxyErr.message)));
+          return sendJson(res, isTimeout ? 504 : 502, {
+            error: {
+              message: aiProxyErr?.message || `Local AI (${reqEngine}) upstream failed.`,
+              type: 'api_error',
+              code: isTimeout ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_ERROR'
+            }
           });
-          return nodeStream.pipe(res);
         }
-        const text = await upstream.text();
-        res.writeHead(upstream.status, {
-          'Content-Type': ct,
-          'Access-Control-Allow-Origin': '*'
-        });
-        return res.end(text);
       }
 
       return sendJson(res, 404, { error: 'API endpoint not found' });

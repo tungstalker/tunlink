@@ -801,3 +801,133 @@ test('Swarm Round-Robin rotation, Map-Reduce chunking, updateRoutingMode sync & 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('swarm/auto with stale preferredNodeId/enginePreference/modelPreference fails over across engines & nodes instead of 502', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ext-api-stale-pin-'));
+  const mockMagnitude = http.createServer(async (req, res) => {
+    if (req.url === '/inference/v1/chat/completions' && req.method === 'POST') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({
+        id: 'chatcmpl-mag-1',
+        object: 'chat.completion',
+        model: 'local:qwen4-35b',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'Magnitude OK' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 }
+      }));
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => mockMagnitude.listen(0, '127.0.0.1', resolve));
+  const magPort = mockMagnitude.address().port;
+
+  try {
+    const cfg = {
+      nodeId: 'node-3080',
+      nodeName: 'tun-ubun-3080',
+      ollamaUrl: 'http://127.0.0.1:1',
+      magnitudeUrl: `http://127.0.0.1:${magPort}`,
+      activeSwarmId: 'swarm-1',
+      trustedPeers: { 'node-hub': { swarmId: 'swarm-1' } }
+    };
+    const mgr = new ExternalApiManager({ dataDir: dir, getConfig: () => cfg });
+    const { key } = mgr.createKey({
+      name: 'NOD AI Swarm',
+      scopeType: 'swarm',
+      routingMode: 'auto',
+      enginePreference: 'ollama',
+      modelPreference: 'qwen2.5-coder:14b',
+      preferredNodeId: 'node-3080',
+      allowLocalAi: true,
+      allowApiPool: true
+    });
+    const keyObj = mgr.getKeyById(key.id);
+
+    const linkedNodes = [
+      {
+        nodeId: 'node-3080',
+        nodeName: 'tun-ubun-3080',
+        isSelf: true,
+        online: true,
+        preferredLocalEngine: 'magnitude',
+        gpu: { vramGb: 24 },
+        ollama: { available: false, models: [] },
+        magnitude: { available: true, activeModel: 'local:qwen4-35b', models: [{ name: 'local:qwen4-35b' }] }
+      },
+      {
+        nodeId: 'node-hub',
+        nodeName: 'hub-node',
+        isSelf: false,
+        online: true,
+        gpu: { vramGb: 4 },
+        ollama: { available: true, models: [{ name: 'qwen2.5:3b' }] }
+      }
+    ];
+    const nodeToSlot = { 'node-hub': 1, 'node-3080': 3 };
+
+    // 1. getEligibleNodesForKey keeps all online swarm nodes (preferred node first, not exclusive)
+    const eligible = mgr.getEligibleNodesForKey(keyObj, { config: cfg, linkedNodes });
+    assert.deepEqual(eligible.map((n) => n.nodeId), ['node-3080', 'node-hub']);
+
+    // 2. handleChatCompletions with model=swarm/auto must NOT fall into callMeshExternalApi 502;
+    //    it falls back from missing qwen2.5-coder:14b -> Magnitude on preferred node-3080!
+    let apiPoolCalled = false;
+    const gwServer = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      await mgr.handleChatCompletions({
+        key: keyObj,
+        body,
+        req,
+        res,
+        deps: {
+          config: cfg,
+          linkedNodes,
+          nodeToSlot,
+          aiPoolState: { activeApiCount: 0 },
+          callMeshExternalApi: async () => {
+            apiPoolCalled = true;
+            throw new Error('Chưa có External API nào trong mạng.');
+          },
+          findLinkedTarget: () => null,
+          peerAuthHeaders: () => ({})
+        }
+      });
+    });
+    await new Promise((resolve) => gwServer.listen(0, '127.0.0.1', resolve));
+    const gwPort = gwServer.address().port;
+
+    try {
+      const r1 = await fetch(`http://127.0.0.1:${gwPort}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'swarm/auto', messages: [{ role: 'user', content: 'ping' }] })
+      });
+      const d1 = await r1.json();
+      assert.equal(r1.status, 200);
+      assert.equal(apiPoolCalled, false);
+      assert.equal(d1.choices[0].message.content, 'Magnitude OK');
+      assert.equal(r1.headers.get('x-tunlink-engine'), 'magnitude');
+
+      // 3. If all local engines are offline and mesh has no API Pool keys, return 503 (not 502 from empty API Pool)
+      linkedNodes[0].magnitude.available = false;
+      linkedNodes[1].ollama.available = false;
+      const r2 = await fetch(`http://127.0.0.1:${gwPort}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'swarm/auto', messages: [{ role: 'user', content: 'ping' }] })
+      });
+      const d2 = await r2.json();
+      assert.equal(r2.status, 503);
+      assert.equal(apiPoolCalled, false);
+      assert.equal(d2.error.code, 'LOCAL_AI_UNAVAILABLE');
+    } finally {
+      await new Promise((resolve) => gwServer.close(resolve));
+    }
+  } finally {
+    await new Promise((resolve) => mockMagnitude.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
