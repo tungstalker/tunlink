@@ -511,7 +511,8 @@
         const es = n[eng.key] || {};
         if (!(es.available || es.starting || es.installed || n.preferredLocalEngine === eng.key)) continue;
         const activeEng = String(matN?.activeEngine || '').toLowerCase();
-        const run = Boolean(es.available && matN?.state === 'running' && (activeEng === eng.key || activeEng === eng.id));
+        const flowRun = freshFlows.some((f) => f.status === 'running' && (f.toNodeId === n.nodeId || f.fromNodeId === n.nodeId) && (String(f.engine || '').toLowerCase() === eng.key || String(f.engine || '').toLowerCase() === eng.id));
+        const run = Boolean(es.available && (flowRun || (matN?.state === 'running' && (activeEng === eng.key || activeEng === eng.id))));
         out.push({
           id: eng.id,
           kind: 'local',

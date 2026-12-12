@@ -309,7 +309,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.4';
+let APP_VERSION = '5.24.5';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -17650,6 +17650,19 @@ async function handleRequest(req, res) {
         // vài phút. Mức 90s cố định làm request Magnitude/Basalt đầu tiên báo
         // "fetch failed" dù engine vẫn khoẻ. Cho hạn mức rộng hơn và báo lỗi rõ.
         const engineTimeoutMs = engine === 'magnitude' ? 600000 : 300000;
+        const originNodeId = String(req.headers['x-tunlink-node'] || req.headers['x-tunlink-origin-node'] || '').trim() || '__external_client__';
+        const originNodeName = config.trustedPeers?.[originNodeId]?.nodeName || (originNodeId === '__external_client__' ? 'Swarm Gateway' : originNodeId);
+        const flowId = matrix.beginFlow({
+          fromNodeId: originNodeId,
+          fromNodeName: originNodeName,
+          toNodeId: config.nodeId,
+          toNodeName: config.nodeName,
+          actionType: 'local-llm',
+          actionLabel: `Chạy ${engine} AI`,
+          engine,
+          model,
+          detail: `${messages.length} msgs`
+        });
         try {
           const upstream = await fetch(endpoint, {
             method: 'POST',
@@ -17659,13 +17672,16 @@ async function handleRequest(req, res) {
           });
           const rawText = await upstream.text();
           if (!upstream.ok) {
+            matrix.endFlow(flowId, { status: 'error', detail: `HTTP ${upstream.status}` });
             return sendJson(res, upstream.status, { ok: false, error: `HTTP ${upstream.status}: ${rawText.slice(0, 220)}` });
           }
           let data = {};
           try { data = JSON.parse(rawText); } catch {}
           const reply = String(data.choices?.[0]?.message?.content || data.message?.content || '').trim();
+          matrix.endFlow(flowId, { status: 'done', model: data.model || model });
           return sendJson(res, 200, { ok: true, engine, model: data.model || model, reply });
         } catch (err) {
+          matrix.endFlow(flowId, { status: 'error', detail: err.message });
           const timedOut = err && (err.name === 'TimeoutError' || /aborted due to timeout/i.test(String(err.message)));
           if (timedOut) {
             return sendJson(res, 504, {
@@ -18534,6 +18550,23 @@ async function handleRequest(req, res) {
           parsedBody = await readJsonBody(req);
           rawBody = JSON.stringify(parsedBody);
         }
+        const isInferencePost = req.method === 'POST' && /(?:chat\/completions|completions|\/api\/chat|\/api\/generate)/i.test(subPath);
+        const originNodeId = String(req.headers['x-tunlink-node'] || req.headers['x-tunlink-origin-node'] || '').trim() || '__external_client__';
+        const originNodeName = config.trustedPeers?.[originNodeId]?.nodeName || (originNodeId === '__external_client__' ? 'Swarm Gateway' : originNodeId);
+        const matrixEngine = reqEngine === 'ollama' ? 'local-ai' : reqEngine;
+        const flowId = isInferencePost
+          ? matrix.beginFlow({
+              fromNodeId: originNodeId,
+              fromNodeName: originNodeName,
+              toNodeId: config.nodeId,
+              toNodeName: config.nodeName,
+              actionType: 'ext-api',
+              actionLabel: `Local AI (${reqEngine})`,
+              engine: matrixEngine,
+              model: String(parsedBody?.model || reqEngine),
+              detail: `${Array.isArray(parsedBody?.messages) ? parsedBody.messages.length : 1} msgs${parsedBody?.stream ? ' • stream' : ''}`
+            })
+          : null;
         try {
           const upstream = await fetch(targetUrl, {
             method: req.method,
@@ -18550,18 +18583,32 @@ async function handleRequest(req, res) {
               'Access-Control-Allow-Origin': '*'
             });
             const nodeStream = Readable.fromWeb(upstream.body);
+            nodeStream.on('end', () => {
+              if (flowId) matrix.endFlow(flowId, { status: 'done', model: String(parsedBody?.model || reqEngine) });
+            });
+            nodeStream.on('error', (streamErr) => {
+              if (flowId) matrix.endFlow(flowId, { status: 'error', detail: streamErr.message });
+            });
             req.on('close', () => {
+              if (flowId) matrix.endFlow(flowId, { status: 'done' });
               try { nodeStream.destroy(); } catch {}
             });
             return nodeStream.pipe(res);
           }
           const text = await upstream.text();
+          if (flowId) {
+            matrix.endFlow(flowId, {
+              status: upstream.ok ? 'done' : 'error',
+              detail: upstream.ok ? '' : `HTTP ${upstream.status}`
+            });
+          }
           res.writeHead(upstream.status, {
             'Content-Type': ct,
             'Access-Control-Allow-Origin': '*'
           });
           return res.end(text);
         } catch (aiProxyErr) {
+          if (flowId) matrix.endFlow(flowId, { status: 'error', detail: aiProxyErr?.message || 'Upstream failed' });
           const isTimeout = aiProxyErr && (aiProxyErr.name === 'TimeoutError' || /aborted due to timeout/i.test(String(aiProxyErr.message)));
           return sendJson(res, isTimeout ? 504 : 502, {
             error: {

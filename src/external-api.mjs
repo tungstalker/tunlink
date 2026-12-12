@@ -388,6 +388,7 @@ export class ExternalApiManager {
     this.getConfig = getConfig;
     this.rpmBuckets = new Map(); // keyId -> number[] timestamps within 60s
     this.inFlightByNode = new Map(); // nodeId -> active request count for load balancing
+    this.inFlightByNodeEngine = new Map(); // `${nodeId}:${engine}` -> active count per engine
     this.roundRobinCursor = new Map(); // keyId -> monotonic counter for Round-Robin node rotation
     this.vault = this.load();
   }
@@ -681,16 +682,37 @@ export class ExternalApiManager {
     };
   }
 
-  getInFlightCount(nodeId) {
-    return Math.max(0, Number(this.inFlightByNode.get(String(nodeId || '')) || 0));
+  getInFlightCount(nodeId, engine = '') {
+    const id = String(nodeId || '');
+    if (engine) {
+      return Math.max(0, Number(this.inFlightByNodeEngine.get(`${id}:${engine}`) || 0));
+    }
+    return Math.max(0, Number(this.inFlightByNode.get(id) || 0));
   }
 
-  trackNodeInFlight(nodeId, delta) {
+  getNodeParallelCapacity(node) {
+    if (!node) return 1;
+    const explicit = Number(node.ollama?.numParallel || node.ollamaNumParallel || node.localAiConfig?.ollama?.numParallel || 0);
+    if (explicit > 0) return Math.min(8, Math.round(explicit));
+    const vram = Number(node.gpu?.vramGb || 0);
+    if (vram >= 16) return 4;
+    if (vram >= 8) return 2;
+    return 1;
+  }
+
+  trackNodeInFlight(nodeId, delta, engine = '') {
     const id = String(nodeId || '').trim();
     if (!id) return 0;
-    const next = Math.max(0, this.getInFlightCount(id) + (Number(delta) || 0));
+    const d = Number(delta) || 0;
+    const next = Math.max(0, this.getInFlightCount(id) + d);
     if (next === 0) this.inFlightByNode.delete(id);
     else this.inFlightByNode.set(id, next);
+    if (engine) {
+      const ek = `${id}:${String(engine).trim()}`;
+      const nextEng = Math.max(0, this.getInFlightCount(id, engine) + d);
+      if (nextEng === 0) this.inFlightByNodeEngine.delete(ek);
+      else this.inFlightByNodeEngine.set(ek, nextEng);
+    }
     return next;
   }
 
@@ -1256,9 +1278,11 @@ export class ExternalApiManager {
       const vram = Number(n.gpu?.vramGb || 0);
       const aiScore = Number(n.aiScore || 0);
       const busyPenalty = n.busy ? -500 : 0;
-      const inFlightPenalty = this.getInFlightCount(n.nodeId) * 450;
+      const inFlight = this.getInFlightCount(n.nodeId);
+      const parallelCap = this.getNodeParallelCapacity(n);
+      const inFlightPenalty = inFlight * 450;
       const loadedBonus = (n.ollama?.loadedModels?.length || 0) > 0 ? 120 : 0;
-      const preferredBonus = preferredNodeId && n.nodeId === preferredNodeId && !n.busy && this.getInFlightCount(n.nodeId) === 0 ? 2500 : 0;
+      const preferredBonus = preferredNodeId && n.nodeId === preferredNodeId && !n.busy && inFlight < parallelCap ? 2500 : 0;
       return preferredBonus + aiScore + vram * 40 + loadedBonus + busyPenalty - inFlightPenalty;
     };
 
@@ -1327,8 +1351,16 @@ export class ExternalApiManager {
         }
       }
       if (pinnedEngine && pinnedEngine !== 'auto') {
-        const matching = [...primary, ...secondary].filter((c) => c.engine === pinnedEngine);
-        const others = [...primary, ...secondary].filter((c) => c.engine !== pinnedEngine);
+        const all = [...primary, ...secondary];
+        if (preferredNodeId) {
+          const prefMatching = all.filter((c) => c.node.nodeId === preferredNodeId && c.engine === pinnedEngine);
+          const prefFallback = all.filter((c) => c.node.nodeId === preferredNodeId && c.engine !== pinnedEngine);
+          const otherMatching = all.filter((c) => c.node.nodeId !== preferredNodeId && c.engine === pinnedEngine);
+          const otherFallback = all.filter((c) => c.node.nodeId !== preferredNodeId && c.engine !== pinnedEngine);
+          return [...prefMatching, ...prefFallback, ...otherMatching, ...otherFallback];
+        }
+        const matching = all.filter((c) => c.engine === pinnedEngine);
+        const others = all.filter((c) => c.engine !== pinnedEngine);
         return [...matching, ...others];
       }
       return [...primary, ...secondary];

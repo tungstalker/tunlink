@@ -870,6 +870,17 @@ test('swarm/auto with stale preferredNodeId/enginePreference/modelPreference fai
     const eligible = mgr.getEligibleNodesForKey(keyObj, { config: cfg, linkedNodes });
     assert.deepEqual(eligible.map((n) => n.nodeId), ['node-3080', 'node-hub']);
 
+    // 1b. Preferred 24GB node with Magnitude beats non-preferred 4GB Ollama node even with stale enginePreference='ollama',
+    //     and keeps accepting concurrent requests while inFlight < parallelCap (4)
+    const candsIdle = mgr.resolveLocalModelCandidates({ key: keyObj, requestedModel: 'swarm/auto', config: cfg, linkedNodes, nodeToSlot });
+    assert.equal(candsIdle[0].node.nodeId, 'node-3080');
+    assert.equal(candsIdle[0].engine, 'magnitude');
+    mgr.trackNodeInFlight('node-3080', 1, 'magnitude');
+    const candsConcurrent = mgr.resolveLocalModelCandidates({ key: keyObj, requestedModel: 'swarm/auto', config: cfg, linkedNodes, nodeToSlot });
+    assert.equal(candsConcurrent[0].node.nodeId, 'node-3080');
+    assert.equal(candsConcurrent[0].engine, 'magnitude');
+    mgr.trackNodeInFlight('node-3080', -1, 'magnitude');
+
     // 2. handleChatCompletions with model=swarm/auto must NOT fall into callMeshExternalApi 502;
     //    it falls back from missing qwen2.5-coder:14b -> Magnitude on preferred node-3080!
     let apiPoolCalled = false;

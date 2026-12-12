@@ -639,6 +639,14 @@ export class ActivityMatrix {
   } = {}) {
     const meta = ACTION_META[actionType] || ACTION_META['ai-work'];
     const cleanSource = String(source || '').trim().toLowerCase();
+    const engLow = String(engine || '').trim().toLowerCase();
+    const engineIcon = engLow === 'magnitude' || engLow === 'magnitude-ai'
+      ? '🧲'
+      : engLow === 'strata' || engLow === 'strata-ai'
+      ? '⚡'
+      : engLow === 'basalt' || engLow === 'basalt-ai'
+      ? '🪨'
+      : '';
     const id = `flow-${crypto.randomBytes(4).toString('hex')}`;
     const now = new Date().toISOString();
     const entry = {
@@ -649,7 +657,7 @@ export class ActivityMatrix {
       toNodeName: toNodeName || fromNodeName || toNodeId || 'Hub',
       actionType,
       actionLabel: actionLabel || meta.label,
-      icon: icon || meta.icon,
+      icon: icon || engineIcon || meta.icon,
       color: meta.color,
       engine: engine || '',
       model: model || '',
@@ -814,6 +822,22 @@ export class ActivityMatrix {
         ? { ok: false, label: `⚠️ ${nonCompliantServices.length} mục lệch tiêu chí`, detail: nonCompliantServices.map((s) => `${s.label}: ${s.setupCompliance.detail}`).slice(0, 2).join(' | ') }
         : { ok: true, label: '✅ Đúng tiêu chí setup', detail: `Động cơ: ${n.preferredLocalEngine || 'auto'}` };
 
+      const prefLow = String(n.preferredLocalEngine || 'auto').toLowerCase();
+      const magOn = Boolean(n.magnitude?.available);
+      const basOn = Boolean(n.basalt?.available);
+      const strOn = Boolean(n.strata?.available);
+      const magModel = n.magnitude?.activeModel || n.magnitude?.models?.[0]?.name || n.magnitude?.models?.[0]?.id || 'Magnitude AI';
+      const basModel = n.basalt?.activeModel || n.basalt?.models?.[0]?.name || n.basalt?.models?.[0]?.id || 'Basalt AI';
+      const strModel = n.strata?.activeModel || n.strata?.models?.[0]?.name || n.strata?.models?.[0]?.id || 'Strata AI';
+      const activeLocalEng =
+        (prefLow === 'magnitude' && magOn) ? { eng: 'magnitude', icon: '🧲', model: magModel, label: `Magnitude AI sẵn sàng: ${magModel}`, color: 'cyan' }
+        : (prefLow === 'strata' && strOn) ? { eng: 'strata', icon: '⚡', model: strModel, label: `Strata AI sẵn sàng: ${strModel}`, color: 'cyan' }
+        : (prefLow === 'basalt' && basOn) ? { eng: 'basalt', icon: '🪨', model: basModel, label: `Basalt AI sẵn sàng: ${basModel}`, color: 'cyan' }
+        : (!n.ollama?.available && magOn) ? { eng: 'magnitude', icon: '🧲', model: magModel, label: `Magnitude AI sẵn sàng: ${magModel}`, color: 'cyan' }
+        : (!n.ollama?.available && strOn) ? { eng: 'strata', icon: '⚡', model: strModel, label: `Strata AI sẵn sàng: ${strModel}`, color: 'cyan' }
+        : (!n.ollama?.available && basOn) ? { eng: 'basalt', icon: '🪨', model: basModel, label: `Basalt AI sẵn sàng: ${basModel}`, color: 'cyan' }
+        : null;
+
       return {
         nodeId: n.nodeId,
         nodeName: n.nodeName,
@@ -828,9 +852,13 @@ export class ActivityMatrix {
         slot: extras?.nodeToSlot?.[n.nodeId] || (n.isSelf ? 1 : null),
         swarmIds: Array.isArray(n.swarmIds) ? n.swarmIds : [],
         ollamaAvailable: Boolean(n.ollama?.available),
-        strataAvailable: Boolean(n.strata?.available),
+        strataAvailable: strOn,
+        magnitudeAvailable: magOn,
+        basaltAvailable: basOn,
         preferredLocalEngine: n.preferredLocalEngine || 'auto',
         strataModels: Array.isArray(n.strata?.models) ? n.strata.models.map((m) => m.name || m.id || m) : [],
+        magnitudeModels: Array.isArray(n.magnitude?.models) ? n.magnitude.models.map((m) => m.name || m.id || m) : [],
+        basaltModels: Array.isArray(n.basalt?.models) ? n.basalt.models.map((m) => m.name || m.id || m) : [],
         loadedModels,
         installedModels,
         clis,
@@ -838,12 +866,12 @@ export class ActivityMatrix {
         quotaSummary: { avgRemainingPct: avgQuotaPct, label: `${avgQuotaPct}%` },
         signalHealth: nodeSignalHealth,
         setupCompliance: nodeCompliance,
-        activeModel: current?.model || (n.preferredLocalEngine === 'strata' && n.strata?.available ? (n.strata.activeModel || 'Strata AI') : (defaultModel || (clis[0] ? `CLI: ${clis[0]}` : 'Sẵn sàng'))),
-        activeEngine: current?.engine || (n.preferredLocalEngine === 'strata' && n.strata?.available ? 'strata' : (n.ollama?.available ? 'local-ai' : (clis[0] || (n.platform === 'android' ? 'android-agent' : 'idle')))),
+        activeModel: current?.model || (activeLocalEng ? activeLocalEng.model : (defaultModel || (clis[0] ? `CLI: ${clis[0]}` : 'Sẵn sàng'))),
+        activeEngine: current?.engine || (activeLocalEng ? activeLocalEng.eng : (n.ollama?.available ? 'local-ai' : (clis[0] || (n.platform === 'android' ? 'android-agent' : 'idle')))),
         state: !n.online ? 'offline' : (running ? 'running' : (current?.status === 'error' ? 'error' : (current ? 'recent' : 'idle'))),
-        actionIcon: current?.icon || (n.preferredLocalEngine === 'strata' && n.strata?.available ? '⚡' : (loadedModels.length > 0 ? '🦙' : (n.online ? '💤' : '🔌'))),
-        actionLabel: current?.actionLabel || (n.preferredLocalEngine === 'strata' && n.strata?.available ? `Strata AI sẵn sàng: ${n.strata.activeModel || ':11435'}` : (loadedModels.length > 0 ? `Local LLM chạy: ${loadedModels[0].name}` : (n.online ? 'Đang rảnh — Chờ lệnh' : 'Đang offline'))),
-        actionColor: current?.color || (loadedModels.length > 0 ? 'cyan' : 'idle'),
+        actionIcon: current?.icon || (activeLocalEng ? activeLocalEng.icon : (loadedModels.length > 0 ? '🦙' : (n.online ? '💤' : '🔌'))),
+        actionLabel: current?.actionLabel || (activeLocalEng ? activeLocalEng.label : (loadedModels.length > 0 ? `Local LLM chạy: ${loadedModels[0].name}` : (n.online ? 'Đang rảnh — Chờ lệnh' : 'Đang offline'))),
+        actionColor: current?.color || (activeLocalEng ? activeLocalEng.color : (loadedModels.length > 0 ? 'cyan' : 'idle')),
         detail: current?.detail || '',
         peerName: current?.peerName || '',
         busy: Boolean(n.busy || running),

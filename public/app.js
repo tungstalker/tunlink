@@ -5884,6 +5884,7 @@ function renderMobileChatAndSwarm() {
                           <option value="1" ${Number(olCfg.numParallel) === 1 ? 'selected' : ''}>1 luồng (Tối ưu VRAM)</option>
                           <option value="2" ${Number(olCfg.numParallel) === 2 ? 'selected' : ''}>2 luồng</option>
                           <option value="4" ${Number(olCfg.numParallel) === 4 ? 'selected' : ''}>4 luồng</option>
+                          <option value="8" ${Number(olCfg.numParallel) === 8 ? 'selected' : ''}>8 luồng (Đa luồng tối đa)</option>
                         </select>
                       </label>
                       <label>

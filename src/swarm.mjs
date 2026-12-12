@@ -5597,10 +5597,11 @@ export class SwarmOrchestrator {
     });
 
     // Build DAG execution waves (zero-conflict file locks + GPU concurrency cap)
+    const defaultPerGpu = (cfg.parallelLocalEngines !== false && hwPolicy.mode !== 'resource-saver') ? 2 : 1;
     const waves = buildExecutionWaves(job.subtasks, {
       fileLocking: wf.fileLocking !== false,
       maxParallelTotal: hwPolicy.maxParallelTotal || 4,
-      maxParallelPerGpuNode: hwPolicy.maxParallelPerGpuNode || 1
+      maxParallelPerGpuNode: hwPolicy.maxParallelPerGpuNode || defaultPerGpu
     });
     const subById = new Map(job.subtasks.map((s) => [s.id, s]));
     const allLockedFiles = new Set();

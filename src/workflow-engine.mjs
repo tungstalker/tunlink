@@ -30,7 +30,7 @@ export const WORKFLOW_PRESETS = [
     hardwarePolicy: {
       mode: 'gpu-vram-first',
       maxParallelTotal: 6,
-      maxParallelPerGpuNode: 1,
+      maxParallelPerGpuNode: 2,
       minFreeVramGb: 1.0,
       thermalThrottleTempC: 85,
       preferLoadedModel: true,
