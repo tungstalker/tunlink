@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.23.8</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.23.9</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -186,7 +186,7 @@
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="32" height="32" />
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.23.8</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.23.9</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -610,7 +610,21 @@
                 </div>
 
                 <!-- Quick Machine Display, Brightness, Power & Lid Settings -->
-                <div id="machine-settings-box" class="machine-setup-panel mt-12">
+                <div id="gpu-fan-box" class="machine-setup-panel mt-12">
+  <div class="panel-head"><strong>🌀 Điều khiển quạt GPU</strong><span id="gpu-fan-pill" class="pill pill-off">Đang kiểm tra...</span></div>
+  <div id="gpu-fan-gpus" class="telemetry-strip"><span class="muted small-text">Đang đọc nhiệt độ và tốc độ quạt...</span></div>
+  <div class="ai-tuning-grid">
+    <label><span>Chế độ</span><select id="gpu-fan-mode"><option value="auto">Tự động (sàn tối thiểu, quá ngưỡng là full)</option><option value="manual">Thủ công</option></select></label>
+    <label><span>Mức quạt <span id="gpu-fan-pct-val">70%</span></span><input id="gpu-fan-pct" type="range" min="30" max="100" step="1" value="70" /></label>
+  </div>
+  <div class="btn-group mt-8">
+    <button type="button" id="btn-gpu-fan-apply" class="btn btn-primary btn-xs">✅ Áp dụng</button>
+    <button type="button" id="btn-gpu-fan-refresh" class="btn btn-secondary btn-xs">🔄 Làm mới</button>
+    <button type="button" id="btn-gpu-fan-auto" class="btn btn-ghost btn-xs">↩️ Trả về Auto gốc</button>
+  </div>
+  <div id="gpu-fan-msg" class="muted small-text mt-6"></div>
+</div>
+<div id="machine-settings-box" class="machine-setup-panel mt-12">
                   <div class="card-head" style="margin-bottom:8px;">
                     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                       <strong>⚙️ Cài đặt nhanh AI, Màn hình &amp; Nguồn máy</strong>

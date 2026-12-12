@@ -1,0 +1,14 @@
+<div id="gpu-fan-box" class="machine-setup-panel mt-12">
+  <div class="panel-head"><strong>🌀 Điều khiển quạt GPU</strong><span id="gpu-fan-pill" class="pill pill-off">Đang kiểm tra...</span></div>
+  <div id="gpu-fan-gpus" class="telemetry-strip"><span class="muted small-text">Đang đọc nhiệt độ và tốc độ quạt...</span></div>
+  <div class="ai-tuning-grid">
+    <label><span>Chế độ</span><select id="gpu-fan-mode"><option value="auto">Tự động (sàn tối thiểu, quá ngưỡng là full)</option><option value="manual">Thủ công</option></select></label>
+    <label><span>Mức quạt <span id="gpu-fan-pct-val">70%</span></span><input id="gpu-fan-pct" type="range" min="30" max="100" step="1" value="70" /></label>
+  </div>
+  <div class="btn-group mt-8">
+    <button type="button" id="btn-gpu-fan-apply" class="btn btn-primary btn-xs">✅ Áp dụng</button>
+    <button type="button" id="btn-gpu-fan-refresh" class="btn btn-secondary btn-xs">🔄 Làm mới</button>
+    <button type="button" id="btn-gpu-fan-auto" class="btn btn-ghost btn-xs">↩️ Trả về Auto gốc</button>
+  </div>
+  <div id="gpu-fan-msg" class="muted small-text mt-6"></div>
+</div>

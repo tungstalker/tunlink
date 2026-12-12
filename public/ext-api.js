@@ -334,6 +334,72 @@
       </form>`;
   }
 
+  const ENGINE_LABELS = {
+    '': '⚙️ Tự động (mọi engine)',
+    ollama: '🦙 Ollama',
+    magnitude: '🧲 Magnitude',
+    strata: '⚡ Strata',
+    basalt: '🪨 Basalt'
+  };
+
+  function machineHasEngine(m, engine) {
+    if (!engine) return true;
+    if (engine === 'ollama') return (m.models || []).length > 0;
+    if (engine === 'magnitude') return Array.isArray(m.magnitudeModels) && m.magnitudeModels.length > 0;
+    return Boolean(m.engines && m.engines[engine]);
+  }
+
+  function buildModelOptions(cluster, engine) {
+    const out = [];
+    const seen = new Set();
+    const add = (v, label) => { if (v && !seen.has(v)) { seen.add(v); out.push({ v, label }); } };
+    for (const m of cluster?.endpoints?.machines || []) {
+      if (!machineHasEngine(m, engine)) continue;
+      if (!engine || engine === 'ollama') {
+        for (const name of m.models || []) add(name, `${name} · ${m.nodeName}`);
+      }
+      if (!engine || engine === 'magnitude') {
+        for (const name of m.magnitudeModels || []) add(name, `${name} · ${m.nodeName} (Magnitude)`);
+      }
+    }
+    return out;
+  }
+
+  // Mỗi phần mềm ngoại vi (Hermes, Cherry Studio, Nod...) có thể ghim engine +
+  // model + máy riêng ngay trên thẻ API key của nó.
+  function renderTargetSelects(k, cluster) {
+    const engine = String(k.enginePreference || '');
+    const model = String(k.modelPreference || '');
+    const nodeId = String(k.preferredNodeId || '');
+    const modelOptions = buildModelOptions(cluster, engine);
+    const machineOptions = (cluster?.endpoints?.machines || [])
+      .filter((m) => m.online)
+      .map((m) => `<option value="${esc(m.nodeId)}" ${nodeId === m.nodeId ? 'selected' : ''}>${esc(m.nodeName)}</option>`)
+      .join('');
+    const modelOpts = modelOptions
+      .map((o) => `<option value="${esc(o.v)}" ${model === o.v ? 'selected' : ''}>${esc(o.label)}</option>`)
+      .join('');
+    const staleModel = model && !modelOptions.some((o) => o.v === model)
+      ? `<option value="${esc(model)}" selected>${esc(model)} (không còn trên máy)</option>`
+      : '';
+    return `
+      <div class="extapi-target-row" data-extapi-target-row="${esc(k.id)}" data-extapi-owner="${esc(k.ownerNodeId || '')}" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px;width:100%;">
+        <span class="muted small-text">AI cho app này:</span>
+        <select class="extapi-target-select" data-extapi-target-engine="${esc(k.id)}" data-extapi-owner="${esc(k.ownerNodeId || '')}" title="Chọn engine AI riêng cho phần mềm dùng API key này">
+          ${Object.entries(ENGINE_LABELS).map(([val, label]) => `<option value="${val}" ${engine === val ? 'selected' : ''}>${label}</option>`).join('')}
+        </select>
+        <select class="extapi-target-select" data-extapi-target-model="${esc(k.id)}" data-extapi-owner="${esc(k.ownerNodeId || '')}" title="Model AI riêng cho phần mềm này (Tự động = dùng model app gửi lên)">
+          <option value="" ${model === '' ? 'selected' : ''}>Model: Tự động</option>
+          ${modelOpts}
+          ${staleModel}
+        </select>
+        <select class="extapi-target-select" data-extapi-target-node="${esc(k.id)}" data-extapi-owner="${esc(k.ownerNodeId || '')}" title="Ghim máy chạy cho phần mềm này">
+          <option value="" ${nodeId === '' ? 'selected' : ''}>Máy: Tự động</option>
+          ${machineOptions}
+        </select>
+      </div>`;
+  }
+
   function renderKeysList(cluster) {
     const allKeys = Array.isArray(cluster?.keys) ? cluster.keys : [];
     const filtered = allKeys.filter((k) => {
@@ -383,6 +449,7 @@
                       <option value="round-robin" ${k.routingMode === 'round-robin' ? 'selected' : ''}>🔄 Round-Robin (Chia đều)</option>
                       <option value="orchestrate" ${k.routingMode === 'orchestrate' ? 'selected' : ''}>🧠 Đa máy + Mở rộng Context</option>
                     </select>` : ''}
+                  ${renderTargetSelects(k, cluster)}
                   ${k.syncedNodesCount > 1 ? `<span class="pill pill-blue" title="Key đã đồng bộ hash SHA-256 trên ${k.syncedNodesCount} máy">🔄 Đồng bộ ${k.syncedNodesCount} máy</span>` : ''}
                   <span class="pill ${k.enabled === false ? 'pill-off' : 'pill-idle'}">${k.enabled === false ? '⏸ Đang khóa' : '🟢 Hoạt động'}</span>
                   ${k.hostedOn === 'hub-proxy' ? '<span class="pill pill-busy" title="Key được quản lý qua Hub Proxy">Hub Proxy</span>' : ''}
@@ -970,6 +1037,30 @@
         state.formClientType = e.target.value || 'openai';
       } else if (e.target.id === 'extapi-f-routing') {
         state.formRoutingMode = e.target.value || 'auto';
+      } else if (e.target.matches('[data-extapi-target-engine], [data-extapi-target-model], [data-extapi-target-node]')) {
+        const sel = e.target;
+        const keyId = sel.getAttribute('data-extapi-target-engine') || sel.getAttribute('data-extapi-target-model') || sel.getAttribute('data-extapi-target-node') || '';
+        const ownerNodeId = sel.getAttribute('data-extapi-owner') || '';
+        const row = sel.closest('[data-extapi-target-row]');
+        const engine = row?.querySelector('[data-extapi-target-engine]')?.value || '';
+        const engineChanged = sel.hasAttribute('data-extapi-target-engine');
+        const model = engineChanged ? '' : (row?.querySelector('[data-extapi-target-model]')?.value || '');
+        const nodeId = row?.querySelector('[data-extapi-target-node]')?.value || '';
+        sel.disabled = true;
+        try {
+          await apiJson(`/api/ext-api/keys/${encodeURIComponent(keyId)}/target`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ engine, model, nodeId, ownerNodeId })
+          });
+          await loadCluster();
+          toast(`✅ Đã ghim ${ENGINE_LABELS[engine] || 'Tự động'}${model ? ` • ${model}` : ''} cho key này`);
+        } catch (err) {
+          toast(`❌ Không lưu được engine/model: ${err.message}`);
+          await loadCluster();
+        } finally {
+          sel.disabled = false;
+        }
       } else if (e.target.matches('[data-extapi-routing-select]')) {
         const sel = e.target;
         const keyId = sel.getAttribute('data-extapi-routing-select') || '';

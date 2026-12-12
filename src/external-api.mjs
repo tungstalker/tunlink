@@ -47,6 +47,16 @@ export function normalizeRoutingMode(raw) {
   return 'auto';
 }
 
+// Per-app engine preference for an External API key. Empty string means the
+// key follows the swarm/auto routing as before.
+export const KEY_ENGINE_PREFERENCES = Object.freeze(['', 'auto', 'ollama', 'strata', 'basalt', 'magnitude']);
+
+export function normalizeEnginePreference(raw) {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'local-ai') return 'ollama';
+  return KEY_ENGINE_PREFERENCES.includes(val) ? val : '';
+}
+
 /**
  * Split long text into balanced overlapping chunks for multi-machine Map-Reduce processing,
  * preferring newline/space boundaries to preserve sentences.
@@ -545,6 +555,9 @@ export class ExternalApiManager {
       targetNodeName: key.targetNodeName || '',
       swarmId: key.swarmId || '',
       routingMode: normalizeRoutingMode(key.routingMode),
+      enginePreference: normalizeEnginePreference(key.enginePreference),
+      modelPreference: String(key.modelPreference || '').slice(0, 120),
+      preferredNodeId: String(key.preferredNodeId || '').slice(0, 80),
       hostedOn: key.hostedOn || 'local',
       keyPrefix: key.keyPrefix,
       hasStoredSecret: Boolean(key.secretEnc),
@@ -624,6 +637,9 @@ export class ExternalApiManager {
       targetNodeName: resolvedNodeName,
       swarmId: String(opts.swarmId || getActiveSwarmId(cfg) || '').trim(),
       routingMode: scopeType === 'swarm' ? normalizeRoutingMode(opts.routingMode) : 'auto',
+      enginePreference: normalizeEnginePreference(opts.enginePreference || opts.engine),
+      modelPreference: String(opts.modelPreference || opts.model || '').trim().slice(0, 120),
+      preferredNodeId: String(opts.preferredNodeId || '').trim().slice(0, 80),
       hostedOn: opts.hostedOn === 'hub-proxy' ? 'hub-proxy' : 'local',
       keyHash,
       keyPrefix,
@@ -690,6 +706,9 @@ export class ExternalApiManager {
       targetNodeName: '',
       swarmId: item.swarmId || '',
       routingMode: normalizeRoutingMode(item.routingMode),
+      enginePreference: normalizeEnginePreference(item.enginePreference),
+      modelPreference: String(item.modelPreference || '').slice(0, 120),
+      preferredNodeId: String(item.preferredNodeId || '').slice(0, 80),
       hostedOn: item.hostedOn || 'local',
       keyHash: item.keyHash,
       keyPrefix: item.keyPrefix,
@@ -728,6 +747,9 @@ export class ExternalApiManager {
       targetNodeName: '',
       swarmId: String(record.swarmId || '').trim(),
       routingMode: normalizeRoutingMode(record.routingMode),
+      enginePreference: normalizeEnginePreference(record.enginePreference),
+      modelPreference: String(record.modelPreference || '').slice(0, 120),
+      preferredNodeId: String(record.preferredNodeId || '').slice(0, 80),
       hostedOn: record.hostedOn === 'hub-proxy' ? 'hub-proxy' : 'local',
       keyHash,
       keyPrefix: String(record.keyPrefix || 'sk-tl-swarm-***').trim(),
@@ -834,6 +856,18 @@ export class ExternalApiManager {
     if (item.routingMode === 'orchestrate') {
       item.allowSwarmOrchestrate = true;
     }
+    this.save();
+    return this.sanitizeKeyForUi(item);
+  }
+
+  // Pin one engine + model (+ optional machine) to a single External API key so
+  // each third-party app (Hermes, Cherry Studio, Nod...) gets its own AI route.
+  updateKeyTarget(id, { engine, model, nodeId } = {}) {
+    const item = this.getKeyById(id);
+    if (!item) throw new Error('Không tìm thấy API Key.');
+    if (engine !== undefined) item.enginePreference = normalizeEnginePreference(engine);
+    if (model !== undefined) item.modelPreference = String(model || '').trim().slice(0, 120);
+    if (nodeId !== undefined) item.preferredNodeId = String(nodeId || '').trim().slice(0, 80);
     this.save();
     return this.sanitizeKeyForUi(item);
   }
@@ -1075,12 +1109,18 @@ export class ExternalApiManager {
   }
 
   getEligibleNodesForKey(key, { config, linkedNodes = [] }) {
+    const pinned = String(key.preferredNodeId || '').trim();
     if (key.scopeType === 'machine') {
       const targetId = key.targetNodeId || config.nodeId;
       return linkedNodes.filter((n) => n && n.nodeId === targetId && n.online);
     }
     const targetSwarmId = key.swarmId || getActiveSwarmId(config);
-    return linkedNodes.filter((n) => n && n.online && (!targetSwarmId || isNodeInSwarm(config, n.nodeId, targetSwarmId)));
+    const eligible = linkedNodes.filter((n) => n && n.online && (!targetSwarmId || isNodeInSwarm(config, n.nodeId, targetSwarmId)));
+    if (pinned) {
+      const only = eligible.filter((n) => n.nodeId === pinned);
+      if (only.length > 0) return only;
+    }
+    return eligible;
   }
 
   listModelsForKey(key, { config, linkedNodes = [], nodeToSlot = {}, aiPoolState = null }) {
@@ -1125,6 +1165,13 @@ export class ExternalApiManager {
           if (key.scopeType === 'swarm' && slotNum) {
             pushModel(`node/${slotNum}/${m.name}`, node.nodeName || node.nodeId);
           }
+        }
+      }
+      for (const node of eligibleNodes) {
+        if (!node.magnitude?.available) continue;
+        for (const m of node.magnitude.models || []) {
+          if (!m?.name) continue;
+          pushModel(m.name, node.nodeName || node.nodeId, { engine: 'magnitude' });
         }
       }
     }
@@ -1573,11 +1620,12 @@ export class ExternalApiManager {
     try {
       // 1. Multi-machine Swarm Orchestration (`swarm/orchestrate` or Swarm key configured with routingMode === 'orchestrate')
       const wantsOrchestrate =
-        requestedModel === 'swarm/orchestrate' ||
-        (key.scopeType === 'swarm' &&
-          (requestedModel === 'swarm/auto' || requestedModel === 'auto') &&
-          normalizeRoutingMode(key.routingMode) === 'orchestrate' &&
-          key.allowSwarmOrchestrate !== false);
+        !key.enginePreference &&
+        (requestedModel === 'swarm/orchestrate' ||
+          (key.scopeType === 'swarm' &&
+            (requestedModel === 'swarm/auto' || requestedModel === 'auto') &&
+            normalizeRoutingMode(key.routingMode) === 'orchestrate' &&
+            key.allowSwarmOrchestrate !== false));
 
       if (wantsOrchestrate) {
         if (requestedModel === 'swarm/orchestrate' && !key.allowSwarmOrchestrate) {
@@ -1707,6 +1755,65 @@ export class ExternalApiManager {
         return await callViaApiPool(requestedModel);
       }
 
+      // 3.5 Per-app engine pin: an External API key can force one engine
+      // (Magnitude / Strata / Basalt) so several engines serve different apps
+      // on the same machine at the same time.
+      const pinnedEngine = normalizeEnginePreference(key.enginePreference);
+      const isVirtualRequestedModel = ['auto', 'machine/auto', 'swarm/auto', 'swarm/fast', 'swarm/coding', 'swarm/round-robin'].includes(requestedModel);
+      if (pinnedEngine && ['magnitude', 'strata', 'basalt'].includes(pinnedEngine)) {
+        if (key.allowLocalAi === false) {
+          const err = buildOpenAiError(403, 'Local AI access is disabled on this API key.', 'permission_error', 'LOCAL_AI_FORBIDDEN');
+          this.recordUsage(key, { model: requestedModel, promptTokens: promptTokensEst, status: 403, ok: false, clientIp, userAgent, error: err.body.error.message });
+          res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify(err.body));
+        }
+        const eligibleNodes = this.getEligibleNodesForKey(key, { config, linkedNodes });
+        const engineReady = eligibleNodes.filter((n) => Boolean(n?.[pinnedEngine]?.available || n?.[pinnedEngine]?.starting));
+        const targetNode = engineReady[0] || null;
+        if (!targetNode || !swarm) {
+          const err = buildOpenAiError(503, `Không có máy nào đang bật ${pinnedEngine} cho API key này.`, 'invalid_request_error', 'ENGINE_UNAVAILABLE');
+          this.recordUsage(key, { model: requestedModel, promptTokens: promptTokensEst, status: 503, ok: false, clientIp, userAgent, error: err.body.error.message });
+          res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify(err.body));
+        }
+        const pinnedModel = String(key.modelPreference || '').trim();
+        const useModel = pinnedModel || (isVirtualRequestedModel ? 'auto' : requestedModel);
+        const flowId = matrix?.beginFlow?.({
+          fromNodeId: '__external_client__',
+          fromNodeName: `API: ${key.name}`,
+          toNodeId: targetNode.nodeId,
+          toNodeName: targetNode.nodeName || targetNode.nodeId,
+          actionType: 'ext-api',
+          actionLabel: `External API (${pinnedEngine})`,
+          engine: pinnedEngine,
+          model: useModel,
+          detail: `${messages.length} msgs${isStream ? ' • stream' : ''}`
+        });
+        this.trackNodeInFlight(targetNode.nodeId, 1);
+        try {
+          const out = await swarm.callNodeAi({
+            targetNodeId: targetNode.nodeId,
+            engine: pinnedEngine,
+            model: useModel,
+            messages,
+            pinEngine: true
+          });
+          if (flowId) matrix.endFlow(flowId, { status: 'done', model: out?.model || useModel });
+          return sendOpenAiJsonReply(
+            out?.reply || '',
+            out?.model || `${pinnedEngine}:${useModel}`,
+            out?.nodeName || targetNode.nodeName || targetNode.nodeId,
+            null,
+            { 'X-TunLink-Engine': pinnedEngine }
+          );
+        } catch (engineErr) {
+          if (flowId) matrix.endFlow(flowId, { status: 'error', detail: engineErr.message });
+          throw engineErr;
+        } finally {
+          this.trackNodeInFlight(targetNode.nodeId, -1);
+        }
+      }
+
       // 4. Local AI / Swarm Node Ollama OpenAI-Compatible Routing (supports tools + native SSE streaming!)
       if (key.allowLocalAi === false) {
         if (key.allowApiPool) return await callViaApiPool('api/auto');
@@ -1716,7 +1823,11 @@ export class ExternalApiManager {
         return res.end(JSON.stringify(err.body));
       }
 
-      const candidates = this.resolveLocalModelCandidates({ key, requestedModel, config, linkedNodes, nodeToSlot, modelLab });
+      const pinnedOllamaModel = pinnedEngine === 'ollama' ? String(key.modelPreference || '').trim() : '';
+      const effectiveRequestedModel = pinnedOllamaModel
+        ? (isVirtualRequestedModel ? pinnedOllamaModel : requestedModel)
+        : requestedModel;
+      const candidates = this.resolveLocalModelCandidates({ key, requestedModel: effectiveRequestedModel, config, linkedNodes, nodeToSlot, modelLab });
       const isVirtualRoute = ['auto', 'machine/auto', 'swarm/auto', 'swarm/fast', 'swarm/coding'].includes(requestedModel);
       if (candidates.length === 0) {
         if (key.allowApiPool && isVirtualRoute) {

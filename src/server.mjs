@@ -1,3 +1,4 @@
+import { handleGpuFanRequest } from './gpu-fan.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -308,7 +309,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.23.8';
+let APP_VERSION = '5.23.9';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2389,6 +2390,13 @@ async function buildExternalApiEndpoints(req = null) {
       vramGb: Number(n.gpu?.vramGb || 0),
       models: (n.ollama?.models || []).map((m) => m.name),
       modelsCount: (n.ollama?.models || []).length,
+      engines: {
+        ollama: Boolean(n.ollama?.available),
+        magnitude: Boolean(n.magnitude?.available),
+        strata: Boolean(n.strata?.available),
+        basalt: Boolean(n.basalt?.available)
+      },
+      magnitudeModels: (n.magnitude?.models || []).map((m) => m.name).filter(Boolean),
       directV1Url: directV1,
       hubSlotV1Url: hubSlotV1,
       publicSlotV1Url: publicSlotV1,
@@ -9747,6 +9755,40 @@ async function handleRequest(req, res) {
         }
       }
 
+      if (req.method === 'POST' && pathname.startsWith('/api/ext-api/keys/') && pathname.endsWith('/target')) {
+        const id = decodeURIComponent(pathname.slice('/api/ext-api/keys/'.length, -'/target'.length));
+        const body = await readJsonBody(req).catch(() => ({}));
+        const ownerNodeId = String(body.ownerNodeId || '').trim();
+        const patch = {
+          engine: body.engine !== undefined ? String(body.engine || '') : undefined,
+          model: body.model !== undefined ? String(body.model || '') : undefined,
+          nodeId: body.nodeId !== undefined ? String(body.nodeId || '') : undefined
+        };
+        if (ownerNodeId && ownerNodeId !== config.nodeId) {
+          const resolved = findLinkedTarget(ownerNodeId, null);
+          if (!resolved || resolved.isSelf || !resolved.node?.online) {
+            return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+          }
+          const r = await peerFetch(resolved, `/api/ext-api/keys/${encodeURIComponent(id)}/target`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-tunlink-portal-proxy': '1' },
+            timeoutMs: 8000,
+            body: JSON.stringify(patch)
+          });
+          return sendJson(res, r.status, await readJsonSafe(r));
+        }
+        try {
+          const key = externalApi.updateKeyTarget(id, patch);
+          if (key.scopeType === 'swarm') {
+            const rec = externalApi.exportKeyRecordForSync(id);
+            if (rec) await syncSwarmKeyToPeers('upsert', { record: rec });
+          }
+          return sendJson(res, 200, { ok: true, key });
+        } catch (err) {
+          return sendJson(res, 404, { ok: false, error: err.message });
+        }
+      }
+
       if (req.method === 'POST' && pathname.startsWith('/api/ext-api/keys/') && pathname.endsWith('/rotate')) {
         const id = decodeURIComponent(pathname.slice('/api/ext-api/keys/'.length, -'/rotate'.length));
         const body = await readJsonBody(req).catch(() => ({}));
@@ -17071,6 +17113,10 @@ async function handleRequest(req, res) {
           disableScreenLock: body.disableScreenLock !== false
         });
         return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+      }
+      if (pathname === '/api/gpu/fan') {
+        try { return await handleGpuFanRequest(req, res, url, sendJson, readJsonBody); }
+        catch (err) { return sendJson(res, 400, { ok: false, error: err && err.message ? err.message : 'GPU fan error' }); }
       }
       if (req.method === 'GET' && pathname === '/api/machine/settings') {
         return sendJson(res, 200, await getMachineSettingsStatus());

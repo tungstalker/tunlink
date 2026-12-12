@@ -1,0 +1,4 @@
+      if (pathname === '/api/gpu/fan') {
+        try { return await handleGpuFanRequest(req, res, url, sendJson, readJsonBody); }
+        catch (err) { return sendJson(res, 400, { ok: false, error: err && err.message ? err.message : 'GPU fan error' }); }
+      }
