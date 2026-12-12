@@ -306,8 +306,9 @@ import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
+import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.23.4';
+let APP_VERSION = '5.23.5';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -324,6 +325,9 @@ try {
 // Snapshot the on-disk identity at boot so /api/health can warn when a checkout,
 // rollback or manual edit under the running process changed the code on disk.
 const readBootIdentity = createBootIdentityReader(ROOT_DIR, APP_VERSION);
+// Warn (within 30 s) when /tmp or the checkout is running out of room. A forgotten
+// tcpdump filled the hub's 5.6 GB /tmp on 2026-12-12 while health still said "ok".
+const readDiskHealth = createDiskHealthReader({ rootDir: ROOT_DIR });
 const PORT_CONFLICT_CODE = 76;
 const INSTANCE_ALREADY_SERVING_CODE = 77;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
@@ -4620,6 +4624,13 @@ async function handleRequest(req, res) {
             return readBootIdentity();
           } catch (err) {
             return { mismatch: false, reason: '', error: err?.message || String(err) };
+          }
+        })(),
+        disk: (() => {
+          try {
+            return readDiskHealth();
+          } catch (err) {
+            return { level: 'unknown', volumes: [], warnings: [], error: err?.message || String(err) };
           }
         })()
       });
@@ -19516,6 +19527,11 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   console.log(`  Đã liên kết : ${linkedCount} máy`);
   console.log(`  Auto-Update : ${config.autoUpdate !== false ? `Bật (mỗi ${config.autoUpdateIntervalMin || 10} phút)` : 'Tắt'}`);
   console.log(`  Inbox File  : ${config.inboxDir}`);
+  try {
+    for (const warning of readDiskHealth().warnings) {
+      console.log(`  Dung lượng  : ⚠ ${warning}`);
+    }
+  } catch {}
   console.log(`  GPU / RAM   : ${profile.gpu.count > 1 ? `[${profile.gpu.count} VGA] ` : ''}${profile.gpu.name} (${profile.gpu.vramGb} GB VRAM) • ${profile.ram.totalGb} GB RAM`);
   console.log(`  Ollama      : ${profile.ollama.available ? profile.ollama.models.map((m) => m.name).join(', ') : 'Chưa chạy'}`);
   console.log('======================================================');
