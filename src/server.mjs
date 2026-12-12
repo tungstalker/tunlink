@@ -308,7 +308,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.23.7';
+let APP_VERSION = '5.23.8';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -13287,7 +13287,12 @@ async function handleRequest(req, res) {
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
 
         if (resolved.isSelf) {
-          const frame = await captureScreenJpeg({ quality, maxWidth });
+          let frame;
+          try {
+            frame = await captureScreenJpeg({ quality, maxWidth });
+          } catch (err) {
+            return sendJson(res, 409, { ok: false, error: err?.message || 'Máy này không cho phép chụp màn hình.' });
+          }
           res.writeHead(200, {
             'Content-Type': 'image/jpeg',
             'Content-Length': frame.buffer.length,
@@ -14454,7 +14459,14 @@ async function handleRequest(req, res) {
         const filePath = url.searchParams.get('path') || '';
         const resolved = findLinkedTarget(nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
-        if (resolved.isSelf) return sendJson(res, 200, readExplorerTextFile(filePath));
+        if (resolved.isSelf) {
+          try {
+            return sendJson(res, 200, readExplorerTextFile(filePath));
+          } catch (err) {
+            const status = /không tồn tại|not found|ENOENT/i.test(err?.message || '') ? 404 : 400;
+            return sendJson(res, status, { ok: false, error: err?.message || 'Thiếu tham số hoặc không đọc được tệp yêu cầu.' });
+          }
+        }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
         const remoteRes = await peerFetch(resolved, `/api/fs/read?path=${encodeURIComponent(filePath)}`);
         return sendJson(res, remoteRes.status, await remoteRes.json());
@@ -16824,7 +16836,13 @@ async function handleRequest(req, res) {
         const fileName = url.searchParams.get('fileName') || '';
         const projectId = url.searchParams.get('projectId') || '__inbox__';
         const relPath = url.searchParams.get('relPath') || '';
-        const file = resolveDownloadableFile(config, { fileName, projectId, relPath });
+        let file;
+        try {
+          file = resolveDownloadableFile(config, { fileName, projectId, relPath });
+        } catch (err) {
+          const status = /không tìm thấy|không tồn tại|not found|ENOENT/i.test(err?.message || '') ? 404 : 400;
+          return sendJson(res, status, { ok: false, error: err?.message || 'Thiếu tham số hoặc không đọc được tệp yêu cầu.' });
+        }
         res.writeHead(200, {
           'Content-Type': 'application/octet-stream',
           'Content-Length': file.size,
@@ -17136,7 +17154,12 @@ async function handleRequest(req, res) {
       if (req.method === 'GET' && pathname === '/api/remote/screen') {
         const quality = url.searchParams.get('quality') || '60';
         const maxWidth = url.searchParams.get('maxWidth') || '1280';
-        const frame = await captureScreenJpeg({ quality, maxWidth });
+        let frame;
+        try {
+          frame = await captureScreenJpeg({ quality, maxWidth });
+        } catch (err) {
+          return sendJson(res, 409, { ok: false, error: err?.message || 'Máy này không cho phép chụp màn hình.' });
+        }
         res.writeHead(200, {
           'Content-Type': 'image/jpeg',
           'Content-Length': frame.buffer.length,
@@ -17161,7 +17184,12 @@ async function handleRequest(req, res) {
         }));
       }
       if (req.method === 'GET' && pathname === '/api/fs/read') {
-        return sendJson(res, 200, readExplorerTextFile(url.searchParams.get('path') || ''));
+        try {
+          return sendJson(res, 200, readExplorerTextFile(url.searchParams.get('path') || ''));
+        } catch (err) {
+          const status = /không tồn tại|not found|ENOENT/i.test(err?.message || '') ? 404 : 400;
+          return sendJson(res, status, { ok: false, error: err?.message || 'Thiếu tham số hoặc không đọc được tệp yêu cầu.' });
+        }
       }
       if (req.method === 'POST' && pathname === '/api/fs/write') {
         const body = await readJsonBody(req);
@@ -18221,9 +18249,18 @@ async function handleRequest(req, res) {
 
       if (req.method === 'GET' && pathname === '/api/peer-ai/model-lab/inspect-model') {
         const modelName = url.searchParams.get('model') || '';
+        if (!modelName.trim()) {
+          return sendJson(res, 400, { ok: false, error: 'Thiếu tham số model cần kiểm tra blobs.' });
+        }
         const extraDirs = [path.resolve(ROOT_DIR, '..', 'OllamaModels')];
         if (process.env.OLLAMA_MODELS) extraDirs.unshift(process.env.OLLAMA_MODELS);
-        const info = await inspectLocalOllamaModelBlobs(config.ollamaUrl, modelName, extraDirs);
+        let info;
+        try {
+          info = await inspectLocalOllamaModelBlobs(config.ollamaUrl, modelName, extraDirs);
+        } catch (err) {
+          const status = /không tìm thấy|not found/i.test(err?.message || '') ? 404 : 400;
+          return sendJson(res, status, { ok: false, error: err?.message || 'Không kiểm tra được model trên máy này.' });
+        }
         // Never leak local filesystem paths over peer RPC — strip filePath before sending
         const safeBlobs = (info.blobs || []).map(({ digest, fileName, mediaType, size }) => ({
           digest,
@@ -18301,7 +18338,15 @@ async function handleRequest(req, res) {
 
       if (req.method === 'GET' && pathname === '/api/swarm/project-tree') {
         const projectId = url.searchParams.get('projectId') || '';
-        return sendJson(res, 200, getHostProjectTree(config, projectId));
+        if (!projectId.trim()) {
+          return sendJson(res, 400, { ok: false, error: 'Thiếu tham số projectId.' });
+        }
+        try {
+          return sendJson(res, 200, getHostProjectTree(config, projectId));
+        } catch (err) {
+          const status = /không tìm thấy|not found/i.test(err?.message || '') ? 404 : 400;
+          return sendJson(res, status, { ok: false, error: err?.message || 'Không đọc được cây thư mục dự án.' });
+        }
       }
 
       if (req.method === 'GET' && pathname === '/api/swarm/project-matrix') {
