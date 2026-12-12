@@ -5717,12 +5717,21 @@ export class SwarmOrchestrator {
           // string made the prompt grow with every round (duplicate blocks up to 10x).
           const baseInstruction = effectiveInstruction;
           const MAX_HEAL_ROUNDS = Math.max(0, Math.min(10, Number(wf.maxHealRounds ?? 3)));
+          // A retry that fails again with the exact same reason on the same node+engine has no new
+          // information to work with: stop burning heal rounds (and user wait time) on it.
+          let lastHealKey = '';
           const tryHeal = async (reasonRaw) => {
             if (this.cancelledJobs.has(job.id) || job.status === 'cancelled' || job.workflow?.cancelled || jobAbort?.signal?.aborted) return false;
             if (healRound >= MAX_HEAL_ROUNDS) {
               this._raiseHelpRequest(job, sub, reasonRaw, { final: true });
               return false;
             }
+            const healKey = `${String(reasonRaw || '').replace(/\s+/g, ' ').trim().slice(0, 300)}|${sub.targetNodeId || ''}|${sub.engine || ''}`;
+            if (healRound > 0 && healKey === lastHealKey) {
+              this._raiseHelpRequest(job, sub, reasonRaw, { final: true });
+              return false;
+            }
+            lastHealKey = healKey;
             this._raiseHelpRequest(job, sub, reasonRaw);
             healRound++;
             attempt = 0;

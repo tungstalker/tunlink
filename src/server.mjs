@@ -307,7 +307,7 @@ import { LoraTrainer } from './lora-trainer.mjs';
 import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 
-let APP_VERSION = '5.23.3';
+let APP_VERSION = '5.23.4';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -10145,9 +10145,8 @@ async function handleRequest(req, res) {
         }
 
         if (req.method === 'GET' && pathname === '/api/guide') {
-          try {
-            syncGuideDocWithLibrary(GUIDE_FILE_PATH, APP_VERSION);
-          } catch {}
+          // Startup already syncs the doc with the guide library. A GET must not rewrite the
+          // user's file: that made every read mutate docs/USER_GUIDE.md and broke save/read round-trips.
           return sendJson(res, 200, readGuideState());
         }
 

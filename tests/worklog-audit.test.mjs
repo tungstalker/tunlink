@@ -288,18 +288,68 @@ test('SwarmOrchestrator reapStaleJobs prevents done overwrite and marks partial 
       })
     });
     orch.dispatchWorkerSubtask = async ({ instruction }) => {
-      if (instruction.includes('fail')) throw new Error('Simulated worker error');
+      // Match only the subtask's own instruction prefix (the injected swarm handoff block
+      // mentions the planSummary, which itself contains the word "failure").
+      if (String(instruction || '').startsWith('fail')) throw new Error('Simulated worker error');
       return { ok: true, output: 'Step 1 passed', patches: [], durationMs: 5 };
     };
 
     const { job } = await orch.submitChatRequest({ text: 'Run test partial', mode: 'swarm' });
-    for (let i = 0; i < 40 && !['done', 'warning', 'error', 'cancelled'].includes(job.status); i++) {
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline && !['done', 'warning', 'error', 'cancelled'].includes(job.status)) {
       await new Promise((r) => setTimeout(r, 25));
     }
     assert.equal(job.status, 'warning');
     assert.match(job.finalSummary, /^⚠️/);
     const leadLog = wlReports.find((r) => r.source === 'swarm-lead');
     assert.equal(leadLog?.status, 'warning');
+  } finally {
+    fs.rmSync(tmpSwarmDir, { recursive: true, force: true });
+  }
+});
+
+test('SwarmOrchestrator stops healing when the same failure repeats on the same node', async () => {
+  const tmpSwarmDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-swarm-heal-'));
+  try {
+    const orch = new SwarmOrchestrator({
+      dataDir: tmpSwarmDir,
+      getConfig: () => ({ nodeId: 'self', nodeName: 'Self', activeModel: 'm1', ollamaUrl: 'http://127.0.0.1:1' }),
+      getLinkedNodes: async () => [
+        {
+          nodeId: 'self', nodeName: 'Self', isSelf: true, online: true, platform: 'win32', deviceType: 'desktop',
+          ollama: { available: true, models: [{ name: 'm1' }] }, activeModel: 'm1',
+          gpu: { name: 'GPU', vramGb: 12 }, ram: { totalGb: 32 }, agents: {}, projects: []
+        }
+      ],
+      resolveTarget: () => ({ isSelf: true, node: { nodeId: 'self', nodeName: 'Self', online: true } }),
+      peerAuthHeaders: () => ({}),
+      worklog: { addReport: () => {}, list: () => [] }
+    });
+    orch.callNodeAi = async () => ({
+      ok: true, nodeId: 'self', nodeName: 'Self', engine: 'local-ai', model: 'm1',
+      reply: JSON.stringify({
+        mode: 'delegate', planSummary: 'Single node dead endpoint',
+        subtasks: [
+          { id: 's1', title: 'Only step', role: 'coder', deps: [], targetNodeId: 'self', engine: 'local-ai', instruction: 'work' }
+        ]
+      })
+    });
+    let calls = 0;
+    orch.dispatchWorkerSubtask = async () => {
+      calls++;
+      throw new Error('Không kết nối được AI (http://127.0.0.1:1/api/chat): bad port');
+    };
+
+    const startedMs = Date.now();
+    const { job } = await orch.submitChatRequest({ text: 'Run single dead node', mode: 'swarm' });
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline && !['done', 'warning', 'error', 'cancelled'].includes(job.status)) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const elapsed = Date.now() - startedMs;
+    assert.equal(job.status, 'error');
+    assert.ok(calls <= 2, `expected at most 2 attempts, got ${calls}`);
+    assert.ok(elapsed < 8000, `expected a fast bail-out, took ${elapsed}ms`);
   } finally {
     fs.rmSync(tmpSwarmDir, { recursive: true, force: true });
   }

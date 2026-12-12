@@ -91,7 +91,7 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
   if (ollamaOn) {
     const runningModel = loadedModels[0]?.name || (hasFlowEngine('local-ai') ? activeModel : '');
     const defaultModel = runningModel || node.activeModel || installedModels[0]?.name || 'Ollama';
-    const isRunningLocal = !preferNonOllamaOnly && Boolean(hasFlowEngine('local-ai'));
+    const isRunningLocal = !preferNonOllamaOnly && (Boolean(hasFlowEngine('local-ai')) || loadedModels.length > 0);
     const recordedSig = getSig('local-ai');
     const signalHealth = (!ollamaAvail && ollamaExpected)
       ? {
@@ -129,7 +129,7 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     const strataModels = Array.isArray(node.strata?.models) ? node.strata.models : [];
     const strataModel = node.strata?.activeModel || strataModels[0]?.name || strataModels[0]?.id || ':11435';
     const isRunningStrata = Boolean(
-      strataOn && (hasFlowEngine('strata') || hasFlowEngine('strata-ai'))
+      strataOn && (hasFlowEngine('strata') || hasFlowEngine('strata-ai') || prefEngine === 'strata')
     );
     const strataStatus = strataOn ? (isRunningStrata ? 'active' : 'configured') : (strataStarting ? 'starting' : 'stopped');
     const strataDetail = strataOn

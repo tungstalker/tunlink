@@ -113,7 +113,8 @@ test('Live Topology supports StarCraft & Warhammer 40K battle themes, resize han
   assert.match(topoJs, /const mx = 860;/);
   assert.match(topoJs, /defaultX:\s*1340/);
   assert.match(topoJs, /id:\s*`edge-cli-\$\{n\.nodeId\}`[\s\S]*?label:\s*''/);
-  assert.match(topoJs, /id:\s*`edge-llm-\$\{n\.nodeId\}`[\s\S]*?label:\s*''/);
+  // One LLM edge per engine service (edge-llm-<nodeId>-<serviceId>) so multi-engine nodes don't collide.
+  assert.match(topoJs, /id:\s*`edge-llm-\$\{n\.nodeId\}[^`]*`[\s\S]*?label:\s*''/);
 
   assert.match(topoCss, /\.topo-theme-switcher/);
   assert.match(topoCss, /\.topo-resize-handle/);
