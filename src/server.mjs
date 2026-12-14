@@ -309,7 +309,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.10';
+let APP_VERSION = '5.24.11';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -4660,7 +4660,7 @@ async function handleRequest(req, res) {
             return { level: 'unknown', volumes: [], warnings: [], error: err?.message || String(err) };
           }
         })()
-      });
+      }, { 'Cache-Control': 'no-store' });
     }
 
     // =========================================================

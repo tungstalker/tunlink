@@ -118,6 +118,7 @@ test('/api/health wires the disk watcher in', () => {
   assert.ok(source.includes('createDiskHealthReader'), 'server must create the disk reader');
   const health = source.slice(source.indexOf("pathname === '/api/health'"));
   assert.ok(health.includes('disk:'), 'health payload must include disk space');
+  assert.ok(health.includes("'Cache-Control': 'no-store'"), 'health response must set Cache-Control: no-store so CDNs keep serving a fresh copy');
 });
 
 test('createDiskHealthReader reads the real filesystem without throwing', () => {
