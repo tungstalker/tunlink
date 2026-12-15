@@ -315,7 +315,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.14';
+let APP_VERSION = '5.24.15';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -7495,6 +7495,15 @@ async function handleRequest(req, res) {
         if (!mimeType || !CHAT_MEDIA_MIME_EXT[mimeType]) {
           return sendJson(res, 400, { ok: false, error: 'Định dạng file tại đường dẫn vừa dán không được hỗ trợ.' });
         }
+        if (body?.returnBase64 === true && buf.length <= 16 * 1024 * 1024) {
+          return sendJson(res, 200, {
+            ok: true,
+            found: true,
+            mimeType,
+            fileName,
+            dataBase64: `data:${mimeType};base64,${buf.toString('base64')}`
+          });
+        }
         const attachment = await saveAndMaybeForwardLocalChatAttachment({ buf, mimeType, fileName });
         return sendJson(res, 200, { ok: true, attachment });
       }
@@ -7503,6 +7512,7 @@ async function handleRequest(req, res) {
         if (!isLocalRequest(req) || String(req.headers['x-tunlink-chat-proxy'] || '') === '1') {
           return sendJson(res, 403, { ok: false, error: 'Chỉ cho phép đọc clipboard trực tiếp khi truy cập từ localhost.' });
         }
+        const body = await readJsonOrPreRead(req, preReadBodyBuf, 64 * 1024).catch(() => ({}));
         const clip = await readOsClipboardMedia();
         if (!clip?.found || !clip.buf || clip.buf.length === 0) {
           return sendJson(res, 200, { ok: true, found: false });
@@ -7511,10 +7521,20 @@ async function handleRequest(req, res) {
         if (!mimeType || !CHAT_MEDIA_MIME_EXT[mimeType]) {
           return sendJson(res, 200, { ok: true, found: false });
         }
+        const outName = clip.fileName || `clipboard-image.${CHAT_MEDIA_MIME_EXT[mimeType]}`;
+        if (body?.returnBase64 === true && clip.buf.length <= 16 * 1024 * 1024) {
+          return sendJson(res, 200, {
+            ok: true,
+            found: true,
+            mimeType,
+            fileName: outName,
+            dataBase64: `data:${mimeType};base64,${clip.buf.toString('base64')}`
+          });
+        }
         const attachment = await saveAndMaybeForwardLocalChatAttachment({
           buf: clip.buf,
           mimeType,
-          fileName: clip.fileName || `clipboard-image.${CHAT_MEDIA_MIME_EXT[mimeType]}`
+          fileName: outName
         });
         return sendJson(res, 200, { ok: true, found: true, attachment });
       }

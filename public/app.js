@@ -12904,23 +12904,132 @@ function isQchatLocalPasteCapable() {
   return false;
 }
 
+function isQchatDesktopBrowser() {
+  if (typeof window !== 'undefined' && window.__TUNLINK_DESKTOP__?.isDesktop) return true;
+  const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
+  return !/(android|iphone|ipad|ipod|mobile)/i.test(ua);
+}
+
 let lastQchatMediaPasteAt = 0;
 let qchatOsClipInFlight = false;
 
-async function uploadQchatOsClipboardMedia() {
-  if (!isQchatLocalPasteCapable() || qchatOsClipInFlight) return false;
+async function uploadQchatDataUrlAttachment({ dataBase64, mimeType = 'image/png', fileName = 'clipboard-image.png' }) {
+  const tempId = `qtmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  pendingQchatAttachments.push({
+    tempId,
+    kind: 'image',
+    name: fileName,
+    previewUrl: dataBase64,
+    uploading: true
+  });
+  uploadingQchatMediaCount += 1;
+  renderPendingQchatAttachments();
+  flashQchatPaste();
+  try {
+    const res = await fetch('/api/chat/attachments/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: fileName, mimeType, dataBase64 })
+    });
+    const data = await res.json().catch(() => ({}));
+    const idx = pendingQchatAttachments.findIndex((x) => x.tempId === tempId);
+    if (!res.ok || !data?.attachment) {
+      if (idx !== -1) {
+        pendingQchatAttachments[idx].uploading = false;
+        pendingQchatAttachments[idx].error = data?.error || `HTTP ${res.status}`;
+      }
+      showToast(`❌ ${data?.error || 'Không tải lên được ảnh từ Clipboard.'}`);
+      return false;
+    }
+    if (idx !== -1) pendingQchatAttachments[idx] = data.attachment;
+    else pendingQchatAttachments.push(data.attachment);
+    return true;
+  } catch (err) {
+    const idx = pendingQchatAttachments.findIndex((x) => x.tempId === tempId);
+    if (idx !== -1) {
+      pendingQchatAttachments[idx].uploading = false;
+      pendingQchatAttachments[idx].error = err?.message || 'Lỗi mạng';
+    }
+    showToast(`❌ Lỗi tải ảnh: ${err?.message || 'Không xác định'}`);
+    return false;
+  } finally {
+    uploadingQchatMediaCount = Math.max(0, uploadingQchatMediaCount - 1);
+    renderPendingQchatAttachments();
+  }
+}
+
+async function uploadQchatOsClipboardMedia({ showNotFoundToast = false } = {}) {
+  if ((!isQchatLocalPasteCapable() && !isQchatDesktopBrowser()) || qchatOsClipInFlight) return false;
   qchatOsClipInFlight = true;
   try {
-    const res = await fetch('/api/chat/attachments/from-clipboard', { method: 'POST' });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data?.found && data?.attachment) {
-      lastQchatMediaPasteAt = Date.now();
-      pendingQchatAttachments.push(data.attachment);
-      renderPendingQchatAttachments();
-      flashQchatPaste();
-      return true;
+    if (typeof window !== 'undefined' && typeof window.__TUNLINK_DESKTOP__?.readClipboardMedia === 'function') {
+      try {
+        const bridgeClip = await window.__TUNLINK_DESKTOP__.readClipboardMedia();
+        if (bridgeClip?.found && bridgeClip.dataBase64) {
+          lastQchatMediaPasteAt = Date.now();
+          return await uploadQchatDataUrlAttachment(bridgeClip);
+        }
+      } catch {}
     }
-  } catch {} finally {
+
+    if (isQchatLocalPasteCapable()) {
+      try {
+        const res = await fetch('/api/chat/attachments/from-clipboard', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.found && data?.attachment) {
+          lastQchatMediaPasteAt = Date.now();
+          pendingQchatAttachments.push(data.attachment);
+          renderPendingQchatAttachments();
+          flashQchatPaste();
+          return true;
+        }
+      } catch {}
+    }
+
+    if (isQchatDesktopBrowser() && !['127.0.0.1', 'localhost', '::1', '[::1]'].includes(String(window.location.hostname || '').toLowerCase())) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 2500);
+      try {
+        const compRes = await fetch('http://127.0.0.1:48788/api/chat/attachments/from-clipboard', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ returnBase64: true }),
+          signal: ctrl.signal
+        });
+        clearTimeout(timer);
+        const compData = await compRes.json().catch(() => ({}));
+        if (compRes.ok && compData?.found && compData?.dataBase64) {
+          lastQchatMediaPasteAt = Date.now();
+          return await uploadQchatDataUrlAttachment(compData);
+        }
+      } catch {
+        clearTimeout(timer);
+      }
+    }
+
+    if (showNotFoundToast) {
+      if (navigator.clipboard && typeof navigator.clipboard.read === 'function') {
+        try {
+          const clipItems = await navigator.clipboard.read();
+          const readFiles = [];
+          for (const ci of clipItems) {
+            const imgType = ci.types.find((t) => /^image\//i.test(t));
+            if (imgType) {
+              const blob = await ci.getType(imgType);
+              const ext = (imgType.split('/')[1] || 'png').split('+')[0];
+              readFiles.push(new File([blob], `clipboard-${Date.now()}.${ext}`, { type: imgType }));
+            }
+          }
+          if (readFiles.length > 0) {
+            lastQchatMediaPasteAt = Date.now();
+            uploadQchatMediaFiles(readFiles);
+            return true;
+          }
+        } catch {}
+      }
+      showToast('ℹ️ Clipboard hiện không có hình ảnh (hãy copy ảnh trước rồi bấm 📋 hoặc Ctrl+V).');
+    }
+  } finally {
     qchatOsClipInFlight = false;
   }
   return false;
@@ -12996,7 +13105,7 @@ async function handleQchatPasteEvent(e) {
       }
     } catch {}
   }
-  if (!uriRaw && isQchatLocalPasteCapable()) {
+  if (!uriRaw && (isQchatLocalPasteCapable() || isQchatDesktopBrowser())) {
     const ok = await uploadQchatOsClipboardMedia();
     if (ok) return true;
   }
@@ -13121,6 +13230,9 @@ qchatFormEl?.addEventListener('submit', submitQuickChat);
 document.getElementById('btn-qchat-attach')?.addEventListener('click', () => {
   document.getElementById('qchat-media-input')?.click();
 });
+document.getElementById('btn-qchat-paste')?.addEventListener('click', () => {
+  uploadQchatOsClipboardMedia({ showNotFoundToast: true });
+});
 document.getElementById('qchat-media-input')?.addEventListener('change', (e) => {
   if (e.target.files?.length) {
     uploadQchatMediaFiles(e.target.files);
@@ -13176,7 +13288,7 @@ document.addEventListener('keydown', (e) => {
   if (!qCard || qCard.offsetParent === null) return;
   const active = document.activeElement;
   if (active && active !== qchatInputEl && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.isContentEditable)) return;
-  if (!isQchatLocalPasteCapable()) return;
+  if (!isQchatLocalPasteCapable() && !isQchatDesktopBrowser()) return;
   const triggeredAt = Date.now();
   const beforeVal = qchatInputEl ? qchatInputEl.value : '';
   setTimeout(() => {

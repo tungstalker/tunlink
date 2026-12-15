@@ -18,7 +18,7 @@ import {
 } from '../src/autonomous-router.mjs';
 import { shouldEscalatePlanner } from '../src/dev-worktree.mjs';
 import { buildProviderMultimodalMessages, extractTextFromMessageContent } from '../src/ai-pool.mjs';
-import { syncSwarmKnownPeers } from '../src/control-acl.mjs';
+import { syncSwarmKnownPeers, isLocalOriginRestrictedPath } from '../src/control-acl.mjs';
 import { inferChatMediaMime, normalizeLocalMediaPath } from '../src/chat-media-utils.mjs';
 import { readOsClipboardMedia } from '../src/control.mjs';
 
@@ -681,19 +681,28 @@ test('Contract checks: Antigravity-style paste proxy fix, local-path endpoint, a
   const chatHtmlSrc = fs.readFileSync(path.join(ROOT_DIR, 'public', 'chat.html'), 'utf8');
   const appJsSrc = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
   const indexHtmlSrc = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
+  const gtkPySrc = fs.readFileSync(path.join(ROOT_DIR, 'desktop', 'linux', 'tunlink-desktop-gtk.py'), 'utf8');
 
+  assert.equal(isLocalOriginRestrictedPath('/api/chat/attachments/from-clipboard'), true);
+  assert.equal(isLocalOriginRestrictedPath('/api/chat/attachments/from-local-path'), true);
   assert.ok(serverSrc.includes('preReadBodyBuf'));
   assert.ok(serverSrc.includes('/api/chat/attachments/from-local-path'));
   assert.ok(serverSrc.includes('/api/chat/attachments/from-clipboard'));
+  assert.ok(serverSrc.includes('returnBase64'));
   assert.ok(serverSrc.includes('parsed.isLocal = isLocalRequest(req)'));
   assert.ok(serverSrc.includes('/api/chat/context/clear'));
   assert.ok(serverSrc.includes('inferChatMediaMime'));
   assert.equal(typeof readOsClipboardMedia, 'function');
 
+  assert.ok(gtkPySrc.includes('readClipboardMedia'));
+  assert.ok(gtkPySrc.includes('read_clipboard_media'));
+
   assert.ok(chatHtmlSrc.includes('btn-chat-ctx-gauge'));
   assert.ok(chatHtmlSrc.includes('btn-clear-context'));
+  assert.ok(chatHtmlSrc.includes('btn-paste-clipboard'));
   assert.ok(chatJsSrc.includes('extractClipboardMedia'));
   assert.ok(chatJsSrc.includes('uploadOsClipboardMediaForChat'));
+  assert.ok(chatJsSrc.includes('127.0.0.1:48788/api/chat/attachments/from-clipboard'));
   assert.ok(chatJsSrc.includes("document.addEventListener('keydown'"));
   assert.ok(chatJsSrc.includes('renderChatContextMeter'));
   assert.ok(chatJsSrc.includes('/api/chat/context/clear'));
@@ -701,8 +710,10 @@ test('Contract checks: Antigravity-style paste proxy fix, local-path endpoint, a
 
   assert.ok(indexHtmlSrc.includes('qchat-ctx-bar'));
   assert.ok(indexHtmlSrc.includes('btn-qchat-clear-ctx'));
+  assert.ok(indexHtmlSrc.includes('btn-qchat-paste'));
   assert.ok(appJsSrc.includes('handleQchatPasteEvent'));
   assert.ok(appJsSrc.includes('uploadQchatOsClipboardMedia'));
+  assert.ok(appJsSrc.includes('127.0.0.1:48788/api/chat/attachments/from-clipboard'));
   assert.ok(appJsSrc.includes("document.addEventListener('keydown'"));
   assert.ok(appJsSrc.includes('renderQuickChatContextMeter'));
   assert.ok(appJsSrc.includes('/api/chat/context/clear'));

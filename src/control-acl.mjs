@@ -742,6 +742,9 @@ export function isLocalOriginRestrictedPath(pathname) {
   if (p === '/api/task' || p === '/api/bridge/clipboard') {
     return true;
   }
+  if (p === '/api/chat/attachments/from-clipboard' || p === '/api/chat/attachments/from-local-path') {
+    return true;
+  }
   if (p.startsWith('/api/swarm/') && p !== '/api/swarm/membership' && !p.startsWith('/api/swarm/join-')) {
     return true;
   }

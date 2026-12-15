@@ -3420,23 +3420,135 @@ function isLocalPasteCapable() {
   return false;
 }
 
+function isDesktopClientBrowser() {
+  if (typeof window !== 'undefined' && window.__TUNLINK_DESKTOP__?.isDesktop) return true;
+  const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
+  return !/(android|iphone|ipad|ipod|mobile)/i.test(ua);
+}
+
 let lastMediaPasteHandledAt = 0;
 let osClipboardPasteInFlight = false;
 
-async function uploadOsClipboardMediaForChat() {
-  if (!isLocalPasteCapable() || osClipboardPasteInFlight) return false;
+async function uploadDataUrlAsChatAttachment({ dataBase64, mimeType = 'image/png', fileName = 'clipboard-image.png' }) {
+  const tempId = `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  pendingChatAttachments.push({
+    tempId,
+    kind: 'image',
+    name: fileName,
+    previewUrl: dataBase64,
+    uploading: true
+  });
+  uploadingChatMediaCount += 1;
+  renderPendingChatAttachments();
+  flashChatComposerPaste();
+  try {
+    const res = await fetch('/api/chat/attachments/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: fileName, mimeType, dataBase64 })
+    });
+    const data = await res.json().catch(() => ({}));
+    const idx = pendingChatAttachments.findIndex((x) => x.tempId === tempId);
+    if (!res.ok || !data?.attachment) {
+      if (idx !== -1) {
+        pendingChatAttachments[idx].uploading = false;
+        pendingChatAttachments[idx].error = data?.error || `HTTP ${res.status}`;
+      }
+      showToast(`❌ ${data?.error || 'Không tải lên được ảnh từ Clipboard.'}`);
+      return false;
+    }
+    if (idx !== -1) pendingChatAttachments[idx] = data.attachment;
+    else pendingChatAttachments.push(data.attachment);
+    return true;
+  } catch (err) {
+    const idx = pendingChatAttachments.findIndex((x) => x.tempId === tempId);
+    if (idx !== -1) {
+      pendingChatAttachments[idx].uploading = false;
+      pendingChatAttachments[idx].error = err?.message || 'Lỗi mạng';
+    }
+    showToast(`❌ Lỗi tải ảnh: ${err?.message || 'Không xác định'}`);
+    return false;
+  } finally {
+    uploadingChatMediaCount = Math.max(0, uploadingChatMediaCount - 1);
+    renderPendingChatAttachments();
+  }
+}
+
+async function uploadOsClipboardMediaForChat({ showNotFoundToast = false } = {}) {
+  if ((!isLocalPasteCapable() && !isDesktopClientBrowser()) || osClipboardPasteInFlight) return false;
   osClipboardPasteInFlight = true;
   try {
-    const res = await fetch('/api/chat/attachments/from-clipboard', { method: 'POST' });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data?.found && data?.attachment) {
-      lastMediaPasteHandledAt = Date.now();
-      pendingChatAttachments.push(data.attachment);
-      renderPendingChatAttachments();
-      flashChatComposerPaste();
-      return true;
+    // 1. Native TunLink Desktop GTK3 / WebView IPC clipboard bridge (works even on remote Hub URLs)
+    if (typeof window !== 'undefined' && typeof window.__TUNLINK_DESKTOP__?.readClipboardMedia === 'function') {
+      try {
+        const bridgeClip = await window.__TUNLINK_DESKTOP__.readClipboardMedia();
+        if (bridgeClip?.found && bridgeClip.dataBase64) {
+          lastMediaPasteHandledAt = Date.now();
+          return await uploadDataUrlAsChatAttachment(bridgeClip);
+        }
+      } catch {}
     }
-  } catch {} finally {
+
+    // 2. Same-origin local TunLink daemon
+    if (isLocalPasteCapable()) {
+      try {
+        const res = await fetch('/api/chat/attachments/from-clipboard', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.found && data?.attachment) {
+          lastMediaPasteHandledAt = Date.now();
+          pendingChatAttachments.push(data.attachment);
+          renderPendingChatAttachments();
+          flashChatComposerPaste();
+          return true;
+        }
+      } catch {}
+    }
+
+    // 3. Trusted Local Companion at 127.0.0.1:48788 when opened via remote Hub (e.g. https://tunlink.ksna.site)
+    if (isDesktopClientBrowser() && !['127.0.0.1', 'localhost', '::1', '[::1]'].includes(String(window.location.hostname || '').toLowerCase())) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 2500);
+      try {
+        const compRes = await fetch('http://127.0.0.1:48788/api/chat/attachments/from-clipboard', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ returnBase64: true }),
+          signal: ctrl.signal
+        });
+        clearTimeout(timer);
+        const compData = await compRes.json().catch(() => ({}));
+        if (compRes.ok && compData?.found && compData?.dataBase64) {
+          lastMediaPasteHandledAt = Date.now();
+          return await uploadDataUrlAsChatAttachment(compData);
+        }
+      } catch {
+        clearTimeout(timer);
+      }
+    }
+
+    if (showNotFoundToast) {
+      if (navigator.clipboard && typeof navigator.clipboard.read === 'function') {
+        try {
+          const clipItems = await navigator.clipboard.read();
+          const readFiles = [];
+          for (const ci of clipItems) {
+            const imgType = ci.types.find((t) => /^image\//i.test(t));
+            if (imgType) {
+              const blob = await ci.getType(imgType);
+              const ext = (imgType.split('/')[1] || 'png').split('+')[0];
+              readFiles.push(new File([blob], `clipboard-${Date.now()}.${ext}`, { type: imgType }));
+            }
+          }
+          if (readFiles.length > 0) {
+            lastMediaPasteHandledAt = Date.now();
+            uploadChatMediaFiles(readFiles);
+            return true;
+          }
+        } catch {}
+      }
+      showToast('ℹ️ Clipboard hiện không có hình ảnh (hãy copy ảnh trước rồi bấm 📋 hoặc Ctrl+V).');
+    }
+  } finally {
     osClipboardPasteInFlight = false;
   }
   return false;
@@ -3519,8 +3631,8 @@ async function handleChatPasteEvent(e) {
       }
     } catch {}
   }
-  // Native OS clipboard fallback (crucial for WebKit2GTK / Wayland / X11 when image-only clipboard yields empty ClipboardEvent)
-  if (!hasAnyText && isLocalPasteCapable()) {
+  // Native OS clipboard fallback (GTK3 / Wayland / X11 / Local Companion)
+  if (!hasAnyText && (isLocalPasteCapable() || isDesktopClientBrowser())) {
     const ok = await uploadOsClipboardMediaForChat();
     if (ok) return true;
   }
@@ -3529,6 +3641,9 @@ async function handleChatPasteEvent(e) {
 
 document.getElementById('btn-attach-media')?.addEventListener('click', () => {
   document.getElementById('chat-media-input')?.click();
+});
+document.getElementById('btn-paste-clipboard')?.addEventListener('click', () => {
+  uploadOsClipboardMediaForChat({ showNotFoundToast: true });
 });
 document.getElementById('chat-media-input')?.addEventListener('change', (e) => {
   if (e.target.files?.length) {
@@ -3598,7 +3713,7 @@ document.addEventListener('paste', (e) => {
   if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.isContentEditable)) return;
   handleChatPasteEvent(e);
 });
-// Ctrl+V / Cmd+V keydown fallback for GTK WebKit2 / Electron / browsers that do not fire DOM paste events for binary images
+// Ctrl+V / Cmd+V keydown fallback for GTK WebKit2 / Electron / remote Hub desktop browsers
 document.addEventListener('keydown', (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
   if (e.key !== 'v' && e.key !== 'V' && e.code !== 'KeyV') return;
@@ -3606,7 +3721,7 @@ document.addEventListener('keydown', (e) => {
   if (loginView && !loginView.classList.contains('hidden')) return;
   const active = document.activeElement;
   if (active && active !== chatInput && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.isContentEditable)) return;
-  if (!isLocalPasteCapable()) return;
+  if (!isLocalPasteCapable() && !isDesktopClientBrowser()) return;
   const triggeredAt = Date.now();
   const beforeVal = chatInput ? chatInput.value : '';
   setTimeout(() => {

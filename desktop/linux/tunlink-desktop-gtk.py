@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """TunLink Desktop — Native Ubuntu/Linux Portal (GTK 3 + WebKit2GTK 4.1)."""
 
+import base64
 import glob
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -60,7 +62,34 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
     toggleAlwaysOnTop() { return post({ cmd: 'toggle_always_on_top' }); },
     openHubPicker() { return post({ cmd: 'open_hub_picker' }); },
     navigatePath(path) { return post({ cmd: 'navigate_path', path: String(path || '/') }); },
-    openExternal(url) { return post({ cmd: 'open_external_url', url: String(url || '') }); }
+    openExternal(url) { return post({ cmd: 'open_external_url', url: String(url || '') }); },
+    readClipboardMedia() {
+      return new Promise((resolve) => {
+        const reqId = 'clip-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+        const pending = (window.__tunlinkClipPending = window.__tunlinkClipPending || {});
+        const timer = setTimeout(() => {
+          delete pending[reqId];
+          resolve({ found: false });
+        }, 3000);
+        pending[reqId] = (payload) => {
+          clearTimeout(timer);
+          resolve(payload || { found: false });
+        };
+        if (!post({ cmd: 'read_clipboard_media', reqId })) {
+          clearTimeout(timer);
+          delete pending[reqId];
+          resolve({ found: false });
+        }
+      });
+    }
+  };
+  window.__onDesktopClipboardMedia = (reqId, payload) => {
+    const pending = window.__tunlinkClipPending || {};
+    const cb = pending[reqId];
+    if (typeof cb === 'function') {
+      delete pending[reqId];
+      cb(payload);
+    }
   };
   document.addEventListener('click', (e) => {
     const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
@@ -977,6 +1006,47 @@ def main():
             run_update_check()
         elif cmd == "open_external_url":
             open_in_os_browser((msg.get("url") or "").strip())
+        elif cmd == "read_clipboard_media":
+            req_id = str(msg.get("reqId") or "")
+            def read_clip_gtk():
+                payload = {"found": False}
+                try:
+                    cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+                    pix = cb.wait_for_image()
+                    if pix is not None:
+                        ok, buf = pix.save_to_bufferv("png", [], [])
+                        if ok and buf:
+                            b64 = base64.b64encode(buf).decode("ascii")
+                            payload = {
+                                "found": True,
+                                "mimeType": "image/png",
+                                "fileName": "clipboard-image.png",
+                                "dataBase64": f"data:image/png;base64,{b64}",
+                            }
+                    if not payload.get("found"):
+                        uris = cb.wait_for_uris() or []
+                        for raw_u in uris:
+                            if not isinstance(raw_u, str) or not raw_u.startswith("file://"):
+                                continue
+                            local_p = urllib.parse.unquote(urllib.parse.urlparse(raw_u).path or "")
+                            if local_p and os.path.isfile(local_p):
+                                sz = os.path.getsize(local_p)
+                                if 0 < sz <= 16 * 1024 * 1024:
+                                    mt, _ = mimetypes.guess_type(local_p)
+                                    if mt and mt.startswith("image/"):
+                                        with open(local_p, "rb") as fh:
+                                            b64 = base64.b64encode(fh.read()).decode("ascii")
+                                        payload = {
+                                            "found": True,
+                                            "mimeType": mt,
+                                            "fileName": os.path.basename(local_p),
+                                            "dataBase64": f"data:{mt};base64,{b64}",
+                                        }
+                                        break
+                except Exception:
+                    payload = {"found": False}
+                eval_js(f"window.__onDesktopClipboardMedia && window.__onDesktopClipboardMedia({json.dumps(req_id)}, {json.dumps(payload)});")
+            GLib.idle_add(lambda: (read_clip_gtk(), False)[1])
 
     ucm.connect("script-message-received::ipc", on_ipc_message)
 
