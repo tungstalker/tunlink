@@ -3410,6 +3410,38 @@ async function uploadChatMediaFiles(fileList) {
   }
 }
 
+function isLocalPasteCapable() {
+  if (isLocalClient) return true;
+  if (typeof window !== 'undefined') {
+    if (window.__TUNLINK_DESKTOP__?.isDesktop) return true;
+    const h = String(window.location.hostname || '').toLowerCase();
+    if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]') return true;
+  }
+  return false;
+}
+
+let lastMediaPasteHandledAt = 0;
+let osClipboardPasteInFlight = false;
+
+async function uploadOsClipboardMediaForChat() {
+  if (!isLocalPasteCapable() || osClipboardPasteInFlight) return false;
+  osClipboardPasteInFlight = true;
+  try {
+    const res = await fetch('/api/chat/attachments/from-clipboard', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.found && data?.attachment) {
+      lastMediaPasteHandledAt = Date.now();
+      pendingChatAttachments.push(data.attachment);
+      renderPendingChatAttachments();
+      flashChatComposerPaste();
+      return true;
+    }
+  } catch {} finally {
+    osClipboardPasteInFlight = false;
+  }
+  return false;
+}
+
 function extractClipboardMedia(e) {
   const dt = e?.clipboardData;
   const files = [];
@@ -3442,21 +3474,27 @@ function extractClipboardMedia(e) {
       }
     }
   }
-  const uriText = dt ? (dt.getData('text/uri-list') || dt.getData('text/plain') || '').trim() : '';
-  const localPathMatch = (isLocalClient && files.length === 0 && uriText && !uriText.includes('\n') && SUPPORTED_MEDIA_EXT_RE.test(uriText.replace(/^["']|["']$/g, '').trim()))
-    ? uriText
+  const uriRaw = dt ? (dt.getData('text/uri-list') || dt.getData('text/plain') || '').trim() : '';
+  const firstUriLine = uriRaw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l && !l.startsWith('#')) || '';
+  const localPathMatch = (isLocalPasteCapable() && files.length === 0 && firstUriLine && SUPPORTED_MEDIA_EXT_RE.test(firstUriLine.replace(/^["']|["']$/g, '').trim()))
+    ? firstUriLine
     : '';
-  return { files, localPath: localPathMatch, hasAnyText: Boolean(uriText) };
+  return { files, localPath: localPathMatch, hasAnyText: Boolean(uriRaw) };
 }
 
 async function handleChatPasteEvent(e) {
   const { files, localPath, hasAnyText } = extractClipboardMedia(e);
   if (files.length > 0) {
+    lastMediaPasteHandledAt = Date.now();
     e.preventDefault();
     uploadChatMediaFiles(files);
     return true;
   }
   if (localPath && (/^(file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/i.test(localPath.replace(/^["']|["']$/g, '').trim()))) {
+    lastMediaPasteHandledAt = Date.now();
     e.preventDefault();
     uploadLocalMediaPathForChat(localPath);
     return true;
@@ -3475,10 +3513,16 @@ async function handleChatPasteEvent(e) {
         }
       }
       if (readFiles.length > 0) {
+        lastMediaPasteHandledAt = Date.now();
         uploadChatMediaFiles(readFiles);
         return true;
       }
     } catch {}
+  }
+  // Native OS clipboard fallback (crucial for WebKit2GTK / Wayland / X11 when image-only clipboard yields empty ClipboardEvent)
+  if (!hasAnyText && isLocalPasteCapable()) {
+    const ok = await uploadOsClipboardMediaForChat();
+    if (ok) return true;
   }
   return false;
 }
@@ -3553,6 +3597,23 @@ document.addEventListener('paste', (e) => {
   if (active === chatInput) return;
   if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.isContentEditable)) return;
   handleChatPasteEvent(e);
+});
+// Ctrl+V / Cmd+V keydown fallback for GTK WebKit2 / Electron / browsers that do not fire DOM paste events for binary images
+document.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  if (e.key !== 'v' && e.key !== 'V' && e.code !== 'KeyV') return;
+  const loginView = document.getElementById('login-view');
+  if (loginView && !loginView.classList.contains('hidden')) return;
+  const active = document.activeElement;
+  if (active && active !== chatInput && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.isContentEditable)) return;
+  if (!isLocalPasteCapable()) return;
+  const triggeredAt = Date.now();
+  const beforeVal = chatInput ? chatInput.value : '';
+  setTimeout(() => {
+    if (lastMediaPasteHandledAt >= triggeredAt - 20) return;
+    if (chatInput && chatInput.value !== beforeVal) return;
+    uploadOsClipboardMediaForChat();
+  }, 90);
 });
 window.addEventListener('resize', syncChatInputHeight);
 

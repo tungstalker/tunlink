@@ -728,6 +728,10 @@ def main():
     settings = webview.get_settings()
     settings.set_enable_developer_extras(True)
     settings.set_javascript_can_open_windows_automatically(True)
+    try:
+        settings.set_javascript_can_access_clipboard(True)
+    except Exception:
+        pass
     rgba = Gdk.RGBA()
     rgba.parse("#0b0f19")
     webview.set_background_color(rgba)

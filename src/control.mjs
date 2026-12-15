@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { getEnhancedEnv } from './ai-models.mjs';
 import { runLinuxAdminCommand } from './machine-credentials.mjs';
 import { powerGuard, restorePowerGuardOnStartup, stopPowerGuard } from './power-guard.mjs';
+import { CHAT_MEDIA_MIME_EXT, inferChatMediaMime, normalizeLocalMediaPath } from './chat-media-utils.mjs';
 
 export { restorePowerGuardOnStartup, stopPowerGuard };
 
@@ -542,6 +543,135 @@ export async function setClipboardText(text) {
     child.stdin.end(str, 'utf8');
   });
   return { ok: true, length: str.length };
+}
+
+/**
+ * Read binary image or local media file URI directly from the OS clipboard
+ * (critical fallback for WebKit2GTK / Wayland / X11 when DOM ClipboardEvent omits image blobs).
+ */
+export async function readOsClipboardMedia() {
+  try {
+    if (process.platform === 'linux') {
+      const env = linuxGuiEnv();
+      const useWayland = Boolean(env.WAYLAND_DISPLAY);
+      const listCmd = useWayland
+        ? 'wl-paste --list-types 2>/dev/null || xclip -selection clipboard -t TARGETS -o 2>/dev/null || true'
+        : 'xclip -selection clipboard -t TARGETS -o 2>/dev/null || wl-paste --list-types 2>/dev/null || true';
+      const { stdout: targetsRaw } = await execFileAsync('sh', ['-c', listCmd], { timeout: 2500, env }).catch(() => ({ stdout: '' }));
+      const targets = String(targetsRaw || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const imagePrefs = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif', 'image/bmp'];
+      const pickedImageMime = imagePrefs.find((t) => targets.includes(t))
+        || targets.find((t) => /^image\/[a-z0-9.+-]+$/i.test(t) && CHAT_MEDIA_MIME_EXT[t.toLowerCase()]);
+
+      if (pickedImageMime) {
+        const readCmd = useWayland
+          ? `wl-paste --type '${pickedImageMime}' 2>/dev/null || xclip -selection clipboard -t '${pickedImageMime}' -o 2>/dev/null`
+          : `xclip -selection clipboard -t '${pickedImageMime}' -o 2>/dev/null || wl-paste --type '${pickedImageMime}' 2>/dev/null`;
+        const { stdout: binBuf } = await execFileAsync(
+          'sh',
+          ['-c', readCmd],
+          { timeout: 4000, env, encoding: 'buffer', maxBuffer: 32 * 1024 * 1024 }
+        ).catch(() => ({ stdout: Buffer.alloc(0) }));
+        if (Buffer.isBuffer(binBuf) && binBuf.length > 0) {
+          const canonMime = inferChatMediaMime(pickedImageMime, '', binBuf);
+          const ext = CHAT_MEDIA_MIME_EXT[canonMime] || 'png';
+          return {
+            found: true,
+            buf: binBuf,
+            mimeType: canonMime || 'image/png',
+            fileName: `clipboard-image.${ext}`
+          };
+        }
+      }
+
+      const uriTarget = targets.find((t) => t === 'text/uri-list' || t === 'x-special/gnome-copied-files');
+      if (uriTarget) {
+        const uriCmd = useWayland
+          ? `wl-paste --type '${uriTarget}' 2>/dev/null || xclip -selection clipboard -t '${uriTarget}' -o 2>/dev/null || true`
+          : `xclip -selection clipboard -t '${uriTarget}' -o 2>/dev/null || wl-paste --type '${uriTarget}' 2>/dev/null || true`;
+        const { stdout: uriTxt } = await execFileAsync('sh', ['-c', uriCmd], { timeout: 2500, env }).catch(() => ({ stdout: '' }));
+        for (const rawLine of String(uriTxt || '').split(/\r?\n/)) {
+          const trimmed = rawLine.trim();
+          if (!trimmed || trimmed.startsWith('#') || trimmed === 'copy' || trimmed === 'cut') continue;
+          const localPath = normalizeLocalMediaPath(trimmed);
+          if (!localPath || !fs.existsSync(localPath)) continue;
+          const st = fs.statSync(localPath);
+          if (!st.isFile() || st.size <= 0 || st.size > 100 * 1024 * 1024) continue;
+          const fileBuf = fs.readFileSync(localPath);
+          const fileName = path.basename(localPath);
+          const mimeType = inferChatMediaMime('', fileName, fileBuf);
+          if (mimeType && CHAT_MEDIA_MIME_EXT[mimeType]) {
+            return { found: true, buf: fileBuf, mimeType, fileName };
+          }
+        }
+      }
+      return { found: false };
+    }
+
+    if (process.platform === 'win32') {
+      const psScript = [
+        'Add-Type -AssemblyName System.Windows.Forms;',
+        'Add-Type -AssemblyName System.Drawing;',
+        'if ([System.Windows.Forms.Clipboard]::ContainsImage()) {',
+        '  $img = [System.Windows.Forms.Clipboard]::GetImage();',
+        '  if ($img -ne $null) {',
+        '    $ms = New-Object System.IO.MemoryStream;',
+        '    $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png);',
+        '    Write-Output ("IMG:" + [Convert]::ToBase64String($ms.ToArray()));',
+        '  }',
+        '} elseif ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {',
+        '  $list = [System.Windows.Forms.Clipboard]::GetFileDropList();',
+        '  if ($list.Count -gt 0) { Write-Output ("FILE:" + $list[0]); }',
+        '}'
+      ].join(' ');
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-STA', '-Command', psScript],
+        { timeout: 5000, windowsHide: true, maxBuffer: 40 * 1024 * 1024 }
+      ).catch(() => ({ stdout: '' }));
+      const line = String(stdout || '').trim();
+      if (line.startsWith('IMG:')) {
+        const buf = Buffer.from(line.slice(4), 'base64');
+        if (buf.length > 0) return { found: true, buf, mimeType: 'image/png', fileName: 'clipboard-image.png' };
+      } else if (line.startsWith('FILE:')) {
+        const localPath = normalizeLocalMediaPath(line.slice(5));
+        if (localPath && fs.existsSync(localPath)) {
+          const st = fs.statSync(localPath);
+          if (st.isFile() && st.size > 0 && st.size <= 100 * 1024 * 1024) {
+            const fileBuf = fs.readFileSync(localPath);
+            const fileName = path.basename(localPath);
+            const mimeType = inferChatMediaMime('', fileName, fileBuf);
+            if (mimeType && CHAT_MEDIA_MIME_EXT[mimeType]) {
+              return { found: true, buf: fileBuf, mimeType, fileName };
+            }
+          }
+        }
+      }
+      return { found: false };
+    }
+
+    if (process.platform === 'darwin') {
+      const { stdout: pngBuf } = await execFileAsync('pngpaste', ['-'], {
+        timeout: 3000,
+        encoding: 'buffer',
+        maxBuffer: 32 * 1024 * 1024
+      }).catch(() => ({ stdout: Buffer.alloc(0) }));
+      if (Buffer.isBuffer(pngBuf) && pngBuf.length > 0) {
+        return { found: true, buf: pngBuf, mimeType: 'image/png', fileName: 'clipboard-image.png' };
+      }
+      const { stdout: osaOut } = await execFileAsync(
+        'osascript',
+        ['-e', 'try\nset d to (the clipboard as «class PNGf»)\nreturn d\non error\nreturn ""\nend try'],
+        { timeout: 3000, maxBuffer: 32 * 1024 * 1024 }
+      ).catch(() => ({ stdout: '' }));
+      const hexMatch = /^«data PNGf([0-9A-Fa-f]+)»$/i.exec(String(osaOut || '').trim());
+      if (hexMatch && hexMatch[1]) {
+        const buf = Buffer.from(hexMatch[1], 'hex');
+        if (buf.length > 0) return { found: true, buf, mimeType: 'image/png', fileName: 'clipboard-image.png' };
+      }
+    }
+  } catch {}
+  return { found: false };
 }
 
 export async function openRdpClient(host, port = 3389) {

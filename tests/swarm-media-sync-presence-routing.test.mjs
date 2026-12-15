@@ -20,6 +20,7 @@ import { shouldEscalatePlanner } from '../src/dev-worktree.mjs';
 import { buildProviderMultimodalMessages, extractTextFromMessageContent } from '../src/ai-pool.mjs';
 import { syncSwarmKnownPeers } from '../src/control-acl.mjs';
 import { inferChatMediaMime, normalizeLocalMediaPath } from '../src/chat-media-utils.mjs';
+import { readOsClipboardMedia } from '../src/control.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -683,12 +684,17 @@ test('Contract checks: Antigravity-style paste proxy fix, local-path endpoint, a
 
   assert.ok(serverSrc.includes('preReadBodyBuf'));
   assert.ok(serverSrc.includes('/api/chat/attachments/from-local-path'));
+  assert.ok(serverSrc.includes('/api/chat/attachments/from-clipboard'));
+  assert.ok(serverSrc.includes('parsed.isLocal = isLocalRequest(req)'));
   assert.ok(serverSrc.includes('/api/chat/context/clear'));
   assert.ok(serverSrc.includes('inferChatMediaMime'));
+  assert.equal(typeof readOsClipboardMedia, 'function');
 
   assert.ok(chatHtmlSrc.includes('btn-chat-ctx-gauge'));
   assert.ok(chatHtmlSrc.includes('btn-clear-context'));
   assert.ok(chatJsSrc.includes('extractClipboardMedia'));
+  assert.ok(chatJsSrc.includes('uploadOsClipboardMediaForChat'));
+  assert.ok(chatJsSrc.includes("document.addEventListener('keydown'"));
   assert.ok(chatJsSrc.includes('renderChatContextMeter'));
   assert.ok(chatJsSrc.includes('/api/chat/context/clear'));
   assert.ok(chatJsSrc.includes("document.addEventListener('paste'"));
@@ -696,6 +702,8 @@ test('Contract checks: Antigravity-style paste proxy fix, local-path endpoint, a
   assert.ok(indexHtmlSrc.includes('qchat-ctx-bar'));
   assert.ok(indexHtmlSrc.includes('btn-qchat-clear-ctx'));
   assert.ok(appJsSrc.includes('handleQchatPasteEvent'));
+  assert.ok(appJsSrc.includes('uploadQchatOsClipboardMedia'));
+  assert.ok(appJsSrc.includes("document.addEventListener('keydown'"));
   assert.ok(appJsSrc.includes('renderQuickChatContextMeter'));
   assert.ok(appJsSrc.includes('/api/chat/context/clear'));
 });

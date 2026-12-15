@@ -117,6 +117,7 @@ import {
   executePowerAction,
   getClipboardText,
   setClipboardText,
+  readOsClipboardMedia,
   openUrlOnMachine,
   captureScreenJpeg,
   sendRemoteInput,
@@ -314,7 +315,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.13';
+let APP_VERSION = '5.24.14';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1959,6 +1960,31 @@ async function saveChatAttachmentBuffer({ buf, mimeType, rawName = '', width = 0
     frameUrls: meta.frameUrls,
     frameCount: meta.frameCount
   };
+}
+
+async function saveAndMaybeForwardLocalChatAttachment({ buf, mimeType, fileName }) {
+  const localHostInfo = getSwarmHostProxyTarget();
+  if (localHostInfo?.target) {
+    try {
+      const qs = new URLSearchParams({ name: fileName, mimeType });
+      const fwdRes = await peerFetch(localHostInfo.target, `/api/chat/attachments/upload?${qs.toString()}`, {
+        method: 'POST',
+        headers: {
+          'x-tunlink-chat-proxy': '1',
+          'content-type': mimeType,
+          'x-attachment-mime': mimeType,
+          'x-attachment-name': encodeURIComponent(fileName)
+        },
+        body: buf,
+        timeoutMs: 90000
+      });
+      const fwdData = await safeParseJsonResponse(fwdRes);
+      if (fwdRes.ok && fwdData?.attachment) {
+        return fwdData.attachment;
+      }
+    } catch {}
+  }
+  return saveChatAttachmentBuffer({ buf, mimeType, rawName: fileName });
 }
 
 async function extractVideoKeyframesWithFfmpeg(videoPath, id, maxFrames = 4) {
@@ -7070,6 +7096,7 @@ async function handleRequest(req, res) {
         pathname === '/api/chat/pin' ||
         pathname === '/api/chat/session' ||
         pathname === '/api/chat/attachments/from-local-path' ||
+        pathname === '/api/chat/attachments/from-clipboard' ||
         pathname.startsWith('/api/chat/local-autoconfig') ||
         String(req.headers['x-tunlink-chat-proxy'] || '') === '1' ||
         String(req.headers['x-tunlink-chat-local'] || '') === '1';
@@ -7109,6 +7136,7 @@ async function handleRequest(req, res) {
             let parsed = {};
             try { parsed = txt ? JSON.parse(txt) : {}; } catch { parsed = { raw: txt }; }
             if (req.method === 'GET' && pathname === '/api/chat/state' && remoteRes.ok && parsed && typeof parsed === 'object') {
+              parsed.isLocal = isLocalRequest(req);
               parsed.chatSource = {
                 mode: 'host-proxy',
                 hostNodeId: swarmHostInfo.hostNodeId,
@@ -7467,29 +7495,28 @@ async function handleRequest(req, res) {
         if (!mimeType || !CHAT_MEDIA_MIME_EXT[mimeType]) {
           return sendJson(res, 400, { ok: false, error: 'Định dạng file tại đường dẫn vừa dán không được hỗ trợ.' });
         }
-        const localHostInfo = getSwarmHostProxyTarget();
-        if (localHostInfo?.target) {
-          try {
-            const qs = new URLSearchParams({ name: fileName, mimeType });
-            const fwdRes = await peerFetch(localHostInfo.target, `/api/chat/attachments/upload?${qs.toString()}`, {
-              method: 'POST',
-              headers: {
-                'x-tunlink-chat-proxy': '1',
-                'content-type': mimeType,
-                'x-attachment-mime': mimeType,
-                'x-attachment-name': encodeURIComponent(fileName)
-              },
-              body: buf,
-              timeoutMs: 90000
-            });
-            const fwdData = await safeParseJsonResponse(fwdRes);
-            if (fwdRes.ok && fwdData?.attachment) {
-              return sendJson(res, 200, { ok: true, attachment: fwdData.attachment });
-            }
-          } catch {}
-        }
-        const attachment = await saveChatAttachmentBuffer({ buf, mimeType, rawName: fileName });
+        const attachment = await saveAndMaybeForwardLocalChatAttachment({ buf, mimeType, fileName });
         return sendJson(res, 200, { ok: true, attachment });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/attachments/from-clipboard') {
+        if (!isLocalRequest(req) || String(req.headers['x-tunlink-chat-proxy'] || '') === '1') {
+          return sendJson(res, 403, { ok: false, error: 'Chỉ cho phép đọc clipboard trực tiếp khi truy cập từ localhost.' });
+        }
+        const clip = await readOsClipboardMedia();
+        if (!clip?.found || !clip.buf || clip.buf.length === 0) {
+          return sendJson(res, 200, { ok: true, found: false });
+        }
+        const mimeType = inferChatMediaMime(clip.mimeType, clip.fileName, clip.buf);
+        if (!mimeType || !CHAT_MEDIA_MIME_EXT[mimeType]) {
+          return sendJson(res, 200, { ok: true, found: false });
+        }
+        const attachment = await saveAndMaybeForwardLocalChatAttachment({
+          buf: clip.buf,
+          mimeType,
+          fileName: clip.fileName || `clipboard-image.${CHAT_MEDIA_MIME_EXT[mimeType]}`
+        });
+        return sendJson(res, 200, { ok: true, found: true, attachment });
       }
 
       if (req.method === 'POST' && /^\/api\/chat\/attachments\/(att-[a-f0-9]{12,24})\/frames$/.test(pathname)) {

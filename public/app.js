@@ -12894,6 +12894,38 @@ async function uploadQchatMediaFiles(fileList) {
   }
 }
 
+function isQchatLocalPasteCapable() {
+  if (meshData?.webAuth?.isLocal || meshData?.isLocal) return true;
+  if (typeof window !== 'undefined') {
+    if (window.__TUNLINK_DESKTOP__?.isDesktop) return true;
+    const h = String(window.location.hostname || '').toLowerCase();
+    if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]') return true;
+  }
+  return false;
+}
+
+let lastQchatMediaPasteAt = 0;
+let qchatOsClipInFlight = false;
+
+async function uploadQchatOsClipboardMedia() {
+  if (!isQchatLocalPasteCapable() || qchatOsClipInFlight) return false;
+  qchatOsClipInFlight = true;
+  try {
+    const res = await fetch('/api/chat/attachments/from-clipboard', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.found && data?.attachment) {
+      lastQchatMediaPasteAt = Date.now();
+      pendingQchatAttachments.push(data.attachment);
+      renderPendingQchatAttachments();
+      flashQchatPaste();
+      return true;
+    }
+  } catch {} finally {
+    qchatOsClipInFlight = false;
+  }
+  return false;
+}
+
 async function handleQchatPasteEvent(e) {
   const dt = e?.clipboardData;
   const files = [];
@@ -12926,20 +12958,26 @@ async function handleQchatPasteEvent(e) {
     }
   }
   if (files.length > 0) {
+    lastQchatMediaPasteAt = Date.now();
     e.preventDefault();
     uploadQchatMediaFiles(files);
     return true;
   }
-  const uriText = dt ? (dt.getData('text/uri-list') || dt.getData('text/plain') || '').trim() : '';
-  if (meshData?.webAuth?.isLocal && uriText && !uriText.includes('\n')) {
-    const cleanUri = uriText.replace(/^["']|["']$/g, '').trim();
+  const uriRaw = dt ? (dt.getData('text/uri-list') || dt.getData('text/plain') || '').trim() : '';
+  const firstUriLine = uriRaw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l && !l.startsWith('#')) || '';
+  if (isQchatLocalPasteCapable() && firstUriLine) {
+    const cleanUri = firstUriLine.replace(/^["']|["']$/g, '').trim();
     if (QCHAT_SUPPORTED_MEDIA_EXT_RE.test(cleanUri) && /^(file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/i.test(cleanUri)) {
+      lastQchatMediaPasteAt = Date.now();
       e.preventDefault();
-      uploadQchatLocalMediaPath(uriText);
+      uploadQchatLocalMediaPath(firstUriLine);
       return true;
     }
   }
-  if (!uriText && navigator.clipboard && typeof navigator.clipboard.read === 'function') {
+  if (!uriRaw && navigator.clipboard && typeof navigator.clipboard.read === 'function') {
     try {
       const clipItems = await navigator.clipboard.read();
       const readFiles = [];
@@ -12952,10 +12990,15 @@ async function handleQchatPasteEvent(e) {
         }
       }
       if (readFiles.length > 0) {
+        lastQchatMediaPasteAt = Date.now();
         uploadQchatMediaFiles(readFiles);
         return true;
       }
     } catch {}
+  }
+  if (!uriRaw && isQchatLocalPasteCapable()) {
+    const ok = await uploadQchatOsClipboardMedia();
+    if (ok) return true;
   }
   return false;
 }
@@ -13124,6 +13167,23 @@ document.addEventListener('paste', (e) => {
   if (active === qchatInputEl) return;
   if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.isContentEditable)) return;
   handleQchatPasteEvent(e);
+});
+
+document.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  if (e.key !== 'v' && e.key !== 'V' && e.code !== 'KeyV') return;
+  const qCard = document.querySelector('[data-module-id="mod-quick-chat"]');
+  if (!qCard || qCard.offsetParent === null) return;
+  const active = document.activeElement;
+  if (active && active !== qchatInputEl && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.isContentEditable)) return;
+  if (!isQchatLocalPasteCapable()) return;
+  const triggeredAt = Date.now();
+  const beforeVal = qchatInputEl ? qchatInputEl.value : '';
+  setTimeout(() => {
+    if (lastQchatMediaPasteAt >= triggeredAt - 20) return;
+    if (qchatInputEl && qchatInputEl.value !== beforeVal) return;
+    uploadQchatOsClipboardMedia();
+  }, 90);
 });
 
 document.getElementById('btn-qchat-clear-ctx')?.addEventListener('click', async () => {
