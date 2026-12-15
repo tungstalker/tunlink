@@ -526,6 +526,7 @@
         </div>
 
         <form id="chat-form" class="composer composer-card">
+          <div id="chat-drop-overlay" class="chat-drop-overlay hidden">📷 Thả ảnh hoặc video vào đây để Swarm đọc</div>
           <div id="chat-attachments-bar" class="chat-attachments-bar hidden" aria-label="Ảnh và video đính kèm"></div>
           <input type="file" id="chat-media-input" accept="image/*,video/*" multiple class="hidden" />
           <textarea id="chat-input" rows="1" placeholder="Nhập yêu cầu, Ctrl+V dán ảnh/video, kéo thả file hoặc bấm micro để nói..."></textarea>
@@ -540,6 +541,33 @@
               <button type="button" id="composer-active-ai-pill" class="composer-ai-pill hidden" title="Trợ lý AI đang chọn — bấm để đổi nhanh"></button>
             </div>
             <div class="composer-tools-right">
+              <div id="chat-ctx-wrap" class="ctx-gauge-wrap">
+                <button type="button" id="btn-chat-ctx-gauge" class="ctx-gauge-btn is-ok" title="Xem chi tiết ngữ cảnh Swarm còn lại">
+                  <svg class="ctx-ring" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+                    <circle class="ctx-ring-bg" cx="10" cy="10" r="7.5"></circle>
+                    <circle id="chat-ctx-ring-fg" class="ctx-ring-fg" cx="10" cy="10" r="7.5"></circle>
+                  </svg>
+                  <span id="chat-ctx-label">Context --%</span>
+                </button>
+                <button type="button" id="btn-clear-context" class="ctx-clear-btn" title="Xóa ngữ cảnh AI (giữ nguyên lịch sử tin nhắn hiển thị, AI bắt đầu bộ nhớ mới từ đây)">🧹 Clear context</button>
+                <div id="chat-ctx-popover" class="ctx-popover hidden" role="dialog" aria-label="Thông tin ngữ cảnh AI Swarm">
+                  <div class="ctx-pop-head">
+                    <strong id="chat-ctx-pop-title">🧠 Ngữ cảnh Swarm</strong>
+                    <span id="chat-ctx-pop-pct" class="ctx-pop-pct">100%</span>
+                  </div>
+                  <div class="ctx-pop-sub" id="chat-ctx-pop-model">Model: Auto</div>
+                  <div class="ctx-pop-bar"><div id="chat-ctx-pop-fill" class="ctx-pop-fill" style="width:0%"></div></div>
+                  <div class="ctx-pop-stats">
+                    <span>Đã dùng: <strong id="chat-ctx-pop-used">0</strong></span>
+                    <span>Còn lại: <strong id="chat-ctx-pop-rem">--</strong></span>
+                  </div>
+                  <div id="chat-ctx-pop-breakdown" class="ctx-pop-breakdown"></div>
+                  <div class="ctx-pop-actions">
+                    <button type="button" id="btn-pop-clear-ctx" class="btn btn-xs btn-warning">🧹 Clear context</button>
+                    <button type="button" id="btn-pop-open-ctx-modal" class="btn btn-xs btn-secondary">⚙️ Chỉnh giới hạn</button>
+                  </div>
+                </div>
+              </div>
               <span id="composer-char-hint" class="composer-char-hint hidden"></span>
               <button type="button" id="btn-stop-ai" class="btn btn-xs btn-danger stop-ai-btn hidden" title="Ngừng Local AI đang xử lý ngay lập tức">⏹ Ngừng</button>
               <button type="submit" id="btn-send" class="btn btn-primary send-btn">Gửi tin</button>

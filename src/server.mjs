@@ -43,6 +43,7 @@ import {
   getClientIp
 } from './pairing.mjs';
 import { executeTaskLocally } from './executor.mjs';
+import { CHAT_MEDIA_MIME_EXT, inferChatMediaMime, normalizeLocalMediaPath } from './chat-media-utils.mjs';
 import {
   saveIncomingStream,
   listInboxFiles,
@@ -313,7 +314,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.12';
+let APP_VERSION = '5.24.13';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1853,19 +1854,6 @@ const pouwSystem = getPouwSystem({
 
 const CHAT_ATTACHMENTS_DIR = path.join(DATA_DIR, 'chat-attachments');
 const CHAT_ATTACHMENT_ID_RE = /^att-[a-f0-9]{12,24}$/;
-const CHAT_MEDIA_MIME_EXT = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/jpg': 'jpg',
-  'image/webp': 'webp',
-  'image/gif': 'gif',
-  'image/bmp': 'bmp',
-  'video/mp4': 'mp4',
-  'video/webm': 'webm',
-  'video/quicktime': 'mov',
-  'video/x-matroska': 'mkv',
-  'video/ogg': 'ogv'
-};
 
 function ensureChatAttachmentsDir() {
   if (!fs.existsSync(CHAT_ATTACHMENTS_DIR)) {
@@ -1901,6 +1889,76 @@ function readAttachmentMeta(id) {
 function writeAttachmentMeta(id, meta) {
   const dir = ensureChatAttachmentsDir();
   fs.writeFileSync(path.join(dir, `${id}.meta.json`), JSON.stringify(meta, null, 2), 'utf8');
+}
+
+async function saveChatAttachmentBuffer({ buf, mimeType, rawName = '', width = 0, height = 0, durationSec = 0, clientFrames = [] }) {
+  const dir = ensureChatAttachmentsDir();
+  const id = `att-${crypto.randomBytes(8).toString('hex')}`;
+  const ext = CHAT_MEDIA_MIME_EXT[mimeType] || 'bin';
+  const kind = mimeType.startsWith('video/') ? 'video' : 'image';
+  const safeName = sanitizeFileName(rawName || `${kind}.${ext}`);
+  const fileName = `${id}.${ext}`;
+  const filePath = path.join(dir, fileName);
+  fs.writeFileSync(filePath, buf);
+
+  const frameFiles = [];
+  if (kind === 'video') {
+    const arr = Array.isArray(clientFrames) ? clientFrames : [];
+    for (let i = 0; i < Math.min(6, arr.length); i += 1) {
+      const f = arr[i];
+      const stripped = stripBase64DataUrl(f?.dataBase64 || '');
+      if (!stripped.base64) continue;
+      const fBuf = Buffer.from(stripped.base64, 'base64');
+      if (fBuf.length === 0 || fBuf.length > 2 * 1024 * 1024) continue;
+      const fName = `${id}-frame-${frameFiles.length}.jpg`;
+      fs.writeFileSync(path.join(dir, fName), fBuf);
+      frameFiles.push({ fileName: fName, timestampSec: Number(f?.timestampSec) || 0 });
+    }
+    if (frameFiles.length > 0) {
+      fs.copyFileSync(path.join(dir, frameFiles[0].fileName), path.join(dir, `${id}-thumb.jpg`));
+    } else {
+      const ffRes = await extractVideoKeyframesWithFfmpeg(filePath, id, 4);
+      if (!durationSec && ffRes.durationSec) durationSec = ffRes.durationSec;
+      frameFiles.push(...ffRes.frames);
+    }
+  }
+
+  const thumbUrl = kind === 'image'
+    ? `/api/chat/attachments/${id}`
+    : (fs.existsSync(path.join(dir, `${id}-thumb.jpg`)) ? `/api/chat/attachments/${id}/thumb` : '');
+  const frameUrls = frameFiles.map((_f, idx) => `/api/chat/attachments/${id}/frame/${idx}`);
+  const meta = {
+    id,
+    kind,
+    name: safeName,
+    mimeType,
+    size: buf.length,
+    fileName,
+    width: Number(width) || 0,
+    height: Number(height) || 0,
+    durationSec: Number(durationSec) || 0,
+    frameFiles,
+    url: `/api/chat/attachments/${id}`,
+    thumbUrl,
+    frameUrls,
+    frameCount: frameFiles.length,
+    createdAt: new Date().toISOString()
+  };
+  writeAttachmentMeta(id, meta);
+  return {
+    id: meta.id,
+    kind: meta.kind,
+    name: meta.name,
+    mimeType: meta.mimeType,
+    size: meta.size,
+    url: meta.url,
+    thumbUrl: meta.thumbUrl,
+    width: meta.width,
+    height: meta.height,
+    durationSec: meta.durationSec,
+    frameUrls: meta.frameUrls,
+    frameCount: meta.frameCount
+  };
 }
 
 async function extractVideoKeyframesWithFfmpeg(videoPath, id, maxFrames = 4) {
@@ -3237,6 +3295,20 @@ async function readStreamLimited(readable, maxBytes = 11 * 1024 * 1024) {
     chunks.push(buf);
   }
   return Buffer.concat(chunks);
+}
+
+async function readBodyBufOrPreRead(req, preReadBuf, maxBytes = 11 * 1024 * 1024) {
+  if (Buffer.isBuffer(preReadBuf)) return preReadBuf;
+  return readStreamLimited(req, maxBytes);
+}
+
+async function readJsonOrPreRead(req, preReadBuf, maxBytes = 10 * 1024 * 1024) {
+  if (Buffer.isBuffer(preReadBuf)) {
+    if (preReadBuf.length > maxBytes) throw new Error('Payload too large');
+    const raw = preReadBuf.toString('utf8').trim();
+    return raw ? JSON.parse(raw) : {};
+  }
+  return readJsonBody(req, maxBytes);
 }
 
 async function safeParseJsonResponse(res) {
@@ -6997,16 +7069,18 @@ async function handleRequest(req, res) {
       const skipHostProxy =
         pathname === '/api/chat/pin' ||
         pathname === '/api/chat/session' ||
+        pathname === '/api/chat/attachments/from-local-path' ||
         pathname.startsWith('/api/chat/local-autoconfig') ||
         String(req.headers['x-tunlink-chat-proxy'] || '') === '1' ||
         String(req.headers['x-tunlink-chat-local'] || '') === '1';
+      let preReadBodyBuf = null;
       const swarmHostInfo = !skipHostProxy ? getSwarmHostProxyTarget() : null;
       if (swarmHostInfo?.target) {
         try {
           const isUpload = pathname === '/api/chat/attachments/upload';
           const isMediaBody = isUpload || pathname.endsWith('/frames') || pathname === '/api/chat/send' || pathname === '/api/chat/voice/transcribe';
           const maxBodyBytes = isUpload ? 105 * 1024 * 1024 : 32 * 1024 * 1024;
-          const bodyBuf = (req.method !== 'GET' && req.method !== 'HEAD')
+          preReadBodyBuf = (req.method !== 'GET' && req.method !== 'HEAD')
             ? await readStreamLimited(req, maxBodyBytes)
             : null;
           const fwdHeaders = { 'x-tunlink-chat-proxy': '1' };
@@ -7019,9 +7093,16 @@ async function handleRequest(req, res) {
           const remoteRes = await peerFetch(swarmHostInfo.target, pathname + (url.search || ''), {
             method: req.method,
             headers: fwdHeaders,
-            ...(bodyBuf && bodyBuf.length > 0 ? { body: bodyBuf } : {}),
+            ...(preReadBodyBuf && preReadBodyBuf.length > 0 ? { body: preReadBodyBuf } : {}),
             timeoutMs
           });
+          // If Host is running an older version without media/context-clear routes, fall back to local handler
+          const isNewEndpoint =
+            pathname.startsWith('/api/chat/attachments/') ||
+            pathname === '/api/chat/context/clear';
+          if (isNewEndpoint && (remoteRes.status === 404 || remoteRes.status >= 500)) {
+            throw new Error(`Host endpoint returned ${remoteRes.status}`);
+          }
           const ctype = String(remoteRes.headers?.get?.('content-type') || 'application/octet-stream');
           if (ctype.includes('application/json')) {
             const txt = await remoteRes.text();
@@ -7054,7 +7135,7 @@ async function handleRequest(req, res) {
           res.writeHead(remoteRes.status, outHeaders);
           return res.end(outBuf);
         } catch {
-          // Graceful fallback to local chat state if Host is offline
+          // Graceful fallback to local handler (using preReadBodyBuf so request body is preserved)
         }
       }
 
@@ -7080,12 +7161,19 @@ async function handleRequest(req, res) {
         }
         const chatRoster = buildAiRoster(nodes);
         const syncedLeadAi = reconcileLeadAiWithRoster(chatRoster);
+        const contextUsage = swarm.getConversationContextUsage({
+          conversationId: reqConvId,
+          leadAi: syncedLeadAi,
+          roster: chatRoster,
+          loadedContextLength: loadedCtx
+        });
         if (url.searchParams.get('summary') === '1') {
           return sendJson(res, 200, {
             version: APP_VERSION,
             selfNodeId: config.nodeId,
             nodeName: config.nodeName,
             leadAi: syncedLeadAi,
+            contextUsage,
             roster: chatRoster,
             projectCatalog,
             conversations: swarm.getConversations(),
@@ -7144,6 +7232,7 @@ async function handleRequest(req, res) {
             ? { mode: 'local-fallback', hostNodeId: fallbackHostInfo.hostNodeId, hostNodeName: fallbackHostInfo.hostName, hostOffline: true }
             : { mode: 'host-local', hostNodeId: config.nodeId, hostNodeName: config.nodeName },
           leadAi: syncedLeadAi,
+          contextUsage,
           contextConfig: {
             ollamaNumCtx: Number(config.ollamaNumCtx) || 0,
             chatContextMessages: Number(config.chatContextMessages) || 16,
@@ -7290,7 +7379,7 @@ async function handleRequest(req, res) {
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/send') {
-        const body = await readJsonBody(req, 32 * 1024 * 1024);
+        const body = await readJsonOrPreRead(req, preReadBodyBuf, 32 * 1024 * 1024);
         const result = await swarm.submitChatRequest({
           text: body.text,
           attachments: Array.isArray(body.attachments) ? body.attachments : [],
@@ -7310,11 +7399,9 @@ async function handleRequest(req, res) {
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/attachments/upload') {
-        const dir = ensureChatAttachmentsDir();
         const ctypeHeader = String(req.headers['content-type'] || '').toLowerCase();
-        const id = `att-${crypto.randomBytes(8).toString('hex')}`;
         let rawName = '';
-        let mimeType = '';
+        let declaredMime = '';
         let buf = null;
         let width = 0;
         let height = 0;
@@ -7322,10 +7409,10 @@ async function handleRequest(req, res) {
         let clientFrames = [];
 
         if (ctypeHeader.includes('application/json')) {
-          const body = await readJsonBody(req, 32 * 1024 * 1024);
+          const body = await readJsonOrPreRead(req, preReadBodyBuf, 32 * 1024 * 1024);
           rawName = String(body.name || 'media');
           const parsed = stripBase64DataUrl(body.dataBase64 || '');
-          mimeType = String(body.mimeType || parsed.mimeType || '').toLowerCase().split(';')[0].trim();
+          declaredMime = String(body.mimeType || parsed.mimeType || '').toLowerCase().split(';')[0].trim();
           buf = Buffer.from(parsed.base64, 'base64');
           width = Number(body.width) || 0;
           height = Number(body.height) || 0;
@@ -7333,83 +7420,76 @@ async function handleRequest(req, res) {
           clientFrames = Array.isArray(body.frames) ? body.frames : [];
         } else {
           rawName = decodeURIComponent(String(url.searchParams.get('name') || req.headers['x-attachment-name'] || req.headers['x-file-name'] || 'media'));
-          mimeType = String(url.searchParams.get('mimeType') || req.headers['x-attachment-mime'] || ctypeHeader || '').toLowerCase().split(';')[0].trim();
+          declaredMime = String(url.searchParams.get('mimeType') || req.headers['x-attachment-mime'] || ctypeHeader || '').toLowerCase().split(';')[0].trim();
           width = Number(url.searchParams.get('width') || 0) || 0;
           height = Number(url.searchParams.get('height') || 0) || 0;
           durationSec = Number(url.searchParams.get('durationSec') || 0) || 0;
-          buf = await readStreamLimited(req, 100 * 1024 * 1024);
+          buf = await readBodyBufOrPreRead(req, preReadBodyBuf, 100 * 1024 * 1024);
         }
 
+        const mimeType = inferChatMediaMime(declaredMime, rawName, buf);
         const ext = CHAT_MEDIA_MIME_EXT[mimeType];
         if (!ext || !buf || buf.length === 0) {
-          return sendJson(res, 400, { ok: false, error: 'Định dạng ảnh hoặc video không được hỗ trợ (chỉ nhận PNG/JPG/WEBP/GIF/BMP hoặc MP4/WEBM/MOV/MKV).' });
+          return sendJson(res, 400, { ok: false, error: 'Định dạng ảnh hoặc video không được hỗ trợ (nhận PNG/JPG/WEBP/GIF/BMP/AVIF hoặc MP4/WEBM/MOV/MKV).' });
         }
-        const kind = mimeType.startsWith('video/') ? 'video' : 'image';
-        const safeName = sanitizeFileName(rawName || `${kind}.${ext}`);
-        const fileName = `${id}.${ext}`;
-        const filePath = path.join(dir, fileName);
-        fs.writeFileSync(filePath, buf);
-
-        const frameFiles = [];
-        if (kind === 'video') {
-          for (let i = 0; i < Math.min(6, clientFrames.length); i += 1) {
-            const f = clientFrames[i];
-            const stripped = stripBase64DataUrl(f?.dataBase64 || '');
-            if (!stripped.base64) continue;
-            const fBuf = Buffer.from(stripped.base64, 'base64');
-            if (fBuf.length === 0 || fBuf.length > 2 * 1024 * 1024) continue;
-            const fName = `${id}-frame-${frameFiles.length}.jpg`;
-            fs.writeFileSync(path.join(dir, fName), fBuf);
-            frameFiles.push({ fileName: fName, timestampSec: Number(f?.timestampSec) || 0 });
-          }
-          if (frameFiles.length > 0) {
-            fs.copyFileSync(path.join(dir, frameFiles[0].fileName), path.join(dir, `${id}-thumb.jpg`));
-          } else {
-            const ffRes = await extractVideoKeyframesWithFfmpeg(filePath, id, 4);
-            if (!durationSec && ffRes.durationSec) durationSec = ffRes.durationSec;
-            frameFiles.push(...ffRes.frames);
-          }
-        }
-
-        const thumbUrl = kind === 'image'
-          ? `/api/chat/attachments/${id}`
-          : (fs.existsSync(path.join(dir, `${id}-thumb.jpg`)) ? `/api/chat/attachments/${id}/thumb` : '');
-        const frameUrls = frameFiles.map((_f, idx) => `/api/chat/attachments/${id}/frame/${idx}`);
-        const meta = {
-          id,
-          kind,
-          name: safeName,
+        const attachment = await saveChatAttachmentBuffer({
+          buf,
           mimeType,
-          size: buf.length,
-          fileName,
+          rawName,
           width,
           height,
           durationSec,
-          frameFiles,
-          url: `/api/chat/attachments/${id}`,
-          thumbUrl,
-          frameUrls,
-          frameCount: frameFiles.length,
-          createdAt: new Date().toISOString()
-        };
-        writeAttachmentMeta(id, meta);
-        return sendJson(res, 200, {
-          ok: true,
-          attachment: {
-            id: meta.id,
-            kind: meta.kind,
-            name: meta.name,
-            mimeType: meta.mimeType,
-            size: meta.size,
-            url: meta.url,
-            thumbUrl: meta.thumbUrl,
-            width: meta.width,
-            height: meta.height,
-            durationSec: meta.durationSec,
-            frameUrls: meta.frameUrls,
-            frameCount: meta.frameCount
-          }
+          clientFrames
         });
+        return sendJson(res, 200, { ok: true, attachment });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/attachments/from-local-path') {
+        if (!isLocalRequest(req) || String(req.headers['x-tunlink-chat-proxy'] || '') === '1') {
+          return sendJson(res, 403, { ok: false, error: 'Chỉ cho phép đọc đường dẫn media cục bộ khi truy cập trực tiếp từ localhost.' });
+        }
+        const body = await readJsonOrPreRead(req, preReadBodyBuf, 256 * 1024);
+        const cleanPath = normalizeLocalMediaPath(body?.filePath || '');
+        if (!cleanPath) {
+          return sendJson(res, 400, { ok: false, error: 'Đường dẫn file ảnh hoặc video cục bộ không hợp lệ.' });
+        }
+        const resolvedPath = path.resolve(cleanPath);
+        if (!fs.existsSync(resolvedPath)) {
+          return sendJson(res, 404, { ok: false, error: 'Không tìm thấy file media tại đường dẫn vừa dán.' });
+        }
+        const st = fs.statSync(resolvedPath);
+        if (!st.isFile() || st.size <= 0 || st.size > 100 * 1024 * 1024) {
+          return sendJson(res, 400, { ok: false, error: 'File media không hợp lệ hoặc vượt quá giới hạn 100 MB.' });
+        }
+        const buf = fs.readFileSync(resolvedPath);
+        const fileName = path.basename(resolvedPath);
+        const mimeType = inferChatMediaMime('', fileName, buf);
+        if (!mimeType || !CHAT_MEDIA_MIME_EXT[mimeType]) {
+          return sendJson(res, 400, { ok: false, error: 'Định dạng file tại đường dẫn vừa dán không được hỗ trợ.' });
+        }
+        const localHostInfo = getSwarmHostProxyTarget();
+        if (localHostInfo?.target) {
+          try {
+            const qs = new URLSearchParams({ name: fileName, mimeType });
+            const fwdRes = await peerFetch(localHostInfo.target, `/api/chat/attachments/upload?${qs.toString()}`, {
+              method: 'POST',
+              headers: {
+                'x-tunlink-chat-proxy': '1',
+                'content-type': mimeType,
+                'x-attachment-mime': mimeType,
+                'x-attachment-name': encodeURIComponent(fileName)
+              },
+              body: buf,
+              timeoutMs: 90000
+            });
+            const fwdData = await safeParseJsonResponse(fwdRes);
+            if (fwdRes.ok && fwdData?.attachment) {
+              return sendJson(res, 200, { ok: true, attachment: fwdData.attachment });
+            }
+          } catch {}
+        }
+        const attachment = await saveChatAttachmentBuffer({ buf, mimeType, rawName: fileName });
+        return sendJson(res, 200, { ok: true, attachment });
       }
 
       if (req.method === 'POST' && /^\/api\/chat\/attachments\/(att-[a-f0-9]{12,24})\/frames$/.test(pathname)) {
@@ -7417,7 +7497,7 @@ async function handleRequest(req, res) {
         const safeId = sanitizeChatAttachmentId(match?.[1]);
         const meta = readAttachmentMeta(safeId);
         if (!meta) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy tệp đính kèm.' });
-        const body = await readJsonBody(req, 20 * 1024 * 1024);
+        const body = await readJsonOrPreRead(req, preReadBodyBuf, 20 * 1024 * 1024);
         const dir = ensureChatAttachmentsDir();
         const incoming = Array.isArray(body.frames) ? body.frames.slice(0, 6) : [];
         const frameFiles = [];
@@ -7891,13 +7971,30 @@ async function handleRequest(req, res) {
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/clear') {
-        const body = await readJsonBody(req).catch(() => ({}));
+        const body = await readJsonOrPreRead(req, preReadBodyBuf).catch(() => ({}));
         swarm.clearChatHistory(body?.conversationId || '');
         return sendJson(res, 200, { ok: true });
       }
 
+      if (req.method === 'POST' && pathname === '/api/chat/context/clear') {
+        const body = await readJsonOrPreRead(req, preReadBodyBuf).catch(() => ({}));
+        const cleared = swarm.clearConversationContext(body?.conversationId || '');
+        const nodes = await getLinkedNodes();
+        const chatRoster = buildAiRoster(nodes);
+        const syncedLeadAi = reconcileLeadAiWithRoster(chatRoster);
+        const selfNode = nodes.find((n) => n.isSelf);
+        const loadedCtx = Number(selfNode?.ollama?.loadedModels?.[0]?.contextLength) || 0;
+        const contextUsage = swarm.getConversationContextUsage({
+          conversationId: cleared.conversationId,
+          leadAi: syncedLeadAi,
+          roster: chatRoster,
+          loadedContextLength: loadedCtx
+        });
+        return sendJson(res, 200, { ok: true, ...cleared, contextUsage });
+      }
+
       if (req.method === 'POST' && pathname === '/api/chat/lead') {
-        const body = await readJsonBody(req);
+        const body = await readJsonOrPreRead(req, preReadBodyBuf);
         config.leadAi = {
           nodeId: body.nodeId || config.nodeId,
           engine: body.engine || 'local-ai',
@@ -7908,7 +8005,7 @@ async function handleRequest(req, res) {
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/context') {
-        const body = await readJsonBody(req);
+        const body = await readJsonOrPreRead(req, preReadBodyBuf);
         if (body.ollamaNumCtx !== undefined) {
           const rawCtx = Number(body.ollamaNumCtx);
           if (!Number.isFinite(rawCtx) || rawCtx < 0 || rawCtx > 1048576) {
@@ -9292,10 +9389,17 @@ async function handleRequest(req, res) {
             tailscaleUrl: localTailscale?.selfIp ? `http://${localTailscale.selfIp}:${config.httpPort}/chat` : ''
           },
           swarm: (() => {
+            const selfLoadedCtx = Number(nodes.find((n) => n.isSelf)?.ollama?.loadedModels?.[0]?.contextLength) || 0;
             if (hostChatSummary && Array.isArray(hostChatSummary.roster)) {
+              const effLead = hostChatSummary.leadAi || config.leadAi;
               return {
                 activeSwarmId,
-                leadAi: hostChatSummary.leadAi || config.leadAi,
+                leadAi: effLead,
+                contextUsage: hostChatSummary.contextUsage || swarm.getConversationContextUsage({
+                  leadAi: effLead,
+                  roster: hostChatSummary.roster,
+                  loadedContextLength: selfLoadedCtx
+                }),
                 roster: hostChatSummary.roster,
                 projectCatalog: Array.isArray(hostChatSummary.projectCatalog) ? hostChatSummary.projectCatalog : localProjectCatalog,
                 jobs: Array.isArray(hostChatSummary.jobs) ? hostChatSummary.jobs : swarm.getJobs(20),
@@ -9307,6 +9411,11 @@ async function handleRequest(req, res) {
             return {
               activeSwarmId,
               leadAi: syncedLeadAi,
+              contextUsage: swarm.getConversationContextUsage({
+                leadAi: syncedLeadAi,
+                roster: activeRoster,
+                loadedContextLength: selfLoadedCtx
+              }),
               roster: activeRoster,
               projectCatalog: localProjectCatalog,
               jobs: swarm.getJobs(20),

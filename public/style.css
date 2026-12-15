@@ -5959,3 +5959,120 @@ html[data-theme="light"] .msw-ver-pill.is-latest {
   border-radius: 8px;
   background: #000;
 }
+.qchat-att-tile {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.78);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.qchat-att-tile.is-error { border-color: rgba(239, 68, 68, 0.85); }
+.qchat-att-tile-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  cursor: pointer;
+}
+.qchat-att-tile-badge {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(2, 6, 23, 0.78);
+  color: #e2e8f0;
+  font-size: 0.56rem;
+  font-weight: 600;
+}
+.qchat-att-tile-spin {
+  position: absolute;
+  inset: 0;
+  background: rgba(2, 6, 23, 0.62);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.7rem;
+  color: #38bdf8;
+}
+@keyframes qchatPasteGlow {
+  0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.65); }
+  100% { box-shadow: 0 0 0 6px rgba(56, 189, 248, 0); }
+}
+.qchat-paste-flash {
+  animation: qchatPasteGlow 0.5s ease-out;
+}
+.qchat-ctx-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(15, 23, 42, 0.45);
+}
+.qchat-ctx-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.qchat-ctx-text {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: #cbd5e1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.qchat-ctx-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  overflow: hidden;
+}
+.qchat-ctx-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #10b981;
+  transition: width 0.25s ease, background 0.25s ease;
+}
+.qchat-ctx-fill.is-warn { background: #f59e0b; }
+.qchat-ctx-fill.is-crit { background: #ef4444; }
+.qchat-clear-ctx-btn {
+  flex: 0 0 auto;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(30, 41, 59, 0.7);
+  color: #e2e8f0;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.qchat-clear-ctx-btn:hover {
+  border-color: rgba(245, 158, 11, 0.6);
+  color: #fef3c7;
+  background: rgba(245, 158, 11, 0.16);
+}
+.qchat-context-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 8px 0;
+  font-size: 0.68rem;
+  color: #fde68a;
+}
+.qchat-context-divider span {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px dashed rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+}
+

@@ -19,6 +19,7 @@ import {
 import { shouldEscalatePlanner } from '../src/dev-worktree.mjs';
 import { buildProviderMultimodalMessages, extractTextFromMessageContent } from '../src/ai-pool.mjs';
 import { syncSwarmKnownPeers } from '../src/control-acl.mjs';
+import { inferChatMediaMime, normalizeLocalMediaPath } from '../src/chat-media-utils.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -576,4 +577,125 @@ test('Contract checks: no qwen3.6 default, no ReferenceError in swarm.mjs, Host 
   assert.ok(serverSrc.includes("pathname.endsWith('/frames')"));
   assert.ok(serverSrc.includes('206'));
   assert.ok(serverSrc.includes('reconcileLeadAiWithRoster'));
+});
+
+test('inferChatMediaMime & normalizeLocalMediaPath detect magic bytes, extensions, and local media URIs', () => {
+  const pngHdr = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const jpgHdr = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const gifHdr = Buffer.from('GIF89a000000', 'ascii');
+  const webpHdr = Buffer.from('RIFF0000WEBP', 'ascii');
+
+  assert.equal(inferChatMediaMime('application/octet-stream', 'blob', pngHdr), 'image/png');
+  assert.equal(inferChatMediaMime('', 'clipboard-image', jpgHdr), 'image/jpeg');
+  assert.equal(inferChatMediaMime('', '', gifHdr), 'image/gif');
+  assert.equal(inferChatMediaMime('', '', webpHdr), 'image/webp');
+  assert.equal(inferChatMediaMime('', 'clip.mov', Buffer.from('0000')), 'video/quicktime');
+  assert.equal(inferChatMediaMime('image/x-png', 'shot', null), 'image/png');
+
+  assert.equal(normalizeLocalMediaPath('file:///home/tun/Pictures/shot.png'), '/home/tun/Pictures/shot.png');
+  assert.equal(normalizeLocalMediaPath('"/home/tun/Pictures/clip.mp4"'), '/home/tun/Pictures/clip.mp4');
+  assert.equal(normalizeLocalMediaPath('C:\\Users\\tun\\screen.jpg'), 'C:\\Users\\tun\\screen.jpg');
+  assert.equal(normalizeLocalMediaPath('/home/tun/notes.txt'), '');
+  assert.equal(normalizeLocalMediaPath('hello world'), '');
+});
+
+test('SwarmOrchestrator tracks remaining context and clearConversationContext resets AI memory while keeping history', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-ctx-test-'));
+  try {
+    const orch = new SwarmOrchestrator({
+      dataDir: tmpDir,
+      getConfig: () => ({
+        nodeId: 'node-3080',
+        nodeName: 'tun-ubun-3080',
+        ollamaNumCtx: 8192,
+        chatContextMessages: 16,
+        leadAi: { nodeId: 'node-3080', engine: 'local-ai', model: 'qwen4:35b-a3b' }
+      }),
+      getLinkedNodes: () => []
+    });
+
+    const conv = orch.createConversation({ title: 'Test Context Flow' });
+    const roster = [
+      {
+        nodeId: 'node-3080',
+        nodeName: 'tun-ubun-3080',
+        activeModel: 'qwen4:35b-a3b',
+        models: ['qwen4:35b-a3b'],
+        loadedModels: [{ name: 'qwen4:35b-a3b', contextLength: 8192 }]
+      }
+    ];
+    const leadAi = { nodeId: 'node-3080', nodeName: 'tun-ubun-3080', engine: 'local-ai', model: 'qwen4:35b-a3b' };
+
+    const u0 = orch.getConversationContextUsage({ conversationId: conv.id, leadAi, roster });
+    assert.equal(u0.maxTokens, 8192);
+    assert.equal(u0.activeMessageCount, 0);
+    assert.ok(u0.remainingPct > 85);
+
+    const longText = 'Phân tích kiến trúc hệ thống TunLink Swarm '.repeat(120);
+    const oldTime = new Date(Date.now() - 5000).toISOString();
+    const m1 = orch.appendChat({
+      conversationId: conv.id,
+      role: 'user',
+      sender: 'Bạn',
+      text: longText,
+      attachments: [{ id: 'att-1', kind: 'image', name: 'shot.png', url: '/api/chat/attachments/att-1' }]
+    });
+    m1.createdAt = oldTime;
+    const m2 = orch.appendChat({
+      conversationId: conv.id,
+      role: 'assistant',
+      sender: 'qwen4',
+      text: longText
+    });
+    m2.createdAt = oldTime;
+
+    const u1 = orch.getConversationContextUsage({ conversationId: conv.id, leadAi, roster });
+    assert.equal(u1.activeMessageCount, 2);
+    assert.ok(u1.usedTokens > u0.usedTokens);
+    assert.ok(u1.remainingPct < u0.remainingPct);
+    assert.ok(u1.breakdown.mediaTokens >= 350);
+
+    const cleared = orch.clearConversationContext(conv.id);
+    assert.equal(cleared.conversationId, conv.id);
+    assert.equal(cleared.contextResetCount, 1);
+
+    const u2 = orch.getConversationContextUsage({ conversationId: conv.id, leadAi, roster });
+    assert.equal(u2.activeMessageCount, 0);
+    assert.equal(u2.usedTokens, u0.usedTokens);
+    assert.equal(u2.remainingPct, u0.remainingPct);
+
+    // UI still keeps visible history + context-reset divider while AI active memory starts fresh
+    const fullHistory = orch.getChatHistory(60, conv.id);
+    assert.equal(fullHistory.length, 3);
+    assert.equal(fullHistory[2].meta?.kind, 'context-reset');
+    assert.equal(orch.getActiveContextMessages(conv.id).length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Contract checks: Antigravity-style paste proxy fix, local-path endpoint, and context/clear hooks exist', () => {
+  const serverSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+  const chatJsSrc = fs.readFileSync(path.join(ROOT_DIR, 'public', 'chat.js'), 'utf8');
+  const chatHtmlSrc = fs.readFileSync(path.join(ROOT_DIR, 'public', 'chat.html'), 'utf8');
+  const appJsSrc = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+  const indexHtmlSrc = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
+
+  assert.ok(serverSrc.includes('preReadBodyBuf'));
+  assert.ok(serverSrc.includes('/api/chat/attachments/from-local-path'));
+  assert.ok(serverSrc.includes('/api/chat/context/clear'));
+  assert.ok(serverSrc.includes('inferChatMediaMime'));
+
+  assert.ok(chatHtmlSrc.includes('btn-chat-ctx-gauge'));
+  assert.ok(chatHtmlSrc.includes('btn-clear-context'));
+  assert.ok(chatJsSrc.includes('extractClipboardMedia'));
+  assert.ok(chatJsSrc.includes('renderChatContextMeter'));
+  assert.ok(chatJsSrc.includes('/api/chat/context/clear'));
+  assert.ok(chatJsSrc.includes("document.addEventListener('paste'"));
+
+  assert.ok(indexHtmlSrc.includes('qchat-ctx-bar'));
+  assert.ok(indexHtmlSrc.includes('btn-qchat-clear-ctx'));
+  assert.ok(appJsSrc.includes('handleQchatPasteEvent'));
+  assert.ok(appJsSrc.includes('renderQuickChatContextMeter'));
+  assert.ok(appJsSrc.includes('/api/chat/context/clear'));
 });

@@ -1126,6 +1126,7 @@ function renderState() {
   }
 
   renderContextControls(chatState.contextConfig);
+  renderChatContextMeter(chatState.contextUsage);
   renderLatestUpdates(chatState.latestUpdates || []);
   renderRosterControls(roster, chatState.leadAi);
   renderWorkspaceTree(roster, chatState.conversations || []);
@@ -1152,6 +1153,125 @@ function renderState() {
     }
   }
 }
+
+function formatCompactTokens(n) {
+  const num = Number(n) || 0;
+  if (num >= 1000000) return `${(num / 1000000).toFixed(num % 1000000 === 0 ? 0 : 1)}M`;
+  if (num >= 1000) return `${Math.round(num / 100) / 10}K`.replace(/\.0K$/, 'K');
+  return String(num);
+}
+
+let lastCtxUsageData = null;
+
+function renderChatContextMeter(usage) {
+  const wrap = document.getElementById('chat-ctx-wrap');
+  const btn = document.getElementById('btn-chat-ctx-gauge');
+  const ring = document.getElementById('chat-ctx-ring-fg');
+  const label = document.getElementById('chat-ctx-label');
+  if (!wrap || !btn || !ring || !label) return;
+  if (!usage || typeof usage !== 'object') return;
+  lastCtxUsageData = usage;
+
+  const remPct = Math.max(0, Math.min(100, Number(usage.remainingPct ?? 100)));
+  const usedPct = Math.max(0, Math.min(100, Number(usage.usedPct ?? 0)));
+  const maxTok = Number(usage.maxTokens) || 0;
+  const usedTok = Number(usage.usedTokens) || 0;
+  const remTok = Number(usage.remainingTokens) || 0;
+  const status = usage.status || (usedPct >= 85 ? 'critical' : (usedPct >= 65 ? 'warn' : 'ok'));
+
+  const circ = 2 * Math.PI * 7.5; // ~47.12
+  const dashOffset = circ * (1 - remPct / 100);
+  ring.style.strokeDasharray = `${circ.toFixed(2)}`;
+  ring.style.strokeDashoffset = `${dashOffset.toFixed(2)}`;
+
+  btn.classList.remove('is-ok', 'is-warn', 'is-crit');
+  btn.classList.add(status === 'critical' ? 'is-crit' : (status === 'warn' ? 'is-warn' : 'is-ok'));
+  const remInt = Math.round(remPct);
+  label.textContent = `Còn ${remInt}%`;
+  btn.title = `Ngữ cảnh Swarm còn ${remPct}% (${formatCompactTokens(remTok)} / ${formatCompactTokens(maxTok)} token)`;
+
+  const popPct = document.getElementById('chat-ctx-pop-pct');
+  const popModel = document.getElementById('chat-ctx-pop-model');
+  const popFill = document.getElementById('chat-ctx-pop-fill');
+  const popUsed = document.getElementById('chat-ctx-pop-used');
+  const popRem = document.getElementById('chat-ctx-pop-rem');
+  const popBk = document.getElementById('chat-ctx-pop-breakdown');
+
+  if (popPct) {
+    popPct.textContent = `Còn ${remPct}%`;
+    popPct.style.color = status === 'critical' ? '#f87171' : (status === 'warn' ? '#fbbf24' : '#34d399');
+  }
+  if (popModel) {
+    const modelStr = [usage.nodeName, usage.model || usage.engine].filter(Boolean).join(' • ') || 'Auto';
+    popModel.textContent = `${modelStr} (${formatCompactTokens(maxTok)} ctx)`;
+  }
+  if (popFill) {
+    popFill.style.width = `${Math.max(2, usedPct)}%`;
+    popFill.classList.remove('is-warn', 'is-crit');
+    if (status === 'critical') popFill.classList.add('is-crit');
+    else if (status === 'warn') popFill.classList.add('is-warn');
+  }
+  if (popUsed) popUsed.textContent = `${formatCompactTokens(usedTok)} (${usedPct}%)`;
+  if (popRem) popRem.textContent = `${formatCompactTokens(remTok)} / ${formatCompactTokens(maxTok)}`;
+  if (popBk) {
+    const bd = usage.breakdown || {};
+    popBk.innerHTML = [
+      `<span>• Tin nhắn nhớ: <strong>${Number(usage.activeMessageCount) || 0}</strong> / ${Number(usage.historyWindow) || 16} lượt (${formatCompactTokens(bd.historyTokens || 0)} tok)</span>`,
+      `<span>• Hệ thống &amp; Dự án: ${formatCompactTokens(bd.systemTokens || 0)} tok</span>`,
+      bd.mediaTokens ? `<span>• Ảnh / Video frame: ${formatCompactTokens(bd.mediaTokens)} tok</span>` : ''
+    ].filter(Boolean).join('');
+  }
+}
+
+async function clearChatContextNow() {
+  const clearBtn = document.getElementById('btn-clear-context');
+  const popBtn = document.getElementById('btn-pop-clear-ctx');
+  if (clearBtn) clearBtn.disabled = true;
+  if (popBtn) popBtn.disabled = true;
+  try {
+    const res = await fetch('/api/chat/context/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversationId: activeConversationId || '' })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.ok) {
+      showToast(`❌ ${data?.error || 'Không xóa được ngữ cảnh AI.'}`);
+      return;
+    }
+    if (data.contextUsage) renderChatContextMeter(data.contextUsage);
+    document.getElementById('chat-ctx-popover')?.classList.add('hidden');
+    lastMsgFingerprint = '';
+    showToast('🧹 Đã xóa ngữ cảnh AI — bộ nhớ mới sẵn sàng (100%)');
+    await fetchChatState();
+  } catch (err) {
+    showToast(`❌ Lỗi mạng: ${err?.message || 'Không xác định'}`);
+  } finally {
+    if (clearBtn) clearBtn.disabled = false;
+    if (popBtn) popBtn.disabled = false;
+  }
+}
+
+document.getElementById('btn-chat-ctx-gauge')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const pop = document.getElementById('chat-ctx-popover');
+  if (!pop) return;
+  pop.classList.toggle('hidden');
+  if (lastCtxUsageData) renderChatContextMeter(lastCtxUsageData);
+});
+document.getElementById('btn-clear-context')?.addEventListener('click', () => clearChatContextNow());
+document.getElementById('btn-pop-clear-ctx')?.addEventListener('click', () => clearChatContextNow());
+document.getElementById('btn-pop-open-ctx-modal')?.addEventListener('click', () => {
+  document.getElementById('chat-ctx-popover')?.classList.add('hidden');
+  document.getElementById('ctx-badge')?.click();
+});
+document.addEventListener('click', (e) => {
+  const wrap = document.getElementById('chat-ctx-wrap');
+  const pop = document.getElementById('chat-ctx-popover');
+  if (pop && wrap && !wrap.contains(e.target)) {
+    pop.classList.add('hidden');
+  }
+});
 
 function renderContextControls(ctx) {
   if (!ctx) return;
@@ -1980,6 +2100,9 @@ function renderMessages(messages, jobs) {
   const latestMsgId = messages[messages.length - 1]?.id;
 
   stream.innerHTML = messages.map((m) => {
+    if (m.role === 'system' && m.meta?.kind === 'context-reset') {
+      return `<div class="msg-context-divider" title="${esc(m.text || '')}"><span>🧹 Đã xóa ngữ cảnh (${esc(formatTime(m.createdAt))}) • AI bắt đầu phiên nhớ mới từ đây</span></div>`;
+    }
     const job = m.jobId ? jobMap.get(m.jobId) : null;
     let jobHtml = '';
     if (job && job.subtasks && job.subtasks.length > 0) {
@@ -2970,40 +3093,110 @@ window.closeChatMediaLightbox = function () {
 function renderPendingChatAttachments() {
   const bar = document.getElementById('chat-attachments-bar');
   if (!bar) return;
-  if (pendingChatAttachments.length === 0 && uploadingChatMediaCount === 0) {
+  if (pendingChatAttachments.length === 0) {
     bar.classList.add('hidden');
     bar.innerHTML = '';
     return;
   }
   bar.classList.remove('hidden');
-  const chips = pendingChatAttachments.map((a, idx) => {
-    const thumbSrc = a.kind === 'image' ? a.url : (a.thumbUrl || '');
-    const thumbHtml = thumbSrc
-      ? `<img class="att-chip-thumb" src="${esc(thumbSrc)}" alt="${esc(a.name)}" />`
-      : `<div class="att-chip-thumb" style="display:flex;align-items:center;justify-content:center;font-size:1.2rem;">🎬</div>`;
-    const metaTxt = a.kind === 'video'
-      ? `Video${a.durationSec ? ` ${Math.round(a.durationSec)}s` : ''}${a.frameCount ? ` • ${a.frameCount} khung AI` : ''}`
-      : `Ảnh • ${formatDlBytes(a.size || 0) || 'sẵn sàng'}`;
+  bar.innerHTML = pendingChatAttachments.map((a, idx) => {
+    const thumbSrc = a.previewUrl || (a.kind === 'image' ? a.url : (a.thumbUrl || ''));
+    const safeName = esc(a.name || (a.kind === 'video' ? 'video' : 'image'));
+    const mediaHtml = thumbSrc
+      ? `<img class="att-tile-img" src="${esc(thumbSrc)}" alt="${safeName}" ${a.url && a.kind === 'image' ? `onclick="openChatMediaLightbox('${esc(a.url)}', '${safeName}')"` : ''} />`
+      : `<div class="att-tile-video-icon">🎬</div>`;
+    const badgeTxt = a.error
+      ? '⚠️ Lỗi'
+      : a.kind === 'video'
+        ? (a.frameCount ? `${a.frameCount} khung` : (a.durationSec ? `${Math.round(a.durationSec)}s` : 'VIDEO'))
+        : 'IMG';
     return `
-      <div class="att-chip">
-        ${thumbHtml}
-        <div class="att-chip-info">
-          <span class="att-chip-name" title="${esc(a.name)}">${esc(a.name)}</span>
-          <span class="att-chip-meta">${esc(metaTxt)}</span>
-        </div>
-        <button type="button" class="att-chip-remove" onclick="removePendingChatAttachment(${idx})" title="Gỡ bỏ">✕</button>
+      <div class="att-tile${a.error ? ' is-error' : ''}" title="${safeName}${a.error ? ` — ${esc(a.error)}` : ''}">
+        ${mediaHtml}
+        <span class="att-tile-badge">${esc(badgeTxt)}</span>
+        ${a.uploading ? '<div class="att-tile-spinner">⏳</div>' : ''}
+        <button type="button" class="att-tile-remove" onclick="removePendingChatAttachment(${idx})" title="Gỡ bỏ">✕</button>
       </div>`;
-  });
-  if (uploadingChatMediaCount > 0) {
-    chips.push(`<div class="att-chip"><div class="att-chip-info"><span class="att-chip-name">⏳ Đang xử lý ${uploadingChatMediaCount} tệp media...</span></div></div>`);
-  }
-  bar.innerHTML = chips.join('');
+  }).join('');
 }
 
 window.removePendingChatAttachment = function (idx) {
-  pendingChatAttachments.splice(idx, 1);
+  const [removed] = pendingChatAttachments.splice(idx, 1);
+  if (removed?.previewUrl && String(removed.previewUrl).startsWith('blob:')) {
+    try { URL.revokeObjectURL(removed.previewUrl); } catch {}
+  }
   renderPendingChatAttachments();
 };
+
+const SUPPORTED_MEDIA_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|avif|svg|tiff?|mp4|m4v|webm|mov|mkv|ogv)$/i;
+function isSupportedMediaFile(file) {
+  if (!file) return false;
+  if (/^image\//i.test(file.type) || /^video\//i.test(file.type)) return true;
+  if (!file.type && file.name && SUPPORTED_MEDIA_EXT_RE.test(file.name)) return true;
+  if (file.type === 'application/octet-stream' && file.name && SUPPORTED_MEDIA_EXT_RE.test(file.name)) return true;
+  return false;
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('FileReader error'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function normalizeImageForUpload(file) {
+  const mime = String(file.type || '').toLowerCase();
+  const needsTranscode = /image\/(bmp|x-ms-bmp|tiff|svg\+xml)/i.test(mime) || file.size > 5 * 1024 * 1024;
+  if (!needsTranscode) {
+    return { blob: file, name: file.name || 'image.png', mimeType: mime || 'image/png' };
+  }
+  return new Promise((resolve) => {
+    const objUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxSide = 2048;
+        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const cw = Math.max(1, Math.round((img.width || 1) * scale));
+        const ch = Math.max(1, Math.round((img.height || 1) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        canvas.getContext('2d').drawImage(img, 0, 0, cw, ch);
+        const outMime = /png/i.test(mime) ? 'image/png' : 'image/jpeg';
+        canvas.toBlob((outBlob) => {
+          try { URL.revokeObjectURL(objUrl); } catch {}
+          if (outBlob && outBlob.size > 0) {
+            const base = (file.name || 'pasted-image').replace(/\.[^.]+$/, '');
+            resolve({ blob: outBlob, name: `${base}.${outMime === 'image/png' ? 'png' : 'jpg'}`, mimeType: outMime });
+          } else {
+            resolve({ blob: file, name: file.name || 'image.png', mimeType: mime || 'image/png' });
+          }
+        }, outMime, 0.9);
+      } catch {
+        try { URL.revokeObjectURL(objUrl); } catch {}
+        resolve({ blob: file, name: file.name || 'image.png', mimeType: mime || 'image/png' });
+      }
+    };
+    img.onerror = () => {
+      try { URL.revokeObjectURL(objUrl); } catch {}
+      resolve({ blob: file, name: file.name || 'image.png', mimeType: mime || 'image/png' });
+    };
+    img.src = objUrl;
+  });
+}
+
+function flashChatComposerPaste() {
+  const form = document.getElementById('chat-form');
+  if (form) {
+    form.classList.remove('composer-paste-flash');
+    void form.offsetWidth;
+    form.classList.add('composer-paste-flash');
+  }
+  try { chatInput?.focus(); } catch {}
+}
 
 async function extractVideoKeyframesForChat(file, maxFrames = 4) {
   return new Promise((resolve) => {
@@ -3069,36 +3262,117 @@ async function extractVideoKeyframesForChat(file, maxFrames = 4) {
   });
 }
 
+async function uploadLocalMediaPathForChat(filePath) {
+  const clean = String(filePath || '').trim();
+  if (!clean) return false;
+  const tempId = `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const isVid = /\.(mp4|m4v|webm|mov|mkv|ogv)$/i.test(clean);
+  const shortName = clean.split(/[\\/]/).pop() || (isVid ? 'video' : 'image');
+  pendingChatAttachments.push({ tempId, kind: isVid ? 'video' : 'image', name: shortName, uploading: true });
+  uploadingChatMediaCount += 1;
+  renderPendingChatAttachments();
+  flashChatComposerPaste();
+  try {
+    const res = await fetch('/api/chat/attachments/from-local-path', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filePath: clean })
+    });
+    const data = await res.json().catch(() => ({}));
+    const idx = pendingChatAttachments.findIndex((x) => x.tempId === tempId);
+    if (!res.ok || !data?.attachment) {
+      if (idx !== -1) pendingChatAttachments.splice(idx, 1);
+      showToast(`❌ ${data?.error || 'Không đọc được file ảnh/video từ đường dẫn vừa dán.'}`);
+      return false;
+    }
+    if (idx !== -1) pendingChatAttachments[idx] = data.attachment;
+    else pendingChatAttachments.push(data.attachment);
+    return true;
+  } catch (err) {
+    const idx = pendingChatAttachments.findIndex((x) => x.tempId === tempId);
+    if (idx !== -1) pendingChatAttachments.splice(idx, 1);
+    showToast(`❌ Lỗi đọc media cục bộ: ${err?.message || 'Không xác định'}`);
+    return false;
+  } finally {
+    uploadingChatMediaCount = Math.max(0, uploadingChatMediaCount - 1);
+    renderPendingChatAttachments();
+  }
+}
+
 async function uploadChatMediaFiles(fileList) {
-  const files = Array.from(fileList || []).filter((f) => f && (/^image\//i.test(f.type) || /^video\//i.test(f.type)));
+  const files = Array.from(fileList || []).filter((f) => isSupportedMediaFile(f));
   if (files.length === 0) return;
-  for (const file of files.slice(0, 6)) {
+  flashChatComposerPaste();
+  for (const rawFile of files.slice(0, 6)) {
+    const isVideo = /^video\//i.test(rawFile.type) || /\.(mp4|m4v|webm|mov|mkv|ogv)$/i.test(rawFile.name || '');
+    const tempId = `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    let localPreview = '';
+    if (!isVideo) {
+      try { localPreview = URL.createObjectURL(rawFile); } catch {}
+    }
+    pendingChatAttachments.push({
+      tempId,
+      kind: isVideo ? 'video' : 'image',
+      name: rawFile.name || (isVideo ? 'clip.mp4' : 'pasted-image.png'),
+      size: rawFile.size || 0,
+      previewUrl: localPreview,
+      uploading: true
+    });
     uploadingChatMediaCount += 1;
     renderPendingChatAttachments();
+
     try {
-      const isVideo = /^video\//i.test(file.type);
+      let uploadBlob = rawFile;
+      let uploadName = rawFile.name || (isVideo ? 'clip.mp4' : 'pasted-image.png');
+      let uploadMime = rawFile.type || '';
       let videoInfo = { durationSec: 0, width: 0, height: 0, frames: [] };
       if (isVideo) {
-        videoInfo = await extractVideoKeyframesForChat(file, 4);
+        videoInfo = await extractVideoKeyframesForChat(rawFile, 4);
+      } else {
+        const norm = await normalizeImageForUpload(rawFile);
+        uploadBlob = norm.blob;
+        uploadName = norm.name;
+        uploadMime = norm.mimeType;
       }
-      const qs = new URLSearchParams({
-        name: file.name || (isVideo ? 'clip.mp4' : 'image.png'),
-        mimeType: file.type || (isVideo ? 'video/mp4' : 'image/png'),
-        ...(videoInfo.durationSec ? { durationSec: String(videoInfo.durationSec) } : {}),
-        ...(videoInfo.width ? { width: String(videoInfo.width) } : {}),
-        ...(videoInfo.height ? { height: String(videoInfo.height) } : {})
-      });
-      const res = await fetch(`/api/chat/attachments/upload?${qs.toString()}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': file.type || 'application/octet-stream',
-          'X-Attachment-Mime': file.type || '',
-          'X-Attachment-Name': encodeURIComponent(file.name || 'media')
-        },
-        body: file
-      });
+
+      let res;
+      if (!isVideo && uploadBlob.size <= 8 * 1024 * 1024) {
+        const dataBase64 = await blobToDataUrl(uploadBlob);
+        res = await fetch('/api/chat/attachments/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: uploadName,
+            mimeType: uploadMime || 'image/png',
+            dataBase64
+          })
+        });
+      } else {
+        const qs = new URLSearchParams({
+          name: uploadName,
+          mimeType: uploadMime || (isVideo ? 'video/mp4' : 'image/png'),
+          ...(videoInfo.durationSec ? { durationSec: String(videoInfo.durationSec) } : {}),
+          ...(videoInfo.width ? { width: String(videoInfo.width) } : {}),
+          ...(videoInfo.height ? { height: String(videoInfo.height) } : {})
+        });
+        res = await fetch(`/api/chat/attachments/upload?${qs.toString()}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': uploadMime || 'application/octet-stream',
+            'X-Attachment-Mime': uploadMime || '',
+            'X-Attachment-Name': encodeURIComponent(uploadName)
+          },
+          body: uploadBlob
+        });
+      }
+
       const data = await res.json().catch(() => ({}));
+      const idx = pendingChatAttachments.findIndex((x) => x.tempId === tempId);
       if (!res.ok || !data?.attachment) {
+        if (idx !== -1) {
+          pendingChatAttachments[idx].uploading = false;
+          pendingChatAttachments[idx].error = data?.error || `HTTP ${res.status}`;
+        }
         showToast(`❌ ${data?.error || 'Không tải lên được tệp đính kèm.'}`);
         continue;
       }
@@ -3117,14 +3391,96 @@ async function uploadChatMediaFiles(fileList) {
         const fData = await fRes.json().catch(() => ({}));
         if (fRes.ok && fData?.attachment) att = fData.attachment;
       }
-      pendingChatAttachments.push(att);
+      if (localPreview) {
+        try { URL.revokeObjectURL(localPreview); } catch {}
+      }
+      if (idx !== -1) pendingChatAttachments[idx] = att;
+      else pendingChatAttachments.push(att);
     } catch (err) {
+      const idx = pendingChatAttachments.findIndex((x) => x.tempId === tempId);
+      if (idx !== -1) {
+        pendingChatAttachments[idx].uploading = false;
+        pendingChatAttachments[idx].error = err?.message || 'Lỗi mạng';
+      }
       showToast(`❌ Lỗi tải media: ${err?.message || 'Không xác định'}`);
     } finally {
       uploadingChatMediaCount = Math.max(0, uploadingChatMediaCount - 1);
       renderPendingChatAttachments();
     }
   }
+}
+
+function extractClipboardMedia(e) {
+  const dt = e?.clipboardData;
+  const files = [];
+  if (dt) {
+    for (const item of Array.from(dt.items || [])) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile();
+        if (f && isSupportedMediaFile(f)) files.push(f);
+      }
+    }
+    if (files.length === 0 && dt.files?.length) {
+      for (const f of Array.from(dt.files)) {
+        if (isSupportedMediaFile(f)) files.push(f);
+      }
+    }
+    // Check pasted HTML <img src="data:image/..."> (e.g. copied image from browser / VS Code / Antigravity)
+    if (files.length === 0 && dt.types?.includes('text/html')) {
+      const html = dt.getData('text/html') || '';
+      const imgMatch = /<img[^>]+src=["'](data:image\/[^"']+)["']/i.exec(html);
+      if (imgMatch && imgMatch[1]) {
+        try {
+          const [metaPart, b64] = imgMatch[1].split(',');
+          const mime = (metaPart.match(/^data:([^;]+)/i)?.[1]) || 'image/png';
+          const bin = atob(b64);
+          const u8 = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) u8[i] = bin.charCodeAt(i);
+          const ext = (mime.split('/')[1] || 'png').split('+')[0];
+          files.push(new File([u8], `clipboard-image.${ext}`, { type: mime }));
+        } catch {}
+      }
+    }
+  }
+  const uriText = dt ? (dt.getData('text/uri-list') || dt.getData('text/plain') || '').trim() : '';
+  const localPathMatch = (isLocalClient && files.length === 0 && uriText && !uriText.includes('\n') && SUPPORTED_MEDIA_EXT_RE.test(uriText.replace(/^["']|["']$/g, '').trim()))
+    ? uriText
+    : '';
+  return { files, localPath: localPathMatch, hasAnyText: Boolean(uriText) };
+}
+
+async function handleChatPasteEvent(e) {
+  const { files, localPath, hasAnyText } = extractClipboardMedia(e);
+  if (files.length > 0) {
+    e.preventDefault();
+    uploadChatMediaFiles(files);
+    return true;
+  }
+  if (localPath && (/^(file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/i.test(localPath.replace(/^["']|["']$/g, '').trim()))) {
+    e.preventDefault();
+    uploadLocalMediaPathForChat(localPath);
+    return true;
+  }
+  // Async Clipboard API fallback when OS clipboard holds an image without populating clipboardData.items
+  if (!hasAnyText && navigator.clipboard && typeof navigator.clipboard.read === 'function') {
+    try {
+      const clipItems = await navigator.clipboard.read();
+      const readFiles = [];
+      for (const ci of clipItems) {
+        const imgType = ci.types.find((t) => /^image\//i.test(t));
+        if (imgType) {
+          const blob = await ci.getType(imgType);
+          const ext = (imgType.split('/')[1] || 'png').split('+')[0];
+          readFiles.push(new File([blob], `clipboard-${Date.now()}.${ext}`, { type: imgType }));
+        }
+      }
+      if (readFiles.length > 0) {
+        uploadChatMediaFiles(readFiles);
+        return true;
+      }
+    } catch {}
+  }
+  return false;
 }
 
 document.getElementById('btn-attach-media')?.addEventListener('click', () => {
@@ -3139,21 +3495,36 @@ document.getElementById('chat-media-input')?.addEventListener('change', (e) => {
 
 const chatFormEl = document.getElementById('chat-form');
 const chatStreamEl = document.getElementById('chat-stream');
+const chatDropOverlay = document.getElementById('chat-drop-overlay');
+let dropDragCounter = 0;
 for (const dropZone of [chatFormEl, chatStreamEl]) {
   if (!dropZone) continue;
+  dropZone.addEventListener('dragenter', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    dropDragCounter += 1;
+    chatFormEl?.classList.add('composer-drop-active');
+    chatDropOverlay?.classList.remove('hidden');
+  });
   dropZone.addEventListener('dragover', (e) => {
     if (!e.dataTransfer?.types?.includes('Files')) return;
     e.preventDefault();
     chatFormEl?.classList.add('composer-drop-active');
+    chatDropOverlay?.classList.remove('hidden');
   });
   dropZone.addEventListener('dragleave', (e) => {
     if (!e.dataTransfer?.types?.includes('Files')) return;
-    chatFormEl?.classList.remove('composer-drop-active');
+    dropDragCounter = Math.max(0, dropDragCounter - 1);
+    if (dropDragCounter === 0) {
+      chatFormEl?.classList.remove('composer-drop-active');
+      chatDropOverlay?.classList.add('hidden');
+    }
   });
   dropZone.addEventListener('drop', (e) => {
     if (!e.dataTransfer?.files?.length) return;
     e.preventDefault();
+    dropDragCounter = 0;
     chatFormEl?.classList.remove('composer-drop-active');
+    chatDropOverlay?.classList.add('hidden');
     uploadChatMediaFiles(e.dataTransfer.files);
   });
 }
@@ -3169,25 +3540,19 @@ chatInput.addEventListener('input', () => {
   syncChatInputHeight();
 });
 chatInput.addEventListener('paste', (e) => {
-  const items = Array.from(e.clipboardData?.items || []);
-  const mediaFiles = [];
-  for (const item of items) {
-    if (item.kind === 'file' && (/^image\//i.test(item.type) || /^video\//i.test(item.type))) {
-      const f = item.getAsFile();
-      if (f) mediaFiles.push(f);
-    }
-  }
-  if (mediaFiles.length === 0 && e.clipboardData?.files?.length) {
-    for (const f of Array.from(e.clipboardData.files)) {
-      if (/^image\//i.test(f.type) || /^video\//i.test(f.type)) mediaFiles.push(f);
-    }
-  }
-  if (mediaFiles.length > 0) {
-    e.preventDefault();
-    uploadChatMediaFiles(mediaFiles);
-    return;
-  }
-  setTimeout(syncChatInputHeight, 0);
+  handleChatPasteEvent(e).then((handled) => {
+    if (!handled) setTimeout(syncChatInputHeight, 0);
+  });
+});
+// Document-level Antigravity-style paste: paste images anywhere in /chat even when focus isn't inside chatInput!
+document.addEventListener('paste', (e) => {
+  if (e.defaultPrevented) return;
+  const loginView = document.getElementById('login-view');
+  if (loginView && !loginView.classList.contains('hidden')) return;
+  const active = document.activeElement;
+  if (active === chatInput) return;
+  if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.isContentEditable)) return;
+  handleChatPasteEvent(e);
 });
 window.addEventListener('resize', syncChatInputHeight);
 
@@ -3371,7 +3736,12 @@ document.getElementById('btn-stop-ai')?.addEventListener('click', () => stopActi
 
 async function submitChatMessage(rawText, { fromVoice = false, forceNow = false, attachmentsOverride = null } = {}) {
   const text = String(rawText || '').trim();
-  const attachmentsToSend = Array.isArray(attachmentsOverride) ? attachmentsOverride : [...pendingChatAttachments];
+  if (!Array.isArray(attachmentsOverride) && uploadingChatMediaCount > 0) {
+    showToast('⏳ Đang tải ảnh/video lên — đợi 1 giây rồi gửi lại...');
+    return;
+  }
+  const rawList = Array.isArray(attachmentsOverride) ? attachmentsOverride : pendingChatAttachments;
+  const attachmentsToSend = rawList.filter((a) => a && a.id && !a.uploading && !a.error);
   if (!text && attachmentsToSend.length === 0) {
     chatInput?.focus();
     return;

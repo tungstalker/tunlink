@@ -12250,8 +12250,34 @@ function updateQchatVoiceBtns() {
 
 const lastQchatNodeActiveModels = new Map();
 
+function formatQchatCompactTokens(n) {
+  const num = Number(n) || 0;
+  if (num >= 1000000) return `${(num / 1000000).toFixed(num % 1000000 === 0 ? 0 : 1)}M`;
+  if (num >= 1000) return `${Math.round(num / 100) / 10}K`.replace(/\.0K$/, 'K');
+  return String(num);
+}
+
+function renderQuickChatContextMeter(usage) {
+  const txtEl = document.getElementById('qchat-ctx-text');
+  const fillEl = document.getElementById('qchat-ctx-fill');
+  const barEl = document.getElementById('qchat-ctx-bar');
+  if (!txtEl || !fillEl || !barEl || !usage || typeof usage !== 'object') return;
+  const remPct = Math.max(0, Math.min(100, Number(usage.remainingPct ?? 100)));
+  const usedPct = Math.max(0, Math.min(100, Number(usage.usedPct ?? 0)));
+  const remTok = Number(usage.remainingTokens) || 0;
+  const maxTok = Number(usage.maxTokens) || 0;
+  const status = usage.status || (usedPct >= 85 ? 'critical' : (usedPct >= 65 ? 'warn' : 'ok'));
+  txtEl.textContent = `🧠 Context còn ${Math.round(remPct)}% (${formatQchatCompactTokens(remTok)} / ${formatQchatCompactTokens(maxTok)})`;
+  fillEl.style.width = `${Math.max(2, usedPct)}%`;
+  fillEl.classList.remove('is-warn', 'is-crit');
+  if (status === 'critical') fillEl.classList.add('is-crit');
+  else if (status === 'warn') fillEl.classList.add('is-warn');
+  barEl.title = `${usage.nodeName || ''} • ${usage.model || usage.engine || 'Auto'} • Đã dùng ${formatQchatCompactTokens(usage.usedTokens)} / ${formatQchatCompactTokens(maxTok)} token`;
+}
+
 function renderQuickChat() {
   if (!meshData) return;
+  renderQuickChatContextMeter(meshData?.swarm?.contextUsage);
   const leadSel = document.getElementById('qchat-lead-select');
   const projSel = document.getElementById('qchat-project-select');
   const ctxSel = document.getElementById('qchat-ctx-select');
@@ -12391,6 +12417,9 @@ function renderQuickChat() {
   }
   const latestId = msgs[msgs.length - 1]?.id;
   msgBox.innerHTML = msgs.map((m) => {
+    if (m.role === 'system' && m.meta?.kind === 'context-reset') {
+      return `<div class="qchat-context-divider"><span>🧹 Đã xóa ngữ cảnh • AI bắt đầu nhớ mới từ đây</span></div>`;
+    }
     const isUser = m.role === 'user';
     const ts = m.updatedAt || m.createdAt;
     const timeStr = ts ? new Date(ts).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
@@ -12570,34 +12599,142 @@ let uploadingQchatMediaCount = 0;
 function renderPendingQchatAttachments() {
   const bar = document.getElementById('qchat-attachments-bar');
   if (!bar) return;
-  if (pendingQchatAttachments.length === 0 && uploadingQchatMediaCount === 0) {
+  if (pendingQchatAttachments.length === 0) {
     bar.classList.add('hidden');
     bar.innerHTML = '';
     return;
   }
   bar.classList.remove('hidden');
-  const items = pendingQchatAttachments.map((a, idx) => {
-    const thumb = a.kind === 'image' ? a.url : (a.thumbUrl || '');
-    const thumbEl = thumb
-      ? `<img class="qchat-att-thumb" src="${escapeHtml(thumb)}" alt="${escapeHtml(a.name)}" />`
-      : `<div class="qchat-att-thumb" style="display:flex;align-items:center;justify-content:center;">🎬</div>`;
+  bar.innerHTML = pendingQchatAttachments.map((a, idx) => {
+    const thumb = a.previewUrl || (a.kind === 'image' ? a.url : (a.thumbUrl || ''));
+    const mediaHtml = thumb
+      ? `<img class="qchat-att-tile-img" src="${escapeHtml(thumb)}" alt="${escapeHtml(a.name)}" ${a.url && a.kind === 'image' ? `onclick="window.open('${escapeJsAttr(a.url)}','_blank')"` : ''} />`
+      : `<div style="font-size:1.25rem;">🎬</div>`;
+    const badgeTxt = a.error ? '⚠️' : (a.kind === 'video' ? (a.frameCount ? `${a.frameCount}f` : 'VID') : 'IMG');
     return `
-      <div class="qchat-att-chip">
-        ${thumbEl}
-        <span class="qchat-att-name" title="${escapeHtml(a.name)}">${escapeHtml(a.name)}</span>
+      <div class="qchat-att-tile${a.error ? ' is-error' : ''}" title="${escapeHtml(a.name || 'media')}${a.error ? ` — ${escapeHtml(a.error)}` : ''}">
+        ${mediaHtml}
+        <span class="qchat-att-tile-badge">${escapeHtml(badgeTxt)}</span>
+        ${a.uploading ? '<div class="qchat-att-tile-spin">⏳</div>' : ''}
         <button type="button" class="qchat-att-remove" onclick="removePendingQchatAttachment(${idx})" title="Xóa">✕</button>
       </div>`;
-  });
-  if (uploadingQchatMediaCount > 0) {
-    items.push(`<div class="qchat-att-chip"><span class="qchat-att-name">⏳ Đang tải ${uploadingQchatMediaCount}...</span></div>`);
-  }
-  bar.innerHTML = items.join('');
+  }).join('');
 }
 
 window.removePendingQchatAttachment = function (idx) {
-  pendingQchatAttachments.splice(idx, 1);
+  const [removed] = pendingQchatAttachments.splice(idx, 1);
+  if (removed?.previewUrl && String(removed.previewUrl).startsWith('blob:')) {
+    try { URL.revokeObjectURL(removed.previewUrl); } catch {}
+  }
   renderPendingQchatAttachments();
 };
+
+const QCHAT_SUPPORTED_MEDIA_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|avif|svg|tiff?|mp4|m4v|webm|mov|mkv|ogv)$/i;
+function isQchatSupportedMediaFile(file) {
+  if (!file) return false;
+  if (/^image\//i.test(file.type) || /^video\//i.test(file.type)) return true;
+  if (!file.type && file.name && QCHAT_SUPPORTED_MEDIA_EXT_RE.test(file.name)) return true;
+  if (file.type === 'application/octet-stream' && file.name && QCHAT_SUPPORTED_MEDIA_EXT_RE.test(file.name)) return true;
+  return false;
+}
+
+function qchatBlobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('FileReader error'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function normalizeQchatImageForUpload(file) {
+  const mime = String(file.type || '').toLowerCase();
+  const needsTranscode = /image\/(bmp|x-ms-bmp|tiff|svg\+xml)/i.test(mime) || file.size > 5 * 1024 * 1024;
+  if (!needsTranscode) {
+    return { blob: file, name: file.name || 'image.png', mimeType: mime || 'image/png' };
+  }
+  return new Promise((resolve) => {
+    const objUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxSide = 2048;
+        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const cw = Math.max(1, Math.round((img.width || 1) * scale));
+        const ch = Math.max(1, Math.round((img.height || 1) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        canvas.getContext('2d').drawImage(img, 0, 0, cw, ch);
+        const outMime = /png/i.test(mime) ? 'image/png' : 'image/jpeg';
+        canvas.toBlob((outBlob) => {
+          try { URL.revokeObjectURL(objUrl); } catch {}
+          if (outBlob && outBlob.size > 0) {
+            const base = (file.name || 'pasted-image').replace(/\.[^.]+$/, '');
+            resolve({ blob: outBlob, name: `${base}.${outMime === 'image/png' ? 'png' : 'jpg'}`, mimeType: outMime });
+          } else {
+            resolve({ blob: file, name: file.name || 'image.png', mimeType: mime || 'image/png' });
+          }
+        }, outMime, 0.9);
+      } catch {
+        try { URL.revokeObjectURL(objUrl); } catch {}
+        resolve({ blob: file, name: file.name || 'image.png', mimeType: mime || 'image/png' });
+      }
+    };
+    img.onerror = () => {
+      try { URL.revokeObjectURL(objUrl); } catch {}
+      resolve({ blob: file, name: file.name || 'image.png', mimeType: mime || 'image/png' });
+    };
+    img.src = objUrl;
+  });
+}
+
+function flashQchatPaste() {
+  const form = document.getElementById('qchat-form');
+  if (form) {
+    form.classList.remove('qchat-paste-flash');
+    void form.offsetWidth;
+    form.classList.add('qchat-paste-flash');
+  }
+  try { document.getElementById('qchat-input')?.focus(); } catch {}
+}
+
+async function uploadQchatLocalMediaPath(filePath) {
+  const clean = String(filePath || '').trim();
+  if (!clean) return false;
+  const tempId = `qtmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const isVid = /\.(mp4|m4v|webm|mov|mkv|ogv)$/i.test(clean);
+  const shortName = clean.split(/[\\/]/).pop() || (isVid ? 'video' : 'image');
+  pendingQchatAttachments.push({ tempId, kind: isVid ? 'video' : 'image', name: shortName, uploading: true });
+  uploadingQchatMediaCount += 1;
+  renderPendingQchatAttachments();
+  flashQchatPaste();
+  try {
+    const res = await fetch('/api/chat/attachments/from-local-path', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filePath: clean })
+    });
+    const data = await res.json().catch(() => ({}));
+    const idx = pendingQchatAttachments.findIndex((x) => x.tempId === tempId);
+    if (!res.ok || !data?.attachment) {
+      if (idx !== -1) pendingQchatAttachments.splice(idx, 1);
+      showToast(`❌ ${data?.error || 'Không đọc được media từ đường dẫn vừa dán.'}`);
+      return false;
+    }
+    if (idx !== -1) pendingQchatAttachments[idx] = data.attachment;
+    else pendingQchatAttachments.push(data.attachment);
+    return true;
+  } catch (err) {
+    const idx = pendingQchatAttachments.findIndex((x) => x.tempId === tempId);
+    if (idx !== -1) pendingQchatAttachments.splice(idx, 1);
+    showToast(`❌ Lỗi đọc media cục bộ: ${err?.message || 'Không xác định'}`);
+    return false;
+  } finally {
+    uploadingQchatMediaCount = Math.max(0, uploadingQchatMediaCount - 1);
+    renderPendingQchatAttachments();
+  }
+}
 
 async function extractQchatVideoKeyframes(file, maxFrames = 4) {
   return new Promise((resolve) => {
@@ -12649,32 +12786,77 @@ async function extractQchatVideoKeyframes(file, maxFrames = 4) {
 }
 
 async function uploadQchatMediaFiles(fileList) {
-  const files = Array.from(fileList || []).filter((f) => f && (/^image\//i.test(f.type) || /^video\//i.test(f.type)));
+  const files = Array.from(fileList || []).filter((f) => isQchatSupportedMediaFile(f));
   if (files.length === 0) return;
-  for (const file of files.slice(0, 6)) {
+  flashQchatPaste();
+  for (const rawFile of files.slice(0, 6)) {
+    const isVideo = /^video\//i.test(rawFile.type) || /\.(mp4|m4v|webm|mov|mkv|ogv)$/i.test(rawFile.name || '');
+    const tempId = `qtmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    let localPreview = '';
+    if (!isVideo) {
+      try { localPreview = URL.createObjectURL(rawFile); } catch {}
+    }
+    pendingQchatAttachments.push({
+      tempId,
+      kind: isVideo ? 'video' : 'image',
+      name: rawFile.name || (isVideo ? 'clip.mp4' : 'pasted-image.png'),
+      size: rawFile.size || 0,
+      previewUrl: localPreview,
+      uploading: true
+    });
     uploadingQchatMediaCount += 1;
     renderPendingQchatAttachments();
+
     try {
-      const isVideo = /^video\//i.test(file.type);
-      const videoInfo = isVideo ? await extractQchatVideoKeyframes(file, 4) : { durationSec: 0, width: 0, height: 0, frames: [] };
-      const qs = new URLSearchParams({
-        name: file.name || (isVideo ? 'clip.mp4' : 'image.png'),
-        mimeType: file.type || (isVideo ? 'video/mp4' : 'image/png'),
-        ...(videoInfo.durationSec ? { durationSec: String(videoInfo.durationSec) } : {}),
-        ...(videoInfo.width ? { width: String(videoInfo.width) } : {}),
-        ...(videoInfo.height ? { height: String(videoInfo.height) } : {})
-      });
-      const res = await fetch(`/api/chat/attachments/upload?${qs.toString()}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': file.type || 'application/octet-stream',
-          'X-Attachment-Mime': file.type || '',
-          'X-Attachment-Name': encodeURIComponent(file.name || 'media')
-        },
-        body: file
-      });
+      let uploadBlob = rawFile;
+      let uploadName = rawFile.name || (isVideo ? 'clip.mp4' : 'pasted-image.png');
+      let uploadMime = rawFile.type || '';
+      const videoInfo = isVideo ? await extractQchatVideoKeyframes(rawFile, 4) : { durationSec: 0, width: 0, height: 0, frames: [] };
+      if (!isVideo) {
+        const norm = await normalizeQchatImageForUpload(rawFile);
+        uploadBlob = norm.blob;
+        uploadName = norm.name;
+        uploadMime = norm.mimeType;
+      }
+
+      let res;
+      if (!isVideo && uploadBlob.size <= 8 * 1024 * 1024) {
+        const dataBase64 = await qchatBlobToDataUrl(uploadBlob);
+        res = await fetch('/api/chat/attachments/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: uploadName,
+            mimeType: uploadMime || 'image/png',
+            dataBase64
+          })
+        });
+      } else {
+        const qs = new URLSearchParams({
+          name: uploadName,
+          mimeType: uploadMime || (isVideo ? 'video/mp4' : 'image/png'),
+          ...(videoInfo.durationSec ? { durationSec: String(videoInfo.durationSec) } : {}),
+          ...(videoInfo.width ? { width: String(videoInfo.width) } : {}),
+          ...(videoInfo.height ? { height: String(videoInfo.height) } : {})
+        });
+        res = await fetch(`/api/chat/attachments/upload?${qs.toString()}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': uploadMime || 'application/octet-stream',
+            'X-Attachment-Mime': uploadMime || '',
+            'X-Attachment-Name': encodeURIComponent(uploadName)
+          },
+          body: uploadBlob
+        });
+      }
+
       const data = await res.json().catch(() => ({}));
+      const idx = pendingQchatAttachments.findIndex((x) => x.tempId === tempId);
       if (!res.ok || !data?.attachment) {
+        if (idx !== -1) {
+          pendingQchatAttachments[idx].uploading = false;
+          pendingQchatAttachments[idx].error = data?.error || `HTTP ${res.status}`;
+        }
         showToast(`❌ ${data?.error || 'Không tải lên được media.'}`);
         continue;
       }
@@ -12693,8 +12875,17 @@ async function uploadQchatMediaFiles(fileList) {
         const fData = await fRes.json().catch(() => ({}));
         if (fRes.ok && fData?.attachment) att = fData.attachment;
       }
-      pendingQchatAttachments.push(att);
+      if (localPreview) {
+        try { URL.revokeObjectURL(localPreview); } catch {}
+      }
+      if (idx !== -1) pendingQchatAttachments[idx] = att;
+      else pendingQchatAttachments.push(att);
     } catch (err) {
+      const idx = pendingQchatAttachments.findIndex((x) => x.tempId === tempId);
+      if (idx !== -1) {
+        pendingQchatAttachments[idx].uploading = false;
+        pendingQchatAttachments[idx].error = err?.message || 'Lỗi mạng';
+      }
       showToast(`❌ Lỗi tải media: ${err?.message || 'Không xác định'}`);
     } finally {
       uploadingQchatMediaCount = Math.max(0, uploadingQchatMediaCount - 1);
@@ -12703,13 +12894,83 @@ async function uploadQchatMediaFiles(fileList) {
   }
 }
 
+async function handleQchatPasteEvent(e) {
+  const dt = e?.clipboardData;
+  const files = [];
+  if (dt) {
+    for (const item of Array.from(dt.items || [])) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile();
+        if (f && isQchatSupportedMediaFile(f)) files.push(f);
+      }
+    }
+    if (files.length === 0 && dt.files?.length) {
+      for (const f of Array.from(dt.files)) {
+        if (isQchatSupportedMediaFile(f)) files.push(f);
+      }
+    }
+    if (files.length === 0 && dt.types?.includes('text/html')) {
+      const html = dt.getData('text/html') || '';
+      const imgMatch = /<img[^>]+src=["'](data:image\/[^"']+)["']/i.exec(html);
+      if (imgMatch && imgMatch[1]) {
+        try {
+          const [metaPart, b64] = imgMatch[1].split(',');
+          const mime = (metaPart.match(/^data:([^;]+)/i)?.[1]) || 'image/png';
+          const bin = atob(b64);
+          const u8 = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) u8[i] = bin.charCodeAt(i);
+          const ext = (mime.split('/')[1] || 'png').split('+')[0];
+          files.push(new File([u8], `clipboard-image.${ext}`, { type: mime }));
+        } catch {}
+      }
+    }
+  }
+  if (files.length > 0) {
+    e.preventDefault();
+    uploadQchatMediaFiles(files);
+    return true;
+  }
+  const uriText = dt ? (dt.getData('text/uri-list') || dt.getData('text/plain') || '').trim() : '';
+  if (meshData?.webAuth?.isLocal && uriText && !uriText.includes('\n')) {
+    const cleanUri = uriText.replace(/^["']|["']$/g, '').trim();
+    if (QCHAT_SUPPORTED_MEDIA_EXT_RE.test(cleanUri) && /^(file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/i.test(cleanUri)) {
+      e.preventDefault();
+      uploadQchatLocalMediaPath(uriText);
+      return true;
+    }
+  }
+  if (!uriText && navigator.clipboard && typeof navigator.clipboard.read === 'function') {
+    try {
+      const clipItems = await navigator.clipboard.read();
+      const readFiles = [];
+      for (const ci of clipItems) {
+        const imgType = ci.types.find((t) => /^image\//i.test(t));
+        if (imgType) {
+          const blob = await ci.getType(imgType);
+          const ext = (imgType.split('/')[1] || 'png').split('+')[0];
+          readFiles.push(new File([blob], `clipboard-${Date.now()}.${ext}`, { type: imgType }));
+        }
+      }
+      if (readFiles.length > 0) {
+        uploadQchatMediaFiles(readFiles);
+        return true;
+      }
+    } catch {}
+  }
+  return false;
+}
+
 async function submitQuickChat(e, { fromVoice = false } = {}) {
   if (e) e.preventDefault();
   const input = document.getElementById('qchat-input');
   const btn = document.getElementById('btn-qchat-send');
   const statusEl = document.getElementById('qchat-status');
   const text = (input?.value || '').trim();
-  const attachmentsToSend = [...pendingQchatAttachments];
+  if (uploadingQchatMediaCount > 0) {
+    showToast('⏳ Đang tải ảnh/video lên — đợi 1 giây rồi gửi lại...');
+    return;
+  }
+  const attachmentsToSend = pendingQchatAttachments.filter((a) => a && a.id && !a.uploading && !a.error);
   if (!text && attachmentsToSend.length === 0) return;
 
   const leadVal = document.getElementById('qchat-lead-select')?.value || '';
@@ -12850,25 +13111,44 @@ qchatInputEl?.addEventListener('input', () => {
   syncQchatInputHeight();
 });
 qchatInputEl?.addEventListener('paste', (e) => {
-  const items = Array.from(e.clipboardData?.items || []);
-  const mediaFiles = [];
-  for (const item of items) {
-    if (item.kind === 'file' && (/^image\//i.test(item.type) || /^video\//i.test(item.type))) {
-      const f = item.getAsFile();
-      if (f) mediaFiles.push(f);
+  handleQchatPasteEvent(e).then((handled) => {
+    if (!handled) setTimeout(syncQchatInputHeight, 0);
+  });
+});
+
+document.addEventListener('paste', (e) => {
+  if (e.defaultPrevented) return;
+  const qCard = document.querySelector('[data-module-id="mod-quick-chat"]');
+  if (!qCard || qCard.offsetParent === null) return;
+  const active = document.activeElement;
+  if (active === qchatInputEl) return;
+  if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.isContentEditable)) return;
+  handleQchatPasteEvent(e);
+});
+
+document.getElementById('btn-qchat-clear-ctx')?.addEventListener('click', async () => {
+  const btn = document.getElementById('btn-qchat-clear-ctx');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/chat/context/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.ok) {
+      showToast(`❌ ${data?.error || 'Không xóa được ngữ cảnh AI.'}`);
+      return;
     }
+    if (data.contextUsage) renderQuickChatContextMeter(data.contextUsage);
+    lastQchatMsgFp = '';
+    showToast('🧹 Đã xóa ngữ cảnh AI — bộ nhớ mới sẵn sàng (100%)');
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi mạng: ${err?.message || 'Không xác định'}`);
+  } finally {
+    if (btn) btn.disabled = false;
   }
-  if (mediaFiles.length === 0 && e.clipboardData?.files?.length) {
-    for (const f of Array.from(e.clipboardData.files)) {
-      if (/^image\//i.test(f.type) || /^video\//i.test(f.type)) mediaFiles.push(f);
-    }
-  }
-  if (mediaFiles.length > 0) {
-    e.preventDefault();
-    uploadQchatMediaFiles(mediaFiles);
-    return;
-  }
-  setTimeout(syncQchatInputHeight, 0);
 });
 
 // =========================================================

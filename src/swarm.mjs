@@ -71,6 +71,46 @@ import {
   mapReduceMaxParts,
   runMapReduce
 } from './task-decomposer.mjs';
+import { parseModelContextLimit } from './capability-routing.mjs';
+
+export function estimateTextTokens(text = '') {
+  const s = String(text || '');
+  if (!s) return 0;
+  return Math.ceil(s.length / 3.2);
+}
+
+export function inferContextWindowForLead({ leadAi = null, roster = [], config = {}, loadedContextLength = 0 } = {}) {
+  const engine = String(leadAi?.engine || 'local-ai').toLowerCase();
+  const model = String(leadAi?.model || '').toLowerCase();
+  const matched = (Array.isArray(roster) ? roster : []).find((r) => r && r.nodeId === leadAi?.nodeId) || null;
+  if (engine === 'external-api') {
+    if (/gemini/i.test(model)) return 1048576;
+    if (/claude|sonnet|opus|haiku/i.test(model)) return 200000;
+    if (/gpt-4|gpt-5|o1|o3|o4|deepseek|kimi|qwen/i.test(model)) return 128000;
+    return 128000;
+  }
+  if (engine === 'auto-rotate' || engine === 'web-ai') {
+    return /claude/i.test(model) ? 200000 : 128000;
+  }
+  const configuredCtx = Number(config?.ollamaNumCtx) || 0;
+  if (engine === 'local-ai' && configuredCtx >= 1024) {
+    return configuredCtx;
+  }
+  const nodeLoaded = Number(matched?.loadedModels?.[0]?.contextLength) || Number(loadedContextLength) || 0;
+  if (engine === 'local-ai' && nodeLoaded >= 1024) {
+    return nodeLoaded;
+  }
+  const effModel = model || String(matched?.activeModel || matched?.models?.[0] || '').toLowerCase();
+  if (/qwen4|qwen3\.5|qwen3/i.test(effModel)) {
+    return Math.max(32768, parseModelContextLimit(effModel));
+  }
+  const parsed = parseModelContextLimit(effModel);
+  if (parsed > 0) return Math.max(4096, parsed);
+  if (engine === 'strata' || engine === 'basalt' || engine === 'magnitude') {
+    return 32768;
+  }
+  return 8192;
+}
 
 const CHAT_PATH = path.join(DATA_DIR, 'chat.messages.json');
 const CONVERSATIONS_PATH = path.join(DATA_DIR, 'chat.conversations.json');
@@ -2343,6 +2383,128 @@ export class SwarmOrchestrator {
       ? this.chatMessages.filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) === conversationId)
       : this.chatMessages;
     return list.slice(-limit);
+  }
+
+  getActiveContextMessages(conversationId = '', { excludeJobId = '', limit = 0 } = {}) {
+    const targetConvId = conversationId || DEFAULT_CONVERSATION_ID;
+    const conv = this.conversations.find((c) => c.id === targetConvId) || null;
+    const clearedMs = conv?.contextClearedAt ? (Date.parse(conv.contextClearedAt) || 0) : 0;
+    const filtered = this.chatMessages.filter((m) => {
+      if (!m) return false;
+      if ((m.conversationId || DEFAULT_CONVERSATION_ID) !== targetConvId) return false;
+      if (excludeJobId && m.jobId === excludeJobId) return false;
+      if (m.role !== 'user' && m.role !== 'assistant') return false;
+      if (m.meta?.status === 'error' || m.meta?.kind === 'context-reset') return false;
+      if (clearedMs > 0) {
+        const ts = Date.parse(m.createdAt || m.updatedAt || 0) || 0;
+        if (ts > 0 && ts <= clearedMs) return false;
+      }
+      return true;
+    });
+    return limit > 0 ? filtered.slice(-limit) : filtered;
+  }
+
+  clearConversationContext(conversationId = '') {
+    const targetConvId = String(conversationId || '').trim()
+      || this.conversations[0]?.id
+      || DEFAULT_CONVERSATION_ID;
+    let conv = this.conversations.find((c) => c.id === targetConvId);
+    const nowIso = new Date().toISOString();
+    if (!conv) {
+      conv = {
+        id: targetConvId,
+        workspaceKey: '',
+        hostNodeId: '',
+        projectId: '',
+        projectName: '',
+        nodeName: '',
+        title: 'Hội thoại chung',
+        pinned: false,
+        archived: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        lastMessageAt: nowIso,
+        lastMessagePreview: ''
+      };
+      this.conversations.unshift(conv);
+    }
+    conv.contextClearedAt = nowIso;
+    conv.contextResetCount = (Number(conv.contextResetCount) || 0) + 1;
+    conv.updatedAt = nowIso;
+    saveJsonArray(this.conversationsPath, this.conversations, 200);
+
+    this.appendChat({
+      conversationId: conv.id,
+      role: 'system',
+      sender: '🧹 TunLink Swarm',
+      text: 'Đã xóa ngữ cảnh AI — các tin nhắn phía trên vẫn được giữ nguyên để xem, AI sẽ bắt đầu bộ nhớ mới từ đây.',
+      meta: { kind: 'context-reset', contextClearedAt: nowIso }
+    });
+
+    return {
+      conversationId: conv.id,
+      contextClearedAt: conv.contextClearedAt,
+      contextResetCount: conv.contextResetCount
+    };
+  }
+
+  getConversationContextUsage({ conversationId = '', leadAi = null, roster = [], loadedContextLength = 0 } = {}) {
+    const targetConvId = String(conversationId || '').trim()
+      || this.conversations[0]?.id
+      || DEFAULT_CONVERSATION_ID;
+    const conv = this.conversations.find((c) => c.id === targetConvId) || null;
+    const cfg = this.getConfig ? (this.getConfig() || {}) : {};
+    const historyWindow = Math.max(2, Math.min(60, Number(cfg.chatContextMessages) || 16));
+    const activeMsgs = this.getActiveContextMessages(targetConvId, { limit: historyWindow });
+    const effLead = leadAi || cfg.leadAi || {};
+    const maxTokens = inferContextWindowForLead({
+      leadAi: effLead,
+      roster,
+      config: cfg,
+      loadedContextLength
+    });
+    const systemTokens = 750 + (conv?.projectId ? 600 : 0);
+    let historyTokens = 0;
+    let mediaTokens = 0;
+    for (const m of activeMsgs) {
+      historyTokens += estimateTextTokens(String(m.text || '').slice(0, 4000)) + 12;
+      if (Array.isArray(m.attachments)) {
+        for (const a of m.attachments) {
+          if (!a) continue;
+          mediaTokens += a.kind === 'video'
+            ? Math.max(1, Number(a.frameCount) || 2) * 350
+            : 350;
+        }
+      }
+    }
+    const usedTokens = systemTokens + historyTokens + mediaTokens;
+    const remainingTokens = Math.max(0, maxTokens - usedTokens);
+    const usedPct = Math.min(100, Math.round((usedTokens / maxTokens) * 1000) / 10);
+    const remainingPct = Math.max(0, Math.round((remainingTokens / maxTokens) * 1000) / 10);
+    const status = usedPct >= 85 ? 'critical' : (usedPct >= 65 ? 'warn' : 'ok');
+    const matched = (Array.isArray(roster) ? roster : []).find((r) => r && r.nodeId === effLead?.nodeId) || null;
+
+    return {
+      conversationId: targetConvId,
+      model: String(effLead?.model || matched?.activeModel || ''),
+      engine: String(effLead?.engine || 'local-ai'),
+      nodeName: String(effLead?.nodeName || matched?.nodeName || ''),
+      maxTokens,
+      usedTokens,
+      remainingTokens,
+      usedPct,
+      remainingPct,
+      status,
+      activeMessageCount: activeMsgs.length,
+      historyWindow,
+      contextClearedAt: conv?.contextClearedAt || null,
+      contextResetCount: Number(conv?.contextResetCount) || 0,
+      breakdown: {
+        systemTokens,
+        historyTokens,
+        mediaTokens
+      }
+    };
   }
 
   clearChatHistory(conversationId = '') {
@@ -4712,9 +4874,7 @@ export class SwarmOrchestrator {
       }
 
       const targetConvId = job.conversationId || DEFAULT_CONVERSATION_ID;
-      const recentContext = this.chatMessages
-        .filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) === targetConvId && m.jobId !== job.id && (m.role === 'user' || m.role === 'assistant') && m.meta?.status !== 'error')
-        .slice(-historyWindow)
+      const recentContext = this.getActiveContextMessages(targetConvId, { excludeJobId: job.id, limit: historyWindow })
         .map((m) => ({ role: m.role, content: String(m.text || '').slice(0, 4000) }));
 
       const cloudHint = this.cloudHub
@@ -5353,9 +5513,7 @@ export class SwarmOrchestrator {
     ].join('\n');
 
     const targetConvId = job.conversationId || DEFAULT_CONVERSATION_ID;
-    const recentTurns = this.chatMessages
-      .filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) === targetConvId && m.jobId !== job.id && (m.role === 'user' || m.role === 'assistant') && m.meta?.status !== 'error')
-      .slice(-Math.min(10, historyWindow))
+    const recentTurns = this.getActiveContextMessages(targetConvId, { excludeJobId: job.id, limit: Math.min(10, historyWindow) })
       .map((m) => `${m.role === 'user' ? 'User' : 'AI'} (${m.sender}): ${String(m.text || '').replace(/\s+/g, ' ').slice(0, 320)}`);
 
     const catalogHint = this.modelCatalog && typeof this.modelCatalog.getPromptSummaryForAgents === 'function'
